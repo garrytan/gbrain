@@ -16,7 +16,7 @@ import {
   __setEmbedTransportForTests,
 } from '../src/core/ai/gateway.ts';
 import { wrapEmbeddingResponseOrderFetch } from '../src/core/ai/embedding-response-order.ts';
-import { BudgetTracker } from '../src/core/budget/budget-tracker.ts';
+import { BudgetExhausted, BudgetTracker } from '../src/core/budget/budget-tracker.ts';
 import { withAIInvocationGuard } from '../src/core/ai/invocation-guard.ts';
 import { AIConfigError, AITransientError } from '../src/core/ai/errors.ts';
 
@@ -744,5 +744,71 @@ describe('embedding response data[].index ordering (#12106)', () => {
       }
       expect(cancelCalls).toBe(1);
     }
+  });
+
+  test('embed() preserves provider-reported usage on BudgetTracker and invocation guard when post-HTTP index/row validation rejects', async () => {
+    configureGateway({
+      embedding_model: 'openai:text-embedding-3-small',
+      embedding_dimensions: 1536,
+      env: { OPENAI_API_KEY: 'test-openai-key', OPENAI_BASE_URL: baseUrl },
+      base_urls: { openai: baseUrl },
+    });
+
+    let calls = 0;
+    responder = () => {
+      calls++;
+      // Provider returns HTTP 200 with 1 row for 2 inputs while billing 1,000,000 prompt tokens.
+      return new Response(JSON.stringify({
+        data: [{ index: 0, embedding: vecFor(1, 1536) }],
+        usage: { prompt_tokens: 1_000_000, total_tokens: 1_000_000 },
+      }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    };
+
+    const settled: Array<{ inputTokens: number; outputTokens: number } | null> = [];
+    const tracker = new BudgetTracker({
+      label: 'test-text-embed-partial-usage',
+      maxCostUsd: 0.10,
+      pricingOverrides: { 'openai:text-embedding-3-small': { input: 20.0, output: 0 } },
+    });
+
+    await expect(
+      withAIInvocationGuard(async () => ({
+        settle: async (u) => { settled.push(u ? { inputTokens: u.inputTokens, outputTokens: u.outputTokens } : null); },
+      }), () => withBudgetTracker(tracker, () => embed(['first', 'second']))),
+    ).rejects.toBeInstanceOf(AIConfigError);
+
+    expect(calls).toBe(1);
+    expect(settled).toEqual([{ inputTokens: 1_000_000, outputTokens: 0 }]);
+    expect(tracker.totalSpent).toBeCloseTo(20.0, 6);
+
+    // Subsequent embed() under the same BudgetTracker must fail pre-dispatch with BudgetExhausted (0 additional provider calls).
+    await expect(
+      withBudgetTracker(tracker, () => embed(['third'])),
+    ).rejects.toBeInstanceOf(BudgetExhausted);
+    expect(calls).toBe(1);
+  });
+
+  test('embed() does not retry or double-bill when wrapEmbeddingResponseOrderFetch rejects malformed data[].index under maxRetries > 0', async () => {
+    configureGateway({
+      embedding_model: 'openai:text-embedding-3-small',
+      embedding_dimensions: 1536,
+      env: { OPENAI_API_KEY: 'test-openai-key', OPENAI_BASE_URL: baseUrl },
+      base_urls: { openai: baseUrl },
+    });
+
+    let calls = 0;
+    responder = () => {
+      calls++;
+      return new Response(JSON.stringify({
+        data: [
+          { index: 1, embedding: vecFor(1, 1536) },
+          { index: 1, embedding: vecFor(2, 1536) },
+        ],
+        usage: { prompt_tokens: 500, total_tokens: 500 },
+      }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    };
+
+    await expect(embed(['first', 'second'], { maxRetries: 2 })).rejects.toBeInstanceOf(AIConfigError);
+    expect(calls).toBe(1);
   });
 });

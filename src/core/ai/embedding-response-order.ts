@@ -67,6 +67,20 @@ export function orderEmbeddingRowsByIndex<T>(
   return { rows: ordered as T[], reordered };
 }
 
+function extractEmbeddingResponseUsage(json: unknown): { inputTokens: number; outputTokens: 0 } | null {
+  if (!json || typeof json !== 'object') return null;
+  const raw = (json as { usage?: unknown }).usage;
+  if (!raw || typeof raw !== 'object') return null;
+  const u = raw as Record<string, unknown>;
+  for (const key of ['prompt_tokens', 'input_tokens', 'inputTokens', 'tokens', 'total_tokens'] as const) {
+    const value = u[key];
+    if (typeof value === 'number' && Number.isFinite(value) && value > 0) {
+      return { inputTokens: value, outputTokens: 0 };
+    }
+  }
+  return null;
+}
+
 export function wrapEmbeddingResponseOrderFetch(baseFetch?: typeof fetch): typeof fetch {
   return (async (input: RequestInfo | URL, init?: RequestInit) => {
     let expectedCount: number | undefined;
@@ -103,6 +117,10 @@ export function wrapEmbeddingResponseOrderFetch(baseFetch?: typeof fetch): typeo
       ({ rows: ordered, reordered } = orderEmbeddingRowsByIndex(data, targetCount, 'Embedding provider'));
     } catch (err) {
       void resp.body?.cancel?.().catch(() => {});
+      const usage = extractEmbeddingResponseUsage(json);
+      if (usage && err && typeof err === 'object') {
+        Object.assign(err, { usage });
+      }
       throw err;
     }
     if (!reordered) return resp;
