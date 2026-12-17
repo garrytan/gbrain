@@ -2098,7 +2098,8 @@ for (const backend of testBackends()) {
           {},
           [{
             id: 'q1',
-            prompt: 'Verify fact',
+            kind: 'noul',
+            instructions: 'Verify fact',
             inputs: { f: { class: 'facts', source_id: 'default', fact_id: wdOwnerFactId, visibility: 'world', text: 'P10_WITHDRAWN_OWNER_FACT' } },
           }],
         );
