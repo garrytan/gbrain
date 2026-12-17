@@ -28,7 +28,8 @@ use super::{
 };
 use crate::Store;
 use crate::chunks::{
-    ChunkRecord, clear_chunks, delete_chunks_matching, in_live_body, read_chunks, read_segment_view,
+    ChunkRecord, clear_chunks, delete_chunks_matching, in_live_body, keyed_chunks, read_chunks,
+    read_segment_view,
 };
 use crate::error::Result;
 use crate::facts::{PrivacyPolicy, like, page_hidden};
@@ -707,20 +708,27 @@ impl Store {
             }
             // `chunkGenerationFilter`: a chunk of the live body. A chunk whose occurrence a deferred retire
             // closed has no live manifest row, so it is not one, though its generation is not above the page's.
-            let view = read_segment_view(&*read, page.id)?;
             let segmented_page = segmented(&page);
-            let mut chunks: Vec<ChunkRecord> = read_chunks(&*read, page.id)?
-                .into_iter()
-                .filter(|c| in_live_body(c, segmented_page, &view))
-                .filter(|c| {
-                    if hit.chunk_id > 0 {
-                        i64::try_from(c.id).is_ok_and(|id| id == hit.chunk_id)
-                    } else {
-                        c.chunk_index == 0
-                    }
-                })
-                .collect();
-            chunks.sort_by_key(|c| c.id);
+            let chunks: Vec<ChunkRecord> = if hit.chunk_id > 0 {
+                let view = read_segment_view(&*read, page.id)?;
+                let mut matched: Vec<ChunkRecord> = read_chunks(&*read, page.id)?
+                    .into_iter()
+                    .filter(|c| in_live_body(c, segmented_page, &view))
+                    .filter(|c| i64::try_from(c.id).is_ok_and(|id| id == hit.chunk_id))
+                    .collect();
+                matched.sort_by_key(|c| c.id);
+                matched.truncate(1);
+                matched
+            } else {
+                let mut ordered = keyed_chunks(&*read, page.id, Some(segmented_page))?;
+                ordered.sort_by_key(|(key, c)| (*key, c.id));
+                ordered
+                    .into_iter()
+                    .map(|(_, c)| c)
+                    .find(|c| c.modality == "text")
+                    .into_iter()
+                    .collect()
+            };
             let base = json!({
                 "ord": hit.ord,
                 "page_id": page.id,

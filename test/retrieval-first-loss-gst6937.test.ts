@@ -1864,5 +1864,48 @@ describe('GST-6937 Arm 2 general first-loss regression suite', () => {
     expect(segRows[0]?.slug).toBe('ops/seg-new');
     expect(segRows[0]?.chunk_index).toBeGreaterThanOrEqual(1);
     expect(segRows[0]?.supersession_promoted_from).toBe('ops/seg-old');
+    const segRemote = await hybridSearch(engine, 'segretired918', {
+      limit: 5,
+      useCache: false,
+      excludePrivate: true,
+      requireSafeChunks: true,
+      supersessionPromote: true,
+      _embeddingOptedOut: true,
+    });
+    expect(segRemote[0]?.slug).toBe('ops/seg-new');
+    expect(segRemote[0]?.chunk_index).toBeGreaterThanOrEqual(1);
+
+    // Part C: upgrading an unlinked echo slot preserves descending rank order so higher-scoring shared-target anchor wins prePenaltyScore
+    const rankOrderRes = await resolveSupersessionGraph({
+      results: [
+        mk(41_001, 'logs/echo-top', `[2026-01-10T09:00:00Z] Log #2: ${sharedBody}`, 0.90),
+        mk(41_002, 'policy/high-anchor', 'Distinct high-scoring policy superseded by shared canon.', 0.85),
+        mk(41_003, 'logs/echo-low', `[2026-01-01T09:00:00Z] Log #1: ${sharedBody}`, 0.15),
+      ],
+      promoteEnabled: true,
+      multiHop: true,
+      fetchEdges: async (ids) => [
+        ...(ids.includes(41_002) ? [mkEdge(41_002, 41_099, 'policy/shared-canon')] : []),
+        ...(ids.includes(41_003) ? [mkEdge(41_003, 41_099, 'policy/shared-canon')] : []),
+      ],
+    });
+    expect(rankOrderRes.promotions.length).toBe(1);
+    expect(rankOrderRes.promotions[0]?.anchorRow.slug).toBe('policy/high-anchor');
+    expect(rankOrderRes.promotions[0]?.prePenaltyScore).toBe(0.85);
+
+    // Part D: kwExtra prefers edge-bearing keyword_hit when maxKeywordAnchors is saturated
+    const kwRes = await resolveSupersessionGraph({
+      results: [
+        mk(42_001, 'notes/top-only', 'Top non-superseded filler page occupying sole anchor slot.', 0.95),
+        { ...mk(42_002, 'notes/kw-unlinked', 'Exact keyword hit without supersession edge.', 0.60), keyword_hit: true },
+        { ...mk(42_003, 'notes/kw-linked', 'Exact keyword hit with active supersession replacement.', 0.50), keyword_hit: true },
+      ],
+      maxAnchors: 1,
+      maxKeywordAnchors: 1,
+      promoteEnabled: true,
+      multiHop: true,
+      fetchEdges: async (ids) => (ids.includes(42_003) ? [mkEdge(42_003, 42_099, 'notes/kw-canon')] : []),
+    });
+    expect(kwRes.promotions.map((p) => p.edge.by_slug)).toEqual(['notes/kw-canon']);
   });
 });
