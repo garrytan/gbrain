@@ -101,14 +101,16 @@ describe('facts_extraction_health separates history from jobs still dead (#6761)
     expect(notCallable.fix).toMatchObject({ next: 'tell_user_to_run', actor: 'user' });
   });
 
-  test('a dead job a later completed job for the same page superseded, or one that died over 24 h ago, is not still dead', async () => {
+  test('a dead job a later completed job for the same page superseded is not still dead, while an unresolved >24 h dead job still warns (GST-6991)', async () => {
     await incidents(engine, 10);
     await factsJob(engine, 'dead', 3);
     await factsJob(engine, 'completed', 3);
-    await factsJob(engine, 'dead', 4, 30);
+    const agedId = await factsJob(engine, 'dead', 4, 30);
     const result = await check();
-    expect(result.message).toContain('0 jobs still dead');
-    expect(result.fix).toBeUndefined();
+    expect(result.status).toBe('warn');
+    expect(result.message).toContain('1 job still dead');
+    expect(result.message).toContain(`job ${agedId} for notes/page-4`);
+    expect(result.fix).toMatchObject({ argv: ['gbrain', 'jobs', 'retry', String(agedId)] });
   });
 
   test('a backstop-queued job (slug and source, no page_id) is superseded by a later completed job for the same page', async () => {
@@ -120,11 +122,14 @@ describe('facts_extraction_health separates history from jobs still dead (#6761)
     expect(result.fix).toBeUndefined();
   });
 
-  test('thresholds are unchanged: one incident and one dead job stay ok and still name the job', async () => {
+  test('one unresolved dead job warns regardless of the 24 h incident threshold, while one historical incident with 0 dead jobs stays ok (GST-6991)', async () => {
     await incidents(engine, 1);
+    const okResult = await check();
+    expect(okResult.status).toBe('ok');
+    expect(okResult.fix).toBeUndefined();
     const id = await factsJob(engine, 'dead', 9);
     const result = await check();
-    expect(result.status).toBe('ok');
+    expect(result.status).toBe('warn');
     expect(result.message).toContain('1 job still dead');
     expect(result.fix).toMatchObject({ argv: ['gbrain', 'jobs', 'retry', String(id)] });
   });

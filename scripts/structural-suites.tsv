@@ -439,6 +439,7 @@ test/scripts/rust-ci-evidence.test.ts	(file-level)	11	readFileSync
 test/scripts/rust-engine-tree-profile.test.ts	rust-engine.yml narrowed Cargo triggers and version-only package.json scope	3	readFileSync
 test/scripts/rust-engine-tree-profile.test.ts	rust-engine.yml/addon run_profile and rust-engine-tree artifact	3	readFileSync
 test/scripts/scale-trend.test.ts	(file-level)	6	readFileSync
+test/scripts/semgrep-workflow.test.ts	.github/workflows/semgrep.yml contract	3	readFileSync
 test/scripts/serial-files.test.ts	scripts/serial-files.tsv (serial lane manifest)	5	readFileSync
 test/scripts/silent-read-catches.test.ts	what counts	10	readFileSync
 test/scripts/sql-move-check.test.ts	sql-move-check: the real engine-sql copies	3	readFileSync
@@ -466,6 +467,10 @@ test/setup-brain-layout-personal.test.ts	setup --shape personal	9	readFileSync
 test/setup-household.test.ts	setup --shape household	3	readFileSync
 test/setup-migrations.test.ts	gbrain setup: setup migrations on the brain it creates (Cat 41 run 4)	4	readFileSync
 test/setup-pi-skill-extension.test.ts	(file-level)	9	readFileSync
+test/setup-voice-hint-block.test.ts	voice-hint Pass 2 hardening: concurrency, doctor quoting/preservation, Hermes precheck, and Codex secondary targets	8	readFileSync
+test/setup-voice-hint-block.test.ts	voice-hint dual activation gate & lifecycle	13	readFileSync
+test/setup-voice-hint-block.test.ts	voice-hint eval corpus & plain-language guide hygiene	2	readFileSync
+test/setup-voice-hint-block.test.ts	voice-hint managed block — plain-install invariance	2	readFileSync
 test/shadow-adapter-identity.test.ts	parallel branches	6	readFileSync
 test/shadow-drill.test.ts	the probe of the opened copy	7	readFileSync
 test/shadow-drill.test.ts	the stop word list is the Rust engine list (review round 2)	2	readFileSync

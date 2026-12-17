@@ -21,10 +21,23 @@
  * (older serve, unreadable generation) is delivered fresh and not memoized.
  */
 import type { BrainEngine } from '../engine.ts';
+import type { ReadEligibility } from '../eligibility/policy.ts';
 import { pressureNotice, readPressureGate, shouldWarn, type PressureGate } from './pressure.ts';
 import { loadContextModule } from './load-warning.ts';
 
 export const CORE_MEMO_TTL_MS = 60_000;
+/**
+ * Dedicated per-turn ceiling for OpenClaw core memory fetches (#12048).
+ * Decoupled from CHECKPOINT_POLL_TIMEOUT_MS (600ms) so remote Postgres/Supabase
+ * transaction poolers do not silently drop core memory on cold or warm turns.
+ */
+export const CORE_FETCH_TIMEOUT_MS = 2500;
+/** Cooldown between core-lane timeout warnings so a degraded DB never floods host logs. */
+export const CORE_TIMEOUT_WARN_INTERVAL_MS = 60_000;
+
+export interface OpenClawCoreLogger {
+  warn(message: string): void;
+}
 
 /** Nightly learning's count line (learning/push.ts), with the run that recorded the newest unseen item. */
 export interface LearnedLine { text: string; run_id: string }
@@ -50,12 +63,10 @@ export function isV2CoreIdentity(identity: string | null | undefined): identity 
   return typeof identity === 'string' && identity.startsWith(CORE_IDENTITY_V2_PREFIX);
 }
 
-/**
- * The core_delivery cache identity (v2: brain + session core sources + trust
- * policy generation/eligibility + world withdrawal digest); null when any piece
- * cannot be read. Read before the core content.
- */
-export async function coreTrustIdentity(engine: BrainEngine, sourceId = 'default'): Promise<string | null> {
+async function coreTrustIdentityWithPolicy(
+  engine: BrainEngine,
+  sourceId = 'default',
+): Promise<{ identity: string; policy: ReadEligibility } | null> {
   try {
     const [genMod, brainMod, coreMod, digestMod] = await Promise.all([
       loadContextModule('src/core/eligibility/generation.ts', () => import('../eligibility/generation.ts')),
@@ -70,10 +81,22 @@ export async function coreTrustIdentity(engine: BrainEngine, sourceId = 'default
       digestMod.readCoreWithdrawalDigest(engine, sources),
     ]);
     if (!proactive.identity) return null;
-    return `${CORE_IDENTITY_V2_PREFIX}brain=${brainRef ?? 'none'}/sources=${sources.join(',')}/${proactive.identity}/wd=${wdDigest}`;
-  } catch {
+    return {
+      identity: `${CORE_IDENTITY_V2_PREFIX}brain=${brainRef ?? 'none'}/sources=${sources.join(',')}/${proactive.identity}/wd=${wdDigest}`,
+      policy: proactive.policy,
+    };
+  } catch { // silent-read-ok: fail-closed trust identity returns null so core block is neither delivered nor cached
     return null;
   }
+}
+
+/**
+ * The core_delivery cache identity (v2: brain + session core sources + trust
+ * policy generation/eligibility + world withdrawal digest); null when any piece
+ * cannot be read. Read before the core content.
+ */
+export async function coreTrustIdentity(engine: BrainEngine, sourceId = 'default'): Promise<string | null> {
+  return (await coreTrustIdentityWithPolicy(engine, sourceId))?.identity ?? null;
 }
 
 /** The learned count line for a source, or null (none, turned off, or unreadable). Read on every refresh, never memoized. */
@@ -97,15 +120,46 @@ export async function atRiskLineFromEngine(engine: BrainEngine, sourceId: string
   }
 }
 
-/** The direct-engine refresh: identity first, then assembly only when it changed. The serve's coreOnly arm follows the same order. */
-export async function refreshCoreFromEngine(engine: BrainEngine, sourceId: string, memoIdentity: string | null): Promise<CoreRefresh> {
-  const identity = await coreTrustIdentity(engine, sourceId);
-  if (identity === null) return null;
-  const pressure = await readPressureGate(engine, true).catch(() => null);
-  const learned = await learnedLineFromEngine(engine, sourceId);
-  if (isV2CoreIdentity(identity) && identity === memoIdentity) return { kind: 'unchanged', identity, pressure, learned };
-  const { loadCoreBlock } = await loadContextModule('src/core/core-memory.ts', () => import('../core-memory.ts'));
-  return { kind: 'fresh', value: { text: (await loadCoreBlock(engine, { sessionSourceId: sourceId, excludePrivate: true })).text, pressure, learned }, identity };
+/**
+ * The direct-engine refresh: trust identity completes before core page assembly
+ * (#5575 ENG-11) while independent metadata reads (pressure gate, learned line,
+ * and on a cold miss core settings) execute concurrently to cut remote pooler
+ * round-trips (#12048). The serve's coreOnly arm follows the same trust order.
+ */
+export async function refreshCoreFromEngine(
+  engine: BrainEngine,
+  sourceId: string,
+  memoIdentity: string | null,
+  opts?: { deadlineHit?: () => boolean },
+): Promise<CoreRefresh> {
+  const coldMiss = !isV2CoreIdentity(memoIdentity);
+  const coreModPromise = coldMiss
+    ? loadContextModule('src/core/core-memory.ts', () => import('../core-memory.ts'))
+    : null;
+  const [trust, pressure, learned, prefetchedSettings] = await Promise.all([
+    coreTrustIdentityWithPolicy(engine, sourceId),
+    // silent-read-ok: pressure notice is optional; failed read never drops core memory
+    readPressureGate(engine, true).catch(() => null),
+    learnedLineFromEngine(engine, sourceId),
+    coreModPromise
+      // silent-read-ok: fallback lets loadCoreBlock read core settings directly
+      ? coreModPromise.then((m) => m.readCoreSettings(engine)).catch(() => undefined)
+      : Promise.resolve(undefined),
+  ]);
+  if (trust === null || opts?.deadlineHit?.()) return null;
+  const { identity, policy } = trust;
+  if (isV2CoreIdentity(identity) && identity === memoIdentity) {
+    return { kind: 'unchanged', identity, pressure, learned };
+  }
+  const { loadCoreBlock } = await (coreModPromise ?? loadContextModule('src/core/core-memory.ts', () => import('../core-memory.ts')));
+  if (opts?.deadlineHit?.()) return null;
+  const block = await loadCoreBlock(engine, {
+    sessionSourceId: sourceId,
+    excludePrivate: true,
+    eligibility: policy,
+    ...(prefetchedSettings ? { settings: prefetchedSettings } : {}),
+  });
+  return { kind: 'fresh', value: { text: block.text, pressure, learned }, identity };
 }
 
 export function normalizeAvailableTools(raw: unknown): Set<string> | undefined {
@@ -164,25 +218,66 @@ export interface OpenClawCoreLaneOptions {
   workspaceDir?: string;
   timeoutMs: number;
   fetcher?: CoreFetcher;
-  /** Scheduler seam: run `fn` once after `ms`. Default: a real timer that does not hold the process open. Tests fire the deadline by hand instead of racing a wall clock. */
-  later?(ms: number, fn: () => void): void;
+  /** Optional host logger (e.g. OpenClaw plugin `api.logger`) for rate-limited timeout warnings. */
+  logger?: OpenClawCoreLogger;
+  /** Minimum interval between timeout warnings (default CORE_TIMEOUT_WARN_INTERVAL_MS). */
+  timeoutWarnIntervalMs?: number;
+  /** Clock seam for tests. Default: `Date.now`. */
+  now?(): number;
+  /** Scheduler seam: run `fn` once after `ms`, optionally returning a cancel callback. Default: a real timer that does not hold the process open. Tests fire the deadline by hand instead of racing a wall clock. */
+  later?(ms: number, fn: () => void): (() => void) | void;
 }
 
-function realLater(ms: number, fn: () => void): void {
+const CORE_FETCH_TIMEOUT = Symbol('core_fetch_timeout');
+
+function realLater(ms: number, fn: () => void): () => void {
   const t = setTimeout(fn, ms);
   (t as { unref?: () => void }).unref?.();
+  return () => clearTimeout(t);
 }
 
-export function createOpenClawCoreLane(opts: OpenClawCoreLaneOptions): OpenClawCoreLane {
+interface InternalOpenClawCoreLane {
+  lane: OpenClawCoreLane;
+  setLogger(logger: OpenClawCoreLogger | undefined): void;
+}
+
+function buildOpenClawCoreLane(opts: OpenClawCoreLaneOptions): InternalOpenClawCoreLane {
   let memo: { at: number; identity: string; value: CoreFetch } | null = null;
+  let activeLogger: OpenClawCoreLogger | undefined = opts.logger;
+  const nowFn = opts.now ?? Date.now;
+  const warnIntervalMs = opts.timeoutWarnIntervalMs ?? CORE_TIMEOUT_WARN_INTERVAL_MS;
+  let lastTimeoutWarnAt: number | null = null;
+  let suppressedTimeouts = 0;
   const warned = new Set<string>();
   /** The run whose learned line each session already got: one line per run per session, compactions included. */
   const learnedRun = new Map<string, string>();
   const atRiskShown = new Set<string>();
   const lastTokens = new Map<string, number>();
 
+  function warnTimeout(): void {
+    if (!activeLogger) return;
+    const now = nowFn();
+    if (lastTimeoutWarnAt !== null && now - lastTimeoutWarnAt < warnIntervalMs) {
+      suppressedTimeouts += 1;
+      return;
+    }
+    const suppressed = suppressedTimeouts;
+    suppressedTimeouts = 0;
+    lastTimeoutWarnAt = now;
+    const suffix = suppressed > 0 ? ` (${suppressed} earlier timeout${suppressed === 1 ? '' : 's'} suppressed)` : '';
+    try {
+      activeLogger.warn(
+        `[gbrain] OpenClaw core memory fetch timed out after ${opts.timeoutMs}ms; skipping core block for this turn${suffix}. Check database or pooler latency.`,
+      );
+    } catch {
+      // silent-read-ok: a host logger failure must never break fail-open context assembly
+    }
+  }
+
   async function fetchCore(sessionId: string | null, memoIdentity: string | null): Promise<CoreRefresh> {
     const wantAtRisk = !atRiskShown.has(sessionId ?? 'default');
+    let timedOut = false;
+    const deadlineHit = () => timedOut;
     const work = opts.fetcher ? opts.fetcher(sessionId, memoIdentity).catch(() => null) : (async (): Promise<CoreRefresh> => {
       try {
         const { loadConfig } = await loadContextModule('src/core/config.ts', () => import('../config.ts'));
@@ -190,16 +285,28 @@ export function createOpenClawCoreLane(opts: OpenClawCoreLaneOptions): OpenClawC
         if (cfg?.engine === 'pglite' && cfg.database_path) {
           const ipc = await loadContextModule('src/core/context/resolve-ipc.ts', () => import('./resolve-ipc.ts'));
           const secret = ipc.readIpcSecret(cfg.database_path);
-          if (!secret) return null;
+          if (!secret || timedOut) return null;
           // bankOnly rides along for version skew: an older serve without the
           // coreOnly arm takes the no-op banking arm instead of assembling.
-          const res = await ipc.requestContextPack(ipc.resolveSocketPath(cfg.database_path), {
-            secret, coreOnly: true, bankOnly: true, ...(wantAtRisk ? { atRisk: true } : {}),
-            ...(memoIdentity ? { coreIdentity: memoIdentity } : {}),
-            ...(sessionId ? { sessionId } : {}),
-            ...(process.env.GBRAIN_SOURCE ? { sourceId: process.env.GBRAIN_SOURCE } : {}),
-          });
-          if (res === ipc.IPC_UNAVAILABLE || !('ok' in res) || !res.ok || !res.block) return null;
+          // Give the IPC socket slightly more than opts.timeoutMs so the lane's
+          // own deadline wins and emits the rate-limited timeout warning while
+          // still cleaning up stalled sockets shortly after.
+          const res = await ipc.requestContextPack(
+            ipc.resolveSocketPath(cfg.database_path),
+            {
+              secret, coreOnly: true, bankOnly: true, ...(wantAtRisk ? { atRisk: true } : {}),
+              ...(memoIdentity ? { coreIdentity: memoIdentity } : {}),
+              ...(sessionId ? { sessionId } : {}),
+              ...(process.env.GBRAIN_SOURCE ? { sourceId: process.env.GBRAIN_SOURCE } : {}),
+            },
+            { timeoutMs: opts.timeoutMs + 50 },
+          );
+          if (res === ipc.IPC_UNAVAILABLE || !('ok' in res) || !res.ok || !res.block) {
+            if (!timedOut && res !== ipc.IPC_UNAVAILABLE && 'ok' in res && res.ok && !res.block && res.degradedReason === 'server_budget') {
+              warnTimeout();
+            }
+            return null;
+          }
           const trust = res.block.coreTrust;
           const pressure = res.block.pressure ?? null;
           const learned = res.block.learned ?? null;
@@ -215,18 +322,38 @@ export function createOpenClawCoreLane(opts: OpenClawCoreLaneOptions): OpenClawC
         const { getDirectPostgresEngine, isPostgres } = await loadContextModule('src/core/context/reflex.ts', () => import('./reflex.ts'));
         if (!isPostgres(cfg)) return { kind: 'fresh', value: { text: '', pressure: null }, identity: null };
         const pg = await getDirectPostgresEngine(cfg);
-        if (!pg) return null;
+        if (!pg || timedOut) return null;
         const { resolveSourceId } = await loadContextModule('src/core/source-resolver.ts', () => import('../source-resolver.ts'));
-        return await refreshCoreFromEngine(pg, await resolveSourceId(pg, null, opts.workspaceDir), memoIdentity);
-      } catch {
+        const sourceId = await resolveSourceId(pg, null, opts.workspaceDir);
+        if (timedOut) return null;
+        return await refreshCoreFromEngine(pg, sourceId, memoIdentity, { deadlineHit });
+      } catch { // silent-read-ok: fail-open core lane drops core block on error so assemble() never throws
         return null;
       }
     })();
-    return Promise.race([work, new Promise<null>((resolve) => (opts.later ?? realLater)(opts.timeoutMs, () => resolve(null)))]);
+    const timerRef: { cancel?: () => void } = {};
+    const deadline = new Promise<typeof CORE_FETCH_TIMEOUT>((resolve) => {
+      const stop = (opts.later ?? realLater)(opts.timeoutMs, () => {
+        timedOut = true;
+        resolve(CORE_FETCH_TIMEOUT);
+      });
+      if (typeof stop === 'function') timerRef.cancel = stop;
+    });
+    let res: CoreRefresh | typeof CORE_FETCH_TIMEOUT;
+    try {
+      res = await Promise.race([work, deadline]);
+    } finally {
+      timerRef.cancel?.();
+    }
+    if (res === CORE_FETCH_TIMEOUT) {
+      warnTimeout();
+      return null;
+    }
+    return res;
   }
 
   async function getCore(sessionId: string | null): Promise<{ value: CoreFetch; identity: string | null; failed: boolean }> {
-    const live = memo && Date.now() - memo.at < CORE_MEMO_TTL_MS ? memo : null;
+    const live = memo && nowFn() - memo.at < CORE_MEMO_TTL_MS ? memo : null;
     const refresh = await fetchCore(sessionId, live?.identity ?? null);
     if (
       refresh === null ||
@@ -243,7 +370,7 @@ export function createOpenClawCoreLane(opts: OpenClawCoreLaneOptions): OpenClawC
       };
     }
     const v2Identity = isV2CoreIdentity(refresh.identity) ? refresh.identity : null;
-    memo = v2Identity ? { at: Date.now(), identity: v2Identity, value: refresh.value } : null;
+    memo = v2Identity ? { at: nowFn(), identity: v2Identity, value: refresh.value } : null;
     return { value: refresh.value, identity: v2Identity, failed: false };
   }
 
@@ -286,7 +413,7 @@ export function createOpenClawCoreLane(opts: OpenClawCoreLaneOptions): OpenClawC
     return { coreText, identity, dynamicNotices, failed };
   }
 
-  return {
+  const lane: OpenClawCoreLane = {
     parts: buildParts,
     async additions(input) {
       const p = await buildParts(input);
@@ -297,14 +424,34 @@ export function createOpenClawCoreLane(opts: OpenClawCoreLaneOptions): OpenClawC
       lastTokens.delete(sessionId ?? 'default');
     },
   };
+
+  return {
+    lane,
+    setLogger(logger) {
+      if (logger) activeLogger = logger;
+    },
+  };
 }
 
-const lanes = new Map<string, OpenClawCoreLane>();
+export function createOpenClawCoreLane(opts: OpenClawCoreLaneOptions): OpenClawCoreLane {
+  return buildOpenClawCoreLane(opts).lane;
+}
+
+const lanes = new Map<string, InternalOpenClawCoreLane>();
 
 /** One lane per engine workspace, so the memo and warned set outlive a single assemble() call. */
-export function openClawCoreLane(workspaceDir: string | undefined, timeoutMs: number): OpenClawCoreLane {
+export function openClawCoreLane(
+  workspaceDir: string | undefined,
+  timeoutMs: number = CORE_FETCH_TIMEOUT_MS,
+  logger?: OpenClawCoreLogger,
+): OpenClawCoreLane {
   const key = workspaceDir ?? '';
-  let lane = lanes.get(key);
-  if (!lane) { lane = createOpenClawCoreLane({ workspaceDir, timeoutMs }); lanes.set(key, lane); }
-  return lane;
+  let entry = lanes.get(key);
+  if (!entry) {
+    entry = buildOpenClawCoreLane({ workspaceDir, timeoutMs, logger });
+    lanes.set(key, entry);
+  } else if (logger) {
+    entry.setLogger(logger);
+  }
+  return entry.lane;
 }
