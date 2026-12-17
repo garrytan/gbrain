@@ -894,6 +894,49 @@ describe('bootstrap_durability_job [B7/D7]', () => {
   }, T);
 });
 
+// A managed canonical worktree takes no cron or hook: `sources harden` refuses it (#5182), and the
+// owner commits and pushes page writes when the binding's git_durability is on.
+describe('bootstrap_durability_job on a managed canonical worktree', () => {
+  async function durability(recorded: 'enabled' | 'disabled' | null): Promise<Check | undefined> {
+    const { parent, home } = makeHome();
+    const ws = makeWorkspace({ clean: true });
+    writeFileSync(join(ws, '.gbrain-owner.json'), '{}');
+    writeReceipt(home, ws);
+    mkdirSync(join(ws, 'state'), { recursive: true });
+    writeFileSync(join(ws, 'state', 'interview.json'),
+      JSON.stringify({ version: 1, answers: { PERSIST_CRON: { value: 'yes', set_at: new Date().toISOString() } } }));
+    const fakeHome = mkdtempSync(join(tmpdir(), 'gb-bdc-fakehome-'));
+    tmpDirs.push(fakeHome);
+    const engine = {
+      getConfig: async () => String(LATEST_VERSION),
+      getWorktreeBinding: async (sourceId: string) =>
+        sourceId === 'workspace' ? { source_id: sourceId, local_path: ws, git_durability: recorded } : null,
+    } as unknown as BrainEngine;
+    const environment = spyOn(await import('../src/core/execution-env.ts'), 'detectExecutionEnvironment').mockReturnValue('local');
+    try {
+      return byName(await withEnv({ GBRAIN_HOME: parent, HOME: fakeHome }, () => bootstrapDoctorChecks(engine)), 'bootstrap_durability_job');
+    } finally {
+      environment.mockRestore();
+    }
+  }
+
+  test('git durability on: ok, no pull job is expected', async () => {
+    const c = await durability('enabled');
+    expect(c?.status).toBe('ok');
+    expect(c?.message).toContain('managed canonical worktree');
+    expect(c?.message).not.toContain('sources harden');
+  }, T);
+
+  test('git durability off or never recorded: warn naming the owner verb, never `sources harden`', async () => {
+    for (const recorded of ['disabled', null] as const) {
+      const c = await durability(recorded);
+      expect(c?.status).toBe('warn');
+      expect(c?.message).toContain('gbrain sources writer git-durability workspace --enable --dry-run');
+      expect(c?.message).not.toContain('sources harden');
+    }
+  }, T);
+});
+
 describe('fail-soft umbrella', () => {
   test('corrupt receipt + torn heartbeat + corrupt push-status + torn verify → warns, never throws', async () => {
     const { parent, home } = makeHome();
