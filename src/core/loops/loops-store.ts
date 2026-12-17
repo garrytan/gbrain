@@ -156,15 +156,24 @@ export async function closeThreadLoops(
   threadId: string,
   closedBy: string,
   only?: LoopType[],
+  opts?: { status?: 'done' | 'dropped'; includeMuteRecheck?: boolean; rewindActivityForReopen?: boolean },
 ): Promise<number> {
+  const status = opts?.status ?? 'done';
+  const includeMuteRecheck = opts?.includeMuteRecheck ?? true;
+  const rewind = opts?.rewindActivityForReopen ?? false;
   const rows = await engine.executeRaw<{ id: number }>(
     `UPDATE open_loops
-       SET status = 'done', closed_at = now(), closed_by = $1, updated_at = now()
-     WHERE source_id = $2 AND thread_id = $3 AND (status = 'open' OR closed_by = '${MUTE_RECHECK}')
+       SET status = $5,
+           closed_at = now(),
+           closed_by = $1,
+           last_activity_at = CASE WHEN $7::boolean THEN last_activity_at - interval '1 millisecond' ELSE last_activity_at END,
+           updated_at = now()
+     WHERE source_id = $2 AND thread_id = $3
+       AND (status = 'open' OR ($6::boolean AND closed_by = '${MUTE_RECHECK}'))
        AND detector = 'deterministic_thread'
        AND ($4::text IS NULL OR loop_type = ANY(string_to_array($4, ',')))
      RETURNING id`,
-    [closedBy, sourceId, threadId, only && only.length > 0 ? only.join(',') : null],
+    [closedBy, sourceId, threadId, only && only.length > 0 ? only.join(',') : null, status, includeMuteRecheck, rewind],
   );
   return rows.length;
 }
@@ -178,20 +187,13 @@ export async function dropExcludedThreadLoops(
   sourceId: string,
   threadId: string,
 ): Promise<number> {
-  const dropped = await engine.executeRaw<{ id: number }>(
-    `UPDATE open_loops
-       SET status = 'dropped',
-           closed_at = now(),
-           closed_by = 'excluded_thread',
-           last_activity_at = last_activity_at - interval '1 millisecond',
-           updated_at = now()
-     WHERE source_id = $1 AND thread_id = $2 AND status = 'open'
-       AND detector = 'deterministic_thread'
-     RETURNING id`,
-    [sourceId, threadId],
-  );
+  const dropped = await closeThreadLoops(engine, sourceId, threadId, 'excluded_thread', undefined, {
+    status: 'dropped',
+    includeMuteRecheck: false,
+    rewindActivityForReopen: true,
+  });
   await settleMuteRecheck(engine, sourceId, threadId);
-  return dropped.length;
+  return dropped;
 }
 
 export interface ListLoopsOpts {
