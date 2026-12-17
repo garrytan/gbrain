@@ -11,11 +11,13 @@ export class JobListCursorError extends Error {
 }
 
 const CREATED_US = '(EXTRACT(EPOCH FROM created_at) * 1000000)::bigint';
+/** The cursor's microseconds as a timestamp, so the page predicate compares the indexed (created_at, id) key itself. */
+const CURSOR_CREATED_AT = `timestamptz 'epoch' + $1::bigint * interval '1 microsecond'`;
 
 /** `<created_at epoch microseconds>:<job id>`, the next_cursor of the previous page. */
 export function parseJobListCursor(raw: string): { micros: string; id: number } {
   const m = /^(\d{1,19}):(\d{1,15})$/.exec(raw.trim());
-  if (!m || !Number.isSafeInteger(Number(m[2]))) throw new JobListCursorError('cursor must be the next_cursor value of the previous page (<micros>:<id>).');
+  if (!m || !Number.isSafeInteger(Number(m[1])) || !Number.isSafeInteger(Number(m[2]))) throw new JobListCursorError('cursor must be the next_cursor value of the previous page (<micros>:<id>).');
   return { micros: m[1], id: Number(m[2]) };
 }
 
@@ -27,7 +29,7 @@ export async function listJobPage(engine: BrainEngine, opts: {
   if (opts.cursor !== undefined) {
     const cursor = parseJobListCursor(opts.cursor);
     params.push(cursor.micros, cursor.id);
-    where.push(`(${CREATED_US}, id) < ($1::bigint, $2::bigint)`);
+    where.push(`(created_at, id) < (${CURSOR_CREATED_AT}, $2::bigint)`);
   }
   if (opts.status) { params.push(opts.status); where.push(`status = $${params.length}`); }
   if (opts.queue) { params.push(opts.queue); where.push(`queue = $${params.length}`); }

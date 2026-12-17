@@ -1584,6 +1584,7 @@
       "idx_minion_inbox_child_done": "CREATE INDEX idx_minion_inbox_child_done ON public.minion_inbox USING btree (job_id, sent_at) WHERE ((payload ->> 'type'::text) = 'child_done'::text)",
       "idx_minion_inbox_unread": "CREATE INDEX idx_minion_inbox_unread ON public.minion_inbox USING btree (job_id) WHERE (read_at IS NULL)",
       "idx_minion_jobs_claim": "CREATE INDEX idx_minion_jobs_claim ON public.minion_jobs USING btree (queue, priority, created_at) WHERE (status = 'waiting'::text)",
+      "idx_minion_jobs_created_id": "CREATE INDEX idx_minion_jobs_created_id ON public.minion_jobs USING btree (created_at DESC, id DESC)",
       "idx_minion_jobs_dead_subagent_finished": "CREATE INDEX idx_minion_jobs_dead_subagent_finished ON public.minion_jobs USING btree (finished_at) WHERE ((name = 'subagent'::text) AND (status = 'dead'::text))",
       "idx_minion_jobs_delayed": "CREATE INDEX idx_minion_jobs_delayed ON public.minion_jobs USING btree (delay_until) WHERE (status = 'delayed'::text)",
       "idx_minion_jobs_parent": "CREATE INDEX idx_minion_jobs_parent ON public.minion_jobs USING btree (parent_job_id)",
