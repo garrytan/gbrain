@@ -7783,9 +7783,9 @@ Reasons: `corpus_source_other`, `corpus_source_unresolved`, `corpus_legacy_unsta
 
 | Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
 |---|---|---|---|---|---|---|
-| The write was refused because refuse_lowering was set and the write would lower the page's trust tier, so nothing was written. | The caller passed refuse_lowering: true to prevent overwriting a higher-trust page (such as user_confirmed or operator_curated) and lowering its trust tier. | Nothing was written. Read the page with get_page to inspect its trust_tier, leave higher-trust pages untouched, or ask the user before writing without refuse_lowering. | agent | `repeat the read that failed` | 1 | no |
+| The write was refused because refuse_lowering was set and the write would lower the page's trust tier, so nothing was written. | The caller passed refuse_lowering: true to prevent replacing or editing a higher-trust page (such as user_confirmed or operator_curated) and lowering its trust tier. | Nothing was written. Keep the page's trust tier intact: use add_timeline_entry for dated logs or remember for facts. If recording mutable automated status for a curated tracker, write to a linked companion page such as <slug>-status after checking with get_page and get_backlinks. Only intentional full-page rewrites should omit refuse_lowering, because doing so downgrades the page's trust_tier. Run: gbrain get --source '{source_id}' --json -- '{slug}' | agent | `repeat the read that failed` | 1 | no |
 
-More: [docs/guides/memory-trust.md#refusing-writes-that-would-lower-trust](../../docs/guides/memory-trust.md#refusing-writes-that-would-lower-trust)
+More: [docs/guides/memory-trust.md#scoped-status-updates](../../docs/guides/memory-trust.md#scoped-status-updates)
 
 <a id="trust_raise_refused"></a>
 ### trust_raise_refused

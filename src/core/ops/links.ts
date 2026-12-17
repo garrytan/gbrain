@@ -38,6 +38,7 @@ import { scopedRawRead } from './scoped-raw-read.ts';
 import type { OperationContext } from './contract.ts';
 import type { Link, PageReadPolicy } from '../types.ts';
 import { ALL_SOURCES } from '../source-id.ts';
+import { normalizeSlug } from '../utils.ts';
 import { PageMissingError } from '../engine-errors.ts';
 import { LINK_READ_CONTEXT_MAX_CHARS, LINK_READ_DEFAULT_LIMIT, LINK_READ_MAX_LIMIT, TRAVERSE_PATH_ROW_CAP, TRAVERSE_WALK_ROW_CAP } from '../engine-constants.ts';
 // #4224: flag-gated cross-source identity union for the link read ops.
@@ -129,6 +130,9 @@ const add_link: Operation = {
           undeclaredLinkTypeSuggestion(activePack),
         );
       }
+    }
+    if (linkType === 'supersedes' && normalizeSlug(String(p.from ?? '')) === normalizeSlug(String(p.to ?? ''))) {
+      throw opError('invalid_params', 'add_link: a page cannot supersede itself', 'Pass two distinct page slugs for from and to.');
     }
     await primeRelationSemantics(ctx.engine);
     const dates = validateLinkDates(ctx, p, linkType);

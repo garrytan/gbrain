@@ -87,7 +87,7 @@ const get_ingest_log: Operation = {
     return rows.filter(r => {
       const pages = r.pages_updated ?? [];
       if (!pages.every(slug => readable.has(key(r, slug)))) return false;
-      if (pages.length === 0 && PAGE_REF_TYPES.has(r.source_type)) return readable.has(key(r, r.source_ref));
+      if (PAGE_REF_TYPES.has(r.source_type)) return readable.has(key(r, r.source_ref));
       return !known.has(key(r, r.source_ref)) || readable.has(key(r, r.source_ref));
     }).map(r => ({ ...r, source_ref: remoteSourceRef(r.source_type, r.source_ref) }));
   },
