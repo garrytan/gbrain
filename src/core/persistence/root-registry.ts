@@ -323,6 +323,25 @@ export function canonicalAncestorPath(path: string): string {
   if (parent === abs) return abs;
   return join(safeCanonical(parent), basename(abs));
 }
+/**
+ * Normalizes `path` relative to `normRecorded` without dereferencing a live
+ * symlink at `recorded` (which points at `target` during `relocatePhysicalRoot`),
+ * so nested child source records `<recorded>/<subpath>` keep their pre-move
+ * ancestry under `normRecorded` while ancestors above `recorded` still canonicalize.
+ */
+function normalizeRelativeToRecorded(path: string, normRecorded: string): string {
+  let current = resolve(path);
+  const trailing: string[] = [];
+  for (;;) {
+    if (canonicalAncestorPath(current) === normRecorded) {
+      return trailing.length ? join(normRecorded, ...trailing.reverse()) : normRecorded;
+    }
+    const parent = dirname(current);
+    if (parent === current) return canonicalAncestorPath(path);
+    trailing.push(basename(current));
+    current = parent;
+  }
+}
 function parseRelocatedFrom(raw: unknown): string[] {
   if (!Array.isArray(raw)) return [];
   const seen = new Set<string>();
@@ -392,25 +411,28 @@ function unlinkUnchangedRecord(file: string, expectedRaw: string): boolean {
  * registry record so doctor can verify relocation provenance even after stale
  * pre-upgrade records are unlinked.
  */
-export function recordRelocatedRootProvenance(brainId: string, currentRoot: string, worktreeId: string, oldRoot: string): void {
-  if (!isRootBrainId(brainId) || !isAbsolute(currentRoot) || !isAbsolute(oldRoot)) return;
+export function recordRelocatedRootProvenance(brainId: string, currentRoot: string, worktreeId: string, oldRoot: string): boolean {
+  if (!isRootBrainId(brainId) || !isAbsolute(currentRoot) || !isAbsolute(oldRoot)) return false;
   const normCurrent = safeCanonical(currentRoot);
   const normOld = canonicalAncestorPath(oldRoot);
-  if (normCurrent === normOld) return;
+  if (normCurrent === normOld) return false;
   const directory = registryDirectory();
   const key = createHash('sha256').update(normCurrent).digest('hex');
   const file = join(directory, `${brainId}.${key}.json`);
   let parsed: unknown;
-  try { parsed = JSON.parse(readFileSync(file, 'utf8')); } catch { // silent-read-ok: missing or unreadable target record skips best-effort provenance append (fail-closed)
-    return;
+  try { parsed = JSON.parse(readFileSync(file, 'utf8')); } catch { // silent-read-ok: missing or unreadable target record returns false so caller keeps stale record pending
+    return false;
   }
-  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return;
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return false;
   const rec = parsed as Record<string, unknown>;
-  if (rec.version !== 1 || rec.brain_id !== brainId || rec.worktree_id !== worktreeId) return;
-  const merged = [...new Set([...parseRelocatedFrom(rec.relocated_from), normOld])].slice(-MAX_RELOCATED_FROM_HISTORY);
+  if (rec.version !== 1 || rec.brain_id !== brainId || rec.worktree_id !== worktreeId) return false;
+  const existing = parseRelocatedFrom(rec.relocated_from);
+  if (existing.includes(normOld)) return true;
+  const merged = [...new Set([...existing, normOld])].slice(-MAX_RELOCATED_FROM_HISTORY);
   if (writePrivateRecord(file, JSON.stringify({ ...rec, relocated_from: merged }))) {
-    try { flushDirectory(directory); } catch { /* best-effort */ }
+    flushDirectory(directory);
   }
+  return true;
 }
 export interface BrainManagedRootEntry {
   root: string;
@@ -491,7 +513,7 @@ export function relocateManagedRootRecords(brainId: string, recorded: string, ta
     if (value.version !== 1 || value.brain_id !== brainId || value.datastore === true) continue;
     if (typeof value.root !== 'string' || !isAbsolute(value.root)) continue;
     if (value.worktree_id != null && value.worktree_id !== worktreeId) continue;
-    const normRoot = canonicalAncestorPath(value.root);
+    const normRoot = normalizeRelativeToRecorded(value.root, normRecorded);
     if (!isSameOrUnder(normRecorded, normRoot) || (isSameOrUnder(normRecorded, normTarget) && isSameOrUnder(normTarget, normRoot))) continue;
     const rel = relative(normRecorded, normRoot);
     const nextRoot = rel === '' ? normTarget : join(normTarget, rel);

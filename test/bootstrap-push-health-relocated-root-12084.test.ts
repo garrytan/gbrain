@@ -517,6 +517,9 @@ for (const databaseUrl of backends) {
         const oldChild = join(oldRoot, 'child-source');
         const newRoot = join(base, 'order-new-root');
         const newChild = join(newRoot, 'child-source');
+        // Mirror live relocatePhysicalRoot: oldRoot is an active symlink pointing at newRoot.
+        mkdirSync(newChild, { recursive: true });
+        symlinkSync(newRoot, oldRoot);
 
         const oldParentFile = registryFileFor(brain.brain_id, oldRoot);
         const oldChildFile = registryFileFor(brain.brain_id, oldChild);

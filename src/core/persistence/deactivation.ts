@@ -428,7 +428,7 @@ export async function cleanupRetiredManagedMarkers(engine: BrainEngine): Promise
   // and its reservation are gone. Runs regardless of whether the brain also has prior retired
   // epochs, and unlinks matching child source records before unlinking their parent worktree
   // record so a failed child unlink keeps the parent record for the next rerun.
-  const retireStaleRelocatedRegistryFiles = (recordReadErrors: boolean) => {
+  const retireStaleRelocatedRegistryFiles = async (recordReadErrors: boolean) => {
     if (!canRetireRelocated) return;
     const pendingPaths = new Set(report.pending.map(item => item.path));
     const hostWorktreePaths = new Map(hostWorktreeRows.map(row => [row.worktree_id!, canonical(row.local_path)]));
@@ -460,14 +460,35 @@ export async function cleanupRetiredManagedMarkers(engine: BrainEngine): Promise
         childCandidates.push({ path, value, root: normRoot });
       }
     }
+    if (!parentCandidates.length) return;
+    // Ensure every active target registry file exists on disk BEFORE recording provenance
+    // or unlinking any stale record (zero fencing gap, and guarantees target exists for relocated_from).
+    try {
+      await refreshManagedFilesystemRoots(engine);
+    } catch (error) {
+      for (const parent of parentCandidates) {
+        report.pending.push({ path: parent.path, reason: `target_refresh_failed: ${error instanceof Error ? error.message : String(error)}` });
+      }
+      return;
+    }
     for (const parent of parentCandidates) {
+      let provenanceRecorded = false;
+      try {
+        provenanceRecorded = recordRelocatedRootProvenance(brain.brain_id, parent.currentWorktreePath, parent.worktreeId, parent.root);
+      } catch (error) {
+        report.pending.push({ path: parent.path, reason: `relocated_provenance_failed: ${error instanceof Error ? error.message : String(error)}` });
+        continue;
+      }
+      if (!provenanceRecorded) {
+        report.pending.push({ path: parent.path, reason: 'relocated_provenance_pending' });
+        continue;
+      }
       let allChildrenRemoved = true;
       for (const child of childCandidates) {
         if (!isStrictChildPath(parent.root, child.root) || removedPaths.has(child.path)) continue;
         if (!safeRemove(child.path, child.value)) allChildrenRemoved = false;
       }
       if (allChildrenRemoved && !removedPaths.has(parent.path)) {
-        try { recordRelocatedRootProvenance(brain.brain_id, parent.currentWorktreePath, parent.worktreeId, parent.root); } catch { /* best-effort */ }
         safeRemove(parent.path, parent.value);
       }
     }
@@ -475,7 +496,7 @@ export async function cleanupRetiredManagedMarkers(engine: BrainEngine): Promise
   if (registryListError) report.pending.push({ path: registry, reason: `unreadable: ${registryListError.message}` });
   if (bindingsReadError && brain.enabled && files.length > 0) report.pending.push({ path: registry, reason: `bindings_unreadable: ${bindingsReadError.message}` });
   if (!hasRetired) {
-    retireStaleRelocatedRegistryFiles(true);
+    await retireStaleRelocatedRegistryFiles(true);
     if (report.removed.length) await refreshManagedFilesystemRoots(engine);
     if (report.pending.length) {
       report.state = 'pending';
@@ -520,7 +541,7 @@ export async function cleanupRetiredManagedMarkers(engine: BrainEngine): Promise
       visit(path, typeof value?.root === 'string' ? value.root : null, ours);
     } catch (error) { report.pending.push({ path, reason: `unreadable: ${(error as Error).message}` }); }
   }
-  retireStaleRelocatedRegistryFiles(false);
+  await retireStaleRelocatedRegistryFiles(false);
   for (const root of roots) {
     // A prepared-claim reservation lives beside the checkout and fences it even when the checkout is gone.
     visit(physicalRootReservationPath(root), root, ours);
