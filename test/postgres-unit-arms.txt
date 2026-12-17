@@ -930,6 +930,7 @@ test/persistence-drift-classifier-shadow-6170.test.ts
 test/persistence-drift-classifier.test.ts
 test/persistence-edit-embedding-reuse.test.ts
 test/persistence-effect-claim-loss.test.ts
+test/persistence-embedding-charge-connection-loss.test.ts
 test/persistence-embedding-noop-settle.test.ts
 test/persistence-fast-import-head.test.ts
 test/persistence-file-import.test.ts

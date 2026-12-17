@@ -22,6 +22,9 @@ import { pageBatchChildRequestIds } from './page-batch-id.ts';
 import { EFFECT_FAULT_POINTS, faultPoint } from './fault-points.ts';
 import { asciiLowerSql, edgeTrimSql } from '../edge-whitespace.ts';
 import { requireLegacyPart5Sql } from '../legacy-part5-surface.ts';
+import { classifyItemFailure } from '../item-failure.ts';
+import { transientDatabaseFailure } from './transient-retry.ts';
+import { OperationError } from '../ops/contract.ts';
 
 /**
  * `snapshot` is the publication's final read of the page, including deleted rows, in this transaction.
@@ -402,6 +405,27 @@ export async function completeEffect(engine: Pick<BrainEngine, 'completeEffectRo
 }
 export async function retryEffect(engine: Pick<BrainEngine, 'retryEffectRow'>, effect: PersistenceEffect, reason: string, delayMs = 1000): Promise<void> {
   await engine.retryEffectRow({ id: effect.id, token: effect.execution_token, reason, delayMs });
+}
+const UNPAID_REQUEUE_MS = 5_000;
+/**
+ * Requeues an embedding effect whose claim lost its database connection before the provider was called, without
+ * spending one of the attempts that bound a failing provider: the attempt base moves with the claim's increment.
+ * Returns false for any other failure, which the caller counts as before. While the database is still away the
+ * requeue is tried again for up to 30 s, then thrown to the pass's own connection-loss release.
+ */
+export async function requeuedUnpaidEmbeddingAttempt(engine: Pick<BrainEngine, 'requeueEffectRow'>, effect: PersistenceEffect, error: unknown, signal?: AbortSignal): Promise<boolean> {
+  const code = String((error as { code?: unknown } | null)?.code);
+  const lost = error instanceof OperationError ? code === 'embedding_storage_unavailable'
+    : classifyItemFailure(error).code === 'connection_lost' || /^(08|57P0[123])/.test(code);
+  if (!lost || signal?.aborted) return false;
+  const key = effect.data.embedding_retry_base === undefined ? 'embedding_attempt_base' : 'embedding_retry_base';
+  const data = { ...effect.data, [key]: (effect.data[key] ?? 0) + 1 };
+  const deadline = Date.now() + 30_000;
+  for (let attempt = 0; ; attempt++) {
+    try { await requeueEffect(engine, effect, data, 'database_contention', UNPAID_REQUEUE_MS); return true; }
+    catch (failure) { if (!transientDatabaseFailure(failure) || signal?.aborted || Date.now() >= deadline) throw failure; }
+    await new Promise(resolve => setTimeout(resolve, Math.min(2000, 250 * 2 ** attempt)));
+  }
 }
 /** GBRA-133: the longest a `writer_busy` effect waits before its next claim. */
 export const BUSY_RETRY_MAX_MS = 60_000;
