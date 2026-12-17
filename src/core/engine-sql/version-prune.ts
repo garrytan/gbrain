@@ -36,11 +36,16 @@ export async function countPageVersionRows(exec: Raw, pageId: number): Promise<n
 /**
  * GBRA-217: after a prune, the retained snapshot just before each pruned one has lost its successor (`successor_pruned`,
  * so a remote reader is never shown its reason: the successor's visibility can no longer be checked), and the page has
- * lost history (`version_history_gap_at`, read by valid-time answers).
+ * lost history (`version_history_gap_at`, read by valid-time answers). The kept and the pruned ids are read once, in id
+ * order: a `max(id)` per pruned id walks every older row, deleted ones included, so it is quadratic in a long history.
  */
 export async function markPrunedHistory(tx: Raw, pageId: number, pruned: number[]): Promise<void> {
   if (!pruned.length) return;
   await tx.executeRaw(`UPDATE page_versions SET successor_pruned = true WHERE page_id = $1 AND id IN (
-      SELECT (SELECT max(k.id) FROM page_versions k WHERE k.page_id = $1 AND k.id < d.id) FROM unnest($2::int[]) AS d(id))`, [pageId, pruned]);
+      SELECT prev FROM (
+        SELECT kept, max(id) FILTER (WHERE kept) OVER (ORDER BY id, kept ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) AS prev
+          FROM (SELECT k.id, true AS kept FROM page_versions k WHERE k.page_id = $1
+                UNION ALL SELECT d.id, false FROM unnest($2::int[]) AS d(id)) ids) marked
+      WHERE NOT kept AND prev IS NOT NULL)`, [pageId, pruned]);
   await tx.executeRaw('UPDATE pages SET version_history_gap_at = now() WHERE id = $1', [pageId]);
 }
