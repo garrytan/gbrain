@@ -40,6 +40,13 @@
  * scans every link in scope, so the op runs it under a statement deadline.
  * On Postgres 16 with 200k pages and 985k links a brain-wide ranking took
  * about 3 s locally and remotely.
+ *
+ * Every test against `readable` is a semi-join (`IN (SELECT id FROM readable)`), never a join: a materialized CTE
+ * has no statistics, so the planner multiplied the estimate of each join to it. With 160k pages and 1.6M links
+ * the largest estimate was 4x10^14 rows; the planner sorted the links on disk four times and spilled the edge
+ * aggregate (8.8 s, against 3.8 s as semi-joins, same rows). The remote origin check is the same test, which Postgres
+ * hashes once: as a correlated EXISTS inside the OR it scanned `readable` once per link with an origin, and a remote
+ * ranking of that brain ran past the statement deadline (4.0 s with both changes).
  */
 import { renderFragment, sqlFragment, trustedSql, type SqlFragment } from './fragment.ts';
 import { entityTypePredicateSql, type EntityTypeFilter } from '../schema-pack/entity-types.ts';
@@ -123,7 +130,7 @@ export function rankEntitiesStatement(opts: RankEntitiesStatementOpts): { text: 
   const mentions = opts.includeMentions ? sqlFragment`` : sqlFragment` AND l.link_source IS DISTINCT FROM 'mentions'`;
   const linkType = opts.linkType !== undefined ? sqlFragment` AND l.link_type = ${opts.linkType}` : sqlFragment``;
   const origin = opts.remote
-    ? sqlFragment` AND (l.origin_page_id IS NULL OR EXISTS (SELECT 1 FROM readable og WHERE og.id = l.origin_page_id))`
+    ? sqlFragment` AND (l.origin_page_id IS NULL OR l.origin_page_id IN (SELECT id FROM readable))`
     : sqlFragment` AND NOT EXISTS (SELECT 1 FROM pages og WHERE og.id = l.origin_page_id AND NOT ${trustedSql(rederiveHiddenSql('pages', 'og'))})`;
   const key = trustedSql(RANK_KEYS[opts.direction]);
   return renderFragment(sqlFragment`
@@ -133,8 +140,7 @@ export function rankEntitiesStatement(opts: RankEntitiesStatementOpts): { text: 
     retired AS MATERIALIZED (
       SELECT rp.id, rp.source_id, ${trustedSql(REDIRECT_TARGET_SQL)} AS target_slug
         FROM pages rp
-        JOIN readable rv ON rv.id = rp.id
-       WHERE ${trustedSql(retiredPageSql('rp'))}
+       WHERE rp.id IN (SELECT id FROM readable) AND ${trustedSql(retiredPageSql('rp'))}
     ),
     chain AS (
       SELECT r.id AS start_id, r.source_id, r.target_slug, 1 AS hop FROM retired r WHERE r.target_slug <> ''
@@ -149,26 +155,23 @@ export function rankEntitiesStatement(opts: RankEntitiesStatementOpts): { text: 
       SELECT DISTINCT ON (c.start_id) c.start_id AS retired_id, t.id AS target_id
         FROM chain c
         JOIN pages t ON t.source_id = c.source_id AND t.slug = c.target_slug
-        JOIN readable tv ON tv.id = t.id
-       WHERE t.id <> c.start_id AND NOT ${trustedSql(retiredPageSql('t'))}
+       WHERE t.id IN (SELECT id FROM readable) AND t.id <> c.start_id AND NOT ${trustedSql(retiredPageSql('t'))}
        ORDER BY c.start_id, c.hop
     ),
     ident AS MATERIALIZED (
       SELECT ei.page_id AS member_id, c.page_id AS target_id
         FROM entity_identities ei
         JOIN entity_identities c ON c.entity_id = ei.entity_id AND c.canonical
-        JOIN readable mv ON mv.id = ei.page_id
-        JOIN readable cv ON cv.id = c.page_id
-       WHERE ei.established_by IN ('dedupe:confirm', 'dedupe:auto') AND ei.page_id <> c.page_id
+       WHERE ei.page_id IN (SELECT id FROM readable) AND c.page_id IN (SELECT id FROM readable)
+         AND ei.established_by IN ('dedupe:confirm', 'dedupe:auto') AND ei.page_id <> c.page_id
     ),
     folded AS (
       SELECT COALESCE(ff.target_id, l.from_page_id) AS src, COALESCE(ft.target_id, l.to_page_id) AS dst, l.link_type
         FROM links l
-        JOIN readable a ON a.id = l.from_page_id
-        JOIN readable b ON b.id = l.to_page_id
         LEFT JOIN fold ff ON ff.retired_id = l.from_page_id
         LEFT JOIN fold ft ON ft.retired_id = l.to_page_id
        WHERE l.from_page_id <> l.to_page_id
+         AND l.from_page_id IN (SELECT id FROM readable) AND l.to_page_id IN (SELECT id FROM readable)
          AND ${trustedSql(rankingLinkSql('l'))}${mentions}${linkType}${origin}
     ),
     edges AS MATERIALIZED (
