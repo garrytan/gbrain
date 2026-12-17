@@ -358,6 +358,10 @@ export function wasPreviewApprovalSuppressed(engine: unknown): boolean {
   return typeof engine === 'object' && engine !== null && suppressedPreviewApprovals.has(engine);
 }
 
+export function resetPreviewApprovalSuppressed(engine: unknown): void {
+  if (typeof engine === 'object' && engine !== null) suppressedPreviewApprovals.delete(engine);
+}
+
 export function unwrapReadOnlyEngine(engine: BrainEngine): BrainEngine {
   return ((engine as unknown as Record<symbol, BrainEngine | undefined>)[READ_ONLY_UNWRAP]) ?? engine;
 }
@@ -441,7 +445,7 @@ export function createReadOnlyEngine(
   reason: string,
   opts?: ReadOnlyEngineOptions,
 ): BrainEngine {
-  const allowApproval = opts?.allowPreviewApprovalWrite === true;
+  const allowApproval = opts?.allowPreviewApprovalWrite === true && (!isReadOnlyEngine(engine) || allowsPreviewApprovalWrite(engine));
   if (isReadOnlyEngine(engine) && !opts?.onViolation && allowsPreviewApprovalWrite(engine) === allowApproval) return engine;
   const base = unwrapReadOnlyEngine(engine);
 

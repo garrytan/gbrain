@@ -2521,7 +2521,7 @@ async function connectCliOnlyEngine(command: string, args: string[]): Promise<Br
   const serveStatusEligible = !!serveStatus?.statusModeEligible(args, (dbMarkerBrainId() ?? 'host') === 'host');
   const preConnectReason = serveStatusEligible ? serveStatus!.preConnectStatusReason() : null;
   if (preConnectReason) {
-    await serveStatus!.runStatusModeServe(preConnectReason, null, args, () => connectEngineForServe(ENGINE_CONNECT_HOOKS));
+    await serveStatus!.runStatusModeServe(preConnectReason, null, args, () => connectEngineForServe(ENGINE_CONNECT_HOOKS, withCliReadOnlyConnectOpts(undefined, command, args, getCliOptions().rawDryRun, loadConfig()?.engine)));
     return null;
   }
   try {
@@ -2568,7 +2568,7 @@ async function connectCliOnlyEngine(command: string, args: string[]): Promise<Br
     }
     const connectStatusReason = serveStatusEligible ? serveStatus!.statusReasonForError(serveConnectError) : null;
     if (connectStatusReason) {
-      await serveStatus!.runStatusModeServe(connectStatusReason, serveConnectError, args, () => connectEngineForServe(ENGINE_CONNECT_HOOKS));
+      await serveStatus!.runStatusModeServe(connectStatusReason, serveConnectError, args, () => connectEngineForServe(ENGINE_CONNECT_HOOKS, withCliReadOnlyConnectOpts(undefined, command, args, getCliOptions().rawDryRun, loadConfig()?.engine)));
       return null;
     }
     if (command === 'serve' &&
@@ -2664,7 +2664,7 @@ async function dispatchReadOnlyCommand(engine: BrainEngine, command: string, arg
 import { buildGatewayConfig } from '../core/ai/build-gateway-config.ts';
 export { buildGatewayConfig };
 import { connectEngineForServe, liveServeWaitMsForCliCommand, noBrainError, retryOnLiveServeLock, takeStartupConfigSnapshot, type EngineConnectHooks, type EngineConnectOptions } from '../core/engine-connect.ts';
-import { createReadOnlyEngine, isReadOnlyEngine } from '../core/read-only-engine.ts';
+import { isReadOnlyEngine } from '../core/read-only-engine.ts';
 import { hasCliPreviewOrDryRunFlag, withCliReadOnlyConnectOpts } from '../core/cli-read-only.ts';
 
 /**
@@ -2700,13 +2700,13 @@ async function connectMountEngine(brainId: string, opts?: EngineConnectOptions):
     configureGateway(buildGatewayConfig(config));
   }
   const { loadRegistry } = await import('../core/brain-registry.ts'); const registry = loadRegistry(); const cap = (process.argv.includes('--no-retry-connect') || process.env.GBRAIN_NO_RETRY_CONNECT === '1') ? 0 : opts?.liveServeWaitMs;
-  const handle = await retryOnLiveServeLock((ms) => registry.getBrain(brainId, { ...(cap === undefined ? {} : { closingWaitCapMs: ms }), ...(opts?.readOnly ? { readOnly: true } : {}) }), cap ?? 0);
+  const handle = await retryOnLiveServeLock((ms) => registry.getBrain(brainId, { ...(cap === undefined ? {} : { closingWaitCapMs: ms }), ...(opts?.readOnly ? { readOnly: true } : {}), ...(opts?.allowPreviewApprovalWrite ? { allowPreviewApprovalWrite: true } : {}) }), cap ?? 0);
   activeBrainId = brainId;
   // Fixup (PR #4186): mark this specific engine as a mount engine so
   // makeContext's DB-plane fallback (see MOUNT_ENGINES above) never re-merges
   // a mount's config into the caller's context, regardless of what other
   // engine — host or another mount — this process may also be holding.
-  const out = opts?.readOnly ? createReadOnlyEngine(handle.engine, 'mount:read_only', opts.allowPreviewApprovalWrite ? { allowPreviewApprovalWrite: true } : undefined) : handle.engine;
+  const out = handle.engine;
   MOUNT_ENGINES.add(out); SELECTED_CONFIG_BY_ENGINE.set(out, handle.config); return out;
 }
 
@@ -2719,7 +2719,7 @@ async function connectEngine(opts?: EngineConnectOptions): Promise<BrainEngine> 
   // and the search-dashboard path), so routing lands here once.
   const { resolveBrainId } = await import('../core/brain-resolver.ts');
   const cliOpts = getCliOptions(), brainId = resolveBrainId(cliOpts.brain);
-  if (brainId !== 'host') { const mOpts = withCliReadOnlyConnectOpts(opts, dispatchedCommand, dispatchedArgs, cliOpts.rawDryRun); if (!mOpts?.oneShotRead) (await import('./capacity-shared-cache.ts')).enableCliSharedCapacityCache(); return exitOnRepairFailed(() => connectMountEngine(brainId, mOpts)); }
+  if (brainId !== 'host') { const mountKind = (await import('../core/brain-registry.ts')).loadMounts().find((m) => m.id === brainId)?.engine; const mOpts = withCliReadOnlyConnectOpts(opts, dispatchedCommand, dispatchedArgs, cliOpts.rawDryRun, mountKind); if (!mOpts?.oneShotRead) (await import('./capacity-shared-cache.ts')).enableCliSharedCapacityCache(); return exitOnRepairFailed(() => connectMountEngine(brainId, mOpts)); }
 
   const config = loadConfig();
   if (!config) {

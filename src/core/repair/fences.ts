@@ -54,6 +54,7 @@ import { loadApprovedSet, previewChangedError, previewHash, retireAfterLastItem,
 import { readGitSourceHolds, recordFenceHoldRepair } from '../persistence/sync-holds.ts';
 import { attemptStore } from '../fence-repair/attempts.ts';
 import { listFenceCandidates, runFenceCensus, type FenceCandidate } from '../fence-repair/census.ts';
+import { withReadOnlyCensusScope } from '../fence-repair/census-store.ts';
 import { fenceRepairLlmEnabled, readFenceRepairCaps } from '../fence-repair/config.ts';
 import { mergedReceipt } from '../fence-repair/merge.ts';
 import { FENCE_REASONS } from '../fence-repair/reasons.ts';
@@ -248,10 +249,12 @@ export const fencesRepair: RepairHandler = {
       return { items, preview_hash: opts.expect, residuals: {}, llm: { usd: items.reduce((sum, i) => sum + (i.llm_usd ?? 0), 0), cap_remaining_usd: s.llmEnabled ? s.dayRemaining : 0 } };
     }
     const now = Date.now();
-    const runs = await runFenceCensus(engine, { sourceIds: scope.source_ids, deadline: Math.min(now + SCAN_MS(), opts?.deadline ?? Infinity) });
-    const sources = new Map<string, FenceSource | null>();
-    for (const id of scope.source_ids) sources.set(id, await loadFenceSource(engine, id, { remote: opts?.remote !== false }));
-    const found = await listFenceCandidates(engine, scope.source_ids);
+    const { runs, sources, found } = await withReadOnlyCensusScope(engine, async () => {
+      const r = await runFenceCensus(engine, { sourceIds: scope.source_ids, deadline: Math.min(now + SCAN_MS(), opts?.deadline ?? Infinity) });
+      const sMap = new Map<string, FenceSource | null>();
+      for (const id of scope.source_ids) sMap.set(id, await loadFenceSource(engine, id, { remote: opts?.remote !== false }));
+      return { runs: r, sources: sMap, found: await listFenceCandidates(engine, scope.source_ids) };
+    });
     const { extra, unknown } = await extraCandidates(engine, scope, selection, found, sources);
     const candidates = rotate([...found, ...extra].filter(cand => selected(cand, selection)), c => rotationKey({ source_id: c.source_id, key: c.key }),
       opts?.apply ? await rotationAfter(engine, ROTATION_OP, scope.brain_id) : null);

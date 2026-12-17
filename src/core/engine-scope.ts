@@ -25,7 +25,7 @@ export function withEngineScope<T>(engine: object, fn: () => T): T {
 /** True when the current scope differs in read-only mode or (in an embedded process) targets another engine: the entry point re-enters itself in `engine`'s scope. */
 export function needsEngineScope(engine: object): boolean {
   const current = scope.getStore();
-  if (current !== undefined && isReadOnlyEngine(current) !== isReadOnlyEngine(engine)) return true;
+  if (isReadOnlyEngine(current) !== isReadOnlyEngine(engine)) return true;
   return processHasEmbeddedEngines() && (current === undefined || (current !== engine && engineKey(current) !== engineKey(engine)));
 }
 

@@ -28,6 +28,7 @@ import type { BrainEngine } from './engine.ts';
 import type { EngineConfig } from './types.ts';
 import { GBrainError } from './types.ts';
 import { recordSchemaVersionIfKnown } from './migrate-pending.ts';
+import { createReadOnlyEngine } from './read-only-engine.ts';
 import { withPgliteClosingWaitCap } from './pglite-lifecycle.ts';
 import { loadConfig, type GBrainConfig, gbrainPath } from './config.ts';
 
@@ -335,7 +336,12 @@ export class BrainRegistry {
    * Resolve a brain id to a connected handle. Returns the host brain for
    * `id === 'host'` (or undefined). Throws UnknownBrainError for unknown ids.
    */
-  async getBrain(id: string | undefined | null, opts?: { closingWaitCapMs?: number; readOnly?: boolean }): Promise<BrainHandle> {
+  private wrapReadOnlyHandle(handle: BrainHandle, opts?: { readOnly?: boolean; allowPreviewApprovalWrite?: boolean }): BrainHandle {
+    if (opts?.readOnly !== true) return handle;
+    return { ...handle, engine: createReadOnlyEngine(handle.engine, 'registry:read_only', opts.allowPreviewApprovalWrite ? { allowPreviewApprovalWrite: true } : undefined) };
+  }
+
+  async getBrain(id: string | undefined | null, opts?: { closingWaitCapMs?: number; readOnly?: boolean; allowPreviewApprovalWrite?: boolean }): Promise<BrainHandle> {
     const resolved = id && id.length > 0 ? id : HOST_BRAIN_ID;
     if (resolved === HOST_BRAIN_ID) return this.getDefaultBrain(opts);
 
@@ -343,12 +349,12 @@ export class BrainRegistry {
     const cache = ro ? this.readOnlyHandles : this.handles;
     const inflightMap = ro ? this.pendingReadOnly : this.pending;
     const cached = cache.get(resolved);
-    if (cached) return cached;
+    if (cached) return this.wrapReadOnlyHandle(cached, opts);
 
     // Dedup concurrent init: if two callers race on the same id, only one
     // engine construction fires per access mode.
     const inflight = inflightMap.get(resolved);
-    if (inflight) return inflight;
+    if (inflight) return this.wrapReadOnlyHandle(await inflight, opts);
 
     const mount = this.mounts.get(resolved);
     if (!mount) throw new UnknownBrainError(resolved, this.listBrainIds());
@@ -358,7 +364,7 @@ export class BrainRegistry {
     try {
       const handle = await promise;
       cache.set(resolved, handle);
-      return handle;
+      return this.wrapReadOnlyHandle(handle, opts);
     } finally {
       inflightMap.delete(resolved);
     }
@@ -368,14 +374,14 @@ export class BrainRegistry {
    * Return the host brain handle (from ~/.gbrain/config.json). Lazy-
    * initialized so callers that only touch mounts don't require host config.
    */
-  async getDefaultBrain(opts?: { closingWaitCapMs?: number; readOnly?: boolean }): Promise<BrainHandle> {
+  async getDefaultBrain(opts?: { closingWaitCapMs?: number; readOnly?: boolean; allowPreviewApprovalWrite?: boolean }): Promise<BrainHandle> {
     if (opts?.readOnly === true) {
-      if (this.readOnlyHostHandle) return this.readOnlyHostHandle;
-      if (this.pendingReadOnlyHost) return this.pendingReadOnlyHost;
+      if (this.readOnlyHostHandle) return this.wrapReadOnlyHandle(this.readOnlyHostHandle, opts);
+      if (this.pendingReadOnlyHost) return this.wrapReadOnlyHandle(await this.pendingReadOnlyHost, opts);
       this.pendingReadOnlyHost = this.initHostBrain(opts);
       try {
         this.readOnlyHostHandle = await this.pendingReadOnlyHost;
-        return this.readOnlyHostHandle;
+        return this.wrapReadOnlyHandle(this.readOnlyHostHandle, opts);
       } finally {
         this.pendingReadOnlyHost = null;
       }

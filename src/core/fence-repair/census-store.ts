@@ -21,6 +21,7 @@
  * their source incarnation lives (`purgeStaleCheckpoints`); trend rows age
  * out with it, which is all a 7-day trend needs.
  */
+import { AsyncLocalStorage } from 'node:async_hooks';
 import type { BrainEngine } from '../engine.ts';
 import { isReadOnlyEngine } from '../read-only-engine.ts';
 import type { FenceSection, FenceKind, FenceTier } from './types.ts';
@@ -95,13 +96,38 @@ interface ReadOnlyCensusOverlay {
   cleared: Map<string, Set<'page' | 'file'>>;
 }
 
+const readOnlyOverlayScope = new AsyncLocalStorage<{ engine: object; overlay: ReadOnlyCensusOverlay }>();
 const readOnlyOverlays = new WeakMap<object, ReadOnlyCensusOverlay>();
+
+function emptyOverlay(): ReadOnlyCensusOverlay {
+  return { scans: new Map(), upserts: new Map(), cleared: new Map() };
+}
+
+/**
+ * Runs a read-only fence census + candidate read inside a fresh per-call in-memory
+ * overlay so concurrent requests on a long-lived read-only server never share or
+ * retain stale census state across runs.
+ */
+export function withReadOnlyCensusScope<T>(engine: Exec, fn: () => Promise<T>): Promise<T> {
+  if (!isReadOnlyEngine(engine)) return fn();
+  return readOnlyOverlayScope.run({ engine, overlay: emptyOverlay() }, fn);
+}
+
+/** Resets any unscoped fallback overlay at the start of a standalone read-only census run. */
+export function resetReadOnlyCensusOverlay(engine: Exec): void {
+  if (!isReadOnlyEngine(engine)) return;
+  const scoped = readOnlyOverlayScope.getStore();
+  if (scoped && scoped.engine === engine) return;
+  readOnlyOverlays.set(engine, emptyOverlay());
+}
 
 function overlayFor(engine: Exec): ReadOnlyCensusOverlay | null {
   if (!isReadOnlyEngine(engine)) return null;
+  const scoped = readOnlyOverlayScope.getStore();
+  if (scoped && scoped.engine === engine) return scoped.overlay;
   let overlay = readOnlyOverlays.get(engine);
   if (!overlay) {
-    overlay = { scans: new Map(), upserts: new Map(), cleared: new Map() };
+    overlay = emptyOverlay();
     readOnlyOverlays.set(engine, overlay);
   }
   return overlay;

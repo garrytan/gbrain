@@ -14,8 +14,9 @@
  *    databases untouched (no migrations applied, no rows mutated, no catalog drift).
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
+import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { PGlite } from '@electric-sql/pglite';
@@ -44,7 +45,9 @@ import {
 import { hasCliPreviewOrDryRunFlag, isCliReadOnlyConnect, withCliReadOnlyConnectOpts } from '../src/core/cli-read-only.ts';
 import { WRITE_MEMBERS } from '../src/core/rust-engine/member-access.ts';
 import { runFenceCensus } from '../src/core/fence-repair/census.ts';
-import { readCandidateRecords } from '../src/core/fence-repair/census-store.ts';
+import { clearCandidateParts, readCandidateRecords, upsertCandidatePart, withReadOnlyCensusScope } from '../src/core/fence-repair/census-store.ts';
+import { BrainRegistry } from '../src/core/brain-registry.ts';
+import { runRepairCommand } from '../src/commands/repair.ts';
 import { loadApprovedSet, saveApprovedSet } from '../src/core/persistence/preview-approval.ts';
 import { runCorrect } from '../src/core/rules/correct.ts';
 import { submitPurgeFactMutation } from '../src/core/facts/purge.ts';
@@ -666,9 +669,26 @@ for (const kind of testBackends()) {
       expect(typeof salt).toBe('string');
       expect(salt.length).toBeGreaterThan(0);
 
-      // needsEngineScope must re-enter when read-only polarity flips even on the same underlying engine
+      // needsEngineScope must re-enter when unscoped or when read-only polarity flips even on the same underlying engine
+      expect(needsEngineScope(guarded)).toBe(true);
+      expect(needsEngineScope(engine)).toBe(false);
       expect(withEngineScope(engine, () => needsEngineScope(guarded))).toBe(true);
       expect(withEngineScope(guarded, () => needsEngineScope(engine))).toBe(true);
+
+      // createReadOnlyEngine must be monotonic: re-wrapping a strict proxy cannot escalate to allowPreviewApprovalWrite
+      const escalated = createReadOnlyEngine(guarded, kind + ':escalate-attempt', { allowPreviewApprovalWrite: true });
+      expect(allowsPreviewApprovalWrite(escalated)).toBe(false);
+      const escHash = 'c'.repeat(64);
+      await saveApprovedSet(escalated, { command: 'stale-atoms', hash: escHash }, [{ slug: 'z' }]);
+      await expect(loadApprovedSet(engine, { command: 'stale-atoms', hash: escHash, previewCommand: 'gbrain repair stale-atoms' })).rejects.toThrow(/preview changed/i);
+
+      // beginSnapshotRead on a read-only engine must force readOnly: true even when passed { readOnly: false }
+      const snapRo = await guarded.transaction(async tx => {
+        await tx.beginSnapshotRead({ readOnly: false });
+        const [row] = await tx.executeRaw<{ ro: string }>("SELECT current_setting('transaction_read_only') AS ro");
+        return row?.ro;
+      });
+      expect(snapRo).toBe('on');
 
       // Lock-option, default-locking, raw-getter, and write-classified reads must fail closed
       const lockProbe = createReadOnlyEngine(engine, kind + ':lock-probe');
@@ -708,17 +728,55 @@ for (const kind of testBackends()) {
       await engine.putPage(malformedSlug, {
         type: 'note',
         title: 'Broken Fence Probe',
-        compiled_truth: ['## Facts', '', '<!--- gbrain:facts:begin -->', '| 1 | Synthetic fact | fact | 1.0 | private | medium | 2026-01-01 |  | call |  |', '<!--- gbrain:facts:end -->', ''].join('\n'),
+        compiled_truth: ['## Facts', '', '<!--- gbrain:facts:begin -->', '| # | claim | kind | confidence | visibility | notability | valid_from | valid_until | source | context |', '|---|-------|------|------------|------------|------------|------------|-------------|--------|---------|', '| 1 | Synthetic fact | fact | 1.0 | private | medium | 2026-01-01 |  | call |  |', '', ''].join('\n'),
         timeline: '',
       });
       const ckptBefore = await engine.executeRaw<{ n: number }>('SELECT count(*)::int AS n FROM op_checkpoints');
-      const censusRes = await runFenceCensus(guarded, { sourceIds: ['default'], deadline: Date.now() + 10_000 });
-      expect(censusRes.length).toBeGreaterThan(0);
-      expect(censusRes.every(r => r.complete)).toBe(true);
-      const candidates = await readCandidateRecords(guarded, ['default']);
+      const candidates = await withReadOnlyCensusScope(guarded, async () => {
+        const censusRes = await runFenceCensus(guarded, { sourceIds: ['default'], deadline: Date.now() + 10_000 });
+        expect(censusRes.length).toBeGreaterThan(0);
+        expect(censusRes.every(r => r.complete)).toBe(true);
+        return readCandidateRecords(guarded, ['default']);
+      });
       expect(candidates.some(c => c.key === malformedSlug)).toBe(true);
+      // Overlay is per-scope: outside the completed scope, live DB has zero leaked candidate rows
+      expect((await readCandidateRecords(guarded, ['default'])).some(c => c.key === malformedSlug)).toBe(false);
+      // Overlay clearCandidateParts hides DB part in memory without mutating op_checkpoints, and stays isolated per scope
+      const [srcRow] = await engine.executeRaw<{ incarnation: string }>("SELECT incarnation::text AS incarnation FROM sources WHERE id = 'default'");
+      const testIds = { sourceId: 'default', incarnation: srcRow!.incarnation, key: 'notes/ro-clear-probe' };
+      const samplePage = { tier: 'llm' as const, reasons: ['no_header'], location: null, sha256: '1'.repeat(64), checked_at: new Date().toISOString(), page_id: 1, updated_at: new Date().toISOString(), content_hash: null, source_path: null };
+      const sampleFile = { tier: 'llm' as const, reasons: ['no_header'], location: null, sha256: '2'.repeat(64), checked_at: new Date().toISOString(), path: 'notes/ro-clear-probe.md', mtime_ms: 1 };
+      await upsertCandidatePart(engine, testIds, 'page', samplePage);
+      await upsertCandidatePart(engine, testIds, 'file', sampleFile);
+      try {
+        await withReadOnlyCensusScope(guarded, async () => {
+          await clearCandidateParts(guarded, { sourceId: testIds.sourceId, incarnation: testIds.incarnation }, 'page', [testIds.key]);
+          const roRows = await readCandidateRecords(guarded, ['default']);
+          const hit = roRows.find(r => r.key === testIds.key);
+          expect(hit?.page).toBeUndefined();
+          expect(hit?.file).toBeDefined();
+        });
+        const freshScopeRows = await withReadOnlyCensusScope(guarded, () => readCandidateRecords(guarded, ['default']));
+        expect(freshScopeRows.find(r => r.key === testIds.key)?.page).toBeDefined();
+      } finally {
+        await clearCandidateParts(engine, { sourceId: testIds.sourceId, incarnation: testIds.incarnation }, 'page', [testIds.key]);
+        await clearCandidateParts(engine, { sourceId: testIds.sourceId, incarnation: testIds.incarnation }, 'file', [testIds.key]);
+      }
       const ckptAfterCensus = await engine.executeRaw<{ n: number }>('SELECT count(*)::int AS n FROM op_checkpoints');
       expect(Number(ckptAfterCensus[0]?.n)).toBe(Number(ckptBefore[0]?.n));
+
+      // runRepairCommand on a strict read-only engine reports approval_persisted: false and approval_note in JSON output
+      const origLog = console.log;
+      const repairOut: string[] = [];
+      console.log = (...a: unknown[]) => { repairOut.push(a.map(String).join(' ')); };
+      try {
+        await runRepairCommand(guarded, ['fences', '--source', 'default', '--json']);
+      } finally {
+        console.log = origLog;
+      }
+      const repairJson = JSON.parse(repairOut.join('\n')) as { approval_persisted?: boolean; approval_note?: string };
+      expect(repairJson.approval_persisted).toBe(false);
+      expect(repairJson.approval_note).toContain('--dry-run');
 
       // Strict read-only engine suppresses saveApprovedSet and marks suppression; repair-preview boundary allows only saveApprovedSet
       const strictHash = 'a'.repeat(64);
@@ -757,11 +815,27 @@ for (const kind of testBackends()) {
       });
       expect(purgeStatusRes).toMatchObject({ dry_run: true, action: 'purge_fact', status: true, request_id: '00000000-0000-0000-0000-000000000009' });
 
-      // delta with session_id on a read-only engine must not emit degraded_reason: 'session_state'
+      // delta with session_id on a read-only engine reports cursor_persisted: false without false session_state degradation
       const deltaSessionRes = await dispatchToolCall(guarded, 'delta', { session_id: 'ro-delta-sess-1' }, { sourceId: 'default', remote: false });
       expect(deltaSessionRes.isError ?? false).toBe(false);
       const deltaSessionBody = JSON.parse(deltaSessionRes.content[0]!.text);
       expect(deltaSessionBody.degraded_reason).toBeUndefined();
+      expect(deltaSessionBody.cursor_persisted).toBe(false);
+      expect(JSON.stringify(deltaSessionRes)).toContain('read-only');
+
+      // BrainRegistry.getBrain({ readOnly: true }) returns a fail-closed read-only engine without registering a chat-usage sink
+      if (kind === 'pglite') {
+        const mountTmp = mkdtempSync(join(tmpdir(), 'gbrain-ro-mount-'));
+        const reg = new BrainRegistry([{ id: 'ro-mount', path: mountTmp, engine: 'pglite', database_path: join(mountTmp, 'db'), enabled: true }]);
+        try {
+          const handle = await reg.getBrain('ro-mount', { readOnly: true });
+          expect(isReadOnlyEngine(handle.engine)).toBe(true);
+          expect(() => handle.engine.putPage('notes/blocked-mount', { type: 'note', title: 'X', compiled_truth: 'x', timeline: '' })).toThrow(ReadOnlyEngineViolationError);
+        } finally {
+          await reg.disconnectAll();
+          rmSync(mountTmp, { recursive: true, force: true });
+        }
+      }
 
       // connectionManager proxy allows metadata methods and blocks raw pool escapes
       const fakeCm = {

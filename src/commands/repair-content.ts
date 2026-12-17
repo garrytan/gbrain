@@ -23,6 +23,7 @@ import { clearHealthMemo } from '../core/health-memo.ts';
 import { resolveRepairScope } from '../core/repair/core.ts';
 import { CONTENT_REPAIR_KINDS, contentLaneArgv, parseContentLaneExpect, runContentLane } from '../core/repair/content-lane.ts';
 import { repairMaySpend, repairSpec } from '../core/repair/registry.ts';
+import { resetPreviewApprovalSuppressed, wasPreviewApprovalSuppressed } from '../core/read-only-engine.ts';
 import { renderRepairResult } from './repair.ts';
 
 export interface RepairContentArgs { apply: boolean; json: boolean; diff: boolean; noLlm: boolean; noEmbed: boolean; source?: string; expect?: string; maxUsd?: number;
@@ -33,13 +34,17 @@ export async function runRepairContentCommand(engine: BrainEngine, args: RepairC
   const preview = contentLaneArgv({ source: args.source, only: args.only, skip: args.skip, noLlm: args.noLlm, maxLlmUsd: args.maxUsd });
   const expect = args.expect === undefined ? undefined : parseContentLaneExpect(args.expect, kinds, [...preview, '--json']);
   const scope = await resolveRepairScope(engine, args.source);
+  if (!args.apply) resetPreviewApprovalSuppressed(engine);
   const lane = await runContentLane(engine, scope, { apply: args.apply, kinds, only: args.only, skip: args.skip, expect, noLlm: args.noLlm, maxLlmUsd: args.maxUsd,
     limit: args.limit, noEmbed: args.noEmbed, sourceFlag: args.source });
   if (args.apply) clearHealthMemo(engine);
   const paidKinds = lane.kinds.filter(kind => repairMaySpend(repairSpec(kind), args.noEmbed));
+  const approvalSuppressed = !args.apply && wasPreviewApprovalSuppressed(engine);
+  const approvalNote = '--dry-run did not persist an approval set; re-run without --dry-run before running --apply --expect <hash>.';
   if (args.json) {
     console.log(JSON.stringify({ lane: 'content', scope, mode: lane.mode, kinds: lane.kinds, results: lane.results.map(result => ({ ...result, paid: paidKinds.includes(result.kind) })),
-      preview_hashes: lane.preview_hashes, cost: lane.cost, stopped: lane.stopped, failed: lane.failed, paid_kinds: paidKinds, apply_command: lane.apply_command }, null, 2));
+      preview_hashes: lane.preview_hashes, cost: lane.cost, stopped: lane.stopped, failed: lane.failed, paid_kinds: paidKinds, apply_command: lane.apply_command,
+      ...(approvalSuppressed ? { approval_persisted: false, approval_note: approvalNote } : {}) }, null, 2));
   } else {
     console.log(`Scope: brain ${scope.brain_id}; sources ${scope.source_ids.join(', ') || '(none)'}; lane content (${lane.kinds.join(', ')})`);
     for (const result of lane.results) console.log(renderRepairResult(result, { diff: args.diff }));
@@ -49,6 +54,7 @@ export async function runRepairContentCommand(engine: BrainEngine, args: RepairC
     for (const stop of lane.stopped) console.log(`  ${stop.kind} STOPPED (${stop.reason}): ${stop.message}`);
     if (lane.failed.length) console.log(`  ${lane.failed.length} item(s) refused and left unchanged (${lane.failed.map(f => `${f.kind} ${f.item}`).join(', ')}); the next full scan retries them.`);
     if (lane.mode === 'dry_run') console.log(`  apply: ${lane.apply_command}`);
+    if (approvalSuppressed) console.log(`Note: ${approvalNote}`);
   }
   if (lane.stopped.length || lane.failed.length) setCliExitVerdict(1);
 }
