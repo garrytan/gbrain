@@ -2848,6 +2848,42 @@ for (const backend of testBackends()) {
           }]);
           expect(heldDi.length).toBe(1);
         });
+
+        // (12) Pass 19: private fact whose origin was renamed to a private page (and old slug reused as public) stays held under private_facts grant
+        await engine.putPage('notes/reused-pub-p19', {
+          title: 'Reused Public P19',
+          type: 'note',
+          compiled_truth: 'Reused public page.',
+          timeline: '',
+          frontmatter: { visibility: 'world' },
+        }, { sourceId: 'default' });
+        await engine.executeRaw(
+          "INSERT INTO slug_rename_history (source_id, old_slug, new_slug) VALUES ('default', 'notes/reused-pub-p19', 'notes/p12-secret-entity')",
+        );
+        const rnOrigFact = await engine.transaction(tx => withWriteTrust(tx, { tier: 'operator_curated', origin: { channel: 'cli:remember' } }, () =>
+          tx.insertFact({
+            entity_slug: 'people/plain-p10',
+            fact: 'P19_RENAMED_ORIGIN_PRIVATE_CLAIM',
+            source: 'mcp:put_page',
+            source_session: 'put_page:notes/reused-pub-p19',
+            visibility: 'private',
+          }, { source_id: 'default' })));
+        await engine.executeRaw("UPDATE facts SET source_markdown_slug = 'people/plain-p10', row_num = 53 WHERE id = $1", [Number(rnOrigFact.id)]);
+        await withCallerAccess({
+          identity: ['member:alice-example'],
+          hidePrivate: true,
+          restricted: true,
+          privateFactSources: ['default'],
+        }, async () => {
+          const heldRn = await engine.listHeldFenceCells([{
+            sourceId: 'default',
+            slug: 'people/plain-p10',
+            rowNum: 53,
+            claim: 'P19_RENAMED_ORIGIN_PRIVATE_CLAIM',
+            partial: false,
+          }]);
+          expect(heldRn.length).toBe(1);
+        });
       } finally {
         await close();
       }

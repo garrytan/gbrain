@@ -854,7 +854,7 @@ function replacementPrivacyClause(ownPage: string | null): string {
 }
 
 export async function readReplacementTarget(raw: EngineRawRead, q: ReplacementTargetQuery): Promise<ReplacementTargetRow | null> {
-  const originActive = trustedSql(projectionEligibleSql('facts', 'f', undefined, { includeWithdrawn: true }));
+  const originActive = trustedSql(projectionEligibleSql('facts', 'f', undefined, { includeWithdrawn: true, requireWithdrawalsReadable: true }));
   const usesOwnParam = Boolean(q.excludePrivate && replacementTargetPrivacySql('f', q.ownPage, REPLACEMENT_OWN_PARAM).usesOwnParam);
   const privacy = q.excludePrivate ? sqlFragment` AND ${trustedSql(replacementPrivacyClause(q.ownPage))}` : sqlFragment``;
   const { text } = renderFragment(sqlFragment`${trustedSql(REPLACEMENT_HEAD)}${trustedSql(withdrawalCoversFactSql('w', 'f'))}${trustedSql(REPLACEMENT_FROM)} AND ${originActive}${privacy}${q.lock ? sqlFragment` FOR UPDATE OF f` : sqlFragment``}`);

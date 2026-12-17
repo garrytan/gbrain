@@ -569,6 +569,25 @@ pub(crate) fn fact_provenance_slugs(read: &dyn KvRead, row: &FactRecord) -> Resu
     }
 }
 
+/// `factPageReasons` renamed-origin check: true when any slug reachable from `fact_provenance_slug`
+/// via `slug_aliases` or `slug_rename_history` is a member page or resolves to a derivation-private,
+/// soft-deleted, or quarantined page.
+pub(crate) fn renamed_origin_keeps_private(read: &dyn KvRead, row: &FactRecord) -> Result<bool> {
+    for slug in fact_provenance_slugs(read, row)? {
+        if slug.starts_with(super::MEMBER_PAGE_PREFIX) {
+            return Ok(true);
+        }
+        if let Some(page) = read_page(read, &row.source_id, &slug)?
+            && (page.deleted_at_us.is_some()
+                || page.frontmatter.contains_key(super::QUARANTINE_KEY)
+                || super::repair::derivation_private(read, &page, false)?)
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// `factPageReasons` derivation_inputs check: true when any recorded `pages` derivation input of
 /// `fact_id` is unparseable, missing (purged), soft-deleted, a member page, quarantined, or
 /// derivation-private (fail closed).
@@ -4859,5 +4878,42 @@ mod tests {
             })).unwrap())
             .unwrap();
         assert_eq!(held_di.len(), 1);
+
+        // (12) Pass 19: private fact whose origin was renamed to a private page (and old slug reused as public) stays held under private_facts grant
+        put_in("default", "notes/reused-pub-p19", json!({ "visibility": "world" }));
+        store
+            .record_rename_alias("default", "notes/reused-pub-p19", "people/private-p13")
+            .unwrap();
+        store
+            .insert_facts(
+                &serde_json::from_value(json!({
+                    "sourceId": "default",
+                    "rows": [{
+                        "entity_slug": "people/plain-p13",
+                        "source_markdown_slug": "people/plain-p13",
+                        "fact": "RUST_P19_RENAMED_ORIGIN_PRIVATE",
+                        "source": "mcp:put_page",
+                        "source_session": "put_page:notes/reused-pub-p19",
+                        "visibility": "private",
+                        "row_num": 53,
+                    }],
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+        let held_rn = store
+            .list_held_fence_cells(&serde_json::from_value(json!({
+                "keys": [{
+                    "sourceId": "default",
+                    "slug": "people/plain-p13",
+                    "rowNum": 53,
+                    "claim": "RUST_P19_RENAMED_ORIGIN_PRIVATE",
+                    "partial": false,
+                }],
+                "member": null,
+                "grantSources": ["default"],
+            })).unwrap())
+            .unwrap();
+        assert_eq!(held_rn.len(), 1);
     }
 }

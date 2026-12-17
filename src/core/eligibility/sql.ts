@@ -228,15 +228,16 @@ export function projectionEligibleSql(
   table: Exclude<EligibilityTable, 'pages'>,
   alias: string,
   policy: ReadEligibility | undefined,
-  opts?: { includeWithdrawn?: boolean },
+  opts?: { includeWithdrawn?: boolean; requireWithdrawalsReadable?: boolean },
 ): string {
   const includeWithdrawn = opts?.includeWithdrawn === true;
+  const checkWithdrawalsReadable = !includeWithdrawn || opts?.requireWithdrawalsReadable === true;
   const clauses = table === 'facts'
     ? [
       factHoldingQuarantineSql(alias),
       factProvQuarantineSql(alias),
       `NOT EXISTS (${[
-        `SELECT 1 WHERE NOT (${DERIVATION_INPUTS_READABLE_SQL} AND ${REDERIVE_READABLE_SQL}${includeWithdrawn ? '' : ` AND ${WITHDRAWALS_READABLE_SQL}`})`,
+        `SELECT 1 WHERE NOT (${DERIVATION_INPUTS_READABLE_SQL} AND ${REDERIVE_READABLE_SQL}${checkWithdrawalsReadable ? ` AND ${WITHDRAWALS_READABLE_SQL}` : ''})`,
         ...factDeletedArmsSql(alias),
         ...factQuarantineExtraArmsSql(alias),
         ...factRederiveArmsSql(alias),

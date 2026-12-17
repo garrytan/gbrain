@@ -10,6 +10,7 @@ import {
 import { privateProvenanceFilterUnderPolicy } from '../../src/core/search/private-visibility.ts';
 import { quarantinedProvenanceFilterFragment } from '../../src/core/quarantine.ts';
 import { factReadsToReadersOfSql, readersSourcedFactSql } from '../../src/core/access/member-facts.ts';
+import { factPagesOpenSql } from '../../src/core/facts/private-fact-pages.ts';
 import { legacyFactsReadGuardCheck } from '../../src/commands/doctor/checks/legacy-facts-read-guard.ts';
 
 await registerPostgresTests(() => import('../legacy-facts-read-guard.test.ts'));
@@ -204,6 +205,15 @@ describe.skipIf(!hasDatabase())('legacy facts read-guard RLS fail-closed (postgr
               const enrichReads = await tx.executeRaw<{ id: number }>(
                 `SELECT facts.id FROM facts JOIN pages t ON t.source_id = facts.source_id AND t.slug = facts.entity_slug WHERE facts.source_id = 'default' AND ${factReadsToReadersOfSql('facts', 't')}`,
               );
+              const openFacts = await tx.executeRaw<{ id: number }>(
+                `SELECT id FROM facts WHERE source_id = 'default' AND ${factPagesOpenSql('facts')}`,
+              );
+              const replTarget = await tx.readReplacementTarget({
+                targetId: Number(cleanLinked.id),
+                sourceId: 'default',
+                excludePrivate: true,
+                ownPage: null,
+              });
               const docCheck = await legacyFactsReadGuardCheck(tx, ['default']);
               return {
                 elig: elig.length,
@@ -213,6 +223,8 @@ describe.skipIf(!hasDatabase())('legacy facts read-guard RLS fail-closed (postgr
                 quar: quar.length,
                 readersSrc: readersSrc.length,
                 enrichReads: enrichReads.length,
+                openFacts: openFacts.length,
+                replTarget,
                 docCheck,
               };
             });
@@ -226,6 +238,7 @@ describe.skipIf(!hasDatabase())('legacy facts read-guard RLS fail-closed (postgr
             // projectionEligibleSql MUST fail closed for withdrawal, derivation_inputs, needs_rederive, and rename tables
             if (!isAccessTable) {
               expect(iso.elig, `projectionEligibleSql when only ${hidden} is hidden`).toBe(0);
+              expect(iso.replTarget, `readReplacementTarget when only ${hidden} is hidden`).toBeNull();
             }
             // Rename tables & derivation_inputs MUST fail closed across privacy, quarantine, and consolidation/enrich guards
             if (hidden === 'slug_aliases' || hidden === 'slug_rename_history') {
@@ -235,6 +248,7 @@ describe.skipIf(!hasDatabase())('legacy facts read-guard RLS fail-closed (postgr
               expect(iso.quar, `quarantinedProvenanceFilterFragment when only ${hidden} is hidden`).toBe(0);
               expect(iso.readersSrc, `readersSourcedFactSql when only ${hidden} is hidden`).toBeGreaterThanOrEqual(3);
               expect(iso.enrichReads, `factReadsToReadersOfSql when only ${hidden} is hidden`).toBe(0);
+              expect(iso.openFacts, `factPagesOpenSql when only ${hidden} is hidden`).toBe(0);
             }
             if (hidden === 'derivation_inputs') {
               expect(iso.priv, `privateProvenanceFilterUnderPolicy when only derivation_inputs is hidden`).toBe(0);
@@ -242,6 +256,7 @@ describe.skipIf(!hasDatabase())('legacy facts read-guard RLS fail-closed (postgr
               expect(iso.quar, `quarantinedProvenanceFilterFragment when only derivation_inputs is hidden`).toBe(0);
               expect(iso.readersSrc, `readersSourcedFactSql when only derivation_inputs is hidden`).toBeGreaterThanOrEqual(3);
               expect(iso.enrichReads, `factReadsToReadersOfSql when only derivation_inputs is hidden`).toBe(0);
+              expect(iso.openFacts, `factPagesOpenSql when only derivation_inputs is hidden`).toBe(0);
             }
             if (isAccessTable) {
               // Top-level (SELECT gbrain_access_state_unreadable()) MUST fail closed even for NULL-slug unlinked facts!

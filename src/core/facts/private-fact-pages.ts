@@ -9,7 +9,7 @@
 import { MEMBER_PAGE_PREFIX } from '../access/principals.ts';
 import { quarantineFilterFragment } from '../quarantine.ts';
 import { derivationPrivateSql } from '../search/private-visibility.ts';
-import { DERIVATION_INPUTS_READABLE_SQL, factDerivationInputPagesExistSql, factProvenanceSlugSql } from './provenance-slug-sql.ts';
+import { DERIVATION_INPUTS_READABLE_SQL, factDerivationInputPagesExistSql, factProvenanceSlugSql, factRenamedOriginPageArmsSql } from './provenance-slug-sql.ts';
 
 export { factProvenanceSlugSql };
 
@@ -37,11 +37,12 @@ export function factPageReasons(f: string): Array<[string, string]> {
   const prov = `(${factProvenanceSlugSql(f)})`;
   const holding = `${f}.source_markdown_slug`;
   const diPrivate = `(NOT ${DERIVATION_INPUTS_READABLE_SQL} OR (${factDerivationInputPagesExistSql('odi_any')} AND EXISTS (SELECT 1 FROM derivation_inputs odi LEFT JOIN pages odip ON odip.id = (CASE WHEN odi.input_id ~ '^[0-9]{1,18}$' THEN odi.input_id::bigint END) WHERE odi.derived_table = 'facts' AND odi.derived_id = ${f}.id::text AND odi.input_table = 'pages' AND (odip.id IS NULL OR ${derivationPrivateSql('odip')} OR left(odip.slug, ${MEMBER_PAGE_PREFIX.length}) = '${MEMBER_PAGE_PREFIX}' OR odip.deleted_at IS NOT NULL OR NOT ${quarantineFilterFragment('odip')}))))`;
+  const rnPrivate = `EXISTS (${factRenamedOriginPageArmsSql(f, 'orn', `(${derivationPrivateSql('orn')} OR left(orn.slug, ${MEMBER_PAGE_PREFIX.length}) = '${MEMBER_PAGE_PREFIX}' OR orn.deleted_at IS NOT NULL OR NOT ${quarantineFilterFragment('orn')})`, 'oprn', `${prov} IS NOT NULL`).join(' UNION ALL ')})`;
   return [
     ['holding_page_private', `${holding} IS NOT NULL AND ${anyPrivatePage(f, holding, 'oh')}`],
     ['holding_page_missing', `${holding} IS NOT NULL AND NOT ${livePage(f, holding, 'oh')}`],
     ['holding_page_quarantined', `${holding} IS NOT NULL AND ${livePage(f, holding, 'oh', `NOT ${quarantineFilterFragment('oh')}`)}`],
-    ['provenance_private', `(${prov} IS NOT NULL AND ${anyPrivatePage(f, prov, 'op')}) OR ${diPrivate}`],
+    ['provenance_private', `(${prov} IS NOT NULL AND ${anyPrivatePage(f, prov, 'op')}) OR ${diPrivate} OR ${rnPrivate}`],
     ['provenance_unresolved', `${prov} IS NOT NULL AND NOT ${livePage(f, prov, 'op')}`],
     ['provenance_quarantined', `${prov} IS NOT NULL AND ${livePage(f, prov, 'op', `NOT ${quarantineFilterFragment('op')}`)}`],
     ['entity_page_private', `${f}.entity_slug IS NOT NULL AND ${anyPrivatePage(f, `${f}.entity_slug`, 'oe')}`],
