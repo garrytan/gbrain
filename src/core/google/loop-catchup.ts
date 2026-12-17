@@ -119,8 +119,9 @@ export async function seedLoopRechecks(engine: BrainEngine, sourceId: string, st
     holds[r.thread_id] = { due_ms: now, slug: r.page_slug, rev: null, spec: null };
     return n + 1;
   }, 0);
-  const rechecks = seed(await muteRecheckThreads(engine, sourceId));
-  if (rechecks > 0) invalidateSuppressionCache(engine);
+  const recheckRows = await muteRecheckThreads(engine, sourceId);
+  const rechecks = seed(recheckRows);
+  if (recheckRows.length > 0) invalidateSuppressionCache(engine);
   let backfill = 0;
   if (!state.loop_automated_backfill_done) {
     backfill = seed(await engine.executeRaw<{ thread_id: string; page_slug: string | null }>(

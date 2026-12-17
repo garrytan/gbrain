@@ -355,16 +355,13 @@ export async function applyThreadLoopVerdict(
     thread.messages.filter((m) => !isExcludedGmailMessage(m.labelIds)).flatMap((m) => m.labelIds));
 
   const hasOmitted = thread.messages.some((m) => m.omitted);
-  const canReopenReplyClosed =
-    !hasOmitted &&
-    ((thread.excludedMessageCount ?? 0) > 0 ||
-      thread.messages.some((m) => isExcludedGmailMessage(m.labelIds)) ||
-      Boolean(opts?.allowReplyReopen));
+  const hasExcluded = (thread.excludedMessageCount ?? 0) > 0 || thread.messages.some((m) => isExcludedGmailMessage(m.labelIds));
+  const canReopenReplyClosed = !hasOmitted && (hasExcluded || Boolean(opts?.allowReplyReopen));
 
   const desired = new Set(verdict.open.map((s) => s.loopType));
   const toClose = verdict.close.filter((t) => !desired.has(t));
   if (toClose.length > 0) {
-    await closeThreadLoops(engine, sourceId, thread.threadId, 'reply_detected', toClose);
+    await closeThreadLoops(engine, sourceId, thread.threadId, 'reply_detected', toClose, hasExcluded ? { rewindActivityForReopen: true } : undefined);
   }
 
   for (const spec of verdict.open) {

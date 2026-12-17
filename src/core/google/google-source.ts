@@ -176,10 +176,9 @@ async function deriveThreadLoops(
   tier: IngestTier,
   newestMs: number,
   summary: GoogleSyncSummary,
-  allowReplyReopen?: boolean,
 ): Promise<void> {
   deps.processedThreads.add(thread.threadId);
-  const verdict = await applyLoopDetection(deps, thread, slug, allowReplyReopen ? { allowReplyReopen: true } : undefined);
+  const verdict = await applyLoopDetection(deps, thread, slug, { allowReplyReopen: !thread.messages.some((m) => m.omitted) });
   if (verdict && deps.loopState) recordGraceVerdict(deps.loopState, thread, verdict, slug, myAddressSet(deps.entry), deps.log, deps.exclusion);
   if (verdict && deps.loopState) recordWithheldVerdict(deps.loopState, verdict);
   if (verdict?.withheld) summary.loopsWithheld[verdict.withheld.reason] = (summary.loopsWithheld[verdict.withheld.reason] ?? 0) + 1;
@@ -210,7 +209,7 @@ async function flushPendingLoopDerivations(deps: GoogleSyncDeps, state: GoogleSo
       if (outcome === 'failed') continue;
       if (!(await isPageLive(item.slug))) { delete state.loop_grace_holds?.[tid]; touched.push(tid); continue; }
       const extractBefore = deps.extractCandidates.length;
-      await deriveThreadLoops(deps, item.thread, item.slug, item.tier, item.newestMs, item.summary, item.allowReplyReopen);
+      await deriveThreadLoops(deps, item.thread, item.slug, item.tier, item.newestMs, item.summary);
       if (!(await isPageLive(item.slug))) {
         deps.extractCandidates.length = extractBefore;
         delete state.loop_grace_holds?.[tid];
@@ -384,20 +383,6 @@ async function processThread(
     }
     markdown = applyTierFrontmatter(markdown, tier);
   }
-  let allowReplyReopen = false;
-  if ((thread.excludedMessageCount ?? 0) === 0 && !thread.messages.some((m) => m.omitted)) {
-    const prior = await deps.engine.getPage(slugifyPath(rendered.relPath), { sourceId: deps.sourceId });
-    const priorFm = prior?.frontmatter as Record<string, unknown> | undefined;
-    if (priorFm) {
-      const priorLabels = Array.isArray(priorFm.labels) ? priorFm.labels : [];
-      const currentIds = new Set(thread.messages.map((m) => m.id));
-      const priorIds = Array.isArray(priorFm.message_ids) ? priorFm.message_ids : [];
-      allowReplyReopen =
-        priorLabels.some((l) => l === 'DRAFT' || l === 'TRASH' || l === 'SPAM') ||
-        priorIds.some((id) => typeof id === 'string' && !currentIds.has(id)) ||
-        (typeof priorFm.message_id === 'string' && !currentIds.has(priorFm.message_id));
-    }
-  }
   const importOut: { pendingWriteId?: string } = {};
   const slug = await importRendered(deps, rendered.relPath, markdown, activePack, summary, countedSlugs,
     { thread_id: thread.threadId, message_ids: thread.messages.map((m) => m.id) }, undefined, importOut);
@@ -416,10 +401,10 @@ async function processThread(
     // #9011: mark processed so same-run grace settlement never acts on a stale revision or re-fetches,
     // while deferring open-loop, grace-hold, and extraction derivation until publication commits.
     deps.processedThreads.add(thread.threadId);
-    deps.pendingLoopDerivations?.push({ writeId: importOut.pendingWriteId, thread, slug, tier, newestMs, summary, allowReplyReopen });
+    deps.pendingLoopDerivations?.push({ writeId: importOut.pendingWriteId, thread, slug, tier, newestMs, summary });
     return thread;
   }
-  await deriveThreadLoops(deps, thread, slug, tier, newestMs, summary, allowReplyReopen);
+  await deriveThreadLoops(deps, thread, slug, tier, newestMs, summary);
   return thread;
 }
 

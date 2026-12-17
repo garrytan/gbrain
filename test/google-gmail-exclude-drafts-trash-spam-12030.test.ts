@@ -1422,6 +1422,72 @@ describe('End-to-end Gmail sync (REST & gbrainio) and re-sync cleanup (#12030)',
       expect(res2.deleted).toBeGreaterThanOrEqual(1);
       expect(await engine.getPage(beforePages[0]!.slug, { sourceId: f.id })).toBeNull();
 
+      // Permanently deleted closing reply (messagesDeleted -> excludedMessageCount=0) reopens reply_detected loop via runGoogleSync.
+      const T_PERM = '17ff900000000020';
+      const tPermAsk = NOW_MS - 3 * DAY;
+      const tPermReply = NOW_MS - 2 * DAY;
+      let permPhase: 'ask' | 'replied' | 'deleted' = 'ask';
+      let permHist = '2200';
+      const permFetch: typeof fetch = (async (input) => {
+        const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+        if (url.includes('/profile')) return json({ emailAddress: OWNER, historyId: permHist });
+        if (url.includes('/settings/sendAs')) return json({ sendAs: [{ sendAsEmail: OWNER, isPrimary: true }] });
+        if (url.includes('/labels')) return json({ labels: [{ id: 'INBOX', name: 'INBOX' }] });
+        if (url.includes('/history')) {
+          return json({
+            historyId: permHist,
+            history: permPhase === 'ask' ? [] : [{ id: permHist, messagesDeleted: [{ message: { id: '18ff900000000022', threadId: T_PERM } }] }],
+          });
+        }
+        if (url.includes('/messages?')) return json({ messages: [{ id: '18ff900000000021', threadId: T_PERM }] });
+        if (url.includes(`/threads/${T_PERM}`)) {
+          const msgs = [
+            rawMsg({ id: '18ff900000000021', threadId: T_PERM, from: ALICE, to: OWNER, subject: 'Final sign-off', body: 'Can you sign off today?', ms: tPermAsk, labelIds: ['INBOX'] }),
+          ];
+          if (permPhase === 'replied') {
+            msgs.push(rawMsg({ id: '18ff900000000022', threadId: T_PERM, from: OWNER, to: ALICE, subject: 'Re: Final sign-off', body: 'Signed off.', ms: tPermReply, labelIds: ['SENT'] }));
+          }
+          return json({ id: T_PERM, messages: msgs });
+        }
+        return json({ error: { message: `unexpected: ${url}` } }, 404);
+      }) as typeof fetch;
+
+      const permConfig = { ...googleConfig, g_account: OWNER, g_services: 'gmail', g_history_days: 30 };
+      const pf = await source(engine, permConfig);
+      const pcfg = parseGoogleSourceConfig(permConfig, pf.dir);
+      await runGoogleSync(engine, pf.id, pcfg, options, withGoogleAccount(permFetch, OWNER));
+      permPhase = 'replied';
+      permHist = '2210';
+      await runGoogleSync(engine, pf.id, pcfg, options, withGoogleAccount(permFetch, OWNER));
+      expect(await engine.executeRaw<{ status: string; closed_by: string | null }>(
+        'SELECT status, closed_by FROM open_loops WHERE source_id = $1 AND thread_id = $2',
+        [pf.id, T_PERM],
+      )).toEqual([{ status: 'done', closed_by: 'reply_detected' }]);
+
+      permPhase = 'deleted';
+      permHist = '2220';
+      await runGoogleSync(engine, pf.id, pcfg, options, withGoogleAccount(permFetch, OWNER));
+      expect(await engine.executeRaw<{ status: string; closed_by: string | null }>(
+        'SELECT status, closed_by FROM open_loops WHERE source_id = $1 AND thread_id = $2',
+        [pf.id, T_PERM],
+      )).toEqual([{ status: 'open', closed_by: null }]);
+
+      // Direct applyThreadLoopVerdict: trashing then restoring the latest inbound message on a multi-message thread reopens its loop.
+      const T_RESTORE = '17ff900000000030';
+      const mOut = metaMsg({ id: '18ff900000000031', threadId: T_RESTORE, fromAddress: OWNER, to: [ALICE], subject: 'Sync', bodyText: 'FYI sending notes.', internalDateMs: NOW_MS - 4 * DAY, labelIds: ['SENT'] });
+      const mIn = metaMsg({ id: '18ff900000000032', threadId: T_RESTORE, fromAddress: ALICE, to: [OWNER], subject: 'Re: Sync', bodyText: 'Can you confirm the timeline?', internalDateMs: NOW_MS - 3 * DAY, labelIds: ['INBOX'] });
+      await applyThreadLoopVerdict(engine, pf.id, { threadId: T_RESTORE, account: OWNER, messages: [mOut, mIn] }, new Set([OWNER]), null, new Date(NOW_MS));
+      await applyThreadLoopVerdict(engine, pf.id, { threadId: T_RESTORE, account: OWNER, excludedMessageCount: 1, messages: [mOut] }, new Set([OWNER]), null, new Date(NOW_MS));
+      expect(await engine.executeRaw<{ status: string; closed_by: string | null }>(
+        'SELECT status, closed_by FROM open_loops WHERE source_id = $1 AND thread_id = $2',
+        [pf.id, T_RESTORE],
+      )).toEqual([{ status: 'done', closed_by: 'reply_detected' }]);
+      await applyThreadLoopVerdict(engine, pf.id, { threadId: T_RESTORE, account: OWNER, messages: [mOut, mIn] }, new Set([OWNER]), null, new Date(NOW_MS));
+      expect(await engine.executeRaw<{ status: string; closed_by: string | null }>(
+        'SELECT status, closed_by FROM open_loops WHERE source_id = $1 AND thread_id = $2',
+        [pf.id, T_RESTORE],
+      )).toEqual([{ status: 'open', closed_by: null }]);
+
       await disposePersistenceConsumer(engine);
     }
   }), 120_000);
