@@ -8,7 +8,7 @@ import { jsonRequested, writeStdoutFinal, setCliExitVerdict } from '../../core/c
 import { mutedNoticeCodes, setNoticeMuted, unmuteNoticeForOwner } from '../../core/notice-ledger.ts';
 import { MUTEABLE_NOTICE_CODES } from '../../core/ops/notices.ts';
 import { opError } from '../../core/ops/contract.ts';
-import { writeCliError } from '../cli-error.ts';
+import { usageError, writeCliError } from '../cli-error.ts';
 import { dismissWeek1Discovery, snoozeWeek1Discovery, week1DiscoveryStatus } from '../../core/onboard/week1-discovery.ts';
 
 const HELP = `Usage:
@@ -30,6 +30,8 @@ Muteable codes: ${MUTEABLE_NOTICE_CODES.join(', ')}
 export async function run(args: string[]): Promise<void> {
   const [sub, arg2] = args.filter(a => !a.startsWith('-'));
   const json = jsonRequested(args);
+  const refuse = (message: string) => setCliExitVerdict(writeCliError(usageError(message, HELP), 'notices', { json }));
+  if (!sub && json && !args.includes('--help') && !args.includes('-h')) return refuse('A notices subcommand is required.');
   if (!sub || args.includes('--help') || args.includes('-h')) {
     await writeStdoutFinal(HELP);
     if (!sub && !args.includes('--help') && !args.includes('-h')) setCliExitVerdict(2);
@@ -85,12 +87,14 @@ export async function run(args: string[]): Promise<void> {
         : `Week-one discovery tip snoozed for 7 days (until ${r.snoozed_until}).\n`);
       return;
     }
+    if (json) return refuse('Unknown week1 action.');
     console.error(`Unknown week1 action. ${HELP}`);
     setCliExitVerdict(2);
     return;
   }
   const code = arg2;
   if ((sub !== 'mute' && sub !== 'unmute') || !code || !MUTEABLE_NOTICE_CODES.includes(code)) {
+    if (json) return refuse('Unknown notice or subcommand.');
     console.error(`Unknown notice or subcommand. ${HELP}`);
     setCliExitVerdict(2);
     return;
