@@ -1,4 +1,5 @@
 import type { BrainEngine } from '../engine.ts';
+const READ_ONLY_UNWRAP = Symbol.for('gbrain.readOnlyEngine.unwrap');
 
 /**
  * Measured Markdown rebuild throughput of the same drain (no embedding): 2,000
@@ -27,7 +28,8 @@ export function textRebuildDuration(pages: number, rttMs: number, concurrency = 
 export const DEFAULT_DRAIN_CONCURRENCY = 4;
 export function drainConcurrency(engine: Pick<BrainEngine, 'kind'>): { default: number; max: number } {
   if (engine.kind !== 'postgres') return { default: 1, max: 1 };
-  const poolMax = (engine as { sql?: { options?: { max?: unknown } } }).sql?.options?.max;
+  const target = ((engine as unknown as Record<symbol, unknown>)[READ_ONLY_UNWRAP] as BrainEngine | undefined) ?? engine;
+  const poolMax = (target as { sql?: { options?: { max?: unknown } } }).sql?.options?.max;
   const max = Math.max(1, (typeof poolMax === 'number' && Number.isSafeInteger(poolMax) ? poolMax : 10) - 2);
   return { default: Math.min(DEFAULT_DRAIN_CONCURRENCY, max), max };
 }

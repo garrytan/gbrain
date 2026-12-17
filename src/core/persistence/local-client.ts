@@ -204,10 +204,8 @@ export async function maybeDelegateLocalOperation(
     if (operation === 'prune_skill_revisions') {
       throw (await import('../shared-skills/fixes.ts')).prunePreviewError(typeof params.source_id === 'string' ? params.source_id : source);
     }
-    if (isPersistenceIpcMutation(operation)) {
-      const { dryRunPolicyFor, dryRunRefusalError } = await import('../ops/dry-run.ts');
-      if (dryRunPolicyFor(operation) === 'refuse') throw dryRunRefusalError(operation);
-    }
+    const { OP_DRY_RUN_POLICY, dryRunRefusalError } = await import('../ops/dry-run.ts');
+    if (Object.hasOwn(OP_DRY_RUN_POLICY, operation) && OP_DRY_RUN_POLICY[operation] === 'refuse') throw dryRunRefusalError(operation);
   }
   const wireParams = { ...params };
   // These belong to the CLI context/renderer, not the operation schema.

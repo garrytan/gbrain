@@ -1,5 +1,6 @@
 import type { BrainEngine } from '../../../core/engine.ts';
 import type { PostgresEngine } from '../../../core/postgres-engine.ts';
+import { unwrapReadOnlyEngine } from '../../../core/read-only-engine.ts';
 import { hasPostgresCancellationCapability, postgresCancellationUnavailable, reserveWithCancellation } from '../../../core/postgres-engine/cancellation.ts';
 import type { Check } from '../../doctor.ts';
 import { checkError } from '../check-fix.ts';
@@ -13,7 +14,8 @@ export async function checkPostgresCancellationDriver(
   const timer = setTimeout(() => controller.abort(), opts.timeoutMs ?? 5_000);
   let owner: { release(): void } | undefined;
   try {
-    owner = await reserveWithCancellation(options => (engine as PostgresEngine).sql.reserve(options), controller.signal);
+    const raw = unwrapReadOnlyEngine(engine) as PostgresEngine;
+    owner = await reserveWithCancellation(options => raw.sql.reserve(options), controller.signal);
     if (!hasPostgresCancellationCapability(owner)) {
       const error = postgresCancellationUnavailable();
       return {

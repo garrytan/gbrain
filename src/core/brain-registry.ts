@@ -350,10 +350,10 @@ export class BrainRegistry {
    * Resolve a brain id to a connected handle. Returns the host brain for
    * `id === 'host'` (or undefined). Throws UnknownBrainError for unknown ids.
    */
-  private wrapReadOnlyHandle(handle: BrainHandle, opts?: { readOnly?: boolean; allowPreviewApprovalWrite?: boolean; allowAuditLog?: boolean; ownedDisconnect?: boolean }): BrainHandle {
+  private wrapReadOnlyHandle(handle: BrainHandle, opts?: { readOnly?: boolean; allowPreviewApprovalWrite?: boolean; allowAuditLog?: boolean; ownedDisconnect?: boolean }, shared = true): BrainHandle {
     if (opts?.readOnly !== true) return handle;
     const roOpts = {
-      ...(opts.ownedDisconnect ? {} : { noDisconnect: true }),
+      ...(shared || !opts.ownedDisconnect ? { noDisconnect: true } : {}),
       ...(opts.allowPreviewApprovalWrite ? { allowPreviewApprovalWrite: true } : {}),
       ...(opts.allowAuditLog ? { allowAuditLog: true } : {}),
     };
@@ -396,11 +396,15 @@ export class BrainRegistry {
       }
       return this.initMountBrain(mount, opts);
     })();
+    if (ro && opts?.ownedDisconnect) {
+      const handle = await promise;
+      return this.wrapReadOnlyHandle(handle, opts, false);
+    }
     inflightMap.set(resolved, promise);
     try {
       const handle = await promise;
       cache.set(resolved, handle);
-      return this.wrapReadOnlyHandle(handle, opts);
+      return this.wrapReadOnlyHandle(handle, opts, true);
     } finally {
       inflightMap.delete(resolved);
     }
@@ -416,10 +420,14 @@ export class BrainRegistry {
       if (this.pendingHost) return this.wrapReadOnlyHandle(await this.pendingHost, opts);
       if (this.readOnlyHostHandle) return this.wrapReadOnlyHandle(this.readOnlyHostHandle, opts);
       if (this.pendingReadOnlyHost) return this.wrapReadOnlyHandle(await this.pendingReadOnlyHost, opts);
+      if (opts?.ownedDisconnect) {
+        const handle = await this.initHostBrain(opts);
+        return this.wrapReadOnlyHandle(handle, opts, false);
+      }
       this.pendingReadOnlyHost = this.initHostBrain(opts);
       try {
         this.readOnlyHostHandle = await this.pendingReadOnlyHost;
-        return this.wrapReadOnlyHandle(this.readOnlyHostHandle, opts);
+        return this.wrapReadOnlyHandle(this.readOnlyHostHandle, opts, true);
       } finally {
         this.pendingReadOnlyHost = null;
       }
