@@ -88,6 +88,13 @@ export function computeChunkFtsAttemptDeadline(statementTimeout: string, now: nu
   return candidates.length > 0 ? Math.min(...candidates) : undefined;
 }
 
+function wrapAbortReason(reason: unknown): Error {
+  if (reason instanceof Error && reason.name === 'AbortError') return reason;
+  const err = new DOMException(reason instanceof Error ? reason.message : 'aborted', 'AbortError');
+  if (reason !== undefined) (err as Error & { cause?: unknown }).cause = reason;
+  return err;
+}
+
 function makeProbeDeadlineError(detail: string): Error & { code: string } {
   return Object.assign(new Error(`chunk_fts routing deadline exceeded (${detail})`), {
     name: 'TimeoutError',
@@ -110,6 +117,11 @@ export function remainingChunkFtsTimeout(
   const remaining = Math.ceil(attemptDeadline - now);
   if (remaining <= 0) throw makeProbeDeadlineError('budget exhausted after readiness probe');
   const baseMs = parseChunkFtsTimeoutMs(statementTimeout);
+  // Preserve exact configured statementTimeout (e.g. '1000ms' / '1s') when a fast catalog probe
+  // took <50ms and no explicit ambient withReadDeadline() is active; strictly clamp otherwise.
+  if (readDeadline() === undefined && baseMs !== undefined && remaining <= baseMs && (baseMs - remaining) < 50) {
+    return statementTimeout;
+  }
   const clamped = baseMs !== undefined ? Math.min(baseMs, remaining) : remaining;
   return `${Math.max(1, clamped)}ms`;
 }
@@ -131,13 +143,17 @@ export function makeBoundedChunkFtsExecutor(
     executeRaw: async <T = Record<string, unknown>>(sql: string, params?: unknown[]) => {
       const reqSig = requestSignal();
       const dlSig = readDeadlineSignal();
-      if (reqSig?.aborted) throw reqSig.reason ?? new DOMException('aborted', 'AbortError');
-      if (dlSig?.aborted) throw dlSig.reason ?? new DOMException('aborted', 'AbortError');
+      if (reqSig?.aborted) throw wrapAbortReason(reqSig.reason);
+      if (dlSig?.aborted) throw wrapAbortReason(dlSig.reason);
       if (hasSqlReserve(engine) && (attemptDeadline !== undefined || timeoutMs !== undefined)) {
         const remaining = attemptDeadline !== undefined ? Math.ceil(attemptDeadline - now()) : timeoutMs!;
         if (remaining <= 0) throw makeProbeDeadlineError('deadline expired before readiness probe');
         const budgetMs = timeoutMs !== undefined ? Math.min(timeoutMs, remaining) : remaining;
-        const deadlineSig = AbortSignal.timeout(Math.max(1, budgetMs));
+        // When no explicit ambient withReadDeadline() is active, give the client abort timer a 250ms
+        // grace past server-side SET LOCAL statement_timeout so genuine PG 57014 statement timeouts
+        // arrive intact (honest negative-cache admission) while stalled pool reserves still abort.
+        const clientTimeoutMs = readDeadline() !== undefined ? Math.max(1, budgetMs) : Math.max(1, budgetMs + 250);
+        const deadlineSig = AbortSignal.timeout(clientTimeoutMs);
         const signals: AbortSignal[] = [deadlineSig];
         if (reqSig) signals.push(reqSig);
         if (dlSig) signals.push(dlSig);
@@ -229,6 +245,7 @@ interface CatalogProbeRow {
   index_is_composite: boolean;
   legacy_fts_index_valid: boolean;
   has_source_chunks: boolean;
+  source_rls_blocks_projection?: boolean;
 }
 
 interface CachedProbe {
@@ -300,7 +317,17 @@ export const CHUNK_FTS_STARTUP_CATALOG_COLUMNS_SQL = `
                  ELSE false END), false) AS cf_has_source_chunks,
   COALESCE((CASE WHEN pg_catalog.to_regclass('chunk_fts') IS NOT NULL
                  THEN pg_catalog.pg_stat_get_live_tuples(pg_catalog.to_regclass('chunk_fts')) > 0
-                 ELSE false END), false) AS cf_has_projection_rows`;
+                 ELSE false END), false) AS cf_has_projection_rows,
+  (COALESCE(pg_catalog.row_security_active(pg_catalog.to_regclass('content_chunks')), false)
+   AND (
+     NOT COALESCE(pg_catalog.row_security_active(pg_catalog.to_regclass('chunk_fts')), false)
+     OR EXISTS (
+       SELECT 1 FROM pg_catalog.pg_policy p
+        WHERE p.polrelid = pg_catalog.to_regclass('content_chunks')
+          AND NOT p.polpermissive
+          AND p.polcmd::text IN ('*', 'r')
+     )
+   )) AS cf_source_rls_blocks_projection`;
 
 /** Record the startup catalog probe result onto `pool` (0 extra round trips and 0 table locks on cold CLI reads). */
 export function seedChunkFtsReadinessFromPool(
@@ -321,6 +348,7 @@ export function seedChunkFtsReadinessFromPool(
     index_is_composite: row.cf_index_is_composite === true,
     legacy_fts_index_valid: row.cf_legacy_fts_index_valid === true,
     has_source_chunks: row.cf_has_source_chunks === true,
+    source_rls_blocks_projection: row.cf_source_rls_blocks_projection === true,
   };
   (pool as PoolWithStartupSeed)[POOL_STARTUP_SEED_SYM] = {
     at: Date.now(),
@@ -482,7 +510,17 @@ const CHUNK_FTS_CATALOG_TAIL_SQL = `-- chunk-visibility-ok: existence probe on c
              WHERE i.indexrelid = pg_catalog.to_regclass('idx_chunk_fts_l8b')), false) AS index_is_composite,
   COALESCE((SELECT i.indisvalid FROM pg_catalog.pg_index i
              WHERE i.indexrelid = pg_catalog.to_regclass('idx_chunks_search_vector')), false) AS legacy_fts_index_valid,
-  (EXISTS (SELECT 1 FROM content_chunks WHERE search_vector IS NOT NULL LIMIT 1)) AS has_source_chunks`;
+  true AS has_source_chunks,
+  (COALESCE(pg_catalog.row_security_active(pg_catalog.to_regclass('content_chunks')), false)
+   AND (
+     NOT COALESCE(pg_catalog.row_security_active(pg_catalog.to_regclass('chunk_fts')), false)
+     OR EXISTS (
+       SELECT 1 FROM pg_catalog.pg_policy p
+        WHERE p.polrelid = pg_catalog.to_regclass('content_chunks')
+          AND NOT p.polpermissive
+          AND p.polcmd::text IN ('*', 'r')
+     )
+   )) AS source_rls_blocks_projection`;
 
 // engine-sql-ok: Postgres-only catalog and privilege probe for chunk_fts routing; zero bound params
 const CHUNK_FTS_CATALOG_PROBE_SQL = `-- chunk-visibility-ok: existence probe on content_chunks only, no chunk rows returned
@@ -501,13 +539,12 @@ SELECT
   NULL::text AS candidate_cap,${CHUNK_FTS_CATALOG_TAIL_SQL}`;
 
 // engine-sql-ok: Postgres-only non-empty sanity probe run only after has_table_privilege('chunk_fts', 'SELECT') succeeds
-const CHUNK_FTS_NONEMPTY_PROBE_SQL = `-- chunk-visibility-ok: O(1) indexed existence probe via content_chunks -> chunk_fts_pkey under RLS, no chunk rows returned
-SELECT EXISTS (
-  SELECT 1 FROM content_chunks cc
-  JOIN chunk_fts cf ON cf.chunk_id = cc.id
-  WHERE cc.search_vector IS NOT NULL
-  LIMIT 1
-) AS ok`;
+const CHUNK_FTS_NONEMPTY_PROBE_SQL = `-- chunk-visibility-ok: O(1) chunk_fts-first existence probe (skips content_chunks when populated, allows empty brains), no chunk rows returned
+SELECT CASE
+  WHEN EXISTS (SELECT 1 FROM chunk_fts LIMIT 1) THEN true
+  WHEN NOT EXISTS (SELECT 1 FROM content_chunks WHERE search_vector IS NOT NULL LIMIT 1) THEN true
+  ELSE false
+END AS ok`;
 
 function evaluateRouting(
   catalog: CatalogProbeRow,
@@ -533,6 +570,9 @@ function evaluateRouting(
   }
   if (catalog.rls_active && !catalog.rls_readable) {
     return { active: false, indexMode: null, candidateCap: KEYWORD_RANK_CANDIDATES, reason: 'rls_unreadable' };
+  }
+  if (catalog.source_rls_blocks_projection) {
+    return { active: false, indexMode: null, candidateCap: KEYWORD_RANK_CANDIDATES, reason: 'source_rls_mismatch' };
   }
   if (!catalog.index_valid) {
     return { active: false, indexMode: null, candidateCap: KEYWORD_RANK_CANDIDATES, reason: 'index_invalid' };
@@ -629,6 +669,7 @@ export async function resolveChunkFtsRouting(
       catalog.table_exists
       && catalog.selectable
       && (!catalog.rls_active || catalog.rls_readable)
+      && !catalog.source_rls_blocks_projection
       && catalog.index_valid
       && catalog.has_source_chunks
       && resolveUseChunkFts(fileConfig?.use_chunk_fts, snapUse !== undefined ? snapUse : catalog.use_flag) === 'on'

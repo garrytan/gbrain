@@ -265,7 +265,7 @@ describe('chunk_fts config validation & PGLite no-op', () => {
       transaction: () => { txCalls++; throw new TypeError('conn.begin is not a function'); },
       unsafe: async <T,>(s: string): Promise<T[]> => {
         sqls.push(s);
-        if (s.includes('JOIN chunk_fts cf')) return [{ ok: true }] as unknown as T[];
+        if (s.includes('FROM chunk_fts')) return [{ ok: true }] as unknown as T[];
         if (s.includes('pg_catalog.to_regclass')) return fakeCatalog as unknown as T[];
         return [] as T[];
       },
@@ -339,7 +339,7 @@ describe('chunk_fts config validation & PGLite no-op', () => {
       async getAllConfig() { return { 'search.use_chunk_fts': 'on', 'search.chunk_fts_state': 'ready' }; },
       async executeRaw<T>(q: string): Promise<T[]> {
         seededSqls.push(q);
-        if (q.includes('JOIN chunk_fts')) return [{ ok: true }] as unknown as T[];
+        if (q.includes('FROM chunk_fts')) return [{ ok: true }] as unknown as T[];
         return [{
           use_flag: null, state: null, index_mode: null, candidate_cap: null,
           table_exists: true, selectable: true, rls_active: false, rls_readable: true,
@@ -450,6 +450,49 @@ describe('chunk_fts config validation & PGLite no-op', () => {
     await expect(resolveChunkFtsRouting(splitEngine, splitExec, undefined, { inTransaction: false, peekConfigOnly: true })).rejects.toThrow(/deadline exceeded/);
     expect(splitCatalogCalls).toBe(1);
     expect(peekChunkFtsRouting(splitEngine)).toBeUndefined();
+
+    // Plain-Error abort reason between catalog and nonempty probe wraps as AbortError and never poisons readiness cache
+    const plainAc = new AbortController();
+    const plainEngine = {
+      kind: 'postgres',
+      sql: { reserve: () => Promise.resolve({}) },
+      getConfig: async () => null,
+      getAllConfig: async () => ({}),
+      executeRaw: async <T = Record<string, unknown>>(sql: string): Promise<T[]> => {
+        if (sql.includes('idx_chunk_fts_l8b')) {
+          plainAc.abort(new Error('scoped_timeout'));
+          return [{
+            use_flag: 'on', state: 'ready', index_mode: 'btree_gin', candidate_cap: null,
+            table_exists: true, selectable: true, rls_active: false, rls_readable: true,
+            index_valid: true, index_is_composite: true, legacy_fts_index_valid: true, has_source_chunks: true,
+          }] as unknown as T[];
+        }
+        return [{ ok: true }] as unknown as T[];
+      },
+    };
+    const plainExec = makeBoundedChunkFtsExecutor(plainEngine, '2500ms');
+    await expect(withRequestSignal(plainAc.signal, () => resolveChunkFtsRouting(plainEngine, plainExec, undefined, { inTransaction: false, peekConfigOnly: true }))).rejects.toMatchObject({ name: 'AbortError' });
+    expect(peekChunkFtsRouting(plainEngine)).toBeUndefined();
+
+    // source_rls_blocks_projection fails closed to content_chunks ('source_rls_mismatch') without touching chunk_fts
+    const rlsMismatchEngine = {
+      kind: 'postgres',
+      getConfig: async () => null,
+      getAllConfig: async () => ({}),
+      executeRaw: async <T = Record<string, unknown>>(): Promise<T[]> => [{
+        use_flag: 'on', state: 'ready', index_mode: 'btree_gin', candidate_cap: null,
+        table_exists: true, selectable: true, rls_active: false, rls_readable: true,
+        index_valid: true, index_is_composite: true, legacy_fts_index_valid: true,
+        has_source_chunks: true, source_rls_blocks_projection: true,
+      }] as unknown as T[],
+    };
+    const rlsMismatch = await resolveChunkFtsRouting(rlsMismatchEngine);
+    expect(rlsMismatch.active).toBe(false);
+    expect(rlsMismatch.reason).toBe('source_rls_mismatch');
+
+    // Fast catalog probe (<50ms) without ambient withReadDeadline preserves exact base timeout ('1000ms' / '1s'); >=50ms deducts strictly
+    expect(remainingChunkFtsTimeout('1000ms', clock + 1000, clock + 12)).toBe('1000ms');
+    expect(remainingChunkFtsTimeout('1000ms', clock + 1000, clock + 80)).toBe('920ms');
 
     // Real runBoundedStatement path: stalled sql.reserve() aborts via AbortSignal when caller cancels (zero hang, zero negative-cache pollution)
     const stallAc = new AbortController();
@@ -563,7 +606,7 @@ describe('chunk_fts config validation & PGLite no-op', () => {
             has_source_chunks: true,
           }];
         }
-        if (sql.includes('JOIN chunk_fts')) return [{ ok: true }];
+        if (sql.includes('FROM chunk_fts')) return [{ ok: true }];
         return [];
       },
     });
