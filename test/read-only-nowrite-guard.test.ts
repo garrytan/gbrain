@@ -89,6 +89,7 @@ import { installTripwire, type Tripwire } from './helpers/ai-tripwire.ts';
 import { diffCatalogSnapshots, snapshotCatalog } from './helpers/schema-diff.ts';
 import { makeDoctorHome, runGbrain } from './helpers/doctor-json-golden.ts';
 import { LEGACY_EMBEDDING_CONFIG } from './helpers/legacy-embedding-config.ts';
+import { assertSafeE2eDatabaseUrl } from './helpers/db-guard.ts';
 import { withEnv } from './helpers/with-env.ts';
 
 const SKIP_SUBPROCESS = process.env.GBRAIN_TEST_SKIP_SUBPROCESS === '1';
@@ -497,6 +498,7 @@ for (const kind of testBackends()) {
 
     beforeAll(async () => {
       wire = installTripwire();
+      if (kind === 'postgres' && process.env.DATABASE_URL) assertSafeE2eDatabaseUrl(process.env.DATABASE_URL);
       ({ engine, close } = await isolatedSharedSkillsEngine(kind === 'postgres' ? process.env.DATABASE_URL : undefined));
       await engine.putPage('notes/seed-sample', {
         type: 'note',
