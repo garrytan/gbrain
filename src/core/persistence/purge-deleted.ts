@@ -761,9 +761,9 @@ async function purgeExpired(engine: BrainEngine, olderThanHours: number, opts: {
       const lockedKeys = new Map<string, { sourceId: string; slug: string }>();
       for (const p of filteredPre) {
         lockedKeys.set(`${p.source_id}\u0000${p.slug}`, { sourceId: p.source_id, slug: p.slug });
-        const pRefInputs = await readReferencedPageDerivationInputs(tx, p.source_id, p.slug, Number(p.id));
+        const pRefInputs = await readReferencedPageDerivationInputs(tx, p.source_id, p.slug, Number(p.id), { includeUnfencedAbout: true });
         const pInputs: DerivationRef[] = [{ table: 'pages', id: Number(p.id) }, ...pRefInputs.inputs];
-        const tSlugs = await listDerivedFactTargetSlugs(tx, p.source_id, pInputs, new Set([p.slug]));
+        const tSlugs = await listDerivedFactTargetSlugs(tx, p.source_id, pInputs, new Set([p.slug]), { includeUnfencedAbout: true });
         for (const t of tSlugs) lockedKeys.set(`${p.source_id}\u0000${t}`, { sourceId: p.source_id, slug: t });
       }
       if (lockedKeys.size) {

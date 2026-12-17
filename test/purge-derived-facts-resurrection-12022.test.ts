@@ -3530,6 +3530,150 @@ for (const backend of testBackends()) {
       }
     }, dbOpts), 120_000);
 
+    test('Review R13: bulk purgeExpired locks unfenced-about targets, delete --purge preserves independent unfenced manual facts about purged slug, managed retention writes NULL request_id tombstones, and purgeLinesFromDatabase excludes soft-deleted copies and scope=fact from partial', async () => {
+      // 1) Unmanaged bulk purgeExpired pre-lock discovery locks targets derived from unfenced about-page facts (0 deferrals).
+      {
+        const { engine, close } = await isolatedSharedSkillsEngine(dbOpts.databaseUrl);
+        try {
+          const UNFENCED_INPUT = 'Unfenced about-A fact feeding derived fact on target B.';
+          const DERIVED_FROM_UNFENCED = 'Derived claim on target B fed by unfenced about-A fact.';
+          await engine.putPage(SOURCE_A, { title: 'Q4 Review', type: 'meeting', compiled_truth: 'Notes.', timeline: '', frontmatter: {} }, { sourceId: 'default' });
+          await engine.putPage(TARGET_B, {
+            title: 'Acme R13',
+            type: 'company',
+            compiled_truth: pageWithFacts('Acme R13', 'company', 'Body.', [
+              fenceRow(1, DERIVED_FROM_UNFENCED, { context: SOURCE_A }),
+              fenceRow(2, DIRECT_CLAIM, { context: 'owner note' }),
+            ]),
+            timeline: '',
+            frontmatter: {},
+          }, { sourceId: 'default' });
+          await runExtractFacts(engine, { sourceId: 'default', slugs: [TARGET_B], deferEmbedding: true });
+          const [ins] = await engine.executeRaw<{ id: number }>(
+            `INSERT INTO facts(source_id, entity_slug, source_markdown_slug, fact, visibility, confidence, source)
+             VALUES ('default', $1, NULL, $2, 'world', 0.9, 'mcp:remember') RETURNING id`,
+            [SOURCE_A, UNFENCED_INPUT],
+          );
+          const [fDerived] = await factByClaim(engine, TARGET_B, DERIVED_FROM_UNFENCED);
+          await engine.executeRaw(
+            `INSERT INTO derivation_inputs(derived_table, derived_id, input_table, input_id, source_id) VALUES ('facts', $1, 'facts', $2, 'default')`,
+            [String(fDerived!.id), String(ins!.id)],
+          );
+          await engine.softDeletePage(SOURCE_A, { sourceId: 'default' });
+          await engine.executeRaw(`UPDATE pages SET deleted_at = now() - interval '96 hours' WHERE source_id = 'default' AND slug = $1`, [SOURCE_A]);
+          const res = await purgeDeletedPagesCoordinated(engine, 72);
+          expect(res.count).toBe(1);
+          expect(res.deferred ?? 0).toBe(0);
+          const pageB = await engine.readPageSnapshot(TARGET_B, { sourceId: 'default' });
+          expect(pageB!.page.compiled_truth).not.toContain(DERIVED_FROM_UNFENCED);
+          expect(pageB!.page.compiled_truth).toContain(DIRECT_CLAIM);
+        } finally {
+          await close();
+        }
+      }
+
+      // 2, 3, 4) Managed brain checks.
+      await managedBrain(async ({ engine, ctx }) => {
+        const { purgeLinesFromDatabase } = await import('../src/core/belief/purge-mirror.ts');
+        const MANUAL_UNFENCED = 'Independent unfenced manual fact about SOURCE_A that survives delete --purge.';
+        const RETENTION_DERIVED = 'Derived claim scrubbed by managed retention purge with NULL request_id.';
+        const SOFTDEL_DUP = 'Claim whose other copy sits on a soft-deleted page.';
+        const RETENTION_SRC = 'meetings/retention-r13-example';
+        const SOFTDEL_PAGE = 'memory/members/softdel-r13-example';
+
+        await submitPageMutation(ctx, { operation: 'put_page', params: { slug: SOURCE_A, request_id: randomUUID(), content: pageWithFacts('Q4 A', 'meeting', 'A.', []) } });
+        await submitPageMutation(ctx, { operation: 'put_page', params: { slug: RETENTION_SRC, request_id: randomUUID(), content: pageWithFacts('Ret A', 'meeting', 'Ret.', []) } });
+        await submitPageMutation(ctx, {
+          operation: 'put_page',
+          params: {
+            slug: SOFTDEL_PAGE,
+            request_id: randomUUID(),
+            content: pageWithFacts('SoftDel R13', 'person', 'Body.', [fenceRow(1, SOFTDEL_DUP, { context: 'live note' })]),
+          },
+        });
+        await submitPageMutation(ctx, {
+          operation: 'put_page',
+          params: {
+            slug: TARGET_B,
+            request_id: randomUUID(),
+            content: pageWithFacts('Acme R13', 'company', 'Body.', [
+              fenceRow(1, MANUAL_UNFENCED, { context: SOURCE_A }),
+              fenceRow(2, RETENTION_DERIVED, { context: RETENTION_SRC }),
+              fenceRow(3, SOFTDEL_DUP, { context: SOURCE_A }),
+              fenceRow(4, DIRECT_CLAIM, { context: 'owner note' }),
+            ]),
+          },
+        });
+        await runExtractFacts(engine, { sourceId: 'default', slugs: [SOFTDEL_PAGE, TARGET_B], deferEmbedding: true });
+
+        const srcAId = await pageId(engine, SOURCE_A);
+        const retSrcId = await pageId(engine, RETENTION_SRC);
+        const [fManualDerived] = await factByClaim(engine, TARGET_B, MANUAL_UNFENCED);
+        const [fRetDerived] = await factByClaim(engine, TARGET_B, RETENTION_DERIVED);
+        const [fSoftDelDerived] = await factByClaim(engine, TARGET_B, SOFTDEL_DUP);
+        await linkFactToPages(engine, Number(fManualDerived!.id), [srcAId]);
+        await linkFactToPages(engine, Number(fRetDerived!.id), [retSrcId]);
+        await linkFactToPages(engine, Number(fSoftDelDerived!.id), [srcAId]);
+
+        // Insert an independent live unfenced manual fact about SOURCE_A colliding with MANUAL_UNFENCED + a live write_gate_hold.
+        await engine.transaction(tx => withCoordinatedWrite(tx, ['default'], async () => {
+          await tx.executeRaw(
+            `INSERT INTO facts(source_id, entity_slug, source_markdown_slug, fact, visibility, confidence, source)
+             VALUES ('default', $1, NULL, $2, 'world', 0.9, 'mcp:remember')`,
+            [SOURCE_A, MANUAL_UNFENCED],
+          );
+        }, TEST_WRITE_ATTRIBUTION));
+        await engine.executeRaw(
+          `INSERT INTO write_gate_holds(kind, source_id, slug, fingerprint, detector_version, tier, payload)
+           VALUES ('fact', 'default', $1, gbrain_fact_fingerprint($2), 1, 'untrusted', $3::text::jsonb)`,
+          ['companies/other-r13-example', MANUAL_UNFENCED, JSON.stringify({ fact: MANUAL_UNFENCED })],
+        );
+
+        // Soft-delete SOFTDEL_PAGE so its copy of SOFTDEL_DUP is NOT a live surviving copy.
+        const snapSoft = await engine.readPageSnapshot(SOFTDEL_PAGE, { sourceId: 'default' });
+        await submitPageMutation(ctx, { operation: 'delete_page', params: { slug: SOFTDEL_PAGE, purge: false, request_id: randomUUID(), expected_revision: snapSoft!.revision } });
+
+        // Explicit delete --purge of SOURCE_A.
+        const snapA = await engine.readPageSnapshot(SOURCE_A, { sourceId: 'default' });
+        await submitPageMutation(ctx, { operation: 'delete_page', params: { slug: SOURCE_A, purge: true, request_id: randomUUID(), expected_revision: snapA!.revision } });
+
+        // Surviving unfenced manual fact about SOURCE_A kept its write_gate_hold intact (not source-wide redacted).
+        const manualHolds = await engine.executeRaw<{ id: number }>(
+          `SELECT id FROM write_gate_holds WHERE source_id = 'default' AND fingerprint = gbrain_fact_fingerprint($1)`,
+          [MANUAL_UNFENCED],
+        );
+        expect(manualHolds.length).toBe(1);
+
+        // Managed retention purge of RETENTION_SRC (retention: true) must write fact_purges.request_id IS NULL.
+        const snapRet0 = await engine.readPageSnapshot(RETENTION_SRC, { sourceId: 'default' });
+        await submitPageMutation(ctx, { operation: 'delete_page', params: { slug: RETENTION_SRC, purge: false, request_id: randomUUID(), expected_revision: snapRet0!.revision } });
+        await engine.transaction(tx => withCoordinatedWrite(tx, ['default'], async () => {
+          await tx.executeRaw(`UPDATE pages SET deleted_at = now() - interval '96 hours' WHERE source_id = 'default' AND slug = $1`, [RETENTION_SRC]);
+        }, TEST_WRITE_ATTRIBUTION));
+        const managedRetRes = await purgeDeletedPagesCoordinated(engine, 72);
+        expect(managedRetRes.count).toBe(1);
+
+        const retPurges = await engine.executeRaw<{ request_id: string | null }>(
+          `SELECT request_id::text AS request_id FROM fact_purges WHERE source_id = 'default' AND fact_hash = gbrain_fact_fingerprint($1)`,
+          [RETENTION_DERIVED],
+        );
+        expect(retPurges.length).toBeGreaterThan(0);
+        expect(retPurges.every(r => r.request_id === null)).toBe(true);
+
+        // purgeLinesFromDatabase excludes managed retention tombstones (no scope=fact misclassification) and does NOT mark SOFTDEL_DUP partial.
+        const dbLines = await purgeLinesFromDatabase(engine);
+        expect(dbLines.some(l => l.kind === 'intent' && l.scope === 'fact')).toBe(false);
+        const pageIntent = dbLines.find(l => l.kind === 'intent' && l.scope === 'page' && l.slug === SOURCE_A);
+        expect(pageIntent && pageIntent.kind === 'intent').toBe(true);
+        if (pageIntent && pageIntent.kind === 'intent') {
+          const [softHash] = await engine.executeRaw<{ h: string }>(`SELECT gbrain_fact_fingerprint($1) AS h`, [SOFTDEL_DUP]);
+          const softEntries = pageIntent.facts.filter(f => f.fact_hash === softHash!.h);
+          expect(softEntries.length).toBeGreaterThan(0);
+          expect(softEntries.every(f => !f.partial)).toBe(true);
+        }
+      }, dbOpts);
+    }, 180_000);
+
     if (backend === 'postgres') {
       test('restricted NOBYPASSRLS role without needs_rederive SELECT policy fails closed in extract_facts reconciliation and works once policy is granted', async () => {
         const { engine, close } = await isolatedSharedSkillsEngine(process.env.DATABASE_URL);

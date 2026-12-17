@@ -284,9 +284,9 @@ function subjectsForDerivedFact(row: DerivedFactRow): string[] {
  * host-page self-edges, purged pages/inputs, and trust-only marks). Fails closed
  * on unknown input tables and when `needs_rederive` cannot be read.
  */
-const notExcludedSlugSql = (alias: string, param: string) =>
+const notExcludedSlugSql = (alias: string, param: string, unfencedAboutParam: string) =>
   `CASE WHEN ${alias}.source_markdown_slug IS NOT NULL THEN NOT (${alias}.source_markdown_slug = ANY(${param}::text[])) `
-  + `WHEN ${alias}.entity_slug IS NOT NULL THEN NOT (${alias}.entity_slug = ANY(${param}::text[])) ELSE TRUE END`;
+  + `WHEN ${unfencedAboutParam}::boolean AND ${alias}.entity_slug IS NOT NULL THEN NOT (${alias}.entity_slug = ANY(${param}::text[])) ELSE TRUE END`;
 
 async function findSurvivingMultiInputFactIds(
   tx: BrainEngine,
@@ -295,6 +295,7 @@ async function findSurvivingMultiInputFactIds(
   purgedInputKeys: readonly string[],
   purgedPageIds: readonly number[],
   excludeSlugs: readonly string[],
+  excludeUnfencedAbout: boolean,
 ): Promise<Set<number>> {
   const rows = await tx.executeRaw<{ derived_id: string }>(
     `SELECT DISTINCT d.derived_id
@@ -327,7 +328,7 @@ async function findSurvivingMultiInputFactIds(
                WHERE f.id = d.input_id::bigint
                  AND f.expired_at IS NULL
                  AND (f.source_id <> $5 OR (
-                   (${notExcludedSlugSql('f', '$4')})
+                   (${notExcludedSlugSql('f', '$4', '$6')})
                    AND NOT EXISTS (
                      SELECT 1 FROM unnest($4::text[]) AS ex(slug)
                       WHERE ${extractedFromPageSql('f', 'ex.slug')}
@@ -363,7 +364,7 @@ async function findSurvivingMultiInputFactIds(
                  AND NOT EXISTS (SELECT 1 FROM needs_rederive nr WHERE nr.derived_table = 'timeline_entries' AND nr.derived_id = te.id::text AND nr.reason <> 'input_lowered')
             ))
         )`,
-    [allDerivedIds.map(String), [...purgedInputKeys], [...purgedPageIds], [...excludeSlugs], sourceId],
+    [allDerivedIds.map(String), [...purgedInputKeys], [...purgedPageIds], [...excludeSlugs], sourceId, excludeUnfencedAbout],
   );
   return new Set(rows.map(r => Number(r.derived_id)));
 }
@@ -375,16 +376,17 @@ async function findSurvivingMultiInputFactIds(
  */
 async function insertDerivedFactPurges(
   tx: BrainEngine,
-  opts: Pick<ScrubDerivedPageFactsOpts, 'sourceId' | 'requestId' | 'actor' | 'reason'>,
+  opts: Pick<ScrubDerivedPageFactsOpts, 'sourceId' | 'requestId' | 'tombstoneRequestId' | 'actor' | 'reason'>,
   entries: readonly DerivedTombstoneEntry[],
 ): Promise<void> {
   if (!entries.length) return;
+  const tombstoneReqId = opts.tombstoneRequestId !== undefined ? opts.tombstoneRequestId : opts.requestId;
   await tx.executeRaw(
     `INSERT INTO fact_purges(source_id, visibility, subject, fact_hash, request_id, actor, reason)
      SELECT $1, r.visibility, r.subject, r.fact_hash, $2::uuid, $3, $4
        FROM jsonb_to_recordset($5::text::jsonb) AS r(visibility text, subject text, fact_hash text)
      ON CONFLICT DO NOTHING`,
-    [opts.sourceId, opts.requestId, opts.actor, opts.reason, JSON.stringify(entries)],
+    [opts.sourceId, tombstoneReqId, opts.actor, opts.reason, JSON.stringify(entries)],
   );
 }
 
@@ -395,6 +397,7 @@ async function findCollidingClaimFactIds(
   hasSurvivingInput: ReadonlySet<number>,
   excludedFactIds: readonly number[],
   excludeSlugs: readonly string[],
+  excludeUnfencedAbout: boolean,
   visibilityOverride?: ReadonlyMap<number, readonly string[]>,
 ): Promise<Set<number>> {
   const candidateEntries = facts
@@ -426,7 +429,7 @@ async function findCollidingClaimFactIds(
        AND gbrain_fact_fingerprint(other.fact) = c.fact_hash
        AND other.expired_at IS NULL
        AND NOT (other.id = ANY($3::bigint[]))
-       AND (${notExcludedSlugSql('other', '$4')})
+       AND (${notExcludedSlugSql('other', '$4', '$5')})
        AND NOT EXISTS (
          SELECT 1 FROM unnest($4::text[]) AS ex(slug)
           WHERE ${extractedFromPageSql('other', 'ex.slug')}
@@ -444,7 +447,7 @@ async function findCollidingClaimFactIds(
          AND op.deleted_at IS NULL
          AND NOT EXISTS (SELECT 1 FROM needs_rederive nrp WHERE nrp.derived_table = 'pages' AND nrp.derived_id = op.id::text AND nrp.reason <> 'input_lowered')
        ))`,
-    [sourceId, JSON.stringify(candidateEntries), [...excludedFactIds], [...excludeSlugs]],
+    [sourceId, JSON.stringify(candidateEntries), [...excludedFactIds], [...excludeSlugs], excludeUnfencedAbout],
   );
   for (const row of collisions) collidingIds.add(Number(row.id));
   return collidingIds;
@@ -518,6 +521,7 @@ export interface ScrubDerivedPageFactsOpts {
   purgedPageIds?: readonly number[];
   derivedRows: readonly DerivedRow[];
   requestId: string | null;
+  tombstoneRequestId?: string | null;
   actor: string;
   reason: string;
   redactVersions: boolean;
@@ -537,6 +541,7 @@ async function findSurvivingFactHashes(
   excludedFactIds: readonly number[],
   excludeSlugs: ReadonlySet<string>,
   deletedTargetSlugs: ReadonlySet<string>,
+  excludeUnfencedAbout: boolean,
 ): Promise<Set<string>> {
   const surviving = new Set<string>();
   const candidates = new Set<string>();
@@ -564,7 +569,7 @@ async function findSurvivingFactHashes(
         AND gbrain_fact_fingerprint(other.fact) = ANY($2::text[])
         AND other.expired_at IS NULL
         AND NOT (other.id = ANY($3::bigint[]))
-        AND (${notExcludedSlugSql('other', '$4')})
+        AND (${notExcludedSlugSql('other', '$4', '$5')})
         AND NOT EXISTS (
           SELECT 1 FROM unnest($4::text[]) AS ex(slug)
            WHERE ${extractedFromPageSql('other', 'ex.slug')}
@@ -586,7 +591,7 @@ async function findSurvivingFactHashes(
              AND nr.derived_id = other.id::text
              AND nr.reason <> 'input_lowered'
         )`,
-    [sourceId, toCheck, excludedFactIds, excludeSlugList],
+    [sourceId, toCheck, excludedFactIds, excludeSlugList, excludeUnfencedAbout],
   );
   for (const r of rows) surviving.add(r.fact_hash);
   return surviving;
@@ -691,10 +696,7 @@ export async function scrubDerivedPageFacts(
       WHERE f.source_id = $1
         AND f.id = ANY($2::bigint[])
         AND NOT ${outcomeMarkerSql('f')}
-        AND (
-          ($4::boolean AND (${notExcludedSlugSql('f', '$3')}))
-          OR (NOT $4::boolean AND (f.source_markdown_slug IS NULL OR NOT (f.source_markdown_slug = ANY($3::text[]))))
-        )
+        AND (${notExcludedSlugSql('f', '$3', '$4')})
         AND NOT EXISTS (
           SELECT 1 FROM unnest($3::text[]) AS ex(slug)
            WHERE ${extractedFromPageSql('f', 'ex.slug')}
@@ -720,10 +722,10 @@ export async function scrubDerivedPageFacts(
   ];
 
   const hasSurvivingInput = await findSurvivingMultiInputFactIds(
-    tx, opts.sourceId, allDerivedIds, purgedInputKeys, purgedPageIds, excludeSlugList,
+    tx, opts.sourceId, allDerivedIds, purgedInputKeys, purgedPageIds, excludeSlugList, excludeUnfencedAbout,
   );
   const collidingIds = await findCollidingClaimFactIds(
-    tx, opts.sourceId, facts, hasSurvivingInput, excludedFactIds, excludeSlugList,
+    tx, opts.sourceId, facts, hasSurvivingInput, excludedFactIds, excludeSlugList, excludeUnfencedAbout,
   );
 
   const targetSlugs = [...new Set(
@@ -765,7 +767,7 @@ export async function scrubDerivedPageFacts(
   }
 
   const survivingFactHashes = await findSurvivingFactHashes(
-    tx, opts.sourceId, facts, hasSurvivingInput, collidingIds, excludedFactIds, opts.excludeSlugs, deletedTargetSlugs,
+    tx, opts.sourceId, facts, hasSurvivingInput, collidingIds, excludedFactIds, opts.excludeSlugs, deletedTargetSlugs, excludeUnfencedAbout,
   );
   const {
     hasSurvivingSupport,
@@ -857,7 +859,7 @@ export async function scrubDerivedPageFacts(
       [...widenedByFactId.entries()].map(([id, v]) => [id, [...v.visibilities]]),
     );
     const widenedColliding = await findCollidingClaimFactIds(
-      tx, opts.sourceId, widenedFacts, hasSurvivingInput, excludedFactIds, excludeSlugList, visMap,
+      tx, opts.sourceId, widenedFacts, hasSurvivingInput, excludedFactIds, excludeSlugList, excludeUnfencedAbout, visMap,
     );
     const extraTombstones: DerivedTombstoneEntry[] = [];
     for (const [id, { fact: df, visibilities }] of widenedByFactId) {

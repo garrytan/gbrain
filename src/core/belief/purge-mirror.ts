@@ -32,6 +32,7 @@ import { appendBeliefEvents, type BeliefEventDraft } from './append.ts';
 import { appendDerivedHidden, bumpPurgeEpoch, derivedBeliefTargets, pageLifetimesOf, pagePurgeClaims, redactCarryingFields, redactPurgedKeys, registerLiveCarriers } from './purge.ts';
 import { derivedRowsFrom, hideDerivedRows, type DerivationRef } from '../facts/derivation-inputs.ts';
 import { readDerivedPurgeClaims, readReferencedPageDerivationInputs, rebuildScrubbedDerivedPages, scrubDerivedPageFacts } from '../facts/derived-page-purge.ts';
+import { REDERIVE_READABLE_SQL } from '../eligibility/sql.ts';
 import { outcomeMarkerSql } from '../facts/audit-sources.ts';
 import { pageChangeReasons } from '../facts/purge-reasons.ts';
 import { readFix } from '../ops/op-fix.ts';
@@ -427,19 +428,32 @@ export async function readRestorePurgeReplay(engine: Pick<BrainEngine, 'executeR
 export async function purgeLinesFromDatabase(preRestore: Pick<BrainEngine, 'executeRaw'>): Promise<PurgeMirrorLine[]> {
   const facts = await preRestore.executeRaw<{ request: string; source_id: string; visibility: string; subject: string; fact_hash: string; at: string; has_surviving: boolean }>(`SELECT
       fp.request_id::text AS request, fp.source_id, fp.visibility, fp.subject, fp.fact_hash, fp.purged_at::text AS at,
-      EXISTS (
+      (${REDERIVE_READABLE_SQL} AND EXISTS (
         SELECT 1 FROM facts f
+        LEFT JOIN pages op
+          ON f.source_markdown_slug IS NOT NULL
+         AND op.source_id = f.source_id
+         AND op.slug = f.source_markdown_slug
          WHERE f.source_id = fp.source_id
            AND gbrain_fact_fingerprint(f.fact) = fp.fact_hash
            AND f.expired_at IS NULL
            AND NOT ${outcomeMarkerSql('f')}
+           AND (f.source_markdown_slug IS NULL OR (
+             op.id IS NOT NULL AND op.deleted_at IS NULL
+             AND NOT EXISTS (
+               SELECT 1 FROM needs_rederive nrp
+                WHERE nrp.derived_table = 'pages'
+                  AND nrp.derived_id = op.id::text
+                  AND nrp.reason <> 'input_lowered'
+             )
+           ))
            AND NOT EXISTS (
              SELECT 1 FROM needs_rederive nr
               WHERE nr.derived_table = 'facts'
                 AND nr.derived_id = f.id::text
                 AND nr.reason <> 'input_lowered'
            )
-      ) AS has_surviving
+      )) AS has_surviving
     FROM fact_purges fp WHERE fp.request_id IS NOT NULL`);
   const takes = await preRestore.executeRaw<{ request: string; source_id: string; claim_hash: string; at: string }>(`SELECT request_id::text AS request, source_id, claim_hash,
       purged_at::text AS at FROM take_purges WHERE request_id IS NOT NULL`);
@@ -457,7 +471,7 @@ export async function purgeLinesFromDatabase(preRestore: Pick<BrainEngine, 'exec
     return created;
   };
   for (const p of pages) { const i = intentFor(p.request, p.source_id, p.at); i.scope = 'page'; i.slug = p.slug; i.content_hashes = [...(i.content_hashes ?? []), p.content_hash]; }
-  for (const f of facts) intentFor(f.request, f.source_id, f.at).facts.push({ fact_hash: f.fact_hash, visibility: f.visibility, subject: f.subject, ...(f.has_surviving ? { partial: true as const } : {}) });
+  for (const f of facts) { const i = intentFor(f.request, f.source_id, f.at); i.facts.push({ fact_hash: f.fact_hash, visibility: f.visibility, subject: f.subject, ...(i.scope === 'page' && f.has_surviving ? { partial: true as const } : {}) }); }
   for (const t of takes) intentFor(t.request, t.source_id, t.at).takes.push(t.claim_hash);
   return [...intents.values()].sort((a, b) => a.recorded_at < b.recorded_at ? -1 : 1)
     .flatMap(i => [i, { kind: 'committed' as const, request: i.request, recorded_at: i.recorded_at }]);
