@@ -625,6 +625,7 @@ export function wholePageStagedDerivationInput(
  * (`occurrence_id < 0`) for `pageId`, preserving all manifest occurrence rows (`occurrence_id >= 1`).
  */
 export async function clearWholePageProgress(db: BrainEngine, pageId: number): Promise<void> {
+  if (typeof db.readSegmentDerivations !== 'function') return;
   const existing = await db.readSegmentDerivations(pageId, { kind: WHOLE_PAGE_PROGRESS_KIND });
   if (!existing.some((r) => r.occurrenceId <= WHOLE_PAGE_OCCURRENCE_ID)) return;
   const keep = existing.map((r) => r.occurrenceId).filter((id) => id > WHOLE_PAGE_OCCURRENCE_ID);

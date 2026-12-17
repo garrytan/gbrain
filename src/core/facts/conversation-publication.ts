@@ -657,6 +657,11 @@ export async function filterPurgedStagedSegments(
   return { segments: keptSegments, countByOrdinal, purged: purgedSet.size };
 }
 
+function conversationGatePayload(row: UnnumberedFact): Record<string, unknown> {
+  const { row_num: _rowNum, source_markdown_slug: _sourceMarkdownSlug, ...rest } = row as UnnumberedFact & { row_num?: unknown; source_markdown_slug?: unknown };
+  return { ...rest, embedding: null };
+}
+
 export async function checkStagedWriteGate(
   tx: BrainEngine,
   sourceId: string,
@@ -665,15 +670,20 @@ export async function checkStagedWriteGate(
   requestId?: string,
 ): Promise<boolean> {
   if (!rows.length) return false;
+  const merges = await mergedEntities(tx, sourceId, rows.map(r => r.entity_slug).filter((s): s is string => !!s));
+  const canonical = merges.size
+    ? rows.map(r => (r.entity_slug && merges.has(r.entity_slug) ? { ...r, entity_slug: merges.get(r.entity_slug)! } : r))
+    : [...rows];
+  const resolved = await inheritRelinkedEntities(tx, sourceId, slug, canonical, { activeScope: { kind: 'all' } });
   const derivation = await conversationDerivation(tx, sourceId, slug);
   const cfg = await derivedGateConfig(tx);
   let blocked = false;
-  for (const row of rows) {
+  for (const row of resolved) {
     if (OUTCOME_SOURCES.has(row.source)) continue;
     const decision = decideFactWrite(row, {
       sourceId,
       slug,
-      payload: { ...row, embedding: null },
+      payload: conversationGatePayload(row),
       input: derivedGateInput(derivation.trust, requestId),
       cfg,
     });
@@ -721,7 +731,7 @@ export async function publishConversationFacts(tx: BrainEngine, sourceId: string
   const derivation = await conversationDerivation(tx, sourceId, slug);
   const cfg = await derivedGateConfig(tx);
   const gated = rows.map((row, index) => ({ row, index, decision: OUTCOME_SOURCES.has(row.source) ? null : decideFactWrite(row,
-    { sourceId, slug, payload: { ...row, embedding: null }, input: derivedGateInput(derivation.trust, opts.requestId), cfg }) }));
+    { sourceId, slug, payload: conversationGatePayload(row), input: derivedGateInput(derivation.trust, opts.requestId), cfg }) }));
   for (const { decision } of gated) if (decision && decision.action !== 'insert') await applyGateDecision(tx, decision, { table: 'facts', sourceId }, async () => null);
   const kept = gated.filter(({ decision }) => decision?.action !== 'hold' && decision?.action !== 'reject');
   const gateBlocked = kept.length < rows.length;
@@ -955,9 +965,8 @@ async function applyEntry(tx: BrainEngine, row: WriteRequest, entry: Conversatio
     return { ...base, status: 'blocked', reason: problem, page_outcome: 'non_extractable' };
   }
   const vectors = !!signature && !!entry.embedding && signature.model === entry.embedding.model && signature.dimensions === entry.embedding.dimensions;
-  const merges = await mergedEntities(tx, row.source_id, entry.rows.map(fact => fact.entity_slug).filter((s): s is string => !!s));
   const rows = entry.rows.map(fact => ({
-    ...fact, visibility: OUTCOME_SOURCES.has(fact.source) || fact.visibility === 'private' ? 'private' as const : entry.visibility, entity_slug: fact.entity_slug ? merges.get(fact.entity_slug) ?? fact.entity_slug : null,
+    ...fact, visibility: OUTCOME_SOURCES.has(fact.source) || fact.visibility === 'private' ? 'private' as const : entry.visibility, entity_slug: fact.entity_slug ?? null,
     valid_from: fact.valid_from == null ? null : new Date(fact.valid_from), valid_until: fact.valid_until ? new Date(fact.valid_until) : null,
     embedding: vectors && fact.embedding ? new Float32Array(fact.embedding) : null,
     embedding_model: vectors && fact.embedding ? entry.embedding!.model : null,
