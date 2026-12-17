@@ -3366,3 +3366,259 @@ fn pass11_poison_external_ro_latches_in_memory_without_mutating_disk_or_writer()
     assert!(!rw.is_poisoned());
     assert!(rw.health().is_ok());
 }
+
+#[test]
+fn pass12_import_dir_safe_int_overflow_does_not_poison() {
+    use gbrain_next_storage::POISON_MARKER_FILE_NAME;
+    let dir = tempdir().unwrap();
+    let src_dir = tempdir().unwrap();
+    fs::write(
+        src_dir.path().join("a.md"),
+        "# Hello
+
+Body text.
+",
+    )
+    .unwrap();
+
+    let rw = Brain::open(dir.path(), OpenOptions::default()).unwrap();
+    let mut bad_page = IngestOptions::new(src("notes"), SafeText::new("run-bad-p").unwrap());
+    bad_page.starting_page_id = 9_007_199_254_740_992; // MAX_SAFE_INT + 1
+    let err_p = rw.import_dir(src_dir.path(), &bad_page).unwrap_err();
+    assert_eq!(err_p.code(), "invalid_params");
+    assert!(!rw.is_poisoned());
+    assert!(!dir.path().join(POISON_MARKER_FILE_NAME).exists());
+
+    let mut bad_chunk = IngestOptions::new(src("notes"), SafeText::new("run-bad-c").unwrap());
+    bad_chunk.starting_chunk_id = 9_007_199_254_740_992;
+    let err_c = rw.import_dir(src_dir.path(), &bad_chunk).unwrap_err();
+    assert_eq!(err_c.code(), "invalid_params");
+    assert!(!rw.is_poisoned());
+    assert!(!dir.path().join(POISON_MARKER_FILE_NAME).exists());
+
+    // Brain remains completely healthy after invalid IngestOptions.
+    let rec = rw
+        .local()
+        .put_page(PutPageRequest::new(
+            src("notes"),
+            slug("healthy-after-bad-ingest"),
+            "Healthy",
+            "# Healthy
+
+Still works.",
+        ))
+        .unwrap();
+    assert!(rec.epoch > 0);
+}
+
+#[test]
+fn pass12_lexical_index_ro_db_io_fault_poisons_rw_and_ro_public_boundaries() {
+    use gbrain_next_storage::{DIRTY_MARKER_FILE_NAME, POISON_MARKER_FILE_NAME, STORE_FILE_NAME};
+
+    let seed_brain = |dir: &std::path::Path| {
+        let opts = OpenOptions {
+            redb_read_cache_bytes: 0,
+            ..OpenOptions::default()
+        };
+        let rw = Brain::open(dir, opts).unwrap();
+        let body = format!(
+            "# Quantum Ledger
+
+{}",
+            "quantum lattice token ".repeat(220)
+        );
+        for i in 0..4 {
+            rw.local()
+                .put_page(PutPageRequest::new(
+                    src("notes"),
+                    slug(&format!("doc-{i}")),
+                    format!("Doc {i}"),
+                    body.clone(),
+                ))
+                .unwrap();
+        }
+        rw
+    };
+
+    // 1. ReadOnly Brain::search hitting real store.redb read I/O fault latches RO in memory only.
+    {
+        let dir = tempdir().unwrap();
+        let rw = seed_brain(dir.path());
+        let ro_opts = OpenOptions {
+            redb_read_cache_bytes: 0,
+            ..OpenOptions::read_only()
+        };
+        let ro = Brain::open(dir.path(), ro_opts).unwrap();
+        fs::OpenOptions::new()
+            .write(true)
+            .truncate(true)
+            .open(dir.path().join(STORE_FILE_NAME))
+            .unwrap();
+        let err = ro
+            .local()
+            .search(&SearchRequest::new("quantum", 10))
+            .unwrap_err();
+        assert_eq!(err.code(), "rust_next_kernel_poisoned");
+        assert!(ro.is_poisoned());
+        assert!(!dir.path().join(POISON_MARKER_FILE_NAME).exists());
+        assert!(!rw.is_poisoned());
+        drop(ro);
+        drop(rw);
+    }
+
+    // 2. ReadWrite Brain::search hitting real store.redb read I/O fault poisons RW, writes poison.marker,
+    // evicts concurrent RO, and preserves .dirty.marker on Drop.
+    {
+        let dir = tempdir().unwrap();
+        let rw = seed_brain(dir.path());
+        let ro = Brain::open(dir.path(), OpenOptions::read_only()).unwrap();
+        fs::OpenOptions::new()
+            .write(true)
+            .truncate(true)
+            .open(dir.path().join(STORE_FILE_NAME))
+            .unwrap();
+        let err = rw
+            .local()
+            .search(&SearchRequest::new("quantum", 10))
+            .unwrap_err();
+        assert_eq!(err.code(), "rust_next_kernel_poisoned");
+        assert!(rw.is_poisoned());
+        assert!(dir.path().join(POISON_MARKER_FILE_NAME).exists());
+        assert_eq!(
+            ro.local()
+                .get_page(&src("notes"), &slug("doc-0"))
+                .unwrap_err()
+                .code(),
+            "rust_next_kernel_poisoned"
+        );
+        drop(ro);
+        drop(rw);
+        assert!(dir.path().join(DIRTY_MARKER_FILE_NAME).exists());
+    }
+
+    // 3. ReadWrite Brain::compact hitting real store.redb read I/O fault poisons RW and writes poison.marker.
+    {
+        let dir = tempdir().unwrap();
+        let rw = seed_brain(dir.path());
+        fs::OpenOptions::new()
+            .write(true)
+            .truncate(true)
+            .open(dir.path().join(STORE_FILE_NAME))
+            .unwrap();
+        let err = rw.compact().unwrap_err();
+        assert_eq!(err.code(), "rust_next_kernel_poisoned");
+        assert!(rw.is_poisoned());
+        assert!(dir.path().join(POISON_MARKER_FILE_NAME).exists());
+    }
+
+    // 4. ReadWrite Brain::import_dir hitting real store.redb read I/O fault during inspect_ingest_state poisons RW.
+    {
+        let dir = tempdir().unwrap();
+        let src_dir = tempdir().unwrap();
+        fs::write(
+            src_dir.path().join("x.md"),
+            "# X
+
+Hello.
+",
+        )
+        .unwrap();
+        let rw = seed_brain(dir.path());
+        fs::OpenOptions::new()
+            .write(true)
+            .truncate(true)
+            .open(dir.path().join(STORE_FILE_NAME))
+            .unwrap();
+        let err = rw
+            .import_dir(
+                src_dir.path(),
+                &IngestOptions::new(src("notes"), SafeText::new("run-eio").unwrap()),
+            )
+            .unwrap_err();
+        assert_eq!(err.code(), "rust_next_kernel_poisoned");
+        assert!(rw.is_poisoned());
+        assert!(dir.path().join(POISON_MARKER_FILE_NAME).exists());
+    }
+
+    // 5. Direct LexicalIndex::compact_with_hook hitting real store.redb read I/O fault on the
+    // second ro_db read (after before_publish) must poison Storage inside LexicalIndex itself.
+    {
+        use gbrain_next_index::{IndexError, IndexOptions, LexicalIndex};
+        use gbrain_next_storage::{OpenOptions as StorageOpenOptions, Storage, StorageError};
+        let dir = tempdir().unwrap();
+        let rw = seed_brain(dir.path());
+        drop(rw);
+        let st = std::sync::Arc::new(
+            Storage::open(
+                dir.path(),
+                StorageOpenOptions {
+                    cache_size_bytes: 0,
+                    ..StorageOpenOptions::default()
+                },
+            )
+            .unwrap(),
+        );
+        let iopts = IndexOptions {
+            redb_read_cache_bytes: 0,
+            ..IndexOptions::default()
+        };
+        let idx = LexicalIndex::open(dir.path(), std::sync::Arc::clone(&st), iopts).unwrap();
+        let store_path = dir.path().join(STORE_FILE_NAME);
+        let err = idx
+            .compact_with_hook(move |_| {
+                let _ = fs::OpenOptions::new()
+                    .write(true)
+                    .truncate(true)
+                    .open(&store_path);
+            })
+            .unwrap_err();
+        assert!(
+            matches!(
+                err,
+                IndexError::Storage(StorageError::KernelPoisoned { .. })
+            ),
+            "expected KernelPoisoned from LexicalIndex::compact_with_hook, got {err:?}"
+        );
+        assert!(st.is_poisoned());
+        assert!(dir.path().join(POISON_MARKER_FILE_NAME).exists());
+    }
+
+    // 6. Direct LexicalIndex::sync_from_storage hitting real store.redb read I/O fault must poison Storage.
+    {
+        use gbrain_next_index::{IndexError, IndexOptions, LexicalIndex};
+        use gbrain_next_storage::{OpenOptions as StorageOpenOptions, Storage, StorageError};
+        let dir = tempdir().unwrap();
+        let rw = seed_brain(dir.path());
+        drop(rw);
+        let st = std::sync::Arc::new(
+            Storage::open(
+                dir.path(),
+                StorageOpenOptions {
+                    cache_size_bytes: 0,
+                    ..StorageOpenOptions::default()
+                },
+            )
+            .unwrap(),
+        );
+        let iopts = IndexOptions {
+            redb_read_cache_bytes: 0,
+            ..IndexOptions::default()
+        };
+        let idx = LexicalIndex::open(dir.path(), std::sync::Arc::clone(&st), iopts).unwrap();
+        fs::OpenOptions::new()
+            .write(true)
+            .truncate(true)
+            .open(dir.path().join(STORE_FILE_NAME))
+            .unwrap();
+        let err = idx.sync_from_storage().unwrap_err();
+        assert!(
+            matches!(
+                err,
+                IndexError::Storage(StorageError::KernelPoisoned { .. })
+            ),
+            "expected KernelPoisoned from LexicalIndex::sync_from_storage, got {err:?}"
+        );
+        assert!(st.is_poisoned());
+        assert!(dir.path().join(POISON_MARKER_FILE_NAME).exists());
+    }
+}

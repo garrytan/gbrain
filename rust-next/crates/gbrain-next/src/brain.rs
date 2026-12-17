@@ -433,13 +433,6 @@ pub fn has_folder_access_rulebook(dir: &Path) -> Res<bool> {
     Ok(false)
 }
 
-fn map_idx_err_on(st: &Storage, err: IndexError) -> Error {
-    if let IndexError::Storage(StorageError::IoFailure { ref message }) = err {
-        return st.poison_external("ro_read_io", message).into();
-    }
-    err.into()
-}
-
 fn open_ro_db_for(dir: &Path, cache_bytes: usize) -> Res<ReadOnlyDatabase> {
     let path = dir.join(STORE_FILE_NAME);
     if !fs::symlink_metadata(&path)
@@ -498,14 +491,14 @@ impl Brain {
                                 (Some(idx), None)
                             }
                             Err(ref e) if degraded_ok(e) => (None, Some(e.to_string())),
-                            Err(e) => return Err(map_idx_err_on(&st, e)),
+                            Err(e) => return Err(e.into()),
                         }
                     } else {
                         (Some(idx), None)
                     }
                 }
                 Err(ref e) if degraded_ok(e) => (None, Some(e.to_string())),
-                Err(e) => return Err(map_idx_err_on(&st, e)),
+                Err(e) => return Err(e.into()),
             };
         let ro_db = open_ro_db_for(&dir, opts.redb_read_cache_bytes)?;
         let idem = if opts.mode == OpenMode::ReadWrite {
@@ -600,13 +593,10 @@ impl Brain {
                     .next_c
                     .fetch_max(rep.next_chunk_id, Ordering::AcqRel);
                 self.inner.watermarks_stale.store(false, Ordering::Release);
-                let _ = idx
-                    .sync_from_storage()
-                    .map_err(|e| self.inner.map_idx_err(e))?;
+                let _ = idx.sync_from_storage()?;
                 Ok(rep)
             }
             Err(err) => {
-                let mapped = self.inner.map_idx_err(err);
                 if let Ok((_, pages)) = self.inner.st.snapshot_page_state()
                     && let Some(&mp) = pages.keys().max()
                 {
@@ -617,7 +607,7 @@ impl Brain {
                 if self.inner.refresh_watermarks().is_err() {
                     self.inner.watermarks_stale.store(true, Ordering::Release);
                 }
-                Err(mapped)
+                Err(err.into())
             }
         }
     }
@@ -664,11 +654,8 @@ impl BrainInner {
             .into()
         })
     }
-    fn map_idx_err(&self, err: IndexError) -> Error {
-        map_idx_err_on(&self.st, err)
-    }
     fn with_idx<R>(&self, f: impl FnOnce(&LexicalIndex) -> Result<R, IndexError>) -> Res<R> {
-        f(self.require_index()?).map_err(|e| self.map_idx_err(e))
+        f(self.require_index()?).map_err(Into::into)
     }
     fn check_healthy(&self) -> Res<StorageHealth> {
         self.st.health().map_err(Into::into)
@@ -1318,7 +1305,7 @@ impl BrainInner {
                 {
                     return Err(Error::permission_denied("access denied"));
                 }
-                Err(e) => return Err(self.map_idx_err(e)),
+                Err(e) => return Err(e.into()),
             };
             (r, idx.stats().base_epoch > b0)
         };
@@ -3332,77 +3319,6 @@ mod tests {
         assert!(
             dir.0.join(DIRTY_MARKER_FILE_NAME).exists(),
             ".dirty.marker must remain on disk after Brain drop so next open runs d33 recovery"
-        );
-    }
-
-    #[test]
-    fn map_idx_err_poisons_storage_io_without_poisoning_bm25_io() {
-        struct CleanDir(PathBuf);
-        impl Drop for CleanDir {
-            fn drop(&mut self) {
-                let _ = fs::remove_dir_all(&self.0);
-            }
-        }
-        let dir = CleanDir(std::env::temp_dir().join(format!(
-            "gbrain-next-idx-io-poison-{}-{}",
-            std::process::id(),
-            now_utc_us()
-        )));
-        let _ = fs::remove_dir_all(&dir.0);
-        fs::create_dir_all(&dir.0).unwrap();
-        let rw = Brain::open(&dir.0, OpenOptions::default()).unwrap();
-        let src = Ns::new("notes").unwrap();
-        let sl = Sl::new("p1").unwrap();
-        rw.local()
-            .put_page(PutPageRequest::new(src.clone(), sl.clone(), "P1", "# P1"))
-            .unwrap();
-        let ro = Brain::open(&dir.0, OpenOptions::read_only()).unwrap();
-
-        // Derived BM25 I/O error stays unpoisoned.
-        let bm25_err = rw
-            .inner
-            .map_idx_err(IndexError::io("derived bm25 segment EIO"));
-        assert_eq!(bm25_err.code(), "database_error");
-        assert!(!rw.is_poisoned());
-        assert!(!dir.0.join(POISON_MARKER_FILE_NAME).exists());
-
-        // ReadOnly store.redb I/O error through LexicalIndex latches RO handle in memory only.
-        let readonly_err = ro.inner.map_idx_err(IndexError::Storage(StorageError::io(
-            "simulated idx ro_db EIO",
-        )));
-        assert_eq!(readonly_err.code(), "rust_next_kernel_poisoned");
-        assert!(ro.is_poisoned());
-        assert!(!dir.0.join(POISON_MARKER_FILE_NAME).exists());
-        assert!(!rw.is_poisoned());
-        assert_eq!(
-            rw.local().get_page(&src, &sl).unwrap().meta.title.as_str(),
-            "P1"
-        );
-        assert_eq!(
-            ro.local()
-                .search(&SearchRequest::new("P1", 10))
-                .unwrap_err()
-                .code(),
-            "rust_next_kernel_poisoned"
-        );
-
-        // ReadWrite store.redb I/O error through LexicalIndex poisons Storage and writes poison.marker.
-        let writer_err = rw.inner.map_idx_err(IndexError::Storage(StorageError::io(
-            "simulated idx rw ro_db EIO",
-        )));
-        assert_eq!(writer_err.code(), "rust_next_kernel_poisoned");
-        assert!(rw.is_poisoned());
-        assert!(dir.0.join(POISON_MARKER_FILE_NAME).exists());
-        assert_eq!(
-            rw.local()
-                .search(&SearchRequest::new("P1", 10))
-                .unwrap_err()
-                .code(),
-            "rust_next_kernel_poisoned"
-        );
-        assert_eq!(
-            rw.compact().unwrap_err().code(),
-            "rust_next_kernel_poisoned"
         );
     }
 }
