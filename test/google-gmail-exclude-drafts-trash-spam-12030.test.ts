@@ -792,6 +792,34 @@ describe('End-to-end Gmail sync (REST & gbrainio) and re-sync cleanup (#12030)',
         })!;
         expect(directRendered.relPath).toBe(renderedBefore.relPath);
 
+        // GbrainioGmailReader.getThread preserves the same pathAnchor from earliest non-draft message and ignores earlier draft.
+        const prevGbRun = gbrainioRunner.run;
+        gbrainioRunner.run = async (_cmd, args): Promise<GbrainioRunResult> => {
+          if (args[2] === 'thread' && args[3] === 'show') {
+            return {
+              exitCode: 0,
+              stderr: '',
+              stdout: JSON.stringify({
+                account: OWNER,
+                thread_id: T_SLUG,
+                messages: [
+                  { account: OWNER, id: '18ff600000000039', thread_id: T_SLUG, received_at: new Date(draftEarlyMs).toISOString(), from: OWNER, to: ALICE, subject: 'Secret Unsent Draft Title', state: 'draft', body: 'Unsent.', attachments: [] },
+                  { account: OWNER, id: '18ff600000000040', thread_id: T_SLUG, received_at: new Date(firstMs).toISOString(), from: ALICE, to: OWNER, subject: 'Budget', state: 'trash', body: 'Original budget.', attachments: [] },
+                  { account: OWNER, id: '18ff600000000041', thread_id: T_SLUG, received_at: new Date(replyMs).toISOString(), from: ALICE, to: OWNER, subject: 'Budget follow-up', state: 'received', body: 'Following up.', attachments: [] },
+                ],
+              }),
+            };
+          }
+          return { exitCode: 1, stdout: '', stderr: 'unexpected' };
+        };
+        try {
+          const gbThread = await new GbrainioGmailReader('gbrainio', OWNER).getThread(T_SLUG, OWNER);
+          expect(gbThread.pathAnchor).toEqual({ internalDateMs: firstMs, subject: 'Budget' });
+          expect(renderThreadPage(gbThread)!.relPath).toBe(renderedBefore.relPath);
+        } finally {
+          gbrainioRunner.run = prevGbRun;
+        }
+
         await disposePersistenceConsumer(engine);
       }
     } finally {

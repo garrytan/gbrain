@@ -311,16 +311,18 @@ async function processThread(
   const thread = redactThreadBodies(fetched, deps.redactCredentials);
   seen.thread = thread;
   summary.threadsSeen++;
-  if (thread.messages.length === 0) {
-    if ((thread.excludedMessageCount ?? 0) > 0) {
-      deps.processedThreads.add(thread.threadId);
-      delete deps.loopState?.loop_grace_holds?.[thread.threadId];
-      try {
-        await dropExcludedThreadLoops(deps.engine, deps.sourceId, thread.threadId);
-      } catch (e) {
-        deps.log(`[google] loop cleanup failed for excluded thread ${thread.threadId}: ${e instanceof Error ? e.message : String(e)}`);
-      }
+  const settleExcluded = async (): Promise<void> => {
+    if ((thread.excludedMessageCount ?? 0) <= 0) return;
+    deps.processedThreads.add(thread.threadId);
+    delete deps.loopState?.loop_grace_holds?.[thread.threadId];
+    try {
+      await dropExcludedThreadLoops(deps.engine, deps.sourceId, thread.threadId);
+    } catch (e) {
+      deps.log(`[google] loop cleanup failed for excluded thread ${thread.threadId}: ${e instanceof Error ? e.message : String(e)}`);
     }
+  };
+  if (thread.messages.length === 0) {
+    await settleExcluded();
     return thread;
   }
   const newestMs = thread.messages[thread.messages.length - 1]?.internalDateMs ?? 0;
@@ -334,7 +336,10 @@ async function processThread(
   const rendered = renderThreadPage(thread, ownerStamp ?? undefined);
   // Pure noise renders no page AND skips detection — an all-noise thread
   // produces an empty verdict anyway, so nothing opens and nothing closes.
-  if (!rendered) return thread;
+  if (!rendered) {
+    await settleExcluded();
+    return thread;
+  }
   let markdown = rendered.markdown;
   let tier: IngestTier = 'full';
   if (deps.cfg.ingestTiers || deps.privateSenders) {
@@ -344,7 +349,10 @@ async function processThread(
       : privateSenders && isPrivateThread(thread, privateSenders) ? 'private' : 'full';
     summary.ingestTiers = { ...summary.ingestTiers, [tier]: (summary.ingestTiers?.[tier] ?? 0) + 1 };
     seen.tier = tier;
-    if (tier === 'none') return thread;
+    if (tier === 'none') {
+      await settleExcluded();
+      return thread;
+    }
     markdown = applyTierFrontmatter(markdown, tier);
   }
   const importOut: { pendingWriteId?: string } = {};
@@ -456,6 +464,8 @@ async function attemptThread(g: GmailSweep, tid: string, version: string | null,
       g.walked.add(tid);
       if (last && versionVisible) {
         (g.state.gmail_window_seen ??= {})[tid] = { v: version ?? last.id, ms: newestMs };
+      } else if (known && !thread.messages.some((m) => m.id === known.v)) {
+        delete g.state.gmail_window_seen?.[tid];
       }
     }
     g.deps.tick(`thread ${tid}`);
