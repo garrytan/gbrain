@@ -322,6 +322,23 @@ describe('GST-7048: normalizeGitRemoteUrl and detectNonCanonicalDuplicateCheckou
       expect(wasTruncated).toBe(true);
       execFileSync('git', ['-C', canonical, 'update-index', '--no-skip-worktree', 'docs/index.md', 'people/alice-example.md']);
 
+      // Pass 5 outside-voice regression: a subdirectory inside a canonical root with a symlinked .git -> ../.git
+      // is NOT the same checkout (git treats it as its own toplevel and would remap paths into the canonical root).
+      const symlinkSub = join(canonical, 'symlink-sub');
+      mkdirSync(symlinkSub, { recursive: true });
+      const { symlinkSync } = await import('node:fs');
+      symlinkSync('../.git', join(symlinkSub, '.git'));
+      try {
+        const { findCanonicalDuplicateOrigin, findCanonicalDuplicateOriginAsync } = await import('../src/core/git/remote-origin.ts');
+        expect(findCanonicalDuplicateOrigin(symlinkSub, [{ root: canonical, source_id: 'vault' }])).not.toBeNull();
+        expect(await findCanonicalDuplicateOriginAsync(symlinkSub, [{ root: canonical, source_id: 'vault' }])).not.toBeNull();
+        // Conversely, the enclosing real repo root IS the same canonical checkout as a registered subdirectory with a symlinked .git (GST-2767).
+        expect(findCanonicalDuplicateOrigin(canonical, [{ root: symlinkSub, source_id: 'vault' }])).toBeNull();
+        expect(await findCanonicalDuplicateOriginAsync(canonical, [{ root: symlinkSub, source_id: 'vault' }])).toBeNull();
+      } finally {
+        rmSync(symlinkSub, { recursive: true, force: true });
+      }
+
       // Pass 2 regression (red-team#1): an enclosing Git repo MUST NOT falsely match an untracked subdirectory
       // (plain non-Git source dir inside the repo) by borrowing the enclosing repo's own origin URL.
       const { findCanonicalDuplicateOrigin, findCanonicalDuplicateOriginAsync } = await import('../src/core/git/remote-origin.ts');

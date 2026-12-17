@@ -3,7 +3,7 @@
  * shared across commit-push, source-resolver write preflight, checkout-state, and doctor.
  */
 import { isAbsolute, relative, resolve, sep } from 'node:path';
-import { canonicalFilesystemPath, checkoutGitMetadata, isLinkedGitWorktree } from '../persistence/root-registry.ts';
+import { canonicalFilesystemPath, checkoutGitMetadata, hasSymlinkedDotGit, isLinkedGitWorktree } from '../persistence/root-registry.ts';
 import { git, gitAsync } from './git-run.ts';
 
 export interface CanonicalRootCandidate {
@@ -209,8 +209,10 @@ async function canonicalGitDirAsync(root: string): Promise<string | null> {
 function isSameCanonicalCheckout(top: string, metadata: string | null, recCanonical: string, recMeta: string | null): boolean {
   if (recCanonical === top) return true;
   if (metadata === null || recMeta === null) return false;
-  if (!within(recCanonical, top) && !within(top, recCanonical)) return false;
-  return canonicalPathOrResolve(recMeta) === canonicalPathOrResolve(metadata);
+  if (within(recCanonical, top)) return recMeta === metadata;
+  if (!within(top, recCanonical)) return false;
+  if (recMeta === metadata) return true;
+  return !hasSymlinkedDotGit(top) && canonicalPathOrResolve(recMeta) === canonicalPathOrResolve(metadata);
 }
 
 /**
@@ -218,10 +220,10 @@ function isSameCanonicalCheckout(top: string, metadata: string | null, recCanoni
  * inside one sharing its git metadata nor enclosing a registered subdirectory of
  * the same repository), returns the first registered canonical checkout whose
  * normalized Git `origin` URL matches `candidateRoot`'s; null otherwise.
- * Nested secondary clones and linked Git worktrees inside a canonical root carry
- * distinct git metadata and are detected as non-canonical duplicates; plain non-Git
- * directories or untracked subdirectories (`recMeta === null`) never borrow an
- * enclosing repository's origin.
+ * Nested secondary clones, subdirectories with a symlinked `.git`, and linked Git
+ * worktrees inside a canonical root carry distinct git metadata and are detected
+ * as non-canonical duplicates; plain non-Git directories or untracked subdirectories
+ * (`recMeta === null`) never borrow an enclosing repository's origin.
  */
 export function findCanonicalDuplicateOrigin(
   candidateRoot: string,
@@ -235,11 +237,13 @@ export function findCanonicalDuplicateOrigin(
     return { root, source_id: rec.source_id ?? null, meta: checkoutGitMetadata(root) };
   });
   if (canonicals.some(rec => isSameCanonicalCheckout(top, metadata, rec.root, rec.meta))) return null;
-  const enclosingOverlap = canonicals.filter(rec => rec.meta !== null && metadata !== null && (within(rec.root, top) || within(top, rec.root)));
-  if (enclosingOverlap.length) {
+  const enclosedSubdirs = !hasSymlinkedDotGit(top) && metadata !== null
+    ? canonicals.filter(rec => rec.meta !== null && within(top, rec.root))
+    : [];
+  if (enclosedSubdirs.length) {
     const topGitDir = canonicalGitDir(top);
-    // diff-guard-ok: bounded loop over registered roots overlapping candidateRoot; resolves stray/broken .git directories ignored by Git
-    if (topGitDir && enclosingOverlap.some(rec => canonicalGitDir(rec.root) === topGitDir)) return null;
+    // diff-guard-ok: bounded loop over registered subdirs enclosed by candidateRoot; resolves stray/broken .git directories ignored by Git
+    if (topGitDir && enclosedSubdirs.some(rec => canonicalGitDir(rec.root) === topGitDir)) return null;
   }
   const origin = gitOriginUrl(top);
   if (!origin) return null;
@@ -267,11 +271,13 @@ export async function findCanonicalDuplicateOriginAsync(
     return { root, source_id: rec.source_id ?? null, meta: checkoutGitMetadata(root) };
   });
   if (canonicals.some(rec => isSameCanonicalCheckout(top, metadata, rec.root, rec.meta))) return null;
-  const enclosingOverlap = canonicals.filter(rec => rec.meta !== null && metadata !== null && (within(rec.root, top) || within(top, rec.root)));
-  if (enclosingOverlap.length) {
+  const enclosedSubdirs = !hasSymlinkedDotGit(top) && metadata !== null
+    ? canonicals.filter(rec => rec.meta !== null && within(top, rec.root))
+    : [];
+  if (enclosedSubdirs.length) {
     const topGitDir = await canonicalGitDirAsync(top);
     if (topGitDir) {
-      const recGitDirs = await Promise.all(enclosingOverlap.map(rec => canonicalGitDirAsync(rec.root)));
+      const recGitDirs = await Promise.all(enclosedSubdirs.map(rec => canonicalGitDirAsync(rec.root)));
       if (recGitDirs.some(dir => dir === topGitDir)) return null;
     }
   }

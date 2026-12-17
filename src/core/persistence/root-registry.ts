@@ -67,6 +67,15 @@ export function hasOwnGitFile(root: string): boolean {
   const git = join(root, '.git');
   return existsSync(git) && !statSync(git).isDirectory();
 }
+/** True when `dir/.git` itself is a symbolic link (e.g. a subdirectory symlinked to an enclosing repo's `.git`). */
+export function hasSymlinkedDotGit(dir: string): boolean {
+  try {
+    // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- dir is a canonicalized Git toplevel joined with the literal '.git' segment; lstatSync boolean probe only
+    return lstatSync(join(dir, '.git')).isSymbolicLink();
+  } catch { // silent-read-ok: missing or unreadable .git is not a symlink
+    return false;
+  }
+}
 /** True when `top` is a linked Git worktree created by `git worktree add` (a `.git` file whose gitdir contains `commondir`). */
 export function isLinkedGitWorktree(top: string): boolean {
   try {
