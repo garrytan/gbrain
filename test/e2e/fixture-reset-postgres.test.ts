@@ -109,4 +109,32 @@ import { getEngine, hasDatabase, setupDB, setupLegacyEmbeddingDB, teardownDB } f
       expect(await state(await setupDB())).toEqual(expected);
     } finally { await setupLegacyEmbeddingDB(); }
   });
+
+  test('dynamically truncates newly added public tables while preserving migration metadata tables and sequences', async () => {
+    const engine = getEngine();
+    await engine.executeRaw('CREATE TABLE IF NOT EXISTS public.dynamic_truncate_probe (id serial PRIMARY KEY, label text NOT NULL)');
+    await engine.executeRaw('CREATE TABLE IF NOT EXISTS public.schema_migrations (version text PRIMARY KEY)');
+    await engine.executeRaw('CREATE TABLE IF NOT EXISTS public._migrations (version text PRIMARY KEY)');
+    try {
+      await engine.executeRaw("INSERT INTO public.dynamic_truncate_probe (label) VALUES ('stale-row')");
+      await engine.executeRaw("INSERT INTO public.schema_migrations (version) VALUES ('v001-probe') ON CONFLICT DO NOTHING");
+      await engine.executeRaw("INSERT INTO public._migrations (version) VALUES ('v001-probe') ON CONFLICT DO NOTHING");
+
+      const reset = await setupDB();
+      expect(await reset.executeRaw('SELECT label FROM public.dynamic_truncate_probe')).toEqual([]);
+      expect(await reset.executeRaw("SELECT version FROM public.schema_migrations WHERE version = 'v001-probe'")).toEqual([
+        { version: 'v001-probe' },
+      ]);
+      expect(await reset.executeRaw("SELECT version FROM public._migrations WHERE version = 'v001-probe'")).toEqual([
+        { version: 'v001-probe' },
+      ]);
+      // Sequence value continues (TRUNCATE without RESTART IDENTITY preserves sequences).
+      const next = await reset.executeRaw<{ id: number }>(
+        "INSERT INTO public.dynamic_truncate_probe (label) VALUES ('after-reset') RETURNING id",
+      );
+      expect(Number(next[0]!.id)).toBeGreaterThan(1);
+    } finally {
+      await getEngine().executeRaw('DROP TABLE IF EXISTS public.dynamic_truncate_probe, public.schema_migrations, public._migrations');
+    }
+  });
 });
