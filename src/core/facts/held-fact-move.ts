@@ -194,6 +194,10 @@ export async function planHeldMoves(engine: BrainEngine, sourceId: string, opts:
     if (movable.length) {
       const mode = dest.kind === 'page' ? 'target' : 'prospective_target';
       const allowed = new Set((await readFacts(engine, sourceId, movable.map(r => Number(r.id)), false, mode, dest.slug)).map(f => f.id));
+      const blocked = movable.filter(r => !allowed.has(Number(r.id)));
+      if (blocked.length) {
+        plan.unmovable.push({ code: 'held_fact_unmovable', slug: key, fact_ids: blocked.map(r => Number(r.id)), reason: 'origin_blocked' });
+      }
       movable = movable.filter(r => allowed.has(Number(r.id)));
     }
     // A fact moved into a page not every reader of the source can read, or off a folder's holding page, leaves the

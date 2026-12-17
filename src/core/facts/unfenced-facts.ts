@@ -333,7 +333,7 @@ export async function planUnfencedFacts(engine: BrainEngine, opts: { sourceId?: 
   if (schemaVersionSeen(engine) === undefined) await recordSchemaVersionIfKnown(engine);
   const { counts, targetOriginGuard } = await withoutCallerAccess(() => withEngineScope(engine, async () => {
     const pageLiveInner = 'EXISTS (SELECT 1 FROM pages p WHERE p.source_id = f.source_id AND p.slug = f.entity_slug AND p.deleted_at IS NULL)';
-    const originActive = projectionEligibleSql('facts', 'f', undefined, { includeWithdrawn: true });
+    const originActive = projectionEligibleSql('facts', 'f', undefined, managed ? { includeWithdrawn: true } : undefined);
     const targetGuard = `AND ${originActive} AND EXISTS (SELECT 1 FROM pages target_p WHERE target_p.source_id = f.source_id AND target_p.slug = f.entity_slug AND target_p.deleted_at IS NULL AND ${factOriginAllowedOnTargetSql('f', 'target_p')})`;
     const countGuard = `AND ${originActive} AND (NOT ${pageLiveInner} OR EXISTS (SELECT 1 FROM pages target_p WHERE target_p.source_id = f.source_id AND target_p.slug = f.entity_slug AND target_p.deleted_at IS NULL AND ${factOriginAllowedOnTargetSql('f', 'target_p')}))`;
     const unfenced = `row_num IS NULL AND expired_at IS NULL AND dimension IS NULL ${countGuard}${opts.sourceId !== undefined ? ' AND source_id = $1' : ''}`;

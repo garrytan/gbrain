@@ -367,26 +367,26 @@ impl Store {
         let mut owner_only = OwnerOnlyCache::default();
         let mut withdrawals = crate::trust::withdrawals::LedgerCache::default();
         for fact in facts_of(&*read, ids)? {
-            let entity_page = match fact.entity_slug.as_deref() {
-                Some(slug) => crate::pages::read_page(&*read, &fact.source_id, slug)?
-                    .filter(|p| p.deleted_at_us.is_none()),
-                None => None,
-            };
-            let target_ok = match entity_page.as_ref() {
-                Some(ep) => {
-                    crate::facts::access_readers(&ep.frontmatter).is_none()
-                        && !ep.frontmatter.contains_key("readable_by")
-                        && crate::facts::privacy::stamped_rules(&*read, ep)?.is_empty()
-                        && !crate::access_rules::pending_covers(&*read, &ep.source_id, &ep.slug)?
-                        && crate::facts::privacy::fact_origin_allowed_on_target(
-                            &*read,
-                            &fact,
-                            ep,
-                            true,
-                            &mut owner_only,
-                        )?
-                }
-                None => false,
+            let target_ok = match fact.entity_slug.as_deref() {
+                None => true,
+                Some(slug) => match crate::pages::read_page(&*read, &fact.source_id, slug)?
+                    .filter(|p| p.deleted_at_us.is_none())
+                {
+                    Some(ep) => {
+                        crate::facts::access_readers(&ep.frontmatter).is_none()
+                            && !ep.frontmatter.contains_key("readable_by")
+                            && crate::facts::privacy::stamped_rules(&*read, &ep)?.is_empty()
+                            && !crate::access_rules::pending_covers(&*read, &ep.source_id, &ep.slug)?
+                            && crate::facts::privacy::fact_origin_allowed_on_target(
+                                &*read,
+                                &fact,
+                                &ep,
+                                true,
+                                &mut owner_only,
+                            )?
+                    }
+                    None => false,
+                },
             };
             if crate::facts::hidden_by_deleted_page(&*read, &fact)?
                 || crate::facts::hidden_by_quarantine(&*read, &fact)?

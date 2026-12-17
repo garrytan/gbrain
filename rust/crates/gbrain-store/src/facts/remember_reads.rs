@@ -496,13 +496,13 @@ impl Store {
         let Some(f) = read_fact(&*read, id)?.filter(|f| f.source_id == args.source_id) else {
             return Ok(None);
         };
+        if super::hidden_by_deleted_page(&*read, &f)?
+            || super::hidden_by_quarantine(&*read, &f)?
+            || super::hidden_by_rederive(&*read, &f)?
+        {
+            return Ok(None);
+        }
         if let Some(policy) = &args.exclude_private {
-            if super::hidden_by_deleted_page(&*read, &f)?
-                || super::hidden_by_quarantine(&*read, &f)?
-                || super::hidden_by_rederive(&*read, &f)?
-            {
-                return Ok(None);
-            }
             let own_ok = match &args.own_page {
                 Some(slug) if f.source_markdown_slug.as_deref() == Some(slug.as_str()) => {
                     match read_page(&*read, &f.source_id, slug)?

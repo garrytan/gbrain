@@ -447,7 +447,7 @@ function fenceCloseInstant(at: string): string {
 interface EvidencePage { slug: string; revision: string; id: number; }
 
 /** Whole fact rows as comparable snapshots; `lock` takes FOR UPDATE inside a transaction. */
-export type ReadFactsOriginMode = false | 'target' | 'prospective_target' | 'consolidation_target';
+export type ReadFactsOriginMode = false | 'target' | 'prospective_target' | 'managed_adoption' | 'consolidation_target';
 
 export async function readFacts(engine: BrainEngine, sourceId: string, ids: number[], lock = false, excludeBlockedOrigin: ReadFactsOriginMode = false, targetSlug?: string): Promise<FactSnapshot[]> {
   if (!ids.length) return [];
@@ -460,7 +460,8 @@ export async function readFacts(engine: BrainEngine, sourceId: string, ids: numb
       if (!targetSlug) throw new Error(`readFacts: ${excludeBlockedOrigin} mode requires targetSlug`);
       params.push(targetSlug);
       const isConsolidation = excludeBlockedOrigin === 'consolidation_target';
-      const elig = projectionEligibleSql('facts', 'f', undefined, isConsolidation ? undefined : { includeWithdrawn: true });
+      const includeWithdrawn = excludeBlockedOrigin === 'managed_adoption';
+      const elig = projectionEligibleSql('facts', 'f', undefined, includeWithdrawn ? { includeWithdrawn: true } : undefined);
       const noReaders = isConsolidation ? ` AND NOT ${readersSourcedFactSql('f')}` : '';
       const targetUnlabelled = isConsolidation
         ? ` AND t.page_readers IS NULL AND NOT ${namesReadersSql('t')} AND t.folder_rule_ids IS NULL AND NOT gbrain_access_pending_covers(t.source_id, t.slug)`
@@ -671,7 +672,7 @@ async function prepareFactFenceAdoption(unbounded: BrainEngine, row: WriteReques
   // `lock` is the publication transaction's re-check: the claim's clock stamps only the preparation's reads.
   const check = async (db: BrainEngine, lock: boolean) => {
     if (!lock) enterClaimStep(clock, 'adoption_read_facts', undefined, 'db');
-    const current = await readFacts(db, row.source_id, facts.map(f => f.id), lock, 'target', row.slug);
+    const current = await readFacts(db, row.source_id, facts.map(f => f.id), lock, held ? 'target' : 'managed_adoption', row.slug);
     for (const assignment of facts) {
       const fact = current.find(f => f.id === assignment.id);
       if (!fact || pinnedFactHash(fact.value) !== assignment.hash || !ownsRow(fact.value, assignment.row_num) || fact.value.expired_at !== null

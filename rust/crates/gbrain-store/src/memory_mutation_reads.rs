@@ -377,14 +377,38 @@ impl Store {
         };
         let seen = match &q.own_page {
             Some(own) => {
+                let mut owner_only = crate::facts::privacy::OwnerOnlyCache::default();
+                let member_page_ok = match read_page(&*read, &q.source_id, &own.slug)? {
+                    Some(p)
+                        if p.deleted_at_us.is_none()
+                            && access_readers(&p.frontmatter)
+                                .is_some_and(|readers| readers.contains(&own.reader)) =>
+                    {
+                        crate::facts::privacy::page_non_private(&*read, &p)?
+                            && crate::facts::privacy::fact_origin_allowed_on_target(
+                                &*read,
+                                &row,
+                                &p,
+                                false,
+                                &mut owner_only,
+                            )?
+                    }
+                    _ => false,
+                };
+                let entity_ok = match row.entity_slug.as_deref() {
+                    Some(slug) => match read_page(&*read, &q.source_id, slug)? {
+                        Some(ep) if ep.deleted_at_us.is_none() => {
+                            crate::facts::privacy::page_non_private(&*read, &ep)?
+                        }
+                        _ => true,
+                    },
+                    None => true,
+                };
                 row.visibility == "private"
                     && row.source_markdown_slug.as_deref() == Some(own.slug.as_str())
                     && eligible()?
-                    && read_page(&*read, &q.source_id, &own.slug)?.is_some_and(|p| {
-                        p.deleted_at_us.is_none()
-                            && access_readers(&p.frontmatter)
-                                .is_some_and(|readers| readers.contains(&own.reader))
-                    })
+                    && member_page_ok
+                    && entity_ok
             }
             None => {
                 (!q.world_only || row.visibility == "world")
@@ -470,11 +494,11 @@ impl Store {
         for l in active_copies(&*read, &u, self.env.now_micros())? {
             let reached = any_entity || (l.entity_slug.is_some() && l.entity_slug == u.entity_slug);
             if reached
-                && !hidden_by_deleted_page(&*read, &l)?
-                && !hidden_by_quarantine(&*read, &l)?
-                && !crate::facts::hidden_by_rederive(&*read, &l)?
                 && !hidden_by_withdrawal(&*read, &l, &mut withdrawals)?
-                && floor_hides(&*read, &l, &q.remote_floor)?
+                && (hidden_by_deleted_page(&*read, &l)?
+                    || hidden_by_quarantine(&*read, &l)?
+                    || crate::facts::hidden_by_rederive(&*read, &l)?
+                    || floor_hides(&*read, &l, &q.remote_floor)?)
             {
                 return Ok(true);
             }
@@ -528,10 +552,7 @@ impl Store {
                     let key = format!("{}:{}", q.source_id, r.rule_id);
                     !policy.is_some_and(|p| p.satisfied_rule_ids.iter().any(|s| s == &key))
                 });
-            if folder_denied || crate::access_rules::pending_covers(&*read, &q.source_id, slug)? {
-                return Ok(false);
-            }
-            Ok(true)
+            Ok(!(folder_denied || crate::access_rules::pending_covers(&*read, &q.source_id, slug)?))
         };
         if let Some(slug) = row.source_markdown_slug.as_deref()
             && !check_origin_slug(slug)?

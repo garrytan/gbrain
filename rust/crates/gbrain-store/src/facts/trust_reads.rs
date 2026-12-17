@@ -224,15 +224,22 @@ impl Store {
                 eligible.push(f);
             }
         }
+        let entity_unrestricted = super::privacy::entity_slug_unrestricted_for_world_restatement(
+            &*read,
+            &q.source_id,
+            q.entity.as_deref(),
+            entity_page.as_ref(),
+        )?;
         for f in &eligible {
             if f.visibility == "world"
+                && entity_unrestricted
                 && super::privacy::fact_origin_allowed_on_target_opt(
                     &*read,
                     f,
-                    entity_page.as_ref(),
+                    None,
                     None,
                     owner_only_form,
-                    true,
+                    false,
                     &mut owner_only,
                 )?
             {

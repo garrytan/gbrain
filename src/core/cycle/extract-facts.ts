@@ -67,6 +67,7 @@ import { withEngineScope } from '../engine-scope.ts';
 import { recordSchemaVersionIfKnown, schemaVersionSeen } from '../migrate-pending.ts';
 import { withoutCallerAccess } from '../search/private-visibility.ts';
 import { maintenanceTransaction } from '../persistence/attribution.ts';
+import { managedPersistenceEnabled } from '../persistence/ownership.ts';
 import { withWriteTrust } from '../persistence/context.ts';
 import { deriveTrust, recordTaintEdges } from '../trust/taint.ts';
 import { REDERIVE_READABLE_SQL } from '../eligibility/sql.ts';
@@ -423,7 +424,7 @@ async function listExistingFactsForPage(
         AND source_markdown_slug = $2
         AND COALESCE(source, '') NOT LIKE 'cli:%'
         AND NOT (row_num IS NULL AND expired_at IS NOT NULL)
-        AND NOT (row_num IS NULL AND NOT (${projectionEligibleSql('facts', 'facts', undefined, { includeWithdrawn: true })} AND EXISTS (SELECT 1 FROM pages target_p WHERE target_p.source_id = facts.source_id AND target_p.slug = facts.source_markdown_slug AND target_p.deleted_at IS NULL AND ${factOriginAllowedOnTargetSql('facts', 'target_p')})))
+        AND NOT (row_num IS NULL AND NOT (${projectionEligibleSql('facts', 'facts', undefined)} AND EXISTS (SELECT 1 FROM pages target_p WHERE target_p.source_id = facts.source_id AND target_p.slug = facts.source_markdown_slug AND target_p.deleted_at IS NULL AND ${factOriginAllowedOnTargetSql('facts', 'target_p')})))
       ORDER BY row_num ASC, id ASC`,
     [sourceId, slug],
   )));
@@ -1020,6 +1021,7 @@ export interface ExtractFactsResult {
  */
 async function pendingLegacyRows(engine: BrainEngine, sourceId: string): Promise<Map<string, number>> {
   if (schemaVersionSeen(engine) === undefined) await recordSchemaVersionIfKnown(engine);
+  const managed = await managedPersistenceEnabled(engine);
   const legacy = await withoutCallerAccess(() => withEngineScope(engine, () => engine.executeRaw<{ entity_slug: string; n: string }>(
     `SELECT f.entity_slug, COUNT(*) AS n
        FROM facts f
@@ -1032,7 +1034,7 @@ async function pendingLegacyRows(engine: BrainEngine, sourceId: string): Promise
         AND f.dimension IS NULL
         AND f.entity_slug IS NOT NULL
         AND f.expired_at IS NULL
-        AND ${projectionEligibleSql('facts', 'f', undefined, { includeWithdrawn: true })}
+        AND ${projectionEligibleSql('facts', 'f', undefined, managed ? { includeWithdrawn: true } : undefined)}
         AND ${factOriginAllowedOnTargetSql('f', 'p')}
         AND EXISTS (
           SELECT 1 FROM sources s

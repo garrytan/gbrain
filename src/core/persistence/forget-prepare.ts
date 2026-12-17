@@ -23,15 +23,17 @@ import { serializePageToMarkdown } from '../markdown.ts';
 import { isSegmentedPage } from '../page-body/page-shape.ts';
 import { planFactWithdrawal, recordFactWithdrawal } from '../facts/withdrawal.ts';
 import { rebuildPendingPageProjections } from '../page-state/projections.ts';
-import { projectionEligibleSql } from '../eligibility/sql.ts';
-import { ownerReadPolicyFragment, readPolicyFragment, remoteProvenanceFloorSql, resolveExcludePrivatePages } from '../search/private-visibility.ts';
+import { projectionEligibleSql, withdrawnFactHiddenSql } from '../eligibility/sql.ts';
+import { withEngineScope } from '../engine-scope.ts';
+import { recordSchemaVersionIfKnown, schemaVersionSeen } from '../migrate-pending.ts';
+import { originAllowedSql, ownerReadPolicyFragment, privacyPartSql, readPolicyFragment, remoteProvenanceFloorSql, resolveExcludePrivatePages, withoutCallerAccess } from '../search/private-visibility.ts';
 import { folderAccessForAll, memberIdentityFor } from '../access/caller.ts';
 import { remoteForgetRaced, supersessionGuarded } from '../trust/supersede-handlers.ts';
 import { materializedPage } from './segmented-apply.ts';
 import { prepareFileTarget, snapshotLedger, unreadPageFile } from './page-prepare.ts';
 import { pageIdentityError } from './page-identity.ts';
 import { withTrustKeep } from './context.ts';
-import { MEMBER_PAGE_PREFIX, onOwnedMemoryPageSql } from '../access/member-facts.ts';
+import { factOriginAllowedOnTargetSql, MEMBER_PAGE_PREFIX, onOwnedMemoryPageSql } from '../access/member-facts.ts';
 import { factProvenanceOriginRuledSql, factProvenancePagesAllowedSql } from '../facts/provenance-slug-sql.ts';
 import { unbackedEntitySql } from '../facts/withdrawal-schema.ts';
 import { storedOwnerSpeaksForItself } from './page-visibility.ts';
@@ -69,13 +71,16 @@ export async function refuseForgetReachingOtherCopies(tx: BrainEngine, sourceId:
         `Keep the linked ${linked.length === 1 ? 'fact' : 'facts'}: the copy without an entity needs no cleanup (remember the claim with entity and replaces: "${id}" retires it). To withdraw the claim everywhere, forget ${linked.map(row => `#${row.id}`).join(', ')} first, then #${id}.`);
     }
   }
-  if (!excludePrivate) return;
+  if (!excludePrivate && !remote) return;
+  const visibleCopy = excludePrivate
+    ? `(${projectionEligibleSql('facts', 'l', undefined)} AND ${remoteProvenanceFloorSql('l')})`
+    : `(${projectionEligibleSql('facts', 'l', undefined)})`;
   const hidden = await tx.executeRaw(`SELECT 1 FROM facts u
     JOIN facts l ON l.source_id=u.source_id AND l.visibility=u.visibility AND l.id<>u.id
       AND (u.entity_slug IS NULL OR ${unbackedEntitySql('u')} OR l.entity_slug=u.entity_slug)
       AND l.expired_at IS NULL AND (l.valid_until IS NULL OR l.valid_until > now())
       AND gbrain_fact_fingerprint(l.fact)=gbrain_fact_fingerprint(u.fact)
-    WHERE u.id=$1 AND u.source_id=$2 AND ${projectionEligibleSql('facts', 'l', undefined)} AND NOT (${remoteProvenanceFloorSql('l')}) LIMIT 1`, [id, sourceId]);
+    WHERE u.id=$1 AND u.source_id=$2 AND ${withdrawnFactHiddenSql('l')} AND NOT ${visibleCopy} LIMIT 1`, [id, sourceId]);
   if (!hidden.length) return;
   throw verbError('invalid_params',
     `claim_linked: the same claim as fact #${id} is active elsewhere in this brain. Forgetting #${id} would withdraw it there too, so nothing was forgotten.`,
@@ -117,11 +122,18 @@ export async function ownerReachesFact(engine: BrainEngine, id: number, sourceId
  * the page names the member among its readers; the coordinator checks the page's visibility to the stored writer.
  */
 export async function readForgetTarget(engine: BrainEngine, id: number, sourceId: string, remote: boolean, excludePrivate: boolean, lock = false, ownPage: string | null = null, requireEligible = remote || excludePrivate) {
-  const [fact] = await engine.executeRaw<ForgetTarget & { source_markdown_slug: string | null; row_num: number | null; expired_at: Date | null }>(`SELECT id,entity_slug,source_markdown_slug,row_num,expired_at,trust_tier FROM facts
+  if ((ownPage || excludePrivate) && schemaVersionSeen(engine) === undefined) await recordSchemaVersionIfKnown(engine);
+  const run = () => engine.executeRaw<ForgetTarget & { source_markdown_slug: string | null; row_num: number | null; expired_at: Date | null }>(`SELECT id,entity_slug,source_markdown_slug,row_num,expired_at,trust_tier FROM facts
     WHERE id=$1 AND source_id=$2 AND ${ownPage ? `visibility='private' AND source_markdown_slug=$3 AND ${projectionEligibleSql('facts', 'facts', undefined)} AND EXISTS (SELECT 1 FROM pages member_page
-      WHERE member_page.source_id=facts.source_id AND member_page.slug=$3 AND member_page.deleted_at IS NULL AND member_page.page_readers && ARRAY[$4::text])`
+      WHERE member_page.source_id=facts.source_id AND member_page.slug=$3 AND member_page.deleted_at IS NULL AND member_page.page_readers && ARRAY[$4::text]
+        AND ${privacyPartSql('member_page')} AND ${originAllowedSql('member_page')}
+        AND ${factOriginAllowedOnTargetSql('facts', 'member_page')})
+      AND NOT EXISTS (SELECT 1 FROM pages ep WHERE ep.source_id=facts.source_id AND ep.slug=facts.entity_slug AND ep.deleted_at IS NULL AND NOT (${privacyPartSql('ep')} AND ${originAllowedSql('ep')}))`
     : `($3::boolean=false OR visibility='world')${requireEligible ? ` AND ${projectionEligibleSql('facts', 'facts', undefined)}` : ''}${excludePrivate ? ` AND ${remoteProvenanceFloorSql('facts')}` : ''}`}${lock ? ' FOR UPDATE' : ''}`,
   ownPage ? [id, sourceId, ownPage, `member:${ownPage.slice(MEMBER_PAGE_PREFIX.length)}`] : [id, sourceId, remote]);
+  const [fact] = ownPage
+    ? await withoutCallerAccess(() => withEngineScope(engine, run))
+    : excludePrivate ? await withEngineScope(engine, run) : await run();
   return fact ?? null;
 }
 

@@ -12,7 +12,10 @@
  */
 import { createHash } from 'node:crypto';
 import type { OperationContext } from '../ops/contract.ts';
-import { currentCallerAccess, factWithinPageReadersSql, folderRestrictedSql, isDerivationPrivate, originAllowedSql, pageReadsToReadersOfSql, privacyPartSql, privateFactSources, privatePagesFilterForCaller, withFolderRestricted } from '../search/private-visibility.ts';
+import { currentCallerAccess, factWithinPageReadersSql, folderRestrictedSql, isDerivationPrivate, namesReadersSql, originAllowedSql, pageReadsToReadersOfSql, privacyPartSql, privateEntityFilterForCaller, privateFactSources, privatePagesFilterForCaller, withFolderRestricted } from '../search/private-visibility.ts';
+import { projectionEligibleSql } from '../eligibility/sql.ts';
+import { withEngineScope } from '../engine-scope.ts';
+import { recordSchemaVersionIfKnown, schemaVersionSeen } from '../migrate-pending.ts';
 import { factPagesOpenSql, factProvenanceSlugSql, unpagedFactSql } from '../facts/private-fact-pages.ts';
 import { factDerivationInputGuardSql, factRenamedOriginPageArmsSql } from '../facts/provenance-slug-sql.ts';
 import { ownedMemoryPageRowSql, unbackedEntitySql, withdrawalCoversRowSql, withdrawalReachedRowSql } from '../facts/withdrawal-schema.ts';
@@ -161,7 +164,8 @@ export function memberFactAdmitSql(alias: string): string {
   return `(${alias}.visibility = 'private' AND ${alias}.source_markdown_slug = '${memberPageSlug(member)}' AND EXISTS (
     SELECT 1 FROM pages member_page WHERE member_page.source_id = ${alias}.source_id AND member_page.slug = ${alias}.source_markdown_slug
       AND member_page.deleted_at IS NULL AND member_page.page_readers && ARRAY['member:${member}']::text[]
-      AND ${privatePagesFilterForCaller('member_page')}))`;
+      AND ${privatePagesFilterForCaller('member_page')}
+      AND ${factOriginAllowedOnTargetSql(alias, 'member_page')}))`;
 }
 
 /**
@@ -171,7 +175,13 @@ export function memberFactAdmitSql(alias: string): string {
  */
 export async function ownMemberFactIds(engine: Pick<BrainEngine, 'executeRaw'>, sourceId: string, ids: readonly number[]): Promise<Set<number>> {
   if (!ids.length || !callerMember()) return new Set();
-  const rows = await engine.executeRaw<{ id: number | string }>(`SELECT id FROM facts WHERE id = ANY($1::bigint[]) AND source_id = $2 AND ${memberFactAdmitSql('facts')}`, [[...ids], sourceId]);
+  if (schemaVersionSeen(engine) === undefined && 'getConfig' in engine && typeof (engine as Partial<BrainEngine>).getConfig === 'function') {
+    await recordSchemaVersionIfKnown(engine as Pick<BrainEngine, 'getConfig'>);
+  }
+  const rows = await withEngineScope(engine, () => engine.executeRaw<{ id: number | string }>(
+    `SELECT id FROM facts WHERE id = ANY($1::bigint[]) AND source_id = $2 AND ${memberFactAdmitSql('facts')} AND ${projectionEligibleSql('facts', 'facts', undefined)} AND ${privateEntityFilterForCaller('facts', true)}`,
+    [[...ids], sourceId],
+  ));
   return new Set(rows.map(r => Number(r.id)));
 }
 
@@ -340,8 +350,10 @@ export function factOriginAllowedOnTargetSql(f: string, t: string, opts?: { pros
  * pending-covered, and cross-source owner-only origins while allowing same-source owner-only lineage when `f.source_id`
  * is itself an owner-only source.
  */
-export function factOriginAllowedInSourceSql(f: string): string {
-  return `EXISTS (SELECT 1 FROM (SELECT -1::integer AS id, ${f}.source_id, ''::text AS slug, 'note'::text AS type, NULL::text[] AS page_readers, '{}'::jsonb AS frontmatter, NULL::text[] AS folder_rule_ids) fo_src WHERE ${factOriginAllowedOnTargetSql(f, 'fo_src', { prospective: true })})`;
+export function factOriginAllowedInSourceSql(f: string, opts?: { requireUnrestrictedEntity?: boolean }): string {
+  const base = `EXISTS (SELECT 1 FROM (SELECT -1::integer AS id, ${f}.source_id, ''::text AS slug, 'note'::text AS type, NULL::text[] AS page_readers, '{}'::jsonb AS frontmatter, NULL::text[] AS folder_rule_ids) fo_src WHERE ${factOriginAllowedOnTargetSql(f, 'fo_src', { prospective: true })})`;
+  if (!opts?.requireUnrestrictedEntity) return base;
+  return `(${base} AND NOT EXISTS (SELECT 1 FROM pages ep WHERE ep.source_id = ${f}.source_id AND ep.slug = ${f}.entity_slug AND ep.deleted_at IS NULL AND (NOT (${privacyPartSql('ep')} AND ${originAllowedSql('ep')}) OR ep.page_readers IS NOT NULL OR ${namesReadersSql('ep')} OR ep.folder_rule_ids IS NOT NULL OR (EXISTS (SELECT 1 FROM access_pending_coverage LIMIT 1) AND gbrain_access_pending_covers(ep.source_id, ep.slug)))) AND (${f}.entity_slug IS NULL OR (NOT starts_with(${f}.entity_slug, '${MEMBER_PAGE_PREFIX}') AND (NOT EXISTS (SELECT 1 FROM access_rules LIMIT 1) OR cardinality(COALESCE(gbrain_access_folder_rules(${f}.source_id, ${f}.entity_slug), ARRAY[]::text[])) = 0) AND (NOT EXISTS (SELECT 1 FROM access_pending_coverage LIMIT 1) OR NOT gbrain_access_pending_covers(${f}.source_id, ${f}.entity_slug)))))`;
 }
 
 /**

@@ -554,6 +554,7 @@ impl Store {
             None => rows_under(&*read, &[keys::FACT, ROW])?,
         };
         let mut owner_only = OwnerOnlyCache::default();
+        let mut withdrawals = crate::trust::withdrawals::LedgerCache::default();
         let mut rows: Vec<FactRecord> = Vec::new();
         for r in candidates {
             if r.row_num.is_none()
@@ -562,6 +563,7 @@ impl Store {
                 && !hidden_by_deleted_page(&*read, &r)?
                 && !hidden_by_quarantine(&*read, &r)?
                 && !super::hidden_by_rederive(&*read, &r)?
+                && !super::hidden_by_withdrawal(&*read, &r, &mut withdrawals)?
             {
                 let target_ok = match &r.entity_slug {
                     Some(slug) => match read_page(&*read, &r.source_id, slug)? {

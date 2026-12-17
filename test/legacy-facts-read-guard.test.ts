@@ -14,7 +14,7 @@ import { setOwner, setOwnerReadsRestricted } from '../src/core/access/owner.ts';
 import { bindCredential } from '../src/core/access/members.ts';
 import { applyApproved, previewApply, proposeRevision } from '../src/core/access/policy.ts';
 import { listUnattributedFacts } from '../src/core/review-lists.ts';
-import { factOriginAllowedOnTargetSql, factReadsToReadersOfSql, readersSourcedFactSql } from '../src/core/access/member-facts.ts';
+import { factOriginAllowedOnTargetSql, factReadsToReadersOfSql, ownMemberFactIds, readersSourcedFactSql } from '../src/core/access/member-facts.ts';
 import { quarantinedProvenanceFilterFragment } from '../src/core/quarantine.ts';
 import { evaluateAnswer, FACT_HASH_SQL } from '../src/core/questions/freshness.ts';
 import { legacyFactsReadGuardCheck, countLegacyGuardedFacts } from '../src/commands/doctor/checks/legacy-facts-read-guard.ts';
@@ -28,7 +28,7 @@ import { findCaptureDuplicate } from '../src/core/facts/capture-dedup.ts';
 import { loadRelinkCandidates } from '../src/core/facts/relink.ts';
 import { readFacts } from '../src/core/persistence/prepared-maintenance.ts';
 import { runPhaseConsolidate } from '../src/core/cycle/phases/consolidate.ts';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fenceUnfencedFacts, planUnfencedFacts } from '../src/core/facts/unfenced-facts.ts';
@@ -45,6 +45,8 @@ import { ownerReachesFact, readForgetTarget, refuseForgetReachingOtherCopies } f
 import { checkEgress } from '../src/core/ai/decide/egress.ts';
 import { readDecideConfig } from '../src/core/ai/decide/config.ts';
 import { withEngineScope } from '../src/core/engine-scope.ts';
+import { withCallerAccess } from '../src/core/search/private-visibility.ts';
+import { findCrossEntityDuplicates } from '../src/core/facts/cross-entity-duplicate.ts';
 import type { GBrainConfig } from '../src/core/config.ts';
 import { testBackends, requirePostgresTestDatabase } from './helpers/test-backends.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
@@ -1394,15 +1396,22 @@ for (const backend of testBackends()) {
         await engine.executeRaw(
           `INSERT INTO sources (id, name, config) VALUES ('pass5-owner-only', 'Pass5 OO', jsonb_build_object('owner_only', true)) ON CONFLICT (id) DO UPDATE SET config = jsonb_build_object('owner_only', true)`,
         );
-        // prospective_target (fence adoption) keeps withdrawn legacy rows so adoption fires the withdrawal trigger,
-        // while excluding restricted-origin and quarantined-origin rows; consolidation_target excludes withdrawn rows too.
+        // target/prospective_target/consolidation_target all exclude withdrawn, restricted-origin, and quarantined-origin rows;
+        // only managed_adoption keeps withdrawn rows so coordinator importFile strikes them via preserveWithdrawnFenceRows.
         const readClean = await readFacts(engine, sourceId, [
           Number(fControl.id),
           Number(fWithdrawnActive.id),
           Number(fRenamedRestr.id),
           Number(fRenamedQuar.id),
         ], false, 'prospective_target', 'memory/unattributed');
-        expect(readClean.map(r => r.id)).toEqual([Number(fControl.id), Number(fWithdrawnActive.id)]);
+        expect(readClean.map(r => r.id)).toEqual([Number(fControl.id)]);
+        const readManagedClean = await readFacts(engine, sourceId, [
+          Number(fControl.id),
+          Number(fWithdrawnActive.id),
+          Number(fRenamedRestr.id),
+          Number(fRenamedQuar.id),
+        ], false, 'managed_adoption', 'people/target-example');
+        expect(readManagedClean.map(r => r.id)).toEqual([Number(fControl.id), Number(fWithdrawnActive.id)]);
         const readConsClean = await readFacts(engine, sourceId, [
           Number(fControl.id),
           Number(fWithdrawnActive.id),
@@ -1432,14 +1441,25 @@ for (const backend of testBackends()) {
         // PASS5_PRIVATE_ON_OWN_RENAMED_PAGE must NOT inflate restricted_origin_fanned.
         expect(countsAfterOwnRenamed.restricted_origin_fanned).toBe(3);
 
-        // Pass 6 regressions:
-        // (a) planUnfencedFacts never adopts withdrawn, suppressed-origin, or restricted-origin unfenced facts onto public fences
-        const unfencedPlan = await planUnfencedFacts(engine, { sourceId });
-        const plannedIds = [...unfencedPlan.groups.values()].flat().map(r => Number(r.id));
-        expect(plannedIds).not.toContain(Number(fWithdrawnActive.id));
-        expect(plannedIds).not.toContain(Number(fRenamedRestr.id));
-        expect(plannedIds).not.toContain(Number(fRenamedQuar.id));
-        expect(plannedIds).not.toContain(Number(fRenamedDel.id));
+        // Pass 6 / Pass 12 regressions:
+        // (a) planUnfencedFacts on an unmanaged checkout plans clean control facts while excluding withdrawn, suppressed-origin, and restricted-origin rows
+        const planTmpDir = mkdtempSync(join(tmpdir(), 'gbrain-p12-plan-'));
+        try {
+          mkdirSync(join(planTmpDir, 'people'), { recursive: true });
+          writeFileSync(join(planTmpDir, 'people', 'target-example.md'), '---\ntype: person\ntitle: Target Example\n---\n\nPublic target body.\n', 'utf-8');
+          await engine.executeRaw(`UPDATE sources SET local_path = $1 WHERE id = $2`, [planTmpDir, sourceId]);
+          const unfencedPlan = await planUnfencedFacts(engine, { sourceId });
+          expect(unfencedPlan.managed).toBe(false);
+          const plannedIds = [...unfencedPlan.groups.values()].flat().map(r => Number(r.id));
+          expect(plannedIds).toContain(Number(fControl.id));
+          expect(plannedIds).not.toContain(Number(fWithdrawnActive.id));
+          expect(plannedIds).not.toContain(Number(fRenamedRestr.id));
+          expect(plannedIds).not.toContain(Number(fRenamedQuar.id));
+          expect(plannedIds).not.toContain(Number(fRenamedDel.id));
+        } finally {
+          await engine.executeRaw(`UPDATE sources SET local_path = NULL WHERE id = $1`, [sourceId]);
+          rmSync(planTmpDir, { recursive: true, force: true });
+        }
 
         // (b) restatedPrivateCopy still catches a widening attempt when the only world copy is a hidden legacy private-origin row
         await engine.insertFact({
@@ -1674,7 +1694,35 @@ for (const backend of testBackends()) {
         expect(resOo.guardTriggered).toBe(false);
         expect(resOo.unfencedRowsFenced).toBeGreaterThanOrEqual(1);
 
-        // Also check facts-home repair filters blocked-origin homeable rows out of preview listing and more count
+        // Pass 8 / Pass 12 unmanaged fenceFilePage TOCTOU rollback (run BEFORE claimWorktree so managed === false!):
+        // If a planned unfenced fact is withdrawn before commit, unmanaged fenceFilePage aborts via FileChangedDuringFence,
+        // rolling back pages.compiled_truth and never writing the withdrawn claim unstruck to disk.
+        const toctouFact = await engine.insertFact({
+          entity_slug: 'people/alice-example',
+          fact: 'PASS8_TOCTOU_WITHDRAWN_MUST_ROLLBACK',
+          source: 'mcp:remember',
+          visibility: 'world',
+        }, { source_id: 'default' });
+        const toctouPlan = await planUnfencedFacts(engine, { sourceId: 'default' });
+        expect(toctouPlan.managed).toBe(false);
+        expect([...toctouPlan.groups.values()].flat().map(r => Number(r.id))).toContain(Number(toctouFact.id));
+        await engine.executeRaw(
+          `INSERT INTO fact_withdrawals (source_id, visibility, subject, fact_hash)
+           VALUES ('default', 'world', 'people/alice-example', gbrain_fact_fingerprint('PASS8_TOCTOU_WITHDRAWN_MUST_ROLLBACK'))`,
+        );
+        const toctouOutcome = await fenceUnfencedFacts(engine, toctouPlan);
+        expect(toctouOutcome.fenced).toBe(0);
+        expect(toctouOutcome.failed_pages.length).toBeGreaterThan(0);
+        const [aliceAfterToctou] = await engine.executeRaw<{ compiled_truth: string }>(
+          `SELECT compiled_truth FROM pages WHERE source_id = 'default' AND slug = 'people/alice-example'`,
+        );
+        expect(aliceAfterToctou!.compiled_truth).not.toContain('PASS8_TOCTOU_WITHDRAWN_MUST_ROLLBACK');
+        expect(readFileSync(join(pubDir, 'people', 'alice-example.md'), 'utf-8')).not.toContain('PASS8_TOCTOU_WITHDRAWN_MUST_ROLLBACK');
+        // Unmanaged extract_facts must not deadlock (guardTriggered=false) when only a withdrawn legacy unfenced row remains
+        const resAfterToctou = await runExtractFacts(engine, { sourceId: 'default', deferEmbedding: true });
+        expect(resAfterToctou.guardTriggered).toBe(false);
+
+        // Also check facts-home repair filters blocked-origin and withdrawn homeable rows out of preview listing
         await claimWorktree(engine, 'default', pubDir);
         await engine.executeRaw(`UPDATE sources SET config = jsonb_build_object('canonical', 'git') WHERE id = 'default'`);
         const blockedHomeable = await engine.insertFact({
@@ -1684,6 +1732,16 @@ for (const backend of testBackends()) {
           source_session: 'put_page:notes/private-note',
           visibility: 'world',
         }, { source_id: 'default' });
+        const withdrawnHomeable = await engine.insertFact({
+          entity_slug: 'people/nonexistent-example',
+          fact: 'PASS12_WITHDRAWN_HOMEABLE',
+          source: 'mcp:remember',
+          visibility: 'world',
+        }, { source_id: 'default' });
+        await engine.executeRaw(
+          `INSERT INTO fact_withdrawals (source_id, visibility, subject, fact_hash)
+           VALUES ('default', 'world', 'people/nonexistent-example', gbrain_fact_fingerprint('PASS12_WITHDRAWN_HOMEABLE'))`,
+        );
         const cleanHomeable = await engine.insertFact({
           entity_slug: 'people/nonexistent-example',
           fact: 'PASS7_CLEAN_HOMEABLE',
@@ -1694,27 +1752,8 @@ for (const backend of testBackends()) {
         const listedItems = (homePlan.listing ?? []).map(l => l.item);
         expect(listedItems).toContain(`default:fact ${Number(cleanHomeable.id)}`);
         expect(listedItems).not.toContain(`default:fact ${Number(blockedHomeable.id)}`);
+        expect(listedItems).not.toContain(`default:fact ${Number(withdrawnHomeable.id)}`);
         expect(homePlan.warnings ?? []).toEqual([]);
-
-        // Pass 8 regressions:
-        // (a) fenceFilePage TOCTOU rollback: if a planned unfenced fact is withdrawn before commit, maintenanceTransaction rolls back pages.compiled_truth
-        const toctouFact = await engine.insertFact({
-          entity_slug: 'people/alice-example',
-          fact: 'PASS8_TOCTOU_WITHDRAWN_MUST_ROLLBACK',
-          source: 'mcp:remember',
-          visibility: 'world',
-        }, { source_id: 'default' });
-        const toctouPlan = await planUnfencedFacts(engine, { sourceId: 'default' });
-        expect([...toctouPlan.groups.values()].flat().map(r => Number(r.id))).toContain(Number(toctouFact.id));
-        await engine.executeRaw(
-          `INSERT INTO fact_withdrawals (source_id, visibility, subject, fact_hash)
-           VALUES ('default', 'world', 'people/alice-example', gbrain_fact_fingerprint('PASS8_TOCTOU_WITHDRAWN_MUST_ROLLBACK'))`,
-        );
-        await fenceUnfencedFacts(engine, toctouPlan);
-        const [aliceAfterToctou] = await engine.executeRaw<{ compiled_truth: string }>(
-          `SELECT compiled_truth FROM pages WHERE source_id = 'default' AND slug = 'people/alice-example'`,
-        );
-        expect(aliceAfterToctou!.compiled_truth).not.toContain('PASS8_TOCTOU_WITHDRAWN_MUST_ROLLBACK');
 
         // (b) planHeldMoves emits NO empty drop group when all held rows are origin-blocked and note === 'moved',
         //     and blocks private-origin held rows from rehoming onto a folder holding page
@@ -1892,8 +1931,10 @@ for (const backend of testBackends()) {
           }, { source_id: 'default' });
           await tx.executeRaw(`UPDATE facts SET source_markdown_slug = 'team-a/notes' WHERE id IN ($1, $2)`, [Number(fPriv.id), Number(fWorld.id)]);
         }));
+        // Pass 12: restatedPrivateCopy (no target page) keeps the private-restatement hold when the only world copy
+        // lives on a folder-ruled entity page, whereas listTrustedPrivateCopies targeting team-a/notes itself still allows it.
         const restatedFolder = await restatedPrivateCopy(engine, 'default', 'PASS9_SAME_CLAIM_FOLDER', 'team-a/notes', 'agent_written');
-        expect(restatedFolder).toBeNull();
+        expect(restatedFolder).not.toBeNull();
         const trustedFolder = await engine.transaction(tx => withWriteTrust(tx, { tier: 'agent_written', origin: { channel: 'mcp:put_page' } }, () =>
           tx.listTrustedPrivateCopies('default', 'team-a/notes', [{ row_num: 1, fact: 'PASS9_SAME_CLAIM_FOLDER', entity: 'team-a/notes' }])));
         expect(trustedFolder).toEqual([]);
@@ -2160,7 +2201,7 @@ for (const backend of testBackends()) {
           type: 'note',
           compiled_truth: 'Member body.',
           timeline: '',
-          frontmatter: { visibility: 'private', readable_by: ['member:alice-example'] },
+          frontmatter: { readable_by: ['member:alice-example'] },
         }, { sourceId: 'default' });
         const memWdFact = await engine.insertFact({
           entity_slug: 'memory/members/alice-example',
@@ -2222,15 +2263,32 @@ for (const backend of testBackends()) {
           source: 'manual',
           visibility: 'world',
         }, { source_id: 'default' });
+        // Pass 12 (outside-voice#1): a non-withdrawn hidden copy on a soft-deleted page MUST still refuse remote forget
+        // with generic claim_linked text (without naming the deleted slug) so remote forget cannot silently expire it;
+        // once that copy is already withdrawn, refuseForgetReachingOtherCopies resolves cleanly.
+        await expect(refuseForgetReachingOtherCopies(engine, 'default', { id: Number(unlinkedCopy.id), entity_slug: null }, true, true))
+          .rejects.toThrow(/claim_linked: the same claim as fact/);
+        await engine.executeRaw(
+          `INSERT INTO fact_withdrawals (source_id, visibility, subject, fact_hash)
+           VALUES ('default', 'world', 'people/deleted-sibling-p11', gbrain_fact_fingerprint('P11_SHARED_UNLINKED_CLAIM'))
+           ON CONFLICT DO NOTHING`,
+        );
         await expect(refuseForgetReachingOtherCopies(engine, 'default', { id: Number(unlinkedCopy.id), entity_slug: null }, true, true)).resolves.toBeUndefined();
 
-        // Remote decideReplacement hides soft-deleted, quarantined, and legacy active withdrawn facts as not_found
+        // Remote decideReplacement hides soft-deleted, quarantined, and legacy active withdrawn facts as not_found,
+        // INCLUDING when excludePrivate is false (e.g. search.remote_private_pages=visible on an unrestricted brain).
         await expect(decideReplacement(engine, 'default', {
           entity_slug: 'people/plain-p10',
           fact: 'P11_REPLACEMENT_ATTEMPT',
           kind: 'fact',
           visibility: 'world',
         }, Number(deletedSib.id), { pageSlug: 'people/plain-p10', remote: true, excludePrivate: true })).rejects.toMatchObject({ code: 'not_found' });
+        await expect(decideReplacement(engine, 'default', {
+          entity_slug: 'people/plain-p10',
+          fact: 'P12_REPLACEMENT_EXCL_FALSE',
+          kind: 'fact',
+          visibility: 'world',
+        }, Number(deletedSib.id), { pageSlug: 'people/plain-p10', remote: true, excludePrivate: false })).rejects.toMatchObject({ code: 'not_found' });
 
         await expect(decideReplacement(engine, 'default', {
           entity_slug: 'people/plain-p10',
@@ -2238,6 +2296,96 @@ for (const backend of testBackends()) {
           kind: 'fact',
           visibility: 'world',
         }, wdOwnerFactId, { pageSlug: 'people/plain-p10', remote: true, excludePrivate: true })).rejects.toMatchObject({ code: 'not_found' });
+
+        // Pass 12 (red-team#1 / adversarial-native#1): member-page ownPage readForgetTarget, ownMemberFactIds, and
+        // findCrossEntityDuplicates block legacy private facts on memory/members/alice with private/other-member origin or private entity_slug.
+        await engine.putPage('memory/members/bob-example', {
+          title: 'Bob Member Page',
+          type: 'note',
+          compiled_truth: 'Bob private notes.',
+          timeline: '',
+          frontmatter: { readable_by: ['member:bob-example'] },
+        }, { sourceId: 'default' });
+        await engine.putPage('notes/p12-secret-entity', {
+          title: 'Secret Entity',
+          type: 'note',
+          compiled_truth: 'Secret body.',
+          timeline: '',
+          frontmatter: { visibility: 'private' },
+        }, { sourceId: 'default' });
+        const memCrossOrigin = await engine.insertFact({
+          entity_slug: 'people/plain-p10',
+          fact: 'P12_MEM_CROSS_MEMBER_ORIGIN',
+          source: 'mcp:put_page',
+          source_session: 'put_page:memory/members/bob-example',
+          visibility: 'private',
+        }, { source_id: 'default' });
+        await engine.executeRaw(`UPDATE facts SET source_markdown_slug = 'memory/members/alice-example' WHERE id = $1`, [Number(memCrossOrigin.id)]);
+        const memPrivEntity = await engine.insertFact({
+          entity_slug: 'notes/p12-secret-entity',
+          fact: 'P12_MEM_PRIVATE_ENTITY',
+          source: 'mcp:remember',
+          visibility: 'private',
+        }, { source_id: 'default' });
+        await engine.executeRaw(`UPDATE facts SET source_markdown_slug = 'memory/members/alice-example' WHERE id = $1`, [Number(memPrivEntity.id)]);
+        const memClean = await engine.insertFact({
+          entity_slug: 'people/plain-p10',
+          fact: 'P12_MEM_CLEAN_OWN',
+          source: 'mcp:remember',
+          visibility: 'private',
+        }, { source_id: 'default' });
+        await engine.executeRaw(`UPDATE facts SET source_markdown_slug = 'memory/members/alice-example' WHERE id = $1`, [Number(memClean.id)]);
+
+        expect(await readForgetTarget(engine, Number(memCrossOrigin.id), 'default', true, true, false, 'memory/members/alice-example')).toBeNull();
+        expect(await readForgetTarget(engine, Number(memPrivEntity.id), 'default', true, true, false, 'memory/members/alice-example')).toBeNull();
+        expect(await readForgetTarget(engine, Number(memClean.id), 'default', true, true, false, 'memory/members/alice-example')).not.toBeNull();
+
+        await withCallerAccess({ identity: ['member:alice-example'], owner: false, actor: null, audience: null, audienceIdentities: [], audienceKindMembers: [], satisfiedRuleIds: [], lineage: false, ownerReadsRestricted: false, labelledOnly: false, privateFactSources: [] }, async () => {
+          const ownIds = await ownMemberFactIds(engine, 'default', [Number(memCrossOrigin.id), Number(memPrivEntity.id), Number(memClean.id)]);
+          expect(ownIds.has(Number(memClean.id))).toBe(true);
+          expect(ownIds.has(Number(memCrossOrigin.id))).toBe(false);
+          expect(ownIds.has(Number(memPrivEntity.id))).toBe(false);
+
+          const dupes = await findCrossEntityDuplicates(engine, {
+            sourceId: 'default',
+            savedId: Number(memClean.id),
+            entitySlug: 'people/other-p12',
+            fact: 'P12_MEM_CROSS_MEMBER_ORIGIN',
+            visibility: 'private',
+            remote: true,
+            memberPageSlug: 'memory/members/alice-example',
+          });
+          expect(dupes.map(d => d.id)).not.toContain(Number(memCrossOrigin.id));
+        });
+
+        // Pass 12 (red-team#2): remote get_write_attribution hides withdrawn & soft-deleted-origin facts as fact_not_found
+        const attrOp = operationsByName.get_write_attribution!;
+        const remoteAdminCtx = {
+          engine,
+          config: {} as GBrainConfig,
+          remote: true,
+          sourceId: 'default',
+          auth: { scopes: ['admin'], sourceIds: ['default'] } as unknown as AuthInfo,
+        } as OperationContext;
+        await expect(attrOp.handler(remoteAdminCtx, { slug: 'people/plain-p10', fact: wdOwnerFactId }))
+          .rejects.toMatchObject({ code: 'fact_not_found' });
+        const delOriginOnPlain = await engine.insertFact({
+          entity_slug: 'people/plain-p10',
+          fact: 'P12_ATTR_DEL_ORIGIN',
+          source: 'mcp:put_page',
+          source_session: 'put_page:people/deleted-sibling-p11',
+          visibility: 'world',
+        }, { source_id: 'default' });
+        await expect(attrOp.handler(remoteAdminCtx, { slug: 'people/plain-p10', fact: Number(delOriginOnPlain.id) }))
+          .rejects.toMatchObject({ code: 'fact_not_found' });
+        const cleanAttrFact = await engine.insertFact({
+          entity_slug: 'people/plain-p10',
+          fact: 'P12_ATTR_CLEAN',
+          source: 'mcp:remember',
+          visibility: 'world',
+        }, { source_id: 'default' });
+        const cleanAttrRes = await attrOp.handler(remoteAdminCtx, { slug: 'people/plain-p10', fact: Number(cleanAttrFact.id) }) as { target: { id: number } };
+        expect(cleanAttrRes.target.id).toBe(Number(cleanAttrFact.id));
       } finally {
         await close();
       }

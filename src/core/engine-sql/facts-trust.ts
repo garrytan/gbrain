@@ -12,7 +12,7 @@ import { CONVERSATION_SLOT_SQL } from '../chronicle/ontology.ts';
 import { PAGE_EXTRACTION_SOURCE_LIST, contextHeadSql } from '../facts/gone-page-facts.ts';
 import { factsFtsDocument, getFtsLanguage, headStemsSql } from '../fts-language.ts';
 import { ownerReadPolicyFragment, privateFactFilterForCaller, privateFactFilterForReader, privateProvenanceFilterUnderPolicy, readPolicyFragment, remoteProvenanceFloorSql, remoteReadFloorSql, withoutCallerAccess } from '../search/private-visibility.ts';
-import { factOriginAllowedOnSlugSql, factOriginAllowedOnTargetSql, factVisibilitySql, grantedPrivateFactSql, onOwnedMemoryPageSql, withdrawalCoversFactSql, withdrawalReachedFactSql } from '../access/member-facts.ts';
+import { factOriginAllowedInSourceSql, factOriginAllowedOnTargetSql, factVisibilitySql, grantedPrivateFactSql, onOwnedMemoryPageSql, withdrawalCoversFactSql, withdrawalReachedFactSql } from '../access/member-facts.ts';
 import { retiredPageSql } from '../entities/resolve.ts';
 import { MARK_NEEDS_REDERIVE_SQL } from '../facts/derivation-inputs.ts';
 import { eligibleFactEmbedding, OVERSIZED_SCAN_CAP, staleFactEmbedding } from '../facts/embedding-identity.ts';
@@ -390,7 +390,7 @@ export async function listRestatedPrivateCopies(raw: EngineRawRead,
          AND w.entity_slug IS NOT DISTINCT FROM ${opts.entity}::text
          AND (w.valid_until IS NULL OR w.valid_until > now())
          AND ${trustedSql(projectionEligibleSql('facts', 'w', undefined))}
-         AND ${trustedSql(factOriginAllowedOnSlugSql('w', 'w.entity_slug', false, { requireTargetNonPrivate: true }))})
+         AND ${trustedSql(factOriginAllowedInSourceSql('w', { requireUnrestrictedEntity: true }))})
      ORDER BY f.id LIMIT 1`));
   return raw(text, params);
 }
@@ -865,8 +865,8 @@ export async function readReplacementTarget(raw: EngineRawRead, q: ReplacementTa
   const originActive = trustedSql(projectionEligibleSql('facts', 'f', undefined, { includeWithdrawn: true }));
   const ownOrigin = trustedSql(factOriginAllowedOnTargetSql('f', 'own_p'));
   const privacy = !q.excludePrivate ? sqlFragment``
-    : q.ownPage ? sqlFragment` AND ${originActive}${trustedSql(REPLACEMENT_OWN_ORIGIN_HEAD)}${ownOrigin})) OR ${floor})` : sqlFragment` AND ${originActive} AND ${floor}`;
-  const { text } = renderFragment(sqlFragment`${trustedSql(REPLACEMENT_HEAD)}${trustedSql(withdrawalCoversFactSql('w', 'f'))}${trustedSql(REPLACEMENT_FROM)}${privacy}${q.lock ? sqlFragment` FOR UPDATE OF f` : sqlFragment``}`);
+    : q.ownPage ? sqlFragment`${trustedSql(REPLACEMENT_OWN_ORIGIN_HEAD)}${ownOrigin})) OR ${floor})` : sqlFragment` AND ${floor}`;
+  const { text } = renderFragment(sqlFragment`${trustedSql(REPLACEMENT_HEAD)}${trustedSql(withdrawalCoversFactSql('w', 'f'))}${trustedSql(REPLACEMENT_FROM)} AND ${originActive}${privacy}${q.lock ? sqlFragment` FOR UPDATE OF f` : sqlFragment``}`);
   const [row] = await raw<ReplacementTargetRow>(text, q.excludePrivate && q.ownPage ? [q.targetId, q.sourceId, q.ownPage] : [q.targetId, q.sourceId]);
   return row ?? null;
 }

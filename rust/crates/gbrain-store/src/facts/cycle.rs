@@ -495,26 +495,31 @@ impl Store {
         let target_page = read_page(&*read, &q.source_id, &q.slug)?
             .filter(|p| p.deleted_at_us.is_none());
         let mut owner_only = super::privacy::OwnerOnlyCache::default();
+        let mut withdrawals = crate::trust::withdrawals::LedgerCache::default();
         let mut rows: Vec<FactRecord> = Vec::new();
         for r in page_rows(&*read, &q.source_id, &q.slug)? {
             if r.source.starts_with("cli:") || (r.row_num.is_none() && r.expired_at_us.is_some()) {
                 continue;
             }
-            if r.row_num.is_none()
-                && (hidden_by_deleted_page(&*read, &r)?
-                    || hidden_by_quarantine(&*read, &r)?
-                    || super::hidden_by_rederive(&*read, &r)?
-                    || !super::privacy::fact_origin_allowed_on_target_opt(
+            if r.row_num.is_none() {
+                let target_ok = match target_page.as_ref() {
+                    Some(tp) => super::privacy::fact_origin_allowed_on_target(
                         &*read,
                         &r,
-                        target_page.as_ref(),
-                        Some(&q.slug),
-                        crate::owner_only::OwnerOnlyForm::Fn,
+                        tp,
                         false,
                         &mut owner_only,
-                    )?)
-            {
-                continue;
+                    )?,
+                    None => false,
+                };
+                if !target_ok
+                    || hidden_by_deleted_page(&*read, &r)?
+                    || hidden_by_quarantine(&*read, &r)?
+                    || super::hidden_by_rederive(&*read, &r)?
+                    || super::hidden_by_withdrawal(&*read, &r, &mut withdrawals)?
+                {
+                    continue;
+                }
             }
             rows.push(r);
         }
