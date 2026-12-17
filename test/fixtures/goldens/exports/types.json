@@ -5646,6 +5646,7 @@
         "kind": "interface",
         "members": [
           "abortSignal?: AbortSignal | undefined",
+          "aroundSubBatch?: ((run: () => Promise<Float32Array[]>) => Promise<Float32Array[]>) | undefined",
           "maxRetries?: number | undefined",
           "onBatchComplete?: ((done: number, total: number) => void) | undefined"
         ],

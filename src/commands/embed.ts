@@ -1,4 +1,5 @@
 import { sqlEngineKind } from '../core/sql-engine-kind.ts';
+import { isEmbeddingDimMismatchError } from '../core/ai/voyage-gateway.ts';
 import { type EmbedBackfillPlan } from '../core/embed-consent.ts';
 import { jsonRequested } from '../core/cli-force-exit.ts';
 import { prepareProseChunks } from '../core/markdown-chunks.ts';
@@ -1373,10 +1374,12 @@ async function embedAll(
   // starvation); unpaced keeps the env/default 20. Codex P2: only ever LOWER —
   // never raise above an operator's existing env cap.
   const CONCURRENCY = resolveEmbedConcurrency(engine.kind, staleOpts?.paceMaxConcurrency);
+  // A wrong-width answer ends the run: every other page would be billed for vectors that cannot be stored.
+  let wrongWidth: Error | undefined;
 
   async function embedOnePage(page: typeof pages[number]) {
     // #1737: bail before doing any work for this page if the run was aborted.
-    if (isAborted(signal)) return;
+    if (isAborted(signal) || wrongWidth) return;
     // v0.31.12: thread source_id from the page row so getChunks/upsertChunks
     // target the correct (source_id, slug) row, not the 'default' source.
     const pageSourceId = page.source_id;
@@ -1464,6 +1467,7 @@ async function embedAll(
       }
     } catch (e: unknown) {
       if (isAIInvocationPolicyError(e)) throw e;
+      if (isEmbeddingDimMismatchError(e) && !wrongWidth) serr(wrongWidthStopLine(wrongWidth = e));
       // #3037: count the darkened page so the run can't exit 0 (abort is a
       // shutdown, not a failure).
       if (!isAborted(signal)) recordFailure(result, toEmbed.length, page.slug, e);
@@ -2013,9 +2017,9 @@ async function embedAllStale(
   };
 
   const stamp = await resolveProvenanceStamp(engine, signature); // column resolved once per drain, not per page
+  let wrongWidth: Error | undefined;
   try {
-    // eslint-disable-next-line no-constant-condition
-    while (true) {
+    while (!wrongWidth) {
       if (effectiveSignal.aborted) {
         if (!budgetExitNotified) {
           const why = budgetSignal.aborted
@@ -2080,6 +2084,7 @@ async function embedAllStale(
       result.total_chunks += batch.length;
 
       async function embedOneKey(key: string) {
+        if (wrongWidth) return;
         let stale = byKey.get(key)!;
         const census = stale.length;
         const keySourceId = stale[0]?.source_id ?? 'default';
@@ -2176,6 +2181,7 @@ async function embedAllStale(
           // spam per-page "Error embedding" lines when we're shutting down.
           if (effectiveSignal.aborted) return;
           if (isAIInvocationPolicyError(e)) throw e;
+          if (isEmbeddingDimMismatchError(e) && !wrongWidth) serr(wrongWidthStopLine(wrongWidth = e));
           recordFailure(result, stale.length, slug, e);
           serr(`\n  Error embedding ${slug}: ${e instanceof Error ? e.message : e}`);
           noteEmbedQuarantineFailure(key, slug); await healAndReportOverLength(engine, slug, keySourceId, e, stale.map(c => c.chunk_text), serr);
@@ -2264,8 +2270,13 @@ async function embedAllStale(
  *     batch CONTENT isn't the problem, so isolation can't help — during an
  *     outage it would just multiply failing calls per page.
  *   - 401/403 (auth): nothing chunk-specific; every call would fail.
+ *   - a wrong vector width: nothing chunk-specific, and every single-chunk call would be billed.
  * Permanent 4xx fan-out runs once per page; throws on total failure, returns `null` per failed chunk otherwise.
  */
+function wrongWidthStopLine(error: Error): string {
+  return `\n  [embed] stopping: ${error.message} Every other page would be billed for vectors that cannot be stored, so no more pages are sent in this run.`;
+}
+
 async function embedPageTexts(
   texts: string[],
   opts: EmbedBatchWithBackoffOpts = {},
@@ -2275,7 +2286,7 @@ async function embedPageTexts(
     return { embeddings: vectors, failed: refused?.failures.length ?? 0, firstError: refused, ...(partial ? { partial } : {}) };
   } catch (e: unknown) {
     if (opts.abortSignal?.aborted || isAIInvocationPolicyError(e) || e instanceof BudgetExhausted) throw e;
-    if (isEmbeddingZeroNormError(e) || texts.length <= 1) throw e;
+    if (isEmbeddingZeroNormError(e) || isEmbeddingDimMismatchError(e) || texts.length <= 1) throw e;
     if (!isSingleInputOverLengthError(e) && (isEmbedRetriableError(e) || isTransientNetworkEmbedError(e) || e instanceof AITransientError)) throw e;
     const status = statusFromCause(e);
     if (status === 401 || status === 403) throw e;

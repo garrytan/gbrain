@@ -24,6 +24,7 @@
 import { normalizeChatSdkUsage } from '../budget/reservation-cost.ts';
 import { splitProviderModelId } from '../model-id.ts';
 import type { embedMany, generateObject, generateText, JSONSchema7, Output } from 'ai';
+import { resultWithUnusableCoordinates } from './embed-unusable-coordinates.ts';
 import { jsonSchema } from '@ai-sdk/provider-utils';
 import { installAiSdkWarningWriter } from './sdk-warnings.ts';
 import { AsyncLocalStorage } from 'node:async_hooks';
@@ -1799,7 +1800,8 @@ async function embedSubBatch(
       // deadline) — shorter wins.
       abortSignal: withDefaultTimeout(opts?.abortSignal, AI_EMBED_TIMEOUT_MS),
       ...(maxRetries !== undefined ? { maxRetries } : {}),
-    })), embedUsage, err => unbilledEmbedAttempt(recipe.id, err) ? { inputTokens: 0, outputTokens: 0 } : null);
+    }).catch(err => resultWithUnusableCoordinates(err, texts.length) as unknown as Awaited<ReturnType<EmbedManyFn>>)),
+    embedUsage, err => unbilledEmbedAttempt(recipe.id, err) ? { inputTokens: 0, outputTokens: 0 } : null);
     // Carry the threaded input_type across the SDK boundary via
     // __embedInputTypeStore (the adapter strips it from providerOptions —
     // see the store's doc comment). Populated only when dimsProviderOptions

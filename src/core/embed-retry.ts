@@ -437,13 +437,21 @@ export async function embedBatchWithBackoff(
   opts: EmbedBatchWithBackoffOpts = {},
 ): Promise<Float32Array[]> {
   const signal = opts.abortSignal;
-  for (let attempt = 0; attempt <= MAX_RATE_LIMIT_RETRIES; attempt++) {
+  if (signal?.aborted) throw new Error('embed budget aborted');
+  // D4a + D8: maxRetries:0 disables the SDK's stacked retries (so this
+  // wrapper is the single source of truth) and abortSignal threads
+  // through to the gateway so an in-flight HTTP request cancels mid-fetch.
+  // The ladder wraps each sub-batch: retrying the whole call would buy the
+  // sub-batches that already succeeded again.
+  return embedBatch(texts, { maxRetries: 0, ...(signal && { abortSignal: signal }),
+    aroundSubBatch: run => withBackoff(run, signal) });
+}
+
+async function withBackoff<T>(run: () => Promise<T>, signal: AbortSignal | undefined): Promise<T> {
+  for (let attempt = 0; ; attempt++) {
     if (signal?.aborted) throw new Error('embed budget aborted');
     try {
-      // D4a + D8: maxRetries:0 disables the SDK's stacked retries (so this
-      // wrapper is the single source of truth) and abortSignal threads
-      // through to the gateway so an in-flight HTTP request cancels mid-fetch.
-      const out = await embedBatch(texts, { maxRetries: 0, ...(signal && { abortSignal: signal }) });
+      const out = await run();
       // #4599: every SETTLED embed attempt ticks the stall watchdog's
       // liveness clock (T6 — API-response grain, successes here, errors in
       // the catch). Liveness is diagnostic; the stall TRIGGER stays keyed on
@@ -475,8 +483,6 @@ export async function embedBatchWithBackoff(
       await abortableSleep(delayMs, signal);
     }
   }
-  // Unreachable, but TypeScript needs it.
-  return embedBatch(texts);
 }
 
 /**
