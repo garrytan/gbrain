@@ -14,7 +14,6 @@ import { probeLivePgliteHolder, resolveBrainDataDir } from '../../core/bootstrap
 import { readRunbookStamp, hooksInstalled, listVerifyRuns } from '../../core/bootstrap/status.ts';
 import { resolveGbrainHome } from '../../core/gbrain-home.ts';
 import { hasCapability, lacksRawSql } from '../../core/engine-capabilities.ts';
-import { rethrowCapabilityRefusal } from '../../core/engine-capability-refusal.ts';
 import { readWriterDiagnostics } from '../../core/persistence/diagnostics.ts';
 import { isManagedFilesystemPath } from '../../core/persistence/filesystem-guard.ts';
 import { existingHostIdFor } from '../../core/persistence/identity.ts';
@@ -123,24 +122,35 @@ function parseCoordinatorRefusalReason(reason: string | undefined): { refusedRoo
   return {};
 }
 
-/**
- * #12084: true (with the active relocated canonical worktree roots) ONLY when
- * a recorded `writer_coordinator_required` refusal on `entry.repoRoot` is
- * provably superseded by a live healthy managed writer whose canonical worktree
- * moved away from `entry.repoRoot` and matches its origin branch. Preserves
- * #6083 by failing closed on any active/overlapping managed root, non-coordinator
- * failure, offline/classic brain, unhealthy/dead writer, open requests/git effects,
- * foreign-brain fence, or dirty/ahead relocated worktree.
- */
-async function supersededRelocatedManagedRefusal(
-  git: GitProbe,
-  entry: PushStatusEntry,
+interface RelocatedManagedContext {
+  brainId: string;
+  hostId: string;
+  singleOwnerEngine: boolean;
+  registeredRecords: ReturnType<typeof registeredManagedRootRecords>;
+  activeLocalPaths: string[];
+  activeBindings: Array<{
+    source_id: string;
+    worktree_id: string;
+    worktree_path: string;
+    worktree: {
+      id: string;
+      state: string;
+      owner_host_id: string | null;
+      queued: number;
+      running: number;
+      recovering: number;
+      recovering_effects: number;
+    } | undefined;
+  }>;
+  blockedWorktreeIds: Set<string>;
+  hasActiveGitEffects: boolean;
+  owners: Awaited<ReturnType<typeof ownerActivity>>;
+}
+
+async function loadRelocatedManagedContext(
   engine: BrainEngine | null,
   entryDeadlineAt?: number,
-): Promise<{ currentRoots: string[] } | null> {
-  const isCoordinatorRefusal =
-    entry.code === 'writer_coordinator_required' || Boolean(entry.reason?.startsWith('writer_coordinator_required:'));
-  if (!isCoordinatorRefusal || !entry.repoRoot || !isAbsolute(entry.repoRoot)) return null;
+): Promise<RelocatedManagedContext | null> {
   if (entryDeadlineAt !== undefined && Date.now() >= entryDeadlineAt) return null;
   if (!engine || lacksRawSql(engine) || typeof engine.hasPersistenceTable !== 'function'
     || typeof engine.listManagedRootBindings !== 'function' || typeof engine.listLocalPathSources !== 'function') return null;
@@ -152,19 +162,6 @@ async function supersededRelocatedManagedRefusal(
     const hostId = existingHostIdFor(engine);
     if (!hostId) return null;
 
-    const { refusedRoot, sourceId } = parseCoordinatorRefusalReason(entry.reason);
-    if (refusedRoot) {
-      if (pathExistsOnDisk(refusedRoot)) return null;
-      if (!pathEncloses(entry.repoRoot, refusedRoot)) return null;
-    }
-    if (managedRootMarkerFor(entry.repoRoot) !== null) return null;
-
-    for (const record of registeredManagedRootRecords(true)) {
-      if (!pathOverlaps(entry.repoRoot, record.root)) continue;
-      if (record.brain_id !== brain.brain_id) return null;
-      if (!refusedRoot || !pathEncloses(refusedRoot, record.root)) return null;
-    }
-
     const [managedBindings, localSources, diagnostics] = await Promise.all([
       engine.listManagedRootBindings(hostId),
       engine.listLocalPathSources(),
@@ -172,11 +169,8 @@ async function supersededRelocatedManagedRefusal(
     ]);
     if (!diagnostics.enabled) return null;
 
-    const activeSourceIds = new Set(localSources.filter((s) => !s.archived).map((s) => s.id));
-    for (const row of localSources) {
-      if (!row.archived && pathOverlaps(entry.repoRoot, row.local_path)) return null;
-    }
-
+    const activeSources = localSources.filter((s) => !s.archived);
+    const activeSourceIds = new Set(activeSources.map((s) => s.id));
     const worktreeById = new Map(
       (diagnostics.worktrees as unknown as Array<{
         id: string;
@@ -192,44 +186,100 @@ async function supersededRelocatedManagedRefusal(
       .filter((b): b is typeof b & { source_id: string; worktree_id: string } =>
         typeof b.source_id === 'string' && typeof b.worktree_id === 'string' && activeSourceIds.has(b.source_id))
       .map((b) => ({ source_id: b.source_id, worktree_id: b.worktree_id, worktree_path: b.local_path, worktree: worktreeById.get(b.worktree_id) }));
+    const activeWorktreeIds = [...new Set(activeBindings.map((b) => b.worktree_id))];
+    const owners = activeWorktreeIds.length > 0 ? await ownerActivity(engine, activeWorktreeIds) : new Map();
 
-    for (const row of activeBindings) {
-      if (row.worktree_path && pathOverlaps(entry.repoRoot, row.worktree_path)) return null;
-    }
-
-    const targets = sourceId ? activeBindings.filter((b) => b.source_id === sourceId) : activeBindings;
-    if (targets.length === 0) return null;
-    for (const t of targets) {
-      if (!t.worktree || t.worktree.state !== 'active' || !t.worktree_path || !isAbsolute(t.worktree_path) || !existsSync(t.worktree_path)) return null;
-      if (pathOverlaps(entry.repoRoot, t.worktree_path)) return null;
-      if (Number(t.worktree.queued) > 0 || Number(t.worktree.running) > 0 || Number(t.worktree.recovering) > 0 || Number(t.worktree.recovering_effects) > 0) return null;
-    }
-
-    const targetWorktreeIds = new Set(targets.map((t) => t.worktree_id));
-    if (diagnostics.blockers.some((b) => b.worktree_id !== null && targetWorktreeIds.has(b.worktree_id))) return null;
-    if (diagnostics.effects.some((e) => e.kind === 'git' && Number(e.count) > 0)) return null;
-
-    const owners = await ownerActivity(engine, [...targetWorktreeIds]);
-    const singleOwnerEngine = hasCapability(engine, 'single_owner');
-    for (const wid of targetWorktreeIds) {
-      const owner = owners.get(wid);
-      if (!owner || owner.stale || owner.foreign_file_holder) return null;
-      if (singleOwnerEngine) {
-        if (owner.owner_host_id !== hostId) return null;
-      } else if (!owner.live) {
-        return null;
-      }
-    }
-
-    const currentRoots = [...new Set(targets.map((t) => t.worktree_path))];
-    for (const currentRoot of currentRoots) {
-      if (!(await treeMatchesOrigin(git, currentRoot))) return null;
-    }
-    return { currentRoots };
-  } catch (err) { // silent-read-ok: fail-closed — an unreadable persistence or registry probe keeps the refusal warning
-    rethrowCapabilityRefusal(err);
+    return {
+      brainId: brain.brain_id,
+      hostId,
+      singleOwnerEngine: hasCapability(engine, 'single_owner'),
+      registeredRecords: registeredManagedRootRecords(true),
+      activeLocalPaths: activeSources.map((s) => s.local_path),
+      activeBindings,
+      blockedWorktreeIds: new Set(
+        diagnostics.blockers.filter((b): b is typeof b & { worktree_id: string } => b.worktree_id !== null).map((b) => b.worktree_id),
+      ),
+      hasActiveGitEffects: diagnostics.effects.some((e) => e.kind === 'git' && Number(e.count) > 0),
+      owners,
+    };
+  } catch { // silent-read-ok: fail-closed — an unreadable persistence or registry probe keeps the refusal warning
+    // capability-refusal-ok: fail-closed — an engine lacking persistence capabilities keeps the original recorded push failure warning
     return null;
   }
+}
+
+/**
+ * #12084: true (with the active relocated canonical worktree roots) ONLY when
+ * a recorded `writer_coordinator_required` refusal on `entry.repoRoot` is
+ * provably superseded by a live healthy managed writer whose canonical worktree
+ * moved away from `entry.repoRoot` and matches its origin branch. Preserves
+ * #6083 by failing closed on any active/overlapping managed root, non-coordinator
+ * failure, missing refusedRoot, ambiguous multi-source marker-only refusal,
+ * offline/classic brain, non-owner host, unhealthy/dead writer, open
+ * requests/git effects, foreign-brain fence, or dirty/ahead relocated worktree.
+ */
+async function supersededRelocatedManagedRefusal(
+  git: GitProbe,
+  entry: PushStatusEntry,
+  getContext: () => Promise<RelocatedManagedContext | null>,
+): Promise<{ currentRoots: string[] } | null> {
+  const isCoordinatorRefusal =
+    entry.code === 'writer_coordinator_required' || Boolean(entry.reason?.startsWith('writer_coordinator_required:'));
+  if (!isCoordinatorRefusal || !entry.repoRoot || !isAbsolute(entry.repoRoot)) return null;
+
+  const { refusedRoot, sourceId } = parseCoordinatorRefusalReason(entry.reason);
+  if (!refusedRoot || pathExistsOnDisk(refusedRoot) || !pathEncloses(entry.repoRoot, refusedRoot)) return null;
+  if (managedRootMarkerFor(entry.repoRoot) !== null) return null;
+
+  const ctx = await getContext();
+  if (!ctx) return null;
+
+  for (const record of ctx.registeredRecords) {
+    if (!pathOverlaps(entry.repoRoot, record.root)) continue;
+    if (record.brain_id !== ctx.brainId) return null;
+    if (!pathEncloses(refusedRoot, record.root)) return null;
+  }
+
+  for (const localPath of ctx.activeLocalPaths) {
+    if (pathOverlaps(entry.repoRoot, localPath)) return null;
+  }
+  for (const row of ctx.activeBindings) {
+    if (row.worktree_path && pathOverlaps(entry.repoRoot, row.worktree_path)) return null;
+  }
+
+  let targets: RelocatedManagedContext['activeBindings'];
+  if (sourceId) {
+    targets = ctx.activeBindings.filter((b) => b.source_id === sourceId);
+  } else {
+    const distinctSources = new Set(ctx.activeBindings.map((b) => b.source_id));
+    const distinctWorktrees = new Set(ctx.activeBindings.map((b) => b.worktree_id));
+    if (distinctSources.size !== 1 || distinctWorktrees.size !== 1) return null;
+    targets = ctx.activeBindings;
+  }
+  if (targets.length === 0) return null;
+  for (const t of targets) {
+    if (!t.worktree || t.worktree.state !== 'active' || !t.worktree_path || !isAbsolute(t.worktree_path) || !existsSync(t.worktree_path)) return null;
+    if (pathOverlaps(entry.repoRoot, t.worktree_path)) return null;
+    if (Number(t.worktree.queued) > 0 || Number(t.worktree.running) > 0 || Number(t.worktree.recovering) > 0 || Number(t.worktree.recovering_effects) > 0) return null;
+  }
+
+  const targetWorktreeIds = new Set(targets.map((t) => t.worktree_id));
+  for (const wid of targetWorktreeIds) {
+    if (ctx.blockedWorktreeIds.has(wid)) return null;
+  }
+  if (ctx.hasActiveGitEffects) return null;
+
+  for (const wid of targetWorktreeIds) {
+    const owner = ctx.owners.get(wid);
+    if (!owner || owner.stale || owner.foreign_file_holder || owner.owner_host_id !== ctx.hostId) return null;
+    if (!ctx.singleOwnerEngine && !owner.live) return null;
+  }
+
+  const currentRoots = [...new Set(targets.map((t) => t.worktree_path))];
+  for (const currentRoot of currentRoots) {
+    if (!(await treeMatchesOrigin(git, currentRoot))) return null;
+  }
+  return { currentRoots };
 }
 
 /**
@@ -248,9 +298,14 @@ async function recordedPushFailureCheck(
 ): Promise<{ check: Check; superseded: boolean }> {
   const live: PushStatusEntry[] = [];
   const supersededByRelocated: Array<{ entry: PushStatusEntry; currentRoots: string[] }> = [];
+  let relocatedContextPromise: Promise<RelocatedManagedContext | null> | null = null;
+  const getRelocatedContext = () => {
+    if (!relocatedContextPromise) relocatedContextPromise = loadRelocatedManagedContext(engine, entryDeadlineAt);
+    return relocatedContextPromise;
+  };
   for (const s of failing) {
     if (s.repoRoot && (await treeMatchesOrigin(git, s.repoRoot))) continue;
-    const relocated = await supersededRelocatedManagedRefusal(git, s, engine, entryDeadlineAt);
+    const relocated = await supersededRelocatedManagedRefusal(git, s, getRelocatedContext);
     if (relocated) {
       supersededByRelocated.push({ entry: s, currentRoots: relocated.currentRoots });
       continue;

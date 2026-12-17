@@ -391,28 +391,53 @@ export async function cleanupRetiredManagedMarkers(engine: BrainEngine): Promise
   const files = allRegistryFiles.filter(file => file.startsWith(`${brain.brain_id}.`));
   const hasRetired = retired.epochs.size > 0 || retired.worktrees.size > 0;
   const hostWorktreeRows = managedBindings.filter(row => typeof row.worktree_id === 'string' && row.local_path);
-  if (!hasRetired && (!brain.enabled || !files.length || !hostWorktreeRows.length)) return report;
+  const canRetireRelocated = brain.enabled && files.length > 0 && hostWorktreeRows.length > 0;
+  if (!hasRetired && !canRetireRelocated) {
+    if (registryListError && brain.enabled) {
+      report.pending.push({ path: registry, reason: `unreadable: ${registryListError.message}` });
+      report.state = 'pending';
+      report.rerun = 'gbrain sources writer status (rerun on this host after fixing the named paths)';
+    }
+    return report;
+  }
   const canonical = (path: string) => { try { return canonicalFilesystemPath(path); } catch { return resolve(path); } };
+  const removedPaths = new Set<string>();
   const remove = (path: string, value: Record<string, unknown>): boolean => {
     const again = readJson(path);
     if (!again || JSON.stringify(again) !== JSON.stringify(value)) { report.pending.push({ path, reason: 'changed_while_cleaning' }); return false; }
     unlinkSync(path);
+    removedPaths.add(path);
     report.removed.push(path);
     return true;
   };
+  const safeRemove = (path: string, value: Record<string, unknown>): boolean => {
+    try { return remove(path, value); }
+    catch (error) {
+      report.pending.push({ path, reason: `unreadable: ${error instanceof Error ? error.message : String(error)}` });
+      return false;
+    }
+  };
   const ours = (value: Record<string, unknown>) => value.brain_id === brain.brain_id || value.brainId === brain.brain_id;
-  if (!hasRetired) {
-    // #12084: retire stale pre-relocation managed-root registry files left by an older build
-    // when this exact worktree is now actively bound elsewhere on this host and the old root
-    // and its reservation are gone.
+  // #12084: retire stale pre-relocation managed-root registry files left by an older build
+  // when this exact worktree is now actively bound elsewhere on this host and the old root
+  // and its reservation are gone. Runs regardless of whether the brain also has prior retired
+  // epochs, and unlinks matching child source records before unlinking their parent worktree
+  // record so a failed child unlink keeps the parent record for the next rerun.
+  const retireStaleRelocatedRegistryFiles = (recordReadErrors: boolean) => {
+    if (!canRetireRelocated) return;
     const hostWorktreePaths = new Map(hostWorktreeRows.map(row => [row.worktree_id!, canonical(row.local_path)]));
     const activePaths = new Set(managedBindings.filter(row => row.local_path).map(row => canonical(row.local_path)));
-    const relocatedOldRoots: string[] = [];
+    const parentCandidates: Array<{ path: string; value: Record<string, unknown>; root: string }> = [];
     const childCandidates: Array<{ path: string; value: Record<string, unknown>; root: string }> = [];
     for (const file of files) {
       const path = join(registry, file);
+      if (removedPaths.has(path)) continue;
       let value: Record<string, unknown> | null;
-      try { value = readJson(path); } catch { continue; }
+      try { value = readJson(path); }
+      catch (error) {
+        if (recordReadErrors) report.pending.push({ path, reason: `unreadable: ${error instanceof Error ? error.message : String(error)}` });
+        continue;
+      }
       if (!value || !ours(value) || value.datastore === true || typeof value.root !== 'string') continue;
       const epoch = value.mode_epoch === undefined ? null : Number(value.mode_epoch);
       if (epoch !== null && epoch > current) continue;
@@ -421,17 +446,24 @@ export async function cleanupRetiredManagedMarkers(engine: BrainEngine): Promise
       if (typeof value.worktree_id === 'string') {
         const currentWorktreePath = hostWorktreePaths.get(value.worktree_id);
         if (currentWorktreePath && currentWorktreePath !== normRoot && pathAbsentOnDisk(physicalRootReservationPath(value.root))) {
-          if (remove(path, value)) relocatedOldRoots.push(normRoot);
+          parentCandidates.push({ path, value, root: normRoot });
         }
       } else if (value.worktree_id == null) {
         childCandidates.push({ path, value, root: normRoot });
       }
     }
-    if (relocatedOldRoots.length) {
-      for (const candidate of childCandidates) {
-        if (relocatedOldRoots.some(oldRoot => isStrictChildPath(oldRoot, candidate.root))) remove(candidate.path, candidate.value);
+    for (const parent of parentCandidates) {
+      let allChildrenRemoved = true;
+      for (const child of childCandidates) {
+        if (!isStrictChildPath(parent.root, child.root) || removedPaths.has(child.path)) continue;
+        if (!safeRemove(child.path, child.value)) allChildrenRemoved = false;
       }
+      if (allChildrenRemoved && !removedPaths.has(parent.path)) safeRemove(parent.path, parent.value);
     }
+  };
+  if (registryListError) report.pending.push({ path: registry, reason: `unreadable: ${registryListError.message}` });
+  if (!hasRetired) {
+    retireStaleRelocatedRegistryFiles(true);
     if (report.removed.length) await refreshManagedFilesystemRoots(engine);
     if (report.pending.length) {
       report.state = 'pending';
@@ -468,7 +500,6 @@ export async function cleanupRetiredManagedMarkers(engine: BrainEngine): Promise
     }
   };
   const roots = new Set(retired.roots);
-  if (registryListError) report.pending.push({ path: registry, reason: `unreadable: ${registryListError.message}` });
   for (const file of files) {
     const path = join(registry, file);
     try {
@@ -477,6 +508,7 @@ export async function cleanupRetiredManagedMarkers(engine: BrainEngine): Promise
       visit(path, typeof value?.root === 'string' ? value.root : null, ours);
     } catch (error) { report.pending.push({ path, reason: `unreadable: ${(error as Error).message}` }); }
   }
+  retireStaleRelocatedRegistryFiles(false);
   for (const root of roots) {
     // A prepared-claim reservation lives beside the checkout and fences it even when the checkout is gone.
     visit(physicalRootReservationPath(root), root, ours);

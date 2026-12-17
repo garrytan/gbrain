@@ -23,11 +23,14 @@ import { configDir } from '../src/core/config.ts';
 import { pushStatusPathForRoot } from '../src/core/workspace-push.ts';
 import { isManagedFilesystemPath, refreshManagedFilesystemRoots } from '../src/core/persistence/filesystem-guard.ts';
 import { localHostId } from '../src/core/persistence/identity.ts';
-import { getWorktreeBinding } from '../src/core/persistence/ownership.ts';
+import { claimWorktree, getWorktreeBinding } from '../src/core/persistence/ownership.ts';
 import { physicalRootReservationPath } from '../src/core/persistence/physical-root-record.ts';
 import { recordManagedRoots } from '../src/core/persistence/root-registry.ts';
 import { runManagedSourceLifecycle } from '../src/core/persistence/source-lifecycle.ts';
+import { runPersistenceAdministration } from '../src/core/persistence/administration.ts';
+import { writerAdminState } from '../src/core/persistence/admin-intent.ts';
 import { cleanupRetiredManagedMarkers } from '../src/core/persistence/deactivation.ts';
+import { activateSharedSkillPersistence } from '../src/core/persistence/skill-activation.ts';
 import { startConsumerHeartbeat, type ConsumerHeartbeat } from '../src/core/persistence/consumer-heartbeat.ts';
 import { declarePersistenceProtocol } from '../src/core/persistence/protocol.ts';
 import { managedBrain } from './helpers/managed-brain.ts';
@@ -347,6 +350,130 @@ for (const databaseUrl of backends) {
           expect(c?.status).toBe('warn');
           expect(c?.message).toContain(otherRepo);
         });
+      }, { databaseUrl }), T);
+
+    test('fail-closed on missing refusedRoot, ambiguous multi-source marker-only refusal, and stale non-failing dirty workspace', () =>
+      managedBrain(async ({ engine, root }) => {
+        const base = dirname(root);
+        const parentRepo = join(base, 'ambig-parent');
+        const oldChild = join(parentRepo, 'brain');
+        const relocatedRootA = join(base, 'relocated-a');
+        const relocatedRootB = join(base, 'relocated-b');
+        const otherDirtyWs = join(base, 'other-stale-ws');
+        const originA = join(base, 'origin-a.git');
+        const originB = join(base, 'origin-b.git');
+        const parentOrigin = join(base, 'ambig-parent-origin.git');
+        const otherOrigin = join(base, 'other-stale-origin.git');
+
+        await initGitRepoWithOrigin(parentRepo, parentOrigin, 'tool.md');
+        writeFileSync(join(parentRepo, 'tool-dirty.txt'), 'dirty\n');
+        await initGitRepoWithOrigin(relocatedRootA, originA, 'a.md');
+        await initGitRepoWithOrigin(relocatedRootB, originB, 'b.md');
+        await initGitRepoWithOrigin(otherDirtyWs, otherOrigin, 'ws.md');
+        writeFileSync(join(otherDirtyWs, 'unsynced.md'), 'unpushed\n');
+
+        await runManagedSourceLifecycle(engine, { operation: 'add', sourceId: 'workspace-a', path: relocatedRootA });
+        await runManagedSourceLifecycle(engine, { operation: 'add', sourceId: 'workspace-b', path: relocatedRootB });
+        await refreshManagedFilesystemRoots(engine);
+
+        // 1. Missing/unparseable refusedRoot MUST fail closed (never supersede without a verified enclosed vanished root).
+        writeRefusalStatus(parentRepo, {
+          code: 'writer_coordinator_required',
+          reason: 'writer_coordinator_required: coordinator refusal with truncated reason',
+        });
+        await withLiveOwner(engine, async () => {
+          const c = await checkPushHealth(engine);
+          expect(c?.status).toBe('warn');
+          expect(c?.message).toContain('writer_coordinator_required');
+        });
+
+        // 2. Marker-only refusal omitting sourceId on a multi-source brain MUST fail closed.
+        writeRefusalStatus(parentRepo, {
+          code: 'writer_coordinator_required',
+          reason: `writer_coordinator_required: This path belongs to the managed canonical worktree ${oldChild}.`,
+        });
+        await withLiveOwner(engine, async () => {
+          const c = await checkPushHealth(engine);
+          expect(c?.status).toBe('warn');
+          expect(c?.message).toContain('writer_coordinator_required');
+        });
+
+        // 3. A superseded coordinator refusal MUST NOT mask a stale dirty non-failing workspace push status.
+        writeRefusalStatus(parentRepo, {
+          code: 'writer_coordinator_required',
+          reason: `writer_coordinator_required: ${oldChild} is the managed canonical worktree of source workspace-a; gbrain sources push is not its Git writer.`,
+        });
+        writeRefusalStatus(otherDirtyWs, {
+          ok: true,
+          reason: '',
+        });
+        await withLiveOwner(engine, async () => {
+          const c = await checkPushHealth(engine);
+          expect(c?.status).not.toBe('ok');
+          expect(c?.message).toContain('>48h');
+        });
+      }, { databaseUrl }), T);
+
+    test('cleanupRetiredManagedMarkers retires stale pre-relocation records even after a prior deactivate/reactivate cycle and removes child before parent', () =>
+      managedBrain(async ({ engine, root }) => {
+        const base = dirname(root);
+        const parentRepo = join(base, 'reactivated-parent');
+        const oldChild = join(parentRepo, 'brain');
+        const oldSubSource = join(oldChild, 'sub-source');
+        const relocatedRoot = join(base, 'reactivated-relocated');
+        const originBare = join(base, 'reactivated-origin.git');
+        const parentOriginBare = join(base, 'reactivated-parent-origin.git');
+
+        // Create a prior retired epoch (hasRetired === true) via deactivate + reactivate.
+        await runPersistenceAdministration(engine, 'writer_deactivate' as never, {
+          admin_intent: 'writer_deactivate',
+          expected_state: await writerAdminState(engine),
+        });
+        await claimWorktree(engine, 'default', root);
+        await activateSharedSkillPersistence(engine, { confirmQuiesced: true });
+
+        await initGitRepoWithOrigin(parentRepo, parentOriginBare, 'tool.md');
+        await initGitRepoWithOrigin(oldChild, originBare, 'alice-example.md');
+        await runManagedSourceLifecycle(engine, { operation: 'add', sourceId: 'workspace', path: oldChild });
+        const brain = await brainRow(engine);
+
+        renameSync(oldChild, relocatedRoot);
+        symlinkSync(relocatedRoot, oldChild);
+        await runManagedSourceLifecycle(engine, { operation: 'rebind', sourceId: 'workspace', path: relocatedRoot });
+        unlinkSync(oldChild);
+        const binding = (await getWorktreeBinding(engine, 'workspace', localHostId()))!;
+
+        // Plant stale current-epoch parent worktree + strict child source records.
+        const staleParent = registryFileFor(brain.brain_id, oldChild);
+        const staleChild = registryFileFor(brain.brain_id, oldSubSource);
+        writeFileSync(staleParent, JSON.stringify({
+          version: 1,
+          brain_id: brain.brain_id,
+          root: oldChild,
+          local_path: oldChild,
+          source_id: 'workspace',
+          worktree_id: binding.worktree_id,
+          mode_epoch: Number(brain.mode_epoch),
+        }), { mode: 0o600 });
+        writeFileSync(staleChild, JSON.stringify({
+          version: 1,
+          brain_id: brain.brain_id,
+          root: oldSubSource,
+          local_path: oldSubSource,
+          source_id: 'workspace-sub',
+          mode_epoch: Number(brain.mode_epoch),
+        }), { mode: 0o600 });
+
+        const report = await cleanupRetiredManagedMarkers(engine);
+        expect(report.state).toBe('cleared');
+        expect(report.removed).toContain(staleChild);
+        expect(report.removed).toContain(staleParent);
+        // Child source record must be removed BEFORE its parent worktree record.
+        expect(report.removed.indexOf(staleChild)).toBeLessThan(report.removed.indexOf(staleParent));
+        expect(existsSync(staleChild)).toBe(false);
+        expect(existsSync(staleParent)).toBe(false);
+        expect(isManagedFilesystemPath(parentRepo)).toBe(false);
+        expect(isManagedFilesystemPath(relocatedRoot)).toBe(true);
       }, { databaseUrl }), T);
   });
 }
