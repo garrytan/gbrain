@@ -26,6 +26,7 @@ import {
   type HeldFenceCellKey,
 } from '../../src/core/engine-sql/cli-reads-ops.ts';
 import { readPersistenceBrainIdText } from '../../src/core/engine-sql/doctor-persistence.ts';
+import { readManagedModeRows as readManagedModeRowsSql } from '../../src/core/engine-sql/persistence-state.ts';
 import { throwIfAborted, type ExecResult, type QueryOpts, type Row, type SqlExecutor } from '../../src/core/engine-sql/executor.ts';
 import { readSegmentedVersionBodyBytes as readSegmentedVersionBodyBytesSql } from '../../src/core/engine-sql/export-reads.ts';
 import { renderFragment, type SqlFragment } from '../../src/core/engine-sql/fragment.ts';
@@ -421,6 +422,10 @@ export class SlimPostgresContextEngine {
 
   async readPersistenceBrainId(): Promise<string | null> {
     return readPersistenceBrainIdText(this.executeRaw.bind(this));
+  }
+
+  async readManagedModeRows(): Promise<Array<{ enabled: unknown }>> {
+    return readManagedModeRowsSql(this.legacyExec('slim openclaw readManagedModeRows'));
   }
 
   async listSourceRecords() {
