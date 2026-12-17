@@ -118,7 +118,7 @@ export async function resolveQueryEntities(engine: BrainEngine, query: string, s
   const titleRead = (async () => {
     const policy = await readMentionPolicy(engine);
     const types = [...new Set((await Promise.all(sources.map(async s => linkableTypesFor(await loadSourcePack(engine, s), policy)))).flat())];
-    return engine.findPagesByTitles(norms, sources, types, { excludePrivate: scope.excludePrivate }).catch((err) => { rethrowCapabilityRefusal(err); return []; });
+    return engine.findPagesByTitles(norms, sources, types, { excludePrivate: scope.excludePrivate }).catch((err) => { if (scope.beforeDate) rethrowCapabilityRefusal(err); return []; });
   })();
   // The title read's rejection must never go unhandled: when another leg of the
   // Promise.all below throws before the array is built (a caller without a
@@ -128,11 +128,11 @@ export async function resolveQueryEntities(engine: BrainEngine, query: string, s
   // silent-read-ok: an unhandled-rejection guard only; the Promise.all below awaits this read and propagates every real failure.
   titleRead.catch(() => {});
   const [aliasHits, titleRows, caseRows] = await Promise.all([
-    engine.resolveAliases(norms, scope).catch((err) => { rethrowCapabilityRefusal(err); return new Map<string, Array<{ slug: string; source_id: string }>>(); }),
+    engine.resolveAliases(norms, scope).catch((err) => { if (scope.beforeDate) rethrowCapabilityRefusal(err); return new Map<string, Array<{ slug: string; source_id: string }>>(); }),
     titleRead,
     !scope.beforeDate && lacksRawSql(engine)
       ? Promise.resolve([])
-      : engine.resolveCaseSensitiveAliases(norms, sources).catch((err) => { rethrowCapabilityRefusal(err); return []; }),
+      : engine.resolveCaseSensitiveAliases(norms, sources).catch((err) => { if (scope.beforeDate) rethrowCapabilityRefusal(err); return []; }),
   ]);
   const allRefs = scope.beforeDate
     ? [...titleRows.map(r => ({ slug: r.slug, source_id: r.source_id })), ...[...aliasHits.values()].flat()]
@@ -186,7 +186,7 @@ async function namesOf(engine: BrainEngine, pages: Array<{ slug: string; source_
   if (refs.length === 0) return [];
   const rows = !scope.beforeDate && lacksRawSql(engine)
     ? []
-    : await engine.readPageAliasRows([...new Set(refs.map(r => r.source_id))], refs.map(r => r.slug)).catch((err) => { rethrowCapabilityRefusal(err); return []; });
+    : await engine.readPageAliasRows([...new Set(refs.map(r => r.source_id))], refs.map(r => r.slug)).catch((err) => { if (scope.beforeDate) rethrowCapabilityRefusal(err); return []; });
   const names = new Map<string, { alias: string; page: string; origin: string; rank: number }>();
   const add = (alias: string, page: string, origin: string) => {
     const norm = normalizeAlias(alias);
@@ -234,7 +234,7 @@ export async function withAliasFanOut(engine: BrainEngine, results: SearchResult
   try {
     const max = await aliasFanoutMax(engine);
     if (max === 0) {
-      const entity = await (resolving ?? resolveQueryEntity(engine, queryText, scope)).catch((err) => { rethrowCapabilityRefusal(err); return null; });
+      const entity = await (resolving ?? resolveQueryEntity(engine, queryText, scope)).catch((err) => { if (scope.beforeDate) rethrowCapabilityRefusal(err); return null; });
       return { results, ...(entity ? { entity } : {}) };
     }
     const words = (text: string) => normalizeAlias(text).split(/[^\p{L}\p{N}]+/u).filter(Boolean);
@@ -262,7 +262,7 @@ export async function withAliasFanOut(engine: BrainEngine, results: SearchResult
     const searched = names.slice(0, max);
     const skipped = names.slice(max).map(n => n.alias);
     const found = await Promise.all(searched.map(n => searchAliasRequired(engine, n.alias, terms, { ...searchOpts, limit: FANOUT_ROWS_PER_ALIAS })
-      .catch((err) => { rethrowCapabilityRefusal(err); return [] as SearchResult[]; })));
+      .catch((err) => { if (scope.beforeDate) rethrowCapabilityRefusal(err); return [] as SearchResult[]; })));
     const seen = new Set(results.map(r => `${r.source_id ?? ''}\0${r.slug}`));
     const fresh: SearchResult[] = [];
     searched.forEach((n, i) => {
@@ -282,7 +282,7 @@ export async function withAliasFanOut(engine: BrainEngine, results: SearchResult
     if (!fresh.length) return { results, fanout, ...(entity ? { entity } : {}) };
     return { results: [...results.slice(0, 2), ...fresh, ...results.slice(2)], fanout, ...(entity ? { entity } : {}) };
   } catch (err) {
-    rethrowCapabilityRefusal(err);
+    if (scope.beforeDate) rethrowCapabilityRefusal(err);
     return { results };
   }
 }

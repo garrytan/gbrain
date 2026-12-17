@@ -2951,6 +2951,69 @@ describe('date-bounds & Rust store-member temporal fail-closed contracts', () =>
       await expect(STORE_MEMBERS.searchTakesVector(stubBrain, new Float32Array(4), bounds)).resolves.toBeInstanceOf(Array);
     }
   });
+
+  test('p4 shadow + adversarial fixes: unfiltered Rust collapseResults, collapseFactReads, collapseHotFacts, and hybrid best-effort stages stay non-fatal while cutoff calls fail closed', async () => {
+    const capErr = () => Promise.reject(capabilityMissing('raw_sql', 'test'));
+    const rustCaps = new Set(['pages', 'keyword_search', 'vector_search', 'links', 'graph', 'facts', 'salience']);
+    let seenSlugsPolicy: unknown = 'uncalled';
+    const stubRow = {
+      page_id: 1, slug: 'notes/stub', title: 'Stub', type: 'note', source_id: 'default',
+      chunk_text: 'See canonical target.', chunk_source: 'compiled_truth' as const, chunk_id: 1, chunk_index: 0, score: 1, stale: false,
+    } as import('../../src/core/types.ts').SearchResult;
+    const rustStub = {
+      capabilities: rustCaps,
+      executeRaw: capErr,
+      getContentFlagsByPageIds: capErr,
+      getUnverifiedExtractionPageIds: capErr,
+      getBacklinkCounts: capErr,
+      getSalienceScores: capErr,
+      getEffectiveDates: capErr,
+      getAdjacencyBoosts: capErr,
+      aliasCanonicalRefs: async () => new Set<string>(),
+      supersedingPageSlugs: async () => new Map(),
+      hasSupersedeEdges: async () => false,
+      pageCollapseFacts: async () => [{ id: 1, target: 'target', body: null, body_chars: 20, lead: 'See canonical target.' }],
+      slugsEndingIn: async (_sourceId: string, _word: string, policy?: unknown) => {
+        seenSlugsPolicy = policy;
+        if (policy) throw capabilityMissing('pages', 'slugsEndingIn (option policy)');
+        return ['notes/target'];
+      },
+      getPage: async () => null,
+    } as unknown as BrainEngine;
+
+    // 1. collapseResults with excludePrivate on unfiltered Rust engine omits policy on slugsEndingIn and does not throw;
+    //    cutoff-bearing call still passes policy and fails closed.
+    await expect(collapseResults(rustStub, [{ ...stubRow }], { excludePrivate: true })).resolves.toBeInstanceOf(Array);
+    expect(seenSlugsPolicy).toBeUndefined();
+    await expect(collapseResults(rustStub, [{ ...stubRow }], { excludePrivate: true, beforeDate: '2026-01-02T00:00:00.000Z' }))
+      .rejects.toMatchObject({ code: 'engine_capability_missing' });
+
+    // 2. collapseFactReads and collapseHotFacts on unfiltered Rust engine skip raw SQL instead of crashing;
+    //    cutoff-bearing calls still fail closed.
+    const { collapseFactReads, collapseHotFacts } = await import('../../src/core/facts/capture-dedup.ts');
+    const nowDate = new Date('2026-01-01T00:00:00.000Z');
+    const unfpFacts = [
+      { id: 1, fact: 'Alice leads eng', entity_slug: 'people/alice', attributed_to: null, source_id: 'default', visibility: 'world', created_at: nowDate },
+      { id: 2, fact: 'Alice leads eng', entity_slug: 'people/alice', attributed_to: null, source_id: 'default', visibility: 'world', created_at: nowDate },
+    ];
+    await expect(collapseFactReads(rustStub, unfpFacts)).resolves.toEqual(unfpFacts);
+    await expect(collapseFactReads(rustStub, unfpFacts, { beforeDate: '2026-01-02T00:00:00.000Z' }))
+      .rejects.toMatchObject({ code: 'engine_capability_missing' });
+
+    const sharedFpFacts = [
+      { id: 1, fact: 'Alice works at Acme', entity_slug: 'people/alice', attributed_to: null, created_at: nowDate, fact_fingerprint: 'fp-1' },
+      { id: 2, fact: 'Alice works at Acme', entity_slug: 'companies/acme', attributed_to: null, created_at: nowDate, fact_fingerprint: 'fp-1' },
+    ];
+    await expect(collapseHotFacts(rustStub, 'default', sharedFpFacts)).resolves.toBeInstanceOf(Array);
+    await expect(collapseHotFacts(rustStub, 'default', sharedFpFacts, undefined, { beforeDate: '2026-01-02T00:00:00.000Z' }))
+      .rejects.toMatchObject({ code: 'engine_capability_missing' });
+
+    // 3. Unfiltered best-effort hybrid stages degrade instead of crashing on capability refusal.
+    await expect(stampContentFlags(rustStub, [{ ...stubRow }], { minTrust: 'operator_curated' })).resolves.toBeUndefined();
+    await expect(stampUnverifiedExtractions(rustStub, [{ ...stubRow }], { minTrust: 'operator_curated' })).resolves.toBeUndefined();
+    await expect(runPostFusionStages(rustStub, [{ ...stubRow }], { applyBacklinks: true, salience: 'strong', recency: 'on', graphSignalsEnabled: true }))
+      .resolves.toBeUndefined();
+  });
 });
 
 for (const kind of testBackends()) {

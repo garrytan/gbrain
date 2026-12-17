@@ -35,6 +35,7 @@ import type { PageTwinRow } from '../engine-sql/search-reads.ts';
 import type { SearchResult } from '../types.ts';
 import { pageLeadSource, projectedLead } from '../page-window/bounded-lead.ts';
 import { truncateUtf8 } from '../text-safe.ts';
+import { lacksRawSql } from '../engine-capabilities.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { type IdentityTierOpts, isExcludedIdentity } from './alias-hop.ts';
 import { isPrivatePageForCaller } from './private-visibility.ts';
@@ -186,14 +187,14 @@ async function readPageFacts(engine: Pick<BrainEngine, 'pageCollapseFacts'>, all
 async function resolveBareTarget(engine: Pick<BrainEngine, 'slugsEndingIn'>, sourceId: string, word: string, pages: Map<string, SearchResult[]>, opts?: IdentityTierOpts): Promise<string | null> {
   const inPool = [...pages.values()].map(rows => rows[0]).filter(r => (r.source_id ?? 'default') === sourceId && leaf(r.slug) === word.toLowerCase());
   if (inPool.length === 1) return inPool[0].slug;
-  const policy = (opts?.beforeDate || opts?.excludePrivate)
+  const policy = (opts?.beforeDate || (opts?.excludePrivate && !lacksRawSql(engine)))
     ? { sourceId, excludePrivate: opts.excludePrivate, ...(opts?.beforeDate ? { beforeDate: opts.beforeDate, beforeDateInclusive: opts.beforeDateInclusive } : {}) }
     : undefined;
   try {
     const slugs = await engine.slugsEndingIn(sourceId, word, policy);
     return slugs.length === 1 ? slugs[0] : null;
   } catch (err) {
-    rethrowCapabilityRefusal(err);
+    if (opts?.beforeDate) rethrowCapabilityRefusal(err);
     return null;
   }
 }

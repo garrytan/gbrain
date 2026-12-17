@@ -147,7 +147,7 @@ export async function stampContentFlags(engine: BrainEngine, results: SearchResu
       if (f) r.content_flag = f;
     }
   } catch (err) {
-    rethrowCapabilityRefusal(err); // best-effort: a flag-fetch failure must not break retrieval.
+    if (policy?.beforeDate) rethrowCapabilityRefusal(err); // best-effort: a flag-fetch failure must not break retrieval.
   }
 }
 
@@ -187,7 +187,7 @@ export async function stampUnverifiedExtractions(
       if (m.unverified) r.unverified = true;
     }
   } catch (err) {
-    rethrowCapabilityRefusal(err); // best-effort: never break retrieval.
+    if (policy?.beforeDate) rethrowCapabilityRefusal(err); // best-effort: never break retrieval.
   }
 }
 
@@ -588,7 +588,7 @@ export async function runPostFusionStages(
     try {
       applyBacklinkBoost(results, await backlinkCounts, floorThreshold);
     } catch (err) {
-      rethrowCapabilityRefusal(err); // Non-fatal; preserves the existing pre-v0.29.1 contract.
+      if (opts.beforeDate) rethrowCapabilityRefusal(err); // Non-fatal; preserves the existing pre-v0.29.1 contract.
     }
   }
 
@@ -597,7 +597,7 @@ export async function runPostFusionStages(
     try {
       applySalienceBoost(results, await salienceScores, opts.salience, floorThreshold);
     } catch (err) {
-      rethrowCapabilityRefusal(err); // Non-fatal.
+      if (opts.beforeDate) rethrowCapabilityRefusal(err); // Non-fatal.
     }
   }
 
@@ -624,7 +624,7 @@ export async function runPostFusionStages(
         floorThreshold,
       );
     } catch (err) {
-      rethrowCapabilityRefusal(err); // Non-fatal.
+      if (opts.beforeDate) rethrowCapabilityRefusal(err); // Non-fatal.
     }
 
     // v0.42.x — Life Chronicle (#2390) E1: chronicle event/diary type boost.
@@ -664,7 +664,7 @@ export async function runPostFusionStages(
         onScoreDistribution: opts.onScoreDistribution,
       });
     } catch (err) {
-      rethrowCapabilityRefusal(err); // Non-fatal; preserves the per-stage contract.
+      if (opts.beforeDate) rethrowCapabilityRefusal(err); // Non-fatal; preserves the per-stage contract.
     }
   }
 

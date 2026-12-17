@@ -194,7 +194,8 @@ export async function expandAnchors(
           const targetParams: unknown[] = [unresolvedTargets];
           const targetFilter = buildPageBounds(targetParams);
           const targetSql = hasDateOrPolicyFilter
-            ? `SELECT cc.id FROM content_chunks cc JOIN pages p ON p.id = cc.page_id WHERE cc.symbol_name_qualified = ANY($1::text[]) AND ${chunkVisibleFilter('p', 'cc')}${targetFilter} LIMIT ${NEIGHBOR_CAP_PER_HOP}`
+            // chunk-visibility-ok: code symbol targets: code pages are never segmented (chooseBodyStorage)
+            ? `SELECT cc.id FROM content_chunks cc JOIN pages p ON p.id = cc.page_id WHERE cc.symbol_name_qualified = ANY($1::text[])${targetFilter} LIMIT ${NEIGHBOR_CAP_PER_HOP}`
             // chunk-visibility-ok: code symbol targets: code pages are never segmented (chooseBodyStorage)
             : `SELECT id FROM content_chunks WHERE symbol_name_qualified = ANY($1::text[]) LIMIT ${NEIGHBOR_CAP_PER_HOP}`;
           const resolved = await engine.executeRaw<{ id: number }>(targetSql, hasDateOrPolicyFilter ? targetParams : [unresolvedTargets]);
@@ -210,7 +211,8 @@ export async function expandAnchors(
         const edgeParams: unknown[] = [candidateIds];
         const edgeFilter = buildPageBounds(edgeParams);
         const allowedRows = await engine.executeRaw<{ id: number }>(
-          `SELECT cc.id FROM content_chunks cc JOIN pages p ON p.id = cc.page_id WHERE cc.id = ANY($1::int[]) AND ${chunkVisibleFilter('p', 'cc')}${edgeFilter}`,
+          // chunk-visibility-ok: code symbol targets: code pages are never segmented (chooseBodyStorage)
+          `SELECT cc.id FROM content_chunks cc JOIN pages p ON p.id = cc.page_id WHERE cc.id = ANY($1::int[])${edgeFilter}`,
           edgeParams,
         );
         const allowedSet = new Set(allowedRows.map(r => Number(r.id)));

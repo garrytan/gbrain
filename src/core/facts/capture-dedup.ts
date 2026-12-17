@@ -35,6 +35,7 @@ import { corpusFileSessionId } from '../context/corpus-segments.ts';
 import { writeHeartbeat } from '../context/hook-heartbeat.ts';
 import { normalizeAlias } from '../search/alias-normalize.ts';
 import { pageReadFilter } from '../search/read-policy-sql.ts';
+import { lacksRawSql } from '../engine-capabilities.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { cutoffTimestampMs } from '../search/date-bounds.ts';
 import { cosineSimilarity } from './classify.ts';
@@ -197,7 +198,7 @@ export interface CollapseReadScope {
 export async function entityNames(engine: BrainEngine, sourceId: string, slugs: string[], scope?: CollapseReadScope): Promise<Map<string, string[]>> {
   const names = new Map<string, string[]>();
   const wanted = [...new Set(slugs)];
-  if (!wanted.length) return names;
+  if (!wanted.length || (!scope?.beforeDate && lacksRawSql(engine))) return names;
   const add = (slug: string, name: string | null) => {
     if (name) names.set(slug, [...(names.get(slug) ?? []), name]);
   };
@@ -373,9 +374,9 @@ export async function collapseHotFacts<R extends CollapsibleFact>(engine: BrainE
     byFingerprint.set(key, [...(byFingerprint.get(key) ?? []), row]);
   }
   const multiEntity = [...byFingerprint.values()].filter(group => new Set(group.map(r => r.entity_slug)).size > 1);
-  const names = multiEntity.length
+  const names = multiEntity.length && (scope?.beforeDate || !lacksRawSql(engine))
     ? await entityNames(engine, sourceId, multiEntity.flatMap(group => group.flatMap(r => r.entity_slug ? [r.entity_slug] : [])), scope)
-        .catch(err => { rethrowCapabilityRefusal(err); return new Map<string, string[]>(); })
+        .catch(err => { if (scope?.beforeDate) rethrowCapabilityRefusal(err); return new Map<string, string[]>(); })
     : new Map<string, string[]>();
   const clusterOf = new Map<R, R[]>();
   for (const group of byFingerprint.values()) {
@@ -434,6 +435,7 @@ export async function collapseFactReads<R extends FactReadRow>(engine: BrainEngi
   });
   if (active.length < 2) return rows;
   const missing = active.filter(r => !r.fact_fingerprint);
+  if (missing.length && !scope?.beforeDate && lacksRawSql(engine)) return rows;
   let computed: string[] = [];
   try {
     if (missing.length) computed = (await engine.executeRaw<{ fp: string }>(
