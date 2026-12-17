@@ -56,6 +56,7 @@ export type LegacyFactsReadGuardCounts = {
 };
 
 interface CountRow {
+  readable: boolean;
   total_guarded: number;
   withdrawn_still_active: number;
   restricted_origin_fanned: number;
@@ -75,15 +76,6 @@ export async function countLegacyGuardedFacts(
       restricted_origin_fanned: 0,
       suppressed_origin_active: 0,
     };
-  }
-
-  const [preflight] = await engine.executeRaw<{ readable: boolean }>(
-    `SELECT (${WITHDRAWALS_READABLE_SQL} AND ${DERIVATION_INPUTS_READABLE_SQL} AND ${REDERIVE_READABLE_SQL} AND ${SLUG_ALIASES_READABLE_SQL} AND NOT gbrain_access_state_unreadable()) AS readable`,
-    [],
-    { timeoutMs: STATEMENT_TIMEOUT_MS },
-  );
-  if (!preflight?.readable) {
-    throw new LegacyFactsReadGuardRlsError();
   }
 
   const sourceFilterSql = sourceIds
@@ -134,11 +126,16 @@ export async function countLegacyGuardedFacts(
   const restrictedFannedExpr = `((${originAnyPrivateExpr} AND COALESCE(f.visibility, 'world') <> 'private') OR (${originMemberAccessExpr} AND ${fannedFromOriginExpr}))`;
   const suppressedOriginExpr = `(NOT ${deletedPageProjectionHiddenSql('facts', 'f')} OR NOT ${quarantinedProjectionHiddenSql('facts', 'f')} OR NOT ${rederiveHiddenSql('facts', 'f')})`;
 
+  const readableSql = `(${WITHDRAWALS_READABLE_SQL} AND ${DERIVATION_INPUTS_READABLE_SQL} AND ${REDERIVE_READABLE_SQL} AND ${SLUG_ALIASES_READABLE_SQL} AND NOT gbrain_access_state_unreadable())`;
   const rows = await engine.executeRaw<CountRow>(
-    `WITH active_facts AS (
+    `WITH rls_ok AS (
+       SELECT ${readableSql} AS readable
+     ),
+     active_facts AS (
        SELECT f.*
        FROM facts f
-       WHERE ${sourceFilterSql}
+       WHERE (SELECT readable FROM rls_ok)
+         AND ${sourceFilterSql}
          AND f.expired_at IS NULL
          AND (f.valid_until IS NULL OR f.valid_until > now())
      ),
@@ -150,6 +147,7 @@ export async function countLegacyGuardedFacts(
        FROM active_facts f
      )
      SELECT
+       (SELECT readable FROM rls_ok) AS readable,
        COUNT(*) FILTER (WHERE is_withdrawn OR is_restricted_fanned OR is_suppressed_origin)::int AS total_guarded,
        COUNT(*) FILTER (WHERE is_withdrawn)::int AS withdrawn_still_active,
        COUNT(*) FILTER (WHERE is_restricted_fanned)::int AS restricted_origin_fanned,
@@ -160,6 +158,9 @@ export async function countLegacyGuardedFacts(
   );
 
   const row = rows[0];
+  if (!row?.readable) {
+    throw new LegacyFactsReadGuardRlsError();
+  }
   return {
     dry_run_only: true,
     mutation_performed: false,
