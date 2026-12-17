@@ -14,6 +14,8 @@ import { join } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { runPhaseSynthesize } from '../src/core/cycle/synthesize.ts';
+import { loadCommittedSynthesisOutputs, postprocessManagedSynthesis } from '../src/core/cycle/synthesize-postprocess.ts';
+import { POSTPROCESS_PENDING_KEY, recordPostprocessPass } from '../src/core/cycle/synthesize-postprocess-deferral.ts';
 import { serializePageToMarkdown } from '../src/core/markdown.ts';
 import { opError } from '../src/core/ops/contract.ts';
 import * as preparedMaintenance from '../src/core/persistence/prepared-maintenance.ts';
@@ -282,6 +284,49 @@ test('#12095: multiple bad outputs (retitled + missing file) are both surfaced i
     ]));
     expect(await engine.getConfig('dream.synthesize.last_completion_ts')).not.toBeNull();
   }, 3);
+}, 120_000);
+
+test('#12095: a committed output missing its transcript on this pass keeps its recoverable carried entry pending instead of settling it', async () => {
+  await fixture(async ({ engine, sourceId, root, opts }) => {
+    await interruptAfterChild(engine, sourceId, opts);
+    const [slug] = await reflectionSlugs(engine, sourceId);
+    const authority = (await preparedMaintenance.maintenancePreflight(engine, sourceId, root))!;
+    const [job] = await engine.executeRaw<{ id: number | bigint; idempotency_key: string }>(
+      "SELECT id, idempotency_key FROM minion_jobs WHERE data->>'source_id'=$1 ORDER BY id DESC LIMIT 1",
+      [sourceId],
+    );
+    const childId = Number(job.id);
+    const outputs = await loadCommittedSynthesisOutputs(engine, authority, [childId]);
+    expect(outputs).toHaveLength(1);
+    const output = outputs[0]!;
+    const requestId = String(output.request.request_id);
+    const revision = String(output.request.outcome?.revision);
+    await recordPostprocessPass(engine, sourceId, authority.writer.sourceIncarnation, {
+      settled: [],
+      carry: [{
+        request_id: requestId,
+        slug: slug!,
+        input_slug: output.input_slug,
+        revision,
+        job_key: job.idempotency_key,
+        raw_source: 'conversations/transient-missing-example',
+        transcript_hash: 'hash-example',
+      }],
+    });
+    const processed = await postprocessManagedSynthesis(
+      engine,
+      authority,
+      [{ slug: slug!, source_id: sourceId, raw_source: 'conversations/transient-missing-example' }],
+      [childId],
+      new Map([[childId, 'conversations/transient-missing-example']]),
+      [],
+      { cycleDate: opts.date, quoteVerify: false, sinceByTranscript: new Map(), committedOutputs: { outputs } },
+    );
+    expect(processed.conflicts).toEqual([]);
+    expect(processed.pending).toBe(1);
+    const stored = JSON.parse(await engine.getConfig(POSTPROCESS_PENDING_KEY) ?? '{}') as Record<string, { pending: Array<{ request_id: string }> } | undefined>;
+    expect(stored[sourceId]?.pending.map(p => p.request_id)).toEqual([requestId]);
+  }, 1);
 }, 120_000);
 
 test('#12095: genuine run-scoped source_changed and infrastructure errors remain fatal and never settle into PostprocessConflict', async () => {

@@ -451,7 +451,11 @@ export async function postprocessManagedSynthesis(
     }
     const revision = output?.request.outcome?.revision;
     if (!output || !transcript || typeof revision !== 'string') {
-      if (output) settled.push(String(output.request.request_id));
+      if (output && typeof revision === 'string' && carried.some(p => p.request_id === String(output.request.request_id))) {
+        pending++;
+        return;
+      }
+      if (output && typeof revision !== 'string') settled.push(String(output.request.request_id));
       const conflict = unmatchedOutputConflict(ref, output, authority.writer.sourceIncarnation);
       if (!reported.has(conflict.request_id)) conflicts.push(conflict);
       return;
