@@ -12,7 +12,7 @@ import type { Operation, OperationContext } from './contract.ts';
 import { opError, type OperationError } from './contract.ts';
 import { routeCodeIntelScope, readPolicyOpts } from './context.ts';
 import { hostOnlyError } from './op-fix.ts';
-import { isValidSourceId } from '../source-id.ts';
+import { ALL_SOURCES, NO_SOURCES, isValidSourceId } from '../source-id.ts';
 import type { WalkResult } from '../code-intel/recursive-walk.ts';
 import {
   CODE_CALLERS_DESCRIPTION,
@@ -292,11 +292,21 @@ const code_traversal_cache_clear: Operation = {
     // INTENTIONAL exemption from resolveRequestedScope: this is a localOnly
     // admin/destructive op with its own D8 all_sources guard. The read-side
     // trust+grant resolver does not apply here (no remote caller reaches it).
+    const hasExplicitCtxSource = ctx.remote === false
+      ? ctx.localSourceImplicit !== true
+      : Boolean(ctx.explicitReadBinding);
     const rawSourceId = p.source_id !== undefined
       ? (typeof p.source_id === 'string' ? p.source_id.trim() : '')
-      : (ctx.localSourceImplicit ? undefined : (typeof ctx.sourceId === 'string' ? ctx.sourceId.trim() : undefined));
+      : (hasExplicitCtxSource && typeof ctx.sourceId === 'string' ? ctx.sourceId.trim() : undefined);
     const sourceId = rawSourceId && rawSourceId.length > 0 ? rawSourceId : undefined;
     const allSources = p.all_sources === true;
+    if (!allSources && (sourceId === ALL_SOURCES || sourceId === NO_SOURCES)) {
+      throw opError(
+        'invalid_params',
+        `code_traversal_cache_clear: '${sourceId}' is a read-scope sentinel, not a concrete source_id.`,
+        'Pass a concrete source_id to clear one source, or pass all_sources: true to clear every source.',
+      );
+    }
     if (!sourceId && !allSources) {
       throw opError(
         'invalid_params',
