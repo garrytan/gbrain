@@ -6,10 +6,11 @@ use std::path::{Path, PathBuf};
 
 use gbrain_next::{Brain, Error, OpenOptions, PutPageRequest};
 use gbrain_next_domain::{
-    PageReaders, PageSlug, Principal, QualifiedRuleId, SafeText, SourceNamespace, TimestampUs,
-    normalize_alias,
+    MEMBER_PAGE_PREFIX, MemberId, PageReaders, PageSlug, Principal, QualifiedRuleId, SafeText,
+    SourceNamespace, TimestampUs, normalize_alias,
 };
-use gbrain_next_storage::{LinkWriteInput, PolicyKey};
+use gbrain_next_index::{DEFAULT_TARGET_CHUNK_WORDS, parse_document};
+use gbrain_next_storage::{DurabilityMode, LinkWriteInput, PolicyKey, STORE_FILE_NAME, now_utc_us};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -32,6 +33,21 @@ struct RawPolicy {
     derived_origin_labelled_for: Vec<String>,
     member_owner_id: Option<String>,
 }
+
+struct PreparedPage {
+    source: SourceNamespace,
+    slug: PageSlug,
+    title: String,
+    page_type: String,
+    body: String,
+    effective_date_us: TimestampUs,
+    policy: PolicyKey,
+    member_owner_id: Option<MemberId>,
+    aliases: Vec<String>,
+    links: Vec<LinkWriteInput>,
+    from_markdown: bool,
+}
+
 const fn default_true() -> bool {
     true
 }
@@ -75,6 +91,28 @@ fn walk(root: &Path, cur: &Path, out: &mut Vec<(String, PathBuf)>) -> Result<(),
     Ok(())
 }
 
+fn has_nested_access_rulebook(cur: &Path) -> Result<bool, Error> {
+    if !cur.is_dir() {
+        return Ok(false);
+    }
+    for ent in fs::read_dir(cur)? {
+        let ent = ent?;
+        let (p, ft) = (ent.path(), ent.file_type()?);
+        let name = ent.file_name();
+        if name == ".gbrain" && ft.is_dir() {
+            for cand in ["access", "access.yml", "access.yaml", "access.json"] {
+                if p.join(cand).exists() {
+                    return Ok(true);
+                }
+            }
+        }
+        if ft.is_dir() && has_nested_access_rulebook(&p)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 fn resolve_abs(p: &Path) -> Result<PathBuf, Error> {
     if p.exists() {
         return Ok(fs::canonicalize(p)?);
@@ -96,8 +134,32 @@ fn resolve_abs(p: &Path) -> Result<PathBuf, Error> {
     Ok(base)
 }
 
+fn parse_strict_ts(raw: Option<&Value>, field: &str, fallback: i64) -> Result<TimestampUs, Error> {
+    match raw {
+        None | Some(Value::Null) => Ok(TimestampUs::new(fallback)?),
+        Some(v) => {
+            let n = v.as_i64().ok_or_else(|| {
+                Error::invalid_argument(field, format!("expected integer microseconds, got {v}"))
+            })?;
+            Ok(TimestampUs::new(n)?)
+        }
+    }
+}
+
+fn derive_member_owner(slug: &PageSlug) -> Option<MemberId> {
+    slug.as_str()
+        .strip_prefix(MEMBER_PAGE_PREFIX)
+        .and_then(|rest| rest.split('/').next())
+        .and_then(|id| MemberId::new(id).ok())
+}
+
 /// Migrates a `PGLite` / `GBrain` export bundle strictly read-only into `target`.
-pub fn migrate_from_pglite(src_path: &Path, target: &Path, dry_run: bool) -> Result<Value, Error> {
+pub fn migrate_from_pglite(
+    src_path: &Path,
+    target: &Path,
+    dry_run: bool,
+    durability: DurabilityMode,
+) -> Result<Value, Error> {
     if !src_path.exists() {
         return Err(Error::not_found(Some(format!(
             "source missing: {}",
@@ -114,23 +176,36 @@ pub fn migrate_from_pglite(src_path: &Path, target: &Path, dry_run: bool) -> Res
         }
     }
     let d0 = directory_tree_digest(src_path)?;
-    let (pages, top_links) = load_source(src_path)?;
-    let mut known = HashSet::with_capacity(pages.len());
-    for p in &pages {
+    let (raw_pages, top_links, from_markdown) = load_source(src_path)?;
+    if !dry_run && target.join(STORE_FILE_NAME).exists() {
+        let existing = Brain::open(target, OpenOptions::read_only())?.verify_integrity()?;
+        if existing.page_count > 0 {
+            return Err(Error::invalid_argument(
+                "brain",
+                "target brain must be empty before migration",
+            ));
+        }
+    }
+    let mut known = HashSet::with_capacity(raw_pages.len());
+    for p in &raw_pages {
+        let ns = gs(p, "source").unwrap_or("migrated");
         let sl = gs(p, "slug").ok_or_else(|| Error::invalid_argument("slug", "missing"))?;
-        known.insert((
-            gs(p, "source").unwrap_or("migrated").to_owned(),
-            sl.to_owned(),
-        ));
+        let src_v = SourceNamespace::new(ns)?;
+        let sl_v = PageSlug::new(sl)?;
+        if !known.insert((src_v.as_str().to_owned(), sl_v.as_str().to_owned())) {
+            return Err(Error::invalid_argument(
+                "slug",
+                format!("duplicate page '{}/{}'", src_v.as_str(), sl_v.as_str()),
+            ));
+        }
     }
     let mut by_page: BTreeMap<(String, String), Vec<Value>> = BTreeMap::new();
     for l in top_links {
         let sl = gs(&l, "from_slug")
             .ok_or_else(|| Error::invalid_argument("links", "missing from_slug"))?;
-        let key = (
-            gs(&l, "from_source").unwrap_or("migrated").to_owned(),
-            sl.to_owned(),
-        );
+        let ns = SourceNamespace::new(gs(&l, "from_source").unwrap_or("migrated"))?;
+        let sl_v = PageSlug::new(sl)?;
+        let key = (ns.as_str().to_owned(), sl_v.as_str().to_owned());
         if !known.contains(&key) {
             return Err(Error::invalid_argument(
                 "links",
@@ -139,104 +214,230 @@ pub fn migrate_from_pglite(src_path: &Path, target: &Path, dry_run: bool) -> Res
         }
         by_page.entry(key).or_default().push(l);
     }
-    let pages_source = pages.len() as u64;
-    let (mut links_source, mut pv, mut chunks, mut lv, mut av, mut acls) = (0_u64, 0, 0, 0, 0, 0);
-    let (mut tl_ok, mut ok, mut d1, mut expected) = (true, true, d0.clone(), Vec::new());
-    let brain = (!dry_run)
-        .then(|| Brain::open(target, OpenOptions::default()))
-        .transpose()?;
-    for p in &pages {
-        let ns = gs(p, "source").unwrap_or("migrated");
-        let sl_s = gs(p, "slug").ok_or_else(|| Error::invalid_argument("slug", "missing"))?;
-        let mut all_l = p
-            .get("links")
-            .and_then(Value::as_array)
-            .cloned()
-            .unwrap_or_default();
-        if let Some(ex) = by_page.get(&(ns.into(), sl_s.into())) {
-            all_l.extend(ex.iter().cloned());
+
+    // Complete read-only preflight validation before opening or mutating target.
+    let default_ts = if from_markdown {
+        DEFAULT_MD_TS_US
+    } else {
+        now_utc_us().max(1)
+    };
+    let mut prepared = Vec::with_capacity(raw_pages.len());
+    let mut links_source = 0_u64;
+    for p in &raw_pages {
+        let source = SourceNamespace::new(gs(p, "source").unwrap_or("migrated"))?;
+        let slug = PageSlug::new(
+            gs(p, "slug").ok_or_else(|| Error::invalid_argument("slug", "missing"))?,
+        )?;
+        let title = gs(p, "title").unwrap_or(slug.as_str()).to_owned();
+        if title.trim().is_empty() {
+            return Err(Error::invalid_argument("title", "must not be empty"));
         }
-        let Some(b) = brain.as_ref() else {
-            links_source += all_l.len() as u64;
-            continue;
-        };
-        let (src, slug, body) = (
-            SourceNamespace::new(ns)?,
-            PageSlug::new(sl_s)?,
-            gs(p, "body").unwrap_or(""),
-        );
-        let pol_val = p.get("policy").filter(|v| !v.is_null());
-        acls += u64::from(pol_val.is_some());
-        let (pol, pol_owner) = build_policy(&src, pol_val)?;
-        let extra_links = parse_links(&src, &all_l)?;
-        links_source += extra_links.len() as u64;
-        let mut req = PutPageRequest::new(
-            src.clone(),
-            slug.clone(),
-            gs(p, "title").unwrap_or(sl_s),
-            body,
-        );
-        gs(p, "page_type")
+        let page_type = gs(p, "page_type")
+            .or_else(|| gs(p, "type"))
             .unwrap_or("note")
-            .clone_into(&mut req.page_type);
-        let mut dedup_a = HashSet::new();
-        if let Some(arr) = p.get("aliases").and_then(Value::as_array) {
-            for s in arr.iter().filter_map(Value::as_str) {
-                let n = normalize_alias(s);
-                if !n.is_empty() && dedup_a.insert(n) {
-                    req.aliases.push(s.to_owned());
+            .to_owned();
+        let _ = SafeText::new(page_type.clone())?;
+        let body = gs(p, "body").unwrap_or("").to_owned();
+        let effective_date_us =
+            parse_strict_ts(p.get("effective_date_us"), "effective_date_us", default_ts)?;
+        let aliases = match p.get("aliases") {
+            None | Some(Value::Null) => Vec::new(),
+            Some(Value::Array(arr)) => {
+                let mut out = Vec::with_capacity(arr.len());
+                for item in arr {
+                    let s = item.as_str().ok_or_else(|| {
+                        Error::invalid_argument("aliases", "expected array of strings")
+                    })?;
+                    if !normalize_alias(s).is_empty() {
+                        let _ = SafeText::new(s)?;
+                        out.push(s.to_owned());
+                    }
                 }
+                out
             }
+            Some(_) => {
+                return Err(Error::invalid_argument(
+                    "aliases",
+                    "expected array of strings",
+                ));
+            }
+        };
+        let (policy, raw_owner) = build_policy(&source, p.get("policy"))?;
+        let owner_s = gs(p, "member_owner_id").map(str::to_owned).or(raw_owner);
+        let member_owner_id = match owner_s {
+            Some(id) => Some(MemberId::new(id)?),
+            None if from_markdown => derive_member_owner(&slug),
+            None => None,
+        };
+        let mut raw_links = match p.get("links") {
+            None | Some(Value::Null) => Vec::new(),
+            Some(Value::Array(arr)) => arr.clone(),
+            Some(_) => return Err(Error::invalid_argument("links", "expected array")),
+        };
+        if let Some(ex) = by_page.get(&(source.as_str().into(), slug.as_str().into())) {
+            raw_links.extend(ex.iter().cloned());
         }
-        let (alen, llen) = (req.aliases.len(), extra_links.len());
-        req.policy_key = Some(pol);
-        req.member_owner_id = gs(p, "member_owner_id").map(str::to_owned).or(pol_owner);
-        req.extra_links = extra_links;
-        req.updated_at_us = p
-            .get("effective_date_us")
-            .and_then(Value::as_i64)
-            .and_then(|v| TimestampUs::new(v.max(1)).ok());
-        chunks += u64::from(b.local().put_page(req)?.chunk_count);
-        expected.push((src, slug, body.to_owned(), alen, llen));
+        let links = parse_links(&source, &raw_links)?;
+        links_source += links.len() as u64;
+        let expected_policy = if from_markdown {
+            parse_document(
+                &format!("{}.md", slug.as_str()),
+                &body,
+                &source,
+                &policy,
+                DEFAULT_TARGET_CHUNK_WORDS,
+                effective_date_us,
+            )?
+            .policy
+        } else {
+            policy
+        };
+        prepared.push(PreparedPage {
+            source,
+            slug,
+            title,
+            page_type,
+            body,
+            effective_date_us,
+            policy: expected_policy,
+            member_owner_id,
+            aliases,
+            links,
+            from_markdown,
+        });
     }
-    if let Some(b) = brain {
-        let _ = b.compact()?;
-        let local = b.local();
-        let mut parity = true;
-        for (src, slug, body, ea, el) in &expected {
-            let doc = local.get_page(src, slug)?;
-            parity &= doc.body == *body && doc.aliases.len() >= *ea && doc.links.len() >= *el;
+
+    let pages_source = prepared.len() as u64;
+    if dry_run {
+        let d1 = directory_tree_digest(src_path)?;
+        return Ok(json!({
+            "dry_run": true,
+            "source_path": src_path.display().to_string(),
+            "target_dir": target.display().to_string(),
+            "source_digest_before": d0,
+            "source_digest_after": d1,
+            "source_untouched": d0 == d1,
+            "pages_source": pages_source,
+            "pages_migrated": 0,
+            "chunks_total": 0,
+            "links_source": links_source,
+            "links_verified": 0,
+            "aliases_verified": 0,
+            "acl_policies_preserved": 0,
+            "timeline_parity_ok": true,
+            "parity_100_percent": d0 == d1,
+            "ok": d0 == d1,
+        }));
+    }
+
+    let brain = Brain::open(target, OpenOptions::default().with_durability(durability))?;
+    let local = brain.local();
+    for pg in &prepared {
+        let mut req = PutPageRequest::new(
+            pg.source.clone(),
+            pg.slug.clone(),
+            pg.title.clone(),
+            pg.body.clone(),
+        );
+        req.page_type.clone_from(&pg.page_type);
+        req.aliases.clone_from(&pg.aliases);
+        req.extra_links.clone_from(&pg.links);
+        req.updated_at_us = Some(pg.effective_date_us);
+        req.policy_key = Some(pg.policy.clone());
+        req.ignore_body_frontmatter = !pg.from_markdown;
+        req.member_owner_id = pg.member_owner_id.as_ref().map(|m| m.as_str().to_owned());
+        local.put_page(req)?;
+    }
+
+    let (mut pv, mut chunks, mut lv, mut av, mut acls) = (0_u64, 0_u64, 0_u64, 0_u64, 0_u64);
+    let mut ok = true;
+    for pg in &prepared {
+        let doc = local.get_page(&pg.source, &pg.slug)?;
+        let persisted_pol = local.page_policy(&pg.source, &pg.slug)?;
+        let expected_links: HashSet<_> = pg
+            .links
+            .iter()
+            .map(|l| {
+                (
+                    l.to_source.as_str(),
+                    l.to_slug.as_str(),
+                    l.link_type.as_str(),
+                )
+            })
+            .collect();
+        let actual_links: HashSet<_> = doc
+            .links
+            .iter()
+            .map(|l| {
+                (
+                    l.to_source.as_str(),
+                    l.to_slug.as_str(),
+                    l.link_type.as_str(),
+                )
+            })
+            .collect();
+        let links_ok = expected_links.is_subset(&actual_links);
+        let actual_aliases: HashSet<_> = doc.aliases.iter().map(|a| normalize_alias(a)).collect();
+        let aliases_ok = pg
+            .aliases
+            .iter()
+            .all(|a| actual_aliases.contains(&normalize_alias(a)));
+        let policy_ok = persisted_pol.canonicalized() == pg.policy.canonicalized();
+        let owner_ok = doc.meta.member_owner_id == pg.member_owner_id;
+        let fields_ok = doc.body == pg.body
+            && doc.meta.title.as_str() == pg.title
+            && (pg.from_markdown || doc.meta.page_type.as_str() == pg.page_type)
+            && doc.meta.effective_date_us == pg.effective_date_us
+            && policy_ok
+            && owner_ok
+            && links_ok
+            && aliases_ok;
+        if fields_ok {
             pv += 1;
-            lv += doc.links.len() as u64;
-            av += doc.aliases.len() as u64;
+            lv += expected_links.len() as u64;
+        } else {
+            ok = false;
         }
-        let tl = local.timeline(None, None, pages.len().max(10))?;
-        tl_ok = tl.len() as u64 == pages_source
-            && tl
-                .windows(2)
-                .all(|w| w[0].effective_date_us >= w[1].effective_date_us);
-        d1 = directory_tree_digest(src_path)?;
-        ok = parity && tl_ok && d0 == d1 && pv == pages_source;
+        chunks += u64::from(doc.meta.chunk_count);
+        av += doc.aliases.len() as u64;
+        if policy_ok && persisted_pol != PolicyKey::public_world(pg.source.clone()) {
+            acls += 1;
+        }
     }
+    let tl = local.timeline(None, None, prepared.len().saturating_add(16))?;
+    let tl_ok = tl.len() as u64 == pages_source
+        && tl
+            .windows(2)
+            .all(|w| w[0].effective_date_us >= w[1].effective_date_us);
+    let d1 = directory_tree_digest(src_path)?;
+    let parity = ok && pv == pages_source && lv == links_source && tl_ok && d0 == d1;
     Ok(json!({
-        "ok": ok, "source_path": src_path.display().to_string(), "target_brain": target.display().to_string(),
-        "dry_run": dry_run, "pages_source": pages_source, "pages_migrated": pv, "chunks_migrated": chunks,
-        "links_source": links_source, "links_migrated": lv, "aliases_migrated": av, "acl_policies_preserved": acls,
-        "timeline_parity_ok": tl_ok, "parity_100_percent": ok, "source_digest_before": d0, "source_digest_after": d1,
+        "dry_run": false,
+        "source_path": src_path.display().to_string(),
+        "target_dir": target.display().to_string(),
+        "source_digest_before": d0,
+        "source_digest_after": d1,
+        "source_untouched": d0 == d1,
+        "pages_source": pages_source,
+        "pages_migrated": pv,
+        "chunks_total": chunks,
+        "links_source": links_source,
+        "links_verified": lv,
+        "aliases_verified": av,
+        "acl_policies_preserved": acls,
+        "timeline_parity_ok": tl_ok,
+        "parity_100_percent": parity,
+        "ok": parity,
     }))
 }
 
 fn parse_links(src: &SourceNamespace, raw: &[Value]) -> Result<Vec<LinkWriteInput>, Error> {
-    let (mut out, mut seen) = (Vec::with_capacity(raw.len()), HashSet::new());
+    let (mut out, mut seen) = (Vec::new(), HashSet::new());
     for l in raw {
-        let to_s = gs(l, "to_slug").ok_or_else(|| Error::invalid_argument("to_slug", "missing"))?;
+        let to_s =
+            gs(l, "to_slug").ok_or_else(|| Error::invalid_argument("links", "missing to_slug"))?;
         let to_src = gs(l, "to_source").map_or_else(|| Ok(src.clone()), SourceNamespace::new)?;
-        let ts = TimestampUs::new(
-            l.get("created_at_us")
-                .and_then(Value::as_i64)
-                .unwrap_or(1)
-                .max(1),
-        )?;
+        let ts = parse_strict_ts(l.get("created_at_us"), "created_at_us", 1)?;
         let (lt, to_slug) = (
             SafeText::new(gs(l, "link_type").unwrap_or("mentions"))?,
             PageSlug::new(to_s)?,
@@ -290,12 +491,45 @@ fn build_policy(
             .iter()
             .map(|s| Principal::parse_strict(s.as_str()))
             .collect::<Result<Vec<_>, _>>()?;
-        pol.page_readers = PageReaders::AllowList(r);
+        pol.page_readers = if r.is_empty() {
+            PageReaders::Nobody
+        } else {
+            PageReaders::AllowList(r)
+        };
     }
     for r in p.folder_rule_ids {
         pol.folder_rule_ids.push(QualifiedRuleId::new(r)?);
     }
     Ok((pol, p.member_owner_id))
+}
+
+fn parse_md_fm_scalars(body: &str) -> BTreeMap<String, String> {
+    let mut map = BTreeMap::new();
+    let Some(rest) = body
+        .strip_prefix("---\n")
+        .or_else(|| body.strip_prefix("---\r\n"))
+    else {
+        return map;
+    };
+    for line in rest.lines() {
+        let tr = line.trim();
+        if matches!(tr, "---" | "...") {
+            return map;
+        }
+        if let Some((k, v)) = tr.split_once(':') {
+            let key = k.trim().to_ascii_lowercase();
+            let raw_v = v.trim();
+            if raw_v.is_empty() || raw_v.starts_with('[') {
+                continue;
+            }
+            let val = serde_json::from_str::<String>(raw_v)
+                .unwrap_or_else(|_| raw_v.trim_matches(['"', '\'']).to_owned());
+            if !val.is_empty() {
+                map.insert(key, val);
+            }
+        }
+    }
+    BTreeMap::new()
 }
 
 fn read_jsonl(p: &Path) -> Result<Vec<Value>, Error> {
@@ -311,7 +545,7 @@ fn read_jsonl(p: &Path) -> Result<Vec<Value>, Error> {
     Ok(out)
 }
 
-fn load_source(path: &Path) -> Result<(Vec<Value>, Vec<Value>), Error> {
+fn load_source(path: &Path) -> Result<(Vec<Value>, Vec<Value>, bool), Error> {
     let bp = path.is_file().then(|| path.to_path_buf()).or_else(|| {
         path.join("export.json")
             .is_file()
@@ -322,7 +556,7 @@ fn load_source(path: &Path) -> Result<(Vec<Value>, Vec<Value>), Error> {
             .extension()
             .is_some_and(|e| e.eq_ignore_ascii_case("jsonl"))
         {
-            return Ok((read_jsonl(&bp)?, Vec::new()));
+            return Ok((read_jsonl(&bp)?, Vec::new(), false));
         }
         let v: Value = serde_json::from_str(&fs::read_to_string(&bp)?)
             .map_err(|e| Error::invalid_argument("from-pglite", format!("invalid JSON: {e}")))?;
@@ -336,7 +570,7 @@ fn load_source(path: &Path) -> Result<(Vec<Value>, Vec<Value>), Error> {
             .and_then(Value::as_array)
             .cloned()
             .unwrap_or_default();
-        return Ok((pages, links));
+        return Ok((pages, links, false));
     }
     if path.join("pages.jsonl").is_file() {
         let lp = path.join("links.jsonl");
@@ -345,9 +579,9 @@ fn load_source(path: &Path) -> Result<(Vec<Value>, Vec<Value>), Error> {
         } else {
             Vec::new()
         };
-        return Ok((read_jsonl(&path.join("pages.jsonl"))?, links));
+        return Ok((read_jsonl(&path.join("pages.jsonl"))?, links, false));
     }
-    if path.join(".gbrain/access.yml").exists() || path.join(".gbrain/access").exists() {
+    if has_nested_access_rulebook(path)? {
         let msg = "Markdown export contains .gbrain/access folder rulebooks; export JSON bundle with resolved ACLs before migrating.";
         return Err(Error::capability_unsupported("folder_acl_migration", msg));
     }
@@ -362,19 +596,41 @@ fn load_source(path: &Path) -> Result<(Vec<Value>, Vec<Value>), Error> {
         let mut pages = Vec::with_capacity(mds.len());
         for (rel, abs) in mds {
             let body = fs::read_to_string(&abs)?;
+            let fm = parse_md_fm_scalars(&body);
             let lo = rel.to_lowercase();
-            let slug = lo
+            let fallback_slug = lo
                 .strip_suffix(".markdown")
                 .or_else(|| lo.strip_suffix(".md"))
                 .unwrap_or(&lo);
-            let title = body
-                .lines()
-                .find_map(|l| l.strip_prefix("# ").map(str::trim))
-                .filter(|t| !t.is_empty())
-                .unwrap_or(slug);
-            pages.push(json!({ "slug": slug, "title": title, "body": body, "effective_date_us": DEFAULT_MD_TS_US }));
+            let source = fm
+                .get("source")
+                .cloned()
+                .unwrap_or_else(|| "migrated".into());
+            let slug = fm
+                .get("slug")
+                .cloned()
+                .unwrap_or_else(|| fallback_slug.to_owned());
+            let title = fm
+                .get("title")
+                .cloned()
+                .or_else(|| {
+                    body.lines()
+                        .find_map(|l| l.strip_prefix("# ").map(str::trim))
+                        .filter(|t| !t.is_empty())
+                        .map(str::to_owned)
+                })
+                .unwrap_or_else(|| slug.clone());
+            let page_type = fm.get("type").cloned().unwrap_or_else(|| "note".into());
+            pages.push(json!({
+                "source": source,
+                "slug": slug,
+                "title": title,
+                "page_type": page_type,
+                "body": body,
+                "effective_date_us": DEFAULT_MD_TS_US
+            }));
         }
-        return Ok((pages, Vec::new()));
+        return Ok((pages, Vec::new(), true));
     }
     if path.join("PG_VERSION").is_file() {
         let msg = "Export first ('gbrain export --dir <out>' then 'gbrain-next migrate --from-pglite <out>'); source untouched.";

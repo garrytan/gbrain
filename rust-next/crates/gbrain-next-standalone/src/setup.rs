@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use gbrain_next::{Brain, Error, OpenOptions, PutPageRequest};
 use gbrain_next_domain::{PageSlug, SourceNamespace};
 use gbrain_next_index::SearchRequest;
+use gbrain_next_storage::DurabilityMode;
 use serde_json::{Value, json};
 
 /// Parameters controlling `run_setup`.
@@ -25,6 +26,8 @@ pub struct SetupOptions {
     pub config_dir: Option<PathBuf>,
     /// Skip throwaway turn-2 smoke test.
     pub skip_smoke: bool,
+    /// Durability mode for opening the brain and generated MCP args.
+    pub durability: DurabilityMode,
 }
 
 /// Runs isolated setup for Claude Code or Codex, enforcing exit-3 takeover consent.
@@ -69,7 +72,8 @@ pub fn run_setup(o: &SetupOptions) -> Result<Value, Error> {
             None,
         ));
     }
-    let _ = Brain::open(&o.brain_dir, OpenOptions::default())?.doctor()?;
+    let open_opts = OpenOptions::default().with_durability(o.durability);
+    let _ = Brain::open(&o.brain_dir, open_opts)?.doctor()?;
     let bin =
         std::env::current_exe().map_or_else(|_| "gbrain-next".into(), |p| p.display().to_string());
     let bstr = o.brain_dir.display().to_string();
@@ -80,11 +84,18 @@ pub fn run_setup(o: &SetupOptions) -> Result<Value, Error> {
         .clone()
         .unwrap_or_else(|| o.brain_dir.join("setup"));
     fs::create_dir_all(&sdir)?;
+    let mut mcp_args = vec!["serve".to_owned(), "--brain".to_owned(), bstr.clone()];
+    let dur_tail = if o.durability == DurabilityMode::Barrier {
+        mcp_args.push("--durability".into());
+        mcp_args.push("barrier".into());
+        " --durability barrier"
+    } else {
+        ""
+    };
     let (spath, body, reg_cmd) = if h == "claude-code" {
-        let doc =
-            json!({ "mcpServers": { sn: { "command": bin, "args": ["serve", "--brain", bstr] } } });
+        let doc = json!({ "mcpServers": { sn: { "command": bin, "args": mcp_args } } });
         let cmd = format!(
-            "claude mcp add --scope user {sn} -- {} serve --brain {}",
+            "claude mcp add --scope user {sn} -- {} serve --brain {}{dur_tail}",
             sq(&bin),
             sq(&bstr)
         );
@@ -94,29 +105,33 @@ pub fn run_setup(o: &SetupOptions) -> Result<Value, Error> {
             cmd,
         )
     } else {
+        let toml_args = mcp_args
+            .iter()
+            .map(|a| tq(a))
+            .collect::<Vec<_>>()
+            .join(", ");
         let toml = format!(
-            "[mcp_servers.{sn}]\ncommand = {}\nargs = [\"serve\", \"--brain\", {}]\n",
-            tq(&bin),
-            tq(&bstr)
+            "[mcp_servers.{sn}]\ncommand = {}\nargs = [{toml_args}]\n",
+            tq(&bin)
         );
         let cmd = format!(
-            "codex mcp add {sn} -- {} serve --brain {}",
+            "codex mcp add {sn} -- {} serve --brain {}{dur_tail}",
             sq(&bin),
             sq(&bstr)
         );
         (sdir.join("codex-mcp.toml"), toml, cmd)
     };
     fs::write(&spath, body)?;
-    let smoke_ok = o.skip_smoke || run_turn2_smoke(&o.brain_dir)?;
+    let smoke_ok = o.skip_smoke || run_turn2_smoke(&o.brain_dir, o.durability)?;
     Ok(json!({
         "ok": smoke_ok, "harness": h, "brain_dir": bstr, "server_name": sn,
         "search_mode": "bm25_lexical_keyless", "paid_api_required": false,
         "snippet_path": spath.display().to_string(), "register_command": reg_cmd,
-        "turn2_recall_smoke_ok": smoke_ok, "legacy_gbrain_untouched": !takeover,
+        "turn2_recall_smoke_ok": smoke_ok, "legacy_gbrain_untouched": !(takeover || is_legacy),
     }))
 }
 
-fn run_turn2_smoke(parent: &Path) -> Result<bool, Error> {
+fn run_turn2_smoke(parent: &Path, durability: DurabilityMode) -> Result<bool, Error> {
     let dir = parent.join(format!(".setup-smoke-{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     let res = (|| -> Result<bool, Error> {
@@ -126,7 +141,7 @@ fn run_turn2_smoke(parent: &Path) -> Result<bool, Error> {
             "Turn Two Recall Smoke",
             "# Smoke\n\nCanary zq9471-turn2-recall.",
         );
-        Brain::open(&dir, OpenOptions::default())?
+        Brain::open(&dir, OpenOptions::default().with_durability(durability))?
             .local()
             .put_page(req)?;
         let res = Brain::open(&dir, OpenOptions::read_only())?

@@ -24,6 +24,10 @@ pub struct PutPageRequest {
     pub body: String,
     /// `policy_key`.
     pub policy_key: Option<PolicyKey>,
+    /// Additively marks the page private without discarding existing ACL restrictions.
+    pub mark_private: bool,
+    /// Preserves authoritative `policy_key`, `title`, `page_type`, and `aliases` without letting body frontmatter mutate them (local-only).
+    pub ignore_body_frontmatter: bool,
     /// `member_owner_id`.
     pub member_owner_id: Option<String>,
     /// `aliases`.
@@ -51,6 +55,8 @@ impl PutPageRequest {
             title: title.into(),
             body: body.into(),
             policy_key: None,
+            mark_private: false,
+            ignore_body_frontmatter: false,
             member_owner_id: None,
             aliases: Vec::new(),
             extra_links: Vec::new(),

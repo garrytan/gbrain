@@ -973,4 +973,491 @@ fn export_preserves_acl_dotted_slugs_strips_frontmatter_and_rejects_folder_rules
     let err = local.export_dir(exp_dir2.path(), None).unwrap_err();
     assert_eq!(err.code(), "engine_capability_missing");
     assert_eq!(err.reason(), Some("folder_acl_export"));
+    assert!(
+        !exp_dir2.path().join("notes/v1.2.md").exists(),
+        "failed export preflight must write zero partial files"
+    );
+}
+
+#[test]
+fn pass2_remote_frontmatter_acl_mutation_and_member_page_squatting_blocked() {
+    let dir = tempdir().unwrap();
+    let brain = Brain::open(dir.path(), OpenOptions::default()).unwrap();
+    let local = brain.local();
+    local
+        .put_page(PutPageRequest::new(
+            src("notes"),
+            slug("shared"),
+            "Shared",
+            "# Shared\n\nOpen doc.",
+        ))
+        .unwrap();
+
+    let bob_wire = WireCallerAccess {
+        identity: vec![Principal::parse_strict("member:bob-example").unwrap()],
+        ..WireCallerAccess::default()
+    };
+    let alice_wire = WireCallerAccess {
+        identity: vec![Principal::parse_strict("member:alice-example").unwrap()],
+        ..WireCallerAccess::default()
+    };
+    let bob = brain.remote_from_wire(bob_wire).unwrap();
+    let alice = brain.remote_from_wire(alice_wire).unwrap();
+    let anon = brain.remote_anonymous();
+
+    for hijack in [
+        "---\nreadable_by: [\"member:bob-example\"]\n---\n# Hijacked",
+        "---\nprivate: true\n---\n# Locked",
+        "---\nowner_only: true\n---\n# OwnerOnly",
+    ] {
+        let err = bob
+            .put_page(PutPageRequest::new(
+                src("notes"),
+                slug("shared"),
+                "Shared",
+                hijack,
+            ))
+            .unwrap_err();
+        assert_eq!(err.code(), "permission_denied");
+        let e2 = bob
+            .edit_page(&src("notes"), &slug("shared"), None, hijack, None)
+            .unwrap_err();
+        assert_eq!(e2.code(), "permission_denied");
+    }
+    assert!(alice.get_page(&src("notes"), &slug("shared")).is_ok());
+
+    let mem_slug = slug("memory/members/alice-example");
+    assert_eq!(
+        bob.put_page(PutPageRequest::new(
+            src("team"),
+            mem_slug.clone(),
+            "Squat",
+            "# Squat",
+        ))
+        .unwrap_err()
+        .code(),
+        "permission_denied"
+    );
+    assert_eq!(
+        anon.put_page(PutPageRequest::new(
+            src("team"),
+            mem_slug.clone(),
+            "Squat",
+            "# Squat",
+        ))
+        .unwrap_err()
+        .code(),
+        "permission_denied"
+    );
+    assert_eq!(
+        bob.remember(
+            (&src("team"), &mem_slug),
+            "Planted fact",
+            "fact",
+            "user_said",
+            "chat",
+            None,
+        )
+        .unwrap_err()
+        .code(),
+        "permission_denied"
+    );
+
+    alice
+        .put_page(PutPageRequest::new(
+            src("team"),
+            mem_slug.clone(),
+            "Alice Memory",
+            "# Alice Memory",
+        ))
+        .unwrap();
+    assert!(alice.get_page(&src("team"), &mem_slug).is_ok());
+    assert_eq!(
+        bob.get_page(&src("team"), &mem_slug).unwrap_err().code(),
+        "not_found"
+    );
+
+    let labelled = brain
+        .remote_from_wire(WireCallerAccess {
+            identity: vec![Principal::parse_strict("member:bob-example").unwrap()],
+            labelled_only: true,
+            ..WireCallerAccess::default()
+        })
+        .unwrap();
+    assert_eq!(
+        labelled
+            .put_page(PutPageRequest::new(
+                src("notes"),
+                slug("unlabelled-create"),
+                "Blocked",
+                "# Blocked",
+            ))
+            .unwrap_err()
+            .code(),
+        "permission_denied"
+    );
+}
+
+#[test]
+fn pass2_idempotency_survives_sidecar_loss_barrier_mode_and_remote_auto_ids() {
+    let dir = tempdir().unwrap();
+    {
+        let brain = Brain::open(dir.path(), OpenOptions::default()).unwrap();
+        let mut req = PutPageRequest::new(
+            src("notes"),
+            slug("idem-crash"),
+            "Crash Title",
+            "# Crash Body",
+        );
+        req.request_id = Some(RequestId::new("crash-r1").unwrap());
+        let r1 = brain.local().put_page(req).unwrap();
+        assert!(!r1.idempotent_replay);
+    }
+    let _ = fs::remove_file(dir.path().join(".gbrain-idem.jsonl"));
+
+    let brain = Brain::open(dir.path(), OpenOptions::default()).unwrap();
+    let mut same = PutPageRequest::new(
+        src("notes"),
+        slug("idem-crash"),
+        "Crash Title",
+        "# Crash Body",
+    );
+    same.request_id = Some(RequestId::new("crash-r1").unwrap());
+    let r2 = brain.local().put_page(same).unwrap();
+    assert!(r2.idempotent_replay);
+
+    let mut diff = PutPageRequest::new(
+        src("notes"),
+        slug("idem-crash"),
+        "Different Title",
+        "# Different Body",
+    );
+    diff.request_id = Some(RequestId::new("crash-r1").unwrap());
+    assert_eq!(
+        brain.local().put_page(diff).unwrap_err().code(),
+        "invalid_params"
+    );
+
+    let rmt = brain.remote_anonymous();
+    let r_put = rmt
+        .put_page(PutPageRequest::new(
+            src("notes"),
+            slug("rmt-auto"),
+            "Auto",
+            "# Auto",
+        ))
+        .unwrap();
+    assert_eq!(
+        rmt.write_request(&r_put.request_id).unwrap().status,
+        "committed"
+    );
+    assert_eq!(
+        brain
+            .local()
+            .write_request(&r_put.request_id)
+            .unwrap()
+            .status,
+        "not_found"
+    );
+    let r_del = rmt
+        .delete_page(&src("notes"), &slug("rmt-auto"), DeleteMode::Soft, None)
+        .unwrap();
+    assert_eq!(
+        rmt.write_request(&r_del.request_id).unwrap().status,
+        "committed"
+    );
+
+    let bdir = tempdir().unwrap();
+    let barrier_store = Brain::open(
+        bdir.path(),
+        OpenOptions::default().with_durability(gbrain_next_storage::DurabilityMode::Barrier),
+    )
+    .unwrap();
+    let mut breq = PutPageRequest::new(src("notes"), slug("b1"), "B1", "# B1");
+    breq.request_id = Some(RequestId::new("bar-1").unwrap());
+    let br1 = barrier_store.local().put_page(breq.clone()).unwrap();
+    let br2 = barrier_store.local().put_page(breq).unwrap();
+    assert!(!br1.durable);
+    assert!(br2.idempotent_replay);
+}
+
+#[test]
+fn pass2_export_preflight_rejects_non_member_slug_member_owner_id() {
+    let dir = tempdir().unwrap();
+    let brain = Brain::open(dir.path(), OpenOptions::default()).unwrap();
+    let local = brain.local();
+    local
+        .put_page(PutPageRequest::new(
+            src("notes"),
+            slug("aaa-public"),
+            "Public",
+            "# Public",
+        ))
+        .unwrap();
+    let mut owned = PutPageRequest::new(
+        src("notes"),
+        slug("zzz-owned"),
+        "Owned",
+        "# Owned outside memory/members",
+    );
+    owned.member_owner_id = Some("alice-example".into());
+    local.put_page(owned).unwrap();
+
+    let dest = tempdir().unwrap();
+    let err = local.export_dir(dest.path(), None).unwrap_err();
+    assert_eq!(err.code(), "engine_capability_missing");
+    assert_eq!(err.reason(), Some("member_owner_acl_export"));
+    assert!(!dest.path().join("notes/aaa-public.md").exists());
+}
+
+#[test]
+fn pass2_remove_link_wiki_link_code_fences_and_put_preserves_explicit_and_hidden_links() {
+    let dir = tempdir().unwrap();
+    let brain = Brain::open(dir.path(), OpenOptions::default()).unwrap();
+    let local = brain.local();
+    local
+        .put_page(PutPageRequest::new(
+            src("notes"),
+            slug("beta-doc"),
+            "Beta",
+            "# Beta",
+        ))
+        .unwrap();
+    local
+        .put_page(PutPageRequest::new(
+            src("notes"),
+            slug("gamma-doc"),
+            "Gamma",
+            "# Gamma",
+        ))
+        .unwrap();
+    let mut secret_req =
+        PutPageRequest::new(src("notes"), slug("secret-target"), "Secret", "# Secret");
+    let mut spol = PolicyKey::public_world(src("notes"));
+    spol.is_private = true;
+    secret_req.policy_key = Some(spol);
+    local.put_page(secret_req).unwrap();
+
+    let body = "See [[Beta Doc]], [[gamma-doc.md]], and `[[beta-doc]]`.\n```\n[[Beta Doc]]\n```\n";
+    local
+        .put_page(PutPageRequest::new(src("notes"), slug("hub"), "Hub", body))
+        .unwrap();
+    let ls = local.links_from(&src("notes"), &slug("hub")).unwrap();
+    assert!(
+        ls.iter()
+            .any(|l| l.to_slug.as_str() == "beta-doc" && l.link_type.as_str() == "wiki_link")
+    );
+
+    local
+        .remove_link(
+            &src("notes"),
+            &slug("hub"),
+            None,
+            &slug("beta-doc"),
+            "wiki_link",
+            None,
+        )
+        .unwrap();
+    let doc = local.get_page(&src("notes"), &slug("hub")).unwrap();
+    assert!(!doc.links.iter().any(|l| l.to_slug.as_str() == "beta-doc"));
+    assert!(doc.links.iter().any(|l| l.to_slug.as_str() == "gamma-doc"));
+    assert!(doc.body.contains("`[[beta-doc]]`"));
+    assert!(doc.body.contains("```\n[[Beta Doc]]\n```"));
+
+    local
+        .add_link(
+            &src("notes"),
+            &slug("hub"),
+            None,
+            &slug("gamma-doc"),
+            "depends_on",
+            None,
+        )
+        .unwrap();
+    local
+        .add_link(
+            &src("notes"),
+            &slug("hub"),
+            None,
+            &slug("secret-target"),
+            "references",
+            None,
+        )
+        .unwrap();
+    brain
+        .remote_anonymous()
+        .put_page(PutPageRequest::new(
+            src("notes"),
+            slug("hub"),
+            "Hub",
+            "# Hub updated remotely",
+        ))
+        .unwrap();
+    let after = local.links_from(&src("notes"), &slug("hub")).unwrap();
+    assert!(
+        after
+            .iter()
+            .any(|l| l.to_slug.as_str() == "gamma-doc" && l.link_type.as_str() == "depends_on")
+    );
+    assert!(
+        after
+            .iter()
+            .any(|l| l.to_slug.as_str() == "secret-target" && l.link_type.as_str() == "references")
+    );
+}
+
+#[test]
+fn pass2_soft_deleted_local_remember_gbra575_fact_gate_and_options_zero_cap() {
+    let dir = tempdir().unwrap();
+    let brain = Brain::open(dir.path(), OpenOptions::default()).unwrap();
+    let local = brain.local();
+    local
+        .remember(
+            (&src("people"), &slug("alice-example")),
+            "Alice leads platform engineering",
+            "fact",
+            "user_said",
+            "meeting",
+            None,
+        )
+        .unwrap();
+    local
+        .delete_page(
+            &src("people"),
+            &slug("alice-example"),
+            DeleteMode::Soft,
+            None,
+        )
+        .unwrap();
+    local
+        .remember(
+            (&src("people"), &slug("alice-example")),
+            "Alice prefers Rust",
+            "preference",
+            "user_said",
+            "chat",
+            None,
+        )
+        .unwrap();
+    let doc = local
+        .get_page(&src("people"), &slug("alice-example"))
+        .unwrap();
+    assert!(doc.body.contains("Alice prefers Rust"));
+
+    local
+        .put_page(PutPageRequest::new(
+            src("notes"),
+            slug("dup"),
+            "Dup",
+            "foo bar foo",
+        ))
+        .unwrap();
+    assert_eq!(
+        local
+            .edit_page(&src("notes"), &slug("dup"), Some("foo"), "baz", None)
+            .unwrap_err()
+            .code(),
+        "invalid_params"
+    );
+    assert_eq!(
+        local
+            .edit_page(&src("notes"), &slug("dup"), Some("absent"), "baz", None)
+            .unwrap_err()
+            .code(),
+        "invalid_params"
+    );
+
+    let mut priv_ent = PutPageRequest::new(
+        src("people"),
+        slug("secret-entity"),
+        "Secret Entity",
+        "# Secret Entity\n\n## Facts\n\n<!--- gbrain:facts:begin -->\n| # | Fact | Kind | Confidence | Visibility | Notability | Valid From | Valid Until | Source | Context |\n|---|---|---|---|---|---|---|---|---|---|\n| 1 | Secret likes tea | preference | high | shared | notable |  |  | chat | origin=user_said |\n<!--- gbrain:facts:end -->\n",
+    );
+    let mut ppol = PolicyKey::public_world(src("people"));
+    ppol.is_private = true;
+    priv_ent.policy_key = Some(ppol);
+    local.put_page(priv_ent).unwrap();
+
+    let read_only_priv = brain
+        .remote_from_wire(WireCallerAccess {
+            identity: vec![Principal::parse_strict("member:bob-example").unwrap()],
+            private_readable_sources: vec![src("people")],
+            ..WireCallerAccess::default()
+        })
+        .unwrap();
+    assert!(
+        read_only_priv
+            .get_page(&src("people"), &slug("secret-entity"))
+            .is_ok()
+    );
+    assert_eq!(
+        read_only_priv
+            .remember(
+                (&src("people"), &slug("secret-entity")),
+                "New fact",
+                "fact",
+                "user_said",
+                "chat",
+                None,
+            )
+            .unwrap_err()
+            .code(),
+        "not_found"
+    );
+    assert_eq!(
+        read_only_priv
+            .forget(
+                &src("people"),
+                &slug("secret-entity"),
+                "Secret likes tea",
+                "test",
+                None,
+            )
+            .unwrap_err()
+            .code(),
+        "not_found"
+    );
+
+    let with_fact_grant = brain
+        .remote_from_wire(WireCallerAccess {
+            identity: vec![Principal::parse_strict("member:bob-example").unwrap()],
+            private_readable_sources: vec![src("people")],
+            private_fact_sources: vec![src("people")],
+            ..WireCallerAccess::default()
+        })
+        .unwrap();
+    with_fact_grant
+        .remember(
+            (&src("people"), &slug("secret-entity")),
+            "Secret likes coffee",
+            "preference",
+            "user_said",
+            "chat",
+            None,
+        )
+        .unwrap();
+    let fg = with_fact_grant
+        .forget(
+            &src("people"),
+            &slug("secret-entity"),
+            "Secret likes tea",
+            "test",
+            None,
+        )
+        .unwrap();
+    assert_eq!(fg.withdrawn_count, 1);
+
+    let mdir = tempdir().unwrap();
+    {
+        let mb = Brain::open(mdir.path(), OpenOptions::default().with_auto_compact(0, 0)).unwrap();
+        mb.local()
+            .put_page(PutPageRequest::new(src("notes"), slug("m1"), "M1", "# M1"))
+            .unwrap();
+    }
+    let ro = Brain::open(
+        mdir.path(),
+        OpenOptions::read_only().with_auto_compact(0, 0),
+    )
+    .unwrap();
+    assert!(ro.local().get_page(&src("notes"), &slug("m1")).is_ok());
 }

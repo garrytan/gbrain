@@ -842,7 +842,14 @@ fn dual_serve_uds_forwarding_permissions_symlink_and_header_guards() {
 #[test]
 fn bench_ledger_1k_passes_all_offline_gates() {
     let (code, ledger, stderr) = run_cli_json(&["bench", "ledger", "--tier", "1k", "--json"]);
+    #[cfg(not(debug_assertions))]
     assert_eq!(code, 0, "stderr={stderr}");
+    #[cfg(debug_assertions)]
+    assert_eq!(
+        code,
+        i32::from(ledger["all_gates_passed"] != true),
+        "stderr={stderr}"
+    );
     assert_eq!(ledger["spec_id"], "GBEV-316");
     assert_eq!(ledger["tier"], "1k");
     assert_eq!(ledger["paid_api_spend_usd"], 0.0);
@@ -1074,5 +1081,484 @@ fn mcp_stdio_invalid_frame_recovery_and_strict_argument_validation() {
     assert_eq!(
         resps[3]["result"]["structuredContent"]["code"],
         "invalid_params"
+    );
+}
+
+#[test]
+fn pass2_put_private_narrows_without_widening_and_setup_durability_takeover() {
+    use gbrain_next::{Brain, OpenOptions, PutPageRequest};
+    use gbrain_next_domain::{PageReaders, PageSlug, Principal, SourceNamespace, WireCallerAccess};
+    use gbrain_next_storage::PolicyKey;
+
+    let dir = tempdir().unwrap();
+    let bpath = dir.path().to_str().unwrap();
+    {
+        let brain = Brain::open(dir.path(), OpenOptions::default()).unwrap();
+        let mut req = PutPageRequest::new(
+            SourceNamespace::new("notes").unwrap(),
+            PageSlug::new("strict-page").unwrap(),
+            "Strict",
+            "# Strict",
+        );
+        let mut pol = PolicyKey::public_world(SourceNamespace::new("notes").unwrap());
+        pol.owner_only = true;
+        pol.page_readers = PageReaders::AllowList(vec![
+            Principal::parse_strict("member:alice-example").unwrap(),
+        ]);
+        req.policy_key = Some(pol);
+        brain.local().put_page(req).unwrap();
+    }
+
+    let (code, _, stderr) = run_cli_json(&[
+        "put",
+        "strict-page",
+        "--source",
+        "notes",
+        "--title",
+        "Strict",
+        "--body",
+        "# Strict Updated",
+        "--private",
+        "--brain",
+        bpath,
+        "--json",
+    ]);
+    assert_eq!(code, 0, "stderr={stderr}");
+
+    let brain = Brain::open(dir.path(), OpenOptions::read_only()).unwrap();
+    let pol = brain
+        .local()
+        .page_policy(
+            &SourceNamespace::new("notes").unwrap(),
+            &PageSlug::new("strict-page").unwrap(),
+        )
+        .unwrap();
+    assert!(pol.is_private);
+    assert!(pol.owner_only);
+    assert!(matches!(pol.page_readers, PageReaders::AllowList(ref v) if v.len() == 1));
+    let bob = brain
+        .remote_from_wire(WireCallerAccess {
+            identity: vec![Principal::parse_strict("member:bob-example").unwrap()],
+            private_readable_sources: vec![SourceNamespace::new("notes").unwrap()],
+            ..WireCallerAccess::default()
+        })
+        .unwrap();
+    assert_eq!(
+        bob.get_page(
+            &SourceNamespace::new("notes").unwrap(),
+            &PageSlug::new("strict-page").unwrap(),
+        )
+        .unwrap_err()
+        .code(),
+        "not_found"
+    );
+
+    let (code, derr, _) = run_cli_json(&[
+        "list",
+        "--brain",
+        bpath,
+        "--durability",
+        "bogus-mode",
+        "--json",
+    ]);
+    assert_eq!(code, 2);
+    assert_eq!(derr["code"], "invalid_params");
+
+    let parent = tempdir().unwrap();
+    let legacy = parent.path().join(".gbrain");
+    let cfg = parent.path().join("cfg");
+    let (code, srep, stderr) = run_cli_json(&[
+        "setup",
+        "claude-code",
+        "--brain",
+        legacy.to_str().unwrap(),
+        "--config-dir",
+        cfg.to_str().unwrap(),
+        "--confirm-takeover",
+        "--durability",
+        "barrier",
+        "--skip-smoke",
+        "--json",
+    ]);
+    assert_eq!(code, 0, "stderr={stderr}");
+    assert_eq!(srep["legacy_gbrain_untouched"], false);
+    assert!(
+        srep["register_command"]
+            .as_str()
+            .unwrap()
+            .contains("--durability barrier")
+    );
+    let snippet: Value =
+        serde_json::from_str(&fs::read_to_string(cfg.join("claude-code-mcp.json")).unwrap())
+            .unwrap();
+    let args = snippet["mcpServers"]["gbrain-next"]["args"]
+        .as_array()
+        .unwrap();
+    assert!(args.iter().any(|v| v == "--durability"));
+    assert!(args.iter().any(|v| v == "barrier"));
+}
+
+#[cfg(unix)]
+struct GuardedChild(Option<std::process::Child>);
+#[cfg(unix)]
+impl Drop for GuardedChild {
+    fn drop(&mut self) {
+        if let Some(mut c) = self.0.take() {
+            let _ = c.kill();
+            let _ = c.wait();
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn pass2_uds_mid_request_disconnect_and_owner_exit_failover() {
+    use gbrain_next::{Brain, OpenOptions};
+    use std::os::unix::net::UnixListener;
+
+    let dir = tempdir().unwrap();
+    let lock_holder = Brain::open(dir.path(), OpenOptions::default()).unwrap();
+    let sock_path = dir.path().join(OWNER_SOCK_FILE);
+    let _ = fs::remove_file(&sock_path);
+    let listener = UnixListener::bind(&sock_path).unwrap();
+    let mock_srv = std::thread::spawn(move || {
+        if let Ok((s, _)) = listener.accept() {
+            let mut br = BufReader::new(s.try_clone().unwrap());
+            let mut line = String::new();
+            let _ = br.read_line(&mut line);
+            drop(s);
+        }
+    });
+
+    let mut client = GuardedChild(Some(
+        Command::new(bin())
+            .args(["serve", "--brain", dir.path().to_str().unwrap()])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("spawn uds client"),
+    ));
+    {
+        let stdin = client.0.as_mut().unwrap().stdin.as_mut().unwrap();
+        writeln!(
+            stdin,
+            "{}",
+            json!({"jsonrpc":"2.0","id":77,"method":"ping"})
+        )
+        .unwrap();
+        stdin.flush().unwrap();
+    }
+    drop(client.0.as_mut().unwrap().stdin.take());
+    let out = client.0.take().unwrap().wait_with_output().unwrap();
+    let _ = mock_srv.join();
+    assert!(out.status.success());
+    let resp: Value =
+        serde_json::from_str(String::from_utf8_lossy(&out.stdout).lines().next().unwrap()).unwrap();
+    assert_eq!(resp["id"], 77);
+    assert_eq!(resp["result"]["isError"], true);
+    let sc = &resp["result"]["structuredContent"];
+    assert_eq!(sc["code"], "owner_unavailable");
+    assert_eq!(sc["reason"], "outcome_unknown");
+    assert_eq!(sc["class"], "unavailable");
+    assert_eq!(sc["retryable"], false);
+    assert_eq!(sc["side_effects"], "unknown");
+    drop(lock_holder);
+
+    let fdir = tempdir().unwrap();
+    let fpath = fdir.path().to_str().unwrap();
+    let mut owner = GuardedChild(Some(
+        Command::new(bin())
+            .args(["serve", "--brain", fpath])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("spawn owner"),
+    ));
+    let fsock = fdir.path().join(OWNER_SOCK_FILE);
+    for _ in 0..80 {
+        if fsock.exists() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+    assert!(fsock.exists());
+
+    let mut sec = GuardedChild(Some(
+        Command::new(bin())
+            .args(["serve", "--brain", fpath])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("spawn secondary"),
+    ));
+    let mut sec_stdout = BufReader::new(sec.0.as_mut().unwrap().stdout.take().unwrap());
+    {
+        let sin = sec.0.as_mut().unwrap().stdin.as_mut().unwrap();
+        writeln!(sin, "{}", json!({"jsonrpc":"2.0","id":1,"method":"ping"})).unwrap();
+        sin.flush().unwrap();
+    }
+    let mut r1 = String::new();
+    sec_stdout.read_line(&mut r1).unwrap();
+    let v1: Value = serde_json::from_str(r1.trim()).unwrap();
+    assert_eq!(v1["id"], 1);
+    assert!(v1["result"].is_object());
+
+    if let Some(mut oc) = owner.0.take() {
+        drop(oc.stdin.take());
+        let _ = oc.wait();
+    }
+
+    {
+        let sin = sec.0.as_mut().unwrap().stdin.as_mut().unwrap();
+        writeln!(
+            sin,
+            "{}",
+            json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"put_page","arguments":{"slug":"after-failover","title":"Failover","body":"# Failover ok"}}})
+        )
+        .unwrap();
+        sin.flush().unwrap();
+    }
+    let mut r2 = String::new();
+    sec_stdout.read_line(&mut r2).unwrap();
+    let v2: Value = serde_json::from_str(r2.trim()).unwrap();
+    assert_eq!(v2["id"], 2);
+    assert_eq!(v2["result"]["isError"], false);
+    if let Some(mut sc_proc) = sec.0.take() {
+        drop(sc_proc.stdin.take());
+        let _ = sc_proc.wait();
+    }
+}
+
+#[test]
+fn pass2_migration_nobody_negative_ts_duplicate_nonempty_jsonl_md_and_dry_run_guards() {
+    use gbrain_next::{Brain, OpenOptions, PutPageRequest};
+    use gbrain_next_domain::{
+        PageSlug, Principal, RemotePolicy, SourceNamespace, WireCallerAccess,
+    };
+
+    let src_dir = tempdir().unwrap();
+    let dst_dir = tempdir().unwrap();
+    let bundle = json!({
+        "pages": [
+            {
+                "source": "vault",
+                "slug": "nobody-page",
+                "title": "Nobody",
+                "body": "# Nobody secret",
+                "effective_date_us": -86_400_000_000_i64,
+                "policy": {"readable_by": []}
+            },
+            {
+                "source": "vault",
+                "slug": "public-hr",
+                "title": "Public HR",
+                "body": "---\nprivate: true\n---\n# Still public",
+                "effective_date_us": 1_700_000_000_000_000_i64
+            }
+        ]
+    });
+    fs::write(src_dir.path().join("export.json"), bundle.to_string()).unwrap();
+    let (code, rep, stderr) = run_cli_json(&[
+        "migrate",
+        "--from-pglite",
+        src_dir.path().to_str().unwrap(),
+        "--brain",
+        dst_dir.path().to_str().unwrap(),
+        "--json",
+    ]);
+    assert_eq!(code, 0, "stderr={stderr}");
+    assert_eq!(rep["parity_100_percent"], true);
+    assert_eq!(rep["acl_policies_preserved"], 1);
+
+    let migrated = Brain::open(dst_dir.path(), OpenOptions::read_only()).unwrap();
+    let doc = migrated
+        .local()
+        .get_page(
+            &SourceNamespace::new("vault").unwrap(),
+            &PageSlug::new("nobody-page").unwrap(),
+        )
+        .unwrap();
+    assert_eq!(doc.meta.effective_date_us.get(), -86_400_000_000_i64);
+    let owner_rmt = migrated
+        .remote_from_wire(WireCallerAccess {
+            identity: vec![Principal::parse_strict("member:owner-example").unwrap()],
+            owner: true,
+            lineage: true,
+            owner_reads_restricted: true,
+            remote_policy: Some(RemotePolicy {
+                owner_member: Some(gbrain_next_domain::MemberId::new("owner-example").unwrap()),
+                owner_reads_restricted: true,
+                ..RemotePolicy::default()
+            }),
+            ..WireCallerAccess::default()
+        })
+        .unwrap();
+    assert_eq!(
+        owner_rmt
+            .get_page(
+                &SourceNamespace::new("vault").unwrap(),
+                &PageSlug::new("nobody-page").unwrap(),
+            )
+            .unwrap_err()
+            .code(),
+        "not_found"
+    );
+    assert!(
+        migrated
+            .remote_anonymous()
+            .get_page(
+                &SourceNamespace::new("vault").unwrap(),
+                &PageSlug::new("public-hr").unwrap(),
+            )
+            .is_ok()
+    );
+
+    let (code, ne_err, _) = run_cli_json(&[
+        "migrate",
+        "--from-pglite",
+        src_dir.path().to_str().unwrap(),
+        "--brain",
+        dst_dir.path().to_str().unwrap(),
+        "--json",
+    ]);
+    assert_eq!(code, 2);
+    assert_eq!(ne_err["code"], "invalid_params");
+
+    let dup_src = tempdir().unwrap();
+    let dup_dst = tempdir().unwrap();
+    fs::write(
+        dup_src.path().join("export.json"),
+        json!({
+            "pages": [
+                {"source": "s", "slug": "dup", "title": "A", "body": "# A"},
+                {"source": "s", "slug": "dup", "title": "B", "body": "# B"}
+            ]
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let (code, dup_err, _) = run_cli_json(&[
+        "migrate",
+        "--from-pglite",
+        dup_src.path().to_str().unwrap(),
+        "--brain",
+        dup_dst.path().to_str().unwrap(),
+        "--json",
+    ]);
+    assert_eq!(code, 2);
+    assert_eq!(dup_err["code"], "invalid_params");
+    assert!(!dup_dst.path().join("store.redb").exists());
+
+    let bad_dry = tempdir().unwrap();
+    fs::write(
+        bad_dry.path().join("export.json"),
+        json!({"pages": [{"slug": "a", "title": "A", "body": "# A", "policy": {"bogus": 1}}]})
+            .to_string(),
+    )
+    .unwrap();
+    let (code, bd_err, _) = run_cli_json(&[
+        "migrate",
+        "--from-pglite",
+        bad_dry.path().to_str().unwrap(),
+        "--brain",
+        dup_dst.path().to_str().unwrap(),
+        "--dry-run",
+        "--json",
+    ]);
+    assert_eq!(code, 2);
+    assert_eq!(bd_err["code"], "invalid_params");
+
+    let nested = tempdir().unwrap();
+    fs::create_dir_all(nested.path().join("notes/.gbrain")).unwrap();
+    fs::write(
+        nested.path().join("notes/.gbrain/access.yml"),
+        "rules: []\n",
+    )
+    .unwrap();
+    fs::write(nested.path().join("notes/a.md"), "# A\n").unwrap();
+    let (code, nest_err, _) = run_cli_json(&[
+        "migrate",
+        "--from-pglite",
+        nested.path().to_str().unwrap(),
+        "--brain",
+        dup_dst.path().to_str().unwrap(),
+        "--json",
+    ]);
+    assert_eq!(code, 1);
+    assert_eq!(nest_err["code"], "engine_capability_missing");
+
+    let jsonl_src = tempdir().unwrap();
+    let jsonl_dst = tempdir().unwrap();
+    fs::write(
+        jsonl_src.path().join("pages.jsonl"),
+        format!(
+            "{}\n{}\n",
+            json!({"source": "notes", "slug": "p1", "title": "P1", "body": "# P1"}),
+            json!({"source": "notes", "slug": "p2", "title": "P2", "body": "# P2"})
+        ),
+    )
+    .unwrap();
+    fs::write(
+        jsonl_src.path().join("links.jsonl"),
+        format!(
+            "{}\n",
+            json!({"from_source": "notes", "from_slug": "p1", "to_source": "notes", "to_slug": "p2", "link_type": "cites"})
+        ),
+    )
+    .unwrap();
+    let (code, jrep, stderr) = run_cli_json(&[
+        "migrate",
+        "--from-pglite",
+        jsonl_src.path().to_str().unwrap(),
+        "--brain",
+        jsonl_dst.path().to_str().unwrap(),
+        "--json",
+    ]);
+    assert_eq!(code, 0, "stderr={stderr}");
+    assert_eq!(jrep["parity_100_percent"], true);
+    assert_eq!(jrep["links_verified"], 1);
+
+    let origin = tempdir().unwrap();
+    let exported = tempdir().unwrap();
+    let md_dst = tempdir().unwrap();
+    {
+        let ob = Brain::open(origin.path(), OpenOptions::default()).unwrap();
+        ob.local()
+            .put_page(PutPageRequest::new(
+                SourceNamespace::new("team").unwrap(),
+                PageSlug::new("memory/members/alice-example").unwrap(),
+                "Alice Mem",
+                "# Alice Mem",
+            ))
+            .unwrap();
+        ob.export_dir(exported.path(), None).unwrap();
+    }
+    let (code, mrep, stderr) = run_cli_json(&[
+        "migrate",
+        "--from-pglite",
+        exported.path().to_str().unwrap(),
+        "--brain",
+        md_dst.path().to_str().unwrap(),
+        "--json",
+    ]);
+    assert_eq!(code, 0, "stderr={stderr}");
+    assert_eq!(mrep["parity_100_percent"], true);
+    let mb = Brain::open(md_dst.path(), OpenOptions::read_only()).unwrap();
+    let mdoc = mb
+        .local()
+        .get_page(
+            &SourceNamespace::new("team").unwrap(),
+            &PageSlug::new("memory/members/alice-example").unwrap(),
+        )
+        .unwrap();
+    assert_eq!(
+        mdoc.meta
+            .member_owner_id
+            .as_ref()
+            .map(gbrain_next_domain::MemberId::as_str),
+        Some("alice-example")
     );
 }

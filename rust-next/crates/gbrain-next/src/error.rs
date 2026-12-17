@@ -295,6 +295,7 @@ impl Error {
         let mut e = Self::reg("owner_unavailable", msg.as_ref(), Some(rsn), None);
         if unknown {
             let env = &mut e.0.env;
+            env.class = Ec::Unavailable;
             (env.retryable, env.max_retries, env.side_effects) = (false, 0, SideEffects::Unknown);
             (env.fix.next, env.fix.retry_after_ms, env.fix.actor) =
                 ("report".into(), None, "operator".into());

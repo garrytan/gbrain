@@ -117,7 +117,7 @@ fn run_axis1() -> Result<Value, Error> {
         fs::create_dir_all(&msrc)?;
         fs::write(msrc.join("export.json"), MIG_JSON)?;
         let before = directory_tree_digest(&msrc)?;
-        let rep = migrate_from_pglite(&msrc, &mdst, false)?;
+        let rep = migrate_from_pglite(&msrc, &mdst, false, DurabilityMode::FullSync)?;
         let untouched = before == directory_tree_digest(&msrc)?
             && rep["source_digest_before"] == rep["source_digest_after"];
         Ok(json!({

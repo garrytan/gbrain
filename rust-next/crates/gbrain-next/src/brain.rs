@@ -1,20 +1,20 @@
 //! Embedded `Brain` facade with compile-time `LocalHandle` and `RemoteHandle` trust boundaries.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt::{self, Write as _};
 use std::fs;
 use std::io::Write as _;
 use std::path::{Component, Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use gbrain_next_domain::{
     ABI_VERSION, AbiInfo, AccessScope, BackendKind, CallerAccess, ChunkId, DoctorCheck,
-    EXPECTED_SCHEMA_FINGERPRINT_FNV1A, HandleTrustCeiling, KernelError, LocalAuthority, MemberId,
-    NativeCounters, PageId, PageReaders, PageSlug as Sl, PolicyCaps, RemoteExecutionGuard,
-    RequestId, SCHEMA_FORMAT_VERSION, SafeText, SourceNamespace as Ns, TimestampUs,
-    WireCallerAccess, compare_timestamp_tie_bytes, normalize_alias, normalize_claim_fingerprint,
-    wire_schema_fingerprint,
+    EXPECTED_SCHEMA_FINGERPRINT_FNV1A, HandleTrustCeiling, KernelError, LocalAuthority,
+    MEMBER_PAGE_PREFIX, MemberId, NativeCounters, PageId, PageReaders, PageSlug as Sl, PolicyCaps,
+    Principal, RemoteExecutionGuard, RequestId, SCHEMA_FORMAT_VERSION, SafeText,
+    SourceNamespace as Ns, TimestampUs, TrustCaller, WireCallerAccess, compare_timestamp_tie_bytes,
+    normalize_alias, normalize_claim_fingerprint, wire_schema_fingerprint,
 };
 use gbrain_next_index::{
     CompactionReceipt, DEFAULT_TARGET_CHUNK_WORDS, IngestOptions, IngestReport, LexicalIndex,
@@ -26,7 +26,10 @@ use gbrain_next_storage::{
     LinkWriteInput, OpenMode, PAGE_ID_TO_SLOT, PAGE_META, POLICY_SETS, PageMetaRow, PageWriteInput,
     PolicyKey, STORE_FILE_NAME, Storage, StorageError, WriteBatch, WriteOp, now_utc_us,
 };
-use redb::{Builder, ConcurrencyMode, ReadTransaction, ReadableDatabase, ReadableTable};
+use redb::{
+    Builder, ConcurrencyMode, ReadOnlyDatabase, ReadTransaction, ReadableDatabase, ReadableTable,
+    TableDefinition,
+};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 
@@ -45,18 +48,67 @@ const F_BEGIN: &str = "<!--- gbrain:facts:begin -->";
 const F_END: &str = "<!--- gbrain:facts:end -->";
 const F_HDR: &str = "| # | Fact | Kind | Confidence | Visibility | Notability | Valid From | Valid Until | Source | Context |\n|---|---|---|---|---|---|---|---|---|---|";
 const FACT_KINDS: &[&str] = &["event", "preference", "commitment", "belief", "fact"];
-const IDEM_FILE: &str = ".gbrain-idem.json";
+const IDEM_FILE: &str = ".gbrain-idem.jsonl";
+const MAX_IDEM_CACHE: usize = 4_096;
+const PAGE_ALIASES_TBL: TableDefinition<u32, &[u8]> = TableDefinition::new("page_aliases");
 const ERASURE_NOTE: &str =
     "Withdrawn from active memory; history, source files, and backups are not physically erased.";
+static TEMP_SEQ: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct Idem(String, u64, u64, u32, u32, #[serde(default)] u32);
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct IdemLine {
+    k: String,
+    v: Idem,
+}
+#[derive(Default)]
+struct IdemStore {
+    entries: HashMap<String, Idem>,
+    order: VecDeque<String>,
+    lines: usize,
+}
+impl IdemStore {
+    fn load(path: &Path) -> Self {
+        let mut s = Self::default();
+        let Ok(raw) = fs::read_to_string(path) else {
+            return s;
+        };
+        for line in raw.lines() {
+            if let Ok(row) = serde_json::from_str::<IdemLine>(line) {
+                s.insert_mem(row.k, row.v);
+                s.lines += 1;
+            }
+        }
+        s
+    }
+    fn insert_mem(&mut self, k: String, v: Idem) {
+        if self.entries.insert(k.clone(), v).is_none() {
+            self.order.push_back(k);
+        }
+        while self.entries.len() > MAX_IDEM_CACHE {
+            let Some(old) = self.order.pop_front() else {
+                break;
+            };
+            self.entries.remove(&old);
+        }
+    }
+}
+struct PutCtx<'a> {
+    sc: &'a AccessScope,
+    rmt: bool,
+    caller_key: &'a str,
+    replace_explicit_links: bool,
+    fact_gate: bool,
+}
+
 #[derive(Default)]
 struct IdemReq {
     scoped: Option<RequestId>,
     orig: Option<String>,
     hash: Option<String>,
     meta_n: u32,
+    explicit: bool,
 }
 
 mod sealed {
@@ -129,8 +181,10 @@ struct BrainInner {
     next_p: AtomicU64,
     next_c: AtomicU64,
     req_seq: AtomicU64,
+    watermarks_stale: AtomicBool,
     wlock: Mutex<()>,
-    idem: Mutex<HashMap<String, Idem>>,
+    ro_cache: Mutex<Option<(u64, ReadOnlyDatabase)>>,
+    idem: Mutex<IdemStore>,
 }
 
 /// Embeddable, in-process `gbrain-next` handle (`Clone + Send + Sync`).
@@ -201,9 +255,18 @@ fn to_lin(l: LinkRow) -> LinkWriteInput {
     }
 }
 
-fn write_0600(path: &Path, bytes: &[u8], atomic: bool) -> Res<()> {
+fn sync_parent_dir(path: &Path) {
+    if let Some(par) = path.parent()
+        && let Ok(dir) = fs::File::open(par)
+    {
+        let _ = dir.sync_all();
+    }
+}
+
+fn write_0600(path: &Path, bytes: &[u8], atomic: bool, dur: DurabilityMode) -> Res<()> {
+    let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
     let dest = if atomic {
-        path.with_extension(format!("tmp-{}", now_utc_us()))
+        path.with_extension(format!("tmp-{}-{seq}", std::process::id()))
     } else {
         path.into()
     };
@@ -219,14 +282,52 @@ fn write_0600(path: &Path, bytes: &[u8], atomic: bool) -> Res<()> {
         .map_err(|e| Error::io("write", e.to_string()))?;
     f.write_all(bytes)?;
     if atomic {
-        f.sync_all()?;
+        if dur == DurabilityMode::FullSync {
+            f.sync_all()?;
+        }
         drop(f);
         if let Err(e) = fs::rename(&dest, path) {
             let _ = fs::remove_file(&dest);
             return Err(Error::io("rename", e.to_string()));
         }
+        if dur == DurabilityMode::FullSync {
+            sync_parent_dir(path);
+        }
     }
     Ok(())
+}
+
+fn append_0600(path: &Path, line: &[u8], dur: DurabilityMode) -> Res<()> {
+    let mut o = fs::OpenOptions::new();
+    o.create(true).append(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        o.mode(0o600);
+    }
+    let mut f = o
+        .open(path)
+        .map_err(|e| Error::io("append", e.to_string()))?;
+    f.write_all(line)?;
+    if dur == DurabilityMode::FullSync {
+        f.sync_data()?;
+    }
+    Ok(())
+}
+
+fn scope_remote_rid(caller_key: &str, orig: &str) -> Res<RequestId> {
+    let h = format!(
+        "{:x}",
+        Sha256::digest(format!("{caller_key}|{orig}").as_bytes())
+    );
+    Ok(RequestId::new(format!("rmt:{}", &h[..32]))?)
+}
+
+fn derive_member_id(slug: &Sl) -> Option<MemberId> {
+    slug.as_str()
+        .strip_prefix(MEMBER_PAGE_PREFIX)
+        .and_then(|rest| rest.split('/').next())
+        .and_then(|id| MemberId::new(id).ok())
 }
 
 impl Brain {
@@ -238,14 +339,11 @@ impl Brain {
         if opts.sync_on_open && !st.is_poisoned() {
             let _ = idx.sync_from_storage()?;
         }
-        let idem = (opts.mode == OpenMode::ReadWrite)
-            .then(|| {
-                fs::read(dir.join(IDEM_FILE))
-                    .ok()
-                    .and_then(|b| serde_json::from_slice(&b).ok())
-            })
-            .flatten()
-            .unwrap_or_default();
+        let idem = if opts.mode == OpenMode::ReadWrite {
+            IdemStore::load(&dir.join(IDEM_FILE))
+        } else {
+            IdemStore::default()
+        };
         let inner = Arc::new(BrainInner {
             dir,
             st,
@@ -254,7 +352,9 @@ impl Brain {
             next_p: AtomicU64::new(1),
             next_c: AtomicU64::new(1),
             req_seq: AtomicU64::new(1),
+            watermarks_stale: AtomicBool::new(false),
             wlock: Mutex::new(()),
+            ro_cache: Mutex::new(None),
             idem: Mutex::new(idem),
         });
         inner.refresh_watermarks()?;
@@ -312,11 +412,32 @@ impl Brain {
     pub fn import_dir(&self, source_dir: &Path, opts: &IngestOptions) -> Res<IngestReport> {
         self.inner.st.health()?;
         let _g = self.inner.lock();
-        let res = ingest_markdown_dir(&self.inner.idx, source_dir, opts);
-        let _ = self.inner.refresh_watermarks();
-        let rep = res?;
-        let _ = self.inner.idx.sync_from_storage()?;
-        Ok(rep)
+        match ingest_markdown_dir(&self.inner.idx, source_dir, opts) {
+            Ok(rep) => {
+                self.inner
+                    .next_p
+                    .fetch_max(rep.next_page_id, Ordering::AcqRel);
+                self.inner
+                    .next_c
+                    .fetch_max(rep.next_chunk_id, Ordering::AcqRel);
+                self.inner.watermarks_stale.store(false, Ordering::Release);
+                let _ = self.inner.idx.sync_from_storage()?;
+                Ok(rep)
+            }
+            Err(err) => {
+                if let Ok((_, pages)) = self.inner.st.snapshot_page_state()
+                    && let Some(&mp) = pages.keys().max()
+                {
+                    self.inner
+                        .next_p
+                        .fetch_max(mp.saturating_add(1), Ordering::AcqRel);
+                }
+                if self.inner.refresh_watermarks().is_err() {
+                    self.inner.watermarks_stale.store(true, Ordering::Release);
+                }
+                Err(err.into())
+            }
+        }
     }
     /// `export_dir`.
     pub fn export_dir(&self, dest_dir: &Path, src: Option<&Ns>) -> Res<ExportReport> {
@@ -339,8 +460,7 @@ impl BrainInner {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
-    fn ro<R>(&self, f: impl FnOnce(&ReadTransaction) -> Res<R>) -> Res<R> {
-        self.st.health()?;
+    fn open_ro_db(&self) -> Res<ReadOnlyDatabase> {
         let path = self.dir.join(STORE_FILE_NAME);
         if !fs::symlink_metadata(&path)
             .map_err(|e| Error::io("store ro", e.to_string()))?
@@ -366,10 +486,29 @@ impl BrainInner {
         let mut b = Builder::new();
         b.set_concurrency_mode(ConcurrencyMode::SingleWriter);
         b.set_cache_size(self.opts.redb_read_cache_bytes.min(4 * 1024 * 1024));
-        let db = b
-            .open_read_only_with_backend(redb::backends::FileBackend::new(file))
-            .map_err(|e| Error::io("redb ro", e.to_string()))?;
-        f(&db.begin_read()?)
+        b.open_read_only_with_backend(redb::backends::FileBackend::new(file))
+            .map_err(|e| Error::io("redb ro", e.to_string()))
+    }
+    fn ro<R>(&self, f: impl FnOnce(&ReadTransaction) -> Res<R>) -> Res<R> {
+        let ep0 = self.st.health()?.epoch;
+        let out = {
+            let mut guard = self
+                .ro_cache
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let refresh = !matches!(guard.as_ref(), Some((ep, _)) if *ep == ep0);
+            if refresh {
+                *guard = None;
+                let db = self.open_ro_db()?;
+                *guard = Some((ep0, db));
+            }
+            let (_, db) = guard
+                .as_ref()
+                .ok_or_else(|| Error::io("redb ro", "missing cached ro db"))?;
+            f(&db.begin_read()?)?
+        };
+        let _ = self.st.health()?;
+        Ok(out)
     }
     fn refresh_watermarks(&self) -> Res<()> {
         if self.opts.mode == OpenMode::ReadWrite && !self.st.is_poisoned() {
@@ -381,8 +520,9 @@ impl BrainInner {
                 let mc = rx.open_table(CHUNKS)?.last()?.map_or(0, |(k, _)| k.value());
                 Ok((mp.saturating_add(1), mc.saturating_add(1)))
             })?;
-            self.next_p.fetch_max(np, Ordering::Relaxed);
-            self.next_c.fetch_max(nc, Ordering::Relaxed);
+            self.next_p.fetch_max(np, Ordering::AcqRel);
+            self.next_c.fetch_max(nc, Ordering::AcqRel);
+            self.watermarks_stale.store(false, Ordering::Release);
         }
         Ok(())
     }
@@ -400,26 +540,30 @@ impl BrainInner {
             .ok_or_else(|| Error::corrupt("missing policy"))?;
         Ok(PolicyKey::decode(g.value())?)
     }
-    fn alias_map_in_rx(rx: &ReadTransaction, only: Option<u32>) -> Res<HashMap<u32, Vec<String>>> {
-        let mut map: HashMap<u32, Vec<String>> = HashMap::new();
-        for row in rx.open_table(ALIASES)?.iter()? {
-            let (key, val) = row?;
-            let bytes = key.value();
-            if bytes.len() >= 5 && bytes[bytes.len() - 5] == 0 {
-                let slot =
-                    u32::from_be_bytes(bytes[bytes.len() - 4..].try_into().unwrap_or([0; 4]));
-                if only.is_none_or(|want| want == slot) {
-                    let alias = std::str::from_utf8(val.value())
-                        .map_err(|_| Error::corrupt("bad UTF-8 alias"))?;
-                    map.entry(slot).or_default().push(alias.to_owned());
-                }
+    fn aliases_for_slot_in_rx(rx: &ReadTransaction, slot: u32) -> Res<Vec<String>> {
+        let pa = rx.open_table(PAGE_ALIASES_TBL)?;
+        let Some(g) = pa.get(slot)? else {
+            return Ok(Vec::new());
+        };
+        let norms: Vec<String> = serde_json::from_slice(g.value())
+            .map_err(|e| Error::corrupt(format!("corrupt page_aliases: {e}")))?;
+        let al_tbl = rx.open_table(ALIASES)?;
+        let mut out = Vec::with_capacity(norms.len());
+        let sb = slot.to_be_bytes();
+        for norm in norms {
+            let mut key = Vec::with_capacity(norm.len() + 5);
+            key.extend_from_slice(norm.as_bytes());
+            key.push(0);
+            key.extend_from_slice(&sb);
+            if let Some(v) = al_tbl.get(key.as_slice())? {
+                let raw = std::str::from_utf8(v.value())
+                    .map_err(|_| Error::corrupt("bad UTF-8 alias"))?;
+                out.push(raw.to_owned());
             }
         }
-        for aliases in map.values_mut() {
-            aliases.sort();
-            aliases.dedup();
-        }
-        Ok(map)
+        out.sort();
+        out.dedup();
+        Ok(out)
     }
     fn meta_map(&self, slots: impl IntoIterator<Item = u32>) -> Res<HashMap<u32, PageMetaRow>> {
         self.ro(|rx| {
@@ -433,23 +577,47 @@ impl BrainInner {
             Ok(m)
         })
     }
-    fn record_idem(&self, key: &str, entry: Idem) -> Res<()> {
-        if self.opts.mode != OpenMode::ReadWrite {
-            return Ok(());
+    fn record_idem(&self, key: &str, entry: Idem, explicit: bool) {
+        if self.opts.mode != OpenMode::ReadWrite || !explicit {
+            return;
         }
-        let mut map = self
+        let mut st = self
             .idem
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        map.insert(key.into(), entry);
-        let bytes = serde_json::to_vec(&*map).map_err(|e| Error::io("idem ser", e.to_string()))?;
-        write_0600(&self.dir.join(IDEM_FILE), &bytes, true)
+        st.insert_mem(key.into(), entry.clone());
+        st.lines += 1;
+        let path = self.dir.join(IDEM_FILE);
+        if st.lines >= MAX_IDEM_CACHE * 2 {
+            let mut buf = Vec::with_capacity(st.entries.len() * 96);
+            for k in &st.order {
+                if let Some(v) = st.entries.get(k)
+                    && let Ok(line) = serde_json::to_string(&IdemLine {
+                        k: k.clone(),
+                        v: v.clone(),
+                    })
+                {
+                    buf.extend_from_slice(line.as_bytes());
+                    buf.push(b'\n');
+                }
+            }
+            if write_0600(&path, &buf, true, self.opts.durability).is_ok() {
+                st.lines = st.entries.len();
+            }
+        } else if let Ok(mut line) = serde_json::to_string(&IdemLine {
+            k: key.into(),
+            v: entry,
+        }) {
+            line.push('\n');
+            let _ = append_0600(&path, line.as_bytes(), self.opts.durability);
+        }
     }
     fn replay_put(
         &self,
         idem: &IdemReq,
         src: &Ns,
         slug: &Sl,
+        verify: Option<(&str, &str, &str)>,
     ) -> Res<Option<(PutPageReceipt, u32)>> {
         let (Some(sr), Some(lh)) = (&idem.scoped, &idem.hash) else {
             return Ok(None);
@@ -457,47 +625,172 @@ impl BrainInner {
         let Some(rec) = self.st.get_idempotency_record(sr.as_str())? else {
             return Ok(None);
         };
-        let map = self
-            .idem
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let Some(h) = map.get(sr.as_str()).filter(|e| e.0 == *lh) else {
-            return Err(Error::conflict(
-                "request_id already committed with a different payload",
-            ));
+        let hit = {
+            let st = self
+                .idem
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            st.entries.get(sr.as_str()).cloned()
         };
+        if let Some(h) = hit {
+            if h.0 != *lh {
+                return Err(Error::conflict(
+                    "request_id already committed with a different payload",
+                ));
+            }
+            let r = PutPageReceipt {
+                request_id: idem.orig.clone().unwrap_or_else(|| sr.as_str().into()),
+                page_id: PageId::new(h.1)?,
+                source: src.as_str().into(),
+                slug: slug.as_str().into(),
+                epoch: rec.committed_epoch,
+                idempotent_replay: true,
+                durable: self.st.health()?.durable,
+                chunk_count: h.3,
+                link_count: h.4,
+                auto_compacted: false,
+            };
+            return Ok(Some((r, h.5)));
+        }
+        // Sidecar missing/truncated after redb commit: verify against committed store state instead of failing with false conflict.
+        let health = self.st.health()?;
+        let cur_meta = match self.st.get_page_meta_by_slug(src, slug, &local_scope(true)) {
+            Ok(m) => m,
+            Err(StorageError::NotFound) => {
+                return Err(Error::conflict(
+                    "request_id already committed with a different payload",
+                ));
+            }
+            Err(e) => return Err(e.into()),
+        };
+        if let Some((want_title, want_body, want_type)) = verify
+            && health.epoch == rec.committed_epoch
+        {
+            let (_, cur_body, _) = self
+                .st
+                .read_full_body(cur_meta.page_id, &local_scope(true))?;
+            if cur_meta.title.as_str() != want_title
+                || cur_body != want_body
+                || (!want_type.is_empty() && cur_meta.page_type.as_str() != want_type)
+            {
+                return Err(Error::conflict(
+                    "request_id already committed with a different payload",
+                ));
+            }
+        }
+        let lc = self
+            .st
+            .links_from(cur_meta.page_id, &local_scope(true))
+            .map_or(0, |ls| ls.len() as u32);
+        let entry = Idem(
+            lh.clone(),
+            cur_meta.page_id.get(),
+            rec.committed_epoch,
+            cur_meta.chunk_count,
+            lc,
+            idem.meta_n,
+        );
+        self.record_idem(sr.as_str(), entry, idem.explicit);
         let r = PutPageReceipt {
             request_id: idem.orig.clone().unwrap_or_else(|| sr.as_str().into()),
-            page_id: PageId::new(h.1)?,
+            page_id: cur_meta.page_id,
             source: src.as_str().into(),
             slug: slug.as_str().into(),
             epoch: rec.committed_epoch,
             idempotent_replay: true,
-            durable: self.st.health()?.durable,
-            chunk_count: h.3,
-            link_count: h.4,
+            durable: health.durable,
+            chunk_count: cur_meta.chunk_count,
+            link_count: lc,
             auto_compacted: false,
         };
-        Ok(Some((r, h.5)))
+        Ok(Some((r, idem.meta_n)))
+    }
+    fn replay_delete(
+        &self,
+        idem: &IdemReq,
+        src: &Ns,
+        slug: &Sl,
+        purged: bool,
+    ) -> Res<Option<DeleteReceipt>> {
+        let (Some(sr), Some(lh)) = (&idem.scoped, &idem.hash) else {
+            return Ok(None);
+        };
+        let Some(rec) = self.st.get_idempotency_record(sr.as_str())? else {
+            return Ok(None);
+        };
+        let hit = {
+            let st = self
+                .idem
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            st.entries.get(sr.as_str()).cloned()
+        };
+        let health = self.st.health()?;
+        let pid = if let Some(h) = hit {
+            if h.0 != *lh {
+                return Err(Error::conflict(
+                    "request_id already committed with a different payload",
+                ));
+            }
+            PageId::new(h.1)?
+        } else {
+            match self.st.get_page_meta_by_slug(src, slug, &local_scope(true)) {
+                Ok(m) if !purged && m.deleted_at_us.is_some() => m.page_id,
+                Err(StorageError::NotFound) if purged => PageId::new(1)?,
+                Err(StorageError::NotFound) => PageId::new(1)?,
+                Ok(_) => {
+                    return Err(Error::conflict(
+                        "request_id already committed with a different payload",
+                    ));
+                }
+                Err(e) => return Err(e.into()),
+            }
+        };
+        Ok(Some(DeleteReceipt {
+            request_id: idem.orig.clone().unwrap_or_else(|| sr.as_str().into()),
+            page_id: pid,
+            source: src.as_str().into(),
+            slug: slug.as_str().into(),
+            purged,
+            epoch: rec.committed_epoch,
+            idempotent_replay: true,
+            durable: health.durable,
+        }))
     }
 
     fn put_locked(
         &self,
-        sc: &AccessScope,
-        rmt: bool,
+        ctx: &PutCtx<'_>,
         req: PutPageRequest,
         idem: IdemReq,
     ) -> Res<PutPageReceipt> {
+        if self.watermarks_stale.load(Ordering::Acquire) {
+            self.refresh_watermarks()?;
+        }
         if req.title.trim().is_empty() {
             return Err(Error::invalid_argument("title", "must not be empty"));
         }
-        let lk = if rmt { sc.clone() } else { local_scope(true) };
+        if ctx.rmt
+            && (req.policy_key.is_some()
+                || req.mark_private
+                || req.ignore_body_frontmatter
+                || req.member_owner_id.is_some())
+        {
+            return Err(Error::permission_denied(
+                "remote callers cannot set policy_key, mark_private, ignore_body_frontmatter, or member_owner_id",
+            ));
+        }
+        let lk = if ctx.rmt {
+            ctx.sc.clone()
+        } else {
+            local_scope(true)
+        };
         let cur = match self.st.get_page_meta_by_slug(&req.source, &req.slug, &lk) {
             Ok(m) => Some(m),
             Err(StorageError::NotFound) => None,
             Err(e) => return Err(e.into()),
         };
-        if rmt
+        if ctx.rmt
             && cur.is_none()
             && self
                 .st
@@ -506,11 +799,16 @@ impl BrainInner {
         {
             return Err(Error::permission_denied("access denied"));
         }
-        if let Some((hit, _)) = self.replay_put(&idem, &req.source, &req.slug)? {
+        let verify_req = (!ctx.replace_explicit_links).then_some((
+            req.title.as_str(),
+            req.body.as_str(),
+            req.page_type.as_str(),
+        ));
+        if let Some((hit, _)) = self.replay_put(&idem, &req.source, &req.slug, verify_req)? {
             return Ok(hit);
         }
         let pid = cur.as_ref().map_or_else(
-            || PageId::new(self.next_p.fetch_add(1, Ordering::Relaxed)),
+            || PageId::new(self.next_p.fetch_add(1, Ordering::AcqRel)),
             |m| Ok(m.page_id),
         )?;
         let ts = req.updated_at_us.unwrap_or_else(now_ts);
@@ -518,31 +816,80 @@ impl BrainInner {
             Some(m) => self.ro(|rx| {
                 Ok((
                     Some(Self::policy_in_rx(rx, m)?),
-                    Self::alias_map_in_rx(rx, Some(m.dense_slot))?
-                        .remove(&m.dense_slot)
-                        .unwrap_or_default(),
+                    Self::aliases_for_slot_in_rx(rx, m.dense_slot)?,
                 ))
             })?,
             None => (None, Vec::new()),
         };
-        let bpol = req
+        let mut expected_pol = req
             .policy_key
             .or(cur_pol)
             .unwrap_or_else(|| PolicyKey::public_world(req.source.clone()));
+        if req.mark_private {
+            expected_pol.is_private = true;
+        }
+        let mut derived_owner = None;
+        if cur.is_none()
+            && let Some(rest) = req.slug.as_str().strip_prefix(MEMBER_PAGE_PREFIX)
+        {
+            let seg = rest.split('/').next().unwrap_or(rest);
+            let mem_id = MemberId::new(seg);
+            let mem_p = mem_id
+                .as_ref()
+                .ok()
+                .and_then(|id| Principal::normalize(&format!("member:{}", id.as_str())));
+            if ctx.rmt {
+                let (Ok(mid), Some(mp)) = (mem_id, mem_p) else {
+                    return Err(Error::permission_denied("invalid member page slug"));
+                };
+                let TrustCaller::Remote(caller) = ctx.sc.caller() else {
+                    return Err(Error::permission_denied("access denied"));
+                };
+                let eff = caller.effective_identities();
+                if eff.is_empty() || !eff.iter().all(|ids| ids.len() == 1 && ids[0] == mp) {
+                    return Err(Error::permission_denied(
+                        "remote callers can only create their own memory/members/<id> page",
+                    ));
+                }
+                expected_pol.page_readers = PageReaders::AllowList(vec![mp]);
+                derived_owner = Some(mid);
+            } else if let Ok(mid) = mem_id {
+                derived_owner = Some(mid);
+            }
+        }
         let p = parse_document(
             &format!("{}.md", req.slug.as_str()),
             &req.body,
             &req.source,
-            &bpol,
+            &expected_pol,
             DEFAULT_TARGET_CHUNK_WORDS,
             ts,
         )?;
+        let final_policy = if req.ignore_body_frontmatter {
+            expected_pol.clone()
+        } else {
+            p.policy.clone()
+        };
+        if ctx.rmt {
+            if p.policy.canonicalized() != expected_pol.canonicalized() {
+                return Err(Error::permission_denied(
+                    "remote callers cannot modify page ACL via frontmatter",
+                ));
+            }
+            let cm = final_policy.to_chunk_policy_meta(req.slug.clone(), false);
+            if !cm.allows(ctx.sc) {
+                return Err(Error::permission_denied("access denied"));
+            }
+            if ctx.fact_gate && !cm.allows_fact(ctx.sc) {
+                return Err(Error::not_found(None));
+            }
+        }
         let chunks = p
             .chunks
             .into_iter()
             .map(|(section_id, byte_start, byte_end, doc_len)| {
                 Ok(ChunkWriteInput {
-                    chunk_id: ChunkId::new(self.next_c.fetch_add(1, Ordering::Relaxed))?,
+                    chunk_id: ChunkId::new(self.next_c.fetch_add(1, Ordering::AcqRel))?,
                     section_id,
                     byte_start,
                     byte_end,
@@ -551,14 +898,36 @@ impl BrainInner {
             })
             .collect::<Res<Vec<_>>>()?;
         let (mut links, mut seen_l) = (p.links, HashSet::new());
+        if !ctx.replace_explicit_links
+            && let Some(m) = &cur
+        {
+            let vis: HashSet<_> = if ctx.rmt {
+                self.st
+                    .links_from(m.page_id, ctx.sc)?
+                    .into_iter()
+                    .map(|l| lk_row(&l))
+                    .collect()
+            } else {
+                HashSet::new()
+            };
+            for ex in self.st.links_from(m.page_id, &local_scope(true))? {
+                let keep = ex.link_type.as_str() != "wiki_link"
+                    || (ctx.rmt && !vis.contains(&lk_row(&ex)));
+                if keep {
+                    links.push(to_lin(ex));
+                }
+            }
+        }
         links.extend(req.extra_links);
         links.retain(|l| seen_l.insert(lk_in(l)));
-        let mut raw_a = if req.aliases.is_empty() {
+        let mut raw_a = if req.aliases.is_empty() && !req.ignore_body_frontmatter {
             cur_al
         } else {
             req.aliases
         };
-        raw_a.extend(p.aliases.into_iter().map(|a| a.as_str().to_owned()));
+        if !req.ignore_body_frontmatter {
+            raw_a.extend(p.aliases.into_iter().map(|a| a.as_str().to_owned()));
+        }
         let (mut seen_a, mut aliases) = (HashSet::new(), Vec::with_capacity(raw_a.len()));
         for a in raw_a {
             let n = normalize_alias(&a);
@@ -566,14 +935,30 @@ impl BrainInner {
                 aliases.push(SafeText::new(a)?);
             }
         }
-        let rid = idem.scoped.map_or_else(|| self.req_id("put"), Ok)?;
+        let (orig_id, rid) = if let (Some(o), Some(s)) = (idem.orig, idem.scoped) {
+            (o, s)
+        } else {
+            let auto = self.req_id("put")?;
+            let o = auto.as_str().to_owned();
+            let s = if ctx.rmt {
+                scope_remote_rid(ctx.caller_key, &o)?
+            } else {
+                auto
+            };
+            (o, s)
+        };
         let (cc, lc, pp) = (
             chunks.len() as u32,
             links.len() as u32,
             p.page_type.as_str(),
         );
-        let ptype = if req.page_type.trim().is_empty() || (req.page_type == "note" && pp != "note")
-        {
+        let ptype = if req.ignore_body_frontmatter {
+            if req.page_type.trim().is_empty() {
+                "note".to_owned()
+            } else {
+                req.page_type
+            }
+        } else if req.page_type.trim().is_empty() || (req.page_type == "note" && pp != "note") {
             pp.to_owned()
         } else {
             req.page_type
@@ -582,7 +967,8 @@ impl BrainInner {
             .member_owner_id
             .map(MemberId::new)
             .transpose()?
-            .or_else(|| cur.and_then(|m| m.member_owner_id));
+            .or_else(|| cur.and_then(|m| m.member_owner_id))
+            .or(derived_owner);
         let up = PageWriteInput {
             page_id: pid,
             source_id: req.source.clone(),
@@ -590,7 +976,7 @@ impl BrainInner {
             title: SafeText::new(req.title)?,
             member_owner_id: owner,
             page_type: SafeText::new(ptype)?,
-            policy: p.policy,
+            policy: final_policy,
             effective_date_us: ts,
             body: req.body,
             sections: p.sections,
@@ -606,7 +992,7 @@ impl BrainInner {
         let r = match self.idx.commit(&wb) {
             Ok(r) => r,
             Err(gbrain_next_index::IndexError::Storage(StorageError::Conflict { message }))
-                if rmt && message.contains("already owned") =>
+                if ctx.rmt && message.contains("already owned") =>
             {
                 return Err(Error::permission_denied("access denied"));
             }
@@ -616,10 +1002,11 @@ impl BrainInner {
             self.record_idem(
                 rid.as_str(),
                 Idem(lh, pid.get(), r.epoch, cc, lc, idem.meta_n),
-            )?;
+                idem.explicit,
+            );
         }
         Ok(PutPageReceipt {
-            request_id: idem.orig.unwrap_or_else(|| rid.as_str().into()),
+            request_id: orig_id,
             page_id: pid,
             source: req.source.as_str().into(),
             slug: req.slug.as_str().into(),
@@ -633,19 +1020,50 @@ impl BrainInner {
     }
 
     fn get_inner(&self, sc: &AccessScope, src: &Ns, slug: &Sl) -> Res<PageDocument> {
-        self.st.health()?;
-        let meta = self.st.get_page_meta_by_slug(src, slug, sc)?;
-        let (_, body, _) = self.st.read_full_body(meta.page_id, sc)?;
-        let links = self.st.links_from(meta.page_id, sc)?;
-        let al = self.ro(|rx| {
-            Ok(Self::alias_map_in_rx(rx, Some(meta.dense_slot))?.remove(&meta.dense_slot))
-        })?;
-        Ok(PageDocument {
-            meta,
-            body,
-            links,
-            aliases: al.unwrap_or_default(),
-        })
+        for _ in 0..4 {
+            let ep0 = self.st.health()?.epoch;
+            let meta = self.st.get_page_meta_by_slug(src, slug, sc)?;
+            let (bm, body, _) = match self.st.read_full_body(meta.page_id, sc) {
+                Ok(v) if v.0.revision == meta.revision => v,
+                Ok(_) => continue,
+                Err(StorageError::NotFound) if self.st.health()?.epoch != ep0 => continue,
+                Err(e) => return Err(e.into()),
+            };
+            let links = match self.st.links_from(meta.page_id, sc) {
+                Ok(v) => v,
+                Err(StorageError::NotFound) if self.st.health()?.epoch != ep0 => continue,
+                Err(e) => return Err(e.into()),
+            };
+            let al = self.ro(|rx| {
+                let pm = rx.open_table(PAGE_META)?;
+                let Some(mg) = pm.get(meta.dense_slot)? else {
+                    return Ok(None);
+                };
+                let rm = PageMetaRow::decode(mg.value())?;
+                if rm.page_id != meta.page_id
+                    || rm.revision != meta.revision
+                    || rm.acl_ref != meta.acl_ref
+                {
+                    return Ok(None);
+                }
+                Ok(Some(Self::aliases_for_slot_in_rx(rx, meta.dense_slot)?))
+            })?;
+            let ep1 = self.st.health()?.epoch;
+            if ep0 == ep1
+                && let Some(aliases) = al
+            {
+                return Ok(PageDocument {
+                    meta: bm,
+                    body,
+                    links,
+                    aliases,
+                });
+            }
+        }
+        Err(Error::owner_unavailable(
+            "concurrent writes prevented consistent page read; retry",
+            false,
+        ))
     }
 
     fn doctor_inner(&self, rmt: bool) -> Res<BrainDoctorReport> {
@@ -720,7 +1138,7 @@ impl BrainInner {
 
 fn doc_to_put(
     m: PageMetaRow,
-    pol: PolicyKey,
+    pol: Option<PolicyKey>,
     body: String,
     aliases: Vec<String>,
     extra_links: Vec<LinkWriteInput>,
@@ -731,7 +1149,9 @@ fn doc_to_put(
         page_type: m.page_type.as_str().into(),
         title: m.title.as_str().into(),
         body,
-        policy_key: Some(pol),
+        policy_key: pol,
+        mark_private: false,
+        ignore_body_frontmatter: false,
         member_owner_id: m.member_owner_id.map(|o| o.as_str().into()),
         aliases,
         extra_links,
@@ -750,11 +1170,7 @@ impl<T: TrustBoundary> ScopedBrain<T> {
         };
         let orig = r.as_str().to_owned();
         let scoped = if self.trust.is_remote() {
-            let h = format!(
-                "{:x}",
-                Sha256::digest(format!("{}|{orig}", self.trust.caller_key()).as_bytes())
-            );
-            RequestId::new(format!("rmt:{}", &h[..32]))?
+            scope_remote_rid(&self.trust.caller_key(), &orig)?
         } else if orig.starts_with("rmt:") {
             return Err(Error::invalid_argument(
                 "request_id",
@@ -768,6 +1184,7 @@ impl<T: TrustBoundary> ScopedBrain<T> {
             orig: Some(orig),
             hash: Some(hash()),
             meta_n: 0,
+            explicit: true,
         })
     }
 
@@ -787,9 +1204,9 @@ impl<T: TrustBoundary> ScopedBrain<T> {
         if fact_gate && self.trust.is_remote() && !st.allows_fact_for_page(doc.meta.page_id, &sc)? {
             return Err(Error::not_found(None));
         }
-        if let Some(hit) = self
-            .inner
-            .replay_put(&idem, &doc.meta.source_id, &doc.meta.slug)?
+        if let Some(hit) =
+            self.inner
+                .replay_put(&idem, &doc.meta.source_id, &doc.meta.slug, None)?
         {
             return Ok(hit);
         }
@@ -816,12 +1233,25 @@ impl<T: TrustBoundary> ScopedBrain<T> {
         idem.meta_n = f(&mut body, &mut aliases, &mut exp)?;
         exp.extend(hid);
         let mn = idem.meta_n;
-        let r = self.inner.put_locked(
-            &sc,
-            self.trust.is_remote(),
-            doc_to_put(doc.meta, pol, body, aliases, exp),
-            idem,
-        )?;
+        let ck = self.trust.caller_key();
+        let ctx = PutCtx {
+            sc: &sc,
+            rmt: self.trust.is_remote(),
+            caller_key: &ck,
+            replace_explicit_links: true,
+            fact_gate,
+        };
+        let mut req = doc_to_put(
+            doc.meta,
+            (!self.trust.is_remote()).then_some(pol),
+            body,
+            aliases,
+            exp,
+        );
+        if self.trust.is_remote() {
+            req.member_owner_id = None;
+        }
+        let r = self.inner.put_locked(&ctx, req, idem)?;
         Ok((r, mn))
     }
 
@@ -859,9 +1289,14 @@ impl<T: TrustBoundary> ScopedBrain<T> {
     /// `put_page`.
     pub fn put_page(&self, mut req: PutPageRequest) -> Res<PutPageReceipt> {
         self.inner.st.health()?;
-        if self.trust.is_remote() && (req.policy_key.is_some() || req.member_owner_id.is_some()) {
+        if self.trust.is_remote()
+            && (req.policy_key.is_some()
+                || req.mark_private
+                || req.ignore_body_frontmatter
+                || req.member_owner_id.is_some())
+        {
             return Err(Error::permission_denied(
-                "remote callers cannot set policy_key or member_owner_id",
+                "remote callers cannot set policy_key, mark_private, ignore_body_frontmatter, or member_owner_id",
             ));
         }
         let rid = req.request_id.take();
@@ -875,14 +1310,27 @@ impl<T: TrustBoundary> ScopedBrain<T> {
                 &req.body,
                 req.member_owner_id.as_deref().unwrap_or(""),
                 &format!(
-                    "{:?}{:?}{:?}{:?}",
-                    req.policy_key, req.updated_at_us, req.aliases, req.extra_links
+                    "{:?}{}{}{:?}{:?}{:?}",
+                    req.policy_key,
+                    req.mark_private,
+                    req.ignore_body_frontmatter,
+                    req.updated_at_us,
+                    req.aliases,
+                    req.extra_links
                 ),
             ])
         })?;
         let _g = self.inner.lock();
-        self.inner
-            .put_locked(&self.scope(), self.trust.is_remote(), req, idem)
+        let sc = self.scope();
+        let ck = self.trust.caller_key();
+        let ctx = PutCtx {
+            sc: &sc,
+            rmt: self.trust.is_remote(),
+            caller_key: &ck,
+            replace_explicit_links: false,
+            fact_gate: false,
+        };
+        self.inner.put_locked(&ctx, req, idem)
     }
 
     /// `edit_page`.
@@ -963,17 +1411,8 @@ impl<T: TrustBoundary> ScopedBrain<T> {
             ])
         })?;
         let _g = self.inner.lock();
-        if let Some((h, _)) = self.inner.replay_put(&idem, src, slug)? {
-            return Ok(DeleteReceipt {
-                request_id: h.request_id,
-                page_id: h.page_id,
-                source: h.source,
-                slug: h.slug,
-                purged,
-                epoch: h.epoch,
-                idempotent_replay: true,
-                durable: h.durable,
-            });
+        if let Some(hit) = self.inner.replay_delete(&idem, src, slug, purged)? {
+            return Ok(hit);
         }
         let lk = if purged && !self.trust.is_remote() {
             local_scope(true)
@@ -981,7 +1420,18 @@ impl<T: TrustBoundary> ScopedBrain<T> {
             self.scope()
         };
         let pid = st.get_page_meta_by_slug(src, slug, &lk)?.page_id;
-        let id = idem.scoped.map_or_else(|| self.inner.req_id("del"), Ok)?;
+        let (orig_id, id) = if let (Some(o), Some(s)) = (idem.orig, idem.scoped) {
+            (o, s)
+        } else {
+            let auto = self.inner.req_id("del")?;
+            let o = auto.as_str().to_owned();
+            let s = if self.trust.is_remote() {
+                scope_remote_rid(&self.trust.caller_key(), &o)?
+            } else {
+                auto
+            };
+            (o, s)
+        };
         let op = if purged {
             WriteOp::PurgePage { page_id: pid }
         } else {
@@ -995,11 +1445,14 @@ impl<T: TrustBoundary> ScopedBrain<T> {
             ops: vec![op],
         })?;
         if let Some(h) = idem.hash {
-            self.inner
-                .record_idem(id.as_str(), Idem(h, pid.get(), r.epoch, 0, 0, 0))?;
+            self.inner.record_idem(
+                id.as_str(),
+                Idem(h, pid.get(), r.epoch, 0, 0, 0),
+                idem.explicit,
+            );
         }
         Ok(DeleteReceipt {
-            request_id: idem.orig.unwrap_or_else(|| id.as_str().into()),
+            request_id: orig_id,
             page_id: pid,
             source: src.as_str().into(),
             slug: slug.as_str().into(),
@@ -1240,7 +1693,7 @@ impl<T: TrustBoundary> ScopedBrain<T> {
                     links.retain(|l| {
                         !(l.to_source == tgt && l.to_slug == *tsl && l.link_type.as_str() == k)
                     });
-                    if k == "mentions" {
+                    if matches!(k.as_str(), "wiki_link" | "mentions") {
                         *body = unlink_wikilinks(body, fs, &tgt, tsl);
                     }
                 }
@@ -1365,7 +1818,7 @@ impl<T: TrustBoundary> ScopedBrain<T> {
                 _ => {}
             }
         }
-        if let Some((h, _)) = self.inner.replay_put(&idem, src, slug)? {
+        if let Some((h, _)) = self.inner.replay_put(&idem, src, slug, None)? {
             return Ok(mk_rcpt(h.request_id, h.page_id, false, h.epoch));
         }
         let mut next_n = 1_u32;
@@ -1394,14 +1847,21 @@ impl<T: TrustBoundary> ScopedBrain<T> {
             sanitize_fact_cell(prov),
             sanitize_fact_cell(origin)
         );
-        let put = if let Some(d) = cur {
+        let is_update = cur.is_some();
+        let mut put = if let Some(d) = cur {
             let pol = self.inner.ro(|rx| BrainInner::policy_in_rx(rx, &d.meta))?;
             let ls = st
-                .links_from(d.meta.page_id, &local_scope(false))?
+                .links_from(d.meta.page_id, &local_scope(true))?
                 .into_iter()
                 .map(to_lin)
                 .collect();
-            doc_to_put(d.meta, pol, append_fact(&d.body, &row), d.aliases, ls)
+            doc_to_put(
+                d.meta,
+                (!self.trust.is_remote()).then_some(pol),
+                append_fact(&d.body, &row),
+                d.aliases,
+                ls,
+            )
         } else {
             let t = slug
                 .as_str()
@@ -1418,9 +1878,18 @@ impl<T: TrustBoundary> ScopedBrain<T> {
             p.page_type = "entity".into();
             p
         };
-        let r = self
-            .inner
-            .put_locked(&sc, self.trust.is_remote(), put, idem)?;
+        if self.trust.is_remote() {
+            put.member_owner_id = None;
+        }
+        let ck = self.trust.caller_key();
+        let ctx = PutCtx {
+            sc: &sc,
+            rmt: self.trust.is_remote(),
+            caller_key: &ck,
+            replace_explicit_links: is_update,
+            fact_gate: true,
+        };
+        let r = self.inner.put_locked(&ctx, put, idem)?;
         Ok(mk_rcpt(r.request_id, r.page_id, false, r.epoch))
     }
 
@@ -1518,24 +1987,53 @@ impl LocalHandle {
     pub fn commit_batch(&self, batch: &WriteBatch) -> Res<CommitReceipt> {
         self.inner.st.health()?;
         let _g = self.inner.lock();
-        let res = self.inner.idx.commit(batch);
-        let _ = self.inner.refresh_watermarks();
-        Ok(res?)
+        let rec = self.inner.idx.commit(batch)?;
+        let (mut max_p, mut max_c) = (0_u64, 0_u64);
+        for op in &batch.ops {
+            if let WriteOp::UpsertPage(u) = op {
+                max_p = max_p.max(u.page_id.get().saturating_add(1));
+                for ch in &u.chunks {
+                    max_c = max_c.max(ch.chunk_id.get().saturating_add(1));
+                }
+            }
+        }
+        if max_p > 0 {
+            self.inner.next_p.fetch_max(max_p, Ordering::AcqRel);
+        }
+        if max_c > 0 {
+            self.inner.next_c.fetch_max(max_c, Ordering::AcqRel);
+        }
+        Ok(rec)
+    }
+    /// Reads the persisted `PolicyKey` of a page (local-only).
+    pub fn page_policy(&self, src: &Ns, slug: &Sl) -> Res<PolicyKey> {
+        self.inner.st.health()?;
+        let meta = self
+            .inner
+            .st
+            .get_page_meta_by_slug(src, slug, &local_scope(true))?;
+        self.inner.ro(|rx| BrainInner::policy_in_rx(rx, &meta))
     }
     /// `export_dir`.
     pub fn export_dir(&self, dest: &Path, src: Option<&Ns>) -> Res<ExportReport> {
         let (st, sc) = (&self.inner.st, self.scope());
         st.health()?;
-        fs::create_dir_all(dest)?;
         let rows = st.scan_page_meta(&sc, src, None)?;
         let (policies, alias_map) = self.inner.ro(|rx| {
-            let pm = rows
-                .iter()
-                .map(|r| Ok((r.dense_slot, BrainInner::policy_in_rx(rx, r)?)))
-                .collect::<Res<HashMap<_, _>>>()?;
-            Ok((pm, BrainInner::alias_map_in_rx(rx, None)?))
+            let mut pm = HashMap::with_capacity(rows.len());
+            let mut am = HashMap::with_capacity(rows.len());
+            for r in &rows {
+                pm.insert(r.dense_slot, BrainInner::policy_in_rx(rx, r)?);
+                am.insert(
+                    r.dense_slot,
+                    BrainInner::aliases_for_slot_in_rx(rx, r.dense_slot)?,
+                );
+            }
+            Ok((pm, am))
         })?;
-        let (mut seen, mut pages, mut bytes) = (HashSet::new(), 0_u64, 0_u64);
+        // Read-only preflight: validate all rows and render before creating directories or writing any file.
+        let mut seen = HashSet::with_capacity(rows.len());
+        let mut planned: Vec<(PathBuf, String)> = Vec::with_capacity(rows.len());
         for row in rows {
             let pol = policies
                 .get(&row.dense_slot)
@@ -1549,6 +2047,15 @@ impl LocalHandle {
                     "folder_acl_export",
                     "non-frontmatter ACL rules cannot be exported losslessly to Markdown",
                 ));
+            }
+            if let Some(owner) = &row.member_owner_id {
+                let derived = derive_member_id(&row.slug);
+                if derived.as_ref() != Some(owner) {
+                    return Err(Error::capability_unsupported(
+                        "member_owner_acl_export",
+                        "member_owner_id on non-memory/members/<id> slug cannot be exported losslessly to Markdown",
+                    ));
+                }
             }
             let mut rel = PathBuf::from(row.source_id.as_str());
             for comp in Path::new(row.slug.as_str()).components() {
@@ -1565,17 +2072,22 @@ impl LocalHandle {
                 ));
             }
             let (_, body, _) = st.read_full_body(row.page_id, &sc)?;
-            let full = dest.join(rel);
-            if let Some(p) = full.parent() {
-                fs::create_dir_all(p)?;
-            }
             let md = render_md(
                 &row,
                 &body,
                 alias_map.get(&row.dense_slot).map_or(&[], Vec::as_slice),
                 pol,
             )?;
-            write_0600(&full, md.as_bytes(), false)?;
+            planned.push((rel, md));
+        }
+        fs::create_dir_all(dest)?;
+        let (mut pages, mut bytes) = (0_u64, 0_u64);
+        for (rel, md) in planned {
+            let full = dest.join(rel);
+            if let Some(p) = full.parent() {
+                fs::create_dir_all(p)?;
+            }
+            write_0600(&full, md.as_bytes(), false, self.inner.opts.durability)?;
             pages += 1;
             bytes += md.len() as u64;
         }
@@ -1724,8 +2236,23 @@ fn strike_facts(body: &str, target: &str, reason: &str) -> (String, u32) {
         count,
     )
 }
-fn unlink_wikilinks(body: &str, fsrc: &Ns, tsrc: &Ns, tslug: &Sl) -> String {
-    let (mut out, mut rest) = (String::with_capacity(body.len()), body);
+fn strip_md_ext_ci(s: &str) -> &str {
+    if Path::new(s)
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("markdown"))
+    {
+        &s[..s.len() - 9]
+    } else if Path::new(s)
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("md"))
+    {
+        &s[..s.len() - 3]
+    } else {
+        s
+    }
+}
+fn unlink_prose_segment(seg: &str, fsrc: &Ns, tsrc: &Ns, tslug: &Sl, out: &mut String) {
+    let mut rest = seg;
     while let Some(s) = rest.find("[[") {
         out.push_str(&rest[..s]);
         let after = &rest[s + 2..];
@@ -1736,14 +2263,18 @@ fn unlink_wikilinks(body: &str, fsrc: &Ns, tsrc: &Ns, tslug: &Sl) -> String {
         };
         let inner = &after[..e];
         let (rt, label) = inner.split_once('|').unwrap_or((inner, inner));
-        let (ls, lsl) = rt
-            .split('#')
-            .next()
-            .unwrap_or(rt)
-            .trim()
-            .split_once(':')
-            .unwrap_or((fsrc.as_str(), rt.split('#').next().unwrap_or(rt).trim()));
-        if ls == tsrc.as_str() && lsl.eq_ignore_ascii_case(tslug.as_str()) {
+        let target = rt.split('#').next().unwrap_or(rt).trim();
+        let (to_src, raw_sl) = target.split_once(':').map_or_else(
+            || (fsrc.clone(), target),
+            |(ns, sl)| {
+                Ns::new(ns.trim().to_ascii_lowercase())
+                    .map_or_else(|_| (fsrc.clone(), target), |n| (n, sl.trim()))
+            },
+        );
+        let norm = strip_md_ext_ci(raw_sl.trim())
+            .to_ascii_lowercase()
+            .replace(' ', "-");
+        if to_src == *tsrc && norm == tslug.as_str() {
             out.push_str(label.trim());
         } else {
             let _ = write!(out, "[[{inner}]]");
@@ -1751,6 +2282,27 @@ fn unlink_wikilinks(body: &str, fsrc: &Ns, tsrc: &Ns, tslug: &Sl) -> String {
         rest = &after[e + 2..];
     }
     out.push_str(rest);
+}
+fn unlink_wikilinks(body: &str, fsrc: &Ns, tsrc: &Ns, tslug: &Sl) -> String {
+    let (mut out, mut fence) = (String::with_capacity(body.len()), None::<u8>);
+    for line in body.split_inclusive('\n') {
+        if step_fence(line.trim_start(), &mut fence) || fence.is_some() {
+            out.push_str(line);
+            continue;
+        }
+        let mut first = true;
+        for (i, seg) in line.split('`').enumerate() {
+            if !first {
+                out.push('`');
+            }
+            first = false;
+            if i % 2 == 0 {
+                unlink_prose_segment(seg, fsrc, tsrc, tslug, &mut out);
+            } else {
+                out.push_str(seg);
+            }
+        }
+    }
     out
 }
 fn ystr(s: &str) -> Res<String> {

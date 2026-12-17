@@ -11,7 +11,7 @@ use gbrain_next_domain::{
     EXPECTED_SCHEMA_FINGERPRINT_FNV1A, PageSlug, RequestId, SafeText, SourceNamespace,
 };
 use gbrain_next_index::IngestOptions;
-use gbrain_next_storage::{DurabilityMode, OpenMode, PolicyKey, STORE_FILE_NAME};
+use gbrain_next_storage::{DurabilityMode, OpenMode, STORE_FILE_NAME};
 use serde::Serialize;
 use serde_json::{Map, Value, json};
 
@@ -185,6 +185,11 @@ pub fn try_dispatch(args: &[String]) -> Option<ExitCode> {
                 .map_or_else(|e| emit_error(&e, jf), |()| ExitCode::SUCCESS),
         );
     }
+    if cli.get("--durability").is_some()
+        && let Err(e) = cli.durability()
+    {
+        return Some(emit_error(&e, jf));
+    }
     exec(&cli, cmd).map(|res| match res {
         Ok(v) => {
             let s = if jf {
@@ -193,7 +198,11 @@ pub fn try_dispatch(args: &[String]) -> Option<ExitCode> {
                 serde_json::to_string_pretty(&v)
             };
             println!("{}", s.unwrap_or_default());
-            if v.get("ok").and_then(Value::as_bool) == Some(false) {
+            if v.get("ok")
+                .or_else(|| v.get("all_gates_passed"))
+                .and_then(Value::as_bool)
+                == Some(false)
+            {
                 ExitCode::from(1)
             } else {
                 ExitCode::SUCCESS
@@ -262,7 +271,7 @@ fn exec(a: &Cli, cmd: &str) -> Option<Result<Value, Error>> {
             a.get("--type").unwrap_or("note").clone_into(&mut req.page_type);
             req.aliases = a.kv.get("--alias").cloned().unwrap_or_default();
             req.request_id = a.get("--request-id").map(RequestId::new).transpose()?;
-            if a.has("--private") { let mut p = PolicyKey::public_world(src); p.is_private = true; req.policy_key = Some(p); }
+            req.mark_private = a.has("--private");
             to_v(rw(true)?.local().put_page(req)?)
         })(),
         "edit" => (|| {
@@ -295,12 +304,25 @@ fn exec(a: &Cli, cmd: &str) -> Option<Result<Value, Error>> {
             Some(c) => lookup_error_code(c).ok_or_else(|| Error::not_found(Some(format!("unknown error '{c}'")))).and_then(to_v),
             None => to_v(all_error_codes()),
         },
-        "setup" => a.arg(0, "harness").and_then(|h| run_setup(&SetupOptions {
-            harness: h.into(), brain_dir: dir.clone(), server_name: a.get("--name").unwrap_or("gbrain-next").into(),
-            takeover: a.has("--takeover"), confirm_takeover: a.has("--confirm-takeover"),
-            config_dir: a.get("--config-dir").map(PathBuf::from), skip_smoke: a.has("--skip-smoke"),
-        })),
-        "migrate" => a.req("--from-pglite").and_then(|s| migrate_from_pglite(Path::new(s), &dir, a.has("--dry-run"))),
+        "setup" => a.arg(0, "harness").and_then(|h| {
+            let durability = a.durability()?;
+            if durability == DurabilityMode::Barrier {
+                eprintln!("[gbrain notice] durability=barrier (durable=false); commits are not power-loss durable");
+            }
+            run_setup(&SetupOptions {
+                harness: h.into(), brain_dir: dir.clone(), server_name: a.get("--name").unwrap_or("gbrain-next").into(),
+                takeover: a.has("--takeover"), confirm_takeover: a.has("--confirm-takeover"),
+                config_dir: a.get("--config-dir").map(PathBuf::from), skip_smoke: a.has("--skip-smoke"),
+                durability,
+            })
+        }),
+        "migrate" => a.req("--from-pglite").and_then(|s| {
+            let durability = a.durability()?;
+            if durability == DurabilityMode::Barrier {
+                eprintln!("[gbrain notice] durability=barrier (durable=false); commits are not power-loss durable");
+            }
+            migrate_from_pglite(Path::new(s), &dir, a.has("--dry-run"), durability)
+        }),
         "bench" => a.arg(0, "subcommand").and_then(|s| if s == "ledger" { run_ledger(a.get("--tier").unwrap_or("1k")) } else { Err(Error::invalid_argument("bench", "supported: bench ledger --tier 1k|10k|200k")) }),
         _ => return None,
     })

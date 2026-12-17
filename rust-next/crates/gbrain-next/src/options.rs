@@ -75,9 +75,10 @@ impl OpenOptions {
     pub(crate) fn to_index_options(&self) -> IndexOptions {
         let manual =
             self.auto_compact_chunk_threshold == 0 && self.auto_compact_bytes_threshold == 0;
+        let cap = |v: u64| if v == 0 { u64::MAX } else { v };
         IndexOptions {
-            compact_chunk_threshold: self.auto_compact_chunk_threshold.max(1),
-            compact_bytes_threshold: self.auto_compact_bytes_threshold.max(1),
+            compact_chunk_threshold: cap(self.auto_compact_chunk_threshold),
+            compact_bytes_threshold: cap(self.auto_compact_bytes_threshold),
             compaction_mode: if manual {
                 CompactionMode::Manual
             } else {

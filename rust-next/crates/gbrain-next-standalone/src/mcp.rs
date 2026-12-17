@@ -419,9 +419,20 @@ fn write_json<W: Write>(w: &mut W, val: &Value) -> Result<(), Error> {
 }
 
 #[cfg(unix)]
+struct WorkerSlotGuard {
+    active: Arc<AtomicUsize>,
+}
+#[cfg(unix)]
+impl Drop for WorkerSlotGuard {
+    fn drop(&mut self) {
+        self.active.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+#[cfg(unix)]
 struct UdsOwnerGuard {
     path: std::path::PathBuf,
     shutdown: Arc<AtomicBool>,
+    active: Arc<AtomicUsize>,
     handle: Option<JoinHandle<()>>,
 }
 #[cfg(unix)]
@@ -432,6 +443,12 @@ impl Drop for UdsOwnerGuard {
             let _ = h.join();
         }
         let _ = std::fs::remove_file(&self.path);
+        for _ in 0..500 {
+            if self.active.load(Ordering::Acquire) == 0 {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
     }
 }
 #[cfg(unix)]
@@ -452,18 +469,38 @@ fn spawn_uds_listener(
     let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
     let sp = dir.join(OWNER_SOCK_FILE);
     check_sock(&sp)?;
-    let _ = std::fs::remove_file(&sp);
-    let lis = UnixListener::bind(&sp).map_err(|e| Error::io("uds bind", e.to_string()))?;
-    std::fs::set_permissions(&sp, std::fs::Permissions::from_mode(0o600))?;
+    let tmp = dir.join(format!(".gbrain-o.{}.s", std::process::id()));
+    let _ = std::fs::remove_file(&tmp);
+    let lis = UnixListener::bind(&tmp).map_err(|e| Error::io("uds bind", e.to_string()))?;
+    if let Err(e) = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600)) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e.into());
+    }
+    if let Err(e) = std::fs::rename(&tmp, &sp) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(Error::io("uds rename", e.to_string()));
+    }
     lis.set_nonblocking(true)?;
     let (sh, active) = (Arc::clone(&shutdown), Arc::new(AtomicUsize::new(0)));
+    let act_guard = Arc::clone(&active);
     let handle = std::thread::spawn(move || {
         while !sh.load(Ordering::Acquire) {
             match lis.accept() {
-                Ok((st, _)) if active.load(Ordering::Acquire) < MAX_UDS_WORKERS => {
-                    let (b, act) = (Arc::clone(&brain), Arc::clone(&active));
-                    act.fetch_add(1, Ordering::AcqRel);
+                Ok((st, _)) => {
+                    let prev = active.fetch_add(1, Ordering::AcqRel);
+                    if prev >= MAX_UDS_WORKERS {
+                        active.fetch_sub(1, Ordering::AcqRel);
+                        drop(st);
+                        continue;
+                    }
+                    let (b, slot_guard) = (
+                        Arc::clone(&brain),
+                        WorkerSlotGuard {
+                            active: Arc::clone(&active),
+                        },
+                    );
                     std::thread::spawn(move || {
+                        let _guard = slot_guard;
                         let _ = st.set_nonblocking(false);
                         let _ = st.set_read_timeout(Some(Duration::from_secs(30)));
                         let _ = st.set_write_timeout(Some(Duration::from_secs(30)));
@@ -480,10 +517,8 @@ fn spawn_uds_listener(
                                     Ok(true)
                                 });
                         }
-                        act.fetch_sub(1, Ordering::AcqRel);
                     });
                 }
-                Ok((st, _)) => drop(st),
                 Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
                     std::thread::sleep(Duration::from_millis(15));
                 }
@@ -494,6 +529,7 @@ fn spawn_uds_listener(
     Ok(UdsOwnerGuard {
         path: sp,
         shutdown,
+        active: act_guard,
         handle: Some(handle),
     })
 }
@@ -520,63 +556,153 @@ fn handle_uds_frame(brain: &Brain, fwd: &UdsForwardRequest) -> Option<Value> {
     handle_mcp_request(brain, CallerAccess::fail_closed_remote(), &fwd.rpc)
 }
 #[cfg(unix)]
+enum ConnectOrPromote {
+    Stream(std::os::unix::net::UnixStream),
+    Promoted(Arc<Brain>, UdsOwnerGuard, Arc<AtomicBool>),
+    Unavailable,
+}
+#[cfg(unix)]
+fn connect_or_promote(
+    dir: &Path,
+    dur: DurabilityMode,
+    sp: &Path,
+) -> Result<ConnectOrPromote, Error> {
+    use std::os::unix::net::UnixStream;
+    check_sock(sp)?;
+    for attempt in 0..20 {
+        if let Ok(s) = UnixStream::connect(sp) {
+            return Ok(ConnectOrPromote::Stream(s));
+        }
+        if attempt == 0 || attempt == 5 || attempt == 15 {
+            match Brain::open(dir, OpenOptions::default().with_durability(dur)) {
+                Ok(brain) => {
+                    let (b, sh) = (Arc::new(brain), Arc::new(AtomicBool::new(false)));
+                    let guard = spawn_uds_listener(Arc::clone(&b), Arc::clone(&sh))?;
+                    return Ok(ConnectOrPromote::Promoted(b, guard, sh));
+                }
+                Err(e) if e.code() == "rust_store_locked" => {}
+                Err(e) => return Err(e),
+            }
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    Ok(ConnectOrPromote::Unavailable)
+}
+#[cfg(unix)]
 fn serve_as_uds_client<R: BufRead, W: Write>(
     dir: &Path,
     dur: DurabilityMode,
     reader: &mut R,
     writer: &mut W,
 ) -> Result<(), Error> {
-    use std::os::unix::net::UnixStream;
     let sp = dir.join(OWNER_SOCK_FILE);
     check_sock(&sp)?;
-    let mut sock = None;
-    for _ in 0..20 {
-        if let Ok(s) = UnixStream::connect(&sp) {
-            sock = Some(s);
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(25));
-    }
-    let Some(mut sw) = sock else {
-        return match Brain::open(dir, OpenOptions::default().with_durability(dur)) {
-            Ok(brain) => serve_as_owner(brain, reader, writer),
-            Err(_) => Err(Error::owner_unavailable(
+    let mut promoted: Option<(Arc<Brain>, UdsOwnerGuard, Arc<AtomicBool>)> = None;
+    let mut initial_stream: Option<(std::os::unix::net::UnixStream, std::time::Instant)> = None;
+    match connect_or_promote(dir, dur, &sp)? {
+        ConnectOrPromote::Stream(s) => initial_stream = Some((s, std::time::Instant::now())),
+        ConnectOrPromote::Promoted(b, g, sh) => promoted = Some((b, g, sh)),
+        ConnectOrPromote::Unavailable => {
+            return Err(Error::owner_unavailable(
                 "writer locked and owner socket unreachable",
                 false,
-            )),
-        };
-    };
-    let _ = sw.set_read_timeout(Some(Duration::from_secs(30)));
-    let _ = sw.set_write_timeout(Some(Duration::from_secs(30)));
-    let mut sr = BufReader::new(sw.try_clone()?);
-    let fail = |wr: &mut W, id: &Value, msg: &str| -> Result<bool, Error> {
-        write_json(wr, &mcp_err(id, &Error::owner_unavailable(msg, true)))?;
-        Ok(false)
-    };
-    feed_lines_recover(reader, MAX_STDIO_LINE_BYTES, writer, |line, wr| {
+            ));
+        }
+    }
+    let res = feed_lines_recover(reader, MAX_STDIO_LINE_BYTES, writer, |line, wr| {
         let Ok(rpc) = serde_json::from_str::<Value>(line) else {
             write_json(wr, &rpc_err(&Value::Null, -32700, "invalid JSON-RPC"))?;
             return Ok(true);
         };
         let id = rpc.get("id").cloned().unwrap_or(Value::Null);
+        if let Some((brain, _, _)) = &promoted {
+            if let Some(v) = handle_mcp_request(brain, CallerAccess::fail_closed_remote(), &rpc) {
+                write_json(wr, &v)?;
+            }
+            return Ok(true);
+        }
+        let reused = initial_stream
+            .take()
+            .filter(|(_, at)| at.elapsed() < Duration::from_secs(10))
+            .map(|(s, _)| s);
+        let mut sw = if let Some(s) = reused {
+            s
+        } else {
+            match connect_or_promote(dir, dur, &sp)? {
+                ConnectOrPromote::Stream(s) => s,
+                ConnectOrPromote::Promoted(b, g, sh) => {
+                    if let Some(v) =
+                        handle_mcp_request(&b, CallerAccess::fail_closed_remote(), &rpc)
+                    {
+                        write_json(wr, &v)?;
+                    }
+                    promoted = Some((b, g, sh));
+                    return Ok(true);
+                }
+                ConnectOrPromote::Unavailable => {
+                    write_json(
+                        wr,
+                        &mcp_err(
+                            &id,
+                            &Error::owner_unavailable(
+                                "owner socket unreachable before send",
+                                false,
+                            ),
+                        ),
+                    )?;
+                    return Ok(true);
+                }
+            }
+        };
+        let _ = sw.set_read_timeout(Some(Duration::from_secs(30)));
+        let _ = sw.set_write_timeout(Some(Duration::from_secs(30)));
+        let mut sr = BufReader::new(sw.try_clone()?);
         let fwd = UdsForwardRequest {
             binary_version: env!("CARGO_PKG_VERSION").into(),
             ceiling: "remote".into(),
             rpc,
         };
         if write_json(&mut sw, &serde_json::to_value(fwd).unwrap_or(Value::Null)).is_err() {
-            return fail(wr, &id, "owner socket write failed");
+            write_json(
+                wr,
+                &mcp_err(
+                    &id,
+                    &Error::owner_unavailable("owner socket write failed", true),
+                ),
+            )?;
+            return Ok(true);
         }
-        match read_line_capped(&mut sr, MAX_UDS_RESP_BYTES)? {
-            LineRead::Line(resp) => match serde_json::from_str::<Value>(resp.trim()) {
+        if let Ok(LineRead::Line(resp)) = read_line_capped(&mut sr, MAX_UDS_RESP_BYTES) {
+            match serde_json::from_str::<Value>(resp.trim()) {
                 Ok(Value::Null) => Ok(true),
                 Ok(v) => {
                     write_json(wr, &v)?;
                     Ok(true)
                 }
-                Err(_) => fail(wr, &id, "corrupt owner socket response"),
-            },
-            _ => fail(wr, &id, "owner socket disconnected mid-request"),
+                Err(_) => {
+                    write_json(
+                        wr,
+                        &mcp_err(
+                            &id,
+                            &Error::owner_unavailable("corrupt owner socket response", true),
+                        ),
+                    )?;
+                    Ok(true)
+                }
+            }
+        } else {
+            write_json(
+                wr,
+                &mcp_err(
+                    &id,
+                    &Error::owner_unavailable("owner socket disconnected mid-request", true),
+                ),
+            )?;
+            Ok(true)
         }
-    })
+    });
+    if let Some((_, _, sh)) = &promoted {
+        sh.store(true, Ordering::Release);
+    }
+    res
 }
