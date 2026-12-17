@@ -10,6 +10,7 @@ import { setOwner } from '../src/core/access/owner.ts';
 import { ownerIdentityCheck } from '../src/commands/doctor/checks/owner-identity.ts';
 import { renderIdentity } from '../src/commands/identity.ts';
 import { ownerIdentity } from '../src/core/identity/owner.ts';
+import { linkEntityIdentity } from '../src/core/entity-identity.ts';
 import { OWNER_ENTITY_RECORD_OP, recordOwnerEntityChoice } from '../src/core/identity/owner-entity-record.ts';
 import { runOwnerMoveEntity } from '../src/core/facts/owner-relink.ts';
 import { testBackends } from './helpers/test-backends.ts';
@@ -170,6 +171,32 @@ for (const kind of testBackends()) {
       // Source belongs to bob-example now; alice-example's stale record must not trigger an unfixable flip warning on mail-rebind.
       const c = await ownerIdentityCheck(engine);
       expect(c.status).toBe('ok');
+    });
+
+    test('#12053: doctor owner_identity stays ok and does not recommend moving facts off the owner page when a connector copy is group canonical', async () => {
+      await addMember(engine, 'owner-example', { email: OWNER_MAIL });
+      await setOwner(engine, 'owner-example');
+      await engine.executeRaw("INSERT INTO sources (id, name, config) VALUES ('mail-a', 'mail-a', jsonb_build_object('kind', 'google', 'g_account', $1::text))", [OWNER_MAIL]);
+      await engine.executeRaw(`INSERT INTO sources (id, name, config) VALUES ('contacts-a', 'contacts-a', '{"kind":"apple-contacts","owner_only":true}'::jsonb)`);
+      await engine.executeRaw("INSERT INTO sources (id, name, config) VALUES ('cal-a', 'cal-a', '{}'::jsonb)");
+      await engine.putPage('people/alice-example', { type: 'person', title: 'Alice Example', compiled_truth: 'Owner.', frontmatter: { email: OWNER_MAIL } }, { sourceId: 'default' });
+      await engine.putPage('people/alice-example', { type: 'person', title: 'Alice Example', compiled_truth: 'Google card.', frontmatter: { email: OWNER_MAIL } }, { sourceId: 'mail-a' });
+      await engine.putPage('contacts/apple/alice-example', { type: 'person', title: 'Alice Example', compiled_truth: 'Apple contact.', frontmatter: { email: OWNER_MAIL } }, { sourceId: 'contacts-a' });
+      await engine.putPage('contacts/alice-example', { type: 'person', title: 'Alice Example', compiled_truth: 'Calendar stub.', frontmatter: { email: OWNER_MAIL, canonical_page: 'people/alice-example' } }, { sourceId: 'cal-a' });
+
+      const initial = await ownerIdentity(engine);
+      await recordOwnerEntityChoice(engine, 'default', initial, 'people/alice-example');
+
+      await linkEntityIdentity(engine, { entityId: 'owner-group-12053', slug: 'people/alice-example', sourceId: 'mail-a', canonical: true, establishedBy: 'dedupe:confirm' });
+      await linkEntityIdentity(engine, { entityId: 'owner-group-12053', slug: 'people/alice-example', sourceId: 'default', canonical: false, establishedBy: 'dedupe:confirm' });
+      await linkEntityIdentity(engine, { entityId: 'owner-group-12053', slug: 'contacts/apple/alice-example', sourceId: 'contacts-a', canonical: false, establishedBy: 'apple-contacts' });
+      await linkEntityIdentity(engine, { entityId: 'owner-group-12053', slug: 'contacts/alice-example', sourceId: 'cal-a', canonical: false, establishedBy: 'dedupe:confirm' });
+
+      const c = await ownerIdentityCheck(engine);
+      expect(c.status).toBe('ok');
+      expect(c.details).toMatchObject({ entity_basis: 'identifier_page' });
+      expect((c.details as Record<string, unknown>).owner_entity_changed).toBeUndefined();
+      expect(c.message).toContain('The owner page is people/alice-example.');
     });
   });
 }
