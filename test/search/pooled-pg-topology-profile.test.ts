@@ -15,9 +15,9 @@ import { describe, expect, test } from 'bun:test';
 import {
   DEFAULT_E2E_TOPOLOGY_PROFILE,
   evaluateDualDenominatorReduction,
+  evaluateKeywordProjectionStatus,
   evaluateWorkaroundRetirementGates,
   parsePgDeadlockLog,
-  probeKeywordProjectionLeg,
   resolveTopologyProfile,
   topologyProfileFromEnv,
   type WorkaroundRetirementEvidence,
@@ -196,20 +196,63 @@ describe('pooled-pg-topology-lib', () => {
     expect(bothMet.operator_signoff_required).toBe(true);
   });
 
-  test('probeKeywordProjectionLeg reports structured pending hook cleanly with or without table', async () => {
-    const absent = await probeKeywordProjectionLeg({
-      executeRaw: async () => [{ present: false }] as never,
-    });
-    expect(absent.leg).toBe('chunk_fts_projection');
-    expect(absent.status).toBe('pending_integration');
-    expect(absent.table_present).toBe(false);
-    expect(absent.checks[0]?.passed).toBe(true);
+  test('evaluateKeywordProjectionStatus verifies healthy chunk_fts snapshots and fails on drift or broken routing', () => {
+    const healthyStatus = {
+      engineKind: 'postgres',
+      tableExists: true,
+      useChunkFts: 'on' as const,
+      state: 'ready',
+      version: '1',
+      indexMode: 'btree_gin' as const,
+      indexExists: true,
+      indexValid: true,
+      indexBuilding: false,
+      indexIsComposite: true,
+      btreeGinInstalled: true,
+      selectable: true,
+      rlsActive: false,
+      rlsReadable: true,
+      sourceChunksCount: 384,
+      projectionRowsCount: 384,
+      backfillCursor: 384,
+      sampledDrift: { missing: 0, drifted: 0, nullVector: 0, total: 0 },
+      storageBytes: { heapBytes: 65536, toastBytes: 0, indexBytes: 131072, totalBytes: 196608 },
+    };
 
-    const present = await probeKeywordProjectionLeg({
-      executeRaw: async () => [{ present: true }] as never,
+    const verified = evaluateKeywordProjectionStatus(healthyStatus, {
+      active: true,
+      indexMode: 'btree_gin',
+      reason: 'ready',
+      killSwitchOffActive: false,
     });
-    expect(present.leg).toBe('chunk_fts_projection');
-    expect(present.status).toBe('pending_integration');
-    expect(present.table_present).toBe(true);
+    expect(verified.leg).toBe('chunk_fts_projection');
+    expect(verified.status).toBe('verified');
+    expect(verified.table_present).toBe(true);
+    expect(verified.checks).toHaveLength(8);
+    expect(verified.checks.every(c => c.passed)).toBe(true);
+    expect(verified.details.sampled_drift_total).toBe(0);
+    expect(verified.details.routing_active).toBe(true);
+
+    const drifted = evaluateKeywordProjectionStatus(
+      {
+        ...healthyStatus,
+        projectionRowsCount: 380,
+        sampledDrift: { missing: 4, drifted: 0, nullVector: 0, total: 4 },
+      },
+      {
+        active: false,
+        indexMode: 'btree_gin',
+        reason: 'not_ready',
+        killSwitchOffActive: true,
+      },
+    );
+    expect(drifted.status).toBe('failed');
+    const failedNames = drifted.checks.filter(c => !c.passed).map(c => c.name);
+    expect(failedNames).toEqual([
+      'row_parity',
+      'zero_sampled_drift',
+      'pooled_routing_active',
+      'kill_switch_reversible',
+    ]);
   });
 });

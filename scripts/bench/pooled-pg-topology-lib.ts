@@ -8,6 +8,18 @@
  */
 import type { BrainEngine } from '../../src/core/engine.ts';
 import {
+  buildChunkFtsProjection,
+  inspectChunkFtsStatus,
+  type ChunkFtsStatus,
+  type ChunkFtsStorageBytes,
+} from '../../src/core/postgres-engine/chunk-fts-builder.ts';
+import {
+  invalidateChunkFtsReadiness,
+  resolveChunkFtsRouting,
+  type ChunkFtsProbeReader,
+} from '../../src/core/postgres-engine/chunk-fts-readiness.ts';
+import { USE_CHUNK_FTS_KEY } from '../../src/core/search/chunk-fts-config.ts';
+import {
   DEFAULT_QUERY_MIX,
   type DualDenominatorRates,
   type QueryMixWeights,
@@ -365,10 +377,10 @@ export function evaluateWorkaroundRetirementGates(
 }
 
 // ---------------------------------------------------------------------------
-// D1 (chunk_fts skinny keyword projection) verification leg hook
+// Skinny keyword projection (chunk_fts) verification leg
 // ---------------------------------------------------------------------------
 
-export type KeywordProjectionLegStatus = 'pending_integration' | 'verified' | 'failed';
+export type KeywordProjectionLegStatus = 'verified' | 'failed';
 
 export interface KeywordProjectionLegCheck {
   name: string;
@@ -376,43 +388,170 @@ export interface KeywordProjectionLegCheck {
   detail: string;
 }
 
+export interface KeywordProjectionRoutingProbe {
+  active: boolean;
+  indexMode: string | null;
+  reason: string;
+  killSwitchOffActive?: boolean;
+}
+
+export interface KeywordProjectionLegDetails {
+  state: string;
+  index_mode: string | null;
+  index_valid: boolean;
+  source_chunks: number;
+  projection_rows: number | null;
+  sampled_drift_total: number | null;
+  storage_bytes: ChunkFtsStorageBytes | null;
+  routing_active: boolean | null;
+  routing_reason: string | null;
+}
+
 export interface KeywordProjectionLegReport {
   leg: 'chunk_fts_projection';
   status: KeywordProjectionLegStatus;
   table_present: boolean;
   checks: KeywordProjectionLegCheck[];
+  details: KeywordProjectionLegDetails;
   note: string;
 }
 
 /**
- * Clean hook for verifying the skinny keyword projection table (`chunk_fts`)
- * once that leg lands on master. Performs only a read-only catalog probe so
- * this harness never depends on unsettled table columns or builder details.
+ * Pure evaluator converting a ChunkFtsStatus snapshot (plus optional pooled
+ * routing and kill-switch probes) into a structured verification report.
  */
-export async function probeKeywordProjectionLeg(
-  controlEngine: Pick<BrainEngine, 'executeRaw'>,
-): Promise<KeywordProjectionLegReport> {
-  const rows = await controlEngine.executeRaw<{ present: boolean }>(
-    "SELECT to_regclass('public.chunk_fts') IS NOT NULL AS present",
-  );
-  const tablePresent = Boolean(rows[0]?.present);
+export function evaluateKeywordProjectionStatus(
+  status: ChunkFtsStatus,
+  routing?: KeywordProjectionRoutingProbe,
+): KeywordProjectionLegReport {
+  const checks: KeywordProjectionLegCheck[] = [
+    {
+      name: 'table_exists',
+      passed: status.tableExists,
+      detail: status.tableExists ? 'public.chunk_fts exists' : 'public.chunk_fts missing',
+    },
+    {
+      name: 'state_ready',
+      passed: status.state === 'ready',
+      detail: 'state=' + status.state,
+    },
+    {
+      name: 'index_valid',
+      passed: status.indexExists && status.indexValid,
+      detail: 'index_mode=' + (status.indexMode ?? 'none') + ', exists=' + String(status.indexExists) + ', valid=' + String(status.indexValid),
+    },
+    {
+      name: 'readable',
+      passed: status.selectable && (!status.rlsActive || status.rlsReadable),
+      detail: 'selectable=' + String(status.selectable) + ', rlsActive=' + String(status.rlsActive) + ', rlsReadable=' + String(status.rlsReadable),
+    },
+    {
+      name: 'row_parity',
+      passed: status.projectionRowsCount !== null && status.projectionRowsCount === status.sourceChunksCount,
+      detail: 'source_chunks=' + String(status.sourceChunksCount) + ', projection_rows=' + String(status.projectionRowsCount),
+    },
+    {
+      name: 'zero_sampled_drift',
+      passed: status.sampledDrift !== null && status.sampledDrift.total === 0,
+      detail: status.sampledDrift
+        ? 'drift_total=' + String(status.sampledDrift.total) + ' (missing=' + String(status.sampledDrift.missing) + ', drifted=' + String(status.sampledDrift.drifted) + ', null_vector=' + String(status.sampledDrift.nullVector) + ')'
+        : 'sampled drift unavailable',
+    },
+  ];
+
+  if (routing) {
+    checks.push({
+      name: 'pooled_routing_active',
+      passed: routing.active,
+      detail: 'active=' + String(routing.active) + ', index_mode=' + (routing.indexMode ?? 'none') + ', reason=' + routing.reason,
+    });
+    if (routing.killSwitchOffActive !== undefined) {
+      checks.push({
+        name: 'kill_switch_reversible',
+        passed: routing.killSwitchOffActive === false,
+        detail: 'use_chunk_fts=off -> active=' + String(routing.killSwitchOffActive),
+      });
+    }
+  }
+
+  const allPassed = checks.every(c => c.passed);
   return {
     leg: 'chunk_fts_projection',
-    status: 'pending_integration',
-    table_present: tablePresent,
-    checks: [
-      {
-        name: 'catalog_probe',
-        passed: true,
-        detail: tablePresent
-          ? 'public.chunk_fts detected; awaiting full projection parity and plan assertions'
-          : 'public.chunk_fts not yet present; Phase 1 hook clean',
-      },
-    ],
-    note: tablePresent
-      ? 'Skinny keyword projection table present; enable full builder, query-plan, and parity checks once integrated.'
-      : 'Skinny keyword projection leg pending integration; core pooled-PG topology checks completed.',
+    status: allPassed ? 'verified' : 'failed',
+    table_present: status.tableExists,
+    checks,
+    details: {
+      state: status.state,
+      index_mode: status.indexMode,
+      index_valid: status.indexValid,
+      source_chunks: status.sourceChunksCount,
+      projection_rows: status.projectionRowsCount,
+      sampled_drift_total: status.sampledDrift?.total ?? null,
+      storage_bytes: status.storageBytes,
+      routing_active: routing ? routing.active : null,
+      routing_reason: routing ? routing.reason : null,
+    },
+    note: allPassed
+      ? 'Skinny keyword projection (chunk_fts) ready, indexed, parity-verified, and routing cleanly.'
+      : 'Skinny keyword projection check failed: ' + checks.filter(c => !c.passed).map(c => c.name).join(', '),
   };
+}
+
+/**
+ * End-to-end verification leg for the Postgres skinny keyword projection
+ * (`chunk_fts`, migration v354): inspects readiness/drift, optionally completes
+ * the online builder/reconciler, verifies pooled search routing, and optionally
+ * proves the `search.use_chunk_fts = 'off'` kill switch restores cleanly.
+ */
+export async function probeKeywordProjectionLeg(
+  controlEngine: BrainEngine,
+  opts: {
+    searchEngine?: BrainEngine;
+    ensureBuilt?: boolean;
+    verifyKillSwitch?: boolean;
+  } = {},
+): Promise<KeywordProjectionLegReport> {
+  let status = await inspectChunkFtsStatus(controlEngine);
+  const needsBuild = !status.tableExists
+    || status.state !== 'ready'
+    || !status.indexValid
+    || (status.sampledDrift !== null && status.sampledDrift.total > 0);
+  if (opts.ensureBuilt && needsBuild) {
+    await buildChunkFtsProjection(controlEngine);
+    status = await inspectChunkFtsStatus(controlEngine);
+  }
+
+  let routingProbe: KeywordProjectionRoutingProbe | undefined;
+  const reader = (opts.searchEngine ?? controlEngine) as unknown as ChunkFtsProbeReader;
+  if (opts.searchEngine || status.tableExists) {
+    invalidateChunkFtsReadiness(reader);
+    const activeRouting = await resolveChunkFtsRouting(reader);
+    let killSwitchOffActive: boolean | undefined;
+    if (opts.verifyKillSwitch) {
+      const prev = await controlEngine.getConfig(USE_CHUNK_FTS_KEY);
+      try {
+        await controlEngine.setConfig(USE_CHUNK_FTS_KEY, 'off');
+        invalidateChunkFtsReadiness(reader);
+        const offRouting = await resolveChunkFtsRouting(reader);
+        killSwitchOffActive = offRouting.active;
+      } finally {
+        if (prev === null || prev === undefined) {
+          await controlEngine.setConfig(USE_CHUNK_FTS_KEY, 'on');
+        } else {
+          await controlEngine.setConfig(USE_CHUNK_FTS_KEY, prev);
+        }
+        invalidateChunkFtsReadiness(reader);
+      }
+    }
+    routingProbe = {
+      active: activeRouting.active,
+      indexMode: activeRouting.indexMode,
+      reason: activeRouting.reason,
+      ...(killSwitchOffActive !== undefined ? { killSwitchOffActive } : {}),
+    };
+  }
+
+  return evaluateKeywordProjectionStatus(status, routingProbe);
 }
 
 export interface PooledTopologyRunSummary {

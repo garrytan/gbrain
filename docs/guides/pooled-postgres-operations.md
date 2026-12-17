@@ -46,10 +46,13 @@ background indexing and scheduled upgrades separate traffic across three lanes:
    statements, consistent `sources`-before-`pages` lock ordering, bounded
    `lock_timeout`, direct-lane `CONCURRENTLY` index builds, and bounded
    autocommit read-only `40P01` retries prevent reader-vs-DDL deadlocks.
-5. **Skinny keyword projection leg** — an online skinny keyword projection
-   table (`chunk_fts`) reduces full-text scan heap pressure on large corpora;
-   its verification leg integrates alongside this topology once enabled on a
-   deployment.
+5. **Skinny keyword projection (`chunk_fts`)** — migration `v354` adds a
+   Postgres-only skinny `chunk_fts` projection table with one composite partial
+   GIN index (`idx_chunk_fts_l8b`) and an online lock-free backfill and
+   two-pass reconciler (`gbrain repair chunk-fts --dry-run` / `--apply`),
+   keeping keyword scans off wide `content_chunks` TOAST rows. Operators can
+   bypass projection routing in under a millisecond with
+   `gbrain config set search.use_chunk_fts off` (and restore with `on`).
 
 ## 2. Expected release contents vs. actual installed version
 
@@ -69,12 +72,21 @@ installed state and a clean telemetry baseline:
    Check `runtime_build_skew` in `gbrain doctor`. Restart any long-lived
    process that is still running an older build before counting observation
    days.
-2. **Confirm schema replay state** on the database:
+2. **Confirm schema replay and keyword projection state** on the database:
    ```sql
    SELECT key, value
    FROM config
-   WHERE key IN ('version', 'schema.replay_fingerprint');
+   WHERE key IN ('version', 'schema.replay_fingerprint', 'search.chunk_fts_state', 'search.use_chunk_fts');
    ```
+   ```bash
+   gbrain repair chunk-fts --dry-run --json
+   gbrain doctor --only keyword_plan --json
+   ```
+   Confirm `state = ready`, `indexValid = true`, and `sampledDrift.total = 0`
+   before counting post-upgrade keyword-cancellation observation days. If the
+   projection is still `pending` or `building`, run
+   `gbrain repair chunk-fts --apply` (or let scheduled maintenance finish)
+   before starting the measurement window.
 3. **Bracket the observation start timestamp** in UTC. Exclude telemetry rows
    and Postgres server log lines from before the last process restarted onto
    the upgraded build so pre-upgrade failures never mix with post-upgrade
@@ -184,7 +196,7 @@ is satisfied.
 
 | Workaround class (examples) | Independent evidence gate | Notes |
 |---|---|---|
-| **Search-cancellation workarounds** (e.g., temporary `search.keyword_statement_timeout_ms` overrides, temporary `search.vector_legacy_guard`, or custom query-timeout wrappers) | 1. Actual installed version verified across all serving processes.<br>2. At least **7 days** of post-upgrade comparable telemetry.<br>3. **Both** `targeted_per_1k` and `all_per_1k` meet the relative reduction target (e.g. `>= 90%`) per 1,000 comparable searches.<br>4. `outcomes.by_outcome.failed = 0` and `speculative_index_walk_timeouts` within operator bounds. | Check `by_query_family` before comparing rates. Retire one setting at a time and re-check `gbrain search stats`. |
+| **Search-cancellation workarounds** (e.g., temporary `search.keyword_statement_timeout_ms` overrides, temporary `search.vector_legacy_guard`, `search.use_chunk_fts = off`, or custom query-timeout wrappers) | 1. Actual installed version verified across all serving processes.<br>2. At least **7 days** of post-upgrade comparable telemetry.<br>3. **Both** `targeted_per_1k` and `all_per_1k` meet the relative reduction target (e.g. `>= 90%`) per 1,000 comparable searches.<br>4. `outcomes.by_outcome.failed = 0` and `speculative_index_walk_timeouts` within operator bounds. | Check `by_query_family` before comparing rates. Retire one setting at a time and re-check `gbrain search stats`. |
 | **DDL deadlock workarounds** (e.g., serialized startup wrappers, disabled concurrent process starts, or manual deploy locks around `40P01` on `pages` / `sources`) | 1. Actual installed version verified across all processes (including job workers and deploy scripts).<br>2. At least **2 consecutive releases** observed.<br>3. At least **14 days** of post-upgrade observation.<br>4. **Zero** `SQLSTATE 40P01` deadlocks involving `pages` or `sources` in Postgres logs and zero unexplained `pg_stat_database.deadlocks` increases. | **Strictly independent:** a passing 7-day search-cancellation passive check **never** satisfies or shortcuts the 2-consecutive-releases + 14-day zero-`40P01` DDL deadlock requirement. |
 
 ### Safe retirement checklist (manual operator flow)

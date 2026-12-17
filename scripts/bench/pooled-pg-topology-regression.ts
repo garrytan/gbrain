@@ -657,7 +657,11 @@ try {
       const pgDeadlocks = deltaLogs !== null ? parsePgDeadlockLog(deltaLogs) : null;
       const observedSummary = summarizeObservedOutcomes(observedRecords);
       const dualRates = pgCancellations ? computeDualDenominatorRates(pgCancellations, observedSummary.total) : null;
-      const keywordProjectionLeg = await probeKeywordProjectionLeg(controlEngine);
+      const keywordProjectionLeg = await probeKeywordProjectionLeg(controlEngine, {
+        searchEngine,
+        ensureBuilt: true,
+        verifyKillSwitch: true,
+      });
 
       const report = {
         schema_version: 1,

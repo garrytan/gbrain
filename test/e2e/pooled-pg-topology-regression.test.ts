@@ -31,6 +31,8 @@ import { buildVectorSearchStatement, INDEX_WALK_SETTINGS } from '../../src/core/
 import { getTelemetryWriter, readSearchStats, _resetTelemetryWriterForTest } from '../../src/core/search/telemetry.ts';
 import { withSearchOutcomeObserver, type SearchOutcomeRecord } from '../../src/core/search/outcome-telemetry.ts';
 import { SCHEMA_REPLAY_FINGERPRINT_KEY } from '../../src/core/postgres-engine/schema-replay.ts';
+import { invalidateChunkFtsReadiness } from '../../src/core/postgres-engine/chunk-fts-readiness.ts';
+import { USE_CHUNK_FTS_KEY } from '../../src/core/search/chunk-fts-config.ts';
 import {
   COMMON_CORPUS_TERMS,
   SYNTHETIC_PAGE_TYPES,
@@ -547,7 +549,7 @@ describe.skipIf(!available)('parameterized multi-process PG16 + PgBouncer topolo
     await ctrl.setConfig('embedding.enabled', 'false');
     try {
       await locker.unsafe('BEGIN');
-      await locker.unsafe('LOCK TABLE content_chunks IN ACCESS EXCLUSIVE MODE');
+      await locker.unsafe('LOCK TABLE content_chunks, chunk_fts IN ACCESS EXCLUSIVE MODE');
 
       await withEnv({ GBRAIN_BACKUP_CHECK: '0' }, () =>
         withSearchOutcomeObserver(rec => observed.push(rec), async () => {
@@ -658,11 +660,45 @@ describe.skipIf(!available)('parameterized multi-process PG16 + PgBouncer topolo
     }
   }, 90_000);
 
-  test('skinny keyword projection (chunk_fts) verification leg hook reports structured status cleanly', async () => {
-    const leg = await probeKeywordProjectionLeg(controlEngine!);
+  test('skinny keyword projection (chunk_fts) is ready, indexed, parity-verified, and reversible through PgBouncer', async () => {
+    const db = searchEngine!;
+    const ctrl = controlEngine!;
+    const leg = await probeKeywordProjectionLeg(ctrl, {
+      searchEngine: db,
+      ensureBuilt: true,
+      verifyKillSwitch: true,
+    });
     expect(leg.leg).toBe('chunk_fts_projection');
-    expect(['pending_integration', 'verified']).toContain(leg.status);
-    expect(leg.checks.length).toBeGreaterThan(0);
+    expect(leg.status).toBe('verified');
+    expect(leg.table_present).toBe(true);
+    expect(leg.details.state).toBe('ready');
+    expect(leg.details.index_valid).toBe(true);
+    expect(leg.details.sampled_drift_total).toBe(0);
+    expect(leg.details.routing_active).toBe(true);
+    expect(leg.details.projection_rows).toBe(leg.details.source_chunks);
+    expect(leg.checks.map(c => c.name)).toEqual([
+      'table_exists',
+      'state_ready',
+      'index_valid',
+      'readable',
+      'row_parity',
+      'zero_sampled_drift',
+      'pooled_routing_active',
+      'kill_switch_reversible',
+    ]);
     expect(leg.checks.every(c => c.passed)).toBe(true);
-  }, 30_000);
+
+    // Verify exact keyword search slug parity through PgBouncer with chunk_fts on vs off.
+    const onHits = await db.searchKeyword('aurora scheduler update', { sourceId: sourceIds[0], limit: 10 });
+    expect(onHits.length).toBeGreaterThan(0);
+    try {
+      await ctrl.setConfig(USE_CHUNK_FTS_KEY, 'off');
+      invalidateChunkFtsReadiness(db as never);
+      const offHits = await db.searchKeyword('aurora scheduler update', { sourceId: sourceIds[0], limit: 10 });
+      expect(onHits.map(r => r.slug)).toEqual(offHits.map(r => r.slug));
+    } finally {
+      await ctrl.setConfig(USE_CHUNK_FTS_KEY, 'on');
+      invalidateChunkFtsReadiness(db as never);
+    }
+  }, 60_000);
 });
