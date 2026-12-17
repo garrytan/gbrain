@@ -49,7 +49,8 @@ describe.skipIf(!hasDatabase())('legacy facts read-guard RLS fail-closed (postgr
         'access_pending_coverage',
         'access_policy_state',
       ] as const;
-      const allRlsTables = ['facts', 'pages', 'sources', ...guardTables] as const;
+      const baseTables = ['facts', 'pages', 'sources', 'links', 'owner_only_marks', 'config'] as const;
+      const allRlsTables = [...baseTables, ...guardTables] as const;
       const priorRlsRows = await engine.executeRaw<{ relname: string; relrowsecurity: boolean }>(
         `SELECT relname, relrowsecurity FROM pg_class WHERE relnamespace = 'public'::regnamespace AND relname = ANY($1::text[])`,
         [allRlsTables],
@@ -63,7 +64,7 @@ describe.skipIf(!hasDatabase())('legacy facts read-guard RLS fail-closed (postgr
         for (const tbl of allRlsTables) {
           await engine.executeRaw(`ALTER TABLE ${tbl} ENABLE ROW LEVEL SECURITY`);
         }
-        for (const baseTbl of ['facts', 'pages', 'sources'] as const) {
+        for (const baseTbl of baseTables) {
           const pName = `${role}_${baseTbl}_open`;
           await engine.executeRaw(`CREATE POLICY ${pName} ON ${baseTbl} FOR SELECT TO ${role} USING (true)`);
           createdPolicies.push({ name: pName, table: baseTbl });
