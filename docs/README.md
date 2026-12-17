@@ -10,7 +10,7 @@ Use this map to find the right doc in one jump. Start with the track that matche
 4. [Personal brain tutorial](tutorials/personal-brain.md) — build a local brain from scratch (also see [company brain](tutorials/company-brain.md) and [household brain](tutorials/household-brain.md)).
 5. [Brains and sources](architecture/brains-and-sources.md) — the two-axis model: a brain is a database, a source is a repository inside it.
 6. [Where your memory lives](guides/where-your-memory-lives.md) — Git files vs database rows, and [memory boundaries](guides/memory-boundaries.md).
-7. [Engines](ENGINES.md) — PGLite vs Postgres + pgvector, and [moving from PGLite to Postgres](guides/move-to-postgres.md).
+7. [Engines](ENGINES.md) — PGLite vs Postgres + pgvector, [moving from PGLite to Postgres](guides/move-to-postgres.md), and the [Rust engine roadmap](architecture/rust-roadmap.md).
 
 ## 2. Agent and MCP setup
 
@@ -33,7 +33,7 @@ Use this map to find the right doc in one jump. Start with the track that matche
 ## 4. Contributors
 
 1. [Contributing guide](../CONTRIBUTING.md) and [repository orientation](../CLAUDE.md) — where changes go, invariants, and ship rules.
-2. [Key files index](architecture/KEY_FILES.md) — subsystem-by-subsystem map of `src/`, plus [retrieval](architecture/RETRIEVAL.md), [system of record](architecture/system-of-record.md), and [thin client](architecture/thin-client.md).
+2. [Key files index](architecture/KEY_FILES.md) — subsystem-by-subsystem map of `src/`, plus [retrieval](architecture/RETRIEVAL.md), [system of record](architecture/system-of-record.md), [thin client](architecture/thin-client.md), and the [Rust engine roadmap](architecture/rust-roadmap.md).
 3. [Testing guide](TESTING.md) — unit, serial, slow, and E2E tiers, [CI guards](ci-guards.md), [CI event parity](ci-event-parity.md), and [CI red runbook](ci-red-runbook.md).
 4. [Releasing guide](RELEASING.md) — changelog fragments, direct landing, and the stable channel.
 5. [Eval benchmarks](eval-bench.md) and [proof table](proof.md) — BrainBench, LongMemEval, and query replay.
