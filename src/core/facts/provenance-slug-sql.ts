@@ -21,6 +21,8 @@ export function tableReadableUnderRlsSql(table: string, aliasPrefix: string): st
 
 /** Fail-closed RLS catalog guard for `derivation_inputs`. */
 export const DERIVATION_INPUTS_READABLE_SQL = tableReadableUnderRlsSql('derivation_inputs', 'elig_di');
+/** Fail-closed RLS catalog guard for `slug_aliases`. */
+export const SLUG_ALIASES_READABLE_SQL = tableReadableUnderRlsSql('slug_aliases', 'elig_sa');
 
 /**
  * The page slug a fact records as its extraction origin (distinct from the
@@ -65,16 +67,38 @@ export function factDerivationInputGuardSql(
 }
 
 /**
+ * InitPlan-gated UNION ALL arms matching `pages` rows reached by following
+ * `slug_aliases` (`alias_slug = prov`) or `slug_rename_history`
+ * (`old_slug = prov`) for a fact's extraction provenance slug. Returns 0 loops
+ * when the alias/rename tables are empty.
+ */
+export function factRenamedOriginPageArmsSql(
+  factAlias: string,
+  pageAlias: string,
+  pageCond: string,
+  prefix = 'elig_rn',
+  extraGuardSql?: string,
+): string[] {
+  const prov = factProvenanceSlugSql(factAlias);
+  const guard = extraGuardSql ? `${extraGuardSql} AND ` : '';
+  return [
+    `SELECT 1 FROM slug_aliases ${prefix}a JOIN pages ${pageAlias} ON ${pageAlias}.source_id = ${prefix}a.source_id AND ${pageAlias}.slug = ${prefix}a.canonical_slug WHERE ${guard}EXISTS (SELECT 1 FROM slug_aliases ${prefix}a_any LIMIT 1) AND ${prefix}a.source_id = ${factAlias}.source_id AND ${prefix}a.alias_slug = ${prov} AND ${pageCond}`,
+    `SELECT 1 FROM slug_rename_history ${prefix}h JOIN pages ${pageAlias} ON ${pageAlias}.source_id = ${prefix}h.source_id AND ${pageAlias}.slug = ${prefix}h.new_slug WHERE ${guard}EXISTS (SELECT 1 FROM slug_rename_history ${prefix}h_any LIMIT 1) AND ${prefix}h.source_id = ${factAlias}.source_id AND ${prefix}h.old_slug = ${prov} AND ${pageCond}`,
+  ];
+}
+
+/**
  * Checks every origin page of a fact against `policy` (over page alias `pp`):
  * holding page (`source_markdown_slug`), extraction origin slug
- * (`factProvenanceSlugSql`), and recorded `derivation_inputs` page edges.
- * Uses separate equality-shaped `NOT EXISTS` probes so Postgres can hash-anti-join
- * each slug column.
+ * (`factProvenanceSlugSql`), renamed targets via `slug_aliases` /
+ * `slug_rename_history`, and recorded `derivation_inputs` page edges.
  */
 export function factProvenancePagesAllowedSql(factAlias: string, policy: string): string {
   const prov = factProvenanceSlugSql(factAlias);
+  const renamedArms = factRenamedOriginPageArmsSql(factAlias, 'pp', `NOT (${policy})`, 'priv_rn');
   return `(NOT EXISTS (SELECT 1 FROM pages pp WHERE pp.source_id = ${factAlias}.source_id AND pp.slug = ${factAlias}.source_markdown_slug AND NOT (${policy}))`
     + ` AND NOT EXISTS (SELECT 1 FROM pages pp WHERE pp.source_id = ${factAlias}.source_id AND pp.slug = ${prov} AND NOT (${policy}))`
+    + ` AND NOT EXISTS (${renamedArms.join(' UNION ALL ')})`
     + ` AND ${factDerivationInputGuardSql(factAlias, 'di_priv_any', 'di_priv', 'pp', `NOT (${policy})`)})`;
 }
 
@@ -85,36 +109,30 @@ export interface ProvenanceOriginRuleOpts {
   lineage?: boolean;
   ownerReadsRestricted?: boolean;
   /**
-   * Caller-record pending coverage predicate over `(${factAlias}.source_id, prov)`,
-   * matching `coverageSql` when inside a caller record; `null` / omitted reads
-   * live `gbrain_access_pending_covers`.
+   * Caller-record pending coverage builder over a slug expression, matching
+   * `coverageSql` when inside a caller record; `null` / omitted reads live
+   * `gbrain_access_pending_covers`.
    */
+  recordCoverageForSlug?: ((slugExpr: string) => string) | null;
+  /** Legacy fixed-slug coverage predicate (used only when recordCoverageForSlug is omitted). */
   recordCoverageSql?: string | null;
 }
 
-/**
- * Guards facts whose recorded extraction origin slug is covered by an applied
- * derived-covering folder/page rule or pending coverage even when the origin
- * page row is absent. Always fails closed when `gbrain_access_state_unreadable()`
- * is true (RLS hiding `access_rules` / `access_pending_coverage`).
- */
-export function factProvenanceOriginRuledSql(factAlias: string, opts: ProvenanceOriginRuleOpts): string {
-  const prov = factProvenanceSlugSql(factAlias);
-  const rules = `gbrain_access_lineage_rules(${factAlias}.source_id, gbrain_access_folder_rules(${factAlias}.source_id, ${prov}))`;
+/** Evaluates whether a single slug expression is denied by member-page, derived-covering folder, or pending rules. */
+function slugOriginDeniedSql(factAlias: string, slugExpr: string, opts: ProvenanceOriginRuleOpts): string {
+  const rules = `gbrain_access_lineage_rules(${factAlias}.source_id, gbrain_access_folder_rules(${factAlias}.source_id, ${slugExpr}))`;
   const unsatisfied = (arr: string) => `NOT COALESCE(${rules} <@ ${arr}, true)`;
-  const ownCond = opts.ownMemberSlug ? `(${prov} = '${opts.ownMemberSlug}')` : null;
+  const ownCond = opts.ownMemberSlug ? `(${slugExpr} = '${opts.ownMemberSlug}')` : null;
   const audCond = opts.audienceSlugs && opts.audienceSlugs.length
-    ? `(${prov} IN (${opts.audienceSlugs.map(s => `'${s}'`).join(', ')}))`
+    ? `(${slugExpr} IN (${opts.audienceSlugs.map(s => `'${s}'`).join(', ')}))`
     : null;
   const excludedFromOther = [ownCond, audCond].filter(Boolean).join(' OR ');
   const isOtherMember = excludedFromOther
-    ? `(starts_with(${prov}, 'memory/members/') AND NOT (${excludedFromOther}))`
-    : `starts_with(${prov}, 'memory/members/')`;
+    ? `(starts_with(${slugExpr}, 'memory/members/') AND NOT (${excludedFromOther}))`
+    : `starts_with(${slugExpr}, 'memory/members/')`;
 
   let folderDeny: string;
   if (opts.ownerReadsRestricted) {
-    // Under owner_reads_restricted, non-member and own/audience pages bypass
-    // folder rules, while another member's purged memory/members/ origin stays closed.
     folderDeny = isOtherMember;
   } else if (opts.lineage) {
     folderDeny = `(CASE WHEN ${isOtherMember} THEN TRUE ELSE ${unsatisfied(opts.satisfiedArraySql)} END)`;
@@ -125,12 +143,32 @@ export function factProvenanceOriginRuledSql(factAlias: string, opts: Provenance
   }
 
   const pendingParts: string[] = [];
-  if (opts.recordCoverageSql === undefined || opts.recordCoverageSql === null) {
-    pendingParts.push(`gbrain_access_pending_covers(${factAlias}.source_id, ${prov})`);
+  if (opts.recordCoverageForSlug) {
+    const cov = opts.recordCoverageForSlug(slugExpr);
+    if (cov.length > 0) pendingParts.push(`(${cov})`);
+  } else if (opts.recordCoverageSql === undefined || opts.recordCoverageSql === null) {
+    pendingParts.push(`gbrain_access_pending_covers(${factAlias}.source_id, ${slugExpr})`);
   } else if (opts.recordCoverageSql.length > 0) {
     pendingParts.push(`(${opts.recordCoverageSql})`);
   }
   pendingParts.push('(SELECT gbrain_access_state_unreadable())');
 
-  return ` AND NOT (${prov} IS NOT NULL AND (${folderDeny} OR ${pendingParts.join(' OR ')}))`;
+  return `(${slugExpr} IS NOT NULL AND (${folderDeny} OR ${pendingParts.join(' OR ')}))`;
+}
+
+/**
+ * Guards facts whose holding slug (`source_markdown_slug`), extraction origin
+ * slug (`factProvenanceSlugSql`), or renamed target (`slug_aliases` /
+ * `slug_rename_history`) is another member's page or is covered by an applied
+ * derived-covering folder/page rule or pending coverage even when the origin
+ * page row is absent. Always fails closed when `gbrain_access_state_unreadable()`
+ * is true (RLS hiding `access_rules` / `access_pending_coverage`).
+ */
+export function factProvenanceOriginRuledSql(factAlias: string, opts: ProvenanceOriginRuleOpts): string {
+  const prov = factProvenanceSlugSql(factAlias);
+  const directProv = slugOriginDeniedSql(factAlias, prov, opts);
+  const directHolding = slugOriginDeniedSql(factAlias, `${factAlias}.source_markdown_slug`, opts);
+  const renamedAliasDenied = `SELECT 1 FROM slug_aliases pr_rna WHERE EXISTS (SELECT 1 FROM slug_aliases pr_rna_any LIMIT 1) AND pr_rna.source_id = ${factAlias}.source_id AND pr_rna.alias_slug = ${prov} AND ${slugOriginDeniedSql(factAlias, 'pr_rna.canonical_slug', opts)}`;
+  const renamedHistDenied = `SELECT 1 FROM slug_rename_history pr_rnh WHERE EXISTS (SELECT 1 FROM slug_rename_history pr_rnh_any LIMIT 1) AND pr_rnh.source_id = ${factAlias}.source_id AND pr_rnh.old_slug = ${prov} AND ${slugOriginDeniedSql(factAlias, 'pr_rnh.new_slug', opts)}`;
+  return ` AND NOT (${directProv} OR ${directHolding} OR EXISTS (${renamedAliasDenied} UNION ALL ${renamedHistDenied}))`;
 }

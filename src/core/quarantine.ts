@@ -38,7 +38,7 @@ import type { Notice } from './agent-output.ts';
 // quarantine marker (HIDES)
 // ---------------------------------------------------------------------------
 
-import { factDerivationInputGuardSql, factProvenanceSlugSql } from './facts/provenance-slug-sql.ts';
+import { factDerivationInputGuardSql, factProvenanceSlugSql, factRenamedOriginPageArmsSql } from './facts/provenance-slug-sql.ts';
 
 /** Frontmatter key for the HIDE marker. Stable contract. */
 export const QUARANTINE_KEY = 'quarantine';
@@ -62,8 +62,10 @@ export const QUARANTINE_FILTER_FRAGMENT = quarantineFilterFragment('p');
 export function quarantinedProvenanceFilterFragment(factAlias: string): string {
   const prov = factProvenanceSlugSql(factAlias);
   const cond = `qp.frontmatter ? '${QUARANTINE_KEY}'`;
+  const renamed = factRenamedOriginPageArmsSql(factAlias, 'qp', cond, 'qrn');
   return `((${factAlias}.source_markdown_slug IS NULL OR NOT EXISTS (SELECT 1 FROM pages qp WHERE qp.source_id = ${factAlias}.source_id AND qp.slug = ${factAlias}.source_markdown_slug AND (${cond})))`
     + ` AND (${prov} IS NULL OR NOT EXISTS (SELECT 1 FROM pages qp WHERE qp.source_id = ${factAlias}.source_id AND qp.slug = ${prov} AND (${cond})))`
+    + ` AND NOT EXISTS (${renamed.join(' UNION ALL ')})`
     + ` AND ${factDerivationInputGuardSql(factAlias, 'qdi_any', 'qdi', 'qp', cond)})`;
 }
 

@@ -208,6 +208,21 @@ CREATE POLICY needs_rederive_scope_filter ON needs_rederive
   USING (current_setting('app.scopes', true) = '*'
          OR source_id IS NULL
          OR source_id = ANY(string_to_array(current_setting('app.scopes', true), ',')));
+-- Fact reads check fact_withdrawals and derivation_inputs to keep withdrawn
+-- facts and facts sourced from restricted or suppressed pages hidden.
+CREATE POLICY fact_withdrawals_scope_filter ON fact_withdrawals
+  USING (current_setting('app.scopes', true) = '*'
+         OR source_id = ANY(string_to_array(current_setting('app.scopes', true), ',')));
+CREATE POLICY derivation_inputs_scope_filter ON derivation_inputs
+  USING (current_setting('app.scopes', true) = '*'
+         OR source_id IS NULL
+         OR source_id = ANY(string_to_array(current_setting('app.scopes', true), ',')));
+CREATE POLICY slug_aliases_scope_filter ON slug_aliases
+  USING (current_setting('app.scopes', true) = '*'
+         OR source_id = ANY(string_to_array(current_setting('app.scopes', true), ',')));
+CREATE POLICY slug_rename_history_scope_filter ON slug_rename_history
+  USING (current_setting('app.scopes', true) = '*'
+         OR source_id = ANY(string_to_array(current_setting('app.scopes', true), ',')));
 -- No source_id of their own: visible exactly when their staging or page is
 -- (the pages policy filters the subquery). content_chunks holds every page's
 -- chunk text, segmented or not.
@@ -238,7 +253,8 @@ CREATE POLICY page_segment_derivation_purge_pages_scope_filter ON page_segment_d
 -- A read role that searches and reads pages. The other tables it reads
 -- (config, timeline_entries, facts, ...) need policies of their own.
 GRANT SELECT ON pages, content_chunks, page_body_manifest, page_segment_texts,
-  page_view_digests, sources, needs_rederive TO <reader-role>;
+  page_view_digests, sources, needs_rederive, fact_withdrawals, derivation_inputs,
+  slug_aliases, slug_rename_history TO <reader-role>;
 
 -- If the runtime role OWNS these tables, as for pages:
 ALTER TABLE page_segment_texts FORCE ROW LEVEL SECURITY;
@@ -253,6 +269,10 @@ ALTER TABLE page_segment_derivation_purges FORCE ROW LEVEL SECURITY;
 ALTER TABLE page_segment_derivation_purge_pages FORCE ROW LEVEL SECURITY;
 ALTER TABLE content_chunks FORCE ROW LEVEL SECURITY;
 ALTER TABLE needs_rederive FORCE ROW LEVEL SECURITY;
+ALTER TABLE fact_withdrawals FORCE ROW LEVEL SECURITY;
+ALTER TABLE derivation_inputs FORCE ROW LEVEL SECURITY;
+ALTER TABLE slug_aliases FORCE ROW LEVEL SECURITY;
+ALTER TABLE slug_rename_history FORCE ROW LEVEL SECURITY;
 ```
 <!-- gbrain:segmented-rls-recipe:end -->
 

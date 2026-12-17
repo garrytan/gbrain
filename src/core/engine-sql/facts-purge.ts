@@ -8,6 +8,7 @@ import { FACTS_FENCE_BEGIN } from '../facts-fence.ts';
 import { outcomeMarkerSql } from '../facts/audit-sources.ts';
 import { ownedMemorySubjectSql, unbackedEntitySql } from '../facts/withdrawal-schema.ts';
 import { onOwnedMemoryPageSql } from '../access/member-facts.ts';
+import { projectionEligibleSql } from '../eligibility/sql.ts';
 import { privateProvenanceFilterUnderPolicy, privatePagesFilterFragment, remoteProvenanceFloorSql } from '../search/private-visibility.ts';
 import type { BrainEngine, FactAttribution, FactRow } from '../engine.ts';
 import type { FenceRowInput, UnfencedFactRow } from '../facts/unfenced-facts.ts';
@@ -186,12 +187,13 @@ export async function listSimilarActiveFacts(raw: EngineRawRead, opts: { sourceI
   const [anchor] = await raw<{ has_embedding: boolean; entity_slug: string | null }>(
     `SELECT embedding IS NOT NULL AS has_embedding, entity_slug FROM facts WHERE id=$1 AND source_id=$2`, [opts.factId, opts.sourceId]);
   if (!anchor?.has_embedding) return { anchor: anchor ?? null, rows: [] };
+  const eligibility = trustedSql(` AND ${projectionEligibleSql('facts', 'c', undefined)}`);
   const provenance = trustedSql(opts.excludePrivate ? ` AND ${privateProvenanceFilterUnderPolicy('c')}` : '');
   const { text, params } = renderFragment(sqlFragment`SELECT c.id, (1 - (c.embedding <=> n.embedding))::float8 AS similarity
        FROM facts n JOIN facts c
          ON c.source_id = n.source_id AND c.entity_slug IS NOT DISTINCT FROM n.entity_slug AND c.visibility = n.visibility AND c.id <> n.id
       WHERE n.id = ${opts.factId} AND n.source_id = ${opts.sourceId}
-        AND c.expired_at IS NULL AND (c.valid_until IS NULL OR c.valid_until > now())
+        AND c.expired_at IS NULL AND (c.valid_until IS NULL OR c.valid_until > now())${eligibility}
         AND c.embedding IS NOT NULL AND c.embedding_model = n.embedding_model
         AND (${opts.remote}::boolean = false OR c.visibility = 'world')${provenance}
         AND (1 - (c.embedding <=> n.embedding)) >= ${opts.minCosine}

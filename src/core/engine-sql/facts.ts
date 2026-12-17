@@ -29,7 +29,7 @@ import type { SqlExecutor } from './executor.ts';
 import type { LegacyUnscopedRead } from './brands.ts';
 import { sqlFragment, trustedSql } from './fragment.ts';
 import { compileRowNormalizer } from './normalize.ts';
-import { deletedPageProjectionHiddenSql, projectionEligibleSql, quarantinedProjectionHiddenSql, rederiveHiddenSql, withdrawnFactHiddenSql } from '../eligibility/sql.ts';
+import { deletedPageProjectionHiddenSql, projectionEligibleSql, rederiveHiddenSql } from '../eligibility/sql.ts';
 import { FACT_WITHDRAWAL_STAMP_DEFERRED_SETTING } from '../facts/insert-guard-schema.ts';
 import { privateProvenanceFilterUnderPolicy } from '../search/private-visibility.ts';
 import { factVisibilitySql, onOwnedMemoryPageSql } from '../access/member-facts.ts';
@@ -59,9 +59,9 @@ async function embeddingCast(exec: SqlExecutor, probe: ResolveEmbeddingCast | un
  */
 /** #5575: the read-eligibility predicate for list reads that pass a policy (eligibility/sql.ts); every read hides a deleted page's facts. */
 function eligibilityClause(opts: Pick<FactListOpts, 'eligibility'> | undefined, excludeWithdrawn = false) {
-  return opts?.eligibility
-    ? sqlFragment` AND ${trustedSql(projectionEligibleSql('facts', 'facts', opts.eligibility))}`
-    : sqlFragment` AND ${trustedSql(deletedPageProjectionHiddenSql('facts', 'facts'))} AND ${trustedSql(rederiveHiddenSql('facts', 'facts'))}${excludeWithdrawn ? sqlFragment` AND ${trustedSql(quarantinedProjectionHiddenSql('facts', 'facts'))} AND ${trustedSql(withdrawnFactHiddenSql('facts'))}` : sqlFragment``}`;
+  return opts?.eligibility || excludeWithdrawn
+    ? sqlFragment` AND ${trustedSql(projectionEligibleSql('facts', 'facts', opts?.eligibility))}`
+    : sqlFragment` AND ${trustedSql(deletedPageProjectionHiddenSql('facts', 'facts'))} AND ${trustedSql(rederiveHiddenSql('facts', 'facts'))}`;
 }
 
 /** GST-359 C2: a visibility list, widened only to the caller's own member-page private facts (access/member-facts.ts). */
@@ -439,8 +439,8 @@ export async function listFactsByEntity(
     // History readers pass activeOnly:false and stay unfiltered. Parity with
     // the pglite engine's _listFacts predicate.
     // GST-3170: a fact dated in the future ranks as of when it was written, and #10288 one with no event date as of when
-    // it was saved. Each branch keeps an index-ordered scan (idx_facts_entity_active), so the merge sorts at most
-    // 3 x (limit + offset) rows.
+    // it was saved. Single scan on idx_facts_entity_active evaluates the read-eligibility predicate once instead of
+    // triplicating it across a 3-way UNION ALL.
     const where = sqlFragment`
       WHERE source_id = ${source_id}
         AND entity_slug = ${entitySlug}${opts?.sessionId ? sqlFragment` AND source_session = ${opts.sessionId}` : sqlFragment``}
@@ -451,9 +451,7 @@ export async function listFactsByEntity(
         ${excludeAuditRows ? sqlFragment`AND source != ALL(${AUDIT_ROW_SOURCES}::text[])` : sqlFragment``}
         ${grepPat ? sqlFragment`AND fact ILIKE ${grepPat} ESCAPE '\\'` : sqlFragment``}${eligibilityClause(opts, activeOnly)}`;
     const rows = (await exec.run<FactRowSqlShape>(sqlFragment`
-      SELECT * FROM ((SELECT * FROM facts ${where} AND valid_from <= now() ORDER BY valid_from DESC, id DESC LIMIT ${limit + offset})
-        UNION ALL (SELECT * FROM facts ${where} AND valid_from > now() ORDER BY created_at DESC, id DESC LIMIT ${limit + offset})
-        UNION ALL (SELECT * FROM facts ${where} AND valid_from IS NULL ORDER BY created_at DESC, id DESC LIMIT ${limit + offset})) f
+      SELECT * FROM facts ${where}
       ORDER BY (CASE WHEN valid_from IS NULL OR valid_from > now() THEN created_at ELSE valid_from END) DESC, id DESC
       LIMIT ${limit} OFFSET ${offset}
     `)).rows;

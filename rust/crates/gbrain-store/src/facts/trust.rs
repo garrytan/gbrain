@@ -221,9 +221,14 @@ impl<'a> Pool<'a> {
 /// `quarantinedProvenanceFilterFragment('f')`: the row's provenance page (deleted or not) carries
 /// a `quarantine` key.
 fn quarantined_provenance(read: &dyn KvRead, row: &FactRecord) -> Result<bool> {
-    let prov = super::privacy::fact_provenance_slug(row);
-    for slug in [&row.source_markdown_slug, &prov].into_iter().flatten() {
-        if read_page(read, &row.source_id, slug)?
+    if let Some(slug) = &row.source_markdown_slug
+        && read_page(read, &row.source_id, slug)?
+            .is_some_and(|p| p.frontmatter.contains_key(QUARANTINE_KEY))
+    {
+        return Ok(true);
+    }
+    for slug in super::privacy::fact_provenance_slugs(read, row)? {
+        if read_page(read, &row.source_id, &slug)?
             .is_some_and(|p| p.frontmatter.contains_key(QUARANTINE_KEY))
         {
             return Ok(true);

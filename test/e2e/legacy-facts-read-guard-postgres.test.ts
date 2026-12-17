@@ -3,6 +3,7 @@ import { registerPostgresTests } from '../helpers/test-backends.ts';
 import { hasDatabase, setupDB, teardownDB } from './helpers.ts';
 import { withdrawnFactHiddenSql } from '../../src/core/eligibility/sql.ts';
 import { factDerivationInputGuardSql, factProvenanceOriginRuledSql } from '../../src/core/facts/provenance-slug-sql.ts';
+import { legacyFactsReadGuardCheck } from '../../src/commands/doctor/checks/legacy-facts-read-guard.ts';
 
 await registerPostgresTests(() => import('../legacy-facts-read-guard.test.ts'));
 
@@ -31,7 +32,7 @@ describe.skipIf(!hasDatabase())('legacy facts read-guard RLS fail-closed (postgr
          VALUES ('default', 'world', 'people/target-example', gbrain_fact_fingerprint('RLS_CANARY_WITHDRAWN_OR_RULED_9901'))`,
       );
 
-      const rlsTables = ['facts', 'pages', 'fact_withdrawals', 'derivation_inputs', 'access_rules', 'access_pending_coverage'] as const;
+      const rlsTables = ['facts', 'pages', 'fact_withdrawals', 'derivation_inputs', 'needs_rederive', 'slug_aliases', 'slug_rename_history', 'access_rules', 'access_pending_coverage'] as const;
       const priorRlsRows = await engine.executeRaw<{ relname: string; relrowsecurity: boolean }>(
         `SELECT relname, relrowsecurity FROM pg_class WHERE relnamespace = 'public'::regnamespace AND relname = ANY($1::text[])`,
         [rlsTables],
@@ -40,7 +41,7 @@ describe.skipIf(!hasDatabase())('legacy facts read-guard RLS fail-closed (postgr
       try {
       await engine.executeRaw(`CREATE ROLE ${role} NOLOGIN NOBYPASSRLS`);
       await engine.executeRaw(`GRANT USAGE ON SCHEMA public TO ${role}`);
-      await engine.executeRaw(`GRANT SELECT ON facts, pages, fact_withdrawals, derivation_inputs, access_rules, access_pending_coverage TO ${role}`);
+      await engine.executeRaw(`GRANT SELECT ON facts, pages, fact_withdrawals, derivation_inputs, needs_rederive, slug_aliases, slug_rename_history, access_rules, access_pending_coverage TO ${role}`);
       for (const tbl of rlsTables) {
         await engine.executeRaw(`ALTER TABLE ${tbl} ENABLE ROW LEVEL SECURITY`);
       }
@@ -60,11 +61,17 @@ describe.skipIf(!hasDatabase())('legacy facts read-guard RLS fail-closed (postgr
         const rOrigin = await tx.executeRaw<{ id: number }>(
           `SELECT id FROM facts WHERE source_id = 'default'${factProvenanceOriginRuledSql('facts', { satisfiedArraySql: 'ARRAY[]::text[]' })}`,
         );
-        return { rWithdrawn: rWithdrawn.length, rDi: rDi.length, rOrigin: rOrigin.length };
+        const docCheck = await legacyFactsReadGuardCheck(tx, ['default']);
+        return { rWithdrawn: rWithdrawn.length, rDi: rDi.length, rOrigin: rOrigin.length, docCheck };
       });
       expect(res.rWithdrawn).toBe(0);
       expect(res.rDi).toBe(0);
       expect(res.rOrigin).toBe(0);
+      expect(res.docCheck.status).toBe('warn');
+      expect(res.docCheck.fix_unavailable_reason).toBe('check_errored');
+      expect((res.docCheck.details as Record<string, unknown>).health).toBe('unknown');
+      expect((res.docCheck.details as Record<string, unknown>).count).toBe('unknown');
+      expect((res.docCheck.details as Record<string, unknown>).reason).toBe('rls_unreadable');
       } finally {
         await engine.executeRaw(`DROP POLICY IF EXISTS facts_read_all ON facts`).catch(() => {});
         await engine.executeRaw(`DROP POLICY IF EXISTS pages_read_all ON pages`).catch(() => {});

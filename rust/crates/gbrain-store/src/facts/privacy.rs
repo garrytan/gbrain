@@ -460,6 +460,14 @@ pub(crate) fn fact_provenance_slug(row: &FactRecord) -> Option<String> {
     }
 }
 
+/// Extraction provenance slug plus any renamed/aliased targets in `slug_aliases` / `slug_rename_history`.
+pub(crate) fn fact_provenance_slugs(read: &dyn KvRead, row: &FactRecord) -> Result<Vec<String>> {
+    match fact_provenance_slug(row) {
+        Some(prov) => origin_slugs(read, &row.source_id, &prov),
+        None => Ok(Vec::new()),
+    }
+}
+
 pub(crate) fn fact_derivation_input_pages(
     read: &dyn KvRead,
     fact_id: u64,
@@ -514,10 +522,53 @@ fn provenance_page_fails(
         && (policy.provenance_privacy_off || privacy_allows(read, page, policy.honor_aliases)?)))
 }
 
+/// Mirrors `slugOriginDeniedSql` in `provenance-slug-sql.ts`: guard a holding, provenance, or
+/// renamed-provenance slug under member-page or derived-covering folder/pending rules even when
+/// the origin page row has been purged.
+fn origin_slug_ruled_hidden(
+    read: &dyn KvRead,
+    source_id: &str,
+    slug: &str,
+    policy: &PrivacyPolicy,
+) -> Result<bool> {
+    let own_member = !policy.provenance_only
+        && policy.audience.is_empty()
+        && policy.provenance_lineage != Some(false)
+        && policy.member_page.as_deref() == Some(slug);
+    if slug.starts_with(super::MEMBER_PAGE_PREFIX) && !own_member {
+        return Ok(true);
+    }
+    if policy.provenance_only || !policy.open || restrictions_present(read)? {
+        let satisfied: &[String] = if policy.provenance_only || !policy.audience.is_empty() {
+            &[]
+        } else if own_member || policy.provenance_lineage == Some(true) || policy.owner_lineage {
+            &policy.satisfied_rule_ids
+        } else {
+            &[]
+        };
+        let folders = FolderAccess {
+            satisfied,
+            coverage: &policy.folder_coverage,
+            record: policy.caller_record,
+        };
+        let rules = folder_rules(read, source_id, slug)?;
+        let unsatisfied = !folders.satisfies_all(rules.iter().filter(|r| r.covers_derived));
+        let pending = if folders.record {
+            folders.covers_slug(source_id, slug)
+        } else {
+            pending_covers(read, source_id, slug)?
+        };
+        if unsatisfied || pending {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// [`hidden_by_provenance_page`] with the owner-only sources the caller already read.
-/// Checks the holding page (`source_markdown_slug`), the recorded extraction provenance slug
-/// (`fact_provenance_slug`, plus covering folder/pending rules even when the origin page is absent),
-/// and every page recorded in `derivation_inputs` for the fact.
+/// Checks the holding page (`source_markdown_slug`), the recorded extraction provenance slug and
+/// its renamed/aliased targets (`fact_provenance_slugs`), plus covering member-page/folder/pending
+/// rules even when the origin page is absent, and every page recorded in `derivation_inputs`.
 fn hidden_by_provenance_page_with(
     read: &dyn KvRead,
     row: &FactRecord,
@@ -525,52 +576,24 @@ fn hidden_by_provenance_page_with(
     restricted: bool,
     owner_only: &OwnerOnlySources,
 ) -> Result<bool> {
-    if let Some(slug) = &row.source_markdown_slug
-        && let Some(page) = read_page(read, &row.source_id, slug)?
-        && provenance_page_fails(read, &page, slug, policy, restricted, owner_only)?
-    {
-        return Ok(true);
-    }
-    if let Some(prov) = fact_provenance_slug(row) {
-        if row.source_markdown_slug.as_deref() != Some(prov.as_str())
-            && let Some(page) = read_page(read, &row.source_id, &prov)?
-            && provenance_page_fails(read, &page, &prov, policy, restricted, owner_only)?
+    if let Some(slug) = &row.source_markdown_slug {
+        if let Some(page) = read_page(read, &row.source_id, slug)?
+            && provenance_page_fails(read, &page, slug, policy, restricted, owner_only)?
         {
             return Ok(true);
         }
-        // Mirrors `provenanceOriginRuledSql`: guard provenance slugs under member-page or covering
-        // folder/pending rules even when the origin page row is absent.
-        let own_member = !policy.provenance_only
-            && policy.audience.is_empty()
-            && policy.provenance_lineage != Some(false)
-            && policy.member_page.as_deref() == Some(prov.as_str());
-        if prov.starts_with(super::MEMBER_PAGE_PREFIX) && !own_member {
+        if origin_slug_ruled_hidden(read, &row.source_id, slug, policy)? {
             return Ok(true);
         }
-        if policy.provenance_only || !policy.open || restrictions_present(read)? {
-            let satisfied: &[String] = if policy.provenance_only || !policy.audience.is_empty() {
-                &[]
-            } else if own_member
-                || policy.provenance_lineage == Some(true)
-                || policy.owner_lineage
+    }
+    for prov in fact_provenance_slugs(read, row)? {
+        if row.source_markdown_slug.as_deref() != Some(prov.as_str()) {
+            if let Some(page) = read_page(read, &row.source_id, &prov)?
+                && provenance_page_fails(read, &page, &prov, policy, restricted, owner_only)?
             {
-                &policy.satisfied_rule_ids
-            } else {
-                &[]
-            };
-            let folders = FolderAccess {
-                satisfied,
-                coverage: &policy.folder_coverage,
-                record: policy.caller_record,
-            };
-            let rules = folder_rules(read, &row.source_id, &prov)?;
-            let unsatisfied = !folders.satisfies_all(rules.iter().filter(|r| r.covers_derived));
-            let pending = if folders.record {
-                folders.covers_slug(&row.source_id, &prov)
-            } else {
-                pending_covers(read, &row.source_id, &prov)?
-            };
-            if unsatisfied || pending {
+                return Ok(true);
+            }
+            if origin_slug_ruled_hidden(read, &row.source_id, &prov, policy)? {
                 return Ok(true);
             }
         }
@@ -583,35 +606,43 @@ fn hidden_by_provenance_page_with(
     Ok(false)
 }
 
-/// Mirrors `readersSourcedFactSql`: whether any holding, provenance, or `derivation_inputs` page of
-/// `row` names readers or sits under a folder rule or pending prefix, or its provenance slug sits
-/// under `memory/members/`, a derived-covering folder rule, or pending coverage even when absent.
+/// Mirrors `readersSourcedFactSql`: whether any holding, provenance, renamed provenance, or
+/// `derivation_inputs` page of `row` names readers or sits under a folder rule or pending prefix,
+/// or its holding/provenance/renamed slug sits under `memory/members/`, a derived-covering folder
+/// rule, or pending coverage even when absent.
 pub(crate) fn is_readers_sourced_fact(read: &dyn KvRead, row: &FactRecord) -> Result<bool> {
     let page_restricted = |p: &PageRecord| -> Result<bool> {
         Ok(access_readers(&p.frontmatter).is_some()
             || p.frontmatter.contains_key("readable_by")
             || super::repair::folder_restricted(read, p)?)
     };
-    if let Some(slug) = &row.source_markdown_slug
-        && let Some(p) = read_page(read, &row.source_id, slug)?
-        && page_restricted(&p)?
-    {
-        return Ok(true);
-    }
-    if let Some(prov) = fact_provenance_slug(row) {
-        if row.source_markdown_slug.as_deref() != Some(prov.as_str())
-            && let Some(p) = read_page(read, &row.source_id, &prov)?
+    let slug_restricted = |slug: &str| -> Result<bool> {
+        Ok(slug.starts_with(super::MEMBER_PAGE_PREFIX)
+            || folder_rules(read, &row.source_id, slug)?
+                .iter()
+                .any(|r| r.covers_derived)
+            || pending_covers(read, &row.source_id, slug)?)
+    };
+    if let Some(slug) = &row.source_markdown_slug {
+        if let Some(p) = read_page(read, &row.source_id, slug)?
             && page_restricted(&p)?
         {
             return Ok(true);
         }
-        if prov.starts_with(super::MEMBER_PAGE_PREFIX)
-            || folder_rules(read, &row.source_id, &prov)?
-                .iter()
-                .any(|r| r.covers_derived)
-            || pending_covers(read, &row.source_id, &prov)?
-        {
+        if slug_restricted(slug)? {
             return Ok(true);
+        }
+    }
+    for prov in fact_provenance_slugs(read, row)? {
+        if row.source_markdown_slug.as_deref() != Some(prov.as_str()) {
+            if let Some(p) = read_page(read, &row.source_id, &prov)?
+                && page_restricted(&p)?
+            {
+                return Ok(true);
+            }
+            if slug_restricted(&prov)? {
+                return Ok(true);
+            }
         }
     }
     for page in fact_derivation_input_pages(read, row.id)? {
@@ -3273,5 +3304,126 @@ mod tests {
         assert!(is_readers_sourced_fact(&*read, &di_rr).unwrap());
         assert!(is_readers_sourced_fact(&*read, &purged_folder).unwrap());
         assert!(is_readers_sourced_fact(&*read, &other_member_fact).unwrap());
+        drop(read);
+
+        // Purged holding slug under memory/members/ or folder rule is hidden even with no source_session.
+        let purged_holding = FactRecord {
+            id: 505,
+            source_id: "default".into(),
+            entity_slug: Some("people/target-example".into()),
+            source_markdown_slug: Some("memory/members/purged-other".into()),
+            visibility: "world".into(),
+            source: "cli:remember".into(),
+            ..Default::default()
+        };
+        let read = store.read().unwrap();
+        assert!(hidden_by_private_provenance(&*read, &purged_holding, &stale_open).unwrap());
+        assert!(is_readers_sourced_fact(&*read, &purged_holding).unwrap());
+        drop(read);
+
+        // Renamed origin (slug_aliases) is followed for privacy, quarantine, deletion, and rederive.
+        put_fm(
+            &store,
+            "notes/renamed-quarantined",
+            json!({ "quarantine": true }),
+        );
+        store
+            .record_rename_alias("default", "notes/old-restricted", "notes/restricted-readers")
+            .unwrap();
+        store
+            .record_rename_alias("default", "notes/old-quarantined", "notes/renamed-quarantined")
+            .unwrap();
+        let renamed_rr = FactRecord {
+            id: 506,
+            source_id: "default".into(),
+            entity_slug: Some("people/target-example".into()),
+            source_markdown_slug: Some("people/target-example".into()),
+            visibility: "world".into(),
+            source: "mcp:put_page".into(),
+            source_session: Some("put_page:notes/old-restricted".into()),
+            ..Default::default()
+        };
+        let renamed_q = FactRecord {
+            id: 507,
+            source_id: "default".into(),
+            entity_slug: Some("people/target-example".into()),
+            source_markdown_slug: Some("people/target-example".into()),
+            visibility: "world".into(),
+            source: "mcp:put_page".into(),
+            source_session: Some("put_page:notes/old-quarantined".into()),
+            ..Default::default()
+        };
+        let read = store.read().unwrap();
+        assert!(hidden_by_private_provenance(&*read, &renamed_rr, &stale_open).unwrap());
+        assert!(is_readers_sourced_fact(&*read, &renamed_rr).unwrap());
+        assert!(crate::facts::hidden_by_quarantine(&*read, &renamed_q).unwrap());
+        drop(read);
+
+        // hidden_by_withdrawal preserves already-expired historical rows; list_active_facts_for_entity hides withdrawn rows.
+        let active_wd_id = store
+            .insert_fact(
+                &serde_json::from_value(json!({
+                    "sourceId": "default",
+                    "input": {
+                        "entity_slug": "people/target-example",
+                        "fact": "RUST_PASS3_WITHDRAWN_FACT",
+                        "source": "mcp:put_page",
+                        "visibility": "world",
+                    },
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+        let ctrl_id = store
+            .insert_fact(
+                &serde_json::from_value(json!({
+                    "sourceId": "default",
+                    "input": {
+                        "entity_slug": "people/target-example",
+                        "fact": "RUST_PASS3_CONTROL_FACT",
+                        "source": "mcp:put_page",
+                        "visibility": "world",
+                    },
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+        let _ = (active_wd_id, ctrl_id);
+        store
+            .insert_fact_withdrawal(
+                "default",
+                "world",
+                "RUST_PASS3_WITHDRAWN_FACT",
+                "people/target-example",
+                None,
+            )
+            .unwrap();
+        let expired_wd = FactRecord {
+            id: 508,
+            source_id: "default".into(),
+            entity_slug: Some("people/target-example".into()),
+            visibility: "world".into(),
+            fact: "RUST_PASS3_WITHDRAWN_FACT".into(),
+            expired_at_us: Some(1_000_000),
+            ..Default::default()
+        };
+        let mut ledger = crate::trust::withdrawals::LedgerCache::default();
+        assert!(
+            !crate::facts::hidden_by_withdrawal(&*store.read().unwrap(), &expired_wd, &mut ledger)
+                .unwrap()
+        );
+        let cycle_rows = store
+            .list_active_facts_for_entity(&crate::facts::cycle::EntityFactsQuery {
+                source_id: "default".into(),
+                entity_slug: "people/target-example".into(),
+                limit: 20.0,
+            })
+            .unwrap();
+        let cycle_texts: Vec<&str> = cycle_rows
+            .iter()
+            .filter_map(|v| v.get("fact").and_then(|f| f.as_str()))
+            .collect();
+        assert!(cycle_texts.contains(&"RUST_PASS3_CONTROL_FACT"));
+        assert!(!cycle_texts.contains(&"RUST_PASS3_WITHDRAWN_FACT"));
     }
 }

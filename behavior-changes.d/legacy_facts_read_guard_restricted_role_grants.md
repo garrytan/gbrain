@@ -1,0 +1,4 @@
+---
+kind: fix
+---
+Fact reads, search, recall, entity views, and counts now check fact_withdrawals, derivation_inputs, slug_aliases, and slug_rename_history so withdrawn legacy facts and facts sourced from restricted, renamed, or suppressed pages stay hidden. On Postgres, restricted NOBYPASSRLS read roles need SELECT and source-scoped SELECT policies on fact_withdrawals, derivation_inputs, slug_aliases, and slug_rename_history (see docs/reference/engines-internals.md under Segmented page tables). Without SELECT those reads fail closed with permission_denied (42501), and with SELECT under RLS without a permissive policy they also fail closed and hide rows (and doctor's legacy_facts_read_guard reports health unknown). Table owners without FORCE ROW LEVEL SECURITY, BYPASSRLS roles, default Postgres installs, and PGLite need no change.

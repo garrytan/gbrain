@@ -5,15 +5,16 @@
  * are currently hidden at read time by the read-time protection guards:
  *   1. withdrawn_still_active: active facts covered by a live `fact_withdrawals` row.
  *   2. restricted_origin_fanned: active facts sourced from a restricted/private origin
- *      page (or restricted folder rule) that are stored with `world` visibility or
- *      fanned onto a different entity page.
- *   3. suppressed_origin_active: active facts whose entity, provenance, or
- *      `derivation_inputs` origin page is soft-deleted, quarantined, or awaiting
- *      rederivation.
+ *      page (or restricted folder rule, including renamed or purged origins) that are
+ *      stored with `world` visibility or fanned onto a different holding page.
+ *   3. suppressed_origin_active: active facts whose entity, holding, provenance,
+ *      renamed provenance, or `derivation_inputs` origin page is soft-deleted,
+ *      quarantined, or awaiting rederivation.
  *
- * Strictly dry-run only: performs a single read-only SELECT and never mutates
- * the database or suggests an automatic destructive repair. Returns counts only
- * (no fact text, entity slugs, provenance slugs, or row IDs).
+ * Strictly dry-run only: performs read-only SELECTs and never mutates the
+ * database or suggests an automatic destructive repair. Returns counts only
+ * (no fact text, entity slugs, provenance slugs, or row IDs). Fails closed with
+ * `health: 'unknown'` when RLS hides any guard table from the current role.
  */
 import type { BrainEngine } from '../../../core/engine.ts';
 import type { Check } from '../../doctor.ts';
@@ -21,17 +22,29 @@ import { connectedEngine, doctorSourceIds, type DoctorContext, type DoctorEntry 
 import {
   deletedPageProjectionHiddenSql,
   quarantinedProjectionHiddenSql,
+  REDERIVE_READABLE_SQL,
   rederiveHiddenSql,
+  WITHDRAWALS_READABLE_SQL,
   withdrawnFactHiddenSql,
 } from '../../../core/eligibility/sql.ts';
 import {
+  DERIVATION_INPUTS_READABLE_SQL,
   factDerivationInputPageJoinSql,
   factProvenanceSlugSql,
+  factRenamedOriginPageArmsSql,
+  SLUG_ALIASES_READABLE_SQL,
 } from '../../../core/facts/provenance-slug-sql.ts';
 import { derivationPrivateSql, folderRestrictedSql } from '../../../core/search/private-visibility.ts';
 import { isEngineCapabilityRefusal } from '../../../core/engine-capability-refusal.ts';
 
 const STATEMENT_TIMEOUT_MS = 30_000;
+
+export class LegacyFactsReadGuardRlsError extends Error {
+  constructor() {
+    super('One or more guard tables (fact_withdrawals, derivation_inputs, needs_rederive, or access_rules) are unreadable under row-level security for the current role');
+    this.name = 'LegacyFactsReadGuardRlsError';
+  }
+}
 
 export type LegacyFactsReadGuardCounts = {
   dry_run_only: true;
@@ -63,32 +76,61 @@ export async function countLegacyGuardedFacts(
       suppressed_origin_active: 0,
     };
   }
+
+  const [preflight] = await engine.executeRaw<{ readable: boolean }>(
+    `SELECT (${WITHDRAWALS_READABLE_SQL} AND ${DERIVATION_INPUTS_READABLE_SQL} AND ${REDERIVE_READABLE_SQL} AND ${SLUG_ALIASES_READABLE_SQL} AND NOT gbrain_access_state_unreadable()) AS readable`,
+    [],
+    { timeoutMs: STATEMENT_TIMEOUT_MS },
+  );
+  if (!preflight?.readable) {
+    throw new LegacyFactsReadGuardRlsError();
+  }
+
   const sourceFilterSql = sourceIds
     ? 'f.source_id = ANY($1::text[])'
     : 'f.source_id IN (SELECT id FROM sources WHERE archived IS NOT TRUE)';
 
   const provSlug = factProvenanceSlugSql('f');
   const withdrawnExpr = `(NOT ${withdrawnFactHiddenSql('f')})`;
-  const purgedAccessExpr = `(${provSlug} IS NOT NULL AND (`
-    + `starts_with(${provSlug}, 'memory/members/')`
-    + ` OR cardinality(COALESCE(gbrain_access_lineage_rules(f.source_id, gbrain_access_folder_rules(f.source_id, ${provSlug})), ARRAY[]::text[])) > 0`
-    + ` OR gbrain_access_pending_covers(f.source_id, ${provSlug})`
+  const slugAccessExpr = (slugExpr: string) =>
+    `(${slugExpr} IS NOT NULL AND (`
+    + `starts_with(${slugExpr}, 'memory/members/')`
+    + ` OR cardinality(COALESCE(gbrain_access_lineage_rules(f.source_id, gbrain_access_folder_rules(f.source_id, ${slugExpr})), ARRAY[]::text[])) > 0`
+    + ` OR gbrain_access_pending_covers(f.source_id, ${slugExpr})`
     + `))`;
+  const renamedPurgedAccessArms = [
+    `SELECT 1 FROM slug_aliases rpa WHERE EXISTS (SELECT 1 FROM slug_aliases rpa_any LIMIT 1) AND rpa.source_id = f.source_id AND rpa.alias_slug = ${provSlug} AND ${slugAccessExpr('rpa.canonical_slug')}`,
+    `SELECT 1 FROM slug_rename_history rph WHERE EXISTS (SELECT 1 FROM slug_rename_history rph_any LIMIT 1) AND rph.source_id = f.source_id AND rph.old_slug = ${provSlug} AND ${slugAccessExpr('rph.new_slug')}`,
+  ];
+  const purgedAccessExpr = `(${slugAccessExpr(provSlug)} OR ${slugAccessExpr('f.source_markdown_slug')} OR EXISTS (${renamedPurgedAccessArms.join(' UNION ALL ')}))`;
   const pageMemberAccessExpr = (p: string) =>
     `(${p}.page_readers IS NOT NULL OR ${p}.frontmatter ? 'readable_by' OR (${folderRestrictedSql(p)} AND (cardinality(COALESCE(gbrain_access_lineage_rules(${p}.source_id, gbrain_access_folder_rules(${p}.source_id, ${p}.slug)), ARRAY[]::text[])) > 0 OR gbrain_access_pending_covers(${p}.source_id, ${p}.slug))))`;
+  const renamedAnyPrivateArms = factRenamedOriginPageArmsSql('f', 'rp', derivationPrivateSql('rp'), 'drp_rn');
+  const renamedMemberAccessArms = factRenamedOriginPageArmsSql('f', 'rp', pageMemberAccessExpr('rp'), 'dma_rn');
   const originAnyPrivateExpr = `(`
     + `EXISTS (SELECT 1 FROM pages rp WHERE rp.source_id = f.source_id AND rp.slug = f.source_markdown_slug AND ${derivationPrivateSql('rp')})`
     + ` OR EXISTS (SELECT 1 FROM pages rp WHERE rp.source_id = f.source_id AND rp.slug = ${provSlug} AND ${derivationPrivateSql('rp')})`
+    + ` OR EXISTS (${renamedAnyPrivateArms.join(' UNION ALL ')})`
     + ` OR EXISTS (SELECT 1 ${factDerivationInputPageJoinSql('f', 'rdi', 'rp')} AND ${derivationPrivateSql('rp')})`
     + ` OR ${purgedAccessExpr}`
     + `)`;
   const originMemberAccessExpr = `(`
     + `EXISTS (SELECT 1 FROM pages rp WHERE rp.source_id = f.source_id AND rp.slug = f.source_markdown_slug AND ${pageMemberAccessExpr('rp')})`
     + ` OR EXISTS (SELECT 1 FROM pages rp WHERE rp.source_id = f.source_id AND rp.slug = ${provSlug} AND ${pageMemberAccessExpr('rp')})`
+    + ` OR EXISTS (${renamedMemberAccessArms.join(' UNION ALL ')})`
     + ` OR EXISTS (SELECT 1 ${factDerivationInputPageJoinSql('f', 'rdi', 'rp')} AND ${pageMemberAccessExpr('rp')})`
     + ` OR ${purgedAccessExpr}`
     + `)`;
-  const fannedFromOriginExpr = `((${provSlug} IS NOT NULL AND f.entity_slug IS DISTINCT FROM ${provSlug}) OR (${provSlug} IS NULL AND EXISTS (SELECT 1 ${factDerivationInputPageJoinSql('f', 'fdi', 'fp')} AND ${pageMemberAccessExpr('fp')} AND f.entity_slug IS DISTINCT FROM fp.slug)))`;
+  // A fact held on a different page than its restricted extraction/derivation origin
+  // (or unlinked with source_markdown_slug IS NULL) is fanned; a post-fix private fact
+  // stored on its own restricted origin page is normal and reports 0.
+  const renamedFannedArms = factRenamedOriginPageArmsSql(
+    'f',
+    'fp',
+    `${pageMemberAccessExpr('fp')} AND f.source_markdown_slug IS DISTINCT FROM fp.slug`,
+    'dfn_rn',
+  );
+  const fannedFromOriginExpr = `((${provSlug} IS NOT NULL AND f.source_markdown_slug IS DISTINCT FROM ${provSlug}) OR EXISTS (SELECT 1 ${factDerivationInputPageJoinSql('f', 'fdi', 'fp')} AND ${pageMemberAccessExpr('fp')} AND f.source_markdown_slug IS DISTINCT FROM fp.slug) OR EXISTS (${renamedFannedArms.join(' UNION ALL ')}))`;
   const restrictedFannedExpr = `((${originAnyPrivateExpr} AND COALESCE(f.visibility, 'world') <> 'private') OR (${originMemberAccessExpr} AND ${fannedFromOriginExpr}))`;
   const suppressedOriginExpr = `(NOT ${deletedPageProjectionHiddenSql('facts', 'f')} OR NOT ${quarantinedProjectionHiddenSql('facts', 'f')} OR NOT ${rederiveHiddenSql('facts', 'f')})`;
 
@@ -152,6 +194,11 @@ export async function legacyFactsReadGuardCheck(
     };
   } catch (err) {
     const detail = err instanceof Error ? err.message : String(err);
+    const reason = err instanceof LegacyFactsReadGuardRlsError
+      ? 'rls_unreadable'
+      : isEngineCapabilityRefusal(err)
+        ? 'engine_unsupported'
+        : undefined;
     return {
       name,
       status: 'warn',
@@ -161,7 +208,7 @@ export async function legacyFactsReadGuardCheck(
         mutation_performed: false,
         count: 'unknown',
         health: 'unknown',
-        ...(isEngineCapabilityRefusal(err) ? { reason: 'engine_unsupported' } : {}),
+        ...(reason ? { reason } : {}),
       },
       fix_unavailable_reason: 'check_errored',
     };

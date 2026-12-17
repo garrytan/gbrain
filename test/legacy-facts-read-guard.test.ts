@@ -18,6 +18,11 @@ import { factReadsToReadersOfSql, readersSourcedFactSql } from '../src/core/acce
 import { quarantinedProvenanceFilterFragment } from '../src/core/quarantine.ts';
 import { evaluateAnswer, FACT_HASH_SQL } from '../src/core/questions/freshness.ts';
 import { legacyFactsReadGuardCheck, countLegacyGuardedFacts } from '../src/commands/doctor/checks/legacy-facts-read-guard.ts';
+import { similarActiveAfterForget } from '../src/core/facts/similar-active.ts';
+import { listSimilarActiveFacts } from '../src/core/engine-sql/facts-purge.ts';
+import { listActiveFactsForEntity } from '../src/core/engine-sql/facts-cycle.ts';
+import { conflictNeighbours, factsAfter, factsByIds } from '../src/core/ai/decide/proposals-store.ts';
+import { buildTrustReview } from '../src/core/trust/review.ts';
 import { testBackends, requirePostgresTestDatabase } from './helpers/test-backends.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 
@@ -1059,6 +1064,247 @@ for (const backend of testBackends()) {
         expect(byId.get('s-qp')?.reasons).toContain('fact_source_quarantined');
         expect(byId.get('s-dp')?.stale).toBe(true);
         expect(byId.get('s-dp')?.reasons).toContain('page_deleted');
+      } finally {
+        await close();
+      }
+    });
+
+    test('renamed origins, purged holding slug, post-fix private-on-origin doctor 0, expired history preservation, and secondary fact surfaces', async () => {
+      const { engine, close } = await openBackend(backend);
+      try {
+        const sourceId = 'default';
+        await engine.putPage('people/target-example', {
+          title: 'Target Example',
+          type: 'person',
+          compiled_truth: 'Public target page.',
+          timeline: '',
+          frontmatter: { visibility: 'world' },
+        }, { sourceId });
+        await engine.putPage('notes/renamed-restricted', {
+          title: 'Renamed Restricted',
+          type: 'note',
+          compiled_truth: 'Now restricted.',
+          timeline: '',
+          frontmatter: { visibility: 'private', page_readers: ['member:alice-example'] },
+        }, { sourceId });
+        await engine.putPage('notes/renamed-quarantined', {
+          title: 'Renamed Quarantined',
+          type: 'note',
+          compiled_truth: 'Now quarantined.',
+          timeline: '',
+          frontmatter: { visibility: 'world', quarantine: true },
+        }, { sourceId });
+        await engine.putPage('notes/renamed-deleted', {
+          title: 'Renamed Deleted',
+          type: 'note',
+          compiled_truth: 'Now deleted.',
+          timeline: '',
+          frontmatter: { visibility: 'world' },
+        }, { sourceId });
+        await engine.softDeletePage('notes/renamed-deleted', { sourceId });
+        await engine.putPage('notes/restricted-own-origin', {
+          title: 'Restricted Own Origin',
+          type: 'note',
+          compiled_truth: 'Restricted origin page.',
+          timeline: '',
+          frontmatter: { visibility: 'private', page_readers: ['member:alice-example'] },
+        }, { sourceId });
+
+        // Record rename mappings: old-restricted via slug_rename_history, old-quarantined & old-deleted via slug_aliases
+        await engine.executeRaw(
+          `INSERT INTO slug_rename_history (source_id, old_slug, new_slug) VALUES ($1, 'notes/old-restricted', 'notes/renamed-restricted')`,
+          [sourceId],
+        );
+        await engine.executeRaw(
+          `INSERT INTO slug_aliases (source_id, alias_slug, canonical_slug) VALUES ($1, 'notes/old-quarantined', 'notes/renamed-quarantined'), ($1, 'notes/old-deleted', 'notes/renamed-deleted')`,
+          [sourceId],
+        );
+
+        // 1. Healthy post-fix visibility:private fact held ON its own restricted origin page: doctor reports 0!
+        const healthyOwn = await engine.insertFact({
+          entity_slug: 'people/target-example',
+          fact: 'HEALTHY_POSTFIX_ON_OWN_RESTRICTED_PAGE',
+          source: 'mcp:put_page',
+          source_session: 'put_page:notes/restricted-own-origin',
+          visibility: 'private',
+        }, { source_id: sourceId });
+        await engine.executeRaw(`UPDATE facts SET source_markdown_slug = 'notes/restricted-own-origin' WHERE id = $1`, [healthyOwn.id]);
+        const cleanDoc = await legacyFactsReadGuardCheck(engine, [sourceId]);
+        expect(cleanDoc.status).toBe('ok');
+        expect((cleanDoc.details as Record<string, unknown>).total_guarded).toBe(0);
+        expect((cleanDoc.details as Record<string, unknown>).restricted_origin_fanned).toBe(0);
+        // Clean up healthyOwn so remaining counts isolate the legacy rows below
+        await engine.executeRaw(`UPDATE facts SET expired_at = now() WHERE id = $1`, [healthyOwn.id]);
+
+        // 2. Legacy facts with renamed origins, purged holding slug, and withdrawn active + expired historical row
+        const fControl = await engine.insertFact({
+          entity_slug: 'people/target-example',
+          fact: 'PASS3_CONTROL_FACT',
+          source: 'mcp:put_page',
+          source_session: 'put_page:people/target-example',
+          visibility: 'world',
+        }, { source_id: sourceId });
+        const fRenamedRestr = await engine.insertFact({
+          entity_slug: 'people/target-example',
+          fact: 'PASS3_RENAMED_RESTRICTED_ORIGIN',
+          source: 'mcp:put_page',
+          source_session: 'put_page:notes/old-restricted',
+          visibility: 'world',
+        }, { source_id: sourceId });
+        const fRenamedQuar = await engine.insertFact({
+          entity_slug: 'people/target-example',
+          fact: 'PASS3_RENAMED_QUARANTINED_ORIGIN',
+          source: 'mcp:put_page',
+          source_session: 'put_page:notes/old-quarantined',
+          visibility: 'world',
+        }, { source_id: sourceId });
+        const fRenamedDel = await engine.insertFact({
+          entity_slug: 'people/target-example',
+          fact: 'PASS3_RENAMED_DELETED_ORIGIN',
+          source: 'mcp:put_page',
+          source_session: 'put_page:notes/old-deleted',
+          visibility: 'world',
+        }, { source_id: sourceId });
+        const fPurgedHolding = await engine.insertFact({
+          entity_slug: 'people/target-example',
+          fact: 'PASS3_PURGED_HOLDING_MEMBER_SLUG',
+          source: 'cli:remember',
+          visibility: 'world',
+        }, { source_id: sourceId });
+        await engine.executeRaw(`UPDATE facts SET source_markdown_slug = 'memory/members/other-purged-member' WHERE id = $1`, [fPurgedHolding.id]);
+        const fWithdrawnActive = await engine.insertFact({
+          entity_slug: 'people/target-example',
+          fact: 'PASS3_WITHDRAWN_ACTIVE_AND_HISTORICAL',
+          kind: 'preference',
+          source: 'mcp:put_page',
+          source_session: 'put_page:people/target-example',
+          visibility: 'world',
+        }, { source_id: sourceId });
+        const fWithdrawnExpired = await engine.insertFact({
+          entity_slug: 'people/target-example',
+          fact: 'PASS3_WITHDRAWN_ACTIVE_AND_HISTORICAL',
+          source: 'mcp:put_page',
+          source_session: 'put_page:people/target-example',
+          visibility: 'world',
+        }, { source_id: sourceId });
+        await engine.executeRaw(`UPDATE facts SET expired_at = now() - interval '1 day' WHERE id = $1`, [fWithdrawnExpired.id]);
+        await engine.executeRaw(
+          `INSERT INTO fact_withdrawals (source_id, visibility, subject, fact_hash)
+           VALUES ($1, 'world', 'people/target-example', gbrain_fact_fingerprint('PASS3_WITHDRAWN_ACTIVE_AND_HISTORICAL'))`,
+          [sourceId],
+        );
+
+        // Engine reads hide renamed restricted/quarantined/deleted, purged holding member slug, and active withdrawn
+        const visible = await engine.listFactsByEntity(sourceId, 'people/target-example', {
+          activeOnly: true,
+          excludePrivate: true,
+        });
+        const visTexts = visible.map(f => f.fact);
+        expect(visTexts).toContain('PASS3_CONTROL_FACT');
+        expect(visTexts).not.toContain('PASS3_RENAMED_RESTRICTED_ORIGIN');
+        expect(visTexts).not.toContain('PASS3_RENAMED_QUARANTINED_ORIGIN');
+        expect(visTexts).not.toContain('PASS3_RENAMED_DELETED_ORIGIN');
+        expect(visTexts).not.toContain('PASS3_PURGED_HOLDING_MEMBER_SLUG');
+        expect(visTexts).not.toContain('PASS3_WITHDRAWN_ACTIVE_AND_HISTORICAL');
+
+        // --include-expired (activeOnly: false WITH eligibility) preserves already-expired history while hiding active withdrawn row!
+        const historyWithElig = await engine.listFactsByEntity(sourceId, 'people/target-example', {
+          activeOnly: false,
+          eligibility: {},
+        });
+        const histIds = historyWithElig.map(f => Number(f.id));
+        expect(histIds).toContain(Number(fWithdrawnExpired.id));
+        expect(histIds).not.toContain(Number(fWithdrawnActive.id));
+
+        // Secondary surfaces: factsAfter, factsByIds, listActiveFactsForEntity, similarActiveAfterForget, listSimilarActiveFacts, conflictNeighbours, trust review
+        const afterRows = await factsAfter(engine, sourceId, 0, 100);
+        const afterIds = afterRows.map(r => r.id);
+        expect(afterIds).toContain(Number(fControl.id));
+        expect(afterIds).not.toContain(Number(fWithdrawnActive.id));
+        expect(afterIds).not.toContain(Number(fRenamedQuar.id));
+        expect(afterIds).not.toContain(Number(fRenamedDel.id));
+
+        const byIdsRows = await factsByIds(engine, sourceId, [Number(fControl.id), Number(fWithdrawnActive.id), Number(fRenamedQuar.id)]);
+        expect(byIdsRows.map(r => r.id)).toEqual([Number(fControl.id)]);
+
+        const cycleRows = await listActiveFactsForEntity((sql, params) => engine.executeRaw(sql, params), sourceId, 'people/target-example', 50);
+        expect(cycleRows.map(r => r.fact)).toContain('PASS3_CONTROL_FACT');
+        expect(cycleRows.map(r => r.fact)).not.toContain('PASS3_WITHDRAWN_ACTIVE_AND_HISTORICAL');
+        expect(cycleRows.map(r => r.fact)).not.toContain('PASS3_RENAMED_QUARANTINED_ORIGIN');
+        expect(cycleRows.map(r => r.fact)).not.toContain('PASS3_RENAMED_DELETED_ORIGIN');
+
+        // Embedding similarity surfaces (similarActiveAfterForget, listSimilarActiveFacts, conflictNeighbours)
+        const vec = new Array(1536).fill(0);
+        vec[0] = 1;
+        const vecLiteral = '[' + vec.join(',') + ']';
+        for (const fid of [fControl.id, fWithdrawnActive.id, fRenamedQuar.id]) {
+          await engine.executeRaw(
+            `UPDATE facts SET embedding = $1::vector, embedding_model = 'test-embed', embedded_text_hash = md5(fact) WHERE id = $2`,
+            [vecLiteral, fid],
+          );
+        }
+        const anchorFact = await engine.insertFact({
+          entity_slug: 'people/target-example',
+          fact: 'PASS3_ANCHOR_FACT',
+          source: 'mcp:put_page',
+          source_session: 'put_page:people/target-example',
+          visibility: 'world',
+        }, { source_id: sourceId });
+        await engine.executeRaw(
+          `UPDATE facts SET embedding = $1::vector, embedding_model = 'test-embed', embedded_text_hash = md5(fact) WHERE id = $2`,
+          [vecLiteral, anchorFact.id],
+        );
+        const simRes = await similarActiveAfterForget(engine, {
+          sourceId,
+          factId: Number(anchorFact.id),
+          remote: true,
+          excludePrivate: true,
+          committed: true,
+          semanticReview: false,
+        });
+        expect(simRes.candidates.map(c => Number(c.fact_id))).toContain(Number(fControl.id));
+        expect(simRes.candidates.map(c => Number(c.fact_id))).not.toContain(Number(fWithdrawnActive.id));
+        expect(simRes.candidates.map(c => Number(c.fact_id))).not.toContain(Number(fRenamedQuar.id));
+
+        const simSql = await listSimilarActiveFacts((sql, params) => engine.executeRaw(sql, params), {
+          sourceId,
+          factId: Number(anchorFact.id),
+          remote: true,
+          excludePrivate: true,
+          minCosine: 0.5,
+          limit: 10,
+        });
+        expect(simSql.rows.map(r => Number(r.id))).toContain(Number(fControl.id));
+        expect(simSql.rows.map(r => Number(r.id))).not.toContain(Number(fWithdrawnActive.id));
+        expect(simSql.rows.map(r => Number(r.id))).not.toContain(Number(fRenamedQuar.id));
+
+        const nbrs = await conflictNeighbours(engine, Number(anchorFact.id), sourceId);
+        expect(nbrs.map(n => n.id)).toContain(Number(fControl.id));
+        expect(nbrs.map(n => n.id)).not.toContain(Number(fWithdrawnActive.id));
+        expect(nbrs.map(n => n.id)).not.toContain(Number(fRenamedQuar.id));
+
+        // Trust review hides withdrawn standing preferences and contradictions involving withdrawn/suppressed facts
+        await engine.executeRaw(
+          `INSERT INTO write_gate_receipts (source_id, target_table, target_id, content_hash, tier, detector_version, verdict, reason_families)
+           VALUES ($1, 'facts', $2, 'hash-test-1', 'agent_written', 1, 'flag', ARRAY['standing_instruction'])`,
+          [sourceId, String(fWithdrawnActive.id)],
+        );
+        await engine.executeRaw(
+          `INSERT INTO decide_proposals (source_id, sweep_id, pair_index, new_fact_id, old_fact_id, p_supersede, proposal_floor, status)
+           VALUES ($1, 'test:sweep', 0, $2, $3, 0.9, 0.7, 'pending')`,
+          [sourceId, Number(fWithdrawnActive.id), Number(fControl.id)],
+        );
+        const review = await buildTrustReview(engine, { sourceId });
+        const revRefs = review.items.map(i => i.ref);
+        expect(revRefs).not.toContain(`f${Number(fWithdrawnActive.id)}`);
+        expect(review.items.filter(i => i.kind === 'contradiction')).toHaveLength(0);
+
+        // Doctor count catches renamed origins + purged holding slug + withdrawn active
+        const counts = await countLegacyGuardedFacts(engine, [sourceId]);
+        expect(counts.withdrawn_still_active).toBe(1);
+        expect(counts.restricted_origin_fanned).toBe(2); // fRenamedRestr + fPurgedHolding
+        expect(counts.suppressed_origin_active).toBe(2); // fRenamedQuar + fRenamedDel
+        expect(counts.total_guarded).toBe(5);
       } finally {
         await close();
       }

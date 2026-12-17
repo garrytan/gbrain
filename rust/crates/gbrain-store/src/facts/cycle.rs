@@ -304,10 +304,18 @@ impl Store {
         let limit = count_arg(OP, "limit", q.limit)?;
         let read = self.read()?;
         let now = self.env.now_micros();
-        let mut rows: Vec<FactRecord> = super::entity_rows(&*read, &q.source_id, &q.entity_slug)?
-            .into_iter()
-            .filter(|r| r.active(now))
-            .collect();
+        let mut withdrawals = crate::trust::withdrawals::LedgerCache::default();
+        let mut rows: Vec<FactRecord> = Vec::new();
+        for r in super::entity_rows(&*read, &q.source_id, &q.entity_slug)? {
+            if r.active(now)
+                && !super::hidden_by_deleted_page(&*read, &r)?
+                && !super::hidden_by_quarantine(&*read, &r)?
+                && !super::hidden_by_rederive(&*read, &r)?
+                && !super::hidden_by_withdrawal(&*read, &r, &mut withdrawals)?
+            {
+                rows.push(r);
+            }
+        }
         rows.sort_by(|a, b| b.confidence.total_cmp(&a.confidence).then(b.id.cmp(&a.id)));
         Ok(rows
             .iter()

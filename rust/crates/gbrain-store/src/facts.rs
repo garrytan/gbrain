@@ -1640,12 +1640,16 @@ pub(crate) fn expire_gone_page_facts(
 }
 
 pub(crate) fn hidden_by_deleted_page(read: &dyn KvRead, row: &FactRecord) -> Result<bool> {
-    let prov = privacy::fact_provenance_slug(row);
-    for slug in [&row.source_markdown_slug, &row.entity_slug, &prov]
+    for slug in [&row.source_markdown_slug, &row.entity_slug]
         .into_iter()
         .flatten()
     {
         if read_page(read, &row.source_id, slug)?.is_some_and(|p| p.deleted_at_us.is_some()) {
+            return Ok(true);
+        }
+    }
+    for slug in privacy::fact_provenance_slugs(read, row)? {
+        if read_page(read, &row.source_id, &slug)?.is_some_and(|p| p.deleted_at_us.is_some()) {
             return Ok(true);
         }
     }
@@ -1659,12 +1663,15 @@ pub(crate) fn hidden_by_deleted_page(read: &dyn KvRead, row: &FactRecord) -> Res
 
 /// `withdrawnFactHiddenSql`: hides active facts covered by a live `fact_withdrawals` row
 /// matching the canonical withdrawal rule (current and v1 fingerprints, scope-page and
-/// unbacked-name arms, member-page isolation).
+/// unbacked-name arms, member-page isolation). Expired rows are preserved for history reads.
 pub(crate) fn hidden_by_withdrawal(
     read: &dyn KvRead,
     row: &FactRecord,
     withdrawals: &mut crate::trust::withdrawals::LedgerCache,
 ) -> Result<bool> {
+    if row.expired_at_us.is_some() {
+        return Ok(false);
+    }
     let entries = withdrawals.withdrawals_of(read, &row.source_id, &row.visibility, &row.fact)?;
     if entries.is_empty() {
         return Ok(false);
@@ -1713,9 +1720,14 @@ pub(crate) use crate::generations::fact_hidden_by_rederive as hidden_by_rederive
 /// `quarantinedProjectionHiddenSql('facts')`: any live holding, provenance-slug, or
 /// `derivation_inputs` origin page carries a `quarantine` key.
 pub(crate) fn hidden_by_quarantine(read: &dyn KvRead, row: &FactRecord) -> Result<bool> {
-    let prov = privacy::fact_provenance_slug(row);
-    for slug in [&row.source_markdown_slug, &prov].into_iter().flatten() {
-        if read_page(read, &row.source_id, slug)?
+    if let Some(slug) = &row.source_markdown_slug
+        && read_page(read, &row.source_id, slug)?
+            .is_some_and(|p| p.deleted_at_us.is_none() && p.frontmatter.contains_key(QUARANTINE_KEY))
+    {
+        return Ok(true);
+    }
+    for slug in privacy::fact_provenance_slugs(read, row)? {
+        if read_page(read, &row.source_id, &slug)?
             .is_some_and(|p| p.deleted_at_us.is_none() && p.frontmatter.contains_key(QUARANTINE_KEY))
         {
             return Ok(true);

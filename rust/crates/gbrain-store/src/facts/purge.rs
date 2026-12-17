@@ -414,6 +414,7 @@ impl Store {
         };
         let mut ranked: Vec<(f64, u64)> = Vec::new();
         let mut owner_only = OwnerOnlyCache::default();
+        let mut withdrawals = crate::trust::withdrawals::LedgerCache::default();
         for row in source_rows(&*read, &q.source_id)? {
             let Some(vector) = row.embedding.as_deref() else {
                 continue;
@@ -434,7 +435,12 @@ impl Store {
                     target.len()
                 )));
             }
-            if hidden_by_policy(&*read, &row, &q.exclude_private, &mut owner_only)? {
+            if super::hidden_by_deleted_page(&*read, &row)?
+                || super::hidden_by_quarantine(&*read, &row)?
+                || super::hidden_by_rederive(&*read, &row)?
+                || super::hidden_by_withdrawal(&*read, &row, &mut withdrawals)?
+                || hidden_by_policy(&*read, &row, &q.exclude_private, &mut owner_only)?
+            {
                 continue;
             }
             let distance = cosine_distance(vector, target);

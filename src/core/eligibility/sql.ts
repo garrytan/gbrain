@@ -12,7 +12,7 @@
  */
 import { QUARANTINE_KEY } from '../quarantine.ts';
 import { rederiveRowIdSql } from '../facts/purge-schema.ts';
-import { DERIVATION_INPUTS_READABLE_SQL, factDerivationInputPagesExistSql, factProvenanceSlugSql, tableReadableUnderRlsSql } from '../facts/provenance-slug-sql.ts';
+import { DERIVATION_INPUTS_READABLE_SQL, factDerivationInputPagesExistSql, factProvenanceSlugSql, factRenamedOriginPageArmsSql, tableReadableUnderRlsSql } from '../facts/provenance-slug-sql.ts';
 import { withdrawalCoversRowSplitSql } from '../facts/withdrawal-schema.ts';
 import { TrustFloorError } from '../engine-errors.ts';
 import { TRUST_TIER_RANK, isTrustTier, tiersAtOrAbove, trustRankSql, type TrustTier } from '../trust/tier.ts';
@@ -49,7 +49,7 @@ const quarantined = (pageAlias: string) => `(COALESCE(${pageAlias}.frontmatter, 
  * fingerprints, scope-page and unbacked-name arms, member-page isolation) even
  * if the row was stored active before forward-only insert guards shipped.
  */
-const WITHDRAWALS_READABLE_SQL = tableReadableUnderRlsSql('fact_withdrawals', 'elig_fw');
+export const WITHDRAWALS_READABLE_SQL = tableReadableUnderRlsSql('fact_withdrawals', 'elig_fw');
 
 const DI_PAGE_ID_EXPR = (diAlias: string) =>
   `(CASE WHEN ${diAlias}.input_id ~ '^[0-9]{1,18}$' THEN ${diAlias}.input_id::bigint END)`;
@@ -61,7 +61,7 @@ function factWithdrawnArmSql(alias: string): string {
     + ` OR (${pre.rowUnbacked} AND EXISTS (SELECT 1 FROM fact_withdrawals elig_fws WHERE elig_fws.source_id = ${alias}.source_id AND elig_fws.visibility = ${alias}.visibility AND ${pre.subjectReachesUnbacked})))`;
   const matchHash = `(EXISTS (SELECT 1 FROM fact_withdrawals elig_fw WHERE elig_fw.source_id = ${alias}.source_id AND elig_fw.visibility = ${alias}.visibility AND ${split.keyed} AND elig_fw.fact_hash IN (elig_fp.fp, elig_fp.fp_v1))`
     + ` OR (${split.rowUnbacked} AND EXISTS (SELECT 1 FROM fact_withdrawals elig_fw WHERE elig_fw.source_id = ${alias}.source_id AND elig_fw.visibility = ${alias}.visibility AND ${split.subjectReachesUnbacked} AND elig_fw.fact_hash IN (elig_fp.fp, elig_fp.fp_v1))))`;
-  return `SELECT 1 FROM (SELECT gbrain_fact_fingerprint(${alias}.fact) AS fp, gbrain_fact_fingerprint_v1(${alias}.fact) AS fp_v1 OFFSET 0) elig_fp WHERE EXISTS (SELECT 1 FROM fact_withdrawals elig_fw_any LIMIT 1) AND ${anySubjectCovers} AND ${matchHash}`;
+  return `SELECT 1 FROM (SELECT gbrain_fact_fingerprint(${alias}.fact) AS fp, gbrain_fact_fingerprint_v1(${alias}.fact) AS fp_v1 OFFSET 0) elig_fp WHERE ${alias}.expired_at IS NULL AND EXISTS (SELECT 1 FROM fact_withdrawals elig_fw_any LIMIT 1) AND ${anySubjectCovers} AND ${matchHash}`;
 }
 
 export function withdrawnFactHiddenSql(alias: string): string {
@@ -79,14 +79,17 @@ function factProvQuarantineSql(alias: string): string {
   return `(${prov} IS NULL OR NOT EXISTS (SELECT 1 FROM pages elig_qp WHERE elig_qp.source_id = ${alias}.source_id AND elig_qp.slug = ${prov} AND ${cond}))`;
 }
 
-function factQuarantineDiArmSql(alias: string): string {
+function factQuarantineExtraArmsSql(alias: string): string[] {
   const cond = `elig_qp.deleted_at IS NULL AND (elig_qp.frontmatter ? '${QUARANTINE_KEY}')`;
-  return `SELECT 1 FROM derivation_inputs elig_qdi JOIN pages elig_qp ON elig_qp.id = ${DI_PAGE_ID_EXPR('elig_qdi')} WHERE ${factDerivationInputPagesExistSql('elig_qdi_any')} AND elig_qdi.derived_table = 'facts' AND elig_qdi.derived_id = ${alias}.id::text AND elig_qdi.input_table = 'pages' AND ${cond}`;
+  return [
+    `SELECT 1 FROM derivation_inputs elig_qdi JOIN pages elig_qp ON elig_qp.id = ${DI_PAGE_ID_EXPR('elig_qdi')} WHERE ${factDerivationInputPagesExistSql('elig_qdi_any')} AND elig_qdi.derived_table = 'facts' AND elig_qdi.derived_id = ${alias}.id::text AND elig_qdi.input_table = 'pages' AND ${cond}`,
+    ...factRenamedOriginPageArmsSql(alias, 'elig_qp', cond, 'elig_qrn'),
+  ];
 }
 
 export function quarantinedProjectionHiddenSql(table: Exclude<EligibilityTable, 'pages'>, alias: string): string {
   if (table === 'facts') {
-    return `(${factHoldingQuarantineSql(alias)} AND ${factProvQuarantineSql(alias)} AND NOT EXISTS (SELECT 1 WHERE NOT ${DERIVATION_INPUTS_READABLE_SQL} UNION ALL ${factQuarantineDiArmSql(alias)}))`;
+    return `(${factHoldingQuarantineSql(alias)} AND ${factProvQuarantineSql(alias)} AND NOT EXISTS (SELECT 1 WHERE NOT ${DERIVATION_INPUTS_READABLE_SQL} UNION ALL ${factQuarantineExtraArmsSql(alias).join(' UNION ALL ')}))`;
   }
   return `NOT EXISTS (SELECT 1 FROM pages elig_qp WHERE elig_qp.id = ${alias}.page_id AND ${quarantined('elig_qp')})`;
 }
@@ -100,6 +103,7 @@ function factDeletedArmsSql(alias: string): string[] {
     `SELECT 1 FROM pages elig_dp WHERE ${anyDel} AND elig_dp.source_id = ${alias}.source_id AND elig_dp.slug = ${alias}.entity_slug AND ${cond}`,
     `SELECT 1 FROM pages elig_dp WHERE ${anyDel} AND elig_dp.source_id = ${alias}.source_id AND elig_dp.slug = ${prov} AND ${cond}`,
     `SELECT 1 FROM derivation_inputs elig_ddi JOIN pages elig_dp ON elig_dp.id = ${DI_PAGE_ID_EXPR('elig_ddi')} WHERE ${anyDel} AND ${factDerivationInputPagesExistSql('elig_ddi_any')} AND elig_ddi.derived_table = 'facts' AND elig_ddi.derived_id = ${alias}.id::text AND elig_ddi.input_table = 'pages' AND ${cond}`,
+    ...factRenamedOriginPageArmsSql(alias, 'elig_dp', cond, 'elig_drn', anyDel),
   ];
 }
 
@@ -140,7 +144,7 @@ export function activationSuppressedSql(table: EligibilityTable, alias: string):
  * SELECT/ALL policy visible to the current role (matching v322's catalog check,
  * with no SECURITY DEFINER helper).
  */
-const REDERIVE_READABLE_SQL = tableReadableUnderRlsSql('needs_rederive', 'elig_nr');
+export const REDERIVE_READABLE_SQL = tableReadableUnderRlsSql('needs_rederive', 'elig_nr');
 
 /**
  * A row marked in `needs_rederive` (written by facts/derivation-inputs.ts on
@@ -160,6 +164,8 @@ function factRederiveArmsSql(alias: string): string[] {
     pageArm(`${alias}.entity_slug`),
     pageArm(prov),
     `SELECT 1 FROM derivation_inputs elig_nrdi JOIN needs_rederive elig_nr ON elig_nr.derived_table = 'pages' AND elig_nr.derived_id = elig_nrdi.input_id WHERE ${anyNrPage} AND ${factDerivationInputPagesExistSql('elig_nrdi_any')} AND elig_nrdi.derived_table = 'facts' AND elig_nrdi.derived_id = ${alias}.id::text AND elig_nrdi.input_table = 'pages'`,
+    `SELECT 1 FROM slug_aliases elig_nra JOIN pages elig_nrp ON elig_nrp.source_id = elig_nra.source_id AND elig_nrp.slug = elig_nra.canonical_slug JOIN needs_rederive elig_nr ON elig_nr.derived_table = 'pages' AND elig_nr.derived_id = elig_nrp.id::text AND elig_nrp.id = ${rederiveRowIdSql('elig_nr')} WHERE ${anyNrPage} AND EXISTS (SELECT 1 FROM slug_aliases elig_nra_any LIMIT 1) AND elig_nra.source_id = ${alias}.source_id AND elig_nra.alias_slug = ${prov}`,
+    `SELECT 1 FROM slug_rename_history elig_nrh JOIN pages elig_nrp ON elig_nrp.source_id = elig_nrh.source_id AND elig_nrp.slug = elig_nrh.new_slug JOIN needs_rederive elig_nr ON elig_nr.derived_table = 'pages' AND elig_nr.derived_id = elig_nrp.id::text AND elig_nrp.id = ${rederiveRowIdSql('elig_nr')} WHERE ${anyNrPage} AND EXISTS (SELECT 1 FROM slug_rename_history elig_nrh_any LIMIT 1) AND elig_nrh.source_id = ${alias}.source_id AND elig_nrh.old_slug = ${prov}`,
   ];
 }
 
@@ -226,7 +232,7 @@ export function projectionEligibleSql(table: Exclude<EligibilityTable, 'pages'>,
       `NOT EXISTS (${[
         `SELECT 1 WHERE NOT (${DERIVATION_INPUTS_READABLE_SQL} AND ${REDERIVE_READABLE_SQL} AND ${WITHDRAWALS_READABLE_SQL})`,
         ...factDeletedArmsSql(alias),
-        factQuarantineDiArmSql(alias),
+        ...factQuarantineExtraArmsSql(alias),
         ...factRederiveArmsSql(alias),
         factWithdrawnArmSql(alias),
       ].join(' UNION ALL ')})`,
