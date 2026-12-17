@@ -1,5 +1,4 @@
 //! Pure-safe Castagnoli CRC32C checksum (polynomial `0x82F6_3B78`) for per-block segment integrity.
-
 const TABLE: [u32; 256] = {
     let (mut t, mut i) = ([0_u32; 256], 0);
     while i < 256 {

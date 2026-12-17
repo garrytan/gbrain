@@ -4,6 +4,7 @@
 
 use std::borrow::Cow;
 use std::collections::HashMap;
+use std::collections::HashSet;
 
 use unicode_normalization::UnicodeNormalization;
 
@@ -25,7 +26,6 @@ pub const fn is_cjk_char(c: char) -> bool {
 pub fn has_cjk(s: &str) -> bool {
     s.chars().any(is_cjk_char)
 }
-
 fn cjk_stats(s: &str) -> (usize, usize, usize) {
     let (mut non_ws, mut cjk, mut runs, mut in_run) = (0, 0, 0, false);
     for c in s.chars() {
@@ -126,7 +126,6 @@ pub fn normalize_nfc(s: &str) -> Cow<'_, str> {
         Cow::Owned(s.nfc().collect())
     }
 }
-
 fn to_lower(s: &str) -> String {
     if s.is_ascii() {
         s.to_ascii_lowercase()
@@ -137,7 +136,6 @@ fn to_lower(s: &str) -> String {
 fn is_sep(c: char) -> bool {
     matches!(c, '_' | '-' | '/' | '.' | ':')
 }
-
 fn push_cap(out: &mut Vec<String>, mut tok: String) {
     if tok.len() > MAX_TOKEN_BYTES {
         tok.truncate(tok.floor_char_boundary(MAX_TOKEN_BYTES));
@@ -146,7 +144,6 @@ fn push_cap(out: &mut Vec<String>, mut tok: String) {
         out.push(tok);
     }
 }
-
 fn emit_cjk(run: &mut Vec<char>, is_query: bool, out: &mut Vec<String>) {
     if run.is_empty() {
         return;
@@ -162,7 +159,6 @@ fn emit_cjk(run: &mut Vec<char>, is_query: bool, out: &mut Vec<String>) {
     out.extend(run.windows(2).map(|w| w.iter().collect()));
     run.clear();
 }
-
 fn split_camel(seg: &str, out: &mut Vec<String>) {
     let chs: Vec<char> = seg.chars().collect();
     let (mut start, mut split) = (0_usize, false);
@@ -181,7 +177,6 @@ fn split_camel(seg: &str, out: &mut Vec<String>) {
         push_cap(out, to_lower(&chs[start..].iter().collect::<String>()));
     }
 }
-
 fn emit_span(span: &str, out: &mut Vec<String>) {
     let trimmed = span.trim_matches(|c: char| !c.is_alphanumeric());
     if trimmed.is_empty() {
@@ -203,14 +198,13 @@ fn emit_span(span: &str, out: &mut Vec<String>) {
         }
         split_camel(seg, &mut buf);
     }
-    let base = out.len();
+    let mut seen = HashSet::with_capacity(buf.len());
     for t in buf {
-        if !out[base..].contains(&t) {
+        if seen.insert(t.clone()) {
             out.push(t);
         }
     }
 }
-
 fn tokenize_internal(text: &str, is_query: bool) -> Vec<String> {
     let norm = normalize_nfc(text);
     let (mut out, mut cjk, mut span) = (Vec::with_capacity(32), Vec::new(), None::<usize>);
@@ -274,9 +268,9 @@ pub fn parse_query(raw: &str) -> ParsedQuery {
         }
     }
     let all_tokens = tokenize_query(&buf);
-    let mut unique_terms = Vec::with_capacity(all_tokens.len());
+    let (mut unique_terms, mut seen) = (Vec::with_capacity(all_tokens.len()), HashSet::new());
     for t in &all_tokens {
-        if !unique_terms.contains(t) {
+        if seen.insert(t.as_str()) {
             unique_terms.push(t.clone());
         }
     }

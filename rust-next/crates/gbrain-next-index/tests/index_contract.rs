@@ -1630,3 +1630,692 @@ fn t12_capy_r1_yaml_privacy_remote_private_term_and_partial_log_recovery() {
     let _ = fs::remove_dir_all(&src_p);
     let _ = fs::remove_dir_all(&dir_m);
 }
+
+#[test]
+fn t13_ship_r1_security_recovery_ingest_and_wand_fixes() {
+    let dir = temp_dir("t13-sec");
+    let src1 = temp_dir("t13-src1");
+    let src2 = temp_dir("t13-src2");
+    fs::write(
+        src1.join("bom.md"),
+        "\u{feff}---\nvisibility: private\n---\nsecretbomleaktoken alpha",
+    )
+    .unwrap();
+    fs::write(
+        src1.join("unclosed.md"),
+        "---\nvisibility: private\nsecretunclosedleaktoken alpha",
+    )
+    .unwrap();
+    fs::write(
+        src1.join("readable.md"),
+        "---\nreadable_by:\n  - member:alice\n---\nsecretreadablebytoken alpha",
+    )
+    .unwrap();
+    fs::write(
+        src1.join("readable_bad.md"),
+        "---\nreadable_by: []\n---\nsecretbadreadabletoken alpha",
+    )
+    .unwrap();
+    fs::write(
+        src1.join("access_alias.md"),
+        "---\naccess: private\n---\nsecretaccessaliastoken alpha",
+    )
+    .unwrap();
+    fs::write(
+        src1.join("conf_alias.md"),
+        "---\nconfidentiality: confidential\n---\nsecretconfaliastoken alpha",
+    )
+    .unwrap();
+    fs::write(
+        src1.join("quoted_key.md"),
+        "---\n\"visibility\": private\n---\nsecretquotedkeytoken alpha",
+    )
+    .unwrap();
+    fs::write(
+        src1.join("monotonic.md"),
+        "---\nvisibility: private\nprivate: false\n---\nsecretmonotonictoken alpha",
+    )
+    .unwrap();
+    fs::write(
+        src1.join("nested.md"),
+        "---\nvisibility: private\nrepo:\n  private: false\n---\nsecretnestedkeytoken alpha",
+    )
+    .unwrap();
+    fs::write(
+        src1.join("multiline_vis.md"),
+        "---\nvisibility:\n  private\n---\nsecretmultilinevistoken alpha",
+    )
+    .unwrap();
+    fs::write(
+        src1.join("world_ok.md"),
+        "---\nvisibility: world\naliases: [\"---\", \"World Alias\"]\n---\npublicworldvisibletoken alpha",
+    )
+    .unwrap();
+    fs::write(
+        src1.join("derived_atom.md"),
+        "---\ntype: atom\nderived_from: [world_ok]\n---\nderivedatomtoken alpha",
+    )
+    .unwrap();
+    fs::write(
+        src1.join("README.md"),
+        "# Project Readme\n<!-- gbrain:facts:begin -->\n|\n| 1 | Claim A | fact | high | public | high | | | src | ctx |\n<!-- gbrain:facts:end -->\nreadmetoken alpha",
+    )
+    .unwrap();
+    fs::write(src1.join("dup.md"), "# Dup One\ndupfirsttoken alpha").unwrap();
+    fs::write(src1.join("dup.markdown"), "# Dup Two\ndupsecondtoken alpha").unwrap();
+    fs::write(src1.join("oversized.md"), "x".repeat(4096)).unwrap();
+
+    let (st, idx) = open_pair(
+        &dir,
+        IndexOptions {
+            compaction_mode: CompactionMode::Manual,
+            ..IndexOptions::default()
+        },
+    );
+    let mut opts1 = IngestOptions::new(ns("s1"), txt("t13-run1"));
+    opts1.max_file_bytes = 2048;
+    let rep1 = ingest_markdown_dir(&idx, &src1, &opts1).expect("ingest src1");
+    assert_eq!(
+        rep1.failed_docs, 2,
+        "oversized.md + duplicate dup.markdown must fail cleanly into ledger"
+    );
+    assert!(
+        rep1.extracted_docs >= 14,
+        "all valid docs including README.md must ingest"
+    );
+    idx.compact().unwrap();
+
+    let mk_remote = |ids: Vec<&str>| {
+        remote_scope(WireCallerAccess {
+            identity: ids
+                .into_iter()
+                .map(|s| Principal::normalize(s).unwrap())
+                .collect(),
+            ..WireCallerAccess::default()
+        })
+    };
+    let remote_unauth = mk_remote(vec![]);
+    for tok in [
+        "secretbomleaktoken",
+        "secretunclosedleaktoken",
+        "secretreadablebytoken",
+        "secretbadreadabletoken",
+        "secretaccessaliastoken",
+        "secretconfaliastoken",
+        "secretquotedkeytoken",
+        "secretmonotonictoken",
+        "secretnestedkeytoken",
+        "secretmultilinevistoken",
+        "derivedatomtoken",
+    ] {
+        let r = idx
+            .search(&SearchRequest::bm25(tok, 10), &remote_unauth)
+            .unwrap();
+        assert!(r.hits.is_empty(), "LEAK: remote unauth saw {tok}");
+        assert_eq!(
+            r.meta.wand_blocks_skipped, 0,
+            "remote wand_blocks_skipped side channel must be 0"
+        );
+    }
+    let world = idx
+        .search(
+            &SearchRequest::bm25("publicworldvisibletoken", 5),
+            &remote_unauth,
+        )
+        .unwrap();
+    assert_eq!(
+        world.hits.len(),
+        1,
+        "visibility: world must stay public_world"
+    );
+    let alice = mk_remote(vec!["member:alice"]);
+    let bob = mk_remote(vec!["member:bob"]);
+    assert_eq!(
+        idx.search(&SearchRequest::bm25("secretreadablebytoken", 5), &alice)
+            .unwrap()
+            .hits
+            .len(),
+        1
+    );
+    assert_eq!(
+        idx.search(&SearchRequest::bm25("secretreadablebytoken", 5), &bob)
+            .unwrap()
+            .hits
+            .len(),
+        0
+    );
+    assert_eq!(
+        idx.search(&SearchRequest::bm25("readmetoken", 5), &local_scope())
+            .unwrap()
+            .hits
+            .len(),
+        1
+    );
+
+    // 2. Re-ingest second source + grow file in src1 + re-ingest over soft-deleted slug using default IngestOptions
+    fs::write(src2.join("second.md"), "# Second\nsecondsourcechunkok").unwrap();
+    let rep2 = ingest_markdown_dir(&idx, &src2, &IngestOptions::new(ns("s2"), txt("t13-run2")))
+        .expect("second source with default starting_chunk_id must not collide");
+    assert_eq!(rep2.extracted_docs, 1);
+    let readme_pid = idx
+        .search(&SearchRequest::bm25("readmetoken", 5), &local_scope())
+        .unwrap()
+        .hits[0]
+        .page_id;
+    commit_ops(
+        &idx,
+        "t13-softdel",
+        vec![WriteOp::SoftDeletePage {
+            page_id: readme_pid,
+            deleted_at_us: ts(9_000_000),
+        }],
+    );
+    fs::write(
+        src1.join("README.md"),
+        format!("# Grown Readme\nreadmetoken {}", "word ".repeat(300)),
+    )
+    .unwrap();
+    let mut opts1b = IngestOptions::new(ns("s1"), txt("t13-run1b"));
+    opts1b.max_file_bytes = 2048;
+    let rep1b = ingest_markdown_dir(&idx, &src1, &opts1b)
+        .expect("re-ingest over soft-deleted slug and grown file must not conflict");
+    assert_eq!(rep1b.failed_docs, 2);
+
+    // 3. ReadOnly LexicalIndex rejects compact() without writing disk AND honors live poison.marker
+    idx.compact().unwrap();
+    let segs_before: BTreeSet<_> = fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    let ro_st = Arc::new(
+        Storage::open(
+            &dir,
+            StoreOpen {
+                mode: gbrain_next_storage::OpenMode::ReadOnly,
+                ..StoreOpen::default()
+            },
+        )
+        .expect("open ro storage"),
+    );
+    let ro_idx = LexicalIndex::open(&dir, ro_st, IndexOptions::default()).expect("open ro index");
+    assert!(ro_idx.compact().is_err(), "ReadOnly compact() must fail");
+    let segs_after: BTreeSet<_> = fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    assert_eq!(
+        segs_before, segs_after,
+        "ReadOnly compact() must write zero files"
+    );
+
+    // 4. Deterministic compact_with_hook preserving concurrent micro_segs[> E_c]
+    let st_for_hook = st.clone();
+    let hook_done = Arc::new(AtomicBool::new(false));
+    let hd2 = hook_done.clone();
+    let crep = idx
+        .compact_with_hook(move |_ec| {
+            let batch = WriteBatch {
+                request_id: req_id("t13-mid-compact"),
+                ops: vec![make_page_op(
+                    9001,
+                    "s2",
+                    "mid-compact-page",
+                    "Mid Compact",
+                    "midcompactpreservedtoken",
+                    pub_policy("s2"),
+                    vec![],
+                    None,
+                )],
+            };
+            st_for_hook
+                .commit(&batch)
+                .expect("commit during compact hook");
+            hd2.store(true, Ordering::Release);
+        })
+        .expect("compact_with_hook");
+    assert!(hook_done.load(Ordering::Acquire));
+    assert!(
+        !crep.preserved_micro_epochs.is_empty(),
+        "concurrent write > E_c must be preserved"
+    );
+    assert_eq!(
+        idx.search(
+            &SearchRequest::bm25("midcompactpreservedtoken", 5),
+            &local_scope()
+        )
+        .unwrap()
+        .hits
+        .len(),
+        1
+    );
+
+    // 5. verify_integrity rejects mismatched manifest epoch with Corrupt (never Rebuilding)
+    let bad_manifest = gbrain_next_index::CurrentManifest {
+        epoch: crep.build.manifest.epoch + 99,
+        ..crep.build.manifest.clone()
+    };
+    let bad_err = idx
+        .snapshot()
+        .base_seg
+        .as_ref()
+        .unwrap()
+        .verify_integrity(&bad_manifest)
+        .unwrap_err();
+    assert!(
+        matches!(bad_err, IndexError::Corrupt { .. }),
+        "mismatched epoch must be Corrupt, got {bad_err:?}"
+    );
+
+    // 6. INDEX_LOG gap reopen triggers rebuild so intermediate epoch page survives
+    let dir_gap = temp_dir("t13-gap");
+    let (stg, idxg) = open_pair(
+        &dir_gap,
+        IndexOptions {
+            compaction_mode: CompactionMode::Manual,
+            ..IndexOptions::default()
+        },
+    );
+    commit_ops(
+        &idxg,
+        "gap-1",
+        vec![make_page_op(
+            1,
+            "ops",
+            "g1",
+            "G1",
+            "gappageone",
+            pub_policy("ops"),
+            vec![],
+            None,
+        )],
+    );
+    idxg.compact().unwrap();
+    commit_ops(
+        &idxg,
+        "gap-2",
+        vec![make_page_op(
+            2,
+            "ops",
+            "g2",
+            "G2",
+            "gappagetwomissinglog",
+            pub_policy("ops"),
+            vec![],
+            None,
+        )],
+    );
+    commit_ops(
+        &idxg,
+        "gap-3",
+        vec![make_page_op(
+            3,
+            "ops",
+            "g3",
+            "G3",
+            "gappagethree",
+            pub_policy("ops"),
+            vec![],
+            None,
+        )],
+    );
+    stg.prune_index_log_up_to(2).unwrap();
+    drop(idxg);
+    drop(stg);
+    let (stg2, idxg2) = open_pair(
+        &dir_gap,
+        IndexOptions {
+            compaction_mode: CompactionMode::Manual,
+            corrupt_recovery: CorruptRecoveryPolicy::RebuildSynchronouslyOnOpen,
+            ..IndexOptions::default()
+        },
+    );
+    assert_eq!(
+        idxg2
+            .search(
+                &SearchRequest::bm25("gappagetwomissinglog", 5),
+                &local_scope()
+            )
+            .unwrap()
+            .hits
+            .len(),
+        1,
+        "reopen with pruned INDEX_LOG gap must rebuild so epoch-2 page is indexed"
+    );
+
+    // 7. Multi-pass k-way merge (> 64 spilled runs -> merge_passes >= 2)
+    let dir_mp = temp_dir("t13-multipass");
+    let mut b = gbrain_next_index::SegmentBuilder::new(
+        &dir_mp,
+        gbrain_next_index::SegmentBuildOptions {
+            run_budget_bytes: 4096,
+        },
+    )
+    .unwrap();
+    for i in 0..1600_u32 {
+        b.add_chunk(
+            u64::from(i + 1),
+            i,
+            true,
+            &format!("multipass term{i} alt{i} sharedword"),
+        )
+        .unwrap();
+    }
+    let mrec = b.finish(1, true).unwrap();
+    assert!(
+        mrec.runs_spilled > 64,
+        "expected >64 runs, got {}",
+        mrec.runs_spilled
+    );
+    assert!(
+        mrec.merge_passes >= 2,
+        "expected multi-pass merge >= 2, got {}",
+        mrec.merge_passes
+    );
+    let mseg = Bm25Segment::open(&dir_mp.join(&mrec.manifest.segment_file), Some(1)).unwrap();
+    assert!(mseg.verify_integrity(&mrec.manifest).is_ok());
+
+    // 8. Live poison.marker fails ReadOnly LexicalIndex::search() closed immediately
+    fs::write(dir.join("poison.marker"), b"corrupt").unwrap();
+    let poisoned = ro_idx.search(
+        &SearchRequest::bm25("publicworldvisibletoken", 5),
+        &local_scope(),
+    );
+    assert!(
+        poisoned.is_err(),
+        "ReadOnly search must fail closed on poison.marker"
+    );
+
+    // 9. Exact-phrase under default KeylessHybrid + MatchMode::Or + Korean particle query
+    let dir_phr = temp_dir("t13-phrase");
+    let (stp, phr_idx) = open_pair(
+        &dir_phr,
+        IndexOptions {
+            compaction_mode: CompactionMode::Manual,
+            ..IndexOptions::default()
+        },
+    );
+    let mut ops_p = Vec::new();
+    for i in 1..=70_u64 {
+        ops_p.push(make_page_op(
+            i,
+            "ops",
+            &format!("noise-{i}"),
+            "Noise",
+            "alpha alpha alpha alpha alpha alpha",
+            pub_policy("ops"),
+            vec![],
+            None,
+        ));
+    }
+    ops_p.push(make_page_op(
+        71,
+        "ops",
+        "exact-hit",
+        "Exact Hit",
+        "rare alpha beta phrase plus 데이터베이스 내용",
+        pub_policy("ops"),
+        vec![],
+        None,
+    ));
+    commit_ops(&phr_idx, "phr-1", ops_p);
+    phr_idx.compact().unwrap();
+    let pr = phr_idx
+        .search(&SearchRequest::new("\"alpha beta\"", 5), &local_scope())
+        .unwrap();
+    assert_eq!(
+        pr.hits.len(),
+        1,
+        "exact phrase must not be crowded out past rank 64"
+    );
+    assert_eq!(pr.hits[0].slug.as_str(), "exact-hit");
+    let kr = phr_idx
+        .search(&SearchRequest::bm25("데이터베이스를", 5), &local_scope())
+        .unwrap();
+    assert_eq!(kr.hits.len(), 1, "Korean particle query must match stem");
+    assert_eq!(
+        phr_idx
+            .search(&SearchRequest::new("\"rare phrase\"", 5), &local_scope())
+            .unwrap()
+            .hits
+            .len(),
+        0,
+        "non-adjacent exact phrase must return 0 hits"
+    );
+
+    // 10. FatalCorrupt stays sticky on concurrent search and explicit compact() recovers to Ready
+    let dir_fc = temp_dir("t13-fatal");
+    let (stf, fatal_idx) = open_pair(
+        &dir_fc,
+        IndexOptions {
+            compaction_mode: CompactionMode::Manual,
+            ..IndexOptions::default()
+        },
+    );
+    commit_ops(
+        &fatal_idx,
+        "fc-1",
+        vec![make_page_op(
+            1,
+            "ops",
+            "f1",
+            "F1",
+            "fatalrecoverytoken",
+            pub_policy("ops"),
+            vec![],
+            None,
+        )],
+    );
+    let fcr = fatal_idx.compact().unwrap();
+    fatal_idx.set_inject_rebuild_failure(true);
+    let fseg = dir_fc.join(&fcr.build.manifest.segment_file);
+    let mut raw_seg = fs::read(&fseg).unwrap();
+    let mid = raw_seg.len() / 2;
+    raw_seg[mid] ^= 0xff;
+    fs::write(&fseg, &raw_seg).unwrap();
+    drop(fatal_idx);
+    let fatal_reopened = LexicalIndex::open(
+        &dir_fc,
+        stf.clone(),
+        IndexOptions {
+            compaction_mode: CompactionMode::Manual,
+            corrupt_recovery: CorruptRecoveryPolicy::ReturnRebuildingAndRebuildAsync,
+            ..IndexOptions::default()
+        },
+    )
+    .unwrap();
+    fatal_reopened.set_inject_rebuild_failure(true);
+    let _ = fatal_reopened.search(
+        &SearchRequest::bm25("fatalrecoverytoken", 5),
+        &local_scope(),
+    );
+    fatal_reopened.wait_for_rebuild();
+    let e1 = fatal_reopened
+        .search(
+            &SearchRequest::bm25("fatalrecoverytoken", 5),
+            &local_scope(),
+        )
+        .unwrap_err();
+    let e2 = fatal_reopened
+        .search(
+            &SearchRequest::bm25("fatalrecoverytoken", 5),
+            &local_scope(),
+        )
+        .unwrap_err();
+    assert!(
+        matches!(e1, IndexError::Corrupt { .. }) && matches!(e2, IndexError::Corrupt { .. }),
+        "FatalCorrupt must remain sticky across searches: e1={e1:?} e2={e2:?}"
+    );
+    fatal_reopened.set_inject_rebuild_failure(false);
+    fatal_reopened
+        .compact()
+        .expect("explicit compact() must recover from FatalCorrupt");
+    assert_eq!(
+        fatal_reopened
+            .search(
+                &SearchRequest::bm25("fatalrecoverytoken", 5),
+                &local_scope()
+            )
+            .unwrap()
+            .hits
+            .len(),
+        1
+    );
+
+    // 11. allows_fact_slot + member_owner_guard direct coverage
+    let dir_acl = temp_dir("t13-acl");
+    let (sta, acl_idx) = open_pair(&dir_acl, IndexOptions::default());
+    let mut mem_pol = priv_policy("ops");
+    mem_pol.page_readers =
+        PageReaders::AllowList(vec![Principal::normalize("member:alice").unwrap()]);
+    commit_ops(
+        &acl_idx,
+        "acl-1",
+        vec![make_page_op(
+            1,
+            "ops",
+            "memory/members/alice",
+            "Alice Profile",
+            "aliceprivatefacttoken",
+            mem_pol,
+            vec![],
+            Some("alice"),
+        )],
+    );
+    let snap_a = acl_idx.snapshot();
+    let alice_slot = *snap_a.live_page_acls.keys().next().unwrap();
+    let rx_a = Builder::new()
+        .set_concurrency_mode(ConcurrencyMode::SingleWriter)
+        .open_read_only(dir_acl.join(gbrain_next_storage::STORE_FILE_NAME))
+        .unwrap()
+        .begin_read()
+        .unwrap();
+    let owner_not_alice = remote_scope(WireCallerAccess {
+        identity: vec![Principal::normalize("member:owner").unwrap()],
+        owner: true,
+        lineage: true,
+        owner_reads_restricted: true,
+        remote_policy: Some(gbrain_next_domain::RemotePolicy {
+            owner_member: Some(MemberId::new("owner").unwrap()),
+            owner_reads_restricted: true,
+            ..gbrain_next_domain::RemotePolicy::default()
+        }),
+        ..WireCallerAccess::default()
+    });
+    let flt_owner = gbrain_next_index::QueryAclFilter::build(
+        &rx_a,
+        &owner_not_alice,
+        &snap_a.policy_sets,
+        &snap_a.live_page_acls,
+    )
+    .unwrap();
+    assert!(
+        !flt_owner.allows_slot(alice_slot) && !flt_owner.allows_fact_slot(alice_slot),
+        "member_owner_guard must block owner_reads_restricted from reading another member's page/facts"
+    );
+    let loc = local_scope();
+    let flt_local = gbrain_next_index::QueryAclFilter::build(
+        &rx_a,
+        &loc,
+        &snap_a.policy_sets,
+        &snap_a.live_page_acls,
+    )
+    .unwrap();
+    assert!(flt_local.allows_fact_slot(alice_slot));
+
+    // 12. KeylessHybrid title & alias tombstone parity after soft delete + compact
+    let dir_kh = temp_dir("t13-kh");
+    let (stkh, idxkh) = open_pair(
+        &dir_kh,
+        IndexOptions {
+            compaction_mode: CompactionMode::Manual,
+            ..IndexOptions::default()
+        },
+    );
+    commit_ops(
+        &idxkh,
+        "kh-1",
+        vec![make_page_op(
+            1,
+            "ops",
+            "kh-doc",
+            "UniqueHybridTitle",
+            "hybrid body text",
+            pub_policy("ops"),
+            vec!["UniqueHybridAlias"],
+            None,
+        )],
+    );
+    idxkh.compact().unwrap();
+    assert_eq!(
+        idxkh
+            .search(&SearchRequest::new("UniqueHybridTitle", 5), &local_scope())
+            .unwrap()
+            .hits
+            .len(),
+        1
+    );
+    assert_eq!(
+        idxkh
+            .search(&SearchRequest::new("UniqueHybridAlias", 5), &local_scope())
+            .unwrap()
+            .hits
+            .len(),
+        1
+    );
+    commit_ops(
+        &idxkh,
+        "kh-del",
+        vec![WriteOp::SoftDeletePage {
+            page_id: pid(1),
+            deleted_at_us: ts(9_000_001),
+        }],
+    );
+    assert_eq!(
+        idxkh
+            .search(&SearchRequest::new("UniqueHybridTitle", 5), &local_scope())
+            .unwrap()
+            .hits
+            .len(),
+        0
+    );
+    assert_eq!(
+        idxkh
+            .search(&SearchRequest::new("UniqueHybridAlias", 5), &local_scope())
+            .unwrap()
+            .hits
+            .len(),
+        0
+    );
+    idxkh.compact().unwrap();
+    assert_eq!(
+        idxkh
+            .search(&SearchRequest::new("UniqueHybridTitle", 5), &local_scope())
+            .unwrap()
+            .hits
+            .len(),
+        0
+    );
+
+    drop((
+        rx_a,
+        snap_a,
+        ro_idx,
+        idx,
+        st,
+        idxg2,
+        stg2,
+        phr_idx,
+        stp,
+        fatal_reopened,
+        stf,
+        acl_idx,
+        sta,
+        idxkh,
+        stkh,
+    ));
+    for d in [
+        &dir, &src1, &src2, &dir_gap, &dir_mp, &dir_phr, &dir_fc, &dir_acl, &dir_kh,
+    ] {
+        let _ = fs::remove_dir_all(d);
+    }
+}

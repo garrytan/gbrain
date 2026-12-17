@@ -109,17 +109,18 @@ impl<'a> QueryAclFilter<'a> {
                     (deny_all, excluded) = (true, HashSet::new());
                     break;
                 }
-                let key = make_slug_key(src, pfx);
+                let k = make_slug_key(src, pfx);
                 if pfx.is_empty() || pfx.ends_with('/') {
-                    let upper = prefix_upper_bound(&key);
-                    let it = match upper.as_deref() {
-                        Some(end) => tbl.range(key.as_slice()..end)?,
-                        None => tbl.range(key.as_slice()..)?,
+                    let ub = prefix_upper_bound(&k);
+                    let it = if let Some(e) = ub.as_deref() {
+                        tbl.range(k.as_slice()..e)?
+                    } else {
+                        tbl.range(k.as_slice()..)?
                     };
                     for item in it {
                         excluded.insert(item?.1.value());
                     }
-                } else if let Some(g) = tbl.get(key.as_slice())? {
+                } else if let Some(g) = tbl.get(k.as_slice())? {
                     excluded.insert(g.value());
                 }
             }
@@ -134,13 +135,11 @@ impl<'a> QueryAclFilter<'a> {
             cache: RefCell::new(HashMap::new()),
         })
     }
-
     /// Returns whether `scope` is authorized to read page `dense_slot` (BEFORE scoring).
     #[inline]
     pub fn allows_slot(&self, dense_slot: u32) -> bool {
         self.authorized_meta(dense_slot).is_some()
     }
-
     /// Returns whether `scope` is authorized to read facts from `dense_slot` (`GBRA-575`).
     pub fn allows_fact_slot(&self, dense_slot: u32) -> bool {
         !self.deny_all
@@ -150,12 +149,25 @@ impl<'a> QueryAclFilter<'a> {
                 .get(&dense_slot)
                 .is_some_and(|m| self.eval_meta(m, true))
     }
-
     /// Returns whether every slot is denied (e.g., invalid `folder_coverage` entry).
     pub const fn is_deny_all(&self) -> bool {
         self.deny_all
     }
-
+    /// True if caller may read any non-public-world page (false for unauthenticated remote).
+    pub fn can_ever_read_private(&self) -> bool {
+        match self.scope.caller() {
+            TrustCaller::TrustedLocal { .. } => true,
+            TrustCaller::Remote(a) => {
+                !a.identity.is_empty()
+                    || !a.private_readable_sources.is_empty()
+                    || !a.satisfied_rule_ids.is_empty()
+                    || a.owner
+                    || a.owner_reads_restricted
+                    || a.lineage
+                    || a.audience.is_some()
+            }
+        }
+    }
     /// Returns authorized `LivePageMeta` for `dense_slot`, or `None` if absent/hidden.
     #[inline]
     pub fn authorized_meta(&self, slot: u32) -> Option<&'a LivePageMeta> {
@@ -181,7 +193,6 @@ impl<'a> QueryAclFilter<'a> {
             .or_insert_with(|| self.eval_meta(meta, false));
         ok.then_some(meta)
     }
-
     fn eval_meta(&self, meta: &LivePageMeta, for_fact: bool) -> bool {
         let Some(pol) = self.policies.get(&meta.acl_ref) else {
             return false;
@@ -195,7 +206,6 @@ impl<'a> QueryAclFilter<'a> {
         ok && member_owner_guard(meta, &cm, self.scope, for_fact)
     }
 }
-
 fn member_owner_guard(
     meta: &LivePageMeta,
     cm: &ChunkPolicyMeta,
@@ -233,9 +243,7 @@ fn member_owner_guard(
         && (!acc.lineage || acc.owner)
         && caller != Some(owner.as_str()))
 }
-
 pub(crate) type LoadedAclTables = (HashMap<AclRef, PolicyKey>, HashMap<u32, LivePageMeta>);
-
 pub(crate) fn load_live_acls_and_policies(
     rx: &ReadTransaction,
 ) -> Result<LoadedAclTables, IndexError> {
@@ -246,9 +254,32 @@ pub(crate) fn load_live_acls_and_policies(
     }
     for item in rx.open_table(PAGE_META)?.iter()? {
         let row = PageMetaRow::decode(item?.1.value())?;
-        let slot = row.dense_slot;
-        let pol = policies.get(&row.acl_ref);
+        let (slot, pol) = (row.dense_slot, policies.get(&row.acl_ref));
         live.insert(slot, LivePageMeta::from_row(row, pol));
     }
     Ok((policies, live))
+}
+pub(crate) fn patch_live_acls_and_policies(
+    rx: &ReadTransaction,
+    prev_pols: &HashMap<AclRef, PolicyKey>,
+    prev_live: &HashMap<u32, LivePageMeta>,
+    slots: &[u32],
+) -> Result<LoadedAclTables, IndexError> {
+    let (mut pols, mut live) = (prev_pols.clone(), prev_live.clone());
+    let (pm, ps) = (rx.open_table(PAGE_META)?, rx.open_table(POLICY_SETS)?);
+    for &slot in slots {
+        if let Some(g) = pm.get(slot)? {
+            let row = PageMetaRow::decode(g.value())?;
+            if !pols.contains_key(&row.acl_ref)
+                && let Some(pg) = ps.get(row.acl_ref.0)?
+            {
+                pols.insert(row.acl_ref, PolicyKey::decode(pg.value())?);
+            }
+            let pol = pols.get(&row.acl_ref);
+            live.insert(slot, LivePageMeta::from_row(row, pol));
+        } else {
+            live.remove(&slot);
+        }
+    }
+    Ok((pols, live))
 }

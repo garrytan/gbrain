@@ -4,11 +4,12 @@
 use std::cmp::{Ordering, Reverse};
 use std::collections::{BTreeMap, BinaryHeap, HashMap};
 use std::fmt::Write as _;
-use std::fs::{self, File};
+use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io::{self, BufReader, BufWriter, Read, Write};
-use std::os::unix::fs::FileExt;
+use std::os::unix::fs::{DirBuilderExt, FileExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
 
 use gbrain_next_storage::{atomic_write_0600, sync_dir};
 use serde::{Deserialize, Serialize};
@@ -32,7 +33,6 @@ pub const DOC_PAGE_ENTRIES: usize = 2048;
 pub const DEFAULT_RUN_BUDGET_BYTES: usize = 12 * 1024 * 1024;
 /// Active segment pointer filename written atomically + `fsync(dir)`.
 pub const CURRENT_MANIFEST_FILE: &str = "CURRENT";
-
 const FOOTER_TAIL: usize = 12;
 const DOC_REC_LEN: usize = 16;
 const SLOT_REC_LEN: usize = 20;
@@ -40,17 +40,46 @@ const BLOCK_DIR_LEN: usize = 14;
 const PUBLIC_BIT: u32 = 1 << 31;
 const LEN_MASK: u32 = !PUBLIC_BIT;
 const CACHE_SLOTS: usize = 16;
+const MAX_LZ4_DECODE_BYTES: usize = 64 * 1024 * 1024;
+const MAX_MERGE_FANIN: usize = 64;
 const REG_DOCS: usize = 0;
+static BUILD_SEQ: AtomicU64 = AtomicU64::new(1);
+fn create_dir_0700(p: &Path) -> io::Result<()> {
+    DirBuilder::new().recursive(true).mode(0o700).create(p)
+}
+fn create_file_0600(p: &Path) -> io::Result<File> {
+    OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(p)
+}
+pub(crate) fn sweep_orphan_files(dir: &Path, active: Option<&str>) {
+    let Ok(rd) = fs::read_dir(dir) else { return };
+    for e in rd.flatten() {
+        let n = e.file_name();
+        let Some(s) = n.to_str() else { continue };
+        if s.starts_with(".bm25-build-") {
+            let _ = fs::remove_dir_all(e.path());
+        } else if s.starts_with("bm25-")
+            && Path::new(s)
+                .extension()
+                .is_some_and(|x| x.eq_ignore_ascii_case("seg"))
+            && active != Some(s)
+        {
+            let _ = fs::remove_file(e.path());
+        }
+    }
+}
 const REG_SLOTS: usize = 1;
 const REG_POST: usize = 2;
 const REG_DICT: usize = 3;
 const REG_FENCE: usize = 4;
-
 type Res<T> = Result<T, IndexError>;
 type PageCache = (usize, Vec<(u64, Vec<u8>)>);
 type TermBlock = Vec<(String, TermMeta)>;
 type RunHead = (Vec<u8>, u32, u32, u32);
-
 struct HashWriter<W>(W, Sha256, u64);
 impl<W: Write> Write for HashWriter<W> {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
@@ -63,7 +92,6 @@ impl<W: Write> Write for HashWriter<W> {
         self.0.flush()
     }
 }
-
 fn verify_crc<'a>(buf: &'a [u8], msg: &str) -> Res<&'a [u8]> {
     let n = buf.len();
     if n < 4 || u32_le(buf, n - 4) != crc32c(&buf[..n - 4]) {
@@ -78,8 +106,11 @@ fn seal_lz4<T: Serialize>(val: &T) -> Res<Vec<u8>> {
     Ok(b)
 }
 fn open_lz4<T: serde::de::DeserializeOwned>(buf: &[u8], msg: &str) -> Res<T> {
-    let raw = lz4_flex::decompress_size_prepended(verify_crc(buf, msg)?)
-        .map_err(|_| IndexError::rebuilding(msg))?;
+    let data = verify_crc(buf, msg)?;
+    if data.len() < 4 || (u32_le(data, 0) as usize) > MAX_LZ4_DECODE_BYTES {
+        return Err(IndexError::rebuilding(msg));
+    }
+    let raw = lz4_flex::decompress_size_prepended(data).map_err(|_| IndexError::rebuilding(msg))?;
     serde_json::from_slice(&raw).map_err(|_| IndexError::rebuilding(msg))
 }
 fn field_key(field: FieldKind, term: &str) -> String {
@@ -235,12 +266,20 @@ pub struct FieldCounts {
     pub public_len: u64,
 }
 impl FieldCounts {
-    pub(crate) fn add(&mut self, docs: u32, len: u64, is_pub: bool) {
-        self.docs += docs;
-        self.total_len += len;
+    pub(crate) fn add(&mut self, d: u32, l: u64, is_pub: bool) {
+        (self.docs, self.total_len) = (self.docs + d, self.total_len + l);
         if is_pub {
-            self.public_docs += docs;
-            self.public_len += len;
+            (self.public_docs, self.public_len) = (self.public_docs + d, self.public_len + l);
+        }
+    }
+    pub(crate) fn sub(&mut self, d: u32, l: u64, is_pub: bool) {
+        (self.docs, self.total_len) = (
+            self.docs.saturating_sub(d),
+            self.total_len.saturating_sub(l),
+        );
+        if is_pub {
+            self.public_docs = self.public_docs.saturating_sub(d);
+            self.public_len = self.public_len.saturating_sub(l);
         }
     }
     pub(crate) const fn pick(self, use_pub: bool) -> (u32, u64) {
@@ -338,7 +377,6 @@ impl Bm25Segment {
         }
         Ok(Some(m))
     }
-
     /// Fast cold open reading ONLY the footer and fence table (no upfront full-file SHA-256).
     pub fn open(path: &Path, expected_epoch: Option<u64>) -> Res<Self> {
         let file = File::open(path).map_err(|e| {
@@ -365,12 +403,10 @@ impl Bm25Segment {
             page_cache: Mutex::new((0, Vec::new())),
         })
     }
-
     /// Returns the filesystem path of this segment file.
     pub fn path(&self) -> &Path {
         &self.path
     }
-
     /// Evicts OS page cache (`fadvise DontNeed`) and the internal CRC-verified page cache.
     pub fn evict_page_cache(&self) -> io::Result<()> {
         let mut c = self
@@ -383,7 +419,6 @@ impl Bm25Segment {
             .map_err(io::Error::from)?;
         Ok(())
     }
-
     /// Reads one body `DocRecord` with lazy per-page CRC32C verification.
     pub fn doc_at(&self, doc_id: u32) -> Res<DocRecord> {
         if doc_id >= self.header.body.docs {
@@ -399,7 +434,6 @@ impl Bm25Segment {
             is_public_world: (lp & PUBLIC_BIT) != 0,
         })
     }
-
     /// Binary-searches the sorted paged `SlotSummary` table for `dense_slot`.
     pub fn slot_summary(&self, dense_slot: u32) -> Res<Option<SlotSummary>> {
         let (mut lo, mut hi) = (0_usize, self.header.num_slots as usize);
@@ -422,7 +456,6 @@ impl Bm25Segment {
         }
         Ok(None)
     }
-
     fn read_paged(&self, reg: usize, rl: usize, idx: usize, out: &mut [u8]) -> Res<()> {
         let ((off, len), full) = (self.header.regions[reg], (DOC_PAGE_ENTRIES * rl + 4) as u64);
         let (poff, slot) = (
@@ -456,7 +489,6 @@ impl Bm25Segment {
         out.copy_from_slice(&cache.1[pos].1[slot * rl..(slot + 1) * rl]);
         Ok(())
     }
-
     /// Looks up one term via RAM fence binary search + lazy CRC32C on one 64-term block.
     pub fn lookup_term(&self, field: FieldKind, term: &str) -> Res<Option<TermMeta>> {
         let key = field_key(field, term);
@@ -465,35 +497,43 @@ impl Bm25Segment {
             return Ok(None);
         }
         let fe = &self.fence[idx - 1];
-        let raw = read_at_vec(
-            &self.file,
-            self.header.regions[REG_DICT].0 + fe.1,
-            fe.2 as usize,
-        )?;
+        let (doff, dlen) = self.header.regions[REG_DICT];
+        if fe.1.checked_add(u64::from(fe.2)).is_none_or(|e| e > dlen)
+            || (fe.2 as usize) > MAX_LZ4_DECODE_BYTES
+        {
+            return Err(IndexError::rebuilding("dict block OOB"));
+        }
+        let raw = read_at_vec(&self.file, doff + fe.1, fe.2 as usize)?;
         let blk: TermBlock = open_lz4(&raw, "corrupt dict CRC32C")?;
         Ok(blk
             .binary_search_by(|(t, _)| t.as_str().cmp(key.as_str()))
             .ok()
             .map(|i| blk[i].1))
     }
-
     /// Reads and CRC32C-verifies the Block-Max WAND block directory for one term.
     pub fn read_block_dir(&self, _field: FieldKind, meta: &TermMeta) -> Res<Vec<BlockDirEntry>> {
-        let (n, dir_abs) = (
-            meta.block_count as usize,
-            self.header.regions[REG_POST].0 + meta.postings_rel_off,
-        );
-        let dir_bytes = n * BLOCK_DIR_LEN + 4;
+        let ((poff, plen), n) = (self.header.regions[REG_POST], meta.block_count as usize);
+        let pend = poff + plen;
+        let bad = || IndexError::rebuilding("block_dir OOB");
+        let dir_bytes = n
+            .checked_mul(BLOCK_DIR_LEN)
+            .and_then(|x| x.checked_add(4))
+            .ok_or_else(bad)?;
+        let dir_abs = poff.checked_add(meta.postings_rel_off).ok_or_else(bad)?;
+        let mut off = dir_abs
+            .checked_add(dir_bytes as u64)
+            .filter(|&e| e <= pend && dir_bytes <= MAX_LZ4_DECODE_BYTES)
+            .ok_or_else(bad)?;
         let buf = read_at_vec(&self.file, dir_abs, dir_bytes)?;
         let data = verify_crc(&buf, "corrupt block_dir CRC32C")?;
-        let (mut out, mut off, mut rem) = (
-            Vec::with_capacity(n),
-            dir_abs + dir_bytes as u64,
-            meta.df_total,
-        );
+        let (mut out, mut rem) = (Vec::with_capacity(n), meta.df_total);
         for bi in 0..n {
             let p = bi * BLOCK_DIR_LEN;
             let (byte_len, count) = (u32_le(data, p + 10), rem.min(POSTINGS_BLOCK_DOCS as u32));
+            let next_off = off
+                .checked_add(u64::from(byte_len))
+                .filter(|&e| e <= pend && (byte_len as usize) <= MAX_LZ4_DECODE_BYTES)
+                .ok_or_else(bad)?;
             rem -= count;
             out.push(BlockDirEntry {
                 max_doc_id: u32_le(data, p),
@@ -503,11 +543,10 @@ impl Bm25Segment {
                 abs_off: off,
                 count,
             });
-            off += u64::from(byte_len);
+            off = next_off;
         }
         Ok(out)
     }
-
     /// Reads, CRC32C-verifies, and varint-decodes one 128-doc postings block into `out`.
     pub fn decode_postings_block(
         &self,
@@ -529,44 +568,47 @@ impl Bm25Segment {
         }
         Ok(())
     }
-
-    /// Full offline integrity check (streaming SHA-256 + every CRC32C block; never on cold open).
-    pub fn verify_integrity(&self, manifest: &CurrentManifest) -> Res<SegmentIntegrityReport> {
+    /// Full offline integrity check (streaming SHA-256 on open FD + every CRC32C block).
+    pub fn verify_integrity(&self, m: &CurrentManifest) -> Res<SegmentIntegrityReport> {
         let file_len = self.file.metadata()?.len();
-        if file_len != manifest.file_len {
-            return Err(IndexError::corrupt("file_len mismatch"));
+        if m.version != SEGMENT_VERSION || m.epoch != self.header.epoch || file_len != m.file_len {
+            return Err(IndexError::corrupt("manifest header/file_len mismatch"));
         }
-        let mut h = Sha256::new();
-        io::copy(&mut File::open(&self.path)?, &mut h)?;
+        let fatal = |e: IndexError| IndexError::corrupt(e.to_string());
+        let (mut h, mut pos, mut buf) = (Sha256::new(), 0_u64, vec![0_u8; 256 * 1024]);
+        while pos < file_len {
+            let n = (file_len - pos).min(buf.len() as u64) as usize;
+            self.file
+                .read_exact_at(&mut buf[..n], pos)
+                .map_err(|e| IndexError::corrupt(e.to_string()))?;
+            h.update(&buf[..n]);
+            pos += n as u64;
+        }
         let sha256 = hex_lower(&h.finalize());
-        if sha256 != manifest.sha256 {
+        if sha256 != m.sha256 {
             return Err(IndexError::corrupt("SHA-256 mismatch"));
         }
-        let (fatal, mut blocks_verified) =
-            (|e: IndexError| IndexError::corrupt(e.to_string()), 2_u64);
+        let mut blocks_verified = 2_u64;
         for (reg, rl) in [(REG_DOCS, DOC_REC_LEN), (REG_SLOTS, SLOT_REC_LEN)] {
-            let ((ro, rlen), full, mut pos) = (
+            let ((ro, rlen), full, mut p) = (
                 self.header.regions[reg],
                 (DOC_PAGE_ENTRIES * rl + 4) as u64,
                 0_u64,
             );
-            while pos < rlen {
-                let raw = read_at_vec(&self.file, ro + pos, (rlen - pos).min(full) as usize)?;
-                verify_crc(&raw, "paged CRC32C mismatch").map_err(fatal)?;
-                pos += raw.len() as u64;
-                blocks_verified += 1;
+            while p < rlen {
+                let raw = read_at_vec(&self.file, ro + p, (rlen - p).min(full) as usize)
+                    .map_err(fatal)?;
+                verify_crc(&raw, "paged CRC32C").map_err(fatal)?;
+                (p, blocks_verified) = (p + raw.len() as u64, blocks_verified + 1);
             }
         }
-        let (dict_off, mut tmp) = (
+        let (doff, mut tmp) = (
             self.header.regions[REG_DICT].0,
             Vec::with_capacity(POSTINGS_BLOCK_DOCS),
         );
         for fe in &self.fence {
-            let blk: TermBlock = open_lz4(
-                &read_at_vec(&self.file, dict_off + fe.1, fe.2 as usize)?,
-                "dict CRC32C",
-            )
-            .map_err(fatal)?;
+            let raw = read_at_vec(&self.file, doff + fe.1, fe.2 as usize).map_err(fatal)?;
+            let blk: TermBlock = open_lz4(&raw, "dict CRC32C").map_err(fatal)?;
             blocks_verified += 1;
             for (_, meta) in blk {
                 let dirs = self.read_block_dir(FieldKind::Body, &meta).map_err(fatal)?;
@@ -577,7 +619,7 @@ impl Bm25Segment {
             }
         }
         Ok(SegmentIntegrityReport {
-            segment_file: manifest.segment_file.clone(),
+            segment_file: m.segment_file.clone(),
             epoch: self.header.epoch,
             file_len,
             sha256,
@@ -601,14 +643,12 @@ impl Default for SegmentBuildOptions {
         }
     }
 }
-
 struct TempDirGuard(PathBuf);
 impl Drop for TempDirGuard {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);
     }
 }
-
 fn flush_paged(w: &mut impl Write, buf: &mut Vec<u8>) -> Res<()> {
     if !buf.is_empty() {
         w.write_all(buf)?;
@@ -617,7 +657,6 @@ fn flush_paged(w: &mut impl Write, buf: &mut Vec<u8>) -> Res<()> {
     }
     Ok(())
 }
-
 struct RunAcc {
     tmp: PathBuf,
     budget: usize,
@@ -630,7 +669,7 @@ impl RunAcc {
     fn new(tmp: PathBuf, budget: usize) -> Self {
         Self {
             tmp,
-            budget: budget.max(64 * 1024),
+            budget: budget.max(4096),
             approx: 0,
             map: BTreeMap::new(),
             runs: Vec::new(),
@@ -664,10 +703,8 @@ impl RunAcc {
             return Ok(());
         }
         let path = self.tmp.join(format!("run_{:05}.bin", self.runs.len()));
-        let (mut w, mut enc) = (
-            BufWriter::with_capacity(128 * 1024, File::create(&path)?),
-            Vec::with_capacity(1024),
-        );
+        let mut w = BufWriter::with_capacity(128 * 1024, create_file_0600(&path)?);
+        let mut enc = Vec::with_capacity(1024);
         for (term, mut list) in std::mem::take(&mut self.map) {
             list.sort_unstable_by_key(|&(dp, _, _)| dp & LEN_MASK);
             enc.clear();
@@ -675,17 +712,15 @@ impl RunAcc {
             for (i, &(dp, tf, dl)) in list.iter().enumerate() {
                 let doc = dp & LEN_MASK;
                 df_pub += u32::from((dp & PUBLIC_BIT) != 0);
-                write_var_u32(&mut enc, if i == 0 { doc } else { doc - prev });
+                write_posting(
+                    &mut enc,
+                    if i == 0 { doc } else { doc - prev },
+                    u32::from(tf),
+                    dl,
+                );
                 prev = doc;
-                write_var_u32(&mut enc, u32::from(tf));
-                write_var_u32(&mut enc, dl);
             }
-            w.write_all(&(term.len() as u16).to_le_bytes())?;
-            w.write_all(term.as_bytes())?;
-            for v in [list.len() as u32, df_pub, enc.len() as u32] {
-                w.write_all(&v.to_le_bytes())?;
-            }
-            w.write_all(&enc)?;
+            write_run_rec(&mut w, term.as_bytes(), list.len() as u32, df_pub, &enc)?;
         }
         w.flush()?;
         self.runs.push(path);
@@ -697,138 +732,195 @@ impl RunAcc {
         post_w: &mut impl Write,
     ) -> Res<(Vec<u8>, PathBuf, u64, u64, u32, u32)> {
         self.spill()?;
-        let runs_spilled = self.runs.len() as u32;
-        let dict = self.tmp.join("dict.tmp");
-        let mut dw = BufWriter::with_capacity(128 * 1024, File::create(&dict)?);
-        let (mut rrs, mut heads, mut heap) = (
-            Vec::with_capacity(self.runs.len()),
-            Vec::with_capacity(self.runs.len()),
-            BinaryHeap::new(),
-        );
-        for (i, p) in self.runs.iter().enumerate() {
-            let mut r = BufReader::with_capacity(32 * 1024, File::open(p)?);
-            let rec = read_run_head(&mut r)?;
-            if let Some((ref t, _, _, _)) = rec {
-                heap.push(Reverse((t.clone(), i)));
-            }
-            rrs.push(r);
-            heads.push(rec);
-        }
-        let (mut doff, mut poff, mut fence, mut blk) = (
-            0_u64,
-            0_u64,
-            Vec::new(),
-            Vec::with_capacity(TERM_BLOCK_SIZE),
-        );
-        let (mut active, mut dir, mut blocks, mut cur, mut raw, mut title_buf) = (
-            Vec::new(),
-            Vec::new(),
-            Vec::new(),
-            Vec::new(),
-            Vec::new(),
-            Vec::new(),
-        );
-        while let Some(Reverse((term, fi))) = heap.pop() {
-            active.clear();
-            active.push(fi);
-            while heap.peek().is_some_and(|Reverse((t, _))| *t == term) {
-                active.push(heap.pop().expect("peek").0.1);
-            }
-            active.sort_unstable();
-            dir.clear();
-            blocks.clear();
-            cur.clear();
-            title_buf.clear();
-            let sort_title = active.len() > 1 && term.first() == Some(&1);
-            let (mut df_total, mut df_public) = (0_u32, 0_u32);
-            let (mut n, mut prev, mut md, mut mtf, mut mdl, mut ttf, mut tdl) =
-                (0_usize, 0_u32, 0_u32, 0_u16, u32::MAX, 0_u16, u32::MAX);
-            let mut emit = |doc: u32, tf_r: u32, dl_r: u32| {
-                let (tf, dl) = (tf_r.min(u32::from(u16::MAX)) as u16, dl_r.max(1));
-                write_var_u32(&mut cur, if n == 0 { doc } else { doc - prev });
-                prev = doc;
-                write_var_u32(&mut cur, u32::from(tf));
-                write_var_u32(&mut cur, dl);
-                (n, md, mtf, mdl, ttf, tdl) = (
-                    n + 1,
-                    doc,
-                    mtf.max(tf),
-                    mdl.min(dl),
-                    ttf.max(tf),
-                    tdl.min(dl),
-                );
-                if n == POSTINGS_BLOCK_DOCS {
-                    close_blk(&mut dir, &mut blocks, &mut cur, md, mtf, mdl);
-                    (n, md, mtf, mdl) = (0, 0, 0, u32::MAX);
+        let (runs_spilled, mut extra) = (self.runs.len() as u32, 0_u32);
+        while self.runs.len() > MAX_MERGE_FANIN {
+            extra += 1;
+            let prev = std::mem::take(&mut self.runs);
+            let mut next = Vec::with_capacity(prev.len().div_ceil(MAX_MERGE_FANIN));
+            for (ci, chunk) in prev.chunks(MAX_MERGE_FANIN).enumerate() {
+                if chunk.len() == 1 {
+                    next.push(chunk[0].clone());
+                    continue;
                 }
-            };
-            for &ri in &active {
-                let (_, cnt, df_pub, plen) = heads[ri].take().expect("active");
-                (df_total, df_public) = (df_total + cnt, df_public + df_pub);
-                raw.resize(plen as usize, 0);
-                rrs[ri].read_exact(&mut raw)?;
-                let (mut pos, mut rp) = (0_usize, 0_u32);
-                for i in 0..cnt {
-                    let d = read_var_u32(&raw, &mut pos)?;
-                    rp = if i == 0 { d } else { rp + d };
-                    let (tf, dl) = (read_var_u32(&raw, &mut pos)?, read_var_u32(&raw, &mut pos)?);
-                    if sort_title {
-                        title_buf.push((rp, tf, dl));
-                    } else {
-                        emit(rp, tf, dl);
+                let out_p = self.tmp.join(format!("mrun_{extra}_{ci:04}.bin"));
+                let mut w = BufWriter::with_capacity(128 * 1024, create_file_0600(&out_p)?);
+                let (mut enc, mut prev_d, mut first) = (Vec::new(), 0_u32, true);
+                kway_merge_runs(chunk, |ev| {
+                    match ev {
+                        MergeEv::Post(d, tf, dl) => {
+                            write_posting(&mut enc, if first { d } else { d - prev_d }, tf, dl);
+                            (prev_d, first) = (d, false);
+                        }
+                        MergeEv::End(term, df_t, df_p) => {
+                            write_run_rec(&mut w, term, df_t, df_p, &enc)?;
+                            enc.clear();
+                            first = true;
+                        }
+                    }
+                    Ok(())
+                })?;
+                w.flush()?;
+                next.push(out_p);
+            }
+            self.runs = next;
+        }
+        let dict = self.tmp.join("dict.tmp");
+        let mut dw = BufWriter::with_capacity(128 * 1024, create_file_0600(&dict)?);
+        let (mut doff, mut poff, mut fence) = (0_u64, 0_u64, Vec::new());
+        let (mut blk, mut dir, mut blocks, mut cur) = (
+            Vec::with_capacity(TERM_BLOCK_SIZE),
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+        );
+        let (mut n, mut prev, mut md, mut mtf, mut mdl, mut ttf, mut tdl) =
+            (0_usize, 0_u32, 0_u32, 0_u16, u32::MAX, 0_u16, u32::MAX);
+        kway_merge_runs(&self.runs, |ev| {
+            match ev {
+                MergeEv::Post(doc, tf_r, dl_r) => {
+                    let (tf, dl) = (tf_r.min(u32::from(u16::MAX)) as u16, dl_r.max(1));
+                    write_posting(
+                        &mut cur,
+                        if n == 0 { doc } else { doc - prev },
+                        u32::from(tf),
+                        dl,
+                    );
+                    (prev, n, md, mtf, mdl, ttf, tdl) = (
+                        doc,
+                        n + 1,
+                        doc,
+                        mtf.max(tf),
+                        mdl.min(dl),
+                        ttf.max(tf),
+                        tdl.min(dl),
+                    );
+                    if n == POSTINGS_BLOCK_DOCS {
+                        close_blk(&mut dir, &mut blocks, &mut cur, md, mtf, mdl);
+                        (n, md, mtf, mdl) = (0, 0, 0, u32::MAX);
                     }
                 }
-                heads[ri] = read_run_head(&mut rrs[ri])?;
-                if let Some((ref nt, _, _, _)) = heads[ri] {
-                    heap.push(Reverse((nt.clone(), ri)));
+                MergeEv::End(term, df_total, df_public) => {
+                    if n > 0 {
+                        close_blk(&mut dir, &mut blocks, &mut cur, md, mtf, mdl);
+                    }
+                    dir.extend_from_slice(&crc32c(&dir).to_le_bytes());
+                    let postings_rel_off = poff;
+                    post_w.write_all(&dir)?;
+                    post_w.write_all(&blocks)?;
+                    poff += (dir.len() + blocks.len()) as u64;
+                    blk.push((
+                        String::from_utf8_lossy(term).into_owned(),
+                        TermMeta {
+                            df_total,
+                            df_public,
+                            max_tf: ttf,
+                            min_dl: tdl.max(1),
+                            postings_rel_off,
+                            block_count: df_total.div_ceil(POSTINGS_BLOCK_DOCS as u32),
+                        },
+                    ));
+                    if blk.len() == TERM_BLOCK_SIZE {
+                        flush_dict(&mut dw, &mut doff, &mut fence, &mut blk)?;
+                    }
+                    dir.clear();
+                    blocks.clear();
+                    cur.clear();
+                    (n, prev, md, mtf, mdl, ttf, tdl) = (0, 0, 0, 0, u32::MAX, 0, u32::MAX);
                 }
             }
-            if sort_title {
-                title_buf.sort_unstable_by_key(|&(d, _, _)| d);
-                for &(d, tf, dl) in &title_buf {
-                    emit(d, tf, dl);
-                }
-            }
-            if n > 0 {
-                close_blk(&mut dir, &mut blocks, &mut cur, md, mtf, mdl);
-            }
-            dir.extend_from_slice(&crc32c(&dir).to_le_bytes());
-            let postings_rel_off = poff;
-            post_w.write_all(&dir)?;
-            post_w.write_all(&blocks)?;
-            poff += (dir.len() + blocks.len()) as u64;
-            blk.push((
-                String::from_utf8_lossy(&term).into_owned(),
-                TermMeta {
-                    df_total,
-                    df_public,
-                    max_tf: ttf,
-                    min_dl: tdl.max(1),
-                    postings_rel_off,
-                    block_count: df_total.div_ceil(POSTINGS_BLOCK_DOCS as u32),
-                },
-            ));
-            if blk.len() == TERM_BLOCK_SIZE {
-                flush_dict(&mut dw, &mut doff, &mut fence, &mut blk)?;
-            }
-        }
+            Ok(())
+        })?;
         flush_dict(&mut dw, &mut doff, &mut fence, &mut blk)?;
         dw.flush()?;
-        drop(rrs);
-        for old in &self.runs {
-            let _ = fs::remove_file(old);
-        }
         Ok((
             seal_lz4(&fence)?,
             dict,
             doff,
             poff,
             runs_spilled,
-            u32::from(runs_spilled > 0),
+            extra + u32::from(runs_spilled > 0),
         ))
     }
 }
-
+fn write_posting(out: &mut Vec<u8>, d: u32, tf: u32, dl: u32) {
+    write_var_u32(out, d);
+    write_var_u32(out, tf);
+    write_var_u32(out, dl);
+}
+fn write_run_rec(w: &mut impl Write, term: &[u8], df_t: u32, df_p: u32, enc: &[u8]) -> Res<()> {
+    w.write_all(&(term.len() as u16).to_le_bytes())?;
+    w.write_all(term)?;
+    for v in [df_t, df_p, enc.len() as u32] {
+        w.write_all(&v.to_le_bytes())?;
+    }
+    w.write_all(enc)?;
+    Ok(())
+}
+enum MergeEv<'a> {
+    Post(u32, u32, u32),
+    End(&'a [u8], u32, u32),
+}
+fn kway_merge_runs(runs: &[PathBuf], mut on: impl FnMut(MergeEv<'_>) -> Res<()>) -> Res<()> {
+    let (mut rrs, mut heads, mut heap) = (
+        Vec::with_capacity(runs.len()),
+        Vec::with_capacity(runs.len()),
+        BinaryHeap::new(),
+    );
+    for (i, p) in runs.iter().enumerate() {
+        let mut r = BufReader::with_capacity(32 * 1024, File::open(p)?);
+        let rec = read_run_head(&mut r)?;
+        if let Some((ref t, _, _, _)) = rec {
+            heap.push(Reverse((t.clone(), i)));
+        }
+        rrs.push(r);
+        heads.push(rec);
+    }
+    let (mut act, mut raw, mut tbuf) = (Vec::new(), Vec::new(), Vec::new());
+    while let Some(Reverse((term, fi))) = heap.pop() {
+        act.clear();
+        act.push(fi);
+        tbuf.clear();
+        while heap.peek().is_some_and(|Reverse((t, _))| *t == term) {
+            act.push(heap.pop().expect("peek").0.1);
+        }
+        act.sort_unstable();
+        let (sort_t, mut df_t, mut df_p) =
+            (act.len() > 1 && term.first() == Some(&1), 0_u32, 0_u32);
+        for &ri in &act {
+            let (_, cnt, df_pub, plen) = heads[ri].take().expect("active");
+            (df_t, df_p) = (df_t + cnt, df_p + df_pub);
+            raw.resize(plen as usize, 0);
+            rrs[ri].read_exact(&mut raw)?;
+            let (mut pos, mut rp) = (0_usize, 0_u32);
+            for i in 0..cnt {
+                let d = read_var_u32(&raw, &mut pos)?;
+                rp = if i == 0 { d } else { rp + d };
+                let (tf, dl) = (read_var_u32(&raw, &mut pos)?, read_var_u32(&raw, &mut pos)?);
+                if sort_t {
+                    tbuf.push((rp, tf, dl));
+                } else {
+                    on(MergeEv::Post(rp, tf, dl))?;
+                }
+            }
+            heads[ri] = read_run_head(&mut rrs[ri])?;
+            if let Some((ref nt, _, _, _)) = heads[ri] {
+                heap.push(Reverse((nt.clone(), ri)));
+            }
+        }
+        if sort_t {
+            tbuf.sort_unstable_by_key(|&(d, _, _)| d);
+            for &(d, tf, dl) in &tbuf {
+                on(MergeEv::Post(d, tf, dl))?;
+            }
+        }
+        on(MergeEv::End(&term, df_t, df_p))?;
+    }
+    drop(rrs);
+    for old in runs {
+        let _ = fs::remove_file(old);
+    }
+    Ok(())
+}
 fn read_run_head(r: &mut BufReader<File>) -> Res<Option<RunHead>> {
     let mut lb = [0_u8; 2];
     match r.read_exact(&mut lb) {
@@ -841,7 +933,6 @@ fn read_run_head(r: &mut BufReader<File>) -> Res<Option<RunHead>> {
     r.read_exact(&mut m)?;
     Ok(Some((term, u32_le(&m, 0), u32_le(&m, 4), u32_le(&m, 8))))
 }
-
 fn flush_dict(
     dw: &mut BufWriter<File>,
     doff: &mut u64,
@@ -857,7 +948,6 @@ fn flush_dict(
     }
     Ok(())
 }
-
 fn close_blk(
     dir: &mut Vec<u8>,
     blocks: &mut Vec<u8>,
@@ -891,17 +981,18 @@ impl SegmentBuilder {
     /// Creates a new streaming segment builder targeting `out_dir`.
     pub fn new(out_dir: impl AsRef<Path>, opts: SegmentBuildOptions) -> Res<Self> {
         let out_dir = out_dir.as_ref().to_path_buf();
-        fs::create_dir_all(&out_dir)?;
+        create_dir_0700(&out_dir)?;
         let ns = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_nanos());
-        let tmp = out_dir.join(format!(".bm25-build-{}-{ns}", std::process::id()));
-        fs::create_dir_all(&tmp)?;
+        let seq = BUILD_SEQ.fetch_add(1, AtomicOrdering::Relaxed);
+        let tmp = out_dir.join(format!(".bm25-build-{}-{ns}-{seq}", std::process::id()));
+        create_dir_0700(&tmp)?;
         let seg_p = tmp.join("seg.tmp");
         Ok(Self {
             out_dir,
             hw: HashWriter(
-                BufWriter::with_capacity(256 * 1024, File::create(&seg_p)?),
+                BufWriter::with_capacity(256 * 1024, create_file_0600(&seg_p)?),
                 Sha256::new(),
                 0,
             ),
@@ -1011,7 +1102,8 @@ impl SegmentBuilder {
             .into_inner()
             .map_err(|e| IndexError::io(e.to_string()))?
             .sync_all()?;
-        let segment_file = format!("bm25-{epoch:020}.seg");
+        let seq = BUILD_SEQ.fetch_add(1, AtomicOrdering::Relaxed);
+        let segment_file = format!("bm25-{epoch:020}-{seq}.seg");
         fs::rename(&self.seg_p, self.out_dir.join(&segment_file))?;
         sync_dir(&self.out_dir)?;
         let manifest = CurrentManifest {
@@ -1041,7 +1133,6 @@ impl SegmentBuilder {
         })
     }
 }
-
 fn read_at_vec(file: &File, offset: u64, len: usize) -> Res<Vec<u8>> {
     let mut buf = vec![0_u8; len];
     file.read_exact_at(&mut buf, offset).map_err(|e| {

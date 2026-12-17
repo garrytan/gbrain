@@ -565,6 +565,21 @@ struct QueryReport {
     query_vm_hwm_mib: f64,
 }
 
+fn prepare_bench_dir(dir: &PathBuf) {
+    let marker = dir.join(".gbrain-bench-marker");
+    if dir.exists() {
+        let non_empty = fs::read_dir(dir).is_ok_and(|mut rd| rd.next().is_some());
+        assert!(
+            !non_empty || marker.exists(),
+            "refusing to wipe non-empty directory without .gbrain-bench-marker: {}",
+            dir.display()
+        );
+        let _ = fs::remove_dir_all(dir);
+    }
+    fs::create_dir_all(dir).unwrap();
+    fs::write(marker, b"gbrain-bench").unwrap();
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let mode = args.get(1).map_or("build", String::as_str);
@@ -577,8 +592,7 @@ fn main() {
         let chunks: u32 = args.get(3).and_then(|s| s.parse().ok()).unwrap_or(200_000);
         let budget_mib: usize = args.get(4).and_then(|s| s.parse().ok()).unwrap_or(12);
         let budget_bytes = budget_mib.max(1) * 1024 * 1024;
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
+        prepare_bench_dir(&dir);
 
         let storage = Arc::new(Storage::open(&dir, StoreOpen::default()).unwrap());
         let mut rng = Rng(280_467);
@@ -788,8 +802,7 @@ fn main() {
         let chunks: u32 = args.get(3).and_then(|s| s.parse().ok()).unwrap_or(200_000);
         let budget_mib: usize = args.get(4).and_then(|s| s.parse().ok()).unwrap_or(12);
         let budget_bytes = budget_mib.max(1) * 1024 * 1024;
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
+        prepare_bench_dir(&dir);
 
         let sampler = PeakSampler::start();
         let t0 = Instant::now();

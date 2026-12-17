@@ -9,11 +9,11 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use std::thread::{self, JoinHandle};
 
-use gbrain_next_domain::{AccessScope, AclRef};
+use gbrain_next_domain::{AccessScope, AclRef, PageId, SourceNamespace};
 use gbrain_next_storage::{
     CHUNKS, ChunkRow, CommitReceipt, INDEX_LOG, IndexLogEntry, IndexLogOpKind, META_SCHEMA,
-    PAGE_BODIES, PAGE_META, POLICY_SETS, PageMetaRow, PolicyKey, STORE_FILE_NAME, Storage,
-    WriteBatch, hydrate_body_range,
+    OpenMode, PAGE_BODIES, PAGE_META, POLICY_SETS, PageMetaRow, PolicyKey, STORE_FILE_NAME,
+    Storage, StorageError, WriteBatch, hydrate_body_range,
 };
 use redb::{
     Builder, ConcurrencyMode, ReadOnlyDatabase, ReadTransaction, ReadableDatabase, ReadableTable,
@@ -22,6 +22,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::acl::{
     LivePageMeta, QueryAclFilter, is_policy_public_world, load_live_acls_and_policies,
+    patch_live_acls_and_policies,
 };
 use crate::error::IndexError;
 use crate::search::{
@@ -31,6 +32,7 @@ use crate::search::{
 use crate::segment::{
     Bm25Segment, CURRENT_MANIFEST_FILE, CurrentManifest, DEFAULT_RUN_BUDGET_BYTES,
     SegmentBuildOptions, SegmentBuildReceipt, SegmentBuilder, SegmentIntegrityReport,
+    sweep_orphan_files,
 };
 
 /// Default automatic compaction trigger: 25,000 chunks in `INDEX_LOG` (Draft 3 `a12 F2`).
@@ -41,7 +43,6 @@ pub const DEFAULT_COMPACT_BYTES_THRESHOLD: u64 = 64 * 1024 * 1024;
 pub const DEFAULT_REDB_READ_CACHE_BYTES: usize = 8 * 1024 * 1024;
 /// Maximum lock-free seqlock retries before bounded `RwLock` fallback (`a11 F4`).
 pub const MAX_SEQLOCK_RETRIES: usize = 3;
-
 type Res<T> = Result<T, IndexError>;
 type BasePair = Option<(CurrentManifest, Arc<Bm25Segment>)>;
 fn lm<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -187,10 +188,10 @@ enum RebuildStatus {
     Rebuilding(String),
     FatalCorrupt(String),
 }
-
 struct EngineCore {
     dir: PathBuf,
     storage: Arc<Storage>,
+    read_only: bool,
     ro_db: ReadOnlyDatabase,
     options: IndexOptions,
     write_gate: Mutex<()>,
@@ -225,6 +226,8 @@ impl LexicalIndex {
     /// Opens or attaches a `LexicalIndex` over an open `Storage` directory.
     pub fn open(dir: impl AsRef<Path>, storage: Arc<Storage>, options: IndexOptions) -> Res<Self> {
         let dir = dir.as_ref().to_path_buf();
+        let health = storage.health()?;
+        let read_only = health.mode == OpenMode::ReadOnly;
         let ro_db = Builder::new()
             .set_cache_size(options.redb_read_cache_bytes)
             .set_concurrency_mode(ConcurrencyMode::SingleWriter)
@@ -240,18 +243,27 @@ impl LexicalIndex {
             }
             Ok(Some((m, Arc::new(seg))))
         };
-        let (base, corrupt) = match open_cur() {
+        let (mut base, mut corrupt) = match open_cur() {
             Ok(b) => (b, None),
             Err(IndexError::Rebuilding { message, .. }) => (None, Some(message)),
             Err(e) => return Err(e),
         };
         let rx = ro_db.begin_read()?;
         let (ep, (pols, acls)) = (read_epoch(&rx)?, load_live_acls_and_policies(&rx)?);
-        let base_ep = base.as_ref().map_or(0, |(_, s)| s.header.epoch);
-        let micro: Vec<_> = load_deltas(&rx, base_ep, &acls)?
-            .into_iter()
-            .map(Arc::new)
-            .collect();
+        let (pols, acls) = (Arc::new(pols), Arc::new(acls));
+        let mut base_ep = base.as_ref().map_or(0, |(_, s)| s.header.epoch);
+        if base.is_some() && base_ep > ep {
+            (base, base_ep, corrupt) = (None, 0, Some("CURRENT epoch ahead of store".into()));
+        }
+        let (deltas, contiguous) = load_deltas(&rx, base_ep, ep, &acls)?;
+        if base.is_some() && !contiguous {
+            (base, corrupt) = (None, Some("INDEX_LOG gap after CURRENT".into()));
+        }
+        let micro: Vec<_> = if corrupt.is_some() {
+            Vec::new()
+        } else {
+            deltas.into_iter().map(Arc::new).collect()
+        };
         let need_cold_build = base.is_none() && corrupt.is_none() && ep > 0 && {
             let cov: HashSet<u32> = micro
                 .iter()
@@ -259,11 +271,26 @@ impl LexicalIndex {
                 .collect();
             acls.iter().any(|(s, m)| !m.deleted && !cov.contains(s))
         };
-        let initial = assemble_bundle(ep, base, micro, Arc::new(acls), Arc::new(pols))?;
+        let initial = match assemble_bundle(ep, base, micro, acls.clone(), pols.clone()) {
+            Ok(b) => b,
+            Err(IndexError::Rebuilding { message, .. }) => {
+                corrupt = Some(message);
+                assemble_bundle(ep, None, Vec::new(), acls, pols)?
+            }
+            Err(e) => return Err(e),
+        };
         drop(rx);
+        if !read_only {
+            let active = initial
+                .base_manifest
+                .as_ref()
+                .map(|m| m.segment_file.as_str());
+            sweep_orphan_files(&dir, active);
+        }
         let core = Arc::new(EngineCore {
             dir,
             storage,
+            read_only,
             ro_db,
             options,
             write_gate: Mutex::new(()),
@@ -276,7 +303,7 @@ impl LexicalIndex {
             counters: std::array::from_fn(|_| AtomicU64::new(0)),
             inject_rebuild_failure: AtomicBool::new(false),
         });
-        let bg_compact = (options.compaction_mode == CompactionMode::Background)
+        let bg_compact = (!read_only && options.compaction_mode == CompactionMode::Background)
             .then(|| {
                 let bg = core.clone();
                 thread::Builder::new()
@@ -296,7 +323,9 @@ impl LexicalIndex {
                             }
                             *g = false;
                             drop(g);
-                            let _ = bg.compact_inner(None);
+                            if bg.compact_inner(None, true).is_err() {
+                                thread::sleep(std::time::Duration::from_millis(50));
+                            }
                         }
                     })
             })
@@ -306,11 +335,24 @@ impl LexicalIndex {
             bg_compact: Mutex::new(bg_compact),
             bg_rebuild: Mutex::new(None),
         };
+        if read_only {
+            if let Some(reason) = corrupt {
+                return Err(IndexError::corrupt(format!(
+                    "read-only corrupt index: {reason}"
+                )));
+            }
+            if need_cold_build {
+                return Err(IndexError::Storage(StorageError::ReadOnly {
+                    message: "read-only index requires cold build".into(),
+                }));
+            }
+            return Ok(index);
+        }
         if need_cold_build {
-            let _ = core.compact_inner(None)?;
+            let _ = core.compact_inner(None, false)?;
         } else if let Some(reason) = corrupt {
             if options.corrupt_recovery == CorruptRecoveryPolicy::RebuildSynchronouslyOnOpen {
-                core.compact_inner(None).map_err(|e| {
+                core.compact_inner(None, false).map_err(|e| {
                     let msg = format!("synchronous rebuild failed: {e}");
                     *lm(&core.rebuild_status) = RebuildStatus::FatalCorrupt(msg.clone());
                     IndexError::corrupt(msg)
@@ -322,7 +364,6 @@ impl LexicalIndex {
         }
         Ok(index)
     }
-
     /// Returns a shared reference to the underlying `Storage` handle.
     pub fn storage(&self) -> &Arc<Storage> {
         &self.core.storage
@@ -335,7 +376,6 @@ impl LexicalIndex {
     pub fn snapshot(&self) -> Arc<SnapshotBundle> {
         Arc::clone(&lr(&self.core.snapshot))
     }
-
     /// Returns live concurrency, seqlock, compaction, and rebuild telemetry.
     pub fn stats(&self) -> IndexStats {
         let (s, c) = (self.snapshot(), &self.core.counters);
@@ -351,33 +391,46 @@ impl LexicalIndex {
             pending_index_log_bytes: s.pending_index_log_bytes,
         }
     }
-
     /// Commits a `WriteBatch` to redb, publishes `SnapshotBundle`, and fires auto-compaction if triggered.
     pub fn commit(&self, batch: &WriteBatch) -> Res<CommitReceipt> {
         let r = {
             let (_wg, _pw) = (lm(&self.core.write_gate), lw(&self.core.publish_lock));
             let r = self.core.storage.commit(batch)?;
             if !r.replayed {
-                self.core.sync_locked()?;
+                let _ = self.core.sync_locked();
             }
             r
         };
         if !r.replayed {
-            self.maybe_compact()?;
+            let _ = self.maybe_compact();
         }
         Ok(r)
     }
-
     /// Catches up `SnapshotBundle` with any direct `Storage::commit()` writes in `INDEX_LOG`.
     pub fn sync_from_storage(&self) -> Res<u64> {
         let ep = {
             let (_wg, _pw) = (lm(&self.core.write_gate), lw(&self.core.publish_lock));
-            self.core.sync_locked()?
+            self.core.sync_locked()?.1.epoch
         };
-        self.maybe_compact()?;
+        let _ = self.maybe_compact();
         Ok(ep)
     }
-
+    pub(crate) fn inspect_ingest_state(
+        &self,
+        src: &SourceNamespace,
+    ) -> Res<(u64, u64, HashMap<String, PageId>)> {
+        let rx = self.core.ro_db.begin_read()?;
+        let top_chunk = rx.open_table(CHUNKS)?.last()?.map_or(0, |(k, _)| k.value());
+        let (mut top_page, mut own) = (0_u64, HashMap::new());
+        for item in rx.open_table(PAGE_META)?.iter()? {
+            let row = PageMetaRow::decode(item?.1.value())?;
+            top_page = top_page.max(row.page_id.get());
+            if row.source_id == *src {
+                own.insert(row.slug.as_str().to_owned(), row.page_id);
+            }
+        }
+        Ok((top_page, top_chunk, own))
+    }
     /// Executes an authorized search on a pinned epoch-matched (`ReadTransaction`, `SnapshotBundle`).
     pub fn search(&self, req: &SearchRequest, scope: &AccessScope) -> Res<SearchResponse> {
         let (rx, b) = self.core.pin_snapshot()?;
@@ -393,28 +446,36 @@ impl LexicalIndex {
             scope,
             degraded_notice: None,
         };
-        match execute_pinned_search(inp) {
+        let out = match execute_pinned_search(inp) {
+            Err(IndexError::Rebuilding { message, .. }) if self.core.read_only => {
+                Err(IndexError::corrupt(message))
+            }
             Err(IndexError::Rebuilding { message, .. }) => {
                 self.spawn_rebuild(&message);
                 Err(IndexError::rebuilding(message))
             }
             other => other,
+        };
+        if self.core.read_only {
+            let _ = self.core.storage.health()?;
         }
+        out
     }
-
     /// Executes watermarked compaction at current epoch `E_c`.
     pub fn compact(&self) -> Res<CompactionReceipt> {
-        self.core.compact_inner(None)
+        self.core
+            .compact_inner(None, false)?
+            .ok_or_else(|| IndexError::io("unexpected empty manual compaction"))
     }
-
     /// Executes watermarked compaction invoking `before_publish(E_c)` between `CURRENT`+fsync and swap.
     pub fn compact_with_hook<F: FnOnce(u64) + Send + 'static>(
         &self,
         before_publish: F,
     ) -> Res<CompactionReceipt> {
-        self.core.compact_inner(Some(Box::new(before_publish)))
+        self.core
+            .compact_inner(Some(Box::new(before_publish)), false)?
+            .ok_or_else(|| IndexError::io("unexpected empty manual compaction"))
     }
-
     /// Runs full offline integrity verification (streaming SHA-256 + every CRC32C block).
     pub fn verify_integrity(&self) -> Res<SegmentIntegrityReport> {
         let b = self.snapshot();
@@ -426,7 +487,6 @@ impl LexicalIndex {
             )),
         }
     }
-
     /// Advises the OS to evict cached pages of the active base segment.
     pub fn evict_segment_page_cache(&self) -> Res<()> {
         if let Some(ref seg) = self.snapshot().base_seg {
@@ -434,31 +494,25 @@ impl LexicalIndex {
         }
         Ok(())
     }
-
     /// Waits for any in-flight async corrupt-segment rebuild thread to finish.
     pub fn wait_for_rebuild(&self) {
         if let Some(h) = lm(&self.bg_rebuild).take() {
             let _ = h.join();
         }
     }
-
     /// Arms or disarms deterministic rebuild failure injection (for testing fatal `rust_index_corrupt`).
     pub fn set_inject_rebuild_failure(&self, enabled: bool) {
         self.core
             .inject_rebuild_failure
             .store(enabled, Ordering::Release);
     }
-
     fn maybe_compact(&self) -> Res<()> {
-        let (s, o) = (self.snapshot(), self.core.options);
-        if s.pending_index_log_chunks < o.compact_chunk_threshold
-            && s.pending_index_log_bytes < o.compact_bytes_threshold
-        {
+        if self.core.read_only || !self.core.above_compact_threshold() {
             return Ok(());
         }
-        match o.compaction_mode {
+        match self.core.options.compaction_mode {
             CompactionMode::OpportunisticInline => {
-                let _ = self.core.compact_inner(None)?;
+                let _ = self.core.compact_inner(None, true)?;
             }
             CompactionMode::Background => {
                 *lm(&self.core.bg_notify.0) = true;
@@ -468,11 +522,16 @@ impl LexicalIndex {
         }
         Ok(())
     }
-
     fn spawn_rebuild(&self, reason: &str) {
+        if self.core.read_only {
+            return;
+        }
         {
             let mut st = lm(&self.core.rebuild_status);
-            if matches!(*st, RebuildStatus::Rebuilding(_)) {
+            if matches!(
+                *st,
+                RebuildStatus::Rebuilding(_) | RebuildStatus::FatalCorrupt(_)
+            ) {
                 return;
             }
             *st = RebuildStatus::Rebuilding(reason.to_owned());
@@ -482,9 +541,9 @@ impl LexicalIndex {
         }
         self.wait_for_rebuild();
         let core = self.core.clone();
-        *lm(&self.bg_rebuild) = thread::Builder::new()
+        match thread::Builder::new()
             .name("gbrain-bm25-rebuild".into())
-            .spawn(move || match core.compact_inner(None) {
+            .spawn(move || match core.compact_inner(None, false) {
                 Ok(_) => {
                     *lm(&core.rebuild_status) = RebuildStatus::Ready;
                     core.counters[3].fetch_add(1, Ordering::Relaxed);
@@ -493,8 +552,13 @@ impl LexicalIndex {
                     *lm(&core.rebuild_status) =
                         RebuildStatus::FatalCorrupt(format!("index rebuild failed: {e}"));
                 }
-            })
-            .ok();
+            }) {
+            Ok(h) => *lm(&self.bg_rebuild) = Some(h),
+            Err(e) => {
+                *lm(&self.core.rebuild_status) =
+                    RebuildStatus::FatalCorrupt(format!("rebuild spawn failed: {e}"));
+            }
+        }
     }
 }
 
@@ -511,8 +575,13 @@ impl Drop for LexicalIndex {
 }
 
 impl EngineCore {
+    fn above_compact_threshold(&self) -> bool {
+        let s = lr(&self.snapshot);
+        s.pending_index_log_chunks >= self.options.compact_chunk_threshold
+            || s.pending_index_log_bytes >= self.options.compact_bytes_threshold
+    }
     fn pin_snapshot(&self) -> Res<(ReadTransaction, Arc<SnapshotBundle>)> {
-        if self.storage.is_poisoned() {
+        if self.read_only || self.storage.is_poisoned() {
             let _ = self.storage.health()?;
         }
         match &*lm(&self.rebuild_status) {
@@ -528,52 +597,93 @@ impl EngineCore {
             }
             thread::yield_now();
         }
-        loop {
-            let need_sync = {
-                let _pin = lr(&self.publish_lock);
-                let (rx, b) = (self.ro_db.begin_read()?, Arc::clone(&lr(&self.snapshot)));
-                let ep = read_epoch(&rx)?;
-                if ep == b.epoch {
-                    self.counters[1].fetch_add(1, Ordering::Relaxed);
-                    return Ok((rx, b));
-                }
-                ep > b.epoch
-            };
-            if need_sync {
-                let (_wg, _pw) = (lm(&self.write_gate), lw(&self.publish_lock));
-                let _ = self.sync_locked()?;
-            } else {
-                thread::yield_now();
+        {
+            let _pin = lr(&self.publish_lock);
+            let (rx, b) = (self.ro_db.begin_read()?, Arc::clone(&lr(&self.snapshot)));
+            let ep = read_epoch(&rx)?;
+            if ep == b.epoch {
+                self.counters[1].fetch_add(1, Ordering::Relaxed);
+                return Ok((rx, b));
+            }
+            if ep < b.epoch {
+                return Err(IndexError::corrupt("store epoch moved backward"));
             }
         }
+        let (_wg, _pw) = (lm(&self.write_gate), lw(&self.publish_lock));
+        self.counters[1].fetch_add(1, Ordering::Relaxed);
+        self.sync_locked()
     }
-
-    fn sync_locked(&self) -> Res<u64> {
+    fn sync_locked(&self) -> Res<(ReadTransaction, Arc<SnapshotBundle>)> {
         let rx = self.ro_db.begin_read()?;
         let (ep, prev) = (read_epoch(&rx)?, Arc::clone(&lr(&self.snapshot)));
-        if ep <= prev.epoch {
-            return Ok(prev.epoch);
+        if ep < prev.epoch {
+            return Err(IndexError::corrupt("store epoch moved backward"));
         }
-        let (pols, acls) = load_live_acls_and_policies(&rx)?;
-        let mut micro = prev.micro_segs.clone();
-        micro.extend(
-            load_deltas(&rx, prev.epoch, &acls)?
-                .into_iter()
-                .map(Arc::new),
-        );
+        if ep == prev.epoch {
+            return Ok((rx, prev));
+        }
+        let raw = read_raw_deltas(&rx, prev.epoch)?;
         let base = prev.base_manifest.clone().zip(prev.base_seg.clone());
-        let next = assemble_bundle(ep, base, micro, Arc::new(acls), Arc::new(pols))?;
-        *lw(&self.snapshot) = Arc::new(next);
-        Ok(ep)
+        let next = if is_contiguous(&raw, prev.epoch, ep) {
+            let mut slots: Vec<u32> = raw
+                .iter()
+                .flat_map(|(e, _)| e.mutations.iter().map(|m| m.dense_slot))
+                .collect();
+            slots.sort_unstable();
+            slots.dedup();
+            let (pols, acls) =
+                patch_live_acls_and_policies(&rx, &prev.policy_sets, &prev.live_page_acls, &slots)?;
+            let added: Vec<_> = hydrate_deltas(&rx, raw, &acls)?
+                .into_iter()
+                .map(Arc::new)
+                .collect();
+            let mut micro = prev.micro_segs.clone();
+            micro.extend(added.iter().cloned());
+            let tombs = Arc::new(
+                prev.tombstones
+                    .extend_with(prev.base_seg.as_deref(), &slots)?,
+            );
+            let ov = Arc::new(prev.micro_overlay.extend_with(&added));
+            Arc::new(build_bundle(
+                ep,
+                base,
+                micro,
+                ov,
+                tombs,
+                Arc::new(acls),
+                Arc::new(pols),
+            ))
+        } else {
+            let (pols, acls) = load_live_acls_and_policies(&rx)?;
+            let (deltas, _) = load_deltas(&rx, prev.base_epoch, ep, &acls)?;
+            let micro = deltas.into_iter().map(Arc::new).collect();
+            Arc::new(assemble_bundle(
+                ep,
+                base,
+                micro,
+                Arc::new(acls),
+                Arc::new(pols),
+            )?)
+        };
+        *lw(&self.snapshot) = Arc::clone(&next);
+        Ok((rx, next))
     }
-
     fn compact_inner(
         &self,
         before_publish: Option<Box<dyn FnOnce(u64) + Send>>,
-    ) -> Res<CompactionReceipt> {
+        auto_triggered: bool,
+    ) -> Res<Option<CompactionReceipt>> {
+        if self.read_only {
+            return Err(IndexError::Storage(StorageError::ReadOnly {
+                message: "cannot compact ReadOnly LexicalIndex".into(),
+            }));
+        }
         let _cg = lm(&self.compact_gate);
         if self.storage.is_poisoned() {
             let _ = self.storage.health()?;
+        }
+        if auto_triggered && !self.above_compact_threshold() {
+            return Ok(None);
         }
         if self.inject_rebuild_failure.load(Ordering::Acquire) {
             return Err(IndexError::io("injected rebuild failure"));
@@ -595,27 +705,28 @@ impl EngineCore {
         }
         let (latest_epoch, preserved_micro_epochs, old_file) = {
             let (_wg, _pw) = (lm(&self.write_gate), lw(&self.publish_lock));
-            let _ = self.sync_locked()?;
-            let prev = Arc::clone(&lr(&self.snapshot));
-            let old = prev.base_manifest.as_ref().map(|m| m.segment_file.clone());
-            let retained: Vec<_> = prev
-                .micro_segs
-                .iter()
-                .filter(|m| m.epoch > cutoff)
-                .cloned()
+            let old = lr(&self.snapshot)
+                .base_manifest
+                .as_ref()
+                .map(|m| m.segment_file.clone());
+            let rx = self.ro_db.begin_read()?;
+            let latest = read_epoch(&rx)?.max(cutoff);
+            let (pols, acls) = load_live_acls_and_policies(&rx)?;
+            let retained: Vec<_> = load_deltas(&rx, cutoff, latest, &acls)?
+                .0
+                .into_iter()
+                .map(Arc::new)
                 .collect();
-            let (preserved, latest) = (
-                retained.iter().map(|m| m.epoch).collect(),
-                prev.epoch.max(cutoff),
-            );
+            let preserved = retained.iter().map(|m| m.epoch).collect();
             let next = assemble_bundle(
                 latest,
                 Some((build.manifest.clone(), new_seg)),
                 retained,
-                prev.live_page_acls.clone(),
-                prev.policy_sets.clone(),
+                Arc::new(acls),
+                Arc::new(pols),
             )?;
             *lw(&self.snapshot) = Arc::new(next);
+            *lm(&self.rebuild_status) = RebuildStatus::Ready;
             (latest, preserved, old)
         };
         let pruned_index_log_entries = self.storage.prune_index_log_up_to(cutoff)?;
@@ -626,50 +737,58 @@ impl EngineCore {
             let _ = fs::remove_file(self.dir.join(old_file.unwrap()));
         }
         self.counters[2].fetch_add(1, Ordering::Relaxed);
-        Ok(CompactionReceipt {
+        Ok(Some(CompactionReceipt {
             cutoff_epoch: cutoff,
             latest_epoch,
             pruned_index_log_entries,
             preserved_micro_epochs,
             build,
-        })
+        }))
     }
 }
-
-fn assemble_bundle(
+fn build_bundle(
     epoch: u64,
     base: BasePair,
     micro_segs: Vec<Arc<EpochMicroDelta>>,
+    micro_overlay: Arc<MicroOverlay>,
+    tombstones: Arc<BaseTombstoneStats>,
     live_page_acls: Arc<HashMap<u32, LivePageMeta>>,
     policy_sets: Arc<HashMap<AclRef, PolicyKey>>,
-) -> Res<SnapshotBundle> {
+) -> SnapshotBundle {
     let (base_manifest, base_seg) = base.map_or((None, None), |(m, s)| (Some(m), Some(s)));
-    let tomb: HashSet<u32> = micro_segs
-        .iter()
-        .flat_map(|m| m.mutated_slots.iter().copied())
-        .chain(
-            live_page_acls
-                .iter()
-                .filter(|(_, m)| m.deleted)
-                .map(|(&s, _)| s),
-        )
-        .collect();
-    let tombstones = Arc::new(BaseTombstoneStats::compute(base_seg.as_deref(), tomb)?);
-    Ok(SnapshotBundle {
+    SnapshotBundle {
         epoch,
         base_epoch: base_seg.as_ref().map_or(0, |s| s.header.epoch),
         base_seg,
         base_manifest,
         pending_index_log_chunks: micro_segs.iter().map(|m| m.chunk_count).sum(),
         pending_index_log_bytes: micro_segs.iter().map(|m| m.approx_log_bytes).sum(),
-        micro_overlay: Arc::new(MicroOverlay::from_deltas(&micro_segs)),
         micro_segs,
+        micro_overlay,
         tombstones,
         live_page_acls,
         policy_sets,
-    })
+    }
 }
-
+fn assemble_bundle(
+    epoch: u64,
+    base: BasePair,
+    micro: Vec<Arc<EpochMicroDelta>>,
+    acls: Arc<HashMap<u32, LivePageMeta>>,
+    pols: Arc<HashMap<AclRef, PolicyKey>>,
+) -> Res<SnapshotBundle> {
+    let tomb: HashSet<u32> = micro
+        .iter()
+        .flat_map(|m| m.mutated_slots.iter().copied())
+        .chain(acls.iter().filter(|(_, m)| m.deleted).map(|(&s, _)| s))
+        .collect();
+    let ts = Arc::new(BaseTombstoneStats::compute(
+        base.as_ref().map(|(_, s)| s.as_ref()),
+        tomb,
+    )?);
+    let ov = Arc::new(MicroOverlay::from_deltas(&micro));
+    Ok(build_bundle(epoch, base, micro, ov, ts, acls, pols))
+}
 fn read_epoch(rx: &ReadTransaction) -> Res<u64> {
     let tbl = rx.open_table(META_SCHEMA)?;
     let Some(g) = tbl.get("counters")? else {
@@ -680,29 +799,43 @@ fn read_epoch(rx: &ReadTransaction) -> Res<u64> {
         .and_then(|v| v.get("epoch")?.as_u64())
         .ok_or_else(|| IndexError::corrupt("corrupt META_SCHEMA counters"))
 }
-
-fn load_deltas(
+fn read_raw_deltas(rx: &ReadTransaction, after_ep: u64) -> Res<Vec<(IndexLogEntry, u64)>> {
+    let mut out = Vec::new();
+    for item in rx
+        .open_table(INDEX_LOG)?
+        .range(after_ep.saturating_add(1)..)?
+    {
+        let raw = item?.1.value().to_vec();
+        out.push((IndexLogEntry::decode(&raw)?, raw.len() as u64));
+    }
+    Ok(out)
+}
+fn is_contiguous(entries: &[(IndexLogEntry, u64)], after_ep: u64, target_ep: u64) -> bool {
+    entries.len() as u64 == target_ep.saturating_sub(after_ep)
+        && entries
+            .iter()
+            .enumerate()
+            .all(|(i, (e, _))| e.epoch == after_ep + 1 + i as u64)
+}
+fn hydrate_deltas(
     rx: &ReadTransaction,
-    after_ep: u64,
+    entries: Vec<(IndexLogEntry, u64)>,
     live: &HashMap<u32, LivePageMeta>,
 ) -> Res<Vec<EpochMicroDelta>> {
-    let (log_t, ch_t, bod_t, mut out) = (
-        rx.open_table(INDEX_LOG)?,
+    let (ch_t, bod_t, mut out) = (
         rx.open_table(CHUNKS)?,
         rx.open_table(PAGE_BODIES)?,
-        Vec::new(),
+        Vec::with_capacity(entries.len()),
     );
-    for item in log_t.range(after_ep.saturating_add(1)..)? {
-        let raw = item?.1.value().to_vec();
-        let entry = IndexLogEntry::decode(&raw)?;
+    for (entry, approx_log_bytes) in entries {
         let (mut mutated_slots, mut upserted_pages, mut chunk_count) =
             (Vec::with_capacity(entry.mutations.len()), Vec::new(), 0_u64);
         for m in entry.mutations {
             mutated_slots.push(m.dense_slot);
-            if m.kind != IndexLogOpKind::UpsertPage {
-                continue;
-            }
-            let Some(meta) = live.get(&m.dense_slot).filter(|x| !x.deleted) else {
+            let Some(meta) = (m.kind == IndexLogOpKind::UpsertPage)
+                .then(|| live.get(&m.dense_slot).filter(|x| !x.deleted))
+                .flatten()
+            else {
                 continue;
             };
             let Some(bg) = bod_t.get(m.dense_slot)? else {
@@ -710,16 +843,15 @@ fn load_deltas(
             };
             let mut chunks = Vec::with_capacity(m.chunk_ids.len());
             for cid in m.chunk_ids {
-                let Some(cg) = ch_t.get(cid.get())? else {
-                    continue;
-                };
-                let cr = ChunkRow::decode(cg.value())?;
-                if cr.dense_slot == m.dense_slot {
-                    chunks.push((
-                        cid.get(),
-                        hydrate_body_range(bg.value(), cr.byte_start, cr.byte_end)?.0,
-                    ));
-                    chunk_count += 1;
+                if let Some(cg) = ch_t.get(cid.get())? {
+                    let cr = ChunkRow::decode(cg.value())?;
+                    if cr.dense_slot == m.dense_slot {
+                        chunks.push((
+                            cid.get(),
+                            hydrate_body_range(bg.value(), cr.byte_start, cr.byte_end)?.0,
+                        ));
+                        chunk_count += 1;
+                    }
                 }
             }
             upserted_pages.push(EpochPageDelta {
@@ -733,24 +865,30 @@ fn load_deltas(
             epoch: entry.epoch,
             mutated_slots,
             upserted_pages,
-            approx_log_bytes: raw.len() as u64,
+            approx_log_bytes,
             chunk_count,
         });
     }
     Ok(out)
 }
-
+fn load_deltas(
+    rx: &ReadTransaction,
+    after_ep: u64,
+    target_ep: u64,
+    live: &HashMap<u32, LivePageMeta>,
+) -> Res<(Vec<EpochMicroDelta>, bool)> {
+    let raw = read_raw_deltas(rx, after_ep)?;
+    let ok = is_contiguous(&raw, after_ep, target_ep);
+    Ok((hydrate_deltas(rx, raw, live)?, ok))
+}
 fn stream_build_segment(
     dir: &Path,
     rx: &ReadTransaction,
     cutoff: u64,
     run_budget_bytes: usize,
 ) -> Res<SegmentBuildReceipt> {
-    let (mut b, mut pub_pols, mut live) = (
-        SegmentBuilder::new(dir, SegmentBuildOptions { run_budget_bytes })?,
-        HashSet::new(),
-        HashMap::new(),
-    );
+    let mut b = SegmentBuilder::new(dir, SegmentBuildOptions { run_budget_bytes })?;
+    let (mut pub_pols, mut live) = (HashSet::new(), HashMap::new());
     for item in rx.open_table(POLICY_SETS)?.iter()? {
         let (k, v) = item?;
         if is_policy_public_world(&PolicyKey::decode(v.value())?) {
@@ -760,20 +898,16 @@ fn stream_build_segment(
     for item in rx.open_table(PAGE_META)?.iter()? {
         let row = PageMetaRow::decode(item?.1.value())?;
         if row.deleted_at_us.is_none() {
-            let is_pub = pub_pols.contains(&row.acl_ref);
-            live.insert(row.dense_slot, is_pub);
-            let _ = b.add_title(row.dense_slot, is_pub, row.title.as_str())?;
+            let ip = pub_pols.contains(&row.acl_ref);
+            live.insert(row.dense_slot, ip);
+            let _ = b.add_title(row.dense_slot, ip, row.title.as_str())?;
         }
     }
-    let (ch_t, bod_t, mut cached) = (
-        rx.open_table(CHUNKS)?,
-        rx.open_table(PAGE_BODIES)?,
-        None::<(u32, Vec<u8>)>,
-    );
-    for item in ch_t.iter()? {
+    let (bod_t, mut cached) = (rx.open_table(PAGE_BODIES)?, None::<(u32, Vec<u8>)>);
+    for item in rx.open_table(CHUNKS)?.iter()? {
         let (k, v) = item?;
         let cr = ChunkRow::decode(v.value())?;
-        let Some(&is_pub) = live.get(&cr.dense_slot) else {
+        let Some(&ip) = live.get(&cr.dense_slot) else {
             continue;
         };
         if cached.as_ref().is_none_or(|(s, _)| *s != cr.dense_slot) {
@@ -784,7 +918,7 @@ fn stream_build_segment(
         }
         let txt =
             hydrate_body_range(&cached.as_ref().expect("set").1, cr.byte_start, cr.byte_end)?.0;
-        let _ = b.add_chunk(k.value(), cr.dense_slot, is_pub, &txt)?;
+        let _ = b.add_chunk(k.value(), cr.dense_slot, ip, &txt)?;
     }
     b.finish(cutoff, true)
 }

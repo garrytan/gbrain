@@ -2,13 +2,17 @@
 //! `H4` sectioning, CJK-aware chunking, wiki-link extraction, canonical `## Facts` prose fence
 //! parsing (distinct from `GST-7000` `M2a-4` tables), and `W34` Axis-1/Axis-2 receipts.
 
-use std::collections::{HashMap, HashSet};
-use std::fs;
+use std::collections::HashSet;
+use std::fs::{self, OpenOptions};
+use std::io::Read;
+#[cfg(unix)]
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use gbrain_next_domain::{
-    ChunkId, PageId, PageSlug, RequestId, SafeText, SourceNamespace, TimestampUs,
+    ChunkId, MEMBER_PAGE_PREFIX, MemberId, PageId, PageReaders, PageSlug, Principal, RequestId,
+    SafeText, SourceNamespace, TimestampUs, normalize_alias,
 };
 use gbrain_next_storage::{
     BatchReceipt, BatchReceiptStatus, ChunkWriteInput, ExtractionLedgerRow, ExtractionStatus,
@@ -28,7 +32,6 @@ pub const DEFAULT_MAX_FILE_BYTES: usize = 4 * 1024 * 1024;
 pub const DEFAULT_INGEST_EXTENSIONS: &[&str] = &[
     "md", "markdown", "txt", "rs", "ts", "tsx", "js", "py", "go", "sql", "toml", "json",
 ];
-
 type Res<T> = Result<T, IndexError>;
 
 /// Provenance tag separating Markdown `## Facts` prose rows from `GST-7000` `M2a-4` tables.
@@ -177,16 +180,17 @@ pub fn ingest_markdown_dir(
     if !root.is_dir() {
         return Err(IndexError::invalid_argument(
             "root_dir",
-            format!("not a directory: {}", root.display()),
+            format!("not a dir: {}", root.display()),
         ));
     }
+    let now = || {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(1, |d| d.as_micros() as i64)
+    };
     let ts = match opts.timestamp_us {
         Some(t) => t,
-        None => TimestampUs::new(
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map_or(1, |d| d.as_micros() as i64),
-        )?,
+        None => TimestampUs::new(now())?,
     };
     let exts: HashSet<String> = opts
         .extensions
@@ -201,13 +205,13 @@ pub fn ingest_markdown_dir(
         .default_policy
         .clone()
         .unwrap_or_else(|| PolicyKey::public_world(src.clone()));
-    let (max_files, max_bytes) = (((MAX_BATCH_OPS - 4) / 2).max(1), (MAX_BATCH_BYTES * 3) / 4);
+    let (max_f, max_b) = (((MAX_BATCH_OPS - 4) / 2).max(1), (MAX_BATCH_BYTES * 3) / 4);
     let (mut batches, mut cur, mut cur_b) = (Vec::new(), Vec::new(), 0_usize);
     for (rel, abs) in files {
         let est = fs::metadata(&abs).map_or(1024, |m| {
             (m.len() as usize).min(opts.max_file_bytes) * 2 + 2048
         });
-        if !cur.is_empty() && (cur.len() >= max_files || cur_b + est >= max_bytes) {
+        if !cur.is_empty() && (cur.len() >= max_f || cur_b + est >= max_b) {
             batches.push(std::mem::take(&mut cur));
             cur_b = 0;
         }
@@ -217,33 +221,25 @@ pub fn ingest_markdown_dir(
     if !cur.is_empty() || batches.is_empty() {
         batches.push(cur);
     }
-
     let expected_batches = batches.len() as u32;
-    let snap = index.snapshot();
-    let (mut existing, mut max_pid) = (HashMap::new(), 0_u64);
-    for m in snap.live_page_acls.values() {
-        max_pid = max_pid.max(m.page_id.get());
-        if !m.deleted && m.source_id == src {
-            existing.insert(m.slug.as_str().to_owned(), m.page_id);
-        }
-    }
-    let (mut next_p, mut next_c) = (
-        opts.starting_page_id.max(max_pid + 1),
-        opts.starting_chunk_id.max(1),
+    let (top_page, top_chunk, mut existing) = index.inspect_ingest_state(&src)?;
+    let (mut seen, mut next_p, mut next_c) = (
+        HashSet::new(),
+        opts.starting_page_id.max(top_page + 1),
+        opts.starting_chunk_id.max(top_chunk + 1).max(1),
     );
-    let (mut extracted_docs, mut failed_docs, mut total_chunks, mut total_links) =
-        (0_u64, 0_u64, 0_u64, 0_u64);
+    let (mut extracted_docs, mut failed_docs, mut total_chunks, mut total_links) = (0, 0, 0, 0);
     let (mut final_epoch, mut prose_facts) = (index.epoch(), Vec::new());
-    let ledger = |doc_id, status, detail: Option<&str>| -> Res<WriteOp> {
+    let mk_led = |doc_id, status, detail: Option<&str>| -> Res<WriteOp> {
+        let detail = detail.map(SafeText::new).transpose()?;
         Ok(WriteOp::RecordExtractionStatus(ExtractionLedgerRow {
             source_id: src.clone(),
             doc_id,
             status,
             updated_at_us: ts,
-            detail: detail.map(SafeText::new).transpose()?,
+            detail,
         }))
     };
-
     for (bi, bfiles) in batches.into_iter().enumerate() {
         let (mut batch_ops, item_count) = (
             Vec::with_capacity(bfiles.len() * 2 + 2),
@@ -258,59 +254,58 @@ pub fn ingest_markdown_dir(
         }
         for (rel, abs) in bfiles {
             let doc_id = SafeText::new(&rel)?;
-            let loaded = fs::read(&abs)
-                .map_err(|_| "io_read_failed")
-                .and_then(|b| {
-                    (b.len() <= opts.max_file_bytes)
-                        .then_some(b)
-                        .ok_or("exceeds max_file_bytes")
-                })
-                .and_then(|b| String::from_utf8(b).map_err(|_| "invalid_utf8"))
-                .and_then(|u| {
-                    let body = normalize_nfc(&u).into_owned();
-                    parse_document(&rel, &body, &src, &base_pol, opts.target_chunk_words, ts)
-                        .map(|p| (body, p))
-                        .map_err(|_| "parse_failed")
-                });
-            let (body, p) = match loaded {
-                Ok(v) => v,
+            let parsed = load_and_parse(&rel, &abs, &src, &base_pol, opts, ts);
+            let (body, p) = match parsed {
+                Ok(v) if seen.insert(v.1.slug.as_str().to_owned()) => v,
+                Ok(_) => {
+                    failed_docs += 1;
+                    batch_ops.push(mk_led(
+                        doc_id,
+                        ExtractionStatus::Failed,
+                        Some("duplicate_slug"),
+                    )?);
+                    continue;
+                }
                 Err(why) => {
                     failed_docs += 1;
-                    batch_ops.push(ledger(doc_id, ExtractionStatus::Failed, Some(why))?);
+                    batch_ops.push(mk_led(doc_id, ExtractionStatus::Failed, Some(why))?);
                     continue;
                 }
             };
             let page_id = if let Some(&id) = existing.get(p.slug.as_str()) {
                 id
             } else {
+                let id = PageId::new(next_p)?;
                 next_p += 1;
-                PageId::new(next_p - 1)?
+                existing.insert(p.slug.as_str().to_owned(), id);
+                id
             };
-            let chunks: Vec<_> = p
-                .chunks
-                .into_iter()
-                .map(|(section_id, byte_start, byte_end, doc_len)| {
-                    let id = next_c;
-                    next_c += 1;
-                    Ok(ChunkWriteInput {
-                        chunk_id: ChunkId::new(id)?,
-                        section_id,
-                        byte_start,
-                        byte_end,
-                        doc_len,
-                    })
-                })
-                .collect::<Res<_>>()?;
+            let mut chunks = Vec::with_capacity(p.chunks.len());
+            for (section_id, byte_start, byte_end, doc_len) in p.chunks {
+                chunks.push(ChunkWriteInput {
+                    chunk_id: ChunkId::new(next_c)?,
+                    section_id,
+                    byte_start,
+                    byte_end,
+                    doc_len,
+                });
+                next_c += 1;
+            }
             total_chunks += chunks.len() as u64;
             total_links += p.links.len() as u64;
             extracted_docs += 1;
             prose_facts.extend(p.prose_facts);
+            let member_owner_id = p
+                .slug
+                .as_str()
+                .strip_prefix(MEMBER_PAGE_PREFIX)
+                .and_then(|id| MemberId::new(id).ok());
             batch_ops.push(WriteOp::UpsertPage(Box::new(PageWriteInput {
                 page_id,
                 source_id: src.clone(),
+                member_owner_id,
                 slug: p.slug,
                 title: p.title,
-                member_owner_id: None,
                 page_type: p.page_type,
                 policy: p.policy,
                 effective_date_us: ts,
@@ -320,7 +315,7 @@ pub fn ingest_markdown_dir(
                 links: p.links,
                 aliases: p.aliases,
             })));
-            batch_ops.push(ledger(doc_id, ExtractionStatus::Extracted, None)?);
+            batch_ops.push(mk_led(doc_id, ExtractionStatus::Extracted, None)?);
         }
         batch_ops.push(WriteOp::RecordBatchReceipt(BatchReceipt {
             source_id: src.clone(),
@@ -339,7 +334,6 @@ pub fn ingest_markdown_dir(
             })?
             .epoch;
     }
-
     Ok(IngestReport {
         source_id: src,
         expected_docs,
@@ -385,7 +379,24 @@ pub fn parse_document(
         }
         policy.is_private |= fm.is_private;
         policy.owner_only |= fm.owner_only;
-        aliases.extend(fm.aliases.into_iter().filter_map(|a| SafeText::new(a).ok()));
+        policy.is_derived |= fm.is_derived;
+        if let Some(readers) = fm.readers
+            && !matches!(policy.page_readers, PageReaders::Nobody)
+        {
+            policy.page_readers = readers;
+        }
+        aliases.extend(
+            fm.aliases
+                .into_iter()
+                .filter(|a| !normalize_alias(a).is_empty())
+                .filter_map(|a| SafeText::new(a).ok()),
+        );
+    }
+    if let Some(mem) = slug.as_str().strip_prefix(MEMBER_PAGE_PREFIX)
+        && matches!(policy.page_readers, PageReaders::Unrestricted)
+    {
+        policy.page_readers = Principal::normalize(&format!("member:{mem}"))
+            .map_or(PageReaders::Nobody, |p| PageReaders::AllowList(vec![p]));
     }
     let fallback = || {
         slug.as_str()
@@ -429,7 +440,6 @@ pub fn parse_document(
 pub fn parse_markdown_sections(body: &str) -> Vec<SectionSpan> {
     split_sections(body, true)
 }
-
 fn split_sections(body: &str, is_md: bool) -> Vec<SectionSpan> {
     const SYMS: &str = "pub fn |fn |pub async fn |async fn |pub struct |struct |pub enum |enum |impl |export function |export async function |function |class |def |func ";
     let (mut starts, mut fence, mut off) = (vec![0_u32], None::<u8>, 0_usize);
@@ -457,7 +467,6 @@ fn split_sections(body: &str, is_md: bool) -> Vec<SectionSpan> {
         })
         .collect()
 }
-
 fn chunk_sections(
     body: &str,
     sections: &[SectionSpan],
@@ -548,20 +557,20 @@ pub fn extract_wiki_links(
 
 /// Parses `GBrain`'s canonical `## Facts` prose fence (kept separate from `GST-7000` `M2a-4` tables).
 pub fn parse_facts_fence(body: &str, page_slug: &PageSlug) -> Vec<ProseFactRow> {
-    let (mut rows, mut fence, mut in_facts) = (Vec::new(), None::<u8>, false);
+    let (mut rows, mut fence, mut in_f) = (Vec::new(), None::<u8>, false);
     for tr in body.lines().map(str::trim) {
         if step_fence(tr, &mut fence) || fence.is_some() {
             continue;
         }
         if tr.ends_with("gbrain:facts:begin -->") {
-            in_facts = true;
+            in_f = true;
             continue;
         }
         if tr.ends_with("gbrain:facts:end -->") {
-            in_facts = false;
+            in_f = false;
             continue;
         }
-        if !in_facts || !tr.starts_with('|') || !tr.ends_with('|') {
+        if !in_f || tr.len() < 2 || !tr.starts_with('|') || !tr.ends_with('|') {
             continue;
         }
         let c: Vec<&str> = tr[1..tr.len() - 1].split('|').map(str::trim).collect();
@@ -571,16 +580,15 @@ pub fn parse_facts_fence(body: &str, page_slug: &PageSlug) -> Vec<ProseFactRow> 
         if c.len() < 10 {
             continue;
         }
-        let struck = c[1].strip_prefix("~~").and_then(|s| s.strip_suffix("~~"));
-        let (claim, active, context) = (
-            struck.unwrap_or(c[1]).trim().to_owned(),
-            struck.is_none(),
+        let st = c[1].strip_prefix("~~").and_then(|s| s.strip_suffix("~~"));
+        let (claim, active, ctx) = (
+            st.unwrap_or(c[1]).trim().to_owned(),
+            st.is_none(),
             c[9].to_owned(),
         );
-        let superseded_by = (!active)
+        let sup = (!active)
             .then(|| {
-                context
-                    .strip_prefix("superseded by #")?
+                ctx.strip_prefix("superseded by #")?
                     .split_whitespace()
                     .next()?
                     .parse()
@@ -599,10 +607,10 @@ pub fn parse_facts_fence(body: &str, page_slug: &PageSlug) -> Vec<ProseFactRow> 
             valid_from: (!c[6].is_empty()).then(|| c[6].into()),
             valid_until: (!c[7].is_empty()).then(|| c[7].into()),
             source: c[8].into(),
-            forgotten: !active && context.starts_with("forgotten:"),
-            context,
+            forgotten: !active && ctx.starts_with("forgotten:"),
+            context: ctx,
             active,
-            superseded_by,
+            superseded_by: sup,
         });
     }
     rows
@@ -615,8 +623,44 @@ struct Frontmatter {
     aliases: Vec<String>,
     is_private: bool,
     owner_only: bool,
+    is_derived: bool,
+    readers: Option<PageReaders>,
 }
-
+fn load_and_parse(
+    rel: &str,
+    abs: &Path,
+    src: &SourceNamespace,
+    pol: &PolicyKey,
+    opts: &IngestOptions,
+    ts: TimestampUs,
+) -> Result<(String, ParsedDocument), &'static str> {
+    let mut oo = OpenOptions::new();
+    oo.read(true);
+    #[cfg(target_os = "linux")]
+    oo.custom_flags(0x20000);
+    #[cfg(target_os = "macos")]
+    oo.custom_flags(0x0100);
+    let f = oo.open(abs).map_err(|_| "io_read_failed")?;
+    let meta = f.metadata().map_err(|_| "io_read_failed")?;
+    if !meta.is_file() {
+        return Err("io_read_failed");
+    }
+    if meta.len() > opts.max_file_bytes as u64 {
+        return Err("exceeds max_file_bytes");
+    }
+    let mut buf = Vec::with_capacity((meta.len() as usize).min(opts.max_file_bytes));
+    f.take(opts.max_file_bytes as u64 + 1)
+        .read_to_end(&mut buf)
+        .map_err(|_| "io_read_failed")?;
+    if buf.len() > opts.max_file_bytes {
+        return Err("exceeds max_file_bytes");
+    }
+    let u = String::from_utf8(buf).map_err(|_| "invalid_utf8")?;
+    let body = normalize_nfc(&u).into_owned();
+    let p = parse_document(rel, &body, src, pol, opts.target_chunk_words, ts)
+        .map_err(|_| "parse_failed")?;
+    Ok((body, p))
+}
 fn yaml_scalar(s: &str) -> String {
     let t = s.trim();
     if let Some(q) = t.chars().next().filter(|&c| c == '"' || c == '\'') {
@@ -644,45 +688,100 @@ fn yaml_scalar(s: &str) -> String {
         .unwrap_or(b.len());
     t[..end].trim().to_owned()
 }
-
+fn parse_readers(raw: &[String], malformed: bool) -> PageReaders {
+    if malformed || raw.is_empty() || raw.len() > 256 {
+        return PageReaders::Nobody;
+    }
+    let mut out = Vec::with_capacity(raw.len());
+    for entry in raw {
+        let Some(p) = Principal::normalize(entry) else {
+            return PageReaders::Nobody;
+        };
+        out.push(p);
+    }
+    out.sort();
+    out.dedup();
+    PageReaders::AllowList(out)
+}
 fn split_frontmatter(body: &str) -> (Option<Frontmatter>, &str) {
+    let body = body.strip_prefix('\u{feff}').unwrap_or(body);
     let mut it = body.split_inclusive('\n');
     let Some(first) = it.next().filter(|l| l.trim() == "---") else {
         return (None, body);
     };
-    let (mut off, mut fm, mut in_aliases) = (first.len(), Frontmatter::default(), false);
+    let (mut off, mut fm, mut list) = (first.len(), Frontmatter::default(), 0_u8);
+    let (mut saw_r, mut bad_r, mut raw_r) = (false, false, Vec::new());
     for line in it {
         off += line.len();
         let tr = line.trim();
         if tr == "---" || tr == "..." {
+            if saw_r {
+                fm.readers = Some(parse_readers(&raw_r, bad_r));
+            }
             return (Some(fm), &body[off..]);
         }
-        if in_aliases {
+        if tr.is_empty() || tr.starts_with('#') {
+            continue;
+        }
+        let ind = line.starts_with([' ', '\t']);
+        if list != 0 {
             if let Some(item) = tr.strip_prefix("- ") {
                 let c = yaml_scalar(item);
-                if !c.is_empty() {
+                if list == 1 && !c.is_empty() {
                     fm.aliases.push(c);
+                } else if list == 2 {
+                    raw_r.push(c);
                 }
                 continue;
             }
-            in_aliases = false;
+            if ind {
+                bad_r |= list == 2;
+                continue;
+            }
+            list = 0;
         }
-        let Some((k, v)) = tr.split_once(':') else {
+        if ind {
+            continue;
+        }
+        let Some((rk, v)) = tr.split_once(':') else {
             continue;
         };
-        let val = yaml_scalar(v);
+        let (key, val) = (yaml_scalar(rk).to_ascii_lowercase(), yaml_scalar(v));
         let low = val.to_ascii_lowercase();
-        let flag = !matches!(low.as_str(), "" | "false" | "no" | "0" | "off");
-        match k.trim().to_ascii_lowercase().as_str() {
+        let nf = !matches!(low.as_str(), "false" | "no" | "0" | "off");
+        let is_pub = matches!(low.as_str(), "public" | "world");
+        match key.as_str() {
             "title" if !val.is_empty() => fm.title = Some(val),
-            "type" if !val.is_empty() => fm.page_type = Some(val),
-            "private" => fm.is_private = flag,
-            "owner_only" => fm.owner_only = flag,
-            "visibility" if !low.is_empty() && low != "public" => {
+            "type" if !val.is_empty() => {
+                fm.is_derived |= matches!(low.as_str(), "atom" | "question" | "concept" | "event");
+                fm.page_type = Some(val);
+            }
+            "private" => fm.is_private |= nf,
+            "owner_only" => (fm.owner_only |= nf, fm.is_private |= nf).0,
+            "visibility" if !is_pub => {
                 fm.is_private = true;
                 fm.owner_only |= matches!(low.as_str(), "owner" | "owner_only");
             }
-            "aliases" if val.is_empty() => in_aliases = true,
+            "access" | "confidentiality" | "privacy" if !is_pub => fm.is_private = true,
+            "derived_from" => fm.is_derived = true,
+            "pinned_question" => (fm.is_derived, fm.is_private) = (true, true),
+            "readable_by" => {
+                saw_r = true;
+                let tv = v.trim();
+                if val.is_empty() {
+                    list = 2;
+                } else if let Some(inner) = tv.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+                    let inner = inner.trim();
+                    if inner.is_empty() {
+                        bad_r = true;
+                    } else {
+                        raw_r.extend(inner.split(',').map(yaml_scalar));
+                    }
+                } else {
+                    raw_r.push(val);
+                }
+            }
+            "aliases" if val.is_empty() => list = 1,
             "aliases" => fm.aliases.extend(
                 val.trim_matches(['[', ']'])
                     .split(',')
@@ -692,9 +791,15 @@ fn split_frontmatter(body: &str) -> (Option<Frontmatter>, &str) {
             _ => {}
         }
     }
-    (None, body)
+    (
+        Some(Frontmatter {
+            is_private: true,
+            readers: Some(PageReaders::Nobody),
+            ..Default::default()
+        }),
+        body,
+    )
 }
-
 fn first_heading(body: &str) -> Option<String> {
     let mut fence = None::<u8>;
     body.lines().map(str::trim).find_map(|tr| {
@@ -704,7 +809,6 @@ fn first_heading(body: &str) -> Option<String> {
             .map(str::to_owned)
     })
 }
-
 fn step_fence(tr: &str, state: &mut Option<u8>) -> bool {
     let ch = if tr.starts_with("```") {
         b'`'
@@ -729,14 +833,25 @@ fn is_atx_heading(tr: &str) -> bool {
             .is_some_and(|&b| b == b' ' || b == b'\t')
 }
 fn strip_md_ext(raw: &str) -> String {
-    let s = raw.replace('\\', "/");
-    s.strip_suffix(".md")
-        .or_else(|| s.strip_suffix(".markdown"))
-        .unwrap_or(&s)
-        .trim_matches('/')
-        .to_owned()
+    let low = raw.replace('\\', "/").to_ascii_lowercase();
+    let base = low
+        .strip_suffix(".md")
+        .or_else(|| low.strip_suffix(".markdown"))
+        .unwrap_or(&low);
+    let ok = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '_' | '.' | '-');
+    let segs: Vec<String> = base
+        .split('/')
+        .map(|s| {
+            s.chars()
+                .map(|c| if ok(c) { c } else { '-' })
+                .collect::<String>()
+                .trim_matches(['-', '.'])
+                .to_owned()
+        })
+        .filter(|s| !s.is_empty())
+        .collect();
+    segs.join("/")
 }
-
 fn collect_files_sorted(
     root: &Path,
     dir: &Path,
@@ -745,28 +860,26 @@ fn collect_files_sorted(
 ) -> Res<()> {
     let mut entries: Vec<_> = fs::read_dir(dir)?.collect::<Result<_, _>>()?;
     entries.sort_by_key(fs::DirEntry::file_name);
-    for entry in entries {
-        let ns = entry.file_name().to_string_lossy().into_owned();
-        if ns.starts_with('.') || matches!(ns.as_str(), "node_modules" | "target" | ".git") {
+    for e in entries {
+        let n = e.file_name().to_string_lossy().into_owned();
+        if n.starts_with('.') || matches!(n.as_str(), "node_modules" | "target" | ".git") {
             continue;
         }
-        let path = entry.path();
-        let meta = fs::symlink_metadata(&path)?;
+        let p = e.path();
+        let meta = fs::symlink_metadata(&p)?;
         if meta.is_dir() {
-            collect_files_sorted(root, &path, exts, out)?;
+            collect_files_sorted(root, &p, exts, out)?;
         } else if meta.is_file()
-            && path
-                .extension()
-                .and_then(|e| e.to_str())
-                .is_some_and(|e| exts.contains(&e.to_ascii_lowercase()))
+            && p.extension()
+                .and_then(|x| x.to_str())
+                .is_some_and(|x| exts.contains(&x.to_ascii_lowercase()))
         {
-            out.push((
-                path.strip_prefix(root)
-                    .unwrap_or(&path)
-                    .to_string_lossy()
-                    .replace('\\', "/"),
-                path,
-            ));
+            let rel = p
+                .strip_prefix(root)
+                .unwrap_or(&p)
+                .to_string_lossy()
+                .replace('\\', "/");
+            out.push((rel, p));
         }
     }
     Ok(())

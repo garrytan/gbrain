@@ -15,7 +15,6 @@ pub const DEFAULT_REBUILD_RETRY_AFTER_MS: u32 = 250;
 pub const DEFAULT_REBUILD_MAX_RETRIES: u8 = 5;
 /// Canonical degraded notice stamp for partial/rebuilding index states.
 pub const DEGRADED_INDEX_REBUILDING: &str = "[gbrain degraded: index_rebuilding]";
-
 pub(crate) fn sanitize(raw: &str) -> String {
     inert_text(&redact_secrets_and_urls(raw))
 }
@@ -79,33 +78,32 @@ pub enum IndexError {
 
 impl IndexError {
     /// Constructs a deterministic retryable `rust_index_rebuilding` error.
-    pub fn rebuilding(msg: impl Into<String>) -> Self {
+    pub fn rebuilding(m: impl Into<String>) -> Self {
         Self::Rebuilding {
             retry_after_ms: DEFAULT_REBUILD_RETRY_AFTER_MS,
             max_retries: DEFAULT_REBUILD_MAX_RETRIES,
-            message: sanitize(&msg.into()),
+            message: sanitize(&m.into()),
         }
     }
     /// Constructs a fatal `rust_index_corrupt` error.
-    pub fn corrupt(msg: impl Into<String>) -> Self {
+    pub fn corrupt(m: impl Into<String>) -> Self {
         Self::Corrupt {
-            message: sanitize(&msg.into()),
+            message: sanitize(&m.into()),
         }
     }
     /// Constructs a sanitized `InvalidArgument` error.
-    pub fn invalid_argument(field: impl Into<String>, msg: impl Into<String>) -> Self {
+    pub fn invalid_argument(f: impl Into<String>, m: impl Into<String>) -> Self {
         Self::InvalidArgument {
-            field: sanitize(&field.into()),
-            message: sanitize(&msg.into()),
+            field: sanitize(&f.into()),
+            message: sanitize(&m.into()),
         }
     }
     /// Constructs a sanitized `IoFailure` error.
-    pub fn io(msg: impl Into<String>) -> Self {
+    pub fn io(m: impl Into<String>) -> Self {
         Self::IoFailure {
-            message: sanitize(&msg.into()),
+            message: sanitize(&m.into()),
         }
     }
-
     /// Canonical `snake_case` error code.
     pub const fn code(&self) -> &'static str {
         match self {
@@ -116,7 +114,6 @@ impl IndexError {
             Self::IoFailure { .. } => "database_error",
         }
     }
-
     /// Optional closed-vocabulary reason string.
     pub const fn reason(&self) -> Option<&'static str> {
         match self {
@@ -126,7 +123,6 @@ impl IndexError {
             _ => None,
         }
     }
-
     /// Maps this error to canonical `AgentErrorMapping` metadata.
     pub fn error_mapping(&self) -> AgentErrorMapping {
         if let Self::Storage(e) = self {
@@ -157,7 +153,6 @@ impl IndexError {
             sqlstate: None,
         }
     }
-
     /// Emits a structured `AGENT_OPERATOR_v1` envelope.
     pub fn to_envelope(&self) -> IndexErrorEnvelope {
         let m = self.error_mapping();
@@ -186,27 +181,25 @@ impl IndexError {
             message: self.to_string(),
         }
     }
-
     /// Converts into M0's canonical `KernelError`.
     pub fn to_kernel_error(&self) -> KernelError {
         match self {
-            Self::Rebuilding { message, .. } => KernelError::IndexStaleOrRebuilding {
-                message: sanitize(message),
+            Self::Rebuilding { message: m, .. } => KernelError::IndexStaleOrRebuilding {
+                message: sanitize(m),
             },
-            Self::Corrupt { message } => KernelError::IndexCorrupt {
-                message: sanitize(message),
+            Self::Corrupt { message: m } => KernelError::IndexCorrupt {
+                message: sanitize(m),
             },
             Self::InvalidArgument { field, message } => {
                 KernelError::invalid_argument(field.clone(), message.clone())
             }
             Self::Storage(e) => e.to_kernel_error(),
-            Self::IoFailure { message } => KernelError::IoFailure {
-                message: sanitize(message),
+            Self::IoFailure { message: m } => KernelError::IoFailure {
+                message: sanitize(m),
             },
         }
     }
 }
-
 macro_rules! impl_from_storage { ($($t:ty),+) => { $(impl From<$t> for IndexError { fn from(e: $t) -> Self { Self::Storage(StorageError::from(e)) } })+ }; }
 impl_from_storage!(
     StorageError,
