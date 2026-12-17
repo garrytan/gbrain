@@ -3,6 +3,7 @@
  * Each stage reads the resolved request (HybridRequest, request.ts) and
  * writes its per-request accumulators only as `req.<field>`.
  */
+import { rethrowCapabilityRefusal } from '../../engine-capability-refusal.ts';
 import { type HybridRequest, applyIdentityBoosts, emitHybridMeta } from './request.ts';
 import type { LexicalArms } from './arms.ts';
 import { applyFeedbackStage } from '../feedback-boost.ts';
@@ -81,7 +82,7 @@ async function keylessRowStages(
   // chunk-grain keyword FTS alone fails (D1).
   // issue #160: stamp unverified stubs BEFORE fusion so the compiled-truth
   // boost skips them (flag survives fusion's result spread).
-  await stampUnverifiedExtractions(engine, [...keywordResults, ...titleResults, ...relationalList, ...temporalList], opts);
+  await stampUnverifiedExtractions(engine, [...keywordResults, ...titleResults, ...relationalList, ...temporalList], req.searchOpts);
   let noEmbedResults = keywordResults;
   const trace = held.length ? undefined : opts?.explainTarget;
   if (trace) {
@@ -114,7 +115,7 @@ async function keylessRowStages(
     await runPostFusionStages(engine, noEmbedResults, postFusionOpts, req.degraded);
     await applyIdentityBoosts(req, noEmbedResults, generatedRead);
     noEmbedResults.sort((a, b) => blockOf(a) - blockOf(b) || b.score - a.score);
-    noEmbedResults = await applyFeedbackStage(engine, noEmbedResults, { reranked: false });
+    noEmbedResults = await applyFeedbackStage(engine, noEmbedResults, { reranked: false, ...(req.searchOpts.beforeDate ? { beforeDate: req.searchOpts.beforeDate } : {}) });
     if (tiers) {
       for (const r of noEmbedResults) r.score = rejoinKeywordTier(r, tiers.get(r));
       // Stable: the feedback order holds within each tier of each block.
@@ -219,6 +220,7 @@ async function anyWordFill(req: HybridRequest, lexical: LexicalArms, postFusionO
     candidates = anyWord.filter(r => r.keyword_fill === true && !armPages.has(r.page_id)).slice(0, clampSearchLimit(searchOpts.limit, 20, searchLimitCap()) - keywordResults.length)
       .map(r => ({ ...r, score: floor * 0.5 * (top > 0 ? r.score / top : 1) })).filter(r => !heldPages.has(pagesOf(r)[0]!));
   } catch (err) {
+    if (req.searchOpts?.beforeDate) rethrowCapabilityRefusal(err);
     pushDegraded(degraded, 'keyword_candidates_incomplete', isTimeoutError(err) || isKeywordSkippedAfterTimeout(err) ? 'timeout' : 'provider_error');
     return [];
   }
@@ -235,7 +237,8 @@ async function anyWordFill(req: HybridRequest, lexical: LexicalArms, postFusionO
       return { ...r, keyword_fill: true as const, score: ceiling };
     });
     judged = await gateFillRows(req.decide, query, marked, pool.length);
-  } catch {
+  } catch (err) {
+    if (req.searchOpts?.beforeDate) rethrowCapabilityRefusal(err);
     judged = null;
   }
   if (judged === null) {
@@ -284,7 +287,7 @@ export async function searchWithoutEmbeddings(
   // v0.32.3 search-lite: budget enforcement on the no-embedding-provider path.
   const { results: noEmbedBudgeted, meta: noEmbedBudgetMeta } = enforceTokenBudget(noEmbedSliced, resolvedMode.tokenBudget);
   trace?.observe('token_budget', noEmbedBudgeted);
-  await stampContentFlags(engine, noEmbedBudgeted, opts);
+  await stampContentFlags(engine, noEmbedBudgeted, req.searchOpts);
   req.lastResultsCount = noEmbedBudgeted.length;
   req.lastRank1Score = noEmbedBudgeted[0] ? (noEmbedBudgeted[0].base_score ?? noEmbedBudgeted[0].score) : undefined;
   // WP2/T3 — no silent bypass: the keyword-only-config branch names why
@@ -358,7 +361,7 @@ export async function searchVectorFallback(
   // issue #160: stamp unverified stubs BEFORE fusion (see the
   // no-embedding-provider path for rationale).
   const subqueryLexRows = subqueryKeywordArms?.flatMap((a) => a.list) ?? [];
-  await stampUnverifiedExtractions(engine, [...keywordResults, ...subqueryLexRows, ...titleResults, ...relationalList, ...temporalList], opts);
+  await stampUnverifiedExtractions(engine, [...keywordResults, ...subqueryLexRows, ...titleResults, ...relationalList, ...temporalList], req.searchOpts);
   let fallbackResults = keywordResults;
   const trace = opts?.explainTarget;
   if (trace) {
@@ -398,7 +401,7 @@ export async function searchVectorFallback(
     await runPostFusionStages(engine, fallbackResults, postFusionOpts, req.degraded);
     await applyIdentityBoosts(req, fallbackResults, generatedRead);
     fallbackResults.sort((a, b) => b.score - a.score);
-    fallbackResults = await applyFeedbackStage(engine, fallbackResults, { reranked: false });
+    fallbackResults = await applyFeedbackStage(engine, fallbackResults, { reranked: false, ...(req.searchOpts.beforeDate ? { beforeDate: req.searchOpts.beforeDate } : {}) });
   }
   trace?.observe('fused', fallbackResults);
   const aliasLookup = await lookupAliasHop(engine, query, aliasHopOpts);
@@ -426,7 +429,7 @@ export async function searchVectorFallback(
   // v0.32.3 search-lite: budget enforcement on the keyword-fallback path too.
   const { results: kwBudgeted, meta: kwBudgetMeta } = enforceTokenBudget(kwSliced, resolvedMode.tokenBudget);
   trace?.observe('token_budget', kwBudgeted);
-  await stampContentFlags(engine, kwBudgeted, opts);
+  await stampContentFlags(engine, kwBudgeted, req.searchOpts);
   req.lastResultsCount = kwBudgeted.length;
   req.lastRank1Score = kwBudgeted[0] ? (kwBudgeted[0].base_score ?? kwBudgeted[0].score) : undefined;
   // WP2/T3 — the embed/vector failure that emptied vectorArms already

@@ -562,8 +562,8 @@ describe('chunk_fts config validation & PGLite no-op', () => {
     }
 
     // rareTermPagesSql parity
-    const rareCf = await engine.executeRaw(rareTermPagesSql('english', true), [['quokka', 'zephyrquartz'], RARE_TERM_CHUNK_CAP]);
-    const rareCc = await engine.executeRaw(rareTermPagesSql('english', false), [['quokka', 'zephyrquartz'], RARE_TERM_CHUNK_CAP]);
+    const rareCf = await engine.executeRaw(rareTermPagesSql('english', '', true), [['quokka', 'zephyrquartz'], RARE_TERM_CHUNK_CAP]);
+    const rareCc = await engine.executeRaw(rareTermPagesSql('english', '', false), [['quokka', 'zephyrquartz'], RARE_TERM_CHUNK_CAP]);
     expect(rareCf).toEqual(rareCc);
 
     // orTokenSharesSql parity
@@ -583,7 +583,7 @@ describe('chunk_fts config validation & PGLite no-op', () => {
       const nodes = await explainNodes(st.sql, st.params);
       expect(nodes.some(n => n['Index Name'] === CHUNK_FTS_INDEX_NAME)).toBe(true);
     }
-    const rareNodes = await explainNodes(rareTermPagesSql('english', true), [['quokka'], RARE_TERM_CHUNK_CAP]);
+    const rareNodes = await explainNodes(rareTermPagesSql('english', '', true), [['quokka'], RARE_TERM_CHUNK_CAP]);
     expect(rareNodes.some(n => n['Index Name'] === CHUNK_FTS_INDEX_NAME)).toBe(true);
   }, 60_000);
 
