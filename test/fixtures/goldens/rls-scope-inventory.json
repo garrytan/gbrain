@@ -3406,6 +3406,7 @@
       "searchKeyword#fts": {
         "flagOffLanes": [
           "pool",
+          "reserved",
           "tx"
         ],
         "flagOffOpensTransaction": true,
@@ -3422,6 +3423,7 @@
       "searchKeyword#fts+orFallback": {
         "flagOffLanes": [
           "pool",
+          "reserved",
           "tx"
         ],
         "flagOffOpensTransaction": true,
@@ -3439,6 +3441,7 @@
       "searchKeyword#fts+sourceIds": {
         "flagOffLanes": [
           "pool",
+          "reserved",
           "tx"
         ],
         "flagOffOpensTransaction": true,

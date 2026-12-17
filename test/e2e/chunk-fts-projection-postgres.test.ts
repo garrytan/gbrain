@@ -42,6 +42,9 @@ import { withRequestConfigSnapshot } from '../../src/core/config-snapshot.ts';
 import { verifyPagePurge } from '../../src/core/facts/purge-verify.ts';
 import { relationExists as rustRelationExists } from '../../src/core/rust-engine/store-members/purge-receipt.ts';
 import { withReadDeadline } from '../../src/core/read-deadline.ts';
+import { withRequestSignal } from '../../src/core/request-signal.ts';
+import { KeywordSkippedAfterTimeoutError, KeywordTimeoutNegativeCache, setKeywordTimeoutReruns } from '../../src/core/postgres-engine/keyword-timeout-cache.ts';
+import { ConnectionManager } from '../../src/core/connection-manager.ts';
 import { runMaintain } from '../../src/commands/maintain.ts';
 import { runUnattendedMaintenance } from '../../src/core/maintenance/run.ts';
 import { GRADUATION_INVENTORY } from '../../src/core/persistence/graduation-inventory.ts';
@@ -65,9 +68,13 @@ import {
 } from '../../src/core/search/chunk-fts-config.ts';
 import {
   checkChunkFtsReadability,
+  computeChunkFtsAttemptDeadline,
   invalidateChunkFtsReadiness,
+  makeBoundedChunkFtsExecutor,
+  parseChunkFtsTimeoutMs,
   peekChunkFtsRouting,
   peekChunkFtsRoutingKey,
+  remainingChunkFtsTimeout,
   resolveChunkFtsRouting,
 } from '../../src/core/postgres-engine/chunk-fts-readiness.ts';
 import { CHUNK_FTS_BUILDER_LOCK_ID, buildChunkFtsProjection, inspectChunkFtsStatus } from '../../src/core/postgres-engine/chunk-fts-builder.ts';
@@ -358,6 +365,295 @@ describe('chunk_fts config validation & PGLite no-op', () => {
     expect(cold.active).toBe(true);
     expect(seededSqls.length).toBeGreaterThan(0);
     expect(seededSqls.some(s => /\bFROM\s+config\b/i.test(s))).toBe(false);
+  });
+
+  test('p12 regressions: bounded preRouting timeout/abort/negative-cache, fresh rerun routing, single-statement btree_gin seqscan', async () => {
+    expect(parseChunkFtsTimeoutMs('3000ms')).toBe(3000);
+    expect(parseChunkFtsTimeoutMs('5s')).toBe(5000);
+    expect(parseChunkFtsTimeoutMs('0')).toBeUndefined();
+    expect(parseChunkFtsTimeoutMs('invalid')).toBeUndefined();
+
+    // 1. Total end-to-end deadline (tighter of withReadDeadline & keyword timeout) + pool-wait abort + injected-clock deduction across probes
+    let clock = 1_000_000;
+    const tightDeadline = clock + 600;
+    const attemptDl = withReadDeadline(tightDeadline, () => computeChunkFtsAttemptDeadline('2500ms', clock));
+    expect(attemptDl).toBe(tightDeadline);
+    expect(remainingChunkFtsTimeout('2500ms', attemptDl, clock + 450)).toBe('150ms');
+    expect(() => remainingChunkFtsTimeout('2500ms', attemptDl, clock + 600)).toThrow('statement timeout');
+
+    const observedOpts: Array<Record<string, unknown> | undefined> = [];
+    const ac = new AbortController();
+    const bounded = makeBoundedChunkFtsExecutor({
+      sql: { reserve: () => Promise.resolve({}) },
+      executeRaw: async <T>(_sql: string, _params?: unknown[], opts?: Record<string, unknown>) => {
+        observedOpts.push(opts);
+        return [] as T[];
+      },
+    }, '2500ms', attemptDl, () => clock);
+    await withReadDeadline(tightDeadline, () => withRequestSignal(ac.signal, async () => {
+      await bounded.executeRaw('SELECT 1');
+      clock += 400; // Probe 1 + pool wait consumed 400ms of the 600ms end-to-end budget
+      await bounded.executeRaw('SELECT 2');
+    }));
+    expect(bounded.probed).toBe(true);
+    expect(observedOpts).toHaveLength(2);
+    expect(observedOpts[0]?.timeoutMs).toBe(600);
+    expect(observedOpts[0]?.deadlineAt).toBe(tightDeadline);
+    expect(observedOpts[0]?.jitOff).toBe(true);
+    expect(observedOpts[0]?.pipeline).toBe(true);
+    expect(observedOpts[1]?.timeoutMs).toBe(200);
+    expect(observedOpts[1]?.deadlineAt).toBe(tightDeadline);
+    const forwardedSig = observedOpts[1]?.signal as AbortSignal | undefined;
+    expect(forwardedSig?.aborted).toBe(false);
+    ac.abort();
+    expect(forwardedSig?.aborted).toBe(true);
+    // Pre-aborted request fails fast BEFORE touching executeRaw/pool
+    await expect(withRequestSignal(ac.signal, () => bounded.executeRaw('SELECT 3'))).rejects.toThrow();
+    expect(observedOpts).toHaveLength(2);
+    // Expired end-to-end deadline fails fast with 57014 BEFORE touching executeRaw/pool
+    clock += 250;
+    await expect(bounded.executeRaw('SELECT 4')).rejects.toMatchObject({ code: '57014' });
+    expect(observedOpts).toHaveLength(2);
+
+    // Real runBoundedStatement path: stalled sql.reserve() aborts via AbortSignal when caller cancels (zero hang, zero negative-cache pollution)
+    const stallAc = new AbortController();
+    const reserveStallEngine = new PostgresEngineClass();
+    let reserveCalled = false;
+    Object.assign(reserveStallEngine as unknown as Record<string, unknown>, {
+      _sql: {
+        reserve: () => {
+          reserveCalled = true;
+          stallAc.abort();
+          return new Promise(() => {}); // never resolves unless reserveWithCancellation aborts on signal
+        },
+      },
+      _connectionStyle: 'instance',
+      _savedConfig: { keyword_statement_timeout_ms: 2500 },
+      registerBeforeDisconnect: () => () => {},
+      getAllConfig: async () => { throw new Error('peekConfigOnly must not call unbounded getAllConfig'); },
+    });
+    await expect(withRequestSignal(stallAc.signal, () => reserveStallEngine.searchKeyword('gamma', { keywordTimeoutCache: true }))).rejects.toThrow(/abort/i);
+    expect(reserveCalled).toBe(true);
+    // AbortError must NOT enter keywordTimeouts negative cache; a fresh non-aborted request is not skipped
+    const freshAc = new AbortController();
+    freshAc.abort();
+    await expect(withRequestSignal(freshAc.signal, () => reserveStallEngine.searchKeyword('gamma', { keywordTimeoutCache: true }))).rejects.not.toBeInstanceOf(KeywordSkippedAfterTimeoutError);
+
+    // Without sql.reserve, falls back to { jitOff: true } without timeoutMs
+    const fallbackOpts: Array<Record<string, unknown> | undefined> = [];
+    const fallbackExec = makeBoundedChunkFtsExecutor({
+      executeRaw: async <T>(_sql: string, _params?: unknown[], opts?: Record<string, unknown>) => {
+        fallbackOpts.push(opts);
+        return [] as T[];
+      },
+    }, '2500ms');
+    await (fallbackExec as { executeRaw: (s: string) => Promise<unknown[]> }).executeRaw('SELECT 1');
+    expect(fallbackOpts).toEqual([{ jitOff: true }]);
+
+    // 2. Cold preRouting timeout (57014) enters keywordTimeouts negative cache; second call skips without re-probing
+    let probeCalls = 0;
+    const timeoutEngine = new PostgresEngineClass();
+    Object.assign(timeoutEngine as unknown as Record<string, unknown>, {
+      _sql: { reserve: () => Promise.resolve({}) },
+      _connectionStyle: 'instance',
+      _savedConfig: { keyword_statement_timeout_ms: 2500 },
+      registerBeforeDisconnect: () => () => {},
+      keywordTimeouts: new KeywordTimeoutNegativeCache(Date.now, () => () => {}, () => false),
+      getConfig: async (key: string) => (key === 'search.keyword_timeout_negative_cache_seconds' ? '60' : null),
+      executeRaw: async (sql: string, _params?: unknown[], opts?: { timeoutMs?: number; jitOff?: boolean }) => {
+        if (sql.includes('idx_chunk_fts_l8b')) {
+          probeCalls++;
+          expect(opts?.timeoutMs).toBe(2500);
+          expect(opts?.jitOff).toBe(true);
+          throw Object.assign(new Error('canceling statement due to statement timeout'), { code: '57014' });
+        }
+        return [];
+      },
+    });
+    await expect(timeoutEngine.searchKeyword('alpha', { keywordTimeoutCache: true })).rejects.toThrow('statement timeout');
+    expect(probeCalls).toBe(1);
+    await expect(timeoutEngine.searchKeyword('alpha', { keywordTimeoutCache: true })).rejects.toBeInstanceOf(KeywordSkippedAfterTimeoutError);
+    expect(probeCalls).toBe(1);
+
+    // 3. Background re-run re-resolves routing fresh instead of reusing stale preRouting; btree_gin + type filter sends 1 settings statement
+    let readyNow = false;
+    let scheduledRerun: (() => Promise<void>) | null = null;
+    let resolveRerun!: () => void;
+    const rerunCompleted = new Promise<void>(resolve => { resolveRerun = resolve; });
+    const txStatements: Array<{ sql: string; params: unknown[] }>[] = [];
+    const rerunEngine = new PostgresEngineClass();
+    Object.assign(rerunEngine as unknown as Record<string, unknown>, {
+      _sql: {
+        begin: async (_opts: unknown, cb?: (tx: unknown) => Promise<unknown>) => {
+          const fn = typeof _opts === 'function' ? _opts : cb!;
+          const stmts: Array<{ sql: string; params: unknown[] }> = [];
+          txStatements.push(stmts);
+          const tx = {
+            unsafe: (sql: string, params: unknown[] = []) => {
+              stmts.push({ sql, params });
+              if (!readyNow && sql.includes('FROM content_chunks')) {
+                return Promise.reject(Object.assign(new Error('canceling statement due to statement timeout'), { code: '57014' }));
+              }
+              if (readyNow && sql.includes('FROM chunk_fts cf')) resolveRerun();
+              return Promise.resolve(sql.includes('set_config') ? [{ set_config: '' }] : []);
+            },
+          };
+          return fn(tx);
+        },
+      },
+      _connectionStyle: 'instance',
+      _savedConfig: { keyword_statement_timeout_ms: 2500 },
+      registerBeforeDisconnect: () => () => {},
+      keywordTimeouts: new KeywordTimeoutNegativeCache(
+        Date.now,
+        (fn) => { scheduledRerun = fn as () => Promise<void>; return () => {}; },
+        () => true,
+      ),
+      getConfig: async (key: string) => (key === 'search.keyword_timeout_negative_cache_seconds' ? '60' : null),
+      executeRaw: async (sql: string) => {
+        if (sql.includes('idx_chunk_fts_l8b')) {
+          return [{
+            use_flag: 'on',
+            state: readyNow ? 'ready' : 'building',
+            index_mode: readyNow ? 'btree_gin' : null,
+            candidate_cap: null,
+            table_exists: true,
+            selectable: true,
+            rls_active: false,
+            rls_readable: true,
+            index_valid: readyNow,
+            index_is_composite: readyNow,
+            legacy_fts_index_valid: true,
+            has_source_chunks: true,
+          }];
+        }
+        if (sql.includes('JOIN chunk_fts')) return [{ ok: true }];
+        return [];
+      },
+    });
+    setKeywordTimeoutReruns(true);
+    try {
+      await expect(rerunEngine.searchKeyword('beta', { type: 'note', keywordTimeoutCache: true })).rejects.toThrow('statement timeout');
+      expect(scheduledRerun).not.toBeNull();
+      readyNow = true;
+      invalidateChunkFtsReadiness(rerunEngine);
+      scheduledRerun!();
+      await rerunCompleted;
+      const rerunTx = txStatements[txStatements.length - 1]!;
+      expect(rerunTx).toHaveLength(2);
+      expect(rerunTx[0]!.sql).toContain("set_config('enable_seqscan'");
+      expect(rerunTx[0]!.params).toContain('off');
+      expect(rerunTx[1]!.sql).toContain('FROM chunk_fts cf');
+      expect(rerunTx.some(s => s.sql.includes('current_setting'))).toBe(false);
+    } finally {
+      setKeywordTimeoutReruns(false);
+    }
+  });
+
+  test('p12 regressions: single-URL dedicated DDL sets/resets session maintenance_work_mem and tolerates 42501; skipLock never skips reconciliation', async () => {
+    const ddlSqls: string[] = [];
+    const runFakeBuild = async (opts: { startupWorkMem: boolean; denyWorkMem?: boolean; prevState?: string; skipLock?: boolean }) => {
+      ddlSqls.length = 0;
+      const cfg = new Map<string, string>([
+        [CHUNK_FTS_STATE_KEY, opts.prevState ?? 'pending'],
+      ]);
+      const execSqls: string[] = [];
+      let closed = false;
+      let indexCreated = false;
+      const fakeConn = {
+        unsafe: async (sql: string) => {
+          ddlSqls.push(sql);
+          if (opts.denyWorkMem && sql.includes('SET maintenance_work_mem')) {
+            throw Object.assign(new Error('permission denied to set parameter "maintenance_work_mem"'), { code: '42501' });
+          }
+          if (sql.includes('CREATE INDEX CONCURRENTLY')) indexCreated = true;
+          if (sql.includes('pg_backend_pid')) return [{ pid: 999 }];
+          return [];
+        },
+        release: () => {},
+        discard: () => {},
+      };
+      const fakePool = {
+        reserve: async () => fakeConn,
+        unsafe: async () => [],
+        options: { prepare: true },
+      };
+      const fakeEngine = {
+        kind: 'postgres',
+        sql: fakePool,
+        connectionManager: {
+          ddl: async () => fakePool,
+          openDedicatedDdlClient: async () => ({ sql: fakePool, close: async () => { closed = true; }, startupWorkMem: opts.startupWorkMem }),
+          isDirectRouteConfigured: () => true,
+          describeMode: () => ({ mode: 'single' }),
+        },
+        getConfig: async (key: string) => cfg.get(key) ?? null,
+        setConfig: async (key: string, value: string) => { cfg.set(key, value); },
+        deleteConfig: async (key: string) => { cfg.delete(key); },
+        withTransaction: async <T>(fn: (tx: BrainEngine) => Promise<T>) => fn(fakeEngine),
+        executeRaw: async (sql: string) => {
+          execSqls.push(sql);
+          if (sql.includes("to_regclass('chunk_fts') IS NOT NULL AS exists")) return [{ exists: true }];
+          if (sql.includes('pg_extension') || sql.includes('pg_available_extensions')) return [{ installed: true, available: true }];
+          if (sql.includes('pg_catalog.pg_index')) return indexCreated ? [{ valid: true, building: false, is_composite: true }] : [];
+          if (sql.includes('AS hi')) return [{ hi: 0 }];
+          if (sql.includes('AS xmin')) return [{ xmin: '1' }];
+          if (sql.includes('AS xmax')) return [{ xmax: '1' }];
+          if (sql.includes('AS missing')) return [{ missing: 0, drifted: 0, null_vector: 0 }];
+          if (sql.includes('AS exceeds')) return [{ exceeds: false }];
+          return [{ n: 0 }];
+        },
+      } as unknown as BrainEngine;
+      const res = await buildChunkFtsProjection(fakeEngine, { skipLock: opts.skipLock });
+      return { res, closed, execSqls, ddlSqls: [...ddlSqls], cfg };
+    };
+
+    // 1. Single-URL dedicated client (startupWorkMem: false): runs SET + RESET maintenance_work_mem around CREATE INDEX CONCURRENTLY
+    const singleUrl = await runFakeBuild({ startupWorkMem: false, prevState: 'pending', skipLock: true });
+    expect(singleUrl.res.status).toBe('ready');
+    expect(singleUrl.closed).toBe(true);
+    const setIdx = singleUrl.ddlSqls.findIndex(s => s.includes("SET maintenance_work_mem = '256MB'"));
+    const createIdx = singleUrl.ddlSqls.findIndex(s => s.includes('CREATE INDEX CONCURRENTLY'));
+    const resetIdx = singleUrl.ddlSqls.findIndex(s => s.includes('RESET maintenance_work_mem'));
+    const resetTimeoutIdx = singleUrl.ddlSqls.findIndex(s => s.includes('RESET statement_timeout'));
+    expect(setIdx).toBeGreaterThanOrEqual(0);
+    expect(createIdx).toBeGreaterThan(setIdx);
+    expect(resetIdx).toBeGreaterThan(createIdx);
+    expect(resetTimeoutIdx).toBeGreaterThan(createIdx);
+
+    // 2. Restricted role (42501 on SET maintenance_work_mem): still completes CREATE INDEX CONCURRENTLY without RESET
+    const denied = await runFakeBuild({ startupWorkMem: false, denyWorkMem: true, prevState: 'pending', skipLock: true });
+    expect(denied.res.status).toBe('ready');
+    expect(denied.ddlSqls.some(s => s.includes('CREATE INDEX CONCURRENTLY'))).toBe(true);
+    expect(denied.ddlSqls.some(s => s.includes('RESET maintenance_work_mem'))).toBe(false);
+
+    // 3. Explicit directUrl (startupWorkMem: true): startup packet already set maintenance_work_mem, so no redundant session SET
+    const directUrl = await runFakeBuild({ startupWorkMem: true, prevState: 'pending', skipLock: true });
+    expect(directUrl.res.status).toBe('ready');
+    expect(directUrl.ddlSqls.some(s => s.includes('maintenance_work_mem'))).toBe(false);
+
+    // 4. skipLock: true with prevState = 'indexing' MUST NOT skip two-pass reconciliation, AND must demote state to 'building' if reconciliation stops early
+    const skipLockIndexing = await runFakeBuild({ startupWorkMem: false, prevState: 'indexing', skipLock: true });
+    expect(skipLockIndexing.res.status).toBe('ready');
+    expect(skipLockIndexing.res.reconcilePasses).toBeGreaterThanOrEqual(2);
+    const abortedAc = new AbortController();
+    abortedAc.abort();
+    const cfgDemote = new Map<string, string>([[CHUNK_FTS_STATE_KEY, 'indexing']]);
+    const demoteEngine = {
+      kind: 'postgres',
+      getConfig: async (key: string) => cfgDemote.get(key) ?? null,
+      setConfig: async (key: string, value: string) => { cfgDemote.set(key, value); },
+      deleteConfig: async (key: string) => { cfgDemote.delete(key); },
+      executeRaw: async (sql: string) => (sql.includes("to_regclass('chunk_fts') IS NOT NULL AS exists") ? [{ exists: true }] : [{ hi: 100 }]),
+    } as unknown as BrainEngine;
+    const demoted = await buildChunkFtsProjection(demoteEngine, { skipLock: true, signal: abortedAc.signal });
+    expect(demoted.status).toBe('in_progress');
+    expect(cfgDemote.get(CHUNK_FTS_STATE_KEY)).toBe('building');
+
+    // 5. Single-URL ConnectionManager reports no separate direct DDL route so openDedicatedDdlClient avoids startup maintenance_work_mem (PgBouncer 08P01 safe)
+    const cm = new ConnectionManager({ url: 'postgres://localhost:5432/gbrain', settingsConnection: true });
+    expect(cm.hasDirectDdlRoute()).toBe(false);
+    await cm.disconnect();
   });
 });
 

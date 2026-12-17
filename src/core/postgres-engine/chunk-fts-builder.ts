@@ -81,6 +81,7 @@ interface DirectDdlPool {
 interface DedicatedDdlHandle {
   sql: DirectDdlPool;
   close(): Promise<void>;
+  startupWorkMem?: boolean;
 }
 
 interface DirectDdlEngine {
@@ -251,6 +252,7 @@ async function runDirectConcurrentDdl(
   const cancelPool = dedicated ? pool : (pgEngine.sql && pgEngine.sql !== pool ? pgEngine.sql : pool);
   let conn: DirectReservedConn | null = null;
   let timeoutSet = false;
+  let workMemSet = false;
   let resetFailed = false;
   let backendPid: number | null = null;
   let onAbort: (() => void) | undefined;
@@ -275,6 +277,13 @@ async function runDirectConcurrentDdl(
         if (opts.signal.aborted) {
           return { directConnectionUsed: true, timedOut: true };
         }
+      }
+    }
+    if (dedicated && !dedicated.startupWorkMem) {
+      try {
+        await conn.unsafe(`SET maintenance_work_mem = '256MB'`);
+        workMemSet = true;
+      } catch { // silent-read-ok: best-effort session maintenance_work_mem bump on single-URL DDL client; restricted roles keep server default
       }
     }
     const boundedMs = opts.remainingMs !== undefined ? Math.max(1_000, Math.floor(opts.remainingMs)) : undefined;
@@ -304,7 +313,14 @@ async function runDirectConcurrentDdl(
   } finally {
     if (opts.signal && onAbort) opts.signal.removeEventListener('abort', onAbort);
     if (conn) {
-      if (!dedicated && timeoutSet) {
+      if (workMemSet) {
+        try {
+          await conn.unsafe('RESET maintenance_work_mem');
+        } catch {
+          resetFailed = true;
+        }
+      }
+      if ((!dedicated || !dedicated.startupWorkMem) && timeoutSet) {
         try {
           await conn.unsafe('RESET statement_timeout');
         } catch {
@@ -1259,12 +1275,13 @@ export async function buildChunkFtsProjection(
     const prevState = await engine.getConfig(CHUNK_FTS_STATE_KEY);
     // When a previous bounded tick already converged backfill + 2-pass reconciliation (state='indexing'),
     // live triggers keep chunk_fts in sync, so resume directly at index creation without re-scanning content_chunks.
-    const skipToIndexing = prevState === 'indexing' && effectiveBudgetMs !== undefined;
+    // Never skip reconciliation on skipLock (inline v354 migration), where schema setup may have just reinstalled missing triggers.
+    const skipToIndexing = prevState === 'indexing' && opts.budgetMs !== undefined && !opts.skipLock;
     let backfill = { batches: 0, inserted: 0, cursor: Number(await engine.getConfig(CHUNK_FTS_BACKFILL_CURSOR_KEY)) || 0, finished: true };
     let reconcile: { passes: number; inserted: number; updated: number; deleted: number; remainingDrift: number; finished: boolean; horizonPending?: boolean } = { passes: 0, inserted: 0, updated: 0, deleted: 0, remainingDrift: 0, finished: true };
 
     if (!skipToIndexing) {
-      if (prevState !== 'ready' && prevState !== 'indexing') {
+      if (prevState !== 'ready' && (prevState !== 'indexing' || opts.skipLock)) {
         await engine.setConfig(CHUNK_FTS_STATE_KEY, 'building');
       }
 

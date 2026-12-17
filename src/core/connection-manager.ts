@@ -509,7 +509,7 @@ export class ConnectionManager {
    * stays free for cycle-lock heartbeats and `pg_cancel_backend` abort signals.
    * Returns null when only a transaction-mode pooler is available.
    */
-  async openDedicatedDdlClient(): Promise<{ sql: Sql; close: () => Promise<void> } | null> {
+  async openDedicatedDdlClient(): Promise<{ sql: Sql; close: () => Promise<void>; startupWorkMem?: boolean } | null> {
     const targetPool = await this.ddl();
     if (targetPool.options?.prepare === false) return null;
     const useDirect = this.isDirectRouteConfigured() && Boolean(this._directUrl);
@@ -544,7 +544,7 @@ export class ConnectionManager {
     }
     const directOpts = this.opts.settingsConnection ? { ...opts, ...settingsConnectionOptions(targetUrl) } : opts;
     const client = postgres(targetUrl, traceSqlOptions(withPgTls(targetUrl, directOpts), 'direct'));
-    return { sql: client, close: () => endPoolBounded(client) };
+    return { sql: client, close: () => endPoolBounded(client), startupWorkMem: useDirect };
   }
 
   /**

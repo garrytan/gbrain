@@ -17,6 +17,8 @@
  * observe timeouts honestly.
  */
 import { hasRequestConfigSnapshot, peekRequestConfigValue, requestConfigValue, type BulkConfigReader } from '../config-snapshot.ts';
+import { readDeadline, readDeadlineSignal } from '../read-deadline.ts';
+import { requestSignal } from '../request-signal.ts';
 import { getCode, isLockTimeoutError, isStatementTimeoutError } from '../retry-matcher.ts';
 import {
   CHUNK_FTS_CANDIDATE_CAP_KEY,
@@ -42,11 +44,121 @@ export type ChunkFtsProbeExecutor =
   | { executeRaw<T = Record<string, unknown>>(sql: string, params?: unknown[]): Promise<T[]> }
   | { unsafe<T = Record<string, unknown>>(sql: string, params?: unknown[]): Promise<T[] | { rows: T[] }> };
 
+export interface BoundedChunkFtsEngine {
+  executeRaw<T = Record<string, unknown>>(
+    sql: string,
+    params?: unknown[],
+    opts?: { timeoutMs?: number; deadlineAt?: number; signal?: AbortSignal; jitOff?: boolean; pipeline?: boolean },
+  ): Promise<T[]>;
+  sql?: { reserve?: unknown };
+}
+
+export interface BoundedChunkFtsExecutor {
+  executeRaw<T = Record<string, unknown>>(sql: string, params?: unknown[]): Promise<T[]>;
+  /** True once at least one bounded probe statement executed through `sql.reserve`. */
+  probed: boolean;
+}
+
+export function parseChunkFtsTimeoutMs(raw: string): number | undefined {
+  const m = /^(\d+)\s*(ms|s)?$/i.exec(raw.trim());
+  if (!m) return undefined;
+  const ms = Number(m[1]) * (m[2]?.toLowerCase() === 's' ? 1000 : 1);
+  return ms > 0 ? ms : undefined;
+}
+
+function makeStatementTimeoutError(): Error & { code: string } {
+  return Object.assign(new Error('canceling statement due to statement timeout'), { code: '57014' });
+}
+
+/**
+ * Compute one total end-to-end epoch deadline for a keyword search attempt: the tighter
+ * of the caller's active `withReadDeadline` and `Date.now() + keyword_statement_timeout`.
+ */
+export function computeChunkFtsAttemptDeadline(statementTimeout: string, now: number = Date.now()): number | undefined {
+  const budgetMs = parseChunkFtsTimeoutMs(statementTimeout);
+  const ambient = readDeadline();
+  const candidates = [
+    ...(ambient !== undefined ? [ambient] : []),
+    ...(budgetMs !== undefined ? [now + budgetMs] : []),
+  ];
+  return candidates.length > 0 ? Math.min(...candidates) : undefined;
+}
+
+/**
+ * Deduct elapsed cold-routing time from `statementTimeout` against `attemptDeadline`.
+ * Throws Postgres `57014` immediately if the end-to-end deadline has already expired.
+ */
+export function remainingChunkFtsTimeout(
+  statementTimeout: string,
+  attemptDeadline: number | undefined,
+  now: number = Date.now(),
+): string {
+  if (attemptDeadline === undefined) return statementTimeout;
+  const remaining = Math.ceil(attemptDeadline - now);
+  if (remaining <= 0) throw makeStatementTimeoutError();
+  const baseMs = parseChunkFtsTimeoutMs(statementTimeout);
+  const clamped = baseMs !== undefined ? Math.min(baseMs, remaining) : remaining;
+  return `${Math.max(1, clamped)}ms`;
+}
+
+/**
+ * Wrap a PostgresEngine for out-of-transaction `chunk_fts` readiness probes so the entire
+ * cold routing path (pool acquisition via `reserveWithCancellation`, catalog probe, and
+ * non-empty probe) respects the caller's total end-to-end deadline and abort signals.
+ */
+export function makeBoundedChunkFtsExecutor(
+  engine: BoundedChunkFtsEngine,
+  statementTimeout: string,
+  attemptDeadline: number | undefined = computeChunkFtsAttemptDeadline(statementTimeout),
+  now: () => number = Date.now,
+): BoundedChunkFtsExecutor {
+  const timeoutMs = parseChunkFtsTimeoutMs(statementTimeout);
+  const hasReserve = typeof engine.sql?.reserve === 'function';
+  const exec: BoundedChunkFtsExecutor = {
+    probed: false,
+    executeRaw: async <T = Record<string, unknown>>(sql: string, params?: unknown[]) => {
+      const reqSig = requestSignal();
+      const dlSig = readDeadlineSignal();
+      if (reqSig?.aborted) throw reqSig.reason ?? new DOMException('aborted', 'AbortError');
+      if (dlSig?.aborted) throw dlSig.reason ?? new DOMException('aborted', 'AbortError');
+      if (hasReserve && (attemptDeadline !== undefined || timeoutMs !== undefined)) {
+        const remaining = attemptDeadline !== undefined ? Math.ceil(attemptDeadline - now()) : timeoutMs!;
+        if (remaining <= 0) throw makeStatementTimeoutError();
+        const budgetMs = timeoutMs !== undefined ? Math.min(timeoutMs, remaining) : remaining;
+        const deadlineSig = AbortSignal.timeout(Math.max(1, budgetMs));
+        const signals: AbortSignal[] = [deadlineSig];
+        if (reqSig) signals.push(reqSig);
+        if (dlSig) signals.push(dlSig);
+        const signal = signals.length === 1 ? deadlineSig : AbortSignal.any(signals);
+        exec.probed = true;
+        try {
+          return await engine.executeRaw<T>(sql, params, {
+            timeoutMs: Math.max(1, budgetMs),
+            ...(attemptDeadline !== undefined ? { deadlineAt: attemptDeadline } : {}),
+            signal,
+            jitOff: true,
+            pipeline: true,
+          });
+        } catch (err) {
+          if (deadlineSig.aborted && !reqSig?.aborted && !dlSig?.aborted) {
+            throw makeStatementTimeoutError();
+          }
+          throw err;
+        }
+      }
+      return engine.executeRaw<T>(sql, params, { jitOff: true });
+    },
+  };
+  return exec;
+}
+
 export interface ResolveChunkFtsOpts {
   /** True when `db` is inside an open Postgres transaction (guards probes with SAVEPOINT). */
   inTransaction?: boolean;
   /** RLS scope key (e.g. active `app.scopes` value when `GBRAIN_RLS_SCOPE_BINDING=1`). */
   scopeKey?: string;
+  /** When true, never trigger an unbounded `getAllConfig()` read; peek active snapshot synchronously and read config inline in the bounded probe when cold. */
+  peekConfigOnly?: boolean;
 }
 
 async function runProbeSql<T>(db: ChunkFtsProbeExecutor, sql: string): Promise<T[]> {
@@ -449,22 +561,23 @@ export async function resolveChunkFtsRouting(
   }
 
   const inTransaction = opts?.inTransaction ?? (db !== engine || (engine as { _pageTransaction?: boolean })._pageTransaction === true);
-  // Inside an open read transaction, never await requestConfigValue (which calls engine.getAllConfig()
-  // on a second pool connection and deadlocks poolSize=1 or saturated pools); peek synchronously and
-  // let CHUNK_FTS_CATALOG_PROBE_SQL read config on tx under statement_timeout/readDeadline/requestSignal.
-  const snapUse = inTransaction
+  const peekOnly = inTransaction || opts?.peekConfigOnly === true;
+  // Inside an open read transaction or bounded preRouting probe, never await requestConfigValue
+  // (which can trigger an unbounded engine.getAllConfig() read); peek synchronously and let
+  // CHUNK_FTS_CATALOG_PROBE_SQL read config inline under statement_timeout/readDeadline/requestSignal.
+  const snapUse = peekOnly
     ? peekRequestConfigValue(engine, USE_CHUNK_FTS_KEY)
     : await requestConfigValue(engine, USE_CHUNK_FTS_KEY);
   if (parseUseChunkFts(snapUse) === 'off') {
     return { active: false, indexMode: null, candidateCap: KEYWORD_RANK_CANDIDATES, reason: 'disabled_by_config' };
   }
-  const snapState = inTransaction
+  const snapState = peekOnly
     ? peekRequestConfigValue(engine, CHUNK_FTS_STATE_KEY)
     : await requestConfigValue(engine, CHUNK_FTS_STATE_KEY);
   if (snapState !== undefined && snapState !== 'ready') {
     return { active: false, indexMode: null, candidateCap: KEYWORD_RANK_CANDIDATES, reason: `state_${snapState ?? 'pending'}` };
   }
-  const snapCap = inTransaction
+  const snapCap = peekOnly
     ? peekRequestConfigValue(engine, CHUNK_FTS_CANDIDATE_CAP_KEY)
     : await requestConfigValue(engine, CHUNK_FTS_CANDIDATE_CAP_KEY);
 
