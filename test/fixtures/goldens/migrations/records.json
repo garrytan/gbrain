@@ -1,6 +1,6 @@
 {
   "golden": {
-    "count": 348,
+    "count": 349,
     "gaps": [
       17,
       18,
@@ -70,6 +70,7 @@
       "analyzeAfterIndexBuild": "8d627df6b496e1c197a244f8519aeaf3aebcd23e3f7cf514576d453a4270e33a",
       "analyzeDeferred": "e627ca5e77ce0b79cf5eae7c749a0c9275f04bc186704e3f3a6e05121bb78442",
       "analyzeYieldingToVacuum": "edba1beff1547ea5c2e9f902efe44ab24e8d7016b2253603dcbba92d4137ca9a",
+      "applyChunkFtsMigration": "ccaea0546f32ad50c0e91538d33582eb7496720fc724daeeca5888254735a621",
       "backfillChunkVectors": "1c8cc09a28aa3e906fe2f112b71cd3aa61f750a99984e35a029cff9458272aa1",
       "backfillPageVectors": "a325a5eee3bab49723af311f21b38a1ee4a0eaff1fb3c7e1539aa4dcb287ed66",
       "buildHashIndex": "c34dfce66c3ac9d323ba298220dcad7c507a9481c663053f4833dbe158dfabe5",
@@ -122,7 +123,7 @@
       "widenIdentityIndex": "86a6176bd7637d964dbc1d3cd3b1bdfa3ca0161e1ee248c37d7380a1471282e6",
       "withSchemaLockTimeout": "95605bd3004955e11e936c7a4aa6889319b401098abf9db18ef3e48da2c3fc59"
     },
-    "latest": 353,
+    "latest": 354,
     "records": [
       {
         "handler": {
@@ -5849,6 +5850,25 @@
         "transaction": false,
         "verify": "absent",
         "version": 353
+      },
+      {
+        "handler": {
+          "form": "arrow",
+          "helpers": [
+            "applyChunkFtsMigration"
+          ],
+          "sha256": "6e8ffc5f534957678b23664417bea1e63ea4897af03dd7c460a6f5b40f40cd5f"
+        },
+        "idempotent": true,
+        "name": "chunk_fts_projection",
+        "sql": {
+          "length": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "sqlFor": "absent",
+        "transaction": false,
+        "verify": "absent",
+        "version": 354
       }
     ],
     "versions": [
@@ -6199,7 +6219,8 @@
       350,
       351,
       352,
-      353
+      353,
+      354
     ]
   },
   "normalizer": "migrations-record-v1"
