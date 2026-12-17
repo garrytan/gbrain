@@ -502,9 +502,19 @@ function buildDeadFactsAbsorbFix(newestDead: DeadFactsAbsorbJob, remote: boolean
 }
 
 /**
- * #6761 / GST-6991: unresolved dead or failed facts-absorb jobs across all ages, newest first (at most 5 listed).
+ * Usable completed facts-absorb predicate shared by `factsAbsorbJobsStillDead` and `persistentWriterContention`
+ * (alias `k`): skipped, partially refused, and fence-refused completions never supersede a dead job or cover a deferral.
+ */
+const USABLE_FACTS_ABSORB_COMPLETION_SQL = `COALESCE(k.result->>'skipped', '') = ''
+               AND COALESCE(k.result->>'skipped_reason', '') = ''
+               AND CASE WHEN jsonb_typeof(k.result->'refused') = 'array' THEN jsonb_array_length(k.result->'refused') = 0 ELSE true END
+               AND CASE WHEN jsonb_typeof(k.result->'fence_refused') = 'number' THEN (k.result->>'fence_refused')::numeric = 0 ELSE true END`;
+
+/**
+ * #6761 / GST-6991 / #12131: unresolved dead or failed facts-absorb jobs across all ages, newest first (at most 5 listed).
  * A job is superseded only by a later non-skipped, non-partially-refused completed facts-absorb job for the same
  * page, or when its managed-facts batch and follow-ups in persistence_requests have committed every destination.
+ * Uses a bounded single-pass UNION ALL + window scan so Postgres never plans a quadratic dead x completed nested loop.
  */
 async function factsAbsorbJobsStillDead(engine: ReturnType<typeof connectedEngine>, sourceIds: string[] | null, deadlineAt?: number): Promise<DeadFactsAbsorbSummary> {
   if (sourceIds !== null && sourceIds.length === 0) return { total: 0, jobs: [], unresolvedIds: new Set() };
@@ -517,27 +527,54 @@ async function factsAbsorbJobsStillDead(engine: ReturnType<typeof connectedEngin
       persistence_request_id: string | null;
       result: unknown;
     }>(
-      `SELECT j.id,
-              j.data->>'slug' AS slug,
-              COALESCE(j.data->>'sourceId', 'default') AS source_id,
-              j.status,
-              j.data->>'persistence_request_id' AS persistence_request_id,
-              j.result
-         FROM minion_jobs j
-        WHERE j.name = 'facts-absorb' AND j.status IN ('dead', 'failed')
-          ${sourceIds !== null ? "AND COALESCE(j.data->>'sourceId', 'default') = ANY($1::text[])" : ''}
-          AND NOT EXISTS (
-            SELECT 1 FROM minion_jobs k
-             WHERE k.name = 'facts-absorb' AND k.status = 'completed'
-               AND COALESCE(k.result->>'skipped', '') = ''
-               AND COALESCE(k.result->>'skipped_reason', '') = ''
-               AND CASE WHEN jsonb_typeof(k.result->'refused') = 'array' THEN jsonb_array_length(k.result->'refused') = 0 ELSE true END
-               AND CASE WHEN jsonb_typeof(k.result->'fence_refused') = 'number' THEN (k.result->>'fence_refused')::numeric = 0 ELSE true END
-               AND k.id > j.id
-               AND k.data->>'slug' = j.data->>'slug'
-               AND COALESCE(k.data->>'sourceId', 'default') = COALESCE(j.data->>'sourceId', 'default'))
-        ORDER BY j.id DESC
-        LIMIT ${DEAD_FACTS_ABSORB_SCAN_LIMIT + 1}`,
+      `WITH dead AS MATERIALIZED (
+        SELECT j.id,
+               j.data->>'slug' AS slug,
+               COALESCE(j.data->>'sourceId', 'default') AS source_id
+          FROM minion_jobs j
+         WHERE j.name = 'facts-absorb' AND j.status IN ('dead', 'failed')
+           ${sourceIds !== null ? "AND COALESCE(j.data->>'sourceId', 'default') = ANY($1::text[])" : ''}
+      ),
+      combined AS (
+        SELECT id, slug, source_id, true AS is_dead
+          FROM dead
+        UNION ALL
+        SELECT k.id,
+               k.data->>'slug' AS slug,
+               COALESCE(k.data->>'sourceId', 'default') AS source_id,
+               false AS is_dead
+          FROM minion_jobs k
+         WHERE EXISTS (SELECT 1 FROM dead WHERE slug IS NOT NULL)
+           AND k.id > (SELECT MIN(id) FROM dead WHERE slug IS NOT NULL)
+           AND k.name = 'facts-absorb' AND k.status = 'completed'
+           AND k.data->>'slug' IS NOT NULL
+           ${sourceIds !== null ? "AND COALESCE(k.data->>'sourceId', 'default') = ANY($1::text[])" : ''}
+           AND ${USABLE_FACTS_ABSORB_COMPLETION_SQL}
+      ),
+      ranked AS (
+        SELECT id, is_dead,
+               MAX(CASE WHEN NOT is_dead THEN id END) OVER (
+                 PARTITION BY slug COLLATE "C", source_id COLLATE "C"
+               ) AS max_completed_id
+          FROM combined
+      ),
+      unresolved AS (
+        SELECT id
+          FROM ranked
+         WHERE is_dead
+           AND (max_completed_id IS NULL OR max_completed_id <= id)
+         ORDER BY id DESC
+         LIMIT ${DEAD_FACTS_ABSORB_SCAN_LIMIT + 1}
+      )
+      SELECT j.id,
+             j.data->>'slug' AS slug,
+             COALESCE(j.data->>'sourceId', 'default') AS source_id,
+             j.status,
+             j.data->>'persistence_request_id' AS persistence_request_id,
+             j.result
+        FROM unresolved u
+        JOIN minion_jobs j ON j.id = u.id
+       ORDER BY j.id DESC`,
       sourceIds !== null ? [sourceIds] : undefined,
     );
     const unresolved: DeadFactsAbsorbJob[] = [];
@@ -590,30 +627,52 @@ async function factsAbsorbJobsStillDead(engine: ReturnType<typeof connectedEngin
 }
 
 /**
- * #6778: per source, the facts writes deferred before admission (writer_lock_unavailable) in the last 24 h that no
+ * #6778 / #12131: per source, the facts writes deferred before admission (writer_lock_unavailable) in the last 24 h that no
  * facts-absorb job for the same page completed after, when they persist: more than 10, or the oldest over an hour old.
+ * Uses a bounded single-pass UNION ALL + window scan so Postgres never scans historical completions or degenerates on hot pages.
  */
 async function persistentWriterContention(engine: ReturnType<typeof connectedEngine>, reason: string, sourceIds: string[] | null) {
   if (sourceIds !== null && sourceIds.length === 0) return [];
   try {
     return await engine.executeRaw<{ source_id: string; n: number; oldest: string | Date }>(
-      `SELECT l.source_id, COUNT(*)::int AS n, MIN(l.created_at) AS oldest
-         FROM ingest_log l
-        WHERE l.source_type = 'facts:absorb'
-          AND l.created_at >= now() - INTERVAL '24 hours'
-          AND split_part(l.summary, ':', 1) = $1
-          ${sourceIds !== null ? 'AND l.source_id = ANY($2::text[])' : ''}
-          AND NOT EXISTS (
-            SELECT 1 FROM minion_jobs j
-             WHERE j.name = 'facts-absorb' AND j.status = 'completed' AND j.finished_at >= l.created_at
-               AND COALESCE(j.result->>'skipped', '') = ''
-               AND COALESCE(j.result->>'skipped_reason', '') = ''
-               AND CASE WHEN jsonb_typeof(j.result->'refused') = 'array' THEN jsonb_array_length(j.result->'refused') = 0 ELSE true END
-               AND CASE WHEN jsonb_typeof(j.result->'fence_refused') = 'number' THEN (j.result->>'fence_refused')::numeric = 0 ELSE true END
-               AND j.data->>'slug' = l.source_ref AND COALESCE(j.data->>'sourceId', 'default') = l.source_id)
-        GROUP BY l.source_id
-       HAVING COUNT(*) > 10 OR MIN(l.created_at) < now() - INTERVAL '1 hour'
-        ORDER BY l.source_id`,
+      `WITH deferred AS MATERIALIZED (
+        SELECT l.source_id, l.source_ref, l.created_at
+          FROM ingest_log l
+         WHERE l.source_type = 'facts:absorb'
+           AND l.created_at >= now() - INTERVAL '24 hours'
+           AND split_part(l.summary, ':', 1) = $1
+           ${sourceIds !== null ? 'AND l.source_id = ANY($2::text[])' : ''}
+      ),
+      combined AS (
+        SELECT source_id, source_ref AS slug, created_at AS ts, true AS is_deferred
+          FROM deferred
+        UNION ALL
+        SELECT COALESCE(k.data->>'sourceId', 'default') AS source_id,
+               k.data->>'slug' AS slug,
+               k.finished_at AS ts,
+               false AS is_deferred
+          FROM minion_jobs k
+         WHERE EXISTS (SELECT 1 FROM deferred WHERE source_ref IS NOT NULL)
+           AND k.finished_at >= (SELECT MIN(created_at) FROM deferred WHERE source_ref IS NOT NULL)
+           AND k.name = 'facts-absorb' AND k.status = 'completed'
+           AND k.data->>'slug' IS NOT NULL
+           ${sourceIds !== null ? "AND COALESCE(k.data->>'sourceId', 'default') = ANY($2::text[])" : ''}
+           AND ${USABLE_FACTS_ABSORB_COMPLETION_SQL}
+      ),
+      ranked AS (
+        SELECT source_id, ts, is_deferred,
+               MAX(CASE WHEN NOT is_deferred THEN ts END) OVER (
+                 PARTITION BY source_id COLLATE "C", slug COLLATE "C"
+               ) AS max_finished_at
+          FROM combined
+      )
+      SELECT source_id, COUNT(*)::int AS n, MIN(ts) AS oldest
+        FROM ranked
+       WHERE is_deferred
+         AND (max_finished_at IS NULL OR max_finished_at < ts)
+       GROUP BY source_id
+      HAVING COUNT(*) > 10 OR MIN(ts) < now() - INTERVAL '1 hour'
+       ORDER BY source_id`,
       sourceIds !== null ? [reason, sourceIds] : [reason],
     );
   } catch (err) {
