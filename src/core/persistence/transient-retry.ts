@@ -60,7 +60,21 @@ export function transientInterruption(error: unknown): TransientInterruption | n
 
 export function transientDatabaseFailure(error: unknown): boolean {
   return ['40001','40P01','55P03','57014','53300','57P01','57P02','57P03','08000','08003','08006','08001','08004',
-    'ECONNRESET','ECONNREFUSED','ETIMEDOUT','CONNECTION_CLOSED','CONNECTION_ENDED'].includes(String((error as {code?:string})?.code)) || connectionCapFailure(error) || isStalePlanError(error);
+    'ECONNRESET','ECONNREFUSED','ETIMEDOUT','CONNECTION_CLOSED','CONNECTION_ENDED'].includes(String((error as {code?:string})?.code)) || droppedDatabaseSocket(error) || connectionCapFailure(error) || isStalePlanError(error);
+}
+/**
+ * The other codes the same loss arrives with: a socket the peer aborted, postgres.js's codes for a connection it destroyed
+ * or could not open in time, and a name lookup that failed for now (Docker's resolver, while the database container
+ * restarts). EPIPE only with the address postgres.js puts on it: a bare one is a child process's. ENOTFOUND, a name that
+ * does not resolve, stays a configuration error.
+ */
+function droppedDatabaseSocket(error: unknown): boolean {
+  const e = error as { code?: unknown; address?: unknown } | null;
+  switch (e?.code) {
+    case 'ECONNABORTED': case 'CONNECTION_DESTROYED': case 'CONNECT_TIMEOUT': case 'EAI_AGAIN': return true;
+    case 'EPIPE': return typeof e.address === 'string';
+    default: return false;
+  }
 }
 /**
  * GBRA-133: a pooler's client cap (Supavisor `EMAXCONNSESSION`, "too many clients already") is the same contention as
