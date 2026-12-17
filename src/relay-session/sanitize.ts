@@ -44,8 +44,8 @@ const FILE_POINTER_ENV_RE = /(?:^|_)(?:PATH|FILE|DIR|BIN)$/i;
 const URL_ENV_NAME_RE = /(?:^|_)(?:URL|DSN|URI|ENDPOINT)$/i;
 const SECRET_PATH_URL_ENV_RE = /(?:^|_)(?:WEBHOOK|SECRET|TOKEN|PRIVATE)(?:$|_)/i;
 
-/** Relay v1 + v2 tokens (including short/partial 16+ hex tokens) and Standard Webhooks secrets. */
-const RELAY_TOKEN_RE = /gbrain_(?:rl|rs)_[0-9a-f]{16,}/i;
+/** Relay v1 + v2 + Level 1 scoped tokens (including short/partial 16+ hex tokens) and Standard Webhooks secrets. */
+const RELAY_TOKEN_RE = /gbrain_(?:rl|rs|l1)_[0-9a-f]{16,}/i;
 const WEBHOOK_SECRET_RE = /whsec_[A-Za-z0-9+/=_-]{20,}/;
 
 /** Maximum span matched by LONG_JWT_CANDIDATE_RE (4096 + 1 + 16384 + 1 + 4096 = 24,578 bytes). */
