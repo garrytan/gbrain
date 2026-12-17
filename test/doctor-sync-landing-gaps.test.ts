@@ -16,7 +16,8 @@ import { claimWorktree } from '../src/core/persistence/ownership.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
 import { performManagedSync } from '../src/core/persistence/sync-run.ts';
 import { syncLandingGapsEntry } from '../src/commands/doctor/checks/landing-gaps.ts';
-import { CHEAP_INCIDENT_CHECKS } from '../src/commands/doctor/registry.ts';
+import { startDoctorDeadline } from '../src/commands/doctor/budget.ts';
+import { CHEAP_INCIDENT_CHECKS, runDoctorRegistry } from '../src/commands/doctor/registry.ts';
 import { withEnv } from './helpers/with-env.ts';
 
 const home = mkdtempSync(join(tmpdir(), 'gbrain-doctor-landing-'));
@@ -60,3 +61,56 @@ test('not applicable when managed persistence is off', () => withEnv({ GBRAIN_HO
   try { expect(await run([])).toMatchObject({ name: 'sync_landing_gaps', status: 'ok', severity: 'info', readiness_state: 'not_applicable' }); }
   finally { await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1'); }
 }), 60_000);
+
+test('doctor retains the passing connection verdict and reports sync_landing_gaps unknown when the embedding read is refused', () => withEnv({ GBRAIN_HOME: home }, async () => {
+  await engine.setConfig('embedding_disabled', 'false');
+  const id = `dlg-${randomUUID().replace(/-/g, '').slice(0, 20)}`, repo = join(home, id);
+  mkdirSync(join(repo, 'notes'), { recursive: true }); git(repo, 'init', '-q');
+  writeFileSync(join(repo, 'notes/a.md'), note('A'));
+  git(repo, 'add', '-A'); git(repo, '-c', 'user.name=Example', '-c', 'user.email=example@example.invalid', 'commit', '-qm', 'a');
+  await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
+  await engine.executeRaw("INSERT INTO sources(id,name,local_path,config) VALUES($1,$1,$2,'{}')", [id, repo]);
+  await claimWorktree(engine, id, repo);
+  await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
+  await performManagedSync(engine, { sourceId: id, noPull: true, noEmbed: true, noExtract: true });
+
+  const noProgress = new Proxy({}, { get: () => () => undefined }) as DoctorContext['progress'];
+  const runOnly = () => runDoctorRegistry({
+    engine,
+    args: ['--json', '--only', 'connection,sync_landing_gaps'],
+    jsonOutput: true,
+    fastMode: false,
+    doFix: false,
+    dryRun: false,
+    scope: 'brain',
+    sourceIds: [id],
+    orphanRatioSourceId: undefined,
+    progress: noProgress,
+    skillsDirResolution: { dir: null, source: 'none' },
+    skillsDir: null,
+    autoFixReport: null,
+    schemaVersion: 0,
+    connectionFailed: false,
+    only: new Set(['connection', 'sync_landing_gaps']),
+    tier: 'standard',
+    deadline: startDoctorDeadline(['--json', '--only', 'connection,sync_landing_gaps']),
+  });
+
+  await engine.setConfig('sync.freshness_target_seconds', '0.001');
+  const realList = engine.listEmbeddingStateRows.bind(engine);
+  try {
+    engine.listEmbeddingStateRows = async () => { throw new Error('permission denied for table embedding_budget'); };
+    const refused = await runOnly();
+    expect(refused.find((c) => c.name === 'connection')).toMatchObject({ name: 'connection', status: 'ok' });
+    const unknown = refused.find((c) => c.name === 'sync_landing_gaps');
+    expect(unknown).toMatchObject({ name: 'sync_landing_gaps', status: 'ok', severity: 'info', readiness_state: 'unknown' });
+    expect(unknown?.message).toContain('permission denied for table embedding_budget');
+  } finally {
+    engine.listEmbeddingStateRows = realList;
+  }
+
+  const restored = await runOnly();
+  expect(restored.find((c) => c.name === 'connection')).toMatchObject({ name: 'connection', status: 'ok' });
+  expect(restored.find((c) => c.name === 'sync_landing_gaps')).toMatchObject({ name: 'sync_landing_gaps', status: 'warn' });
+  await engine.setConfig('sync.freshness_target_seconds', '');
+}), 120_000);

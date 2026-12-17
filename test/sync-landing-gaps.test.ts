@@ -17,6 +17,8 @@ import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
 import { performManagedSync } from '../src/core/persistence/sync-run.ts';
 import { readSyncStatus } from '../src/core/persistence/sync-status.ts';
 import { readLandingGaps } from '../src/core/persistence/landing-gaps.ts';
+import { ReadDeadlineError } from '../src/core/read-deadline.ts';
+import { StatementDeadlineError } from '../src/core/statement-deadline.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 import { testBackends } from './helpers/test-backends.ts';
 import { withEnv } from './helpers/with-env.ts';
@@ -97,3 +99,51 @@ test('a source with no managed binding is not applicable', () => each(async engi
   finally { await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1'); }
   expect(await readLandingGaps(engine, 'land-classic-example')).toEqual({ status: 'not_applicable', reason: 'no_managed_binding' });
 }), 60_000);
+
+test('refused second-stage page or embedding reads return unknown instead of escaping; deadline, abort, and capability refusals still propagate', () => each(async engine => {
+  await engine.setConfig('embedding_disabled', 'false');
+  const s = await managedSource(engine);
+  expect((await readLandingGaps(engine, s.id, { afterSeconds: 0 })).status).toBe('ok');
+  const realList = engine.listEmbeddingStateRows.bind(engine);
+  const realExec = engine.executeRaw.bind(engine);
+  try {
+    engine.listEmbeddingStateRows = async () => { throw new Error('permission denied for table embedding_budget'); };
+    const refusedEmb = await readLandingGaps(engine, s.id, { afterSeconds: 0 });
+    expect(refusedEmb).toMatchObject({ status: 'unknown' });
+    if (refusedEmb.status !== 'unknown') throw new Error('unreachable');
+    expect(refusedEmb.reason).toContain('permission denied for table embedding_budget');
+
+    engine.listEmbeddingStateRows = realList;
+    engine.executeRaw = ((sql: string, params?: unknown[], opts?: unknown) => {
+      if (sql.includes('FROM pages')) return Promise.reject(new Error('permission denied for table pages'));
+      return realExec(sql, params, opts as never);
+    }) as typeof engine.executeRaw;
+    const refusedPages = await readLandingGaps(engine, s.id, { afterSeconds: 0 });
+    expect(refusedPages).toMatchObject({ status: 'unknown' });
+    if (refusedPages.status !== 'unknown') throw new Error('unreachable');
+    expect(refusedPages.reason).toContain('permission denied for table pages');
+
+    engine.executeRaw = ((sql: string, params?: unknown[], opts?: unknown) => {
+      if (sql.includes('FROM pages')) return Promise.reject(Object.assign(new Error('raw sql unsupported'), { code: 'engine_capability_missing' }));
+      return realExec(sql, params, opts as never);
+    }) as typeof engine.executeRaw;
+    await expect(readLandingGaps(engine, s.id, { afterSeconds: 0 })).rejects.toMatchObject({ code: 'engine_capability_missing' });
+
+    engine.executeRaw = realExec;
+    engine.listEmbeddingStateRows = async () => { throw new StatementDeadlineError(1); };
+    await expect(readLandingGaps(engine, s.id, { afterSeconds: 0 })).rejects.toThrow(StatementDeadlineError);
+
+    engine.listEmbeddingStateRows = async () => { throw new ReadDeadlineError(); };
+    await expect(readLandingGaps(engine, s.id, { afterSeconds: 0 })).rejects.toThrow(ReadDeadlineError);
+
+    engine.listEmbeddingStateRows = async () => { throw Object.assign(new Error('The operation was aborted.'), { name: 'AbortError' }); };
+    await expect(readLandingGaps(engine, s.id, { afterSeconds: 0 })).rejects.toMatchObject({ name: 'AbortError' });
+
+    engine.listEmbeddingStateRows = async () => { throw Object.assign(new Error('canceling statement due to statement timeout'), { code: '57014' }); };
+    await expect(readLandingGaps(engine, s.id, { afterSeconds: 0 })).rejects.toMatchObject({ code: '57014' });
+  } finally {
+    engine.listEmbeddingStateRows = realList;
+    engine.executeRaw = realExec;
+  }
+  expect((await readLandingGaps(engine, s.id, { afterSeconds: 0 })).status).toBe('ok');
+}), 240_000);

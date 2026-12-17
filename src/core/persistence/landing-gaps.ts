@@ -7,13 +7,16 @@
  * Bounded and read-only: the newest committed managed-sync receipts of the source's current incarnation in the last
  * 24 h (at most LANDING_RECEIPT_LIMIT, newest first, through the `persistence_requests_sync_watermark` partial index),
  * the newest receipt per slug only (a later delete explains a missing page), then one page read and one embedding-state
- * read for those slugs (`embedding-state.ts` classifier). A read that times out says `unknown`, never `ok`. Readers:
- * `gbrain sync status` (`landing`) and doctor `sync_landing_gaps`.
+ * read for those slugs (`embedding-state.ts` classifier). A read that times out or cannot be read says `unknown`, never
+ * `ok`. Readers: `gbrain sync status` (`landing`) and doctor `sync_landing_gaps`.
  */
 import type { BrainEngine } from '../engine.ts';
 import type { Action } from '../agent-output.ts';
 import { embeddingsDisabled } from '../embedding-disabled.ts';
-import { embeddingStateFix, DELETED_PAGE_PURGE_WINDOW_HOURS, type EmbeddingState } from '../embedding-state.ts';
+import { embeddingStateFix, DELETED_PAGE_PURGE_WINDOW_HOURS, type EmbeddingState, type EmbeddingStateRow } from '../embedding-state.ts';
+import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
+import { ReadDeadlineError } from '../read-deadline.ts';
+import { deadlineFailure } from '../statement-deadline.ts';
 import { readFreshnessTarget } from './sync-freshness.ts';
 
 export const LANDING_WINDOW_HOURS = 24;
@@ -59,10 +62,19 @@ export async function readLandingGaps(engine: BrainEngine, sourceId: string, opt
   const base = { status: 'ok' as const, window_hours: LANDING_WINDOW_HOURS, after_seconds: after, checked: imports.length, complete: receipts.length < LANDING_RECEIPT_LIMIT };
   if (!imports.length) return { ...base, gaps: 0, by_state: {}, pages: [] };
   const slugs = imports.map(r => r.slug);
-  const live = new Set((await engine.executeRaw<{ slug: string }>('SELECT slug FROM pages WHERE source_id=$1 AND deleted_at IS NULL AND slug = ANY($2::text[])', [sourceId, slugs])).map(p => p.slug));
-  const disabled = await embeddingsDisabled(engine);
-  const states = ORDER.filter(state => !(disabled && state === 'pending'));
-  const rows = live.size ? await engine.listEmbeddingStateRows({ sourceIds: [sourceId], slugs: [...live], states, limit: live.size * states.length, purgeWindowHours: DELETED_PAGE_PURGE_WINDOW_HOURS }) : [];
+  let live: Set<string>;
+  let disabled: boolean;
+  let rows: EmbeddingStateRow[];
+  try {
+    live = new Set((await engine.executeRaw<{ slug: string }>('SELECT slug FROM pages WHERE source_id=$1 AND deleted_at IS NULL AND slug = ANY($2::text[])', [sourceId, slugs])).map(p => p.slug));
+    disabled = await embeddingsDisabled(engine);
+    const states = ORDER.filter(state => !(disabled && state === 'pending'));
+    rows = live.size ? await engine.listEmbeddingStateRows({ sourceIds: [sourceId], slugs: [...live], states, limit: live.size * states.length, purgeWindowHours: DELETED_PAGE_PURGE_WINDOW_HOURS }) : [];
+  } catch (error) {
+    rethrowCapabilityRefusal(error);
+    if (deadlineFailure(error) || error instanceof ReadDeadlineError) throw error;
+    return { status: 'unknown', reason: `landing measurement could not be read: ${error instanceof Error ? error.message.slice(0, 120) : String(error)}` };
+  }
   const worst = new Map<string, EmbeddingState>();
   for (const row of rows) { const prior = worst.get(row.slug); if (!prior || ORDER.indexOf(row.state) < ORDER.indexOf(prior)) worst.set(row.slug, row.state); }
   const verify = { argv: ['gbrain', 'sync', 'status', '--source', sourceId, '--json'] };
