@@ -241,7 +241,7 @@ src/commands/serve-http-registration.ts	sql_template	3
 src/commands/serve-http-webhooks.ts	execute_raw	5
 src/commands/serve-http.ts	sql_template	1
 src/commands/skill-brain-bridge.ts	execute_raw	15	GST-4236 G2/G6: sources, persistence_brain, unmanaged precondition checks, unpolicied-source lockdown, and access_members lookups alongside sources/shared-skills raw SQL; converts with Track 2
-src/commands/skill-follow.ts	execute_raw	6	GST-4236 G2: shared_skill_policies/heads/packs lookups for personal skill follow alongside core/shared-skills raw SQL; converts with Track 2
+src/commands/skill-follow.ts	execute_raw	4	GST-4236 G2: shared_skill_policies/heads/packs lookups for personal skill follow alongside core/shared-skills raw SQL; converts with Track 2
 src/commands/skill-share.ts	execute_raw	7	GST-4236 G6: shared_skill_packs, cross-host persistence_requests pending lookup, and atomic FOR UPDATE proposal status transitions in config alongside core/shared-skills raw SQL; converts with Track 2
 src/commands/sources-add-next.ts	execute_raw	2
 src/commands/sources-canonical.ts	execute_raw	1
@@ -401,12 +401,12 @@ src/core/cycle/dream-write-deferral.ts	execute_raw	4
 src/core/cycle/drift.ts	execute_raw	2
 src/core/cycle/edge-contradictions.ts	execute_raw	13
 src/core/cycle/edge-contradictions.ts	sql_template	1
-src/core/cycle/extract-atoms-generation.ts	execute_raw	5	GST-4061: a managed page's renamed-from slug lists its managed atoms for the approved retirement, beside the module's other generation reads
+src/core/cycle/extract-atoms-generation.ts	execute_raw	4	GST-4061: a managed page's renamed-from slug lists its managed atoms for the approved retirement, beside the module's other generation reads
 src/core/cycle/extract-atoms-input.ts	execute_raw	6
 src/core/cycle/extract-atoms-page-state.ts	execute_raw	15	GST-4020: latest-scan read, atom inventory, reused-atom hash move, the locked origin re-read, the discovery read clock and renamed-origin read sit with the module's scan-state SQL until extract_atoms state moves behind engine methods; GST-4061 adds the withdrawn-quote atom read and the withdrawal-since-read check; #10922 adds withdrawn/purged fallback reads against fact_withdrawals/fact_purges, facts and prior page_versions when a withdrawn row was removed before empty rescan
 src/core/cycle/extract-atoms-stamp.ts	execute_raw	1
 src/core/cycle/extract-atoms.ts	execute_raw	6
-src/core/cycle/extract-facts.ts	execute_raw	8
+src/core/cycle/extract-facts.ts	execute_raw	11	#12022: filterPurgedExtractedFacts, filterRederiveHiddenInserts, and locked writeFenceReconcile re-check against fact_purges and needs_rederive until extract-facts moves behind typed engine methods
 src/core/cycle/extract-takes.ts	execute_raw	10
 src/core/cycle/grade-takes.ts	execute_raw	4
 src/core/cycle/inline-drain.ts	execute_raw	3
@@ -480,12 +480,13 @@ src/core/facts/claim-conflicts.ts	execute_raw	3
 src/core/facts/contested-claims.ts	execute_raw	1
 src/core/facts/conversation-entity-hints.ts	execute_raw	1
 src/core/facts/conversation-memo.ts	execute_raw	4
-src/core/facts/conversation-publication.ts	execute_raw	15	#10443: publication narrows the expired copies of a claim it narrows to private, so kept history never shows the claim wider than its replacement (one UPDATE, the conversation facts area converts as a whole)
+src/core/facts/conversation-publication.ts	execute_raw	17	#10443: publication narrows the expired copies of a claim it narrows to private, so kept history never shows the claim wider than its replacement (one UPDATE); #11568: the per-page publication counter is read for the generation key and bumped inside each committed publication (one SELECT, one upsert; the conversation facts area converts as a whole)
 src/core/facts/conversation-relink-carry.ts	execute_raw	1
 src/core/facts/conversation-relink.ts	execute_raw	6	GBRA-574 F #9674 (opened before this ratchet): +1 the relink --unbacked read of name-tag rows
 src/core/facts/cross-entity-duplicate.ts	execute_raw	3	GST-6237 (#11411): non-blocking cross-entity duplicate lookup for remember (exact fingerprint, stored embedding read, cosine candidates); converts behind typed facts engine methods with single-prepare.ts
 src/core/facts/dead-absorb-retry.ts	execute_raw	2
 src/core/facts/derivation-inputs.ts	execute_raw	7	#9653: releaseHiddenMoment, a delete of an already-hidden page ends the automatic purge hold
+src/core/facts/derived-page-purge.ts	execute_raw	25	#12022: referenced derivation-input lookup, derived-fact target/claim lookup, multi-input and duplicate-claim collision checks, scoped fact_purges tombstones, derived fact detach, inline chunk clear, consumer capability guard, v2 purge effect queueing, pre-mirror head_pin stamping/refresh, and secondary-store scrub (write_gate_holds/take_proposals/open_loops/core_edit_notices) until purge moves behind typed engine methods
 src/core/facts/drain.ts	execute_raw	2
 src/core/facts/embedding-identity.ts	execute_raw	2
 src/core/facts/embedding-stale-members.ts	execute_raw	3	master's embed --stale --facts statements (PR #11356, commit 17838ef5cb) moved from src/core/embed-facts.ts behind the typed readStaleFactEmbeddingCensus/listStaleFactEmbeddingBatch/installFactEmbeddings members; the Track 2 conversion of the remaining two embed-facts executeRaw sites is 7b's, and the three moved statements keep master's composed positional text verbatim (pinned by test/part7-facts-master-sql-pin.test.ts)
@@ -493,7 +494,7 @@ src/core/facts/facts-home.ts	execute_raw	2
 src/core/facts/fence-fact-append.ts	execute_raw	2
 src/core/facts/fence-write.ts	execute_raw	1
 src/core/facts/file-body-guard.ts	execute_raw	1
-src/core/facts/forget.ts	execute_raw	2
+src/core/facts/forget.ts	execute_raw	3	#11568: under the page lock, before a supersession or retirement strikes its row, forget re-reads the row FOR UPDATE so an expiry a racing reconcile undid is reasserted, or reported as already_expired or not_found (one SELECT; converts with the facts forget path)
 src/core/facts/fts-index.ts	execute_raw	3
 src/core/facts/held-fact-move.ts	execute_raw	9
 src/core/facts/meta-hook.ts	execute_raw	1
@@ -504,7 +505,7 @@ src/core/facts/proposal-supersede.ts	execute_raw	4
 src/core/facts/purge-overlay.ts	execute_raw	1
 src/core/facts/purge-reasons.ts	execute_raw	5
 src/core/facts/purge-verify.ts	execute_raw	2
-src/core/facts/purge.ts	execute_raw	40	GBRA-574 F #9674 (opened before this ratchet): +1 the purge plan reads whether a fact sits on an unbacked name tag
+src/core/facts/purge.ts	execute_raw	39	GBRA-574 F #9674 (opened before this ratchet): +1 the purge plan reads whether a fact sits on an unbacked name tag
 src/core/facts/reconcile-watermark.ts	execute_raw	2
 src/core/facts/relink-publish.ts	execute_raw	5
 src/core/facts/relink.ts	execute_raw	5
@@ -760,6 +761,7 @@ src/core/persistence/admin-lock.ts	execute_raw	7
 src/core/persistence/administration.ts	execute_raw	8
 src/core/persistence/applied-watermark.ts	execute_raw	3
 src/core/persistence/atom-maintenance.ts	execute_raw	32	GST-4061: the managed atom origin reads the newest world withdrawal of the page's claims for its run key, beside the origin's generation read; GST-4135 / #10886: reuseManagedAtomCompletion pins the page and verifies its newest managed completion, live atoms, generation items and optional pre-upgrade receipt before recording the reused completion under the new drain key and contentHash; #10922: managed_atom_delete locks sibling/rename replacement slugs and verifies live settled replacement atoms under locks (generationReplacementReady, liveGenerationReplacementReady)
+src/core/persistence/atom-preservation.ts	execute_raw	3	GST-6951: readTranscriptGenerationOwnership (2) plus atomic before_state.prior_tier promotion in persistAtomGuardLowering (1) preserving authoritative guard tier when preparePageMutation recorded an unknown prior_tier in the same transaction
 src/core/persistence/authority.ts	execute_raw	4
 src/core/persistence/blocking-effects.ts	execute_raw	2
 src/core/persistence/bounded-reads.ts	execute_raw	10
@@ -807,7 +809,7 @@ src/core/persistence/effect-recovery.ts	execute_raw	16
 src/core/persistence/effect-retry.ts	execute_raw	14
 src/core/persistence/effect-settle.ts	execute_raw	7
 src/core/persistence/effect-targets.ts	execute_raw	8
-src/core/persistence/effects.ts	execute_raw	17	#10357: skill_bundle newer-effect supersession and earlier-effect manifest ordering queries until persistence effects move to typed engine members
+src/core/persistence/effects.ts	execute_raw	18	#10357: skill_bundle newer-effect supersession and earlier-effect manifest ordering queries until persistence effects move to typed engine members; +1 #12022: mark deleted_target_done on upgraded v2 purge git effect
 src/core/persistence/embedding-settlement.ts	execute_raw	7
 src/core/persistence/engine-graduation.ts	execute_raw	18
 src/core/persistence/facts-maintenance.ts	execute_raw	4
@@ -878,7 +880,7 @@ src/core/persistence/page-append.ts	execute_raw	3
 src/core/persistence/page-batch.ts	execute_raw	2
 src/core/persistence/page-mutations.ts	execute_raw	4
 src/core/persistence/page-prepare.ts	execute_raw	11
-src/core/persistence/page-purge.ts	execute_raw	30
+src/core/persistence/page-purge.ts	execute_raw	31	+1 #12022: clear request-scoped needs_rederive marks for facts in unpurgePage alongside fact_purges
 src/core/persistence/page-upload.ts	execute_raw	16
 src/core/persistence/page-visibility.ts	execute_raw	10
 src/core/persistence/parked-groups.ts	execute_raw	1
@@ -893,7 +895,7 @@ src/core/persistence/preview-approval.ts	execute_raw	3
 src/core/persistence/protocol.ts	execute_raw	2
 src/core/persistence/provider.ts	execute_raw	1
 src/core/persistence/publication-deadline.ts	execute_raw	1
-src/core/persistence/purge-deleted.ts	execute_raw	9	#9653: the automatic purge's read of concepts hidden by an input purge, beside the sync-tombstone hold it mirrors; +1 GST-4183 3c-B: the microsecond deleted_at of the unmanaged preview pages, so a purge approval binds the exact soft-delete
+src/core/persistence/purge-deleted.ts	execute_raw	12	#9653: the automatic purge's read of concepts hidden by an input purge, beside the sync-tombstone hold it mirrors; +1 GST-4183 3c-B: the microsecond deleted_at of the unmanaged preview pages, so a purge approval binds the exact soft-delete; +3 #12022: pre-lock doomed candidate discovery and FOR UPDATE eligibility check for unmanaged retention derived-fact scrub in expireRecordedTombstones and purgeExpired
 src/core/persistence/purge-name-stores.ts	execute_raw	1
 src/core/persistence/purge-parks.ts	execute_raw	6
 src/core/persistence/purge-slug-stores.ts	execute_raw	7	GST-2988 PR 3 and GST-3074: on an archive restore older than the secret store, checks that secret_store_occurrence exists before the purge cascade, as it does for the slug stores; checks that write_gate_hold_rechecks exists before the hold sweep notes kept holds (a brain before v337 still purges; raised from 6); reads a page's secret occurrences by page id before the page row is deleted (an occurrence under a slug from before a rename)
@@ -1281,7 +1283,7 @@ src/eval/longmemeval/retrieval-arms.ts	execute_raw	2
 src/eval/shared/embed-cache.ts	driver_call	4
 src/mcp/http-transport.ts	sql_template	3
 src/mcp/source-preflight.ts	execute_raw	1
-src/shadow/capture-hooks.ts	execute_raw	34	the Postgres write capture installed at shadow start and dropped at shadow stop (no migration): catalog reads of the captured tables, triggers and server version, the hooks advisory lock and lock timeout inside each install, repair and removal transaction, CREATE/DROP of the capture tables, function and statement-level triggers, the generation row, and the trigger catalog check; trigger DDL has no typed engine method and Rust never holds the capture; review pass 1 added the row-level security and insert-only policy on the side tables, the uncovered-role check, the marker read and renewal, and the capture function created in the brain's schema; the final review added the removal's read of the capture's own triggers and function (an application's same-named ones stay); +3 the install's and repair's closing of the capture tables (lane-owner ruling EMBER-pgcapture-10801:0829-PST): one read of which hosted-Postgres roles exist, one REVOKE of what default privileges gave PUBLIC and those roles on the capture tables and sequences, and one privilege check that refuses the install when a role keeps a right
+src/shadow/capture-hooks.ts	execute_raw	31	the Postgres write capture installed at shadow start and dropped at shadow stop (no migration): catalog reads of the captured tables, triggers and server version, the hooks advisory lock and lock timeout inside each install, repair and removal transaction, CREATE/DROP of the capture tables, function and statement-level triggers, the generation row, and the trigger catalog check; trigger DDL has no typed engine method and Rust never holds the capture; review pass 1 added the row-level security and insert-only policy on the side tables, the uncovered-role check, the marker read and renewal, and the capture function created in the brain's schema; the final review added the removal's read of the capture's own triggers and function (an application's same-named ones stay); +3 the install's and repair's closing of the capture tables (lane-owner ruling EMBER-pgcapture-10801:0829-PST): one read of which hosted-Postgres roles exist, one REVOKE of what default privileges gave PUBLIC and those roles on the capture tables and sequences, and one privilege check that refuses the install when a role keeps a right
 src/shadow/checks.ts	execute_raw	9	the shadow privacy check reads the access tables' revisions and times and the primary's snapshot bound and the transactions in progress (pg_snapshot_xmax, pg_current_snapshot, pg_stat_activity, pg_prepared_xacts, pg_xact_status: the proof that nothing was written or became visible since a read started), judges the pages and chunks a Rust answer named with the primary's own read-policy fragment and safe-chunk fence under the captured caller (verdicts only), and the exact vector reference sets two planner switches and runs the engine's own exact statement on its read-only transaction: only the primary can say what the caller may read or what an exact scan returns
 src/shadow/fingerprints.ts	execute_raw	6	the fingerprint probe and fact-fingerprint check run the primary's own SQL functions and read its own lower(), [[:space:]], locale and facts text (gbrain_fact_fingerprint, per-code-point tables, datctype, a count of facts holding a differing code point); the comparison is against the primary's SQL by design
 src/shadow/follow.ts	execute_raw	1	selectWhere: the shadow follow producer reads page ids and the keys of rows a delete removes, on the engine or transaction the write runs on

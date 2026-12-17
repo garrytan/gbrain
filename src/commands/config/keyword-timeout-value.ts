@@ -17,8 +17,33 @@ import {
   KEYWORD_TIMEOUT_NEGATIVE_CACHE_MAX_S,
   keywordTimeoutNegativeCacheValueProblem,
 } from '../../core/postgres-engine/keyword-timeout-cache.ts';
+import {
+  CHUNK_FTS_CANDIDATE_CAP_DEFAULT,
+  CHUNK_FTS_CANDIDATE_CAP_KEY,
+  CHUNK_FTS_CANDIDATE_CAP_MAX,
+  CHUNK_FTS_CANDIDATE_CAP_MIN,
+  USE_CHUNK_FTS_KEY,
+  chunkFtsCandidateCapValueProblem,
+  useChunkFtsValueProblem,
+} from '../../core/search/chunk-fts-config.ts';
 
 export function refuseInvalidKeywordTimeoutValue(key: string, value: string): void {
+  if (key === USE_CHUNK_FTS_KEY) {
+    const problem = useChunkFtsValueProblem(value);
+    if (!problem) return;
+    exitCliError(usageError(problem, `Re-run with 'on' or 'off', e.g. gbrain config set ${USE_CHUNK_FTS_KEY} off.`, {
+      why: 'The Postgres chunk_fts routing switch accepts only on or off.',
+      fix: { argv: ['gbrain', 'config', 'get', key], consent: [], actor: 'agent', why: 'Shows the value in effect; nothing was written.', requires_exclusive: false },
+    }), 'config');
+  }
+  if (key === CHUNK_FTS_CANDIDATE_CAP_KEY) {
+    const problem = chunkFtsCandidateCapValueProblem(value);
+    if (!problem) return;
+    exitCliError(usageError(problem, `Re-run with an integer from ${CHUNK_FTS_CANDIDATE_CAP_MIN} to ${CHUNK_FTS_CANDIDATE_CAP_MAX}, e.g. gbrain config set ${CHUNK_FTS_CANDIDATE_CAP_KEY} ${CHUNK_FTS_CANDIDATE_CAP_DEFAULT}.`, {
+      why: 'The Postgres chunk_fts candidate cap accepts only integers in 50000..500000.',
+      fix: { argv: ['gbrain', 'config', 'get', key], consent: [], actor: 'agent', why: 'Shows the value in effect; nothing was written.', requires_exclusive: false },
+    }), 'config');
+  }
   if (key === KEYWORD_TIMEOUT_NEGATIVE_CACHE_KEY) {
     const problem = keywordTimeoutNegativeCacheValueProblem(value);
     if (!problem) return;

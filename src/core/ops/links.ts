@@ -4,7 +4,7 @@ import { refuseGuestSourceWrite } from '../guests/admission.ts';
 import { remoteTargetHidden } from '../persistence/page-visibility.ts';
 import { WRITE_REQUEST_PARAM } from '../persistence/params.ts';
 import { MANAGED_LINK_SOURCES } from '../links-fence.ts';
-import { backlinkTypeFilter, readBacklinkPage, withLinkPageStatus } from './backlinks-paged.ts';
+import { backlinkTypeFilter, parseBacklinkType, readBacklinkPage, withLinkPageStatus } from './backlinks-paged.ts';
 import { cutLinkPage, finishLinkPage, linkId, parseLinkListing, reportLinkPage } from './link-paging.ts';
 /**
  * Links + graph operation cluster — pure move from operations.ts (v0.46.x
@@ -38,6 +38,7 @@ import { scopedRawRead } from './scoped-raw-read.ts';
 import type { OperationContext } from './contract.ts';
 import type { Link, PageReadPolicy } from '../types.ts';
 import { ALL_SOURCES } from '../source-id.ts';
+import { normalizeSlug } from '../utils.ts';
 import { PageMissingError } from '../engine-errors.ts';
 import { LINK_READ_CONTEXT_MAX_CHARS, LINK_READ_DEFAULT_LIMIT, LINK_READ_MAX_LIMIT, TRAVERSE_PATH_ROW_CAP, TRAVERSE_WALK_ROW_CAP } from '../engine-constants.ts';
 // #4224: flag-gated cross-source identity union for the link read ops.
@@ -129,6 +130,9 @@ const add_link: Operation = {
           undeclaredLinkTypeSuggestion(activePack),
         );
       }
+    }
+    if (linkType === 'supersedes' && normalizeSlug(String(p.from ?? '')) === normalizeSlug(String(p.to ?? ''))) {
+      throw opError('invalid_params', 'add_link: a page cannot supersede itself', 'Pass two distinct page slugs for from and to.');
     }
     await primeRelationSemantics(ctx.engine);
     const dates = validateLinkDates(ctx, p, linkType);
@@ -474,6 +478,7 @@ const get_backlinks: Operation = {
     all: LINK_ALL_PARAM,
   },
   handler: async (ctx, p) => {
+    parseBacklinkType(ctx, p.type);
     if (p.group !== undefined) return readBacklinkPage(ctx, p, (await resolveLinkReadScope(ctx, p, 'get_backlinks')).policy);
     const { links, nextCursor } = await readLinkEdges(ctx, p, 'get_backlinks', 'in');
     const policy = async () => (await resolveLinkReadScope(ctx, p, 'get_backlinks')).policy;

@@ -35,6 +35,7 @@ import {
 } from './judge.ts';
 import type { LongMemEvalQuestion } from './adapter.ts';
 import { parseCapFlag } from '../../core/budget/cap-flag.ts';
+import type { PricingOverrides } from '../../core/budget/reservation-cost.ts';
 
 /** `--max-usd N|off`: `off` disables the cap (and lets an unpriced judge run). */
 export function parseMaxUsd(flag: string, v: string): number | null {
@@ -121,6 +122,7 @@ export function selectBackfillRows(
 
 export interface JudgePreflightInput {
   judgeModel: string;
+  overrides?: PricingOverrides;
   maxUsd: number | null;
   yes: boolean;
   /** `isAvailable('chat', judgeModel)` — or true when a client is injected. */
@@ -148,7 +150,7 @@ export function judgePreflight(input: JudgePreflightInput): JudgePreflightResult
       message: `--judge: no usable chat provider for judge model ${input.judgeModel}. Set OPENAI_API_KEY (or pass --judge-model <provider:model> for a configured provider).`,
     };
   }
-  const priced = isJudgeModelPriced(input.judgeModel);
+  const priced = isJudgeModelPriced(input.judgeModel, input.overrides);
   if (!priced && input.maxUsd !== null) {
     return {
       ok: false, exitCode: 2,
@@ -163,7 +165,7 @@ export function judgePreflight(input: JudgePreflightInput): JudgePreflightResult
       hypothesisTokens: estimateTokens(typeof r.hypothesis === 'string' ? r.hypothesis : ''),
     })),
   ];
-  const estUsd = priced ? estimateJudgeRunUsd(input.judgeModel, items) : null;
+  const estUsd = priced ? estimateJudgeRunUsd(input.judgeModel, items, input.overrides) : null;
   const lines: string[] = [];
   lines.push(
     `[longmemeval] judge: ${input.judgeModel}, ${input.live.length} live + ${input.backfill.length} backfill question(s), ` +

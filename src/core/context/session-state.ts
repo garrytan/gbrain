@@ -18,6 +18,7 @@
  */
 
 import type { BrainEngine } from '../engine.ts';
+import { isReadOnlyEngine } from '../read-only-state.ts';
 
 export const LOCAL_CLIENT_SENTINEL = 'local';
 
@@ -195,6 +196,7 @@ export async function upsertSessionContextState(
   sessionId: string,
   patch: SessionContextPatch,
 ): Promise<{ ok: true; degradedWakes: number } | { ok: false; error: string }> {
+  if (isReadOnlyEngine(engine)) return { ok: false, error: 'read_only' };
   try {
     const replaceStanding = Array.isArray(patch.standingEntities);
     const replaceCursorSlug = typeof patch.cursorSlug === 'string';
@@ -337,16 +339,23 @@ export async function appendCheckpointManifest(
     const existing = await getCheckpointManifest(engine, sourceId, clientId, sessionId);
     if (existing === null) return false;
     const at = meta.at ?? new Date().toISOString();
-    const fresh: CheckpointLink[] = links.map((l) => ({
-      slug: l.slug.slice(0, ID_MAX_LEN),
-      // Collapse whitespace: titles render as single lines in the pack /
-      // assemble block — an embedded newline from ingested content must not
-      // inject extra lines into model context.
-      title: l.title.replace(/\s+/g, ' ').trim().slice(0, 300),
-      at,
-      n: meta.n,
-      seg: meta.seg.slice(0, ID_MAX_LEN),
-    }));
+    const fresh: CheckpointLink[] = [];
+    for (const l of links) {
+      if (!l || typeof l !== 'object' || typeof l.slug !== 'string') continue;
+      const slug = l.slug.replace(/[\n\r\t\x00-\x1F\x7F]+/g, ' ').trim().slice(0, ID_MAX_LEN);
+      if (!slug) continue;
+      fresh.push({
+        slug,
+        // Collapse whitespace: titles render as single lines in the pack /
+        // assemble block — an embedded newline from ingested content must not
+        // inject extra lines into model context.
+        title: (typeof l.title === 'string' ? l.title : '').replace(/\s+/g, ' ').trim().slice(0, 300),
+        at,
+        n: meta.n,
+        seg: meta.seg.slice(0, ID_MAX_LEN),
+      });
+    }
+    if (!fresh.length) return true;
     const freshSlugs = new Set(fresh.map((l) => l.slug));
     const merged = [...fresh, ...existing.filter((l) => !freshSlugs.has(l.slug))].slice(
       0,
@@ -385,6 +394,7 @@ export async function gcSessionContextState(
   olderThanDays = 7,
   maxRowsPerClient = MAX_ROWS_PER_CLIENT,
 ): Promise<void> {
+  if (isReadOnlyEngine(engine)) return;
   try {
     await engine.executeRaw(
       `DELETE FROM session_context_state WHERE updated_at < now() - ($1 || ' days')::interval`,

@@ -67,7 +67,7 @@ export function parsePolicy(value: unknown): EpisodePolicy {
       requireValid(typeof input.path === 'string' && input.path.startsWith('/') && input.path.length <= 2048);
     }
   }
-  for (const [key, max] of [['retention_days', 365], ['daily_events', 100000], ['daily_bytes', 268435456], ['retained_bytes', 1073741824]] as const) {
+  for (const [key, max] of [['retention_days', 365], ['daily_events', 100000], ['daily_bytes', 268435456], ['retained_bytes', 1073741824], ['retained_events', 250000]] as const) {
     const limit = p[key];
     requireValid(limit === undefined || (Number.isSafeInteger(limit) && limit > 0 && limit <= max));
   }
@@ -77,7 +77,7 @@ export function parsePolicy(value: unknown): EpisodePolicy {
       path: i.path, session_key: i.session_key, session_id: i.session_id, worker_id: i.worker_id,
       run_id: i.run_id, project_id: i.project_id, format: i.format,
     })), dictionary: p.dictionary, readers: p.readers, retention_days: p.retention_days,
-    daily_events: p.daily_events, daily_bytes: p.daily_bytes, retained_bytes: p.retained_bytes,
+    daily_events: p.daily_events, daily_bytes: p.daily_bytes, retained_bytes: p.retained_bytes, retained_events: p.retained_events,
   };
 }
 

@@ -2559,6 +2559,16 @@
         "unconditionalFor": []
       },
       {
+        "commands": [],
+        "condition": "!helpRequested && process.stderr.isTTY && process.stdout.isTTY && (cliOps.has(command) || cliAliases.has(command) || CLI_ONLY.has(command))",
+        "connectsEngine": false,
+        "refusesThinClient": false,
+        "routesThinClient": false,
+        "terminates": false,
+        "thinClientCheck": false,
+        "unconditionalFor": []
+      },
+      {
         "commands": [
           "sources"
         ],

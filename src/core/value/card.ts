@@ -16,7 +16,7 @@ import { withdrawalCoversFactSql } from '../access/member-facts.ts';
 import { isWithdrawnFactSql } from '../facts/withdrawal-join-sql.ts';
 import { outcomeMarkerSql } from '../facts/audit-sources.ts';
 import { deletedPageProjectionHiddenSql, rederiveHiddenSql } from '../eligibility/sql.ts';
-import { EMPTY_RESULT_MODE, RECALL_TELEMETRY_MODE, RERANK_GATE_TELEMETRY_MODE } from '../search/telemetry.ts';
+import { EMPTY_RESULT_MODE, RECALL_TELEMETRY_MODE, RERANK_GATE_TELEMETRY_MODE, SEARCH_OUTCOME_TELEMETRY_MODE } from '../search/telemetry.ts';
 
 export const VALUE_SCHEMA = 'gbrain.value';
 export const VALUE_SCHEMA_VERSION = 1;
@@ -96,7 +96,7 @@ async function factsRow(r: Reader): Promise<Measure> {
   const [row] = await r.ctx.engine.executeRaw<{ active: number | string; superseded: number | string; withdrawn: number | string }>(
     'SELECT count(*) FILTER (WHERE NOT wd AND live AND superseded_by IS NULL AND expired_at IS NULL AND (valid_until IS NULL OR valid_until > now()))::int AS active,'
     + ' count(*) FILTER (WHERE NOT wd AND superseded_by IS NOT NULL)::int AS superseded, count(*) FILTER (WHERE wd)::int AS withdrawn'
-    + ' FROM (SELECT f.superseded_by, f.expired_at, f.valid_until, ' + withdrawn + ' AS wd, ' + deletedPageProjectionHiddenSql('facts', 'f') + ' AS live FROM facts f WHERE NOT ' + outcomeMarkerSql('f') + ' AND ' + rederiveHiddenSql('facts', 'f') + ') x');
+    + ' FROM (SELECT f.superseded_by, f.expired_at, f.valid_until, ' + withdrawn + ' AS wd, ' + deletedPageProjectionHiddenSql('facts', 'f') + ' AS live FROM facts f WHERE NOT ' + outcomeMarkerSql('f') + ' AND ' + rederiveHiddenSql('facts', 'f') + ') x', undefined, { jitOff: true });
   return measured({ active: n(row?.active), superseded: n(row?.superseded), withdrawn: n(row?.withdrawn) });
 }
 
@@ -116,8 +116,8 @@ async function conversationsRow(r: Reader): Promise<Measure> {
 
 async function lookupsRow(r: Reader): Promise<Measure> {
   const rows = await r.ctx.engine.executeRaw<{ mode: string; n: number | string }>(
-    'SELECT mode, SUM(count)::int AS n FROM search_telemetry WHERE date >= $1 AND mode NOT IN ($2, $3) GROUP BY mode',
-    [r.since.toISOString().slice(0, 10), EMPTY_RESULT_MODE, RERANK_GATE_TELEMETRY_MODE]);
+    'SELECT mode, SUM(count)::int AS n FROM search_telemetry WHERE date >= $1 AND mode NOT IN ($2, $3, $4) GROUP BY mode',
+    [r.since.toISOString().slice(0, 10), EMPTY_RESULT_MODE, RERANK_GATE_TELEMETRY_MODE, SEARCH_OUTCOME_TELEMETRY_MODE]);
   const recalls = rows.filter(x => x.mode === RECALL_TELEMETRY_MODE).reduce((a, x) => a + n(x.n), 0);
   const searches = rows.filter(x => x.mode !== RECALL_TELEMETRY_MODE).reduce((a, x) => a + n(x.n), 0);
   return measured({ total: searches + recalls, searches, recalls }, { window_days: VALUE_WINDOW_DAYS, note: BEST_EFFORT_NOTE });

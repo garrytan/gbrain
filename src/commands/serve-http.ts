@@ -29,9 +29,9 @@ import { InvalidTokenError } from '@modelcontextprotocol/sdk/server/auth/errors.
 import type { OAuthTokenVerifier } from '@modelcontextprotocol/sdk/server/auth/provider.js';
 import { createAdminLimiters } from './serve-http-admin-limits.ts';
 import { mountOAuth, mountOAuthConsent, mountOwnerLoginLinks } from './serve-http-oauth.ts';
-import { createRequireAdmin, mountAdminApi, mountAdminLogin } from './serve-http-admin-api.ts';
+import { buildRelayAdminContext, closeRelayResources, createRequireAdmin, guardOAuthVerifierFromAdminToken, mountAdminApi, mountAdminLogin, mountRelayAdmin, type RelayStore } from './serve-http-admin-api.ts';
 import { mountSpa } from './serve-http-spa.ts';
-import { mountMcp } from './serve-http-mcp.ts';
+import { mountMcp, type ScopedGrantStore, type RelayAuditSink } from './serve-http-mcp.ts';
 import { createWebhookLimiters, mountWebhooks } from './serve-http-webhooks.ts';
 import type { BrainEngine } from '../core/engine.ts';
 import { operations, type Operation } from '../core/operations.ts';
@@ -412,7 +412,7 @@ interface ServeHttpOptions {
   /** A status-only serve's bound listener: recovery swaps its handler to this app instead of binding (serve-http-listen.ts). */
   adoptServer?: AdoptableServer;
   /** Optional GBRAIN_HOME override for loopback /admin/api/usage/* sidecar reads (tests/isolated instances). */
-  usageGbrainHome?: string;
+  usageGbrainHome?: string; scopedGrants?: ScopedGrantStore; relayAudit?: RelayAuditSink; relayStore?: RelayStore; relayAdminToken?: string;
 }
 
 /**
@@ -507,7 +507,7 @@ export interface ServeHttpContext {
   metricsCounters: MetricsCounters;
   sseClients: Set<express.Response>;
   broadcastEvent: (event: Record<string, unknown>) => void;
-  usageGbrainHome?: string;
+  usageGbrainHome?: string; scopedGrants?: ScopedGrantStore; relayAudit?: RelayAuditSink; relayStore?: RelayStore; relayAdminTokenHash?: string; requireRelayAdmin: RequestHandler;
 }
 
 /**
@@ -787,12 +787,12 @@ export async function buildServeHttpApp(app: express.Express, engine: BrainEngin
     message: { error: 'too_many_requests', error_description: 'Rate limit exceeded. Try again later.' },
   });
 
-  const adminLimits = createAdminLimiters();
+  const adminLimits = createAdminLimiters(), relayAdmin = buildRelayAdminContext(adminSessions, { ...options, issuerUrl });
 
   // The SDK validates expiry/scopes but leaves audience enforcement to us.
   // Legacy grants without a resource retain their existing compatibility; an
   // origin-bound token minted before #5222 passes the same canonicalizer.
-  const resourceVerifier = {
+  const resourceVerifier = guardOAuthVerifierFromAdminToken({
     async verifyAccessToken(token: string) {
       const auth = await oauthProvider.verifyAccessToken(token);
       if (auth.resource) {
@@ -804,7 +804,7 @@ export async function buildServeHttpApp(app: express.Express, engine: BrainEngin
       }
       return auth;
     },
-  };
+  }, relayAdmin.relayAdminTokenHash);
 
   // F9: cookie `secure` flag honors both the request's TLS state (req.secure
   // is set when express trust-proxy lands an X-Forwarded-Proto: https) AND
@@ -826,7 +826,7 @@ export async function buildServeHttpApp(app: express.Express, engine: BrainEngin
   const requireAdmin = createRequireAdmin(adminSessions);
   const { ingestRateLimiter, githubWebhookLimiter } = createWebhookLimiters();
   const ctx: ServeHttpContext = {
-    noticeLedger: new NoticeLedger(), advisoryDedup: createSessionAdvisoryDedup(), readinessCache: createReadinessCache(), engine, config, sql, bind, enableDcr, logFullParams, surface: options.surface, advertise: options.advertise ?? null, mcpOperationsBase,
+    noticeLedger: new NoticeLedger(), advisoryDedup: createSessionAdvisoryDedup(), readinessCache: createReadinessCache(), engine, config, sql, bind, enableDcr, logFullParams, surface: options.surface, advertise: options.advertise ?? null, mcpOperationsBase, ...relayAdmin,
     issuerUrl, mcpResourceUrl, resourceMetadataUrl, oauthProvider, resourceVerifier,
     bootstrapHash, adminSessions, adminCookie,
     magicLinkNonces: new Map<string, number>(),
@@ -842,7 +842,7 @@ export async function buildServeHttpApp(app: express.Express, engine: BrainEngin
   mountOwnerLoginLinks(app, ctx);
   mountOAuthConsent(app, oauthProvider, requireAdmin, adminLimits.consent);
   mountMetrics(app, ctx);
-  mountAdminApi(app, ctx);
+  mountAdminApi(app, ctx); mountRelayAdmin(app, ctx);
   await mountSpa(app, ctx);
   mountMcp(app, ctx);
   mountWebhooks(app, ctx);
@@ -921,8 +921,8 @@ ${bootstrapFromEnv
       ipcBinding.close();
     });
     // Automatic facts drain (Lane D): the resident HTTP serve owns a PGLite brain the way stdio serve does.
-    const { startFactsDrainScheduler } = await import('../core/facts/drain-scheduler.ts');
-    const factsDrain = startFactsDrainScheduler(engine, { owner: 'serve_http', log: (line) => console.error(line) });
+    const factsDrain = process.env.GBRAIN_SWEEP === '0' ? null
+      : (await import('../core/facts/drain-scheduler.ts')).startFactsDrainScheduler(engine, { owner: 'serve_http', log: (line) => console.error(line) });
     // #6317 (B4): one notice when a managed source's sync data stops moving (reader in persistence/sync-movement.ts).
     const { startMovementWatch } = await import('../core/persistence/sync-movement.ts');
     const movementWatch = startMovementWatch(engine, { log: (line) => console.error(line) });
@@ -933,17 +933,17 @@ ${bootstrapFromEnv
     const deregisterEngineCleanup = registerCleanup('pglite-engine-disconnect', async () => {
       await headWatcher.stop();
       movementWatch.stop();
-      await factsDrain.stop();
+      await factsDrain?.stop();
       await stopDelegatedSync(1_000);
-      await engine.disconnect();
+      await closeRelayResources(options.relayStore, options.relayAudit); await engine.disconnect();
     });
     try {
       await waitForHttpServerLifecycle(httpServer);
     } finally {
       await headWatcher.stop();
       movementWatch.stop();
-      await factsDrain.stop();
-      await stopDelegatedSync();
+      await factsDrain?.stop();
+      await stopDelegatedSync(); await closeRelayResources(options.relayStore, options.relayAudit);
       // Close the IPC listener + reap the socket file on orderly shutdown
       // (abnormal termination goes through the registered cleanup above).
       ipcBinding.close();

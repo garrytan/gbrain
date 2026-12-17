@@ -150,8 +150,9 @@ The maintainer's merge step makes that commit; its body is the PR's
 summary lines, and everyone else who wrote commits on the branch is
 credited with a `Co-authored-by:` trailer. Only the landing squashes. A
 branch brings master in with a merge commit and is never rebased or
-force-pushed; `history: "merge-only"` in `.gstack/ship-policy.json` makes
-/ship refuse a plan that would. Write the PR title as the one line a
+force-pushed; `history: "no-rewrite"` in `.gstack/ship-policy.json` makes
+/ship refuse any history rewrite while landing each PR as one squashed commit.
+Write the PR title as the one line a
 reader of the log should see.
 
 **What a PR carries.**
@@ -802,8 +803,28 @@ succeed on the release commit.
 
 ### The `latest-stable` tag
 
-The **final step of the release job** force-advances the `latest-stable` tag to
-the gated release commit (`git push origin "+${RELEASE_SHA}:refs/tags/latest-stable"`).
+The **final step of the release job** runs `scripts/release-pointer-guard.ts`
+before moving `latest-stable` to the gated release commit with a conditional
+lease (`git push --force-with-lease="refs/tags/latest-stable:<observed-oid>" origin "${RELEASE_SHA}:refs/tags/latest-stable"`).
+The template and plugin jobs repeat the check and push with
+`--force-with-lease` against their own observed raw ref OID, even on a
+failed-jobs-only retry. Each job verifies the gated release commit's `VERSION`
+through the API and builds its floor from `latest-stable`, `stable`, and the
+target distribution branch's published version (`codex-plugin` or
+`$TEMPLATE_REPO:main`), so a missing or rolled-back `latest-stable` tag still
+cannot let an older repair overwrite newer distribution branches. An explicit
+must-be-absent lease (`<ref>:`) is emitted only during verified bootstrap; any
+intervening ref update, API error, unreadable version, or commit-subject vs
+manifest/stamp mismatch fails closed with no unconditional fallback or blind
+retry (repair the branch head or re-run failed jobs once resolved; if the
+`release` job fails after assets upload, manually advance `latest-stable` only
+after checking the live floor and note that dependent template, plugin, and soak
+jobs were skipped). GitHub Actions re-runs (including failed-jobs-only re-runs)
+execute the workflow revision from the original release commit, so releases cut
+before this guard landed still run the older unconditional pushes and must be
+repaired with an asset-only `gh release upload` instead of re-running the
+workflow.
+
 `latest-stable` is the alpha channel's ref: the alpha update check follows it,
 and so does anyone who pins it by hand. New users start on the `stable` tag
 instead ([Stable channel promotion](#stable-channel-promotion)): the README paste
@@ -816,11 +837,15 @@ entry docs pinned to `INSTALL_REF` and refuse `latest-stable` there.
 
 Because it moves ONLY after binaries + provenance attestation have fully
 published, a half-built release never advances it. If the tag-advance step
-alone fails, re-advance by hand (a full workflow re-run would skip — the
-release already exists with all assets):
+alone fails, re-advance by hand only after verifying the release is still
+at or above the live floor (a full workflow re-run skips complete releases).
+Prefer a conditional `--force-with-lease` push using the current raw OID from
+`git ls-remote origin refs/tags/latest-stable` (matching the workflow; unlike
+the automated step, a bare `+` refspec is an unconditional manual override
+that bypasses the lease check):
 
 ```bash
-git push origin "+refs/tags/v<VERSION>^{commit}:refs/tags/latest-stable"
+git push --force-with-lease="refs/tags/latest-stable:<observed-oid>" origin "refs/tags/v<VERSION>^{commit}:refs/tags/latest-stable"
 ```
 
 ### Which release GitHub calls Latest
@@ -1186,14 +1211,19 @@ cell.
 
 ### The `publish-template` job
 
-After the release job, a `publish-template` job force-pushes the rendered
+After the release job, a `publish-template` job updates the rendered
 agent-workspace template repo (the GitHub "Use this template" door,
 `vars.TEMPLATE_REPO`, default `garrytan/gbrain-agent-template`) from CI only —
 no human pushes it by hand, so what adopters clone is exactly what this repo
-reviewed. It is guarded three ways: the release above fully published; the
-vendored tree `templates/bootstrap/template-repo/` exists (skip, never fail,
-if not); and the `TEMPLATE_REPO_PAT` secret is configured (skip if not).
-Before pushing, it regenerates the template tree
+reviewed — using a conditional `--force-with-lease` push against the observed
+`refs/heads/main` OID (must-be-absent only during verified bootstrap). It is
+guarded four ways: the release above fully published; the vendored tree
+`templates/bootstrap/template-repo/` exists (skip, never fail, if not); the
+`TEMPLATE_REPO_PAT` secret is configured (skip if not); and `pointer-gate`
+(`scripts/release-pointer-guard.ts`) confirms the release is at or above
+`max(latest-stable, stable, $TEMPLATE_REPO:main)` (skipping older repairs and
+failing closed on API, unreadable-version, or commit-subject/stamp mismatch
+errors). Before pushing, it regenerates the template tree
 (`bun run scripts/generate-template-repo.ts`) and byte-diffs it against the
 vendored copy — a mismatch fails the job; regenerate + commit the vendored
 tree (`scripts/check-bootstrap-templates.sh` runs the same diff offline in
@@ -1228,6 +1258,14 @@ Invariants:
   (tag but no release, or missing assets) is completed on re-run. Racing
   master pushes queue via the `release` concurrency group — a skipped
   intermediate version is fine, latest is what matters.
+- **Repairs never rewind release pointers.** For releases on workflows carrying
+  `scripts/release-pointer-guard.ts`, retrying an incomplete older release
+  repairs its `v<VERSION>` assets but skips `latest-stable`,
+  `template-repo:main` and `codex-plugin` when the release is older than
+  `max(latest-stable, stable, destination-branch)`, and every moving-pointer
+  push is gated with `--force-with-lease` against its observed raw ref OID
+  (must-be-absent only for verified bootstrap). Older pre-guard releases must
+  use an asset-only `gh release upload` instead of a workflow re-run.
 - **Historical tags are never rewritten.** Old 3-segment versions keep their
   history; every new 4-segment `VERSION` mints a fresh tag.
 - **Permissions stay scoped.** `contents: write` lives on the release job
@@ -1260,16 +1298,16 @@ now triaged promptly when it arrives, under the stewardship model in
 responsiveness is open and the code supply chain is closed. External PRs are
 read as text only and welcomed as high-signal repros, reference implementations,
 and design proposals—never checked out, run, cherry-picked, or directly merged
-into `master`. Accepted code fixes are re-implemented from scratch on current
-`master` through the full test, evaluation, security, and signed-release
-pipeline with full contributor attribution (`Contributed by @handle`,
-`Co-Authored-By:`, `CHANGELOG.md`), and the internal PR lists the outside PR on
-a `Supersedes #N` line so the [closeout](#fix-wave-closeout) closes it cleanly
-with a link to the verified fix. Direct external merges are rare exceptions,
-limited to narrowly scoped, mechanically verified typo or human-readable
-documentation fixes (never agent-loaded Markdown) or explicitly trusted
-maintainers after full internal review and CI. The steps below document the
-older batch procedure; steps 4 to 7 still apply to any internal rebuild PR.
+into `master`. Every accepted outside contribution (code, tests, documentation, and typo
+corrections alike) is independently implemented and reviewed from scratch on
+current `master` through the full test, evaluation, and security checks with
+full contributor attribution (`Contributed by @handle`, `Co-Authored-By:`,
+`CHANGELOG.md`), and the internal PR lists the outside PR on a `Supersedes #N`
+line so the [closeout](#fix-wave-closeout) closes it cleanly with a link to the
+verified commit (reporting `master` merge separately from prerelease, verified
+release attestation, and `stable` promotion). No outside branch is merged
+directly, including docs, typos, or familiar authors. The steps below document
+the older batch procedure; steps 4 to 7 still apply to any internal rebuild PR.
 
 1. **Categorize** — group PRs by theme (bug fixes, features, infra, docs)
 2. **Deduplicate** — if two PRs fix the same thing, pick the cleanest design
@@ -1318,40 +1356,37 @@ older batch procedure; steps 4 to 7 still apply to any internal rebuild PR.
 ### Fix-wave gate
 
 `.github/workflows/fix-wave-gate.yml` (job `contributor-gate`) fails every PR into
-master unless its head repository is `garrytan/gbrain` or the `maintainer-override`
-label counts. Only maintainers can push to `garrytan/gbrain`, so GBRA thread PRs
-(`capy/*`) and `garrytan/*` branches pass; fork PRs fail whatever their branch is
-called. When a contributor PR opens, a second job posts one comment with the same
-text as the failure: how outside contributions are handled (responsiveness is
-open while the code supply chain is closed; external PRs are welcomed as
-high-signal reference implementations, repros, and design proposals; accepted
-code fixes are rebuilt and verified internally with full attribution via
-`Contributed by @handle`, `Co-Authored-By:`, and `CHANGELOG.md`, then closed
-cleanly with a link to the verified fix; rare direct-merge exceptions are
-limited to narrowly scoped, mechanically verified typo/human-readable doc fixes
-or explicitly trusted maintainers), what proof speeds up triage, who the
-open-PR limit applies to, and links to `CONTRIBUTING.md#welcome-prs` and
+master unless its head repository is `garrytan/gbrain` with a matching positive
+integer repository id to the `garrytan/gbrain` base repository and
+`head.repo.fork !== true`. Only maintainers can push to `garrytan/gbrain`, so
+GBRA thread PRs (`capy/*`) and `garrytan/*` branches pass; fork PRs fail whatever
+their branch, labels, or author. When a contributor PR opens, a second job posts
+one comment with the same text as the failure: how outside contributions are
+handled (responsiveness is open while the code supply chain is closed; outside
+PRs are welcomed as high-signal bug reports, repros, and reference
+implementations; every accepted outside contribution—code, tests, documentation,
+and typo corrections alike—is independently implemented and reviewed from
+scratch on `master` with full attribution via `Contributed by @handle`,
+`Co-Authored-By:`, and `CHANGELOG.md`, then closed cleanly with a link to the
+verified commit, keeping `master` merge, prerelease, verified release
+attestation, and `stable` promotion distinct), what proof speeds up triage, who
+the open-PR limit applies to, and links to `CONTRIBUTING.md#welcome-prs` and
 `CONTRIBUTING.md#how-an-outside-pull-request-is-handled`.
 
 The workflow uses `pull_request_target`, so the workflow and
 `scripts/fix-wave-gate.ts` always come from the default branch: a PR that edits
-either cannot change its own result. It reads only the event payload and the PR
-timeline, never PR code, with `permissions: {}` at the top, `pull-requests: read`
-for the gate and `pull-requests: write` only for the comment job. A null head
-repository (deleted fork) fails closed. The check re-runs on `opened`, `edited`,
-`reopened`, `synchronize`, `labeled` and `unlabeled`.
+either cannot change its own result. It reads only the event payload (and PR
+comments in the comment job), never PR code, with `permissions: {}` at the top,
+`pull-requests: read` for the gate and `pull-requests: write` only for the
+comment job. Missing, null, empty, or ambiguous head/base repository metadata
+(such as a deleted fork, missing repository id, spoofed name, or `fork: true`)
+fails closed. The check re-runs on `opened`, `edited`, `reopened`,
+`synchronize`, `labeled` and `unlabeled`.
 
-**`maintainer-override` label.** Who: a human on `MAINTAINERS` in
-`scripts/fix-wave-gate.ts` (starts as `garrytan`; changing it is a reviewed PR to
-master). When: only for an approved direct-merge exception—a narrowly scoped,
-mechanically verified typo or human-readable documentation fix (never
-agent-loaded Markdown such as `SKILL.md`, `AGENTS.md`, `CLAUDE.md`, or prompts)
-or a PR opened from a trusted maintainer's fork; record the reason in a PR comment. How it
-is checked: the label counts only when the most recent `labeled` timeline event for it
-was made by an allowlisted `User`; bots (`capy-ai[bot]`, `github-actions[bot]`, any
-`[bot]` login) never qualify, and removing the label fails the PR again. Audit: the run
-log prints a `notice` naming who applied the label, when, and the timeline event id,
-and the step summary repeats it.
+**No label or override bypass.** No label, human allowlist override, docs/typo
+exception, trusted-outside-author exception, or bot/agent exception can clear
+`contributor-gate` for an outside PR. Accepted outside contributions always land
+through an independent internal implementation on a `garrytan/gbrain` branch.
 
 **Turning it on (repository settings, maintainer only).** The guard is active only
 after this step; until then the check is advisory. Settings → Rules → Rulesets (or
@@ -1359,9 +1394,11 @@ Settings → Branches → the `master` protection rule) → Require status check
 add `contributor-gate` with GitHub Actions as the source → save. The check must have
 run once on any PR before GitHub offers it in the picker.
 
-**Residual risk.** A same-repo branch (`capy/*` or `garrytan/*`) that carries
-contributor commits passes by design. Keeping contributor work inside a revised fix
-wave on those branches stays a policy rule, enforced by review, not by this check.
+**Residual risk.** A same-repo branch (`capy/*` or `garrytan/*`) passes the
+technical head-repo check by design; branch location or author alone does not
+prove independent origin. Maintainers verify independent implementation from
+trusted `master` during internal review and hold any PR whose origin is
+unclear.
 
 ### Fix-wave closeout
 

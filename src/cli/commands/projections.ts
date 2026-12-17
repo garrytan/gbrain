@@ -80,7 +80,8 @@ export async function run(args: string[], ctx: CliDispatchContext): Promise<void
   }
   try {
     const { drainConcurrency } = await import('../../core/page-state/rebuild-estimate.ts');
-    const width = drainConcurrency(engine);
+    const { unwrapReadOnlyEngine } = await import('../../core/read-only-state.ts');
+    const width = drainConcurrency(unwrapReadOnlyEngine(engine));
     if (concurrency !== undefined && concurrency > width.max) {
       await refuse(new OperationError('invalid_params', `--concurrency ${concurrency} is more than this database connection pool allows (${width.max}: the pool size less 2 kept free).`,
         width.max > 1 ? `Run \`gbrain projections drain --concurrency ${width.max}\`, or raise the pool size.` : 'PGLite rebuilds one page at a time: omit --concurrency.', projections.PROJECTION_DRAIN_DOCS));

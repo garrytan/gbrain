@@ -339,6 +339,7 @@ function applyVerificationsAndDisputes(
   pKey: string,
   aliases: Map<string, Map<string, string>>,
   gaps: Record<string, number>,
+  untilMs: number | null,
 ): boolean {
   const byId = new Map<string, EpisodeItem[]>();
   const byExpId = new Map<string, EpisodeItem[]>();
@@ -357,7 +358,8 @@ function applyVerificationsAndDisputes(
 
   const verificationsByTarget = new Map<EpisodeItem, EpisodeItem[]>();
   const reversalsByTarget = new Map<EpisodeItem, EpisodeItem[]>();
-  const verifications = activeItems.filter((item) => item.kind === 'verification');
+  const withinCutoff = (item: EpisodeItem): boolean => untilMs === null || (item.occurred_at !== null && (parseIsoMs(item.occurred_at) ?? Infinity) <= untilMs);
+  const verifications = activeItems.filter((item) => item.kind === 'verification' && withinCutoff(item));
 
   for (const verif of verifications) {
     if (!verif.target_id) continue;
@@ -373,7 +375,7 @@ function applyVerificationsAndDisputes(
   }
 
   for (const item of activeItems) {
-    if (!isReversalEvent(item)) continue;
+    if (!isReversalEvent(item) || !withinCutoff(item)) continue;
     if (item.status === 'reverted') {
       item.reverted = true;
       if (item.reason) item.reversal_reasons = sortedUnique([...item.reversal_reasons, item.reason]);
@@ -703,6 +705,7 @@ export function verifyAndEnrichItems(
   aliases: Map<string, Map<string, string>>,
   now: string,
   gaps: Record<string, number>,
+  untilMs: number | null = null,
 ): VerifyOutput {
   const nowMs = parseIsoMs(now);
   let partial = false;
@@ -734,7 +737,7 @@ export function verifyAndEnrichItems(
     const linkPartial = sanitizeLinksPartition(derivedRes.active, pKey, aliases, gaps);
     if (linkPartial) partial = true;
 
-    const disputePartial = applyVerificationsAndDisputes(derivedRes.active, pKey, aliases, gaps);
+    const disputePartial = applyVerificationsAndDisputes(derivedRes.active, pKey, aliases, gaps, untilMs);
     if (disputePartial) partial = true;
 
     buildExperimentGroupsPartition(derivedRes.active, pKey, aliases);

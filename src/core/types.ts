@@ -423,6 +423,9 @@ export interface PageReadScope {
   minTrust?: import('./trust/tier.ts').TrustTier;
   /** #5575 CEO-20, proactive reads only: hide unconfirmed agent-written pages with an instruction-family gate flag. */
   suppressFlagged?: boolean;
+  /** Temporal upper bound (from `until` / `beforeDate`): hides pages dated after the cutoff. */
+  beforeDate?: string;
+  beforeDateInclusive?: boolean;
 }
 
 export interface PageReadPolicy extends PageReadScope {

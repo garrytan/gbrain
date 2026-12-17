@@ -10,6 +10,9 @@ import { digest, failure, parsePolicy, requireValid, sanitizeEvent, scopeOf, tok
 
 type Selection = Pick<EpisodeScope, 'source_id' | 'project'>;
 
+export const DEFAULT_RETAINED_EVENTS = 50000;
+export const MAX_RETAINED_EVENTS = 250000;
+
 export const requireOwner = episodeOwner;
 
 export function localPolicyDir() {
@@ -41,7 +44,7 @@ export function checkPartition(e: EpisodeEnrollment | null, scope: Selection, re
 
 function initialState(p: EpisodePolicy, when: string, manifest?: string): EpisodeState {
   return {
-    enrolled: when, readers: manifest ? [] : p.readers, retention: p.retention_days ?? 30,
+    enrolled: when, readers: manifest ? [] : p.readers, retention: p.retention_days ?? 30, retained_events: p.retained_events ?? DEFAULT_RETAINED_EVENTS,
     daily: { day: when.slice(0, 10), events: 0, bytes: 0 }, next: 0, manifest,
     inputs: Object.fromEntries(p.inputs.map(input => [input.id, {
       stamp: 0, cursor: manifest ? {} : { fence: true }, attempts: 0, due: 0, gaps: {},
@@ -121,7 +124,7 @@ export async function stopEpisodes(engine: BrainEngine, scope: Selection, mode: 
 export async function episodeStatus(engine: BrainEngine, scope: Selection, epoch?: string, receipt?: string) {
   await requireOwner(engine);
   return episodeTransaction(engine, async store => {
-    const e = await store.enrollment(scope.source_id, 'purge');
+    const e = await store.enrollment(scope.source_id, 'purge-read');
     if (!e || (epoch && epoch !== e.epoch)) return { mode: e ? 'replaced' : 'absent', count: 0 };
     checkPartition(e, scope);
     const stats = await store.stats(e);
@@ -136,12 +139,12 @@ export async function episodeStatus(engine: BrainEngine, scope: Selection, epoch
 
 export async function purgeEpisodes(engine: BrainEngine, scope: Selection, tokenOrPreview: string) {
   const actor = await requireOwner(engine) ?? digest(localPolicyDir());
-  const result = await episodeWriter(engine, async store => {
-    const e = await store.enrollment(scope.source_id, 'purge');
+  const preview = tokenOrPreview === 'preview';
+  const result = await (preview ? episodeTransaction : episodeWriter)(engine, async store => {
+    const e = await store.enrollment(scope.source_id, preview ? 'purge-read' : 'purge');
     checkPartition(e, scope);
     const { count, bytes } = await store.stats(e);
     const now = Date.parse(e.clock);
-    const preview = tokenOrPreview === 'preview';
     const expires = preview ? now + 300000 : Number(tokenOrPreview.split('.')[0]);
     const token = `${expires}.${digest(JSON.stringify([scopeOf(e), actor, e.epoch, e.revision, expires, count, bytes]))}`;
     if (preview) return { count, bytes, token, epoch: e.epoch, purged: false };
@@ -174,8 +177,10 @@ export async function publish(store: EpisodeStore, e: EpisodeEnrollment, p: Epis
   const stats = await store.stats(e, e.revision + 1);
   daily.events += result.inserted;
   daily.bytes += result.bytes;
+  const retainedCap = p.retained_events ?? e.state.retained_events ?? DEFAULT_RETAINED_EVENTS;
+  if (stats.count > retainedCap) throw Object.assign(failure('episodes_limit'), { limitKind: 'retained_events' as const });
   if (daily.events > (p.daily_events ?? 10000) || daily.bytes > (p.daily_bytes ?? 33554432)
-    || stats.bytes > (p.retained_bytes ?? 268435456) || stats.count > 50000) throw failure('episodes_limit');
+    || stats.bytes > (p.retained_bytes ?? 268435456)) throw Object.assign(failure('episodes_limit'), { limitKind: 'quota' as const });
   return { ...result, duplicate: rows.length - result.inserted, committed: stats.count, redacted: rows.filter(r => r.redacted).length };
 }
 
@@ -247,9 +252,24 @@ export async function queryEpisodes(engine: BrainEngine, q: EpisodeQuery, reader
       ? page.map(item => toCompactEpisodeItem(item, q.view === 'recurrence'))
       : page;
     const disputes = result.disputes.slice(0, limit);
+    const retainedLimit = e.state.retained_events ?? DEFAULT_RETAINED_EVENTS;
+    let retainedLimitHits = 0;
+    let quotaLimitHits = 0;
+    for (const prog of Object.values(e.state.inputs)) {
+      const rl = prog.gaps?.retained_events_limit ?? 0;
+      const ql = prog.gaps?.episodes_limit ?? 0;
+      retainedLimitHits += rl;
+      quotaLimitHits += ql;
+      if (rl === 0 && ql === 0 && prog.last?.code === 'episodes_limit') quotaLimitHits += 1;
+    }
+    const mergedGaps: Record<string, number> = { ...result.gaps };
+    if (retainedLimitHits > 0) mergedGaps.retained_events_limit = (mergedGaps.retained_events_limit ?? 0) + retainedLimitHits;
+    if (quotaLimitHits > 0) mergedGaps.episodes_limit = (mergedGaps.episodes_limit ?? 0) + quotaLimitHits;
+    const finalPartial = result.partial || retainedLimitHits > 0 || quotaLimitHits > 0;
     const next = offset + page.length;
-    return { contract_version: 1, untrusted: true, format, eligibility, ...result, items, disputes, cursor: next < result.items.length ? key(next) : null, total: result.items.length,
-      coverage: { version, observed: stats.count, expires_at: stats.expiry, synthetic_as_of: e.state.asOf ?? null, mode: e.mode } };
+    return { contract_version: 1, untrusted: true, format, eligibility, ...result, partial: finalPartial, gaps: mergedGaps, items, disputes, cursor: next < result.items.length ? key(next) : null, total: result.items.length,
+      coverage: { version, observed: stats.count, expires_at: stats.expiry, synthetic_as_of: e.state.asOf ?? null, mode: e.mode,
+        retained_events_limit: retainedLimit, retained_events_reached: stats.count >= retainedLimit || retainedLimitHits > 0, complete: !finalPartial } };
   });
 }
 

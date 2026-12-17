@@ -93,6 +93,7 @@ export interface EpisodePolicy extends EpisodeScope {
   daily_events?: number;
   daily_bytes?: number;
   retained_bytes?: number;
+  retained_events?: number;
 }
 
 export interface EpisodeObservation extends EpisodeEvent {

@@ -2,8 +2,8 @@
   "golden": {
     "exitCode": 0,
     "stderr": "",
-    "stdoutBytes": 357178,
-    "stdoutSha256": "4537ced07469dabda357dd09d5126e5e4cefe1e7c3e948e081fb7561faf2a2d0",
+    "stdoutBytes": 357445,
+    "stdoutSha256": "ca4f649c2824a0bcbf3d97974bc6a52b990403974ba1479dc8f32871a5b77004",
     "toolNames": [
       "remember",
       "entity",
@@ -1861,11 +1861,13 @@
           "return_unit": "string?",
           "return_window": "number?",
           "salience": "string?",
+          "since": "string?",
           "snippet_chars": "number?",
           "source_id": "string?",
           "source_ids": "array?",
           "token_budget": "number?",
           "types": "array?",
+          "until": "string?",
           "where": "object?"
         },
         "required_scopes": [],
@@ -1956,6 +1958,10 @@
               ],
               "type": "string"
             },
+            "since": {
+              "description": "On/after: YYYY-MM-DD or 7d/2w/1y.",
+              "type": "string"
+            },
             "snippet_chars": {
               "description": "Chars per row (0 = full).",
               "type": "number"
@@ -1981,6 +1987,10 @@
                 "type": "string"
               },
               "type": "array"
+            },
+            "until": {
+              "description": "On/before.",
+              "type": "string"
             },
             "where": {
               "description": "Frontmatter equality, e.g. {status: \"active\"}; a list matches any.",

@@ -209,7 +209,7 @@ async function runManagedSourceDryRun(
   duplicateImport: { entries: import('../duplicate-import-check.ts').PriorDirectoryImport[]; truncated_sources: number } | null,
 ): Promise<Record<string, unknown>> {
   let bindings;
-  try { bindings = await inspectTopologyPhysicalRoot(engine, input.sourceId, root?.worktree, { relocation: input.operation === 'rebind', operation: input.operation, requestedPath: root?.source }); }
+  try { bindings = await inspectTopologyPhysicalRoot(engine, input.sourceId, root?.worktree, { relocation: input.operation === 'rebind', operation: input.operation, requestedPath: root?.source, automaticClaim: input.automaticClaim }); }
   catch (error) {
     if (input.automaticClaim && error instanceof OperationError && error.detail === 'foreign_ownership_marker') throw foreignPhysicalRootError();
     throw error;
@@ -296,6 +296,7 @@ export async function runManagedSourceLifecycle(engine:BrainEngine,input:SourceL
     if(own?.local_path&&own.owner_host_id===hostIdFor(engine)&&own.coordination_path&&!existsSync(own.local_path))
       throw await movedPhysicalRootRefusal(engine,root.worktree,exit,hostIdFor(engine),own.local_path)??missingCheckoutError(input.sourceId,own.local_path);
   }
+  const rootOptions = { relocation: input.operation === 'rebind', operation: input.operation, requestedPath: root?.source, automaticClaim: input.automaticClaim };
   if(input.dryRun) return runManagedSourceDryRun(engine,input,root,before,manifestRequired,duplicateImport);
   const cleanupClaim = await acquireManagedEpisodeCleanupClaim(engine, input, requestId, before);
   try {
@@ -488,7 +489,7 @@ export async function runManagedSourceLifecycle(engine:BrainEngine,input:SourceL
       await refreshManagedFilesystemRoots(tx,managedFilesystemDatastorePath(engine));
       return {operation:input.operation,source_id:input.sourceId,source_incarnation:incarnation,invalidated_requests:invalidated,
         ...(missingCheckout?{retired_without_checkout:missingCheckout}:{}),...(contentReceipts.length?{content_receipts:contentReceipts}:{}),
-        ...(root?{local_path:root.source}:{}),...(['remove','purge'].includes(input.operation)?{storage_retained:true,local_path:ownedSourcePath??null,pages_deleted:pagesDeleted}:{}),
+        ...(root?{local_path:root.source}:{}),...(input.operation==='rebind'&&currentBinding?.local_path?{previous_worktree_path:currentBinding.local_path}:{}),...(['remove','purge'].includes(input.operation)?{storage_retained:true,local_path:ownedSourcePath??null,pages_deleted:pagesDeleted}:{}),
         ...(input.operation==='add'?{name:input.name??source?.name??input.sourceId,config:redactSourceConfig({...source?.config,...input.config}),id:input.sourceId,...(duplicateImport?{duplicate_import:duplicateImport.entries,...(duplicateImport.truncated_sources?{duplicate_import_truncated:duplicateImport.truncated_sources}:{})}:{})}: {})};
     },principalAttribution({kind:'local_cli',id:principal}));
     if(admission) await admission.after(tx,String(result.source_incarnation));
@@ -500,7 +501,7 @@ export async function runManagedSourceLifecycle(engine:BrainEngine,input:SourceL
         error.suggestion=`This run had already deleted ${retiredPages} page(s) of source '${input.sourceId}' in committed batches before it stopped; the source and its remaining pages are still registered. ${error.suggestion??''}`.trim();
       throw error;
     }
-  },root?.worktree,5000,{relocation:input.operation==='rebind'}).catch(async(error:unknown)=>{
+  },root?.worktree,5000,rootOptions).catch(async(error:unknown)=>{
     // #8625: the claim's own refusal is path-free; a trusted local lifecycle names the move and its exit. The automatic
     // first-write claim keeps it path-free, since a remote page write can reach it.
     if(error instanceof OperationError&&error.detail==='physical_root_moved'&&root&&!input.automaticClaim)

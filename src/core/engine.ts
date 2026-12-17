@@ -227,6 +227,8 @@ export interface TransactionOptions {
   pipelineEarly?: (statement: string) => boolean;
   /** GBRA-156: Postgres opens `BEGIN READ ONLY` (a write inside fails with 25006); search's reads pass it. Ignored by PGLite and when nested. */
   readOnly?: boolean;
+  /** GST-7031: allow short DDL transactions (e.g. index rename swaps) to use the direct DDL pool even on one-shot CLI profiles. */
+  ddl?: boolean;
 }
 
 /** One wanted row as replaceWantedLinkRows writes it (wanted-links-store.ts `WantedLinkInput`). */
@@ -1012,6 +1014,15 @@ export interface SourceRecordRow {
   created_at: Date; archived?: boolean; newest_content_at?: Date | null;
 }
 
+export interface InitSchemaOptions {
+  /** Fresh-schema embedding layout (engine graduation); a stored DB identity still wins. */
+  embedding?: { dimensions: number; model: string };
+  /** Skip DDL replay/migrations inside the schema lock when already at head with a matching schema fingerprint. */
+  ifNeeded?: boolean;
+  /** Explicit repair override: always run base-schema replay even when `ifNeeded` is set. */
+  forceReplay?: boolean;
+}
+
 export interface BrainEngine extends Part6aProducers, Part6aMembers, Part5FacadeMembers, C1PrivacyMembers, C1CountMembers, ListReadMembers, SetupIdentityMembers, ReadStatementMembers, FactsRepairMembers, FactsStatementMembers, PersistenceMembers, LedgerMembers, GovernanceMembers, DecideMembers, JobsMembers, DoctorMembers, MentionPassMembers, DecideStoreMembers {
   /** Discriminator: lets migrations and other consumers branch on engine kind without instanceof + dynamic imports. */
   readonly kind: 'postgres' | 'pglite' | 'rust';
@@ -1029,7 +1040,7 @@ export interface BrainEngine extends Part6aProducers, Part6aMembers, Part5Facade
    * for parity so the call is never a silent no-op.
    */
   reconnect(ctx?: { error?: unknown }): Promise<void>;
-  initSchema(): Promise<void>;
+  initSchema(opts?: InitSchemaOptions): Promise<void>;
   /** GBRA-467: run `fn` under the cross-process schema migration lock; callers use schema-migration-lock.ts. */
   holdSchemaMigrationLock?<T>(fn: (assertHeld: () => Promise<void>) => Promise<T>): Promise<T>;
   transaction<T>(fn: (engine: BrainEngine) => Promise<T>, opts?: TransactionOptions): Promise<T>;
@@ -1605,13 +1616,13 @@ export interface BrainEngine extends Part6aProducers, Part6aMembers, Part5Facade
   /** Source freshness per existing page id (soft-deleted pages included), for collapse's twin pick (GST-4957). */
   readPageTwinMeta(ids: readonly number[]): Promise<PageTwinRow[]>;
   /** Up to two live slugs in a source that are `word` or end in `/word`. */
-  slugsEndingIn(sourceId: string, word: string): Promise<string[]>;
+  slugsEndingIn(sourceId: string, word: string, policy?: PageReadPolicy): Promise<string[]>;
   /** The pages among `ids` gbrain generated (`dream_generated: true` or type `extract_receipt`). */
   generatedPagesIn(ids: number[]): Promise<GeneratedPageRow[]>;
   /** Ids of the live pages at the given (source id, slug) refs. */
   livePageIdsAt(refs: Array<{ slug: string; source_id: string }>): Promise<number[]>;
   /** The pages among `fromIds` with a ranking link to a page in `toIds`. */
-  pagesLinkingTo(fromIds: number[], toIds: number[]): Promise<number[]>;
+  pagesLinkingTo(fromIds: number[], toIds: number[], policy?: PageReadPolicy): Promise<number[]>;
   /** One brain-wide MCP onboarding count (SQL in engine-sql/health.ts). */
   countOnboardSignal(signal: OnboardSignal, entityTypes: EntityTypeFilter, opts?: { signal?: AbortSignal }): Promise<number>;
   /** The stored link rows and origin page bodies behind returned link contexts, for a world-only caller (eligibility/fence-overlay.ts worldLinkContexts). */
@@ -2228,7 +2239,7 @@ export interface BrainEngine extends Part6aProducers, Part6aMembers, Part5Facade
    * Drives the new applyRecencyBoost post-fusion stage. Returns NULL for refs
    * with no row; map omits them.
    */
-  getEffectiveDates(refs: Array<{slug: string; source_id: string}>, opts?: PageReadScope): Promise<Map<string, Date>>;
+  getEffectiveDates(refs: Array<{slug: string; source_id: string}>, opts?: PageReadScope & { afterDate?: string; afterDateInclusive?: boolean }): Promise<Map<string, Date>>;
   /**
    * v0.29.1: for a list of (slug, source_id) refs, return the salience score
    * (emotional_weight × 5 + ln(1 + take_count)) per ref. Single SQL query.

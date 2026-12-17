@@ -523,11 +523,24 @@ export function projectEpisodes(
   query: EpisodeQuery,
   now: string,
 ): EpisodeProjectionResult {
-  const reconciled = reconcileObservations(rows, query.source_id, query.project);
+  const untilMs = query.until !== undefined ? parseIsoMs(query.until) : null;
+  if (query.until !== undefined && untilMs === null) {
+    return { items: [], disputes: [], excluded_counts: emptyExcludedCounts(), partial: true, gaps: { invalid_query_until: 1 } };
+  }
+  const cutoffRows = untilMs === null
+    ? rows
+    : rows.filter((row) => {
+        if (row.occurred_at === null) return true;
+        const ms = parseIsoMs(row.occurred_at);
+        return ms !== null && ms <= untilMs;
+      });
+
+  const reconciled = reconcileObservations(cutoffRows, query.source_id, query.project);
   const gaps: Record<string, number> = { ...reconciled.gaps };
   let partial = reconciled.partial;
 
-  const verified = verifyAndEnrichItems(reconciled.items, reconciled.aliases, now, gaps);
+  const effectiveNow = untilMs !== null ? query.until! : now;
+  const verified = verifyAndEnrichItems(reconciled.items, reconciled.aliases, effectiveNow, gaps, untilMs);
   if (verified.partial) partial = true;
 
   let viewItems: EpisodeItem[];

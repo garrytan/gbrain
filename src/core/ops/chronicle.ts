@@ -15,7 +15,7 @@ import { factVisibilitySql } from '../access/member-facts.ts';
 import { NOT_CONVERSATION_SLOT_SQL } from '../chronicle/ontology.ts';
 import { projectionEligibleSql } from '../eligibility/sql.ts';
 import { scopedRawRead } from './scoped-raw-read.ts';
-import { invalidParam } from './op-fix.ts';
+import { invalidParam, rejectDryRun } from './op-fix.ts';
 import { legacySpellings } from './slug-params.ts';
 import { quoteTimelineRows } from './timeline-quote.ts';
 import { quoteFacts, quotePageText, quotesStored, unquoteAnyTranscriptText, unquoteFactText } from '../search/transcript-quote.ts';
@@ -239,6 +239,7 @@ const ontology_propose: Operation = {
     visibility: { type: 'string', enum: ['private', 'world'], description: 'Default private.' },
   },
   handler: async (ctx, p) => {
+    rejectDryRun(ctx, p, 'ontology_propose', 'Use ontology_get to check the current values for this entity.');
     // [ENG-8] Same unset-vs-explicit ladder as extract_facts: explicit
     // caller visibility wins; unset resolves facts.default_visibility.
     const { resolveVisibilityParam } = await import('../facts/visibility.ts');
@@ -458,7 +459,7 @@ const chronicle_backfill: Operation = {
       datedSince: typeof p.dated_since === 'string' ? p.dated_since : undefined,
       recent: p.recent === true,
       limit: typeof p.limit === 'number' ? p.limit : undefined,
-      dryRun: p.dry_run === true,
+      dryRun: ctx.dryRun || p.dry_run === true,
       yes: p.yes === true,
       sourceId: scope.sourceId,
       sourceIds: scope.sourceIds,

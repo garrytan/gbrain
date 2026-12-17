@@ -1421,7 +1421,7 @@
         {
           "category": "meta",
           "elapsed_ms": "<volatile>",
-          "message": "1488 column(s) verified against live schema",
+          "message": "1490 column(s) verified against live schema",
           "name": "schema_columns",
           "priority": "hygiene",
           "status": "ok"
@@ -1429,7 +1429,7 @@
         {
           "category": "meta",
           "elapsed_ms": "<volatile>",
-          "message": "All 208 table(s) the applied migrations create exist.",
+          "message": "All 209 table(s) the applied migrations create exist.",
           "name": "schema_missing_tables",
           "priority": "p0",
           "status": "ok"
@@ -4590,7 +4590,7 @@
         {
           "category": "brain",
           "elapsed_ms": "<volatile>",
-          "message": "No retrieval-affecting files changed in working tree.",
+          "message": "48 retrieval-affecting file(s) changed since HEAD: src/core/search/alias-fanout.ts, src/core/search/alias-hop.ts, src/core/search/chunk-fts-config.ts, …. Re-run `gbrain eval run-all` after committing these changes.",
           "name": "eval_drift",
           "priority": "hygiene",
           "status": "ok"

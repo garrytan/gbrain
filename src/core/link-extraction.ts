@@ -26,7 +26,7 @@ import { attachResolverBatch, bodyLookup, createLinkTargetMetadataLoader, frontm
 import { isDatedTimelineLine, parseInlineCitationTimelineEntries, TIMELINE_LINE_RE, TIMELINE_LINE_RE_CN } from './timeline-citations.ts';
 import { isMaterializedMarkerLine } from './timeline-marker.ts';
 import { slugifyPath, slugifySegment } from './sync.ts';
-import { exactSlugCandidates } from './exact-slug-candidates.ts';
+import { exactSlugCandidates, RESOLVER_EXACT_SUPERSEDES, resolveExactSupersedesTarget, type ExactSupersedesFn } from './exact-slug-candidates.ts';
 export { EXACT_SLUG_SHAPE_RE, exactSlugCandidates } from './exact-slug-candidates.ts';
 import { SLUG_WORD_CHARS, SLUG_VARIATION_SELECTORS_RE } from './cjk.ts';
 import { foldNonDecomposingLatin } from './latin-fold.ts';
@@ -1633,13 +1633,18 @@ export const FRONTMATTER_LINK_MAP: FrontmatterFieldMapping[] = [
   { fields: ['sources'], type: 'discussed_in', direction: 'incoming', dirHint: ['source', 'media'] },
   { fields: ['source'], type: 'source', direction: 'outgoing', dirHint: '' /* already slug-shaped */ },
   { fields: ['related', 'see_also'], type: 'related_to', direction: 'outgoing', dirHint: '' },
+  { fields: ['supersedes'], type: 'supersedes', direction: 'outgoing', dirHint: '' },
 ];
 
 // ─── Slug resolver ──────────────────────────────────────────────
 
+const HISTORICAL_FRONTMATTER_LINK_TYPES = new Set(['supersedes', 'amends']);
+
 export interface ResolveOptions {
   globalBasename?: boolean;
   selfSlug?: string;
+  /** Keep the matched page's own slug instead of following its retirement pointer (`superseded_by` / `merged_into`) to a live replacement. */
+  historical?: boolean;
 }
 
 export interface SlugResolver {
@@ -1668,7 +1673,7 @@ export interface SlugResolver {
    * Implementations should make this cheap to call repeatedly within
    * a single extract run (build the index once, reuse it).
    */
-  resolveBasenameMatches?(name: string): Promise<string[]>;
+  resolveBasenameMatches?(name: string, opts?: Pick<ResolveOptions, 'historical'>): Promise<string[]>;
   /**
    * Resolve an explicitly source-qualified frontmatter target `[[<src>:<slug>]]` strictly
    * within `sourceId` (exact slug or same-source rename alias; zero fuzzy cross-source fallback).
@@ -1789,7 +1794,7 @@ export function makeResolver(
       basenameIndex = buildBasenameIndex(all);
       return basenameIndex;
     } catch (error) {
-      rethrowInterruptedLinkRead(error);
+      rethrowInterruptedLinkRead(error, { includeStatementTimeout: true });
     }
     basenameIndex = idx;
     return idx;
@@ -1805,18 +1810,22 @@ export function makeResolver(
     }
     return bucket;
   };
-  const liveBasenameMatches = async (name: string, filter?: (slug: string) => boolean): Promise<string[]> => {
-    if (!filter && basenameMatches.has(name)) return [...basenameMatches.get(name)!];
+  const liveBasenameMatches = async (name: string, filter?: (slug: string) => boolean, historical = false): Promise<string[]> => {
+    const matchCacheKey = `${historical ? 'h' : 'l'}\u0000${name}`;
+    if (!filter && basenameMatches.has(matchCacheKey)) return [...basenameMatches.get(matchCacheKey)!];
     const bucket = await basenameCandidates(name);
     const candidates = filter ? bucket.filter(filter) : bucket;
     if (opts.sourceId) await loader.preload(opts.sourceId, candidates);
     const live = new Set<string>();
+    const hasGetPage = typeof engine.getPage === 'function';
     for (const slug of candidates) {
-      const pg = typeof engine.getPage === 'function' ? await loader.get(slug, opts.sourceId) : null;
-      const target = await loader.resolveLive(slug, pg, opts.sourceId);
+      const pg = hasGetPage ? await loader.get(slug, opts.sourceId) : null;
+      const target = historical
+        ? (hasGetPage ? (pg ? slug : null) : slug)
+        : await loader.resolveLive(slug, pg, opts.sourceId);
       if (target) live.add(target);
     }
-    if (!filter) basenameMatches.set(name, [...live]);
+    if (!filter) basenameMatches.set(matchCacheKey, [...live]);
     return [...live];
   };
 
@@ -1857,7 +1866,7 @@ export function makeResolver(
       attendanceCache.set(cacheKey, resolved);
       return resolved;
     },
-    resolveBasenameMatches: name => liveBasenameMatches(name),
+    resolveBasenameMatches: (name, matchOpts) => liveBasenameMatches(name, undefined, matchOpts?.historical === true),
     resolveQualified(targetSourceId: string, targetSlug: string): Promise<string | null> {
       return resolveQualifiedSlug(engine, cache, exactSlugCandidates, targetSourceId, targetSlug, loader.get);
     },
@@ -1867,7 +1876,9 @@ export function makeResolver(
       const trimmed = name.trim();
       if (!trimmed) return null;
 
-      const basenameKey = resolveOpts?.globalBasename ? `\u0000basename:${resolveOpts.selfSlug ?? ''}` : '';
+      const historical = resolveOpts?.historical === true;
+      const basenameKey = (resolveOpts?.globalBasename ? `\u0000basename:${resolveOpts.selfSlug ?? ''}` : '')
+        + (historical ? '\u0000historical' : '');
       const cacheKey = `${trimmed}\u0000${Array.isArray(dirHint) ? dirHint.join(',') : (dirHint || '')}${basenameKey}`;
       if (cache.has(cacheKey)) return cache.get(cacheKey)!;
 
@@ -1882,7 +1893,7 @@ export function makeResolver(
         // source A must not resolve to a same-slug page in source B.
         const page = await loader.get(candidate, opts.sourceId);
         if (page) {
-          const live = await loader.resolveLive(candidate, page, opts.sourceId);
+          const live = historical ? candidate : await loader.resolveLive(candidate, page, opts.sourceId);
           if (live) { cache.set(cacheKey, live); return live; }
           continue;
         }
@@ -1891,7 +1902,7 @@ export function makeResolver(
         if (typeof engine.resolveSlugWithAlias === 'function') {
           const canonical = await engine.resolveSlugWithAlias(candidate, opts.sourceId ?? 'default');
           const aliasPage = canonical !== candidate ? await loader.get(canonical, opts.sourceId ?? 'default') : null;
-          const live = aliasPage ? await loader.resolveLive(canonical, aliasPage, opts.sourceId) : null;
+          const live = aliasPage ? (historical ? canonical : await loader.resolveLive(canonical, aliasPage, opts.sourceId)) : null;
           if (live) { cache.set(cacheKey, live); return live; }
         }
       }
@@ -1903,7 +1914,7 @@ export function makeResolver(
       // slug. Exact lookups only, so trying both can never false-positive.
       for (const candidate of hintedSlugCandidates(trimmed, hints, normalizeBasename)) {
         const page = await loader.get(candidate, opts.sourceId);
-        const live = page ? await loader.resolveLive(candidate, page, opts.sourceId) : null;
+        const live = page ? (historical ? candidate : await loader.resolveLive(candidate, page, opts.sourceId)) : null;
         if (live) { cache.set(cacheKey, live); return live; }
       }
 
@@ -1913,7 +1924,7 @@ export function makeResolver(
       // resolveEntitySlug (#5769). Without it the live keyword step let a
       // transcript that repeats the term take over a correct frontmatter edge.
       if (resolveOpts?.globalBasename) {
-        const matches = (await liveBasenameMatches(trimmed)).filter(s => s !== resolveOpts.selfSlug);
+        const matches = (await liveBasenameMatches(trimmed, undefined, historical)).filter(s => s !== resolveOpts.selfSlug);
         if (matches.length === 1) { cache.set(cacheKey, matches[0]); return matches[0]; }
       }
 
@@ -1933,7 +1944,7 @@ export function makeResolver(
         if (!match) continue;
         const page = await loader.get(match.slug, opts.sourceId);
         if (page && (!isIdentityEntity(match.slug, page.type) || sameEntityName(trimmed, page.title, match.slug))) {
-          const live = await loader.resolveLive(match.slug, page, opts.sourceId);
+          const live = historical ? match.slug : await loader.resolveLive(match.slug, page, opts.sourceId);
           if (live) { cache.set(cacheKey, live); return live; }
         }
       }
@@ -1950,8 +1961,12 @@ export function makeResolver(
               ? results.find(r => hints.some(h => r.slug.startsWith(`${h}/`)))
               : results[0];
             if (top && (!isIdentityEntity(top.slug, top.type) || sameEntityName(trimmed, top.title, top.slug))) {
-              const topPage = typeof engine.getPage === 'function' ? await loader.get(top.slug, opts.sourceId) : null;
-              const live = await loader.resolveLive(top.slug, topPage, opts.sourceId); if (live) { cache.set(cacheKey, live); return live; }
+              const hasGetPage = typeof engine.getPage === 'function';
+              const topPage = hasGetPage ? await loader.get(top.slug, opts.sourceId) : null;
+              const live = historical
+                ? (hasGetPage ? (topPage ? top.slug : null) : top.slug)
+                : await loader.resolveLive(top.slug, topPage, opts.sourceId);
+              if (live) { cache.set(cacheKey, live); return live; }
             }
           }
         } catch (error) {
@@ -1964,6 +1979,9 @@ export function makeResolver(
       return null;
     },
   };
+  const resolveAlias = typeof engine.resolveSlugWithAlias === 'function' ? engine.resolveSlugWithAlias.bind(engine) : undefined;
+  const resolveExactSupersedes: ExactSupersedesFn = name => resolveExactSupersedesTarget(name, cache, opts.sourceId, loader.get, resolveAlias);
+  Object.defineProperty(resolver, RESOLVER_EXACT_SUPERSEDES, { value: resolveExactSupersedes, configurable: true });
   const sourceId = opts.sourceId;
   if (sourceId) attachResolverBatch(resolver, { sourceId, basenameCandidates,
     preloadSlugs: (slugs, targetSourceId = sourceId) => loader.preload(targetSourceId, slugs),
@@ -2064,20 +2082,30 @@ export async function extractFrontmatterLinks(
   const entries = batch ? await preloadFrontmatterTargets(batch, targets, normalizeBasename) : targets;
   for (const { mapping, field, name, lookupValue, contextExtra, hasExplicitSlugField,
     canonicalAttendance, parsedAttendance, linkTarget, qualified, allowBasename } of entries) {
+    const historical = HISTORICAL_FRONTMATTER_LINK_TYPES.has(mapping.type);
+    const exactOnlySupersedes = mapping.type === 'supersedes' && !packMappings.includes(mapping);
+    const resolveExact = exactOnlySupersedes
+      ? (Object.getOwnPropertyDescriptor(resolver, RESOLVER_EXACT_SUPERSEDES)?.value as ExactSupersedesFn | undefined)
+      : undefined;
     let resolved: string | null = null;
     if (qualified) {
       resolved = resolver.resolveQualified
         ? await resolver.resolveQualified(qualified.sourceId, qualified.slug)
-        : await resolver.resolve(linkTarget, mapping.dirHint);
+        : await resolver.resolve(linkTarget, mapping.dirHint, historical ? { historical: true } : undefined);
     } else {
-      resolved = await (canonicalAttendance && resolver.resolveAttendance
-        ? resolver.resolveAttendance(linkTarget, mapping.dirHint)
-        : parsedAttendance?.sourcePrefix
-          ? Promise.resolve(null)
-          : resolver.resolve(linkTarget, mapping.dirHint, allowBasename ? { globalBasename: true, selfSlug: slug } : undefined));
-      if (!resolved && allowBasename && typeof resolver.resolveBasenameMatches === 'function'
+      const resolveOpts: ResolveOptions | undefined = allowBasename || historical
+        ? { ...(allowBasename ? { globalBasename: true, selfSlug: slug } : {}), ...(historical ? { historical: true } : {}) }
+        : undefined;
+      resolved = await (resolveExact
+        ? resolveExact(linkTarget)
+        : canonicalAttendance && resolver.resolveAttendance
+          ? resolver.resolveAttendance(linkTarget, mapping.dirHint)
+          : parsedAttendance?.sourcePrefix
+            ? Promise.resolve(null)
+            : resolver.resolve(linkTarget, mapping.dirHint, resolveOpts));
+      if (!resolved && !exactOnlySupersedes && allowBasename && typeof resolver.resolveBasenameMatches === 'function'
         && (!(canonicalAttendance && resolver.resolveAttendance) || (lookupValue.trim().startsWith('[[') && !linkTarget.includes('/')))) {
-        const rawMatches = (await resolver.resolveBasenameMatches(linkTarget)).filter((s) => s !== slug);
+        const rawMatches = (await resolver.resolveBasenameMatches(linkTarget, historical ? { historical: true } : undefined)).filter((s) => s !== slug);
         if (canonicalAttendance && !targetType && onResolvedTarget) for (const m of rawMatches) onResolvedTarget(m);
         const matches = canonicalAttendance && targetType ? rawMatches.filter(s => targetType(s) === 'person') : rawMatches;
         if (matches.length === 1) resolved = matches[0];
@@ -2101,6 +2129,7 @@ export async function extractFrontmatterLinks(
     // Outgoing: page → resolved. Incoming: resolved → page.
     const fromSlug = mapping.direction === 'outgoing' ? slug : resolved;
     const toSlug   = mapping.direction === 'outgoing' ? resolved : slug;
+    if (mapping.type === 'supersedes' && !targetSourceId && normalizeSlug(fromSlug) === normalizeSlug(toSlug)) continue;
     // Context enrichment (review Finding 7): readable in backlink panels
     // and search snippets instead of bare `frontmatter.key_people`.
     const context = `frontmatter.${field}: ${name}${contextExtra}`;

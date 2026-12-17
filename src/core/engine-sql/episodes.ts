@@ -3,6 +3,7 @@ import { lacksRawSql } from '../engine-capabilities.ts';
 import { digest, failure } from '../episodes/validate.ts';
 import type { EpisodeObservation, EpisodeScope } from '../episodes/types.ts';
 import { managedPersistenceEnabled } from '../persistence/ownership.ts';
+import { isReadOnlyEngine } from '../read-only-state.ts';
 import { topologyPrincipal, lockTopologyPrincipal } from '../persistence/topology-locks.ts';
 import { assertNoSourceCleanupClaimForEnableInTx } from './episode-removal.ts';
 import { renderFragment, sqlFragment } from './fragment.ts';
@@ -20,6 +21,7 @@ export interface EpisodeState {
   enrolled: string;
   readers: string[];
   retention: number;
+  retained_events?: number;
   daily: { day: string; bytes: number; events: number };
   inputs: Record<string, EpisodeProgress>;
   next: number;
@@ -58,11 +60,16 @@ export class EpisodeStore {
        JOIN sources s ON s.incarnation=e.source_incarnation ORDER BY s.id LIMIT 100`);
   }
 
-  async enrollment(source: string, lock: 'read' | 'write' | 'purge' = 'read'): Promise<EpisodeEnrollment | null> {
-    const mode = lock === 'read' ? sqlFragment`FOR SHARE OF s,e` : sqlFragment`FOR UPDATE OF s,e`;
+  async enrollment(source: string, lock: 'read' | 'write' | 'purge' | 'purge-read' = 'read'): Promise<EpisodeEnrollment | null> {
+    const includeArchived = lock === 'purge' || lock === 'purge-read';
+    const mode = isReadOnlyEngine(this.db)
+      ? sqlFragment``
+      : lock === 'read' || lock === 'purge-read'
+        ? sqlFragment`FOR SHARE OF s,e`
+        : sqlFragment`FOR UPDATE OF s,e`;
     const { text, params } = renderFragment(sqlFragment`SELECT s.id AS source_id, e.*, clock_timestamp() AS clock
        FROM sources s JOIN episode_enrollments e ON s.incarnation=e.source_incarnation
-       WHERE s.id=${source} AND (NOT s.archived OR ${lock === 'purge'}) ${mode}`);
+       WHERE s.id=${source} AND (NOT s.archived OR ${includeArchived}) ${mode}`);
     const [row] = await this.db.executeRaw<EpisodeEnrollment>(text, params);
     return row ? { ...row, revision: Number(row.revision), removal_epoch: Number(row.removal_epoch), clock: new Date(row.clock).toISOString() } : null;
   }
@@ -111,10 +118,11 @@ export class EpisodeStore {
   }
 
   async read(e: EpisodeEnrollment, revision: number) {
+    const cap = e.state.retained_events ?? 50000;
     const rows = await this.db.executeRaw<{data: EpisodeObservation}>(
       `SELECT data FROM episode_evidence WHERE epoch=$1 AND revision <= $2 AND expires_at > $3::timestamptz
-       ORDER BY revision,event_id,variant_hash LIMIT 50001`, [e.epoch, revision, e.clock]);
-    if (rows.length > 50000) throw failure('episodes_limit');
+       ORDER BY revision,event_id,variant_hash LIMIT $4`, [e.epoch, revision, e.clock, cap + 1]);
+    if (rows.length > cap) throw failure('episodes_limit');
     return rows.map(r => r.data);
   }
 

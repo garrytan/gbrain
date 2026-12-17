@@ -31,9 +31,11 @@ export interface InventoryEntry {
   columns: readonly string[];
   /** For `probed_reported`: the columns the verification probes for the claim. */
   probe?: readonly string[];
+  /** True for Postgres-only tables absent from PGLite (e.g. chunk_fts). */
+  postgresOnly?: true;
 }
 
-type Row = [table: string, cls: InventoryClass, reason: string, columns: string, probe?: string];
+type Row = [table: string, cls: InventoryClass, reason: string, columns: string, probe?: string, postgresOnly?: true];
 const ROWS: readonly Row[] = [
   ['access_group_members', 'out_of_scope', 'no_memory_text', 'group_id member_id'],
   ['access_groups', 'out_of_scope', 'no_memory_text', 'id'],
@@ -58,6 +60,7 @@ const ROWS: readonly Row[] = [
   ['chat_usage_log', 'out_of_scope', 'no_memory_text', 'model provider phase'],
   ['chronicle_judge_reservations', 'out_of_scope', 'no_memory_text', 'source_id content_hash'],
   ['chronicle_page_state', 'out_of_scope', 'no_memory_text', 'source_id content_hash slug state reason trigger principal_kind principal_id event_slugs event_hashes campaign_id pricing_policy judge_input_hash judge_window_hash'],
+  ['chunk_fts', 'swept', 'chunks', 'source_id page_type slug chunk_source modality search_vector', undefined, true],
   ['code_edges_chunk', 'out_of_scope', 'no_memory_text', 'from_symbol_qualified to_symbol_qualified edge_type edge_metadata source_id'],
   ['code_edges_symbol', 'out_of_scope', 'no_memory_text', 'from_symbol_qualified to_symbol_qualified edge_type edge_metadata source_id'],
   ['code_traversal_cache', 'out_of_scope', 'no_memory_text', 'symbol_qualified source_id response_json'],
@@ -236,8 +239,8 @@ const ROWS: readonly Row[] = [
   ['write_gate_receipts', 'out_of_scope', 'text_free_ledger', 'target_table target_id source_id content_hash tier verdict reason_families reasons request_id'],
 ];
 
-export const DELETION_INVENTORY: readonly InventoryEntry[] = ROWS.map(([table, cls, reason, columns, probe]) => ({
-  table, class: cls, reason, columns: columns.split(' '), ...(probe ? { probe: probe.split(' ') } : {}),
+export const DELETION_INVENTORY: readonly InventoryEntry[] = ROWS.map(([table, cls, reason, columns, probe, postgresOnly]) => ({
+  table, class: cls, reason, columns: columns.split(' '), ...(probe ? { probe: probe.split(' ') } : {}), ...(postgresOnly ? { postgresOnly: true as const } : {}),
 }));
 
 export const DELETION_INVENTORY_BY_TABLE: ReadonlyMap<string, InventoryEntry> = new Map(DELETION_INVENTORY.map(e => [e.table, e]));

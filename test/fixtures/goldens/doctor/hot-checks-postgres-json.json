@@ -1536,7 +1536,7 @@
           {
             "category": "ops",
             "elapsed_ms": "<volatile>",
-            "message": "RLS enabled on 207/207 public tables",
+            "message": "RLS enabled on 205/205 public tables",
             "name": "rls",
             "priority": "p0",
             "status": "ok"
@@ -1595,7 +1595,7 @@
           {
             "category": "meta",
             "elapsed_ms": "<volatile>",
-            "message": "1494 column(s) verified against live schema",
+            "message": "1471 column(s) verified against live schema",
             "name": "schema_columns",
             "priority": "hygiene",
             "status": "ok"
@@ -1603,7 +1603,7 @@
           {
             "category": "meta",
             "elapsed_ms": "<volatile>",
-            "message": "All 207 table(s) the applied migrations create exist.",
+            "message": "All 205 table(s) the applied migrations create exist.",
             "name": "schema_missing_tables",
             "priority": "p0",
             "status": "ok"
@@ -2412,6 +2412,37 @@
             "category": "ops",
             "details": {
               "canary_timeout_ms": "<volatile>",
+              "chunk_fts": {
+                "backfillCursor": 0,
+                "btreeGinInstalled": true,
+                "engineKind": "postgres",
+                "indexBuilding": false,
+                "indexExists": true,
+                "indexIsComposite": true,
+                "indexMode": "btree_gin",
+                "indexValid": true,
+                "projectionRowsCount": 23,
+                "rlsActive": false,
+                "rlsReadable": true,
+                "sampledDrift": {
+                  "drifted": 0,
+                  "missing": 0,
+                  "nullVector": 0,
+                  "total": 0
+                },
+                "selectable": true,
+                "sourceChunksCount": 23,
+                "state": "ready",
+                "storageBytes": {
+                  "heapBytes": 8192,
+                  "indexBytes": 40960,
+                  "toastBytes": 8192,
+                  "totalBytes": 57344
+                },
+                "tableExists": true,
+                "useChunkFts": "on",
+                "version": "1"
+              },
               "docs": "docs/guides/troubleshooting.md#keyword-search-times-out-on-a-large-postgres-brain",
               "negative_cache": {
                 "last_timeout_at": null,
@@ -7655,7 +7686,7 @@
           {
             "category": "ops",
             "elapsed_ms": "<volatile>",
-            "message": "RLS enabled on 207/207 public tables",
+            "message": "RLS enabled on 205/205 public tables",
             "name": "rls",
             "priority": "p0",
             "status": "ok"
@@ -7714,7 +7745,7 @@
           {
             "category": "meta",
             "elapsed_ms": "<volatile>",
-            "message": "1494 column(s) verified against live schema",
+            "message": "1471 column(s) verified against live schema",
             "name": "schema_columns",
             "priority": "hygiene",
             "status": "ok"
@@ -7722,7 +7753,7 @@
           {
             "category": "meta",
             "elapsed_ms": "<volatile>",
-            "message": "All 207 table(s) the applied migrations create exist.",
+            "message": "All 205 table(s) the applied migrations create exist.",
             "name": "schema_missing_tables",
             "priority": "p0",
             "status": "ok"
@@ -8531,6 +8562,37 @@
             "category": "ops",
             "details": {
               "canary_timeout_ms": "<volatile>",
+              "chunk_fts": {
+                "backfillCursor": 0,
+                "btreeGinInstalled": true,
+                "engineKind": "postgres",
+                "indexBuilding": false,
+                "indexExists": true,
+                "indexIsComposite": true,
+                "indexMode": "btree_gin",
+                "indexValid": true,
+                "projectionRowsCount": 23,
+                "rlsActive": false,
+                "rlsReadable": true,
+                "sampledDrift": {
+                  "drifted": 0,
+                  "missing": 0,
+                  "nullVector": 0,
+                  "total": 0
+                },
+                "selectable": true,
+                "sourceChunksCount": 23,
+                "state": "ready",
+                "storageBytes": {
+                  "heapBytes": 8192,
+                  "indexBytes": 40960,
+                  "toastBytes": 8192,
+                  "totalBytes": 57344
+                },
+                "tableExists": true,
+                "useChunkFts": "on",
+                "version": "1"
+              },
               "docs": "docs/guides/troubleshooting.md#keyword-search-times-out-on-a-large-postgres-brain",
               "negative_cache": {
                 "last_timeout_at": null,

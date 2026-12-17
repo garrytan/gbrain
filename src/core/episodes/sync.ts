@@ -158,21 +158,23 @@ export async function syncEpisodes(engine: BrainEngine, sourceId: string, projec
     return receipt;
   }).catch(async error => {
     if (error?.code !== 'episodes_limit') throw error;
-    return pauseForLimit(engine, start, input, index);
+    return pauseForLimit(engine, start, input, index, error?.limitKind === 'retained_events' ? 'retained_events' : 'quota');
   });
   return { ...result, searchable: (await episodeStatus(engine, p, start.epoch)).count };
 }
 
-async function pauseForLimit(engine: BrainEngine, start: EpisodeEnrollment, input: EpisodeInput, index: number) {
+async function pauseForLimit(engine: BrainEngine, start: EpisodeEnrollment, input: EpisodeInput, index: number, limitKind: 'retained_events' | 'quota' = 'quota') {
   return episodeWriter(engine, async store => {
     const e = await store.enrollment(start.source_id, 'write');
     checkPartition(e, start);
     if (e.epoch !== start.epoch || e.mode !== 'enabled' || e.revision !== start.revision) throw failure('episodes_busy');
     const current = e.state.inputs[input.id];
+    const gapKey = limitKind === 'retained_events' ? 'retained_events_limit' : 'episodes_limit';
+    current.gaps[gapKey] = (current.gaps[gapKey] ?? 0) + 1;
     current.due = Date.parse(e.clock.slice(0, 10) + 'T00:00:00Z') + 86400000;
     e.state.next = (index + 1) % Object.keys(e.state.inputs).length;
     const result = { input: input.id, receipt: digest(`${e.epoch}:${e.revision}:${input.id}`),
-      retry_at: current.due, code: 'episodes_limit', more: true, checkpoint: current.stamp, effects: 'none' };
+      retry_at: current.due, code: 'episodes_limit', limit_kind: limitKind, more: true, checkpoint: current.stamp, effects: 'none' };
     current.last = result;
     await store.save(e);
     return result;

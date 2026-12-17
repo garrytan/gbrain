@@ -28,7 +28,8 @@ export async function applyQueryArms(engine: BrainEngine, p: Record<string, unkn
 
 async function applyFactsStage(engine: BrainEngine, p: Record<string, unknown>, query: string, anchored: SearchResult[],
   scope: Parameters<typeof applyQueryArms>[4]): Promise<SearchResult[]> {
-  if (p.offset || scope.filtered || p.since || p.until || p.lang || p.symbol_kind || p.near_symbol) return anchored;
+  const hasBound = (v: unknown) => typeof v === 'string' ? v.trim() !== '' : Boolean(v);
+  if (p.offset || scope.filtered || hasBound(p.since) || hasBound(p.until) || p.lang || p.symbol_kind || p.near_symbol) return anchored;
   const tokenBudget = !scope.evidencePlan && typeof p.token_budget === 'number' ? p.token_budget : undefined;
   const opts = { sourceId: scope.sourceId, sourceIds: scope.sourceIds, remote: scope.remote, minTrust: scope.minTrust, suppressFlagged: scope.suppressFlagged, queryEmbedding: scope.queryEmbedding, rowCap: scope.rowCap, readScope: scope, tokenBudget, operators: scope.operators };
   const pages = await factSourcePagesEnabled(engine) ? await applyFactSourcePages(engine, query, anchored, opts) : anchored;

@@ -323,6 +323,7 @@ test/postgres-engine.test.ts	postgres-engine / search path timeout isolation	7	s
 test/postgres15-sql-compat-7112.test.ts	#7112: shipped SQL parses on every supported Postgres (15+)	2	readFileSync
 test/pregate-allowlist-cache-keys.test.ts	pregate allowlist: Rust store lines the secrets check reads as keys, private-key headers and phone numbers	4	readFileSync
 test/pregate-allowlist-cache-keys.test.ts	pregate allowlist: the persistence journal claim statement (for the RP2 landing, rust-engine/land-rp2)	2	readFileSync
+test/pregate-allowlist-cache-keys.test.ts	pregate allowlist: the shared-skill membership census line (Part 8)	2	readFileSync
 test/private-visibility.test.ts	shared private predicate lives once (#4352 remediation)	1	readFileSync
 test/purge-root-metafile-7613.test.ts	(file-level)	3	readFileSync
 test/q2-typing-package.test.ts	(file-level)	3	readFileSync
@@ -364,7 +365,8 @@ test/scripts/check-master-preserved.test.ts	(file-level)	82	readFileSync
 test/scripts/check-public-surface.test.ts	dropped manifest entries	7	bun-file
 test/scripts/check-public-surface.test.ts	the base it compares with	10	bun-file
 test/scripts/check-public-surface.test.ts	the committed manifest	3	bun-file
-test/scripts/check-test-discriminates.test.ts	(file-level)	3	exec-scan
+test/scripts/check-test-discriminates.test.ts	(file-level)	7	exec-scan
+test/scripts/check-test-expiry-clocks.test.ts	(file-level)	18	exec-scan
 test/scripts/chunk-visibility-ratchet.test.ts	check-chunk-visibility.ts	6	readFileSync
 test/scripts/ci-bounded-run.test.ts	(file-level)	7	readFileSync
 test/scripts/ci-executed-counts.test.ts	CLI	2	readFileSync
@@ -379,7 +381,7 @@ test/scripts/ci-manifest-diff.test.ts	test.yml dependency-audit scope	2	readFile
 test/scripts/ci-pr-scope.test.ts	pull-request CI scope	15	readFileSync
 test/scripts/ci-readme-quickstart.test.ts	.github/workflows/readme-quickstart.yml contract	1	readFileSync
 test/scripts/ci-readme-quickstart.test.ts	extractReadmeQuickstart	5	readFileSync
-test/scripts/ci-runner-routing.test.ts	CI runner routing	7	readFileSync
+test/scripts/ci-runner-routing.test.ts	CI runner routing	8	readFileSync
 test/scripts/ci-shard-weights.test.ts	workflow shard-weight caching and required check preservation	4	readFileSync
 test/scripts/ci-ubicloud-list.test.ts	ci-ubicloud.ts --list	5	readFileSync
 test/scripts/classify-tests.test.ts	classify-tests detectors	23	bun-file,doctor-source-helper,exec-scan,readFileSync,source-surface-helper
@@ -397,14 +399,17 @@ test/scripts/e2e-shard-budget.test.ts	E2E shard-time budget	4	readFileSync
 test/scripts/e2e-wiring.test.ts	(file-level)	14	readFileSync
 test/scripts/engine-pregate-issue.test.ts	engine pre-gate issue routing	15	readFileSync
 test/scripts/engine-raw-sql-ratchet.test.ts	check-engine-raw-sql-ratchet.ts: shrink-only baseline	11	readFileSync
+test/scripts/fix-wave-gate.test.ts	fix-wave gate decision	7	readFileSync
 test/scripts/fix-wave-gate.test.ts	fix-wave gate workflow	3	readFileSync
-test/scripts/full-ci-workflow.test.ts	full CI on pull requests	9	readFileSync
+test/scripts/full-ci-workflow.test.ts	full CI on pull requests	10	readFileSync
 test/scripts/full-ci-workflow.test.ts	full-ci label lifetime	7	readFileSync
 test/scripts/full-ci-workflow.test.ts	master-push reuse of a passed full-suite run	2	readFileSync
 test/scripts/gh-issue-agent-filed.test.ts	agent-filed label	2	readFileSync
+test/scripts/harness-check-workflow.test.ts	harness-check workflow public base-image cache safety invariants	4	readFileSync
 test/scripts/heavy-door-workflow.test.ts	heavy door supply chain and coverage gates	8	readFileSync
 test/scripts/macos-runner-events.test.ts	scripts/ci-macos-scope.sh	6	readFileSync
-test/scripts/macos-runner-events.test.ts	the planning job\'s macOS step (GST-4289) and the macos-scope job\'s (GST-4399)	5	readFileSync
+test/scripts/macos-runner-events.test.ts	the planning job\'s macOS step (GST-4289) and the macos-scope job\'s (GST-4399)	6	readFileSync
+test/scripts/macos-validation-dispatch-scope.test.ts	macos-validation.yml: the dispatch gate step	4	exec-scan
 test/scripts/macos-validation-dispatch-scope.test.ts	macos-validation.yml: which events start the macOS jobs	4	exec-scan,readFileSync
 test/scripts/native-lock-prebuilds.test.ts	native lock distribution integrity	2	readFileSync
 test/scripts/native-setup-toolchain.test.ts	scripts/native/setup-toolchain.ts download budget	4	readFileSync
@@ -426,6 +431,7 @@ test/scripts/pregate-remote-gate.test.ts	reuse of GitHub full runs on the identi
 test/scripts/pregate-remote-gate.test.ts	ship_lanes_from (/ship lanes carried from CI, docs/ci-event-parity.md#ship-lanes)	3	readFileSync
 test/scripts/promote-stable.test.ts	promote-stable.yml	2	readFileSync
 test/scripts/regen-all.test.ts	regen:all	8	readFileSync
+test/scripts/release-pointer-guard.test.ts	scripts/release-pointer-guard.ts unit & contract tests (GST-6566)	5	readFileSync
 test/scripts/release-restamp.test.ts	release-restamp --stamp-only	2	readFileSync
 test/scripts/release-restamp.test.ts	release:restamp end to end	16	readFileSync
 test/scripts/release-restamp.test.ts	release:unstamp and merge: direct	7	readFileSync
@@ -433,13 +439,16 @@ test/scripts/require-executed-tests.test.ts	require-executed-tests	9	readFileSyn
 test/scripts/run-verify-parallel.test.ts	guard registration ⇒ execution coverage	1	readFileSync
 test/scripts/run-verify-parallel.test.ts	run-verify-parallel.sh — no-timeout-binary fallback rc capture (regression)	8	readFileSync
 test/scripts/rust-ci-evidence.test.ts	(file-level)	11	readFileSync
+test/scripts/rust-engine-tree-profile.test.ts	rust-engine.yml narrowed Cargo triggers and version-only package.json scope	3	readFileSync
+test/scripts/rust-engine-tree-profile.test.ts	rust-engine.yml/addon run_profile and rust-engine-tree artifact	3	readFileSync
 test/scripts/scale-trend.test.ts	(file-level)	6	readFileSync
+test/scripts/semgrep-workflow.test.ts	.github/workflows/semgrep.yml contract	3	readFileSync
 test/scripts/serial-files.test.ts	scripts/serial-files.tsv (serial lane manifest)	5	readFileSync
 test/scripts/silent-read-catches.test.ts	what counts	10	readFileSync
 test/scripts/sql-move-check.test.ts	sql-move-check: the real engine-sql copies	3	readFileSync
 test/scripts/stable-daily.test.ts	stable-daily.yml	2	readFileSync
 test/scripts/stress-gate.test.ts	docs anchors	1	readFileSync
-test/scripts/stress-gate.test.ts	gate plan	8	readFileSync
+test/scripts/stress-gate.test.ts	gate plan	9	readFileSync
 test/scripts/stress-plan.test.ts	execution profiles	3	readFileSync
 test/scripts/test-env-opt-ins-guard.test.ts	check-test-env-opt-ins	5	readFileSync
 test/scripts/test-shard.slow.test.ts	test-shard.sh — LPT balance contract	5	readFileSync
@@ -461,6 +470,10 @@ test/setup-brain-layout-personal.test.ts	setup --shape personal	9	readFileSync
 test/setup-household.test.ts	setup --shape household	3	readFileSync
 test/setup-migrations.test.ts	gbrain setup: setup migrations on the brain it creates (Cat 41 run 4)	4	readFileSync
 test/setup-pi-skill-extension.test.ts	(file-level)	9	readFileSync
+test/setup-voice-hint-block.test.ts	voice-hint Pass 2 hardening: concurrency, doctor quoting/preservation, Hermes precheck, and Codex secondary targets	8	readFileSync
+test/setup-voice-hint-block.test.ts	voice-hint dual activation gate & lifecycle	13	readFileSync
+test/setup-voice-hint-block.test.ts	voice-hint eval corpus & plain-language guide hygiene	2	readFileSync
+test/setup-voice-hint-block.test.ts	voice-hint managed block — plain-install invariance	2	readFileSync
 test/shadow-adapter-identity.test.ts	parallel branches	6	readFileSync
 test/shadow-drill.test.ts	the probe of the opened copy	7	readFileSync
 test/shadow-drill.test.ts	the stop word list is the Rust engine list (review round 2)	2	readFileSync
@@ -485,7 +498,7 @@ test/shared-skills-setup.test.ts	packaged default skills	2	readFileSync
 test/shared-skills-setup.test.ts	shared-skills migration recovery (#5569, #5476, A-NEW-4)	4	readFileSync
 test/shared-skills-setup.test.ts	staged skill migration	8	readFileSync
 test/shared-skills-writer-boundary.test.ts	(file-level)	7	readFileSync
-test/ship-policy-stamp-files.test.ts	.gstack/ship-policy.json stamp_files coverage	3	readFileSync
+test/ship-policy-stamp-files.test.ts	.gstack/ship-policy.json stamp_files coverage	4	readFileSync
 test/skill-resolver-contract.test.ts	build input (the --from-json catalog)	2	readFileSync
 test/skill-resolver-contract.test.ts	turn input	1	readFileSync
 test/skill-resolver-contract.test.ts	turn output and build receipt	4	readFileSync

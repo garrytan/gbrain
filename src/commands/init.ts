@@ -872,7 +872,7 @@ async function initMigrateOnly(opts: { jsonOutput: boolean }) {
   // of truth for configureGateway-before-initSchema + the schema bring-up).
   const { runMigrateOnlyCore, MigrateOnlyError } = await import('./migrations/in-process.ts');
   try {
-    const result = await runMigrateOnlyCore();
+    const result = await runMigrateOnlyCore({ forceReplay: true });
     if (opts.jsonOutput) {
       setInitJsonResult({ status: 'success', engine: result.engine, mode: 'migrate-only' });
     } else {
@@ -1863,14 +1863,14 @@ EXAMPLES
   gbrain init --pglite                      # Local-only, no API keys
   gbrain init --supabase                    # Interactive Supabase setup
   gbrain init --url postgresql://...        # Use a custom Postgres
-  gbrain init --mcp-only --issuer-url https://host:3001 --mcp-url https://host:3001/mcp --oauth-client-id <id> --oauth-client-secret <secret>  # Thin-client mode
+  gbrain init --mcp-only --issuer-url https://brain-host.example:3001 --mcp-url https://brain-host.example:3001/mcp --oauth-client-id <id>  # Thin-client mode (reads GBRAIN_REMOTE_CLIENT_SECRET from env or ~/.gbrain/.env)
 
 NOTES
   - Bare \`gbrain init\` always defaults to PGLite at ~/.gbrain/brain.pglite.
     In a directory with 1000+ .md files it prints a suggestion to use
     \`gbrain init --supabase\` (faster search at scale) but still proceeds
     with PGLite.
-  - Existing config is preserved unless --force is passed.
+  - Existing config is preserved unless --force is passed.\n  - Thin-client (--mcp-only): --issuer-url, --mcp-url, --oauth-client-id, and\n    --oauth-client-secret also read GBRAIN_REMOTE_ISSUER_URL, GBRAIN_REMOTE_MCP_URL,\n    GBRAIN_REMOTE_CLIENT_ID, and GBRAIN_REMOTE_CLIENT_SECRET. Prefer\n    GBRAIN_REMOTE_CLIENT_SECRET over --oauth-client-secret to avoid exposing the\n    secret in command arguments or shell history; init does not save a matching env\n    secret to config.json or write ~/.gbrain/.env (keep KEY=VALUE in chmod 600 ~/.gbrain/.env or process env; see docs/architecture/topologies.md).
 `.trim());
 }
 

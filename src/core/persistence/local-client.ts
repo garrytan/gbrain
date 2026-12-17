@@ -200,8 +200,12 @@ export async function maybeDelegateLocalOperation(
   const writeTarget = (isPersistenceIpcMutation(operation) || operation === 'episode_query') && typeof params.source_id === 'string' ? params.source_id : null;
   const explicit = options.source ?? (sourceInParams && typeof params.source === 'string' ? params.source : writeTarget);
   const source = resolveSourceIdEngineFree(explicit, cwd);
-  if (operation === 'prune_skill_revisions' && params.dry_run) {
-    throw (await import('../shared-skills/fixes.ts')).prunePreviewError(typeof params.source_id === 'string' ? params.source_id : source);
+  if (params.dry_run === true) {
+    if (operation === 'prune_skill_revisions') {
+      throw (await import('../shared-skills/fixes.ts')).prunePreviewError(typeof params.source_id === 'string' ? params.source_id : source);
+    }
+    const { OP_DRY_RUN_POLICY, dryRunRefusalError } = await import('../ops/dry-run.ts');
+    if (Object.hasOwn(OP_DRY_RUN_POLICY, operation) && OP_DRY_RUN_POLICY[operation] === 'refuse') throw dryRunRefusalError(operation);
   }
   const wireParams = { ...params };
   // These belong to the CLI context/renderer, not the operation schema.

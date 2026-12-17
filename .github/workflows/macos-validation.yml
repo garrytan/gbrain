@@ -44,9 +44,10 @@ concurrency:
 jobs:
   # Named exception (docs/ci-event-parity.md#macos-runners): both jobs below wait on GitHub's five shared macOS
   # runners, which master's darwin cells also need. A dispatch runs them only when the `macos` input is set or its
-  # open pull request's diff can change macOS behavior (scripts/ci-macos-scope.sh, as test.yml's `changes` job does
-  # for the darwin cells); a dispatch with no single open pull request, a pull request onto another base, a moved
-  # head, an unreadable file list or a failed gate runs them. The nightly schedule and a pull request labelled
+  # open pull request's diff (or, for a PR-less gbrain-train/* shadow branch, its master...HEAD compare diff) can
+  # change macOS behavior (scripts/ci-macos-scope.sh, as test.yml's `macos-scope` job does for the darwin cells);
+  # any other PR-less ref, multiple open pull requests, a pull request onto another base, a moved head, a
+  # >=300-file compare diff, an unreadable file list or a failed gate runs them. The nightly schedule and a pull request labelled
   # macos-validation always run them. A skipped macOS 26 validation is printed as GSTACK_SKIP (the
   # macos-validation.yml/macos-26 profile in .gstack/pregate.json, skippable.dispatch).
   changes:
@@ -88,18 +89,36 @@ jobs:
           set -euo pipefail
           macos=run
           fields='"\(.head.sha) \(.changed_files) \(.base.ref)"'
-          if [ -z "$FORCE" ] \
-            && number=$(gh api "repos/$REPO/pulls?head=$OWNER:$REF_NAME&state=open&per_page=2" --jq 'if length == 1 then .[0].number else "" end') \
-            && [[ "$number" =~ ^[0-9]+$ ]] \
-            && pr=$(gh api "repos/$REPO/pulls/$number" --jq "$fields"); then
-            read -r head changed base <<< "$pr"
-            if [ "$head" = "$GITHUB_SHA" ] && [ "$base" = master ] && [[ "$changed" =~ ^[0-9]{1,4}$ ]] && [ "$changed" -lt 3000 ] \
-              && files=$(gh api --paginate "repos/$REPO/pulls/$number/files?per_page=100" --jq '.[] | [.filename, .previous_filename // ""] | @tsv') \
-              && [ "$(printf '%s\n' "$files" | awk 'NF { count++ } END { print count+0 }')" -eq "$changed" ] \
-              && [ "$(gh api "repos/$REPO/pulls/$number" --jq "$fields")" = "$pr" ]; then
-              # The head is read again after the list, so a push in between runs the jobs. A renamed file is judged by its old path too.
-              macos=$(printf '%s\n' "$files" | tr '\t' '\n' | awk 'NF' | bash scripts/ci-macos-scope.sh --validation) || macos=run
-              echo "pull request #$number at $head: $changed changed files"
+          if [ -z "$FORCE" ]; then
+            if number=$(gh api "repos/$REPO/pulls?head=$OWNER:$REF_NAME&state=open&per_page=2" --jq 'if type != "array" then error("expected array") elif length == 0 then "none" elif length == 1 then (.[0].number | tostring) else "many" end'); then
+              if [[ "$number" =~ ^[0-9]+$ ]]; then
+                if pr=$(gh api "repos/$REPO/pulls/$number" --jq "$fields"); then
+                  read -r head changed base <<< "$pr"
+                  if [ "$head" = "$GITHUB_SHA" ] && [ "$base" = master ] && [[ "$changed" =~ ^[0-9]{1,4}$ ]] && [ "$changed" -lt 3000 ] \
+                    && files=$(gh api --paginate "repos/$REPO/pulls/$number/files?per_page=100" --jq '.[] | [.filename, .previous_filename // ""] | @tsv') \
+                    && [ "$(printf '%s\n' "$files" | awk 'NF { count++ } END { print count+0 }')" -eq "$changed" ] \
+                    && [ "$(gh api "repos/$REPO/pulls/$number" --jq "$fields")" = "$pr" ]; then
+                    # The head is read again after the list, so a push in between runs the jobs. A renamed file is judged by its old path too.
+                    macos=$(printf '%s\n' "$files" | tr '\t' '\n' | awk 'NF' | bash scripts/ci-macos-scope.sh --validation) || macos=run
+                    echo "pull request #$number at $head: $changed changed files"
+                  fi
+                fi
+              elif [ "$number" = none ] \
+                && [ "${GITHUB_REF:-}" = "refs/heads/$REF_NAME" ] \
+                && [[ "$REF_NAME" =~ ^gbrain-train/[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*$ ]] \
+                && [[ "$REF_NAME" != *".."* ]] \
+                && [[ "${GITHUB_SHA:-}" =~ ^[0-9a-f]{40}$ ]] \
+                && head_sha=$(git rev-parse --verify --quiet HEAD) \
+                && [ "$head_sha" = "$GITHUB_SHA" ]; then
+                # PR-less ephemeral merge-train shadow branch: diff master...$GITHUB_SHA via compare API; fail closed on error or >=300-file truncation.
+                if files=$(gh api "repos/$REPO/compare/master...$GITHUB_SHA?per_page=1" --jq 'if (.status != "ahead" and .status != "diverged") or (.ahead_by | type) != "number" or (.ahead_by <= 0) or (.files | type) != "array" or (.files | length) == 0 or (.files | length) >= 300 or any(.files[]; ((.filename // "") | type) != "string" or (.filename // "") == "" or (.previous_filename != null and (.previous_filename | type) != "string")) then error("unusable compare") else .files[] | [.filename, .previous_filename // ""] | @tsv end'); then
+                  changed=$(printf '%s\n' "$files" | awk 'NF { count++ } END { print count+0 }')
+                  if [ "$changed" -gt 0 ] && [ "$changed" -lt 300 ]; then
+                    macos=$(printf '%s\n' "$files" | tr '\t' '\n' | awk 'NF' | bash scripts/ci-macos-scope.sh --validation) || macos=run
+                    echo "shadow branch $REF_NAME at $GITHUB_SHA: $changed changed files"
+                  fi
+                fi
+              fi
             fi
           fi
           # gstack-pregate counts the skip line only when the workflow and the profile's scripts match master byte for byte,

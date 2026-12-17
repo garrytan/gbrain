@@ -2,6 +2,7 @@ import { searchAnswerFeedback } from '../feedback/record.ts';
 import { recordFunnelEvent, recordRecallOutcome } from '../funnel.ts';
 import { parseRelationalPlan } from '../search/relational-plan.ts';
 import { RECALL_TELEMETRY_MODE, recordLookupTelemetry } from '../search/telemetry.ts';
+import { markSearchOutcomeCacheHit, recordSearchOutcomeRetrievalMeta, withSearchOutcome } from '../search/outcome-telemetry.ts';
 import { loadSearchModeConfig, resolveSearchMode } from '../search/mode.ts';
 import { WRITE_REQUEST_PARAM } from '../persistence/params.ts';
 import { parseWriteRequestId } from '../persistence/preconditions.ts';
@@ -558,7 +559,7 @@ const recall: Operation = {
     const rankCutOpts: Pick<HybridSearchOpts, 'pageRankCut'> = evidencePlan?.rankCut ? { pageRankCut: evidencePlan.rankCut } : {};
     if (pageQuery && !readsNoSource) {
       // #3242 parity (#4707): widen unqualified callers across federated sources; #4352: enforce private visibility.
-      const searchScope = { ...scope, ...(eligibility.floor ? { minTrust: eligibility.floor } : {}) };
+      const searchScope = { ...scope, ...(eligibility.floor ? { minTrust: eligibility.floor } : {}), ...(eligibility.suppressFlagged ? { suppressFlagged: true } : {}) };
       const pageCleanQuery = queryOps?.cleanQuery ?? pageQuery;
       ({ rows: searchResults, keywordOnly: searchDegraded, searched: pageSearchCounted } = await recallPageRows(ctx, pageQuery, limit, excludePrivate, searchScope, rankCutOpts, queryOps));
       bumpLastRetrievedAt(ctx.engine, searchResults.map(r => r.page_id));
@@ -665,6 +666,7 @@ const recall: Operation = {
                 ...((r.source_id ?? scalarSource) ? { source_id: r.source_id ?? scalarSource } : {}), // #4830: scalar source or absent on federated
                 ...(delivered ? { delivered } : {}), ...(r.quoted ? { quoted: r.quoted } : {}),
                 ...(r.relational ? { relational: r.relational } : {}),
+                ...(r.superseded ? { superseded: true, ...(r.superseded_by ? { superseded_by: r.superseded_by } : {}) } : {}), ...(r.superseded_claim ? { superseded_claim: r.superseded_claim } : {}),
                 ...(r.trust_tier ? { trust_tier: r.trust_tier, origin: r.origin, ...(r.unconfirmed ? { unconfirmed: true } : {}) } : {}),
               };
             }),
@@ -1099,20 +1101,19 @@ const delta: Operation = {
         lastWakeAt: now, factsCursor: { at: now, id: null }, degradedWakes: 'reset',
       });
       await gcSessionContextState(ctx.engine);
+      const roSession = !wrote.ok && wrote.error === 'read_only', firstCursor = cur.encodeDeltaCursor(first);
       ctx.emitNotice?.({
-        code: 'empty_retrieval',
-        kind: 'info',
-        why: `delta started this session's cursor now (${now}); this call and later calls return only changes after it. To read earlier changes, replay statelessly with since (no session_id), which leaves this cursor alone.`,
-        fix: { argv: ['gbrain', 'delta', '--since', '<since>'], mcp: { tool: 'delta', arguments: { since: '<since>' } },
-          inputs: [{ name: 'since', how: 'the ISO 8601 time to read changes from, e.g. 24 hours ago' }],
-          consent: [], actor: 'agent', requires_exclusive: false, why: 'Reads the changes before this session started without moving its cursor.', docs: DELTA_REPLAY_DOCS },
+        code: 'empty_retrieval', kind: 'info',
+        why: roSession ? `this connection is read-only, so delta did not persist the session cursor (${now}); pass next_cursor.cursor (or since) on later calls so changes are not skipped.` : `delta started this session's cursor now (${now}); this call and later calls return only changes after it. To read earlier changes, replay statelessly with since (no session_id), which leaves this cursor alone.`,
+        fix: roSession ? { argv: ['gbrain', 'delta', '--cursor', firstCursor], mcp: { tool: 'delta', arguments: { cursor: firstCursor } }, consent: [], actor: 'agent', requires_exclusive: false, why: 'Passes the cursor explicitly on a read-only connection.', docs: DELTA_REPLAY_DOCS } : { argv: ['gbrain', 'delta', '--since', '<since>'], mcp: { tool: 'delta', arguments: { since: '<since>' } }, inputs: [{ name: 'since', how: 'the ISO 8601 time to read changes from, e.g. 24 hours ago' }], consent: [], actor: 'agent', requires_exclusive: false, why: 'Reads the changes before this session started without moving its cursor.', docs: DELTA_REPLAY_DOCS },
       });
-      if (!wrote.ok) emitIncomplete('session_state', bumpLocalDegraded(sourceId, clientId, sessionId, true));
+      if (!wrote.ok && !roSession) emitIncomplete('session_state', bumpLocalDegraded(sourceId, clientId, sessionId, true));
       return {
         protocol_version: MEMORY_VERBS_VERSION,
         since: now, pages: [], facts: [], threads: [], text: '', has_more: false,
-        next_cursor: { since: now, slug: '', cursor: cur.encodeDeltaCursor(first) },
-        ...(wrote.ok ? {} : { degraded_reason: 'session_state' }),
+        next_cursor: { since: now, slug: '', cursor: firstCursor },
+        ...(roSession ? { cursor_persisted: false } : {}),
+        ...(!wrote.ok && !roSession ? { degraded_reason: 'session_state' } : {}),
         ...(budgetTokens !== null ? { budget_tokens: budgetTokens, budget_used: 0, dropped_count: 0 } : {}),
         ...(p.beliefs === true ? { beliefs: { source_id: sourceId, since: now, until: now, coverage_from: null, changes: [], truncated: false } } : {}),
       };
@@ -1224,20 +1225,19 @@ const delta: Operation = {
       throw e;
     }
 
-    let degradedReason = res.degradedReason;
+    let degradedReason = res.degradedReason, cursorPersisted = true;
     if (sessionId) {
       const wrote = await upsertSessionContextState(ctx.engine, sourceId, clientId, sessionId, {
-        lastWakeAt: pagesNext.since,
-        cursorSlug: pagesNext.slug ?? '',
-        factsCursor: { at: factsNext.at, id: factsNext.id },
-        degradedWakes: incomplete ? 'increment' : 'reset',
+        lastWakeAt: pagesNext.since, cursorSlug: pagesNext.slug ?? '', factsCursor: { at: factsNext.at, id: factsNext.id }, degradedWakes: incomplete ? 'increment' : 'reset',
       });
-      if (!wrote.ok) degradedReason = degradedReason ? `${degradedReason},session_state` : 'session_state';
-      const consecutive = wrote.ok ? (bumpLocalDegraded(sourceId, clientId, sessionId, false), wrote.degradedWakes) : bumpLocalDegraded(sourceId, clientId, sessionId, true);
+      if (!wrote.ok && wrote.error === 'read_only') {
+        cursorPersisted = false;
+        const exactNext = cur.encodeDeltaCursor(next);
+        ctx.emitNotice?.({ code: 'empty_retrieval', kind: 'info', why: 'this connection is read-only, so delta did not advance the stored session cursor; pass next_cursor.cursor on the next call to avoid replaying this window.', fix: { argv: deltaArgv({ cursor: exactNext }), mcp: { tool: 'delta', arguments: { cursor: exactNext } }, consent: [], actor: 'agent', requires_exclusive: false, why: 'Advances statelessly from next_cursor.cursor on a read-only connection.', docs: DELTA_REPLAY_DOCS } });
+      } else if (!wrote.ok) degradedReason = degradedReason ? `${degradedReason},session_state` : 'session_state';
+      const consecutive = wrote.ok ? (bumpLocalDegraded(sourceId, clientId, sessionId, false), wrote.degradedWakes) : wrote.error === 'read_only' ? 1 : bumpLocalDegraded(sourceId, clientId, sessionId, true);
       if (degradedReason) emitIncomplete(degradedReason, consecutive);
-    } else if (degradedReason) {
-      emitIncomplete(degradedReason, 1);
-    }
+    } else if (degradedReason) emitIncomplete(degradedReason, 1);
 
     // A budget too small for even ONE waiting item would return has_more
     // forever; say so with the budget that fits the next item.
@@ -1288,6 +1288,7 @@ const delta: Operation = {
       // Stateless resume: pass `cursor` back (exact, both arms). Older clients
       // pass `since` + `since_slug` (conservative: may re-see, never skips).
       next_cursor: { since: legacy.since, slug: legacy.slug ?? '', cursor: cur.encodeDeltaCursor(next) },
+      ...(cursorPersisted ? {} : { cursor_persisted: false }),
       // Replay audit trail: where each arm started and where it resumes.
       cursor_arms: {
         pages: { start: { since: start.pages.since, slug: start.pages.slug ?? null }, next: { since: pagesNext.since, slug: pagesNext.slug ?? null } },
@@ -1456,8 +1457,9 @@ export function parseTtlParam(raw: unknown): Date | null {
   );
 }
 
+const meteredRecall: Operation = { ...recall, handler: (ctx, p) => withSearchOutcome('recall', ctx, p, c => recall.handler(c, p)) };
 export const factsOperations: Operation[] = [
-  extract_facts, recall, context_pack, delta, forget_fact,
+  extract_facts, meteredRecall, context_pack, delta, forget_fact,
 ];
 
 /** Why recall's page-search arm runs keyword-only, or null: the brain opted out (no query text sent), or no provider. */
@@ -1474,22 +1476,26 @@ async function recallKeywordOnlyReason(ctx: OperationContext): Promise<string | 
  */
 async function recallPageRows(
   ctx: OperationContext, queryText: string, limit: number, excludePrivate: boolean,
-  searchScope: { sourceId?: string; sourceIds?: string[]; minTrust?: TrustTier }, rankCutOpts: Pick<HybridSearchOpts, 'pageRankCut'>,
+  searchScope: { sourceId?: string; sourceIds?: string[]; minTrust?: TrustTier; suppressFlagged?: boolean }, rankCutOpts: Pick<HybridSearchOpts, 'pageRankCut'>,
   operators?: ParsedQueryOperators,
 ): Promise<{ rows: SearchResult[]; keywordOnly?: string; searched: boolean }> {
   const keywordOnly = await recallKeywordOnlyReason(ctx);
   const stages: DegradedStageEntry[] = [];
   const searched = !keywordOnly || await keylessChainQuestion(ctx, operators?.cleanQuery ?? queryText);
-  const rows = searched
+  const takesHoldersAllowList = readHolders(ctx);
+  let rows = searched
     ? await hybridSearchCached(ctx.engine, queryText, {
       ...(operators ? {} : LITERAL_QUERY_OPERATORS),
       limit, expansion: false, excludePrivate, requireSafeChunks: ctx.remote !== false,
-      takesHoldersAllowList: readHolders(ctx), ...searchScope, ...rankCutOpts,
-      onMeta: m => { stages.push(...(m.degraded ?? [])); },
+      takesHoldersAllowList, ...searchScope, ...rankCutOpts,
+      onMeta: m => { stages.push(...(m.degraded ?? [])); if (m.cache?.status === 'hit') markSearchOutcomeCacheHit(); },
     })
-    : await (await import('./recall-collapse.ts')).recallKeylessKeywordRows(ctx, queryText, limit, excludePrivate, searchScope, stages, operators);
+    : await (await import('./recall-collapse.ts')).recallKeylessKeywordRows(ctx, queryText, limit, excludePrivate, searchScope, stages, operators, takesHoldersAllowList);
+  if (searched && rows.some(r => r.superseded && r.superseded_by)) {
+    rows = await (await import('./recall-collapse.ts')).promoteRecallSuperseders(ctx, rows, limit, excludePrivate, searchScope, stages, operators, takesHoldersAllowList);
+  }
   const opMeta = operators ? safeOperatorsMeta(operators) : undefined;
-  if (stages.length || opMeta) ctx.emitResponseMeta?.('retrieval', { ...(stages.length ? { degraded: stages } : {}), ...(opMeta ? { operators: opMeta } : {}) });
+  if (stages.length) recordSearchOutcomeRetrievalMeta({ degraded: stages }); if (stages.length || opMeta) ctx.emitResponseMeta?.('retrieval', { ...(stages.length ? { degraded: stages } : {}), ...(opMeta ? { operators: opMeta } : {}) });
   return { rows, searched, ...(keywordOnly ? { keywordOnly } : {}) };
 }
 

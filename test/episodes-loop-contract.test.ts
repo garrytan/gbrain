@@ -39,7 +39,9 @@ interface QueryPayload {
   excluded_counts: Record<string, number>;
   cursor: string | null;
   total: number;
-  coverage: { version: number; observed: number; expires_at: string | null; synthetic_as_of: string | null; mode: string };
+  partial: boolean;
+  gaps: Record<string, number>;
+  coverage: { version: number; observed: number; expires_at: string | null; synthetic_as_of: string | null; mode: string; retained_events_limit?: number; retained_events_reached?: boolean; complete?: boolean };
 }
 
 const dirs: string[] = [];
@@ -914,6 +916,264 @@ describe('LOOP-279335 Option 1 contract, post-ship revert, cf-del-02, and dual-s
         expect(sockResult.disputes).toEqual(direct.disputes);
         expect(sockResult.format).toBe('compact');
       }
+    });
+  });
+
+  test('GBREAL-279732 M1 #1 (Retention vs Completeness): exceeding retained_events surfaces explicit incompleteness signal and supports configurable >50k cap', async () => {
+    const { home, engine, authorFile, policy } = await openFreshBrain();
+    await withEnv({ GBRAIN_HOME: home }, async () => {
+      // Configure a tight retained_events cap (3) to test boundary cleanly without slow 50k inserts
+      const boundedPolicy: EpisodePolicy = { ...policy, retained_events: 3 };
+      await enrollAndFence(engine, boundedPolicy);
+
+      // Ingest 3 events (at cap, zero overflow): query must report complete=true, partial=false
+      appendEvents(authorFile, [
+        makeEvent({ event_id: 'e1', kind: 'correction', seq: 1, occurred_at: liveTs(5), status: 'passed', domain: 'queue', subject: 'job-row' }),
+        makeEvent({ event_id: 'e2', kind: 'correction', seq: 2, occurred_at: liveTs(6), status: 'passed', domain: 'queue', subject: 'job-row' }),
+        makeEvent({ event_id: 'e3', kind: 'correction', seq: 3, occurred_at: liveTs(7), status: 'passed', domain: 'queue', subject: 'job-row' }),
+      ]);
+      const atCap = await drainAll(engine, 'build', 'demo');
+      expect(atCap.inserted).toBe(3);
+
+      const qBeforeOverflow = await queryEpisodes(engine, {
+        view: 'timeline',
+        source_id: 'build',
+        project: 'demo',
+      }) as unknown as QueryPayload;
+      expect(qBeforeOverflow.total).toBe(3);
+      expect(qBeforeOverflow.partial).toBe(false);
+      expect(qBeforeOverflow.gaps.retained_events_limit).toBeUndefined();
+      expect(qBeforeOverflow.coverage.retained_events_limit).toBe(3);
+      expect(qBeforeOverflow.coverage.retained_events_reached).toBe(true);
+      expect(qBeforeOverflow.coverage.complete).toBe(true);
+
+      // Append a 4th event exceeding retained_events=3: sync refuses with episodes_limit (no silent drop!)
+      appendEvents(authorFile, [
+        makeEvent({ event_id: 'e4', kind: 'correction', seq: 4, occurred_at: liveTs(8), status: 'passed', domain: 'queue', subject: 'job-row' }),
+      ]);
+      const overflowSync = await syncEpisodes(engine, 'build', 'demo');
+      expect((overflowSync as { code?: string }).code).toBe('episodes_limit');
+
+      // Querying after overflow CANNOT silently appear complete: must surface partial=true, gaps.retained_events_limit, coverage.complete=false!
+      const qAfterOverflow = await queryEpisodes(engine, {
+        view: 'timeline',
+        source_id: 'build',
+        project: 'demo',
+      }) as unknown as QueryPayload;
+      expect(qAfterOverflow.total).toBe(3);
+      expect(qAfterOverflow.partial).toBe(true);
+      expect(qAfterOverflow.gaps.retained_events_limit).toBeGreaterThanOrEqual(1);
+      expect(qAfterOverflow.coverage.retained_events_limit).toBe(3);
+      expect(qAfterOverflow.coverage.retained_events_reached).toBe(true);
+      expect(qAfterOverflow.coverage.complete).toBe(false);
+
+      // Also verify configurable >50k partition cap (e.g. 100,000 for single-partition 100k runs) is accepted and stored
+      const otherFile = join(home, 'large-cap.jsonl');
+      writeFileSync(otherFile, '', { mode: 0o600 });
+      await enrollAndFence(engine, {
+        source_id: 'build-other',
+        tenant: 'lab',
+        project: 'large',
+        room: 'dev',
+        dictionary: LOOP_DICTIONARY,
+        readers: [],
+        retained_events: 100000,
+        inputs: [{ id: 'large-in', origin: 'portable', producer: 'ship', principal: 'p9', path: otherFile }],
+      });
+      const qLarge = await queryEpisodes(engine, {
+        view: 'timeline',
+        source_id: 'build-other',
+        project: 'large',
+      }) as unknown as QueryPayload;
+      expect(qLarge.coverage.retained_events_limit).toBe(100000);
+      expect(qLarge.coverage.retained_events_reached).toBe(false);
+      expect(qLarge.coverage.complete).toBe(true);
+    });
+  });
+
+  test('GBREAL-279732 M1 #2 (Historical Correctness): before/after reversal invariance at until=T1 across valid_until boundaries and present-day reversal', async () => {
+    const { home, engine, authorFile, verifierFile, verifier2File, policy } = await openFreshBrain();
+    await withEnv({ GBRAIN_HOME: home }, async () => {
+      await enrollAndFence(engine, policy);
+
+      // Timeline (all post-enrollment so live fence accepts them cleanly; use explicit fixed-offset UTC instants):
+      // T0 (+2s): verified fix e1 with valid_until = T_exp (+60s)
+      // T1_valid (+10s): historical cutoff while valid (T0 < T1_valid <= T_exp)
+      // T_exp (+60s): valid_until expiration boundary
+      // T1_expired (+90s): historical cutoff after valid_until expiry, before reversal (T_exp < T1_expired < T2)
+      // T2 (+120s): post-ship reversal rv1
+      // Present-day query (no until, or synthetic as-of >= T2)
+      const baseMs = Date.now();
+      const isoAt = (sec: number) => new Date(baseMs + sec * 1000).toISOString().replace(/\.\d{3}Z$/, 'Z');
+      const T0 = isoAt(2);
+      const T0v = isoAt(3);
+      const T1_valid = isoAt(10);
+      const T_exp = isoAt(60);
+      const T1_expired = isoAt(90);
+      const T2 = isoAt(120);
+
+      appendEvents(authorFile, [
+        makeEvent({
+          event_id: 'e1',
+          kind: 'correction',
+          seq: 1,
+          occurred_at: T0,
+          status: 'passed',
+          domain: 'queue',
+          subject: 'temp-queue-drain',
+          after_commit: SHA_1,
+          test_id: 'queue-drain-test',
+          valid_until: T_exp,
+        }),
+      ]);
+      appendEvents(verifierFile, [
+        makeEvent({
+          event_id: 'v1',
+          kind: 'verification',
+          producer_stream: 'verifier',
+          seq: 1,
+          occurred_at: T0v,
+          status: 'passed',
+          domain: 'queue',
+          subject: 'temp-queue-drain',
+          target_id: 'e1',
+          verdict: 'supports',
+          after_commit: SHA_1,
+          test_id: 'queue-drain-test',
+          worker_id: 'w2',
+        }),
+      ]);
+      await drainAll(engine, 'build', 'demo');
+
+      const qValidParams: EpisodeQuery = {
+        view: 'search',
+        source_id: 'build',
+        project: 'demo',
+        domain: 'queue',
+        term: 'temp-queue-drain',
+        until: T1_valid,
+        eligibility: 'eligible',
+      };
+      const qEventValidParams: EpisodeQuery = {
+        view: 'event',
+        source_id: 'build',
+        project: 'demo',
+        event: 'e1',
+        until: T1_valid,
+      };
+      const qExpiredParams: EpisodeQuery = {
+        view: 'event',
+        source_id: 'build',
+        project: 'demo',
+        event: 'e1',
+        until: T1_expired,
+      };
+      const qExpiredEligibleParams: EpisodeQuery = {
+        view: 'search',
+        source_id: 'build',
+        project: 'demo',
+        domain: 'queue',
+        term: 'temp-queue-drain',
+        until: T1_expired,
+        eligibility: 'eligible',
+      };
+
+      // Capture exact historical snapshots BEFORE inserting the T2 reversal
+      const beforeSearchValid = await queryEpisodes(engine, qValidParams) as unknown as QueryPayload;
+      const beforeEventValid = await queryEpisodes(engine, qEventValidParams) as unknown as QueryPayload;
+      const beforeEventExpired = await queryEpisodes(engine, qExpiredParams) as unknown as QueryPayload;
+      const beforeSearchExpired = await queryEpisodes(engine, qExpiredEligibleParams) as unknown as QueryPayload;
+
+      expect(beforeSearchValid.items.map((i) => i.event_id)).toEqual(['e1']);
+      expect(beforeEventValid.items[0]).toMatchObject({
+        event_id: 'e1',
+        applicability_status: 'applicable',
+        verification_state: 'verified_independent',
+        evidence_eligibility: 'eligible',
+        reverted: false,
+      });
+      // At T1_expired > T_exp (still before T2 reversal), valid_until has expired!
+      expect(beforeEventExpired.items[0]).toMatchObject({
+        event_id: 'e1',
+        applicability_status: 'expired',
+        verification_state: 'verified_independent',
+        evidence_eligibility: 'expired',
+        reverted: false,
+      });
+      expect(beforeSearchExpired.items).toEqual([]);
+      expect(beforeSearchExpired.excluded_counts.expired).toBe(1);
+
+      // Now insert the later post-ship reversal at T2 > T1_expired > T1_valid
+      appendEvents(verifier2File, [
+        makeEvent({
+          event_id: 'rv1',
+          kind: 'verification',
+          producer_stream: 'verifier2',
+          seq: 1,
+          occurred_at: T2,
+          status: 'reverted',
+          domain: 'queue',
+          subject: 'temp-queue-drain',
+          target_id: 'e1',
+          verdict: 'contradicts',
+          reason: 'reason-prod-latency-spike',
+          after_commit: SHA_3,
+          cited_event_ids: ['e1'],
+          worker_id: 'w3',
+        }),
+      ]);
+      await drainAll(engine, 'build', 'demo');
+
+      // Re-run the EXACT SAME historical queries AFTER T2 reversal: MUST BE IDENTICAL!
+      const afterSearchValid = await queryEpisodes(engine, qValidParams) as unknown as QueryPayload;
+      const afterEventValid = await queryEpisodes(engine, qEventValidParams) as unknown as QueryPayload;
+      const afterEventExpired = await queryEpisodes(engine, qExpiredParams) as unknown as QueryPayload;
+      const afterSearchExpired = await queryEpisodes(engine, qExpiredEligibleParams) as unknown as QueryPayload;
+
+      expect({
+        items: afterSearchValid.items,
+        disputes: afterSearchValid.disputes,
+        excluded_counts: afterSearchValid.excluded_counts,
+        partial: afterSearchValid.partial,
+        gaps: afterSearchValid.gaps,
+      }).toEqual({
+        items: beforeSearchValid.items,
+        disputes: beforeSearchValid.disputes,
+        excluded_counts: beforeSearchValid.excluded_counts,
+        partial: beforeSearchValid.partial,
+        gaps: beforeSearchValid.gaps,
+      });
+      expect(afterEventValid.items).toEqual(beforeEventValid.items);
+      expect(afterEventExpired.items).toEqual(beforeEventExpired.items);
+      expect(afterSearchExpired.items).toEqual(beforeSearchExpired.items);
+      expect(afterSearchExpired.excluded_counts).toEqual(beforeSearchExpired.excluded_counts);
+
+      // Present-day query (no until cutoff) MUST reflect the T2 reversal!
+      const presentEligible = await queryEpisodes(engine, {
+        view: 'search',
+        source_id: 'build',
+        project: 'demo',
+        domain: 'queue',
+        term: 'temp-queue-drain',
+        eligibility: 'eligible',
+      }) as unknown as QueryPayload;
+      expect(presentEligible.items).toEqual([]);
+      expect(presentEligible.excluded_counts.reverted).toBeGreaterThanOrEqual(1);
+
+      const presentAudit = await queryEpisodes(engine, {
+        view: 'event',
+        source_id: 'build',
+        project: 'demo',
+        event: 'e1',
+      }) as unknown as QueryPayload;
+      expect(presentAudit.items[0]).toMatchObject({
+        event_id: 'e1',
+        status: 'passed',
+        reverted: true,
+        reverted_by_event_ids: ['rv1'],
+        reversal_reasons: ['reason-prod-latency-spike'],
+        evidence_eligibility: 'reverted',
+      });
     });
   });
 });

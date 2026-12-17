@@ -1,0 +1,7 @@
+**Enforce a single rewrite-only rule in the fix-wave gate by removing the `maintainer-override` bypass and aligning contributor documentation and auto-replies.**
+
+### Changed
+- Removed the `maintainer-override` label bypass, `OVERRIDE_LABEL`, `MAINTAINERS`, and timeline override lookup from `scripts/fix-wave-gate.ts` so every outside pull request fails closed regardless of labels, branch name, author, or scope, while keeping same-repo `garrytan/gbrain` branches passing cleanly.
+- Tightened `scripts/fix-wave-gate.ts` repository identity checks to fail closed on missing, null, empty, or ambiguous head or base repository metadata (including spoofed names, missing or non-positive repository ids, and `fork: true`).
+- Aligned the `scripts/fix-wave-gate.ts` auto-reply message, `.github/workflows/fix-wave-gate.yml` comments, `.github/PULL_REQUEST_TEMPLATE.md`, `CONTRIBUTING.md`, `docs/RELEASING.md`, and `docs/architecture/key-files/ci-health-and-test-guards.md` to one consistent rewrite-only rule across code, tests, documentation, and typo changes with full contributor attribution and distinct `master`, prerelease, verified release attestation, and `stable` status wording.
+- Added automated unit and CLI regression tests in `test/scripts/fix-wave-gate.test.ts` proving `maintainer-override` cannot admit an external pull request, unknown or ambiguous origin fails closed, genuine same-repo rewrites pass, and the auto-reply body matches the aligned policy.

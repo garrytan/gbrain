@@ -193,7 +193,17 @@ function addBounded(set: Set<string>, value: string | undefined): void {
 
 function estimatePassThroughTokens(messages: readonly { content?: unknown }[]): number {
   return messages.reduce((sum, message) => {
-    const text = typeof message?.content === 'string' ? message.content : JSON.stringify(message?.content);
+    if (!message || typeof message !== 'object') return sum;
+    let text: string | undefined;
+    if (typeof message.content === 'string') {
+      text = message.content;
+    } else if (message.content !== undefined) {
+      try {
+        text = JSON.stringify(message.content);
+      } catch { // silent-read-ok: circular or non-serializable message content counts as 0 tokens
+        text = '';
+      }
+    }
     return sum + (typeof text === 'string' ? Math.ceil(text.length / 4) : 0);
   }, 0);
 }
@@ -512,6 +522,7 @@ export function register(api: PluginApi) {
       defaultAgentId: typeof ctx.agentId === 'string' && ctx.agentId.trim() ? ctx.agentId.trim() : undefined,
       defaultSessionKey: typeof ctx.sessionKey === 'string' && ctx.sessionKey.trim() ? ctx.sessionKey.trim() : undefined,
       tailCoordinator,
+      logger: api.logger,
     });
   };
   for (const id of [ENGINE_ID, 'gbrain-context-engine']) {

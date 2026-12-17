@@ -32,6 +32,8 @@
  */
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { ReadDeadlineError, withReadDeadline } from './read-deadline.ts';
+import type { BrainEngine } from './engine.ts';
+import { getDirectReadOnlyRecord, registerReadOnlyAlias } from './read-only-state.ts';
 import { DOCTOR_READ_MEMBERS } from './engine-sql/doctor-reads.ts';
 import { DOCTOR_DERIVED_MEMBERS } from './engine-sql/doctor-derived.ts';
 import { DOCTOR_PERSISTENCE_MEMBERS } from './engine-sql/doctor-persistence.ts';
@@ -122,7 +124,7 @@ const DOCTOR_PATH_TYPED_READS: readonly string[] = [
 export const BOUNDED_TYPED_READS: ReadonlySet<string> = new Set(['readDecideState', 'decideSlotUsage', 'dailyDecideSpend', 'listDecideResolvedModels', 'listDecideMixedModelDecisions', 'listDecideReceiptStats', 'listDecideCalibrations',
   'countSegmentedTimelinePages', 'listCoveredSources', 'listExportWithdrawals', 'listPrivateQueueHealth', 'listQueueWedgeCounts', 'listStuckActiveJobsByName', 'listWaitingByQueue', 'hasNotifierCoverage', 'readExportWithdrawalLedgerBytes', 'readMaxTimelineEntryId', 'readOldestWaitingAge', 'readQueueDivergence', 'readQueueHealthSignals', 'readWedgeSignals', 'storedTimelineRowsByPageIds', 'getWorktreeBinding',
   // Part A: the source reads source resolution makes inside a doctor check, each a statement the doctor bounded through executeRaw on master.
-  'listLocalPathSources', 'listSourceRoutingRows', 'countDefaultSourceSplit', 'readSourceRow', 'listActiveSourceConfigs', 'listSourceRecords']);
+  'listLocalPathSources', 'listSourceRoutingRows', 'countDefaultSourceSplit', 'countSourcePages', 'readSourceRow', 'listActiveSourceConfigs', 'listSourceRecords']);
 /** The write-journal reads, the writer-binding read (engine-sql/write-misc.ts `getWorktreeBinding`), the liveness round trip (engine-sql/health.ts `pingStore`) and the doctor reads (engine-sql/doctor-*.ts), which also replaced bounded statements. */
 const DOCTOR_BOUNDED_READS: ReadonlySet<string> = new Set([
   ...JOURNAL_TYPED_READS, 'getWorktreeBinding', 'pingStore', ...DOCTOR_READ_MEMBERS, ...DOCTOR_DERIVED_MEMBERS, ...DOCTOR_PERSISTENCE_MEMBERS, ...DOCTOR_PAGES_MEMBERS, ...DOCTOR_SEARCH_MEMBERS, ...DOCTOR_ACC_MEMBERS, ...DOCTOR_JOIN_MEMBERS,
@@ -138,6 +140,14 @@ export function deadlineBoundEngine<E extends object>(engine: E): E {
   const raw = engineCacheKey(engine) as E;
   const known = wrappers.get(raw);
   if (known) return known as E;
+  const directRo = getDirectReadOnlyRecord(raw);
+  if (directRo && (directRo.raw as unknown) !== raw) {
+    const boundedBase = deadlineBoundEngine(directRo.raw as unknown as E);
+    const boundedRo = directRo.rewrap(boundedBase as unknown as BrainEngine) as unknown as E;
+    wrappers.set(raw, boundedRo);
+    rawEngines.set(boundedRo, raw);
+    return boundedRo;
+  }
   // Only Postgres takes a per-statement bound; the other engines run a statement to its end. An engine's kind never changes.
   const boundsStatements = (raw as { kind?: string }).kind === 'postgres';
   const wrapper = new Proxy(raw, { get(target, key) {
@@ -183,6 +193,7 @@ export function deadlineBoundEngine<E extends object>(engine: E): E {
   } });
   wrappers.set(raw, wrapper);
   rawEngines.set(wrapper, raw);
+  registerReadOnlyAlias(wrapper, raw);
   return wrapper;
 }
 

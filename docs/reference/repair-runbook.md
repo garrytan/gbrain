@@ -4316,10 +4316,12 @@ gbrain older than v0.60.47.0 blocks the source on the first file it refuses.
 Doctor reports the same state: `git_held_files` (warn per source with counts,
 the first paths and the commands; `fail` above `GBRAIN_SYNC_HOLD_ESCALATE_COUNT`,
 default 50) and `frontmatter_repairable` (files the repair can fix, including
-ones that import only after quoting). Both are explicit-only findings:
+ones that import only after quoting). `frontmatter_repairable` and frontmatter or
+mixed `git_held_files` holds are explicit-only findings:
 `gbrain doctor --remediation-plan --json` lists them as `explicit_kind_required`
 with `gbrain repair frontmatter --source <id>`, and `--remediate` never runs the
-repair. `frontmatter_hook` warns when an installed pre-commit hook is older
+frontmatter repair; fence-only `git_held_files` holds map to the `fences` repair
+kind instead. `frontmatter_hook` warns when an installed pre-commit hook is older
 than the running gbrain's hook; refresh it with `gbrain frontmatter install-hook --force`.
 
 **A hold that blames the write owner, not the file.** A `preparation_stalled`

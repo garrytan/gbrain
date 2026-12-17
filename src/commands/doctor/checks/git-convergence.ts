@@ -41,7 +41,8 @@ import { existingLocalHostId } from '../../../core/persistence/identity.ts';
 import { gitDurabilityPolicy } from '../../../core/persistence/git-durability-policy.ts';
 import { connectedEngine, type DoctorContext, type DoctorEntry } from '../context.ts';
 import { doctorVerify } from '../check-fix.ts';
-import { readPorcelain, readUnpushedCommits, type CheckoutCommit, type CheckoutPorcelain } from '../../../core/persistence/checkout-state.ts';
+import { readPorcelain, readSkipWorktreeDirty, readUnpushedCommits, type CheckoutCommit, type CheckoutPorcelain } from '../../../core/persistence/checkout-state.ts';
+import { getLastPushOutcome } from '../../../core/brain-repo-durability.ts';
 import { boundUnknownDetails } from '../bounded-unknown.ts';
 import { isSyncDisabledConfig } from '../../../core/sync-policy.ts';
 import { sourceMirrorReadOnly } from '../../../core/persistence/mirror-read-only.ts';
@@ -53,6 +54,7 @@ import { FORBIDDEN_SKILL_FILE_RE, isAllowedSharedSkillFilePath, skillName, skill
 
 export const GIT_CONVERGENCE_WARN_MS = 6 * 3_600_000;
 export const GIT_CONVERGENCE_FAIL_MS = 24 * 3_600_000;
+const PUSH_LOG_RECENCY_MS = 7 * 24 * 3_600_000;
 const GIT_TIMEOUT_MS = 5_000;
 const MAX_ROOTS = 50;
 const MAX_DIRTY_PATHS = 200;
@@ -201,7 +203,13 @@ interface RootReport { root: string; source_ids: string[]; branch: string | null
   uncommitted_pages_total?: number;
   managed?: true; diverged?: true; unpushed_commits?: CheckoutCommit[]; porcelain?: CheckoutPorcelain; mirror_read_only?: true; policy_only_mirror?: true;
   /** GST-2961: the last push was refused for the credential git used, and no push has landed since. */
-  credential_refused?: CredentialRefusalState }
+  credential_refused?: CredentialRefusalState;
+  /** GST-7048: registered source checkout has Git sparse-checkout enabled (`core.sparseCheckout=true`). */
+  sparse_checkout?: true;
+  /** GST-7048: disk-present files hidden by skip-worktree or lying outside the sparse-checkout cone. */
+  skip_worktree_dirty?: string[];
+  /** GST-7048: most recent unsettled push failure recorded in `$GBRAIN_HOME/brain-push.log` for this branch. */
+  push_log_failure?: { at?: string; detail: string } }
 
 const canonicalPath = (path: string) => { try { return realpathSync(path); } catch { return path; } };
 
@@ -262,14 +270,20 @@ async function markReadOnlyMirrors(engine: BrainEngine, reports: RootReport[], n
     const paths = git(report.root, ['diff', '--name-only', '--no-renames', '@{u}...HEAD']);
     if (paths === null || !paths.split('\n').filter(Boolean).every(path => policyPaths.has(path))) continue;
     report.policy_only_mirror = true;
-    report.status = report.oldest_dirty_at && now - Date.parse(report.oldest_dirty_at) > GIT_CONVERGENCE_WARN_MS ? 'warn' : 'ok';
+    const hasSparseIssue = Boolean(report.sparse_checkout || report.skip_worktree_dirty?.length);
+    report.status = (hasSparseIssue || (report.oldest_dirty_at && now - Date.parse(report.oldest_dirty_at) > GIT_CONVERGENCE_WARN_MS)) ? 'warn' : 'ok';
   }
 }
 
 /** `timedOut` collects the roots where a git call ran past GIT_TIMEOUT_MS (#7145: a timeout is not an empty answer). */
-function git(root: string, args: string[], timedOut?: Set<string>): string | null {
-  try { return execFileSync('git', ['-C', root, ...args], { stdio: ['ignore', 'pipe', 'ignore'], timeout: GIT_TIMEOUT_MS }).toString(); }
-  catch (error) {
+function git(root: string, args: string[], timedOut?: Set<string>, input?: string): string | null {
+  try {
+    return execFileSync('git', ['-C', root, ...args], {
+      stdio: [input !== undefined ? 'pipe' : 'ignore', 'pipe', 'ignore'],
+      ...(input !== undefined ? { input } : {}),
+      timeout: GIT_TIMEOUT_MS, maxBuffer: 32 * 1024 * 1024,
+    }).toString();
+  } catch (error) {
     if ((error as { code?: string }).code === 'ETIMEDOUT') timedOut?.add(root);
     return null;
   }
@@ -301,14 +315,19 @@ function probe(root: string, sourceIds: string[], now: number, tracked: Map<stri
     if (/^[RC]/.test(entries[i])) i++;
   }
   const mtimes = changed.slice(0, MAX_DIRTY_PATHS).flatMap(path => { try { return [statSync(join(top, path)).mtimeMs]; } catch { return []; } });
+  const sparseBool = git(top, ['config', '--type', 'bool', '--get', 'core.sparseCheckout'], timedOut);
+  const sparse = sparseBool !== null ? sparseBool.trim() === 'true' : git(top, ['config', '--get', 'core.sparseCheckout'], timedOut)?.trim().toLowerCase() === 'true';
+  // GST-7048: only scan ls-files / sparse rules when status did not already time out (#7145 preserves bounded probe latency).
+  const skipDirty = timedOut.has(top) ? [] : readSkipWorktreeDirty(top, { sparse, changedPaths: changed, max: MAX_DIRTY_PATHS, runGit: (args, input) => git(top, args, timedOut, input), onTruncated: () => { timedOut.add(top); } });
   const oldestDirty = mtimes.length ? Math.min(...mtimes) : NaN;
   const unpushedAge = Number.isFinite(oldestUnpushed) ? now - oldestUnpushed : 0;
   const dirtyAge = Number.isFinite(oldestDirty) ? now - oldestDirty : 0;
   const status = unpushedAge > GIT_CONVERGENCE_FAIL_MS ? 'fail'
-    : unpushedAge > GIT_CONVERGENCE_WARN_MS || dirtyAge > GIT_CONVERGENCE_WARN_MS ? 'warn' : 'ok';
+    : unpushedAge > GIT_CONVERGENCE_WARN_MS || dirtyAge > GIT_CONVERGENCE_WARN_MS || sparse || skipDirty.length > 0 ? 'warn' : 'ok';
   return { root: top, source_ids: sourceIds, branch: git(top, ['branch', '--show-current'])?.trim() || null, ahead, behind, dirty: changed.length,
     oldest_unpushed_at: Number.isFinite(oldestUnpushed) ? new Date(oldestUnpushed).toISOString() : null,
-    oldest_dirty_at: Number.isFinite(oldestDirty) ? new Date(oldestDirty).toISOString() : null, status };
+    oldest_dirty_at: Number.isFinite(oldestDirty) ? new Date(oldestDirty).toISOString() : null, status,
+    ...(sparse ? { sparse_checkout: true as const } : {}), ...(skipDirty.length ? { skip_worktree_dirty: skipDirty } : {}) };
 }
 
 /** Every non-archived filesystem source root plus `sync.repo_path`, with the source ids that name each root. */
@@ -367,10 +386,23 @@ export async function gitConvergenceCheck(engine: BrainEngine, now = Date.now())
     if (report.status === 'ok') report.status = 'warn';
   }
   // GST-2961: a push the host refused for the credential git used is reported at once; no retry will land it.
+  // GST-7048: also surface recent unsettled failures from `$GBRAIN_HOME/brain-push.log` so silent hook/helper failures surface in doctor.
   for (const report of reports) {
     const refused = readCredentialRefusal(report.root);
-    if (!refused) continue;
-    report.credential_refused = refused;
+    if (refused) {
+      report.credential_refused = refused;
+      if (report.status === 'ok') report.status = 'warn';
+      continue;
+    }
+    if (!report.branch || report.mirror_read_only) continue;
+    const outcome = getLastPushOutcome(report.branch, report.root);
+    if (outcome.status !== 'needs_attention') continue;
+    if (outcome.source !== 'integrate_conflict') {
+      if (report.managed) continue;
+      const atMs = outcome.at ? Date.parse(outcome.at) : NaN;
+      if (Number.isFinite(atMs) && (now - atMs < -60_000 || now - atMs > PUSH_LOG_RECENCY_MS)) continue;
+    }
+    report.push_log_failure = { ...(outcome.at ? { at: outcome.at } : {}), detail: outcome.detail };
     if (report.status === 'ok') report.status = 'warn';
   }
   const skipped = [...byTop.values()].filter((r): r is { root: string; source_ids: string[]; skipped: string } => 'skipped' in r);
@@ -400,7 +432,10 @@ export async function gitConvergenceCheck(engine: BrainEngine, now = Date.now())
   const lines = bad.map(r => `${r.root}${r.source_ids.length ? ` (${r.source_ids.join(', ')})` : ''}: `
     + [r.ahead ? `${r.ahead} commit(s) not on the upstream since ${r.oldest_unpushed_at}` : '', r.diverged ? `diverged (${r.behind} upstream commit(s) not in HEAD)` : '',
       r.unpushed_commits?.length ? `newest ${r.unpushed_commits[0]!.sha.slice(0, 7)} by ${r.unpushed_commits[0]!.author} at ${r.unpushed_commits[0]!.date} (${r.unpushed_commits[0]!.paths.slice(0, 3).join(', ') || 'no files'})` : '',
-      r.dirty && r.oldest_dirty_at ? `${r.dirty} uncommitted change(s), oldest from ${r.oldest_dirty_at}` : '']
+      r.dirty && r.oldest_dirty_at ? `${r.dirty} uncommitted change(s), oldest from ${r.oldest_dirty_at}` : '',
+      r.sparse_checkout ? 'sparse checkout enabled (core.sparseCheckout=true)' : '',
+      r.skip_worktree_dirty?.length ? `${r.skip_worktree_dirty.length} hidden/out-of-cone dirty file(s): ${r.skip_worktree_dirty.slice(0, 5).join(', ')}${r.skip_worktree_dirty.length > 5 ? ', ...' : ''}` : '',
+      r.push_log_failure ? `unsettled push log failure${r.push_log_failure.at ? ` (${r.push_log_failure.at})` : ''}: ${r.push_log_failure.detail.slice(0, 160)}` : '']
       .filter(Boolean).join('; '));
   // #5808 (#5606 residue): a managed canonical worktree has no bulk push; its owner pushes page writes and the operator pushes the rest.
   const publishable = bad.filter(r => !r.mirror_read_only);
@@ -458,6 +493,24 @@ export async function gitConvergenceCheck(engine: BrainEngine, now = Date.now())
       fix: { ask_user: true, argv: ['gbrain', 'git', 'commit-push', '--push-only', '--keep-checkout', '--scan-secrets', '--path', diverged.root, '--json'], consent: [], actor: 'user', requires_exclusive: false,
         why: `${diverged.root} holds ${diverged.ahead} commit(s) its upstream lacks while the upstream moved on; this merges the upstream into HEAD in memory, refuses on a conflict, pushes the merge and never moves the checkout, after which gbrain sources refresh fast-forwards. It publishes those commits, so the user reviews them first.`,
         user_message: `${diverged.root} has ${diverged.ahead} local commit(s) that were never pushed (newest ${diverged.unpushed_commits?.[0]?.sha.slice(0, 7) ?? 'unknown'} by ${diverged.unpushed_commits?.[0]?.author ?? 'unknown'}) while its remote moved on. Push them, merged with the remote, so gbrain can bring the checkout up to date?`,
+        verify: doctorVerify('git_convergence') } };
+  }
+  const sparseOrHidden = bad.find(r => r.sparse_checkout || r.skip_worktree_dirty?.length);
+  if (sparseOrHidden) {
+    const argv = ['git', '-C', sparseOrHidden.root, ...(sparseOrHidden.sparse_checkout ? ['sparse-checkout', 'list'] : ['ls-files', '-v'])];
+    return { name: 'git_convergence', status, details,
+      message: `Git checkouts have not converged with their upstream: ${lines.join(' | ')}. ${sparseOrHidden.root} ${sparseOrHidden.sparse_checkout ? 'uses Git sparse-checkout, which can hide or refuse commits to files outside the cone' : 'has disk-present files flagged skip-worktree whose edits git status hides'}. Inspect the checkout and move writes to a full canonical checkout (or confirm expanding the sparse cone / clearing skip-worktree flags with the user). ${remedy}; this compares with the last fetched upstream and does not fetch.${boundNote}`,
+      fix: { actor: 'user', consent: [], requires_exclusive: false, argv,
+        why: 'Read-only: inspects the checkout sparse-checkout cone or skip-worktree index flags so you can compare against the canonical source root.',
+        user_message: `${sparseOrHidden.root} ${sparseOrHidden.sparse_checkout ? 'is a sparse checkout' : 'has modified files hidden by skip-worktree'}. Run the read-only inspection command shown, then switch writes to the full canonical checkout or confirm updating the checkout rules.`,
+        verify: doctorVerify('git_convergence') } };
+  }
+  const pushFailed = bad.find(r => r.push_log_failure);
+  if (pushFailed) {
+    return { name: 'git_convergence', status, details,
+      message: `Git checkouts have not converged with their upstream: ${lines.join(' | ')}. ${pushFailed.root}: the most recent push log entry for branch ${pushFailed.branch} needs attention (${pushFailed.push_log_failure!.detail}). ${remedy}; this compares with the last fetched upstream and does not fetch.${boundNote}`,
+      fix: { actor: 'agent', consent: [], requires_exclusive: false, argv: ['gbrain', 'git', 'commit-push', '--dry-run', '--path', pushFailed.root],
+        why: 'Read-only: checks the checkout branch, lock and canonical worktree state before retrying or repairing the failed push.',
         verify: doctorVerify('git_convergence') } };
   }
   return { name: 'git_convergence', status, details,

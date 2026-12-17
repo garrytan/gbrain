@@ -7,6 +7,7 @@
  * The CLI front door is `gbrain onboarding status|off` (src/commands/onboarding.ts); these ops are hidden there.
  */
 import { opError, type Operation, type OperationContext } from './contract.ts';
+import { rejectDryRun } from './op-fix.ts';
 
 /** True when the caller is the bound install's owner (see the header). */
 export async function callerIsInstallOwner(ctx: OperationContext): Promise<boolean> {
@@ -39,7 +40,7 @@ async function lastSession(ctx: OperationContext) {
 
 export async function onboardingStatusFor(ctx: OperationContext) {
   const { firstSessionStatus } = await import('../onboard/first-session.ts');
-  const status = await firstSessionStatus(ctx.engine);
+  const status = await firstSessionStatus(ctx.engine, { local: ctx.remote === false || ctx.transport === 'stdio' });
   const last = await lastSession(ctx);
   return { ...status, ...(last !== undefined ? { last_session: last } : {}) };
 }
@@ -72,13 +73,14 @@ const onboarding_off: Operation = {
   scope: 'write',
   annotations: { destructiveHint: true, idempotentHint: true },
   cliHints: { name: 'onboarding-off', hidden: true },
-  handler: async (ctx) => {
+  handler: async (ctx, p) => {
     if (!await callerIsInstallOwner(ctx)) {
       throw opError('onboarding_owner_only', 'Only the owner of this install can turn the first-session suggestion off, and this connection is not bound to the owner, so nothing changed.',
         'Ask the brain owner to run gbrain onboarding off on the brain host.', { why: 'The suggestion is the owner\'s; a member-bound connection reads it but never changes it.' });
     }
+    rejectDryRun(ctx, p, 'onboarding_off', 'Use onboarding_status to check whether the suggestion is enabled.');
     const { stopFirstSession } = await import('../onboard/first-session.ts');
-    return stopFirstSession(ctx.engine, { by: ctx.remote === false ? 'cli' : 'mcp' });
+    return stopFirstSession(ctx.engine, { by: ctx.remote === false ? 'cli' : 'mcp', local: ctx.remote === false || ctx.transport === 'stdio' });
   },
 };
 
