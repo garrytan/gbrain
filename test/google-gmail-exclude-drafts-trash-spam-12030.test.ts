@@ -698,7 +698,7 @@ describe('End-to-end Gmail sync (REST & gbrainio) and re-sync cleanup (#12030)',
         const T_EMPTY_UPSTREAM = '17ff600000000003';
         let emptyUpstream = false;
         let emptyHistoryId = '6040';
-        const emptyFetcher: GoogleFetch = async (url) => {
+        const emptyFetcher = async (url: string) => {
           const u = new URL(url);
           if (u.pathname.endsWith('/users/me/profile')) return json({ emailAddress: OWNER, historyId: emptyHistoryId });
           if (u.pathname.endsWith('/users/me/settings/sendAs')) return json({ sendAs: [{ sendAsEmail: OWNER, isPrimary: true }] });
