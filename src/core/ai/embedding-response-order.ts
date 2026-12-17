@@ -18,12 +18,18 @@ export function orderEmbeddingRowsByIndex<T>(
     );
   }
   let indexedCount = 0;
+  let allZeroIndex = rows.length > 0;
   for (const row of rows) {
     if (row !== null && typeof row === 'object' && 'index' in row && (row as { index?: unknown }).index !== undefined) {
       indexedCount++;
+      if ((row as { index?: unknown }).index !== 0) allZeroIndex = false;
+    } else {
+      allZeroIndex = false;
     }
   }
-  if (indexedCount === 0) {
+  // Preserve positional array order only when index is genuinely omitted on every
+  // row or when a compat proxy emits index === 0 on every row (#12106 / #12118).
+  if (indexedCount === 0 || allZeroIndex) {
     return { rows: [...rows], reordered: false };
   }
   if (indexedCount !== rows.length) {

@@ -11,9 +11,11 @@ import {
   isConnectionLoss,
   isConnectTimeoutError,
   isFilesystemError,
+  isLockTimeoutError,
   isNonConnectionSqlstate,
   isRetryableConnError,
   isServerRefusingConnections,
+  isStatementTimeoutError,
   isVanishedSocketError,
   quotesPath,
 } from './retry-matcher.ts';
@@ -40,11 +42,30 @@ function metadata({ slug, source_id, title, type, frontmatter }: LinkTargetPageM
   return { slug, source_id, title, type, frontmatter: normalizeFrontmatter(frontmatter) };
 }
 
-function isInterruptedLinkReadError(candidate: unknown): boolean {
+const TRANSIENT_NETWORK_CODES: ReadonlySet<string> = new Set([
+  'EAI_AGAIN',
+  'ENOTFOUND',
+  'ENETUNREACH',
+  'EHOSTUNREACH',
+  'ECONNREFUSED',
+]);
+
+const TRANSIENT_NETWORK_RE = /\b(?:EAI_AGAIN|ENOTFOUND|ENETUNREACH|EHOSTUNREACH|ECONNREFUSED)\b/i;
+
+function isInterruptedDbSqlstate(code: string | undefined): boolean {
+  if (!code) return false;
+  return code === '25P02'
+    || code === '40001'
+    || code === '40P01'
+    || /^(?:53|58|XX)[0-9A-Z]{3}$/.test(code);
+}
+
+function isInterruptedLinkReadError(candidate: unknown, includeStatementTimeout: boolean): boolean {
   const err = candidate as { code?: unknown; name?: unknown } | null;
   if (
     err?.code === 'preparation_deadline'
     || err?.code === 'read_deadline'
+    || err?.code === 'writer_pool_capacity'
     || err?.name === 'AbortError'
     || err?.name === 'PreparationDeadlineError'
     || err?.name === 'ReadDeadlineError'
@@ -57,25 +78,40 @@ function isInterruptedLinkReadError(candidate: unknown): boolean {
     || isServerRefusingConnections(candidate)
     || isVanishedSocketError(candidate)
     || isConnectTimeoutError(candidate)
+    || isLockTimeoutError(candidate)
+    || (includeStatementTimeout && isStatementTimeoutError(candidate))
   ) {
     return true;
   }
   const code = getCode(candidate);
-  if (code === 'EAI_AGAIN') return true;
+  if (isInterruptedDbSqlstate(code)) return true;
+  if (code !== undefined && TRANSIENT_NETWORK_CODES.has(code)) return true;
   if (!isFilesystemError(candidate) && !isNonConnectionSqlstate(code)) {
     const msg = getMessage(candidate);
-    if (!quotesPath(msg) && /\bEAI_AGAIN\b/i.test(msg)) return true;
+    if (!quotesPath(msg) && (TRANSIENT_NETWORK_RE.test(msg) || /\bPGlite is closed\b/i.test(msg))) return true;
   }
   return false;
 }
 
-export function rethrowInterruptedLinkRead(error: unknown) {
-  let current: unknown = error;
+export function rethrowInterruptedLinkRead(error: unknown, opts?: { includeStatementTimeout?: boolean }) {
+  const includeStatementTimeout = opts?.includeStatementTimeout === true;
+  const queue: unknown[] = [error];
   const seen = new Set<unknown>();
-  for (let depth = 0; depth < 5 && current != null && !seen.has(current); depth++) {
+  for (let visited = 0; queue.length > 0 && visited < 32; ) {
+    const current = queue.shift();
+    if (current == null || seen.has(current)) continue;
     seen.add(current);
-    if (isInterruptedLinkReadError(current)) throw error;
-    current = typeof current === 'object' ? (current as { cause?: unknown }).cause : undefined;
+    visited++;
+    if (isInterruptedLinkReadError(current, includeStatementTimeout)) throw error;
+    if (typeof current === 'object') {
+      const obj = current as { cause?: unknown; errors?: unknown };
+      if (obj.cause != null && !seen.has(obj.cause)) queue.push(obj.cause);
+      if (Array.isArray(obj.errors)) {
+        for (const inner of obj.errors) {
+          if (inner != null && !seen.has(inner)) queue.push(inner);
+        }
+      }
+    }
   }
 }
 

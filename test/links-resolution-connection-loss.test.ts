@@ -37,10 +37,27 @@ const CONNECTION_DROP_CASES: Array<[string, () => Error]> = [
   ['EMAXCONNSESSION pooler cap', () => new Error('(EMAXCONNSESSION) max clients in session mode reached')],
   ['EAI_AGAIN code', () => coded('EAI_AGAIN', 'getaddrinfo EAI_AGAIN db.example.test')],
   ['EAI_AGAIN message-only', () => new Error('getaddrinfo EAI_AGAIN db.example.test')],
+  ['ENOTFOUND without syscall', () => coded('ENOTFOUND', 'getaddrinfo ENOTFOUND db.example.test')],
+  ['ENETUNREACH without syscall', () => coded('ENETUNREACH', 'connect ENETUNREACH 2600:1f16::1:5432')],
+  ['EHOSTUNREACH without syscall', () => coded('EHOSTUNREACH', 'connect EHOSTUNREACH 192.0.2.1:5432')],
+  ['ECONNREFUSED without syscall', () => coded('ECONNREFUSED', 'connect ECONNREFUSED 127.0.0.1:5432')],
   ['ECONNREFUSED connect', () => coded('ECONNREFUSED', 'connect ECONNREFUSED 127.0.0.1:5432', { syscall: 'connect' })],
   ['vanished Unix socket ENOENT', () => coded('ENOENT', 'connect ENOENT /tmp/.s.PGSQL.5432', { syscall: 'connect' })],
   ['CONNECT_TIMEOUT', () => coded('CONNECT_TIMEOUT', 'write CONNECT_TIMEOUT db.example.test:5432')],
+  ['55P03 lock_timeout', () => coded('55P03', 'canceling statement due to lock timeout')],
+  ['40P01 deadlock_detected', () => coded('40P01', 'deadlock detected')],
+  ['40001 serialization_failure', () => coded('40001', 'could not serialize access')],
+  ['25P02 in_failed_sql_transaction', () => coded('25P02', 'current transaction is aborted')],
+  ['53200 out_of_memory', () => coded('53200', 'out of memory')],
+  ['58030 io_error', () => coded('58030', 'could not read block')],
+  ['XX000 internal_error', () => coded('XX000', 'internal error')],
+  ['writer_pool_capacity', () => coded('writer_pool_capacity', 'No pool capacity')],
+  ['closed PGLite', () => new Error('PGlite is closed')],
   ['wrapped cause connection loss', () => new Error('query failed', { cause: coded('57P01', 'terminating connection due to administrator command') })],
+  ['mixed-code AggregateError (Happy Eyeballs)', () => new AggregateError([
+    coded('ENETUNREACH', 'connect ENETUNREACH 2600::1:5432', { syscall: 'connect' }),
+    coded('ETIMEDOUT', 'connect ETIMEDOUT 192.0.2.1:5432', { syscall: 'connect' }),
+  ], '')],
 ];
 
 const NON_CONNECTION_CASES: Array<[string, () => Error]> = [
@@ -150,6 +167,38 @@ describe('rethrowInterruptedLinkRead & resolver connection-drop guards (#12103)'
 
     expect(await resolver.resolveBasenameMatches!('harbor-ledger')).toEqual([]);
     expect(await resolver.resolve('harbor beacon')).toBeNull();
+  });
+
+  test('57014 statement_timeout is rethrown in ensureBasenameIndex (never caches empty index) while Step 4 searchKeyword keeps early-57014 fallback', async () => {
+    const stmtTimeout = coded('57014', 'canceling statement due to statement timeout');
+    let basenameCalls = 0;
+    const basenameResolver = makeResolver(
+      {
+        getPage: async (slug: string) =>
+          slug === TARGET ? { slug: TARGET, source_id: 'default', title: 'harbor-ledger', type: 'note', frontmatter: {} } : null,
+      } as unknown as BrainEngine,
+      {
+        mode: 'live',
+        sourceId: 'default',
+        basenameIndex: async () => {
+          basenameCalls++;
+          if (basenameCalls === 1) throw stmtTimeout;
+          return new Map([['harbor-ledger', [TARGET]]]);
+        },
+      },
+    );
+    await expect(basenameResolver.resolveBasenameMatches!('harbor-ledger')).rejects.toBe(stmtTimeout);
+    expect(await basenameResolver.resolveBasenameMatches!('harbor-ledger')).toEqual([TARGET]);
+    expect(basenameCalls).toBe(2);
+
+    const kwResolver = makeResolver(
+      {
+        findByTitleFuzzy: async () => null,
+        searchKeyword: async () => { throw stmtTimeout; },
+      } as unknown as BrainEngine,
+      { mode: 'live', sourceId: 'default' },
+    );
+    expect(await kwResolver.resolve('harbor beacon')).toBeNull();
   });
 });
 

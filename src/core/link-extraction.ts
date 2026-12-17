@@ -1794,7 +1794,7 @@ export function makeResolver(
       basenameIndex = buildBasenameIndex(all);
       return basenameIndex;
     } catch (error) {
-      rethrowInterruptedLinkRead(error);
+      rethrowInterruptedLinkRead(error, { includeStatementTimeout: true });
     }
     basenameIndex = idx;
     return idx;
