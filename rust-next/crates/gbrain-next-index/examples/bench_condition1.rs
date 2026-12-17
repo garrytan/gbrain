@@ -721,7 +721,7 @@ fn main() {
             },
         )
         .unwrap();
-        let _ = index.compact().unwrap();
+        assert!(index.snapshot().base_seg.is_some());
         let compact_seconds = (t_compact.elapsed().as_secs_f64() * 100.0).round() / 100.0;
         let peak = sampler.finish();
         let verify_integrity_ok = index.verify_integrity().is_ok();

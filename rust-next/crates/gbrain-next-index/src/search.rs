@@ -856,14 +856,16 @@ pub(crate) fn execute_pinned_search(inp: PinnedSearchInput<'_>) -> Res<SearchRes
         inp.req.mode == SearchMode::KeylessHybrid,
     );
     let eff_limit = inp.req.limit.clamp(1, MAX_SEARCH_LIMIT);
-    let (mut seen_q, mut qterms) = (HashSet::new(), Vec::new());
+    let (mut seen_q, mut qterms, mut phrase_boosts) = (HashSet::new(), Vec::new(), Vec::new());
     for tok in phrases.iter().flat_map(|p| tokenize_text(p)) {
-        if qterms.len() < MAX_QUERY_TERMS && seen_q.insert(tok.clone()) {
+        if tok.chars().any(crate::tokenize::is_sep) {
+            phrase_boosts.push(tok);
+        } else if qterms.len() < MAX_QUERY_TERMS && seen_q.insert(tok.clone()) {
             qterms.push(tok);
         }
     }
     let req_phrase_terms = qterms.len();
-    for tok in parsed.unique_terms {
+    for tok in phrase_boosts.into_iter().chain(parsed.unique_terms) {
         if qterms.len() < MAX_QUERY_TERMS && seen_q.insert(tok.clone()) {
             qterms.push(tok);
         }

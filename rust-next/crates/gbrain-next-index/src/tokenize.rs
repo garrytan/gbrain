@@ -133,7 +133,7 @@ fn to_lower(s: &str) -> String {
         s.to_lowercase()
     }
 }
-fn is_sep(c: char) -> bool {
+pub(crate) fn is_sep(c: char) -> bool {
     matches!(c, '_' | '-' | '/' | '.' | ':')
 }
 fn push_cap(out: &mut Vec<String>, mut tok: String) {

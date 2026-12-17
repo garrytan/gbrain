@@ -3930,8 +3930,8 @@ fn t17_pass5_review_fixes() {
     // 4. Exact PAGE_META cap with large starting_page_id (10-digit page_id) must record Failed, not BatchLimitExceeded
     let dir = temp_dir("t17-pass5");
     let src_dir = temp_dir("t17-pass5-src");
-    let base_len = 261_900;
-    for delta in [0_usize, 80, 120, 150, 180] {
+    let base_len = 261_840;
+    for delta in [0_usize, 11, 15, 20] {
         let title = "t".repeat(base_len + delta);
         fs::write(
             src_dir.join(format!("near-cap-{delta}.md")),
@@ -3952,8 +3952,13 @@ fn t17_pass5_review_fixes() {
     opts.timestamp_us = Some(ts(1_797_476_480_000_000));
     let rep = ingest_markdown_dir(&idx, &src_dir, &opts)
         .expect("near-cap PAGE_META with large page_id must not abort with BatchLimitExceeded");
-    assert!(rep.extracted_docs >= 1);
-    assert_eq!(rep.extracted_docs + rep.failed_docs, 6);
+    assert!(
+        rep.extracted_docs >= 2 && rep.failed_docs >= 2,
+        "expected boundary split (extracted={}, failed={})",
+        rep.extracted_docs,
+        rep.failed_docs
+    );
+    assert_eq!(rep.extracted_docs + rep.failed_docs, 5);
 
     // 5. Idle ReadOnly sync_from_storage() eagerly drops superseded micro-segments after compaction
     let st_ro = Arc::new(
@@ -3976,6 +3981,148 @@ fn t17_pass5_review_fixes() {
 
     drop((idx_ro, st_ro, idx, st));
     for d in [&dir, &src_dir] {
+        let _ = fs::remove_dir_all(d);
+    }
+}
+
+#[test]
+fn t18_pass6_review_fixes() {
+    let s = ns("p6");
+    let pub_p = pub_policy("p6");
+
+    // 1. Bare CR (\r), NEL (\u{0085}), LS (\u{2028}), PS (\u{2029}) inside frontmatter MUST fail closed
+    for doc in [
+        "---\n# note\rvisibility: private\n---\nsecret1",
+        "---\ntitle: Public\rvisibility: private\n---\nsecret2",
+        "---\ntitle: Public\rreadable_by: [member:alice-example]\n---\nsecret3",
+        "---\ntitle: Public\u{0085}private: true\n---\nsecret4",
+        "---\ntitle: Public\u{2028}private: true\n---\nsecret5",
+        "---\ntitle: Public\u{2029}private: true\n---\nsecret6",
+    ] {
+        let p = gbrain_next_index::parse_document("cr.md", doc, &s, &pub_p, 350, ts(1)).unwrap();
+        assert!(
+            p.policy.is_private && p.policy.page_readers == PageReaders::Nobody,
+            "non-LF line break in YAML must fail closed: {:?}",
+            p.policy
+        );
+    }
+
+    // 2. Non-ASCII whitespace before ---/... opener or terminator MUST fail closed
+    for doc in [
+        "---\ntitle: ok\n\u{00A0}---\nvisibility: private\n---\nsecret",
+        "---\ntitle: ok\n\u{3000}---\nreadable_by: [member:alice-example]\n---\nsecret",
+        "\u{00A0}---\n---\nvisibility: private\n---\nsecret",
+    ] {
+        let p = gbrain_next_index::parse_document("nbsp.md", doc, &s, &pub_p, 350, ts(1)).unwrap();
+        assert!(
+            p.policy.is_private && p.policy.page_readers == PageReaders::Nobody,
+            "non-ASCII whitespace around YAML delimiter must fail closed: {:?}",
+            p.policy
+        );
+    }
+
+    // 3. Top-level '-' / '[' sequence starters, tab-indented or mismatched-indent readable_by,
+    //    and indented derived_from under another key MUST fail closed; 0-indented derived_from block list works
+    for doc in [
+        "---\n- visibility: private\n- readable_by: [member:alice-example]\n---\nsecret",
+        "---\n[visibility: private]\n---\nsecret",
+        "---\nreadable_by:\n\t- member:alice-example\n---\nsecret",
+        "---\nreadable_by:\n  - member:alice-example\n    - member:bob-example\n---\nsecret",
+        "---\nmeta:\n  derived_from: notes/a\n---\nsecret",
+    ] {
+        let p = gbrain_next_index::parse_document("seq.md", doc, &s, &pub_p, 350, ts(1)).unwrap();
+        assert!(
+            p.policy.page_readers == PageReaders::Nobody,
+            "malformed YAML sequence/indent must fail closed: {:?}",
+            p.policy
+        );
+    }
+    let zero_der = gbrain_next_index::parse_document(
+        "zder.md",
+        "---\nderived_from:\n- notes/a\n- notes/b\nreadable_by:\n  - member:alice-example\n---\n# ZDer\nbody",
+        &s,
+        &pub_p,
+        350,
+        ts(1),
+    )
+    .unwrap();
+    assert!(zero_der.policy.is_derived && zero_der.policy.is_private);
+    assert_eq!(
+        zero_der.policy.page_readers,
+        PageReaders::AllowList(vec![Principal::normalize("member:alice-example").unwrap()])
+    );
+
+    // 4. Quoted exact-phrase search for separator-adjacent paths/identifiers/versions
+    let dir = temp_dir("t18-pass6");
+    let (st, idx) = open_pair(
+        &dir,
+        IndexOptions {
+            compaction_mode: CompactionMode::Manual,
+            ..IndexOptions::default()
+        },
+    );
+    commit_ops(
+        &idx,
+        "p6-phr-1",
+        vec![make_page_op(
+            1,
+            "p6",
+            "code-ref",
+            "Code Ref",
+            "See rust-next/crates/gbrain-next-index/src/search.rs:42 and release v1.2.3-rc1 or config.yaml:12",
+            pub_policy("p6"),
+            vec![],
+            None,
+        )],
+    );
+    idx.compact().unwrap();
+    for q in [
+        r#""src/search.rs""#,
+        r#""search.rs""#,
+        r#""v1.2.3""#,
+        r#""config.yaml""#,
+        r#""gbrain-next-index""#,
+    ] {
+        let res = idx
+            .search(&SearchRequest::new(q, 5), &local_scope())
+            .unwrap();
+        assert_eq!(
+            res.hits.len(),
+            1,
+            "exact phrase {q} must match inside larger compound span"
+        );
+    }
+
+    // 5. Two different sources ingested with the SAME run_id must NOT collide on IDEMPOTENCY_KEYS
+    let src_a = temp_dir("t18-src-a");
+    let src_b = temp_dir("t18-src-b");
+    fs::write(src_a.join("a.md"), "# Source A\nsourceatoken").unwrap();
+    fs::write(src_b.join("b.md"), "# Source B\nsourcebtoken").unwrap();
+    let opts_a = IngestOptions::new(ns("src-a"), SafeText::new("shared-run-id").unwrap());
+    let opts_b = IngestOptions::new(ns("src-b"), SafeText::new("shared-run-id").unwrap());
+    let ra = ingest_markdown_dir(&idx, &src_a, &opts_a).unwrap();
+    let rb = ingest_markdown_dir(&idx, &src_b, &opts_b)
+        .expect("distinct source_id with same run_id must not hit idempotency conflict");
+    assert_eq!(ra.extracted_docs, 1);
+    assert_eq!(rb.extracted_docs, 1);
+
+    // 6. Symlinked store.redb rejected on LexicalIndex::open (Unix O_NOFOLLOW)
+    #[cfg(unix)]
+    {
+        let dir_sym = temp_dir("t18-sym-store");
+        let target_store = dir.join("store.redb");
+        std::os::unix::fs::symlink(&target_store, dir_sym.join("store.redb")).unwrap();
+        let sym_err =
+            LexicalIndex::open(&dir_sym, st.clone(), IndexOptions::default()).unwrap_err();
+        assert!(
+            matches!(sym_err, IndexError::IoFailure { .. }),
+            "symlinked store.redb must be rejected with IoFailure, got {sym_err:?}"
+        );
+        let _ = fs::remove_dir_all(&dir_sym);
+    }
+
+    drop((idx, st));
+    for d in [&dir, &src_a, &src_b] {
         let _ = fs::remove_dir_all(d);
     }
 }
