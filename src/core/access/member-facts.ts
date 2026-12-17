@@ -14,6 +14,7 @@ import { createHash } from 'node:crypto';
 import type { OperationContext } from '../ops/contract.ts';
 import { currentCallerAccess, factWithinPageReadersSql, folderRestrictedSql, isDerivationPrivate, pageReadsToReadersOfSql, privateFactSources, privatePagesFilterForCaller, withFolderRestricted } from '../search/private-visibility.ts';
 import { factPagesOpenSql, factProvenanceSlugSql, unpagedFactSql } from '../facts/private-fact-pages.ts';
+import { factDerivationInputGuardSql } from '../facts/provenance-slug-sql.ts';
 import { ownedMemoryPageRowSql, unbackedEntitySql, withdrawalCoversRowSql, withdrawalReachedRowSql } from '../facts/withdrawal-schema.ts';
 import type { BrainEngine } from '../engine.ts';
 import { ACCESS_ID_RE, MEMBER_PAGE_PREFIX, normalizeReaders, SCOPE_PAGE_SLUG } from './principals.ts';
@@ -254,20 +255,37 @@ export function ownedPageWithdrawalSubject(slug: string | null | undefined): str
  * another page (consolidation into takes, relinking onto an entity page) skip them: the output would lose the readers.
  */
 export function readersSourcedFactSql(alias: string): string {
-  return `EXISTS (SELECT 1 FROM pages readers_page WHERE readers_page.source_id = ${alias}.source_id AND readers_page.slug = ${alias}.source_markdown_slug
-    AND (readers_page.page_readers IS NOT NULL OR readers_page.frontmatter ? 'readable_by' OR ${folderRestrictedSql('readers_page')}))`;
+  const prov = factProvenanceSlugSql(alias);
+  const pageRestricted = `(readers_page.page_readers IS NOT NULL OR readers_page.frontmatter ? 'readable_by' OR ${folderRestrictedSql('readers_page')})`;
+  const purgedRestricted = `(${prov} IS NOT NULL AND (starts_with(${prov}, '${MEMBER_PAGE_PREFIX}')`
+    + ` OR cardinality(COALESCE(gbrain_access_lineage_rules(${alias}.source_id, gbrain_access_folder_rules(${alias}.source_id, ${prov})), ARRAY[]::text[])) > 0`
+    + ` OR gbrain_access_pending_covers(${alias}.source_id, ${prov})`
+    + ` OR (SELECT gbrain_access_state_unreadable())))`;
+  return `(EXISTS (SELECT 1 FROM pages readers_page WHERE readers_page.source_id = ${alias}.source_id AND readers_page.slug = ${alias}.source_markdown_slug AND ${pageRestricted})`
+    + ` OR (${prov} IS NOT NULL AND EXISTS (SELECT 1 FROM pages readers_page WHERE readers_page.source_id = ${alias}.source_id AND readers_page.slug = ${prov} AND ${pageRestricted}))`
+    + ` OR NOT ${factDerivationInputGuardSql(alias, 'rs_di_any', 'rs_di', 'readers_page', pageRestricted)}`
+    + ` OR ${purgedRestricted})`;
 }
 
 /**
  * GST-3815: fact `f` reads to everyone who reads page row `t`, as SQL, for a derivation that writes the fact's text onto
- * `t` (enrich filling a page). The fact is world (a private fact never leaves its row), owner-only only when `t` is, and
- * every page row it is held on or extracted from reads to `t`'s readers (pageReadsToReadersOfSql); a slug with no page
- * row passes, as a remote fact read passes it. `t` is the fact's entity page, so its own readers decide the rest.
+ * `t` (enrich filling a page). The fact is world (a private fact never leaves its row), owner-only only when `t` is,
+ * every page row it is held on, extracted from, or linked to via `derivation_inputs` reads to `t`'s readers
+ * (pageReadsToReadersOfSql), and a purged provenance origin under a member page, derived-covering folder rule, or
+ * pending coverage stays closed unless `t` is that same slug.
  */
 export function factReadsToReadersOfSql(f: string, t: string): string {
+  const prov = factProvenanceSlugSql(f);
+  const purgedOriginClosed = `(${prov} IS NOT NULL AND NOT EXISTS (SELECT 1 FROM pages fact_page WHERE fact_page.source_id = ${f}.source_id AND fact_page.slug = ${prov})`
+    + ` AND ((starts_with(${prov}, '${MEMBER_PAGE_PREFIX}') AND ${t}.slug IS DISTINCT FROM ${prov})`
+    + ` OR cardinality(COALESCE(gbrain_access_lineage_rules(${f}.source_id, gbrain_access_folder_rules(${f}.source_id, ${prov})), ARRAY[]::text[])) > 0`
+    + ` OR gbrain_access_pending_covers(${f}.source_id, ${prov})`
+    + ` OR (SELECT gbrain_access_state_unreadable())))`;
   return `(${f}.visibility = 'world' AND ${factWithinPageReadersSql(f, t)} AND NOT EXISTS (SELECT 1 FROM pages fact_page
-    WHERE fact_page.source_id = ${f}.source_id AND fact_page.slug IN (${f}.source_markdown_slug, ${factProvenanceSlugSql(f)})
-      AND NOT ${pageReadsToReadersOfSql('fact_page', t)}))`;
+    WHERE fact_page.source_id = ${f}.source_id AND fact_page.slug IN (${f}.source_markdown_slug, ${prov})
+      AND NOT ${pageReadsToReadersOfSql('fact_page', t)})`
+    + ` AND ${factDerivationInputGuardSql(f, 'fr_di_any', 'fr_di', 'fact_page', `NOT ${pageReadsToReadersOfSql('fact_page', t)}`)}`
+    + ` AND NOT ${purgedOriginClosed})`;
 }
 
 /**

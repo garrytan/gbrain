@@ -115,13 +115,13 @@ export function factProvenanceOriginRuledSql(factAlias: string, opts: Provenance
   if (opts.ownerReadsRestricted) {
     // Under owner_reads_restricted, non-member and own/audience pages bypass
     // folder rules, while another member's purged memory/members/ origin stays closed.
-    folderDeny = `(${isOtherMember} AND ${unsatisfied('ARRAY[]::text[]')})`;
+    folderDeny = isOtherMember;
   } else if (opts.lineage) {
-    folderDeny = `(CASE WHEN ${isOtherMember} THEN ${unsatisfied('ARRAY[]::text[]')} ELSE ${unsatisfied(opts.satisfiedArraySql)} END)`;
+    folderDeny = `(CASE WHEN ${isOtherMember} THEN TRUE ELSE ${unsatisfied(opts.satisfiedArraySql)} END)`;
   } else if (ownCond) {
-    folderDeny = `(CASE WHEN ${ownCond} THEN ${unsatisfied(opts.satisfiedArraySql)} ELSE ${unsatisfied('ARRAY[]::text[]')} END)`;
+    folderDeny = `(CASE WHEN ${ownCond} THEN ${unsatisfied(opts.satisfiedArraySql)} ELSE (${isOtherMember} OR ${unsatisfied('ARRAY[]::text[]')}) END)`;
   } else {
-    folderDeny = unsatisfied('ARRAY[]::text[]');
+    folderDeny = `(${isOtherMember} OR ${unsatisfied('ARRAY[]::text[]')})`;
   }
 
   const pendingParts: string[] = [];

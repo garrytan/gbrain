@@ -14,6 +14,9 @@ import { setOwner, setOwnerReadsRestricted } from '../src/core/access/owner.ts';
 import { bindCredential } from '../src/core/access/members.ts';
 import { applyApproved, previewApply, proposeRevision } from '../src/core/access/policy.ts';
 import { listUnattributedFacts } from '../src/core/review-lists.ts';
+import { factReadsToReadersOfSql, readersSourcedFactSql } from '../src/core/access/member-facts.ts';
+import { quarantinedProvenanceFilterFragment } from '../src/core/quarantine.ts';
+import { evaluateAnswer, FACT_HASH_SQL } from '../src/core/questions/freshness.ts';
 import { legacyFactsReadGuardCheck, countLegacyGuardedFacts } from '../src/commands/doctor/checks/legacy-facts-read-guard.ts';
 import { testBackends, requirePostgresTestDatabase } from './helpers/test-backends.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
@@ -763,9 +766,10 @@ for (const backend of testBackends()) {
         const tokensMap = await seedMembersAndTokens(engine, sourceId);
         const bobToken = tokensMap.bob!;
         const ownerToken = tokensMap.owner!;
+        // Intentionally NO folder rule on memory/members/: standard member pages rely on per-page readable_by,
+        // so purged memory/members/<other> MUST still be hidden unconditionally.
         await proposeRevision(engine, sourceId, [
           { id: 'private-folder-rule', prefix: 'private-folder/', readable_by: ['group:admins'] },
-          { id: 'members-rule', prefix: 'memory/members/', readable_by: ['member:alice'] },
         ], { origin: 'cli' });
         const prevRules = await previewApply(engine, sourceId);
         if (prevRules.plan_hash) {
@@ -801,8 +805,19 @@ for (const backend of testBackends()) {
           visibility: 'world',
         }, { source_id: sourceId });
 
+        // Positive control fact so empty results fail loudly
+        await engine.insertFact({
+          entity_slug: 'people/target-example',
+          fact: 'CLEAN_CONTROL_8800',
+          source: 'mcp:put_page',
+          source_session: 'put_page:people/target-example',
+          context: 'people/target-example',
+          visibility: 'world',
+        }, { source_id: sourceId });
+
         // needs_rederive origin is hidden locally and counted in suppressed_origin_active
-        const localFacts = JSON.stringify(await engine.listFactsByEntity('people/target-example', sourceId, { activeOnly: true }));
+        const localFacts = JSON.stringify(await engine.listFactsByEntity(sourceId, 'people/target-example', { activeOnly: true }));
+        expect(localFacts).toContain('CLEAN_CONTROL_8800');
         expect(localFacts).not.toContain('LEGACY_REDERIVE_PROV_CANARY_8801');
 
         // Remote bob (no folder access) sees none of the purged restricted/pending/other-member origins
@@ -833,6 +848,217 @@ for (const backend of testBackends()) {
         expect(errCheck.status).toBe('warn');
         expect(errCheck.fix_unavailable_reason).toBe('check_errored');
         expect((errCheck.details as Record<string, unknown>).count).toBe('unknown');
+      } finally {
+        await close();
+      }
+    });
+
+    test('clean brain with normal post-fix visibility:private fact fanned from plain visibility:private note reports ok (0 guarded)', async () => {
+      const { engine, close } = await openBackend(backend);
+      try {
+        const sourceId = 'default';
+        await engine.putPage('people/target-example', {
+          title: 'Target Example',
+          type: 'person',
+          compiled_truth: 'Public entity page.',
+          timeline: '',
+          frontmatter: { visibility: 'world' },
+        }, { sourceId });
+        await engine.putPage('notes/private-meeting', {
+          title: 'Private Meeting',
+          type: 'meeting',
+          compiled_truth: 'Plain visibility:private note with no readable_by or folder rule.',
+          timeline: '',
+          frontmatter: { visibility: 'private' },
+        }, { sourceId });
+        await engine.insertFact({
+          entity_slug: 'people/target-example',
+          fact: 'NORMAL_POST_FIX_PRIVATE_FACT_9100',
+          source: 'mcp:put_page',
+          source_session: 'put_page:notes/private-meeting',
+          context: 'notes/private-meeting',
+          visibility: 'private',
+        }, { source_id: sourceId });
+
+        const check = await legacyFactsReadGuardCheck(engine, [sourceId]);
+        expect(check.status).toBe('ok');
+        expect((check.details as Record<string, unknown>).total_guarded).toBe(0);
+        expect((check.details as Record<string, unknown>).restricted_origin_fanned).toBe(0);
+      } finally {
+        await close();
+      }
+    });
+
+    test('consolidation/enrich guards and pinned-question freshness hide legacy withdrawn, restricted-origin, and suppressed-origin facts', async () => {
+      const { engine, close } = await openBackend(backend);
+      try {
+        const sourceId = 'default';
+        await engine.putPage('people/target-example', {
+          title: 'Target Example',
+          type: 'person',
+          compiled_truth: 'Open target page.',
+          timeline: '',
+          frontmatter: { visibility: 'world' },
+        }, { sourceId });
+        await engine.putPage('notes/restricted-readers', {
+          title: 'Restricted Readers Note',
+          type: 'note',
+          compiled_truth: 'Restricted note.',
+          timeline: '',
+          frontmatter: { visibility: 'world', readable_by: ['member:alice-example'] },
+        }, { sourceId });
+        await engine.putPage('notes/quarantined-origin', {
+          title: 'Quarantined Origin',
+          type: 'note',
+          compiled_truth: 'Junk page.',
+          timeline: '',
+          frontmatter: { visibility: 'world', quarantine: { reason: 'junk_pattern', detail: 'test', assessed_at: '2026-01-01T00:00:00Z' } },
+        }, { sourceId });
+        await engine.putPage('notes/deleted-origin', {
+          title: 'Deleted Origin',
+          type: 'note',
+          compiled_truth: 'Will be soft-deleted.',
+          timeline: '',
+          frontmatter: { visibility: 'world' },
+        }, { sourceId });
+        await engine.softDeletePage('notes/deleted-origin', { sourceId });
+
+        const fControl = await engine.insertFact({
+          entity_slug: 'people/target-example',
+          fact: 'CLEAN_CONSOL_FRESH_9200',
+          source: 'mcp:put_page',
+          source_session: 'put_page:people/target-example',
+          visibility: 'world',
+        }, { source_id: sourceId });
+        const fRestrictedProv = await engine.insertFact({
+          entity_slug: 'people/target-example',
+          fact: 'RESTRICTED_PROV_CONSOL_9201',
+          source: 'mcp:put_page',
+          source_session: 'put_page:notes/restricted-readers',
+          visibility: 'world',
+        }, { source_id: sourceId });
+        const fPurgedMember = await engine.insertFact({
+          entity_slug: 'people/target-example',
+          fact: 'PURGED_MEMBER_CONSOL_9202',
+          source: 'mcp:put_page',
+          source_session: 'put_page:memory/members/alice-example',
+          visibility: 'world',
+        }, { source_id: sourceId });
+        const fWithdrawn = await engine.insertFact({
+          entity_slug: 'people/target-example',
+          fact: 'WITHDRAWN_PINNED_FRESH_9203',
+          source: 'mcp:put_page',
+          source_session: 'put_page:people/target-example',
+          visibility: 'world',
+        }, { source_id: sourceId });
+        const fQuarantinedProv = await engine.insertFact({
+          entity_slug: 'people/target-example',
+          fact: 'QUARANTINED_PROV_FRESH_9204',
+          source: 'mcp:put_page',
+          source_session: 'put_page:notes/quarantined-origin',
+          visibility: 'world',
+        }, { source_id: sourceId });
+        const fDeletedProv = await engine.insertFact({
+          entity_slug: 'people/target-example',
+          fact: 'DELETED_PROV_FRESH_9205',
+          source: 'mcp:put_page',
+          source_session: 'put_page:notes/deleted-origin',
+          visibility: 'world',
+        }, { source_id: sourceId });
+
+        await engine.executeRaw(
+          `INSERT INTO fact_withdrawals (source_id, visibility, subject, fact_hash)
+           VALUES ($1, 'world', 'people/target-example', gbrain_fact_fingerprint('WITHDRAWN_PINNED_FRESH_9203'))`,
+          [sourceId],
+        );
+
+        // readersSourcedFactSql catches provenance-slug and purged member-page origins
+        const rsRows = await engine.executeRaw<{ id: number }>(
+          `SELECT id FROM facts WHERE source_id = $1 AND ${readersSourcedFactSql('facts')}`,
+          [sourceId],
+        );
+        const rsIds = rsRows.map(r => Number(r.id));
+        expect(rsIds).toContain(Number(fRestrictedProv.id));
+        expect(rsIds).toContain(Number(fPurgedMember.id));
+        expect(rsIds).not.toContain(Number(fControl.id));
+
+        // factReadsToReadersOfSql blocks enriching open target page from purged member-page origin
+        const enrichRows = await engine.executeRaw<{ id: number }>(
+          `SELECT f.id FROM facts f JOIN pages t ON t.source_id = f.source_id AND t.slug = f.entity_slug
+           WHERE f.source_id = $1 AND ${factReadsToReadersOfSql('f', 't')}`,
+          [sourceId],
+        );
+        const enrichIds = enrichRows.map(r => Number(r.id));
+        expect(enrichIds).toContain(Number(fControl.id));
+        expect(enrichIds).not.toContain(Number(fRestrictedProv.id));
+        expect(enrichIds).not.toContain(Number(fPurgedMember.id));
+
+        // quarantinedProvenanceFilterFragment hides provenance-slug quarantine
+        const qRows = await engine.executeRaw<{ id: number }>(
+          `SELECT f.id FROM facts f WHERE f.source_id = $1 AND ${quarantinedProvenanceFilterFragment('f')}`,
+          [sourceId],
+        );
+        expect(qRows.map(r => Number(r.id))).not.toContain(Number(fQuarantinedProv.id));
+
+        // Pinned-question evaluateAnswer invalidates withdrawn, quarantined-origin, and deleted-origin active facts
+        await engine.putPage('questions/test-pin', {
+          title: 'Test Pin',
+          type: 'question',
+          compiled_truth: 'Pin body.',
+          timeline: '',
+          frontmatter: { visibility: 'world', pinned_question: true },
+        }, { sourceId });
+        const pinRes = await engine.executeRaw<{ id: number }>(
+          `INSERT INTO pinned_questions (source_id, slug, question, created_by, answer, answer_revision, scope_entity)
+           VALUES ($1, 'questions/test-pin', 'Test?', 'cli', $2, 1, 'people/target-example')
+           RETURNING id`,
+          [sourceId, JSON.stringify([
+            { id: 's-ctrl', text: 'Control sentence.', origin: 'model' as const },
+            { id: 's-wd', text: 'Withdrawn sentence.', origin: 'model' as const },
+            { id: 's-qp', text: 'Quarantined sentence.', origin: 'model' as const },
+            { id: 's-dp', text: 'Deleted sentence.', origin: 'model' as const },
+          ])],
+        );
+        const pinId = Number(pinRes[0]!.id);
+        const hashOf = async (fid: number) => (await engine.executeRaw<{ h: string }>(
+          `SELECT ${FACT_HASH_SQL('f')} AS h FROM facts f WHERE f.id = $1`,
+          [fid],
+        ))[0]!.h;
+        for (const [sid, fid] of [
+          ['s-ctrl', Number(fControl.id)],
+          ['s-wd', Number(fWithdrawn.id)],
+          ['s-qp', Number(fQuarantinedProv.id)],
+          ['s-dp', Number(fDeletedProv.id)],
+        ] as const) {
+          await engine.executeRaw(
+            `INSERT INTO question_evidence (question_id, answer_revision, sentence_id, kind, source_id, item_id, content_hash)
+             VALUES ($1, 1, $2, 'fact', $3, $4, $5)`,
+            [pinId, sid, sourceId, fid, await hashOf(fid)],
+          );
+        }
+        const evalRes = await evaluateAnswer(engine, {
+          id: pinId,
+          answer: [
+            { id: 's-ctrl', text: 'Control sentence.', origin: 'model' as const },
+            { id: 's-wd', text: 'Withdrawn sentence.', origin: 'model' as const },
+            { id: 's-qp', text: 'Quarantined sentence.', origin: 'model' as const },
+            { id: 's-dp', text: 'Deleted sentence.', origin: 'model' as const },
+          ],
+          answer_revision: 1,
+          source_id: sourceId,
+          scope_slug_prefix: null,
+          scope_entity: 'people/target-example',
+          watermark_at: null,
+          watermark_fact_id: null,
+        }, { readableSources: null, worldFactsOnly: false });
+        const byId = new Map(evalRes.sentences.map(s => [s.id, s]));
+        expect(byId.get('s-ctrl')?.stale).toBe(false);
+        expect(byId.get('s-wd')?.stale).toBe(true);
+        expect(byId.get('s-wd')?.reasons).toContain('fact_withdrawn');
+        expect(byId.get('s-qp')?.stale).toBe(true);
+        expect(byId.get('s-qp')?.reasons).toContain('fact_source_quarantined');
+        expect(byId.get('s-dp')?.stale).toBe(true);
+        expect(byId.get('s-dp')?.reasons).toContain('page_deleted');
       } finally {
         await close();
       }

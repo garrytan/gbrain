@@ -8,7 +8,8 @@ use crate::Store;
 use crate::env::iso;
 use crate::error::Result;
 use crate::facts::{
-    FactRecord, entity_rows, hidden_by_deleted_page, md5_hex, ranked_time, source_rows,
+    FactRecord, entity_rows, hidden_by_deleted_page, hidden_by_quarantine, hidden_by_withdrawal,
+    md5_hex, ranked_time, source_rows,
 };
 use crate::kv::KvRead;
 use crate::pages::{PageRecord, read_page};
@@ -49,14 +50,23 @@ fn fact_hash(f: &FactRecord) -> String {
 /// provenance page (live or soft-deleted) not quarantined, neither its provenance nor its entity page soft-deleted
 /// and the fact not marked in `needs_rederive` by a purge (`projectionEligibleSql('facts')`), and its provenance page not
 /// a question, synthesis or pinned-question page.
-fn evidence_fact(read: &dyn KvRead, f: &FactRecord, now: i64) -> Result<bool> {
+fn evidence_fact(
+    read: &dyn KvRead,
+    f: &FactRecord,
+    now: i64,
+    withdrawals: &mut crate::trust::withdrawals::LedgerCache,
+) -> Result<bool> {
     if f.expired_at_us.is_some()
         || f.superseded_by.is_some()
         || f.valid_until_us.is_some_and(|u| u <= now)
     {
         return Ok(false);
     }
-    if hidden_by_deleted_page(read, f)? || crate::facts::hidden_by_rederive(read, f)? {
+    if hidden_by_deleted_page(read, f)?
+        || hidden_by_quarantine(read, f)?
+        || crate::facts::hidden_by_rederive(read, f)?
+        || hidden_by_withdrawal(read, f, withdrawals)?
+    {
         return Ok(false);
     }
     Ok(
@@ -83,11 +93,12 @@ impl Store {
     ) -> Result<Value> {
         let read = self.read()?;
         let now = self.env.now_micros();
+        let mut withdrawals = crate::trust::withdrawals::LedgerCache::default();
         let entities: BTreeSet<&str> = entity_slugs.iter().map(String::as_str).collect();
         let mut rows = Vec::new();
         for entity in entities {
             for f in entity_rows(&*read, source_id, entity)? {
-                if evidence_fact(&*read, &f, now)? {
+                if evidence_fact(&*read, &f, now, &mut withdrawals)? {
                     rows.push(f);
                 }
             }

@@ -1168,8 +1168,8 @@ export function privateProvenanceFilterUnderPolicy(factAlias: string, perCandida
 }
 
 function provenanceOriginRuledSql(factAlias: string, honorCaller: boolean): string {
-  const access = currentCallerAccess(); if (honorCaller && !access.restricted) return '';
-  const prov = factProvenanceSlugSql(factAlias); const member = honorCaller ? (access.actor?.member ?? (access.audienceIdentities.length ? null : access.identity.find(p => p.startsWith('member:'))?.slice('member:'.length))) : null;
+  const access = currentCallerAccess(); const prov = factProvenanceSlugSql(factAlias); const member = honorCaller ? (access.actor?.member ?? (access.audienceIdentities.length ? null : access.identity.find(p => p.startsWith('member:'))?.slice('member:'.length))) : null;
+  if (honorCaller && !access.restricted) { const ex = [member && ACCESS_ID_RE.test(member) ? `${prov} = '${MEMBER_PAGE_PREFIX}${member}'` : null, audiencePages(access).length ? `${prov} IN (${audiencePages(access).map(s => `'${s}'`).join(', ')})` : null].filter(Boolean).join(' OR '); return ` AND NOT (${prov} IS NOT NULL AND starts_with(${prov}, '${MEMBER_PAGE_PREFIX}')${ex ? ` AND NOT (${ex})` : ''})`; }
   const ids = honorCaller && access.satisfiedRuleIds.length && access.satisfiedRuleIds.every(validQualifiedRuleId) ? [...new Set(access.satisfiedRuleIds)].sort() : [];
   const rec = callerAccessStore.getStore() ? access.folderCoverage.map(c => !isValidSourceId(c.source_id) || (c.prefix !== '' && !validPrefix(c.prefix)) ? 'TRUE' : c.prefix === '' ? `${factAlias}.source_id = '${c.source_id}'` : `(${factAlias}.source_id = '${c.source_id}' AND ${ruleCoversSql(prov, `'${c.prefix}'`)})`).join(' OR ') : null;
   return factProvenanceOriginRuledSql(factAlias, { satisfiedArraySql: ids.length ? `ARRAY[${ids.map(id => `'${id}'`).join(', ')}]::text[]` : 'ARRAY[]::text[]', ownMemberSlug: member && ACCESS_ID_RE.test(member) ? `${MEMBER_PAGE_PREFIX}${member}` : null, audienceSlugs: honorCaller ? audiencePages(access) : [], lineage: honorCaller && Boolean(lineageReadPage(access)), ownerReadsRestricted: honorCaller && access.ownerReadsRestricted, recordCoverageSql: rec });

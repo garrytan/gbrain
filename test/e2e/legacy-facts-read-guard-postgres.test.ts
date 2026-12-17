@@ -31,17 +31,23 @@ describe.skipIf(!hasDatabase())('legacy facts read-guard RLS fail-closed (postgr
          VALUES ('default', 'world', 'people/target-example', gbrain_fact_fingerprint('RLS_CANARY_WITHDRAWN_OR_RULED_9901'))`,
       );
 
+      const rlsTables = ['facts', 'pages', 'fact_withdrawals', 'derivation_inputs', 'access_rules', 'access_pending_coverage'] as const;
+      const priorRlsRows = await engine.executeRaw<{ relname: string; relrowsecurity: boolean }>(
+        `SELECT relname, relrowsecurity FROM pg_class WHERE relnamespace = 'public'::regnamespace AND relname = ANY($1::text[])`,
+        [rlsTables],
+      );
+      const priorRls = new Map(priorRlsRows.map(r => [r.relname, Boolean(r.relrowsecurity)]));
+      try {
       await engine.executeRaw(`CREATE ROLE ${role} NOLOGIN NOBYPASSRLS`);
       await engine.executeRaw(`GRANT USAGE ON SCHEMA public TO ${role}`);
       await engine.executeRaw(`GRANT SELECT ON facts, pages, fact_withdrawals, derivation_inputs, access_rules, access_pending_coverage TO ${role}`);
-      await engine.executeRaw(`ALTER TABLE facts ENABLE ROW LEVEL SECURITY`);
+      for (const tbl of rlsTables) {
+        await engine.executeRaw(`ALTER TABLE ${tbl} ENABLE ROW LEVEL SECURITY`);
+      }
+      await engine.executeRaw(`DROP POLICY IF EXISTS facts_read_all ON facts`);
       await engine.executeRaw(`CREATE POLICY facts_read_all ON facts FOR SELECT TO ${role} USING (true)`);
-      await engine.executeRaw(`ALTER TABLE pages ENABLE ROW LEVEL SECURITY`);
+      await engine.executeRaw(`DROP POLICY IF EXISTS pages_read_all ON pages`);
       await engine.executeRaw(`CREATE POLICY pages_read_all ON pages FOR SELECT TO ${role} USING (true)`);
-      await engine.executeRaw(`ALTER TABLE fact_withdrawals ENABLE ROW LEVEL SECURITY`);
-      await engine.executeRaw(`ALTER TABLE derivation_inputs ENABLE ROW LEVEL SECURITY`);
-      await engine.executeRaw(`ALTER TABLE access_rules ENABLE ROW LEVEL SECURITY`);
-      await engine.executeRaw(`ALTER TABLE access_pending_coverage ENABLE ROW LEVEL SECURITY`);
 
       const res = await engine.transaction(async (tx) => {
         await tx.executeRaw(`SET LOCAL ROLE ${role}`);
@@ -59,13 +65,18 @@ describe.skipIf(!hasDatabase())('legacy facts read-guard RLS fail-closed (postgr
       expect(res.rWithdrawn).toBe(0);
       expect(res.rDi).toBe(0);
       expect(res.rOrigin).toBe(0);
+      } finally {
+        await engine.executeRaw(`DROP POLICY IF EXISTS facts_read_all ON facts`).catch(() => {});
+        await engine.executeRaw(`DROP POLICY IF EXISTS pages_read_all ON pages`).catch(() => {});
+        for (const tbl of rlsTables) {
+          if (priorRls.get(tbl) === false) {
+            await engine.executeRaw(`ALTER TABLE ${tbl} DISABLE ROW LEVEL SECURITY`).catch(() => {});
+          }
+        }
+        await engine.executeRaw(`DROP OWNED BY ${role}`).catch(() => {});
+        await engine.executeRaw(`DROP ROLE IF EXISTS ${role}`).catch(() => {});
+      }
     } finally {
-      await engine.executeRaw(`DROP POLICY IF EXISTS facts_read_all ON facts`).catch(() => {});
-      await engine.executeRaw(`DROP POLICY IF EXISTS pages_read_all ON pages`).catch(() => {});
-      await engine.executeRaw(`ALTER TABLE facts DISABLE ROW LEVEL SECURITY`).catch(() => {});
-      await engine.executeRaw(`ALTER TABLE pages DISABLE ROW LEVEL SECURITY`).catch(() => {});
-      await engine.executeRaw(`DROP OWNED BY ${role}`).catch(() => {});
-      await engine.executeRaw(`DROP ROLE IF EXISTS ${role}`).catch(() => {});
       await teardownDB();
     }
   });

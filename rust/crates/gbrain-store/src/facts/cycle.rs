@@ -13,11 +13,10 @@
 //! purge marked in `needs_rederive` (`generations/needs_rederive.rs`). The facts store keeps no `page_readers` column
 //! (`privacy.rs`): a page names readers here only through a `readable_by` key, and sits under a folder through the store's folder rules. rust/docs/store/facts.md, "Group 5", lists what each member answers.
 
-use super::repair::folder_restricted;
 use super::{
     FactRecord, OwnerOnlyCache, PrivacyPolicy, ROW, any_entity_slug, bigint, count_arg,
-    fact_by_number, hidden_by_deleted_page, hidden_by_policy, hidden_by_quarantine, page_rows,
-    real,
+    fact_by_number, hidden_by_deleted_page, hidden_by_policy, hidden_by_quarantine,
+    is_readers_sourced_fact, page_rows, real,
 };
 use crate::Store;
 use crate::alias_fanout_reads::alias_row_exists;
@@ -563,18 +562,9 @@ impl Store {
             {
                 continue;
             }
-            // `readersSourcedFactSql`: the row's own page (deleted or not) names readers or sits
-            // under a folder rule or a pending prefix.
-            let readers = match &row.source_markdown_slug {
-                Some(slug) => match read_page(&*read, &row.source_id, slug)? {
-                    Some(p) => {
-                        p.frontmatter.contains_key("readable_by") || folder_restricted(&*read, &p)?
-                    }
-                    None => false,
-                },
-                None => false,
-            };
-            if !readers {
+            // `readersSourcedFactSql`: any holding, provenance, or derivation-input page names
+            // readers or sits under a folder rule or pending prefix, or a purged provenance slug does.
+            if !is_readers_sourced_fact(&*read, row)? {
                 *buckets.entry((&row.source_id, entity)).or_default() += 1;
             }
         }

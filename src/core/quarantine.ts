@@ -38,6 +38,8 @@ import type { Notice } from './agent-output.ts';
 // quarantine marker (HIDES)
 // ---------------------------------------------------------------------------
 
+import { factDerivationInputGuardSql, factProvenanceSlugSql } from './facts/provenance-slug-sql.ts';
+
 /** Frontmatter key for the HIDE marker. Stable contract. */
 export const QUARANTINE_KEY = 'quarantine';
 
@@ -56,10 +58,13 @@ export function quarantineFilterFragment(pageAlias: string): string {
  *  and for any future stale/orphan-chunk query that needs it. */
 export const QUARANTINE_FILTER_FRAGMENT = quarantineFilterFragment('p');
 
-/** Excludes facts whose same-source provenance page is quarantined, even if soft-deleted. */
+/** Excludes facts whose same-source holding, provenance, or derivation-input page is quarantined, even if soft-deleted. */
 export function quarantinedProvenanceFilterFragment(factAlias: string): string {
-  return `(${factAlias}.source_markdown_slug IS NULL OR NOT EXISTS (SELECT 1 FROM pages qp WHERE qp.source_id = ${factAlias}.source_id `
-    + `AND qp.slug = ${factAlias}.source_markdown_slug AND (qp.frontmatter ? '${QUARANTINE_KEY}')))`;
+  const prov = factProvenanceSlugSql(factAlias);
+  const cond = `qp.frontmatter ? '${QUARANTINE_KEY}'`;
+  return `((${factAlias}.source_markdown_slug IS NULL OR NOT EXISTS (SELECT 1 FROM pages qp WHERE qp.source_id = ${factAlias}.source_id AND qp.slug = ${factAlias}.source_markdown_slug AND (${cond})))`
+    + ` AND (${prov} IS NULL OR NOT EXISTS (SELECT 1 FROM pages qp WHERE qp.source_id = ${factAlias}.source_id AND qp.slug = ${prov} AND (${cond})))`
+    + ` AND ${factDerivationInputGuardSql(factAlias, 'qdi_any', 'qdi', 'qp', cond)})`;
 }
 
 export interface QuarantineMarker {

@@ -28,7 +28,7 @@ import {
   factDerivationInputPageJoinSql,
   factProvenanceSlugSql,
 } from '../../../core/facts/provenance-slug-sql.ts';
-import { derivationPrivateSql } from '../../../core/search/private-visibility.ts';
+import { derivationPrivateSql, folderRestrictedSql } from '../../../core/search/private-visibility.ts';
 import { isEngineCapabilityRefusal } from '../../../core/engine-capability-refusal.ts';
 
 const STATEMENT_TIMEOUT_MS = 30_000;
@@ -69,16 +69,27 @@ export async function countLegacyGuardedFacts(
 
   const provSlug = factProvenanceSlugSql('f');
   const withdrawnExpr = `(NOT ${withdrawnFactHiddenSql('f')})`;
-  const originRestrictedExpr = `(`
+  const purgedAccessExpr = `(${provSlug} IS NOT NULL AND (`
+    + `starts_with(${provSlug}, 'memory/members/')`
+    + ` OR cardinality(COALESCE(gbrain_access_lineage_rules(f.source_id, gbrain_access_folder_rules(f.source_id, ${provSlug})), ARRAY[]::text[])) > 0`
+    + ` OR gbrain_access_pending_covers(f.source_id, ${provSlug})`
+    + `))`;
+  const pageMemberAccessExpr = (p: string) =>
+    `(${p}.page_readers IS NOT NULL OR ${p}.frontmatter ? 'readable_by' OR (${folderRestrictedSql(p)} AND (cardinality(COALESCE(gbrain_access_lineage_rules(${p}.source_id, gbrain_access_folder_rules(${p}.source_id, ${p}.slug)), ARRAY[]::text[])) > 0 OR gbrain_access_pending_covers(${p}.source_id, ${p}.slug))))`;
+  const originAnyPrivateExpr = `(`
     + `EXISTS (SELECT 1 FROM pages rp WHERE rp.source_id = f.source_id AND rp.slug = f.source_markdown_slug AND ${derivationPrivateSql('rp')})`
     + ` OR EXISTS (SELECT 1 FROM pages rp WHERE rp.source_id = f.source_id AND rp.slug = ${provSlug} AND ${derivationPrivateSql('rp')})`
     + ` OR EXISTS (SELECT 1 ${factDerivationInputPageJoinSql('f', 'rdi', 'rp')} AND ${derivationPrivateSql('rp')})`
-    + ` OR (${provSlug} IS NOT NULL AND (`
-    + `cardinality(COALESCE(gbrain_access_lineage_rules(f.source_id, gbrain_access_folder_rules(f.source_id, ${provSlug})), ARRAY[]::text[])) > 0`
-    + ` OR gbrain_access_pending_covers(f.source_id, ${provSlug})`
-    + `))`
+    + ` OR ${purgedAccessExpr}`
     + `)`;
-  const restrictedFannedExpr = `(${originRestrictedExpr} AND (COALESCE(f.visibility, 'world') <> 'private' OR (${provSlug} IS NOT NULL AND f.entity_slug IS DISTINCT FROM ${provSlug}) OR (${provSlug} IS NULL AND EXISTS (SELECT 1 ${factDerivationInputPageJoinSql('f', 'fdi', 'fp')} AND ${derivationPrivateSql('fp')} AND f.entity_slug IS DISTINCT FROM fp.slug))))`;
+  const originMemberAccessExpr = `(`
+    + `EXISTS (SELECT 1 FROM pages rp WHERE rp.source_id = f.source_id AND rp.slug = f.source_markdown_slug AND ${pageMemberAccessExpr('rp')})`
+    + ` OR EXISTS (SELECT 1 FROM pages rp WHERE rp.source_id = f.source_id AND rp.slug = ${provSlug} AND ${pageMemberAccessExpr('rp')})`
+    + ` OR EXISTS (SELECT 1 ${factDerivationInputPageJoinSql('f', 'rdi', 'rp')} AND ${pageMemberAccessExpr('rp')})`
+    + ` OR ${purgedAccessExpr}`
+    + `)`;
+  const fannedFromOriginExpr = `((${provSlug} IS NOT NULL AND f.entity_slug IS DISTINCT FROM ${provSlug}) OR (${provSlug} IS NULL AND EXISTS (SELECT 1 ${factDerivationInputPageJoinSql('f', 'fdi', 'fp')} AND ${pageMemberAccessExpr('fp')} AND f.entity_slug IS DISTINCT FROM fp.slug)))`;
+  const restrictedFannedExpr = `((${originAnyPrivateExpr} AND COALESCE(f.visibility, 'world') <> 'private') OR (${originMemberAccessExpr} AND ${fannedFromOriginExpr}))`;
   const suppressedOriginExpr = `(NOT ${deletedPageProjectionHiddenSql('facts', 'f')} OR NOT ${quarantinedProjectionHiddenSql('facts', 'f')} OR NOT ${rederiveHiddenSql('facts', 'f')})`;
 
   const rows = await engine.executeRaw<CountRow>(
@@ -136,7 +147,7 @@ export async function legacyFactsReadGuardCheck(
       name,
       status: 'warn',
       details: counts,
-      message: `${counts.total_guarded} active legacy fact row(s) are hidden at read time (${counts.withdrawn_still_active} covered by fact_withdrawals, ${counts.restricted_origin_fanned} fanned or widened from restricted/private origin pages, ${counts.suppressed_origin_active} sourced from soft-deleted, quarantined, or rederive-pending origin pages). Read-time guards prevent disclosure; this diagnostic is strictly dry-run only and makes no database changes.`,
+      message: `${counts.total_guarded} active legacy fact row(s) are hidden from restricted/remote or suppressed reads (${counts.withdrawn_still_active} covered by fact_withdrawals, ${counts.restricted_origin_fanned} fanned or widened from restricted/private origin pages, ${counts.suppressed_origin_active} sourced from soft-deleted, quarantined, or rederive-pending origin pages). Read-time guards prevent disclosure; this diagnostic is strictly dry-run only and makes no database changes.`,
       fix_unavailable_reason: 'no_safe_automatic_fix',
     };
   } catch (err) {

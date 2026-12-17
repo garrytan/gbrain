@@ -8,9 +8,9 @@
 
 use crate::env::{is_uuid, iso};
 use crate::error::{Result, StoreError};
-use crate::facts::privacy::access_readers;
-use crate::facts::repair::folder_restricted;
-use crate::facts::{FactRecord, PrivacyPolicy, page_hidden, read_fact, write_fact};
+use crate::facts::{
+    FactRecord, PrivacyPolicy, is_readers_sourced_fact, page_hidden, read_fact, write_fact,
+};
 use crate::journal::RequestRecord;
 use crate::kv::KvRead;
 use crate::pages::{PageRecord, all_pages, read_page, versions_of, write_page};
@@ -364,21 +364,7 @@ impl Store {
         let read = self.read()?;
         let mut out = Vec::new();
         for fact in facts_of(&*read, ids)? {
-            let readers = match &fact.source_markdown_slug {
-                Some(slug) => match read_page(&*read, &fact.source_id, slug)? {
-                    // `page_readers IS NOT NULL` (`gbrain_access_readers`: set exactly when the
-                    // frontmatter has `readable_by`) `OR frontmatter ? 'readable_by'`
-                    // `OR folderRestrictedSql`.
-                    Some(p) => {
-                        access_readers(&p.frontmatter).is_some()
-                            || p.frontmatter.contains_key("readable_by")
-                            || folder_restricted(&*read, &p)?
-                    }
-                    None => false,
-                },
-                None => false,
-            };
-            if readers {
+            if is_readers_sourced_fact(&*read, &fact)? {
                 out.push(json!({ "id": fact.id }));
             }
         }

@@ -19,7 +19,8 @@ use crate::facts::privacy::{FolderCoverage, LabelledOnly, fact_labelled};
 use crate::facts::purge::{outcome_marker, unbacked};
 use crate::facts::{
     FactRecord, OwnerOnlyCache, access_id, access_readers, hidden_by_deleted_page,
-    hidden_by_policy, hidden_by_provenance_page, hidden_by_quarantine, read_fact, source_rows,
+    hidden_by_policy, hidden_by_provenance_page, hidden_by_quarantine, hidden_by_withdrawal,
+    read_fact, source_rows,
 };
 use crate::facts::{PrivacyPolicy, VisibilityWidening, owner_reads_page, world_admits};
 use crate::kv::KvRead;
@@ -290,6 +291,11 @@ impl Store {
             && !hidden_by_deleted_page(&*read, &row)?
             && !hidden_by_quarantine(&*read, &row)?
             && !crate::facts::hidden_by_rederive(&*read, &row)?
+            && !hidden_by_withdrawal(
+                &*read,
+                &row,
+                &mut crate::trust::withdrawals::LedgerCache::default(),
+            )?
             && trust.admits(&*read, "facts", row.id, row.tier())?
             && !hidden_by_policy(
                 &*read,
