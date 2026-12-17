@@ -29,6 +29,13 @@ export function applyVoyageOutputDimension(body: Record<string, unknown>, input:
   body.providerOptions = { ...options, voyage: { ...voyage, outputDimension: dims } };
 }
 
+/** The provider answered with vectors of another width: a property of the route, so every other request fails the same way. */
+export class EmbeddingDimMismatchError extends AIConfigError {}
+
+export function isEmbeddingDimMismatchError(error: unknown): error is EmbeddingDimMismatchError {
+  return error instanceof EmbeddingDimMismatchError;
+}
+
 /**
  * The response carried a width other than the one requested. With a custom
  * base URL the likely cause is the proxy dropping the width parameter, not
@@ -37,14 +44,14 @@ export function applyVoyageOutputDimension(body: Record<string, unknown>, input:
 export function embeddingDimMismatchError(
   modelId: string, returned: number, expected: number, migrateCommand: string,
   route: { provider: string; baseUrl?: string; defaultBaseUrl?: string },
-): AIConfigError {
+): EmbeddingDimMismatchError {
   const migrate = `\`${migrateCommand}\``;
   const proxied = route.baseUrl !== undefined && route.baseUrl !== route.defaultBaseUrl;
   if (!proxied) {
-    return new AIConfigError(`Embedding dim mismatch: model ${modelId} returned ${returned} but schema expects ${expected}.`, `Run ${migrate} or change models.`);
+    return new EmbeddingDimMismatchError(`Embedding dim mismatch: model ${modelId} returned ${returned} but schema expects ${expected}.`, `Run ${migrate} or change models.`);
   }
   const host = requestHostname(route.baseUrl!) ?? route.baseUrl!;
-  return new AIConfigError(
+  return new EmbeddingDimMismatchError(
     `Embedding dim mismatch: model ${modelId} returned ${returned} but schema expects ${expected}. Requests go through ${host} (provider_base_urls.${route.provider}), not the provider's own API; a proxy that drops the requested width returns the model default. Nothing was written.`,
     `Check that the proxy forwards the requested embedding width (then \`gbrain doctor --only embedding_provider --probe --json\`); only if ${returned} dimensions is what you want, run ${migrate}.`,
   );

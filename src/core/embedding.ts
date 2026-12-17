@@ -71,6 +71,11 @@ export interface EmbedBatchOptions {
    * and amplify rate-limit pressure.
    */
   maxRetries?: number;
+  /**
+   * Wraps each sub-batch's gateway call. A caller's retry policy goes here, so a retry re-sends the sub-batch that
+   * failed and not the ones the provider already answered and billed.
+   */
+  aroundSubBatch?: (run: () => Promise<Float32Array[]>) => Promise<Float32Array[]>;
 }
 
 /**
@@ -91,9 +96,11 @@ export async function embedBatch(
     ...(options.abortSignal !== undefined && { abortSignal: options.abortSignal }),
     ...(options.maxRetries !== undefined && { maxRetries: options.maxRetries }),
   };
+  const around = options.aroundSubBatch ?? (run => run());
+  const call = (slice: string[]) => around(() => gatewayEmbed(slice, gwOpts));
   // Fast path: small batch, no progress callback — single gateway call.
   if (texts.length <= BATCH_SIZE && !options.onBatchComplete) {
-    return gatewayEmbed(texts, gwOpts);
+    return call(texts);
   }
   // #4616: a degenerate vector fails only its item; later slices still run and
   // the merged refusal carries every usable vector aligned with `texts`.
@@ -101,7 +108,7 @@ export async function embedBatch(
   for (let i = 0; i < texts.length; i += BATCH_SIZE) {
     const slice = texts.slice(i, i + BATCH_SIZE);
     try {
-      slices.push({ offset: i, vectors: await gatewayEmbed(slice, gwOpts) });
+      slices.push({ offset: i, vectors: await call(slice) });
     } catch (error) {
       if (error instanceof BudgetExhausted) {
         const partial = readPartialEmbedProgress(error);

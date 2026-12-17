@@ -36,6 +36,7 @@ import { type DbPacer, createNoopPacer, observed } from './db-pacer.ts';
 import { embeddingSendBlocked, embeddingsDisabled } from './embedding-disabled.ts';
 import { resolveStaleEmbedConcurrency } from './embed-concurrency.ts';
 import { AbortError } from './abort-check.ts';
+import { isEmbeddingDimMismatchError } from './ai/voyage-gateway.ts';
 import { contentDriftSweepLine, runContentDriftSweep, type ContentDriftSweepStatus } from './content-drift-sweep.ts';
 import { meterPageBatch, spendGrant } from './page-embedding-budget.ts';
 import { readPartialEmbedProgress } from './ai/embed-batch-plan.ts';
@@ -481,6 +482,8 @@ export async function embedStaleForSource(
   const signature = opts.embeddingSignature;
   let refused: unknown;
   let budgetRefusal: BudgetExhausted | undefined;
+  // A wrong-width answer ends the run: every other page would be billed for vectors that cannot be stored.
+  let wrongWidth = false;
   const recordBudgetStop = (keySourceId: string, slug: string, err: BudgetExhausted): void => {
     if (budgetRefusal !== undefined) return;
     budgetRefusal = err;
@@ -687,6 +690,7 @@ export async function embedStaleForSource(
       } catch (e: unknown) {
         if (isAIInvocationPolicyError(e)) { refused ??= e; return; }
         if (e instanceof BudgetExhausted) { recordBudgetStop(keySourceId, slug, e); return; }
+        wrongWidth ||= isEmbeddingDimMismatchError(e);
         result.failures = (result.failures ?? 0) + stale.length;
         // Aborted mid-fetch is expected; treat as graceful exit.
         if (stopped()) return;
@@ -702,7 +706,7 @@ export async function embedStaleForSource(
     }
 
     async function worker(): Promise<void> {
-      while (nextIdx < keys.length && !stopped()) {
+      while (nextIdx < keys.length && !stopped() && !wrongWidth) {
         const idx = nextIdx++;
         await embedOneKey(keys[idx]);
         // Cooperative DB-contention pace between keys (no-op when unpaced); its AbortError
@@ -725,6 +729,11 @@ export async function embedStaleForSource(
       return { ...result, budgetExhausted: budgetRefusal, complete: false };
     }
     if (stopped()) return { ...result, aborted: true };
+    if (wrongWidth) {
+      process.stderr.write('\n  [embed-stale] stopping: the embedding provider answers with vectors of another width, so no more pages are sent in this run.\n');
+      result.remaining = await tallyRemainingStaleWork(engine, result, { sourceId, signature, projectionBlocked });
+      return { ...result, complete: false };
+    }
 
     if (opts.onProgress) {
       opts.onProgress({
