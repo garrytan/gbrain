@@ -40,7 +40,7 @@ Use this map to find the right doc in one jump. Start with the track that matche
 
 ## Where everything else lives
 
-- [Guides index](guides/) — topic-specific how-to guides (sync, retrieval, facts, skills, Google, Apple, minions).
+- [Guides index](guides/) — topic-specific how-to guides (sync, retrieval, facts, skills, [ephemeral voice hints](guides/voice-hint.md), Google, Apple, minions).
 - [Integrations](integrations/README.md) — webhooks, pre-commit hooks, embedding providers, and credential gateways.
 - [Philosophy](ethos/ORIGIN.md) — [thin harness, fat skills](ethos/THIN_HARNESS_FAT_SKILLS.md) and [Markdown skills as recipes](ethos/MARKDOWN_SKILLS_AS_RECIPES.md).
 - Internal working artifacts (eval decision logs, design specs, earlier/internal research working notes, audit reports, plans, and archived TODOs) live outside `docs/` under `internal/docs/` and `internal/archive/`; the public research beliefs log and active hypotheses live in [docs/research/README.md](research/README.md).
