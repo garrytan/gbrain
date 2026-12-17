@@ -10,6 +10,9 @@ import { buildVisibilityClause } from '../search/sql-ranking.ts';
 import { chunkVisibleFilter, safeChunksFilter } from '../search/safe-chunks.ts';
 import { privatePagesFilterForCaller } from '../search/private-visibility.ts';
 import { renderFragment, sourceScopeFragment, sqlFragment, trustedSql } from './fragment.ts';
+import type { BrainEngine } from '../engine.ts';
+import { withEngineScope } from '../engine-scope.ts';
+import { recordSchemaVersionIfKnown, schemaVersionSeen } from '../migrate-pending.ts';
 
 /** The engine's `executeRaw` (bound), with the two bounds these reads use. */
 export type EngineRawRead = <R = Record<string, unknown>>(sql: string, params?: unknown[], opts?: { timeoutMs?: number; jitOff?: boolean; prepare?: boolean }) => Promise<R[]>;
@@ -24,6 +27,12 @@ export interface HeldFenceCellRow { source_id: string; slug: string; row_num: nu
  * (fence-overlay.ts `heldRowSql`, rendered for the caller in context: its member page and its private-facts grant). One
  * row per distinct held (source, slug, row number, claim); the order is not defined.
  */
+export async function withHeldFenceScope<T>(engine: BrainEngine, active: boolean, run: () => Promise<T>): Promise<T> {
+  if (!active) return run();
+  if (schemaVersionSeen(engine) === undefined) await recordSchemaVersionIfKnown(engine);
+  return withEngineScope(engine, run);
+}
+
 export async function listHeldFenceCells(raw: EngineRawRead, keys: readonly HeldFenceCellKey[]): Promise<HeldFenceCellRow[]> {
   if (!keys.length) return [];
   const { text, params } = renderFragment(sqlFragment`SELECT DISTINCT k.source_id, k.slug, k.row_num, k.claim FROM unnest(${keys.map(k => k.sourceId)}::text[], ${keys.map(k => k.slug)}::text[], ${keys.map(k => k.rowNum)}::int[], ${keys.map(k => k.claim)}::text[], ${keys.map(k => (k.partial ? 't' : 'f'))}::text[]) AS k(source_id, slug, row_num, claim, partial)

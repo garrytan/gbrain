@@ -1,6 +1,4 @@
 import * as decideProposals from '../engine-sql/decide-proposals.ts';
-import { withEngineScope } from '../engine-scope.ts';
-import { recordSchemaVersionIfKnown, schemaVersionSeen } from '../migrate-pending.ts';
 import * as chronicleReadsImpl from '../engine-sql/chronicle-reads.ts';
 import * as segmentedWritesImpl from '../engine-sql/segmented-writes.ts';
 import * as jobsAdmission from '../engine-sql/jobs.ts';
@@ -189,16 +187,8 @@ readDreamJobStatus(id: number) { return dreamCycleImpl.readDreamJobStatus(this.r
     ensureDreamMapConfigRow(key: string) { return dreamCycleImpl.ensureDreamMapConfigRow(this.rawRead, key); }
     lockDreamMapConfigRow(key: string) { return dreamCycleImpl.lockDreamMapConfigRow(this.rawRead, key); }
     writeDreamMapConfigRow(key: string, value: string) { return dreamCycleImpl.writeDreamMapConfigRow(this.rawRead, key, value); }
-    async listHeldFenceCells(keys: readonly cliReadsOpsImpl.HeldFenceCellKey[]) {
-      if (schemaVersionSeen(this) === undefined) await recordSchemaVersionIfKnown(this);
-      return withEngineScope(this, () => cliReadsOpsImpl.listHeldFenceCells(this.rawRead, keys));
-    }
-    async readFenceOverlayRows(page: { sourceId: string; slug: string }, incoming: readonly cliReadsOpsImpl.FenceOverlayIncomingRow[], opts: { hideHeld: boolean }) {
-      if (opts.hideHeld && schemaVersionSeen(this) === undefined) await recordSchemaVersionIfKnown(this);
-      return opts.hideHeld
-        ? withEngineScope(this, () => cliReadsOpsImpl.readFenceOverlayRows(this.rawRead, page, incoming, opts))
-        : cliReadsOpsImpl.readFenceOverlayRows(this.rawRead, page, incoming, opts);
-    }
+    listHeldFenceCells(keys: readonly cliReadsOpsImpl.HeldFenceCellKey[]) { return cliReadsOpsImpl.withHeldFenceScope(this, true, () => cliReadsOpsImpl.listHeldFenceCells(this.rawRead, keys)); }
+    readFenceOverlayRows(page: { sourceId: string; slug: string }, incoming: readonly cliReadsOpsImpl.FenceOverlayIncomingRow[], opts: { hideHeld: boolean }) { return cliReadsOpsImpl.withHeldFenceScope(this, opts.hideHeld, () => cliReadsOpsImpl.readFenceOverlayRows(this.rawRead, page, incoming, opts)); }
     readLiveStoredBody(sourceId: string, slug: string, lock = false) { return factsCycleImpl.readLiveStoredBody(this.rawRead, sourceId, slug, lock); }
 
     // Facts statements, purge, withdrawal, relink and fence repair (engine-sql/facts-purge.ts), through executeRaw as before.
