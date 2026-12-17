@@ -35,15 +35,15 @@ export interface OrTokenShare { token: string; lexemes: number; share: number | 
  * plus the table's row estimate and whether the column has element
  * statistics at all. `$1` is the token array.
  */
-export function orTokenSharesSql(ftsLang: string): string {
+export function orTokenSharesSql(ftsLang: string, table: 'content_chunks' | 'chunk_fts' = 'content_chunks'): string {
   return `WITH s AS (
       SELECT most_common_elems::text::text[] AS elems, most_common_elem_freqs AS freqs
-      FROM pg_stats WHERE schemaname = current_schema() AND tablename = 'content_chunks' AND attname = 'search_vector'
+      FROM pg_stats WHERE schemaname = current_schema() AND tablename = '${table}' AND attname = 'search_vector'
     )
     SELECT u.token,
       (SELECT count(*) FROM unnest(to_tsvector('${ftsLang}', u.token)))::int AS lexemes,
       (SELECT max(s.freqs[array_position(s.elems, l.lexeme)]) FROM s, unnest(to_tsvector('${ftsLang}', u.token)) AS l) AS share,
-      (SELECT reltuples FROM pg_class WHERE oid = 'content_chunks'::regclass)::float8 AS rows,
+      (SELECT reltuples FROM pg_class WHERE oid = '${table}'::regclass)::float8 AS rows,
       EXISTS (SELECT 1 FROM s WHERE s.freqs IS NOT NULL) AS analyzed
     FROM unnest($1::text[]) WITH ORDINALITY AS u(token, ord)
     ORDER BY u.ord`;
@@ -77,9 +77,17 @@ export async function readOrTokenShares(
   read: (sql: string, params: unknown[]) => Promise<OrTokenShareRow[]>,
   query: string,
   ftsLang: string,
+  opts?: { table?: 'content_chunks' | 'chunk_fts' },
 ): Promise<OrTokenShareRow[]> {
-  const shares = await read(orTokenSharesSql(ftsLang), [orFallbackTokens(query)]).catch(() => [] as OrTokenShareRow[]);
-  return shares[0]?.analyzed ? shares : [];
+  const table = opts?.table ?? 'content_chunks';
+  const tokens = orFallbackTokens(query);
+  const shares = await read(orTokenSharesSql(ftsLang, table), [tokens]).catch(() => [] as OrTokenShareRow[]);
+  if (shares[0]?.analyzed) return shares;
+  if (table === 'chunk_fts') {
+    const fallback = await read(orTokenSharesSql(ftsLang, 'content_chunks'), [tokens]).catch(() => [] as OrTokenShareRow[]);
+    return fallback[0]?.analyzed ? fallback : [];
+  }
+  return [];
 }
 
 /** The websearch text an OR retry should match, or null to match the full OR query (no statistics: every term). */

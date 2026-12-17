@@ -1,6 +1,7 @@
 import postgres from '#postgres'
 import { claimOwner, isOneShotCommand } from './persistence/claim-phase.ts';
 import { traceSqlOptions } from './sql-trace.ts';
+import { CHUNK_FTS_STARTUP_CATALOG_COLUMNS_SQL, seedChunkFtsReadinessFromPool } from './postgres-engine/chunk-fts-readiness.ts';
 import { postgresSecurityConnectError, withPgTls } from './pg-tls.ts';
 import { beginReadWrite } from './postgres-engine/read-write-transactions.ts';
 import { warnPoolerPrepareOffOnce } from './pooler-notice.ts';
@@ -215,15 +216,16 @@ export function clearSharedTypes(...pools: unknown[]): void {
  */
 /** `persisted: false` (an engine opened from settings) keeps the shared descriptions in this process and reads no file under the home. */
 export async function checkPoolAndLoadSharedTypes(pool: ReturnType<typeof postgres>, url: string, opts: { persisted?: boolean } = {}): Promise<void> {
-  let rows: Array<{ server: string; schema: string | null; database: string | null }>;
+  let rows: Array<Record<string, unknown> & { server: string; schema: string | null; database: string | null }>;
   try {
     rows = await pool.unsafe(`SELECT current_setting('server_version_num') AS server, (SELECT value FROM config WHERE key='version') AS schema,
-      current_database() || '@' || coalesce(host(inet_server_addr()), '') || ':' || coalesce(inet_server_port()::text, '') || '?' || current_user AS database`) as unknown as typeof rows;
+      current_database() || '@' || coalesce(host(inet_server_addr()), '') || ':' || coalesce(inet_server_port()::text, '') || '?' || current_user AS database,${CHUNK_FTS_STARTUP_CATALOG_COLUMNS_SQL}`) as unknown as typeof rows;
   } catch (err) {
     if ((err as { code?: string }).code !== '42P01') throw err;
     await pool`SELECT 1`;
     return;
   }
+  seedChunkFtsReadinessFromPool(pool, rows[0]);
   if (opts.persisted !== false) loadSharedParameterTypes(url, String(rows[0]?.server ?? ''), rows[0]?.schema ?? null, rows[0]?.database ?? null);
 }
 

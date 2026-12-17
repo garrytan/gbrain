@@ -282,6 +282,25 @@ Not auto-applied:
 
   actions.push(await runStaleExtraction(engine, beforeHealth, opts.dryRun, opts.json));
   actions.push(...await runCycleFreshnessMaintenance(engine, beforeDoctor, opts.dryRun));
+  {
+    const { isPostgresChunkFtsEngine } = await import('../core/search/chunk-fts-config.ts');
+    if (isPostgresChunkFtsEngine(engine)) {
+      try {
+        const cfState = await engine.getConfig('search.chunk_fts_state');
+        if (cfState === 'pending' || cfState === 'building' || cfState === 'indexing') {
+          if (opts.dryRun) {
+            actions.push({ name: 'chunk_fts', status: 'would_apply', message: `Would advance Postgres chunk_fts projection build (current state: ${cfState}).` });
+          } else {
+            const { buildChunkFtsProjection } = await import('../core/postgres-engine/chunk-fts-builder.ts');
+            const res = await buildChunkFtsProjection(engine, { budgetMs: 30_000 });
+            actions.push({ name: 'chunk_fts', status: res.status === 'ready' ? 'applied' : 'skipped', message: `Postgres chunk_fts projection: ${res.status}${res.reason ? ` (${res.reason})` : ''}.`, details: res as unknown as Record<string, unknown> });
+          }
+        }
+      } catch (error) {
+        actions.push({ name: 'chunk_fts', status: 'blocked', message: `Postgres chunk_fts build failed: ${error instanceof Error ? error.message : String(error)}` });
+      }
+    }
+  }
   actions.push(await reportSkillHealth());
 
   const afterHealth = await engine.getHealth();
