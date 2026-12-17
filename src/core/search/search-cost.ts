@@ -82,6 +82,7 @@ interface SearchRequestContext {
   cost?: SearchCost;
   outcome?: unknown;
   outcomeObserver?: (record: unknown) => void;
+  vectorArmSlot?: unknown;
 }
 
 const current = new AsyncLocalStorage<SearchRequestContext>();
@@ -101,12 +102,23 @@ export function searchCostSnapshot(): SearchCostMeta | undefined {
 /** Internal slot helper for per-request search-outcome telemetry (shares the existing request ALS). */
 export function runWithSearchOutcomeSlot<T>(outcome: unknown, run: () => Promise<T>): Promise<T> {
   const parent = current.getStore();
-  return current.run({ ...parent, outcome }, run);
+  return current.run({ ...parent, outcome, vectorArmSlot: undefined }, run);
 }
 
 /** Current request's search-outcome tracker slot, if active. */
 export function currentSearchOutcomeSlot<T>(): T | undefined {
   return current.getStore()?.outcome as T | undefined;
+}
+
+/** Invocation-scoped vector arm attempt slot (shares the existing request ALS). */
+export function runWithVectorArmSlot<T>(vectorArmSlot: unknown, run: () => Promise<T>): Promise<T> {
+  const parent = current.getStore();
+  return current.run({ ...parent, vectorArmSlot }, run);
+}
+
+/** Current vector arm invocation slot, if active. */
+export function currentVectorArmSlot<T>(): T | undefined {
+  return current.getStore()?.vectorArmSlot as T | undefined;
 }
 
 /** Scope a per-request privacy-safe outcome observer across async execution without module-global state. */

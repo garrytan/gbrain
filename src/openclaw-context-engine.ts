@@ -522,6 +522,7 @@ export function register(api: PluginApi) {
       defaultAgentId: typeof ctx.agentId === 'string' && ctx.agentId.trim() ? ctx.agentId.trim() : undefined,
       defaultSessionKey: typeof ctx.sessionKey === 'string' && ctx.sessionKey.trim() ? ctx.sessionKey.trim() : undefined,
       tailCoordinator,
+      logger: api.logger,
     });
   };
   for (const id of [ENGINE_ID, 'gbrain-context-engine']) {
