@@ -17,7 +17,8 @@ import { readPartialEmbedProgress } from '../ai/embed-batch-plan.ts';
 import { BudgetExhausted } from '../budget/budget-tracker.ts';
 import { wrapChunkTextsForStoredMode } from '../embedding-context.ts';
 import { embeddingInputHash, plainEmbeddingTier } from '../embedding-input-hash.ts';
-import { meterPageBatch, spendGrant } from '../page-embedding-budget.ts';
+import { meterPageBatch, spendGrant, type PageEmbedGrant } from '../page-embedding-budget.ts';
+import { lostDuringInstall, withPaidInstallRetry } from '../persistence/transient-retry.ts';
 import { acquirePageEmbeddingLease, vectorlessChunkIndexes } from '../page-embedding-lease.ts';
 import { embeddingInputContext, embeddingWriteTarget } from '../page-state/projections.ts';
 import { quoteIdentifier, vectorCastSuffix } from '../search/embedding-column.ts';
@@ -97,6 +98,17 @@ export async function listSegmentedStaleRows(engine: Pick<BrainEngine, 'executeR
 }
 
 /**
+ * `grant`, settling a call the provider answered: a connection lost at that write does not cost the vectors. The
+ * reservation then stays held against the page's cap, and the settlement is not sent again: it adds to the page's
+ * spend, so one whose reply was lost would book the call twice.
+ */
+function keepingPaidVectors(grant: PageEmbedGrant | undefined): Pick<PageEmbedGrant, 'settle'> | undefined {
+  return grant && { settle: outcome => grant.settle(outcome).catch((error: unknown) => {
+    if (!outcome.ok || !lostDuringInstall(error)) throw error;
+  }) };
+}
+
+/**
  * Embed `listed` rows of one segmented page under the page's embedding lease
  * (page-embedding-lease.ts): keep the rows still without a vector once the
  * lease is held (every row with `includeEmbedded`), meter them under the
@@ -123,7 +135,7 @@ export async function embedSegmentedRows(engine: BrainEngine, page: SegmentedEmb
   let vectors: (Float32Array | null)[];
   let budgetStopError: BudgetExhausted | null = null;
   try {
-    vectors = await spendGrant(metered.grant, () => opts.embedFn(wrapChunkTextsForStoredMode(page, chunks), { abortSignal: opts.signal }));
+    vectors = await spendGrant(keepingPaidVectors(metered.grant), () => opts.embedFn(wrapChunkTextsForStoredMode(page, chunks), { abortSignal: opts.signal }));
   } catch (error) {
     const partial = readPartialEmbedProgress(error);
     if (!(error instanceof BudgetExhausted) || !partial || partial.completed === 0 || partial.vectors.length !== chunks.length) throw error;
@@ -143,10 +155,16 @@ export async function embedSegmentedRows(engine: BrainEngine, page: SegmentedEmb
     updates.push({ chunk_index: chunk.chunk_index, chunk_text: chunk.chunk_text, vector, hash: embeddingInputHash(provenance, tier, chunk), expected: asRead.get(chunk.chunk_index) ?? null });
   }
   const budgetStopped = budgetStopError !== null;
+  let offered = false;
+  const install = () => {
+    const again = offered;
+    offered = true;
+    return installSegmentedVectors(engine, page, target, updates,
+      async tx => { await lease.assertHeld(tx); await opts.beforeInstall?.(tx); }, again);
+  };
   return {
     pending: rows.length,
-    installed: await installSegmentedVectors(engine, page, target, updates,
-      async tx => { await lease.assertHeld(tx); await opts.beforeInstall?.(tx); }),
+    installed: await withPaidInstallRetry(install, opts.signal ?? new AbortController().signal),
     ...(budgetStopError ? { budgetStopped: true as const, budgetError: budgetStopError } : {}),
   };
 }
@@ -170,10 +188,11 @@ export interface SegmentedVectorUpdate { chunk_index: number; chunk_text: string
  * under the page lock, while the page's slug, title and contextual mode and the write target (column, provenance
  * model) are those the inputs were built under; 0 when any moved. A row whose recorded input is no longer `expected`
  * (another writer installed since the read) is left as it is: a stale install is a no-op. `beforeInstall` runs after
- * the lock; throwing or returning false installs nothing. Returns the rows that took a vector.
+ * the lock; throwing or returning false installs nothing. Returns the rows that took a vector. `again` marks a repeat of
+ * an install whose connection was lost: a row already recording this input took its vector from the earlier commit.
  */
 export async function installSegmentedVectors(engine: BrainEngine, page: SegmentedEmbedPage, target: Awaited<ReturnType<typeof embeddingWriteTarget>>,
-  vectors: readonly SegmentedVectorUpdate[], beforeInstall?: (tx: BrainEngine) => Promise<void | boolean>): Promise<number> {
+  vectors: readonly SegmentedVectorUpdate[], beforeInstall?: (tx: BrainEngine) => Promise<void | boolean>, again = false): Promise<number> {
   const updates = vectors.map(v => ({ chunk_index: v.chunk_index, chunk_text: v.chunk_text, embedding: `[${Array.from(v.vector).join(',')}]`, hash: v.hash, expected: v.expected }));
   const col = quoteIdentifier(target.column.name);
   return engine.transaction(async tx => {
@@ -191,8 +210,9 @@ export async function installSegmentedVectors(engine: BrainEngine, page: Segment
           embedding_pending_since = NULL
         FROM jsonb_to_recordset($2::text::jsonb) AS v(chunk_index int, chunk_text text, embedding text, hash text, expected text), pages p
         WHERE cc.page_id = $1 AND p.id = cc.page_id AND cc.chunk_index = v.chunk_index AND cc.chunk_text = v.chunk_text
-          AND cc.embedding_input_hash IS NOT DISTINCT FROM v.expected AND ${chunkGenerationFilter('p', 'cc')}
-        RETURNING cc.id`, [page.id, batch, target.model])).length;
+          AND (cc.embedding_input_hash IS NOT DISTINCT FROM v.expected OR ($4::boolean AND cc.embedding_input_hash = v.hash))
+          AND ${chunkGenerationFilter('p', 'cc')}
+        RETURNING cc.id`, [page.id, batch, target.model, again])).length;
     }
     return installed;
   });

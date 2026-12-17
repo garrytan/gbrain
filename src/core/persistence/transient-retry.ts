@@ -62,6 +62,28 @@ export function transientDatabaseFailure(error: unknown): boolean {
   return ['40001','40P01','55P03','57014','53300','57P01','57P02','57P03','08000','08003','08006','08001','08004',
     'ECONNRESET','ECONNREFUSED','ETIMEDOUT','CONNECTION_CLOSED','CONNECTION_ENDED'].includes(String((error as {code?:string})?.code)) || connectionCapFailure(error) || isStalePlanError(error);
 }
+/** The install's database went away: a transient database failure, or the embedding store reporting itself unavailable. */
+export function lostDuringInstall(error: unknown): boolean {
+  return transientDatabaseFailure(error) || (error instanceof OperationError && error.code === 'embedding_storage_unavailable');
+}
+/** How long an embedding effect keeps offering vectors it paid for to a database that dropped its connection; inside the 2-minute claim lease. */
+const PAID_INSTALL_RETRY_MS = 60_000;
+/**
+ * Runs the transaction that installs vectors this claim already paid for, again after a lost connection: thrown on, the
+ * drop discards them and the next claim buys them again. The transaction fences itself on the claim's token, so one
+ * whose commit reply was lost is not applied twice. An abort, or any other failure, ends it at once.
+ */
+export async function withPaidInstallRetry<T>(install: () => Promise<T>, signal: AbortSignal): Promise<T> {
+  const deadline = Date.now() + PAID_INSTALL_RETRY_MS;
+  for (let attempt = 0; ; attempt++) {
+    try { return await install(); }
+    catch (error) {
+      if (!lostDuringInstall(error) || signal.aborted || Date.now() >= deadline) throw error;
+      await new Promise(resolve => setTimeout(resolve, Math.min(2000, 250 * 2 ** attempt)));
+      if (signal.aborted) throw error;
+    }
+  }
+}
 /**
  * GBRA-133: a pooler's client cap (Supavisor `EMAXCONNSESSION`, "too many clients already") is the same contention as
  * SQLSTATE 53300 whatever code the pooler sends with it, so a write that meets it is released, never failed terminally.
