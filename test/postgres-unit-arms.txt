@@ -708,6 +708,7 @@ test/learning-ledger.test.ts
 test/ledger-minutes-readback.test.ts
 test/legacy-page-view-digest.test.ts
 test/legacy-part5-refusal-secrets.test.ts
+test/link-context-matches-probe.test.ts
 test/link-context-world-rows-2957.test.ts
 test/link-cross-source.test.ts
 test/link-dates-per-row-gst2228.test.ts
