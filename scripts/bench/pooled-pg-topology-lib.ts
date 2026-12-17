@@ -611,6 +611,65 @@ export async function probeKeywordProjectionLeg(
   return evaluateKeywordProjectionStatus(status, routingProbe);
 }
 
+export function normalizePgEndpoint(rawUrl: string): string {
+  const parsed = new URL(rawUrl);
+  const host = parsed.hostname.toLowerCase();
+  const port = parsed.port || '5432';
+  return host + ':' + port;
+}
+
+export function assertDistinctPgBouncerEndpoints(
+  pooledUrl: string | undefined,
+  directUrl: string | undefined,
+): void {
+  if (!pooledUrl || !directUrl) {
+    throw new Error('Pooled-PG topology regression requires the configured CI PgBouncer fixture.');
+  }
+  if (normalizePgEndpoint(pooledUrl) === normalizePgEndpoint(directUrl)) {
+    throw new Error('Pooled-PG topology regression requires distinct pooled and direct endpoints when GBRAIN_CI_REQUIRE_PGBOUNCER=1.');
+  }
+}
+
+export function buildIsolatedBenchE2eEnv(
+  baseEnv: NodeJS.ProcessEnv,
+  directAdminUrl: string,
+  pooledBaseUrl: string,
+): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = {
+    ...baseEnv,
+    DATABASE_URL: directAdminUrl,
+    GBRAIN_TEST_ALLOW_DATABASE_URL: '1',
+    GBRAIN_PGBOUNCER_URL: pooledBaseUrl,
+    GBRAIN_PGBOUNCER_DIRECT_URL: directAdminUrl,
+    GBRAIN_CI_REQUIRE_PGBOUNCER: '1',
+  };
+  delete env.GBRAIN_HOME;
+  delete env.GBRAIN_DATABASE_URL;
+  delete env.GBRAIN_DIRECT_DATABASE_URL;
+  delete env.GBRAIN_DISABLE_DIRECT_POOL;
+  return env;
+}
+
+export function buildIsolatedBenchWorkerEnv(
+  baseEnv: NodeJS.ProcessEnv,
+  tempDir: string,
+  pooledDbUrl: string,
+  directDbUrl: string,
+  directPoolMax: number,
+): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = {
+    ...baseEnv,
+    GBRAIN_HOME: tempDir,
+    GBRAIN_BENCH_WORKER_DB_URL: pooledDbUrl,
+    GBRAIN_DIRECT_DATABASE_URL: directDbUrl,
+    GBRAIN_DIRECT_POOL_SIZE: String(directPoolMax),
+  };
+  delete env.DATABASE_URL;
+  delete env.GBRAIN_DATABASE_URL;
+  delete env.GBRAIN_DISABLE_DIRECT_POOL;
+  return env;
+}
+
 export interface PooledTopologyRunSummary {
   profile: PooledPgTopologyProfile;
   pg_cancellations: PgCancellationCounts | null;

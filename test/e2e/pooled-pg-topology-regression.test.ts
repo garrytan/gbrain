@@ -47,15 +47,16 @@ import {
 } from '../../scripts/bench/search-outcome-baseline-lib.ts';
 import {
   DEFAULT_E2E_TOPOLOGY_PROFILE,
+  assertDistinctPgBouncerEndpoints,
+  normalizePgEndpoint,
   probeKeywordProjectionLeg,
   topologyProfileFromEnv,
 } from '../../scripts/bench/pooled-pg-topology-lib.ts';
 import { assertSafeE2eDatabaseUrl } from '../helpers/db-guard.ts';
 import { withEnv } from '../helpers/with-env.ts';
 
-const explicitPgBouncer = Boolean(process.env.GBRAIN_PGBOUNCER_URL && process.env.GBRAIN_PGBOUNCER_DIRECT_URL);
-if (process.env.GBRAIN_CI_REQUIRE_PGBOUNCER === '1' && !explicitPgBouncer) {
-  throw new Error('Pooled-PG topology regression requires the configured CI PgBouncer fixture.');
+if (process.env.GBRAIN_CI_REQUIRE_PGBOUNCER === '1') {
+  assertDistinctPgBouncerEndpoints(process.env.GBRAIN_PGBOUNCER_URL, process.env.GBRAIN_PGBOUNCER_DIRECT_URL);
 }
 const pooled = process.env.GBRAIN_PGBOUNCER_URL ?? process.env.DATABASE_URL;
 const direct = process.env.GBRAIN_PGBOUNCER_DIRECT_URL ?? process.env.DATABASE_URL;
@@ -310,6 +311,9 @@ describe.skipIf(!available)('parameterized multi-process PG16 + PgBouncer topolo
   });
 
   test('transaction-pooled lane disables pipelining, streams broad vector index walk without Materialize, and enforces remote ACL isolation', async () => {
+    if (process.env.GBRAIN_CI_REQUIRE_PGBOUNCER === '1') {
+      expect(normalizePgEndpoint(pooledDbUrl)).not.toBe(normalizePgEndpoint(directDbUrl));
+    }
     const db = searchEngine!;
     const maxPipeline = (db.sql as unknown as { options?: { max_pipeline?: number } }).options?.max_pipeline;
     expect(maxPipeline).toBe(0);

@@ -50,6 +50,8 @@ import {
 } from './search-outcome-baseline-lib.ts';
 import {
   DEFAULT_BENCH_TOPOLOGY_PROFILE,
+  buildIsolatedBenchE2eEnv,
+  buildIsolatedBenchWorkerEnv,
   parsePgDeadlockLog,
   probeKeywordProjectionLeg,
   resolveTopologyProfile,
@@ -417,6 +419,7 @@ let activeControlEngine: PostgresEngine | null = null;
 let activeSearchEngine: PostgresEngine | null = null;
 const activeStarterEngines: PostgresEngine[] = [];
 let cleanupPromise: Promise<void> | null = null;
+let savedEnvToRestore: Record<string, string | undefined> | null = null;
 
 async function cleanupAll(): Promise<void> {
   if (cleanupPromise) return cleanupPromise;
@@ -453,6 +456,13 @@ async function cleanupAll(): Promise<void> {
       }
       await activeAdminSql.end({ timeout: 5 }).catch(() => {});
       activeAdminSql = null;
+    }
+    if (savedEnvToRestore) {
+      for (const [key, value] of Object.entries(savedEnvToRestore)) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+      savedEnvToRestore = null;
     }
     if (activeTempDir) {
       rmSync(activeTempDir, { recursive: true, force: true });
@@ -497,17 +507,16 @@ try {
 
   if (RUN_E2E) {
     log('running test/e2e/pooled-pg-topology-regression.test.ts against PG16 + PgBouncer...');
-    const e2eProc = Bun.spawn(['bun', 'test', '--timeout=180000', 'test/e2e/pooled-pg-topology-regression.test.ts'], {
-      cwd: REPO_ROOT,
-      env: {
-        ...process.env,
-        GBRAIN_PGBOUNCER_URL: pooledBaseUrl,
-        GBRAIN_PGBOUNCER_DIRECT_URL: directAdminUrl,
-        GBRAIN_CI_REQUIRE_PGBOUNCER: '1',
+    const e2eEnv = buildIsolatedBenchE2eEnv(process.env, directAdminUrl, pooledBaseUrl);
+    const e2eProc = Bun.spawn(
+      ['bun', '--no-env-file', 'test', '--timeout=180000', 'test/e2e/pooled-pg-topology-regression.test.ts'],
+      {
+        cwd: REPO_ROOT,
+        env: e2eEnv,
+        stdout: 'inherit',
+        stderr: 'inherit',
       },
-      stdout: 'inherit',
-      stderr: 'inherit',
-    });
+    );
     activeE2eProc = e2eProc;
     const exitCode = await e2eProc.exited;
     activeE2eProc = null;
@@ -533,6 +542,18 @@ try {
       pooledDbUrl.pathname = '/' + dbName;
       pooledDbUrl.searchParams.set('prepare', 'false');
 
+      savedEnvToRestore = {
+        GBRAIN_HOME: process.env.GBRAIN_HOME,
+        DATABASE_URL: process.env.DATABASE_URL,
+        GBRAIN_DATABASE_URL: process.env.GBRAIN_DATABASE_URL,
+        GBRAIN_DIRECT_DATABASE_URL: process.env.GBRAIN_DIRECT_DATABASE_URL,
+        GBRAIN_DIRECT_POOL_SIZE: process.env.GBRAIN_DIRECT_POOL_SIZE,
+        GBRAIN_DISABLE_DIRECT_POOL: process.env.GBRAIN_DISABLE_DIRECT_POOL,
+      };
+      delete process.env.DATABASE_URL;
+      delete process.env.GBRAIN_DATABASE_URL;
+      delete process.env.GBRAIN_DISABLE_DIRECT_POOL;
+      process.env.GBRAIN_HOME = tempDir;
       process.env.GBRAIN_DIRECT_DATABASE_URL = directDbUrl.toString();
       process.env.GBRAIN_DIRECT_POOL_SIZE = String(profile.directPoolMax);
 
@@ -668,11 +689,18 @@ try {
       const [dlBefore] = await adminSql.unsafe<{ deadlocks: string | number }[]>('SELECT deadlocks FROM pg_stat_database WHERE datname = $1', [dbName]);
       const preLogs = dockerFixture ? await captureDockerLogs(dockerFixture.pgContainer) : null;
 
+      const workerEnv = buildIsolatedBenchWorkerEnv(
+        process.env,
+        tempDir,
+        pooledDbUrl.toString(),
+        directDbUrl.toString(),
+        profile.directPoolMax,
+      );
       for (let w = 0; w < profile.jobWorkers; w++) {
         const readyFile = join(tempDir, 'ready-' + w);
         // diff-guard-ok: bounded worker fan-out (profile.jobWorkers <= 8)
         const proc = Bun.spawn([
-          'bun', 'scripts/bench/pooled-pg-topology-regression.ts',
+          'bun', '--no-env-file', 'scripts/bench/pooled-pg-topology-regression.ts',
           '--job-worker',
           '--worker-id', String(w),
           '--dims', String(profile.dims),
@@ -683,12 +711,7 @@ try {
           '--worker-pause-ms', String(profile.workerPauseMs),
         ], {
           cwd: REPO_ROOT,
-          env: {
-            ...process.env,
-            GBRAIN_BENCH_WORKER_DB_URL: pooledDbUrl.toString(),
-            GBRAIN_DIRECT_DATABASE_URL: directDbUrl.toString(),
-            GBRAIN_DIRECT_POOL_SIZE: String(profile.directPoolMax),
-          },
+          env: workerEnv,
           stdout: 'pipe',
           stderr: 'pipe',
         });
