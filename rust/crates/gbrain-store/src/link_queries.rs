@@ -1429,8 +1429,8 @@ impl Store {
     pub fn superseding_page_edges(&self, ids: &[u64], scope: &GraphScope) -> Result<Vec<Value>> {
         let read = self.read()?;
         let mut pages = Pages::new(&*read);
-        let mut rows: BTreeMap<(u64, String, u64, Option<String>, Option<u64>), Value> =
-            BTreeMap::new();
+        type SupersedingEdgeKey = (u64, String, u64, Option<String>, Option<u64>);
+        let mut rows: BTreeMap<SupersedingEdgeKey, Value> = BTreeMap::new();
         let targets: BTreeSet<u64> = ids.iter().copied().collect();
         let live = scope.scoped;
         for &to_id in &targets {
@@ -1568,7 +1568,6 @@ impl Store {
             exclude_private: options.exclude_private.clone(),
             min_trust: options.min_trust.clone(),
             suppress_flagged: options.suppress_flagged,
-            ..GraphScope::default()
         };
         let policy = scope.scoped;
         // Without a read policy pageReadFilter renders TRUE, source clause included.
@@ -1759,7 +1758,6 @@ impl Store {
             exclude_private: options.exclude_private.clone(),
             min_trust: options.min_trust.clone(),
             suppress_flagged: options.suppress_flagged,
-            ..GraphScope::default()
         };
         let cap = options.neighbor_cap.clamp(1, 1000);
         let today = iso(self.env.now_micros())[..10].to_string();
