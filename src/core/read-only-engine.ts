@@ -299,14 +299,12 @@ function assertNoMutatingSqlFunctions(toks: readonly SqlToken[], member: string,
         }
         continue;
       }
-      const hasUnnestParam1 = toks.some((tk, idx) =>
-        !tk.quoted && tk.text.toUpperCase() === 'FROM' &&
-        !toks[idx + 1]?.quoted && toks[idx + 1]?.text.toLowerCase() === 'unnest' &&
-        !toks[idx + 2]?.quoted && toks[idx + 2]?.text === '(' &&
-        !toks[idx + 3]?.quoted && toks[idx + 3]?.text === '$' &&
-        !toks[idx + 4]?.quoted && toks[idx + 4]?.text === '1',
-      );
-      const isUnnestName = hasUnnestParam1 && gucArg.length === 1 && !gucArg[0]!.quoted && gucArg[0]!.text.toLowerCase() === 'name'
+      const isExactVectorSettingsUnnest = matchExactKeywords(toks, [
+        'SELECT', 'SET_CONFIG', '(', 'NAME', ',', 'VALUE', ',', 'TRUE', ')',
+        'FROM', 'UNNEST', '(', '$', '1', ':', ':', 'TEXT', '[', ']', ',', '$', '2', ':', ':', 'TEXT', '[', ']', ')',
+        'AS', 'SETTINGS', '(', 'NAME', ',', 'VALUE', ')',
+      ]);
+      const isUnnestName = isExactVectorSettingsUnnest
         && Array.isArray(params?.[0]) && (params![0] as unknown[]).length > 0
         && (params![0] as unknown[]).every(v => typeof v === 'string' && ALLOWED_SET_LOCAL_GUCS.has(v.toLowerCase()));
       if (!isUnnestName) {

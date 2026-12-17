@@ -23,6 +23,7 @@
  * and the slug, so a rerun after a kill applies no page twice and resumes at the next window.
  */
 import { existsSync, lstatSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
+import { allowsPreviewApprovalWrite, isReadOnlyEngine } from '../read-only-engine.ts';
 import { randomUUID } from 'node:crypto';
 import { hostname } from 'node:os';
 import { join } from 'node:path';
@@ -225,16 +226,19 @@ export async function previewFileDriftClass(engine: BrainEngine, scope: RepairSc
       catch (error) { for (const hash of written) removeManifest(hash); throw error; }
       if (rows.length < classWindow.pages) { manifest.complete = true; break; }
       const next = manifestHash(manifest);
-      writeArtifact(`class-${next}`, manifest);
-      written.push(next);
-      if (partial && partial !== next) removeManifest(partial);
+      if (!isReadOnlyEngine(engine) || allowsPreviewApprovalWrite(engine)) {
+        writeArtifact(`class-${next}`, manifest);
+        written.push(next);
+        if (partial && partial !== next) removeManifest(partial);
+      }
       partial = next;
       process.stderr.write(`[repair] whole-class preview: ${manifest.windows} window(s) read, ${manifest.pages.length} page(s) in the class; to resume after a stop: ${shellQuote(classPreviewArgv(sel, CURSOR_PREFIX + next))}\n`);
     }
   });
   const hash = manifestHash(manifest);
-  const path = writeArtifact(`class-${hash}`, manifest);
-  if (partial && partial !== hash) removeManifest(partial);
+  const persistManifest = !isReadOnlyEngine(engine) || allowsPreviewApprovalWrite(engine);
+  const path = persistManifest ? writeArtifact(`class-${hash}`, manifest) : '(not written in read-only/dry-run mode)';
+  if (persistManifest && partial && partial !== hash) removeManifest(partial);
   const s = summary(manifest, hash, path);
   if (!manifest.complete) return { none: false, class_manifest: s, other: manifest.other, resume_command: shellQuote(classPreviewArgv(sel, CURSOR_PREFIX + hash)) };
   await saveApprovedSet(engine, { command: 'file-drift', hash: APPROVAL_PREFIX + hash }, manifest.pages);

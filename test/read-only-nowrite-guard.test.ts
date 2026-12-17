@@ -54,6 +54,8 @@ import { isReadOnlyPersistenceAdmin } from '../src/core/persistence/admin-contra
 import { viewedEngine } from '../src/core/persistence/switches.ts';
 import { writerAdminTransaction } from '../src/core/engine-sql/writer-admin.ts';
 import { runPersistenceAdministration } from '../src/core/persistence/administration.ts';
+import { runDecide } from '../src/core/ai/decide/index.ts';
+import { DecideError } from '../src/core/ai/decide/types.ts';
 import { WRITE_MEMBERS } from '../src/core/rust-engine/member-access.ts';
 import { runFenceCensus } from '../src/core/fence-repair/census.ts';
 import { clearCandidateParts, readCandidateRecords, upsertCandidatePart, withReadOnlyCensusScope } from '../src/core/fence-repair/census-store.ts';
@@ -358,6 +360,12 @@ describe('shared read-only engine member & SQL classification', () => {
     )).toThrow(ReadOnlyEngineViolationError);
     expect(() => assertReadOnlySql(
       'SELECT set_config(name, value, true) FROM arbitrary_table',
+      'executeRaw',
+      'unit',
+      [['statement_timeout'], ['5s']],
+    )).toThrow(ReadOnlyEngineViolationError);
+    expect(() => assertReadOnlySql(
+      'SELECT set_config(name, value, true) FROM unnest($10::text[], $2::text[]) AS settings(name, value)',
       'executeRaw',
       'unit',
       [['statement_timeout'], ['5s']],
@@ -854,7 +862,7 @@ for (const kind of testBackends()) {
       }
       const repairJson = JSON.parse(repairOut.join('\n')) as { approval_persisted?: boolean; approval_note?: string };
       expect(repairJson.approval_persisted).toBe(false);
-      expect(repairJson.approval_note).toContain('--dry-run');
+      expect(repairJson.approval_note).toContain('read-only/dry-run');
 
       // Strict read-only engine suppresses saveApprovedSet and marks suppression; repair-preview boundary allows only saveApprovedSet
       const strictHash = 'a'.repeat(64);
@@ -946,6 +954,46 @@ for (const kind of testBackends()) {
       expect(httpDryRes.isError ?? false).toBe(false);
       const afterCfg = await engine.executeRaw<{ key: string; value: string }>('SELECT key, value FROM config ORDER BY key');
       expect(afterCfg).toEqual(beforeCfg);
+
+      // Read op with dry_run: true on a WRITABLE engine MUST NOT suppress member access_read_log audit trail
+      const beforeLogCount = Number((await engine.executeRaw<{ n: number }>('SELECT count(*)::int AS n FROM access_read_log'))[0]?.n ?? 0);
+      const memberReadDry = await dispatchToolCall(engine, 'get_page', {
+        slug: 'notes/seed-sample',
+        dry_run: true,
+      }, {
+        sourceId: 'default',
+        remote: true,
+        transport: 'http',
+        enforcedMember: true,
+      });
+      expect(memberReadDry.isError ?? false).toBe(false);
+      await flushAccessReadLog();
+      const afterLogCount = Number((await engine.executeRaw<{ n: number }>('SELECT count(*)::int AS n FROM access_read_log'))[0]?.n ?? 0);
+      expect(afterLogCount).toBeGreaterThan(beforeLogCount);
+
+      // Paid decide calls fail closed on read-only engines before invoking any external model transport
+      await expect(
+        runDecide({
+          slot: 'rerank',
+          callSite: 'search',
+          provider: 'typesafe:default',
+          consent: 'reranker',
+          state: { query: { text: 'seed', class: 'query' } as never },
+          questions: [{ id: 'q1', prompt: 'Relevant?', choices: ['yes', 'no'], class: 'candidates', source_id: 'default' } as never],
+        }, {
+          engine: guarded,
+          config: {
+            enabled: true,
+            dailyUsd: 5,
+            remoteShare: 0.5,
+            timeoutMs: 1000,
+            egressFallback: 'none',
+            consent: { query: true, candidates: true },
+            pricingOverrides: {},
+            slots: { rerank: { provider: 'typesafe:default', enabled: true } },
+          } as never,
+        }),
+      ).rejects.toBeInstanceOf(DecideError);
 
       // purge_fact { status: true, dry_run: true, continue: true } must not initialize local persistence or write credentials
       const purgeDryCtx = buildOperationContext(guarded, { dry_run: true }, { remote: false, sourceId: 'default' });

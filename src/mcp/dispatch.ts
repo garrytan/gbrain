@@ -1028,7 +1028,7 @@ export async function dispatchToolCall(
   const roomRead = currentScopedGrant() ? { args: params, declaration: null } : readRoomDeclaration(opts.remote === false ? undefined : opts.room, params);
   params = roomRead.args;
   const roomDeclaration = opts.remote === false ? undefined : roomRead.declaration ?? undefined;
-  const op = operations.find(o => o.name === name); if (params?.dry_run === true) engine = createReadOnlyEngine(engine, 'mcp:dispatch:' + name + ':dry_run');
+  const op = operations.find(o => o.name === name); if (params?.dry_run === true && op?.mutating === true) engine = createReadOnlyEngine(engine, 'mcp:dispatch:' + name + ':dry_run');
   if (op && (opts.transport === 'stdio' || opts.transport === 'http')) countOperation(op.name, opts.transport);
   const readOnly = op?.mutating === false;
   const { fullMeta, wantHotMemory } = resolveDispatchMetaMode(opts, params); params = stripResponseMetaParams(params);
@@ -1105,7 +1105,7 @@ export async function dispatchToolCall(
       // GST-2476 gap 1: a member's or audience's read is logged after the response (access/read-log.ts); every other read only pays the test.
       const logged = readOnly && opts.readLog !== false && readLogged(access, opts.enforcedMember);
       const { value: out, pageIds } = await collectReturnedPages(logged, () => withRequestIdentityMemo(() => withReadMode(readMode, () => dispatchResolvedCall(engine, name, callParams, scoped))));
-      if (logged && !isReadOnlyEngine(engine)) recordAccessRead(engine, { member: readLogMember(access), audience: access.audience ? [...access.audience] : null, operation: name, transport: opts.enforcedMember ? 'cli' : opts.transport ?? 'unknown', result_code: resultCode(out), page_ids: pageIds });
+      if (logged) recordAccessRead(engine, { member: readLogMember(access), audience: access.audience ? [...access.audience] : null, operation: name, transport: opts.enforcedMember ? 'cli' : opts.transport ?? 'unknown', result_code: resultCode(out), page_ids: pageIds });
       // _meta.access (MCP_META_CHANNELS.md): omitted for lean unbound single-user calls; active access or include_meta attaches it.
       const applied = currentScopedGrant() ? undefined : await appliedAccessSummary(engine, scoped.auth, [scoped.sourceId, ...(scoped.localFederatedSourceIds ?? [])]).then(a => ({ ...a })).catch(() => undefined);
       const accessMeta = egressAccessMeta(applied, scopeNotice ? { ...scopeNotice, fix: renderAction(scopeNotice.fix, dispatchRenderContext(opts)) } : undefined, fullMeta);

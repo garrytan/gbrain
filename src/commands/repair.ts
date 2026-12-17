@@ -583,7 +583,7 @@ async function runFileDriftClassCommand(engine: BrainEngine, a: { apply: boolean
     resetPreviewApprovalSuppressed(engine);
     const preview = await previewFileDriftClass(engine, scope, sel, { remote: false, ...(a.cursor ? { cursor: a.cursor } : {}), progress: createProgress(cliOptsToProgressOptions(getCliOptions())) });
     const approvalSuppressed = wasPreviewApprovalSuppressed(engine);
-    const approvalNote = '--dry-run did not persist an approval set; re-run without --dry-run before running --apply --expect <hash>.';
+    const approvalNote = 'read-only/dry-run did not persist an approval set; re-run the preview writable before running --apply --expect <hash>.';
     const result = preview.none ? { kind: 'file-drift', complete: true, message: 'no held pages', details: {} }
       : { kind: 'file-drift', complete: preview.class_manifest!.complete, residuals: preview.other, details: { class_manifest: preview.class_manifest! },
         ...(preview.resume_command ? { resume_command: preview.resume_command } : {}), ...(preview.apply_command ? { apply_command: preview.apply_command, card: preview.card } : {}) };
@@ -784,7 +784,7 @@ export async function runRepairCommand(engine: BrainEngine, args: string[]): Pro
   if (apply) clearHealthMemo(engine);
   const paidKinds = results.filter(r => r.paid).map(r => r.kind);
   const approvalSuppressed = !apply && wasPreviewApprovalSuppressed(engine);
-  const approvalNote = '--dry-run did not persist an approval set; re-run without --dry-run before running --apply --expect <hash>.';
+  const approvalNote = 'read-only/dry-run did not persist an approval set; re-run the preview writable before running --apply --expect <hash>.';
   if (json) {
     console.log(JSON.stringify({ scope, mode: apply ? 'apply' : 'dry_run', results, paid_kinds: paidKinds,
       ...(approvalSuppressed ? { approval_persisted: false, approval_note: approvalNote } : {}),

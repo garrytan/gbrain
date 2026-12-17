@@ -40,7 +40,7 @@ export async function runRepairContentCommand(engine: BrainEngine, args: RepairC
   if (args.apply) clearHealthMemo(engine);
   const paidKinds = lane.kinds.filter(kind => repairMaySpend(repairSpec(kind), args.noEmbed));
   const approvalSuppressed = !args.apply && wasPreviewApprovalSuppressed(engine);
-  const approvalNote = '--dry-run did not persist an approval set; re-run without --dry-run before running --apply --expect <hash>.';
+  const approvalNote = 'read-only/dry-run did not persist an approval set; re-run the preview writable before running --apply --expect <hash>.';
   if (args.json) {
     console.log(JSON.stringify({ lane: 'content', scope, mode: lane.mode, kinds: lane.kinds, results: lane.results.map(result => ({ ...result, paid: paidKinds.includes(result.kind) })),
       preview_hashes: lane.preview_hashes, cost: lane.cost, stopped: lane.stopped, failed: lane.failed, paid_kinds: paidKinds, apply_command: lane.apply_command,

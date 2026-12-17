@@ -160,7 +160,7 @@ export function dryRunRefusalError(opName: string): OperationError {
 export function withDryRunGuard(op: Operation, handler: Operation['handler']): Operation['handler'] {
   return async (ctx: OperationContext, params: Record<string, unknown>) => {
     const isDryRun = ctx.dryRun === true || params?.dry_run === true;
-    if (!isDryRun) return handler(ctx, params);
+    if (!isDryRun || op.mutating !== true) return handler(ctx, params);
 
     const readOnlyCtx: OperationContext = ctx.engine
       ? { ...ctx, dryRun: true, engine: createReadOnlyEngine(ctx.engine, 'op:' + op.name + ':dry_run') }
@@ -170,10 +170,6 @@ export function withDryRunGuard(op: Operation, handler: Operation['handler']): O
       readOnlyCtx.engine
         ? withEngineScope(readOnlyCtx.engine, () => handler(readOnlyCtx, params))
         : handler(readOnlyCtx, params);
-
-    if (op.mutating !== true) {
-      return runGuarded();
-    }
 
     const policy = dryRunPolicyFor(op.name);
     if (policy === 'refuse') {

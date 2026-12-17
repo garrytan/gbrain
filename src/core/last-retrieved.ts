@@ -197,8 +197,8 @@ export { BUMP_LAST_RETRIEVED_SQL } from './engine-sql/pages.ts';
  */
 export function bumpLastRetrievedAt(engine: BrainEngine, pageIds: number[]): void {
   if (pageIds.length === 0) return;
-  if (isReadOnlyEngine(engine)) return;
   noteReturnedPages(pageIds);
+  if (isReadOnlyEngine(engine)) return;
   deferUntilResponse(() => startBump(engine, pageIds));
 }
 
