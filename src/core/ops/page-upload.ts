@@ -197,8 +197,13 @@ const begin_page_upload: Operation = {
       throw opError('revision_required', `Page ${slug} already exists, so an upload with mode create cannot write it; nothing was staged.`,
         "Read the page with get_page body: 'none', then begin with mode replace and its revision as expected_revision.", { fix: pageFix(slug, sourceId) });
     }
-    // pages-02: a local begin that names no source must not stage a new page that already lives in exactly one other source.
-    if (mode === 'create') await (await import('../persistence/unsourced-put-fork.ts')).assertUnsourcedPutKeepsSource(ctx, sourceId, p, { targetHasRow: !!snapshot });
+    // pages-02 & GST-7048: a local begin that names no source checks canonical source ownership for create and missing replace/append targets.
+    if (mode === 'create' || !snapshot || snapshot.page.deleted_at) {
+      await (await import('../persistence/unsourced-put-fork.ts')).assertUnsourcedPutKeepsSource(ctx, sourceId, p, {
+        targetHasRow: mode === 'create' ? !!snapshot : Boolean(snapshot && !snapshot.page.deleted_at),
+        operation: mode === 'append' ? 'append_page' : mode === 'replace' ? 'edit_page' : 'put_page',
+      });
+    }
     if (mode !== 'create' && (!snapshot || snapshot.page.deleted_at)) {
       if (ctx.remote !== false) throw pageNotVisibleError();
       throw opError('page_not_found', `Page not found: ${slug}`, `An upload with mode ${mode} writes an existing page; begin with mode create to make it.`);
