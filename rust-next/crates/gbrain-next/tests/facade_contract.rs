@@ -4383,6 +4383,9 @@ fn pass20_unlink_skips_facts_block_and_rejects_invalid_nested_member_owner() {
                 None,
             )
             .unwrap();
+        let doc = local.get_page(&src("people"), &slug("alice-wl")).unwrap();
+        assert!(!doc.links.iter().any(|l| l.link_type.as_str() == "mentions"));
+        assert!(doc.body.contains("Alice works at [[acme]]"));
         let err = local
             .remove_link(
                 &src("people"),
@@ -4394,6 +4397,41 @@ fn pass20_unlink_skips_facts_block_and_rejects_invalid_nested_member_owner() {
             )
             .unwrap_err();
         assert_eq!(err.code(), "invalid_params");
+
+        // Mixed prose + facts [[acme]]: mentions unlinks prose only; wiki_link rolls back atomically.
+        let mixed = format!("Prose mentions [[acme]].\n\n{}", doc.body);
+        local
+            .edit_page(&src("people"), &slug("alice-wl"), None, &mixed, None)
+            .unwrap();
+        assert_eq!(
+            local
+                .remove_link(
+                    &src("people"),
+                    &slug("alice-wl"),
+                    Some(&src("people")),
+                    &slug("acme"),
+                    "wiki_link",
+                    None,
+                )
+                .unwrap_err()
+                .code(),
+            "invalid_params"
+        );
+        let after_fail = local.get_page(&src("people"), &slug("alice-wl")).unwrap();
+        assert!(after_fail.body.contains("Prose mentions [[acme]]."));
+        local
+            .remove_link(
+                &src("people"),
+                &slug("alice-wl"),
+                Some(&src("people")),
+                &slug("acme"),
+                "mentions",
+                None,
+            )
+            .unwrap();
+        let after_mentions = local.get_page(&src("people"), &slug("alice-wl")).unwrap();
+        assert!(after_mentions.body.contains("Prose mentions acme."));
+        assert!(after_mentions.body.contains("Alice works at [[acme]]"));
     }
 
     // 2. Forgotten facts rows containing wikilinks cannot be mutated by remove_link.

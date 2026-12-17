@@ -1291,10 +1291,18 @@ mod tests {
         let mut eof_buf = Vec::new();
         assert_eq!(blank_client.read_to_end(&mut eof_buf).unwrap(), 0);
 
-        // 2. While a client streams back-to-back invalid frames continuously, drop(guard) drains within < 2s.
+        // 2. Synchronize spam_client with one error frame before streaming continuously and dropping guard.
         let stop_spam = Arc::new(AtomicBool::new(false));
         let stop_spam_c = Arc::clone(&stop_spam);
         let mut spam_client = UnixStream::connect(&sock_path).unwrap();
+        spam_client
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        spam_client.write_all(b"{bad}\n").unwrap();
+        spam_client.flush().unwrap();
+        let mut first_err = String::new();
+        let mut spam_reader = BufReader::new(spam_client.try_clone().unwrap());
+        assert!(spam_reader.read_line(&mut first_err).unwrap() > 0);
         let _ = spam_client.set_write_timeout(Some(Duration::from_millis(200)));
         let spammer = std::thread::spawn(move || {
             while !stop_spam_c.load(Ordering::Acquire) {
@@ -1304,7 +1312,6 @@ mod tests {
                 std::thread::sleep(Duration::from_millis(10));
             }
         });
-        std::thread::sleep(Duration::from_millis(40));
         let t0 = std::time::Instant::now();
         drop(guard);
         assert!(t0.elapsed() < Duration::from_secs(2));

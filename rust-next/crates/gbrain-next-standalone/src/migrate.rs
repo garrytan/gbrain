@@ -98,29 +98,48 @@ fn parse_iso_date_us(raw: &str) -> Option<i64> {
     if day == 0 || day > max_d {
         return None;
     }
-    let (hh, mm, ss, frac_us): (i64, i64, i64, i64) = if trimmed.len() == 10 {
-        (0, 0, 0, 0)
+    let (hh, mm, ss, frac_us, tz_offset_secs): (i64, i64, i64, i64, i64) = if trimmed.len() == 10 {
+        (0, 0, 0, 0, 0)
     } else if trimmed.len() >= 19
         && matches!(bytes[10], b'T' | b't' | b' ')
         && bytes[13] == b':'
         && bytes[16] == b':'
     {
         let rest = &trimmed[19..];
-        let parsed_frac_us = if rest.is_empty() || rest == "Z" || rest == "z" {
-            0_i64
-        } else {
-            let after_dot = rest.strip_prefix('.')?;
-            let digits = after_dot.strip_suffix(['Z', 'z']).unwrap_or(after_dot);
-            if digits.is_empty() || !digits.bytes().all(|ch| ch.is_ascii_digit()) {
+        let (parsed_frac_us, tz_part) = if let Some(after_dot) = rest.strip_prefix('.') {
+            let dig_len = after_dot.bytes().take_while(u8::is_ascii_digit).count();
+            if dig_len == 0 {
                 return None;
             }
             let mut acc = 0_i64;
             let mut scale = 100_000_i64;
-            for ch in digits.bytes().take(6) {
+            for ch in after_dot.bytes().take(dig_len.min(6)) {
                 acc += i64::from(ch - b'0') * scale;
                 scale /= 10;
             }
-            acc
+            (acc, &after_dot[dig_len..])
+        } else {
+            (0_i64, rest)
+        };
+        let off_secs = if tz_part.is_empty() || tz_part == "Z" || tz_part == "z" {
+            0_i64
+        } else if tz_part.len() == 6
+            && matches!(tz_part.as_bytes()[0], b'+' | b'-')
+            && tz_part.as_bytes()[3] == b':'
+        {
+            let sign = if tz_part.as_bytes()[0] == b'+' {
+                1_i64
+            } else {
+                -1_i64
+            };
+            let off_h = i64::from(parse_ascii_u32(&tz_part[1..3])?);
+            let off_m = i64::from(parse_ascii_u32(&tz_part[4..6])?);
+            if off_h > 23 || off_m > 59 {
+                return None;
+            }
+            sign * (off_h * 3600 + off_m * 60)
+        } else {
+            return None;
         };
         let hour = i64::from(parse_ascii_u32(&trimmed[11..13])?);
         let min = i64::from(parse_ascii_u32(&trimmed[14..16])?);
@@ -128,7 +147,7 @@ fn parse_iso_date_us(raw: &str) -> Option<i64> {
         if hour > 23 || min > 59 || sec > 59 {
             return None;
         }
-        (hour, min, sec, parsed_frac_us)
+        (hour, min, sec, parsed_frac_us, off_secs)
     } else {
         return None;
     };
@@ -141,7 +160,8 @@ fn parse_iso_date_us(raw: &str) -> Option<i64> {
     let days = era * 146_097 + doe - 719_468;
     let secs = days
         .checked_mul(86_400)?
-        .checked_add(hh * 3600 + mm * 60 + ss)?;
+        .checked_add(hh * 3600 + mm * 60 + ss)?
+        .checked_sub(tz_offset_secs)?;
     let us = secs.checked_mul(1_000_000)?.checked_add(frac_us)?;
     TimestampUs::new(us).ok().map(TimestampUs::get)
 }
@@ -290,6 +310,13 @@ pub fn migrate_from_pglite(
     dry_run: bool,
     durability: DurabilityMode,
 ) -> Result<Value, Error> {
+    let src_norm: PathBuf = src_path.components().collect();
+    if fs::symlink_metadata(&src_norm).is_ok_and(|m| m.file_type().is_symlink()) {
+        return Err(Error::invalid_argument(
+            "from-pglite",
+            "source path must not be a symlink",
+        ));
+    }
     match fs::symlink_metadata(src_path) {
         Ok(m) if m.file_type().is_symlink() => {
             return Err(Error::invalid_argument(

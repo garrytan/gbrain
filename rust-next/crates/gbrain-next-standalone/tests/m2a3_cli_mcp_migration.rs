@@ -4133,5 +4133,142 @@ fn pass20_migrate_iso_date_safety_subsecond_order_unanchored_complete_and_symlin
         ]);
         assert_eq!(c3, 2, "{v3}");
         assert_eq!(v3["code"], "invalid_params");
+
+        // Trailing-slash and trailing-dot symlinked directories are also rejected.
+        let real_dir = tempdir().unwrap();
+        fs::write(real_dir.path().join("a.md"), "# A\n").unwrap();
+        let sym_dir = sym_root.path().join("sym-dir");
+        std::os::unix::fs::symlink(real_dir.path(), &sym_dir).unwrap();
+        for suffix in ["/", "/."] {
+            let p = format!("{}{suffix}", sym_dir.display());
+            let (cs, vs, _) = run_cli_json(&[
+                "migrate",
+                "--from-pglite",
+                &p,
+                "--brain",
+                dst.path().to_str().unwrap(),
+                "--json",
+            ]);
+            assert_eq!(cs, 2, "{p}: {vs}");
+            assert_eq!(vs["code"], "invalid_params", "{p}: {vs}");
+        }
+    }
+
+    // 5. RFC 3339 ±HH:MM timezone offset parses to exact UTC without backdating to created:.
+    {
+        let src = tempdir().unwrap();
+        let dst = tempdir().unwrap();
+        fs::write(
+            src.path().join("tz.md"),
+            "---\nslug: tz\ndate: 2026-10-15T14:30:00-07:00\ncreated: 2023-01-01\n---\n# TZ\n",
+        )
+        .unwrap();
+        fs::write(
+            src.path().join("utc.md"),
+            "---\nslug: utc\ndate: 2026-10-15T21:30:00Z\n---\n# UTC\n",
+        )
+        .unwrap();
+        let (code, mv, _) = run_cli_json(&[
+            "migrate",
+            "--from-pglite",
+            src.path().to_str().unwrap(),
+            "--brain",
+            dst.path().to_str().unwrap(),
+            "--json",
+        ]);
+        assert_eq!(code, 0, "{mv}");
+        assert_eq!(mv["parity_100_percent"], true);
+        let brain = Brain::open(dst.path(), OpenOptions::read_only()).unwrap();
+        let tz_doc = brain
+            .local()
+            .get_page(
+                &SourceNamespace::new("migrated").unwrap(),
+                &PageSlug::new("tz").unwrap(),
+            )
+            .unwrap();
+        let utc_doc = brain
+            .local()
+            .get_page(
+                &SourceNamespace::new("migrated").unwrap(),
+                &PageSlug::new("utc").unwrap(),
+            )
+            .unwrap();
+        assert_eq!(
+            tz_doc.meta.effective_date_us,
+            utc_doc.meta.effective_date_us
+        );
+    }
+
+    // 6. UDS client notification predicate matches owner: id-less ping gets reply, id-bearing notifications/initialized does not.
+    #[cfg(unix)]
+    {
+        struct ServeGuard(Option<std::process::Child>);
+        impl Drop for ServeGuard {
+            fn drop(&mut self) {
+                if let Some(mut c) = self.0.take() {
+                    drop(c.stdin.take());
+                    let _ = c.kill();
+                    let _ = c.wait();
+                }
+            }
+        }
+        let bdir = tempdir().unwrap();
+        let b = bdir.path().to_str().unwrap();
+        let sock_path = bdir.path().join(OWNER_SOCK_FILE);
+        let mut owner = ServeGuard(Some(
+            Command::new(bin())
+                .args(["serve", "--brain", b])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .expect("spawn owner serve"),
+        ));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !sock_path.exists() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(sock_path.exists(), "owner should bind .gbrain-owner.sock");
+
+        let mut client = Command::new(bin())
+            .args(["serve", "--brain", b])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("spawn client serve");
+        {
+            let cin = client.stdin.as_mut().unwrap();
+            writeln!(cin, "{}", json!({"jsonrpc":"2.0","method":"ping"})).unwrap();
+            writeln!(
+                cin,
+                "{}",
+                json!({"jsonrpc":"2.0","id":99,"method":"notifications/initialized"})
+            )
+            .unwrap();
+            writeln!(cin, "{}", json!({"jsonrpc":"2.0","id":100,"method":"ping"})).unwrap();
+            cin.flush().unwrap();
+        }
+        drop(client.stdin.take());
+        let cout = client.wait_with_output().unwrap();
+        assert!(
+            cout.status.success(),
+            "client serve failed: stderr={}",
+            String::from_utf8_lossy(&cout.stderr)
+        );
+        let resps: Vec<Value> = String::from_utf8_lossy(&cout.stdout)
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        assert_eq!(resps.len(), 2, "expected 2 replies, got: {resps:?}");
+        assert!(resps[0]["id"].is_null());
+        assert!(resps[0]["result"].is_object());
+        assert_eq!(resps[1]["id"], 100);
+        assert!(resps[1]["result"].is_object());
+
+        if let Some(mut o) = owner.0.take() {
+            drop(o.stdin.take());
+            let _ = o.wait();
+        }
     }
 }
