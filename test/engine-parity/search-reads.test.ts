@@ -643,7 +643,7 @@ describe('engine parity: search reads', () => {
   );
 
   parityTest(
-    'supersedingPageEdges: returns distinct same-source provenance edges, excludes self-edges, and enforces safe-chunks',
+    'supersedingPageEdges: returns distinct same-source provenance edges, excludes self-edges, and matches supersedingPageSlugs visibility',
     { methods: ['putPage', 'sealChunks', 'upsertChunks', 'addLink', 'supersedingPageEdges'] },
     async (engine, backend) => {
       await createSource(engine, backend, 'other');
@@ -679,11 +679,7 @@ describe('engine parity: search reads', () => {
         'notes/e-v1<notes/e-v2[manual,selfOrigin=false]',
         'notes/e-v2<notes/e-v3[frontmatter,selfOrigin=true]',
       ]);
-      expect(safeOnly).toEqual([
-        'notes/e-v1<notes/e-v2[frontmatter,selfOrigin=true]',
-        'notes/e-v1<notes/e-v2[manual,selfOrigin=false]',
-        'notes/e-v2<notes/e-v3[frontmatter,selfOrigin=true]',
-      ]);
+      expect(safeOnly).toEqual(all);
       expect(empty).toEqual([]);
       return { all, safeOnly };
     },

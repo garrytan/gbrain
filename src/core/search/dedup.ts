@@ -315,6 +315,7 @@ function guaranteeCompiledTruth(results: SearchResult[], preDedup: SearchResult[
  */
 const MIN_ECHO_CONTENT_TOKENS = 4;
 const MAX_ECHO_BUCKET_SCAN = 8;
+const ECHO_ARTICLE_SKIP = new Set(['a', 'an', 'the']);
 const ECHO_TOKEN_RE = /[\p{L}\p{N}%$€£¥+._/-]+/gu;
 const EDGE_PUNCT_CHARS = '._/-';
 
@@ -354,7 +355,7 @@ const HEADING_SEQ_RE = new RegExp(`(?:[ \\t]{0,4}[-–—:|•][ \\t]{0,4})?[\\[
  * echo comparison, leaving all substantive body claims, dates, numbers,
  * entities, and domain headings intact for strict `claimsDivergeWithVeto`.
  */
-function stripLeadingLogEnvelope(text: string): string {
+export function stripLeadingLogEnvelope(text: string): string {
   if (!text) return '';
   let cur = text.normalize('NFKC').trimStart();
   const nlIdx = cur.indexOf('\n');
@@ -393,21 +394,24 @@ function stripLeadingLogEnvelope(text: string): string {
 }
 
 /**
- * Canonical sorted set of lowercased substantive (non-stopword) tokens for a
- * chunk. Returns null when fewer than MIN_ECHO_CONTENT_TOKENS remain so tiny
- * fragments never collapse across distinct pages.
+ * Ordered full lowercased token sequence (preserving token order, multiplicity,
+ * and polarity/relation stopwords such as with/without, before/after, under/over)
+ * guarded by a minimum count of distinct substantive non-stopword tokens so tiny
+ * fragments and contradictory/role-reversed claims never collapse.
  */
 function substantiveEchoFingerprint(text: string): string | null {
   const raw = text.normalize('NFKC').toLowerCase().match(ECHO_TOKEN_RE);
   if (!raw || raw.length < MIN_ECHO_CONTENT_TOKENS) return null;
-  const tokens = new Set<string>();
+  const ordered: string[] = [];
+  const substantive = new Set<string>();
   for (const part of raw) {
     const cleaned = trimEdgePunct(part);
-    if (!cleaned || IDF_STOPWORDS.has(cleaned)) continue;
-    tokens.add(cleaned);
+    if (!cleaned) continue;
+    if (!ECHO_ARTICLE_SKIP.has(cleaned)) ordered.push(cleaned);
+    if (!IDF_STOPWORDS.has(cleaned)) substantive.add(cleaned);
   }
-  if (tokens.size < MIN_ECHO_CONTENT_TOKENS) return null;
-  return [...tokens].sort().join('\0');
+  if (substantive.size < MIN_ECHO_CONTENT_TOKENS) return null;
+  return ordered.join('\0');
 }
 
 function echoStatesCompatible(a: SearchResult, b: SearchResult): boolean {

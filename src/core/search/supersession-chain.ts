@@ -21,7 +21,9 @@
  */
 import type { BrainEngine } from '../engine.ts';
 import type { FrozenHitKey } from '../engine-sql/chunk-reads.ts';
+import { lacksRawSql } from '../engine-capabilities.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
+import { stripLeadingLogEnvelope } from './dedup.ts';
 import { truncateUtf8 } from '../text-safe.ts';
 import { TRUST_TIER_RANK, isTrustTier, type TrustTier } from '../trust/tier.ts';
 import type {
@@ -305,7 +307,7 @@ export async function resolveSupersessionGraph(
     for (const id of orderedIds) {
       if (uniqueTemplates >= maxAnchors) break;
       const row = rowByPageId.get(id);
-      const norm = row?.chunk_text ? row.chunk_text.normalize('NFKC').toLowerCase().replace(/\s+/g, ' ').trim() : '';
+      const norm = row?.chunk_text ? stripLeadingLogEnvelope(row.chunk_text).normalize('NFKC').toLowerCase().replace(/\s+/g, ' ').trim() : '';
       const isEchoDup = norm.length >= 20 && seenTemplates.has(norm);
       if (!isEchoDup) {
         if (norm.length >= 20) seenTemplates.add(norm);
@@ -330,25 +332,31 @@ export async function resolveSupersessionGraph(
 
   const allAdj = new Map<number, SupersedingEdgeRow[]>();
   const promAdj = new Map<number, SupersedingEdgeRow[]>();
+  const seenAllEdges = new Set<string>();
+  const seenPromEdges = new Set<string>();
   const queried = new Set<number>(orderedIds);
 
   const recordEdges = (edges: readonly SupersedingEdgeRow[]) => {
     for (const e of edges) {
-      let allList = allAdj.get(e.to_page_id);
-      if (!allList) {
-        allList = [];
-        allAdj.set(e.to_page_id, allList);
-      }
-      if (!allList.some((x) => x.from_page_id === e.from_page_id && x.by_slug === e.by_slug)) {
+      const allKey = `${e.to_page_id}:${e.from_page_id}:${e.by_slug}`;
+      if (!seenAllEdges.has(allKey)) {
+        seenAllEdges.add(allKey);
+        let allList = allAdj.get(e.to_page_id);
+        if (!allList) {
+          allList = [];
+          allAdj.set(e.to_page_id, allList);
+        }
         allList.push(e);
       }
       if (isPromotableEdge(e)) {
-        let pList = promAdj.get(e.to_page_id);
-        if (!pList) {
-          pList = [];
-          promAdj.set(e.to_page_id, pList);
-        }
-        if (!pList.some((x) => x.from_page_id === e.from_page_id)) {
+        const promKey = `${e.to_page_id}:${e.from_page_id}`;
+        if (!seenPromEdges.has(promKey)) {
+          seenPromEdges.add(promKey);
+          let pList = promAdj.get(e.to_page_id);
+          if (!pList) {
+            pList = [];
+            promAdj.set(e.to_page_id, pList);
+          }
           pList.push(e);
         }
       }
@@ -594,7 +602,7 @@ export async function fetchSupersedingEdgesFromEngine(
     }
     return { edges, legacyAdapter: true };
   }
-  const edges = await engine.supersedingPageEdges(pageIds, policy ?? {});
+  const edges = await engine.supersedingPageEdges(pageIds, policy);
   return { edges, legacyAdapter: false };
 }
 
@@ -681,7 +689,7 @@ async function filterHydratedByWhere(
   policy?: PageReadPolicy,
 ): Promise<SearchResult[]> {
   if (!where || Object.keys(where).length === 0 || rows.length === 0) return rows;
-  if (engine.kind !== 'rust' && typeof engine.executeRaw === 'function') {
+  if (!lacksRawSql(engine)) {
     return keepFrontmatterMatches(engine, rows, where);
   }
   const kept: SearchResult[] = [];
@@ -1068,7 +1076,8 @@ export async function readSupersessionForPostFusion(
       promoteEnabled: promoteEligible,
       multiHop: !useLegacy && !rollbackOff,
       fetchEdges: async (ids) => {
-        const { edges } = await fetchSupersedingEdgesFromEngine(engine, ids, effectivePolicy);
+        const edgePolicy = rollbackOff ? effectivePolicy : (effectivePolicy ?? {});
+        const { edges } = await fetchSupersedingEdgesFromEngine(engine, ids, edgePolicy);
         if (rollbackOff) return edges;
         // Enforce caller slug exclusions and upper temporal cutoff BEFORE graph traversal
         // so inaccessible/excluded corrections never promote, demote, or emit annotations.

@@ -1608,4 +1608,82 @@ describe('GST-6937 Arm 2 general first-loss regression suite', () => {
     expect(() => resolveDateBoundary('9999-12-31T24:00:00Z', 'until')).toThrow(/invalid|range|ISO-8601/i);
     expect(() => resolveDateBoundary('0001-01-01T00:00:00+05:00', 'since')).toThrow(/invalid|range|ISO-8601/i);
   });
+
+  test('25. Step 11 parity: default-OFF remote demotes legacy-chunked newer pages while opt-in blocks unsealed hydration, and dated log echoes share 1 anchor budget slot', async () => {
+    const { resolveSupersessionGraph } = await import('../src/core/search/supersession-chain.ts');
+    // Part A: legacy-chunked (chunker_version=3) superseding page MUST still demote old page under default-OFF + excludePrivate/requireSafeChunks
+    await putSealedPage('ops/legacy-old', 'Legacy Old Runbook', 'Unique legacy-chunked runbook marker xylophone-v1.', { date: '2026-01-01T00:00:00Z' });
+    const newId = await putSealedPage('ops/legacy-new', 'Legacy New Runbook', 'Updated runbook xylophone-v2 without old token.', { date: '2026-02-01T00:00:00Z' });
+    await engine.executeRaw('UPDATE pages SET chunker_version = 3 WHERE id = $1', [newId]);
+    await engine.addLink('ops/legacy-new', 'ops/legacy-old', '', 'supersedes', 'frontmatter', 'ops/legacy-new');
+
+    const offRemote = await hybridSearch(engine, 'xylophone-v1', {
+      limit: 5,
+      useCache: false,
+      excludePrivate: true,
+      requireSafeChunks: true,
+      supersessionPromote: false,
+      _embeddingOptedOut: true,
+    });
+    const oldOff = offRemote.find((r) => r.slug === 'ops/legacy-old');
+    expect(oldOff?.superseded).toBe(true);
+    expect(oldOff?.superseded_by).toBe('ops/legacy-new');
+
+    // Under opt-in ON + requireSafeChunks, unsealed legacy-new chunks MUST NOT hydrate into results
+    const onRemote = await hybridSearch(engine, 'xylophone-v1', {
+      limit: 5,
+      useCache: false,
+      excludePrivate: true,
+      requireSafeChunks: true,
+      supersessionPromote: true,
+      _embeddingOptedOut: true,
+    });
+    expect(onRemote.some((r) => r.slug === 'ops/legacy-new')).toBe(false);
+    expect(onRemote[0]?.slug).toBe('ops/legacy-old');
+
+    // Part B: 16 dated log-envelope echoes above a non-keyword superseded anchor share 1 anchor slot so rank #17 still promotes
+    const echoRows = Array.from({ length: 16 }, (_, i) => ({
+      page_id: 9000 + i,
+      chunk_id: 9000 + i,
+      chunk_index: 0,
+      chunk_source: 'compiled_truth' as const,
+      stale: false,
+      slug: `logs/hb-${i + 1}`,
+      title: `Heartbeat ${i + 1}`,
+      type: 'note' as const,
+      chunk_text: `[2026-01-${String(i + 1).padStart(2, '0')}T09:00:00Z] Daily telemetry check completed with nominal latency across all shards.`,
+      score: 0.99 - i * 0.001,
+    }));
+    const anchorRow = {
+      page_id: 9900,
+      chunk_id: 9900,
+      chunk_index: 0,
+      chunk_source: 'compiled_truth' as const,
+      stale: false,
+      slug: 'ops/buried-anchor',
+      title: 'Buried Anchor',
+      type: 'note' as const,
+      chunk_text: 'Buried superseded policy page recovered via vector similarity only.',
+      score: 0.80,
+    };
+    const graph = await resolveSupersessionGraph({
+      results: [...echoRows, anchorRow],
+      promoteEnabled: true,
+      multiHop: true,
+      fetchEdges: async (ids) => (ids.includes(9900) ? [{
+        to_page_id: 9900,
+        from_page_id: 9901,
+        by_slug: 'ops/buried-canon',
+        source_id: 'default',
+        link_source: 'frontmatter',
+        origin_page_id: 9901,
+        effective_date: '2026-02-01T00:00:00Z',
+        updated_at: '2026-02-01T00:00:00Z',
+        created_at: '2026-02-01T00:00:00Z',
+        from_trust_tier: 'owner',
+        to_trust_tier: 'owner',
+      }] : []),
+    });
+    expect(graph.promotions.map((p) => p.edge.by_slug)).toContain('ops/buried-canon');
+  });
 });

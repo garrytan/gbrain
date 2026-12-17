@@ -16,7 +16,6 @@
  * predicate and the clause order are master's.
  */
 import type { PageReadPolicy, PageReadScope, SupersedingEdgeRow } from '../types.ts';
-import { requiresSafeChunks, safeChunksFilter } from '../search/safe-chunks.ts';
 import { rederiveHiddenSql } from '../eligibility/sql.ts';
 import { pageReadFilter } from '../search/read-policy-sql.ts';
 import { rankingLinkSql } from '../link-ranking-policy.ts';
@@ -122,8 +121,9 @@ function isoDateOrNull(v: Date | string | null | undefined): string | null {
 /**
  * Visible same-source `supersedes` edges targeting `pageIds`, carrying provenance, trust tiers and timestamps for
  * bounded multi-hop chain resolution (GST-6937). Keeps literal `l.link_type = 'supersedes'` so Postgres uses the
- * partial index `idx_links_supersedes_to`, enforces `safeChunksFilter('pf')` whenever `requiresSafeChunks(policy)`
- * holds, and enforces `beforeDate`/`beforeDateInclusive` independently of `hasReadPolicy`.
+ * partial index `idx_links_supersedes_to`, matches `supersedingPageSlugs` visibility (no chunk fence on edge reads;
+ * chunk hydration enforces `requireSafeChunks` via `resolveFrozenHits`), and enforces `beforeDate`/`beforeDateInclusive`
+ * independently of `hasReadPolicy`.
  */
 export async function supersedingPageEdges(
   exec: LegacyUnscopedRead,
@@ -134,7 +134,6 @@ export async function supersedingPageEdges(
   const visible = (alias: keyof typeof POLICY_ALIASES) => policy
     ? readFilter(alias, policy, true) : trustedSql(rederiveHiddenSql('pages', POLICY_ALIASES[alias]));
   const origin = originLinkVisible(policy, 'pf', 'pt');
-  const safe = requiresSafeChunks(policy) ? sqlFragment`AND ${trustedSql(safeChunksFilter('pf'))}` : sqlFragment``;
   const found = await rows<{
     to_page_id: number | string;
     from_page_id: number | string;
@@ -158,7 +157,7 @@ export async function supersedingPageEdges(
         AND pf.deleted_at IS NULL
         AND pf.source_id = pt.source_id
         AND l.to_page_id = ANY(${pageIds}::bigint[])
-        AND ${visible('pf')} AND ${visible('pt')} AND ${origin} ${safe}
+        AND ${visible('pf')} AND ${visible('pt')} AND ${origin}
       ORDER BY l.to_page_id, pf.slug, l.from_page_id`, policy?.excludePrivate ? { jitOff: true } : undefined);
   return found.map((row) => ({
     to_page_id: Number(row.to_page_id),

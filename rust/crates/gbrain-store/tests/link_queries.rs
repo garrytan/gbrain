@@ -864,7 +864,7 @@ fn search_reads_supersede_probe_and_slugs() {
     assert!(elsewhere.is_empty());
 
     // GST-6937: superseding_page_edges returns typed edges with distinct (link_source, origin_page_id) rows,
-    // excludes self-edges, and enforces require_safe_chunks.
+    // excludes self-edges, and matches superseding_page_slugs visibility (chunk fence lives on chunk hydration).
     b.link("stale", "stale", "supersedes", "manual");
     b.link("canon-a", "stale", "supersedes", "frontmatter");
     let edges_open = b
@@ -897,7 +897,10 @@ fn search_reads_supersede_probe_and_slugs() {
             },
         )
         .unwrap();
-    assert!(edges_safe.is_empty());
+    assert_eq!(
+        strings(&edges_safe, "by_slug"),
+        strings(&edges_open, "by_slug")
+    );
 }
 
 #[test]

@@ -1456,9 +1456,6 @@ impl Store {
                 if live && !pages.origin_ok(&link, scope)? {
                     continue;
                 }
-                if scope.require_safe_chunks && !sealed_safe(&from) {
-                    continue;
-                }
                 rows.entry((
                     to.id,
                     from.slug.clone(),

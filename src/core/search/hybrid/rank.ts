@@ -701,10 +701,10 @@ export function assembleRerankPool(
   relaxedPool: readonly SearchResult[],
   allowEgress: (row: SearchResult) => boolean,
   capSessions: boolean,
-): { pool: SearchResult[]; newlyAdmittedRare: SearchResult[] } {
+): { pool: SearchResult[]; newlyAdmittedRare: SearchResult[]; rerankHeadCount: number } {
   const effectiveSiblings = capSessions ? [] : siblingRows;
   if (topNIn <= 0) {
-    return { pool: deduped, newlyAdmittedRare: [] };
+    return { pool: deduped, newlyAdmittedRare: [], rerankHeadCount: 0 };
   }
 
   // Keep any egress-denied promoted canonical rows out of the reranker head.
@@ -748,7 +748,7 @@ export function assembleRerankPool(
   }
 
   if (effectiveSiblings.length === 0 && relaxedPool.length === 0 && coRetainedAnchors.length === 0 && deniedPromoted.length === 0) {
-    return { pool: deduped, newlyAdmittedRare: [] };
+    return { pool: deduped, newlyAdmittedRare: [], rerankHeadCount: topNIn };
   }
 
   const seenSessions = capSessions ? new Set(headSlice.map(sessionKeyOf)) : null;
@@ -794,7 +794,7 @@ export function assembleRerankPool(
   const targetSiblings = Math.min(effectiveSiblings.length, siblingBudget);
 
   if (coRetainedAnchors.length === 0 && rareRows.length === 0 && targetSiblings === 0 && deniedPromoted.length === 0) {
-    return { pool: deduped, newlyAdmittedRare: [] };
+    return { pool: deduped, newlyAdmittedRare: [], rerankHeadCount: topNIn };
   }
 
   const selectPrimaries = (count: number): SearchResult[] => {
@@ -854,6 +854,7 @@ export function assembleRerankPool(
   return {
     pool: [...head, ...tail],
     newlyAdmittedRare,
+    rerankHeadCount: deniedPromoted.length > 0 ? head.length : topNIn,
   };
 }
 
@@ -918,6 +919,7 @@ export async function rerankAndPin(
 
   const rerankerReady = !egressDenied && canExecuteReranker(rerankerOpts, rerankModel);
   let rerankInput = deduped;
+  let effectiveTopNIn = rerankerOpts.topNIn;
   if (rerankerReady && effectiveModality !== 'image' && deduped.length > 0) {
     const cappedBase = capConversationHead(deduped, rerankerOpts.topNIn);
     const [siblingRows, relaxedPool] = await Promise.all([
@@ -933,10 +935,11 @@ export async function rerankAndPin(
       resolvedMode.diverse_pool_depth > 0,
     );
     rerankInput = assembled.pool;
+    effectiveTopNIn = Math.min(rerankerOpts.topNIn, assembled.rerankHeadCount);
     if (rerankInput !== deduped && resolvedMode.subquery_fusion === 'max_rrf' && subqueryCandidates && subqueryCandidates.size > 1) {
-      rerankInput = ensureSubqueryCoveragePool(rerankInput, subqueryCandidates, rerankerOpts.topNIn);
+      rerankInput = ensureSubqueryCoveragePool(rerankInput, subqueryCandidates, effectiveTopNIn);
     }
-    if (rerankInput !== deduped && rerankEgressDenied(req.modeInput.decide, rerankModel, rerankInput.slice(0, rerankerOpts.topNIn))) {
+    if (rerankInput !== deduped && rerankEgressDenied(req.modeInput.decide, rerankModel, rerankInput.slice(0, effectiveTopNIn))) {
       rerankInput = deduped;
       egressDenied = true;
       s1Failure = 'egress_denied';
@@ -968,10 +971,11 @@ export async function rerankAndPin(
 
   // System One S1 (search/decide-stage.ts): Jev shadow scoring starts in
   // parallel; `on` mode writes receipts. Both are no-ops when the slot is off.
-  const s1Shadow = startRerankShadow(req.decide, query, rerankInput.slice(0, rerankerOpts.enabled ? rerankerOpts.topNIn : resolvedMode.reranker_top_n_in), rerankerOpts.timeoutMs ?? resolvedMode.reranker_timeout_ms);
-  const reranked = rerankerOpts.enabled && !egressDenied
+  const s1Shadow = startRerankShadow(req.decide, query, rerankInput.slice(0, rerankerOpts.enabled ? effectiveTopNIn : resolvedMode.reranker_top_n_in), rerankerOpts.timeoutMs ?? resolvedMode.reranker_timeout_ms);
+  const reranked = rerankerOpts.enabled && !egressDenied && effectiveTopNIn > 0
     ? await applyReranker(query, rerankInput, {
         ...(rerankerOpts as any),
+        topNIn: effectiveTopNIn,
         ...(deferredTopNOut !== null ? { topNOut: null } : {}),
         ...(s1?.effective === 'on' ? { timeoutMs: Math.max(1, Math.min(rerankerOpts.timeoutMs ?? resolvedMode.reranker_timeout_ms, req.decide!.budget.remaining())) } : {}),
         onSkip: (reason: RerankSkipReason) => { s1Failure = reason; pushDegraded(degraded, 'reranker_skipped', reason); },

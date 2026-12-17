@@ -352,13 +352,12 @@ export const supersedingPageSlugs: StoreMember<[pageIds: number[], policy?: Page
     return result;
   };
 
-/** Visible same-source `supersedes` edges targeting `pageIds` with provenance, trust tiers, safe-chunk fence and timestamps (GST-6937). */
+/** Visible same-source `supersedes` edges targeting `pageIds` with provenance, trust tiers, and timestamps (GST-6937). */
 export const supersedingPageEdges: StoreMember<[pageIds: number[], policy?: PageReadPolicy], SupersedingEdgeRow[]> =
   async (brain, pageIds, policy) => {
     if (pageIds.length === 0) return [];
     const scope = await rankingScope(brain, 'supersedingPageEdges', policy, {
       modelTrust: true,
-      modelSafeChunks: true,
     });
     const ids = bigintIds('supersedingPageEdges', pageIds);
     const rows: SupersedingEdgeRow[] = await storeCall({ member: 'supersedingPageEdges' },
