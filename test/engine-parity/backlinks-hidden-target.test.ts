@@ -25,6 +25,10 @@ import type { BrainEngine } from '../../src/core/engine.ts';
 import type { OperationContext } from '../../src/core/ops/contract.ts';
 import { operationsByName } from '../../src/core/operations.ts';
 import { dispatchToolCall } from '../../src/mcp/dispatch.ts';
+import { configureGateway, resetGateway } from '../../src/core/ai/gateway.ts';
+import { __resetFactsDrainNoticesForTests, runFactsDrain } from '../../src/core/facts/drain.ts';
+import { LATEST_VERSION } from '../../src/core/migrate.ts';
+import { MinionQueue } from '../../src/core/minions/queue.ts';
 import { __resetPrivateVisibilityCacheForTests } from '../../src/core/search/private-visibility.ts';
 import { createSource, parityArms, resetArm, type ParityBackend } from './harness.ts';
 import { testBackends } from '../helpers/test-backends.ts';
@@ -120,24 +124,60 @@ describe('engine parity: get_backlinks hidden target equals missing target', () 
     return got;
   });
 
+  async function assertMcpHiddenMatchesMissing(home: string): Promise<void> {
+    await withEnv({ GBRAIN_BACKUP_CHECK: 'off', GBRAIN_NO_ONBOARD_NUDGE: '1', GBRAIN_HOME: home }, async () => {
+      for (const arm of arms()) {
+        __resetFactsDrainNoticesForTests();
+        await resetArm(arm);
+        await seed(arm.engine);
+        const opts = { remote: true, transport: 'stdio' as const, sourceId: 'default', takesHoldersAllowList: ['world'], config: { engine: arm.backend } };
+        for (const params of READS) {
+          const call = async (slug: string) => JSON.stringify(await dispatchToolCall(arm.engine, 'get_backlinks', { slug, ...params }, opts as never));
+          const missing = await call(MISSING);
+          for (const hidden of Object.keys(HIDDEN)) {
+            expect({ backend: arm.backend, hidden, params, got: await call(hidden) }).toEqual({ backend: arm.backend, hidden, params, got: missing });
+          }
+        }
+      }
+    });
+  }
+
   test('MCP: the hidden and missing answers are byte-identical on every arm', async () => {
     const home = mkdtempSync(join(tmpdir(), 'gbrain-backlinks-hidden-'));
     try {
-      await withEnv({ GBRAIN_BACKUP_CHECK: 'off', GBRAIN_NO_ONBOARD_NUDGE: '1', GBRAIN_HOME: home }, async () => {
-        for (const arm of arms()) {
-          await resetArm(arm);
-          await seed(arm.engine);
-          const opts = { remote: true, transport: 'stdio' as const, sourceId: 'default', takesHoldersAllowList: ['world'], config: { engine: arm.backend } };
-          for (const params of READS) {
-            const call = async (slug: string) => JSON.stringify(await dispatchToolCall(arm.engine, 'get_backlinks', { slug, ...params }, opts as never));
-            const missing = await call(MISSING);
-            for (const hidden of Object.keys(HIDDEN)) {
-              expect({ backend: arm.backend, hidden, params, got: await call(hidden) }).toEqual({ backend: arm.backend, hidden, params, got: missing });
-            }
-          }
-        }
-      });
+      await assertMcpHiddenMatchesMissing(home);
     } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  }, 120_000);
+
+  test('MCP: a prior runFactsDrain pendingNotice in the same process does not leak into the first dispatchToolCall', async () => {
+    const pgliteArm = arms().find(arm => arm.backend === 'pglite');
+    if (!pgliteArm) return;
+    const home = mkdtempSync(join(tmpdir(), 'gbrain-backlinks-hidden-drain-'));
+    try {
+      __resetFactsDrainNoticesForTests();
+      await resetArm(pgliteArm);
+      await pgliteArm.engine.setConfig('version', String(LATEST_VERSION));
+      await pgliteArm.engine.setConfig('facts.extraction_enabled', 'true');
+      await pgliteArm.engine.setConfig('facts.extraction_model', 'anthropic:claude-sonnet-4-6');
+      await new MinionQueue(pgliteArm.engine).add('facts-absorb', { slug: 'notes/open', sourceId: 'default' }, { queue: 'default' });
+      const drainRes = await withEnv({
+        ANTHROPIC_API_KEY: undefined,
+        OPENAI_API_KEY: undefined,
+        GEMINI_API_KEY: undefined,
+        GOOGLE_GENERATIVE_AI_API_KEY: undefined,
+        GBRAIN_MODEL: undefined,
+        GBRAIN_HOME: home,
+      }, () => {
+        configureGateway({ embedding_disabled: true, env: {} } as never);
+        return runFactsDrain(pgliteArm.engine, { owner: 'cycle', log: () => {}, yieldMs: 0 });
+      });
+      expect(drainRes.notice?.code).toBe('facts_drain_deferred');
+      await assertMcpHiddenMatchesMissing(home);
+    } finally {
+      resetGateway();
+      __resetFactsDrainNoticesForTests();
       rmSync(home, { recursive: true, force: true });
     }
   }, 120_000);
