@@ -79,6 +79,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "gbrain-next-index"
+version = "0.1.0"
+dependencies = [
+ "gbrain-next-domain",
+ "gbrain-next-storage",
+ "lz4_flex",
+ "redb",
+ "rustix",
+ "serde",
+ "serde_json",
+ "sha2",
+ "unicode-normalization",
+]
+
+[[package]]
 name = "gbrain-next-sim"
 version = "0.1.0"
 dependencies = [
