@@ -25,6 +25,7 @@ import { structuralExactLookup } from '../../src/core/search/exact-lookup.ts';
 import { stampKeywordSupersession } from '../../src/core/search/supersession-chain.ts';
 import { isolatedPersistencePostgres } from '../helpers/persistence-postgres.ts';
 import { seedPage } from '../helpers/keyword-paging-fixture.ts';
+import { withEnv } from '../helpers/with-env.ts';
 
 const run = process.env.DATABASE_URL ? describe : describe.skip;
 
@@ -183,28 +184,29 @@ run('GST-6937 Track B (Postgres 16 E2E + EXPLAIN plan proof)', () => {
 
   test('PG16 COO Rulings 259117000258445312 & 259119598612996096: cache isolation (OFF->ON->OFF config+env), 10-echo reversal, chronology retention, inaccessible non-leak, and since+--anchor', async () => {
     _resetSupersedeProbeForTests();
-    const prevEnv = process.env.GBRAIN_SEARCH_SUPERSESSION_PROMOTE;
-    delete process.env.GBRAIN_SEARCH_SUPERSESSION_PROMOTE;
     try {
       // Cache isolation on real PG16 across OFF -> ON -> OFF (both config and env)
       const qCache = 'pgflume7731';
+      await withEnv({ GBRAIN_SEARCH_SUPERSESSION_PROMOTE: undefined }, async () => {
+        await engine.setConfig('search.supersession_promote', 'false');
+        const pgOff1 = await hybridSearchCached(engine, qCache, { limit: 10, useCache: true, _embeddingOptedOut: true });
+        expect(pgOff1.some((r) => r.slug === 'notes/pg-v3')).toBe(false);
+
+        await engine.setConfig('search.supersession_promote', 'true');
+        const pgOnCfg = await hybridSearchCached(engine, qCache, { limit: 10, useCache: true, _embeddingOptedOut: true });
+        expect(pgOnCfg[0]?.slug).toBe('notes/pg-v3');
+      });
+
+      await withEnv({ GBRAIN_SEARCH_SUPERSESSION_PROMOTE: '0' }, async () => {
+        const pgOffEnv = await hybridSearchCached(engine, qCache, { limit: 10, useCache: true, _embeddingOptedOut: true });
+        expect(pgOffEnv.some((r) => r.slug === 'notes/pg-v3')).toBe(false);
+      });
+
       await engine.setConfig('search.supersession_promote', 'false');
-      const pgOff1 = await hybridSearchCached(engine, qCache, { limit: 10, useCache: true, _embeddingOptedOut: true });
-      expect(pgOff1.some((r) => r.slug === 'notes/pg-v3')).toBe(false);
-
-      await engine.setConfig('search.supersession_promote', 'true');
-      const pgOnCfg = await hybridSearchCached(engine, qCache, { limit: 10, useCache: true, _embeddingOptedOut: true });
-      expect(pgOnCfg[0]?.slug).toBe('notes/pg-v3');
-
-      process.env.GBRAIN_SEARCH_SUPERSESSION_PROMOTE = '0';
-      const pgOffEnv = await hybridSearchCached(engine, qCache, { limit: 10, useCache: true, _embeddingOptedOut: true });
-      expect(pgOffEnv.some((r) => r.slug === 'notes/pg-v3')).toBe(false);
-
-      await engine.setConfig('search.supersession_promote', 'false');
-      process.env.GBRAIN_SEARCH_SUPERSESSION_PROMOTE = '1';
-      const pgOnEnv = await hybridSearchCached(engine, qCache, { limit: 10, useCache: true, _embeddingOptedOut: true });
-      expect(pgOnEnv[0]?.slug).toBe('notes/pg-v3');
-      delete process.env.GBRAIN_SEARCH_SUPERSESSION_PROMOTE;
+      await withEnv({ GBRAIN_SEARCH_SUPERSESSION_PROMOTE: '1' }, async () => {
+        const pgOnEnv = await hybridSearchCached(engine, qCache, { limit: 10, useCache: true, _embeddingOptedOut: true });
+        expect(pgOnEnv[0]?.slug).toBe('notes/pg-v3');
+      });
 
       // 10 stale echoes + 1 reversal: before / after / change-history
       const stale = 'Quarterly pg-partner-88 rebate rate is 5% for enterprise accounts.';
@@ -272,8 +274,6 @@ run('GST-6937 Track B (Postgres 16 E2E + EXPLAIN plan proof)', () => {
       expect(pgGather.graphSlugs).not.toContain('notes/pg-old-2025');
       expect(pgGather.graphSlugs).not.toContain('notes/pg-fut-2026');
     } finally {
-      if (prevEnv === undefined) delete process.env.GBRAIN_SEARCH_SUPERSESSION_PROMOTE;
-      else process.env.GBRAIN_SEARCH_SUPERSESSION_PROMOTE = prevEnv;
       await engine.setConfig('search.supersession_promote', 'false');
     }
   });

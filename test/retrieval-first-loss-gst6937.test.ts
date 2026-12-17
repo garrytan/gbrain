@@ -26,6 +26,7 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { resetPgliteState } from './helpers/reset-pglite.ts';
+import { withEnv } from './helpers/with-env.ts';
 import { installFixtureChunks } from './helpers/page-projection.ts';
 import { hybridSearch, hybridSearchCached, _resetSupersedeProbeForTests } from '../src/core/search/hybrid.ts';
 import { runGather } from '../src/core/think/gather.ts';
@@ -638,9 +639,7 @@ describe('GST-6937 Arm 2 general first-loss regression suite', () => {
 
   test('9. Default-OFF invariance + clean non-superseded control (S5): zero promotion, zero echo collapse, zero tag overhead', async () => {
     await engine.executeRaw(`DELETE FROM config WHERE key = 'search.supersession_promote'`);
-    const prevEnv = process.env.GBRAIN_SEARCH_SUPERSESSION_PROMOTE;
-    delete process.env.GBRAIN_SEARCH_SUPERSESSION_PROMOTE;
-    try {
+    await withEnv({ GBRAIN_SEARCH_SUPERSESSION_PROMOTE: undefined }, async () => {
       await putSealedPage(
         'ops/clean-control',
         'Clean Control Policy',
@@ -690,9 +689,7 @@ describe('GST-6937 Arm 2 general first-loss regression suite', () => {
       expect(clean?.supersession_tag).toBeUndefined();
       expect(clean?.supersession_promoted_from).toBeUndefined();
       expect(formatSupersessionHeader(clean!)).toBeNull();
-    } finally {
-      if (prevEnv !== undefined) process.env.GBRAIN_SEARCH_SUPERSESSION_PROMOTE = prevEnv;
-    }
+    });
   });
 
   test('10. COO Ruling 259117000258445312: 10 stale repetitions + 1 reversal (before correction, after correction, asked about change)', async () => {
@@ -854,16 +851,14 @@ describe('GST-6937 Arm 2 general first-loss regression suite', () => {
   });
 
   test('12. COO Ruling 259119598612996096: cache isolation across OFF -> ON -> OFF via config and GBRAIN_SEARCH_SUPERSESSION_PROMOTE', async () => {
-    const prevEnv = process.env.GBRAIN_SEARCH_SUPERSESSION_PROMOTE;
-    delete process.env.GBRAIN_SEARCH_SUPERSESSION_PROMOTE;
-    try {
-      await putSealedPage('ops/cache-v1', 'Probe Anchor V1', 'Probe token sapphiretoken515 baseline.', { date: '2026-01-01T00:00:00Z' });
-      await putSealedPage('ops/cache-v2', 'Revision Two', 'Intermediate revision.', { date: '2026-01-05T00:00:00Z' });
-      await putSealedPage('ops/cache-v3', 'Revision Three', 'Active canonical guidance.', { date: '2026-01-10T00:00:00Z' });
-      await engine.addLink('ops/cache-v2', 'ops/cache-v1', '', 'supersedes', 'frontmatter', 'ops/cache-v2');
-      await engine.addLink('ops/cache-v3', 'ops/cache-v2', '', 'supersedes', 'frontmatter', 'ops/cache-v3');
+    await putSealedPage('ops/cache-v1', 'Probe Anchor V1', 'Probe token sapphiretoken515 baseline.', { date: '2026-01-01T00:00:00Z' });
+    await putSealedPage('ops/cache-v2', 'Revision Two', 'Intermediate revision.', { date: '2026-01-05T00:00:00Z' });
+    await putSealedPage('ops/cache-v3', 'Revision Three', 'Active canonical guidance.', { date: '2026-01-10T00:00:00Z' });
+    await engine.addLink('ops/cache-v2', 'ops/cache-v1', '', 'supersedes', 'frontmatter', 'ops/cache-v2');
+    await engine.addLink('ops/cache-v3', 'ops/cache-v2', '', 'supersedes', 'frontmatter', 'ops/cache-v3');
 
-      const q = 'sapphiretoken515 baseline';
+    const q = 'sapphiretoken515 baseline';
+    await withEnv({ GBRAIN_SEARCH_SUPERSESSION_PROMOTE: undefined }, async () => {
       // 1. Config OFF (default): populates sp=0 cache entry
       await engine.setConfig('search.supersession_promote', 'false');
       const off1 = await hybridSearchCached(engine, q, { limit: 5, useCache: true, _embeddingOptedOut: true });
@@ -874,21 +869,20 @@ describe('GST-6937 Arm 2 general first-loss regression suite', () => {
       const onConfig = await hybridSearchCached(engine, q, { limit: 5, useCache: true, _embeddingOptedOut: true });
       expect(onConfig[0]?.slug).toBe('ops/cache-v3');
       expect(onConfig[0]?.supersession_promoted_from).toBe('ops/cache-v1');
+    });
 
-      // 3. Toggle env OFF (overriding config true): MUST NOT reuse ON cache row -> returns baseline
-      process.env.GBRAIN_SEARCH_SUPERSESSION_PROMOTE = '0';
+    // 3. Toggle env OFF (overriding config true): MUST NOT reuse ON cache row -> returns baseline
+    await withEnv({ GBRAIN_SEARCH_SUPERSESSION_PROMOTE: '0' }, async () => {
       const offEnv = await hybridSearchCached(engine, q, { limit: 5, useCache: true, _embeddingOptedOut: true });
       expect(offEnv.some((r) => r.slug === 'ops/cache-v3')).toBe(false);
+    });
 
-      // 4. Toggle config OFF + env ON: MUST NOT reuse OFF cache row -> returns promoted cache-v3
-      await engine.setConfig('search.supersession_promote', 'false');
-      process.env.GBRAIN_SEARCH_SUPERSESSION_PROMOTE = '1';
+    // 4. Toggle config OFF + env ON: MUST NOT reuse OFF cache row -> returns promoted cache-v3
+    await engine.setConfig('search.supersession_promote', 'false');
+    await withEnv({ GBRAIN_SEARCH_SUPERSESSION_PROMOTE: '1' }, async () => {
       const onEnv = await hybridSearchCached(engine, q, { limit: 5, useCache: true, _embeddingOptedOut: true });
       expect(onEnv[0]?.slug).toBe('ops/cache-v3');
-    } finally {
-      if (prevEnv === undefined) delete process.env.GBRAIN_SEARCH_SUPERSESSION_PROMOTE;
-      else process.env.GBRAIN_SEARCH_SUPERSESSION_PROMOTE = prevEnv;
-    }
+    });
   });
 
   test('13. Opus 5.5 since + --anchor lower-bound fix: older anchor entity resolves and traverses into in-window neighbors while blocking future nodes', async () => {
