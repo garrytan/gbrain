@@ -97,7 +97,7 @@ async function resolveEffectiveLimit(ctx: OperationContext, p: Record<string, un
   const perCallMode = resolvePerCallMode(ctx, p.mode);
   const modeInput = await loadSearchModeConfig(ctx.engine);
   const resolved = resolveSearchMode({ mode: perCallMode ?? modeInput.mode, overrides: modeInput.overrides });
-  return (p.limit as number) || resolved.searchLimit;
+  return Math.floor(p.limit as number) || resolved.searchLimit;
 }
 
 // --- Search ---
@@ -747,7 +747,9 @@ const search: Operation = {
     const timings = new SearchTimings();
     const setup = <T>(work: () => Promise<T>) => timings.stage('setup', work);
     const queryText = p.query as string;
-    const limit = (p.limit as number) > 0 ? p.limit as number : 20;
+    // A whole number of rows: a fractional limit reached the keyword page's SQL LIMIT as `limit + 1` (22P02), and one
+    // under 1 returned no rows where 0 returns the default; it now reads as unset, as 0 and negative limits do (#9921).
+    const limit = Math.floor(p.limit as number) > 0 ? Math.floor(p.limit as number) : 20;
     const { dateBounds, cutoff } = resolveOpDateBounds(p);
     const paging = parseSearchPagingWithDates(ctx, p);
     const ops = parseAndValidateQueryOperators(queryText, 'search', { sourceId: typeof p.source_id === 'string' ? p.source_id : undefined });
@@ -1092,7 +1094,7 @@ const query: Operation = {
       // `(p.limit as number) || undefined` keeps 0 in that same "unset"
       // bucket rather than requesting a literal empty result — see the
       // `limit` param description above for why.
-      limit: (p.limit as number) || pagePlanHits(plan).limit,
+      limit: Math.floor(p.limit as number) || pagePlanHits(plan).limit,
       offset: (p.offset as number) || 0,
       excludePrivate,
       requireSafeChunks: ctx.remote !== false, decide: { remote: ctx.remote !== false, answerability: true },
