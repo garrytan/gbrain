@@ -82,7 +82,9 @@ export function gitWorktreeRootAndPrefix(dir: string): { toplevel: string; prefi
   if (res.error || res.status !== 0) return { toplevel: dir, prefix: '' };
   const toplevel = (res.stdout ?? '').trim();
   if (!toplevel) return { toplevel: dir, prefix: '' };
+  // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- normalizing git toplevel and caller dir for relative() prefix computation only
   let normTop = resolve(toplevel);
+  // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- normalizing git toplevel and caller dir for relative() prefix computation only
   let normDir = resolve(dir);
   try { normTop = realpathSync(normTop); normDir = realpathSync(normDir); } catch { /* fall back to resolved paths */ }
   const rel = relative(normTop, normDir).replace(/\\/g, '/').replace(/\/+$/, '');

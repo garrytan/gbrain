@@ -664,6 +664,7 @@ async function mirrorFiles(args: string[]) {
     prefix: basename(dir) + '/',
     file_count: uploaded,
   });
+  // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- dir is the local operator's CLI directory argument and '.supabase' is a constant marker filename
   atomicWriteFileSync(join(dir, '.supabase'), marker);
 
   console.log(`Mirrored ${uploaded} files. Marker written to ${dir}/.supabase`);
