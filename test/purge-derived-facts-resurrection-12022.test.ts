@@ -2792,11 +2792,12 @@ for (const backend of testBackends()) {
         params: { slug: SOURCE_A, purge: true, request_id: randomUUID(), expected_revision: snapA!.revision },
       });
 
-      const purgesForShared = await engine.executeRaw<{ fact_hash: string }>(
-        `SELECT fact_hash FROM fact_purges WHERE source_id = 'default' AND fact_hash = gbrain_fact_fingerprint($1)`,
+      const purgesForShared = await engine.executeRaw<{ subject: string }>(
+        `SELECT subject FROM fact_purges WHERE source_id = 'default' AND fact_hash = gbrain_fact_fingerprint($1) ORDER BY subject`,
         [DERIVED_CLAIM],
       );
-      expect(purgesForShared.length).toBe(0);
+      // TARGET_B (no surviving support) stays tombstoned while MEMBER_PAGE (surviving C support) is NOT tombstoned.
+      expect(purgesForShared.map(r => r.subject)).toEqual([TARGET_B]);
 
       await engine.executeRaw(
         `UPDATE needs_rederive SET marked_at = marked_at - interval '1 second' WHERE source_id = 'default' AND derived_table = 'facts'`,
@@ -2821,6 +2822,25 @@ for (const backend of testBackends()) {
         [MEMBER_PAGE, DERIVED_CLAIM],
       );
       expect(activeShared.length).toBe(1);
+
+      // Attempting to resurrect DERIVED_CLAIM onto TARGET_B (which has no surviving support) MUST stay blocked.
+      await submitPageMutation(ctx, {
+        operation: 'put_page',
+        params: {
+          slug: TARGET_B,
+          request_id: randomUUID(),
+          content: pageWithFacts('Acme Example', 'company', 'Resurrection probe.', [
+            fenceRow(1, DERIVED_CLAIM, { context: 'stale replay' }),
+            fenceRow(2, DIRECT_CLAIM, { context: 'owner note' }),
+          ]),
+        },
+      });
+      await runExtractFacts(engine, { sourceId: 'default', slugs: [TARGET_B], deferEmbedding: true });
+      const activeOnTargetB = await engine.executeRaw<{ id: number }>(
+        `SELECT id FROM facts WHERE source_id = 'default' AND source_markdown_slug = $1 AND fact = $2 AND expired_at IS NULL`,
+        [TARGET_B, DERIVED_CLAIM],
+      );
+      expect(activeOnTargetB.length).toBe(0);
     }, dbOpts), 120_000);
 
     test('Review R7: unmanaged bulk purgeExpired co-purging P1 and P2 preserves surviving multi-input duplicate claim', async () => {

@@ -509,12 +509,15 @@ function planDerivedFactTombstones(
   facts: readonly DerivedFactRow[],
   hasSurvivingInput: ReadonlySet<number>,
   collidingIds: ReadonlySet<number>,
+  excludeSlugs: ReadonlySet<string>,
+  deletedTargetSlugs: ReadonlySet<string>,
 ) {
   const survivingSupportKeys = new Set<string>();
   const survivingWildcardKeys = new Set<string>();
   for (const f of facts) {
     const id = Number(f.id);
     if (!hasSurvivingInput.has(id) && !collidingIds.has(id)) continue;
+    if (f.source_markdown_slug && (excludeSlugs.has(f.source_markdown_slug) || deletedTargetSlugs.has(f.source_markdown_slug))) continue;
     survivingWildcardKeys.add(`${f.visibility}\u0000${f.fact_hash}`);
     for (const subject of subjectsForDerivedFact(f)) {
       survivingSupportKeys.add(`${f.visibility}\u0000${subject}\u0000${f.fact_hash}`);
@@ -528,6 +531,7 @@ function planDerivedFactTombstones(
   const tombstonedKeySet = new Set<string>();
   const tombstonedFacts: DerivedTombstoneEntry[] = [];
   const tombstonedFactIds: number[] = [];
+  const tombstonedAnySubjectIds = new Set<number>();
   const suppressedBySurvivingSupport = new Set<number>();
   const tombstonedClaimsSet = new Set<string>();
   const tombstonedBySlug = new Map<string, Set<string>>();
@@ -535,18 +539,25 @@ function planDerivedFactTombstones(
     const id = Number(f.id);
     if (hasSurvivingInput.has(id) || collidingIds.has(id)) continue;
     const subjects = subjectsForDerivedFact(f);
-    if (subjects.some(subject => hasSurvivingSupport(f.visibility, subject, f.fact_hash))) {
+    const unsuppressedSubjects = subjects.filter(
+      subject => !hasSurvivingSupport(f.visibility, subject, f.fact_hash),
+    );
+    const pageSubjectSuppressed = !!f.source_markdown_slug && !unsuppressedSubjects.includes(f.source_markdown_slug);
+    if (!unsuppressedSubjects.length || pageSubjectSuppressed) {
       suppressedBySurvivingSupport.add(id);
-      continue;
     }
-    tombstonedFactIds.push(id);
-    tombstonedClaimsSet.add(f.fact);
-    if (f.source_markdown_slug) {
+    if (!unsuppressedSubjects.length) continue;
+    tombstonedAnySubjectIds.add(id);
+    if (unsuppressedSubjects.length === subjects.length) {
+      tombstonedFactIds.push(id);
+      tombstonedClaimsSet.add(f.fact);
+    }
+    if (f.source_markdown_slug && unsuppressedSubjects.includes(f.source_markdown_slug)) {
       let claims = tombstonedBySlug.get(f.source_markdown_slug);
       if (!claims) { claims = new Set(); tombstonedBySlug.set(f.source_markdown_slug, claims); }
       claims.add(f.fact);
     }
-    for (const subject of subjects) {
+    for (const subject of unsuppressedSubjects) {
       const k = `${f.visibility}\u0000${subject}\u0000${f.fact_hash}`;
       if (tombstonedKeySet.has(k)) continue;
       tombstonedKeySet.add(k);
@@ -558,6 +569,7 @@ function planDerivedFactTombstones(
     tombstonedKeySet,
     tombstonedFacts,
     tombstonedFactIds,
+    tombstonedAnySubjectIds,
     suppressedBySurvivingSupport,
     tombstonedClaimsSet,
     tombstonedBySlug,
@@ -655,10 +667,11 @@ export async function scrubDerivedPageFacts(
     tombstonedKeySet,
     tombstonedFacts,
     tombstonedFactIds,
+    tombstonedAnySubjectIds,
     suppressedBySurvivingSupport,
     tombstonedClaimsSet,
     tombstonedBySlug,
-  } = planDerivedFactTombstones(facts, hasSurvivingInput, collidingIds);
+  } = planDerivedFactTombstones(facts, hasSurvivingInput, collidingIds, opts.excludeSlugs, deletedTargetSlugs);
   await insertDerivedFactPurges(tx, opts, tombstonedFacts);
 
   const detachedRows = await tx.executeRaw<{ id: number }>(
@@ -672,7 +685,6 @@ export async function scrubDerivedPageFacts(
   const detachedFactIds = detachedRows.map(r => Number(r.id));
 
   const factsBySlug = new Map<string, DerivedFactRow[]>();
-  const tombstonedIdSet = new Set(tombstonedFactIds);
   const scrubbedBySlug: Record<string, ScrubbedFactMarker[]> = {};
   const strippedRows: Record<string, StrippedFenceRow[]> = {};
   for (const f of facts) {
@@ -680,7 +692,7 @@ export async function scrubDerivedPageFacts(
     const list = factsBySlug.get(f.source_markdown_slug) ?? [];
     list.push(f);
     factsBySlug.set(f.source_markdown_slug, list);
-    const tombstoned = tombstonedIdSet.has(Number(f.id));
+    const tombstoned = tombstonedBySlug.get(f.source_markdown_slug)?.has(f.fact) === true;
     const rowNum = f.row_num == null ? null : Number(f.row_num);
     const markers = scrubbedBySlug[f.source_markdown_slug] ?? [];
     markers.push({ rowNum, claim: f.fact, visibility: f.visibility, tombstoned });
@@ -712,7 +724,7 @@ export async function scrubDerivedPageFacts(
           const matched = candidates.find(df => df.fact === row.claim);
           if (!matched) return true;
           const id = Number(matched.id);
-          if (tombstonedIdSet.has(id) && row.visibility && row.visibility !== matched.visibility) {
+          if (tombstonedAnySubjectIds.has(id) && row.visibility && row.visibility !== matched.visibility) {
             let rec = widenedByFactId.get(id);
             if (!rec) { rec = { fact: matched, visibilities: new Set() }; widenedByFactId.set(id, rec); }
             rec.visibilities.add(row.visibility);
