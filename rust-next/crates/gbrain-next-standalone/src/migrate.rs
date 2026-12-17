@@ -734,7 +734,8 @@ pub fn migrate_from_pglite(
         req.aliases.clone_from(&pg.aliases);
         req.extra_links.clone_from(&pg.links);
         req.updated_at_us = Some(pg.effective_date_us);
-        req.policy_key = (!pg.parse_body_acl).then(|| pg.policy.clone());
+        let pk = (!pg.parse_body_acl).then(|| pg.policy.clone());
+        req.policy_key = pk;
         req.ignore_body_frontmatter = !pg.parse_body_acl;
         req.member_owner_id = pg.member_owner_id.as_ref().map(|m| m.as_str().to_owned());
         local.put_page(req)?;

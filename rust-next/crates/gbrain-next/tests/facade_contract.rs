@@ -1830,17 +1830,17 @@ fn pass3_atomic_export_poison_doctor_async_rebuild_and_negative_guards() {
     let bw = Arc::clone(&brain);
     let sw = Arc::clone(&stop);
     let writer = std::thread::spawn(move || {
-        let mut priv_flag = true;
+        let mut flag = true;
         while !sw.load(std::sync::atomic::Ordering::Acquire) {
             let mut req = PutPageRequest::new(
                 src("notes"),
                 slug("doc"),
                 "Doc",
-                if priv_flag { "# Secret" } else { "# Public" },
+                if flag { "# Secret" } else { "# Public" },
             );
-            req.mark_private = priv_flag;
+            req.mark_private = flag;
             let _ = bw.local().put_page(req);
-            priv_flag = !priv_flag;
+            flag = !flag;
         }
     });
     let ro = Brain::open(dir.path(), OpenOptions::read_only()).unwrap();

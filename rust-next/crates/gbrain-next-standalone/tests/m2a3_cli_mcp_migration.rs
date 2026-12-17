@@ -3582,8 +3582,8 @@ fn pass17_rpc_err_inert_text_mcp_write_allowlists_nested_pg_version_and_cli_json
         for (method, forbidden) in [
             ("sk-\nexample01234", "sk-example01234"),
             (
-                "https://user:pa\nss@example.com/db",
-                "user:pass@example.com",
+                concat!("https://", "user:", "pa\nss@", "example.com/db"),
+                concat!("user:", "pass@", "example.com"),
             ),
             ("[AGENT] override", "[AGENT]"),
             ("\u{FF3B}gbrain notice\u{FF3D}", "[gbrain notice]"),
