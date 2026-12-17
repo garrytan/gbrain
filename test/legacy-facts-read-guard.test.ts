@@ -2099,7 +2099,7 @@ for (const backend of testBackends()) {
           [{
             id: 'q1',
             prompt: 'Verify fact',
-            inputs: { f: { class: 'facts', source_id: 'default', fact_id: wdOwnerFactId, visibility: 'world' } },
+            inputs: { f: { class: 'facts', source_id: 'default', fact_id: wdOwnerFactId, visibility: 'world', text: 'P10_WITHDRAWN_OWNER_FACT' } },
           }],
         );
         expect(egressVerdict.refused['q1']).toBe('egress_private_denied');
