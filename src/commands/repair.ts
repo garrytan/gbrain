@@ -17,6 +17,7 @@
  * so it is parsed here and dispatched before the kind check.
  */
 import type { BrainEngine } from '../core/engine.ts';
+import { wasPreviewApprovalSuppressed } from '../core/read-only-engine.ts';
 import { setCliExitVerdict } from '../core/cli-force-exit.ts';
 import { clearHealthMemo } from '../core/health-memo.ts';
 import { OperationError, opError } from '../core/ops/contract.ts';
@@ -777,12 +778,16 @@ export async function runRepairCommand(engine: BrainEngine, args: string[]): Pro
     ...(apply ? { stop: stop.signal, recordDatabaseStops: true } : {}) })).finally(() => releaseSignals?.());
   if (apply) clearHealthMemo(engine);
   const paidKinds = results.filter(r => r.paid).map(r => r.kind);
+  const approvalSuppressed = !apply && wasPreviewApprovalSuppressed(engine);
+  const approvalNote = '--dry-run did not persist an approval set; re-run without --dry-run before running --apply --expect <hash>.';
   if (json) {
     console.log(JSON.stringify({ scope, mode: apply ? 'apply' : 'dry_run', results, paid_kinds: paidKinds,
+      ...(approvalSuppressed ? { approval_persisted: false, approval_note: approvalNote } : {}),
       ...(explicitKindsNotRun.length ? { explicit_kinds: explicitKindsNotRun } : {}) }, null, 2));
   } else {
     console.log(`Scope: brain ${scope.brain_id}; sources ${scope.source_ids.join(', ') || '(none)'}`);
     for (const result of results) console.log(renderRepairResult(result, { diff }));
+    if (approvalSuppressed) console.log(`Note: ${approvalNote}`);
     const embedKinds = results.filter(r => repairMayEmbed(repairSpec(r.kind), noEmbed)).map(r => r.kind);
     if (!apply && embedKinds.length) console.log(`Kinds that may queue paid embeddings: ${embedKinds.join(', ')} (pass --no-embed to skip; `
       + 'page-write kinds are re-embedded by their publication either way; cap spend with gbrain doctor --remediate --yes --include-repairs --max-usd <n> --expect <plan_hash> from gbrain doctor --remediation-plan --json).');

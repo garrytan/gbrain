@@ -2700,13 +2700,13 @@ async function connectMountEngine(brainId: string, opts?: EngineConnectOptions):
     configureGateway(buildGatewayConfig(config));
   }
   const { loadRegistry } = await import('../core/brain-registry.ts'); const registry = loadRegistry(); const cap = (process.argv.includes('--no-retry-connect') || process.env.GBRAIN_NO_RETRY_CONNECT === '1') ? 0 : opts?.liveServeWaitMs;
-  const handle = await retryOnLiveServeLock((ms) => registry.getBrain(brainId, cap === undefined ? undefined : { closingWaitCapMs: ms }), cap ?? 0);
+  const handle = await retryOnLiveServeLock((ms) => registry.getBrain(brainId, { ...(cap === undefined ? {} : { closingWaitCapMs: ms }), ...(opts?.readOnly ? { readOnly: true } : {}) }), cap ?? 0);
   activeBrainId = brainId;
   // Fixup (PR #4186): mark this specific engine as a mount engine so
   // makeContext's DB-plane fallback (see MOUNT_ENGINES above) never re-merges
   // a mount's config into the caller's context, regardless of what other
   // engine — host or another mount — this process may also be holding.
-  const out = opts?.readOnly ? createReadOnlyEngine(handle.engine, 'mount:read_only') : handle.engine;
+  const out = opts?.readOnly ? createReadOnlyEngine(handle.engine, 'mount:read_only', opts.allowPreviewApprovalWrite ? { allowPreviewApprovalWrite: true } : undefined) : handle.engine;
   MOUNT_ENGINES.add(out); SELECTED_CONFIG_BY_ENGINE.set(out, handle.config); return out;
 }
 

@@ -65,9 +65,12 @@ export function isCliReadOnlyConnect(
     return true;
   }
 
-  // `gbrain repair --dry-run` / `--preview` is handled by hasCliPreviewOrDryRunFlag above;
-  // bare `gbrain repair` (without --apply) stays probeOnly (no startup migrations) while
-  // allowing ENG-O1 saveApprovedSet so `--apply --expect <hash>` remains functional.
+  // `gbrain repair --dry-run` / `--preview` is handled by hasCliPreviewOrDryRunFlag above (strict zero-write).
+  // Bare `gbrain repair` (without --apply) is also read-only confined, with the single narrow ENG-O1
+  // `allowPreviewApprovalWrite` boundary set in withCliReadOnlyConnectOpts so `--apply --expect <hash>` works.
+  if (command === 'repair' && !scoped.includes('--apply')) {
+    return true;
+  }
 
   if (
     (command === 'migrate' || command === 'reindex' || command === 'retrieval-upgrade' || command === 'maintain' || command === 'storage') &&
@@ -87,19 +90,18 @@ export function isCliReadOnlyConnect(
   return false;
 }
 
-export function withCliReadOnlyConnectOpts<T extends { readOnly?: boolean; probeOnly?: boolean }>(
+export function withCliReadOnlyConnectOpts<T extends { readOnly?: boolean; probeOnly?: boolean; allowPreviewApprovalWrite?: boolean }>(
   opts: T | undefined,
   command: string,
   args: readonly string[],
   rawDryRun?: boolean,
   engineKind?: EngineKind,
 ): T | undefined {
-  if (opts?.readOnly === true || isCliReadOnlyConnect(command, args, { rawDryRun, engineKind })) {
-    return { ...(opts as T), readOnly: true, probeOnly: true };
-  }
   const scoped = argsBeforeSeparator(args);
-  if (command === 'repair' && !scoped.includes('--apply')) {
-    return { ...(opts as T), probeOnly: true };
+  const explicitDryRun = Boolean(rawDryRun) || hasCliPreviewOrDryRunFlag(scoped);
+  if (opts?.readOnly === true || isCliReadOnlyConnect(command, args, { rawDryRun, engineKind })) {
+    const allowPreviewApprovalWrite = opts?.allowPreviewApprovalWrite ?? (command === 'repair' && !scoped.includes('--apply') && !explicitDryRun);
+    return { ...(opts as T), readOnly: true, probeOnly: true, ...(allowPreviewApprovalWrite ? { allowPreviewApprovalWrite: true } : {}) };
   }
   return opts;
 }

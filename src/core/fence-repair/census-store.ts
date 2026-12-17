@@ -89,14 +89,39 @@ export interface ScanRecord {
 const candidateFingerprint = (sourceId: string, incarnation: string, key: string) => `${sourceId}:${incarnation}:${key}`;
 const scanFingerprint = (sourceId: string, incarnation: string) => `${sourceId}:${incarnation}`;
 
+interface ReadOnlyCensusOverlay {
+  scans: Map<string, ScanRecord>;
+  upserts: Map<string, { sourceId: string; incarnation: string; key: string; page?: PageFinding; file?: FileFinding }>;
+  cleared: Map<string, Set<'page' | 'file'>>;
+}
+
+const readOnlyOverlays = new WeakMap<object, ReadOnlyCensusOverlay>();
+
+function overlayFor(engine: Exec): ReadOnlyCensusOverlay | null {
+  if (!isReadOnlyEngine(engine)) return null;
+  let overlay = readOnlyOverlays.get(engine);
+  if (!overlay) {
+    overlay = { scans: new Map(), upserts: new Map(), cleared: new Map() };
+    readOnlyOverlays.set(engine, overlay);
+  }
+  return overlay;
+}
+
 export async function readScanRecord(engine: Exec, sourceId: string, incarnation: string): Promise<ScanRecord | null> {
+  const fp = scanFingerprint(sourceId, incarnation);
+  const overlay = overlayFor(engine);
+  if (overlay?.scans.has(fp)) return structuredClone(overlay.scans.get(fp)!);
   const [row] = await engine.executeRaw<{ record: ScanRecord }>('SELECT completed_keys->0 AS record FROM op_checkpoints WHERE op=$1 AND fingerprint=$2',
-    [FENCE_SCAN_OP, scanFingerprint(sourceId, incarnation)]);
+    [FENCE_SCAN_OP, fp]);
   return row?.record ?? null;
 }
 
 export async function writeScanRecord(engine: Exec, record: ScanRecord): Promise<void> {
-  if (isReadOnlyEngine(engine)) return;
+  const overlay = overlayFor(engine);
+  if (overlay) {
+    overlay.scans.set(scanFingerprint(record.source_id, record.incarnation), structuredClone(record));
+    return;
+  }
   await engine.executeRaw(`INSERT INTO op_checkpoints(op,fingerprint,completed_keys,updated_at) VALUES($1,$2,$3::text::jsonb,now())
     ON CONFLICT(op,fingerprint) DO UPDATE SET completed_keys=EXCLUDED.completed_keys,updated_at=now()`,
   [FENCE_SCAN_OP, scanFingerprint(record.source_id, record.incarnation), JSON.stringify([record])]);
@@ -105,7 +130,16 @@ export async function writeScanRecord(engine: Exec, record: ScanRecord): Promise
 /** Stores one judged part (`page` or `file`) of a candidate, keeping the other part. */
 export async function upsertCandidatePart(engine: Exec, ids: { sourceId: string; incarnation: string; key: string },
   part: 'page' | 'file', finding: PageFinding | FileFinding): Promise<void> {
-  if (isReadOnlyEngine(engine)) return;
+  const overlay = overlayFor(engine);
+  if (overlay) {
+    const fp = candidateFingerprint(ids.sourceId, ids.incarnation, ids.key);
+    const cur = overlay.upserts.get(fp) ?? { sourceId: ids.sourceId, incarnation: ids.incarnation, key: ids.key };
+    if (part === 'page') cur.page = structuredClone(finding) as PageFinding;
+    else cur.file = structuredClone(finding) as FileFinding;
+    overlay.upserts.set(fp, cur);
+    overlay.cleared.get(fp)?.delete(part);
+    return;
+  }
   await engine.executeRaw(`INSERT INTO op_checkpoints(op,fingerprint,completed_keys,updated_at)
       VALUES($1,$2,jsonb_build_array(jsonb_build_object('version',1,'source_id',$3::text,'incarnation',$4::text,'key',$5::text,$6::text,$7::text::jsonb)),now())
     ON CONFLICT(op,fingerprint) DO UPDATE SET completed_keys=jsonb_build_array((op_checkpoints.completed_keys->0)||jsonb_build_object($6::text,$7::text::jsonb)),updated_at=now()`,
@@ -114,7 +148,23 @@ export async function upsertCandidatePart(engine: Exec, ids: { sourceId: string;
 
 /** Drops the `part` of these candidates (they judged clean); a candidate with no part left is deleted. */
 export async function clearCandidateParts(engine: Exec, ids: { sourceId: string; incarnation: string }, part: 'page' | 'file', keys: readonly string[]): Promise<void> {
-  if (!keys.length || isReadOnlyEngine(engine)) return;
+  if (!keys.length) return;
+  const overlay = overlayFor(engine);
+  if (overlay) {
+    for (const key of keys) {
+      const fp = candidateFingerprint(ids.sourceId, ids.incarnation, key);
+      let set = overlay.cleared.get(fp);
+      if (!set) { set = new Set(); overlay.cleared.set(fp, set); }
+      set.add(part);
+      const cur = overlay.upserts.get(fp);
+      if (cur) {
+        if (part === 'page') delete cur.page;
+        else delete cur.file;
+        if (!cur.page && !cur.file) overlay.upserts.delete(fp);
+      }
+    }
+    return;
+  }
   const fingerprints = keys.map(key => candidateFingerprint(ids.sourceId, ids.incarnation, key));
   const other = part === 'page' ? 'file' : 'page';
   await engine.executeRaw(`DELETE FROM op_checkpoints WHERE op=$1 AND fingerprint=ANY($2::text[]) AND (completed_keys->0->$3::text) IS NULL`,
@@ -128,7 +178,36 @@ export async function readCandidateRecords(engine: Exec, sourceIds?: readonly st
   const rows = await engine.executeRaw<{ record: CandidateRecord }>(`SELECT c.completed_keys->0 AS record FROM op_checkpoints c
     JOIN sources s ON s.id=c.completed_keys->0->>'source_id' AND s.incarnation::text=c.completed_keys->0->>'incarnation'
     WHERE c.op=$1 AND ($2::text[] IS NULL OR s.id=ANY($2::text[])) ORDER BY c.fingerprint`, [FENCE_CANDIDATE_OP, sourceIds ? [...sourceIds] : null]);
-  return rows.map(row => row.record);
+  const overlay = overlayFor(engine);
+  if (!overlay || (overlay.upserts.size === 0 && overlay.cleared.size === 0)) {
+    return rows.map(row => row.record);
+  }
+  const liveIncarnations = new Map<string, string>();
+  if (overlay.upserts.size > 0) {
+    const srcRows = await engine.executeRaw<{ id: string; incarnation: string }>(
+      'SELECT id, incarnation::text AS incarnation FROM sources WHERE ($1::text[] IS NULL OR id = ANY($1::text[]))',
+      [sourceIds ? [...sourceIds] : null],
+    );
+    for (const s of srcRows) liveIncarnations.set(s.id, s.incarnation);
+  }
+  const merged = new Map<string, CandidateRecord>();
+  for (const { record } of rows) {
+    const fp = candidateFingerprint(record.source_id, record.incarnation, record.key);
+    const copy: CandidateRecord = structuredClone(record);
+    const cleared = overlay.cleared.get(fp);
+    if (cleared?.has('page')) delete copy.page;
+    if (cleared?.has('file')) delete copy.file;
+    if (copy.page || copy.file) merged.set(fp, copy);
+  }
+  for (const [fp, entry] of overlay.upserts) {
+    if (sourceIds && !sourceIds.includes(entry.sourceId)) continue;
+    if (liveIncarnations.get(entry.sourceId) !== entry.incarnation) continue;
+    const existing = merged.get(fp) ?? { version: 1 as const, source_id: entry.sourceId, incarnation: entry.incarnation, key: entry.key };
+    if (entry.page) existing.page = structuredClone(entry.page);
+    if (entry.file) existing.file = structuredClone(entry.file);
+    if (existing.page || existing.file) merged.set(fp, existing);
+  }
+  return [...merged.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([, rec]) => rec);
 }
 
 /** One trend row: files or pages Tier 1 normalized, by fix class and by writer. */

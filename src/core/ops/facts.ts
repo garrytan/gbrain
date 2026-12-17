@@ -1108,12 +1108,12 @@ const delta: Operation = {
           inputs: [{ name: 'since', how: 'the ISO 8601 time to read changes from, e.g. 24 hours ago' }],
           consent: [], actor: 'agent', requires_exclusive: false, why: 'Reads the changes before this session started without moving its cursor.', docs: DELTA_REPLAY_DOCS },
       });
-      if (!wrote.ok) emitIncomplete('session_state', bumpLocalDegraded(sourceId, clientId, sessionId, true));
+      if (!wrote.ok && wrote.error !== 'read_only') emitIncomplete('session_state', bumpLocalDegraded(sourceId, clientId, sessionId, true));
       return {
         protocol_version: MEMORY_VERBS_VERSION,
         since: now, pages: [], facts: [], threads: [], text: '', has_more: false,
         next_cursor: { since: now, slug: '', cursor: cur.encodeDeltaCursor(first) },
-        ...(wrote.ok ? {} : { degraded_reason: 'session_state' }),
+        ...(!wrote.ok && wrote.error !== 'read_only' ? { degraded_reason: 'session_state' } : {}),
         ...(budgetTokens !== null ? { budget_tokens: budgetTokens, budget_used: 0, dropped_count: 0 } : {}),
         ...(p.beliefs === true ? { beliefs: { source_id: sourceId, since: now, until: now, coverage_from: null, changes: [], truncated: false } } : {}),
       };
@@ -1233,8 +1233,8 @@ const delta: Operation = {
         factsCursor: { at: factsNext.at, id: factsNext.id },
         degradedWakes: incomplete ? 'increment' : 'reset',
       });
-      if (!wrote.ok) degradedReason = degradedReason ? `${degradedReason},session_state` : 'session_state';
-      const consecutive = wrote.ok ? (bumpLocalDegraded(sourceId, clientId, sessionId, false), wrote.degradedWakes) : bumpLocalDegraded(sourceId, clientId, sessionId, true);
+      if (!wrote.ok && wrote.error !== 'read_only') degradedReason = degradedReason ? `${degradedReason},session_state` : 'session_state';
+      const consecutive = wrote.ok ? (bumpLocalDegraded(sourceId, clientId, sessionId, false), wrote.degradedWakes) : wrote.error === 'read_only' ? 1 : bumpLocalDegraded(sourceId, clientId, sessionId, true);
       if (degradedReason) emitIncomplete(degradedReason, consecutive);
     } else if (degradedReason) {
       emitIncomplete(degradedReason, 1);

@@ -469,9 +469,12 @@ export async function submitPurgeFactMutation(ctx: OperationContext, params: Rec
   assertPersistenceAccepting(ctx.engine);
   const dryRun = ctx.dryRun === true || params.dry_run === true;
   if (params.status === true) {
-    await initializeLocalPersistence(ctx);
     const requestId = parseWriteRequestId(params.request_id);
     if (!requestId) throw opError('invalid_params', '--status needs --request-id.', 'Pass the request id the purge printed with --request-id, together with --status.');
+    if (dryRun) {
+      return { dry_run: true, action: 'purge_fact', status: true, request_id: requestId, would_continue: params.continue === true };
+    }
+    await initializeLocalPersistence(ctx);
     return purgeStatus(ctx, requestId, params.continue === true);
   }
   const sourceIdForMatch = typeof params.source_id === 'string' ? params.source_id : ctx.sourceId ?? 'default';

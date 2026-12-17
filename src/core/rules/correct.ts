@@ -665,14 +665,13 @@ export async function runCorrect(ctx: OperationContext, p: Record<string, unknow
       'Pass scope team, or call with a credential bound to one member.');
   }
   if (ctx.dryRun) {
-    if (ctx.auth?.principal) {
-      try {
-        await refuseGuestSourceWrite(ctx.engine, input.source_id, () => Promise.resolve(ctx.auth!.principal!), 'correct');
-      } catch (e) {
-        if (codeOf(e) !== 'source_writer_restricted' && codeOf(e) !== 'guest_page_immutable') throw e;
-        throw opError('correct_guest_refused', `Source ${input.source_id} is a guest source; a guest cannot save standing rules or correct facts there. Nothing was written.`,
-          'Tell the user what should be corrected; the brain\'s owner saves the rule.', { detail: codeOf(e) });
-      }
+    try {
+      const dryPrincipal = ctx.auth?.principal ?? { kind: (remote ? 'local_stdio' : 'local_cli') as 'local_stdio' | 'local_cli', id: '' };
+      await refuseGuestSourceWrite(ctx.engine, input.source_id, () => Promise.resolve(dryPrincipal), 'correct');
+    } catch (e) {
+      if (codeOf(e) !== 'source_writer_restricted' && codeOf(e) !== 'guest_page_immutable') throw e;
+      throw opError('correct_guest_refused', `Source ${input.source_id} is a guest source; a guest cannot save standing rules or correct facts there. Nothing was written.`,
+        'Tell the user what should be corrected; the brain\'s owner saves the rule.', { detail: codeOf(e) });
     }
     const entity = input.fact_id
       ? await factEntity(ctx, input.fact_id, input.source_id, input.entity, remote ? { member: author.member, withdraw: !input.corrected_fact, owner: ownerSpeaksForItself(ctx) } : null)

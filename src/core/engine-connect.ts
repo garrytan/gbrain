@@ -62,6 +62,8 @@ export interface EngineConnectOptions {
   probeOnly?: boolean;
   /** Preview, dry-run, or read-only mode: implies probeOnly and wraps the engine in a fail-closed read-only proxy. */
   readOnly?: boolean;
+  /** Narrow ENG-O1 boundary for bare repair previews: permits only saveApprovedSet on a read-only engine. */
+  allowPreviewApprovalWrite?: boolean;
   /**
    * The process runs one read-scope operation and exits: sizes PGLite's buffer pool (see above), reads the
    * config table once for the whole startup (each key read is a round trip behind a remote pooler, #7147;
@@ -725,7 +727,7 @@ export async function connectEngineForServe(hooks: EngineConnectHooks, opts: Eng
     throw e;
   }
   if (readOnly) {
-    const guarded = createReadOnlyEngine(engine, 'connect:read_only');
+    const guarded = createReadOnlyEngine(engine, 'connect:read_only', opts.allowPreviewApprovalWrite ? { allowPreviewApprovalWrite: true } : undefined);
     hooks.SELECTED_CONFIG_BY_ENGINE.set(guarded, config);
     return guarded;
   }

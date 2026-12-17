@@ -17,6 +17,8 @@ import { registerEngineView, viewedEngine } from './persistence/switches.ts';
 
 const READ_ONLY_MARKER = Symbol.for('gbrain.readOnlyEngine');
 const READ_ONLY_UNWRAP = Symbol.for('gbrain.readOnlyEngine.unwrap');
+const READ_ONLY_ALLOW_PREVIEW_APPROVAL = Symbol.for('gbrain.readOnlyEngine.allowPreviewApprovalWrite');
+const suppressedPreviewApprovals = new WeakSet<object>();
 
 export type ReadOnlyMemberClass =
   | 'read'
@@ -30,6 +32,12 @@ export type ReadOnlyMemberClass =
 export interface ReadOnlyEngineOptions {
   /** Optional observer invoked immediately before throwing ReadOnlyEngineViolationError. */
   onViolation?: (err: ReadOnlyEngineViolationError) => void;
+  /**
+   * Narrow ENG-O1 boundary for bare `gbrain repair` previews (without --dry-run/--preview):
+   * keeps the engine fully read-only for all callers while allowing `saveApprovedSet` alone
+   * to persist its `repair-approval` checkpoint so `--apply --expect <hash>` succeeds.
+   */
+  allowPreviewApprovalWrite?: boolean;
 }
 
 export class ReadOnlyEngineViolationError extends Error {
@@ -120,21 +128,52 @@ const BLOCKED_READ_EXCEPTIONS: ReadonlySet<string> = new Set([
   'lockLegacyAccessTokens',
   'lockPurgeSource',
   'readCredentialBindingForUpdate',
+  'issueOauthTokens',
+  'readSharedSkillCatalogIdentity',
+  'readNoopEmbeddingCandidates',
+  'searchRead',
+  'readTransaction',
+  'readSourceArchivedForShare',
+  'readWorktreeAdmission',
+  'listFenceFactRows',
+  'listHeldRows',
+  'listGuardedTakeRows',
+  'listPageGitEffectsForStrip',
+  'listHostConsumerRows',
 ]);
 
-/** Parameterized read facade methods that acquire row locks when passed a truthy lock arg/option. */
-const LOCK_OPTION_READ_MEMBERS: ReadonlySet<string> = new Set([
-  'readSourceMembership',
-  'readScopeSourceConfigs',
-  'getDecideProposal',
-  'getDecideReviewProposal',
-  'readAccessTokenReceiptGrant',
-  'readOAuthClientReceiptGrant',
-  'readAccessTokenMemberGrant',
-  'readLocalWriterRow',
-  'readOAuthClientWriteGrant',
-  'readAccessTokenWriteGrant',
-]);
+const isTruthyLockOpt = (val: unknown): boolean => {
+  if (val === undefined || val === null || val === false || val === 'none') return false;
+  if (typeof val === 'object') {
+    const lock = (val as { lock?: unknown }).lock;
+    return Boolean(lock) && lock !== 'none';
+  }
+  return Boolean(val);
+};
+
+/**
+ * Per-method predicates returning true when a parameterized read facade call
+ * would acquire a row lock or mutate transaction/planner state.
+ */
+const CONDITIONAL_LOCK_READ_CHECKS: Readonly<Record<string, (args: readonly unknown[]) => boolean>> = {
+  readAccessTokenMemberGrant: (args) => (args[1] as { lock?: boolean } | undefined)?.lock !== false,
+  readOAuthClientReceiptGrant: (args) => isTruthyLockOpt(args[1]),
+  readAccessTokenReceiptGrant: (args) => isTruthyLockOpt(args[1]),
+  readOAuthClientWriteGrant: (args) => isTruthyLockOpt(args[1]),
+  readAccessTokenWriteGrant: (args) => isTruthyLockOpt(args[1]),
+  readLocalWriterRow: (args) => isTruthyLockOpt(args[1]),
+  readSourceMembership: (args) => isTruthyLockOpt(args[1]),
+  readSourceState: (args) => isTruthyLockOpt(args[1]),
+  readScopeSourceConfigs: (args) => isTruthyLockOpt(args[1]),
+  getDecideProposal: (args) => Boolean(args[1]),
+  getDecideReviewProposal: (args) => Boolean(args[1]),
+  getTrustProposal: (args) => Boolean(args[1]),
+  readLiveStoredBody: (args) => Boolean(args[2]),
+  readFactWithdrawalClaim: (args) => isTruthyLockOpt(args[0]),
+  readReplacementTarget: (args) => isTruthyLockOpt(args[0]),
+  readWriterAdminState: (args) => isTruthyLockOpt(args[0]),
+  readLedgerSource: (args) => Boolean((args[1] as { batch?: unknown } | undefined)?.batch),
+};
 
 const ALLOWED_READ_SQL_LEADS: ReadonlySet<string> = new Set([
   'SELECT',
@@ -247,7 +286,7 @@ export function assertReadOnlySql(sql: string, member: string, reason: string): 
     if (first.text !== '(' && !ALLOWED_READ_SQL_LEADS.has(lead)) {
       throw new ReadOnlyEngineViolationError(member, reason, 'disallowed statement: ' + (lead || first.text));
     }
-    if (lead === 'EXPLAIN' && toks.some(t => tokKw(t) === 'ANALYZE')) {
+    if (lead === 'EXPLAIN' && toks.some(t => { const kw = tokKw(t); return kw === 'ANALYZE' || kw === 'ANALYSE'; })) {
       throw new ReadOnlyEngineViolationError(member, reason, 'EXPLAIN ANALYZE is disallowed in read-only mode');
     }
     if (lead === 'SET' && !isAllowedReadOnlySet(toks)) {
@@ -265,7 +304,7 @@ export function classifyReadOnlyEngineMember(name: string): ReadOnlyMemberClass 
   if (name === 'withReservedConnection') return 'reserved';
   if (name === 'keywordBoundedRead') return 'keyword_read';
   if (SAFE_LIFECYCLE_MEMBERS.has(name)) return 'lifecycle';
-  if (BLOCKED_READ_EXCEPTIONS.has(name) || /ForUpdate$/.test(name)) return 'blocked';
+  if (BLOCKED_READ_EXCEPTIONS.has(name) || /For(?:Update|Share)$/.test(name)) return 'blocked';
 
   const kind = memberKind(name);
   if (kind === 'raw') return 'raw';
@@ -273,14 +312,14 @@ export function classifyReadOnlyEngineMember(name: string): ReadOnlyMemberClass 
   return 'blocked';
 }
 
-function hasTruthyLockArg(args: readonly unknown[]): boolean {
-  const second = args[1];
-  if (second === undefined || second === null || second === false || second === 'none') return false;
-  if (typeof second === 'object') {
-    const lock = (second as { lock?: unknown }).lock;
-    return Boolean(lock) && lock !== 'none';
+function hasGetterDescriptor(target: object, prop: string): boolean {
+  let obj: object | null = target;
+  while (obj && obj !== Object.prototype) {
+    const desc = Object.getOwnPropertyDescriptor(obj, prop);
+    if (desc) return typeof desc.get === 'function';
+    obj = Object.getPrototypeOf(obj);
   }
-  return Boolean(second);
+  return false;
 }
 
 function wrapReadOnlyConnectionManager(
@@ -305,6 +344,18 @@ function wrapReadOnlyConnectionManager(
 
 export function isReadOnlyEngine(engine: unknown): boolean {
   return typeof engine === 'object' && engine !== null && (engine as Record<symbol, unknown>)[READ_ONLY_MARKER] === true;
+}
+
+export function allowsPreviewApprovalWrite(engine: unknown): boolean {
+  return typeof engine === 'object' && engine !== null && (engine as Record<symbol, unknown>)[READ_ONLY_ALLOW_PREVIEW_APPROVAL] === true;
+}
+
+export function notePreviewApprovalSuppressed(engine: unknown): void {
+  if (typeof engine === 'object' && engine !== null) suppressedPreviewApprovals.add(engine);
+}
+
+export function wasPreviewApprovalSuppressed(engine: unknown): boolean {
+  return typeof engine === 'object' && engine !== null && suppressedPreviewApprovals.has(engine);
 }
 
 export function unwrapReadOnlyEngine(engine: BrainEngine): BrainEngine {
@@ -390,13 +441,15 @@ export function createReadOnlyEngine(
   reason: string,
   opts?: ReadOnlyEngineOptions,
 ): BrainEngine {
-  if (isReadOnlyEngine(engine) && !opts?.onViolation) return engine;
+  const allowApproval = opts?.allowPreviewApprovalWrite === true;
+  if (isReadOnlyEngine(engine) && !opts?.onViolation && allowsPreviewApprovalWrite(engine) === allowApproval) return engine;
   const base = unwrapReadOnlyEngine(engine);
 
   const proxy = new Proxy(engine, {
     get(target, prop) {
       if (prop === READ_ONLY_MARKER) return true;
       if (prop === READ_ONLY_UNWRAP) return base;
+      if (prop === READ_ONLY_ALLOW_PREVIEW_APPROVAL) return allowApproval;
       if (prop === 'then') return undefined;
       if (typeof prop === 'symbol') return Reflect.get(target, prop, target);
 
@@ -416,9 +469,19 @@ export function createReadOnlyEngine(
         };
       }
 
+      if (prop === 'beginSnapshotRead') {
+        const fn = Reflect.get(target, prop, target);
+        if (typeof fn !== 'function') return fn;
+        return (snapOpts?: { readOnly?: boolean }) => Reflect.apply(fn, target, [{ ...snapOpts, readOnly: true }]);
+      }
+
       if (SAFE_DATA_PROPERTIES.has(prop)) {
         const val = Reflect.get(target, prop, target);
         return typeof val === 'function' ? val.bind(target) : val;
+      }
+
+      if (hasGetterDescriptor(target, prop)) {
+        fail(prop, reason, opts, 'raw engine handle access is disallowed in read-only mode');
       }
 
       const cls = classifyReadOnlyEngineMember(prop);
@@ -426,9 +489,10 @@ export function createReadOnlyEngine(
       if (cls === 'read' || cls === 'lifecycle') {
         const val = Reflect.get(target, prop, target);
         if (typeof val !== 'function') return val;
-        if (LOCK_OPTION_READ_MEMBERS.has(prop)) {
+        const lockCheck = CONDITIONAL_LOCK_READ_CHECKS[prop];
+        if (lockCheck) {
           return (...args: unknown[]) => {
-            if (hasTruthyLockArg(args)) {
+            if (lockCheck(args)) {
               fail(prop, reason, opts, 'row-locking read option is disallowed in read-only mode');
             }
             return Reflect.apply(val, target, args);
@@ -485,11 +549,6 @@ export function createReadOnlyEngine(
           fn.call(target, (db: Pick<BrainEngine, 'executeRaw'>) => cb(wrapReadOnlyKeywordDb(db, reason, opts)));
       }
 
-      const descriptor = Object.getOwnPropertyDescriptor(target, prop)
-        ?? Object.getOwnPropertyDescriptor(Object.getPrototypeOf(target) ?? {}, prop);
-      if (descriptor?.get) {
-        fail(prop, reason, opts, 'raw engine handle access is disallowed in read-only mode');
-      }
       return (..._args: unknown[]) => {
         fail(prop, reason, opts);
       };

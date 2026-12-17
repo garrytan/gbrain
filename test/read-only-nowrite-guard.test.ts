@@ -32,20 +32,28 @@ import {
   withDryRunGuard,
 } from '../src/core/ops/dry-run.ts';
 import {
+  allowsPreviewApprovalWrite,
   assertReadOnlySql,
   classifyReadOnlyEngineMember,
   createReadOnlyEngine,
   isReadOnlyEngine,
   ReadOnlyEngineViolationError,
   unwrapReadOnlyEngine,
+  wasPreviewApprovalSuppressed,
 } from '../src/core/read-only-engine.ts';
-import { hasCliPreviewOrDryRunFlag, isCliReadOnlyConnect } from '../src/core/cli-read-only.ts';
+import { hasCliPreviewOrDryRunFlag, isCliReadOnlyConnect, withCliReadOnlyConnectOpts } from '../src/core/cli-read-only.ts';
+import { WRITE_MEMBERS } from '../src/core/rust-engine/member-access.ts';
+import { runFenceCensus } from '../src/core/fence-repair/census.ts';
+import { readCandidateRecords } from '../src/core/fence-repair/census-store.ts';
+import { loadApprovedSet, saveApprovedSet } from '../src/core/persistence/preview-approval.ts';
+import { runCorrect } from '../src/core/rules/correct.ts';
+import { submitPurgeFactMutation } from '../src/core/facts/purge.ts';
 import { hasPendingMigrations, LATEST_VERSION } from '../src/core/migrate.ts';
 import { flushAccessReadLog, recordAccessRead } from '../src/core/access/read-log.ts';
 import { makeEngineChatUsageSink, recordChatUsage, registerChatUsageSink } from '../src/core/ai/chat-usage.ts';
 import { __resetDecideStoreForTests, flushDecideWrites, receiptSalt, recordReceipts, recordSpend } from '../src/core/ai/decide/store.ts';
 import { gcSessionContextState, upsertSessionContextState } from '../src/core/context/session-state.ts';
-import { withEngineScope } from '../src/core/engine-scope.ts';
+import { needsEngineScope, withEngineScope } from '../src/core/engine-scope.ts';
 import {
   IGNORED_WRITE_MEMBERS,
   SCHEMA_MEMBERS,
@@ -208,7 +216,24 @@ describe('shared read-only engine member & SQL classification', () => {
     for (const member of SCHEMA_MEMBERS) {
       expect([member, classifyReadOnlyEngineMember(member)]).toEqual([member, 'blocked']);
     }
+    const readOnlyRustWriteExceptions = new Set(['readWriteWatermarkRow', 'readLedgerSource', 'setLocalStatementTimeout']);
+    for (const member of WRITE_MEMBERS) {
+      if (readOnlyRustWriteExceptions.has(member)) continue;
+      expect([member, classifyReadOnlyEngineMember(member)]).toEqual([member, 'blocked']);
+    }
     for (const member of [
+      'issueOauthTokens',
+      'readSharedSkillCatalogIdentity',
+      'readNoopEmbeddingCandidates',
+      'searchRead',
+      'readTransaction',
+      'readSourceArchivedForShare',
+      'readWorktreeAdmission',
+      'listFenceFactRows',
+      'listHeldRows',
+      'listGuardedTakeRows',
+      'listPageGitEffectsForStrip',
+      'listHostConsumerRows',
       'initSchema',
       'applyForwardReferenceBootstrap',
       'lockPageKeys',
@@ -284,6 +309,9 @@ describe('shared read-only engine member & SQL classification', () => {
       'ROLLBACK; BEGIN READ WRITE',
       'SAVEPOINT sp1',
       'EXPLAIN ANALYZE SELECT 1',
+      'EXPLAIN ANALYSE SELECT 1',
+      'EXPLAIN (ANALYSE) SELECT 1',
+      'EXPLAIN (ANALYSE true) SELECT 1',
       'SELECT * FROM pages FOR UPDATE',
       'SELECT * FROM pages FOR SHARE',
       "SELECT 1; DELETE FROM pages WHERE slug = 'a'",
@@ -318,11 +346,13 @@ describe('shared read-only engine member & SQL classification', () => {
 
     expect(isCliReadOnlyConnect('sync', ['--dry-run'])).toBe(true);
     expect(isCliReadOnlyConnect('embed', ['--stale', '--dry-run'])).toBe(true);
-    expect(isCliReadOnlyConnect('repair', [])).toBe(false);
+    expect(isCliReadOnlyConnect('repair', [])).toBe(true);
     expect(isCliReadOnlyConnect('repair', ['--dry-run'])).toBe(true);
-    expect(isCliReadOnlyConnect('repair', ['safe-chunks'])).toBe(false);
+    expect(isCliReadOnlyConnect('repair', ['safe-chunks'])).toBe(true);
     expect(isCliReadOnlyConnect('repair', ['safe-chunks', '--apply'])).toBe(false);
     expect(isCliReadOnlyConnect('repair', ['safe-chunks', '--apply', '--dry-run'])).toBe(true);
+    expect(withCliReadOnlyConnectOpts(undefined, 'repair', ['stale-atoms'])).toEqual({ readOnly: true, probeOnly: true, allowPreviewApprovalWrite: true });
+    expect(withCliReadOnlyConnectOpts(undefined, 'repair', ['stale-atoms', '--dry-run'])).toEqual({ readOnly: true, probeOnly: true });
     expect(isCliReadOnlyConnect('migrate', ['--to', 'postgres', '--plan'])).toBe(true);
     expect(isCliReadOnlyConnect('migrate', ['--to', 'postgres', '--dry-run'])).toBe(true);
     expect(isCliReadOnlyConnect('doctor', ['--fix', '--dry-run'])).toBe(true);
@@ -604,6 +634,7 @@ for (const kind of testBackends()) {
       // Decide store must drop read-only receipts/spend and never call ensureDecideState in receiptSalt
       __resetDecideStoreForTests();
       const spendBefore = await engine.executeRaw<{ n: number }>('SELECT count(*)::int AS n FROM decide_spend');
+      const receiptsBefore = await engine.executeRaw<{ n: number }>('SELECT count(*)::int AS n FROM decision_receipts');
       recordSpend(guarded, {
         request_id: 'ro-req-1',
         slot: 'intent',
@@ -615,24 +646,122 @@ for (const kind of testBackends()) {
         cost_usd: 0.001,
         outcome: 'ok',
       });
-      recordReceipts(guarded, []);
+      recordReceipts(guarded, [{
+        decision_id: 'ro-dec-1',
+        slot: 'intent',
+        mode: 'on',
+        outcome: 'override',
+        provider: 'openai',
+        model_resolved: 'gpt-4o-mini',
+        call_site: 'test',
+        lane: 'hot',
+        remote: false,
+      }]);
       await flushDecideWrites();
       const spendAfter = await engine.executeRaw<{ n: number }>('SELECT count(*)::int AS n FROM decide_spend');
+      const receiptsAfter = await engine.executeRaw<{ n: number }>('SELECT count(*)::int AS n FROM decision_receipts');
       expect(Number(spendAfter[0]?.n)).toBe(Number(spendBefore[0]?.n));
+      expect(Number(receiptsAfter[0]?.n)).toBe(Number(receiptsBefore[0]?.n));
       const salt = await receiptSalt(guarded);
       expect(typeof salt).toBe('string');
       expect(salt.length).toBeGreaterThan(0);
 
-      // Lock-option read methods must refuse truthy lock args while allowing lock-free reads
+      // needsEngineScope must re-enter when read-only polarity flips even on the same underlying engine
+      expect(withEngineScope(engine, () => needsEngineScope(guarded))).toBe(true);
+      expect(withEngineScope(guarded, () => needsEngineScope(engine))).toBe(true);
+
+      // Lock-option, default-locking, raw-getter, and write-classified reads must fail closed
       const lockProbe = createReadOnlyEngine(engine, kind + ':lock-probe');
+      expect(() => (lockProbe as unknown as { searchRead: unknown }).searchRead).toThrow(ReadOnlyEngineViolationError);
+      expect(() => lockProbe.issueOauthTokens([])).toThrow(ReadOnlyEngineViolationError);
+      expect(() => lockProbe.readSharedSkillCatalogIdentity()).toThrow(ReadOnlyEngineViolationError);
+      expect(() => lockProbe.readNoopEmbeddingCandidates({} as never)).toThrow(ReadOnlyEngineViolationError);
+      expect(() => lockProbe.readSourceArchivedForShare('default')).toThrow(ReadOnlyEngineViolationError);
+      expect(() => lockProbe.readWorktreeAdmission({} as never)).toThrow(ReadOnlyEngineViolationError);
+      expect(() => lockProbe.listFenceFactRows({} as never)).toThrow(ReadOnlyEngineViolationError);
+      expect(() => lockProbe.listHeldRows({} as never)).toThrow(ReadOnlyEngineViolationError);
+      expect(() => lockProbe.listGuardedTakeRows({} as never)).toThrow(ReadOnlyEngineViolationError);
+      expect(() => lockProbe.listPageGitEffectsForStrip('default', 'a')).toThrow(ReadOnlyEngineViolationError);
+      expect(() => lockProbe.readAccessTokenMemberGrant('00000000-0000-0000-0000-000000000001')).toThrow(ReadOnlyEngineViolationError);
+      expect(() => lockProbe.readAccessTokenMemberGrant('00000000-0000-0000-0000-000000000001', {})).toThrow(ReadOnlyEngineViolationError);
+      await expect(guarded.readAccessTokenMemberGrant('00000000-0000-0000-0000-000000000001', { lock: false })).resolves.toBeUndefined();
       expect(() => lockProbe.readLocalWriterRow('missing', { lock: true })).toThrow(ReadOnlyEngineViolationError);
       expect(() => lockProbe.getDecideProposal(1, true)).toThrow(ReadOnlyEngineViolationError);
+      expect(() => lockProbe.getTrustProposal(1, true)).toThrow(ReadOnlyEngineViolationError);
+      expect(() => lockProbe.readLiveStoredBody('default', 'notes/seed-sample', true)).toThrow(ReadOnlyEngineViolationError);
+      expect(() => lockProbe.readFactWithdrawalClaim({ lock: true } as never)).toThrow(ReadOnlyEngineViolationError);
+      expect(() => lockProbe.readReplacementTarget({ lock: true } as never)).toThrow(ReadOnlyEngineViolationError);
+      expect(() => lockProbe.readWriterAdminState({ lock: true })).toThrow(ReadOnlyEngineViolationError);
+      expect(() => lockProbe.readLedgerSource('default', { batch: true })).toThrow(ReadOnlyEngineViolationError);
+      expect(() => lockProbe.readSourceState('default', { lock: 'share' })).toThrow(ReadOnlyEngineViolationError);
       expect(() => lockProbe.readSourceMembership('default', { lock: 'update' })).toThrow(ReadOnlyEngineViolationError);
       expect(() => lockProbe.readScopeSourceConfigs(['default'], 'update')).toThrow(ReadOnlyEngineViolationError);
       await expect(guarded.readSourceMembership('default')).resolves.toBeDefined();
+      await expect(guarded.readLiveStoredBody('default', 'notes/seed-sample')).resolves.toBeDefined();
+      await expect(guarded.readLedgerSource('default')).resolves.toBeDefined();
       expect(() => lockProbe.ownerOnlyMarkTriggers({ ensure: true })).toThrow(ReadOnlyEngineViolationError);
       expect(() => lockProbe.ownerOnlyMarkTriggers({ installing: true })).toThrow(ReadOnlyEngineViolationError);
       await expect(guarded.ownerOnlyMarkTriggers()).resolves.toBeDefined();
+
+      // Fence census on a read-only engine keeps in-memory findings without mutating op_checkpoints
+      const malformedSlug = 'notes/ro-broken-fence-probe';
+      await engine.putPage(malformedSlug, {
+        type: 'note',
+        title: 'Broken Fence Probe',
+        compiled_truth: ['## Facts', '', '<!--- gbrain:facts:begin -->', '| 1 | Synthetic fact | fact | 1.0 | private | medium | 2026-01-01 |  | call |  |', '<!--- gbrain:facts:end -->', ''].join('\n'),
+        timeline: '',
+      });
+      const ckptBefore = await engine.executeRaw<{ n: number }>('SELECT count(*)::int AS n FROM op_checkpoints');
+      const censusRes = await runFenceCensus(guarded, { sourceIds: ['default'], deadline: Date.now() + 10_000 });
+      expect(censusRes.length).toBeGreaterThan(0);
+      expect(censusRes.every(r => r.complete)).toBe(true);
+      const candidates = await readCandidateRecords(guarded, ['default']);
+      expect(candidates.some(c => c.key === malformedSlug)).toBe(true);
+      const ckptAfterCensus = await engine.executeRaw<{ n: number }>('SELECT count(*)::int AS n FROM op_checkpoints');
+      expect(Number(ckptAfterCensus[0]?.n)).toBe(Number(ckptBefore[0]?.n));
+
+      // Strict read-only engine suppresses saveApprovedSet and marks suppression; repair-preview boundary allows only saveApprovedSet
+      const strictHash = 'a'.repeat(64);
+      await saveApprovedSet(guarded, { command: 'stale-atoms', hash: strictHash }, [{ slug: 'x' }]);
+      expect(wasPreviewApprovalSuppressed(guarded)).toBe(true);
+      await expect(loadApprovedSet(engine, { command: 'stale-atoms', hash: strictHash, previewCommand: 'gbrain repair stale-atoms' })).rejects.toThrow(/preview changed/i);
+      const repairPreviewRo = createReadOnlyEngine(engine, kind + ':repair-preview', { allowPreviewApprovalWrite: true });
+      expect(isReadOnlyEngine(repairPreviewRo)).toBe(true);
+      expect(allowsPreviewApprovalWrite(repairPreviewRo)).toBe(true);
+      expect(() => repairPreviewRo.putPage('notes/blocked-in-repair-preview', { type: 'note', title: 'X', compiled_truth: 'x', timeline: '' })).toThrow(ReadOnlyEngineViolationError);
+      const previewHashOk = 'b'.repeat(64);
+      await saveApprovedSet(repairPreviewRo, { command: 'stale-atoms', hash: previewHashOk }, [{ slug: 'y' }]);
+      const loaded = await loadApprovedSet(engine, { command: 'stale-atoms', hash: previewHashOk, previewCommand: 'gbrain repair stale-atoms' });
+      expect(loaded.items).toEqual([{ slug: 'y' }]);
+      await engine.executeRaw("DELETE FROM op_checkpoints WHERE op = 'repair-approval' AND fingerprint = $1", ['stale-atoms:' + previewHashOk]);
+      await engine.executeRaw('DELETE FROM pages WHERE slug = $1', [malformedSlug]);
+
+      // correct dry_run must still refuse guest sources when ctx.auth is absent
+      await engine.executeRaw("INSERT INTO sources (id, name) VALUES ('guest-ro-probe', 'Guest Probe') ON CONFLICT (id) DO NOTHING");
+      await engine.executeRaw("INSERT INTO guest_sources (source_id, writers) VALUES ('guest-ro-probe', ARRAY[]::text[]) ON CONFLICT (source_id) DO NOTHING");
+      try {
+        const stdioDryCtx = buildOperationContext(guarded, { dry_run: true }, { remote: true, sourceId: 'guest-ro-probe' });
+        await expect(runCorrect(stdioDryCtx, { rule: 'Always verify.', scope: 'team', source_id: 'guest-ro-probe' })).rejects.toMatchObject({ code: 'correct_guest_refused' });
+      } finally {
+        await engine.executeRaw("DELETE FROM guest_sources WHERE source_id = 'guest-ro-probe'");
+        await engine.executeRaw("DELETE FROM sources WHERE id = 'guest-ro-probe'");
+      }
+
+      // purge_fact { status: true, dry_run: true, continue: true } must not initialize local persistence or write credentials
+      const purgeDryCtx = buildOperationContext(guarded, { dry_run: true }, { remote: false, sourceId: 'default' });
+      const purgeStatusRes = await submitPurgeFactMutation(purgeDryCtx, {
+        status: true,
+        continue: true,
+        request_id: '00000000-0000-0000-0000-000000000009',
+        dry_run: true,
+      });
+      expect(purgeStatusRes).toMatchObject({ dry_run: true, action: 'purge_fact', status: true, request_id: '00000000-0000-0000-0000-000000000009' });
+
+      // delta with session_id on a read-only engine must not emit degraded_reason: 'session_state'
+      const deltaSessionRes = await dispatchToolCall(guarded, 'delta', { session_id: 'ro-delta-sess-1' }, { sourceId: 'default', remote: false });
+      expect(deltaSessionRes.isError ?? false).toBe(false);
+      const deltaSessionBody = JSON.parse(deltaSessionRes.content[0]!.text);
+      expect(deltaSessionBody.degraded_reason).toBeUndefined();
 
       // connectionManager proxy allows metadata methods and blocks raw pool escapes
       const fakeCm = {

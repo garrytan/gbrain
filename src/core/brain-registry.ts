@@ -316,9 +316,13 @@ function mountToGBrainConfig(mount: MountEntry): GBrainConfig {
 export class BrainRegistry {
   private readonly mounts: Map<string, MountEntry>;
   private readonly handles = new Map<string, BrainHandle>();
+  private readonly readOnlyHandles = new Map<string, BrainHandle>();
   private readonly pending = new Map<string, Promise<BrainHandle>>();
+  private readonly pendingReadOnly = new Map<string, Promise<BrainHandle>>();
   private hostHandle: BrainHandle | null = null;
+  private readOnlyHostHandle: BrainHandle | null = null;
   private pendingHost: Promise<BrainHandle> | null = null;
+  private pendingReadOnlyHost: Promise<BrainHandle> | null = null;
 
   constructor(mounts: MountEntry[]) {
     this.mounts = new Map();
@@ -331,29 +335,32 @@ export class BrainRegistry {
    * Resolve a brain id to a connected handle. Returns the host brain for
    * `id === 'host'` (or undefined). Throws UnknownBrainError for unknown ids.
    */
-  async getBrain(id: string | undefined | null, opts?: { closingWaitCapMs?: number }): Promise<BrainHandle> {
+  async getBrain(id: string | undefined | null, opts?: { closingWaitCapMs?: number; readOnly?: boolean }): Promise<BrainHandle> {
     const resolved = id && id.length > 0 ? id : HOST_BRAIN_ID;
     if (resolved === HOST_BRAIN_ID) return this.getDefaultBrain(opts);
 
-    const cached = this.handles.get(resolved);
+    const ro = opts?.readOnly === true;
+    const cache = ro ? this.readOnlyHandles : this.handles;
+    const inflightMap = ro ? this.pendingReadOnly : this.pending;
+    const cached = cache.get(resolved);
     if (cached) return cached;
 
     // Dedup concurrent init: if two callers race on the same id, only one
-    // createEngine() fires.
-    const inflight = this.pending.get(resolved);
+    // engine construction fires per access mode.
+    const inflight = inflightMap.get(resolved);
     if (inflight) return inflight;
 
     const mount = this.mounts.get(resolved);
     if (!mount) throw new UnknownBrainError(resolved, this.listBrainIds());
 
     const promise = this.initMountBrain(mount, opts);
-    this.pending.set(resolved, promise);
+    inflightMap.set(resolved, promise);
     try {
       const handle = await promise;
-      this.handles.set(resolved, handle);
+      cache.set(resolved, handle);
       return handle;
     } finally {
-      this.pending.delete(resolved);
+      inflightMap.delete(resolved);
     }
   }
 
@@ -361,7 +368,18 @@ export class BrainRegistry {
    * Return the host brain handle (from ~/.gbrain/config.json). Lazy-
    * initialized so callers that only touch mounts don't require host config.
    */
-  async getDefaultBrain(opts?: { closingWaitCapMs?: number }): Promise<BrainHandle> {
+  async getDefaultBrain(opts?: { closingWaitCapMs?: number; readOnly?: boolean }): Promise<BrainHandle> {
+    if (opts?.readOnly === true) {
+      if (this.readOnlyHostHandle) return this.readOnlyHostHandle;
+      if (this.pendingReadOnlyHost) return this.pendingReadOnlyHost;
+      this.pendingReadOnlyHost = this.initHostBrain(opts);
+      try {
+        this.readOnlyHostHandle = await this.pendingReadOnlyHost;
+        return this.readOnlyHostHandle;
+      } finally {
+        this.pendingReadOnlyHost = null;
+      }
+    }
     if (this.hostHandle) return this.hostHandle;
     if (this.pendingHost) return this.pendingHost;
 
@@ -386,15 +404,17 @@ export class BrainRegistry {
 
   /** Disconnect every initialized engine. Safe to call repeatedly. */
   async disconnectAll(): Promise<void> {
-    const handles = [this.hostHandle, ...Array.from(this.handles.values())].filter(
+    const handles = [this.hostHandle, this.readOnlyHostHandle, ...Array.from(this.handles.values()), ...Array.from(this.readOnlyHandles.values())].filter(
       (h): h is BrainHandle => h != null,
     );
     this.hostHandle = null;
+    this.readOnlyHostHandle = null;
     this.handles.clear();
+    this.readOnlyHandles.clear();
     await Promise.allSettled(handles.map(h => h.engine.disconnect()));
   }
 
-  private async initHostBrain(opts?: { closingWaitCapMs?: number }): Promise<BrainHandle> {
+  private async initHostBrain(opts?: { closingWaitCapMs?: number; readOnly?: boolean }): Promise<BrainHandle> {
     const config = loadConfig();
     if (!config) {
       throw new GBrainError(
@@ -403,13 +423,14 @@ export class BrainRegistry {
         "Run 'gbrain init' to configure the host brain",
       );
     }
-    const { createEngine } = await import('./engine-factory.ts');
     const engineConfig: EngineConfig = {
       engine: config.engine,
       database_url: config.database_url,
       database_path: config.database_path,
     };
-    const engine = await createEngine(engineConfig);
+    const engine = opts?.readOnly
+      ? await (await import('./engine-construct.ts')).constructEngine(engineConfig)
+      : await (await import('./engine-factory.ts')).createEngine(engineConfig);
     if (opts?.closingWaitCapMs !== undefined) withPgliteClosingWaitCap(engine, opts.closingWaitCapMs);
     try { await engine.connect(engineConfig); }
     finally { if (opts?.closingWaitCapMs !== undefined) withPgliteClosingWaitCap(engine, undefined); }
@@ -417,10 +438,11 @@ export class BrainRegistry {
     return { id: HOST_BRAIN_ID, engine, config, path: null };
   }
 
-  private async initMountBrain(mount: MountEntry, opts?: { closingWaitCapMs?: number }): Promise<BrainHandle> {
-    const { createEngine } = await import('./engine-factory.ts');
+  private async initMountBrain(mount: MountEntry, opts?: { closingWaitCapMs?: number; readOnly?: boolean }): Promise<BrainHandle> {
     const engineConfig = mountToEngineConfig(mount);
-    const engine = await createEngine(engineConfig);
+    const engine = opts?.readOnly
+      ? await (await import('./engine-construct.ts')).constructEngine(engineConfig)
+      : await (await import('./engine-factory.ts')).createEngine(engineConfig);
     // Mounts MUST use per-instance connection pools, never the module
     // singleton in db.ts. Passing poolSize forces postgres-engine onto the
     // instance path (postgres-engine.ts:33-60). Without this, two mounts
