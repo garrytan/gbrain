@@ -36,6 +36,7 @@ export function semanticResultCacheAvailable(): boolean { return false; }
 
 import type { BrainEngine } from '../engine.ts';
 import type { SearchResult, HybridSearchMeta } from '../types.ts';
+import { isReadOnlyEngine } from '../read-only-engine.ts';
 import { buildPageGenerationsSnapshot, CACHE_GATE_WHERE_CLAUSE } from './query-cache-gate.ts';
 
 /** Default cosine similarity threshold for cache hits. */
@@ -286,7 +287,7 @@ export class SemanticQueryCache {
       const similarity = 1 - row.distance;
 
       // Bump hit_count / last_hit_at \u2014 best-effort.
-      void this.bumpHit(row.id).catch(() => { /* swallow */ });
+      if (!isReadOnlyEngine(this.engine)) void this.bumpHit(row.id).catch(() => { /* swallow */ });
 
       return {
         hit: true,
@@ -320,7 +321,7 @@ export class SemanticQueryCache {
     meta: HybridSearchMeta,
     opts: { sourceId?: string; ttlSeconds?: number; knobsHash?: string } = {},
   ): Promise<void> {
-    if (!this.enabled || !queryEmbedding || queryEmbedding.length === 0) return;
+    if (!this.enabled || !queryEmbedding || queryEmbedding.length === 0 || isReadOnlyEngine(this.engine)) return;
     const sourceId = opts.sourceId ?? 'default';
     const knobsHash = opts.knobsHash ?? '';
     const ttl = clampTtl(opts.ttlSeconds ?? this.ttlSeconds);

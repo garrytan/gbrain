@@ -115,6 +115,12 @@ export function withCliReadOnlyConnectOpts<T extends { readOnly?: boolean; probe
   engineKind?: EngineKind,
 ): T | undefined {
   const scoped = argsBeforeSeparator(args);
+  if (opts?.readOnly === false) {
+    if (hasEnabledFlag(scoped, /^--no-migrate(?:=(.*))?$/i)) {
+      return { ...(opts as T), probeOnly: true };
+    }
+    return opts;
+  }
   const explicitDryRun = Boolean(rawDryRun) || hasCliPreviewOrDryRunFlag(scoped);
   if (opts?.readOnly === true || isCliReadOnlyConnect(command, args, { rawDryRun, engineKind })) {
     const allowPreviewApprovalWrite = opts?.allowPreviewApprovalWrite ?? (command === 'repair' && !scoped.includes('--apply') && !explicitDryRun);

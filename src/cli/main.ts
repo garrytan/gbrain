@@ -557,7 +557,7 @@ async function runSharedOperation(command: string, subArgs: string[], cliOpts: C
   // the routing seam below can decide local-vs-remote without paying a
   // PGLite migration replay on thin-client installs. The arg parser, image transform and required-param
   // check are engine-free, so they run outside the engine try/catch. Wave B: put --file runs first (cli/commands/append.ts).
-  if (op.name === 'put_page' && subArgs.some(a => /^--file(=|$)/.test(a)) && await (await import('./commands/append.ts')).runPutFile(op, subArgs, { parse: parseOpArgs, connect: () => connectEngine(cliOpts.rawDryRun || hasCliPreviewOrDryRunFlag(subArgs) ? { readOnly: true } : undefined), format: formatResult })) return;
+  if (op.name === 'put_page' && subArgs.some(a => /^--file(=|$)/.test(a)) && await (await import('./commands/append.ts')).runPutFile(op, subArgs, { parse: parseOpArgs, connect: () => connectEngine({ readOnly: false }), format: formatResult })) return;
   const params = op.name === 'edit_page' ? await (await import('./edit-file-args.ts')).parseEditOpArgs(op, subArgs, parseOpArgs, command) : parseOpArgs(op, subArgs);
 
   // #3513: stdin fill moved out of parseOpArgs so a non-TTY stdin with no
@@ -641,7 +641,7 @@ async function runSharedOperation(command: string, subArgs: string[], cliOpts: C
 
   const busy = await memberReadBesideServe(op.name, cliOpts.as, cfgPre, cliOpts.brain); if (busy) exitCliError(busy, command); // G8: a member read is not the serve's owner answer
   // No live serve owns the selected brain; connect through the normal lock path.
-  const engine = await timeCliPhase('connect', () => connectEngine({ oneShotRead: op.scope === 'read' || params.dry_run === true || cliOpts.rawDryRun === true, ...(params.dry_run === true || cliOpts.rawDryRun === true ? { readOnly: true } : {}) }));
+  const engine = await timeCliPhase('connect', () => connectEngine({ oneShotRead: op.scope === 'read' || (op.mutating === true && params.dry_run === true), readOnly: op.mutating === true && params.dry_run === true }));
   // #2084: the teardown contract (bounded drain of every background-work sink,
   // bounded disconnect, computed-deadline backstop) lives in finishCliTeardown
   // — see src/core/cli-force-exit.ts for the full design. The hard-deadline
@@ -2665,7 +2665,7 @@ import { buildGatewayConfig } from '../core/ai/build-gateway-config.ts';
 export { buildGatewayConfig };
 import { connectEngineForServe, liveServeWaitMsForCliCommand, noBrainError, retryOnLiveServeLock, takeStartupConfigSnapshot, type EngineConnectHooks, type EngineConnectOptions } from '../core/engine-connect.ts';
 import { isReadOnlyEngine } from '../core/read-only-engine.ts';
-import { hasCliPreviewOrDryRunFlag, withCliReadOnlyConnectOpts } from '../core/cli-read-only.ts';
+import { withCliReadOnlyConnectOpts } from '../core/cli-read-only.ts';
 
 /**
  * Which brain this process's engine targets. Set by connectEngine after brain

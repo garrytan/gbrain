@@ -2002,8 +2002,8 @@ async function runCycleUnscoped(
 
   const progress = createProgress(cliOptsToProgressOptions(getCliOptions()));
 
-  // Decide if we need the cycle lock: any state-mutating phase in the selection.
-  const needsLock = phases.some(p => NEEDS_LOCK_PHASES.has(p));
+  // State-mutating phases need the cycle lock; dry-run cycles skip DB/file locks.
+  const needsLock = !dryRun && phases.some(p => NEEDS_LOCK_PHASES.has(p));
 
   let lock: LockHandle | null = null;
   if (needsLock) {

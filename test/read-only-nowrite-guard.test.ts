@@ -1324,6 +1324,7 @@ describe.skipIf(SKIP_SUBPROCESS)('CLI behind-schema preview / dry-run no-migrati
 
     const persistenceDir = join(home.home, '.gbrain', 'persistence');
     const invocations: Array<{ label: string; args: string[]; allowedExits: number[] }> = [
+      { label: 'dream --dry-run', args: ['dream', '--dry-run', '--json'], allowedExits: [0] },
       { label: 'sync --dry-run', args: ['sync', '--dry-run', '--json'], allowedExits: [0, 1] },
       { label: 'repair --dry-run', args: ['repair', '--dry-run', '--json'], allowedExits: [0] },
       { label: 'embed --stale --dry-run', args: ['embed', '--stale', '--dry-run', '--json'], allowedExits: [0] },
@@ -1370,4 +1371,84 @@ describe.skipIf(SKIP_SUBPROCESS)('CLI behind-schema preview / dry-run no-migrati
       expect({ label: item.label, gitStatus: execFileSync('git', ['status', '--porcelain'], { cwd: notesDir, encoding: 'utf8' }) }).toEqual({ label: item.label, gitStatus: gitStatusBefore });
     }
   }, 240_000);
+
+  test('CLI --dry-run does not bypass enforced-member access_read_log, literal flag values still write, and reserved conn/query cache honor read-only', async () => {
+    // 1. withReservedConnection.executeRaw forwards execOpts (signal / prepare).
+    let capturedExecOpts: unknown;
+    const fakeBase = {
+      withReservedConnection: async <T>(fn: (c: { executeRaw: (s: string, p?: unknown[], o?: { signal?: AbortSignal; prepare?: boolean }) => Promise<unknown[]> }) => Promise<T>) =>
+        fn({ executeRaw: async (_s, _p, o) => { capturedExecOpts = o; return []; } }),
+    } as unknown as BrainEngine;
+    const ac = new AbortController();
+    await createReadOnlyEngine(fakeBase, 'test:reserved-opts').withReservedConnection(c => c.executeRaw('SELECT 1', [], { signal: ac.signal, prepare: false }));
+    expect(capturedExecOpts).toEqual({ signal: ac.signal, prepare: false });
+
+    // 2. SemanticQueryCache.store() and bumpHit() short-circuit on read-only engines without triggering violations.
+    const { SemanticQueryCache } = await import('../src/core/search/query-cache.ts');
+    const qcViolations: string[] = [];
+    const fakeQcEngine = {
+      executeRaw: async (sql: string) => {
+        if (sql.includes('FROM query_cache qc') && sql.includes('LIMIT 5')) return [{ id: 'row1', query_text: 'hello', distance: 0.01, age_seconds: 5 }];
+        if (sql.includes('SELECT results, meta FROM query_cache')) return [{ results: [], meta: {} }];
+        return [];
+      },
+    } as unknown as BrainEngine;
+    const roQc = createReadOnlyEngine(fakeQcEngine, 'test:query-cache', { onViolation: e => qcViolations.push(e.member) });
+    const cache = new SemanticQueryCache(roQc, { enabled: true });
+    const vec = new Float32Array([0.1, 0.2, 0.3]);
+    await cache.store('hello', vec, [], {} as never);
+    const hit = await cache.lookup(vec);
+    expect(hit.hit).toBe(true);
+    await new Promise(r => setTimeout(r, 20));
+    expect(qcViolations).toEqual([]);
+
+    // 3. Explicit readOnly:false from parsed shared-op caller is respected by withCliReadOnlyConnectOpts.
+    expect(withCliReadOnlyConnectOpts({ oneShotRead: true, readOnly: false }, 'get', ['notes/seed', '--dry-run'], true, 'pglite')).toEqual({ oneShotRead: true, readOnly: false });
+    expect(withCliReadOnlyConnectOpts({ oneShotRead: false, readOnly: false }, 'put', ['notes/x', '--content', '--preview'], false, 'pglite')).toEqual({ oneShotRead: false, readOnly: false });
+
+    // 4. Live CLI: GBRAIN_ENFORCED_MEMBER=alice-example gbrain get notes/seed --dry-run still writes access_read_log.
+    const { addMember } = await import('../src/core/access/members.ts');
+    const { setOwner } = await import('../src/core/access/owner.ts');
+    const auditBefore = await withEnv({ HOME: home.home, GBRAIN_HOME: home.home, ...env }, async () => {
+      const e = new PGLiteEngine();
+      try {
+        await e.connect({ database_path: dataDir });
+        await e.initSchema();
+        await addMember(e, 'owner-example');
+        await addMember(e, 'alice-example');
+        await setOwner(e, 'owner-example');
+        const beforeRows = await e.executeRaw<{ n: string }>('SELECT COUNT(*)::text AS n FROM access_read_log');
+        return Number(beforeRows[0]?.n ?? 0);
+      } finally {
+        await e.disconnect();
+      }
+    });
+    const enforcedRun = await runGbrain(home, ['get', 'notes/seed', '--dry-run', '--json'], { ...env, GBRAIN_ENFORCED_MEMBER: 'alice-example' });
+    expect({ exitCode: enforcedRun.exitCode, stderr: enforcedRun.stderr.slice(0, 300) }).toEqual({ exitCode: 0, stderr: enforcedRun.stderr.slice(0, 300) });
+    const auditAfter = await withEnv({ HOME: home.home, GBRAIN_HOME: home.home, ...env }, async () => {
+      const e = new PGLiteEngine();
+      try {
+        await e.connect({ database_path: dataDir });
+        const afterRows = await e.executeRaw<{ n: string }>('SELECT COUNT(*)::text AS n FROM access_read_log');
+        return Number(afterRows[0]?.n ?? 0);
+      } finally {
+        await e.disconnect();
+      }
+    });
+    expect(auditAfter).toBeGreaterThan(auditBefore);
+
+    // 5. Live CLI: literal '--preview' value in a mutating shared op is not misclassified as read-only.
+    const literalRun = await runGbrain(home, ['put', 'notes/literal-preview-flag', '--content', '--preview', '--json'], env);
+    expect({ exitCode: literalRun.exitCode, stderr: literalRun.stderr.slice(0, 300) }).toEqual({ exitCode: 0, stderr: literalRun.stderr.slice(0, 300) });
+    const written = await withEnv({ HOME: home.home, GBRAIN_HOME: home.home, ...env }, async () => {
+      const e = new PGLiteEngine();
+      try {
+        await e.connect({ database_path: dataDir });
+        return await e.getPage('notes/literal-preview-flag');
+      } finally {
+        await e.disconnect();
+      }
+    });
+    expect(written?.compiled_truth).toContain('--preview');
+  }, 120_000);
 });

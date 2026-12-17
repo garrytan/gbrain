@@ -510,14 +510,14 @@ function wrapReadOnlyReservedConnection(
       if (prop === 'executeRaw') {
         const execFn = Reflect.get(target, prop, receiver);
         if (typeof execFn !== 'function') return execFn;
-        return (sql: string, params?: unknown[]) => {
+        return (sql: string, params?: unknown[], execOpts?: Parameters<ReservedConnection['executeRaw']>[2]) => {
           try {
             assertReadOnlySql(sql, 'withReservedConnection.executeRaw', reason, params);
           } catch (err) {
             if (err instanceof ReadOnlyEngineViolationError) opts?.onViolation?.(err);
             throw err;
           }
-          return Reflect.apply(execFn, target, [sql, params]);
+          return Reflect.apply(execFn, target, [sql, params, execOpts]);
         };
       }
       fail('withReservedConnection.' + prop, reason, opts);
