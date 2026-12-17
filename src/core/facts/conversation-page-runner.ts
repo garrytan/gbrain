@@ -20,6 +20,7 @@ import {
   checkStagedWriteGate,
   enqueueManagedPage,
   filterPurgedStagedSegments,
+  narrowStagedPrivateFacts,
   notePurgedSkips,
   publishConversationFacts,
   type ConversationFactRow,
@@ -177,8 +178,19 @@ async function flushStagedPartialUnmanaged(opts: {
     }
   }
   const survivingHydrated = filtered.segments.flatMap((s) => s.rows.map((r, i) => hydrateStagedFactRow(r, page.slug, i)));
-  const nextGateBlocked = gateBlocked || await checkStagedWriteGate(db, sourceId, page.slug, survivingHydrated);
+  const gate = await checkStagedWriteGate(db, sourceId, page.slug, survivingHydrated);
+  const nextGateBlocked = gateBlocked || gate.blocked;
   if (nextGateBlocked) {
+    await narrowStagedPrivateFacts(
+      db,
+      sourceId,
+      page.slug,
+      page.id,
+      gate.keptPrivateFacts,
+      !gateBlocked && !clearExistingStaged
+        ? { segmentSha256Hex: progressCtx.segmentSha256Hex, contextHashHex: progressCtx.contextHashHex }
+        : undefined,
+    );
     await clearWholePageProgress(db, page.id);
     const output = mergeWholePageProgressOutput(segmentsLen, completedByOrdinal, true, newestEnd, hadPriorFacts, false);
     const persisted = await upsertWholePageDerivationsSafe(db, page.id, [
@@ -221,9 +233,7 @@ async function enqueueManagedPartialOnCut(opts: {
     pendingRows, pendingWindows, pendingReplace, pendingStagedSegments,
   } = opts;
   if (staging) {
-    const filtered = gateBlocked
-      ? { segments: [], countByOrdinal: new Map<number, number>(), purged: 0 }
-      : await filterPurgedStagedSegments(state.engine, state.sourceId, snapshot.page.slug, pendingStagedSegments, state.factVisibility);
+    const filtered = await filterPurgedStagedSegments(state.engine, state.sourceId, snapshot.page.slug, pendingStagedSegments, state.factVisibility);
     if (filtered.purged > 0) {
       for (const [ord, count] of filtered.countByOrdinal) {
         const item = completedByOrdinal.get(ord);
@@ -231,14 +241,14 @@ async function enqueueManagedPartialOnCut(opts: {
       }
       notePurgedSkips(state.result, snapshot.page.slug, filtered.purged);
     }
-    const output = mergeWholePageProgressOutput(segmentsLen, completedByOrdinal, gateBlocked, newestEnd, hadPriorFacts, !gateBlocked);
+    const output = mergeWholePageProgressOutput(segmentsLen, completedByOrdinal, gateBlocked, newestEnd, hadPriorFacts, true);
     await enqueueManagedPage(state, snapshot, managedStart, [], null, 'partial', {
       progress: {
         action: 'upsert',
         segment_sha256_hex: progressCtx.segmentSha256Hex,
         context_hash_hex: progressCtx.contextHashHex,
         output,
-        ...(!gateBlocked && filtered.segments.length ? { staged_segments: filtered.segments } : {}),
+        ...(filtered.segments.length ? { staged_segments: filtered.segments } : {}),
         ...(clearExistingStaged ? { clear_existing_staged: true } : {}),
       },
     });
@@ -348,6 +358,8 @@ export async function runWholePageSegmentLoop(opts: {
     }
     if (!txResult.saved) {
       periodicFlushDisabled = true;
+      persistedSegmentsThisRun = 0;
+      persistedTotalCompleted = 0;
       if (staging) {
         const hadPersistedStaged = persistedStagedOrdinals.size > 0;
         persistedStagedOrdinals.clear();
@@ -577,9 +589,7 @@ export async function assembleWholePagePublication(opts: {
   const { engine, sourceId, slug, factVisibility, segmentsLen, loop, progressCtx, scope, relinkCarryAll, fullyProcessed } = opts;
   if (loop.staging) {
     if (!fullyProcessed && loop.windowedMode) {
-      const filtered = loop.gateBlocked
-        ? { segments: [], countByOrdinal: new Map<number, number>(), purged: 0 }
-        : await filterPurgedStagedSegments(engine, sourceId, slug, loop.pendingStagedSegments, factVisibility);
+      const filtered = await filterPurgedStagedSegments(engine, sourceId, slug, loop.pendingStagedSegments, factVisibility);
       if (filtered.purged > 0) {
         for (const [ord, count] of filtered.countByOrdinal) {
           const item = loop.completedByOrdinal.get(ord);
@@ -587,7 +597,7 @@ export async function assembleWholePagePublication(opts: {
         }
       }
       const partialProgressOut = mergeWholePageProgressOutput(
-        segmentsLen, loop.completedByOrdinal, loop.gateBlocked, loop.newestEnd, loop.hadPriorFacts, !loop.gateBlocked,
+        segmentsLen, loop.completedByOrdinal, loop.gateBlocked, loop.newestEnd, loop.hadPriorFacts, true,
       );
       const stagedSegmentsToUpsert = filtered.segments;
       const clearExistingStaged = loop.startedFresh && !loop.hasFlushedInRun;

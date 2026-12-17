@@ -293,7 +293,7 @@ export function isValidStagedFactRow(value: unknown): value is StagedFactRow {
   return true;
 }
 
-function isValidStagedSegmentOutput(value: unknown): value is StagedSegmentOutput {
+export function isValidStagedSegmentOutput(value: unknown): value is StagedSegmentOutput {
   if (!isPlainObject(value) || !hasOnlyKeys(value, STAGED_OUTPUT_KEYS)) return false;
   if (value.v !== 1) return false;
   if (typeof value.ordinal !== 'number' || !Number.isSafeInteger(value.ordinal) || value.ordinal < 0) return false;
