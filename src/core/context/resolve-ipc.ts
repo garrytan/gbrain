@@ -113,6 +113,8 @@ export const CONTEXT_PACK_CLIENT_TIMEOUT_MS = 1000;
 /** Assembler deadline. Backstop = +200; client 1000 leaves a real transport
  * margin (adversarial review: 800+200 == client timeout was zero margin). */
 export const CONTEXT_PACK_SERVER_BUDGET_MS = 600;
+/** Server-side budget for OpenClaw coreOnly IPC fetches (#12048), matching CORE_FETCH_TIMEOUT_MS. */
+export const CORE_ONLY_SERVER_BUDGET_MS = 2500;
 /** Remote Postgres context_pack budgets (#11278), under the 5s SessionStart cap. */
 export const REMOTE_CONTEXT_PACK_SERVER_BUDGET_MS = 1800;
 export const REMOTE_CONTEXT_PACK_CLIENT_TIMEOUT_MS = 2400;
@@ -1189,7 +1191,8 @@ async function handleContextPack(
   }
   let budgetTimer: ReturnType<typeof setTimeout> | undefined;
   try {
-    const serverBudgetMs = opts.contextPackBudgetMs ?? CONTEXT_PACK_SERVER_BUDGET_MS;
+    const baseBudgetMs = opts.contextPackBudgetMs ?? CONTEXT_PACK_SERVER_BUDGET_MS;
+    const serverBudgetMs = req.coreOnly === true ? Math.max(baseBudgetMs, CORE_ONLY_SERVER_BUDGET_MS) : baseBudgetMs;
     const budget = new Promise<'__budget__'>((r) => {
       budgetTimer = setTimeout(() => r('__budget__'), serverBudgetMs + 200);
       budgetTimer.unref?.();

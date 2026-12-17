@@ -40,6 +40,10 @@ import {
   type GlobalLlmErrorClass,
 } from '../ai/errors.ts';
 import { RateLeaseUnavailableError } from './rate-leases.ts';
+import { jobRefusal } from './refusal.ts';
+import { UnrecoverableError } from './errors.ts';
+import { stripFactsAttributionSuffix } from './error-classify.ts';
+import { OperationError } from '../ops/contract.ts';
 import { splitProviderModelId } from '../model-id.ts';
 import { getChatModel } from '../ai/gateway.ts';
 
@@ -190,9 +194,14 @@ export function withGlobalLlmHaltCooldown(
         }
         throw err;
       }
-      const tracker = trackerFor(key);
-      const decision = tracker.observe(err);
-      const cls = haltedClassOf(decision);
+      const isWriteRefusal = err instanceof OperationError
+        || err instanceof UnrecoverableError
+        || jobRefusal(err) !== null;
+      const strippedMsg = err instanceof Error ? stripFactsAttributionSuffix(err.message) : null;
+      const observeErr = err instanceof Error && strippedMsg !== null && strippedMsg !== err.message
+        ? Object.assign(Object.create(Object.getPrototypeOf(err)), err, { name: err.name, message: strippedMsg, cause: err.cause })
+        : err;
+      const cls = isWriteRefusal ? null : haltedClassOf(trackerFor(key).observe(observeErr));
       if (cls) {
         armCooldown(key, cls, now(), isProbe);
       } else if (isProbe) {

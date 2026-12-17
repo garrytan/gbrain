@@ -19,7 +19,7 @@ import { readFileSync, existsSync, statSync } from 'fs';
 import { join } from 'path';
 import { buildReflexAdditionWithMeta, warmReflex, type ResolveEntitiesFn as ReflexResolveEntitiesFn } from './context/reflex.ts';
 import { backupNagReadOnlyConsult, backupNoticeText, loadBackupStatus } from './backup/status-file.ts';
-import { normalizeAvailableTools, openClawCoreLane, type OpenClawCoreLane } from './context/openclaw-core.ts';
+import { CORE_FETCH_TIMEOUT_MS, normalizeAvailableTools, openClawCoreLane, type OpenClawCoreLane, type OpenClawCoreLogger } from './context/openclaw-core.ts';
 import {
   applyCheckpointPollResult,
   CHECKPOINT_DEFERRED_REPOLL_MS,
@@ -996,6 +996,7 @@ export function createGBrainContextEngine(ctx: {
   tailCoordinator?: TurnTailCoordinator;
   coreLane?: OpenClawCoreLane;
   turnMemory?: TurnMemory<MemoizedTurnBundle>;
+  logger?: OpenClawCoreLogger;
 }): ContextEngine {
   const workspaceDir = ctx.workspaceDir ?? hookSessionCwd();
   const initialFoldingCfg = resolveContextFoldingConfig(ctx.contextFolding);
@@ -1088,7 +1089,7 @@ export function createGBrainContextEngine(ctx: {
 
   const turnMemory = ctx.turnMemory ?? new TurnMemory<MemoizedTurnBundle>();
   const lastCoreIdentityBySession = new Map<string, string>();
-  const activeCoreLane = () => ctx.coreLane ?? openClawCoreLane(workspaceDir, CHECKPOINT_POLL_TIMEOUT_MS);
+  const activeCoreLane = () => ctx.coreLane ?? openClawCoreLane(workspaceDir, CORE_FETCH_TIMEOUT_MS, ctx.logger);
 
   /** assemble()-side: memo-first, hash-keyed polls, settle-and-render. */
   async function getCheckpointState(sessionId: string): Promise<CheckpointState> {
