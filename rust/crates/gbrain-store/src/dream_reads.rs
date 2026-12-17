@@ -372,20 +372,28 @@ impl Store {
                     .filter(|p| p.deleted_at_us.is_none()),
                 None => None,
             };
+            let target_ok = match entity_page.as_ref() {
+                Some(ep) => {
+                    crate::facts::access_readers(&ep.frontmatter).is_none()
+                        && !ep.frontmatter.contains_key("readable_by")
+                        && crate::facts::privacy::stamped_rules(&*read, ep)?.is_empty()
+                        && !crate::access_rules::pending_covers(&*read, &ep.source_id, &ep.slug)?
+                        && crate::facts::privacy::fact_origin_allowed_on_target(
+                            &*read,
+                            &fact,
+                            ep,
+                            true,
+                            &mut owner_only,
+                        )?
+                }
+                None => false,
+            };
             if crate::facts::hidden_by_deleted_page(&*read, &fact)?
                 || crate::facts::hidden_by_quarantine(&*read, &fact)?
                 || crate::facts::hidden_by_rederive(&*read, &fact)?
                 || crate::facts::hidden_by_withdrawal(&*read, &fact, &mut withdrawals)?
                 || is_readers_sourced_fact(&*read, &fact)?
-                || !crate::facts::privacy::fact_origin_allowed_on_target_opt(
-                    &*read,
-                    &fact,
-                    entity_page.as_ref(),
-                    None,
-                    crate::owner_only::OwnerOnlyForm::Fn,
-                    true,
-                    &mut owner_only,
-                )?
+                || !target_ok
             {
                 out.push(json!({ "id": fact.id }));
             }

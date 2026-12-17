@@ -497,8 +497,32 @@ impl Store {
             return Ok(None);
         };
         if let Some(policy) = &args.exclude_private {
-            let own = args.own_page.is_some() && f.source_markdown_slug == args.own_page;
-            if !own && hidden_by_private_provenance(&*read, &f, policy)? {
+            if super::hidden_by_deleted_page(&*read, &f)?
+                || super::hidden_by_quarantine(&*read, &f)?
+                || super::hidden_by_rederive(&*read, &f)?
+            {
+                return Ok(None);
+            }
+            let own_ok = match &args.own_page {
+                Some(slug) if f.source_markdown_slug.as_deref() == Some(slug.as_str()) => {
+                    match read_page(&*read, &f.source_id, slug)?
+                        .filter(|p| p.deleted_at_us.is_none())
+                    {
+                        Some(own_p) => super::privacy::fact_origin_allowed_on_target_opt(
+                            &*read,
+                            &f,
+                            Some(&own_p),
+                            None,
+                            policy.owner_only,
+                            false,
+                            &mut OwnerOnlyCache::default(),
+                        )?,
+                        None => false,
+                    }
+                }
+                _ => false,
+            };
+            if !own_ok && hidden_by_private_provenance(&*read, &f, policy)? {
                 return Ok(None);
             }
         }

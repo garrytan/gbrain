@@ -224,17 +224,23 @@ export async function isPageHiddenByRederive(
  * Gate holds never reach these tables (write_gate_holds) and purged rows are
  * deleted, so neither needs a clause here.
  */
-export function projectionEligibleSql(table: Exclude<EligibilityTable, 'pages'>, alias: string, policy: ReadEligibility | undefined): string {
+export function projectionEligibleSql(
+  table: Exclude<EligibilityTable, 'pages'>,
+  alias: string,
+  policy: ReadEligibility | undefined,
+  opts?: { includeWithdrawn?: boolean },
+): string {
+  const includeWithdrawn = opts?.includeWithdrawn === true;
   const clauses = table === 'facts'
     ? [
       factHoldingQuarantineSql(alias),
       factProvQuarantineSql(alias),
       `NOT EXISTS (${[
-        `SELECT 1 WHERE NOT (${DERIVATION_INPUTS_READABLE_SQL} AND ${REDERIVE_READABLE_SQL} AND ${WITHDRAWALS_READABLE_SQL})`,
+        `SELECT 1 WHERE NOT (${DERIVATION_INPUTS_READABLE_SQL} AND ${REDERIVE_READABLE_SQL}${includeWithdrawn ? '' : ` AND ${WITHDRAWALS_READABLE_SQL}`})`,
         ...factDeletedArmsSql(alias),
         ...factQuarantineExtraArmsSql(alias),
         ...factRederiveArmsSql(alias),
-        factWithdrawnArmSql(alias),
+        ...(includeWithdrawn ? [] : [factWithdrawnArmSql(alias)]),
       ].join(' UNION ALL ')})`,
     ]
     : [

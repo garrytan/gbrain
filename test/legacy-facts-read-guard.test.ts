@@ -23,7 +23,7 @@ import { listSimilarActiveFacts } from '../src/core/engine-sql/facts-purge.ts';
 import { listActiveFactsForEntity } from '../src/core/engine-sql/facts-cycle.ts';
 import { conflictNeighbours, factsAfter, factsByIds } from '../src/core/ai/decide/proposals-store.ts';
 import { buildTrustReview } from '../src/core/trust/review.ts';
-import { decideSingleFact } from '../src/core/facts/single-prepare.ts';
+import { decideReplacement, decideSingleFact } from '../src/core/facts/single-prepare.ts';
 import { findCaptureDuplicate } from '../src/core/facts/capture-dedup.ts';
 import { loadRelinkCandidates } from '../src/core/facts/relink.ts';
 import { readFacts } from '../src/core/persistence/prepared-maintenance.ts';
@@ -41,7 +41,7 @@ import { DEFAULT_WRITE_GATE_CONFIG } from '../src/core/write-gate.ts';
 import { renderFactsTable, replaceOrInsertFactsFence } from '../src/core/facts-fence.ts';
 import { claimWorktree } from '../src/core/persistence/ownership.ts';
 import { guardRemoteForget, restatedPrivateCopy } from '../src/core/trust/supersede-handlers.ts';
-import { readForgetTarget } from '../src/core/persistence/forget-prepare.ts';
+import { ownerReachesFact, readForgetTarget, refuseForgetReachingOtherCopies } from '../src/core/persistence/forget-prepare.ts';
 import { checkEgress } from '../src/core/ai/decide/egress.ts';
 import { readDecideConfig } from '../src/core/ai/decide/config.ts';
 import { withEngineScope } from '../src/core/engine-scope.ts';
@@ -1394,13 +1394,22 @@ for (const backend of testBackends()) {
         await engine.executeRaw(
           `INSERT INTO sources (id, name, config) VALUES ('pass5-owner-only', 'Pass5 OO', jsonb_build_object('owner_only', true)) ON CONFLICT (id) DO UPDATE SET config = jsonb_build_object('owner_only', true)`,
         );
+        // prospective_target (fence adoption) keeps withdrawn legacy rows so adoption fires the withdrawal trigger,
+        // while excluding restricted-origin and quarantined-origin rows; consolidation_target excludes withdrawn rows too.
         const readClean = await readFacts(engine, sourceId, [
           Number(fControl.id),
           Number(fWithdrawnActive.id),
           Number(fRenamedRestr.id),
           Number(fRenamedQuar.id),
         ], false, 'prospective_target', 'memory/unattributed');
-        expect(readClean.map(r => r.id)).toEqual([Number(fControl.id)]);
+        expect(readClean.map(r => r.id)).toEqual([Number(fControl.id), Number(fWithdrawnActive.id)]);
+        const readConsClean = await readFacts(engine, sourceId, [
+          Number(fControl.id),
+          Number(fWithdrawnActive.id),
+          Number(fRenamedRestr.id),
+          Number(fRenamedQuar.id),
+        ], false, 'consolidation_target', 'people/target-example');
+        expect(readConsClean.map(r => r.id)).toEqual([Number(fControl.id)]);
 
         // (d) runPhaseConsolidate still processes normal public buckets even when an owner_only source exists
         const consRes = await runPhaseConsolidate(engine, { sourceId, dryRun: true, minFactsPerBucket: 1, minOldestAgeMs: 0 });
@@ -1834,7 +1843,7 @@ for (const backend of testBackends()) {
             visibility: 'world',
           }, { source_id: 'oo-src' });
         }
-        const ooConsol = await runPhaseConsolidate(engine, { sourceId: 'oo-src', dryRun: true, minFactsPerBucket: 3, minOldestAgeMs: 0 });
+        const ooConsol = await runPhaseConsolidate(engine, { sourceId: 'oo-src', dryRun: true, remote: false, minFactsPerBucket: 3, minOldestAgeMs: 0 });
         expect(ooConsol.details?.buckets_processed ?? 0).toBeGreaterThanOrEqual(1);
 
         const ooLoose = await engine.insertFact({
@@ -2042,12 +2051,9 @@ for (const backend of testBackends()) {
           dryRun: true,
           remote: true,
         });
+        // Remote dry-run skips owner-only buckets completely so neither preview nor counts leak existence
         const redactedClusters = (consOoRedacted.details as DryRunClusters | undefined)?.clusters ?? [];
-        expect(redactedClusters.length).toBeGreaterThanOrEqual(1);
-        for (const c of redactedClusters) {
-          expect(c.claim).toBeNull();
-          for (const m of c.members) expect(m.fact).toBeNull();
-        }
+        expect(redactedClusters.length).toBe(0);
         const consOoShown = await runPhaseConsolidate(engine, {
           sourceId: 'oo-p10',
           minFactsPerBucket: 2,
@@ -2104,6 +2110,150 @@ for (const backend of testBackends()) {
           }],
         );
         expect(egressVerdict.refused['q1']).toBe('egress_private_denied');
+
+        // 6. Pass 11: owner-only consolidation target respects access_pending_coverage; ownPage/ownerReach readForgetTarget,
+        //    ownerReachesFact fanned-origin guard, refuseForgetReachingOtherCopies, and remote decideReplacement.
+        await engine.putPage('pending-oo/target-p11', {
+          title: 'Pending OO Target',
+          type: 'person',
+          compiled_truth: 'Pending target.',
+          timeline: '',
+          frontmatter: { visibility: 'world' },
+        }, { sourceId: 'oo-p10' });
+        const pendingOoFactIds: number[] = [];
+        for (let i = 0; i < 3; i++) {
+          const f = await engine.insertFact({
+            entity_slug: 'pending-oo/target-p11',
+            fact: 'P11_PENDING_OO_CLAIM',
+            source: 'manual',
+            visibility: 'world',
+          }, { source_id: 'oo-p10' });
+          await engine.executeRaw(
+            `UPDATE facts SET embedding = $2::halfvec, embedding_model = 'test-embed', embedded_text_hash = md5(fact), valid_from = now() - (($3::int) || ' days')::interval WHERE id = $1`,
+            [Number(f.id), unitVec, 5 - i],
+          );
+          pendingOoFactIds.push(Number(f.id));
+        }
+        await proposeRevision(engine, 'oo-p10', [
+          { id: 'oo-pending-rule', prefix: 'pending-oo/', readable_by: ['group:admins'] },
+        ], { origin: 'cli' });
+        try {
+          const pendingConsRead = await readFacts(engine, 'oo-p10', pendingOoFactIds, false, 'consolidation_target', 'pending-oo/target-p11');
+          expect(pendingConsRead).toEqual([]);
+          const consPendingOo = await runPhaseConsolidate(engine, {
+            sourceId: 'oo-p10',
+            minFactsPerBucket: 2,
+            minOldestAgeMs: 0,
+            clusterThreshold: 0.5,
+            dryRun: true,
+            remote: false,
+          });
+          const pendingClusters = (consPendingOo.details as DryRunClusters | undefined)?.clusters ?? [];
+          expect(pendingClusters.some(c => c.entity_slug === 'pending-oo/target-p11')).toBe(false);
+        } finally {
+          await engine.executeRaw(`DELETE FROM access_pending_coverage WHERE source_id = 'oo-p10' AND prefix = 'pending-oo/'`);
+        }
+
+        // ownPage readForgetTarget & ownerReach (requireEligible=true) hide withdrawn legacy facts
+        await engine.putPage('memory/members/alice-example', {
+          title: 'Alice Member Page',
+          type: 'note',
+          compiled_truth: 'Member body.',
+          timeline: '',
+          frontmatter: { visibility: 'private', readable_by: ['member:alice-example'] },
+        }, { sourceId: 'default' });
+        const memWdFact = await engine.insertFact({
+          entity_slug: 'memory/members/alice-example',
+          fact: 'P11_MEMBER_WITHDRAWN_LEGACY',
+          source: 'mcp:remember',
+          visibility: 'private',
+        }, { source_id: 'default' });
+        await engine.executeRaw(`UPDATE facts SET source_markdown_slug = 'memory/members/alice-example' WHERE id = $1`, [Number(memWdFact.id)]);
+        await engine.executeRaw(
+          `INSERT INTO fact_withdrawals (source_id, visibility, fact_hash, subject, withdrawn_at)
+           VALUES ('default', 'private', gbrain_fact_fingerprint('P11_MEMBER_WITHDRAWN_LEGACY'), 'memory/members/alice-example', now())
+           ON CONFLICT DO NOTHING`,
+        );
+        expect(await readForgetTarget(engine, Number(memWdFact.id), 'default', true, true, false, 'memory/members/alice-example')).toBeNull();
+        expect(await readForgetTarget(engine, wdOwnerFactId, 'default', false, false, false, null, true)).toBeNull();
+
+        // ownerReachesFact blocks legacy fanned facts from private or other-member origins
+        const fannedPrivFact = await engine.insertFact({
+          entity_slug: 'people/plain-p10',
+          fact: 'P11_FANNED_PRIV_ORIGIN_CLAIM',
+          source: 'mcp:put_page',
+          source_session: 'put_page:people/priv-self-p10',
+          visibility: 'world',
+        }, { source_id: 'default' });
+        await engine.executeRaw(`UPDATE facts SET source_markdown_slug = 'people/plain-p10' WHERE id = $1`, [Number(fannedPrivFact.id)]);
+        const ownerReader = { identity: ['member:alice-example'], satisfied: [] as string[] };
+        expect(await ownerReachesFact(engine, Number(fannedPrivFact.id), 'default', ownerReader)).toBe(false);
+
+        const purgedOtherMemFact = await engine.insertFact({
+          entity_slug: 'people/plain-p10',
+          fact: 'P11_PURGED_OTHER_MEMBER_CLAIM',
+          source: 'mcp:put_page',
+          source_session: 'put_page:memory/members/bob-example',
+          visibility: 'world',
+        }, { source_id: 'default' });
+        await engine.executeRaw(`UPDATE facts SET source_markdown_slug = 'people/plain-p10' WHERE id = $1`, [Number(purgedOtherMemFact.id)]);
+        expect(await ownerReachesFact(engine, Number(purgedOtherMemFact.id), 'default', ownerReader)).toBe(false);
+
+        // refuseForgetReachingOtherCopies ignores deleted-page & withdrawn legacy sibling copies
+        await engine.putPage('people/deleted-sibling-p11', {
+          title: 'Deleted Sibling P11',
+          type: 'person',
+          compiled_truth: 'Secret deleted entity.',
+          timeline: '',
+          frontmatter: { visibility: 'world' },
+        }, { sourceId: 'default' });
+        const deletedSib = await engine.insertFact({
+          entity_slug: 'people/deleted-sibling-p11',
+          fact: 'P11_SHARED_UNLINKED_CLAIM',
+          source: 'mcp:put_page',
+          source_session: 'put_page:people/deleted-sibling-p11',
+          visibility: 'world',
+        }, { source_id: 'default' });
+        await engine.executeRaw(`UPDATE facts SET source_markdown_slug = 'people/deleted-sibling-p11' WHERE id = $1`, [Number(deletedSib.id)]);
+        await engine.executeRaw(`UPDATE pages SET deleted_at = now() WHERE source_id = 'default' AND slug = 'people/deleted-sibling-p11'`);
+        const unlinkedCopy = await engine.insertFact({
+          entity_slug: null,
+          fact: 'P11_SHARED_UNLINKED_CLAIM',
+          source: 'manual',
+          visibility: 'world',
+        }, { source_id: 'default' });
+        await expect(refuseForgetReachingOtherCopies(engine, 'default', { id: Number(unlinkedCopy.id), entity_slug: null }, true, true)).resolves.toBeUndefined();
+
+        // Remote decideReplacement hides soft-deleted, quarantined, and legacy active withdrawn facts as not_found
+        await expect(decideReplacement(engine, 'default', {
+          entity_slug: 'people/plain-p10',
+          fact: 'P11_REPLACEMENT_ATTEMPT',
+          kind: 'fact',
+          visibility: 'world',
+          notability: 'medium',
+          context: null,
+          valid_from: null,
+          valid_until: null,
+          source: 'mcp:remember',
+          source_session: null,
+          confidence: 0.9,
+          page_slug: null,
+        }, Number(deletedSib.id), { pageSlug: 'people/plain-p10', remote: true, excludePrivate: true })).rejects.toMatchObject({ code: 'not_found' });
+
+        await expect(decideReplacement(engine, 'default', {
+          entity_slug: 'people/plain-p10',
+          fact: 'P11_REPLACEMENT_WITHDRAWN_ATTEMPT',
+          kind: 'fact',
+          visibility: 'world',
+          notability: 'medium',
+          context: null,
+          valid_from: null,
+          valid_until: null,
+          source: 'mcp:remember',
+          source_session: null,
+          confidence: 0.9,
+          page_slug: null,
+        }, wdOwnerFactId, { pageSlug: 'people/plain-p10', remote: true, excludePrivate: true })).rejects.toMatchObject({ code: 'not_found' });
       } finally {
         await close();
       }

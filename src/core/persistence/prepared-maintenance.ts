@@ -1,10 +1,9 @@
 import { realpathSync } from 'node:fs';
 import { factOriginAllowedOnSlugSql, factOriginAllowedOnTargetSql, readersSourcedFactSql } from '../access/member-facts.ts';
-import { sourceIsOwnerOnly } from '../access/owner-only.ts';
 import { projectionEligibleSql } from '../eligibility/sql.ts';
 import { withEngineScope } from '../engine-scope.ts';
 import { recordSchemaVersionIfKnown, schemaVersionSeen } from '../migrate-pending.ts';
-import { withCallerAccess, withoutCallerAccess } from '../search/private-visibility.ts';
+import { namesReadersSql, withoutCallerAccess } from '../search/private-visibility.ts';
 import { enterClaimStep, type ClaimPhaseClock } from './claim-phase.ts';
 import { boundedReads } from './bounded-reads.ts';
 import { join } from 'node:path';
@@ -461,10 +460,14 @@ export async function readFacts(engine: BrainEngine, sourceId: string, ids: numb
       if (!targetSlug) throw new Error(`readFacts: ${excludeBlockedOrigin} mode requires targetSlug`);
       params.push(targetSlug);
       const isConsolidation = excludeBlockedOrigin === 'consolidation_target';
+      const elig = projectionEligibleSql('facts', 'f', undefined, isConsolidation ? undefined : { includeWithdrawn: true });
       const noReaders = isConsolidation ? ` AND NOT ${readersSourcedFactSql('f')}` : '';
+      const targetUnlabelled = isConsolidation
+        ? ` AND t.page_readers IS NULL AND NOT ${namesReadersSql('t')} AND t.folder_rule_ids IS NULL AND NOT gbrain_access_pending_covers(t.source_id, t.slug)`
+        : '';
       originFilter = excludeBlockedOrigin === 'prospective_target'
-        ? ` AND ${projectionEligibleSql('facts', 'f', undefined)} AND ${factOriginAllowedOnSlugSql('f', '$3::text', true)}`
-        : ` AND ${projectionEligibleSql('facts', 'f', undefined)}${noReaders} AND EXISTS (SELECT 1 FROM pages t WHERE t.source_id = f.source_id AND t.slug = $3 AND t.deleted_at IS NULL AND ${factOriginAllowedOnTargetSql('f', 't', isConsolidation ? { requireTargetNonPrivate: true } : undefined)})`;
+        ? ` AND ${elig} AND ${factOriginAllowedOnSlugSql('f', '$3::text', true)}`
+        : ` AND ${elig}${noReaders} AND EXISTS (SELECT 1 FROM pages t WHERE t.source_id = f.source_id AND t.slug = $3 AND t.deleted_at IS NULL${targetUnlabelled} AND ${factOriginAllowedOnTargetSql('f', 't', isConsolidation ? { requireTargetNonPrivate: true } : undefined)})`;
     }
     return engine.executeRaw<FactSnapshot>(`SELECT f.id,jsonb_build_object(
       'source_id',f.source_id,'entity_slug',f.entity_slug,'source_markdown_slug',f.source_markdown_slug,'row_num',f.row_num,
@@ -501,13 +504,9 @@ export async function submitMaintenanceConsolidation(engine: BrainEngine, author
         `A fact on ${slug} in '${sourceId}' was edited after clustering; nothing was submitted. The next consolidate run re-clusters the current facts.`);
     }
   }
-  const ownerOnlySrc = await sourceIsOwnerOnly(engine, sourceId);
-  const readEvidenceSnapshot = (db: BrainEngine, pageSlug: string) => ownerOnlySrc
-    ? withCallerAccess({ owner: true, hidePrivate: true, restricted: true, identity: [], satisfiedRuleIds: [], privateReadableSources: [] }, () => db.readPageSnapshot(pageSlug, { sourceId, excludePrivate: true }))
-    : withoutCallerAccess(() => db.readPageSnapshot(pageSlug, { sourceId, excludePrivate: true }));
   const pages: EvidencePage[] = [];
   for (const pageSlug of [...new Set([slug, ...facts.map(f => f.value.source_markdown_slug).filter((s): s is string => typeof s === 'string' && !!s)])].sort()) {
-    const snapshot = await readEvidenceSnapshot(engine, pageSlug);
+    const snapshot = await withoutCallerAccess(() => engine.readPageSnapshot(pageSlug, { sourceId }));
     if (!snapshot) throw opError('page_not_found', 'The consolidation evidence page is unavailable.',
       `Evidence page ${pageSlug} in '${sourceId}' was deleted or made private after clustering; nothing was submitted. The next consolidate run re-clusters without it.`);
     pages.push({ slug: pageSlug, revision: snapshot.revision, id: snapshot.page.id });
@@ -912,23 +911,23 @@ async function prepareMaintenanceKind(engine: BrainEngine, row: WriteRequest, co
   return { ...prepared, additionalPageKeys: pages.map(page => ({ sourceId: row.source_id, slug: page.slug })),
     validate: async tx => {
       await prepared.validate?.(tx);
-      const ownerOnlySrc = await sourceIsOwnerOnly(tx, row.source_id);
-      for (const page of pages) {
-        const current = ownerOnlySrc
-          ? await withCallerAccess({ owner: true, hidePrivate: true, restricted: true, identity: [], satisfiedRuleIds: [], privateReadableSources: [] }, () => tx.readPageSnapshot(page.slug, { sourceId: row.source_id, excludePrivate: true }))
-          : await withoutCallerAccess(() => tx.readPageSnapshot(page.slug, { sourceId: row.source_id, excludePrivate: true }));
-        if (!current || current.page.id !== page.id || current.revision !== page.revision) {
-          throw opError('revision_conflict', 'A consolidation evidence page changed.',
-            `Evidence page ${page.slug} in ${row.source_id} changed while consolidation request ${row.request_id} was being prepared; nothing was written. The next consolidate run re-clusters from the current pages.`,
-            { fix: receiptFix(row) });
-        }
-      }
       const current = await readFacts(tx, row.source_id, facts.map(f => f.id), true, 'consolidation_target', row.slug);
       if (digest(current) !== digest(facts) || current.some(f => f.value.visibility !== 'world' || f.value.expired_at || f.value.consolidated_at ||
         f.value.valid_until && Date.parse(String(f.value.valid_until)) <= Date.now())) {
         throw opError('revision_conflict', 'The consolidation evidence changed.',
           `Facts behind consolidation request ${row.request_id} on ${row.slug} in ${row.source_id} changed or expired before it published; nothing was written. The next consolidate run re-clusters the current facts.`,
           { fix: receiptFix(row) });
+      }
+      const expectedSlugs = new Set([row.slug, ...current.map(f => f.value.source_markdown_slug).filter((s): s is string => typeof s === 'string' && !!s)]);
+      for (const page of pages) {
+        const snap = expectedSlugs.has(page.slug)
+          ? await withoutCallerAccess(() => tx.readPageSnapshot(page.slug, { sourceId: row.source_id }))
+          : null;
+        if (!snap || snap.page.id !== page.id || snap.revision !== page.revision) {
+          throw opError('revision_conflict', 'A consolidation evidence page changed.',
+            `Evidence page ${page.slug} in ${row.source_id} changed while consolidation request ${row.request_id} was being prepared; nothing was written. The next consolidate run re-clusters from the current pages.`,
+            { fix: receiptFix(row) });
+        }
       }
     }, apply: async tx => {
       const outcome = await prepared.apply(tx);

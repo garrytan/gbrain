@@ -100,7 +100,7 @@ async function factsRow(r: Reader): Promise<Measure> {
     + ' count(*) FILTER (WHERE NOT wd AND live AND superseded_by IS NULL AND expired_at IS NULL AND (valid_until IS NULL OR valid_until > now()))::int AS active,'
     + ' count(*) FILTER (WHERE NOT wd AND superseded_by IS NOT NULL)::int AS superseded, count(*) FILTER (WHERE wd)::int AS withdrawn'
     + ' FROM (SELECT f.superseded_by, f.expired_at, f.valid_until, ' + withdrawn + ' AS wd, (' + deletedPageProjectionHiddenSql('facts', 'f') + ' AND ' + quarantinedProjectionHiddenSql('facts', 'f') + ') AS live FROM facts f WHERE NOT ' + outcomeMarkerSql('f') + ' AND ' + rederiveHiddenSql('facts', 'f') + ') x', undefined, { jitOff: true });
-  if (!row?.withdrawals_readable) return unavailable('rls_unreadable', 'This database role cannot read fact_withdrawals under row-level security, so active and withdrawn fact counts cannot be separated.');
+  if (!row?.withdrawals_readable) return unavailable('rls_unreadable', 'This database role cannot read fact eligibility tables (fact_withdrawals, needs_rederive, derivation_inputs, slug_aliases, slug_rename_history) under row-level security, so active and withdrawn fact counts cannot be separated.');
   return measured({ active: n(row?.active), superseded: n(row?.superseded), withdrawn: n(row?.withdrawn) });
 }
 

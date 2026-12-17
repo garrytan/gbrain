@@ -32,6 +32,7 @@ import { prepareFileTarget, snapshotLedger, unreadPageFile } from './page-prepar
 import { pageIdentityError } from './page-identity.ts';
 import { withTrustKeep } from './context.ts';
 import { MEMBER_PAGE_PREFIX, onOwnedMemoryPageSql } from '../access/member-facts.ts';
+import { factProvenanceOriginRuledSql, factProvenancePagesAllowedSql } from '../facts/provenance-slug-sql.ts';
 import { unbackedEntitySql } from '../facts/withdrawal-schema.ts';
 import { storedOwnerSpeaksForItself } from './page-visibility.ts';
 import type { CompanionPage, PageMutationFile, PreparedMutation } from './coordinator.ts';
@@ -59,7 +60,7 @@ export async function refuseForgetReachingOtherCopies(tx: BrainEngine, sourceId:
       JOIN facts l ON l.source_id=u.source_id AND l.visibility=u.visibility AND l.entity_slug IS NOT NULL AND l.entity_slug IS DISTINCT FROM u.entity_slug AND l.id<>u.id
         AND l.expired_at IS NULL AND (l.valid_until IS NULL OR l.valid_until > now())
         AND gbrain_fact_fingerprint(l.fact)=gbrain_fact_fingerprint(u.fact)
-      WHERE u.id=$1 AND u.source_id=$2 AND ($3::boolean=false OR l.visibility='world')${excludePrivate ? ` AND ${remoteProvenanceFloorSql('l')}` : ''}
+      WHERE u.id=$1 AND u.source_id=$2 AND ${projectionEligibleSql('facts', 'l', undefined)} AND ($3::boolean=false OR l.visibility='world')${excludePrivate ? ` AND ${remoteProvenanceFloorSql('l')}` : ''}
       ORDER BY l.id LIMIT 5`, [id, sourceId, remote]);
     if (linked.length) {
       const named = linked.map(row => `#${row.id} (${row.entity_slug})`).join(', ');
@@ -74,7 +75,7 @@ export async function refuseForgetReachingOtherCopies(tx: BrainEngine, sourceId:
       AND (u.entity_slug IS NULL OR ${unbackedEntitySql('u')} OR l.entity_slug=u.entity_slug)
       AND l.expired_at IS NULL AND (l.valid_until IS NULL OR l.valid_until > now())
       AND gbrain_fact_fingerprint(l.fact)=gbrain_fact_fingerprint(u.fact)
-    WHERE u.id=$1 AND u.source_id=$2 AND NOT (${remoteProvenanceFloorSql('l')}) LIMIT 1`, [id, sourceId]);
+    WHERE u.id=$1 AND u.source_id=$2 AND ${projectionEligibleSql('facts', 'l', undefined)} AND NOT (${remoteProvenanceFloorSql('l')}) LIMIT 1`, [id, sourceId]);
   if (!hidden.length) return;
   throw verbError('invalid_params',
     `claim_linked: the same claim as fact #${id} is active elsewhere in this brain. Forgetting #${id} would withdraw it there too, so nothing was forgotten.`,
@@ -99,8 +100,15 @@ export async function storedOwnerReader(engine: BrainEngine, authority: WriteAut
  */
 export async function ownerReachesFact(engine: BrainEngine, id: number, sourceId: string, owner: OwnerReader): Promise<boolean> {
   const page = `(${ownerReadPolicyFragment('pp', owner.identity, owner.satisfied)} AND ${readPolicyFragment('pp', owner.identity, true, owner.satisfied)})`;
+  const satisfiedArr = owner.satisfied.length
+    ? `ARRAY[${owner.satisfied.map(r => `'${r.replace(/'/g, "''")}'`).join(',')}]::text[]`
+    : 'ARRAY[]::text[]';
+  const ownMember = owner.identity.find(p => p.startsWith('member:'))?.slice('member:'.length);
+  const ownMemberSlug = ownMember && /^[a-z0-9._-]+$/i.test(ownMember) ? `${MEMBER_PAGE_PREFIX}${ownMember}` : null;
   return (await engine.executeRaw(`SELECT 1 FROM facts WHERE id=$1 AND source_id=$2 AND NOT ${onOwnedMemoryPageSql('facts')}
-    AND NOT EXISTS (SELECT 1 FROM pages pp WHERE pp.source_id=facts.source_id AND pp.slug IN (facts.source_markdown_slug, facts.entity_slug) AND NOT ${page})`, [id, sourceId])).length > 0;
+    AND ${factProvenancePagesAllowedSql('facts', page)}
+    AND NOT EXISTS (SELECT 1 FROM pages pp WHERE pp.source_id=facts.source_id AND pp.slug = facts.entity_slug AND NOT ${page})
+    ${factProvenanceOriginRuledSql('facts', { satisfiedArraySql: satisfiedArr, ownMemberSlug, lineage: true })}`, [id, sourceId])).length > 0;
 }
 
 /**
@@ -108,11 +116,11 @@ export async function ownerReachesFact(engine: BrainEngine, id: number, sourceId
  * visible. GST-359 D: a member's forget (`ownPage`, its member page) reads only the private facts on that page while
  * the page names the member among its readers; the coordinator checks the page's visibility to the stored writer.
  */
-export async function readForgetTarget(engine: BrainEngine, id: number, sourceId: string, remote: boolean, excludePrivate: boolean, lock = false, ownPage: string | null = null) {
+export async function readForgetTarget(engine: BrainEngine, id: number, sourceId: string, remote: boolean, excludePrivate: boolean, lock = false, ownPage: string | null = null, requireEligible = remote || excludePrivate) {
   const [fact] = await engine.executeRaw<ForgetTarget & { source_markdown_slug: string | null; row_num: number | null; expired_at: Date | null }>(`SELECT id,entity_slug,source_markdown_slug,row_num,expired_at,trust_tier FROM facts
-    WHERE id=$1 AND source_id=$2 AND ${ownPage ? `visibility='private' AND source_markdown_slug=$3 AND EXISTS (SELECT 1 FROM pages member_page
+    WHERE id=$1 AND source_id=$2 AND ${ownPage ? `visibility='private' AND source_markdown_slug=$3 AND ${projectionEligibleSql('facts', 'facts', undefined)} AND EXISTS (SELECT 1 FROM pages member_page
       WHERE member_page.source_id=facts.source_id AND member_page.slug=$3 AND member_page.deleted_at IS NULL AND member_page.page_readers && ARRAY[$4::text])`
-    : `($3::boolean=false OR visibility='world')${remote || excludePrivate ? ` AND ${projectionEligibleSql('facts', 'facts', undefined)}` : ''}${excludePrivate ? ` AND ${remoteProvenanceFloorSql('facts')}` : ''}`}${lock ? ' FOR UPDATE' : ''}`,
+    : `($3::boolean=false OR visibility='world')${requireEligible ? ` AND ${projectionEligibleSql('facts', 'facts', undefined)}` : ''}${excludePrivate ? ` AND ${remoteProvenanceFloorSql('facts')}` : ''}`}${lock ? ' FOR UPDATE' : ''}`,
   ownPage ? [id, sourceId, ownPage, `member:${ownPage.slice(MEMBER_PAGE_PREFIX.length)}`] : [id, sourceId, remote]);
   return fact ?? null;
 }
@@ -141,7 +149,7 @@ export async function prepareForgetMutation(engine: BrainEngine, row: WriteReque
   const missing = () => verbError(row.operation === 'forget' ? 'not_found' : 'fact_not_found',
     `No fact with id "${rawId}".`, 'Ids come from remember/recall. Recall the entity first to find the right fact.');
   if (!Number.isSafeInteger(id) || id <= 0) throw missing();
-  const fact = await readForgetTarget(engine, id, sourceId, worldOnly, excludePrivate, false, ownPage);
+  const fact = await readForgetTarget(engine, id, sourceId, worldOnly, excludePrivate, false, ownPage, remote);
   if (!fact) throw missing();
   const plan = await planFactWithdrawal(engine, id, sourceId, worldOnly, ownPage ? undefined : excludePrivate, ownPage);
   if (!plan) throw missing();
@@ -192,7 +200,7 @@ export async function prepareForgetMutation(engine: BrainEngine, row: WriteReque
   const prepared: PreparedMutation = { observedRevision: held ? held.observedRevision : own?.revision ?? null, ...(file ? { file } : {}), ...(companions.length ? { companions } : {}),
     validate: async tx => {
       // Under the publication's locks: the fact is still visible, no more trusted than a remote caller, and reaches no other copy.
-      const current = await readForgetTarget(tx, id, sourceId, worldOnly, excludePrivate, true, ownPage);
+      const current = await readForgetTarget(tx, id, sourceId, worldOnly, excludePrivate, true, ownPage, remote);
       if (!current || (ownerReach && !(await storedOwnerSpeaksForItself(tx, row.authority)
         && await ownerReachesFact(tx, id, sourceId, await storedOwnerReader(tx, row.authority))))) throw missing();
       if (remote && supersessionGuarded('agent_written', current.trust_tier)) throw remoteForgetRaced(id);

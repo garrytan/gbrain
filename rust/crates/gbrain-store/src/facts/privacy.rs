@@ -3810,6 +3810,20 @@ mod tests {
                     world_only: true,
                     remote_floor: None,
                     own_page: None,
+                    require_eligible: false,
+                })
+                .unwrap(),
+            None
+        );
+        assert_eq!(
+            store
+                .read_forget_target(&crate::memory_mutation_reads::ForgetTargetQuery {
+                    id: wd_id,
+                    source_id: "default".into(),
+                    world_only: false,
+                    remote_floor: None,
+                    own_page: None,
+                    require_eligible: true,
                 })
                 .unwrap(),
             None
@@ -3822,9 +3836,86 @@ mod tests {
                     world_only: false,
                     remote_floor: None,
                     own_page: None,
+                    require_eligible: false,
                 })
                 .unwrap()
                 .is_some()
+        );
+
+        // Pass 11: own_page read_forget_target hides withdrawn legacy private fact; owner_reaches_fact blocks fanned private origin.
+        put_in("default", "memory/members/alice-example", json!({ "readable_by": ["member:alice-example"] }));
+        let mem_wd = store
+            .insert_fact(
+                &serde_json::from_value(json!({
+                    "sourceId": "default",
+                    "input": {
+                        "entity_slug": "memory/members/alice-example",
+                        "source_markdown_slug": "memory/members/alice-example",
+                        "fact": "RUST_P11_MEMBER_WITHDRAWN",
+                        "source": "mcp:remember",
+                        "visibility": "private",
+                    },
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+        let mem_wd_id = mem_wd["id"].as_i64().unwrap();
+        store
+            .insert_fact_withdrawal(
+                "default",
+                "private",
+                "RUST_P11_MEMBER_WITHDRAWN",
+                "memory/members/alice-example",
+                None,
+            )
+            .unwrap();
+        assert_eq!(
+            store
+                .read_forget_target(&crate::memory_mutation_reads::ForgetTargetQuery {
+                    id: mem_wd_id,
+                    source_id: "default".into(),
+                    world_only: true,
+                    remote_floor: None,
+                    own_page: Some(crate::memory_mutation_reads::OwnPage {
+                        slug: "memory/members/alice-example".into(),
+                        reader: "member:alice-example".into(),
+                    }),
+                    require_eligible: true,
+                })
+                .unwrap(),
+            None
+        );
+
+        let fanned_priv = store
+            .insert_fact(
+                &serde_json::from_value(json!({
+                    "sourceId": "default",
+                    "input": {
+                        "entity_slug": "people/plain-example",
+                        "source_markdown_slug": "people/plain-example",
+                        "fact": "RUST_P11_FANNED_PRIV_ORIGIN",
+                        "source": "mcp:put_page",
+                        "source_session": "put_page:people/private-example",
+                        "visibility": "world",
+                    },
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+        let fanned_priv_id = fanned_priv["id"].as_i64().unwrap();
+        assert!(
+            !store
+                .owner_reaches_fact(&crate::memory_mutation_reads::OwnerReachQuery {
+                    id: fanned_priv_id,
+                    source_id: "default".into(),
+                    policy: Some(PrivacyPolicy {
+                        honor_aliases: true,
+                        entity_privacy: true,
+                        identity: vec!["member:alice-example".into()],
+                        ..Default::default()
+                    }),
+                })
+                .unwrap()
         );
     }
 }

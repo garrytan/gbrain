@@ -12,7 +12,7 @@ import { CONVERSATION_SLOT_SQL } from '../chronicle/ontology.ts';
 import { PAGE_EXTRACTION_SOURCE_LIST, contextHeadSql } from '../facts/gone-page-facts.ts';
 import { factsFtsDocument, getFtsLanguage, headStemsSql } from '../fts-language.ts';
 import { ownerReadPolicyFragment, privateFactFilterForCaller, privateFactFilterForReader, privateProvenanceFilterUnderPolicy, readPolicyFragment, remoteProvenanceFloorSql, remoteReadFloorSql, withoutCallerAccess } from '../search/private-visibility.ts';
-import { factOriginAllowedOnSlugSql, factVisibilitySql, grantedPrivateFactSql, onOwnedMemoryPageSql, withdrawalCoversFactSql, withdrawalReachedFactSql } from '../access/member-facts.ts';
+import { factOriginAllowedOnSlugSql, factOriginAllowedOnTargetSql, factVisibilitySql, grantedPrivateFactSql, onOwnedMemoryPageSql, withdrawalCoversFactSql, withdrawalReachedFactSql } from '../access/member-facts.ts';
 import { retiredPageSql } from '../entities/resolve.ts';
 import { MARK_NEEDS_REDERIVE_SQL } from '../facts/derivation-inputs.ts';
 import { eligibleFactEmbedding, OVERSIZED_SCAN_CAP, staleFactEmbedding } from '../facts/embedding-identity.ts';
@@ -844,7 +844,8 @@ const REPLACEMENT_HEAD = `SELECT f.*,
         AND `;
 const REPLACEMENT_FROM = `) AS withdrawn
     FROM facts f WHERE f.id=$1 AND f.source_id=$2`;
-const REPLACEMENT_OWN_PAGE = ' AND (f.source_markdown_slug = $3 OR ';
+const REPLACEMENT_OWN_ORIGIN_HEAD = ' AND ((f.source_markdown_slug = $3 AND EXISTS (SELECT 1 FROM pages own_p WHERE own_p.source_id = f.source_id AND own_p.slug = $3 AND own_p.deleted_at IS NULL AND ';
+
 
 export interface ReplacementTargetQuery {
   targetId: number; sourceId: string;
@@ -861,8 +862,10 @@ export type ReplacementTargetRow = ReplacementFact & { withdrawn: boolean };
 /** The fact a `remember.replaces` names, with whether the withdrawal ledger covers it, or null. */
 export async function readReplacementTarget(raw: EngineRawRead, q: ReplacementTargetQuery): Promise<ReplacementTargetRow | null> {
   const floor = trustedSql(remoteProvenanceFloorSql('f'));
+  const originActive = trustedSql(projectionEligibleSql('facts', 'f', undefined, { includeWithdrawn: true }));
+  const ownOrigin = trustedSql(factOriginAllowedOnTargetSql('f', 'own_p'));
   const privacy = !q.excludePrivate ? sqlFragment``
-    : q.ownPage ? sqlFragment`${trustedSql(REPLACEMENT_OWN_PAGE)}${floor})` : sqlFragment` AND ${floor}`;
+    : q.ownPage ? sqlFragment` AND ${originActive}${trustedSql(REPLACEMENT_OWN_ORIGIN_HEAD)}${ownOrigin})) OR ${floor})` : sqlFragment` AND ${originActive} AND ${floor}`;
   const { text } = renderFragment(sqlFragment`${trustedSql(REPLACEMENT_HEAD)}${trustedSql(withdrawalCoversFactSql('w', 'f'))}${trustedSql(REPLACEMENT_FROM)}${privacy}${q.lock ? sqlFragment` FOR UPDATE OF f` : sqlFragment``}`);
   const [row] = await raw<ReplacementTargetRow>(text, q.excludePrivate && q.ownPage ? [q.targetId, q.sourceId, q.ownPage] : [q.targetId, q.sourceId]);
   return row ?? null;

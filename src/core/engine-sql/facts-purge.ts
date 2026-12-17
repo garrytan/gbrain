@@ -251,7 +251,7 @@ export async function countUnfencedFactGroups(raw: EngineRawRead, opts: { source
   const { text, params } = withoutCallerAccess(() => renderFragment(sqlFragment`SELECT source_id, has_entity, page_exists, COUNT(*) AS n
        FROM (SELECT f.source_id, f.entity_slug IS NOT NULL AS has_entity, ${LIVE_ENTITY_PAGE} AS page_exists
                FROM facts f WHERE row_num IS NULL AND expired_at IS NULL AND dimension IS NULL
-                 AND ${trustedSql(projectionEligibleSql('facts', 'f', undefined))}
+                 AND ${trustedSql(projectionEligibleSql('facts', 'f', undefined, { includeWithdrawn: true }))}
                  AND (NOT ${LIVE_ENTITY_PAGE} OR EXISTS (SELECT 1 FROM pages target_p WHERE target_p.source_id = f.source_id AND target_p.slug = f.entity_slug AND target_p.deleted_at IS NULL AND ${trustedSql(factOriginAllowedOnTargetSql('f', 'target_p'))}))${opts.sourceId !== undefined ? sqlFragment` AND source_id = ${opts.sourceId}` : sqlFragment``}) c
       GROUP BY source_id, has_entity, page_exists`));
   return (await raw<{ source_id: string; has_entity: boolean; page_exists: boolean; n: number | string }>(text, params))
@@ -272,7 +272,7 @@ export async function listUnfencedFactRows(raw: EngineRawRead, opts: { sourceId?
             ${pageExists} AS page_exists
        FROM facts f
       WHERE row_num IS NULL AND expired_at IS NULL AND dimension IS NULL
-        AND ${trustedSql(projectionEligibleSql('facts', 'f', undefined))}
+        AND ${trustedSql(projectionEligibleSql('facts', 'f', undefined, { includeWithdrawn: true }))}
         AND (NOT ${LIVE_ENTITY_PAGE} OR EXISTS (SELECT 1 FROM pages target_p WHERE target_p.source_id = f.source_id AND target_p.slug = f.entity_slug AND target_p.deleted_at IS NULL AND ${trustedSql(factOriginAllowedOnTargetSql('f', 'target_p'))}))
         ${opts.sourceId !== undefined ? sqlFragment`AND source_id = ${opts.sourceId}` : sqlFragment``}
         ${fenceable !== undefined ? sqlFragment`AND source_id = ANY(${fenceable}::text[]) AND entity_slug IS NOT NULL AND ${LIVE_ENTITY_PAGE}` : sqlFragment``}

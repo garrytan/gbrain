@@ -193,7 +193,7 @@ export function readersAllowedSql(alias: string, identity: readonly string[], ro
 }
 
 /** A page names readers (valid or not); SQL twin of hasReaders. */
-function namesReadersSql(alias: string): string {
+export function namesReadersSql(alias: string): string {
   return `(${alias}.frontmatter ? 'readable_by')`;
 }
 

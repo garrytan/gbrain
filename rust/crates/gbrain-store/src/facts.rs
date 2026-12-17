@@ -198,7 +198,7 @@ pub(crate) const AUDIT_ROW_SOURCES: [&str; 3] = [
 ];
 /// `CONVERSATION_FACTS_SOURCE_PREFIX`: `COALESCE(source, '') LIKE '<prefix>%'` is a conversation fact.
 pub(crate) const CONVERSATION_PREFIX: &str = "cli:extract-conversation-facts";
-const MEMBER_PAGE_PREFIX: &str = "memory/members/";
+pub(crate) const MEMBER_PAGE_PREFIX: &str = "memory/members/";
 const SCOPE_PAGE_SLUG: &str = "memory/scope";
 const QUARANTINE_KEY: &str = "quarantine";
 

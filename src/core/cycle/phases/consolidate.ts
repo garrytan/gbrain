@@ -45,13 +45,13 @@ import { DEFAULT_WRITE_GATE_CONFIG, type WriteGateConfig } from '../../write-gat
 import { loadImportSanityConfig } from '../../import-screen.ts';
 import { decideTakeWrite, recordFlaggedRow, recordWriteGateHold, type GatedRowDecision } from '../../write-gate-store.ts';
 import type { TaintInput, WriteTrust } from '../../trust/tier.ts';
-import { factOriginAllowedOnSlugSql, factOriginAllowedOnTargetSql, readersSourcedFactSql } from '../../access/member-facts.ts';
+import { factOriginAllowedOnTargetSql, readersSourcedFactSql } from '../../access/member-facts.ts';
 import { ownerOnlyForm, ownerOnlyPageSql } from '../../access/owner-only.ts';
 import { rethrowCapabilityRefusal } from '../../engine-capability-refusal.ts';
 import { projectionEligibleSql } from '../../eligibility/sql.ts';
 import { withEngineScope } from '../../engine-scope.ts';
 import { recordSchemaVersionIfKnown, schemaVersionSeen } from '../../migrate-pending.ts';
-import { withoutCallerAccess } from '../../search/private-visibility.ts';
+import { namesReadersSql, withoutCallerAccess } from '../../search/private-visibility.ts';
 
 export interface ConsolidatePhaseOpts {
   dryRun?: boolean;
@@ -183,7 +183,7 @@ async function withoutReadersSourced(engine: BrainEngine, facts: FactRow[]): Pro
   if (facts.length === 0) return [];
   if (schemaVersionSeen(engine) === undefined) await recordSchemaVersionIfKnown(engine);
   const rows = await withoutCallerAccess(() => withEngineScope(engine, () =>
-    engine.executeRaw<{ id: number }>(`SELECT id FROM facts WHERE id = ANY($1::bigint[]) AND (NOT ${projectionEligibleSql('facts', 'facts', undefined)} OR ${readersSourcedFactSql('facts')} OR NOT ${factOriginAllowedOnSlugSql('facts', 'facts.entity_slug', false, { requireTargetNonPrivate: true })})`, [facts.map(f => f.id)])));
+    engine.executeRaw<{ id: number }>(`SELECT id FROM facts WHERE id = ANY($1::bigint[]) AND (NOT ${projectionEligibleSql('facts', 'facts', undefined)} OR ${readersSourcedFactSql('facts')} OR NOT EXISTS (SELECT 1 FROM pages bp WHERE bp.source_id = facts.source_id AND bp.slug = facts.entity_slug AND bp.deleted_at IS NULL AND bp.page_readers IS NULL AND NOT ${namesReadersSql('bp')} AND bp.folder_rule_ids IS NULL AND NOT gbrain_access_pending_covers(bp.source_id, bp.slug) AND ${factOriginAllowedOnTargetSql('facts', 'bp', { requireTargetNonPrivate: true })}))`, [facts.map(f => f.id)])));
   const restricted = new Set(rows.map(row => Number(row.id)));
   return facts.filter(f => !restricted.has(f.id));
 }
@@ -207,6 +207,8 @@ async function scanConsolidationBuckets(
         AND facts.expired_at IS NULL
         AND (facts.valid_until IS NULL OR facts.valid_until > now())
         AND facts.entity_slug IS NOT NULL
+        AND bucket_page.page_readers IS NULL AND NOT ${namesReadersSql('bucket_page')} AND bucket_page.folder_rule_ids IS NULL
+        AND NOT gbrain_access_pending_covers(bucket_page.source_id, bucket_page.slug)
         AND ${factOriginAllowedOnTargetSql('facts', 'bucket_page', { requireTargetNonPrivate: true })}
         AND (facts.attributed_to IS NULL OR facts.attributed_to = 'user')
         AND ($2::boolean=false OR facts.visibility='world')
@@ -297,6 +299,7 @@ export async function runPhaseConsolidate(
     // One bucket the writer refuses (an entity or evidence page made private or deleted while its world facts
     // stay active) is counted and sampled; later buckets still consolidate. Abort, budget and lost-connection
     // errors stay run-scoped; an accepted write still publishing defers its source (W3), or ends the phase with deferral off.
+    if (dryRun && !showPrivate && b.is_owner_only) continue;
     if (deferral?.hold(b.source_id)) continue;
     let maintenance: MaintenanceAuthority | null = null;
     try {

@@ -104,6 +104,10 @@ pub struct ForgetTargetQuery {
     pub remote_floor: Option<RemoteFloor>,
     /// `ownPage`: a member's withdrawal on its own member page.
     pub own_page: Option<OwnPage>,
+    /// `requireEligible`: enforce projection eligibility (deleted/quarantined/rederive/withdrawn) even when
+    /// `world_only` and `remote_floor` are unset (remote ownerReach).
+    #[serde(default)]
+    pub require_eligible: bool,
 }
 
 /// A member's own member page and the principal (`member:<id>`) its readers must name.
@@ -361,10 +365,21 @@ impl Store {
         if row.source_id != q.source_id {
             return Ok(None);
         }
+        let eligible = || -> Result<bool> {
+            Ok(!hidden_by_deleted_page(&*read, &row)?
+                && !hidden_by_quarantine(&*read, &row)?
+                && !crate::facts::hidden_by_rederive(&*read, &row)?
+                && !hidden_by_withdrawal(
+                    &*read,
+                    &row,
+                    &mut crate::trust::withdrawals::LedgerCache::default(),
+                )?)
+        };
         let seen = match &q.own_page {
             Some(own) => {
                 row.visibility == "private"
                     && row.source_markdown_slug.as_deref() == Some(own.slug.as_str())
+                    && eligible()?
                     && read_page(&*read, &q.source_id, &own.slug)?.is_some_and(|p| {
                         p.deleted_at_us.is_none()
                             && access_readers(&p.frontmatter)
@@ -373,15 +388,8 @@ impl Store {
             }
             None => {
                 (!q.world_only || row.visibility == "world")
-                    && (!(q.world_only || q.remote_floor.is_some())
-                        || (!hidden_by_deleted_page(&*read, &row)?
-                            && !hidden_by_quarantine(&*read, &row)?
-                            && !crate::facts::hidden_by_rederive(&*read, &row)?
-                            && !hidden_by_withdrawal(
-                                &*read,
-                                &row,
-                                &mut crate::trust::withdrawals::LedgerCache::default(),
-                            )?))
+                    && (!(q.require_eligible || q.world_only || q.remote_floor.is_some())
+                        || eligible()?)
                     && match &q.remote_floor {
                         Some(floor) => !floor_hides(&*read, &row, floor)?,
                         None => true,
@@ -420,12 +428,18 @@ impl Store {
         let Some(u) = source_fact(&*read, q.id, &q.source_id)? else {
             return Ok(Vec::new());
         };
+        let mut withdrawals = crate::trust::withdrawals::LedgerCache::default();
         let mut out = Vec::new();
         for l in active_copies(&*read, &u, self.env.now_micros())? {
             let Some(entity) = l.entity_slug.as_deref() else {
                 continue;
             };
-            if u.entity_slug.as_deref() == Some(entity) || (q.world_only && l.visibility != "world")
+            if u.entity_slug.as_deref() == Some(entity)
+                || (q.world_only && l.visibility != "world")
+                || hidden_by_deleted_page(&*read, &l)?
+                || hidden_by_quarantine(&*read, &l)?
+                || crate::facts::hidden_by_rederive(&*read, &l)?
+                || hidden_by_withdrawal(&*read, &l, &mut withdrawals)?
             {
                 continue;
             }
@@ -451,10 +465,17 @@ impl Store {
         let Some(u) = source_fact(&*read, q.id, &q.source_id)? else {
             return Ok(false);
         };
+        let mut withdrawals = crate::trust::withdrawals::LedgerCache::default();
         let any_entity = u.entity_slug.is_none() || unbacked(&*read, &u)?;
         for l in active_copies(&*read, &u, self.env.now_micros())? {
             let reached = any_entity || (l.entity_slug.is_some() && l.entity_slug == u.entity_slug);
-            if reached && floor_hides(&*read, &l, &q.remote_floor)? {
+            if reached
+                && !hidden_by_deleted_page(&*read, &l)?
+                && !hidden_by_quarantine(&*read, &l)?
+                && !crate::facts::hidden_by_rederive(&*read, &l)?
+                && !hidden_by_withdrawal(&*read, &l, &mut withdrawals)?
+                && floor_hides(&*read, &l, &q.remote_floor)?
+            {
                 return Ok(true);
             }
         }
@@ -476,19 +497,61 @@ impl Store {
             return Ok(false);
         }
         let policy = q.policy.as_ref().filter(|p| owner_member(&p.identity));
-        for slug in [
-            row.source_markdown_slug.as_deref(),
-            row.entity_slug.as_deref(),
-        ]
-        .into_iter()
-        .flatten()
-        {
-            let Some(page) = read_page(&*read, &q.source_id, slug)? else {
-                continue;
-            };
+        let own_member_slug = policy.and_then(|p| {
+            p.identity
+                .iter()
+                .find_map(|id| id.strip_prefix("member:"))
+                .filter(|m| !m.is_empty() && m.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-')))
+                .map(|m| format!("{}{}", crate::facts::MEMBER_PAGE_PREFIX, m))
+        });
+        let check_page = |page: &crate::pages::PageRecord| -> Result<bool> {
             match policy {
-                Some(policy) if owner_reads_page(&*read, &page, policy)? => {}
-                _ => return Ok(false),
+                Some(policy) => owner_reads_page(&*read, page, policy),
+                None => Ok(false),
+            }
+        };
+        let check_origin_slug = |slug: &str| -> Result<bool> {
+            if let Some(page) = read_page(&*read, &q.source_id, slug)?
+                && !check_page(&page)?
+            {
+                return Ok(false);
+            }
+            if slug.starts_with(crate::facts::MEMBER_PAGE_PREFIX)
+                && own_member_slug.as_deref() != Some(slug)
+            {
+                return Ok(false);
+            }
+            let folder_denied = crate::access_rules::folder_rules(&*read, &q.source_id, slug)?
+                .iter()
+                .filter(|r| r.covers_derived)
+                .any(|r| {
+                    let key = format!("{}:{}", q.source_id, r.rule_id);
+                    !policy.is_some_and(|p| p.satisfied_rule_ids.iter().any(|s| s == &key))
+                });
+            if folder_denied || crate::access_rules::pending_covers(&*read, &q.source_id, slug)? {
+                return Ok(false);
+            }
+            Ok(true)
+        };
+        if let Some(slug) = row.source_markdown_slug.as_deref()
+            && !check_origin_slug(slug)?
+        {
+            return Ok(false);
+        }
+        if let Some(slug) = row.entity_slug.as_deref()
+            && let Some(page) = read_page(&*read, &q.source_id, slug)?
+            && !check_page(&page)?
+        {
+            return Ok(false);
+        }
+        for prov in crate::facts::privacy::fact_provenance_slugs(&*read, &row)? {
+            if !check_origin_slug(&prov)? {
+                return Ok(false);
+            }
+        }
+        for page in crate::facts::privacy::fact_derivation_input_pages(&*read, row.id)? {
+            if !check_page(&page)? {
+                return Ok(false);
             }
         }
         Ok(true)

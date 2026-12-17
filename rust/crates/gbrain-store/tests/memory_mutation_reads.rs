@@ -307,6 +307,7 @@ fn the_forget_target_reads_under_visibility_the_floor_and_a_member_page() {
                 slug: slug.into(),
                 reader: "member:alice-example".into(),
             }),
+            require_eligible: false,
         })
         .unwrap()
     };
