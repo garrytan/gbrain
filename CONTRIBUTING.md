@@ -3,9 +3,10 @@
 Thank you for helping improve GBrain. **Responsiveness is open; the code supply
 chain is closed.** Bug reports, minimal reproductions, failing test cases, and
 production issue reports are the highest-leverage contributions—we triage and
-reply quickly. External pull requests are warmly welcomed as reference
-implementations, repros, and design proposals; accepted code fixes are
-re-implemented and verified internally with full contributor attribution. See
+reply quickly. Outside pull requests are warmly welcomed as bug reports, repros, and reference
+implementations; every accepted change (code, tests, documentation, and typo
+corrections alike) is independently implemented and verified internally with
+full contributor attribution. See
 [Welcome PRs](#welcome-prs) and
 [How an outside pull request is handled](#how-an-outside-pull-request-is-handled)
 for how contributions work.
@@ -839,9 +840,9 @@ most. Here is how our stewardship model works, so nothing comes as a surprise.
 **Responsiveness is open; the code supply chain is closed.** Issues, minimal
 reproductions, failing test cases, and production bug reports are the
 highest-leverage ways to improve GBrain, and we triage and reply quickly
-(typically within 48 hours). External pull requests are warmly welcomed as
-high-signal **reference implementations, repros, and design proposals**—not
-guaranteed direct merges.
+(typically within 48 hours). Outside pull requests are warmly welcomed as
+high-signal **bug reports, repros, and reference implementations**—not direct
+merges.
 
 **Why we work this way.** External branches do not run through our full
 verification, evaluation, soak-testing, and security checks, and directly
