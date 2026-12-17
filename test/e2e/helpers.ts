@@ -45,9 +45,9 @@ let engine: PostgresEngine | null = null;
 /**
  * Public-schema tables intentionally excluded from dynamic TRUNCATE in setupDB():
  * - Migration metadata ledgers (`schema_migrations`, `_migrations`, `schema_version`)
- * - Brain/schema metadata and singleton rows (`config`, `sources`, `persistence_brain`,
- *   `shared_skill_state`, `page_generation_clock`, `git_canonical_brain`), which are
- *   preserved across warm resets or explicitly reset below.
+ * - Migration-seeded metadata and singleton tables (`config`, `sources`, `persistence_brain`,
+ *   `shared_skill_state`, `page_generation_clock`, `git_canonical_brain`, `trust_policy_state`,
+ *   `op_checkpoints`), which are preserved across warm resets or selectively cleared below.
  */
 export const PRESERVED_PUBLIC_TABLES: ReadonlySet<string> = new Set([
   'schema_migrations',
@@ -59,6 +59,8 @@ export const PRESERVED_PUBLIC_TABLES: ReadonlySet<string> = new Set([
   'shared_skill_state',
   'page_generation_clock',
   'git_canonical_brain',
+  'trust_policy_state',
+  'op_checkpoints',
 ]);
 
 const quoteIdent = (ident: string): string => `"${ident.replace(/"/g, '""')}"`;
@@ -122,10 +124,18 @@ export async function setupDB(options: { replayMigrations?: boolean } = {}): Pro
   );
   await truncatePublicDataTables(conn);
 
-  // A warm reset keeps what the migrations seeded on the empty brain: the version and the trust bookkeeping
-  // (v226 backfill completion, v227 scan baseline), both still true of the emptied tables.
+  // A warm reset keeps what the migrations seeded on the empty brain: the version, trust bookkeeping
+  // (v226 backfill completion, v227 scan baseline), and the v176 managed-connector cutoff checkpoint,
+  // all still true of the emptied tables.
   if (options.replayMigrations) await conn.unsafe('TRUNCATE config');
   else await conn.unsafe('DELETE FROM config WHERE key <> ALL($1::text[])', [['version', TRUST_BACKFILL_COMPLETED_KEY, WRITE_GATE_SCAN_BASELINE_KEY]]);
+  try {
+    if (options.replayMigrations) await conn.unsafe('TRUNCATE op_checkpoints CASCADE');
+    else await conn.unsafe(`DELETE FROM op_checkpoints WHERE NOT (op = 'managed-connector-migration' AND fingerprint = 'v2-cutoff')`);
+  } catch (e: unknown) {
+    const code = (e as { code?: string })?.code;
+    if (code !== '42P01') throw e;
+  }
 
   // Re-seed config (initSchema inserts default config rows)
   await conn.unsafe(`
@@ -136,12 +146,12 @@ export async function setupDB(options: { replayMigrations?: boolean } = {}): Pro
     await conn.unsafe('INSERT INTO config (key, value) VALUES ($1, $2)', [row.key, row.value]);
   }
 
-  // Reset leaked brain identity: `sources` is not in ALL_TABLES (the default
-  // row must survive), but rows/columns written by earlier files or runs
+  // Reset leaked brain identity: `sources` is in PRESERVED_PUBLIC_TABLES (the
+  // default row must survive), but rows/columns written by earlier files or runs
   // persist. writeSyncAnchor's ownership guard (#3735) keys on
   // sources.default.local_path — a stale value from another test makes every
   // legacy-path performSync classify as first_sync forever. 42P01-tolerant
-  // like the TRUNCATE loop above.
+  // for older schemas.
   try {
     // A file that activated managed persistence and exited without
     // deactivating leaves the writer guard armed, and its sources trigger

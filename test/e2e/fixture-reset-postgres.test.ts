@@ -3,6 +3,7 @@ import { PostgresEngine } from '../../src/core/postgres-engine.ts';
 import { LATEST_VERSION } from '../../src/core/migrate.ts';
 import { runSchemaTransition } from '../../src/core/embedding-migration.ts';
 import { LEGACY_EMBEDDING_CONFIG } from '../helpers/legacy-embedding-config.ts';
+import { readTrustGeneration } from '../../src/core/eligibility/generation.ts';
 import { getEngine, hasDatabase, setupDB, setupLegacyEmbeddingDB, teardownDB } from './helpers.ts';
 
 (hasDatabase() ? describe : describe.skip)('PostgreSQL fixture reset lifecycle', () => {
@@ -42,6 +43,9 @@ import { getEngine, hasDatabase, setupDB, setupLegacyEmbeddingDB, teardownDB } f
         persistence: await engine.executeRaw('SELECT singleton,brain_id,enabled FROM persistence_brain'),
         skills: await engine.executeRaw('SELECT singleton,serving_epoch,length(token_secret) AS secret_length FROM shared_skill_state'),
         clock: await engine.executeRaw('SELECT id,value FROM page_generation_clock'),
+        gitCanonical: await engine.executeRaw('SELECT singleton,strict_sources FROM git_canonical_brain'),
+        trustPolicy: await engine.executeRaw('SELECT id,generation FROM trust_policy_state'),
+        opCheckpoints: await engine.executeRaw('SELECT op,fingerprint FROM op_checkpoints ORDER BY op,fingerprint'),
       });
       const seeded = await defaults(reset);
       expect(Object.fromEntries(seeded.config.map(row => [row.key, row.value]))).toMatchObject({
@@ -51,8 +55,16 @@ import { getEngine, hasDatabase, setupDB, setupLegacyEmbeddingDB, teardownDB } f
       expect(seeded.persistence).toHaveLength(1);
       expect(seeded.skills).toHaveLength(1);
       expect(seeded.clock).toHaveLength(1);
+      expect(seeded.gitCanonical).toHaveLength(1);
+      expect(seeded.trustPolicy).toHaveLength(1);
+      expect(seeded.opCheckpoints).toEqual([{ op: 'managed-connector-migration', fingerprint: 'v2-cutoff' }]);
+      await reset.executeRaw(
+        "INSERT INTO op_checkpoints (op, fingerprint, completed_keys) VALUES ('fixture-ephemeral', 'stale-key', '[]'::jsonb)",
+      );
       migrations.mockClear();
-      expect(await defaults(await setupDB())).toEqual(seeded);
+      const warm = await setupDB();
+      expect(await defaults(warm)).toEqual(seeded);
+      expect(await readTrustGeneration(warm)).toMatch(/^\d+$/);
       expect(migrations).not.toHaveBeenCalled();
     } finally { migrations.mockRestore(); }
   });
