@@ -3,7 +3,10 @@ import type { GBrainConfig } from '../config.ts';
 import { opError } from '../ops/contract.ts';
 import { pageIdentityError, rememberAcceptsPageCreatedSince } from './page-identity.ts';
 import { assertPageRevision } from '../page-state/types.ts';
-import { assertFactNotWithdrawn, decideReplacement, decideSingleFact, prepareFactEmbedding, type SingleFactIntent } from '../facts/single-prepare.ts';
+import { assertFactNotWithdrawn, decideReplacement, decideSingleFact, factDedupProvenanceSql, prepareFactEmbedding, type SingleFactIntent } from '../facts/single-prepare.ts';
+import { withEngineScope } from '../engine-scope.ts';
+import { recordSchemaVersionIfKnown, schemaVersionSeen } from '../migrate-pending.ts';
+import { storedMemberCallerAccess } from './page-visibility.ts';
 import { supersededValidUntil } from '../facts/supersede-interval.ts';
 import { factEmbeddingDisabled } from '../embedding-disabled.ts';
 import { engineMutationPrecondition, parseMutationPrecondition } from './preconditions.ts';
@@ -21,7 +24,7 @@ import { storedTrustTier } from '../trust/tier.ts';
 import { fenceAppendPendingTier } from '../eligibility/fence-overlay.ts';
 import { projectionEligibleSql } from '../eligibility/sql.ts';
 import { prepareFenceFactAppend, prepareFenceFactCreate, prepareFenceRowRetirement, requestReceiptFix, type FenceFactAppend } from '../facts/fence-fact-append.ts';
-import { remoteProvenanceFloorSql, resolveExcludePrivatePages, withFolderRestricted } from '../search/private-visibility.ts';
+import { resolveExcludePrivatePages, withCallerAccess, withFolderRestricted } from '../search/private-visibility.ts';
 import { tightenToPage } from '../facts/visibility.ts';
 import { isHoldingSlug } from '../facts-fence.ts';
 import { noteBelief } from '../belief/ledger.ts';
@@ -61,11 +64,13 @@ function outcome(id: number, status: 'inserted' | 'duplicate' | 'superseded', en
 /** The newest active fact in this source and visibility that states the same normalized claim without an entity. */
 async function activeUnlinkedCopy(engine: BrainEngine, sourceId: string, input: SingleFactIntent, excludePrivate: boolean): Promise<number | null> {
   // GST-359 C2: a member's fact links only its own page's unlinked copy; no other write links one on a member page.
-  const [row] = await engine.executeRaw<{ id: number }>(`SELECT id FROM facts
+  if (excludePrivate && schemaVersionSeen(engine) === undefined) await recordSchemaVersionIfKnown(engine);
+  const run = () => engine.executeRaw<{ id: number }>(`SELECT id FROM facts
     WHERE source_id=$1 AND visibility=$2 AND entity_slug IS NULL AND expired_at IS NULL
-      AND (valid_until IS NULL OR valid_until > now()) AND gbrain_fact_fingerprint(fact)=gbrain_fact_fingerprint($3) AND ${projectionEligibleSql('facts', 'facts', undefined)}${excludePrivate && !input.page_slug ? ` AND ${remoteProvenanceFloorSql('facts')}` : ''}
+      AND (valid_until IS NULL OR valid_until > now()) AND gbrain_fact_fingerprint(fact)=gbrain_fact_fingerprint($3) AND ${projectionEligibleSql('facts', 'facts', undefined)}${factDedupProvenanceSql('facts', input.page_slug, excludePrivate)}
       AND ${input.page_slug ? 'source_markdown_slug=$4' : `($4::text IS NULL AND NOT ${onOwnedMemoryPageSql('facts')})`}
     ORDER BY id DESC LIMIT 1`, [sourceId, input.visibility, input.fact, input.page_slug ?? null]);
+  const [row] = await (excludePrivate ? withEngineScope(engine, run) : run());
   return row ? Number(row.id) : null;
 }
 
@@ -120,15 +125,22 @@ export async function prepareMemoryMutation(engine: BrainEngine, row: WriteReque
   const replace = (e: BrainEngine, target: number, lock: boolean) =>
     decideReplacement(e, row.source_id, input, target, { pageSlug: row.slug, remote: row.authority.remote === true, lock, excludePrivate, slugPrefixes: row.authority.slugPrefixes });
   const decideClaim = async (e: BrainEngine, lock = false) => {
-    if (replaces !== null) return replace(e, replaces, lock);
-    // The same claim saved earlier without an entity is this fact unlinked: linking it supersedes that copy,
-    // so no subjectless duplicate is left whose forget would withdraw the claim from every entity.
-    const unlinked = input.entity_slug === null ? null : await activeUnlinkedCopy(e, row.source_id, input, excludePrivate);
-    if (unlinked !== null) {
-      const linked = await replace(e, unlinked, lock).catch(() => null);
-      if (linked) return linked;
+    const run = async () => {
+      if (replaces !== null) return replace(e, replaces, lock);
+      // The same claim saved earlier without an entity is this fact unlinked: linking it supersedes that copy,
+      // so no subjectless duplicate is left whose forget would withdraw the claim from every entity.
+      const unlinked = input.entity_slug === null ? null : await activeUnlinkedCopy(e, row.source_id, input, excludePrivate);
+      if (unlinked !== null) {
+        const linked = await replace(e, unlinked, lock).catch(() => null);
+        if (linked) return linked;
+      }
+      return decideSingleFact(e, row.source_id, input, dedupEmbedding, embedding_model, undefined, { excludePrivate });
+    };
+    if (row.authority.remote === true && p.member_page === true) {
+      const access = await storedMemberCallerAccess(e, row.authority, excludePrivate);
+      return withCallerAccess(access, run);
     }
-    return decideSingleFact(e, row.source_id, input, dedupEmbedding, embedding_model, undefined, { excludePrivate });
+    return run();
   };
   // A typed claim on a saved copy of the same claim that has none supersedes that copy, so the claim is kept (never dropped as a duplicate).
   const keepsUserSaid = (d: { candidate: { write_origin?: unknown } | null }) => p.content_origin === 'inferred'

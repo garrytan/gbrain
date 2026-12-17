@@ -502,12 +502,13 @@ impl Store {
                     && !hidden_by_quarantine(&*read, w)?
                     && !super::hidden_by_rederive(&*read, w)?
                     && !super::hidden_by_withdrawal(&*read, w, &mut withdrawals)?
-                    && super::privacy::fact_origin_allowed_on_target_opt(
+                    && super::privacy::fact_origin_allowed_on_target_full(
                         &*read,
                         w,
                         target_page.as_ref(),
                         Some(slug),
                         owner_only_form,
+                        true,
                         true,
                         &mut owner_only,
                     )?
@@ -526,12 +527,13 @@ impl Store {
                     && !hidden_by_quarantine(&*read, w)?
                     && !super::hidden_by_rederive(&*read, w)?
                     && !super::hidden_by_withdrawal(&*read, w, &mut withdrawals)?
-                    && super::privacy::fact_origin_allowed_on_target_opt(
+                    && super::privacy::fact_origin_allowed_on_target_full(
                         &*read,
                         w,
                         target_page.as_ref(),
                         Some(slug),
                         owner_only_form,
+                        true,
                         true,
                         &mut owner_only,
                     )?

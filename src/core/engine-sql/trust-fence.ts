@@ -57,10 +57,10 @@ export async function listTrustedPrivateCopies(raw: Pick<BrainEngine, 'executeRa
         AND ${trustedSql(projectionEligibleSql('facts', 'f', undefined))}
         AND f.fact = r.fact AND f.visibility <> 'world' AND ${trustedSql(trustRankSql('f.trust_tier'))} > ${trustedSql(WRITER_RANK_SQL)}
       WHERE (f.source_markdown_slug = tgt.target_slug
-          AND NOT EXISTS (SELECT 1 FROM facts w WHERE w.source_id = ${sourceId} AND w.source_markdown_slug = tgt.target_slug AND w.expired_at IS NULL AND w.visibility = 'world' AND w.fact = f.fact AND ${trustedSql(projectionEligibleSql('facts', 'w', undefined))} AND ${trustedSql(factOriginAllowedOnSlugSql('w', 'tgt.target_slug', true, { requireTargetNonPrivate: true }))}))
+          AND NOT EXISTS (SELECT 1 FROM facts w WHERE w.source_id = ${sourceId} AND w.source_markdown_slug = tgt.target_slug AND w.expired_at IS NULL AND w.visibility = 'world' AND w.fact = f.fact AND ${trustedSql(projectionEligibleSql('facts', 'w', undefined))} AND ${trustedSql(factOriginAllowedOnSlugSql('w', 'tgt.target_slug', true, { requireTargetNonPrivate: true, requireEntityWithinTarget: true }))}))
         OR (f.entity_slug = r.entity AND f.source_markdown_slug IS DISTINCT FROM tgt.target_slug AND (f.valid_until IS NULL OR f.valid_until > now())
           AND NOT EXISTS (SELECT 1 FROM facts w WHERE w.source_id = ${sourceId} AND w.entity_slug = r.entity AND w.expired_at IS NULL AND w.visibility = 'world'
-            AND w.fact = f.fact AND (w.valid_until IS NULL OR w.valid_until > now()) AND ${trustedSql(projectionEligibleSql('facts', 'w', undefined))} AND ${trustedSql(factOriginAllowedOnSlugSql('w', 'tgt.target_slug', true, { requireTargetNonPrivate: true }))}))
+            AND w.fact = f.fact AND (w.valid_until IS NULL OR w.valid_until > now()) AND ${trustedSql(projectionEligibleSql('facts', 'w', undefined))} AND ${trustedSql(factOriginAllowedOnSlugSql('w', 'tgt.target_slug', true, { requireTargetNonPrivate: true, requireEntityWithinTarget: true }))}))
       ORDER BY r.row_num, COALESCE(f.source_markdown_slug = tgt.target_slug, false) DESC, f.id`));
   const { text, params } = 'kind' in raw ? withEngineScope(raw as BrainEngine, build) : build();
   return raw.executeRaw<TrustedPrivateCopy>(text, params);

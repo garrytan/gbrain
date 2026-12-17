@@ -306,6 +306,7 @@ fn the_forget_target_reads_under_visibility_the_floor_and_a_member_page() {
             own_page: own.map(|slug| OwnPage {
                 slug: slug.into(),
                 reader: "member:alice-example".into(),
+                policy: None,
             }),
             require_eligible: false,
         })

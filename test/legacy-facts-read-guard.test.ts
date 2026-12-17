@@ -1784,6 +1784,9 @@ for (const backend of testBackends()) {
         );
         const blockedOnlyPlan = await planHeldMoves(engine, 'default');
         expect(blockedOnlyPlan.groups.some(g => g.key === 'notes/target-restricted')).toBe(false);
+        expect(blockedOnlyPlan.unmovable).toEqual(expect.arrayContaining([
+          expect.objectContaining({ code: 'held_fact_unmovable', reason: 'origin_blocked', fact_ids: expect.arrayContaining([Number(blockedOnly.id)]) }),
+        ]));
 
         await engine.executeRaw(`INSERT INTO access_policy_state (source_id) VALUES ('default') ON CONFLICT DO NOTHING`);
         await engine.executeRaw(
@@ -1811,6 +1814,9 @@ for (const backend of testBackends()) {
         const rehomeGroup = rehomePlan.groups.find(g => g.key === 'team-a/new-entity');
         expect(rehomeGroup?.kind).toBe('rehome');
         expect(rehomeGroup?.group.map(r => Number(r.id))).toEqual([Number(rehomeClean.id)]);
+        expect(rehomePlan.unmovable).toEqual(expect.arrayContaining([
+          expect.objectContaining({ code: 'held_fact_unmovable', reason: 'origin_blocked', fact_ids: expect.arrayContaining([Number(rehomeBlocked.id)]) }),
+        ]));
 
         // Pass 9 regressions: owner-only & folder-ruled target-aware origin checks across
         // planHeldMoves (prospective_target), facts-home, consolidate, relink, widening guards, and doctor.
@@ -2386,6 +2392,145 @@ for (const backend of testBackends()) {
         }, { source_id: 'default' });
         const cleanAttrRes = await attrOp.handler(remoteAdminCtx, { slug: 'people/plain-p10', fact: Number(cleanAttrFact.id) }) as { target: { id: number } };
         expect(cleanAttrRes.target.id).toBe(Number(cleanAttrFact.id));
+
+        // Specialist-batched#5: remote get_write_attribution also hides needs_rederive takes & timeline_entries
+        const [plainPageRow] = await engine.executeRaw<{ id: number }>("SELECT id FROM pages WHERE source_id = 'default' AND slug = 'people/plain-p10'");
+        const [takeRow] = await engine.executeRaw<{ id: number }>(
+          "INSERT INTO takes (page_id, row_num, claim, kind, holder, weight) VALUES ($1, 77, 'P13_REDERIVE_TAKE', 'take', 'world', 0.5) RETURNING id",
+          [Number(plainPageRow!.id)],
+        );
+        await engine.executeRaw(
+          "INSERT INTO needs_rederive (derived_table, derived_id, source_id, reason) VALUES ('takes', $1, 'default', 'source_restricted')",
+          [String(takeRow!.id)],
+        );
+        await expect(attrOp.handler(remoteAdminCtx, { slug: 'people/plain-p10', take: 77 }))
+          .rejects.toMatchObject({ code: 'not_found' });
+        const [tlRow] = await engine.executeRaw<{ id: number }>(
+          "INSERT INTO timeline_entries (page_id, date, summary) VALUES ($1, '2026-01-01', 'P13_REDERIVE_TIMELINE') RETURNING id",
+          [Number(plainPageRow!.id)],
+        );
+        await engine.executeRaw(
+          "INSERT INTO needs_rederive (derived_table, derived_id, source_id, reason) VALUES ('timeline_entries', $1, 'default', 'source_restricted')",
+          [String(tlRow!.id)],
+        );
+        await expect(attrOp.handler(remoteAdminCtx, { slug: 'people/plain-p10', timeline: Number(tlRow!.id) }))
+          .rejects.toMatchObject({ code: 'not_found' });
+
+        // Pass 13 regressions:
+        // (1) readForgetTarget ownPage blocks reader-restricted world entity for member, allows owner on visibility:private entity
+        await engine.putPage('notes/p13-bob-only-world', {
+          title: 'Bob Only World',
+          type: 'note',
+          compiled_truth: 'Restricted to Bob.',
+          timeline: '',
+          frontmatter: { visibility: 'world', readable_by: ['member:bob-example'] },
+        }, { sourceId: 'default' });
+        const memBobEntity = await engine.insertFact({
+          entity_slug: 'notes/p13-bob-only-world',
+          fact: 'P13_MEM_BOB_WORLD_ENTITY',
+          source: 'mcp:remember',
+          visibility: 'private',
+        }, { source_id: 'default' });
+        await engine.executeRaw("UPDATE facts SET source_markdown_slug = 'memory/members/alice-example' WHERE id = $1", [Number(memBobEntity.id)]);
+        expect(await readForgetTarget(engine, Number(memBobEntity.id), 'default', true, true, false, 'memory/members/alice-example')).toBeNull();
+        // Owner speaking for itself CAN forget an own-page fact about a visibility:private entity page
+        await withCallerAccess({ identity: ['member:alice-example'], owner: true, hidePrivate: false, restricted: true, actor: null, audience: null, audienceIdentities: [], audienceKindMembers: [], satisfiedRuleIds: [], lineage: false, ownerReadsRestricted: false, labelledOnly: false, privateFactSources: [] }, async () => {
+          expect(await readForgetTarget(engine, Number(memPrivEntity.id), 'default', true, false, false, 'memory/members/alice-example')).not.toBeNull();
+        });
+
+        // (2) decideReplacement ownPage hides private & other-member entity facts as not_found (never replaces_entity_mismatch)
+        const { decideSingleFact, assertFactNotWithdrawn } = await import('../src/core/facts/single-prepare.ts');
+        await expect(decideReplacement(engine, 'default', {
+          entity_slug: 'people/plain-p10',
+          fact: 'P13_PROBE_REPLACE',
+          kind: 'fact',
+          visibility: 'private',
+          page_slug: 'memory/members/alice-example',
+        }, Number(memPrivEntity.id), { pageSlug: 'memory/members/alice-example', remote: true, excludePrivate: true }))
+          .rejects.toMatchObject({ code: 'not_found' });
+        await expect(decideReplacement(engine, 'default', {
+          entity_slug: 'people/plain-p10',
+          fact: 'P13_PROBE_REPLACE_BOB',
+          kind: 'fact',
+          visibility: 'private',
+          page_slug: 'memory/members/alice-example',
+        }, Number(memBobEntity.id), { pageSlug: 'memory/members/alice-example', remote: true, excludePrivate: true }))
+          .rejects.toMatchObject({ code: 'not_found' });
+
+        // (3) listTrustedPrivateCopies keeps widening guard active when existing world copy on public page has private entity_slug
+        await engine.transaction(tx => withWriteTrust(tx, { tier: 'operator_curated', origin: { channel: 'cli:remember' } }, async () => {
+          const privP13 = await tx.insertFact({
+            entity_slug: 'people/plain-p10',
+            fact: 'P13_TRUST_RESTRICTED_ENTITY_CLAIM',
+            source: 'manual',
+            visibility: 'private',
+          }, { source_id: 'default' });
+          await tx.executeRaw("UPDATE facts SET source_markdown_slug = 'people/plain-p10' WHERE id = $1", [Number(privP13.id)]);
+        }));
+        const worldHiddenEnt = await engine.insertFact({
+          entity_slug: 'notes/p12-secret-entity',
+          fact: 'P13_TRUST_RESTRICTED_ENTITY_CLAIM',
+          source: 'manual',
+          visibility: 'world',
+        }, { source_id: 'default' });
+        await engine.executeRaw(
+          "UPDATE facts SET source_markdown_slug = 'people/plain-p10' WHERE id = $1",
+          [Number(worldHiddenEnt.id)],
+        );
+        const trustedP13 = await engine.transaction(tx => withWriteTrust(tx, { tier: 'agent_written', origin: { channel: 'mcp:put_page' } }, () =>
+          tx.listTrustedPrivateCopies('default', 'people/plain-p10', [{ row_num: 1, fact: 'P13_TRUST_RESTRICTED_ENTITY_CLAIM', entity: 'people/plain-p10' }])));
+        expect(trustedP13.length).toBe(1);
+
+        // (4) decideSingleFact exact dedup does NOT bypass provenance when input.page_slug is memory/members/<m> or memory/scope
+        const memDedup = await decideSingleFact(engine, 'default', {
+          entity_slug: 'people/plain-p10',
+          fact: 'P12_MEM_CROSS_MEMBER_ORIGIN',
+          kind: 'fact',
+          visibility: 'private',
+          page_slug: 'memory/members/alice-example',
+        }, null, undefined, undefined, { excludePrivate: true });
+        expect(memDedup.status).toBe('inserted');
+        await engine.putPage('memory/scope', {
+          title: 'Scope Memory',
+          type: 'note',
+          compiled_truth: 'Scope memory.',
+          timeline: '',
+          frontmatter: { visibility: 'world' },
+        }, { sourceId: 'default' });
+        const scopePrivOrigin = await engine.insertFact({
+          entity_slug: 'people/plain-p10',
+          fact: 'P13_SCOPE_PRIV_ORIGIN_CLAIM',
+          source: 'mcp:put_page',
+          source_session: 'put_page:notes/p12-secret-entity',
+          visibility: 'world',
+        }, { source_id: 'default' });
+        await engine.executeRaw("UPDATE facts SET source_markdown_slug = 'memory/scope' WHERE id = $1", [Number(scopePrivOrigin.id)]);
+        const scopeDedup = await decideSingleFact(engine, 'default', {
+          entity_slug: 'people/plain-p10',
+          fact: 'P13_SCOPE_PRIV_ORIGIN_CLAIM',
+          kind: 'fact',
+          visibility: 'world',
+          page_slug: 'memory/scope',
+        }, null, undefined, undefined, { excludePrivate: true });
+        expect(scopeDedup.status).toBe('inserted');
+
+        // (5) readMemberPageWithdrawal / assertFactNotWithdrawn does NOT disclose private-session withdrawn world claim
+        const wdPrivSess = await engine.insertFact({
+          entity_slug: 'people/plain-p10',
+          fact: 'P13_WITHDRAWN_PRIV_SESSION_CLAIM',
+          source: 'mcp:put_page',
+          source_session: 'put_page:notes/p12-secret-entity',
+          visibility: 'world',
+        }, { source_id: 'default' });
+        await engine.executeRaw("UPDATE facts SET source_markdown_slug = 'people/plain-p10', expired_at = now() WHERE id = $1", [Number(wdPrivSess.id)]);
+        await engine.insertFactWithdrawal('default', 'world', 'P13_WITHDRAWN_PRIV_SESSION_CLAIM', 'people/plain-p10', new Date().toISOString());
+        await expect(assertFactNotWithdrawn(engine, 'default', {
+          entity_slug: 'people/plain-p10',
+          fact: 'P13_WITHDRAWN_PRIV_SESSION_CLAIM',
+          kind: 'fact',
+          visibility: 'world',
+          page_slug: 'memory/members/alice-example',
+        }, { excludePrivate: true, remote: true })).resolves.toBeUndefined();
       } finally {
         await close();
       }

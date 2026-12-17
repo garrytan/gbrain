@@ -12,12 +12,15 @@
  */
 import { createHash } from 'node:crypto';
 import type { OperationContext } from '../ops/contract.ts';
-import { currentCallerAccess, factWithinPageReadersSql, folderRestrictedSql, isDerivationPrivate, namesReadersSql, originAllowedSql, pageReadsToReadersOfSql, privacyPartSql, privateEntityFilterForCaller, privateFactSources, privatePagesFilterForCaller, withFolderRestricted } from '../search/private-visibility.ts';
+import { currentCallerAccess, currentOwnerOnlyForm, factWithinPageReadersSql, folderRestrictedSql, isDerivationPrivate, namesReadersSql, originAllowedSql, ownerReadPolicyFragment, pageReadsToReadersOfSql, privacyPartSql, privateEntityFilterForCaller, privateFactSources, privatePagesFilterForCaller, readPolicyFragment, remoteProvenanceFloorSql, withFolderRestricted } from '../search/private-visibility.ts';
+import { validQualifiedRuleId } from './folder-rules.ts';
+import { ownerOnlyFactSql } from './owner-only.ts';
 import { projectionEligibleSql } from '../eligibility/sql.ts';
 import { withEngineScope } from '../engine-scope.ts';
 import { recordSchemaVersionIfKnown, schemaVersionSeen } from '../migrate-pending.ts';
 import { factPagesOpenSql, factProvenanceSlugSql, unpagedFactSql } from '../facts/private-fact-pages.ts';
-import { factDerivationInputGuardSql, factRenamedOriginPageArmsSql } from '../facts/provenance-slug-sql.ts';
+import { NAME_KEY_PAGE_DIRS } from '../entities/basename-dirs.ts';
+import { factDerivationInputGuardSql, factProvenanceOriginRuledSql, factProvenancePagesAllowedSql, factRenamedOriginPageArmsSql } from '../facts/provenance-slug-sql.ts';
 import { ownedMemoryPageRowSql, unbackedEntitySql, withdrawalCoversRowSql, withdrawalReachedRowSql } from '../facts/withdrawal-schema.ts';
 import type { BrainEngine } from '../engine.ts';
 import { ACCESS_ID_RE, MEMBER_PAGE_PREFIX, normalizeReaders, SCOPE_PAGE_SLUG } from './principals.ts';
@@ -319,7 +322,7 @@ export function factReadsToReadersOfSql(f: string, t: string): string {
  * target page `t`, while blocking any origin that is private, narrower in `page_readers`/`folder_rule_ids`, pending-covered,
  * owner-only when `t` is not, or purged under a covering member/folder/pending rule.
  */
-export function factOriginAllowedOnTargetSql(f: string, t: string, opts?: { prospective?: boolean; requireTargetNonPrivate?: boolean }): string {
+export function factOriginAllowedOnTargetSql(f: string, t: string, opts?: { prospective?: boolean; requireTargetNonPrivate?: boolean; requireEntityWithinTarget?: boolean }): string {
   const prospective = opts?.prospective === true;
   const prov = factProvenanceSlugSql(f);
   const purgedSlugClosed = (slugExpr: string) =>
@@ -331,6 +334,12 @@ export function factOriginAllowedOnTargetSql(f: string, t: string, opts?: { pros
     ? ` AND (${prospective ? `${t}.id = -1 OR ` : ''}(${privacyPartSql(t)} AND ${originAllowedSql(t)}))`
     : '';
   const pageOk = (p: string) => pageReadsToReadersOfSql(p, t, false, prospective);
+  const keyedSlugs = `ARRAY[${NAME_KEY_PAGE_DIRS.map(dir => `'${dir}/' || ${f}.entity_slug`).join(', ')}]`;
+  const entityWithinTarget = opts?.requireEntityWithinTarget === true
+    ? ` AND NOT EXISTS (SELECT 1 FROM pages ep WHERE ep.source_id = ${f}.source_id AND ep.slug = ${f}.entity_slug AND ep.deleted_at IS NULL AND NOT ${pageOk('ep')})`
+      + ` AND CASE WHEN strpos(${f}.entity_slug, '/') = 0 THEN NOT EXISTS (SELECT 1 FROM pages ep WHERE ep.source_id = ${f}.source_id AND ep.slug = ANY(${keyedSlugs}) AND ep.deleted_at IS NULL AND NOT ${pageOk('ep')}) ELSE TRUE END`
+      + ` AND (${f}.entity_slug IS NULL OR EXISTS (SELECT 1 FROM pages ep_live WHERE ep_live.source_id = ${f}.source_id AND ep_live.slug = ${f}.entity_slug AND ep_live.deleted_at IS NULL) OR NOT ((starts_with(${f}.entity_slug, '${MEMBER_PAGE_PREFIX}') AND ${t}.slug IS DISTINCT FROM ${f}.entity_slug) OR (EXISTS (SELECT 1 FROM access_rules LIMIT 1) AND NOT COALESCE(gbrain_access_folder_rules(${f}.source_id, ${f}.entity_slug) <@ COALESCE(${t}.folder_rule_ids, ARRAY[]::text[]), true)) OR (EXISTS (SELECT 1 FROM access_pending_coverage LIMIT 1) AND gbrain_access_pending_covers(${f}.source_id, ${f}.entity_slug))))`
+    : '';
   const renamedPageArms = factRenamedOriginPageArmsSql(f, 'fact_page', `NOT ${pageOk('fact_page')}`, 'fo_rn');
   const renamedPurgedArms = [
     `SELECT 1 FROM slug_aliases fo_rna WHERE EXISTS (SELECT 1 FROM slug_aliases fo_rna_any LIMIT 1) AND fo_rna.source_id = ${f}.source_id AND fo_rna.alias_slug = ${prov} AND ${purgedSlugClosed('fo_rna.canonical_slug')}`,
@@ -342,7 +351,18 @@ export function factOriginAllowedOnTargetSql(f: string, t: string, opts?: { pros
     + ` AND NOT EXISTS (${[...renamedPageArms, ...renamedPurgedArms].join(' UNION ALL ')})`
     + ` AND ${factDerivationInputGuardSql(f, 'fo_di_any', 'fo_di', 'fact_page', `NOT ${pageOk('fact_page')}`)}`
     + ` AND NOT ${purgedSlugClosed(prov)}`
-    + ` AND NOT ${purgedSlugClosed(`${f}.source_markdown_slug`)})`;
+    + ` AND NOT ${purgedSlugClosed(`${f}.source_markdown_slug`)}${entityWithinTarget})`;
+}
+
+/** Whether `f.entity_slug` (and any live page there) is unrestricted for lifting a world-restatement guard. */
+export function entitySlugUnrestrictedForWorldSql(f: string): string {
+  return `(NOT EXISTS (SELECT 1 FROM pages ep WHERE ep.source_id = ${f}.source_id AND ep.slug = ${f}.entity_slug AND ep.deleted_at IS NULL AND (NOT (${privacyPartSql('ep')} AND ${originAllowedSql('ep')}) OR ep.page_readers IS NOT NULL OR ${namesReadersSql('ep')} OR ep.folder_rule_ids IS NOT NULL OR (EXISTS (SELECT 1 FROM access_pending_coverage LIMIT 1) AND gbrain_access_pending_covers(ep.source_id, ep.slug)))) AND (${f}.entity_slug IS NULL OR (NOT starts_with(${f}.entity_slug, '${MEMBER_PAGE_PREFIX}') AND (NOT EXISTS (SELECT 1 FROM access_rules LIMIT 1) OR cardinality(COALESCE(gbrain_access_folder_rules(${f}.source_id, ${f}.entity_slug), ARRAY[]::text[])) = 0) AND (NOT EXISTS (SELECT 1 FROM access_pending_coverage LIMIT 1) OR NOT gbrain_access_pending_covers(${f}.source_id, ${f}.entity_slug)))))`;
+}
+
+/** Whether `f.entity_slug` (and any bare name-key page under NAME_KEY_PAGE_DIRS) passes `pagePred`. */
+export function memberEntityAllowedSql(f: string, pagePred: (alias: string) => string): string {
+  const keyedSlugs = `ARRAY[${NAME_KEY_PAGE_DIRS.map(dir => `'${dir}/' || ${f}.entity_slug`).join(', ')}]`;
+  return `(NOT EXISTS (SELECT 1 FROM pages ep WHERE ep.source_id = ${f}.source_id AND ep.slug = ${f}.entity_slug AND NOT ${pagePred('ep')}) AND CASE WHEN strpos(${f}.entity_slug, '/') = 0 THEN NOT EXISTS (SELECT 1 FROM pages ep WHERE ep.source_id = ${f}.source_id AND ep.slug = ANY(${keyedSlugs}) AND NOT ${pagePred('ep')}) ELSE TRUE END)`;
 }
 
 /**
@@ -352,8 +372,7 @@ export function factOriginAllowedOnTargetSql(f: string, t: string, opts?: { pros
  */
 export function factOriginAllowedInSourceSql(f: string, opts?: { requireUnrestrictedEntity?: boolean }): string {
   const base = `EXISTS (SELECT 1 FROM (SELECT -1::integer AS id, ${f}.source_id, ''::text AS slug, 'note'::text AS type, NULL::text[] AS page_readers, '{}'::jsonb AS frontmatter, NULL::text[] AS folder_rule_ids) fo_src WHERE ${factOriginAllowedOnTargetSql(f, 'fo_src', { prospective: true })})`;
-  if (!opts?.requireUnrestrictedEntity) return base;
-  return `(${base} AND NOT EXISTS (SELECT 1 FROM pages ep WHERE ep.source_id = ${f}.source_id AND ep.slug = ${f}.entity_slug AND ep.deleted_at IS NULL AND (NOT (${privacyPartSql('ep')} AND ${originAllowedSql('ep')}) OR ep.page_readers IS NOT NULL OR ${namesReadersSql('ep')} OR ep.folder_rule_ids IS NOT NULL OR (EXISTS (SELECT 1 FROM access_pending_coverage LIMIT 1) AND gbrain_access_pending_covers(ep.source_id, ep.slug)))) AND (${f}.entity_slug IS NULL OR (NOT starts_with(${f}.entity_slug, '${MEMBER_PAGE_PREFIX}') AND (NOT EXISTS (SELECT 1 FROM access_rules LIMIT 1) OR cardinality(COALESCE(gbrain_access_folder_rules(${f}.source_id, ${f}.entity_slug), ARRAY[]::text[])) = 0) AND (NOT EXISTS (SELECT 1 FROM access_pending_coverage LIMIT 1) OR NOT gbrain_access_pending_covers(${f}.source_id, ${f}.entity_slug)))))`;
+  return opts?.requireUnrestrictedEntity ? `(${base} AND ${entitySlugUnrestrictedForWorldSql(f)})` : base;
 }
 
 /**
@@ -365,11 +384,54 @@ export function factOriginAllowedOnSlugSql(
   f: string,
   slugExpr: string,
   inheritFolderRules = false,
-  opts?: { requireTargetNonPrivate?: boolean },
+  opts?: { requireTargetNonPrivate?: boolean; requireUnrestrictedEntity?: boolean; requireEntityWithinTarget?: boolean },
 ): string {
   const folderExpr = inheritFolderRules ? `gbrain_access_folder_rules(${f}.source_id, ${slugExpr})` : 'NULL::text[]';
   const missingSlugExpr = inheritFolderRules ? `COALESCE(${slugExpr}, '')::text` : `''::text`;
-  return `EXISTS (SELECT 1 FROM (SELECT p.id, p.source_id, p.slug, p.type, p.page_readers, p.frontmatter, p.folder_rule_ids FROM pages p WHERE p.source_id = ${f}.source_id AND p.slug = ${slugExpr} AND p.deleted_at IS NULL UNION ALL SELECT -1::integer, ${f}.source_id, ${missingSlugExpr}, 'note'::text, NULL::text[], '{}'::jsonb, ${folderExpr} WHERE ${slugExpr} IS NULL OR NOT EXISTS (SELECT 1 FROM pages p2 WHERE p2.source_id = ${f}.source_id AND p2.slug = ${slugExpr} AND p2.deleted_at IS NULL)) fo_tp WHERE ${factOriginAllowedOnTargetSql(f, 'fo_tp', { prospective: true, requireTargetNonPrivate: opts?.requireTargetNonPrivate })})`;
+  const base = `EXISTS (SELECT 1 FROM (SELECT p.id, p.source_id, p.slug, p.type, p.page_readers, p.frontmatter, p.folder_rule_ids FROM pages p WHERE p.source_id = ${f}.source_id AND p.slug = ${slugExpr} AND p.deleted_at IS NULL UNION ALL SELECT -1::integer, ${f}.source_id, ${missingSlugExpr}, 'note'::text, NULL::text[], '{}'::jsonb, ${folderExpr} WHERE ${slugExpr} IS NULL OR NOT EXISTS (SELECT 1 FROM pages p2 WHERE p2.source_id = ${f}.source_id AND p2.slug = ${slugExpr} AND p2.deleted_at IS NULL)) fo_tp WHERE ${factOriginAllowedOnTargetSql(f, 'fo_tp', { prospective: true, requireTargetNonPrivate: opts?.requireTargetNonPrivate, requireEntityWithinTarget: opts?.requireEntityWithinTarget })})`;
+  return opts?.requireUnrestrictedEntity ? `(${base} AND ${entitySlugUnrestrictedForWorldSql(f)})` : base;
+}
+
+/**
+ * Vetted SQL builder for `readMemberPageWithdrawal` (engine-sql/facts-trust.ts): full own-page and off-page
+ * readability predicate for a backing withdrawn fact row `f`, covering provenance slugs, renames, derivation_inputs,
+ * purged origin rules, owner-only lineage, and entity pages.
+ */
+export function memberWithdrawalReadableSql(
+  f: string,
+  pageParamSql: string,
+  q: { owner: boolean; identity: readonly string[]; satisfied: readonly string[]; page: string | null | undefined },
+): string {
+  const memberReads = (alias: string) =>
+    q.owner ? ownerReadPolicyFragment(alias, q.identity, q.satisfied) : readPolicyFragment(alias, q.identity, true, q.satisfied);
+  const satisfied = q.satisfied.length && q.satisfied.every(validQualifiedRuleId) ? [...new Set(q.satisfied)].sort() : [];
+  const satisfiedArraySql = satisfied.length ? `ARRAY[${satisfied.map(id => `'${id}'`).join(', ')}]::text[]` : 'ARRAY[]::text[]';
+  const ownMemberSlug = typeof q.page === 'string' && q.page.startsWith(MEMBER_PAGE_PREFIX) && ACCESS_ID_RE.test(q.page.slice(MEMBER_PAGE_PREFIX.length)) ? q.page : null;
+  const ownerOnly = q.owner ? '' : ` AND NOT ${ownerOnlyFactSql(f, currentOwnerOnlyForm())}`;
+  const entityOk = memberEntityAllowedSql(f, memberReads);
+  const ownPageOk = `(${f}.source_markdown_slug = ${pageParamSql} AND EXISTS (SELECT 1 FROM pages own_p WHERE own_p.source_id = ${f}.source_id AND own_p.slug = ${pageParamSql} AND own_p.deleted_at IS NULL AND ${memberReads('own_p')} AND ${factOriginAllowedOnTargetSql(f, 'own_p')}) AND ${entityOk}${ownerOnly})`;
+  const offPageOk = `(${q.owner ? 'TRUE' : `${f}.visibility = 'world'`} AND ${factProvenancePagesAllowedSql(f, memberReads('pp'))}${factProvenanceOriginRuledSql(f, { satisfiedArraySql, ownMemberSlug, lineage: q.owner })} AND ${entityOk}${ownerOnly})`;
+  return `(${ownPageOk} OR ${offPageOk})`;
+}
+
+/**
+ * Vetted SQL builder for `readReplacementTarget` (engine-sql/facts-trust.ts): remote privacy + own-page + entity-page
+ * predicate on fact row `f`. Member ids pass ACCESS_ID_RE before embedding; `ownParamSql` is a constant placeholder.
+ */
+export function replacementTargetPrivacySql(f: string, ownPage: string | null, ownParamSql: string): { sql: string; usesOwnParam: boolean } {
+  const floorBranch = `(${remoteProvenanceFloorSql(f)} AND ${privateEntityFilterForCaller(f, true)})`;
+  if (!ownPage || ownPage === SCOPE_PAGE_SLUG) return { sql: floorBranch, usesOwnParam: false };
+  if (ownPage.startsWith(MEMBER_PAGE_PREFIX)) {
+    const memberId = ownPage.slice(MEMBER_PAGE_PREFIX.length);
+    if (!ACCESS_ID_RE.test(memberId)) return { sql: floorBranch, usesOwnParam: false };
+    const hasCaller = callerMember() !== null;
+    const ownPagePolicy = hasCaller ? privatePagesFilterForCaller('own_p') : readPolicyFragment('own_p', [`member:${memberId}`], true, []);
+    const ownEntity = hasCaller ? privateEntityFilterForCaller(f, true) : memberEntityAllowedSql(f, ep => readPolicyFragment(ep, [`member:${memberId}`], true, []));
+    const ownBranch = `(${f}.source_markdown_slug = ${ownParamSql} AND EXISTS (SELECT 1 FROM pages own_p WHERE own_p.source_id = ${f}.source_id AND own_p.slug = ${ownParamSql} AND own_p.deleted_at IS NULL AND own_p.page_readers && ARRAY['member:${memberId}']::text[] AND ${ownPagePolicy} AND ${factOriginAllowedOnTargetSql(f, 'own_p')}) AND ${ownEntity})`;
+    return { sql: `(${ownBranch} OR ${floorBranch})`, usesOwnParam: true };
+  }
+  const ownBranch = `(${f}.source_markdown_slug = ${ownParamSql} AND EXISTS (SELECT 1 FROM pages own_p WHERE own_p.source_id = ${f}.source_id AND own_p.slug = ${ownParamSql} AND own_p.deleted_at IS NULL AND ${factOriginAllowedOnTargetSql(f, 'own_p')}) AND ${privateEntityFilterForCaller(f, true)})`;
+  return { sql: `(${ownBranch} OR ${floorBranch})`, usesOwnParam: true };
 }
 
 /**

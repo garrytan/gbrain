@@ -117,6 +117,8 @@ const VETTED_BUILDERS: Record<string, string> = {
   factOriginAllowedOnTargetSql: 'src/core/access/member-facts.ts: constant target-page origin-visibility predicate over code-provided facts and pages aliases; no values',
   factOriginAllowedInSourceSql: 'src/core/access/member-facts.ts: constant source-level origin-visibility predicate over a code-provided facts alias; no values',
   factOriginAllowedOnSlugSql: 'src/core/access/member-facts.ts: constant target-slug origin-visibility predicate over code-provided facts alias and SQL slug expression; no values',
+  memberWithdrawalReadableSql: 'src/core/access/member-facts.ts: constant own-page and off-page readability predicate for readMemberPageWithdrawal; identities pass validIdentity, rules validQualifiedRuleId, member slugs ACCESS_ID_RE',
+  replacementPrivacyClause: 'src/core/engine-sql/facts-trust.ts: delegates to vetted replacementTargetPrivacySql over constant alias f and placeholder $3; member ids pass ACCESS_ID_RE',
   privateProvenanceFilterUnderPolicy: 'src/core/search/private-visibility.ts: constant fact-provenance predicate (readers part with no identity, or the caller identity on its own member page whose id passed ACCESS_ID_RE; privacy part dropped only under an operator relaxation); no values',
   liveTilingSql: 'src/core/page-body/schema.ts: constant LATERAL aggregate of the live manifest rows of a caller page alias (count, covered bytes, gapless); no values (GST-1209)',
   untiledSql: 'src/core/page-body/schema.ts: constant predicate over caller page and tiling aliases; no values (GST-1209)',

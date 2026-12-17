@@ -141,7 +141,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/facts-purge.ts", "92e071b876ec3b2141d18523b37ff9c2a943ff9f3b11c8c3cd7bed00591947a5"],
 
-  ["store-members/facts-remember.ts", "15d99d6a27ea6f78500e77ca5c95b64bf814a58de375359cfc59c31b7aee3753"],
+  ["store-members/facts-remember.ts", "d9117c24d1684662051170f90a4a73dce42a3d562db6997560cbe11e7efb736b"],
 
   ["store-members/facts-trust-reads.ts", "7d36f2006edee542d207c1365aded14a245ed92d70542b7b8d0d3ada3676a305"],
 

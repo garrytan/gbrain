@@ -497,6 +497,8 @@ impl Store {
             private_fact_sources: Vec::new(),
         };
         let read = self.read()?;
+        let mut owner_only = super::privacy::OwnerOnlyCache::default();
+        let mut withdrawals = crate::trust::withdrawals::LedgerCache::default();
         let mut out = Vec::new();
         for id in wanted {
             let Some(fact) = super::read_fact(&*read, id)? else {
@@ -505,6 +507,16 @@ impl Store {
             if fact.source_id == a.source_id
                 && fact.visibility == "private"
                 && widening.member_admits(&*read, &fact)?
+                && !super::hidden_by_deleted_page(&*read, &fact)?
+                && !super::hidden_by_quarantine(&*read, &fact)?
+                && !super::hidden_by_rederive(&*read, &fact)?
+                && !super::hidden_by_withdrawal(&*read, &fact, &mut withdrawals)?
+                && !super::privacy::hidden_by_entity_policy_with(
+                    &*read,
+                    &fact,
+                    &a.member_page_policy,
+                    &mut owner_only,
+                )?
             {
                 out.push(json!({ "id": fact.id }));
             }

@@ -303,6 +303,7 @@ pub(crate) const EDGE_SPACE: &[char] = &[
 /// entity gate. A soft-deleted page still counts, as its row stays in `pages`. It reads the
 /// owner-only sources for this one row; a read over many rows uses
 /// [`hidden_by_private_provenance_with`].
+#[allow(dead_code, reason = "kept for single-row callers; multi-row callers use hidden_by_private_provenance_with")]
 pub(crate) fn hidden_by_private_provenance(
     read: &dyn KvRead,
     row: &FactRecord,
@@ -342,6 +343,27 @@ pub(crate) fn hidden_by_private_provenance_with(
     if policy.provenance_only {
         return Ok(false);
     }
+    hidden_by_entity_policy_sources(read, row, policy, owner_only)
+}
+
+/// `privateEntityFilterForCaller(f, true)`: whether `row`'s entity page, holding page, bare name-key
+/// page under `NAME_KEY_PAGE_DIRS`, or held-fact entity folder/pending rule hides `row` under `policy`.
+pub(crate) fn hidden_by_entity_policy_with(
+    read: &dyn KvRead,
+    row: &FactRecord,
+    policy: &PrivacyPolicy,
+    owner_only: &mut OwnerOnlyCache,
+) -> Result<bool> {
+    let oo = owner_only.sources(read)?;
+    hidden_by_entity_policy_sources(read, row, policy, oo)
+}
+
+fn hidden_by_entity_policy_sources(
+    read: &dyn KvRead,
+    row: &FactRecord,
+    policy: &PrivacyPolicy,
+    owner_only: &OwnerOnlySources,
+) -> Result<bool> {
     let held = match (&row.entity_slug, &row.source_markdown_slug) {
         (Some(_), Some(slug)) if holding_slug(slug) => Some(slug),
         _ => None,
@@ -381,6 +403,86 @@ pub(crate) fn hidden_by_private_provenance_with(
         }
         _ => Ok(false),
     }
+}
+
+/// `readMemberPageWithdrawal` off-page provenance guard: mirrors SQL `factProvenancePagesAllowedSql`
+/// + `factProvenanceOriginRuledSql` + `memberEntityAllowedSql` + owner-only fact check.
+pub(crate) fn hidden_for_member_withdrawal(
+    read: &dyn KvRead,
+    row: &FactRecord,
+    member_page: &str,
+    owner: bool,
+    deny_other_pages: bool,
+    policy: &PrivacyPolicy,
+    owner_only: &mut OwnerOnlyCache,
+) -> Result<bool> {
+    let oo = owner_only.sources(read)?;
+    if !owner && oo.fact_hidden(read, policy.owner_only, row.id, &row.source_id)? {
+        return Ok(true);
+    }
+    let page_hides = |page: &PageRecord| -> Result<bool> {
+        if deny_other_pages {
+            return Ok(true);
+        }
+        page_hidden_parts(read, page, policy, oo, None)
+    };
+    let slug_ruled = |slug: &str| -> Result<bool> {
+        if read_page(read, &row.source_id, slug)?.is_some() {
+            return Ok(false);
+        }
+        if slug.starts_with(super::MEMBER_PAGE_PREFIX) && slug != member_page {
+            return Ok(true);
+        }
+        if folder_rules(read, &row.source_id, slug)?
+            .iter()
+            .filter(|r| r.covers_derived)
+            .any(|r| !policy.satisfied_rule_ids.contains(&format!("{}:{}", row.source_id, r.rule_id)))
+        {
+            return Ok(true);
+        }
+        pending_covers(read, &row.source_id, slug)
+    };
+    if let Some(slug) = row.source_markdown_slug.as_deref() {
+        if let Some(page) = read_page(read, &row.source_id, slug)? {
+            if page_hides(&page)? {
+                return Ok(true);
+            }
+        } else if slug_ruled(slug)? {
+            return Ok(true);
+        }
+    }
+    for prov in fact_provenance_slugs(read, row)? {
+        if row.source_markdown_slug.as_deref() != Some(prov.as_str()) {
+            if let Some(page) = read_page(read, &row.source_id, &prov)? {
+                if page_hides(&page)? {
+                    return Ok(true);
+                }
+            } else if slug_ruled(&prov)? {
+                return Ok(true);
+            }
+        }
+    }
+    for page in fact_derivation_input_pages(read, row.id)? {
+        if page_hides(&page)? {
+            return Ok(true);
+        }
+    }
+    if deny_other_pages {
+        if let Some(entity) = row.entity_slug.as_deref() {
+            if read_page(read, &row.source_id, entity)?.is_some() {
+                return Ok(true);
+            }
+            if !entity.contains('/') {
+                for dir in NAME_KEY_PAGE_DIRS {
+                    if read_page(read, &row.source_id, &format!("{dir}/{entity}"))?.is_some() {
+                        return Ok(true);
+                    }
+                }
+            }
+        }
+        return Ok(false);
+    }
+    hidden_by_entity_policy_sources(read, row, policy, oo)
 }
 
 /// `NAME_KEY_PAGE_DIRS` (src/core/entities/basename-dirs.ts): the directories whose page at
@@ -723,6 +825,32 @@ pub(crate) fn fact_origin_allowed_on_target_opt(
     require_target_non_private: bool,
     owner_only: &mut OwnerOnlyCache,
 ) -> Result<bool> {
+    fact_origin_allowed_on_target_full(
+        read,
+        row,
+        target,
+        prospective_slug,
+        form,
+        require_target_non_private,
+        false,
+        owner_only,
+    )
+}
+
+/// Same as `fact_origin_allowed_on_target_opt` with optional `require_entity_within_target` (checking
+/// `row.entity_slug` and bare `NAME_KEY_PAGE_DIRS` pages against target readers, matching SQL
+/// `factOriginAllowedOnTargetSql(..., { requireEntityWithinTarget: true })`).
+#[allow(clippy::too_many_arguments, reason = "internal target-origin helper matching SQL factOriginAllowedOnTargetSql parameters")]
+pub(crate) fn fact_origin_allowed_on_target_full(
+    read: &dyn KvRead,
+    row: &FactRecord,
+    target: Option<&PageRecord>,
+    prospective_slug: Option<&str>,
+    form: crate::owner_only::OwnerOnlyForm,
+    require_target_non_private: bool,
+    require_entity_within_target: bool,
+    owner_only: &mut OwnerOnlyCache,
+) -> Result<bool> {
     let oo = owner_only.sources(read)?;
     if require_target_non_private
         && let Some(t) = target
@@ -830,6 +958,40 @@ pub(crate) fn fact_origin_allowed_on_target_opt(
     for page in fact_derivation_input_pages(read, row.id)? {
         if !origin_page_ok(&page)? {
             return Ok(false);
+        }
+    }
+    if require_entity_within_target
+        && let Some(entity_slug) = row.entity_slug.as_deref()
+    {
+        match read_page(read, &row.source_id, entity_slug)?
+            .filter(|p| p.deleted_at_us.is_none())
+        {
+            Some(ep) => {
+                if !origin_page_ok(&ep)? {
+                    return Ok(false);
+                }
+            }
+            None => {
+                if (entity_slug.starts_with(super::MEMBER_PAGE_PREFIX)
+                    && target_slug != entity_slug)
+                    || folder_rules(read, &row.source_id, entity_slug)?
+                        .iter()
+                        .any(|r| !target_rules.contains(&format!("{}:{}", row.source_id, r.rule_id)))
+                    || pending_covers(read, &row.source_id, entity_slug)?
+                {
+                    return Ok(false);
+                }
+            }
+        }
+        if !entity_slug.contains('/') {
+            for dir in NAME_KEY_PAGE_DIRS {
+                if let Some(ep) = read_page(read, &row.source_id, &format!("{dir}/{entity_slug}"))?
+                    .filter(|p| p.deleted_at_us.is_none())
+                    && !origin_page_ok(&ep)?
+                {
+                    return Ok(false);
+                }
+            }
         }
     }
     Ok(true)
@@ -3913,6 +4075,7 @@ mod tests {
                     own_page: Some(crate::memory_mutation_reads::OwnPage {
                         slug: "memory/members/alice-example".into(),
                         reader: "member:alice-example".into(),
+                        policy: None,
                     }),
                     require_eligible: true,
                 })
@@ -4048,6 +4211,7 @@ mod tests {
             own_page: Some(crate::memory_mutation_reads::OwnPage {
                 slug: "memory/members/alice-example".into(),
                 reader: "member:alice-example".into(),
+                policy: None,
             }),
             require_eligible: true,
         };
@@ -4181,6 +4345,297 @@ mod tests {
                     "remoteFloor": { "honorAliases": true, "restricted": true, "ownerOnly": "fn" },
                 })).unwrap())
                 .unwrap()
+        );
+    }
+
+    #[test]
+    fn pass13_rust_store_parity_guards() {
+        let store = crate::test_support::store();
+        let put_in = |source_id: &str, slug: &str, fm: Value| {
+            let input: PageInput = serde_json::from_value(json!({
+                "type": "person", "title": slug, "compiled_truth": "body", "timeline": "", "frontmatter": fm,
+            }))
+            .unwrap();
+            let options = PutPageOptions {
+                source_id: Some(source_id.to_string()),
+                ..Default::default()
+            };
+            store.put_page(slug, &input, &options).unwrap();
+        };
+        put_in("default", "people/plain-p13", json!({}));
+        put_in("default", "people/private-p13", json!({ "visibility": "private" }));
+        put_in("default", "people/bob-only-p13", json!({ "visibility": "world", "readable_by": ["member:bob-example"] }));
+        put_in("default", "memory/members/alice-example", json!({ "readable_by": ["member:alice-example"] }));
+        put_in("default", "memory/members/bob-example", json!({ "readable_by": ["member:bob-example"] }));
+
+        // (1) read_forget_target own_page: blocks world entity restricted by readable_by; allows owner on visibility:private entity
+        let ids = store
+            .insert_facts(
+                &serde_json::from_value(json!({
+                    "sourceId": "default",
+                    "rows": [
+                        {
+                            "entity_slug": "people/bob-only-p13",
+                            "source_markdown_slug": "memory/members/alice-example",
+                            "fact": "RUST_P13_BOB_ONLY_ENTITY",
+                            "source": "mcp:remember",
+                            "visibility": "private",
+                        },
+                        {
+                            "entity_slug": "people/private-p13",
+                            "source_markdown_slug": "memory/members/alice-example",
+                            "fact": "RUST_P13_OWNER_PRIV_ENTITY",
+                            "source": "mcp:remember",
+                            "visibility": "private",
+                        },
+                        {
+                            "entity_slug": "people/plain-p13",
+                            "source_markdown_slug": "memory/members/alice-example",
+                            "fact": "RUST_P13_CROSS_ORIGIN",
+                            "source": "mcp:put_page",
+                            "source_session": "put_page:memory/members/bob-example",
+                            "visibility": "private",
+                        },
+                        {
+                            "entity_slug": "people/plain-p13",
+                            "source_markdown_slug": "memory/members/alice-example",
+                            "fact": "RUST_P13_CLEAN_OWN",
+                            "source": "mcp:remember",
+                            "visibility": "private",
+                        },
+                    ],
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+        let bob_ent_id = ids["ids"][0].as_i64().unwrap();
+        let priv_ent_id = ids["ids"][1].as_i64().unwrap();
+        let cross_id = ids["ids"][2].as_i64().unwrap();
+        let clean_id = ids["ids"][3].as_i64().unwrap();
+
+        assert_eq!(
+            store
+                .read_forget_target(&crate::memory_mutation_reads::ForgetTargetQuery {
+                    id: bob_ent_id,
+                    source_id: "default".into(),
+                    world_only: true,
+                    remote_floor: None,
+                    own_page: Some(crate::memory_mutation_reads::OwnPage {
+                        slug: "memory/members/alice-example".into(),
+                        reader: "member:alice-example".into(),
+                        policy: None,
+                    }),
+                    require_eligible: true,
+                })
+                .unwrap(),
+            None
+        );
+        let owner_policy = PrivacyPolicy {
+            honor_aliases: true,
+            entity_privacy: false,
+            identity: vec!["member:alice-example".into()],
+            owner_only: crate::owner_only::OwnerOnlyForm::Off,
+            ..PrivacyPolicy::default()
+        };
+        assert!(
+            store
+                .read_forget_target(&crate::memory_mutation_reads::ForgetTargetQuery {
+                    id: priv_ent_id,
+                    source_id: "default".into(),
+                    world_only: true,
+                    remote_floor: None,
+                    own_page: Some(crate::memory_mutation_reads::OwnPage {
+                        slug: "memory/members/alice-example".into(),
+                        reader: "member:alice-example".into(),
+                        policy: Some(owner_policy),
+                    }),
+                    require_eligible: true,
+                })
+                .unwrap()
+                .is_some()
+        );
+
+        // (2) read_replacement_target own_page blocks private/bob-only entity_slug, admits clean own-page fact
+        let rep_q = |id: i64| serde_json::from_value(json!({
+            "targetId": id,
+            "sourceId": "default",
+            "excludePrivate": { "honorAliases": true, "entityPrivacy": false, "provenanceOnly": true, "ownerOnly": "fn" },
+            "ownPage": "memory/members/alice-example",
+            "lock": false,
+        })).unwrap();
+        assert_eq!(store.read_replacement_target(&rep_q(bob_ent_id)).unwrap(), None);
+        assert_eq!(store.read_replacement_target(&rep_q(priv_ent_id)).unwrap(), None);
+        assert_eq!(store.read_replacement_target(&rep_q(cross_id)).unwrap(), None);
+        assert!(store.read_replacement_target(&rep_q(clean_id)).unwrap().is_some());
+
+        // (3) read_own_member_fact_ids + VisibilityWidening::member_admits block cross-origin, private/bob-only entity, and withdrawn
+        let wd_own = store
+            .insert_fact(
+                &serde_json::from_value(json!({
+                    "sourceId": "default",
+                    "input": {
+                        "entity_slug": "people/plain-p13",
+                        "source_markdown_slug": "memory/members/alice-example",
+                        "fact": "RUST_P13_WITHDRAWN_OWN",
+                        "source": "mcp:remember",
+                        "visibility": "private",
+                    },
+                }))
+                .unwrap(),
+            )
+            .unwrap()["id"]
+            .as_i64()
+            .unwrap();
+        store
+            .insert_fact_withdrawal(
+                "default",
+                "private",
+                "RUST_P13_WITHDRAWN_OWN",
+                "memory/members/alice-example",
+                None,
+            )
+            .unwrap();
+        let own_ids = store
+            .read_own_member_fact_ids(&serde_json::from_value(json!({
+                "sourceId": "default",
+                "ids": [bob_ent_id, priv_ent_id, cross_id, wd_own, clean_id],
+                "member": "alice-example",
+                "memberPagePolicy": {
+                    "honorAliases": true,
+                    "entityPrivacy": true,
+                    "identity": ["member:alice-example"],
+                    "ownerOnly": "fn",
+                },
+            })).unwrap())
+            .unwrap();
+        assert_eq!(own_ids, vec![json!({ "id": clean_id })]);
+
+        // (4) list_readers_sourced_fact_ids excludes entity-less fact derived from visibility:private page
+        let entityless_priv = store
+            .insert_facts(
+                &serde_json::from_value(json!({
+                    "sourceId": "default",
+                    "rows": [{
+                        "entity_slug": null,
+                        "source_markdown_slug": null,
+                        "fact": "RUST_P13_ENTITYLESS_PRIV_ORIGIN",
+                        "source": "mcp:put_page",
+                        "source_session": "put_page:people/private-p13",
+                        "visibility": "world",
+                    }],
+                }))
+                .unwrap(),
+            )
+            .unwrap()["ids"][0]
+            .as_i64()
+            .unwrap();
+        let rs_ids = store
+            .list_readers_sourced_fact_ids(&[entityless_priv])
+            .unwrap();
+        assert_eq!(rs_ids, vec![json!({ "id": entityless_priv })]);
+
+        // (5) list_trusted_private_copies keeps widening hold when existing world copy on public page has private/restricted entity_slug
+        let trust_names = ["gbrain.write_trust_tier", "gbrain.write_trust_promotion"].map(String::from);
+        store
+            .apply_write_trust(
+                &trust_names,
+                &["operator_curated".to_string(), "operator_curated".to_string()],
+            )
+            .unwrap();
+        let _w_ids = store
+            .insert_facts(
+                &serde_json::from_value(json!({
+                    "sourceId": "default",
+                    "rows": [
+                        {
+                            "entity_slug": "people/plain-p13",
+                            "source_markdown_slug": "people/plain-p13",
+                            "fact": "RUST_P13_RESTRICTED_ENTITY_WORLD",
+                            "source": "manual",
+                            "visibility": "private",
+                        },
+                        {
+                            "entity_slug": "people/private-p13",
+                            "source_markdown_slug": "people/plain-p13",
+                            "fact": "RUST_P13_RESTRICTED_ENTITY_WORLD",
+                            "source": "manual",
+                            "visibility": "world",
+                        },
+                    ],
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+        let ctx = crate::facts::FenceContext {
+            writer: Some("agent_written".into()),
+            opened: Vec::new(),
+        };
+        let trusted = store
+            .list_trusted_private_copies(
+                "default",
+                "people/plain-p13",
+                &json!([{ "row_num": 1, "fact": "RUST_P13_RESTRICTED_ENTITY_WORLD", "entity": "people/plain-p13" }]).to_string(),
+                &ctx,
+            )
+            .unwrap();
+        assert_eq!(trusted.len(), 1);
+
+        // (6) read_member_page_withdrawal hides withdrawn fact whose provenance is private source_session
+        let wd_priv_prov = store
+            .insert_facts(
+                &serde_json::from_value(json!({
+                    "sourceId": "default",
+                    "rows": [{
+                        "entity_slug": "people/plain-p13",
+                        "source_markdown_slug": "people/plain-p13",
+                        "fact": "RUST_P13_WITHDRAWN_PRIV_SESSION",
+                        "source": "mcp:put_page",
+                        "source_session": "put_page:people/private-p13",
+                        "visibility": "world",
+                    }],
+                }))
+                .unwrap(),
+            )
+            .unwrap()["ids"][0]
+            .as_i64()
+            .unwrap();
+        store
+            .expire_fact_superseded(
+                &serde_json::from_value(json!({
+                    "factId": wd_priv_prov,
+                    "validUntil": null,
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+        store
+            .insert_fact_withdrawal(
+                "default",
+                "world",
+                "RUST_P13_WITHDRAWN_PRIV_SESSION",
+                "people/plain-p13",
+                None,
+            )
+            .unwrap();
+        assert_eq!(
+            store
+                .read_member_page_withdrawal(&serde_json::from_value(json!({
+                    "sourceId": "default",
+                    "visibility": "world",
+                    "fact": "RUST_P13_WITHDRAWN_PRIV_SESSION",
+                    "entitySlug": "people/plain-p13",
+                    "page": "memory/members/alice-example",
+                    "owner": false,
+                    "policy": {
+                        "honorAliases": true,
+                        "entityPrivacy": true,
+                        "identity": ["member:alice-example"],
+                        "ownerOnly": "fn",
+                    },
+                    "denyOtherPages": false,
+                })).unwrap())
+                .unwrap(),
+            None
         );
     }
 }

@@ -11,8 +11,8 @@ import { claimBucketSql } from '../facts/typed-claim.ts';
 import { CONVERSATION_SLOT_SQL } from '../chronicle/ontology.ts';
 import { PAGE_EXTRACTION_SOURCE_LIST, contextHeadSql } from '../facts/gone-page-facts.ts';
 import { factsFtsDocument, getFtsLanguage, headStemsSql } from '../fts-language.ts';
-import { ownerReadPolicyFragment, privateFactFilterForCaller, privateFactFilterForReader, privateProvenanceFilterUnderPolicy, readPolicyFragment, remoteProvenanceFloorSql, remoteReadFloorSql, withoutCallerAccess } from '../search/private-visibility.ts';
-import { factOriginAllowedInSourceSql, factOriginAllowedOnTargetSql, factVisibilitySql, grantedPrivateFactSql, onOwnedMemoryPageSql, withdrawalCoversFactSql, withdrawalReachedFactSql } from '../access/member-facts.ts';
+import { privateFactFilterForCaller, privateFactFilterForReader, privateProvenanceFilterUnderPolicy, remoteProvenanceFloorSql, remoteReadFloorSql, withoutCallerAccess } from '../search/private-visibility.ts';
+import { factOriginAllowedInSourceSql, factVisibilitySql, grantedPrivateFactSql, memberWithdrawalReadableSql, onOwnedMemoryPageSql, replacementTargetPrivacySql, withdrawalCoversFactSql, withdrawalReachedFactSql } from '../access/member-facts.ts';
 import { retiredPageSql } from '../entities/resolve.ts';
 import { MARK_NEEDS_REDERIVE_SQL } from '../facts/derivation-inputs.ts';
 import { eligibleFactEmbedding, OVERSIZED_SCAN_CAP, staleFactEmbedding } from '../facts/embedding-identity.ts';
@@ -748,32 +748,22 @@ export interface MemberPageWithdrawalQuery {
 }
 export interface WithdrawalRow { subject: string; withdrawn_at: string; visibility: 'world' | 'private' }
 
-function memberReadsSql(alias: string, q: Pick<MemberPageWithdrawalQuery, 'owner' | 'identity' | 'satisfied'>): string {
-  return q.owner ? ownerReadPolicyFragment(alias, q.identity, q.satisfied) : readPolicyFragment(alias, q.identity, true, q.satisfied);
-}
-
 const MEMBER_WITHDRAWAL_HEAD = `SELECT w.subject,w.visibility,w.withdrawn_at::text AS withdrawn_at FROM fact_withdrawals w
     WHERE w.source_id=$1 AND w.visibility=$2 AND w.fact_hash IN (gbrain_fact_fingerprint($3),gbrain_fact_fingerprint_v1($3))
       AND (w.subject=$5::text OR ((w.subject='*' OR w.subject=$4::text) AND EXISTS (SELECT 1 FROM facts f
         WHERE f.source_id=w.source_id AND f.visibility=w.visibility AND f.expired_at IS NOT NULL
           AND gbrain_fact_fingerprint(f.fact)=gbrain_fact_fingerprint($3) AND `;
-const MEMBER_READABLE_HEAD = ` AND (f.source_markdown_slug = $5::text OR (`;
-const MEMBER_READABLE_OWNER = 'TRUE';
-const MEMBER_READABLE_WORLD = `f.visibility = 'world'`;
-const MEMBER_READABLE_PAGE = `
-    AND NOT EXISTS (SELECT 1 FROM pages pp WHERE pp.source_id = f.source_id AND pp.slug = f.source_markdown_slug AND NOT `;
-const MEMBER_READABLE_ENTITY = `)
-    AND NOT EXISTS (SELECT 1 FROM pages ep WHERE ep.source_id = f.source_id AND ep.slug = f.entity_slug AND NOT `;
-const MEMBER_WITHDRAWAL_TAIL = `))))))
+const MEMBER_WITHDRAWAL_PAGE_PARAM = '$5::text';
+const MEMBER_WITHDRAWAL_TAIL = `)))
     ORDER BY (w.subject<>'*') DESC, w.withdrawn_at DESC LIMIT 1`;
 
 /**
  * GST-2346: the withdrawal a remote save onto member page `page` meets, or null: the page's own withdrawals, and a withdrawal of
- * another subject only when a row it withdrew is one the page's member reads (a row on the page, or on pages it reads; for the
- * enabled brain owner any one).
+ * another subject only when a row it withdrew is one the page's member reads (a row on the page whose origin and entity pass,
+ * or on pages it reads including provenance/renames/derivation_inputs/owner-only lineage; for the enabled brain owner any one).
  */
 export async function readMemberPageWithdrawal(raw: EngineRawRead, q: MemberPageWithdrawalQuery): Promise<WithdrawalRow | null> {
-  const { text } = renderFragment(sqlFragment`${trustedSql(MEMBER_WITHDRAWAL_HEAD)}${trustedSql(withdrawalReachedFactSql('w', 'f'))}${trustedSql(MEMBER_READABLE_HEAD)}${trustedSql(q.owner ? MEMBER_READABLE_OWNER : MEMBER_READABLE_WORLD)}${trustedSql(MEMBER_READABLE_PAGE)}${trustedSql(memberReadsSql('pp', q))}${trustedSql(MEMBER_READABLE_ENTITY)}${trustedSql(memberReadsSql('ep', q))}${trustedSql(MEMBER_WITHDRAWAL_TAIL)}`);
+  const { text } = renderFragment(sqlFragment`${trustedSql(MEMBER_WITHDRAWAL_HEAD)}${trustedSql(withdrawalReachedFactSql('w', 'f'))} AND ${trustedSql(memberWithdrawalReadableSql('f', MEMBER_WITHDRAWAL_PAGE_PARAM, q))}${trustedSql(MEMBER_WITHDRAWAL_TAIL)}`);
   const [row] = await raw<WithdrawalRow>(text, [q.sourceId, q.visibility, q.fact, q.entitySlug, q.page]);
   return row ?? null;
 }
@@ -844,9 +834,6 @@ const REPLACEMENT_HEAD = `SELECT f.*,
         AND `;
 const REPLACEMENT_FROM = `) AS withdrawn
     FROM facts f WHERE f.id=$1 AND f.source_id=$2`;
-const REPLACEMENT_OWN_ORIGIN_HEAD = ' AND ((f.source_markdown_slug = $3 AND EXISTS (SELECT 1 FROM pages own_p WHERE own_p.source_id = f.source_id AND own_p.slug = $3 AND own_p.deleted_at IS NULL AND ';
-
-
 export interface ReplacementTargetQuery {
   targetId: number; sourceId: string;
   /** A remote caller: the target must pass the remote provenance floor. */
@@ -860,14 +847,18 @@ export interface ReplacementTargetQuery {
 export type ReplacementTargetRow = ReplacementFact & { withdrawn: boolean };
 
 /** The fact a `remember.replaces` names, with whether the withdrawal ledger covers it, or null. */
+const REPLACEMENT_OWN_PARAM = '$3';
+
+function replacementPrivacyClause(ownPage: string | null): string {
+  return replacementTargetPrivacySql('f', ownPage, REPLACEMENT_OWN_PARAM).sql;
+}
+
 export async function readReplacementTarget(raw: EngineRawRead, q: ReplacementTargetQuery): Promise<ReplacementTargetRow | null> {
-  const floor = trustedSql(remoteProvenanceFloorSql('f'));
   const originActive = trustedSql(projectionEligibleSql('facts', 'f', undefined, { includeWithdrawn: true }));
-  const ownOrigin = trustedSql(factOriginAllowedOnTargetSql('f', 'own_p'));
-  const privacy = !q.excludePrivate ? sqlFragment``
-    : q.ownPage ? sqlFragment`${trustedSql(REPLACEMENT_OWN_ORIGIN_HEAD)}${ownOrigin})) OR ${floor})` : sqlFragment` AND ${floor}`;
+  const usesOwnParam = Boolean(q.excludePrivate && replacementTargetPrivacySql('f', q.ownPage, REPLACEMENT_OWN_PARAM).usesOwnParam);
+  const privacy = q.excludePrivate ? sqlFragment` AND ${trustedSql(replacementPrivacyClause(q.ownPage))}` : sqlFragment``;
   const { text } = renderFragment(sqlFragment`${trustedSql(REPLACEMENT_HEAD)}${trustedSql(withdrawalCoversFactSql('w', 'f'))}${trustedSql(REPLACEMENT_FROM)} AND ${originActive}${privacy}${q.lock ? sqlFragment` FOR UPDATE OF f` : sqlFragment``}`);
-  const [row] = await raw<ReplacementTargetRow>(text, q.excludePrivate && q.ownPage ? [q.targetId, q.sourceId, q.ownPage] : [q.targetId, q.sourceId]);
+  const [row] = await raw<ReplacementTargetRow>(text, usesOwnParam ? [q.targetId, q.sourceId, q.ownPage] : [q.targetId, q.sourceId]);
   return row ?? null;
 }
 

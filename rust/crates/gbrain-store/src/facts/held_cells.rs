@@ -73,27 +73,28 @@ pub struct HeldFenceMember {
     pub policy: PrivacyPolicy,
 }
 
-/// Whether `member` admits the private facts of page (`source`, `slug`): it is the member's own page, live, its
-/// readers name the member's principal and the member's page policy shows it (`memberFactAdmitSql`).
-fn member_admits(
+/// Returns the live member page when `member` admits (`source`, `slug`): it is the member's own page,
+/// live, its readers name the member's principal and the member's page policy shows it (`memberFactAdmitSql`).
+fn member_admitted_page(
     read: &dyn KvRead,
     member: Option<&HeldFenceMember>,
     source: &str,
     slug: &str,
-) -> Result<bool> {
+) -> Result<Option<crate::pages::PageRecord>> {
     let Some(member) = member.filter(|m| m.slug == slug) else {
-        return Ok(false);
+        return Ok(None);
     };
     let Some(page) = read_page(read, source, slug)? else {
-        return Ok(false);
+        return Ok(None);
     };
     if page.deleted_at_us.is_some()
         || !access_readers(&page.frontmatter)
             .is_some_and(|readers| readers.contains(&member.principal))
+        || page_hidden(read, &page, &member.policy)?
     {
-        return Ok(false);
+        return Ok(None);
     }
-    Ok(!page_hidden(read, &page, &member.policy)?)
+    Ok(Some(page))
 }
 
 /// `CASE WHEN partial THEN strpos(fact, claim) > 0 ELSE fact = claim END`.
@@ -169,18 +170,33 @@ fn grant_admits(read: &dyn KvRead, sources: &[String], row: &FactRecord) -> Resu
     Ok(true)
 }
 
-/// `memberFactAdmitSql(row)`: a private fact on a page `member` admits.
+/// `memberFactAdmitSql(row)`: a private fact on a page `member` admits whose origin passes on that page.
 fn member_admits_fact(
     read: &dyn KvRead,
     member: Option<&HeldFenceMember>,
     row: &FactRecord,
 ) -> Result<bool> {
-    match row.source_markdown_slug.as_deref() {
-        Some(slug) if row.visibility == "private" => {
-            member_admits(read, member, &row.source_id, slug)
-        }
-        _ => Ok(false),
+    let Some(slug) = row.source_markdown_slug.as_deref() else {
+        return Ok(false);
+    };
+    if row.visibility != "private" {
+        return Ok(false);
     }
+    let Some(page) = member_admitted_page(read, member, &row.source_id, slug)? else {
+        return Ok(false);
+    };
+    let owner_only_form = member.map_or(crate::owner_only::OwnerOnlyForm::Fn, |m| {
+        m.policy.owner_only
+    });
+    super::privacy::fact_origin_allowed_on_target_opt(
+        read,
+        row,
+        Some(&page),
+        None,
+        owner_only_form,
+        false,
+        &mut super::privacy::OwnerOnlyCache::default(),
+    )
 }
 
 /// `heldRowSql`'s `granted(row)`: the grant admits the fact, and it is not a held row the grant refuses: every
@@ -203,14 +219,33 @@ pub(super) fn live_rows(
     source: &str,
     slug: &str,
 ) -> Result<Vec<LiveRow>> {
-    let admit = member_admits(read, input.member.as_ref(), source, slug)?;
+    let admitted_page = member_admitted_page(read, input.member.as_ref(), source, slug)?;
+    let owner_only_form = input
+        .member
+        .as_ref()
+        .map_or(crate::owner_only::OwnerOnlyForm::Fn, |m| {
+            m.policy.owner_only
+        });
+    let mut owner_only = super::privacy::OwnerOnlyCache::default();
     let mut live = Vec::new();
     for row in page_rows(read, source, slug)? {
         if row.expired_at_us.is_some() {
             continue;
         }
-        let admitted = row.visibility != "world"
-            && ((admit && row.visibility == "private") || granted(read, input, &row)?);
+        let member_ok = row.visibility == "private"
+            && match admitted_page.as_ref() {
+                Some(page) => super::privacy::fact_origin_allowed_on_target_opt(
+                    read,
+                    &row,
+                    Some(page),
+                    None,
+                    owner_only_form,
+                    false,
+                    &mut owner_only,
+                )?,
+                None => false,
+            };
+        let admitted = row.visibility != "world" && (member_ok || granted(read, input, &row)?);
         live.push(LiveRow { row, admitted });
     }
     Ok(live)

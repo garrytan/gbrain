@@ -145,7 +145,7 @@ pub(crate) use privacy::{
     names_no_readers_or_rules, owner_reads_page, page_hidden, page_hidden_with, privacy_allows,
     stamped_rules, successor_withholds_reason,
 };
-use privacy::{hidden_by_private_provenance, hidden_by_private_provenance_with};
+use privacy::hidden_by_private_provenance_with;
 pub use widen::VisibilityWidening;
 use widen::visibility_admits;
 pub(crate) use widen::world_admits;

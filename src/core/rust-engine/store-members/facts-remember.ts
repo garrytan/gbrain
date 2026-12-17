@@ -11,11 +11,12 @@
  * owner read rule for the brain owner (`storeMemberReadPolicy`); any other caller refuses.
  */
 import type { BrainEngine } from '../../engine.ts';
+import { callerMember, MEMBER_PAGE_PREFIX } from '../../access/member-facts.ts';
 import { ACCESS_ID_RE } from '../../access/principals.ts';
 import type { ReplacementTargetRow } from '../../engine-sql/facts-trust.ts';
 import { withDates } from '../store-codec.ts';
 import { refuseMember, storeCall, type StoreMember } from './common.ts';
-import { refuseUnmodelledLineage, storeFloorPolicy, storeMemberReadPolicy } from './private-provenance.ts';
+import { callerTiers, refuseUnmodelledLineage, storeFloorPolicy, storeMemberReadPolicy, storePagePolicy } from './private-provenance.ts';
 import { FACT_DATES, withVector } from './fact-codec.ts';
 
 type Member<K extends keyof BrainEngine> = BrainEngine[K] extends (...args: infer A) => Promise<infer R> ? StoreMember<A, R> : never;
@@ -53,8 +54,13 @@ export const readReplacementTarget: Member<'readReplacementTarget'> = async (bra
   bigintId('readReplacementTarget', q.targetId);
   const excludePrivate = q.excludePrivate ? storeFloorPolicy('readReplacementTarget') : undefined;
   await refuseUnmodelledLineage(brain, 'readReplacementTarget', excludePrivate);
+  let ownPagePolicy: ReturnType<typeof storeFloorPolicy> | undefined;
+  if (q.excludePrivate && q.ownPage?.startsWith(MEMBER_PAGE_PREFIX) && callerMember() !== null) {
+    ownPagePolicy = await storePagePolicy(brain, 'readReplacementTarget', true, await callerTiers(brain, true, { callerReaders: true, callerRecord: true }));
+    await refuseUnmodelledLineage(brain, 'readReplacementTarget', ownPagePolicy);
+  }
   const row: Row | null = await storeCall({ member: 'readReplacementTarget', sourceId: q.sourceId }, () =>
-    brain.readReplacementTarget({ targetId: q.targetId, sourceId: q.sourceId, excludePrivate, ownPage: q.ownPage ?? null, lock: q.lock ?? false }));
+    brain.readReplacementTarget({ targetId: q.targetId, sourceId: q.sourceId, excludePrivate, ownPage: q.ownPage ?? null, ...(ownPagePolicy ? { ownPagePolicy } : {}), lock: q.lock ?? false }));
   return row ? (fact(row) as unknown as ReplacementTargetRow) : null;
 };
 

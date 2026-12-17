@@ -116,6 +116,8 @@ pub struct ForgetTargetQuery {
 pub struct OwnPage {
     pub slug: String,
     pub reader: String,
+    #[serde(default)]
+    pub policy: Option<PrivacyPolicy>,
 }
 
 /// `readLinkedFactCopies(spec)`.
@@ -378,32 +380,39 @@ impl Store {
         let seen = match &q.own_page {
             Some(own) => {
                 let mut owner_only = crate::facts::privacy::OwnerOnlyCache::default();
+                let default_policy = PrivacyPolicy {
+                    honor_aliases: true,
+                    entity_privacy: true,
+                    identity: vec![own.reader.clone()],
+                    owner_only: OwnerOnlyForm::Fn,
+                    ..PrivacyPolicy::default()
+                };
+                let policy = own.policy.as_ref().unwrap_or(&default_policy);
                 let member_page_ok = match read_page(&*read, &q.source_id, &own.slug)? {
                     Some(p)
                         if p.deleted_at_us.is_none()
                             && access_readers(&p.frontmatter)
                                 .is_some_and(|readers| readers.contains(&own.reader)) =>
                     {
-                        crate::facts::privacy::page_non_private(&*read, &p)?
-                            && crate::facts::privacy::fact_origin_allowed_on_target(
+                        !crate::facts::privacy::page_hidden(&*read, &p, policy)?
+                            && crate::facts::privacy::fact_origin_allowed_on_target_opt(
                                 &*read,
                                 &row,
-                                &p,
+                                Some(&p),
+                                None,
+                                policy.owner_only,
                                 false,
                                 &mut owner_only,
                             )?
                     }
                     _ => false,
                 };
-                let entity_ok = match row.entity_slug.as_deref() {
-                    Some(slug) => match read_page(&*read, &q.source_id, slug)? {
-                        Some(ep) if ep.deleted_at_us.is_none() => {
-                            crate::facts::privacy::page_non_private(&*read, &ep)?
-                        }
-                        _ => true,
-                    },
-                    None => true,
-                };
+                let entity_ok = !crate::facts::privacy::hidden_by_entity_policy_with(
+                    &*read,
+                    &row,
+                    policy,
+                    &mut owner_only,
+                )?;
                 row.visibility == "private"
                     && row.source_markdown_slug.as_deref() == Some(own.slug.as_str())
                     && eligible()?

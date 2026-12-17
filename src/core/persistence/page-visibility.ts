@@ -1,5 +1,6 @@
 import { OperationError, opError } from '../ops/contract.ts';
-import { callerAccessAllowedSql, callerIdentities, currentCallerAccess, labelledOnlyForSql, OWNER_MEMBER_KEY, privacyPartSql, privatePagesFilterForCaller, readHonorAliases, readPolicyFragment, readRemotePolicyNow, resolveExcludePrivatePages, withCallerAccess } from '../search/private-visibility.ts';
+import { callerAccessAllowedSql, callerIdentities, currentCallerAccess, labelledOnlyForSql, OWNER_MEMBER_KEY, privacyPartSql, privatePagesFilterForCaller, readHonorAliases, readPolicyFragment, readRemotePolicyNow, resolveExcludePrivatePages, withCallerAccess, type CallerAccess } from '../search/private-visibility.ts';
+import { grantFromClient, grantFromRow, grantFromTokenRow, privatePagesSources } from '../grants/model.ts';
 import { anyLabelledOnlyMember, labelledOnlyFor } from '../access/labelled-only.ts';
 import { hostFix } from '../ops/op-fix.ts';
 import { parseMarkdown } from '../markdown.ts';
@@ -359,6 +360,51 @@ export async function storedWriterReadsHeld(engine: MemberEngine, authority: Wri
  */
 export async function storedOwnerWrite(engine: FenceEngine, authority: WriteAuthority): Promise<boolean> {
   return !!authority.ownerWrite && hasScope(authority.scopes, 'write') && await storedOwnerSpeaksForItself(engine, authority, authority.ownerWrite);
+}
+
+/**
+ * Live CallerAccess re-resolved from a stored remote write's authority for own-member-page target checks
+ * (forget preparation/validation and remember preparation/validation). Honors live member identity, groups,
+ * folder rules, pending coverage, owner status, and private_pages grants while failing closed on revoked or
+ * unreadable credentials.
+ */
+export async function storedMemberCallerAccess(
+  engine: BrainEngine,
+  authority: WriteAuthority,
+  excludePrivate: boolean,
+): Promise<Partial<CallerAccess>> {
+  const [policy, owner] = await Promise.all([
+    writerReadPolicy(engine, authority, true),
+    storedOwnerSpeaksForItself(engine, authority),
+  ]);
+  let privateReadableSources: string[] = [];
+  const singleOrNoAudience = !authority.actingFor
+    || (Array.isArray(authority.actingFor) && authority.actingFor.length === 1 && authority.actingFor[0]!.startsWith('member:'));
+  if (!owner && singleOrNoAudience) {
+    if (authority.principal.kind === 'legacy_token') {
+      const row = await engine.readAccessTokenWriteGrant(authority.principal.id);
+      if (row && row.revoked_at == null) {
+        const grant = grantFromTokenRow(row);
+        if (!grant.permissionsMalformed) privateReadableSources = privatePagesSources(grant);
+      }
+    } else if (authority.principal.kind === 'oauth_client') {
+      const row = await engine.readOauthClient(authority.principal.id);
+      if (row && row.deleted_at == null) {
+        privateReadableSources = privatePagesSources(grantFromClient(grantFromRow(row as unknown as Record<string, unknown>)));
+      }
+    }
+  }
+  return {
+    identity: policy.identities.length === 1 ? policy.identities[0]! : [],
+    audienceIdentities: policy.identities.length > 1 ? policy.identities : [],
+    satisfiedRuleIds: policy.satisfiedRuleIds,
+    folderCoverage: policy.folderCoverage,
+    owner,
+    hidePrivate: excludePrivate && !owner,
+    privateReadableSources,
+    restricted: true,
+    labelledOnly: policy.labelledOnly,
+  };
 }
 
 /**
