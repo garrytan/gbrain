@@ -33,7 +33,7 @@ import {
   assertSourceInCallerScope,
 } from './context.ts';
 import { listWantedPages } from '../wanted-links-store.ts';
-import { currentCallerAccess, privateLinkOriginFilterForCaller, privatePagesFilterForCaller } from '../search/private-visibility.ts';
+import { currentCallerAccess, privatePagesFilterForCaller } from '../search/private-visibility.ts';
 import { scopedRawRead } from './scoped-raw-read.ts';
 import type { OperationContext } from './contract.ts';
 import type { Link, PageReadPolicy } from '../types.ts';
@@ -516,14 +516,10 @@ const list_link_sources: Operation = {
       where.push(`f.source_id = ${p}`, `t.source_id = ${p}`);
       originScope = ` AND lo.source_id = ${p}`;
     }
-    where.push(`(l.origin_page_id IS NULL OR EXISTS (SELECT 1 FROM pages lo WHERE lo.id = l.origin_page_id AND lo.deleted_at IS NULL${originScope}))`);
-    if (policy.excludePrivate) {
-      where.push(
-        privatePagesFilterForCaller('f'),
-        privatePagesFilterForCaller('t'),
-        privateLinkOriginFilterForCaller('l'),
-      );
-    }
+    // One lookup of the origin page: its privacy test is a term of the scope and liveness EXISTS, on the same row.
+    const originReadable = policy.excludePrivate ? ` AND ${privatePagesFilterForCaller('lo')}` : '';
+    where.push(`(l.origin_page_id IS NULL OR EXISTS (SELECT 1 FROM pages lo WHERE lo.id = l.origin_page_id AND lo.deleted_at IS NULL${originScope}${originReadable}))`);
+    if (policy.excludePrivate) where.push(privatePagesFilterForCaller('f'), privatePagesFilterForCaller('t'));
     const rows = await scopedRawRead<{ link_source: string | null; count: number }>(
       ctx.engine,
       scope,
