@@ -2179,8 +2179,8 @@ for (const kind of testBackends()) {
 
       // 5. collapseFactReads collapses rows expired strictly after cutoff when scope.beforeDate is active.
       const dedupRows = await collapseFactReads(engine, [
-        { id: 99001, source_id: 'default', visibility: 'world', fact: 'Shared cutoff fact text', entity_slug: 'people/a', attributed_to: null, created_at: '2025-05-01T00:00:00Z', expired_at: '2026-06-01T00:00:00Z', valid_until: '2026-06-01T00:00:00Z' },
-        { id: 99002, source_id: 'default', visibility: 'world', fact: 'Shared cutoff fact text', entity_slug: 'people/a', attributed_to: null, created_at: '2025-06-01T00:00:00Z', expired_at: '2026-06-01T00:00:00Z', valid_until: '2026-06-01T00:00:00Z' },
+        { id: 99001, source_id: 'default', visibility: 'world', fact: 'Shared cutoff fact text', entity_slug: 'people/a', attributed_to: null, created_at: '2025-05-01T00:00:00Z', expired_at: '2026-06-01T00:00:00Z', valid_until: '2026-06-01T00:00:00Z' }, // expiry-clock-ok: static historical fixture evaluated against explicit CUTOFF_BOUNDS, not wall clock
+        { id: 99002, source_id: 'default', visibility: 'world', fact: 'Shared cutoff fact text', entity_slug: 'people/a', attributed_to: null, created_at: '2025-06-01T00:00:00Z', expired_at: '2026-06-01T00:00:00Z', valid_until: '2026-06-01T00:00:00Z' }, // expiry-clock-ok: static historical fixture evaluated against explicit CUTOFF_BOUNDS, not wall clock
       ], { excludePrivate: false, ...CUTOFF_BOUNDS });
       expect(dedupRows.length).toBe(1);
       expect(dedupRows[0]?.collapsed_count).toBe(2);
