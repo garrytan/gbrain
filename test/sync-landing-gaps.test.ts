@@ -162,6 +162,33 @@ test('refused or timed-out second-stage reads return redacted unknown instead of
     ac.abort(Object.assign(new Error('The operation was aborted.'), { name: 'AbortError' }));
     engine.listEmbeddingStateRows = async () => { throw Object.assign(new Error('The operation was aborted.'), { name: 'AbortError' }); };
     await expect(withRequestSignal(ac.signal, () => readLandingGaps(engine, s.id, { afterSeconds: 0 }))).rejects.toMatchObject({ name: 'AbortError' });
+
+    engine.listEmbeddingStateRows = realList;
+    engine.executeRaw = ((sql: string, params?: unknown[], opts?: unknown) => {
+      if (sql.includes('FROM persistence_source_bindings')) return Promise.reject(new Error('permission denied for table persistence_source_bindings'));
+      return realExec(sql, params, opts as never);
+    }) as typeof engine.executeRaw;
+    const refusedBinding = await readLandingGaps(engine, s.id, { afterSeconds: 0 });
+    expect(refusedBinding).toMatchObject({ status: 'unknown' });
+    if (refusedBinding.status !== 'unknown') throw new Error('unreachable');
+    expect(refusedBinding.reason).toContain('permission denied for table persistence_source_bindings');
+
+    engine.executeRaw = ((sql: string, params?: unknown[], opts?: unknown) => {
+      if (sql.includes('FROM persistence_source_bindings')) return Promise.reject(Object.assign(new Error('relation "persistence_source_bindings" does not exist'), { code: '42P01' }));
+      return realExec(sql, params, opts as never);
+    }) as typeof engine.executeRaw;
+    expect(await readLandingGaps(engine, s.id, { afterSeconds: 0 })).toEqual({ status: 'not_applicable', reason: 'no_managed_binding' });
+
+    engine.executeRaw = ((sql: string, params?: unknown[], opts?: unknown) => {
+      if (sql.includes('FROM persistence_requests')) return Promise.reject(new Error('connect failed password=secret-example host=10.20.30.40'));
+      return realExec(sql, params, opts as never);
+    }) as typeof engine.executeRaw;
+    const refusedReceipt = await readLandingGaps(engine, s.id, { afterSeconds: 0 });
+    expect(refusedReceipt).toMatchObject({ status: 'unknown' });
+    if (refusedReceipt.status !== 'unknown') throw new Error('unreachable');
+    expect(refusedReceipt.reason).not.toContain('secret-example');
+    expect(refusedReceipt.reason).not.toContain('10.20.30.40');
+    await expect(withRequestSignal(ac.signal, () => readLandingGaps(engine, s.id, { afterSeconds: 0 }))).rejects.toThrow();
   } finally {
     engine.listEmbeddingStateRows = realList;
     engine.executeRaw = realExec;

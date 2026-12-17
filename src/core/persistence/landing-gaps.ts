@@ -19,6 +19,7 @@ import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { requestSignal } from '../request-signal.ts';
 import { StatementDeadlineError, currentStatementDeadline } from '../statement-deadline.ts';
 import { redactUrlsInText } from '../url-redact.ts';
+import { isMissingSchemaObject } from '../utils.ts';
 import { readFreshnessTarget } from './sync-freshness.ts';
 
 export const LANDING_WINDOW_HOURS = 24;
@@ -43,11 +44,26 @@ export type LandingGaps = { status: 'ok'; window_hours: number; after_seconds: n
 const GAP: Partial<Record<EmbeddingState, LandingGapState>> = { pending: 'pending_embedding', chunkless_healable: 'chunkless', quarantined: 'quarantined' };
 const ORDER: EmbeddingState[] = ['quarantined', 'chunkless_healable', 'pending'];
 
+function landingReadUnknown(prefix: string, error: unknown): LandingGaps {
+  if (error instanceof StatementDeadlineError || currentStatementDeadline()?.expired || requestSignal()?.aborted) throw error;
+  const detail = redactConnectionInfo(redactUrlsInText(error instanceof Error ? error.message : String(error))).slice(0, 120);
+  return { status: 'unknown', reason: `${prefix}: ${detail}` };
+}
+
 /** The landing gaps of one managed source; `not_applicable` without a binding (classic or connector sources keep no receipts). */
 export async function readLandingGaps(engine: BrainEngine, sourceId: string, opts: { afterSeconds?: number; limit?: number } = {}): Promise<LandingGaps> {
   const after = opts.afterSeconds ?? (await readFreshnessTarget(engine)).seconds;
-  const [binding] = await engine.executeRaw<{ worktree_id: string; incarnation: string }>(`SELECT b.worktree_id::text AS worktree_id, b.source_incarnation::text AS incarnation
-    FROM persistence_source_bindings b JOIN sources s ON s.id=b.source_id AND s.incarnation=b.source_incarnation WHERE b.source_id=$1`, [sourceId]).catch(() => []);
+  let binding: { worktree_id: string; incarnation: string } | undefined;
+  try {
+    [binding] = await engine.executeRaw<{ worktree_id: string; incarnation: string }>(`SELECT b.worktree_id::text AS worktree_id, b.source_incarnation::text AS incarnation
+      FROM persistence_source_bindings b JOIN sources s ON s.id=b.source_id AND s.incarnation=b.source_incarnation WHERE b.source_id=$1`, [sourceId]);
+  } catch (error) {
+    rethrowCapabilityRefusal(error);
+    if (isMissingSchemaObject(error, 'table', ['persistence_source_bindings', 'sources']) || isMissingSchemaObject(error, 'column', 'incarnation')) {
+      return { status: 'not_applicable', reason: 'no_managed_binding' };
+    }
+    return landingReadUnknown('landing binding could not be read', error);
+  }
   if (!binding) return { status: 'not_applicable', reason: 'no_managed_binding' };
   let receipts: Array<{ slug: string; kind: string; completed_at: Date | string; age: number | string }>;
   try {
@@ -58,7 +74,8 @@ export async function readLandingGaps(engine: BrainEngine, sourceId: string, opt
          ORDER BY r.completed_at DESC LIMIT ${LANDING_RECEIPT_LIMIT}) w
       ORDER BY w.slug, w.sequence DESC`, [binding.worktree_id, binding.incarnation, LANDING_WINDOW_HOURS], { timeoutMs: LANDING_PROBE_MS, signal: AbortSignal.timeout(LANDING_PROBE_MS + 500) });
   } catch (error) {
-    return { status: 'unknown', reason: `receipt read did not answer within ${LANDING_PROBE_MS / 1000} s: ${error instanceof Error ? error.message.slice(0, 120) : String(error)}` };
+    rethrowCapabilityRefusal(error);
+    return landingReadUnknown(`receipt read did not answer within ${LANDING_PROBE_MS / 1000} s`, error);
   }
   const imports = receipts.filter(r => r.kind === 'managed_sync_import' && Number(r.age) >= after);
   const base = { status: 'ok' as const, window_hours: LANDING_WINDOW_HOURS, after_seconds: after, checked: imports.length, complete: receipts.length < LANDING_RECEIPT_LIMIT };
@@ -74,9 +91,7 @@ export async function readLandingGaps(engine: BrainEngine, sourceId: string, opt
     rows = live.size ? await engine.listEmbeddingStateRows({ sourceIds: [sourceId], slugs: [...live], states, limit: live.size * states.length, purgeWindowHours: DELETED_PAGE_PURGE_WINDOW_HOURS }) : [];
   } catch (error) {
     rethrowCapabilityRefusal(error);
-    if (error instanceof StatementDeadlineError || currentStatementDeadline()?.expired || requestSignal()?.aborted) throw error;
-    const detail = redactConnectionInfo(redactUrlsInText(error instanceof Error ? error.message : String(error))).slice(0, 120);
-    return { status: 'unknown', reason: `landing measurement could not be read: ${detail}` };
+    return landingReadUnknown('landing measurement could not be read', error);
   }
   const worst = new Map<string, EmbeddingState>();
   for (const row of rows) { const prior = worst.get(row.slug); if (!prior || ORDER.indexOf(row.state) < ORDER.indexOf(prior)) worst.set(row.slug, row.state); }

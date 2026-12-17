@@ -11,11 +11,13 @@
 import type { Check } from '../../doctor.ts';
 import { checkError, infoCheck } from '../check-fix.ts';
 import { connectedEngine, doctorSourceIds, type DoctorContext, type DoctorEntry } from '../context.ts';
+import { redactConnectionInfo } from '../../../core/audit/redact-connection-info.ts';
 import { rethrowCapabilityRefusal } from '../../../core/engine-capability-refusal.ts';
 import { managedPersistenceEnabled } from '../../../core/persistence/ownership.ts';
 import { readLandingGaps, type LandingGaps } from '../../../core/persistence/landing-gaps.ts';
 import { requestSignal } from '../../../core/request-signal.ts';
 import { StatementDeadlineError, currentStatementDeadline } from '../../../core/statement-deadline.ts';
+import { redactUrlsInText } from '../../../core/url-redact.ts';
 
 const DOCS = 'docs/guides/resolve-paths.md#synced-but-not-searchable';
 
@@ -59,7 +61,8 @@ async function runLandingGaps(ctx: DoctorContext): Promise<Check[]> {
   } catch (error) {
     rethrowCapabilityRefusal(error);
     if (error instanceof StatementDeadlineError || currentStatementDeadline()?.expired || requestSignal()?.aborted) throw error;
-    checks.push(checkError('sync_landing_gaps', 'read managed sync landing gaps', error, { details: { health: 'unknown', docs: DOCS } }));
+    const check = checkError('sync_landing_gaps', 'read managed sync landing gaps', error, { details: { health: 'unknown', docs: DOCS } });
+    checks.push({ ...check, message: redactConnectionInfo(redactUrlsInText(check.message)) });
     return checks;
   }
 }

@@ -18,6 +18,8 @@ import { performManagedSync } from '../src/core/persistence/sync-run.ts';
 import { syncLandingGapsEntry } from '../src/commands/doctor/checks/landing-gaps.ts';
 import { startDoctorDeadline } from '../src/commands/doctor/budget.ts';
 import { CHEAP_INCIDENT_CHECKS, runDoctorRegistry } from '../src/commands/doctor/registry.ts';
+import { withRequestSignal } from '../src/core/request-signal.ts';
+import { StatementDeadlineError } from '../src/core/statement-deadline.ts';
 import { withEnv } from './helpers/with-env.ts';
 
 const home = mkdtempSync(join(tmpdir(), 'gbrain-doctor-landing-'));
@@ -122,6 +124,36 @@ test('doctor retains the passing connection verdict and reports sync_landing_gap
     const deniedCheck = sourcesDenied.find((c) => c.name === 'sync_landing_gaps');
     expect(deniedCheck).toMatchObject({ name: 'sync_landing_gaps', status: 'warn', details: { health: 'unknown' }, fix: { argv: ['gbrain', 'db-repair'] } });
     expect(deniedCheck?.message).toContain('permission denied for table persistence_source_bindings');
+
+    engine.executeRaw = ((sql: string, params?: unknown[], opts?: unknown) => {
+      if (sql.includes('FROM sources s WHERE s.archived')) return Promise.reject(new Error('connect failed password=secret-example host=10.20.30.40'));
+      return realExec(sql, params, opts as never);
+    }) as typeof engine.executeRaw;
+    const redactedSources = await runOnly();
+    const redactedCheck = redactedSources.find((c) => c.name === 'sync_landing_gaps');
+    expect(redactedCheck?.message).not.toContain('secret-example');
+    expect(redactedCheck?.message).not.toContain('10.20.30.40');
+
+    engine.executeRaw = ((sql: string, params?: unknown[], opts?: unknown) => {
+      if (sql.includes('FROM sources s WHERE s.archived')) return Promise.reject(Object.assign(new Error('raw sql unsupported'), { code: 'engine_capability_missing' }));
+      return realExec(sql, params, opts as never);
+    }) as typeof engine.executeRaw;
+    await expect(runOnly()).rejects.toMatchObject({ code: 'engine_capability_missing' });
+
+    engine.executeRaw = ((sql: string, params?: unknown[], opts?: unknown) => {
+      if (sql.includes('FROM sources s WHERE s.archived')) return Promise.reject(new StatementDeadlineError(1));
+      return realExec(sql, params, opts as never);
+    }) as typeof engine.executeRaw;
+    const budgetExpired = await runOnly();
+    expect(budgetExpired.find((c) => c.name === 'sync_landing_gaps')).toMatchObject({ status: 'warn', details: { health: 'unknown', reason: 'budget' } });
+
+    const ac = new AbortController();
+    ac.abort(Object.assign(new Error('The operation was aborted.'), { name: 'AbortError' }));
+    engine.executeRaw = ((sql: string, params?: unknown[], opts?: unknown) => {
+      if (sql.includes('FROM sources s WHERE s.archived')) return Promise.reject(Object.assign(new Error('The operation was aborted.'), { name: 'AbortError' }));
+      return realExec(sql, params, opts as never);
+    }) as typeof engine.executeRaw;
+    await expect(withRequestSignal(ac.signal, () => runOnly())).rejects.toMatchObject({ name: 'AbortError' });
   } finally {
     engine.listEmbeddingStateRows = realList;
     engine.executeRaw = realExec;
