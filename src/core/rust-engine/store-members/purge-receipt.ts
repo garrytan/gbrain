@@ -19,8 +19,9 @@ const UNSUPPORTED_NATIVE_RELATIONS: ReadonlySet<string> = new Set([
 let relations: ReadonlySet<string> | null = null;
 
 function keptRelations(): ReadonlySet<string> {
-  relations ??= new Set(GRADUATION_INVENTORY.entries.map(e => e.relation)
-    .filter(r => !UNSUPPORTED_NATIVE_RELATIONS.has(r)));
+  relations ??= new Set(GRADUATION_INVENTORY.entries
+    .filter(e => e.relation !== 'chunk_fts' && !UNSUPPORTED_NATIVE_RELATIONS.has(e.relation))
+    .map(e => e.relation));
   return relations;
 }
 
