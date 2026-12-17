@@ -664,19 +664,59 @@ pub(crate) fn fact_origin_allowed_on_target(
     target: &PageRecord,
     owner_only: &mut OwnerOnlyCache,
 ) -> Result<bool> {
+    fact_origin_allowed_on_target_opt(
+        read,
+        row,
+        Some(target),
+        None,
+        crate::owner_only::OwnerOnlyForm::Fn,
+        owner_only,
+    )
+}
+
+/// Target-aware origin check mirroring SQL `factOriginAllowedOnTargetSql` / `factOriginAllowedOnSlugSql` /
+/// `factOriginAllowedInSourceSql`: when `target` is `None`, evaluates against a prospective page at
+/// `prospective_slug` (or a source-level target when `prospective_slug` is `None`), allowing owner-only
+/// lineage only when `form != Closed` and `row.source_id` itself is owner-only.
+pub(crate) fn fact_origin_allowed_on_target_opt(
+    read: &dyn KvRead,
+    row: &FactRecord,
+    target: Option<&PageRecord>,
+    prospective_slug: Option<&str>,
+    form: crate::owner_only::OwnerOnlyForm,
+    owner_only: &mut OwnerOnlyCache,
+) -> Result<bool> {
     let oo = owner_only.sources(read)?;
-    if oo.fact_hidden(read, crate::owner_only::OwnerOnlyForm::Fn, row.id, &row.source_id)?
-        && !oo.page_hidden(read, target, crate::owner_only::OwnerOnlyForm::Fn)?
-    {
+    let target_owner_only = if form == crate::owner_only::OwnerOnlyForm::Closed {
+        false
+    } else if let Some(t) = target {
+        oo.page_hidden(read, t, form)?
+    } else {
+        crate::owner_only::source_owner_only(read, &row.source_id)?
+    };
+    if oo.fact_hidden(read, form, row.id, &row.source_id)? && !target_owner_only {
         return Ok(false);
     }
-    let target_readers = access_readers(&target.frontmatter);
-    let target_rules: std::collections::BTreeSet<String> = stamped_rules(read, target)?
-        .into_iter()
-        .map(|r| format!("{}:{}", r.source_id, r.rule_id))
-        .collect();
+    let target_readers = target.and_then(|t| access_readers(&t.frontmatter));
+    let target_rules: std::collections::BTreeSet<String> = match target {
+        Some(t) => stamped_rules(read, t)?
+            .into_iter()
+            .map(|r| format!("{}:{}", r.source_id, r.rule_id))
+            .collect(),
+        None => match prospective_slug {
+            Some(slug) => folder_rules(read, &row.source_id, slug)?
+                .into_iter()
+                .map(|r| format!("{}:{}", row.source_id, r.rule_id))
+                .collect(),
+            None => std::collections::BTreeSet::new(),
+        },
+    };
+    let target_slug = target
+        .map(|t| t.slug.as_str())
+        .or(prospective_slug)
+        .unwrap_or("");
     let origin_page_ok = |p: &PageRecord| -> Result<bool> {
-        if p.id == target.id {
+        if target.is_some_and(|t| p.id == t.id) {
             return Ok(true);
         }
         if !privacy_allows(read, p, true)? {
@@ -708,9 +748,7 @@ pub(crate) fn fact_origin_allowed_on_target(
         if pending_covers(read, &p.source_id, &p.slug)? {
             return Ok(false);
         }
-        if oo.page_hidden(read, p, crate::owner_only::OwnerOnlyForm::Fn)?
-            && !oo.page_hidden(read, target, crate::owner_only::OwnerOnlyForm::Fn)?
-        {
+        if oo.page_hidden(read, p, form)? && !target_owner_only {
             return Ok(false);
         }
         Ok(true)
@@ -719,7 +757,7 @@ pub(crate) fn fact_origin_allowed_on_target(
         if read_page(read, &row.source_id, slug)?.is_some() {
             return Ok(false);
         }
-        if slug.starts_with(super::MEMBER_PAGE_PREFIX) && target.slug != slug {
+        if slug.starts_with(super::MEMBER_PAGE_PREFIX) && target_slug != slug {
             return Ok(true);
         }
         let lineage_unsatisfied = folder_rules(read, &row.source_id, slug)?

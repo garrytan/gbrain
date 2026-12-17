@@ -34,7 +34,7 @@ import { ruleCoversSql, validPrefix, validQualifiedRuleId } from '../access/fold
 import { holdingSlugSql } from '../facts-fence.ts';
 import { NAME_KEY_PAGE_DIRS } from '../entities/basename-dirs.ts';
 import { atomMovedOriginPrivateSql, atomOriginSlugsSql } from '../persistence/atom-origin.ts';
-import { ownerOnlyFactSql, ownerOnlyForm, ownerOnlyPageSql, ownerOnlySourcesPresent, ownerOnlyTakeSql, ownerOnlyTimelineSql, type OwnerOnlyForm } from '../access/owner-only.ts';
+import { ownerOnlyFactSql, ownerOnlyForm, ownerOnlyPageSql, ownerOnlySourceSql, ownerOnlySourcesPresent, ownerOnlyTakeSql, ownerOnlyTimelineSql, type OwnerOnlyForm } from '../access/owner-only.ts';
 import { factProvenanceOriginRuledSql, factProvenancePagesAllowedSql, factProvenanceSlugSql } from '../facts/provenance-slug-sql.ts';
 import { readConfigRows, type ConfigReader } from '../config-values.ts';
 
@@ -1024,7 +1024,7 @@ export function folderRestrictedSql(alias: string): string {
  * `t`'s. Anything it cannot tell (readers not yet derived, unreadable access tables, owner-only lineage on a read with
  * no schema version) fails closed.
  */
-export function pageReadsToReadersOfSql(p: string, t: string, requireLabelledMatch = true): string {
+export function pageReadsToReadersOfSql(p: string, t: string, requireLabelledMatch = true, prospective = false): string {
   const unlabelled = (a: string) => `(${a}.page_readers IS NULL AND NOT ${namesReadersSql(a)} AND ${a}.folder_rule_ids IS NULL)`;
   const readersWithin = `(${p}.page_readers IS NOT NULL AND ${t}.page_readers IS NOT NULL AND ${t}.page_readers <@ ${p}.page_readers)`;
   const rulesWithin = `(${p}.folder_rule_ids IS NOT NULL AND ${t}.folder_rule_ids IS NOT NULL AND ${p}.folder_rule_ids <@ ${t}.folder_rule_ids)`;
@@ -1033,13 +1033,14 @@ export function pageReadsToReadersOfSql(p: string, t: string, requireLabelledMat
     AND ((${p}.page_readers IS NULL AND NOT ${namesReadersSql(p)}) OR ${readersWithin})
     AND (${p}.folder_rule_ids IS NULL OR ${rulesWithin})${labelled}
     AND NOT gbrain_access_pending_covers(${p}.source_id, ${p}.slug) AND NOT (SELECT gbrain_access_state_unreadable())
-    AND ${ownerOnlyWithinSql(ownerOnlyPageSql, p, t)}))`;
+    AND ${ownerOnlyWithinSql(ownerOnlyPageSql, p, t, prospective)}))`;
 }
 
 /** GST-3815: row `alias` is owner-only only when page row `t` is; with no schema version the lineage is unknown, so any owner-only data refuses it. */
-function ownerOnlyWithinSql(rowSql: (alias: string, form: OwnerOnlyForm) => string, alias: string, t: string): string {
+function ownerOnlyWithinSql(rowSql: (alias: string, form: OwnerOnlyForm) => string, alias: string, t: string, prospective = false): string {
   const form = ownerOnlyForm(readSchemaVersion());
-  return form === 'closed' ? `NOT ${rowSql(alias, form)}` : `(NOT ${rowSql(alias, form)} OR ${ownerOnlyPageSql(t, form)})`;
+  const targetOwnerOnly = prospective ? `(${ownerOnlyPageSql(t, form)} OR (${t}.id = -1 AND ${ownerOnlySourceSql(`${t}.source_id`)}))` : ownerOnlyPageSql(t, form);
+  return form === 'closed' ? `NOT ${rowSql(alias, form)}` : `(NOT ${rowSql(alias, form)} OR ${targetOwnerOnly})`;
 }
 
 /** GST-3815: page row `t` names readers or sits under a folder rule, so labelled-only members may read it, as SQL. */
@@ -1053,9 +1054,9 @@ export function pageAdmitsLabelledOnlySql(t: string): string {
  * reads a fact only through a page labelled for it (labelledOnlyFactSql), so a fact with no holding page never fills such a
  * `t`. The holding page itself is judged by pageReadsToReadersOfSql.
  */
-export function factWithinPageReadersSql(f: string, t: string, requireHeldForLabelled = true): string {
-  return requireHeldForLabelled ? `(${ownerOnlyWithinSql(ownerOnlyFactSql, f, t)} AND (NOT ${pageAdmitsLabelledOnlySql(t)} OR EXISTS (SELECT 1 FROM pages held_page
-    WHERE held_page.source_id = ${f}.source_id AND held_page.slug = ${f}.source_markdown_slug AND held_page.deleted_at IS NULL)))` : ownerOnlyWithinSql(ownerOnlyFactSql, f, t);
+export function factWithinPageReadersSql(f: string, t: string, requireHeldForLabelled = true, prospective = false): string {
+  return requireHeldForLabelled ? `(${ownerOnlyWithinSql(ownerOnlyFactSql, f, t, prospective)} AND (NOT ${pageAdmitsLabelledOnlySql(t)} OR EXISTS (SELECT 1 FROM pages held_page
+    WHERE held_page.source_id = ${f}.source_id AND held_page.slug = ${f}.source_markdown_slug AND held_page.deleted_at IS NULL)))` : ownerOnlyWithinSql(ownerOnlyFactSql, f, t, prospective);
 }
 
 /**

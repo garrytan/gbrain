@@ -345,13 +345,6 @@ impl Store {
         let now = self.env.now_micros();
         let mut owner_only = OwnerOnlyCache::default();
         let mut withdrawals = crate::trust::withdrawals::LedgerCache::default();
-        let prov_policy = PrivacyPolicy {
-            honor_aliases: true,
-            entity_privacy: true,
-            provenance_only: true,
-            owner_only: crate::owner_only::OwnerOnlyForm::Fn,
-            ..Default::default()
-        };
         let mut rows: Vec<FactRecord> = Vec::new();
         for r in source_rows(&*read, &q.source_id)? {
             if r.entity_slug.is_none()
@@ -365,10 +358,12 @@ impl Store {
                 && !super::hidden_by_rederive(&*read, &r)?
                 && !super::hidden_by_withdrawal(&*read, &r, &mut withdrawals)?
                 && !is_readers_sourced_fact(&*read, &r)?
-                && !super::privacy::hidden_by_private_provenance_with(
+                && super::privacy::fact_origin_allowed_on_target_opt(
                     &*read,
                     &r,
-                    &prov_policy,
+                    None,
+                    None,
+                    crate::owner_only::OwnerOnlyForm::Fn,
                     &mut owner_only,
                 )?
             {

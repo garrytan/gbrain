@@ -3,7 +3,8 @@ import {renderFragment} from './fragment.ts';
 import {projectionEligibleSql} from '../eligibility/sql.ts';
 import {withEngineScope} from '../engine-scope.ts';
 import {openedFactRowSql} from '../persistence/context.ts';
-import {privateProvenanceFilterFragment,withoutCallerAccess} from '../search/private-visibility.ts';
+import {factOriginAllowedOnSlugSql} from '../access/member-facts.ts';
+import {withoutCallerAccess} from '../search/private-visibility.ts';
 import {trustRankSql} from '../trust/tier.ts';
 import type {LegacyUnscopedRead} from './brands.ts';
 import {sqlFragment,trustedSql} from './fragment.ts';
@@ -49,15 +50,16 @@ export async function listTrustedPrivateCopies(raw: Pick<BrainEngine, 'executeRa
   const payload = JSON.stringify(restated.map(r => ({ row_num: r.row_num, fact: r.fact, entity: r.entity ?? null })));
   const build = () => withoutCallerAccess(() => renderFragment(sqlFragment`SELECT DISTINCT ON (r.row_num) r.row_num, f.id, f.visibility, f.trust_tier
       FROM jsonb_to_recordset(${payload}::text::jsonb) AS r(row_num integer, fact text, entity text)
-      JOIN facts f ON f.source_id = ${sourceId} AND f.expired_at IS NULL AND (f.source_markdown_slug = ${slug} OR f.entity_slug = r.entity)
+      CROSS JOIN (SELECT ${slug}::text AS target_slug) tgt
+      JOIN facts f ON f.source_id = ${sourceId} AND f.expired_at IS NULL AND (f.source_markdown_slug = tgt.target_slug OR f.entity_slug = r.entity)
         AND ${trustedSql(projectionEligibleSql('facts', 'f', undefined))}
         AND f.fact = r.fact AND f.visibility <> 'world' AND ${trustedSql(trustRankSql('f.trust_tier'))} > ${trustedSql(WRITER_RANK_SQL)}
-      WHERE (f.source_markdown_slug = ${slug}
-          AND NOT EXISTS (SELECT 1 FROM facts w WHERE w.source_id = ${sourceId} AND w.source_markdown_slug = ${slug} AND w.expired_at IS NULL AND w.visibility = 'world' AND w.fact = f.fact AND ${trustedSql(projectionEligibleSql('facts', 'w', undefined))} AND ${trustedSql(privateProvenanceFilterFragment('w'))}))
-        OR (f.entity_slug = r.entity AND f.source_markdown_slug IS DISTINCT FROM ${slug} AND (f.valid_until IS NULL OR f.valid_until > now())
+      WHERE (f.source_markdown_slug = tgt.target_slug
+          AND NOT EXISTS (SELECT 1 FROM facts w WHERE w.source_id = ${sourceId} AND w.source_markdown_slug = tgt.target_slug AND w.expired_at IS NULL AND w.visibility = 'world' AND w.fact = f.fact AND ${trustedSql(projectionEligibleSql('facts', 'w', undefined))} AND ${trustedSql(factOriginAllowedOnSlugSql('w', 'tgt.target_slug', true))}))
+        OR (f.entity_slug = r.entity AND f.source_markdown_slug IS DISTINCT FROM tgt.target_slug AND (f.valid_until IS NULL OR f.valid_until > now())
           AND NOT EXISTS (SELECT 1 FROM facts w WHERE w.source_id = ${sourceId} AND w.entity_slug = r.entity AND w.expired_at IS NULL AND w.visibility = 'world'
-            AND w.fact = f.fact AND (w.valid_until IS NULL OR w.valid_until > now()) AND ${trustedSql(projectionEligibleSql('facts', 'w', undefined))} AND ${trustedSql(privateProvenanceFilterFragment('w'))}))
-      ORDER BY r.row_num, COALESCE(f.source_markdown_slug = ${slug}, false) DESC, f.id`));
+            AND w.fact = f.fact AND (w.valid_until IS NULL OR w.valid_until > now()) AND ${trustedSql(projectionEligibleSql('facts', 'w', undefined))} AND ${trustedSql(factOriginAllowedOnSlugSql('w', 'tgt.target_slug', true))}))
+      ORDER BY r.row_num, COALESCE(f.source_markdown_slug = tgt.target_slug, false) DESC, f.id`));
   const { text, params } = 'kind' in raw ? withEngineScope(raw as BrainEngine, build) : build();
   return raw.executeRaw<TrustedPrivateCopy>(text, params);
 }

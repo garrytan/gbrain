@@ -366,23 +366,23 @@ impl Store {
         let mut out = Vec::new();
         let mut owner_only = OwnerOnlyCache::default();
         let mut withdrawals = crate::trust::withdrawals::LedgerCache::default();
-        let prov_policy = PrivacyPolicy {
-            honor_aliases: true,
-            entity_privacy: true,
-            provenance_only: true,
-            owner_only: crate::owner_only::OwnerOnlyForm::Fn,
-            ..Default::default()
-        };
         for fact in facts_of(&*read, ids)? {
+            let entity_page = match fact.entity_slug.as_deref() {
+                Some(slug) => crate::pages::read_page(&*read, &fact.source_id, slug)?
+                    .filter(|p| p.deleted_at_us.is_none()),
+                None => None,
+            };
             if crate::facts::hidden_by_deleted_page(&*read, &fact)?
                 || crate::facts::hidden_by_quarantine(&*read, &fact)?
                 || crate::facts::hidden_by_rederive(&*read, &fact)?
                 || crate::facts::hidden_by_withdrawal(&*read, &fact, &mut withdrawals)?
                 || is_readers_sourced_fact(&*read, &fact)?
-                || crate::facts::privacy::hidden_by_private_provenance_with(
+                || !crate::facts::privacy::fact_origin_allowed_on_target_opt(
                     &*read,
                     &fact,
-                    &prov_policy,
+                    entity_page.as_ref(),
+                    None,
+                    crate::owner_only::OwnerOnlyForm::Fn,
                     &mut owner_only,
                 )?
             {

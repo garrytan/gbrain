@@ -20,11 +20,11 @@ import { RELINK_REASONS, type RelinkReason } from './relink-reasons.ts';
 import { estimateModelTokens, judgeBatch, MODEL_BATCH_SIZE, type ModelVerdict, type RelinkModelDiagnostic } from './relink-model.ts';
 import { relinkFactHash, submitRelinkGroup, type RelinkIntentFact } from './relink-publish.ts';
 import { segmentedOverCeiling } from '../persistence/segmented-apply.ts';
-import { readersSourcedFactSql } from '../access/member-facts.ts';
+import { factOriginAllowedInSourceSql, readersSourcedFactSql } from '../access/member-facts.ts';
 import { projectionEligibleSql } from '../eligibility/sql.ts';
 import { withEngineScope } from '../engine-scope.ts';
 import { recordSchemaVersionIfKnown, schemaVersionSeen } from '../migrate-pending.ts';
-import { privateProvenanceFilterFragment, withoutCallerAccess } from '../search/private-visibility.ts';
+import { withoutCallerAccess } from '../search/private-visibility.ts';
 
 export const RELINK_DEFAULT_LIMIT = 1000;
 export const RELINK_DEFAULT_MAX_USD = 1;
@@ -108,7 +108,7 @@ export async function loadRelinkCandidates(engine: BrainEngine, opts: RelinkOpti
         AND (valid_until IS NULL OR valid_until > now())
         AND ${projectionEligibleSql('facts', 'facts', undefined)}
         AND NOT ${readersSourcedFactSql('facts')}
-        AND ${privateProvenanceFilterFragment('facts')}
+        AND ${factOriginAllowedInSourceSql('facts')}
         AND id > $2 AND ($3::timestamptz IS NULL OR created_at >= $3::timestamptz)
       ORDER BY id LIMIT $4`,
     [opts.sourceId, opts.afterId ?? 0, opts.since ? opts.since.toISOString() : null, limit + 1],

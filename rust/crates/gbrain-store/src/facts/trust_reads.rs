@@ -204,13 +204,15 @@ impl Store {
         };
         let mut owner_only = OwnerOnlyCache::default();
         let mut withdrawals = crate::trust::withdrawals::LedgerCache::default();
-        let mut prov_policy = q.policy.clone().unwrap_or_else(|| PrivacyPolicy {
-            honor_aliases: true,
-            entity_privacy: true,
-            owner_only: crate::owner_only::OwnerOnlyForm::Fn,
-            ..Default::default()
-        });
-        prov_policy.provenance_only = true;
+        let owner_only_form = q
+            .policy
+            .as_ref()
+            .map_or(crate::owner_only::OwnerOnlyForm::Fn, |p| p.owner_only);
+        let entity_page = match q.entity.as_deref() {
+            Some(entity) => crate::pages::read_page(&*read, &q.source_id, entity)?
+                .filter(|p| p.deleted_at_us.is_none()),
+            None => None,
+        };
         let mut eligible: Vec<&FactRecord> = Vec::new();
         for f in &rows {
             if active(f)
@@ -224,10 +226,12 @@ impl Store {
         }
         for f in &eligible {
             if f.visibility == "world"
-                && !super::privacy::hidden_by_private_provenance_with(
+                && super::privacy::fact_origin_allowed_on_target_opt(
                     &*read,
                     f,
-                    &prov_policy,
+                    entity_page.as_ref(),
+                    None,
+                    owner_only_form,
                     &mut owner_only,
                 )?
             {

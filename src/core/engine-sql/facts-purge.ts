@@ -7,7 +7,7 @@
 import { FACTS_FENCE_BEGIN } from '../facts-fence.ts';
 import { outcomeMarkerSql } from '../facts/audit-sources.ts';
 import { ownedMemorySubjectSql, unbackedEntitySql } from '../facts/withdrawal-schema.ts';
-import { factOriginAllowedOnTargetSql, onOwnedMemoryPageSql, readersSourcedFactSql } from '../access/member-facts.ts';
+import { factOriginAllowedInSourceSql, factOriginAllowedOnTargetSql, onOwnedMemoryPageSql, readersSourcedFactSql } from '../access/member-facts.ts';
 import { projectionEligibleSql } from '../eligibility/sql.ts';
 import { privateProvenanceFilterFragment, privateProvenanceFilterUnderPolicy, privatePagesFilterFragment, remoteProvenanceFloorSql, withoutCallerAccess } from '../search/private-visibility.ts';
 import type { BrainEngine, FactAttribution, FactRow } from '../engine.ts';
@@ -161,7 +161,7 @@ export async function listRelinkCandidateRows(raw: EngineRawRead, opts: { source
         AND (valid_until IS NULL OR valid_until > now())
         AND ${trustedSql(projectionEligibleSql('facts', 'facts', undefined))}
         AND NOT ${trustedSql(readersSourcedFactSql('facts'))}
-        AND ${trustedSql(privateProvenanceFilterFragment('facts'))}
+        AND ${trustedSql(factOriginAllowedInSourceSql('facts'))}
         AND id > ${opts.afterId} AND (${opts.since ? opts.since.toISOString() : null}::timestamptz IS NULL OR created_at >= ${opts.since ? opts.since.toISOString() : null}::timestamptz)
       ORDER BY id LIMIT ${opts.limit}`));
   return raw<RelinkCandidateRow>(text, params);

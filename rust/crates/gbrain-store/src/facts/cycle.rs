@@ -565,32 +565,26 @@ impl Store {
         let mut buckets: BTreeMap<(&str, &str), i64> = BTreeMap::new();
         let mut owner_only = super::privacy::OwnerOnlyCache::default();
         let mut withdrawals = crate::trust::withdrawals::LedgerCache::default();
-        let prov_policy = super::privacy::PrivacyPolicy {
-            honor_aliases: true,
-            entity_privacy: true,
-            provenance_only: true,
-            owner_only: crate::owner_only::OwnerOnlyForm::Fn,
-            ..Default::default()
-        };
         for row in &rows {
             let entity = row.entity_slug.as_deref().unwrap_or_default();
-            if !read_page(&*read, &row.source_id, entity)?
-                .is_some_and(|p| p.deleted_at_us.is_none())
-            {
+            let Some(entity_page) = read_page(&*read, &row.source_id, entity)?
+                .filter(|p| p.deleted_at_us.is_none())
+            else {
                 continue;
-            }
-            // `projectionEligibleSql` + `readersSourcedFactSql` + `privateProvenanceFilterFragment`:
-            // exclude withdrawn, suppressed-origin, reader-restricted, or private-origin facts so
-            // they never consolidate into open takes.
+            };
+            // `projectionEligibleSql` + `readersSourcedFactSql` + `factOriginAllowedOnTargetSql`:
+            // exclude withdrawn, suppressed-origin, reader-restricted, or disallowed-origin facts so
+            // they never consolidate into takes wider than their origin while preserving same-source
+            // owner-only consolidation.
             if !hidden_by_deleted_page(&*read, row)?
                 && !hidden_by_quarantine(&*read, row)?
                 && !super::hidden_by_rederive(&*read, row)?
                 && !super::hidden_by_withdrawal(&*read, row, &mut withdrawals)?
                 && !is_readers_sourced_fact(&*read, row)?
-                && !super::privacy::hidden_by_private_provenance_with(
+                && super::privacy::fact_origin_allowed_on_target(
                     &*read,
                     row,
-                    &prov_policy,
+                    &entity_page,
                     &mut owner_only,
                 )?
             {

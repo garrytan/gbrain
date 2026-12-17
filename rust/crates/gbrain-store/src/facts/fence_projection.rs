@@ -476,13 +476,9 @@ impl Store {
         let valid = |row: &FactRecord| row.valid_until_us.is_none_or(|until| until > now);
         let mut owner_only = OwnerOnlyCache::default();
         let mut withdrawals = crate::trust::withdrawals::LedgerCache::default();
-        let mut prov_policy = policy.cloned().unwrap_or_else(|| PrivacyPolicy {
-            honor_aliases: true,
-            entity_privacy: true,
-            owner_only: crate::owner_only::OwnerOnlyForm::Fn,
-            ..Default::default()
-        });
-        prov_policy.provenance_only = true;
+        let owner_only_form = policy.map_or(crate::owner_only::OwnerOnlyForm::Fn, |p| p.owner_only);
+        let target_page = crate::pages::read_page(&*read, source_id, slug)?
+            .filter(|p| p.deleted_at_us.is_none());
         let page = page_rows(&*read, source_id, slug)?;
         let mut best: BTreeMap<i32, (bool, u64, Value)> = BTreeMap::new();
         for (n, fact, entity) in &wanted {
@@ -506,10 +502,12 @@ impl Store {
                     && !hidden_by_quarantine(&*read, w)?
                     && !super::hidden_by_rederive(&*read, w)?
                     && !super::hidden_by_withdrawal(&*read, w, &mut withdrawals)?
-                    && !super::privacy::hidden_by_private_provenance_with(
+                    && super::privacy::fact_origin_allowed_on_target_opt(
                         &*read,
                         w,
-                        &prov_policy,
+                        target_page.as_ref(),
+                        Some(slug),
+                        owner_only_form,
                         &mut owner_only,
                     )?
                 {
@@ -527,10 +525,12 @@ impl Store {
                     && !hidden_by_quarantine(&*read, w)?
                     && !super::hidden_by_rederive(&*read, w)?
                     && !super::hidden_by_withdrawal(&*read, w, &mut withdrawals)?
-                    && !super::privacy::hidden_by_private_provenance_with(
+                    && super::privacy::fact_origin_allowed_on_target_opt(
                         &*read,
                         w,
-                        &prov_policy,
+                        target_page.as_ref(),
+                        Some(slug),
+                        owner_only_form,
                         &mut owner_only,
                     )?
                 {

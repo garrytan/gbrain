@@ -93,10 +93,12 @@ async function linksRow(r: Reader): Promise<Measure> {
 async function factsRow(r: Reader): Promise<Measure> {
   const withdrawnCheck = isWithdrawnFactSql({ subjectSql: withdrawalCoversFactSql('w', 'f'), fpExpr: 'fp.fp', fpV1Expr: 'fp.fp_v1' });
   const withdrawn = 'CASE WHEN NOT ' + WITHDRAWALS_READABLE_SQL + ' THEN true WHEN EXISTS (SELECT 1 FROM fact_withdrawals LIMIT 1) THEN EXISTS (SELECT 1 FROM (SELECT gbrain_fact_fingerprint(f.fact) AS fp, gbrain_fact_fingerprint_v1(f.fact) AS fp_v1 OFFSET 0) fp WHERE ' + withdrawnCheck + ') ELSE false END';
-  const [row] = await r.ctx.engine.executeRaw<{ active: number | string; superseded: number | string; withdrawn: number | string }>(
-    'SELECT count(*) FILTER (WHERE NOT wd AND live AND superseded_by IS NULL AND expired_at IS NULL AND (valid_until IS NULL OR valid_until > now()))::int AS active,'
+  const [row] = await r.ctx.engine.executeRaw<{ withdrawals_readable: boolean; active: number | string; superseded: number | string; withdrawn: number | string }>(
+    'SELECT (' + WITHDRAWALS_READABLE_SQL + ') AS withdrawals_readable,'
+    + ' count(*) FILTER (WHERE NOT wd AND live AND superseded_by IS NULL AND expired_at IS NULL AND (valid_until IS NULL OR valid_until > now()))::int AS active,'
     + ' count(*) FILTER (WHERE NOT wd AND superseded_by IS NOT NULL)::int AS superseded, count(*) FILTER (WHERE wd)::int AS withdrawn'
     + ' FROM (SELECT f.superseded_by, f.expired_at, f.valid_until, ' + withdrawn + ' AS wd, (' + deletedPageProjectionHiddenSql('facts', 'f') + ' AND ' + quarantinedProjectionHiddenSql('facts', 'f') + ') AS live FROM facts f WHERE NOT ' + outcomeMarkerSql('f') + ' AND ' + rederiveHiddenSql('facts', 'f') + ') x', undefined, { jitOff: true });
+  if (!row?.withdrawals_readable) return unavailable('rls_unreadable', 'This database role cannot read fact_withdrawals under row-level security, so active and withdrawn fact counts cannot be separated.');
   return measured({ active: n(row?.active), superseded: n(row?.superseded), withdrawn: n(row?.withdrawn) });
 }
 

@@ -43,7 +43,8 @@ import { compareTrust, storedTrustTier, trustRankSql, type TrustTier, type Write
 import { projectionEligibleSql } from '../eligibility/sql.ts';
 import { withEngineScope } from '../engine-scope.ts';
 import { recordSchemaVersionIfKnown, schemaVersionSeen } from '../migrate-pending.ts';
-import { privateProvenanceFilterFragment, withoutCallerAccess } from '../search/private-visibility.ts';
+import { factOriginAllowedOnSlugSql } from '../access/member-facts.ts';
+import { withoutCallerAccess } from '../search/private-visibility.ts';
 
 type FenceFact = NewFact & { row_num: number };
 const WRITER_RANK = trustRankSql(`COALESCE(NULLIF(current_setting('gbrain.write_trust_tier', true), ''), 'unknown')`);
@@ -145,11 +146,11 @@ export async function guardFenceRows<T extends FenceFact>(tx: BrainEngine, input
         AND f.fact = r.fact AND f.visibility <> 'world' AND ${projectionEligibleSql('facts', 'f', undefined)} AND ${trustRankSql('f.trust_tier')} > ${WRITER_RANK}
       WHERE (f.source_markdown_slug = $2
           AND NOT EXISTS (SELECT 1 FROM facts w WHERE w.source_id = $1 AND w.source_markdown_slug = $2 AND w.expired_at IS NULL AND w.visibility = 'world' AND w.fact = f.fact
-            AND ${projectionEligibleSql('facts', 'w', undefined)} AND ${privateProvenanceFilterFragment('w')}))
+            AND ${projectionEligibleSql('facts', 'w', undefined)} AND ${factOriginAllowedOnSlugSql('w', '$2::text', true)}))
         OR (f.entity_slug = r.entity AND f.source_markdown_slug IS DISTINCT FROM $2 AND (f.valid_until IS NULL OR f.valid_until > now())
           AND NOT EXISTS (SELECT 1 FROM facts w WHERE w.source_id = $1 AND w.entity_slug = r.entity AND w.expired_at IS NULL AND w.visibility = 'world'
             AND w.fact = f.fact AND (w.valid_until IS NULL OR w.valid_until > now())
-            AND ${projectionEligibleSql('facts', 'w', undefined)} AND ${privateProvenanceFilterFragment('w')}))
+            AND ${projectionEligibleSql('facts', 'w', undefined)} AND ${factOriginAllowedOnSlugSql('w', '$2::text', true)}))
       ORDER BY r.row_num, COALESCE(f.source_markdown_slug = $2, false) DESC, f.id`,
     [sourceId, slug, JSON.stringify(restated.map(r => ({ row_num: r.row_num, fact: r.fact, entity: r.entity_slug ?? null })))]))) : [];
   for (const r of restated) {

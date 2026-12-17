@@ -94,7 +94,8 @@ export async function countLegacyGuardedFacts(
     `SELECT 1 FROM slug_aliases rpa WHERE EXISTS (SELECT 1 FROM slug_aliases rpa_any LIMIT 1) AND rpa.source_id = f.source_id AND rpa.alias_slug = ${provSlug} AND ${slugAccessExpr('rpa.canonical_slug')}`,
     `SELECT 1 FROM slug_rename_history rph WHERE EXISTS (SELECT 1 FROM slug_rename_history rph_any LIMIT 1) AND rph.source_id = f.source_id AND rph.old_slug = ${provSlug} AND ${slugAccessExpr('rph.new_slug')}`,
   ];
-  const purgedAccessExpr = `(${slugAccessExpr(provSlug)} OR ${slugAccessExpr('f.source_markdown_slug')} OR EXISTS (${renamedPurgedAccessArms.join(' UNION ALL ')}))`;
+  const purgedOriginAccessExpr = `(${slugAccessExpr(provSlug)} OR EXISTS (${renamedPurgedAccessArms.join(' UNION ALL ')}))`;
+  const purgedAccessExpr = `(${purgedOriginAccessExpr} OR ${slugAccessExpr('f.source_markdown_slug')})`;
   const pageMemberAccessExpr = (p: string) =>
     `(${p}.page_readers IS NOT NULL OR ${p}.frontmatter ? 'readable_by' OR (${folderRestrictedSql(p)} AND ((${p}.folder_rule_ids IS NOT NULL AND cardinality(COALESCE(gbrain_access_lineage_rules(${p}.source_id, ${p}.folder_rule_ids), ARRAY[]::text[])) > 0) OR (EXISTS (SELECT 1 FROM access_pending_coverage LIMIT 1) AND gbrain_access_pending_covers(${p}.source_id, ${p}.slug)))))`;
   const pagePrivateForFactsExpr = (p: string) =>
@@ -109,11 +110,10 @@ export async function countLegacyGuardedFacts(
     + ` OR ${purgedAccessExpr}`
     + `)`;
   const originMemberAccessExpr = `(`
-    + `EXISTS (SELECT 1 FROM pages rp WHERE rp.source_id = f.source_id AND rp.slug = f.source_markdown_slug AND ${pageMemberAccessExpr('rp')})`
-    + ` OR EXISTS (SELECT 1 FROM pages rp WHERE rp.source_id = f.source_id AND rp.slug = ${provSlug} AND ${pageMemberAccessExpr('rp')})`
+    + `EXISTS (SELECT 1 FROM pages rp WHERE rp.source_id = f.source_id AND rp.slug = ${provSlug} AND ${pageMemberAccessExpr('rp')})`
     + ` OR EXISTS (${renamedMemberAccessArms.join(' UNION ALL ')})`
     + ` OR EXISTS (SELECT 1 ${factDerivationInputPageJoinSql('f', 'rdi', 'rp')} AND ${pageMemberAccessExpr('rp')})`
-    + ` OR ${purgedAccessExpr}`
+    + ` OR ${purgedOriginAccessExpr}`
     + `)`;
   // A fact held on a different page than its restricted extraction/derivation origin
   // (or unlinked with source_markdown_slug IS NULL) is fanned; a post-fix private fact

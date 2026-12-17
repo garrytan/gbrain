@@ -293,6 +293,7 @@ export async function moveHeldFacts(engine: BrainEngine, sourceId: string, bound
   // entity with no page whose folder a rule now covers moves to that folder's holding page.
   for (const { slug, kind, from, key, group, note, struck } of plan.groups) {
     let requestId: string | undefined;
+    let attemptedIds = group.map(r => r.id);
     try {
       if (kind === 'drop') {
         const snapshot = await engine.readPageSnapshot(from, { sourceId });
@@ -322,10 +323,11 @@ export async function moveHeldFacts(engine: BrainEngine, sourceId: string, bound
         const allowedIds = new Set((await readFacts(engine, sourceId, group.map(r => Number(r.id)), false, 'target', slug)).map(f => f.id));
         const liveGroup = group.filter(r => allowedIds.has(Number(r.id)));
         if (!liveGroup.length) continue;
+        attemptedIds = liveGroup.map(r => r.id);
         const plan = await planManagedPage(engine, authority, sourceId, slug, liveGroup, { note, ...(kind === 'rehome' || slug === key ? {} : { from_entity: key }),
           ...(from === UNATTRIBUTED_MEMORY_SLUG ? {} : { from_slug: from }), ...(struck.length ? { drop: struck } : {}) });
         if (plan.kind === 'no_page') continue;
-        if (plan.kind === 'warnings') { unmovable(slug, group.map(r => r.id), `entity_fence_malformed: ${plan.warnings.join('; ')}`); continue; }
+        if (plan.kind === 'warnings') { unmovable(slug, attemptedIds, `entity_fence_malformed: ${plan.warnings.join('; ')}`); continue; }
         const rejected = plan.kind === 'unadoptable' ? plan.records : plan.fence.rejected;
         for (const reason of new Set(rejected.map(r => r.class))) unmovable(slug, rejected.filter(r => r.class === reason).map(r => r.fact_id), reason);
         if (plan.kind === 'unadoptable') continue;
@@ -343,7 +345,7 @@ export async function moveHeldFacts(engine: BrainEngine, sourceId: string, bound
     } catch (error) {
       // An accepted publication still pending is neither moved nor failed: the receipt names it until it commits.
       if (requestId && error instanceof OperationError && error.code === 'write_pending') { outcome.pending.push({ slug, from, request_id: requestId }); continue; }
-      unmovable(slug, group.map(r => r.id), (error instanceof Error ? error.message : String(error)).slice(0, 300));
+      unmovable(slug, attemptedIds, (error instanceof Error ? error.message : String(error)).slice(0, 300));
       if (!isFenceHold(error)) outcome.write_errors += 1;
     }
   }

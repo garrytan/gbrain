@@ -1,9 +1,9 @@
 import { realpathSync } from 'node:fs';
-import { factOriginAllowedOnTargetSql, readersSourcedFactSql } from '../access/member-facts.ts';
+import { factOriginAllowedOnSlugSql, factOriginAllowedOnTargetSql, readersSourcedFactSql } from '../access/member-facts.ts';
 import { projectionEligibleSql } from '../eligibility/sql.ts';
 import { withEngineScope } from '../engine-scope.ts';
 import { recordSchemaVersionIfKnown, schemaVersionSeen } from '../migrate-pending.ts';
-import { privateProvenanceFilterFragment, withoutCallerAccess } from '../search/private-visibility.ts';
+import { withoutCallerAccess } from '../search/private-visibility.ts';
 import { enterClaimStep, type ClaimPhaseClock } from './claim-phase.ts';
 import { boundedReads } from './bounded-reads.ts';
 import { join } from 'node:path';
@@ -447,7 +447,7 @@ function fenceCloseInstant(at: string): string {
 interface EvidencePage { slug: string; revision: string; id: number; }
 
 /** Whole fact rows as comparable snapshots; `lock` takes FOR UPDATE inside a transaction. */
-export type ReadFactsOriginMode = boolean | 'target' | 'prospective_target';
+export type ReadFactsOriginMode = false | 'target' | 'prospective_target' | 'consolidation_target';
 
 export async function readFacts(engine: BrainEngine, sourceId: string, ids: number[], lock = false, excludeBlockedOrigin: ReadFactsOriginMode = false, targetSlug?: string): Promise<FactSnapshot[]> {
   if (!ids.length) return [];
@@ -456,14 +456,13 @@ export async function readFacts(engine: BrainEngine, sourceId: string, ids: numb
   const runQuery = () => {
     const params: unknown[] = [sourceId, ids];
     let originFilter = '';
-    if (excludeBlockedOrigin === true) {
-      originFilter = ` AND ${projectionEligibleSql('facts', 'f', undefined)} AND NOT ${readersSourcedFactSql('f')} AND ${privateProvenanceFilterFragment('f')}`;
-    } else if (excludeBlockedOrigin === 'target' || excludeBlockedOrigin === 'prospective_target') {
+    if (excludeBlockedOrigin !== false) {
       if (!targetSlug) throw new Error(`readFacts: ${excludeBlockedOrigin} mode requires targetSlug`);
       params.push(targetSlug);
-      originFilter = excludeBlockedOrigin === 'target'
-        ? ` AND ${projectionEligibleSql('facts', 'f', undefined)} AND EXISTS (SELECT 1 FROM pages t WHERE t.source_id = f.source_id AND t.slug = $3 AND t.deleted_at IS NULL AND ${factOriginAllowedOnTargetSql('f', 't')})`
-        : ` AND ${projectionEligibleSql('facts', 'f', undefined)} AND EXISTS (SELECT 1 FROM (SELECT p.id, p.source_id, p.slug, p.page_readers, p.frontmatter, p.folder_rule_ids FROM pages p WHERE p.source_id = f.source_id AND p.slug = $3 AND p.deleted_at IS NULL UNION ALL SELECT -1::integer, f.source_id, $3::text, NULL::text[], '{}'::jsonb, gbrain_access_folder_rules(f.source_id, $3) WHERE NOT EXISTS (SELECT 1 FROM pages p2 WHERE p2.source_id = f.source_id AND p2.slug = $3 AND p2.deleted_at IS NULL)) t WHERE ${factOriginAllowedOnTargetSql('f', 't')})`;
+      const noReaders = excludeBlockedOrigin === 'consolidation_target' ? ` AND NOT ${readersSourcedFactSql('f')}` : '';
+      originFilter = excludeBlockedOrigin === 'prospective_target'
+        ? ` AND ${projectionEligibleSql('facts', 'f', undefined)} AND ${factOriginAllowedOnSlugSql('f', '$3::text', true)}`
+        : ` AND ${projectionEligibleSql('facts', 'f', undefined)}${noReaders} AND EXISTS (SELECT 1 FROM pages t WHERE t.source_id = f.source_id AND t.slug = $3 AND t.deleted_at IS NULL AND ${factOriginAllowedOnTargetSql('f', 't')})`;
     }
     return engine.executeRaw<FactSnapshot>(`SELECT f.id,jsonb_build_object(
       'source_id',f.source_id,'entity_slug',f.entity_slug,'source_markdown_slug',f.source_markdown_slug,'row_num',f.row_num,
@@ -486,7 +485,7 @@ export async function submitMaintenanceConsolidation(engine: BrainEngine, author
   slug: string, cluster: FactRow[], take: { claim: string; weight: number; source: string; since: string },
   derivation?: DerivationDeclaration): Promise<Record<string, unknown>> {
   const sourceId = authority.writer.sourceId;
-  const facts = await readFacts(engine, sourceId, cluster.map(f => f.id), false, true);
+  const facts = await readFacts(engine, sourceId, cluster.map(f => f.id), false, 'consolidation_target', slug);
   if (facts.length !== cluster.length || facts.some(f => f.value.visibility !== 'world' || f.value.expired_at || f.value.consolidated_at)) {
     throw opError('revision_conflict', 'The consolidation facts are no longer eligible.',
       `Facts on ${slug} in '${sourceId}' were expired, consolidated or made private after clustering; nothing was submitted. The next consolidate run re-clusters the current facts.`);
@@ -667,8 +666,7 @@ async function prepareFactFenceAdoption(unbounded: BrainEngine, row: WriteReques
   // `lock` is the publication transaction's re-check: the claim's clock stamps only the preparation's reads.
   const check = async (db: BrainEngine, lock: boolean) => {
     if (!lock) enterClaimStep(clock, 'adoption_read_facts', undefined, 'db');
-    const originMode: ReadFactsOriginMode = !holdingAdoption || (held && row.slug !== UNATTRIBUTED_MEMORY_SLUG) ? 'target' : true;
-    const current = await readFacts(db, row.source_id, facts.map(f => f.id), lock, originMode, originMode === 'target' ? row.slug : undefined);
+    const current = await readFacts(db, row.source_id, facts.map(f => f.id), lock, 'target', row.slug);
     for (const assignment of facts) {
       const fact = current.find(f => f.id === assignment.id);
       if (!fact || pinnedFactHash(fact.value) !== assignment.hash || !ownsRow(fact.value, assignment.row_num) || fact.value.expired_at !== null
@@ -916,7 +914,7 @@ async function prepareMaintenanceKind(engine: BrainEngine, row: WriteRequest, co
             { fix: receiptFix(row) });
         }
       }
-      const current = await readFacts(tx, row.source_id, facts.map(f => f.id), true, true);
+      const current = await readFacts(tx, row.source_id, facts.map(f => f.id), true, 'consolidation_target', row.slug);
       if (digest(current) !== digest(facts) || current.some(f => f.value.visibility !== 'world' || f.value.expired_at || f.value.consolidated_at ||
         f.value.valid_until && Date.parse(String(f.value.valid_until)) <= Date.now())) {
         throw opError('revision_conflict', 'The consolidation evidence changed.',

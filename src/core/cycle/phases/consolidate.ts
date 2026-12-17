@@ -45,11 +45,12 @@ import { DEFAULT_WRITE_GATE_CONFIG, type WriteGateConfig } from '../../write-gat
 import { loadImportSanityConfig } from '../../import-screen.ts';
 import { decideTakeWrite, recordFlaggedRow, recordWriteGateHold, type GatedRowDecision } from '../../write-gate-store.ts';
 import type { TaintInput, WriteTrust } from '../../trust/tier.ts';
-import { readersSourcedFactSql } from '../../access/member-facts.ts';
+import { factOriginAllowedOnSlugSql, factOriginAllowedOnTargetSql, readersSourcedFactSql } from '../../access/member-facts.ts';
+import { rethrowCapabilityRefusal } from '../../engine-capability-refusal.ts';
 import { projectionEligibleSql } from '../../eligibility/sql.ts';
 import { withEngineScope } from '../../engine-scope.ts';
 import { recordSchemaVersionIfKnown, schemaVersionSeen } from '../../migrate-pending.ts';
-import { privateProvenanceFilterFragment, withoutCallerAccess } from '../../search/private-visibility.ts';
+import { withoutCallerAccess } from '../../search/private-visibility.ts';
 
 export interface ConsolidatePhaseOpts {
   dryRun?: boolean;
@@ -181,7 +182,7 @@ async function withoutReadersSourced(engine: BrainEngine, facts: FactRow[]): Pro
   if (facts.length === 0) return [];
   if (schemaVersionSeen(engine) === undefined) await recordSchemaVersionIfKnown(engine);
   const rows = await withoutCallerAccess(() => withEngineScope(engine, () =>
-    engine.executeRaw<{ id: number }>(`SELECT id FROM facts WHERE id = ANY($1::bigint[]) AND (NOT ${projectionEligibleSql('facts', 'facts', undefined)} OR ${readersSourcedFactSql('facts')} OR NOT ${privateProvenanceFilterFragment('facts')})`, [facts.map(f => f.id)])));
+    engine.executeRaw<{ id: number }>(`SELECT id FROM facts WHERE id = ANY($1::bigint[]) AND (NOT ${projectionEligibleSql('facts', 'facts', undefined)} OR ${readersSourcedFactSql('facts')} OR NOT ${factOriginAllowedOnSlugSql('facts', 'facts.entity_slug')})`, [facts.map(f => f.id)])));
   const restricted = new Set(rows.map(row => Number(row.id)));
   return facts.filter(f => !restricted.has(f.id));
 }
@@ -202,10 +203,10 @@ async function scanConsolidationBuckets(
         AND expired_at IS NULL
         AND (valid_until IS NULL OR valid_until > now())
         AND entity_slug IS NOT NULL
-        AND EXISTS (SELECT 1 FROM pages bucket_page WHERE bucket_page.source_id = facts.source_id AND bucket_page.slug = facts.entity_slug AND bucket_page.deleted_at IS NULL)
+        AND EXISTS (SELECT 1 FROM pages bucket_page WHERE bucket_page.source_id = facts.source_id AND bucket_page.slug = facts.entity_slug AND bucket_page.deleted_at IS NULL AND ${factOriginAllowedOnTargetSql('facts', 'bucket_page')})
         AND (attributed_to IS NULL OR attributed_to = 'user')
         AND ($2::boolean=false OR visibility='world')
-        AND ($1::text IS NULL OR source_id=$1) AND ${projectionEligibleSql('facts', 'facts', undefined)} AND NOT ${readersSourcedFactSql('facts')} AND ${privateProvenanceFilterFragment('facts')}
+        AND ($1::text IS NULL OR source_id=$1) AND ${projectionEligibleSql('facts', 'facts', undefined)} AND NOT ${readersSourcedFactSql('facts')}
       GROUP BY source_id, entity_slug
       HAVING COUNT(*) >= $3
     `, [sourceId, managed, minPerBucket])));
@@ -260,6 +261,7 @@ export async function runPhaseConsolidate(
   try {
     buckets = await scanConsolidationBuckets(engine, opts.sourceId ?? null, managed, minPerBucket);
   } catch (err) {
+    rethrowCapabilityRefusal(err);
     return {
       phase: 'consolidate',
       status: 'fail',

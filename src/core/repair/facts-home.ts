@@ -62,13 +62,20 @@ const hashParts = (scope: RepairScope, scan: FactsHomeScan, approved: ApprovedFa
 /** All eligible homeable facts across the scan (filtered before slicing MAX_PER_APPLY so blocked-origin rows never starve homing). */
 async function eligibleHomeableFacts(engine: BrainEngine, scan: FactsHomeScan): Promise<ApprovedFact[]> {
   if (!scan.homeable.length) return [];
-  const homes = new Map(scan.homeable.map(row => [Number(row.id), row.home]));
+  const byHome = new Map<string, number[]>();
+  for (const row of scan.homeable) {
+    const ids = byHome.get(row.home);
+    if (ids) ids.push(Number(row.id));
+    else byHome.set(row.home, [Number(row.id)]);
+  }
   const eligibleById = new Map<number, ApprovedFact>();
   const CHUNK = 1000;
-  for (let i = 0; i < scan.homeable.length; i += CHUNK) {
-    const ids = scan.homeable.slice(i, i + CHUNK).map(row => Number(row.id));
-    for (const fact of await readFacts(engine, scan.source_id, ids, false, true)) {
-      eligibleById.set(fact.id, { id: fact.id, value: digest(fact.value), home: homes.get(fact.id)! });
+  for (const [home, homeIds] of byHome) {
+    for (let i = 0; i < homeIds.length; i += CHUNK) {
+      const ids = homeIds.slice(i, i + CHUNK);
+      for (const fact of await readFacts(engine, scan.source_id, ids, false, 'prospective_target', home)) {
+        eligibleById.set(fact.id, { id: fact.id, value: digest(fact.value), home });
+      }
     }
   }
   return scan.homeable.flatMap(row => {

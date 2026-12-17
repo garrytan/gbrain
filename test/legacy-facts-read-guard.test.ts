@@ -1395,7 +1395,7 @@ for (const backend of testBackends()) {
           Number(fWithdrawnActive.id),
           Number(fRenamedRestr.id),
           Number(fRenamedQuar.id),
-        ], false, true);
+        ], false, 'prospective_target', 'memory/unattributed');
         expect(readClean.map(r => r.id)).toEqual([Number(fControl.id)]);
 
         // (d) runPhaseConsolidate still processes normal public buckets even when an owner_only source exists
@@ -1759,6 +1759,160 @@ for (const backend of testBackends()) {
         const rehomeGroup = rehomePlan.groups.find(g => g.key === 'team-a/new-entity');
         expect(rehomeGroup?.kind).toBe('rehome');
         expect(rehomeGroup?.group.map(r => Number(r.id))).toEqual([Number(rehomeClean.id)]);
+
+        // Pass 9 regressions: owner-only & folder-ruled target-aware origin checks across
+        // planHeldMoves (prospective_target), facts-home, consolidate, relink, widening guards, and doctor.
+        await claimWorktree(engine, 'oo-src', ooDir);
+        await engine.executeRaw(`UPDATE sources SET config = COALESCE(config, '{}'::jsonb) || jsonb_build_object('canonical', 'git') WHERE id = 'oo-src'`);
+        await engine.executeRaw(`INSERT INTO access_policy_state (source_id) VALUES ('oo-src') ON CONFLICT DO NOTHING`);
+        await engine.executeRaw(
+          `INSERT INTO access_rules (source_id, rule_id, prefix, readable_by, revision, covers_derived)
+           VALUES ('oo-src', 'oo-team', 'team-a/', ARRAY['member:bob-example']::text[], 1, true) ON CONFLICT DO NOTHING`,
+        );
+        await engine.putPage('memory/unattributed', {
+          title: 'Unattributed',
+          type: 'note',
+          compiled_truth: 'Holding page.',
+          timeline: '',
+          frontmatter: { visibility: 'world' },
+        }, { sourceId: 'oo-src' });
+        const ooHeld = await engine.insertFact({
+          entity_slug: 'team-a/new-oo-entity',
+          fact: 'PASS9_OO_REHOME_HELD',
+          source: 'mcp:remember',
+          visibility: 'world',
+        }, { source_id: 'oo-src' });
+        await engine.executeRaw(
+          `UPDATE facts SET source_markdown_slug = 'memory/unattributed', row_num = 301 WHERE id = $1`,
+          [Number(ooHeld.id)],
+        );
+        const ooRehomePlan = await planHeldMoves(engine, 'oo-src');
+        const ooRehomeGroup = ooRehomePlan.groups.find(g => g.key === 'team-a/new-oo-entity');
+        expect(ooRehomeGroup?.kind).toBe('rehome');
+        expect(ooRehomeGroup?.group.map(r => Number(r.id))).toEqual([Number(ooHeld.id)]);
+
+        // facts-home on folder-ruled non-owner-only source & owner-only source
+        await engine.putPage('team-a/notes', {
+          title: 'Team A Notes',
+          type: 'note',
+          compiled_truth: 'Folder ruled note.',
+          timeline: '',
+          frontmatter: { visibility: 'world' },
+        }, { sourceId: 'default' });
+        await engine.executeRaw(
+          `UPDATE pages SET folder_rule_ids = ARRAY['default:team-a-rule']::text[] WHERE source_id = 'default' AND slug = 'team-a/notes'`,
+        );
+        const folderHomeFact = await engine.insertFact({
+          entity_slug: 'team-a/unbacked-member',
+          fact: 'PASS9_FOLDER_HOMEABLE',
+          source: 'mcp:put_page',
+          source_session: 'put_page:team-a/notes',
+          visibility: 'world',
+        }, { source_id: 'default' });
+        const folderHomePlan = await factsHomeRepair.plan(engine, { brain_id: 'test', source_ids: ['default'] }, null, { apply: false });
+        expect((folderHomePlan.listing ?? []).map(l => l.item)).toContain(`default:fact ${Number(folderHomeFact.id)}`);
+
+        const ooHomeFact = await engine.insertFact({
+          entity_slug: 'people/unbacked-oo',
+          fact: 'PASS9_OO_HOMEABLE',
+          source: 'mcp:remember',
+          visibility: 'world',
+        }, { source_id: 'oo-src' });
+        const ooHomePlan = await factsHomeRepair.plan(engine, { brain_id: 'test', source_ids: ['oo-src'] }, null, { apply: false });
+        expect((ooHomePlan.listing ?? []).map(l => l.item)).toContain(`oo-src:fact ${Number(ooHomeFact.id)}`);
+
+        // Consolidation & relink on owner-only source stay operational while still blocking private-origin facts
+        for (let i = 0; i < 4; i++) {
+          await engine.insertFact({
+            entity_slug: 'people/bob-example',
+            fact: `PASS9_OO_CONSOL_${i}`,
+            source: 'mcp:remember',
+            visibility: 'world',
+          }, { source_id: 'oo-src' });
+        }
+        const ooConsol = await runPhaseConsolidate(engine, { sourceId: 'oo-src', dryRun: true, minFactsPerBucket: 3, minOldestAgeMs: 0 });
+        expect(ooConsol.details?.buckets_processed ?? 0).toBeGreaterThanOrEqual(1);
+
+        const ooLoose = await engine.insertFact({
+          entity_slug: null,
+          fact: 'PASS9_OO_RELINK_LOOSE',
+          source: 'mcp:remember',
+          visibility: 'world',
+        }, { source_id: 'oo-src' });
+        const ooRelink = await loadRelinkCandidates(engine, { sourceId: 'oo-src', dryRun: true });
+        expect(ooRelink.rows.some(r => r.id === Number(ooLoose.id))).toBe(true);
+
+        // Visibility-widening guards recognize legitimate active world copies on owner-only & folder-ruled pages
+        await withWriteTrust(engine, { tier: 'operator_curated', origin: 'cli:remember' }, async () => {
+          await engine.insertFact({
+            entity_slug: 'people/bob-example',
+            fact: 'PASS9_SAME_CLAIM_OO',
+            source: 'manual',
+            visibility: 'private',
+            source_markdown_slug: 'people/bob-example',
+          }, { source_id: 'oo-src' });
+          await engine.insertFact({
+            entity_slug: 'people/bob-example',
+            fact: 'PASS9_SAME_CLAIM_OO',
+            source: 'manual',
+            visibility: 'world',
+            source_markdown_slug: 'people/bob-example',
+          }, { source_id: 'oo-src' });
+        });
+        const restatedOo = await restatedPrivateCopy(engine, 'oo-src', 'PASS9_SAME_CLAIM_OO', 'people/bob-example', 'agent_written');
+        expect(restatedOo).toBeNull();
+        const trustedOo = await withWriteTrust(engine, { tier: 'agent_written', origin: 'mcp:put_page' }, () =>
+          engine.listTrustedPrivateCopies('oo-src', 'people/bob-example', [{ row_num: 1, fact: 'PASS9_SAME_CLAIM_OO', entity: 'people/bob-example' }]));
+        expect(trustedOo).toEqual([]);
+
+        await withWriteTrust(engine, { tier: 'operator_curated', origin: 'cli:remember' }, async () => {
+          await engine.insertFact({
+            entity_slug: 'team-a/notes',
+            fact: 'PASS9_SAME_CLAIM_FOLDER',
+            source: 'manual',
+            visibility: 'private',
+            source_markdown_slug: 'team-a/notes',
+          }, { source_id: 'default' });
+          await engine.insertFact({
+            entity_slug: 'team-a/notes',
+            fact: 'PASS9_SAME_CLAIM_FOLDER',
+            source: 'manual',
+            visibility: 'world',
+            source_markdown_slug: 'team-a/notes',
+          }, { source_id: 'default' });
+        });
+        const restatedFolder = await restatedPrivateCopy(engine, 'default', 'PASS9_SAME_CLAIM_FOLDER', 'team-a/notes', 'agent_written');
+        expect(restatedFolder).toBeNull();
+        const trustedFolder = await withWriteTrust(engine, { tier: 'agent_written', origin: 'mcp:put_page' }, () =>
+          engine.listTrustedPrivateCopies('default', 'team-a/notes', [{ row_num: 1, fact: 'PASS9_SAME_CLAIM_FOLDER', entity: 'team-a/notes' }]));
+        expect(trustedFolder).toEqual([]);
+
+        // Doctor restricted_origin_fanned does not overcount a public-origin private fact narrowed onto memory/members/
+        await engine.putPage('notes/public-origin', {
+          title: 'Public Origin',
+          type: 'note',
+          compiled_truth: 'Public body.',
+          timeline: '',
+          frontmatter: { visibility: 'world' },
+        }, { sourceId: 'default' });
+        await engine.putPage('memory/members/alice-example', {
+          title: 'Alice Member Page',
+          type: 'note',
+          compiled_truth: 'Member body.',
+          timeline: '',
+          frontmatter: { visibility: 'private' },
+        }, { sourceId: 'default' });
+        const beforeDoc = await countLegacyGuardedFacts(engine, ['default']);
+        await engine.insertFact({
+          entity_slug: 'people/alice-example',
+          fact: 'PASS9_PUBLIC_NARROWED_TO_MEMBER',
+          source: 'mcp:put_page',
+          source_session: 'put_page:notes/public-origin',
+          source_markdown_slug: 'memory/members/alice-example',
+          visibility: 'private',
+        }, { source_id: 'default' });
+        const afterDoc = await countLegacyGuardedFacts(engine, ['default']);
+        expect(afterDoc.restricted_origin_fanned).toBe(beforeDoc.restricted_origin_fanned);
       } finally {
         rmSync(tmp, { recursive: true, force: true });
         await close();
