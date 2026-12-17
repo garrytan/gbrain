@@ -168,14 +168,20 @@ export function parsePgDeadlockLog(logText: string): PgDeadlockCounts {
     pages_or_sources_40p01: 0,
     other_40p01: 0,
   };
-  const lines = logText.split('\n');
+  const lines = logText.split(/\r?\n/);
   const pendingByPid = new Map<string, { chunks: string[]; linesSeen: number }>();
+
+  const parsePrefixPid = (line: string): string | null => {
+    if (/^\s/.test(line)) return null;
+    const m = /^[^\[]*\[(\d+)\]/.exec(line);
+    return m ? m[1]! : null;
+  };
 
   const flushPid = (pid: string) => {
     const entry = pendingByPid.get(pid);
     if (!entry) return;
     pendingByPid.delete(pid);
-    const body = entry.chunks.join(' ');
+    const body = entry.chunks.join('\n');
     counts.total_40p01 += 1;
     if (/\b(?:pages|sources)\b/i.test(body)) {
       counts.pages_or_sources_40p01 += 1;
@@ -187,25 +193,44 @@ export function parsePgDeadlockLog(logText: string): PgDeadlockCounts {
   let activePid: string | null = null;
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i]!;
-    const pidMatch = line.match(/\[(\d+)\]/);
-    const pid = pidMatch ? pidMatch[1]! : null;
-    if (pid) activePid = pid;
+    const isIndented = /^\s+/.test(line);
+    const pid = parsePrefixPid(line);
+    const isDeadlockError = !isIndented &&
+      /\bERROR:/i.test(line) &&
+      /deadlock detected|SQLSTATE\s*40P01|\b40P01\b/i.test(line);
 
-    if (/deadlock detected|SQLSTATE\s*40P01|\b40P01\b/i.test(line) && /ERROR:/i.test(line)) {
+    if (isDeadlockError) {
       const key = pid ?? ('anon-' + i);
       if (pendingByPid.has(key)) flushPid(key);
+      if (!pid && activePid && activePid.startsWith('anon-') && pendingByPid.has(activePid)) {
+        flushPid(activePid);
+      }
+      activePid = key;
       pendingByPid.set(key, { chunks: [line], linesSeen: 0 });
       continue;
     }
 
+    const isContinuationHeader = !isIndented &&
+      /^(?:[^\[]*\[\d+\](?:\s+\[[^\]]*\])?\s+)?(?:DETAIL|HINT|CONTEXT|STATEMENT):/i.test(line);
+    const isNewTopLevelRecord = !isIndented &&
+      /^(?:[^\[]*\[\d+\](?:\s+\[[^\]]*\])?\s+)?(?:ERROR|FATAL|PANIC|LOG|WARNING|NOTICE):/i.test(line);
+
+    if (pid) activePid = pid;
     const ownerPid = pid ?? activePid;
+
     if (ownerPid && pendingByPid.has(ownerPid)) {
-      const entry = pendingByPid.get(ownerPid)!;
-      if (/^(?:.*\]\s*)?(?:DETAIL|HINT|CONTEXT|STATEMENT):/i.test(line) || (!pid && /^\s+/.test(line))) {
-        entry.chunks.push(line);
+      if (isNewTopLevelRecord) {
+        flushPid(ownerPid);
+        continue;
       }
-      entry.linesSeen += 1;
-      if (/STATEMENT:/i.test(line) || entry.linesSeen >= 12) {
+      const entry = pendingByPid.get(ownerPid)!;
+      if (isContinuationHeader || isIndented) {
+        entry.chunks.push(line);
+        entry.linesSeen += 1;
+        if (entry.linesSeen >= 200) {
+          flushPid(ownerPid);
+        }
+      } else if (!isIndented && line.trim().length > 0) {
         flushPid(ownerPid);
       }
     }
@@ -243,7 +268,10 @@ export function evaluateDualDenominatorReduction(
   postUpgrade: DualDenominatorRates,
   minRelativeReduction = 0.9,
 ): DualDenominatorReductionReport {
-  const valid = baseline.comparable_searches > 0 && postUpgrade.comparable_searches > 0;
+  const thresholdValid = Number.isFinite(minRelativeReduction) && minRelativeReduction > 0 && minRelativeReduction <= 1;
+  const valid =
+    Number.isFinite(baseline.comparable_searches) && baseline.comparable_searches > 0 &&
+    Number.isFinite(postUpgrade.comparable_searches) && postUpgrade.comparable_searches > 0;
   if (!valid) {
     return {
       comparable_volume_valid: false,
@@ -256,15 +284,17 @@ export function evaluateDualDenominatorReduction(
     };
   }
 
-  const ratio = (before: number, after: number): number => {
-    if (before <= 0) return after <= 0 ? 1 : 0;
+  const ratio = (before: number, after: number): number | null => {
+    if (!Number.isFinite(before) || !Number.isFinite(after) || before <= 0 || after < 0) {
+      return null;
+    }
     return Math.round(((before - after) / before) * 10_000) / 10_000;
   };
 
   const targetedRatio = ratio(baseline.targeted_per_1k, postUpgrade.targeted_per_1k);
   const allRatio = ratio(baseline.all_per_1k, postUpgrade.all_per_1k);
-  const targetedMet = targetedRatio >= minRelativeReduction;
-  const allMet = allRatio >= minRelativeReduction;
+  const targetedMet = thresholdValid && targetedRatio !== null && targetedRatio >= minRelativeReduction;
+  const allMet = thresholdValid && allRatio !== null && allRatio >= minRelativeReduction;
 
   return {
     comparable_volume_valid: true,
@@ -345,21 +375,39 @@ export function evaluateWorkaroundRetirementGates(
   const searchUnmet: string[] = [];
   if (!evidence.expected_release_contains_fix) searchUnmet.push('expected_release_missing_fix');
   if (!evidence.installed_version_verified) searchUnmet.push('installed_version_unverified');
-  if (evidence.search_observation_days < 7) searchUnmet.push('search_observation_window_below_7_days');
+  if (!(Number.isFinite(evidence.search_observation_days) && evidence.search_observation_days >= 7)) {
+    searchUnmet.push('search_observation_window_below_7_days');
+  }
   if (!dual.comparable_volume_valid) searchUnmet.push('comparable_search_volume_zero');
   if (!dual.targeted_met) searchUnmet.push('targeted_per_1k_reduction_unmet');
   if (!dual.all_met) searchUnmet.push('all_per_1k_reduction_unmet');
-  if (evidence.post_upgrade_failed_searches > 0) searchUnmet.push('post_upgrade_hard_search_failures_nonzero');
-  if (evidence.post_upgrade_speculative_walk_per_1k > maxSpeculativePer1k) {
+  if (!(Number.isFinite(evidence.post_upgrade_failed_searches) && evidence.post_upgrade_failed_searches === 0)) {
+    searchUnmet.push('post_upgrade_hard_search_failures_nonzero');
+  }
+  if (
+    !(
+      Number.isFinite(maxSpeculativePer1k) &&
+      maxSpeculativePer1k >= 0 &&
+      Number.isFinite(evidence.post_upgrade_speculative_walk_per_1k) &&
+      evidence.post_upgrade_speculative_walk_per_1k >= 0 &&
+      evidence.post_upgrade_speculative_walk_per_1k <= maxSpeculativePer1k
+    )
+  ) {
     searchUnmet.push('speculative_index_walk_timeouts_above_threshold');
   }
 
   const ddlUnmet: string[] = [];
   if (!evidence.expected_release_contains_fix) ddlUnmet.push('expected_release_missing_fix');
   if (!evidence.installed_version_verified) ddlUnmet.push('installed_version_unverified');
-  if (evidence.consecutive_releases_observed < 2) ddlUnmet.push('consecutive_releases_below_2');
-  if (evidence.ddl_deadlock_observation_days < 14) ddlUnmet.push('ddl_deadlock_observation_below_14_days');
-  if (evidence.pages_sources_40p01_count > 0) ddlUnmet.push('pages_sources_40p01_deadlocks_nonzero');
+  if (!(Number.isFinite(evidence.consecutive_releases_observed) && evidence.consecutive_releases_observed >= 2)) {
+    ddlUnmet.push('consecutive_releases_below_2');
+  }
+  if (!(Number.isFinite(evidence.ddl_deadlock_observation_days) && evidence.ddl_deadlock_observation_days >= 14)) {
+    ddlUnmet.push('ddl_deadlock_observation_below_14_days');
+  }
+  if (!(Number.isFinite(evidence.pages_sources_40p01_count) && evidence.pages_sources_40p01_count === 0)) {
+    ddlUnmet.push('pages_sources_40p01_deadlocks_nonzero');
+  }
 
   return {
     automatic_retirement_authorized: false,
@@ -511,14 +559,17 @@ export async function probeKeywordProjectionLeg(
     verifyKillSwitch?: boolean;
   } = {},
 ): Promise<KeywordProjectionLegReport> {
-  let status = await inspectChunkFtsStatus(controlEngine);
+  let status = await inspectChunkFtsStatus(controlEngine, { exactCounts: true });
   const needsBuild = !status.tableExists
     || status.state !== 'ready'
     || !status.indexValid
-    || (status.sampledDrift !== null && status.sampledDrift.total > 0);
+    || status.projectionRowsCount === null
+    || status.projectionRowsCount !== status.sourceChunksCount
+    || status.sampledDrift === null
+    || status.sampledDrift.total > 0;
   if (opts.ensureBuilt && needsBuild) {
     await buildChunkFtsProjection(controlEngine);
-    status = await inspectChunkFtsStatus(controlEngine);
+    status = await inspectChunkFtsStatus(controlEngine, { exactCounts: true });
   }
 
   let routingProbe: KeywordProjectionRoutingProbe | undefined;

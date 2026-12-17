@@ -76,6 +76,44 @@ describe('pooled-pg-topology-lib', () => {
       pages_or_sources_40p01: 2,
       other_40p01: 1,
     });
+
+    // Multi-line STATEMENT (>15 lines) with SQL array subscript [1], interleaved PID,
+    // and anonymous (no [pid]) deadlock log must still classify pages/sources accurately.
+    const multiLineLog = [
+      '2026-12-16 06:00:01.000 UTC [91] [gbrain] ERROR:  deadlock detected',
+      '2026-12-16 06:00:01.001 UTC [91] [gbrain] DETAIL:  Process 91 waits for ShareLock on relation 16389; blocked by process 92.',
+      '2026-12-16 06:00:01.002 UTC [91] [gbrain] STATEMENT:  WITH ranked AS (',
+      '        SELECT c.id,',
+      '               c.page_id,',
+      '               arr[1] AS first_tag,',
+      '               c.chunk_index,',
+      '               c.chunk_text,',
+      '               c.model,',
+      '               c.embedded_at,',
+      '               c.chunk_source,',
+      '               c.embedded_text_hash,',
+      '               c.created_at,',
+      '               c.updated_at,',
+      '               c.id AS ref_id,',
+      '               arr[2] AS second_tag',
+      '        FROM content_chunks c',
+      '        JOIN pages p ON p.id = c.page_id',
+      '        WHERE p.source_id = $1',
+      '      ) SELECT * FROM ranked',
+      '2026-12-16 06:00:01.050 UTC [91] [gbrain] LOG:  duration: 12.4 ms',
+      'ERROR:  deadlock detected',
+      'DETAIL:  Process 101 waits for AccessExclusiveLock on relation 16400.',
+      'STATEMENT:  ALTER TABLE',
+      '        sources',
+      '        ADD COLUMN IF NOT EXISTS note text',
+      'LOG:  next statement',
+    ].join('\n');
+
+    expect(parsePgDeadlockLog(multiLineLog)).toEqual({
+      total_40p01: 2,
+      pages_or_sources_40p01: 2,
+      other_40p01: 0,
+    });
   });
 
   test('evaluateDualDenominatorReduction enforces >=90% reduction on BOTH per-1,000 comparable-search denominators', () => {
@@ -122,6 +160,22 @@ describe('pooled-pg-topology-lib', () => {
     });
     expect(zeroVol.comparable_volume_valid).toBe(false);
     expect(zeroVol.both_met).toBe(false);
+
+    // Zero baseline or negative/NaN rates never count as a >=90% reduction
+    const zeroBaseline = evaluateDualDenominatorReduction(
+      { comparable_searches: 1000, targeted_vector_keyword_57014: 0, all_search_57014: 0, targeted_per_1k: 0, all_per_1k: 0 },
+      { comparable_searches: 1000, targeted_vector_keyword_57014: 0, all_search_57014: 0, targeted_per_1k: 0, all_per_1k: 0 },
+    );
+    expect(zeroBaseline.targeted_reduction_ratio).toBeNull();
+    expect(zeroBaseline.all_reduction_ratio).toBeNull();
+    expect(zeroBaseline.both_met).toBe(false);
+
+    const nanRates = evaluateDualDenominatorReduction(
+      { ...baseline, targeted_per_1k: Number.NaN },
+      { comparable_searches: 1000, targeted_vector_keyword_57014: 0, all_search_57014: 0, targeted_per_1k: -1, all_per_1k: 0 },
+    );
+    expect(nanRates.targeted_met).toBe(false);
+    expect(nanRates.both_met).toBe(false);
   });
 
   test('evaluateWorkaroundRetirementGates keeps search-cancellation and DDL-deadlock gates strictly independent and never auto-authorizes retirement', () => {
@@ -194,6 +248,49 @@ describe('pooled-pg-topology-lib', () => {
     expect(bothMet.ddl_deadlock_workarounds.eligible_for_operator_review).toBe(true);
     expect(bothMet.automatic_retirement_authorized).toBe(false);
     expect(bothMet.operator_signoff_required).toBe(true);
+
+    // NaN / negative / under-window / hard-failure / high-walk inputs MUST fail closed
+    const nanEvidence = evaluateWorkaroundRetirementGates({
+      ...baseEvidence,
+      search_observation_days: Number.NaN,
+      post_upgrade_failed_searches: Number.NaN,
+      post_upgrade_speculative_walk_per_1k: Number.NaN,
+      consecutive_releases_observed: Number.NaN,
+      ddl_deadlock_observation_days: Number.NaN,
+      pages_sources_40p01_count: Number.NaN,
+    });
+    expect(nanEvidence.search_cancellation_workarounds.eligible_for_operator_review).toBe(false);
+    expect(nanEvidence.search_cancellation_workarounds.unmet_requirements).toEqual([
+      'search_observation_window_below_7_days',
+      'post_upgrade_hard_search_failures_nonzero',
+      'speculative_index_walk_timeouts_above_threshold',
+    ]);
+    expect(nanEvidence.ddl_deadlock_workarounds.eligible_for_operator_review).toBe(false);
+    expect(nanEvidence.ddl_deadlock_workarounds.unmet_requirements).toEqual([
+      'consecutive_releases_below_2',
+      'ddl_deadlock_observation_below_14_days',
+      'pages_sources_40p01_deadlocks_nonzero',
+    ]);
+
+    const negativeAndBrokenSearch = evaluateWorkaroundRetirementGates({
+      ...baseEvidence,
+      search_observation_days: 6,
+      post_upgrade_failed_searches: -1,
+      post_upgrade_speculative_walk_per_1k: 8,
+      consecutive_releases_observed: 2,
+      ddl_deadlock_observation_days: 14,
+      pages_sources_40p01_count: -2,
+    });
+    expect(negativeAndBrokenSearch.search_cancellation_workarounds.eligible_for_operator_review).toBe(false);
+    expect(negativeAndBrokenSearch.search_cancellation_workarounds.unmet_requirements).toEqual([
+      'search_observation_window_below_7_days',
+      'post_upgrade_hard_search_failures_nonzero',
+      'speculative_index_walk_timeouts_above_threshold',
+    ]);
+    expect(negativeAndBrokenSearch.ddl_deadlock_workarounds.eligible_for_operator_review).toBe(false);
+    expect(negativeAndBrokenSearch.ddl_deadlock_workarounds.unmet_requirements).toEqual([
+      'pages_sources_40p01_deadlocks_nonzero',
+    ]);
   });
 
   test('evaluateKeywordProjectionStatus verifies healthy chunk_fts snapshots and fails on drift or broken routing', () => {

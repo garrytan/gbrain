@@ -55,9 +55,10 @@ import {
   resolveTopologyProfile,
   type PooledPgTopologyProfile,
 } from './pooled-pg-topology-lib.ts';
+import { assertSafeE2eDatabaseUrl } from '../../test/helpers/db-guard.ts';
 
 const DEFAULT_PG_IMAGE = 'pgvector/pgvector:pg16@sha256:484e838076e04939d27d3e176e91c86eea96236126023be8d3059761122e579f';
-const DEFAULT_PGBOUNCER_IMAGE = 'edoburu/pgbouncer:latest';
+const DEFAULT_PGBOUNCER_IMAGE = 'edoburu/pgbouncer@sha256:9c78945868a6a142c7fc40ccd843bbe5a606df163c7ffce4de70e0d628d696a2';
 const MODEL = 'openai:text-embedding-3-large';
 const REPO_ROOT = resolve(import.meta.dir, '..', '..');
 
@@ -94,6 +95,7 @@ async function runJobWorkerMode(): Promise<void> {
   if (!dbUrl || !stopFile) {
     throw new Error('--job-worker requires GBRAIN_BENCH_WORKER_DB_URL env and --stop-file');
   }
+  assertSafeE2eDatabaseUrl(dbUrl);
 
   configureGateway({
     embedding_model: MODEL,
@@ -101,13 +103,14 @@ async function runJobWorkerMode(): Promise<void> {
     env: { OPENAI_API_KEY: 'synthetic-topology-no-network' },
   });
   const workerUrl = new URL(dbUrl);
-  workerUrl.searchParams.set('application_name', 'gbrain_pooled_worker');
+  workerUrl.searchParams.set('application_name', 'gbrain_bench_worker');
   const engine = new PostgresEngine();
   await engine.connect({ database_url: workerUrl.toString(), poolSize: 1 });
   const rng = new SeededRng(hashSeed(404, seed, workerId));
   const latencies: number[] = [];
   let completed = 0;
   let errors = 0;
+  let consecutiveErrors = 0;
   let deadlocks40P01 = 0;
 
   try {
@@ -143,9 +146,12 @@ async function runJobWorkerMode(): Promise<void> {
         });
         latencies.push(performance.now() - t0);
         completed += 1;
+        consecutiveErrors = 0;
       } catch (err) {
         errors += 1;
+        consecutiveErrors += 1;
         if (is40P01(err)) deadlocks40P01 += 1;
+        if (consecutiveErrors >= 10) break;
       }
       if (pauseMs > 0) await Bun.sleep(pauseMs);
     }
@@ -205,6 +211,7 @@ async function startDockerPgAndPgBouncer(opts: {
   pgSharedBuffers: string;
   pgWorkMem: string;
   defaultPoolSize: number;
+  onCleanupReady?: (cleanup: () => Promise<void>) => void;
 }): Promise<DockerTopologyFixture> {
   const tag = randomBytes(4).toString('hex');
   const networkName = 'gbrain-pooled-net-' + tag;
@@ -220,6 +227,7 @@ async function startDockerPgAndPgBouncer(opts: {
     await runCmd(['docker', 'rm', '-f', pgContainer]).catch(() => {});
     await runCmd(['docker', 'network', 'rm', networkName]).catch(() => {});
   };
+  opts.onCleanupReady?.(cleanup);
 
   try {
     const netRes = await runCmd(['docker', 'network', 'create', networkName]);
@@ -324,9 +332,13 @@ async function startDockerPgAndPgBouncer(opts: {
   }
 }
 
-async function captureDockerLogs(containerName: string): Promise<string> {
+async function captureDockerLogs(containerName: string): Promise<string | null> {
   const res = await runCmd(['docker', 'logs', containerName]);
-  return res.stdout + '\n' + res.stderr;
+  if (res.code !== 0) {
+    log('docker logs failed for ' + containerName + ': ' + res.stderr.trim());
+    return null;
+  }
+  return res.stderr;
 }
 
 // ---------------------------------------------------------------------------
@@ -359,12 +371,78 @@ const profile: PooledPgTopologyProfile = resolveTopologyProfile({
   keywordTimeoutMs: numFlag('keyword-timeout-ms', DEFAULT_BENCH_TOPOLOGY_PROFILE.keywordTimeoutMs),
 }, DEFAULT_BENCH_TOPOLOGY_PROFILE);
 
+interface SpawnedWorker {
+  proc: ReturnType<typeof Bun.spawn>;
+  stdoutPromise: Promise<string>;
+  stderrPromise: Promise<string>;
+}
+
 let dockerFixture: DockerTopologyFixture | null = null;
+let dockerCleanup: (() => Promise<void>) | null = null;
 let directAdminUrl = process.env.GBRAIN_PGBOUNCER_DIRECT_URL ?? '';
 let pooledBaseUrl = process.env.GBRAIN_PGBOUNCER_URL ?? '';
+let activeE2eProc: ReturnType<typeof Bun.spawn> | null = null;
+let activeAdminSql: ReturnType<typeof postgres> | null = null;
+let activeDbName = '';
+let activeTempDir = '';
+let activeStopFile = '';
+const activeWorkers: SpawnedWorker[] = [];
+let activeControlEngine: PostgresEngine | null = null;
+let activeSearchEngine: PostgresEngine | null = null;
+const activeStarterEngines: PostgresEngine[] = [];
+let cleanupPromise: Promise<void> | null = null;
+
+async function cleanupAll(): Promise<void> {
+  if (cleanupPromise) return cleanupPromise;
+  cleanupPromise = (async () => {
+    if (activeStopFile && !existsSync(activeStopFile)) {
+      try { writeFileSync(activeStopFile, 'stop'); } catch { /* ignore */ }
+    }
+    if (activeE2eProc) {
+      try { activeE2eProc.kill(); } catch { /* ignore */ }
+      activeE2eProc = null;
+    }
+    for (const worker of activeWorkers) {
+      try { worker.proc.kill(); } catch { /* ignore */ }
+    }
+    for (const se of activeStarterEngines) {
+      await se.disconnect().catch(() => {});
+    }
+    activeStarterEngines.length = 0;
+    if (activeSearchEngine) {
+      await activeSearchEngine.disconnect().catch(() => {});
+      activeSearchEngine = null;
+    }
+    if (activeControlEngine) {
+      await activeControlEngine.disconnect().catch(() => {});
+      activeControlEngine = null;
+    }
+    _resetTelemetryWriterForTest();
+    __setEmbedTransportForTests(null);
+    resetGateway();
+    if (activeAdminSql) {
+      if (activeDbName) {
+        try { await activeAdminSql.unsafe('DROP DATABASE IF EXISTS ' + activeDbName + ' WITH (FORCE)'); } catch { /* ignore */ }
+        activeDbName = '';
+      }
+      await activeAdminSql.end({ timeout: 5 }).catch(() => {});
+      activeAdminSql = null;
+    }
+    if (activeTempDir) {
+      rmSync(activeTempDir, { recursive: true, force: true });
+      activeTempDir = '';
+    }
+    if (dockerCleanup) {
+      log('cleaning up isolated Docker PG16 + PgBouncer containers and network...');
+      await dockerCleanup().catch(() => {});
+      dockerCleanup = null;
+    }
+  })();
+  return cleanupPromise;
+}
 
 const onSignal = () => {
-  void dockerFixture?.cleanup().finally(() => process.exit(130));
+  void cleanupAll().finally(() => process.exit(130));
 };
 process.on('SIGINT', onSignal);
 process.on('SIGTERM', onSignal);
@@ -379,11 +457,16 @@ try {
       pgSharedBuffers: PG_SHARED_BUFFERS,
       pgWorkMem: PG_WORK_MEM,
       defaultPoolSize: Math.max(10, profile.txPoolMax + profile.jobWorkers + 2),
+      onCleanupReady: fn => { dockerCleanup = fn; },
     });
     directAdminUrl = dockerFixture.directAdminUrl;
     pooledBaseUrl = dockerFixture.pooledBaseUrl;
-  } else if (!directAdminUrl || !pooledBaseUrl) {
-    throw new Error('Pass --manage-docker or set GBRAIN_PGBOUNCER_URL and GBRAIN_PGBOUNCER_DIRECT_URL');
+  } else {
+    if (!directAdminUrl || !pooledBaseUrl) {
+      throw new Error('Pass --manage-docker or set GBRAIN_PGBOUNCER_URL and GBRAIN_PGBOUNCER_DIRECT_URL');
+    }
+    assertSafeE2eDatabaseUrl(directAdminUrl);
+    assertSafeE2eDatabaseUrl(pooledBaseUrl);
   }
 
   if (RUN_E2E) {
@@ -399,17 +482,22 @@ try {
       stdout: 'inherit',
       stderr: 'inherit',
     });
+    activeE2eProc = e2eProc;
     const exitCode = await e2eProc.exited;
+    activeE2eProc = null;
     if (exitCode !== 0) process.exitCode = exitCode;
   } else {
     const dbName = 'gbrain_test_pooled_profile_' + randomUUID().replaceAll('-', '').slice(0, 12);
     const adminSql = postgres(directAdminUrl, { max: 2, prepare: false, onnotice: () => {} });
     const tempDir = mkdtempSync(join(tmpdir(), 'gbrain-pooled-profile-'));
     const stopFile = join(tempDir, 'stop');
-    const workerProcs: Array<ReturnType<typeof Bun.spawn>> = [];
+    activeDbName = dbName;
+    activeAdminSql = adminSql;
+    activeTempDir = tempDir;
+    activeStopFile = stopFile;
     let controlEngine: PostgresEngine | null = null;
     let searchEngine: PostgresEngine | null = null;
-    const starterEngines: PostgresEngine[] = [];
+    const starterEngines = activeStarterEngines;
 
     try {
       await adminSql.unsafe('CREATE DATABASE ' + dbName);
@@ -435,6 +523,7 @@ try {
       })) as never);
 
       controlEngine = new PostgresEngine();
+      activeControlEngine = controlEngine;
       await controlEngine.connect({ database_url: directDbUrl.toString(), poolSize: profile.directPoolMax });
       await controlEngine.initSchema();
       await controlEngine.setConfig('search.reranker.enabled', 'false');
@@ -505,11 +594,13 @@ try {
       await controlEngine.executeRaw('CREATE INDEX IF NOT EXISTS idx_chunks_embedding ON content_chunks USING hnsw (embedding vector_cosine_ops)');
       await controlEngine.executeRaw('VACUUM ANALYZE pages');
       await controlEngine.executeRaw('VACUUM ANALYZE content_chunks');
+      await controlEngine.executeRaw('ANALYZE chunk_fts').catch(() => {});
       await controlEngine.executeRaw('ANALYZE sources');
       await controlEngine.executeRaw('ANALYZE facts');
       await refreshProjectionStatistics(controlEngine);
 
       searchEngine = new PostgresEngine();
+      activeSearchEngine = searchEngine;
       await searchEngine.connect({
         database_url: pooledDbUrl.toString(),
         poolSize: profile.txPoolMax,
@@ -552,7 +643,8 @@ try {
       const preLogs = dockerFixture ? await captureDockerLogs(dockerFixture.pgContainer) : null;
 
       for (let w = 0; w < profile.jobWorkers; w++) {
-        workerProcs.push(Bun.spawn([
+        // diff-guard-ok: bounded worker fan-out (profile.jobWorkers <= 8)
+        const proc = Bun.spawn([
           'bun', 'scripts/bench/pooled-pg-topology-regression.ts',
           '--job-worker',
           '--worker-id', String(w),
@@ -571,7 +663,12 @@ try {
           },
           stdout: 'pipe',
           stderr: 'pipe',
-        }));
+        });
+        activeWorkers.push({
+          proc,
+          stdoutPromise: proc.stdout && typeof proc.stdout !== 'number' ? new Response(proc.stdout).text() : Promise.resolve(''),
+          stderrPromise: proc.stderr && typeof proc.stderr !== 'number' ? new Response(proc.stderr).text() : Promise.resolve(''),
+        });
       }
 
       const starterCount = Math.min(6, profile.schemaColdStarts);
@@ -629,9 +726,12 @@ try {
       let writeErrors = 0;
       let write40P01 = 0;
       const writeLatencies: number[] = [];
-      for (const proc of workerProcs) {
-        const out = proc.stdout && typeof proc.stdout !== 'number' ? await new Response(proc.stdout).text() : '';
-        const code = await proc.exited;
+      for (const worker of activeWorkers) {
+        const [out, stderr, code] = await Promise.all([
+          worker.stdoutPromise,
+          worker.stderrPromise,
+          worker.proc.exited,
+        ]);
         if (code === 0) {
           try {
             const parsed = JSON.parse(out.trim()) as { completed: number; errors: number; deadlocks_40p01: number; latencies: number[] };
@@ -643,6 +743,7 @@ try {
             writeErrors += 1;
           }
         } else {
+          if (stderr.trim()) log('worker exited ' + code + ': ' + stderr.trim().slice(0, 500));
           writeErrors += 1;
         }
       }
@@ -663,28 +764,51 @@ try {
         verifyKillSwitch: true,
       });
 
+      const outcomeKeys = ['normal', 'recovered', 'partial_degraded', 'empty_legitimate', 'failed'] as const;
+      const byOutcomeMatches = outcomeKeys.every(
+        k => observedSummary.by_outcome[k] === dbStats.outcomes.by_outcome[k],
+      );
+      const telemetryDbParity =
+        observedSummary.total === dbStats.outcomes.total_requests &&
+        byOutcomeMatches &&
+        observedSummary.speculative_index_walk_timeouts === dbStats.outcomes.speculative_index_walk_timeouts &&
+        observedSummary.speculative_scope_scan_timeouts === dbStats.outcomes.speculative_scope_scan_timeouts;
+      const deadlocksDelta = Number(dlAfter?.deadlocks ?? 0) - Number(dlBefore?.deadlocks ?? 0);
+      const schemaFingerprintPresent = Boolean(fingerprint && /^[a-f0-9]{64}$/.test(fingerprint));
+      const allChecksPassed =
+        schemaFingerprintPresent &&
+        vectorWalkStreamingOk &&
+        telemetryDbParity &&
+        observedSummary.by_outcome.failed === 0 &&
+        schemaColdStartErrors === 0 &&
+        schemaColdStart40P01 === 0 &&
+        write40P01 === 0 &&
+        deadlocksDelta === 0 &&
+        (pgDeadlocks?.total_40p01 ?? 0) === 0 &&
+        keywordProjectionLeg.status === 'verified';
+
       const report = {
         schema_version: 1,
         generated_at: new Date().toISOString(),
+        passed: allChecksPassed,
         profile,
         duration_ms: durationMs,
         topology: {
           pooled_max_pipeline: (searchEngine.sql as unknown as { options?: { max_pipeline?: number } }).options?.max_pipeline ?? null,
           direct_pool_max: profile.directPoolMax,
-          schema_replay_fingerprint_present: Boolean(fingerprint && /^[a-f0-9]{64}$/.test(fingerprint)),
+          schema_replay_fingerprint_present: schemaFingerprintPresent,
           vector_walk_streaming_ok: vectorWalkStreamingOk,
         },
         search_outcomes: {
           observed: observedSummary,
           db_telemetry: dbStats.outcomes,
-          telemetry_db_parity: observedSummary.total === dbStats.outcomes.total_requests &&
-            observedSummary.speculative_index_walk_timeouts === dbStats.outcomes.speculative_index_walk_timeouts,
+          telemetry_db_parity: telemetryDbParity,
         },
         schema_replay: {
           cold_starts: profile.schemaColdStarts,
           errors: schemaColdStartErrors,
           deadlocks_40p01: schemaColdStart40P01,
-          pg_stat_database_deadlocks_delta: Number(dlAfter?.deadlocks ?? 0) - Number(dlBefore?.deadlocks ?? 0),
+          pg_stat_database_deadlocks_delta: deadlocksDelta,
         },
         concurrent_indexing: {
           workers: profile.jobWorkers,
@@ -708,29 +832,13 @@ try {
         log('wrote report to ' + OUT_PATH);
       }
       console.log(JSON.stringify(report, null, 2));
+      if (!allChecksPassed) {
+        process.exitCode = 1;
+      }
     } finally {
-      if (!existsSync(stopFile)) {
-        try { writeFileSync(stopFile, 'stop'); } catch { /* ignore */ }
-      }
-      for (const proc of workerProcs) {
-        try { proc.kill(); } catch { /* ignore */ }
-      }
-      for (const se of starterEngines) {
-        await se.disconnect().catch(() => {});
-      }
-      if (searchEngine) await searchEngine.disconnect().catch(() => {});
-      if (controlEngine) await controlEngine.disconnect().catch(() => {});
-      _resetTelemetryWriterForTest();
-      __setEmbedTransportForTests(null);
-      resetGateway();
-      try { await adminSql.unsafe('DROP DATABASE IF EXISTS ' + dbName + ' WITH (FORCE)'); } catch { /* ignore */ }
-      await adminSql.end({ timeout: 5 }).catch(() => {});
-      rmSync(tempDir, { recursive: true, force: true });
+      await cleanupAll();
     }
   }
 } finally {
-  if (dockerFixture) {
-    log('cleaning up isolated Docker PG16 + PgBouncer containers and network...');
-    await dockerFixture.cleanup();
-  }
+  await cleanupAll();
 }

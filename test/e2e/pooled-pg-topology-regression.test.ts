@@ -53,12 +53,13 @@ import {
 import { assertSafeE2eDatabaseUrl } from '../helpers/db-guard.ts';
 import { withEnv } from '../helpers/with-env.ts';
 
-const pooled = process.env.GBRAIN_PGBOUNCER_URL;
-const direct = process.env.GBRAIN_PGBOUNCER_DIRECT_URL;
-const available = Boolean(pooled && direct);
-if (process.env.GBRAIN_CI_REQUIRE_PGBOUNCER === '1' && !available) {
+const explicitPgBouncer = Boolean(process.env.GBRAIN_PGBOUNCER_URL && process.env.GBRAIN_PGBOUNCER_DIRECT_URL);
+if (process.env.GBRAIN_CI_REQUIRE_PGBOUNCER === '1' && !explicitPgBouncer) {
   throw new Error('Pooled-PG topology regression requires the configured CI PgBouncer fixture.');
 }
+const pooled = process.env.GBRAIN_PGBOUNCER_URL ?? process.env.DATABASE_URL;
+const direct = process.env.GBRAIN_PGBOUNCER_DIRECT_URL ?? process.env.DATABASE_URL;
+const available = Boolean(pooled && direct);
 
 const REPO_ROOT = resolve(import.meta.dir, '..', '..');
 const MODEL = 'openai:text-embedding-3-large';
@@ -251,6 +252,7 @@ describe.skipIf(!available)('parameterized multi-process PG16 + PgBouncer topolo
       await controlEngine.executeRaw('CREATE INDEX IF NOT EXISTS idx_chunks_embedding ON content_chunks USING hnsw (embedding vector_cosine_ops)');
       await controlEngine.executeRaw('VACUUM ANALYZE pages');
       await controlEngine.executeRaw('VACUUM ANALYZE content_chunks');
+      await controlEngine.executeRaw('ANALYZE chunk_fts').catch(() => {});
       await controlEngine.executeRaw('ANALYZE sources');
       await controlEngine.executeRaw('ANALYZE facts');
       await refreshProjectionStatistics(controlEngine);
@@ -371,7 +373,11 @@ describe.skipIf(!available)('parameterized multi-process PG16 + PgBouncer topolo
     }
 
     // Spawn process-isolated background indexing worker(s) writing through PgBouncer.
-    const workerProcs: Array<ReturnType<typeof Bun.spawn>> = [];
+    const workerProcs: Array<{
+      proc: ReturnType<typeof Bun.spawn>;
+      stdoutPromise: Promise<string>;
+      stderrPromise: Promise<string>;
+    }> = [];
     const starterEngines: PostgresEngine[] = [];
     const observedRecords: SearchOutcomeRecord[] = [];
     let coldStartErrors = 0;
@@ -379,7 +385,8 @@ describe.skipIf(!available)('parameterized multi-process PG16 + PgBouncer topolo
 
     try {
       for (let w = 0; w < Math.max(1, profile.jobWorkers); w++) {
-        workerProcs.push(Bun.spawn([
+        // diff-guard-ok: bounded worker fan-out (profile.jobWorkers <= 8)
+        const proc = Bun.spawn([
           'bun', 'scripts/bench/pooled-pg-topology-regression.ts',
           '--job-worker',
           '--worker-id', String(w),
@@ -399,7 +406,12 @@ describe.skipIf(!available)('parameterized multi-process PG16 + PgBouncer topolo
           },
           stdout: 'pipe',
           stderr: 'pipe',
-        }));
+        });
+        workerProcs.push({
+          proc,
+          stdoutPromise: proc.stdout && typeof proc.stdout !== 'number' ? new Response(proc.stdout).text() : Promise.resolve(''),
+          stderrPromise: proc.stderr && typeof proc.stderr !== 'number' ? new Response(proc.stderr).text() : Promise.resolve(''),
+        });
       }
 
       const starterCount = Math.min(4, profile.schemaColdStarts);
@@ -459,10 +471,12 @@ describe.skipIf(!available)('parameterized multi-process PG16 + PgBouncer topolo
       writeFileSync(stopFile, 'stop');
       let workerWrites = 0;
       let worker40P01 = 0;
-      for (const proc of workerProcs) {
-        const out = proc.stdout && typeof proc.stdout !== 'number' ? await new Response(proc.stdout).text() : '';
-        const stderr = proc.stderr && typeof proc.stderr !== 'number' ? await new Response(proc.stderr).text() : '';
-        const code = await proc.exited;
+      for (const worker of workerProcs) {
+        const [out, stderr, code] = await Promise.all([
+          worker.stdoutPromise,
+          worker.stderrPromise,
+          worker.proc.exited,
+        ]);
         expect(code, `job worker failed: ${stderr}`).toBe(0);
         const parsed = JSON.parse(out.trim()) as { completed: number; errors: number; deadlocks_40p01: number };
         workerWrites += parsed.completed;
@@ -491,8 +505,8 @@ describe.skipIf(!available)('parameterized multi-process PG16 + PgBouncer topolo
       if (!existsSync(stopFile)) {
         try { writeFileSync(stopFile, 'stop'); } catch { /* ignore */ }
       }
-      for (const proc of workerProcs) {
-        try { proc.kill(); } catch { /* ignore */ }
+      for (const worker of workerProcs) {
+        try { worker.proc.kill(); } catch { /* ignore */ }
       }
       for (const se of starterEngines) {
         await se.disconnect().catch(() => {});
@@ -595,6 +609,10 @@ describe.skipIf(!available)('parameterized multi-process PG16 + PgBouncer topolo
     const roleUrl = new URL(directDbUrl);
     const authClause = roleUrl.password ? ` PASSWORD '${roleUrl.password.replace(/'/g, "''")}'` : '';
     let roleEngine: PostgresEngine | undefined;
+    const allowAllTables: string[] = [];
+    const [priorRls] = await ctrl.executeRaw<{ relrowsecurity: boolean; relforcerowsecurity: boolean }>(
+      "SELECT relrowsecurity, relforcerowsecurity FROM pg_class WHERE oid = 'public.content_chunks'::regclass",
+    );
     try {
       await ctrl.executeRaw(`CREATE ROLE "${roleName}" LOGIN${authClause} NOSUPERUSER NOBYPASSRLS`);
       await ctrl.executeRaw(`GRANT ALL PRIVILEGES ON DATABASE "${database}" TO "${roleName}"`);
@@ -612,6 +630,7 @@ describe.skipIf(!available)('parameterized multi-process PG16 + PgBouncer topolo
         await ctrl.executeRaw(
           `CREATE POLICY topo_allow_all ON public."${tablename}" AS PERMISSIVE FOR ALL USING (true) WITH CHECK (true)`,
         );
+        allowAllTables.push(tablename);
       }
       await ctrl.executeRaw(`
         CREATE POLICY topo_vector_timeout_sim ON content_chunks AS RESTRICTIVE FOR SELECT
@@ -649,8 +668,15 @@ describe.skipIf(!available)('parameterized multi-process PG16 + PgBouncer topolo
     } finally {
       await roleEngine?.disconnect().catch(() => {});
       await ctrl.executeRaw('DROP POLICY IF EXISTS topo_vector_timeout_sim ON content_chunks').catch(() => {});
-      await ctrl.executeRaw('ALTER TABLE content_chunks NO FORCE ROW LEVEL SECURITY').catch(() => {});
-      await ctrl.executeRaw('ALTER TABLE content_chunks DISABLE ROW LEVEL SECURITY').catch(() => {});
+      for (const tablename of allowAllTables) {
+        await ctrl.executeRaw(`DROP POLICY IF EXISTS topo_allow_all ON public."${tablename}"`).catch(() => {});
+      }
+      if (!priorRls?.relforcerowsecurity) {
+        await ctrl.executeRaw('ALTER TABLE content_chunks NO FORCE ROW LEVEL SECURITY').catch(() => {});
+      }
+      if (!priorRls?.relrowsecurity) {
+        await ctrl.executeRaw('ALTER TABLE content_chunks DISABLE ROW LEVEL SECURITY').catch(() => {});
+      }
       await ctrl.executeRaw(`REVOKE ALL PRIVILEGES ON ALL TABLES IN SCHEMA public FROM "${roleName}"`).catch(() => {});
       await ctrl.executeRaw(`REVOKE ALL PRIVILEGES ON ALL SEQUENCES IN SCHEMA public FROM "${roleName}"`).catch(() => {});
       await ctrl.executeRaw(`REVOKE ALL PRIVILEGES ON ALL FUNCTIONS IN SCHEMA public FROM "${roleName}"`).catch(() => {});
