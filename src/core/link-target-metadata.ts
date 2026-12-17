@@ -1,3 +1,4 @@
+import { isConnectionLoss, isConnectTimeoutError, isServerRefusingConnections, isVanishedSocketError } from './retry-matcher.ts';
 import type { BrainEngine } from './engine.ts';
 import type { ReflexPageRow } from './engine-sql/reflex-reads.ts';
 import type { EntityRef, FrontmatterFieldMapping, SlugResolver } from './link-extraction.ts';
@@ -31,7 +32,15 @@ function metadata({ slug, source_id, title, type, frontmatter }: LinkTargetPageM
 export function rethrowInterruptedLinkRead(error: unknown) {
   const err = error as { code?: string; name?: string } | null;
   if (err?.code === 'preparation_deadline' || err?.code === 'read_deadline' || err?.name === 'AbortError'
-    || err?.name === 'PreparationDeadlineError' || err?.name === 'ReadDeadlineError') throw error;
+    || err?.name === 'PreparationDeadlineError' || err?.name === 'ReadDeadlineError' || lostDatabaseConnection(error)) throw error;
+}
+
+/**
+ * A read that lost its database connection says nothing about whether a target exists. Taken for "no match", it makes a
+ * links derivation delete the page's correct edges as obsolete.
+ */
+function lostDatabaseConnection(error: unknown): boolean {
+  return isConnectionLoss(error) || isServerRefusingConnections(error) || isVanishedSocketError(error) || isConnectTimeoutError(error);
 }
 
 function isUnsupportedBatchMetadataError(error: unknown): boolean {
