@@ -573,6 +573,9 @@ export async function listPages(exec: ScopedRead, filters?: PageFilters): Promis
       ? sqlFragment`AND p.effective_date <= ${filters.effective_before}::timestamptz`
       : sqlFragment``;
     const whereCondition = frontmatterWhereFragment(filters?.where);
+    const hasKeysCondition = filters?.frontmatterHasAny?.length
+      ? sqlFragment` AND p.frontmatter ?| ${filters.frontmatterHasAny}::text[]`
+      : sqlFragment``;
 
     // v0.29: ORDER BY threading via PAGE_SORT_SQL whitelist (no SQL injection).
     const sortKey = filters?.sort && PAGE_SORT_SQL[filters.sort] ? filters.sort : 'updated_desc';
@@ -588,7 +591,7 @@ export async function listPages(exec: ScopedRead, filters?: PageFilters): Promis
       const { rows } = await exec.run(sqlFragment`
         SELECT ${columns}, to_char(p.updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS updated_at_iso FROM pages p
         ${tagJoin}
-        WHERE ${trustedSql(rederiveHiddenSql('pages', 'p'))} ${typeCondition} ${tagCondition} ${updatedCondition} ${slugCondition}${excludedSlugCondition} ${slugAfterCondition} ${sourceCondition} ${deletedCondition} ${privateCondition} ${effectiveAfterCondition} ${effectiveBeforeCondition}${whereCondition}
+        WHERE ${trustedSql(rederiveHiddenSql('pages', 'p'))} ${typeCondition} ${tagCondition} ${updatedCondition} ${slugCondition}${excludedSlugCondition} ${slugAfterCondition} ${sourceCondition} ${deletedCondition} ${privateCondition} ${effectiveAfterCondition} ${effectiveBeforeCondition}${whereCondition}${hasKeysCondition}
         ORDER BY ${orderBy} LIMIT ${limit} OFFSET ${offset}
       `);
       if (!filters?.listColumnsOnly && !filters?.omitBodies) {
