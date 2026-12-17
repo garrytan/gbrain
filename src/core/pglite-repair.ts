@@ -36,6 +36,7 @@
 import {
   existsSync, lstatSync, readdirSync, readFileSync, statSync, writeFileSync,
   mkdirSync, rmSync, renameSync,
+  openSync, writeSync, fsyncSync, closeSync,
 } from 'node:fs';
 import { readFile, rename } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
@@ -103,7 +104,7 @@ export type WalRepairAttempt<T> =
   | { status: 'repaired'; db: T; receipt: WalRepairReceipt }
   | {
       status: 'skipped';
-      reason: 'disabled' | 'validation-failed' | 'possibly-live-writer' | 'recently-failed';
+      reason: 'disabled' | 'validation-failed' | 'disk-unwritable' | 'possibly-live-writer' | 'recently-failed';
       detail: string;
     }
   | { status: 'failed'; receipt: WalRepairReceipt | null; restored: boolean; repairError: string };
@@ -710,6 +711,34 @@ export async function restoreWalBackup(receipt: WalRepairReceipt): Promise<Resto
   }
 }
 
+const WRITE_REFUSED_CODES = new Set(['ENOSPC', 'EDQUOT', 'EFBIG', 'EROFS', 'EIO', 'EACCES', 'EPERM']);
+
+/**
+ * Why `dataDir` cannot take a write right now, or null when it can (or the probe failed for an unrelated reason). The
+ * wasm runtime aborts on a full disk exactly as it does on a torn WAL; repair there fails too, and a failed automatic
+ * repair is latched until the user approves a destructive one.
+ */
+function dataDirWriteFailure(dataDir: string): string | null {
+  const probe = join(dataDir, `.gbrain-write-probe-${process.pid}`);
+  try {
+    const fd = openSync(probe, 'w', 0o600);
+    try {
+      const bytes = Buffer.alloc(1024 * 1024);
+      for (let offset = 0; offset < bytes.length;) offset += writeSync(fd, bytes, offset);
+      fsyncSync(fd);
+    } finally { closeSync(fd); }
+    return null;
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (!code || !WRITE_REFUSED_CODES.has(code)) return null;
+    return `The disk holding ${dataDir} is not taking writes (${code}), so PGLite cannot open the brain. ` +
+      'This does not mean the brain is damaged: no repair was attempted and nothing was changed. ' +
+      'Free space (or fix the disk or its permissions), then run the same command again.';
+  } finally {
+    try { rmSync(probe, { force: true }); } catch { /* nothing was created, or the disk refuses the unlink too */ }
+  }
+}
+
 /**
  * The engine seam. NEVER throws. Gates (in order): kill-switch → live-writer
  * (reaped lock) → layout validation → cooldown. Then: repair (reusing the open
@@ -756,6 +785,8 @@ export async function attemptWalRepairAndRetry<T>(
     if (!validation.ok) {
       return { status: 'skipped', reason: 'validation-failed', detail: validation.detail };
     }
+    const unwritable = dataDirWriteFailure(dataDir);
+    if (unwritable) return { status: 'skipped', reason: 'disk-unwritable', detail: unwritable };
     const cooldown = repairCooldownActive(dataDir);
     if (cooldown.active) {
       return { status: 'skipped', reason: 'recently-failed', detail: cooldown.detail };

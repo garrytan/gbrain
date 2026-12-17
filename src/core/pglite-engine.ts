@@ -667,6 +667,7 @@ export interface PgliteInitRepairContext {
     | 'skipped-validation'
     | 'skipped-live-writer'
     | 'skipped-cooldown'
+    | 'skipped-unwritable'
     | 'failed-restored'
     | 'failed-not-restored';
   backupPath?: string;
@@ -713,6 +714,7 @@ export function buildPgliteInitErrorMessage(
   ctx?: PgliteInitRepairContext,
 ): string {
   const header = 'PGLite failed to initialize its WASM runtime.';
+  if (ctx?.repair === 'skipped-unwritable') return `${header}\n  ${ctx.detail}\n  Original error: ${original}`;
   let hint: string;
   switch (verdict) {
     case 'bunfs':
@@ -1168,6 +1170,7 @@ export class PGLiteEngine implements BrainEngine {
             const reasonToCtx = {
               'disabled': 'disabled',
               'validation-failed': 'skipped-validation',
+              'disk-unwritable': 'skipped-unwritable',
               'possibly-live-writer': 'skipped-live-writer',
               'recently-failed': 'skipped-cooldown',
             } as const;

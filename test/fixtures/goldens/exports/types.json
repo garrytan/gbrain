@@ -11903,7 +11903,7 @@
         "members": [
           "backupPath?: string | undefined",
           "detail?: string | undefined",
-          "repair: \"disabled\" | \"not-attempted\" | \"in-memory\" | \"skipped-validation\" | \"skipped-live-writer\" | \"skipped-cooldown\" | \"failed-restored\" | \"failed-not-restored\""
+          "repair: \"disabled\" | \"failed-not-restored\" | \"failed-restored\" | \"in-memory\" | \"not-attempted\" | \"skipped-cooldown\" | \"skipped-live-writer\" | \"skipped-unwritable\" | \"skipped-validation\""
         ],
         "name": "PgliteInitRepairContext"
       },
