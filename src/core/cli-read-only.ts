@@ -65,10 +65,9 @@ export function isCliReadOnlyConnect(
     return true;
   }
 
-  // `gbrain repair` is preview-only by default unless `--apply` is passed.
-  if (command === 'repair' && !scoped.includes('--apply')) {
-    return true;
-  }
+  // `gbrain repair --dry-run` / `--preview` is handled by hasCliPreviewOrDryRunFlag above;
+  // bare `gbrain repair` (without --apply) stays probeOnly (no startup migrations) while
+  // allowing ENG-O1 saveApprovedSet so `--apply --expect <hash>` remains functional.
 
   if (
     (command === 'migrate' || command === 'reindex' || command === 'retrieval-upgrade' || command === 'maintain' || command === 'storage') &&
@@ -97,6 +96,10 @@ export function withCliReadOnlyConnectOpts<T extends { readOnly?: boolean; probe
 ): T | undefined {
   if (opts?.readOnly === true || isCliReadOnlyConnect(command, args, { rawDryRun, engineKind })) {
     return { ...(opts as T), readOnly: true, probeOnly: true };
+  }
+  const scoped = argsBeforeSeparator(args);
+  if (command === 'repair' && !scoped.includes('--apply')) {
+    return { ...(opts as T), probeOnly: true };
   }
   return opts;
 }

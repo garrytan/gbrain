@@ -103,17 +103,28 @@ describe.skipIf(!hasDatabase())('shared read-only / preview / dry-run no-write g
       });
       const before = await snapshot();
 
-      for (const args of [
-        ['sync', '--dry-run', '--json'],
-        ['repair', '--json'],
-        ['embed', '--stale', '--dry-run', '--json'],
-        ['projections', 'drain', '--dry-run', '--json'],
-        ['put', 'notes/pg-should-not-write', '--title', 'No', '--content', 'Body', '--dry-run', '--json'],
-        ['call', 'put_page', JSON.stringify({ slug: 'notes/pg-call-no-write', title: 'No', content: 'Body', dry_run: true })],
-        ['call', 'rate_answer', JSON.stringify({ answer_id: 'ans_01J00000000000000000000000', rating: 5, dry_run: true })],
+      for (const item of [
+        { args: ['sync', '--dry-run', '--json'], allowedExits: [0, 1] },
+        { args: ['repair', '--dry-run', '--json'], allowedExits: [0] },
+        { args: ['embed', '--stale', '--dry-run', '--json'], allowedExits: [0] },
+        { args: ['projections', 'drain', '--dry-run', '--json'], allowedExits: [0] },
+        { args: ['put', 'notes/pg-should-not-write', '--content', '# No\n\nBody', '--dry-run', '--json'], allowedExits: [0] },
+        { args: ['call', 'put_page', JSON.stringify({ slug: 'notes/pg-call-no-write', content: '# No\n\nBody', dry_run: true })], allowedExits: [0] },
+        { args: ['call', 'correct', JSON.stringify({ rule: 'Always keep dry runs read-only.', scope: 'me', dry_run: true })], allowedExits: [0] },
+        { args: ['call', 'rate_answer', JSON.stringify({ answer_id: 'ans_01J00000000000000000000000', rating: 5, dry_run: true })], allowedExits: [2] },
       ]) {
-        await invoke(...args);
-        expect({ args, state: await snapshot() }).toEqual({ args, state: before });
+        const res = await invoke(...item.args);
+        expect({ args: item.args, ok: item.allowedExits.includes(res.exitCode), exitCode: res.exitCode, stderr: res.stderr.slice(0, 300) }).toEqual({
+          args: item.args,
+          ok: true,
+          exitCode: res.exitCode,
+          stderr: res.stderr.slice(0, 300),
+        });
+        expect({ args: item.args, combined: res.stdout + res.stderr }).toEqual({
+          args: item.args,
+          combined: expect.not.stringContaining('Read-only engine refused'),
+        });
+        expect({ args: item.args, state: await snapshot() }).toEqual({ args: item.args, state: before });
       }
     });
   }, 240_000);

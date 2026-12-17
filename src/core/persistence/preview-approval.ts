@@ -31,6 +31,7 @@
  * through this helper.
  */
 import type { BrainEngine } from '../engine.ts';
+import { isReadOnlyEngine } from '../read-only-engine.ts';
 import type { OperationError } from '../ops/contract.ts';
 import { catalogueError } from '../error-catalogue.ts';
 import { digest } from './digest.ts';
@@ -82,6 +83,7 @@ function fingerprint(command: PreviewApprovalCommand, hash: string): string {
 
 /** Saves (or re-confirms, restarting its age) the approved set a preview printed. */
 export async function saveApprovedSet<T>(engine: BrainEngine, key: Omit<ApprovedSetKey, 'previewCommand'>, items: readonly T[]): Promise<void> {
+  if (isReadOnlyEngine(engine)) return;
   await engine.executeRaw(`INSERT INTO op_checkpoints(op,fingerprint,completed_keys) VALUES($1,$2,$3::text::jsonb)
     ON CONFLICT(op,fingerprint) DO UPDATE SET completed_keys=EXCLUDED.completed_keys,updated_at=now()`,
   [PREVIEW_APPROVAL_OP, fingerprint(key.command, key.hash), JSON.stringify([{ command: key.command, hash: key.hash, items }])]);

@@ -18,6 +18,7 @@
  */
 
 import type { BrainEngine } from '../engine.ts';
+import { isReadOnlyEngine } from '../read-only-engine.ts';
 
 export const LOCAL_CLIENT_SENTINEL = 'local';
 
@@ -195,6 +196,7 @@ export async function upsertSessionContextState(
   sessionId: string,
   patch: SessionContextPatch,
 ): Promise<{ ok: true; degradedWakes: number } | { ok: false; error: string }> {
+  if (isReadOnlyEngine(engine)) return { ok: false, error: 'read_only' };
   try {
     const replaceStanding = Array.isArray(patch.standingEntities);
     const replaceCursorSlug = typeof patch.cursorSlug === 'string';
@@ -392,6 +394,7 @@ export async function gcSessionContextState(
   olderThanDays = 7,
   maxRowsPerClient = MAX_ROWS_PER_CLIENT,
 ): Promise<void> {
+  if (isReadOnlyEngine(engine)) return;
   try {
     await engine.executeRaw(
       `DELETE FROM session_context_state WHERE updated_at < now() - ($1 || ' days')::interval`,

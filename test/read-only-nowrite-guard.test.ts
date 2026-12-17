@@ -41,6 +41,11 @@ import {
 } from '../src/core/read-only-engine.ts';
 import { hasCliPreviewOrDryRunFlag, isCliReadOnlyConnect } from '../src/core/cli-read-only.ts';
 import { hasPendingMigrations, LATEST_VERSION } from '../src/core/migrate.ts';
+import { flushAccessReadLog, recordAccessRead } from '../src/core/access/read-log.ts';
+import { makeEngineChatUsageSink, recordChatUsage, registerChatUsageSink } from '../src/core/ai/chat-usage.ts';
+import { __resetDecideStoreForTests, flushDecideWrites, receiptSalt, recordReceipts, recordSpend } from '../src/core/ai/decide/store.ts';
+import { gcSessionContextState, upsertSessionContextState } from '../src/core/context/session-state.ts';
+import { withEngineScope } from '../src/core/engine-scope.ts';
 import {
   IGNORED_WRITE_MEMBERS,
   SCHEMA_MEMBERS,
@@ -70,36 +75,36 @@ function makeThrowingStore(engine: BrainEngine, reason = 'test:throwing-store') 
   return { guarded, violations };
 }
 
-/** Minimal syntactically valid inputs per mutating op so dispatch reaches the op handler. */
+/** Minimal schema-valid inputs per mutating op so dispatch passes schema validation and reaches dry-run enforcement. */
 function sampleParamsForOp(op: Operation): Record<string, unknown> {
   const overrides: Record<string, Record<string, unknown>> = {
     remember: { fact: 'Alice example works at Acme example.', entity: 'people/alice-example', provenance: 'test', content_origin: 'user_said' },
-    forget: { fact_id: '1', reason: 'test' },
-    put_page: { slug: 'notes/dry-run-probe', title: 'Dry Run Probe', content: '# Probe\n\nSynthetic body.' },
+    forget: { fact_id: 1, reason: 'test' },
+    put_page: { slug: 'notes/dry-run-probe', content: '# Dry Run Probe\n\nSynthetic body.' },
     delete_page: { slug: 'notes/seed-sample' },
     restore_page: { slug: 'notes/seed-sample' },
-    purge_deleted_pages: { older_than_hours: 72 },
+    purge_deleted_pages: {},
     capture: { slug: 'notes/capture-probe', content: 'Synthetic capture text.' },
-    edit_page: { slug: 'notes/seed-sample', edits: [{ old_str: 'Seed', new_str: 'Edited' }] },
-    append_page: { slug: 'notes/seed-sample', text: 'Appended line.' },
-    put_pages: { pages: [{ slug: 'notes/batch-probe', title: 'Batch', content: 'Body' }] },
-    begin_page_upload: { slug: 'notes/upload-probe', total_bytes: 12, sha256: '0'.repeat(64) },
-    upload_page_part: { upload_id: '00000000-0000-0000-0000-000000000000', part_index: 0, data: 'aGVsbG8=' },
+    edit_page: { slug: 'notes/seed-sample', expected_revision: 'rev-1', edits: [{ old_str: 'Seed', new_str: 'Edited' }] },
+    append_page: { slug: 'notes/seed-sample', text: 'Appended line.', request_id: '00000000-0000-0000-0000-000000000010' },
+    put_pages: { request_id: '00000000-0000-0000-0000-000000000011', pages: [{ slug: 'notes/batch-probe', content: '# Batch\n\nBody' }] },
+    begin_page_upload: { slug: 'notes/upload-probe', mode: 'create', total_bytes: 12, sha256: '0'.repeat(64), request_id: '00000000-0000-0000-0000-000000000012' },
+    upload_page_part: { upload_id: '00000000-0000-0000-0000-000000000000', part: 1, text: 'hello', part_sha256: '2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824' },
     commit_page_upload: { upload_id: '00000000-0000-0000-0000-000000000000' },
     abort_page_upload: { upload_id: '00000000-0000-0000-0000-000000000000' },
     cancel_write_request: { request_id: '00000000-0000-0000-0000-000000000000' },
     rate_answer: { answer_id: 'ans_01J00000000000000000000000', rating: 5 },
     add_tag: { slug: 'notes/seed-sample', tag: 'probe' },
     remove_tag: { slug: 'notes/seed-sample', tag: 'probe' },
-    add_link: { from_slug: 'notes/seed-sample', to_slug: 'notes/seed-sample', link_type: 'mentions' },
-    remove_link: { from_slug: 'notes/seed-sample', to_slug: 'notes/seed-sample', link_type: 'mentions' },
-    add_timeline_entry: { slug: 'notes/seed-sample', date: '2026-01-01', source: 'test', summary: 'Synthetic event' },
-    revert_version: { slug: 'notes/seed-sample', version: 1 },
+    add_link: { from: 'notes/seed-sample', to: 'notes/seed-sample', link_type: 'related' },
+    remove_link: { from: 'notes/seed-sample', to: 'notes/seed-sample', link_type: 'related' },
+    add_timeline_entry: { slug: 'notes/seed-sample', date: '2026-01-01', summary: 'Synthetic event' },
+    revert_version: { slug: 'notes/seed-sample', version_id: 1 },
     confirm_memory: { ref: 'p1' },
     promote_guest_note: { slug: 'notes/guest-probe' },
-    put_skill: { source_id: 'default', source_incarnation: 'inc-1', pack_id: 'pack', name: 'skill-a', request_id: '00000000-0000-0000-0000-000000000001', expected_revision: null, files: [{ path: 'SKILL.md', content: '# Skill' }] },
-    delete_skill: { source_id: 'default', source_incarnation: 'inc-1', pack_id: 'pack', name: 'skill-a', request_id: '00000000-0000-0000-0000-000000000002', expected_revision: 'rev-1' },
-    import_skill_proposal: { source_id: 'default', source_incarnation: 'inc-1', pack_id: 'pack', name: 'skill-a', request_id: '00000000-0000-0000-0000-000000000003', expected_revision: null, proposal_path: '/tmp/nonexistent-proposal' },
+    put_skill: { source_id: 'default', pack_id: 'pack', name: 'skill-a', request_id: '00000000-0000-0000-0000-000000000001', files: [{ path: 'SKILL.md', content: '# Skill' }] },
+    delete_skill: { source_id: 'default', pack_id: 'pack', name: 'skill-a', request_id: '00000000-0000-0000-0000-000000000002' },
+    import_skill_proposal: { source_id: 'default', pack_id: 'pack', name: 'skill-a', request_id: '00000000-0000-0000-0000-000000000003', files: [{ path: 'SKILL.md', content: '# Skill' }], expected_hashes: { 'SKILL.md': null } },
     set_skill_policy: { source_id: 'default', policy: { mode: 'disabled' } },
     prune_skill_revisions: { source_id: 'default' },
     retain_skill_revision: { source_id: 'default', source_incarnation: 'inc-1', pack_id: 'pack', name: 'skill-a', revision: 'rev-1' },
@@ -108,71 +113,71 @@ function sampleParamsForOp(op: Operation): Record<string, unknown> {
     leave_brain: { installation_id: '00000000-0000-0000-0000-000000000004', enrollment_epoch: 1 },
     sync_brain: { source_id: 'default' },
     put_raw_data: { slug: 'notes/seed-sample', source: 'test', data: { ok: true } },
-    log_ingest: { source: 'test', status: 'ok', summary: 'dry-run probe' },
-    file_upload: { local_path: '/tmp/nonexistent-file.txt', slug: 'notes/seed-sample' },
-    file_register: { storage_path: 'bucket/file.txt', slug: 'notes/seed-sample' },
+    log_ingest: { source_type: 'test', source_ref: 'ref-1', pages_updated: ['notes/seed-sample'], summary: 'dry-run probe' },
+    file_upload: { path: '/tmp/nonexistent-file.txt' },
+    file_register: { storage_path: 'bucket/file.txt', filename: 'file.txt', content_hash: '0'.repeat(64), size_bytes: 12 },
     storage_register: { card: { id: 'card-probe', title: 'Probe Card', kind: 'backup', status: 'archived', locations: [{ store: 's3', bucket: 'b', path: 'p', verified_at: '2026-01-01T00:00:00Z' }] } },
     storage_update: { id: 'card-probe', expected_revision: 'rev-1', patch: { title: 'Updated' } },
-    correct: { rule: 'Never abbreviate Acme example.', fact_id: '1', corrected_fact: 'Acme example', entity: 'companies/acme-example', content_origin: 'user_said' },
-    policy_reserve: { action: 'send_email', target: 'alice@example.com', summary: 'test' },
-    log_action: { action: 'send_email', target: 'alice@example.com', status: 'completed', summary: 'test' },
-    submit_job: { job: 'sync' },
+    correct: { rule: 'Never abbreviate Acme example.', scope: 'me' },
+    policy_reserve: { verb: 'send', amount: 1, currency: 'USD', summary: 'test' },
+    log_action: { verb: 'send', summary: 'test' },
+    submit_job: { name: 'sync' },
     cancel_job: { id: 1 },
     retry_job: { id: 1 },
     pause_job: { id: 1 },
     resume_job: { id: 1 },
     replay_job: { id: 1 },
-    send_job_message: { id: 1, message: 'ping' },
+    send_job_message: { id: 1, payload: { text: 'ping' } },
     submit_agent: { prompt: 'Check status' },
-    watch_job: { job_id: 1, callback_url: 'https://example.com/hook' },
-    watch_write_request: { request_id: '00000000-0000-0000-0000-000000000005', callback_url: 'https://example.com/hook' },
-    watch_cron: { name: 'probe', schedule: '0 9 * * *', callback_url: 'https://example.com/hook' },
-    accept_wakeshift_terms: { accepted: true },
-    unwatch: { watch_id: 'w-1' },
+    watch_job: { id: 1 },
+    watch_write_request: { request_id: '00000000-0000-0000-0000-000000000005' },
+    watch_cron: { name: 'probe' },
+    accept_wakeshift_terms: { terms_version: '2026-01-01' },
+    unwatch: { watch: 'w-1' },
     think: { question: 'What is in the seed note?', save: true },
-    takes_add: { slug: 'notes/seed-sample', claim: 'Synthetic claim', confidence: 0.7 },
-    takes_update: { slug: 'notes/seed-sample', row_num: 1, confidence: 0.8 },
-    takes_supersede: { slug: 'notes/seed-sample', row_num: 1, claim: 'New synthetic claim', confidence: 0.9 },
-    takes_resolve: { slug: 'notes/seed-sample', row_num: 1, outcome: 'correct' },
+    takes_add: { slug: 'notes/seed-sample', claim: 'Synthetic claim', kind: 'take', holder: 'people/alice-example' },
+    takes_update: { slug: 'notes/seed-sample', row_num: 1, weight: 0.8 },
+    takes_supersede: { slug: 'notes/seed-sample', row_num: 1, claim: 'New synthetic claim' },
+    takes_resolve: { slug: 'notes/seed-sample', row_num: 1, quality: 'correct' },
     takes_remove: { slug: 'notes/seed-sample', row_num: 1 },
     takes_rebuild: { slug: 'notes/seed-sample' },
     sources_add: { id: 'probe-source', url: 'https://github.com/example/probe.git' },
     sources_remove: { id: 'default' },
-    request_tools: { area: 'pages' },
-    connector_sync: { source_id: 'default' },
-    chronicle_backfill: { days: 1 },
-    ontology_propose: { entity_slug: 'people/alice-example', dimension: 'role', value: 'engineer' },
-    extract_entities: { slug: 'notes/seed-sample' },
-    extraction_review: { action: 'approve', ids: [1] },
-    entity_identity_link: { source_slug: 'people/alice-example', target_slug: 'people/alice-alt' },
-    entity_identity_unlink: { source_slug: 'people/alice-example', target_slug: 'people/alice-alt' },
-    extract_facts: { slug: 'notes/seed-sample' },
-    forget_fact: { fact_id: 1, reason: 'test' },
-    purge_fact: { fact_id: 1, reason: 'test' },
+    request_tools: {},
+    connector_sync: { provider: 'slack' },
+    chronicle_backfill: {},
+    ontology_propose: { entity: 'people/alice-example', dimension: 'role', value: 'engineer' },
+    extract_entities: { text: 'Alice example works at Acme example.', source_slug: 'notes/seed-sample' },
+    extraction_review: { action: 'approve', slugs: ['notes/seed-sample'] },
+    entity_identity_link: { entity_id: 'ent-1', slug: 'people/alice-example' },
+    entity_identity_unlink: { entity_id: 'ent-1', slug: 'people/alice-example' },
+    extract_facts: { turn_text: 'Alice example works at Acme example.' },
+    forget_fact: { id: 1, reason: 'test' },
+    purge_fact: { id: 1, reason: 'test' },
     unpurge_page: { slug: 'notes/seed-sample' },
-    memory_write: { facts: [{ fact: 'Synthetic fact', entity: 'people/alice-example', kind: 'fact', provenance: 'test' }] },
-    memory_propose: { kind: 'fact', target: 'people/alice-example', value: 'Synthetic proposal' },
+    memory_write: { idempotency_key: 'idem-1', facts: [{ fact: 'Synthetic fact', entity: 'people/alice-example', provenance: 'test', content_origin: 'user_said' }] },
+    memory_propose: { kind: 'timeline', target: 'people/alice-example', idempotency_key: 'idem-2', summary: 'Synthetic proposal' },
     set_memory_writeback: { mode: 'off' },
     memory_conversation_mode: { mode: 'off' },
     code_traversal_cache_clear: {},
     migrate_embeddings: { to: 'openai:text-embedding-3-small' },
     schema_apply_mutations: { pack: 'custom-probe', mutations: [{ op: 'add_type', name: 'widget', label: 'Widget' }] },
     run_onboard: { mode: 'auto', max_usd: 1 },
-    run_skillopt: { skill: 'probe-skill' },
-    loops_close: { id: '1' },
-    loops_mute: { id: '1' },
-    loops_unmute: { id: '1' },
-    household_add: { kind: 'bill', title: 'Probe Bill', about: ['people/alice-example'], due_date: '2028-04-09' },
+    run_skillopt: { skill_name: 'probe-skill' },
+    loops_close: { id: 1, status: 'done' },
+    loops_mute: { kind: 'sender', value: 'alice@example.com' },
+    loops_unmute: { kind: 'sender', value: 'alice@example.com' },
+    household_add: { kind: 'bill', title: 'Probe Bill', about: ['people/alice-example'], due: '2028-04-09' },
     household_mark: { slug: 'household/money/bill/probe-bill', event: 'paid', on: '2028-04-09' },
-    household_replace: { slug: 'household/money/bill/probe-bill', title: 'Probe Bill 2', about: ['people/alice-example'] },
+    household_replace: { source_id: 'default', about: ['people/alice-example'] },
     questions_pin: { question: 'Where is the synthetic office?' },
     questions_refresh: { id: 'q-probe' },
-    questions_unpin: { slug: 'questions/probe' },
-    mute_notice: { code: 'backup_coverage', muted: true },
+    questions_unpin: { id: 'q-probe' },
+    mute_notice: { code: 'backup_coverage' },
     learned_keep: { ids: '1' },
     learned_undo: { ids: '1', reason: 'test' },
     onboarding_off: {},
-    propose_decide: { proposal_id: 'prop-1', decision: 'dismiss' },
+    propose_decide: { signal: 'waiting_on_you', decision: 'declined' },
   };
   return overrides[op.name] ?? {};
 }
@@ -221,6 +226,10 @@ describe('shared read-only engine member & SQL classification', () => {
       'lockNoopEmbeddingWindow',
       'lockLivePagesByKey',
       'readCredentialBindingForUpdate',
+      'readOauthClientForUpdate',
+      'readOauthCodeForUpdate',
+      'readOauthRefreshTokenForUpdate',
+      'withScopedReadTransaction',
       'db',
       'sql',
       'engineSql',
@@ -265,6 +274,16 @@ describe('shared read-only engine member & SQL classification', () => {
       "NOTIFY gbrain_ch, 'x'",
       'SET default_transaction_read_only = off',
       'SET TRANSACTION READ WRITE',
+      'SET TRANSACTION READ ONLY, READ WRITE',
+      'SELECT "a\'b"; SET default_transaction_read_only = off',
+      'SELECT "a\'b" FROM pages FOR UPDATE',
+      "SELECT E'foo\\''; LOCK TABLE pages IN EXCLUSIVE MODE",
+      'BEGIN READ WRITE',
+      'START TRANSACTION READ WRITE',
+      'COMMIT; BEGIN READ WRITE',
+      'ROLLBACK; BEGIN READ WRITE',
+      'SAVEPOINT sp1',
+      'EXPLAIN ANALYZE SELECT 1',
       'SELECT * FROM pages FOR UPDATE',
       'SELECT * FROM pages FOR SHARE',
       "SELECT 1; DELETE FROM pages WHERE slug = 'a'",
@@ -299,8 +318,9 @@ describe('shared read-only engine member & SQL classification', () => {
 
     expect(isCliReadOnlyConnect('sync', ['--dry-run'])).toBe(true);
     expect(isCliReadOnlyConnect('embed', ['--stale', '--dry-run'])).toBe(true);
-    expect(isCliReadOnlyConnect('repair', [])).toBe(true);
-    expect(isCliReadOnlyConnect('repair', ['safe-chunks'])).toBe(true);
+    expect(isCliReadOnlyConnect('repair', [])).toBe(false);
+    expect(isCliReadOnlyConnect('repair', ['--dry-run'])).toBe(true);
+    expect(isCliReadOnlyConnect('repair', ['safe-chunks'])).toBe(false);
     expect(isCliReadOnlyConnect('repair', ['safe-chunks', '--apply'])).toBe(false);
     expect(isCliReadOnlyConnect('repair', ['safe-chunks', '--apply', '--dry-run'])).toBe(true);
     expect(isCliReadOnlyConnect('migrate', ['--to', 'postgres', '--plan'])).toBe(true);
@@ -487,7 +507,19 @@ for (const kind of testBackends()) {
             code: 'invalid_params',
           });
         } else if (policy === 'handler_refuses') {
-          expect(result.isError).toBe(true);
+          expect({ op: op.name, isError: result.isError }).toEqual({ op: op.name, isError: true });
+          const body = JSON.parse(result.content[0]!.text);
+          expect({ op: op.name, code: body.code }).toEqual({ op: op.name, code: 'invalid_params' });
+          expect({ op: op.name, msg: String(body.message ?? '') }).toEqual({
+            op: op.name,
+            msg: expect.stringMatching(/dry_run|preview/i),
+          });
+        } else if (policy === 'supported' && result.isError) {
+          const body = JSON.parse(result.content[0]!.text);
+          expect({ op: op.name, msg: String(body.message ?? '') }).toEqual({
+            op: op.name,
+            msg: expect.not.stringMatching(/Missing required parameter|unknown parameter|Read-only engine refused/i),
+          });
         }
 
         // The throwing-store wrapper MUST have recorded ZERO write/delete/migration violations!
@@ -523,6 +555,118 @@ for (const kind of testBackends()) {
           remote: false,
         });
         expect({ name, isError: res.isError ?? false }).toEqual({ name, isError: false });
+      }
+
+      // Delta with session_id must not trip session_context_state writes
+      const deltaRes = await dispatchToolCall(guarded, 'delta', { session_id: 'ro-sess-1' }, {
+        sourceId: 'default',
+        transport: 'stdio',
+        remote: false,
+      });
+      expect(deltaRes.isError ?? false).toBe(false);
+      expect(await upsertSessionContextState(guarded, 'default', 'cli', 'ro-sess-2', { standingEntities: [] })).toEqual({ ok: false, error: 'read_only' });
+      await gcSessionContextState(guarded);
+
+      // Access read-log must skip writes on read-only engine even though engineKey unwraps to base
+      const readLogBefore = await engine.executeRaw<{ n: number }>('SELECT count(*)::int AS n FROM access_read_log');
+      recordAccessRead(guarded, {
+        member: 'alice-example',
+        audience: null,
+        operation: 'get_page',
+        transport: 'stdio',
+        result_code: 'ok',
+        page_ids: [1],
+      });
+      await flushAccessReadLog();
+      const readLogAfter = await engine.executeRaw<{ n: number }>('SELECT count(*)::int AS n FROM access_read_log');
+      expect(Number(readLogAfter[0]?.n)).toBe(Number(readLogBefore[0]?.n));
+
+      // Chat-usage sink must skip DB writes when currentEngineScope() is read-only
+      const chatBefore = await engine.executeRaw<{ n: number }>('SELECT count(*)::int AS n FROM chat_usage_log');
+      const sink = makeEngineChatUsageSink(engine);
+      const deregister = registerChatUsageSink(sink, engine);
+      try {
+        withEngineScope(guarded, () => {
+          recordChatUsage({
+            model: 'gpt-4o-mini',
+            provider: 'openai',
+            phase: 'test',
+            usage: { input_tokens: 10, output_tokens: 5 },
+          });
+        });
+        await sink.drain();
+      } finally {
+        deregister();
+      }
+      const chatAfter = await engine.executeRaw<{ n: number }>('SELECT count(*)::int AS n FROM chat_usage_log');
+      expect(Number(chatAfter[0]?.n)).toBe(Number(chatBefore[0]?.n));
+
+      // Decide store must drop read-only receipts/spend and never call ensureDecideState in receiptSalt
+      __resetDecideStoreForTests();
+      const spendBefore = await engine.executeRaw<{ n: number }>('SELECT count(*)::int AS n FROM decide_spend');
+      recordSpend(guarded, {
+        request_id: 'ro-req-1',
+        slot: 'intent',
+        provider: 'openai',
+        model_resolved: 'gpt-4o-mini',
+        lane: 'hot',
+        remote: false,
+        input_tokens: 10,
+        cost_usd: 0.001,
+        outcome: 'ok',
+      });
+      recordReceipts(guarded, []);
+      await flushDecideWrites();
+      const spendAfter = await engine.executeRaw<{ n: number }>('SELECT count(*)::int AS n FROM decide_spend');
+      expect(Number(spendAfter[0]?.n)).toBe(Number(spendBefore[0]?.n));
+      const salt = await receiptSalt(guarded);
+      expect(typeof salt).toBe('string');
+      expect(salt.length).toBeGreaterThan(0);
+
+      // Lock-option read methods must refuse truthy lock args while allowing lock-free reads
+      const lockProbe = createReadOnlyEngine(engine, kind + ':lock-probe');
+      expect(() => lockProbe.readLocalWriterRow('missing', { lock: true })).toThrow(ReadOnlyEngineViolationError);
+      expect(() => lockProbe.getDecideProposal(1, true)).toThrow(ReadOnlyEngineViolationError);
+      expect(() => lockProbe.readSourceMembership('default', { lock: 'update' })).toThrow(ReadOnlyEngineViolationError);
+      expect(() => lockProbe.readScopeSourceConfigs(['default'], 'update')).toThrow(ReadOnlyEngineViolationError);
+      await expect(guarded.readSourceMembership('default')).resolves.toBeDefined();
+      expect(() => lockProbe.ownerOnlyMarkTriggers({ ensure: true })).toThrow(ReadOnlyEngineViolationError);
+      expect(() => lockProbe.ownerOnlyMarkTriggers({ installing: true })).toThrow(ReadOnlyEngineViolationError);
+      await expect(guarded.ownerOnlyMarkTriggers()).resolves.toBeDefined();
+
+      // connectionManager proxy allows metadata methods and blocks raw pool escapes
+      const fakeCm = {
+        isDualPoolActive: () => false,
+        hasDirectDdlRoute: () => false,
+        isSupabase: () => false,
+        isKillSwitchActive: () => false,
+        describeMode: () => ({ mode: 'single' }),
+        ddl: () => 'RAW_DDL_POOL',
+        read: () => 'RAW_READ_POOL',
+        bulk: () => 'RAW_BULK_POOL',
+        disconnect: () => 'DISCONNECT',
+      };
+      const fakeEngineWithCm = Object.assign(Object.create(engine), { connectionManager: fakeCm }) as BrainEngine;
+      const guardedCm = createReadOnlyEngine(fakeEngineWithCm, kind + ':cm-test');
+      const cmProxy = (guardedCm as unknown as { connectionManager: typeof fakeCm }).connectionManager;
+      expect(cmProxy.isDualPoolActive()).toBe(false);
+      expect(cmProxy.describeMode()).toEqual({ mode: 'single' });
+      expect(() => cmProxy.ddl()).toThrow(ReadOnlyEngineViolationError);
+      expect(() => cmProxy.read()).toThrow(ReadOnlyEngineViolationError);
+      expect(() => cmProxy.bulk()).toThrow(ReadOnlyEngineViolationError);
+      expect(() => cmProxy.disconnect()).toThrow(ReadOnlyEngineViolationError);
+
+      // DB-enforced READ ONLY transaction on both PGLite and Postgres
+      const txRo = await guarded.transaction(async tx => {
+        const rows = await tx.executeRaw<{ ro: string }>("SELECT current_setting('transaction_read_only') AS ro");
+        return rows[0]?.ro;
+      });
+      expect(txRo).toBe('on');
+      if (kind === 'pglite') {
+        await engine.executeRaw('CREATE SEQUENCE IF NOT EXISTS ro_guard_probe_seq');
+        await expect(
+          guarded.transaction(async tx => tx.executeRaw("SELECT nextval('ro_guard_probe_seq')")),
+        ).rejects.toThrow(/read-only transaction/i);
       }
 
       // Drain background read sinks to prove none attempted a write on the read-only engine
@@ -665,22 +809,38 @@ describe.skipIf(SKIP_SUBPROCESS)('CLI behind-schema preview / dry-run no-migrati
     const before = await readRawState();
     expect(before.version).toBe(PENDING);
 
-    const invocations: Array<{ label: string; args: string[]; expectExit?: number }> = [
-      { label: 'sync --dry-run', args: ['sync', '--dry-run', '--json'] },
-      { label: 'repair preview (default)', args: ['repair', '--json'] },
-      { label: 'embed --stale --dry-run', args: ['embed', '--stale', '--dry-run', '--json'] },
-      { label: 'doctor --fix --dry-run', args: ['doctor', '--fix', '--dry-run', '--json'] },
-      { label: 'projections drain --dry-run', args: ['projections', 'drain', '--dry-run', '--json'] },
-      { label: 'put --dry-run', args: ['put', 'notes/should-not-write', '--title', 'No Write', '--content', 'Body', '--dry-run', '--json'] },
-      { label: 'call put_page dry_run', args: ['call', 'put_page', JSON.stringify({ slug: 'notes/call-no-write', title: 'No', content: 'Body', dry_run: true })] },
-      { label: 'call rate_answer dry_run refused', args: ['call', 'rate_answer', JSON.stringify({ answer_id: 'ans_01J00000000000000000000000', rating: 5, dry_run: true })], expectExit: 2 },
+    const persistenceDir = join(home.home, '.gbrain', 'persistence');
+    const invocations: Array<{ label: string; args: string[]; allowedExits: number[] }> = [
+      { label: 'sync --dry-run', args: ['sync', '--dry-run', '--json'], allowedExits: [0, 1] },
+      { label: 'repair --dry-run', args: ['repair', '--dry-run', '--json'], allowedExits: [0] },
+      { label: 'embed --stale --dry-run', args: ['embed', '--stale', '--dry-run', '--json'], allowedExits: [0] },
+      { label: 'doctor --fix --dry-run', args: ['doctor', '--fix', '--dry-run', '--json'], allowedExits: [0, 1] },
+      { label: 'projections drain --dry-run', args: ['projections', 'drain', '--dry-run', '--json'], allowedExits: [0] },
+      { label: 'put --dry-run', args: ['put', 'notes/should-not-write', '--content', '# No Write\n\nBody', '--dry-run', '--json'], allowedExits: [0] },
+      { label: 'call put_page dry_run', args: ['call', 'put_page', JSON.stringify({ slug: 'notes/call-no-write', content: '# No\n\nBody', dry_run: true })], allowedExits: [0] },
+      { label: 'call correct dry_run', args: ['call', 'correct', JSON.stringify({ rule: 'Always keep dry runs read-only.', scope: 'me', dry_run: true })], allowedExits: [0] },
+      { label: 'call rate_answer dry_run refused', args: ['call', 'rate_answer', JSON.stringify({ answer_id: 'ans_01J00000000000000000000000', rating: 5, dry_run: true })], allowedExits: [2] },
     ];
 
     for (const item of invocations) {
       const run = await runGbrain(home, item.args, env);
-      if (item.expectExit !== undefined) {
-        expect({ label: item.label, exitCode: run.exitCode }).toEqual({ label: item.label, exitCode: item.expectExit });
-      }
+      expect({ label: item.label, ok: item.allowedExits.includes(run.exitCode), exitCode: run.exitCode, stderr: run.stderr.slice(0, 300) }).toEqual({
+        label: item.label,
+        ok: true,
+        exitCode: run.exitCode,
+        stderr: run.stderr.slice(0, 300),
+      });
+      expect({ label: item.label, combined: run.stdout + run.stderr }).toEqual({
+        label: item.label,
+        combined: expect.not.stringContaining('Read-only engine refused'),
+      });
+      const writerCredFiles = existsSync(persistenceDir)
+        ? readdirSync(persistenceDir).filter(f => f !== 'host.json')
+        : [];
+      expect({ label: item.label, writerCredFiles }).toEqual({
+        label: item.label,
+        writerCredFiles: [],
+      });
       const after = await readRawState();
       expect({ label: item.label, version: after.version }).toEqual({ label: item.label, version: PENDING });
       expect({ label: item.label, pages: after.pages }).toEqual({ label: item.label, pages: before.pages });

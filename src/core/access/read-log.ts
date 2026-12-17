@@ -18,6 +18,7 @@ import type { BrainEngine } from '../engine.ts';
 import type { CallerAccess } from '../search/private-visibility.ts';
 import { registerBackgroundWorkDrainer, type BackgroundWorkDrainMode } from '../background-work.ts';
 import { engineKey } from '../engine-key.ts';
+import { isReadOnlyEngine } from '../read-only-engine.ts';
 import { isMissingSchemaObject } from '../utils.ts';
 
 export const RETENTION_DAYS = 365;
@@ -137,6 +138,7 @@ const live = new Set<ReadLogWriter>();
 
 /** Buffers one row; never awaits, never throws. */
 export function recordAccessRead(engine: BrainEngine, row: Omit<ReadLogRow, 'created_at' | 'page_ids'> & { page_ids: readonly number[] }): void {
+  if (isReadOnlyEngine(engine)) return;
   try {
     const key = engineKey(engine) as BrainEngine;
     let writer = writers.get(key);

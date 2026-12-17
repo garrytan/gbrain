@@ -37,7 +37,8 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { priceChatUsage, uncachedTokens, type CacheWriteTtl } from '../budget/chat-pricing.ts';
 import { overrideFor, type PricingOverrides } from '../budget/reservation-cost.ts';
-import { embeddedEngineInScope } from '../engine-scope.ts';
+import { currentEngineScope, embeddedEngineInScope } from '../engine-scope.ts';
+import { isReadOnlyEngine } from '../read-only-engine.ts';
 import { engineKey } from '../engine-key.ts';
 
 interface ChatTokenDetails {
@@ -124,6 +125,7 @@ const _engineSinks = new WeakMap<object, ChatUsageSink>();
  * another's database.
  */
 function sinkInScope(): ChatUsageSink | null {
+  if (isReadOnlyEngine(currentEngineScope())) return null;
   const scoped = embeddedEngineInScope();
   if (scoped) return _engineSinks.get(engineKey(scoped)) ?? null;
   return _sinks.at(-1)?.sink ?? null;

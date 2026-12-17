@@ -12,7 +12,7 @@
  */
 import type { BrainEngine, ReservedConnection, TransactionOptions } from './engine.ts';
 import { memberKind } from '../shadow/write-map.ts';
-import { sqlWrites } from '../shadow/sql-writes.ts';
+import { sqlWrites, tokenizeSql, type SqlToken } from '../shadow/sql-writes.ts';
 import { registerEngineView, viewedEngine } from './persistence/switches.ts';
 
 const READ_ONLY_MARKER = Symbol.for('gbrain.readOnlyEngine');
@@ -63,9 +63,17 @@ const SAFE_DATA_PROPERTIES: ReadonlySet<string> = new Set([
   'onPoisoned',
   'poolIncidents',
   'poolHealth',
-  'connectionManager',
   'connectedDatabaseUrl',
   'rlsScopeBindingEnabled',
+]);
+
+/** Read-only metadata methods allowed on a proxied connectionManager (never raw pools or lifecycle mutators). */
+const SAFE_CONNECTION_MANAGER_METHODS: ReadonlySet<string> = new Set([
+  'isDualPoolActive',
+  'hasDirectDdlRoute',
+  'isSupabase',
+  'isKillSwitchActive',
+  'describeMode',
 ]);
 
 /** Safe connection-lifecycle and non-mutating utility methods. */
@@ -92,7 +100,6 @@ const SAFE_LIFECYCLE_MEMBERS: ReadonlySet<string> = new Set([
 const TRANSACTION_MEMBERS: ReadonlySet<string> = new Set([
   'transaction',
   'transactionDirect',
-  'withScopedReadTransaction',
 ]);
 
 /**
@@ -115,58 +122,109 @@ const BLOCKED_READ_EXCEPTIONS: ReadonlySet<string> = new Set([
   'readCredentialBindingForUpdate',
 ]);
 
-const DISALLOWED_SQL_LEAD_RE = /^\s*(?:LOCK|ANALYZE|NOTIFY|LISTEN|UNLISTEN|DISCARD|PREPARE|DEALLOCATE|RESET|REASSIGN)\b/i;
-const SESSION_SET_RE = /^\s*SET\b/i;
-const ALLOWED_SET_LOCAL_RE = /^\s*SET\s+(?:LOCAL\s+(?:statement_timeout|lock_timeout|idle_in_transaction_session_timeout|jit|hnsw\.iterative_scan|ivfflat\.probes|plan_cache_mode|timezone|cursor_tuple_fraction)\b|TRANSACTION\s+(?:READ\s+ONLY\b|ISOLATION\s+LEVEL\s+REPEATABLE\s+READ(?:\s+READ\s+ONLY)?\s*$))/i;
-const ROW_LOCK_CLAUSE_RE = /\bFOR\s+(?:NO\s+KEY\s+)?UPDATE\b|\bFOR\s+(?:KEY\s+)?SHARE\b/i;
+/** Parameterized read facade methods that acquire row locks when passed a truthy lock arg/option. */
+const LOCK_OPTION_READ_MEMBERS: ReadonlySet<string> = new Set([
+  'readSourceMembership',
+  'readScopeSourceConfigs',
+  'getDecideProposal',
+  'getDecideReviewProposal',
+  'readAccessTokenReceiptGrant',
+  'readOAuthClientReceiptGrant',
+  'readAccessTokenMemberGrant',
+  'readLocalWriterRow',
+  'readOAuthClientWriteGrant',
+  'readAccessTokenWriteGrant',
+]);
 
-/** Strip SQL comments and string literals before lightweight secondary keyword checks. */
-function stripSqlCommentsAndLiterals(sql: string): string {
-  let out = '';
-  let i = 0;
-  while (i < sql.length) {
-    const c = sql[i]!;
-    if (c === '-' && sql[i + 1] === '-') {
-      const nl = sql.indexOf('\n', i);
-      i = nl < 0 ? sql.length : nl + 1;
-      out += ' ';
-    } else if (c === '/' && sql[i + 1] === '*') {
-      let depth = 1;
-      i += 2;
-      while (depth > 0 && i < sql.length) {
-        if (sql[i] === '/' && sql[i + 1] === '*') { depth++; i += 2; }
-        else if (sql[i] === '*' && sql[i + 1] === '/') { depth--; i += 2; }
-        else i++;
-      }
-      out += ' ';
-    } else if (c === "'") {
-      i++;
-      while (i < sql.length) {
-        if (sql[i] === "'") {
-          if (sql[i + 1] === "'") { i += 2; continue; }
-          i++;
-          break;
-        }
-        i++;
-      }
-      out += " '' ";
-    } else if (c === '$' && /^\$([A-Za-z_][A-Za-z0-9_]*)?\$/.test(sql.slice(i, i + 130))) {
-      const tag = /^\$([A-Za-z_][A-Za-z0-9_]*)?\$/.exec(sql.slice(i, i + 130))![0];
-      const end = sql.indexOf(tag, i + tag.length);
-      i = end < 0 ? sql.length : end + tag.length;
-      out += " '' ";
-    } else {
-      out += c;
-      i++;
-    }
+const ALLOWED_READ_SQL_LEADS: ReadonlySet<string> = new Set([
+  'SELECT',
+  'WITH',
+  'VALUES',
+  'TABLE',
+  'SHOW',
+  'EXPLAIN',
+  'SET',
+]);
+
+const ALLOWED_SET_LOCAL_GUCS: ReadonlySet<string> = new Set([
+  'statement_timeout',
+  'lock_timeout',
+  'idle_in_transaction_session_timeout',
+  'jit',
+  'enable_seqscan',
+  'enable_indexscan',
+  'enable_bitmapscan',
+  'enable_nestloop',
+  'hnsw.iterative_scan',
+  'hnsw.ef_search',
+  'ivfflat.probes',
+  'plan_cache_mode',
+  'timezone',
+  'cursor_tuple_fraction',
+  'work_mem',
+]);
+
+const tokKw = (t: SqlToken | undefined): string => (t && !t.quoted ? t.text.toUpperCase() : '');
+
+function matchExactKeywords(toks: readonly SqlToken[], expected: readonly string[]): boolean {
+  if (toks.length !== expected.length) return false;
+  for (let i = 0; i < expected.length; i++) {
+    const t = toks[i]!;
+    if (t.quoted) return false;
+    if (t.text.toUpperCase() !== expected[i]) return false;
   }
-  return out;
+  return true;
+}
+
+function isAllowedReadOnlySet(toks: readonly SqlToken[]): boolean {
+  if (
+    matchExactKeywords(toks, ['SET', 'TRANSACTION', 'READ', 'ONLY']) ||
+    matchExactKeywords(toks, ['SET', 'TRANSACTION', 'ISOLATION', 'LEVEL', 'REPEATABLE', 'READ']) ||
+    matchExactKeywords(toks, ['SET', 'TRANSACTION', 'ISOLATION', 'LEVEL', 'REPEATABLE', 'READ', 'READ', 'ONLY']) ||
+    matchExactKeywords(toks, ['SET', 'TRANSACTION', 'ISOLATION', 'LEVEL', 'REPEATABLE', 'READ', ',', 'READ', 'ONLY'])
+  ) {
+    return true;
+  }
+  // SET LOCAL <guc> (=|TO) <single scalar value>
+  if (tokKw(toks[0]) !== 'SET' || tokKw(toks[1]) !== 'LOCAL') return false;
+  let idx = 2;
+  const gucFirst = toks[idx];
+  if (!gucFirst || gucFirst.quoted) return false;
+  let guc = gucFirst.text.toLowerCase();
+  idx++;
+  if (toks[idx]?.text === '.' && !toks[idx]!.quoted && toks[idx + 1] && !toks[idx + 1]!.quoted) {
+    guc += '.' + toks[idx + 1]!.text.toLowerCase();
+    idx += 2;
+  }
+  if (!ALLOWED_SET_LOCAL_GUCS.has(guc)) return false;
+  const op = tokKw(toks[idx]);
+  if (op !== '=' && op !== 'TO') return false;
+  idx++;
+  const remaining = toks.slice(idx);
+  if (remaining.length === 0) return false;
+  // Accept a single literal, single keyword/ident (off/on/default), or numeric token sequence (e.g. 5000, -1, 0.5)
+  if (remaining.length === 1) {
+    const t = remaining[0]!;
+    return !t.quoted && t.text !== ',' && t.text !== '(' && t.text !== ')';
+  }
+  return remaining.every(t => !t.quoted && /^[0-9.+-]+$/.test(t.text));
+}
+
+function hasRowLockClause(toks: readonly SqlToken[]): boolean {
+  for (let i = 0; i < toks.length; i++) {
+    if (tokKw(toks[i]) !== 'FOR') continue;
+    const next = tokKw(toks[i + 1]);
+    if (next === 'UPDATE' || next === 'SHARE') return true;
+    if (next === 'KEY' && tokKw(toks[i + 2]) === 'SHARE') return true;
+    if (next === 'NO' && tokKw(toks[i + 2]) === 'KEY' && tokKw(toks[i + 3]) === 'UPDATE') return true;
+  }
+  return false;
 }
 
 /**
  * Verify that raw SQL executed through executeRaw / executeRawDirect /
  * ReservedConnection is strictly read-only. Throws ReadOnlyEngineViolationError
- * on any DML, DDL, migration, session mutation, lock, or unparsable SQL.
+ * on any DML, DDL, migration, session mutation, transaction breakout, lock, or unparsable SQL.
  */
 export function assertReadOnlySql(sql: string, member: string, reason: string): void {
   const writes = sqlWrites(sql);
@@ -176,17 +234,26 @@ export function assertReadOnlySql(sql: string, member: string, reason: string): 
       .join(', ');
     throw new ReadOnlyEngineViolationError(member, reason, summary);
   }
-  const stripped = stripSqlCommentsAndLiterals(sql);
-  for (const stmt of stripped.split(';')) {
-    const trimmed = stmt.trim();
-    if (!trimmed) continue;
-    if (DISALLOWED_SQL_LEAD_RE.test(trimmed)) {
-      throw new ReadOnlyEngineViolationError(member, reason, 'disallowed statement: ' + trimmed.split(/\s+/)[0]);
+  let stmts: SqlToken[][];
+  try {
+    stmts = tokenizeSql(sql);
+  } catch {
+    throw new ReadOnlyEngineViolationError(member, reason, 'unparsable SQL');
+  }
+  for (const toks of stmts) {
+    const first = toks[0];
+    if (!first) continue;
+    const lead = tokKw(first);
+    if (first.text !== '(' && !ALLOWED_READ_SQL_LEADS.has(lead)) {
+      throw new ReadOnlyEngineViolationError(member, reason, 'disallowed statement: ' + (lead || first.text));
     }
-    if (SESSION_SET_RE.test(trimmed) && !ALLOWED_SET_LOCAL_RE.test(trimmed)) {
+    if (lead === 'EXPLAIN' && toks.some(t => tokKw(t) === 'ANALYZE')) {
+      throw new ReadOnlyEngineViolationError(member, reason, 'EXPLAIN ANALYZE is disallowed in read-only mode');
+    }
+    if (lead === 'SET' && !isAllowedReadOnlySet(toks)) {
       throw new ReadOnlyEngineViolationError(member, reason, 'disallowed SET statement in read-only mode');
     }
-    if (ROW_LOCK_CLAUSE_RE.test(trimmed)) {
+    if (hasRowLockClause(toks)) {
       throw new ReadOnlyEngineViolationError(member, reason, 'row-locking SELECT clause disallowed in read-only mode');
     }
   }
@@ -198,12 +265,42 @@ export function classifyReadOnlyEngineMember(name: string): ReadOnlyMemberClass 
   if (name === 'withReservedConnection') return 'reserved';
   if (name === 'keywordBoundedRead') return 'keyword_read';
   if (SAFE_LIFECYCLE_MEMBERS.has(name)) return 'lifecycle';
-  if (BLOCKED_READ_EXCEPTIONS.has(name)) return 'blocked';
+  if (BLOCKED_READ_EXCEPTIONS.has(name) || /ForUpdate$/.test(name)) return 'blocked';
 
   const kind = memberKind(name);
   if (kind === 'raw') return 'raw';
   if (kind === 'read_name') return 'read';
   return 'blocked';
+}
+
+function hasTruthyLockArg(args: readonly unknown[]): boolean {
+  const second = args[1];
+  if (second === undefined || second === null || second === false || second === 'none') return false;
+  if (typeof second === 'object') {
+    const lock = (second as { lock?: unknown }).lock;
+    return Boolean(lock) && lock !== 'none';
+  }
+  return Boolean(second);
+}
+
+function wrapReadOnlyConnectionManager(
+  cm: object,
+  reason: string,
+  opts?: ReadOnlyEngineOptions,
+): object {
+  return new Proxy(cm, {
+    get(target, prop) {
+      if (prop === 'then') return undefined;
+      if (typeof prop === 'symbol') return Reflect.get(target, prop, target);
+      if (SAFE_CONNECTION_MANAGER_METHODS.has(prop)) {
+        const val = Reflect.get(target, prop, target);
+        return typeof val === 'function' ? val.bind(target) : val;
+      }
+      return (..._args: unknown[]) => {
+        fail('connectionManager.' + prop, reason, opts, 'raw connection pool access is disallowed in read-only mode');
+      };
+    },
+  });
 }
 
 export function isReadOnlyEngine(engine: unknown): boolean {
@@ -303,6 +400,22 @@ export function createReadOnlyEngine(
       if (prop === 'then') return undefined;
       if (typeof prop === 'symbol') return Reflect.get(target, prop, target);
 
+      if (prop === 'connectionManager') {
+        const cm = Reflect.get(target, prop, target);
+        return cm && typeof cm === 'object' ? wrapReadOnlyConnectionManager(cm, reason, opts) : cm;
+      }
+
+      if (prop === 'ownerOnlyMarkTriggers') {
+        const fn = Reflect.get(target, prop, target);
+        if (typeof fn !== 'function') return fn;
+        return (triggerOpts?: { ensure?: boolean; installing?: boolean }) => {
+          if (triggerOpts?.ensure || triggerOpts?.installing) {
+            fail(prop, reason, opts, 'trigger installation is disallowed in read-only mode');
+          }
+          return Reflect.apply(fn, target, [triggerOpts]);
+        };
+      }
+
       if (SAFE_DATA_PROPERTIES.has(prop)) {
         const val = Reflect.get(target, prop, target);
         return typeof val === 'function' ? val.bind(target) : val;
@@ -312,7 +425,16 @@ export function createReadOnlyEngine(
 
       if (cls === 'read' || cls === 'lifecycle') {
         const val = Reflect.get(target, prop, target);
-        return typeof val === 'function' ? val.bind(target) : val;
+        if (typeof val !== 'function') return val;
+        if (LOCK_OPTION_READ_MEMBERS.has(prop)) {
+          return (...args: unknown[]) => {
+            if (hasTruthyLockArg(args)) {
+              fail(prop, reason, opts, 'row-locking read option is disallowed in read-only mode');
+            }
+            return Reflect.apply(val, target, args);
+          };
+        }
+        return val.bind(target);
       }
 
       if (cls === 'raw') {

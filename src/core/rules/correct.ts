@@ -656,6 +656,29 @@ export async function runCorrect(ctx: OperationContext, p: Record<string, unknow
     return p.resume === true ? resumeCorrect(ctx, p.receipt_id, opts) : correctStatus(ctx, p.receipt_id);
   }
   const input = parseCorrectInput(ctx, p);
+  const author = await authorOf(ctx);
+  const ownerId = remote ? await ownerMemberId(ctx.engine) : null;
+  const ownerSubject = !remote || callerIsOwner() || (author.member !== null && author.member === ownerId);
+  const solo = remote && ownerId === null && !author.member && (await listMembers(ctx.engine)).length === 0;
+  if (remote && input.scope === 'me' && !ownerSubject && !author.member && !solo) {
+    throw opError('invalid_params', 'A rule with scope me belongs to one member, and this connection acts for no member, so nothing was written.',
+      'Pass scope team, or call with a credential bound to one member.');
+  }
+  if (ctx.dryRun) {
+    if (ctx.auth?.principal) {
+      try {
+        await refuseGuestSourceWrite(ctx.engine, input.source_id, () => Promise.resolve(ctx.auth!.principal!), 'correct');
+      } catch (e) {
+        if (codeOf(e) !== 'source_writer_restricted' && codeOf(e) !== 'guest_page_immutable') throw e;
+        throw opError('correct_guest_refused', `Source ${input.source_id} is a guest source; a guest cannot save standing rules or correct facts there. Nothing was written.`,
+          'Tell the user what should be corrected; the brain\'s owner saves the rule.', { detail: codeOf(e) });
+      }
+    }
+    const entity = input.fact_id
+      ? await factEntity(ctx, input.fact_id, input.source_id, input.entity, remote ? { member: author.member, withdraw: !input.corrected_fact, owner: ownerSpeaksForItself(ctx) } : null)
+      : input.entity;
+    return { dry_run: true, action: 'correct', scope: input.scope, rule: input.rule, fact: input.fact_id ? { action: input.corrected_fact ? 'replace' : 'withdraw', id: input.fact_id, entity } : null };
+  }
   await initializeLocalPersistence(ctx);
   const principal = await requestPrincipalForContext(ctx);
   try {
@@ -665,27 +688,18 @@ export async function runCorrect(ctx: OperationContext, p: Record<string, unknow
     throw opError('correct_guest_refused', `Source ${input.source_id} is a guest source; a guest cannot save standing rules or correct facts there. Nothing was written.`,
       'Tell the user what should be corrected; the brain\'s owner saves the rule.', { detail: codeOf(e) });
   }
-  const author = await authorOf(ctx);
-  const ownerId = remote ? await ownerMemberId(ctx.engine) : null;
-  const ownerSubject = !remote || callerIsOwner() || (author.member !== null && author.member === ownerId);
-  const solo = remote && ownerId === null && !author.member && (await listMembers(ctx.engine)).length === 0;
-  if (remote && input.scope === 'me' && !ownerSubject && !author.member && !solo) {
-    throw opError('invalid_params', 'A rule with scope me belongs to one member, and this connection acts for no member, so nothing was written.',
-      'Pass scope team, or call with a credential bound to one member.');
-  }
   const key = receiptPrincipal(principal);
   let receiptId = `cr-${digestOf([key, input.request_id ?? intentOf(input)]).slice(0, 16)}`;
   const intent = intentOf(input);
   let prior = await readReceipt(ctx.engine, receiptId);
   if (prior && !input.request_id && (prior.state === 'committed' || prior.state === 'conflicted')) { receiptId = `cr-${randomBytes(8).toString('hex')}`; prior = null; }
-  if (prior && !ctx.dryRun) {
+  if (prior) {
     if (prior.intent !== intent) throw opError('idempotency_conflict', 'The request_id already belongs to a different correction, so nothing was written.', 'Use a new request_id for a new correction.');
     return receiptView(prior.state === 'conflicted' ? prior : await continueReceipt(ctx, prior), remote);
   }
   const entity = input.fact_id
     ? await factEntity(ctx, input.fact_id, input.source_id, input.entity, remote ? { member: author.member, withdraw: !input.corrected_fact, owner: ownerSpeaksForItself(ctx) } : null)
     : input.entity;
-  if (ctx.dryRun) return { dry_run: true, action: 'correct', scope: input.scope, rule: input.rule, fact: input.fact_id ? { action: input.corrected_fact ? 'replace' : 'withdraw', id: input.fact_id, entity } : null };
   const underCap = async (stored: Awaited<ReturnType<typeof readAllReceipts>>) => {
     if (remote && stored.filter(({ receipt: r }) => r?.principal?.split('|')[0] === principalKey(principal) && OPEN_STATES.has(r.state)).length >= OPEN_RECEIPTS_PER_PRINCIPAL) {
       throw opError('correct_proposals_capped', `This connection already has ${OPEN_RECEIPTS_PER_PRINCIPAL} corrections waiting (proposed or unfinished), so nothing was written.`,

@@ -22,6 +22,7 @@
  * out with it, which is all a 7-day trend needs.
  */
 import type { BrainEngine } from '../engine.ts';
+import { isReadOnlyEngine } from '../read-only-engine.ts';
 import type { FenceSection, FenceKind, FenceTier } from './types.ts';
 
 type Exec = Pick<BrainEngine, 'executeRaw'>;
@@ -95,6 +96,7 @@ export async function readScanRecord(engine: Exec, sourceId: string, incarnation
 }
 
 export async function writeScanRecord(engine: Exec, record: ScanRecord): Promise<void> {
+  if (isReadOnlyEngine(engine)) return;
   await engine.executeRaw(`INSERT INTO op_checkpoints(op,fingerprint,completed_keys,updated_at) VALUES($1,$2,$3::text::jsonb,now())
     ON CONFLICT(op,fingerprint) DO UPDATE SET completed_keys=EXCLUDED.completed_keys,updated_at=now()`,
   [FENCE_SCAN_OP, scanFingerprint(record.source_id, record.incarnation), JSON.stringify([record])]);
@@ -103,6 +105,7 @@ export async function writeScanRecord(engine: Exec, record: ScanRecord): Promise
 /** Stores one judged part (`page` or `file`) of a candidate, keeping the other part. */
 export async function upsertCandidatePart(engine: Exec, ids: { sourceId: string; incarnation: string; key: string },
   part: 'page' | 'file', finding: PageFinding | FileFinding): Promise<void> {
+  if (isReadOnlyEngine(engine)) return;
   await engine.executeRaw(`INSERT INTO op_checkpoints(op,fingerprint,completed_keys,updated_at)
       VALUES($1,$2,jsonb_build_array(jsonb_build_object('version',1,'source_id',$3::text,'incarnation',$4::text,'key',$5::text,$6::text,$7::text::jsonb)),now())
     ON CONFLICT(op,fingerprint) DO UPDATE SET completed_keys=jsonb_build_array((op_checkpoints.completed_keys->0)||jsonb_build_object($6::text,$7::text::jsonb)),updated_at=now()`,
@@ -111,7 +114,7 @@ export async function upsertCandidatePart(engine: Exec, ids: { sourceId: string;
 
 /** Drops the `part` of these candidates (they judged clean); a candidate with no part left is deleted. */
 export async function clearCandidateParts(engine: Exec, ids: { sourceId: string; incarnation: string }, part: 'page' | 'file', keys: readonly string[]): Promise<void> {
-  if (!keys.length) return;
+  if (!keys.length || isReadOnlyEngine(engine)) return;
   const fingerprints = keys.map(key => candidateFingerprint(ids.sourceId, ids.incarnation, key));
   const other = part === 'page' ? 'file' : 'page';
   await engine.executeRaw(`DELETE FROM op_checkpoints WHERE op=$1 AND fingerprint=ANY($2::text[]) AND (completed_keys->0->$3::text) IS NULL`,

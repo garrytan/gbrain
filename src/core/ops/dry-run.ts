@@ -14,6 +14,7 @@
  * Any unlisted mutating operation defaults to 'refuse' (fail-closed).
  */
 import { opError, type Operation, type OperationContext, type OperationError } from './contract.ts';
+import { withEngineScope } from '../engine-scope.ts';
 import { createReadOnlyEngine } from '../read-only-engine.ts';
 
 export type DryRunPolicy = 'supported' | 'refuse' | 'handler_refuses';
@@ -165,8 +166,13 @@ export function withDryRunGuard(op: Operation, handler: Operation['handler']): O
       ? { ...ctx, dryRun: true, engine: createReadOnlyEngine(ctx.engine, 'op:' + op.name + ':dry_run') }
       : { ...ctx, dryRun: true };
 
+    const runGuarded = () =>
+      readOnlyCtx.engine
+        ? withEngineScope(readOnlyCtx.engine, () => handler(readOnlyCtx, params))
+        : handler(readOnlyCtx, params);
+
     if (op.mutating !== true) {
-      return handler(readOnlyCtx, params);
+      return runGuarded();
     }
 
     const policy = dryRunPolicyFor(op.name);
@@ -174,9 +180,9 @@ export function withDryRunGuard(op: Operation, handler: Operation['handler']): O
       throw dryRunRefusalError(op.name);
     }
     if (policy === 'handler_refuses') {
-      await handler(readOnlyCtx, params);
+      await runGuarded();
       throw dryRunRefusalError(op.name);
     }
-    return handler(readOnlyCtx, params);
+    return runGuarded();
   };
 }

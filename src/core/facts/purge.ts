@@ -467,8 +467,9 @@ export function purgeConfirmToken(target: Pick<PurgeTarget, 'fact_hash'>): strin
 export async function submitPurgeFactMutation(ctx: OperationContext, params: Record<string, unknown>): Promise<Record<string, unknown>> {
   if (ctx.remote !== false) throw purgeHostOnly(params.id);
   assertPersistenceAccepting(ctx.engine);
-  await initializeLocalPersistence(ctx);
+  const dryRun = ctx.dryRun === true || params.dry_run === true;
   if (params.status === true) {
+    await initializeLocalPersistence(ctx);
     const requestId = parseWriteRequestId(params.request_id);
     if (!requestId) throw opError('invalid_params', '--status needs --request-id.', 'Pass the request id the purge printed with --request-id, together with --status.');
     return purgeStatus(ctx, requestId, params.continue === true);
@@ -476,10 +477,13 @@ export async function submitPurgeFactMutation(ctx: OperationContext, params: Rec
   const sourceIdForMatch = typeof params.source_id === 'string' ? params.source_id : ctx.sourceId ?? 'default';
   if (typeof params.match === 'string') return matchCandidates(ctx.engine, sourceIdForMatch, params.match);
   const p = parseParams(ctx, params);
-  const principal = await requestPrincipalForContext(ctx);
   const callerIntent = { id: p.rawId, reason: p.reason, all_subjects: p.allSubjects };
-  const dryRun = ctx.dryRun === true || params.dry_run === true;
+  const principal = dryRun ? null : await (async () => {
+    await initializeLocalPersistence(ctx);
+    return requestPrincipalForContext(ctx);
+  })();
   if (!dryRun) {
+    if (!principal) throw new Error('unreachable');
     await assertPageRequestIdentity(ctx.engine, principal, p.requestId);
     const prior = await getWriteRequest(ctx.engine, principal, p.requestId);
     if (prior) {
@@ -509,6 +513,7 @@ export async function submitPurgeFactMutation(ctx: OperationContext, params: Rec
     const receipt = await verifyFactPurge(ctx.engine, { target, plan, dryRun: true });
     return { dry_run: true, action: 'purge_fact', request_id: p.requestId, confirm_token: token, expected_revision: plan.revision, ...receipt };
   }
+  if (!principal) throw new Error('unreachable');
   const { similarActiveAfterForget } = await import('./similar-active.ts');
   const similar = await similarActiveAfterForget(ctx.engine, { sourceId: p.sourceId, factId: p.id, remote: false, committed: true, semanticReview: false })
     .then(s => ({ ...s, candidates: s.candidates.filter(c => !plan.factIds.includes(Number(c.fact_id))) })).catch(() => null);
