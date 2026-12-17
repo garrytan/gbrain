@@ -121,7 +121,7 @@ gbrain search "pricing"
 gbrain backlinks <slug>    # typed incoming links from [[wikilinks]] & frontmatter (e.g. companies/acme)
 ```
 
-The default keyless brain retrieves and cites locally (`search`, `backlinks`, `get`). Synthesis uses your connected agent over MCP, or a chat key (`ANTHROPIC_API_KEY` or `OPENAI_API_KEY`) for standalone CLI `gbrain think "what did we decide about pricing?"`. The headline multi-session and scaling benchmarks in [docs/proof.md](docs/proof.md) measure the Postgres + pgvector hybrid setup (`gbrain init --prefer-postgres` with embeddings enabled): see the [Postgres + pgvector setup](docs/ENGINES.md#postgresengine), [CLI install & provider keys](docs/INSTALL.md#2-cli-standalone), and [move to Postgres](docs/guides/move-to-postgres.md).
+The default keyless brain retrieves and cites locally (`search`, `backlinks`, `get`). Synthesis uses your connected agent over MCP, or a chat key (`ANTHROPIC_API_KEY` or `OPENAI_API_KEY`) for standalone CLI `gbrain think "what did we decide about pricing?"`. The 100,000-record scaling follow-up above, Live Recall Phase 2, and the ≥375k-chunk date-filtered vector benchmark in [docs/proof.md](docs/proof.md) run on Postgres + pgvector (`gbrain init --prefer-postgres` with embeddings enabled): see the [Postgres + pgvector setup](docs/ENGINES.md#postgresengine), [CLI install & provider keys](docs/INSTALL.md#2-cli-standalone), and [move to Postgres](docs/guides/move-to-postgres.md).
 
 ### Hosted (gbrain.io)
 

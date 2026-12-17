@@ -557,8 +557,9 @@ the legacy 24-hour `recent` baseline.
   `openai:gpt-6.2-astra` `kappa = 0.975` (238 items; Opus sat on Astra's panel for Opus rows) and
   `claude-opus-5-5` `kappa = 1.000` (238 items; zero Google voters on Neon).
 - **Build and shipping status:** Measured on gbrain **`v0.60.817.0`** (`f8162176083a`); shipped as the live default
-  (`context.hot_memory.ranking = recency_head`, `DEFAULT_LOOKBACK_DAYS = 90`, `RECENCY_HEAD_RATIO = 0.25` in
-  `src/core/facts/reinforcement.ts`; opt back out to legacy 24h-only with `recent`) in
+  on `turn_context` and `context_pack` (`context.hot_memory.ranking = recency_head`, `DEFAULT_LOOKBACK_DAYS = 90`,
+  `RECENCY_HEAD_RATIO = 0.25` in `src/core/facts/reinforcement.ts`; opt back out to legacy 24h-only with `recent`;
+  passive MCP `_meta.brain_hot_memory` still falls back to `recent` when unset) in
   [#11268](https://github.com/garrytan/gbrain/pull/11268) (`427f5b2504`, 2026-12-09).
 - **Limits and caveats:**
   - Confirmation ran on the **same 20 development scenarios** as the Stage-0 smoke (not unseen held-out worlds; smoke
