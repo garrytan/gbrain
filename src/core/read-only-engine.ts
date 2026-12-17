@@ -17,6 +17,7 @@ import { registerEngineView, viewedEngine } from './persistence/switches.ts';
 
 const READ_ONLY_MARKER = Symbol.for('gbrain.readOnlyEngine');
 const READ_ONLY_UNWRAP = Symbol.for('gbrain.readOnlyEngine.unwrap');
+const READ_ONLY_REWRAP = Symbol.for('gbrain.readOnlyEngine.rewrap');
 const READ_ONLY_ALLOW_PREVIEW_APPROVAL = Symbol.for('gbrain.readOnlyEngine.allowPreviewApprovalWrite');
 const RAW_ENGINE_SYMBOL = Symbol.for('gbrain.engine.raw');
 const suppressedPreviewApprovals = new WeakSet<object>();
@@ -581,6 +582,7 @@ export function createReadOnlyEngine(
     get(target, prop) {
       if (prop === READ_ONLY_MARKER) return true;
       if (prop === READ_ONLY_UNWRAP) return base;
+      if (prop === READ_ONLY_REWRAP) return (inner: BrainEngine) => rewrapReadOnlyEngine(proxy, inner);
       if (prop === READ_ONLY_ALLOW_PREVIEW_APPROVAL) return allowApproval;
       if (prop === RAW_ENGINE_SYMBOL) return proxy;
       if (prop === 'then') return undefined;

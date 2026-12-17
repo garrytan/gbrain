@@ -74,7 +74,7 @@ export function isCliReadOnlyConnect(
   // (without --yes or --resume) is the read-only preview.
   if (command === 'profile' && scoped[0] === 'import') {
     if (opts?.rawDryRun || hasExplicitDryRunFlag(scoped)) return true;
-    const isApply = hasEnabledFlag(scoped, /^--yes(?:=(.*))?$/i) || scoped.some(a => a === '--resume' || a.startsWith('--resume='));
+    const isApply = hasEnabledFlag(scoped, /^--yes(?:=(.*))?$/i) || hasEnabledFlag(scoped, /^--resume(?:=(.*))?$/i);
     return !isApply;
   }
 

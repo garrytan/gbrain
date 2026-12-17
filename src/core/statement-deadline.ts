@@ -33,7 +33,9 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { ReadDeadlineError, withReadDeadline } from './read-deadline.ts';
 import type { BrainEngine } from './engine.ts';
-import { isReadOnlyEngine, rewrapReadOnlyEngine, unwrapReadOnlyEngine } from './read-only-engine.ts';
+const READ_ONLY_MARKER = Symbol.for('gbrain.readOnlyEngine');
+const READ_ONLY_UNWRAP = Symbol.for('gbrain.readOnlyEngine.unwrap');
+const READ_ONLY_REWRAP = Symbol.for('gbrain.readOnlyEngine.rewrap');
 import { DOCTOR_READ_MEMBERS } from './engine-sql/doctor-reads.ts';
 import { DOCTOR_DERIVED_MEMBERS } from './engine-sql/doctor-derived.ts';
 import { DOCTOR_PERSISTENCE_MEMBERS } from './engine-sql/doctor-persistence.ts';
@@ -140,11 +142,13 @@ export function deadlineBoundEngine<E extends object>(engine: E): E {
   const raw = engineCacheKey(engine) as E;
   const known = wrappers.get(raw);
   if (known) return known as E;
-  if (isReadOnlyEngine(raw)) {
-    const unwrapped = unwrapReadOnlyEngine(raw as unknown as BrainEngine);
-    if (unwrapped !== (raw as unknown)) {
+  const roRec = raw as unknown as Record<symbol, unknown>;
+  if (Boolean(roRec[READ_ONLY_MARKER])) {
+    const unwrapped = roRec[READ_ONLY_UNWRAP] as E | undefined;
+    const rewrap = roRec[READ_ONLY_REWRAP] as ((inner: E) => E) | undefined;
+    if (unwrapped && unwrapped !== raw && typeof rewrap === 'function') {
       const boundedBase = deadlineBoundEngine(unwrapped);
-      const boundedRo = rewrapReadOnlyEngine(raw as unknown as BrainEngine, boundedBase) as unknown as E;
+      const boundedRo = rewrap(boundedBase);
       wrappers.set(raw, boundedRo);
       rawEngines.set(boundedRo, raw);
       return boundedRo;
