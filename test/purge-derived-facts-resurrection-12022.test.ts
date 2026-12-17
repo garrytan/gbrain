@@ -3412,6 +3412,124 @@ for (const backend of testBackends()) {
       }, dbOpts);
     }, 180_000);
 
+    test('Review R12: delete_page --purge hides/tombstones unfenced derived facts about purged page, unstripped multi-input rows never receive :scrubbed, and purgeLinesFromDatabase marks partial tombstones', () => managedBrain(async ({ engine, ctx }) => {
+      const SOURCE_C = 'meetings/q4-live-c-r12-example';
+      const MEMBER_PAGE = 'memory/members/alice-r12-example';
+      const UNFENCED_ABOUT_CLAIM = 'Unfenced consolidated derived claim about SOURCE_A itself.';
+      const UNSTRIPPED_MULTI_CLAIM = 'Multi-input claim whose row_num drifted and was NOT stripped from page B.';
+      const STRIPPED_CLAIM = 'Derived claim cleanly stripped from page B.';
+      const SURVIVING_DUP_CLAIM = 'Scoped tombstoned claim whose independent duplicate survives on MEMBER_PAGE.';
+
+      await submitPageMutation(ctx, {
+        operation: 'put_page',
+        params: { slug: SOURCE_A, request_id: randomUUID(), content: pageWithFacts('Q4 Review', 'meeting', 'Confidential A.', []) },
+      });
+      await submitPageMutation(ctx, {
+        operation: 'put_page',
+        params: { slug: SOURCE_C, request_id: randomUUID(), content: pageWithFacts('Q4 Live C', 'meeting', 'Live C.', []) },
+      });
+      await submitPageMutation(ctx, {
+        operation: 'put_page',
+        params: {
+          slug: MEMBER_PAGE,
+          request_id: randomUUID(),
+          content: pageWithFacts('Alice R12', 'person', 'Member.', [
+            fenceRow(1, SURVIVING_DUP_CLAIM, { context: SOURCE_C }),
+            fenceRow(2, DIRECT_CLAIM, { context: 'owner note' }),
+          ]),
+        },
+      });
+      await submitPageMutation(ctx, {
+        operation: 'put_page',
+        params: {
+          slug: TARGET_B,
+          request_id: randomUUID(),
+          content: pageWithFacts('Acme R12', 'company', 'Body.', [
+            fenceRow(1, STRIPPED_CLAIM, { context: SOURCE_A }),
+            fenceRow(2, UNSTRIPPED_MULTI_CLAIM, { context: `${SOURCE_A} + ${SOURCE_C}` }),
+            fenceRow(3, SURVIVING_DUP_CLAIM, { context: SOURCE_A }),
+            fenceRow(4, DIRECT_CLAIM, { context: 'owner note' }),
+          ]),
+        },
+      });
+      await runExtractFacts(engine, { sourceId: 'default', slugs: [MEMBER_PAGE, TARGET_B], deferEmbedding: true });
+
+      const srcAId = await pageId(engine, SOURCE_A);
+      const srcCId = await pageId(engine, SOURCE_C);
+      const [fStripped] = await factByClaim(engine, TARGET_B, STRIPPED_CLAIM);
+      const [fUnstripped] = await factByClaim(engine, TARGET_B, UNSTRIPPED_MULTI_CLAIM);
+      const [fDupTarget] = await factByClaim(engine, TARGET_B, SURVIVING_DUP_CLAIM);
+      await linkFactToPages(engine, Number(fStripped!.id), [srcAId]);
+      await linkFactToPages(engine, Number(fUnstripped!.id), [srcAId, srcCId]);
+      await linkFactToPages(engine, Number(fDupTarget!.id), [srcAId]);
+
+      // Drift fUnstripped's row_num to NULL so dropFactFenceRowsByNumber cannot strip its fence row on TARGET_B,
+      // and insert an unfenced consolidated derived fact about SOURCE_A itself.
+      let unfencedId = 0;
+      await engine.transaction(tx => withCoordinatedWrite(tx, ['default'], async () => {
+        await tx.executeRaw(`UPDATE facts SET row_num = NULL WHERE id = $1`, [Number(fUnstripped!.id)]);
+        const [ins] = await tx.executeRaw<{ id: number }>(
+          `INSERT INTO facts(source_id, entity_slug, source_markdown_slug, fact, visibility, confidence, source)
+           VALUES ('default', $1, NULL, $2, 'world', 0.9, 'consolidate') RETURNING id`,
+          [SOURCE_A, UNFENCED_ABOUT_CLAIM],
+        );
+        unfencedId = Number(ins!.id);
+        await tx.executeRaw(
+          `INSERT INTO derivation_inputs(derived_table, derived_id, input_table, input_id, source_id) VALUES ('facts', $1, 'pages', $2, 'default')`,
+          [String(unfencedId), String(srcAId)],
+        );
+      }, TEST_WRITE_ATTRIBUTION));
+
+      const snapA = await engine.readPageSnapshot(SOURCE_A, { sourceId: 'default' });
+      await submitPageMutation(ctx, {
+        operation: 'delete_page',
+        params: { slug: SOURCE_A, purge: true, request_id: randomUUID(), expected_revision: snapA!.revision },
+      });
+
+      // 1) Unfenced derived fact about SOURCE_A was expired and tombstoned.
+      const liveUnfenced = await engine.executeRaw<{ id: number }>(`SELECT id FROM facts WHERE id = $1 AND expired_at IS NULL`, [unfencedId]);
+      expect(liveUnfenced.length).toBe(0);
+      const unfencedPurges = await engine.executeRaw<{ subject: string }>(
+        `SELECT subject FROM fact_purges WHERE source_id = 'default' AND fact_hash = gbrain_fact_fingerprint($1)`,
+        [UNFENCED_ABOUT_CLAIM],
+      );
+      expect(unfencedPurges.length).toBeGreaterThan(0);
+
+      // 2) Unstripped multi-input row did NOT receive :scrubbed in needs_rederive, so an unrelated edit to TARGET_B does not resurrect it.
+      const [nrUnstripped] = await engine.executeRaw<{ reason: string }>(
+        `SELECT reason FROM needs_rederive WHERE derived_table = 'facts' AND derived_id = $1`,
+        [String(fUnstripped!.id)],
+      );
+      expect(nrUnstripped?.reason).toBeDefined();
+      expect(nrUnstripped!.reason.endsWith(':scrubbed')).toBe(false);
+
+      await engine.transaction(tx => withCoordinatedWrite(tx, ['default'], async () => {
+        await tx.executeRaw(`UPDATE pages SET updated_at = now() + interval '5 seconds' WHERE source_id = 'default' AND slug = $1`, [TARGET_B]);
+      }, TEST_WRITE_ATTRIBUTION));
+      await runExtractFacts(engine, { sourceId: 'default', slugs: [TARGET_B], deferEmbedding: true });
+      const activeUnstripped = await engine.executeRaw<{ id: number }>(
+        `SELECT id FROM facts WHERE source_id = 'default' AND source_markdown_slug = $1 AND fact = $2 AND expired_at IS NULL`,
+        [TARGET_B, UNSTRIPPED_MULTI_CLAIM],
+      );
+      expect(activeUnstripped.length).toBe(0);
+
+      // 3) purgeLinesFromDatabase marks SURVIVING_DUP_CLAIM's tombstone partial:true (independent copy alive on MEMBER_PAGE).
+      const { purgeLinesFromDatabase } = await import('../src/core/belief/purge-mirror.ts');
+      const dbLines = await purgeLinesFromDatabase(engine);
+      const pageIntent = dbLines.find(l => l.kind === 'intent' && l.scope === 'page' && l.slug === SOURCE_A);
+      expect(pageIntent && pageIntent.kind === 'intent').toBe(true);
+      if (pageIntent && pageIntent.kind === 'intent') {
+        const [dupHashRow] = await engine.executeRaw<{ h: string }>(`SELECT gbrain_fact_fingerprint($1) AS h`, [SURVIVING_DUP_CLAIM]);
+        const [strippedHashRow] = await engine.executeRaw<{ h: string }>(`SELECT gbrain_fact_fingerprint($1) AS h`, [STRIPPED_CLAIM]);
+        const dupEntries = pageIntent.facts.filter(f => f.fact_hash === dupHashRow!.h);
+        const strippedEntries = pageIntent.facts.filter(f => f.fact_hash === strippedHashRow!.h);
+        expect(dupEntries.length).toBeGreaterThan(0);
+        expect(dupEntries.every(f => f.partial === true)).toBe(true);
+        expect(strippedEntries.length).toBeGreaterThan(0);
+        expect(strippedEntries.every(f => !f.partial)).toBe(true);
+      }
+    }, dbOpts), 120_000);
+
     if (backend === 'postgres') {
       test('restricted NOBYPASSRLS role without needs_rederive SELECT policy fails closed in extract_facts reconciliation and works once policy is granted', async () => {
         const { engine, close } = await isolatedSharedSkillsEngine(process.env.DATABASE_URL);

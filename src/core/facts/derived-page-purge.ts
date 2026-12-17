@@ -85,6 +85,7 @@ export interface DerivedPageScrubResult {
   tombstonedFactIds: number[];
   tombstonedClaims: string[];
   tombstonedHashes: string[];
+  survivingFactHashes: string[];
   detachedFactIds: number[];
   rewrittenSlugs: string[];
   unsealedSlugs: string[];
@@ -101,6 +102,7 @@ const EMPTY_SCRUB: DerivedPageScrubResult = {
   tombstonedFactIds: [],
   tombstonedClaims: [],
   tombstonedHashes: [],
+  survivingFactHashes: [],
   detachedFactIds: [],
   rewrittenSlugs: [],
   unsealedSlugs: [],
@@ -140,13 +142,15 @@ export async function readReferencedPageDerivationInputs(
   sourceId: string,
   slug: string,
   pageId: number,
+  opts: { includeUnfencedAbout?: boolean } = {},
 ): Promise<{ inputs: DerivationRef[]; truncated: boolean }> {
+  const includeUnfencedAbout = opts.includeUnfencedAbout === true;
   const rows = await engine.executeRaw<{ input_table: string; input_id: string }>(
     `SELECT input_table, input_id FROM (
        SELECT 'facts'::text AS input_table, f.id::text AS input_id
          FROM facts f
         WHERE f.source_id = $1
-          AND (f.source_markdown_slug = $2 OR (f.source_markdown_slug IS NULL AND f.entity_slug = $2) OR ${extractedFromPageSql('f', '$2')})
+          AND (f.source_markdown_slug = $2 OR ($4::boolean AND f.source_markdown_slug IS NULL AND f.entity_slug = $2) OR ${extractedFromPageSql('f', '$2')})
           AND EXISTS (SELECT 1 FROM derivation_inputs d WHERE d.input_table = 'facts' AND d.input_id = f.id::text)
        UNION ALL
        SELECT 'takes'::text AS input_table, t.id::text AS input_id
@@ -161,7 +165,7 @@ export async function readReferencedPageDerivationInputs(
      ) refs
      ORDER BY input_table, input_id
      LIMIT 1001`,
-    [sourceId, slug, pageId],
+    [sourceId, slug, pageId, includeUnfencedAbout],
   );
   const truncated = rows.length > 1000;
   const inputs: DerivationRef[] = rows.slice(0, 1000).map(r => ({
@@ -218,11 +222,12 @@ export async function listDerivedFactTargetSlugs(
   sourceId: string,
   inputs: readonly DerivationRef[],
   excludeSlugs: ReadonlySet<string> = new Set(),
+  opts: { includeUnfencedAbout?: boolean } = {},
 ): Promise<string[]> {
   if (!inputs.length) return [];
   const pageIds = inputs.filter(i => i.table === 'pages' && /^\d+$/.test(String(i.id))).map(i => Number(i.id));
   const walk = await derivedRowsFrom(engine, inputs, excludeSlugs.size || pageIds.length
-    ? { excludeOwnOf: { sourceId, slugs: [...excludeSlugs], pageIds } }
+    ? { excludeOwnOf: { sourceId, slugs: [...excludeSlugs], pageIds, includeUnfencedAbout: opts.includeUnfencedAbout === true } }
     : {});
   const purgedFacts = new Set(inputs.filter(i => i.table === 'facts').map(i => String(i.id)));
   return listDerivedFactTargetSlugsFromRows(engine, sourceId, walk.rows, purgedFacts, excludeSlugs);
@@ -520,6 +525,7 @@ export interface ScrubDerivedPageFactsOpts {
   createVersion?: boolean;
   checkPendingPublication?: boolean;
   requireHeldPageKeys?: boolean;
+  excludeUnfencedAbout?: boolean;
 }
 
 async function findSurvivingFactHashes(
@@ -677,6 +683,7 @@ export async function scrubDerivedPageFacts(
   if (!derivedFactIds.length) return { ...EMPTY_SCRUB, strippedRows: {}, scrubbedBySlug: {} };
 
   const excludeSlugList = [...opts.excludeSlugs].sort(byCodepoint);
+  const excludeUnfencedAbout = opts.excludeUnfencedAbout === true;
   const facts = await tx.executeRaw<DerivedFactRow>(
     `SELECT f.id, f.source_id, f.fact, f.visibility, f.entity_slug, f.source_markdown_slug, f.row_num,
             gbrain_fact_fingerprint(f.fact) AS fact_hash
@@ -684,13 +691,16 @@ export async function scrubDerivedPageFacts(
       WHERE f.source_id = $1
         AND f.id = ANY($2::bigint[])
         AND NOT ${outcomeMarkerSql('f')}
-        AND (${notExcludedSlugSql('f', '$3')})
+        AND (
+          ($4::boolean AND (${notExcludedSlugSql('f', '$3')}))
+          OR (NOT $4::boolean AND (f.source_markdown_slug IS NULL OR NOT (f.source_markdown_slug = ANY($3::text[]))))
+        )
         AND NOT EXISTS (
           SELECT 1 FROM unnest($3::text[]) AS ex(slug)
            WHERE ${extractedFromPageSql('f', 'ex.slug')}
         )
       ORDER BY f.source_markdown_slug NULLS LAST, f.row_num NULLS LAST, f.id`,
-    [opts.sourceId, derivedFactIds, excludeSlugList],
+    [opts.sourceId, derivedFactIds, excludeSlugList, excludeUnfencedAbout],
   );
   if (!facts.length) return { ...EMPTY_SCRUB, strippedRows: {}, scrubbedBySlug: {} };
 
@@ -803,6 +813,7 @@ export async function scrubDerivedPageFacts(
   // GST-2511: if a stripped fence row had a widened visibility (e.g. fence 'world', DB 'private'),
   // record it so we also tombstone that visibility when uncollided before redacting page_versions.
   const widenedByFactId = new Map<number, { fact: DerivedFactRow; visibilities: Set<string> }>();
+  const strippedFactIds = new Set<number>();
   const stripPageText = async (slug: string, text: string): Promise<string> => {
     const pageFacts = factsBySlug.get(slug) ?? [];
     const dropByNum = new Map<number, DerivedFactRow[]>();
@@ -820,6 +831,7 @@ export async function scrubDerivedPageFacts(
           const matched = candidates.find(df => df.fact === row.claim);
           if (!matched) return true;
           const id = Number(matched.id);
+          strippedFactIds.add(id);
           if (tombstonedAnySubjectIds.has(id) && row.visibility && row.visibility !== matched.visibility) {
             let rec = widenedByFactId.get(id);
             if (!rec) { rec = { fact: matched, visibilities: new Set() }; widenedByFactId.set(id, rec); }
@@ -874,7 +886,8 @@ export async function scrubDerivedPageFacts(
       const id = Number(f.id);
       return (hasSurvivingInput.has(id) || collidingIds.has(id) || suppressedBySurvivingSupport.has(id))
         && !!f.source_markdown_slug
-        && rewrittenSlugSet.has(f.source_markdown_slug);
+        && rewrittenSlugSet.has(f.source_markdown_slug)
+        && strippedFactIds.has(id);
     })
     .map(f => String(f.id));
   if (scrubbedRederivableIds.length) {
@@ -935,6 +948,7 @@ export async function scrubDerivedPageFacts(
     tombstonedFactIds,
     tombstonedClaims,
     tombstonedHashes: [...tombstonedHashesSet].sort(byCodepoint),
+    survivingFactHashes: [...survivingFactHashes].sort(byCodepoint),
     detachedFactIds,
     rewrittenSlugs: liveRewrittenSlugs,
     unsealedSlugs: liveUnsealedSlugs,

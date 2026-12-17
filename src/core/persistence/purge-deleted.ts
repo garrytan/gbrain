@@ -327,9 +327,9 @@ async function expireRecordedTombstones(engine: BrainEngine, olderThanHours: num
       const rebuiltTargets: { slugs: string[]; unsealed: string[]; pages: RewrittenDerivedPage[]; scrubbedBySlug: Record<string, ScrubbedFactMarker[]> } = { slugs: [], unsealed: [], pages: [], scrubbedBySlug: {} };
       const deleted = await maintenanceTransaction(engine, async tx => {
         await declarePersistenceProtocol(tx);
-        const preRefInputs = await readReferencedPageDerivationInputs(tx, row.source_id, row.slug, row.id);
+        const preRefInputs = await readReferencedPageDerivationInputs(tx, row.source_id, row.slug, row.id, { includeUnfencedAbout: true });
         const preInputs: DerivationRef[] = [{ table: 'pages', id: row.id }, ...preRefInputs.inputs];
-        const derivedTargets = await listDerivedFactTargetSlugs(tx, row.source_id, preInputs, new Set([row.slug]));
+        const derivedTargets = await listDerivedFactTargetSlugs(tx, row.source_id, preInputs, new Set([row.slug]), { includeUnfencedAbout: true });
         const slugs = [...new Set([row.slug, ...await linkStreamSlugs(tx, row.source_id, row.id), ...derivedTargets])].sort();
         await tx.lockPageKeys(slugs.map(slug => ({ sourceId: row.source_id, slug })));
         return withBeliefBatch(tx, { sourceId: row.source_id, slugs, publicationId, op: 'purge_deleted_pages', hardDeleteEvent: 'page.expired', report },
@@ -339,11 +339,11 @@ async function expireRecordedTombstones(engine: BrainEngine, olderThanHours: num
               AND ($3::text IS NULL OR floor(extract(epoch FROM deleted_at)*1000000)::bigint::text = $3) FOR UPDATE`,
               [row.id, hours, only ? row.deleted_us : null]);
             if (!eligible.length) return false;
-            const refInputs = await readReferencedPageDerivationInputs(tx, row.source_id, row.slug, row.id);
+            const refInputs = await readReferencedPageDerivationInputs(tx, row.source_id, row.slug, row.id, { includeUnfencedAbout: true });
             const purgedInputs: DerivationRef[] = [{ table: 'pages', id: row.id }, ...refInputs.inputs];
             const purgedHere = new Set(refInputs.inputs.map(i => `${i.table}:${i.id}`));
             const walk = await derivedRowsFrom(tx, purgedInputs, {
-              excludeOwnOf: { sourceId: row.source_id, slugs: [row.slug], pageIds: [row.id] },
+              excludeOwnOf: { sourceId: row.source_id, slugs: [row.slug], pageIds: [row.id], includeUnfencedAbout: true },
             });
             if (refInputs.truncated || walk.truncated) {
               throw new OperationError(
@@ -368,6 +368,7 @@ async function expireRecordedTombstones(engine: BrainEngine, olderThanHours: num
                 createVersion: true,
                 checkPendingPublication: false,
                 requireHeldPageKeys: true,
+                excludeUnfencedAbout: true,
               });
               rebuiltTargets.slugs.push(...scrub.rewrittenSlugs);
               rebuiltTargets.unsealed.push(...scrub.unsealedSlugs);
@@ -806,11 +807,11 @@ async function purgeExpired(engine: BrainEngine, olderThanHours: number, opts: {
         let candidates: Array<{ page: { id: number; slug: string }; purgedInputs: DerivationRef[]; derivedRows: DerivedRow[]; rawTargetSlugs: string[] }> = [];
         const activeSlugs = new Set<string>();
         for (const p of pagesInSource) {
-          const refInputs = await readReferencedPageDerivationInputs(tx, sourceId, p.slug, p.id);
+          const refInputs = await readReferencedPageDerivationInputs(tx, sourceId, p.slug, p.id, { includeUnfencedAbout: true });
           const purgedInputs: DerivationRef[] = [{ table: 'pages', id: p.id }, ...refInputs.inputs];
           const purgedHere = new Set(refInputs.inputs.map(i => `${i.table}:${i.id}`));
           const walk = await derivedRowsFrom(tx, purgedInputs, {
-            excludeOwnOf: { sourceId, slugs: [p.slug], pageIds: [p.id] },
+            excludeOwnOf: { sourceId, slugs: [p.slug], pageIds: [p.id], includeUnfencedAbout: true },
           });
           if (refInputs.truncated || walk.truncated) {
             deferredWalk.push({
@@ -873,6 +874,7 @@ async function purgeExpired(engine: BrainEngine, olderThanHours: number, opts: {
             createVersion: true,
             checkPendingPublication: false,
             requireHeldPageKeys: true,
+            excludeUnfencedAbout: true,
           });
           if (scrub.rewrittenSlugs.length || scrub.unsealedSlugs.length || scrub.rewrittenPages.length) {
             const entry = rebuiltBySource.get(sourceId) ?? { slugs: new Set<string>(), unsealed: new Set<string>(), pages: new Map<string, RewrittenDerivedPage>(), scrubbedBySlug: {} };

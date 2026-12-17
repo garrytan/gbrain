@@ -156,7 +156,7 @@ async function replayRun(tx: BrainEngine, intents: readonly PurgeMirrorIntent[],
       ? (await readDerivedPurgeClaims(tx, intent.source_id, [
           { table: 'pages', id: page.id },
           ...refInputs.inputs,
-        ], new Set([intent.slug, page.slug].filter(Boolean)), { uncapped: true })).claims
+        ], new Set([page.slug]), { uncapped: true })).claims
       : [];
     const claims = [...new Set([...read.needles, ...derivedClaims])];
     groups.set(intent.source_id, [...groups.get(intent.source_id) ?? [], { key: intent.request, claims }]);
@@ -264,8 +264,9 @@ async function replayOne(tx: BrainEngine, intent: PurgeMirrorIntent, ledger: boo
   }
   const walkable = (await tx.executeRaw<{ present: boolean }>("SELECT to_regclass('derivation_inputs') IS NOT NULL AS present"))[0]?.present === true;
   const purgedHere = new Set(inputs.map(r => `${r.table}:${r.id}`));
+  const replayExcludeSlugs = restoredPage ? [restoredPage.slug] : (intent.slug ? [intent.slug] : []);
   const excludeOwnOf = intent.scope === 'page' && restoredPage
-    ? { sourceId: src, slugs: [...new Set([intent.slug, restoredPage.slug].filter((s): s is string => !!s))], pageIds: [restoredPage.id] }
+    ? { sourceId: src, slugs: replayExcludeSlugs, pageIds: [restoredPage.id] }
     : undefined;
   const walk = walkable && inputs.length
     ? await derivedRowsFrom(tx, inputs, excludeOwnOf ? { excludeOwnOf } : {})
@@ -276,7 +277,7 @@ async function replayOne(tx: BrainEngine, intent: PurgeMirrorIntent, ledger: boo
   if (intent.scope === 'page' && derivedRows.length) {
     const scrub = await scrubDerivedPageFacts(tx, {
       sourceId: src,
-      excludeSlugs: new Set([intent.slug, restoredPage?.slug].filter((s): s is string => !!s)),
+      excludeSlugs: new Set(replayExcludeSlugs),
       purgedInputs: inputs,
       purgedPageIds: restoredPage ? [restoredPage.id] : [],
       derivedRows,
@@ -304,6 +305,12 @@ async function replayOne(tx: BrainEngine, intent: PurgeMirrorIntent, ledger: boo
       if (trimmed.length >= 8) {
         if (!pageReplaySegmentClaims.includes(trimmed)) pageReplaySegmentClaims.push(trimmed);
         if (!pageReplayNeedles.includes(trimmed)) pageReplayNeedles.push(trimmed);
+      }
+    }
+    if (scrub.survivingFactHashes.length) {
+      const survivingSet = new Set(scrub.survivingFactHashes);
+      for (let i = fps.length - 1; i >= 0; i--) {
+        if (survivingSet.has(fps[i]!)) fps.splice(i, 1);
       }
     }
     for (const hash of scrub.tombstonedHashes) if (!fps.includes(hash)) fps.push(hash);
@@ -418,8 +425,22 @@ export async function readRestorePurgeReplay(engine: Pick<BrainEngine, 'executeR
  * grouped by request, each with its committed line. The database is complete by construction, so `purged_at` bounds nothing.
  */
 export async function purgeLinesFromDatabase(preRestore: Pick<BrainEngine, 'executeRaw'>): Promise<PurgeMirrorLine[]> {
-  const facts = await preRestore.executeRaw<{ request: string; source_id: string; visibility: string; subject: string; fact_hash: string; at: string }>(`SELECT
-      request_id::text AS request, source_id, visibility, subject, fact_hash, purged_at::text AS at FROM fact_purges WHERE request_id IS NOT NULL`);
+  const facts = await preRestore.executeRaw<{ request: string; source_id: string; visibility: string; subject: string; fact_hash: string; at: string; has_surviving: boolean }>(`SELECT
+      fp.request_id::text AS request, fp.source_id, fp.visibility, fp.subject, fp.fact_hash, fp.purged_at::text AS at,
+      EXISTS (
+        SELECT 1 FROM facts f
+         WHERE f.source_id = fp.source_id
+           AND gbrain_fact_fingerprint(f.fact) = fp.fact_hash
+           AND f.expired_at IS NULL
+           AND NOT ${outcomeMarkerSql('f')}
+           AND NOT EXISTS (
+             SELECT 1 FROM needs_rederive nr
+              WHERE nr.derived_table = 'facts'
+                AND nr.derived_id = f.id::text
+                AND nr.reason <> 'input_lowered'
+           )
+      ) AS has_surviving
+    FROM fact_purges fp WHERE fp.request_id IS NOT NULL`);
   const takes = await preRestore.executeRaw<{ request: string; source_id: string; claim_hash: string; at: string }>(`SELECT request_id::text AS request, source_id, claim_hash,
       purged_at::text AS at FROM take_purges WHERE request_id IS NOT NULL`);
   const pages = await preRestore.executeRaw<{ request: string; source_id: string; slug: string; content_hash: string; at: string }>(`SELECT request_id::text AS request,
@@ -436,7 +457,7 @@ export async function purgeLinesFromDatabase(preRestore: Pick<BrainEngine, 'exec
     return created;
   };
   for (const p of pages) { const i = intentFor(p.request, p.source_id, p.at); i.scope = 'page'; i.slug = p.slug; i.content_hashes = [...(i.content_hashes ?? []), p.content_hash]; }
-  for (const f of facts) intentFor(f.request, f.source_id, f.at).facts.push({ fact_hash: f.fact_hash, visibility: f.visibility, subject: f.subject });
+  for (const f of facts) intentFor(f.request, f.source_id, f.at).facts.push({ fact_hash: f.fact_hash, visibility: f.visibility, subject: f.subject, ...(f.has_surviving ? { partial: true as const } : {}) });
   for (const t of takes) intentFor(t.request, t.source_id, t.at).takes.push(t.claim_hash);
   return [...intents.values()].sort((a, b) => a.recorded_at < b.recorded_at ? -1 : 1)
     .flatMap(i => [i, { kind: 'committed' as const, request: i.request, recorded_at: i.recorded_at }]);
