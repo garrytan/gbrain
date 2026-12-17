@@ -335,9 +335,9 @@ const LEADING_ENVELOPE_PATTERNS: readonly RegExp[] = [
 ];
 const HEADING_LINE_RE = /^(\s*#{1,3}\s+)([^\r\n]+)(\r?\n[\s\S]+)$/;
 const HEADING_ENVELOPE_WORD_RE = new RegExp(`\\b${LOG_ENVELOPE_WORD}\\b`, 'i');
-const HEADING_DATE_RE = new RegExp(`(?:\\s*[-–—:|•]\\s*)?[\\[\\(]?\\s*${LOG_ENVELOPE_ISO_CORE}\\s*[\\]\\)]?`, 'gi');
-const HEADING_DELIM_SEQ_RE = new RegExp(`(?:\\s*[-–—:|•]\\s*|[\\[\\(]\\s*)${LOG_ENVELOPE_WORD}(?:\\s*#?\\s*|\\s*[:=_-]\\s*)\\d+\\s*[\\]\\)]?`, 'gi');
-const HEADING_SEQ_RE = new RegExp(`(?:\\s*[-–—:|•]\\s*)?[\\[\\(]?\\s*(?:#\\s*\\d+|(${LOG_ENVELOPE_WORD})(?:\\s*#?\\s*|\\s*[:=_-]\\s*)\\d+)\\s*[\\]\\)]?`, 'gi');
+const HEADING_DATE_RE = new RegExp(`(?:\\s{0,4}[-–—:|•]\\s{0,4})?[\\[\\(]?\\s{0,4}${LOG_ENVELOPE_ISO_CORE}\\s{0,4}[\\]\\)]?`, 'gi');
+const HEADING_DELIM_SEQ_RE = new RegExp(`(?:\\s{0,4}[-–—:|•]\\s{0,4}|[\\[\\(]\\s{0,4})${LOG_ENVELOPE_WORD}\\s{0,4}(?:(?:#|[:=_-])\\s{0,4})?\\d+\\s{0,4}[\\]\\)]?`, 'gi');
+const HEADING_SEQ_RE = new RegExp(`(?:\\s{0,4}[-–—:|•]\\s{0,4})?[\\[\\(]?\\s{0,4}(?:#\\s{0,4}\\d+|(${LOG_ENVELOPE_WORD})\\s{0,4}(?:(?:#|[:=_-])\\s{0,4})?\\d+)\\s{0,4}[\\]\\)]?`, 'gi');
 
 /**
  * Strip ONLY generic leading log-envelope timestamp/sequence metadata before
@@ -348,7 +348,7 @@ function stripLeadingLogEnvelope(text: string): string {
   if (!text) return '';
   let cur = text.normalize('NFKC');
   const hMatch = HEADING_LINE_RE.exec(cur);
-  if (hMatch && HEADING_ENVELOPE_WORD_RE.test(hMatch[2]!)) {
+  if (hMatch && hMatch[2]!.length <= 256 && HEADING_ENVELOPE_WORD_RE.test(hMatch[2]!)) {
     const cleanedTitle = hMatch[2]!
       .replace(HEADING_DATE_RE, ' ')
       .replace(HEADING_DELIM_SEQ_RE, ' ')

@@ -797,9 +797,28 @@ export function assembleRerankPool(
     return { pool: deduped, newlyAdmittedRare: [] };
   }
 
+  const selectPrimaries = (count: number): SearchResult[] => {
+    if (count >= headSlice.length) return headSlice.slice();
+    let toDrop = headSlice.length - count;
+    const dropped = new Set<number>();
+    for (let i = headSlice.length - 1; i >= 0 && toDrop > 0; i--) {
+      if (!headSlice[i]!.supersession_promoted_from) {
+        dropped.add(i);
+        toDrop--;
+      }
+    }
+    for (let i = headSlice.length - 1; i >= 0 && toDrop > 0; i--) {
+      if (!dropped.has(i)) {
+        dropped.add(i);
+        toDrop--;
+      }
+    }
+    return headSlice.filter((_, i) => !dropped.has(i));
+  };
+
   const extrasCount = coRetainedAnchors.length + rareRows.length + targetSiblings;
   const keptPrimaryCount = Math.min(baseList.length, Math.max(0, topNIn - extrasCount));
-  const keptPrimaries = baseList.slice(0, keptPrimaryCount);
+  const keptPrimaries = selectPrimaries(keptPrimaryCount);
   const keptPrimaryKeys = new Set(keptPrimaries.map(pageKeyOf));
   const remainingForSiblings = Math.max(0, topNIn - keptPrimaries.length - coRetainedAnchors.length - rareRows.length);
   const admittedSiblings = effectiveSiblings
@@ -810,21 +829,26 @@ export function assembleRerankPool(
     Math.max(0, topNIn - keptPrimaries.length - coRetainedAnchors.length - admittedSiblings.length - rareRows.length),
   );
   const finalPrimaries = extraPrimaries > 0
-    ? baseList.slice(0, keptPrimaryCount + extraPrimaries)
+    ? selectPrimaries(keptPrimaryCount + extraPrimaries)
     : keptPrimaries;
+  const survivingPromotedAncestors = new Set<string>();
+  for (const r of finalPrimaries) {
+    if (r.supersession_promoted_from) {
+      survivingPromotedAncestors.add(`${r.source_id ?? 'default'}:${r.supersession_promoted_from}`);
+    }
+  }
+  const survivingAnchors = coRetainedAnchors.filter((a) => survivingPromotedAncestors.has(pageKeyOf(a)));
 
-  const head = [...finalPrimaries, ...coRetainedAnchors, ...admittedSiblings, ...rareRows];
+  const head = [...finalPrimaries, ...survivingAnchors, ...admittedSiblings, ...rareRows];
   const headRowKeys = new Set(head.map(rowIdentityKey));
-  const extraPageKeys = new Set([...coRetainedAnchors, ...rareRows].map(pageKeyOf));
+  const extraPageKeys = new Set([...survivingAnchors, ...rareRows].map(pageKeyOf));
   const headSessionKeys = capSessions ? new Set(head.map(sessionKeyOf)) : null;
   const tail = [
-    ...baseList
-      .slice(finalPrimaries.length)
-      .filter((r) =>
-        !headRowKeys.has(rowIdentityKey(r)) &&
-        !extraPageKeys.has(pageKeyOf(r)) &&
-        (!headSessionKeys || !headSessionKeys.has(sessionKeyOf(r))),
-      ),
+    ...baseList.filter((r) =>
+      !headRowKeys.has(rowIdentityKey(r)) &&
+      !extraPageKeys.has(pageKeyOf(r)) &&
+      (!headSessionKeys || !headSessionKeys.has(sessionKeyOf(r))),
+    ),
     ...deniedPromoted,
   ];
   return {

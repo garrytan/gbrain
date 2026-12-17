@@ -1429,7 +1429,7 @@ describe('GST-6937 Arm 2 general first-loss regression suite', () => {
     // Part A (rowTier < anchorTier): high-TF tier-1 canonical promoted by weaker tier-3 anchor beats anchor without leapfrogging stronger tier-3 peer
     await putSealedPage('ops/cjk-strong-peer', 'Strong Peer', '東京 サーバー設定 障害対応 東京 サーバー設定 障害対応 東京 サーバー設定 障害対応', { date: '2026-01-03T00:00:00Z' });
     await putSealedPage('ops/cjk-weak-old', 'Weak Old', '東京 サーバー設定 障害対応', { date: '2026-01-01T00:00:00Z' });
-    await putSealedPage('ops/cjk-high-tf-t1', 'High TF T1', '東京 東京 東京 東京 東京 東京 東京 東京 東京 東京', { date: '2026-01-05T00:00:00Z' });
+    await putSealedPage('ops/cjk-high-tf-t1', 'High TF T1', Array(15).fill('東京').join(' '), { date: '2026-01-05T00:00:00Z' });
     await engine.addLink('ops/cjk-high-tf-t1', 'ops/cjk-weak-old', '', 'supersedes', 'frontmatter', 'ops/cjk-high-tf-t1');
     const rowsA = await hybridSearch(engine, '東京 サーバー設定 障害対応', {
       limit: 10,
@@ -1518,5 +1518,72 @@ describe('GST-6937 Arm 2 general first-loss regression suite', () => {
     await expect(hydrateAndInsertPromotions(capRefusalEngine, [anchorRow, canonCap], promotions, {})).rejects.toMatchObject({
       code: 'engine_capability_missing',
     });
+  });
+
+  test('24. Step 11 adversarial invariants: RustEngine --since guard, assembleRerankPool canonical preservation, local quarantine fence', async () => {
+    // Part A: assembleRerankPool never evicts a promoted canonical sitting at the last head slot when co-retaining its superseded anchor
+    const { assembleRerankPool } = await import('../src/core/search/hybrid/rank.ts');
+    const topNIn = 20;
+    const rows: SearchResult[] = [];
+    for (let i = 0; i < 25; i++) {
+      rows.push({
+        page_id: i + 1,
+        slug: i === 19 ? 'notes/promoted-canon' : i === 22 ? 'notes/superseded-anchor' : `notes/row-${i}`,
+        title: `Row ${i}`,
+        type: 'note',
+        source_id: 'default',
+        chunk_id: (i + 1) * 10,
+        chunk_index: 0,
+        chunk_text: `Body ${i}`,
+        chunk_source: 'compiled_truth',
+        score: 1 - i * 0.01,
+        stale: false,
+        ...(i === 19 ? { supersession_promoted_from: 'notes/superseded-anchor' } : {}),
+        ...(i === 22 ? { superseded: true, superseded_by: 'notes/promoted-canon' } : {}),
+      });
+    }
+    const { pool } = assembleRerankPool(rows, topNIn, [], [], () => true, false);
+    const headSlugs = pool.slice(0, topNIn).map((r) => r.slug);
+    const tailSlugs = pool.slice(topNIn).map((r) => r.slug);
+    expect(headSlugs).toContain('notes/promoted-canon');
+    expect(headSlugs).toContain('notes/superseded-anchor');
+    expect(tailSlugs).toContain('notes/row-18');
+    expect(pool.length).toBe(25);
+
+    // Part B: local unrestricted search never bridges through or demotes via a quarantined superseder
+    await putSealedPage('ops/q-old', 'Q Old', 'Unique quarbridge881 live note.', { date: '2026-01-01T00:00:00Z' });
+    await putSealedPage('ops/q-quar', 'Q Quarantined', 'Quarantined intermediate page.', {
+      date: '2026-01-02T00:00:00Z',
+    });
+    await engine.executeRaw(
+      `UPDATE pages SET frontmatter = frontmatter || '{"quarantine": {"reason": "spam"}}'::jsonb WHERE slug = 'ops/q-quar'`,
+    );
+    await putSealedPage('ops/q-live', 'Q Live', 'Live page superseding quarantined page.', { date: '2026-01-03T00:00:00Z' });
+    await engine.addLink('ops/q-quar', 'ops/q-old', '', 'supersedes', 'frontmatter', 'ops/q-quar');
+    await engine.addLink('ops/q-live', 'ops/q-quar', '', 'supersedes', 'frontmatter', 'ops/q-live');
+    const qRows = await hybridSearch(engine, 'quarbridge881', {
+      limit: 5,
+      useCache: false,
+      supersessionPromote: true,
+      _embeddingOptedOut: true,
+    });
+    expect(qRows[0]?.slug).toBe('ops/q-old');
+    expect(qRows[0]?.superseded).toBeUndefined();
+    expect(qRows.some((r) => r.slug === 'ops/q-live')).toBe(false);
+
+    // Part C: engine lacking raw SQL (RustEngine shape) keeps relationalRetrieval disabled under --since even when supersessionPromote=true
+    const rustShaped = Object.assign(Object.create(engine), { kind: 'rust' as const, executeRaw: undefined });
+    let meta: unknown = null;
+    await hybridSearch(rustShaped, 'Where does Alice Example work?', {
+      limit: 5,
+      afterDate: '2026-01-01',
+      useCache: false,
+      supersessionPromote: true,
+      relationalRetrieval: true,
+      relationalPlanner: true,
+      _embeddingOptedOut: true,
+      onRelationalMeta: (m) => { meta = m; },
+    });
+    expect(meta).toBeNull();
   });
 });

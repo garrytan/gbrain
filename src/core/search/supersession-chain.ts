@@ -594,7 +594,7 @@ export async function fetchSupersedingEdgesFromEngine(
     }
     return { edges, legacyAdapter: true };
   }
-  const edges = await engine.supersedingPageEdges(pageIds, policy);
+  const edges = await engine.supersedingPageEdges(pageIds, policy ?? {});
   return { edges, legacyAdapter: false };
 }
 

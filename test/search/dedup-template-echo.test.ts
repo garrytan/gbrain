@@ -213,4 +213,16 @@ describe('XMEMORY-283180 Arm 3: veto-guarded cross-page repeated-template echo c
       expect(pair[0]?.collapsed).toBeUndefined();
     }
   });
+
+  test('heading envelope stripping stays strictly linear on whitespace-padded headings (no ReDoS)', () => {
+    const adversarial = `# - run${' '.repeat(10_000)}x\n\nProduction database backups run daily at 03:00 UTC with 30 day retention.`;
+    const t0 = performance.now();
+    const out = collapseRepeatedTemplateEchoes([
+      mkRow(301, 'notes/ws-a', adversarial, 0.9),
+      mkRow(302, 'notes/ws-b', adversarial, 0.85),
+    ]);
+    const elapsedMs = performance.now() - t0;
+    expect(elapsedMs).toBeLessThan(100);
+    expect(out.length).toBe(1);
+  });
 });
