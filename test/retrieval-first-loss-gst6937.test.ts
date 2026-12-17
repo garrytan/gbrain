@@ -1704,7 +1704,7 @@ describe('GST-6937 Arm 2 general first-loss regression suite', () => {
     await putSealedPage('ops/kw-orig-new', 'KW Orig New', 'Newer policy.', { date: '2026-01-02T00:00:00Z' });
     await putSealedPage('ops/kw-orig-author', 'KW Orig Author', 'Deleted origin page.', { date: '2026-01-02T00:00:00Z' });
     await engine.addLink('ops/kw-orig-new', 'ops/kw-orig-old', '', 'supersedes', 'frontmatter', 'ops/kw-orig-author');
-    await engine.deletePage('ops/kw-orig-author');
+    await engine.softDeletePage('ops/kw-orig-author');
     const kwOrig = await engine.searchKeyword('kworig772', 5);
     await stampKeywordSupersession(engine, kwOrig, { excludePrivate: false, requireSafeChunks: false });
     expect(kwOrig[0]?.superseded).toBeUndefined();
