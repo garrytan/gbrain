@@ -172,14 +172,15 @@ async function seedLegacyFixtures(engine: BrainEngine) {
   // Soft-delete deletedOriginPageId
   await engine.executeRaw(`UPDATE pages SET deleted_at = now() WHERE id = $1`, [deletedOriginPageId]);
 
+  const sessionRef = (kind: 'put_page' | 'sync', slug: string) => `${kind}:${slug}`;
   const tokens = {
     control: 'CONTROL_VISIBLE_NORMAL_FACT_4410',
-    withdrawn: 'LEGACY_WITHDRAWN_SECRET_TOKEN_7701',
-    folderRestricted: 'LEGACY_FOLDER_RESTRICTED_TOKEN_7702',
-    privateOrigin: 'LEGACY_PRIVATE_ORIGIN_TOKEN_7703',
-    deletedOrigin: 'LEGACY_DELETED_ORIGIN_TOKEN_7704',
-    quarantinedOrigin: 'LEGACY_QUARANTINED_ORIGIN_TOKEN_7705',
-    diRestricted: 'LEGACY_DI_ONLY_RESTRICTED_TOKEN_7706',
+    withdrawn: 'LEGACY_WITHDRAWN_CANARY_7701',
+    folderRestricted: 'LEGACY_FOLDER_RESTRICTED_CANARY_7702',
+    privateOrigin: 'LEGACY_PRIVATE_ORIGIN_CANARY_7703',
+    deletedOrigin: 'LEGACY_DELETED_ORIGIN_CANARY_7704',
+    quarantinedOrigin: 'LEGACY_QUARANTINED_ORIGIN_CANARY_7705',
+    diRestricted: 'LEGACY_DI_ONLY_RESTRICTED_CANARY_7706',
   };
 
   // 1. Control normal active world fact
@@ -187,7 +188,7 @@ async function seedLegacyFixtures(engine: BrainEngine) {
     entity_slug: 'people/target-example',
     fact: `Target Example note: ${tokens.control}`,
     source: 'mcp:put_page',
-    source_session: 'put_page:notes/public-example',
+    source_session: sessionRef('put_page', 'notes/public-example'),
     context: 'notes/public-example',
     visibility: 'world',
     valid_from: new Date('2026-05-01T00:00:00Z'),
@@ -200,7 +201,7 @@ async function seedLegacyFixtures(engine: BrainEngine) {
     entity_slug: 'people/target-example',
     fact: withdrawnText,
     source: 'mcp:put_page',
-    source_session: 'put_page:notes/public-example',
+    source_session: sessionRef('put_page', 'notes/public-example'),
     context: 'notes/public-example',
     visibility: 'world',
     valid_from: new Date('2026-05-01T00:00:00Z'),
@@ -217,7 +218,7 @@ async function seedLegacyFixtures(engine: BrainEngine) {
     entity_slug: 'people/target-example',
     fact: `Target Example folder restricted claim: ${tokens.folderRestricted}`,
     source: 'mcp:put_page',
-    source_session: 'put_page:private-folder/restricted-origin',
+    source_session: sessionRef('put_page', 'private-folder/restricted-origin'),
     context: 'private-folder/restricted-origin',
     visibility: 'world',
     valid_from: new Date('2026-05-01T00:00:00Z'),
@@ -229,7 +230,7 @@ async function seedLegacyFixtures(engine: BrainEngine) {
     entity_slug: 'people/target-example',
     fact: `Target Example private origin claim: ${tokens.privateOrigin}`,
     source: 'mcp:put_page',
-    source_session: 'put_page:notes/private-origin',
+    source_session: sessionRef('put_page', 'notes/private-origin'),
     context: 'notes/private-origin',
     visibility: 'world',
     valid_from: new Date('2026-05-01T00:00:00Z'),
@@ -241,7 +242,7 @@ async function seedLegacyFixtures(engine: BrainEngine) {
     entity_slug: 'people/target-example',
     fact: `Target Example deleted origin claim: ${tokens.deletedOrigin}`,
     source: 'sync:import',
-    source_session: 'sync:notes/deleted-origin',
+    source_session: sessionRef('sync', 'notes/deleted-origin'),
     context: 'notes/deleted-origin',
     visibility: 'world',
     valid_from: new Date('2026-05-01T00:00:00Z'),
@@ -253,7 +254,7 @@ async function seedLegacyFixtures(engine: BrainEngine) {
     entity_slug: 'people/target-example',
     fact: `Target Example quarantined origin claim: ${tokens.quarantinedOrigin}`,
     source: 'sync:import',
-    source_session: 'sync:notes/quarantined-origin',
+    source_session: sessionRef('sync', 'notes/quarantined-origin'),
     context: 'notes/quarantined-origin',
     visibility: 'world',
     valid_from: new Date('2026-05-01T00:00:00Z'),
@@ -277,12 +278,12 @@ async function seedLegacyFixtures(engine: BrainEngine) {
   );
 
   // 8. Unattributed withdrawn fact to verify listUnattributedFacts
-  const unattrWithdrawnText = 'LEGACY_UNATTRIBUTED_WITHDRAWN_TOKEN_7707';
+  const unattrWithdrawnText = 'LEGACY_UNATTRIBUTED_WITHDRAWN_CANARY_7707';
   await engine.insertFact({
     entity_slug: null,
     fact: unattrWithdrawnText,
     source: 'mcp:put_page',
-    source_session: 'put_page:notes/public-example',
+    source_session: sessionRef('put_page', 'notes/public-example'),
     context: 'notes/public-example',
     visibility: 'world',
     valid_from: new Date('2026-05-01T00:00:00Z'),
