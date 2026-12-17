@@ -279,30 +279,42 @@ async function supersededRelocatedManagedRefusal(
   const targetWorktreeIds = new Set(targets.map((t) => t.worktree_id));
   const normRefusedRoot = canonicalAncestorPath(refusedRoot);
   const retirableEpoch = (epoch: number | undefined) => epoch === undefined || (Number.isFinite(epoch) && epoch <= ctx.modeEpoch);
-  const brainEntryByRoot = new Map(ctx.brainEntries.map((e) => [e.root, e]));
+  const brainEntriesByRoot = new Map<string, BrainManagedRootEntry[]>();
+  for (const entryItem of ctx.brainEntries) {
+    const list = brainEntriesByRoot.get(entryItem.root);
+    if (list) list.push(entryItem);
+    else brainEntriesByRoot.set(entryItem.root, [entryItem]);
+  }
 
-  // Verify every overlapping registry record belongs to this brain AND is strictly retirable
-  // by cleanupRetiredManagedMarkers for one of the resolved target worktrees (preventing
-  // orphaned worktree_id:null, mismatched worktree_id, or future-epoch records from masking
-  // a live filesystem-guard refusal).
+  // Verify every overlapping registry record (including all canonical-path aliases)
+  // belongs to this brain AND is strictly retirable by cleanupRetiredManagedMarkers
+  // for one of the resolved target worktrees (preventing orphaned worktree_id:null,
+  // mismatched worktree_id, datastore, or future-epoch records from masking a live
+  // filesystem-guard refusal).
   const overlappingRecords = ctx.registeredRecords.filter((record) => pathOverlaps(entry.repoRoot!, record.root));
   const retirableParentRoots: string[] = [];
-  const childOverlaps: Array<{ root: string; entry: BrainManagedRootEntry | undefined }> = [];
+  const childOverlaps: Array<{ root: string }> = [];
+  const checkedOverlapRoots = new Set<string>();
   for (const record of overlappingRecords) {
     if (record.brain_id !== ctx.brainId) return null;
     if (!pathEncloses(refusedRoot, record.root)) return null;
     const normRecRoot = canonicalAncestorPath(record.root);
-    const detail = brainEntryByRoot.get(normRecRoot);
-    if (!detail || detail.datastore === true || !retirableEpoch(detail.mode_epoch)) return null;
-    if (typeof detail.worktree_id === 'string') {
-      if (!targetWorktreeIds.has(detail.worktree_id)) return null;
-      retirableParentRoots.push(normRecRoot);
-    } else {
-      childOverlaps.push({ root: normRecRoot, entry: detail });
+    if (checkedOverlapRoots.has(normRecRoot)) continue;
+    checkedOverlapRoots.add(normRecRoot);
+    const details = brainEntriesByRoot.get(normRecRoot);
+    if (!details || details.length === 0) return null;
+    for (const detail of details) {
+      if (detail.datastore === true || !retirableEpoch(detail.mode_epoch)) return null;
+      if (typeof detail.worktree_id === 'string') {
+        if (!targetWorktreeIds.has(detail.worktree_id)) return null;
+        retirableParentRoots.push(normRecRoot);
+      } else {
+        childOverlaps.push({ root: normRecRoot });
+      }
     }
   }
   for (const child of childOverlaps) {
-    if (!retirableParentRoots.some((parentRoot) => child.root !== parentRoot && pathEncloses(parentRoot, child.root))) return null;
+    if (!retirableParentRoots.some((parentRoot) => pathEncloses(parentRoot, child.root))) return null;
   }
 
   for (const t of targets) {
@@ -311,21 +323,16 @@ async function supersededRelocatedManagedRefusal(
     if (Number(t.worktree.queued) > 0 || Number(t.worktree.running) > 0 || Number(t.worktree.recovering) > 0
       || Number(t.worktree.recovering_effects) > 0 || t.worktree.oldest_request_at != null) return null;
     // Require positive relocation provenance linking refusedRoot to this brain and target worktree:
-    // either recorded in relocated_from on the active target registry entry (written by relocateManagedRootRecords
+    // either recorded in relocated_from on an active target registry entry (written by relocateManagedRootRecords
     // or cleanupRetiredManagedMarkers), or a surviving retirable pre-upgrade stale record at refusedRoot.
     const normCurrent = canonicalAncestorPath(t.worktree_path);
-    const activeEntry = brainEntryByRoot.get(normCurrent);
-    const hasRecordedProvenance = Boolean(
-      activeEntry
-      && activeEntry.worktree_id === t.worktree_id
-      && activeEntry.relocated_from?.includes(normRefusedRoot),
+    const activeEntries = brainEntriesByRoot.get(normCurrent) ?? [];
+    const hasRecordedProvenance = activeEntries.some(
+      (activeEntry) => activeEntry.worktree_id === t.worktree_id && activeEntry.relocated_from?.includes(normRefusedRoot),
     );
-    const staleEntry = brainEntryByRoot.get(normRefusedRoot);
-    const hasPreUpgradeStaleProvenance = Boolean(
-      staleEntry
-      && staleEntry.datastore !== true
-      && staleEntry.worktree_id === t.worktree_id
-      && retirableEpoch(staleEntry.mode_epoch),
+    const staleEntries = brainEntriesByRoot.get(normRefusedRoot) ?? [];
+    const hasPreUpgradeStaleProvenance = staleEntries.some(
+      (staleEntry) => staleEntry.datastore !== true && staleEntry.worktree_id === t.worktree_id && retirableEpoch(staleEntry.mode_epoch),
     );
     if (!hasRecordedProvenance && !hasPreUpgradeStaleProvenance) return null;
   }

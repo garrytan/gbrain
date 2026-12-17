@@ -312,7 +312,8 @@ export function canonicalManagedRoots(records: ManagedRootRecord[]): ManagedRoot
  * them. Per-root files prevent independent registration from dropping siblings.
  * Returns the canonical records it holds, one per root.
  */
-const MAX_RELOCATED_FROM_HISTORY = 32;
+const MAX_RELOCATED_FROM_HISTORY = 16;
+const MAX_RELOCATED_FROM_BYTES = 4_096;
 function safeCanonical(path: string): string {
   try { return canonicalFilesystemPath(path); } catch { return resolve(path); }
 }
@@ -342,13 +343,27 @@ function normalizeRelativeToRecorded(path: string, normRecorded: string): string
     current = parent;
   }
 }
+/** Keeps the newest distinct absolute paths within both count and UTF-8 byte caps (well below the 16 KiB verified-record limit). */
+function boundRelocatedFrom(paths: string[]): string[] {
+  const deduped = [...new Set(paths)].slice(-MAX_RELOCATED_FROM_HISTORY);
+  const kept: string[] = [];
+  let usedBytes = 2; // []
+  for (let i = deduped.length - 1; i >= 0; i--) {
+    const entry = deduped[i]!;
+    const cost = Buffer.byteLength(JSON.stringify(entry)) + (kept.length ? 1 : 0);
+    if (usedBytes + cost > MAX_RELOCATED_FROM_BYTES && kept.length > 0) break;
+    kept.push(entry);
+    usedBytes += cost;
+  }
+  return kept.reverse();
+}
 function parseRelocatedFrom(raw: unknown): string[] {
   if (!Array.isArray(raw)) return [];
-  const seen = new Set<string>();
+  const seen: string[] = [];
   for (const item of raw) {
-    if (typeof item === 'string' && isAbsolute(item)) seen.add(canonicalAncestorPath(item));
+    if (typeof item === 'string' && isAbsolute(item)) seen.push(canonicalAncestorPath(item));
   }
-  return [...seen].slice(-MAX_RELOCATED_FROM_HISTORY);
+  return boundRelocatedFrom(seen);
 }
 function readExistingRelocatedFrom(file: string, brainId: string, worktreeId: string | undefined): string[] {
   if (!worktreeId) return [];
@@ -411,7 +426,7 @@ function unlinkUnchangedRecord(file: string, expectedRaw: string): boolean {
  * registry record so doctor can verify relocation provenance even after stale
  * pre-upgrade records are unlinked.
  */
-export function recordRelocatedRootProvenance(brainId: string, currentRoot: string, worktreeId: string, oldRoot: string): boolean {
+export function recordRelocatedRootProvenance(brainId: string, currentRoot: string, worktreeId: string, oldRoot: string, priorRoots: unknown = []): boolean {
   if (!isRootBrainId(brainId) || !isAbsolute(currentRoot) || !isAbsolute(oldRoot)) return false;
   const normCurrent = safeCanonical(currentRoot);
   const normOld = canonicalAncestorPath(oldRoot);
@@ -427,8 +442,9 @@ export function recordRelocatedRootProvenance(brainId: string, currentRoot: stri
   const rec = parsed as Record<string, unknown>;
   if (rec.version !== 1 || rec.brain_id !== brainId || rec.worktree_id !== worktreeId) return false;
   const existing = parseRelocatedFrom(rec.relocated_from);
-  if (existing.includes(normOld)) return true;
-  const merged = [...new Set([...existing, normOld])].slice(-MAX_RELOCATED_FROM_HISTORY);
+  const additions = [...parseRelocatedFrom(priorRoots), normOld].filter(p => p !== normCurrent);
+  const merged = boundRelocatedFrom([...existing, ...additions]);
+  if (merged.length === existing.length && merged.every((v, idx) => v === existing[idx])) return true;
   if (writePrivateRecord(file, JSON.stringify({ ...rec, relocated_from: merged }))) {
     flushDirectory(directory);
   }
@@ -523,24 +539,46 @@ export function relocateManagedRootRecords(brainId: string, recorded: string, ta
     if (nextFile === oldFile) continue;
     candidates.push({ oldFile, raw, value, normRoot, nextRoot, nextFile, isParentWorktree: typeof value.worktree_id === 'string' });
   }
+  const readTargetRecord = (file: string): Record<string, unknown> | null => {
+    try {
+      const parsed: unknown = JSON.parse(readFileSync(file, 'utf8'));
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+      const rec = parsed as Record<string, unknown>;
+      return rec.version === 1 && rec.brain_id === brainId ? rec : null;
+    } catch { // silent-read-ok: missing or unreadable target record allows fresh target write
+      return null;
+    }
+  };
   const removed: string[] = [];
   let changed = false;
-  // Write all migrated target records first (zero fencing gap), overwriting any stale/corrupt target record.
+  // Write parent worktree records BEFORE worktree_id:null alias/child records so a parent record
+  // always wins on same-target collisions, and never overwrite an existing datastore or foreign-worktree record.
+  const ordered = [...candidates].sort((a, b) => Number(b.isParentWorktree) - Number(a.isParentWorktree));
   const ready: RelocationCandidate[] = [];
-  for (const item of candidates) {
+  for (const item of ordered) {
     try {
+      const existingRec = readTargetRecord(item.nextFile);
+      if (existingRec) {
+        if (existingRec.datastore === true) continue;
+        if (existingRec.worktree_id != null && existingRec.worktree_id !== worktreeId) continue;
+        if (!item.isParentWorktree && typeof existingRec.worktree_id === 'string') {
+          // A bound worktree record already owns item.nextFile; keep it intact and only retire the stale alias/child.
+          ready.push(item);
+          continue;
+        }
+      }
       const migratedObj: Record<string, unknown> = { ...item.value, root: item.nextRoot, local_path: item.nextRoot };
       if (item.isParentWorktree) {
-        const existingTarget = readExistingRelocatedFrom(item.nextFile, brainId, worktreeId);
+        const existingTarget = existingRec && existingRec.worktree_id === worktreeId ? parseRelocatedFrom(existingRec.relocated_from) : [];
         const existingOld = parseRelocatedFrom(item.value.relocated_from);
-        migratedObj.relocated_from = [...new Set([...existingOld, ...existingTarget, item.normRoot])].slice(-MAX_RELOCATED_FROM_HISTORY);
+        migratedObj.relocated_from = boundRelocatedFrom([...existingOld, ...existingTarget, item.normRoot].filter(p => p !== item.nextRoot));
       }
       changed = writePrivateRecord(item.nextFile, JSON.stringify(migratedObj)) || changed;
       ready.push(item);
     } catch { continue; }
   }
   if (changed) { try { flushDirectory(directory); } catch { /* best-effort */ } }
-  // Unlink child source records (worktree_id == null) BEFORE their parent worktree record
+  // Unlink child and same-root alias source records (worktree_id == null) BEFORE their parent worktree record
   // so any partial failure keeps the parent record for cleanupRetiredManagedMarkers to retry.
   const children = ready.filter(item => !item.isParentWorktree).sort((a, b) => b.normRoot.length - a.normRoot.length);
   const parents = ready.filter(item => item.isParentWorktree);
@@ -555,8 +593,8 @@ export function relocateManagedRootRecords(brainId: string, recorded: string, ta
     } catch { continue; }
   }
   for (const parent of parents) {
-    const strictChildren = candidates.filter(c => !c.isParentWorktree && c.normRoot !== parent.normRoot && isSameOrUnder(parent.normRoot, c.normRoot));
-    if (strictChildren.some(c => !unlinkedChildren.has(c.oldFile))) continue;
+    const ownedChildren = candidates.filter(c => !c.isParentWorktree && isSameOrUnder(parent.normRoot, c.normRoot));
+    if (ownedChildren.some(c => !unlinkedChildren.has(c.oldFile))) continue;
     try {
       if (unlinkUnchangedRecord(parent.oldFile, parent.raw)) {
         removed.push(parent.oldFile);

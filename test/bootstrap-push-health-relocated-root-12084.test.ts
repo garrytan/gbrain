@@ -15,7 +15,7 @@
 import { describe, expect, test } from 'bun:test';
 import { createHash, randomUUID } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, readdirSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { bootstrapDoctorChecks } from '../src/commands/doctor/bootstrap-checks.ts';
@@ -611,6 +611,116 @@ for (const databaseUrl of backends) {
         expect(existsSync(staleParent)).toBe(false);
         expect(isManagedFilesystemPath(parentRepo)).toBe(false);
         expect(isManagedFilesystemPath(relocatedRoot)).toBe(true);
+      }, { databaseUrl }), T);
+
+    test('voices2 guards: canonical-root alias collision fails closed in bootstrap_push_health and relocateManagedRootRecords never clobbers datastore or foreign target records', () =>
+      managedBrain(async ({ engine, root }) => {
+        const base = dirname(root);
+        const parentRepo = join(base, 'collision-parent');
+        const oldChild = join(parentRepo, 'brain');
+        const relocatedRoot = join(base, 'collision-relocated');
+        const aliasDir = join(base, 'collision-parent-alias');
+        const originBare = join(base, 'collision-origin.git');
+        const parentOriginBare = join(base, 'collision-parent-origin.git');
+
+        await initGitRepoWithOrigin(parentRepo, parentOriginBare, 'tool.md');
+        writeFileSync(join(parentRepo, 'dirty.txt'), 'dirty\n');
+        await initGitRepoWithOrigin(oldChild, originBare, 'alice-example.md');
+        await runManagedSourceLifecycle(engine, { operation: 'add', sourceId: 'workspace', path: oldChild });
+        const brain = await brainRow(engine);
+
+        renameSync(oldChild, relocatedRoot);
+        symlinkSync(relocatedRoot, oldChild);
+        await runManagedSourceLifecycle(engine, { operation: 'rebind', sourceId: 'workspace', path: relocatedRoot });
+        unlinkSync(oldChild);
+        await refreshManagedFilesystemRoots(engine);
+        const binding = (await getWorktreeBinding(engine, 'workspace', localHostId()))!;
+
+        // 1. Canonical-root alias collision: plant a symlinked alias directory pointing at parentRepo,
+        // write a non-retirable datastore:true record at <aliasDir>/brain alongside a retirable record at oldChild.
+        // Both canonicalize to the same path; bootstrap_push_health MUST fail closed (warn), not let the map collide.
+        symlinkSync(parentRepo, aliasDir);
+        const aliasChild = join(aliasDir, 'brain');
+        const datastoreAliasFile = registryFileFor(brain.brain_id, aliasChild);
+        const retirableFile = registryFileFor(brain.brain_id, oldChild);
+        writeFileSync(datastoreAliasFile, JSON.stringify({
+          version: 1,
+          brain_id: brain.brain_id,
+          root: aliasChild,
+          local_path: aliasChild,
+          datastore: true,
+          mode_epoch: Number(brain.mode_epoch),
+        }), { mode: 0o600 });
+        writeFileSync(retirableFile, JSON.stringify({
+          version: 1,
+          brain_id: brain.brain_id,
+          root: oldChild,
+          local_path: oldChild,
+          source_id: 'workspace',
+          worktree_id: binding.worktree_id,
+          mode_epoch: Number(brain.mode_epoch),
+        }), { mode: 0o600 });
+
+        writeRefusalStatus(parentRepo, {
+          code: 'writer_coordinator_required',
+          reason: `writer_coordinator_required: ${oldChild} is the managed canonical worktree of source workspace; gbrain sources push is not its Git writer.`,
+        });
+        await withLiveOwner(engine, async () => {
+          const c = await checkPushHealth(engine);
+          expect(c?.status).toBe('warn');
+          expect(c?.message).toContain('writer_coordinator_required');
+        });
+        unlinkSync(datastoreAliasFile);
+        unlinkSync(retirableFile);
+        unlinkSync(aliasDir);
+
+        // 2. relocateManagedRootRecords MUST refuse to overwrite a datastore:true or foreign-worktree target record.
+        const srcRoot = join(base, 'reloc-src');
+        const dstDatastore = join(base, 'reloc-dst-datastore');
+        const dstForeign = join(base, 'reloc-dst-foreign');
+        mkdirSync(srcRoot, { recursive: true });
+        mkdirSync(dstDatastore, { recursive: true });
+        mkdirSync(dstForeign, { recursive: true });
+        const srcFile = registryFileFor(brain.brain_id, srcRoot);
+        const dstDsFile = registryFileFor(brain.brain_id, dstDatastore);
+        const dstForeignFile = registryFileFor(brain.brain_id, dstForeign);
+
+        writeFileSync(srcFile, JSON.stringify({
+          version: 1,
+          brain_id: brain.brain_id,
+          root: srcRoot,
+          local_path: srcRoot,
+          worktree_id: binding.worktree_id,
+          mode_epoch: Number(brain.mode_epoch),
+        }), { mode: 0o600 });
+        writeFileSync(dstDsFile, JSON.stringify({
+          version: 1,
+          brain_id: brain.brain_id,
+          root: dstDatastore,
+          local_path: dstDatastore,
+          datastore: true,
+          mode_epoch: Number(brain.mode_epoch),
+        }), { mode: 0o600 });
+        writeFileSync(dstForeignFile, JSON.stringify({
+          version: 1,
+          brain_id: brain.brain_id,
+          root: dstForeign,
+          local_path: dstForeign,
+          worktree_id: 'wt_other_worktree',
+          mode_epoch: Number(brain.mode_epoch),
+        }), { mode: 0o600 });
+
+        expect(relocateManagedRootRecords(brain.brain_id, srcRoot, dstDatastore, binding.worktree_id)).toEqual([]);
+        expect(JSON.parse(readFileSync(dstDsFile, 'utf8')).datastore).toBe(true);
+        expect(existsSync(srcFile)).toBe(true);
+
+        expect(relocateManagedRootRecords(brain.brain_id, srcRoot, dstForeign, binding.worktree_id)).toEqual([]);
+        expect(JSON.parse(readFileSync(dstForeignFile, 'utf8')).worktree_id).toBe('wt_other_worktree');
+        expect(existsSync(srcFile)).toBe(true);
+
+        unlinkSync(srcFile);
+        unlinkSync(dstDsFile);
+        unlinkSync(dstForeignFile);
       }, { databaseUrl }), T);
   });
 }

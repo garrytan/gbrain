@@ -381,7 +381,12 @@ export async function cleanupRetiredManagedMarkers(engine: BrainEngine): Promise
   let registryListError: Error | null = null;
   try { allRegistryFiles = readdirSync(registry).filter(file => file.endsWith('.json')); }
   catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') registryListError = error as Error; }
-  const hostId = existingHostIdFor(engine);
+  let hostId: string | null = null;
+  if (allRegistryFiles.length) {
+    try { hostId = existingHostIdFor(engine); } catch { // silent-read-ok: engine without host.id skips host-scoped stale-relocation cleanup
+      hostId = null;
+    }
+  }
   const brainRead = readPersistenceBrain(engine);
   type ManagedBindings = Awaited<ReturnType<BrainEngine['listManagedRootBindings']>>;
   const bindingsRead: Promise<{ rows: ManagedBindings; error: Error | null }> = allRegistryFiles.length && hostId
@@ -444,7 +449,7 @@ export async function cleanupRetiredManagedMarkers(engine: BrainEngine): Promise
         if (recordReadErrors) report.pending.push({ path, reason: `unreadable: ${error instanceof Error ? error.message : String(error)}` });
         continue;
       }
-      if (!value || !ours(value) || value.datastore === true || typeof value.root !== 'string') continue;
+      if (!value || value.version !== 1 || !ours(value) || value.datastore === true || typeof value.root !== 'string' || !isAbsolute(value.root)) continue;
       const epoch = value.mode_epoch === undefined ? null : Number(value.mode_epoch);
       if (epoch !== null && (!Number.isFinite(epoch) || epoch > current)) continue;
       const normRoot = canonical(value.root);
@@ -474,7 +479,7 @@ export async function cleanupRetiredManagedMarkers(engine: BrainEngine): Promise
     for (const parent of parentCandidates) {
       let provenanceRecorded = false;
       try {
-        provenanceRecorded = recordRelocatedRootProvenance(brain.brain_id, parent.currentWorktreePath, parent.worktreeId, parent.root);
+        provenanceRecorded = recordRelocatedRootProvenance(brain.brain_id, parent.currentWorktreePath, parent.worktreeId, parent.root, parent.value.relocated_from);
       } catch (error) {
         report.pending.push({ path: parent.path, reason: `relocated_provenance_failed: ${error instanceof Error ? error.message : String(error)}` });
         continue;
@@ -485,7 +490,8 @@ export async function cleanupRetiredManagedMarkers(engine: BrainEngine): Promise
       }
       let allChildrenRemoved = true;
       for (const child of childCandidates) {
-        if (!isStrictChildPath(parent.root, child.root) || removedPaths.has(child.path)) continue;
+        if (child.path === parent.path || removedPaths.has(child.path)) continue;
+        if (child.root !== parent.root && !isStrictChildPath(parent.root, child.root)) continue;
         if (!safeRemove(child.path, child.value)) allChildrenRemoved = false;
       }
       if (allChildrenRemoved && !removedPaths.has(parent.path)) {
@@ -497,7 +503,6 @@ export async function cleanupRetiredManagedMarkers(engine: BrainEngine): Promise
   if (bindingsReadError && brain.enabled && files.length > 0) report.pending.push({ path: registry, reason: `bindings_unreadable: ${bindingsReadError.message}` });
   if (!hasRetired) {
     await retireStaleRelocatedRegistryFiles(true);
-    if (report.removed.length) await refreshManagedFilesystemRoots(engine);
     if (report.pending.length) {
       report.state = 'pending';
       report.rerun = 'gbrain sources writer status (rerun on this host after fixing the named paths)';
