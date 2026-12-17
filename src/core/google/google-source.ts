@@ -295,18 +295,22 @@ async function forgetRefusedPurgedThreads(deps: GoogleSyncDeps, managed: Managed
 
 const BACKFILL_BATCH_THREADS = 25;
 
-async function findSourceEmailPages(
+async function querySourceEmailPages(
   deps: GoogleSyncDeps,
-  opts: { slug?: string; threadId?: string } = {},
-): Promise<Array<{ slug: string; source_path: string | null; frontmatter: unknown }>> {
-  return deps.engine.executeRaw<{ slug: string; source_path: string | null; frontmatter: unknown }>(
-    `SELECT slug, source_path, frontmatter FROM pages
-      WHERE source_id = $1 AND deleted_at IS NULL
-        AND ($2::text IS NULL OR slug = $2)
-        AND ($3::text IS NULL OR (slug LIKE 'emails/%' AND frontmatter->>'thread_id' = $3))
-        AND ($2::text IS NOT NULL OR $3::text IS NOT NULL OR slug LIKE 'emails/%')`,
-    [deps.sourceId, opts.slug ?? null, opts.threadId ?? null],
-  );
+  query: { by: 'slug'; slug: string } | { by: 'threadId'; threadId: string },
+): Promise<Array<{ slug: string; source_path: string | null }>> {
+  const [sql, params] = query.by === 'slug'
+    ? [
+        'SELECT slug, source_path FROM pages WHERE source_id = $1 AND slug = $2 AND deleted_at IS NULL',
+        [deps.sourceId, query.slug],
+      ]
+    : [
+        `SELECT slug, source_path FROM pages
+          WHERE source_id = $1 AND deleted_at IS NULL AND slug LIKE 'emails/%'
+            AND frontmatter @> jsonb_build_object('thread_id', $2::text)`,
+        [deps.sourceId, query.threadId],
+      ];
+  return deps.engine.executeRaw<{ slug: string; source_path: string | null }>(sql, params);
 }
 
 async function processThread(
@@ -326,8 +330,7 @@ async function processThread(
   seen.thread = thread;
   summary.threadsSeen++;
   const settleExcluded = async (): Promise<void> => {
-    if ((thread.excludedMessageCount ?? 0) <= 0) return;
-    const stalePages = await findSourceEmailPages(deps, { threadId: thread.threadId });
+    const stalePages = await querySourceEmailPages(deps, { by: 'threadId', threadId: thread.threadId });
     if (stalePages.length > 0) {
       summary.deleted += await deleteEmailPages(deps, stalePages);
     }
@@ -341,13 +344,13 @@ async function processThread(
     }
   };
   if (thread.messages.length === 0) {
-    await settleExcluded();
+    if ((thread.excludedMessageCount ?? 0) > 0) await settleExcluded();
     return thread;
   }
   const newestMs = thread.messages[thread.messages.length - 1]?.internalDateMs ?? 0;
   // #8482: the change feed and held retries name threads of any age; the history window keeps a thread with no page out, as the backfill does.
   if (cutoffMs !== undefined && newestMs < cutoffMs) {
-    const [page] = await findSourceEmailPages(deps, { slug: slugifyPath(threadRelPath(thread)) });
+    const [page] = await querySourceEmailPages(deps, { by: 'slug', slug: slugifyPath(threadRelPath(thread)) });
     if (!page) return null;
   }
   const ownerStamp = await sourceSpeakerOwnerStamp(deps.engine, deps.sourceId);

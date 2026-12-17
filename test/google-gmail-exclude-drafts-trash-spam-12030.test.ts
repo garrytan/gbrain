@@ -23,7 +23,8 @@ import { classifyThreadTier } from '../src/core/google/ingest-tiers.ts';
 import { parseGoogleSourceConfig, runGoogleSync } from '../src/core/google/google-source.ts';
 import type { GmailMessageMeta, GmailThreadData } from '../src/core/google/types.ts';
 import { CredentialError } from '../src/core/creds/errors.ts';
-import { MUTE_RECHECK, UNMUTED, closeOpenLoop, upsertOpenLoop } from '../src/core/loops/loops-store.ts';
+import { MUTE_RECHECK, UNMUTED, closeOpenLoop, dropExcludedThreadLoops, upsertOpenLoop } from '../src/core/loops/loops-store.ts';
+import { settleDueGraceHolds } from '../src/core/google/loop-catchup.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
 import { withEnv } from './helpers/with-env.ts';
 import { createConnectorFixture, googleConfig, json, options, withGoogleAccount } from './helpers/connector-fixture.ts';
@@ -1210,6 +1211,192 @@ describe('End-to-end Gmail sync (REST & gbrainio) and re-sync cleanup (#12030)',
 
       phase = 'reply_trashed';
       historyId = '2010';
+      const res2 = await runGoogleSync(engine, f.id, cfg, options, withGoogleAccount(fetchImpl, OWNER));
+      expect(res2.status).not.toBe('partial');
+      expect(res2.deleted).toBeGreaterThanOrEqual(1);
+      expect(await engine.getPage(beforePages[0]!.slug, { sourceId: f.id })).toBeNull();
+
+      // 2. Discarded draft (excludedMessageCount=0): reply_detected loop still reopens without touching manual closes.
+      const T_DISC = '17ff900000000002';
+      const tDiscAsk = NOW_MS - 3 * DAY;
+      await upsertOpenLoop(engine, {
+        sourceId: f.id,
+        dedupKey: `thread:${T_DISC}:unanswered_inbound`,
+        loopType: 'unanswered_inbound',
+        counterpartyEmail: ALICE,
+        summary: 'Reply owed',
+        evidence: [{ message_id: '18ff900000000021', quote: 'Can you confirm?' }],
+        threadId: T_DISC,
+        pageSlug: null,
+        detector: 'deterministic_thread',
+        lastActivityAt: new Date(tDiscAsk).toISOString(),
+        openedAt: new Date(tDiscAsk).toISOString(),
+      });
+      await engine.executeRaw(
+        "UPDATE open_loops SET status = 'done', closed_by = 'reply_detected', closed_at = now() WHERE source_id = $1 AND thread_id = $2",
+        [f.id, T_DISC],
+      );
+      await applyThreadLoopVerdict(
+        engine,
+        f.id,
+        {
+          threadId: T_DISC,
+          account: OWNER,
+          messages: [
+            metaMsg({ id: '18ff900000000021', threadId: T_DISC, fromAddress: ALICE, to: [OWNER], subject: 'Discarded draft reopen', bodyText: 'Can you confirm?', internalDateMs: tDiscAsk, labelIds: ['INBOX'] }),
+          ],
+        },
+        new Set([OWNER]),
+        null,
+        new Date(NOW_MS),
+      );
+      const discAfter = await engine.executeRaw<{ status: string; closed_by: string | null }>(
+        'SELECT status, closed_by FROM open_loops WHERE source_id = $1 AND thread_id = $2',
+        [f.id, T_DISC],
+      );
+      expect(discAfter).toEqual([{ status: 'open', closed_by: null }]);
+
+      // 3. dropExcludedThreadLoops closes both deterministic_thread and llm_extract open loops, leaving manual rows untouched.
+      const T_LLM = '17ff900000000003';
+      await upsertOpenLoop(engine, {
+        sourceId: f.id,
+        dedupKey: `thread:${T_LLM}:unanswered_inbound`,
+        loopType: 'unanswered_inbound',
+        counterpartyEmail: ALICE,
+        summary: 'Det loop',
+        evidence: [],
+        threadId: T_LLM,
+        pageSlug: null,
+        detector: 'deterministic_thread',
+      });
+      await upsertOpenLoop(engine, {
+        sourceId: f.id,
+        dedupKey: `llm:${T_LLM}:commitment:1`,
+        loopType: 'commitment_owed_by_me',
+        counterpartyEmail: ALICE,
+        summary: 'LLM commitment',
+        evidence: [],
+        threadId: T_LLM,
+        pageSlug: null,
+        detector: 'llm_extract',
+      });
+      await upsertOpenLoop(engine, {
+        sourceId: f.id,
+        dedupKey: `manual:${T_LLM}:1`,
+        loopType: 'commitment_owed_by_me',
+        counterpartyEmail: ALICE,
+        summary: 'Manual commitment',
+        evidence: [],
+        threadId: T_LLM,
+        pageSlug: null,
+        detector: 'manual',
+      });
+      expect(await dropExcludedThreadLoops(engine, f.id, T_LLM)).toBe(2);
+      const llmAfter = await engine.executeRaw<{ detector: string; status: string; closed_by: string | null }>(
+        'SELECT detector, status, closed_by FROM open_loops WHERE source_id = $1 AND thread_id = $2 ORDER BY detector',
+        [f.id, T_LLM],
+      );
+      expect(llmAfter).toEqual([
+        { detector: 'deterministic_thread', status: 'dropped', closed_by: 'excluded_thread' },
+        { detector: 'llm_extract', status: 'dropped', closed_by: 'excluded_thread' },
+        { detector: 'manual', status: 'open', closed_by: null },
+      ]);
+
+      // 4. settleDueGraceHolds forces refetch (never opens from cached hold.spec) when pre-fix page carries DRAFT label,
+      //    and keeps the hold queued when refetch returns 'failed' (empty upstream payload).
+      const T_GRACE = '17ff900000000004';
+      const draftPageSlug = 'emails/2026-10-draft-grace-check';
+      await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
+      await engine.putPage(
+        draftPageSlug,
+        {
+          title: 'Pre-fix draft page',
+          type: 'email',
+          compiled_truth: 'Draft body',
+          frontmatter: { thread_id: T_GRACE, message_id: 'm-draft-rev', labels: ['INBOX', 'DRAFT'] },
+        },
+        { sourceId: f.id },
+      );
+      await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
+      let refetchedIds: string[] = [];
+      const graceState = {
+        loop_grace_holds: {
+          [T_GRACE]: {
+            due_ms: NOW_MS - 1000,
+            slug: draftPageSlug,
+            rev: 'm-draft-rev',
+            spec: {
+              loopType: 'unanswered_outbound' as const,
+              counterpartyEmail: ALICE,
+              summary: 'Fake draft loop',
+              evidence: [{ message_id: 'm-draft-rev', quote: 'Draft?' }],
+              lastActivityMs: NOW_MS - 4 * DAY,
+              openedMs: NOW_MS - 4 * DAY,
+            },
+          },
+        },
+      };
+      const graceRes = await settleDueGraceHolds({
+        engine,
+        sourceId: f.id,
+        state: graceState,
+        log: () => {},
+        processed: new Set(),
+        now: NOW_MS,
+        refetch: async (tid) => { refetchedIds.push(tid); return 'failed'; },
+      });
+      expect(graceRes).toEqual({ opened: 0, refetched: 1, deferred: 0 });
+      expect(refetchedIds).toEqual([T_GRACE]);
+      expect(graceState.loop_grace_holds[T_GRACE]).toBeTruthy();
+
+      await disposePersistenceConsumer(engine);
+    }
+  }), 120_000);
+
+  test('discarding owner reply on promo thread (excludedMessageCount=0, tier=none) removes stale page', async () => withEnv(env, async () => {
+    for (const engine of engines) {
+      const config = { ...googleConfig, g_account: OWNER, g_services: 'gmail', g_history_days: 30, g_ingest_tiers: true };
+      const f = await source(engine, config);
+      const cfg = parseGoogleSourceConfig(config, f.dir);
+      const T_PROMO = '17ff900000000010';
+      let phase: 'with_reply' | 'reply_discarded' = 'with_reply';
+      let historyId = '2100';
+
+      const fetchImpl: typeof fetch = (async (input) => {
+        const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+        if (url.includes('/profile')) return json({ emailAddress: OWNER, historyId });
+        if (url.includes('/settings/sendAs')) return json({ sendAs: [{ sendAsEmail: OWNER, isPrimary: true }] });
+        if (url.includes('/labels')) return json({ labels: [{ id: 'CATEGORY_PROMOTIONS', name: 'CATEGORY_PROMOTIONS' }] });
+        if (url.includes('/history')) {
+          return json({
+            historyId,
+            history: phase === 'reply_discarded' ? [{ id: '2105', messagesDeleted: [{ message: { id: '18ff900000000012', threadId: T_PROMO } }] }] : [],
+          });
+        }
+        if (url.includes('/messages?')) {
+          return json({ messages: [{ id: '18ff900000000011', threadId: T_PROMO }, { id: '18ff900000000012', threadId: T_PROMO }] });
+        }
+        if (url.includes(`/threads/${T_PROMO}`)) {
+          const messages = [
+            rawMsg({ id: '18ff900000000011', threadId: T_PROMO, from: 'deals@promo-shop.example.invalid', to: OWNER, subject: 'Spring Sale', body: 'Big sale this week.', ms: NOW_MS - 3 * DAY, labelIds: ['INBOX', 'CATEGORY_PROMOTIONS'] }),
+          ];
+          if (phase === 'with_reply') {
+            messages.push(rawMsg({ id: '18ff900000000012', threadId: T_PROMO, from: OWNER, to: 'deals@promo-shop.example.invalid', subject: 'Re: Spring Sale', body: 'Can I get a coupon?', ms: NOW_MS - 2 * DAY, labelIds: ['SENT'] }));
+          }
+          return json({ id: T_PROMO, messages });
+        }
+        return json({ error: { message: `unexpected: ${url}` } }, 404);
+      }) as typeof fetch;
+
+      await runGoogleSync(engine, f.id, cfg, options, withGoogleAccount(fetchImpl, OWNER));
+      const beforePages = await engine.executeRaw<{ slug: string }>(
+        "SELECT slug FROM pages WHERE source_id = $1 AND deleted_at IS NULL AND frontmatter->>'thread_id' = $2",
+        [f.id, T_PROMO],
+      );
+      expect(beforePages).toHaveLength(1);
+
+      phase = 'reply_discarded';
+      historyId = '2110';
       const res2 = await runGoogleSync(engine, f.id, cfg, options, withGoogleAccount(fetchImpl, OWNER));
       expect(res2.status).not.toBe('partial');
       expect(res2.deleted).toBeGreaterThanOrEqual(1);

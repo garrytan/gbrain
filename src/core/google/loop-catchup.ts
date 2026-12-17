@@ -198,7 +198,10 @@ export async function settleDueGraceHolds(ctx: {
 async function pageRevision(engine: BrainEngine, sourceId: string, slug: string): Promise<string | null | undefined> {
   const page = await engine.getPage(slug, { sourceId });
   if (!page) return undefined;
-  const id = (page.frontmatter as Record<string, unknown> | undefined)?.message_id;
+  const fm = page.frontmatter as Record<string, unknown> | undefined;
+  const labels = Array.isArray(fm?.labels) ? fm.labels : [];
+  if (labels.some((l) => l === 'DRAFT' || l === 'TRASH' || l === 'SPAM')) return undefined;
+  const id = fm?.message_id;
   return typeof id === 'string' ? id : null;
 }
 

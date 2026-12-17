@@ -150,6 +150,15 @@ export async function closeOpenLoop(
  * loop an unmute queued for re-check closes the same way: the thread's turn
  * flipped, so the owner answered it.
  */
+async function runThreadLoopUpdate(
+  engine: BrainEngine,
+  sql: string,
+  params: unknown[],
+): Promise<number> {
+  const rows = await engine.executeRaw<{ id: number }>(sql, params);
+  return rows.length;
+}
+
 export async function closeThreadLoops(
   engine: BrainEngine,
   sourceId: string,
@@ -160,32 +169,24 @@ export async function closeThreadLoops(
     status?: 'done' | 'dropped';
     includeMuteRecheck?: boolean;
     rewindActivityForReopen?: boolean;
-    onlyReplyClosed?: boolean;
-    rewindBeforeIso?: string | null;
+    detectors?: Array<'deterministic_thread' | 'llm_extract'>;
   },
 ): Promise<number> {
   const status = opts?.status ?? 'done';
   const includeMuteRecheck = opts?.includeMuteRecheck ?? true;
   const rewind = opts?.rewindActivityForReopen ?? false;
-  const onlyReplyClosed = opts?.onlyReplyClosed ?? false;
-  const rewindBeforeIso = opts?.rewindBeforeIso ?? null;
-  const rows = await engine.executeRaw<{ id: number }>(
+  const detectors = (opts?.detectors && opts.detectors.length > 0 ? opts.detectors : ['deterministic_thread']).join(',');
+  return runThreadLoopUpdate(
+    engine,
     `UPDATE open_loops
-       SET status = CASE WHEN $8::boolean THEN status ELSE $5 END,
-           closed_at = CASE WHEN $8::boolean THEN closed_at ELSE now() END,
-           closed_by = CASE WHEN $8::boolean THEN closed_by ELSE $1 END,
-           last_activity_at = CASE
-             WHEN $7::boolean AND $9::timestamptz IS NOT NULL THEN LEAST(last_activity_at, $9::timestamptz) - interval '1 millisecond'
-             WHEN $7::boolean THEN last_activity_at - interval '1 millisecond'
-             ELSE last_activity_at
-           END,
+       SET status = $5,
+           closed_at = now(),
+           closed_by = $1,
+           last_activity_at = CASE WHEN $7::boolean THEN last_activity_at - interval '1 millisecond' ELSE last_activity_at END,
            updated_at = now()
      WHERE source_id = $2 AND thread_id = $3
-       AND (
-         ($8::boolean AND status = 'done' AND closed_by = 'reply_detected')
-         OR (NOT $8::boolean AND (status = 'open' OR ($6::boolean AND closed_by = '${MUTE_RECHECK}')))
-       )
-       AND detector = 'deterministic_thread'
+       AND (status = 'open' OR ($6::boolean AND closed_by = '${MUTE_RECHECK}'))
+       AND detector = ANY(string_to_array($8, ','))
        AND ($4::text IS NULL OR loop_type = ANY(string_to_array($4, ',')))
      RETURNING id`,
     [
@@ -196,16 +197,15 @@ export async function closeThreadLoops(
       status,
       includeMuteRecheck,
       rewind,
-      onlyReplyClosed,
-      rewindBeforeIso,
+      detectors,
     ],
   );
-  return rows.length;
 }
 
 /**
- * Drop open deterministic thread loops and settle any pending mute re-check
- * when a fetched Gmail thread holds only excluded messages (DRAFT/TRASH/SPAM).
+ * Drop open automatic thread loops (`deterministic_thread` and `llm_extract`,
+ * leaving `manual` rows untouched) and settle any pending mute re-check when a
+ * fetched Gmail thread no longer renders or holds only excluded messages.
  */
 export async function dropExcludedThreadLoops(
   engine: BrainEngine,
@@ -216,16 +216,17 @@ export async function dropExcludedThreadLoops(
     status: 'dropped',
     includeMuteRecheck: false,
     rewindActivityForReopen: true,
+    detectors: ['deterministic_thread', 'llm_extract'],
   });
   await settleMuteRecheck(engine, sourceId, threadId);
   return dropped;
 }
 
 /**
- * Rewind `last_activity_at` on `reply_detected` auto-closed deterministic loops
- * when an excluded message (DRAFT/TRASH/SPAM) was filtered from the thread so
- * `upsertOpenLoop` can reopen the invalidated auto-closure without touching
- * manual closes or mutes.
+ * Rewind `last_activity_at` on a `reply_detected` auto-closed deterministic loop
+ * via the unique `(source_id, dedup_key)` index so `upsertOpenLoop` can reopen
+ * an invalidated auto-closure (e.g. a discarded draft or trashed reply) without
+ * touching manual closes or mutes.
  */
 export async function rewindReplyClosedThreadLoop(
   engine: BrainEngine,
@@ -234,12 +235,19 @@ export async function rewindReplyClosedThreadLoop(
   loopType: LoopType,
   incomingActivityIso: string,
 ): Promise<number> {
-  return closeThreadLoops(engine, sourceId, threadId, 'reply_detected', [loopType], {
-    includeMuteRecheck: false,
-    rewindActivityForReopen: true,
-    onlyReplyClosed: true,
-    rewindBeforeIso: incomingActivityIso,
-  });
+  return runThreadLoopUpdate(
+    engine,
+    `UPDATE open_loops
+       SET last_activity_at = LEAST(last_activity_at, $3::timestamptz) - interval '1 millisecond',
+           updated_at = now()
+     WHERE source_id = $1
+       AND dedup_key = $2
+       AND status = 'done'
+       AND closed_by = 'reply_detected'
+       AND detector = 'deterministic_thread'
+     RETURNING id`,
+    [sourceId, `thread:${threadId}:${loopType}`, incomingActivityIso],
+  );
 }
 
 export interface ListLoopsOpts {

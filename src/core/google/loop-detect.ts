@@ -342,9 +342,6 @@ export async function applyThreadLoopVerdict(
   const verdict = withLabelExclusion(detectThreadLoop(thread, myAddresses, now, suppressions, policy), exclusion,
     thread.messages.filter((m) => !isExcludedGmailMessage(m.labelIds)).flatMap((m) => m.labelIds));
 
-  const hasExcluded =
-    (thread.excludedMessageCount ?? 0) > 0 || thread.messages.some((m) => isExcludedGmailMessage(m.labelIds));
-
   const desired = new Set(verdict.open.map((s) => s.loopType));
   const toClose = verdict.close.filter((t) => !desired.has(t));
   if (toClose.length > 0) {
@@ -352,12 +349,10 @@ export async function applyThreadLoopVerdict(
   }
 
   for (const spec of verdict.open) {
-    if (hasExcluded) {
-      await rewindReplyClosedThreadLoop(engine, sourceId, thread.threadId, spec.loopType, new Date(spec.lastActivityMs).toISOString());
-    }
+    await rewindReplyClosedThreadLoop(engine, sourceId, thread.threadId, spec.loopType, new Date(spec.lastActivityMs).toISOString());
     await upsertThreadLoop(engine, sourceId, thread.threadId, spec, pageSlug);
   }
-  if (hasExcluded && verdict.held) {
+  if (verdict.held) {
     await rewindReplyClosedThreadLoop(
       engine,
       sourceId,
