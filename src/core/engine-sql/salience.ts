@@ -397,7 +397,7 @@ export async function findAnomalies(exec: LegacyUnscopedRead, opts: AnomaliesOpt
       ),
       touched AS (
         SELECT t.tag,
-               date_trunc('day', p.updated_at)::date AS day,
+               (p.updated_at AT TIME ZONE 'UTC')::date AS day,
                COUNT(DISTINCT p.id) AS cnt
           FROM tags t JOIN pages p ON p.id = t.page_id
          WHERE p.updated_at >= ${baselineStart.toISOString()}::timestamptz
@@ -426,7 +426,7 @@ export async function findAnomalies(exec: LegacyUnscopedRead, opts: AnomaliesOpt
       ),
       touched AS (
         SELECT p.type,
-               date_trunc('day', p.updated_at)::date AS day,
+               (p.updated_at AT TIME ZONE 'UTC')::date AS day,
                COUNT(DISTINCT p.id) AS cnt
           FROM pages p
          WHERE p.updated_at >= ${baselineStart.toISOString()}::timestamptz
@@ -445,7 +445,7 @@ export async function findAnomalies(exec: LegacyUnscopedRead, opts: AnomaliesOpt
              COUNT(DISTINCT p.id)::int AS count,
              array_agg(DISTINCT p.slug) AS slugs
         FROM tags t JOIN pages p ON p.id = t.page_id
-       WHERE p.updated_at >= ${sinceIso}::timestamptz
+       WHERE p.updated_at >= ${sinceDate.toISOString()}::timestamptz
          AND p.updated_at <  ${sinceEnd.toISOString()}::timestamptz
          ${sourceCondition} ${readCondition}
        GROUP BY 1
@@ -455,7 +455,7 @@ export async function findAnomalies(exec: LegacyUnscopedRead, opts: AnomaliesOpt
              COUNT(DISTINCT p.id)::int AS count,
              array_agg(DISTINCT p.slug) AS slugs
         FROM pages p
-       WHERE p.updated_at >= ${sinceIso}::timestamptz
+       WHERE p.updated_at >= ${sinceDate.toISOString()}::timestamptz
          AND p.updated_at <  ${sinceEnd.toISOString()}::timestamptz
          ${sourceCondition} ${readCondition}
        GROUP BY 1
