@@ -97,6 +97,33 @@ async function dbDeadlockCount(admin: ReturnType<typeof postgres>, dbName: strin
   return Number(row?.deadlocks ?? 0);
 }
 
+async function withTableLock<T>(
+  url: string,
+  lockSql: string,
+  fn: () => Promise<T>,
+): Promise<T> {
+  const holder = postgres(url, { max: 1, prepare: false, onnotice: () => {} });
+  const locked = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const held = holder.begin(async tx => {
+    await tx.unsafe("SET LOCAL lock_timeout = '10s'");
+    await tx.unsafe("SET LOCAL idle_in_transaction_session_timeout = '30s'");
+    await tx.unsafe(lockSql);
+    locked.resolve();
+    await release.promise;
+  }).catch(err => {
+    locked.reject(err);
+  });
+  try {
+    await locked.promise;
+    return await fn();
+  } finally {
+    release.resolve();
+    await held;
+    await holder.end({ timeout: 5 }).catch(() => {});
+  }
+}
+
 describe.skipIf(!available)('parameterized multi-process PG16 + PgBouncer topology regression', () => {
   let home = '';
   let database = '';
@@ -356,21 +383,15 @@ describe.skipIf(!available)('parameterized multi-process PG16 + PgBouncer topolo
     // Confirm warm fast-path skips DDL behind a SHARE lock on pages.
     const fp = await ctrl.getConfig(SCHEMA_REPLAY_FINGERPRINT_KEY);
     expect(fp).toMatch(/^[a-f0-9]{64}$/);
-    const lockHolder = postgres(directDbUrl, { max: 1, prepare: false, onnotice: () => {} });
-    try {
-      await lockHolder.unsafe('BEGIN');
-      await lockHolder.unsafe('LOCK TABLE pages IN SHARE MODE');
-      await withEnv({
+    await withTableLock(directDbUrl, 'LOCK TABLE pages IN SHARE MODE', () =>
+      withEnv({
         GBRAIN_DIRECT_DATABASE_URL: directDbUrl,
         GBRAIN_DIRECT_POOL_SIZE: String(profile.directPoolMax),
         GBRAIN_SCHEMA_LOCK_TIMEOUT_SECONDS: '1',
       }, async () => {
         await db.initSchema({ ifNeeded: true });
-      });
-    } finally {
-      await lockHolder.unsafe('ROLLBACK').catch(() => {});
-      await lockHolder.end({ timeout: 5 }).catch(() => {});
-    }
+      }),
+    );
 
     // Spawn process-isolated background indexing worker(s) writing through PgBouncer.
     const workerProcs: Array<{
@@ -588,44 +609,43 @@ describe.skipIf(!available)('parameterized multi-process PG16 + PgBouncer topolo
   test('genuine PG16 SQLSTATE 57014 timeouts through PgBouncer degrade honestly without hard search failures', async () => {
     const db = searchEngine!;
     const ctrl = controlEngine!;
-    const locker = postgres(directDbUrl, { max: 1, prepare: false, onnotice: () => {} });
     const observed: SearchOutcomeRecord[] = [];
 
     // Part A: genuine PG16 57014 through PgBouncer transaction pooler on keyword search and recall.
+    // Lock chunk_fts (the active Postgres keyword projection) rather than content_chunks so
+    // response-meta projection readiness probes on content_chunks never stall behind an
+    // unbounded lock wait when a concurrent write XID makes the readiness cache non-quiescent.
     await ctrl.setConfig('embedding.enabled', 'false');
     try {
-      await locker.unsafe('BEGIN');
-      await locker.unsafe('LOCK TABLE content_chunks, chunk_fts IN ACCESS EXCLUSIVE MODE');
+      await withTableLock(directDbUrl, 'LOCK TABLE chunk_fts IN ACCESS EXCLUSIVE MODE', () =>
+        withEnv({ GBRAIN_BACKUP_CHECK: '0' }, () =>
+          withSearchOutcomeObserver(rec => observed.push(rec), async () => {
+            const kwRes = await dispatchToolCall(
+              db,
+              'search',
+              { query: TIMEOUT_PROBE_TOKEN, match: 'keyword', limit: 5, source_id: sourceIds[0] },
+              { config: { engine: 'postgres' }, remote: true, sourceId: sourceIds[0] },
+            );
+            expect(kwRes.isError).toBeUndefined();
+            const kwMeta = kwRes._meta as { retrieval?: { degraded?: unknown[] }; degraded?: { reasons: string[] } };
+            expect(kwMeta.retrieval?.degraded).toContainEqual({ stage: 'keyword_arm_failed', reason: 'timeout' });
+            expect(kwMeta.degraded?.reasons).toContain('keyword_arm_failed');
 
-      await withEnv({ GBRAIN_BACKUP_CHECK: '0' }, () =>
-        withSearchOutcomeObserver(rec => observed.push(rec), async () => {
-          const kwRes = await dispatchToolCall(
-            db,
-            'search',
-            { query: TIMEOUT_PROBE_TOKEN, match: 'keyword', limit: 5, source_id: sourceIds[0] },
-            { config: { engine: 'postgres' }, remote: true, sourceId: sourceIds[0] },
-          );
-          expect(kwRes.isError).toBeUndefined();
-          const kwMeta = kwRes._meta as { retrieval?: { degraded?: unknown[] }; degraded?: { reasons: string[] } };
-          expect(kwMeta.retrieval?.degraded).toContainEqual({ stage: 'keyword_arm_failed', reason: 'timeout' });
-          expect(kwMeta.degraded?.reasons).toContain('keyword_arm_failed');
-
-          const recallRes = await dispatchToolCall(
-            db,
-            'recall',
-            { query: `"${TIMEOUT_PROBE_TOKEN}" -obsolete`, source_id: sourceIds[0] },
-            { config: { engine: 'postgres' }, remote: true, sourceId: sourceIds[0] },
-          );
-          expect(recallRes.isError).toBeUndefined();
-          const recallText = recallRes.content.map(c => ('text' in c ? c.text : '')).join('\n');
-          expect(recallText).toContain(TIMEOUT_PROBE_TOKEN);
-          const recallMeta = recallRes._meta as { retrieval?: { degraded?: unknown[] }; degraded?: { reasons: string[] } };
-          expect(recallMeta.retrieval?.degraded).toContainEqual({ stage: 'keyword_arm_failed', reason: 'timeout' });
-        }),
+            const recallRes = await dispatchToolCall(
+              db,
+              'recall',
+              { query: `"${TIMEOUT_PROBE_TOKEN}" -obsolete`, source_id: sourceIds[0] },
+              { config: { engine: 'postgres' }, remote: true, sourceId: sourceIds[0] },
+            );
+            expect(recallRes.isError).toBeUndefined();
+            const recallText = recallRes.content.map(c => ('text' in c ? c.text : '')).join('\n');
+            expect(recallText).toContain(TIMEOUT_PROBE_TOKEN);
+            const recallMeta = recallRes._meta as { retrieval?: { degraded?: unknown[] }; degraded?: { reasons: string[] } };
+            expect(recallMeta.retrieval?.degraded).toContainEqual({ stage: 'keyword_arm_failed', reason: 'timeout' });
+          }),
+        ),
       );
     } finally {
-      await locker.unsafe('ROLLBACK').catch(() => {});
-      await locker.end({ timeout: 5 }).catch(() => {});
       await ctrl.setConfig('embedding.enabled', 'true');
     }
 
