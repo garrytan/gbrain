@@ -543,7 +543,13 @@ export function forwardReadOnlySymbols(target: object, getLive: () => BrainEngin
 }
 
 export function unwrapReadOnlyEngine(engine: BrainEngine): BrainEngine {
-  return ((engine as unknown as Record<symbol, BrainEngine | undefined>)[READ_ONLY_UNWRAP]) ?? engine;
+  let cur = engine;
+  for (let i = 0; i < 8; i++) {
+    const next = (cur as unknown as Record<symbol, BrainEngine | undefined>)[READ_ONLY_UNWRAP];
+    if (!next || next === cur) break;
+    cur = next;
+  }
+  return cur;
 }
 
 function fail(
@@ -652,7 +658,7 @@ export function createReadOnlyEngine(
   const proxy = new Proxy(engine, {
     get(target, prop) {
       if (prop === READ_ONLY_MARKER) return true;
-      if (prop === READ_ONLY_UNWRAP) return base;
+      if (prop === READ_ONLY_UNWRAP) return unwrapReadOnlyEngine(base);
       if (prop === READ_ONLY_REWRAP) return (inner: BrainEngine) => createReadOnlyEngine(inner, meta.reason, meta.opts);
       if (prop === READ_ONLY_META) return meta;
       if (prop === READ_ONLY_ALLOW_PREVIEW_APPROVAL) return allowApproval;
@@ -773,6 +779,10 @@ export function createReadOnlyEngine(
           fn.call(target, (db: Pick<BrainEngine, 'executeRaw'>) => cb(wrapReadOnlyKeywordDb(db, reason, normalizedOpts)));
       }
 
+      const ownDesc = Object.getOwnPropertyDescriptor(target, prop);
+      if (ownDesc && !ownDesc.configurable && !ownDesc.writable && !ownDesc.get) {
+        fail(prop, reason, normalizedOpts);
+      }
       return (..._args: unknown[]) => {
         fail(prop, reason, normalizedOpts);
       };

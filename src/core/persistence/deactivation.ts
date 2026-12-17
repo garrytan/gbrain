@@ -30,6 +30,7 @@ import { NOT_PAGE_EMBEDDING_LEASE } from '../page-embedding-lease.ts';
 import { existsSync, lstatSync, readFileSync, readdirSync, unlinkSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import type { BrainEngine } from '../engine.ts';
+import { isReadOnlyEngine } from '../read-only-engine.ts';
 import { configDir } from '../config.ts';
 import { opError, OperationError } from '../ops/contract.ts';
 import { readFix } from '../ops/op-fix.ts';
@@ -357,6 +358,7 @@ function readJson(path: string): Record<string, unknown> | null {
  */
 export async function cleanupRetiredManagedMarkers(engine: BrainEngine): Promise<LocalMarkerReport> {
   const report: LocalMarkerReport = { state: 'cleared', removed: [], pending: [] };
+  if (isReadOnlyEngine(engine)) return report;
   // An engine without raw SQL (Rust, D18) has no topology-change table, so it has no retired epoch to clean up.
   if (lacksRawSql(engine)) return report;
   const [present] = await engine.executeRaw<{ present: boolean }>("SELECT to_regclass('persistence_topology_changes') IS NOT NULL AS present");

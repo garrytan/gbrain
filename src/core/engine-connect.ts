@@ -728,7 +728,7 @@ export async function connectEngineForServe(hooks: EngineConnectHooks, opts: Eng
     } else {
       const target = guarded ?? engine;
       await recordSchemaVersionIfKnown(target);
-      await hooks.completeStartup(target, { ...opts, probeOnly: true });
+      if (readOnly) await hooks.completeStartup(target, { ...opts, probeOnly: true });
     }
   } catch (e) {
     takeStartupConfigSnapshot(engine)?.close();
