@@ -1422,3 +1422,211 @@ fn t11_pruned_index_log_rebuild_and_opportunistic_auto_compaction() {
     drop(st2);
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn t12_capy_r1_yaml_privacy_remote_private_term_and_partial_log_recovery() {
+    // 1. Quoted & commented YAML privacy metadata MUST fail closed (never publish as public_world)
+    let dir_p = temp_dir("capy-r1-privacy");
+    let src_p = temp_dir("capy-r1-privacy-src");
+    let (_stp, idxp) = open_pair(
+        &dir_p,
+        IndexOptions {
+            compaction_mode: CompactionMode::Manual,
+            ..IndexOptions::default()
+        },
+    );
+    fs::write(
+        src_p.join("quoted-vis.md"),
+        "---\ntitle: \"Secret Quoted\"\nvisibility: \"private\"\n---\n# Secret\nquotedvissecreta\n",
+    )
+    .unwrap();
+    fs::write(
+        src_p.join("comment-vis.md"),
+        "---\nvisibility: private # confidential\n---\n# Commented\ncommentvissecretb\n",
+    )
+    .unwrap();
+    fs::write(
+        src_p.join("quoted-bool.md"),
+        "---\nprivate: \"true\" # restricted\n---\n# Bool\nquotedboolsecretc\n",
+    )
+    .unwrap();
+    fs::write(
+        src_p.join("unknown-vis.md"),
+        "---\nvisibility: team-only\n---\n# Unknown\nunknownvissecretd\n",
+    )
+    .unwrap();
+    fs::write(
+        src_p.join("explicit-public.md"),
+        "---\nvisibility: \"public\" # safe\n---\n# Public\nexplicitpubtokene\n",
+    )
+    .unwrap();
+    ingest_markdown_dir(
+        &idxp,
+        &src_p,
+        &IngestOptions::new(ns("sec"), txt("r1-priv")),
+    )
+    .expect("ingest privacy docs");
+    idxp.compact().expect("compact privacy");
+
+    let unauth_bob = remote_scope(WireCallerAccess {
+        identity: vec![Principal::parse_strict("member:bob").unwrap()],
+        ..WireCallerAccess::default()
+    });
+    for secret_tok in [
+        "quotedvissecreta",
+        "commentvissecretb",
+        "quotedboolsecretc",
+        "unknownvissecretd",
+    ] {
+        assert_eq!(
+            idxp.search(&SearchRequest::bm25(secret_tok, 5), &unauth_bob)
+                .unwrap()
+                .hits
+                .len(),
+            0,
+            "private doc leaked to unauthenticated remote caller for {secret_tok}"
+        );
+    }
+    assert_eq!(
+        idxp.search(&SearchRequest::bm25("explicitpubtokene", 5), &unauth_bob)
+            .unwrap()
+            .hits
+            .len(),
+        1
+    );
+
+    // 2. Authorized remote caller MUST find private-only terms (df_public == 0) in OR and AND modes,
+    //    with score strictly invariant to adding other private docs containing the same term.
+    let auth_alice = remote_scope(WireCallerAccess {
+        identity: vec![Principal::parse_strict("member:alice").unwrap()],
+        private_readable_sources: vec![ns("sec")],
+        ..WireCallerAccess::default()
+    });
+    let or_hit = idxp
+        .search(&SearchRequest::bm25("quotedvissecreta", 5), &auth_alice)
+        .unwrap();
+    assert_eq!(
+        or_hit.hits.len(),
+        1,
+        "authorized remote caller must retrieve private-only term in OR mode"
+    );
+    let mut and_req = SearchRequest::bm25("quotedvissecreta secret", 5);
+    and_req.match_mode = MatchMode::And;
+    let and_hit = idxp.search(&and_req, &auth_alice).unwrap();
+    assert_eq!(
+        and_hit.hits.len(),
+        1,
+        "authorized remote caller must retrieve private-only term in AND mode"
+    );
+    let score_before = or_hit.hits[0].score;
+    assert!(
+        score_before > 0.0,
+        "remote private-only term must carry strictly positive invariant BM25 IDF"
+    );
+    commit_ops(
+        &idxp,
+        "r1-priv-idf-noise",
+        (50..60_u64)
+            .map(|i| {
+                make_page_op(
+                    i,
+                    "sec",
+                    &format!("priv-extra-{i}"),
+                    "Extra Private",
+                    "quotedvissecreta unrelated private padding",
+                    priv_policy("sec"),
+                    vec![],
+                    None,
+                )
+            })
+            .collect(),
+    );
+    idxp.compact().expect("compact extra priv");
+    let after_hit = idxp
+        .search(&SearchRequest::bm25("quotedvissecreta", 20), &auth_alice)
+        .unwrap();
+    let orig_after = after_hit
+        .hits
+        .iter()
+        .find(|h| h.slug.as_str() == "quoted-vis")
+        .expect("orig private doc still ranked");
+    assert!(
+        (orig_after.score - score_before).abs() < 1e-12,
+        "remote private-only term IDF must remain invariant to private corpus size"
+    );
+
+    // 3. Missing CURRENT with non-empty post-compaction INDEX_LOG tail MUST rebuild older untouched pages
+    let dir_m = temp_dir("capy-r1-partial-log");
+    let (st_log, idx_log) = open_pair(
+        &dir_m,
+        IndexOptions {
+            compaction_mode: CompactionMode::Manual,
+            ..IndexOptions::default()
+        },
+    );
+    commit_ops(
+        &idx_log,
+        "r1-batch1",
+        vec![make_page_op(
+            1,
+            "ops",
+            "older-page",
+            "Older Page",
+            "olderprunedpagealpha durable content",
+            pub_policy("ops"),
+            vec![],
+            None,
+        )],
+    );
+    idx_log
+        .compact()
+        .expect("compact prunes epoch 1 from INDEX_LOG");
+    commit_ops(
+        &idx_log,
+        "r1-batch2",
+        vec![make_page_op(
+            2,
+            "ops",
+            "newer-page",
+            "Newer Page",
+            "newertailpagebeta uncompacted content",
+            pub_policy("ops"),
+            vec![],
+            None,
+        )],
+    );
+    let cur = current_manifest_path(&dir_m);
+    drop(idx_log);
+    drop(st_log);
+    fs::remove_file(&cur).expect("delete CURRENT while epoch-2 tail remains in INDEX_LOG");
+
+    let (stm2, idxm2) = open_pair(
+        &dir_m,
+        IndexOptions {
+            compaction_mode: CompactionMode::Manual,
+            ..IndexOptions::default()
+        },
+    );
+    let older = idxm2
+        .search(
+            &SearchRequest::bm25("olderprunedpagealpha", 5),
+            &local_scope(),
+        )
+        .unwrap();
+    assert_eq!(
+        older.hits.len(),
+        1,
+        "older page from pruned epoch must survive missing CURRENT with nonempty log tail"
+    );
+    let newer = idxm2
+        .search(&SearchRequest::bm25("newertailpagebeta", 5), &local_scope())
+        .unwrap();
+    assert_eq!(newer.hits.len(), 1);
+    assert!(idxm2.verify_integrity().is_ok());
+
+    drop(idxm2);
+    drop(stm2);
+    let _ = fs::remove_dir_all(&dir_p);
+    let _ = fs::remove_dir_all(&src_p);
+    let _ = fs::remove_dir_all(&dir_m);
+}

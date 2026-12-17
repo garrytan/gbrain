@@ -617,8 +617,32 @@ struct Frontmatter {
     owner_only: bool,
 }
 
-fn unquote(s: &str) -> String {
-    s.trim().trim_matches(|c| c == '"' || c == '\'').to_owned()
+fn yaml_scalar(s: &str) -> String {
+    let t = s.trim();
+    if let Some(q) = t.chars().next().filter(|&c| c == '"' || c == '\'') {
+        let (mut out, mut esc, mut it) = (String::new(), false, t[1..].chars().peekable());
+        while let Some(c) = it.next() {
+            match (q, esc, c) {
+                ('"', true, _) => {
+                    out.push(c);
+                    esc = false;
+                }
+                ('"', false, '\\') => esc = true,
+                ('\'', _, '\'') if it.peek() == Some(&'\'') => {
+                    out.push('\'');
+                    it.next();
+                }
+                (_, _, ch) if ch == q => break,
+                _ => out.push(c),
+            }
+        }
+        return out.trim().to_owned();
+    }
+    let b = t.as_bytes();
+    let end = (0..b.len())
+        .find(|&i| b[i] == b'#' && (i == 0 || b[i - 1].is_ascii_whitespace()))
+        .unwrap_or(b.len());
+    t[..end].trim().to_owned()
 }
 
 fn split_frontmatter(body: &str) -> (Option<Frontmatter>, &str) {
@@ -635,7 +659,7 @@ fn split_frontmatter(body: &str) -> (Option<Frontmatter>, &str) {
         }
         if in_aliases {
             if let Some(item) = tr.strip_prefix("- ") {
-                let c = unquote(item);
+                let c = yaml_scalar(item);
                 if !c.is_empty() {
                     fm.aliases.push(c);
                 }
@@ -646,20 +670,23 @@ fn split_frontmatter(body: &str) -> (Option<Frontmatter>, &str) {
         let Some((k, v)) = tr.split_once(':') else {
             continue;
         };
-        let (val, low) = (v.trim(), v.trim().to_ascii_lowercase());
+        let val = yaml_scalar(v);
+        let low = val.to_ascii_lowercase();
+        let flag = !matches!(low.as_str(), "" | "false" | "no" | "0" | "off");
         match k.trim().to_ascii_lowercase().as_str() {
-            "title" if !val.is_empty() => fm.title = Some(unquote(val)),
-            "type" if !val.is_empty() => fm.page_type = Some(unquote(val)),
-            "private" => fm.is_private = matches!(low.as_str(), "true" | "yes" | "1"),
-            "owner_only" => fm.owner_only = matches!(low.as_str(), "true" | "yes" | "1"),
-            "visibility" if matches!(low.as_str(), "private" | "owner" | "owner_only") => {
+            "title" if !val.is_empty() => fm.title = Some(val),
+            "type" if !val.is_empty() => fm.page_type = Some(val),
+            "private" => fm.is_private = flag,
+            "owner_only" => fm.owner_only = flag,
+            "visibility" if !low.is_empty() && low != "public" => {
                 fm.is_private = true;
+                fm.owner_only |= matches!(low.as_str(), "owner" | "owner_only");
             }
             "aliases" if val.is_empty() => in_aliases = true,
             "aliases" => fm.aliases.extend(
-                val.trim_matches(|c| c == '[' || c == ']')
+                val.trim_matches(['[', ']'])
                     .split(',')
-                    .map(unquote)
+                    .map(yaml_scalar)
                     .filter(|c| !c.is_empty()),
             ),
             _ => {}

@@ -252,8 +252,13 @@ impl LexicalIndex {
             .into_iter()
             .map(Arc::new)
             .collect();
-        let need_cold_build =
-            base.is_none() && corrupt.is_none() && ep > 0 && micro.is_empty() && !acls.is_empty();
+        let need_cold_build = base.is_none() && corrupt.is_none() && ep > 0 && {
+            let cov: HashSet<u32> = micro
+                .iter()
+                .flat_map(|d| d.upserted_pages.iter().map(|p| p.dense_slot))
+                .collect();
+            acls.iter().any(|(s, m)| !m.deleted && !cov.contains(s))
+        };
         let initial = assemble_bundle(ep, base, micro, Arc::new(acls), Arc::new(pols))?;
         drop(rx);
         let core = Arc::new(EngineCore {
@@ -639,33 +644,29 @@ fn assemble_bundle(
     policy_sets: Arc<HashMap<AclRef, PolicyKey>>,
 ) -> Res<SnapshotBundle> {
     let (base_manifest, base_seg) = base.map_or((None, None), |(m, s)| (Some(m), Some(s)));
-    let base_epoch = base_seg.as_ref().map_or(0, |s| s.header.epoch);
-    let pending_index_log_chunks = micro_segs.iter().map(|m| m.chunk_count).sum();
-    let pending_index_log_bytes = micro_segs.iter().map(|m| m.approx_log_bytes).sum();
-    let mut tomb: HashSet<u32> = micro_segs
+    let tomb: HashSet<u32> = micro_segs
         .iter()
         .flat_map(|m| m.mutated_slots.iter().copied())
+        .chain(
+            live_page_acls
+                .iter()
+                .filter(|(_, m)| m.deleted)
+                .map(|(&s, _)| s),
+        )
         .collect();
-    tomb.extend(
-        live_page_acls
-            .iter()
-            .filter(|(_, m)| m.deleted)
-            .map(|(&s, _)| s),
-    );
     let tombstones = Arc::new(BaseTombstoneStats::compute(base_seg.as_deref(), tomb)?);
-    let micro_overlay = Arc::new(MicroOverlay::from_deltas(&micro_segs));
     Ok(SnapshotBundle {
         epoch,
-        base_epoch,
+        base_epoch: base_seg.as_ref().map_or(0, |s| s.header.epoch),
         base_seg,
         base_manifest,
+        pending_index_log_chunks: micro_segs.iter().map(|m| m.chunk_count).sum(),
+        pending_index_log_bytes: micro_segs.iter().map(|m| m.approx_log_bytes).sum(),
+        micro_overlay: Arc::new(MicroOverlay::from_deltas(&micro_segs)),
         micro_segs,
-        micro_overlay,
         tombstones,
         live_page_acls,
         policy_sets,
-        pending_index_log_chunks,
-        pending_index_log_bytes,
     })
 }
 

@@ -574,26 +574,22 @@ fn score_field(
             (Some(s), Some(m)) => count_tomb_df(s, f, m, inp.tombstones)?,
             _ => (0, 0),
         };
-        let b_df = bm.map_or(0, |m| {
-            if pub_idf {
-                m.df_public.saturating_sub(dp)
-            } else {
-                m.df_total.saturating_sub(dt)
-            }
-        });
-        let m_df = if pub_idf {
-            mf.pub_df.get(term).copied().unwrap_or(0)
-        } else {
-            mf.postings.get(term).map_or(0, |v| v.len() as u32)
-        };
-        let df = b_df.saturating_add(m_df);
-        if df == 0 {
+        let total_df = bm
+            .map_or(0, |m| m.df_total.saturating_sub(dt))
+            .saturating_add(mf.postings.get(term).map_or(0, |v| v.len() as u32));
+        if total_df == 0 {
             if is_and {
                 return Ok((Vec::new(), 0));
             }
             continue;
         }
-        specs.push((term.as_str(), bm, bm25_idf(n_docs, f64::from(df))));
+        let df = if pub_idf {
+            bm.map_or(0, |m| m.df_public.saturating_sub(dp))
+                .saturating_add(mf.pub_df.get(term).copied().unwrap_or(0))
+        } else {
+            total_df
+        };
+        specs.push((term.as_str(), bm, bm25_idf(n_docs, f64::from(df.max(1)))));
     }
     if specs.is_empty() {
         return Ok((Vec::new(), 0));
@@ -753,19 +749,15 @@ pub(crate) fn execute_pinned_search(inp: PinnedSearchInput<'_>) -> Res<SearchRes
         (0_u64, 0_u64),
     );
     let hyd_chunk = |cid: u64, slot: u32, counts: &mut (u64, u64)| -> Res<(Option<u16>, String)> {
-        let Some(cg) = ch_t.get(cid)? else {
+        let (Some(cg), Some(bg)) = (ch_t.get(cid)?, bod_t.get(slot)?) else {
             return Ok((None, String::new()));
         };
         let cr = ChunkRow::decode(cg.value())?;
         if cr.dense_slot != slot {
             return Ok((None, String::new()));
         }
-        let Some(bg) = bod_t.get(slot)? else {
-            return Ok((None, String::new()));
-        };
-        counts.0 += 1;
         let (txt, n_sec) = hydrate_body_range(bg.value(), cr.byte_start, cr.byte_end)?;
-        counts.1 += n_sec as u64;
+        (counts.0, counts.1) = (counts.0 + 1, counts.1 + n_sec as u64);
         Ok((Some(cr.section_id), txt))
     };
     let (mut fused, mut slots_seen, mut direct, mut b_rk, mut p_rk) = (
@@ -781,11 +773,9 @@ pub(crate) fn execute_pinned_search(inp: PinnedSearchInput<'_>) -> Res<SearchRes
         }
         let need_hyd = (!phrases.is_empty() && (!hybrid || idx < MAX_PHRASE_HYD))
             || (!hybrid && inp.req.hydrate_snippets);
-        let hyd = if need_hyd {
-            Some(hyd_chunk(cid, slot, &mut counts)?)
-        } else {
-            None
-        };
+        let hyd = need_hyd
+            .then(|| hyd_chunk(cid, slot, &mut counts))
+            .transpose()?;
         let ok_p = !phrases.is_empty()
             && hyd
                 .as_ref()
@@ -794,7 +784,7 @@ pub(crate) fn execute_pinned_search(inp: PinnedSearchInput<'_>) -> Res<SearchRes
             continue;
         }
         if !hybrid {
-            let (sec, txt) = hyd.unwrap_or((None, String::new()));
+            let (sec, txt) = hyd.unwrap_or_default();
             direct.push(Fused {
                 slot,
                 cid: Some(cid),

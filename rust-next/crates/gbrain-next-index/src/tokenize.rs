@@ -52,9 +52,7 @@ pub fn is_cjk_dominant(s: &str) -> bool {
 /// CJK-aware word count matching `src/core/cjk.ts:countCJKAwareWords`.
 pub fn count_cjk_aware_words(s: &str) -> usize {
     let (n, c, runs) = cjk_stats(s);
-    if n == 0 {
-        0
-    } else if (c as f64 / n as f64) >= CJK_DENSITY_THRESHOLD {
+    if n > 0 && (c as f64 / n as f64) >= CJK_DENSITY_THRESHOLD {
         n
     } else {
         runs
@@ -67,13 +65,8 @@ pub fn strip_korean_particle(term: &str) -> &str {
     KO_PARTICLES
         .split(' ')
         .find_map(|p| {
-            term.strip_suffix(p).map(|st| {
-                if n.saturating_sub(p.chars().count()) >= 2 {
-                    st
-                } else {
-                    term
-                }
-            })
+            term.strip_suffix(p)
+                .filter(|_| n.saturating_sub(p.chars().count()) >= 2)
         })
         .unwrap_or(term)
 }
@@ -145,20 +138,12 @@ fn is_sep(c: char) -> bool {
     matches!(c, '_' | '-' | '/' | '.' | ':')
 }
 
-fn push_cap(out: &mut Vec<String>, tok: String) {
-    if tok.is_empty() {
-        return;
+fn push_cap(out: &mut Vec<String>, mut tok: String) {
+    if tok.len() > MAX_TOKEN_BYTES {
+        tok.truncate(tok.floor_char_boundary(MAX_TOKEN_BYTES));
     }
-    if tok.len() <= MAX_TOKEN_BYTES {
+    if !tok.is_empty() {
         out.push(tok);
-        return;
-    }
-    let mut end = MAX_TOKEN_BYTES;
-    while end > 0 && !tok.is_char_boundary(end) {
-        end -= 1;
-    }
-    if end > 0 {
-        out.push(tok[..end].to_owned());
     }
 }
 
@@ -204,23 +189,19 @@ fn emit_span(span: &str, out: &mut Vec<String>) {
     }
     let (whole, mut buf) = (to_lower(trimmed), Vec::with_capacity(8));
     push_cap(&mut buf, whole.clone());
-    if trimmed.chars().any(is_sep) {
-        if let Some((_, base)) = whole.rsplit_once('/')
-            && !base.is_empty()
-            && base != whole
-            && base.contains('.')
-        {
-            push_cap(&mut buf, base.to_owned());
+    if let Some((_, base)) = whole.rsplit_once('/')
+        && !base.is_empty()
+        && base != whole
+        && base.contains('.')
+    {
+        push_cap(&mut buf, base.to_owned());
+    }
+    for seg in trimmed.split(is_sep).filter(|s| !s.is_empty()) {
+        let sl = to_lower(seg);
+        if sl != whole {
+            push_cap(&mut buf, sl);
         }
-        for seg in trimmed.split(is_sep).filter(|s| !s.is_empty()) {
-            let sl = to_lower(seg);
-            if sl != whole {
-                push_cap(&mut buf, sl);
-            }
-            split_camel(seg, &mut buf);
-        }
-    } else {
-        split_camel(trimmed, &mut buf);
+        split_camel(seg, &mut buf);
     }
     let base = out.len();
     for t in buf {
