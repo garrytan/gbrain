@@ -1686,4 +1686,124 @@ describe('GST-6937 Arm 2 general first-loss regression suite', () => {
     });
     expect(graph.promotions.map((p) => p.edge.by_slug)).toContain('ops/buried-canon');
   });
+
+  test('26. Pass p10 + COO scope-lock invariants: local keyword quarantine/deleted-origin fence, 65 superseded echoes BFS cap, rerankHeadCount short head, and same-entity distinct-fact survival', async () => {
+    const { assembleRerankPool } = await import('../src/core/search/hybrid/rank.ts');
+    // Part A: unrestricted local stampKeywordSupersession ignores quarantined bridge and soft-deleted origin
+    await putSealedPage('ops/kw-q-old', 'KW Q Old', 'Unique kwquar771 active runbook.', { date: '2026-01-01T00:00:00Z' });
+    await putSealedPage('ops/kw-q-quar', 'KW Q Quar', 'Quarantined bridge.', { date: '2026-01-02T00:00:00Z' });
+    await engine.executeRaw(`UPDATE pages SET frontmatter = frontmatter || '{"quarantine": {"reason": "spam"}}'::jsonb WHERE slug = 'ops/kw-q-quar'`);
+    await putSealedPage('ops/kw-q-live', 'KW Q Live', 'Live leaf after quarantine.', { date: '2026-01-03T00:00:00Z' });
+    await engine.addLink('ops/kw-q-quar', 'ops/kw-q-old', '', 'supersedes', 'frontmatter', 'ops/kw-q-quar');
+    await engine.addLink('ops/kw-q-live', 'ops/kw-q-quar', '', 'supersedes', 'frontmatter', 'ops/kw-q-live');
+    const kwQ = await engine.searchKeyword('kwquar771', 5);
+    await stampKeywordSupersession(engine, kwQ, { excludePrivate: false, requireSafeChunks: false });
+    expect(kwQ[0]?.superseded).toBeUndefined();
+
+    await putSealedPage('ops/kw-orig-old', 'KW Orig Old', 'Unique kworig772 policy.', { date: '2026-01-01T00:00:00Z' });
+    await putSealedPage('ops/kw-orig-new', 'KW Orig New', 'Newer policy.', { date: '2026-01-02T00:00:00Z' });
+    await putSealedPage('ops/kw-orig-author', 'KW Orig Author', 'Deleted origin page.', { date: '2026-01-02T00:00:00Z' });
+    await engine.addLink('ops/kw-orig-new', 'ops/kw-orig-old', '', 'supersedes', 'frontmatter', 'ops/kw-orig-author');
+    await engine.deletePage('ops/kw-orig-author');
+    const kwOrig = await engine.searchKeyword('kworig772', 5);
+    await stampKeywordSupersession(engine, kwOrig, { excludePrivate: false, requireSafeChunks: false });
+    expect(kwOrig[0]?.superseded).toBeUndefined();
+
+    // Part B: 65 superseded log echoes share 1 anchor slot so MAX_VISITED_NODES=64 never trips and real anchor still promotes
+    const echo65 = Array.from({ length: 65 }, (_, i) => ({
+      page_id: 20_000 + i,
+      chunk_id: 20_000 + i,
+      chunk_index: 0,
+      chunk_source: 'compiled_truth' as const,
+      stale: false,
+      slug: `logs/sup-hb-${i + 1}`,
+      title: `Heartbeat ${i + 1}`,
+      type: 'note' as const,
+      chunk_text: `[2026-01-${String((i % 28) + 1).padStart(2, '0')}T09:00:00Z] Daily telemetry check completed with nominal latency across all shards.`,
+      score: 0.99 - i * 0.0001,
+    }));
+    const billingOld = {
+      page_id: 29_000,
+      chunk_id: 29_000,
+      chunk_index: 0,
+      chunk_source: 'compiled_truth' as const,
+      stale: false,
+      slug: 'policy/billing-v1',
+      title: 'Billing Policy v1',
+      type: 'note' as const,
+      chunk_text: 'Legacy billing policy superseded by v2.',
+      score: 0.80,
+    };
+    const g65 = await resolveSupersessionGraph({
+      results: [...echo65, billingOld],
+      promoteEnabled: true,
+      multiHop: true,
+      fetchEdges: async (ids) => {
+        const edges: SupersedingEdgeRow[] = [];
+        for (const id of ids) {
+          if (id >= 20_000 && id < 20_065) {
+            edges.push({
+              to_page_id: id,
+              from_page_id: id + 1000,
+              by_slug: `logs/sup-hb-next-${id - 20_000}`,
+              source_id: 'default',
+              link_source: 'frontmatter',
+              origin_page_id: id + 1000,
+              effective_date: '2026-02-01T00:00:00Z',
+              updated_at: '2026-02-01T00:00:00Z',
+              created_at: '2026-02-01T00:00:00Z',
+              from_trust_tier: 'owner',
+              to_trust_tier: 'owner',
+            });
+          } else if (id === 29_000) {
+            edges.push({
+              to_page_id: 29_000,
+              from_page_id: 29_001,
+              by_slug: 'policy/billing-v2',
+              source_id: 'default',
+              link_source: 'frontmatter',
+              origin_page_id: 29_001,
+              effective_date: '2026-02-05T00:00:00Z',
+              updated_at: '2026-02-05T00:00:00Z',
+              created_at: '2026-02-05T00:00:00Z',
+              from_trust_tier: 'owner',
+              to_trust_tier: 'owner',
+            });
+          }
+        }
+        return edges;
+      },
+    });
+    expect(g65.truncated).toBe(false);
+    expect(g65.promotions.map((p) => p.edge.by_slug)).toContain('policy/billing-v2');
+
+    // Part C: assembleRerankPool shrinks rerankHeadCount below topNIn when deniedPromoted leaves a short head (incl. 0)
+    const allowedRow: SearchResult = { ...billingOld, page_id: 30_001, chunk_id: 30_001, slug: 'notes/allowed', source_id: 'default' };
+    const deniedPromotedRow: SearchResult = { ...billingOld, page_id: 30_002, chunk_id: 30_002, slug: 'notes/denied', source_id: 'restricted', supersession_promoted_from: 'notes/old' };
+    const shortRes = assembleRerankPool([allowedRow, deniedPromotedRow], 10, [], [], (r) => r.source_id !== 'restricted', false);
+    expect(shortRes.rerankHeadCount).toBe(1);
+    expect(shortRes.pool.slice(0, shortRes.rerankHeadCount).some((r) => r.source_id === 'restricted')).toBe(false);
+    const allDenied = assembleRerankPool([deniedPromotedRow], 10, [], [], () => false, false);
+    expect(allDenied.rerankHeadCount).toBe(0);
+
+    // Part D: same-entity distinct non-conflicting facts survive alongside 10-repetition stale collapse + 1 linked reversal
+    for (let i = 1; i <= 10; i++) {
+      await putSealedPage(`ent/zephyr-rep-${i}`, `Zephyr Log ${i}`, `[2026-01-${String(i).padStart(2, '0')}T08:00:00Z] ZephyrCorp billing cycle is monthly at $400 per seat.`, { date: `2026-01-${String(i).padStart(2, '0')}T08:00:00Z` });
+    }
+    await putSealedPage('ent/zephyr-rev', 'Zephyr Billing Correction', 'ZephyrCorp switched to annual billing at $3200 per seat effective Feb 2026.', { date: '2026-02-01T00:00:00Z' });
+    for (let i = 1; i <= 10; i++) {
+      await engine.addLink('ent/zephyr-rev', `ent/zephyr-rep-${i}`, '', 'supersedes', 'frontmatter', 'ent/zephyr-rev');
+    }
+    await putSealedPage('ent/zephyr-region', 'Zephyr Data Residency', 'ZephyrCorp hosts production telemetry in eu-central-1 under ISO-27001 controls.', { date: '2026-01-12T00:00:00Z' });
+    await putSealedPage('ent/zephyr-sla', 'Zephyr Support SLA', 'ZephyrCorp guarantees 99.95% uptime with 15-minute incident response.', { date: '2026-01-13T00:00:00Z' });
+    const entRows = await hybridSearch(engine, 'ZephyrCorp billing residency uptime', {
+      limit: 10,
+      useCache: false,
+      supersessionPromote: true,
+      _embeddingOptedOut: true,
+    });
+    expect(entRows[0]?.slug).toBe('ent/zephyr-rev');
+    expect(entRows.some((r) => r.slug === 'ent/zephyr-region')).toBe(true);
+    expect(entRows.some((r) => r.slug === 'ent/zephyr-sla')).toBe(true);
+  });
 });

@@ -312,9 +312,9 @@ export async function resolveSupersessionGraph(
       if (!isEchoDup) {
         if (norm.length >= 20) seenTemplates.add(norm);
         uniqueTemplates++;
+        anchorIds.push(id);
+        anchorIdSet.add(id);
       }
-      anchorIds.push(id);
-      anchorIdSet.add(id);
     }
     let kwExtra = 0;
     for (const id of orderedIds) {
@@ -602,7 +602,7 @@ export async function fetchSupersedingEdgesFromEngine(
     }
     return { edges, legacyAdapter: true };
   }
-  const edges = await engine.supersedingPageEdges(pageIds, policy);
+  const edges = await engine.supersedingPageEdges(pageIds, policy ?? {});
   return { edges, legacyAdapter: false };
 }
 
@@ -970,8 +970,9 @@ export async function hydrateAndInsertPromotions(
 /**
  * A3 (`stampKeywordRows`): stamp terminal `superseded` / `superseded_by` on
  * `search(match="keyword")` and `mcp_keyword_only` rows without modifying row
- * order, scores, `totalCount`, or keyset cursors. Respects `beforeDate` and
- * `requireSafeChunks`.
+ * order, scores, `totalCount`, or keyset cursors. Matches `supersedingPageSlugs`
+ * visibility (enforcing live-page, read-policy, and `beforeDate` filters; safe-chunk
+ * fencing is enforced on chunk hydration).
  */
 export async function stampKeywordSupersession(
   engine: BrainEngine,
@@ -1076,8 +1077,7 @@ export async function readSupersessionForPostFusion(
       promoteEnabled: promoteEligible,
       multiHop: !useLegacy && !rollbackOff,
       fetchEdges: async (ids) => {
-        const edgePolicy = rollbackOff ? effectivePolicy : (effectivePolicy ?? {});
-        const { edges } = await fetchSupersedingEdgesFromEngine(engine, ids, edgePolicy);
+        const { edges } = await fetchSupersedingEdgesFromEngine(engine, ids, effectivePolicy);
         if (rollbackOff) return edges;
         // Enforce caller slug exclusions and upper temporal cutoff BEFORE graph traversal
         // so inaccessible/excluded corrections never promote, demote, or emit annotations.

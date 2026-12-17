@@ -997,7 +997,7 @@ export async function rerankAndPin(
         ? { ...gate.meta, provider_called: s1Failure !== 'no_key' }
         : gate.meta
     : undefined;
-  if (s1 && rerankerOpts.enabled) recordRerankReceipts(req.decide, query, reranked.slice(0, rerankerOpts.topNIn).filter((r) => s1Failure !== undefined || r.rerank_score !== undefined), s1Meta, s1Failure);
+  if (s1 && rerankerOpts.enabled) recordRerankReceipts(req.decide, query, reranked.slice(0, effectiveTopNIn).filter((r) => s1Failure !== undefined || r.rerank_score !== undefined), s1Meta, s1Failure);
   if (s1Shadow) await s1Shadow(reranked);
   // Fail-open keeps original `deduped` untouched; on rerank success, immediately
   // collapse multi-chunk conversation pages back to their single highest-reranked
