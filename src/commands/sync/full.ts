@@ -255,7 +255,7 @@ export async function performFullSync(
           renamed: 0,
           reason: 'unreadable_paths',
         }),
-        ...(rr.reexportFailures.length > 0 ? { reexportFailures: rr.reexportFailures } : {}),
+        ...(rr.reexportFailures.length > 0 ? { reexport_failures: rr.reexportFailures } : {}),
       }, reasons, opts.sourceId);
     }
     throw err;

@@ -476,6 +476,38 @@ function retireDbOnlyDeletes(entries: readonly SyncEntry[], retired: Set<SyncEnt
   return storageInvalidKept.length ? { storageInvalidKept } : {};
 }
 
+function loadManagedWorkingTreeManifest(
+  gitRoot: string,
+  working: boolean,
+  sourceId: string,
+  scope: string,
+  eligible: (gitPath: string) => boolean,
+  excluded: (gitPath: string) => boolean,
+  includeHidden: string[],
+): SyncManifest {
+  const { manifest, uncheckable } = buildDetachedWorkingTreeManifestWithUncheckable(gitRoot);
+  if (!working || uncheckable.length === 0) return manifest;
+  const inScope = uncheckable.filter(u => {
+    if (u.isDir) {
+      const isAncestor = u.path === '.' || u.path === '' || (!!scope && (u.path === scope || scope.startsWith(`${u.path}/`)));
+      if (isAncestor) return true;
+      if (scope && !u.path.startsWith(`${scope}/`)) return false;
+      const rel = scope ? u.path.slice(scope.length + 1) : u.path;
+      return !excluded(u.path) && !excluded(`${u.path}/`) && !isPrunedUnreadableDir(rel, includeHidden);
+    }
+    return eligible(u.path);
+  });
+  if (inScope.length === 0) return manifest;
+  const warning = formatUncheckableWarning(inScope, 'working-tree sync');
+  serr(warning);
+  throw opError(
+    'file_unreadable',
+    `Working-tree sync for source ${sourceId} stopped because ${inScope.length} path(s) could not be checked on disk.`,
+    `Restore directory/file permissions or disk access and run gbrain sync --no-pull --source ${sourceId} again. No pages were deleted.`,
+    { reason: 'permission_denied', why: warning.trim() },
+  );
+}
+
 export async function discoverManagedSync(engine: BrainEngine, opts: SyncOpts, context?: ManagedSyncContext,
   stage?: { target: string; head: string; slice?: Pick<SyncSliceCursor, 'phase' | 'after'> }, walk = false): Promise<SyncDiscovery> {
   const { binding, root, gitRoot, sourceId, incarnation, source } = context ?? await resolveManagedSyncContext(engine, opts);
@@ -492,31 +524,7 @@ export async function discoverManagedSync(engine: BrainEngine, opts: SyncOpts, c
     { commits: [target, source.last_commit], working });
   const originScope: SyncOriginScope = { sourceId, root, scope, slugMode };
   // #6729: inexact renames keep their page identity only when confirmed (an imported dirty tree reads its target side from the working tree).
-  const confirm = { sourceId, sourcePathOf: sourcePath };
-  const builtWt = company ? { manifest: { added: [], modified: [], deleted: [], renamed: [] } as SyncManifest, uncheckable: [] } : buildDetachedWorkingTreeManifestWithUncheckable(gitRoot);
-  const built: SyncManifest = builtWt.manifest;
-  if (working && builtWt.uncheckable.length > 0) {
-    const inScopeUncheckable = builtWt.uncheckable.filter(u => {
-      if (u.isDir) {
-        const isAncestor = u.path === '.' || u.path === '' || (!!scope && (u.path === scope || scope.startsWith(`${u.path}/`)));
-        if (isAncestor) return true;
-        if (scope && !u.path.startsWith(`${scope}/`)) return false;
-        const rel = scope ? u.path.slice(scope.length + 1) : u.path;
-        return !excluded(u.path) && !excluded(`${u.path}/`) && !isPrunedUnreadableDir(rel, includeHidden);
-      }
-      return eligible(u.path);
-    });
-    if (inScopeUncheckable.length > 0) {
-      const warning = formatUncheckableWarning(inScopeUncheckable, 'working-tree sync');
-      serr(warning);
-      throw opError(
-        'file_unreadable',
-        `Working-tree sync for source ${sourceId} stopped because ${inScopeUncheckable.length} path(s) could not be checked on disk.`,
-        `Restore directory/file permissions or disk access and run gbrain sync --no-pull --source ${sourceId} again. No pages were deleted.`,
-        { reason: 'permission_denied', why: warning.trim() },
-      );
-    }
-  }
+  const confirm = { sourceId, sourcePathOf: sourcePath }, built: SyncManifest = company ? { added: [], modified: [], deleted: [], renamed: [] } : loadManagedWorkingTreeManifest(gitRoot, working, sourceId, scope, eligible, excluded, includeHidden);
   const dirty = working ? await confirmRenameIdentities(engine, gitRoot, 'HEAD', null, built, confirm) : built;
   const delta = !opts.full && !walk && source.last_commit ? await confirmedSyncDelta(engine, gitRoot, source.last_commit, target, confirm) : null;
   const entries = new Map<string, SyncEntry>();
