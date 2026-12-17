@@ -49,7 +49,8 @@ import { writeLastKnown } from '../src/commands/doctor/last-known.ts';
 import { drainWakes, startWakeDrain } from '../src/core/wakeshift/drain.ts';
 import { recordSoakEvent } from '../src/core/persistence/soak-counters.ts';
 import { createFileSharedCapacityCache } from '../src/cli/capacity-shared-cache.ts';
-import { deadlineBoundEngine, RAW_ENGINE } from '../src/core/statement-deadline.ts';
+import { deadlineBoundEngine, RAW_ENGINE, withStatementDeadline } from '../src/core/statement-deadline.ts';
+import { readProjectionSnapshot } from '../src/core/page-state/projections.ts';
 import { isReadOnlyPersistenceAdmin } from '../src/core/persistence/admin-contract.ts';
 import { viewedEngine } from '../src/core/persistence/switches.ts';
 import { writerAdminTransaction } from '../src/core/engine-sql/writer-admin.ts';
@@ -931,6 +932,43 @@ for (const kind of testBackends()) {
       const deadlineWrapped = createReadOnlyEngine(deadlineBoundEngine(engine), 'test:deadline-raw');
       expect((deadlineWrapped as unknown as Record<symbol, unknown>)[RAW_ENGINE]).toBe(deadlineWrapped);
       expect(() => ((deadlineWrapped as unknown as Record<symbol, unknown>)[RAW_ENGINE] as BrainEngine).putPage('notes/escaped', { type: 'note', title: 'No', compiled_truth: 'x', timeline: '' })).toThrow(ReadOnlyEngineViolationError);
+
+      // deadlineBoundEngine(createReadOnlyEngine(pg)) preserves timeoutMs + signal on executeRaw-backed doctor reads
+      const capturedOpts: Array<{ timeoutMs?: number; signal?: AbortSignal } | undefined> = [];
+      const fakePg = {
+        kind: 'postgres',
+        async executeRaw(_sql: string, _params?: unknown[], opts?: { timeoutMs?: number; signal?: AbortSignal }) {
+          capturedOpts.push(opts);
+          return [];
+        },
+        async readDoctorSources(this: { executeRaw: (s: string, p?: unknown[], o?: { timeoutMs?: number; signal?: AbortSignal }) => Promise<unknown[]> }) {
+          return this.executeRaw('SELECT id FROM sources');
+        },
+      } as unknown as BrainEngine;
+      const roFakePg = createReadOnlyEngine(fakePg, 'test:pg-deadline');
+      const boundRoPg = deadlineBoundEngine(roFakePg);
+      expect(isReadOnlyEngine(boundRoPg)).toBe(true);
+      expect(deadlineBoundEngine(roFakePg)).toBe(boundRoPg);
+      await withStatementDeadline({ startedAt: Date.now(), deadlineAt: Date.now() + 5000, expired: false }, async () => {
+        await boundRoPg.readDoctorSources('guest_marked_ids');
+      });
+      expect(capturedOpts.length).toBe(1);
+      expect(typeof capturedOpts[0]?.timeoutMs).toBe('number');
+      expect(capturedOpts[0]?.signal).toBeDefined();
+      expect(() => boundRoPg.putPage('notes/nope', { type: 'note', title: 'No', compiled_truth: 'x', timeline: '' })).toThrow(ReadOnlyEngineViolationError);
+
+      // readProjectionSnapshot on a read-only RustEngine skips beginSnapshotRead (which RustEngine does not implement)
+      let rustSnapCalled = false;
+      const fakeRust = {
+        kind: 'rust',
+        async beginSnapshotRead() { throw new Error('engine_capability_missing'); },
+        async lockPageKeys() { throw new Error('must not lock in read-only mode'); },
+        async readPageSnapshot() { rustSnapCalled = true; return null; },
+        async transaction<T>(fn: (tx: BrainEngine) => Promise<T>) { return fn(fakeRust); },
+      } as unknown as BrainEngine;
+      const rustProj = await readProjectionSnapshot(createReadOnlyEngine(fakeRust, 'test:rust-proj'), 'notes/seed-sample', 'default');
+      expect(rustProj).toBeNull();
+      expect(rustSnapCalled).toBe(true);
 
       // File shared capacity cache never writes or invalidates on disk for a read-only engine
       const capTmp = mkdtempSync(join(tmpdir(), 'gbrain-cap-ro-'));

@@ -139,7 +139,7 @@ export async function readProjectionSnapshot(engine: BrainEngine, slug: string, 
   opts: { allowUnsealed?: boolean; maxChunkTokens?: number; requireLiveSource?: boolean } = {}): Promise<ProjectionSnapshot | null> {
   return engine.transaction(tx => withStoredSlug(slug, async () => {
     if (isReadOnlyEngine(tx)) {
-      await tx.beginSnapshotRead({ readOnly: true });
+      if (tx.kind !== 'rust') await tx.beginSnapshotRead({ readOnly: true });
     } else {
       await tx.lockPageKeys([{ sourceId, slug }]);
     }

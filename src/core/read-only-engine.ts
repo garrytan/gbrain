@@ -20,6 +20,13 @@ const READ_ONLY_UNWRAP = Symbol.for('gbrain.readOnlyEngine.unwrap');
 const READ_ONLY_ALLOW_PREVIEW_APPROVAL = Symbol.for('gbrain.readOnlyEngine.allowPreviewApprovalWrite');
 const RAW_ENGINE_SYMBOL = Symbol.for('gbrain.engine.raw');
 const suppressedPreviewApprovals = new WeakSet<object>();
+const readOnlyMeta = new WeakMap<object, { reason: string; opts?: ReadOnlyEngineOptions }>();
+
+/** Re-wrap a replacement inner engine (e.g. deadlineBoundEngine(base)) with the same read-only metadata. */
+export function rewrapReadOnlyEngine(source: BrainEngine, inner: BrainEngine): BrainEngine {
+  const meta = readOnlyMeta.get(source);
+  return createReadOnlyEngine(inner, meta?.reason ?? 'read_only', meta?.opts);
+}
 
 export type ReadOnlyMemberClass =
   | 'read'
@@ -683,5 +690,6 @@ export function createReadOnlyEngine(
     },
   });
 
+  readOnlyMeta.set(proxy, { reason, opts: allowApproval ? { ...opts, allowPreviewApprovalWrite: true } : opts });
   return registerEngineView(proxy, viewedEngine(base));
 }
