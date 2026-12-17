@@ -14,6 +14,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import type { BrainEngine } from '../engine.ts';
 import { sanitizeText } from '../batch-rows.ts';
 import { parseMarkdown, parseMarkdownHead } from '../markdown.ts';
+import { markdownByteRefusal } from '../markdown-bytes.ts';
 import { contentHash, contentHashFrontmatterAndTags } from '../utils.ts';
 import { stableJson } from '../persistence/digest.ts';
 import { classifyItemFailure } from '../item-failure.ts';
@@ -138,7 +139,9 @@ function fileHeldBy(fileBytes: string, slug: string, state: StoredState): boolea
 export async function replaceableFile(engine: BrainEngine, sourceId: string, slug: string, filePath: string,
   alsoHeldAs?: (fileBytes: string, state: StoredBody) => string | null): Promise<{ ok: true; expectedFileBytes: string | null } | { ok: false }> {
   if (!existsSync(filePath)) return { ok: true, expectedFileBytes: null };
-  const bytes = readFileSync(filePath, 'utf-8');
+  const raw = readFileSync(filePath);
+  if (markdownByteRefusal(slug, raw)) return { ok: false };
+  const bytes = raw.toString('utf8');
   const states = await engine.executeRaw<StoredState>(
     `(SELECT p.compiled_truth, p.timeline, p.frontmatter, p.title, p.type,
              to_jsonb(ARRAY(SELECT t.tag FROM tags t WHERE t.page_id = p.id)) AS tags

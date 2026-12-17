@@ -129,7 +129,7 @@ export async function liveRevision(engine: Pick<BrainEngine, 'executeRaw'>, sour
   return row?.revision ?? null;
 }
 
-function base(entry: HoldEntry, slug: string, pageId: number | null, code: 'concurrent_write' | 'worktree_dirty' | 'file_drift' | 'page_write_failed',
+function base(entry: HoldEntry, slug: string, pageId: number | null, code: 'concurrent_write' | 'worktree_dirty' | 'file_drift' | 'page_write_failed' | 'file_unreadable',
   message: string, content: string | null, blobOid: string | null | undefined, meta: Partial<GitHoldMeta>): HeldEntry {
   const rename: SyncRename | undefined = entry.renameFrom ?? entry.renameHeld;
   return { path: entry.path, source_path: entry.sourcePath, slug, page_id: pageId, code, message, upstream_version: content === null ? null : sha256(content),
@@ -252,6 +252,11 @@ export async function pageMovedSinceAdmission(engine: Pick<BrainEngine, 'execute
 export async function receiptPageFaultHold(engine: Pick<BrainEngine, 'executeRaw'>, input: { sourceId: string; incarnation: string; entry: HoldEntry;
   pending: { slug: string; pageId: number | null; intent: SyncIntent }; done: Pick<WriteRequest, 'request_id' | 'state' | 'error_code' | 'error_message' | 'error_detail'> }): Promise<HeldEntry | null> {
   const { entry, pending, done } = input;
+  if (pending.intent.kind === 'managed_sync_import' && done.error_code === 'file_unreadable') {
+    const hold = base(entry, pending.slug, pending.pageId, 'file_unreadable', done.error_message ?? `${entry.path} is not valid UTF-8.`,
+      null, pending.intent.blobOid, { reason: 'not_utf8' });
+    return { ...hold, upstream_version: entry.working ? pending.intent.rawHash : null };
+  }
   const repeated = await repeatedWriteFailure(engine, input.sourceId, input.incarnation, pending.slug, done);
   if (repeated) return base(entry, pending.slug, pending.pageId, 'page_write_failed',
     `${entry.path}: its ${entry.action === 'delete' ? 'deletion' : 'import'} failed the same way ${repeated.attempts} times (${repeated.origin ?? repeated.code}${repeated.errno ? `, SQLSTATE ${repeated.errno}` : ''}${repeated.error_class ? `, ${repeated.error_class}` : ''}; request ${done.request_id}), so it is held and the rest of the source synced. `

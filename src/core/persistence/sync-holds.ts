@@ -883,6 +883,11 @@ export function gitHoldFix(record: Pick<GitHoldRecord, 'source_id' | 'path' | 'c
         verify };
     }
     case 'file_unreadable': {
+      if (record.meta.reason === 'not_utf8') return {
+        argv: ['gbrain', 'sources', 'status', source, '--json'], consent: [], actor: 'user', requires_exclusive: false,
+        user_message: `${record.path} is not valid UTF-8. Preserve the original, check its encoding, then commit a verified UTF-8 copy and sync again.`,
+        why: 'Decoding invalid bytes would change the page text. The file stays held until its bytes change.',
+        verify: { argv: ['gbrain', 'sources', 'status', source, '--json'] } };
       if (record.meta.reason) return classicFileHoldFix(record);
       const verify = { argv: ['gbrain', 'sources', 'status', source, '--json'] };
       return { argv: ['gbrain', 'sources', 'retry-held', source], consent: [], actor: 'user', requires_exclusive: false, docs: 'docs/guides/write-refusals.md#file_unreadable',

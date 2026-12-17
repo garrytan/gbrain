@@ -35,7 +35,8 @@ import { prepareCanonicalProjections } from './canonical-projections.ts';
 import { sliceMemo } from './slice-memo.ts';
 import { foreignCheckout } from './git-durability-policy.ts';
 import { withoutSafetyAssessments } from './reconcile-safety.ts';
-import { digest, sha256 } from './digest.ts';
+import { digest, gitBlobOid, sha256 } from './digest.ts';
+import { markdownByteRefusal } from '../markdown-bytes.ts';
 import { preserveProtectedTakes } from './protected-takes.ts';
 import { getWorktreeBinding } from './ownership.ts';
 import { storedWriterReadsHeld } from './page-visibility.ts';
@@ -43,7 +44,8 @@ import { sourceMirrorReadOnly } from './mirror-read-only.ts';
 import { writeThroughConfigured } from './switches.ts';
 import { isSourceDbOnlySlug } from './source-storage.ts';
 import { withStoredLabels } from './label-edit.ts';
-import { assertConfiguredSyncRoot, assertSyncEntryOrigin, readSyncFile, syncGit, syncRawHash, type SyncRename } from './sync-discovery.ts';
+import { assertConfiguredSyncRoot, assertSyncEntryOrigin, readSyncFile, syncGit, syncGitPath, syncRawHash, type SyncRename } from './sync-discovery.ts';
+import { readTreeBlobs } from './sync-blobs.ts';
 import { directoryAt } from './sync-entry-fault.ts';
 import { assertSyncPageOrigin, sameSyncOrigin, syncOriginPath, syncOriginScope, type SyncOriginScope } from './sync-origin.ts';
 import { assertManagedSyncActive, validateSyncAuthority, type SyncAuthority, type SyncProcessingOptions } from './sync-authority.ts';
@@ -350,7 +352,8 @@ export function screenSyncImport(input: SyncImportScreenInput): { screen: Import
         && !!matchTrustAllowRule(gateSource.allowRules, { sourceId: gateSource.sourceId, sourceUri: gateTrust!.origin?.source_uri ?? null, families: gate.families as never }) } : {}),
     ...(newerWorkingTree ? { published: () => {
       const working = input.renamed ? null : readSyncFile(input.root, input.path);
-      return !!working && sha256(working) === input.rawHash && sameCanonicalImport(base!, parseMarkdown(working.toString('utf8'), `${slug}.md`, { activePack }));
+      return !!working && sha256(working) === input.rawHash && !markdownByteRefusal(sourcePath, working)
+        && sameCanonicalImport(base!, parseMarkdown(working.toString('utf8'), `${slug}.md`, { activePack }));
     } } : {}) });
   return { screen, parsedInput, newerWorkingTree };
 }
@@ -745,6 +748,17 @@ export async function prepareManagedSyncMutation(unbounded: BrainEngine, row: Wr
   return p?.kind === 'managed_sync_import' && p.stamp?.fold && at.root && !screening ? foldPassCheckpoint(prepared, { row, p, root: at.root, trend: at.trend }) : prepared;
 }
 
+function queuedTextMatchesBytes(p: SyncIntent, content: string, path: string, context: Parameters<typeof syncGitPath>[0] | undefined): boolean {
+  if (!content.includes('\uFFFD')) return true;
+  if (p.working) return sha256(content) === p.rawHash;
+  let oid = p.blobOid;
+  if (!oid && context) {
+    const gitPath = syncGitPath(context, path);
+    oid = readTreeBlobs(context.gitRoot, p.target, [gitPath]).get(gitPath)?.oid;
+  }
+  return !!oid && gitBlobOid(Buffer.from(content), oid.length === 64 ? 'sha256' : 'sha1') === oid;
+}
+
 /** #6722 and #7106: what a committed sync write left the page's embedding and search index in, for its receipt. */
 async function syncWriteState(tx: BrainEngine, row: WriteRequest, page: Parameters<typeof sizeStateField>[3],
   segmented: Parameters<typeof segmentedOutcome>[0], frontmatter: Parameters<typeof isQuarantined>[0]): Promise<Record<string, unknown>> {
@@ -935,6 +949,10 @@ async function prepareSyncMutation(unbounded: BrainEngine, row: WriteRequest, _c
   }
   if (isCodeFilePath(p.sourcePath)) return prepareManagedSyncCode(engine, row, { content: p.content, sourcePath: p.sourcePath, rawHash: p.rawHash, lineEndingOnly: p.lineEndingOnly, companyApproval: !!p.companyApproval },
     { snapshot, validate, history, releaseHold, recordProvenance: syncFileProvenance(row, p, root, Buffer.from(p.content)), clock, refuse: (code, message, cause) => syncPublicationRefusal(code, message, row, p, cause), contentRefusal: refusal => syncContentRefusal(refusal, row, p) });
+  if (!queuedTextMatchesBytes(p, p.content, p.path, originContext)) {
+    throw syncPublicationRefusal('file_unreadable', `${p.path}: the queued text does not match the original bytes as UTF-8.`, row, p,
+      'Preserve the original and check its encoding before saving a UTF-8 copy.');
+  }
   const schema = p.companyApproval?.schema;
   if (schema && p.processingOptions?.noSchemaPack) throw syncPublicationRefusal('profile_incompatible', 'Company source approval requires its pinned schema pack.', row,
     { ...p, processingOptions: { ...p.processingOptions!, noSchemaPack: false } },

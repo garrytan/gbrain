@@ -15,6 +15,7 @@ import { getCompanyBrainProfile } from '../company-brain/profile.ts';
 import { hasMalformedPathSegment, isCodeFilePath, slugifyCodePath, slugifyPath } from '../sync.ts';
 import { OperationError, opError } from '../ops/contract.ts';
 import { contentRefusalError, importSizeLimit, screenImportContent, type ContentRefusal } from '../import-screen.ts';
+import { markdownByteRefusal } from '../markdown-bytes.ts';
 import { fenceWhere } from '../fence-repair/refusal.ts';
 import { pageFencesNormalized } from '../fence-repair/report.ts';
 import { isWriteTargetContained, realpathOrResolve } from '../path-confine.ts';
@@ -88,6 +89,15 @@ export function readImportBytes(path: string): Buffer {
   return readFileSync(path);
 }
 
+export function importTargetHash(path: string, sourcePath: string): string | null {
+  if (!existsSync(path)) return null;
+  const bytes = readImportBytes(path);
+  const refusal = /\.mdx?$/i.test(path) && markdownByteRefusal(sourcePath, bytes);
+  if (refusal) throw opError('source_changed', `The existing canonical file cannot be replaced. ${refusal.message}`,
+    'Preserve the existing file and verify its text before importing a replacement.');
+  return sha256(bytes);
+}
+
 /** #5988: the typed import refusal; the wire `error` stays `invalid_params` as before. */
 function managedImportRefusal(refusal: ContentRefusal, sourcePath: string): OperationError {
   const suggestion = refusal.code === 'invalid_fence'
@@ -125,10 +135,12 @@ export function reservedSkillPathRefusal(path: string): OperationError | null {
 export function managedImportContent(sourcePath: string, bytes: Buffer, activePack?: ImportPack): { slug: string; content: string; frontmatter_recovery?: { quoted: boolean; comment_value: boolean } } {
   managedImportPathChecks(sourcePath);
   if (isImageFilePath(sourcePath)) return { slug: sourcePath.replaceAll('\\', '/').toLowerCase(), content: bytes.toString('base64') };
-  let content = bytes.toString('utf8').replace(/^\uFEFF/, '');
-  if (isCodeFilePath(sourcePath)) return { slug: slugifyCodePath(sourcePath), content };
+  if (isCodeFilePath(sourcePath)) return { slug: slugifyCodePath(sourcePath), content: bytes.toString('utf8').replace(/^\uFEFF/, '') };
   if (!/\.mdx?$/i.test(sourcePath)) throw opError('invalid_params', 'Managed import supports Markdown, code and supported image files.',
     `${sourcePath} is not a Markdown (.md, .mdx), code or supported image file, so it was not imported. Convert it to Markdown or leave it out.`);
+  const refusal = markdownByteRefusal(sourcePath, bytes);
+  if (refusal) throw opError('invalid_params', refusal.message, 'Check the original file and import a verified UTF-8 copy without NUL bytes.');
+  let content = bytes.toString('utf8').replace(/^\uFEFF/, '');
   const screen = screenImportContent({ content, path: sourcePath, byteLength: bytes.length, expectedSlug: slugifyPath(sourcePath), fences: 'coordinated', holdNoncanonicalPrivate: true,
     slugConflictMessage: (found, expected) => `Frontmatter slug "${found}" does not match path-derived slug "${expected}".` });
   if (screen.status === 'refused') throw managedImportRefusal(screen.refusal, sourcePath);
@@ -253,7 +265,7 @@ export async function prepareManagedImportMutation(engine: BrainEngine, row: Wri
     if (sha256(readImportBytes(p.inputPath)) !== p.inputHash) throw opError('source_changed', 'The input file changed after import admission.',
       `${p.sourcePath} was edited after import request ${row.request_id} was accepted, so the request published nothing. Import it again to publish the current bytes.`,
       { fix: reimportFix(p.inputPath, row.source_id) });
-    if ((existsSync(path) ? sha256(readImportBytes(path)) : null) !== p.targetHash) throw opError('source_changed', 'The canonical file changed after import admission.',
+    if (importTargetHash(path, p.sourcePath) !== p.targetHash) throw opError('source_changed', 'The canonical file changed after import admission.',
       `The canonical copy of ${p.sourcePath} in source ${row.source_id} changed after import request ${row.request_id} was accepted, so it was not overwritten. Review that file, then import again if the import should still replace it.`,
       { fix: reimportFix(p.inputPath, row.source_id) });
   };

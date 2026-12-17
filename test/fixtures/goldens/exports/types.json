@@ -8509,7 +8509,7 @@
           "searchable?: boolean | \"pending\" | undefined",
           "searchable_fix?: Record<string, unknown> | undefined",
           "searchable_retry_after_ms?: number | undefined",
-          "skip_reason?: \"purged_content\" | \"readers_noncanonical\" | \"content_rejected\" | \"file_too_large\" | \"frontmatter_slug_conflict\" | \"invalid_fence\" | \"invalid_frontmatter\" | \"parser_regression\" | \"rename_held\" | \"slug_too_long\" | \"tag_too_long\" | \"visibility_noncanonical\" | \"write_gate_rejected\" | \"malformed_path\" | \"slug_collision\" | undefined",
+          "skip_reason?: \"content_null_bytes\" | \"content_rejected\" | \"file_too_large\" | \"file_unreadable\" | \"frontmatter_slug_conflict\" | \"invalid_fence\" | \"invalid_frontmatter\" | \"malformed_path\" | \"parser_regression\" | \"purged_content\" | \"readers_noncanonical\" | \"rename_held\" | \"slug_collision\" | \"slug_too_long\" | \"tag_too_long\" | \"visibility_noncanonical\" | \"write_gate_rejected\" | undefined",
           "slug: string",
           "status: \"error\" | \"imported\" | \"skipped\"",
           "type_warning?: { kind: \"alias_of\" | \"undeclared\"; type: string; canonical?: string; directory?: string; } | undefined"

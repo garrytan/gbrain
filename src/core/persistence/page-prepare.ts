@@ -77,7 +77,7 @@ import { occurrencesWithoutChunks, readSegmentedBody } from '../page-body/ingest
 import { ContentHashStream } from '../page-body/content-hash-stream.ts';
 import { buildSegmentedProjection, hasStaleChunks } from '../page-body/projection.ts';
 import { segmentedExportMarkdown } from '../export-snapshot.ts';
-import { loadImportSanityConfig } from '../import-screen.ts';
+import { checkedPageText, loadImportSanityConfig } from '../import-screen.ts';
 import { DEFAULT_WRITE_GATE_CONFIG, writeGateApplies } from '../write-gate.ts';
 import { materializeTimeline, prepareCanonicalProjections, type TimelineRowsRemoved } from './canonical-projections.ts';
 import { assertTimelineNotOmitted, timelineWritePolicy } from './timeline-omission.ts';
@@ -625,7 +625,8 @@ async function compareFileTarget(engine: BrainEngine, row: Parameters<typeof pre
     const importPath = async () => scannerSourcePath(root, path, mode ?? await scannerSlugRootMode(engine, row.source_id, root));
     // An inline page's file over the push-scan cap cannot hold its body (at most 24 MiB): drift, never read whole.
     const matches = bodyUnread(snapshot.page) ? await segmentedFileMatches(engine, row.slug, before, snapshot, importPath, options.activePack, options.between)
-      : before.length <= PUSH_SCAN_MAX_FILE_BYTES && await fileMatchesSnapshot(engine, row.slug, (before instanceof FileBytes ? Buffer.from(before.subarray()) : before).toString('utf8'), snapshot, importPath, options.activePack);
+      : before.length <= PUSH_SCAN_MAX_FILE_BYTES && await fileMatchesSnapshot(engine, row.slug,
+        checkedPageText(relative(root, path), before instanceof FileBytes ? Buffer.from(before.subarray()) : before), snapshot, importPath, options.activePack);
     // #6986: a declared db_only page or a never-filed derive-phase page (atoms/, ...) is canonical in the database, so the
     // file at its path is a cache. A cache that holds a state the database already had (the live page or a recent
     // version), left behind by a writer that skipped it, is refreshed by this write under the bytes compared; a cache

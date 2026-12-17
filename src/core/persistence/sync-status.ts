@@ -328,6 +328,9 @@ async function retiredCursorStands(engine: BrainEngine, sourceId: string, incarn
  */
 export function holdVerdict(record: GitHoldRecord, auto: FenceAutoRepair | undefined, now = Date.now()): SyncFaultVerdict {
   const escalation = holdEscalation(record, now);
+  if (record.code === 'file_unreadable' && record.meta.reason === 'not_utf8') {
+    return { ...classifySyncFault({ code: record.code }), human_reason: record.message };
+  }
   const content = record.meta.content_repair ? { content_repair: { ...record.meta.content_repair, path: record.path, slug: record.slug } } : {};
   if (record.code === 'origin_conflict' && record.meta.reason) return classifySyncFault({ code: record.code, detail: 'origin_conflict_decision', ...escalation });
   if (record.code === 'page_identity_changed') return classifySyncFault({ code: record.code, detail: 'page_identity_decision', ...escalation });

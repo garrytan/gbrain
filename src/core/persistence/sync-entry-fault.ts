@@ -124,7 +124,7 @@ export function missingAttributesRefusal(cursor: { gitRoot: string; sourceId: st
  * in a partial clone (a promisor remote, or `extensions.partialClone`) the blob was never fetched, and sync fetches nothing, so the refusal says so
  * and its fix is the `git cat-file -p` that fetches it.
  */
-export function committedContentOrMissing(cursor: { root: string; gitRoot: string; sourceId: string }, entry: Pick<SyncEntry, 'path'>, blob: TreeBlob | null, error: unknown): string {
+export function committedContentOrMissing(cursor: { root: string; gitRoot: string; sourceId: string }, entry: Pick<SyncEntry, 'path'>, blob: TreeBlob | null, error: unknown): Buffer {
   if (entry.path.includes('\uFFFD') && !existsAt(cursor.root, entry.path)) {
     throw opError('path_not_utf8', `The committed name of ${entry.path} is not valid UTF-8.`,
       `${entry.path} is shown with U+FFFD where its name has bytes that are not UTF-8 (a Latin-1 name from an older system, an archive or a network share), so sync cannot read it by name and imported nothing from it. `
@@ -135,7 +135,7 @@ export function committedContentOrMissing(cursor: { root: string; gitRoot: strin
   if (!blob || readBlobBytes(cursor.gitRoot, [blob]).has(blob.oid)) throw error;
   let bytes: Buffer | null = null;
   try { bytes = readSyncFile(cursor.root, entry.path); } catch { bytes = null; }
-  if (bytes && gitBlobOid(bytes, blob.oid.length === 64 ? 'sha256' : 'sha1') === blob.oid) return bytes.toString('utf8');
+  if (bytes && gitBlobOid(bytes, blob.oid.length === 64 ? 'sha256' : 'sha1') === blob.oid) return bytes;
   const copy = bytes ? ' and the working-tree file differs from it' : ' and the working tree has no copy of it';
   if (syncPartialClone(cursor.gitRoot)) throw opError('git_object_missing', `The Git object of ${entry.path} at the synced commit is missing from the repository.`,
     `${entry.path} is committed as blob ${blob.oid}, which the repository of source ${cursor.sourceId}, a partial clone (git clone --filter), never fetched${copy}. `
