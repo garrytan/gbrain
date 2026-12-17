@@ -2139,27 +2139,31 @@ Attempting to supersede missing Orion Launch Plan v1.`,
     );
     expect(chunkZeroOut.map(r => r.slug)).toEqual(['notes/p10-x', 'notes/p10-b', 'notes/p10-a', 'notes/p10-y']);
 
-    // Case 1b (outside-voice #1): one synthetic chunk_id: 0 canonical row failing trust does not strip unrelated chunk_id: 0 rows
-    const flaggedCanon = { ...canonPage, id: 9505, slug: 'notes/p10-flagged-b', trust_tier: 'quarantined', trust_flagged: true };
+    // Case 1b (outside-voice #1 + p11 specialist #1): real fenceTrustMarker triggers ineligibleRowKeys on synthetic chunk_id 0 without evicting unrelated chunk_id 0 rows
+    const { fenceTrustMarker } = await import('../src/core/eligibility/fence-overlay.ts');
+    const flaggedCanon = { ...canonPage, id: 9505, slug: 'notes/p10-flagged-b', trust_tier: 'user_confirmed', trust_flagged: false };
     const fakeTrustChunkZeroEngine = {
       readPageSnapshot: async (slug: string) => slug === 'notes/p10-flagged-b'
-        ? { page: { ...flaggedCanon, trust_tier: 'user_confirmed', trust_flagged: false }, revision: 1, sourceIncarnation: 'inc' }
+        ? { page: flaggedCanon, revision: 1, sourceIncarnation: 'inc' }
         : null,
+      readPageTrustRows: async () => [{ id: 9505, source_id: 'default', slug: 'notes/p10-flagged-b', trust_tier: 'user_confirmed', write_origin: 'user', flagged: false, byId: true }],
       supersedingPageSlugs: async () => new Map<number, string>(),
       getChunkWindows: async () => [],
-      getChunkPage: async () => null,
+      getChunkPage: async () => ({ chunks: [], total_chunks: 0, max_chunk_index: null }),
       executeRaw: async () => [],
     } as unknown as PGLiteEngine;
     const trustZeroRows = [
       { page_id: 9500, slug: 'notes/p10-x', title: 'X', type: 'note', chunk_id: 0, chunk_index: 0, chunk_text: 'X hit', score: 0.95, exact_lookup: true, source_id: 'default' },
       { page_id: 9501, slug: 'notes/p10-a', title: 'A', type: 'note', chunk_id: 95100, chunk_index: 0, chunk_text: 'A old', score: 0.4, superseded: true, superseded_by: 'notes/p10-flagged-b', source_id: 'default' },
-      { page_id: 9505, slug: 'notes/p10-flagged-b', title: 'Flagged B', type: 'note', chunk_id: 0, chunk_index: 0, chunk_text: '<!-- gbrain:trust=untrusted --> body', score: 0.2, alias_hit: true, source_id: 'default' },
+      { page_id: 9505, slug: 'notes/p10-flagged-b', title: 'Flagged B', type: 'note', chunk_id: 0, chunk_index: 0, chunk_text: `${fenceTrustMarker('external_untrusted')}\nbody`, score: 0.2, alias_hit: true, source_id: 'default' },
     ] as unknown as SearchResult[];
     const trustZeroOut = await promoteRecallSuperseders(
       { engine: fakeTrustChunkZeroEngine, remote: true } as unknown as OperationContext,
       trustZeroRows, 10, true, { sourceId: 'default', minTrust: 'user_confirmed' }, [],
     );
-    expect(trustZeroOut.some(r => r.slug === 'notes/p10-x')).toBe(true);
+    expect(trustZeroOut.map(r => r.slug)).toContain('notes/p10-x');
+    expect(trustZeroOut.map(r => r.slug)).not.toContain('notes/p10-flagged-b');
+    expect(trustZeroOut.find(r => r.slug === 'notes/p10-a')?.superseded).toBeUndefined();
 
     // Case 2 (outside-voice #3): chain deeper than MAX_SUPERSEDE_HOPS (6 hops) must NOT fabricate hop-5 as an un-superseded canonical row
     const makeChainPage = (n: number) => ({
@@ -2260,5 +2264,83 @@ Attempting to supersede missing Orion Launch Plan v1.`,
     expect(exactSlugCandidates('meetings/2030-01-01 10:30 standup')).toContain('meetings/2030-01-01-1030-standup');
     expect(exactSlugCandidates('https://example.com/docs/guide')).toEqual([]);
     expect(exactSlugCandidates('other-source:notes/foo')).toEqual([]);
+  });
+
+  test('P11-1: verifyCompanyBrain matches reconcileSourceLinks for aliased and source-qualified self-supersedes, and hop-1 capability_refused avoids promoting superseded intermediate', async () => {
+    const { promoteRecallSuperseders } = await import('../src/core/ops/recall-collapse.ts');
+    const { reconcileSourceLinks } = await import('../src/core/link-reconciliation.ts');
+    const { verifyCompanyBrain } = await import('../src/core/company-brain/verification.ts');
+    const { inspectCompanyBrain } = await import('../src/core/company-brain/inspection.ts');
+    const { connectCompanyBrain } = await import('../src/core/company-brain/runtime.ts');
+    const { loadResolvedPackByName } = await import('../src/core/schema-pack/load-active.ts');
+    const { makeGitFixture } = await import('./helpers/git-fixture.ts');
+    const { execFileSync } = await import('node:child_process');
+    const { randomUUID } = await import('node:crypto');
+    const { mkdtempSync, mkdirSync, writeFileSync } = await import('node:fs');
+    const { join } = await import('node:path');
+
+    // Case 1 (p11 red-team CRITICAL): verifyCompanyBrain agrees with reconcileSourceLinks on aliased supersedes & source-qualified self-supersedes
+    const repoRoot = mkdtempSync(join(sandboxHome, 'cb-p11-'));
+    await makeGitFixture(repoRoot);
+    const sourceId = `cb-p11-${randomUUID().slice(0, 8)}`;
+    mkdirSync(join(repoRoot, 'notes'), { recursive: true });
+    writeFileSync(join(repoRoot, 'notes/archived-v1.md'), '---\ntype: note\ntitle: Archived V1\n---\n# Archived V1\nOld note.\n');
+    writeFileSync(
+      join(repoRoot, 'notes/current-v2.md'),
+      `---\ntype: note\ntitle: Current V2\nsupersedes:\n  - notes/legacy-v1\n  - "[[${sourceId}:notes/current-v2]]"\n---\n# Current V2\nNew note.\n`,
+    );
+    execFileSync('git', ['-c', 'core.hooksPath=/dev/null', '-c', 'commit.gpgsign=false', '-C', repoRoot, 'add', '.']);
+    execFileSync('git', ['-c', 'core.hooksPath=/dev/null', '-c', 'commit.gpgsign=false', '-C', repoRoot, 'commit', '-qm', 'p11 fixture']);
+
+    await withEnv({ GBRAIN_HOME: sandboxHome }, async () => {
+      const plan = await inspectCompanyBrain({ path: repoRoot, profile: 'company-brain' });
+      expect(plan.ready).toBe(true);
+      const connected = await connectCompanyBrain(engine, {
+        brainId: 'p11-example',
+        sourceId,
+        path: repoRoot,
+        plan,
+        remote: false,
+        requestId: randomUUID(),
+      });
+      expect(connected.ok).toBe(true);
+      await engine.executeRaw(
+        `INSERT INTO slug_aliases (alias_slug, canonical_slug, source_id) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING`,
+        ['notes/legacy-v1', 'notes/archived-v1', sourceId],
+      );
+      const pack = await loadResolvedPackByName('company-brain');
+      const rec = await reconcileSourceLinks(engine, sourceId, { pack: pack.manifest });
+      expect(rec.ok).toBe(true);
+      const verified = await verifyCompanyBrain(engine, sourceId, plan, pack);
+      expect(verified.failures).toBe(0);
+    });
+
+    // Case 2 (p11 specialist #2): hop-1 capability_refused does not falsely promote intermediate superseded page B
+    const capErr = Object.assign(new Error('refused'), { code: 'engine_capability_missing' });
+    const pageB = { id: 9902, slug: 'notes/p11-b', title: 'B', type: 'note', source_id: 'default', frontmatter: { revision: 1 }, compiled_truth: 'B', timeline: '', chunker_version: 99 };
+    const pageC = { id: 9903, slug: 'notes/p11-c', title: 'C', type: 'note', source_id: 'default', frontmatter: { revision: 1 }, compiled_truth: 'C', timeline: '', chunker_version: 99 };
+    const hop1CapEngine = {
+      readPageSnapshot: async (slug: string) => slug === 'notes/p11-b'
+        ? { page: pageB, revision: 1, sourceIncarnation: 'inc' }
+        : slug === 'notes/p11-c'
+          ? { page: pageC, revision: 1, sourceIncarnation: 'inc' }
+          : null,
+      supersedingPageSlugs: async (ids: number[]) => ids.includes(9902) ? new Map([[9902, 'notes/p11-c']]) : new Map(),
+      getChunkWindows: async (reqs: Array<{ page_id: number }>) => {
+        if (reqs.some(r => r.page_id === 9903)) throw capErr;
+        return reqs.map(r => ({ page_id: r.page_id, chunks: [{ id: r.page_id * 10, chunk_index: 0, chunk_text: 'Safe B', chunk_source: 'compiled_truth' }] }));
+      },
+      getChunkPage: async () => { throw capErr; },
+    } as unknown as PGLiteEngine;
+    const hop1Out = await promoteRecallSuperseders(
+      { engine: hop1CapEngine, remote: true } as unknown as OperationContext,
+      [
+        { page_id: 9901, slug: 'notes/p11-a', title: 'A', type: 'note', chunk_id: 99010, chunk_index: 0, chunk_text: 'A', score: 0.4, superseded: true, superseded_by: 'notes/p11-b', source_id: 'default' },
+        { page_id: 9902, slug: 'notes/p11-b', title: 'B', type: 'note', chunk_id: 99020, chunk_index: 0, chunk_text: 'B', score: 0.3, superseded: true, superseded_by: 'notes/p11-c', source_id: 'default' },
+      ] as unknown as SearchResult[],
+      10, true, { sourceId: 'default' }, [],
+    );
+    expect(hop1Out.find(r => r.slug === 'notes/p11-a')?.superseded).toBe(true);
+    expect(hop1Out.find(r => r.slug === 'notes/p11-b')?.superseded).toBe(true);
   });
 });

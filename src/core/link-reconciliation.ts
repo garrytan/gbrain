@@ -7,6 +7,7 @@ import { fetchSource, isSourceFederated, parseSourceConfig } from './sources-loa
 import { parseMarkdownHead } from './markdown.ts';
 import { isValidSourceId } from './source-id.ts';
 import { exactSupersedesCandidates, RESOLVER_EXACT_SUPERSEDES } from './exact-slug-candidates.ts';
+export { exactSupersedesCandidates, RESOLVER_EXACT_SUPERSEDES };
 import { slugifyPath } from './sync.ts';
 import { buildSourceLocalReferenceIndex } from './source-local-reference-index.ts';
 import { collectWantedLinks, isWantedPagesEnabled, wantedReadAt } from './wanted-links.ts';
@@ -304,7 +305,7 @@ function explicitBodyMarkdownTargets(
   return targets;
 }
 
-async function loadEffectiveSlugAliases(
+export async function loadEffectiveSlugAliases(
   engine: BrainEngine,
   sourceId: string,
   provided?: ReadonlyMap<string, string>,
@@ -372,7 +373,7 @@ export async function replaceFileLinks(engine: BrainEngine, slug: string, source
     && metadata.has(`${sourceId}\0${link.from_slug}`)
     && metadata.has(`${sourceId}\0${link.to_slug}`)).map(link => ({ ...link,
     ...(dbRetired && link.link_type === 'attended' ? { link_type: 'mentions' } : {}),
-    from_source_id: sourceId, to_source_id: sourceId, origin_source_id: sourceId }));
+    from_source_id: sourceId, to_source_id: sourceId, origin_source_id: sourceId })).filter(row => !isSelfSupersedesLinkRow(row));
   for (const candidate of attendance) {
     const resolved = resolve(slug, candidate);
     if (!resolved.ok) return null;
@@ -413,7 +414,7 @@ export async function replacePageFileLinks(engine: BrainEngine, slug: string, so
     && ownership.metadata.has(`${sourceId}\0${link.from_slug}`)
     && ownership.metadata.has(`${sourceId}\0${link.to_slug}`)).map(link => ({ ...link,
     ...(dbRetired && link.link_type === 'attended' ? { link_type: 'mentions' } : {}),
-    from_source_id: sourceId, to_source_id: sourceId, origin_source_id: sourceId }));
+    from_source_id: sourceId, to_source_id: sourceId, origin_source_id: sourceId })).filter(row => !isSelfSupersedesLinkRow(row));
   const result = await engine.replaceDerivedLinks({ slug, sourceId, expectedRevision: snapshot.revision,
     sourceIncarnation: snapshot.sourceIncarnation }, rows, { includeFrontmatter, preserveExisting: true,
     includeLegacyNullProducer: false });
