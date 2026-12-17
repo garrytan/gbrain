@@ -1,5 +1,6 @@
-import { describe, expect, test } from 'bun:test';
+import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
+import { resetPgliteState } from './helpers/reset-pglite.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { operationsByName } from '../src/core/operations.ts';
 import type { AuthInfo, OperationContext } from '../src/core/ops/contract.ts';
@@ -21,15 +22,33 @@ const OWNER = 'owner-example';
 const ALICE = 'alice-example';
 const BOB = 'bob-example';
 
+let sharedPglite: PGLiteEngine | null = null;
+const HAS_PGLITE = testBackends().includes('pglite');
+
+beforeAll(async () => {
+  if (!HAS_PGLITE) return;
+  sharedPglite = new PGLiteEngine();
+  await sharedPglite.connect({});
+  await sharedPglite.initSchema();
+});
+
+afterAll(async () => {
+  if (sharedPglite) {
+    await sharedPglite.disconnect();
+    sharedPglite = null;
+  }
+});
+
+beforeEach(async () => {
+  if (sharedPglite) await resetPgliteState(sharedPglite);
+});
+
 async function openBackend(backend: 'pglite' | 'postgres'): Promise<{ engine: BrainEngine; close: () => Promise<void> }> {
   if (backend === 'postgres') {
     const { engine, close } = await isolatedPersistencePostgres(requirePostgresTestDatabase());
     return { engine, close };
   }
-  const engine = new PGLiteEngine();
-  await engine.connect({});
-  await engine.initSchema();
-  return { engine, close: async () => { await engine.disconnect(); } };
+  return { engine: sharedPglite!, close: async () => {} };
 }
 
 async function seedPage(

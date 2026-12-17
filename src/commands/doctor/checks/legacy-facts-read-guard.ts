@@ -53,13 +53,7 @@ export async function countLegacyGuardedFacts(
   engine: BrainEngine,
   sourceIds?: string[],
 ): Promise<LegacyFactsReadGuardCounts> {
-  const sources = sourceIds ?? (await engine.executeRaw<{ id: string }>(
-    'SELECT id FROM sources WHERE archived IS NOT TRUE ORDER BY id',
-    [],
-    { timeoutMs: STATEMENT_TIMEOUT_MS },
-  )).map((r) => r.id);
-
-  if (sources.length === 0) {
+  if (sourceIds && sourceIds.length === 0) {
     return {
       dry_run_only: true,
       mutation_performed: false,
@@ -69,6 +63,9 @@ export async function countLegacyGuardedFacts(
       suppressed_origin_active: 0,
     };
   }
+  const sourceFilterSql = sourceIds
+    ? 'f.source_id = ANY($1::text[])'
+    : 'f.source_id IN (SELECT id FROM sources WHERE archived IS NOT TRUE)';
 
   const provSlug = factProvenanceSlugSql('f');
   const withdrawnExpr = `(NOT ${withdrawnFactHiddenSql('f')})`;
@@ -87,7 +84,7 @@ export async function countLegacyGuardedFacts(
     `WITH active_facts AS (
        SELECT f.*
        FROM facts f
-       WHERE f.source_id = ANY($1::text[])
+       WHERE ${sourceFilterSql}
          AND f.expired_at IS NULL
          AND (f.valid_until IS NULL OR f.valid_until > now())
      ),
@@ -104,7 +101,7 @@ export async function countLegacyGuardedFacts(
        COUNT(*) FILTER (WHERE is_restricted_fanned)::int AS restricted_origin_fanned,
        COUNT(*) FILTER (WHERE is_suppressed_origin)::int AS suppressed_origin_active
      FROM classified`,
-    [sources],
+    sourceIds ? [sourceIds] : [],
     { timeoutMs: STATEMENT_TIMEOUT_MS },
   );
 

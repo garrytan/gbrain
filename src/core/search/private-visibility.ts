@@ -35,7 +35,7 @@ import { holdingSlugSql } from '../facts-fence.ts';
 import { NAME_KEY_PAGE_DIRS } from '../entities/basename-dirs.ts';
 import { atomMovedOriginPrivateSql, atomOriginSlugsSql } from '../persistence/atom-origin.ts';
 import { ownerOnlyFactSql, ownerOnlyForm, ownerOnlyPageSql, ownerOnlySourcesPresent, ownerOnlyTakeSql, ownerOnlyTimelineSql, type OwnerOnlyForm } from '../access/owner-only.ts';
-import { factDerivationInputPageJoinSql, factDerivationInputPagesExistSql, factProvenanceSlugSql } from '../facts/provenance-slug-sql.ts';
+import { factProvenanceOriginRuledSql, factProvenancePagesAllowedSql } from '../facts/provenance-slug-sql.ts';
 import { readConfigRows, type ConfigReader } from '../config-values.ts';
 
 export const REMOTE_PRIVATE_PAGES_KEY = 'search.remote_private_pages';
@@ -1141,15 +1141,6 @@ export function ownerOnlyTakeAllowedSql(takeAlias: string): string {
 }
 
 /**
- * Fact-row twin for ontology provenance: hide an observation whose provenance
- * page (`source_markdown_slug`, looked up in the fact's own source) is
- * private. Non-page provenance (e.g. `manual`) has no page row and passes;
- * deleted page rows still count (fail-closed). Keys on (facts.source_id, slug),
- * so a provenance page living in a DIFFERENT source than the fact is not
- * consulted — fail-open for cross-source provenance, acceptable under source
- * isolation because ontology_propose stamps the fact with ctx.sourceId.
- */
-/**
  * GBRA-218: privateProvenanceFilterFragment for the fact reads a caller gates on `excludePrivate`. The readers part
  * always applies (a world fact held in or extracted from a page that names readers stays hidden from every remote
  * caller, as with the plain fragment); the privacy part is dropped when an operator relaxed privacy for this remote
@@ -1173,36 +1164,15 @@ export function privateProvenanceFilterUnderPolicy(factAlias: string, perCandida
   const policy = member && ACCESS_ID_RE.test(member)
     ? `CASE WHEN pp.slug = '${MEMBER_PAGE_PREFIX}${member}' THEN ${readPolicyFragment('pp', access.identity, hide, access.satisfiedRuleIds, true)} ELSE ${otherwise} END`
     : otherwise;
-  return `(${provenancePagesAllowedSql(factAlias, policy)}${provenanceOriginRuledSql(factAlias, true)} AND ${privateEntityFilterForCaller(factAlias, perCandidate)}${labelledOnlyFactSql(factAlias)}${ownerOnlyFactAllowedSql(factAlias)})`;
+  return `(${factProvenancePagesAllowedSql(factAlias, policy)}${provenanceOriginRuledSql(factAlias, true)} AND ${privateEntityFilterForCaller(factAlias, perCandidate)}${labelledOnlyFactSql(factAlias)}${ownerOnlyFactAllowedSql(factAlias)})`;
 }
 
-/**
- * Checks every origin page of a fact against `policy`: the page holding it
- * (`source_markdown_slug`), the extraction origin slug recorded in
- * `source_session`/`context` (`factProvenanceSlugSql`), and any page linked
- * through `derivation_inputs` (fast-path guarded when no fact-page edges exist).
- */
-function provenancePagesAllowedSql(factAlias: string, policy: string): string {
-  const prov = factProvenanceSlugSql(factAlias);
-  return `(NOT EXISTS (SELECT 1 FROM pages pp WHERE pp.source_id = ${factAlias}.source_id AND pp.slug IN (${factAlias}.source_markdown_slug, ${prov}) AND NOT (${policy}))`
-    + ` AND (NOT ${factDerivationInputPagesExistSql('di_priv_any')} OR NOT EXISTS (SELECT 1 ${factDerivationInputPageJoinSql(factAlias, 'di_priv', 'pp')} AND NOT (${policy}))))`;
-}
-
-/**
- * Guards facts whose recorded extraction origin slug is covered by an applied
- * derived-covering folder/page rule or pending coverage even when the origin
- * page row is absent (e.g. purged or renamed after legacy cross-entity fan-out).
- */
 function provenanceOriginRuledSql(factAlias: string, honorCaller: boolean): string {
   const access = currentCallerAccess();
   if (honorCaller && (access.ownerReadsRestricted || !access.restricted)) return '';
-  const prov = factProvenanceSlugSql(factAlias);
   const satisfied = honorCaller && access.lineage ? access.satisfiedRuleIds : [];
   const ids = satisfied.length && satisfied.every(validQualifiedRuleId) ? [...new Set(satisfied)].sort() : [];
-  const array = ids.length ? `ARRAY[${ids.map(id => `'${id}'`).join(', ')}]::text[]` : 'ARRAY[]::text[]';
-  return ` AND NOT (${prov} IS NOT NULL`
-    + ` AND (NOT COALESCE(gbrain_access_lineage_rules(${factAlias}.source_id, gbrain_access_folder_rules(${factAlias}.source_id, ${prov})) <@ ${array}, true)`
-    + ` OR gbrain_access_pending_covers(${factAlias}.source_id, ${prov})))`;
+  return factProvenanceOriginRuledSql(factAlias, ids.length ? `ARRAY[${ids.map(id => `'${id}'`).join(', ')}]::text[]` : 'ARRAY[]::text[]');
 }
 
 /**
@@ -1264,7 +1234,7 @@ export function callerRelaxesPrivacy(): boolean {
 }
 
 export function privateProvenanceFilterFragment(factAlias: string): string {
-  return `(${provenancePagesAllowedSql(factAlias, privatePagesFilterFragment('pp', true))}${provenanceOriginRuledSql(factAlias, false)}${ownerOnlyFactAllowedSql(factAlias)})`;
+  return `(${factProvenancePagesAllowedSql(factAlias, privatePagesFilterFragment('pp', true))}${provenanceOriginRuledSql(factAlias, false)}${ownerOnlyFactAllowedSql(factAlias)})`;
 }
 
 /** A fact held in or derived from an owner-only source (access/owner-only.ts) passes only for an owner read; empty for the owner. */
