@@ -135,7 +135,7 @@ async function localGrant(engine: BrainEngine): Promise<LocalGrant | null> {
 
 /** Restricted source set for the host local_cli writer grant; null when unrestricted or unregistered, empty set (fail closed) on verification error. */
 export async function localWriterAllowedSourceIds(engine: BrainEngine): Promise<ReadonlySet<string> | null> {
-  if (!hasCapability(engine, 'persistence_journal')) return null;
+  if (!engine?.capabilities || !hasCapability(engine, 'persistence_journal')) return null;
   try {
     const grant = await localGrant(engine);
     return grant && !grant.sourceIds.includes('*') ? new Set(grant.sourceIds) : null;
@@ -148,7 +148,7 @@ export async function localWriterAllowedSourceIds(engine: BrainEngine): Promise<
 export async function stdioWriterAllowedSourceIds(engine: BrainEngine): Promise<ReadonlySet<string> | null | 'unregistered'> {
   const verified = currentVerifiedLocalWriter();
   if (verified) return verified.grant.sourceIds.includes('*') ? null : new Set(verified.grant.sourceIds);
-  if (!hasCapability(engine, 'persistence_journal')) return 'unregistered';
+  if (!engine?.capabilities || !hasCapability(engine, 'persistence_journal')) return 'unregistered';
   try {
     const grant = (await verifyLocalWriter(engine, await readLocalWriter(engine, 'stdio'))).grant;
     return grant.sourceIds.includes('*') ? null : new Set(grant.sourceIds);

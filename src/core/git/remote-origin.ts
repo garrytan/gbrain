@@ -191,11 +191,26 @@ async function isSparseCheckoutAsync(root: string): Promise<boolean> {
   return ((await safeGitAsync(root, ['config', '--get', 'core.sparseCheckout']))?.trim().toLowerCase() ?? '') === 'true';
 }
 
+function canonicalPathOrResolve(path: string): string {
+  // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- canonicalizing Git metadata path for equality comparison only; no file read or write
+  try { return canonicalFilesystemPath(path); } catch { return resolve(path); }
+}
+
+function canonicalGitDir(root: string): string | null {
+  const raw = safeGit(root, ['rev-parse', '--absolute-git-dir'])?.trim() ?? '';
+  return raw ? canonicalPathOrResolve(raw) : null;
+}
+
+async function canonicalGitDirAsync(root: string): Promise<string | null> {
+  const raw = (await safeGitAsync(root, ['rev-parse', '--absolute-git-dir']))?.trim() ?? '';
+  return raw ? canonicalPathOrResolve(raw) : null;
+}
+
 function isSameCanonicalCheckout(top: string, metadata: string | null, recCanonical: string, recMeta: string | null): boolean {
   if (recCanonical === top) return true;
   if (metadata === null || recMeta === null) return false;
   if (!within(recCanonical, top) && !within(top, recCanonical)) return false;
-  return recMeta === metadata;
+  return canonicalPathOrResolve(recMeta) === canonicalPathOrResolve(metadata);
 }
 
 /**
@@ -213,15 +228,19 @@ export function findCanonicalDuplicateOrigin(
   registered: ReadonlyArray<CanonicalRootCandidate>,
 ): DuplicateOriginMatch | null {
   if (!registered.length) return null;
-  let top: string;
-  try { top = canonicalFilesystemPath(candidateRoot); } catch { top = resolve(candidateRoot); }
+  const top = canonicalPathOrResolve(candidateRoot);
   const metadata = checkoutGitMetadata(top);
   const canonicals = registered.map(rec => {
-    let root: string;
-    try { root = canonicalFilesystemPath(rec.root); } catch { root = resolve(rec.root); }
+    const root = canonicalPathOrResolve(rec.root);
     return { root, source_id: rec.source_id ?? null, meta: checkoutGitMetadata(root) };
   });
   if (canonicals.some(rec => isSameCanonicalCheckout(top, metadata, rec.root, rec.meta))) return null;
+  const enclosingOverlap = canonicals.filter(rec => rec.meta !== null && metadata !== null && (within(rec.root, top) || within(top, rec.root)));
+  if (enclosingOverlap.length) {
+    const topGitDir = canonicalGitDir(top);
+    // diff-guard-ok: bounded loop over registered roots overlapping candidateRoot; resolves stray/broken .git directories ignored by Git
+    if (topGitDir && enclosingOverlap.some(rec => canonicalGitDir(rec.root) === topGitDir)) return null;
+  }
   const origin = gitOriginUrl(top);
   if (!origin) return null;
   // diff-guard-ok: bounded loop over distinct registered source roots; each worktree requires its own git -C directory
@@ -241,15 +260,21 @@ export async function findCanonicalDuplicateOriginAsync(
   registered: ReadonlyArray<CanonicalRootCandidate>,
 ): Promise<DuplicateOriginMatch | null> {
   if (!registered.length) return null;
-  let top: string;
-  try { top = canonicalFilesystemPath(candidateRoot); } catch { top = resolve(candidateRoot); }
+  const top = canonicalPathOrResolve(candidateRoot);
   const metadata = checkoutGitMetadata(top);
   const canonicals = registered.map(rec => {
-    let root: string;
-    try { root = canonicalFilesystemPath(rec.root); } catch { root = resolve(rec.root); }
+    const root = canonicalPathOrResolve(rec.root);
     return { root, source_id: rec.source_id ?? null, meta: checkoutGitMetadata(root) };
   });
   if (canonicals.some(rec => isSameCanonicalCheckout(top, metadata, rec.root, rec.meta))) return null;
+  const enclosingOverlap = canonicals.filter(rec => rec.meta !== null && metadata !== null && (within(rec.root, top) || within(top, rec.root)));
+  if (enclosingOverlap.length) {
+    const topGitDir = await canonicalGitDirAsync(top);
+    if (topGitDir) {
+      const recGitDirs = await Promise.all(enclosingOverlap.map(rec => canonicalGitDirAsync(rec.root)));
+      if (recGitDirs.some(dir => dir === topGitDir)) return null;
+    }
+  }
   const origin = await gitOriginUrlAsync(top);
   if (!origin) return null;
   const gitCanonicals = canonicals.filter(rec => rec.meta !== null);
