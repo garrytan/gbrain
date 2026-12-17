@@ -261,7 +261,7 @@ export async function expireMemoryProposals(exec: SqlExecutor, reason: string): 
 /** The oldest `limit` memory proposals still awaiting their owner, as stored rows. */
 export function listAwaitingMemoryProposals(exec: LegacyUnscopedRead, limit: number): Promise<Array<Record<string, unknown>>> {
   return exec.executeRaw<Record<string, unknown>>(`SELECT * FROM memory_proposals WHERE state='awaiting_owner'
-    ORDER BY created_at LIMIT $1`, [limit]);
+    ORDER BY created_at, principal_kind COLLATE "C", principal_id COLLATE "C", request_id LIMIT $1`, [limit]);
 }
 
 /** The memory proposal a principal holds under `requestId` (a uuid), as its stored row, or null. */

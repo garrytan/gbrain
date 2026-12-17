@@ -30,6 +30,8 @@ import { requireLegacyPart5Sql } from '../legacy-part5-surface.ts';
 import { rethrowCapabilityMissing } from '../rust-engine/errors.ts';
 
 const MAX_WALK_DEPTH = 2;
+// The capped symbol lookups below order by `id + 0`, not `id`: a bare id lets Postgres walk the primary key and
+// filter, which reads the whole chunk table for a symbol whose definitions were indexed last.
 const NEIGHBOR_CAP_PER_HOP = 50;
 
 export interface TwoPassOpts extends PageReadPolicy {
@@ -120,12 +122,12 @@ export async function expandAnchors(
             `SELECT cc.id FROM content_chunks cc
              JOIN pages p ON p.id = cc.page_id
              WHERE cc.symbol_name_qualified = $1${nearFilter}
-             LIMIT 50`,
+             ORDER BY cc.id + 0 LIMIT 50`,
             nearParams,
           )
         : await engine.executeRaw<{ id: number }>(
             // chunk-visibility-ok: code symbol anchors: code pages are never segmented (chooseBodyStorage)
-            `SELECT id FROM content_chunks WHERE symbol_name_qualified = $1 LIMIT 50`,
+            `SELECT id FROM content_chunks WHERE symbol_name_qualified = $1 ORDER BY id + 0 LIMIT 50`,
             [opts.nearSymbol],
           );
       const baseScore = anchors.length > 0 ? anchors[0]!.score : 1.0;
@@ -195,9 +197,9 @@ export async function expandAnchors(
           const targetFilter = buildPageBounds(targetParams);
           const targetSql = hasDateOrPolicyFilter
             // chunk-visibility-ok: code symbol targets: code pages are never segmented (chooseBodyStorage)
-            ? `SELECT cc.id FROM content_chunks cc JOIN pages p ON p.id = cc.page_id WHERE cc.symbol_name_qualified = ANY($1::text[])${targetFilter} LIMIT ${NEIGHBOR_CAP_PER_HOP}`
+            ? `SELECT cc.id FROM content_chunks cc JOIN pages p ON p.id = cc.page_id WHERE cc.symbol_name_qualified = ANY($1::text[])${targetFilter} ORDER BY cc.id + 0 LIMIT ${NEIGHBOR_CAP_PER_HOP}`
             // chunk-visibility-ok: code symbol targets: code pages are never segmented (chooseBodyStorage)
-            : `SELECT id FROM content_chunks WHERE symbol_name_qualified = ANY($1::text[]) LIMIT ${NEIGHBOR_CAP_PER_HOP}`;
+            : `SELECT id FROM content_chunks WHERE symbol_name_qualified = ANY($1::text[]) ORDER BY id + 0 LIMIT ${NEIGHBOR_CAP_PER_HOP}`;
           const resolved = await engine.executeRaw<{ id: number }>(targetSql, hasDateOrPolicyFilter ? targetParams : [unresolvedTargets]);
           for (const r of resolved) directChunkIds.push(r.id);
         } catch (err) {
