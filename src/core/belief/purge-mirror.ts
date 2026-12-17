@@ -192,7 +192,10 @@ async function replayOne(tx: BrainEngine, intent: PurgeMirrorIntent, ledger: boo
   if (intent.content_hashes?.length) {
     await tx.replayPagePurges({ source_id: src, content_hashes: intent.content_hashes, slug: intent.slug, request: intent.request });
   }
-  const fps = [...new Set([...intent.facts.map(f => f.fact_hash), ...intent.takes])];
+  const ownIntentFacts = intent.scope === 'page' && intent.slug
+    ? intent.facts.filter(f => f.subject === intent.slug || f.subject === '*')
+    : intent.facts;
+  const fps = [...new Set([...ownIntentFacts.map(f => f.fact_hash), ...intent.takes])];
   let claims: string[] = [];
   let pageReplayNeedles: string[] = [];
   let pageReplaySegmentClaims: string[] = [];
@@ -284,7 +287,7 @@ async function replayOne(tx: BrainEngine, intent: PurgeMirrorIntent, ledger: boo
     });
     pageReplayDerivedFactIds = scrub.tombstonedFactIds;
     pageReplayDerivedClaims = scrub.tombstonedClaims;
-    pageReplayDerivedHashes = scrub.tombstonedFacts.map(f => f.fact_hash);
+    pageReplayDerivedHashes = scrub.tombstonedHashes;
     if (scrub.rewrittenSlugs.length || scrub.unsealedSlugs.length) {
       const entry = run.rebuiltBySource.get(src) ?? { slugs: new Set<string>(), unsealed: new Set<string>() };
       for (const s of scrub.rewrittenSlugs) entry.slugs.add(s);
@@ -299,7 +302,7 @@ async function replayOne(tx: BrainEngine, intent: PurgeMirrorIntent, ledger: boo
         if (!pageReplayNeedles.includes(trimmed)) pageReplayNeedles.push(trimmed);
       }
     }
-    for (const f of scrub.tombstonedFacts) if (!fps.includes(f.fact_hash)) fps.push(f.fact_hash);
+    for (const hash of scrub.tombstonedHashes) if (!fps.includes(hash)) fps.push(hash);
   }
   if (derivedRows.length) await clearRebuildableCache(tx, 'query_cache');
   await removeRows();

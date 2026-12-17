@@ -84,6 +84,7 @@ export interface DerivedPageScrubResult {
   tombstonedFacts: DerivedTombstoneEntry[];
   tombstonedFactIds: number[];
   tombstonedClaims: string[];
+  tombstonedHashes: string[];
   detachedFactIds: number[];
   rewrittenSlugs: string[];
   unsealedSlugs: string[];
@@ -99,6 +100,7 @@ const EMPTY_SCRUB: DerivedPageScrubResult = {
   tombstonedFacts: [],
   tombstonedFactIds: [],
   tombstonedClaims: [],
+  tombstonedHashes: [],
   detachedFactIds: [],
   rewrittenSlugs: [],
   unsealedSlugs: [],
@@ -451,7 +453,12 @@ async function redactDerivedTargetVersions(
   segmentedIds: readonly number[],
   replacedSegments: readonly Uint8Array[],
 ): Promise<{ versionsRedacted: number; hasDerivationSweep: boolean }> {
-  if (!opts.redactVersions || !tombstonedClaims.length) return { versionsRedacted: 0, hasDerivationSweep: false };
+  const fullClaimSet = new Set(tombstonedClaims);
+  const allVersionClaims = [...new Set([
+    ...tombstonedClaims,
+    ...[...tombstonedBySlug.values()].flatMap(s => [...s]),
+  ])];
+  if (!opts.redactVersions || !allVersionClaims.length) return { versionsRedacted: 0, hasDerivationSweep: false };
   let versionsRedacted = 0;
   const segSet = new Set<number>(segmentedIds);
   const replaced = [...replacedSegments];
@@ -459,7 +466,7 @@ async function redactDerivedTargetVersions(
   const allDerivationClaims = new Set<string>();
   const claimsWithPages: string[] = [];
 
-  for (const claim of tombstonedClaims) {
+  for (const claim of allVersionClaims) {
     const claimPageIds = targetPages
       .filter(r => tombstonedBySlug.get(r.slug)?.has(claim))
       .map(r => r.page_id);
@@ -468,7 +475,9 @@ async function redactDerivedTargetVersions(
     for (const pid of claimPageIds) allClaimPageIds.add(pid);
     allDerivationClaims.add(claim);
     allDerivationClaims.add(escapeFenceCell(claim));
-    const versions = await redactPageVersions(tx, opts.sourceId, claim, claimPageIds);
+    const versions = await redactPageVersions(
+      tx, opts.sourceId, claim, claimPageIds, { scopedOnly: !fullClaimSet.has(claim) },
+    );
     versionsRedacted += versions.redacted;
     for (const id of versions.segmentedPages) segSet.add(id);
     replaced.push(...versions.replaced);
@@ -478,7 +487,9 @@ async function redactDerivedTargetVersions(
   if (opts.requestId && claimsWithPages.length) {
     const segList = [...segSet];
     for (const claim of claimsWithPages) {
-      const staged = await stagingsHoldingClaim(tx, opts.sourceId, claim);
+      const staged = fullClaimSet.has(claim)
+        ? await stagingsHoldingClaim(tx, opts.sourceId, claim)
+        : { stagings: [], held: [] };
       await purgeSegmentStorage(tx, opts.sourceId, claim, staged, segList, replaced, opts.requestId);
     }
     if (segSet.size && opts.recordDerivationSweep !== false && allClaimPageIds.size && allDerivationClaims.size) {
@@ -534,6 +545,7 @@ function planDerivedFactTombstones(
   const tombstonedAnySubjectIds = new Set<number>();
   const suppressedBySurvivingSupport = new Set<number>();
   const tombstonedClaimsSet = new Set<string>();
+  const tombstonedHashesSet = new Set<string>();
   const tombstonedBySlug = new Map<string, Set<string>>();
   for (const f of facts) {
     const id = Number(f.id);
@@ -551,6 +563,7 @@ function planDerivedFactTombstones(
     if (unsuppressedSubjects.length === subjects.length) {
       tombstonedFactIds.push(id);
       tombstonedClaimsSet.add(f.fact);
+      tombstonedHashesSet.add(f.fact_hash);
     }
     if (f.source_markdown_slug && unsuppressedSubjects.includes(f.source_markdown_slug)) {
       let claims = tombstonedBySlug.get(f.source_markdown_slug);
@@ -572,6 +585,7 @@ function planDerivedFactTombstones(
     tombstonedAnySubjectIds,
     suppressedBySurvivingSupport,
     tombstonedClaimsSet,
+    tombstonedHashesSet,
     tombstonedBySlug,
   };
 }
@@ -670,6 +684,7 @@ export async function scrubDerivedPageFacts(
     tombstonedAnySubjectIds,
     suppressedBySurvivingSupport,
     tombstonedClaimsSet,
+    tombstonedHashesSet,
     tombstonedBySlug,
   } = planDerivedFactTombstones(facts, hasSurvivingInput, collidingIds, opts.excludeSlugs, deletedTargetSlugs);
   await insertDerivedFactPurges(tx, opts, tombstonedFacts);
@@ -692,7 +707,7 @@ export async function scrubDerivedPageFacts(
     const list = factsBySlug.get(f.source_markdown_slug) ?? [];
     list.push(f);
     factsBySlug.set(f.source_markdown_slug, list);
-    const tombstoned = tombstonedBySlug.get(f.source_markdown_slug)?.has(f.fact) === true;
+    const tombstoned = tombstonedKeySet.has(`${f.visibility}\u0000${f.source_markdown_slug}\u0000${f.fact_hash}`);
     const rowNum = f.row_num == null ? null : Number(f.row_num);
     const markers = scrubbedBySlug[f.source_markdown_slug] ?? [];
     markers.push({ rowNum, claim: f.fact, visibility: f.visibility, tombstoned });
@@ -838,6 +853,7 @@ export async function scrubDerivedPageFacts(
     tombstonedFacts,
     tombstonedFactIds,
     tombstonedClaims,
+    tombstonedHashes: [...tombstonedHashesSet],
     detachedFactIds,
     rewrittenSlugs: liveRewrittenSlugs,
     unsealedSlugs: liveUnsealedSlugs,

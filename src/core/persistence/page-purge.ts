@@ -585,8 +585,8 @@ export async function purgePageInTransaction(tx: BrainEngine, row: WriteRequest,
   if (!retention && derivedScrub.tombstonedFactIds.length) {
     noteBelief({ kind: 'purged', table: 'facts', ids: derivedScrub.tombstonedFactIds, request: row.id });
   }
-  for (const f of derivedScrub.tombstonedFacts) {
-    if (!inventory.fps.includes(f.fact_hash)) inventory.fps.push(f.fact_hash);
+  for (const hash of derivedScrub.tombstonedHashes) {
+    if (!inventory.fps.includes(hash)) inventory.fps.push(hash);
   }
   const derivedNeedleSet = new Set<string>();
   let derivedNeedlesTruncated = prepared.derivedNeedlesTruncated === true;
@@ -611,7 +611,7 @@ export async function purgePageInTransaction(tx: BrainEngine, row: WriteRequest,
   const { removed, blobs, missingCaches, complete } = await sweepPurgedPage(tx, { sourceId, slug, pageId: page.id, requestId: row.id, factIds, takeIds, needles, reasons, lookup,
     derivedFactIds: derivedScrub.tombstonedFactIds,
     derivedTombstonedClaims: derivedScrub.tombstonedClaims,
-    derivedTombstonedHashes: derivedScrub.tombstonedFacts.map(f => f.fact_hash),
+    derivedTombstonedHashes: derivedScrub.tombstonedHashes,
     derivedNeedlesTruncated,
     // #6511 [R2]: the preparation sweep's targets, plus the tail past its ceiling and the rows pending at scan time, re-tested here.
     census: async () => {

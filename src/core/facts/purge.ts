@@ -352,11 +352,19 @@ export async function rewriteVersionBodies<X extends object>(tx: BrainEngine,
 }
 
 /** Redact the row from every retained snapshot that carries the claim; returns redacted and still-carrying (prose) counts. */
-export async function redactPageVersions(tx: BrainEngine, sourceId: string, claim: string, pageIds: number[]):
-  Promise<{ redacted: number; prose: Array<{ slug: string; version_id: number }>; segmentedPages: number[]; replaced: Uint8Array[] }> {
+export async function redactPageVersions(
+  tx: BrainEngine,
+  sourceId: string,
+  claim: string,
+  pageIds: number[],
+  opts: { scopedOnly?: boolean } = {},
+): Promise<{ redacted: number; prose: Array<{ slug: string; version_id: number }>; segmentedPages: number[]; replaced: Uint8Array[] }> {
   const [needle, escaped] = claimNeedles(claim);
+  const scopedOnly = opts.scopedOnly === true;
   // GBRA-217 (A7): a change reason quoting the claim, on inline and segmented snapshots alike, wherever its page is.
-  const reasons = new Set((await tx.executeRaw<{ id: number }>(`UPDATE page_versions v SET change_reason = '[purged]' FROM pages p
+  const reasons = scopedOnly
+    ? new Set<number>()
+    : new Set((await tx.executeRaw<{ id: number }>(`UPDATE page_versions v SET change_reason = '[purged]' FROM pages p
     WHERE p.id = v.page_id AND p.source_id = $1 AND (strpos(lower(v.change_reason), $2) > 0 OR strpos(lower(v.change_reason), $3) > 0) RETURNING v.id`,
   [sourceId, needle, reasonNeedle(claim)])).map(row => Number(row.id)));
   let redacted = reasons.size;
@@ -364,7 +372,8 @@ export async function redactPageVersions(tx: BrainEngine, sourceId: string, clai
   await rewriteVersionBodies<{ metadata: boolean }>(tx, {
     columns: `
         (strpos(lower(COALESCE(v.title,'')),$4)>0 OR strpos(lower(COALESCE(v.frontmatter::text,'')),$5)>0) AS metadata`,
-    where: `v.id>$3 AND (v.page_id=ANY($2::int[]) OR ${carriesClaimSql('v', 4)})`, params: after => [sourceId, pageIds, after, needle, escaped],
+    where: scopedOnly ? `v.id>$3 AND v.page_id=ANY($2::int[])` : `v.id>$3 AND (v.page_id=ANY($2::int[]) OR ${carriesClaimSql('v', 4)})`,
+    params: after => [sourceId, pageIds, after, needle, escaped],
   }, (text, slug) => dropPurgedFenceRows(tx, sourceId, text, slug), (v, [compiled, timeline], changed) => {
     if (changed && !reasons.has(Number(v.id))) redacted++;
     if (v.metadata || compiled.toLowerCase().includes(needle) || timeline.toLowerCase().includes(needle)) prose.push({ slug: v.slug, version_id: Number(v.id) });
@@ -376,10 +385,18 @@ export async function redactPageVersions(tx: BrainEngine, sourceId: string, clai
   const replaced: Uint8Array[] = [];
   for (let after = 0; ;) {
     const segmented = await tx.executeRaw<{ id: number; page_id: number; generation: number; slug: string; title: string; type: string;
-      frontmatter: Record<string, unknown>; tags: string[] | null }>(`SELECT v.id,v.page_id,v.body_generation AS generation,p.slug,v.title,v.type,v.frontmatter,v.tags
+      frontmatter: Record<string, unknown>; tags: string[] | null }>(
+      scopedOnly
+        ? `SELECT v.id,v.page_id,v.body_generation AS generation,p.slug,v.title,v.type,v.frontmatter,v.tags
+      FROM page_versions v JOIN pages p ON p.id=v.page_id
+      WHERE p.source_id=$1 AND v.body_storage='segmented' AND v.id>$3 AND v.page_id=ANY($2::int[])
+      ORDER BY v.id LIMIT ${VERSION_REDACTION_BATCH}`
+        : `SELECT v.id,v.page_id,v.body_generation AS generation,p.slug,v.title,v.type,v.frontmatter,v.tags
       FROM page_versions v JOIN pages p ON p.id=v.page_id
       WHERE p.source_id=$1 AND v.body_storage='segmented' AND v.id>$4 AND (v.page_id=ANY($3::int[]) OR ${SEGMENTED_VERSION_CARRIES})
-      ORDER BY v.id LIMIT ${VERSION_REDACTION_BATCH}`, [sourceId, needle, pageIds, after]);
+      ORDER BY v.id LIMIT ${VERSION_REDACTION_BATCH}`,
+      scopedOnly ? [sourceId, pageIds, after] : [sourceId, needle, pageIds, after],
+    );
     if (!segmented.length) break;
     after = Number(segmented[segmented.length - 1].id);
     for (const v of segmented) {

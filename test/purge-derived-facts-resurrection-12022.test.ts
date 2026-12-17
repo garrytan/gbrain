@@ -2913,6 +2913,102 @@ for (const backend of testBackends()) {
       }
     }, 120_000);
 
+    test('Review R9: partial suppression preserves surviving belief_events/write_gate_holds, asymmetric page-subject tombstone redacts page_versions, and co-purged excludeSlugs never suppress', () => managedBrain(async ({ engine, ctx }) => {
+      const MEMBER_PAGE = 'memory/members/alice-r9-example';
+      const SOURCE_C = 'meetings/q4-live-c-r9-example';
+      const ASYM_CLAIM = 'Asymmetric claim corroborated on member page but purged on target B.';
+      const HOLD_CLAIM = 'Partially supported claim with live write_gate_hold and belief event.';
+
+      await submitPageMutation(ctx, {
+        operation: 'put_page',
+        params: { slug: SOURCE_A, request_id: randomUUID(), content: pageWithFacts('Q4 Review', 'meeting', 'Confidential A.', []) },
+      });
+      await submitPageMutation(ctx, {
+        operation: 'put_page',
+        params: { slug: SOURCE_C, request_id: randomUUID(), content: pageWithFacts('Q4 Live C', 'meeting', 'Live C.', []) },
+      });
+      await submitPageMutation(ctx, {
+        operation: 'put_page',
+        params: {
+          slug: MEMBER_PAGE,
+          request_id: randomUUID(),
+          content: pageWithFacts('Alice R9', 'person', 'Member page.', [
+            fenceRow(1, HOLD_CLAIM, { context: SOURCE_A }),
+            fenceRow(2, HOLD_CLAIM, { context: `${SOURCE_A} + ${SOURCE_C}` }),
+            fenceRow(3, ASYM_CLAIM, { context: `${SOURCE_A} + ${SOURCE_C}` }),
+            fenceRow(4, DIRECT_CLAIM, { context: 'owner note' }),
+          ]),
+        },
+      });
+      await submitPageMutation(ctx, {
+        operation: 'put_page',
+        params: {
+          slug: TARGET_B,
+          request_id: randomUUID(),
+          content: pageWithFacts('Acme Example', 'company', 'Target B.', [
+            fenceRow(1, ASYM_CLAIM, { context: SOURCE_A }),
+            fenceRow(2, DIRECT_CLAIM, { context: 'owner note' }),
+          ]),
+        },
+      });
+      await runExtractFacts(engine, { sourceId: 'default', slugs: [MEMBER_PAGE, TARGET_B], deferEmbedding: true });
+
+      const srcAId = await pageId(engine, SOURCE_A);
+      const srcCId = await pageId(engine, SOURCE_C);
+      const holdRows = (await factByClaim(engine, MEMBER_PAGE, HOLD_CLAIM)).sort((a, b) => Number(a.row_num) - Number(b.row_num));
+      expect(holdRows.length).toBe(2);
+      const [asymMember] = await factByClaim(engine, MEMBER_PAGE, ASYM_CLAIM);
+      const [asymTarget] = await factByClaim(engine, TARGET_B, ASYM_CLAIM);
+      expect(asymMember).toBeDefined();
+      expect(asymTarget).toBeDefined();
+
+      // 1) Partial suppression on MEMBER_PAGE: holdRows[0] has entity_slug=TARGET_B (A-only), holdRows[1] has entity_slug=MEMBER_PAGE (A+C).
+      // 2) Asymmetric page-subject tombstone: asymTarget on TARGET_B has entity_slug=MEMBER_PAGE (A-only), while asymMember on MEMBER_PAGE has A+C.
+      await engine.transaction(tx => withCoordinatedWrite(tx, ['default'], async () => {
+        await tx.executeRaw(`UPDATE facts SET entity_slug = $1 WHERE id = $2`, [TARGET_B, Number(holdRows[0]!.id)]);
+        await tx.executeRaw(`UPDATE facts SET entity_slug = $1 WHERE id = $2`, [MEMBER_PAGE, Number(asymTarget!.id)]);
+      }, TEST_WRITE_ATTRIBUTION));
+      await linkFactToPages(engine, Number(holdRows[0]!.id), [srcAId]);
+      await linkFactToPages(engine, Number(holdRows[1]!.id), [srcAId, srcCId]);
+      await linkFactToPages(engine, Number(asymMember!.id), [srcAId, srcCId]);
+      await linkFactToPages(engine, Number(asymTarget!.id), [srcAId]);
+
+      // Seed a live write_gate_hold referencing HOLD_CLAIM's fingerprint.
+      await engine.executeRaw(
+        `INSERT INTO write_gate_holds(kind, source_id, slug, fingerprint, detector_version, tier, payload)
+         VALUES ('fact', 'default', $1, gbrain_fact_fingerprint($2), 1, 'untrusted', $3::text::jsonb)`,
+        [MEMBER_PAGE, HOLD_CLAIM, JSON.stringify({ fact: HOLD_CLAIM })],
+      );
+
+      const snapA = await engine.readPageSnapshot(SOURCE_A, { sourceId: 'default' });
+      await submitPageMutation(ctx, {
+        operation: 'delete_page',
+        params: { slug: SOURCE_A, purge: true, request_id: randomUUID(), expected_revision: snapA!.revision },
+      });
+
+      // (a) Surviving write_gate_hold for HOLD_CLAIM MUST remain intact (not wiped by unscoped source-wide redaction).
+      const remainingHolds = await engine.executeRaw<{ id: number }>(
+        `SELECT id FROM write_gate_holds WHERE source_id = 'default' AND slug = $1 AND fingerprint = gbrain_fact_fingerprint($2)`,
+        [MEMBER_PAGE, HOLD_CLAIM],
+      );
+      expect(remainingHolds.length).toBe(1);
+
+      // (b) TARGET_B's page_versions MUST be redacted for ASYM_CLAIM (source_markdown_slug tombstoned while entity_slug suppressed),
+      //     while MEMBER_PAGE keeps zero fact_purges for ASYM_CLAIM.
+      const asymPurges = await engine.executeRaw<{ subject: string }>(
+        `SELECT subject FROM fact_purges WHERE source_id = 'default' AND fact_hash = gbrain_fact_fingerprint($1) ORDER BY subject`,
+        [ASYM_CLAIM],
+      );
+      expect(asymPurges.map(r => r.subject)).toEqual([TARGET_B]);
+
+      const targetBId = await pageId(engine, TARGET_B);
+      const leakingVersions = await engine.executeRaw<{ id: number }>(
+        `SELECT id FROM page_versions WHERE page_id = $1 AND (COALESCE(compiled_truth, '') LIKE '%' || $2 || '%' OR COALESCE(timeline, '') LIKE '%' || $2 || '%')`,
+        [targetBId, ASYM_CLAIM],
+      );
+      expect(leakingVersions.length).toBe(0);
+    }, dbOpts), 120_000);
+
     if (backend === 'postgres') {
       test('restricted NOBYPASSRLS role without needs_rederive SELECT policy fails closed in extract_facts reconciliation and works once policy is granted', async () => {
         const { engine, close } = await isolatedSharedSkillsEngine(process.env.DATABASE_URL);
