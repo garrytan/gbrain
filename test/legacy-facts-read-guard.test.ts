@@ -2237,7 +2237,7 @@ for (const backend of testBackends()) {
           source: 'mcp:remember',
           source_session: null,
           confidence: 0.9,
-          page_slug: null,
+          page_slug: undefined,
         }, Number(deletedSib.id), { pageSlug: 'people/plain-p10', remote: true, excludePrivate: true })).rejects.toMatchObject({ code: 'not_found' });
 
         await expect(decideReplacement(engine, 'default', {
@@ -2252,7 +2252,7 @@ for (const backend of testBackends()) {
           source: 'mcp:remember',
           source_session: null,
           confidence: 0.9,
-          page_slug: null,
+          page_slug: undefined,
         }, wdOwnerFactId, { pageSlug: 'people/plain-p10', remote: true, excludePrivate: true })).rejects.toMatchObject({ code: 'not_found' });
       } finally {
         await close();
