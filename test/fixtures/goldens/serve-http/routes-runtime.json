@@ -819,6 +819,51 @@
         },
         {
           "handlers": [
+            "rateLimit#3",
+            "requireRelayAdmin#7",
+            "<anonymous>"
+          ],
+          "method": "post",
+          "path": "/admin/grants"
+        },
+        {
+          "handlers": [
+            "rateLimit#3",
+            "requireRelayAdmin#7",
+            "<anonymous>"
+          ],
+          "method": "get",
+          "path": "/admin/grants"
+        },
+        {
+          "handlers": [
+            "rateLimit#3",
+            "requireRelayAdmin#7",
+            "<anonymous>"
+          ],
+          "method": "get",
+          "path": "/admin/grants/:grantId"
+        },
+        {
+          "handlers": [
+            "rateLimit#3",
+            "requireRelayAdmin#7",
+            "<anonymous>"
+          ],
+          "method": "post",
+          "path": "/admin/grants/:grantId/revoke"
+        },
+        {
+          "handlers": [
+            "rateLimit#3",
+            "requireRelayAdmin#7",
+            "<anonymous>"
+          ],
+          "method": "delete",
+          "path": "/admin/grants/:grantId"
+        },
+        {
+          "handlers": [
             "serveStatic"
           ],
           "method": "use",
@@ -1727,6 +1772,51 @@
           ],
           "method": "get",
           "path": "/admin/events"
+        },
+        {
+          "handlers": [
+            "rateLimit#3",
+            "requireRelayAdmin#7",
+            "<anonymous>"
+          ],
+          "method": "post",
+          "path": "/admin/grants"
+        },
+        {
+          "handlers": [
+            "rateLimit#3",
+            "requireRelayAdmin#7",
+            "<anonymous>"
+          ],
+          "method": "get",
+          "path": "/admin/grants"
+        },
+        {
+          "handlers": [
+            "rateLimit#3",
+            "requireRelayAdmin#7",
+            "<anonymous>"
+          ],
+          "method": "get",
+          "path": "/admin/grants/:grantId"
+        },
+        {
+          "handlers": [
+            "rateLimit#3",
+            "requireRelayAdmin#7",
+            "<anonymous>"
+          ],
+          "method": "post",
+          "path": "/admin/grants/:grantId/revoke"
+        },
+        {
+          "handlers": [
+            "rateLimit#3",
+            "requireRelayAdmin#7",
+            "<anonymous>"
+          ],
+          "method": "delete",
+          "path": "/admin/grants/:grantId"
         },
         {
           "handlers": [

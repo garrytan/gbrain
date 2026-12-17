@@ -161,6 +161,7 @@ const AST_TO_RUNTIME: Array<[RegExp, string]> = [
   [/^express\.static\(/, 'serveStatic'],
   [/^cors\(/, 'corsMiddleware'],
   [/^requireAdmin$/, 'requireAdmin'],
+  [/^requireRelayAdmin$/, 'requireRelayAdmin'],
   [/^requireLoopback$/, 'requireLoopback'],
   [/^(ccRateLimiter|adminLimits\.(total|failures|consent)|ingestRateLimiter|githubWebhookLimiter)$/, 'rateLimit'],
   [/^authRouter$/, 'router'],
@@ -224,7 +225,7 @@ describe('serve-http route golden (runtime)', () => {
         runtimeToIdentity.set(rt, astId);
       });
     });
-    for (const shared of ['requireAdmin', 'ccRateLimiter', 'adminLimits.total', 'adminLimits.failures', 'adminLimits.consent']) {
+    for (const shared of ['requireAdmin', 'requireRelayAdmin', 'ccRateLimiter', 'adminLimits.total', 'adminLimits.failures', 'adminLimits.consent']) {
       expect(identityToRuntime.has(shared), `${shared} must be one object shared across its routes`).toBe(true);
     }
   });
