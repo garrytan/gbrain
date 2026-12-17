@@ -86,7 +86,7 @@ async function rankingScope(
   brain: StoreBrain,
   member: string,
   opts: PageReadPolicy | undefined,
-  extra?: { modelTrust?: boolean; modelSafeChunks?: boolean },
+  extra?: { modelTrust?: boolean },
 ): Promise<Record<string, unknown>> {
   const supported: string[] = [...SCOPE_KEYS];
   if (extra?.modelTrust) supported.push('minTrust', 'suppressFlagged');
@@ -102,7 +102,6 @@ async function rankingScope(
     ...(excludePrivate ? { excludePrivate } : {}),
     ...(extra?.modelTrust && options.minTrust ? { minTrust: options.minTrust } : {}),
     ...(extra?.modelTrust && options.suppressFlagged === true ? { suppressFlagged: true } : {}),
-    ...(extra?.modelSafeChunks ? { requireSafeChunks: requiresSafeChunks(opts) } : {}),
   };
 }
 

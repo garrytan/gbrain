@@ -133,9 +133,6 @@ pub struct GraphScope {
     pub min_trust: Option<String>,
     /// `suppressFlagged`: drop a page `activationSuppressedSql('pages')` flags.
     pub suppress_flagged: bool,
-
-    /// `requiresSafeChunks`: require superseding pages to sit at or above the safe-chunk fence.
-    pub require_safe_chunks: bool,
 }
 
 impl GraphScope {

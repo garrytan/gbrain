@@ -297,39 +297,6 @@ export async function resolveSupersessionGraph(
     };
   }
 
-  const anchorIds: number[] = [];
-  const anchorIdSet = new Set<number>();
-  if (multiHop) {
-    // Distinct-template anchor budget: identical repeated-template echoes share
-    // one template slot so 10+ stale echoes cannot starve a superseded anchor.
-    const seenTemplates = new Set<string>();
-    let uniqueTemplates = 0;
-    for (const id of orderedIds) {
-      if (uniqueTemplates >= maxAnchors) break;
-      const row = rowByPageId.get(id);
-      const norm = row?.chunk_text ? stripLeadingLogEnvelope(row.chunk_text).normalize('NFKC').toLowerCase().replace(/\s+/g, ' ').trim() : '';
-      const isEchoDup = norm.length >= 20 && seenTemplates.has(norm);
-      if (!isEchoDup) {
-        if (norm.length >= 20) seenTemplates.add(norm);
-        uniqueTemplates++;
-        anchorIds.push(id);
-        anchorIdSet.add(id);
-      }
-    }
-    let kwExtra = 0;
-    for (const id of orderedIds) {
-      if (anchorIdSet.has(id)) continue;
-      if (kwExtra >= maxKeywordAnchors) break;
-      const row = rowByPageId.get(id);
-      if (row?.keyword_hit === true && row.keyword_relaxed !== true) {
-        anchorIds.push(id);
-        anchorIdSet.add(id);
-        kwExtra++;
-      }
-    }
-  }
-  const tailIds = multiHop ? orderedIds.filter((id) => !anchorIdSet.has(id)) : orderedIds;
-
   const allAdj = new Map<number, SupersedingEdgeRow[]>();
   const promAdj = new Map<number, SupersedingEdgeRow[]>();
   const seenAllEdges = new Set<string>();
@@ -366,6 +333,50 @@ export async function resolveSupersessionGraph(
   // Hop 1: ONE batched read covering both top-K anchors and Ranks #16+ tail.
   const hop1Edges = await input.fetchEdges(orderedIds);
   recordEdges(hop1Edges);
+
+  const anchorIds: number[] = [];
+  const anchorIdSet = new Set<number>();
+  if (multiHop) {
+    // Distinct-template anchor budget: identical repeated-template echoes share
+    // one template slot so 10+ stale echoes cannot starve a superseded anchor,
+    // and an edge-bearing duplicate upgrades an unlinked echo slot holder.
+    const edgeRank = (id: number) => (promAdj.has(id) ? 2 : allAdj.has(id) ? 1 : 0);
+    const seenTemplates = new Map<string, number>();
+    let uniqueTemplates = 0;
+    for (const id of orderedIds) {
+      const row = rowByPageId.get(id);
+      const norm = row?.chunk_text ? stripLeadingLogEnvelope(row.chunk_text).normalize('NFKC').toLowerCase().replace(/\s+/g, ' ').trim() : '';
+      const existingIdx = norm.length >= 20 ? seenTemplates.get(norm) : undefined;
+      if (existingIdx !== undefined) {
+        const holderId = anchorIds[existingIdx]!;
+        if (edgeRank(id) > edgeRank(holderId)) {
+          anchorIdSet.delete(holderId);
+          anchorIds[existingIdx] = id;
+          anchorIdSet.add(id);
+        }
+        continue;
+      }
+      if (uniqueTemplates >= maxAnchors) continue;
+      if (norm.length >= 20) seenTemplates.set(norm, anchorIds.length);
+      uniqueTemplates++;
+      anchorIds.push(id);
+      anchorIdSet.add(id);
+    }
+    let kwExtra = 0;
+    for (const preferEdges of [true, false]) {
+      for (const id of orderedIds) {
+        if (anchorIdSet.has(id)) continue;
+        if (kwExtra >= maxKeywordAnchors) break;
+        const row = rowByPageId.get(id);
+        if (row?.keyword_hit !== true || row.keyword_relaxed === true) continue;
+        if (preferEdges && edgeRank(id) === 0) continue;
+        anchorIds.push(id);
+        anchorIdSet.add(id);
+        kwExtra++;
+      }
+    }
+  }
+  const tailIds = multiHop ? orderedIds.filter((id) => !anchorIdSet.has(id)) : orderedIds;
 
   if (!multiHop) {
     for (const id of orderedIds) {
@@ -890,17 +901,45 @@ export async function hydrateAndInsertPromotions(
     if (!byOrd.has(row.ord)) byOrd.set(row.ord, row);
   }
 
+  const lowDetail = searchOpts?.detail?.trim().toLowerCase() === 'low';
   let built: SearchResult[] = [];
   for (const item of toHydrate) {
     const row = byOrd.get(item.ord);
-    if (!row || row.chunk_id == null || !row.chunk_text || row.chunk_text.trim().length === 0) {
-      if (!row && item.target.edge.from_page_id > 0) {
+    if (!row) {
+      if (item.target.edge.from_page_id > 0) {
         opts.onInaccessibleTarget?.(item.target.edge.from_page_id);
       }
       continue;
     }
     if (!typeAllowedByOpts(row.type, searchOpts)) continue;
-    if (searchOpts?.detail?.trim().toLowerCase() === 'low' && row.chunk_source !== 'compiled_truth') continue;
+    let chunkId = row.chunk_id;
+    let chunkIndex = row.chunk_index ?? 0;
+    let chunkText = row.chunk_text;
+    let chunkSource = row.chunk_source ?? 'compiled_truth';
+    // Segmented pages retire chunk_index=0 when the opening segment is edited; fall back to
+    // document-ordered live chunks on the already visibility/policy-vetted page.
+    if ((chunkId == null || !chunkText || chunkText.trim().length === 0) && typeof engine.getChunks === 'function') {
+      try {
+        const chunks = await engine.getChunks(row.slug, {
+          sourceId: row.source_id,
+          excludePrivate: opts.policy?.excludePrivate,
+          requireSafeChunks: opts.policy?.requireSafeChunks,
+        });
+        const picked = chunks.find((c) =>
+          c.chunk_text && c.chunk_text.trim().length > 0 && (!lowDetail || c.chunk_source === 'compiled_truth'),
+        );
+        if (picked) {
+          chunkId = picked.id;
+          chunkIndex = picked.chunk_index;
+          chunkText = picked.chunk_text;
+          chunkSource = picked.chunk_source ?? 'compiled_truth';
+        }
+      } catch (err) {
+        rethrowCapabilityRefusal(err);
+      }
+    }
+    if (chunkId == null || !chunkText || chunkText.trim().length === 0) continue;
+    if (lowDetail && chunkSource !== 'compiled_truth') continue;
 
     const score = item.target.prePenaltyScore + 1e-6;
     const builtRow: SearchResult = {
@@ -908,10 +947,10 @@ export async function hydrateAndInsertPromotions(
       page_id: row.page_id,
       title: row.title ?? row.slug,
       type: row.type as SearchResult['type'],
-      chunk_text: row.chunk_text,
-      chunk_source: (row.chunk_source ?? 'compiled_truth') as SearchResult['chunk_source'],
-      chunk_id: row.chunk_id,
-      chunk_index: row.chunk_index ?? 0,
+      chunk_text: chunkText,
+      chunk_source: chunkSource as SearchResult['chunk_source'],
+      chunk_id: chunkId,
+      chunk_index: chunkIndex,
       score,
       base_score: score,
       stale: false,

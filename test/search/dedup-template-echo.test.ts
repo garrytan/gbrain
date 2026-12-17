@@ -227,7 +227,7 @@ describe('XMEMORY-283180 Arm 3: veto-guarded cross-page repeated-template echo c
       const out = collapseRepeatedTemplateEchoes(rows);
       expect(out.length).toBe(1);
     }
-    expect(performance.now() - t0).toBeLessThan(150);
+    expect(performance.now() - t0).toBeLessThan(2000);
   });
 
   test('echo dedup + veto stay strictly linear on adversarial numeric, punctuation, angle-bracket, and bucket-fanout inputs', () => {

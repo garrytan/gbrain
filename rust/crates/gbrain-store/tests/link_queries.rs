@@ -886,21 +886,17 @@ fn search_reads_supersede_probe_and_slugs() {
         vec!["frontmatter", "manual", "manual"]
     );
 
-    let edges_safe = b
+    let slugs_open = b
         .store
-        .superseding_page_edges(
+        .superseding_page_slugs(
             &[stale],
             &GraphScope {
                 scoped: true,
-                require_safe_chunks: true,
                 ..GraphScope::default()
             },
         )
         .unwrap();
-    assert_eq!(
-        strings(&edges_safe, "by_slug"),
-        strings(&edges_open, "by_slug")
-    );
+    assert_eq!(strings(&slugs_open, "by_slug"), vec!["canon-a", "canon-z"]);
 }
 
 #[test]

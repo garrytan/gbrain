@@ -1806,4 +1806,63 @@ describe('GST-6937 Arm 2 general first-loss regression suite', () => {
     expect(entRows.some((r) => r.slug === 'ent/zephyr-region')).toBe(true);
     expect(entRows.some((r) => r.slug === 'ent/zephyr-sla')).toBe(true);
   });
+
+  test('27. Pass p11 invariants: unlinked newer echo never shadows same-body linked anchor, and segmented canonical page with retired chunk_index=0 still hydrates', async () => {
+    // Part A: unlinked newer log echo ranks above older same-body superseded page with 2-hop chain
+    const sharedBody = 'Quarterly enterprise rebate rate is 5% across all regions.';
+    const mk = (id: number, slug: string, text: string, score: number): SearchResult => ({
+      page_id: id,
+      chunk_id: id,
+      chunk_index: 0,
+      chunk_source: 'compiled_truth',
+      stale: false,
+      slug,
+      title: slug,
+      type: 'note',
+      chunk_text: text,
+      score,
+    });
+    const mkEdge = (to: number, from: number, by: string): SupersedingEdgeRow => ({
+      to_page_id: to,
+      from_page_id: from,
+      by_slug: by,
+      source_id: 'default',
+      link_source: 'frontmatter',
+      origin_page_id: from,
+      effective_date: '2026-02-01T00:00:00Z',
+      updated_at: '2026-02-01T00:00:00Z',
+      created_at: '2026-02-01T00:00:00Z',
+      from_trust_tier: 'owner',
+      to_trust_tier: 'owner',
+    });
+    const res = await resolveSupersessionGraph({
+      results: [
+        mk(40_001, 'logs/echo-newer', `[2026-01-10T09:00:00Z] Log #2: ${sharedBody}`, 0.92),
+        mk(40_002, 'logs/orig-older', `[2026-01-01T09:00:00Z] Log #1: ${sharedBody}`, 0.85),
+      ],
+      promoteEnabled: true,
+      multiHop: true,
+      fetchEdges: async (ids) => [
+        ...(ids.includes(40_002) ? [mkEdge(40_002, 40_003, 'policy/rebate-v2')] : []),
+        ...(ids.includes(40_003) ? [mkEdge(40_003, 40_004, 'policy/rebate-v3')] : []),
+      ],
+    });
+    expect(res.promotions.map((p) => p.edge.by_slug)).toEqual(['policy/rebate-v3']);
+    expect(res.supersededBy.get(40_002)).toBe('policy/rebate-v3');
+
+    // Part B: canonical replacement page whose chunk_index=0 was retired (live chunks start at chunk_index >= 1)
+    await putSealedPage('ops/seg-old', 'Seg Old', 'Unique segretired918 legacy procedure.', { date: '2026-01-01T00:00:00Z' });
+    const segNewId = await putSealedPage('ops/seg-new', 'Seg New', 'Updated canonical procedure after opening segment edit.', { date: '2026-02-01T00:00:00Z' });
+    await engine.executeRaw('UPDATE content_chunks SET chunk_index = chunk_index + 1 WHERE page_id = $1', [segNewId]);
+    await engine.addLink('ops/seg-new', 'ops/seg-old', '', 'supersedes', 'frontmatter', 'ops/seg-new');
+    const segRows = await hybridSearch(engine, 'segretired918', {
+      limit: 5,
+      useCache: false,
+      supersessionPromote: true,
+      _embeddingOptedOut: true,
+    });
+    expect(segRows[0]?.slug).toBe('ops/seg-new');
+    expect(segRows[0]?.chunk_index).toBeGreaterThanOrEqual(1);
+    expect(segRows[0]?.supersession_promoted_from).toBe('ops/seg-old');
+  });
 });
