@@ -51,6 +51,7 @@ import {
   syncDeleteTrip,
   syncDeleteTripText,
 } from '../../core/sync-reconcile.ts';
+import { uncheckablePaths, uncheckableWarning } from './uncheckable.ts';
 import type { SyncOpts, SyncResult } from '../sync.ts';
 import { heldRenameOrigins, holdRefusedImport, moveHeldRenames, noteScreenedImport, settleFullSyncHolds, wouldHoldFields, type LegacyHolds } from './holds.ts';
 import { sweepOrphanedRenameSentinels } from './rename-reconcile.ts';
@@ -467,6 +468,12 @@ async function reconcileFullSyncDeletes(
       `SELECT slug, source_path FROM pages WHERE source_id = $1 AND source_path IS NOT NULL AND deleted_at IS NULL`,
       [sid],
     )).filter(row => !heldOrigins.has(row.source_path!));
+    if (!company) {
+      const walked = new Set(currentFiles.map(path => path.replace(/\\/g, '/')));
+      const uncheckable = uncheckablePaths(rowRoot, rows.map(row => row.source_path!).filter(path => !walked.has(path.replace(/\\/g, '/'))));
+      if (uncheckable.size > 0) serr(uncheckableWarning(uncheckable));
+      for (const path of uncheckable.keys()) currentFiles.push(path);
+    }
     // #774: a scoped full sync is authoritative ONLY for its scope — pages
     // whose source_path lives outside the subpath (e.g. from an earlier
     // root-level sync of this source) are out of this walk's sight and must

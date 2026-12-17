@@ -35,6 +35,7 @@ import {
 } from '../../core/sync-git.ts';
 import { buildPartialResult } from '../../core/sync-lock.ts';
 import { composeAbortSignals, massReconcileAllowed, MASS_RECONCILE_RATIO, readSyncDeleteCaps, syncDeleteTrip, syncDeleteTripText } from '../../core/sync-reconcile.ts';
+import { uncheckablePaths, uncheckableWarning } from './uncheckable.ts';
 import {
   DEFAULT_SOURCE_ID,
   resolveSlugForPath,
@@ -857,6 +858,14 @@ async function resolveCheckpointPin(
   return { ckpt, checkpointEvery, pin, completedPaths };
 }
 
+/** Git reports a tracked file it cannot reach as deleted; only a file that is really gone stays in `deleted`. */
+function withoutUncheckableDeletes(root: string, manifest: LosslessDelta['manifest']): LosslessDelta['manifest'] {
+  const uncheckable = uncheckablePaths(root, manifest.deleted);
+  if (uncheckable.size === 0) return manifest;
+  serr(uncheckableWarning(uncheckable));
+  return { ...manifest, deleted: manifest.deleted.filter(path => !uncheckable.has(path)) };
+}
+
 /** Chunker-version gate inputs, the working-tree manifest, the shared scope filters and uncommitted drift. */
 async function resolveWorkingTreeScope(
   engine: BrainEngine,
@@ -916,7 +925,7 @@ async function resolveWorkingTreeScope(
   let workingTreeBytes: BytePaths = NO_BYTE_PATHS;
   try {
     const tree: LosslessDelta = company ? { manifest: { added: [], modified: [], deleted: [], renamed: [] }, ...NO_BYTE_PATHS } : await buildLosslessWorkingTreeManifest(gitContextRoot);
-    workingTreeManifest = tree.manifest;
+    workingTreeManifest = withoutUncheckableDeletes(gitContextRoot, tree.manifest);
     workingTreeBytes = tree;
   } catch (e) {
     if (importWorkingTree) {
