@@ -23,6 +23,7 @@
 
 import { CJK_SLUG_CHARS } from './cjk.ts';
 import { requireMaintainerPoliciesSql } from './derived-state-maintainers.ts';
+import type { BrainEngine } from './engine.ts';
 
 const VALID_CONFIG_NAME = /^[a-z][a-z0-9_]*$/;
 const DEFAULT_LANGUAGE = 'english';
@@ -79,6 +80,23 @@ export function getFtsLanguage(): string {
  */
 export function resetFtsLanguageCache(): void {
   cachedLanguage = null;
+}
+
+/**
+ * A process started without GBRAIN_FTS_LANGUAGE uses the configuration its brain was stamped with (migration v123 or
+ * `gbrain reindex-search-vector` writes it into the `update_page_search_vector` trigger function) instead of
+ * 'english', which tokenizes queries, vectors built in code and a schema replay's trigger functions differently from
+ * the brain's stored vectors. The variable lives in one process's environment, and processes gbrain does not start
+ * from the user's shell (an MCP client's `gbrain serve`, the autopilot daemon, cron) do not have it. An explicit
+ * variable still wins: `reindex-search-vector` takes its target language from it. Rust brains are skipped: their
+ * keyword search serves only 'english', and they refuse raw catalog reads. `configured` is GBRAIN_FTS_LANGUAGE as the
+ * caller read it (the core takes settings as arguments).
+ */
+export async function adoptBrainFtsLanguage(engine: Pick<BrainEngine, 'kind' | 'executeRaw'>, configured: string | undefined): Promise<void> {
+  if (configured?.trim() || engine.kind === 'rust') return;
+  const { readPageSearchVectorFunctionSource } = await import('./engine-sql/search-vector.ts');
+  const lang = (await readPageSearchVectorFunctionSource(engine))?.match(/to_tsvector\('([a-z][a-z0-9_]*)'/)?.[1];
+  if (lang) cachedLanguage = lang;
 }
 
 /**
