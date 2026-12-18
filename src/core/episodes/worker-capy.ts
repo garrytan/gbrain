@@ -228,12 +228,19 @@ function mapCapyToolMessage(
   return out;
 }
 
+interface ResolvedCapyIds {
+  sessionId: string | null;
+  runId: string | null;
+  workerId: string | null;
+}
+
 function mapCapyMessage(
   req: EpisodeRead,
   msg: Record<string, unknown>,
   dict: Set<string>,
   gaps: Record<string, number>,
   rawThreadId: string | null,
+  resolvedIds?: ResolvedCapyIds,
 ): EpisodeEvent[] {
   const id = nonEmptyString(msg.id);
   const source = nonEmptyString(msg.source);
@@ -244,9 +251,9 @@ function mapCapyMessage(
 
   const producer = req.input.producer;
   const createdIso = normalizeUtcTimestamp(msg.createdAt);
-  const sessionId = resolvePinnedSession(req, rawThreadId);
-  const runId = resolvePinnedRun(req, rawThreadId);
-  const workerId = resolvePinnedWorker(req, rawThreadId);
+  const sessionId = resolvedIds ? resolvedIds.sessionId : resolvePinnedSession(req, rawThreadId);
+  const runId = resolvedIds ? resolvedIds.runId : resolvePinnedRun(req, rawThreadId);
+  const workerId = resolvedIds ? resolvedIds.workerId : resolvePinnedWorker(req, rawThreadId);
   const rawModel = nonEmptyString(msg.model);
   let mappedModel: string | undefined;
   let unmappedModel = false;
@@ -487,15 +494,36 @@ function extractSseFrames(
 interface SseStreamState {
   turnOrdinal: number;
   runOrdinal: number;
+  openTurnOrdinal: number | undefined;
   lastEventId: string | undefined;
   lastStatus: string | undefined;
   streamDone: boolean;
-  activeThreadId: string | null;
+  activeSessionId: string | undefined;
+  activeRunId: string | undefined;
+  activeWorkerId: string | undefined;
   committedCalls: Set<string>;
   newlyCommittedCalls: string[];
   pendingTools: Map<string, { event: EpisodeEvent; turnOrdinal: number; endOffset: number }>;
   pendingTurn: { ordinal: number; event: EpisodeEvent; endOffset: number } | null;
   resolved: Array<{ event: EpisodeEvent; endOffset: number }>;
+}
+
+function resolveSseSession(req: EpisodeRead, state: SseStreamState): string | null {
+  if (req.input.session_id) return req.input.session_id;
+  if (state.activeSessionId) return state.activeSessionId;
+  return resolvePinnedSession(req, null);
+}
+
+function resolveSseRun(req: EpisodeRead, state: SseStreamState): string | null {
+  if (req.input.run_id) return req.input.run_id;
+  if (state.activeRunId) return state.activeRunId;
+  return resolvePinnedRun(req, null);
+}
+
+function resolveSseWorker(req: EpisodeRead, state: SseStreamState): string | null {
+  if (req.input.worker_id) return req.input.worker_id;
+  if (state.activeWorkerId) return state.activeWorkerId;
+  return resolvePinnedWorker(req, null);
 }
 
 function pushSseEvent(
@@ -551,6 +579,7 @@ function applySseFrame(
     state.streamDone = true;
     flushPendingTools(state, gaps, sinceMs, untilMs);
     flushPendingTurn(state, gaps, sinceMs, untilMs);
+    state.openTurnOrdinal = undefined;
     return;
   }
 
@@ -575,7 +604,11 @@ function applySseFrame(
       addGap(gaps, 'context_mismatch');
       return;
     }
-    if (threadId) state.activeThreadId = threadId;
+    if (threadId) {
+      state.activeSessionId = opaqueId('session', producer, threadId);
+      state.activeRunId = opaqueId('run', producer, threadId);
+      state.activeWorkerId = opaqueId('worker', producer, threadId);
+    }
     const entityId = subId ?? threadId;
     if (!entityId) {
       addGap(gaps, 'malformed_record');
@@ -589,9 +622,9 @@ function applySseFrame(
     const ev = eventBase(req, 'run', 'capy:sse:status:' + fileName + ':' + frame.endByteOffset + ':' + status);
     ev.occurred_at = null;
     ev.status = status;
-    ev.session_id = resolvePinnedSession(req, threadId ?? state.activeThreadId);
-    ev.run_id = subId ? opaqueId('run', producer, subId) : resolvePinnedRun(req, threadId);
-    ev.worker_id = subId ? opaqueId('worker', producer, subId) : resolvePinnedWorker(req, threadId);
+    ev.session_id = resolveSseSession(req, state);
+    ev.run_id = subId ? opaqueId('run', producer, subId) : resolveSseRun(req, state);
+    ev.worker_id = subId ? opaqueId('worker', producer, subId) : resolveSseWorker(req, state);
     if (subId) ev.task_id = opaqueId('task', producer, subId);
     ev.runtime = 'capy';
     ev.result = { provisional: true };
@@ -611,9 +644,9 @@ function applySseFrame(
     const ev = eventBase(req, 'run', 'capy:sse:subagent:' + childId + ':' + frame.endByteOffset + ':' + status);
     ev.occurred_at = null;
     ev.status = status;
-    ev.session_id = resolvePinnedSession(req, state.activeThreadId);
+    ev.session_id = resolveSseSession(req, state);
     ev.run_id = opaqueId('run', producer, childId);
-    ev.parent_run_id = resolvePinnedRun(req, state.activeThreadId);
+    ev.parent_run_id = resolveSseRun(req, state);
     ev.task_id = opaqueId('task', producer, childId);
     ev.worker_id = opaqueId('worker', producer, childId);
     ev.runtime = 'capy';
@@ -630,6 +663,7 @@ function applySseFrame(
     else if (phase === 'end') {
       flushPendingTools(state, gaps, sinceMs, untilMs);
       flushPendingTurn(state, gaps, sinceMs, untilMs);
+      state.openTurnOrdinal = undefined;
     }
     return;
   }
@@ -639,12 +673,13 @@ function applySseFrame(
     if (phase === 'start') {
       flushPendingTurn(state, gaps, sinceMs, untilMs);
       state.turnOrdinal++;
+      state.openTurnOrdinal = state.turnOrdinal;
       const ev = eventBase(req, 'run', 'capy:sse:turn:' + fileName + ':' + state.turnOrdinal);
       ev.occurred_at = null;
       ev.status = 'running';
-      ev.session_id = resolvePinnedSession(req, state.activeThreadId);
-      ev.run_id = resolvePinnedRun(req, state.activeThreadId);
-      ev.worker_id = resolvePinnedWorker(req, state.activeThreadId);
+      ev.session_id = resolveSseSession(req, state);
+      ev.run_id = resolveSseRun(req, state);
+      ev.worker_id = resolveSseWorker(req, state);
       ev.turn_id = opaqueId('turn', producer, fileName, state.turnOrdinal);
       ev.runtime = 'capy';
       ev.result = { provisional: true };
@@ -652,29 +687,32 @@ function applySseFrame(
       state.pendingTurn = { ordinal: state.turnOrdinal, event: ev, endOffset: frame.endByteOffset };
     } else if (phase === 'end') {
       const outcome = nonEmptyString(payload.outcome);
+      const ordinal = state.pendingTurn
+        ? state.pendingTurn.ordinal
+        : (state.openTurnOrdinal ?? ++state.turnOrdinal);
       let status: EpisodeStatus = 'unknown';
       if (outcome === 'settled') status = 'ok';
       else if (outcome === 'aborted') {
         status = 'cancelled';
-        flushPendingTools(state, gaps, sinceMs, untilMs, 'cancelled', state.turnOrdinal);
+        flushPendingTools(state, gaps, sinceMs, untilMs, 'cancelled', ordinal);
       } else if (outcome === 'dropped') {
         status = 'unknown';
         addGap(gaps, 'sse_turn_dropped');
       }
-      const ordinal = state.pendingTurn ? state.pendingTurn.ordinal : ++state.turnOrdinal;
       const ev = state.pendingTurn
         ? state.pendingTurn.event
         : eventBase(req, 'run', 'capy:sse:turn:' + fileName + ':' + ordinal);
       ev.occurred_at = null;
       ev.status = status;
-      ev.session_id = resolvePinnedSession(req, state.activeThreadId);
-      ev.run_id = resolvePinnedRun(req, state.activeThreadId);
-      ev.worker_id = resolvePinnedWorker(req, state.activeThreadId);
+      ev.session_id = resolveSseSession(req, state);
+      ev.run_id = resolveSseRun(req, state);
+      ev.worker_id = resolveSseWorker(req, state);
       ev.turn_id = opaqueId('turn', producer, fileName, ordinal);
       ev.runtime = 'capy';
       ev.result = { provisional: true };
       ev.unknown_fields = ['error_code', 'occurred_at', 'reason', 'task_verified_ok'];
       state.pendingTurn = null;
+      state.openTurnOrdinal = undefined;
       pushSseEvent(state, finalizeEvent(ev, gaps), frame.endByteOffset, sinceMs, untilMs);
     }
     return;
@@ -691,9 +729,9 @@ function applySseFrame(
     const ev = eventBase(req, 'tool_call', 'capy:msg:tool:' + callId);
     ev.occurred_at = null;
     ev.status = 'pending';
-    ev.session_id = resolvePinnedSession(req, state.activeThreadId);
-    ev.run_id = resolvePinnedRun(req, state.activeThreadId);
-    ev.worker_id = resolvePinnedWorker(req, state.activeThreadId);
+    ev.session_id = resolveSseSession(req, state);
+    ev.run_id = resolveSseRun(req, state);
+    ev.worker_id = resolveSseWorker(req, state);
     ev.call_id = opaqueCall;
     if (state.turnOrdinal > 0) ev.turn_id = opaqueId('turn', producer, fileName, state.turnOrdinal);
     ev.runtime = 'capy';
@@ -726,7 +764,11 @@ function applySseFrame(
         state.newlyCommittedCalls.push(tok);
       }
     }
-    const mapped = mapCapyMessage(req, payload, dict, gaps, state.activeThreadId);
+    const mapped = mapCapyMessage(req, payload, dict, gaps, null, {
+      sessionId: resolveSseSession(req, state),
+      runId: resolveSseRun(req, state),
+      workerId: resolveSseWorker(req, state),
+    });
     for (const ev of mapped) {
       pushSseEvent(state, ev, frame.endByteOffset, sinceMs, untilMs);
     }
@@ -739,9 +781,9 @@ function applySseFrame(
     const ev = eventBase(req, 'run', 'capy:sse:error:' + fileName + ':' + frame.endByteOffset);
     ev.occurred_at = null;
     ev.status = 'error';
-    ev.session_id = resolvePinnedSession(req, state.activeThreadId);
-    ev.run_id = resolvePinnedRun(req, state.activeThreadId);
-    ev.worker_id = resolvePinnedWorker(req, state.activeThreadId);
+    ev.session_id = resolveSseSession(req, state);
+    ev.run_id = resolveSseRun(req, state);
+    ev.worker_id = resolveSseWorker(req, state);
     ev.runtime = 'capy';
     ev.unknown_fields = ['occurred_at', 'reason', 'task_verified_ok'];
     if (rawCode && CAPY_SSE_ERROR_CODES.has(rawCode)) {
@@ -819,10 +861,13 @@ function readCapySseFile(ctx: FileReadContext, dict: Set<string>): FileReadOutco
   const state: SseStreamState = {
     turnOrdinal: prevState?.sseTurnOrdinal ?? 0,
     runOrdinal: prevState?.sseRunOrdinal ?? 0,
+    openTurnOrdinal: prevState?.sseOpenTurnOrdinal,
     lastEventId: prevState?.sseLastEventId,
     lastStatus: prevState?.sseLastStatus,
     streamDone: prevState?.sseStreamDone === true,
-    activeThreadId: req.input.session_key ?? null,
+    activeSessionId: prevState?.sseActiveSessionId,
+    activeRunId: prevState?.sseActiveRunId,
+    activeWorkerId: prevState?.sseActiveWorkerId,
     committedCalls: new Set<string>(cursor.sseCommittedCalls ?? []),
     newlyCommittedCalls: [],
     pendingTools: new Map(),
@@ -863,11 +908,19 @@ function readCapySseFile(ctx: FileReadContext, dict: Set<string>): FileReadOutco
     sseRunOrdinal: exhaustedResolved ? state.runOrdinal : prevState?.sseRunOrdinal ?? 0,
     ...(exhaustedResolved
       ? {
+          ...(state.openTurnOrdinal !== undefined ? { sseOpenTurnOrdinal: state.openTurnOrdinal } : {}),
+          ...(state.activeSessionId ? { sseActiveSessionId: state.activeSessionId } : {}),
+          ...(state.activeRunId ? { sseActiveRunId: state.activeRunId } : {}),
+          ...(state.activeWorkerId ? { sseActiveWorkerId: state.activeWorkerId } : {}),
           ...(state.lastEventId ? { sseLastEventId: state.lastEventId } : {}),
           ...(state.lastStatus ? { sseLastStatus: state.lastStatus } : {}),
           ...(state.streamDone ? { sseStreamDone: true } : {}),
         }
       : {
+          ...(prevState?.sseOpenTurnOrdinal !== undefined ? { sseOpenTurnOrdinal: prevState.sseOpenTurnOrdinal } : {}),
+          ...(prevState?.sseActiveSessionId ? { sseActiveSessionId: prevState.sseActiveSessionId } : {}),
+          ...(prevState?.sseActiveRunId ? { sseActiveRunId: prevState.sseActiveRunId } : {}),
+          ...(prevState?.sseActiveWorkerId ? { sseActiveWorkerId: prevState.sseActiveWorkerId } : {}),
           ...(prevState?.sseLastEventId ? { sseLastEventId: prevState.sseLastEventId } : {}),
           ...(prevState?.sseLastStatus ? { sseLastStatus: prevState.sseLastStatus } : {}),
           ...(prevState?.sseStreamDone ? { sseStreamDone: true } : {}),

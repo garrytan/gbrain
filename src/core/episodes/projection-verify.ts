@@ -417,6 +417,19 @@ function applyVerificationsAndDisputes(
     }
   }
 
+  const hasDirectInvalidation = (x: EpisodeItem): boolean => {
+    if (x.disputed || x.conflict || x.reverted) return true;
+    if ((reversalsByTarget.get(x)?.length ?? 0) > 0) return true;
+    const vs = verificationsByTarget.get(x);
+    return vs !== undefined && vs.some((cv) => cv.verdict === 'contradicts');
+  };
+
+  const isActiveValidSupport = (v: EpisodeItem): boolean =>
+    v.applicability_status !== 'expired'
+    && SUCCESS_STATUSES.has(v.status)
+    && !isFailedOrRevertedOutcome(v)
+    && !hasDirectInvalidation(v);
+
   for (const item of activeItems) {
     const linked = verificationsByTarget.get(item) ?? [];
     const reversals = reversalsByTarget.get(item) ?? [];
@@ -450,10 +463,9 @@ function applyVerificationsAndDisputes(
         applicability_status: v.applicability_status,
       });
 
-      const active = v.applicability_status !== 'expired';
       if (verdict === 'supports') {
         supports.push(v.event_id);
-        if (active) {
+        if (isActiveValidSupport(v)) {
           if (independent) hasActiveIndependentSupport = true;
           else hasActiveReportedSupport = true;
         }
@@ -501,8 +513,15 @@ function applyVerificationsAndDisputes(
       } else if (item.verdict === 'supports') {
         const ind =
           !failedOrReverted
+          && SUCCESS_STATUSES.has(item.status)
           && item.applicability_status !== 'expired'
-          && targets.some((t) => !isFailedOrRevertedOutcome(t) && isIndependentVerifier(item, t));
+          && !hasDirectInvalidation(item)
+          && targets.some((t) =>
+            !isFailedOrRevertedOutcome(t)
+            && t.applicability_status !== 'expired'
+            && !hasDirectInvalidation(t)
+            && isIndependentVerifier(item, t),
+          );
         item.verification_state = ind ? 'verified_independent' : 'reported';
       } else {
         item.verification_state = 'unknown';
@@ -602,6 +621,45 @@ function applyVerificationsAndDisputes(
           queue.push({ item: next, depth: current.depth + 1, viaId: current.item.event_id });
         }
       }
+    }
+  }
+
+  for (const item of activeItems) {
+    if (item.verification_state !== 'verified_independent') continue;
+    if (item.kind === 'verification' && item.verdict === 'supports') {
+      const targetId = item.target_id ? resolvePartitionId(aliases, pKey, item.target_id) : undefined;
+      const targets = targetId ? byId.get(targetId) ?? byExpId.get(item.target_id!) ?? [] : [];
+      const stillValid =
+        !isFailedOrRevertedOutcome(item)
+        && SUCCESS_STATUSES.has(item.status)
+        && item.applicability_status !== 'expired'
+        && !item.disputed
+        && !item.conflict
+        && targets.some((t) =>
+          !isFailedOrRevertedOutcome(t)
+          && t.applicability_status !== 'expired'
+          && !t.disputed
+          && !t.conflict
+          && t.verification_state !== 'contradicted'
+          && isIndependentVerifier(item, t),
+        );
+      if (!stillValid) {
+        item.verification_state = item.disputed || item.reverted || item.contradicting_event_ids.length > 0
+          ? 'contradicted'
+          : 'reported';
+      }
+      continue;
+    }
+    const linked = verificationsByTarget.get(item) ?? [];
+    let stillInd = false;
+    let stillRep = false;
+    for (const v of linked) {
+      if (v.verdict !== 'supports' || !isActiveValidSupport(v)) continue;
+      if (isIndependentVerifier(v, item)) stillInd = true;
+      else stillRep = true;
+    }
+    if (!stillInd) {
+      item.verification_state = stillRep || item.provenance === 'agent_reported' ? 'reported' : 'unknown';
     }
   }
 

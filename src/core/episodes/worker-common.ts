@@ -40,6 +40,10 @@ export interface FileCursorState {
   anchor?: string;
   sseTurnOrdinal?: number;
   sseRunOrdinal?: number;
+  sseOpenTurnOrdinal?: number;
+  sseActiveSessionId?: string;
+  sseActiveRunId?: string;
+  sseActiveWorkerId?: string;
   sseLastEventId?: string;
   sseLastStatus?: string;
   sseStreamDone?: boolean;
@@ -227,6 +231,10 @@ function cloneFileCursor(raw: Record<string, unknown>): FileCursorState {
     ...(typeof raw.anchor === 'string' ? { anchor: raw.anchor } : {}),
     ...(typeof raw.sseTurnOrdinal === 'number' ? { sseTurnOrdinal: raw.sseTurnOrdinal } : {}),
     ...(typeof raw.sseRunOrdinal === 'number' ? { sseRunOrdinal: raw.sseRunOrdinal } : {}),
+    ...(typeof raw.sseOpenTurnOrdinal === 'number' && Number.isInteger(raw.sseOpenTurnOrdinal) && raw.sseOpenTurnOrdinal > 0 ? { sseOpenTurnOrdinal: raw.sseOpenTurnOrdinal } : {}),
+    ...(typeof raw.sseActiveSessionId === 'string' && raw.sseActiveSessionId.startsWith('id-') ? { sseActiveSessionId: raw.sseActiveSessionId } : {}),
+    ...(typeof raw.sseActiveRunId === 'string' && raw.sseActiveRunId.startsWith('id-') ? { sseActiveRunId: raw.sseActiveRunId } : {}),
+    ...(typeof raw.sseActiveWorkerId === 'string' && raw.sseActiveWorkerId.startsWith('id-') ? { sseActiveWorkerId: raw.sseActiveWorkerId } : {}),
     ...(typeof raw.sseLastEventId === 'string' ? { sseLastEventId: raw.sseLastEventId } : {}),
     ...(typeof raw.sseLastStatus === 'string' ? { sseLastStatus: raw.sseLastStatus } : {}),
     ...(raw.sseStreamDone === true ? { sseStreamDone: true } : {}),

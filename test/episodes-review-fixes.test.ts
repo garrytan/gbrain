@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { operationsByName } from '../src/core/operations.ts';
 import type { AuthInfo } from '../src/core/ops/contract.ts';
+import { opaqueId } from '../src/core/episodes/identity.ts';
 import { readOpenClawFile } from '../src/core/episodes/openclaw-file.ts';
 import { readOpenClawGateway } from '../src/core/episodes/openclaw-gateway.ts';
 import { loadFixture, portableSlice } from '../src/core/episodes/portable.ts';
@@ -1419,5 +1420,335 @@ describe('Pre-landing review critical regression suite', () => {
     expect(capyBigGaps.oversized_record).toBe(1);
     expect(capyBigEvents.find((e) => e.kind === 'tool_call')).toBeUndefined();
     expect(capyBigEvents).toHaveLength(1);
+  });
+
+  test('#20 projection-verify.ts: failed, contradicted, reverted, BFS-disputed, and expired-target verifications cannot leak into eligible evidence', () => {
+    const NOW = '2026-01-10T00:00:00Z';
+    const base = (
+      overrides: Partial<import('../src/core/episodes/types.ts').EpisodeObservation> & { event_id: string },
+    ): import('../src/core/episodes/types.ts').EpisodeObservation => ({
+      schema_version: 'engineering-event/v1',
+      source_id: 'build',
+      tenant: 'lab',
+      project: 'demo',
+      room: 'dev',
+      producer_stream: 's1',
+      seq: 1,
+      occurred_at: '2026-01-05T00:00:00Z',
+      kind: 'correction',
+      status: 'passed',
+      provenance: 'observed',
+      run_id: 'id-run-1',
+      worker_id: 'id-worker-author',
+      artifact_hash: 'sha256-a1',
+      applicability: 'prod',
+      cited_event_ids: [],
+      unknown_fields: [],
+      origin: 'portable',
+      producer: 'prod-a',
+      principal: 'alice-example',
+      verifier: false,
+      input_id: 'inp-1',
+      first_available_at: '2026-01-05T00:00:05Z',
+      redacted: false,
+      ...overrides,
+    });
+
+    const rows = [
+      // (a) Supporting verification with status: 'failed' must NOT promote claim-a
+      base({ event_id: 'id-claim-a', seq: 1, artifact_hash: 'sha256-a' }),
+      base({
+        event_id: 'id-verif-failed',
+        kind: 'verification',
+        status: 'failed',
+        verdict: 'supports',
+        target_id: 'id-claim-a',
+        artifact_hash: 'sha256-a',
+        principal: 'bob-verifier',
+        worker_id: 'id-worker-verif',
+        verifier: true,
+        seq: 2,
+      }),
+      // (a2) Supporting verification with status: 'unknown' must NOT promote claim-a2
+      base({ event_id: 'id-claim-a2', seq: 3, artifact_hash: 'sha256-a2' }),
+      base({
+        event_id: 'id-verif-unknown',
+        kind: 'verification',
+        status: 'unknown',
+        verdict: 'supports',
+        target_id: 'id-claim-a2',
+        artifact_hash: 'sha256-a2',
+        principal: 'bob-verifier',
+        worker_id: 'id-worker-verif',
+        verifier: true,
+        seq: 4,
+      }),
+      // (b) Supporting verification itself contradicted by another verification must NOT promote claim-b
+      base({ event_id: 'id-claim-b', seq: 5, artifact_hash: 'sha256-b' }),
+      base({
+        event_id: 'id-verif-b',
+        kind: 'verification',
+        status: 'passed',
+        verdict: 'supports',
+        target_id: 'id-claim-b',
+        artifact_hash: 'sha256-b',
+        principal: 'bob-verifier',
+        worker_id: 'id-worker-verif',
+        verifier: true,
+        seq: 6,
+      }),
+      base({
+        event_id: 'id-contra-verif-b',
+        kind: 'verification',
+        status: 'failed',
+        verdict: 'contradicts',
+        target_id: 'id-verif-b',
+        artifact_hash: 'sha256-b',
+        principal: 'carol-auditor',
+        worker_id: 'id-worker-audit',
+        verifier: true,
+        seq: 7,
+      }),
+      // (b2) Supporting verification itself reverted must NOT promote claim-b2
+      base({ event_id: 'id-claim-b2', seq: 8, artifact_hash: 'sha256-b2' }),
+      base({
+        event_id: 'id-verif-b2',
+        kind: 'verification',
+        status: 'passed',
+        verdict: 'supports',
+        target_id: 'id-claim-b2',
+        artifact_hash: 'sha256-b2',
+        principal: 'bob-verifier',
+        worker_id: 'id-worker-verif',
+        verifier: true,
+        seq: 9,
+      }),
+      base({
+        event_id: 'id-rev-verif-b2',
+        kind: 'correction',
+        status: 'reverted',
+        target_id: 'id-verif-b2',
+        reason: 'reverted-false-pass',
+        principal: 'carol-auditor',
+        worker_id: 'id-worker-audit',
+        seq: 10,
+      }),
+      // (b3) Supporting verification citing a disputed event (transitive BFS) must NOT leave claim-b3 eligible
+      base({ event_id: 'id-root-x', seq: 11, artifact_hash: 'sha256-x' }),
+      base({
+        event_id: 'id-contra-x',
+        kind: 'verification',
+        status: 'failed',
+        verdict: 'contradicts',
+        target_id: 'id-root-x',
+        artifact_hash: 'sha256-x',
+        principal: 'carol-auditor',
+        worker_id: 'id-worker-audit',
+        verifier: true,
+        seq: 12,
+      }),
+      base({ event_id: 'id-claim-b3', seq: 13, artifact_hash: 'sha256-b3' }),
+      base({
+        event_id: 'id-verif-b3',
+        kind: 'verification',
+        status: 'passed',
+        verdict: 'supports',
+        target_id: 'id-claim-b3',
+        cited_event_ids: ['id-root-x'],
+        artifact_hash: 'sha256-b3',
+        principal: 'bob-verifier',
+        worker_id: 'id-worker-verif',
+        verifier: true,
+        seq: 14,
+      }),
+      // (c) Supporting verification targeting an expired claim must NOT itself be eligible
+      base({
+        event_id: 'id-claim-expired',
+        seq: 15,
+        artifact_hash: 'sha256-exp',
+        valid_until: '2026-01-06T00:00:00Z',
+      }),
+      base({
+        event_id: 'id-verif-expired-target',
+        kind: 'verification',
+        status: 'passed',
+        verdict: 'supports',
+        target_id: 'id-claim-expired',
+        artifact_hash: 'sha256-exp',
+        applicability: 'prod',
+        principal: 'bob-verifier',
+        worker_id: 'id-worker-verif',
+        verifier: true,
+        seq: 16,
+      }),
+      // (d) Positive control: valid independent verification supporting valid applicable claim IS eligible
+      base({ event_id: 'id-claim-good', seq: 17, artifact_hash: 'sha256-good' }),
+      base({
+        event_id: 'id-verif-good',
+        kind: 'verification',
+        status: 'passed',
+        verdict: 'supports',
+        target_id: 'id-claim-good',
+        artifact_hash: 'sha256-good',
+        applicability: 'prod',
+        principal: 'bob-verifier',
+        worker_id: 'id-worker-verif',
+        verifier: true,
+        seq: 18,
+      }),
+    ];
+
+    const eligible = projectEpisodes(rows, { view: 'timeline', source_id: 'build', project: 'demo', eligibility: 'eligible' }, NOW);
+    const eligibleIds = eligible.items.map((i) => i.event_id).sort();
+    expect(eligibleIds).toEqual(['id-claim-good', 'id-verif-good']);
+
+    const all = projectEpisodes(rows, { view: 'timeline', source_id: 'build', project: 'demo', eligibility: 'all' }, NOW);
+    const byId = new Map(all.items.map((i) => [i.event_id, i]));
+    for (const id of ['id-claim-a', 'id-claim-a2', 'id-claim-b', 'id-claim-b2', 'id-claim-b3']) {
+      expect(byId.get(id)?.verification_state).not.toBe('verified_independent');
+      expect(byId.get(id)?.evidence_eligibility).toBe('unverified');
+    }
+    expect(byId.get('id-claim-expired')?.evidence_eligibility).toBe('expired');
+    expect(byId.get('id-verif-expired-target')?.verification_state).toBe('reported');
+    expect(byId.get('id-verif-expired-target')?.evidence_eligibility).toBe('unverified');
+  });
+
+  test('#21 worker-capy.ts: multi-chunk and live-tailed SSE preserves thread identity without raw ID leakage and reconciles split turns', async () => {
+    const dir = tempDir('gb-ep-sse-multi-');
+    const ssePath = join(dir, 'live.sse');
+    const rawThread = 'CANARY_THREAD_SSE_991';
+    const expectedSession = opaqueId('session', 'capy', rawThread);
+    const expectedRun = opaqueId('run', 'capy', rawThread);
+    const expectedWorker = opaqueId('worker', 'capy', rawThread);
+
+    const chunk1 = [
+      'event: status',
+      'data: ' + JSON.stringify({ threadId: rawThread, status: 'working' }),
+      '',
+      'event: turn',
+      'data: ' + JSON.stringify({ phase: 'start' }),
+      '',
+      'event: tool_call',
+      'data: ' + JSON.stringify({ callId: 'call-split-1', name: 'bash' }),
+      '',
+    ].join('\n') + '\n';
+    writeFileSync(ssePath, chunk1);
+
+    const baseReq: EpisodeRead = {
+      scope: SCOPE,
+      input: { id: 'capy-live', origin: 'capy', producer: 'capy', principal: 'p1', path: ssePath },
+      cursor: {},
+      live: true,
+      dictionary: [...defaultTerms, 'bash', 'read'],
+      maxEvents: 50,
+      maxBytes: 1048576,
+      since: '',
+      until: '',
+      deadline: Date.now() + 30_000,
+    };
+
+    const s1 = await readWorker(baseReq);
+    expect(JSON.stringify(s1.cursor)).not.toContain(rawThread);
+    const s1Turn = s1.events.find((e) => e.turn_id && e.kind === 'run');
+    expect(s1Turn?.status).toBe('running');
+    expect(s1Turn?.session_id).toBe(expectedSession);
+    expect(s1Turn?.run_id).toBe(expectedRun);
+    expect(s1Turn?.worker_id).toBe(expectedWorker);
+
+    const chunk2 = [
+      'event: transcript',
+      'data: ' + JSON.stringify({ id: 'm-tool-1', source: 'tool', callId: 'call-split-1', calls: [{ tool: 'bash', durationMs: 12 }], createdAt: '2026-01-01T00:01:00Z' }),
+      '',
+      'event: subagent',
+      'data: ' + JSON.stringify({ subagentId: 'sub_split_1', status: 'working', archived: false }),
+      '',
+      'event: turn',
+      'data: ' + JSON.stringify({ phase: 'end', outcome: 'settled' }),
+      '',
+      'event: turn',
+      'data: ' + JSON.stringify({ phase: 'start' }),
+      '',
+      'event: turn',
+      'data: ' + JSON.stringify({ phase: 'end', outcome: 'settled' }),
+      '',
+      'event: error',
+      'data: ' + JSON.stringify({ code: 'rate_limit' }),
+      '',
+    ].join('\n') + '\n';
+    writeFileSync(ssePath, chunk1 + chunk2);
+
+    const s2 = await readWorker({ ...baseReq, cursor: s1.cursor });
+    expect(JSON.stringify(s2.cursor)).not.toContain(rawThread);
+    const committedTool = s2.events.find((e) => e.kind === 'tool_call');
+    expect(committedTool?.session_id).toBe(expectedSession);
+    expect(committedTool?.run_id).toBe(expectedRun);
+    expect(committedTool?.worker_id).toBe(expectedWorker);
+
+    const subEv = s2.events.find((e) => e.task_id !== undefined);
+    expect(subEv?.session_id).toBe(expectedSession);
+    expect(subEv?.parent_run_id).toBe(expectedRun);
+
+    const errEv = s2.events.find((e) => e.status === 'error');
+    expect(errEv?.session_id).toBe(expectedSession);
+    expect(errEv?.run_id).toBe(expectedRun);
+    expect(errEv?.worker_id).toBe(expectedWorker);
+
+    const s2Turns = s2.events.filter((e) => e.turn_id !== undefined && e.kind === 'run');
+    expect(s2Turns).toHaveLength(2);
+    // First turn end in slice 2 supersedes slice 1's running turn 1 (same event_id & turn_id!)
+    expect(s2Turns[0]!.event_id).toBe(s1Turn!.event_id);
+    expect(s2Turns[0]!.turn_id).toBe(s1Turn!.turn_id);
+    expect(s2Turns[0]!.status).toBe('ok');
+    expect(s2Turns[0]!.session_id).toBe(expectedSession);
+    expect(s2Turns[0]!.run_id).toBe(expectedRun);
+    // Second turn gets ordinal 2 (not shifted to 3!)
+    expect(s2Turns[1]!.turn_id).toBe(opaqueId('turn', 'capy', 'live.sse', 2));
+    expect(s2Turns[1]!.status).toBe('ok');
+    expect(s2Turns[1]!.session_id).toBe(expectedSession);
+
+    // Also verify maxEvents: 1 pagination across the full file matches single-shot reads for turn IDs & session IDs
+    let pCur: Record<string, unknown> = {};
+    const pagedEvents: import('../src/core/episodes/types.ts').EpisodeEvent[] = [];
+    for (let i = 0; i < 20; i++) {
+      const p = await readWorker({ ...baseReq, live: false, maxEvents: 1, cursor: pCur });
+      expect(JSON.stringify(p.cursor)).not.toContain(rawThread);
+      pagedEvents.push(...p.events);
+      pCur = p.cursor;
+      if (!p.more) break;
+    }
+    const pagedTurns = pagedEvents.filter((e) => e.turn_id !== undefined && e.kind === 'run');
+    expect(pagedTurns.map((e) => e.turn_id)).toEqual([
+      opaqueId('turn', 'capy', 'live.sse', 1),
+      opaqueId('turn', 'capy', 'live.sse', 2),
+    ]);
+    for (const ev of pagedEvents) {
+      expect(ev.session_id).toBe(expectedSession);
+    }
+
+    // Also verify fixed-file multi-chunk maxBytes split (live: false) preserves identity & turn ordinals
+    let bCur: Record<string, unknown> = {};
+    const byteChunkEvents: import('../src/core/episodes/types.ts').EpisodeEvent[] = [];
+    for (let i = 0; i < 10; i++) {
+      const b = await readWorker({
+        ...baseReq,
+        live: false,
+        maxEvents: 50,
+        maxBytes: Buffer.byteLength(chunk1, 'utf8'),
+        cursor: bCur,
+      });
+      expect(JSON.stringify(b.cursor)).not.toContain(rawThread);
+      byteChunkEvents.push(...b.events);
+      bCur = b.cursor;
+      if (!b.more) break;
+    }
+    const byteTurns = byteChunkEvents.filter((e) => e.turn_id !== undefined && e.kind === 'run');
+    expect(byteTurns.map((e) => e.turn_id)).toEqual([
+      opaqueId('turn', 'capy', 'live.sse', 1),
+      opaqueId('turn', 'capy', 'live.sse', 1),
+      opaqueId('turn', 'capy', 'live.sse', 2),
+    ]);
+    for (const ev of byteChunkEvents) {
+      expect(ev.session_id).toBe(expectedSession);
+    }
   });
 });
