@@ -433,6 +433,11 @@ function moneyOf(input: LogActionInput): ActionRecord['money'] | undefined {
 
 /** log_action: record one outside action, or move a proposed or approved one on (a reservation settles here). */
 export async function logAction(ctx: OperationContext, input: LogActionInput, now = new Date()): Promise<LogActionResult> {
+  return logActionAttempt(ctx, input, now, false);
+}
+
+async function logActionAttempt(ctx: OperationContext, input: LogActionInput, now: Date, raced: boolean): Promise<LogActionResult> {
+  const call = input;
   const remote = ctx.remote !== false;
   assertLedgerWriteGrant(ctx, remote);
   const actor = actorFor(remote);
@@ -535,7 +540,16 @@ export async function logAction(ctx: OperationContext, input: LogActionInput, no
     }
   }
   const slug = input.action_id ?? actionSlug(new Date(at), actor, requestId);
-  await writeAction(ctx, slug, fm, summary, requestId, wid, existing?.revision);
+  try {
+    await writeAction(ctx, slug, fm, summary, requestId, wid, existing?.revision);
+  } catch (error) {
+    // Two identical calls with one request_id can both pass the replay check above before either write is admitted. The
+    // later write differs from the first only in its time, so admission refuses it as idempotency_conflict and tells the
+    // caller to resend without the request_id. Read the call again once: the first write is found now, so this answers
+    // its result as a replay, write_pending while it publishes, or a conflict only when the two calls differ.
+    if (!raced && call.request_id !== undefined && error instanceof OperationError && error.code === 'idempotency_conflict') return logActionAttempt(ctx, call, now, true);
+    throw error;
+  }
   if (prior?.hold?.dispatched_at && !keepHold) await withReservedConfigWrite(() => ctx.engine.unsetConfig(dispatchedKey(slug)), [DISPATCHED_PREFIX]);
   // The hook's hold for the same tool call stops counting: the agent's record now carries the spend (R2-P).
   const hookRec = floor?.hook.stored.record;
