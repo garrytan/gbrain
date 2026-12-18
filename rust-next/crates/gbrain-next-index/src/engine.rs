@@ -14,7 +14,7 @@ use gbrain_next_storage::{
     BATCH_RECEIPTS, BatchReceipt, BatchReceiptStatus, CHUNKS, ChunkRow, CommitReceipt,
     IDEMPOTENCY_KEYS, INDEX_LOG, IndexLogEntry, IndexLogOpKind, META_SCHEMA, OpenMode, PAGE_BODIES,
     PAGE_META, POLICY_SETS, PageMetaRow, PolicyKey, STORE_FILE_NAME, Storage, StorageError,
-    WriteBatch, hydrate_body_range, make_slug_key, prefix_upper_bound,
+    StoreUnreadableReason, WriteBatch, hydrate_body_range, make_slug_key, prefix_upper_bound,
 };
 use redb::{
     Builder, ConcurrencyMode, ReadOnlyDatabase, ReadTransaction, ReadableDatabase, ReadableTable,
@@ -235,20 +235,73 @@ impl std::fmt::Debug for LexicalIndex {
     }
 }
 
+fn map_ro_db_err(err: redb::DatabaseError) -> StorageError {
+    match err {
+        redb::DatabaseError::DatabaseAlreadyOpen => StorageError::StoreLocked {
+            message: "redb store already open".into(),
+        },
+        redb::DatabaseError::UpgradeRequired(v) => StorageError::StoreUnreadable {
+            reason: StoreUnreadableReason::UnsupportedFormatVersion,
+            message: format!("redb v{v} requires upgrade"),
+            remediation: None,
+        },
+        redb::DatabaseError::RepairAborted => StorageError::StoreUnreadable {
+            reason: StoreUnreadableReason::IntegrityFailed,
+            message: "unclean store cannot open read-only".into(),
+            remediation: Some("reopen ReadWrite to verify".into()),
+        },
+        redb::DatabaseError::Storage(s) => StorageError::from(s),
+        other => StorageError::io(format!("open redb ro: {other}")),
+    }
+}
+
+fn poison_on_ro_io<T>(storage: &Storage, res: Res<T>) -> Res<T> {
+    match res {
+        Err(IndexError::Storage(StorageError::IoFailure { ref message })) => Err(
+            IndexError::Storage(storage.poison_external("ro_read_io", message)),
+        ),
+        other => other,
+    }
+}
+
 impl LexicalIndex {
     /// Opens or attaches a `LexicalIndex` over an open `Storage` directory.
     pub fn open(dir: impl AsRef<Path>, storage: Arc<Storage>, options: IndexOptions) -> Res<Self> {
-        let dir = dir.as_ref().to_path_buf();
+        let st = Arc::clone(&storage);
+        poison_on_ro_io(&st, Self::open_impl(dir.as_ref(), storage, options))
+    }
+    fn open_impl(dir: &Path, storage: Arc<Storage>, options: IndexOptions) -> Res<Self> {
+        let dir = dir.to_path_buf();
         let health = storage.health()?;
         let read_only = health.mode == OpenMode::ReadOnly;
-        let ro_file = crate::segment::open_readonly_nofollow(&dir.join(STORE_FILE_NAME))
-            .map_err(|e| IndexError::io(format!("open redb ro file: {e}")))?;
+        let ro_file =
+            crate::segment::open_readonly_nofollow(&dir.join(STORE_FILE_NAME)).map_err(|e| {
+                #[cfg(unix)]
+                let is_eloop = e.raw_os_error() == Some(rustix::io::Errno::LOOP.raw_os_error());
+                #[cfg(not(unix))]
+                let is_eloop = false;
+                if is_eloop || e.kind() == std::io::ErrorKind::InvalidInput {
+                    IndexError::io(format!("open redb ro file: {e}"))
+                } else {
+                    IndexError::Storage(StorageError::io(format!("open redb ro file: {e}")))
+                }
+            })?;
+        if ro_file
+            .metadata()
+            .map_err(|e| IndexError::Storage(StorageError::io(format!("stat redb ro file: {e}"))))?
+            .len()
+            == 0
+        {
+            return Err(IndexError::Storage(StorageError::corrupt(
+                "store.redb is 0 bytes",
+            )));
+        }
         let ro_backend = redb::backends::FileBackend::new(ro_file);
         let ro_db = Builder::new()
             .set_cache_size(options.redb_read_cache_bytes)
             .set_concurrency_mode(ConcurrencyMode::SingleWriter)
             .open_read_only_with_backend(ro_backend)
-            .map_err(|e| IndexError::io(format!("open redb ro: {e}")))?;
+            .map_err(|e| IndexError::Storage(map_ro_db_err(e)))?;
         let (base, mut corrupt, rx, ep, pols, acls, micro, need_cold_build);
         let mut attempts = 0_u8;
         loop {
@@ -378,7 +431,13 @@ impl LexicalIndex {
                             }
                             *g = false;
                             drop(g);
-                            if bg.compact_inner(None, true).is_err() {
+                            if let Err(e) = bg.compact_inner(None, true) {
+                                if matches!(
+                                    e,
+                                    IndexError::Storage(StorageError::KernelPoisoned { .. })
+                                ) {
+                                    return;
+                                }
                                 thread::sleep(std::time::Duration::from_millis(50));
                             }
                         }
@@ -408,6 +467,9 @@ impl LexicalIndex {
         } else if let Some(reason) = corrupt {
             if options.corrupt_recovery == CorruptRecoveryPolicy::RebuildSynchronouslyOnOpen {
                 core.compact_inner(None, false).map_err(|e| {
+                    if matches!(e, IndexError::Storage(StorageError::KernelPoisoned { .. })) {
+                        return e;
+                    }
                     let msg = format!("synchronous rebuild failed: {e}");
                     *lm(&core.rebuild_status) = RebuildStatus::FatalCorrupt(msg.clone());
                     IndexError::corrupt(msg)
@@ -458,10 +520,16 @@ impl LexicalIndex {
             };
             (r, se)
         };
+        if let Some(e @ IndexError::Storage(StorageError::KernelPoisoned { .. })) = sync_err {
+            return Err(e);
+        }
         if let Some(IndexError::Rebuilding { message, .. }) = sync_err {
             self.spawn_rebuild(&message);
-        } else if !r.replayed {
-            let _ = self.maybe_compact();
+        } else if !r.replayed
+            && let Err(e @ IndexError::Storage(StorageError::KernelPoisoned { .. })) =
+                self.maybe_compact()
+        {
+            return Err(e);
         }
         Ok(r)
     }
@@ -495,7 +563,11 @@ impl LexicalIndex {
         if self.core.read_only || self.core.storage.is_poisoned() {
             let _ = self.core.storage.health()?;
         }
-        let _ = self.maybe_compact();
+        if let Err(e @ IndexError::Storage(StorageError::KernelPoisoned { .. })) =
+            self.maybe_compact()
+        {
+            return Err(e);
+        }
         Ok(ep)
     }
     pub(crate) fn lock_ingest(&self) -> std::sync::MutexGuard<'_, ()> {
@@ -506,6 +578,16 @@ impl LexicalIndex {
         self.core.max_alloc_chunk.fetch_max(max_c, Ordering::AcqRel);
     }
     pub(crate) fn inspect_ingest_state(
+        &self,
+        src: &SourceNamespace,
+        run_id: &str,
+    ) -> Res<IngestInspectState> {
+        poison_on_ro_io(
+            &self.core.storage,
+            self.inspect_ingest_state_impl(src, run_id),
+        )
+    }
+    fn inspect_ingest_state_impl(
         &self,
         src: &SourceNamespace,
         run_id: &str,
@@ -573,7 +655,10 @@ impl LexicalIndex {
     /// Executes an authorized search on a pinned epoch-matched (`ReadTransaction`, `SnapshotBundle`).
     pub fn search(&self, req: &SearchRequest, scope: &AccessScope) -> Res<SearchResponse> {
         let (rx, b) = self.map_rebuilding(self.core.pin_snapshot())?;
-        let acl = QueryAclFilter::build(&rx, scope, &b.policy_sets, &b.live_page_acls)?;
+        let acl = poison_on_ro_io(
+            &self.core.storage,
+            QueryAclFilter::build(&rx, scope, &b.policy_sets, &b.live_page_acls),
+        )?;
         let inp = PinnedSearchInput {
             rx: &rx,
             epoch: b.epoch,
@@ -585,11 +670,14 @@ impl LexicalIndex {
             scope,
             degraded_notice: None,
         };
-        let out = self.map_rebuilding(execute_pinned_search(inp));
+        let out = self.map_rebuilding(poison_on_ro_io(
+            &self.core.storage,
+            execute_pinned_search(inp),
+        ))?;
         if self.core.read_only || self.core.storage.is_poisoned() {
             let _ = self.core.storage.health()?;
         }
-        out
+        Ok(out)
     }
     /// Executes watermarked compaction at current epoch `E_c`.
     pub fn compact(&self) -> Res<CompactionReceipt> {
@@ -702,6 +790,9 @@ impl LexicalIndex {
                 Ok(_) => {
                     core.counters[3].fetch_add(1, Ordering::Relaxed);
                 }
+                Err(IndexError::Storage(StorageError::KernelPoisoned { .. })) => {
+                    *lm(&core.rebuild_status) = RebuildStatus::Ready;
+                }
                 Err(e) => {
                     *lm(&core.rebuild_status) =
                         RebuildStatus::FatalCorrupt(format!("index rebuild failed: {e}"));
@@ -735,6 +826,9 @@ impl EngineCore {
             || s.pending_index_log_bytes >= self.options.compact_bytes_threshold
     }
     fn pin_snapshot(&self) -> Res<(ReadTransaction, Arc<SnapshotBundle>)> {
+        poison_on_ro_io(&self.storage, self.pin_snapshot_impl())
+    }
+    fn pin_snapshot_impl(&self) -> Res<(ReadTransaction, Arc<SnapshotBundle>)> {
         if self.read_only || self.storage.is_poisoned() {
             let _ = self.storage.health()?;
         }
@@ -768,6 +862,9 @@ impl EngineCore {
         self.sync_locked()
     }
     fn sync_locked(&self) -> Res<(ReadTransaction, Arc<SnapshotBundle>)> {
+        poison_on_ro_io(&self.storage, self.sync_locked_impl())
+    }
+    fn sync_locked_impl(&self) -> Res<(ReadTransaction, Arc<SnapshotBundle>)> {
         let rx = self.ro_db.begin_read()?;
         let (ep, prev) = (read_epoch(&rx)?, Arc::clone(&lr(&self.snapshot)));
         if ep < prev.epoch {
@@ -857,6 +954,16 @@ impl EngineCore {
         Ok((rx, next))
     }
     fn compact_inner(
+        &self,
+        before_publish: Option<Box<dyn FnOnce(u64) + Send>>,
+        auto_triggered: bool,
+    ) -> Res<Option<CompactionReceipt>> {
+        poison_on_ro_io(
+            &self.storage,
+            self.compact_inner_impl(before_publish, auto_triggered),
+        )
+    }
+    fn compact_inner_impl(
         &self,
         before_publish: Option<Box<dyn FnOnce(u64) + Send>>,
         auto_triggered: bool,

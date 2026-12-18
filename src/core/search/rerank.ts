@@ -7,6 +7,7 @@ import { estimateTokens } from '../chunkers/token-estimate.ts';
 import { truncateUtf8 } from '../text-safe.ts';
 import { warnOncePerProcess } from '../utils.ts';
 import { formatChunkHeader } from './chunk-header.ts';
+import { formatSupersessionHeader } from './supersession-chain.ts';
 import { parseQueryCalendarDate } from './temporal-date-boost.ts';
 
 /** #4648: the two audited success-shaped pass-through causes. */
@@ -148,11 +149,18 @@ export async function applyReranker(
   // ~1 char/token. See capRerankDoc for what this costs hosted providers.
   const includeTemporalHeader = parseQueryCalendarDate(query) !== null;
   const documents = head.map(r => {
-    const body = r.chunk_text || r.title || '';
-    if (!includeTemporalHeader) return capRerankDoc(body);
-    const header = formatChunkHeader(r);
-    if (!header || body.startsWith(header) || body.startsWith('[observed ')) return capRerankDoc(body);
-    return capRerankDoc(`${header}\n${body}`);
+    let body = r.chunk_text || r.title || '';
+    if (includeTemporalHeader) {
+      const header = formatChunkHeader(r);
+      if (header && !body.startsWith(header) && !body.startsWith('[observed ')) {
+        body = `${header}\n${body}`;
+      }
+    }
+    const supHeader = formatSupersessionHeader(r);
+    if (supHeader && !body.startsWith(supHeader)) {
+      body = `${supHeader}\n${body}`;
+    }
+    return capRerankDoc(body);
   });
 
   let reranked: RerankResult[];

@@ -4,7 +4,9 @@
 
 `gbrain-next` is a clean-room, pure-Rust embedded memory engine and single native executable. The goal is local keyword search and embeddable memory without a database server, JavaScript runtime (Bun/Node.js), or API key.
 
-All crates live in this isolated workspace with zero changes to the production TypeScript runtime, PostgreSQL/PGLite engines, or the legacy `rust/` Node-API addon. Release binary size, compile time, cold startup, and memory footprint depend on target platform, Rust toolchain, and feature scope; reproduce local measurements on your machine using the commands below rather than extrapolating foundation-crate timings to full production workloads.
+All crates live in this isolated workspace with zero changes to the production TypeScript runtime, PostgreSQL/PGLite engines, or the legacy `rust/` Node-API addon. Release binary size, compile time, cold startup, and memory footprint depend on target platform, Rust toolchain, and feature scope; reproduce local measurements on your machine using the commands below rather than extrapolating local harness timings to full production workloads.
+
+On Linux `x86_64` with Rust `1.99.0`, the release binary compiles to **5.44 MiB** stripped (libc-only, zero Bun/Node/Tokio/NAPI dependencies), completes in-process cold first-use (`init -> put -> search -> close`) in **14.21 ms p50 / 21.81 ms p95** (1k run) and **12.62 ms p50 / 14.15 ms p95** (10k run), searches 10,000 pages in **0.18 ms warm p95**, and uses **8.21 MiB Linux PSS** at 1k pages (**26.33 MiB** at 10k pages; macOS PSS not measured on Linux).
 
 ## Workspace Architecture
 
@@ -12,15 +14,16 @@ To keep the surface small and verifiable, `rust-next/` intentionally excludes No
 
 | Crate | Role | Direct External Deps |
 |---|---|---|
-| `crates/gbrain-next-domain` | Pure zero-IO domain types, fail-closed `CallerAccess` privacy lattice (compiler-checked and tested), single-owner memory rules (salience decay, supersession DAG, withdrawal fence, `NULL` valid-time handling, deterministic UTF-8 byte-order tie-breaking, Unicode NFKC alias normalization), multi-space `VectorSpace` (`1536` & `1024` dim), two-axis completeness + four-valued evidence predicates, canonical `error-registry.ts` error mapping, non-spoofable `AtomicU64` counters, unified normalize-first `O(N)` secret redaction, and pinned `schemars` FNV-1a schema digest | `serde`, `serde_json`, `schemars`, `unicode-normalization` |
-| `crates/gbrain-next-standalone` | Zero-Bun standalone Rust library (`StandaloneKernel`), native CLI (`gbrain-next`), and pure-`std` stdio JSON-RPC 2.0 / MCP server (`StdioRpcServer`, immutably bound to `HandleTrustCeiling::RemoteOnly`), with `catch_unwind` panic isolation, kernel handle poisoning, single-`InFlightGuard` admission, and URL/secret redaction | `gbrain-next-domain`, `serde`, `serde_json` |
+| `crates/gbrain-next-domain` | Pure zero-IO domain types, fail-closed `CallerAccess` privacy lattice (compiler-checked and tested), single-owner memory rules (salience decay, supersession DAG, withdrawal fence, `NULL` valid-time handling, deterministic UTF-8 byte-order tie-breaking, Unicode NFKC alias normalization), multi-space `VectorSpace` (`1536` & `1024` dim), two-axis completeness + four-valued evidence predicates, canonical `error-registry.ts` error mapping, non-spoofable `AtomicU64` counters, unified normalize-first `O(N)` secret redaction, and pinned `schemars` FNV-1a schema digest (`b2072920647301d3`) | `serde`, `serde_json`, `schemars`, `unicode-normalization` |
+| `crates/gbrain-next` | Public embeddable Rust facade (`Brain::open`, `OpenOptions`, `ScopedBrain`, `LocalHandle`, `RemoteHandle`, `Error` (`8 B`), `ErrorFix`) unifying `gbrain-next-storage` + `gbrain-next-index` with explicit `local()` / `remote(CallerAccess)` / `remote_anonymous()` trust scopes, `remember`/`forget` memory verbs, `search`, idempotent `put_page`/`edit_page`/`delete_page`, read-only snapshot concurrency, and lossless Markdown export | `gbrain-next-domain`, `gbrain-next-storage`, `gbrain-next-index`, `redb`, `rustix`, `sha2`, `serde`, `serde_json`, `unicode-normalization` |
+| `crates/gbrain-next-standalone` | Zero-Bun standalone Rust library (`StandaloneKernel`), native CLI (`gbrain-next`), keyless MCP stdio server (`serve`, exposing `MEMORY_VERBS v1` `remember`/`forget`/`recall`/`entity` + core tools) with `.gbrain-owner.sock` Unix-socket forwarding (downgrade-only `ceiling: "remote"` and `binary_version` check), side-by-side `setup claude-code|codex`, read-only `migrate --from-pglite`, offline 5-axis `bench ledger`, plus preserved `abi-info` / `serve-stdio` (`StdioRpcServer`, immutably bound to `HandleTrustCeiling::RemoteOnly`) / `execute` commands with `catch_unwind` panic isolation, kernel handle poisoning, single-`InFlightGuard` admission, and URL/secret redaction | `gbrain-next`, `gbrain-next-domain`, `gbrain-next-storage`, `gbrain-next-index`, `rustix`, `sha2`, `serde`, `serde_json` |
 | `crates/gbrain-next-storage` | Persistent pure-Rust embedded ACID storage on `redb 5.0.1`: split `PAGE_META` / LZ4-compressed section `PAGE_BODIES` (zero decompression on metadata scans, single-section long-document hydration), `O(unique policies)` `POLICY_SETS` + `SLUG_INDEX` prefix exclusion + fail-closed `CallerAccess` and dedicated owner/private-fact access enforcement, Unix `0700`/`0600` store permissions, bounded `WriteOverlay` (64 ops / 16 MiB) + atomic same-transaction `IDEMPOTENCY_KEYS` + `INDEX_LOG`, UTF-8 byte-order sorting, Unicode alias collision detection, two-axis completeness, format-v1 guard, exclusive `flock` owner lock, open-time durability probe (`F_FULLFSYNC`/`fdatasync`, explicit `Barrier` stamps `durable: false`), reopen verification barrier, and library-safe `fsyncgate` handle poisoning (zero `std::process::exit`) | `gbrain-next-domain`, `redb 5.0.1`, `lz4_flex`, `rustix`, `sha2`, `serde`, `serde_json` |
 | `crates/gbrain-next-sim` | Deterministic seeded crash simulator (`SimDisk`, `SimRng`, `check_recovery`) implementing `redb::StorageBackend` + `StorageHooks` with `DropUnsynced` / `TearLast` / `Subset` crash modes, shared-page-cache `fsyncgate` `EIO` modeling + page-cache eviction verification, mandatory negative controls, and real Linux `SIGKILL` 5-boundary recovery verification | `gbrain-next-storage`, `redb 5.0.1` |
 | `crates/gbrain-next-index` | Pure-Rust zero-unsafe streaming Block-Max WAND BM25 lexical index (immutable `GBBM2502` segments, 12 MiB external-sort k-way merge `SegmentBuilder`, lazy per-block CRC32C via `FileExt::read_exact_at`, atomic `CURRENT` pointer + offline `verify_integrity`), unified epoch `SnapshotBundle` with bounded seqlock pinning & watermarked compaction, fail-closed ACL filtering + static public-world remote IDF (preventing private-corpus term-frequency leaks), corrupt-segment recovery, 4-signal bounded keyless RRF, multilingual NFC/CJK/Korean tokenizer, and deterministic Markdown/code directory ingestion (section slicing, UTF-8 byte order, Unicode alias normalization, and `## Facts` prose fencing) | `gbrain-next-domain`, `gbrain-next-storage`, `redb 5.0.1`, `lz4_flex`, `rustix`, `sha2`, `serde`, `serde_json`, `unicode-normalization` |
 
-## Local Quickstart (Merged Foundation Crates)
+## Local Quickstart
 
-Requires Rust `1.99+` (`edition = "2024"`, `unsafe_code = "forbid"`). The commands below exercise the foundation crates currently merged on `master` (`abi-info`, `doctor`, and `serve-stdio`); the expanded standalone CLI, public `gbrain-next` facade crate, and read-only PGLite migration are in review in [garrytan/gbrain#12087](https://github.com/garrytan/gbrain/pull/12087).
+Requires Rust `1.99+` (`edition = "2024"`, `unsafe_code = "forbid"`).
 
 ```bash
 # 1. Verify formatting, clippy (-D warnings), unit/integration tests, and compile_fail doctests
@@ -31,21 +34,82 @@ cargo test --manifest-path rust-next/Cargo.toml --workspace --locked
 # 2. Build the stripped native release binary
 cargo build --manifest-path rust-next/Cargo.toml --release --workspace --locked
 
-# 3. Inspect ABI metadata, pinned schema digest, and self-diagnostics
-./rust-next/target/release/gbrain-next abi-info --json
-./rust-next/target/release/gbrain-next doctor --json
+# 3. Initialize a local brain, write & search a page, and inspect diagnostics
+BRAIN=/tmp/my-brain-next
+./rust-next/target/release/gbrain-next init --brain "$BRAIN" --json
+./rust-next/target/release/gbrain-next put hello --brain "$BRAIN" --title "Hello" --body "# Hello\n\nZero-Bun Rust memory." --json
+./rust-next/target/release/gbrain-next search "Zero-Bun" --brain "$BRAIN" --json
+./rust-next/target/release/gbrain-next doctor --brain "$BRAIN" --json
+./rust-next/target/release/gbrain-next errors --json
 
-# 4. Run the standalone stdio MCP server (immutable RemoteOnly trust ceiling)
-printf '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}
-{"jsonrpc":"2.0","id":2,"method":"shutdown","params":{}}
-' \
+# 4. Run the keyless MCP stdio server (holds the brain owner lock & serves .gbrain-owner.sock)
+printf '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}\n{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}\n' \
+  | ./rust-next/target/release/gbrain-next serve --brain "$BRAIN"
+
+# 5. Run the offline 5-axis verification ledger (1k or 10k pages; zero external API calls)
+./rust-next/target/release/gbrain-next bench ledger --tier 1k --json
+
+# 6. Inspect ABI metadata, pinned schema digest, and standalone RPC harness
+./rust-next/target/release/gbrain-next abi-info --json
+printf '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}\n{"jsonrpc":"2.0","id":2,"method":"shutdown","params":{}}\n' \
   | ./rust-next/target/release/gbrain-next serve-stdio
 ```
+
+## Coexistence Matrix (`gbrain` Bun/PGLite vs `gbrain-next` Rust)
+
+`gbrain-next` installs and runs strictly side-by-side with the existing `gbrain` CLI without mutating `~/.gbrain` or overriding the default `gbrain` MCP server unless explicitly requested with consent:
+
+| Surface | Existing `gbrain` (Bun / PGLite / Postgres) | Standalone `gbrain-next` (Zero-Bun Rust) |
+|---|---|---|
+| Binary | `gbrain` | `gbrain-next` |
+| Default brain directory | `~/.gbrain` | `~/.gbrain-next` (override via `--brain` or `GBRAIN_NEXT_DIR`) |
+| Default MCP server key | `gbrain` | `gbrain-next` (`gbrain-next setup claude-code` or `codex`) |
+| Taking over `gbrain` key | n/a | Refused with exit code `3` unless `--name gbrain --confirm-takeover` is explicitly passed (`--takeover` or `~/.gbrain` without `--confirm-takeover` also exits `3`) |
+| PGLite migration | Source directory (read-only) | `gbrain-next migrate --from-pglite <DIR> --brain <OUT>` — verifies source SHA-256 tree digest before & after, preserves ACLs/links/facts |
+| Multi-session MCP | Separate process per client | First `gbrain-next serve` owns the exclusive lock & exposes `0600` `.gbrain-owner.sock`; secondary `serve` sessions forward over UDS with downgrade-only `ceiling: "remote"` and `binary_version` matching |
+
+## Say to your agent
+
+- "Set up `gbrain-next` side-by-side for Claude Code without touching `~/.gbrain`." (`gbrain-next setup claude-code`)
+- "Migrate my exported GBrain folder into `~/.gbrain-next` read-only and verify 100% parity." (`gbrain-next migrate --from-pglite <export-dir> --brain ~/.gbrain-next --json`)
+- "Remember on `people/alice-example` that she leads embedded storage, then recall it." (`gbrain-next remember --entity alice-example ...` / MCP `remember` + `recall`)
+
+## Embedding `gbrain-next` in Rust
+
+```rust,no_run
+use gbrain_next::{Brain, OpenOptions, PutPageRequest};
+use gbrain_next_domain::{PageSlug, SourceNamespace};
+use gbrain_next_index::SearchRequest;
+
+let brain = Brain::open("/tmp/my-brain-next", OpenOptions::default())?;
+let local = brain.local();
+let src = SourceNamespace::new("notes")?;
+let slug = PageSlug::new("intro")?;
+local.put_page(PutPageRequest::new(src, slug, "Intro", "# Intro\n\nEmbedded Rust."))?;
+
+// Untrusted / agent callers always execute through an explicit fail-closed remote scope:
+let remote = brain.remote_anonymous();
+let hits = remote.search(&SearchRequest::new("Embedded Rust", 10))?;
+# Ok::<(), gbrain_next::Error>(())
+```
+
+## Operator Error Codes & Exit Statuses
+
+Run `gbrain-next errors` (or `gbrain-next errors <CODE>` / `--json`) to inspect every canonical error code, retryability flag, and exit code aligned with `src/core/error-registry.ts`:
+
+- `0` — success
+- `1` — runtime, lookup, permission, capability, lock, corruption, or poisoned handle (`not_found`, `permission_denied`, `engine_capability_missing`, `owner_unavailable`, `rust_next_store_corrupt`, `rust_next_kernel_poisoned`)
+- `2` — invalid arguments, unknown flag/command, or idempotency conflict (`invalid_params`)
+- `3` — explicit human consent required (`confirmation_required`: e.g. `delete --purge` without `--confirm-purge`, `setup --takeover` without `--confirm-takeover`, or `rust_store_unreadable` `durability_unsupported`)
+- `124` — operation timed out (`timeout`)
+- `130` — interrupted (`cancelled`)
+
+Notice: passing `--durability barrier` prints `[gbrain notice] durability=barrier (durable=false)` on stderr and stamps `"durable": false` on receipts. `--durability full` / `--durability full-sync` (`F_FULLFSYNC` / `fdatasync`) is the default.
 
 ## Contract Invariants Enforced
 
 1. **Fail-Closed `CallerAccess` Lattice:** Remote privacy and member-access restrictions are unconditionally enforced without operator relaxation hatches; omitted `remote` and `exclude_private` default to `true`; unknown or unexpected wire fields fail deserialization via `#[serde(deny_unknown_fields)]`; single-caller `identity` strictly rejects multiple `member:` principals (no OR-union); group-only and unbound identities always clear `lineage` and private grants; remote `owner: true` always requires an explicit `remote_policy` matching `owner_member` and `audience: None`; `labelled_only` hides unlabelled pages and is refused on `owner`; `PolicySetTable` handles arbitrary principal counts (>64 tested) and enforces dedicated `allows_fact` (`owner` or `private_fact_sources` only, never `private_readable_sources`); `RemoteOnly` handles refuse `TrustedLocal` and client-supplied `caller_access` (requiring explicit host-bound `execute_with_bound_caller`) with `permission_denied`; remote hidden point-gets return byte-identical `not_found`, and remote `ExhaustiveSetQuery` probes with any zero-visible-row requested source collapse to opaque `PolicyFailClosed` (zero hidden-vs-absent-vs-deleted oracle).
-2. **Compile-Time Unrepresentable Invalid States:** Ten `rustc compile_fail` doctests prove swapping `PageId`/`ChunkId`, forging `TxToken`/`LocalAuthority`/`AccessScope`/`ExactCount`, passing `LocalScope` into `RemoteExecutionGuard`, mutating validated `CallerAccess`, or reading raw `ScopedView` records fail to compile.
+2. **Compile-Time Unrepresentable Invalid States:** Twelve `rustc compile_fail` doctests prove swapping `PageId`/`ChunkId`, forging `TxToken`/`LocalAuthority`/`AccessScope`/`ExactCount`, passing `LocalScope` into `RemoteExecutionGuard`, mutating validated `CallerAccess`, reading raw `ScopedView` records, or calling local-only `export_dir`/`commit_batch` on `RemoteHandle` fail to compile.
 3. **Canonical Error Registry Mapping:** Matches `src/core/error-registry.ts` (`timeout` = exit `124`, `invalid_params` = exit `2`, `owner_unavailable(outcome_unknown)` = class `unavailable` + `retryable: false`, separate `rust_next_store_corrupt`).
 4. **Two-Axis Completeness, Four-Valued Predicates & Hidden-Fact Supersession:** Separates `structured_index_complete` from `originating_corpus_complete`, keeps `MissingEvidence` and `Conflicting` distinct from `ExplicitlyFalsified`, separates proved `ExactZero` from `Unknown`, tracks per-source universe coverage before skipping soft-deleted rows (catching partial multi-source `UnindexedSource` locally without false alarms on all-deleted indexed sources), and enforces a no-existence-oracle supersession contract (authorized tips traverse hidden intermediates to retire obsolete visible ancestors, while unauthorized hidden tips do not suppress visible facts).
 5. **Panic Isolation, Single-Guard Admission & Normalize-First Redaction:** `catch_unwind` isolates panics without aborting the process, publishes `poison_correlation_id` before poisoning the kernel handle (`rust_next_kernel_poisoned`) until closed/reopened, shares one `InFlightGuard` across `execute_json` admission and dispatch (preventing `OwnerUnavailable(NotSent)` with `engine_executed: true`), and strips control characters, soft hyphens, and invisible Unicode format characters once **before** scanning URLs (including quoted/escaped passwords and query `@`), Debug-escaped JSON secrets (exact backslash-run parity), compact `bearer` / `Authorization` headers, camelCase keys, and API key prefixes in strict `O(N)` time.

@@ -1,5 +1,5 @@
 
-import { SAFE_FENCE_CHUNKER_VERSION, chunkGenerationFilter, requiresSafeChunks, safeChunksFilter, servedTextProjectionFilter } from '../search/safe-chunks.ts';
+import { SAFE_FENCE_CHUNKER_VERSION, chunkDocumentOrder, chunkGenerationFilter, chunkManifestJoin, requiresSafeChunks, safeChunksFilter, servedTextProjectionFilter } from '../search/safe-chunks.ts';
 import { RETIRED_ATOMS_EXCLUDE_PREFIX } from '../search/source-boost.ts';
 import type { PageReadScope } from '../types.ts';
 import type { LegacyUnscopedRead } from './brands.ts';
@@ -49,8 +49,15 @@ export async function resolveFrozenHits(exec: LegacyUnscopedRead, hits: FrozenHi
             cc.id AS chunk_id, cc.chunk_index, cc.chunk_text, cc.chunk_source
        FROM unnest(${hits.map(h => h.source_id)}::text[], ${hits.map(h => h.slug)}::text[], ${hits.map(h => h.chunk_id)}::int[], ${hits.map(h => h.ord)}::int[]) AS h(source_id, slug, chunk_id, ord)
        JOIN pages p ON p.source_id = h.source_id AND p.slug = h.slug
-       LEFT JOIN content_chunks cc ON cc.page_id = p.id AND ${trustedSql(chunkGenerationFilter('p', 'cc', manifest))}
-            AND CASE WHEN h.chunk_id > 0 THEN cc.id = h.chunk_id ELSE cc.chunk_index = 0 END
+       LEFT JOIN LATERAL (
+            SELECT cc.id, cc.chunk_index, cc.chunk_text, cc.chunk_source
+              FROM content_chunks cc
+              ${trustedSql(chunkManifestJoin('p', 'cc', 'm', manifest))}
+             WHERE cc.page_id = p.id AND ${trustedSql(chunkGenerationFilter('p', 'cc', manifest))}
+               AND ((h.chunk_id > 0 AND cc.id = h.chunk_id) OR (h.chunk_id <= 0 AND cc.modality = 'text'))
+             ORDER BY ${trustedSql(chunkDocumentOrder('cc', 'm'))}, cc.id
+             LIMIT 1
+       ) cc ON TRUE
       WHERE ${readFilter('p', scope, true)} AND ${trustedSql(servedTextProjectionFilter('p'))} ${safe}`,
   );
 }
