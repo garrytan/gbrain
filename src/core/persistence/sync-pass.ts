@@ -183,7 +183,7 @@ class MatchedPath implements ShadowPath {
   /** Whether `state` is the one `state` would rebuild for a page at `revision`. */
   static fits(state: SyncPathState, revision: string | null, shared: MatchedPath['shared']): revision is string {
     return revision !== null && state.mode === shared.mode && state.fullObligation === shared.fullObligation && state.level !== null && state.present
-      && state.diskOid === null && state.levelSha256 === null && !state.published && state.attested === null && state.hold === null && state.marker === null
+      && state.diskOid === null && state.levelSha256 === null && !state.published && state.attested === null && state.hold === null && !state.retried && state.marker === null
       && state.baseline === null && !state.spelling && !state.episodeUnsatisfied && !state.keepDb && !state.openWork
       && state.page?.live === true && state.page.revision === revision && state.page.originMatches
       && state.record?.revision === revision && state.record.parserSame && state.record.blobOids.length <= 2 && state.record.blobOids.length > 0
@@ -235,13 +235,13 @@ function reusableMatched(prior: ShadowPath[], unchanged: (entry: MatchedPath) =>
  * verdicts come from its page and the key.
  */
 function matchedUnchanged(level: { pages: PageTable; tree: Map<string, GitTreeEntry>; byOrigin: Map<string, number>; claimants: Map<string, number[]>; changed: Set<string>;
-  holds: Map<string, unknown>; markers: Map<string, unknown>; open: { pageIds: Set<number>; origins: Set<string> }; indexDelta: Map<string, unknown> | null;
+  holds: Map<string, unknown>; retried: ReadonlySet<string>; markers: Map<string, unknown>; open: { pageIds: Set<number>; origins: Set<string> }; indexDelta: Map<string, unknown> | null;
   spelled: (path: string) => boolean; originOf: (path: string) => string }): (entry: MatchedPath) => boolean {
   return entry => {
     const path = entry.path, at = level.byOrigin.get(path);
     if (at === undefined || Number(level.pages.id[at]) !== entry.pageId || level.pages.attested.has(at) || level.claimants.has(path) || level.changed.has(path)) return false;
     if (level.tree.get(path)?.oid !== entry.levelOid || entry.treeOid !== entry.levelOid) return false;
-    if (level.holds.has(path) || level.indexDelta?.has(path) || level.spelled(path) || level.open.pageIds.has(entry.pageId!)) return false;
+    if (level.holds.has(path) || level.retried.has(path) || level.indexDelta?.has(path) || level.spelled(path) || level.open.pageIds.has(entry.pageId!)) return false;
     if (!level.markers.size && !level.open.origins.size) return true;
     const origin = level.originOf(path);
     return !level.markers.has(origin) && !level.open.origins.has(origin);
@@ -809,7 +809,7 @@ export async function readShadowLevel(engine: BrainEngine, input: { sourceId: st
   const { holds, retry } = held;
   const toGit = (holdPath: string) => (scope ? `${scope}/${holdPath}` : holdPath);
   const holdByGitPath = new Map<string, GitHoldRecord>(holds.map(hold => [toGit(hold.path), hold]));
-  const moved = new Set(held.moved.map(toGit));
+  const moved = new Set(held.moved.map(toGit)), retryGitPaths = new Set([...retry].map(toGit));
 
   t = timer();
   const pages = snapshot.pages, keyOf = (i: number) => gitPathOf(pageOrigin(pages.sourcePath[i]!, pages.slug[i]!));
@@ -879,7 +879,7 @@ export async function readShadowLevel(engine: BrainEngine, input: { sourceId: st
     const recordBlobOids = row ? pages.oids(at, level) : [];
     const proof = row ? pages.attested.get(at) : undefined;
     const attested = proof && (proof.arm1 || proof.hash) ? { hash: proof.hash ?? null, arm1: proof.arm1 === true } : null;
-    const hold = holdByGitPath.get(path);
+    const hold = holdByGitPath.get(path), retried = retryGitPaths.has(path);
     const marker = markers.get(origin) ?? null;
     const deletion = !row && !marker && level !== null ? legacyDeletions.get(path) : undefined;
     const virtualMarker: SyncPathState['marker'] = deletion ? { kind: 'legacy', blobOids: [level!], deletion } : null;
@@ -892,7 +892,7 @@ export async function readShadowLevel(engine: BrainEngine, input: { sourceId: st
       record: record ? { blobOids: recordBlobOids, revision: recordRevision != null ? String(recordRevision) : null, parserSame: sameParser(pages.parserOf(at!), fp(path)) } : null,
       attested, levelSha256: probe?.rawSha256 ?? null,
       published: !!attested?.hash && probe?.rawSha256 === attested.hash,
-      hold: hold ? { atLevel: holdAtLevel(hold, level, probe?.rawSha256 ?? null) && !moved.has(path), rescreenDue: holdRescreenDue(hold, retry.has(hold.path)), retried: retry.has(hold.path), ...(unscreenedDrift(hold) ? { unscreened: true } : {}), ...(hold.code === 'file_drift' && fileDriftSide(hold.meta) === 'deleted' ? { deletionSide: true } : {}), ...(moved.has(path) ? { moved: true } : retry.has(hold.path) && !holdRescreenDue(hold, false) ? { retryOnly: true } : {}) } : null,
+      hold: hold ? { atLevel: holdAtLevel(hold, level, probe?.rawSha256 ?? null) && !moved.has(path), rescreenDue: holdRescreenDue(hold, retried), retried, ...(unscreenedDrift(hold) ? { unscreened: true } : {}), ...(hold.code === 'file_drift' && fileDriftSide(hold.meta) === 'deleted' ? { deletionSide: true } : {}), ...(moved.has(path) ? { moved: true } : retried && !holdRescreenDue(hold, false) ? { retryOnly: true } : {}) } : null, ...(retried ? { retried: true as const } : {}),
       marker: marker ?? virtualMarker, baseline: needsBaseline ? baselineOf(path) : null,
       spelling: legacySpelling.has(path) ? 'legacy' : twins.has(path),
       episodeUnsatisfied: input.pass ? !!input.pass.episodeFullId && live && (record ? pages.fullEpisode[at!] : undefined) !== input.pass.episodeFullId
@@ -918,7 +918,7 @@ export async function readShadowLevel(engine: BrainEngine, input: { sourceId: st
     : new Map<string, string>();
 
   const classifiedKey = JSON.stringify([treeKey, mode, strict, input.pass?.episodeFullId ?? null, input.full === true, mirror, keepDbPrefixes, storage?.db_only ?? [], dbOnlyUnknown, pack?.identity ?? null, baselineCommit, !!input.pass?.bootstrap, [...colonRefused].sort()]);
-  const reuse = snapshot.changed && priorClassified?.key === classifiedKey ? reusableMatched(priorClassified.paths, matchedUnchanged({ pages, tree, byOrigin, claimants, holds: holdByGitPath, markers, open,
+  const reuse = snapshot.changed && priorClassified?.key === classifiedKey ? reusableMatched(priorClassified.paths, matchedUnchanged({ pages, tree, byOrigin, claimants, holds: holdByGitPath, retried: retryGitPaths, markers, open,
     changed: confirmChangedPaths(pages, snapshot.changed, (sourcePath, slug) => gitPathOf(pageOrigin(sourcePath, slug))), indexDelta, spelled: path => twins.has(path) || legacySpelling.has(path), originOf })) : null;
   // A round that reuses nothing lets the previous round's paths go before it builds its own: one level held, not two.
   if (!reuse) priorClassified = undefined;
@@ -931,7 +931,7 @@ export async function readShadowLevel(engine: BrainEngine, input: { sourceId: st
   // The cached claims stay whole for the next round. A narrowed round classifies again the paths whose entry `matchedUnchanged`
   // can fail on (`again`, and the entries `keptUnread` refuses); every other entry of the previous round stays as it is.
   const keepClaims = !!cache && mode === 'committed';
-  const walk = narrow === 'taken' && reuse ? narrowedWalk(priorClassified!.paths, domain, new Set([...levelD.touched!, ...claimants.keys(), ...holdByGitPath.keys(), ...indexDelta?.keys() ?? [],
+  const walk = narrow === 'taken' && reuse ? narrowedWalk(priorClassified!.paths, domain, new Set([...levelD.touched!, ...claimants.keys(), ...holdByGitPath.keys(), ...retryGitPaths, ...indexDelta?.keys() ?? [],
     ...twins, ...legacySpelling, ...[...pages.attested.keys()].map(keyOf)]), keptUnread(open, markers, originOf)) : await sortYielding([...domain], step);
   for (const item of walk) {
     if (step.due()) await step.pause();
