@@ -10,6 +10,7 @@ import { accessSync, constants, lstatSync, readdirSync, type Stats } from 'node:
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { relativeEscapesRoot } from '../../core/path-confine.ts';
 import { isPathPruned, sanitizePathForDisplay, type SyncManifest } from '../../core/sync.ts';
+import { removableVolumeUncheckableHint } from '../../core/macos-removable-volume.ts';
 
 export interface UncheckablePath {
   /** Path relative to the caller's root (forward-slash normalized). */
@@ -277,14 +278,16 @@ export function filterUncheckableWorkingTreeManifest(
 export function formatUncheckableWarning(
   uncheckable: ReadonlyArray<UncheckablePath>,
   mode: 'full sync' | 'working-tree sync',
+  rootPath?: string,
 ): string {
   const sample = uncheckable
     .slice(0, 20)
     .map(u => `${u.code}: ${sanitizePathForDisplay(u.path)}`)
     .join(', ');
   const more = uncheckable.length > 20 ? `, ... (+${uncheckable.length - 20} more)` : '';
+  const macHint = removableVolumeUncheckableHint(rootPath, uncheckable);
   return (
     `\n  WARNING: kept ${uncheckable.length} live page(s) during ${mode} because their files could not be checked on disk (${sample}${more}). ` +
-    `Only ENOENT/ENOTDIR proves a file was removed. No pages were deleted for them; restore directory/file permissions or disk access and sync again.`
+    `Only ENOENT/ENOTDIR proves a file was removed. No pages were deleted for them; restore directory/file permissions or disk access and sync again.${macHint}`
   );
 }

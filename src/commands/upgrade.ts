@@ -29,6 +29,7 @@ import {
 } from '../core/bun-floor.ts';
 import { askBunForBinDir, bunShimDir, moveAsideOrphanedShim, shimLinked } from './upgrade-windows-shim.ts';
 import { printAlphaBinaryFailure, printStableBinaryFailure } from './upgrade-binary-hints.ts';
+import { checkUpgradeMacOsRemovableVolumeRisk } from './macos-removable-volume-host.ts';
 export { binaryKeyRecoveryHint } from './upgrade-binary-hints.ts';
 
 const GBRAIN_GITHUB_REPO = 'garrytan/gbrain';
@@ -81,6 +82,8 @@ export async function runUpgrade(args: string[], opts: { targetVersion?: string 
   if (stableTarget === 'stop') return;
   if (stableTarget) opts = { ...opts, targetVersion: stableTarget.version };
   if (!swapOnly && !noRestart && !await preflightHostRestart(restartOpts)) return;
+  const preMacVolumeRisk = !swapOnly ? await checkUpgradeMacOsRemovableVolumeRisk(method).catch(() => null) : null;
+  if (preMacVolumeRisk) console.warn(`Warning: ${preMacVolumeRisk.message}`);
 
   let upgraded = false;
   const recovery: SmokeRecovery = { method, oldVersion };
@@ -309,6 +312,8 @@ export async function runUpgrade(args: string[], opts: { targetVersion?: string 
   console.log(unchanged ? `Binary: no newer version installed (still ${newVersion})` : `Binary: installed ${newVersion || 'a new version (could not verify)'}`);
   console.log(migrationsLine);
   console.log(restartLine);
+  const postMacVolumeRisk = await checkUpgradeMacOsRemovableVolumeRisk(method).catch(() => null);
+  if (postMacVolumeRisk) console.warn(`Warning: ${postMacVolumeRisk.message}`);
   // #6317 (I2): the supervisor proves data movement once serve and the workers run the new build.
   console.log(`Next: ${MOVEMENT_SUPERVISOR_STEP}`);
 }

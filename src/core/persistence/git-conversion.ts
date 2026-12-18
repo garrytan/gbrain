@@ -49,6 +49,7 @@ import { syncOutcome } from './sync-drain.ts';
 import { loadConfig } from '../config.ts';
 import { resolveSourceId } from '../source-resolver.ts';
 import { opError, OperationError } from '../ops/contract.ts';
+import { classifyRemovableVolumeTccFailure, removableVolumeTccOpError } from '../macos-removable-volume.ts';
 import { trustedCliRequired } from '../ops/op-fix.ts';
 import { currentSubmissionAuthority } from '../minions/submission-authority.ts';
 import { inlineExportMarkdown, readExportPage, readExportPages, readExportWithdrawals, type ExportSnapshot } from '../export-snapshot.ts';
@@ -336,6 +337,10 @@ function unreadableRoot(root: string): UnreadableRootReason | null {
 async function assertConversionCheckout(sourceId: string, root: string, worktreeRoot: string): Promise<void> {
   const unreadable = unreadableRoot(root);
   if (unreadable) {
+    if (unreadable === 'permission_denied') {
+      const tcc = classifyRemovableVolumeTccFailure(root, { code: 'EPERM', message: 'Operation not permitted' });
+      if (tcc) throw removableVolumeTccOpError(tcc, { sourceId, operation: 'git conversion' });
+    }
     throw opError('source_root_unreadable', `Source ${sourceId}'s registered root ${root} ${ROOT_STATE[unreadable]}, so nothing was read or written.`,
       `Restore or remount the directory on the brain host (or make it readable to the account that runs gbrain), compare it with the root gbrain sources writer status --source ${sourceId} --json names, then preview again.`,
       { reason: unreadable, docs: DOCS, retryable: false, fix: { argv: ['gbrain', 'sources', 'writer', 'status', '--source', sourceId, '--json'], consent: [], actor: 'agent', requires_exclusive: false,

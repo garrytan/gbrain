@@ -20,6 +20,8 @@ import { bootstrapDoctorChecks } from '../bootstrap-checks.ts';
 import { buildMemorableRelayCheck } from './integrations-memorable.ts';
 import { buildMemoryWritebackCheck } from './memory-writeback.ts';
 import { checkBunRuntime, checkSelfUpgradeHealth, checkUpgradeErrors } from './upgrade-health.ts';
+import { isMacOsVolumeCheckActive } from '../../../core/macos-removable-volume.ts';
+import { collectConfiguredLocalPaths } from '../../macos-removable-volume-host.ts';
 import type { Check } from '../../doctor.ts';
 import type { DoctorContext, DoctorEntry } from '../context.ts';
 import { checkError } from '../check-fix.ts';
@@ -272,7 +274,10 @@ async function runMinionsMigration(ctx: DoctorContext): Promise<Check[]> {
   // #8776: with the plan the next `gbrain upgrade` makes, so a restart it would
   // refuse (an autopilot started outside gbrain's service) shows before it fails.
   const restart = await import('../../upgrade-restart.ts').then((m) => m.upgradeRestartReadiness()).catch(() => null);
-  checks.push(checkSelfUpgradeHealth(restart));
+  const volumePaths = isMacOsVolumeCheckActive()
+    ? await collectConfiguredLocalPaths(engine).catch(() => [])
+    : [];
+  checks.push(checkSelfUpgradeHealth(restart, volumePaths.length > 0 ? { sourcePaths: volumePaths } : undefined));
   checks.push(checkBunRuntime());
   return checks;
 }

@@ -18,6 +18,13 @@ import { launcherName, type RestartPlan } from '../../../core/upgrade-restart.ts
 import { VERSION as GBRAIN_BINARY_VERSION } from '../../../version.ts';
 import type { Check } from '../../doctor.ts';
 import { agentFix, doctorVerify } from '../check-fix.ts';
+import {
+  MACOS_REMOVABLE_VOLUME_TROUBLESHOOT_DOCS,
+  MACOS_REMOVABLE_VOLUME_UPGRADE_DOCS,
+  type ConfiguredLocalPath,
+  type MacOsVolumeProbeOpts,
+} from '../../../core/macos-removable-volume.ts';
+import { assessHostMacOsLaunchAgentUpgradeRisk } from '../../macos-removable-volume-host.ts';
 
 /**
  * #4517: is the latest upgrade-errors.jsonl record superseded? True when the
@@ -83,7 +90,10 @@ function heldAutoUpgrade(recent: SelfUpgradeAuditEvent[], runningVersion: string
  * autopilot launcher and a second Bun global install the upgrade replaces are
  * named in the message.
  */
-export function checkSelfUpgradeHealth(restart?: RestartPlan | null): Check {
+export function checkSelfUpgradeHealth(
+  restart?: RestartPlan | null,
+  opts?: { sourcePaths?: ReadonlyArray<ConfiguredLocalPath>; macOsVolumeProbe?: MacOsVolumeProbeOpts },
+): Check {
   try {
     const { loadConfig } = require('../../../core/config.ts');
     const {
@@ -201,6 +211,42 @@ export function checkSelfUpgradeHealth(restart?: RestartPlan | null): Check {
             user_message: `autopilot pid ${autopilot.pid} was started outside gbrain's autopilot service, so gbrain upgrade refuses on this host. May I run gbrain autopilot --install, which runs autopilot under launchd, systemd or a gbrain cron line so upgrades restart it, after you retire whatever starts it now? If that launcher starts autopilot again within 5 minutes of it exiting, gbrain config set self_upgrade.autopilot_launcher external keeps it and lets upgrades hand autopilot to it instead.`,
           })
           : agentFix(['gbrain', 'upgrade', '--restart-only', '--dry-run', '--json'], 'Read-only: lists every gbrain process on this host with the restart each one needs and the steps the upgrade cannot take.', 'self_upgrade_health', { docs: 'docs/guides/upgrades-auto-update.md#restart' }),
+      };
+    }
+    const cfgPaths: ConfiguredLocalPath[] = [...(opts?.sourcePaths ?? [])];
+    const cfgRecord = cfg as Record<string, unknown> | null;
+    const syncRepoPath = (cfgRecord?.sync as { repo_path?: unknown } | undefined)?.repo_path;
+    if (typeof syncRepoPath === 'string' && !cfgPaths.some((p) => p.path === syncRepoPath)) cfgPaths.push({ path: syncRepoPath });
+    if (typeof cfgRecord?.pglite_data_dir === 'string' && !cfgPaths.some((p) => p.path === cfgRecord.pglite_data_dir)) {
+      cfgPaths.push({ path: cfgRecord.pglite_data_dir });
+    }
+    const volumeRisk = assessHostMacOsLaunchAgentUpgradeRisk({ sourcePaths: cfgPaths, probe: opts?.macOsVolumeProbe });
+    if (volumeRisk) {
+      return {
+        name: 'self_upgrade_health',
+        status: volumeRisk.kind === 'blocked' ? 'fail' : 'warn',
+        message: `${volumeRisk.message} (${parts.join('; ')})`,
+        details: {
+          macos_removable_volume: {
+            kind: volumeRisk.kind,
+            install_method: volumeRisk.installMethod,
+            launch_agent_mode: volumeRisk.launchAgentMode,
+            paths: volumeRisk.removablePaths,
+          },
+        },
+        fix: volumeRisk.kind === 'blocked'
+          ? agentFix(
+            ['gbrain', 'doctor', '--only', 'default_source_local_path', '--json'],
+            'Read-only: verifies whether macOS Removable Volumes TCC still blocks the listed source path(s).',
+            'default_source_local_path',
+            { docs: MACOS_REMOVABLE_VOLUME_TROUBLESHOOT_DOCS },
+          )
+          : agentFix(
+            ['gbrain', 'upgrade', '--restart-only', '--dry-run', '--json'],
+            'Read-only: previews the host restart plan and macOS removable-volume notes before upgrading.',
+            'self_upgrade_health',
+            { docs: MACOS_REMOVABLE_VOLUME_UPGRADE_DOCS },
+          ),
       };
     }
     return { name: 'self_upgrade_health', status: 'ok', message: parts.join('; ') };

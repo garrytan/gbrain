@@ -60,6 +60,7 @@ import { importSourceRefusal } from './import-source-refusal.ts';
 import { extractImportLinks, importLinksJsonFields, importLinksResultFields, importLinksSummaryLines } from './import-links.ts';
 import { wrapShadowSibling } from '../shadow/state.ts';
 import { errnoCodeOf, errorMessageOf, isConfirmedMissingError, parseGitUnreadableDirs, type UncheckablePath } from './sync/uncheckable.ts';
+import { formatRemovableVolumeTccMessage, handleRemovableVolumeWalkError } from '../core/macos-removable-volume.ts';
 
 /** Return a refusal when an import target lies outside every admitted root. */
 export function configuredRootImportError(dir: string, configuredRoots: string[]): string | null {
@@ -1441,7 +1442,8 @@ export function collectSyncableFiles(dir: string, opts: CollectOpts = {}): strin
       if (!isConfirmedMissingError(err)) {
         const code = errnoCodeOf(err);
         opts.onUnreadable?.({ path: relative(dir, d).split(sep).join('/'), code, message: errorMessageOf(err), isDir: true });
-        console.warn(`[gbrain import] Skipping unreadable directory (${code}): ${d}`);
+        const tcc = handleRemovableVolumeWalkError(dir, d, err);
+        console.warn(tcc ? `[gbrain import] ${formatRemovableVolumeTccMessage(tcc, { operation: 'import' })}` : `[gbrain import] Skipping unreadable directory (${code}): ${d}`);
       }
       return;
     }

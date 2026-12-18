@@ -1,5 +1,6 @@
 import { existsSync, readFileSync, writeFileSync, renameSync, unlinkSync, realpathSync } from 'fs';
 import { relative, isAbsolute, resolve } from 'path';
+import { classifyRemovableVolumeTccFailure, removableVolumeTccOpError } from './macos-removable-volume.ts';
 
 /**
  * Path-based import checkpoint.
@@ -60,7 +61,14 @@ export const IMPORT_CHECKPOINT_KIND = 'import';
  * from, which downstream tooling treated as an owned staging directory).
  */
 export function resolveImportTargetDir(dir: string): string {
-  return realpathSync(resolve(dir));
+  const abs = resolve(dir);
+  try {
+    return realpathSync(abs);
+  } catch (err) {
+    const tcc = classifyRemovableVolumeTccFailure(abs, err);
+    if (tcc) throw removableVolumeTccOpError(tcc, { operation: 'import' });
+    throw err;
+  }
 }
 
 /**

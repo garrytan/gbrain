@@ -44,6 +44,23 @@ export function parseMissingPathMode(args: string[]): MissingPathMode {
  * pure-DB sources are already excluded from `--all` by the
  * `local_path IS NOT NULL` SELECT; this is defensive, not load-bearing.
  */
+import { existsSync } from 'node:fs';
+import { isMacOsRemovableVolumePath } from '../../core/macos-removable-volume.ts';
+import { probeHostDirectoryReadAccess } from '../macos-removable-volume-host.ts';
+
+/**
+ * Check whether a source path is present on this host without silently treating
+ * a macOS removable-volume TCC permission failure (EPERM/EACCES) as absent.
+ */
+export function isLocalPathPresentOrTccBlocked(targetPath: string): boolean {
+  if (isMacOsRemovableVolumePath(targetPath)) {
+    const probed = probeHostDirectoryReadAccess(targetPath);
+    if (!probed.ok && probed.kind === 'permission_denied' && probed.tcc) return true;
+    return probed.ok;
+  }
+  return existsSync(targetPath);
+}
+
 export function partitionMissingPathSources<T extends { local_path: string | null }>(
   sources: T[],
   pathExists: (p: string) => boolean,

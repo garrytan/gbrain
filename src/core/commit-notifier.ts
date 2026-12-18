@@ -33,6 +33,7 @@
  */
 import { randomUUID } from 'node:crypto';
 import type { DetectionMode, MarkerIntent, NotifierSourceRow, NotifierState, StatePatch, WantedMarker } from './notifier/store.ts';
+import { classifyRemovableVolumeTccFailure, formatRemovableVolumeTccMessage, type RemovableVolumeTccFailure } from './macos-removable-volume.ts';
 
 export type ResidentKind = 'serve' | 'serve-http' | 'jobs-worker' | 'autopilot';
 
@@ -60,7 +61,7 @@ export interface NotifierSource {
    * (operator_blocked, `sync_disabled`) for a new request instead of being retried. */
   syncDisabled?: boolean;
 }
-export interface SkippedSource { sourceId: string; reason: string }
+export interface SkippedSource { sourceId: string; reason: string; blocked?: { code: string; reason: string; message: string } }
 export type StartResult = { jobId: string } | { busy: true } | { refused: string };
 /** `committed`: the run wrote pages or advanced its cursor (GBRA-133 PR 3a), which is progress even while `last_commit` stays put. */
 export interface JobStatus { state: 'running' | 'aborting' | 'done' | 'error'; outcome?: 'synced' | 'resumable' | 'blocked'; reason?: string; error?: string; committed?: boolean }
@@ -190,6 +191,61 @@ export function resolvePollMs(env: Record<string, string | undefined>): number {
 }
 export function resolveQuietMs(env: Record<string, string | undefined>): number {
   return bounded(env.GBRAIN_NOTIFIER_QUIET_MS ?? env.GBRAIN_SERVE_HEAD_DEBOUNCE_MS, QUIET_MS_DEFAULT, 0, 60_000);
+}
+
+type ObservedHead = { head: string | null; tcc: RemovableVolumeTccFailure | null };
+
+async function probeHeadWithTcc(
+  root: string,
+  revParse: (root: string) => Promise<string>,
+  logOnce: (key: string, line: string) => void,
+): Promise<ObservedHead> {
+  try {
+    return { head: await revParse(root), tcc: null };
+  } catch (error) {
+    const tcc = classifyRemovableVolumeTccFailure(root, error);
+    if (!tcc) {
+      const message = error instanceof Error ? error.message : String(error);
+      logOnce(`reading HEAD in ${root}\u0000${message}`, `reading HEAD in ${root} failed: ${message} (logged once; the notifier keeps polling)`);
+    }
+    return { head: null, tcc };
+  }
+}
+
+async function reportSkippedSources(
+  skipped: ReadonlyArray<SkippedSource>,
+  owner: boolean,
+  store: NotifierStore,
+  logOnce: (key: string, line: string) => void,
+  guard: <T>(what: string, fn: () => Promise<T>, fallback: T) => Promise<T>,
+): Promise<void> {
+  for (const s of skipped) {
+    logOnce(`skip\u0000${s.sourceId}\u0000${s.reason}`, s.blocked ? `${s.sourceId}: ${s.blocked.code}: ${s.blocked.message}` : `${s.sourceId}: not watched here: ${s.reason}`);
+    if (owner && s.blocked) {
+      await guard(`recording blocked notifier state of ${s.sourceId}`, () => store.writeState(s.sourceId, {
+        state: 'operator_blocked', reason: s.blocked!.reason, firstDue: 'keep',
+        error: { code: s.blocked!.code, message: s.blocked!.message, tracePath: null },
+      }), undefined);
+    }
+  }
+}
+
+async function recordObservedTccBlock(
+  rt: Rt,
+  tcc: RemovableVolumeTccFailure,
+  owner: boolean,
+  logOnce: (key: string, line: string) => void,
+  transition: (rt: Rt, patch: StatePatch) => Promise<void>,
+  trace: (rt: Rt, event: Record<string, unknown>) => string | null,
+  decide: (source: string, decision: string, extra?: { waitMs?: number; detail?: string }) => void,
+): Promise<void> {
+  const msg = formatRemovableVolumeTccMessage(tcc, { sourceId: rt.sourceId, operation: 'background watch' });
+  logOnce(`tcc\u0000${rt.sourceId}\u0000${tcc.errno}`, msg);
+  if (owner && rt.state !== 'operator_blocked') {
+    await transition(rt, { state: 'operator_blocked', reason: tcc.subreason, firstDue: 'keep',
+      error: { code: tcc.code, message: msg, tracePath: trace(rt, { event: 'tcc_blocked', code: tcc.code, errno: tcc.errno, path: tcc.path }) } });
+    decide(rt.sourceId, 'operator_blocked', { detail: tcc.subreason });
+  }
 }
 
 /** The notifier's settings and its logging and decision helpers, resolved once from its options. */
@@ -362,7 +418,7 @@ export function startCommitNotifier(opts: CommitNotifierOptions): CommitNotifier
     if (!listed || stopped) return;
     const rows = Array.isArray(listed) ? listed : listed.sources;
     skipped = Array.isArray(listed) ? [] : listed.skipped;
-    for (const s of skipped) logOnce(`skip\u0000${s.sourceId}\u0000${s.reason}`, `${s.sourceId}: not watched here: ${s.reason}`);
+    await reportSkippedSources(skipped, owner, opts.store, logOnce, guard);
     const fresh = mergeListed(sources, rows);
     if (fresh.length) {
       // Restart: the durable state (attempts, next retry, a blocked run) survives the resident.
@@ -395,9 +451,9 @@ export function startCommitNotifier(opts: CommitNotifierOptions): CommitNotifier
     }
   };
 
-  const observe = async (rt: Rt, heads: Map<string, string | null>) => {
-    if (!heads.has(rt.root)) heads.set(rt.root, await guard(`reading HEAD in ${rt.root}`, () => opts.revParse(rt.root), null));
-    const head = heads.get(rt.root) ?? null;
+  const observe = async (rt: Rt, heads: Map<string, ObservedHead>) => {
+    const { head, tcc } = heads.get(rt.root) ?? (heads.set(rt.root, await probeHeadWithTcc(rt.root, opts.revParse, logOnce)).get(rt.root)!);
+    if (tcc) await recordObservedTccBlock(rt, tcc, owner, logOnce, transition, trace, decide);
     if (head && head !== rt.head) { rt.head = head; decide(rt.sourceId, 'head_moved', { detail: short(head) }); }
     if (!owner) return;
     const key = `${rt.head}|${mode(rt)}|${opts.hostId}|${opts.resident}|${pid}`;
@@ -534,7 +590,7 @@ export function startCommitNotifier(opts: CommitNotifierOptions): CommitNotifier
     }
     const wasNudged = nudged;
     nudged = false;
-    const heads = new Map<string, string | null>();
+    const heads = new Map<string, ObservedHead>();
     if (!owner) {
       // A non-owner forwards a HEAD move it saw through its own watch; the owner drains the freshness marker.
       if (!wasNudged) return;
