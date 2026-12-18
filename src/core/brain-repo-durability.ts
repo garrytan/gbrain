@@ -1355,3 +1355,25 @@ export async function unhardenBrainRepo(opts: UnhardenOpts): Promise<DurabilityS
   opts.logger?.(steps.map(s => `[${s.step}] ${s.status}: ${s.detail}`).join('\n'));
   return steps;
 }
+
+/**
+ * The durability teardown for a source whose row is already deleted. `gbrain sources unharden <id>` needs the row, so
+ * once it is gone nothing can reach the source's cron, hook or credential wiring: every path that deletes a source row
+ * (`sources purge <id>`, the expired-archive purge, the `sources_remove` operation) runs this after the delete, as
+ * `gbrain sources remove` runs unhardenBrainRepo. The hook and credential steps run only for an absolute checkout path,
+ * since an empty one would name the process's working directory; the cron is keyed by the source id alone. Best-effort:
+ * the source is gone either way, so a failure is logged, never thrown.
+ */
+export async function unhardenDeletedSource(sourceId: string, localPath: string | null,
+  logger?: (line: string) => void): Promise<void> {
+  try {
+    if (localPath && isAbsolute(localPath)) {
+      await unhardenBrainRepo({ repoPath: localPath, sourceId, logger });
+      return;
+    }
+    const cronRemoved = removeDurabilityCron(sourceId);
+    logger?.(`[cron] ${cronRemoved ? 'fixed: cron removed' : 'skipped: no cron'}`);
+  } catch (e) {
+    logger?.(`[gbrain] source "${sourceId}" is deleted, but durability teardown failed (non-fatal): ${(e as Error).message}`);
+  }
+}

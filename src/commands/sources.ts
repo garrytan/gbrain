@@ -1055,6 +1055,7 @@ async function runPurge(engine: BrainEngine, args: string[]): Promise<void> {
     if (referents.length > 0) { console.error(formatClientReferentsBlock(id, referents)); process.exit(5); }
     const epBlock = await (await import('../core/episodes/removal-guard.ts')).episodeBlockMessageForCli(engine, id);
     if (epBlock) { console.error(epBlock); process.exit(5); }
+    const src = await fetchSource(engine, id);
     try {
       await (await import('../core/owned-folder/remove.ts')).removeOwnedFolderThen(engine, id, { cleanupOperation: 'purge', cleanupHolder: 'unmanaged:cli-purge' }, (claim) => deleteSourceRow(engine, id, { claim }));
     } catch (e) {
@@ -1063,6 +1064,7 @@ async function runPurge(engine: BrainEngine, args: string[]): Promise<void> {
       throw e;
     }
     console.log(`Permanently deleted source "${id}" (${impact.pageCount} pages cascaded).`);
+    await (await import('../core/brain-repo-durability.ts')).unhardenDeletedSource(id, src?.local_path ?? null, (l) => console.error(l));
     return;
   }
 

@@ -1102,6 +1102,7 @@ export async function removeSource(
     (claim) => import('./owned-folder/remove.ts').then(({ removeOwnedFolderThen }) =>
       removeOwnedFolderThen(engine, opts.id, { keep: opts.keepStorage, existingClaim: claim }, (activeClaim) => deleteSourceRow(engine, opts.id, { claim: activeClaim }))),
   );
+  await (await import('./brain-repo-durability.ts')).unhardenDeletedSource(opts.id, src.local_path);
 
   if (cloneSkippedReason === 'relative_path' && src.local_path) {
     const cloneDir = defaultCloneDir(opts.id);
