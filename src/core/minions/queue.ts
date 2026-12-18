@@ -15,7 +15,7 @@ import type {
   MinionQueueOpts, ChildDoneMessage, ChildOutcome, Attachment, AttachmentInput,
 } from './types.ts';
 import { rowToMinionJob, rowToInboxMessage, rowToAttachment, jobOwnedSql, jobOwnerParams, NO_JOB_ACTOR, type JobActor, type JobOwner } from './types.ts';
-import { WATCHDOG_SUSPECT_MARK, markedJobSql, releaseWatchdogClaim, requeueCoRunnerStalls, unmarkedJobSql } from './watchdog-attribution.ts';
+import { MARKED_JOB_LITERAL_SQL, WATCHDOG_SUSPECT_MARK, markedJobSql, releaseWatchdogClaim, requeueCoRunnerStalls, unmarkedJobSql } from './watchdog-attribution.ts';
 export { WATCHDOG_SUSPECT_MARK } from './watchdog-attribution.ts';
 import { decideCoalesce } from './idempotency-coalesce.ts';
 import type { AdmitJobPolicy, AdmitJobSpec, CoalesceAuditEvent } from '../engine-sql/jobs.ts';
@@ -1118,9 +1118,9 @@ export class MinionQueue {
       `SELECT
          count(*) FILTER (WHERE status = 'active' AND lock_until > now())::text AS active_healthy,
          count(*) FILTER (WHERE status = 'waiting')::text AS waiting,
-         max(updated_at) FILTER (WHERE status = 'completed')::text AS last_completed
+         (SELECT max(updated_at) FROM minion_jobs WHERE queue = $1 AND status = 'completed')::text AS last_completed
        FROM minion_jobs
-       WHERE queue = $1`,
+       WHERE queue = $1 AND status IN ('waiting', 'active')`,
       [wedgeQueue],
     );
     const wr = wedgeRows[0] ?? { active_healthy: '0', waiting: '0', last_completed: null };
@@ -1232,8 +1232,8 @@ export class MinionQueue {
     if (registeredNames.length === 0) return false;
     const rows = await this.engine.executeRaw<{ overdue: boolean }>(
       `SELECT EXISTS (SELECT 1 FROM minion_jobs WHERE queue = $1 AND status = 'waiting' AND submission_authority IS NOT NULL AND name = ANY($2)
-         AND ${overdueSuspectSql('$3', '$4')}) AS overdue`,
-      [queue, registeredNames, WATCHDOG_SUSPECT_MARK, suspectWaitMs],
+         AND ${MARKED_JOB_LITERAL_SQL} AND updated_at <= now() - ($3::double precision * interval '1 millisecond')) AS overdue`,
+      [queue, registeredNames, suspectWaitMs],
     );
     return rows[0]?.overdue === true;
   }

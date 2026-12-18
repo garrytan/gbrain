@@ -255,15 +255,20 @@ export async function buildCycleSnapshot(engine: BrainEngine): Promise<CycleSnap
     };
   };
 
+  // The newest week is read first, from idx_minion_jobs_finished; the whole history only when it holds no match.
   let fullRow: Row | undefined;
   let targetedRow: Row | undefined;
   try {
     const fullRows = await engine.executeRaw<Row>(
-      `SELECT finished_at, name, status, started_at, result
-         FROM minion_jobs
-        WHERE name = 'autopilot-cycle' AND status = 'completed'
-        ORDER BY finished_at DESC NULLS LAST
-        LIMIT 1`,
+      `SELECT finished_at, name, status, started_at, result FROM (
+         (SELECT finished_at, name, status, started_at, result FROM minion_jobs
+           WHERE name = 'autopilot-cycle' AND status = 'completed' AND finished_at > now() - interval '7 days'
+           ORDER BY finished_at DESC LIMIT 1)
+         UNION ALL
+         (SELECT finished_at, name, status, started_at, result FROM minion_jobs
+           WHERE name = 'autopilot-cycle' AND status = 'completed'
+           ORDER BY finished_at DESC NULLS LAST LIMIT 1)
+       ) newest LIMIT 1`,
     );
     fullRow = fullRows[0];
   } catch {
@@ -271,11 +276,15 @@ export async function buildCycleSnapshot(engine: BrainEngine): Promise<CycleSnap
   }
   try {
     const targetedRows = await engine.executeRaw<Row>(
-      `SELECT finished_at, name, status, started_at, result
-         FROM minion_jobs
-        WHERE name LIKE 'autopilot-%' AND status = 'completed'
-        ORDER BY finished_at DESC NULLS LAST
-        LIMIT 1`,
+      `SELECT finished_at, name, status, started_at, result FROM (
+         (SELECT finished_at, name, status, started_at, result FROM minion_jobs
+           WHERE name LIKE 'autopilot-%' AND status = 'completed' AND finished_at > now() - interval '7 days'
+           ORDER BY finished_at DESC LIMIT 1)
+         UNION ALL
+         (SELECT finished_at, name, status, started_at, result FROM minion_jobs
+           WHERE name LIKE 'autopilot-%' AND status = 'completed'
+           ORDER BY finished_at DESC NULLS LAST LIMIT 1)
+       ) newest LIMIT 1`,
     );
     targetedRow = targetedRows[0];
   } catch {
@@ -452,8 +461,20 @@ export async function buildWorkersSnapshot(
 
   let lastCompleted: string | null = null;
   try {
+    // Each queue's newest completion is one read of (queue, status, updated_at); past 1024 queues one pass is cheaper.
     const rows = await engine.executeRaw<{ last_completed: string | Date | null }>(
-      `SELECT max(updated_at) AS last_completed FROM minion_jobs WHERE status = 'completed'`,
+      `WITH RECURSIVE queues(queue, n) AS (
+         (SELECT queue, 1 FROM minion_jobs ORDER BY queue LIMIT 1)
+         UNION ALL
+         SELECT (SELECT m.queue FROM minion_jobs m WHERE m.queue > q.queue ORDER BY m.queue LIMIT 1), q.n + 1
+           FROM queues q WHERE q.queue IS NOT NULL AND q.n <= 1024
+       )
+       SELECT CASE WHEN (SELECT count(queue) FROM queues) <= 1024
+         THEN (SELECT max(c.last) FROM queues q,
+                 LATERAL (SELECT max(updated_at) AS last FROM minion_jobs WHERE queue = q.queue AND status = 'completed') c
+                WHERE q.queue IS NOT NULL)
+         ELSE (SELECT max(updated_at) FROM minion_jobs WHERE status = 'completed')
+       END AS last_completed`,
     );
     const v = rows[0]?.last_completed ?? null;
     lastCompleted = v ? (v instanceof Date ? v.toISOString() : new Date(v).toISOString()) : null;

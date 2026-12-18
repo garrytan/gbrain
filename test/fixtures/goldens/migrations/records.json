@@ -1,6 +1,6 @@
 {
   "golden": {
-    "count": 350,
+    "count": 356,
     "gaps": [
       17,
       18,
@@ -33,6 +33,12 @@
       "LINK_TRANSITIONS_IDENTITY_NEXT_INDEX": "d83de92fbee21a623b16f8ba4cfb35d4f51478717265323962920133ea029139",
       "MANAGED_ATOM_PAGE_CHECKPOINT_INDEX": "645f231e3c07ee5dbb0deec6d26b2eb879d05a9d39debe82a57d5037311e2b12",
       "MANAGED_READ_INDEXES": "f086786701bc5a52d11f176d71b52553fe0a2d6745c99ffab3994e9f56629bde",
+      "MINION_JOBS_UNREVIEWED_LIVE_INDEX": "8b8ed279142902f9b0e98fa666caa4b814ebb1d754333e47ebeaab95d4634cdf",
+      "MINION_JOBS_WAITING_PARAM_HASH_INDEX": "c823af3c15283f16b50438bf449b5a142bc6a77616c58a5f33dab7c300d49586",
+      "MINION_JOBS_WAITING_SCOPE_INDEX": "2842c9bbf1cd72d30f6d483b11a23f2626706cb024c09b1a95ecef944de7f46e",
+      "MINION_JOBS_WAITING_SUSPECT_INDEX": "660cbbcd829253319176708ac94f03561f8b18caacb0f03525561f84eb346481",
+      "MINION_JOB_FOREIGN_KEY_INDEXES": "39a2aa354c6354d61aba5cfd077e0bd73c7016421683a35e629d7b190d91cb37",
+      "MINION_JOB_LISTING_INDEXES": "1c91cd999c22623ad2f9ea36b819d2f1a2dccff566df74209c6b14bc46e58289",
       "OPEN_LOOPS_COUNTERPARTY_SOURCE_INDEX": "e9b472d9db37733e908ea40512ad3f9520d7a6729ce207b0d279d43d3beb5b2f",
       "PAGES_FOLDER_RULE_IDS_INDEX": "f0929fed2e69d1045a1e3a6e8b4267e4323d658c6305e5ae1f568fc71195f684",
       "PAGES_NAME_LOOKUP_INDEXES": "6095ac01105dc3f441ba85d6a3f8fd4fdf5b224b963e38fb1de9bfd98edb2866",
@@ -123,7 +129,7 @@
       "widenIdentityIndex": "86a6176bd7637d964dbc1d3cd3b1bdfa3ca0161e1ee248c37d7380a1471282e6",
       "withSchemaLockTimeout": "95605bd3004955e11e936c7a4aa6889319b401098abf9db18ef3e48da2c3fc59"
     },
-    "latest": 355,
+    "latest": 361,
     "records": [
       {
         "handler": {
@@ -5882,6 +5888,192 @@
         "transaction": "absent",
         "verify": "absent",
         "version": 355
+      },
+      {
+        "handler": {
+          "form": "arrow",
+          "helpers": [
+            "MINION_JOBS_UNREVIEWED_LIVE_INDEX",
+            "PLANNER_REPAIR_TABLES",
+            "analyzeAfterIndexBuild",
+            "analyzeDeferred",
+            "analyzeYieldingToVacuum",
+            "buildIndexOnline",
+            "buildIndexesOnlineOrStop",
+            "dropInvalidConcurrentIndex",
+            "indexBuildingError",
+            "lockTableForAnalyze",
+            "migrationNotice",
+            "quietMigrationNotices",
+            "tableRows"
+          ],
+          "sha256": "709eb06ceba774259f0dc52e575160aa2d8b3f1af9a7fd839f0ddbaa1dba63d9"
+        },
+        "idempotent": true,
+        "name": "minion_jobs_unreviewed_live_index",
+        "sql": {
+          "length": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "sqlFor": "absent",
+        "transaction": false,
+        "verify": "absent",
+        "version": 356
+      },
+      {
+        "handler": {
+          "form": "arrow",
+          "helpers": [
+            "MINION_JOB_FOREIGN_KEY_INDEXES",
+            "PLANNER_REPAIR_TABLES",
+            "analyzeAfterIndexBuild",
+            "analyzeDeferred",
+            "analyzeYieldingToVacuum",
+            "buildIndexOnline",
+            "buildIndexesOnlineOrStop",
+            "dropInvalidConcurrentIndex",
+            "indexBuildingError",
+            "lockTableForAnalyze",
+            "migrationNotice",
+            "quietMigrationNotices",
+            "tableRows"
+          ],
+          "sha256": "3626aa252e6923b246cf149b38e5f7c0b301278f10ff6434d6543d98e2a8e9dd"
+        },
+        "idempotent": true,
+        "name": "minion_job_foreign_key_indexes",
+        "sql": {
+          "length": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "sqlFor": "absent",
+        "transaction": false,
+        "verify": "absent",
+        "version": 357
+      },
+      {
+        "handler": {
+          "form": "arrow",
+          "helpers": [
+            "MINION_JOB_LISTING_INDEXES",
+            "PLANNER_REPAIR_TABLES",
+            "analyzeAfterIndexBuild",
+            "analyzeDeferred",
+            "analyzeYieldingToVacuum",
+            "buildIndexOnline",
+            "buildIndexesOnlineOrStop",
+            "dropInvalidConcurrentIndex",
+            "indexBuildingError",
+            "lockTableForAnalyze",
+            "migrationNotice",
+            "quietMigrationNotices",
+            "tableRows"
+          ],
+          "sha256": "0fe681aa701d3b8ca8c54046a6e1f8bb4c41ef31ccf6ae24f3c5c25f16d33aee"
+        },
+        "idempotent": true,
+        "name": "minion_job_listing_indexes",
+        "sql": {
+          "length": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "sqlFor": "absent",
+        "transaction": false,
+        "verify": "absent",
+        "version": 358
+      },
+      {
+        "handler": {
+          "form": "arrow",
+          "helpers": [
+            "MINION_JOBS_WAITING_SUSPECT_INDEX",
+            "PLANNER_REPAIR_TABLES",
+            "analyzeAfterIndexBuild",
+            "analyzeDeferred",
+            "analyzeYieldingToVacuum",
+            "buildIndexOnline",
+            "buildIndexesOnlineOrStop",
+            "dropInvalidConcurrentIndex",
+            "indexBuildingError",
+            "lockTableForAnalyze",
+            "migrationNotice",
+            "quietMigrationNotices",
+            "tableRows"
+          ],
+          "sha256": "e2400509560277d3cd5bf4bebf4e7f431c6ad43887d52100e1824ba08728cd81"
+        },
+        "idempotent": true,
+        "name": "minion_jobs_waiting_suspect_index",
+        "sql": {
+          "length": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "sqlFor": "absent",
+        "transaction": false,
+        "verify": "absent",
+        "version": 359
+      },
+      {
+        "handler": {
+          "form": "arrow",
+          "helpers": [
+            "MINION_JOBS_WAITING_PARAM_HASH_INDEX",
+            "PLANNER_REPAIR_TABLES",
+            "analyzeAfterIndexBuild",
+            "analyzeDeferred",
+            "analyzeYieldingToVacuum",
+            "buildIndexOnline",
+            "buildIndexesOnlineOrStop",
+            "dropInvalidConcurrentIndex",
+            "indexBuildingError",
+            "lockTableForAnalyze",
+            "migrationNotice",
+            "quietMigrationNotices",
+            "tableRows"
+          ],
+          "sha256": "8f1e848a48ac3b93925eb24c3e696de8f6ae7384f73c80309bf4660a28e08386"
+        },
+        "idempotent": true,
+        "name": "minion_jobs_waiting_param_hash_index",
+        "sql": {
+          "length": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "sqlFor": "absent",
+        "transaction": false,
+        "verify": "absent",
+        "version": 360
+      },
+      {
+        "handler": {
+          "form": "arrow",
+          "helpers": [
+            "MINION_JOBS_WAITING_SCOPE_INDEX",
+            "PLANNER_REPAIR_TABLES",
+            "analyzeAfterIndexBuild",
+            "analyzeDeferred",
+            "analyzeYieldingToVacuum",
+            "buildIndexOnline",
+            "buildIndexesOnlineOrStop",
+            "dropInvalidConcurrentIndex",
+            "indexBuildingError",
+            "lockTableForAnalyze",
+            "migrationNotice",
+            "quietMigrationNotices",
+            "tableRows"
+          ],
+          "sha256": "fc0e1ec13bc63037330783af3b97a3ed7a86ee4a5e96e506602e14d26b83166c"
+        },
+        "idempotent": true,
+        "name": "minion_jobs_waiting_scope_index",
+        "sql": {
+          "length": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "sqlFor": "absent",
+        "transaction": false,
+        "verify": "absent",
+        "version": 361
       }
     ],
     "versions": [
@@ -6234,7 +6426,13 @@
       352,
       353,
       354,
-      355
+      355,
+      356,
+      357,
+      358,
+      359,
+      360,
+      361
     ]
   },
   "normalizer": "migrations-record-v1"
