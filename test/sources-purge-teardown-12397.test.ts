@@ -445,6 +445,28 @@ describe('#12397 crontab write-failure safety', () => {
       await teardownDeletedSourceDurability('unhardened-' + seq, unhardenedSub);
       expect(isDurabilityHardened(work)).toBe(true);
       expect(hasCredentialManaged(work)).toBe(true);
+
+      // Root hardened FIRST, then subdir hardened SECOND: tearing down subdir keeps root's hook/credential
+      await hardenBrainRepo({ repoPath: subA, sourceId: 'sub-after-root-' + seq, pat: 'synthetic-pat-fixture-value', installCron: false, verify: false });
+      await teardownDeletedSourceDurability('sub-after-root-' + seq, subA);
+      expect(isDurabilityHardened(work)).toBe(true);
+      expect(hasCredentialManaged(work)).toBe(true);
+      expect(runGit(work, 'config', '--local', '--get-all', 'gbrain.sourceRoot').split('\n')).toEqual(['.']);
+
+      // Corrupt .git/config fails closed without stripping hook AND emits residue warning
+      const gitCfgPath = join(work, '.git', 'config');
+      const savedCfg = readFileSync(gitCfgPath, 'utf8');
+      writeFileSync(gitCfgPath, savedCfg + '\n[broken\n', 'utf8');
+      const cfgErrs: string[] = [];
+      const cfgSpy = spyOn(console, 'error').mockImplementation((...a: unknown[]) => { cfgErrs.push(a.join(' ')); });
+      try {
+        await teardownDeletedSourceDurability('solo-root-' + seq, work);
+      } finally {
+        cfgSpy.mockRestore();
+        writeFileSync(gitCfgPath, savedCfg, 'utf8');
+      }
+      expect(isDurabilityHardened(work)).toBe(true);
+      expect(cfgErrs.some((w) => w.includes('durability teardown failed'))).toBe(true);
     });
   });
 });
