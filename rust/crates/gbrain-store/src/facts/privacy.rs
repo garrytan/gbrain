@@ -949,19 +949,23 @@ pub(crate) fn fact_origin_allowed_on_target_full(
         return Ok(false);
     }
     let target_readers = target.and_then(|t| access_readers(&t.frontmatter));
-    let target_rules: std::collections::BTreeSet<String> = match target {
+    let target_rule_entries: Vec<(String, Vec<String>)> = match target {
         Some(t) => stamped_rules(read, t)?
             .into_iter()
-            .map(|r| format!("{}:{}", r.source_id, r.rule_id))
+            .map(|r| (format!("{}:{}", r.source_id, r.rule_id), r.readable_by))
             .collect(),
         None => match prospective_slug {
             Some(slug) => folder_rules(read, &row.source_id, slug)?
                 .into_iter()
-                .map(|r| format!("{}:{}", row.source_id, r.rule_id))
+                .map(|r| (format!("{}:{}", row.source_id, r.rule_id), r.readable_by))
                 .collect(),
-            None => std::collections::BTreeSet::new(),
+            None => Vec::new(),
         },
     };
+    let target_rules: std::collections::BTreeSet<String> = target_rule_entries
+        .iter()
+        .map(|(id, _)| id.clone())
+        .collect();
     let target_slug = target
         .map(|t| t.slug.as_str())
         .or(prospective_slug)
@@ -990,10 +994,13 @@ pub(crate) fn fact_origin_allowed_on_target_full(
             }
         }
         let p_rules = stamped_rules(read, p)?;
-        if !p_rules
-            .iter()
-            .all(|r| target_rules.contains(&format!("{}:{}", r.source_id, r.rule_id)))
-        {
+        if !p_rules.iter().all(|r| {
+            let qid = format!("{}:{}", r.source_id, r.rule_id);
+            target_rules.contains(&qid)
+                || target_rule_entries
+                    .iter()
+                    .any(|(_, tr)| tr.iter().all(|m| r.readable_by.contains(m)))
+        }) {
             return Ok(false);
         }
         if pending_covers(read, &p.source_id, &p.slug)? {
@@ -4423,11 +4430,11 @@ mod tests {
                 .unwrap(),
             None
         );
-        assert_eq!(
+        assert!(
             store
                 .read_forget_target(&own_q(mem_ids["ids"][1].as_i64().unwrap()))
-                .unwrap(),
-            None
+                .unwrap()
+                .is_some()
         );
         assert!(
             store
@@ -4678,7 +4685,7 @@ mod tests {
         let cross_id = ids["ids"][2].as_i64().unwrap();
         let clean_id = ids["ids"][3].as_i64().unwrap();
 
-        assert_eq!(
+        assert!(
             store
                 .read_forget_target(&crate::memory_mutation_reads::ForgetTargetQuery {
                     id: bob_ent_id,
@@ -4692,8 +4699,8 @@ mod tests {
                     }),
                     require_eligible: true,
                 })
-                .unwrap(),
-            None
+                .unwrap()
+                .is_some()
         );
         let owner_policy = PrivacyPolicy {
             honor_aliases: true,

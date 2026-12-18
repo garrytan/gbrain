@@ -52,8 +52,8 @@ const quarantined = (pageAlias: string) => `(COALESCE(${pageAlias}.frontmatter, 
 export const WITHDRAWALS_READABLE_SQL = tableReadableUnderRlsSql('fact_withdrawals', 'elig_fw');
 
 const ANY_WITHDRAWAL_SQL = 'EXISTS (SELECT 1 FROM fact_withdrawals elig_fw_any LIMIT 1)';
-const ANY_DELETED_PAGE_SQL = 'EXISTS (SELECT 1 FROM pages elig_dp_any WHERE elig_dp_any.deleted_at IS NOT NULL LIMIT 1)';
-const ANY_QUARANTINED_PAGE_SQL = `EXISTS (SELECT 1 FROM pages elig_qp_any WHERE elig_qp_any.deleted_at IS NULL AND (elig_qp_any.frontmatter ? '${QUARANTINE_KEY}') LIMIT 1)`;
+const ANY_DELETED_PAGE_SQL = 'EXISTS (SELECT 1 FROM pages elig_dany WHERE elig_dany.deleted_at IS NOT NULL LIMIT 1)';
+const ANY_QUARANTINED_PAGE_SQL = `EXISTS (SELECT 1 FROM pages elig_qany WHERE elig_qany.deleted_at IS NULL AND (elig_qany.frontmatter ? '${QUARANTINE_KEY}') LIMIT 1)`;
 const ANY_REDERIVE_SQL = 'EXISTS (SELECT 1 FROM needs_rederive elig_nr_any LIMIT 1)';
 
 function factWithdrawnArmSql(alias: string): string {
@@ -69,18 +69,19 @@ export function withdrawnFactHiddenSql(alias: string): string {
   return `(${WITHDRAWALS_READABLE_SQL} AND ${factWithdrawnClauseSql(alias)})`;
 }
 
-function factQuarantineArmsSql(alias: string): string[] {
+function factQuarantineExtraArmsSql(alias: string): string[] {
   const prov = factProvenanceSlugSql(alias);
-  const cond = `elig_qp.deleted_at IS NULL AND (elig_qp.frontmatter ? '${QUARANTINE_KEY}')`;
+  const cond = `elig_qx.deleted_at IS NULL AND (elig_qx.frontmatter ? '${QUARANTINE_KEY}')`;
   return [
-    `SELECT 1 FROM pages elig_qp WHERE elig_qp.source_id = ${alias}.source_id AND elig_qp.slug IN (${alias}.source_markdown_slug, ${prov}) AND ${cond}`,
-    `SELECT 1 ${factDerivationInputPageJoinSql(alias, 'elig_qdi', 'elig_qp')} AND ${factDerivationInputPagesExistSql('elig_qdi_any')} AND ${cond}`,
-    ...factRenamedOriginPageArmsSql(alias, 'elig_qp', cond, 'elig_qrn', undefined, false),
+    `SELECT 1 FROM pages elig_qx WHERE elig_qx.source_id = ${alias}.source_id AND elig_qx.slug = ${prov} AND ${cond}`,
+    `SELECT 1 ${factDerivationInputPageJoinSql(alias, 'elig_qdi', 'elig_qx')} AND ${factDerivationInputPagesExistSql('elig_qdi_any')} AND ${cond}`,
+    ...factRenamedOriginPageArmsSql(alias, 'elig_qx', cond, 'elig_qrn', undefined, false),
   ];
 }
 
 function factQuarantineClauseSql(alias: string): string {
-  return `(NOT ${ANY_QUARANTINED_PAGE_SQL} OR NOT EXISTS (${factQuarantineArmsSql(alias).join(' UNION ALL ')}))`;
+  const direct = `(${alias}.source_markdown_slug IS NULL OR NOT EXISTS (SELECT 1 FROM pages elig_qp WHERE elig_qp.source_id = ${alias}.source_id AND elig_qp.slug = ${alias}.source_markdown_slug AND elig_qp.deleted_at IS NULL AND (elig_qp.frontmatter ? '${QUARANTINE_KEY}')))`;
+  return `(${direct} AND (NOT ${ANY_QUARANTINED_PAGE_SQL} OR NOT EXISTS (${factQuarantineExtraArmsSql(alias).join(' UNION ALL ')})))`;
 }
 
 export function quarantinedProjectionHiddenSql(table: Exclude<EligibilityTable, 'pages'>, alias: string): string {
@@ -231,28 +232,12 @@ export function projectionEligibleSql(
   const allowSoftDeleted = opts?.allowSoftDeleted === true;
   const checkWithdrawalsReadable = !includeWithdrawn || opts?.requireWithdrawalsReadable === true;
   const factAuxReadable = checkWithdrawalsReadable ? FACT_PROJECTION_TABLES_READABLE_SQL : FACT_REDERIVE_TABLES_READABLE_SQL;
-  const factSuppressedClauseSql = (): string => {
-    const prov = factProvenanceSlugSql(alias);
-    const anySuppressed = allowSoftDeleted
-      ? `(${ANY_QUARANTINED_PAGE_SQL} OR ${ANY_REDERIVE_SQL})`
-      : `(EXISTS (SELECT 1 FROM pages elig_sp_any WHERE elig_sp_any.deleted_at IS NOT NULL OR (elig_sp_any.frontmatter ? '${QUARANTINE_KEY}') LIMIT 1) OR ${ANY_REDERIVE_SQL})`;
-    const pageBad = [
-      ...(allowSoftDeleted ? [] : ['elig_p.deleted_at IS NOT NULL']),
-      `(elig_p.deleted_at IS NULL AND elig_p.is_origin AND (elig_p.frontmatter ? '${QUARANTINE_KEY}'))`,
-      `EXISTS (SELECT 1 FROM needs_rederive elig_nr WHERE elig_nr.derived_table = 'pages' AND elig_nr.derived_id = elig_p.id::text AND elig_p.id = ${rederiveRowIdSql('elig_nr')})`,
-    ].join(' OR ');
-    const pageArms = [
-      `SELECT p.id, p.deleted_at, p.frontmatter, (p.slug = ${alias}.source_markdown_slug OR p.slug = ${prov}) AS is_origin FROM pages p WHERE p.source_id = ${alias}.source_id AND p.slug IN (${alias}.source_markdown_slug, ${alias}.entity_slug, ${prov})`,
-      `SELECT p.id, p.deleted_at, p.frontmatter, true AS is_origin FROM slug_aliases elig_rna JOIN pages p ON p.source_id = elig_rna.source_id AND p.slug = elig_rna.canonical_slug WHERE elig_rna.source_id = ${alias}.source_id AND elig_rna.alias_slug = ${prov}`,
-      `SELECT p.id, p.deleted_at, p.frontmatter, true AS is_origin FROM slug_rename_history elig_rnh JOIN pages p ON p.source_id = elig_rnh.source_id AND p.slug = elig_rnh.new_slug WHERE elig_rnh.source_id = ${alias}.source_id AND elig_rnh.old_slug = ${prov}`,
-      `SELECT p.id, p.deleted_at, p.frontmatter, true AS is_origin FROM derivation_inputs elig_di JOIN pages p ON ${factDerivationInputPageMatchSql('elig_di', 'p')} WHERE elig_di.derived_table = 'facts' AND elig_di.derived_id = ${alias}.id::text AND elig_di.input_table = 'pages'`,
-    ];
-    return `(NOT ${anySuppressed} OR NOT EXISTS (SELECT 1 FROM needs_rederive elig_nr WHERE elig_nr.derived_table = 'facts' AND elig_nr.derived_id = ${alias}.id::text UNION ALL SELECT 1 FROM derivation_inputs elig_nrdi JOIN needs_rederive elig_nr ON elig_nr.derived_table = 'pages' AND elig_nr.derived_id = elig_nrdi.input_id WHERE elig_nrdi.derived_table = 'facts' AND elig_nrdi.derived_id = ${alias}.id::text AND elig_nrdi.input_table = 'pages' UNION ALL SELECT 1 FROM (${pageArms.join(' UNION ALL ')}) elig_p WHERE ${pageBad}))`;
-  };
   const clauses = table === 'facts'
     ? [
       `(${PAGES_READABLE_SQL} AND ${factAuxReadable})`,
-      factSuppressedClauseSql(),
+      ...(allowSoftDeleted ? [] : [factDeletedClauseSql(alias)]),
+      factQuarantineClauseSql(alias),
+      factRederiveClauseSql(alias),
       ...(includeWithdrawn ? [] : [factWithdrawnClauseSql(alias)]),
     ]
     : [

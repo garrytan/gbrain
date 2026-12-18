@@ -3590,6 +3590,49 @@ for (const backend of testBackends()) {
           [{ id: 'c:0', kind: 'choice', options: { duplicate: 'dup' }, instructions: 'judge', inputs: {} }],
         );
         expect(privAnchorBlocked.stateRefused).toBe('egress_private_denied');
+
+        // 5. Unmanaged consolidate skips private-origin world facts targeting a public page and remote dry-run hides private targets in default source
+        await engine.putPage('people/pub-cons-p40', { title: 'Pub Cons', type: 'person', compiled_truth: 'Public body.', timeline: '', frontmatter: {} }, { sourceId });
+        const emb = '[' + [1, ...new Array(1535).fill(0)].join(',') + ']';
+        for (let i = 0; i < 3; i++) {
+          const pf = await engine.insertFact({
+            entity_slug: 'people/pub-cons-p40',
+            fact: `P40_PRIV_ORIGIN_CONSOL_${i}`,
+            source: 'mcp:put_page',
+            source_session: ['put_page', 'notes/egress-private'].join(':'),
+            visibility: 'world',
+          }, { source_id: sourceId });
+          await engine.executeRaw(`UPDATE facts SET embedding = $2::halfvec, embedding_model = 'test', embedded_text_hash = md5(fact), valid_from = now() - interval '3 days' WHERE id = $1`, [Number(pf.id), emb]);
+          const privTgtF = await engine.insertFact({
+            entity_slug: 'notes/egress-private',
+            fact: `P40_PRIV_TARGET_DRYRUN_${i}`,
+            source: 'mcp:remember',
+            visibility: 'world',
+          }, { source_id: sourceId });
+          await engine.executeRaw(`UPDATE facts SET embedding = $2::halfvec, embedding_model = 'test', embedded_text_hash = md5(fact), valid_from = now() - interval '3 days' WHERE id = $1`, [Number(privTgtF.id), emb]);
+        }
+        const dryRem = await runPhaseConsolidate(engine, { sourceId, dryRun: true, remote: true, minFactsPerBucket: 2, minOldestAgeMs: 0, clusterThreshold: 0.5 });
+        const dryRemClusters = ((dryRem.details as { clusters?: Array<{ entity_slug: string; claim: string | null }> } | undefined)?.clusters ?? []);
+        expect(dryRemClusters.some(c => c.entity_slug === 'people/pub-cons-p40' || c.entity_slug === 'notes/egress-private')).toBe(false);
+        await runPhaseConsolidate(engine, { sourceId, dryRun: false, minFactsPerBucket: 2, minOldestAgeMs: 0, clusterThreshold: 0.5 });
+        const pubTakes = await engine.executeRaw<{ claim: string }>(`SELECT t.claim FROM takes t JOIN pages p ON p.id = t.page_id WHERE p.source_id = $1 AND p.slug = 'people/pub-cons-p40'`, [sourceId]);
+        expect(pubTakes.length).toBe(0);
+
+        // 6. guardRemoteForget aligns with readForgetTarget on soft-deleted-page operator_curated world fact (files proposal, never skips silently)
+        await engine.putPage('people/softdel-forget-p40', { title: 'Soft Del', type: 'person', compiled_truth: 'Body.', timeline: '', frontmatter: {} }, { sourceId });
+        let sdFactId = 0;
+        await engine.transaction(tx => withWriteTrust(tx, { tier: 'operator_curated', origin: { channel: 'cli:remember' } }, async () => {
+          const f = await tx.insertFact({ entity_slug: 'people/softdel-forget-p40', fact: 'P40_SOFTDEL_OP_CURATED', source: 'manual', visibility: 'world' }, { source_id: sourceId });
+          sdFactId = Number(f.id);
+        }));
+        await engine.executeRaw(`UPDATE pages SET deleted_at = now() WHERE source_id = $1 AND slug = 'people/softdel-forget-p40'`, [sourceId]);
+        await expect(guardRemoteForget(engine, {
+          sourceId,
+          factId: sdFactId,
+          principal: { kind: 'oauth_client', id: 'p40-agent' },
+          reason: 'cleanup',
+          excludePrivate: true,
+        })).rejects.toMatchObject({ canonical: 'forget_requires_owner' });
       } finally {
         await close();
       }

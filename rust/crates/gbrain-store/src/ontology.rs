@@ -459,8 +459,6 @@ impl Store {
         let mut withdrawals = crate::trust::withdrawals::LedgerCache::default();
         for r in q.rows(&*read, false)? {
             if slot_row(&r)
-                && !hidden_by_deleted_page(&*read, &r)?
-                && !crate::facts::hidden_by_quarantine(&*read, &r)?
                 && !fact_hidden_by_rederive(&*read, &r)?
                 && !crate::facts::hidden_by_withdrawal(&*read, &r, &mut withdrawals)?
                 && let Some(dimension) = r.dimension.clone()

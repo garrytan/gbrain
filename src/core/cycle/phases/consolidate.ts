@@ -45,10 +45,13 @@ import { DEFAULT_WRITE_GATE_CONFIG, type WriteGateConfig } from '../../write-gat
 import { loadImportSanityConfig } from '../../import-screen.ts';
 import { decideTakeWrite, recordFlaggedRow, recordWriteGateHold, type GatedRowDecision } from '../../write-gate-store.ts';
 import type { TaintInput, WriteTrust } from '../../trust/tier.ts';
-import { readersSourcedFactSql } from '../../access/member-facts.ts';
+import { factOriginAllowedOnTargetSql, readersSourcedFactSql } from '../../access/member-facts.ts';
 import { rethrowCapabilityRefusal } from '../../engine-capability-refusal.ts';
 import { projectionEligibleSql } from '../../eligibility/sql.ts';
-import { ownerOnlySourceSql } from '../../access/owner-only.ts';
+import { ownerOnlyPageSql, ownerOnlySourceSql } from '../../access/owner-only.ts';
+import { currentOwnerOnlyForm, folderRestrictedSql, namesReadersSql } from '../../search/private-visibility.ts';
+import { withEngineScope } from '../../engine-scope.ts';
+import { recordSchemaVersionIfKnown, schemaVersionSeen } from '../../migrate-pending.ts';
 
 export interface ConsolidatePhaseOpts {
   dryRun?: boolean;
@@ -175,13 +178,23 @@ export function parseClusterThreshold(value: string): number {
   return n;
 }
 
-/** GST-359 C2: `facts` without ineligible rows or those on a page that names readers (a member page): they never become a take on the entity page. */
-async function withoutReadersSourced(engine: BrainEngine, facts: FactRow[]): Promise<FactRow[]> {
+/** GST-359 C2: `facts` without ineligible rows, reader-sourced rows, or (when `checkOrigin`) rows whose origin is disallowed on the entity page. */
+async function withoutReadersSourced(engine: BrainEngine, facts: FactRow[], checkOrigin = false, redactPrivateTarget = false): Promise<FactRow[]> {
   if (facts.length === 0) return [];
-  const rows = await engine.executeRaw<{ id: number }>(
-    `SELECT id FROM facts WHERE id = ANY($1::bigint[]) AND (NOT ${projectionEligibleSql('facts', 'facts', undefined)} OR ${readersSourcedFactSql('facts')})`,
-    [facts.map(f => f.id)],
-  );
+  if (checkOrigin && schemaVersionSeen(engine) === undefined) await recordSchemaVersionIfKnown(engine);
+  const query = () => {
+    const targetGuard = redactPrivateTarget
+      ? `AND bp.page_readers IS NULL AND NOT ${namesReadersSql('bp')} AND NOT ${folderRestrictedSql('bp')} AND NOT ${ownerOnlyPageSql('bp', currentOwnerOnlyForm())}`
+      : '';
+    const originClause = checkOrigin
+      ? ` OR NOT EXISTS (SELECT 1 FROM pages bp WHERE bp.source_id = facts.source_id AND bp.slug = facts.entity_slug AND bp.deleted_at IS NULL ${targetGuard} AND ${factOriginAllowedOnTargetSql('facts', 'bp', { requireTargetNonPrivate: redactPrivateTarget })})`
+      : '';
+    return engine.executeRaw<{ id: number }>(
+      `SELECT id FROM facts WHERE id = ANY($1::bigint[]) AND (NOT ${projectionEligibleSql('facts', 'facts', undefined)} OR ${readersSourcedFactSql('facts')}${originClause})`,
+      [facts.map(f => f.id)],
+    );
+  };
+  const rows = checkOrigin ? await withEngineScope(engine, query) : await query();
   const restricted = new Set(rows.map(row => Number(row.id)));
   return facts.filter(f => !restricted.has(f.id));
 }
@@ -226,30 +239,27 @@ export async function runPhaseConsolidate(
   // inspect them before `--yes`; capped so the envelope stays bounded.
   const preview: ConsolidateClusterPreview[] = [];
   const showPrivate = opts.remote === false;
-  // #5575 write gate: unmanaged takes are gated here (managed ones in takes-prepare); read once per run.
+  const checkOrigin = !managed || dryRun;
+  const redactDryRun = dryRun && !showPrivate;
   let gateConfig: WriteGateConfig | undefined;
-
-  // Pull every (source_id, entity_slug) bucket of unconsolidated facts whose entity is a live page (a take needs one, and
-  // GBRA-574: an unbacked name key has none, so its bucket is never read). Uses the partial idx_facts_unconsolidated index.
   let buckets: Array<{ source_id: string; entity_slug: string; count: number }>;
   try {
-    buckets = await engine.executeRaw<{
-      source_id: string; entity_slug: string; count: number;
-    }>(`
-      SELECT source_id, entity_slug, COUNT(*)::int AS count
-      FROM facts
-      WHERE consolidated_at IS NULL
-        AND expired_at IS NULL
-        AND (valid_until IS NULL OR valid_until > now())
-        AND entity_slug IS NOT NULL
-        AND EXISTS (SELECT 1 FROM pages bucket_page WHERE bucket_page.source_id = facts.source_id AND bucket_page.slug = facts.entity_slug AND bucket_page.deleted_at IS NULL)
-        AND (attributed_to IS NULL OR attributed_to = 'user')
-        AND ($2::boolean=false OR visibility='world')
-        AND ($1::text IS NULL OR source_id=$1) AND ($4::boolean=false OR NOT ${ownerOnlySourceSql('facts.source_id')})
-        AND ${projectionEligibleSql('facts', 'facts', undefined)} AND NOT ${readersSourcedFactSql('facts')}
-      GROUP BY source_id, entity_slug
-      HAVING COUNT(*) >= $3
-    `, [opts.sourceId ?? null, managed, minPerBucket, dryRun && !showPrivate]);
+    if (checkOrigin && schemaVersionSeen(engine) === undefined) await recordSchemaVersionIfKnown(engine);
+    const runScan = () => {
+      const bucketTargetGuard = redactDryRun
+        ? `AND bucket_page.page_readers IS NULL AND NOT ${namesReadersSql('bucket_page')} AND NOT ${folderRestrictedSql('bucket_page')} AND NOT ${ownerOnlyPageSql('bucket_page', currentOwnerOnlyForm())}`
+        : '';
+      return engine.executeRaw<{ source_id: string; entity_slug: string; count: number }>(`
+        SELECT source_id, entity_slug, COUNT(*)::int AS count FROM facts
+        WHERE consolidated_at IS NULL AND expired_at IS NULL AND (valid_until IS NULL OR valid_until > now()) AND entity_slug IS NOT NULL
+          AND EXISTS (SELECT 1 FROM pages bucket_page WHERE bucket_page.source_id = facts.source_id AND bucket_page.slug = facts.entity_slug AND bucket_page.deleted_at IS NULL ${bucketTargetGuard}${checkOrigin ? ` AND ${factOriginAllowedOnTargetSql('facts', 'bucket_page', { requireTargetNonPrivate: redactDryRun })}` : ''})
+          AND (attributed_to IS NULL OR attributed_to = 'user') AND ($2::boolean=false OR visibility='world')
+          AND ($1::text IS NULL OR source_id=$1) AND ($4::boolean=false OR NOT ${ownerOnlySourceSql('facts.source_id')})
+          AND ${projectionEligibleSql('facts', 'facts', undefined)} AND NOT ${readersSourcedFactSql('facts')}
+        GROUP BY source_id, entity_slug HAVING COUNT(*) >= $3
+      `, [opts.sourceId ?? null, managed, minPerBucket, redactDryRun]);
+    };
+    buckets = checkOrigin ? await withEngineScope(engine, runScan) : await runScan();
   } catch (err) {
     rethrowCapabilityRefusal(err);
     return {
@@ -288,7 +298,7 @@ export async function runPhaseConsolidate(
       });
       // Takes here are the user's own (holder 'self'): a claim the assistant or
       // a named third party asserted is never promoted into one.
-      const unconsolidated = (await withoutReadersSourced(engine, candidates)).filter(f => (!managed || f.visibility === 'world') && (!f.attributed_to || f.attributed_to === 'user'));
+      const unconsolidated = (await withoutReadersSourced(engine, candidates, checkOrigin, redactDryRun)).filter(f => (!managed || f.visibility === 'world') && (!f.attributed_to || f.attributed_to === 'user'));
       if (unconsolidated.length < minPerBucket) {
         bucketsSkipped += 1;
         continue;

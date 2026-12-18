@@ -348,7 +348,6 @@ impl Store {
         };
         if row.source_id != q.source_id
             || row.visibility != "world"
-            || hidden_by_deleted_page(&*read, &row)?
             || hidden_by_quarantine(&*read, &row)?
             || crate::facts::hidden_by_rederive(&*read, &row)?
             || hidden_by_withdrawal(
@@ -389,15 +388,17 @@ impl Store {
         if row.source_id != q.source_id {
             return Ok(None);
         }
-        let eligible = || -> Result<bool> {
-            Ok(!hidden_by_deleted_page(&*read, &row)?
-                && !hidden_by_quarantine(&*read, &row)?
-                && !crate::facts::hidden_by_rederive(&*read, &row)?
-                && !hidden_by_withdrawal(
-                    &*read,
-                    &row,
-                    &mut crate::trust::withdrawals::LedgerCache::default(),
-                )?)
+        let eligible = |allow_soft_deleted: bool| -> Result<bool> {
+            Ok(
+                (allow_soft_deleted || !hidden_by_deleted_page(&*read, &row)?)
+                    && !hidden_by_quarantine(&*read, &row)?
+                    && !crate::facts::hidden_by_rederive(&*read, &row)?
+                    && !hidden_by_withdrawal(
+                        &*read,
+                        &row,
+                        &mut crate::trust::withdrawals::LedgerCache::default(),
+                    )?,
+            )
         };
         let seen = match &q.own_page {
             Some(own) => {
@@ -429,22 +430,15 @@ impl Store {
                     }
                     _ => false,
                 };
-                let entity_ok = !crate::facts::privacy::hidden_by_entity_policy_with(
-                    &*read,
-                    &row,
-                    policy,
-                    &mut owner_only,
-                )?;
                 row.visibility == "private"
                     && row.source_markdown_slug.as_deref() == Some(own.slug.as_str())
-                    && eligible()?
+                    && eligible(false)?
                     && member_page_ok
-                    && entity_ok
             }
             None => {
                 (!q.world_only || row.visibility == "world")
                     && (!(q.require_eligible || q.world_only || q.remote_floor.is_some())
-                        || eligible()?)
+                        || eligible(true)?)
                     && match &q.remote_floor {
                         Some(floor) => !floor_hides_with_entity(&*read, &row, floor)?,
                         None => true,
