@@ -282,6 +282,11 @@ describe('#12470: jobs supervisor & work numeric validation and crash-breaker sa
     expect(resolveHardStopMaxCrashes(0)).toBe(100);
     expect(resolveHardStopMaxCrashes(-1)).toBe(100);
     expect(resolveHardStopMaxCrashes(1.5)).toBe(100);
+    // Whitespace-only or non-decimal zero-coercing env overrides must never disable hard-stop.
+    for (const badEnv of ['   ', '\t\n', '-0', '0x0', '0e0', '10abc', '-1']) {
+      process.env.GBRAIN_SUPERVISOR_HARD_STOP_CRASHES = badEnv;
+      expect(resolveHardStopMaxCrashes(10), `env=${JSON.stringify(badEnv)}`).toBe(100);
+    }
     // Explicit env override 0 still disables permanent give-up.
     process.env.GBRAIN_SUPERVISOR_HARD_STOP_CRASHES = '0';
     expect(resolveHardStopMaxCrashes(10)).toBe(0);

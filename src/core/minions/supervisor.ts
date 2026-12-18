@@ -260,10 +260,10 @@ const SIGNAL_REASONS: ReadonlySet<string> = new Set(['SIGTERM', 'SIGINT', 'SIGHU
  * non-integer override is ignored (falls back to the default).
  */
 export function resolveHardStopMaxCrashes(maxCrashes: number): number {
-  const raw = process.env.GBRAIN_SUPERVISOR_HARD_STOP_CRASHES;
-  if (raw !== undefined && raw !== '') {
-    const n = Number(raw);
-    if (Number.isSafeInteger(n) && n >= 0) return n;
+  const trimmed = process.env.GBRAIN_SUPERVISOR_HARD_STOP_CRASHES?.trim();
+  if (trimmed !== undefined && /^\d+$/.test(trimmed)) {
+    const n = Number(trimmed);
+    if (Number.isSafeInteger(n)) return n;
   }
   const safeMaxCrashes = Number.isSafeInteger(maxCrashes) && maxCrashes >= 1
     ? maxCrashes
