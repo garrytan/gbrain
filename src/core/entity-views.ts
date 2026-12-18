@@ -110,12 +110,22 @@ const viewEntity = (e: EntityRow): ViewEntity => ({ slug: e.slug, source_id: e.s
 async function entityPages(engine: BrainEngine, e: EntityRow, o: ViewReadOpts): Promise<Array<{ id: number; slug: string; body: string; event_ts: unknown }>> {
   const pattern = `\\m(${e.names.map(escapeRegex).join('|')})\\M`;
   const rows = await engine.executeRaw<{ id: number; slug: string; body: string; event_ts: unknown }>(
-    `SELECT p.id, p.slug, p.compiled_truth AS body, COALESCE(p.effective_date, p.updated_at) AS event_ts FROM pages p
-     WHERE p.source_id = $1 AND p.body_storage = 'inline' AND ${readablePage('p')} ${pageGate('p', o)}
-       AND ($5::text[] IS NULL OR p.slug LIKE ANY($5::text[]))
-       AND (p.slug = $2 OR p.compiled_truth ~* $3
-         OR ($4::integer IS NOT NULL AND EXISTS (SELECT 1 FROM links l WHERE l.from_page_id = p.id AND l.to_page_id = $4::integer)))
-     ORDER BY (p.slug = $2) DESC, COALESCE(p.effective_date, p.updated_at) DESC, p.id DESC LIMIT ${VIEWS_MAX_PAGES}`,
+    // The entity's own page is its own branch, so the other matches are ordered by date alone and an index on that
+    // expression can serve the newest ${VIEWS_MAX_PAGES} without reading every page.
+    `WITH own AS (
+       SELECT p.id, p.slug, p.compiled_truth AS body, COALESCE(p.effective_date, p.updated_at) AS event_ts, 0 AS rank FROM pages p
+       WHERE p.source_id = $1 AND p.slug = $2 AND p.body_storage = 'inline' AND ${readablePage('p')} ${pageGate('p', o)}
+         AND ($5::text[] IS NULL OR p.slug LIKE ANY($5::text[]))
+     ), others AS (
+       SELECT p.id, p.slug, p.compiled_truth AS body, COALESCE(p.effective_date, p.updated_at) AS event_ts, 1 AS rank FROM pages p
+       WHERE p.source_id = $1 AND p.slug <> $2 AND p.body_storage = 'inline' AND ${readablePage('p')} ${pageGate('p', o)}
+         AND ($5::text[] IS NULL OR p.slug LIKE ANY($5::text[]))
+         AND (p.compiled_truth ~* $3
+           OR ($4::integer IS NOT NULL AND EXISTS (SELECT 1 FROM links l WHERE l.from_page_id = p.id AND l.to_page_id = $4::integer)))
+       ORDER BY COALESCE(p.effective_date, p.updated_at) DESC, p.id DESC LIMIT ${VIEWS_MAX_PAGES}
+     )
+     SELECT id, slug, body, event_ts FROM (SELECT * FROM own UNION ALL SELECT * FROM others) m
+     ORDER BY rank, event_ts DESC, id DESC LIMIT ${VIEWS_MAX_PAGES}`,
     [e.source_id, e.slug, pattern, e.id, o.allowedSlugLike ?? null]);
   return rows.filter(r => !o.pageAllowed || o.pageAllowed(r.slug));
 }
