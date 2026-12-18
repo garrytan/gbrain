@@ -538,7 +538,7 @@ export async function buildGazetteer(
   const policy = opts.policy ?? await readMentionPolicy(engine);
   const dropped = opts.dropped;
   const drop = (d: DroppedName) => { dropped?.push(d); };
-  const sources = await engine.executeRaw<{ id: string }>('SELECT DISTINCT source_id AS id FROM pages WHERE deleted_at IS NULL', []);
+  const sources = await engine.executeRaw<{ id: string }>('SELECT DISTINCT p.source_id AS id FROM pages p JOIN sources s ON s.id = p.source_id WHERE p.deleted_at IS NULL AND NOT s.archived', []);
   const typesBySource = new Map<string, Set<string>>();
   const packBySource = new Map<string, PackTypes | null>();
   for (const { id } of sources) {
@@ -555,6 +555,7 @@ export async function buildGazetteer(
      FROM pages
      WHERE type = ANY($1::text[])
        AND deleted_at IS NULL
+       AND source_id NOT IN (SELECT id FROM sources WHERE archived)
        AND NOT ${retiredPageSql('pages')}`,
     [allTypes, ...HANDLE_FRONTMATTER_KEYS],
   )).filter(r => linkable(r.source_id, r.type));
@@ -579,6 +580,7 @@ export async function buildGazetteer(
        JOIN pages p ON p.slug = pa.slug AND p.source_id = pa.source_id
        WHERE p.type = ANY($1::text[])
          AND p.deleted_at IS NULL
+         AND p.source_id NOT IN (SELECT id FROM sources WHERE archived)
          AND NOT ${retiredPageSql('p')}`,
       [allTypes],
     )).filter(r => linkable(r.source_id, r.type));
