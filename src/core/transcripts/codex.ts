@@ -56,6 +56,8 @@ export const CODEX_SPEC_TARGET: HostSpecTarget = {
     "'session_meta' header carries payload.{id, session_id, cwd, timestamp, " +
     "cli_version, source}; identity = payload.id (per-thread; session_id is the root " +
     "session shared by forked/subagent threads), first header wins. payload.source is a string ('cli', 'exec', ...) " +
+    "(the app-server records 'vscode' for every client since 0.159; payload.originator names the client: 'codex-tui', " +
+    "'codex_vscode', 'Codex Desktop', 'codex_work_desktop', 'codex_exec', or another program's own name) " +
     "or {subagent: ...} for a sub-agent thread, whose task arrives only as injected context. User turns: type 'event_msg' with payload.type " +
     "'user_message' (payload.message = typed text) through 0.152; from 0.153 " +
     "type 'event_msg' with payload.type 'item_completed' and " +
@@ -105,7 +107,7 @@ export function isRepeatedCodexUserTurn(previous: { role: string; text: string }
  * result rather than with an inferred one.
  */
 export type CodexLineResult =
-  | { kind: 'session'; sessionId?: string; cwd?: string; startedAt?: string; cliVersion?: string; modelProvider?: string; subagent?: true; source?: string }
+  | { kind: 'session'; sessionId?: string; cwd?: string; startedAt?: string; cliVersion?: string; modelProvider?: string; subagent?: true; source?: string; originator?: string }
   | { kind: 'user'; message: TranscriptMessage }
   | { kind: 'assistant'; message: TranscriptMessage }
   | { kind: 'tool_call'; name: string; input: unknown }
@@ -127,6 +129,15 @@ function tolerantJson(v: unknown): unknown {
  * another agent drives it) and a sub-agent rollout is another agent's, so their user turns stay speaker-unknown.
  */
 const CODEX_INTERACTIVE_SOURCES: readonly string[] = ['cli', 'vscode'];
+
+/**
+ * GST-3216: Codex's own clients a person types into, as `session_meta.originator` names them: the terminal UI
+ * (`codex-tui`), the IDE extension (`codex_vscode`) and the desktop app (`Codex Desktop`, `codex_work_desktop`). Since
+ * 0.159 they run on the app-server, which records `source: "vscode"` for every client, so a program that opens a thread
+ * through it shares that source under its own originator (Claude Code's Codex plugin: `Claude Code`). A rollout without
+ * an originator (older releases) is judged by its source alone.
+ */
+const CODEX_INTERACTIVE_ORIGINATORS: readonly string[] = ['codex-tui', 'codex_vscode', 'Codex Desktop', 'codex_work_desktop'];
 
 export function mapCodexLine(entry: unknown): CodexLineResult {
   if (typeof entry !== 'object' || entry === null) return { kind: 'skip' };
@@ -150,6 +161,7 @@ export function mapCodexLine(entry: unknown): CodexLineResult {
       modelProvider: typeof payload.model_provider === 'string' ? payload.model_provider : undefined,
       ...(typeof payload.source === 'object' && payload.source !== null && 'subagent' in payload.source ? { subagent: true as const } : {}),
       ...(typeof payload.source === 'string' ? { source: payload.source } : {}),
+      ...(typeof payload.originator === 'string' ? { originator: payload.originator } : {}),
     };
   }
   if (e.type === 'compacted') return { kind: 'boundary' };
@@ -270,7 +282,8 @@ export const codexAdapter: TranscriptAdapter = {
         if (mapped.cwd) cwd = mapped.cwd;
         if (mapped.startedAt) startedAt = mapped.startedAt;
         subagent = mapped.subagent === true;
-        interactive = !subagent && CODEX_INTERACTIVE_SOURCES.includes(mapped.source ?? '');
+        interactive = !subagent && CODEX_INTERACTIVE_SOURCES.includes(mapped.source ?? '')
+          && (mapped.originator === undefined || CODEX_INTERACTIVE_ORIGINATORS.includes(mapped.originator));
         rawMeta = {
           session_id: sessionId,
           cwd: cwd ?? null,

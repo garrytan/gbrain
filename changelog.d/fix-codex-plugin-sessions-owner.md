@@ -1,0 +1,4 @@
+**Codex threads that another program opens, such as Claude Code's Codex plugin, are no longer marked as yours.**
+
+### Fixed
+- `gbrain transcripts ingest` and the conversation archive mark a Codex session's user turns as the owner's (`speaker_owner`) when its rollout says `source: "cli"` or `"vscode"`. Since Codex 0.159 every client of the Codex app-server records `"vscode"`, including programs that drive Codex themselves: Claude Code's Codex plugin opens threads under `originator: "Claude Code"`, and their prompts are Claude Code's, so they were stamped as your own words. A rollout that names its client now counts as yours only for Codex's own clients you type into: the terminal (`codex-tui`), the IDE extension (`codex_vscode`) and the desktop app (`Codex Desktop`, `codex_work_desktop`). Older rollouts that name no client keep the previous rule. Re-importing a rollout rewrites its page without the marker.
