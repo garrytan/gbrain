@@ -236,7 +236,7 @@ const ANY_DIR_SEGMENT = '[a-z0-9][a-z0-9_-]*';
  * are dropped by the callers' existence checks, exactly as before.
  */
 const ENTITY_REF_RE = new RegExp(
-  `\\[([^\\]]+)\\]\\((?:/|(?:\\.\\.\\/)*)(${ANY_DIR_SEGMENT}\\/[^)\\s#]+?)(?:\\.md)?(?:#[^)]*)?\\)`,
+  `\\[([^\\]]+)\\]\\((?:/|(?:\\.\\.\\/)*)(${ANY_DIR_SEGMENT}\\/[^)\\s#]+?)(?:\\.mdx?)?(?:#[^)]*)?\\)`,
   'g',
 );
 
@@ -319,7 +319,7 @@ const MARKDOWN_LABEL_WIKILINK_RE = /\[[^\]\n]*\[\[[^\]\n]+\]\][^\]\n]*\]\([^)\n]
  * linking page's directory happens in extractPageLinks (this module has no
  * page context here).
  */
-const SAME_DIR_MD_RE = /\[([^\]]+)\]\((?:((?:\.{1,2}\/)+)([^):#\s]+?)|([^)/:#\s]+?))\.md(?:#[^)]*)?\)/g;
+const SAME_DIR_MD_RE = /\[([^\]]+)\]\((?:((?:\.{1,2}\/)+)([^):#\s]+?)|([^)/:#\s]+?))\.mdx?(?:#[^)]*)?\)/g;
 
 /**
  * A code-reference found in markdown prose. Created by extractCodeRefs and
@@ -627,7 +627,7 @@ function resolveSameDirSlug(pageSlug: string, ref: EntityRef): string {
  */
 export function pageRelativeMarkdownSlugs(pageSlug: string, href: string): string[] {
   const target = href.trim().replace(/#.*$/, '');
-  if (!/\.md$/i.test(target) || /^[./]/.test(target)) return [];
+  if (!/\.mdx?$/i.test(target) || /^[./]/.test(target)) return [];
   const ref = extractEntityRefs(`[link](${href.trim()})`)[0];
   if (!ref || ref.sameDir || ref.upLevels) return [];
   const dirs = pageSlug.split('/').slice(0, -1);
@@ -1182,7 +1182,7 @@ export function orientCanonicalAttendance<T extends LinkBatchInput>(row: T): T {
 export function extractMarkdownLinks(content: string, positions = false): { name: string; relTarget: string; index?: number }[] {
   const results: { name: string; relTarget: string; index?: number }[] = [];
 
-  const mdPattern = /\[([^\]]+)\]\(([^)#]+\.md)(?:#[^)]*)?\)/g;
+  const mdPattern = /\[([^\]]+)\]\(([^)#]+\.mdx?)(?:#[^)]*)?\)/g;
   let match;
   while ((match = mdPattern.exec(content)) !== null) {
     let target = match[2];
