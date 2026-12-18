@@ -145,13 +145,11 @@ async function v028(engine: BrainEngine, ctx: PreludeContext): Promise<void> {
  */
 async function v033(engine: BrainEngine, ctx: PreludeContext): Promise<void> {
   await addColumn(engine, ctx, 'ALTER TABLE mcp_request_log ADD COLUMN IF NOT EXISTS agent_name TEXT');
-  // A schema replay may have built an unbounded index on the empty column; replace it
-  // before the first batch stores a long display name.
+  // A schema replay may have built an unbounded index on the empty column; when a long
+  // display name is about to land in it, replace it with a bounded key first.
   await boundedTransaction(engine, ctx, async tx => {
-    const old = await tx.executeRaw(`SELECT 1 FROM pg_index
-      WHERE indexrelid = to_regclass('idx_mcp_log_agent_time')
-      AND indrelid = 'mcp_request_log'::regclass AND indexprs IS NULL`);
-    if (old.length) await tx.executeRaw('DROP INDEX idx_mcp_log_agent_time');
+    if (!(await hasLongText(tx, 'oauth_clients', 'client_name'))) return;
+    await tx.executeRaw('DROP INDEX IF EXISTS idx_mcp_log_agent_time');
     await tx.executeRaw('CREATE INDEX IF NOT EXISTS idx_mcp_log_agent_time ON mcp_request_log(left(agent_name, 512), created_at DESC)');
   });
   await batchedUpdate(engine, ctx, {
@@ -238,20 +236,26 @@ async function v221(engine: BrainEngine, ctx: PreludeContext): Promise<void> {
   });
 }
 
-// The published statements use IF NOT EXISTS. Create bounded keys first so long
-// historical labels still fit when the indexes begin covering those rows.
+/** True when a value is too long for a B-tree key (the limit is about 2.7 KB); false when the table is absent. */
+async function hasLongText(tx: BrainEngine, table: string, column: string): Promise<boolean> {
+  const [t] = await tx.executeRaw(`SELECT to_regclass('${table}') AS t`);
+  if (!t || !(t as { t: unknown }).t) return false;
+  return (await tx.executeRaw(`SELECT 1 FROM ${table} WHERE octet_length(${column}) > 2000 LIMIT 1`)).length > 0;
+}
+
+// The published statements use IF NOT EXISTS. When historical labels are too long for a
+// key, create bounded keys first so those statements find them present.
 async function v032(engine: BrainEngine, ctx: PreludeContext): Promise<void> {
   await boundedTransaction(engine, ctx, async tx => {
-    const old = await tx.executeRaw(`SELECT 1 FROM pg_index
-      WHERE indexrelid = to_regclass('idx_mcp_log_time_agent')
-      AND indrelid = 'mcp_request_log'::regclass AND indexprs IS NULL`);
-    if (old.length) await tx.executeRaw('DROP INDEX idx_mcp_log_time_agent');
+    if (!(await hasLongText(tx, 'mcp_request_log', 'token_name'))) return;
+    await tx.executeRaw('DROP INDEX IF EXISTS idx_mcp_log_time_agent');
     await tx.executeRaw('CREATE INDEX IF NOT EXISTS idx_mcp_log_time_agent ON mcp_request_log(created_at, left(token_name, 512))');
   });
 }
 
 async function v043(engine: BrainEngine, ctx: PreludeContext): Promise<void> {
   await boundedTransaction(engine, ctx, async tx => {
+    if (!(await hasLongText(tx, 'takes', 'holder'))) return;
     await tx.executeRaw(`ALTER TABLE takes ADD COLUMN IF NOT EXISTS resolved_quality TEXT
       CHECK (resolved_quality IS NULL OR resolved_quality IN ('correct','incorrect','partial'))`);
     await tx.executeRaw(`CREATE INDEX IF NOT EXISTS idx_takes_scorecard

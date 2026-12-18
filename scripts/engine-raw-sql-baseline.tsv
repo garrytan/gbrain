@@ -621,7 +621,7 @@ src/core/mentions/referrers.ts	execute_raw	11
 src/core/mentions/siblings.ts	execute_raw	4
 src/core/mentions/stale.ts	execute_raw	2
 src/core/migrate.ts	execute_raw	2
-src/core/migration-preludes.ts	execute_raw	20	v32/v33/v43 preludes create bounded label indexes before the published statements (#11998)
+src/core/migration-preludes.ts	execute_raw	20	#11998: bounded-key index preludes for steps 32, 33 and 43 run before the published statements
 src/core/minions/admission.ts	execute_raw	1
 src/core/minions/authorize-legacy.ts	execute_raw	7
 src/core/minions/budget-meter.ts	sql_template	14
