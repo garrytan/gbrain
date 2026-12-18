@@ -38,6 +38,7 @@
  *     [--input k=v ...] [--freshness-hours 24] [--lock-backend git-ref-cas|fs] \
  *     [--lock-remote origin] [--join-timeout-seconds 2700] [--shadow | --execute]
  */
+import { spawn } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { closeSync, constants, mkdirSync, openSync, readFileSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { hostname as osHostname, tmpdir } from 'node:os';
@@ -422,31 +423,59 @@ async function runGit(
   args: string[],
   timeoutMs = DEFAULT_GIT_CMD_TIMEOUT_MS,
 ): Promise<{ code: number; stdout: string; stderr: string; timedOut: boolean }> {
-  const proc = Bun.spawn(['git', '-C', cwd, ...args], {
-    stdin: 'ignore',
-    stdout: 'pipe',
-    stderr: 'pipe',
-    env: { ...process.env, GIT_TERMINAL_PROMPT: '0' },
+  return await new Promise((resolve, reject) => {
+    const child = spawn('git', ['-C', cwd, ...args], {
+      cwd,
+      detached: true,
+      stdio: ['ignore', 'pipe', 'pipe'],
+      env: { ...process.env, GIT_TERMINAL_PROMPT: '0' },
+    });
+    const outChunks: Buffer[] = [];
+    const errChunks: Buffer[] = [];
+    child.stdout?.on('data', (c: Buffer) => outChunks.push(c));
+    child.stderr?.on('data', (c: Buffer) => errChunks.push(c));
+    let timedOut = false;
+    let settled = false;
+    const finish = (code: number) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      const stdout = Buffer.concat(outChunks).toString('utf8');
+      const stderr = Buffer.concat(errChunks).toString('utf8');
+      resolve({
+        code: timedOut ? 124 : code,
+        stdout,
+        stderr: timedOut ? `git timed out after ${timeoutMs}ms: ${stderr}` : stderr,
+        timedOut,
+      });
+    };
+    const timer = setTimeout(() => {
+      timedOut = true;
+      if (child.pid) {
+        try {
+          process.kill(-child.pid, 'SIGKILL');
+        } catch {
+          try {
+            child.kill('SIGKILL');
+          } catch {
+            // Process already exited
+          }
+        }
+      }
+      child.stdout?.destroy();
+      child.stderr?.destroy();
+      finish(124);
+    }, timeoutMs);
+    child.on('error', err => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      reject(err);
+    });
+    child.on('close', code => {
+      finish(code ?? 1);
+    });
   });
-  let timedOut = false;
-  const timer = setTimeout(() => {
-    timedOut = true;
-    try {
-      proc.kill('SIGKILL');
-    } catch {
-      // Process already exited
-    }
-  }, timeoutMs);
-  try {
-    const [stdout, stderr, code] = await Promise.all([
-      new Response(proc.stdout).text(),
-      new Response(proc.stderr).text(),
-      proc.exited,
-    ]);
-    return { code: timedOut ? 124 : code, stdout, stderr: timedOut ? `git timed out after ${timeoutMs}ms: ${stderr}` : stderr, timedOut };
-  } finally {
-    clearTimeout(timer);
-  }
 }
 
 function isCasContentionStderr(stderr: string): boolean {
@@ -589,6 +618,7 @@ export function gitRefCasLeaseStore(opts: {
       const ref = leaseRefFor(args.workflow, args.tree, refPrefix);
       const owner = randomUUID();
       const deadline = args.nowFn() + args.timeoutMs;
+      let lastPushed: { oid: string; payload: LeasePayload; tookOver: boolean } | null = null;
 
       for (;;) {
         // diff-guard-ok: bounded CAS retry loop polls single lease ref until acquired or timeoutMs deadline
@@ -602,6 +632,9 @@ export function gitRefCasLeaseStore(opts: {
           continue;
         }
         const now = args.nowFn();
+        if (current && lastPushed && current.oid === lastPushed.oid && now < lastPushed.payload.expires_at) {
+          return makeHandle(ref, owner, lastPushed.tookOver, lastPushed.oid, lastPushed.payload);
+        }
 
         if (!current) {
           const payload: LeasePayload = {
@@ -621,6 +654,7 @@ export function gitRefCasLeaseStore(opts: {
             run_id: null,
           };
           const ourOid = await createLeaseCommit(cwd, payload);
+          lastPushed = { oid: ourOid, payload, tookOver: false };
           const pushed = await runGit(cwd, [
             'push',
             `--force-with-lease=${ref}:`,
@@ -671,6 +705,7 @@ export function gitRefCasLeaseStore(opts: {
               run_id: null,
             };
             const ourOid = await createLeaseCommit(cwd, payload);
+            lastPushed = { oid: ourOid, payload, tookOver: true };
             const takeover = await runGit(cwd, [
               'push',
               `--force-with-lease=${ref}:${current.oid}`,
@@ -1087,7 +1122,7 @@ async function verifyCandidate(
     return { ok: false, reason: 'failed_aggregate', detail: `${at} job ${inert(badJob.name, 120)} concluded ${String(badJob.conclusion)}` };
   }
   if (run.run_attempt > 1) {
-    return { ok: false, reason: 'no_matching_run', detail: `${at} is a partial re-run (run_attempt=${run.run_attempt}); refusing reuse in v1` };
+    return { ok: false, reason: 'newer_veto_run', detail: `${at} is a partial re-run (run_attempt=${run.run_attempt}); failing closed in v1` };
   }
   if (profile.requiresExactHeadOnPr && !isShadowRef(ref) && run.head_sha !== liveHeadSha) {
     return {
@@ -1208,28 +1243,29 @@ async function checkTargetPrHealth(
   liveHeadSha: string,
   headRuns: DedupRun[],
 ): Promise<string | null> {
-  const completedPrRuns = headRuns
+  const prRuns = headRuns
     .filter(
       r =>
         r.event === 'pull_request'
-        && r.status === 'completed'
+        && (r.status === 'completed' || r.run_attempt > 1)
         && r.head_sha === liveHeadSha
         && r.head_repository?.full_name === repo,
     )
     .sort((a, b) => runOrderMs(b) - runOrderMs(a) || b.id - a.id);
-  if (completedPrRuns.length === 0) return null;
-  const latestPr = completedPrRuns[0]!;
-  if (latestPr.conclusion !== 'success') {
+  if (prRuns.length === 0) return null;
+  const latestPr = prRuns[0]!;
+  if (latestPr.status !== 'completed' || latestPr.conclusion !== 'success' || latestPr.run_attempt > 1) {
     const newerHeadDispatch = headRuns.some(
       r => r.head_repository?.full_name === repo
         && (!r.path || r.path === profile.workflowPath)
         && profile.allowedEvents.includes(r.event)
+        && r.run_attempt === 1
         && r.head_sha === liveHeadSha
         && isNewerRun(r, latestPr)
         && (ACTIVE_STATUSES.has(r.status) || (r.status === 'completed' && r.conclusion === 'success')),
     );
     if (newerHeadDispatch) return null;
-    return `newest pull_request ${profile.file} run ${latestPr.id} on ${liveHeadSha.slice(0, 12)} concluded ${String(latestPr.conclusion)}`;
+    return `newest pull_request ${profile.file} run ${latestPr.id} attempt ${latestPr.run_attempt} on ${liveHeadSha.slice(0, 12)} is ${latestPr.status}/${String(latestPr.conclusion)}`;
   }
   if (profile.prStressJob) {
     const prJobs = await deps.jobs(latestPr.id, latestPr.run_attempt);
@@ -1317,10 +1353,10 @@ async function collectSameTreeRuns(
       dispatchRuns.push(r);
     } else if (r.event === 'push') {
       pushRej(r.id, 'push_origin_not_eligible', `run ${r.id} event push is not eligible in v1 (workflow_dispatch only)`);
-      if (r.status === 'completed' && r.conclusion !== 'success') {
+      if ((r.status === 'completed' && r.conclusion !== 'success') || r.run_attempt > 1) {
         vetoRuns.push(r);
       }
-    } else if (r.status === 'completed' && r.conclusion !== 'success') {
+    } else if ((r.status === 'completed' && r.conclusion !== 'success') || r.run_attempt > 1) {
       vetoRuns.push(r);
     }
   }
@@ -1373,9 +1409,9 @@ async function isActiveRunEligibleToJoin(
   }
 
   if (run.run_attempt > 1) {
-    const detail = `active run ${run.id} is a partial re-run (run_attempt=${run.run_attempt}); refusing join in v1`;
-    rejected.push({ run_id: run.id, reason: 'no_matching_run', detail });
-    return { eligible: false, veto: false, reason: 'no_matching_run', detail };
+    const detail = `active run ${run.id} is a partial re-run (run_attempt=${run.run_attempt}); vetoing reuse/join in v1`;
+    rejected.push({ run_id: run.id, reason: 'newer_veto_run', detail });
+    return { eligible: false, veto: true, reason: 'newer_veto_run', detail };
   }
 
   if (hasDiagnosticJob(profile, activeJobs)) {
@@ -1527,6 +1563,7 @@ export async function decideAndDispatch(deps: DedupDeps, opts: DedupOptions): Pr
     result.coordination_outcome = outcome;
     result.invalidation_reason = reason;
     result.refused = false;
+    result.source_run_url = null;
     result.detail = detail;
     result.actual_compute_avoided = zeroComputeAvoided();
     result.source_run_wall_clock_seconds_proxy = 0;
@@ -1682,8 +1719,8 @@ export async function decideAndDispatch(deps: DedupDeps, opts: DedupOptions): Pr
       const verdict = await verifyCandidate(deps, profile, run, opts.repo, opts.ref, liveHeadSha, liveTreeSha, freshnessMs, getNowMs(), isAsOfReplay);
       if (!verdict.ok) {
         result.rejected.push({ run_id: run.id, reason: verdict.reason, detail: verdict.detail });
-        if (verdict.reason === 'failed_aggregate') {
-          return await executeFreshRerun(lease1.expiresAt, 'fresh_rerun', 'failed_aggregate', verdict.detail, liveHeadSha, knownHeadIds);
+        if (verdict.reason === 'failed_aggregate' || verdict.reason === 'newer_veto_run') {
+          return await executeFreshRerun(lease1.expiresAt, 'fresh_rerun', verdict.reason, verdict.detail, liveHeadSha, knownHeadIds);
         }
         continue;
       }
@@ -1775,6 +1812,7 @@ export async function decideAndDispatch(deps: DedupDeps, opts: DedupOptions): Pr
         result.coordination_outcome = 'refused';
         result.invalidation_reason = 'moved_head_or_base';
         result.refused = true;
+        result.source_run_url = null;
         result.actual_compute_avoided = zeroComputeAvoided();
         result.source_run_wall_clock_seconds_proxy = 0;
         result.wall_clock_proxy_note = null;
@@ -1829,6 +1867,8 @@ export async function decideAndDispatch(deps: DedupDeps, opts: DedupOptions): Pr
           if (!av.eligible && av.veto) {
             allPostVetoes.push({ ...newerRun, conclusion: 'failure' });
           }
+        } else if (newerRun.run_attempt > 1) {
+          allPostVetoes.push({ ...newerRun, conclusion: 'failure' });
         } else if (newerRun.status === 'completed' && newerRun.conclusion === 'success') {
           const newerJobs = await deps.jobs(newerRun.id, newerRun.run_attempt);
           const bad = newerJobs.find(j => (j.conclusion !== null && FAILING_CONCLUSIONS.has(j.conclusion)) || j.conclusion === 'cancelled');
@@ -1874,7 +1914,7 @@ export async function decideAndDispatch(deps: DedupDeps, opts: DedupOptions): Pr
                 : null;
               return { reused: result };
             }
-            if (v.reason === 'failed_aggregate') return null;
+            if (v.reason === 'failed_aggregate' || v.reason === 'newer_veto_run') return null;
           }
         }
         return null;

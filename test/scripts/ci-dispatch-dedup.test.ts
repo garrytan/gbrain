@@ -2006,7 +2006,40 @@ describe('ci-dispatch-dedup controller (DEDUP-284307 v1 + #284365 + Git remote C
         nowMs: Date.parse('2026-12-17T22:47:35Z'),
       });
       expect(rPartial.decision).toBe('rerun');
-      expect(rPartial.invalidation_reason).toBe('no_matching_run');
+      expect(rPartial.invalidation_reason).toBe('newer_veto_run');
+
+      // 12n. Active partial re-run (run_attempt=2, in_progress) MUST veto older passing run on same tree
+      const RUN_ACT_ATT2 = 99_000_000_081;
+      const stateActAtt2 = makePositiveRustState();
+      stateActAtt2.runsByWorkflow['rust-engine.yml']!.unshift({
+        id: RUN_ACT_ATT2,
+        run_attempt: 2,
+        path: '.github/workflows/rust-engine.yml',
+        event: 'workflow_dispatch',
+        status: 'in_progress',
+        conclusion: null,
+        head_sha: PR_12200_SHA,
+        head_branch: PR_12200_BRANCH,
+        head_commit: { tree_id: TREE_E358 },
+        head_repository: { full_name: REPO },
+        created_at: '2026-12-17T22:10:00Z',
+        run_started_at: '2026-12-17T22:40:00Z',
+        updated_at: '2026-12-17T22:41:00Z',
+      });
+      stateActAtt2.jobsByRun[`${RUN_ACT_ATT2}:2`] = [
+        { name: 'Format, clippy, unit tests, cargo-deny', status: 'in_progress', conclusion: null },
+      ];
+      const rActAtt2 = await decideAndDispatch(makeDeps(stateActAtt2), {
+        repo: REPO,
+        workflow: 'rust-engine.yml',
+        ref: PR_12200_BRANCH,
+        expectedSha: PR_12200_SHA,
+        expectedBase: MASTER_SHA,
+        mode: 'shadow',
+        nowMs: Date.parse('2026-12-17T22:47:35Z'),
+      });
+      expect(rActAtt2.decision).toBe('rerun');
+      expect(rActAtt2.invalidation_reason).toBe('newer_veto_run');
     });
   });
 });
