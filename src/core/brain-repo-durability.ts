@@ -549,6 +549,16 @@ function pathContains(parent: string, child: string): boolean {
   return !relativeEscapesRoot(rel);
 }
 
+/** `../` steps from `repoPath` up to the root of its working tree ('' at the root, or when git cannot tell). */
+function worktreeCdup(repoPath: string): string {
+  try {
+    const top = execFileSync('git', ['-C', repoPath, 'rev-parse', '--show-toplevel'], {
+      stdio: ['ignore', 'pipe', 'ignore'], timeout: 10_000, env: gitChildEnv({ ...GIT_ENV }),
+    }).toString().trim();
+    return relative(realpathSync(repoPath), top);
+  } catch { return ''; }
+}
+
 export function resolveHooksDir(repoPath: string): { dir: string; tracked: boolean } {
   let hooksPath = '';
   try {
@@ -557,11 +567,14 @@ export function resolveHooksDir(repoPath: string): { dir: string; tracked: boole
     }).toString().trim();
   } catch { /* unset — normal */ }
   if (hooksPath) {
-    const dir = isAbsolute(hooksPath) ? hooksPath : join(repoPath, hooksPath);
+    // Git reads a relative core.hooksPath from the root of the working tree (githooks(5)), so a source
+    // registered as a subdirectory of its repository climbs to that root first.
+    const top = join(repoPath, worktreeCdup(repoPath));
+    const dir = isAbsolute(hooksPath) ? hooksPath : join(top, hooksPath);
     // A hooksPath in the working tree but outside the git dir (e.g. .githooks)
     // is a TRACKED location. Classify by path containment, never by a '.git'
     // substring, which matches '.githooks' and checkouts like 'site.github.io'.
-    const tracked = pathContains(repoPath, dir) && !pathContains(gitDirPath(repoPath, ''), dir);
+    const tracked = pathContains(top, dir) && !pathContains(gitDirPath(repoPath, ''), dir);
     return { dir, tracked };
   }
   return { dir: gitDirPath(repoPath, 'hooks'), tracked: false };
@@ -670,8 +683,10 @@ export async function isDurabilityHardenedAsync(repoPath: string): Promise<boole
   const [hooksPath, gitHooks] = await Promise.all([gitProbe(repoPath, ['config', '--get', 'core.hooksPath']),
     gitProbe(repoPath, ['rev-parse', '--git-path', 'hooks'])]);
   const reported = hooksPath || gitHooks;
+  // A relative core.hooksPath is read from the root of the working tree; the hooks git-path answers relative to repoPath.
+  const cdup = hooksPath && !isAbsolute(hooksPath) ? relative(realpathSync(repoPath), await gitProbe(repoPath, ['rev-parse', '--show-toplevel'])) : '';
   // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- repoPath is a registered local worktree root and the hooks path comes from git itself, resolved exactly as resolveHooksDir/gitDirPath do
-  const dir = !reported ? join(repoPath, '.git', 'hooks') : isAbsolute(reported) ? reported : join(repoPath, reported);
+  const dir = !reported ? join(repoPath, '.git', 'hooks') : isAbsolute(reported) ? reported : join(repoPath, cdup, reported);
   // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- fixed hook filename inside the git-reported hooks directory, as in isDurabilityHardened
   const hookPath = join(dir, 'post-commit');
   let hook: string;
@@ -1145,10 +1160,6 @@ export function acceptPat(opts: { patFile?: string }): AcceptPatResult | null {
 
 // ── Orchestration ───────────────────────────────────────────────────────────
 
-function isGitRepo(repoPath: string): boolean {
-  return existsSync(join(repoPath, '.git'));
-}
-
 /**
  * CX2-3: resolve the repo ROOT for any directory inside it (the sync.ts
  * `discoverGitRoot` precedent). A workspace layout registers `repo/brain` as
@@ -1344,13 +1355,17 @@ function headMatchesOrigin(repoPath: string, branch: string): boolean {
 /** Remove durability scaffolding: cron, local hook, credential wiring. Leaves
  *  committed content (helper, resolver block) intact. Idempotent. */
 export async function unhardenBrainRepo(opts: UnhardenOpts): Promise<DurabilityStep[]> {
-  const { repoPath, sourceId } = opts;
+  const { sourceId } = opts;
+  // CX2-3: harden worked on the root of the repository that holds the source; undo it there.
+  let repoPath: string | null = null;
+  // silent-read-ok: a path outside any git repository has no hook and no credential wiring to remove
+  if (opts.repoPath) { try { repoPath = resolveRepoRoot(opts.repoPath); } catch { /* not in a git repo */ } }
   const steps: DurabilityStep[] = [];
   const cronRemoved = removeDurabilityCron(sourceId);
   steps.push({ step: 'cron', status: cronRemoved ? 'fixed' : 'skipped', detail: cronRemoved ? 'cron removed' : 'no cron' });
-  const hookRemoved = isGitRepo(repoPath) ? uninstallLocalHook(repoPath) : false;
+  const hookRemoved = repoPath ? uninstallLocalHook(repoPath) : false;
   steps.push({ step: 'hook', status: hookRemoved ? 'fixed' : 'skipped', detail: hookRemoved ? 'hook removed' : 'no gbrain hook' });
-  const credRemoved = isGitRepo(repoPath) ? removeCredentialWiring(repoPath) : false;
+  const credRemoved = repoPath ? removeCredentialWiring(repoPath) : false;
   steps.push({ step: 'credential', status: credRemoved ? 'fixed' : 'skipped', detail: credRemoved ? 'credential wiring removed' : 'no gbrain credential wiring' });
   opts.logger?.(steps.map(s => `[${s.step}] ${s.status}: ${s.detail}`).join('\n'));
   return steps;
