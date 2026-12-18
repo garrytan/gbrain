@@ -3717,22 +3717,23 @@ for (const backend of testBackends()) {
         );
         expect(downgradeCheck[0]?.allowed).toBe(false);
 
-        // (c) Callerless readReplacementTarget with excludePrivate=true and a visibility:private non-member ownPage refuses the private-page fact.
-        const p45PrivOwn = await engine.insertFacts([{
+        // (c) Callerless readReplacementTarget with excludePrivate=true honors explicit ownPage override on a plain page
+        //     (engine-parity/first-day-fact-bindings contract) while still refusing a folder-ruled non-member ownPage.
+        const p45FolderOwn = await engine.insertFacts([{
           entity_slug: 'people/pub-cons-p40',
-          source_markdown_slug: 'notes/egress-private',
-          row_num: 1,
-          fact: 'P45_NON_MEMBER_PRIVATE_OWN_PAGE',
+          source_markdown_slug: 'p45-derived/origin',
+          row_num: 2,
+          fact: 'P45_NON_MEMBER_FOLDER_OWN_PAGE',
           source: 'manual',
           visibility: 'world',
         }], { source_id: sourceId });
-        const replPrivOwn = await withoutCallerAccess(() => engine.readReplacementTarget({
-          targetId: Number(p45PrivOwn.ids[0]),
+        const replFolderOwn = await withoutCallerAccess(() => engine.readReplacementTarget({
+          targetId: Number(p45FolderOwn.ids[0]),
           sourceId,
           excludePrivate: true,
-          ownPage: 'notes/egress-private',
+          ownPage: 'p45-derived/origin',
         }));
-        expect(replPrivOwn).toBeNull();
+        expect(replFolderOwn).toBeNull();
       } finally {
         await close();
       }
