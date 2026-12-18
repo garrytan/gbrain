@@ -1,0 +1,2 @@
+### Fixed
+- **Federated local reads** — Unqualified local runs of `gbrain timeline`, `gbrain wanted`, stateless `gbrain delta`, `gbrain recall`, and the `rank_entities`, `chronicle_since`, `takes_list`, `takes_search`, `find_orphans`, `get_recent_salience`, and `find_anomalies` operations now read across active federated sources just like `gbrain get`, while keeping non-federated and archived sources isolated and preserving explicit `--source` or `GBRAIN_SOURCE` pins.

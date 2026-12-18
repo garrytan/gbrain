@@ -25,6 +25,7 @@ import {
   enforceClientSlugFence,
   federatedSearchScope,
   linkReadScopeOpts,
+  localFederatedScope,
   parseSourceIdParam,
   readPolicyOpts,
   reclassifyMutationTimePageMiss,
@@ -733,7 +734,7 @@ const wanted_pages: Operation = {
   handler: async (ctx, p) => {
     const named = p.source_id === undefined ? undefined : String(p.source_id);
     if (named !== undefined) assertSourceInCallerScope(ctx, named);
-    const policy = named !== undefined ? await readPolicyOpts(ctx, { sourceId: named }) : await readPolicyOpts(ctx);
+    const policy = named !== undefined ? await readPolicyOpts(ctx, { sourceId: named }) : await readPolicyOpts(ctx, localFederatedScope(ctx));
     const limit = p.limit === undefined ? WANTED_DEFAULT_LIMIT : Number(p.limit);
     const offset = p.offset === undefined ? 0 : Number(p.offset);
     const limitOk = Number.isInteger(limit) && limit >= 1 && limit <= WANTED_MAX_LIMIT;

@@ -12,7 +12,7 @@
  */
 import { opError, type Operation, type OperationContext } from './contract.ts';
 import { invalidParam } from './op-fix.ts';
-import { assertSourceInCallerScope, linkReadScopeOpts, resolveRequestedScope, sourceScopeOpts } from './context.ts';
+import { assertSourceInCallerScope, linkReadScopeOpts, localFederatedScope, resolveRequestedScope } from './context.ts';
 import { ALL_SOURCES } from '../source-id.ts';
 import { NON_RANKING_LINK_TYPES } from '../link-ranking-policy.ts';
 import { rankEntitiesStatement, type RankDirection, type RankEntityRow } from '../engine-sql/graph-rank.ts';
@@ -88,7 +88,7 @@ function rankScope(ctx: OperationContext, named: string | undefined): string[] |
   else if (named !== undefined) {
     assertSourceInCallerScope(ctx, named);
     scope = { sourceId: named };
-  } else scope = sourceScopeOpts(ctx);
+  } else scope = localFederatedScope(ctx);
   scope = linkReadScopeOpts(ctx, scope);
   if (scope.sourceIds?.length) return [...new Set(scope.sourceIds)].sort();
   return scope.sourceId ? [scope.sourceId] : undefined;
