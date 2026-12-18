@@ -772,56 +772,65 @@ for (const backend of testBackends()) {
           notability: 'high',
           source: 'test',
         }, { source_id: 'default' });
-        await engine.executeRaw("UPDATE pages SET updated_at = '2026-12-01T00:00:00.000000Z'");
-        await engine.executeRaw("UPDATE facts SET created_at = '2026-12-11T00:00:01.000000Z' WHERE id = $1", [f1.id]);
-        await engine.executeRaw("UPDATE facts SET created_at = '2026-12-11T00:00:02.000000Z' WHERE id = $1", [f2.id]);
-        await engine.executeRaw("UPDATE facts SET created_at = '2026-12-11T00:00:03.000000Z' WHERE id = $1", [f3.id]);
+        const prevUpdated = await engine.executeRaw<{ id: number; updated_at: string }>(
+          'SELECT id, updated_at::text AS updated_at FROM pages',
+        );
+        try {
+          await engine.executeRaw("UPDATE pages SET updated_at = '2026-12-01T00:00:00.000000Z'");
+          await engine.executeRaw("UPDATE facts SET created_at = '2026-12-11T00:00:01.000000Z' WHERE id = $1", [f1.id]);
+          await engine.executeRaw("UPDATE facts SET created_at = '2026-12-11T00:00:02.000000Z' WHERE id = $1", [f2.id]);
+          await engine.executeRaw("UPDATE facts SET created_at = '2026-12-11T00:00:03.000000Z' WHERE id = $1", [f3.id]);
 
-        // Find a budget that fits exactly 1 fact on the first page.
-        let oneFactBudget = 0;
-        for (let b = 45; b <= 160; b += 2) {
-          const probe = await delta.handler(localFedCtx(), { since: '2026-12-10T23:59:59Z', budget_tokens: b }) as {
-            facts: Array<{ id: number; fact: string }>;
-            has_more: boolean;
-          };
-          if (probe.facts.length === 1 && probe.has_more) {
-            oneFactBudget = b;
-            break;
+          // Find a budget that fits exactly 1 fact on the first page.
+          let oneFactBudget = 0;
+          for (let b = 45; b <= 160; b += 2) {
+            const probe = await delta.handler(localFedCtx(), { since: '2026-12-10T23:59:59Z', budget_tokens: b }) as {
+              facts: Array<{ id: number; fact: string }>;
+              has_more: boolean;
+            };
+            if (probe.facts.length === 1 && probe.has_more) {
+              oneFactBudget = b;
+              break;
+            }
+          }
+          expect(oneFactBudget).toBeGreaterThan(0);
+
+          const seenFacts = new Set<string>();
+          let cursor: string | undefined;
+          let lastCursor = '';
+          let advancedPastCluster = false;
+          for (let step = 0; step < 5; step++) {
+            const r = await delta.handler(
+              localFedCtx(),
+              cursor ? { cursor, budget_tokens: oneFactBudget } : { since: '2026-12-10T23:59:59Z', budget_tokens: oneFactBudget },
+            ) as {
+              facts: Array<{ id: number; fact: string }>;
+              has_more: boolean;
+              next_cursor: { cursor: string };
+              cursor_arms: { facts: { start: { since: string; id: number | null }; next: { since: string; id: number | null } } };
+            };
+            for (const f of r.facts) seenFacts.add(f.fact);
+            if (step === 0) {
+              expect(r.facts.length).toBe(1);
+              expect(r.facts[0]!.id).toBe(f3.id);
+              expect(r.cursor_arms.facts.next).not.toEqual(r.cursor_arms.facts.start);
+            }
+            expect(r.next_cursor.cursor).not.toBe(lastCursor);
+            lastCursor = r.next_cursor.cursor;
+            cursor = r.next_cursor.cursor;
+            if (r.cursor_arms.facts.next.since >= '2026-12-11T00:00:03.000000Z') {
+              advancedPastCluster = true;
+              break;
+            }
+          }
+          expect(advancedPastCluster).toBe(true);
+          expect(seenFacts.has('Ada prefers dark roast pour-over coffee')).toBe(true);
+          expect(seenFacts.has('Ada runs autumn marathons in Boston')).toBe(true);
+        } finally {
+          for (const row of prevUpdated) {
+            await engine.executeRaw('UPDATE pages SET updated_at = $1::timestamptz WHERE id = $2', [row.updated_at, row.id]);
           }
         }
-        expect(oneFactBudget).toBeGreaterThan(0);
-
-        const seenFacts = new Set<string>();
-        let cursor: string | undefined;
-        let lastCursor = '';
-        let advancedPastCluster = false;
-        for (let step = 0; step < 5; step++) {
-          const r = await delta.handler(
-            localFedCtx(),
-            cursor ? { cursor, budget_tokens: oneFactBudget } : { since: '2026-12-10T23:59:59Z', budget_tokens: oneFactBudget },
-          ) as {
-            facts: Array<{ id: number; fact: string }>;
-            has_more: boolean;
-            next_cursor: { cursor: string };
-            cursor_arms: { facts: { start: { since: string; id: number | null }; next: { since: string; id: number | null } } };
-          };
-          for (const f of r.facts) seenFacts.add(f.fact);
-          if (step === 0) {
-            expect(r.facts.length).toBe(1);
-            expect(r.facts[0]!.id).toBe(f3.id);
-            expect(r.cursor_arms.facts.next).not.toEqual(r.cursor_arms.facts.start);
-          }
-          expect(r.next_cursor.cursor).not.toBe(lastCursor);
-          lastCursor = r.next_cursor.cursor;
-          cursor = r.next_cursor.cursor;
-          if (r.cursor_arms.facts.next.since >= '2026-12-11T00:00:03.000000Z') {
-            advancedPastCluster = true;
-            break;
-          }
-        }
-        expect(advancedPastCluster).toBe(true);
-        expect(seenFacts.has('Ada prefers dark roast pour-over coffee')).toBe(true);
-        expect(seenFacts.has('Ada runs autumn marathons in Boston')).toBe(true);
       });
 
       test('pinned recall --source default --since-last-run never advances the federated feed checkpoint', async () => {
@@ -857,65 +866,72 @@ for (const backend of testBackends()) {
         }
       });
 
-      test('federated delta delivers full >50-source same-(updated_at, slug) tie group without dropping peers', async () => {
-        if (backend !== 'pglite') return;
-        const tieEngine = new PGLiteEngine();
-        await tieEngine.connect({});
-        await tieEngine.initSchema();
-        try {
-          const allSources = ['default'];
-          for (let i = 1; i <= 51; i++) {
-            const id = `fed-${String(i).padStart(2, '0')}`;
-            allSources.push(id);
-            await tieEngine.executeRaw(
-              `INSERT INTO sources (id, name, local_path, config) VALUES ($1, $1, $2, '{"federated": true}'::jsonb)`,
-              [id, `/tmp/${id}`],
-            );
-          }
-          for (const src of allSources) {
-            await tieEngine.putPage('people/mega-tie', {
-              type: 'person',
-              title: `Mega Tie ${src}`,
-              compiled_truth: `Body for ${src}.`,
-              frontmatter: {},
-            }, { sourceId: src });
-          }
-          await tieEngine.putPage('people/after-mega-tie', {
-            type: 'person',
-            title: 'After Mega Tie',
-            compiled_truth: 'Later page.',
-            frontmatter: {},
-          }, { sourceId: 'fed-51' });
-          await tieEngine.executeRaw("UPDATE pages SET updated_at = '2026-12-10T00:00:00.123456Z' WHERE slug = 'people/mega-tie'");
-          await tieEngine.executeRaw("UPDATE pages SET updated_at = '2026-12-10T00:00:01.000000Z' WHERE slug = 'people/after-mega-tie'");
-
-          const tieCtx: OperationContext = {
-            engine: tieEngine,
-            config: {} as never,
-            logger: noopLogger,
-            dryRun: false,
-            remote: false,
-            sourceId: 'default',
-            localFederatedSourceIds: allSources,
-          };
-          const p1 = await delta.handler(tieCtx, { since: '2026-12-09T00:00:00Z' }) as {
-            pages: Array<{ slug: string; title: string }>;
-            has_more: boolean;
-            next_cursor: { cursor: string };
-          };
-          expect(p1.pages.filter(p => p.slug === 'people/mega-tie').length).toBe(52);
-          expect(p1.has_more).toBe(true);
-
-          const p2 = await delta.handler(tieCtx, { cursor: p1.next_cursor.cursor }) as {
-            pages: Array<{ slug: string; title: string }>;
-            has_more: boolean;
-          };
-          expect(p2.pages.map(p => p.slug)).toEqual(['people/after-mega-tie']);
-          expect(p2.has_more).toBe(false);
-        } finally {
-          await tieEngine.disconnect();
-        }
-      }, 60_000);
     });
   });
 }
+
+describe('#12126 federated delta >50-source tie group (pglite)', () => {
+  let tieEngine: PGLiteEngine;
+  const allSources = ['default'];
+
+  beforeAll(async () => {
+    tieEngine = new PGLiteEngine();
+    await tieEngine.connect({});
+    await tieEngine.initSchema();
+    for (let i = 1; i <= 51; i++) {
+      const id = `fed-${String(i).padStart(2, '0')}`;
+      allSources.push(id);
+      await tieEngine.executeRaw(
+        `INSERT INTO sources (id, name, local_path, config) VALUES ($1, $1, $2, '{"federated": true}'::jsonb)`,
+        [id, `/tmp/${id}`],
+      );
+    }
+    for (const src of allSources) {
+      await tieEngine.putPage('people/mega-tie', {
+        type: 'person',
+        title: `Mega Tie ${src}`,
+        compiled_truth: `Body for ${src}.`,
+        frontmatter: {},
+      }, { sourceId: src });
+    }
+    await tieEngine.putPage('people/after-mega-tie', {
+      type: 'person',
+      title: 'After Mega Tie',
+      compiled_truth: 'Later page.',
+      frontmatter: {},
+    }, { sourceId: 'fed-51' });
+    await tieEngine.executeRaw("UPDATE pages SET updated_at = '2026-12-10T00:00:00.123456Z' WHERE slug = 'people/mega-tie'");
+    await tieEngine.executeRaw("UPDATE pages SET updated_at = '2026-12-10T00:00:01.000000Z' WHERE slug = 'people/after-mega-tie'");
+  }, 60_000);
+
+  afterAll(async () => {
+    await tieEngine.disconnect();
+  }, 30_000);
+
+  test('delivers full >50-source same-(updated_at, slug) tie group without dropping peers', async () => {
+    const delta = operationsByName['delta']!;
+    const tieCtx: OperationContext = {
+      engine: tieEngine,
+      config: {} as never,
+      logger: noopLogger,
+      dryRun: false,
+      remote: false,
+      sourceId: 'default',
+      localFederatedSourceIds: allSources,
+    };
+    const p1 = await delta.handler(tieCtx, { since: '2026-12-09T00:00:00Z' }) as {
+      pages: Array<{ slug: string; title: string }>;
+      has_more: boolean;
+      next_cursor: { cursor: string };
+    };
+    expect(p1.pages.filter(p => p.slug === 'people/mega-tie').length).toBe(52);
+    expect(p1.has_more).toBe(true);
+
+    const p2 = await delta.handler(tieCtx, { cursor: p1.next_cursor.cursor }) as {
+      pages: Array<{ slug: string; title: string }>;
+      has_more: boolean;
+    };
+    expect(p2.pages.map(p => p.slug)).toEqual(['people/after-mega-tie']);
+    expect(p2.has_more).toBe(false);
+  });
+});
