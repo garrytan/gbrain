@@ -320,7 +320,7 @@ if (process.env.DATABASE_URL) {
         [
           'bun',
           '-e',
-          "import { PGLiteEngine } from './src/core/pglite-engine.ts'; import { runMigrateEngine } from './src/commands/migrate-engine.ts'; const src = new PGLiteEngine(); await src.connect({ engine: 'pglite' }); await src.initSchema(); try { await runMigrateEngine(src, ['--to', 'postgres']); } catch (e) { console.error(String(e?.reason ?? e?.message ?? e)); process.exit(1); } finally { await src.disconnect(); }",
+          "import { createEngine } from './src/core/engine-factory.ts'; import { runMigrateEngine } from './src/commands/migrate-engine.ts'; const src = await createEngine({ engine: 'pglite' }); await src.connect({ engine: 'pglite' }); await src.initSchema(); try { await runMigrateEngine(src, ['--to', 'postgres']); } catch (e) { console.error(String(e?.reason ?? e?.message ?? e)); process.exit(1); } finally { await src.disconnect(); }",
         ],
         { cwd: join(import.meta.dir, '..'), env: bridgeEnv, stdout: 'pipe', stderr: 'pipe' },
       );

@@ -719,7 +719,11 @@ export async function connectEngineForServe(hooks: EngineConnectHooks, opts: Eng
   try {
     // Engine graduation: a fenced target or a cut-over source refuses every connect but the run's own.
     await (await import('./persistence/graduation-custody.ts')).gateGraduationConnect(guarded ?? engine);
-    if (config.engine === 'postgres') await assertNotForeignDatabase(guarded ?? engine);
+    switch (config.engine) {
+      case 'postgres': await assertNotForeignDatabase(guarded ?? engine); break;
+      case 'pglite': case 'rust': break;
+      default: { const unreachable: never = config.engine; void unreachable; }
+    }
     if (!probeOnly && opts.oneShotRead) {
       const snapshot = openRequestConfigSnapshot(engine);
       startupSnapshots.set(engine, snapshot);
