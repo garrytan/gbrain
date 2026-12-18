@@ -218,6 +218,10 @@
         "name": "graduation_interrupted"
       },
       {
+        "category": "ops",
+        "name": "mount_path_boundary"
+      },
+      {
         "category": "meta",
         "name": "default_source_local_path"
       },

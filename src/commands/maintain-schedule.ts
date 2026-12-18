@@ -37,7 +37,7 @@ import { getCliOptions } from '../core/cli-options.ts';
 
 export const SCHEDULE_INTERVAL_HOURS = 6;
 /** What the job runs: one unattended upkeep run, recorded with runner `schedule`. */
-export const SCHEDULED_RUN_ARGS: readonly string[] = ['maintain', '--unattended', '--runner', 'schedule'];
+export const SCHEDULED_RUN_ARGS: readonly string[] = ['--brain', 'host', 'maintain', '--unattended', '--runner', 'schedule'];
 
 export type ScheduleTarget = 'macos' | 'linux-systemd' | 'linux-cron' | 'container' | 'windows';
 

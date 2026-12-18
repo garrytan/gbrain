@@ -1,6 +1,0 @@
-**Concurrent action-ledger retries now replay cleanly instead of failing with idempotency conflicts, and date persistence stays invariant across non-UTC session timezones.**
-
-### Fixed
-- **Action-ledger concurrent idempotency replay (#12473)** — `logAction` now retries once on write-journal idempotency conflicts and terminal status-transition races when `request_id` matches, waiting briefly via `waitForWrite` for an in-flight admission so overlapping identical `log_action` and `policy_reserve` settle calls replay cleanly while conflicting payloads still fail closed with `idempotency_conflict`. Contributed by @DaCal90.
-- **Registered `effective_date` backfill timezone handling (#12465)** — `effectiveDateBackfill` now loads `brain.timezone` once per backfill run via `runCache`, passes it to `computeEffectiveDate`, and persists the full UTC ISO timestamp instead of a truncated `YYYY-MM-DD` string, matching `importFromContent` under non-UTC Postgres and host timezones. Contributed by @DaCal90.
-- **UTC midnight invariant for `expireFactAtDate` (#11992)** — `expireFactAtDate` now writes `valid_until = ($1::date::timestamp AT TIME ZONE 'UTC')` so expired facts always anchor at UTC midnight regardless of the Postgres session timezone. Contributed by @DaCal90.

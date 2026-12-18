@@ -20,10 +20,12 @@ gbrain doctor --only transcript_archive_freshness      # is it keeping up?
 
 ## On by default
 
-`transcripts.archive.enabled` decides. Set to on or off, it always wins. Unset, it is on when the brain is personal
-(`brain.audience personal`, or an undeclared brain the audience heuristic reads as personal; see
+`transcripts.archive.enabled` decides. Set to on or off, it always wins. Unset, it is on when the personal host brain is active
+(`brain.audience personal`, or an undeclared host brain the audience heuristic reads as personal; see
 [ambient writeback](ambient-writeback.md#who-gets-asked-and-who-is-never-asked)) and off on a shared or unknown brain,
-which is only offered it. It is always off on a thin client and for a remote caller: the archive reads the harness
+which is only offered it. Mounted (non-`host`) brains — and invocations whose active brain cannot be resolved safely —
+keep archiving off by default even if `brain.audience` is `personal`, unless explicitly enabled with
+`gbrain --brain <id> transcripts archive on`. It is always off on a thin client and for a remote caller: the archive reads the harness
 sessions of the brain host's own machine. If the setting cannot be read, it counts as off.
 
 `gbrain init` and `gbrain setup <harness>` state the archive in their first-run settings, and an existing personal
