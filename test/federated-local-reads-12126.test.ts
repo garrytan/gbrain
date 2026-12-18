@@ -848,17 +848,17 @@ for (const backend of testBackends()) {
             visibility: 'world',
             notability: 'high',
             source: 'test',
-            source_session: 'sess-cursor-isolation-12126',
+            source_session: 's-cur-1',
           }, { source_id: 'fa' });
           const recentIso = new Date(Date.now() - 5_000).toISOString();
           await engine.executeRaw('UPDATE facts SET created_at = $1 WHERE id = $2', [recentIso, faFact.id]);
 
           await withEnv({ GBRAIN_HOME: home, GBRAIN_SOURCE: undefined }, async () => {
             // Pinned default run writes default.json at tStart (~now)
-            await captureStdout(() => runRecall(engine, ['--source', 'default', '--since-last-run', '--session', 'sess-cursor-isolation-12126', '--json']));
+            await captureStdout(() => runRecall(engine, ['--source', 'default', '--since-last-run', '--session', 's-cur-1', '--json']));
 
             // Unqualified federated run reads its own namespaced cursor and must see the fa fact
-            const fedRaw = await captureStdout(() => runRecall(engine, ['--since-last-run', '--session', 'sess-cursor-isolation-12126', '--json']));
+            const fedRaw = await captureStdout(() => runRecall(engine, ['--since-last-run', '--session', 's-cur-1', '--json']));
             const fed = JSON.parse(fedRaw) as { facts: Array<{ fact: string; source_id: string }> };
             expect(fed.facts.some(f => f.source_id === 'fa' && f.fact.includes('Unseen federated fact created before pinned default run'))).toBe(true);
           });
@@ -879,7 +879,7 @@ for (const backend of testBackends()) {
             visibility: 'world',
             notability: 'high',
             source: 'test',
-            source_session: 'sess-upgrade-continuity-12126',
+            source_session: 's-upg-2',
           }, { source_id: 'fa' });
           await engine.executeRaw('UPDATE facts SET created_at = $1 WHERE id = $2', [twoDaysAgo.toISOString(), olderFact.id]);
 
@@ -887,7 +887,7 @@ for (const backend of testBackends()) {
             const { writeCursor } = await import('../src/core/recall-cursor-state.ts');
             writeCursor('default', threeDaysAgo, 'briefing');
 
-            const fedRaw = await captureStdout(() => runRecall(engine, ['--since-last-run', '--session', 'sess-upgrade-continuity-12126', '--json']));
+            const fedRaw = await captureStdout(() => runRecall(engine, ['--since-last-run', '--session', 's-upg-2', '--json']));
             const fed = JSON.parse(fedRaw) as { facts: Array<{ fact: string; source_id: string }> };
             expect(fed.facts.some(f => f.source_id === 'fa' && f.fact.includes('Two-day-old federated fact preserved across upgrade'))).toBe(true);
           });
@@ -912,18 +912,18 @@ for (const backend of testBackends()) {
             visibility: 'world',
             notability: 'high',
             source: 'test',
-            source_session: 'sess-dotfile-cursor-12126',
+            source_session: 's-dot-3',
           }, { source_id: 'fa' });
           await engine.executeRaw('UPDATE facts SET created_at = $1 WHERE id = $2', [new Date(Date.now() - 5_000).toISOString(), faDotFact.id]);
 
           await withEnv({ GBRAIN_HOME: dotHome, GBRAIN_SOURCE: undefined }, async () => {
             process.chdir(dotDir);
             try {
-              await captureStdout(() => runRecall(engine, ['--since-last-run', '--session', 'sess-dotfile-cursor-12126', '--json']));
+              await captureStdout(() => runRecall(engine, ['--since-last-run', '--session', 's-dot-3', '--json']));
             } finally {
               process.chdir(prevCwd);
             }
-            const fedRaw = await captureStdout(() => runRecall(engine, ['--since-last-run', '--session', 'sess-dotfile-cursor-12126', '--json']));
+            const fedRaw = await captureStdout(() => runRecall(engine, ['--since-last-run', '--session', 's-dot-3', '--json']));
             const fed = JSON.parse(fedRaw) as { facts: Array<{ fact: string; source_id: string }> };
             expect(fed.facts.some(f => f.source_id === 'fa' && f.fact.includes('Unseen federated fact created before dotfile-pinned default run'))).toBe(true);
           });
@@ -1017,6 +1017,8 @@ for (const backend of testBackends()) {
             expect(byCursor.facts).toEqual([]);
             expect(byCursor.total).toBe(0);
             expect(byCursor.ambiguous_entity?.candidates.map(c => c.source_id).sort()).toEqual(['default', 'fa']);
+            const { readRecallCursor } = await import('../src/core/recall-cursor-state.ts');
+            expect(readRecallCursor('default.fed', 'briefing')).toBeNull();
 
             // 4. Explicit --source narrows to one namesake without ambiguity
             const narrowed = JSON.parse(await captureStdout(() => runRecall(engine, ['Sam Namesake', '--source', 'fa', '--json']))) as {
