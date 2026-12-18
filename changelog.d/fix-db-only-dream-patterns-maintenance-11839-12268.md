@@ -1,0 +1,5 @@
+**Allow database-only and connector brains without a local checkout to run Dream patterns and managed maintenance cleanly without hitting a Catch-22 failure.**
+
+### Fixed
+- **Database-only Dream patterns pass (#12268)** — Threaded nullable `brainDir` through `runCycle`, `runPhasePatterns`, `runPatternsPass`, and `retryPendingAppends`, mirroring `synthesize.ts`'s `no_brain_dir` guard for checkout-backed sources while skipping unmanaged `reverseWriteRefs` when no local checkout exists. Reported by @joemenzia-et.
+- **Managed maintenance preflight for unbound database-only sources (#11839)** — Stopped `maintenancePreflight` from requiring a canonical worktree owner solely because `--dir` was passed for a source with neither a binding nor a configured checkout path, and extended `validateMaintenance` and `prepareMaintenanceMutation` to refuse `source_changed` when either a `connector_database` or `no_repo_configured` source gains a worktree binding after preflight while preserving every managed-checkout owner and root confinement check. Reported by @bucketphobia; contributed by @Masashi-Ono0611 (supersedes #11842).
