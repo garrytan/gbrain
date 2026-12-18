@@ -4,10 +4,14 @@
  * --supersessions, --since-last-run, bare). Keeps single-source reads on the
  * direct fast path and matches the `recall` operation's federated scope.
  */
-import { createHash } from 'node:crypto';
 import { clampSearchLimit, MAX_SEARCH_LIMIT, type BrainEngine, type FactRow } from '../core/engine.ts';
 import { rethrowCapabilityRefusal } from '../core/engine-capability-refusal.ts';
-import type { RecallCursor } from '../core/recall-cursor-state.ts';
+import {
+  readRecallCursor,
+  readUnpinnedRecallCursor,
+  type CursorVariant,
+  type RecallCursor,
+} from '../core/recall-cursor-state.ts';
 import { resolveEntitySlug, resolveEntitySlugWithSource } from '../core/entities/resolve.ts';
 import { localFederatedSourceIds, resolveSourceWithTier } from '../core/source-resolver.ts';
 import type { ParsedFlags, RecallRouting } from './recall.ts';
@@ -262,14 +266,27 @@ export async function countUnconsolidatedFederated(engine: BrainEngine, sourceId
 }
 
 /**
- * Namespace `--since-last-run` / `--watch` cursor files by the resolved source set
- * so a pinned single-source run (`--source default`) never advances an unqualified
- * federated feed's checkpoint (or vice versa). Single-source runs keep `sourceId`.
+ * Stable cursor key for `--since-last-run` / `--watch`: multi-source federated
+ * runs use `${sourceId}.fed` (no membership hash, so adding/archiving a source
+ * never resets saved recall history), keeping pinned single-source runs isolated.
  */
 export function recallCursorKey(sourceId: string, sourceIds: readonly string[]): string {
-  if (sourceIds.length <= 1) return sourceId;
-  const sorted = [...new Set(sourceIds)].sort();
-  if (sorted.length <= 1) return sourceId;
-  const hash = createHash('sha256').update(sorted.join('\0')).digest('hex').slice(0, 12);
-  return `${sourceId}.fed-${hash}`;
+  const unique = new Set(sourceIds);
+  return unique.size > 1 ? `${sourceId}.fed` : sourceId;
+}
+
+/**
+ * Read the cursor for a local recall scope. On first federated run after upgrade
+ * (`${sourceId}.fed` absent), falls back read-only to legacy `${sourceId}` once
+ * unless that file was written by an explicitly pinned single-source run.
+ */
+export function readFederatedRecallCursor(
+  sourceId: string,
+  sourceIds: readonly string[],
+  variant: CursorVariant,
+): RecallCursor | null {
+  const key = recallCursorKey(sourceId, sourceIds);
+  const existing = readRecallCursor(key, variant);
+  if (existing || key === sourceId) return existing;
+  return readUnpinnedRecallCursor(sourceId, variant);
 }

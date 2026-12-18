@@ -833,10 +833,10 @@ for (const backend of testBackends()) {
         }
       });
 
-      test('pinned recall --source default --since-last-run never advances the federated feed checkpoint', async () => {
+      test('pinned recall --source default --since-last-run never advances the federated feed checkpoint, while pre-upgrade default.json is preserved', async () => {
         expect(recallCursorKey('default', ['default'])).toBe('default');
-        expect(recallCursorKey('default', ['default', 'fa'])).not.toBe('default');
-        expect(recallCursorKey('default', ['fa', 'default'])).toBe(recallCursorKey('default', ['default', 'fa']));
+        expect(recallCursorKey('default', ['default', 'fa'])).toBe('default.fed');
+        expect(recallCursorKey('default', ['default', 'fa', 'fb'])).toBe('default.fed');
 
         const home = mkdtempSync(join(tmpdir(), 'gbrain-recall-cursor-12126-'));
         try {
@@ -864,13 +864,41 @@ for (const backend of testBackends()) {
         } finally {
           rmSync(home, { recursive: true, force: true });
         }
-      });
 
+        // Upgrade continuity: a pre-upgrade default.json (no pinned flag) from 3 days ago
+        // must be adopted read-only by the first federated run so 2-day-old facts are delivered.
+        const upgradeHome = mkdtempSync(join(tmpdir(), 'gbrain-recall-upgrade-12126-'));
+        try {
+          const threeDaysAgo = new Date(Date.now() - 3 * 24 * 60 * 60 * 1000);
+          const twoDaysAgo = new Date(Date.now() - 2 * 24 * 60 * 60 * 1000);
+          const olderFact = await engine.insertFact({
+            fact: 'Two-day-old federated fact preserved across upgrade',
+            kind: 'fact',
+            entity_slug: 'people/ada-probe',
+            visibility: 'world',
+            notability: 'high',
+            source: 'test',
+            source_session: 'sess-upgrade-continuity-12126',
+          }, { source_id: 'fa' });
+          await engine.executeRaw('UPDATE facts SET created_at = $1 WHERE id = $2', [twoDaysAgo.toISOString(), olderFact.id]);
+
+          await withEnv({ GBRAIN_HOME: upgradeHome, GBRAIN_SOURCE: undefined }, async () => {
+            const { writeCursor } = await import('../src/core/recall-cursor-state.ts');
+            writeCursor('default', threeDaysAgo, 'briefing');
+
+            const fedRaw = await captureStdout(() => runRecall(engine, ['--since-last-run', '--session', 'sess-upgrade-continuity-12126', '--json']));
+            const fed = JSON.parse(fedRaw) as { facts: Array<{ fact: string; source_id: string }> };
+            expect(fed.facts.some(f => f.source_id === 'fa' && f.fact.includes('Two-day-old federated fact preserved across upgrade'))).toBe(true);
+          });
+        } finally {
+          rmSync(upgradeHome, { recursive: true, force: true });
+        }
+      });
     });
   });
 }
 
-describe('#12126 federated delta >50-source tie group (pglite)', () => {
+if (testBackends().includes('pglite')) describe('#12126 federated delta >50-source tie group (pglite)', () => {
   let tieEngine: PGLiteEngine;
   const allSources = ['default'];
 
