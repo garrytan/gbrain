@@ -532,7 +532,7 @@ impl Store {
         });
         rows.sort_by_key(|r| (r.created_at_us, r.id));
         let mut out = Vec::new();
-        let mut withdrawals = crate::trust::withdrawals::LedgerCache::default();
+        let mut withdrawals = crate::facts::WithdrawalCache::default();
         for record in rows {
             if out.len() == 1000 {
                 break;
@@ -554,10 +554,10 @@ impl Store {
                 || crate::facts::hidden_by_deleted_page(&*read, &old)?
                 || crate::facts::hidden_by_quarantine(&*read, &new)?
                 || crate::facts::hidden_by_quarantine(&*read, &old)?
-                || crate::facts::hidden_by_rederive(&*read, &new)?
-                || crate::facts::hidden_by_rederive(&*read, &old)?
-                || crate::facts::hidden_by_withdrawal(&*read, &new, &mut withdrawals)?
-                || crate::facts::hidden_by_withdrawal(&*read, &old, &mut withdrawals)?
+                || crate::facts::hidden_by_rederive_fact(&*read, &new)?
+                || crate::facts::hidden_by_rederive_fact(&*read, &old)?
+                || crate::facts::hidden_by_withdrawal_cached(&*read, &new, &mut withdrawals)?
+                || crate::facts::hidden_by_withdrawal_cached(&*read, &old, &mut withdrawals)?
             {
                 continue;
             }

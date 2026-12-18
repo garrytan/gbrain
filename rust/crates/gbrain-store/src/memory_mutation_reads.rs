@@ -569,28 +569,25 @@ impl Store {
                 None => Ok(false),
             }
         };
-        let check_origin_slug =
-            |slug: &str| -> Result<bool> {
-                if let Some(page) = read_page(&*read, &q.source_id, slug)?
-                    && !check_page(&page)?
-                {
-                    return Ok(false);
-                }
-                if slug.starts_with(crate::facts::MEMBER_PAGE_PREFIX)
-                    && own_member_slug.as_deref() != Some(slug)
-                {
-                    return Ok(false);
-                }
-                let folder_denied = crate::access_rules::folder_rules(&*read, &q.source_id, slug)?
-                    .iter()
-                    .filter(|r| r.covers_derived)
-                    .any(|r| {
-                        let key = format!("{}:{}", q.source_id, r.rule_id);
-                        !policy.is_some_and(|p| p.satisfied_rule_ids.iter().any(|s| s == &key))
-                    });
-                Ok(!(folder_denied
-                    || crate::access_rules::pending_covers(&*read, &q.source_id, slug)?))
-            };
+        let check_origin_slug = |slug: &str| -> Result<bool> {
+            if let Some(page) = read_page(&*read, &q.source_id, slug)?
+                && !check_page(&page)?
+            {
+                return Ok(false);
+            }
+            if slug.starts_with(crate::facts::MEMBER_PAGE_PREFIX)
+                && own_member_slug.as_deref() != Some(slug)
+            {
+                return Ok(false);
+            }
+            let satisfied = policy.map_or(&[][..], |p| p.satisfied_rule_ids.as_slice());
+            Ok(!crate::facts::origin_slug_access_denied(
+                &*read,
+                &q.source_id,
+                slug,
+                satisfied,
+            )?)
+        };
         if let Some(slug) = row.source_markdown_slug.as_deref()
             && !check_origin_slug(slug)?
         {

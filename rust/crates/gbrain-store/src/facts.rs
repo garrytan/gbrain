@@ -1714,7 +1714,38 @@ pub(crate) fn hidden_by_policy(
     }
 }
 
+#[derive(Default)]
+pub(crate) struct WithdrawalCache(crate::trust::withdrawals::LedgerCache);
+
+pub(crate) fn hidden_by_withdrawal_cached(
+    read: &dyn KvRead,
+    row: &FactRecord,
+    cache: &mut WithdrawalCache,
+) -> Result<bool> {
+    hidden_by_withdrawal(read, row, &mut cache.0)
+}
+
 pub(crate) use crate::generations::fact_hidden_by_rederive as hidden_by_rederive;
+
+pub(crate) fn hidden_by_rederive_fact(read: &dyn KvRead, row: &FactRecord) -> Result<bool> {
+    hidden_by_rederive(read, row)
+}
+
+pub(crate) fn origin_slug_access_denied(
+    read: &dyn KvRead,
+    source_id: &str,
+    slug: &str,
+    satisfied_rule_ids: &[String],
+) -> Result<bool> {
+    let folder_denied = crate::access_rules::folder_rules(read, source_id, slug)?
+        .iter()
+        .filter(|r| r.covers_derived)
+        .any(|r| {
+            let key = format!("{source_id}:{}", r.rule_id);
+            !satisfied_rule_ids.iter().any(|s| s == &key)
+        });
+    Ok(folder_denied || crate::access_rules::pending_covers(read, source_id, slug)?)
+}
 
 /// `quarantinedProjectionHiddenSql('facts')`: any live holding, provenance-slug, or
 /// `derivation_inputs` origin page carries a `quarantine` key.

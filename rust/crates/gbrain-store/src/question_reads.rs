@@ -8,8 +8,8 @@ use crate::Store;
 use crate::env::iso;
 use crate::error::Result;
 use crate::facts::{
-    FactRecord, entity_rows, hidden_by_deleted_page, hidden_by_quarantine, hidden_by_withdrawal,
-    md5_hex, ranked_time, source_rows,
+    FactRecord, entity_rows, hidden_by_deleted_page, hidden_by_quarantine, md5_hex, ranked_time,
+    source_rows,
 };
 use crate::kv::KvRead;
 use crate::pages::{PageRecord, read_page};
@@ -54,7 +54,7 @@ fn evidence_fact(
     read: &dyn KvRead,
     f: &FactRecord,
     now: i64,
-    withdrawals: &mut crate::trust::withdrawals::LedgerCache,
+    withdrawals: &mut crate::facts::WithdrawalCache,
 ) -> Result<bool> {
     if f.expired_at_us.is_some()
         || f.superseded_by.is_some()
@@ -65,7 +65,7 @@ fn evidence_fact(
     if hidden_by_deleted_page(read, f)?
         || hidden_by_quarantine(read, f)?
         || crate::facts::hidden_by_rederive(read, f)?
-        || hidden_by_withdrawal(read, f, withdrawals)?
+        || crate::facts::hidden_by_withdrawal_cached(read, f, withdrawals)?
     {
         return Ok(false);
     }
@@ -93,7 +93,7 @@ impl Store {
     ) -> Result<Value> {
         let read = self.read()?;
         let now = self.env.now_micros();
-        let mut withdrawals = crate::trust::withdrawals::LedgerCache::default();
+        let mut withdrawals = crate::facts::WithdrawalCache::default();
         let entities: BTreeSet<&str> = entity_slugs.iter().map(String::as_str).collect();
         let mut rows = Vec::new();
         for entity in entities {

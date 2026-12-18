@@ -365,7 +365,7 @@ impl Store {
         let read = self.read()?;
         let mut out = Vec::new();
         let mut owner_only = OwnerOnlyCache::default();
-        let mut withdrawals = crate::trust::withdrawals::LedgerCache::default();
+        let mut withdrawals = crate::facts::WithdrawalCache::default();
         for fact in facts_of(&*read, ids)? {
             let target_ok = match fact.entity_slug.as_deref() {
                 None => false,
@@ -394,8 +394,8 @@ impl Store {
             };
             if crate::facts::hidden_by_deleted_page(&*read, &fact)?
                 || crate::facts::hidden_by_quarantine(&*read, &fact)?
-                || crate::facts::hidden_by_rederive(&*read, &fact)?
-                || crate::facts::hidden_by_withdrawal(&*read, &fact, &mut withdrawals)?
+                || crate::facts::hidden_by_rederive_fact(&*read, &fact)?
+                || crate::facts::hidden_by_withdrawal_cached(&*read, &fact, &mut withdrawals)?
                 || is_readers_sourced_fact(&*read, &fact)?
                 || !target_ok
             {
