@@ -932,6 +932,10 @@ function removeCredentialWiring(repoPath: string): boolean {
 function cronLabel(sourceId: string): string {
   return `com.gbrain.brain-pull.${sourceId.replace(/[^A-Za-z0-9._-]/g, '_')}`;
 }
+/** This source's crontab line ends with its marker; a source whose id this one prefixes (`notes`, `notes-archive`) is another line. */
+function isPullCronLine(line: string, sourceId: string): boolean {
+  return line.trimEnd().endsWith(`# ${cronLabel(sourceId)}`);
+}
 function cronWrapperPath(sourceId: string): string {
   return join(gbrainHome(), `brain-pull-${sourceId.replace(/[^A-Za-z0-9._-]/g, '_')}.sh`);
 }
@@ -982,7 +986,7 @@ export function durabilityJobStatus(
   } else if (binaryOnPath('crontab')) {
     try {
       const tab = execSync('crontab -l 2>/dev/null', { encoding: 'utf-8', env: process.env });
-      if (tab.includes(cronLabel(sourceId))) {
+      if (tab.split('\n').some(l => isPullCronLine(l, sourceId))) {
         kind = 'crontab';
         live = true; // the line exists; cron itself is the OS's liveness domain
       }
@@ -1083,7 +1087,7 @@ export function installDurabilityCron(
   // test fakes) invisible (the workspace-push.ts / status.ts precedent).
   let existingCron = '';
   try { existingCron = execSync('crontab -l 2>/dev/null', { encoding: 'utf-8', env: process.env }); } catch { /* none */ }
-  const kept = existingCron.split('\n').filter(l => l && !l.includes(marker));
+  const kept = existingCron.split('\n').filter(l => l && !isPullCronLine(l, sourceId));
   const next = [...kept, cronLine, ''].join('\n');
   try {
     execSync('crontab -', { input: next, stdio: ['pipe', 'ignore', 'ignore'], env: process.env });
@@ -1102,11 +1106,10 @@ function removeDurabilityCron(sourceId: string): boolean {
       rmSync(plistPath); removed = true;
     }
   } else {
-    const marker = `# ${cronLabel(sourceId)}`;
     try {
       const cur = execSync('crontab -l 2>/dev/null', { encoding: 'utf-8' });
-      if (cur.includes(marker)) {
-        const next = cur.split('\n').filter(l => l && !l.includes(marker)).join('\n') + '\n';
+      if (cur.split('\n').some(l => isPullCronLine(l, sourceId))) {
+        const next = cur.split('\n').filter(l => l && !isPullCronLine(l, sourceId)).join('\n') + '\n';
         execSync('crontab -', { input: next, stdio: ['pipe', 'ignore', 'ignore'] });
         removed = true;
       }
