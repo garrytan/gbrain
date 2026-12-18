@@ -29,7 +29,7 @@ import { assertManagedFilesystemWrite, hasFilesystemPublication, managedFilesyst
  */
 
 import {
-  existsSync, readFileSync, writeFileSync, mkdirSync, chmodSync, rmSync, statSync, renameSync, appendFileSync, realpathSync, readdirSync, openSync, readSync, closeSync,
+  existsSync, readFileSync, writeFileSync, mkdirSync, chmodSync, rmSync, statSync, renameSync, appendFileSync, realpathSync, readdirSync, openSync, readSync, closeSync, copyFileSync,
 } from 'fs';
 import { join, dirname, relative, isAbsolute, sep } from 'path';
 import { execFileSync, execSync } from './spawn.ts';
@@ -598,8 +598,8 @@ function installLocalHook(repoPath: string, dryRun: boolean): { status: StepStat
       writeFileSync(hookPath, script); chmodSync(hookPath, 0o755);
       return { status: 'fixed', detail: `refreshed ${relative(repoPath, hookPath)}` };
     }
-    // Foreign post-commit hook present — back it up, then install ours.
-    if (!dryRun) writeFileSync(hookPath + '.bak', cur);
+    // Foreign post-commit hook present — back it up with its mode (git runs only executable hooks), then install ours.
+    if (!dryRun) copyFileSync(hookPath, hookPath + '.bak');
   }
   if (dryRun) return { status: 'fixed', detail: `would install ${relative(repoPath, hookPath)} (dry-run)` };
   mkdirSync(dir, { recursive: true });
@@ -616,7 +616,8 @@ function uninstallLocalHook(repoPath: string): boolean {
   if (!existsSync(hookPath)) return false;
   if (!readFileSync(hookPath, 'utf-8').includes(HOOK_BANNER)) return false;
   rmSync(hookPath);
-  if (existsSync(hookPath + '.bak')) { writeFileSync(hookPath, readFileSync(hookPath + '.bak')); rmSync(hookPath + '.bak'); }
+  // A rename keeps the backed-up hook's mode; a fresh write would leave it non-executable, which git skips.
+  if (existsSync(hookPath + '.bak')) renameSync(hookPath + '.bak', hookPath);
   return true;
 }
 
