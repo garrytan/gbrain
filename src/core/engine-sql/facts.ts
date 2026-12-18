@@ -29,7 +29,7 @@ import type { SqlExecutor } from './executor.ts';
 import type { LegacyUnscopedRead } from './brands.ts';
 import { sqlFragment, trustedSql } from './fragment.ts';
 import { compileRowNormalizer } from './normalize.ts';
-import { deletedPageProjectionHiddenSql, projectionEligibleSql, rederiveHiddenSql } from '../eligibility/sql.ts';
+import { deletedPageProjectionHiddenSql, projectionEligibleSql, rederiveHiddenSql, withdrawnFactHiddenSql } from '../eligibility/sql.ts';
 import { FACT_WITHDRAWAL_STAMP_DEFERRED_SETTING } from '../facts/insert-guard-schema.ts';
 import { privateProvenanceFilterUnderPolicy } from '../search/private-visibility.ts';
 import { factVisibilitySql, onOwnedMemoryPageSql } from '../access/member-facts.ts';
@@ -59,9 +59,11 @@ async function embeddingCast(exec: SqlExecutor, probe: ResolveEmbeddingCast | un
  */
 /** #5575: the read-eligibility predicate for list reads that pass a policy (eligibility/sql.ts); every read hides a deleted page's facts. */
 function eligibilityClause(opts: Pick<FactListOpts, 'eligibility'> | undefined, excludeWithdrawn = false) {
-  return opts?.eligibility || excludeWithdrawn
-    ? sqlFragment` AND ${trustedSql(projectionEligibleSql('facts', 'facts', opts?.eligibility))}`
-    : sqlFragment` AND ${trustedSql(deletedPageProjectionHiddenSql('facts', 'facts'))} AND ${trustedSql(rederiveHiddenSql('facts', 'facts'))}`;
+  if (opts?.eligibility) {
+    return sqlFragment` AND ${trustedSql(projectionEligibleSql('facts', 'facts', opts.eligibility))}`;
+  }
+  const withdrawn = excludeWithdrawn ? sqlFragment` AND ${trustedSql(withdrawnFactHiddenSql('facts'))}` : sqlFragment``;
+  return sqlFragment` AND ${trustedSql(deletedPageProjectionHiddenSql('facts', 'facts'))} AND ${trustedSql(rederiveHiddenSql('facts', 'facts'))}${withdrawn}`;
 }
 
 /** GST-359 C2: a visibility list, widened only to the caller's own member-page private facts (access/member-facts.ts). */

@@ -1817,12 +1817,12 @@ impl FactQuery {
         {
             return Ok(false);
         }
-        let enforce_active = self.eligible || self.active_only;
+        let enforce_withdrawn = self.eligible || self.active_only;
         Ok(!hidden_by_deleted_page(read, row)?
             && !hidden_by_policy(read, row, &self.exclude_private, owner_only)?
             && !hidden_by_rederive(read, row)?
-            && !(enforce_active && hidden_by_quarantine(read, row)?)
-            && !(enforce_active && hidden_by_withdrawal(read, row, withdrawals)?)
+            && !(self.eligible && hidden_by_quarantine(read, row)?)
+            && !(enforce_withdrawn && hidden_by_withdrawal(read, row, withdrawals)?)
             && trust.admits(read, "facts", row.id, row.tier())?)
     }
 

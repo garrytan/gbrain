@@ -391,18 +391,26 @@ for (const backend of testBackends()) {
           fx.unattrWithdrawnText,
         ];
 
-        // 1. Direct engine fact list calls (activeOnly: true without explicit eligibility)
+        // 1. Direct engine fact list calls: without eligibility hides withdrawn/deleted; with eligibility:{} hides quarantined too
+        const localNoElig = await engine.listFactsByEntity(fx.sourceId, 'people/target-example', {
+          activeOnly: true,
+        });
+        const localNoEligText = localNoElig.map((f) => f.fact).join('\n');
+        expect(localNoEligText).toContain(fx.tokens.control);
+        expect(localNoEligText).not.toContain(fx.tokens.withdrawn);
+        expect(localNoEligText).not.toContain(fx.tokens.deletedOrigin);
         const localActive = await engine.listFactsByEntity(fx.sourceId, 'people/target-example', {
           activeOnly: true,
+          eligibility: {},
         });
         const localActiveText = localActive.map((f) => f.fact).join('\n');
         expect(localActiveText).toContain(fx.tokens.control);
         for (const tok of forbiddenAlways) expect(localActiveText).not.toContain(tok);
 
-        // With excludePrivate: true on engine reads, restricted origins are hidden too
+        // With excludePrivate: true + eligibility:{} on engine reads, restricted & quarantined origins are hidden too
         const privateFiltered = await engine.listFactsByEntity(fx.sourceId, 'people/target-example', {
           activeOnly: true,
-          visibility: ['world'], excludePrivate: true,
+          visibility: ['world'], excludePrivate: true, eligibility: {},
         });
         const privateFilteredText = privateFiltered.map((f) => f.fact).join('\n');
         expect(privateFilteredText).toContain(fx.tokens.control);
@@ -412,7 +420,7 @@ for (const backend of testBackends()) {
         // Other engine fact readers: listFactsSince, listFactsKeyset, listFactsBySession
         const sinceRows = await engine.listFactsSince(fx.sourceId, new Date(0), {
           activeOnly: true,
-          visibility: ['world'], excludePrivate: true,
+          visibility: ['world'], excludePrivate: true, eligibility: {},
         });
         const sinceText = sinceRows.map((f) => f.fact).join('\n');
         expect(sinceText).toContain(fx.tokens.control);
@@ -420,7 +428,7 @@ for (const backend of testBackends()) {
 
         const keysetRows = await engine.listFactsKeyset(fx.sourceId, null, {
           activeOnly: true,
-          visibility: ['world'], excludePrivate: true,
+          visibility: ['world'], excludePrivate: true, eligibility: {},
           limit: 50,
         });
         const keysetText = keysetRows.map((f) => f.fact).join('\n');
@@ -429,7 +437,7 @@ for (const backend of testBackends()) {
 
         const sessionRows = await engine.listFactsBySession(fx.sourceId, 'sess-legacy-test', {
           activeOnly: true,
-          visibility: ['world'], excludePrivate: true,
+          visibility: ['world'], excludePrivate: true, eligibility: {},
         });
         const sessionText = sessionRows.map((f) => f.fact).join('\n');
         for (const tok of forbiddenForRemote) expect(sessionText).not.toContain(tok);
@@ -1235,6 +1243,7 @@ for (const backend of testBackends()) {
         const visible = await engine.listFactsByEntity(sourceId, 'people/target-example', {
           activeOnly: true,
           excludePrivate: true,
+          eligibility: {},
         });
         const visTexts = visible.map(f => f.fact);
         expect(visTexts).toContain('PASS3_CONTROL_FACT');
