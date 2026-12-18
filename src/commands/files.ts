@@ -713,7 +713,9 @@ async function mirrorFiles(args: string[]) {
   let prefix: string;
   if (existsSync(markerPath)) {
     const existing = parseYaml(readFileSync(markerPath, 'utf-8'));
-    prefix = sanitizeMirrorPrefix(existing.prefix) || computeMirrorPrefix(dir);
+    const existingPrefix = sanitizeMirrorPrefix(existing.prefix);
+    const isLegacyBasenameMarker = existing.key_version !== '2' && existingPrefix === sanitizeMirrorPrefix(`${basename(resolve(dir))}/`);
+    prefix = isLegacyBasenameMarker ? computeMirrorPrefix(dir) : (existingPrefix || computeMirrorPrefix(dir));
   } else {
     prefix = computeMirrorPrefix(dir);
   }
@@ -846,7 +848,8 @@ async function redirectFiles(args: string[]) {
   let skippedMismatch = 0;
   for (const filePath of files) {
     const relPath = toStorageRelPath(dir, filePath);
-    const statBefore = statSync(filePath);
+    const statBefore = lstatSync(filePath);
+    if (!statBefore.isFile()) continue;
     const localHash = fileHash(filePath);
     const scopedPath = `${prefix}${relPath}`;
 
@@ -885,8 +888,26 @@ async function redirectFiles(args: string[]) {
       continue;
     }
 
-    const statAfter = statSync(filePath);
-    if (statAfter.size !== statBefore.size || statAfter.mtimeMs !== statBefore.mtimeMs) {
+    let statAfter;
+    try {
+      statAfter = lstatSync(filePath);
+    } catch {
+      console.error(`  Skipping ${relPath}: local file disappeared during verification`);
+      skippedMismatch++;
+      continue;
+    }
+    if (!statAfter.isFile()) {
+      console.error(`  Skipping ${relPath}: local file is no longer a regular file — keeping local path untouched`);
+      skippedMismatch++;
+      continue;
+    }
+    if (
+      statAfter.size !== statBefore.size ||
+      statAfter.mtimeMs !== statBefore.mtimeMs ||
+      statAfter.ctimeMs !== statBefore.ctimeMs ||
+      statAfter.ino !== statBefore.ino ||
+      statAfter.dev !== statBefore.dev
+    ) {
       if (fileHash(filePath) !== localHash) {
         console.error(`  Skipping ${relPath}: local file changed during verification — keeping local original`);
         skippedMismatch++;
@@ -991,16 +1012,33 @@ async function restoreFiles(args: string[]) {
     assertManagedFilesystemWrite(redirectPath);
     try {
       const data = await storage.download(storagePath);
-      if (recordedHash.state === 'valid') {
-        const actualHash = createHash('sha256').update(data).digest('hex');
-        if (actualHash !== recordedHash.hex) {
+      const actualHash = createHash('sha256').update(data).digest('hex');
+      if (recordedHash.state === 'valid' && actualHash !== recordedHash.hex) {
+        console.error(
+          `  Failed to restore ${storagePath}: SHA-256 mismatch ` +
+          `(expected sha256:${recordedHash.hex.slice(0, 12)}, got sha256:${actualHash.slice(0, 12)}) — keeping ${redirectPath} intact`,
+        );
+        failed++;
+        continue;
+      }
+      let existingOriginal = null;
+      try {
+        existingOriginal = lstatSync(originalPath);
+      } catch (statErr: unknown) {
+        if ((statErr as NodeJS.ErrnoException)?.code !== 'ENOENT') throw statErr;
+      }
+      if (existingOriginal) {
+        if (!existingOriginal.isFile() || fileHash(originalPath) !== actualHash) {
           console.error(
-            `  Failed to restore ${storagePath}: SHA-256 mismatch ` +
-            `(expected sha256:${recordedHash.hex.slice(0, 12)}, got sha256:${actualHash.slice(0, 12)}) — keeping ${redirectPath} intact`,
+            `  CONFLICT ${originalPath}: local path already exists with different content — refusing to overwrite (keeping ${redirectPath} intact)`,
           );
           failed++;
           continue;
         }
+        assertManagedFilesystemWrite(redirectPath);
+        unlinkSync(redirectPath);
+        restored++;
+        continue;
       }
       atomicWriteFileSync(originalPath, data);
       assertManagedFilesystemWrite(redirectPath);

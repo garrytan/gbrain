@@ -545,6 +545,88 @@ describe('#12499: files mirror/redirect/restore collision isolation & SHA-256 ve
     expect(existsSync(ptrPath)).toBe(true);
   });
 
+  test('restore refuses to overwrite an existing local file with different content even when remote bytes match a stale breadcrumb, while allowing idempotent crash recovery when local bytes match', async () => {
+    const dirA = join(workDir, 'verify-restore-no-clobber-valid-remote');
+    mkdirSync(dirA, { recursive: true });
+    const oldRemoteBytes = makeBytes(46, 1500);
+    const newerLocalBytes = makeBytes(47, 1500);
+    const editedFile = join(dirA, 'edited.pdf');
+    const editedPtr = `${editedFile}.redirect.yaml`;
+    const recoveredFile = join(dirA, 'recovered.pdf');
+    const recoveredPtr = `${recoveredFile}.redirect.yaml`;
+
+    mkdirSync(join(storageDir, 'upload-raw'), { recursive: true });
+    writeFileSync(join(storageDir, 'upload-raw/edited.pdf'), oldRemoteBytes);
+    writeFileSync(join(storageDir, 'upload-raw/recovered.pdf'), oldRemoteBytes);
+
+    // Trigger (a): stale breadcrumb (e.g. upload-raw) beside a newer edited local file.
+    writeFileSync(editedFile, newerLocalBytes);
+    writeFileSync(
+      editedPtr,
+      stringifyYaml({
+        target: 'local://brain-files/upload-raw/edited.pdf',
+        bucket: 'brain-files',
+        storage_path: 'upload-raw/edited.pdf',
+        hash: `sha256:${sha256(oldRemoteBytes)}`,
+      }),
+    );
+
+    // Idempotent crash recovery: local file already matches verified remote bytes.
+    writeFileSync(recoveredFile, oldRemoteBytes);
+    writeFileSync(
+      recoveredPtr,
+      stringifyYaml({
+        target: 'local://brain-files/upload-raw/recovered.pdf',
+        bucket: 'brain-files',
+        storage_path: 'upload-raw/recovered.pdf',
+        hash: `sha256:${sha256(oldRemoteBytes)}`,
+      }),
+    );
+
+    const res = await runFilesCaptured(homeDir, ['restore', dirA]);
+    expect(res.exitCode).toBe(1);
+    expect(res.stderr).toMatch(/CONFLICT.*edited\.pdf/i);
+    // Newer local file and its breadcrumb must both remain untouched.
+    expect(sha256(readFileSync(editedFile))).toBe(sha256(newerLocalBytes));
+    expect(existsSync(editedPtr)).toBe(true);
+    // Matching local file is preserved and its redundant breadcrumb is cleaned up.
+    expect(sha256(readFileSync(recoveredFile))).toBe(sha256(oldRemoteBytes));
+    expect(existsSync(recoveredPtr)).toBe(false);
+  });
+
+  test('mirror upgrades legacy v1 basename-only .supabase markers on same-basename folders to collision-safe prefixes', async () => {
+    const dirA = join(workDir, 'legacy-x', '2023');
+    const dirB = join(workDir, 'legacy-y', '2023');
+    mkdirSync(dirA, { recursive: true });
+    mkdirSync(dirB, { recursive: true });
+    const bytesA = makeBytes(48, 900);
+    const bytesB = makeBytes(49, 900);
+    writeFileSync(join(dirA, 'scan.pdf'), bytesA);
+    writeFileSync(join(dirB, 'scan.pdf'), bytesB);
+
+    // Pre-fix v1 markers without key_version: 2 sharing basename-only prefix '2023/'.
+    const legacyMarker = stringifyYaml({
+      bucket: 'brain-files',
+      prefix: '2023/',
+      mirrored_at: '2026-01-01T00:00:00.000Z',
+    });
+    writeFileSync(join(dirA, '.supabase'), legacyMarker);
+    writeFileSync(join(dirB, '.supabase'), legacyMarker);
+
+    expect((await runFilesCaptured(homeDir, ['mirror', dirA])).exitCode).toBe(0);
+    expect((await runFilesCaptured(homeDir, ['mirror', dirB])).exitCode).toBe(0);
+
+    const markerA = parseYaml(readFileSync(join(dirA, '.supabase'), 'utf-8'));
+    const markerB = parseYaml(readFileSync(join(dirB, '.supabase'), 'utf-8'));
+    expect(markerA.key_version).toBe('2');
+    expect(markerB.key_version).toBe('2');
+    expect(markerA.prefix).not.toBe('2023/');
+    expect(markerB.prefix).not.toBe('2023/');
+    expect(markerA.prefix).not.toBe(markerB.prefix);
+    expect(sha256(readFileSync(join(storageDir, markerA.prefix, 'scan.pdf')))).toBe(sha256(bytesA));
+    expect(sha256(readFileSync(join(storageDir, markerB.prefix, 'scan.pdf')))).toBe(sha256(bytesB));
+  });
+
   test('restore fails closed on malformed recorded hash in .redirect.yaml', async () => {
     const dirA = join(workDir, 'malformed-hash');
     mkdirSync(dirA, { recursive: true });
