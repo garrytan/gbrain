@@ -103,19 +103,28 @@ export function logSubagentHeartbeat(event: Omit<SubagentHeartbeatEvent, 'ts' | 
 }
 
 /**
- * Read back all audit events for a job id from the current + prior week
- * files. Used by `gbrain agent logs <job>`. Returns chronological order.
+ * Read back all audit events for a job id from the week files between the
+ * first event of interest and now. Used by `gbrain agent logs <job>`. Returns
+ * chronological order.
  *
- * `sinceIso` (if present) filters to events with ts >= sinceIso.
+ * `sinceIso` (if present) filters to events with ts >= sinceIso. `fromIso`
+ * (the job's start) names the oldest week file a job's events can sit in.
+ * With neither, the current and prior week are read.
  */
-export function readSubagentAuditForJob(jobId: number, opts: { sinceIso?: string } = {}): SubagentAuditEvent[] {
+export function readSubagentAuditForJob(jobId: number, opts: { sinceIso?: string; fromIso?: string } = {}): SubagentAuditEvent[] {
   const dir = resolveAuditDir();
   if (!fs.existsSync(dir)) return [];
 
-  const now = new Date();
-  const thisWeek = computeSubagentAuditFilename(now);
-  const weekAgo = computeSubagentAuditFilename(new Date(now.getTime() - 7 * 86400000));
-  const candidates = [...new Set([weekAgo, thisWeek])];
+  const now = Date.now();
+  const WEEK = 7 * 86400000;
+  const start = Date.parse(opts.sinceIso ?? opts.fromIso ?? '');
+  // Every week from the start's to the current one: stepping 7 days lands in each ISO week once.
+  const candidates: string[] = [];
+  for (let t = Number.isFinite(start) && start < now - WEEK ? start : now - WEEK; ; t = Math.min(t + WEEK, now)) {
+    const name = computeSubagentAuditFilename(new Date(t));
+    if (!candidates.includes(name)) candidates.push(name);
+    if (t >= now) break;
+  }
 
   const out: SubagentAuditEvent[] = [];
   for (const name of candidates) {
