@@ -31,7 +31,7 @@ pub use ingest::{
     FailedIngestFile, IngestOptions, IngestReport, ParsedDocument, ProseFactOrigin, ProseFactRow,
     extract_wiki_links, ingest_markdown_dir, ingest_markdown_dir_persisted,
     ingest_markdown_dir_with_batch_hook, parse_document, parse_facts_fence,
-    parse_markdown_sections,
+    parse_markdown_sections, redact_legacy_forgotten_rows,
 };
 pub use search::{
     BM25_B, BM25_K1, MatchMode, SearchHit, SearchMeta, SearchMode, SearchRequest, SearchResponse,

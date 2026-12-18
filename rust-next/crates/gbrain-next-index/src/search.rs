@@ -1164,7 +1164,7 @@ pub(crate) fn execute_pinned_search(inp: PinnedSearchInput<'_>) -> Res<SearchRes
         if !hybrid && !has_fact_fences && direct.len() >= eff_limit {
             break;
         }
-        if hybrid && fused.contains_key(&slot) {
+        if hybrid && !has_fact_fences && fused.contains_key(&slot) {
             continue;
         }
         let need = (has_phrases && (!hybrid || idx < phrase_hyd_cap))
@@ -1226,25 +1226,51 @@ pub(crate) fn execute_pinned_search(inp: PinnedSearchInput<'_>) -> Res<SearchRes
             ..Default::default()
         };
         if hybrid {
-            b_rk += 1;
-            p_rk += usize::from(ok_p);
-            let score = W_BODY / (RRF_K + b_rk as f64)
-                + if ok_p {
-                    W_PHRASE / (RRF_K + p_rk as f64)
-                } else {
-                    0.0
-                };
-            fused.insert(
-                slot,
-                Fused {
+            if let Some(prev) = fused.get(&slot) {
+                let prev_ok = prev.signals.exact_phrase_matched;
+                let prev_sc = prev.signals.body_bm25.unwrap_or(f64::NEG_INFINITY);
+                let prev_cid = prev.cid.unwrap_or(u64::MAX);
+                let better = ok_p
+                    .cmp(&prev_ok)
+                    .then_with(|| sc.total_cmp(&prev_sc))
+                    .then_with(|| prev_cid.cmp(&cid))
+                    .is_gt();
+                if !better {
+                    continue;
+                }
+                any_body_scrubbed = true;
+                fused.insert(
                     slot,
-                    cid: Some(cid),
-                    sec,
-                    snippet,
-                    score,
-                    signals,
-                },
-            );
+                    Fused {
+                        slot,
+                        cid: Some(cid),
+                        sec,
+                        snippet,
+                        score: 0.0,
+                        signals,
+                    },
+                );
+            } else {
+                b_rk += 1;
+                p_rk += usize::from(ok_p);
+                let score = W_BODY / (RRF_K + b_rk as f64)
+                    + if ok_p {
+                        W_PHRASE / (RRF_K + p_rk as f64)
+                    } else {
+                        0.0
+                    };
+                fused.insert(
+                    slot,
+                    Fused {
+                        slot,
+                        cid: Some(cid),
+                        sec,
+                        snippet,
+                        score,
+                        signals,
+                    },
+                );
+            }
         } else {
             direct.push(Fused {
                 slot,
@@ -1256,18 +1282,26 @@ pub(crate) fn execute_pinned_search(inp: PinnedSearchInput<'_>) -> Res<SearchRes
             });
         }
     }
-    if any_body_scrubbed {
-        if hybrid {
-            // Re-rank RRF body positions strictly by recomputed post-scrub BM25 score.
-            let mut body_ranked: Vec<(u32, f64, bool)> = fused
+    if hybrid {
+        if any_body_scrubbed {
+            // Re-rank RRF body positions strictly by recomputed post-scrub BM25 score and chunk tie-breaker.
+            let mut body_ranked: Vec<(u32, Option<u64>, f64, bool)> = fused
                 .values()
                 .filter_map(|f| {
-                    Some((f.slot, f.signals.body_bm25?, f.signals.exact_phrase_matched))
+                    Some((
+                        f.slot,
+                        f.cid,
+                        f.signals.body_bm25?,
+                        f.signals.exact_phrase_matched,
+                    ))
                 })
                 .collect();
-            body_ranked.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+            body_ranked.sort_by(|a, b| {
+                b.2.total_cmp(&a.2)
+                    .then_with(|| (a.1, a.0).cmp(&(b.1, b.0)))
+            });
             let mut pr = 0_usize;
-            for (rank, (slot, _, ok_p)) in body_ranked.into_iter().enumerate() {
+            for (rank, (slot, _, _, ok_p)) in body_ranked.into_iter().enumerate() {
                 if let Some(f) = fused.get_mut(&slot) {
                     pr += usize::from(ok_p);
                     f.score = W_BODY / (RRF_K + (rank + 1) as f64)
@@ -1278,14 +1312,16 @@ pub(crate) fn execute_pinned_search(inp: PinnedSearchInput<'_>) -> Res<SearchRes
                         };
                 }
             }
-        } else {
+        }
+    } else {
+        if any_body_scrubbed {
             direct.sort_by(|a, b| {
                 b.score
                     .total_cmp(&a.score)
                     .then_with(|| (a.cid, a.slot).cmp(&(b.cid, b.slot)))
             });
-            direct.truncate(eff_limit);
         }
+        direct.truncate(eff_limit);
     }
     let mut ranked = if hybrid {
         for (i, &(_, slot, sc)) in titles.iter().enumerate() {

@@ -6201,3 +6201,485 @@ fn pass5_b_privacy_hardening_overflow_fences_resurrection_read_scrub_and_deferre
         }
     }
 }
+
+#[test]
+fn pass6_bm25_limit_hybrid_multichunk_legacy_healing_export_links_and_slice() {
+    use gbrain_next_index::SearchMode;
+    use gbrain_next_storage::{FactWithdrawalInput, WriteBatch, WriteOp, fact_fingerprint_v2_hex};
+
+    // 1. Bm25Only MUST honor req.limit even when a global private fact tombstone exists (zero cross-tenant oracle).
+    {
+        let dir = tempdir().unwrap();
+        let brain = Brain::open(dir.path(), OpenOptions::default()).unwrap();
+        let local = brain.local();
+        for i in 0..5 {
+            local
+                .put_page(PutPageRequest::new(
+                    src("notes"),
+                    slug(&format!("pub-{i}")),
+                    format!("Pub {i}"),
+                    format!(
+                        "# Pub {i}
+
+commonbm25token alpha {i}"
+                    ),
+                ))
+                .unwrap();
+        }
+        let mut priv_req = PutPageRequest::new(
+            src("notes"),
+            slug("secret-priv"),
+            "Secret Priv",
+            "# Secret Priv
+
+Private note.",
+        );
+        priv_req.mark_private = true;
+        local.put_page(priv_req).unwrap();
+        local
+            .remember(
+                (&src("notes"), &slug("secret-priv")),
+                "private withdrawn fact for oracle check",
+                "fact",
+                "user_said",
+                "cli",
+                None,
+            )
+            .unwrap();
+        local
+            .forget(
+                &src("notes"),
+                &slug("secret-priv"),
+                "private withdrawn fact for oracle check",
+                "user",
+                None,
+            )
+            .unwrap();
+        let mut bm25_req = SearchRequest::new("commonbm25token", 1);
+        bm25_req.mode = SearchMode::Bm25Only;
+        let res = brain.remote_anonymous().search(&bm25_req).unwrap();
+        assert_eq!(
+            res.hits.len(),
+            1,
+            "Bm25Only with limit=1 must return exactly 1 hit even when global tombstones exist"
+        );
+    }
+
+    // 2. Multi-page & multi-chunk KeylessHybrid + Bm25Only post-scrub re-ranking & best-chunk selection (zero oracle).
+    {
+        let dir = tempdir().unwrap();
+        let brain = Brain::open(dir.path(), OpenOptions::default()).unwrap();
+        let local = brain.local();
+        let pad_a = "filler ".repeat(400);
+        let page_a = format!(
+            "# Page A
+
+## Section One
+
+anchorp6 anchorp6 anchorp6 anchorp6 anchorp6
+
+{pad_a}
+
+## Facts
+<!-- gbrain:facts:begin -->
+| # | Claim | Kind | Confidence | Visibility | Notability | Valid From | Valid Until | Source | Context |
+|---|---|---|---|---|---|---|---|---|---|
+| 1 | secretp6 secretp6 secretp6 secretp6 secretp6 secretp6 | fact | high | public | notable | | | user_said | |
+| 2 | anchorp6 active keep | fact | high | public | notable | | | user_said | |
+<!-- gbrain:facts:end -->
+"
+        );
+        let page_b = "# Page B
+
+anchorp6 anchorp6 anchorp6
+";
+        local
+            .put_page(PutPageRequest::new(
+                src("notes"),
+                slug("page-a"),
+                "Page A",
+                page_a,
+            ))
+            .unwrap();
+        local
+            .put_page(PutPageRequest::new(
+                src("notes"),
+                slug("page-b"),
+                "Page B",
+                page_b,
+            ))
+            .unwrap();
+        let ts = TimestampUs::new(1_765_000_000_000_000).unwrap();
+        // Raw tombstone leaves PAGE_BODIES unscrubbed to exercise read-side scrub + multi-chunk replacement + RRF re-rank.
+        local
+            .commit_batch(&WriteBatch {
+                request_id: RequestId::new("raw-tmb-mc").unwrap(),
+                ops: vec![WriteOp::RecordFactWithdrawals(vec![
+                    FactWithdrawalInput::for_claim(
+                        src("notes"),
+                        Some(slug("page-a")),
+                        "secretp6 secretp6 secretp6 secretp6 secretp6 secretp6",
+                        ts,
+                        SafeText::new("raw").unwrap(),
+                    ),
+                ])],
+            })
+            .unwrap();
+
+        let rmt = brain.remote_anonymous();
+        // KeylessHybrid: querying "anchorp6 secretp6" vs "anchorp6 nonexistentp6xyz" must yield identical top chunk, snippet, bm25, and RRF score.
+        let hyb_secret = rmt
+            .search(&SearchRequest::new("anchorp6 secretp6", 10))
+            .unwrap();
+        let hyb_none = rmt
+            .search(&SearchRequest::new("anchorp6 nonexistentp6xyz", 10))
+            .unwrap();
+        assert_eq!(hyb_secret.hits.len(), 2);
+        assert_eq!(hyb_none.hits.len(), 2);
+        for (a, b) in hyb_secret.hits.iter().zip(hyb_none.hits.iter()) {
+            assert_eq!(a.slug, b.slug);
+            assert_eq!(
+                a.chunk_id, b.chunk_id,
+                "multi-chunk best post-scrub chunk must match"
+            );
+            assert_eq!(a.section_id, b.section_id);
+            assert_eq!(a.snippet, b.snippet);
+            assert_eq!(a.signals.body_bm25, b.signals.body_bm25);
+            assert!((a.score - b.score).abs() < 1e-12);
+        }
+        // Bm25Only with limit=1 must also match identically and honor limit=1.
+        let mut bm_req_secret = SearchRequest::new("anchorp6 secretp6", 1);
+        bm_req_secret.mode = SearchMode::Bm25Only;
+        let mut bm_req_none = SearchRequest::new("anchorp6 nonexistentp6xyz", 1);
+        bm_req_none.mode = SearchMode::Bm25Only;
+        let out_secret = rmt.search(&bm_req_secret).unwrap();
+        let out_none = rmt.search(&bm_req_none).unwrap();
+        assert_eq!(out_secret.hits.len(), 1);
+        assert_eq!(out_none.hits.len(), 1);
+        assert_eq!(out_secret.hits[0].slug, out_none.hits[0].slug);
+        assert_eq!(out_secret.hits[0].chunk_id, out_none.hits[0].chunk_id);
+        assert_eq!(
+            out_secret.hits[0].signals.body_bm25,
+            out_none.hits[0].signals.body_bm25
+        );
+    }
+
+    // 3. Backfilled legacy forgotten: page & raw-tombstoned page MUST NOT deadlock remember, edit_page(Some), add_alias, add_link, or unrelated remove_link; full-body edit_page(None) re-injecting blocked claim MUST fail closed.
+    {
+        let dir = tempdir().unwrap();
+        let brain = Brain::open(dir.path(), OpenOptions::default()).unwrap();
+        let local = brain.local();
+        let body = "# Legacy Heal
+
+Intro prose linking [[keep-link]] and [[drop-prose-link]].
+
+## Facts
+<!-- gbrain:facts:begin -->
+| # | Claim | Kind | Confidence | Visibility | Notability | Valid From | Valid Until | Source | Context |
+|---|---|---|---|---|---|---|---|---|---|
+| 1 | ~~Legacy raw forgotten claim with [[secret-link]]~~ | fact | high | public | notable | | | user_said | forgotten: old |
+| 2 | Active surviving fact | fact | high | public | notable | | | user_said | |
+<!-- gbrain:facts:end -->
+";
+        local
+            .put_page(PutPageRequest::new(
+                src("notes"),
+                slug("heal-me"),
+                "Legacy Heal",
+                body,
+            ))
+            .unwrap();
+        // All 5 mutators succeed and heal the pre-existing legacy forgotten row to hash-only tag!
+        local
+            .remember(
+                (&src("notes"), &slug("heal-me")),
+                "Brand new unrelated fact",
+                "fact",
+                "user_said",
+                "cli",
+                None,
+            )
+            .unwrap();
+        local
+            .edit_page(
+                &src("notes"),
+                &slug("heal-me"),
+                Some("Intro prose"),
+                "Updated intro prose",
+                None,
+            )
+            .unwrap();
+        local
+            .add_alias(&src("notes"), &slug("heal-me"), "Heal Alias", None)
+            .unwrap();
+        local
+            .add_link(
+                &src("notes"),
+                &slug("heal-me"),
+                Some(&src("notes")),
+                &slug("extra-rel"),
+                "mentions",
+                None,
+            )
+            .unwrap();
+        local
+            .remove_link(
+                &src("notes"),
+                &slug("heal-me"),
+                Some(&src("notes")),
+                &slug("drop-prose-link"),
+                "wiki_link",
+                None,
+            )
+            .unwrap();
+        let doc = local.get_page(&src("notes"), &slug("heal-me")).unwrap();
+        assert!(!doc.body.contains("Legacy raw forgotten claim"));
+        assert!(doc.body.contains("Brand new unrelated fact"));
+        assert!(doc.body.contains("Updated intro prose"));
+        assert!(
+            !doc.links
+                .iter()
+                .any(|l| l.to_slug.as_str() == "secret-link"),
+            "healing must also strip wiki_link from healed forgotten row"
+        );
+        // Full-body edit_page(None, ...) trying to re-inject the withdrawn claim MUST still fail closed!
+        let err = local
+            .edit_page(
+                &src("notes"),
+                &slug("heal-me"),
+                None,
+                "# Overwrite
+
+## Facts
+<!-- gbrain:facts:begin -->
+| # | Claim | Kind | Confidence | Visibility | Notability | Valid From | Valid Until | Source | Context |
+|---|---|---|---|---|---|---|---|---|---|
+| 1 | Legacy raw forgotten claim with [[secret-link]] | fact | high | public | notable | | | user_said | |
+<!-- gbrain:facts:end -->
+",
+                None,
+            )
+            .unwrap_err();
+        assert_eq!(err.code(), "fact_withdrawn");
+    }
+
+    // 4. export_dir & get_page MUST NOT leak wiki_links from scrubbed raw-tombstoned fact rows; get_page_slice(Some(section_id)) scrubs; explicit wiki_link preserved on record_fact_withdrawal; interrupted-scrub replay resumes!
+    {
+        let dir = tempdir().unwrap();
+        let brain = Brain::open(dir.path(), OpenOptions::default()).unwrap();
+        let local = brain.local();
+        let body = "# Links Privacy
+
+Prose mentions [[public-peer]].
+
+## Facts
+<!-- gbrain:facts:begin -->
+| # | Claim | Kind | Confidence | Visibility | Notability | Valid From | Valid Until | Source | Context |
+|---|---|---|---|---|---|---|---|---|---|
+| 1 | Met secretly with [[secret-partner]] | fact | high | public | notable | | | user_said | |
+| 2 | Public active fact | fact | high | public | notable | | | user_said | |
+<!-- gbrain:facts:end -->
+";
+        for peer in ["public-peer", "secret-partner", "explicit-wiki-peer"] {
+            local
+                .put_page(PutPageRequest::new(
+                    src("notes"),
+                    slug(peer),
+                    peer,
+                    format!("# {peer}"),
+                ))
+                .unwrap();
+        }
+        local
+            .put_page(PutPageRequest::new(
+                src("notes"),
+                slug("link-leak"),
+                "Links Privacy",
+                body,
+            ))
+            .unwrap();
+        local
+            .add_link(
+                &src("notes"),
+                &slug("link-leak"),
+                Some(&src("notes")),
+                &slug("explicit-wiki-peer"),
+                "wiki_link",
+                None,
+            )
+            .unwrap();
+        let ts = TimestampUs::new(1_765_000_000_000_000).unwrap();
+        let raw_rid = RequestId::new("interrupted-tmb-rid").unwrap();
+        // Simulate interrupted scrub: single-op tombstone anchored under raw_rid, page still unscrubbed in PAGE_BODIES.
+        local
+            .commit_batch(&WriteBatch {
+                request_id: raw_rid.clone(),
+                ops: vec![WriteOp::RecordFactWithdrawal(
+                    FactWithdrawalInput::for_claim(
+                        src("notes"),
+                        Some(slug("link-leak")),
+                        "Met secretly with [[secret-partner]]",
+                        ts,
+                        SafeText::new("audit").unwrap(),
+                    ),
+                )],
+            })
+            .unwrap();
+        // Before scrub resume: read fences on get_page, get_page_slice(Some(sid)), and export_dir MUST hide both plaintext AND secret-partner wiki_link!
+        let rdoc = brain
+            .remote_anonymous()
+            .get_page(&src("notes"), &slug("link-leak"))
+            .unwrap();
+        assert!(!rdoc.body.contains("secret-partner"));
+        assert!(
+            !rdoc
+                .links
+                .iter()
+                .any(|l| l.to_slug.as_str() == "secret-partner"),
+            "get_page().links leaked scrubbed fact wiki_link: {:?}",
+            rdoc.links
+        );
+        assert!(
+            rdoc.links
+                .iter()
+                .any(|l| l.to_slug.as_str() == "explicit-wiki-peer"),
+            "explicit wiki_link must remain intact"
+        );
+        for sid in 0..4_u16 {
+            if let Ok(slc) =
+                brain
+                    .remote_anonymous()
+                    .get_page_slice(&src("notes"), "link-leak", None, Some(sid))
+            {
+                assert!(
+                    !slc.content.contains("secret-partner"),
+                    "get_page_slice(section_id={sid}) leaked tombstoned claim"
+                );
+            }
+        }
+        let exp_dir = tempdir().unwrap();
+        local
+            .export_dir(exp_dir.path(), Some(&src("notes")))
+            .unwrap();
+        let exported = fs::read_to_string(exp_dir.path().join("notes/link-leak.md")).unwrap();
+        assert!(
+            !exported.contains("secret-partner"),
+            "export_dir leaked scrubbed fact wiki_link in gbrain_links frontmatter:
+{exported}"
+        );
+        assert!(exported.contains("explicit-wiki-peer"));
+
+        // Replaying record_fact_withdrawal with the SAME raw_rid MUST resume scrubbing remaining live pages and preserve explicit-wiki-peer!
+        let rec = local
+            .record_fact_withdrawal(
+                &src("notes"),
+                Some(&slug("link-leak")),
+                "Met secretly with [[secret-partner]]",
+                "audit",
+                Some(raw_rid),
+            )
+            .unwrap();
+        assert!(rec.replayed);
+        let after_doc = local.get_page(&src("notes"), &slug("link-leak")).unwrap();
+        assert!(after_doc.body.contains("[withdrawn:"));
+        assert!(!after_doc.body.contains("secret-partner"));
+        assert!(
+            !after_doc
+                .links
+                .iter()
+                .any(|l| l.to_slug.as_str() == "secret-partner")
+        );
+        assert!(
+            after_doc
+                .links
+                .iter()
+                .any(|l| l.to_slug.as_str() == "explicit-wiki-peer")
+        );
+    }
+
+    // 5. import_dir MUST block struck-plaintext resurrection (superseded withdrawn, forgotten purged, same-file withdrawn-tag + superseded plaintext).
+    {
+        let dir = tempdir().unwrap();
+        let brain = Brain::open(dir.path(), OpenOptions::default()).unwrap();
+        let local = brain.local();
+        local
+            .record_fact_withdrawal(
+                &src("imp"),
+                Some(&slug("w-sup")),
+                "withdrawn superseded secret",
+                "user",
+                None,
+            )
+            .unwrap();
+        local
+            .record_fact_purge(
+                &src("imp"),
+                Some(&slug("p-forg")),
+                "purged forgotten secret",
+                None,
+            )
+            .unwrap();
+
+        let md_dir = tempdir().unwrap();
+        fs::write(
+            md_dir.path().join("w-sup.md"),
+            "# WSup
+
+## Facts
+<!-- gbrain:facts:begin -->
+| # | Claim | Kind | Confidence | Visibility | Notability | Valid From | Valid Until | Source | Context |
+|---|---|---|---|---|---|---|---|---|---|
+| 1 | ~~withdrawn superseded secret~~ | fact | high | public | notable | | | user_said | superseded by #2 |
+<!-- gbrain:facts:end -->
+",
+        )
+        .unwrap();
+        fs::write(
+            md_dir.path().join("p-forg.md"),
+            "# PForg
+
+## Facts
+<!-- gbrain:facts:begin -->
+| # | Claim | Kind | Confidence | Visibility | Notability | Valid From | Valid Until | Source | Context |
+|---|---|---|---|---|---|---|---|---|---|
+| 1 | ~~purged forgotten secret~~ | fact | high | public | notable | | | user_said | forgotten: old |
+<!-- gbrain:facts:end -->
+",
+        )
+        .unwrap();
+        let h16 = &fact_fingerprint_v2_hex("same file superseded clash")[..16];
+        fs::write(
+            md_dir.path().join("same-clash.md"),
+            format!(
+                "# SameClash
+
+## Facts
+<!-- gbrain:facts:begin -->
+| # | Claim | Kind | Confidence | Visibility | Notability | Valid From | Valid Until | Source | Context |
+|---|---|---|---|---|---|---|---|---|---|
+| 1 | ~~[withdrawn:{h16}]~~ | fact | high | public | notable | | | user_said | forgotten: user |
+| 2 | ~~same file superseded clash~~ | fact | high | public | notable | | | user_said | superseded by #3 |
+<!-- gbrain:facts:end -->
+"
+            ),
+        )
+        .unwrap();
+
+        let rep = brain
+            .import_dir(
+                md_dir.path(),
+                &IngestOptions::new(src("imp"), SafeText::new("imp-p6").unwrap()),
+            )
+            .unwrap();
+        assert_eq!(rep.extracted_docs, 0);
+        assert_eq!(rep.failed_docs, 3);
+        let by_path: std::collections::HashMap<_, _> = rep
+            .failed_files
+            .iter()
+            .map(|f| (f.path.as_str(), f.reason.as_str()))
+            .collect();
+        assert_eq!(by_path.get("w-sup.md"), Some(&"fact_withdrawn"));
+        assert_eq!(by_path.get("p-forg.md"), Some(&"fact_purged"));
+        assert_eq!(by_path.get("same-clash.md"), Some(&"fact_withdrawn"));
+    }
+}

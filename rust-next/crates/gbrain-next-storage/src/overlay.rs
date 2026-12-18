@@ -272,6 +272,15 @@ impl WriteBatch {
         Ok(())
     }
 
+    /// Validates a single op purely in memory and returns its conservative batch byte budget
+    /// (`max(raw_bytes, encoded_bytes)`) for O(N) batch packing without quadratic re-encoding.
+    pub fn validated_op_budget(op: &WriteOp) -> Res<usize> {
+        let raw = precheck_raw_op_bytes(op)?;
+        let mut hasher = Sha256::new();
+        let (_, enc) = validate_single_op(op, &mut hasher)?;
+        Ok(raw.max(enc))
+    }
+
     pub(crate) fn validate(&self) -> Res<ValidatedBatch<'_>> {
         if self.ops.is_empty() {
             return Err(StorageError::invalid_argument(

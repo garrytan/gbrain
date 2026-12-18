@@ -5169,3 +5169,217 @@ fn t22_ingest_b_privacy_blocking_and_per_batch_compaction() {
     let _ = fs::remove_dir_all(&src_punct);
     let _ = fs::remove_dir_all(&src_conc);
 }
+
+#[test]
+fn t23_pass6_w34_legacy_forgotten_resume_and_deferred_reopen_modes() {
+    use gbrain_next_index::ingest_markdown_dir_with_batch_hook;
+    use gbrain_next_storage::PAGE_BODIES;
+    use redb::ReadableTable;
+
+    // 1. W34 interrupted multi-batch crash-resume & re-import with legacy forgotten: row MUST NOT Conflict and MUST store zero plaintext!
+    let dir = temp_dir("p6-w34-legacy");
+    let src_dir = temp_dir("p6-w34-legacy-src");
+    let (st, idx) = open_pair(&dir, IndexOptions::default());
+    for i in 0..35 {
+        let body = if i == 0 {
+            "# Doc 0
+
+## Facts
+<!-- gbrain:facts:begin -->
+| # | Claim | Kind | Confidence | Visibility | Notability | Valid From | Valid Until | Source | Context |
+|---|---|---|---|---|---|---|---|---|---|
+| 1 | ~~legacy w34 secret claim~~ | fact | high | public | notable | | | user_said | forgotten: user |
+| 2 | doc0 active surviving fact | fact | high | public | notable | | | user_said | |
+<!-- gbrain:facts:end -->
+"
+                .to_owned()
+        } else {
+            format!(
+                "# Doc {i}
+
+w34legacydoc{i} body content
+"
+            )
+        };
+        fs::write(src_dir.join(format!("d{i:03}.md")), body).unwrap();
+    }
+    let opts = IngestOptions::new(ns("w34"), txt("run-legacy-1"));
+    let mut hook_calls = 0_u32;
+    let first_err = ingest_markdown_dir_with_batch_hook(&idx, &src_dir, &opts, |np, nc| {
+        hook_calls += 1;
+        if hook_calls == 1 {
+            // Batch 0 already committed; fail before batch 1 commits to exercise W34 crash-resume!
+            Err(IndexError::invalid_argument(
+                "hook",
+                "simulated crash after batch 0",
+            ))
+        } else {
+            Ok((np, nc))
+        }
+    });
+    assert!(first_err.is_err(), "batch 1 must simulate crash");
+    // Resume with the exact same run_id: batch 0 replays identically without StorageError::Conflict!
+    let resumed = ingest_markdown_dir(&idx, &src_dir, &opts).expect("W34 resume must succeed");
+    assert_eq!(resumed.extracted_docs, 35);
+    assert_eq!(resumed.failed_docs, 0);
+    // Re-import with a fresh run_id also succeeds idempotently!
+    let reimport = ingest_markdown_dir(
+        &idx,
+        &src_dir,
+        &IngestOptions::new(ns("w34"), txt("run-legacy-2")),
+    )
+    .expect("re-import with legacy forgotten row must succeed");
+    assert_eq!(reimport.extracted_docs, 35);
+    assert_eq!(reimport.failed_docs, 0);
+    // Verify zero plaintext of "legacy w34 secret claim" exists in PAGE_BODIES or search.
+    let ro = Builder::new()
+        .set_concurrency_mode(ConcurrencyMode::SingleWriter)
+        .open_read_only(dir.join("store.redb"))
+        .unwrap();
+    let rx = ro.begin_read().unwrap();
+    let pb = rx.open_table(PAGE_BODIES).unwrap();
+    for item in pb.iter().unwrap() {
+        let (_, val) = item.unwrap();
+        let (body, _, _) = gbrain_next_storage::decode_full_body(val.value()).unwrap();
+        assert!(
+            !body.contains("legacy w34 secret claim"),
+            "redacted legacy forgotten plaintext leaked into PAGE_BODIES"
+        );
+    }
+    drop((pb, rx, ro));
+    drop((idx, st));
+    let _ = fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&src_dir);
+
+    // 2. deferred_over_thresh reopen across OpportunisticInline (deadline=Some(0) & None) and Background modes.
+    let defer_dir = temp_dir("p6-deferred-reopen");
+    {
+        let (st, idx) = open_pair(
+            &defer_dir,
+            IndexOptions {
+                compaction_mode: CompactionMode::Defer,
+                compact_chunk_threshold: 2,
+                ..IndexOptions::default()
+            },
+        );
+        for i in 1..=5_u64 {
+            commit_ops(
+                &idx,
+                &format!("def-seed-{i}"),
+                vec![make_page_op(
+                    i,
+                    "def",
+                    &format!("p-{i}"),
+                    &format!("P {i}"),
+                    &format!("deferredreopentoken{i} content"),
+                    pub_policy("def"),
+                    vec![],
+                    None,
+                )],
+            );
+        }
+        assert_eq!(idx.stats().base_epoch, 0);
+        drop((idx, st));
+    }
+    // 2a. Reopen with OpportunisticInline + inline_compact_deadline_ms=Some(0) -> search still succeeds via hydrated deltas.
+    {
+        let (st, idx) = open_pair(
+            &defer_dir,
+            IndexOptions {
+                compaction_mode: CompactionMode::OpportunisticInline,
+                compact_chunk_threshold: 2,
+                inline_compact_deadline_ms: Some(0),
+                ..IndexOptions::default()
+            },
+        );
+        let hits = idx
+            .search(
+                &SearchRequest::new("deferredreopentoken4", 5),
+                &local_scope(),
+            )
+            .unwrap()
+            .hits;
+        assert_eq!(hits.len(), 1);
+        drop((idx, st));
+    }
+    // 2b. Reopen with Background mode -> opens non-blocking and compacts asynchronously to base_epoch > 0.
+    {
+        let bg_dir = temp_dir("p6-deferred-bg");
+        {
+            let (st, idx) = open_pair(
+                &bg_dir,
+                IndexOptions {
+                    compaction_mode: CompactionMode::Defer,
+                    compact_chunk_threshold: 2,
+                    ..IndexOptions::default()
+                },
+            );
+            for i in 1..=5_u64 {
+                commit_ops(
+                    &idx,
+                    &format!("bg-seed-{i}"),
+                    vec![make_page_op(
+                        i,
+                        "def",
+                        &format!("b-{i}"),
+                        &format!("B {i}"),
+                        &format!("bgreopentoken{i} content"),
+                        pub_policy("def"),
+                        vec![],
+                        None,
+                    )],
+                );
+            }
+            drop((idx, st));
+        }
+        let (st, idx) = open_pair(
+            &bg_dir,
+            IndexOptions {
+                compaction_mode: CompactionMode::Background,
+                compact_chunk_threshold: 2,
+                ..IndexOptions::default()
+            },
+        );
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while idx.stats().base_epoch == 0 && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert!(
+            idx.stats().base_epoch > 0,
+            "Background reopen on over-threshold deferred store must compact asynchronously"
+        );
+        let hits = idx
+            .search(&SearchRequest::new("bgreopentoken3", 5), &local_scope())
+            .unwrap()
+            .hits;
+        assert_eq!(hits.len(), 1);
+        drop((idx, st));
+        let _ = fs::remove_dir_all(&bg_dir);
+    }
+    // 2c. Reopen with OpportunisticInline + deadline=None -> compacts synchronously on open to base_epoch > 0.
+    {
+        let (st, idx) = open_pair(
+            &defer_dir,
+            IndexOptions {
+                compaction_mode: CompactionMode::OpportunisticInline,
+                compact_chunk_threshold: 2,
+                inline_compact_deadline_ms: None,
+                ..IndexOptions::default()
+            },
+        );
+        assert!(
+            idx.stats().base_epoch > 0,
+            "OpportunisticInline without deadline must compact synchronously on reopen"
+        );
+        let hits = idx
+            .search(
+                &SearchRequest::new("deferredreopentoken2", 5),
+                &local_scope(),
+            )
+            .unwrap()
+            .hits;
+        assert_eq!(hits.len(), 1);
+        drop((idx, st));
+    }
+    let _ = fs::remove_dir_all(&defer_dir);
+}

@@ -25,12 +25,12 @@ use gbrain_next_index::{
 use gbrain_next_storage::{
     ALIASES, CHUNKS, ChunkWriteInput, CommitReceipt, DEFAULT_MAX_IDEMPOTENCY_KEYS,
     DIRTY_MARKER_FILE_NAME, DurabilityMode, FactBlockKind, FactPurgeInput, FactWithdrawalInput,
-    IndexLogOpKind, IntegritySummary, LINKS, LinkRow, LinkWriteInput, MAX_BATCH_OPS, OpenMode,
-    PAGE_BODIES, PAGE_ID_TO_SLOT, PAGE_META, POISON_MARKER_FILE_NAME, POLICY_SETS, PageMetaRow,
-    PageWriteInput, PolicyKey, STORE_FILE_NAME, Storage, StorageError, StorageHealth,
-    StoreUnreadableReason, WRITER_LIVE_LOCK_FILE_NAME, WriteBatch, WriteOp, decode_full_body,
-    fact_fingerprint_v1_hex, fact_fingerprint_v2_hex, has_any_fact_tombstones,
-    legacy_withdrawn_prefix_16, now_utc_us,
+    IndexLogOpKind, IntegritySummary, LINKS, LinkRow, LinkWriteInput, MAX_BATCH_BYTES,
+    MAX_BATCH_OPS, OpenMode, PAGE_BODIES, PAGE_ID_TO_SLOT, PAGE_META, POISON_MARKER_FILE_NAME,
+    POLICY_SETS, PageMetaRow, PageWriteInput, PolicyKey, STORE_FILE_NAME, Storage, StorageError,
+    StorageHealth, StoreUnreadableReason, WRITER_LIVE_LOCK_FILE_NAME, WriteBatch, WriteOp,
+    check_fact_blocked_tx, decode_full_body, fact_fingerprint_v1_hex, fact_fingerprint_v2_hex,
+    has_any_fact_tombstones, legacy_withdrawn_prefix_16, now_utc_us,
 };
 use redb::{
     Builder, ConcurrencyMode, ReadOnlyDatabase, ReadTransaction, ReadableDatabase, ReadableTable,
@@ -107,6 +107,7 @@ struct UpdateDocOpts {
     preserve_existing_policy: bool,
     skip_if_zero: bool,
     skip_existing_active_fact_block: bool,
+    heal_preexisting_tombstones: bool,
 }
 enum UpdateDocOutcome {
     Committed(PutPageReceipt, u32),
@@ -1703,16 +1704,123 @@ impl BrainInner {
         ))
     }
 
-    fn scrub_body_for_read(&self, src: &Ns, slug: &Sl, body: String) -> Res<String> {
+    fn scrub_body_for_read(&self, src: &Ns, slug: &Sl, body: String) -> Res<(String, bool)> {
         if !body.contains('|') {
-            return Ok(body);
+            return Ok((body, false));
         }
         self.ro(|rx| {
             if !has_any_fact_tombstones(rx)? {
-                return Ok(body);
+                return Ok((body, false));
             }
             let (scrubbed, did) = scrub_blocked_fact_lines(rx, src, slug, &body)?;
-            Ok(if did { scrubbed } else { body })
+            Ok(if did { (scrubbed, true) } else { (body, false) })
+        })
+    }
+
+    fn collect_preexisting_blocked_v2s(
+        &self,
+        src: &Ns,
+        slug: &Sl,
+        body: &str,
+    ) -> Res<HashSet<String>> {
+        if !body.contains("gbrain:facts:begin") {
+            return Ok(HashSet::new());
+        }
+        self.ro(|rx| {
+            if !has_any_fact_tombstones(rx)? {
+                return Ok(HashSet::new());
+            }
+            let mut out = HashSet::new();
+            for row in parse_facts_fence(body, slug) {
+                if (row.active || parse_withdrawn_tag(&row.claim).is_none())
+                    && check_fact_blocked_tx(rx, src, slug, &row.claim)?.is_some()
+                {
+                    out.insert(fact_fingerprint_v2_hex(&row.claim));
+                }
+            }
+            Ok(out)
+        })
+    }
+
+    fn heal_preexisting_tombstoned_rows(
+        &self,
+        src: &Ns,
+        slug: &Sl,
+        body: &str,
+        allowed_v2s: &HashSet<String>,
+    ) -> Res<(String, bool)> {
+        if allowed_v2s.is_empty() || !body.contains("gbrain:facts:begin") {
+            return Ok((body.to_owned(), false));
+        }
+        self.ro(|rx| {
+            let (mut f, mut in_f, mut changed) = (None::<u8>, false, false);
+            let mut out = String::with_capacity(body.len());
+            for line in body.split_inclusive('\n') {
+                let eol = if line.ends_with("\r\n") {
+                    "\r\n"
+                } else if line.ends_with('\n') {
+                    "\n"
+                } else {
+                    ""
+                };
+                let tr = line.trim();
+                if !step_fence(tr, &mut f) && f.is_none() {
+                    if tr.ends_with("gbrain:facts:begin -->") {
+                        in_f = true;
+                        out.push_str(line);
+                        continue;
+                    }
+                    if tr.ends_with("gbrain:facts:end -->") {
+                        in_f = false;
+                        out.push_str(line);
+                        continue;
+                    }
+                    if in_f && tr.len() >= 2 && tr.starts_with('|') && tr.ends_with('|') {
+                        let mut cols: Vec<&str> =
+                            tr[1..tr.len() - 1].split('|').map(str::trim).collect();
+                        if cols.len() >= 10 && cols[0].parse::<u32>().is_ok() {
+                            let claim = match split_struck_claim(cols[1]) {
+                                None => Some(cols[1].trim()),
+                                Some(plain) if parse_withdrawn_tag(plain.trim()).is_none() => {
+                                    Some(plain.trim())
+                                }
+                                Some(_) => None,
+                            };
+                            if let Some(c) = claim {
+                                let v2 = fact_fingerprint_v2_hex(c);
+                                if allowed_v2s.contains(&v2)
+                                    && let Some(hit) = check_fact_blocked_tx(rx, src, slug, c)?
+                                {
+                                    changed = true;
+                                    match hit.kind {
+                                        FactBlockKind::Purged => continue,
+                                        FactBlockKind::Withdrawn => {
+                                            let tag = format!("~~[withdrawn:{}]~~", &v2[..16]);
+                                            cols[1] = &tag;
+                                            let ctx_val = if cols[9].starts_with("forgotten:") {
+                                                cols[9].to_owned()
+                                            } else {
+                                                "forgotten: withdrawn".to_owned()
+                                            };
+                                            cols[9] = &ctx_val;
+                                            out.push('|');
+                                            for col in &cols {
+                                                out.push(' ');
+                                                out.push_str(col);
+                                                out.push_str(" |");
+                                            }
+                                            out.push_str(eol);
+                                            continue;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                out.push_str(line);
+            }
+            Ok((out, changed))
         })
     }
 
@@ -1961,6 +2069,7 @@ impl<T: TrustBoundary> ScopedBrain<T> {
                 preserve_existing_policy,
                 skip_if_zero: false,
                 skip_existing_active_fact_block: false,
+                heal_preexisting_tombstones: true,
             },
             |body, aliases, exp, _| f(body, aliases, exp),
         )? {
@@ -2020,6 +2129,12 @@ impl<T: TrustBoundary> ScopedBrain<T> {
                 .map(to_lin)
                 .filter(|l| !old_w.contains(&lk_in(l)))
                 .partition(|l| vis.contains(&lk_in(l)));
+            let preexisting_blocked = if opts.heal_preexisting_tombstones {
+                self.inner
+                    .collect_preexisting_blocked_v2s(src, slug, &doc.body)?
+            } else {
+                HashSet::new()
+            };
             let (mut body, mut aliases, mut extra_ops) = (doc.body, doc.aliases, Vec::new());
             idem.meta_n = f(&mut body, &mut aliases, &mut exp, &mut extra_ops)?;
             if opts.skip_if_zero && idem.meta_n == 0 {
@@ -2027,6 +2142,17 @@ impl<T: TrustBoundary> ScopedBrain<T> {
                     request_id: idem.orig.unwrap_or_else(|| "noop".into()),
                     epoch: self.inner.check_healthy()?.epoch,
                 });
+            }
+            if opts.heal_preexisting_tombstones && !preexisting_blocked.is_empty() {
+                let (healed, did_heal) = self.inner.heal_preexisting_tombstoned_rows(
+                    src,
+                    slug,
+                    &body,
+                    &preexisting_blocked,
+                )?;
+                if did_heal {
+                    body = healed;
+                }
             }
             exp.extend(hid);
             let mn = idem.meta_n;
@@ -2167,8 +2293,18 @@ impl<T: TrustBoundary> ScopedBrain<T> {
                 new_t,
             ])
         })?;
-        Ok(self
-            .update_doc_locked(src, slug, idem, false, false, |body, _, _| {
+        match self.update_doc_locked_with(
+            src,
+            slug,
+            idem,
+            UpdateDocOpts {
+                fact_gate: false,
+                preserve_existing_policy: false,
+                skip_if_zero: false,
+                skip_existing_active_fact_block: false,
+                heal_preexisting_tombstones: old.is_some(),
+            },
+            |body, _, _, _| {
                 *body = match old {
                     Some(o) if body.matches(o).count() == 1 => body.replacen(o, new_t, 1),
                     Some(o) => {
@@ -2184,8 +2320,11 @@ impl<T: TrustBoundary> ScopedBrain<T> {
                     None => new_t.into(),
                 };
                 Ok(0)
-            })?
-            .0)
+            },
+        )? {
+            UpdateDocOutcome::Committed(r, _) => Ok(r),
+            UpdateDocOutcome::Noop { .. } => unreachable!("skip_if_zero is false"),
+        }
     }
 
     /// `delete_page`.
@@ -2328,7 +2467,18 @@ impl<T: TrustBoundary> ScopedBrain<T> {
     /// `get_page`.
     pub fn get_page(&self, src: &Ns, slug: &Sl) -> Res<PageDocument> {
         let mut doc = self.inner.get_inner(&self.scope(), src, slug)?;
-        doc.body = self.inner.scrub_body_for_read(src, slug, doc.body)?;
+        let raw_body = doc.body.clone();
+        let (scrubbed, did) = self.inner.scrub_body_for_read(src, slug, doc.body)?;
+        doc.body = scrubbed;
+        if did {
+            filter_scrubbed_wiki_links(
+                &mut doc.links,
+                src,
+                &raw_body,
+                &doc.body,
+                doc.meta.effective_date_us,
+            );
+        }
         Ok(doc)
     }
 
@@ -2364,7 +2514,7 @@ impl<T: TrustBoundary> ScopedBrain<T> {
                     Err(e) => return Err(e.into()),
                 };
                 if unchanged {
-                    let content = self.inner.scrub_body_for_read(src, &slug, raw_content)?;
+                    let (content, _) = self.inner.scrub_body_for_read(src, &slug, raw_content)?;
                     let truncated = sp.byte_end - sp.byte_start < meta.body_len;
                     return Ok(PageSlice {
                         total_lines: content.lines().count(),
@@ -2385,7 +2535,7 @@ impl<T: TrustBoundary> ScopedBrain<T> {
                 }
                 Err(e) => return Err(e.into()),
             };
-            let body = self.inner.scrub_body_for_read(src, &slug, raw_body)?;
+            let (body, _) = self.inner.scrub_body_for_read(src, &slug, raw_body)?;
             let lines: Vec<_> = body.lines().collect();
             let total = lines.len();
             let (content, truncated, line_range) = match lr.or(frag) {
@@ -2798,15 +2948,25 @@ impl<T: TrustBoundary> ScopedBrain<T> {
                         ));
                     }
                     if !cur_live && row.forgotten {
-                        let tag = if let Some(hex) = tag_hex {
-                            format!("[withdrawn:{hex}]")
-                        } else {
-                            format!("[withdrawn:{}]", &fact_fingerprint_v2_hex(&row.claim)[..16])
-                        };
-                        let idx = kept_withdrawn.len() + 1;
-                        kept_withdrawn.push(format!(
-                            "| {idx} | ~~{tag}~~ | fact | high | private | notable |  |  |  | forgotten: redacted |"
-                        ));
+                        let is_purged = tag_hex.is_none()
+                            && matches!(
+                                st.check_fact_blocked(src, slug, &row.claim)?,
+                                Some(hit) if hit.kind == FactBlockKind::Purged
+                            );
+                        if !is_purged {
+                            let tag = if let Some(hex) = tag_hex {
+                                format!("[withdrawn:{hex}]")
+                            } else {
+                                format!(
+                                    "[withdrawn:{}]",
+                                    &fact_fingerprint_v2_hex(&row.claim)[..16]
+                                )
+                            };
+                            let idx = kept_withdrawn.len() + 1;
+                            kept_withdrawn.push(format!(
+                                "| {idx} | ~~{tag}~~ | fact | high | private | notable |  |  |  | forgotten: redacted |"
+                            ));
+                        }
                     }
                 }
                 if !cur_live {
@@ -2823,15 +2983,34 @@ impl<T: TrustBoundary> ScopedBrain<T> {
             let cur_was_none = cur.is_none();
             let mut put = if cur_live && let Some(d) = cur {
                 let pol = self.inner.ro(|rx| BrainInner::policy_in_rx(rx, &d.meta))?;
-                let ls = st
-                    .links_from(d.meta.page_id, &local_scope(true))?
-                    .into_iter()
-                    .map(to_lin)
-                    .collect();
+                let preexisting_blocked = self
+                    .inner
+                    .collect_preexisting_blocked_v2s(src, slug, &d.body)?;
+                let (base_body, healed) = if preexisting_blocked.is_empty() {
+                    (d.body.clone(), false)
+                } else {
+                    self.inner.heal_preexisting_tombstoned_rows(
+                        src,
+                        slug,
+                        &d.body,
+                        &preexisting_blocked,
+                    )?
+                };
+                let mut raw_ls = st.links_from(d.meta.page_id, &local_scope(true))?;
+                if healed {
+                    filter_scrubbed_wiki_links(
+                        &mut raw_ls,
+                        src,
+                        &d.body,
+                        &base_body,
+                        d.meta.effective_date_us,
+                    );
+                }
+                let ls = raw_ls.into_iter().map(to_lin).collect();
                 doc_to_put(
                     d.meta,
                     (!self.trust.is_remote()).then_some(pol),
-                    append_fact(&d.body, &row),
+                    append_fact(&base_body, &row),
                     d.aliases,
                     ls,
                 )
@@ -2910,6 +3089,7 @@ impl<T: TrustBoundary> ScopedBrain<T> {
                 preserve_existing_policy: true,
                 skip_if_zero: true,
                 skip_existing_active_fact_block: true,
+                heal_preexisting_tombstones: false,
             },
             |body, _, _, extra_ops| {
                 let (nb, n, struck) = strike_facts(body, tgt, reason)?;
@@ -3197,12 +3377,17 @@ impl LocalHandle {
             })?;
             let did_scrub = !scrubbed_upserts.is_empty();
             if did_scrub {
-                // Pack batches dynamically using WriteBatch::validate_pure() so link/alias/meta-heavy
-                // pages never trip MAX_BATCH_BYTES.
+                // Pack batches in O(N) using validated_op_budget with full 128-byte request_id headroom
+                // so link/alias/meta-heavy pages never trip MAX_BATCH_BYTES or recompress quadratically.
+                let max_payload_bytes = MAX_BATCH_BYTES.saturating_sub(128);
                 let mut cur_ops: Vec<WriteOp> = Vec::new();
-                let probe_id = RequestId::new("wsc-probe").expect("valid");
+                let mut cur_bytes: usize = 0;
                 for op in scrubbed_upserts {
-                    if cur_ops.len() >= MAX_BATCH_OPS {
+                    let op_bytes = WriteBatch::validated_op_budget(&op)?;
+                    if !cur_ops.is_empty()
+                        && (cur_ops.len() >= MAX_BATCH_OPS
+                            || cur_bytes.saturating_add(op_bytes) > max_payload_bytes)
+                    {
                         let fid = self.inner.req_id("wsc")?;
                         self.inner.with_idx(|idx| {
                             idx.commit_persisted(&WriteBatch {
@@ -3210,27 +3395,10 @@ impl LocalHandle {
                                 ops: std::mem::take(&mut cur_ops),
                             })
                         })?;
+                        cur_bytes = 0;
                     }
+                    cur_bytes = cur_bytes.saturating_add(op_bytes);
                     cur_ops.push(op);
-                    if cur_ops.len() > 1 {
-                        let probe = WriteBatch {
-                            request_id: probe_id.clone(),
-                            ops: cur_ops,
-                        };
-                        let ok = probe.validate_pure().is_ok();
-                        cur_ops = probe.ops;
-                        if !ok {
-                            let overflow_op = cur_ops.pop().expect("len > 1");
-                            let fid = self.inner.req_id("wsc")?;
-                            self.inner.with_idx(|idx| {
-                                idx.commit_persisted(&WriteBatch {
-                                    request_id: fid,
-                                    ops: std::mem::take(&mut cur_ops),
-                                })
-                            })?;
-                            cur_ops.push(overflow_op);
-                        }
-                    }
                 }
                 if !cur_ops.is_empty() {
                     let fid = self.inner.req_id("wsc")?;
@@ -3323,7 +3491,7 @@ impl LocalHandle {
                 }
                 let pol = BrainInner::policy_in_rx(rx, &row)?;
                 let aliases = BrainInner::aliases_for_slot_in_rx(rx, slot)?;
-                let links = BrainInner::links_for_slot_in_rx(rx, slot)?;
+                let mut links = BrainInner::links_for_slot_in_rx(rx, slot)?;
                 let blob = pb
                     .get(slot)?
                     .ok_or_else(|| Error::corrupt(format!("missing body blob for slot {slot}")))?;
@@ -3332,6 +3500,13 @@ impl LocalHandle {
                     let (scrubbed, did) =
                         scrub_blocked_fact_lines(rx, &row.source_id, &row.slug, &body)?;
                     if did {
+                        filter_scrubbed_wiki_links(
+                            &mut links,
+                            &row.source_id,
+                            &body,
+                            &scrubbed,
+                            row.effective_date_us,
+                        );
                         body = scrubbed;
                     }
                 }
@@ -3626,6 +3801,46 @@ fn backfill_legacy_withdrawals_once(ro_db: &ReadOnlyDatabase, st: &Storage) -> R
     drop((bodies_tbl, meta_tbl, rx));
     let _ = st.record_withdrawals_backfill(&rows)?;
     Ok(())
+}
+
+fn filter_scrubbed_wiki_links(
+    links: &mut Vec<LinkRow>,
+    src: &Ns,
+    raw_body: &str,
+    scrubbed_body: &str,
+    ts: TimestampUs,
+) {
+    let old_w: HashSet<(String, String)> = extract_wiki_links(raw_body, src, ts)
+        .into_iter()
+        .map(|l| {
+            (
+                l.to_source.as_str().to_owned(),
+                l.to_slug.as_str().to_owned(),
+            )
+        })
+        .collect();
+    if old_w.is_empty() {
+        return;
+    }
+    let new_w: HashSet<(String, String)> = extract_wiki_links(scrubbed_body, src, ts)
+        .into_iter()
+        .map(|l| {
+            (
+                l.to_source.as_str().to_owned(),
+                l.to_slug.as_str().to_owned(),
+            )
+        })
+        .collect();
+    links.retain(|l| {
+        if l.link_type.as_str() != "wiki_link" {
+            return true;
+        }
+        let key = (
+            l.to_source.as_str().to_owned(),
+            l.to_slug.as_str().to_owned(),
+        );
+        !old_w.contains(&key) || new_w.contains(&key)
+    });
 }
 
 fn split_struck_claim(cell: &str) -> Option<&str> {

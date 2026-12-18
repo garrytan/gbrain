@@ -528,7 +528,21 @@ where
             let led_b = ledger_row_bytes(&src, rel, ts).unwrap_or(512);
             let (item_ops, item_b, item_has_w) =
                 match load_and_parse(rel, abs, &src, &base_pol, opts, ts) {
-                    Ok((body, p)) if plan_seen.insert(p.slug.as_str().to_owned()) => {
+                    Ok((mut body, mut p)) if plan_seen.insert(p.slug.as_str().to_owned()) => {
+                        let (redacted_body, n_redacted) = redact_legacy_forgotten_rows(&body);
+                        if n_redacted > 0 {
+                            body = redacted_body;
+                            if let Ok(rp) = parse_document(
+                                rel,
+                                &body,
+                                &src,
+                                &base_pol,
+                                opts.target_chunk_words,
+                                ts,
+                            ) {
+                                p = rp;
+                            }
+                        }
                         let struck_n = p
                             .prose_facts
                             .iter()
@@ -614,8 +628,11 @@ where
             let rem_items = batch_slice.len() - 1 - k;
             let doc_id = SafeText::new(rel)?;
             match load_and_parse(rel, abs, &src, &base_pol, opts, ts) {
-                Ok((body, p)) if seen.insert(p.slug.as_str().to_owned()) => {
-                    // B-privacy: check all active ## Facts rows against FACT_PURGES / FACT_WITHDRAWALS and same-file struck rows.
+                Ok((mut body, mut p)) if seen.insert(p.slug.as_str().to_owned()) => {
+                    // B-privacy: extract withdrawals from struck/forgotten rows, fail closed on purged
+                    // claims and non-forgotten plaintext resurrections, and deterministically redact
+                    // legacy plaintext `forgotten:` rows to `~~[withdrawn:<16hex>]~~` so W34 batch
+                    // replays and re-imports produce bit-identical, plaintext-free WriteBatches.
                     let mut doc_withdrawals: Vec<FactWithdrawalInput> = Vec::new();
                     let mut doc_struck_keys: HashSet<String> = HashSet::new();
                     for frow in &p.prose_facts {
@@ -643,18 +660,25 @@ where
                         if !has_plaintext {
                             continue;
                         }
+                        let is_legacy_forgotten = !frow.active && frow.forgotten;
                         if let Some(hit) =
                             index
                                 .storage()
                                 .check_fact_blocked(&src, &p.slug, &frow.claim)?
                         {
-                            blocked_reason = Some(match hit.kind {
-                                FactBlockKind::Purged => "fact_purged",
-                                FactBlockKind::Withdrawn => "fact_withdrawn",
-                            });
-                            break;
+                            match hit.kind {
+                                FactBlockKind::Purged => {
+                                    blocked_reason = Some("fact_purged");
+                                    break;
+                                }
+                                FactBlockKind::Withdrawn if !is_legacy_forgotten => {
+                                    blocked_reason = Some("fact_withdrawn");
+                                    break;
+                                }
+                                FactBlockKind::Withdrawn => {}
+                            }
                         }
-                        if (frow.active || !frow.forgotten) && !doc_struck_keys.is_empty() {
+                        if !is_legacy_forgotten && !doc_struck_keys.is_empty() {
                             let claim_v2 = fact_fingerprint_v2_hex(&frow.claim);
                             let v2 = format!("v2:{claim_v2}");
                             let v1 = format!("v1:{}", fact_fingerprint_v1_hex(&frow.claim));
@@ -679,6 +703,18 @@ where
                         batch_ops.push(mk_led(doc_id, ExtractionStatus::Failed, Some(reason))?);
                         batch_bytes = batch_bytes.saturating_add(led_b);
                         continue;
+                    }
+                    let (redacted_body, n_redacted) = redact_legacy_forgotten_rows(&body);
+                    if n_redacted > 0 {
+                        body = redacted_body;
+                        p = parse_document(
+                            rel,
+                            &body,
+                            &src,
+                            &base_pol,
+                            opts.target_chunk_words,
+                            ts,
+                        )?;
                     }
                     let w_bytes =
                         estimate_withdrawals_batch_bytes(&src, &p.slug, doc_withdrawals.len());
@@ -1052,6 +1088,68 @@ pub fn extract_wiki_links(
         }
     }
     links
+}
+
+/// Deterministically redacts legacy plaintext `~~claim~~ | ... | forgotten: ... |` rows inside
+/// `<!-- gbrain:facts:begin --> ... <!-- gbrain:facts:end -->` (outside code fences) to hash-only
+/// `~~[withdrawn:<v2[..16]>]~~` so zero forgotten plaintext lands in `PAGE_BODIES`, `CHUNKS`, or `LINKS`.
+#[must_use]
+pub fn redact_legacy_forgotten_rows(body: &str) -> (String, usize) {
+    if !body.contains("gbrain:facts:begin") || !body.contains("~~") {
+        return (body.to_owned(), 0);
+    }
+    let (mut fence, mut in_f, mut changed) = (None::<u8>, false, 0_usize);
+    let mut out = String::with_capacity(body.len());
+    for line in body.split_inclusive('\n') {
+        let eol = if line.ends_with("\r\n") {
+            "\r\n"
+        } else if line.ends_with('\n') {
+            "\n"
+        } else {
+            ""
+        };
+        let tr = line.trim();
+        if !step_fence(tr, &mut fence) && fence.is_none() {
+            if tr.ends_with("gbrain:facts:begin -->") {
+                in_f = true;
+                out.push_str(line);
+                continue;
+            }
+            if tr.ends_with("gbrain:facts:end -->") {
+                in_f = false;
+                out.push_str(line);
+                continue;
+            }
+            if in_f && tr.len() >= 2 && tr.starts_with('|') && tr.ends_with('|') {
+                let mut cols: Vec<&str> = tr[1..tr.len() - 1].split('|').map(str::trim).collect();
+                if cols.len() >= 10
+                    && cols[0].parse::<u32>().is_ok()
+                    && cols[9].starts_with("forgotten:")
+                    && let Some(plain) = cols[1]
+                        .strip_prefix("~~")
+                        .and_then(|s| s.strip_suffix("~~"))
+                        .map(str::trim)
+                    && !plain.is_empty()
+                    && parse_withdrawn_tag(plain).is_none()
+                {
+                    let h16 = &fact_fingerprint_v2_hex(plain)[..16];
+                    let tag = format!("~~[withdrawn:{h16}]~~");
+                    cols[1] = &tag;
+                    out.push('|');
+                    for col in &cols {
+                        out.push(' ');
+                        out.push_str(col);
+                        out.push_str(" |");
+                    }
+                    out.push_str(eol);
+                    changed += 1;
+                    continue;
+                }
+            }
+        }
+        out.push_str(line);
+    }
+    (out, changed)
 }
 
 /// Parses `GBrain`'s canonical `## Facts` prose fence (kept separate from `GST-7000` `M2a-4` tables).

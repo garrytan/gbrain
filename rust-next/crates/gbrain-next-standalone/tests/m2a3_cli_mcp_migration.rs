@@ -4719,3 +4719,104 @@ fn stage1_b1_cli_mcp_doctor_hardening_version_redaction_compaction_and_degraded(
         }
     }
 }
+
+#[test]
+fn pass6_migrate_legacy_forgotten_row_preserves_parity_and_blocks_resurrection() {
+    let src_dir = tempdir().unwrap();
+    let dst_dir = tempdir().unwrap();
+    let bundle = json!({
+        "pages": [
+            {
+                "source": "work",
+                "slug": "legacy-page",
+                "page_type": "note",
+                "title": "Legacy Page",
+                "body": "# Legacy Page
+
+Prose linking [[public-target]].
+
+## Facts
+<!-- gbrain:facts:begin -->
+| # | Claim | Kind | Confidence | Visibility | Notability | Valid From | Valid Until | Source | Context |
+|---|---|---|---|---|---|---|---|---|---|
+| 1 | ~~legacy migrated secret [[secret-target]]~~ | fact | high | private | notable |  |  |  | forgotten: old |
+| 2 | Active migrated fact | fact | high | public | notable |  |  |  |  |
+<!-- gbrain:facts:end -->
+",
+                "effective_date_us": 1_700_000_002 * 1_000_000_i64,
+                "aliases": ["Legacy P"],
+                "links": [
+                    {"to_slug": "secret-target", "link_type": "wiki_link"},
+                    {"to_slug": "public-target", "link_type": "mentions"}
+                ]
+            },
+            {
+                "source": "work",
+                "slug": "public-target",
+                "page_type": "note",
+                "title": "Public Target",
+                "body": "# Public Target
+
+Clean target.",
+                "effective_date_us": 1_700_000_001 * 1_000_000_i64,
+                "aliases": [],
+                "links": []
+            }
+        ]
+    });
+    fs::write(
+        src_dir.path().join("export.json"),
+        serde_json::to_vec_pretty(&bundle).unwrap(),
+    )
+    .unwrap();
+    let (code, out, err) = run_cli_json(&[
+        "migrate",
+        "--from-pglite",
+        src_dir.path().to_str().unwrap(),
+        "--brain",
+        dst_dir.path().to_str().unwrap(),
+        "--json",
+    ]);
+    assert_eq!(
+        code, 0,
+        "migrate must succeed with parity=100%: {err} / {out}"
+    );
+    assert_eq!(out["parity_100_percent"], true);
+    assert_eq!(out["ok"], true);
+
+    let brain = Brain::open(dst_dir.path(), OpenOptions::default()).unwrap();
+    let local = brain.local();
+    let doc = local
+        .get_page(
+            &SourceNamespace::new("work").unwrap(),
+            &PageSlug::new("legacy-page").unwrap(),
+        )
+        .unwrap();
+    assert!(!doc.body.contains("legacy migrated secret"));
+    assert!(doc.body.contains("[withdrawn:"));
+    assert!(doc.body.contains("Active migrated fact"));
+    assert!(
+        !doc.links
+            .iter()
+            .any(|l| l.to_slug.as_str() == "secret-target")
+    );
+    assert!(
+        doc.links
+            .iter()
+            .any(|l| l.to_slug.as_str() == "public-target")
+    );
+    let err = local
+        .remember(
+            (
+                &SourceNamespace::new("work").unwrap(),
+                &PageSlug::new("legacy-page").unwrap(),
+            ),
+            "legacy migrated secret [[secret-target]]",
+            "fact",
+            "user_said",
+            "cli",
+            None,
+        )
+        .unwrap_err();
+    assert_eq!(err.code(), "fact_withdrawn");
+}
