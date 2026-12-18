@@ -269,6 +269,17 @@ const SEGMENTED_VERSION_CARRIES = `EXISTS (SELECT 1 FROM page_body_manifest m JO
 interface BodyRewrites { rewritten: string[]; segmented: number[]; unsealed: string[]; replaced: Uint8Array[]; derivations: number }
 
 /**
+ * Deletes the chunks of the inline pages a fact purge rewrote, live or replayed into a restored brain (purge-mirror.ts):
+ * deleting a page's chunks voids the seal that certified them (#8502), also on a page whose body held no purged row, so
+ * the projection rebuilds from the purged body. The number of chunks deleted.
+ */
+export async function dropInlineChunks(tx: Pick<BrainEngine, 'executeRaw'>, pageIds: number[]): Promise<number> {
+  return pageIds.length ? (await tx.executeRaw(`WITH gone AS (DELETE FROM content_chunks WHERE page_id=ANY($1::integer[]) RETURNING page_id),
+    unsealed AS (UPDATE pages SET text_projection_revision=NULL WHERE id IN (SELECT page_id FROM gone) AND text_projection_revision IS NOT NULL)
+    SELECT 1 FROM gone`, [pageIds])).length : 0;
+}
+
+/**
  * Drop purged rows from each affected page's stored body. Each page is versioned first (the rewrite advances its
  * revision), and `redactPageVersions` then redacts that version like every other one; a segmented page publishes a new
  * generation (spec 11), and its version of the old revision references that generation.
@@ -644,10 +655,7 @@ export async function submitPurgeFactMutation(ctx: OperationContext, params: Rec
         .then(() => recordDerivationPurge(tx, admitted.id, p.sourceId, pageIds, [current.fact, escapeFenceCell(current.fact)])), current.id, p.sourceId);
       // A segmented page's flip already retired only the chunks of the occurrences it rewrote.
       const inline = pageIds.filter(id => !bodies.segmented.includes(id));
-      // Deleting a page's chunks voids the seal that certified them (#8502), also on a page whose body held no purged row.
-      const chunks = inline.length ? (await tx.executeRaw(`WITH gone AS (DELETE FROM content_chunks WHERE page_id=ANY($1::integer[]) RETURNING page_id),
-        unsealed AS (UPDATE pages SET text_projection_revision=NULL WHERE id IN (SELECT page_id FROM gone) AND text_projection_revision IS NOT NULL)
-        SELECT 1 FROM gone`, [inline])).length : 0;
+      const chunks = await dropInlineChunks(tx, inline);
       const versions = await redactPageVersions(tx, p.sourceId, current.fact, pageIds);
       const ledger = await (await import('../generations/ledger-scrub.ts')).scrubGenerationLedger(tx, p.sourceId, { needles: [current.fact] });
       prose = versions.prose;

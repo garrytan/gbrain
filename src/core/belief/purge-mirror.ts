@@ -36,7 +36,7 @@ import { REDERIVE_READABLE_SQL } from '../eligibility/sql.ts';
 import { outcomeMarkerSql } from '../facts/audit-sources.ts';
 import { pageChangeReasons } from '../facts/purge-reasons.ts';
 import { readFix } from '../ops/op-fix.ts';
-import { sweepRequestsForGroups, type IntentRedactionTarget } from '../persistence/intent-redaction.ts';
+import { findRequestsCarrying, redactRequestIntents, sweepRequestsForGroups, type IntentRedactionTarget } from '../persistence/intent-redaction.ts';
 import { declarePersistenceProtocol } from '../persistence/protocol.ts';
 import { clearRebuildableCache } from '../persistence/rebuildable-cache.ts';
 import { sweepPeopleStores } from '../people/purge.ts';
@@ -244,7 +244,7 @@ async function replayOne(tx: BrainEngine, intent: PurgeMirrorIntent, ledger: boo
     claims = [...new Set([...rows.map(r => r.fact), ...takes.map(t => t.claim)])];
     inputs = [...rows.map(r => ({ table: 'facts', id: Number(r.id) })), ...takes.map(t => ({ table: 'takes', id: Number(t.id) }))];
     if (claims.length) removeRows = async () => {
-      const { rewritePageBodies, redactPageVersions, purgeSegmentStorage, stagingsHoldingClaim } = await import('../facts/purge.ts');
+      const { rewritePageBodies, redactPageVersions, purgeSegmentStorage, stagingsHoldingClaim, dropInlineChunks } = await import('../facts/purge.ts');
       const pages = await tx.executeRaw<{ slug: string; page_id: number; revision: string }>(`SELECT slug, id AS page_id, knowledge_revision::text AS revision FROM pages
         WHERE source_id = $1 AND (slug = ANY($2::text[]) OR id = ANY($3::int[]))`, [src, rows.map(r => r.slug).filter(Boolean), takes.map(t => Number(t.page_id))]);
       const staged = [];
@@ -254,6 +254,22 @@ async function replayOne(tx: BrainEngine, intent: PurgeMirrorIntent, ledger: boo
       await sweepPeopleStores(tx, src, { factIds: rows.map(r => Number(r.id)) });
       const bodies = await rewritePageBodies(tx, src, pages.map(p => ({ ...p, page_id: Number(p.page_id) })));
       const segmented = new Set(bodies.segmented), replaced = [...bodies.replaced];
+      // As purge_fact does: an inline page's chunks still hold the claim, so they go (voiding the seal) and the restore
+      // rebuilds them from the purged body, and the request journal's copies of the claim are redacted (a pending
+      // request keeps its intent, as a replayed page purge leaves it).
+      const inline = pages.map(p => Number(p.page_id)).filter(id => !segmented.has(id));
+      await dropInlineChunks(tx, inline);
+      if (pages.length || bodies.unsealed.length) {
+        const entry = run.rebuiltBySource.get(src) ?? { slugs: new Set<string>(), unsealed: new Set<string>() };
+        for (const page of pages) entry.slugs.add(page.slug);
+        for (const slug of bodies.unsealed) entry.unsealed.add(slug);
+        run.rebuiltBySource.set(src, entry);
+      }
+      const { reasonNeedle } = await import('../facts/purge-verify.ts');
+      for (const claim of claims) {
+        await redactRequestIntents(tx, await findRequestsCarrying(tx, src, claim, reasonNeedle(claim)), undefined,
+          { skipPending: true, needles: [claim, reasonNeedle(claim)] });
+      }
       for (const claim of claims) {
         const versions = await redactPageVersions(tx, src, claim, pages.map(p => Number(p.page_id)));
         for (const id of versions.segmentedPages) segmented.add(id);
