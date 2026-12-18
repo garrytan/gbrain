@@ -78,7 +78,7 @@ describe.skipIf(!hasDatabase())('legacy facts read-guard RLS fail-closed (postgr
       try {
         await engine.executeRaw(`CREATE ROLE ${role} NOLOGIN NOBYPASSRLS`);
         await engine.executeRaw(`GRANT USAGE ON SCHEMA public TO ${role}`);
-        await engine.executeRaw(`GRANT SELECT ON ${allRlsTables.join(', ')} TO ${role}`);
+        await engine.executeRaw(`GRANT SELECT ON ALL TABLES IN SCHEMA public TO ${role}`);
         for (const tbl of allRlsTables) {
           await engine.executeRaw(`ALTER TABLE ${tbl} ENABLE ROW LEVEL SECURITY`);
         }
@@ -284,21 +284,110 @@ describe.skipIf(!hasDatabase())('legacy facts read-guard RLS fail-closed (postgr
           }
         }
 
-        // Dropping the permissive SELECT policy on pages alone must also fail closed in legacyFactsReadGuardCheck.
+        // Dropping the permissive SELECT policy on pages alone must fail closed across runtime fact read guards,
+        // value-card counts, and legacyFactsReadGuardCheck.
+        const { buildValueCard } = await import('../../src/core/value/card.ts');
         const pagesPolicy = `${role}_pages_open`;
         await engine.executeRaw(`DROP POLICY ${pagesPolicy} ON pages`);
         try {
-          const pagesHiddenDoc = await engine.transaction(async (tx) => {
+          const pagesHidden = await engine.transaction(async (tx) => {
             await tx.executeRaw(`SET LOCAL ROLE ${role}`);
-            return legacyFactsReadGuardCheck(tx, ['default']);
+            const elig = await tx.executeRaw<{ id: number }>(
+              `SELECT id FROM facts WHERE source_id = 'default' AND ${projectionEligibleSql('facts', 'facts', undefined)}`,
+            );
+            const priv = await tx.executeRaw<{ id: number }>(
+              `SELECT id FROM facts WHERE source_id = 'default' AND ${privateProvenanceFilterUnderPolicy('facts')}`,
+            );
+            const pagesAllowed = await tx.executeRaw<{ id: number }>(
+              `SELECT id FROM facts WHERE source_id = 'default' AND ${factProvenancePagesAllowedSql('facts', 'TRUE')}`,
+            );
+            const quar = await tx.executeRaw<{ id: number }>(
+              `SELECT id FROM facts WHERE source_id = 'default' AND ${quarantinedProvenanceFilterFragment('facts')}`,
+            );
+            const readersSrc = await tx.executeRaw<{ id: number }>(
+              `SELECT id FROM facts WHERE source_id = 'default' AND ${readersSourcedFactSql('facts')}`,
+            );
+            const openFacts = await tx.executeRaw<{ id: number }>(
+              `SELECT id FROM facts WHERE source_id = 'default' AND ${factPagesOpenSql('facts')}`,
+            );
+            const card = await buildValueCard({ engine: tx, remote: false } as unknown as Parameters<typeof buildValueCard>[0]);
+            const docCheck = await legacyFactsReadGuardCheck(tx, ['default']);
+            return {
+              elig: elig.length,
+              priv: priv.length,
+              pagesAllowed: pagesAllowed.length,
+              quar: quar.length,
+              readersSrc: readersSrc.length,
+              openFacts: openFacts.length,
+              cardFacts: card.rows.find(r => r.id === 'facts'),
+              docCheck,
+            };
           });
-          expect(pagesHiddenDoc.status).toBe('warn');
-          expect(pagesHiddenDoc.fix_unavailable_reason).toBe('check_errored');
-          expect((pagesHiddenDoc.details as Record<string, unknown>).health).toBe('unknown');
-          expect((pagesHiddenDoc.details as Record<string, unknown>).count).toBe('unknown');
-          expect((pagesHiddenDoc.details as Record<string, unknown>).reason).toBe('rls_unreadable');
+          expect(pagesHidden.elig).toBe(0);
+          expect(pagesHidden.priv).toBe(0);
+          expect(pagesHidden.pagesAllowed).toBe(0);
+          expect(pagesHidden.quar).toBe(0);
+          expect(pagesHidden.readersSrc).toBeGreaterThanOrEqual(3);
+          expect(pagesHidden.openFacts).toBe(0);
+          expect(pagesHidden.cardFacts).toMatchObject({ status: 'unavailable', code: 'rls_unreadable' });
+          expect(pagesHidden.docCheck.status).toBe('warn');
+          expect(pagesHidden.docCheck.fix_unavailable_reason).toBe('check_errored');
+          expect((pagesHidden.docCheck.details as Record<string, unknown>).health).toBe('unknown');
+          expect((pagesHidden.docCheck.details as Record<string, unknown>).count).toBe('unknown');
+          expect((pagesHidden.docCheck.details as Record<string, unknown>).reason).toBe('rls_unreadable');
         } finally {
           await engine.executeRaw(`CREATE POLICY ${pagesPolicy} ON pages FOR SELECT TO ${role} USING (true)`);
+        }
+
+        // Dropping permissive SELECT on facts (and separately sources with omitted sourceIds) fails closed in doctor.
+        for (const [tbl, sIds] of [['facts', ['default']], ['sources', undefined]] as const) {
+          const pName = `${role}_${tbl}_open`;
+          await engine.executeRaw(`DROP POLICY ${pName} ON ${tbl}`);
+          try {
+            const docCheck = await engine.transaction(async (tx) => {
+              await tx.executeRaw(`SET LOCAL ROLE ${role}`);
+              return legacyFactsReadGuardCheck(tx, sIds ? [...sIds] : undefined);
+            });
+            expect(docCheck.status, `doctor when ${tbl} policy dropped`).toBe('warn');
+            expect((docCheck.details as Record<string, unknown>).health).toBe('unknown');
+            expect((docCheck.details as Record<string, unknown>).reason).toBe('rls_unreadable');
+          } finally {
+            await engine.executeRaw(`CREATE POLICY ${pName} ON ${tbl} FOR SELECT TO ${role} USING (true)`);
+          }
+        }
+
+        // A RESTRICTIVE policy on an auxiliary guard table (fact_withdrawals) fails closed, while a legitimate
+        // tenant-scoping RESTRICTIVE policy on pages stays readable.
+        const fwRestrict = `${role}_fw_restrict`;
+        await engine.executeRaw(`CREATE POLICY ${fwRestrict} ON fact_withdrawals AS RESTRICTIVE FOR SELECT TO ${role} USING (source_id = 'other')`);
+        try {
+          const restricted = await engine.transaction(async (tx) => {
+            await tx.executeRaw(`SET LOCAL ROLE ${role}`);
+            const elig = await tx.executeRaw<{ id: number }>(
+              `SELECT id FROM facts WHERE source_id = 'default' AND ${projectionEligibleSql('facts', 'facts', undefined)}`,
+            );
+            const docCheck = await legacyFactsReadGuardCheck(tx, ['default']);
+            return { elig: elig.length, docCheck };
+          });
+          expect(restricted.elig).toBe(0);
+          expect((restricted.docCheck.details as Record<string, unknown>).health).toBe('unknown');
+          expect((restricted.docCheck.details as Record<string, unknown>).reason).toBe('rls_unreadable');
+        } finally {
+          await engine.executeRaw(`DROP POLICY IF EXISTS ${fwRestrict} ON fact_withdrawals`);
+        }
+        const pgRestrict = `${role}_pg_restrict`;
+        await engine.executeRaw(`CREATE POLICY ${pgRestrict} ON pages AS RESTRICTIVE FOR SELECT TO ${role} USING (source_id = 'default')`);
+        try {
+          const scopedOk = await engine.transaction(async (tx) => {
+            await tx.executeRaw(`SET LOCAL ROLE ${role}`);
+            const elig = await tx.executeRaw<{ id: number }>(
+              `SELECT id FROM facts WHERE source_id = 'default' AND ${projectionEligibleSql('facts', 'facts', undefined)}`,
+            );
+            return elig.map(r => Number(r.id));
+          });
+          expect(scopedOk).toContain(Number(cleanLinked.id));
+        } finally {
+          await engine.executeRaw(`DROP POLICY IF EXISTS ${pgRestrict} ON pages`);
         }
       } finally {
         for (const p of createdPolicies) {

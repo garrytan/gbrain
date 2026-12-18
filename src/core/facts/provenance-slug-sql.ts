@@ -13,12 +13,30 @@
  * under FORCE ROW LEVEL SECURITY) and no permissive SELECT/ALL policy covers
  * that role, Postgres would otherwise read 0 rows and fail open on `NOT EXISTS`.
  */
-export function tableReadableUnderRlsSql(table: string, aliasPrefix: string): string {
+export function tableReadableUnderRlsSql(
+  table: string,
+  aliasPrefix: string,
+  opts?: { allowRestrictive?: boolean },
+): string {
   const pol = `${aliasPrefix}pol`;
   const r = `${aliasPrefix}r`;
-  return `(NOT pg_catalog.row_security_active('${table}') OR EXISTS (SELECT 1 FROM pg_catalog.pg_policy ${pol} WHERE ${pol}.polrelid = '${table}'::pg_catalog.regclass AND ${pol}.polpermissive AND ${pol}.polcmd::text IN ('*', 'r') AND EXISTS (SELECT 1 FROM pg_catalog.unnest(${pol}.polroles) AS ${r}(id) WHERE CASE WHEN ${r}.id = 0::oid THEN true ELSE pg_catalog.pg_has_role(${r}.id, 'USAGE') END)))`;
+  const rpol = `${aliasPrefix}rpol`;
+  const rr = `${aliasPrefix}rr`;
+  const roleMatches = (p: string, u: string) =>
+    `EXISTS (SELECT 1 FROM pg_catalog.unnest(${p}.polroles) AS ${u}(id) WHERE CASE WHEN ${u}.id = 0::oid THEN true ELSE pg_catalog.pg_has_role(${u}.id, 'USAGE') END)`;
+  const permissive = `EXISTS (SELECT 1 FROM pg_catalog.pg_policy ${pol} WHERE ${pol}.polrelid = '${table}'::pg_catalog.regclass AND ${pol}.polpermissive AND ${pol}.polcmd::text IN ('*', 'r') AND ${roleMatches(pol, r)})`;
+  const noRestrictive = opts?.allowRestrictive
+    ? ''
+    : ` AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_policy ${rpol} WHERE ${rpol}.polrelid = '${table}'::pg_catalog.regclass AND NOT ${rpol}.polpermissive AND ${rpol}.polcmd::text IN ('*', 'r') AND ${roleMatches(rpol, rr)})`;
+  return `(NOT pg_catalog.row_security_active('${table}') OR (${permissive}${noRestrictive}))`;
 }
 
+/** Fail-closed RLS catalog guard for `pages` (allows tenant-scoping RESTRICTIVE policies). */
+export const PAGES_READABLE_SQL = tableReadableUnderRlsSql('pages', 'elig_pg', { allowRestrictive: true });
+/** Fail-closed RLS catalog guard for `facts` (allows tenant-scoping RESTRICTIVE policies). */
+export const FACTS_READABLE_SQL = tableReadableUnderRlsSql('facts', 'elig_ft', { allowRestrictive: true });
+/** Fail-closed RLS catalog guard for `sources` (allows tenant-scoping RESTRICTIVE policies). */
+export const SOURCES_READABLE_SQL = tableReadableUnderRlsSql('sources', 'elig_src', { allowRestrictive: true });
 /** Fail-closed RLS catalog guard for `derivation_inputs`. */
 export const DERIVATION_INPUTS_READABLE_SQL = tableReadableUnderRlsSql('derivation_inputs', 'elig_di');
 /** Fail-closed RLS catalog guard for `slug_aliases`. */
@@ -69,9 +87,10 @@ export function factDerivationInputPageJoinSql(
  * RLS-fail-closed guard over `derivation_inputs` page inputs for a fact: fails
  * closed if the current role cannot read `derivation_inputs` under RLS, fast-
  * paths when no fact has a page derivation input, and otherwise hides the fact
- * if any recorded input page satisfies `badPageCond` (and when `failClosedOnMissing`
- * is true, also hides the fact if any recorded page edge has a missing/RLS-hidden
- * or malformed `pages` target).
+ * if any recorded input page satisfies `badPageCond`. Uses INNER JOIN `pages`
+ * (not LEFT JOIN) per the pinned Part 5 lineage contract where an unreferenced
+ * synthetic page id in `derivation_inputs` does not hide an otherwise eligible
+ * fact until a lineage mark is applied.
  */
 export function factDerivationInputGuardSql(
   factAlias: string,
@@ -79,11 +98,8 @@ export function factDerivationInputGuardSql(
   diAlias: string,
   pageAlias: string,
   badPageCond: string,
-  opts?: { failClosedOnMissing?: boolean },
 ): string {
-  const leftJoin = opts?.failClosedOnMissing === true;
-  const cond = leftJoin ? `(${pageAlias}.id IS NULL OR (${badPageCond}))` : badPageCond;
-  return `(${DERIVATION_INPUTS_READABLE_SQL} AND (NOT ${factDerivationInputPagesExistSql(anyAlias)} OR NOT EXISTS (SELECT 1 ${factDerivationInputPageJoinSql(factAlias, diAlias, pageAlias, { leftJoin })} AND ${cond})))`;
+  return `(${DERIVATION_INPUTS_READABLE_SQL} AND (NOT ${factDerivationInputPagesExistSql(anyAlias)} OR NOT EXISTS (SELECT 1 ${factDerivationInputPageJoinSql(factAlias, diAlias, pageAlias)} AND ${badPageCond})))`;
 }
 
 /**
@@ -117,7 +133,7 @@ export function factRenamedOriginPageArmsSql(
 export function factProvenancePagesAllowedSql(factAlias: string, policy: string): string {
   const prov = factProvenanceSlugSql(factAlias);
   const renamedArms = factRenamedOriginPageArmsSql(factAlias, 'pp', `NOT (${policy})`, 'priv_rn');
-  return `(NOT EXISTS (SELECT 1 FROM pages pp WHERE pp.source_id = ${factAlias}.source_id AND pp.slug = ${factAlias}.source_markdown_slug AND NOT (${policy}))`
+  return `(${PAGES_READABLE_SQL} AND NOT EXISTS (SELECT 1 FROM pages pp WHERE pp.source_id = ${factAlias}.source_id AND pp.slug = ${factAlias}.source_markdown_slug AND NOT (${policy}))`
     + ` AND NOT EXISTS (SELECT 1 FROM pages pp WHERE pp.source_id = ${factAlias}.source_id AND pp.slug = ${prov} AND NOT (${policy}))`
     + ` AND NOT EXISTS (${renamedArms.join(' UNION ALL ')})`
     + ` AND ${factDerivationInputGuardSql(factAlias, 'di_priv_any', 'di_priv', 'pp', `NOT (${policy})`)})`;
