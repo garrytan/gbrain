@@ -29,6 +29,7 @@ import {
 } from '../../core/skillpack/scaffold-third-party.ts';
 import { SkillpackManifestError } from '../../core/skillpack/manifest-v1.ts';
 import { VERSION } from '../../version.ts';
+import { shellQuote } from '../../core/shell-quote.ts';
 import { findGbrainOrDie, resolveWorkspace } from './shared.ts';
 import { consentGate } from '../../core/consent-cli.ts';
 import { sharedTokenNotice, writeExposureNotice } from '../../core/grants/shared-exposure.ts';
@@ -312,7 +313,9 @@ async function runThirdPartyScaffold(opts: ThirdPartyScaffoldOptions): Promise<v
       if (!opts.dryRun && summary && summary.wroteNew > 0) {
         console.log(
           `\nNext: your agent walks skills/*/SKILL.md frontmatter triggers: for routing.\n` +
-            `Run \`gbrain skillpack reference ${m.name}\` later if upstream changes.`,
+            // `skillpack reference` reads only gbrain's own bundle; for this pack,
+            // scaffolding again is what picks up what the source adds later.
+            `Run \`gbrain skillpack scaffold ${shellQuote(opts.spec)} --workspace ${shellQuote(opts.targetWorkspace)}\` again later to add what the pack gains upstream; files already here are yours and are never overwritten.`,
         );
       }
     }
