@@ -248,6 +248,10 @@ describe('owner actions', () => {
     expect(ledger.length).toBeGreaterThanOrEqual(2);
     expect(await queue()).toEqual([]);
     expect((await acceptReviewProposal(engine, id)).status).toBe('refused');
+    expect(await undoReviewProposal(engine, id)).toMatchObject({ id: `r${id}`, action: 'undo', status: 'refused', reason: 'withdrawal_is_durable' });
+    expect((await getReviewProposal(engine, id))?.status).toBe('accepted');
+    expect(await isActive(same)).toBe(false);
+    expect((await engine.executeRaw('SELECT 1 FROM fact_withdrawals')).length).toBe(ledger.length);
   });
 
   test('a changed candidate goes stale; reject and undo behave', async () => {

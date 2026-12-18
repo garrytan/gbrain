@@ -78,6 +78,9 @@ describe('duplicate_page review', () => {
     const r = await runReviewLane(engine, { kind: 'duplicate_page' });
     const [p] = await listReviewProposals(engine);
     expect((await acceptReviewProposal(engine, p!.id)).status).toBe('accepted_no_action');
+    expect((await getReviewProposal(engine, p!.id))?.status).toBe('accepted_no_action');
+    expect(await engine.getPage('companies/acme-example', { sourceId: 'default' })).not.toBeNull();
+    expect(await engine.getPage('companies/acme-example-inc', { sourceId: 'default' })).not.toBeNull();
     expect(await reviewProposalIdsFromSweep(engine, r.sweep_id, { includeWithdrawals: false })).toEqual([]);
 
     await resetPgliteState(engine);
@@ -87,6 +90,7 @@ describe('duplicate_page review', () => {
     await engine.executeRaw(`INSERT INTO decide_review_proposals (kind, source_id, sweep_id, a_ref, b_ref, p_action) VALUES ('duplicate_page','default','s1','a','b',0.97)`);
     const [q] = await listReviewProposals(engine);
     expect((await acceptReviewProposal(engine, q!.id)).status).toBe('accepted');
+    expect((await getReviewProposal(engine, q!.id))?.status).toBe('accepted');
     expect(seen).toEqual(['a=b']);
   });
 
