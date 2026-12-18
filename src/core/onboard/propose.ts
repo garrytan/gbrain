@@ -206,12 +206,13 @@ async function meetingPrep(engine: BrainEngine, scope: Scope, vis: Vis, now: Dat
   const upcoming: Array<{ cite: Cite; at: number }> = [];
   const weekAhead = now.getTime() + 7 * 86_400_000;
   const soon = (t: number) => t > now.getTime() && t <= weekAhead;
-  // Only occurrences in the next 7 days are prep work, so a series with none is no job.
+  // Only occurrences in the next 7 days are prep work, so a series with none is no job. A prep page's title is read
+  // with `title ILIKE`, not `lower(title) LIKE`: the series title is lowercased already, and idx_pages_trgm indexes `title`.
   for (const s of [...series.values()].filter(s => s.pages.length >= 2 && s.starts.some(soon)).slice(0, MEETING_SERIES_CAP)) {
     const prep = await engine.executeRaw<{ one: number }>(
       `SELECT 1 AS one FROM pages q
         WHERE q.deleted_at IS NULL AND q.type NOT IN ('meeting', 'email', 'conversation') AND ${srcSql('q', 1)} AND ${visSql(vis, 'q')}
-          AND lower(q.title) LIKE '%' || $2 || '%' ESCAPE '\\'
+          AND q.title ILIKE '%' || $2 || '%' ESCAPE '\\'
        UNION ALL
        SELECT 1 AS one FROM links k JOIN pages f ON f.id = k.from_page_id JOIN pages t ON t.id = k.to_page_id
         WHERE f.deleted_at IS NULL AND t.deleted_at IS NULL AND f.type NOT IN ('meeting', 'email', 'conversation') AND ${srcSql('f', 1)} AND ${visSql(vis, 'f')}

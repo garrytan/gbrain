@@ -21,7 +21,8 @@ export interface ReflexScope { sourceIds: readonly string[]; privacy: ReflexPriv
 /**
  * Which live pages `readReflexPages` returns:
  * - `names`: `lower(title)` in `titlesLc`, a slug in `exactSlugs`, or a slug LIKE one of `slugSuffixes`; with a
- *   non-empty `surnamePatterns`, also a person page whose `lower(title)` is LIKE one of them. By page id.
+ *   non-empty `surnamePatterns`, also a person page whose title is ILIKE one of them (the lowercased patterns match
+ *   exactly what `lower(title) LIKE` would, and ILIKE can use idx_pages_trgm, so the OR stays indexed). By page id.
  * - `slugs`: a slug in `slugs`. No set order.
  * - `cjkExact`: `lower(title)` or the slug in `norms`. No set order.
  * - `titles`: `lower(title)` in `titlesLc`. No set order.
@@ -81,7 +82,7 @@ function reflexPagesStatement(scope: ReflexScope, match: ReflexPageMatch): SqlFr
               AND ( lower(p.title) = ANY(${[...match.titlesLc]}::text[])
                  OR p.slug = ANY(${[...match.exactSlugs]}::text[])
                  OR p.slug LIKE ANY(${[...match.slugSuffixes]}::text[])
-                 OR (lower(p.title) LIKE ANY(${[...surname]}::text[]) AND p.type = 'person') ) ORDER BY p.id`
+                 OR (p.title ILIKE ANY(${[...surname]}::text[]) AND p.type = 'person') ) ORDER BY p.id`
         : sqlFragment`SELECT p.slug, p.source_id, p.title, p.type, p.frontmatter, ${prefix} AS compiled_truth
              FROM pages p
             WHERE ${live}
