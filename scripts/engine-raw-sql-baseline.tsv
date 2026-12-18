@@ -529,6 +529,7 @@ src/core/fence-repair/import-step.ts	execute_raw	2
 src/core/fence-repair/repair-io.ts	execute_raw	1
 src/core/fence-repair/uncommitted.ts	execute_raw	3
 src/core/forecast-journal.ts	execute_raw	3
+src/core/foreign-database-guard.ts	execute_raw	1	#12629: Postgres-only pg_catalog/current_schema() foreign-table preflight when bare DATABASE_URL overrides config.json; runs before initSchema and never runs on non-SQL engines
 src/core/function-search-path.ts	execute_raw	3
 src/core/generations/adapters/atoms.ts	execute_raw	3
 src/core/generations/adapters/chronicle-events.ts	execute_raw	13

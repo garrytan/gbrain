@@ -849,16 +849,27 @@ async function applyLadder(
     }
 
     case 'schema_missing': {
+      const { assertNotForeignDatabase, isForeignDatabaseError } = await import('../core/foreign-database-guard.ts');
       try {
         await deps.withEngine(engineConfig, async (engine) => {
+          await assertNotForeignDatabase(engine, { source });
           const { tryRunPendingMigrations } = await import('../core/migrate.ts');
           await tryRunPendingMigrations(engine);
         });
         applied('run_pending_migrations');
       } catch (e) {
-        refused('run_pending_migrations', `migrations failed: ${classifyPgAccessError(e, { url, source, brainId }).message}`);
-        human.push('Fallback: gbrain apply-migrations --yes (connect directly to Postgres, not the pooler, if it persists).');
-        report.remaining = d;
+        if (isForeignDatabaseError(e)) {
+          refused('run_pending_migrations', e.message);
+          human.push(e.message, ...(e.suggestion ? [e.suggestion] : []));
+          const refusalDiag: PgAccessDiagnosis = { ...d, message: e.message, fix: undefined };
+          refusalDiag.remediation = e.suggestion ?? e.message;
+          report.tier = 'manual';
+          report.remaining = refusalDiag;
+        } else {
+          refused('run_pending_migrations', `migrations failed: ${classifyPgAccessError(e, { url, source, brainId }).message}`);
+          human.push('Fallback: gbrain apply-migrations --yes (connect directly to Postgres, not the pooler, if it persists).');
+          report.remaining = d;
+        }
         return { code: 1, humanLines: human };
       }
       return finishWithReprobe();

@@ -845,7 +845,8 @@ async function runLockedMigrations(
       await eng.disconnect();
     } catch (err) {
       console.error(`--force-schema failed: ${(err as Error).message}`);
-      fail('failed', err instanceof OperationError && err.code === 'foreign_table' ? err : opError('migration_failed', `--force-schema failed: ${(err as Error).message}`,
+      const { isForeignDatabaseError } = await import('../core/foreign-database-guard.ts');
+      fail('failed', err instanceof OperationError && (err.code === 'foreign_table' || isForeignDatabaseError(err)) ? err : opError('migration_failed', `--force-schema failed: ${(err as Error).message}`,
         'Fix the database error above, then run `gbrain apply-migrations --force-schema` again.', { reason: 'schema_failed' }));
       return 1;
     }
@@ -1089,10 +1090,13 @@ interface SchemaRefusal { foreignTable?: OperationError }
  * `foreign_table` refusal (#9190) is kept for the run's failure.
  */
 async function migrateSchemaThroughInit(eng: BrainEngine, from: number, refusal: SchemaRefusal, opts: { ifNeeded?: boolean; forceReplay?: boolean } = {}): Promise<{ applied: number; current: number }> {
+  const { assertNotForeignDatabase, isForeignDatabaseError } = await import('../core/foreign-database-guard.ts');
+  const { getDbUrlSource } = await import('../core/config.ts');
   try {
+    await assertNotForeignDatabase(eng, { source: getDbUrlSource() });
     await eng.initSchema(opts);
   } catch (err) {
-    if (err instanceof OperationError && err.code === 'foreign_table') refusal.foreignTable = err;
+    if (err instanceof OperationError && (err.code === 'foreign_table' || isForeignDatabaseError(err))) refusal.foreignTable = err;
     throw err;
   }
   const current = parseInt(await eng.getConfig('version') || String(from), 10);

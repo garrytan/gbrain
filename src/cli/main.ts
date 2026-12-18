@@ -2756,13 +2756,10 @@ async function completeEngineStartup(engine: BrainEngine, opts: EngineConnectOpt
   const config = SELECTED_CONFIG_BY_ENGINE.get(engine); if (!config || MOUNT_ENGINES.has(engine)) return;
   if (opts.probeOnly || opts.readOnly || isReadOnlyEngine(engine)) { await (await import('./db-plane-config.ts')).mergeDbPlaneConfig(engine, config, MERGED_CONFIG_BY_ENGINE, { allowInvalidModels: dispatchedCommand === 'config' || dispatchedCommand === 'models' || dispatchedCommand === 'doctor' }); return; }
 
-  // v0.41.6.0 D4: race-tolerant CLI-side migration runner. Replaces the
-  // pre-v0.41.6.0 `try { hasPendingMigrations && initSchema() } catch warn`
-  // block that fired the alarming "Schema probe/migrate failed: deadlock
-  // detected" warning on EVERY sync when two CLIs raced on schema probe.
-  // The retry+poll loop quiets the warning when the race resolves
-  // itself (the common case); the revised wording fires only when
-  // migrations are genuinely stuck.
+  // #12629: refuse bare DATABASE_URL pointing at a foreign app schema BEFORE the notice-swallowing try/catch.
+  await (await import('../core/foreign-database-guard.ts')).assertNotForeignDatabase(engine, { source: getDbUrlSource() });
+  // v0.41.6.0 D4: race-tolerant CLI-side migration runner; retry+poll quiets
+  // concurrent deadlock races and warns only when migrations stay stuck.
   try {
     // migrate.ts loads every migration module; only a brain that is behind needs it.
     const { hasPendingMigrations } = await import('../core/migrate-pending.ts');
