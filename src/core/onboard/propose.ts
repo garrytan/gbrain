@@ -208,6 +208,8 @@ async function meetingPrep(engine: BrainEngine, scope: Scope, vis: Vis, now: Dat
   const soon = (t: number) => t > now.getTime() && t <= weekAhead;
   // Only occurrences in the next 7 days are prep work, so a series with none is no job.
   for (const s of [...series.values()].filter(s => s.pages.length >= 2 && s.starts.some(soon)).slice(0, MEETING_SERIES_CAP)) {
+    // The meetings by (source_id, slug): pages_source_slug_key finds them and idx_links_to their links. A key built as
+    // source_id || '/' || slug matches no index, so the planner walked the links of every page instead.
     const prep = await engine.executeRaw<{ one: number }>(
       `SELECT 1 AS one FROM pages q
         WHERE q.deleted_at IS NULL AND q.type NOT IN ('meeting', 'email', 'conversation') AND ${srcSql('q', 1)} AND ${visSql(vis, 'q')}
@@ -215,8 +217,8 @@ async function meetingPrep(engine: BrainEngine, scope: Scope, vis: Vis, now: Dat
        UNION ALL
        SELECT 1 AS one FROM links k JOIN pages f ON f.id = k.from_page_id JOIN pages t ON t.id = k.to_page_id
         WHERE f.deleted_at IS NULL AND t.deleted_at IS NULL AND f.type NOT IN ('meeting', 'email', 'conversation') AND ${srcSql('f', 1)} AND ${visSql(vis, 'f')}
-          AND (t.source_id || '/' || t.slug) = ANY(string_to_array($3::text, ','))
-       LIMIT 1`, [srcParam(scope), likeEscape(s.title), s.pages.map(p => `${p.source_id}/${p.slug}`).join(',')]);
+          AND (t.source_id, t.slug) IN (SELECT * FROM unnest($3::text[], $4::text[]))
+       LIMIT 1`, [srcParam(scope), likeEscape(s.title), s.pages.map(p => p.source_id), s.pages.map(p => p.slug)]);
     if (prep.length) continue;
     count++;
     const next = s.pages.map((cite, i) => ({ cite, at: s.starts[i]! })).filter(o => soon(o.at)).sort((a, b) => a.at - b.at);
@@ -665,11 +667,12 @@ export function exampleTitle(title: string): string {
 
 /** Titles for the first cited pages of each job, for the owner's own terminal only (never a remote caller). */
 async function attachExamples(engine: BrainEngine, jobs: ProposedJob[]): Promise<void> {
-  const keys = jobs.flatMap(j => j.cites.slice(0, PROPOSE_MAX_EXAMPLES).map(c => `${c.source_id}/${c.slug}`));
-  if (!keys.length) return;
+  const cited = jobs.flatMap(j => j.cites.slice(0, PROPOSE_MAX_EXAMPLES));
+  if (!cited.length) return;
+  // By (source_id, slug), so pages_source_slug_key serves it; a concatenated key would read every page.
   const rows = await engine.executeRaw<{ source_id: string; slug: string; title: string | null }>(
-    `SELECT p.source_id, p.slug, p.title FROM pages p WHERE p.deleted_at IS NULL AND (p.source_id || '/' || p.slug) = ANY(string_to_array($1::text, chr(31)))`,
-    [keys.join('\u001f')]);
+    `SELECT p.source_id, p.slug, p.title FROM pages p WHERE p.deleted_at IS NULL AND (p.source_id, p.slug) IN (SELECT * FROM unnest($1::text[], $2::text[]))`,
+    [cited.map(c => c.source_id), cited.map(c => c.slug)]);
   const title = new Map(rows.map(r => [`${r.source_id}/${r.slug}`, r.title ?? r.slug]));
   for (const j of jobs) j.examples = j.cites.slice(0, PROPOSE_MAX_EXAMPLES).map(c => ({ slug: c.slug, title: exampleTitle(title.get(`${c.source_id}/${c.slug}`) ?? c.slug) }));
 }
