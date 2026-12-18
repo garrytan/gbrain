@@ -899,8 +899,9 @@ export function collectFiles(dir: string): string[] {
 
       if (stat.isDirectory()) {
         walk(full);
-      } else if (!entry.endsWith('.md')) {
-        // Non-markdown files are candidates for storage
+      } else if (!entry.endsWith('.md') && !entry.endsWith('.redirect.yaml') && !entry.endsWith('.redirect')) {
+        // Non-markdown files are candidates for storage. A redirect pointer (what restore, clean and status read as
+        // one) is not: mirrored it would become an object, and redirected a pointer to that pointer.
         files.push(full);
       }
     }
