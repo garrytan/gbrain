@@ -61,6 +61,7 @@ const SAME_ID_COMPARE_KEYS: readonly (keyof EpisodeObservation)[] = [
   'domain',
   'subject',
   'counterexample',
+  'voice_ref',
   'cited_event_ids',
   'unknown_fields',
   'redacted',
@@ -90,6 +91,7 @@ const CROSS_PRODUCER_CONFLICT_KEYS: readonly (keyof EpisodeObservation)[] = [
   'domain',
   'subject',
   'counterexample',
+  'voice_ref',
 ];
 
 export function compareCodeUnit(a: string, b: string): number {
@@ -276,6 +278,13 @@ function detectCrossProducerConflicts(fileItem: EpisodeItem, gwItem: EpisodeItem
       conflicts.push(key);
     }
   }
+  if (
+    !conflicts.includes('voice_ref') &&
+    ((fileItem.unknown_fields.includes('voice_ref') && gwItem.voice_ref !== undefined) ||
+      (gwItem.unknown_fields.includes('voice_ref') && fileItem.voice_ref !== undefined))
+  ) {
+    conflicts.push('voice_ref');
+  }
   if (mergeDisjointMap(fileItem.args, gwItem.args).conflict) conflicts.push('args');
   if (mergeDisjointMap(fileItem.result, gwItem.result).conflict) conflicts.push('result');
   return conflicts.sort(compareCodeUnit);
@@ -330,6 +339,7 @@ function mergeFileAndGateway(fileItem: EpisodeItem, gwItem: EpisodeItem): Episod
     valid_until: fileItem.valid_until ?? gwItem.valid_until,
     domain: fileItem.domain ?? gwItem.domain,
     subject: fileItem.subject ?? gwItem.subject,
+    voice_ref: fileItem.voice_ref ?? gwItem.voice_ref,
     counterexample: fileItem.counterexample ?? gwItem.counterexample,
     applicability_conditions: fileItem.applicability ?? gwItem.applicability ?? null,
     applicability_valid_until: fileItem.valid_until ?? gwItem.valid_until ?? null,
@@ -375,6 +385,31 @@ function foldSameEventIdGroup(group: EpisodeObservation[], gaps: Record<string, 
     if (values.size > 1) conflictFields.push(key);
   }
   conflictFields.sort(compareCodeUnit);
+  if (
+    conflictFields.length === 1 &&
+    conflictFields[0] === 'voice_ref' &&
+    distinct.every((d) => !d.unknown_fields.includes('voice_ref'))
+  ) {
+    const definedVoiceRefs = new Set(
+      distinct.map((d) => d.voice_ref).filter((v): v is string => typeof v === 'string' && v.length > 0),
+    );
+    if (definedVoiceRefs.size === 1) {
+      const [singleVoiceRef] = definedVoiceRefs;
+      const anchor = distinct[0]!;
+      const mergedOrigins = Array.from(
+        new Set(distinct.flatMap((d) => d.reconciled_origins ?? [d.origin])),
+      ).sort(compareCodeUnit) as EpisodeOrigin[];
+      const earliestAvailable = distinct
+        .map((d) => d.first_available_at)
+        .filter((v): v is string => typeof v === 'string' && v.length > 0)
+        .sort(compareCodeUnit)[0];
+      anchor.voice_ref = singleVoiceRef;
+      if (earliestAvailable) anchor.first_available_at = earliestAvailable;
+      anchor.reconciled_origins = mergedOrigins;
+      anchor.provisional_superseded = provisionalSuperseded;
+      return [anchor];
+    }
+  }
   addGap(gaps, 'observation_conflict');
 
   for (const item of distinct) {

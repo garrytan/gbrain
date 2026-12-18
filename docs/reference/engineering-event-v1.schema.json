@@ -479,6 +479,10 @@
       },
       "description": "Cited event identifiers (at most 32; at least 1 when provenance is derived)."
     },
+    "voice_ref": {
+      "$ref": "#/$defs/voiceRef",
+      "description": "Canonical opaque voice reference (voice:v1:<64-hex>) derived from an explicit verified originating event; carries zero raw audio, transcript text, URLs, or private chat/message IDs."
+    },
     "unknown_fields": {
       "type": "array",
       "items": {
@@ -552,6 +556,11 @@
     "hexDigest": {
       "type": "string",
       "pattern": "^(?:[a-f0-9]{40}|[a-f0-9]{64})$"
+    },
+    "voiceRef": {
+      "type": "string",
+      "pattern": "^voice:v1:[a-f0-9]{64}$",
+      "description": "Canonical opaque SHA-256 voice turn reference derived from exact originating-event identity."
     },
     "revisionValue": {
       "anyOf": [
@@ -710,7 +719,8 @@
         "valid_until",
         "domain",
         "subject",
-        "counterexample"
+        "counterexample",
+        "voice_ref"
       ]
     }
   }

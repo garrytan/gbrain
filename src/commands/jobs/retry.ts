@@ -1,9 +1,8 @@
 /** `gbrain jobs retry` (dispatched by runJobs in src/commands/jobs.ts). */
-import type { JobsCommandContext } from './shared.ts';
+import { requireJobId, type JobsCommandContext } from './shared.ts';
 
 export async function runJobsRetry({ args, queue }: JobsCommandContext): Promise<void> {
-  const id = parseInt(args[1], 10);
-  if (isNaN(id)) { console.error('Error: job ID required.'); process.exit(1); }
+  const id = requireJobId(args, 'retry');
 
   try { await queue.ensureSchema(); }
   catch (e) { console.error(e instanceof Error ? e.message : String(e)); process.exit(1); }
