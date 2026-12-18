@@ -191,7 +191,7 @@ function classifiedConnectionCheck(e: unknown, dbSource?: DbUrlSource): Check {
     return { name: 'connection', status: 'fail', readiness_state: 'unknown', message: `${String(legacy.message)} The database checks did not run.`,
       details: { reason: 'legacy_owner_unverified' }, fix: legacy.fix };
   }
-  const d = classifyPgAccessError(e, { url: loadConfig()?.database_url ?? null });
+  const d = classifyPgAccessError(e, { url: (() => { try { return loadConfig()?.database_url ?? null; } catch { /* silent-read-ok: doctor reports unreadable config separately */ return null; } })() });
   const source = describeUrlSource(dbSource ?? getDbUrlSource());
   return {
     name: 'connection',
@@ -207,11 +207,15 @@ function classifiedConnectionCheck(e: unknown, dbSource?: DbUrlSource): Check {
  * E10: where the database URL came from, in words an agent can act on: the
  * environment variable, or the key in the config file under GBRAIN_HOME.
  */
+function safeDoctorConfigPath(): string {
+  try { return configPath(); } catch { /* silent-read-ok: invalid GBRAIN_HOME diagnosed separately */ return process.env.GBRAIN_HOME ?? '~/.gbrain/config.json'; }
+}
+
 export function describeUrlSource(source: DbUrlSource | undefined): string | null {
   if (source === 'env:GBRAIN_DATABASE_URL') return 'the GBRAIN_DATABASE_URL environment variable';
   if (source === 'env:DATABASE_URL') return 'the DATABASE_URL environment variable';
-  if (source === 'config-file') return `database_url in ${configPath()}`;
-  if (source === 'config-file-path') return `database_path in ${configPath()}`;
+  if (source === 'config-file') return `database_url in ${safeDoctorConfigPath()}`;
+  if (source === 'config-file-path') return `database_path in ${safeDoctorConfigPath()}`;
   return null;
 }
 
@@ -244,7 +248,7 @@ async function runOfflineConnection(ctx: DoctorContext): Promise<Check[]> {
       } else if (!fastMode && dbSource) {
         msg = `Could not connect to configured DB (URL from ${dbSource}: ${describeUrlSource(dbSource)}); filesystem checks only`;
       } else {
-        msg = `No database configured (filesystem checks only; no URL in the environment or in ${configPath()}). Set GBRAIN_DATABASE_URL or run \`gbrain init\`.`;
+        msg = `No database configured (filesystem checks only; no URL in the environment or in ${safeDoctorConfigPath()}). Set GBRAIN_DATABASE_URL or run \`gbrain init\`.`;
       }
       checks.push({
         name: 'connection', status: 'warn', message: msg, readiness_state: 'unknown',

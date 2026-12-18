@@ -857,6 +857,87 @@ describe('Pass 1 hardening regressions (corrupt host config, regular files, .. s
   });
 });
 
+describe('Pass 2 hardening regressions (secret non-echo, status/doctor URL redaction, mount-only split-brain, ENOTDIR/EACCES)', () => {
+  test('readConfigFileStrict never echoes unquoted secret tokens from malformed config.json', async () => {
+    const base = mktmp('gbrain-secret-json-');
+    const cfgPath = join(base, 'config.json');
+    const secret = 'AIzaSySyntheticSecretToken98765';
+    writeFileSync(cfgPath, `{"google_api_key": ${secret}}`);
+    const { readConfigFileStrict } = await import('../src/core/gbrain-home-guard.ts');
+    let caught = '';
+    try {
+      readConfigFileStrict(() => cfgPath);
+    } catch (e) {
+      caught = String(e);
+    }
+    expect(caught).toContain('malformed JSON');
+    expect(caught).not.toContain(secret);
+  });
+
+  test('status-mode probeStatus and doctor missingBrainRefusal never echo credential-bearing URLs in database_path', async () => {
+    const base = mktmp('gbrain-status-url-');
+    const hostHome = join(base, 'home');
+    mkdirSync(join(hostHome, '.gbrain'), { recursive: true });
+    const secret = 'SYNTHETIC_URL_SECRET_7788';
+    const rawUrl = ['postgresql://alice-example:', secret, '@db.example.invalid:5432/prod'].join('');
+    writeFileSync(join(hostHome, '.gbrain', 'config.json'), JSON.stringify({ engine: 'pglite', database_path: rawUrl }));
+
+    await withEnv({ GBRAIN_HOME: hostHome, HOME: hostHome }, async () => {
+      const { probeStatus } = await import('../src/mcp/status-mode.ts');
+      const { missingBrainRefusal } = await import('../src/commands/doctor/missing-brain.ts');
+      const st = probeStatus();
+      expect(st?.reason).toBe('config_unreadable');
+      expect(JSON.stringify(st)).not.toContain(secret);
+      expect(missingBrainRefusal('host')).toBeNull();
+    });
+
+    const docRes = await runCli(['doctor', '--fast', '--json'], { home: hostHome });
+    expect(`${docRes.stdout}${docRes.stderr}`).not.toContain(secret);
+  });
+
+  test('getDbUrlSource and doctor --fast tolerate invalid GBRAIN_HOME without crashing', async () => {
+    const base = mktmp('gbrain-doc-badhome-');
+    await withEnv({ GBRAIN_HOME: '~/.gbrain', HOME: base }, async () => {
+      const { getDbUrlSource } = await import('../src/core/config.ts');
+      expect(() => getDbUrlSource()).not.toThrow();
+    });
+    const docRes = await runCli(['doctor', '--fast', '--json'], { home: base, gbrainHome: '~/.gbrain' });
+    expect(() => JSON.parse(docRes.stdout)).not.toThrow();
+  });
+
+  test('mount-only .gbrain/mounts.json refuses nested .gbrain/.gbrain creation and assertSafePgliteDir rejects ENOTDIR/EACCES', async () => {
+    const base = mktmp('gbrain-mountonly-');
+    const mountOnlyDotGbrain = join(base, '.gbrain');
+    const repoDir = join(base, 'repo');
+    mkdirSync(mountOnlyDotGbrain, { recursive: true });
+    mkdirSync(repoDir, { recursive: true });
+    writeFileSync(join(mountOnlyDotGbrain, 'mounts.json'), JSON.stringify({ version: 1, mounts: [] }));
+
+    const addRes = await runCli(
+      ['mounts', 'add', 'team', '--path', repoDir, '--engine', 'pglite', '--db-path', join(base, 'db')],
+      { home: base, gbrainHome: mountOnlyDotGbrain },
+    );
+    expect(addRes.exitCode).not.toBe(0);
+    expect(existsSync(join(mountOnlyDotGbrain, '.gbrain'))).toBe(false);
+
+    const { assertSafePgliteDir } = await import('../src/core/pglite-path-guard.ts');
+    const regFile = join(base, 'plain-file');
+    writeFileSync(regFile, 'x');
+    expect(() => assertSafePgliteDir(join(regFile, 'child'))).toThrow(/could not be inspected|not a directory/i);
+
+    if (typeof process.getuid === 'function' && process.getuid() !== 0) {
+      const noReadDir = join(base, 'unreadable-dir');
+      mkdirSync(noReadDir, { recursive: true });
+      chmodSync(noReadDir, 0o000);
+      try {
+        expect(() => assertSafePgliteDir(noReadDir)).toThrow(/could not be read/i);
+      } finally {
+        chmodSync(noReadDir, 0o700);
+      }
+    }
+  });
+});
+
 describe.if(Boolean(process.env.DATABASE_URL))('Postgres dual-engine verification for mount/init safety wave', () => {
   test('#12594 + #12588: init --url against live Postgres + init --pglite override warning + malformed mounts.json fail-closed', async () => {
     const pgUrl = process.env.DATABASE_URL!;

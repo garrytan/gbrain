@@ -1053,12 +1053,12 @@ export class PGLiteEngine implements BrainEngine {
     this._savedConfig = config; // #2034: remember for reconnect()
     this.walRepairReceipt = null; // per-connect: stale receipts must not survive reconnect()
     const dataDir = config.database_path || undefined; // undefined = in-memory
-    if (dataDir) { assertValidPgliteDatabasePath(dataDir); assertSafePgliteDir(dataDir, { command: 'pglite' }); }
+    if (dataDir) assertValidPgliteDatabasePath(dataDir);
     // Automatic repair failed earlier: never open (lock + create write the data dir); refuse with the consented repair.
     const failedRepair = dataDir ? readRepairFailedMarker(dataDir) : null;
     if (dataDir && failedRepair) throw (await import('./pglite-repair-consent.ts')).repairFailedRefusal(dataDir, failedRepair); // engine-dynamic-import-ok: refusal path only, keeps the consent graph off every open
     // Engine graduation: a tombstone, a stray datastore or a live run stops the open before the lock.
-    if (dataDir) assertPgliteGraduationOpenable(dataDir, 'pre_lock');
+    if (dataDir) { assertPgliteGraduationOpenable(dataDir, 'pre_lock'); assertSafePgliteDir(dataDir, { command: 'pglite' }); }
     // Acquire file lock to prevent concurrent PGLite access (crashes with Aborted())
     this._lock = this._adoptedLock ?? await acquireLock(dataDir, withPgliteClosingWaitCap({}, getPgliteClosingWaitCapMs(this)));
     if (!this._lock.acquired) throw new Error('Could not acquire PGLite lock. Another gbrain process is using the database.');

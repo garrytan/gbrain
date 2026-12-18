@@ -1968,7 +1968,7 @@ async function routeCliOnlyBeforeTable(command: string, args: string[]): Promise
   // hang ~30s before any handler code could print guidance. (`agent` itself
   // stays out of THIN_CLIENT_REFUSED_COMMANDS — run/logs work elsewhere.)
   if (command === 'agent' && args[0] === 'register' && !hasHelpFlag(args)) {
-    const cfg = loadConfig();
+    const cfg = tryLoadConfig();
     const wantsJson = args.includes('--json');
     const refuse = (reason: string, message: string) => {
       if (wantsJson) {
@@ -2015,7 +2015,7 @@ async function routeEngineFreeSubcommands(command: string, args: string[]): Prom
   if (command === 'mcp') {
     const { runMcp, mcpNeedsEngine } = await import('../commands/mcp.ts');
     if (!mcpNeedsEngine(args)) { await runMcp(args); return true; }
-    const cfg = loadConfig();
+    const cfg = tryLoadConfig();
     if (isThinClient(cfg)) {
       await (await import('../commands/thin-client-routing.ts')).refuseThinClientMcp(thinRefusalSubcommand('mcp'), true);
     }
@@ -2165,7 +2165,7 @@ async function routeEngineFreeSubcommands(command: string, args: string[]): Prom
   // `find_experts` MCP op (the v0.31.1 routing seam). Local mode falls
   // through to the engine-connected path below.
   if (command === 'eval' && args[0] === 'whoknows') {
-    const cfgPre = loadConfig();
+    const cfgPre = tryLoadConfig();
     if (isThinClient(cfgPre)) {
       const { runEvalWhoknows } = await import('../commands/eval-whoknows.ts');
       setCliExitVerdict(await runEvalWhoknows(null, args.slice(1)));
@@ -2180,7 +2180,7 @@ async function routeEngineFreeSubcommands(command: string, args: string[]): Prom
   // subArgs slice already — no need to re-slice past the command.)
   if (command === 'status') {
     if (args.includes('--funnel')) { setCliExitVerdict((await import('../commands/status-funnel.ts')).runStatusFunnel(args).exitCode); return true; }
-    const cfgPre = loadConfig();
+    const cfgPre = tryLoadConfig();
     if (cfgPre && isThinClient(cfgPre)) {
       const { runStatus } = await import('../commands/status.ts');
       const result = await runStatus(null, args);
@@ -2520,9 +2520,9 @@ async function connectCliOnlyEngine(command: string, args: string[]): Promise<Br
   // F4: a serve (stdio or --http) with no brain / a missing or repair-failed brain / unreadable config
   // answers in status-only mode instead of exiting; it re-probes through the throw-only connect.
   // Engine graduation (§6.4): a serve (re)launched while a run owns the host brain exits 75 with graduation_in_progress.
-  const serveIsHost = command === 'serve' && resolveBrainIdForDbMarker(getCliOptions().brain ?? null) === 'host';
-  if (serveIsHost) (await import('../core/persistence/graduation-serve-guard.ts')).exitIfGraduationRunning();
-  const serveStatus = command === 'serve' ? await import('../commands/serve-status.ts') : null; const serveStatusEligible = !!serveStatus?.statusModeEligible(args, serveIsHost);
+  const serveStatus = command === 'serve' ? await import('../commands/serve-status.ts') : null;
+  const serveIsHost = serveStatus ? await serveStatus.resolveServeStartupBrain(args, resolveBrainIdForDbMarker, getCliOptions().brain ?? null) : false;
+  if (serveIsHost) (await import('../core/persistence/graduation-serve-guard.ts')).exitIfGraduationRunning(); const serveStatusEligible = !!serveStatus?.statusModeEligible(args, serveIsHost);
   const preConnectReason = serveStatusEligible ? serveStatus!.preConnectStatusReason() : null;
   if (preConnectReason) {
     await serveStatus!.runStatusModeServe(preConnectReason, null, args, () => connectEngineForServe(ENGINE_CONNECT_HOOKS, withCliReadOnlyConnectOpts(undefined, command, args, getCliOptions().rawDryRun, tryLoadConfig()?.engine)));

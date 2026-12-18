@@ -21,6 +21,7 @@ import { isEngineDegraded } from '../core/degraded-marker.ts';
 import { opError } from '../core/ops/contract.ts';
 import { configPath, gbrainPath, loadConfig, type GBrainConfig } from '../core/config.ts';
 import { inspectLockHolder, peekLock } from '../core/pglite-lock.ts';
+import { inspectPgliteDatabasePath } from '../core/pglite-path-guard.ts';
 import { HANDS_OFF_BRAIN_FILES, readRepairFailedMarker, type RepairFailedMarker } from '../core/pglite-repair.ts';
 import { engineGraduatedFor, graduationStatusReason } from '../core/persistence/graduation-serve-guard.ts';
 import { inspectGraduationPath } from '../core/persistence/graduation-custody.ts';
@@ -91,6 +92,8 @@ export function probeStatus(): Omit<StatusModeState, 'recovered'> | null {
   if (!cfg) return { reason: existsSync(cfgPath) ? 'config_unreadable' : 'no_brain', config_path: cfgPath, brain_path: gbrainPath('brain.pglite'), checked_at: now };
   const dataDir = brainPathFor(cfg);
   if (!dataDir) return null;
+  // Never echo a credential-bearing URL or unexpanded ~ from database_path into status payloads (#12625).
+  if (inspectPgliteDatabasePath(dataDir)) return { reason: 'config_unreadable', config_path: cfgPath, checked_at: now };
   // A configured brain that is not there (unmounted drive, moved folder) is never recreated empty here.
   if (!existsSync(dataDir)) return { reason: 'missing_brain', config_path: cfgPath, brain_path: dataDir, checked_at: now };
   // A graduated brain's old path is a tombstone file: answer engine_graduated, never open or recreate it.

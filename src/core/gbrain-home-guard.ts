@@ -29,7 +29,7 @@ function looksLikeGbrainConfigDir(homePath: string): boolean {
     }
     return false;
   }
-  return basename(homePath) === '.gbrain' && existsSync(join(homePath, 'brain.pglite'));
+  return basename(homePath) === '.gbrain' && (existsSync(join(homePath, 'brain.pglite')) || existsSync(join(homePath, 'mounts.json')));
 }
 
 /**
@@ -127,9 +127,9 @@ export function readConfigFileStrict(resolveConfigPath: () => string): Record<st
   let parsed: unknown;
   try {
     parsed = JSON.parse(raw);
-  } catch (err) {
+  } catch {
     throw new GBrainError(
-      `Configuration file ${cfgPath} is malformed JSON (${err instanceof Error ? err.message : String(err)}).`,
+      `Configuration file ${cfgPath} is malformed JSON.`,
       'Malformed gbrain config.json',
       `Repair or move ${cfgPath} aside before continuing.`,
       undefined,

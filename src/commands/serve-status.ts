@@ -25,6 +25,25 @@ export function statusModeEligible(args: readonly string[], hostBrain: boolean):
 }
 
 /**
+ * Resolve the brain id for `gbrain serve`: invalid GBRAIN_HOME enters F4 status-only mode
+ * (config_unreadable) unless --fail-fast is set; malformed mounts.json or --fail-fast
+ * routes through C10 writeServeFailFastEnvelope (or fails closed without falling back to host).
+ */
+export async function resolveServeStartupBrain(args: readonly string[], resolveBrain: (brain?: string | null) => string, brain?: string | null): Promise<boolean> {
+  try {
+    return resolveBrain(brain) === 'host';
+  } catch (err) {
+    const reason = (err as { reason?: unknown } | null)?.reason;
+    if (reason === 'gbrain_home' && !serveFailFast(args)) return true;
+    if (serveFailFast(args)) {
+      const { writeServeFailFastEnvelope } = await import('../core/serve-fail-fast.ts');
+      process.exit(writeServeFailFastEnvelope(err));
+    }
+    throw err;
+  }
+}
+
+/**
  * Before any connect (file reads only): no config, a configured PGLite brain
  * whose data dir is missing (never created empty here), or a brain whose
  * automatic repair failed. Lock contention is left to the connect error.

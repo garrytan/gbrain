@@ -2046,9 +2046,10 @@ export function getDbUrlSource(): DbUrlSource {
   // user where the URL came from — reporting env:DATABASE_URL while
   // loadConfig ignores it would send them debugging the wrong layer.
   if (effectiveEnvDatabaseUrl()) return 'env:DATABASE_URL';
-  if (!existsSync(configPath())) return null;
   try {
-    const raw = readFileSync(configPath(), 'utf-8');
+    const cfgPath = configPath();
+    if (!existsSync(cfgPath)) return null;
+    const raw = readFileSync(cfgPath, 'utf-8');
     const parsed = JSON.parse(raw) as Partial<GBrainConfig>;
     if (parsed.database_url) return 'config-file';
     if (parsed.database_path) return 'config-file-path';

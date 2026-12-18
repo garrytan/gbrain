@@ -242,18 +242,15 @@ describe('maybeDelegateSyncToServe brain + source gates (F3)', () => {
     }
   });
 
-  test('brain resolver throw + live serve → the ladder CONTINUES as if host (fail open to old behavior)', async () => {
-    // REALITY pin: the catch does NOT return false — it falls through to the
-    // holder probe, so under a live serve the resolver throw still yields the
-    // handled no-socket refusal (true), exactly the pre-mounts behavior.
+  test('brain resolver throw + live serve → fails closed (returns false so connectEngine refuses instead of delegating to host, #12588)', async () => {
     const savedExitCode = process.exitCode;
     _resetCliExitVerdictForTests();
     const cap = captureConsoleError();
     try {
       const dir = dirWithLiveServeLock();
-      expect(await withBrainOption('Not-A-Valid-Id!', () => maybeDelegateSyncToServe(dir, []))).toBe(true);
-      expect(cap.lines.join('\n')).toContain('exposes no sync IPC');
-      expect(currentExitCode()).toBe(1);
+      expect(await withBrainOption('Not-A-Valid-Id!', () => maybeDelegateSyncToServe(dir, []))).toBe(false);
+      expect(cap.lines.join('\n')).toBe('');
+      expect(currentExitCode()).toBe(0);
     } finally {
       cap.restore();
       _resetCliExitVerdictForTests();
