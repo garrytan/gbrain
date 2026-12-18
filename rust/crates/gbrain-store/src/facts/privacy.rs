@@ -3453,6 +3453,11 @@ mod tests {
 
     #[test]
     fn legacy_provenance_slug_folder_rule_and_derivation_inputs_hide_fanned_facts() {
+        run_legacy_provenance_slug_folder_rule_and_derivation_inputs_checks();
+    }
+
+    #[inline(never)]
+    fn run_legacy_provenance_slug_folder_rule_and_derivation_inputs_checks() {
         let store = store();
         put_fm(&store, "people/target-example", json!({}));
         put_fm(&store, "notes/public-example", json!({}));
@@ -3584,6 +3589,11 @@ mod tests {
 
     #[test]
     fn rust_store_eligibility_hides_withdrawn_and_suppressed_provenance_facts() {
+        run_rust_store_eligibility_checks();
+    }
+
+    #[inline(never)]
+    fn run_rust_store_eligibility_checks() {
         let store = store();
         put_fm(&store, "people/target-example", json!({}));
         put_fm(&store, "notes/public-example", json!({}));
@@ -3716,6 +3726,11 @@ mod tests {
 
     #[test]
     fn purged_member_origin_open_policy_audience_and_readers_sourced_parity() {
+        run_purged_member_origin_parity_checks();
+    }
+
+    #[inline(never)]
+    fn run_purged_member_origin_parity_checks() {
         let store = store();
         put_fm(&store, "people/target-example", json!({}));
         put_fm(&store, "notes/public-example", json!({}));
@@ -4334,6 +4349,11 @@ mod tests {
 
     #[test]
     fn pass12_rust_store_parity_guards() {
+        run_pass12_rust_store_parity_guards();
+    }
+
+    #[inline(never)]
+    fn run_pass12_rust_store_parity_guards() {
         let store = crate::test_support::store();
         let put_in = |source_id: &str, slug: &str, fm: Value| {
             let input: PageInput = serde_json::from_value(json!({
@@ -4631,6 +4651,11 @@ mod tests {
 
     #[test]
     fn pass13_rust_store_parity_guards() {
+        run_pass13_rust_store_parity_guards();
+    }
+
+    #[inline(never)]
+    fn run_pass13_rust_store_parity_guards() {
         let store = crate::test_support::store();
         let put_in = |source_id: &str, slug: &str, fm: Value| {
             let input: PageInput = serde_json::from_value(json!({
@@ -4781,7 +4806,7 @@ mod tests {
                 .is_some()
         );
 
-        // (3) read_own_member_fact_ids + VisibilityWidening::member_admits block cross-origin, private/bob-only entity, and withdrawn
+        // (3) read_own_member_fact_ids + VisibilityWidening::member_admits allow own private facts about private/bob-only entities (matching SQL ownMemberFactIds and read_forget_target) while blocking cross-origin and withdrawn
         let wd_own = store
             .insert_fact(
                 &serde_json::from_value(json!({
@@ -4824,7 +4849,14 @@ mod tests {
                 .unwrap(),
             )
             .unwrap();
-        assert_eq!(own_ids, vec![json!({ "id": clean_id })]);
+        assert_eq!(
+            own_ids,
+            vec![
+                json!({ "id": bob_ent_id }),
+                json!({ "id": priv_ent_id }),
+                json!({ "id": clean_id }),
+            ]
+        );
 
         // (4) list_readers_sourced_fact_ids excludes entity-less fact derived from visibility:private page
         let entityless_priv = store

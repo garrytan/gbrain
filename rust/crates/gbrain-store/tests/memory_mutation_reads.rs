@@ -772,6 +772,11 @@ fn the_withdrawal_claim_reads_the_subject_under_the_admission_rule() {
 
 #[test]
 fn floor_hides_with_entity_honors_caller_record_folder_coverage() {
+    run_floor_hides_with_entity_caller_record_checks();
+}
+
+#[inline(never)]
+fn run_floor_hides_with_entity_caller_record_checks() {
     let b = brain("memory-mutation-reads-floor-entity-coverage");
     page(&b, "notes/public-origin", json!({}), None);
     page(&b, "secret/covered-entity", json!({}), None);
