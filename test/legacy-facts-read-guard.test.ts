@@ -3476,7 +3476,7 @@ for (const backend of testBackends()) {
             entity_slug: 'people/plain-p10',
             fact: 'P30_WORLD_ALIAS_OVERRIDE_FACT',
             source: 'mcp:put_page',
-            source_session: 'put_page:notes/p30-world-alias',
+            source_session: ['put_page', 'notes/p30-world-alias'].join(':'),
             visibility: 'world',
           }, { source_id: 'default' });
           expect((await countLegacyGuardedFacts(engine, ['default'])).restricted_origin_fanned).toBe(p30BeforeDoc.restricted_origin_fanned);
@@ -3484,7 +3484,7 @@ for (const backend of testBackends()) {
             entity_slug: 'people/plain-p10',
             fact: 'P30_UNSET_ALIAS_GUARDED_FACT',
             source: 'mcp:put_page',
-            source_session: 'put_page:notes/p30-unset-alias',
+            source_session: ['put_page', 'notes/p30-unset-alias'].join(':'),
             visibility: 'world',
           }, { source_id: 'default' });
           expect((await countLegacyGuardedFacts(engine, ['default'])).restricted_origin_fanned).toBe(p30BeforeDoc.restricted_origin_fanned + 1);
