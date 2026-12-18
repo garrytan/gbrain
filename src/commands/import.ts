@@ -60,6 +60,7 @@ import { importSourceRefusal } from './import-source-refusal.ts';
 import { extractImportLinks, importLinksJsonFields, importLinksResultFields, importLinksSummaryLines } from './import-links.ts';
 import { wrapShadowSibling } from '../shadow/state.ts';
 import { errnoCodeOf, errorMessageOf, isConfirmedMissingError, parseGitUnreadableDirs, type UncheckablePath } from './sync/uncheckable.ts';
+import { unreadablePaths } from './import-unreadable.ts';
 
 /** Return a refusal when an import target lies outside every admitted root. */
 export function configuredRootImportError(dir: string, configuredRoots: string[]): string | null {
@@ -593,13 +594,13 @@ export async function runImport(
   const strategy: SyncStrategy = opts.strategy ?? 'markdown';
   const _walkT0 = Date.now();
   console.error(`[gbrain phase] import.collect_files start dir=${dir} strategy=${strategy}`);
-  const malformedExcluded: string[] = [];
+  const malformedExcluded: string[] = [], unreadable = unreadablePaths(dir, opts);
   const company = currentCompanyBrainSync(sourceId);
   let allFiles = company ? company.plan.manifest.filter(entry => entry.disposition === 'included').map(entry => join(dir, entry.path))
     : singleFile ? [dir] : mergeConvertibleDocuments(collectSyncableFiles(dir, {
     strategy, includeGitignored,
     includeHidden: opts.includeHidden, metafilePages: await readMetafilePagesMode(engine),
-    onExcluded: (rel) => { malformedExcluded.push(rel); }, onUnreadable: opts.onUnreadable,
+    onExcluded: (rel) => { malformedExcluded.push(rel); }, onUnreadable: unreadable.onUnreadable,
   }), dir, singleFile, convertDocuments, opts.includeHidden, includeGitignored);
   console.error(
     `[gbrain phase] import.collect_files done ${Date.now() - _walkT0}ms files=${allFiles.length}`,
@@ -699,6 +700,7 @@ export async function runImport(
   const errorCounts: Record<string, number> = {};
   const errorSamples: Record<string, string> = {};
   const failures: Array<{ path: string; error: string }> = []; // Bug 9
+  unreadable.record(failures, () => { errors++; skipped++; }); // a path the walk could not read never reaches processFile: a failure, not a clean skip
   // Alias-footgun visibility: aggregate per-file type_warning results once
   // per distinct type per run (same surface `gbrain sync` carries).
   const typeWarningCounts = new Map<string, import('../core/schema-pack/type-usage.ts').TypeWarningCount>(), fenceTally = importFenceTally(sourceId ?? 'default');
