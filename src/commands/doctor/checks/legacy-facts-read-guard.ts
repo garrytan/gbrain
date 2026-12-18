@@ -42,7 +42,7 @@ const STATEMENT_TIMEOUT_MS = 30_000;
 
 export class LegacyFactsReadGuardRlsError extends Error {
   constructor() {
-    super('One or more guard tables (fact_withdrawals, derivation_inputs, needs_rederive, slug_aliases, slug_rename_history, access_rules, or access_pending_coverage) are unreadable under row-level security for the current role');
+    super('One or more guard tables (pages, fact_withdrawals, derivation_inputs, needs_rederive, slug_aliases, slug_rename_history, access_rules, or access_pending_coverage) are unreadable under row-level security for the current role');
     this.name = 'LegacyFactsReadGuardRlsError';
   }
 }

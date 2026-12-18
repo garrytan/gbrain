@@ -7,7 +7,7 @@
 import { FACTS_FENCE_BEGIN } from '../facts-fence.ts';
 import { outcomeMarkerSql } from '../facts/audit-sources.ts';
 import { ownedMemorySubjectSql, unbackedEntitySql } from '../facts/withdrawal-schema.ts';
-import { factOriginAllowedInSourceSql, factOriginAllowedOnTargetSql, onOwnedMemoryPageSql, readersSourcedFactSql, remoteEntityFloorSql } from '../access/member-facts.ts';
+import { factOriginAllowedInSourceSql, factOriginAllowedOnTargetSql, onOwnedMemoryPageSql, readersSourcedFactSql } from '../access/member-facts.ts';
 import { projectionEligibleSql } from '../eligibility/sql.ts';
 import { privateProvenanceFilterFragment, privateProvenanceFilterUnderPolicy, privatePagesFilterFragment, remoteProvenanceFloorSql, withoutCallerAccess } from '../search/private-visibility.ts';
 import type { BrainEngine, FactAttribution, FactRow } from '../engine.ts';
@@ -213,7 +213,7 @@ export type ExactFactRow = FactRow & { source_markdown_slug: string | null; row_
  * (remember linking the unlinked copy of a claim).
  */
 export async function findActiveSingleFact(raw: EngineRawRead, opts: { sourceId: string; entitySlug: string | null; visibility: string; fact: string; attributedTo: string | null; pageSlug: string | null; remoteFloor: boolean; newest?: boolean }): Promise<ExactFactRow | null> {
-  const floor = trustedSql(opts.remoteFloor ? ` AND ${remoteProvenanceFloorSql('facts')} AND ${remoteEntityFloorSql('facts', false)}` : '');
+  const floor = trustedSql(opts.remoteFloor ? ` AND ${remoteProvenanceFloorSql('facts')}` : '');
   const page = opts.pageSlug ? sqlFragment`source_markdown_slug=${opts.pageSlug}`
     : sqlFragment`(${opts.pageSlug}::text IS NULL AND NOT ${trustedSql(onOwnedMemoryPageSql('facts'))})`;
   const eligibility = trustedSql(` AND ${projectionEligibleSql('facts', 'facts', undefined)}`);
@@ -235,7 +235,7 @@ export interface SingleFactMetadataRow {
 /** decideSingleFact: the fence position, trust tier and claim slot of the candidate facts `ids`. */
 export async function listSingleFactMetadata(raw: EngineRawRead, opts: { sourceId: string; ids: number[]; remoteFloor: boolean }): Promise<SingleFactMetadataRow[]> {
   const eligibility = trustedSql(` AND ${projectionEligibleSql('facts', 'facts', undefined)}`);
-  const floor = trustedSql(opts.remoteFloor ? ` AND ${remoteProvenanceFloorSql('facts')} AND ${remoteEntityFloorSql('facts', false)}` : '');
+  const floor = trustedSql(opts.remoteFloor ? ` AND ${remoteProvenanceFloorSql('facts')}` : '');
   const { text, params } = renderFragment(sqlFragment`SELECT id,source_markdown_slug,row_num,trust_tier,claim_metric,claim_unit,claim_period FROM facts WHERE source_id=${opts.sourceId} AND id=ANY(${opts.ids}::int[])${eligibility}${floor}`);
   return raw<SingleFactMetadataRow>(text, params);
 }

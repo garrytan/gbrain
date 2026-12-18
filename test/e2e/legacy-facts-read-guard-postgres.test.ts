@@ -283,6 +283,23 @@ describe.skipIf(!hasDatabase())('legacy facts read-guard RLS fail-closed (postgr
             await engine.executeRaw(`CREATE POLICY ${pName} ON ${hidden} FOR SELECT TO ${role} USING (true)`);
           }
         }
+
+        // Dropping the permissive SELECT policy on pages alone must also fail closed in legacyFactsReadGuardCheck.
+        const pagesPolicy = `${role}_pages_open`;
+        await engine.executeRaw(`DROP POLICY ${pagesPolicy} ON pages`);
+        try {
+          const pagesHiddenDoc = await engine.transaction(async (tx) => {
+            await tx.executeRaw(`SET LOCAL ROLE ${role}`);
+            return legacyFactsReadGuardCheck(tx, ['default']);
+          });
+          expect(pagesHiddenDoc.status).toBe('warn');
+          expect(pagesHiddenDoc.fix_unavailable_reason).toBe('check_errored');
+          expect((pagesHiddenDoc.details as Record<string, unknown>).health).toBe('unknown');
+          expect((pagesHiddenDoc.details as Record<string, unknown>).count).toBe('unknown');
+          expect((pagesHiddenDoc.details as Record<string, unknown>).reason).toBe('rls_unreadable');
+        } finally {
+          await engine.executeRaw(`CREATE POLICY ${pagesPolicy} ON pages FOR SELECT TO ${role} USING (true)`);
+        }
       } finally {
         for (const p of createdPolicies) {
           await engine.executeRaw(`DROP POLICY IF EXISTS ${p.name} ON ${p.table}`).catch(() => {});
