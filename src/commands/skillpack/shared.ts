@@ -9,7 +9,7 @@
  * flags WITHOUT leading dashes in comments and strings here.
  */
 
-import { isAbsolute, resolve as resolvePath } from 'path';
+import { basename, isAbsolute, resolve as resolvePath } from 'path';
 
 import { findGbrainRoot } from '../../core/skillpack/bundle.ts';
 import { autoDetectSkillsDir } from '../../core/repo-root.ts';
@@ -37,7 +37,17 @@ export function resolveWorkspace(opts: { workspace?: string | null; skillsDir?: 
   // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal
   if (opts.skillsDir) return resolvePath(resolveAbs(opts.skillsDir), '..');
   const detected = autoDetectSkillsDir();
-  if (detected.dir) return resolvePath(detected.dir, '..');
+  if (detected.dir) {
+    // Skillpack writes and reads <workspace>/skills/<slug>/. A detected folder with another name
+    // ($GBRAIN_SKILLS_DIR) would send every write to a sibling skills/ folder the agent never reads.
+    if (basename(detected.dir) !== 'skills') {
+      console.error(
+        `Error: the skills folder found (${detected.dir}, from ${detected.source}) is not named skills; skillpack installs into <workspace>/skills/<slug>/, so it would write next to it, not into it. Pass --workspace <path> for a workspace whose skills live in <path>/skills.`,
+      );
+      process.exit(2);
+    }
+    return resolvePath(detected.dir, '..');
+  }
   console.error(
     'Error: could not auto-detect a target workspace. Pass --workspace <path> or set $OPENCLAW_WORKSPACE.',
   );
