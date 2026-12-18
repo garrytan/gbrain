@@ -21,7 +21,7 @@ import { withEngineScope } from '../engine-scope.ts';
 import { recordSchemaVersionIfKnown, schemaVersionSeen } from '../migrate-pending.ts';
 import { factPagesOpenSql, factProvenanceSlugSql, unpagedFactSql } from '../facts/private-fact-pages.ts';
 import { NAME_KEY_PAGE_DIRS } from '../entities/basename-dirs.ts';
-import { factDerivationInputGuardSql, factProvenanceOriginRuledSql, factProvenancePagesAllowedSql, factRenamedOriginPageArmsSql, PAGES_READABLE_SQL } from '../facts/provenance-slug-sql.ts';
+import { ACCESS_TABLES_READABLE_SQL, factDerivationInputGuardSql, factProvenanceOriginRuledSql, factProvenancePagesAllowedSql, factRenamedOriginPageArmsSql, PAGES_READABLE_SQL } from '../facts/provenance-slug-sql.ts';
 import { ownedMemoryPageRowSql, unbackedEntitySql, withdrawalCoversRowSql, withdrawalReachedRowSql } from '../facts/withdrawal-schema.ts';
 import type { BrainEngine } from '../engine.ts';
 import { ACCESS_ID_RE, MEMBER_PAGE_PREFIX, normalizeReaders, SCOPE_PAGE_SLUG } from './principals.ts';
@@ -280,7 +280,7 @@ export function readersSourcedFactSql(alias: string): string {
     `SELECT 1 FROM slug_aliases rs_rna WHERE EXISTS (SELECT 1 FROM slug_aliases rs_rna_any LIMIT 1) AND rs_rna.source_id = ${alias}.source_id AND rs_rna.alias_slug = ${prov} AND ${slugRestricted('rs_rna.canonical_slug')}`,
     `SELECT 1 FROM slug_rename_history rs_rnh WHERE EXISTS (SELECT 1 FROM slug_rename_history rs_rnh_any LIMIT 1) AND rs_rnh.source_id = ${alias}.source_id AND rs_rnh.old_slug = ${prov} AND ${slugRestricted('rs_rnh.new_slug')}`,
   ];
-  return `(NOT ${PAGES_READABLE_SQL} OR (SELECT gbrain_access_state_unreadable())`
+  return `(NOT ${PAGES_READABLE_SQL} OR NOT ${ACCESS_TABLES_READABLE_SQL} OR (SELECT gbrain_access_state_unreadable())`
     + ` OR EXISTS (SELECT 1 FROM pages readers_page WHERE readers_page.source_id = ${alias}.source_id AND readers_page.slug = ${alias}.source_markdown_slug AND ${pageRestricted})`
     + ` OR (${prov} IS NOT NULL AND EXISTS (SELECT 1 FROM pages readers_page WHERE readers_page.source_id = ${alias}.source_id AND readers_page.slug = ${prov} AND ${pageRestricted}))`
     + ` OR EXISTS (${[...renamedPageArms, ...renamedSlugArms].join(' UNION ALL ')})`
@@ -308,7 +308,7 @@ export function factReadsToReadersOfSql(f: string, t: string): string {
     `SELECT 1 FROM slug_aliases fr_rna WHERE EXISTS (SELECT 1 FROM slug_aliases fr_rna_any LIMIT 1) AND fr_rna.source_id = ${f}.source_id AND fr_rna.alias_slug = ${prov} AND ${purgedSlugClosed('fr_rna.canonical_slug')}`,
     `SELECT 1 FROM slug_rename_history fr_rnh WHERE EXISTS (SELECT 1 FROM slug_rename_history fr_rnh_any LIMIT 1) AND fr_rnh.source_id = ${f}.source_id AND fr_rnh.old_slug = ${prov} AND ${purgedSlugClosed('fr_rnh.new_slug')}`,
   ];
-  return `(${f}.visibility = 'world' AND ${PAGES_READABLE_SQL} AND NOT (SELECT gbrain_access_state_unreadable()) AND ${factWithinPageReadersSql(f, t)} AND NOT EXISTS (SELECT 1 FROM pages fact_page
+  return `(${f}.visibility = 'world' AND ${PAGES_READABLE_SQL} AND ${ACCESS_TABLES_READABLE_SQL} AND NOT (SELECT gbrain_access_state_unreadable()) AND ${factWithinPageReadersSql(f, t)} AND NOT EXISTS (SELECT 1 FROM pages fact_page
     WHERE fact_page.source_id = ${f}.source_id AND fact_page.slug IN (${f}.source_markdown_slug, ${prov})
       AND NOT ${pageReadsToReadersOfSql('fact_page', t)})`
     + ` AND NOT EXISTS (${[...renamedPageArms, ...renamedPurgedArms].join(' UNION ALL ')})`
@@ -347,7 +347,7 @@ export function factOriginAllowedOnTargetSql(f: string, t: string, opts?: { pros
     `SELECT 1 FROM slug_aliases fo_rna WHERE EXISTS (SELECT 1 FROM slug_aliases fo_rna_any LIMIT 1) AND fo_rna.source_id = ${f}.source_id AND fo_rna.alias_slug = ${prov} AND ${purgedSlugClosed('fo_rna.canonical_slug')}`,
     `SELECT 1 FROM slug_rename_history fo_rnh WHERE EXISTS (SELECT 1 FROM slug_rename_history fo_rnh_any LIMIT 1) AND fo_rnh.source_id = ${f}.source_id AND fo_rnh.old_slug = ${prov} AND ${purgedSlugClosed('fo_rnh.new_slug')}`,
   ];
-  return `(${PAGES_READABLE_SQL} AND NOT (SELECT gbrain_access_state_unreadable())${targetNonPrivate} AND ${factWithinPageReadersSql(f, t, false, prospective, skipOwnerOnly)} AND NOT EXISTS (SELECT 1 FROM pages fact_page
+  return `(${PAGES_READABLE_SQL} AND ${ACCESS_TABLES_READABLE_SQL} AND NOT (SELECT gbrain_access_state_unreadable())${targetNonPrivate} AND ${factWithinPageReadersSql(f, t, false, prospective, skipOwnerOnly)} AND NOT EXISTS (SELECT 1 FROM pages fact_page
     WHERE fact_page.source_id = ${f}.source_id AND fact_page.slug IN (${f}.source_markdown_slug, ${prov})
       AND NOT ${pageOk('fact_page')})`
     + ` AND NOT EXISTS (${[...renamedPageArms, ...renamedPurgedArms].join(' UNION ALL ')})`
@@ -432,7 +432,7 @@ export function replacementTargetPrivacySql(f: string, ownPage: string | null, o
     return { sql: `(${ownBranch} OR ${floorBranch})`, usesOwnParam: true };
   }
   if (hasCaller) return { sql: floorBranch, usesOwnParam: false };
-  const ownPageUnrestricted = `(own_p.page_readers IS NULL AND NOT (own_p.frontmatter ? 'readable_by') AND own_p.folder_rule_ids IS NULL AND NOT gbrain_access_pending_covers(own_p.source_id, own_p.slug) AND NOT (SELECT gbrain_access_state_unreadable()) AND NOT ${ownerOnlyPageSql('own_p', currentOwnerOnlyForm())})`;
+  const ownPageUnrestricted = `(own_p.page_readers IS NULL AND NOT (own_p.frontmatter ? 'readable_by') AND own_p.folder_rule_ids IS NULL AND NOT gbrain_access_pending_covers(own_p.source_id, own_p.slug) AND ${ACCESS_TABLES_READABLE_SQL} AND NOT (SELECT gbrain_access_state_unreadable()) AND NOT ${ownerOnlyPageSql('own_p', currentOwnerOnlyForm())})`;
   const ownBranch = `(${f}.source_markdown_slug = ${ownParamSql} AND EXISTS (SELECT 1 FROM pages own_p WHERE own_p.source_id = ${f}.source_id AND own_p.slug = ${ownParamSql} AND own_p.deleted_at IS NULL AND ${ownPageUnrestricted} AND ${factOriginAllowedOnTargetSql(f, 'own_p')}) AND ${entityFloor})`;
   return { sql: `(${ownBranch} OR ${floorBranch})`, usesOwnParam: true };
 }

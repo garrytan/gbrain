@@ -45,6 +45,8 @@ export const SLUG_ALIASES_READABLE_SQL = tableReadableUnderRlsSql('slug_aliases'
 export const SLUG_RENAME_HISTORY_READABLE_SQL = tableReadableUnderRlsSql('slug_rename_history', 'elig_srh');
 /** Fail-closed RLS catalog guard covering both slug-rename tables. */
 export const RENAME_TABLES_READABLE_SQL = `(${SLUG_ALIASES_READABLE_SQL} AND ${SLUG_RENAME_HISTORY_READABLE_SQL})`;
+/** Fail-closed RLS catalog guard covering access policy tables (rejects RESTRICTIVE policies). */
+export const ACCESS_TABLES_READABLE_SQL = `(${tableReadableUnderRlsSql('access_rules', 'elig_ar')} AND ${tableReadableUnderRlsSql('access_pending_coverage', 'elig_apc')} AND ${tableReadableUnderRlsSql('access_policy_state', 'elig_aps')})`;
 
 /**
  * The page slug a fact records as its extraction origin (distinct from the
@@ -212,5 +214,5 @@ export function factProvenanceOriginRuledSql(factAlias: string, opts: Provenance
   const directHolding = slugOriginDeniedSql(factAlias, `${factAlias}.source_markdown_slug`, opts);
   const renamedAliasDenied = `SELECT 1 FROM slug_aliases pr_rna WHERE EXISTS (SELECT 1 FROM slug_aliases pr_rna_any LIMIT 1) AND pr_rna.source_id = ${factAlias}.source_id AND pr_rna.alias_slug = ${prov} AND ${slugOriginDeniedSql(factAlias, 'pr_rna.canonical_slug', opts)}`;
   const renamedHistDenied = `SELECT 1 FROM slug_rename_history pr_rnh WHERE EXISTS (SELECT 1 FROM slug_rename_history pr_rnh_any LIMIT 1) AND pr_rnh.source_id = ${factAlias}.source_id AND pr_rnh.old_slug = ${prov} AND ${slugOriginDeniedSql(factAlias, 'pr_rnh.new_slug', opts)}`;
-  return ` AND NOT (NOT ${RENAME_TABLES_READABLE_SQL} OR (SELECT gbrain_access_state_unreadable()) OR ${directProv} OR ${directHolding} OR EXISTS (${renamedAliasDenied} UNION ALL ${renamedHistDenied}))`;
+  return ` AND NOT (NOT ${RENAME_TABLES_READABLE_SQL} OR NOT ${ACCESS_TABLES_READABLE_SQL} OR (SELECT gbrain_access_state_unreadable()) OR ${directProv} OR ${directHolding} OR EXISTS (${renamedAliasDenied} UNION ALL ${renamedHistDenied}))`;
 }

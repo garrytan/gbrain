@@ -375,6 +375,29 @@ describe.skipIf(!hasDatabase())('legacy facts read-guard RLS fail-closed (postgr
         } finally {
           await engine.executeRaw(`DROP POLICY IF EXISTS ${fwRestrict} ON fact_withdrawals`);
         }
+        for (const accessTbl of ['access_rules', 'access_pending_coverage', 'access_policy_state'] as const) {
+          const arRestrict = `${role}_${accessTbl}_restrict`;
+          await engine.executeRaw(`CREATE POLICY ${arRestrict} ON ${accessTbl} AS RESTRICTIVE FOR SELECT TO ${role} USING (false)`);
+          try {
+            const arRes = await engine.transaction(async (tx) => {
+              await tx.executeRaw(`SET LOCAL ROLE ${role}`);
+              const origin = await tx.executeRaw<{ id: number }>(
+                `SELECT id FROM facts WHERE source_id = 'default'${factProvenanceOriginRuledSql('facts', { satisfiedArraySql: 'ARRAY[]::text[]' })}`,
+              );
+              const readersSrc = await tx.executeRaw<{ id: number }>(
+                `SELECT id FROM facts WHERE source_id = 'default' AND ${readersSourcedFactSql('facts')}`,
+              );
+              const docCheck = await legacyFactsReadGuardCheck(tx, ['default']);
+              return { origin: origin.length, readersSrc: readersSrc.length, docCheck };
+            });
+            expect(arRes.origin, `origin guard when ${accessTbl} has RESTRICTIVE policy`).toBe(0);
+            expect(arRes.readersSrc, `readersSourced when ${accessTbl} has RESTRICTIVE policy`).toBeGreaterThanOrEqual(3);
+            expect((arRes.docCheck.details as Record<string, unknown>).health).toBe('unknown');
+            expect((arRes.docCheck.details as Record<string, unknown>).reason).toBe('rls_unreadable');
+          } finally {
+            await engine.executeRaw(`DROP POLICY IF EXISTS ${arRestrict} ON ${accessTbl}`);
+          }
+        }
         const pgRestrict = `${role}_pg_restrict`;
         await engine.executeRaw(`CREATE POLICY ${pgRestrict} ON pages AS RESTRICTIVE FOR SELECT TO ${role} USING (source_id = 'default')`);
         try {
