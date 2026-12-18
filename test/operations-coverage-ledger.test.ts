@@ -45,6 +45,7 @@ const LEDGER: Record<string, string> = {
   policy_snapshot: 'test/policy-hooks-b2.test.ts',
   capabilities: 'test/agent-policy.test.ts',
   log_action: 'test/action-ledger.test.ts',
+  episode_query: 'test/episodes-mcp-op.test.ts',
   get_action: 'test/ledger-minutes-readback.test.ts',
   ledger_entries: 'test/ledger-minutes-readback.test.ts',
   ledger: 'test/action-ledger.test.ts',

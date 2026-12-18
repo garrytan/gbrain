@@ -751,6 +751,13 @@
         "thinClient": "refuse",
         "thinClientRoutedSubcommands": []
       },
+      "episodes": {
+        "hasSwitchCase": true,
+        "phase": "post-connect",
+        "preConnectRules": [],
+        "thinClient": "refuse",
+        "thinClientRoutedSubcommands": []
+      },
       "errors": {
         "hasSwitchCase": false,
         "phase": "pre-connect",
@@ -2574,8 +2581,10 @@
         "unconditionalFor": []
       },
       {
-        "commands": [],
-        "condition": "cliOpts.as === undefined && cliOpts.room === undefined && !enforcedClass && ['search', 'query', 'get', 'recall'].includes(command) && await (await import('./cli-socket-client.ts')).maybeServeFromCliSocket(command, subArgs)",
+        "commands": [
+          "episodes"
+        ],
+        "condition": "cliOpts.as === undefined && cliOpts.room === undefined && !enforcedClass && (['search', 'query', 'get', 'recall'].includes(command) || (command === 'episodes' && subArgs[0] === 'query' && !helpRequested)) && await (await import('./cli-socket-client.ts')).maybeServeFromCliSocket(command, subArgs)",
         "connectsEngine": false,
         "refusesThinClient": false,
         "routesThinClient": false,
@@ -2587,6 +2596,18 @@
         "commands": [],
         "condition": "CLI_ONLY.has(command) && enforcedClass && !helpRequested && command !== 'errors' && command !== 'protocol'",
         "connectsEngine": true,
+        "refusesThinClient": false,
+        "routesThinClient": false,
+        "terminates": true,
+        "thinClientCheck": false,
+        "unconditionalFor": []
+      },
+      {
+        "commands": [
+          "episodes"
+        ],
+        "condition": "command === 'episodes' && subArgs[0] === 'query' && !helpRequested",
+        "connectsEngine": false,
         "refusesThinClient": false,
         "routesThinClient": false,
         "terminates": true,

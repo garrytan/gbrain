@@ -16,7 +16,8 @@ import { requireBearerAuth } from '@modelcontextprotocol/sdk/server/auth/middlew
 import { opAllowedForBoundClient } from '../core/operations.ts';
 import { authTransport } from '../core/ops/contract.ts';
 import type { AuthInfo, Operation } from '../core/operations.ts';
-import { disabledOpsForPublishGates } from '../mcp/publish-gates.ts';
+import { disabledOpsForPublishGates, EPISODE_QUERY_OP_NAME } from '../mcp/publish-gates.ts';
+import { episodeRemoteRefusalError } from '../core/ops/episodes.ts';
 import { installInstructionsResolver, MCP_SERVER_DESCRIPTION, readInstructionContent, resolveMcpInstructions } from '../mcp/instructions.ts';
 import { httpInstructionTools } from '../mcp/initialize-context.ts';
 import { installCapabilitiesResource, mcpAdministrationGuidance } from '../mcp/capabilities.ts';
@@ -378,7 +379,7 @@ async function listMcpTools(ctx: ServeHttpContext, state: McpRequestState) {
     const timeoutMs = resolveScopedCap(grant.read_timeout_ms, SCOPED_READ_TIMEOUT_MS, SCOPED_READ_TIMEOUT_MS);
     const outcome = await runScopedWithTimeout(async () => {
       const [gDisabled, spMode] = await Promise.all([
-        disabledOpsForPublishGates(engine, config),
+        disabledOpsForPublishGates(engine, config, { transport: 'http', checkCaller: true }),
         resolveStrictParamsMode(engine, config),
       ]);
       const scopedVisible = mcpOperations.filter((op) => !gDisabled.has(op.name));
@@ -409,20 +410,13 @@ async function listMcpTools(ctx: ServeHttpContext, state: McpRequestState) {
     recordScopedAuditEvent(state.scopedGrant, 'tools/list', 'allow', 'OK', undefined, startTime);
     return { tools: outcome.value };
   }
+  const attest = state.actorHeader != null && EXTERNAL_ID_RE.test(state.actorHeader) ? authInfo.attest : null;
   const [gateDisabled, strictParamsMode, advertised] = await Promise.all([
-    disabledOpsForPublishGates(engine, config),
+    disabledOpsForPublishGates(engine, config, { transport: 'http', auth: authInfo, attest }),
     resolveStrictParamsMode(engine, config),
     clientAdvertisedSurface(authInfo, engine, config, ctx.advertise ?? null),
   ]);
-  // FOV-4: `agent` deliberately implies only itself, which would strand
-  // agent-only tokens with ZERO discovery — ops flagged `agentCallable`
-  // (request_tools) are visible to (and callable by, below) agent scope
-  // in addition to their declared scope.
-  // Agent contract v1 (A2): the one callability predicate (isCallable) plus
-  // the bound-client op fence.
   const publishGates = publishGatesFromDisabled(mcpOperations, gateDisabled);
-  // GST-359 C1: under a valid x-qm-actor header from an attest credential, only the operations it may run as the person.
-  const attest = state.actorHeader != null && EXTERNAL_ID_RE.test(state.actorHeader) ? authInfo.attest : null;
   const visibleOps = filterCallableOperations(mcpOperations, {
     transport: 'http',
     surface,
@@ -507,6 +501,10 @@ async function callMcpTool(ctx: ServeHttpContext, state: McpRequestState, reques
   // denial first would tell the operator to widen the grant for nothing.
   const scopeSatisfied = op.cliOnly !== undefined || operationScopesAllowed(authInfo.scopes, op);
   if (!scopeSatisfied) {
+    if (name === EPISODE_QUERY_OP_NAME) {
+      const refusal = await episodeRemoteRefusalError(engine, ctx.config, { remote: true, transport: 'http' });
+      return qmMemoryToolResult(name, errorResult(refusal, { remote: true, transport: 'http', auth: authInfo }, { op: name }), state.actorHeader != null);
+    }
     return qmMemoryToolResult(name, await rejectInsufficientMcpScope(ctx, state, name, requiredScope, requestMetaSessionId(request.params)), state.actorHeader != null);
   }
 

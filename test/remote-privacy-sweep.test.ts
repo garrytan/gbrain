@@ -194,6 +194,7 @@ const PARAM_FACTORY: Record<string, Record<string, unknown>> = {
   log_action: { verb: 'send', summary: 'Sent the sweep note', request_id: '6007a5e0-0000-4000-8000-0000000000a1' },
   policy_reserve: { verb: 'spend', amount: 1, currency: 'USD', summary: 'Sweep hold', request_id: '6007a5e0-0000-4000-8000-0000000000a2' },
   get_action: { action_id: 'actions/2026/01/01kdz00000aaaaaaaaaaaaaaaa' },
+  episode_query: { source_id: 'default', project: 'demo', view: 'timeline' },
   volunteer_context: { window: 'Recent discussion about WORLDSWEEP topics and pages.' },
   chronicle_day: { date: '2026-01-02' },
   chronicle_since: { date: '2020-01-01' },
@@ -326,6 +327,7 @@ const EXPECTED_OUTCOME: Record<string, Outcome> = {
   policy_snapshot: 'ok',
   capabilities: 'ok',
   ledger: 'ok',
+  episode_query: 'error',
   get_action: 'error', // ledger_action_not_found: the sweep's caller passes an action_id that names no action
   ledger_entries: 'ok',
   log_action: 'ok',
@@ -572,6 +574,7 @@ beforeAll(async () => {
   await engine.setConfig('mcp.publish_skills', 'false');
   await engine.setConfig('mcp.publish_advisor', 'false');
   await engine.setConfig('mcp.publish_memory_settings', 'false');
+  await engine.setConfig('mcp.publish_episodes', 'false');
 
   // ── Seed the corpus (source: default) ──────────────────────────────
   const put = operationsByName['put_page'];
@@ -750,6 +753,7 @@ async function runCase(opName: string, shape: Shape) {
   const readOnlyRefusal = shape === 'federated' && COORDINATED_WRITES.has(opName);
   const expected = readOnlyRefusal ? 'error' : EXPECTED_BY_SHAPE[opName]?.[shape] ?? EXPECTED_OUTCOME[opName];
   const isError = res.isError === true;
+  if (opName === 'episode_query') expect(serialized).toContain('episodes_disabled');
   if (expected === 'data') {
     expect(isError).toBe(false);
     const hasMarker = WORLD_MARKERS.some(m => serialized.includes(m));

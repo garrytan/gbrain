@@ -1,5 +1,5 @@
 // Generated from full legacy PGLite replays. Regenerate with bun run build:pglite-fresh-schema.
-export const PGLITE_FRESH_SCHEMA_VERSION = 354;
+export const PGLITE_FRESH_SCHEMA_VERSION = 355;
 export const PGLITE_FRESH_SCHEMA_TEMPLATE = `SET LOCAL check_function_bodies = off;
 
 CREATE EXTENSION IF NOT EXISTS vector WITH SCHEMA public;
@@ -2914,6 +2914,59 @@ CREATE TABLE public."entity_identity_reviews" (
 
 ALTER TABLE public."entity_identity_reviews" ENABLE ROW LEVEL SECURITY;
 
+CREATE TABLE public."episode_enrollments" (
+  source_incarnation uuid NOT NULL,
+  epoch text NOT NULL,
+  project text NOT NULL,
+  tenant text NOT NULL,
+  room text NOT NULL,
+  policy_hash text NOT NULL,
+  revision bigint DEFAULT 0 NOT NULL,
+  removal_epoch bigint DEFAULT 0 NOT NULL,
+  mode text DEFAULT 'enabled'::text NOT NULL,
+  state jsonb DEFAULT '{}'::jsonb NOT NULL
+);
+
+ALTER TABLE public."episode_enrollments" ENABLE ROW LEVEL SECURITY;
+
+REVOKE ALL ON TABLE public."episode_enrollments" FROM PUBLIC;
+
+CREATE TABLE public."episode_evidence" (
+  epoch text NOT NULL,
+  event_id text NOT NULL,
+  variant_hash text NOT NULL,
+  revision bigint NOT NULL,
+  data jsonb NOT NULL,
+  expires_at timestamp with time zone NOT NULL
+);
+
+ALTER TABLE public."episode_evidence" ENABLE ROW LEVEL SECURITY;
+
+REVOKE ALL ON TABLE public."episode_evidence" FROM PUBLIC;
+
+CREATE TABLE public."episode_replay_seals" (
+  epoch text NOT NULL,
+  locator bytea NOT NULL
+);
+
+ALTER TABLE public."episode_replay_seals" ENABLE ROW LEVEL SECURITY;
+
+REVOKE ALL ON TABLE public."episode_replay_seals" FROM PUBLIC;
+
+CREATE TABLE public."episode_source_cleanup_claims" (
+  source_incarnation uuid NOT NULL,
+  claim_id uuid NOT NULL,
+  source_id text NOT NULL,
+  operation text NOT NULL,
+  holder text NOT NULL,
+  claimed_at timestamp with time zone DEFAULT now() NOT NULL,
+  expires_at timestamp with time zone NOT NULL
+);
+
+ALTER TABLE public."episode_source_cleanup_claims" ENABLE ROW LEVEL SECURITY;
+
+REVOKE ALL ON TABLE public."episode_source_cleanup_claims" FROM PUBLIC;
+
 CREATE TABLE public."eval_candidates" (
   id integer DEFAULT nextval('eval_candidates_id_seq'::regclass) NOT NULL,
   tool_name text NOT NULL,
@@ -5364,7 +5417,7 @@ INSERT INTO public.config (key, value) VALUES ('engine', 'pglite');
 
 INSERT INTO public.config (key, value) VALUES ('trust.backfill_completed_at', to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'));
 
-INSERT INTO public.config (key, value) VALUES ('version', '354');
+INSERT INTO public.config (key, value) VALUES ('version', '355');
 
 INSERT INTO public.config (key, value) VALUES ('write_gate.scan_baseline', jsonb_set('{"until":{"facts":0,"pages":0,"takes":0,"timeline_entries":0}}'::jsonb, '{detector_version}', to_jsonb(__WRITE_GATE_DETECTOR_VERSION__))::text);
 
@@ -5563,6 +5616,22 @@ ALTER TABLE public.entity_identity_reviews ADD CONSTRAINT entity_identity_review
 ALTER TABLE public.entity_identity_reviews ADD CONSTRAINT entity_identity_reviews_pkey PRIMARY KEY (decision_id);
 
 ALTER TABLE public.entity_identity_reviews ADD CONSTRAINT entity_identity_reviews_verdict_check CHECK ((verdict = ANY (ARRAY['same'::text, 'different'::text])));
+
+ALTER TABLE public.episode_enrollments ADD CONSTRAINT episode_enrollments_epoch_key UNIQUE (epoch);
+
+ALTER TABLE public.episode_enrollments ADD CONSTRAINT episode_enrollments_mode_check CHECK ((mode = ANY (ARRAY['enabled'::text, 'disabled'::text, 'revoked'::text])));
+
+ALTER TABLE public.episode_enrollments ADD CONSTRAINT episode_enrollments_pkey PRIMARY KEY (source_incarnation);
+
+ALTER TABLE public.episode_evidence ADD CONSTRAINT episode_evidence_pkey PRIMARY KEY (epoch, event_id, variant_hash);
+
+ALTER TABLE public.episode_replay_seals ADD CONSTRAINT episode_replay_seals_pkey PRIMARY KEY (epoch, locator);
+
+ALTER TABLE public.episode_source_cleanup_claims ADD CONSTRAINT episode_source_cleanup_claims_check CHECK ((expires_at > claimed_at));
+
+ALTER TABLE public.episode_source_cleanup_claims ADD CONSTRAINT episode_source_cleanup_claims_operation_check CHECK ((operation = ANY (ARRAY['remove'::text, 'purge'::text, 'expired_purge'::text])));
+
+ALTER TABLE public.episode_source_cleanup_claims ADD CONSTRAINT episode_source_cleanup_claims_pkey PRIMARY KEY (source_incarnation);
 
 ALTER TABLE public.eval_candidates ADD CONSTRAINT eval_candidates_detail_check CHECK (((detail IS NULL) OR (detail = ANY (ARRAY['low'::text, 'medium'::text, 'high'::text]))));
 
@@ -6460,6 +6529,22 @@ CREATE INDEX entity_identities_entity_idx ON public.entity_identities USING btre
 
 CREATE INDEX entity_identity_reviews_entity_idx ON public.entity_identity_reviews USING btree (entity_id) WHERE (entity_id IS NOT NULL);
 
+CREATE INDEX episode_evidence_expiry ON public.episode_evidence USING btree (epoch, expires_at);
+
+CREATE INDEX episode_evidence_parent ON public.episode_evidence USING btree (epoch, ((data ->> 'parent_run_id'::text)));
+
+CREATE INDEX episode_evidence_run ON public.episode_evidence USING btree (epoch, ((data ->> 'run_id'::text)));
+
+CREATE INDEX episode_evidence_skill ON public.episode_evidence USING btree (epoch, ((data ->> 'skill_id'::text)), ((data ->> 'revision'::text)));
+
+CREATE INDEX episode_evidence_snapshot ON public.episode_evidence USING btree (epoch, revision);
+
+CREATE INDEX episode_evidence_test ON public.episode_evidence USING btree (epoch, ((data ->> 'test_id'::text)), ((data ->> 'error_code'::text)));
+
+CREATE INDEX episode_evidence_tool ON public.episode_evidence USING btree (epoch, ((data ->> 'tool'::text)), ((data ->> 'status'::text)));
+
+CREATE INDEX episode_source_cleanup_claims_expires_idx ON public.episode_source_cleanup_claims USING btree (expires_at);
+
 CREATE INDEX eval_contradictions_cache_expires_idx ON public.eval_contradictions_cache USING btree (expires_at);
 
 CREATE INDEX eval_contradictions_runs_ran_at_idx ON public.eval_contradictions_runs USING btree (ran_at DESC);
@@ -7113,6 +7198,14 @@ ALTER TABLE public.derived_generations ADD CONSTRAINT derived_generations_source
 ALTER TABLE public.drift_decisions ADD CONSTRAINT drift_decisions_take_id_fkey FOREIGN KEY (take_id) REFERENCES takes(id) ON DELETE CASCADE;
 
 ALTER TABLE public.entity_identities ADD CONSTRAINT entity_identities_page_id_fkey FOREIGN KEY (page_id) REFERENCES pages(id) ON DELETE CASCADE;
+
+ALTER TABLE public.episode_enrollments ADD CONSTRAINT episode_enrollments_source_incarnation_fkey FOREIGN KEY (source_incarnation) REFERENCES sources(incarnation) ON DELETE RESTRICT;
+
+ALTER TABLE public.episode_evidence ADD CONSTRAINT episode_evidence_epoch_fkey FOREIGN KEY (epoch) REFERENCES episode_enrollments(epoch) ON DELETE CASCADE;
+
+ALTER TABLE public.episode_replay_seals ADD CONSTRAINT episode_replay_seals_epoch_fkey FOREIGN KEY (epoch) REFERENCES episode_enrollments(epoch) ON DELETE CASCADE;
+
+ALTER TABLE public.episode_source_cleanup_claims ADD CONSTRAINT episode_source_cleanup_claims_source_incarnation_fkey FOREIGN KEY (source_incarnation) REFERENCES sources(incarnation) ON DELETE CASCADE;
 
 ALTER TABLE public.extract_atoms_page_state ADD CONSTRAINT extract_atoms_page_state_page_id_fkey FOREIGN KEY (page_id) REFERENCES pages(id) ON DELETE CASCADE;
 

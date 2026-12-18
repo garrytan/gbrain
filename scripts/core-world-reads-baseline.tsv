@@ -375,6 +375,11 @@ src/core/engine-connect.ts	module_collection	1	W6: per-engine state, or mark as 
 src/core/engine-connect.ts	process_env	3	W6: settings plane out of the core (GST-5239 adds 1 default env parameter for CODEX_HOME/HOME on MCP-only no_brain detection)
 src/core/engine-open.ts	als_store	1	W2: engine scope (decision E) replaces ad hoc async context
 src/core/engine-scope-store.ts	als_store	1	W2: engine scope (decision E) replaces ad hoc async context
+src/core/episodes/openclaw-file.ts	fs_import	1	W7: bounded reader for explicitly enrolled local session files, never ambient discovery
+src/core/episodes/portable.ts	fs_import	2	W7: descriptor flags and bounded reads of enrolled local reports and synthetic manifests
+src/core/episodes/service.ts	fs_import	1	W7: owner-only local policy installation and removal outside the shared database
+src/core/episodes/sync.ts	fs_import	1	W7: bounded discovery of local enrollment records only
+src/core/episodes/worker-common.ts	fs_import	1	W7: bounded local worker export adapter for explicitly selected paths
 src/core/entities/evidence/collapse.ts	fs_import	1	W7: filesystem boundary moves to the local app (the two person files a C7 collapse edits in a git source, read under the commit lock; same door as identity-decisions.ts)
 src/core/env-number.ts	module_collection	1	W6: per-engine state, or mark as a constant table
 src/core/env-number.ts	process_env	1	W6: settings plane out of the core

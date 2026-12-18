@@ -10,6 +10,39 @@ credits are retained; no result has been reassigned to another provider. Origina
 identifiers and attribution are available in the pre-removal Git revision
 `6040075c6cb95be5881cc2e1b76ef7d71f4e5d29` (retained on 2026-09-23).
 
+## [0.60.858.0] - 2026-12-18
+
+**GBrain can now show which attempts failed, what changed and whether the problem returned.**
+
+**Date filters on `entity_timeline` and daily windows on `find_anomalies` now use UTC across every timezone.**
+
+**Allow database-only and connector brains without a local checkout to run Dream patterns and managed maintenance cleanly without hitting a Catch-22 failure.**
+
+**Reject non-string or blank entries in `log_ingest` `pages_updated` and guard remote `get_ingest_log` reads against malformed rows.**
+
+**Eliminated redundant database queries, embedding downloads, and serial round-trips in remote Postgres hooks and turn-context assembly.**
+
+### Added
+- Opt in to `gbrain episodes` for cited execution history from selected session files, Gateway audit events, worker exports and completed Bun JUnit reports. A separate, default-off MCP reader checks caller access before returning evidence.
+
+<!-- behavior-change: engineering_episodes -->
+
+### Fixed
+- **UTC bare-date bounds on `entity_timeline` and `find_anomalies`** — Bare `YYYY-MM-DD` bounds in `entity_timeline` (`after` and `before`) and `find_anomalies` (`since` target window and baseline day buckets) now evaluate in UTC instead of the host or database session timezone on both PGLite and Postgres, preventing day-dated facts from shifting by a day and keeping anomaly counts consistent outside UTC.
+
+- **Database-only Dream patterns pass (#12268)** — Threaded nullable `brainDir` through `runCycle`, `runPhasePatterns`, `runPatternsPass`, and `retryPendingAppends`, mirroring `synthesize.ts`'s `no_brain_dir` guard for checkout-backed sources while skipping unmanaged `reverseWriteRefs` when no local checkout exists. Reported by @joemenzia-et.
+- **Managed maintenance preflight for unbound database-only sources (#11839)** — Stopped `maintenancePreflight` from requiring a canonical worktree owner solely because `--dir` was passed for a source with neither a binding nor a configured checkout path, and extended `validateMaintenance` and `prepareMaintenanceMutation` to refuse `source_changed` when either a `connector_database` or `no_repo_configured` source gains a worktree binding after preflight while preserving every managed-checkout owner and root confinement check. Reported by @bucketphobia; contributed by @Masashi-Ono0611 (supersedes #11842 and #12274).
+
+- **Federated local reads** — Unqualified local runs of `gbrain timeline`, `gbrain wanted`, stateless `gbrain delta`, `gbrain recall`, and the `rank_entities`, `chronicle_since`, `takes_list`, `takes_search`, `find_orphans`, `get_recent_salience`, and `find_anomalies` operations now read across active federated sources just like `gbrain get`, while keeping non-federated and archived sources isolated and preserving explicit `--source` or `GBRAIN_SOURCE` pins.
+
+- String-item array parameters now reject non-string elements during MCP parameter validation, and `log_ingest` rejects non-string or blank entries in `pages_updated` with `invalid_params` before writing so malformed inputs are never persisted into `ingest_log`.
+- Remote `get_ingest_log` now skips pre-existing rows whose stored `pages_updated` is not an array of non-empty strings before querying page access, preventing `internal_error` failures on PGLite and aligning fail-closed read behavior across PGLite and PostgreSQL.
+
+- Wrapped `resolve`, `turn_context`, and `context_pack` IPC handlers in `withRequestConfigSnapshot` in `src/mcp/resolve-ipc-binding.ts`, ran `readPressureGate` in parallel with `turnContextWithBrief`, and made `first-session.ts` CAS config writes live-read and write-through consistent under active request snapshots (#12266).
+- Replaced `SELECT *` with explicit non-embedding column projection in `listFactsSince`, `listFactsKeyset`, and `listFactsBySession` in `src/core/engine-sql/facts.ts` while leaving `listFactsByEntity` intact (#12266).
+- Combined the duplicate `session_context_state` reads into `getSessionContextStateWithManifest` and parallelized independent session-start section reads in `src/mcp/context-pack-handler.ts` while preserving pre-v132 fail-open, `progress.assembled` seeding, and timeout/degraded cursor gating (#12266).
+- Deduplicated the double `resolveEntitiesToPointers` pass in `src/core/context/turn-context.ts` into one shared wide-pool resolution gated by `gateVolunteeredPointers`, and batched `overlaidBoundedRows` per resolution in `src/core/context/retrieval-reflex.ts` (#10681, #12266).
+
 ## [0.60.857.0] - 2026-12-18
 
 **Wired the pooled-Postgres topology regression suite into real transaction-mode PgBouncer CI and isolated standalone benchmark state.**

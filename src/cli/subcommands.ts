@@ -35,6 +35,7 @@ export const RULES_SUBCOMMANDS = ['list', 'show', 'approve', 'retire', 'check'] 
 export const GUESTS_SUBCOMMANDS = ['init', 'promote', 'grant-owner-clients'] as const;
 export const PEOPLE_SUBCOMMANDS = ['candidates', 'promote', 'reject', 'hold', 'undo'] as const;
 export const CLAIMS_SUBCOMMANDS = ['check'] as const;
+export const EPISODE_SUBCOMMANDS = ['preview', 'enable', 'status', 'sync', 'disable', 'revoke', 'import', 'report', 'query', 'export', 'purge'] as const;
 export const WORKS_SUBCOMMANDS = ['feeds', 'add', 'refresh', 'import', 'attach-transcript', 'transcript', 'confirm-role', 'adopt', 'remove', 'restore', 'list', 'status'] as const;
 export const SCHEMA_SUBCOMMANDS = [
   'active', 'list', 'show', 'validate', 'use', 'detect', 'suggest', 'review-candidates', 'init', 'fork', 'edit',
@@ -54,6 +55,7 @@ export interface RouterInventory {
 
 /** Every router command with an inventory, keyed by command name. */
 export const ROUTERS: Readonly<Record<string, RouterInventory>> = {
+  episodes: { subcommands: EPISODE_SUBCOMMANDS, bareHelpFirst: true },
   pages: { subcommands: PAGES_SUBCOMMANDS, bareHelpFirst: true },
   cache: { subcommands: CACHE_SUBCOMMANDS, bareHelpFirst: true },
   integrity: { subcommands: INTEGRITY_SUBCOMMANDS, bareHelpFirst: true },

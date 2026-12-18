@@ -1536,7 +1536,7 @@
           {
             "category": "ops",
             "elapsed_ms": "<volatile>",
-            "message": "RLS enabled on 205/205 public tables",
+            "message": "RLS enabled on 209/209 public tables",
             "name": "rls",
             "priority": "p0",
             "status": "ok"
@@ -1595,7 +1595,7 @@
           {
             "category": "meta",
             "elapsed_ms": "<volatile>",
-            "message": "1471 column(s) verified against live schema",
+            "message": "1496 column(s) verified against live schema",
             "name": "schema_columns",
             "priority": "hygiene",
             "status": "ok"
@@ -1603,7 +1603,7 @@
           {
             "category": "meta",
             "elapsed_ms": "<volatile>",
-            "message": "All 205 table(s) the applied migrations create exist.",
+            "message": "All 209 table(s) the applied migrations create exist.",
             "name": "schema_missing_tables",
             "priority": "p0",
             "status": "ok"
@@ -7686,7 +7686,7 @@
           {
             "category": "ops",
             "elapsed_ms": "<volatile>",
-            "message": "RLS enabled on 205/205 public tables",
+            "message": "RLS enabled on 209/209 public tables",
             "name": "rls",
             "priority": "p0",
             "status": "ok"
@@ -7745,7 +7745,7 @@
           {
             "category": "meta",
             "elapsed_ms": "<volatile>",
-            "message": "1471 column(s) verified against live schema",
+            "message": "1496 column(s) verified against live schema",
             "name": "schema_columns",
             "priority": "hygiene",
             "status": "ok"
@@ -7753,7 +7753,7 @@
           {
             "category": "meta",
             "elapsed_ms": "<volatile>",
-            "message": "All 205 table(s) the applied migrations create exist.",
+            "message": "All 209 table(s) the applied migrations create exist.",
             "name": "schema_missing_tables",
             "priority": "p0",
             "status": "ok"
