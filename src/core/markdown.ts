@@ -1261,9 +1261,9 @@ export function h1TitleLineValue(raw: string): string | null {
 function inferTitle(filePath?: string): string {
   if (!filePath) return 'Untitled';
 
-  // Extract filename without extension, convert dashes/underscores to spaces
+  // Extract filename without extension (`.md` or `.mdx`, as slugifyPath), convert dashes/underscores to spaces
   const parts = filePath.split('/');
-  const filename = parts[parts.length - 1]?.replace(/\.md$/i, '') || 'Untitled';
+  const filename = parts[parts.length - 1]?.replace(/\.mdx?$/i, '') || 'Untitled';
   return filename.replace(/[-_]/g, ' ').trim().replace(/\b\w/g, c => c.toUpperCase()) || 'Untitled';
 }
 

@@ -231,8 +231,8 @@ export function extractDateFromFilename(filename: string): string | null {
 
 /** Extract title from filename, stripping date prefix and extension. */
 export function extractTitleFromFilename(filename: string): string {
-  // Remove .md extension
-  let title = filename.replace(/\.md$/i, '');
+  // Remove the .md or .mdx extension (sync imports both)
+  let title = filename.replace(/\.mdx?$/i, '');
 
   // Strip YYYY-MM-DD prefix (with separator)
   title = title.replace(/^\d{4}-\d{2}-\d{2}[\s_-]+/, '');
@@ -310,7 +310,7 @@ export function inferFrontmatter(relativePath: string, content: string): Inferre
   if (titleStrategy === 'heading') {
     title = extractTitleFromHeading(content) ?? extractTitleFromFilename(filename);
   } else if (titleStrategy === 'filename-full') {
-    title = filename.replace(/\.md$/i, '').replace(/[-_]/g, ' ').trim();
+    title = filename.replace(/\.mdx?$/i, '').replace(/[-_]/g, ' ').trim();
   } else {
     title = extractTitleFromFilename(filename);
   }
