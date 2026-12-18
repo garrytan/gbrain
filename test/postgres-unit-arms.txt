@@ -507,6 +507,7 @@ test/file-drift-ghost-retire-and-delete-holds-11057.test.ts
 test/file-drift-normalisation-gst2568.test.ts
 test/file-drift-soft-delete-hold-release-gbra133.test.ts
 test/file-upload-follows-rename.test.ts
+test/files-mirror-redirect-restore-12499.test.ts
 test/first-session-suggestion.test.ts
 test/folder-holding-coverage-gst2497.test.ts
 test/folder-holding-page-gst2492.test.ts

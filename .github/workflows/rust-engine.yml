@@ -40,8 +40,13 @@ name: Rust engine
 #              PostgreSQL's wparser_def.c. Third-party notices: third-party/postgresql/NOTICE.md.
 #   scope      reads a pull request's or push's changed files, skips pure package.json version-only bumps when no
 #              other trigger path matched, and picks the checks job, the advisory check and addon cells.
+#   reuse-join on same-repo pull requests (never forks, never self-modification PRs), checks whether a
+#              verified workflow_dispatch run on the exact checkout tree, workflow blob, and runner image already
+#              exists or is in flight. Defaults to shadow mode (vars.GBRAIN_PR_RUST_DEDUP_MODE || 'shadow',
+#              0 jobs skipped); instant kill switch via GBRAIN_PR_RUST_DEDUP_MODE=off or GBRAIN_DISPATCH_DEDUP=0.
 #   rust-engine-tree  records the verified tree.json artifact for gstack-pregate's `rust-engine.yml/addon` profile,
 #              strictly on workflow_dispatch or push to master after every job in the full Rust suite succeeds.
+#   rust-engine-reused  records the pull_request reuse/shadow audit receipt (never uploads rust-engine-tree).
 #
 # Compiler cache: a build of the addon (linux-addon, the macOS cell) runs rustc through sccache 0.19.0 (a pinned
 # prebuilt binary checked against its SHA-256), with its cache directory saved under Cargo.lock and the toolchain.
@@ -234,6 +239,9 @@ jobs:
       macos: ${{ steps.scope.outputs.macos }}
       checks: ${{ steps.scope.outputs.checks }}
       targets: ${{ steps.scope.outputs.targets }}
+      checkout_tree: ${{ steps.scope.outputs.checkout_tree }}
+      wf_blob_sha: ${{ steps.scope.outputs.wf_blob_sha }}
+      dedup_eligible: ${{ steps.scope.outputs.dedup_eligible }}
     steps:
       - id: checkout
         if: github.event_name == 'pull_request' || github.event_name == 'push'
@@ -273,6 +281,10 @@ jobs:
           rust=true
           macos=true
           checks=true
+          checkout_tree=""
+          wf_blob_sha=""
+          dedup_eligible=false
+          self_mod_paths='^(\.github/workflows/(rust-engine|test|e2e|rust-addon-required|rust-master-preserved-base)\.yml$|scripts/(ci-dispatch-dedup|ci-reuse|ci-manifest|ci-executed-counts)\.ts$|scripts/ci-rust-|scripts/(ci-full-suite-tree|ci-manifest-diff|pregate-remote-gate)\.sh$|scripts/lib/gh-issue\.ts$|\.gstack/pregate\.json$)'
           # What the checks job reads: rust/ (including rust/Cargo.{toml,lock} and rust/**/Cargo.{toml,lock},
           # excluding unrelated directories such as rust-next/), this workflow, the two files outside rust/
           # that cargo tests read (gbrain-store/tests/keys_registry.rs and src/seed/format_tests.rs),
@@ -380,9 +392,14 @@ jobs:
                   matched=0
                   grep -Eq "$checks_paths" <<< "$names" || matched=$?
                   if [ "$matched" -eq 1 ]; then checks=false; fi
+                  self_mod=0
+                  grep -Eq "$self_mod_paths" <<< "$names" || self_mod=$?
+                  if [ "$self_mod" -eq 1 ]; then dedup_eligible=true; fi
                 fi
               fi
             fi
+            checkout_tree="$(git rev-parse 'HEAD^{tree}' 2>/dev/null || true)"
+            wf_blob_sha="$(git rev-parse 'HEAD:.github/workflows/rust-engine.yml' 2>/dev/null || true)"
           elif [ "$EVENT" = push ]; then
             # Event parity (docs/TESTING.md#event-parity): named exception, see the header. A push to master
             # skips only when its complete compare diff (<300 files, non-zero base SHA) touched package.json
@@ -410,20 +427,142 @@ jobs:
           # loading an unsigned .node with process.dlopen.
           darwin='{"target":"darwin-arm64"}'
           if [ "$macos" = true ]; then targets="[$linux,$darwin]"; else targets="[$linux]"; fi
-          echo "scope: event=$EVENT run=$run rust=$rust macos=$macos checks=$checks"
-          { echo "run=$run"; echo "rust=$rust"; echo "macos=$macos"; echo "checks=$checks"; echo "targets=$targets"; } >> "$GITHUB_OUTPUT"
+          echo "scope: event=$EVENT run=$run rust=$rust macos=$macos checks=$checks dedup_eligible=$dedup_eligible"
+          {
+            echo "run=$run"
+            echo "rust=$rust"
+            echo "macos=$macos"
+            echo "checks=$checks"
+            echo "targets=$targets"
+            echo "checkout_tree=$checkout_tree"
+            echo "wf_blob_sha=$wf_blob_sha"
+            echo "dedup_eligible=$dedup_eligible"
+          } >> "$GITHUB_OUTPUT"
+
+  reuse-join:
+    name: PR Rust engine dedup check
+    needs: scope
+    if: >-
+      ${{ !cancelled()
+      && github.event_name == 'pull_request'
+      && github.repository == 'garrytan/gbrain'
+      && github.event.pull_request.head.repo.full_name == 'garrytan/gbrain'
+      && needs.scope.result == 'success'
+      && needs.scope.outputs.run != 'false'
+      && needs.scope.outputs.dedup_eligible == 'true'
+      && (vars.GBRAIN_PR_RUST_DEDUP_MODE || 'shadow') != 'off'
+      && vars.GBRAIN_DISPATCH_DEDUP != '0' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      pull-requests: read
+      actions: read
+    outputs:
+      reused_linux: ${{ steps.dedup.outputs.reused_linux }}
+      reused_macos: ${{ steps.dedup.outputs.reused_macos }}
+      decision: ${{ steps.dedup.outputs.decision }}
+      coordination_outcome: ${{ steps.dedup.outputs.coordination_outcome }}
+      invalidation_reason: ${{ steps.dedup.outputs.invalidation_reason }}
+      source_run_id: ${{ steps.dedup.outputs.source_run_id }}
+      source_run_url: ${{ steps.dedup.outputs.source_run_url }}
+      source_macos_image_version: ${{ steps.dedup.outputs.source_macos_image_version }}
+      action_key_sha: ${{ steps.dedup.outputs.action_key_sha }}
+      effective_targets: ${{ steps.dedup.outputs.effective_targets }}
+      failed_join_latency_penalty_ms: ${{ steps.dedup.outputs.failed_join_latency_penalty_ms }}
+    steps:
+      - id: checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+        timeout-minutes: 3
+        continue-on-error: true
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            scripts/ci-dispatch-dedup.ts
+            scripts/ci-reuse.ts
+            scripts/lib/gh-issue.ts
+          sparse-checkout-cone-mode: false
+      - id: checkout_retry
+        name: Check out again after a stalled first attempt
+        if: steps.checkout.outcome == 'failure'
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+        timeout-minutes: 3
+        continue-on-error: true
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            scripts/ci-dispatch-dedup.ts
+            scripts/ci-reuse.ts
+            scripts/lib/gh-issue.ts
+          sparse-checkout-cone-mode: false
+      - id: setup_bun
+        if: steps.checkout.outcome == 'success' || steps.checkout_retry.outcome == 'success'
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6  # v2
+        timeout-minutes: 3
+        continue-on-error: true
+        with:
+          bun-version: 1.4.4
+      - id: dedup
+        name: Evaluate PR rust-engine dedup
+        if: (steps.checkout.outcome == 'success' || steps.checkout_retry.outcome == 'success') && steps.setup_bun.outcome == 'success'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
+          CHECKOUT_TREE: ${{ needs.scope.outputs.checkout_tree }}
+          WF_BLOB_SHA: ${{ needs.scope.outputs.wf_blob_sha }}
+          SCOPE_MACOS: ${{ needs.scope.outputs.macos }}
+          PR_DEDUP_MODE: ${{ vars.GBRAIN_PR_RUST_DEDUP_MODE || 'shadow' }}
+          GBRAIN_DISPATCH_DEDUP: ${{ vars.GBRAIN_DISPATCH_DEDUP || '1' }}
+        run: |
+          set -euo pipefail
+          dedup_timeout=120
+          join_args=()
+          if [ "$PR_DEDUP_MODE" = join ]; then
+            dedup_timeout=2100
+            join_args=(--join-timeout-seconds 1980)
+          fi
+          if ! timeout "$dedup_timeout" bun scripts/ci-dispatch-dedup.ts --pr-scope-check             --repo "$REPO"             --workflow rust-engine.yml             --pr "$PR_NUMBER"             --ref "$HEAD_REF"             --head-repo "$HEAD_REPO"             --expected-sha "$HEAD_SHA"             --expected-base "$BASE_SHA"             --base-branch "$BASE_REF"             --checkout-tree "$CHECKOUT_TREE"             --workflow-blob-sha "$WF_BLOB_SHA"             --sccache "${GBRAIN_CI_SCCACHE:-on}"             --linux-image-version "${ImageVersion:-unknown}"             --scope-macos "$SCOPE_MACOS"             --pr-dedup-mode "$PR_DEDUP_MODE"             "${join_args[@]}"             --github-output "$GITHUB_OUTPUT"             --summary "$GITHUB_STEP_SUMMARY"             --json; then
+            echo "::warning::PR rust-engine dedup check errored; failing closed to fresh run."
+            {
+              echo "reused_linux=false"
+              echo "reused_macos=false"
+              echo "decision=rerun"
+              echo "coordination_outcome=fresh_rerun"
+              echo "invalidation_reason=dedup_controller_error"
+              echo "source_run_id="
+              echo "source_run_url="
+              echo "source_macos_image_version="
+              echo "action_key_sha="
+              echo "effective_targets="
+              echo "failed_join_latency_penalty_ms=0"
+            } >> "$GITHUB_OUTPUT"
+          fi
 
   checks:
     name: Format, clippy, unit tests, cargo-deny
-    needs: scope
+    needs: [scope, reuse-join]
     # Event parity: named exception, see the header. Skipped (which counts as passed) only on a pull request
-    # that changes nothing this job reads.
-    # A scope job that failed or timed out leaves the output empty, so the job runs.
-    if: ${{ !cancelled() && needs.scope.outputs.checks != 'false' }}
+    # that changes nothing this job reads, or when reuse-join verified an identical Linux run in active mode.
+    # A scope or reuse-join job that failed or timed out leaves the output empty, so the job runs.
+    if: ${{ !cancelled() && needs.scope.outputs.checks != 'false' && (github.event_name != 'pull_request' || needs.reuse-join.outputs.reused_linux != 'true') }}
     runs-on: ubuntu-latest
     # A cold cargo test takes about 21 minutes on these runners, after about 4 minutes of cache restore.
     timeout-minutes: 45
+    outputs:
+      runner_image_version: ${{ steps.runner_image.outputs.version }}
     steps:
+      - id: runner_image
+        name: Record Linux runner image revision
+        shell: bash
+        run: echo "version=${ImageVersion:-unknown}" >> "$GITHUB_OUTPUT"
       - id: checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
         timeout-minutes: 3
@@ -547,8 +686,8 @@ jobs:
   # determines the run was triggered solely by a version-only package.json bump; a failed scope leaves output empty and runs it.
   linux-addon:
     name: Build the Linux addon once
-    needs: scope
-    if: ${{ !cancelled() && github.event_name != 'schedule' && needs.scope.outputs.run != 'false' }}
+    needs: [scope, reuse-join]
+    if: ${{ !cancelled() && github.event_name != 'schedule' && needs.scope.outputs.run != 'false' && (github.event_name != 'pull_request' || needs.reuse-join.outputs.reused_linux != 'true') }}
     # Pinned to Ubuntu 24.04 (free GitHub-hosted) so the dynamically linked .node cdylib matches the
     # glibc 2.39 floor of ubicloud-standard-8-ubuntu-2404 while remaining forward-compatible with newer ubuntu-latest forks.
     runs-on: ubuntu-24.04
@@ -779,8 +918,8 @@ jobs:
   # unless the cache holds an addon that passed its smoke test from the same rust/ tree, build scripts and workflow file.
   addon:
     name: Addon and Bun smoke / ${{ matrix.target }}
-    needs: [scope, linux-addon]
-    if: ${{ !cancelled() && github.event_name != 'schedule' && needs.scope.result == 'success' && needs.scope.outputs.run != 'false' }}
+    needs: [scope, reuse-join, linux-addon]
+    if: ${{ !cancelled() && github.event_name != 'schedule' && needs.scope.result == 'success' && needs.scope.outputs.run != 'false' && (github.event_name != 'pull_request' || needs.reuse-join.outputs.reused_linux != 'true' || (needs.scope.outputs.macos == 'true' && needs.reuse-join.outputs.reused_macos != 'true')) }}
     # Trusted garrytan/gbrain runs (push, workflow_dispatch, same-repo pull_request) route linux-x64-glibc
     # onto ubicloud-standard-8-ubuntu-2404; external fork PRs, deleted forks, fork repos and unknown events
     # fail closed onto free ubuntu-latest. The Darwin cell stays on macos-26.
@@ -789,7 +928,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include: ${{ fromJSON(needs.scope.outputs.targets) }}
+        include: ${{ fromJSON((github.event_name == 'pull_request' && needs.reuse-join.outputs.effective_targets != '') && needs.reuse-join.outputs.effective_targets || needs.scope.outputs.targets) }}
     steps:
       - id: checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
@@ -1171,6 +1310,32 @@ jobs:
       - name: Fail the CLI parity lane when no test ran
         shell: bash
         run: bun scripts/require-executed-tests.ts "$RUNNER_TEMP/receipts" rust-cli
+      - name: Record macOS runner image revision for rust-engine-tree
+        if: matrix.target == 'darwin-arm64' && (github.event_name == 'workflow_dispatch' || github.event_name == 'push')
+        shell: bash
+        run: |
+          set -euo pipefail
+          jq -n --arg ver "${ImageVersion:-unknown}" --arg os "${ImageOS:-unknown}"             '{macos_image_version: $ver, image_os: $os}' > "$RUNNER_TEMP/macos-image.json"
+      - name: Upload macOS runner image revision
+        if: matrix.target == 'darwin-arm64' && (github.event_name == 'workflow_dispatch' || github.event_name == 'push')
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
+        with:
+          name: rust-engine-macos-image
+          path: ${{ runner.temp }}/macos-image.json
+          if-no-files-found: error
+          retention-days: 7
+          overwrite: true
+      - name: Log macOS runner image parity telemetry on pull_request
+        if: matrix.target == 'darwin-arm64' && github.event_name == 'pull_request' && needs.reuse-join.outputs.source_macos_image_version != ''
+        shell: bash
+        env:
+          SOURCE_MACOS_IMAGE: ${{ needs.reuse-join.outputs.source_macos_image_version }}
+        run: |
+          set -euo pipefail
+          cur="${ImageVersion:-unknown}"
+          match=false
+          if [ "$cur" != "unknown" ] && [ "$cur" = "$SOURCE_MACOS_IMAGE" ]; then match=true; fi
+          echo "pr-dedup-macos-image-parity: current=$cur source=$SOURCE_MACOS_IMAGE exact_match=$match"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
         with:
           name: gbrain-engine-addon-${{ matrix.target }}
@@ -1184,8 +1349,8 @@ jobs:
   # missing addon an error instead of a skip, and the last step fails the job when the lane ran no test. Linux only.
   shadow-follow:
     name: Shadow seed and follow with the Rust addon and PGLite
-    needs: linux-addon
-    if: github.event_name != 'schedule'
+    needs: [linux-addon, reuse-join]
+    if: ${{ !cancelled() && needs.linux-addon.result == 'success' && github.event_name != 'schedule' && (github.event_name != 'pull_request' || needs.reuse-join.outputs.reused_linux != 'true') }}
     # Trusted garrytan/gbrain runs use ubicloud-standard-8-ubuntu-2404; external fork PRs, deleted forks,
     # fork repos and unknown events fail closed onto free ubuntu-latest.
     runs-on: ${{ github.repository == 'garrytan/gbrain' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == 'garrytan/gbrain')) && 'ubicloud-standard-8-ubuntu-2404' || 'ubuntu-latest' }}
@@ -1250,8 +1415,8 @@ jobs:
   # fails the job when a lane ran no test or any test in it did not pass. Linux only: it does not depend on the scope job and never adds a macOS cell.
   shadow-follow-pg:
     name: Shadow seed and follow with the Rust addon and PostgreSQL
-    needs: linux-addon
-    if: github.event_name != 'schedule'
+    needs: [linux-addon, reuse-join]
+    if: ${{ !cancelled() && needs.linux-addon.result == 'success' && github.event_name != 'schedule' && (github.event_name != 'pull_request' || needs.reuse-join.outputs.reused_linux != 'true') }}
     # Trusted garrytan/gbrain runs use ubicloud-standard-8-ubuntu-2404; external fork PRs, deleted forks,
     # fork repos and unknown events fail closed onto free ubuntu-latest.
     runs-on: ${{ github.repository == 'garrytan/gbrain' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == 'garrytan/gbrain')) && 'ubicloud-standard-8-ubuntu-2404' || 'ubuntu-latest' }}
@@ -1368,8 +1533,8 @@ jobs:
   # schedule, and on a pull request only when it changes rust/** (the scope job), like the advisory check.
   keyword-goldens:
     name: Keyword search goldens match PostgreSQL 18.6
-    needs: scope
-    if: github.event_name != 'schedule' && needs.scope.outputs.rust == 'true'
+    needs: [scope, reuse-join]
+    if: ${{ !cancelled() && needs.scope.result == 'success' && github.event_name != 'schedule' && needs.scope.outputs.rust == 'true' && (github.event_name != 'pull_request' || needs.reuse-join.outputs.reused_linux != 'true') }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -1408,8 +1573,8 @@ jobs:
 
   without-rust:
     name: Builds and runs with no Rust installed
-    needs: scope
-    if: ${{ !cancelled() && github.event_name != 'schedule' && needs.scope.outputs.run != 'false' }}
+    needs: [scope, reuse-join]
+    if: ${{ !cancelled() && github.event_name != 'schedule' && needs.scope.outputs.run != 'false' && (github.event_name != 'pull_request' || needs.reuse-join.outputs.reused_linux != 'true') }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -1514,6 +1679,12 @@ jobs:
         timeout-minutes: 3
         with:
           persist-credentials: false
+      - name: Download macOS runner image revision
+        continue-on-error: true
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4.3.0
+        with:
+          name: rust-engine-macos-image
+          path: ${{ runner.temp }}/rust-engine-macos-image
       - name: Record rust-engine-tree
         shell: bash
         env:
@@ -1523,6 +1694,8 @@ jobs:
           WORKFLOW: ${{ github.workflow }}
           HEAD_SHA: ${{ github.sha }}
           TARGETS: ${{ needs.scope.outputs.targets }}
+          SCCACHE: ${{ env.GBRAIN_CI_SCCACHE }}
+          LINUX_IMAGE_VERSION: ${{ needs.checks.outputs.runner_image_version || 'unknown' }}
         run: |
           set -euo pipefail
           if [ "$TARGETS" != '[{"target":"linux-x64-glibc"},{"target":"darwin-arm64"}]' ]; then
@@ -1577,6 +1750,14 @@ jobs:
               exit 1
             fi
           done < "$files_file"
+          workflow_blob_sha="$(git rev-parse HEAD:.github/workflows/rust-engine.yml)"
+          sccache_val="${SCCACHE:-on}"
+          linux_img="${LINUX_IMAGE_VERSION:-unknown}"
+          macos_img="${MACOS_IMAGE_VERSION:-unknown}"
+          if [ -f "$RUNNER_TEMP/rust-engine-macos-image/macos-image.json" ]; then
+            parsed_macos="$(jq -r '.macos_image_version // empty' "$RUNNER_TEMP/rust-engine-macos-image/macos-image.json" 2>/dev/null || true)"
+            if [ -n "$parsed_macos" ]; then macos_img="$parsed_macos"; fi
+          fi
           jq -n \
             --arg profile "rust-engine.yml/addon" \
             --argjson run_id "$RUN_ID" \
@@ -1584,6 +1765,10 @@ jobs:
             --arg sha "$sha" \
             --arg head_sha "$HEAD_SHA" \
             --arg tree "$tree" \
+            --arg workflow_blob_sha "$workflow_blob_sha" \
+            --arg sccache "$sccache_val" \
+            --arg linux_image_version "$linux_img" \
+            --arg macos_image_version "$macos_img" \
             --arg event "$EVENT" \
             --arg workflow "$WORKFLOW" \
             --argjson os '["Linux","macOS"]' \
@@ -1595,6 +1780,10 @@ jobs:
               sha: $sha,
               head_sha: $head_sha,
               tree: $tree,
+              workflow_blob_sha: $workflow_blob_sha,
+              sccache: $sccache,
+              linux_image_version: $linux_image_version,
+              macos_image_version: $macos_image_version,
               event: $event,
               workflow: $workflow,
               os: $os,
@@ -1609,4 +1798,74 @@ jobs:
           path: ${{ runner.temp }}/rust-engine-tree/tree.json
           if-no-files-found: error
           retention-days: 30
+          overwrite: true
+
+  # Audit receipt for pull_request dedup hits (shadow or active). Never uploads rust-engine-tree, so a
+  # reused pull_request run can never satisfy transitive reuse or gstack-pregate's rust-engine.yml/addon profile.
+  rust-engine-reused:
+    name: rust-engine-reused
+    needs: [scope, reuse-join]
+    if: >-
+      ${{ !cancelled()
+      && github.event_name == 'pull_request'
+      && needs.reuse-join.result == 'success'
+      && (needs.reuse-join.outputs.decision == 'reuse' || needs.reuse-join.outputs.decision == 'join' || needs.reuse-join.outputs.coordination_outcome == 'joined_then_rerun') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - name: Record PR dedup receipt
+        shell: bash
+        env:
+          PR_DEDUP_MODE: ${{ vars.GBRAIN_PR_RUST_DEDUP_MODE || 'shadow' }}
+          DECISION: ${{ needs.reuse-join.outputs.decision }}
+          OUTCOME: ${{ needs.reuse-join.outputs.coordination_outcome }}
+          REUSED_LINUX: ${{ needs.reuse-join.outputs.reused_linux }}
+          REUSED_MACOS: ${{ needs.reuse-join.outputs.reused_macos }}
+          SOURCE_RUN_ID: ${{ needs.reuse-join.outputs.source_run_id }}
+          SOURCE_RUN_URL: ${{ needs.reuse-join.outputs.source_run_url }}
+          ACTION_KEY_SHA: ${{ needs.reuse-join.outputs.action_key_sha }}
+          CHECKOUT_TREE: ${{ needs.scope.outputs.checkout_tree }}
+          WF_BLOB_SHA: ${{ needs.scope.outputs.wf_blob_sha }}
+          PENALTY_MS: ${{ needs.reuse-join.outputs.failed_join_latency_penalty_ms || '0' }}
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/rust-engine-reused"
+          mkdir -p "$out"
+          jq -n \
+            --arg schema "gbrain-pr-rust-dedup-receipt/v1" \
+            --arg mode "$PR_DEDUP_MODE" \
+            --arg decision "$DECISION" \
+            --arg coordination_outcome "$OUTCOME" \
+            --argjson reused_linux "$([ "$REUSED_LINUX" = true ] && echo true || echo false)" \
+            --argjson reused_macos "$([ "$REUSED_MACOS" = true ] && echo true || echo false)" \
+            --argjson reused "$([ "$REUSED_LINUX" = true ] && echo true || echo false)" \
+            --arg source_run_id "$SOURCE_RUN_ID" \
+            --arg source_run_url "$SOURCE_RUN_URL" \
+            --arg action_key_sha "$ACTION_KEY_SHA" \
+            --arg checkout_tree "$CHECKOUT_TREE" \
+            --arg workflow_blob_sha "$WF_BLOB_SHA" \
+            --argjson failed_join_latency_penalty_ms "${PENALTY_MS:-0}" \
+            '{
+              schema: $schema,
+              mode: $mode,
+              decision: $decision,
+              coordination_outcome: $coordination_outcome,
+              reused: $reused,
+              reused_linux: $reused_linux,
+              reused_macos: $reused_macos,
+              source_run_id: $source_run_id,
+              source_run_url: $source_run_url,
+              action_key_sha: $action_key_sha,
+              checkout_tree: $checkout_tree,
+              workflow_blob_sha: $workflow_blob_sha,
+              failed_join_latency_penalty_ms: $failed_join_latency_penalty_ms
+            }' > "$out/receipt.json"
+          cat "$out/receipt.json"
+      - name: Upload PR dedup receipt
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
+        with:
+          name: rust-engine-reuse-receipt
+          path: ${{ runner.temp }}/rust-engine-reused/receipt.json
+          if-no-files-found: error
+          retention-days: 14
           overwrite: true
