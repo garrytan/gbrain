@@ -33,9 +33,24 @@ export const CLAUDE_EXPORT_SPEC_TARGET: HostSpecTarget = {
   note:
     'Top level: ARRAY of conversations {uuid, name, created_at ISO, ' +
     'chat_messages:[{uuid, text, sender, created_at}]}. sender "human" maps ' +
-    'to user; "assistant" stays. Empty-text messages are skipped. Monolithic ' +
+    'to user; "assistant" stays. text renders each thinking or tool block as the sentence "This block is not ' +
+    'supported on your current device yet." (often fenced), which is removed. Empty-text messages are skipped. Monolithic ' +
     'JSON: over-cap files are REJECTED, never truncated.',
 };
+
+/**
+ * The sentence the export's top-level `text` holds in place of every block it cannot show (thinking, tool use, tool
+ * result), alone or in a code fence. Nobody said it, so it is removed; the text around it is the message as written.
+ * The rendering is kept rather than rebuilt from the content blocks, so a block type this adapter does not know is not
+ * dropped with the placeholders.
+ */
+const EXPORT_PLACEHOLDER = 'This block is not supported on your current device yet.';
+const FENCED_PLACEHOLDER_RE = /```[A-Za-z]*[ \t]*\n[ \t]*This block is not supported on your current device yet\.[ \t]*\n[ \t]*```/g;
+
+function messageText(r: Record<string, unknown>): string {
+  if (typeof r.text !== 'string') return '';
+  return r.text.replace(FENCED_PLACEHOLDER_RE, '').split(EXPORT_PLACEHOLDER).join('').replace(/\n{3,}/g, '\n\n').trim();
+}
 
 export const claudeExportAdapter: TranscriptAdapter = {
   format: 'claude-export',
@@ -67,7 +82,7 @@ export const claudeExportAdapter: TranscriptAdapter = {
         const r = row as Record<string, unknown>;
         const role = r.sender === 'human' ? 'user' : r.sender === 'assistant' ? 'assistant' : null;
         if (!role) continue;
-        const text = typeof r.text === 'string' ? r.text.trim() : '';
+        const text = messageText(r);
         if (!text) continue;
         messages.push({
           role,
