@@ -63,6 +63,7 @@ const DEFAULT_DISPATCH_VISIBILITY_WAIT_MS = 15_000;
 const DEFAULT_DISPATCH_VISIBILITY_POLL_MS = 500;
 const MAX_PHASE3_REJOINS = 1;
 const MAX_CANDIDATES_TO_INSPECT = 60;
+const COMMIT_LOOKUP_CONCURRENCY = 6;
 const SHA_RE = /^[0-9a-f]{40}$/;
 const REMOTE_NAME_RE = /^[A-Za-z0-9._-]+$/;
 const REF_PREFIX_RE = /^refs\/[A-Za-z0-9._/-]+$/;
@@ -206,6 +207,7 @@ export interface DedupRun {
   head_commit?: { tree_id?: string } | null;
   head_repository?: { full_name?: string } | null;
   created_at?: string | null;
+  run_started_at?: string | null;
   updated_at?: string | null;
 }
 
@@ -298,6 +300,7 @@ export interface LeaseHandle {
   readonly refOrPath: string;
   readonly owner: string;
   readonly tookOverStaleOwner: boolean;
+  readonly expiresAt: number;
   release(): Promise<void>;
 }
 
@@ -545,7 +548,7 @@ async function readRemoteLease(cwd: string, remote: string, ref: string): Promis
 
   let shown = await runGit(cwd, ['show', '-s', '--format=%ct%n%B', oid]);
   if (shown.code !== 0) {
-    const fetched = await runGit(cwd, ['fetch', '--no-tags', '--quiet', '--', remote, ref]);
+    const fetched = await runGit(cwd, ['fetch', '--no-tags', '--no-write-fetch-head', '--quiet', '--', remote, ref]);
     if (fetched.code !== 0) {
       if (/(couldn't find remote ref|no such ref|not our ref)/i.test(fetched.stderr)) {
         return { oid, status: 'fetch_race', payload: null, commitTimestampMs: null };
@@ -604,20 +607,25 @@ export function gitRefCasLeaseStore(opts: {
     initialPayload: LeasePayload,
   ): LeaseHandle => {
     const currentOid = initialOid;
-    void initialPayload;
+    const expiresAt = initialPayload.expires_at;
     return {
       backend: 'git-ref-cas',
       refOrPath: ref,
       owner,
       tookOverStaleOwner,
+      expiresAt,
       async release() {
-        await runGit(cwd, [
-          'push',
-          `--force-with-lease=${ref}:${currentOid}`,
-          '--',
-          remote,
-          `:${ref}`,
-        ]);
+        for (let attempt = 0; attempt < 3; attempt++) {
+          const r = await runGit(cwd, [
+            'push',
+            `--force-with-lease=${ref}:${currentOid}`,
+            '--',
+            remote,
+            `:${ref}`,
+          ]);
+          if (r.code === 0 || isCasContentionStderr(r.stderr) || isPermanentPushErrorStderr(r.stderr)) return;
+          if (attempt < 2) await Bun.sleep(250 * (attempt + 1));
+        }
       },
     };
   };
@@ -750,7 +758,7 @@ function withFsGuard<T>(guardPath: string, nowFn: () => number, fn: () => T): { 
   } catch (err) {
     if ((err as { code?: string }).code === 'EEXIST') {
       try {
-        if (nowFn() - statSync(guardPath).mtimeMs > 10_000) unlinkSync(guardPath);
+        if (nowFn() - statSync(guardPath).mtimeMs > 2_000) unlinkSync(guardPath);
       } catch {
         // Guard vanished
       }
@@ -804,6 +812,13 @@ export function fsLockLeaseStore(opts: { lockDir: string }): LeaseStore {
           const fd = openSync(lockPath, constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY, 0o600);
           try {
             writeFileSync(fd, JSON.stringify(payload), 'utf8');
+          } catch (writeErr) {
+            try {
+              unlinkSync(lockPath);
+            } catch {
+              // Best-effort cleanup
+            }
+            throw writeErr;
           } finally {
             closeSync(fd);
           }
@@ -812,8 +827,9 @@ export function fsLockLeaseStore(opts: { lockDir: string }): LeaseStore {
             refOrPath: lockPath,
             owner,
             tookOverStaleOwner,
+            expiresAt: payload.expires_at,
             async release() {
-              const releaseDeadline = args.nowFn() + 1_000;
+              const releaseDeadline = args.nowFn() + 3_000;
               for (;;) {
                 const res = withFsGuard(guardPath, args.nowFn, () => {
                   try {
@@ -882,6 +898,7 @@ function noopShadowLeaseStore(): LeaseStore {
         refOrPath: 'shadow-readonly',
         owner: 'shadow',
         tookOverStaleOwner: false,
+        expiresAt: Number.POSITIVE_INFINITY,
         async release() {},
       };
     },
@@ -1002,7 +1019,8 @@ function filterAsOf(runs: DedupRun[], asOfMs?: number): DedupRun[] {
 }
 
 function runOrderMs(r: DedupRun): number {
-  const ts = r.created_at ? Date.parse(r.created_at) : Number.NaN;
+  const raw = r.run_attempt > 1 ? (r.run_started_at ?? r.updated_at ?? r.created_at) : r.created_at;
+  const ts = raw ? Date.parse(raw) : Number.NaN;
   return Number.isFinite(ts) ? ts : 0;
 }
 
@@ -1141,7 +1159,7 @@ async function verifyCandidate(
   }
   for (const pat of profile.requiredJobPatterns) {
     const matches = jobs.filter(j => pat.test(j.name));
-    if (matches.length === 0 || !matches.some(j => j.status === 'completed' && j.conclusion === 'success')) {
+    if (matches.length === 0 || !matches.every(j => j.status === 'completed' && j.conclusion === 'success')) {
       return {
         ok: false,
         reason: 'skipped_required_job',
@@ -1302,10 +1320,22 @@ async function collectSameTreeRuns(
   const dispatchRuns: DedupRun[] = [];
   const vetoRuns: DedupRun[] = [];
 
-  for (const r of sorted) {
-    const matched = await resolveSameTreeMatch(deps, r, liveTreeSha);
-    if (!matched) continue;
+  const matches = new Array<boolean>(sorted.length).fill(false);
+  let nextIdx = 0;
+  const workerCount = Math.min(COMMIT_LOOKUP_CONCURRENCY, sorted.length);
+  await Promise.all(
+    Array.from({ length: workerCount }, async () => {
+      for (;;) {
+        const idx = nextIdx++;
+        if (idx >= sorted.length) return;
+        matches[idx] = await resolveSameTreeMatch(deps, sorted[idx]!, liveTreeSha);
+      }
+    }),
+  );
 
+  for (let idx = 0; idx < sorted.length; idx++) {
+    if (!matches[idx]) continue;
+    const r = sorted[idx]!;
     if (profile.allowedEvents.includes(r.event)) {
       dispatchRuns.push(r);
     } else if (r.event === 'push') {
@@ -1344,18 +1374,8 @@ async function isActiveRunEligibleToJoin(
   rejected: RejectedCandidate[],
 ): Promise<{ eligible: true } | { eligible: false; veto: boolean; reason: InvalidationReason; detail: string }> {
   const eligibleScope = !profile.requiresExactHeadOnPr || isShadowRef(ref) || run.head_sha === liveHeadSha;
-  const hasDiagnosticModes = profile.diagnosticJobNames.length > 0 || profile.diagnosticJobPrefixes.length > 0;
-  let activeJobs: DedupJob[];
-  try {
-    activeJobs = await deps.jobs(run.id, run.run_attempt);
-  } catch (err) {
-    if (hasDiagnosticModes) {
-      const detail = `active run ${run.id} jobs lookup failed on workflow with diagnostic modes: ${err instanceof Error ? err.message : String(err)}`;
-      rejected.push({ run_id: run.id, reason: 'no_matching_run', detail });
-      return { eligible: false, veto: false, reason: 'no_matching_run', detail };
-    }
-    activeJobs = [];
-  }
+  // Fail closed on jobs API errors: never skip or blindly join an unreadable newer active run.
+  const activeJobs = await deps.jobs(run.id, run.run_attempt);
 
   const failingActiveJob = activeJobs.find(
     j => (j.conclusion !== null && FAILING_CONCLUSIONS.has(j.conclusion)) || j.conclusion === 'cancelled',
@@ -1384,6 +1404,19 @@ async function isActiveRunEligibleToJoin(
     const detail = `active run ${run.id} already has a skipped required job`;
     rejected.push({ run_id: run.id, reason: 'skipped_required_job', detail });
     return { eligible: false, veto: false, reason: 'skipped_required_job', detail };
+  }
+  if (profile.requiredJobPatterns.length > 0) {
+    // Only join an active run on matrix-conditional workflows (e.g. test.yml macOS cells) once
+    // every required matrix cell pattern has actually been scheduled (avoiding 30m wait-then-rerun
+    // on macos=skip runs).
+    for (const pat of profile.requiredJobPatterns) {
+      const cellMatches = activeJobs.filter(j => pat.test(j.name));
+      if (cellMatches.length === 0 || cellMatches.some(j => j.conclusion === 'skipped')) {
+        const detail = `active run ${run.id} has not scheduled required matrix cell matching ${pat.toString()}`;
+        rejected.push({ run_id: run.id, reason: 'skipped_required_job', detail });
+        return { eligible: false, veto: false, reason: 'skipped_required_job', detail };
+      }
+    }
   }
   return { eligible: true };
 }
@@ -1503,6 +1536,7 @@ export async function decideAndDispatch(deps: DedupDeps, opts: DedupOptions): Pr
     });
 
   const executeFreshRerun = async (
+    leaseExpiresAt: number,
     outcome: 'fresh_rerun' | 'joined_then_rerun',
     reason: InvalidationReason,
     detail: string,
@@ -1538,6 +1572,11 @@ export async function decideAndDispatch(deps: DedupDeps, opts: DedupOptions): Pr
         result.refused = true;
         result.detail = `${baseBranch} moved to ${finalMaster} right before dispatch`;
         return result;
+      }
+      if (clock() >= leaseExpiresAt) {
+        throw new DispatchLockTimeoutError(
+          `lease expired before dispatch on ${opts.repo} ${profile.file} (${preTreeSha.slice(0, 12)}); refusing un-fenced dispatch`,
+        );
       }
       await deps.dispatch(profile.file, opts.ref, inputs);
       result.dispatched = true;
@@ -1581,6 +1620,7 @@ export async function decideAndDispatch(deps: DedupDeps, opts: DedupOptions): Pr
 
     if (!inputsMatchDefault(inputs, profile.defaultInputs)) {
       return await executeFreshRerun(
+        lease1.expiresAt,
         'fresh_rerun',
         'changed_inputs',
         `non-default workflow inputs passed (${Object.keys(inputs).sort().join(', ')}); fresh rerun required`,
@@ -1591,7 +1631,7 @@ export async function decideAndDispatch(deps: DedupDeps, opts: DedupOptions): Pr
 
     const prFailure = await checkTargetPrHealth(deps, profile, opts.repo, liveHeadSha, headRuns);
     if (prFailure) {
-      return await executeFreshRerun('fresh_rerun', 'target_head_pr_failed', prFailure, liveHeadSha, knownHeadIds);
+      return await executeFreshRerun(lease1.expiresAt, 'fresh_rerun', 'target_head_pr_failed', prFailure, liveHeadSha, knownHeadIds);
     }
 
     const { dispatchRuns, vetoRuns } = await collectSameTreeRuns(deps, profile, opts.repo, liveTreeSha, headRuns, recentRuns, result.rejected);
@@ -1605,6 +1645,7 @@ export async function decideAndDispatch(deps: DedupDeps, opts: DedupOptions): Pr
           detail: `newer ${newestExternalVeto.event} run ${newestExternalVeto.id} (${String(newestExternalVeto.conclusion)}) on tree ${liveTreeSha.slice(0, 12)} vetoes older run ${run.id}`,
         });
         return await executeFreshRerun(
+          lease1.expiresAt,
           'fresh_rerun',
           'newer_veto_run',
           `newer ${newestExternalVeto.event} run ${newestExternalVeto.id} (${String(newestExternalVeto.conclusion)}) on tree ${liveTreeSha.slice(0, 12)} vetoed reuse/join`,
@@ -1620,7 +1661,7 @@ export async function decideAndDispatch(deps: DedupDeps, opts: DedupOptions): Pr
           break;
         }
         if (activeVerdict.veto) {
-          return await executeFreshRerun('fresh_rerun', activeVerdict.reason, activeVerdict.detail, liveHeadSha, knownHeadIds);
+          return await executeFreshRerun(lease1.expiresAt, 'fresh_rerun', activeVerdict.reason, activeVerdict.detail, liveHeadSha, knownHeadIds);
         }
         continue;
       }
@@ -1633,6 +1674,7 @@ export async function decideAndDispatch(deps: DedupDeps, opts: DedupOptions): Pr
       if (run.conclusion === 'cancelled') {
         result.rejected.push({ run_id: run.id, reason: 'newer_veto_run', detail: `run ${run.id} was cancelled on tree ${liveTreeSha.slice(0, 12)}` });
         return await executeFreshRerun(
+          lease1.expiresAt,
           'fresh_rerun',
           'newer_veto_run',
           `newer ${profile.file} run ${run.id} on tree ${liveTreeSha.slice(0, 12)} was cancelled; refusing to reuse older evidence`,
@@ -1648,6 +1690,7 @@ export async function decideAndDispatch(deps: DedupDeps, opts: DedupOptions): Pr
           detail: `run ${run.id} aggregate conclusion is ${String(run.conclusion)}`,
         });
         return await executeFreshRerun(
+          lease1.expiresAt,
           'fresh_rerun',
           'failed_aggregate',
           `newest ${profile.file} run ${run.id} on tree ${liveTreeSha.slice(0, 12)} concluded ${String(run.conclusion)}; fresh rerun required`,
@@ -1660,7 +1703,7 @@ export async function decideAndDispatch(deps: DedupDeps, opts: DedupOptions): Pr
       if (!verdict.ok) {
         result.rejected.push({ run_id: run.id, reason: verdict.reason, detail: verdict.detail });
         if (verdict.reason === 'failed_aggregate') {
-          return await executeFreshRerun('fresh_rerun', 'failed_aggregate', verdict.detail, liveHeadSha, knownHeadIds);
+          return await executeFreshRerun(lease1.expiresAt, 'fresh_rerun', 'failed_aggregate', verdict.detail, liveHeadSha, knownHeadIds);
         }
         continue;
       }
@@ -1684,7 +1727,7 @@ export async function decideAndDispatch(deps: DedupDeps, opts: DedupOptions): Pr
       const primaryReason: InvalidationReason = result.rejected[0]?.reason ?? 'no_matching_run';
       const detail = result.rejected[0]?.detail
         ?? `no verified equivalent ${profile.file} workflow_dispatch run found on tree ${liveTreeSha.slice(0, 12)}`;
-      return await executeFreshRerun('fresh_rerun', primaryReason, detail, liveHeadSha, knownHeadIds);
+      return await executeFreshRerun(lease1.expiresAt, 'fresh_rerun', primaryReason, detail, liveHeadSha, knownHeadIds);
     }
   } finally {
     await lease1.release();
@@ -1767,7 +1810,7 @@ export async function decideAndDispatch(deps: DedupDeps, opts: DedupOptions): Pr
 
       const prFailurePost = await checkTargetPrHealth(deps, profile, opts.repo, liveHeadSha, headRunsPost);
       if (prFailurePost) {
-        return await executeFreshRerun('joined_then_rerun', 'target_head_pr_failed', prFailurePost, liveHeadSha, knownPostIds);
+        return await executeFreshRerun(lease2.expiresAt, 'joined_then_rerun', 'target_head_pr_failed', prFailurePost, liveHeadSha, knownPostIds);
       }
 
       const { dispatchRuns: sameTreePost, vetoRuns: postVetoes } = await collectSameTreeRuns(
@@ -1793,10 +1836,10 @@ export async function decideAndDispatch(deps: DedupDeps, opts: DedupOptions): Pr
             return null;
           }
           if (ACTIVE_STATUSES.has(cand.status)) {
-            if (rejoinsUsed < MAX_PHASE3_REJOINS && clock() < waitDeadline) {
-              const activeVerdict = await isActiveRunEligibleToJoin(deps, profile, cand, opts.ref, liveHeadSha, result.rejected);
-              if (activeVerdict.eligible) return { active: cand };
-              if (activeVerdict.veto) return null;
+            const activeVerdict = await isActiveRunEligibleToJoin(deps, profile, cand, opts.ref, liveHeadSha, result.rejected);
+            if (!activeVerdict.eligible && activeVerdict.veto) return null;
+            if (activeVerdict.eligible && rejoinsUsed < MAX_PHASE3_REJOINS && clock() < waitDeadline) {
+              return { active: cand };
             }
           } else if (cand.status === 'completed') {
             if (cand.conclusion !== 'success') {
@@ -1835,6 +1878,7 @@ export async function decideAndDispatch(deps: DedupDeps, opts: DedupOptions): Pr
         const sibling = await findSiblingReplacement();
         if (sibling?.reused) return sibling.reused;
         return await executeFreshRerun(
+          lease2.expiresAt,
           'joined_then_rerun',
           'join_wait_timeout',
           `joined run ${currentJoinTarget.id} still ${joinedFinal.status} after ${Math.round(joinTimeoutMs / 1000)}s; dispatching fresh`,
@@ -1843,10 +1887,25 @@ export async function decideAndDispatch(deps: DedupDeps, opts: DedupOptions): Pr
         );
       }
 
-      const allPostVetoes = [
+      const allPostVetoes: DedupRun[] = [
         ...sameTreePost.filter(r => r.id !== joinedFinal.id && isNewerRun(r, joinedFinal) && r.status === 'completed' && r.conclusion !== 'success'),
         ...postVetoes.filter(r => isNewerRun(r, joinedFinal)),
       ];
+      // Also veto if any strictly newer active or completed-success run on the same tree already has a failing/cancelled job.
+      for (const newerRun of sameTreePost.filter(r => r.id !== joinedFinal.id && isNewerRun(r, joinedFinal))) {
+        if (ACTIVE_STATUSES.has(newerRun.status)) {
+          const av = await isActiveRunEligibleToJoin(deps, profile, newerRun, opts.ref, liveHeadSha, result.rejected);
+          if (!av.eligible && av.veto) {
+            allPostVetoes.push({ ...newerRun, conclusion: 'failure' });
+          }
+        } else if (newerRun.status === 'completed' && newerRun.conclusion === 'success') {
+          const newerJobs = await deps.jobs(newerRun.id, newerRun.run_attempt);
+          const bad = newerJobs.find(j => (j.conclusion !== null && FAILING_CONCLUSIONS.has(j.conclusion)) || j.conclusion === 'cancelled');
+          if (bad) {
+            allPostVetoes.push({ ...newerRun, conclusion: bad.conclusion });
+          }
+        }
+      }
       if (allPostVetoes.length > 0) {
         const veto = allPostVetoes[0]!;
         result.rejected.push({
@@ -1860,6 +1919,7 @@ export async function decideAndDispatch(deps: DedupDeps, opts: DedupOptions): Pr
           nextJoinTarget = sibling.active;
         } else {
           return await executeFreshRerun(
+              lease2.expiresAt,
               'joined_then_rerun',
             'newer_veto_run',
             `newer ${veto.event} run ${veto.id} (${String(veto.conclusion)}) vetoed joined run ${joinedFinal.id}; dispatching fresh`,
@@ -1879,6 +1939,7 @@ export async function decideAndDispatch(deps: DedupDeps, opts: DedupOptions): Pr
           nextJoinTarget = sibling.active;
         } else {
           return await executeFreshRerun(
+              lease2.expiresAt,
               'joined_then_rerun',
             'joined_run_failed_or_cancelled',
             `joined run ${joinedFinal.id} concluded ${String(joinedFinal.conclusion)}; failing closed to fresh rerun with zero avoided compute`,
@@ -1896,7 +1957,8 @@ export async function decideAndDispatch(deps: DedupDeps, opts: DedupOptions): Pr
             nextJoinTarget = sibling.active;
           } else {
             return await executeFreshRerun(
-                  'joined_then_rerun',
+              lease2.expiresAt,
+              'joined_then_rerun',
               postVerdict.reason,
               `joined run ${joinedFinal.id} failed post-completion revalidation: ${postVerdict.detail}`,
               liveHeadSha,
@@ -2071,7 +2133,7 @@ function parseCliArgs(argv: string[]) {
   if (!workflow || !ref) throw new Error('both --workflow and --ref are required');
   validateGitRefName(ref, '--ref');
   validateGitRefName(baseBranch, '--base-branch');
-  if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo)) throw new Error(`invalid --repo: ${repo}`);
+  if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo) || repo.split('/').some(seg => seg === '.' || seg === '..')) throw new Error(`invalid --repo: ${repo}`);
   if (expectedSha !== undefined && !SHA_RE.test(expectedSha)) throw new Error(`invalid --expected-sha: ${JSON.stringify(expectedSha)}`);
   if (expectedTree !== undefined && !SHA_RE.test(expectedTree)) throw new Error(`invalid --expected-tree: ${JSON.stringify(expectedTree)}`);
   if (expectedBase !== undefined && !SHA_RE.test(expectedBase)) throw new Error(`invalid --expected-base: ${JSON.stringify(expectedBase)}`);

@@ -1668,4 +1668,143 @@ describe('ci-dispatch-dedup controller (DEDUP-284307 v1 + #284365 + Git remote C
       expect(existsSync(lease.refOrPath)).toBe(false);
     });
   });
+
+  test('12. Final gate hardening: re-run attempt>=2 veto ordering, Phase 3 newer active failing job veto, jobs() API error fail-closed, lease expiry fencing before dispatch, and --repo path traversal rejection', async () => {
+    await withTempLockDir(async lockDir => {
+      const store = fsLockLeaseStore({ lockDir });
+
+      // 12a. Re-run attempt 2 failure on older created_at run vetoes newer passing run (run_started_at ordering)
+      const RUN_RERUN_FAIL = 50_100_000_001;
+      const stateRerun = makePositiveRustState();
+      stateRerun.runsByWorkflow['rust-engine.yml']!.push({
+        id: RUN_RERUN_FAIL,
+        run_attempt: 2,
+        path: '.github/workflows/rust-engine.yml',
+        event: 'workflow_dispatch',
+        status: 'completed',
+        conclusion: 'failure',
+        head_sha: SHADOW_SHA_E358,
+        head_branch: 'gbrain-train/d3-12140-12200-e3587703',
+        head_commit: { tree_id: TREE_E358 },
+        head_repository: { full_name: REPO },
+        created_at: '2026-12-17T21:00:00Z',
+        run_started_at: '2026-12-17T22:40:00Z',
+        updated_at: '2026-12-17T22:45:00Z',
+      });
+      const rRerun = await decideAndDispatch(makeDeps(stateRerun), {
+        repo: REPO,
+        workflow: 'rust-engine.yml',
+        ref: PR_12200_BRANCH,
+        expectedSha: PR_12200_SHA,
+        expectedBase: MASTER_SHA,
+        mode: 'execute',
+        leaseStore: store,
+        dispatchVisibilityWaitMs: 0,
+        nowMs: Date.parse('2026-12-17T22:47:35Z'),
+      });
+      expect(rRerun.decision).toBe('rerun');
+      expect(rRerun.invalidation_reason).toBe('failed_aggregate');
+
+      // 12b. Phase 3 vetoes green joinedFinal if a strictly newer active run on same tree already has a failed job
+      const RUN_JOIN_GREEN = 99_000_000_070;
+      const RUN_NEWER_ACT_FAIL = 99_000_000_071;
+      const stateP3ActVeto = makePositiveRustState();
+      stateP3ActVeto.runsByWorkflow['rust-engine.yml'] = [
+        {
+          id: RUN_JOIN_GREEN,
+          run_attempt: 1,
+          path: '.github/workflows/rust-engine.yml',
+          event: 'workflow_dispatch',
+          status: 'in_progress',
+          conclusion: null,
+          head_sha: SHADOW_SHA_E358,
+          head_branch: 'gbrain-train/d3-12140-12200-e3587703',
+          head_commit: { tree_id: TREE_E358 },
+          head_repository: { full_name: REPO },
+          created_at: '2026-12-17T22:40:00Z',
+          updated_at: '2026-12-17T22:40:05Z',
+        },
+      ];
+      stateP3ActVeto.onRunById = async () => {
+        const jg = stateP3ActVeto.runsByWorkflow['rust-engine.yml']!.find(r => r.id === RUN_JOIN_GREEN)!;
+        jg.status = 'completed';
+        jg.conclusion = 'success';
+        stateP3ActVeto.jobsByRun[`${RUN_JOIN_GREEN}:1`] = makeRustEngineJobs('2026-12-17T22:15:00Z');
+        stateP3ActVeto.artifactsByRun[`${RUN_JOIN_GREEN}:rust-engine-tree`] = {
+          value: makeRustTreeArtifact(RUN_JOIN_GREEN, SHADOW_SHA_E358, TREE_E358),
+        };
+        stateP3ActVeto.runsByWorkflow['rust-engine.yml']!.unshift({
+          id: RUN_NEWER_ACT_FAIL,
+          run_attempt: 1,
+          path: '.github/workflows/rust-engine.yml',
+          event: 'workflow_dispatch',
+          status: 'in_progress',
+          conclusion: null,
+          head_sha: PR_12200_SHA,
+          head_branch: PR_12200_BRANCH,
+          head_commit: { tree_id: TREE_E358 },
+          head_repository: { full_name: REPO },
+          created_at: '2026-12-17T22:45:00Z',
+          updated_at: '2026-12-17T22:46:00Z',
+        });
+        stateP3ActVeto.jobsByRun[`${RUN_NEWER_ACT_FAIL}:1`] = [
+          { name: 'Format, clippy, unit tests, cargo-deny', status: 'completed', conclusion: 'failure' },
+          { name: 'Addon and Bun smoke / darwin-arm64', status: 'in_progress', conclusion: null },
+        ];
+      };
+      const rP3Act = await decideAndDispatch(makeDeps(stateP3ActVeto), {
+        repo: REPO,
+        workflow: 'rust-engine.yml',
+        ref: PR_12200_BRANCH,
+        expectedSha: PR_12200_SHA,
+        expectedBase: MASTER_SHA,
+        mode: 'execute',
+        leaseStore: store,
+        joinPollMs: 5,
+        joinTimeoutMs: 2_000,
+        dispatchVisibilityWaitMs: 0,
+        nowMs: Date.parse('2026-12-17T22:47:35Z'),
+      });
+      expect(rP3Act.decision).toBe('rerun');
+      expect(rP3Act.coordination_outcome).toBe('joined_then_rerun');
+      expect(rP3Act.invalidation_reason).toBe('newer_veto_run');
+      expect(rP3Act.actual_compute_avoided.jobs).toBe(0);
+
+      // 12c. Lease expiry fencing before deps.dispatch() refuses un-fenced dispatch
+      let fakeNow = Date.parse('2026-12-17T22:47:35Z');
+      const stateFence = makePositiveRustState();
+      stateFence.runsByWorkflow['rust-engine.yml'] = [];
+      const baseDeps = makeDeps(stateFence);
+      const slowDeps: DedupDeps = {
+        ...baseDeps,
+        async recentRuns(wf) {
+          fakeNow += 5_000;
+          return baseDeps.recentRuns(wf);
+        },
+      };
+      await expect(
+        decideAndDispatch(slowDeps, {
+          repo: REPO,
+          workflow: 'rust-engine.yml',
+          ref: PR_12200_BRANCH,
+          expectedSha: PR_12200_SHA,
+          expectedBase: MASTER_SHA,
+          mode: 'execute',
+          leaseStore: store,
+          lockTtlMs: 1_000,
+          nowFn: () => fakeNow,
+          dispatchVisibilityWaitMs: 0,
+        }),
+      ).rejects.toThrow(/lease expired before dispatch/);
+      expect(stateFence.dispatches).toHaveLength(0);
+
+      // 12d. CLI rejects '..' path traversal in --repo
+      const badRepo = Bun.spawnSync(
+        ['bun', 'scripts/ci-dispatch-dedup.ts', '--repo', '../..', '--workflow', 'rust-engine.yml', '--ref', PR_12200_BRANCH, '--shadow'],
+        { cwd: join(import.meta.dir, '../..'), stdout: 'pipe', stderr: 'pipe' },
+      );
+      expect(badRepo.exitCode).toBe(2);
+      expect(badRepo.stderr.toString()).toContain('invalid --repo');
+    });
+  });
 });
