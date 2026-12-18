@@ -623,17 +623,20 @@ export async function findCandidateDuplicates(
       if (!opts.embeddingModel) return [];
       const lit = toPgVectorLiteral(opts.embedding);
       const rows = (await exec.run<FactRowSqlShape>(sqlFragment`
-        SELECT * FROM facts
-        WHERE source_id = ${source_id}
-          AND entity_slug = ${entitySlug}
-          AND expired_at IS NULL
-          AND (valid_until IS NULL OR valid_until > now())
-          AND ${trustedSql(projectionEligibleSql('facts', 'facts', undefined))}
-          AND embedding IS NOT NULL
-          AND embedding_model=${opts.embeddingModel} AND embedded_text_hash=md5(fact)
-          AND vector_dims(embedding)=${opts.embedding.length}
-          AND source != ALL(${AUDIT_ROW_SOURCES}::text[])
-          ${speaker}${members}
+        WITH candidates AS MATERIALIZED (
+          SELECT * FROM facts
+          WHERE source_id = ${source_id}
+            AND entity_slug = ${entitySlug}
+            AND expired_at IS NULL
+            AND (valid_until IS NULL OR valid_until > now())
+            AND ${trustedSql(projectionEligibleSql('facts', 'facts', undefined))}
+            AND embedding IS NOT NULL
+            AND embedding_model=${opts.embeddingModel} AND embedded_text_hash=md5(fact)
+            AND vector_dims(embedding)=${opts.embedding.length}
+            AND source != ALL(${AUDIT_ROW_SOURCES}::text[])
+            ${speaker}${members}
+        )
+        SELECT * FROM candidates
         ORDER BY embedding <=> ${trustedSql(vectorLiteralSql(lit, '::vector'))}
         LIMIT ${k}
       `)).rows;

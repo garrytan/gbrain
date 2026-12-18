@@ -106,7 +106,7 @@ export async function countLegacyGuardedFacts(
     + `EXISTS (SELECT 1 FROM pages rp WHERE rp.source_id = f.source_id AND rp.slug = f.source_markdown_slug AND ${pagePrivateForFactsExpr('rp')})`
     + ` OR EXISTS (SELECT 1 FROM pages rp WHERE rp.source_id = f.source_id AND rp.slug = ${provSlug} AND ${pagePrivateForFactsExpr('rp')})`
     + ` OR EXISTS (${renamedAnyPrivateArms.join(' UNION ALL ')})`
-    + ` OR EXISTS (SELECT 1 ${factDerivationInputPageJoinSql('f', 'rdi', 'rp', { leftJoin: true })} AND (rp.id IS NULL OR ${pagePrivateForFactsExpr('rp')}))`
+    + ` OR EXISTS (SELECT 1 ${factDerivationInputPageJoinSql('f', 'rdi', 'rp')} AND ${pagePrivateForFactsExpr('rp')})`
     + ` OR ${purgedAccessExpr}`
     + `)`;
   const originMemberAccessExpr = `(`

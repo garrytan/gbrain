@@ -45,7 +45,7 @@ import { DEFAULT_WRITE_GATE_CONFIG, type WriteGateConfig } from '../../write-gat
 import { loadImportSanityConfig } from '../../import-screen.ts';
 import { decideTakeWrite, recordFlaggedRow, recordWriteGateHold, type GatedRowDecision } from '../../write-gate-store.ts';
 import type { TaintInput, WriteTrust } from '../../trust/tier.ts';
-import { factOriginAllowedOnTargetSql, readersSourcedFactSql } from '../../access/member-facts.ts';
+import { factOriginAllowedInSourceSql, factOriginAllowedOnTargetSql, readersSourcedFactSql } from '../../access/member-facts.ts';
 import { ownerOnlyForm, ownerOnlyPageSql } from '../../access/owner-only.ts';
 import { rethrowCapabilityRefusal } from '../../engine-capability-refusal.ts';
 import { projectionEligibleSql } from '../../eligibility/sql.ts';
@@ -183,7 +183,7 @@ async function withoutReadersSourced(engine: BrainEngine, facts: FactRow[]): Pro
   if (facts.length === 0) return [];
   if (schemaVersionSeen(engine) === undefined) await recordSchemaVersionIfKnown(engine);
   const rows = await withoutCallerAccess(() => withEngineScope(engine, () =>
-    engine.executeRaw<{ id: number }>(`SELECT id FROM facts WHERE id = ANY($1::bigint[]) AND (NOT ${projectionEligibleSql('facts', 'facts', undefined)} OR ${readersSourcedFactSql('facts')} OR NOT EXISTS (SELECT 1 FROM pages bp WHERE bp.source_id = facts.source_id AND bp.slug = facts.entity_slug AND bp.deleted_at IS NULL AND bp.page_readers IS NULL AND NOT ${namesReadersSql('bp')} AND bp.folder_rule_ids IS NULL AND NOT gbrain_access_pending_covers(bp.source_id, bp.slug) AND ${factOriginAllowedOnTargetSql('facts', 'bp', { requireTargetNonPrivate: true })}))`, [facts.map(f => f.id)])));
+    engine.executeRaw<{ id: number }>(`SELECT id FROM facts WHERE id = ANY($1::bigint[]) AND (NOT ${projectionEligibleSql('facts', 'facts', undefined)} OR ${readersSourcedFactSql('facts')} OR CASE WHEN facts.entity_slug IS NOT NULL THEN NOT EXISTS (SELECT 1 FROM pages bp WHERE bp.source_id = facts.source_id AND bp.slug = facts.entity_slug AND bp.deleted_at IS NULL AND bp.page_readers IS NULL AND NOT ${namesReadersSql('bp')} AND bp.folder_rule_ids IS NULL AND NOT gbrain_access_pending_covers(bp.source_id, bp.slug) AND ${factOriginAllowedOnTargetSql('facts', 'bp', { requireTargetNonPrivate: true })}) ELSE NOT ${factOriginAllowedInSourceSql('facts')} END)`, [facts.map(f => f.id)])));
   const restricted = new Set(rows.map(row => Number(row.id)));
   return facts.filter(f => !restricted.has(f.id));
 }

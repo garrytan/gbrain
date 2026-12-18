@@ -3008,11 +3008,21 @@ for (const backend of testBackends()) {
           expect(heldRows).toEqual([54, 55, 56]);
         });
 
-        // (14) Pass 21: missing/hard-deleted and malformed derivation_inputs page edges fail closed across privacy, access, origin-admission, and doctor (with positive control)
+        // (14) Pass 21/23: numeric and source_id:slug derivation_inputs edges enforce privacy, access, origin-admission, and doctor on restricted pages while preserving dangling public lineage (part5-lineage-closed-direct contract)
+        await engine.putPage('notes/restricted-di-p21', {
+          title: 'Restricted DI Origin',
+          type: 'note',
+          compiled_truth: 'Restricted DI body.',
+          timeline: '',
+          frontmatter: { visibility: 'world', readable_by: ['member:alice-example'] },
+        }, { sourceId: 'default' });
         const [plainP10Row] = await engine.executeRaw<{ id: number }>(
           "SELECT id FROM pages WHERE source_id = 'default' AND slug = 'people/plain-p10' LIMIT 1",
         );
-        const beforeMissingDiDoc = await countLegacyGuardedFacts(engine, ['default']);
+        const [restrP21Row] = await engine.executeRaw<{ id: number }>(
+          "SELECT id FROM pages WHERE source_id = 'default' AND slug = 'notes/restricted-di-p21' LIMIT 1",
+        );
+        const beforeRestrictedDiDoc = await countLegacyGuardedFacts(engine, ['default']);
         const cleanDiFact = await engine.transaction(tx => withWriteTrust(tx, { tier: 'operator_curated', origin: { channel: 'cli:remember' } }, () =>
           tx.insertFact({
             entity_slug: 'people/plain-p10',
@@ -3020,51 +3030,60 @@ for (const backend of testBackends()) {
             source: 'manual',
             visibility: 'world',
           }, { source_id: 'default' })));
-        const missingDiFact = await engine.transaction(tx => withWriteTrust(tx, { tier: 'operator_curated', origin: { channel: 'cli:remember' } }, () =>
+        const restrNumDiFact = await engine.transaction(tx => withWriteTrust(tx, { tier: 'operator_curated', origin: { channel: 'cli:remember' } }, () =>
           tx.insertFact({
             entity_slug: 'people/plain-p10',
-            fact: 'P21_MISSING_DI_PAGE_CLAIM',
+            fact: 'P21_RESTRICTED_NUM_DI_CLAIM',
             source: 'manual',
             visibility: 'world',
           }, { source_id: 'default' })));
-        const badDiFact = await engine.transaction(tx => withWriteTrust(tx, { tier: 'operator_curated', origin: { channel: 'cli:remember' } }, () =>
+        const restrSlugDiFact = await engine.transaction(tx => withWriteTrust(tx, { tier: 'operator_curated', origin: { channel: 'cli:remember' } }, () =>
           tx.insertFact({
             entity_slug: 'people/plain-p10',
-            fact: 'P21_MALFORMED_DI_PAGE_CLAIM',
+            fact: 'P21_RESTRICTED_SLUG_DI_CLAIM',
+            source: 'manual',
+            visibility: 'world',
+          }, { source_id: 'default' })));
+        const danglingDiFact = await engine.transaction(tx => withWriteTrust(tx, { tier: 'operator_curated', origin: { channel: 'cli:remember' } }, () =>
+          tx.insertFact({
+            entity_slug: 'people/plain-p10',
+            fact: 'P21_DANGLING_PUBLIC_DI_CLAIM',
             source: 'manual',
             visibility: 'world',
           }, { source_id: 'default' })));
         await engine.executeRaw(
-          "INSERT INTO derivation_inputs (derived_table, derived_id, input_table, input_id) VALUES ('facts', $1, 'pages', $2), ('facts', $3, 'pages', '999999999'), ('facts', $4, 'pages', 'not-a-page-id')",
-          [String(Number(cleanDiFact.id)), String(Number(plainP10Row!.id)), String(Number(missingDiFact.id)), String(Number(badDiFact.id))],
+          "INSERT INTO derivation_inputs (derived_table, derived_id, input_table, input_id) VALUES ('facts', $1, 'pages', $2), ('facts', $3, 'pages', $4), ('facts', $5, 'pages', 'default:notes/restricted-di-p21'), ('facts', $6, 'pages', '999999999')",
+          [String(Number(cleanDiFact.id)), String(Number(plainP10Row!.id)), String(Number(restrNumDiFact.id)), String(Number(restrP21Row!.id)), String(Number(restrSlugDiFact.id)), String(Number(danglingDiFact.id))],
         );
-        const p21Ids = [Number(cleanDiFact.id), Number(missingDiFact.id), Number(badDiFact.id)];
+        const p21Ids = [Number(cleanDiFact.id), Number(restrNumDiFact.id), Number(restrSlugDiFact.id), Number(danglingDiFact.id)];
+        const expectedVisible = [Number(cleanDiFact.id), Number(danglingDiFact.id)].sort((a, b) => a - b);
+        const expectedRestricted = [Number(restrNumDiFact.id), Number(restrSlugDiFact.id)].sort((a, b) => a - b);
         await withEngineScope(engine, async () => {
           const p21Priv = await engine.executeRaw<{ id: number }>(
-            `SELECT id FROM facts WHERE id = ANY($1::bigint[]) AND ${privateProvenanceFilterUnderPolicy('facts')}`,
+            `SELECT id FROM facts WHERE id = ANY($1::bigint[]) AND ${privateProvenanceFilterUnderPolicy('facts')} ORDER BY id`,
             [p21Ids],
           );
-          expect(p21Priv.map(r => Number(r.id))).toEqual([Number(cleanDiFact.id)]);
+          expect(p21Priv.map(r => Number(r.id))).toEqual(expectedVisible);
           const p21ReadersSrc = await engine.executeRaw<{ id: number }>(
             `SELECT id FROM facts WHERE id = ANY($1::bigint[]) AND ${readersSourcedFactSql('facts')} ORDER BY id`,
             [p21Ids],
           );
-          expect(p21ReadersSrc.map(r => Number(r.id))).toEqual([Number(missingDiFact.id), Number(badDiFact.id)].sort((a, b) => a - b));
+          expect(p21ReadersSrc.map(r => Number(r.id))).toEqual(expectedRestricted);
           const p21OriginOk = await engine.executeRaw<{ id: number }>(
-            `SELECT facts.id FROM facts JOIN pages t ON t.source_id = facts.source_id AND t.slug = 'people/plain-p10' WHERE facts.id = ANY($1::bigint[]) AND ${factOriginAllowedOnTargetSql('facts', 't')}`,
+            `SELECT facts.id FROM facts JOIN pages t ON t.source_id = facts.source_id AND t.slug = 'people/plain-p10' WHERE facts.id = ANY($1::bigint[]) AND ${factOriginAllowedOnTargetSql('facts', 't')} ORDER BY facts.id`,
             [p21Ids],
           );
-          expect(p21OriginOk.map(r => Number(r.id))).toEqual([Number(cleanDiFact.id)]);
+          expect(p21OriginOk.map(r => Number(r.id))).toEqual(expectedVisible);
           const p21EnrichOk = await engine.executeRaw<{ id: number }>(
-            `SELECT facts.id FROM facts JOIN pages t ON t.source_id = facts.source_id AND t.slug = 'people/plain-p10' WHERE facts.id = ANY($1::bigint[]) AND ${factReadsToReadersOfSql('facts', 't')}`,
+            `SELECT facts.id FROM facts JOIN pages t ON t.source_id = facts.source_id AND t.slug = 'people/plain-p10' WHERE facts.id = ANY($1::bigint[]) AND ${factReadsToReadersOfSql('facts', 't')} ORDER BY facts.id`,
             [p21Ids],
           );
-          expect(p21EnrichOk.map(r => Number(r.id))).toEqual([Number(cleanDiFact.id)]);
+          expect(p21EnrichOk.map(r => Number(r.id))).toEqual(expectedVisible);
         });
-        const afterMissingDiDoc = await countLegacyGuardedFacts(engine, ['default']);
-        expect(afterMissingDiDoc.restricted_origin_fanned).toBe(beforeMissingDiDoc.restricted_origin_fanned + 2);
+        const afterRestrictedDiDoc = await countLegacyGuardedFacts(engine, ['default']);
+        expect(afterRestrictedDiDoc.restricted_origin_fanned).toBe(beforeRestrictedDiDoc.restricted_origin_fanned + 2);
 
-        // (15) Pass 23: source:slug derivation_inputs edges resolve live public pages and fail closed on missing targets;
+        // (15) Pass 23: source:slug derivation_inputs edges resolve live public vs restricted pages;
         //      readMemberPageWithdrawal with owner:true sees owner-only-lineage withdrawn facts on the owner's member page
         const liveSlugDiFact = await engine.transaction(tx => withWriteTrust(tx, { tier: 'operator_curated', origin: { channel: 'cli:remember' } }, () =>
           tx.insertFact({
@@ -3073,21 +3092,14 @@ for (const backend of testBackends()) {
             source: 'manual',
             visibility: 'world',
           }, { source_id: 'default' })));
-        const missingSlugDiFact = await engine.transaction(tx => withWriteTrust(tx, { tier: 'operator_curated', origin: { channel: 'cli:remember' } }, () =>
-          tx.insertFact({
-            entity_slug: 'people/plain-p10',
-            fact: 'P23_MISSING_SOURCE_SLUG_DI_CLAIM',
-            source: 'manual',
-            visibility: 'world',
-          }, { source_id: 'default' })));
         await engine.executeRaw(
-          "INSERT INTO derivation_inputs (derived_table, derived_id, input_table, input_id) VALUES ('facts', $1, 'pages', 'default:people/plain-p10'), ('facts', $2, 'pages', 'default:notes/missing-p23')",
-          [String(Number(liveSlugDiFact.id)), String(Number(missingSlugDiFact.id))],
+          "INSERT INTO derivation_inputs (derived_table, derived_id, input_table, input_id) VALUES ('facts', $1, 'pages', 'default:people/plain-p10')",
+          [String(Number(liveSlugDiFact.id))],
         );
         await withEngineScope(engine, async () => {
           const slugDiPriv = await engine.executeRaw<{ id: number }>(
             `SELECT id FROM facts WHERE id = ANY($1::bigint[]) AND ${privateProvenanceFilterUnderPolicy('facts')}`,
-            [[Number(liveSlugDiFact.id), Number(missingSlugDiFact.id)]],
+            [[Number(liveSlugDiFact.id), Number(restrSlugDiFact.id)]],
           );
           expect(slugDiPriv.map(r => Number(r.id))).toEqual([Number(liveSlugDiFact.id)]);
         });

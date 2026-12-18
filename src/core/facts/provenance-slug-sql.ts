@@ -120,7 +120,7 @@ export function factProvenancePagesAllowedSql(factAlias: string, policy: string)
   return `(NOT EXISTS (SELECT 1 FROM pages pp WHERE pp.source_id = ${factAlias}.source_id AND pp.slug = ${factAlias}.source_markdown_slug AND NOT (${policy}))`
     + ` AND NOT EXISTS (SELECT 1 FROM pages pp WHERE pp.source_id = ${factAlias}.source_id AND pp.slug = ${prov} AND NOT (${policy}))`
     + ` AND NOT EXISTS (${renamedArms.join(' UNION ALL ')})`
-    + ` AND ${factDerivationInputGuardSql(factAlias, 'di_priv_any', 'di_priv', 'pp', `NOT (${policy})`, { failClosedOnMissing: true })})`;
+    + ` AND ${factDerivationInputGuardSql(factAlias, 'di_priv_any', 'di_priv', 'pp', `NOT (${policy})`)})`;
 }
 
 export interface ProvenanceOriginRuleOpts {
@@ -152,28 +152,32 @@ function slugOriginDeniedSql(factAlias: string, slugExpr: string, opts: Provenan
     ? `(starts_with(${slugExpr}, 'memory/members/') AND NOT (${excludedFromOther}))`
     : `starts_with(${slugExpr}, 'memory/members/')`;
 
-  let folderDeny: string;
+  let missingPageFolderDeny: string | null;
   if (opts.ownerReadsRestricted) {
-    folderDeny = isOtherMember;
+    missingPageFolderDeny = null;
   } else if (opts.lineage) {
-    folderDeny = `(CASE WHEN ${isOtherMember} THEN TRUE ELSE ${unsatisfied(opts.satisfiedArraySql)} END)`;
+    missingPageFolderDeny = unsatisfied(opts.satisfiedArraySql);
   } else if (ownCond) {
-    folderDeny = `(CASE WHEN ${ownCond} THEN ${unsatisfied(opts.satisfiedArraySql)} ELSE (${isOtherMember} OR ${unsatisfied('ARRAY[]::text[]')}) END)`;
+    missingPageFolderDeny = `(CASE WHEN ${ownCond} THEN ${unsatisfied(opts.satisfiedArraySql)} ELSE ${unsatisfied('ARRAY[]::text[]')} END)`;
   } else {
-    folderDeny = `(${isOtherMember} OR ${unsatisfied('ARRAY[]::text[]')})`;
+    missingPageFolderDeny = unsatisfied('ARRAY[]::text[]');
   }
 
-  const pendingParts: string[] = [];
+  const missingPageParts: string[] = [];
+  if (missingPageFolderDeny) missingPageParts.push(missingPageFolderDeny);
   if (opts.recordCoverageForSlug) {
     const cov = opts.recordCoverageForSlug(slugExpr);
-    if (cov.length > 0) pendingParts.push(`(${cov})`);
+    if (cov.length > 0) missingPageParts.push(`(${cov})`);
   } else if (opts.recordCoverageSql === undefined || opts.recordCoverageSql === null) {
-    pendingParts.push(`(EXISTS (SELECT 1 FROM access_pending_coverage LIMIT 1) AND gbrain_access_pending_covers(${factAlias}.source_id, ${slugExpr}))`);
+    missingPageParts.push(`(EXISTS (SELECT 1 FROM access_pending_coverage LIMIT 1) AND gbrain_access_pending_covers(${factAlias}.source_id, ${slugExpr}))`);
   } else if (opts.recordCoverageSql.length > 0) {
-    pendingParts.push(`(${opts.recordCoverageSql})`);
+    missingPageParts.push(`(${opts.recordCoverageSql})`);
   }
 
-  const deniedExpr = pendingParts.length > 0 ? `${folderDeny} OR ${pendingParts.join(' OR ')}` : folderDeny;
+  const pageAbsent = `NOT EXISTS (SELECT 1 FROM pages pr_pg WHERE pr_pg.source_id = ${factAlias}.source_id AND pr_pg.slug = ${slugExpr})`;
+  const deniedExpr = missingPageParts.length > 0
+    ? `(${isOtherMember} OR (${pageAbsent} AND (${missingPageParts.join(' OR ')})))`
+    : isOtherMember;
   return `(${slugExpr} IS NOT NULL AND (${deniedExpr}))`;
 }
 

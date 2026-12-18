@@ -426,10 +426,9 @@ pub(crate) fn hidden_for_member_withdrawal(
         }
         page_hidden_parts(read, page, policy, oo, None)
     };
-    let slug_ruled = |slug: &str| -> Result<bool> {
-        if slug.starts_with(super::MEMBER_PAGE_PREFIX) && slug != member_page {
-            return Ok(true);
-        }
+    let is_other_member =
+        |slug: &str| slug.starts_with(super::MEMBER_PAGE_PREFIX) && slug != member_page;
+    let missing_slug_ruled = |slug: &str| -> Result<bool> {
         if folder_rules(read, &row.source_id, slug)?
             .iter()
             .filter(|r| r.covers_derived)
@@ -444,32 +443,34 @@ pub(crate) fn hidden_for_member_withdrawal(
         pending_covers(read, &row.source_id, slug)
     };
     if let Some(slug) = row.source_markdown_slug.as_deref() {
-        if slug_ruled(slug)? {
+        if is_other_member(slug) {
             return Ok(true);
         }
-        if let Some(page) = read_page(read, &row.source_id, slug)?
-            && page_hides(&page)?
-        {
+        if let Some(page) = read_page(read, &row.source_id, slug)? {
+            if page_hides(&page)? {
+                return Ok(true);
+            }
+        } else if missing_slug_ruled(slug)? {
             return Ok(true);
         }
     }
     for prov in fact_provenance_slugs(read, row)? {
         if row.source_markdown_slug.as_deref() != Some(prov.as_str()) {
-            if slug_ruled(&prov)? {
+            if is_other_member(&prov) {
                 return Ok(true);
             }
-            if let Some(page) = read_page(read, &row.source_id, &prov)?
-                && page_hides(&page)?
-            {
+            if let Some(page) = read_page(read, &row.source_id, &prov)? {
+                if page_hides(&page)? {
+                    return Ok(true);
+                }
+            } else if missing_slug_ruled(&prov)? {
                 return Ok(true);
             }
         }
     }
-    for page in fact_derivation_input_page_opts(read, row.id)? {
-        match page {
-            None => return Ok(true),
-            Some(page) if page_hides(&page)? => return Ok(true),
-            Some(_) => {}
+    for page in fact_derivation_input_pages(read, row.id)? {
+        if page_hides(&page)? {
+            return Ok(true);
         }
     }
     if deny_other_pages {
@@ -599,33 +600,27 @@ pub(crate) fn renamed_origin_keeps_private(read: &dyn KvRead, row: &FactRecord) 
 }
 
 /// `factPageReasons` derivation_inputs check: true when any recorded `pages` derivation input of
-/// `fact_id` is unparseable, missing (purged), soft-deleted, a member page, quarantined, or
-/// derivation-private (fail closed). Resolves both numeric page IDs and `source_id:slug` edges.
+/// `fact_id` resolves to a soft-deleted, member, quarantined, or derivation-private page.
+/// Resolves both numeric page IDs and `source_id:slug` edges.
 pub(crate) fn derivation_inputs_keep_private(read: &dyn KvRead, fact_id: u64) -> Result<bool> {
-    for page in fact_derivation_input_page_opts(read, fact_id)? {
-        match page {
-            None => return Ok(true),
-            Some(page)
-                if page.deleted_at_us.is_some()
-                    || page.slug.starts_with(super::MEMBER_PAGE_PREFIX)
-                    || page.frontmatter.contains_key(super::QUARANTINE_KEY)
-                    || super::repair::derivation_private(read, &page, false)? =>
-            {
-                return Ok(true);
-            }
-            Some(_) => {}
+    for page in fact_derivation_input_pages(read, fact_id)? {
+        if page.deleted_at_us.is_some()
+            || page.slug.starts_with(super::MEMBER_PAGE_PREFIX)
+            || page.frontmatter.contains_key(super::QUARANTINE_KEY)
+            || super::repair::derivation_private(read, &page, false)?
+        {
+            return Ok(true);
         }
     }
     Ok(false)
 }
 
-/// Returns one entry per recorded `pages` derivation edge of `fact_id`, resolving both numeric
-/// page IDs and `source_id:slug` keys, and emitting `None` when `input_id` is malformed or its
-/// target page is missing so privacy/access/origin callers fail closed.
-pub(crate) fn fact_derivation_input_page_opts(
+/// Resolves every live or soft-deleted `pages` row referenced by `derivation_inputs` for
+/// `fact_id`, supporting both numeric page IDs and `source_id:slug` keys.
+pub(crate) fn fact_derivation_input_pages(
     read: &dyn KvRead,
     fact_id: u64,
-) -> Result<Vec<Option<PageRecord>>> {
+) -> Result<Vec<PageRecord>> {
     let mut pages = Vec::new();
     for (table, input_id) in crate::generations::inputs_of(read, "facts", &fact_id.to_string())? {
         if table != "pages" {
@@ -635,30 +630,20 @@ pub(crate) fn fact_derivation_input_page_opts(
             && input_id.len() <= 18
             && input_id.bytes().all(|b| b.is_ascii_digit())
         {
-            match input_id.parse::<u64>() {
-                Ok(page_id) => pages.push(read_page_by_id(read, page_id)?),
-                Err(_) => pages.push(None),
+            if let Ok(page_id) = input_id.parse::<u64>()
+                && let Some(page) = read_page_by_id(read, page_id)?
+            {
+                pages.push(page);
             }
         } else if let Some((src, slug)) = input_id.split_once(':')
             && !src.is_empty()
             && !slug.is_empty()
+            && let Some(page) = read_page(read, src, slug)?
         {
-            pages.push(read_page(read, src, slug)?);
-        } else {
-            pages.push(None);
+            pages.push(page);
         }
     }
     Ok(pages)
-}
-
-pub(crate) fn fact_derivation_input_pages(
-    read: &dyn KvRead,
-    fact_id: u64,
-) -> Result<Vec<PageRecord>> {
-    Ok(fact_derivation_input_page_opts(read, fact_id)?
-        .into_iter()
-        .flatten()
-        .collect())
 }
 
 fn provenance_page_fails(
@@ -693,22 +678,31 @@ fn provenance_page_fails(
         && (policy.provenance_privacy_off || privacy_allows(read, page, policy.honor_aliases)?)))
 }
 
-/// Mirrors `slugOriginDeniedSql` in `provenance-slug-sql.ts`: guard a holding, provenance, or
-/// renamed-provenance slug under member-page or derived-covering folder/pending rules even when
-/// the origin page row has been purged.
+fn is_other_member_origin_slug(slug: &str, policy: &PrivacyPolicy) -> bool {
+    let own_member = !policy.provenance_only
+        && policy.audience.is_empty()
+        && policy.provenance_lineage != Some(false)
+        && policy.member_page.as_deref() == Some(slug);
+    slug.starts_with(super::MEMBER_PAGE_PREFIX) && !own_member
+}
+
+/// Mirrors `slugOriginDeniedSql` in `provenance-slug-sql.ts`: guard an absent (purged) holding,
+/// provenance, or renamed-provenance slug under member-page or derived-covering folder/pending
+/// rules. Live pages are judged by `provenance_page_fails` (plus `is_other_member_origin_slug`)
+/// so captured caller records keep their own coverage snapshot.
 fn origin_slug_ruled_hidden(
     read: &dyn KvRead,
     source_id: &str,
     slug: &str,
     policy: &PrivacyPolicy,
 ) -> Result<bool> {
+    if is_other_member_origin_slug(slug, policy) {
+        return Ok(true);
+    }
     let own_member = !policy.provenance_only
         && policy.audience.is_empty()
         && policy.provenance_lineage != Some(false)
         && policy.member_page.as_deref() == Some(slug);
-    if slug.starts_with(super::MEMBER_PAGE_PREFIX) && !own_member {
-        return Ok(true);
-    }
     let satisfied: &[String] = if policy.provenance_only || !policy.audience.is_empty() {
         &[]
     } else if own_member || policy.provenance_lineage == Some(true) || policy.owner_lineage {
@@ -742,7 +736,7 @@ fn origin_slug_ruled_hidden(
 /// [`hidden_by_provenance_page`] with the owner-only sources the caller already read.
 /// Checks the holding page (`source_markdown_slug`), the recorded extraction provenance slug and
 /// its renamed/aliased targets (`fact_provenance_slugs`), plus covering member-page/folder/pending
-/// rules even when the origin page is absent, and every page recorded in `derivation_inputs`.
+/// rules when the origin page is absent, and every existing page recorded in `derivation_inputs`.
 fn hidden_by_provenance_page_with(
     read: &dyn KvRead,
     row: &FactRecord,
@@ -751,38 +745,34 @@ fn hidden_by_provenance_page_with(
     owner_only: &OwnerOnlySources,
 ) -> Result<bool> {
     if let Some(slug) = &row.source_markdown_slug {
-        if let Some(page) = read_page(read, &row.source_id, slug)?
-            && provenance_page_fails(read, &page, slug, policy, restricted, owner_only)?
-        {
+        if is_other_member_origin_slug(slug, policy) {
             return Ok(true);
         }
-        if origin_slug_ruled_hidden(read, &row.source_id, slug, policy)? {
+        if let Some(page) = read_page(read, &row.source_id, slug)? {
+            if provenance_page_fails(read, &page, slug, policy, restricted, owner_only)? {
+                return Ok(true);
+            }
+        } else if origin_slug_ruled_hidden(read, &row.source_id, slug, policy)? {
             return Ok(true);
         }
     }
     for prov in fact_provenance_slugs(read, row)? {
         if row.source_markdown_slug.as_deref() != Some(prov.as_str()) {
-            if let Some(page) = read_page(read, &row.source_id, &prov)?
-                && provenance_page_fails(read, &page, &prov, policy, restricted, owner_only)?
-            {
+            if is_other_member_origin_slug(&prov, policy) {
                 return Ok(true);
             }
-            if origin_slug_ruled_hidden(read, &row.source_id, &prov, policy)? {
+            if let Some(page) = read_page(read, &row.source_id, &prov)? {
+                if provenance_page_fails(read, &page, &prov, policy, restricted, owner_only)? {
+                    return Ok(true);
+                }
+            } else if origin_slug_ruled_hidden(read, &row.source_id, &prov, policy)? {
                 return Ok(true);
             }
         }
     }
-    for page in fact_derivation_input_page_opts(read, row.id)? {
-        match page {
-            None => return Ok(true),
-            Some(page)
-                if provenance_page_fails(
-                    read, &page, &page.slug, policy, restricted, owner_only,
-                )? =>
-            {
-                return Ok(true);
-            }
-            Some(_) => {}
+    for page in fact_derivation_input_pages(read, row.id)? {
+        if provenance_page_fails(read, &page, &page.slug, policy, restricted, owner_only)? {
+            return Ok(true);
         }
     }
     Ok(false)
@@ -827,11 +817,9 @@ pub(crate) fn is_readers_sourced_fact(read: &dyn KvRead, row: &FactRecord) -> Re
             }
         }
     }
-    for page in fact_derivation_input_page_opts(read, row.id)? {
-        match page {
-            None => return Ok(true),
-            Some(page) if page_restricted(&page)? => return Ok(true),
-            Some(_) => {}
+    for page in fact_derivation_input_pages(read, row.id)? {
+        if page_restricted(&page)? {
+            return Ok(true);
         }
     }
     Ok(false)
@@ -855,6 +843,15 @@ pub(crate) fn fact_origin_allowed_on_target(
         require_target_non_private,
         owner_only,
     )
+}
+
+/// Source-level origin check mirroring SQL `factOriginAllowedInSourceSql(f)` for entity-less facts.
+pub(crate) fn fact_origin_allowed_in_source(
+    read: &dyn KvRead,
+    row: &FactRecord,
+    owner_only: &mut OwnerOnlyCache,
+) -> Result<bool> {
+    fact_origin_allowed_on_target_opt(read, row, None, None, OwnerOnlyForm::Fn, true, owner_only)
 }
 
 /// Target-aware origin check mirroring SQL `factOriginAllowedOnTargetSql` / `factOriginAllowedOnSlugSql` /
@@ -1003,11 +1000,9 @@ pub(crate) fn fact_origin_allowed_on_target_full(
             }
         }
     }
-    for page in fact_derivation_input_page_opts(read, row.id)? {
-        match page {
-            None => return Ok(false),
-            Some(page) if !origin_page_ok(&page)? => return Ok(false),
-            Some(_) => {}
+    for page in fact_derivation_input_pages(read, row.id)? {
+        if !origin_page_ok(&page)? {
+            return Ok(false);
         }
     }
     if require_entity_within_target && let Some(entity_slug) = row.entity_slug.as_deref() {
@@ -5254,13 +5249,24 @@ mod tests {
             vec![json!({ "cls": "fenced", "reason": "provenance_private", "n": 2 })]
         );
 
-        // (14) Pass 21/23: missing/malformed derivation_inputs fail closed while live numeric & source:slug public edges pass (including hidden_for_member_withdrawal)
-        let plain_page_id = {
+        // (14) Pass 21/23: numeric & source:slug derivation_inputs pointing to restricted pages hide facts across all guards while live public & dangling numeric edges pass (part5-lineage-closed-direct parity)
+        put_in(
+            "default",
+            "notes/restricted-di-p21",
+            json!({ "visibility": "world", "readable_by": ["member:bob-example"] }),
+        );
+        let (plain_page_id, restr_di_page_id) = {
             let r = store.read().unwrap();
-            read_page(&*r, "default", "people/plain-p13")
-                .unwrap()
-                .unwrap()
-                .id
+            (
+                read_page(&*r, "default", "people/plain-p13")
+                    .unwrap()
+                    .unwrap()
+                    .id,
+                read_page(&*r, "default", "notes/restricted-di-p21")
+                    .unwrap()
+                    .unwrap()
+                    .id,
+            )
         };
         let p21_di_ids = store
             .insert_facts(
@@ -5270,21 +5276,21 @@ mod tests {
                         {
                             "entity_slug": "people/plain-p13",
                             "source_markdown_slug": "people/plain-p13",
-                            "fact": "RUST_P21_MISSING_DI_PAGE",
+                            "fact": "RUST_P21_RESTRICTED_NUM_DI_PAGE",
                             "source": "manual",
                             "visibility": "world",
                         },
                         {
                             "entity_slug": "people/plain-p13",
                             "source_markdown_slug": "people/plain-p13",
-                            "fact": "RUST_P21_MALFORMED_DI_PAGE",
+                            "fact": "RUST_P23_RESTRICTED_SLUG_DI_PAGE",
                             "source": "manual",
                             "visibility": "world",
                         },
                         {
                             "entity_slug": "people/plain-p13",
                             "source_markdown_slug": "people/plain-p13",
-                            "fact": "RUST_P23_MISSING_SLUG_DI_PAGE",
+                            "fact": "RUST_P21_DANGLING_NUM_DI_PAGE",
                             "source": "manual",
                             "visibility": "world",
                         },
@@ -5312,12 +5318,12 @@ mod tests {
             .iter()
             .map(|v| v.as_i64().unwrap())
             .collect::<Vec<_>>();
-        let bad_di_ids = &p21_di_ids[0..3];
-        let clean_di_ids = &p21_di_ids[3..5];
+        let bad_di_ids = &p21_di_ids[0..2];
+        let clean_di_ids = &p21_di_ids[2..5];
         for (fid, input_id) in [
-            (p21_di_ids[0], "999999999".to_string()),
-            (p21_di_ids[1], "not-a-page-id".to_string()),
-            (p21_di_ids[2], "default:notes/missing-p23".to_string()),
+            (p21_di_ids[0], restr_di_page_id.to_string()),
+            (p21_di_ids[1], "default:notes/restricted-di-p21".to_string()),
+            (p21_di_ids[2], "999999999".to_string()),
             (p21_di_ids[3], plain_page_id.to_string()),
             (p21_di_ids[4], "default:people/plain-p13".to_string()),
         ] {
@@ -5414,7 +5420,7 @@ mod tests {
         }
         drop(read);
         let rs_p21 = store.list_readers_sourced_fact_ids(&p21_di_ids).unwrap();
-        assert_eq!(rs_p21.len(), 3);
+        assert_eq!(rs_p21.len(), 2);
         for fid in bad_di_ids {
             assert!(
                 !store
@@ -5440,7 +5446,7 @@ mod tests {
 
         // (15) Pass 24: fact_hidden_by_rederive resolves source_id:slug derivation_inputs,
         //      count_legacy_facts_pending excludes active withdrawn facts,
-        //      and list_readers_sourced_fact_ids flags plain entityless facts
+        //      and list_readers_sourced_fact_ids flags missing-target entity facts while preserving plain entityless rows
         put_in(
             "default",
             "notes/nr-p24-rust",
@@ -5496,28 +5502,40 @@ mod tests {
                 .unwrap();
             assert!(crate::facts::hidden_by_rederive(&*r, &nr_row).unwrap());
         }
-        let plain_entityless = store
+        let p24_target_ids: Vec<i64> = store
             .insert_facts(
                 &serde_json::from_value(json!({
                     "sourceId": "default",
-                    "rows": [{
-                        "entity_slug": null,
-                        "source_markdown_slug": "people/plain-p13",
-                        "fact": "RUST_P24_PLAIN_ENTITYLESS",
-                        "source": "manual",
-                        "visibility": "world",
-                    }],
+                    "rows": [
+                        {
+                            "entity_slug": null,
+                            "source_markdown_slug": "people/plain-p13",
+                            "fact": "RUST_P24_PLAIN_ENTITYLESS",
+                            "source": "manual",
+                            "visibility": "world",
+                        },
+                        {
+                            "entity_slug": "people/missing-target-p24",
+                            "source_markdown_slug": "people/plain-p13",
+                            "fact": "RUST_P24_MISSING_ENTITY_TARGET",
+                            "source": "manual",
+                            "visibility": "world",
+                        },
+                    ],
                 }))
                 .unwrap(),
             )
-            .unwrap()["ids"][0]
-            .as_i64()
-            .unwrap();
+            .unwrap()["ids"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_i64().unwrap())
+            .collect();
         assert_eq!(
             store
-                .list_readers_sourced_fact_ids(&[plain_entityless])
+                .list_readers_sourced_fact_ids(&p24_target_ids)
                 .unwrap(),
-            vec![json!({ "id": plain_entityless })]
+            vec![json!({ "id": p24_target_ids[1] })]
         );
         let src_with_path: crate::sources::SourceInput = serde_json::from_value(json!({
             "id": "p24-checkout",

@@ -570,8 +570,9 @@ impl Store {
             }
         };
         let check_origin_slug = |slug: &str| -> Result<bool> {
-            if let Some(page) = read_page(&*read, &q.source_id, slug)?
-                && !check_page(&page)?
+            let page = read_page(&*read, &q.source_id, slug)?;
+            if let Some(page) = &page
+                && !check_page(page)?
             {
                 return Ok(false);
             }
@@ -579,6 +580,9 @@ impl Store {
                 && own_member_slug.as_deref() != Some(slug)
             {
                 return Ok(false);
+            }
+            if page.is_some() {
+                return Ok(true);
             }
             let satisfied = policy.map_or(&[][..], |p| p.satisfied_rule_ids.as_slice());
             Ok(!crate::facts::origin_slug_access_denied(
@@ -615,11 +619,9 @@ impl Store {
                 return Ok(false);
             }
         }
-        for page in crate::facts::privacy::fact_derivation_input_page_opts(&*read, row.id)? {
-            match page {
-                None => return Ok(false),
-                Some(page) if !check_page(&page)? => return Ok(false),
-                Some(_) => {}
+        for page in crate::facts::privacy::fact_derivation_input_pages(&*read, row.id)? {
+            if !check_page(&page)? {
+                return Ok(false);
             }
         }
         Ok(true)
