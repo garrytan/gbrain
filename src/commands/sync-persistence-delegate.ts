@@ -160,6 +160,7 @@ export async function maybeDelegateSyncToPersistence(hostConfig:GBrainConfig|nul
     console.error(`[sync] Delegating to the registered ${engineLabel(owner.engine)} owner.`);
     // #5984: the owner returns one bounded slice per call; the shared drain owns re-entry and the stop rules.
     let result:SyncResult&{source_id?:string};
+    let notedNoPull=false;
     try {
       result=await runDrain({signal:deadline.stop.signal,announce:true,pass:async()=>{
         const sliceSeconds=deadline.sliceSeconds(params.timeoutSeconds);
@@ -167,7 +168,11 @@ export async function maybeDelegateSyncToPersistence(hostConfig:GBrainConfig|nul
           {timeoutMs:sliceSeconds>0?Math.min(86_400_000,Math.max(30_000,sliceSeconds*1000+30_000)):86_400_000});
         if(!delegated.handled)throw opError('owner_unavailable','The observed owner stopped before sync admission.','Retry the same sync options to resume its durable cursor.',
           {fix:{argv:['gbrain','sync',...args],consent:[],actor:'agent',requires_exclusive:false,why:'The owner stopped before admission; the same options resume the durable cursor.'}});
-        const slice=delegated.result as SyncResult;
+        const slice=delegated.result as SyncResult&{source_id?:string;implied_no_pull?:boolean};
+        if(slice.implied_no_pull===true&&!notedNoPull){
+          notedNoPull=true;
+          process.stderr.write((await import('./sync/managed-no-pull.ts')).impliedNoPullNotice(slice.source_id??params.options.sourceId??null));
+        }
         deadline.noteSlice(slice);
         return slice;
       }});

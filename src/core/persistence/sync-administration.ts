@@ -40,7 +40,11 @@ export async function runAuthenticatedSyncSlice(engine: BrainEngine, params: Rec
         return {...result,source_id:sourceId};
       }
       const {performManagedSync}=await import('./sync-run.ts');
-      return {...await performManagedSync(engine,{...wire.options,sourceId,signal:controller.signal},{maxPages:25,maxMs:1000}),source_id:sourceId};
+      // #6543 C1: a CLI sync on a managed brain implies --no-pull (sync/managed-no-pull.ts); this lane is that CLI, delegated
+      // before it could read the mode, so the owner applies the same rule and the CLI prints the same notice.
+      const impliedNoPull=!wire.options.noPull&&!wire.options.dryRun;
+      return {...await performManagedSync(engine,{...wire.options,...(impliedNoPull?{noPull:true}:{}),sourceId,signal:controller.signal},{maxPages:25,maxMs:1000}),
+        source_id:sourceId,...(impliedNoPull?{implied_no_pull:true}:{})};
     })();
     return await work;
   } finally {if(timer)clearTimeout(timer);unregister();}
