@@ -67,6 +67,23 @@ export function noStorageBackendMessage(op: string): string {
   );
 }
 
+/** The files row at a storage path (storage_path is unique), for an upload's checks before it stores anything. */
+async function fileRowAt(engine: BrainEngine, storagePath: string): Promise<{ content_hash: string; source_id: string; page_id: number | null } | undefined> {
+  const [row] = await sqlQueryForEngine(engine)`SELECT content_hash, source_id, page_id FROM files WHERE storage_path = ${storagePath}`;
+  return row as { content_hash: string; source_id: string; page_id: number | null } | undefined;
+}
+
+/**
+ * A row bound to a live page of another source is that source's attachment: an upload under the same storage path
+ * never replaces its bytes or moves it, as in the file_upload op. Exits before anything is uploaded.
+ */
+function refuseForeignAttachment(op: string, storagePath: string, sourceId: string, owner: { source_id: string; page_id: number | null } | undefined): void {
+  if (!owner || owner.page_id === null || owner.source_id === sourceId) return;
+  console.error(`files ${op}: ${storagePath} holds the attachment of a page in source '${owner.source_id}', so nothing was uploaded.`);
+  console.error('  Upload it under another filename; an upload never replaces another source\'s attachment.');
+  process.exit(1);
+}
+
 /**
  * Single precondition for every storage-dependent `files` subcommand (#4022).
  *
@@ -183,6 +200,9 @@ async function uploadFile(engine: BrainEngine, args: string[]) {
   // (metadata for bytes that were never stored), so refuse before touching the
   // DB or reporting anything as uploaded.
   const { storage, storageConfig } = await requireStorageBackend('upload');
+  // The row names the source the command targets (--source, GBRAIN_SOURCE, .gbrain-source, ...) and its page there, as
+  // the file_upload op does, so the attachment follows that page's renames and purge.
+  const sourceId = await (await import('../core/source-resolver.ts')).resolveSourceId(engine, args.find((a, i) => args[i - 1] === '--source') || null);
 
   const stat = statSync(filePath);
   const hash = fileHash(filePath);
@@ -190,15 +210,14 @@ async function uploadFile(engine: BrainEngine, args: string[]) {
   const storagePath = pageSlug ? `${pageSlug}/${filename}` : `unsorted/${hash.slice(0, 8)}-${filename}`;
   const mimeType = getMimeType(filePath);
 
-  const sql = sqlQueryForEngine(engine);
-
   // Check for existing file by hash — but only trust the row when the
   // BACKEND really holds the object (#4302); vanished bytes must re-upload.
-  const existing = await sql`SELECT id FROM files WHERE content_hash = ${hash} AND storage_path = ${storagePath}`;
-  if (existing.length > 0 && (await storage.exists(storagePath).catch(() => false))) {
+  const existing = await fileRowAt(engine, storagePath);
+  if (existing?.content_hash === hash && (await storage.exists(storagePath).catch(() => false))) {
     console.log(`File already uploaded (hash match): ${storagePath}`);
     return;
   }
+  refuseForeignAttachment('upload', storagePath, sourceId, existing);
 
   const method = stat.size >= SIZE_THRESHOLD ? 'TUS resumable' : 'standard';
   console.log(`Uploading ${humanSize(stat.size)} via ${method}...`);
@@ -211,16 +230,17 @@ async function uploadFile(engine: BrainEngine, args: string[]) {
   // legacy `{}` row heals on its next content change.
   await executeRawJsonb(
     engine,
-    `INSERT INTO files (page_slug, page_id, filename, storage_path, mime_type, size_bytes, content_hash, metadata)
-     VALUES ($1, (SELECT id FROM pages WHERE source_id = 'default' AND slug = $1 AND deleted_at IS NULL), $2, $3, $4, $5, $6, $7::jsonb)
+    `INSERT INTO files (source_id, page_slug, page_id, filename, storage_path, mime_type, size_bytes, content_hash, metadata)
+     VALUES ($7, $1, (SELECT id FROM pages WHERE source_id = $7 AND slug = $1 AND deleted_at IS NULL), $2, $3, $4, $5, $6, $8::jsonb)
      ON CONFLICT (storage_path) DO UPDATE SET
        content_hash = EXCLUDED.content_hash,
        size_bytes = EXCLUDED.size_bytes,
        mime_type = EXCLUDED.mime_type,
+       source_id = CASE WHEN EXCLUDED.page_id IS NULL THEN files.source_id ELSE EXCLUDED.source_id END,
        page_id = COALESCE(EXCLUDED.page_id, files.page_id),
        page_slug = CASE WHEN EXCLUDED.page_id IS NULL THEN files.page_slug ELSE EXCLUDED.page_slug END,
        ${FILES_METADATA_MERGE_SQL}`,
-    [pageSlug, filename, storagePath, mimeType, stat.size, hash],
+    [pageSlug, filename, storagePath, mimeType, stat.size, hash, sourceId],
     [{ storage: storageConfig.backend }],
   );
 
@@ -348,6 +368,8 @@ async function uploadRaw(engine: BrainEngine, args: string[]) {
     const refusal = (await import('../core/raw-file-upload.ts')).managedPointerRefusal(filePath, pageSlug, fileType);
     if (refusal) throw refusal;
   }
+  // The same source as the git lane above, so the row names it and the page there.
+  const sourceId = await (await import('../core/source-resolver.ts')).resolveSourceId(engine, args.find((a, i) => args[i - 1] === '--source') || null);
 
   const { createStorage } = await import('../core/storage.ts');
   const storage = await createStorage(config.storage as any);
@@ -356,6 +378,7 @@ async function uploadRaw(engine: BrainEngine, args: string[]) {
   const bucket = (config.storage as any).bucket || 'brain-files';
   const backend = (config.storage as StorageConfig).backend;
   const reference = `${backend}://${bucket}/${storagePath}`;
+  refuseForeignAttachment('upload-raw', storagePath, sourceId, await fileRowAt(engine, storagePath));
 
   const method = stat.size >= SIZE_THRESHOLD ? 'TUS resumable' : 'standard';
   console.error(`Uploading ${humanSize(stat.size)} via ${method}...`);
@@ -388,16 +411,17 @@ async function uploadRaw(engine: BrainEngine, args: string[]) {
   // an actual object, not a JSON-encoded string (D1 wave).
   await executeRawJsonb(
     engine,
-    `INSERT INTO files (page_slug, page_id, filename, storage_path, mime_type, size_bytes, content_hash, metadata)
-     VALUES ($1, (SELECT id FROM pages WHERE source_id = 'default' AND slug = $1 AND deleted_at IS NULL), $2, $3, $4, $5, $6, $7::jsonb)
+    `INSERT INTO files (source_id, page_slug, page_id, filename, storage_path, mime_type, size_bytes, content_hash, metadata)
+     VALUES ($7, $1, (SELECT id FROM pages WHERE source_id = $7 AND slug = $1 AND deleted_at IS NULL), $2, $3, $4, $5, $6, $8::jsonb)
      ON CONFLICT (storage_path) DO UPDATE SET
        content_hash = EXCLUDED.content_hash,
        size_bytes = EXCLUDED.size_bytes,
        mime_type = EXCLUDED.mime_type,
+       source_id = CASE WHEN EXCLUDED.page_id IS NULL THEN files.source_id ELSE EXCLUDED.source_id END,
        page_id = COALESCE(EXCLUDED.page_id, files.page_id),
        page_slug = CASE WHEN EXCLUDED.page_id IS NULL THEN files.page_slug ELSE EXCLUDED.page_slug END,
        ${FILES_METADATA_MERGE_SQL}`,
-    [pageSlug, filename, storagePath, mimeType, stat.size, 'sha256:' + hash],
+    [pageSlug, filename, storagePath, mimeType, stat.size, 'sha256:' + hash, sourceId],
     [{ storage: backend, ...(fileType ? { type: fileType } : {}), upload_method: method }],
   );
 
