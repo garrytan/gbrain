@@ -15,13 +15,13 @@ import { join } from 'path';
 import { splitDotenvLines } from './env-trust.ts';
 import { takeWakeshiftEnvKey } from './wakeshift-env-key.ts';
 
-// KEY=VALUE with a POSIX-shaped name. `export KEY=...` is deliberately not
-// accepted: this is an env FILE, not a shell script (same stance as Bun's
-// own .env loader). Line grammar is shared with the cwd-.env guard
-// (env-trust.ts): `\n`, `\r\n` AND a bare `\r` terminate a line, a leading
+// KEY=VALUE with a POSIX-shaped name, optionally `export KEY=...` as Bun's own
+// .env loader and the cwd-.env guard (env-trust.ts) accept it, so a file that is
+// also sourced by a shell loads the same keys. Line grammar is shared with that
+// guard: `\n`, `\r\n` AND a bare `\r` terminate a line, a leading
 // BOM is stripped, and the RHS is "everything up to the terminator" — never
 // `.*$`, which cannot match past a `\r` or U+2028 and would hide the line.
-const ASSIGNMENT = /^([A-Za-z_][A-Za-z0-9_]*)\s*=\s*([^\r\n]*)$/;
+const ASSIGNMENT = /^(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*([^\r\n]*)$/;
 
 /**
  * Read-only parser for `<dir>/.env`. Never mutates `process.env` and returns
