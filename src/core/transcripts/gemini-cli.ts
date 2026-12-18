@@ -20,6 +20,7 @@ import { homedir } from 'node:os';
 import { basename, dirname, extname, join, relative } from 'node:path';
 import type { HostSpecTarget } from '../bootstrap/host-specs.ts';
 import { relativeEscapesRoot } from '../path-confine.ts';
+import { archiveMessageId } from './archive-message-id.ts';
 import {
   TRANSCRIPT_JSONL_HARD_CAP,
   utcTimestamp,
@@ -43,7 +44,9 @@ export const SPEC_TARGET: HostSpecTarget = {
     '$set/$patch/$rewindTo ops) and legacy monolithic JSON files under ' +
     '(GEMINI_CONFIG_DIR || (GEMINI_CLI_HOME || HOME)/.gemini)/tmp/<project>/chats/ (plus depth-1 ' +
     'subagent subdirectories). Working directory resolves from sibling .project_root or ' +
-    '<geminiRoot>/projects.json, falling back to inline cwd/directories.',
+    '<geminiRoot>/projects.json, falling back to inline cwd/directories. Context the CLI writes under the user ' +
+    'role (<session_context>…</session_context>, <hook_context>…</hook_context>) is not the person\'s text and is ' +
+    'removed, as Gemini CLI itself leaves it out of a resumed history (isIgnoredUserContent).',
 };
 
 const DETECT_FALLBACK_BYTES = 512 * 1024;
@@ -337,6 +340,29 @@ function extractMessageText(msg: GeminiMessage): string {
     return extractPartText(val).trim();
   };
   return decode(msg.content) || decode(msg.displayContent);
+}
+
+/**
+ * Context Gemini CLI writes under the user role, not something the person typed: the environment preamble every session
+ * opens with (`<session_context>`: date, OS, workspace directories, the directory tree and project memory;
+ * environmentContext.ts) and a hook's additional context (`<hook_context>`). Gemini CLI leaves a user message that starts
+ * with either tag out of the history it rebuilds (isIgnoredUserContent, sessionUtils.ts). A closed block at the start is
+ * removed and any text after it kept (the first prompt can share that message); a closed hook block is removed wherever
+ * it sits; a message that opens a tag without closing it is all context and leaves nothing.
+ */
+const HOOK_CONTEXT_BLOCK_RE = /<hook_context>[\s\S]*?<\/hook_context>/g;
+function withoutInjectedContext(text: string): string {
+  if (!text.includes('<session_context>') && !text.includes('<hook_context>')) return text;
+  let rest = text.trim();
+  for (;;) {
+    const open = /^<(session_context|hook_context)>/.exec(rest);
+    if (!open) break;
+    const close = rest.indexOf(`</${open[1]}>`);
+    if (close < 0) return '';
+    rest = rest.slice(close + open[1]!.length + 3).trim();
+  }
+  const withoutHooks = rest.replace(HOOK_CONTEXT_BLOCK_RE, '');
+  return withoutHooks === rest ? rest : withoutHooks.replace(/\n{3,}/g, '\n\n').trim();
 }
 
 function isRecognizedPart(part: unknown): boolean {
@@ -639,14 +665,20 @@ export const geminiCliAdapter: TranscriptAdapter = {
     }
 
     const turns: TranscriptMessage[] = [];
+    // Archive ids of user messages as they read with the injected context still in them: the archive must not take the
+    // removed context for messages the source lost (a day archived with it is rewritten, not kept).
+    const filteredIds: string[] = [];
     for (const msg of messagesMap.values()) {
       if (msg.type !== 'user' && msg.type !== 'gemini') continue;
-      const turnText = extractMessageText(msg);
-      if (!turnText) {
+      const rawText = extractMessageText(msg);
+      if (!rawText) {
         if (!isRecognizedNonTextTurn(msg)) malformedTurns++;
         continue;
       }
+      const turnText = msg.type === 'user' ? withoutInjectedContext(rawText) : rawText;
       const ts = utcTimestamp(msg.timestamp) || meta.startTime || meta.lastUpdated || '';
+      if (turnText !== rawText) filteredIds.push(archiveMessageId({ role: 'user', timestamp: ts, text: rawText }));
+      if (!turnText) continue;
       turns.push({
         role: msg.type === 'user' ? 'user' : 'assistant',
         timestamp: ts,
@@ -679,6 +711,7 @@ export const geminiCliAdapter: TranscriptAdapter = {
           ...(!isSubagent && hasUser ? { ownerBasis: 'session_user' as const } : {}),
         },
         messages: turns,
+        ...(filteredIds.length ? { filteredMessageIds: filteredIds } : {}),
       };
     }
 
