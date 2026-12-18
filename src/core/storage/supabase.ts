@@ -90,6 +90,19 @@ export class SupabaseStorage implements StorageBackend {
     return `${this.projectUrl}/storage/v1/object/${this.bucket}/${path}`;
   }
 
+  /**
+   * In the object URL a `#` starts the fragment, a `?` the query and a `%` an escape, so the URL names another object:
+   * `a #1.pdf` and `a #2.pdf` both name `a `, the second upload replacing the first (a TUS upload names the object in
+   * its metadata, but every later read goes through the URL). The legacy writes refuse such a path; their reads keep
+   * the URL they always built, so an object stored that way stays reachable.
+   */
+  private assertWritableLegacyPath(path: string): void {
+    if (/[#?%]/.test(path)) {
+      throw new Error(`Invalid Supabase storage object path (contains unescaped URL metacharacters): ${path}. `
+        + 'A # or ? would cut the name and a % would be decoded, so the object would be stored under another name; rename the file without them.');
+    }
+  }
+
   private assertSafePrimitivePath(path: string): void {
     if (!path || path.startsWith('/') || path.endsWith('/') || /[\x00-\x1f\x7f\\]/.test(path)) {
       throw new Error(`Invalid Supabase storage object path: ${path}`);
@@ -138,6 +151,7 @@ export class SupabaseStorage implements StorageBackend {
   }
 
   async upload(path: string, data: Buffer, mime?: string): Promise<void> {
+    this.assertWritableLegacyPath(path);
     if (data.length >= TUS_THRESHOLD) {
       await this.uploadTus(path, data.length, async (offset, length) => data.subarray(offset, offset + length), mime);
     } else {
@@ -147,6 +161,7 @@ export class SupabaseStorage implements StorageBackend {
 
   /** Upload from disk: TUS reads each chunk from the file, so memory is bounded by the chunk size (#7427). */
   async uploadFile(path: string, filePath: string, mime?: string, sha256?: string): Promise<void> {
+    this.assertWritableLegacyPath(path);
     const file = await open(filePath, 'r');
     const digest = new FileDigest(filePath, sha256);
     try {
