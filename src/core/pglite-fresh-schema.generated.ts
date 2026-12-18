@@ -1,5 +1,5 @@
 // Generated from full legacy PGLite replays. Regenerate with bun run build:pglite-fresh-schema.
-export const PGLITE_FRESH_SCHEMA_VERSION = 354;
+export const PGLITE_FRESH_SCHEMA_VERSION = 355;
 export const PGLITE_FRESH_SCHEMA_TEMPLATE = `SET LOCAL check_function_bodies = off;
 
 CREATE EXTENSION IF NOT EXISTS vector WITH SCHEMA public;
@@ -5364,7 +5364,7 @@ INSERT INTO public.config (key, value) VALUES ('engine', 'pglite');
 
 INSERT INTO public.config (key, value) VALUES ('trust.backfill_completed_at', to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'));
 
-INSERT INTO public.config (key, value) VALUES ('version', '354');
+INSERT INTO public.config (key, value) VALUES ('version', '355');
 
 INSERT INTO public.config (key, value) VALUES ('write_gate.scan_baseline', jsonb_set('{"until":{"facts":0,"pages":0,"takes":0,"timeline_entries":0}}'::jsonb, '{detector_version}', to_jsonb(__WRITE_GATE_DETECTOR_VERSION__))::text);
 
@@ -6908,6 +6908,8 @@ CREATE INDEX persistence_effects_unfinished ON public.persistence_effects USING 
 
 CREATE INDEX persistence_requests_atom_run ON public.persistence_requests USING btree (source_id, ((intent ->> 'runKey'::text))) WHERE ((intent ->> 'kind'::text) ~~ 'managed_atom_%'::text);
 
+CREATE INDEX persistence_requests_blocked ON public.persistence_requests USING btree (sequence) WHERE (blocked_reason IS NOT NULL);
+
 CREATE INDEX persistence_requests_committed_seen ON public.persistence_requests USING btree (COALESCE(published_at, completed_at)) WHERE (state = 'committed'::text);
 
 CREATE INDEX persistence_requests_compactable ON public.persistence_requests USING btree (completed_at) WHERE ((recovery IS NULL) AND (NOT compacted) AND (state = ANY (ARRAY['committed'::text, 'conflict'::text, 'failed'::text, 'cancelled'::text])));
@@ -6915,6 +6917,8 @@ CREATE INDEX persistence_requests_compactable ON public.persistence_requests USI
 CREATE INDEX persistence_requests_created ON public.persistence_requests USING btree (created_at);
 
 CREATE INDEX persistence_requests_database_pending ON public.persistence_requests USING btree (source_incarnation, sequence) WHERE ((worktree_id IS NULL) AND (state = ANY (ARRAY['queued'::text, 'running'::text, 'recovering'::text])));
+
+CREATE INDEX persistence_requests_error_detail ON public.persistence_requests USING btree (sequence) WHERE (error_detail IS NOT NULL);
 
 CREATE INDEX persistence_requests_foreground_committed ON public.persistence_requests USING btree (worktree_id, sequence) WHERE ((state = 'committed'::text) AND (NOT (COALESCE((intent ->> 'kind'::text), ''::text) ~~ 'managed_sync_%'::text)));
 
@@ -6935,6 +6939,8 @@ CREATE INDEX persistence_requests_request_id ON public.persistence_requests USIN
 CREATE INDEX persistence_requests_slug_intent ON public.persistence_requests USING btree (source_id, slug, sequence) WHERE ((intent IS NOT NULL) AND (NOT compacted));
 
 CREATE INDEX persistence_requests_slug_sequence ON public.persistence_requests USING btree (source_id, slug, sequence);
+
+CREATE INDEX persistence_requests_sync_committed_sequence ON public.persistence_requests USING btree (worktree_id, sequence) WHERE ((state = 'committed'::text) AND (COALESCE((intent ->> 'kind'::text), ''::text) ~~ 'managed_sync_%'::text));
 
 CREATE INDEX persistence_requests_sync_run_committed ON public.persistence_requests USING btree (source_id, ((intent ->> 'runId'::text)), ((intent ->> 'index'::text))) WHERE ((state = 'committed'::text) AND (intent ? 'runId'::text));
 
