@@ -34,7 +34,7 @@ import { AUDIT_ROW_SOURCES } from '../facts/audit-sources.ts';
 import { CONVERSATION_SLOT_SQL } from '../chronicle/ontology.ts';
 import { addDays } from '../temporal-grammar.ts';
 import { PAGE_EXTRACTION_SOURCE_LIST, contextHeadSql } from '../facts/gone-page-facts.ts';
-import { factsFtsDocument, getFtsLanguage } from '../fts-language.ts';
+import { factsFtsDocument, factsFtsDocumentRow, getFtsLanguage } from '../fts-language.ts';
 import { getEmbeddingModel } from '../ai/gateway.ts';
 import { privateProvenanceFilterUnderPolicy } from './private-visibility.ts';
 import { factVisibilitySql, withdrawalCoversFactSql } from '../access/member-facts.ts';
@@ -306,9 +306,10 @@ export async function collectFactCandidates(engine: BrainEngine, question: strin
     const doc = factsFtsDocument('f');
     const tsq = `NULLIF(replace(plainto_tsquery('${getFtsLanguage()}'::regconfig, $${p.length + 1})::text, ' & ', ' | '), '')::tsquery`;
     // A fact holding every searched word is pooled ahead of any partial match, however many partial matches rank higher.
+    // The order reads each candidate's document once (`fd.d`); the WHERE keeps the expression idx_facts_fts serves.
     return customPlan<Row>(engine,
-      `SELECT ${COLS}, ${allSim ? simSql : 'NULL::float8 AS similarity'} FROM facts f WHERE ${where} AND ${doc} @@ ${tsq}
-       ORDER BY (${doc} @@ plainto_tsquery('${getFtsLanguage()}'::regconfig, $${p.length + 1})) DESC, ts_rank_cd(${doc}, ${tsq}) DESC, COALESCE(f.valid_from, f.created_at) DESC, f.id DESC LIMIT $${p.length + 2}`,
+      `SELECT ${COLS}, ${allSim ? simSql : 'NULL::float8 AS similarity'} FROM facts f CROSS JOIN LATERAL ${factsFtsDocumentRow('f', 'fd')} WHERE ${where} AND ${doc} @@ ${tsq}
+       ORDER BY (fd.d @@ plainto_tsquery('${getFtsLanguage()}'::regconfig, $${p.length + 1})) DESC, ts_rank_cd(fd.d, ${tsq}) DESC, COALESCE(f.valid_from, f.created_at) DESC, f.id DESC LIMIT $${p.length + 2}`,
       [...p, searched.join(' '), opts.depth.keyword], Boolean(scope.excludePrivate || opts.filters?.includeExpired));
   };
   const nearest = async (): Promise<Row[]> => {

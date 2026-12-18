@@ -137,6 +137,22 @@ export function factsFtsDocument(alias: string | null, lang: string = getFtsLang
   return `(${base} || CASE WHEN length(${leafHead}) = 1 THEN ts_delete(${leafHead}, tsvector_to_array(${base})) ELSE ''::tsvector END)`;
 }
 
+/**
+ * The facts keyword document of one row as a fenced subquery that exposes it as `<as>.d`, for `CROSS JOIN LATERAL` or
+ * a subquery's FROM. Ranking and per-term matching read it once per row, and each `to_tsvector` in it parses once:
+ * `factsFtsDocument` names the fact vector and the slug-leaf vector twice each, and Postgres parses every occurrence.
+ * Same value as `factsFtsDocument(alias, lang)`. A WHERE that `idx_facts_fts` serves keeps `factsFtsDocument`, the
+ * index's own expression.
+ */
+export function factsFtsDocumentRow(alias: string, as: string, lang: string = getFtsLanguage()): string {
+  const col = (c: string) => `${alias}.${c}`;
+  const vector = (text: string) => `to_tsvector('${lang}'::regconfig, ${text})`;
+  const slug = col('entity_slug');
+  return `(SELECT (fts_v.base || CASE WHEN length(fts_v.leaf) = 1 THEN ts_delete(fts_v.leaf, tsvector_to_array(fts_v.base)) ELSE ''::tsvector END) AS d`
+    + ` FROM (SELECT ${vector(`${col('fact')} || ' ' || replace(COALESCE(${slug}, ''), '-', ' ')`)} AS base,`
+    + ` ${vector(`substring(${slug} from '/([^/-]+)(?:-[^/]*)?$')`)} AS leaf OFFSET 0) fts_v OFFSET 0) ${as}`;
+}
+
 /** The facts keyword GIN index over active facts under `lang`, named `name` (facts/fts-index.ts builds and swaps it). */
 export function factsFtsIndexSql(name: string, lang: string): string {
   return `CREATE INDEX IF NOT EXISTS ${name} ON facts USING gin (${factsFtsDocument(null, lang)}) WHERE expired_at IS NULL`;
