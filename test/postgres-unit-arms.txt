@@ -1225,6 +1225,7 @@ test/sync-prescreen-both-delta-6712.test.ts
 test/sync-prescreen-drift-6712.test.ts
 test/sync-restored-deleted-file-lc1.test.ts
 test/sync-restored-file-purge.test.ts
+test/sync-sigint-exit.test.ts
 test/sync-sigterm-gst2869.test.ts
 test/sync-slug-root-mode-6694.test.ts
 test/sync-staged-catchup.test.ts

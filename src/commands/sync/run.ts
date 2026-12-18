@@ -42,7 +42,7 @@ import { runSyncTrigger } from './trigger.ts';
 import { maybeHandleAutopilotLeaseContention, maybeHandleLiveAutopilotBareSync, shouldSkipDrainLeaseFollowUnderAutopilot } from './autopilot-guard.ts';
 import { drainJsonFields, formatDrainSummary, syncOutcome } from '../../core/persistence/sync-drain.ts';
 import { readManagedMode } from '../../core/persistence/ownership.ts';
-import { setCliExitVerdict, writeJsonDocument } from '../../core/cli-force-exit.ts';
+import { setCliExitSignal, setCliExitVerdict, writeJsonDocument } from '../../core/cli-force-exit.ts';
 import { cliRenderContext, renderNotice, type Notice } from '../../core/agent-output.ts';
 
 /** D2: under the `--json` guard only writeStdoutFinal reaches fd 1 (writeJsonDocument). */
@@ -919,11 +919,17 @@ export function clearTerminationFallback(): void {
   terminationFallback = undefined;
 }
 
-/** GST-2869: the exit of a run `withTerminationOwner` stopped, or null. */
+/**
+ * GST-2869: the exit of a run `withTerminationOwner` stopped, or null. A run Ctrl-C stopped (the SIGINT handlers abort
+ * with `Error('SIGINT')`) exits 130 and, once its summary is out, ends by SIGINT, so a calling script stops as well.
+ */
 async function terminatedExit(interrupt: AbortController): Promise<number | null> {
   const { SyncTerminated } = await import('../../core/persistence/sync-stop-class.ts');
   const reason: unknown = interrupt.signal.reason;
-  return reason instanceof SyncTerminated ? terminationExit(reason.signal) : null;
+  if (reason instanceof SyncTerminated) return terminationExit(reason.signal);
+  if (!interrupt.signal.aborted || !(reason instanceof Error) || reason.message !== 'SIGINT') return null;
+  setCliExitSignal('SIGINT');
+  return 130;
 }
 
 async function runSingleSourceSync(
