@@ -15,7 +15,8 @@ gbrain search --exact "Acme Example" --case-sensitive --types company,person
 ## What matches
 
 The phrase's words, in order, with any run of whitespace between them: a phrase
-that wraps onto the next line still matches. It is a substring match, so
+that wraps onto the next line still matches, and so does one whose words a
+no-break space separates, as in pasted web text. It is a substring match, so
 `board pack` also matches `board packs`. Matching is case-insensitive unless
 you pass `--case-sensitive` (`case_sensitive: true`). Nothing else is
 normalized: there is no stemming, and punctuation, accents and quote styles are

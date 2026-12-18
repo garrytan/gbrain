@@ -6,7 +6,7 @@
  * scanned and none of them had text the scan could not read.
  *
  * Match: the phrase's words in order with any run of whitespace between them
- * (a line break included), case-insensitive unless `caseSensitive`. Nothing
+ * (a line break and a no-break space included), case-insensitive unless `caseSensitive`. Nothing
  * else is normalized: no stemming, punctuation and accents are literal.
  *
  * What it reads: `content_chunks.chunk_text` (an image page's chunk holds its OCR text) under the same
@@ -91,11 +91,20 @@ export interface ExactScanResult {
   unreadable: { total: number; by_reason: Partial<Record<ExactGapReason, number>>; sample: Array<{ slug: string; source_id: string; reason: ExactGapReason }> };
 }
 
+/**
+ * The gap between two words: one or more whitespace characters. `[[:space:]]` follows the database's ctype,
+ * which on Postgres and PGLite leaves out the no-break spaces U+00A0, U+2007 and U+202F; the phrase is split on
+ * them (JavaScript whitespace), and pasted web text or a number written "10 000" separates its words with them.
+ * They are written as ARE escapes so the pattern stays ASCII: a LATIN1 database has no U+2007 and refuses the
+ * literal character (22P05).
+ */
+const PHRASE_GAP = '[[:space:]\\u00a0\\u2007\\u202f]+';
+
 /** The phrase as a POSIX ARE: each word escaped literally, words joined by one or more whitespace characters. */
 export function phrasePattern(phrase: string): { regex: string; longest: string } | null {
   const words = phrase.trim().split(/\s+/).filter(Boolean);
   if (words.length === 0) return null;
-  const regex = words.map(w => w.replace(/[\\^$.|?*+()[\]{}]/g, ch => '\\' + ch)).join('[[:space:]]+');
+  const regex = words.map(w => w.replace(/[\\^$.|?*+()[\]{}]/g, ch => '\\' + ch)).join(PHRASE_GAP);
   const longest = words.reduce((a, b) => (b.length > a.length ? b : a));
   return { regex, longest };
 }

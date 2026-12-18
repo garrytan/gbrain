@@ -78,7 +78,7 @@ describe('search_exact matching', () => {
     expect(slugs(await exact(local(), { phrase: '(A+B)?' }))).toEqual(['notes/a']);
     expect(slugs(await exact(local(), { phrase: '100% done_ok' }))).toEqual(['notes/a']);
     expect(slugs(await exact(local(), { phrase: '[x] c:\\path.' }))).toEqual(['notes/a']);
-    expect(phrasePattern('  a.b   c ')).toEqual({ regex: 'a\\.b[[:space:]]+c', longest: 'a.b' });
+    expect(phrasePattern('  a.b   c ')).toEqual({ regex: 'a\\.b[[:space:]\\u00a0\\u2007\\u202f]+c', longest: 'a.b' });
   });
 
   test('a phrase near the end of a long page is found', async () => {
