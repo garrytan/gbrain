@@ -83,6 +83,11 @@ export function usageLogPath(): string {
   return _pathOverride ?? gbrainPath('integrations', 'memory-verbs', 'usage.jsonl');
 }
 
+/** Where rotation moves the sidecar at ROTATE_BYTES; readers take it with the current file. */
+function rotatedUsageLogPath(): string {
+  return join(dirname(usageLogPath()), 'usage.jsonl.1');
+}
+
 /** The resolved gbrain home — the per-brain disambiguator for multi-brain stats. */
 export function brainId(): string {
   return gbrainPath();
@@ -101,7 +106,7 @@ export function logVerbUsage(event: Omit<VerbUsageEvent, 'ts' | 'brain_id'>): vo
       try {
         const s = await stat(path);
         if (s.size > ROTATE_BYTES) {
-          await rename(path, join(dirname(path), 'usage.jsonl.1'));
+          await rename(path, rotatedUsageLogPath());
         }
       } catch {
         /* no file yet, or a concurrent rotate won — either is fine */
@@ -120,12 +125,17 @@ export function logVerbUsage(event: Omit<VerbUsageEvent, 'ts' | 'brain_id'>): vo
  * malformed lines (torn writes on non-POSIX appends) by skipping them.
  */
 export async function readVerbUsage(opts: { days?: number } = {}): Promise<VerbUsageEvent[]> {
-  let raw: string;
-  try {
-    raw = await readFile(usageLogPath(), 'utf-8');
-  } catch {
-    return [];
+  // The rotated file holds the calls before the last rotation, so a window that spans it reads both, oldest first.
+  const parts: string[] = [];
+  for (const path of [rotatedUsageLogPath(), usageLogPath()]) {
+    try {
+      parts.push(await readFile(path, 'utf-8'));
+    } catch {
+      /* no file yet, or none rotated */
+    }
   }
+  if (!parts.length) return [];
+  const raw = parts.join('\n');
   const cutoff = opts.days ? Date.now() - opts.days * 24 * 60 * 60 * 1000 : null;
   const events: VerbUsageEvent[] = [];
   for (const line of raw.split('\n')) {
