@@ -636,6 +636,12 @@ export function pageRelativeMarkdownSlugs(pageSlug: string, href: string): strin
   return slugs;
 }
 
+/** #6983's walk for a DIR_PATTERN wikilink: `[[people/x]]` on `vault/notes/a` is first `vault/notes/people/x`, then `vault/people/x`. */
+function pageRelativeDirWikilinkSlugs(pageSlug: string, target: string): string[] {
+  const dirs = pageSlug.split('/').slice(0, -1);
+  return dirs.map((_, i) => normalizeSlug(`${dirs.slice(0, dirs.length - i).join('/')}/${target}`));
+}
+
 /** The raw href of the pass-1 markdown link starting at `index` in `content`. */
 function markdownHrefAt(content: string, index: number): string | null {
   const re = new RegExp(ENTITY_REF_RE.source, 'y');
@@ -896,7 +902,7 @@ export async function extractBodyLinks(slug: string, content: string, pageType: 
   const lookupFor = (ref: EntityRef, refPass: number) => {
     if (!resolver.resolveBasenameMatches) return;
     const href = refPass === 0 ? markdownHrefAt(content, ref.index ?? content.indexOf(ref.name)) : null;
-    return bodyLookup(ref, !!opts.globalBasename, href ? pageRelativeMarkdownSlugs(slug, href) : []);
+    return bodyLookup(ref, !!opts.globalBasename, href ? pageRelativeMarkdownSlugs(slug, href) : refPass === 3 ? pageRelativeDirWikilinkSlugs(slug, ref.slug) : []);
   };
   const lookups = batch && await preloadBodyTargets(batch, passRefs, inWindow, lookupFor);
   for (const [refPass, refs] of passRefs.entries()) for (const ref of refs) {
@@ -1036,8 +1042,8 @@ export async function extractBodyLinks(slug: string, content: string, pageType: 
     // decomposed (macOS) candidate could never resolve. NOT slugifyPath: it strips
     // characters validateSlug permits and would mangle a legit put_page slug.
     let targetSlug = normalizeSlug(resolveRelativeSlug(slug, ref));
-    // #6983: a `.md` dir link resolves against this page's directory first,
-    // like the FS walker; the root-relative slug stays the fallback.
+    // #6983: a `.md` dir link, and a DIR_PATTERN wikilink, resolves against this
+    // page's directory first, like the FS walker; the root-relative slug stays the fallback.
     if (lookup?.pageRelative) {
       const existing = new Set(await basenameMatches());
       targetSlug = lookup.pageRelative.find(s => existing.has(s)) ?? targetSlug;
