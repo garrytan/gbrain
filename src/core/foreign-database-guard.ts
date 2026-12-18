@@ -106,7 +106,7 @@ export function foreignDatabaseError(tables: readonly string[]): OperationError 
  */
 export async function assertNotForeignDatabase(
   engine: Pick<BrainEngine, 'executeRaw'>,
-  opts: { source?: DbUrlSource } = {},
+  opts: { source?: DbUrlSource | null } = {},
 ): Promise<void> {
   const source = opts.source !== undefined ? opts.source : getDbUrlSource();
   if (source !== 'env:DATABASE_URL') return;

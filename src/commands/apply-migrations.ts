@@ -757,6 +757,11 @@ async function applyParsed(cli: ApplyMigrationsArgs, args: string[]): Promise<{ 
       report.failure = opError('migrations_running', error.message,
         'Wait for the other apply-migrations run to finish, then run `gbrain apply-migrations` again (it resumes where that run stopped).');
       exitCode = MIGRATIONS_RUNNING_EXIT_CODE;
+    } else if ((await import('../core/foreign-database-guard.ts')).isForeignDatabaseError(error)) {
+      console.error(`apply-migrations refused: ${error.message}`);
+      report.doc.status = 'refused';
+      report.failure = error;
+      exitCode = 1;
     } else {
       throw error;
     }

@@ -272,6 +272,8 @@ function walkSize(root: string, budget: { entries: number }): SizeWalkResult {
 /** Best-effort removal of a stale legacy migration receipt when a PGLite store is reopened or targeted. */
 export function clearLegacyMigrationReceipt(storeDir: string): boolean {
   try {
+    const dirSt = lstatSync(storeDir);
+    if (dirSt.isSymbolicLink() || !dirSt.isDirectory()) return false;
     const receiptPath = join(storeDir, LEGACY_MIGRATION_RECEIPT_NAME);
     const st = lstatSync(receiptPath);
     if (st.isSymbolicLink() || !st.isFile()) return false;

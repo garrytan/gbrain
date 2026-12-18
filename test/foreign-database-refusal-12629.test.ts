@@ -284,10 +284,25 @@ if (process.env.DATABASE_URL) {
       expect(searchEnv.reason).toBe(FOREIGN_DATABASE_REASON);
       expect(await publicTableCount(appUrl)).toBe(2);
 
-      // 5. gbrain serve refuses foreign DB instead of entering Postgres degraded mode
+      // 5. gbrain serve and serve --access read-only refuse foreign DB instead of entering degraded mode or connecting read-only
       const serveRes = runCli(home, ['serve', '--json'], { DATABASE_URL: appUrl });
       expect(serveRes.code).not.toBe(0);
       expect(serveRes.stdout + serveRes.stderr).toContain('non-gbrain tables');
+      const serveRoRes = runCli(home, ['serve', '--access', 'read-only', '--json'], { DATABASE_URL: appUrl });
+      expect(serveRoRes.code).not.toBe(0);
+      expect(serveRoRes.stdout + serveRoRes.stderr).toContain('non-gbrain tables');
+
+      // 6. gbrain put --dry-run (readOnly connect) refuses foreign DB
+      const dryRunRes = runCli(home, ['put', 'notes/dry-run-no', '--dry-run', '--json'], { DATABASE_URL: appUrl }, '---\ntitle: No\n---\nNo.\n');
+      expect(dryRunRes.code).not.toBe(0);
+      const dryRunEnv = JSON.parse(dryRunRes.stdout) as { code: string; reason: string };
+      expect(dryRunEnv.code).toBe('config_error');
+      expect(dryRunEnv.reason).toBe(FOREIGN_DATABASE_REASON);
+
+      // 7. gbrain post-upgrade --no-autopilot-install --json refuses foreign DB (never exits 0 status ok)
+      const postUpgRes = runCli(home, ['post-upgrade', '--no-autopilot-install', '--json'], { DATABASE_URL: appUrl });
+      expect(postUpgRes.code).not.toBe(0);
+      expect(postUpgRes.stdout + postUpgRes.stderr).toContain('foreign_database');
       expect(await publicTableCount(appUrl)).toBe(2);
     }, 150_000);
 
@@ -397,13 +412,13 @@ if (process.env.DATABASE_URL) {
       const envRes = runCli(homeEnv, ['stats', '--json'], { GBRAIN_DATABASE_URL: urlEnv });
       expect(envRes.code, envRes.stderr).toBe(0);
 
-      // 2. Explicit gbrain init --url
+      // 2. Explicit gbrain init --url (succeeds even when bare DATABASE_URL is ALSO exported!)
       const homeInit = join(work, 'home-init-url');
       mkdirSync(homeInit, { recursive: true });
       const { url: urlInit } = await createScratchDb(true);
       const sql2 = postgres(urlInit, { max: 1, prepare: false });
       try { await sql2.unsafe('CREATE TABLE orders (id serial PRIMARY KEY)'); } finally { await sql2.end(); }
-      const initRes = runCli(homeInit, ['init', '--url', urlInit, '--no-embedding', '--non-interactive']);
+      const initRes = runCli(homeInit, ['init', '--url', urlInit, '--no-embedding', '--non-interactive'], { DATABASE_URL: urlInit });
       expect(initRes.code, initRes.stderr).toBe(0);
 
       // 3. Explicit config.json database_url (no DATABASE_URL exported)

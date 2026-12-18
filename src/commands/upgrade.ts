@@ -967,9 +967,9 @@ export async function runPostUpgrade(args: string[] = []): Promise<void> {
     // pass, banners, prompts and recovery checks below still run.
     if (exitCode !== undefined && exitCode !== 0) process.exit(finishPostUpgrade(json, report, exitCode, failure));
   } catch (e) {
+    const { isForeignDatabaseError } = await import('../core/foreign-database-guard.ts');
+    if (isForeignDatabaseError(e)) process.exit(finishPostUpgrade(json, report, 1, e));
     // Surface the error but don't throw — post-upgrade is best-effort.
-    // Users can re-run `gbrain apply-migrations` manually if they want
-    // to retry.
     const msg = e instanceof Error ? e.message : String(e);
     console.error(`\napply-migrations failed: ${msg}`);
     console.error(isThinClient(loadConfig())
@@ -1141,9 +1141,9 @@ export async function runPostUpgrade(args: string[] = []): Promise<void> {
       }
     }
   } catch (e) {
-    // Non-fatal: connection or DDL failure here falls back to the existing
-    // user-facing WARN. apply-migrations.ts:296-302 already surfaces the
-    // hint to run `gbrain init --migrate-only`.
+    const { isForeignDatabaseError } = await import('../core/foreign-database-guard.ts');
+    if (isForeignDatabaseError(e)) process.exit(finishPostUpgrade(json, report, 1, e));
+    // Non-fatal: connection or DDL failure here falls back to the existing WARN.
     const msg = e instanceof Error ? e.message : String(e);
     console.warn(`\nSchema auto-apply skipped: ${msg}`);
     report.schema = 'skipped';

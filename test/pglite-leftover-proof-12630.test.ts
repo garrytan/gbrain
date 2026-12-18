@@ -140,7 +140,7 @@ describe('#12630 positive-proof migration gate (filesystem unit)', () => {
   });
 
   test('receipt whose file mtime is newer than migrated_at + 5s (e.g. copy/restore without -p) fails closed', () => {
-    const { home, store } = makeStore('copied-receipt');
+    const { home, store } = makeStore('copied-receipt-mtime');
     const oldDate = new Date(Date.now() - 86_400_000 * 30);
     expect(writeLegacyMigrationReceipt(store, oldDate)).toBe(true);
     // Simulate cp -r / tar without -p setting every file's mtime (including the receipt) to now.
@@ -188,7 +188,32 @@ describe('#12630 positive-proof migration gate (filesystem unit)', () => {
     writeFileSync(outside, '{}');
     symlinkSync(outside, join(s4, LEGACY_MIGRATION_RECEIPT_NAME));
     expect(clearLegacyMigrationReceipt(s4)).toBe(false);
+
+    // Symlinked storeDir must not unlink a receipt inside the symlink target.
+    const { store: realTarget } = makeStore('matrix-symlink-dir-real');
+    expect(writeLegacyMigrationReceipt(realTarget)).toBe(true);
+    const linkDir = join(root, 'matrix-symlink-dir-link');
+    symlinkSync(realTarget, linkDir);
+    expect(clearLegacyMigrationReceipt(linkDir)).toBe(false);
+    expect(readLegacyMigrationReceipt(realTarget)).not.toBeNull();
   });
+
+  test('reopening a PGLite store via CLI clears any stale legacy migration receipt', () => {
+    const home = join(root, 'reopen-clears-receipt');
+    mkdirSync(home, { recursive: true });
+    const env: Record<string, string> = { ...(process.env as Record<string, string>), GBRAIN_HOME: home, GBRAIN_NO_UPDATE_CHECK: '1' };
+    delete env.DATABASE_URL;
+    delete env.GBRAIN_DATABASE_URL;
+    const initRun = Bun.spawnSync(['bun', CLI, 'init', '--pglite', '--no-embedding', '--non-interactive'], { env, stdout: 'pipe', stderr: 'pipe' });
+    expect(initRun.exitCode, initRun.stderr.toString()).toBe(0);
+    const storeDir = join(home, '.gbrain', 'brain.pglite');
+    expect(writeLegacyMigrationReceipt(storeDir)).toBe(true);
+    expect(readLegacyMigrationReceipt(storeDir)).not.toBeNull();
+
+    const statsRun = Bun.spawnSync(['bun', CLI, 'stats', '--json'], { env, stdout: 'pipe', stderr: 'pipe' });
+    expect(statsRun.exitCode, statsRun.stderr.toString()).toBe(0);
+    expect(readLegacyMigrationReceipt(storeDir)).toBeNull();
+  }, 30_000);
 });
 
 if (process.env.DATABASE_URL) {
@@ -269,27 +294,49 @@ if (process.env.DATABASE_URL) {
       expect(JSON.parse(statsRun.stdout).page_count).toBe(1);
     }, 120_000);
 
-    test('doctor ignores graduation-manifest.json retainedPath when manifest state is rolled_back', async () => {
+    test('doctor uses graduation-manifest.json retainedPath only when state is graduated (never rolled_back)', async () => {
       const home = join(work, 'home-rolled-back');
       mkdirSync(join(home, '.gbrain'), { recursive: true });
       const pgUrl = await createScratchDb();
-      const retained = join(home, '.gbrain', 'brain.pglite.graduated-run99');
+      const extDir = join(work, 'external-grad-dir');
+      mkdirSync(extDir, { recursive: true });
+      const dataDir = join(extDir, 'custom.pglite');
+      const retained = `${dataDir}.graduated-run99`;
       mkdirSync(retained, { recursive: true });
       writeFileSync(join(retained, 'PG_VERSION'), '16');
+      writeFileSync(dataDir, JSON.stringify({ kind: 'gbrain-engine-graduated', runId: 'run99', movedTo: retained }));
       writeFileSync(join(home, '.gbrain', 'config.json'), JSON.stringify({ engine: 'postgres', database_url: pgUrl }));
-      writeFileSync(join(home, '.gbrain', 'graduation-manifest.json'), JSON.stringify({
-        state: 'rolled_back',
-        runId: 'run99',
-        sourcePath: join(home, '.gbrain', 'brain.pglite'),
-        retainedPath: retained,
-      }));
 
-      const docRun = runCli(home, ['doctor', '--only', 'pglite_leftovers', '--json']);
-      const report = JSON.parse(docRun.stdout) as { checks: Array<{ name: string; status: string; message: string; fix?: unknown; fix_unavailable_reason?: string; details?: Record<string, unknown> }> };
-      const check = report.checks.find((c) => c.name === 'pglite_leftovers')!;
-      expect(check.status).toBe('ok');
-      expect(check.fix).toBeUndefined();
-      expect(check.message).not.toContain('rm -rf');
+      // 1. Real GraduationManifest with state: 'graduated' -> detects external retainedPath with fix
+      writeFileSync(join(home, '.gbrain', 'graduation-manifest.json'), JSON.stringify({
+        runId: 'run99',
+        state: 'graduated',
+        source: { dataDir, brainId: 'brain-99' },
+        target: { host: '127.0.0.1', port: 5432, database: 'gbrain_test' },
+        updatedAt: new Date().toISOString(),
+      }));
+      const gradRun = runCli(home, ['doctor', '--only', 'pglite_leftovers', '--json']);
+      const gradReport = JSON.parse(gradRun.stdout) as { checks: Array<{ name: string; status: string; message: string; fix?: unknown; details?: Record<string, unknown> }> };
+      const gradCheck = gradReport.checks.find((c) => c.name === 'pglite_leftovers')!;
+      expect(gradCheck.status).toBe('warn');
+      expect(Array.isArray(gradCheck.details?.retained)).toBe(true);
+      expect((gradCheck.details?.retained as Array<{ path: string }>)[0]?.path).toBe(retained);
+      expect(gradCheck.fix).toBeDefined();
+
+      // 2. Flipping state to 'rolled_back' -> doctor ignores external retainedPath (status ok, no fix)
+      writeFileSync(join(home, '.gbrain', 'graduation-manifest.json'), JSON.stringify({
+        runId: 'run99',
+        state: 'rolled_back',
+        source: { dataDir, brainId: 'brain-99' },
+        target: { host: '127.0.0.1', port: 5432, database: 'gbrain_test' },
+        updatedAt: new Date().toISOString(),
+      }));
+      const rbRun = runCli(home, ['doctor', '--only', 'pglite_leftovers', '--json']);
+      const rbReport = JSON.parse(rbRun.stdout) as { checks: Array<{ name: string; status: string; message: string; fix?: unknown }> };
+      const rbCheck = rbReport.checks.find((c) => c.name === 'pglite_leftovers')!;
+      expect(rbCheck.status).toBe('ok');
+      expect(rbCheck.fix).toBeUndefined();
+      expect(rbCheck.message).not.toContain('rm -rf');
     }, 120_000);
 
     test('gbrain init --url over a PGLite brain with pages emits NO rm -rf and sets operator_judgement', async () => {

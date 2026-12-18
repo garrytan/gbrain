@@ -1062,7 +1062,7 @@ export async function runMigrateEngine(sourceEngine: BrainEngine, args: string[]
   const targetEngine = await createEngine(targetConfig);
   await targetEngine.connect(targetConfig);
   try {
-    if (opts.targetEngine === 'postgres') await (await import('../core/foreign-database-guard.ts')).assertNotForeignDatabase(targetEngine, { source: opts.targetUrl ? undefined : getDbUrlSource() });
+    if (opts.targetEngine === 'postgres' && !opts.targetUrl) await (await import('../core/foreign-database-guard.ts')).assertNotForeignDatabase(targetEngine, { source: getDbUrlSource() });
     if (opts.targetEngine === 'pglite' && targetConfig.database_path) clearLegacyMigrationReceipt(targetConfig.database_path);
     await targetEngine.initSchema();
     await assertUnmanagedCanonicalWriter(targetEngine, 'engine migration', { migration: { side: 'target', ...migration } });
@@ -1191,7 +1191,7 @@ export async function runMigrateEngine(sourceEngine: BrainEngine, args: string[]
   let factsResult: MigrateFactsResult = { copied: 0, failed: [], embeddings_dropped: 0, table_missing: false };
   let openLoopsResult: MigrateSimpleTableResult = { copied: 0, failed: [], table_missing: true };
   let loopSuppressionsResult: MigrateSimpleTableResult = { copied: 0, failed: [], table_missing: true };
-  let loopRowsFailed = 0;
+  let loopRowsFailed = 0, configSwitched = false;
   let configResult: { copied: number; skipped: string[] } = { copied: 0, skipped: [] };
   try {
     sourcesCopied = await copyMigrationSources(sourceEngine, targetEngine);
@@ -1330,7 +1330,7 @@ export async function runMigrateEngine(sourceEngine: BrainEngine, args: string[]
         console.warn('WARNING: a DATABASE_URL-style env var is exported and does not match the migration target.');
         console.warn('It overrides config.json for every gbrain process — unset it (shell profile, launchd plist, systemd unit) or the brain stays on the old engine.');
       }
-      clearManifest();
+      clearManifest(); configSwitched = true;
     }
   } finally {
     resumeAutopilot();
@@ -1402,7 +1402,7 @@ export async function runMigrateEngine(sourceEngine: BrainEngine, args: string[]
     // still owns timeline rows produced a false WARN under whole-table
     // counts. Both sides use the identical predicate.
     let sourceTimelineCount: number | undefined; try { sourceTimelineCount = await countCopiedTimeline(sourceEngine); } catch { /* older schema: skip */ }
-    if (cleanRun && sourceKind === 'pglite' && opts.targetEngine === 'postgres') { await sourceEngine.disconnect(); maybeWriteLegacyMigrationReceipt(sourceKind, opts.targetEngine, config.database_path ?? gbrainPath('brain.pglite')); }
+    if (configSwitched && sourceKind === 'pglite' && opts.targetEngine === 'postgres') { await sourceEngine.disconnect(); maybeWriteLegacyMigrationReceipt(sourceKind, opts.targetEngine, config.database_path ?? gbrainPath('brain.pglite')); }
     await verifyTarget(targetEngine, sourceStats.page_count, sourceTimelineCount);
   } catch (e) {
     console.warn(`  Verification could not complete: ${e instanceof Error ? e.message : String(e)}`);
