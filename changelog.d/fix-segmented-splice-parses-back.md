@@ -1,0 +1,4 @@
+**An append or an edit on a page over 1 MiB no longer leaves every later write to that page refused with `source_changed`.**
+
+### Fixed
+- `append_page` and `edit_page` splice their bytes into a page stored in segments, while the next write checks the page's canonical file through `put_page`'s parse, which trims each region at both ends and splits the page at its first timeline sentinel line. An append ending with a newline, an edit deleting the first or last paragraph or ending the text with a newline, or an appended or inserted `---` + `## History` pair or `<!-- timeline -->` line stored a page its own file does not parse back to, and every later write (append, tag, link, timeline entry, `put --force`, delete) refused with "The canonical file contains an uncoordinated local edit." The append now stores its text trimmed at its end, as the inline append does, and a splice that would still differ from the parse goes through the whole-body path, which parses the page.

@@ -32,7 +32,7 @@ import { readFix } from '../ops/op-fix.ts';
 import { FACTS_FENCE_BEGIN, FACTS_FENCE_END } from '../facts-fence.ts';
 import { TAKES_FENCE_BEGIN, TAKES_FENCE_END } from '../takes-fence.ts';
 import { LINKS_FENCE_BEGIN, LINKS_FENCE_END } from '../links-fence.ts';
-import { bareTimelineSectionLine, FENCE_TOGGLE_RE, isBareTimelineHeading, parseMarkdown, serializePageToMarkdown, timelineSentinelKind } from '../markdown.ts';
+import { bareTimelineSectionLine, FENCE_TOGGLE_RE, findTimelineSplitIndex, isBareTimelineHeading, parseMarkdown, serializePageToMarkdown, timelineSentinelKind } from '../markdown.ts';
 import { buildContentFlagMarker, CONTENT_FLAG_KEY, isQuarantined } from '../quarantine.ts';
 import { sizeStateField } from '../page-embedding-budget.ts';
 import { assertKnowledgePublicationAllowed } from '../shared-skills/knowledge-guard.ts';
@@ -380,6 +380,25 @@ class StreamedTruthSentinelTracker {
   }
 }
 
+/**
+ * Whether splicing `replacements` into a segmented page leaves what put_page's parse of the page's file gives back:
+ * the canonical-file check of the next write (page-prepare.ts segmentedFileMatches) compares exactly that parse with the
+ * stored segments, so a difference refuses every later write of the page with source_changed. The parse trims each
+ * region at both ends and splits the page at its first timeline sentinel line, so a replacement at a region's start or
+ * end must keep a non-whitespace byte there, and one in the text must add no sentinel line (a `---` before a
+ * `## Timeline`/`## History` heading, or a marker). A splice that cannot tell takes the whole-body path, which parses.
+ */
+export function splicesParseBack(page: Pick<SplicePage, 'truthBytes' | 'bodyBytes'>, replacements: readonly BodyReplacement[]): boolean {
+  return replacements.every(r => {
+    const timeline = page.bodyBytes > page.truthBytes && (r.start === r.end ? r.start > page.truthBytes : r.start >= page.truthBytes);
+    const [lo, hi] = timeline ? [page.truthBytes, page.bodyBytes] : [0, page.truthBytes];
+    const text = Buffer.from(r.bytes).toString('utf8');
+    if (r.start <= lo && !/^\S/.test(text)) return false;
+    if (r.end >= hi && !/\S$/.test(text)) return false;
+    return timeline || findTimelineSplitIndex(['page text', ...text.split('\n')]) === -1;
+  });
+}
+
 /** The new Markdown file of a segmented page: its stored regions with `replacements` applied (a ledger that rewrites bytes refuses: null). */
 async function splicedPageFile(engine: BrainEngine, snapshot: PageSnapshot, frontmatter: Record<string, unknown>, replacements: readonly BodyReplacement[],
   appendTo?: 'truth' | 'timeline'): Promise<StreamedFileContent | null> {
@@ -557,10 +576,15 @@ export async function prepareAppendMutation(engine: BrainEngine, row: WriteReque
       const tail = await segmentedRegionTail(engine, row.source_id, page, region);
       checkTail(tail);
       if (region === 'timeline' && page.bodyBytes === page.truthBytes) return null;
-      const bytes = Buffer.from(separatorFor(tail) + text, 'utf8');
+      // Trimmed at its end, as the inline path's put_page parse stores it (see splicesParseBack).
+      const kept = text.trimEnd();
+      if (!kept) return null;
+      const bytes = Buffer.from(separatorFor(tail) + kept, 'utf8');
       const at = region === 'truth' ? page.truthBytes : page.bodyBytes;
+      const replacements = [{ start: at, end: at, bytes }];
+      if (!splicesParseBack(page, replacements)) return null;
       mentionRange = region === 'truth' ? { start: at, end: at + bytes.length, sha256: sha256Hex(bytes) } : undefined;
-      return { replacements: [{ start: at, end: at, bytes }], appendTo: region, outcome: { appended_bytes: bytes.length, region } };
+      return { replacements, appendTo: region, outcome: { appended_bytes: bytes.length, region } };
     } });
     if (prepared) {
       if (mentionRange) prepared.mentionRange = mentionRange;
