@@ -91,7 +91,11 @@ export function parseUnifiedDiff(text: string): ParsedDiff {
     let bSeen = 0;
     while (i < lines.length) {
       const ln = lines[i];
-      if (ln.startsWith('@@') || ln.startsWith('---') || ln.startsWith('+++')) break;
+      if (ln.startsWith('@@')) break;
+      // A removed line whose text starts with `--` (a `---` rule or front-matter
+      // fence) reads `---...`, an added line starting with `++` reads `+++...`.
+      // They are file headers only once the header's line counts are met.
+      if ((ln.startsWith('---') || ln.startsWith('+++')) && aSeen >= oldCount && bSeen >= newCount) break;
       if (ln === '\\ No newline at end of file') {
         // Attribute to the previous body line — was it from a or b?
         if (body.length > 0) {
