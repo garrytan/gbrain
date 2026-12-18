@@ -522,3 +522,27 @@ describe('skillify scaffold in a harness folder', () => {
     expect(readFileSync(join(sd, 'race-skill', 'SKILL.md'), 'utf8')).toBe(first);
   });
 });
+
+describe('gbrain skills saves --refresh cursor validation', () => {
+  test('--refresh with malformed --after fails before observing edits', () => {
+    const b = box();
+    const env = { ...b.env, CLAUDE_CONFIG_DIR: join(b.home, '.claude') };
+    skill(join(b.home, '.claude', 'skills', 'weekly-report'), 'weekly-report');
+    const freshBad = cli(env, b.cwd, ['skills', 'saves', '--refresh', '--harness', 'claude-code', '--after', 'bogus', '--json']);
+    expect(freshBad.code).toBe(2);
+    expect(JSON.parse(freshBad.out)).toMatchObject({ code: 'skill_saves_cursor_invalid' });
+    expect(existsSync(join(b.gh, '.gbrain', 'skill-observe'))).toBe(false);
+    expect(cli(env, b.cwd, ['skills', 'saves', '--refresh', '--harness', 'claude-code', '--limit', '0', '--json']).code).toBe(0);
+    const statePath = join(b.gh, '.gbrain', 'skill-observe', 'state.json');
+    const beforeState = readFileSync(statePath, 'utf8');
+    skill(join(b.home, '.claude', 'skills', 'hand-edited'), 'hand-edited');
+    const bad = cli(env, b.cwd, ['skills', 'saves', '--refresh', '--harness', 'claude-code', '--after', 'v1.zz.1', '--json']);
+    expect(bad.code).toBe(2);
+    expect(JSON.parse(bad.out)).toMatchObject({ code: 'skill_saves_cursor_invalid' });
+    expect(readSaves({ env }).saves).toEqual([]);
+    expect(readFileSync(statePath, 'utf8')).toBe(beforeState);
+    const ok = cli(env, b.cwd, ['skills', 'saves', '--refresh', '--harness', 'claude-code', '--after', 'v1.0.0', '--json']);
+    expect(ok.code, ok.err).toBe(0);
+    expect(JSON.parse(ok.out).refresh.logged.map((l: { event: string; skill: string }) => [l.event, l.skill])).toEqual([['created', 'hand-edited']]);
+  });
+});

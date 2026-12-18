@@ -51,7 +51,9 @@ async function checkoutOf(engine: BrainEngine, sourceId: string): Promise<Checko
 function fileVerdict(checkout: Checkout, page: Mismatch): FileVerdict {
   if (!checkout) return 'no_checkout';
   const file = resolveSourceLocalFilePath(checkout.root, page.source_path, page.slug, checkout.mode) ?? join(checkout.root, page.source_path);
-  if (!existsSync(file) || !statSync(file).isFile() || statSync(file).size > FILE_MAX_BYTES) return 'file_missing';
+  const stat = statSync(file, { throwIfNoEntry: false });
+  if (!stat?.isFile()) return 'file_missing';
+  if (stat.size > FILE_MAX_BYTES) return 'not_read';
   return parseMarkdown(readFileSync(file, 'utf8'), page.source_path).slug === page.slug ? 'stamped' : 'unstamped';
 }
 
@@ -95,7 +97,7 @@ async function runSlugPathMismatch(ctx: DoctorContext): Promise<Check[]> {
     // #7145: a check stopped by its own bound did not see everything, so its health is unknown.
     if (truncated || files.not_read) {
       checks.push({ name: 'slug_path_mismatch', status: 'warn', details: { ...details, ...boundUnknownDetails(truncated ? 'rows' : 'files'), samples: samples(mismatches) },
-        message: `Unknown: the check reads at most ${SLUG_PATH_SCAN_LIMIT} candidate pages and ${SLUG_PATH_FILE_LIMIT} recorded files (no setting), and ${truncated ? 'more pages were' : `${files.not_read} file(s) were`} not checked. `
+        message: `Unknown: the check reads at most ${SLUG_PATH_SCAN_LIMIT} candidate pages and ${SLUG_PATH_FILE_LIMIT} recorded files up to ${FILE_MAX_BYTES} bytes each (no setting), and ${truncated ? 'more pages were' : `${files.not_read} file(s) were`} not checked. `
           + `None of the files read lacks its slug: line. Preview gbrain repair frontmatter --source <id> to check every file of a source.` });
       return checks;
     }

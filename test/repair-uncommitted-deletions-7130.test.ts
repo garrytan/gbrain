@@ -22,6 +22,7 @@ import { dirname, join } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { OperationError, type OperationContext } from '../src/core/ops/contract.ts';
 import { performManagedSync } from '../src/core/persistence/sync-run.ts';
+import { claimWorktree } from '../src/core/persistence/ownership.ts';
 import { submitPageMutation } from '../src/core/persistence/page-mutations.ts';
 import { declarePersistenceProtocol } from '../src/core/persistence/protocol.ts';
 import { resolveRepairScope, type RepairKind } from '../src/core/repair/core.ts';
@@ -29,7 +30,9 @@ import { EXPLICIT_REPAIR_REGISTRY, repairRunner } from '../src/core/repair/regis
 import { runRepairCommand } from '../src/commands/repair.ts';
 import { uncommittedSyncDeletionsEntry } from '../src/commands/doctor/checks/uncommitted-sync-deletions.ts';
 import { categorizeCheck } from '../src/core/doctor-categories.ts';
-import { scanUncommittedDeletions } from '../src/core/uncommitted-deletions.ts';
+import { DOCTOR_PATH_LIMIT, scanUncommittedDeletions } from '../src/core/uncommitted-deletions.ts';
+import { withCoordinatedWrite } from '../src/core/persistence/context.ts';
+import { TEST_WRITE_ATTRIBUTION } from './helpers/write-attribution.ts';
 import { _resetCliExitVerdictForTests, currentExitCode } from '../src/core/cli-force-exit.ts';
 import { managedBrain } from './helpers/managed-brain.ts';
 import { requirePostgresTestDatabase, testBackends } from './helpers/test-backends.ts';
@@ -193,6 +196,49 @@ for (const backend of testBackends()) describe(`[${backend}] #7130: restoring pa
     const preview = await repair(engine);
     expect(preview.listing!.find(entry => entry.item === 'default:notes/hand')?.class).toBe('excluded:deleted_by_other');
   }, { databaseUrl, setup }), 240_000);
+
+  test('doctor cannot clear an older sync deletion behind a clean window', () => managedBrain(async ({ engine }) => {
+    await engine.transaction(tx => withCoordinatedWrite(tx, ['default'], async () => {
+      await tx.executeRaw(`INSERT INTO pages (source_id, slug, type, title, source_path, deleted_at)
+        SELECT 'default', 'notes/row-' || n, 'note', 'Example',
+          CASE WHEN n=0 THEN 'notes/not-tracked.md' ELSE 'notes/a.md' END, now()
+        FROM generate_series(0, $1::int) n ORDER BY n`, [DOCTOR_PATH_LIMIT]);
+      await tx.executeRaw(`INSERT INTO op_checkpoints(op, fingerprint, completed_keys) SELECT 'sync-delete-tombstone', id::text,
+        jsonb_build_array(jsonb_build_object('page_id', id, 'slug', slug, 'deleted_at', deleted_at)) FROM pages WHERE slug='notes/row-0'`);
+    }, TEST_WRITE_ATTRIBUTION));
+    const check = await doctor(engine);
+    expect(check).toMatchObject({ status: 'warn', details: { count: 0, exact: false, health: 'unknown', truncated: true } });
+    const afterPage = check.details.by_source[0].next_after;
+    expect(afterPage).toBe(await pageId(engine, 'notes/row-1'));
+    expect(check.message).toContain(`gbrain repair uncommitted-deletions --source default --after ${afterPage}`);
+    expect(check.fix.argv).toEqual(['gbrain', 'repair', 'uncommitted-deletions', '--source', 'default', '--after', String(afterPage), '--json']);
+    expect((await repair(engine, { afterPage })).sample).toEqual(['default:notes/row-0']);
+  }, { databaseUrl, setup }), 120_000);
+
+  test('a later source without scan budget is skipped without Git and starts at the first page with Git', () => managedBrain(async ({ engine, root }) => {
+    const second = join(dirname(root), 'second');
+    await engine.transaction(tx => withCoordinatedWrite(tx, ['default', 'second'], async () => {
+      await tx.executeRaw(`INSERT INTO pages (source_id, slug, type, title, source_path, deleted_at)
+        SELECT 'default', 'notes/row-' || n, 'note', 'Example', 'notes/a.md', now() FROM generate_series(1, $1::int) n`, [DOCTOR_PATH_LIMIT]);
+      await tx.executeRaw(`INSERT INTO pages (source_id, slug, type, title, source_path, deleted_at)
+        VALUES ('second','notes/draft','note','Draft','notes/draft.md',now())`);
+      await tx.executeRaw(`INSERT INTO op_checkpoints(op, fingerprint, completed_keys) SELECT 'sync-delete-tombstone', id::text,
+        jsonb_build_array(jsonb_build_object('page_id', id, 'slug', slug, 'deleted_at', deleted_at)) FROM pages WHERE source_id='second'`);
+    }, TEST_WRITE_ATTRIBUTION));
+    expect(await doctor(engine)).toMatchObject({ status: 'ok', details: { exact: true } });
+    setup({ root: second });
+    const check = await doctor(engine);
+    expect(check.status).toBe('warn');
+    expect(check.fix.argv).toEqual(['gbrain', 'repair', 'uncommitted-deletions', '--source', 'second', '--json']);
+    const preview = JSON.parse(await capture(() => runRepairCommand(engine, check.fix.argv.slice(2))));
+    expect(preview.results[0].sample).toEqual(['second:notes/draft']);
+  }, { databaseUrl, setup: async ({ engine, root }) => {
+    setup({ root });
+    const second = join(dirname(root), 'second');
+    mkdirSync(second);
+    await engine.executeRaw("INSERT INTO sources(id,name,local_path) VALUES ('second','second',$1)", [second]);
+    await claimWorktree(engine, 'second', second);
+  } }), 120_000);
 
   test('a bounded scan continues below next_after; --after previews and applies the next window under its own hash', () => managedBrain(async ({ engine, ctx, root }) => {
     await hitBrain(engine, ctx, root);

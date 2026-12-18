@@ -102,6 +102,20 @@ describe('CLI parsing', () => {
 describe('filter hint', () => {
   const hint = (notices: Notice[]) => notices.find(n => n.code === 'search_filter_hint');
 
+  test('only whole type names count inside underscore-separated search terms', async () => {
+    const suggest = async (query: string) => (await filterHint({
+      op: 'query', query, rows: [], packTypes: ['event', 'log', 'event_log', 'office-hours'],
+      hasPages: async () => true, filtered: { types: false, dates: false },
+    }))?.dedupe_key;
+    expect(await suggest('system_EVENT_LOG_id')).toBeUndefined();
+    expect(await suggest('`event_log`')).toBe('types:event_log');
+    expect(await suggest('EVENT_LOGS')).toBe('types:event_log');
+    expect(await suggest('event_id, logs')).toBe('types:log');
+    expect(await suggest('office_hours')).toBe('types:office-hours');
+    expect(await suggest('office hours')).toBe('types:office-hours');
+    expect(await suggest('event_type last month')).toBe('dates');
+  });
+
   test('a query naming a page type gets one hint naming types, and the same results', async () => {
     const hinted = await run('search', { query: `${TERM} meetings` }, true);
     const h = hint(hinted.notices);

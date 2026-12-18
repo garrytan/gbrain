@@ -51,7 +51,11 @@ const run_onboard: Operation = {
   mutating: true,
   scope: 'admin',
   handler: async (ctx, p) => {
-    const mode = (typeof p.mode === 'string' ? p.mode : 'check') as 'check' | 'auto' | 'auto-with-prompt';
+    const mode = typeof p.mode === 'string' ? p.mode : 'check';
+    if (mode !== 'check' && mode !== 'auto' && mode !== 'auto-with-prompt') {
+      throw invalidParam(ctx, 'run_onboard', 'mode', 'Unknown onboarding mode. Choose check, auto or auto-with-prompt.',
+        { choices: ['check', 'auto', 'auto-with-prompt'], example: 'check' });
+    }
     const targetScore = typeof p.target_score === 'number' ? p.target_score : 90;
     const maxUsd = typeof p.max_usd === 'number' ? p.max_usd : undefined;
 

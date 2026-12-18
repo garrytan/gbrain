@@ -128,8 +128,7 @@ function positiveInt(ctx: OperationContext, value: unknown, param: 'fact' | 'tak
   return n;
 }
 
-function attributionCall(slug: string, row: { fact?: number; take?: number; timeline?: number }) {
-  const [key, id] = Object.entries(row).find(([, v]) => v !== undefined) as ['fact' | 'take' | 'timeline', number];
+function attributionCall(slug: string, key: 'fact' | 'take' | 'timeline', id: number) {
   return readFix(`Attributes the ${key} you named on its own.`, {
     argv: ['gbrain', 'attribution', slug, `--${key}`, String(id)],
     mcp: { tool: 'get_write_attribution', arguments: { slug, [key]: id } },
@@ -162,10 +161,13 @@ const get_write_attribution: Operation = {
     const fact = positiveInt(ctx, p.fact, 'fact');
     const take = positiveInt(ctx, p.take, 'take');
     const timeline = positiveInt(ctx, p.timeline, 'timeline');
-    if ([fact, take, timeline].filter(v => v !== undefined).length > 1) {
+    const ids = { fact, take, timeline };
+    if (Object.values(ids).filter(v => v !== undefined).length > 1) {
+      const first = Object.keys(p).find((key): key is keyof typeof ids =>
+        (key === 'fact' || key === 'take' || key === 'timeline') && ids[key] !== undefined);
       throw opError('invalid_params', `Pass at most one of ${paramName(ctx, 'fact')}, ${paramName(ctx, 'take')} or ${paramName(ctx, 'timeline')}.`,
         'Make one call per row; fix attributes the first row you named.',
-        { docs: DOCS, ...(SLUG.test(slug) ? { fix: attributionCall(slug, { fact, take, timeline }) } : {}) });
+        { docs: DOCS, ...(first && SLUG.test(slug) ? { fix: attributionCall(slug, first, ids[first]!) } : {}) });
     }
     const policy = await readPolicyOpts(ctx);
     const page = await ctx.engine.getPage(slug, policy);
@@ -184,7 +186,7 @@ const get_write_attribution: Operation = {
     let created: StoredAttribution;
     let last: StoredAttribution;
     let trust: StoredTrust = { trust_tier: live?.trust_tier ?? null, write_origin: live?.write_origin ?? null };
-    const row = rowTarget(ctx, page.id, page.slug, sourceId, { fact, take, timeline }, policy.excludePrivate === true);
+    const row = rowTarget(ctx, page.id, page.slug, sourceId, ids, policy.excludePrivate === true);
     if (row) {
       const [found] = await ctx.engine.executeRaw<{ id: number; w_req: string | null; w_kind: string | null; w_id: string | null; created_at: Date | string | null;
         l_req: string | null; l_kind: string | null; l_id: string | null; last_written_at: Date | string | null } & StoredTrust>(row.sql, row.params);

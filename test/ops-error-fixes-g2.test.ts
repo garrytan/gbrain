@@ -11,6 +11,7 @@ import { resetPgliteState } from './helpers/reset-pglite.ts';
 import { operations, type OperationContext } from '../src/core/operations.ts';
 import { toAgentError, type Transport } from '../src/core/agent-output.ts';
 import { MinionQueue } from '../src/core/minions/queue.ts';
+import { parseOpArgs } from '../src/cli/main.ts';
 
 const op = (name: string) => operations.find(o => o.name === name)!;
 
@@ -173,6 +174,15 @@ describe('extraction_review', () => {
 });
 
 describe('get_write_attribution', () => {
+  test('retry uses the first supplied row even when it comes last in the schema', async () => {
+    const name = 'get_write_attribution';
+    const params = parseOpArgs(op(name), ['notes/x', '--versions', '--timeline=18', '--take', '4']);
+    const cli = await envelopeOf(name, ctx('cli'), params);
+    expect(cli.fix?.argv).toEqual(['gbrain', 'attribution', 'notes/x', '--timeline', '18']);
+    const mcp = await envelopeOf(name, ctx('http'), { slug: 'notes/x', timeline: null, take: 4, fact: 2 }, [name]);
+    expect(mcp.fix?.mcp?.arguments).toEqual({ slug: 'notes/x', take: 4 });
+  });
+
   test('two row selectors render per surface and the fix attributes the first one', async () => {
     const mcp = await envelopeOf('get_write_attribution', ctx('http'), { slug: 'notes/x', take: 2, timeline: 3 }, ['get_write_attribution']);
     expect(mcp.message).toBe('Pass at most one of fact, take or timeline.');

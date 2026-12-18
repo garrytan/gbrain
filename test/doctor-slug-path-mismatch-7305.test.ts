@@ -72,6 +72,21 @@ for (const backend of testBackends()) describe(`[${backend}] #7305 doctor slug_p
     expect(check.details).toMatchObject({ count: 1, files: { stamped: 1, unstamped: 0 } });
   });
 
+  test('a slug stamp at the size limit is checked, one byte past it is unread, not missing', async () => {
+    const id = 'source-limit';
+    const root = await source(id);
+    await page(id, root, 'notes/large--file', 'stamped');
+    await page(id, root, 'notes/missing--file', null);
+    const path = join(root, 'notes/large--file.md');
+    const body = readFileSync(path, 'utf8').padEnd(1 << 20, 'a');
+    writeFileSync(path, body);
+    expect(await run(id)).toMatchObject({ status: 'ok', details: { files: { stamped: 1, file_missing: 1 } } });
+    writeFileSync(path, body + 'a');
+    expect(await run(id)).toMatchObject({ status: 'warn', details: {
+      health: 'unknown', exact: false, files: { stamped: 0, file_missing: 1, not_read: 1 },
+    } });
+  });
+
   test('a hyphen-run page whose file lacks the stamp warns with a bounded sample and the read-only repair preview; nothing is written', async () => {
     const root = await source('source-a');
     for (let i = 0; i < 7; i++) await page('source-a', root, `notes/x-${i}---example-`, 'unstamped');
