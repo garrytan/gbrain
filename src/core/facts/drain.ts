@@ -40,6 +40,10 @@ export const FACTS_DRAIN_WALL_MS = 5 * 60_000;
 /** Tokens the extractor adds around the page text (system prompt + framing). */
 const PROMPT_OVERHEAD_TOKENS = 1_500;
 const RUN_HISTORY = 20;
+const DAILY_BUDGET_WINDOW_MS = 24 * 3600_000;
+const STATE_RETENTION_MS = 48 * 3600_000;
+const MAX_SPENDING_RUN_HISTORY = 200;
+const SPEND_BUCKET_MS = 5 * 60_000;
 
 export interface FactsDrainSettings {
   enabled: boolean;
@@ -96,26 +100,142 @@ export interface FactsDrainRunRecord {
   error?: { code: string; reason: string; message: string; fix?: Action };
 }
 
-interface FactsDrainState { version: 1; runs: FactsDrainRunRecord[]; first_run_reported_at?: string }
+export interface FactsDrainSpendBucket {
+  /** Bucket end epoch ms (ceiled to SPEND_BUCKET_MS) so rolled-up spend never expires early. */
+  at: number;
+  usd: number;
+}
+
+export interface FactsDrainState {
+  version: 1;
+  runs: FactsDrainRunRecord[];
+  spend_buckets?: FactsDrainSpendBucket[];
+  first_run_reported_at?: string;
+}
+
+function isCoalescableZeroSpendDeferral(r: FactsDrainRunRecord): boolean {
+  return r.finished_at !== null
+    && r.outcome !== 'running'
+    && FACTS_DRAIN_DEFERRALS.has(r.outcome)
+    && !(r.spent_usd > 0)
+    && r.completed === 0
+    && r.failed === 0
+    && r.unpriced_calls === 0;
+}
+
+function isActiveDailySpend(r: FactsDrainRunRecord, now: number): boolean {
+  const ts = Date.parse(r.started_at);
+  return Number.isFinite(ts) && Number.isFinite(r.spent_usd) && r.spent_usd > 0 && now - ts < DAILY_BUDGET_WINDOW_MS;
+}
 
 export async function readFactsDrainState(engine: BrainEngine): Promise<FactsDrainState> {
   try {
     const raw = await engine.getConfig(FACTS_DRAIN_STATE_KEY);
     const parsed = raw ? JSON.parse(raw) as Partial<FactsDrainState> : null;
-    if (parsed && Array.isArray(parsed.runs)) return { version: 1, runs: parsed.runs, first_run_reported_at: parsed.first_run_reported_at };
+    if (parsed && Array.isArray(parsed.runs)) {
+      const spend_buckets = Array.isArray(parsed.spend_buckets)
+        ? parsed.spend_buckets.filter(
+            (b): b is FactsDrainSpendBucket =>
+              b !== null && typeof b === 'object'
+              && typeof b.at === 'number' && Number.isFinite(b.at)
+              && typeof b.usd === 'number' && Number.isFinite(b.usd) && b.usd > 0,
+          )
+        : undefined;
+      return {
+        version: 1,
+        runs: parsed.runs,
+        ...(spend_buckets && spend_buckets.length > 0 ? { spend_buckets } : {}),
+        first_run_reported_at: parsed.first_run_reported_at,
+      };
+    }
   } catch { /* unreadable state starts fresh */ }
   return { version: 1, runs: [] };
 }
 
-async function writeFactsDrainState(engine: BrainEngine, state: FactsDrainState): Promise<void> {
-  const cutoff = Date.now() - 48 * 3600_000;
-  const runs = state.runs.filter((r, i) => i === state.runs.length - 1 || Date.parse(r.started_at) >= cutoff).slice(-RUN_HISTORY);
-  await engine.setConfig(FACTS_DRAIN_STATE_KEY, JSON.stringify({ ...state, runs }));
+export function compactFactsDrainState(state: FactsDrainState, now = Date.now()): FactsDrainState {
+  const retentionCutoff = now - STATE_RETENTION_MS;
+  const bucketMap = new Map<number, number>();
+  for (const b of state.spend_buckets ?? []) {
+    if (Number.isFinite(b.at) && Number.isFinite(b.usd) && b.usd > 0 && now - b.at < DAILY_BUDGET_WINDOW_MS) {
+      bucketMap.set(b.at, (bucketMap.get(b.at) ?? 0) + b.usd);
+    }
+  }
+
+  const retained = state.runs.filter((r, i) => {
+    if (i === state.runs.length - 1) return true;
+    const ts = Date.parse(r.started_at);
+    return Number.isFinite(ts) && ts >= retentionCutoff;
+  });
+
+  const coalesced: FactsDrainRunRecord[] = [];
+  for (const cur of retained) {
+    const prev = coalesced[coalesced.length - 1];
+    if (
+      prev
+      && isCoalescableZeroSpendDeferral(prev)
+      && isCoalescableZeroSpendDeferral(cur)
+      && prev.owner === cur.owner
+      && prev.outcome === cur.outcome
+      && prev.model === cur.model
+      && prev.error?.reason === cur.error?.reason
+    ) {
+      coalesced[coalesced.length - 1] = cur;
+    } else {
+      coalesced.push(cur);
+    }
+  }
+
+  const spendingIndices: number[] = [];
+  const otherIndices: number[] = [];
+  for (let i = 0; i < coalesced.length; i++) {
+    if (isActiveDailySpend(coalesced[i], now)) spendingIndices.push(i);
+    else otherIndices.push(i);
+  }
+
+  const keptOther = new Set(otherIndices.slice(-RUN_HISTORY));
+  const keepSpendingStart = Math.max(0, spendingIndices.length - MAX_SPENDING_RUN_HISTORY);
+  const keptSpending = new Set(spendingIndices.slice(keepSpendingStart));
+  for (let k = 0; k < keepSpendingStart; k++) {
+    const r = coalesced[spendingIndices[k]];
+    const ts = Date.parse(r.started_at);
+    const bucketAt = Math.ceil(ts / SPEND_BUCKET_MS) * SPEND_BUCKET_MS;
+    if (now - bucketAt < DAILY_BUDGET_WINDOW_MS) {
+      bucketMap.set(bucketAt, (bucketMap.get(bucketAt) ?? 0) + r.spent_usd);
+    }
+  }
+
+  const runs = coalesced.filter((_, i) => keptSpending.has(i) || keptOther.has(i));
+  const spend_buckets = [...bucketMap.entries()]
+    .sort((a, b) => a[0] - b[0])
+    .map(([at, usd]) => ({ at, usd }));
+
+  return {
+    version: 1,
+    runs,
+    ...(spend_buckets.length > 0 ? { spend_buckets } : {}),
+    ...(state.first_run_reported_at !== undefined ? { first_run_reported_at: state.first_run_reported_at } : {}),
+  };
+}
+
+export async function writeFactsDrainState(engine: BrainEngine, state: FactsDrainState, now = Date.now()): Promise<void> {
+  await engine.setConfig(FACTS_DRAIN_STATE_KEY, JSON.stringify(compactFactsDrainState(state, now)));
 }
 
 /** Priced spend of drain runs that started in the last 24 hours. */
 export function dailySpentUsd(state: FactsDrainState, now = Date.now()): number {
-  return state.runs.filter(r => now - Date.parse(r.started_at) < 24 * 3600_000).reduce((sum, r) => sum + (r.spent_usd || 0), 0);
+  let total = 0;
+  for (const r of state.runs) {
+    const ts = Date.parse(r.started_at);
+    if (Number.isFinite(ts) && Number.isFinite(r.spent_usd) && r.spent_usd > 0 && now - ts < DAILY_BUDGET_WINDOW_MS) {
+      total += r.spent_usd;
+    }
+  }
+  for (const b of state.spend_buckets ?? []) {
+    if (Number.isFinite(b.at) && Number.isFinite(b.usd) && b.usd > 0 && now - b.at < DAILY_BUDGET_WINDOW_MS) {
+      total += b.usd;
+    }
+  }
+  return total;
 }
 
 export interface FactsDrainBacklog { waiting: number; delayed: number; active: number }
