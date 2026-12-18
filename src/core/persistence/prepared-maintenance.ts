@@ -94,7 +94,7 @@ export async function maintenanceCallerPreflight(engine: BrainEngine, sourceId: 
 }
 
 export async function maintenancePreflight(engine: BrainEngine, sourceId: string, root?: string,
-  opts: { deadlineAtMs?: number | null } = {}): Promise<MaintenanceAuthority | null> {
+  opts: { deadlineAtMs?: number | null; requireOwner?: boolean } = {}): Promise<MaintenanceAuthority | null> {
   if (!await managedPersistenceEnabled(engine)) return null;
   assertPersistenceAccepting(engine);
   const job = currentSubmissionAuthority();
@@ -114,15 +114,15 @@ export async function maintenancePreflight(engine: BrainEngine, sourceId: string
     `The CLI writer registration is limited to slug prefixes, but maintenance on '${sourceId}' writes anywhere in the source. Review the grant with the command in fix; widening it is the user's decision.`,
     { fix: readFix('Shows the CLI writer registration and its source, operation and slug-prefix grant.', { argv: ['gbrain', 'auth', 'local-writer', 'list', '--json'] }) });
   const binding = await getWorktreeBinding(engine, sourceId);
+  const writeThrough = !/^(false|0|off|no)$/i.test(await engine.getConfig('sync.write_through') ?? 'true');
   // An unbound Google or GitHub source publishes database-only, exactly as its own connector sync does
   // (its local_path is the connector's state directory, not a canonical checkout).
-  if (!binding && isConnectorSourceKind(source.kind)) {
+  if (!binding && isConnectorSourceKind(source.kind) && !(writeThrough && opts.requireOwner)) {
     writer.databaseOnlyReason = 'connector_database';
     return { writer, binding: null, wait: new MaintenanceWriteWait(opts.deadlineAtMs) };
   }
-  const writeThrough = !/^(false|0|off|no)$/i.test(await engine.getConfig('sync.write_through') ?? 'true');
   const configuredRoot = source.local_path || (sourceId === 'default' ? await engine.getConfig('sync.repo_path') : null);
-  if (writeThrough && (root || configuredRoot || binding)) {
+  if (writeThrough && (opts.requireOwner || configuredRoot || binding)) {
     const hostId = hostIdFor(engine);
     const owner = checkOwner(binding, source.incarnation, hostId);
     if (owner.reason) throw ownerUnavailableError({ sourceId, reason: owner.reason, binding, incarnation: source.incarnation, hostId, remote: false, work: 'maintenance' });
@@ -155,9 +155,14 @@ async function validateMaintenance(engine: BrainEngine, authority: MaintenanceAu
       `Source '${authority.writer.sourceId}' was archived or replaced after maintenance started, so nothing more was submitted for it. Check it with the command in fix, then run the maintenance command again so it preflights the current source.`,
       { fix: readFix('Lists registered sources, archived ones included.', { argv: ['gbrain', 'sources', 'list', '--json'] }) });
   }
-  // A connector preflighted as unbound publishes database-only; one claimed since then must use its owner.
-  if (authority.writer.databaseOnlyReason === 'connector_database' && await getWorktreeBinding(engine, authority.writer.sourceId)) {
-    throw opError('source_changed', 'The connector source gained a canonical owner after maintenance preflight.', 'Rerun the maintenance command.');
+  // A source preflighted as unbound publishes database-only; one claimed since then must use its owner.
+  if ((authority.writer.databaseOnlyReason === 'connector_database' || authority.writer.databaseOnlyReason === 'no_repo_configured')
+    && await getWorktreeBinding(engine, authority.writer.sourceId, null)) {
+    throw opError('source_changed',
+      authority.writer.databaseOnlyReason === 'connector_database'
+        ? 'The connector source gained a canonical owner after maintenance preflight.'
+        : 'The source gained a canonical owner after maintenance preflight.',
+      'Rerun the maintenance command.');
   }
   await authorizeWrite(engine, authority.writer, 'submit_job', slug);
   await authorizePageVisibility(engine, authority.writer, slug);
@@ -724,7 +729,19 @@ async function prepareFactFenceAdoption(unbounded: BrainEngine, row: WriteReques
  * files a `lower_page` proposal the owner sees in `gbrain trust review`.
  */
 export async function prepareMaintenanceMutation(engine: BrainEngine, row: WriteRequest, config: GBrainConfig, clock?: ClaimPhaseClock): Promise<PreparedMutation> {
-  const prepared = await prepareMaintenanceKind(engine, row, config, clock);
+  const preparedKind = await prepareMaintenanceKind(engine, row, config, clock);
+  const recheckUnbound = !row.worktree_id
+    && (row.authority.databaseOnlyReason === 'connector_database' || row.authority.databaseOnlyReason === 'no_repo_configured');
+  const prepared: PreparedMutation = recheckUnbound ? { ...preparedKind, validate: async tx => {
+    await preparedKind.validate?.(tx);
+    if (await getWorktreeBinding(tx, row.source_id, null)) {
+      throw opError('source_changed',
+        row.authority.databaseOnlyReason === 'connector_database'
+          ? 'The connector source gained a canonical owner after maintenance preflight.'
+          : 'The source gained a canonical owner after maintenance preflight.',
+        'Rerun the maintenance command.');
+    }
+  } } : preparedKind;
   const trust = derivationWriteTrust(row.intent);
   if (!trust) return prepared;
   const declaration = readDerivationDeclaration(row.intent?.derivation);
