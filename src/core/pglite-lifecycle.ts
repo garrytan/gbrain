@@ -179,8 +179,9 @@ export async function runPgliteReconnectRetainingLock<TLock>(
       ]);
     } catch (error) {
       if (timedOut) {
+        // #12277: only disconnect() awaits this, so a failed late release is best effort here as there; it must not reject.
         const cleanup = closePromise.then(
-          async (settledLock) => { if (!ops.isPoisoned()) await ops.releaseLock(settledLock); },
+          async (settledLock) => { if (!ops.isPoisoned()) await ops.releaseLock(settledLock).catch(() => { /* best-effort lock cleanup */ }); },
           () => { /* failed close already poisoned the engine and retained ownership */ },
         ).finally(() => { if (state.pendingRelease === cleanup) state.pendingRelease = null; });
         state.pendingRelease = cleanup;
