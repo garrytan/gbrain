@@ -529,15 +529,10 @@ export async function resolveEntitiesToPointers(
 
   const trust = await gatePointerCandidates(engine, resolved, opts); // #5575 gate; then pointers by confidence, suppression + cap
   const suppression = opts.suppression ?? 'slug-and-title';
-  const pointers: ReflexPointer[] = [];
+  const selected: Array<{ row: PageRow; slug: string; source_id: string; arm: ReflexPointer['arm']; matchedNorm?: string }> = [];
   for (const { slug, source_id, arm, matchedNorm } of await preferEntityTitleMatches(engine, resolved, m => rowByKey.get(keyOf(m.source_id, m.slug)), m => trust.has(pageKey(m)), slugToNorm)) {
     const row = rowByKey.get(keyOf(source_id, slug));
     if (!row || !trust.has(pageKey({ source_id, slug }))) continue;
-    // Suppression: already present in PRIOR context. The current turn is
-    // deliberately excluded from priorContextText. Under windowing
-    // ('slug-only', codex D7) only the slug counts — a slug appears in prior
-    // context only when a pointer/page was actually surfaced there, while a
-    // title appears on any bare mention.
     if (priorLc) {
       if (priorLc.includes(slug.toLowerCase())) continue;
       if (suppression === 'slug-and-title') {
@@ -545,13 +540,16 @@ export async function resolveEntitiesToPointers(
         if (titleLc && wholeWordIncludes(priorLc, titleLc)) continue;
       }
     }
-    const display = displayForRow(row, displayByNorm);
-    const synopsis = safeSynopsis((await overlaidBoundedRows(engine, [row]))[0]!);
-    pointers.push({ display, slug, source_id, synopsis, arm, confidence: ARM_CONFIDENCE[arm], matchedNorm, ...trust.get(pageKey({ source_id, slug })) });
-    if (pointers.length >= maxPointers) break;
+    selected.push({ row, slug, source_id, arm, matchedNorm });
+    if (selected.length >= maxPointers) break;
   }
-
-  if (!pointers.length) return null;
+  if (!selected.length) return null;
+  const overlaid = await overlaidBoundedRows(engine, selected.map((s) => s.row));
+  const pointers: ReflexPointer[] = selected.map((s, i) => ({
+    display: displayForRow(s.row, displayByNorm), slug: s.slug, source_id: s.source_id,
+    synopsis: safeSynopsis(overlaid[i]!), arm: s.arm, confidence: ARM_CONFIDENCE[s.arm], matchedNorm: s.matchedNorm,
+    ...trust.get(pageKey({ source_id: s.source_id, slug: s.slug })),
+  }));
   return { pointers, text: renderPointerBlock(pointers) };
 }
 
