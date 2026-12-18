@@ -1,9 +1,12 @@
 /**
- * Authenticated Level 1 Scoped Grant Admin Plane for `gbrain serve --http`
- * (MR-279104 M1B PR 1/2 / GST-6802):
+ * Authenticated Level 1 Scoped Grant & Handoff Admin Plane for `gbrain serve --http`
+ * (MR-279104 M1B / GST-6802):
  *   POST/GET              /admin/grants
  *   GET/DELETE            /admin/grants/:grantId
  *   POST                  /admin/grants/:grantId/revoke
+ *   POST/GET              /admin/handoff
+ *   GET/DELETE            /admin/handoff/:handoffId
+ *   POST                  /admin/handoff/:handoffId/revoke
  *
  * Auth accepts EITHER an active owner cookie session (`gbrain_admin`, with
  * same-origin CSRF enforcement on state-changing methods) OR a dedicated
@@ -35,14 +38,19 @@ import {
 } from '../mcp/scope-http-helpers.ts';
 import type { RelayAuditSink } from '../mcp/audit-receipts.ts';
 import {
+  assertDistinctPeers,
   clampListLimit,
   encodeRelayCursor,
   RELAY_L1_MAX_SOURCES_PER_GRANT,
   RelayStoreError,
+  validateOptionalSafeIdentifier,
   type RelayStoreErrorCode,
 } from '../mcp/relay-store-schema.ts';
 import type {
+  CreateRelayHandoffInput,
   IssueRelayGrantInput,
+  RelayHandoffStatus,
+  RelayHandoffSummary,
   RelayStore,
 } from '../mcp/relay-store.ts';
 import type { ServeHttpContext } from './serve-http.ts';
@@ -52,6 +60,7 @@ const QUERY_TOKEN_KEYS = new Set([
 ]);
 const SAFE_HTTP_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
 const SAFE_METHOD_RE = /^[A-Z]{1,16}$/;
+const ALLOWED_HANDOFF_STATUSES = new Set<RelayHandoffStatus>(['active', 'completed', 'revoked', 'expired']);
 
 export type RelayAdminTokenResolution =
   | { kind: 'unset' }
@@ -495,7 +504,152 @@ function declaredSourcesFromBody(body: Record<string, unknown>): string[] {
   return [];
 }
 
-/** Mount Level 1 /admin/grants routes (before mountSpa). */
+function safeOptionalId(raw: unknown, field: string): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  try {
+    return validateOptionalSafeIdentifier(raw, field);
+  } catch {
+    return undefined;
+  }
+}
+
+function mountRelayHandoffAdmin(app: Express, ctx: ServeHttpContext): void {
+  const { adminLimits, requireRelayAdmin } = ctx;
+
+  app.post('/admin/handoff', adminLimits.failures, requireRelayAdmin, async (req: Request, res: Response) => {
+    const store = requireConfiguredRelayStore(ctx, res);
+    if (!store) return;
+    const body = await readBoundedJsonObject(req, res);
+    if (!body) return;
+    try {
+      try {
+        assertDistinctPeers(body.sender_agent_id, body.recipient_agent_id);
+      } catch (peerErr) {
+        if (peerErr instanceof RelayStoreError && peerErr.code === 'SELF_PEER_FORBIDDEN') {
+          const safeFrom = safeOptionalId(body.from_grant_id, 'from_grant_id');
+          const safeTo = safeOptionalId(body.to_grant_id, 'to_grant_id');
+          store.recordDistinctPeerViolation({
+            namespace_id: safeOptionalId(body.namespace_id, 'namespace_id') ?? 'unknown',
+            sender_agent_id: safeOptionalId(body.sender_agent_id, 'sender_agent_id') ?? 'unknown',
+            recipient_agent_id: safeOptionalId(body.recipient_agent_id, 'recipient_agent_id') ?? 'unknown',
+            grant_id: safeFrom ?? safeTo ?? 'admin',
+            run_id: safeOptionalId(body.run_id, 'run_id'),
+            assignment_id: safeOptionalId(body.assignment_id, 'assignment_id'),
+            worker_id: safeOptionalId(body.worker_id, 'worker_id'),
+            thread_id: safeOptionalId(body.thread_id, 'thread_id'),
+            tool: 'http:POST /admin/handoff',
+          });
+        }
+        throw peerErr;
+      }
+      const result = store.createHandoff(body as unknown as CreateRelayHandoffInput);
+      sendRelayJson(res, result.idempotent_replay ? 200 : 201, {
+        handoff: result.handoff,
+        revoked_from_grant: result.revoked_from_grant,
+        reclaimed_asks: result.reclaimed_asks,
+        idempotent_replay: result.idempotent_replay,
+      });
+    } catch (err) {
+      sendRelayError(res, err);
+    }
+  });
+
+  app.get('/admin/handoff', adminLimits.failures, requireRelayAdmin, (req: Request, res: Response) => {
+    const store = requireConfiguredRelayStore(ctx, res);
+    if (!store) return;
+    try {
+      const limit = clampListLimit(queryStringParam(req, 'limit'));
+      const rawStatus = queryStringParam(req, 'status');
+      if (rawStatus !== undefined && !ALLOWED_HANDOFF_STATUSES.has(rawStatus as RelayHandoffStatus)) {
+        throw new RelayStoreError('INVALID_INPUT', 'Invalid handoff status filter.');
+      }
+      const page = store.listHandoffsPage({
+        namespace_id: queryStringParam(req, 'namespace_id'),
+        thread_id: queryStringParam(req, 'thread_id'),
+        run_id: queryStringParam(req, 'run_id'),
+        status: rawStatus as RelayHandoffStatus | undefined,
+        cursor: queryStringParam(req, 'cursor'),
+        limit,
+      });
+      let summaries: RelayHandoffSummary[] = page.handoffs.map(({ checkpoint, ...rest }) => ({
+        ...rest,
+        has_checkpoint: checkpoint !== null,
+      }));
+      let hasMore = page.has_more;
+      let nextCursor = page.next_cursor;
+      const buildPayload = () => ({
+        handoffs: summaries,
+        count: summaries.length,
+        limit,
+        has_more: hasMore,
+        next_cursor: nextCursor,
+      });
+      while (summaries.length > 1 && Buffer.byteLength(JSON.stringify(buildPayload()), 'utf8') > SCOPED_MAX_HTTP_BODY_BYTES) {
+        summaries = summaries.slice(0, summaries.length - 1);
+        hasMore = true;
+        const last = summaries[summaries.length - 1]!;
+        nextCursor = encodeRelayCursor(last.created_at_ms, last.handoff_id);
+      }
+      sendRelayJson(res, 200, buildPayload());
+    } catch (err) {
+      sendRelayError(res, err);
+    }
+  });
+
+  app.get('/admin/handoff/:handoffId', adminLimits.failures, requireRelayAdmin, (req: Request, res: Response) => {
+    const store = requireConfiguredRelayStore(ctx, res);
+    if (!store) return;
+    try {
+      const handoff = store.getHandoff(String(req.params.handoffId ?? ''));
+      if (!handoff) {
+        sendRelayError(res, new RelayStoreError('NOT_FOUND', 'Handoff not found.'));
+        return;
+      }
+      const thread = store.getThreadState(handoff.namespace_id, handoff.thread_id);
+      sendRelayJson(res, 200, {
+        handoff,
+        current_policy_epoch: thread?.policy_epoch ?? handoff.policy_epoch,
+      });
+    } catch (err) {
+      sendRelayError(res, err);
+    }
+  });
+
+  app.post('/admin/handoff/:handoffId/revoke', adminLimits.failures, requireRelayAdmin, async (req: Request, res: Response) => {
+    const store = requireConfiguredRelayStore(ctx, res);
+    if (!store) return;
+    const body = await readBoundedJsonObject(req, res, { allowEmpty: true });
+    if (!body) return;
+    try {
+      if (body.reason !== undefined && typeof body.reason !== 'string') {
+        throw new RelayStoreError('INVALID_INPUT', 'reason must be a string.');
+      }
+      if (body.revoke_to_grant !== undefined && typeof body.revoke_to_grant !== 'boolean') {
+        throw new RelayStoreError('INVALID_INPUT', 'revoke_to_grant must be a boolean.');
+      }
+      const result = store.revokeHandoff(String(req.params.handoffId ?? ''), {
+        revokeToGrant: body.revoke_to_grant === true,
+        ...(body.reason !== undefined ? { reason: body.reason } : {}),
+      });
+      sendRelayJson(res, 200, result as unknown as Record<string, unknown>);
+    } catch (err) {
+      sendRelayError(res, err);
+    }
+  });
+
+  app.delete('/admin/handoff/:handoffId', adminLimits.failures, requireRelayAdmin, (req: Request, res: Response) => {
+    const store = requireConfiguredRelayStore(ctx, res);
+    if (!store) return;
+    try {
+      const result = store.revokeHandoff(String(req.params.handoffId ?? ''));
+      sendRelayJson(res, 200, result as unknown as Record<string, unknown>);
+    } catch (err) {
+      sendRelayError(res, err);
+    }
+  });
+}
+
+/** Mount Level 1 /admin/grants and /admin/handoff routes (before mountSpa). */
 export function mountRelayAdmin(app: Express, ctx: ServeHttpContext): void {
   const { adminLimits, requireRelayAdmin } = ctx;
 
@@ -630,4 +784,6 @@ export function mountRelayAdmin(app: Express, ctx: ServeHttpContext): void {
       sendRelayError(res, err);
     }
   });
+
+  mountRelayHandoffAdmin(app, ctx);
 }
