@@ -39,7 +39,7 @@ import type { PreparedMutation } from '../persistence/coordinator.ts';
 import type { WriteRequest } from '../persistence/model.ts';
 import type { WriteReceipt } from '../persistence/types.ts';
 import { cliRenderContext } from '../agent-output.ts';
-import { currentCliWriteWait, pollCommand } from '../persistence/write-wait.ts';
+import { pollCommand } from '../persistence/write-wait.ts';
 import { noteBelief } from '../belief/ledger.ts';
 import { beliefStreamSlugs, lockedBeliefBatch } from '../belief/writers.ts';
 import { fileBodyMatchesStored, fileDatabaseDriftToken, mirrorFileBody, readStoredBody, type StoredBody } from './file-body-guard.ts';
@@ -507,12 +507,12 @@ async function submitManaged(engine: BrainEngine, proposal: PairProposal, action
   const writeThrough = !/^(false|0|off|no)$/i.test(await engine.getConfig('sync.write_through') ?? 'true');
   const binding = snapshot && writeThrough ? await getWorktreeBinding(engine, sourceId) : null;
   if (!writeThrough) authority.databaseOnlyReason = 'disabled_by_config';
+  const writeWaitMs = opts?.writeWaitMs ?? 30_000;
   const intent = { proposal_id: proposal.id, action, ...(store === DECIDE_PROPOSAL_STORE ? {} : { store: store.name }) };
   const row = await admitWrite(engine, {
     principal, operation: DECIDE_PROPOSAL_OPERATION, sourceId, sourceIncarnation: source.incarnation, slug, pageId: snapshot?.page.id ?? null,
     requestId: randomUUID(), callerIntent: intent, intent, authority, worktreeId: binding?.worktree_id ?? null, topologyGeneration: binding?.topology_generation ?? null,
   });
-  const writeWaitMs = opts?.writeWaitMs ?? currentCliWriteWait().waitMs;
   const finished = await waitForWrite(engine, row, config, writeWaitMs);
   writeResponse(finished);
   const out = finished.outcome as unknown as ProposalActionResult;

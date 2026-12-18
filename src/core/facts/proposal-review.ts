@@ -36,9 +36,10 @@ export interface ReviewActionResult {
   write_request?: WriteReceipt;
 }
 
-/** Deterministic UUID (v4 layout) for the forget a withdraw proposal performs. */
-export function reviewRequestId(id: number): string {
-  const h = createHash('sha256').update(`decide-review:${id}`).digest('hex');
+/** Deterministic UUID (v4 layout) for the forget a withdraw proposal performs (attempt 0 is the canonical id; retries after confirmed terminal failures advance attempt). */
+export function reviewRequestId(id: number, attempt = 0): string {
+  const seed = attempt > 0 ? `decide-review:${id}:attempt:${attempt}` : `decide-review:${id}`;
+  const h = createHash('sha256').update(seed).digest('hex');
   return `${h.slice(0, 8)}-${h.slice(8, 12)}-4${h.slice(13, 16)}-${((parseInt(h[16]!, 16) & 0x3) | 0x8).toString(16)}${h.slice(17, 20)}-${h.slice(20, 32)}`;
 }
 
@@ -60,34 +61,47 @@ async function staleReason(engine: BrainEngine, p: ReviewProposalRow): Promise<s
   return null;
 }
 
-type WithdrawCommitState = 'accepted' | 'not_expired' | 'in_flight' | 'none';
+type WithdrawCommitState = 'accepted' | 'not_expired' | 'in_flight' | 'failed' | 'none';
 
-/** Inspect whether this review proposal's withdrawal already committed or is still in flight, without writing. */
-async function withdrawCommitState(engine: BrainEngine, p: ReviewProposalRow): Promise<WithdrawCommitState> {
-  const [row] = await engine.executeRaw<{ fact_done: boolean; req_state: string | null; req_outcome: Record<string, unknown> | null }>(
+/** Inspect whether this review proposal's withdrawal already committed, is in flight, or failed terminally, without writing. */
+async function withdrawCommitState(engine: BrainEngine, p: ReviewProposalRow): Promise<{ state: WithdrawCommitState; failedAttempts: number }> {
+  const [row] = await engine.executeRaw<{
+    fact_done: boolean;
+    committed_expired: boolean | null;
+    committed_not_expired: boolean | null;
+    in_flight: boolean | null;
+    failed_attempts: number | string | null;
+  }>(
     `SELECT EXISTS (
         SELECT 1 FROM facts
          WHERE id = $1 AND source_id = $2 AND expired_at IS NOT NULL
            AND strpos(COALESCE(context, ''), $3) > 0
       ) AS fact_done,
-      req.state AS req_state,
-      req.outcome AS req_outcome
+      req.committed_expired,
+      req.committed_not_expired,
+      req.in_flight,
+      req.failed_attempts
      FROM (SELECT 1) AS _probe
      LEFT JOIN LATERAL (
-       SELECT state, outcome FROM persistence_requests
-        WHERE request_id = $4::uuid AND operation = 'forget' AND source_id = $2
-          AND principal_kind = 'local_cli'
-          AND COALESCE(outcome->>'id', intent->>'id') = $5
-        ORDER BY sequence DESC LIMIT 1
+       SELECT
+         bool_or(state = 'committed' AND (outcome->>'expired') = 'true') AS committed_expired,
+         bool_or(state = 'committed' AND COALESCE(outcome->>'expired', '') <> 'true') AS committed_not_expired,
+         bool_or(state IN ('queued', 'running', 'recovering', 'deferred')) AS in_flight,
+         count(*) FILTER (WHERE state IN ('failed', 'conflict', 'cancelled'))::int AS failed_attempts
+       FROM persistence_requests
+       WHERE operation = 'forget' AND source_id = $2
+         AND principal_kind = 'local_cli'
+         AND COALESCE(outcome->>'id', intent->>'id') = $5
+         AND (request_id = $4::uuid OR strpos(COALESCE(intent->>'reason', outcome->>'reason', ''), $3) > 0)
      ) req ON TRUE`,
     [Number(p.b_ref), p.source_id, `(review r${p.id})`, reviewRequestId(p.id), String(p.b_ref)],
   );
-  if (row?.fact_done) return 'accepted';
-  if (row?.req_state) {
-    if (row.req_state === 'committed') return row.req_outcome?.expired === true ? 'accepted' : 'not_expired';
-    if (row.req_state === 'queued' || row.req_state === 'running' || row.req_state === 'recovering' || row.req_state === 'deferred') return 'in_flight';
-  }
-  return 'none';
+  const failedAttempts = Number(row?.failed_attempts ?? 0);
+  if (row?.fact_done || row?.committed_expired) return { state: 'accepted', failedAttempts };
+  if (row?.in_flight) return { state: 'in_flight', failedAttempts };
+  if (row?.committed_not_expired) return { state: 'not_expired', failedAttempts };
+  if (failedAttempts > 0) return { state: 'failed', failedAttempts };
+  return { state: 'none', failedAttempts: 0 };
 }
 
 export function pendingReviewAcceptResult(id: string, receipt: WriteReceipt, fix?: { argv?: readonly string[] }): ReviewActionResult {
@@ -119,7 +133,7 @@ export async function reconcileAcceptingReviewProposals(
   const results: ReviewActionResult[] = [];
   for (const p of rows) {
     const ref = `r${p.id}`;
-    const state = await withdrawCommitState(engine, p);
+    const { state } = await withdrawCommitState(engine, p);
     if (state === 'accepted') {
       if (await transitionReviewProposal(engine, p.id, 'accepting', 'accepted')) {
         results.push({ id: ref, action: 'accept', status: 'accepted' });
@@ -129,7 +143,7 @@ export async function reconcileAcceptingReviewProposals(
     if (state === 'in_flight') continue;
     const stale = await staleReason(engine, p);
     if (!stale) continue;
-    const recheck = await withdrawCommitState(engine, p);
+    const { state: recheck } = await withdrawCommitState(engine, p);
     if (recheck === 'accepted') {
       if (await transitionReviewProposal(engine, p.id, 'accepting', 'accepted')) {
         results.push({ id: ref, action: 'accept', status: 'accepted' });
@@ -152,6 +166,8 @@ export async function acceptReviewProposal(
   const ref = `r${id}`;
   let p = await getReviewProposal(engine, id);
   if (!p) return { id: ref, action: 'accept', status: 'not_found' };
+  // Resolve and validate writeWaitMs before mutating proposal status so invalid CLI/env wait settings fail cleanly.
+  const writeWaitMs = p.kind === 'withdraw' ? (opts?.writeWaitMs ?? currentCliWriteWait().waitMs) : undefined;
   // Claim first so a concurrent reject loses cleanly; an 'accepting' row (a concurrent, pending, or crashed accept) resumes.
   if (p.status === 'pending' && !(await transitionReviewProposal(engine, id, 'pending', 'accepting'))) p = (await getReviewProposal(engine, id))!;
   else if (p.status === 'pending') p = { ...p, status: 'accepting' };
@@ -170,36 +186,36 @@ export async function acceptReviewProposal(
     return finish(out.status, out.detail);
   }
   // A previous accept that withdrew the fact but stopped before the status change: finish it without a new write.
-  const beforeState = await withdrawCommitState(engine, p);
-  if (beforeState === 'accepted') return finish('accepted');
-  if (beforeState !== 'in_flight') {
+  const before = await withdrawCommitState(engine, p);
+  if (before.state === 'accepted') return finish('accepted');
+  if (before.state !== 'in_flight') {
     const stale = await staleReason(engine, p);
     if (stale) {
       const recheck = await withdrawCommitState(engine, p);
-      if (recheck === 'accepted') return finish('accepted');
-      if (recheck !== 'in_flight') return finish('stale', stale);
+      if (recheck.state === 'accepted') return finish('accepted');
+      if (recheck.state !== 'in_flight') return finish('stale', stale);
     }
   }
   const { submitForgetMutation } = await import('../persistence/memory-mutations.ts');
   const { runMemoryWrite } = await import('../persistence/verb-errors.ts');
-  const writeWaitMs = opts?.writeWaitMs ?? currentCliWriteWait().waitMs;
   const config = loadConfig() ?? ({ engine: engine.kind } as GBrainConfig);
+  const attempt = before.state === 'failed' ? before.failedAttempts : 0;
   let forgetOut: Record<string, unknown>;
   try {
     forgetOut = await runMemoryWrite(() => submitForgetMutation({
       engine, config, remote: false, dryRun: false, sourceId: p.source_id, writeWaitMs,
       logger: { info: () => {}, warn: () => {}, error: () => {} },
-    } as never, 'forget', { id: p.b_ref, request_id: reviewRequestId(id), semantic_review: false,
+    } as never, 'forget', { id: p.b_ref, request_id: reviewRequestId(id, attempt), semantic_review: false,
       reason: `paraphrase of withdrawn fact #${p.a_ref} (review r${id})` }));
   } catch (err) {
     const receipt = pendingReceiptOf(err);
     if (receipt) {
-      if (await withdrawCommitState(engine, p) === 'accepted') return finish('accepted');
+      if ((await withdrawCommitState(engine, p)).state === 'accepted') return finish('accepted');
       return pendingReviewAcceptResult(ref, receipt, (err as { fix?: { argv?: readonly string[] } }).fix);
     }
     throw err;
   }
-  if (forgetOut?.expired === false && await withdrawCommitState(engine, p) !== 'accepted') {
+  if (forgetOut?.expired === false && (await withdrawCommitState(engine, p)).state !== 'accepted') {
     const afterStale = await staleReason(engine, p);
     if (afterStale) return finish('stale', afterStale);
   }

@@ -138,12 +138,12 @@ async function listCommand(engine: BrainEngine, args: string[]): Promise<number>
     console.log('WITHDRAW rows are permanent once accepted (the withdrawal ledger has no undo). These are owner decisions: an agent shows them to the user and accepts only what the user confirms. Accept: gbrain decide proposals accept r<id> --yes');
   }
   if ((status === 'accepting' || status === 'all') && review.some(r => r.status === 'accepting')) {
-    console.log('Resume accepting rows: gbrain decide proposals accept r<id> | gbrain decide proposals accept --all-from <sweep id> --include-withdrawals');
+    console.log('Resume accepting rows: gbrain decide proposals accept r<id> (or --all-from <sweep id> --include-withdrawals to act on the whole sweep)');
   }
   return 0;
 }
 
-async function reviewActionCommand(engine: BrainEngine, action: 'accept' | 'reject' | 'undo', ids: number[], args: string[], bulk: boolean): Promise<{ results: ReviewActionResult[]; refusedForConfirmation: boolean }> {
+async function reviewActionCommand(engine: BrainEngine, action: 'accept' | 'reject' | 'undo', ids: number[], args: string[], bulk: boolean, writeWaitMs?: number): Promise<{ results: ReviewActionResult[]; refusedForConfirmation: boolean }> {
   const results: ReviewActionResult[] = [];
   if (action === 'accept') {
     const rows = (await listReviewProposals(engine, { status: 'all' })).filter(r => ids.includes(r.id) && r.kind === 'withdraw' && r.status === 'pending');
@@ -168,7 +168,7 @@ async function reviewActionCommand(engine: BrainEngine, action: 'accept' | 'reje
   }
   for (const id of ids) {
     try {
-      results.push(action === 'accept' ? await acceptReviewProposal(engine, id) : action === 'reject' ? await rejectReviewProposal(engine, id) : await undoReviewProposal(engine, id));
+      results.push(action === 'accept' ? await acceptReviewProposal(engine, id, writeWaitMs !== undefined ? { writeWaitMs } : undefined) : action === 'reject' ? await rejectReviewProposal(engine, id) : await undoReviewProposal(engine, id));
     } catch (err) {
       const receipt = pendingReceiptOf(err);
       if (receipt && action === 'accept') {
@@ -185,8 +185,9 @@ async function actionCommand(engine: BrainEngine, action: 'accept' | 'reject' | 
   const json = args.includes('--json');
   const sweep = flagValue(args, '--all-from');
   const reviewArg = args.find((a) => /^r\d+$/i.test(a));
+  const writeWaitMs = action === 'accept' || action === 'undo' ? currentCliWriteWait().waitMs : undefined;
   if (reviewArg && !sweep) {
-    const { results, refusedForConfirmation } = await reviewActionCommand(engine, action, [Number(reviewArg.slice(1))], args, false);
+    const { results, refusedForConfirmation } = await reviewActionCommand(engine, action, [Number(reviewArg.slice(1))], args, false, writeWaitMs);
     if (refusedForConfirmation) return 1;
     if (json) console.log(JSON.stringify({ action, results }, null, 2)); else for (const r of results) console.log(reviewResultLine(r));
     return actionExitCode(action, [], results);
@@ -201,7 +202,7 @@ async function actionCommand(engine: BrainEngine, action: 'accept' | 'reject' | 
         includeAccepting: action === 'accept',
       })
     : [];
-  const review = reviewIds.length ? await reviewActionCommand(engine, action, reviewIds, args, true) : { results: [], refusedForConfirmation: false };
+  const review = reviewIds.length ? await reviewActionCommand(engine, action, reviewIds, args, true, writeWaitMs) : { results: [], refusedForConfirmation: false };
   if (review.refusedForConfirmation) return 1;
   if (action === 'accept') {
     // #5575 CEO-9/DX-7: a tier-crossing supersession needs the owner's typed confirmation; others are unchanged.
@@ -211,7 +212,7 @@ async function actionCommand(engine: BrainEngine, action: 'accept' | 'reject' | 
   const results: ProposalActionResult[] = [];
   for (const id of ids) {
     try {
-      results.push(action === 'reject' ? await rejectProposal(engine, id) : await applyProposalAction(engine, id, action));
+      results.push(action === 'reject' ? await rejectProposal(engine, id) : await applyProposalAction(engine, id, action, undefined, undefined, writeWaitMs !== undefined ? { writeWaitMs } : undefined));
     } catch (err) {
       const receipt = pendingReceiptOf(err);
       if (receipt && action !== 'reject') {

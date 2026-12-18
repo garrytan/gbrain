@@ -42,12 +42,9 @@ async function inspectAcceptingReviewProposals(engine: BrainEngine): Promise<Stu
   if (stuck.length > 0) {
     const oldestMinutes = Math.max(1, Math.round(Math.max(...stuck.map((r) => r.ageMs)) / 60_000));
     const sweeps = [...new Set(stuck.map((r) => r.sweep_id))];
-    const hasWithdraw = stuck.some((r) => r.kind === 'withdraw');
     const resumeCmd = stuck.length === 1
       ? `gbrain decide proposals accept r${stuck[0]!.id}`
-      : sweeps.length === 1
-        ? `gbrain decide proposals accept --all-from ${sweeps[0]}${hasWithdraw ? ' --include-withdrawals' : ''}`
-        : `gbrain decide proposals list --status accepting (then accept r<id> or --all-from <sweep>${hasWithdraw ? ' --include-withdrawals' : ''})`;
+      : `gbrain decide proposals list --status accepting (then accept each id with gbrain decide proposals accept r<id>)`;
     stuckWarn = `${stuck.length} review proposal(s) stuck in accepting (${sample(stuck.map((r) => r.id))}, oldest ${oldestMinutes} min): resume with ${resumeCmd}`;
     stuckDetails = { count: stuck.length, oldest_minutes: oldestMinutes, ids: stuck.map((r) => `r${r.id}`), sweeps };
   }

@@ -409,7 +409,7 @@ describe('issue #12216: withdraw review proposal accept wait budget, write_pendi
 
           // Managed undo hitting write_pending also exits 10 via CLI while direct applyProposalAction throws pending OperationError (preserving trust callers).
           const undoBlocker = await blockPageQueue(engine, s.sourceId, s.config);
-          await expect(applyProposalAction(engine, supId, 'undo', s.config)).rejects.toThrow(/pending/i);
+          await expect(applyProposalAction(engine, supId, 'undo', s.config, undefined, { writeWaitMs: 50 })).rejects.toThrow(/pending/i);
           const undoRes = await runCli(engine, ['undo', String(supId)]);
           expect(undoRes.code).toBe(PENDING_WRITE_EXIT_CODE);
           expect(undoRes.out).toContain('pending');
@@ -506,6 +506,61 @@ describe('issue #12216: withdraw review proposal accept wait budget, write_pendi
           await waitForForgetCommit(engine, s.proposalId, s.config);
           const finalRes = await acceptReviewProposal(engine, s.proposalId);
           expect(finalRes.status).toBe('accepted');
+          const [candAfter] = await engine.executeRaw<{ expired_at: unknown }>(
+            `SELECT expired_at FROM facts WHERE id = $1`,
+            [s.candidateId],
+          );
+          expect(candAfter?.expired_at).not.toBeNull();
+        });
+      } finally {
+        await disposePersistenceConsumer(engine);
+        if (srcDir) rmSync(srcDir, { recursive: true, force: true });
+        rmSync(envDir, { recursive: true, force: true });
+      }
+    }
+  }, 60_000);
+
+  test('accepting proposal recovers via fresh attempt after terminal failed forget, and invalid writeWaitMs fails before mutating state', async () => {
+    for (const engine of engines) {
+      const envDir = mkdtempSync(join(tmpdir(), 'gbrain-12216-env-'));
+      let srcDir: string | null = null;
+      try {
+        await withEnv({ GBRAIN_HOME: join(envDir, 'home'), GBRAIN_AUDIT_DIR: join(envDir, 'audit'), GBRAIN_WRITE_WAIT_MS: 'invalid-ms' }, async () => {
+          const s = await seedWithdrawScenario(engine);
+          srcDir = s.dir;
+          // 1. Invalid GBRAIN_WRITE_WAIT_MS must fail BEFORE moving pending -> accepting.
+          await expect(acceptReviewProposal(engine, s.proposalId)).rejects.toThrow(/write_wait|wait/i);
+          expect((await engine.getDecideReviewProposal(s.proposalId))?.status).toBe('pending');
+        });
+
+        await withEnv({ GBRAIN_HOME: join(envDir, 'home'), GBRAIN_AUDIT_DIR: join(envDir, 'audit'), GBRAIN_WRITE_WAIT_MS: '15000' }, async () => {
+          const s = await seedWithdrawScenario(engine);
+          srcDir = s.dir;
+          const [src] = await engine.executeRaw<{ incarnation: string }>(
+            `SELECT incarnation FROM sources WHERE id = $1`,
+            [s.sourceId],
+          );
+          // 2. Simulate a terminal failed attempt 0 in persistence_requests with proposal left in accepting.
+          await engine.transitionDecideReviewProposal(s.proposalId, 'pending', 'accepting');
+          await engine.executeRaw(
+            `INSERT INTO persistence_requests (
+               principal_kind, principal_id, request_id, operation, source_id, source_incarnation,
+               slug, digest, intent, authority, state, intent_bytes, terminal_reservation, error_code, error_message, completed_at
+             ) VALUES (
+               'local_cli', 'cli-prior', $1::uuid, 'forget', $2, $3::uuid,
+               'people/alice-example', 'failed-digest', $4::jsonb, '{}'::jsonb, 'failed', 16, 0, 'source_changed', 'transient failure', now()
+             )`,
+            [
+              reviewRequestId(s.proposalId),
+              s.sourceId,
+              src!.incarnation,
+              JSON.stringify({ id: String(s.candidateId), reason: `paraphrase of withdrawn fact #${s.anchorId} (review r${s.proposalId})` }),
+            ],
+          );
+          // Retrying accept must advance attempt (reviewRequestId(id, 1)) instead of replaying the failed attempt 0 forever.
+          const retried = await acceptReviewProposal(engine, s.proposalId);
+          expect(retried.status).toBe('accepted');
+          expect((await engine.getDecideReviewProposal(s.proposalId))?.status).toBe('accepted');
           const [candAfter] = await engine.executeRaw<{ expired_at: unknown }>(
             `SELECT expired_at FROM facts WHERE id = $1`,
             [s.candidateId],

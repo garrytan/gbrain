@@ -138,6 +138,7 @@ describe('decide_health', () => {
     const onWarn = await run();
     expect(onWarn.status).toBe('warn');
     expect(onWarn.message).toContain('2 review proposal(s) stuck in accepting');
-    expect(onWarn.message).toContain('gbrain decide proposals accept --all-from sweep-stuck --include-withdrawals');
+    expect(onWarn.message).toContain('gbrain decide proposals list --status accepting');
+    expect(onWarn.message).not.toContain('--all-from');
   });
 });

@@ -271,10 +271,10 @@ export function reviewGate(policy: SlotPolicy, cfg: DecideConfig): { effective: 
   return { effective: 'on' };
 }
 
-export async function runReviewLane(engine: BrainEngine, opts: { kind: ReviewKind; sourceId?: string; signal?: AbortSignal; maxAnchors?: number; deadlineMs?: number }): Promise<ReviewLaneResult> {
+export async function runReviewLane(engine: BrainEngine, opts: { kind: ReviewKind; sourceId?: string; signal?: AbortSignal; maxAnchors?: number; deadlineMs?: number; skipReconcile?: boolean }): Promise<ReviewLaneResult> {
   const kind = opts.kind;
   const sourceId = opts.sourceId ?? 'default';
-  if (kind === 'withdraw') {
+  if (kind === 'withdraw' && !opts.skipReconcile) {
     const { reconcileAcceptingReviewProposals } = await import('../../facts/proposal-review.ts');
     await reconcileAcceptingReviewProposals(engine, { sourceId });
   }
@@ -359,7 +359,7 @@ export async function runReviewLanes(engine: BrainEngine, sourceId: string, sign
   const kinds = REVIEW_KINDS.filter(k => reviewKindEnabled(snapshot, k));
   if (kinds.length === 0) return undefined;
   const out: ReviewLaneResult[] = [];
-  for (const kind of kinds) out.push(await runReviewLane(engine, { kind, sourceId, signal }));
+  for (const kind of kinds) out.push(await runReviewLane(engine, { kind, sourceId, signal, skipReconcile: true }));
   return out;
 }
 
