@@ -1,0 +1,4 @@
+**An undated page keeps its date through `gbrain export` and `gbrain import`, and a managed import dates it by its file as an unmanaged one does.**
+
+### Fixed
+- A page with no date of its own (no frontmatter date, no dated file name) is dated by its file: the import takes the earliest of the file's birth and modification times. `gbrain export` wrote every file with the export time, so importing an export dated each undated page to the import, and `search --since`, recency ranking and timelines read old notes as new. Export now gives each undated page's file its page's date as modification time (the page text does not change), and an import of the export dates the page as before. A managed `gbrain import` used no file times at all, dating every new undated page to the import even on its first import of old files; it now reads them as the unmanaged import does. Copy an export with its modification times (`cp -p`, `rsync -t`) to keep them.

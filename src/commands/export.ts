@@ -1,4 +1,5 @@
-import { existsSync } from 'node:fs';
+import { existsSync, utimesSync } from 'node:fs';
+import { join } from 'node:path';
 import type { BrainEngine } from '../core/engine.ts';
 import { scannerSlugRootMode } from '../core/write-through.ts';
 import { createProgress } from '../core/progress.ts';
@@ -109,6 +110,7 @@ a fresh directory. See docs/storage-tiering.md#safe-export.`);
     const signedLinks: StableRefCount = { replaced: 0 };
     const collisions: ExportCollision[] = [];
     const owners = new Map<string, { source_id: string; label: string }>();
+    const fileDates = new Map<string, Date>();
     const started = Date.now();
     let streamedBytes = 0;
     const checkDeadline = () => {
@@ -186,6 +188,8 @@ a fresh directory. See docs/storage-tiering.md#safe-export.`);
                 staged.add(target.path, 'file', replaceSignedStorageLinks(inlineExportMarkdown(snapshot, target.escaped), signedLinks));
               }
               owners.set(target.path, { source_id: page.source_id, label });
+              // An undated page's date is its file's creation anchor (effective-date.ts fallbackCreatedAt): its file keeps it.
+              if (page.effective_date_source === 'fallback' && page.effective_date) fileDates.set(target.path, new Date(page.effective_date));
               if (raw.length) {
                 staged.add(target.rawPath, 'file', JSON.stringify(replaceSignedStorageLinksDeep(Object.fromEntries(raw.map(row => [row.source, row.data])), signedLinks), null, 2) + '\n');
                 owners.set(target.rawPath, { source_id: page.source_id, label });
@@ -213,6 +217,12 @@ a fresh directory. See docs/storage-tiering.md#safe-export.`);
     const progress = createProgress(cliOptsToProgressOptions(getCliOptions()));
     progress.start('export.pages', stage.pages);
     await publishExport(stage, outDir, path => { if (path.endsWith('.md')) progress.tick(); });
+    // The import dates an undated page by its file's earliest time, so each such file is given its page's date.
+    let datesLost = 0;
+    for (const [path, date] of fileDates) {
+      try { utimesSync(join(outDir, path), date, date); } catch { datesLost++; }
+    }
+    if (datesLost) console.warn(`${datesLost} undated page file(s) kept the export time as their modification time; an import of this export dates those pages to the import.`);
     progress.finish();
     console.log(`${restoreOnly ? 'Restored' : 'Exported'} ${stage.pages} pages to ${outDir}/`);
     printEscaped(escaped);
