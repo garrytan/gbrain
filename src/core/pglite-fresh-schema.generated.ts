@@ -1,5 +1,5 @@
 // Generated from full legacy PGLite replays. Regenerate with bun run build:pglite-fresh-schema.
-export const PGLITE_FRESH_SCHEMA_VERSION = 354;
+export const PGLITE_FRESH_SCHEMA_VERSION = 355;
 export const PGLITE_FRESH_SCHEMA_TEMPLATE = `SET LOCAL check_function_bodies = off;
 
 CREATE EXTENSION IF NOT EXISTS vector WITH SCHEMA public;
@@ -5364,7 +5364,7 @@ INSERT INTO public.config (key, value) VALUES ('engine', 'pglite');
 
 INSERT INTO public.config (key, value) VALUES ('trust.backfill_completed_at', to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'));
 
-INSERT INTO public.config (key, value) VALUES ('version', '354');
+INSERT INTO public.config (key, value) VALUES ('version', '355');
 
 INSERT INTO public.config (key, value) VALUES ('write_gate.scan_baseline', jsonb_set('{"until":{"facts":0,"pages":0,"takes":0,"timeline_entries":0}}'::jsonb, '{detector_version}', to_jsonb(__WRITE_GATE_DETECTOR_VERSION__))::text);
 
@@ -6458,6 +6458,8 @@ CREATE UNIQUE INDEX entity_identities_canonical_uniq ON public.entity_identities
 
 CREATE INDEX entity_identities_entity_idx ON public.entity_identities USING btree (entity_id);
 
+CREATE INDEX entity_identities_page_id_idx ON public.entity_identities USING btree (page_id);
+
 CREATE INDEX entity_identity_reviews_entity_idx ON public.entity_identity_reviews USING btree (entity_id) WHERE (entity_id IS NOT NULL);
 
 CREATE INDEX eval_contradictions_cache_expires_idx ON public.eval_contradictions_cache USING btree (expires_at);
@@ -6774,6 +6776,12 @@ CREATE INDEX ingest_log_unmarked_idx ON public.ingest_log USING btree (created_a
 
 CREATE INDEX learning_items_source_state_created_idx ON public.learning_items USING btree (source_id, state, created_at);
 
+CREATE INDEX link_edge_proposals_a_to_page_idx ON public.link_edge_proposals USING btree (a_to_page_id);
+
+CREATE INDEX link_edge_proposals_b_to_page_idx ON public.link_edge_proposals USING btree (b_to_page_id);
+
+CREATE INDEX link_edge_proposals_ending_to_page_idx ON public.link_edge_proposals USING btree (ending_to_page_id) WHERE (ending_to_page_id IS NOT NULL);
+
 CREATE INDEX link_edge_proposals_status_idx ON public.link_edge_proposals USING btree (source_id, status, created_at);
 
 CREATE INDEX link_relationships_source_idx ON public.link_relationships USING btree (source_id, status_now);
@@ -6785,6 +6793,8 @@ CREATE UNIQUE INDEX link_transitions_identity_idx ON public.link_transitions USI
 CREATE INDEX link_transitions_origin_idx ON public.link_transitions USING btree (origin_page_id);
 
 CREATE INDEX link_transitions_relationship_idx ON public.link_transitions USING btree (from_page_id, to_page_id, link_type);
+
+CREATE INDEX link_transitions_to_page_idx ON public.link_transitions USING btree (to_page_id);
 
 CREATE INDEX memory_proposals_closed_idx ON public.memory_proposals USING btree (decided_at) WHERE (state <> 'awaiting_owner'::text);
 
@@ -6849,6 +6859,8 @@ CREATE INDEX page_body_manifest_text ON public.page_body_manifest USING btree (s
 CREATE INDEX page_body_staging_texts_text ON public.page_body_staging_texts USING btree (source_id, sha256);
 
 CREATE INDEX page_body_stagings_expiry ON public.page_body_stagings USING btree (hard_expires_at) WHERE (state = ANY (ARRAY['open'::text, 'sealed'::text, 'prepared'::text]));
+
+CREATE INDEX page_body_stagings_page_id_idx ON public.page_body_stagings USING btree (page_id) WHERE (page_id IS NOT NULL);
 
 CREATE INDEX page_embedding_budget_state_idx ON public.page_embedding_budget USING btree (state) WHERE (state <> 'open'::text);
 
@@ -6957,6 +6969,8 @@ CREATE INDEX retrieval_events_time_idx ON public.retrieval_events USING btree (c
 CREATE INDEX retrieval_feedback_client_time_idx ON public.retrieval_feedback USING btree (client_id, applied_at DESC);
 
 CREATE INDEX secret_store_occurrence_entry_idx ON public.secret_store_occurrence USING btree (entry_id);
+
+CREATE INDEX secret_store_occurrence_page_id_idx ON public.secret_store_occurrence USING btree (page_id) WHERE (page_id IS NOT NULL);
 
 CREATE INDEX secret_store_occurrence_page_idx ON public.secret_store_occurrence USING btree (source_id, slug);
 
@@ -7586,19 +7600,29 @@ CREATE STATISTICS public.pages_text_projection_current_stats ON (text_projection
 
 ANALYZE public.content_chunks;
 
+ANALYZE public.entity_identities;
+
 ANALYZE public.facts;
 
 ANALYZE public.ingest_log;
 
+ANALYZE public.link_edge_proposals;
+
+ANALYZE public.link_transitions;
+
 ANALYZE public.op_checkpoints;
 
 ANALYZE public.open_loops;
+
+ANALYZE public.page_body_stagings;
 
 ANALYZE public.pages;
 
 ANALYZE public.persistence_effects;
 
 ANALYZE public.persistence_requests;
+
+ANALYZE public.secret_store_occurrence;
 
 ANALYZE public.sources;
 `;
