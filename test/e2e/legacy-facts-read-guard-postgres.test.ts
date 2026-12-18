@@ -3,10 +3,12 @@ import { registerPostgresTests } from '../helpers/test-backends.ts';
 import { hasDatabase, setupDB, teardownDB } from './helpers.ts';
 import { projectionEligibleSql, withdrawnFactHiddenSql } from '../../src/core/eligibility/sql.ts';
 import {
+  ACCESS_TABLES_READABLE_SQL,
   factDerivationInputGuardSql,
   factProvenanceOriginRuledSql,
   factProvenancePagesAllowedSql,
 } from '../../src/core/facts/provenance-slug-sql.ts';
+import { FOLDER_COVERAGE_SQL } from '../../src/core/engine-sql/access-control.ts';
 import { folderRestrictedSql, pageReadsToReadersOfSql, privatePagesFilterForCaller, privatePagesFilterFragment, privateProvenanceFilterUnderPolicy, withCallerAccess } from '../../src/core/search/private-visibility.ts';
 import { refuseForgetReachingOtherCopies } from '../../src/core/persistence/forget-prepare.ts';
 import { quarantinedProvenanceFilterFragment } from '../../src/core/quarantine.ts';
@@ -18,6 +20,7 @@ await registerPostgresTests(() => import('../legacy-facts-read-guard.test.ts'));
 
 describe.skipIf(!hasDatabase())('legacy facts read-guard RLS fail-closed (postgres)', () => {
   test('NOBYPASSRLS role with SELECT on guard tables fails closed when any single guard table lacks a permissive SELECT policy', async () => {
+    expect(FOLDER_COVERAGE_SQL).toContain(ACCESS_TABLES_READABLE_SQL);
     const engine = await setupDB();
     const role = `gbrain_rls_reader_${Date.now()}_${Math.floor(Math.random() * 10000)}`;
     try {

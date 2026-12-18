@@ -7,22 +7,24 @@ import type { LegacyUnscopedRead } from './brands.ts';
 import type { TimedRawRead } from './entity-reads.ts';
 import { edgeTrimSql } from '../edge-whitespace.ts';
 import { renderFragment, sqlFragment, trustedSql } from './fragment.ts';
-import { ACCESS_TABLES_READABLE_SQL } from '../facts/provenance-slug-sql.ts';
+const ACCESS_TABLES_READABLE_SQL = "((NOT pg_catalog.row_security_active('access_rules') OR (EXISTS (SELECT 1 FROM pg_catalog.pg_policy elig_arpol WHERE elig_arpol.polrelid = 'access_rules'::pg_catalog.regclass AND elig_arpol.polpermissive AND elig_arpol.polcmd::text IN ('*', 'r') AND EXISTS (SELECT 1 FROM pg_catalog.unnest(elig_arpol.polroles) AS elig_arr(id) WHERE CASE WHEN elig_arr.id = 0::oid THEN true ELSE pg_catalog.pg_has_role(elig_arr.id, 'USAGE') END)) AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_policy elig_arrpol WHERE elig_arrpol.polrelid = 'access_rules'::pg_catalog.regclass AND NOT elig_arrpol.polpermissive AND elig_arrpol.polcmd::text IN ('*', 'r') AND EXISTS (SELECT 1 FROM pg_catalog.unnest(elig_arrpol.polroles) AS elig_arrr(id) WHERE CASE WHEN elig_arrr.id = 0::oid THEN true ELSE pg_catalog.pg_has_role(elig_arrr.id, 'USAGE') END)))) AND (NOT pg_catalog.row_security_active('access_pending_coverage') OR (EXISTS (SELECT 1 FROM pg_catalog.pg_policy elig_apcpol WHERE elig_apcpol.polrelid = 'access_pending_coverage'::pg_catalog.regclass AND elig_apcpol.polpermissive AND elig_apcpol.polcmd::text IN ('*', 'r') AND EXISTS (SELECT 1 FROM pg_catalog.unnest(elig_apcpol.polroles) AS elig_apcr(id) WHERE CASE WHEN elig_apcr.id = 0::oid THEN true ELSE pg_catalog.pg_has_role(elig_apcr.id, 'USAGE') END)) AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_policy elig_apcrpol WHERE elig_apcrpol.polrelid = 'access_pending_coverage'::pg_catalog.regclass AND NOT elig_apcrpol.polpermissive AND elig_apcrpol.polcmd::text IN ('*', 'r') AND EXISTS (SELECT 1 FROM pg_catalog.unnest(elig_apcrpol.polroles) AS elig_apcrr(id) WHERE CASE WHEN elig_apcrr.id = 0::oid THEN true ELSE pg_catalog.pg_has_role(elig_apcrr.id, 'USAGE') END)))) AND (NOT pg_catalog.row_security_active('access_policy_state') OR (EXISTS (SELECT 1 FROM pg_catalog.pg_policy elig_apspol WHERE elig_apspol.polrelid = 'access_policy_state'::pg_catalog.regclass AND elig_apspol.polpermissive AND elig_apspol.polcmd::text IN ('*', 'r') AND EXISTS (SELECT 1 FROM pg_catalog.unnest(elig_apspol.polroles) AS elig_apsr(id) WHERE CASE WHEN elig_apsr.id = 0::oid THEN true ELSE pg_catalog.pg_has_role(elig_apsr.id, 'USAGE') END)) AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_policy elig_apsrpol WHERE elig_apsrpol.polrelid = 'access_policy_state'::pg_catalog.regclass AND NOT elig_apsrpol.polpermissive AND elig_apsrpol.polcmd::text IN ('*', 'r') AND EXISTS (SELECT 1 FROM pg_catalog.unnest(elig_apsrpol.polroles) AS elig_apsrr(id) WHERE CASE WHEN elig_apsrr.id = 0::oid THEN true ELSE pg_catalog.pg_has_role(elig_apsrr.id, 'USAGE') END)))))";
 
 /**
  * Whether a page known by its slug sits under an applied folder rule, under a pending or invalid folder prefix, or
  * this database role cannot read the folder access tables. Judged against the applied rules, not a page row's stamp.
  */
-const FOLDER_RESTRICTED_SQL =
-  `SELECT (gbrain_access_folder_rules($1, $2) IS NOT NULL OR gbrain_access_pending_covers($1, $2) OR gbrain_access_state_unreadable() OR NOT ${ACCESS_TABLES_READABLE_SQL}) AS restricted`;
+const folderRestrictedStatement = (sourceId: string, slug: string) =>
+  renderFragment(sqlFragment`SELECT (gbrain_access_folder_rules(${sourceId}, ${slug}) IS NOT NULL OR gbrain_access_pending_covers(${sourceId}, ${slug}) OR gbrain_access_state_unreadable() OR NOT ${trustedSql(ACCESS_TABLES_READABLE_SQL)}) AS restricted`);
 
 export async function isFolderRestricted(exec: LegacyUnscopedRead, sourceId: string, slug: string): Promise<boolean> {
-  const [row] = await exec.executeRaw<{ restricted: boolean }>(FOLDER_RESTRICTED_SQL, [sourceId, slug]);
+  const { text, params } = folderRestrictedStatement(sourceId, slug);
+  const [row] = await exec.executeRaw<{ restricted: boolean }>(text, params);
   return row?.restricted === true;
 }
 
 export async function isFolderRestrictedTimed(exec: TimedRawRead, sourceId: string, slug: string, timeoutMs: number): Promise<boolean> {
-  const [row] = await exec.executeRaw<{ restricted: boolean }>(FOLDER_RESTRICTED_SQL, [sourceId, slug], { timeoutMs });
+  const { text, params } = folderRestrictedStatement(sourceId, slug);
+  const [row] = await exec.executeRaw<{ restricted: boolean }>(text, params, { timeoutMs });
   return row?.restricted === true;
 }
 
@@ -119,8 +121,8 @@ export const FOLDER_RULES_READABLE_BY_SQL = 'SELECT source_id, rule_id, readable
  * The statement access/caller.ts folderAccessForAll ran for the folder coverage; a database role that cannot read the
  * folder access tables adds `!unreadable` (covers everything). Pinned byte for byte.
  */
-export const FOLDER_COVERAGE_SQL = `SELECT * FROM (SELECT DISTINCT source_id, prefix FROM access_pending_coverage
-      UNION ALL SELECT '!unreadable', '' WHERE gbrain_access_state_unreadable() OR NOT ${ACCESS_TABLES_READABLE_SQL}) c ORDER BY source_id COLLATE "C", prefix COLLATE "C"`;
+export const FOLDER_COVERAGE_SQL = renderFragment(sqlFragment`SELECT * FROM (SELECT DISTINCT source_id, prefix FROM access_pending_coverage
+      UNION ALL SELECT '!unreadable', '' WHERE gbrain_access_state_unreadable() OR NOT ${trustedSql(ACCESS_TABLES_READABLE_SQL)}) c ORDER BY source_id COLLATE "C", prefix COLLATE "C"`).text;
 
 /**
  * The folder access rows a caller's record is built from (access/caller.ts folderAccessForAll): the applied rules any
