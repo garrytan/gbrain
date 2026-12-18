@@ -14,6 +14,7 @@ import type { Check } from '../../doctor.ts';
 import type { Action } from '../../../core/agent-output.ts';
 import { checkError, doctorVerify } from '../check-fix.ts';
 import { connectedEngine, type DoctorContext, type DoctorEntry } from '../context.ts';
+import { splitProviderModelId } from '../../../core/model-id.ts';
 
 const NAME = 'embedding_identity_unqualified';
 const QUALIFIED = /^[^\s:]+:[^\s]+$/;
@@ -38,19 +39,22 @@ async function runEmbeddingIdentity(ctx: DoctorContext): Promise<Check[]> {
   try {
     const [row] = await engine.executeRaw<{ value: string }>(`SELECT value FROM config WHERE key = 'embedding_model'`);
     const stored = row?.value?.trim() ?? '';
-    if (!stored || /[:/]/.test(stored)) {
+    // #11976: qualified means a provider and a model around the first separator, not a separator anywhere.
+    const { provider, model } = splitProviderModelId(stored);
+    if (!stored || (provider && model)) {
       checks.push({ name: 'embedding_identity_unqualified', status: 'ok', message: stored ? `The brain records its embedding model with its provider (${stored}).` : 'The brain records no embedding_model row.' });
       return checks;
     }
     const { loadConfig } = await import('../../../core/config.ts');
     const configured = loadConfig()?.embedding_model?.trim() || null;
-    const fix = embeddingIdentityFix(stored, configured);
+    const bare = model || stored;
+    const fix = embeddingIdentityFix(bare, configured);
     const argv = fix.argv ?? [];
     const target = argv[4]!;
-    const differs = !fix.inputs && !target.endsWith(`:${stored}`);
+    const differs = !fix.inputs && !target.endsWith(`:${bare}`);
     checks.push({
       name: 'embedding_identity_unqualified', status: 'warn',
-      message: `The brain's embedding_model row is ${JSON.stringify(stored)} with no provider prefix (a row from an older install), so managed fact extraction stops with embedding_configuration; gbrain config set cannot change it. `
+      message: `The brain's embedding_model row is ${JSON.stringify(stored)} ${provider === null ? 'with no provider prefix (a row from an older install)' : 'with an empty provider or model name'}, so managed fact extraction stops with embedding_configuration; gbrain config set cannot change it. `
         + `Preview the rewrite: ${argv.join(' ')}${differs ? ` (the configured model ${target} is not ${stored}, so applying it switches models)` : ''}. Applying it re-embeds active facts and needs the user's paid authorization.`,
       details: { code: NAME, stored_model: stored, configured_model: configured, target_model: fix.inputs ? null : target, target_differs: differs },
       fix,
