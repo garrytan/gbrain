@@ -145,6 +145,15 @@ async function v028(engine: BrainEngine, ctx: PreludeContext): Promise<void> {
  */
 async function v033(engine: BrainEngine, ctx: PreludeContext): Promise<void> {
   await addColumn(engine, ctx, 'ALTER TABLE mcp_request_log ADD COLUMN IF NOT EXISTS agent_name TEXT');
+  // A schema replay may have built an unbounded index on the empty column; replace it
+  // before the first batch stores a long display name.
+  await boundedTransaction(engine, ctx, async tx => {
+    const old = await tx.executeRaw(`SELECT 1 FROM pg_index
+      WHERE indexrelid = to_regclass('idx_mcp_log_agent_time')
+      AND indrelid = 'mcp_request_log'::regclass AND indexprs IS NULL`);
+    if (old.length) await tx.executeRaw('DROP INDEX idx_mcp_log_agent_time');
+    await tx.executeRaw('CREATE INDEX IF NOT EXISTS idx_mcp_log_agent_time ON mcp_request_log(left(agent_name, 512), created_at DESC)');
+  });
   await batchedUpdate(engine, ctx, {
     version: 33, table: 'mcp_request_log', what: 'resolving request-log agent names',
     set: `agent_name = COALESCE(
@@ -229,9 +238,30 @@ async function v221(engine: BrainEngine, ctx: PreludeContext): Promise<void> {
   });
 }
 
+// The published statements use IF NOT EXISTS. Create bounded keys first so long
+// historical labels still fit when the indexes begin covering those rows.
+async function v032(engine: BrainEngine, ctx: PreludeContext): Promise<void> {
+  await boundedTransaction(engine, ctx, async tx => {
+    const old = await tx.executeRaw(`SELECT 1 FROM pg_index
+      WHERE indexrelid = to_regclass('idx_mcp_log_time_agent')
+      AND indrelid = 'mcp_request_log'::regclass AND indexprs IS NULL`);
+    if (old.length) await tx.executeRaw('DROP INDEX idx_mcp_log_time_agent');
+    await tx.executeRaw('CREATE INDEX IF NOT EXISTS idx_mcp_log_time_agent ON mcp_request_log(created_at, left(token_name, 512))');
+  });
+}
+
+async function v043(engine: BrainEngine, ctx: PreludeContext): Promise<void> {
+  await boundedTransaction(engine, ctx, async tx => {
+    await tx.executeRaw(`ALTER TABLE takes ADD COLUMN IF NOT EXISTS resolved_quality TEXT
+      CHECK (resolved_quality IS NULL OR resolved_quality IN ('correct','incorrect','partial'))`);
+    await tx.executeRaw(`CREATE INDEX IF NOT EXISTS idx_takes_scorecard
+      ON takes (left(holder, 512), kind, resolved_quality) WHERE resolved_quality IS NOT NULL`);
+  });
+}
+
 /** Preludes by migration version. */
 export const MIGRATION_PRELUDES: ReadonlyMap<number, MigrationPrelude> = new Map<number, MigrationPrelude>([
-  [11, v011], [28, v028], [33, v033], [116, v116], [161, v161], [221, v221],
+  [11, v011], [28, v028], [32, v032], [33, v033], [43, v043], [116, v116], [161, v161], [221, v221],
 ]);
 
 /** The runner calls this right before a migration's SQL; a lock wait that runs out is the schema-lock refusal, as for the SQL. */

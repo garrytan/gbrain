@@ -6705,9 +6705,9 @@ CREATE INDEX idx_links_supersedes_to ON public.links USING btree (to_page_id) WH
 
 CREATE INDEX idx_links_to ON public.links USING btree (to_page_id);
 
-CREATE INDEX idx_mcp_log_agent_time ON public.mcp_request_log USING btree (agent_name, created_at DESC);
+CREATE INDEX idx_mcp_log_agent_time ON public.mcp_request_log USING btree ("left"(agent_name, 512), created_at DESC);
 
-CREATE INDEX idx_mcp_log_time_agent ON public.mcp_request_log USING btree (created_at, token_name);
+CREATE INDEX idx_mcp_log_time_agent ON public.mcp_request_log USING btree (created_at, "left"(token_name, 512));
 
 CREATE INDEX idx_mcp_spend_log_budget_key ON public.mcp_spend_log USING btree (budget_key) WHERE (budget_key IS NOT NULL);
 
@@ -6835,7 +6835,7 @@ CREATE INDEX idx_takes_page ON public.takes USING btree (page_id);
 
 CREATE INDEX idx_takes_resolved_at ON public.takes USING btree (resolved_at) WHERE (resolved_at IS NOT NULL);
 
-CREATE INDEX idx_takes_scorecard ON public.takes USING btree (holder, kind, resolved_quality) WHERE (resolved_quality IS NOT NULL);
+CREATE INDEX idx_takes_scorecard ON public.takes USING btree ("left"(holder, 512), kind, resolved_quality) WHERE (resolved_quality IS NOT NULL);
 
 CREATE INDEX idx_takes_weight_active ON public.takes USING btree (weight DESC) WHERE active;
 

@@ -505,6 +505,10 @@ async function applyCoreTableGaps(target: ForwardReferenceBootstrapTarget, gaps:
       ALTER TABLE mcp_request_log ADD COLUMN IF NOT EXISTS agent_name TEXT;
       ALTER TABLE mcp_request_log ADD COLUMN IF NOT EXISTS params JSONB;
       ALTER TABLE mcp_request_log ADD COLUMN IF NOT EXISTS error_message TEXT;
+      -- The blob creates these indexes before migrations 32 and 33; bound the label keys
+      -- so long historical labels fit (the published statements then find them present).
+      CREATE INDEX IF NOT EXISTS idx_mcp_log_time_agent ON mcp_request_log(created_at, left(token_name, 512));
+      CREATE INDEX IF NOT EXISTS idx_mcp_log_agent_time ON mcp_request_log(left(agent_name, 512), created_at DESC);
     `);
   }
 
