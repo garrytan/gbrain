@@ -127,9 +127,18 @@ export const FOLDER_COVERAGE_SQL = `SELECT * FROM (SELECT DISTINCT source_id, pr
  * caller counts it as nothing satisfied and everything covered.
  */
 export async function readFolderAccess(exec: MemberLookupRead, readers: readonly string[]): Promise<FolderAccessRows> {
-  const rules = readers.length ? await exec.executeRaw<FolderRuleRow>(FOLDER_RULES_READABLE_BY_SQL, [[...readers]]) : [];
-  const coverage = await exec.executeRaw<FolderCoverageRow>(FOLDER_COVERAGE_SQL);
-  return { rules, coverage };
+  // The two reads take no input from each other: sent together they share one round trip instead of costing two.
+  const rulesRead = readers.length ? exec.executeRaw<FolderRuleRow>(FOLDER_RULES_READABLE_BY_SQL, [[...readers]]) : Promise.resolve([] as FolderRuleRow[]);
+  // The coverage outcome is captured so a failure is never unhandled while the rules are awaited first, then rethrown.
+  const coverageRead = exec.executeRaw<FolderCoverageRow>(FOLDER_COVERAGE_SQL).then(
+    value => ({ value }),
+    (error: unknown) => ({ error }),
+  );
+  // The rules error is thrown as soon as it happens (and wins when both fail), as when the reads ran one after the other.
+  const rules = await rulesRead;
+  const coverage = await coverageRead;
+  if ('error' in coverage) throw coverage.error;
+  return { rules, coverage: coverage.value };
 }
 
 /** The enabled members and the existing groups an asserted audience names. */
