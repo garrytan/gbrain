@@ -14,7 +14,7 @@ import type { BrainEngine } from '../core/engine.ts';
 import { OperationError } from '../core/ops/contract.ts';
 import { importFile, importImageFile, isImageFilePath, type ImportResult } from '../core/import-file.ts';
 import { gitFirstCommitDates } from '../core/git-first-commit.ts';
-import { gitLsFiles } from '../core/git-visible-files.ts';
+import { gitLsFiles, gitLsFilesWithStderr, gitWorktreeRootAndPrefix } from '../core/git-visible-files.ts';
 import { currentCompanyBrainSync, importCompanyBrainFile } from '../core/company-brain/profile.ts';
 import { loadConfig, gbrainPath } from '../core/config.ts';
 import { createProgress } from '../core/progress.ts';
@@ -59,6 +59,7 @@ import { readPageBodyPolicy } from '../core/page-body/limits.ts';
 import { importSourceRefusal } from './import-source-refusal.ts';
 import { extractImportLinks, importLinksJsonFields, importLinksResultFields, importLinksSummaryLines } from './import-links.ts';
 import { wrapShadowSibling } from '../shadow/state.ts';
+import { errnoCodeOf, errorMessageOf, isConfirmedMissingError, parseGitUnreadableDirs, type UncheckablePath } from './sync/uncheckable.ts';
 
 /** Return a refusal when an import target lies outside every admitted root. */
 export function configuredRootImportError(dir: string, configuredRoots: string[]): string | null {
@@ -282,7 +283,7 @@ export async function runImport(
     strategy?: SyncStrategy;
     sourceId?: string;
     managedBookmark?: boolean; /** #8079: managed plain-directory sync, whose imports never replace a database-only edit. */ plainDirectorySync?: boolean;
-    /** GST-2462: the run the privacy_label_ignored notice names. */ noticeRun?: 'sync'; noExtract?: boolean; onImportedSlugs?: (slugs: string[]) => void;
+    /** GST-2462: the run the privacy_label_ignored notice names. */ noticeRun?: 'sync'; noExtract?: boolean; onImportedSlugs?: (slugs: string[]) => void; onUnreadable?: (entry: UncheckablePath) => void;
     /** Paths the caller keeps out of this run (#5988 holds, #8620 reserved skill paths); skipped without importing, not failures. */
     heldPaths?: Pick<ReadonlySet<string>, 'has'>;
     /** #5988: each file's outcome (a throw arrives as `{ status: 'error', error }`); `'held'` = the caller held it, not a failure. */
@@ -598,7 +599,7 @@ export async function runImport(
     : singleFile ? [dir] : mergeConvertibleDocuments(collectSyncableFiles(dir, {
     strategy, includeGitignored,
     includeHidden: opts.includeHidden, metafilePages: await readMetafilePagesMode(engine),
-    onExcluded: (rel) => { malformedExcluded.push(rel); },
+    onExcluded: (rel) => { malformedExcluded.push(rel); }, onUnreadable: opts.onUnreadable,
   }), dir, singleFile, convertDocuments, opts.includeHidden, includeGitignored);
   console.error(
     `[gbrain phase] import.collect_files done ${Date.now() - _walkT0}ms files=${allFiles.length}`,
@@ -1279,6 +1280,7 @@ interface CollectOpts {
   /** See `RunImportOpts.includeHidden` — same repeatable-glob semantics. */
   includeHidden?: string[];
   metafilePages?: MetafilePagesMode; // GBRA-150: `sync.metafile_pages`, whether a typed nested metafile under `dir` is collected
+  onUnreadable?: (entry: UncheckablePath) => void;
 }
 
 /**
@@ -1361,34 +1363,27 @@ function isCollectibleForWalker(
  * folder that has since been replaced by a symlink.
  */
 function gitListSyncableFiles(
-  dir: string,
-  strategy: SyncStrategy,
-  multimodalOn: boolean,
-  onExcluded?: (relPath: string) => void,
-  includeHidden?: string[],
-  metafilePage?: (relPath: string) => boolean,
+  dir: string, strategy: SyncStrategy, multimodalOn: boolean,
+  onExcluded?: (relPath: string) => void, includeHidden?: string[],
+  metafilePage?: (relPath: string) => boolean, onUnreadable?: (entry: UncheckablePath) => void,
 ): string[] | null {
-  const stdout = gitLsFiles(dir, ['--cached', '--others', '--exclude-standard', '-z']);
-  if (stdout === null) return null; // not a git work tree, or git not on PATH → FS-walk fallback
-  // A directory the enclosing repository ignores (a scratch or cache folder inside a checkout) lists
-  // nothing here, so an explicit import of it would succeed with zero files. Walk it directly instead.
+  const listing = gitLsFilesWithStderr(dir, ['--cached', '--others', '--exclude-standard', '-z']);
+  if (listing === null) return null; // not a git work tree, or git not on PATH → FS-walk fallback
+  const { stdout, stderr } = listing;
   if (stdout === '' && gitIgnoresDir(dir)) return null;
+  if (onUnreadable && stderr) { const { toplevel, prefix } = gitWorktreeRootAndPrefix(dir); for (const d of parseGitUnreadableDirs(toplevel, stderr, prefix)) onUnreadable(d); }
   const files: string[] = [];
-  const throughSymlink = createSymlinkAncestorGuard(dir);
+  const throughSymlink = createSymlinkAncestorGuard(dir, onUnreadable);
   for (const rel of stdout.split('\0')) {
     if (!rel) continue;
-    // Malformed check FIRST (separately from the collectible gate) so the
-    // exclusion is reportable — other filters (strategy, prune, metafile)
-    // are silent by design; this one hides renameable content.
     if (hasMalformedPathSegment(rel)) { onExcluded?.(rel); continue; }
     if (!isCollectibleForWalker(rel, strategy, multimodalOn, includeHidden, metafilePage)) continue;
     if (throughSymlink(dirname(rel))) continue;
     const full = join(dir, rel);
     let st;
-    try {
-      st = lstatSync(full);
-    } catch {
-      continue; // ls-files raced a deletion, or unreadable
+    try { st = lstatSync(full); } catch (err) {
+      if (!isConfirmedMissingError(err)) onUnreadable?.({ path: rel, code: errnoCodeOf(err), message: errorMessageOf(err) });
+      continue;
     }
     if (st.isSymbolicLink() || !st.isFile()) continue;
     files.push(full);
@@ -1428,7 +1423,7 @@ export function collectSyncableFiles(dir: string, opts: CollectOpts = {}): strin
   // PLUS untracked-not-ignored, so uncommitted source is still indexed. Non-git
   // dirs (or git unavailable) fall through to the FS walk below.
   if (!opts.includeGitignored) {
-    const gitFiles = gitListSyncableFiles(dir, strategy, multimodalOn, opts.onExcluded, opts.includeHidden, metafilePage);
+    const gitFiles = gitListSyncableFiles(dir, strategy, multimodalOn, opts.onExcluded, opts.includeHidden, metafilePage, opts.onUnreadable);
     if (gitFiles) return gitFiles;
   }
 
@@ -1442,9 +1437,12 @@ export function collectSyncableFiles(dir: string, opts: CollectOpts = {}): strin
       return;
     }
     let entries: string[];
-    try {
-      entries = readdirSync(d);
-    } catch {
+    try { entries = readdirSync(d); } catch (err) {
+      if (!isConfirmedMissingError(err)) {
+        const code = errnoCodeOf(err);
+        opts.onUnreadable?.({ path: relative(dir, d).split(sep).join('/'), code, message: errorMessageOf(err), isDir: true });
+        console.warn(`[gbrain import] Skipping unreadable directory (${code}): ${d}`);
+      }
       return;
     }
     for (const entry of entries) {
@@ -1464,10 +1462,10 @@ export function collectSyncableFiles(dir: string, opts: CollectOpts = {}): strin
 
       const full = join(d, entry);
       let stat;
-      try {
-        stat = lstatSync(full, { bigint: true });
-      } catch {
-        console.warn(`[gbrain import] Skipping unreadable path: ${full}`);
+      try { stat = lstatSync(full, { bigint: true }); } catch (err) {
+        const code = errnoCodeOf(err);
+        if (!isConfirmedMissingError(err)) opts.onUnreadable?.({ path: relative(dir, full).split(sep).join('/'), code, message: errorMessageOf(err) });
+        console.warn(`[gbrain import] Skipping unreadable path (${code}): ${full}`);
         continue;
       }
 

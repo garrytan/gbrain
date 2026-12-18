@@ -221,7 +221,7 @@ export function syncOutcome(result: Pick<SyncResult, 'status' | 'reason' | 'mana
   if (result.drain) return result.drain.outcome;
   if (TERMINAL_STATUSES.has(result.status)) return 'synced';
   if (result.status === 'blocked_by_failures' || result.managedWrite) return 'blocked';
-  if (result.reason === 'pull_failed' || result.reason === 'connector_item_failures' || result.reason === 'connector_partial') return 'blocked';
+  if (result.reason === 'pull_failed' || result.reason === 'unreadable_paths' || result.reason === 'connector_item_failures' || result.reason === 'connector_partial') return 'blocked';
   return 'resumable';
 }
 

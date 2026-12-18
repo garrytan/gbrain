@@ -1,5 +1,6 @@
 import { assertManagedFilesystemWrite } from '../core/persistence/filesystem-guard.ts';
-import { readFileSync, readdirSync, statSync, lstatSync, existsSync, writeFileSync, unlinkSync, mkdirSync, copyFileSync } from 'fs';
+import { atomicCopyFileSync, atomicWriteFileSync } from '../core/atomic-write.ts';
+import { readFileSync, readdirSync, statSync, lstatSync, existsSync, unlinkSync, mkdirSync } from 'fs';
 import { join, relative, extname, basename, dirname, resolve } from 'path';
 import { createHash } from 'crypto';
 import type { BrainEngine } from '../core/engine.ts';
@@ -304,8 +305,7 @@ async function uploadRaw(engine: BrainEngine, args: string[]) {
       const refusal = (await import('../core/raw-file-upload.ts')).managedRawUploadRefusal(dest, filePath, pageSlug);
       if (refusal) throw refusal;
       mkdirSync(destDir, { recursive: true });
-      assertManagedFilesystemWrite(dest);
-      copyFileSync(filePath, dest);
+      atomicCopyFileSync(filePath, dest);
     }
     const hash = fileHash(filePath);
     const storagePath = relative(target.writeRoot, dest);
@@ -378,8 +378,7 @@ async function uploadRaw(engine: BrainEngine, args: string[]) {
     });
     // Write pointer next to the original file
     pointerPath = filePath + '.redirect.yaml';
-    assertManagedFilesystemWrite(pointerPath);
-    writeFileSync(pointerPath, pointer);
+    atomicWriteFileSync(pointerPath, pointer);
     console.error(`Pointer written: ${pointerPath}`);
   }
 
@@ -665,8 +664,8 @@ async function mirrorFiles(args: string[]) {
     prefix: basename(dir) + '/',
     file_count: uploaded,
   });
-  assertManagedFilesystemWrite(dir);
-  writeFileSync(join(dir, '.supabase'), marker);
+  // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- dir is the local operator's CLI directory argument and '.supabase' is a constant marker filename
+  atomicWriteFileSync(join(dir, '.supabase'), marker);
 
   console.log(`Mirrored ${uploaded} files. Marker written to ${dir}/.supabase`);
 }
@@ -745,8 +744,7 @@ async function redirectFiles(args: string[]) {
       mime: mimeType || 'application/octet-stream',
       uploaded: new Date().toISOString(),
     });
-    assertManagedFilesystemWrite(filePath);
-    writeFileSync(filePath + '.redirect.yaml', pointer);
+    atomicWriteFileSync(filePath + '.redirect.yaml', pointer);
     unlinkSync(filePath);
     redirected++;
   }
@@ -793,16 +791,15 @@ async function restoreFiles(args: string[]) {
   for (const redirectPath of redirectFiles) {
     const info = parseYaml(readFileSync(redirectPath, 'utf-8'));
     const originalPath = redirectPath.replace(/\.redirect(\.yaml)?$/, '');
+    const storagePath = info.storage_path || info.path; // v0.9 or legacy format
     try {
-      const storagePath = info.storage_path || info.path; // v0.9 or legacy format
       const data = await storage.download(storagePath);
-      assertManagedFilesystemWrite(originalPath);
-      writeFileSync(originalPath, data);
+      atomicWriteFileSync(originalPath, data);
       unlinkSync(redirectPath);
       restored++;
     } catch (e: unknown) {
       const msg = e instanceof Error ? e.message : String(e);
-      console.error(`  Failed to restore ${info.path}: ${msg}`);
+      console.error(`  Failed to restore ${storagePath || originalPath}: ${msg}`);
       failed++;
     }
   }

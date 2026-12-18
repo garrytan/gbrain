@@ -6,6 +6,7 @@ import { hardenedGitSync } from '../core/hardened-git.ts';
 import { getWorktreeBinding } from '../core/persistence/ownership.ts';
 import { reservedSkillPathRefusal } from '../core/persistence/import-prepare.ts';
 import { isReservedSkillBundlePath } from '../core/skill-reserved-paths.ts';
+import { errnoCodeOf, errorMessageOf, isConfirmedMissingError, type UncheckablePath } from './sync/uncheckable.ts';
 import { sanitizePathForDisplay } from '../core/sync.ts';
 import type { OperationError } from '../core/ops/contract.ts';
 
@@ -116,14 +117,20 @@ export function gitIgnoresDir(dir: string): boolean {
 }
 
 /** Memoized check for whether any folder between `dir` and `relDir` is a symlink (or unreadable). */
-export function createSymlinkAncestorGuard(dir: string): (relDir: string) => boolean {
+export function createSymlinkAncestorGuard(dir: string, onUnreadable?: (entry: UncheckablePath) => void): (relDir: string) => boolean {
   const linkedDirs = new Map<string, boolean>();
   const throughSymlink = (relDir: string): boolean => {
     if (relDir === '.' || relDir === '') return false;
     let linked = linkedDirs.get(relDir);
     if (linked !== undefined) return linked;
     linked = throughSymlink(dirname(relDir));
-    if (!linked) try { linked = lstatSync(join(dir, relDir)).isSymbolicLink(); } catch { linked = true; }
+    if (!linked) {
+      try { linked = lstatSync(join(dir, relDir)).isSymbolicLink(); }
+      catch (err) {
+        if (!isConfirmedMissingError(err)) onUnreadable?.({ path: relDir, code: errnoCodeOf(err), message: errorMessageOf(err), isDir: true });
+        linked = true;
+      }
+    }
     linkedDirs.set(relDir, linked);
     return linked;
   };
