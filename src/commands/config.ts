@@ -336,6 +336,7 @@ export async function handleDbPlaneRoutedKeys(key: string, value: string): Promi
     process.exit(1);
   }
   if (key !== 'database_url' && key !== 'database_path') return false;
+  if ((await import('./config/host-connection-keys.ts')).refuseMountSelected(key)) process.exit(1);
   if (key === 'database_url' && !/^postgres(ql)?:\/\//.test(value)) {
     console.error('[config] database_url must be a postgres:// or postgresql:// connection string.');
     process.exit(1);
