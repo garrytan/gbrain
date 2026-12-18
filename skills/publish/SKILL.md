@@ -44,6 +44,10 @@ says "open", "no password", or "public".
 If no password is specified, auto-generate one. Share the password via a different
 channel than the URL.
 
+Never print the password in the summary or repeat it in chat or reports. The
+user reads an auto-generated password from the `gbrain publish` terminal output
+(the `Password:` line) and shares it themselves.
+
 ## Quick Reference
 
 ```bash
@@ -172,11 +176,11 @@ PUBLISHED: [page title]
 
 File: [output path]
 Encrypted: [yes (AES-256-GCM) / no]
-Password: [auto-generated password / user-provided / none]
+Password: [protected (auto-generated / user-provided) -- value not shown / none]
 Size: [file size]
 
 Share the file via: [email / Slack / Airdrop / cloud upload]
-Share the password via: [a different channel]
+Password handoff: [a different channel than the URL; the user reads the value from the `gbrain publish` terminal output, or supplied it themselves]
 ```
 
 ## Tools Used
