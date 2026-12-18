@@ -395,20 +395,20 @@ function getTimeInTz(tz: string): { iso: string; dayOfWeek: string; hour: number
   const fmt = new Intl.DateTimeFormat('en-US', {
     timeZone: tz,
     year: 'numeric', month: '2-digit', day: '2-digit',
-    hour: '2-digit',
+    hour: '2-digit', minute: '2-digit',
     hour12: false,
   });
   const parts = fmt.formatToParts(now);
   const get = (t: string) => parts.find(p => p.type === t)?.value ?? '00';
 
-  const utcH = now.getUTCHours();
   const localH = parseInt(get('hour'));
-  let offset = localH - utcH;
-  if (offset > 12) offset -= 24;
-  if (offset < -12) offset += 24;
+  // The offset is the local wall clock read as UTC minus the instant, to the minute: the date keeps a zone more than
+  // 12 hours from UTC on its side of the date line (UTC+13, UTC+14), and the minutes keep UTC+05:30 or UTC-03:30.
+  const wallMs = Date.UTC(Number(get('year')), Number(get('month')) - 1, Number(get('day')), localH % 24, Number(get('minute')));
+  const offset = Math.round((wallMs - Math.floor(now.getTime() / 60_000) * 60_000) / 60_000);
   const sign = offset >= 0 ? '+' : '-';
   const abs = Math.abs(offset);
-  const offsetStr = `${sign}${String(abs).padStart(2, '0')}:00`;
+  const offsetStr = `${sign}${String(Math.floor(abs / 60)).padStart(2, '0')}:${String(abs % 60).padStart(2, '0')}`;
 
   const iso = `${get('year')}-${get('month')}-${get('day')}, between ${get('hour')}:00 and ${get('hour')}:59 UTC${offsetStr}`;
   const dayOfWeek = now.toLocaleDateString('en-US', { timeZone: tz, weekday: 'long' });
