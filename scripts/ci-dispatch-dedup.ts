@@ -1066,7 +1066,19 @@ async function verifyCandidate(
   if (run.head_commit?.tree_id && run.head_commit.tree_id !== liveTreeSha) {
     return { ok: false, reason: 'no_matching_run', detail: `${at} head_commit.tree_id ${run.head_commit.tree_id} != ${liveTreeSha}` };
   }
-  const headCommit = await deps.commit(run.head_sha);
+  let headCommit: { tree: string; parents: string[] };
+  try {
+    headCommit = await deps.commit(run.head_sha);
+  } catch (err) {
+    if (isNotFoundCommitError(err)) {
+      return {
+        ok: false,
+        reason: 'artifact_invalid_or_reused',
+        detail: `${at} head commit ${run.head_sha.slice(0, 12)} is unreachable (pruned); failing closed`,
+      };
+    }
+    throw err;
+  }
   if (headCommit.tree !== liveTreeSha) {
     return { ok: false, reason: 'no_matching_run', detail: `${at} commit tree ${headCommit.tree} != ${liveTreeSha}` };
   }
@@ -1710,16 +1722,28 @@ export async function decideAndDispatch(deps: DedupDeps, opts: DedupOptions): Pr
         result.rejected,
       );
 
+      const allCompletedPostVetoes = [
+        ...sameTreePost.filter(r => r.id !== joinedFinal.id && r.status === 'completed' && r.conclusion !== 'success'),
+        ...postVetoes.filter(r => r.status === 'completed' && r.conclusion !== 'success'),
+      ].sort((a, b) => runOrderMs(b) - runOrderMs(a) || b.id - a.id);
+      const newestPostVeto = allCompletedPostVetoes[0] ?? null;
+
       const findSiblingReplacement = async (): Promise<{ reused?: DedupResult; active?: DedupRun } | null> => {
         const newerCandidates = sameTreePost.filter(r => r.id !== joinedFinal.id && isNewerRun(r, joinedFinal));
         for (const cand of newerCandidates) {
+          if (newestPostVeto && !isNewerRun(cand, newestPostVeto)) {
+            return null;
+          }
           if (ACTIVE_STATUSES.has(cand.status)) {
             if (rejoinsUsed < MAX_PHASE3_REJOINS && clock() < waitDeadline) {
               if (await isActiveRunEligibleToJoin(deps, profile, cand, opts.ref, liveHeadSha, result.rejected)) {
                 return { active: cand };
               }
             }
-          } else if (cand.status === 'completed' && cand.conclusion === 'success') {
+          } else if (cand.status === 'completed') {
+            if (cand.conclusion !== 'success') {
+              return null;
+            }
             const v = await verifyCandidate(deps, profile, cand, opts.repo, opts.ref, liveHeadSha, liveTreeSha, freshnessMs, getNowMs());
             if (v.ok) {
               const metrics = computeAvoidedMetrics('join', opts.repo, cand, v.jobs);
@@ -1738,6 +1762,7 @@ export async function decideAndDispatch(deps: DedupDeps, opts: DedupOptions): Pr
                 : null;
               return { reused: result };
             }
+            if (v.reason === 'failed_aggregate') return null;
           }
         }
         return null;

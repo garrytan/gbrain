@@ -1354,4 +1354,106 @@ describe('ci-dispatch-dedup controller (DEDUP-284307 v1 + #284365 + Git remote C
       await lease.release();
     });
   });
+
+  test('10. Pruned passing shadow commit fails closed to fresh rerun (never crashes 404) and Phase 3 findSiblingReplacement enforces strict veto monotonicity', async () => {
+    await withTempLockDir(async lockDir => {
+      const store = fsLockLeaseStore({ lockDir });
+
+      const statePrunedPass = makePositiveRustState();
+      delete statePrunedPass.commits[SHADOW_SHA_E358];
+      const rPrunedPass = await decideAndDispatch(makeDeps(statePrunedPass), {
+        repo: REPO,
+        workflow: 'rust-engine.yml',
+        ref: PR_12200_BRANCH,
+        expectedSha: PR_12200_SHA,
+        expectedBase: MASTER_SHA,
+        mode: 'execute',
+        leaseStore: store,
+        dispatchVisibilityWaitMs: 0,
+        nowMs: Date.parse('2026-12-17T22:47:35Z'),
+      });
+      expect(rPrunedPass.decision).toBe('rerun');
+      expect(rPrunedPass.invalidation_reason).toBe('artifact_invalid_or_reused');
+      expect(rPrunedPass.dispatched).toBe(true);
+      expect(rPrunedPass.actual_compute_avoided.jobs).toBe(0);
+
+      const RUN_JOIN_INIT = 99_000_000_050;
+      const RUN_SIBLING_PASS = 99_000_000_051;
+      const RUN_NEWER_VETO = 99_000_000_052;
+      const stateVetoMono = makePositiveRustState();
+      stateVetoMono.runsByWorkflow['rust-engine.yml'] = [
+        {
+          id: RUN_JOIN_INIT,
+          run_attempt: 1,
+          path: '.github/workflows/rust-engine.yml',
+          event: 'workflow_dispatch',
+          status: 'in_progress',
+          conclusion: null,
+          head_sha: SHADOW_SHA_E358,
+          head_branch: 'gbrain-train/d3-12140-12200-e3587703',
+          head_commit: { tree_id: TREE_E358 },
+          head_repository: { full_name: REPO },
+          created_at: '2026-12-17T22:40:00Z',
+          updated_at: '2026-12-17T22:40:05Z',
+        },
+      ];
+      stateVetoMono.jobsByRun[`${RUN_SIBLING_PASS}:1`] = makeRustEngineJobs('2026-12-17T22:15:00Z');
+      stateVetoMono.artifactsByRun[`${RUN_SIBLING_PASS}:rust-engine-tree`] = {
+        value: makeRustTreeArtifact(RUN_SIBLING_PASS, PR_12200_SHA, TREE_E358),
+      };
+      stateVetoMono.onRunById = async () => {
+        const init = stateVetoMono.runsByWorkflow['rust-engine.yml']!.find(r => r.id === RUN_JOIN_INIT)!;
+        init.status = 'completed';
+        init.conclusion = 'cancelled';
+        stateVetoMono.runsByWorkflow['rust-engine.yml']!.unshift(
+          {
+            id: RUN_NEWER_VETO,
+            run_attempt: 1,
+            path: '.github/workflows/rust-engine.yml',
+            event: 'workflow_dispatch',
+            status: 'completed',
+            conclusion: 'failure',
+            head_sha: PR_12200_SHA,
+            head_branch: PR_12200_BRANCH,
+            head_commit: { tree_id: TREE_E358 },
+            head_repository: { full_name: REPO },
+            created_at: '2026-12-17T22:45:00Z',
+            updated_at: '2026-12-17T22:46:00Z',
+          },
+          {
+            id: RUN_SIBLING_PASS,
+            run_attempt: 1,
+            path: '.github/workflows/rust-engine.yml',
+            event: 'workflow_dispatch',
+            status: 'completed',
+            conclusion: 'success',
+            head_sha: PR_12200_SHA,
+            head_branch: PR_12200_BRANCH,
+            head_commit: { tree_id: TREE_E358 },
+            head_repository: { full_name: REPO },
+            created_at: '2026-12-17T22:42:00Z',
+            updated_at: '2026-12-17T22:44:00Z',
+          },
+        );
+      };
+      const rVetoMono = await decideAndDispatch(makeDeps(stateVetoMono), {
+        repo: REPO,
+        workflow: 'rust-engine.yml',
+        ref: PR_12200_BRANCH,
+        expectedSha: PR_12200_SHA,
+        expectedBase: MASTER_SHA,
+        mode: 'execute',
+        leaseStore: store,
+        joinPollMs: 5,
+        joinTimeoutMs: 2_000,
+        dispatchVisibilityWaitMs: 0,
+        nowMs: Date.parse('2026-12-17T22:47:35Z'),
+      });
+      expect(rVetoMono.decision).toBe('rerun');
+      expect(rVetoMono.coordination_outcome).toBe('joined_then_rerun');
+      expect(rVetoMono.invalidation_reason).toBe('newer_veto_run');
+      expect(rVetoMono.dispatched).toBe(true);
+      expect(rVetoMono.actual_compute_avoided.jobs).toBe(0);
+    });
+  });
 });
