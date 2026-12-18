@@ -42,6 +42,7 @@ import { callerAccessAllowedSql, privatePagesFilterForCaller, remoteReadFloorSql
 import { rankingLinkSql } from '../link-ranking-policy.ts';
 import { isHoldingSlug } from '../facts-fence.ts';
 import { BASENAME_DIRS, PREFIX_EXPANSION_DIRS } from './basename-dirs.ts';
+import { matchNameVariant } from './name-variants.ts';
 
 /** Cutoff and read-policy options for shared entity resolution (B2). */
 export interface EntityResolveOpts {
@@ -885,7 +886,10 @@ export async function entityReferenceCandidates(
   ).catch(err => { if (isMissingTrigramError(err)) return []; throw err; });
   const lead = token.split('-')[0]!;
   const sharesLead = (r: { slug: string; title: string }) => slugify(r.title).split('-')[0] === lead || (r.slug.split('/').pop() ?? '').split('-')[0] === lead;
-  return near.filter(r => isFactEntityPage(r.slug, r.type) && sharesLead(r)).slice(0, 5).map(r => r.slug).sort();
+  // A variant the entity card resolves to a page (#7160) names that page too: a title in front ("Dr. Robert Example"), a
+  // nickname ("Bob Example"), an initial ("R. Example") or a titled surname ("Dr. Example") could mean Robert Example.
+  const namesPage = (r: { title: string }) => matchNameVariant(trimmed, r.title ?? '') !== null;
+  return near.filter(r => isFactEntityPage(r.slug, r.type) && (sharesLead(r) || namesPage(r))).slice(0, 5).map(r => r.slug).sort();
 }
 
 /**

@@ -90,6 +90,23 @@ describe('remember: a folder-less entity names exactly one page (#7248)', () => 
     expect(saved).toMatchObject({ status: 'inserted', entity_slug: 'people/bob-example' });
   });
 
+  test('a name the entity card reads as a page (title, nickname, initial, titled surname) is refused with that page; an unrelated name keeps its key', async () => {
+    await putEntity('people/samuel-example', 'Samuel Example', 'person');
+    await putEntity('people/william-sample', 'William Sample', 'person');
+    const variants: Array<[string, string]> = [
+      ['Dr. Samuel Example', 'people/samuel-example'], ['Mr Samuel Example', 'people/samuel-example'], ['Mayor Samuel Example', 'people/samuel-example'],
+      ['Samuel Example Jr.', 'people/samuel-example'], ['Bill Sample', 'people/william-sample'], ['W. Sample', 'people/william-sample'], ['Dr. Sample', 'people/william-sample'],
+    ];
+    for (const [entity, page] of variants) {
+      const e = await refusal({ fact: `${entity} signed the lease`, entity });
+      expect({ entity, reason: e.reason, detail: e.detail }).toEqual({ entity, reason: 'entity_no_page', detail: `candidates: ${page}` });
+      expect(await factRows(`${entity} signed the lease`)).toEqual([]);
+    }
+    for (const [entity, key] of [['Dr. Zed Unknown', 'dr-zed-unknown'], ['Bill Unrelated', 'bill-unrelated']]) {
+      expect(await remember({ fact: `${entity} signed the lease`, entity })).toMatchObject({ status: 'inserted', entity_slug: key });
+    }
+  });
+
   test('a remote caller is never told about a private page it cannot read', async () => {
     await putEntity('people/carol-example', 'Carol Example', 'person', { visibility: 'private' });
     const e = await refusal({ fact: 'Carol Example likes jazz', entity: 'carol-example' }, context({ remote: true }));
