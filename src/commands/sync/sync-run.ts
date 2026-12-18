@@ -81,6 +81,8 @@ export interface SyncPlan {
   readonly gitlinks: string[];
   /** GBRA-217: the pass's reason-trailer scan (null when it imports nothing); set after preflight, read by the import and rename drains. */
   readonly reasons?: import('../../core/reason-trailers.ts').SyncReasonScan | null;
+  /** #12104: working-tree paths whose absence could not be verified (EACCES/EIO); keeps sync state from advancing. */
+  readonly workingTreeUncheckable?: ReadonlyArray<import('./uncheckable.ts').UncheckablePath>;
 }
 
 export interface SyncRun {

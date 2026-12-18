@@ -19,6 +19,7 @@
  */
 
 import { chunkText as recursiveChunk } from './recursive.ts';
+import { chunkFallbackWithLines } from './code-fallback.ts';
 import { buildQualifiedName } from './qualified-names.ts';
 import { MERGE_PROTECTED_SYMBOL_TYPES, declaresFunctionValue } from './def-types.ts';
 import { isModuleChunk, mergedRunSymbol, moduleChunkQualifiedName, moduleStatementSymbol } from './code-module-chunks.ts';
@@ -1197,12 +1198,12 @@ function fallbackChunks(
 ): CodeChunk[] {
   const size = opts.fallbackChunkSizeWords ?? 300;
   const overlap = opts.fallbackOverlapWords ?? 50;
-  const chunks = recursiveChunk(source, { chunkSize: size, chunkOverlap: overlap }).map((chunk, index) =>
+  const chunks = chunkFallbackWithLines(source, { chunkSize: size, chunkOverlap: overlap }).map((chunk) =>
     buildChunk({
       body: chunk.text, filePath, language,
       symbolName: null, symbolType: 'module',
-      startLine: 1, endLine: countLines(chunk.text),
-      index,
+      startLine: chunk.startLine, endLine: chunk.endLine,
+      index: chunk.index,
     }),
   );
   // Route every fallback emission through the oversize net. Previously only
@@ -1588,10 +1589,6 @@ function sanitize(name: string): string {
 function displayLang(lang: SupportedCodeLanguage): string {
   const entry = getLanguageEntry(lang);
   return entry?.displayName ?? lang;
-}
-
-function countLines(text: string): number {
-  return text ? text.split('\n').length : 0;
 }
 
 // ---------- Tree-sitter init ----------

@@ -366,6 +366,7 @@ impl<'a> Pages<'a> {
         if !scope.trust()?.admits(self.read, "pages", page.id, tier)? {
             return Ok(false);
         }
+
         if !live {
             return Ok(true);
         }
@@ -1420,6 +1421,63 @@ impl Store {
             .into_iter()
             .map(|(to, slug)| json!({"to_page_id": to, "by_slug": slug}))
             .collect())
+    }
+
+    /// `supersedingPageEdges(ids, policy?)`: visible same-source `supersedes` edges targeting
+    /// `ids`, with provenance, trust tiers and timestamps for bounded multi-hop chain resolution
+    /// (GST-6937). Ordered by `(to_page_id, by_slug, from_page_id)` matching the SQL statement.
+    pub fn superseding_page_edges(&self, ids: &[u64], scope: &GraphScope) -> Result<Vec<Value>> {
+        let read = self.read()?;
+        let mut pages = Pages::new(&*read);
+        type SupersedingEdgeKey = (u64, String, u64, Option<String>, Option<u64>);
+        let mut rows: BTreeMap<SupersedingEdgeKey, Value> = BTreeMap::new();
+        let targets: BTreeSet<u64> = ids.iter().copied().collect();
+        let live = scope.scoped;
+        for &to_id in &targets {
+            let Some(to) = pages.readable(to_id, scope, live)? else {
+                continue;
+            };
+            for link in in_links(&*read, to.id)? {
+                if link.link_type != SUPERSEDES
+                    || link.from_page_id == link.to_page_id
+                    || link.touches_marked_page(&*read)?
+                {
+                    continue;
+                }
+                let Some(from) = pages.readable(link.from_page_id, scope, live)? else {
+                    continue;
+                };
+                if from.deleted_at_us.is_some() || from.source_id != to.source_id {
+                    continue;
+                }
+                if live && !pages.origin_ok(&link, scope)? {
+                    continue;
+                }
+                rows.entry((
+                    to.id,
+                    from.slug.clone(),
+                    from.id,
+                    link.link_source.clone(),
+                    link.origin_page_id,
+                ))
+                .or_insert_with(|| {
+                    json!({
+                        "to_page_id": to.id,
+                        "from_page_id": from.id,
+                        "by_slug": from.slug,
+                        "source_id": from.source_id,
+                        "link_source": link.link_source,
+                        "origin_page_id": link.origin_page_id,
+                        "effective_date": from.effective_date_us.map(iso),
+                        "updated_at": iso(from.updated_at_us),
+                        "created_at": iso(from.created_at_us),
+                        "from_trust_tier": from.trust_tier,
+                        "to_trust_tier": to.trust_tier,
+                    })
+                });
+            }
+        }
+        Ok(rows.into_values().collect())
     }
 
     /// `pagesLinkingTo(fromIds, toIds)`: the distinct ids among `fromIds` with a ranking link

@@ -5,6 +5,7 @@ members = [
     "crates/gbrain-next-storage",
     "crates/gbrain-next-index",
     "crates/gbrain-next-sim",
+    "crates/gbrain-next",
     "crates/gbrain-next-standalone",
 ]
 
@@ -38,6 +39,7 @@ gbrain-next-domain = { path = "crates/gbrain-next-domain" }
 gbrain-next-storage = { path = "crates/gbrain-next-storage" }
 gbrain-next-index = { path = "crates/gbrain-next-index" }
 gbrain-next-sim = { path = "crates/gbrain-next-sim" }
+gbrain-next = { path = "crates/gbrain-next" }
 lz4_flex = { version = "0.14", default-features = false, features = ["std", "safe-encode", "safe-decode"] }
 redb = "5.0.1"
 rustix = { version = "1.1", default-features = false, features = ["std", "fs"] }

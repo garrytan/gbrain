@@ -98,11 +98,12 @@ export function resolveDateBoundary(raw: string | undefined, boundary: 'since' |
   }
   const normTz = iso[4] ? normalizeTzOffset(iso[4]) : '';
   const normalized = `${date}T${iso[2]}${iso[3] ? `.${iso[3].slice(0, 3)}` : ''}${normTz || 'Z'}`;
-  if (!Number.isFinite(Date.parse(normalized))) {
+  const parsedMs = Date.parse(normalized);
+  if (!Number.isFinite(parsedMs) || parsedMs < MIN_POSTGRES_ISO_MS || parsedMs > MAX_POSTGRES_ISO_MS) {
     throw opError(
       'invalid_params',
-      `Invalid ${boundary} value "${s}" — expected ISO-8601 (YYYY-MM-DD or timestamp) or a relative duration like '7d', '2w', '1y'.`,
-      `Pass ${boundary} as an ISO-8601 date/timestamp or relative duration like '7d'.`,
+      `Invalid ${boundary} value "${s}" — expected ISO-8601 (YYYY-MM-DD or timestamp) within 0001-01-01..9999-12-31 or a relative duration like '7d', '2w', '1y'.`,
+      `Pass ${boundary} as an in-range ISO-8601 date/timestamp or relative duration like '7d'.`,
     );
   }
   return s;
@@ -327,6 +328,29 @@ export function withVectorCutoffGuard<E extends Pick<BrainEngine, 'searchVector'
   return { engine: guarded, rethrowFatal: () => { if (fatalErr !== undefined) throw fatalErr; } };
 }
 
+/** Whether a page's effective timestamp (effective_date ?? updated_at ?? created_at) satisfies the caller's date bounds. */
+export function pageSatisfiesDateBounds(
+  page: { effective_date?: Date | string | null; updated_at?: Date | string | null; created_at?: Date | string | null },
+  bounds?: DateBounds,
+): boolean {
+  if (!bounds?.afterDate && !bounds?.beforeDate) return true;
+  const raw = page.effective_date ?? page.updated_at ?? page.created_at;
+  if (raw == null) return false;
+  const pageUs = toEpochMicros(raw);
+  if (pageUs === null) return false;
+  if (bounds.afterDate) {
+    const afterUs = toEpochMicros(bounds.afterDate);
+    if (afterUs === null) return false;
+    if (bounds.afterDateInclusive ? pageUs < afterUs : pageUs <= afterUs) return false;
+  }
+  if (bounds.beforeDate) {
+    const beforeUs = toEpochMicros(bounds.beforeDate);
+    if (beforeUs === null) return false;
+    if (bounds.beforeDateInclusive ? pageUs > beforeUs : pageUs >= beforeUs) return false;
+  }
+  return true;
+}
+
 /** Effective reference timestamp (ms) for temporal cutoff computations; floor-divides (us - 1) for exclusive boundaries. */
 export function cutoffTimestampMs(bounds?: Pick<DateBounds, 'beforeDate' | 'beforeDateInclusive'>): number | undefined {
   if (!bounds?.beforeDate) return undefined;
@@ -336,6 +360,12 @@ export function cutoffTimestampMs(bounds?: Pick<DateBounds, 'beforeDate' | 'befo
   const msBig = adjustedUs >= 0n ? adjustedUs / 1000n : -((-adjustedUs + 999n) / 1000n);
   const ms = Number(msBig);
   return Number.isFinite(ms) ? ms : undefined;
+}
+
+/** UTC YYYY-MM-DD calendar day corresponding to a temporal cutoff (for EdgeTemporalOpts.asOf). */
+export function cutoffAsOfDay(bounds?: Pick<DateBounds, 'beforeDate' | 'beforeDateInclusive'>): string | undefined {
+  const ms = cutoffTimestampMs(bounds);
+  return ms === undefined ? undefined : new Date(ms).toISOString().slice(0, 10);
 }
 
 /** Extract and validate `since`/`until` op params into resolved SQL bounds and optional cutoff policy. */

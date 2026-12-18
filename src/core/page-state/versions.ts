@@ -6,6 +6,7 @@ import { LARGE_PAGE_VERSIONS_KEPT, readPageBodyPolicy } from '../page-body/limit
 import { opError, type OperationError } from '../ops/contract.ts';
 import { isSegmentedPage } from '../page-body/page-shape.ts';
 import { AGENT_POLICY_TYPE } from '../policy/slugs.ts';
+import { markPrunedHistory } from '../engine-sql/version-prune.ts';
 
 export { LARGE_PAGE_VERSIONS_KEPT };
 /** GST-2497: the most saved versions of a holding page one save removes, so a page with a long history drains over later saves. */
@@ -143,18 +144,6 @@ export async function pruneInlineVersionsById(tx: BrainEngine, page: { pageId: n
     RETURNING id`, [pageId, [...versionIds], AGENT_POLICY_TYPE, page.sourceId, page.slug, page.type ?? null, page.keep ?? null]);
   await markPrunedHistory(tx, pageId, pruned.map(row => Number(row.id)));
   return pruned.length;
-}
-
-/**
- * GBRA-217: after a prune, the retained snapshot just before each pruned one has lost its successor (`successor_pruned`,
- * so a remote reader is never shown its reason: the successor's visibility can no longer be checked), and the page has
- * lost history (`version_history_gap_at`, read by valid-time answers).
- */
-async function markPrunedHistory(tx: BrainEngine, pageId: number, pruned: number[]): Promise<void> {
-  if (!pruned.length) return;
-  await tx.executeRaw(`UPDATE page_versions SET successor_pruned = true WHERE page_id = $1 AND id IN (
-      SELECT (SELECT max(k.id) FROM page_versions k WHERE k.page_id = $1 AND k.id < d.id) FROM unnest($2::int[]) AS d(id))`, [pageId, pruned]);
-  await tx.executeRaw('UPDATE pages SET version_history_gap_at = now() WHERE id = $1', [pageId]);
 }
 
 /**
