@@ -539,6 +539,16 @@ for (const backend of testBackends()) {
       expect(afterForget.status).toBe('none');
       expect(afterForget.active).toBeNull();
 
+      // COO Item #3(d): revoked rule MUST remain 100% inaccessible even through an earlier historical as_of query!
+      const historicalAfterForget = await resolveCurrentRules(engine, {
+        source_id: sourceId,
+        remote: false,
+        as_of: new Date(Date.parse(saved.valid_from) + 1_000).toISOString(),
+        scope: { level: 'global', action_class: 'proactive_status_update', signal_category: 'benchmark_ping' },
+      });
+      expect(historicalAfterForget.status).toBe('none');
+      expect(historicalAfterForget.active).toBeNull();
+
       // Seed a simulated derived config key and verify PR #15 teardown removes everything cleanly
       await engine.setConfig(`${RULE_RESOLUTION_DERIVED_PREFIX}sample`, '1');
       const purged = await purgeDerivedRuleState(engine);
@@ -687,6 +697,26 @@ for (const backend of testBackends()) {
       });
       expect(remoteWorldOnly.status).toBe('none');
       expect(remoteWorldOnly.active).toBeNull();
+
+      // COO Item #3(d): revoked/inaccessible private rule MUST NOT resurface through historical as_of either!
+      const remoteHistorical = await resolveCurrentRules(engine, {
+        source_id: sourceId,
+        remote: true,
+        as_of: '2026-11-01T12:00:00Z',
+        scope: { level: 'global', action_class: 'proactive_status_update' },
+      });
+      expect(remoteHistorical.status).toBe('none');
+      expect(remoteHistorical.active).toBeNull();
+
+      const unauthHistorical = await resolveCurrentRules(engine, {
+        source_id: sourceId,
+        remote: true,
+        unauthorized: true,
+        as_of: '2026-11-01T12:00:00Z',
+        scope: { level: 'global', action_class: 'proactive_status_update' },
+      });
+      expect(unauthHistorical.status).toBe('opaque_unknown');
+      expect(unauthHistorical.active).toBeNull();
     });
   });
 }

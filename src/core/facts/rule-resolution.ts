@@ -679,10 +679,10 @@ function isRowEffectiveAt(
   const fromMs = effectiveFromMs(row);
   if (fromMs > asOfMs) return false;
 
-  // Non-superseded expiry (e.g. forget / retirement): excluded once expired.
+  // Non-superseded expiry (explicit forget / revocation / retirement): FAIL-CLOSED across ALL clocks,
+  // including historical as_of queries (revoked material must NEVER resurface via an earlier as_of date).
   if (row.expired_at !== null && row.superseded_by === null) {
-    if (!isHistorical) return false;
-    if (row.expired_at.getTime() <= asOfMs) return false;
+    return false;
   }
 
   // Superseded row: keep in candidate set while its successor is in allById so Step 1
@@ -1114,23 +1114,22 @@ export async function resolveCurrentRules(
     if (flaggedIds.has(row.id)) continue;
     if (!isRowEffectiveAt(row, asOfMs, isHistorical, allById)) continue;
 
-    // Durable withdrawal check: a forgotten claim must never resurface on current reads.
-    if (!isHistorical) {
-      let withdrawn = false;
-      try {
-        withdrawn = await isFactWithdrawn(engine, row.source_id, row.visibility, row.fact, row.entity_slug);
-      } catch (err) {
-        rethrowCapabilityRefusal(err);
-        extraFailures.push({
-          code: 'store_unavailable',
-          observable: true,
-          affects_completeness: true,
-          reason: 'withdrawal_check_unavailable',
-        });
-        continue;
-      }
-      if (withdrawn) continue;
+    // Durable withdrawal check (FAIL-CLOSED for BOTH current and historical as_of queries):
+    // an explicitly revoked/forgotten claim MUST NEVER resurface even when querying an earlier as_of date.
+    let withdrawn = false;
+    try {
+      withdrawn = await isFactWithdrawn(engine, row.source_id, row.visibility, row.fact, row.entity_slug);
+    } catch (err) {
+      rethrowCapabilityRefusal(err);
+      extraFailures.push({
+        code: 'store_unavailable',
+        observable: true,
+        affects_completeness: true,
+        reason: 'withdrawal_check_unavailable',
+      });
+      continue;
     }
+    if (withdrawn) continue;
 
     const meta = parseRuleContext(row.context);
     // Only consider explicit rule/preference facts or rows carrying rule_meta.
