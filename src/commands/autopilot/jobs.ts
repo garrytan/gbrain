@@ -42,9 +42,26 @@ export function plistWrapperPath(plist: string): string | null {
   return m[1].replace(/&quot;/g, '"').replace(/&gt;/g, '>').replace(/&lt;/g, '<').replace(/&amp;/g, '&');
 }
 
-/** The wrapper a systemd unit runs. */
+/**
+ * systemd quoting for the unit generateSystemdUnit writes (systemd.syntax(7)): `%` → `%%` (specifiers), `$` → `$$`
+ * (variables), and double quotes around a word with whitespace, quotes or a backslash. The rules of serve's systemdArg
+ * (src/core/serve-service.ts), which is not imported here: the CLI flag-registry generator would fold serve's flags
+ * into autopilot's.
+ */
+export function unitSpecifierEscape(s: string): string {
+  return s.replace(/%/g, '%%');
+}
+export function unitExecArg(s: string): string {
+  const escaped = unitSpecifierEscape(s).replace(/\$/g, '$$$$');
+  return /[\s"'\\]/.test(escaped) ? `"${escaped.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"` : escaped;
+}
+
+/** The wrapper a systemd unit runs: its ExecStart, unquoted and unescaped the way unitExecArg writes it. */
 export function unitWrapperPath(unit: string): string | null {
-  return /^ExecStart=(.+)$/m.exec(unit)?.[1].trim() || null;
+  const raw = /^ExecStart=(.+)$/m.exec(unit)?.[1].trim();
+  if (!raw) return null;
+  const quoted = /^"((?:[^"\\]|\\.)*)"$/.exec(raw);
+  return (quoted ? quoted[1].replace(/\\(.)/g, '$1') : raw).replace(/\$\$/g, '$').replace(/%%/g, '%') || null;
 }
 
 /** The autopilot wrapper a crontab line or start script names, if any. */
