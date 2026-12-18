@@ -345,6 +345,10 @@ for (const backend of ['pglite', 'postgres'] as const) {
         expect(rMirror.logs.join('\n')).toContain('Dry run');
         expect(existsSync(join(assets, '.supabase'))).toBe(false);
 
+        const rMirrorSrcFirst = await captureCmd(() => runFiles(ro, ['mirror', '--source', 'default', assets, '--preview']));
+        expect(rMirrorSrcFirst.exit).toBeNull();
+        expect(rMirrorSrcFirst.logs.join('\n')).toContain('Dry run');
+
         const rUploadRaw = await captureCmd(() => runFiles(ro, ['upload-raw', localBin, '--page', 'notes/demo', '--dry-run']));
         expect(rUploadRaw.exit).toBeNull();
         const rawJson = JSON.parse(rUploadRaw.logs.join('\n'));

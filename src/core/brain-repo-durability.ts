@@ -1379,39 +1379,51 @@ function headMatchesOrigin(repoPath: string, branch: string): boolean {
   } catch { return false; }
 }
 
-function resolveUnhardenGitTarget(repoPath: string, dryRun: boolean): { gitRoot: string; teardownShared: boolean } | null {
+function unsetExactSourceRoot(gitRoot: string, entry: string): void {
+  const escaped = entry.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  execFileSync('git', ['-C', gitRoot, 'config', '--local', '--unset-all', SOURCE_ROOT_CONFIG, `^${escaped}$`], {
+    stdio: ['ignore', 'pipe', 'ignore'], timeout: 10_000, env: gitChildEnv({ ...GIT_ENV }),
+  });
+}
+
+function resolveUnhardenGitTarget(
+  repoPath: string,
+  dryRun: boolean,
+): { gitRoot: string; teardownShared: boolean; clearEntry: string | null } | null {
   if (!repoPath || !isHostAbsolutePath(repoPath) || !existsSync(repoPath)) return null;
-  if (isGitRepo(repoPath)) return { gitRoot: repoPath, teardownShared: true };
   let root: string;
-  try {
-    root = resolveRepoRoot(repoPath);
-  } catch { // silent-read-ok: path is not inside a git worktree
-    return null;
+  if (isGitRepo(repoPath)) {
+    root = repoPath;
+  } else {
+    try {
+      root = resolveRepoRoot(repoPath);
+    } catch { // silent-read-ok: path is not inside a git worktree
+      return null;
+    }
   }
   if (!isHostAbsolutePath(root) || !isGitRepo(root)) return null;
-  const run = (args: string[]) => execFileSync('git', ['-C', root, 'config', '--local', ...args], {
-    stdio: ['ignore', 'pipe', 'ignore'], timeout: 10_000, env: gitChildEnv({ ...GIT_ENV }),
-  }).toString();
   let current: string[] = [];
   try {
-    current = run(['--get-all', SOURCE_ROOT_CONFIG]).split('\n').map(v => v.trim()).filter(Boolean);
-  } catch { // silent-read-ok: gbrain.sourceRoot is unset
+    const raw = execFileSync('git', ['-C', root, 'config', '--local', '--get-all', SOURCE_ROOT_CONFIG], {
+      stdio: ['ignore', 'pipe', 'ignore'], timeout: 10_000, env: gitChildEnv({ ...GIT_ENV }),
+    }).toString();
+    current = raw.split('\n').map(v => v.trim()).filter(Boolean);
+  } catch (err) { // silent-read-ok: exit 1 means gbrain.sourceRoot is unset; other errors fail closed
+    if ((err as { status?: number })?.status !== 1) {
+      return { gitRoot: root, teardownShared: false, clearEntry: null };
+    }
   }
   const rel = relative(realpathSync(root), realpathSync(repoPath)).split(sep).join('/');
-  const remaining = current.filter(v => v !== rel);
+  const entry = rel || '.';
+  if (rel !== '' && !current.includes(rel)) return null;
+  const remaining = current.filter(v => v !== entry);
   if (remaining.length > 0) {
-    if (!dryRun && remaining.length !== current.length) {
-      try {
-        run(['--unset-all', SOURCE_ROOT_CONFIG]);
-        for (const v of remaining) run(['--add', SOURCE_ROOT_CONFIG, v]);
-      } catch { /* best-effort */ }
+    if (!dryRun && current.includes(entry)) {
+      try { unsetExactSourceRoot(root, entry); } catch { /* best-effort */ }
     }
-    return { gitRoot: root, teardownShared: false };
+    return { gitRoot: root, teardownShared: false, clearEntry: null };
   }
-  if (!dryRun && current.length > 0) {
-    try { run(['--unset-all', SOURCE_ROOT_CONFIG]); } catch { /* best-effort */ }
-  }
-  return { gitRoot: root, teardownShared: true };
+  return { gitRoot: root, teardownShared: true, clearEntry: current.includes(entry) ? entry : null };
 }
 
 /** Remove durability scaffolding: cron, local hook, credential wiring. Leaves
@@ -1421,45 +1433,25 @@ export async function unhardenBrainRepo(opts: UnhardenOpts): Promise<DurabilityS
   const dryRun = opts.dryRun === true;
   const steps: DurabilityStep[] = [];
   const failures: Error[] = [];
-  try {
-    const cronRemoved = removeDurabilityCron(sourceId, dryRun);
-    steps.push({
-      step: 'cron',
-      status: cronRemoved ? 'fixed' : 'skipped',
-      detail: cronRemoved ? (dryRun ? 'would remove cron (dry-run)' : 'cron removed') : 'no cron',
-    });
-  } catch (e) {
-    const err = e instanceof Error ? e : new Error(String(e));
-    failures.push(err);
-    steps.push({ step: 'cron', status: 'needs_attention', detail: `cron teardown failed: ${err.message.slice(0, 120)}` });
-  }
+  let sharedFailed = false;
+  const runStep = (step: StepName, fn: () => boolean, okMsg: string, skipMsg: string, shared = false) => {
+    try {
+      const done = fn();
+      steps.push({ step, status: done ? 'fixed' : 'skipped', detail: done ? (dryRun ? `would remove ${okMsg} (dry-run)` : `${okMsg} removed`) : skipMsg });
+    } catch (e) {
+      if (shared) sharedFailed = true;
+      const err = e instanceof Error ? e : new Error(String(e));
+      failures.push(err);
+      steps.push({ step, status: 'needs_attention', detail: `${step} teardown failed: ${err.message.slice(0, 120)}` });
+    }
+  };
+  runStep('cron', () => removeDurabilityCron(sourceId, dryRun), 'cron', 'no cron');
   const target = resolveUnhardenGitTarget(repoPath, dryRun);
   const gitRoot = target && target.teardownShared ? target.gitRoot : null;
-  try {
-    const hookRemoved = gitRoot ? (dryRun ? isDurabilityHardened(gitRoot) : uninstallLocalHook(gitRoot)) : false;
-    steps.push({
-      step: 'hook',
-      status: hookRemoved ? 'fixed' : 'skipped',
-      detail: hookRemoved ? (dryRun ? 'would remove hook (dry-run)' : 'hook removed') : 'no gbrain hook',
-    });
-  } catch (e) {
-    const err = e instanceof Error ? e : new Error(String(e));
-    failures.push(err);
-    steps.push({ step: 'hook', status: 'needs_attention', detail: `hook teardown failed: ${err.message.slice(0, 120)}` });
-  }
-  try {
-    const credRemoved = gitRoot
-      ? (dryRun ? gitConfigGet(gitRoot, CRED_MANAGED_KEY, true) === 'true' : removeCredentialWiring(gitRoot))
-      : false;
-    steps.push({
-      step: 'credential',
-      status: credRemoved ? 'fixed' : 'skipped',
-      detail: credRemoved ? (dryRun ? 'would remove credential wiring (dry-run)' : 'credential wiring removed') : 'no gbrain credential wiring',
-    });
-  } catch (e) {
-    const err = e instanceof Error ? e : new Error(String(e));
-    failures.push(err);
-    steps.push({ step: 'credential', status: 'needs_attention', detail: `credential teardown failed: ${err.message.slice(0, 120)}` });
+  runStep('hook', () => (gitRoot ? (dryRun ? isDurabilityHardened(gitRoot) : uninstallLocalHook(gitRoot)) : false), 'hook', 'no gbrain hook', true);
+  runStep('credential', () => (gitRoot ? (dryRun ? gitConfigGet(gitRoot, CRED_MANAGED_KEY, true) === 'true' : removeCredentialWiring(gitRoot)) : false), 'credential wiring', 'no gbrain credential wiring', true);
+  if (!dryRun && !sharedFailed && target?.clearEntry && gitRoot) {
+    try { unsetExactSourceRoot(gitRoot, target.clearEntry); } catch { /* best-effort */ }
   }
   opts.logger?.(steps.map(s => `[${s.step}] ${s.status}: ${s.detail}`).join('\n'));
   if (failures.length > 0) throw new Error(failures.map(f => f.message).join('; '));

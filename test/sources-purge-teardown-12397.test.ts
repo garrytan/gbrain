@@ -427,6 +427,24 @@ describe('#12397 crontab write-failure safety', () => {
       await teardownDeletedSourceDurability(idB, subB);
       expect(isDurabilityHardened(work)).toBe(false);
       expect(hasCredentialManaged(work)).toBe(false);
+
+      // Mixed top-level + subdir: deleting root keeps sibling subdir's hook/credential and narrows sourceRoot
+      await hardenBrainRepo({ repoPath: subA, sourceId: idA, pat: 'synthetic-pat-fixture-value', installCron: false, verify: false });
+      await hardenBrainRepo({ repoPath: work, sourceId: 'root-' + seq, pat: 'synthetic-pat-fixture-value', installCron: false, verify: false });
+      await teardownDeletedSourceDurability('root-' + seq, work);
+      expect(isDurabilityHardened(work)).toBe(true);
+      expect(hasCredentialManaged(work)).toBe(true);
+      expect(runGit(work, 'config', '--local', '--get-all', 'gbrain.sourceRoot').split('\n')).toEqual(['brain-a']);
+
+      // Unhardened subdir inside a hardened solo root repo must never strip the root repo's hook/credential
+      await teardownDeletedSourceDurability(idA, subA);
+      expect(isDurabilityHardened(work)).toBe(false);
+      await hardenBrainRepo({ repoPath: work, sourceId: 'solo-root-' + seq, pat: 'synthetic-pat-fixture-value', installCron: false, verify: false });
+      const unhardenedSub = join(work, 'unhardened-sub');
+      mkdirSync(unhardenedSub, { recursive: true });
+      await teardownDeletedSourceDurability('unhardened-' + seq, unhardenedSub);
+      expect(isDurabilityHardened(work)).toBe(true);
+      expect(hasCredentialManaged(work)).toBe(true);
     });
   });
 });
