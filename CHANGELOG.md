@@ -10,6 +10,76 @@ credits are retained; no result has been reassigned to another provider. Origina
 identifiers and attribution are available in the pre-removal Git revision
 `6040075c6cb95be5881cc2e1b76ef7d71f4e5d29` (retained on 2026-09-23).
 
+## [0.60.857.0] - 2026-12-18
+
+**Wired the pooled-Postgres topology regression suite into real transaction-mode PgBouncer CI and isolated standalone benchmark state.**
+
+**Add a fail-closed CI workflow_dispatch deduplication controller for identical trees.**
+
+**Add an opt-in supersession and template-echo retrieval mode (off by default) and wire temporal cutoffs into search, relational recall, and think callers.**
+
+<!-- behavior-change: supersession_chain_promotion_gst6937 -->
+<!-- behavior-change: supersession_keyless_relaxed_title_gst6937 -->
+<!-- behavior-change: supersession_rerank_ancestor_header_gst6937 -->
+<!-- behavior-change: supersession_until_and_keyword_stamps_gst6937 -->
+
+**Add Level 1 relay asks, epoch-fenced thread state, `/admin/handoff` lifecycle routes, and run-scoped participation verification to the opt-in relay store.**
+
+**Excluded unsent Gmail drafts, trash, and spam messages from synced thread pages and open-loop detection.**
+
+**Made `gbrain history prune` mark pruned version successors in a single linear pass instead of quadratic per-row subqueries.**
+
+**Guard file/lock writes against full-disk truncation and preserve live pages when sync meets an unreadable directory.**
+
+**`rank_entities` now uses staged `FULL JOIN` fences across its graph CTEs and disables Postgres JIT compilation.**
+
+**Add the embeddable `gbrain-next` Rust facade crate, standalone zero-Bun CLI and keyless MCP stdio server with `.gbrain-owner.sock` UDS forwarding, read-only PGLite migration, and the `$0` offline 5-axis `GBEV-316` ledger inside `rust-next/`.**
+
+### Added
+- Wired `test/e2e/pooled-pg-topology-regression.test.ts` into the `deployment-matrix` direct-and-pooled PostgreSQL step in `.github/workflows/persistence-validation.yml` through transaction-mode PgBouncer with `GBRAIN_CI_REQUIRE_PGBOUNCER=1` and zero-skip execution receipts via `scripts/run-with-receipt.sh` and `scripts/require-executed-tests.ts`.
+- Added workflow coverage in `test/scripts/data-safety-native-workflow.test.ts` pinning the new real-PgBouncer CI step and distinct endpoint assertions in `test/e2e/pooled-pg-topology-regression.test.ts`.
+
+- Added `scripts/ci-dispatch-dedup.ts` to reuse or join verified `rust-engine.yml` `workflow_dispatch` runs on the exact git tree when all required jobs, `tree.json` evidence, default inputs, OS coverage, and freshness checks pass with no newer failure or cancellation, while refusing exact-head workflows (`test.yml`, `e2e.yml`) and protected workflows fail-closed in v1.
+- Added authoritative cross-machine coordination via Git remote atomic ref CAS (`refs/gbrain-dedup-leases/<workflow>/<tree>` using `--force-with-lease` create-only, TTL-expired stale-owner takeover, and conditional release), bounded in-flight join waiting with post-completion revalidation, strict `reuse` vs `join` metric accounting with zero avoided compute on failed joins or reruns, and an instant `GBRAIN_DISPATCH_DEDUP=0` kill switch.
+- Added `test/scripts/ci-dispatch-dedup.test.ts` covering the positive replay, cross-machine Git remote CAS simultaneous-discovery race, stale-owner recovery, post-completion revalidation, negative controls, push-origin refusal, and rollback behavior.
+
+- Added the `search.supersession_promote` opt-in knob (default `false`, also configurable via `GBRAIN_SEARCH_SUPERSESSION_PROMOTE=1|0` with segregated `KNOBS_HASH_VERSION` cache keys) so baseline search behavior stays unchanged unless explicitly enabled.
+- Added bounded multi-hop supersession traversal (up to 8 hops and 64 traversed nodes across top-15 distinct-template fused anchors plus up to 5 exact keyword anchors) across Postgres, PGLite, and RustEngine via `supersedingPageEdges`, enforcing caller ACL, privacy, trust, safe-chunk, and temporal eligibility before computing or emitting any edge, demotion, or `[ACTIVE, supersedes ...]` annotation.
+- Added veto-guarded cross-page repeated-template echo collapse in `src/core/search/dedup.ts` using `claimsDivergeWithVeto` when opt-in is enabled, collapsing redundant template echoes while preserving all source citations in `collapsed` and keeping factually distinct records intact.
+- Added chronology and change-history query preservation so queries asking about a change retain both the superseded predecessor and the active replacement without penalizing the predecessor.
+- Added conditional single-line `[ACTIVE, supersedes ...]` markers (up to 160 characters) emitted only on pages with a true resolved `supersedes` edge, with zero tag overhead on clean control pages.
+
+- Added Level 1 relay ask and exchange state transitions, epoch-fenced thread state checkpoints, `/admin/handoff` lifecycle routes, and `verifyLevel1Participation` verification with cross-run isolation, grant-bound lease and reply guards, poison-pill handoff expiry, and post-handoff participation correlation (#12260).
+- Kept `/admin/grants` and `/admin/handoff` opt-in when `options.relayStore` is configured so default `gbrain serve --http` continues returning `503 RELAY_UNAVAILABLE`.
+
+- Added `rust-next/crates/gbrain-next` (`Brain::open`, `OpenOptions`, `ScopedBrain`, `LocalHandle`, `RemoteHandle`, `Error` (`8 B`), `ErrorFix`) unifying `gbrain-next-storage` and `gbrain-next-index` behind compile-time local vs fail-closed remote trust scopes, `remember`/`forget` memory verbs, idempotent CRUD, section slicing, link/timeline/alias operations, and Markdown export.
+- Extended `rust-next/crates/gbrain-next-standalone` with the full zero-Bun `gbrain-next` CLI (`init`, `import`, `put`, `edit`, `get`, `delete`, `search`, `query`, `list`, `find`, `links`, `backlinks`, `add-link`, `remove-link`, `timeline`, `alias`, `resolve-alias`, `remember`, `forget`, `index compact`, `write-request`, `export`, `doctor`, `errors`, `setup`, `migrate`, `serve`, `bench ledger`) while preserving all M0 commands (`abi-info`, `serve-stdio`, `execute`, `--version`, `--help`).
+- Implemented keyless MCP stdio serving (`gbrain-next serve`) with pinned `MEMORY_VERBS v1` (`remember`/`forget`/`recall`/`entity`) + core tool contracts, explicit `engine_capability_missing` refusals for out-of-scope M2a-4/M2b/LLM verbs, and single-owner `.gbrain-owner.sock` (`0600`) UDS forwarding enforcing downgrade-only `ceiling: "remote"`, symlink rejection, and `binary_version` matching.
+- Added side-by-side harness setup (`setup claude-code|codex`, targeting `~/.gbrain-next` and `gbrain-next` MCP key with exit-3 consent gating on `--name gbrain` / `--takeover`), read-only PGLite migration (`migrate --from-pglite`, verifying pre/post source SHA-256 tree digest parity and ACL preservation), and the offline `$0` 5-axis `GBEV-316` benchmark ledger (`bench ledger --tier 1k|10k --json`).
+
+### Changed
+- Isolated `GBRAIN_HOME` to the temporary run directory in `scripts/bench/pooled-pg-topology-regression.ts` (and its `--job-worker` subprocesses) and scrubbed ambient `DATABASE_URL` and `GBRAIN_DIRECT_DATABASE_URL` during `--run-e2e` runs so local benchmarks never touch an operator's home directory or ambient database configuration.
+
+### Fixed
+- Reduced keyless and vector-fallback relaxed title-arm fusion weight to 0.05x when `search.supersession_promote` is enabled so common-word title noise no longer drowns out exact keyword matches or promoted canonical pages.
+- Threaded temporal cutoffs into hybrid relational recall (`buildRelationalArm`), `runThink` gather and trajectory resolution, search held-file reads (`stampHeldHits`), exact-lookup identity checks, frozen-hit hydration, and keyword-mode supersession stamping.
+- Fixed `--since` combined with `--anchor` in `resolveAnchorSourceWithTemporalBounds` and `traversePathsWithTemporalBounds` so older anchor entities created before `--since` still resolve and traverse to in-window neighbors while `--until` strictly blocks future nodes.
+- Excluded self-edges (`from_page_id <> to_page_id`) in `supersedingPageEdges` across PGLite, PostgreSQL, and RustEngine.
+
+- Filtered unsent `DRAFT` messages (including drafts moved to `TRASH` or `SPAM`) and `TRASH` / `SPAM` messages out of `GmailClient.getThread` and `GbrainioGmailReader.getThread` while keeping `metadataOnly` attachment backfill intact (#12030, supersedes #11905).
+- Added defense-in-depth exclusion in `renderThreadPage`, `detectThreadLoop`, `applyThreadLoopVerdict`, `loopExtractionEligibility`, and `classifyThreadTier` so unsent drafts and trashed or spam messages never render as replies, shift thread dates or labels, leak draft-only recipients, close reply-owed loops, or open false outbound loops.
+- Skipped draft-only, trash-only, and spam-only threads cleanly during Gmail sync without creating phantom pages or disturbing sync cursors, and verified re-sync cleanup of stale draft loops and metadata.
+
+- Rewrote `markPrunedHistory` in `src/core/engine-sql/version-prune.ts` to compute pruned-version predecessors with one running-max window CTE over kept and pruned IDs and a single primary-key update, removing the O(N^2) lock-hold stall on pages with thousands of saved versions (#12127) with no schema migration.
+- Deduplicated `src/core/page-state/versions.ts` to call the shared `markPrunedHistory` helper so `gbrain history prune`, large-page retention, segmented retention, and holding-page pruning all use the linear implementation.
+- Added PGLite and PostgreSQL regression and `EXPLAIN ANALYZE` scan-count tests in `test/history-prune-linear-cte.test.ts` (registered in `test/postgres-unit-arms.txt`) and updated the raw-SQL baseline and write-attribution inventory counts.
+
+- **Atomic file and lock writes on full disk (#12105)** — `gbrain files restore` now writes through `atomicWriteFileSync` and logs the storage path on failure so a truncated restore is never mirrored over the sole stored copy; `gbrain files upload-raw` stages and flushes via `atomicCopyFileSync` before replacing a banked attachment; sibling `.supabase` and `.redirect.yaml` writers use `atomicWriteFileSync`; `acquirePageLock` removes its exclusively created lockfile on write failure and `refresh()` stages and renames atomically so a full disk cannot leave a 0-byte lock blocking writers for 5 minutes.
+- **Fail-closed sync deletion on unreadable directories (#12104)** — Both `gbrain sync --full` and `gbrain sync --working-tree` now gate page deletion strictly on `ENOENT` or `ENOTDIR`; unreadable paths (`EACCES`, `EIO`, including `chmod 111` directories) preserve live pages, emit a warning with the error code and path, and keep working-tree sync state from advancing until permissions return. Contributed by @DaCal90.
+
+- Evaluated page visibility, retirement, redirect target, fold reason, and entity-type predicates once in the materialized `readable` CTE and fenced every downstream CTE join (`hop2`..`hop5`, `fold`, `ident`, `links_from`, `links_both`, remote `links_ok`, `folded_from`, `folded`, `edges_from`, `edges`, `d`, and `fold_summary`) as a staged `FULL JOIN` behind an `OFFSET 0` fence against a `DISTINCT` / `DISTINCT ON` key projection with InitPlan `EXISTS` empty-CTE short-circuits so Postgres 16 keeps row estimates bounded without cross-product blowup, stays spill-capable past `work_mem`, never rescans `pages` in downstream CTEs, and prevents quadratic `Nested Loop` rescans on scoped, rare, or unanalyzed queries (#11743).
+- Passed `jitOff: true` on the `rank_entities` ranking statement and remote coverage check so large Postgres graphs skip unnecessary LLVM JIT compilation (#11743).
+
 ## [0.60.856.0] - 2026-12-18
 
 **Add a parameterized PG16 and PgBouncer topology regression harness and pooled-Postgres operator retirement guide.**
