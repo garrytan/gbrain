@@ -10,10 +10,10 @@
 
 import { existsSync, lstatSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import type { Check } from '../../doctor.ts';
 import type { DoctorContext, DoctorEntry } from '../context.ts';
-import { checkMountPathBoundary, inspectMountsFileBoundary } from '../../../core/mount-boundary-guard.ts';
+import { checkMountPathBoundary, inspectMountsFileBoundary, shellQuotePath } from '../../../core/mount-boundary-guard.ts';
 import { getMountsPath, HOST_BRAIN_ID } from '../../../core/brain-registry.ts';
 import { configDir as defaultConfigDir } from '../../../core/config.ts';
 import { isTrustedDotfile, realpathOrResolve } from '../../../core/path-confine.ts';
@@ -28,10 +28,23 @@ interface UnsafeDotfileFinding {
   boundaryPath: string;
 }
 
+function collectBoundaryAncestors(startDir: string, out: Set<string>): void {
+  let dir = startDir;
+  for (let i = 0; i < 50; i++) {
+    out.add(dir);
+    const parent = dirname(dir);
+    if (parent === dir) break;
+    dir = parent;
+  }
+}
+
 function findUnsafeBoundaryDotfiles(opts?: { home?: string; configDir?: string }): UnsafeDotfileFinding[] {
   const home = realpathOrResolve(resolve(opts?.home ?? process.env.HOME ?? homedir()));
   const cfg = realpathOrResolve(resolve(opts?.configDir ?? defaultConfigDir()));
-  const dirs = Array.from(new Set([home, cfg]));
+  const dirSet = new Set<string>();
+  collectBoundaryAncestors(home, dirSet);
+  collectBoundaryAncestors(cfg, dirSet);
+  const dirs = Array.from(dirSet);
   const findings: UnsafeDotfileFinding[] = [];
   for (const dir of dirs) {
     const candidate = join(dir, '.gbrain-mount');
@@ -116,7 +129,7 @@ export function buildMountPathBoundaryCheck(
     recoverySteps.push(list.map((u) => `gbrain mounts remove ${u.mount.id}`).join(' && '));
   }
   if (unsafeDotfiles.length > 0) {
-    recoverySteps.push(unsafeDotfiles.map((d) => `rm ${d.path}`).join(' && '));
+    recoverySteps.push(unsafeDotfiles.map((d) => `rm -- ${shellQuotePath(d.path)}`).join(' && '));
   }
   const isBlocking = activeUnsafe.length > 0 || unsafeDotfiles.length > 0;
   return {
@@ -144,7 +157,7 @@ export function buildMountPathBoundaryCheck(
           mount_id: d.mountId,
           reason: d.reason,
           boundary_path: d.boundaryPath,
-          recovery_command: `rm ${d.path}`,
+          recovery_command: `rm -- ${shellQuotePath(d.path)}`,
         })),
       } : {}),
     },

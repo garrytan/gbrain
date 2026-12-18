@@ -226,6 +226,7 @@ describe('pre-existing unsafe home/ancestor mount fail-closed & safe non-destruc
     mkdirSync(fakeWorkDir, { recursive: true });
     mkdirSync(externalConfigDir, { recursive: true });
 
+    expect(checkMountPathBoundary('.', { home: fakeHome, configDir: fakeConfigDir })).toMatchObject({ unsafe: true, reason: 'relative_path' });
     expect(checkMountPathBoundary('/', { home: fakeHome, configDir: fakeConfigDir })).toMatchObject({ unsafe: true, reason: 'filesystem_root' });
     expect(checkMountPathBoundary(fakeHome, { home: fakeHome, configDir: fakeConfigDir })).toMatchObject({ unsafe: true, reason: 'home_dir' });
     expect(checkMountPathBoundary(dirname(fakeHome), { home: fakeHome, configDir: fakeConfigDir })).toMatchObject({ unsafe: true, reason: 'home_ancestor' });
@@ -292,6 +293,26 @@ describe('pre-existing unsafe home/ancestor mount fail-closed & safe non-destruc
         expect(resolveBrainId(null, fakePersonal, () => [])).toBe('host');
       } finally {
         rmSync(homeDotfile, { force: true });
+      }
+
+      // Ancestor dotfile above a GBRAIN_HOME with spaces is detected by doctor and shell-quoted with rm --
+      const spacedRoot = join(root, 'Company Brain');
+      const spacedCfg = join(spacedRoot, '.gbrain');
+      const spacedDotfile = join(spacedRoot, '.gbrain-mount');
+      mkdirSync(spacedCfg, { recursive: true });
+      writeFileSync(spacedDotfile, 'acme-example\n');
+      try {
+        const ancestorCheck = buildMountPathBoundaryCheck({
+          mountsPath: join(spacedCfg, 'missing-mounts.json'),
+          home: fakeHome,
+          configDir: spacedCfg,
+        });
+        expect(ancestorCheck?.status).toBe('fail');
+        const dotDetails = (ancestorCheck?.details as { unsafe_dotfiles?: Array<{ recovery_command: string }> })?.unsafe_dotfiles;
+        expect(dotDetails?.[0]?.recovery_command).toBe(`rm -- '${spacedDotfile}'`);
+        expect(ancestorCheck?.message).toContain(`rm -- '${spacedDotfile}'`);
+      } finally {
+        rmSync(spacedDotfile, { force: true });
       }
     });
   });

@@ -10,13 +10,14 @@
  */
 
 import { homedir } from 'node:os';
-import { parse, resolve, sep } from 'node:path';
+import { isAbsolute, parse, resolve, sep } from 'node:path';
 import { configDir } from './config.ts';
 import { getMountsPath, loadMounts, type MountEntry } from './brain-registry.ts';
 import { realpathOrResolve } from './path-confine.ts';
 import { GBrainError } from './types.ts';
 
 export type UnsafeMountPathReason =
+  | 'relative_path'
   | 'filesystem_root'
   | 'home_dir'
   | 'home_ancestor'
@@ -67,11 +68,26 @@ function resolveConfigBoundary(opts?: MountBoundaryOptions): string {
   return realpathOrResolve(resolve(raw));
 }
 
+/** POSIX single-quote a filesystem path for copy-pasteable shell recovery commands. */
+export function shellQuotePath(p: string): string {
+  return "'" + p.replace(/'/g, "'\\''") + "'";
+}
+
 /** Classify whether `mountPath` dangerously captures $HOME, configDir, /, or an ancestor. */
 export function checkMountPathBoundary(
   mountPath: string,
   opts?: MountBoundaryOptions,
 ): MountPathBoundaryResult {
+  if (!isAbsolute(mountPath)) {
+    const resolvedPath = realpathOrResolve(resolve(mountPath));
+    return {
+      unsafe: true,
+      reason: 'relative_path',
+      resolvedPath,
+      boundaryPath: mountPath,
+      detail: `is a relative path (${mountPath}), which resolves against whatever working directory you run from`,
+    };
+  }
   const resolvedPath = realpathOrResolve(resolve(mountPath));
   if (resolvedPath === parse(resolvedPath).root) {
     return {
@@ -196,6 +212,6 @@ export function unsafeDotfileRoutingError(dotfilePath: string, mountId: string, 
   return new GBrainError(
     `Refused ambient routing: unsafe .gbrain-mount file at ${dotfilePath} (targets "${mountId}")`,
     `The directory containing this dotfile ${check.detail}. GBrain stopped before routing this command so personal data cannot be sent to "${mountId}". No files, pages, or databases were moved or deleted.`,
-    `Remove the unsafe dotfile ('rm ${dotfilePath}') and place '.gbrain-mount' only inside a dedicated team repository folder (or pass '--brain host' / '--brain ${mountId}' explicitly).`,
+    `Remove the unsafe dotfile (rm -- ${shellQuotePath(dotfilePath)}) and place '.gbrain-mount' only inside a dedicated team repository folder (or pass '--brain host' / '--brain ${mountId}' explicitly).`,
   );
 }
