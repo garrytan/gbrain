@@ -54,6 +54,8 @@ export interface ThinkGatherOpts {
   questionEmbedding?: Float32Array;
   window?: TemporalWindow;
   windowSource?: 'caller' | 'question';
+  /** `brain.timezone`: a window with no SQL date bounds keeps a page whose day there, the day the prompt shows, is inside it. */
+  timeZone?: string;
   since?: string;
   until?: string;
   afterDate?: string;
@@ -210,6 +212,26 @@ function resolveGatherDateBounds(opts: ThinkGatherOpts): GatherDateBounds {
   };
 }
 
+/** How far the window floor reads past each bound: 14 hours for a window of whole days in a non-UTC brain.timezone, else 0. */
+function zoneSlackMs(window: TemporalWindow): number {
+  return window.days && window.timeZone && window.timeZone !== 'UTC' ? 14 * 3600_000 : 0;
+}
+
+/**
+ * Search rows carry only the UTC day of a page's date (`applyEffectiveDate`). A window of whole days in a non-UTC
+ * brain.timezone places a timestamped page by its day there, so it rereads the stored instants of the dated rows (one
+ * `getEffectiveDates` call).
+ */
+async function withEffectiveInstants(engine: BrainEngine, hits: SearchResult[], window: TemporalWindow): Promise<SearchResult[]> {
+  const dated = zoneSlackMs(window) === 0 ? [] : hits.filter(h => h.effective_date);
+  if (dated.length === 0) return hits;
+  const at = await engine.getEffectiveDates(dated.map(h => ({ slug: h.slug, source_id: h.source_id ?? 'default' })));
+  return hits.map(h => {
+    const d = h.effective_date ? at.get(`${h.source_id ?? 'default'}::${h.slug}`) : undefined;
+    return d && Number.isFinite(d.getTime()) ? { ...h, effective_date: d.toISOString() } : h;
+  });
+}
+
 export async function runGather(
   engine: BrainEngine,
   opts: ThinkGatherOpts,
@@ -237,9 +259,11 @@ export async function runGather(
   const sanitizedQuestion = sanitizeQueryForPrompt(opts.question);
 
   const warnings: string[] = [];
-  const window = opts.window;
   const resolvedBounds = resolveGatherDateBounds(opts);
   const hasDateBounds = Boolean(resolvedBounds.afterDate || resolvedBounds.beforeDate);
+  // The window's days are brain.timezone days where the window alone bounds the gather (a question's date); SQL date
+  // bounds (a caller's since/until, GST-6937) cut UTC instants in every stream, and the window follows them.
+  const window = opts.window && opts.timeZone && !hasDateBounds ? { ...opts.window, timeZone: opts.timeZone } : opts.window;
 
   const toSearchResult = (page: Page, rank: number, lead: string): SearchResult => ({
     slug: page.slug, page_id: page.id, title: page.title, type: page.type,
@@ -280,7 +304,7 @@ export async function runGather(
       ...resolvedBounds,
       decide,
       onMeta,
-    })).then(filterSearchHitsByBounds),
+    })).then(filterSearchHitsByBounds).then(hits => withEffectiveInstants(engine, hits, window)),
     (hasDateBounds
       ? listWindowFloorPagesWithTemporalBounds(engine, {
           ...pageScope, ...resolvedBounds,
@@ -297,9 +321,11 @@ export async function runGather(
             effective_date_source: row.effective_date_source,
           }));
         })
+      // The floor reads instants; a page's day in brain.timezone can sit up to 14 hours (the widest UTC offset) across a
+      // UTC bound, so it reads that much past each one and filterPagesToWindow keeps the pages whose day is inside.
       : engine.listPages({
-          ...(window.startMs !== null ? { effective_after: new Date(window.startMs).toISOString() } : {}),
-          ...(window.endMs !== null ? { effective_before: new Date(window.endMs).toISOString() } : {}),
+          ...(window.startMs !== null ? { effective_after: new Date(window.startMs - zoneSlackMs(window)).toISOString() } : {}),
+          ...(window.endMs !== null ? { effective_before: new Date(window.endMs + zoneSlackMs(window)).toISOString() } : {}),
           limit: 50, ...pageScope, excludeSlugPrefixes: resolveHardExcludes(),
         }).then(async pages => {
           const leads = await visibleLeads(pages);
