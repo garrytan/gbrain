@@ -26,6 +26,7 @@ import { parseSourceConfig } from '../sources-load.ts';
  */
 
 import { randomUUID } from 'node:crypto';
+import { isAbsolute, resolve } from 'node:path';
 import type { BrainEngine } from '../engine.ts';
 import { boundedBodyPrefixSql } from '../page-window/bounded-lead.ts';
 import type { PhaseResult, PhaseError } from '../cycle.ts';
@@ -179,6 +180,9 @@ export async function runPhasePatterns(
     if (opts.brainDir !== null && !opts.brainDir?.trim()) {
       return failed(makeError('InternalError', 'BRAINDIR_EMPTY',
         'opts.brainDir is empty; refusing to run patterns. Pass an absolute path.'));
+    }
+    if (opts.brainDir !== null && !isAbsolute(opts.brainDir)) {
+      opts = { ...opts, brainDir: resolve(opts.brainDir) };
     }
     if (opts.brainDir === null && !opts.dryRun) {
       const sourceRow = await engine.getSource(sourceId);

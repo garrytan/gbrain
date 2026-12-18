@@ -114,20 +114,15 @@ export async function maintenancePreflight(engine: BrainEngine, sourceId: string
     `The CLI writer registration is limited to slug prefixes, but maintenance on '${sourceId}' writes anywhere in the source. Review the grant with the command in fix; widening it is the user's decision.`,
     { fix: readFix('Shows the CLI writer registration and its source, operation and slug-prefix grant.', { argv: ['gbrain', 'auth', 'local-writer', 'list', '--json'] }) });
   const binding = await getWorktreeBinding(engine, sourceId);
+  const writeThrough = !/^(false|0|off|no)$/i.test(await engine.getConfig('sync.write_through') ?? 'true');
   // An unbound Google or GitHub source publishes database-only, exactly as its own connector sync does
   // (its local_path is the connector's state directory, not a canonical checkout).
-  if (!binding && isConnectorSourceKind(source.kind) && !opts.requireOwner) {
+  if (!binding && isConnectorSourceKind(source.kind) && !(writeThrough && opts.requireOwner && root)) {
     writer.databaseOnlyReason = 'connector_database';
     return { writer, binding: null, wait: new MaintenanceWriteWait(opts.deadlineAtMs) };
   }
-  const writeThrough = !/^(false|0|off|no)$/i.test(await engine.getConfig('sync.write_through') ?? 'true');
   const configuredRoot = source.local_path || (sourceId === 'default' ? await engine.getConfig('sync.repo_path') : null);
-  if (opts.requireOwner && !writeThrough) {
-    throw opError('owner_unavailable', 'Managed file maintenance requires write-through to be enabled.',
-      `sync.write_through is disabled for '${sourceId}', so file-based maintenance did not run. Enable sync.write_through or run in report-only mode.`,
-      { fix: ownerStatusFix(sourceId) });
-  }
-  if (writeThrough && (opts.requireOwner || configuredRoot || binding)) {
+  if (writeThrough && ((opts.requireOwner && root) || configuredRoot || binding)) {
     const hostId = hostIdFor(engine);
     const owner = checkOwner(binding, source.incarnation, hostId);
     if (owner.reason) throw ownerUnavailableError({ sourceId, reason: owner.reason, binding, incarnation: source.incarnation, hostId, remote: false, work: 'maintenance' });
@@ -162,7 +157,7 @@ async function validateMaintenance(engine: BrainEngine, authority: MaintenanceAu
   }
   // A source preflighted as unbound publishes database-only; one claimed since then must use its owner.
   if ((authority.writer.databaseOnlyReason === 'connector_database' || authority.writer.databaseOnlyReason === 'no_repo_configured')
-    && await getWorktreeBinding(engine, authority.writer.sourceId)) {
+    && await getWorktreeBinding(engine, authority.writer.sourceId, null)) {
     throw opError('source_changed',
       authority.writer.databaseOnlyReason === 'connector_database'
         ? 'The connector source gained a canonical owner after maintenance preflight.'
@@ -739,7 +734,7 @@ export async function prepareMaintenanceMutation(engine: BrainEngine, row: Write
     && (row.authority.databaseOnlyReason === 'connector_database' || row.authority.databaseOnlyReason === 'no_repo_configured');
   const prepared: PreparedMutation = recheckUnbound ? { ...preparedKind, validate: async tx => {
     await preparedKind.validate?.(tx);
-    if (await getWorktreeBinding(tx, row.source_id)) {
+    if (await getWorktreeBinding(tx, row.source_id, null)) {
       throw opError('source_changed',
         row.authority.databaseOnlyReason === 'connector_database'
           ? 'The connector source gained a canonical owner after maintenance preflight.'

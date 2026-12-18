@@ -363,13 +363,23 @@ describe('prepared-maintenance DB-only Catch-22 (#11839 / #11842)', () => {
       expect(stillIntact?.page.compiled_truth).not.toContain('Corrupted local file');
     }, { managed: false, localPath: null, writeThrough: true });
 
-    // 2c. File-rewriting lint --fix with sync.write_through=false refuses owner_unavailable on a managed brain.
+    // 2c. File-rewriting lint --fix on an unbound connector source with --dir also refuses owner_unavailable.
+    await withSourceEnv(async ({ engine, dir, sourceId }) => {
+      const unverifiedDir = join(dir, 'unverified-connector-dir');
+      mkdirSync(unverifiedDir, { recursive: true });
+      await expect(runLintCore({ target: unverifiedDir, fix: true, engine, sourceId })).rejects.toMatchObject({
+        code: 'owner_unavailable',
+        reason: 'binding_missing',
+      });
+    }, { managed: true, kind: 'google', localPath: null, writeThrough: true });
+
+    // 2d. Preserves pre-PR sync.write_through=false behavior: lint --fix gets disabled_by_config rather than failing owner_unavailable.
     await withSourceEnv(async ({ engine, dir, sourceId }) => {
       const targetDir = join(dir, 'wt-off-dir');
       mkdirSync(targetDir, { recursive: true });
-      await expect(runLintCore({ target: targetDir, fix: true, engine, sourceId })).rejects.toMatchObject({
-        code: 'owner_unavailable',
-      });
+      const authority = await maintenancePreflight(engine, sourceId, targetDir, { requireOwner: true });
+      expect(authority?.binding).toBeNull();
+      expect(authority?.writer.databaseOnlyReason).toBe('disabled_by_config');
     }, { managed: true, localPath: null, writeThrough: false });
 
     // 3. Unbound default source with sync.repo_path configured still refuses owner_unavailable (binding_missing)
