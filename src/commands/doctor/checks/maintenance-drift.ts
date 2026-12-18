@@ -44,25 +44,29 @@ export async function maintenanceWriteDriftCheck(engine: BrainEngine, sourceIds?
     const suppressed: SuppressedWrite[] = [];
     let unchecked = 0;
     const olderUnread: string[] = [];
-    const receiptFilter = `r.source_id=$1 AND r.state='conflict' AND r.error_code='source_changed' AND r.error_message=$3`;
+    const receiptFilter = (alias: string) => `${alias}.source_id=$1 AND ${alias}.state='conflict' AND ${alias}.error_code='source_changed' AND ${alias}.error_message=$3`;
     for (const sourceId of sources) {
       suppressed.push(...await listSuppressedWrites(engine, sourceId));
       const recent = await engine.executeRaw<{ slug: string; total: number }>(`SELECT slug, count(*) OVER ()::int AS total FROM (
-        SELECT DISTINCT r.slug FROM persistence_requests r WHERE r.sequence > $2::bigint AND ${receiptFilter}) d
+        SELECT DISTINCT r.slug FROM persistence_requests r WHERE r.sequence > $2::bigint AND ${receiptFilter('r')}) d
         ORDER BY slug LIMIT ${LIVE_LIMIT}`, [sourceId, floor, FILE_DRIFT_MESSAGE]);
       // #7145: a drifted page stops adding receipts, so its only receipts can sit below the window; read them under a time bound.
-      let older: Array<{ slug: string }> = [];
+      // #12005: only slugs with no receipt in the window (those are in `recent`), counted before the LIMIT, so window plus
+      // older is the number of distinct candidates.
+      let older: Array<{ slug: string; total: number }> = [];
       if (floor !== '0') {
         try {
-          older = await engine.executeRaw<{ slug: string }>(`SELECT DISTINCT r.slug FROM persistence_requests r WHERE r.sequence <= $2::bigint AND ${receiptFilter}
-            ORDER BY r.slug LIMIT ${LIVE_LIMIT + 1}`, [sourceId, floor, FILE_DRIFT_MESSAGE], { timeoutMs: OLDER_READ_MS });
+          older = await engine.executeRaw<{ slug: string; total: number }>(`SELECT slug, count(*) OVER ()::int AS total FROM (
+            SELECT DISTINCT r.slug FROM persistence_requests r WHERE r.sequence <= $2::bigint AND ${receiptFilter('r')}
+              AND NOT EXISTS (SELECT 1 FROM persistence_requests n WHERE n.sequence > $2::bigint AND n.slug = r.slug AND ${receiptFilter('n')})) d
+            ORDER BY slug LIMIT ${LIVE_LIMIT}`, [sourceId, floor, FILE_DRIFT_MESSAGE], { timeoutMs: OLDER_READ_MS });
         } catch (error) {
           if (!isStatementTimeout(error)) throw error;
           olderUnread.push(sourceId);
         }
       }
       const candidates = new Set([...recent.map(row => row.slug), ...older.map(row => row.slug)]);
-      const candidateCount = Math.max(candidates.size, recent[0]?.total ?? 0) + (older.length > LIVE_LIMIT ? 1 : 0);
+      const candidateCount = Math.max(candidates.size, (recent[0]?.total ?? 0) + (older[0]?.total ?? 0));
       const skipped = Object.keys(skips).filter(key => key.startsWith(`${sourceId}:`)).map(key => key.slice(sourceId.length + 1));
       const drifted = new Set<string>();
       let unknown = 0;
