@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -395,6 +395,10 @@ describe('voice_ref identity, zero-inference 4-bucket reconciliation, and episod
       homeDir = mkdtempSync(join(tmpdir(), 'gb-voice-home-'));
     });
 
+    afterEach(() => {
+      if (homeDir) rmSync(homeDir, { recursive: true, force: true });
+    });
+
     test('OpenClaw transcript adapters preserve originatingEvent independently of mutable text; archive + correction + backfill + export + delete/scrub', async () => {
       await withEnv({ GBRAIN_HOME: homeDir }, async () => {
         const origin1 = { channel: 'telegram', chat_id: 'chat-priv-01', topic_id: 'topic-03', message_id: 'msg-501' };
@@ -769,6 +773,19 @@ describe('voice_ref identity, zero-inference 4-bucket reconciliation, and episod
       expect(batch1.updated).toBe(0);
       expect(batch1.conflicts.every((c) => c.reason === 'ambiguous_voice_ref_in_batch')).toBe(true);
 
+      // Same-batch 2-to-1 collision (two voice_refs claiming one unowned turn_id) fails closed in both orderings.
+      for (const batch of [
+        [{ voice_ref: refA, turn_id: 'shared-turn' }, { voice_ref: refB, turn_id: 'shared-turn' }],
+        [{ voice_ref: refB, turn_id: 'shared-turn' }, { voice_ref: refA, turn_id: 'shared-turn' }],
+      ]) {
+        const res = mergeVoiceRefPageLinks(null, batch);
+        expect(res.created).toBe(0);
+        expect(res.updated).toBe(0);
+        expect(res.payload.links).toEqual([]);
+        expect(res.conflicts).toHaveLength(2);
+        expect(res.conflicts.every((c) => c.reason === 'ambiguous_voice_ref_in_batch')).toBe(true);
+      }
+
       // Correction preserves previous_turn_ids ownership (blocks hijack by refB) and revert deduplicates cur.turn_id.
       const step1 = mergeVoiceRefPageLinks(null, [{ voice_ref: refA, turn_id: 't-v1' }]);
       const step2 = mergeVoiceRefPageLinks(step1.payload, [{ voice_ref: refA, turn_id: 't-v2' }]);
@@ -968,7 +985,7 @@ describe('voice_ref identity, zero-inference 4-bucket reconciliation, and episod
       }
     });
 
-    test('backfill skips soft-deleted and missing slugs without overwriting soft-deleted raw_data, and coordinator pending commit persists voice_ref', async () => {
+    test('backfill and direct upsert preserve soft-deleted raw_data, skip missing slugs, and multi-file mergeScanEntries stays failed-closed on voiceRef conflict', async () => {
       await engine.executeRaw("INSERT INTO sources (id, name) VALUES ('personal-voice', 'Personal Voice') ON CONFLICT DO NOTHING");
       const refLive = makeVoiceRef({ channel: 'telegram', chat_id: 'c-30', message_id: 'm-live' });
       const refDel = makeVoiceRef({ channel: 'telegram', chat_id: 'c-30', message_id: 'm-del' });
@@ -1026,6 +1043,15 @@ describe('voice_ref identity, zero-inference 4-bucket reconciliation, and episod
       expect(bfApply.created).toBe(1);
       expect(bfApply.conflicts.filter((c) => c.reason === 'target_page_missing_or_deleted')).toHaveLength(2);
 
+      // Direct upsertPageVoiceRefLinks on a soft-deleted page must ALSO refuse/no-op without wiping prior raw_data.
+      const directOnDeleted = await upsertPageVoiceRefLinks(engine, {
+        sourceId: 'personal-voice',
+        slug: 'conversations/deleted-day',
+        links: [{ voice_ref: refLive, turn_id: 'should-not-overwrite' }],
+      });
+      expect(directOnDeleted.created).toBe(0);
+      expect(directOnDeleted.updated).toBe(0);
+
       // Soft-deleted page's raw_data was NOT overwritten (still holds prior-turn-v1 when queried with includeDeleted).
       const rawDel = await engine.getRawData('conversations/deleted-day', VOICE_REF_RAW_SOURCE, {
         sourceId: 'personal-voice',
@@ -1037,6 +1063,57 @@ describe('voice_ref identity, zero-inference 4-bucket reconciliation, and episod
       const foundLive = await lookupVoiceRefOnSource(engine, { sourceId: 'personal-voice', voiceRef: refLive });
       expect(foundLive.status).toBe('unique');
       expect(foundLive.transcripts[0]!.slug).toBe('conversations/live-day');
+
+      // Multi-file mergeScanEntries: gateway has refLive, file1 has refDel, file2 has refDel -> stays stripped (failed-closed).
+      await withEnv({ GBRAIN_HOME: homeDir }, async () => {
+        const makeMsg = (voiceRef: string) => ({
+          role: 'user' as const,
+          timestamp: '2026-06-02T10:00:00Z',
+          text: 'ambiguous multi-source voice note',
+          voiceRef,
+        });
+        const makeEntry = (via: 'gateway' | 'file', voiceRef: string) => ({
+          harness: 'openclaw' as const,
+          via,
+          sessionId: 'sess-3way',
+          conversationKey: 'openclaw:sess-3way',
+          days: ['2026-06-02'],
+          newest: '2026-06-02T10:00:00Z',
+          async load() {
+            return {
+              harness: 'openclaw' as const,
+              sessionId: 'sess-3way',
+              conversationKey: 'openclaw:sess-3way',
+              channel: { chatType: 'direct' as const, verified: true },
+              session: {
+                messages: [makeMsg(voiceRef)],
+                meta: {
+                  harness: 'openclaw' as const,
+                  sessionId: 'sess-3way',
+                  startedAt: '2026-06-02T10:00:00Z',
+                },
+              },
+            };
+          },
+        });
+        await runTranscriptArchive(engine, {
+          mode: 'run',
+          sourceId: 'personal-voice',
+          now: new Date('2026-06-03T12:00:00Z'),
+          readers: [
+            {
+              harness: 'openclaw',
+              name: 'multi-source-conflict',
+              async *scan() {
+                yield makeEntry('gateway', refLive);
+                yield makeEntry('file', refDel);
+                yield makeEntry('file', refDel);
+              },
+            },
+          ],
+        });
+        expect((await lookupVoiceRefOnSource(engine, { sourceId: 'personal-voice', voiceRef: refDel })).status).toBe('unmatched');
+      });
     });
   });
 });

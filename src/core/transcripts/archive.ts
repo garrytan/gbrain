@@ -625,6 +625,7 @@ function mergeScanEntries(gateway: ArchiveScanEntry, files: ArchiveScanEntry[]):
       const base = await gateway.load();
       if (!base) return null;
       const byId = new Map<string, number>();
+      const conflictedVoiceIds = new Set<string>();
       const messages = base.session.messages.map((m, idx) => {
         byId.set(archiveMessageId(m), idx);
         return m;
@@ -637,9 +638,10 @@ function mergeScanEntries(gateway: ArchiveScanEntry, files: ArchiveScanEntry[]):
           if (existingIdx !== undefined) {
             const cur = messages[existingIdx]!;
             if (cur.voiceRef && m.voiceRef && cur.voiceRef !== m.voiceRef) {
+              conflictedVoiceIds.add(id);
               const { voiceRef: _dropRef, originatingEvent: _dropOrigin, ...rest } = cur;
               messages[existingIdx] = rest;
-            } else if (!cur.voiceRef && m.voiceRef) {
+            } else if (!conflictedVoiceIds.has(id) && !cur.voiceRef && m.voiceRef) {
               messages[existingIdx] = {
                 ...cur,
                 voiceRef: m.voiceRef,

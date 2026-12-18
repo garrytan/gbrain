@@ -196,7 +196,22 @@ export function mergeVoiceRefPageLinks(
     }
   }
 
+  // Also detect 2-to-1 intra-batch collisions where multiple distinct voice_refs
+  // claim the same unowned turn_id in one batch (fail closed for every claimant).
+  const batchRefsByTurn = new Map<string, Set<string>>();
   for (const [voiceRef, turns] of batchTurnsByRef.entries()) {
+    if (turns.size !== 1) continue;
+    const turnId = Array.from(turns.keys())[0]!;
+    let refs = batchRefsByTurn.get(turnId);
+    if (!refs) {
+      refs = new Set();
+      batchRefsByTurn.set(turnId, refs);
+    }
+    refs.add(voiceRef);
+  }
+
+  for (const voiceRef of Array.from(batchTurnsByRef.keys()).sort(compareCodeUnit)) {
+    const turns = batchTurnsByRef.get(voiceRef)!;
     if (turns.size > 1) {
       const sortedTurnIds = Array.from(turns.keys()).sort(compareCodeUnit);
       for (const turnId of sortedTurnIds) {
@@ -211,6 +226,17 @@ export function mergeVoiceRefPageLinks(
     }
 
     const item = Array.from(turns.values())[0]!;
+    const batchClaimants = batchRefsByTurn.get(item.turn_id);
+    const priorOwner = ownerByTurn.get(item.turn_id);
+    if (!priorOwner && batchClaimants && batchClaimants.size > 1) {
+      conflicts.push({
+        voice_ref: item.voice_ref,
+        turn_id: item.turn_id,
+        existing_voice_ref: item.voice_ref,
+        reason: 'ambiguous_voice_ref_in_batch',
+      });
+      continue;
+    }
     const channel = item.channel && CHANNEL_RE.test(item.channel.toLowerCase()) ? item.channel.toLowerCase() : undefined;
     const identityFields = normalizeIdentityFields(item.identity_fields);
 
@@ -278,14 +304,43 @@ export function mergeVoiceRefPageLinks(
   };
 }
 
+async function findLivePageSlugs(
+  engine: Pick<BrainEngine, 'executeRaw'>,
+  sourceId: string,
+  slugs: readonly string[],
+): Promise<Set<string>> {
+  const unique = [...new Set(slugs)].sort(compareCodeUnit);
+  if (unique.length === 0) return new Set();
+  const rows = await engine.executeRaw<{ slug: string }>(
+    `SELECT p.slug
+     FROM pages p
+     WHERE p.source_id = $1
+       AND p.slug = ANY($2::text[])
+       AND p.deleted_at IS NULL
+       AND ${rederiveHiddenSql('pages', 'p')}`,
+    [sourceId, unique],
+  );
+  return new Set(rows.map((row) => row.slug));
+}
+
 export async function upsertPageVoiceRefLinks(
-  engine: Pick<BrainEngine, 'getRawData' | 'putRawData'>,
+  engine: Pick<BrainEngine, 'executeRaw' | 'getRawData' | 'putRawData'>,
   opts: { sourceId: string; slug: string; links: readonly VoiceRefLinkInput[] },
 ): Promise<MergeVoiceRefResult> {
   if (!isValidSourceId(opts.sourceId)) {
     throw new Error(`Invalid source_id for voice_ref linkage: ${opts.sourceId}`);
   }
   if (opts.links.length === 0) {
+    return {
+      payload: { schema_version: 'voice-ref/v1', links: [] },
+      created: 0,
+      updated: 0,
+      unchanged: 0,
+      conflicts: [],
+    };
+  }
+  const liveSlugs = await findLivePageSlugs(engine, opts.sourceId, [opts.slug]);
+  if (!liveSlugs.has(opts.slug)) {
     return {
       payload: { schema_version: 'voice-ref/v1', links: [] },
       created: 0,
@@ -471,19 +526,7 @@ export async function backfillVoiceRefLinks(
   }
 
   const candidateSlugs = [...new Set(coverage.buckets.exact_unique_association.map((m) => m.slug))].sort(compareCodeUnit);
-  const liveSlugs = new Set<string>();
-  if (candidateSlugs.length > 0) {
-    const liveRows = await engine.executeRaw<{ slug: string }>(
-      `SELECT p.slug
-       FROM pages p
-       WHERE p.source_id = $1
-         AND p.slug = ANY($2::text[])
-         AND p.deleted_at IS NULL
-         AND ${rederiveHiddenSql('pages', 'p')}`,
-      [opts.sourceId, candidateSlugs],
-    );
-    for (const row of liveRows) liveSlugs.add(row.slug);
-  }
+  const liveSlugs = await findLivePageSlugs(engine, opts.sourceId, candidateSlugs);
 
   const bySlug = new Map<string, VoiceRefLinkInput[]>();
   const conflicts: Array<{ voice_ref: string; slug: string; turn_id: string; reason: string }> = [];
