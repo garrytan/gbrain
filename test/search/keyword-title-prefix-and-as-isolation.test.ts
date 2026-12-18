@@ -22,7 +22,8 @@ import { setOwner } from '../../src/core/access/owner.ts';
 import { withTrustPromotion } from '../../src/core/persistence/context.ts';
 import { buildKeywordCountStatement, buildKeywordPagesStatement } from '../../src/core/search/keyword-statement.ts';
 import { MAX_TITLE_PREFIXES, titlePrefixes } from '../../src/core/search/keyword-title-prefix.ts';
-import { __resetPrivateVisibilityCacheForTests, worldOnlyFacts } from '../../src/core/search/private-visibility.ts';
+import { entitySavedFacts } from '../../src/core/search/entity-facts.ts';
+import { __resetPrivateVisibilityCacheForTests, appliesRemoteReadPolicy, worldOnlyFacts } from '../../src/core/search/private-visibility.ts';
 import type { SearchOpts } from '../../src/core/types.ts';
 import { openAsPreview } from '../../src/cli/as-preview.ts';
 import { dispatchToolCall, type ToolResult } from '../../src/mcp/dispatch.ts';
@@ -84,6 +85,11 @@ describe('titlePrefixes helper and SQL parameter integrity', () => {
         expect(pageStmt.sql, label).toContain('ILIKE');
       }
     }
+    // Two-phase sample_chunks (60,000-chunk) fast path must stay intact when titlePrefix is active
+    const broadCount = buildKeywordCountStatement('meeting', { titlePrefix: true, excludePrivate: true })!;
+    expect(broadCount.sql).toContain('sample_chunks AS MATERIALIZED');
+    expect(broadCount.sql).toContain('LIMIT 60000');
+
     const withoutFlag = buildKeywordPagesStatement('Cobalt Relay Runbook', { excludePrivate: true }, { limit: 10 })!;
     expect(withoutFlag.sql).not.toContain('ILIKE');
   });
@@ -417,6 +423,49 @@ for (const kind of testBackends()) {
       expect(bobText).not.toContain(SENTINEL_REMEMBER);
       expect(JSON.stringify(bobRes._meta ?? {})).not.toContain(SENTINEL_PRIVATE);
       expect(JSON.stringify(bobRes._meta ?? {})).not.toContain(SENTINEL_REMEMBER);
+
+      // Direct get_page under --as bob-example also strips held/private fences (while plain local CLI sees them)
+      const bobGet = await asBob.run(() =>
+        withEnv({ GBRAIN_BACKUP_CHECK: '0' }, () =>
+          dispatchToolCall(engine, 'get_page', { slug: 'notes/harbor-lantern-mixed', source_id: 'default' }, asBob.context({ remote: false, sourceId: 'default' }))),
+      );
+      expect(allTextOf(bobGet)).not.toContain(SENTINEL_PRIVATE);
+      const localGet = await withEnv({ GBRAIN_BACKUP_CHECK: '0' }, () =>
+        dispatchToolCall(engine, 'get_page', { slug: 'notes/harbor-lantern-mixed', source_id: 'default' }, { remote: false, sourceId: 'default' }),
+      );
+      expect(allTextOf(localGet)).toContain(SENTINEL_PRIVATE);
+
+      // Direct entitySavedFacts under --as bob-example honors appliesRemoteReadPolicy and omits private facts
+      const harborEntity = { pages: [{ slug: 'notes/harbor-lantern-mixed', source_id: 'default' }], tokens: [0, 2] as [number, number] };
+      const localEntityFacts = await entitySavedFacts(engine, harborEntity, { remote: false, excludePrivate: false });
+      expect(JSON.stringify(localEntityFacts)).toContain(SENTINEL_REMEMBER);
+      const bobEntityFacts = await asBob.run(() =>
+        entitySavedFacts(engine, harborEntity, { remote: appliesRemoteReadPolicy(false), excludePrivate: true }),
+      );
+      expect(JSON.stringify(bobEntityFacts)).not.toContain(SENTINEL_REMEMBER);
+      expect(JSON.stringify(bobEntityFacts)).not.toContain(SENTINEL_PRIVATE);
+
+      // Hybrid search + query under --as bob-example enforce requireSafeChunks (unsealed pages are hidden)
+      const unsealedMd = serializeMarkdown(
+        {},
+        'Unsealed hybrid sentinel body SYNTH_UNSEALED_BODY_5519.',
+        '',
+        { type: 'note', title: 'Unsealed Lantern Probe', tags: [] },
+      );
+      const unsealed = await importFromContent(engine, 'notes/unsealed-as-sentinel', unsealedMd, { noEmbed: true, forceRechunk: true, sourceId: 'default' });
+      expect(unsealed.status).toBe('imported');
+      const unsealedPage = await engine.getPage('notes/unsealed-as-sentinel', { sourceId: 'default' });
+      await engine.executeRaw(`UPDATE pages SET chunker_version = 0 WHERE id = $1`, [unsealedPage!.id]);
+      const bobHybrid = await asBob.run(() =>
+        withEnv({ GBRAIN_BACKUP_CHECK: '0' }, () =>
+          dispatchToolCall(engine, 'search', { query: 'SYNTH_UNSEALED_BODY_5519', source_id: 'default' }, asBob.context({ remote: false, sourceId: 'default' }))),
+      );
+      expect(rowsOf(bobHybrid).map(r => r.slug)).not.toContain('notes/unsealed-as-sentinel');
+      const bobQuery = await asBob.run(() =>
+        withEnv({ GBRAIN_BACKUP_CHECK: '0' }, () =>
+          dispatchToolCall(engine, 'query', { query: 'SYNTH_UNSEALED_BODY_5519', expand: false, source_id: 'default' }, asBob.context({ remote: false, sourceId: 'default' }))),
+      );
+      expect(rowsOf(bobQuery).map(r => r.slug)).not.toContain('notes/unsealed-as-sentinel');
 
       // Brain owner --as alice-example: worldOnlyFacts(false) === false (owner parity preserved)
       const asOwner = await openAsPreview(engine, 'alice-example', 'search', true);

@@ -282,7 +282,7 @@ struct Ranked {
 /// The representative chunk: in the page's live body (`chunkGenerationFilter`, as `title-statement.ts` reads it, so a
 /// chunk a deferred retire left is never shown), text, compiled truth first (only compiled truth for `detail` low),
 /// then the lowest chunk index.
-fn representative(
+pub(super) fn representative(
     read: &dyn KvRead,
     page: &PageRecord,
     detail_low: bool,

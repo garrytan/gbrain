@@ -25,7 +25,7 @@ import { VERSION } from '../../version.ts';
 import { resolveActiveEmbeddingColumnFromEngine } from '../search/embedding-column.ts';
 import { memoizedHealth } from '../health-memo.ts';
 import { remoteReadPolicySql } from '../persistence/page-visibility.ts';
-import { currentCallerAccess, worldOnlyFacts } from '../search/private-visibility.ts';
+import { appliesRemoteReadPolicy, currentCallerAccess, worldOnlyFacts } from '../search/private-visibility.ts';
 import { LARGE_PAGES_CAPABILITY } from './get-page-body.ts';
 import { GUEST_MARKER_CAPABILITY } from '../guests/marker.ts';
 import { KNOWN_NAMES_CAPABILITY } from './known-names.ts';
@@ -335,7 +335,7 @@ const get_versions: Operation = {
         out.push({ ...rest, ...reason(v), ...('body_unreadable' in sized ? {} : { body_ref: { version_id: v.id, total_bytes: 'total_bytes' in sized ? sized.total_bytes : pageBodyBytes(v) } }) });
         continue;
       }
-      if (ctx.remote === false) { out.push(v); continue; }
+      if (!appliesRemoteReadPolicy(ctx.remote)) { out.push(v); continue; }
       // #8042: a third-party page's version reaches an untrusted reader quoted, as get_page's current body does;
       // GST-687: so does one whose snapshot tier is below the owner's (a version with no snapshot reads as unknown).
       // GST-4961: a version verified as the operator's own meeting notes (its stored text, its own write_origin, and the live page's trust) is quoted by tier alone.
@@ -364,7 +364,7 @@ const get_versions: Operation = {
 async function remoteReasons(ctx: OperationContext, slug: string, versions: ReadonlyArray<{ id: number; replaced_because?: string | null }>):
   Promise<(v: { id: number; replaced_because?: string | null }) => { replaced_because?: string }> {
   const ids = versions.filter(v => typeof v.replaced_because === 'string').map(v => Number(v.id));
-  if (ctx.remote === false || ids.length === 0) return () => ({});
+  if (!appliesRemoteReadPolicy(ctx.remote) || ids.length === 0) return () => ({});
   const writers = new Map((await ctx.engine.listVersionReasonWriters(ids)).map(r => [r.id, r] as const));
   return v => {
     if (typeof v.replaced_because !== 'string') return {};
@@ -382,7 +382,7 @@ async function remoteReasons(ctx: OperationContext, slug: string, versions: Read
  */
 async function remoteVersionSize<V extends { page_id: number; body_storage?: string; body_generation?: number; body_bytes?: number }>(ctx: OperationContext, v: V):
   Promise<V | Omit<V, 'body_bytes'> & ({ total_bytes: number } | { body_unreadable: true })> {
-  if (ctx.remote === false || v.body_storage !== 'segmented') return v;
+  if (!appliesRemoteReadPolicy(ctx.remote) || v.body_storage !== 'segmented') return v;
   const { body_bytes: _stored, ...rest } = v;
   try {
     const body = await openSegmentedBody(ctx.engine, { pageId: v.page_id, generation: v.body_generation, hideHeld: worldOnlyFacts(ctx.remote) });

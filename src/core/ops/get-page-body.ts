@@ -34,7 +34,7 @@
  */
 import type { Page } from '../types.ts';
 import type { PageSnapshot } from '../page-state/types.ts';
-import { isPrivatePageForCaller, storedFactsShown, worldOnlyFacts } from '../search/private-visibility.ts';
+import { appliesRemoteReadPolicy, isPrivatePageForCaller, storedFactsShown, worldOnlyFacts } from '../search/private-visibility.ts';
 import { remoteReadStrips } from '../remote-body.ts';
 import { loadFenceChunkOverlay } from '../eligibility/fence-overlay.ts';
 import { federatedSearchScope, parseSourceIdParam, readHolders } from './context.ts';
@@ -498,7 +498,7 @@ function inlineDocument(doc: PageDocument): WindowDocument {
 
 /** Who a segmented page's markdown view is paged for: the stored body for the local CLI and (GST-3058) the owner's own credential reading every holder, else the read projection. */
 function markdownAudienceFor(ctx: OperationContext): 'trusted' | 'remote' {
-  return ctx.remote === false || storedFactsShown(readHolders(ctx), true) ? 'trusted' : 'remote';
+  return !appliesRemoteReadPolicy(ctx.remote) || storedFactsShown(readHolders(ctx), true) ? 'trusted' : 'remote';
 }
 
 /** GST-3058: the room marker's check (keepRoomBody) for a whole body this caller reads: remoteReadStrips over each column, with the rows held from world-only readers. */
@@ -529,7 +529,7 @@ export function partialBodyStrips(ctx: OperationContext, input: Pick<PartialRead
 async function segmentedWindows(ctx: OperationContext, input: PartialReadInput, req: BodyRequest, mode: BodyMode): Promise<{ doc: WindowDocument; size: Record<string, unknown> }> {
   const { page, revision, tags } = input;
   const body = await openSegmentedBody(ctx.engine, { pageId: page.id, pin: { ...input.pin, revision }, hideHeld: worldOnlyFacts(ctx.remote) });
-  const audience = ctx.remote === false ? 'trusted' : 'remote';
+  const audience = !appliesRemoteReadPolicy(ctx.remote) ? 'trusted' : 'remote';
   const stored = audience === 'trusted' ? { body_bytes: body.bodyBytes, body_lines: body.bodyLines } : {};
   let seg: SegmentedDocument;
   let size: Record<string, unknown>;

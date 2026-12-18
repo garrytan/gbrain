@@ -312,11 +312,11 @@ function fencedChunkCountScan(m: KeywordMatch): string {
       OFFSET 0`;
 }
 
-function buildChunkDrivenCountExpr(m: KeywordMatch): string {
+function buildChunkDrivenCountExpr(m: KeywordMatch, extraUnionSql = ''): string {
   const fenced = fencedChunkCountScan(m);
   const alias = m.useChunkFts ? 'cf' : 'cc';
   const pf = m.useChunkFts ? m.cfPageFilters : m.pageFilters;
-  // chunk-visibility-ok: pf carries buildVisibilityClause(..., { chunkAlias: alias }), applied to every candidate in the page probe;
+  // chunk-visibility-ok: pf carries buildVisibilityClause(..., { chunkAlias: alias }), applied to every candidate in the page probe; extraUnionSql arms carry visibility;
   // DISTINCT ON (page_id) ORDER BY body_generation ASC NULLS FIRST preserves (body_generation IS NULL OR body_generation <= p.body_generation) while emitting at most one row per page so LIMIT stops immediately.
   return `(
     WITH sample_chunks AS MATERIALIZED (
@@ -325,7 +325,7 @@ function buildChunkDrivenCountExpr(m: KeywordMatch): string {
       LIMIT ${KEYWORD_COUNT_CHUNK_SAMPLE}
     ),
     sample_pages AS MATERIALIZED (
-      SELECT p.id
+      SELECT p.id AS page_id
       FROM (
         SELECT DISTINCT ON (page_id) page_id, body_generation
         FROM sample_chunks
@@ -335,12 +335,12 @@ function buildChunkDrivenCountExpr(m: KeywordMatch): string {
         SELECT p.id FROM pages p JOIN sources s ON s.id = p.source_id
         WHERE p.id = ${alias}.page_id ${pf}
         LIMIT 1
-      ) p
+      ) p${extraUnionSql}
       LIMIT ${KEYWORD_COUNT_CAP + 1}
     )
     SELECT CASE WHEN (SELECT count(*) FROM sample_chunks) = ${KEYWORD_COUNT_CHUNK_SAMPLE} AND (SELECT count(*) FROM sample_pages) < ${KEYWORD_COUNT_CAP + 1} THEN (
       SELECT count(*)::int FROM (
-        SELECT p.id FROM (
+        SELECT p.id AS page_id FROM (
           SELECT DISTINCT ON (${alias}.page_id) ${alias}.page_id, ${alias}.body_generation
           FROM (${fenced}) ${alias}
           ORDER BY ${alias}.page_id, ${alias}.body_generation ASC NULLS FIRST
@@ -349,31 +349,11 @@ function buildChunkDrivenCountExpr(m: KeywordMatch): string {
           SELECT p.id FROM pages p JOIN sources s ON s.id = p.source_id
           WHERE p.id = ${alias}.page_id ${pf}
           LIMIT 1
-        ) p
+        ) p${extraUnionSql}
         LIMIT ${KEYWORD_COUNT_CAP + 1}
       ) full_matched
     ) ELSE (SELECT count(*)::int FROM sample_pages) END
   )`;
-}
-
-function buildFencedUnionCountSql(m: KeywordMatch, extraUnionSql: string): string {
-  const fenced = fencedChunkCountScan(m);
-  const alias = m.useChunkFts ? 'cf' : 'cc';
-  const pf = m.useChunkFts ? m.cfPageFilters : m.pageFilters;
-  // chunk-visibility-ok: pf carries buildVisibilityClause(..., { chunkAlias: alias }), applied in the LATERAL probe; extraUnionSql arms include visibility
-  return `SELECT count(*)::int AS n FROM (
-    SELECT p.id AS page_id FROM (
-      SELECT DISTINCT ON (${alias}.page_id) ${alias}.page_id, ${alias}.body_generation
-      FROM (${fenced}) ${alias}
-      ORDER BY ${alias}.page_id, ${alias}.body_generation ASC NULLS FIRST
-    ) ${alias}
-    CROSS JOIN LATERAL (
-      SELECT p.id FROM pages p JOIN sources s ON s.id = p.source_id
-      WHERE p.id = ${alias}.page_id ${pf}
-      LIMIT 1
-    ) p${extraUnionSql}
-    LIMIT ${KEYWORD_COUNT_CAP + 1}
-  ) matched`;
 }
 
 /** Distinct matching pages, capped at KEYWORD_COUNT_CAP + 1. */
@@ -387,16 +367,9 @@ export function buildKeywordCountStatement(query: string, opts: SearchOpts | und
   ];
   const extraUnionSql = extraUnions.map(u => ` UNION ${u}`).join('');
   const pageJoinSql = `SELECT count(*)::int AS n FROM (SELECT DISTINCT cc.page_id FROM ${FROM} WHERE ${m.where}${extraUnionSql} LIMIT ${KEYWORD_COUNT_CAP + 1}) matched`;
-  if (extraUnions.length > 0) {
-    if (m.chunkDriven) return { sql: buildFencedUnionCountSql(m, extraUnionSql), params, preferIndex: true };
-    if (m.broadScopeCheck) {
-      return { sql: `SELECT CASE WHEN (${m.broadScopeCheck}) THEN (${buildFencedUnionCountSql(m, extraUnionSql)}) ELSE (${pageJoinSql}) END::int AS n`, params, preferIndex: true };
-    }
-    return { sql: pageJoinSql, params };
-  }
-  if (m.chunkDriven) return { sql: `SELECT ${buildChunkDrivenCountExpr(m)}::int AS n`, params, chunkDriven: true, preferIndex: true };
+  if (m.chunkDriven) return { sql: `SELECT ${buildChunkDrivenCountExpr(m, extraUnionSql)}::int AS n`, params, ...(extraUnions.length === 0 ? { chunkDriven: true } : {}), preferIndex: true };
   if (m.broadScopeCheck) {
-    return { sql: `SELECT CASE WHEN (${m.broadScopeCheck}) THEN ${buildChunkDrivenCountExpr(m)} ELSE (${pageJoinSql}) END::int AS n`, params, preferIndex: true };
+    return { sql: `SELECT CASE WHEN (${m.broadScopeCheck}) THEN ${buildChunkDrivenCountExpr(m, extraUnionSql)} ELSE (${pageJoinSql}) END::int AS n`, params, preferIndex: true };
   }
   return { sql: pageJoinSql, params };
 }

@@ -119,7 +119,7 @@ const search_exact: Operation = {
     const scope = federatedSearchScope(ctx, sourceIdParam);
     const { floor } = await resolveReadEligibility(ctx, { minTrust: p.min_trust });
     await assertExplicitSourceLive(ctx, sourceIdParam);
-    const { resolveExcludePrivatePages, worldOnlyFacts } = await import('../search/private-visibility.ts');
+    const { appliesRemoteReadPolicy, resolveExcludePrivatePages, worldOnlyFacts } = await import('../search/private-visibility.ts');
     const excludePrivate = await resolveExcludePrivatePages(ctx.engine, ctx.remote);
     const { resolveHardExcludes } = await import('../search/source-boost.ts');
     const excludeSlugPrefixes = resolveHardExcludes();
@@ -131,7 +131,7 @@ const search_exact: Operation = {
       ...(params.slugPrefix ? { slugPrefix: params.slugPrefix, ...alsoPrefixes('slugPrefixAlso', params.slugPrefix) } : {}),
       excludeSlugPrefixes,
       excludePrivate,
-      remote: ctx.remote !== false,
+      remote: appliesRemoteReadPolicy(ctx.remote),
       ...(floor ? { minTrust: floor } : {}),
       limit: params.limit,
       ...(params.after !== undefined ? { afterPageId: params.after } : {}),
