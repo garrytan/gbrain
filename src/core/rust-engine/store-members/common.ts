@@ -59,6 +59,11 @@ const SCHEMA_INITIALISED = Symbol('gbrain.schemaInitialised');
 export function markSchemaInitialised(brain: StoreBrain): void { (brain as unknown as Record<symbol, boolean>)[SCHEMA_INITIALISED] = true; }
 export function schemaInitialised(brain: StoreBrain): boolean { return (brain as unknown as Record<symbol, boolean>)[SCHEMA_INITIALISED] === true; }
 
+/** Parse an ISO date/date-time bound into the store's UTC microsecond DateBound wire shape, refusing other spellings. */
+export function dateBoundForStore(member: string, raw: unknown, inclusive?: boolean): { micros: string; inclusive: boolean } {
+  return { micros: dateMicros(member, raw), inclusive: Boolean(inclusive) };
+}
+
 export async function storeCall<T>(ctx: StoreErrorContext, run: () => Promise<T>): Promise<T> {
   try {
     return await run();

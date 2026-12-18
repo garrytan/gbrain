@@ -5,6 +5,7 @@
  * a documentation-honesty bug, not a refactor.
  */
 import { describe, expect, test } from 'bun:test';
+import { withEnv } from './helpers/with-env.ts';
 import {
   MODE_BUNDLES,
   SEARCH_MODES,
@@ -104,6 +105,7 @@ describe('SEARCH_MODES + MODE_BUNDLES canonical shape', () => {
       keyword_arm_confidence_floor: null,
       // ranker wave (Phase E3) — metadata boost gate `lexical` in every bundle since the Cat 13 held-out receipt (`always` = pre-wave pipeline).
       metadata_boost_gate: 'lexical',
+      supersession_promote: false,
     });
   });
 
@@ -159,6 +161,7 @@ describe('SEARCH_MODES + MODE_BUNDLES canonical shape', () => {
       keyword_arm_confidence_floor: null,
       // ranker wave (Phase E3) — metadata boost gate `lexical` in every bundle since the Cat 13 held-out receipt (`always` = pre-wave pipeline).
       metadata_boost_gate: 'lexical',
+      supersession_promote: false,
     });
   });
 
@@ -213,6 +216,23 @@ describe('SEARCH_MODES + MODE_BUNDLES canonical shape', () => {
       keyword_arm_confidence_floor: null,
       // ranker wave (Phase E3) — metadata boost gate `lexical` in every bundle since the Cat 13 held-out receipt (`always` = pre-wave pipeline).
       metadata_boost_gate: 'lexical',
+      supersession_promote: false,
+    });
+  });
+
+  test('supersession_promote defaults to false and honors perCall > GBRAIN_SEARCH_SUPERSESSION_PROMOTE > config > default', () => {
+    withEnv({ GBRAIN_SEARCH_SUPERSESSION_PROMOTE: undefined }, () => {
+      for (const m of SEARCH_MODES) {
+        expect(resolveSearchMode({ mode: m }).supersession_promote).toBe(false);
+      }
+      expect(resolveSearchMode({ mode: 'balanced', overrides: { supersession_promote: true } }).supersession_promote).toBe(true);
+    });
+    withEnv({ GBRAIN_SEARCH_SUPERSESSION_PROMOTE: '1' }, () => {
+      expect(resolveSearchMode({ mode: 'balanced', overrides: { supersession_promote: false } }).supersession_promote).toBe(true);
+    });
+    withEnv({ GBRAIN_SEARCH_SUPERSESSION_PROMOTE: '0' }, () => {
+      expect(resolveSearchMode({ mode: 'balanced', overrides: { supersession_promote: true } }).supersession_promote).toBe(false);
+      expect(resolveSearchMode({ mode: 'balanced', overrides: { supersession_promote: false }, perCall: { supersession_promote: true } }).supersession_promote).toBe(true);
     });
   });
 
@@ -533,7 +553,7 @@ describe('knobsHash determinism + cross-mode separation (CDX-4)', () => {
     // Cat 13) — same unshipped epoch; a partial literal hashes as always.
     // 29→30 (#5889): exact-title-first title-arm order + weight-A remote
     // title predicate reorder rows for identical knobs; version-only.
-    expect(KNOBS_HASH_VERSION).toBe(34);
+    expect(KNOBS_HASH_VERSION).toBe(35);
   });
 
   test('#3515: detail set vs unset produces DIFFERENT hashes (cache contamination prevention)', () => {
@@ -571,7 +591,7 @@ describe('knobsHash determinism + cross-mode separation (CDX-4)', () => {
     // Phase E2 / Cat 13) — same unshipped epoch; null hashes as off.
     // v=29 ALSO carries mbg= (metadata boost gate, ranker wave Phase E3 /
     // Cat 13) — same unshipped epoch; a partial literal hashes as always.
-    expect(KNOBS_HASH_VERSION).toBe(34);
+    expect(KNOBS_HASH_VERSION).toBe(35);
   });
 
   test('#4352 follow-up: excludePrivate true vs false produces DIFFERENT hashes (cache contamination prevention)', () => {
@@ -1120,7 +1140,7 @@ describe('ranker wave (R1) — relational_rerank_pin knob (relational rows bypas
     expect(one).not.toBe(dflt);
     expect(one).not.toBe(off);
     // The pin rides KNOBS_HASH_VERSION 29 together with evb= — no separate bump.
-    expect(KNOBS_HASH_VERSION).toBe(34);
+    expect(KNOBS_HASH_VERSION).toBe(35);
   });
 });
 

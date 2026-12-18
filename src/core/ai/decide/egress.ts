@@ -50,9 +50,30 @@ async function visibleItems(
   items: EvidenceItem[],
   opts: { checkPages: boolean; checkFacts: boolean },
 ): Promise<{ pages: Set<string>; facts: Set<string> }> {
-  const pagePairs = opts.checkPages ? items.filter((i) => i.class === 'candidates' && i.slug) : [];
+  const pageSources: string[] = [];
+  const pageSlugs: string[] = [];
+  if (opts.checkPages) {
+    const seen = new Set<string>();
+    const addPage = (src: string, slug: string) => {
+      const key = `${src}\u0000${slug}`;
+      if (seen.has(key)) return;
+      seen.add(key);
+      pageSources.push(src);
+      pageSlugs.push(slug);
+    };
+    for (const item of items) {
+      if (item.class !== 'candidates' || !item.slug) continue;
+      const src = item.source_id ?? 'default';
+      addPage(src, item.slug);
+      if (item.extra_slugs) {
+        for (const extra of item.extra_slugs) {
+          if (extra) addPage(src, extra);
+        }
+      }
+    }
+  }
   const factPairs = opts.checkFacts ? items.filter((i) => i.class === 'facts' && i.fact_id !== undefined && i.visibility === 'world') : [];
-  if (pagePairs.length === 0 && factPairs.length === 0) return { pages: new Set(), facts: new Set() };
+  if (pageSlugs.length === 0 && factPairs.length === 0) return { pages: new Set(), facts: new Set() };
   if (schemaVersionSeen(engine) === undefined) await recordSchemaVersionIfKnown(engine);
   return withEngineScope(engine, async () => {
     const pagePredicate = withoutCallerAccess(() => privatePagesFilterFragment('p'));
@@ -67,8 +88,8 @@ async function visibleItems(
          JOIN unnest($3::text[], $4::bigint[]) AS want(source_id, id) ON want.source_id = f.source_id AND want.id = f.id
         WHERE f.visibility = 'world' AND ${factPredicate} AND ${factOriginActive}`,
       [
-        pagePairs.map((i) => i.source_id ?? 'default'),
-        pagePairs.map((i) => i.slug!),
+        pageSources,
+        pageSlugs,
         factPairs.map((i) => i.source_id ?? 'default'),
         factPairs.map((i) => i.fact_id!),
       ],
@@ -134,7 +155,14 @@ export async function checkEgress(
     }
     if (item.class === 'candidates') {
       if (pageCheckFailed) return 'egress_private_denied';
-      return visible.has(`${item.source_id ?? 'default'}\u0000${item.slug}`) ? undefined : 'egress_private_denied';
+      const src = item.source_id ?? 'default';
+      if (!visible.has(`${src}\u0000${item.slug}`)) return 'egress_private_denied';
+      if (item.extra_slugs) {
+        for (const extra of item.extra_slugs) {
+          if (!extra || !visible.has(`${src}\u0000${extra}`)) return 'egress_private_denied';
+        }
+      }
+      return undefined;
     }
     return undefined;
   };

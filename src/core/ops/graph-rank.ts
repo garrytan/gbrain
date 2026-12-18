@@ -137,7 +137,7 @@ async function readRemoteCoverage(ctx: OperationContext, sourceIds: string[] | u
     for (const sourceId of ids) {
       const mentionTypes = policy?.enabled ? linkableTypesFor(await loadSourcePack(ctx.engine, sourceId), policy) : undefined;
       const { text, params } = rankCoverageStatement({ sourceId, excludePrivate, versionTs, ...(mentionTypes ? { mentionTypes } : {}) });
-      const [row] = await ctx.engine.executeRaw<{ link_behind: boolean; mention_due: boolean }>(text, params, { timeoutMs: 10_000 });
+      const [row] = await ctx.engine.executeRaw<{ link_behind: boolean; mention_due: boolean }>(text, params, { timeoutMs: 10_000, jitOff: true });
       if (row?.link_behind || row?.mention_due) return { state: 'behind' };
     }
   } catch {
@@ -206,7 +206,7 @@ const rank_entities: Operation = {
     });
     let raw: RankEntityRow[];
     try {
-      raw = await ctx.engine.executeRaw<RankEntityRow>(text, values, { timeoutMs: RANK_ENTITIES_STATEMENT_MS });
+      raw = await ctx.engine.executeRaw<RankEntityRow>(text, values, { timeoutMs: RANK_ENTITIES_STATEMENT_MS, jitOff: true });
     } catch (e) {
       const { isStatementTimeoutError } = await import('../retry-matcher.ts');
       if (!isStatementTimeoutError(e)) throw e;

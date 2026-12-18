@@ -82,6 +82,28 @@ describe('egress gate', () => {
     expect(allowed.refused).toEqual({});
   });
 
+  test('extra_slugs fail closed on empty entries, mixed world+private, and state-level items', async () => {
+    const cfg = readDecideConfig(CONSENT);
+    const emptyExtra: EvidenceItem = { ...cand('notes/world'), extra_slugs: [''] };
+    const mixedExtra: EvidenceItem = { ...cand('notes/world'), extra_slugs: ['notes/world', 'notes/private'] };
+    const worldExtra: EvidenceItem = { ...cand('notes/world'), extra_slugs: ['notes/world'] };
+    const v = await checkEgress(engine, cfg, 'typesafe:jev-1.13.0', STATE, [
+      q('empty', emptyExtra),
+      q('mixed', mixedExtra),
+      q('ok', worldExtra),
+    ]);
+    expect(v.refused).toEqual({ empty: 'egress_private_denied', mixed: 'egress_private_denied' });
+    const stateDenied = await checkEgress(
+      engine,
+      cfg,
+      'typesafe:jev-1.13.0',
+      { ...STATE, promoted: { ...cand('notes/world'), extra_slugs: ['notes/private'] } },
+      [q('ok', worldExtra)],
+    );
+    expect(stateDenied.stateRefused).toBe('egress_private_denied');
+    expect(stateDenied.refused).toEqual({ ok: 'egress_private_denied' });
+  });
+
   test('multi-source: the same slug is judged per (source, slug)', async () => {
     await engine.executeRaw(`INSERT INTO sources (id, name) VALUES ('other', 'other') ON CONFLICT DO NOTHING`);
     await page('notes/world', 'note', { visibility: 'private' }, 'other');
