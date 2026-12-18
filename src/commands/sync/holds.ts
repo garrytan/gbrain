@@ -36,6 +36,7 @@ import { isPathContained } from '../../core/path-confine.ts';
 import { bytePathHoldGone } from '../../core/sync-byte-paths.ts';
 import { bindOrigin } from '../../core/persistence/origin-guard.ts';
 import { CLASSIC_FILE_HOLD_CODES, classifyClassicFile, type ClassicFileHold } from '../../core/classic-file-holds.ts';
+import { probeUncheckablePath, type UncheckablePath } from './uncheckable.ts';
 
 /** The file at a repo-relative path from git or a hold row, or null when it is missing or resolves outside the source root. */
 function fileUnderRoot(root: string, path: string): string | null {
@@ -111,7 +112,7 @@ function currentVersion(filePath: string): string | null | undefined {
  * the commit. `gitRoot` bounds a symlink target as in or out of the repository.
  * `selected` is null for a path outside this run's scope (left alone).
  */
-export function planHoldRescreen(holds: LegacyHolds, input: { root: string; gitRoot?: string; touched: ReadonlySet<string>; selected: (path: string) => boolean | null }): void {
+export function planHoldRescreen(holds: LegacyHolds, input: { root: string; gitRoot?: string; touched: ReadonlySet<string>; selected: (path: string) => boolean | null; unreadableDirs?: ReadonlyArray<UncheckablePath> }): void {
   for (const path of holds.retryPaths) if (!holds.existing.has(path)) holds.retryTaken.push(path);
   for (const [path, record] of holds.existing) {
     // GBRA-133: an unsupported_path hold stays while its exact bytes name a file, and clears once they do not.
@@ -132,6 +133,7 @@ export function planHoldRescreen(holds: LegacyHolds, input: { root: string; gitR
       // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- path is a repo-relative hold path; lstat reads metadata only
       const present = (() => { try { return !!lstatSync(join(input.root, path)); } catch { return false; } })();
       if (!selected || (!now && !present)) {
+        if (selected && probeUncheckablePath(input.root, path, input.unreadableDirs) !== null) continue;
         holds.gone.push(path);
       } else if (!holds.active || (now && now.code === record.code && now.reason === record.meta.reason && !holds.retryPaths.has(path))) {
         continue;
@@ -143,6 +145,7 @@ export function planHoldRescreen(holds: LegacyHolds, input: { root: string; gitR
     }
     const filePath = fileUnderRoot(input.root, path);
     if (!selected || !filePath) {
+      if (selected && probeUncheckablePath(input.root, path, input.unreadableDirs) !== null) continue;
       holds.gone.push(path);
       if (holds.retryPaths.has(path)) holds.retryTaken.push(path);
       continue;
@@ -461,11 +464,18 @@ export async function moveHeldRenames(engine: BrainEngine, holds: LegacyHolds | 
  * without holding or failing (imported, unchanged or no longer refused), or
  * whose file is gone, clears; every retry request was re-screened.
  */
-export async function settleFullSyncHolds(engine: BrainEngine, holds: LegacyHolds | null, input: { root: string; walked: ReadonlySet<string>; failed: ReadonlySet<string> }): Promise<void> {
+export async function settleFullSyncHolds(engine: BrainEngine, holds: LegacyHolds | null, input: { root: string; walked: ReadonlySet<string>; failed: ReadonlySet<string>; unreadableDirs?: ReadonlyArray<UncheckablePath> }): Promise<void> {
   if (!holds) return;
   for (const path of holds.existing.keys()) {
     if (input.failed.has(path)) continue;
-    if (bytePathHoldGone(input.root, path) ?? (input.walked.has(path) || !fileUnderRoot(input.root, path))) await clearLegacyHold(engine, holds, path);
+    const byteGone = bytePathHoldGone(input.root, path);
+    if (byteGone !== null) {
+      if (byteGone) await clearLegacyHold(engine, holds, path);
+      continue;
+    }
+    if (input.walked.has(path) || (!fileUnderRoot(input.root, path) && probeUncheckablePath(input.root, path, input.unreadableDirs) === null)) {
+      await clearLegacyHold(engine, holds, path);
+    }
   }
   holds.retryTaken.push(...holds.retryPaths);
   await settleLegacyHolds(engine, holds);
