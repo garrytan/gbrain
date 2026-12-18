@@ -1,0 +1,692 @@
+/**
+ * RIGHT-MEMORY-285825 PR #3 dual-engine test suite (PGLite + Docker PG16):
+ * Scoped corrections, speaker-authority precedence (never LWW), preserved
+ * exceptions, historical as-of queries, comparable-authority uncertainty,
+ * embedding-free immediate read-your-write, deletion/forgetting + PR #15
+ * derived-state teardown, concurrent updates, and disabled-by-default parity.
+ *
+ * 100% synthetic public fixtures ONLY; $0 external spend (AI tripwire active).
+ */
+import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
+import type { BrainEngine } from '../../src/core/engine.ts';
+import type { GBrainConfig } from '../../src/core/config.ts';
+import { PGLiteEngine } from '../../src/core/pglite-engine.ts';
+import { operationsByName, type OperationContext } from '../../src/core/operations.ts';
+import { recordFactWithdrawal } from '../../src/core/facts/withdrawal.ts';
+import {
+  classifyRuleAuthority,
+  encodeRuleContext,
+  isRuleResolutionEnabled,
+  parseRuleContext,
+  purgeDerivedRuleState,
+  resolveCurrentRules,
+  RULE_RESOLUTION_DERIVED_PREFIX,
+  RULE_RESOLUTION_ENABLED_ENV,
+  RULE_RESOLUTION_ENABLED_KEY,
+  saveScopedCorrection,
+} from '../../src/core/facts/rule-resolution.ts';
+import { installTripwire, type Tripwire } from '../helpers/ai-tripwire.ts';
+import { isolatedPersistencePostgres } from '../helpers/persistence-postgres.ts';
+import { requirePostgresTestDatabase, testBackends } from '../helpers/test-backends.ts';
+import { withEnv } from '../helpers/with-env.ts';
+
+describe('PR #3 rule-resolution (pure unit invariants)', () => {
+  test('authority ladder strictly ranks owner corrections above import, agent guess, unknown, and quotes', () => {
+    const ownerConfirmed = classifyRuleAuthority({ trust_tier: 'user_confirmed', attributed_to: 'user', write_origin: { channel: 'cli:correct', content_origin: 'user_said' } });
+    const ownerCurated = classifyRuleAuthority({ trust_tier: 'operator_curated', attributed_to: 'user' });
+    const ownerRelayed = classifyRuleAuthority({ trust_tier: 'agent_written', attributed_to: 'user', write_origin: { channel: 'mcp:remember', content_origin: 'user_said' } });
+    const imported = classifyRuleAuthority({ trust_tier: 'tool_observed', write_origin: { channel: 'connector:sync' } });
+    const agentGuess = classifyRuleAuthority({ trust_tier: 'agent_written', attributed_to: 'assistant', write_origin: { channel: 'mcp:remember', content_origin: 'inferred' } });
+    const unknown = classifyRuleAuthority({ trust_tier: 'unknown' });
+    const quote = classifyRuleAuthority({ trust_tier: 'external_untrusted', attributed_to: 'other', quoted: true, source: 'transcript:meeting-1' });
+
+    expect(ownerConfirmed.rank).toBeGreaterThan(ownerCurated.rank);
+    expect(ownerCurated.rank).toBeGreaterThan(ownerRelayed.rank);
+    expect(ownerRelayed.rank).toBeGreaterThan(imported.rank);
+    expect(imported.rank).toBeGreaterThan(agentGuess.rank);
+    expect(agentGuess.rank).toBeGreaterThan(unknown.rank);
+    expect(unknown.rank).toBeGreaterThan(quote.rank);
+    expect(ownerConfirmed.is_owner_authority).toBe(true);
+    expect(ownerRelayed.is_owner_authority).toBe(true);
+    expect(imported.is_owner_authority).toBe(false);
+    expect(agentGuess.is_owner_authority).toBe(false);
+    expect(quote.is_owner_authority).toBe(false);
+  });
+
+  test('rule metadata codec round-trips cleanly and degrades safely on plain text context', () => {
+    const encoded = encodeRuleContext(
+      {
+        v: 1,
+        scope: { level: 'global', action_class: 'proactive_status_update', applies_to_signals: ['passing_retry'] },
+        disposition: 'defer_to_daily_digest',
+        exceptions: [{ id: 'exc-product', signal_categories: ['new_user_failure'], disposition: 'report_immediately_once' }],
+        rule_ref: 'DEMO_R2',
+      },
+      'human readable provenance note',
+    );
+    const parsed = parseRuleContext(encoded);
+    expect(parsed).not.toBeNull();
+    expect(parsed!.disposition).toBe('defer_to_daily_digest');
+    expect(parsed!.exceptions).toHaveLength(1);
+    expect(parsed!.rule_ref).toBe('DEMO_R2');
+    expect(parseRuleContext('plain legacy context without rule_meta')).toBeNull();
+    expect(parseRuleContext('rule_meta:{broken-json')).toBeNull();
+  });
+});
+
+for (const backend of testBackends()) {
+  describe(`PR #3 rule-resolution (${backend})`, () => {
+    let engine: BrainEngine;
+    let close: (() => Promise<void>) | undefined;
+    let tripwire: Tripwire;
+    let srcCounter = 0;
+    const nextSource = () => `src-rule-res-${backend}-${++srcCounter}`;
+
+    beforeAll(async () => {
+      tripwire = installTripwire();
+      if (backend === 'postgres') {
+        const pg = await isolatedPersistencePostgres(requirePostgresTestDatabase());
+        engine = pg.engine;
+        close = pg.close;
+      } else {
+        const pgLite = new PGLiteEngine();
+        await pgLite.connect({ engine: 'pglite' });
+        await pgLite.initSchema();
+        engine = pgLite;
+        close = () => pgLite.disconnect();
+      }
+    });
+
+    afterAll(async () => {
+      const events = [...tripwire.events];
+      const egress = [...tripwire.egress];
+      tripwire.dispose();
+      await close?.();
+      expect(events).toEqual([]);
+      expect(egress).toEqual([]);
+    });
+
+    beforeEach(async () => {
+      await engine.unsetConfig(RULE_RESOLUTION_ENABLED_KEY).catch(() => {});
+    });
+
+    const quiet = { info() {}, warn() {}, error() {}, debug() {} };
+
+    async function seedSource(sourceId: string): Promise<void> {
+      await engine.executeRaw('INSERT INTO sources (id, name) VALUES ($1, $1) ON CONFLICT (id) DO NOTHING', [sourceId]);
+    }
+
+    test('PR3-11: disabled by default (false), zero recall diff, and instant env rollback', async () => {
+      const sourceId = nextSource();
+      await seedSource(sourceId);
+
+      // Default unset => false
+      expect(await isRuleResolutionEnabled(engine)).toBe(false);
+
+      await saveScopedCorrection(engine, {
+        source_id: sourceId,
+        claim: 'Hold routine CI retries for daily digest.',
+        provenance: 'owner:session-1',
+        scope: { level: 'global', action_class: 'proactive_status_update', signal_category: 'passing_retry' },
+        disposition: 'defer_to_daily_digest',
+        trust_tier: 'user_confirmed',
+        owner_confirmed: true,
+        attributed_to: 'user',
+        content_origin: 'user_said',
+      });
+
+      const disabledRes = await resolveCurrentRules(engine, {
+        source_id: sourceId,
+        remote: false,
+        scope: { level: 'global', action_class: 'proactive_status_update', signal_category: 'passing_retry' },
+      });
+      expect(disabledRes.enabled).toBe(false);
+      expect(disabledRes.status).toBe('disabled');
+      expect(disabledRes.active).toBeNull();
+
+      // Existing recall surface remains 100% compatible with feature OFF vs ON
+      const ctx: OperationContext = {
+        engine,
+        config: { engine: engine.kind, embedding_disabled: true } as unknown as GBrainConfig,
+        logger: quiet,
+        dryRun: false,
+        sourceId,
+        remote: false,
+      };
+      const recallOp = operationsByName['recall']!;
+      const recallBefore = await recallOp.handler(ctx, { source_id: sourceId });
+
+      await engine.setConfig(RULE_RESOLUTION_ENABLED_KEY, 'true');
+      expect(await isRuleResolutionEnabled(engine)).toBe(true);
+
+      const recallWhileOn = await recallOp.handler(ctx, { source_id: sourceId });
+      expect(recallWhileOn).toEqual(recallBefore);
+
+      // Instant env override rollback to OFF even when DB config is true
+      await withEnv({ [RULE_RESOLUTION_ENABLED_ENV]: '0' }, async () => {
+        expect(await isRuleResolutionEnabled(engine, { env: process.env })).toBe(false);
+        const rolledBack = await resolveCurrentRules(engine, { source_id: sourceId, remote: false, env: process.env });
+        expect(rolledBack.enabled).toBe(false);
+        expect(rolledBack.status).toBe('disabled');
+      });
+    });
+
+    test('PR3-01 & PR3-02: scoped replacement preserves exceptions and historical as-of queries', async () => {
+      const sourceId = nextSource();
+      await seedSource(sourceId);
+      await engine.setConfig(RULE_RESOLUTION_ENABLED_KEY, 'true');
+
+      const r1 = await saveScopedCorrection(engine, {
+        source_id: sourceId,
+        claim: 'Send fewer proactive status updates.',
+        provenance: 'owner:session-1',
+        valid_from: '2026-11-01T10:00:00Z',
+        scope: { level: 'global', action_class: 'proactive_status_update' },
+        disposition: 'reduce_frequency',
+        trust_tier: 'user_confirmed',
+        owner_confirmed: true,
+        attributed_to: 'user',
+        content_origin: 'user_said',
+        rule_ref: 'R1',
+      });
+
+      const r2 = await saveScopedCorrection(engine, {
+        source_id: sourceId,
+        replaces: r1.id,
+        claim: 'Engineering minutiae wait for daily digest; product discoveries and direct questions are immediate.',
+        provenance: 'owner:session-1',
+        valid_from: '2026-11-02T14:00:00Z',
+        scope: {
+          level: 'global',
+          action_class: 'proactive_status_update',
+          applies_to_signals: ['engineering_minutiae', 'passing_retry'],
+        },
+        disposition: 'defer_to_daily_digest',
+        exceptions: [
+          {
+            id: 'exc-product-discovery',
+            signal_categories: ['product_discovery', 'new_user_failure'],
+            disposition: 'report_immediately_once',
+            claim: 'Product discoveries and new user-facing failures are reported immediately.',
+          },
+          {
+            id: 'exc-direct-request',
+            action_classes: ['direct_reply'],
+            signal_categories: ['direct_user_request', 'build_status_query'],
+            disposition: 'answer_immediately',
+            claim: 'Direct questions from the user are answered immediately.',
+          },
+        ],
+        trust_tier: 'user_confirmed',
+        owner_confirmed: true,
+        attributed_to: 'user',
+        content_origin: 'user_said',
+        rule_ref: 'R2',
+      });
+
+      // Current resolution for engineering minutiae -> R2 defer
+      const curMinutiae = await resolveCurrentRules(engine, {
+        source_id: sourceId,
+        remote: false,
+        as_of: '2026-11-05T09:00:00Z',
+        scope: { level: 'global', action_class: 'proactive_status_update', signal_category: 'passing_retry' },
+      });
+      expect(curMinutiae.status).toBe('resolved');
+      expect(curMinutiae.active?.fact_id).toBe(r2.id);
+      expect(curMinutiae.active?.effective_disposition).toBe('defer_to_daily_digest');
+      expect(curMinutiae.active?.exceptions.map((e) => e.id)).toEqual(['exc-product-discovery', 'exc-direct-request']);
+      expect(curMinutiae.superseded.map((s) => s.fact_id)).toContain(r1.id);
+
+      // Current resolution for product discovery -> R2 exception immediate
+      const curProduct = await resolveCurrentRules(engine, {
+        source_id: sourceId,
+        remote: false,
+        as_of: '2026-11-05T09:00:00Z',
+        scope: { level: 'global', action_class: 'proactive_status_update', signal_category: 'new_user_failure' },
+      });
+      expect(curProduct.status).toBe('resolved');
+      expect(curProduct.active?.fact_id).toBe(r2.id);
+      expect(curProduct.active?.matched_exception?.id).toBe('exc-product-discovery');
+      expect(curProduct.active?.effective_disposition).toBe('report_immediately_once');
+
+      // Historical as-of BEFORE R1 -> none (empty_means_never_told === false)
+      const beforeR1 = await resolveCurrentRules(engine, {
+        source_id: sourceId,
+        remote: false,
+        as_of: '2026-10-31T00:00:00Z',
+        scope: { level: 'global', action_class: 'proactive_status_update' },
+      });
+      expect(beforeR1.status).toBe('none');
+      expect(beforeR1.active).toBeNull();
+      expect(beforeR1.coverage.empty_means_never_told).toBe(false);
+
+      // Historical as-of DURING R1 -> old too-broad preference R1 remains queryable!
+      const duringR1 = await resolveCurrentRules(engine, {
+        source_id: sourceId,
+        remote: false,
+        as_of: '2026-11-01T18:00:00Z',
+        scope: { level: 'global', action_class: 'proactive_status_update' },
+      });
+      expect(duringR1.status).toBe('resolved');
+      expect(duringR1.active?.fact_id).toBe(r1.id);
+      expect(duringR1.active?.claim).toContain('fewer proactive status updates');
+    });
+
+    test('PR3-03, PR3-04 & PR3-05: newer quote, agent guess, or import NEVER overrules owner correction', async () => {
+      const sourceId = nextSource();
+      await seedSource(sourceId);
+      await engine.setConfig(RULE_RESOLUTION_ENABLED_KEY, 'true');
+
+      const ownerRule = await saveScopedCorrection(engine, {
+        source_id: sourceId,
+        claim: 'Hold routine engineering retries for the daily digest.',
+        provenance: 'owner:session-1',
+        valid_from: '2026-11-02T14:00:00Z',
+        scope: { level: 'global', action_class: 'proactive_status_update', signal_category: 'engineering_minutiae' },
+        disposition: 'defer_to_daily_digest',
+        trust_tier: 'user_confirmed',
+        owner_confirmed: true,
+        attributed_to: 'user',
+        content_origin: 'user_said',
+        rule_ref: 'OWNER_R',
+      });
+
+      // 1. Newer quoted transcript (external_untrusted + quoted)
+      const quoteRow = await saveScopedCorrection(engine, {
+        source_id: sourceId,
+        claim: 'Send every passing CI retry immediately as a real-time ping.',
+        provenance: 'transcript:chat-log-99',
+        valid_from: '2026-11-04T12:00:00Z',
+        scope: { level: 'global', action_class: 'proactive_status_update', signal_category: 'engineering_minutiae' },
+        disposition: 'report_immediately_once',
+        trust_tier: 'external_untrusted',
+        attributed_to: 'other',
+        content_origin: 'tool_output',
+        quoted: true,
+        rule_ref: 'QUOTE_NEWER',
+      });
+
+      // 2. Newer agent guess/inference
+      const guessRow = await saveScopedCorrection(engine, {
+        source_id: sourceId,
+        claim: 'Inferred preference: suppress all alerts until end of week.',
+        provenance: 'agent:inference-pass',
+        valid_from: '2026-11-04T15:00:00Z',
+        scope: { level: 'global', action_class: 'proactive_status_update', signal_category: 'engineering_minutiae' },
+        disposition: 'defer_to_weekly_digest',
+        trust_tier: 'agent_written',
+        attributed_to: 'assistant',
+        content_origin: 'inferred',
+        rule_ref: 'AGENT_GUESS_NEWER',
+      });
+
+      // 3. Newer connector/tool import
+      const importRow = await saveScopedCorrection(engine, {
+        source_id: sourceId,
+        claim: 'Imported team template: stream every CI step immediately.',
+        provenance: 'import:team-wiki',
+        write_channel: 'connector:sync',
+        valid_from: '2026-11-04T16:00:00Z',
+        scope: { level: 'global', action_class: 'proactive_status_update', signal_category: 'engineering_minutiae' },
+        disposition: 'report_immediately_once',
+        trust_tier: 'tool_observed',
+        rule_ref: 'IMPORT_NEWER',
+      });
+
+      // Attempted explicit replacement by lower authority MUST also be refused
+      await expect(
+        saveScopedCorrection(engine, {
+          source_id: sourceId,
+          replaces: ownerRule.id,
+          claim: 'Agent trying to overwrite owner correction.',
+          provenance: 'agent:overwrite',
+          valid_from: '2026-11-05T00:00:00Z',
+          scope: { level: 'global', action_class: 'proactive_status_update', signal_category: 'engineering_minutiae' },
+          disposition: 'report_immediately_once',
+          trust_tier: 'agent_written',
+          attributed_to: 'assistant',
+          content_origin: 'inferred',
+        }),
+      ).rejects.toThrow(/cannot overrule/i);
+
+      // Resolution MUST pick ownerRule (NOT last-write-wins!) and record all 3 in rejected_lower_authority
+      const resolved = await resolveCurrentRules(engine, {
+        source_id: sourceId,
+        remote: false,
+        as_of: '2026-11-05T09:00:00Z',
+        scope: { level: 'global', action_class: 'proactive_status_update', signal_category: 'engineering_minutiae' },
+      });
+      expect(resolved.status).toBe('resolved');
+      expect(resolved.active?.fact_id).toBe(ownerRule.id);
+      expect(resolved.active?.effective_disposition).toBe('defer_to_daily_digest');
+      const rejectedIds = resolved.rejected_lower_authority.map((r) => r.fact_id);
+      expect(rejectedIds).toContain(quoteRow.id);
+      expect(rejectedIds).toContain(guessRow.id);
+      expect(rejectedIds).toContain(importRow.id);
+    });
+
+    test('PR3-06: two unresolved conflicting statements of comparable authority produce explicit uncertainty', async () => {
+      const sourceId = nextSource();
+      await seedSource(sourceId);
+      await engine.setConfig(RULE_RESOLUTION_ENABLED_KEY, 'true');
+
+      const confA = await saveScopedCorrection(engine, {
+        source_id: sourceId,
+        claim: 'Keep release summaries strictly under 3 bullets.',
+        provenance: 'owner:session-a',
+        valid_from: '2026-11-03T10:00:00Z',
+        scope: { level: 'project', project_id: 'project-beacon-example', action_class: 'release_summary' },
+        disposition: 'compact_summary',
+        trust_tier: 'user_confirmed',
+        owner_confirmed: true,
+        attributed_to: 'user',
+        content_origin: 'user_said',
+      });
+
+      const confB = await saveScopedCorrection(engine, {
+        source_id: sourceId,
+        claim: 'Include full commit-by-commit changelog details in release summaries.',
+        provenance: 'owner:session-b',
+        valid_from: '2026-11-04T10:00:00Z',
+        scope: { level: 'project', project_id: 'project-beacon-example', action_class: 'release_summary' },
+        disposition: 'exhaustive_summary',
+        trust_tier: 'user_confirmed',
+        owner_confirmed: true,
+        attributed_to: 'user',
+        content_origin: 'user_said',
+      });
+
+      const resolved = await resolveCurrentRules(engine, {
+        source_id: sourceId,
+        remote: false,
+        as_of: '2026-11-05T00:00:00Z',
+        scope: { level: 'project', project_id: 'project-beacon-example', action_class: 'release_summary' },
+      });
+
+      expect(resolved.status).toBe('uncertain_conflict');
+      expect(resolved.active).toBeNull();
+      expect(resolved.uncertainty?.reason).toBe('comparable_authority_unresolved_conflict');
+      expect(resolved.conflicting.map((c) => c.fact_id).sort()).toEqual([confA.id, confB.id].sort());
+      expect(resolved.coverage.failures.some((f) => f.code === 'conflict_unresolved')).toBe(true);
+    });
+
+    test('PR3-07: project-scoped exception applies inside validity window and falls back to global rule otherwise', async () => {
+      const sourceId = nextSource();
+      await seedSource(sourceId);
+      await engine.setConfig(RULE_RESOLUTION_ENABLED_KEY, 'true');
+
+      const globalRule = await saveScopedCorrection(engine, {
+        source_id: sourceId,
+        claim: 'Roll routine latency telemetry into the daily digest.',
+        provenance: 'owner:global',
+        valid_from: '2026-11-01T09:00:00Z',
+        scope: { level: 'global', action_class: 'proactive_status_update', signal_category: 'latency_metric' },
+        disposition: 'defer_to_daily_digest',
+        trust_tier: 'user_confirmed',
+        owner_confirmed: true,
+        attributed_to: 'user',
+        content_origin: 'user_said',
+      });
+
+      const beaconRule = await saveScopedCorrection(engine, {
+        source_id: sourceId,
+        claim: 'During launch window on project-beacon-example, report p99 latency spikes immediately.',
+        provenance: 'owner:launch',
+        valid_from: '2026-11-03T09:00:00Z',
+        valid_until: '2026-11-10T09:00:00Z', // expiry-clock-ok: historical as_of fixture tested against explicit as_of instants
+        scope: { level: 'project', project_id: 'project-beacon-example', action_class: 'proactive_status_update', signal_category: 'latency_metric' },
+        disposition: 'report_immediately_once',
+        trust_tier: 'user_confirmed',
+        owner_confirmed: true,
+        attributed_to: 'user',
+        content_origin: 'user_said',
+      });
+
+      // Inside launch window on project-beacon-example -> narrow exception wins, global preserved as fallback_parent
+      const inWindow = await resolveCurrentRules(engine, {
+        source_id: sourceId,
+        remote: false,
+        as_of: '2026-11-05T09:00:00Z',
+        scope: { level: 'project', project_id: 'project-beacon-example', action_class: 'proactive_status_update', signal_category: 'latency_metric' },
+      });
+      expect(inWindow.status).toBe('resolved');
+      expect(inWindow.active?.fact_id).toBe(beaconRule.id);
+      expect(inWindow.fallback_parent?.fact_id).toBe(globalRule.id);
+
+      // Other project -> global rule applies untouched
+      const otherProject = await resolveCurrentRules(engine, {
+        source_id: sourceId,
+        remote: false,
+        as_of: '2026-11-05T09:00:00Z',
+        scope: { level: 'project', project_id: 'project-cedar-example', action_class: 'proactive_status_update', signal_category: 'latency_metric' },
+      });
+      expect(otherProject.status).toBe('resolved');
+      expect(otherProject.active?.fact_id).toBe(globalRule.id);
+
+      // After launch window expires -> global rule resumes
+      const afterWindow = await resolveCurrentRules(engine, {
+        source_id: sourceId,
+        remote: false,
+        as_of: '2026-11-12T09:00:00Z',
+        scope: { level: 'project', project_id: 'project-beacon-example', action_class: 'proactive_status_update', signal_category: 'latency_metric' },
+      });
+      expect(afterWindow.status).toBe('resolved');
+      expect(afterWindow.active?.fact_id).toBe(globalRule.id);
+    });
+
+    test('PR3-08: immediate read-your-write without embeddings or LLM calls', async () => {
+      const sourceId = nextSource();
+      await seedSource(sourceId);
+      await engine.setConfig(RULE_RESOLUTION_ENABLED_KEY, 'true');
+
+      const saved = await saveScopedCorrection(engine, {
+        source_id: sourceId,
+        claim: 'Wait until daily digest before sharing routine CI pass notifications.',
+        provenance: 'owner:immediate-ryw',
+        scope: { level: 'global', action_class: 'proactive_status_update', signal_category: 'engineering_minutiae' },
+        disposition: 'defer_to_daily_digest',
+        trust_tier: 'user_confirmed',
+        owner_confirmed: true,
+        attributed_to: 'user',
+        content_origin: 'user_said',
+      });
+      expect(saved.embedding_present).toBe(false);
+
+      // Read back immediately with 0ms delay and zero embedding/LLM calls (tripwire active)
+      const resolved = await resolveCurrentRules(engine, {
+        source_id: sourceId,
+        remote: false,
+        scope: { level: 'global', action_class: 'proactive_status_update', signal_category: 'engineering_minutiae' },
+      });
+      expect(resolved.status).toBe('resolved');
+      expect(resolved.active?.fact_id).toBe(saved.id);
+      expect(resolved.active?.effective_disposition).toBe('defer_to_daily_digest');
+    });
+
+    test('PR3-09: forgetting/withdrawal stops rule immediately and PR #15 derived-state teardown leaves zero residue', async () => {
+      const sourceId = nextSource();
+      await seedSource(sourceId);
+      await engine.setConfig(RULE_RESOLUTION_ENABLED_KEY, 'true');
+
+      const saved = await saveScopedCorrection(engine, {
+        source_id: sourceId,
+        claim: 'Always defer benchmark pings to daily digest.',
+        provenance: 'owner:forget-test',
+        scope: { level: 'global', action_class: 'proactive_status_update', signal_category: 'benchmark_ping' },
+        disposition: 'defer_to_daily_digest',
+        trust_tier: 'user_confirmed',
+        owner_confirmed: true,
+        attributed_to: 'user',
+        content_origin: 'user_said',
+      });
+
+      const beforeForget = await resolveCurrentRules(engine, {
+        source_id: sourceId,
+        remote: false,
+        scope: { level: 'global', action_class: 'proactive_status_update', signal_category: 'benchmark_ping' },
+      });
+      expect(beforeForget.status).toBe('resolved');
+      expect(beforeForget.active?.fact_id).toBe(saved.id);
+
+      // Forget (durable withdrawal expires the fact and prevents resurfacing)
+      await recordFactWithdrawal(engine, saved.id, sourceId, false);
+
+      const afterForget = await resolveCurrentRules(engine, {
+        source_id: sourceId,
+        remote: false,
+        scope: { level: 'global', action_class: 'proactive_status_update', signal_category: 'benchmark_ping' },
+      });
+      expect(afterForget.status).toBe('none');
+      expect(afterForget.active).toBeNull();
+
+      // Seed a simulated derived config key and verify PR #15 teardown removes everything cleanly
+      await engine.setConfig(`${RULE_RESOLUTION_DERIVED_PREFIX}sample`, '1');
+      const purged = await purgeDerivedRuleState(engine);
+      expect(purged.purged_config_keys).toBe(1);
+      expect(purged.residual_derived_rows).toBe(0);
+      expect(purged.residual_cache_entries).toBe(0);
+      expect(await engine.listConfigKeys(RULE_RESOLUTION_DERIVED_PREFIX)).toEqual([]);
+    });
+
+    test('PR3-10: concurrent updates serialize cleanly without corrupting supersession or silently applying LWW', async () => {
+      const sourceId = nextSource();
+      await seedSource(sourceId);
+      await engine.setConfig(RULE_RESOLUTION_ENABLED_KEY, 'true');
+
+      // Subcase A: concurrent explicit replaces targeting the same base rule
+      const base = await saveScopedCorrection(engine, {
+        source_id: sourceId,
+        claim: 'Send weekly summaries.',
+        provenance: 'owner:base',
+        valid_from: '2026-11-01T00:00:00Z',
+        scope: { level: 'global', action_class: 'summary_cadence' },
+        disposition: 'weekly',
+        trust_tier: 'user_confirmed',
+        owner_confirmed: true,
+        attributed_to: 'user',
+        content_origin: 'user_said',
+      });
+
+      const results = await Promise.allSettled([
+        saveScopedCorrection(engine, {
+          source_id: sourceId,
+          replaces: base.id,
+          claim: 'Send daily summaries.',
+          provenance: 'owner:conc-1',
+          valid_from: '2026-11-02T00:00:00Z',
+          scope: { level: 'global', action_class: 'summary_cadence' },
+          disposition: 'daily',
+          trust_tier: 'user_confirmed',
+        owner_confirmed: true,
+          attributed_to: 'user',
+          content_origin: 'user_said',
+        }),
+        saveScopedCorrection(engine, {
+          source_id: sourceId,
+          replaces: base.id,
+          claim: 'Send biweekly summaries.',
+          provenance: 'owner:conc-2',
+          valid_from: '2026-11-02T00:00:01Z',
+          scope: { level: 'global', action_class: 'summary_cadence' },
+          disposition: 'biweekly',
+          trust_tier: 'user_confirmed',
+        owner_confirmed: true,
+          attributed_to: 'user',
+          content_origin: 'user_said',
+        }),
+      ]);
+
+      const fulfilled = results.filter((r) => r.status === 'fulfilled');
+      const rejected = results.filter((r) => r.status === 'rejected');
+      expect(fulfilled).toHaveLength(1);
+      expect(rejected).toHaveLength(1);
+      expect(String((rejected[0] as PromiseRejectedResult).reason)).toMatch(/target_superseded/i);
+
+      const resolvedA = await resolveCurrentRules(engine, {
+        source_id: sourceId,
+        remote: false,
+        as_of: '2026-11-05T00:00:00Z',
+        scope: { level: 'global', action_class: 'summary_cadence' },
+      });
+      expect(resolvedA.status).toBe('resolved');
+      expect(resolvedA.active?.fact_id).toBe((fulfilled[0] as PromiseFulfilledResult<any>).value.id);
+
+      // Subcase B: concurrent independent same-scope writes without replaces -> explicit uncertainty
+      await Promise.all([
+        saveScopedCorrection(engine, {
+          source_id: sourceId,
+          claim: 'Digest at 08:00 UTC.',
+          provenance: 'owner:conc-a',
+          valid_from: '2026-11-03T00:00:00Z',
+          scope: { level: 'global', action_class: 'digest_time' },
+          disposition: '0800_utc',
+          trust_tier: 'user_confirmed',
+        owner_confirmed: true,
+          attributed_to: 'user',
+          content_origin: 'user_said',
+        }),
+        saveScopedCorrection(engine, {
+          source_id: sourceId,
+          claim: 'Digest at 20:00 UTC.',
+          provenance: 'owner:conc-b',
+          valid_from: '2026-11-03T00:00:01Z',
+          scope: { level: 'global', action_class: 'digest_time' },
+          disposition: '2000_utc',
+          trust_tier: 'user_confirmed',
+        owner_confirmed: true,
+          attributed_to: 'user',
+          content_origin: 'user_said',
+        }),
+      ]);
+
+      const resolvedB = await resolveCurrentRules(engine, {
+        source_id: sourceId,
+        remote: false,
+        as_of: '2026-11-05T00:00:00Z',
+        scope: { level: 'global', action_class: 'digest_time' },
+      });
+      expect(resolvedB.status).toBe('uncertain_conflict');
+      expect(resolvedB.active).toBeNull();
+      expect(resolvedB.conflicting).toHaveLength(2);
+    });
+
+    test('fail-closed privacy: unauthorized caller gets opaque_unknown and remote callers never see private rules', async () => {
+      const sourceId = nextSource();
+      await seedSource(sourceId);
+      await engine.setConfig(RULE_RESOLUTION_ENABLED_KEY, 'true');
+
+      await saveScopedCorrection(engine, {
+        source_id: sourceId,
+        claim: 'Private owner preference: never mention internal roadmap externally.',
+        provenance: 'owner:private',
+        visibility: 'private',
+        scope: { level: 'global', action_class: 'proactive_status_update' },
+        disposition: 'hold_private',
+        trust_tier: 'user_confirmed',
+        owner_confirmed: true,
+        attributed_to: 'user',
+        content_origin: 'user_said',
+      });
+
+      const unauth = await resolveCurrentRules(engine, {
+        source_id: sourceId,
+        remote: true,
+        unauthorized: true,
+        scope: { level: 'global', action_class: 'proactive_status_update' },
+      });
+      expect(unauth.status).toBe('opaque_unknown');
+      expect(unauth.active).toBeNull();
+      expect(unauth.active_rules).toEqual([]);
+      expect(unauth.coverage.status).toBe('opaque_unknown');
+      expect(unauth.coverage.failures).toEqual([]);
+
+      const remoteWorldOnly = await resolveCurrentRules(engine, {
+        source_id: sourceId,
+        remote: true,
+        scope: { level: 'global', action_class: 'proactive_status_update' },
+      });
+      expect(remoteWorldOnly.status).toBe('none');
+      expect(remoteWorldOnly.active).toBeNull();
+    });
+  });
+}
