@@ -3431,7 +3431,7 @@ for (const backend of testBackends()) {
             await tx.executeRaw(`UPDATE facts SET source_markdown_slug = 'notes/p30-softdel' WHERE id = $1`, [Number(p30Priv.id)]);
           }));
           await engine.executeRaw(`UPDATE pages SET deleted_at = now() WHERE source_id = 'default' AND slug = 'notes/p30-softdel'`);
-          await engine.insertFactWithdrawal('default', 'private', 'P30_SOFTDEL_PRIVATE_WIDEN_GUARD', 'people/plain-p10', null);
+          await engine.insertFactWithdrawal('default', 'private', 'P30_SOFTDEL_PRIVATE_WIDEN_GUARD', 'people/plain-p10', new Date().toISOString());
           expect(await engine.listRestatedPrivateCopies({
             sourceId: 'default',
             claim: 'P30_SOFTDEL_PRIVATE_WIDEN_GUARD',
@@ -3450,7 +3450,7 @@ for (const backend of testBackends()) {
               sourceId: 'default',
               slug: 'people/plain-p10',
               incoming: JSON.stringify([{ row_num: 1, fact: 'P30_SOFTDEL_PRIVATE_WIDEN_GUARD', visibility: 'world' }]),
-              rows: [{ row_num: 1, fact: 'P30_SOFTDEL_PRIVATE_WIDEN_GUARD', entity_slug: 'people/plain-p10', visibility: 'world', source: 'manual' }],
+              rows: [{ row_num: 1, fact: 'P30_SOFTDEL_PRIVATE_WIDEN_GUARD', entity_slug: 'people/plain-p10', visibility: 'world' as 'world' | 'private', source: 'manual' }],
               cfg: async () => DEFAULT_WRITE_GATE_CONFIG,
             }, async () => {})));
           expect(p30Guarded.rows[0]?.visibility).toBe('private');
