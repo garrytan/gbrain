@@ -12,8 +12,9 @@ import { SLUG_WORD_CHARS } from './cjk.ts';
  * char stays a word char, so dot-LED segments remain impossible — `..`
  * traversal and every H5 rejection (backslash, %2e/%2f encodings, control
  * chars, RTL overrides, spaces) still fail. Deliberately NOT widened in
- * cjk.ts: cite-render, SlugRegistry's SLUG_RE, and the dream-cycle
- * SUMMARY_SLUG_RE consume the shared grammar with different semantics.
+ * cjk.ts: SlugRegistry's SLUG_RE and the dream-cycle SUMMARY_SLUG_RE consume
+ * the shared grammar with different semantics. think's citation scan
+ * (cite-render) reads this grammar: a citation names a slug as stored.
  * Compose with the `u` flag — see SLUG_WORD_CHARS.
  */
 // Underscore may also LEAD a segment: the sync slugifier preserves leading
@@ -23,6 +24,8 @@ import { SLUG_WORD_CHARS } from './cjk.ts';
 const OP_PAGE_SLUG_PART = `[${SLUG_WORD_CHARS}_][${SLUG_WORD_CHARS}._\\-]*`;
 const OP_PAGE_SLUG_SEG = `${OP_PAGE_SLUG_PART}(?::${OP_PAGE_SLUG_PART})*`;
 export const OP_PAGE_SLUG_RE = new RegExp(`^${OP_PAGE_SLUG_SEG}(\\/${OP_PAGE_SLUG_SEG})*$`, 'iu');
+/** The same grammar unanchored, for finding page slugs inside text (think's `[slug]` citations); compose with `u`. */
+export const OP_PAGE_SLUG_PATTERN = `${OP_PAGE_SLUG_SEG}(?:\\/${OP_PAGE_SLUG_SEG})*`;
 
 /** True when `slug` passes validatePageSlug's op-boundary grammar. */
 export function isOpPageSlug(slug: string): boolean {
