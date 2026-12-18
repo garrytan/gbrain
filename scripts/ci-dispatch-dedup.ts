@@ -12,7 +12,7 @@
  *
  * Authoritative cross-machine coordination:
  *   Default in --execute mode is Git remote atomic ref CAS
- *   (refs/gbrain-dedup-leases/<workflow>/<tree> using git push --no-verify
+ *   (refs/gbrain-dedup-leases/<workflow>/<tree> using git push
  *   --force-with-lease=<ref>: for create-only, --force-with-lease=<ref>:<oldOid>
  *   for TTL-expired stale-owner takeover, and conditional delete on release),
  *   combined with live GitHub Actions API in-flight run discovery and bounded
@@ -325,7 +325,8 @@ export interface DedupResult {
   joined_run_url: string | null;
   join_waited_ms: number | null;
   actual_compute_avoided: ActualComputeAvoided;
-  estimated_wall_clock_saved_seconds: number;
+  source_run_wall_clock_seconds_proxy: number;
+  wall_clock_proxy_note: string | null;
   pregate_clear_hint: string | null;
   rejected: RejectedCandidate[];
 }
@@ -458,10 +459,10 @@ async function readRemoteLease(cwd: string, remote: string, ref: string): Promis
  * Authoritative cross-machine coordination via Git remote atomic ref CAS.
  *
  * Protocol on refs/gbrain-dedup-leases/<workflow>/<tree>:
- *   - Create-only acquire:   git push --no-verify <remote> <oid>:<ref> --force-with-lease=<ref>:
- *   - Stale-owner takeover:  git push --no-verify <remote> <oid>:<ref> --force-with-lease=<ref>:<staleOid>
- *   - Conditional update:    git push --no-verify <remote> <nextOid>:<ref> --force-with-lease=<ref>:<currentOid>
- *   - Conditional release:   git push --no-verify <remote> :<ref> --force-with-lease=<ref>:<currentOid>
+ *   - Create-only acquire:   git push <remote> <oid>:<ref> --force-with-lease=<ref>:
+ *   - Stale-owner takeover:  git push <remote> <oid>:<ref> --force-with-lease=<ref>:<staleOid>
+ *   - Conditional update:    git push <remote> <nextOid>:<ref> --force-with-lease=<ref>:<currentOid>
+ *   - Conditional release:   git push <remote> :<ref> --force-with-lease=<ref>:<currentOid>
  *
  * Works identically across completely separate machines pointing at the same Git
  * remote, without touching the working tree, index, or any branch ref.
@@ -507,7 +508,6 @@ export function gitRefCasLeaseStore(opts: {
           let currentOid = await createLeaseCommit(cwd, payload);
           const pushed = await runGit(cwd, [
             'push',
-            '--no-verify',
             remote,
             `${currentOid}:${ref}`,
             `--force-with-lease=${ref}:`,
@@ -524,8 +524,7 @@ export function gitRefCasLeaseStore(opts: {
                 const nextOid = await createLeaseCommit(cwd, nextPayload);
                 const upd = await runGit(cwd, [
                   'push',
-                  '--no-verify',
-                  remote,
+                        remote,
                   `${nextOid}:${ref}`,
                   `--force-with-lease=${ref}:${currentOid}`,
                 ]);
@@ -538,8 +537,7 @@ export function gitRefCasLeaseStore(opts: {
                 // Conditional delete: only removes ref if our exact OID still owns it.
                 await runGit(cwd, [
                   'push',
-                  '--no-verify',
-                  remote,
+                        remote,
                   `:${ref}`,
                   `--force-with-lease=${ref}:${currentOid}`,
                 ]);
@@ -575,8 +573,7 @@ export function gitRefCasLeaseStore(opts: {
             let currentOid = await createLeaseCommit(cwd, payload);
             const takeover = await runGit(cwd, [
               'push',
-              '--no-verify',
-              remote,
+                remote,
               `${currentOid}:${ref}`,
               `--force-with-lease=${ref}:${current.oid}`,
             ]);
@@ -592,8 +589,7 @@ export function gitRefCasLeaseStore(opts: {
                   const nextOid = await createLeaseCommit(cwd, nextPayload);
                   const upd = await runGit(cwd, [
                     'push',
-                    '--no-verify',
-                    remote,
+                            remote,
                     `${nextOid}:${ref}`,
                     `--force-with-lease=${ref}:${currentOid}`,
                   ]);
@@ -605,8 +601,7 @@ export function gitRefCasLeaseStore(opts: {
                 async release() {
                   await runGit(cwd, [
                     'push',
-                    '--no-verify',
-                    remote,
+                            remote,
                     `:${ref}`,
                     `--force-with-lease=${ref}:${currentOid}`,
                   ]);
@@ -859,7 +854,8 @@ function baseResult(
     joined_run_url: null,
     join_waited_ms: null,
     actual_compute_avoided: zeroComputeAvoided(),
-    estimated_wall_clock_saved_seconds: 0,
+    source_run_wall_clock_seconds_proxy: 0,
+    wall_clock_proxy_note: null,
     pregate_clear_hint: null,
     rejected: [],
   };
@@ -1183,7 +1179,8 @@ export async function decideAndDispatch(deps: DedupDeps, opts: DedupOptions): Pr
       result.invalidation_reason = 'moved_head_or_base';
       result.refused = true;
       result.actual_compute_avoided = zeroComputeAvoided();
-      result.estimated_wall_clock_saved_seconds = 0;
+      result.source_run_wall_clock_seconds_proxy = 0;
+      result.wall_clock_proxy_note = null;
       result.detail = `${opts.ref} tree changed from ${preTreeSha} to ${liveTreeSha} while acquiring lease`;
       return { ok: false, result };
     }
@@ -1193,7 +1190,8 @@ export async function decideAndDispatch(deps: DedupDeps, opts: DedupOptions): Pr
       result.invalidation_reason = 'moved_head_or_base';
       result.refused = true;
       result.actual_compute_avoided = zeroComputeAvoided();
-      result.estimated_wall_clock_saved_seconds = 0;
+      result.source_run_wall_clock_seconds_proxy = 0;
+      result.wall_clock_proxy_note = null;
       result.detail = `${opts.ref} head moved to ${liveHeadSha}, expected ${opts.expectedSha}`;
       return { ok: false, result };
     }
@@ -1203,7 +1201,8 @@ export async function decideAndDispatch(deps: DedupDeps, opts: DedupOptions): Pr
       result.invalidation_reason = 'moved_head_or_base';
       result.refused = true;
       result.actual_compute_avoided = zeroComputeAvoided();
-      result.estimated_wall_clock_saved_seconds = 0;
+      result.source_run_wall_clock_seconds_proxy = 0;
+      result.wall_clock_proxy_note = null;
       result.detail = `${opts.ref} tree is ${liveTreeSha}, expected ${opts.expectedTree}`;
       return { ok: false, result };
     }
@@ -1213,7 +1212,8 @@ export async function decideAndDispatch(deps: DedupDeps, opts: DedupOptions): Pr
       result.invalidation_reason = 'moved_head_or_base';
       result.refused = true;
       result.actual_compute_avoided = zeroComputeAvoided();
-      result.estimated_wall_clock_saved_seconds = 0;
+      result.source_run_wall_clock_seconds_proxy = 0;
+      result.wall_clock_proxy_note = null;
       result.detail = `${baseBranch} moved to ${liveMasterSha}, expected ${opts.expectedBase}`;
       return { ok: false, result };
     }
@@ -1235,7 +1235,8 @@ export async function decideAndDispatch(deps: DedupDeps, opts: DedupOptions): Pr
     result.detail = detail;
     // Honest metric guarantee: ANY rerun (including unsuccessful join -> rerun) records ZERO avoided compute.
     result.actual_compute_avoided = zeroComputeAvoided();
-    result.estimated_wall_clock_saved_seconds = 0;
+    result.source_run_wall_clock_seconds_proxy = 0;
+    result.wall_clock_proxy_note = null;
     result.pregate_clear_hint = null;
     if (outcome === 'fresh_rerun') result.source_run_url = null;
 
@@ -1391,7 +1392,8 @@ export async function decideAndDispatch(deps: DedupDeps, opts: DedupOptions): Pr
       result.detail = `reusing verified ${profile.file} run ${run.id} attempt ${run.run_attempt} on identical tree ${liveTreeSha}`;
       result.source_run_url = metrics.actual.source_run_url;
       result.actual_compute_avoided = metrics.actual;
-      result.estimated_wall_clock_saved_seconds = metrics.estimatedWallSeconds;
+      result.source_run_wall_clock_seconds_proxy = metrics.estimatedWallSeconds;
+      result.wall_clock_proxy_note = 'proxy only: matched source run wall-clock span; does not prove realized end-to-end landing acceleration';
       result.pregate_clear_hint = profile.pregateProfileName
         ? `gstack-pregate clear --remote ${profile.pregateProfileName} --run-url ${metrics.actual.source_run_url}`
         : null;
@@ -1428,7 +1430,8 @@ export async function decideAndDispatch(deps: DedupDeps, opts: DedupOptions): Pr
       source_head_sha: inFlightToJoin.head_sha,
       source_head_branch: inFlightToJoin.head_branch ?? null,
     };
-    result.estimated_wall_clock_saved_seconds = 0;
+    result.source_run_wall_clock_seconds_proxy = 0;
+    result.wall_clock_proxy_note = null;
     result.detail = `shadow join: eligible in-flight ${profile.file} run ${inFlightToJoin.id} (${inFlightToJoin.status}) already running on tree ${preTreeSha.slice(0, 12)}`;
     result.pregate_clear_hint = profile.pregateProfileName
       ? `gstack-pregate clear --remote ${profile.pregateProfileName} --run-url ${result.joined_run_url}`
@@ -1464,7 +1467,8 @@ export async function decideAndDispatch(deps: DedupDeps, opts: DedupOptions): Pr
       result.invalidation_reason = 'moved_head_or_base';
       result.refused = true;
       result.actual_compute_avoided = zeroComputeAvoided();
-      result.estimated_wall_clock_saved_seconds = 0;
+      result.source_run_wall_clock_seconds_proxy = 0;
+      result.wall_clock_proxy_note = null;
       result.detail = `${opts.ref} moved from ${initialLiveHead} to ${liveHeadSha} while waiting for joined run ${inFlightToJoin.id}`;
       return result;
     }
@@ -1552,7 +1556,8 @@ export async function decideAndDispatch(deps: DedupDeps, opts: DedupOptions): Pr
     result.detail = `joined and revalidated completed ${profile.file} run ${joinedFinal.id} attempt ${joinedFinal.run_attempt} on identical tree ${liveTreeSha}`;
     result.source_run_url = metrics.actual.source_run_url;
     result.actual_compute_avoided = metrics.actual;
-    result.estimated_wall_clock_saved_seconds = metrics.estimatedWallSeconds;
+    result.source_run_wall_clock_seconds_proxy = metrics.estimatedWallSeconds;
+    result.wall_clock_proxy_note = 'proxy only: matched source run wall-clock span; does not prove realized end-to-end landing acceleration';
     result.pregate_clear_hint = profile.pregateProfileName
       ? `gstack-pregate clear --remote ${profile.pregateProfileName} --run-url ${metrics.actual.source_run_url}`
       : null;

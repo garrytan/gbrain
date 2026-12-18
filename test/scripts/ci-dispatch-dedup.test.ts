@@ -272,7 +272,8 @@ describe('ci-dispatch-dedup controller (DEDUP-284307 v1 + #284365 + Git remote C
         source_head_sha: SHADOW_SHA_E358,
         source_head_branch: 'gbrain-train/d3-12140-12200-e3587703',
       });
-      expect(res.estimated_wall_clock_saved_seconds).toBe(1899);
+      expect(res.source_run_wall_clock_seconds_proxy).toBe(1899);
+      expect(res.wall_clock_proxy_note).toContain('proxy only');
       expect(res.pregate_clear_hint).toContain(`gstack-pregate clear --remote rust-engine.yml/addon --run-url https://github.com/garrytan/gbrain/actions/runs/${RUN_RUST_SHADOW}`);
 
       // Lease ref cleanly deleted after decision
@@ -529,7 +530,7 @@ describe('ci-dispatch-dedup controller (DEDUP-284307 v1 + #284365 + Git remote C
       expect(resCancel.actual_compute_avoided.avoided_dispatch_count).toBe(0);
       expect(resCancel.actual_compute_avoided.jobs).toBe(0);
       expect(resCancel.actual_compute_avoided.sum_job_runner_seconds).toBe(0);
-      expect(resCancel.estimated_wall_clock_saved_seconds).toBe(0);
+      expect(resCancel.source_run_wall_clock_seconds_proxy).toBe(0);
 
       // 4b. Joined in-flight run concludes "success" BUT fails post-completion revalidation (missing darwin-arm64 job)
       // -> fails closed to rerun with ZERO avoided compute!
@@ -582,7 +583,7 @@ describe('ci-dispatch-dedup controller (DEDUP-284307 v1 + #284365 + Git remote C
       expect(resBadPost.actual_compute_avoided.category).toBe('none');
       expect(resBadPost.actual_compute_avoided.jobs).toBe(0);
       expect(resBadPost.actual_compute_avoided.sum_job_runner_seconds).toBe(0);
-      expect(resBadPost.estimated_wall_clock_saved_seconds).toBe(0);
+      expect(resBadPost.source_run_wall_clock_seconds_proxy).toBe(0);
     });
   });
 
@@ -910,6 +911,10 @@ describe('ci-dispatch-dedup controller (DEDUP-284307 v1 + #284365 + Git remote C
       expect(DEDUP_PROFILES['rust-engine.yml']!.requiredJobs).toEqual(pregate.run_profiles['rust-engine.yml/addon']!.jobs);
       expect(DEDUP_PROFILES['rust-engine.yml']!.artifact).toBe(pregate.run_profiles['rust-engine.yml/addon']!.artifact);
       expect(DEDUP_PROFILES['rust-engine.yml']!.allowedEvents).toEqual(['workflow_dispatch']);
+
+      // 7i2. Controller never passes --no-verify on git push (never bypasses pre-push hooks)
+      const controllerSrc = readFileSync(join(import.meta.dir, '../../scripts/ci-dispatch-dedup.ts'), 'utf8');
+      expect(controllerSrc).not.toContain('--no-verify');
 
       // 7j. CLI emits single-line canonical JSON trace (read-only shadow mode never pushes git refs)
       const proc = Bun.spawnSync(
