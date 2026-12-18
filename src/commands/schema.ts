@@ -811,7 +811,17 @@ async function runLintCmd(args: string[]): Promise<void> {
       }
     } else {
       const dbConfig = engine ? await readDbSchemaPack(engine) : await readDbSchemaPackConfig(cfg);
-      pack = (await loadActivePack({ cfg, remote: false, dbConfig })).manifest;
+      const input = { cfg, remote: false, dbConfig };
+      try {
+        pack = (await loadActivePack(input)).manifest;
+      } catch (e) {
+        if (!(e instanceof UnknownPackError)) throw e;
+        const { writeCliRefusal } = await import('../cli/cli-error.ts');
+        process.exit(writeCliRefusal(opError('invalid_params',
+          `The configured schema pack "${e.name_}" (from ${resolveActivePackNameOnly(input).source}) is not installed.`,
+          'Run `gbrain schema list` for the installed packs, then set schema_pack to one of them where it was configured, or clear that setting.'),
+        'schema', { json }));
+      }
     }
     if (!pack) {
       console.error(`Pack not found: ${name}`);
