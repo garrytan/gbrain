@@ -498,6 +498,7 @@ jobs:
       - id: setup_bun
         if: steps.checkout.outcome == 'success' || steps.checkout_retry.outcome == 'success'
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6  # v2
+        timeout-minutes: 3
         continue-on-error: true
         with:
           bun-version: 1.4.4
@@ -523,8 +524,12 @@ jobs:
         run: |
           set -euo pipefail
           dedup_timeout=120
-          if [ "$PR_DEDUP_MODE" = join ]; then dedup_timeout=2100; fi
-          if ! timeout "$dedup_timeout" bun scripts/ci-dispatch-dedup.ts --pr-scope-check             --repo "$REPO"             --workflow rust-engine.yml             --pr "$PR_NUMBER"             --ref "$HEAD_REF"             --head-repo "$HEAD_REPO"             --expected-sha "$HEAD_SHA"             --expected-base "$BASE_SHA"             --base-branch "$BASE_REF"             --checkout-tree "$CHECKOUT_TREE"             --workflow-blob-sha "$WF_BLOB_SHA"             --sccache "${GBRAIN_CI_SCCACHE:-on}"             --linux-image-version "${ImageVersion:-unknown}"             --scope-macos "$SCOPE_MACOS"             --pr-dedup-mode "$PR_DEDUP_MODE"             --github-output "$GITHUB_OUTPUT"             --summary "$GITHUB_STEP_SUMMARY"             --json; then
+          join_args=()
+          if [ "$PR_DEDUP_MODE" = join ]; then
+            dedup_timeout=2100
+            join_args=(--join-timeout-seconds 1980)
+          fi
+          if ! timeout "$dedup_timeout" bun scripts/ci-dispatch-dedup.ts --pr-scope-check             --repo "$REPO"             --workflow rust-engine.yml             --pr "$PR_NUMBER"             --ref "$HEAD_REF"             --head-repo "$HEAD_REPO"             --expected-sha "$HEAD_SHA"             --expected-base "$BASE_SHA"             --base-branch "$BASE_REF"             --checkout-tree "$CHECKOUT_TREE"             --workflow-blob-sha "$WF_BLOB_SHA"             --sccache "${GBRAIN_CI_SCCACHE:-on}"             --linux-image-version "${ImageVersion:-unknown}"             --scope-macos "$SCOPE_MACOS"             --pr-dedup-mode "$PR_DEDUP_MODE"             "${join_args[@]}"             --github-output "$GITHUB_OUTPUT"             --summary "$GITHUB_STEP_SUMMARY"             --json; then
             echo "::warning::PR rust-engine dedup check errored; failing closed to fresh run."
             {
               echo "reused_linux=false"

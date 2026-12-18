@@ -2602,13 +2602,14 @@ describe('PR scope rust-engine dedup (evaluatePrScopeDedup + rust-engine.yml gra
       updated_at: '2026-12-18T14:06:00Z',
     };
     let tVeto = Date.parse('2026-12-18T14:14:00Z');
-    const runsDynamic: DedupRun[] = [inFlightRun];
+    const runsDynamic: DedupRun[] = [{ ...inFlightRun }];
     const vetoDeps = makePrScopeDeps({
       runs: runsDynamic,
       onRunById: (_id, call) => {
         if (call >= 2) {
+          runsDynamic[0] = { ...inFlightRun, status: 'completed', conclusion: 'success', updated_at: '2026-12-18T14:06:31Z' };
           runsDynamic.unshift(newerFailedRun);
-          return { ...inFlightRun, status: 'completed', conclusion: 'success', updated_at: '2026-12-18T14:06:31Z' };
+          return runsDynamic[1]!;
         }
         return inFlightRun;
       },
@@ -2635,6 +2636,7 @@ describe('PR scope rust-engine dedup (evaluatePrScopeDedup + rust-engine.yml gra
     expect(joinVetoed.invalidation_reason).toBe('newer_veto_run');
     expect(joinVetoed.reused_linux).toBe(false);
     expect(joinVetoed.failed_join_latency_penalty_ms).toBe(2_000);
+    expect(joinVetoed.rejected.some(r => r.run_id === newerFailedRun.id && r.reason === 'newer_veto_run')).toBe(true);
 
     // (c2) Same-ID rerun (attempt 2 active/failed) appearing in post-wait snapshot MUST reject joined attempt 1
     let tAtt2 = Date.parse('2026-12-18T14:14:00Z');
