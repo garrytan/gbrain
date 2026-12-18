@@ -47,6 +47,7 @@ import { applyGateDecision, derivedGateConfig, derivedGateInput, emptyGateTally,
 import { decideTakeWrite, recordFlaggedRow } from '../write-gate-store.ts';
 import { buildTakeRows } from '../batch-rows.ts';
 import { maintenanceTransaction } from '../persistence/attribution.ts';
+import { storeFenceResolutions } from '../persistence/canonical-projections.ts';
 import { managedPersistenceEnabled } from '../persistence/ownership.ts';
 import type { PreparedMutation } from '../persistence/coordinator.ts';
 import { isTerminal, type WriteRequest } from '../persistence/model.ts';
@@ -174,6 +175,9 @@ function takesFenceRead(page: { body_storage?: BodyStorage | null; compiled_trut
 
 const BATCH_SIZE = 100;
 
+/** A take parsed from a page's fence, with the page it belongs to. */
+interface PageTake { pageId: number; take: ParsedTake }
+
 /**
  * #5575 I2/B3: takes rows restate their page's fence (no model), so each row
  * takes its page's tier capped at operator_curated (a projection) and passes
@@ -181,8 +185,9 @@ const BATCH_SIZE = 100;
  * with different tiers commit in separate transactions; `inTx` writes one
  * page's rows inside the caller's coordinated transaction instead.
  */
-async function upsertProjectedTakes(engine: BrainEngine, rows: TakeBatchInput[], result: ExtractTakesResult, inTx?: BrainEngine): Promise<number> {
-  if (!rows.length) return 0;
+async function upsertProjectedTakes(engine: BrainEngine, takes: PageTake[], result: ExtractTakesResult, inTx?: BrainEngine): Promise<number> {
+  if (!takes.length) return 0;
+  const rows = takes.map(t => takesPreparation.toCanonicalBatchInput(t.pageId, t.take));
   const db = inTx ?? engine;
   const pages = new Map((await db.executeRaw<{ id: number; source_id: string; slug: string; trust_tier: string | null }>(
     'SELECT id,source_id,slug,trust_tier FROM pages WHERE id=ANY($1::int[])', [[...new Set(rows.map(r => r.page_id))]]))
@@ -210,6 +215,12 @@ async function upsertProjectedTakes(engine: BrainEngine, rows: TakeBatchInput[],
       const allowed = group.filter(insertable);
       const flags = decisions.filter((d, i) => insertable(group[i], i));
       const count = allowed.length ? await tx.addTakesBatch(allowed) : 0;
+      // The resolutions the fence carries, stored as the managed projection stores them: without this an unmanaged rebuild
+      // from Markdown (an import of exported pages, `takes rebuild`) brought every resolved take back unresolved.
+      for (const pageId of new Set(allowed.map(r => r.page_id))) {
+        const rowNums = new Set(allowed.filter(r => r.page_id === pageId).map(r => r.row_num));
+        await storeFenceResolutions(tx, pageId, takes.filter(t => t.pageId === pageId && rowNums.has(t.take.rowNum)).map(t => t.take));
+      }
       for (const [i, r] of allowed.entries()) {
         const page = pages.get(r.page_id);
         const [take] = await tx.executeRaw<{ id: number }>('SELECT id FROM takes WHERE page_id=$1 AND row_num=$2', [r.page_id, r.row_num]);
@@ -227,7 +238,7 @@ async function upsertProjectedTakes(engine: BrainEngine, rows: TakeBatchInput[],
 
 async function flushBatch(
   engine: BrainEngine,
-  buffer: TakeBatchInput[],
+  buffer: PageTake[],
   result: ExtractTakesResult,
   dryRun: boolean,
 ): Promise<void> {
@@ -256,7 +267,7 @@ export async function extractTakesFromFs(
   const slugFilter = opts.slugs && opts.slugs.length > 0 ? new Set(opts.slugs) : null;
 
   const files = walkMarkdownFiles(opts.repoPath, await readMetafilePagesMode(engine));
-  const buffer: TakeBatchInput[] = [];
+  const buffer: PageTake[] = [];
 
   for (const { path, relPath } of files) {
     const slug = relPath.replace(/\.md$/, '').split(sep).join('/');
@@ -295,7 +306,7 @@ export async function extractTakesFromFs(
 
     result.pagesWithTakes++;
     for (const t of takes) {
-      buffer.push(takesPreparation.toCanonicalBatchInput(pageId, t));
+      buffer.push({ pageId, take: t });
       if (buffer.length >= BATCH_SIZE) await flushBatch(engine, buffer, result, dryRun);
     }
   }
@@ -327,7 +338,7 @@ export async function extractTakesFromDb(
   // the page in every source that holds that slug.
   const slugFilter = opts.slugs && opts.slugs.length > 0 ? new Set(opts.slugs) : null;
   const refs = (await engine.listAllPageRefs()).filter(ref => (!slugFilter || slugFilter.has(ref.slug)) && (!opts.sourceId || ref.source_id === opts.sourceId));
-  const buffer: TakeBatchInput[] = [];
+  const buffer: PageTake[] = [];
   const coordinated = !dryRun && await managedPersistenceEnabled(engine);
   const covered = dryRun || coordinated ? new Set<string>() : new Set(await coveredSources(engine));
   const authorities = new Map<string, Promise<MaintenanceAuthority>>();
@@ -352,13 +363,13 @@ export async function extractTakesFromDb(
     if (covered.has(source_id)) {
       await withUnmanagedBeliefs(engine, source_id, [slug], 'takes_reextract', run => maintenanceTransaction(engine, tx => run(tx, async () => {
         const takes = await reconcilePageTakes(tx, true, page, read, slug, rebuild, false, result);
-        result.takesUpserted += await upsertProjectedTakes(engine, takes.map(t => takesPreparation.toCanonicalBatchInput(page.id, t)), result, tx);
+        result.takesUpserted += await upsertProjectedTakes(engine, takes.map(t => ({ pageId: page.id, take: t })), result, tx);
       })));
       continue;
     }
     const takes = await reconcilePageTakes(engine, false, page, read, slug, rebuild, dryRun, result);
     for (const t of takes) {
-      buffer.push(takesPreparation.toCanonicalBatchInput(page.id, t));
+      buffer.push({ pageId: page.id, take: t });
       if (buffer.length >= BATCH_SIZE) await flushBatch(engine, buffer, result, dryRun);
     }
   }
@@ -508,7 +519,7 @@ export async function prepareTakesReextract(engine: BrainEngine, row: WriteReque
       const local: ExtractTakesResult = { pagesScanned: 0, pagesWithTakes: 0, takesUpserted: 0, warnings: [], failedFiles: [] };
       const read = page && (isSegmentedPage(page) ? segmented : await readPageTakes(tx, page));
       const takes = page && read ? await reconcilePageTakes(tx, true, page, read, row.slug, rebuild, false, local) : [];
-      const upserted = takes.length ? await upsertProjectedTakes(tx, takes.map(t => takesPreparation.toCanonicalBatchInput(page!.id, t)), local, tx) : 0;
+      const upserted = takes.length ? await upsertProjectedTakes(tx, takes.map(t => ({ pageId: page!.id, take: t })), local, tx) : 0;
       return { status: 'completed', takes_upserted: upserted, with_takes: local.pagesWithTakes > 0, ...(local.writeGate ? { write_gate: local.writeGate } : {}),
         warnings: local.warnings.map(w => w.slice(row.slug.length + 2)) };
     } };

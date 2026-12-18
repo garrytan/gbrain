@@ -4,7 +4,7 @@ import type { ParsedPage } from '../import-file.ts';
 import type { PageSnapshot } from '../page-state/types.ts';
 import { pipelined } from '../page-state/transactions.ts';
 import { FACTS_FENCE_BEGIN, FACTS_FENCE_END, parseFactsFence } from '../facts-fence.ts';
-import { TAKES_FENCE_BEGIN, TAKES_FENCE_END, parseTakesFence } from '../takes-fence.ts';
+import { TAKES_FENCE_BEGIN, TAKES_FENCE_END, parseTakesFence, type ParsedTake } from '../takes-fence.ts';
 import { extractFactsFromFenceText, pageFactDate } from '../facts/extract-from-fence.ts';
 import { takesPreparation } from '../takes-write.ts';
 import { LINK_EXTRACTOR_VERSION_TS, parseTimelineEntries } from '../link-extraction.ts';
@@ -659,6 +659,29 @@ function takeCollision(rows: number[], sections: Map<number, FenceSection>, slug
 }
 
 /**
+ * Stores the resolution cells of a page's takes fence on its take rows, as Markdown says them, so a revert to a version
+ * that carries them restores them; a row without resolution cells keeps the stored resolution (a database-only grade,
+ * e.g. unmanaged grade_takes). The managed projection below and the takes reconciler (cycle/extract-takes.ts) both call it.
+ */
+export function storeFenceResolutions(tx: Pick<BrainEngine, 'executeRaw'>, pageId: number, takes: readonly ParsedTake[]): Promise<unknown> {
+  const resolved = takes.filter(take => take.resolvedAt !== undefined || take.resolvedQuality !== undefined);
+  if (!resolved.length) return Promise.resolve([]);
+  const resolutions = JSON.stringify(resolved.map(take => ({ row_num: take.rowNum, resolved_at: take.resolvedAt ?? null,
+    resolved_quality: take.resolvedQuality ?? null,
+    resolved_outcome: take.resolvedQuality === 'correct' ? true : take.resolvedQuality === 'incorrect' ? false : null,
+    resolved_source: take.resolvedEvidence ?? null, resolved_value: take.resolvedValue ?? null, resolved_unit: take.resolvedUnit ?? null,
+    resolved_by: take.resolvedBy ?? null })));
+  return tx.executeRaw(`UPDATE takes k SET resolved_at=r.resolved_at::timestamptz,resolved_quality=r.resolved_quality,
+      resolved_outcome=r.resolved_outcome,resolved_source=r.resolved_source,resolved_value=r.resolved_value,resolved_unit=r.resolved_unit,
+      resolved_by=r.resolved_by
+    FROM jsonb_to_recordset($2::text::jsonb) AS r(row_num integer,resolved_at text,resolved_quality text,resolved_outcome boolean,
+      resolved_source text,resolved_value real,resolved_unit text,resolved_by text)
+    WHERE k.page_id=$1 AND k.row_num=r.row_num AND (k.resolved_at,k.resolved_quality,k.resolved_outcome,k.resolved_source,k.resolved_value,k.resolved_unit,
+      k.resolved_by) IS DISTINCT FROM (r.resolved_at::timestamptz,r.resolved_quality,r.resolved_outcome,r.resolved_source,r.resolved_value,r.resolved_unit,
+      r.resolved_by)`, [pageId, resolutions]);
+}
+
+/**
  * Prepare provider-free projections outside publication. `prior` is the
  * caller's snapshot at its observed revision; stored timeline rows and take
  * row numbers are pinned here so the publication transaction only removes
@@ -783,25 +806,11 @@ export async function prepareCanonicalProjections(engine: BrainEngine, page: Par
     // them. A row without resolution cells keeps the stored resolution (a database-only grade, e.g. unmanaged
     // grade_takes) unless its claim changed in place, which drops the old claim's grade. A held take keeps its grade:
     // the guard decided before any of these statements run (W1 #6783 §6.2).
-    const fenceResolved = projectedTakes.filter(take => take.resolvedAt !== undefined || take.resolvedQuality !== undefined);
     const claims = JSON.stringify(projectedTakes.map(take => ({ row_num: take.rowNum, claim: take.claim })));
     const clearChangedResolutions = () => projectedTakes.length ? tx.executeRaw(`UPDATE takes k SET resolved_at=NULL,resolved_quality=NULL,
         resolved_outcome=NULL,resolved_source=NULL,resolved_value=NULL,resolved_unit=NULL,resolved_by=NULL
       FROM jsonb_to_recordset($2::text::jsonb) AS n(row_num integer,claim text)
       WHERE k.page_id=$1 AND k.row_num=n.row_num AND k.resolved_at IS NOT NULL AND k.claim IS DISTINCT FROM n.claim`, [id, claims]) : Promise.resolve([]);
-    const resolutions = JSON.stringify(fenceResolved.map(take => ({ row_num: take.rowNum, resolved_at: take.resolvedAt ?? null,
-      resolved_quality: take.resolvedQuality ?? null,
-      resolved_outcome: take.resolvedQuality === 'correct' ? true : take.resolvedQuality === 'incorrect' ? false : null,
-      resolved_source: take.resolvedEvidence ?? null, resolved_value: take.resolvedValue ?? null, resolved_unit: take.resolvedUnit ?? null,
-      resolved_by: take.resolvedBy ?? null })));
-    const resolveTakes = () => fenceResolved.length ? tx.executeRaw(`UPDATE takes k SET resolved_at=r.resolved_at::timestamptz,resolved_quality=r.resolved_quality,
-        resolved_outcome=r.resolved_outcome,resolved_source=r.resolved_source,resolved_value=r.resolved_value,resolved_unit=r.resolved_unit,
-        resolved_by=r.resolved_by
-      FROM jsonb_to_recordset($2::text::jsonb) AS r(row_num integer,resolved_at text,resolved_quality text,resolved_outcome boolean,
-        resolved_source text,resolved_value real,resolved_unit text,resolved_by text)
-      WHERE k.page_id=$1 AND k.row_num=r.row_num AND (k.resolved_at,k.resolved_quality,k.resolved_outcome,k.resolved_source,k.resolved_value,k.resolved_unit,
-        k.resolved_by) IS DISTINCT FROM (r.resolved_at::timestamptz,r.resolved_quality,r.resolved_outcome,r.resolved_source,r.resolved_value,r.resolved_unit,
-        r.resolved_by)`, [id, resolutions]) : Promise.resolve([]);
     // Event-page references have a different canonical origin and remain intact;
     // new rows carry their Markdown detail on insert, pinned rows refresh only from their preimage.
     const timelineRows = [
@@ -850,7 +859,7 @@ export async function prepareCanonicalProjections(engine: BrainEngine, page: Par
       if (projectedTakes.length) {
         await step('takes', async () => {
           await tx.addTakesBatch(projectedTakes.map(t => takesPreparation.toCanonicalBatchInput(id, t)));
-          await resolveTakes();
+          await storeFenceResolutions(tx, id, projectedTakes);
         });
       }
       if (fenceLinks) await step('links_fence', () => projectLinksFence(tx, { id, source_id: sourceId }, fenceLinks));
