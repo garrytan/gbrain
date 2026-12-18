@@ -253,9 +253,7 @@ export function makeContextPackIpcHandler(
     const deadlineAt = startedAt + (opts.deadlineMs ?? CONTEXT_PACK_SERVER_BUDGET_MS);
     const checkpointLinks = sessionId ? (sessionRead?.checkpointLinks ?? []) : undefined;
 
-    // Run pack assembly concurrently with independent read-only session-start sections.
-    // The transport's backstop returns progress.assembled as soon as pack assembly lands (and core attaches on arrival).
-    const packPromise = assembleContextPack(engine, {
+    const result = await assembleContextPack(engine, {
       sourceId: sessionSource,
       entities,
       sessionId: sessionId ?? undefined,
@@ -269,16 +267,39 @@ export function makeContextPackIpcHandler(
       // post-compaction SessionStart renders them (fail-open []; links that
       // missed this pack surface on the next boundary — at-least-once).
       ...(checkpointLinks !== undefined ? { checkpointLinks } : {}),
-    }).then((res) => {
-      if (first) {
-        res.sections = firstSections;
-        res.firstSession = first.state;
-      }
-      if (progress && !progress.timedOut) progress.assembled = res;
-      return res;
     });
-    const corePromise = isSessionStart ? coreForSession(engine, sessionSource) : Promise.resolve(null);
-    void Promise.all([packPromise, corePromise]).then(([res, core]) => { if (core) res.core = core; }).catch(() => {});
+    if (first) {
+      result.sections = firstSections;
+      result.firstSession = first.state;
+    }
+    // If the IPC backstop already fired before this pack was assembled, the caller never received it:
+    // skip trailing session-state writes so stale standingEntities cannot overwrite newer compact-bank
+    // writes and lastWakeAt never advances past undelivered changes.
+    if (progress?.timedOut) return result;
+    // The transport's backstop returns this pack if the work below runs past it (core lands on it when it arrives).
+    if (progress) progress.assembled = result;
+
+    // Run independent post-pack session-state persistence and session-start section reads in parallel
+    // so remote Postgres pays 1 wave instead of 5 serial waves without starving assembleContextPack.
+    const corePromise = isSessionStart
+      ? coreForSession(engine, sessionSource).then((core) => {
+          if (core && !progress?.timedOut) result.core = core;
+          return core;
+        })
+      : Promise.resolve(null);
+    // Bank the standing set; advance the wake cursor only on a COMPLETE
+    // pack — a deadline-partial pack may have dropped the delta section,
+    // and advancing past it would lose those changes. (A client-side drop
+    // after a complete server response can still skip one delta window —
+    // known at-most-once edge of the push path; the pull `delta` verb is
+    // the lossless channel.) The cursor upsert is monotonic (GREATEST), so
+    // an interleaved delta advance is never rewound.
+    const upsertPromise = sessionId
+      ? upsertSessionContextState(engine, sessionSource, null, sessionId, {
+          standingEntities: entities.slice(0, PUSH_PACK_MAX_ENTITIES * 2),
+          ...(result.degradedReason ? {} : { lastWakeAt: new Date().toISOString() }),
+        })
+      : Promise.resolve(null);
     // Nightly learning: one count line per session (a compaction re-entry is the same session, so it gets none).
     const learnedPromise = isSessionStart && req.trigger !== 'session-start:compact'
       ? learnedLineFromEngine(engine, sessionSource)
@@ -298,32 +319,14 @@ export function makeContextPackIpcHandler(
           .catch(() => null)
       : Promise.resolve(null);
 
-    const [result, core, learned, atRisk, rules] = await Promise.all([
-      packPromise,
+    const [core, , learned, atRisk, rules] = await Promise.all([
       corePromise,
+      upsertPromise,
       learnedPromise,
       atRiskPromise,
       rulesPromise,
     ]);
     if (core) result.core = core;
-    // If the IPC backstop already fired before this pack was assembled, the caller never received it:
-    // skip trailing session-state writes so stale standingEntities cannot overwrite newer compact-bank
-    // writes and lastWakeAt never advances past undelivered changes.
-    if (progress?.timedOut) return result;
-    if (progress) progress.assembled = result;
-    if (sessionId) {
-      // Bank the standing set; advance the wake cursor only on a COMPLETE
-      // pack — a deadline-partial pack may have dropped the delta section,
-      // and advancing past it would lose those changes. (A client-side drop
-      // after a complete server response can still skip one delta window —
-      // known at-most-once edge of the push path; the pull `delta` verb is
-      // the lossless channel.) The cursor upsert is monotonic (GREATEST), so
-      // an interleaved delta advance is never rewound.
-      await upsertSessionContextState(engine, sessionSource, null, sessionId, {
-        standingEntities: entities.slice(0, PUSH_PACK_MAX_ENTITIES * 2),
-        ...(result.degradedReason ? {} : { lastWakeAt: new Date().toISOString() }),
-      });
-    }
     // Named sections (onboarding PR 2): a hook that declares `sections` composes them itself under one shared byte
     // budget in priority order and acknowledges the first-session section; an older hook keeps the learned line in the text.
     const sections: SessionStartSection[] = [];

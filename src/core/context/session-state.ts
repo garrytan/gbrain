@@ -139,7 +139,7 @@ async function readSessionStateRow(
   return rows.length ? rows[0] : null;
 }
 
-/** Read the session cursor. Returns null when absent or on any error (fail-open). */
+/** Read the session cursor. Returns null when absent or on read errors (fail-open; engine capability refusals propagate). */
 export async function getSessionContextState(
   engine: BrainEngine,
   sourceId: string,
@@ -305,15 +305,6 @@ function toCheckpointLinks(v: unknown): CheckpointLink[] {
   );
 }
 
-/**
- * Read the session's checkpoint manifest. Distinguishes a CONFIRMED answer
- * from a failed read (adversarial review): `[]` means the row/manifest is
- * genuinely absent or empty; `null` means the read errored (engine down,
- * pre-v132 schema). Callers on the render path treat null as [] (fail-open);
- * `appendCheckpointManifest` treats null as abort (a merge seeded from a
- * failed read would overwrite-truncate the standing manifest), and the
- * assemble poll only SETTLES on a confirmed answer.
- */
 export interface SessionContextStateWithManifest {
   state: SessionContextState | null;
   /** Confirmed manifest (`[]` when absent/empty), or `null` on read error / pre-v132 schema lacking `checkpoint_manifest`. */
@@ -324,7 +315,8 @@ export interface SessionContextStateWithManifest {
  * Read the session cursor and checkpoint manifest in one round-trip.
  * Preserves exact fail-open semantics: absent row returns `{ state: null, checkpointLinks: [] }`;
  * a pre-v132 schema lacking `checkpoint_manifest` falls back to `getSessionContextState` and
- * returns `checkpointLinks: null`; any other error returns `{ state: null, checkpointLinks: null }`.
+ * returns `checkpointLinks: null`; any other error returns `{ state: null, checkpointLinks: null }`
+ * (engine capability refusals propagate).
  */
 export async function getSessionContextStateWithManifest(
   engine: BrainEngine,
@@ -353,6 +345,15 @@ export async function getSessionContextStateWithManifest(
   }
 }
 
+/**
+ * Read the session's checkpoint manifest. Distinguishes a CONFIRMED answer
+ * from a failed read (adversarial review): `[]` means the row/manifest is
+ * genuinely absent or empty; `null` means the read errored (engine down,
+ * pre-v132 schema). Callers on the render path treat null as [] (fail-open);
+ * `appendCheckpointManifest` treats null as abort (a merge seeded from a
+ * failed read would overwrite-truncate the standing manifest), and the
+ * assemble poll only SETTLES on a confirmed answer.
+ */
 export async function getCheckpointManifest(
   engine: BrainEngine,
   sourceId: string,

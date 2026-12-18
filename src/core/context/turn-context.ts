@@ -398,9 +398,10 @@ export async function assembleTurnContext(
     //    top DEFAULT_MAX_POINTERS for section 1 and gate the remainder for section 2.
     let pointers: ReflexPointer[] = [];
     let volunteered: VolunteeredPage[] = [];
-    const candidates = extractCandidatesFromWindow(window);
+    let candidates: ReturnType<typeof extractCandidatesFromWindow> = [];
     let block: Awaited<ReturnType<typeof resolveEntitiesToPointers>> = null;
     try {
+      candidates = extractCandidatesFromWindow(window);
       if (candidates.length) {
         block = await resolveEntitiesToPointers(engine, opts.sourceId, candidates, {
           priorContextText: opts.priorContextText,

@@ -23,6 +23,7 @@ import {
   ensureIpcSecretForConfig,
   requestContextPack,
   requestTurnContext,
+  resolveViaIpc,
 } from '../../src/core/context/resolve-ipc.ts';
 import {
   appendCheckpointManifest,
@@ -60,7 +61,10 @@ describePg('#12266 & #10681 on real Postgres', () => {
     await engine.executeRaw('DELETE FROM page_aliases').catch(() => {});
     await engine.executeRaw('DELETE FROM pages');
     await engine.executeRaw('DELETE FROM session_context_state');
-    await engine.executeRaw(`DELETE FROM config WHERE key IN ($1, 'test.pg.snap')`, [FIRST_SESSION_KEY]);
+    await engine.executeRaw(
+      `DELETE FROM config WHERE key IN ($1, 'test.pg.snap', 'brain.audience', 'brain.audience.origin', 'onboarding.install_receipt', 'at_risk.candidates')`,
+      [FIRST_SESSION_KEY],
+    );
   });
 
   test('listFactsSince, listFactsKeyset, and listFactsBySession omit embedding on Postgres while listFactsByEntity keeps it', async () => {
@@ -141,10 +145,35 @@ describePg('#12266 & #10681 on real Postgres', () => {
 
       try {
         await withEnv({ GBRAIN_HOME: tmp, GBRAIN_DATABASE_URL: dbUrl, DATABASE_URL: dbUrl }, async () => {
+          // Arm install receipt while the brain has zero pages so first-session CAS tests exercise real reservations.
+          await engine.setConfig('brain.audience', 'personal');
+          await engine.setConfig('brain.audience.origin', 'explicit');
+          await recordInstallReceipt(engine, { harness: 'claude-code', createdBySetup: true });
+
           const secret = ensureIpcSecretForConfig(cfg)!;
           const binding = await bindResolveIpcForServe(engine, 'default');
           try {
             expect(binding.socketPath).not.toBeNull();
+            await engine.putPage('people/alice-example', {
+              type: 'person',
+              title: 'Alice Example',
+              compiled_truth: 'Alice leads infra.',
+              timeline: '',
+            });
+            bulkConfigReads = 0;
+            perKeyConfigReads = 0;
+            const resolved = await resolveViaIpc(
+              binding.socketPath!,
+              {
+                candidates: [{ query: 'Alice Example', normalized: 'alice example', occurrences: 1, inNewestTurn: true, userMention: true } as never],
+              },
+              { timeoutMs: 8000 },
+            );
+            expect(resolved && typeof resolved === 'object' && 'pointers' in resolved).toBe(true);
+            expect(bulkConfigReads + perKeyConfigReads).toBe(1);
+            expect(bulkConfigReads).toBe(1);
+            expect(perKeyConfigReads).toBe(0);
+
             bulkConfigReads = 0;
             perKeyConfigReads = 0;
             const turnRes = await requestTurnContext(
@@ -177,29 +206,33 @@ describePg('#12266 & #10681 on real Postgres', () => {
             await Promise.all(closed);
           }
 
-        // Write-through & CAS consistency on real Postgres
-        await engine.setConfig('brain.audience', 'personal');
-        await engine.setConfig('brain.audience.origin', 'explicit');
-        await recordInstallReceipt(engine, { harness: 'claude-code', createdBySetup: true });
-        await withRequestConfigSnapshot(engine, async () => {
-          await engine.setConfig('test.pg.snap', 'alpha');
-          expect(await engine.getConfig('test.pg.snap')).toBe('alpha');
-          await engine.setConfig('test.pg.snap', 'beta');
-          expect(await engine.getConfig('test.pg.snap')).toBe('beta');
+          // Write-through & CAS consistency on real Postgres
+          await withRequestConfigSnapshot(engine, async () => {
+            await engine.setConfig('test.pg.snap', 'alpha');
+            expect(await engine.getConfig('test.pg.snap')).toBe('alpha');
+            await engine.setConfig('test.pg.snap', 'beta');
+            expect(await engine.getConfig('test.pg.snap')).toBe('beta');
 
-          const reserved = await firstSessionSectionFor(engine, {
-            sourceId: 'default',
-            sessionId: 'pg-cas-1',
-            harness: 'claude-code',
-            lane: 'owner',
+            const reserved = await firstSessionSectionFor(engine, {
+              sourceId: 'default',
+              sessionId: 'pg-cas-1',
+              harness: 'claude-code',
+              lane: 'owner',
+            });
+            expect('token' in reserved).toBe(true);
+            if (!('token' in reserved)) return;
+            const ack = await acknowledgeFirstSession(engine, { token: reserved.token });
+            expect(ack).toEqual({ ok: true, recorded: 'new', delivered_sessions: 1 });
+            const status = await firstSessionStatus(engine, { lane: 'owner' });
+            expect(status.delivered_sessions).toBe(1);
           });
-          expect('token' in reserved).toBe(true);
-          if (!('token' in reserved)) return;
-          const ack = await acknowledgeFirstSession(engine, { token: reserved.token });
-          expect(ack).toEqual({ ok: true, recorded: 'new', delivered_sessions: 1 });
-          const status = await firstSessionStatus(engine, { lane: 'owner' });
-          expect(status.delivered_sessions).toBe(1);
-        });
+
+          // Post-close reads must fall back to live per-key DB queries (no leaked snapshot).
+          bulkConfigReads = 0;
+          perKeyConfigReads = 0;
+          expect(await engine.getConfig('test.pg.snap')).toBe('beta');
+          expect(perKeyConfigReads).toBe(1);
+          expect(bulkConfigReads).toBe(0);
         });
       } finally {
         delete (engine as unknown as Record<string, unknown>).sql;

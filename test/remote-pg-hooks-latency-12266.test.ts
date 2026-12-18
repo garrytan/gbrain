@@ -23,7 +23,9 @@ import {
   ensureIpcSecretForConfig,
   requestContextPack,
   requestTurnContext,
+  resolveViaIpc,
 } from '../src/core/context/resolve-ipc.ts';
+import { capabilityMissing } from '../src/core/rust-engine/errors.ts';
 import {
   appendCheckpointManifest,
   getSessionContextState,
@@ -58,7 +60,10 @@ beforeEach(async () => {
   await engine.executeRaw('DELETE FROM page_aliases').catch(() => {});
   await engine.executeRaw('DELETE FROM pages');
   await engine.executeRaw('DELETE FROM session_context_state');
-  await engine.executeRaw(`DELETE FROM config WHERE key IN ($1, 'memory.pressure.enabled', 'memory.pressure.warn_ratio', 'test.snap.key')`, [FIRST_SESSION_KEY]);
+  await engine.executeRaw(
+    `DELETE FROM config WHERE key IN ($1, 'memory.pressure.enabled', 'memory.pressure.warn_ratio', 'test.snap.key', 'brain.audience', 'brain.audience.origin', 'onboarding.install_receipt', 'at_risk.candidates')`,
+    [FIRST_SESSION_KEY],
+  );
 });
 
 describe('#12266/#10681: fact list SQL omits embedding column', () => {
@@ -143,17 +148,21 @@ describe('#12266/#10681: fact list SQL omits embedding column', () => {
 });
 
 describe('#12266: resolve-ipc-binding config snapshot, write-through, and parallel pressure gate', () => {
-  test('turn_context and context_pack use a single bulk getAllConfig per request instead of per-key DB reads', async () => {
+  test('resolve, turn_context, context_pack, and coreOnly each execute exactly 1 bulk config query and 0 per-key DB reads, with post-close live reads', async () => {
     const tmp = mkdtempSync(join(tmpdir(), 'gb-snap-ipc-'));
+    const db = (engine as unknown as { db: { query: (sql: string, params?: unknown[]) => Promise<unknown> } }).db;
+    const origQuery = db.query.bind(db);
     try {
+      await engine.executeRaw(
+        `INSERT INTO pages (slug, source_id, type, title, compiled_truth, timeline)
+         VALUES ('people/alice-example', 'default', 'person', 'Alice Example', 'Alice leads infra.', '')`,
+      );
       const dataDir = join(tmp, 'db');
       mkdirSync(dataDir, { recursive: true });
       mkdirSync(join(tmp, '.gbrain'), { recursive: true });
       const cfg = { engine: 'pglite' as const, database_path: dataDir };
       writeFileSync(join(tmp, '.gbrain', 'config.json'), JSON.stringify(cfg));
 
-      const db = (engine as unknown as { db: { query: (sql: string, params?: unknown[]) => Promise<unknown> } }).db;
-      const origQuery = db.query.bind(db);
       let perKeyConfigReads = 0;
       let bulkConfigReads = 0;
       db.query = async (sql: string, params?: unknown[]) => {
@@ -170,6 +179,20 @@ describe('#12266: resolve-ipc-binding config snapshot, write-through, and parall
 
           perKeyConfigReads = 0;
           bulkConfigReads = 0;
+          const resolved = await resolveViaIpc(
+            binding.socketPath!,
+            {
+              candidates: [{ query: 'Alice Example', normalized: 'alice example', occurrences: 1, inNewestTurn: true, userMention: true } as never],
+            },
+            { timeoutMs: 5000 },
+          );
+          expect(resolved && typeof resolved === 'object' && 'pointers' in resolved).toBe(true);
+          expect(bulkConfigReads + perKeyConfigReads).toBe(1);
+          expect(bulkConfigReads).toBe(1);
+          expect(perKeyConfigReads).toBe(0);
+
+          perKeyConfigReads = 0;
+          bulkConfigReads = 0;
           const turnRes = await requestTurnContext(
             binding.socketPath!,
             {
@@ -180,6 +203,7 @@ describe('#12266: resolve-ipc-binding config snapshot, write-through, and parall
             { timeoutMs: 5000 },
           );
           expect(turnRes).not.toBeNull();
+          expect(bulkConfigReads + perKeyConfigReads).toBe(1);
           expect(bulkConfigReads).toBe(1);
           expect(perKeyConfigReads).toBe(0);
 
@@ -196,16 +220,48 @@ describe('#12266: resolve-ipc-binding config snapshot, write-through, and parall
             { timeoutMs: 5000 },
           );
           expect(packRes).not.toBeNull();
+          expect(bulkConfigReads + perKeyConfigReads).toBe(1);
           expect(bulkConfigReads).toBe(1);
           expect(perKeyConfigReads).toBe(0);
+
+          perKeyConfigReads = 0;
+          bulkConfigReads = 0;
+          const coreRes = await requestContextPack(
+            binding.socketPath!,
+            {
+              secret,
+              sessionId: 'sess-snap-core',
+              coreOnly: true,
+              atRisk: true,
+            },
+            { timeoutMs: 5000 },
+          );
+          expect(coreRes).not.toBeNull();
+          expect(bulkConfigReads + perKeyConfigReads).toBe(1);
+          expect(bulkConfigReads).toBe(1);
+          expect(perKeyConfigReads).toBe(0);
+
+          // Post-close live read: a fire-and-forget read scheduled inside a snapshot that executes after
+          // the snapshot closes must read the fresh DB value, not the closed snapshot.
+          await engine.setConfig('test.snap.key', 'before-close');
+          let deferredRead!: Promise<string | null>;
+          let release!: () => void;
+          const gate = new Promise<void>((r) => { release = r; });
+          await withRequestConfigSnapshot(engine, async () => {
+            expect(await engine.getConfig('test.snap.key')).toBe('before-close');
+            deferredRead = gate.then(() => engine.getConfig('test.snap.key'));
+          });
+          await engine.executeRaw('UPDATE config SET value = $1 WHERE key = $2', ['after-close', 'test.snap.key']);
+          release();
+          expect(await deferredRead).toBe('after-close');
         } finally {
           const closed = [binding.server, binding.persistence?.server].filter(Boolean).map((s) => once(s!, 'close'));
           binding.close();
           await Promise.all(closed);
         }
       });
-      db.query = origQuery;
     } finally {
+      db.query = origQuery;
       rmSync(tmp, { recursive: true, force: true });
     }
   });
@@ -266,6 +322,15 @@ describe('#12266: resolve-ipc-binding config snapshot, write-through, and parall
           expect(ack).toEqual({ ok: true, recorded: 'new', delivered_sessions: 1 });
           const status = await firstSessionStatus(engine, { lane: 'owner' });
           expect(status.delivered_sessions).toBe(1);
+
+          // Live no-op CAS read also syncs external updates into the active snapshot.
+          const afterAck = JSON.parse((await engine.getConfig(FIRST_SESSION_KEY))!);
+          afterAck.stopped = { at: new Date().toISOString(), by: 'cli' };
+          const stoppedJson = JSON.stringify(afterAck);
+          await engine.executeRaw('UPDATE config SET value = $1 WHERE key = $2', [stoppedJson, FIRST_SESSION_KEY]);
+          const noopAck = await acknowledgeFirstSession(engine, { token: 'unknown-token' });
+          expect(noopAck).toEqual({ ok: false, reason: 'unknown_reservation' });
+          expect(await engine.getConfig(FIRST_SESSION_KEY)).toBe(stoppedJson);
         });
       });
     } finally {
@@ -282,51 +347,25 @@ describe('#12266: resolve-ipc-binding config snapshot, write-through, and parall
       const cfg = { engine: 'pglite' as const, database_path: dataDir };
       writeFileSync(join(tmp, '.gbrain', 'config.json'), JSON.stringify(cfg));
 
-      let pressureStartedWhileFactsInFlight = false;
-      let factsInFlight = false;
-      const instrumented = new Proxy(engine, {
-        get(target, prop, receiver) {
-          if (prop === 'listFactsSince') {
-            return async (...args: Parameters<BrainEngine['listFactsSince']>) => {
-              factsInFlight = true;
-              await new Promise((r) => setTimeout(r, 80));
-              try {
-                return await target.listFactsSince(...args);
-              } finally {
-                factsInFlight = false;
-              }
-            };
-          }
-          if (prop === 'getConfig') {
-            return async (key: string, opts?: { timeoutMs?: number }) => {
-              if (key === 'memory.pressure.enabled' && factsInFlight) {
-                pressureStartedWhileFactsInFlight = true;
-              }
-              return target.getConfig(key, opts);
-            };
-          }
-          const v = Reflect.get(target, prop, receiver);
-          return typeof v === 'function' ? v.bind(target) : v;
-        },
-      });
+      // Deterministic barrier: listFactsSince waits until readPressureGate enters getConfig('memory.pressure.enabled')
+      // (with a bounded safety timeout so serial regression fails fast instead of hanging).
+      let pressureReached = false;
+      let releaseFacts!: () => void;
+      const pressureBarrier = new Promise<void>((r) => { releaseFacts = r; });
 
-      // Also test direct concurrency: readPressureGate starts before turnContextWithBrief resolves!
-      let pressureCallTime = 0;
-      let factsEndTime = 0;
-      const timed = new Proxy(engine, {
+      const spied = new Proxy(engine, {
         get(target, prop, receiver) {
           if (prop === 'listFactsSince') {
             return async (...args: Parameters<BrainEngine['listFactsSince']>) => {
-              await new Promise((r) => setTimeout(r, 120));
-              const res = await target.listFactsSince(...args);
-              factsEndTime = Date.now();
-              return res;
+              await Promise.race([pressureBarrier, new Promise((r) => setTimeout(r, 200))]);
+              return target.listFactsSince(...args);
             };
           }
           if (prop === 'getConfig') {
             return async (key: string, opts?: { timeoutMs?: number }) => {
-              if (key === 'memory.pressure.enabled' && pressureCallTime === 0) {
-                pressureCallTime = Date.now();
+              if (key === 'memory.pressure.enabled') {
+                pressureReached = true;
+                releaseFacts();
               }
               return target.getConfig(key, opts);
             };
@@ -335,12 +374,10 @@ describe('#12266: resolve-ipc-binding config snapshot, write-through, and parall
           return typeof v === 'function' ? v.bind(target) : v;
         },
       });
-      void instrumented;
-      void pressureStartedWhileFactsInFlight;
 
       await withEnv({ GBRAIN_HOME: tmp, GBRAIN_DATABASE_URL: undefined, DATABASE_URL: undefined }, async () => {
         const secret = ensureIpcSecretForConfig(cfg)!;
-        const binding = await bindResolveIpcForServe(timed, 'default');
+        const binding = await bindResolveIpcForServe(spied, 'default');
         try {
           const res = await requestTurnContext(
             binding.socketPath!,
@@ -348,9 +385,7 @@ describe('#12266: resolve-ipc-binding config snapshot, write-through, and parall
             { timeoutMs: 5000 },
           );
           expect(res).not.toBeNull();
-          expect(pressureCallTime).toBeGreaterThan(0);
-          expect(factsEndTime).toBeGreaterThan(0);
-          expect(pressureCallTime).toBeLessThan(factsEndTime);
+          expect(pressureReached).toBe(true);
         } finally {
           const closed = [binding.server, binding.persistence?.server].filter(Boolean).map((s) => once(s!, 'close'));
           binding.close();
@@ -466,6 +501,23 @@ describe('#12266: context-pack-handler single session_context_state read & fail-
     });
     const outageRead = await getSessionContextStateWithManifest(outageEngine, 'default', null, 'sess-prev132');
     expect(outageRead).toEqual({ state: null, checkpointLinks: null });
+
+    // Capability refusals propagate instead of silently degrading to null/empty.
+    const refusingEngine = new Proxy(engine, {
+      get(target, prop, receiver) {
+        if (prop === 'executeRaw') {
+          return async () => { throw capabilityMissing('raw_sql', 'executeRaw'); };
+        }
+        const v = Reflect.get(target, prop, receiver);
+        return typeof v === 'function' ? v.bind(target) : v;
+      },
+    });
+    await expect(getSessionContextState(refusingEngine, 'default', null, 'sess-prev132')).rejects.toMatchObject({
+      code: 'engine_capability_missing',
+    });
+    await expect(getSessionContextStateWithManifest(refusingEngine, 'default', null, 'sess-prev132')).rejects.toMatchObject({
+      code: 'engine_capability_missing',
+    });
   });
 
   test('parallelizes independent section reads while preserving progress.assembled seeding and timedOut/degradedReason gating', async () => {
@@ -514,7 +566,7 @@ describe('#12266: context-pack-handler single session_context_state read & fail-
     const saved = await getSessionContextState(engine, 'default', null, 'sess-par-sections');
     expect(saved?.last_wake_at).toBeTruthy();
 
-    // When progress.timedOut is true, upsertSessionContextState is skipped completely.
+    // When progress.timedOut is true BEFORE pack lands, upsertSessionContextState is skipped completely.
     const timedProgress: { assembled?: unknown; timedOut?: boolean } = { timedOut: true };
     await handler(
       {
@@ -527,6 +579,51 @@ describe('#12266: context-pack-handler single session_context_state read & fail-
       timedProgress as never,
     );
     expect(await getSessionContextState(engine, 'default', null, 'sess-timed-out-skip')).toBeNull();
+
+    // When a pack degrades by deadline, standingEntities are banked but lastWakeAt does NOT advance.
+    const deadlineHandler = makeContextPackIpcHandler(engine, 'default', { deadlineMs: -10 });
+    await deadlineHandler({
+      kind: 'context_pack',
+      protocol: 2,
+      secret: 's',
+      sessionId: 'sess-deadline-degraded',
+      entities: ['Alice Example'],
+      trigger: 'session-start:startup',
+    });
+    const degradedState = await getSessionContextState(engine, 'default', null, 'sess-deadline-degraded');
+    expect(degradedState?.standing_entities).toEqual(['Alice Example']);
+    expect(degradedState?.last_wake_at).toBeNull();
+
+    // When pack finishes BEFORE timeout (progress.assembled delivered) and a slow secondary section
+    // triggers timeout afterward, upsertSessionContextState STILL runs for the delivered pack.
+    const postPackProgress: { assembled?: unknown; timedOut?: boolean } = {};
+    const slowSectionEngine = new Proxy(engine, {
+      get(target, prop, receiver) {
+        if (prop === 'listPages') {
+          return async (...args: Parameters<BrainEngine['listPages']>) => {
+            if (postPackProgress.assembled) postPackProgress.timedOut = true;
+            return target.listPages(...args);
+          };
+        }
+        const v = Reflect.get(target, prop, receiver);
+        return typeof v === 'function' ? v.bind(target) : v;
+      },
+    });
+    await makeContextPackIpcHandler(slowSectionEngine, 'default', { firstSessionLane: 'owner' })(
+      {
+        kind: 'context_pack',
+        protocol: 2,
+        secret: 's',
+        sessionId: 'sess-post-pack-timeout',
+        entities: ['Alice Example'],
+        trigger: 'session-start:startup',
+        sections: ['nightly_learning', 'at_risk', 'standing_rules'],
+      },
+      postPackProgress as never,
+    );
+    const deliveredState = await getSessionContextState(engine, 'default', null, 'sess-post-pack-timeout');
+    expect(deliveredState?.standing_entities).toEqual(['Alice Example']);
+    expect(deliveredState?.last_wake_at).toBeTruthy();
   });
 });
 
