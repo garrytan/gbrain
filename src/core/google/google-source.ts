@@ -60,7 +60,8 @@ import {
 } from './google-clients.ts';
 import { GbrainioGmailReader } from './gbrainio-gmail.ts';
 import { applyTierFrontmatter, classifyThreadTier, entryHash, isPrivateThread, parsePrivateSenders, type IngestTier, type PrivateSenders } from './ingest-tiers.ts';
-import { renderThreadPage, threadRelPath } from './google-render.ts';
+import { renderThreadPage, threadRelPath, withPrivateVisibility } from './google-render.ts';
+import { isPrivatePage } from '../search/private-visibility.ts';
 import { gmailRedactionOn, redactThreadBodies } from './gmail-redact.ts';
 import {
   ALL_GOOGLE_SERVICES,
@@ -301,9 +302,9 @@ const BACKFILL_BATCH_THREADS = 25;
 async function querySourceEmailPages(
   deps: GoogleSyncDeps,
   threadId: string,
-): Promise<Array<{ slug: string; source_path: string | null }>> {
-  return deps.engine.executeRaw<{ slug: string; source_path: string | null }>(
-    `SELECT slug, source_path FROM pages
+): Promise<Array<{ slug: string; source_path: string | null; type: string; frontmatter: unknown }>> {
+  return deps.engine.executeRaw<{ slug: string; source_path: string | null; type: string; frontmatter: unknown }>(
+    `SELECT slug, source_path, type, frontmatter FROM pages
       WHERE source_id = $1 AND type = 'email' AND deleted_at IS NULL
         AND frontmatter @> jsonb_build_object('thread_id', $2::text)`,
     [deps.sourceId, threadId],
@@ -354,7 +355,7 @@ async function processThread(
   }
   const newestMs = thread.messages[thread.messages.length - 1]?.internalDateMs ?? 0;
   // #8482: the change feed and held retries name threads of any age; the history window keeps a thread with no page out, as the backfill does.
-  let existingPages: Array<{ slug: string; source_path: string | null }> | undefined;
+  let existingPages: Array<{ slug: string; source_path: string | null; type: string; frontmatter: unknown }> | undefined;
   if (cutoffMs !== undefined && newestMs < cutoffMs) {
     existingPages = await querySourceEmailPages(deps, thread.threadId);
     if (existingPages.length === 0) return null;
@@ -382,6 +383,8 @@ async function processThread(
     }
     markdown = applyTierFrontmatter(markdown, tier);
   }
+  const priorPages = existingPages ?? await querySourceEmailPages(deps, thread.threadId);
+  if (priorPages.some((p) => isPrivatePage(p))) markdown = withPrivateVisibility(markdown);
   const importOut: { pendingWriteId?: string } = {};
   const slug = await importRendered(deps, rendered.relPath, markdown, activePack, summary, countedSlugs,
     { thread_id: thread.threadId, message_ids: thread.messages.map((m) => m.id) }, undefined, importOut);
@@ -392,8 +395,8 @@ async function processThread(
     delete deps.loopState?.loop_grace_holds?.[thread.threadId];
     return thread;
   }
-  const priorPages = existingPages ?? await querySourceEmailPages(deps, thread.threadId);
   const movedPages = priorPages.filter((p) => p.slug !== slug);
+  let movedStillPending = false;
   if (importOut.pendingWriteId) seen.pendingWriteId = importOut.pendingWriteId;
   if (movedPages.length > 0) {
     if (importOut.pendingWriteId && deps.managed) {
@@ -405,8 +408,11 @@ async function processThread(
         seen.deletedSlugs = new Set(movedPages.map((p) => p.slug));
       } else {
         seen.movedPending = true;
-        if (outcome === 'pending' && deps.loopState) {
-          (deps.loopState.loop_grace_holds ??= {})[thread.threadId] = { due_ms: Date.now(), slug, rev: null, spec: null };
+        if (outcome === 'pending') {
+          movedStillPending = true;
+          if (deps.loopState) {
+            (deps.loopState.loop_grace_holds ??= {})[thread.threadId] = { due_ms: Date.now(), slug, rev: null, spec: null };
+          }
         }
       }
     } else {
@@ -423,7 +429,9 @@ async function processThread(
     // #9011: mark processed so same-run grace settlement never acts on a stale revision or re-fetches,
     // while deferring open-loop, grace-hold, and extraction derivation until publication commits.
     deps.processedThreads.add(thread.threadId);
-    deps.pendingLoopDerivations?.push({ writeId: importOut.pendingWriteId, thread, slug, tier, newestMs, summary });
+    if (!movedStillPending) {
+      deps.pendingLoopDerivations?.push({ writeId: importOut.pendingWriteId, thread, slug, tier, newestMs, summary });
+    }
     return thread;
   }
   await deriveThreadLoops(deps, thread, slug, tier, newestMs, summary);

@@ -1811,6 +1811,7 @@ describe('End-to-end Gmail sync (REST & gbrainio) and re-sync cleanup (#12030)',
           thread_id: T_MOVE,
           date: new Date(NOW_MS - 2 * DAY).toISOString(),
           from: ALICE,
+          visibility: 'private',
           labels: ['INBOX', 'DRAFT'],
           message_ids: ['18ff90000000009a', '18ff90000000009b'],
         },
@@ -1847,12 +1848,13 @@ describe('End-to-end Gmail sync (REST & gbrainio) and re-sync cleanup (#12030)',
         return json({ error: { message: `unexpected: ${url}` } }, 404);
       }) as typeof fetch;
       await runGoogleSync(engine, pf.id, pcfg, options, withGoogleAccount(moveFetch, OWNER));
-      const movePages = await engine.executeRaw<{ slug: string }>(
-        "SELECT slug FROM pages WHERE source_id = $1 AND type = 'email' AND deleted_at IS NULL AND frontmatter @> jsonb_build_object('thread_id', $2::text)",
+      const movePages = await engine.executeRaw<{ slug: string; visibility: string | null }>(
+        "SELECT slug, frontmatter->>'visibility' AS visibility FROM pages WHERE source_id = $1 AND type = 'email' AND deleted_at IS NULL AND frontmatter @> jsonb_build_object('thread_id', $2::text)",
         [pf.id, T_MOVE],
       );
       expect(movePages).toHaveLength(1);
       expect(movePages[0].slug).not.toBe(oldSlug);
+      expect(movePages[0].visibility).toBe('private');
       expect(await engine.executeRaw<{ page_slug: string | null; status: string }>(
         "SELECT page_slug, status FROM open_loops WHERE source_id = $1 AND dedup_key = $2",
         [pf.id, `manual:${T_MOVE}:keep`],
