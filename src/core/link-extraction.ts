@@ -554,6 +554,9 @@ export function entityRefPasses(content: string): EntityRef[][] {
     if (slug.includes(':')) continue; // qualified-syntax token; 2a owns these
     if (slug.endsWith('.md')) slug = slug.slice(0, -3);
     const displayName = (match[2] || slug).trim();
+    // `[[../notes/x]]`, `[[./x]]`: a wikilink written relative to this page names a file from its folder, as pass 1b does.
+    const rel = /^(?:\.{1,2}\/)+(?=[^./])/.exec(slug)?.[0];
+    if (rel) { refs.push({ name: displayName, slug: slug.slice(rel.length), dir: '', sameDir: true, ...(rel.includes('..') ? { upLevels: rel.split('/').filter(seg => seg === '..').length } : {}), index: match.index }); continue; }
     const dir = slug.includes('/') ? slug.split('/')[0] : '';
     refs.push({ name: displayName, slug, dir, needsResolution: true, index: match.index });
   }
