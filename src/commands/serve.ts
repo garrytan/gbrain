@@ -314,10 +314,10 @@ async function serveBrain(
   // 'verbs' exposes exactly the seven protocol verbs (the quickstart surface);
   // 'starter' the ~20-op daily-driver set; 'full' keeps every operation.
   const { CORE_OPS, defaultFullSurfaceWarning, parseSurfaceFlag, parseAdvertiseFlag, resolveSurfaceWithSource, resolveStdioSurface, parseAccessFlag, SURFACE_SOURCE_LABEL } = await import('../mcp/surface.ts');
-  const { loadConfig, MERGED_CONFIG_BY_ENGINE } = await import('../core/config.ts');
+  const { MERGED_CONFIG_BY_ENGINE } = await import('../core/config.ts'); const { tryLoadConfig } = await import('../cli/safe-config.ts');
   const surfaceFlag = parseSurfaceFlag(args);
   const advertise = parseAdvertiseFlag(args);
-  const resolved = isHttp ? resolveSurfaceWithSource(surfaceFlag, loadConfig()) : resolveStdioSurface(surfaceFlag, loadConfig());
+  const resolved = isHttp ? resolveSurfaceWithSource(surfaceFlag, tryLoadConfig()) : resolveStdioSurface(surfaceFlag, tryLoadConfig());
   const surface = resolved.surface;
   if (isHttp && process.env.GBRAIN_SURFACE) {
     console.error('[gbrain serve] GBRAIN_SURFACE is ignored with --http: the HTTP surface ceiling is set by --surface (or config mcp_surface); GBRAIN_MCP_FORCE_SURFACE narrows it.');
@@ -329,7 +329,7 @@ async function serveBrain(
   if (resolved.source === 'default' && surface === 'full') {
     console.error(defaultFullSurfaceWarning({ isHttp, advertise }));
   }
-  void (await import('../core/serve-behavior-notice.ts')).logServeBehaviorNotice(engine, loadConfig());
+  void (await import('../core/serve-behavior-notice.ts')).logServeBehaviorNotice(engine, tryLoadConfig());
   // brain_ref for `gbrain engine status --probe`, which cannot open a PGLite brain this serve holds (serve-brain-ref.ts).
   void import('./serve-brain-ref.ts').then(m => m.recordServeBrainRefAtStart(engine)).catch(() => undefined);
   // #6543 (A6): serve's stuck, desync and recovery events go to the pool-recovery audit `doctor --only pool_reap_health` reads.

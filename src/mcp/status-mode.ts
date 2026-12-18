@@ -73,13 +73,20 @@ function safeLoadConfig(): GBrainConfig | null {
 }
 
 export function probeStatus(): Omit<StatusModeState, 'recovered'> | null {
-  const cfgPath = configPath();
   const now = Date.now();
+  let cfgPath: string;
+  let defaultBrainPath: string | undefined;
+  try {
+    cfgPath = configPath();
+    defaultBrainPath = gbrainPath('brain.pglite');
+  } catch {
+    return { reason: 'config_unreadable', config_path: process.env.GBRAIN_HOME ?? '~/.gbrain/config.json', checked_at: now };
+  }
   let cfg: GBrainConfig | null;
   try {
     cfg = loadConfig();
   } catch {
-    return { reason: 'config_unreadable', config_path: cfgPath, brain_path: gbrainPath('brain.pglite'), checked_at: now };
+    return { reason: 'config_unreadable', config_path: cfgPath, brain_path: defaultBrainPath, checked_at: now };
   }
   if (!cfg) return { reason: existsSync(cfgPath) ? 'config_unreadable' : 'no_brain', config_path: cfgPath, brain_path: gbrainPath('brain.pglite'), checked_at: now };
   const dataDir = brainPathFor(cfg);

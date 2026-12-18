@@ -340,8 +340,9 @@ export async function handleDbPlaneRoutedKeys(key: string, value: string): Promi
     console.error('[config] database_url must be a postgres:// or postgresql:// connection string.');
     process.exit(1);
   }
-  const { isThinClient, loadConfigFileOnly, saveConfig } = await import('../core/config.ts');
-  const cfg = (loadConfigFileOnly() ?? {}) as Parameters<typeof saveConfig>[0] & Record<string, unknown>;
+  const { configPath, isThinClient, saveConfig } = await import('../core/config.ts');
+  const { readConfigFileStrict } = await import('../core/gbrain-home-guard.ts');
+  const cfg = (readConfigFileStrict(configPath) ?? {}) as Parameters<typeof saveConfig>[0] & Record<string, unknown>;
   if (isThinClient(cfg as Parameters<typeof isThinClient>[0])) {
     console.error('[config] this machine is a thin client (remote MCP) — a local database_url would conflict with the remote setup.');
     console.error('[config] To convert it to a local brain deliberately: gbrain init --url <conn> --force');

@@ -9,7 +9,7 @@
  *   3. Reject empty/whitespace paths, normalize relative paths against cwd (#12597),
  *      and refuse non-empty non-brain directories before initdb writes Postgres files (#12589).
  */
-import { existsSync, readdirSync, statSync } from 'node:fs';
+import { readdirSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { opError } from './ops/contract.ts';
@@ -152,16 +152,38 @@ export function expandHomePrefixForPath(raw: string, flagLabel = '--path'): stri
  * Accepts: nonexistent dirs, empty dirs, existing brains (PG_VERSION present),
  * or dirs containing only PGLite initdb entries, .gbrain-* markers, or OS litter.
  */
-export function assertSafePgliteDir(dbPath: string, opts: { command?: 'init' | 'mounts' } = {}): void {
-  if (!existsSync(dbPath)) return;
+export function assertSafePgliteDir(dbPath: string, opts: { command?: 'init' | 'mounts' | 'config' | 'pglite' } = {}): void {
   let st: ReturnType<typeof statSync>;
   try {
     st = statSync(dbPath);
-  } catch {
-    return;
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException | null)?.code === 'ENOENT') return;
+    throw opError(
+      'invalid_params',
+      `PGLite database path ${dbPath} could not be inspected (${err instanceof Error ? err.message : String(err)}).`,
+      'Pass a writable, empty directory path (or an existing gbrain PGLite directory containing PG_VERSION).',
+      { reason: 'invalid_path' },
+    );
   }
-  if (!st.isDirectory()) return;
-  const entries = readdirSync(dbPath);
+  if (!st.isDirectory()) {
+    throw opError(
+      'invalid_params',
+      `PGLite database path ${dbPath} exists and is not a directory.`,
+      'Pass a directory path (new, empty, or an existing gbrain PGLite directory containing PG_VERSION).',
+      { reason: 'invalid_path' },
+    );
+  }
+  let entries: string[];
+  try {
+    entries = readdirSync(dbPath);
+  } catch (err) {
+    throw opError(
+      'invalid_params',
+      `PGLite database directory ${dbPath} could not be read (${err instanceof Error ? err.message : String(err)}).`,
+      'Check permissions on the directory or pass a dedicated empty directory path.',
+      { reason: 'invalid_path' },
+    );
+  }
   if (entries.length === 0 || entries.includes('PG_VERSION')) return;
 
   const unexpected = entries

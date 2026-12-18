@@ -738,6 +738,125 @@ describe('#12598 — mounts add refuses root, home, GBRAIN_HOME, configDir, syml
 // ---------------------------------------------------------------------------
 // Live Postgres dual-engine arm (runs when DATABASE_URL is provided)
 // ---------------------------------------------------------------------------
+describe('Pass 1 hardening regressions (corrupt host config, regular files, .. segments, fail-closed delegates)', () => {
+  test('gbrain doctor --fast --json and --brain <mount> list --json still work when host config.json is malformed', async () => {
+    const base = mktmp('gbrain-corrupt-host-');
+    const hostHome = join(base, 'home');
+    const mountRepo = join(base, 'team-repo');
+    const mountDb = join(base, 'team-db');
+    mkdirSync(hostHome, { recursive: true });
+    mkdirSync(mountRepo, { recursive: true });
+
+    const mountInitHome = join(base, 'mount-init-home');
+    mkdirSync(mountInitHome, { recursive: true });
+    expect((await runCli(['init', '--pglite', '--no-embedding', '--path', mountDb], { home: mountInitHome })).exitCode).toBe(0);
+    expect((await runCli(['init', '--pglite', '--no-embedding'], { home: hostHome })).exitCode).toBe(0);
+    expect((await runCli(['mounts', 'add', 'team', '--path', mountRepo, '--engine', 'pglite', '--db-path', mountDb], { home: hostHome })).exitCode).toBe(0);
+
+    writeFileSync(join(hostHome, '.gbrain', 'config.json'), '{ malformed');
+
+    const docRes = await runCli(['doctor', '--fast', '--json'], { home: hostHome });
+    expect(() => JSON.parse(docRes.stdout)).not.toThrow();
+
+    const mountList = await runCli(['--brain', 'team', 'list', '--json'], { home: hostHome });
+    expect(mountList.exitCode).toBe(0);
+
+    const cfgSet = await runCli(['config', 'set', 'database_path', join(base, 'other-db')], { home: hostHome });
+    expect(cfgSet.exitCode).not.toBe(0);
+    expect(readFileSync(join(hostHome, '.gbrain', 'config.json'), 'utf-8')).toBe('{ malformed');
+
+    await withEnv({ GBRAIN_HOME: hostHome, HOME: hostHome }, async () => {
+      const { preConnectStatusReason } = await import('../src/commands/serve-status.ts');
+      const { probeStatus } = await import('../src/mcp/status-mode.ts');
+      const { serveGraduationStartRefusal, engineIdentity } = await import('../src/core/persistence/graduation-serve-guard.ts');
+      expect(preConnectStatusReason()).toBe('config_unreadable');
+      expect(probeStatus()?.reason).toBe('config_unreadable');
+      expect(serveGraduationStartRefusal()).toBeNull();
+      expect(engineIdentity()).toBeNull();
+    });
+  });
+
+  test('stats --json with relative or .. GBRAIN_HOME emits reason gbrain_home, and GBRAIN_HOME=.gbrain fails closed even with GBRAIN_DATABASE_URL', async () => {
+    const base = mktmp('gbrain-home-strict-');
+    const hostHome = join(base, 'home');
+    mkdirSync(hostHome, { recursive: true });
+    expect((await runCli(['init', '--pglite', '--no-embedding'], { home: hostHome })).exitCode).toBe(0);
+
+    const relStats = await runCli(['stats', '--json'], { home: hostHome, gbrainHome: 'relative/path' });
+    expect(relStats.exitCode).not.toBe(0);
+    const relDoc = JSON.parse(relStats.stdout);
+    expect(relDoc.code).toBe('config_error');
+    expect(relDoc.reason).toBe('gbrain_home');
+
+    const dotDotStats = await runCli(['stats', '--json'], { home: hostHome, gbrainHome: `${hostHome}/sub/../other` });
+    expect(dotDotStats.exitCode).not.toBe(0);
+    const dotDotDoc = JSON.parse(dotDotStats.stdout);
+    expect(dotDotDoc.code).toBe('config_error');
+    expect(dotDotDoc.reason).toBe('gbrain_home');
+
+    const nestedHome = join(hostHome, '.gbrain');
+    const envUrl = ['postgresql://alice-example:', 'pw-guard-99', '@db.example.invalid:5432/brain'].join('');
+    await withEnv({ GBRAIN_HOME: nestedHome, GBRAIN_DATABASE_URL: envUrl }, async () => {
+      const { loadConfig } = await import('../src/core/config.ts');
+      expect(() => loadConfig()).toThrow(/GBRAIN_HOME|\.gbrain/);
+    });
+
+    const cfgWrite = await runCli(['config', 'set', 'database_path', join(base, 'new-db')], { home: hostHome, gbrainHome: nestedHome });
+    expect(cfgWrite.exitCode).not.toBe(0);
+    expect(existsSync(join(nestedHome, '.gbrain'))).toBe(false);
+
+    if (typeof process.getuid === 'function' && process.getuid() !== 0) {
+      const lockedHome = mktmp('gbrain-eacces-');
+      mkdirSync(join(lockedHome, '.gbrain'), { recursive: true });
+      const lockedCfg = join(lockedHome, '.gbrain', 'config.json');
+      writeFileSync(lockedCfg, '{"engine":"pglite"}');
+      chmodSync(lockedCfg, 0o000);
+      try {
+        await withEnv({ GBRAIN_HOME: lockedHome, HOME: lockedHome }, async () => {
+          const { loadConfig } = await import('../src/core/config.ts');
+          expect(() => loadConfig()).toThrow(/could not be read/i);
+        });
+      } finally {
+        chmodSync(lockedCfg, 0o600);
+      }
+    }
+  });
+
+  test('regular file targets, config set database_path non-empty dir, PGLiteEngine non-empty dir, and mounts add --path URL/~user are all refused', async () => {
+    const base = mktmp('gbrain-path-strict-');
+    const hostHome = join(base, 'home');
+    const notesDir = join(base, 'my-notes');
+    const regularFile = join(base, 'not-a-dir.txt');
+    const validMountRepo = join(base, 'repo');
+    mkdirSync(hostHome, { recursive: true });
+    mkdirSync(notesDir, { recursive: true });
+    mkdirSync(validMountRepo, { recursive: true });
+    writeFileSync(join(notesDir, 'todo.md'), '# keep me');
+    writeFileSync(regularFile, 'plain file');
+
+    const initFile = await runCli(['init', '--pglite', '--no-embedding', '--path', regularFile], { home: hostHome });
+    expect(initFile.exitCode).toBe(2);
+    expect(initFile.stderr).toContain('not a directory');
+
+    const mountFile = await runCli(['mounts', 'add', 'team', '--path', validMountRepo, '--engine', 'pglite', '--db-path', regularFile], { home: hostHome });
+    expect(mountFile.exitCode).not.toBe(0);
+    expect(existsSync(join(hostHome, '.gbrain', 'mounts.json'))).toBe(false);
+
+    const cfgNotes = await runCli(['config', 'set', 'database_path', notesDir], { home: hostHome });
+    expect(cfgNotes.exitCode).toBe(2);
+    expect(cfgNotes.stderr).toContain('todo.md');
+
+    const eng = new PGLiteEngine();
+    await expect(eng.connect({ engine: 'pglite', database_path: notesDir })).rejects.toThrow(/not empty/);
+    expect(existsSync(join(notesDir, 'PG_VERSION'))).toBe(false);
+
+    const mountUrl = await runCli(['mounts', 'add', 'team', '--path', 'https://example.invalid/repo', '--engine', 'pglite', '--db-path', join(base, 'db1')], { home: hostHome });
+    expect(mountUrl.exitCode).not.toBe(0);
+    const mountOtherUser = await runCli(['mounts', 'add', 'team', '--path', '~alice/repo', '--engine', 'pglite', '--db-path', join(base, 'db2')], { home: hostHome });
+    expect(mountOtherUser.exitCode).not.toBe(0);
+  });
+});
+
 describe.if(Boolean(process.env.DATABASE_URL))('Postgres dual-engine verification for mount/init safety wave', () => {
   test('#12594 + #12588: init --url against live Postgres + init --pglite override warning + malformed mounts.json fail-closed', async () => {
     const pgUrl = process.env.DATABASE_URL!;

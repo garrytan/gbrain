@@ -1,11 +1,11 @@
 import { readFileSync, writeFileSync, mkdirSync, chmodSync, existsSync, renameSync } from 'fs';
 import { isAbsolute, join } from 'path';
 import { homedir } from 'os';
-import type { EngineConfig, EmbeddingColumnConfig } from './types.ts';
+import { GBrainError, type EngineConfig, type EmbeddingColumnConfig } from './types.ts';
 import { applyDbPlaneReadSideMerge, type DbPlaneEngineReader } from './config-db-merge.ts';
 import { loadConfigSnapshot } from './config-snapshot.ts';
 import { loadGbrainEnvFile } from './gbrain-env-file.ts';
-import { readConfigFileStrict } from './gbrain-home-guard.ts';
+import { assertValidGbrainHomeForWrite, readConfigFileStrict } from './gbrain-home-guard.ts';
 import { dotenvValuesForKey } from './env-trust.ts';
 import { REMOTE_PRIVATE_PAGES_KEY } from './search/private-visibility.ts';
 import { RUNTIME_READER_CONFIG_KEYS } from './config-runtime-keys.ts';
@@ -1922,6 +1922,7 @@ export function isConfigTruthy(raw: unknown): boolean {
 }
 
 export function saveConfig(config: GBrainConfig): void {
+  assertValidGbrainHomeForWrite();
   mkdirSync(getConfigDir(), { recursive: true });
   // Atomic write (tmp + rename): long-lived workers re-read this file per job
   // (gateway env refresh, keyed/keyless classification) — a truncate-then-write
@@ -2009,10 +2010,10 @@ export function configDir(): string {
   if (override && override.trim()) {
     const trimmed = override.trim();
     if (!isAbsolute(trimmed)) {
-      throw new Error(`GBRAIN_HOME must be an absolute path; got: ${trimmed}`);
+      throw new GBrainError(`GBRAIN_HOME must be an absolute path; got: ${trimmed}`, 'Invalid GBRAIN_HOME configuration', 'Set GBRAIN_HOME to an absolute parent directory path (without ..), or unset it to use ~/.gbrain.', undefined, 'gbrain_home');
     }
     if (trimmed.split(/[\\/]/).includes('..')) {
-      throw new Error(`GBRAIN_HOME must not contain '..' segments; got: ${trimmed}`);
+      throw new GBrainError(`GBRAIN_HOME must not contain '..' segments; got: ${trimmed}`, 'Invalid GBRAIN_HOME configuration', 'Set GBRAIN_HOME to an absolute parent directory path without .. segments, or unset it to use ~/.gbrain.', undefined, 'gbrain_home');
     }
     return join(trimmed, '.gbrain');
   }

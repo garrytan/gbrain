@@ -77,10 +77,18 @@ export function diagnoseInvalidGbrainHome(env: NodeJS.ProcessEnv = process.env):
   return null;
 }
 
+/** Refuse writes (config.json, mounts.json) when GBRAIN_HOME would create a nested .gbrain/.gbrain split-brain. */
+export function assertValidGbrainHomeForWrite(env?: NodeJS.ProcessEnv): void {
+  const diag = diagnoseInvalidGbrainHome(env);
+  if (diag) {
+    throw new GBrainError(diag.message, 'Invalid GBRAIN_HOME configuration', diag.suggestion, undefined, diag.reason);
+  }
+}
+
 /**
- * Fail-closed config.json reader for loadConfig(): returns null ONLY on ENOENT,
- * and throws a GBrainError (mapped to config_error) on invalid GBRAIN_HOME,
- * non-ENOENT read errors, or malformed/non-object JSON.
+ * Fail-closed config.json reader for loadConfig(): returns null ONLY on genuine ENOENT
+ * with a valid GBRAIN_HOME, and throws a GBrainError (mapped to config_error) on invalid
+ * or split-brain GBRAIN_HOME, non-ENOENT read errors, or malformed/non-object JSON.
  */
 export function readConfigFileStrict(resolveConfigPath: () => string): Record<string, unknown> | null {
   let cfgPath: string;
@@ -88,11 +96,13 @@ export function readConfigFileStrict(resolveConfigPath: () => string): Record<st
     cfgPath = resolveConfigPath();
   } catch (err) {
     const diag = diagnoseInvalidGbrainHome();
-    if (diag) throw new GBrainError(diag.message, 'Invalid GBRAIN_HOME configuration', diag.suggestion);
+    if (diag) throw new GBrainError(diag.message, 'Invalid GBRAIN_HOME configuration', diag.suggestion, undefined, diag.reason);
     throw new GBrainError(
       err instanceof Error ? err.message : String(err),
       'Invalid GBRAIN_HOME configuration',
       'Set GBRAIN_HOME to an absolute parent directory path without .. segments, or unset it to use ~/.gbrain.',
+      undefined,
+      'gbrain_home',
     );
   }
 
@@ -100,11 +110,17 @@ export function readConfigFileStrict(resolveConfigPath: () => string): Record<st
   try {
     raw = readFileSync(cfgPath, 'utf-8');
   } catch (err) {
-    if ((err as NodeJS.ErrnoException | null)?.code === 'ENOENT') return null;
+    if ((err as NodeJS.ErrnoException | null)?.code === 'ENOENT') {
+      const diag = diagnoseInvalidGbrainHome();
+      if (diag) throw new GBrainError(diag.message, 'Invalid GBRAIN_HOME configuration', diag.suggestion, undefined, diag.reason);
+      return null;
+    }
     throw new GBrainError(
       `Configuration file ${cfgPath} could not be read (${err instanceof Error ? err.message : String(err)}).`,
       'Unreadable gbrain config.json',
       `Check permissions or repair ${cfgPath} before continuing.`,
+      undefined,
+      'config_unreadable',
     );
   }
 
@@ -116,6 +132,8 @@ export function readConfigFileStrict(resolveConfigPath: () => string): Record<st
       `Configuration file ${cfgPath} is malformed JSON (${err instanceof Error ? err.message : String(err)}).`,
       'Malformed gbrain config.json',
       `Repair or move ${cfgPath} aside before continuing.`,
+      undefined,
+      'config_unreadable',
     );
   }
 
@@ -124,6 +142,8 @@ export function readConfigFileStrict(resolveConfigPath: () => string): Record<st
       `Configuration file ${cfgPath} must be a JSON object.`,
       'Malformed gbrain config.json',
       `Repair or move ${cfgPath} aside before continuing.`,
+      undefined,
+      'config_unreadable',
     );
   }
 

@@ -80,7 +80,9 @@ export function prepareInitPglitePath(
 /** Validate & resolve `gbrain config set database_path <value>` before saving (never echoes URLs). */
 export function resolveConfigSetDatabasePathOrExit(value: string): string {
   try {
-    return resolvePgliteDatabasePath(value);
+    const resolved = resolvePgliteDatabasePath(value);
+    assertSafePgliteDir(resolved, { command: 'config' });
+    return resolved;
   } catch (err) {
     if (err instanceof OperationError) {
       console.error(`Error [${err.code}]: ${err.message}`);

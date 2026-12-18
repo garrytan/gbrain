@@ -37,6 +37,7 @@ import { findRepoRoot } from '../core/repo-root.ts';
 import { writeMountsCache, clearMountsCache } from '../core/mounts-cache.ts';
 import { GBrainError } from '../core/types.ts';
 import { assertSafeMountPath } from './mount-path-guard.ts';
+import { assertValidGbrainHomeForWrite } from '../core/gbrain-home-guard.ts';
 import { assertSafePgliteDir, expandHomePrefixForPath, resolvePgliteDatabasePath } from '../core/pglite-path-guard.ts';
 
 function getMountsDir(): string { return configDir(); }
@@ -69,6 +70,7 @@ function readMountsFile(path: string = getMountsPath()): MountsFile {
  *  write lost-update is a separate concern that a true file lock would
  *  address, deferred to PR 1 under `gbrain mounts sync --lock`). */
 function writeMountsFile(file: MountsFile, path: string = getMountsPath()): void {
+  assertValidGbrainHomeForWrite();
   mkdirSync(getMountsDir(), { recursive: true });
   const tmpPath = `${path}.tmp.${process.pid}.${Math.random().toString(36).slice(2, 10)}`;
   writeFileSync(tmpPath, JSON.stringify(file, null, 2) + '\n', { mode: 0o600 });
