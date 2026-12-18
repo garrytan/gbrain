@@ -526,6 +526,7 @@ export async function runImport(
     throw new ImportAbortError(`import target not readable: ${dirArg}`);
   }
   const ownedRefusal = (await import('./import-source-refusal.ts')).ownedFolderImportRefusal(dir); if (ownedRefusal) throw new ImportAbortError(ownedRefusal.message, 1, undefined, ownedRefusal);
+  const incompleteExport = (await import('./import-source-refusal.ts')).incompleteExportRefusal(dir); if (incompleteExport) throw new ImportAbortError(incompleteExport);
   if (!args.includes('--allow-noncanonical-root') && !opts.managedBookmark) { const dup = await (await import('./import-source-refusal.ts')).duplicateOriginImportRefusal(engine, lstatSync(dir).isFile() ? dirname(dir) : dir); if (dup) throw new ImportAbortError(dup.message, 1, undefined, dup); }
   if (args.includes('--calls')) return (await import('./import-calls.ts')).runCallImport(engine, dir, args, { sourceId, json: jsonOutput });
 
