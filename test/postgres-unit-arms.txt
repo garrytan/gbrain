@@ -159,6 +159,8 @@ test/doctor-strict-facts-outside-git.test.ts
 test/doctor-sync-freshness-skill-pack-6076.test.ts
 test/doctor-typed-reads-deadline.test.ts
 test/doctor-write-gate-holds-stranded.test.ts
+test/dry-run-locks-12396.test.ts
+test/dry-run-sources-files-12321.test.ts
 test/duplicate-import-and-search-source-gst4957.test.ts
 test/edge-whitespace-twins.test.ts
 test/effect-commit-moved-head.test.ts
@@ -1154,6 +1156,7 @@ test/source-retire-missing-checkout.test.ts
 test/source-row-diagnostics.test.ts
 test/sources-add-owner-marker-a7.test.ts
 test/sources-git-reconcile.test.ts
+test/sources-purge-teardown-12397.test.ts
 test/sources-resolve-path.test.ts
 test/speaker-owner-connectors.test.ts
 test/speaker-owner-transcripts.test.ts

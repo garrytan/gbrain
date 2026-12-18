@@ -251,8 +251,8 @@ Dry-run reports segmentation and skip reasons without calling the parser
 fallback, fact extractor, or embedding provider. It does not write facts,
 durable outcomes, checkpoints, receipt pages, or extraction rollups. When a page
 has valid saved mid-page progress and `--force` is not set, dry-run counts and
-estimates only the remaining uncompleted segments. Normal source checks and
-transient advisory-lock handling still apply. The preview does not estimate how
+estimates only the remaining uncompleted segments. Normal source checks still apply; dry-run skips per-page advisory DB locks
+so read-only connections can preview without write access. The preview does not estimate how
 many facts a later model call would return.
 
 ### Verify durable outcomes
