@@ -275,7 +275,10 @@ const extraction_review: Operation = {
       if (decided.response) writeRequests.push({ slug, request_id: decided.response.request_id, state: decided.response.state });
     }
     if (failures.length === slugs.length) throw failures[0];
-    return { status: failures.length ? 'partial' : 'ok', action, results, ...(writeRequests.length ? { write_requests: writeRequests } : {}) };
+    // A missing page or comparison page, a self-comparison and a moved page return a code instead of throwing, yet no decision landed.
+    const refused = results.filter((row) => ['failed', 'not_found', 'of_not_found', 'same_page', 'changed'].includes(row.status));
+    const status = refused.length === results.length ? 'error' : refused.length ? 'partial' : 'ok';
+    return { status, action, results, ...(writeRequests.length ? { write_requests: writeRequests } : {}) };
   },
   cliHints: { name: 'extraction-review', positional: ['action'] },
 };
