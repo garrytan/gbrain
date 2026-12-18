@@ -43,6 +43,8 @@ interface CursorRecord {
   /** Written only after a full --limit window: the keyset of the newest delivered row (#6945). */
   after_created_at?: string;
   after_id?: number;
+  /** True when written by an explicitly pinned single-source recall (--source / GBRAIN_SOURCE). */
+  pinned?: true;
 }
 
 /** The `(created_at, id)` of a delivered fact, created_at at column (microsecond) precision. */
@@ -140,7 +142,7 @@ export function readCursor(sourceId: string, variant: CursorVariant = 'briefing'
     process.stderr.write(`[recall] cursor JSON corrupt at ${path}; falling back to default window\n`);
     return null;
   }
-  if (rec.schema_version !== 1 || typeof rec.last_run_iso !== 'string') {
+  if (!rec || typeof rec !== 'object' || rec.schema_version !== 1 || typeof rec.last_run_iso !== 'string') {
     process.stderr.write(`[recall] cursor shape unexpected at ${path}; falling back to default window\n`);
     return null;
   }
@@ -190,8 +192,34 @@ export function readRecallCursor(sourceId: string, variant: CursorVariant = 'bri
  * Failure is non-fatal: stderr warn and return. The cursor advance is a
  * best-effort durability hint, not a correctness invariant.
  */
-export function writeCursor(sourceId: string, t: Date, variant: CursorVariant = 'briefing'): void {
-  writeRecord(sourceId, variant, { schema_version: 1, last_run_iso: t.toISOString() });
+/**
+ * Upgrade-continuity helper (#12126): read a legacy unscoped cursor ONLY when
+ * it was NOT written by an explicitly pinned single-source run (`pinned: true`).
+ */
+export function readUnpinnedRecallCursor(sourceId: string, variant: CursorVariant = 'briefing'): RecallCursor | null {
+  const path = existingCursorReadPath(sourceId, variant);
+  if (!path) return null;
+  let rec: Partial<CursorRecord>;
+  try {
+    rec = JSON.parse(readFileSync(path, 'utf8')) as Partial<CursorRecord>;
+  } catch { // silent-read-ok: delegate unreadable or corrupt legacy cursor to readRecallCursor for canonical stderr warning
+    return readRecallCursor(sourceId, variant);
+  }
+  if (rec?.pinned === true) return null;
+  return readRecallCursor(sourceId, variant);
+}
+
+export function writeCursor(
+  sourceId: string,
+  t: Date,
+  variant: CursorVariant = 'briefing',
+  opts?: { pinned?: boolean },
+): void {
+  writeRecord(sourceId, variant, {
+    schema_version: 1,
+    last_run_iso: t.toISOString(),
+    ...(opts?.pinned ? { pinned: true as const } : {}),
+  });
 }
 
 /**
@@ -199,12 +227,18 @@ export function writeCursor(sourceId: string, t: Date, variant: CursorVariant = 
  * `resumeAfter`. last_run_iso is that row's created_at (to the millisecond),
  * so a reader that ignores the keyset only re-delivers from there.
  */
-export function writePagedCursor(sourceId: string, variant: CursorVariant, resumeAfter: RecallResumePoint): void {
+export function writePagedCursor(
+  sourceId: string,
+  variant: CursorVariant,
+  resumeAfter: RecallResumePoint,
+  opts?: { pinned?: boolean },
+): void {
   writeRecord(sourceId, variant, {
     schema_version: 1,
     last_run_iso: new Date(Date.parse(resumeAfter.createdAt)).toISOString(),
     after_created_at: resumeAfter.createdAt,
     after_id: resumeAfter.id,
+    ...(opts?.pinned ? { pinned: true as const } : {}),
   });
 }
 

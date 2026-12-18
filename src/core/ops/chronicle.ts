@@ -9,7 +9,7 @@
 
 import type { Operation, OperationContext } from './contract.ts';
 import type { ChronicleTimelineRow, OntologyValue } from '../types.ts';
-import { readPolicyOpts, requireWritablePage, sourceScopeOpts } from './context.ts';
+import { localFederatedScope, readPolicyOpts, requireWritablePage, sourceScopeOpts } from './context.ts';
 import { currentCallerAccess, privateFactFilterForReader, withFolderRestricted, worldOnlyFacts } from '../search/private-visibility.ts';
 import { factVisibilitySql } from '../access/member-facts.ts';
 import { NOT_CONVERSATION_SLOT_SQL } from '../chronicle/ontology.ts';
@@ -87,7 +87,7 @@ const chronicle_day: Operation = {
     const rows = await remoteTimeline(ctx, await ctx.engine.getTimelineForDate(String(p.date), {
       week: p.week === true,
       limit: typeof p.limit === 'number' ? p.limit : undefined,
-      ...await readPolicyOpts(ctx),
+      ...await readPolicyOpts(ctx, localFederatedScope(ctx)),
     }));
     if (p.narrative === true) {
       const { renderTimelineNarrative } = await import('../chronicle/narrative.ts');
@@ -114,7 +114,7 @@ const chronicle_on_this_day: Operation = {
   handler: async (ctx, p) => remoteTimeline(ctx, await ctx.engine.getOnThisDay({
     date: typeof p.date === 'string' ? p.date : undefined,
     limit: typeof p.limit === 'number' ? p.limit : undefined,
-    ...await readPolicyOpts(ctx),
+    ...await readPolicyOpts(ctx, localFederatedScope(ctx)),
   })),
   cliHints: { name: 'on-this-day' },
 };
@@ -137,7 +137,7 @@ const chronicle_since: Operation = {
     return remoteTimeline(ctx, await ctx.engine.getSince(String(p.date), {
       kind: typeof p.kind !== 'string' ? undefined : ctx.remote === false ? p.kind : unquoteAnyTranscriptText(p.kind),
       limit: typeof p.limit === 'number' ? p.limit : undefined,
-      ...await readPolicyOpts(ctx),
+      ...await readPolicyOpts(ctx, localFederatedScope(ctx)),
     }));
   },
   cliHints: { name: 'since', positional: ['date'] },
@@ -159,7 +159,7 @@ const chronicle_last_seen: Operation = {
   handler: async (ctx, p) => {
     const res = await ctx.engine.getLastSeen(String(p.entity), {
       asof: typeof p.asof === 'string' ? p.asof : undefined,
-      ...await readPolicyOpts(ctx),
+      ...await readPolicyOpts(ctx, localFederatedScope(ctx)),
     });
     // Fail-closed diary redaction: when the evidence is a life/diary event
     // (or a life/diary page is queried AS the entity), remote callers get
