@@ -1269,7 +1269,7 @@ async function segmentedEditDiff(engine: BrainEngine, input: TextSource & { slug
 export async function prepareSegmentedEditMutation(engine: BrainEngine, row: WriteRequest, stored: PageSnapshot): Promise<PreparedMutation | null> {
   assertEditRevision(stored.revision, row.intent?.expected_revision);
   const target = parseEditTarget(row.intent);
-  const [{ prepareSegmentedSpliceMutation }, { snapshotLedger }] = await Promise.all([import('./page-append.ts'), import('./page-prepare.ts')]);
+  const [{ prepareSegmentedSpliceMutation, splicesParseBack }, { snapshotLedger }] = await Promise.all([import('./page-append.ts'), import('./page-prepare.ts')]);
   const head = serializePageToMarkdown({ ...withoutBody(stored.page), compiled_truth: '', timeline: '' } as Page, stored.tags).slice(0, -1);
   const readsHeld = await storedWriterReadsHeld(engine, row.authority);
   return prepareSegmentedSpliceMutation(engine, row, stored, { replacements: async page => {
@@ -1279,6 +1279,6 @@ export async function prepareSegmentedEditMutation(engine: BrainEngine, row: Wri
     const located = target.kind === 'edits'
       ? await locateSegmentedEdits(engine, { sourceId: row.source_id, slug: row.slug, page, edits: target.edits, within: target.within, remote: row.authority.remote, head, ledger, omitRows })
       : await locateSegmentedSectionEdit(engine, { sourceId: row.source_id, slug: row.slug, page, section: target.section, remote: row.authority.remote, head, ledger, omitRows });
-    return located && { replacements: located.replacements, outcome: located.diff };
+    return located && splicesParseBack(page, located.replacements) ? { replacements: located.replacements, outcome: located.diff } : null;
   } });
 }

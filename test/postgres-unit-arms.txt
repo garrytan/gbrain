@@ -684,6 +684,7 @@ test/large-pages/segmented-search-dedup.test.ts
 test/large-pages/segmented-semantic-writes-near-ceiling.slow.test.ts
 test/large-pages/segmented-semantic-writes.test.ts
 test/large-pages/segmented-shrink-below-ceiling.test.ts
+test/large-pages/segmented-splice-parses-back.test.ts
 test/large-pages/segmented-storage-visibility.test.ts
 test/large-pages/segmented-sweep-budget.test.ts
 test/large-pages/segmented-sweep-deferral.test.ts
