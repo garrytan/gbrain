@@ -359,7 +359,7 @@ describe('gbrain import extracts wikilink and frontmatter graph edges by default
       // Pin updated_at to a timestamp with both non-zero milliseconds (.876) and microseconds (543)
       // above LINK_EXTRACTOR_VERSION_TS, then extract via opts.slugs (no pre-populated stamp).
       await managed.executeRaw(
-        "UPDATE pages SET updated_at = '2026-12-03T03:51:35.876543Z'::timestamptz, links_extracted_at = NULL WHERE slug = 'people/alice-example'",
+        "UPDATE pages SET updated_at = '2026-12-16T03:51:35.876543Z'::timestamptz, links_extracted_at = NULL WHERE slug = 'people/alice-example'",
       );
       const res = await extractManagedStaleLinks(managed, {
         sourceId: 'default',
@@ -375,8 +375,8 @@ describe('gbrain import extracts wikilink and frontmatter graph edges by default
           to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS updated_iso
          FROM pages WHERE slug = 'people/alice-example'`,
       );
-      expect(row?.updated_iso).toBe('2026-12-03T03:51:35.876543Z');
-      expect(row?.extracted_iso).toBe('2026-12-03T03:51:35.876543Z');
+      expect(row?.updated_iso).toBe('2026-12-16T03:51:35.876543Z');
+      expect(row?.extracted_iso).toBe('2026-12-16T03:51:35.876543Z');
       expect(row?.equal).toBe(true);
 
       // A subsequent edit 100 microseconds later must immediately show up as stale (no +1ms/Date.now overshoot).
