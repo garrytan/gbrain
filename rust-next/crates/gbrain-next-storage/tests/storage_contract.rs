@@ -4018,3 +4018,111 @@ fn t25_p7_recovery_gen_and_live_lock_negative_guards() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn t26_stage1_b_privacy_pg_golden_hashes_withdrawals_purges_and_backfill() {
+    use gbrain_next_storage::{
+        FactBlockKind, FactPurgeInput, FactWithdrawalInput, META_KEY_FORMAT,
+        META_KEY_WITHDRAWALS_BACKFILL, STORE_FORMAT_VERSION, fact_fingerprint_v1_hex,
+        fact_fingerprint_v2_hex, legacy_withdrawn_prefix_16,
+    };
+
+    // 1. All 24 PostgreSQL golden vectors match v2 (gbrain_fact_fingerprint) & v1 (gbrain_fact_fingerprint_v1) byte-for-byte.
+    let golden: [(&str, &str, &str); 24] = [
+        ("Alice works at Acme.", "5be373e2af3711a78fe9e1edfe8308e2632872351c5b76449545b96b34983244", "8574c41b1063b50e50bf46a9825e1c05cdc105817472aeaa0942141af552a9cd"),
+        ("alice works at acme", "5be373e2af3711a78fe9e1edfe8308e2632872351c5b76449545b96b34983244", "5be373e2af3711a78fe9e1edfe8308e2632872351c5b76449545b96b34983244"),
+        ("ALICE   WORKS\tAT\nACME!!", "5be373e2af3711a78fe9e1edfe8308e2632872351c5b76449545b96b34983244", "abc7ef3e9edae5753e201ac2e9ee2f2fea579e2ab7bfb264a2351517a2177b19"),
+        ("  leading and trailing  ", "2f5342d289b88dceed4f7407da698a273299607167eb5cab5d0fdecbcceb988f", "2f5342d289b88dceed4f7407da698a273299607167eb5cab5d0fdecbcceb988f"),
+        ("Uses C++ and C#, not C.", "23203ddf56b08c28850a56597ab4e6953cfbef08148de9975d2e1d2c2efc8757", "d648cb1b9efa90ad8582b3042c404d47a9c2e4ffcf5f6ceaab93413e110e3e1c"),
+        ("Prefers F# over F.", "974435f8cc320c9a43c2dc5dfabd21cdb48c183b0efa80b201c96aff8f48b8fe", "bfde901403e9d756c698c36e2635d6f0b94c691f907f0dce677cd11c561505f3"),
+        ("Ships .NET 8 and Node.js 22", "9afd4c6a07f052411c99ea455fe67b45b1e2b4bb581ea0b7da5a39677fe48592", "9afd4c6a07f052411c99ea455fe67b45b1e2b4bb581ea0b7da5a39677fe48592"),
+        ("Version 3.5 shipped...", "d2d866ca4642acd4a96a7350d7f4f53a8fcc2a76431fb3713b530df1f2ab970e", "6b164c3028268994f4ed85d8823427f43259bd58e90209b81a2ba840f777d53a"),
+        ("Ends with dots...", "40365db533bc9fcea1e902b91ab9f1279d7bba0642f331f3f2cd562696c436c7", "acec85c3c0e230e1281df73d012e5e5e041b1396ae9721969a3aa73f277d18ac"),
+        ("Wait\u{2014}what? \u{201c}Quoted\u{201d} \u{2018}single\u{2019} \u{00ab}guillemets\u{00bb} \u{2039}one\u{203a}", "990f023795497691dee6d63996886231a88793235c1ae3ef75d52eab4ed344bf", "4ba761096cbf73927a742f8f2fc67a25e677dfa016652ff43240d3fa50eafa30"),
+        ("Tabs\tand\u{00a0}nbsp\u{2003}em space", "e770628f0317a0a7f467f913421e31cf76ddc918c00e3be7d9d1a751e03bc5e2", "e770628f0317a0a7f467f913421e31cf76ddc918c00e3be7d9d1a751e03bc5e2"),
+        ("Ellipsis\u{2026} and bullet \u{2022} and middot \u{00b7}", "50135e65b2ed9e39d6d8a03271af0676157e6ee5b3d1a3ee98b3f3570369cba3", "a18b1bff0268559fd211d8f40a8c799892d670f30d1c6adc327738c742cd8af0"),
+        ("\u{00a1}Hola! \u{00bf}Qu\u{00e9} tal?", "5b89c4b5de30d2978de26003351e471fe564dfb80eae74d8836fe9c833588e7f", "f02edd94e83208d1e3f2233c11c679ea5e8b9b6b94d44b85f39fa9290f53bceb"),
+        ("\u{00dc}n\u{00ef}c\u{00f6}d\u{00e9} Stra\u{00df}e \u{00c6}\u{00d8}\u{00c5}", "aea2836d25e1212e5eac00a19170efcf0e48e57f5954c12cbf9196ba1a3d1262", "aea2836d25e1212e5eac00a19170efcf0e48e57f5954c12cbf9196ba1a3d1262"),
+        ("Mixed CASE \u{0130}stanbul", "a5768d42b3cc5adcae915e3a28cf4a9b14fbde3a403ee65058d61ce81b40553f", "a5768d42b3cc5adcae915e3a28cf4a9b14fbde3a403ee65058d61ce81b40553f"),
+        ("a.b.c. d", "256bd65773afcc75192a83ec308437afbf7a9eb9acc5b635136ccf45b47d1543", "0f704e4edf108337328f234f9a8eab79759ca88f95f767fa1e5a7e0c3cf0e8c4"),
+        ("trailing dot.", "80387064f838f994e83a7dd383e33b28e212482c34a12b7a5d2490a3e44ef84e", "fc884b2532eb233db7afad9c0a4ae05a9f67fe24f8af1ad10cfb5691823c2dff"),
+        ("x", "2d711642b726b04401627ca9fbac32f5c8530fb1903cc4db02258717921a4881", "2d711642b726b04401627ca9fbac32f5c8530fb1903cc4db02258717921a4881"),
+        ("Under_score and back\\slash", "aacd14cd1344514f73f66dd654ae574112496a7a1f43861a87d27fa837e263d5", "aed15d3a47a1416efae8a0cab6a082110374a4f36986f85b1112424e402006ca"),
+        ("Apostrophe's and \"double\" quotes", "ef5570ee0426b8beb53a7a9d1f2ca1229e5434eaa88f7a52de8c061fdee2e85f", "08fbc45a1cf8305f6c34d4c546a5bda4bcdcc84f52e2a9778faacba565d052e1"),
+        ("line one\r\nline two", "e490ed577595f61675761642aa202c2f1f59ef292f58c24fe0b431b05eeb86ec", "e490ed577595f61675761642aa202c2f1f59ef292f58c24fe0b431b05eeb86ec"),
+        ("multi   spaces    inside", "415e44a8350a382a846ed8ddf009d6f149a6a8dcd0a6c2f82d1161d7981713d9", "415e44a8350a382a846ed8ddf009d6f149a6a8dcd0a6c2f82d1161d7981713d9"),
+        ("emoji \u{1f389} party", "9fd4866107fe36e30163a7c87d0a53c6724dc5bc25eaf8e98450fedf048c2b47", "9fd4866107fe36e30163a7c87d0a53c6724dc5bc25eaf8e98450fedf048c2b47"),
+        ("", "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"),
+    ];
+    for (claim, exp_v2, exp_v1) in golden {
+        assert_eq!(fact_fingerprint_v2_hex(claim), exp_v2, "v2 hash for {claim:?}");
+        assert_eq!(fact_fingerprint_v1_hex(claim), exp_v1, "v1 hash for {claim:?}");
+    }
+
+    // 2. Persistent FACT_WITHDRAWALS, FACT_PURGES, GST-2346 member isolation, legacy 16-hex backfill, zero format bump.
+    let dir = temp_dir("stage1-b-privacy");
+    let st = Storage::open(&dir, OpenOptions::default()).unwrap();
+    assert_eq!(STORE_FORMAT_VERSION, 1);
+    assert!(st.has_withdrawals_backfill_marker().unwrap());
+    let _ = (META_KEY_FORMAT, META_KEY_WITHDRAWALS_BACKFILL);
+
+    let people = SourceNamespace::new("people").unwrap();
+    let alice = PageSlug::new("people/alice-example").unwrap();
+    let bob = PageSlug::new("people/bob-example").unwrap();
+    let mem_alice = PageSlug::new("memory/members/alice-example").unwrap();
+    let mem_bob = PageSlug::new("memory/members/bob-example").unwrap();
+
+    // Source-wide withdrawal (subject = None => "*") blocks people/alice & people/bob, NEVER memory/members/alice (GST-2346).
+    let batch = WriteBatch::new(RequestId::new("b-priv-1").unwrap())
+        .push(WriteOp::RecordFactWithdrawal(FactWithdrawalInput::for_claim(
+            people.clone(),
+            None,
+            "Global secret claim.",
+            ts(100),
+            SafeText::new("user_requested").unwrap(),
+        )))
+        .push(WriteOp::RecordFactWithdrawal(FactWithdrawalInput::for_claim(
+            people.clone(),
+            Some(mem_alice.clone()),
+            "Alice private member claim.",
+            ts(101),
+            SafeText::new("user_requested").unwrap(),
+        )))
+        .push(WriteOp::RecordFactPurge(FactPurgeInput::for_claim(
+            people.clone(),
+            Some(alice.clone()),
+            "Purged claim!",
+            ts(102),
+        )))
+        .push(WriteOp::RecordFactWithdrawal(FactWithdrawalInput::for_legacy_prefix(
+            people.clone(),
+            Some(bob.clone()),
+            &legacy_withdrawn_prefix_16("Legacy #12087 claim."),
+            ts(103),
+            SafeText::new("backfill").unwrap(),
+        )));
+    st.commit(&batch).unwrap();
+
+    // Source-wide matches normal pages across punctuation variants, NOT member pages.
+    let hit_a = st.check_fact_blocked(&people, &alice, "global secret claim!!").unwrap().unwrap();
+    assert_eq!(hit_a.kind, FactBlockKind::Withdrawn);
+    assert_eq!(hit_a.fingerprint_prefix.len(), 16);
+    assert!(st.check_fact_blocked(&people, &bob, "GLOBAL SECRET CLAIM").unwrap().is_some());
+    assert!(st.check_fact_blocked(&people, &mem_alice, "Global secret claim.").unwrap().is_none());
+
+    // Member-page withdrawal matches ONLY its own member page, NOT bob's member page or general pages.
+    assert!(st.check_fact_blocked(&people, &mem_alice, "alice private member claim").unwrap().is_some());
+    assert!(st.check_fact_blocked(&people, &mem_bob, "Alice private member claim.").unwrap().is_none());
+    assert!(st.check_fact_blocked(&people, &alice, "Alice private member claim.").unwrap().is_none());
+
+    // FACT_PURGES returns Purged.
+    let hit_p = st.check_fact_blocked(&people, &alice, "purged claim").unwrap().unwrap();
+    assert_eq!(hit_p.kind, FactBlockKind::Purged);
+
+    // Legacy 16-hex truncated struck prefix matches.
+    let hit_l = st.check_fact_blocked(&people, &bob, "Legacy #12087 claim.").unwrap().unwrap();
+    assert_eq!(hit_l.kind, FactBlockKind::Withdrawn);
+
+    st.close().unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}

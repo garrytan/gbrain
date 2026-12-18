@@ -11,8 +11,8 @@ use std::sync::{Arc, Mutex, MutexGuard, RwLock, RwLockReadGuard, RwLockWriteGuar
 
 use gbrain_next_domain::{
     AccessScope, AclRef, CallerAccess, ChunkId, ChunkPolicyMeta, CompletenessAxes,
-    IncompleteReason, PageId, PageSlug, Principal, SafeText, SourceNamespace, TimestampUs,
-    TrustCaller, WireCallerAccess, is_valid_folder_prefix, normalize_alias,
+    IncompleteReason, MEMBER_PAGE_PREFIX, PageId, PageSlug, Principal, SafeText, SourceNamespace,
+    TimestampUs, TrustCaller, WireCallerAccess, is_valid_folder_prefix, normalize_alias,
 };
 use redb::{
     BackendError, Builder, CompactionError, CompactionMode, ConcurrencyMode, Database,
@@ -32,17 +32,20 @@ use crate::durability::{
 };
 use crate::error::{PoisonRecord, StorageError, StoreUnreadableReason, sanitize};
 use crate::overlay::{
-    DEFAULT_IDEMPOTENCY_MIN_RETENTION_US, DEFAULT_MAX_IDEMPOTENCY_KEYS, StagedOp, StagedUpsert,
-    ValidatedBatch, WriteBatch,
+    DEFAULT_IDEMPOTENCY_MIN_RETENTION_US, DEFAULT_MAX_IDEMPOTENCY_KEYS, FactWithdrawalInput,
+    StagedOp, StagedUpsert, ValidatedBatch, WriteBatch, validate_fact_hashes,
 };
 use crate::schema::{
     ALIASES, BACKLINKS, BATCH_RECEIPTS, BatchReceipt, BatchReceiptStatus, CHUNKS, ChunkRow,
-    EXTRACTION_LEDGER, ExtractionLedgerRow, ExtractionStatus, IDEMPOTENCY_KEYS, IDEMPOTENCY_ORDER,
-    INDEX_COVERAGE, INDEX_LOG, IdempotencyRecord, IndexCoverageRow, IndexLogEntry,
-    IndexLogMutation, IndexLogOpKind, LINKS, LinkRow, META_KEY_COUNTERS, META_KEY_FORMAT,
-    META_SCHEMA, PAGE_ALIASES, PAGE_BODIES, PAGE_CHUNKS, PAGE_ID_TO_SLOT, PAGE_META,
-    POLICY_KEY_TO_REF, POLICY_SETS, PageMetaRow, PolicyKey, SLUG_INDEX, SOURCE_MANIFEST,
-    STORE_FORMAT_VERSION, SourceManifestRow, StoreCounters, StoreFormatMeta,
+    EXTRACTION_LEDGER, ExtractionLedgerRow, ExtractionStatus, FACT_PURGES, FACT_WITHDRAWALS,
+    FactBlockKind, FactBlockMatch, FactPurgeRow, FactWithdrawalRow, IDEMPOTENCY_KEYS,
+    IDEMPOTENCY_ORDER, INDEX_COVERAGE, INDEX_LOG, IdempotencyRecord, IndexCoverageRow,
+    IndexLogEntry, IndexLogMutation, IndexLogOpKind, LINKS, LinkRow, META_KEY_COUNTERS,
+    META_KEY_FORMAT, META_KEY_WITHDRAWALS_BACKFILL, META_SCHEMA, PAGE_ALIASES, PAGE_BODIES,
+    PAGE_CHUNKS, PAGE_ID_TO_SLOT, PAGE_META, POLICY_KEY_TO_REF, POLICY_SETS, PageMetaRow,
+    PolicyKey, SLUG_INDEX, SOURCE_MANIFEST, STORE_FORMAT_VERSION, SourceManifestRow,
+    StoreCounters, StoreFormatMeta, fact_fingerprint_v1_hex, fact_fingerprint_v2_hex,
+    legacy_withdrawn_prefix_16, make_fact_ledger_key,
 };
 
 /// Default `redb` page cache budget (64 MiB).
@@ -607,6 +610,108 @@ impl Storage {
                 .map(|g| g.value())
                 .ok_or(StorageError::NotFound)?;
             authorize_slot(&rx, slot, scope, false)?.ok_or(StorageError::NotFound)
+        })
+    }
+
+    /// Checks persistent `FACT_PURGES` then `FACT_WITHDRAWALS` (visibility-free, `GST-2346` member isolation).
+    pub fn check_fact_blocked(
+        &self,
+        source_id: &SourceNamespace,
+        page_slug: &PageSlug,
+        claim: &str,
+    ) -> Res<Option<FactBlockMatch>> {
+        let v2 = fact_fingerprint_v2_hex(claim);
+        let v1 = fact_fingerprint_v1_hex(claim);
+        let l16_v0 = legacy_withdrawn_prefix_16(claim);
+        let v2_prefix = v2[..16].to_owned();
+        let mut keys = Vec::with_capacity(4);
+        keys.push(format!("v2:{v2}"));
+        keys.push(format!("v1:{v1}"));
+        keys.push(format!("l16:{l16_v0}"));
+        if v2_prefix != l16_v0 {
+            keys.push(format!("l16:{v2_prefix}"));
+        }
+        let is_member_page = page_slug.as_str().starts_with(MEMBER_PAGE_PREFIX);
+        let subjects: &[Option<&str>] = if is_member_page {
+            &[Some(page_slug.as_str())]
+        } else {
+            &[Some(page_slug.as_str()), None]
+        };
+        self.with_read(|rx| {
+            let probe = |table_def: redb::TableDefinition<'static, &'static [u8], &'static [u8]>| -> Res<bool> {
+                let tbl = match rx.open_table(table_def) {
+                    Ok(t) => t,
+                    Err(redb::TableError::TableDoesNotExist(_)) => return Ok(false),
+                    Err(e) => return Err(e.into()),
+                };
+                for &subj in subjects {
+                    for hk in &keys {
+                        let k = make_fact_ledger_key(source_id.as_str(), subj, hk);
+                        if tbl.get(k.as_slice())?.is_some() {
+                            return Ok(true);
+                        }
+                    }
+                }
+                Ok(false)
+            };
+            if probe(FACT_PURGES)? {
+                return Ok(Some(FactBlockMatch {
+                    kind: FactBlockKind::Purged,
+                    fingerprint_prefix: v2_prefix.clone(),
+                }));
+            }
+            if probe(FACT_WITHDRAWALS)? {
+                return Ok(Some(FactBlockMatch {
+                    kind: FactBlockKind::Withdrawn,
+                    fingerprint_prefix: v2_prefix.clone(),
+                }));
+            }
+            Ok(None)
+        })
+    }
+
+    /// Returns whether the one-time legacy `FACT_WITHDRAWALS` backfill marker is persisted in `META_SCHEMA`.
+    pub fn has_withdrawals_backfill_marker(&self) -> Res<bool> {
+        self.with_read(|rx| {
+            let meta = rx.open_table(META_SCHEMA)?;
+            Ok(meta.get(META_KEY_WITHDRAWALS_BACKFILL)?.is_some())
+        })
+    }
+
+    /// Atomically persists backfilled legacy withdrawal rows and sets `META_KEY_WITHDRAWALS_BACKFILL`.
+    pub fn record_withdrawals_backfill(&self, rows: &[FactWithdrawalInput]) -> Res<u64> {
+        for w in rows {
+            validate_fact_hashes(
+                w.fp_v2.as_deref(),
+                w.fp_v1.as_deref(),
+                w.legacy_prefix_16.as_deref(),
+            )?;
+        }
+        self.with_write_tx(|tx| {
+            let mut meta = tx.open_table(META_SCHEMA)?;
+            if meta.get(META_KEY_WITHDRAWALS_BACKFILL)?.is_some() {
+                return Ok((true, 0_u64));
+            }
+            let mut fw = tx.open_table(FACT_WITHDRAWALS)?;
+            let _fp = tx.open_table(FACT_PURGES)?;
+            let mut written = 0_u64;
+            for w in rows {
+                let subj = w.subject.as_ref().map(PageSlug::as_str);
+                for hk in w.hash_keys() {
+                    let row = FactWithdrawalRow {
+                        source_id: w.source_id.clone(),
+                        subject: w.subject.clone(),
+                        fact_hash: hk.clone(),
+                        withdrawn_at_us: w.withdrawn_at_us,
+                        reason: w.reason.clone(),
+                    };
+                    let key = make_fact_ledger_key(w.source_id.as_str(), subj, &hk);
+                    fw.insert(key.as_slice(), row.encode().as_slice())?;
+                    written += 1;
+                }
+            }
+            meta.insert(META_KEY_WITHDRAWALS_BACKFILL, b"1".as_slice())?;
+            Ok((false, written))
         })
     }
 
@@ -1467,6 +1572,7 @@ fn init_empty_store(db: &Database, durability: Durability) -> Res<()> {
             META_KEY_COUNTERS,
             encode_json_row(&StoreCounters::default()).as_slice(),
         )?;
+        meta.insert(META_KEY_WITHDRAWALS_BACKFILL, b"1".as_slice())?;
         let _ = (
             WriteTables::open(&tx)?,
             tx.open_table(INDEX_LOG)?,
@@ -1476,6 +1582,8 @@ fn init_empty_store(db: &Database, durability: Durability) -> Res<()> {
             tx.open_table(INDEX_COVERAGE)?,
             tx.open_table(SOURCE_MANIFEST)?,
             tx.open_table(EXTRACTION_LEDGER)?,
+            tx.open_table(FACT_WITHDRAWALS)?,
+            tx.open_table(FACT_PURGES)?,
         );
     }
     tx.commit().map_err(|e| io_e("init commit", e))
@@ -1780,11 +1888,13 @@ fn apply_validated_batch(
         tx.open_table(IDEMPOTENCY_KEYS)?,
         tx.open_table(IDEMPOTENCY_ORDER)?,
     );
-    let (mut receipts, mut coverage, mut manifest, mut extraction) = (
+    let (mut receipts, mut coverage, mut manifest, mut extraction, mut withdrawals, mut purges) = (
         tx.open_table(BATCH_RECEIPTS)?,
         tx.open_table(INDEX_COVERAGE)?,
         tx.open_table(SOURCE_MANIFEST)?,
         tx.open_table(EXTRACTION_LEDGER)?,
+        tx.open_table(FACT_WITHDRAWALS)?,
+        tx.open_table(FACT_PURGES)?,
     );
     if let Some(g) = ik.get(batch.request_id.as_str())? {
         let rec = IdempotencyRecord::decode(g.value())?;
@@ -1876,6 +1986,33 @@ fn apply_validated_batch(
                     make_scoped_key(e.source_id.as_str(), e.doc_id.as_str()).as_slice(),
                     e.encode().as_slice(),
                 )?;
+            }
+            StagedOp::RecordFactWithdrawal(w) => {
+                let subj = w.subject.as_ref().map(PageSlug::as_str);
+                for hk in w.hash_keys() {
+                    let row = FactWithdrawalRow {
+                        source_id: w.source_id.clone(),
+                        subject: w.subject.clone(),
+                        fact_hash: hk.clone(),
+                        withdrawn_at_us: w.withdrawn_at_us,
+                        reason: w.reason.clone(),
+                    };
+                    let key = make_fact_ledger_key(w.source_id.as_str(), subj, &hk);
+                    withdrawals.insert(key.as_slice(), row.encode().as_slice())?;
+                }
+            }
+            StagedOp::RecordFactPurge(p) => {
+                let subj = p.subject.as_ref().map(PageSlug::as_str);
+                for hk in p.hash_keys() {
+                    let row = FactPurgeRow {
+                        source_id: p.source_id.clone(),
+                        subject: p.subject.clone(),
+                        fact_hash: hk.clone(),
+                        purged_at_us: p.purged_at_us,
+                    };
+                    let key = make_fact_ledger_key(p.source_id.as_str(), subj, &hk);
+                    purges.insert(key.as_slice(), row.encode().as_slice())?;
+                }
             }
         }
     }

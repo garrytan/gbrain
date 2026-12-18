@@ -16,6 +16,7 @@ use crate::codec::{
 use crate::error::StorageError;
 use crate::schema::{
     BatchReceipt, ExtractionLedgerRow, LinkRow, PageMetaRow, PolicyKey, SourceManifestRow,
+    fact_fingerprint_v1_hex, fact_fingerprint_v2_hex, legacy_withdrawn_prefix_16,
 };
 
 type Res<T> = Result<T, StorageError>;
@@ -111,6 +112,130 @@ pub enum WriteOp {
     UpdateSourceManifest(SourceManifestRow),
     /// Record one Axis-2 `EXTRACTION_LEDGER` row.
     RecordExtractionStatus(ExtractionLedgerRow),
+    /// Record persistent `FACT_WITHDRAWALS` hashes (v2, v1, and/or legacy 16-hex prefix; zero claim text).
+    RecordFactWithdrawal(FactWithdrawalInput),
+    /// Record persistent `FACT_PURGES` hashes (zero claim text).
+    RecordFactPurge(FactPurgeInput),
+}
+
+/// Atomic `FACT_WITHDRAWALS` write input (stores hashes only; zero claim text on disk).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FactWithdrawalInput {
+    /// Owning source namespace.
+    pub source_id: SourceNamespace,
+    /// Entity slug when scoped, or `None` for source-wide `"*"` reach.
+    pub subject: Option<PageSlug>,
+    /// Optional 64-hex PostgreSQL v2 fingerprint.
+    pub fp_v2: Option<String>,
+    /// Optional 64-hex PostgreSQL v1 fingerprint.
+    pub fp_v1: Option<String>,
+    /// Optional 16-hex legacy `#12087` struck prefix.
+    pub legacy_prefix_16: Option<String>,
+    /// UTC withdrawal timestamp.
+    pub withdrawn_at_us: TimestampUs,
+    /// Short reason tag.
+    pub reason: SafeText,
+}
+
+impl FactWithdrawalInput {
+    /// Constructs a withdrawal entry covering PG v2, PG v1, and legacy `#12087` 16-hex hashes.
+    pub fn for_claim(
+        source_id: SourceNamespace,
+        subject: Option<PageSlug>,
+        claim: &str,
+        withdrawn_at_us: TimestampUs,
+        reason: SafeText,
+    ) -> Self {
+        Self {
+            source_id,
+            subject,
+            fp_v2: Some(fact_fingerprint_v2_hex(claim)),
+            fp_v1: Some(fact_fingerprint_v1_hex(claim)),
+            legacy_prefix_16: Some(legacy_withdrawn_prefix_16(claim)),
+            withdrawn_at_us,
+            reason,
+        }
+    }
+    /// Constructs a withdrawal entry for a backfilled legacy `#12087` 16-hex struck tag.
+    pub fn for_legacy_prefix(
+        source_id: SourceNamespace,
+        subject: Option<PageSlug>,
+        prefix_16: &str,
+        withdrawn_at_us: TimestampUs,
+        reason: SafeText,
+    ) -> Self {
+        Self {
+            source_id,
+            subject,
+            fp_v2: None,
+            fp_v1: None,
+            legacy_prefix_16: Some(prefix_16.to_ascii_lowercase()),
+            withdrawn_at_us,
+            reason,
+        }
+    }
+    pub(crate) fn hash_keys(&self) -> Vec<String> {
+        let mut out = Vec::with_capacity(3);
+        if let Some(ref v2) = self.fp_v2 {
+            out.push(format!("v2:{}", v2.to_ascii_lowercase()));
+        }
+        if let Some(ref v1) = self.fp_v1 {
+            out.push(format!("v1:{}", v1.to_ascii_lowercase()));
+        }
+        if let Some(ref l16) = self.legacy_prefix_16 {
+            out.push(format!("l16:{}", l16.to_ascii_lowercase()));
+        }
+        out
+    }
+}
+
+/// Atomic `FACT_PURGES` write input (stores hashes only; zero claim text on disk).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FactPurgeInput {
+    /// Owning source namespace.
+    pub source_id: SourceNamespace,
+    /// Entity slug when scoped, or `None` for source-wide `"*"` reach.
+    pub subject: Option<PageSlug>,
+    /// Optional 64-hex PostgreSQL v2 fingerprint.
+    pub fp_v2: Option<String>,
+    /// Optional 64-hex PostgreSQL v1 fingerprint.
+    pub fp_v1: Option<String>,
+    /// Optional 16-hex legacy `#12087` prefix.
+    pub legacy_prefix_16: Option<String>,
+    /// UTC purge timestamp.
+    pub purged_at_us: TimestampUs,
+}
+
+impl FactPurgeInput {
+    /// Constructs a purge tombstone covering PG v2, PG v1, and legacy 16-hex hashes.
+    pub fn for_claim(
+        source_id: SourceNamespace,
+        subject: Option<PageSlug>,
+        claim: &str,
+        purged_at_us: TimestampUs,
+    ) -> Self {
+        Self {
+            source_id,
+            subject,
+            fp_v2: Some(fact_fingerprint_v2_hex(claim)),
+            fp_v1: Some(fact_fingerprint_v1_hex(claim)),
+            legacy_prefix_16: Some(legacy_withdrawn_prefix_16(claim)),
+            purged_at_us,
+        }
+    }
+    pub(crate) fn hash_keys(&self) -> Vec<String> {
+        let mut out = Vec::with_capacity(3);
+        if let Some(ref v2) = self.fp_v2 {
+            out.push(format!("v2:{}", v2.to_ascii_lowercase()));
+        }
+        if let Some(ref v1) = self.fp_v1 {
+            out.push(format!("v1:{}", v1.to_ascii_lowercase()));
+        }
+        if let Some(ref l16) = self.legacy_prefix_16 {
+            out.push(format!("l16:{}", l16.to_ascii_lowercase()));
+        }
+        out
+    }
 }
 
 /// Bounded atomic batch request validated before opening `redb::WriteTransaction`.
@@ -194,6 +319,8 @@ pub(crate) enum StagedOp<'a> {
     RecordBatchReceipt(&'a BatchReceipt),
     UpdateSourceManifest(&'a SourceManifestRow),
     RecordExtractionStatus(&'a ExtractionLedgerRow),
+    RecordFactWithdrawal(&'a FactWithdrawalInput),
+    RecordFactPurge(&'a FactPurgeInput),
 }
 
 pub(crate) struct StagedUpsert<'a> {
@@ -294,6 +421,16 @@ fn precheck_raw_op_bytes(op: &WriteOp) -> Res<usize> {
             check_row_cap("ExtractionLedgerRow", row_raw, MAX_DECODE_STRING_BYTES)?;
             Ok(64_usize.saturating_add(row_raw))
         }
+        WriteOp::RecordFactWithdrawal(w) => {
+            check_row_cap("reason", w.reason.as_str().len(), MAX_DECODE_STRING_BYTES)?;
+            Ok(256_usize
+                .saturating_add(w.source_id.as_str().len())
+                .saturating_add(w.subject.as_ref().map_or(1, |s| s.as_str().len()))
+                .saturating_add(w.reason.as_str().len()))
+        }
+        WriteOp::RecordFactPurge(p) => Ok(256_usize
+            .saturating_add(p.source_id.as_str().len())
+            .saturating_add(p.subject.as_ref().map_or(1, |s| s.as_str().len()))),
     }
 }
 
@@ -469,7 +606,66 @@ fn validate_single_op<'a>(op: &'a WriteOp, hasher: &mut Sha256) -> Res<(StagedOp
             hasher.update(&enc);
             Ok((StagedOp::RecordExtractionStatus(e), 64 + enc.len()))
         }
+        WriteOp::RecordFactWithdrawal(w) => {
+            validate_fact_hashes(w.fp_v2.as_deref(), w.fp_v1.as_deref(), w.legacy_prefix_16.as_deref())?;
+            hasher.update([7_u8]);
+            hasher.update(w.source_id.as_str().as_bytes());
+            hasher.update([0_u8]);
+            hasher.update(w.subject.as_ref().map_or("*", PageSlug::as_str).as_bytes());
+            hasher.update([0_u8]);
+            for hk in w.hash_keys() {
+                hasher.update(hk.as_bytes());
+                hasher.update([0_u8]);
+            }
+            hasher.update(w.withdrawn_at_us.get().to_le_bytes());
+            hasher.update(w.reason.as_str().as_bytes());
+            Ok((StagedOp::RecordFactWithdrawal(w), 256))
+        }
+        WriteOp::RecordFactPurge(p) => {
+            validate_fact_hashes(p.fp_v2.as_deref(), p.fp_v1.as_deref(), p.legacy_prefix_16.as_deref())?;
+            hasher.update([8_u8]);
+            hasher.update(p.source_id.as_str().as_bytes());
+            hasher.update([0_u8]);
+            hasher.update(p.subject.as_ref().map_or("*", PageSlug::as_str).as_bytes());
+            hasher.update([0_u8]);
+            for hk in p.hash_keys() {
+                hasher.update(hk.as_bytes());
+                hasher.update([0_u8]);
+            }
+            hasher.update(p.purged_at_us.get().to_le_bytes());
+            Ok((StagedOp::RecordFactPurge(p), 256))
+        }
     }
+}
+
+pub(crate) fn validate_fact_hashes(
+    fp_v2: Option<&str>,
+    fp_v1: Option<&str>,
+    legacy_16: Option<&str>,
+) -> Res<()> {
+    if fp_v2.is_none() && fp_v1.is_none() && legacy_16.is_none() {
+        return Err(StorageError::invalid_argument(
+            "fact_hash",
+            "at least one fingerprint hash or legacy prefix is required",
+        ));
+    }
+    let is_hex = |s: &str, len: usize| s.len() == len && s.bytes().all(|b| b.is_ascii_hexdigit());
+    if let Some(h) = fp_v2
+        && !is_hex(h, 64)
+    {
+        return Err(StorageError::invalid_argument("fp_v2", "expected 64-char hex SHA-256"));
+    }
+    if let Some(h) = fp_v1
+        && !is_hex(h, 64)
+    {
+        return Err(StorageError::invalid_argument("fp_v1", "expected 64-char hex SHA-256"));
+    }
+    if let Some(h) = legacy_16
+        && !is_hex(h, 16)
+    {
+        return Err(StorageError::invalid_argument("legacy_prefix_16", "expected 16-char hex prefix"));
+    }
+    Ok(())
 }
 
 fn resolve_member_owner(slug: &PageSlug, explicit: Option<&MemberId>) -> Res<Option<MemberId>> {
