@@ -164,7 +164,7 @@ export async function listRelinkCandidateRows(raw: EngineRawRead, opts: { source
         AND ${trustedSql(factOriginAllowedInSourceSql('facts'))}
         AND id > ${opts.afterId} AND (${opts.since ? opts.since.toISOString() : null}::timestamptz IS NULL OR created_at >= ${opts.since ? opts.since.toISOString() : null}::timestamptz)
       ORDER BY id LIMIT ${opts.limit}`));
-  return raw<RelinkCandidateRow>(text, params);
+  return raw<RelinkCandidateRow>(text, params, { jitOff: true });
 }
 
 /** relink: the entity-less active facts of the source a fence or page owns (relink never touches them). */
@@ -254,7 +254,7 @@ export async function countUnfencedFactGroups(raw: EngineRawRead, opts: { source
                  AND ${trustedSql(projectionEligibleSql('facts', 'f', undefined))}
                  AND (NOT ${LIVE_ENTITY_PAGE} OR EXISTS (SELECT 1 FROM pages target_p WHERE target_p.source_id = f.source_id AND target_p.slug = f.entity_slug AND target_p.deleted_at IS NULL AND ${trustedSql(factOriginAllowedOnTargetSql('f', 'target_p'))}))${opts.sourceId !== undefined ? sqlFragment` AND source_id = ${opts.sourceId}` : sqlFragment``}) c
       GROUP BY source_id, has_entity, page_exists`));
-  return (await raw<{ source_id: string; has_entity: boolean; page_exists: boolean; n: number | string }>(text, params))
+  return (await raw<{ source_id: string; has_entity: boolean; page_exists: boolean; n: number | string }>(text, params, { jitOff: true }))
     .map(row => ({ ...row, n: Number(row.n) }));
 }
 
@@ -277,7 +277,7 @@ export async function listUnfencedFactRows(raw: EngineRawRead, opts: { sourceId?
         ${opts.sourceId !== undefined ? sqlFragment`AND source_id = ${opts.sourceId}` : sqlFragment``}
         ${fenceable !== undefined ? sqlFragment`AND source_id = ANY(${fenceable}::text[]) AND entity_slug IS NOT NULL AND ${LIVE_ENTITY_PAGE}` : sqlFragment``}
       ORDER BY source_id COLLATE "C", entity_slug COLLATE "C", id`));
-  return raw<UnfencedFactRow>(text, params);
+  return raw<UnfencedFactRow>(text, params, { jitOff: true });
 }
 
 export type HeldFenceFactRow = FenceRowInput & { id: number; row_num: number; fact: string; entity_slug: string | null };

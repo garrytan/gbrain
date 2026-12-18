@@ -185,6 +185,7 @@ export async function ownMemberFactIds(engine: Pick<BrainEngine, 'executeRaw'>, 
   const rows = await withEngineScope(engine, () => engine.executeRaw<{ id: number | string }>(
     `SELECT id FROM facts WHERE id = ANY($1::bigint[]) AND source_id = $2 AND ${memberFactAdmitSql('facts')} AND ${projectionEligibleSql('facts', 'facts', undefined)}`,
     [[...ids], sourceId],
+    { jitOff: true },
   ));
   return new Set(rows.map(r => Number(r.id)));
 }
