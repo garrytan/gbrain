@@ -134,65 +134,6 @@ export const DEDUP_PROFILES: Readonly<Record<string, DedupProfile>> = {
     requiresExactHeadOnPr: false,
     maxFreshnessHours: 24,
   },
-  'test.yml': {
-    file: 'test.yml',
-    workflowName: 'Test',
-    workflowPath: '.github/workflows/test.yml',
-    artifact: 'full-suite-tree',
-    artifactFile: 'tree.json',
-    treeProfile: 'full',
-    allowedEvents: ['workflow_dispatch'],
-    requiredOs: ['Linux'],
-    requiredJobs: [
-      'changes',
-      'typecheck',
-      'verify',
-      'gitleaks',
-      'dependency-audit',
-      'executed-receipts',
-      'full-suite',
-    ],
-    requiredJobPatterns: [
-      /^security-regressions \(macos-26, /,
-      /^native-locks \/ darwin-arm64 \//,
-      /^native-locks \/ darwin-x64 \//,
-    ],
-    diagnosticJobNames: [
-      'full-suite-not-run',
-      'Native-only result (full CI not run)',
-      'unit-suite-not-run',
-      'race-hunt',
-    ],
-    diagnosticJobPrefixes: ['race-hunt / '],
-    aggregateJob: 'full-suite',
-    prStressJob: 'stress-changed-tests / stress-changed-tests result',
-    defaultInputs: {},
-    requiresExactHeadOnPr: true,
-    maxFreshnessHours: 24,
-  },
-  'e2e.yml': {
-    file: 'e2e.yml',
-    workflowName: 'E2E Tests',
-    workflowPath: '.github/workflows/e2e.yml',
-    artifact: 'e2e-full-suite-tree',
-    artifactFile: 'tree.json',
-    treeProfile: 'full',
-    allowedEvents: ['workflow_dispatch'],
-    requiredOs: ['Linux'],
-    requiredJobs: [
-      'prepare-e2e',
-      'JSONB parity (#2339 regression guard)',
-      'Tier 1 (Mechanical)',
-      'e2e-full-suite',
-    ],
-    requiredJobPatterns: [],
-    diagnosticJobNames: ['e2e-cheap-only (full E2E not run)', 'full-suite-not-run'],
-    diagnosticJobPrefixes: [],
-    aggregateJob: 'e2e-full-suite',
-    defaultInputs: {},
-    requiresExactHeadOnPr: true,
-    maxFreshnessHours: 24,
-  },
 };
 
 export interface DedupRun {
@@ -1418,22 +1359,10 @@ async function isActiveRunEligibleToJoin(
     return { eligible: false, veto: false, reason: 'skipped_required_job', detail };
   }
   if (profile.requiredJobPatterns.length > 0) {
-    // Reject immediately if a required matrix cell already concluded skipped. Only treat
-    // cellMatches.length === 0 as disqualifying once a non-macOS sibling cell in that matrix
-    // family (or profile.aggregateJob) has materialized, so a newly queued run whose macos-scope
-    // finishes ahead of changes/dynamic-ci is not falsely rejected and cancelled by a duplicate.
     for (const pat of profile.requiredJobPatterns) {
       const cellMatches = activeJobs.filter(j => pat.test(j.name));
-      const familyPrefix = pat.source.startsWith('^security-regressions')
-        ? /^security-regressions \(/
-        : pat.source.startsWith('^native-locks')
-          ? /^native-locks \/ /
-          : null;
-      const familyScheduled = familyPrefix
-        ? activeJobs.some(j => familyPrefix.test(j.name) || j.name === profile.aggregateJob)
-        : activeJobs.some(j => j.name === profile.aggregateJob);
-      if (cellMatches.some(j => j.conclusion === 'skipped') || (familyScheduled && cellMatches.length === 0)) {
-        const detail = `active run ${run.id} skipped or omitted required matrix cell matching ${pat.toString()}`;
+      if (cellMatches.some(j => j.conclusion === 'skipped')) {
+        const detail = `active run ${run.id} skipped required matrix cell matching ${pat.toString()}`;
         rejected.push({ run_id: run.id, reason: 'skipped_required_job', detail });
         return { eligible: false, veto: false, reason: 'skipped_required_job', detail };
       }

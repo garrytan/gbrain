@@ -658,10 +658,61 @@ describe('ci-dispatch-dedup controller (DEDUP-284307 v1 + #284365 + Git remote C
       });
 
       expect(res.decision).toBe('rerun');
-      expect(res.invalidation_reason).toBe('target_head_pr_failed');
-      expect(res.dispatched).toBe(true);
+      expect(res.refused).toBe(true);
+      expect(res.invalidation_reason).toBe('protected_workflow');
+      expect(res.dispatched).toBe(false);
       expect(res.actual_compute_avoided.jobs).toBe(0);
       expect(res.actual_compute_avoided.sum_job_runner_seconds).toBe(0);
+
+      const resE2e = await decideAndDispatch(makeDeps(state), {
+        repo: REPO,
+        workflow: 'e2e.yml',
+        ref: PR_OREGON_BRANCH,
+        expectedSha: PR_OREGON_SHA,
+        expectedBase: MASTER_SHA,
+        inputs: {},
+        mode: 'execute',
+        leaseStore: fsLockLeaseStore({ lockDir }),
+        dispatchVisibilityWaitMs: 0,
+        nowMs: Date.parse('2026-12-17T16:29:00Z'),
+      });
+      expect(resE2e.refused).toBe(true);
+      expect(resE2e.invalidation_reason).toBe('protected_workflow');
+      expect(resE2e.dispatched).toBe(false);
+
+      // And target-head PR failure on supported rust-engine.yml forces fresh rerun with zero avoided compute
+      const statePrFail = makePositiveRustState();
+      statePrFail.runsByWorkflow['rust-engine.yml']!.unshift({
+        id: RUN_TEST_PR_FAIL,
+        run_attempt: 1,
+        path: '.github/workflows/rust-engine.yml',
+        event: 'pull_request',
+        status: 'completed',
+        conclusion: 'failure',
+        head_sha: PR_12200_SHA,
+        head_branch: PR_12200_BRANCH,
+        head_commit: { tree_id: TREE_E358 },
+        head_repository: { full_name: REPO },
+        created_at: '2026-12-17T22:45:00Z',
+        updated_at: '2026-12-17T22:46:00Z',
+      });
+      const resPrFail = await decideAndDispatch(makeDeps(statePrFail), {
+        repo: REPO,
+        workflow: 'rust-engine.yml',
+        ref: PR_12200_BRANCH,
+        expectedSha: PR_12200_SHA,
+        expectedBase: MASTER_SHA,
+        inputs: {},
+        mode: 'execute',
+        leaseStore: fsLockLeaseStore({ lockDir }),
+        dispatchVisibilityWaitMs: 0,
+        nowMs: Date.parse('2026-12-17T22:47:35Z'),
+      });
+      expect(resPrFail.decision).toBe('rerun');
+      expect(resPrFail.invalidation_reason).toBe('target_head_pr_failed');
+      expect(resPrFail.dispatched).toBe(true);
+      expect(resPrFail.actual_compute_avoided.jobs).toBe(0);
+      expect(resPrFail.actual_compute_avoided.sum_job_runner_seconds).toBe(0);
     });
   });
 
@@ -1209,83 +1260,6 @@ describe('ci-dispatch-dedup controller (DEDUP-284307 v1 + #284365 + Git remote C
       expect(rCancelPr.decision).toBe('rerun');
       expect(rCancelPr.invalidation_reason).toBe('target_head_pr_failed');
 
-      const stateExactPr: FakeState = {
-        refs: { master: MASTER_SHA, [PR_OREGON_BRANCH]: PR_OREGON_SHA },
-        commits: {
-          [MASTER_SHA]: { tree: '0cb6ac19ce653aa216aa8cebc0ea89d336225d4f', parents: [] },
-          [SHADOW_SHA_F496]: { tree: TREE_F496, parents: [] },
-          [PR_OREGON_SHA]: { tree: TREE_F496, parents: [MASTER_SHA] },
-        },
-        runsByWorkflow: {
-          'test.yml': [
-            {
-              id: RUN_TEST_SHADOW,
-              run_attempt: 1,
-              path: '.github/workflows/test.yml',
-              event: 'workflow_dispatch',
-              status: 'completed',
-              conclusion: 'success',
-              head_sha: SHADOW_SHA_F496,
-              head_branch: 'gbrain-train/d3-12132-12140-f496f98c',
-              head_commit: { tree_id: TREE_F496 },
-              head_repository: { full_name: REPO },
-              created_at: '2026-12-17T16:06:07Z',
-              updated_at: '2026-12-17T16:20:42Z',
-            },
-          ],
-        },
-        jobsByRun: { [`${RUN_TEST_SHADOW}:1`]: makeTestFullJobs('2026-12-17T16:06:26Z', false) },
-        artifactsByRun: { [`${RUN_TEST_SHADOW}:full-suite-tree`]: { value: makeTestTreeArtifact(RUN_TEST_SHADOW, SHADOW_SHA_F496, TREE_F496) } },
-        dispatches: [],
-      };
-      const rExactPr = await decideAndDispatch(makeDeps(stateExactPr), {
-        repo: REPO,
-        workflow: 'test.yml',
-        ref: PR_OREGON_BRANCH,
-        expectedSha: PR_OREGON_SHA,
-        expectedBase: MASTER_SHA,
-        mode: 'execute',
-        leaseStore: store,
-        dispatchVisibilityWaitMs: 0,
-        nowMs: Date.parse('2026-12-17T16:29:00Z'),
-      });
-      expect(rExactPr.decision).toBe('rerun');
-      expect(rExactPr.invalidation_reason).toBe('exact_head_obligation_required');
-      expect(rExactPr.dispatched).toBe(true);
-
-      const RUN_DIAG = 99_000_000_045;
-      const stateDiag = makePositiveRustState();
-      stateDiag.runsByWorkflow['test.yml'] = [
-        {
-          id: RUN_DIAG,
-          run_attempt: 1,
-          path: '.github/workflows/test.yml',
-          event: 'workflow_dispatch',
-          status: 'in_progress',
-          conclusion: null,
-          head_sha: PR_12200_SHA,
-          head_branch: PR_12200_BRANCH,
-          head_commit: { tree_id: TREE_E358 },
-          head_repository: { full_name: REPO },
-          created_at: '2026-12-17T22:40:00Z',
-          updated_at: '2026-12-17T22:41:00Z',
-        },
-      ];
-      stateDiag.jobsByRun[`${RUN_DIAG}:1`] = [{ name: 'race-hunt / Stress plan', status: 'in_progress', conclusion: null }];
-      const rDiag = await decideAndDispatch(makeDeps(stateDiag), {
-        repo: REPO,
-        workflow: 'test.yml',
-        ref: PR_12200_BRANCH,
-        expectedSha: PR_12200_SHA,
-        expectedBase: MASTER_SHA,
-        mode: 'execute',
-        leaseStore: store,
-        dispatchVisibilityWaitMs: 0,
-        nowMs: Date.parse('2026-12-17T22:47:35Z'),
-      });
-      expect(rDiag.decision).toBe('rerun');
-      expect(rDiag.invalidation_reason).toBe('changed_inputs');
-
       const stateTimeout = makePositiveRustState();
       stateTimeout.runsByWorkflow['rust-engine.yml'] = [
         {
@@ -1530,52 +1504,6 @@ describe('ci-dispatch-dedup controller (DEDUP-284307 v1 + #284365 + Git remote C
       });
       expect(rPartialStale.decision).toBe('rerun');
       expect(rPartialStale.invalidation_reason).toBe('stale_over_24h');
-
-      const stateNoMac: FakeState = {
-        refs: { master: MASTER_SHA, 'gbrain-train/d3-shadow-2': SHADOW_SHA_F496 },
-        commits: {
-          [MASTER_SHA]: { tree: '0cb6ac19ce653aa216aa8cebc0ea89d336225d4f', parents: [] },
-          [SHADOW_SHA_F496]: { tree: TREE_F496, parents: [] },
-        },
-        runsByWorkflow: {
-          'test.yml': [
-            {
-              id: RUN_TEST_SHADOW,
-              run_attempt: 1,
-              path: '.github/workflows/test.yml',
-              event: 'workflow_dispatch',
-              status: 'completed',
-              conclusion: 'success',
-              head_sha: SHADOW_SHA_F496,
-              head_branch: 'gbrain-train/d3-12132-12140-f496f98c',
-              head_commit: { tree_id: TREE_F496 },
-              head_repository: { full_name: REPO },
-              created_at: '2026-12-17T16:06:07Z',
-              updated_at: '2026-12-17T16:20:42Z',
-            },
-          ],
-        },
-        jobsByRun: {
-          [`${RUN_TEST_SHADOW}:1`]: makeTestFullJobs('2026-12-17T16:06:26Z', false).filter(
-            j => !j.name.includes('macos-26') && !j.name.includes('darwin-'),
-          ),
-        },
-        artifactsByRun: { [`${RUN_TEST_SHADOW}:full-suite-tree`]: { value: makeTestTreeArtifact(RUN_TEST_SHADOW, SHADOW_SHA_F496, TREE_F496) } },
-        dispatches: [],
-      };
-      const rNoMac = await decideAndDispatch(makeDeps(stateNoMac), {
-        repo: REPO,
-        workflow: 'test.yml',
-        ref: 'gbrain-train/d3-shadow-2',
-        expectedSha: SHADOW_SHA_F496,
-        expectedBase: MASTER_SHA,
-        mode: 'execute',
-        leaseStore: store,
-        dispatchVisibilityWaitMs: 0,
-        nowMs: Date.parse('2026-12-17T16:29:00Z'),
-      });
-      expect(rNoMac.decision).toBe('rerun');
-      expect(rNoMac.invalidation_reason).toBe('skipped_required_job');
 
       const stateCrossPrVeto = makePositiveRustState();
       stateCrossPrVeto.refs['gbrain-train/d3-next-shadow'] = SHADOW_SHA_E358;
@@ -1846,178 +1774,31 @@ describe('ci-dispatch-dedup controller (DEDUP-284307 v1 + #284365 + Git remote C
       ).rejects.toThrow(/503/);
       expect(stateActErr.dispatches).toHaveLength(0);
 
-      // 12f. hasDiagnosticJob ignores skipped diagnostic jobs on normal test.yml full runs;
-      // and .every() rejects partial requiredJobPatterns cells where one succeeds and another is skipped.
-      const RUN_TEST_NORM = 99_000_000_073;
-      const RUN_TEST_PARTIAL = 99_000_000_074;
-      const stateTestDiag = makePositiveRustState();
-      stateTestDiag.runsByWorkflow['test.yml'] = [
-        {
-          id: RUN_TEST_NORM,
-          run_attempt: 1,
-          path: '.github/workflows/test.yml',
-          event: 'workflow_dispatch',
-          status: 'completed',
-          conclusion: 'success',
-          head_sha: PR_12200_SHA,
-          head_branch: PR_12200_BRANCH,
-          head_commit: { tree_id: TREE_E358 },
-          head_repository: { full_name: REPO },
-          created_at: '2026-12-17T22:10:00Z',
-          updated_at: '2026-12-17T22:30:00Z',
-        },
-      ];
-      stateTestDiag.jobsByRun[`${RUN_TEST_NORM}:1`] = [
-        { name: 'changes', status: 'completed', conclusion: 'success', started_at: '2026-12-17T22:10:00Z', completed_at: '2026-12-17T22:11:00Z' },
-        { name: 'typecheck', status: 'completed', conclusion: 'success', started_at: '2026-12-17T22:11:00Z', completed_at: '2026-12-17T22:13:00Z' },
-        { name: 'verify', status: 'completed', conclusion: 'success', started_at: '2026-12-17T22:11:00Z', completed_at: '2026-12-17T22:14:00Z' },
-        { name: 'gitleaks', status: 'completed', conclusion: 'success', started_at: '2026-12-17T22:11:00Z', completed_at: '2026-12-17T22:12:00Z' },
-        { name: 'dependency-audit', status: 'completed', conclusion: 'success', started_at: '2026-12-17T22:11:00Z', completed_at: '2026-12-17T22:12:00Z' },
-        { name: 'executed-receipts', status: 'completed', conclusion: 'success', started_at: '2026-12-17T22:25:00Z', completed_at: '2026-12-17T22:26:00Z' },
-        { name: 'full-suite', status: 'completed', conclusion: 'success', started_at: '2026-12-17T22:26:00Z', completed_at: '2026-12-17T22:28:00Z' },
-        { name: 'security-regressions (macos-26, 1)', status: 'completed', conclusion: 'success', started_at: '2026-12-17T22:12:00Z', completed_at: '2026-12-17T22:20:00Z' },
-        { name: 'native-locks / darwin-arm64 / 1', status: 'completed', conclusion: 'success', started_at: '2026-12-17T22:12:00Z', completed_at: '2026-12-17T22:22:00Z' },
-        { name: 'native-locks / darwin-x64 / 1', status: 'completed', conclusion: 'success', started_at: '2026-12-17T22:12:00Z', completed_at: '2026-12-17T22:22:00Z' },
-        { name: 'race-hunt', status: 'completed', conclusion: 'skipped' },
-        { name: 'Native-only result (full CI not run)', status: 'completed', conclusion: 'skipped' },
-      ];
-      stateTestDiag.artifactsByRun[`${RUN_TEST_NORM}:full-suite-tree`] = {
-        value: makeTestTreeArtifact(RUN_TEST_NORM, PR_12200_SHA, TREE_E358),
-      };
-      const rTestNorm = await decideAndDispatch(makeDeps(stateTestDiag), {
-        repo: REPO,
-        workflow: 'test.yml',
-        ref: PR_12200_BRANCH,
-        expectedSha: PR_12200_SHA,
-        expectedBase: MASTER_SHA,
-        mode: 'shadow',
-        nowMs: Date.parse('2026-12-17T22:47:35Z'),
-      });
-      expect(rTestNorm.decision).toBe('reuse');
-      expect(rTestNorm.actual_compute_avoided.source_run_id).toBe(RUN_TEST_NORM);
-
-      // Partial macOS cell match (one success + one skipped) must fail closed via .every()
-      stateTestDiag.runsByWorkflow['test.yml'] = [
-        {
-          ...stateTestDiag.runsByWorkflow['test.yml']![0]!,
-          id: RUN_TEST_PARTIAL,
-        },
-      ];
-      stateTestDiag.jobsByRun[`${RUN_TEST_PARTIAL}:1`] = [
-        ...stateTestDiag.jobsByRun[`${RUN_TEST_NORM}:1`]!,
-        { name: 'security-regressions (macos-26, 2)', status: 'completed', conclusion: 'skipped' },
-      ];
-      stateTestDiag.artifactsByRun[`${RUN_TEST_PARTIAL}:full-suite-tree`] = {
-        value: makeTestTreeArtifact(RUN_TEST_PARTIAL, PR_12200_SHA, TREE_E358),
-      };
-      const rTestPartial = await decideAndDispatch(makeDeps(stateTestDiag), {
-        repo: REPO,
-        workflow: 'test.yml',
-        ref: PR_12200_BRANCH,
-        expectedSha: PR_12200_SHA,
-        expectedBase: MASTER_SHA,
-        mode: 'shadow',
-        nowMs: Date.parse('2026-12-17T22:47:35Z'),
-      });
-      expect(rTestPartial.decision).toBe('rerun');
-      expect(rTestPartial.invalidation_reason).toBe('skipped_required_job');
-
-      // 12g. Active test.yml run: newly queued (before macos-scope finishes) is eligible to join,
-      // while post-macos-scope run with omitted macOS cells is rejected immediately.
-      const RUN_TEST_EARLY = 99_000_000_075;
-      const stateTestAct = makePositiveRustState();
-      stateTestAct.runsByWorkflow['test.yml'] = [
-        {
-          id: RUN_TEST_EARLY,
-          run_attempt: 1,
-          path: '.github/workflows/test.yml',
-          event: 'workflow_dispatch',
-          status: 'in_progress',
-          conclusion: null,
-          head_sha: PR_12200_SHA,
-          head_branch: PR_12200_BRANCH,
-          head_commit: { tree_id: TREE_E358 },
-          head_repository: { full_name: REPO },
-          created_at: '2026-12-17T22:46:00Z',
-          updated_at: '2026-12-17T22:46:10Z',
-        },
-      ];
-      stateTestAct.jobsByRun[`${RUN_TEST_EARLY}:1`] = [
-        { name: 'macos-scope', status: 'completed', conclusion: 'success' },
-        { name: 'changes', status: 'in_progress', conclusion: null },
-      ];
-      const rTestEarly = await decideAndDispatch(makeDeps(stateTestAct), {
-        repo: REPO,
-        workflow: 'test.yml',
-        ref: PR_12200_BRANCH,
-        expectedSha: PR_12200_SHA,
-        expectedBase: MASTER_SHA,
-        mode: 'shadow',
-        nowMs: Date.parse('2026-12-17T22:47:35Z'),
-      });
-      expect(rTestEarly.decision).toBe('join');
-      expect(rTestEarly.joined_run_id).toBe(RUN_TEST_EARLY);
-
-      stateTestAct.jobsByRun[`${RUN_TEST_EARLY}:1`] = [
-        { name: 'changes', status: 'completed', conclusion: 'success' },
-        { name: 'macos-scope', status: 'completed', conclusion: 'success' },
-        { name: 'security-regressions (ubuntu-latest, 1.4.4)', status: 'in_progress', conclusion: null },
-        { name: 'native-locks / linux-x64-glibc / Bun 1.4.4', status: 'in_progress', conclusion: null },
-      ];
-      const rTestSkippedMac = await decideAndDispatch(makeDeps(stateTestAct), {
-        repo: REPO,
-        workflow: 'test.yml',
-        ref: PR_12200_BRANCH,
-        expectedSha: PR_12200_SHA,
-        expectedBase: MASTER_SHA,
-        mode: 'shadow',
-        nowMs: Date.parse('2026-12-17T22:47:35Z'),
-      });
-      expect(rTestSkippedMac.decision).toBe('rerun');
-      expect(rTestSkippedMac.invalidation_reason).toBe('skipped_required_job');
-
-      // 12h. Newer shadow completed/success run with a failing job on test.yml MUST veto older green PR run (Phase 1)
-      const RUN_TEST_SHADOW_FAIL = 99_000_000_076;
+      // 12f. Newer pruned-commit completed/success run with a failing job on rust-engine.yml MUST veto older passing run (Phase 1)
+      const RUN_PRUNED_FAIL = 99_000_000_076;
+      const PRUNED_SHADOW_SHA = 'deadbeef00000000000000000000000000000001';
       const stateVetoMono = makePositiveRustState();
-      stateVetoMono.runsByWorkflow['test.yml'] = [
-        {
-          id: RUN_TEST_SHADOW_FAIL,
-          run_attempt: 1,
-          path: '.github/workflows/test.yml',
-          event: 'workflow_dispatch',
-          status: 'completed',
-          conclusion: 'success',
-          head_sha: SHADOW_SHA_E358,
-          head_branch: 'gbrain-train/d3-12140-12200-e3587703',
-          head_commit: { tree_id: TREE_E358 },
-          head_repository: { full_name: REPO },
-          created_at: '2026-12-17T22:40:00Z',
-          updated_at: '2026-12-17T22:45:00Z',
-        },
-        {
-          id: RUN_TEST_NORM,
-          run_attempt: 1,
-          path: '.github/workflows/test.yml',
-          event: 'workflow_dispatch',
-          status: 'completed',
-          conclusion: 'success',
-          head_sha: PR_12200_SHA,
-          head_branch: PR_12200_BRANCH,
-          head_commit: { tree_id: TREE_E358 },
-          head_repository: { full_name: REPO },
-          created_at: '2026-12-17T22:10:00Z',
-          updated_at: '2026-12-17T22:30:00Z',
-        },
-      ];
-      stateVetoMono.jobsByRun[`${RUN_TEST_SHADOW_FAIL}:1`] = [
-        { name: 'full-suite', status: 'completed', conclusion: 'success' },
+      stateVetoMono.runsByWorkflow['rust-engine.yml']!.unshift({
+        id: RUN_PRUNED_FAIL,
+        run_attempt: 1,
+        path: '.github/workflows/rust-engine.yml',
+        event: 'workflow_dispatch',
+        status: 'completed',
+        conclusion: 'success',
+        head_sha: PRUNED_SHADOW_SHA,
+        head_branch: 'gbrain-train/d3-pruned-shadow',
+        head_commit: { tree_id: TREE_E358 },
+        head_repository: { full_name: REPO },
+        created_at: '2026-12-17T22:40:00Z',
+        updated_at: '2026-12-17T22:45:00Z',
+      });
+      stateVetoMono.jobsByRun[`${RUN_PRUNED_FAIL}:1`] = [
+        { name: 'rust-engine-tree', status: 'completed', conclusion: 'success' },
         { name: 'optional-continue-on-error', status: 'completed', conclusion: 'failure' },
       ];
-      stateVetoMono.jobsByRun[`${RUN_TEST_NORM}:1`] = stateTestDiag.jobsByRun[`${RUN_TEST_NORM}:1`]!;
-      stateVetoMono.artifactsByRun[`${RUN_TEST_NORM}:full-suite-tree`] = stateTestDiag.artifactsByRun[`${RUN_TEST_NORM}:full-suite-tree`]!;
       const rVetoMono = await decideAndDispatch(makeDeps(stateVetoMono), {
         repo: REPO,
-        workflow: 'test.yml',
+        workflow: 'rust-engine.yml',
         ref: PR_12200_BRANCH,
         expectedSha: PR_12200_SHA,
         expectedBase: MASTER_SHA,
