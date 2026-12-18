@@ -1002,6 +1002,53 @@ export interface RemoveResult {
  * preferred path for users; this hard-remove is for the admin operator
  * confirming via --confirm-destructive after the impact preview.
  */
+/**
+ * The clone gbrain made for an unmanaged source, deleted with the source: a `--url` clone, or a github or google
+ * mirror at the exact default location its creation pins (`<id>-github` / `<id>-google`, marked `gh_managed` /
+ * `g_managed`), whose recorded path is a real subdirectory of
+ * `$GBRAIN_HOME/clones` (never the clone root itself) and not a symlink. `keep` (--keep-storage) leaves it. The
+ * `sources_remove` operation, `sources remove`, `sources purge <id>` and the expired-archive purge run it once the row
+ * is gone, so a later `sources add <id> --url` finds no stale clone in its way.
+ * `refused`: the path is a symlink, which is never followed. `announce` reports the removal (the CLI's output).
+ */
+export function removeSourceClone(src: { id: string; local_path: string | null; config: unknown }, opts: { keep?: boolean; announce?: (line: string) => void } = {}):
+  { removed: boolean; skipped?: 'relative_path'; refused?: true } {
+  const cfg = (typeof src.config === 'string' ? JSON.parse(src.config) : (src.config ?? {})) as Record<string, unknown>;
+  const remoteUrl = getRemoteUrl(src.config);
+  // v0.46/v0.47: github- and google-kind mirrors are owned by gbrain (gh_managed / g_managed markers) only at the exact
+  // default location their creation pins, <id>-github / <id>-google, and get the same cleanup as --url clones there.
+  const mirror = cfg.kind === 'github' && cfg.gh_managed === true ? `${src.id}-github` : cfg.kind === 'google' && cfg.g_managed === true ? `${src.id}-google` : null;
+  if (opts.keep || !src.local_path || !(remoteUrl || mirror)) return { removed: false };
+  if (!isHostAbsolutePath(src.local_path)) {
+    const cloneDir = defaultCloneDir(src.id);
+    console.error(
+      `[gbrain] WARN: clone cleanup skipped for "${src.id}": its stored local_path "${src.local_path}" is not absolute on this host, so it would name the current directory. ` +
+      (existsSync(cloneDir) ? `gbrain's clone directory for this source is ${cloneDir}; delete it by hand if you still want it gone (a later sources add ${src.id} --url refuses while it holds files).` : 'Delete the clone by hand if you still want it gone.'),
+    );
+    return { removed: false, skipped: 'relative_path' };
+  }
+  const cloneRoot = gbrainPath('clones');
+  if (!isPathContained(src.local_path, cloneRoot)) return { removed: false };
+  if (!remoteUrl && resolvePath(src.local_path) !== resolvePath(defaultCloneDir(mirror!))) return { removed: false };
+  try {
+    // Extra symlink-escape paranoia: lstat the resolved final path; if it's a symlink itself (not just contained under
+    // the parent), bail out rather than rm -rf following the link. A path that IS the clone root would take every clone.
+    if (lstatSync(src.local_path).isSymbolicLink()) {
+      if (opts.announce) console.error(`[gbrain] WARN: clone cleanup skipped for "${src.id}": ${src.local_path} is a symlink, which is never followed.`);
+      return { removed: false, refused: true };
+    }
+    if (realpathSync(src.local_path) === realpathSync(cloneRoot)) return { removed: false };
+    rmSync(src.local_path, { recursive: true, force: true });
+    opts.announce?.(`Removed gbrain's clone at ${src.local_path}.`);
+    return { removed: true };
+  } catch (e) {
+    // Don't fail the whole remove if rmSync had a permission hiccup — log and continue. The DB row deletion is the
+    // user-facing operation.
+    console.error(`[gbrain] WARN: clone cleanup at ${src.local_path} failed: ${(e as Error).message}`);
+    return { removed: false };
+  }
+}
+
 export async function removeSource(
   engine: BrainEngine,
   opts: RemoveSourceOpts,
@@ -1110,22 +1157,9 @@ export async function removeSource(
       (existsSync(cloneDir) ? `gbrain's clone directory for this source is ${cloneDir}; delete it by hand if you still want it gone (a later sources add ${opts.id} --url refuses while it holds files).` : 'Delete the clone by hand if you still want it gone.'),
     );
   } else if (deleted && cleanManagedClone && src.local_path) {
-    try {
-      const lst = lstatSync(src.local_path);
-      if (lst.isSymbolicLink()) {
-        throw new SourceOpError(
-          'symlink_escape',
-          `Refusing to delete clone at ${src.local_path}: path is a symlink.`,
-        );
-      }
-      rmSync(src.local_path, { recursive: true, force: true });
-      cloneRemoved = true;
-    } catch (e) {
-      if (e instanceof SourceOpError) throw e;
-      console.error(
-        `[gbrain] WARN: clone cleanup at ${src.local_path} failed: ${(e as Error).message}`,
-      );
-    }
+    const clone = removeSourceClone({ id: opts.id, local_path: src.local_path, config: src.config }, { keep: opts.keepStorage });
+    if (clone.refused) throw new SourceOpError('symlink_escape', `Refusing to delete clone at ${src.local_path}: path is a symlink.`);
+    cloneRemoved = clone.removed;
   }
 
   return {

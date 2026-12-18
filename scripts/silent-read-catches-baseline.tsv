@@ -964,7 +964,6 @@ src/core/db-repair-receipts.ts#readReceipts	catch_empty	1
 src/core/db.ts#endPoolBounded	promise_catch_empty	1
 src/core/destructive-guard.ts#assessDestructiveImpact	capability_refusal_swallowed	1
 src/core/destructive-guard.ts#clientsReferencingSource	capability_refusal_swallowed	2
-src/core/destructive-guard.ts#purgeExpiredSources	catch_empty	1
 src/core/disk-walk.ts#walkBrainRepo>recurse	catch_empty	1
 src/core/doctor-remote.ts#runUpgradeDriftCheck	catch_empty	1
 src/core/egress-budget.ts#resultByteCap	catch_empty	1
