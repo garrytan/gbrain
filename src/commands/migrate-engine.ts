@@ -1370,7 +1370,7 @@ export async function runMigrateEngine(sourceEngine: BrainEngine, args: string[]
     ? `${configResult.copied} (skipped engine-local: ${configResult.skipped.join(', ')})`
     : String(configResult.copied));
 
-  const cleanRun = failures.length === 0 && factsResult.failed.length === 0 && loopRowsFailed === 0;
+  const cleanRun = configSwitched && failures.length === 0 && factsResult.failed.length === 0 && loopRowsFailed === 0;
   if (!cleanRun) {
     const parts = [
       failures.length > 0 ? `${migrated} of ${pagesToMigrate.length} pages copied, ${failures.length} failed (${completedSet.size} already done from a prior run)` : '',

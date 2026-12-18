@@ -299,10 +299,15 @@ if (process.env.DATABASE_URL) {
       expect(dryRunEnv.code).toBe('config_error');
       expect(dryRunEnv.reason).toBe(FOREIGN_DATABASE_REASON);
 
-      // 7. gbrain post-upgrade --no-autopilot-install --json refuses foreign DB (never exits 0 status ok)
+      // 7. gbrain post-upgrade --no-autopilot-install --json refuses foreign DB and NEVER persists bare DATABASE_URL into pre-v0.42 config.json
+      const preV042Cfg = JSON.stringify({ engine: 'pglite', database_path: join(home, '.gbrain', 'brain.pglite') });
+      writeFileSync(configPath, preV042Cfg);
       const postUpgRes = runCli(home, ['post-upgrade', '--no-autopilot-install', '--json'], { DATABASE_URL: appUrl });
       expect(postUpgRes.code).not.toBe(0);
       expect(postUpgRes.stdout + postUpgRes.stderr).toContain('foreign_database');
+      const cfgAfterPostUpg = JSON.parse(await Bun.file(configPath).text()) as Record<string, unknown>;
+      expect(cfgAfterPostUpg.engine).toBe('pglite');
+      expect(cfgAfterPostUpg.database_url).toBeUndefined();
       expect(await publicTableCount(appUrl)).toBe(2);
     }, 150_000);
 

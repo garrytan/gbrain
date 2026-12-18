@@ -851,8 +851,8 @@ export async function printSearchModeUpgradeBanner(engine: BrainEngine, opts: { 
  */
 async function applySelfUpgradeSetup(noAutopilotInstall: boolean): Promise<void> {
   try {
-    const { loadConfig, saveConfig } = await import('../core/config.ts');
-    const cfg = loadConfig();
+    const { loadConfigFileOnly, saveConfig } = await import('../core/config.ts');
+    const cfg = loadConfigFileOnly();
     if (cfg) {
       const su = cfg.self_upgrade ?? {};
       let changed = false;
@@ -968,7 +968,7 @@ export async function runPostUpgrade(args: string[] = []): Promise<void> {
     if (exitCode !== undefined && exitCode !== 0) process.exit(finishPostUpgrade(json, report, exitCode, failure));
   } catch (e) {
     const { isForeignDatabaseError } = await import('../core/foreign-database-guard.ts');
-    if (isForeignDatabaseError(e)) process.exit(finishPostUpgrade(json, report, 1, e));
+    if (isForeignDatabaseError(e)) { if (!json) console.error(e.message + (e.suggestion ? '\n' + e.suggestion : '')); process.exit(finishPostUpgrade(json, report, 1, e)); }
     // Surface the error but don't throw — post-upgrade is best-effort.
     const msg = e instanceof Error ? e.message : String(e);
     console.error(`\napply-migrations failed: ${msg}`);
@@ -1142,7 +1142,7 @@ export async function runPostUpgrade(args: string[] = []): Promise<void> {
     }
   } catch (e) {
     const { isForeignDatabaseError } = await import('../core/foreign-database-guard.ts');
-    if (isForeignDatabaseError(e)) process.exit(finishPostUpgrade(json, report, 1, e));
+    if (isForeignDatabaseError(e)) { if (!json) console.error(e.message + (e.suggestion ? '\n' + e.suggestion : '')); process.exit(finishPostUpgrade(json, report, 1, e)); }
     // Non-fatal: connection or DDL failure here falls back to the existing WARN.
     const msg = e instanceof Error ? e.message : String(e);
     console.warn(`\nSchema auto-apply skipped: ${msg}`);
