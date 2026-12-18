@@ -41,6 +41,7 @@ export const DEF_TYPES = [
   'trait definition', 'object definition',                 // Scala
   'contract declaration', 'modifier definition', 'event definition', // Solidity
   'namespace definition', 'template declaration', 'declaration', 'preproc def', // C/C++
+  'type definition', 'union specifier', 'alias declaration', // C/C++ typedef, union, C++ `using X = …`
   'type declaration', 'const declaration', 'var declaration', // Go
   'struct item', 'trait item', 'impl item', 'mod item',    // Rust
   'type item', 'const item', 'static item',                // Rust
