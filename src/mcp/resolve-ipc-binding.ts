@@ -23,6 +23,7 @@ import type { Server } from 'node:net';
 import type { BrainEngine } from '../core/engine.ts';
 import { withEngineScope } from '../core/engine-scope.ts';
 import { loadConfig } from '../core/config.ts';
+import { withRequestConfigSnapshot } from '../core/config-snapshot.ts';
 import {
   CONTEXT_PACK_SERVER_BUDGET_MS,
   REMOTE_CONTEXT_PACK_SERVER_BUDGET_MS,
@@ -134,6 +135,35 @@ export function briefDelivered(engine: BrainEngine, sourceId: string, result: Tu
   if (!result.brief) return;
   recordBriefDelivered(sourceId, sessionId, result.brief.items.map((i) => i.id));
   logBriefDeliveryFireAndForget(engine, result.brief, sessionId);
+}
+
+/**
+ * The turn_context and context_pack handlers. Each request reads config from one snapshot (#6721, #12266), as MCP and
+ * the CLI do, so a hook round-trip does not pay one config statement per key read.
+ */
+export function makeHookIpcHandlers(
+  engine: BrainEngine,
+  defaultSource: string,
+  opts: { rememberCallable?: boolean | (() => boolean); firstSessionLane?: import('../core/onboard/first-session.ts').FirstSessionLane },
+  contextPackBudgetMs: number,
+): Pick<IpcHandlers, 'turn_context' | 'context_pack'> {
+  const pack = makeContextPackIpcHandler(engine, defaultSource, {
+    ...(opts.firstSessionLane ? { firstSessionLane: opts.firstSessionLane } : {}),
+    deadlineMs: contextPackBudgetMs,
+  });
+  return {
+    // IPC v2 [ENG-3]: per-turn context assembly for the hook command.
+    // [CX2-10] Always assembles against the server's OWN registered
+    // source — cross-source requests are rejected in the IPC layer via
+    // boundSourceId, and the handler never honors a caller source.
+    turn_context: (req) => withRequestConfigSnapshot(engine, async () => ({
+      ...await turnContextWithBrief(engine, defaultSource, req),
+      // Context-pressure gate for the harness hook (pressure.ts); a surface without remember never warns.
+      pressure: await readPressureGate(engine, typeof opts.rememberCallable === 'function' ? opts.rememberCallable() : opts.rememberCallable ?? true),
+    })),
+    // v0.45.7 ambient recall: boundary context pack (context-pack-handler.ts).
+    context_pack: (req, progress) => withRequestConfigSnapshot(engine, () => pack(req, progress)),
+  };
 }
 
 /**
@@ -279,6 +309,8 @@ export async function bindResolveIpcForServe(
 
     const { turnContextBudgetMs, contextPackBudgetMs } = resolveServeIpcBudgets(engine, cfg);
 
+    const hookHandlers = makeHookIpcHandlers(engine, defaultSource, opts, contextPackBudgetMs);
+
     const handlers: IpcHandlers = {
       // [CX2-10] Bound-source posture for BOTH kinds: the IPC layer
       // rejects any resolve/turn_context request naming a source other
@@ -311,19 +343,7 @@ export async function bindResolveIpcForServe(
       // [CX2-10] Always assembles against the server's OWN registered
       // source — cross-source requests are rejected in the IPC layer via
       // boundSourceId below, and the handler never honors a caller source.
-      turn_context: async (req) => ({
-        ...await turnContextWithBrief(engine, defaultSource, req),
-        // Context-pressure gate for the harness hook (pressure.ts); a surface without remember never warns.
-        pressure: await readPressureGate(engine, typeof opts.rememberCallable === 'function' ? opts.rememberCallable() : opts.rememberCallable ?? true),
-      }),
-      // v0.45.7 ambient recall: boundary context pack. Extracted to
-      // context-pack-handler.ts (directly testable against a real engine);
-      // the runtime owns entity merge, banking, the since-cursor, and the
-      // complete-pack-only monotonic cursor advance.
-      context_pack: makeContextPackIpcHandler(engine, defaultSource, {
-        ...(opts.firstSessionLane ? { firstSessionLane: opts.firstSessionLane } : {}),
-        deadlineMs: contextPackBudgetMs,
-      }),
+      ...hookHandlers,
       ...syncHandlers,
       ...sweepHandlers,
       // GST-4183 3c-B: the harness policy hook's authoritative answer; a lean (read-only) serve cannot hold budgets.
