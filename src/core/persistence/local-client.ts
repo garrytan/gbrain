@@ -98,6 +98,15 @@ function delegatedResult(result: unknown, roomSent: boolean, metaSent = false): 
   return { handled: true, result: marked.result, room: { meta: marked.meta, notices: Array.isArray(marked.notices) ? marked.notices : [] } };
 }
 
+/**
+ * Delegated reads that call no model or embedding provider: a provider key or endpoint set in the shell and not in
+ * the serve (or the reverse) cannot change their answer, so only the read settings must agree (as GST-5927 decided for
+ * stats, conflicts and entity-timeline). On PGLite the engine path is the lock the serve holds, so a refusal here is a
+ * pglite_busy failure, not a slower answer.
+ */
+const PROVIDER_FREE_READS: ReadonlySet<string> = new Set(['find_pages', 'list_pages', 'get_tags', 'get_links', 'get_backlinks', 'get_timeline',
+  'get_versions', 'traverse_graph', 'whois', 'open_loops', 'search_exact']);
+
 /** How long a caller waits for a serve that already holds the datastore to bind its owner socket. */
 export const OWNER_STARTUP_WAIT_MS = 3_000;
 
@@ -245,7 +254,7 @@ export async function maybeDelegateLocalOperation(
       ) {
         return { handled: false };
       }
-    } else if (behaviorEnvMismatch(capability.read_env, env) !== null) return { handled: false };
+    } else if (behaviorEnvMismatch(capability.read_env, env, { providers: !PROVIDER_FREE_READS.has(operation) }) !== null) return { handled: false };
   }
   const registration = readPersistenceCliRegistration(capability.brain_id);
   const roomSent = options.room !== undefined && options.room.length <= PERSISTENCE_ROOM_MAX_CHARS && capability.room === true;
