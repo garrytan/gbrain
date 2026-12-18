@@ -43,16 +43,15 @@ Keeping `rust-next/` isolated from `src/` and legacy `rust/` ensures that curren
 | **Foundation** | [garrytan/gbrain#11988](https://github.com/garrytan/gbrain/pull/11988) | **Merged** | Isolated `rust-next/` workspace, zero-IO domain types (`gbrain-next-domain`), fail-closed access control, linear-time secret redaction, canonical error mapping, and initial standalone CLI/MCP harness (`gbrain-next-standalone`). |
 | **Persistent storage + crash simulator** | [garrytan/gbrain#12040](https://github.com/garrytan/gbrain/pull/12040) | **Merged** | Pure-Rust ACID embedded store on `redb 5.0.1` (`gbrain-next-storage`) with split metadata and LZ4-compressed section bodies, exclusive locking, Unix `0700`/`0600` hygiene, durability probes, and reopen checks, plus a deterministic seeded crash simulator (`gbrain-next-sim`). |
 | **Streaming keyword index + ingestion** | [garrytan/gbrain#12070](https://github.com/garrytan/gbrain/pull/12070) | **Merged** | Pure-Rust Block-Max WAND BM25 lexical index (`gbrain-next-index`) with immutable CRC32C-verified segments, bounded-memory external-sort merging, multilingual Unicode/CJK tokenization, fail-closed ACL filtering, and deterministic Markdown/code directory ingestion. |
-| **Embeddable facade, standalone CLI/MCP, PGLite migration & 5-axis ledger/scorecard** | [garrytan/gbrain#12087](https://github.com/garrytan/gbrain/pull/12087) | **Open (in review)** | Public `gbrain-next` Rust library facade, expanded standalone CLI and keyless stdio MCP server with single-owner Unix socket forwarding, read-only PGLite migration (`migrate --from-pglite`) with SHA-256 source-tree verification and side-by-side `~/.gbrain-next` coexistence, and an offline 5-axis verification scorecard/ledger. |
+| **Embeddable facade, standalone CLI/MCP, PGLite migration & 5-axis ledger/scorecard** | [garrytan/gbrain#12087](https://github.com/garrytan/gbrain/pull/12087) | **Merged** | Public `gbrain-next` Rust library facade, expanded standalone CLI and keyless stdio MCP server with single-owner Unix socket forwarding, read-only PGLite migration (`migrate --from-pglite`) with SHA-256 source-tree verification and side-by-side `~/.gbrain-next` coexistence, and an offline 5-axis verification scorecard/ledger. |
 
 ### What remains before switching
 
 **No cutover date is promised.** PostgreSQL and PGLite remain the supported default engines until the standalone Rust engine proves itself end to end. Remaining work before recommending a switch includes:
 
-1. **Landing the facade, standalone CLI/MCP, and read-only PGLite migration** currently in review in [garrytan/gbrain#12087](https://github.com/garrytan/gbrain/pull/12087).
-2. **Integrated merged-tree parity verification** comparing the standalone binary and library directly against released PGLite and PostgreSQL behavior across real CLI/MCP surfaces, access-control boundaries, and long-document section delivery — not just isolated crate unit tests.
-3. **Cross-platform CI, packaging, and signed release binaries** (Linux and macOS release workflows, upgrade safety, and real-corpus soak testing).
-4. **Clear boundaries for out-of-scope workloads:** Even after local keyless keyword search matures in `rust-next/`, PostgreSQL + `pgvector` remains the recommended engine for multi-user teams, row-level security, and large vector/hybrid deployments.
+1. **Integrated merged-tree parity verification** comparing the standalone binary and library directly against released PGLite and PostgreSQL behavior across real CLI/MCP surfaces, access-control boundaries, and long-document section delivery — not just isolated crate unit tests.
+2. **Cross-platform CI, packaging, and signed release binaries** (Linux and macOS release workflows, upgrade safety, and real-corpus soak testing).
+3. **Clear boundaries for out-of-scope workloads:** Even after local keyless keyword search matures in `rust-next/`, PostgreSQL + `pgvector` remains the recommended engine for multi-user teams, row-level security, and large vector/hybrid deployments.
 
 ## Safety and quality guarantees
 
@@ -66,7 +65,7 @@ The `rust-next/` workspace enforces strict compile-time and runtime checks acros
 
 Local crate benchmarks and synthetic harnesses measure bounded scenarios; they are **not** production parity guarantees. Real-world latency, memory usage, and binary size depend on hardware, operating system, corpus size, concurrency, and query shape.
 
-- **Reproduce `rust-next/` build, lints, tests, and simulator locally** (requires Rust `1.99+`; see [`rust-next/README.md`](../../rust-next/README.md) for current foundation commands):
+- **Reproduce `rust-next/` build, lints, tests, and simulator locally** (requires Rust `1.99+`; see [`rust-next/README.md`](../../rust-next/README.md) for current standalone commands):
   ```bash
   cargo fmt --manifest-path rust-next/Cargo.toml --all -- --check
   cargo clippy --manifest-path rust-next/Cargo.toml --workspace --all-targets --locked -- -D warnings

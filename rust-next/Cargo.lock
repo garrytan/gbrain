@@ -69,6 +69,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "gbrain-next"
+version = "0.1.0"
+dependencies = [
+ "gbrain-next-domain",
+ "gbrain-next-index",
+ "gbrain-next-storage",
+ "redb",
+ "rustix",
+ "serde",
+ "serde_json",
+ "sha2",
+ "unicode-normalization",
+]
+
+[[package]]
 name = "gbrain-next-domain"
 version = "0.1.0"
 dependencies = [
@@ -106,9 +121,14 @@ dependencies = [
 name = "gbrain-next-standalone"
 version = "0.1.0"
 dependencies = [
+ "gbrain-next",
  "gbrain-next-domain",
+ "gbrain-next-index",
+ "gbrain-next-storage",
+ "rustix",
  "serde",
  "serde_json",
+ "sha2",
 ]
 
 [[package]]
