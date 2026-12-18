@@ -11,6 +11,7 @@ import { safeHexEqual } from '../core/timing-safe.ts';
 import { normalizeTokenScopes } from '../core/legacy-token-scope.ts';
 import { rescopeClientGrant } from '../core/grants/service.ts';
 import { resolveOwnerHolders } from '../core/owner-holder.ts';
+import { takeEffectiveTimestampSql } from '../core/search/read-policy-sql.ts';
 import { sqlQueryForEngine } from '../core/sql-query.ts';
 import { lifetimeUsage, readMcpLogRetentionDays } from '../core/mcp-request-log-retention.ts';
 import { readMcpUsageCoverage } from '../core/mcp-usage.ts';
@@ -527,8 +528,7 @@ function mountAdminCalibrationApi(app: Express, ctx: ServeHttpContext): void {
              FROM takes t JOIN pages p ON p.id = t.page_id
              WHERE t.active = true AND t.resolved_at IS NULL AND t.superseded_by IS NULL
                AND t.weight >= 0.7
-               AND (t.since_date || CASE WHEN length(t.since_date) = 7 THEN '-01' ELSE '' END)::date
-                   < (now() - INTERVAL '12 months')
+               AND ${takeEffectiveTimestampSql('t', 'NULL')} < (now() - INTERVAL '12 months')
              ORDER BY t.since_date ASC
              LIMIT 5`,
         );

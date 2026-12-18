@@ -41,14 +41,15 @@ export function pageReadFilter(
 
 /**
  * Crash-proof SQL expression for a take's effective timestamp: parses valid calendar YYYY-MM-DD, YYYY-MM, or
- * ISO-8601 timestamps stored in `since_date` (TEXT), falling back to `created_at` for null or freeform strings.
+ * ISO-8601 timestamps stored in `since_date` (TEXT), falling back to `created_at` (or `fallback`, e.g. `NULL`) for
+ * null or freeform strings.
  */
-export function takeEffectiveTimestampSql(alias: string): string {
+export function takeEffectiveTimestampSql(alias: string, fallback = `${alias}.created_at`): string {
   const c = `${alias}.since_date`;
   const yr = '([1-9][0-9]{3}|0[1-9][0-9]{2}|00[1-9][0-9]|000[1-9])';
   const validDay = `(${c} ~ '^${yr}-(0[13578]|1[02])-(0[1-9]|[12][0-9]|3[01])$' OR ${c} ~ '^${yr}-(0[469]|11)-(0[1-9]|[12][0-9]|30)$' OR ${c} ~ '^${yr}-02-(0[1-9]|1[0-9]|2[0-8])$' OR (${c} ~ '^${yr}-02-29$' AND substring(${c}, 1, 4)::int % 4 = 0 AND (substring(${c}, 1, 4)::int % 100 <> 0 OR substring(${c}, 1, 4)::int % 400 = 0)))`;
   const validPrefixDay = `(substring(${c}, 1, 10) ~ '^${yr}-(0[13578]|1[02])-(0[1-9]|[12][0-9]|3[01])$' OR substring(${c}, 1, 10) ~ '^${yr}-(0[469]|11)-(0[1-9]|[12][0-9]|30)$' OR substring(${c}, 1, 10) ~ '^${yr}-02-(0[1-9]|1[0-9]|2[0-8])$' OR (substring(${c}, 1, 10) ~ '^${yr}-02-29$' AND substring(${c}, 1, 4)::int % 4 = 0 AND (substring(${c}, 1, 4)::int % 100 <> 0 OR substring(${c}, 1, 4)::int % 400 = 0)))`;
-  return `(CASE WHEN ${validDay} THEN (${c} || 'T00:00:00Z')::timestamptz WHEN ${c} ~ '^${yr}-(0[1-9]|1[0-2])$' THEN (${c} || '-01T00:00:00Z')::timestamptz WHEN ${validPrefixDay} AND ${c} ~ '^${yr}-[0-9]{2}-[0-9]{2}[Tt ]([01][0-9]|2[0-3]):[0-5][0-9](:[0-5][0-9]([.][0-9]{1,9})?)?([Zz]|[+-](0[0-9]|1[0-5])(:?[0-5][0-9])?)?$' THEN ${c}::timestamptz ELSE ${alias}.created_at END)`;
+  return `(CASE WHEN ${validDay} THEN (${c} || 'T00:00:00Z')::timestamptz WHEN ${c} ~ '^${yr}-(0[1-9]|1[0-2])$' THEN (${c} || '-01T00:00:00Z')::timestamptz WHEN ${validPrefixDay} AND ${c} ~ '^${yr}-[0-9]{2}-[0-9]{2}[Tt ]([01][0-9]|2[0-3]):[0-5][0-9](:[0-5][0-9]([.][0-9]{1,9})?)?([Zz]|[+-](0[0-9]|1[0-5])(:?[0-5][0-9])?)?$' THEN ${c}::timestamptz ELSE ${fallback} END)`;
 }
 
 /** Point-in-time take activity predicate: preserves takes superseded after the cutoff while excluding explicitly deactivated rows. */
