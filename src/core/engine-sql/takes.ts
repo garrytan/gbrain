@@ -65,19 +65,29 @@ async function _addTakesBatchOnce(exec: SqlExecutor, rowsIn: TakeBatchInput[]): 
     // A stored row that already holds the values is left unwritten (no trigger,
     // no updated_at bump) and still counts: every row is inserted, updated or
     // already current, else the statement throws.
+    // A claim rewritten in place keeps its take id, and take_grade_cache keys a
+    // verdict by take id and evidence signature, not by claim: with unchanged
+    // evidence grade_takes would take the old claim's verdict for the new one.
+    // The old claim's verdicts go with it, as its embedding does below.
     const { rows, weightClamped } = buildTakeRows(rowsIn);
     if (weightClamped > 0) {
       process.stderr.write(`[takes] TAKES_WEIGHT_CLAMPED: ${weightClamped} row(s) had weight outside [0,1]; clamped\n`);
     }
     await executeRawJsonb(
       exec,
-      `INSERT INTO takes (page_id, row_num, claim, kind, holder, weight, since_date, until_date, source, superseded_by, active)
+      `WITH v AS (
+         SELECT * FROM jsonb_to_recordset(($1::jsonb)->'rows') AS r(
+           page_id int, row_num int, claim text, kind text, holder text, weight real,
+           since_date text, until_date text, source text, superseded_by int, active boolean
+         )
+       ), rewritten_claim_grades AS (
+         DELETE FROM take_grade_cache g USING takes k, v
+         WHERE g.take_id = k.id AND k.page_id = v.page_id AND k.row_num = v.row_num AND k.claim IS DISTINCT FROM v.claim
+       )
+       INSERT INTO takes (page_id, row_num, claim, kind, holder, weight, since_date, until_date, source, superseded_by, active)
        SELECT v.page_id, v.row_num, v.claim, v.kind, v.holder, v.weight,
               v.since_date, v.until_date, v.source, v.superseded_by, v.active
-       FROM jsonb_to_recordset(($1::jsonb)->'rows') AS v(
-         page_id int, row_num int, claim text, kind text, holder text, weight real,
-         since_date text, until_date text, source text, superseded_by int, active boolean
-       )
+       FROM v
        ON CONFLICT (page_id, row_num) DO UPDATE SET
          embedding          = CASE WHEN takes.claim IS DISTINCT FROM EXCLUDED.claim THEN NULL ELSE takes.embedding END,
          embedded_at        = CASE WHEN takes.claim IS DISTINCT FROM EXCLUDED.claim THEN NULL ELSE takes.embedded_at END,
