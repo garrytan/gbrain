@@ -942,8 +942,7 @@ async function processPage(
       fallbackDate: deriveDateContext({ page, ...(fallbackDate ? { fallbackDate } : {}) }).fallbackDate,
       propagateError: (error) =>
         error instanceof BudgetExhausted ||
-        state.signal?.aborted === true ||
-        isAbortError(error),
+        state.signal?.aborted === true,
     });
     if (fallbackMessages && fallbackMessages.length > 0) {
       messages = fallbackMessages;

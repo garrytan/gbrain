@@ -13,6 +13,7 @@ import { plannerStatsForLinkDrain } from '../planner-stats.ts';
 import { STALE_TIME_BUDGET_MS, formatStaleCounts, staleExtractionCounts, type StaleExtractionCounts } from '../extraction-lag.ts';
 import { ItemRun, type ItemFailure } from '../item-failure.ts';
 import type { OperationError } from '../ops/contract.ts';
+import { rethrowIfAborted } from '../abort-check.ts';
 import { clearLinkExtractionHolds, linkExtractionRetryFix, recordLinkExtractionFailures, type LinkExtractionFailure } from './links-extraction-holds.ts';
 export type { LinkExtractionFailure };
 
@@ -191,7 +192,7 @@ export async function extractManagedStaleLinks(engine: BrainEngine,
         const { slug, sourceId, stamp } = items[next++]!;
         const order = taken++;
         if (tripped.has(sourceId)) continue;
-        try { opts.signal?.throwIfAborted(); } catch (error) { stop ??= { error }; break; }
+        try { rethrowIfAborted(opts.signal, 'link maintenance aborted'); } catch (error) { stop ??= { error }; break; }
         started++;
         await plannerTick(started);
         const run = runs.get(sourceId) ?? runs.set(sourceId, new ItemRun('links.extract_stale')).get(sourceId)!;

@@ -896,7 +896,7 @@ export async function extractFactsFromTurnWithOutcome(
           ...(input.embedding ? { embeddingModel: input.embedding.model, dimensions: input.embedding.dimensions } : {}) });
       }
     } catch (err) {
-      input.abortSignal?.throwIfAborted();
+      rethrowIfAborted(input.abortSignal, 'facts extract aborted');
       if (isAbort(err) || isAIInvocationPolicyError(err)) throw err;
       // Gateway-down → NULL embedding; classifier still runs without
       // fast-path. (eE8 distinction.)
