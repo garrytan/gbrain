@@ -61,7 +61,7 @@ import { ItemRun } from '../item-failure.ts';
 import { beginGroundingRun, finishGroundingRun, groundingHeld, withGroundingStatus, type GroundingReport, type GroundingRun } from './pattern-grounding.ts';
 
 export interface PatternsPhaseOpts {
-  brainDir: string;
+  brainDir: string | null;
   dryRun: boolean;
   /** C-15: the cycle's calendar date (runCycle resolves one per cycle). */
   cycleDate?: string;
@@ -161,6 +161,17 @@ export async function runPhasePatterns(
   let retried: AppendRetry | null = null;
   try {
     throwIfAborted(opts.signal, '[dream] patterns');
+    if (opts.brainDir === null) {
+      const sourceId = opts.sourceId ?? 'default';
+      const source = await engine.getSource(sourceId);
+      if (!source) {
+        return skipped('no_brain_dir', `source ${sourceId} was not found; pass its canonical checkout with --dir`);
+      }
+      if (source.local_path !== null || (sourceId === 'default' && await engine.getConfig('sync.repo_path'))
+        || await engine.getWorktreeBinding(sourceId, null)) {
+        return skipped('no_brain_dir', 'the configured brain directory is unavailable; pass its canonical checkout with --dir');
+      }
+    }
     config = await loadPatternsConfig(engine);
 
     if (!config.enabled) {
@@ -259,7 +270,7 @@ async function runPatternsPass(engine: BrainEngine, opts: PatternsPhaseOpts, con
     // (#6705: probeChatModelWithKey, not the lazy probeChatModel, so a keyless
     // non-Anthropic model never submits a subagent that fails at dispatch).
     // (Takeover of PR #2279's intent by @brettdavies.)
-    const maintenance = await maintenancePreflight(engine, opts.sourceId ?? 'default', opts.brainDir);
+    const maintenance = await maintenancePreflight(engine, opts.sourceId ?? 'default', opts.brainDir ?? undefined);
     const probe = probeChatModelWithKey(normalizeModelId(config.model));
     if (!probe.ok) {
       return skipped('no_provider', `pattern detection skipped: ${probe.detail}`);
@@ -877,7 +888,7 @@ async function retryPendingAppends(engine: BrainEngine, opts: PatternsPhaseOpts,
     'SELECT slug, content_hash FROM pages WHERE source_id = $1 AND slug = ANY($2::text[]) AND deleted_at IS NULL', [sourceId, slugs]))
     .map(r => [r.slug, r.content_hash ?? null]));
   const due = slugs.filter(slug => !groundingHeld(run, slug, hashes.get(slug) ?? null, run.pending));
-  const maintenance = due.length ? await maintenancePreflight(engine, sourceId, opts.brainDir) : null;
+  const maintenance = due.length ? await maintenancePreflight(engine, sourceId, opts.brainDir ?? undefined) : null;
   const cycleDate = opts.cycleDate ?? await resolveCycleDate(engine);
   const heldSlugs = new Set<string>();
   const stats = { pages: 0, entries: 0, quarantined: 0, repaired: 0 };
@@ -1287,8 +1298,9 @@ import { renderTimelineEntry } from '../timeline-write-through.ts';
 import { materializedMarker } from '../timeline-marker.ts';
 
 /** Reverse-render each pattern page to its markdown file (`reverseWriteDreamRefs`, #6982); holds go to `held`. */
-async function reverseWriteRefs(engine: BrainEngine, brainDir: string, refs: Array<{ slug: string; source_id: string }>,
+async function reverseWriteRefs(engine: BrainEngine, brainDir: string | null, refs: Array<{ slug: string; source_id: string }>,
   nativeSourceId = 'default', signal?: AbortSignal, held?: string[]): Promise<number> {
+  if (brainDir === null) return 0;
   return reverseWriteDreamRefs(engine, brainDir, refs, { phase: 'patterns', nativeSourceId, signal, held, render: renderPageToMarkdown });
 }
 

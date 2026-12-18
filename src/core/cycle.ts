@@ -526,9 +526,9 @@ export interface CycleOpts {
   /** Defaults to ALL_PHASES. Pass a subset for --phase lint etc. */
   phases?: CyclePhase[];
   /**
-   * Brain directory (git repo). Required for filesystem phases (lint,
-   * backlinks, sync, synthesize, extract, patterns). `null` when the brain has
-   * no on-disk checkout (postgres/remote engine) — those phases are skipped
+   * Brain directory (git repo). Required for filesystem phases such as lint,
+   * backlinks, and sync. `null` when the brain has no on-disk checkout
+   * (postgres/remote engine) — those phases are skipped
    * with reason `no_brain_dir` and the DB-only phases still run.
    */
   brainDir: string | null;
@@ -2563,7 +2563,7 @@ async function runCycleUnscoped(
           summary: 'no database connected',
           details: { reason: 'no_database' },
         });
-      } else if (brainDir === null) {
+      } else if (brainDir === null && !opts.directPhases) {
         phaseResults.push(skipNoBrainDir('patterns'));
       } else {
         progress.start('cycle.patterns');
