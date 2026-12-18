@@ -3113,7 +3113,7 @@ for (const backend of testBackends()) {
           "INSERT INTO owner_only_marks (table_name, row_id) VALUES ('facts', $1) ON CONFLICT DO NOTHING",
           [Number(ooLineageOwnFact.id)],
         );
-        await engine.insertFactWithdrawal('default', 'private', 'P23_OWNER_ONLY_LINEAGE_OWN_MEMBER_WD', 'memory/members/alice-example');
+        await engine.insertFactWithdrawal('default', 'private', 'P23_OWNER_ONLY_LINEAGE_OWN_MEMBER_WD', 'memory/members/alice-example', new Date().toISOString());
         await withEngineScope(engine, async () => {
           const ownerWd = await engine.readMemberPageWithdrawal({
             sourceId: 'default',
