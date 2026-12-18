@@ -34,7 +34,7 @@ import { storedEdge, worldLinkContexts } from '../eligibility/fence-overlay.ts';
 import { projectionEligibleSql } from '../eligibility/sql.ts';
 import { loadRelationshipNotes, relationshipNoteKey } from '../link-relationship-notes.ts';
 import { normalizeAlias } from '../search/alias-normalize.ts';
-import { isIdentityEntity, slugify } from '../entities/resolve.ts';
+import { followRetirement, isIdentityEntity, isRetiredPageFrontmatter, slugify } from '../entities/resolve.ts';
 import { lookupReadFailed, nameVariantsEnabled, readPossibleDuplicates, resolveNameVariant, type PossibleDuplicate } from './entity-variants.ts';
 import { readTextMentions, type TextMentions } from './entity-text-mentions.ts';
 import type { NameMatchKind } from '../entities/name-variants.ts';
@@ -450,12 +450,14 @@ export async function selectEntityCandidates(
     return { kind: 'miss', suggestions: suggestions.slice(0, SUGGESTION_CAP), ...ambiguous };
   }
 
+  // #6898: a retired page hands the card to the live page it names, as recall and remember resolve it.
+  const winner = await retiredHandover(engine, sourceId, candidates[0].row, privatePredicate, scope.excludePrivate, opts) ?? candidates[0].row;
   // Large pages: the hit carries a bounded, withdrawal-overlaid body prefix (its summary and lead read only that).
-  const [row] = await overlaidBoundedRows(engine, [candidates[0].row]);
+  const [row] = await overlaidBoundedRows(engine, [winner]);
   return {
     kind: 'hit',
     row,
-    runnersUp: candidates.slice(1, 1 + SUGGESTION_CAP).map(c => ({
+    runnersUp: candidates.filter(c => c.slug !== winner.slug).slice(0, SUGGESTION_CAP).map(c => ({
       slug: c.slug,
       title: c.row.title ?? c.slug,
       // A page that resolved through the precision arms exists by definition.
@@ -463,6 +465,23 @@ export async function selectEntityCandidates(
       source_id: sourceId,
     })),
   };
+}
+
+/**
+ * #6898: the live page a retired precision hit hands over to (`superseded_by`, else `merged_into`, followed by
+ * followRetirement), read with the card's columns. Null when the hit is not retired or the redirect cannot be followed
+ * (no target, a missing, unreadable or quarantined page, a cycle): the card then shows the retired page itself.
+ */
+async function retiredHandover(engine: BrainEngine, sourceId: string, hit: CardPageRow, privatePredicate: string, excludePrivate: boolean,
+  opts: { omitQuarantined?: boolean; degraded?: DegradedStageEntry[] }): Promise<CardPageRow | null> {
+  if (!isRetiredPageFrontmatter(hit.frontmatter)) return null;
+  const live = await followRetirement(engine, sourceId, hit.slug, excludePrivate ? 'caller' : 'none')
+    .catch(err => { lookupReadFailed(err, opts.degraded); return null; });
+  if (!live || live.slug === hit.slug) return null;
+  const [target] = await engine.executeRaw<CardPageRow>(
+    `SELECT ${CARD_ROW_COLUMNS} FROM pages WHERE deleted_at IS NULL AND source_id = $1 AND slug = $2${privatePredicate}`,
+    [sourceId, live.slug]).catch(err => { rethrowCapabilityRefusal(err); lookupReadFailed(err, opts.degraded); return [] as CardPageRow[]; });
+  return target && !(opts.omitQuarantined && isQuarantined(target.frontmatter)) ? target : null;
 }
 
 /**
