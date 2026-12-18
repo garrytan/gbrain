@@ -38,6 +38,7 @@ import { applyRedaction, planRedaction } from '../secret-scan.ts';
 import { sanitizeForJsonb } from '../batch-rows.ts';
 import type { TranscriptMessage } from './types.ts';
 import { utcTimestamp } from './types.ts';
+import { extractExplicitVoiceIdentity } from '../voice-ref/identity.ts';
 import type { ArchiveChannel } from './archive-day.ts';
 import { extractOpenClawCronJobRaw } from './agent-noise-scrubber.ts';
 import { conversationHash8 } from './archive-day.ts';
@@ -333,7 +334,11 @@ async function readHistory(transport: GatewayTransport, budget: HistoryBudget, s
       const text = messageText(m.content);
       const timestamp = messageTimestamp(m.timestamp);
       if (!text || !timestamp) continue;
-      messages.push({ role: m.role, timestamp, text });
+      const voice = extractExplicitVoiceIdentity(m);
+      const voiceFields = voice.status === 'ok'
+        ? { voiceRef: voice.value.voiceRef, ...(voice.value.originatingEvent ? { originatingEvent: voice.value.originatingEvent } : {}) }
+        : {};
+      messages.push({ role: m.role, timestamp, text, ...voiceFields });
     }
   }
   const sessionId = pages.map(p => p.sessionId).find((v): v is string => typeof v === 'string');

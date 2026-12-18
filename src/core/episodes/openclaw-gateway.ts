@@ -5,6 +5,7 @@ import {
   type GatewayCallOptions,
   type GatewayTransport,
 } from '../transcripts/openclaw-gateway.ts';
+import { extractExplicitVoiceIdentity } from '../voice-ref/identity.ts';
 import { eventBase, opaqueId } from './identity.ts';
 import type { EpisodeEvent, EpisodeKind, EpisodeRead, EpisodeSlice, EpisodeStatus } from './types.ts';
 import {
@@ -676,6 +677,12 @@ function mapAuditEventRecord(
   const mapped = mapAuditStatus(eventType, statusRaw);
   const ev = eventBase(req, mapped.kind, 'oc-gw:audit:' + eventId);
   ev.seq = seq;
+  const auditVoice = extractExplicitVoiceIdentity(rec);
+  if (auditVoice.status === 'ok') ev.voice_ref = auditVoice.value.voiceRef;
+  else if (auditVoice.status === 'conflict') {
+    addGap(gaps, 'conflicting_voice_ref');
+    pushUnknown(ev, 'voice_ref');
+  }
   ev.occurred_at = occurredIso;
   ev.status = mapped.status;
   if (mapped.toolExitOk !== undefined) ev.tool_exit_ok = mapped.toolExitOk;
@@ -919,6 +926,11 @@ function mapHistoryMessageEvents(
     return [];
   }
 
+  const histVoice = extractExplicitVoiceIdentity(msg);
+  const attachHistVoice = (ev: EpisodeEvent) => {
+    if (histVoice.status === 'ok') ev.voice_ref = histVoice.value.voiceRef;
+    else if (histVoice.status === 'conflict') pushUnknown(ev, 'voice_ref');
+  };
   const role = nonEmptyString(msg.role);
   if (role === 'system' && oc?.kind === 'reset') {
     const ev = eventBase(req, 'restart', 'oc-gw:hist:' + rootKeyHash + ':' + msgId + ':reset');
@@ -978,6 +990,7 @@ function mapHistoryMessageEvents(
     }
     pushUnknown(ev, 'args');
     ev.runtime = 'openclaw';
+    attachHistVoice(ev);
     events.push(ev);
     unmappedFlags.push(unmapped);
   }

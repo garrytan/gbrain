@@ -18,6 +18,7 @@ import type {
   TranscriptMessage,
 } from './types.ts';
 import { TRANSCRIPT_JSONL_HARD_CAP, utcTimestamp } from './types.ts';
+import { extractExplicitVoiceIdentity } from '../voice-ref/identity.ts';
 
 export const OPENCLAW_SPEC_TARGET: HostSpecTarget = {
   id: 'openclaw-session-2026-08',
@@ -151,7 +152,11 @@ export function mapOpenclawLine(entry: unknown): OpenclawLineResult {
   text = text.trim();
   if (!text) return toolCalls.length > 0 ? { kind: 'skip', toolCalls } : { kind: 'skip' };
   const timestamp = utcTimestamp(typeof m.timestamp === 'string' && m.timestamp ? m.timestamp : e.timestamp);
-  return { kind: 'message', message: { role, timestamp, text }, ...(toolCalls.length > 0 ? { toolCalls } : {}) };
+  const voice = extractExplicitVoiceIdentity(m, e);
+  const voiceFields = voice.status === 'ok'
+    ? { voiceRef: voice.value.voiceRef, ...(voice.value.originatingEvent ? { originatingEvent: voice.value.originatingEvent } : {}) }
+    : {};
+  return { kind: 'message', message: { role, timestamp, text, ...voiceFields }, ...(toolCalls.length > 0 ? { toolCalls } : {}) };
 }
 
 export const openclawAdapter: TranscriptAdapter = {

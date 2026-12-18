@@ -61,6 +61,7 @@ const SAME_ID_COMPARE_KEYS: readonly (keyof EpisodeObservation)[] = [
   'domain',
   'subject',
   'counterexample',
+  'voice_ref',
   'cited_event_ids',
   'unknown_fields',
   'redacted',
@@ -90,6 +91,7 @@ const CROSS_PRODUCER_CONFLICT_KEYS: readonly (keyof EpisodeObservation)[] = [
   'domain',
   'subject',
   'counterexample',
+  'voice_ref',
 ];
 
 export function compareCodeUnit(a: string, b: string): number {

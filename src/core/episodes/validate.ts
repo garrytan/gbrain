@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { isVoiceRef } from '../voice-ref/identity.ts';
 import type { EpisodeInput, EpisodeObservation, EpisodePolicy, EpisodeRead, EpisodeScope } from './types.ts';
 
 export function failure(code: string): Error & { code: string } {
@@ -47,7 +48,7 @@ const handles = 'parent_event_id parent_run_id session_id turn_id task_id worker
 const terms = 'tool skill_id error_code model runtime test_id variant objective hypothesis alternative setup control variable unit reason applicability domain subject'.split(' ');
 const numerical = ['duration_ms', 'attempt', 'measurement', 'pr_number'];
 const hashes = ['revision', 'artifact_hash', 'before_commit', 'after_commit'];
-const optional = [...handles, ...terms, ...numerical, ...hashes, 'tool_exit_ok', 'task_verified_ok', 'args', 'result', 'stage', 'verdict', 'valid_until'];
+const optional = [...handles, ...terms, ...numerical, ...hashes, 'tool_exit_ok', 'task_verified_ok', 'args', 'result', 'stage', 'verdict', 'valid_until', 'voice_ref'];
 const known = new Set([...optional, ...'schema_version source_id tenant project room event_id producer_stream seq occurred_at kind status provenance run_id cited_event_ids unknown_fields'.split(' ')]);
 
 export function parsePolicy(value: unknown): EpisodePolicy {
@@ -145,6 +146,7 @@ export function sanitizeEvent(value: unknown, req: EpisodeRead): Omit<EpisodeObs
     else if (k === 'stage') safe = ['suggested', 'read', 'applied'].includes(v as string) && (v !== 'applied' || !!(row.revision && row.step_id && row.skill_id));
     else if (k === 'verdict') safe = ['supports', 'contradicts', 'unknown'].includes(v as string);
     else if (k === 'valid_until') safe = timestamp(v);
+    else if (k === 'voice_ref') safe = isVoiceRef(v);
     else safe = typeof v === 'boolean';
     if (safe) row[k] = v;
     else {

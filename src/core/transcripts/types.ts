@@ -22,6 +22,7 @@
 
 import { createHash } from 'crypto';
 import type { SpeakerOwnerBasis } from '../identity/speaker-owner.ts';
+import type { VoiceOriginatingEvent } from '../voice-ref/identity.ts';
 import type { HostSpecTarget } from '../bootstrap/host-specs.ts';
 import { slugifySegment } from '../sync.ts';
 
@@ -42,6 +43,10 @@ export interface TranscriptMessage {
   /** ISO 8601 UTC, from the SOURCE. Adapters never invent timestamps. */
   timestamp: string;
   text: string;
+  /** Exact platform-verified originating event identity when explicitly supplied by the source (never inferred). */
+  originatingEvent?: VoiceOriginatingEvent;
+  /** Canonical opaque voice reference (`voice:v1:<sha256>`) derived strictly from originatingEvent or explicitly supplied. */
+  voiceRef?: string;
 }
 
 export interface TranscriptSessionMeta {
