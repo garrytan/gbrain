@@ -60,6 +60,35 @@ export function indexSlugPath(index: Map<string, string>, slug: string, relPath:
 /** What link extraction reads a page type through: a whole-tree map (full `gbrain extract`) or the sync hook's endpoint lookup. */
 export type PageTypeLookup = Pick<ReadonlyMap<string, string>, 'get'>;
 
+/** Every walked file's page type by slug, the last walked file winning a slug collision. */
+export function loadFsPageTypes(files: ReadonlyArray<{ path: string; relPath: string }>, pack: LinkExtractionPack | null): Map<string, string> {
+  const types = new Map<string, string>();
+  const activePack = pack?.page_types ? { page_types: pack.page_types } : undefined;
+  for (const file of files) {
+    try { types.set(pathToSlug(file.relPath), parseMarkdown(readFileSync(file.path, 'utf-8'), file.relPath, { activePack }).type); }
+    catch { types.set(pathToSlug(file.relPath), 'unknown'); }
+  }
+  return types;
+}
+
+/**
+ * The page types `loadFsPageTypes` gives, parsed when extraction first asks for a slug instead of for every walked
+ * file up front: the dream cycle's incremental pass reads the files its changed pages link to.
+ */
+export function lazyFsPageTypes(files: ReadonlyArray<{ path: string; relPath: string }>, pack: LinkExtractionPack | null): PageTypeLookup {
+  const activePack = pack?.page_types ? { page_types: pack.page_types } : undefined;
+  const lastWalked = new Map(files.map(file => [pathToSlug(file.relPath), file]));
+  const types = new Map<string, string>();
+  return { get: (slug) => {
+    const file = types.has(slug) ? undefined : lastWalked.get(slug);
+    if (file) {
+      try { types.set(slug, parseMarkdown(readFileSync(file.path, 'utf-8'), file.relPath, { activePack }).type); }
+      catch { types.set(slug, 'unknown'); }
+    }
+    return types.get(slug);
+  } };
+}
+
 /**
  * GBRA-133 2b.1: the sync hook's page types, parsed from the files of the link endpoints its pages actually look up
  * instead of from every file in the tree (`loadFsPageTypes`, which full `gbrain extract` keeps). `pass` runs the

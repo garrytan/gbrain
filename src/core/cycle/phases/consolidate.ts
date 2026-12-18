@@ -172,8 +172,12 @@ export function parseClusterThreshold(value: string): number {
   return n;
 }
 
-/** GST-359 C2: `facts` without those on a page that names readers (a member page): they never become a take on the entity page. */
-async function withoutReadersSourced(engine: BrainEngine, facts: FactRow[]): Promise<FactRow[]> {
+/**
+ * GST-359 C2: `facts` without those on a page that names readers (a member page): they never become a take on the entity
+ * page. The bucket scan counted them (`restricted`), so a bucket with none and nothing to cluster is not asked again.
+ */
+async function withoutReadersSourced(engine: BrainEngine, restrictedAtScan: number, facts: FactRow[]): Promise<FactRow[]> {
+  if (restrictedAtScan === 0 && facts.filter(hasCurrentEmbedding).length < 2) return facts;
   const rows = await engine.executeRaw<{ id: number }>(`SELECT id FROM facts WHERE id = ANY($1::bigint[]) AND ${readersSourcedFactSql('facts')}`, [facts.map(f => f.id)]);
   const restricted = new Set(rows.map(row => Number(row.id)));
   return facts.filter(f => !restricted.has(f.id));
@@ -224,13 +228,15 @@ export async function runPhaseConsolidate(
 
   // Pull every (source_id, entity_slug) bucket of unconsolidated facts whose entity is a live page (a take needs one, and
   // GBRA-574: an unbacked name key has none, so its bucket is never read). Uses the partial idx_facts_unconsolidated index.
-  let buckets: Array<{ source_id: string; entity_slug: string; count: number }>;
+  let buckets: Array<{ source_id: string; entity_slug: string; count: number; restricted: number; holds_tie: boolean }>;
   try {
     buckets = await engine.executeRaw<{
-      source_id: string; entity_slug: string; count: number;
+      source_id: string; entity_slug: string; count: number; restricted: number; holds_tie: boolean;
     }>(`
-      SELECT source_id, entity_slug, COUNT(*)::int AS count
-      FROM facts
+      SELECT source_id, entity_slug, COUNT(*) FILTER (WHERE NOT readers)::int AS count, COUNT(*) FILTER (WHERE readers)::int AS restricted,
+        EXISTS (SELECT 1 FROM derived_generations held WHERE held.source_id = bucket_facts.source_id AND held.kind = 'consolidation' AND held.state = 'held'
+          AND held.held_reason = 'tie' AND starts_with(held.owner_key, 'entity:' || bucket_facts.entity_slug || ':cluster:')) AS holds_tie
+      FROM (SELECT source_id, entity_slug, ${readersSourcedFactSql('facts')} AS readers FROM facts
       WHERE consolidated_at IS NULL
         AND expired_at IS NULL
         AND (valid_until IS NULL OR valid_until > now())
@@ -238,9 +244,9 @@ export async function runPhaseConsolidate(
         AND EXISTS (SELECT 1 FROM pages bucket_page WHERE bucket_page.source_id = facts.source_id AND bucket_page.slug = facts.entity_slug AND bucket_page.deleted_at IS NULL)
         AND (attributed_to IS NULL OR attributed_to = 'user')
         AND ($2::boolean=false OR visibility='world')
-        AND ($1::text IS NULL OR source_id=$1) AND NOT ${readersSourcedFactSql('facts')}
+        AND ($1::text IS NULL OR source_id=$1)) bucket_facts
       GROUP BY source_id, entity_slug
-      HAVING COUNT(*) >= $3
+      HAVING COUNT(*) FILTER (WHERE NOT readers) >= $3
     `, [opts.sourceId ?? null, managed, minPerBucket]);
   } catch (err) {
     return {
@@ -287,7 +293,7 @@ export async function runPhaseConsolidate(
       });
       // Takes here are the user's own (holder 'self'): a claim the assistant or
       // a named third party asserted is never promoted into one.
-      const unconsolidated = (await withoutReadersSourced(engine, candidates)).filter(f => (!managed || f.visibility === 'world') && (!f.attributed_to || f.attributed_to === 'user'));
+      const unconsolidated = await withoutReadersSourced(engine, b.restricted, candidates.filter(f => (!managed || f.visibility === 'world') && (!f.attributed_to || f.attributed_to === 'user')));
       if (unconsolidated.length < minPerBucket) {
         bucketsSkipped += 1;
         continue;
@@ -301,12 +307,11 @@ export async function runPhaseConsolidate(
       }
 
       bucketsProcessed += 1;
-      const claims = await loadClaimShapes(engine, unconsolidated.map(f => f.id));
-      // #5575 ENG-3: a take's tier is the least trusted fact in its cluster, so
-      // external facts cluster apart from owner facts and their takes are external.
-      const taint = new Map((await readTaintInputs(engine, unconsolidated.map(f => ({ table: 'facts' as const, id: f.id })))).map(i => [Number(i.id), i]));
-      const clusters = [false, true].flatMap(external =>
-        clusterFacts(unconsolidated.filter(f => isExternalTier(taint.get(f.id)!.tier) === external), threshold, claims, vetoTracker.clusterOpts));
+      const { claims, taint, clusters } = await clusterBucket(engine, unconsolidated, threshold, vetoTracker.clusterOpts);
+      const recordsTies = !dryRun && !maintenance;
+      if (recordsTies && b.holds_tie) await clearConsolidationTies(engine, b.source_id, b.entity_slug);
+      // A take needs two facts in one cluster: without that, the entity page and its takes are not read.
+      if (!clusters.some(cluster => cluster.length >= 2)) { run.succeed(); continue; }
 
       // Resolve entity_slug → page_id. If page missing in this source, skip.
       const pageRows = await engine.executeRaw<{ id: number }>(
@@ -322,8 +327,6 @@ export async function runPhaseConsolidate(
         [pageId],
       );
       let nextRowNum = (rowMaxRows[0]?.max ?? 0) + 1;
-      const recordsTies = !dryRun && !maintenance;
-      if (recordsTies) await clearConsolidationTies(engine, b.source_id, b.entity_slug);
 
       for (const cluster of clusters) {
         if (cluster.length < 2) continue;
@@ -495,6 +498,23 @@ export async function runPhaseConsolidate(
 }
 
 /**
+ * One bucket's clusters, with the claim shapes and trust they were formed under. Only facts with a current embedding
+ * can share a cluster, so a bucket with fewer than two reads nothing and has none.
+ */
+async function clusterBucket(engine: BrainEngine, facts: FactRow[], threshold: number, opts: ClusterFactsOptions) {
+  if (facts.filter(hasCurrentEmbedding).length < 2) return { claims: new Map<number, ClaimShape>(), taint: new Map<number, TaintInput>(), clusters: [] as FactRow[][] };
+  const claims = await loadClaimShapes(engine, facts.map(f => f.id));
+  // #5575 ENG-3: a take's tier is the least trusted fact in its cluster, so
+  // external facts cluster apart from owner facts and their takes are external.
+  const taint = new Map((await readTaintInputs(engine, facts.map(f => ({ table: 'facts' as const, id: f.id })))).map(i => [Number(i.id), i]));
+  const clusters = [false, true].flatMap(external => clusterFacts(facts.filter(f => isExternalTier(taint.get(f.id)!.tier) === external), threshold, claims, opts));
+  return { claims, taint, clusters };
+}
+
+const hasCurrentEmbedding = (f: FactRow): boolean =>
+  !!f.embedding && !!f.embedding_model && f.embedded_text_hash === createHash('md5').update(f.fact).digest('hex');
+
+/**
  * #5575 write gate on one new unmanaged take, assessed at its cluster's
  * derived tier (the gate never assesses operator_curated or above). A hold is
  * recorded here, in an attributed transaction at that tier; the caller
@@ -652,14 +672,14 @@ export function clusterFacts(
   const clusters: FactRow[][] = [];
   const vetoMode = opts.dedupVetoMode ?? 'on';
   for (const f of sorted) {
-    if (!f.embedding || !f.embedding_model || f.embedded_text_hash !== createHash('md5').update(f.fact).digest('hex')) {
+    if (!hasCurrentEmbedding(f)) {
       clusters.push([f]);
       continue;
     }
     let placed = false;
     for (const c of clusters) {
       const head = c[0];
-      if (!head.embedding || f.embedding_model !== head.embedding_model
+      if (!head.embedding || f.embedding_model !== head.embedding_model || !f.embedding
         || head.embedded_text_hash !== createHash('md5').update(head.fact).digest('hex')
         || f.embedding.length !== head.embedding.length
         || !claimsCompatible(claims.get(f.id), claims.get(head.id))) continue;

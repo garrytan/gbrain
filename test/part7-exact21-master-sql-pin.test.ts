@@ -58,10 +58,10 @@ test('selectFactsReconcileDrain retains its master statements, predicates and bi
   expect(calls[0]).toEqual({ text: `INSERT INTO page_facts_reconcile AS r (page_id, reconciled_revision, reconciled_at, outcome, attempted_revision, attempted_at)
      SELECT p.id, p.knowledge_revision, now(), 'complete', p.knowledge_revision, now()
        FROM pages p LEFT JOIN page_facts_reconcile r ON r.page_id = p.id
-      WHERE p.source_id = $1 AND p.deleted_at IS NULL AND (r.page_id IS NULL OR r.reconciled_revision IS DISTINCT FROM p.knowledge_revision)
-        AND p.compiled_truth NOT LIKE $2 AND p.timeline NOT LIKE $3
-        AND NOT EXISTS (SELECT 1 FROM facts f
-  WHERE f.source_id = p.source_id AND f.source_markdown_slug = p.slug AND f.row_num IS NOT NULL)
+      WHERE p.source_id = $1 AND p.deleted_at IS NULL
+        AND CASE WHEN (r.page_id IS NULL OR r.reconciled_revision IS DISTINCT FROM p.knowledge_revision) THEN p.compiled_truth NOT LIKE $2 AND p.timeline NOT LIKE $3
+          AND NOT EXISTS (SELECT 1 FROM facts f
+  WHERE f.source_id = p.source_id AND f.source_markdown_slug = p.slug AND f.row_num IS NOT NULL) ELSE false END
       ORDER BY p.id
       LIMIT $4
      ON CONFLICT (page_id) DO UPDATE SET
