@@ -5137,5 +5137,121 @@ mod tests {
                 })
                 .unwrap());
         }
+
+        // (15) Pass 24: fact_hidden_by_rederive resolves source_id:slug derivation_inputs,
+        //      count_legacy_facts_pending excludes active withdrawn facts,
+        //      and list_readers_sourced_fact_ids flags plain entityless facts
+        put_in("default", "notes/nr-p24-rust", json!({ "visibility": "world" }));
+        let nr_p24_page_id = {
+            let r = store.read().unwrap();
+            read_page(&*r, "default", "notes/nr-p24-rust").unwrap().unwrap().id
+        };
+        store
+            .mark_needs_rederive(&crate::generations::needs_rederive::MarkRederiveArgs {
+                table: "pages".into(),
+                ids: vec![nr_p24_page_id.to_string()],
+                source_id: Some("default".into()),
+                request_id: None,
+                reason: "test_p24".into(),
+                hidden_now: vec![],
+            })
+            .unwrap();
+        let nr_slug_fact_id = store
+            .insert_facts(
+                &serde_json::from_value(json!({
+                    "sourceId": "default",
+                    "rows": [{
+                        "entity_slug": "people/plain-p13",
+                        "source_markdown_slug": "people/plain-p13",
+                        "fact": "RUST_P24_SLUG_DI_REDERIVE",
+                        "source": "manual",
+                        "visibility": "world",
+                    }],
+                }))
+                .unwrap(),
+            )
+            .unwrap()["ids"][0]
+            .as_i64()
+            .unwrap();
+        store
+            .record_derivation_inputs(
+                &serde_json::from_value(json!({
+                    "derived": { "table": "facts", "id": nr_slug_fact_id.to_string() },
+                    "inputs": [{ "table": "pages", "id": "default:notes/nr-p24-rust" }],
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+        {
+            let r = store.read().unwrap();
+            let nr_row = crate::facts::read_fact(&*r, nr_slug_fact_id as u64).unwrap().unwrap();
+            assert!(crate::facts::hidden_by_rederive(&*r, &nr_row).unwrap());
+        }
+        let plain_entityless = store
+            .insert_facts(
+                &serde_json::from_value(json!({
+                    "sourceId": "default",
+                    "rows": [{
+                        "entity_slug": null,
+                        "source_markdown_slug": "people/plain-p13",
+                        "fact": "RUST_P24_PLAIN_ENTITYLESS",
+                        "source": "manual",
+                        "visibility": "world",
+                    }],
+                }))
+                .unwrap(),
+            )
+            .unwrap()["ids"][0]
+            .as_i64()
+            .unwrap();
+        assert_eq!(
+            store.list_readers_sourced_fact_ids(&[plain_entityless]).unwrap(),
+            vec![json!({ "id": plain_entityless })]
+        );
+        let src_with_path: crate::sources::SourceInput = serde_json::from_value(json!({
+            "id": "p24-checkout",
+            "local_path": "/tmp/p24-checkout",
+        }))
+        .unwrap();
+        store.upsert_source(&src_with_path).unwrap();
+        put_in("p24-checkout", "people/pending-p24", json!({ "visibility": "world" }));
+        store
+            .insert_facts(
+                &serde_json::from_value(json!({
+                    "sourceId": "p24-checkout",
+                    "rows": [
+                        {
+                            "entity_slug": "people/pending-p24",
+                            "source_markdown_slug": null,
+                            "fact": "RUST_P24_PENDING_CLEAN",
+                            "source": "manual",
+                            "visibility": "world",
+                        },
+                        {
+                            "entity_slug": "people/pending-p24",
+                            "source_markdown_slug": null,
+                            "fact": "RUST_P24_PENDING_WITHDRAWN",
+                            "source": "manual",
+                            "visibility": "world",
+                        },
+                    ],
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+        store
+            .insert_fact_withdrawal(
+                "p24-checkout",
+                "world",
+                "RUST_P24_PENDING_WITHDRAWN",
+                "people/pending-p24",
+                None,
+            )
+            .unwrap();
+        let pending_counts = store.count_legacy_facts_pending("p24-checkout").unwrap();
+        assert_eq!(
+            pending_counts,
+            vec![json!({ "entity_slug": "people/pending-p24", "n": 1 })]
+        );
     }
 }

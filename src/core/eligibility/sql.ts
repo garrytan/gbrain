@@ -12,7 +12,7 @@
  */
 import { QUARANTINE_KEY } from '../quarantine.ts';
 import { rederiveRowIdSql } from '../facts/purge-schema.ts';
-import { DERIVATION_INPUTS_READABLE_SQL, factDerivationInputPagesExistSql, factProvenanceSlugSql, factRenamedOriginPageArmsSql, RENAME_TABLES_READABLE_SQL, tableReadableUnderRlsSql } from '../facts/provenance-slug-sql.ts';
+import { DERIVATION_INPUTS_READABLE_SQL, factDerivationInputPageJoinSql, factDerivationInputPageMatchSql, factDerivationInputPagesExistSql, factProvenanceSlugSql, factRenamedOriginPageArmsSql, RENAME_TABLES_READABLE_SQL, tableReadableUnderRlsSql } from '../facts/provenance-slug-sql.ts';
 import { withdrawalCoversRowSplitSql } from '../facts/withdrawal-schema.ts';
 import { TrustFloorError } from '../engine-errors.ts';
 import { TRUST_TIER_RANK, isTrustTier, tiersAtOrAbove, trustRankSql, type TrustTier } from '../trust/tier.ts';
@@ -51,9 +51,6 @@ const quarantined = (pageAlias: string) => `(COALESCE(${pageAlias}.frontmatter, 
  */
 export const WITHDRAWALS_READABLE_SQL = tableReadableUnderRlsSql('fact_withdrawals', 'elig_fw');
 
-const DI_PAGE_ID_EXPR = (diAlias: string) =>
-  `(CASE WHEN ${diAlias}.input_id ~ '^[0-9]{1,18}$' THEN ${diAlias}.input_id::bigint END)`;
-
 function factWithdrawnArmSql(alias: string): string {
   const split = withdrawalCoversRowSplitSql('elig_fw', alias);
   const pre = withdrawalCoversRowSplitSql('elig_fws', alias);
@@ -82,7 +79,7 @@ function factProvQuarantineSql(alias: string): string {
 function factQuarantineExtraArmsSql(alias: string): string[] {
   const cond = `elig_qp.deleted_at IS NULL AND (elig_qp.frontmatter ? '${QUARANTINE_KEY}')`;
   return [
-    `SELECT 1 FROM derivation_inputs elig_qdi JOIN pages elig_qp ON elig_qp.id = ${DI_PAGE_ID_EXPR('elig_qdi')} WHERE ${factDerivationInputPagesExistSql('elig_qdi_any')} AND elig_qdi.derived_table = 'facts' AND elig_qdi.derived_id = ${alias}.id::text AND elig_qdi.input_table = 'pages' AND ${cond}`,
+    `SELECT 1 ${factDerivationInputPageJoinSql(alias, 'elig_qdi', 'elig_qp')} AND ${factDerivationInputPagesExistSql('elig_qdi_any')} AND ${cond}`,
     ...factRenamedOriginPageArmsSql(alias, 'elig_qp', cond, 'elig_qrn'),
   ];
 }
@@ -102,7 +99,7 @@ function factDeletedArmsSql(alias: string): string[] {
     `SELECT 1 FROM pages elig_dp WHERE ${anyDel} AND elig_dp.source_id = ${alias}.source_id AND elig_dp.slug = ${alias}.source_markdown_slug AND ${cond}`,
     `SELECT 1 FROM pages elig_dp WHERE ${anyDel} AND elig_dp.source_id = ${alias}.source_id AND elig_dp.slug = ${alias}.entity_slug AND ${cond}`,
     `SELECT 1 FROM pages elig_dp WHERE ${anyDel} AND elig_dp.source_id = ${alias}.source_id AND elig_dp.slug = ${prov} AND ${cond}`,
-    `SELECT 1 FROM derivation_inputs elig_ddi JOIN pages elig_dp ON elig_dp.id = ${DI_PAGE_ID_EXPR('elig_ddi')} WHERE ${anyDel} AND ${factDerivationInputPagesExistSql('elig_ddi_any')} AND elig_ddi.derived_table = 'facts' AND elig_ddi.derived_id = ${alias}.id::text AND elig_ddi.input_table = 'pages' AND ${cond}`,
+    `SELECT 1 ${factDerivationInputPageJoinSql(alias, 'elig_ddi', 'elig_dp')} AND ${anyDel} AND ${factDerivationInputPagesExistSql('elig_ddi_any')} AND ${cond}`,
     ...factRenamedOriginPageArmsSql(alias, 'elig_dp', cond, 'elig_drn', anyDel),
   ];
 }
@@ -163,7 +160,7 @@ function factRederiveArmsSql(alias: string): string[] {
     pageArm(`${alias}.source_markdown_slug`),
     pageArm(`${alias}.entity_slug`),
     pageArm(prov),
-    `SELECT 1 FROM derivation_inputs elig_nrdi JOIN needs_rederive elig_nr ON elig_nr.derived_table = 'pages' AND elig_nr.derived_id = elig_nrdi.input_id WHERE ${anyNrPage} AND ${factDerivationInputPagesExistSql('elig_nrdi_any')} AND elig_nrdi.derived_table = 'facts' AND elig_nrdi.derived_id = ${alias}.id::text AND elig_nrdi.input_table = 'pages'`,
+    `SELECT 1 FROM derivation_inputs elig_nrdi LEFT JOIN pages elig_nrp ON ${factDerivationInputPageMatchSql('elig_nrdi', 'elig_nrp')} JOIN needs_rederive elig_nr ON elig_nr.derived_table = 'pages' AND elig_nr.derived_id = COALESCE(elig_nrp.id::text, elig_nrdi.input_id) WHERE ${anyNrPage} AND ${factDerivationInputPagesExistSql('elig_nrdi_any')} AND elig_nrdi.derived_table = 'facts' AND elig_nrdi.derived_id = ${alias}.id::text AND elig_nrdi.input_table = 'pages'`,
     `SELECT 1 FROM slug_aliases elig_nra JOIN pages elig_nrp ON elig_nrp.source_id = elig_nra.source_id AND elig_nrp.slug = elig_nra.canonical_slug JOIN needs_rederive elig_nr ON elig_nr.derived_table = 'pages' AND elig_nr.derived_id = elig_nrp.id::text AND elig_nrp.id = ${rederiveRowIdSql('elig_nr')} WHERE ${anyNrPage} AND EXISTS (SELECT 1 FROM slug_aliases elig_nra_any LIMIT 1) AND elig_nra.source_id = ${alias}.source_id AND elig_nra.alias_slug = ${prov}`,
     `SELECT 1 FROM slug_rename_history elig_nrh JOIN pages elig_nrp ON elig_nrp.source_id = elig_nrh.source_id AND elig_nrp.slug = elig_nrh.new_slug JOIN needs_rederive elig_nr ON elig_nr.derived_table = 'pages' AND elig_nr.derived_id = elig_nrp.id::text AND elig_nrp.id = ${rederiveRowIdSql('elig_nr')} WHERE ${anyNrPage} AND EXISTS (SELECT 1 FROM slug_rename_history elig_nrh_any LIMIT 1) AND elig_nrh.source_id = ${alias}.source_id AND elig_nrh.old_slug = ${prov}`,
   ];

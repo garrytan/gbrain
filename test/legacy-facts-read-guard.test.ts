@@ -17,6 +17,7 @@ import { listUnattributedFacts } from '../src/core/review-lists.ts';
 import { factOriginAllowedOnTargetSql, factReadsToReadersOfSql, ownMemberFactIds, readersSourcedFactSql, remoteEntityFloorSql } from '../src/core/access/member-facts.ts';
 import { ownerOnlyPageSql } from '../src/core/access/owner-only.ts';
 import { quarantinedProvenanceFilterFragment } from '../src/core/quarantine.ts';
+import { projectionEligibleSql } from '../src/core/eligibility/sql.ts';
 import { evaluateAnswer, FACT_HASH_SQL } from '../src/core/questions/freshness.ts';
 import { legacyFactsReadGuardCheck, countLegacyGuardedFacts } from '../src/commands/doctor/checks/legacy-facts-read-guard.ts';
 import { similarActiveAfterForget } from '../src/core/facts/similar-active.ts';
@@ -3138,6 +3139,54 @@ for (const backend of testBackends()) {
           });
           expect(memberWd).toBeNull();
         });
+
+        // (16) Pass 24: source_id:slug derivation_inputs edges pointing to soft-deleted, quarantined, or needs_rederive pages
+        //      are hidden by projectionEligibleSql and counted in doctor suppressed_origin_active
+        const delP24 = await engine.putPage('notes/del-p24', {
+          title: 'Deleted P24',
+          type: 'note',
+          compiled_truth: 'Soft-deleted source_id:slug origin.',
+          timeline: '',
+          frontmatter: { visibility: 'world' },
+        }, { sourceId: 'default' });
+        await engine.softDeletePage('notes/del-p24', 'default');
+        await engine.putPage('notes/quar-p24', {
+          title: 'Quarantined P24',
+          type: 'note',
+          compiled_truth: 'Quarantined source_id:slug origin.',
+          timeline: '',
+          frontmatter: { visibility: 'world', quarantine: { reason: 'test', at: '2026-01-01T00:00:00Z' } },
+        }, { sourceId: 'default' });
+        const nrP24 = await engine.putPage('notes/nr-p24', {
+          title: 'Rederive P24',
+          type: 'note',
+          compiled_truth: 'Needs-rederive source_id:slug origin.',
+          timeline: '',
+          frontmatter: { visibility: 'world' },
+        }, { sourceId: 'default' });
+        await engine.executeRaw(
+          "INSERT INTO needs_rederive (derived_table, derived_id, reason) VALUES ('pages', $1, 'test_p24') ON CONFLICT DO NOTHING",
+          [String(Number(nrP24.id))],
+        );
+        const beforeSupP24 = await countLegacyGuardedFacts(engine, ['default']);
+        const supDelFact = await engine.transaction(tx => withWriteTrust(tx, { tier: 'operator_curated', origin: { channel: 'cli:remember' } }, () =>
+          tx.insertFact({ entity_slug: 'people/plain-p10', fact: 'P24_SLUG_DI_DELETED', source: 'manual', visibility: 'world' }, { source_id: 'default' })));
+        const supQuarFact = await engine.transaction(tx => withWriteTrust(tx, { tier: 'operator_curated', origin: { channel: 'cli:remember' } }, () =>
+          tx.insertFact({ entity_slug: 'people/plain-p10', fact: 'P24_SLUG_DI_QUAR', source: 'manual', visibility: 'world' }, { source_id: 'default' })));
+        const supNrFact = await engine.transaction(tx => withWriteTrust(tx, { tier: 'operator_curated', origin: { channel: 'cli:remember' } }, () =>
+          tx.insertFact({ entity_slug: 'people/plain-p10', fact: 'P24_SLUG_DI_REDERIVE', source: 'manual', visibility: 'world' }, { source_id: 'default' })));
+        expect(Number(delP24.id)).toBeGreaterThan(0);
+        await engine.executeRaw(
+          "INSERT INTO derivation_inputs (derived_table, derived_id, input_table, input_id) VALUES ('facts', $1, 'pages', 'default:notes/del-p24'), ('facts', $2, 'pages', 'default:notes/quar-p24'), ('facts', $3, 'pages', 'default:notes/nr-p24')",
+          [String(Number(supDelFact.id)), String(Number(supQuarFact.id)), String(Number(supNrFact.id))],
+        );
+        const p24Elig = await engine.executeRaw<{ id: number }>(
+          `SELECT id FROM facts WHERE id = ANY($1::bigint[]) AND ${projectionEligibleSql('facts', 'facts', undefined)}`,
+          [[Number(supDelFact.id), Number(supQuarFact.id), Number(supNrFact.id)]],
+        );
+        expect(p24Elig.length).toBe(0);
+        const afterSupP24 = await countLegacyGuardedFacts(engine, ['default']);
+        expect(afterSupP24.suppressed_origin_active).toBe(beforeSupP24.suppressed_origin_active + 3);
       } finally {
         await close();
       }

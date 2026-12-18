@@ -50,6 +50,11 @@ export function factDerivationInputPagesExistSql(alias = 'elig_di_any'): string 
  * on fact alias `f`. Caller supplies the `SELECT 1` prefix and any extra
  * `AND ...` filter on `pageAlias`.
  */
+/** Join predicate matching a `derivation_inputs(input_table='pages')` row to `pages` by numeric id or `source_id:slug`. */
+export function factDerivationInputPageMatchSql(diAlias: string, pageAlias: string): string {
+  return `(${pageAlias}.id = (CASE WHEN ${diAlias}.input_id ~ '^[0-9]{1,18}$' THEN ${diAlias}.input_id::bigint END) OR (NOT (${diAlias}.input_id ~ '^[0-9]{1,18}$') AND strpos(${diAlias}.input_id, ':') > 1 AND strpos(${diAlias}.input_id, ':') < length(${diAlias}.input_id) AND ${pageAlias}.source_id = split_part(${diAlias}.input_id, ':', 1) AND ${pageAlias}.slug = substr(${diAlias}.input_id, strpos(${diAlias}.input_id, ':') + 1)))`;
+}
+
 export function factDerivationInputPageJoinSql(
   factAlias: string,
   diAlias: string,
@@ -57,8 +62,7 @@ export function factDerivationInputPageJoinSql(
   opts?: { leftJoin?: boolean },
 ): string {
   const join = opts?.leftJoin ? 'LEFT JOIN' : 'JOIN';
-  const match = `(${pageAlias}.id = (CASE WHEN ${diAlias}.input_id ~ '^[0-9]{1,18}$' THEN ${diAlias}.input_id::bigint END) OR (NOT (${diAlias}.input_id ~ '^[0-9]{1,18}$') AND strpos(${diAlias}.input_id, ':') > 1 AND strpos(${diAlias}.input_id, ':') < length(${diAlias}.input_id) AND ${pageAlias}.source_id = split_part(${diAlias}.input_id, ':', 1) AND ${pageAlias}.slug = substr(${diAlias}.input_id, strpos(${diAlias}.input_id, ':') + 1)))`;
-  return `FROM derivation_inputs ${diAlias} ${join} pages ${pageAlias} ON ${match} WHERE ${diAlias}.derived_table = 'facts' AND ${diAlias}.derived_id = ${factAlias}.id::text AND ${diAlias}.input_table = 'pages'`;
+  return `FROM derivation_inputs ${diAlias} ${join} pages ${pageAlias} ON ${factDerivationInputPageMatchSql(diAlias, pageAlias)} WHERE ${diAlias}.derived_table = 'facts' AND ${diAlias}.derived_id = ${factAlias}.id::text AND ${diAlias}.input_table = 'pages'`;
 }
 
 /**

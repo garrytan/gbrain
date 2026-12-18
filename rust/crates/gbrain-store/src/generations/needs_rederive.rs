@@ -103,6 +103,11 @@ pub(crate) fn fact_hidden_by_rederive(read: &dyn KvRead, row: &FactRecord) -> Re
             return Ok(true);
         }
     }
+    for page in crate::facts::privacy::fact_derivation_input_pages(read, row.id)? {
+        if page_marked(read, page.id)? {
+            return Ok(true);
+        }
+    }
     Ok(false)
 }
 
