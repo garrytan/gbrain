@@ -611,6 +611,7 @@ and warns about:
 - an exhausted daily budget;
 - a pinned model the provider no longer serves;
 - every `force_on` bypass and every uncalibrated threshold override;
+- review proposals stuck in `accepting` past 5 minutes (even when all slots are off);
 - egress refusals in the last 24 hours (a note, not a warning).
 
 ## Receipts
