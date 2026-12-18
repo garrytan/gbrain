@@ -1427,7 +1427,7 @@ export async function runExtractConversationFactsCore(
       }
     }
   } catch (err) {
-    if (!signal?.aborted) await flushManagedBatch(state, { afterError: true }); // spent model work still publishes
+    await flushManagedBatch(state, { afterError: true }); // spent model work still publishes
     if (err instanceof BudgetExhausted) {
       Object.assign(result, { budget_exhausted: true, budget_reason: err.reason, budget_model: err.modelId });
       if (err.pricing) result.budget_pricing = err.pricing;

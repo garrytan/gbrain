@@ -42,6 +42,8 @@ import { makeExtractHandler } from '../src/core/minions/handlers/extract.ts';
 import { makeExtractTakesFromPagesHandler } from '../src/core/minions/handlers/extract-takes-from-pages.ts';
 import { makeLoopsExtractHandler } from '../src/core/minions/handlers/loops-extract.ts';
 import { makeChronicleExtractHandler } from '../src/core/minions/handlers/chronicle-extract.ts';
+import { claimChronicleRow, releaseAbortedChronicleClaim } from '../src/core/chronicle/execute.ts';
+import { readChronicleRow, upsertChronicleRow } from '../src/core/chronicle/ledger.ts';
 import { enrichFingerprint, CHECKPOINT_OP as ENRICH_CP_OP } from '../src/commands/enrich.ts';
 import {
   extractConversationFactsFingerprint,
@@ -577,6 +579,30 @@ for (const backend of testBackends()) {
       const retryResult = (await makeChronicleExtractHandler(engine)(retryCtx)) as { status?: string; reason?: string };
       expect(retryResult.reason).not.toBe('queued_for_cycle');
       expect(chatCalls).toBe(2);
+
+      // Lease-fencing negative path: a stale worker aborting after another worker re-claimed
+      // the row with a newer next_attempt_at must NOT clobber the peer's pending lease.
+      const fenceSlug = 'meetings/abort-chronicle-fence';
+      await engine.putPage(fenceSlug, {
+        type: 'meeting',
+        title: 'Lease Fence Check',
+        compiled_truth: '# Lease Fence Check\n\nDate: 2026-05-02\nAlice Example reviewed the launch milestone.',
+        frontmatter: { date: '2026-05-02' },
+      });
+      const snap = await engine.readPageSnapshot(fenceSlug, { sourceId: 'default' });
+      const key = { sourceId: 'default', pageId: Number(snap!.page.id), contentHash: String(snap!.page.content_hash) };
+      await upsertChronicleRow(engine, { ...key, slug: fenceSlug, state: 'pending', reason: null, trigger: 'backfill', nextAttemptAt: null });
+      const staleRow = await readChronicleRow(engine, key);
+      const staleClaim = await claimChronicleRow(engine, staleRow!);
+      expect(staleClaim).not.toBeNull();
+      await engine.executeRaw(
+        `UPDATE chronicle_page_state SET next_attempt_at = now() + interval '30 minutes' WHERE source_id=$1 AND page_id=$2 AND content_hash=$3`,
+        [staleClaim!.source_id, Number(staleClaim!.page_id), staleClaim!.content_hash],
+      );
+      await releaseAbortedChronicleClaim(engine, staleClaim!);
+      const peerAfter = await readChronicleRow(engine, key);
+      expect(peerAfter?.state).toBe('pending');
+      expect(peerAfter?.reason).toBeNull();
     }, 60_000);
 
     test('MinionWorker end-to-end cancel stops embed mid-run without further provider calls or completion', async () => {
