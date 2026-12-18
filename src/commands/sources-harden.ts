@@ -25,6 +25,7 @@ import { existsSync } from 'fs';
 import { join } from 'path';
 import { FAILED_EXIT_CODE } from '../core/exit-codes.ts';
 import { opError, type OperationError } from '../core/ops/contract.ts';
+import { firstPositionalArg, hasExplicitDryRunOrPreviewFlag } from './dry-run-args.ts';
 
 interface SourceRow { id: string; local_path: string | null; config: unknown; }
 
@@ -73,11 +74,10 @@ async function loadSourceRows(engine: BrainEngine, id: string | undefined, all: 
 
 export async function runHarden(engine: BrainEngine, args: string[]): Promise<void> {
   const all = args.includes('--all');
-  const id = all ? undefined : args.find(a => !a.startsWith('--')
-    && a !== flagVal(args, '--pat-file') && a !== flagVal(args, '--branch'));
+  const id = all ? undefined : firstPositionalArg(args, new Set(['--pat-file', '--branch']));
   if (!all && !id) throw hardenUsageError();
   const json = args.includes('--json');
-  const dryRun = args.includes('--dry-run');
+  const dryRun = hasExplicitDryRunOrPreviewFlag(args);
   const installCron = !args.includes('--no-cron');
   const verify = !args.includes('--no-verify');
   const branch = flagVal(args, '--branch');
@@ -123,7 +123,7 @@ export async function runHarden(engine: BrainEngine, args: string[]): Promise<vo
 
   // Fix-path invalidation: hardening changes the backup-coverage answer for
   // every touched repo — drop the cached verdict so the next check re-probes.
-  if (reports.length > 0) invalidateBackupStatus();
+  if (!dryRun && reports.length > 0) invalidateBackupStatus();
 
   // Non-zero exit if any source needs attention, so cron/automation notices.
   // Route through setCliExitVerdict — a raw process.exitCode write is zeroed by
@@ -147,6 +147,7 @@ function renderReport(r: DurabilityReport): void {
 // ── pull (DB-free when --path is given) ─────────────────────────────────────
 
 export async function runPull(engine: BrainEngine | null, args: string[]): Promise<void> {
+  const dryRun = hasExplicitDryRunOrPreviewFlag(args);
   const path = flagVal(args, '--path');
   const branchFlag = flagVal(args, '--branch');
 
@@ -155,7 +156,7 @@ export async function runPull(engine: BrainEngine | null, args: string[]): Promi
   if (path) {
     repoPath = path;
   } else {
-    const id = args.find(a => !a.startsWith('--') && a !== branchFlag);
+    const id = firstPositionalArg(args, new Set(['--path', '--branch']));
     if (!engine || !id) {
       console.error('Usage: gbrain sources pull <id> | --path <dir> [--branch <b>]');
       process.exit(2);
@@ -174,6 +175,10 @@ export async function runPull(engine: BrainEngine | null, args: string[]): Promi
     process.exit(1);
   }
   const branch = branchFlag || detectDefaultBranch(repoPath);
+  if (dryRun) {
+    console.log(`Would pull ${repoPath} (${branch}, strategy ${pullStrategy}). (dry-run; no side effects)`);
+    return;
+  }
   const outcome = divergenceSafePull(repoPath, branch, { strategy: pullStrategy });
   switch (outcome.status) {
     case 'up_to_date': console.log(`up to date (${branch})`); break;
@@ -189,7 +194,8 @@ export async function runPull(engine: BrainEngine | null, args: string[]): Promi
 // ── unharden ────────────────────────────────────────────────────────────────
 
 export async function runUnharden(engine: BrainEngine, args: string[]): Promise<void> {
-  const id = args.find(a => !a.startsWith('--'));
+  const dryRun = hasExplicitDryRunOrPreviewFlag(args);
+  const id = firstPositionalArg(args);
   if (!id) {
     console.error('Usage: gbrain sources unharden <id>');
     process.exit(2);
@@ -202,10 +208,12 @@ export async function runUnharden(engine: BrainEngine, args: string[]): Promise<
   const steps = await unhardenBrainRepo({
     repoPath: rows[0].local_path ?? '',
     sourceId: rows[0].id,
+    dryRun,
     logger: (l) => console.error(l),
   });
   for (const s of steps) {
     const mark = s.status === 'fixed' ? '+' : '·';
     console.log(`  ${mark} ${s.step}: ${s.detail}`);
   }
+  if (dryRun) console.log('(dry-run; no side effects)');
 }
