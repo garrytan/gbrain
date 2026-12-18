@@ -118,3 +118,14 @@ export function finalizeScorecard(raw: ScorecardRowRaw): TakesScorecard {
  * denominator — the user is hedging into the unmeasured bucket.
  */
 export const PARTIAL_RATE_WARNING_THRESHOLD = 0.20;
+
+/**
+ * A scorecard or journal window bound (`since` / `until`) as a day. A take's
+ * `since_date` is a day (YYYY-MM-DD) or a month (YYYY-MM) and the windows
+ * compare text, so a month bound covers its whole month (the 1st to the 31st),
+ * and the statements read a month-precision take at mid-month (`-15`), the day
+ * `takes_list`'s since cutoff and the grade window already give it.
+ */
+export function takeWindowBound(bound: string, edge: 'since' | 'until'): string {
+  return /^\d{4}-\d{2}$/.test(bound) ? `${bound}-${edge === 'since' ? '01' : '31'}` : bound;
+}
