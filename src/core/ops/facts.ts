@@ -927,7 +927,7 @@ const context_pack: Operation = {
         type: c.entity.type,
         ...(c.page_status ? { page_status: c.page_status } : {}),
         summary: c.quarantined && c.summary ? renderTrustedText(c.summary, { trust_tier: 'external_untrusted', origin: 'quarantined' }) : c.summary,
-        open_threads: c.open_threads,
+        open_threads: threadsOf(c), // `since` applies to a card's own threads too, as to open_threads and text
         edges: c.edges,
         backlink_count: c.backlink_count,
         ...(c.relationship_note ? { relationship_note: c.relationship_note } : {}),
