@@ -60,7 +60,7 @@ import { googleTuningConfig } from './google/source-config.ts';
 import { isSyncStrategy, type SyncStrategy } from './sync.ts';
 import { DEFAULT_CALENDAR_ID } from './google/types.ts';
 import { resolveSourceWithTier, type SourceTier } from './source-resolver.ts';
-import { deleteSourceRow } from './source-delete.ts';
+import { deleteSourceObjectsAfter, deleteSourceRow } from './source-delete.ts';
 import { inspectSourceEpisodeEnrollments, type SourceEpisodeEnrollment } from './engine-sql/episode-removal.ts';
 import { episodeEnrolledError, episodeRemedyCommand, withSourceCleanupClaim } from './episodes/removal-guard.ts';
 import { ensureOwnerOnlyMarkTriggersAtRun } from './access/owner-only-marks.ts';
@@ -1017,8 +1017,8 @@ export async function removeSource(
 
   if(await managedPersistenceEnabled(engine)){
     const {runManagedSourceLifecycle}=await import('./persistence/source-lifecycle.ts');
-    const result=await runManagedSourceLifecycle(engine,{operation:'remove',sourceId:opts.id,confirmDestructive:opts.confirmDestructive||opts.yes,
-      dryRun:opts.dryRun,requestId:opts.requestId,expectedIncarnation:opts.expectedIncarnation});
+    const result=await deleteSourceObjectsAfter(engine,opts.id,()=>runManagedSourceLifecycle(engine,{operation:'remove',sourceId:opts.id,confirmDestructive:opts.confirmDestructive||opts.yes,
+      dryRun:opts.dryRun,requestId:opts.requestId,expectedIncarnation:opts.expectedIncarnation}),{keep:opts.keepStorage});
     if(!opts.dryRun)(await import('./persistence/managed-sources.ts')).assertTopologyCommitted(result);
     return {id:opts.id,pages_deleted:Number(result.pages_deleted??0),clone_removed:false,
       clone_path:typeof result.local_path==='string'?result.local_path:typeof result.path==='string'?result.path:null,dryRun:opts.dryRun===true};
