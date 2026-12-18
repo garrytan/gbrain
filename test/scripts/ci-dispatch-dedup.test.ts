@@ -2354,10 +2354,16 @@ describe('PR scope rust-engine dedup (evaluatePrScopeDedup + rust-engine.yml gra
 
     // join mode: completes green and passes post-completion verification -> 0 failed-join penalty
     let tOk = Date.parse('2026-12-18T14:14:00Z');
+    const runsOk: DedupRun[] = [{ ...inFlightRun }];
     const depsOk = makePrScopeDeps({
-      runs: [inFlightRun],
-      onRunById: (_id, call) =>
-        call >= 2 ? { ...inFlightRun, status: 'completed', conclusion: 'success', updated_at: '2026-12-18T14:06:31Z' } : inFlightRun,
+      runs: runsOk,
+      onRunById: (_id, call) => {
+        if (call >= 2) {
+          runsOk[0] = { ...inFlightRun, status: 'completed', conclusion: 'success', updated_at: '2026-12-18T14:06:31Z' };
+          return runsOk[0];
+        }
+        return inFlightRun;
+      },
     });
     const joinOk = await evaluatePrScopeDedup(depsOk, {
       ...baseOpts,
@@ -2665,14 +2671,13 @@ describe('PR scope rust-engine dedup (evaluatePrScopeDedup + rust-engine.yml gra
     expect(joinAtt2.invalidation_reason).toBe('newer_veto_run');
     expect(joinAtt2.reused_linux).toBe(false);
 
-    // (d) Missing sccache in artifact fails closed + CR/LF in image version rejected
+    // (d) Missing sccache in artifact fails closed
     const missingSccache = await evaluatePrScopeDedup(
       makePrScopeDeps({
         artifact: {
           ...makeRustTreeArtifact(RUN_FORECAST_12352, FORECAST_SHA, TREE_4C17),
           workflow_blob_sha: WF_BLOB_492A,
           linux_image_version: '20261214.36.1',
-          macos_image_version: '20261215.0569.1\nreused_linux=true',
         },
       }),
       {
@@ -2693,7 +2698,279 @@ describe('PR scope rust-engine dedup (evaluatePrScopeDedup + rust-engine.yml gra
     expect(missingSccache.decision).toBe('rerun');
     expect(missingSccache.invalidation_reason).toBe('toolchain_env_mismatch');
 
-    // (e) CLI forbids --as-of in active PR modes and requires --head-repo
+    // (e) CR/LF injection in image versions rejected with valid sccache + NaN freshnessHours refused
+    const crlfLinux = await evaluatePrScopeDedup(
+      makePrScopeDeps({
+        artifact: {
+          ...makeRustTreeArtifact(RUN_FORECAST_12352, FORECAST_SHA, TREE_4C17),
+          workflow_blob_sha: WF_BLOB_492A,
+          sccache: 'on',
+          linux_image_version: '20261214.36.1\nreused_linux=true',
+        },
+      }),
+      {
+        repo: REPO,
+        workflow: 'rust-engine.yml',
+        prNumber: 12352,
+        ref: 'fix/example-12352',
+        headRepo: REPO,
+        expectedSha: PR_SHA,
+        expectedBase: BASE_SHA,
+        checkoutTree: TREE_4C17,
+        workflowBlobSha: WF_BLOB_492A,
+        linuxImageVersion: '20261214.36.1',
+        prDedupMode: 'skip-only',
+        nowMs: Date.parse('2026-12-18T14:20:00Z'),
+      },
+    );
+    expect(crlfLinux.decision).toBe('rerun');
+    expect(crlfLinux.invalidation_reason).toBe('runner_image_mismatch');
+
+    const crlfMacos = await evaluatePrScopeDedup(
+      makePrScopeDeps({
+        artifact: {
+          ...makeRustTreeArtifact(RUN_FORECAST_12352, FORECAST_SHA, TREE_4C17),
+          workflow_blob_sha: WF_BLOB_492A,
+          sccache: 'on',
+          linux_image_version: '20261214.36.1',
+          macos_image_version: '20261215.0569.1\nreused_macos=true',
+        },
+      }),
+      {
+        repo: REPO,
+        workflow: 'rust-engine.yml',
+        prNumber: 12352,
+        ref: 'fix/example-12352',
+        headRepo: REPO,
+        expectedSha: PR_SHA,
+        expectedBase: BASE_SHA,
+        checkoutTree: TREE_4C17,
+        workflowBlobSha: WF_BLOB_492A,
+        linuxImageVersion: '20261214.36.1',
+        macosImageVersion: '20261215.0569.1',
+        prDedupMode: 'skip-only',
+        nowMs: Date.parse('2026-12-18T14:20:00Z'),
+      },
+    );
+    expect(crlfMacos.reused_linux).toBe(true);
+    expect(crlfMacos.reused_macos).toBe(false);
+    expect(crlfMacos.source_macos_image_version).toBeNull();
+
+    const nanFreshness = await evaluatePrScopeDedup(makePrScopeDeps(), {
+      repo: REPO,
+      workflow: 'rust-engine.yml',
+      prNumber: 12352,
+      ref: 'fix/example-12352',
+      headRepo: REPO,
+      expectedSha: PR_SHA,
+      expectedBase: BASE_SHA,
+      checkoutTree: TREE_4C17,
+      workflowBlobSha: WF_BLOB_492A,
+      linuxImageVersion: '20261214.36.1',
+      prDedupMode: 'skip-only',
+      freshnessHours: Number.NaN,
+      nowMs: Date.parse('2026-12-18T14:20:00Z'),
+    });
+    expect(nanFreshness.refused).toBe(true);
+    expect(nanFreshness.coordination_outcome).toBe('refused');
+
+    // (f) Post-wait join vetoes: newer run_attempt=2, newer completed/success with failing job, displaced joinedFinal runById fallback, and mid-wait drift
+    const newerAtt2Run: DedupRun = {
+      ...inFlightRun,
+      id: RUN_FORECAST_12352 + 100,
+      run_attempt: 2,
+      status: 'completed',
+      conclusion: 'success',
+      created_at: '2026-12-18T14:06:35Z',
+      updated_at: '2026-12-18T14:06:36Z',
+    };
+    let tVeto1 = Date.parse('2026-12-18T14:06:30Z');
+    const runsNewerAtt2: DedupRun[] = [{ ...inFlightRun }];
+    const vetoAtt2Res = await evaluatePrScopeDedup(
+      makePrScopeDeps({
+        runs: runsNewerAtt2,
+        onRunById: (_id, call) => {
+          if (call >= 2) {
+            runsNewerAtt2[0] = { ...inFlightRun, status: 'completed', conclusion: 'success', updated_at: '2026-12-18T14:06:31Z' };
+            runsNewerAtt2.unshift(newerAtt2Run);
+            return runsNewerAtt2[1];
+          }
+          return inFlightRun;
+        },
+      }),
+      {
+        repo: REPO,
+        workflow: 'rust-engine.yml',
+        prNumber: 12352,
+        ref: 'fix/example-12352',
+        headRepo: REPO,
+        expectedSha: PR_SHA,
+        expectedBase: BASE_SHA,
+        checkoutTree: TREE_4C17,
+        workflowBlobSha: WF_BLOB_492A,
+        linuxImageVersion: '20261214.36.1',
+        prDedupMode: 'join',
+        joinPollMs: 1_000,
+        joinTimeoutMs: 5_000,
+        nowFn: () => tVeto1,
+        sleepFn: async ms => { tVeto1 += ms; },
+      },
+    );
+    expect(vetoAtt2Res.decision).toBe('rerun');
+    expect(vetoAtt2Res.coordination_outcome).toBe('joined_then_rerun');
+    expect(vetoAtt2Res.invalidation_reason).toBe('newer_veto_run');
+    expect(vetoAtt2Res.reused_linux).toBe(false);
+
+    // Newer completed/success run with a failing job
+    const newerBadJobRun: DedupRun = {
+      ...inFlightRun,
+      id: RUN_FORECAST_12352 + 101,
+      run_attempt: 1,
+      status: 'completed',
+      conclusion: 'success',
+      created_at: '2026-12-18T14:06:35Z',
+      updated_at: '2026-12-18T14:06:36Z',
+    };
+    let tVeto2 = Date.parse('2026-12-18T14:06:30Z');
+    const runsBadJob: DedupRun[] = [{ ...inFlightRun }];
+    const baseBadJobDeps = makePrScopeDeps({
+      runs: runsBadJob,
+      onRunById: (_id, call) => {
+        if (call >= 2) {
+          runsBadJob[0] = { ...inFlightRun, status: 'completed', conclusion: 'success', updated_at: '2026-12-18T14:06:31Z' };
+          runsBadJob.unshift(newerBadJobRun);
+          return runsBadJob[1];
+        }
+        return inFlightRun;
+      },
+    });
+    const vetoBadJobRes = await evaluatePrScopeDedup(
+      {
+        ...baseBadJobDeps,
+        jobs: async (runId, attempt) => {
+          if (runId === newerBadJobRun.id) {
+            return [{ id: 99, name: 'checks', status: 'completed', conclusion: 'failure', started_at: '2026-12-18T14:06:35Z', completed_at: '2026-12-18T14:06:36Z' }];
+          }
+          return baseBadJobDeps.jobs(runId, attempt);
+        },
+      },
+      {
+        repo: REPO,
+        workflow: 'rust-engine.yml',
+        prNumber: 12352,
+        ref: 'fix/example-12352',
+        headRepo: REPO,
+        expectedSha: PR_SHA,
+        expectedBase: BASE_SHA,
+        checkoutTree: TREE_4C17,
+        workflowBlobSha: WF_BLOB_492A,
+        linuxImageVersion: '20261214.36.1',
+        prDedupMode: 'join',
+        joinPollMs: 1_000,
+        joinTimeoutMs: 5_000,
+        nowFn: () => tVeto2,
+        sleepFn: async ms => { tVeto2 += ms; },
+      },
+    );
+    expect(vetoBadJobRes.decision).toBe('rerun');
+    expect(vetoBadJobRes.coordination_outcome).toBe('joined_then_rerun');
+    expect(vetoBadJobRes.invalidation_reason).toBe('failed_aggregate');
+    expect(vetoBadJobRes.reused_linux).toBe(false);
+
+    // Displaced joinedFinal absent from postSameTree.dispatchRuns refreshed via runById into attempt 2
+    let tVeto3 = Date.parse('2026-12-18T14:06:30Z');
+    const runsDisplaced: DedupRun[] = [{ ...inFlightRun }];
+    const vetoDisplacedRes = await evaluatePrScopeDedup(
+      makePrScopeDeps({
+        runs: runsDisplaced,
+        onRunById: (_id, call) => {
+          if (call === 2) {
+            runsDisplaced.length = 0; // displaced from recentRuns page
+            return { ...inFlightRun, run_attempt: 1, status: 'completed', conclusion: 'success', updated_at: '2026-12-18T14:06:31Z' };
+          }
+          if (call >= 3) {
+            return { ...inFlightRun, run_attempt: 2, status: 'in_progress', conclusion: null, updated_at: '2026-12-18T14:06:32Z' };
+          }
+          return inFlightRun;
+        },
+      }),
+      {
+        repo: REPO,
+        workflow: 'rust-engine.yml',
+        prNumber: 12352,
+        ref: 'fix/example-12352',
+        headRepo: REPO,
+        expectedSha: PR_SHA,
+        expectedBase: BASE_SHA,
+        checkoutTree: TREE_4C17,
+        workflowBlobSha: WF_BLOB_492A,
+        linuxImageVersion: '20261214.36.1',
+        prDedupMode: 'join',
+        joinPollMs: 1_000,
+        joinTimeoutMs: 5_000,
+        nowFn: () => tVeto3,
+        sleepFn: async ms => { tVeto3 += ms; },
+      },
+    );
+    expect(vetoDisplacedRes.decision).toBe('rerun');
+    expect(vetoDisplacedRes.coordination_outcome).toBe('joined_then_rerun');
+    expect(vetoDisplacedRes.invalidation_reason).toBe('newer_veto_run');
+    expect(vetoDisplacedRes.reused_linux).toBe(false);
+
+    // Mid-wait base drift exits immediately with exact failed_join_latency_penalty_ms
+    let tDrift = Date.parse('2026-12-18T14:06:30Z');
+    let liveMasterSha = BASE_SHA;
+    const baseDriftDeps = makePrScopeDeps({
+      runs: [{ ...inFlightRun }],
+      onRunById: (_id, call) => {
+        if (call >= 2) liveMasterSha = 'deadbeef'.repeat(5);
+        return inFlightRun;
+      },
+    });
+    const midDriftRes = await evaluatePrScopeDedup(
+      {
+        ...baseDriftDeps,
+        branchHead: async ref => (ref === 'master' ? liveMasterSha : PR_SHA),
+      },
+      {
+        repo: REPO,
+        workflow: 'rust-engine.yml',
+        prNumber: 12352,
+        ref: 'fix/example-12352',
+        headRepo: REPO,
+        expectedSha: PR_SHA,
+        expectedBase: BASE_SHA,
+        checkoutTree: TREE_4C17,
+        workflowBlobSha: WF_BLOB_492A,
+        linuxImageVersion: '20261214.36.1',
+        prDedupMode: 'join',
+        joinPollMs: 1_000,
+        joinTimeoutMs: 10_000,
+        nowFn: () => tDrift,
+        sleepFn: async ms => { tDrift += ms; },
+      },
+    );
+    expect(midDriftRes.decision).toBe('rerun');
+    expect(midDriftRes.coordination_outcome).toBe('joined_then_rerun');
+    expect(midDriftRes.invalidation_reason).toBe('moved_head_or_base');
+    expect(midDriftRes.failed_join_latency_penalty_ms).toBe(2_000);
+    expect(midDriftRes.reused_linux).toBe(false);
+
+    // (g) Workflow self_mod_paths regex matches every SELF_MOD_BLOCKLIST entry & nested scripts/ci-rust-* paths, and reuse-join checkout_retry/setup_bun are fail-safe
+    const wfText = readFileSync(join(process.cwd(), '.github/workflows/rust-engine.yml'), 'utf8');
+    const selfModMatch = wfText.match(/self_mod_paths='([^']+)'/);
+    expect(selfModMatch).not.toBeNull();
+    const selfModRe = new RegExp(selfModMatch![1]);
+    for (const blocked of SELF_MOD_BLOCKLIST) {
+      expect(selfModRe.test(blocked)).toBe(true);
+    }
+    expect(selfModRe.test('scripts/ci-rust-evidence.ts')).toBe(true);
+    expect(selfModRe.test('scripts/ci-rust-helpers/foo.ts')).toBe(true);
+    expect(selfModRe.test('src/core/engine.ts')).toBe(false);
+    expect(wfText).toContain('id: checkout_retry');
+    expect(wfText).toContain('id: setup_bun');
+
+    // (h) CLI forbids --as-of in active PR modes and requires --head-repo
     expect(() =>
       parseCliArgs([
         '--pr-scope-check', '--pr', '12352', '--workflow', 'rust-engine.yml', '--ref', 'fix/x',

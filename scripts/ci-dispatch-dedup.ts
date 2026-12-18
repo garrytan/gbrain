@@ -2254,7 +2254,9 @@ export async function evaluatePrScopeDedup(deps: DedupDeps, opts: PrScopeDedupOp
   const sleep = opts.sleepFn ?? Bun.sleep;
   const getNowMs = () => opts.nowMs ?? clock();
   const isAsOfReplay = opts.asOfMs !== undefined;
-  const freshnessMs = Math.min(opts.freshnessHours ?? DEFAULT_FRESHNESS_HOURS, MAX_FRESHNESS_HOURS) * 3600_000;
+  const freshnessHours = opts.freshnessHours ?? DEFAULT_FRESHNESS_HOURS;
+  const freshnessValid = Number.isFinite(freshnessHours) && freshnessHours > 0 && freshnessHours <= MAX_FRESHNESS_HOURS;
+  const freshnessMs = (freshnessValid ? freshnessHours : DEFAULT_FRESHNESS_HOURS) * 3600_000;
   const joinTimeoutMs = opts.joinTimeoutMs ?? 35 * 60_000;
   const joinPollMs = opts.joinPollMs ?? 45_000;
 
@@ -2302,6 +2304,14 @@ export async function evaluatePrScopeDedup(deps: DedupDeps, opts: PrScopeDedupOp
   if (effectiveMode === 'off') {
     base.invalidation_reason = 'kill_switch_disabled';
     base.detail = 'PR rust-engine dedup disabled (GBRAIN_PR_RUST_DEDUP_MODE=off or GBRAIN_DISPATCH_DEDUP=0)';
+    return base;
+  }
+
+  if (!freshnessValid) {
+    base.coordination_outcome = 'refused';
+    base.invalidation_reason = 'artifact_invalid_or_reused';
+    base.refused = true;
+    base.detail = `freshnessHours must be in (0, ${MAX_FRESHNESS_HOURS}], got ${String(opts.freshnessHours)}`;
     return base;
   }
 
@@ -2614,7 +2624,7 @@ export async function evaluatePrScopeDedup(deps: DedupDeps, opts: PrScopeDedupOp
   const waitStart = clock();
   let joinedFinal = inFlightToJoin;
   while (ACTIVE_STATUSES.has(joinedFinal.status)) {
-    const elapsed = clock() - waitStart;
+    const elapsed = Math.max(0, clock() - waitStart);
     if (elapsed >= joinTimeoutMs) {
       base.coordination_outcome = 'joined_then_rerun';
       base.invalidation_reason = 'join_wait_timeout';
@@ -2625,9 +2635,34 @@ export async function evaluatePrScopeDedup(deps: DedupDeps, opts: PrScopeDedupOp
     }
     await sleep(Math.min(joinPollMs, joinTimeoutMs - elapsed));
     joinedFinal = await deps.runById(joinedFinal.id);
+    const pollWaitedMs = Math.max(0, clock() - waitStart);
+    if ((joinedFinal.run_attempt ?? 1) > 1) {
+      base.rejected.push({
+        run_id: joinedFinal.id,
+        reason: 'newer_veto_run',
+        detail: `joined run ${joinedFinal.id} entered attempt ${joinedFinal.run_attempt} during join wait`,
+      });
+      base.coordination_outcome = 'joined_then_rerun';
+      base.invalidation_reason = 'newer_veto_run';
+      base.join_waited_ms = pollWaitedMs;
+      base.failed_join_latency_penalty_ms = pollWaitedMs;
+      base.detail = `joined run ${joinedFinal.id} transitioned to attempt ${joinedFinal.run_attempt}; falling back to fresh run`;
+      return base;
+    }
+    if (ACTIVE_STATUSES.has(joinedFinal.status)) {
+      const midWaitDrift = await revalidateLivePr();
+      if (midWaitDrift) {
+        base.coordination_outcome = 'joined_then_rerun';
+        base.invalidation_reason = 'moved_head_or_base';
+        base.join_waited_ms = pollWaitedMs;
+        base.failed_join_latency_penalty_ms = pollWaitedMs;
+        base.detail = `${midWaitDrift} during join wait; falling back to fresh run`;
+        return base;
+      }
+    }
   }
 
-  const waitedMs = clock() - waitStart;
+  const waitedMs = Math.max(0, clock() - waitStart);
   base.join_waited_ms = waitedMs;
 
   const postWaitDrift = await revalidateLivePr();
@@ -2687,28 +2722,34 @@ export async function evaluatePrScopeDedup(deps: DedupDeps, opts: PrScopeDedupOp
     base.detail = `newer ${postExternalVeto.event} run ${postExternalVeto.id} vetoed joined run ${joinedFinal.id}`;
     return base;
   }
-  const refreshedJoined = postSameTree.dispatchRuns.find(r => r.id === joinedFinal.id);
-  if (refreshedJoined) {
-    const refreshedAttempt = refreshedJoined.run_attempt ?? 1;
-    if (refreshedAttempt !== 1 || (refreshedJoined.status === 'completed' && refreshedJoined.conclusion !== 'success')) {
-      base.rejected.push({
-        run_id: joinedFinal.id,
-        reason: 'newer_veto_run',
-        detail: `joined run ${joinedFinal.id} changed attempt/conclusion during post-wait recheck (attempt=${refreshedAttempt}, status=${refreshedJoined.status}, conclusion=${String(refreshedJoined.conclusion)})`,
-      });
-      base.coordination_outcome = 'joined_then_rerun';
-      base.invalidation_reason = 'newer_veto_run';
-      base.failed_join_latency_penalty_ms = waitedMs;
-      base.detail = `joined run ${joinedFinal.id} was rerun or failed during post-wait recheck; falling back to fresh run`;
-      return base;
-    }
-    if (refreshedJoined.status === 'completed') {
-      joinedFinal = refreshedJoined;
-    }
+  const refreshedJoined = postSameTree.dispatchRuns.find(r => r.id === joinedFinal.id) ?? await deps.runById(joinedFinal.id);
+  const refreshedAttempt = refreshedJoined.run_attempt ?? 1;
+  if (refreshedAttempt !== 1 || refreshedJoined.status !== 'completed' || refreshedJoined.conclusion !== 'success') {
+    base.rejected.push({
+      run_id: joinedFinal.id,
+      reason: 'newer_veto_run',
+      detail: `joined run ${joinedFinal.id} changed attempt/status during post-wait recheck (attempt=${refreshedAttempt}, status=${refreshedJoined.status}, conclusion=${String(refreshedJoined.conclusion)})`,
+    });
+    base.coordination_outcome = 'joined_then_rerun';
+    base.invalidation_reason = 'newer_veto_run';
+    base.failed_join_latency_penalty_ms = waitedMs;
+    base.detail = `joined run ${joinedFinal.id} was rerun or not green during post-wait recheck; falling back to fresh run`;
+    return base;
   }
+  joinedFinal = refreshedJoined;
+
   for (const newer of postSameTree.dispatchRuns) {
     if (newer.id === joinedFinal.id || !isNewerRun(newer, joinedFinal)) continue;
-    if (newer.status === 'completed' && newer.conclusion !== 'success') {
+    if (ACTIVE_STATUSES.has(newer.status)) {
+      const actVeto = await isActiveRunEligibleToJoin(deps, profile, newer, opts.ref, opts.expectedSha, base.rejected);
+      if (!actVeto.eligible && actVeto.veto) {
+        base.coordination_outcome = 'joined_then_rerun';
+        base.invalidation_reason = actVeto.reason;
+        base.failed_join_latency_penalty_ms = waitedMs;
+        base.detail = actVeto.detail;
+        return base;
+      }
+    } else if (newer.status === 'completed' && newer.conclusion !== 'success') {
       base.rejected.push({
         run_id: newer.id,
         reason: 'newer_veto_run',
@@ -2719,14 +2760,30 @@ export async function evaluatePrScopeDedup(deps: DedupDeps, opts: PrScopeDedupOp
       base.failed_join_latency_penalty_ms = waitedMs;
       base.detail = `newer dispatch run ${newer.id} (${String(newer.conclusion)}) vetoed joined run ${joinedFinal.id}`;
       return base;
-    }
-    if (ACTIVE_STATUSES.has(newer.status)) {
-      const actVeto = await isActiveRunEligibleToJoin(deps, profile, newer, opts.ref, opts.expectedSha, base.rejected);
-      if (!actVeto.eligible && actVeto.veto) {
+    } else if ((newer.run_attempt ?? 1) > 1) {
+      base.rejected.push({
+        run_id: newer.id,
+        reason: 'newer_veto_run',
+        detail: `newer dispatch run ${newer.id} ran on attempt ${newer.run_attempt} during join wait`,
+      });
+      base.coordination_outcome = 'joined_then_rerun';
+      base.invalidation_reason = 'newer_veto_run';
+      base.failed_join_latency_penalty_ms = waitedMs;
+      base.detail = `newer dispatch run ${newer.id} (attempt ${newer.run_attempt}) vetoed joined run ${joinedFinal.id}`;
+      return base;
+    } else if (newer.status === 'completed' && newer.conclusion === 'success') {
+      const newerJobs = await deps.jobs(newer.id, newer.run_attempt ?? 1);
+      const badJob = newerJobs.find(j => (j.conclusion !== null && FAILING_CONCLUSIONS.has(j.conclusion)) || j.conclusion === 'cancelled');
+      if (badJob) {
+        base.rejected.push({
+          run_id: newer.id,
+          reason: 'failed_aggregate',
+          detail: `newer dispatch run ${newer.id} had job "${badJob.name}" conclude ${String(badJob.conclusion)} during join wait`,
+        });
         base.coordination_outcome = 'joined_then_rerun';
-        base.invalidation_reason = actVeto.reason;
+        base.invalidation_reason = 'failed_aggregate';
         base.failed_join_latency_penalty_ms = waitedMs;
-        base.detail = actVeto.detail;
+        base.detail = `newer dispatch run ${newer.id} job "${badJob.name}" (${String(badJob.conclusion)}) vetoed joined run ${joinedFinal.id}`;
         return base;
       }
     }
