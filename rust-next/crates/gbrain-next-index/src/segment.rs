@@ -1127,11 +1127,7 @@ impl SegmentBuilder {
     }
     /// Attaches a cooperative cancellation flag and/or deadline (checked per run/spill/merge).
     #[must_use]
-    pub fn with_cancel(
-        mut self,
-        flag: Option<Arc<AtomicBool>>,
-        deadline: Option<Instant>,
-    ) -> Self {
+    pub fn with_cancel(mut self, flag: Option<Arc<AtomicBool>>, deadline: Option<Instant>) -> Self {
         self.acc.cancel = CancelGuard { flag, deadline };
         self
     }

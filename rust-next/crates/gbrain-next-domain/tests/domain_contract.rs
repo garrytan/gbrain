@@ -2383,7 +2383,10 @@ fn adv1_backtick_angle_pipe_delimiters_and_base64_eyj_slash() {
 #[test]
 fn stage1_b1_key_backup_aead_redaction() {
     let cases = [
-        ("unknown flag '--key=supersecret_key_01'", "supersecret_key_01"),
+        (
+            "unknown flag '--key=supersecret_key_01'",
+            "supersecret_key_01",
+        ),
         ("backup_key=backup_secret_02 next", "backup_secret_02"),
         ("aead_key=aead_secret_03 next", "aead_secret_03"),
         ("GBRAIN_BACKUP_KEY=gb_backup_04", "gb_backup_04"),
@@ -2436,7 +2439,10 @@ fn stage1_b_privacy_pg_fact_normalize_24_golden_vectors() {
             "Ellipsis\u{2026} and bullet \u{2022} and middot \u{00b7}",
             "ellipsis and bullet and middot",
         ),
-        ("\u{00a1}Hola! \u{00bf}Qu\u{00e9} tal?", "hola qu\u{00e9} tal"),
+        (
+            "\u{00a1}Hola! \u{00bf}Qu\u{00e9} tal?",
+            "hola qu\u{00e9} tal",
+        ),
         (
             "\u{00dc}n\u{00ef}c\u{00f6}d\u{00e9} Stra\u{00df}e \u{00c6}\u{00d8}\u{00c5}",
             "\u{00fc}n\u{00ef}c\u{00f6}d\u{00e9} stra\u{00df}e \u{00e6}\u{00f8}\u{00e5}",
@@ -2479,7 +2485,16 @@ fn stage1_b_privacy_pg_fact_normalize_24_golden_vectors() {
         gbrain_next_domain::parse_withdrawn_tag(&format!("[withdrawn:{h64}]")),
         Some(h64)
     );
-    assert_eq!(gbrain_next_domain::parse_withdrawn_tag("[withdrawn:1234]"), None);
-    assert_eq!(gbrain_next_domain::parse_withdrawn_tag("[withdrawn:zzzzzzzzzzzzzzzz]"), None);
-    assert_eq!(gbrain_next_domain::normalize_lowered_claim("  a.b,  c! "), "a.b c");
+    assert_eq!(
+        gbrain_next_domain::parse_withdrawn_tag("[withdrawn:1234]"),
+        None
+    );
+    assert_eq!(
+        gbrain_next_domain::parse_withdrawn_tag("[withdrawn:zzzzzzzzzzzzzzzz]"),
+        None
+    );
+    assert_eq!(
+        gbrain_next_domain::normalize_lowered_claim("  a.b,  c! "),
+        "a.b c"
+    );
 }

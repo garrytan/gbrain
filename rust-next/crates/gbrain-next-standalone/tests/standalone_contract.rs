@@ -396,10 +396,8 @@ fn cli_binary_end_to_end_and_exit_codes() {
     let doc_val: Value = serde_json::from_slice(&doc_out.stdout).unwrap();
     assert_eq!(doc_val["ok"], json!(true));
 
-    let empty_home = std::env::temp_dir().join(format!(
-        "gbrain-next-empty-home-{}",
-        std::process::id()
-    ));
+    let empty_home =
+        std::env::temp_dir().join(format!("gbrain-next-empty-home-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&empty_home);
     std::fs::create_dir_all(&empty_home).unwrap();
     let miss_out = Command::new(bin)

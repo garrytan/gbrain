@@ -4418,12 +4418,20 @@ fn stage1_b1_cli_mcp_doctor_hardening_version_redaction_compaction_and_degraded(
             "--source=notes",
             "--json",
         ]);
-        assert_eq!(code, 1, "partial import must exit 1: iv={iv} stderr={stderr}");
+        assert_eq!(
+            code, 1,
+            "partial import must exit 1: iv={iv} stderr={stderr}"
+        );
         assert_eq!(iv["extracted_docs"], 1);
         assert_eq!(iv["failed_docs"], 1);
         assert_eq!(iv["degraded"], true);
         assert_eq!(iv["failed_files"].as_array().unwrap().len(), 1);
-        assert!(iv["retry_command"].as_str().unwrap().contains("gbrain-next import"));
+        assert!(
+            iv["retry_command"]
+                .as_str()
+                .unwrap()
+                .contains("gbrain-next import")
+        );
         assert!(
             stderr.contains("[gbrain degraded: partial_import]"),
             "stderr missing partial_import banner: {stderr}"
@@ -4460,7 +4468,11 @@ fn stage1_b1_cli_mcp_doctor_hardening_version_redaction_compaction_and_degraded(
         assert!(cv["latest_epoch"].as_u64().unwrap() >= 1);
 
         // Corrupt CURRENT and verify index compact --full repairs it locally via Brain::open_for_repair.
-        fs::write(dir.path().join(gbrain_next_index::CURRENT_MANIFEST_FILE), b"corrupt-json").unwrap();
+        fs::write(
+            dir.path().join(gbrain_next_index::CURRENT_MANIFEST_FILE),
+            b"corrupt-json",
+        )
+        .unwrap();
         let (cf, fv, fse) = run_cli_json(&[
             "index",
             "compact",
@@ -4468,7 +4480,10 @@ fn stage1_b1_cli_mcp_doctor_hardening_version_redaction_compaction_and_degraded(
             &format!("--brain={b}"),
             "--json",
         ]);
-        assert_eq!(cf, 0, "index compact --full must repair corrupt index: {fv} {fse}");
+        assert_eq!(
+            cf, 0,
+            "index compact --full must repair corrupt index: {fv} {fse}"
+        );
 
         // Inject non-retryable failure #1 into .gbrain-index-status.json -> doctor --json exits 1 & degraded=true!
         let mut st = read_index_status(dir.path()).unwrap().unwrap();
@@ -4484,7 +4499,10 @@ fn stage1_b1_cli_mcp_doctor_hardening_version_redaction_compaction_and_degraded(
         });
         write_index_status_atomic(dir.path(), &st).unwrap();
         let (dc, dv, dse) = run_cli_json(&["doctor", &format!("--brain={b}"), "--json"]);
-        assert_eq!(dc, 1, "doctor must exit 1 on non-retryable background error: {dv}");
+        assert_eq!(
+            dc, 1,
+            "doctor must exit 1 on non-retryable background error: {dv}"
+        );
         assert_eq!(dv["ok"], false);
         assert_eq!(dv["degraded"], true);
         assert!(dse.contains("[gbrain degraded:"), "stderr={dse}");
@@ -4512,8 +4530,7 @@ fn stage1_b1_cli_mcp_doctor_hardening_version_redaction_compaction_and_degraded(
                 "arguments": { "query": "hyb9912", "match": "hybrid" }
             }
         });
-        let resp =
-            handle_mcp_request(&brain, CallerAccess::fail_closed_remote(), &req).unwrap();
+        let resp = handle_mcp_request(&brain, CallerAccess::fail_closed_remote(), &req).unwrap();
         assert_eq!(resp["result"]["isError"], false);
         assert_eq!(
             resp["result"]["_meta"]["degraded"],
@@ -4560,7 +4577,10 @@ fn stage1_b1_cli_mcp_doctor_hardening_version_redaction_compaction_and_degraded(
             &format!("--brain={b}"),
             "--json",
         ]);
-        assert_eq!(lc, 1, "index compact --full while serve active must fail: {lv}");
+        assert_eq!(
+            lc, 1,
+            "index compact --full while serve active must fail: {lv}"
+        );
         assert_eq!(lv["code"], "rust_store_locked");
         assert!(
             lv["fix"]["command"]
@@ -4656,8 +4676,20 @@ fn stage1_b1_cli_mcp_doctor_hardening_version_redaction_compaction_and_degraded(
         }
         // Negative flag validation: invalid compaction-mode, invalid compact-deadline-ms, --selftest on search.
         for bad_args in [
-            vec!["search", "x", "--compaction-mode=bogus", bflag.as_str(), "--json"],
-            vec!["search", "x", "--compact-deadline-ms=abc", bflag.as_str(), "--json"],
+            vec![
+                "search",
+                "x",
+                "--compaction-mode=bogus",
+                bflag.as_str(),
+                "--json",
+            ],
+            vec![
+                "search",
+                "x",
+                "--compact-deadline-ms=abc",
+                bflag.as_str(),
+                "--json",
+            ],
             vec!["search", "x", "--selftest", bflag.as_str(), "--json"],
         ] {
             let (bc, bv, _) = run_cli_json(&bad_args);

@@ -635,7 +635,22 @@ fn redact_kv_passwords(input: &str) -> Cow<'_, str> {
                 && (key_end == 3
                     || matches!(
                         bytes[key_end - 4],
-                        b' ' | b'\t' | b'\n' | b'\r' | b'"' | b'\'' | b'`' | b'{' | b',' | b';' | b'?' | b'&' | b'(' | b'[' | b'.' | b'#' | b'/'
+                        b' ' | b'\t'
+                            | b'\n'
+                            | b'\r'
+                            | b'"'
+                            | b'\''
+                            | b'`'
+                            | b'{'
+                            | b','
+                            | b';'
+                            | b'?'
+                            | b'&'
+                            | b'('
+                            | b'['
+                            | b'.'
+                            | b'#'
+                            | b'/'
                     )
                     || (matches!(bytes[key_end - 4], b'-' | b'_') && bytes[sep_idx] == b'=')));
 

@@ -759,17 +759,26 @@ pub(crate) fn validate_fact_hashes(
     if let Some(h) = fp_v2
         && !is_hex(h, 64)
     {
-        return Err(StorageError::invalid_argument("fp_v2", "expected 64-char hex SHA-256"));
+        return Err(StorageError::invalid_argument(
+            "fp_v2",
+            "expected 64-char hex SHA-256",
+        ));
     }
     if let Some(h) = fp_v1
         && !is_hex(h, 64)
     {
-        return Err(StorageError::invalid_argument("fp_v1", "expected 64-char hex SHA-256"));
+        return Err(StorageError::invalid_argument(
+            "fp_v1",
+            "expected 64-char hex SHA-256",
+        ));
     }
     if let Some(h) = legacy_16
         && !is_hex(h, 16)
     {
-        return Err(StorageError::invalid_argument("legacy_prefix_16", "expected 16-char hex prefix"));
+        return Err(StorageError::invalid_argument(
+            "legacy_prefix_16",
+            "expected 16-char hex prefix",
+        ));
     }
     Ok(())
 }

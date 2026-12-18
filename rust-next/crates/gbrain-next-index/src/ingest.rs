@@ -522,7 +522,8 @@ where
     let mut batches: Vec<std::ops::Range<usize>> = Vec::new();
     {
         let mut plan_seen: HashSet<String> = HashSet::new();
-        let (mut b_start, mut cur_ops, mut cur_b, mut cur_has_w) = (0_usize, 0_usize, 0_usize, false);
+        let (mut b_start, mut cur_ops, mut cur_b, mut cur_has_w) =
+            (0_usize, 0_usize, 0_usize, false);
         for (i, (rel, abs)) in files.iter().enumerate() {
             let led_b = ledger_row_bytes(&src, rel, ts).unwrap_or(512);
             let (item_ops, item_b, item_has_w) =
@@ -638,9 +639,10 @@ where
                     let mut blocked_reason: Option<&'static str> = None;
                     for frow in &p.prose_facts {
                         if frow.active {
-                            if let Some(hit) = index
-                                .storage()
-                                .check_fact_blocked(&src, &p.slug, &frow.claim)?
+                            if let Some(hit) =
+                                index
+                                    .storage()
+                                    .check_fact_blocked(&src, &p.slug, &frow.claim)?
                             {
                                 blocked_reason = Some(match hit.kind {
                                     FactBlockKind::Purged => "fact_purged",
@@ -652,7 +654,8 @@ where
                                 let claim_v2 = fact_fingerprint_v2_hex(&frow.claim);
                                 let v2 = format!("v2:{claim_v2}");
                                 let v1 = format!("v1:{}", fact_fingerprint_v1_hex(&frow.claim));
-                                let l16 = format!("l16:{}", legacy_withdrawn_prefix_16(&frow.claim));
+                                let l16 =
+                                    format!("l16:{}", legacy_withdrawn_prefix_16(&frow.claim));
                                 let l16_v2 = format!("l16:{}", &claim_v2[..16]);
                                 if doc_struck_keys.contains(&v2)
                                     || doc_struck_keys.contains(&v1)
@@ -671,23 +674,17 @@ where
                             path: rel.clone(),
                             reason: reason.to_owned(),
                         });
-                        batch_ops.push(mk_led(
-                            doc_id,
-                            ExtractionStatus::Failed,
-                            Some(reason),
-                        )?);
+                        batch_ops.push(mk_led(doc_id, ExtractionStatus::Failed, Some(reason))?);
                         batch_bytes = batch_bytes.saturating_add(led_b);
                         continue;
                     }
-                    let w_bytes = estimate_withdrawals_batch_bytes(
-                        &src,
-                        &p.slug,
-                        doc_withdrawals.len(),
-                    );
+                    let w_bytes =
+                        estimate_withdrawals_batch_bytes(&src, &p.slug, doc_withdrawals.len());
                     let fits = check_and_size_page(&body, &p, &src, ts).filter(|&pb| {
                         let used_ops = batch_ops.len().saturating_sub(head_extra);
-                        let w_op_slot =
-                            usize::from(!batch_withdrawals.is_empty() || !doc_withdrawals.is_empty());
+                        let w_op_slot = usize::from(
+                            !batch_withdrawals.is_empty() || !doc_withdrawals.is_empty(),
+                        );
                         used_ops + 2 + rem_items + w_op_slot <= max_batch_ops_here
                             && batch_bytes
                                 .saturating_add(pb)
@@ -1959,11 +1956,7 @@ fn strip_md_ext(raw: &str) -> String {
         .collect();
     segs.join("/")
 }
-fn estimate_withdrawals_batch_bytes(
-    src: &SourceNamespace,
-    slug: &PageSlug,
-    count: usize,
-) -> usize {
+fn estimate_withdrawals_batch_bytes(src: &SourceNamespace, slug: &PageSlug, count: usize) -> usize {
     if count == 0 {
         return 0;
     }

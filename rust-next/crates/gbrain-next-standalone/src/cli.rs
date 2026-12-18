@@ -28,34 +28,90 @@ const STR_MAP: &str = "--source:source --type:page_type --kind:kind --match:matc
 
 fn subcommand_help(cmd: &str) -> Option<&'static str> {
     Some(match cmd {
-        "init" => "USAGE: gbrain-next init [--brain <DIR>] [--durability full|barrier] [--json]\nEXAMPLE: gbrain-next init --brain ~/.gbrain-next --json\n",
-        "import" => "USAGE: gbrain-next import <DIR> [--brain <DIR>] [--source <NS>] [--compaction-mode defer|inline|background|manual] [--json]\nEXAMPLE: gbrain-next import ./notes --brain ~/.gbrain-next --source notes --json\n",
-        "put" => "USAGE: gbrain-next put <SLUG> (--body <TEXT> | --file <PATH> | --stdin) [--title <T>] [--type <T>] [--source <NS>] [--private] [--json]\nEXAMPLE: gbrain-next put hello --title Hello --body 'World' --brain ~/.gbrain-next --json\n",
-        "edit" => "USAGE: gbrain-next edit <SLUG> [--old <TEXT>] (--new <TEXT> | --stdin) [--source <NS>] [--json]\nEXAMPLE: gbrain-next edit hello --old World --new Rust --brain ~/.gbrain-next --json\n",
-        "get" => "USAGE: gbrain-next get <SLUG[#line=N-M]> [--source <NS>] [--section <N>] [--json]\nEXAMPLE: gbrain-next get hello --brain ~/.gbrain-next --json\n",
-        "delete" => "USAGE: gbrain-next delete <SLUG> [--source <NS>] [--purge --confirm-purge] [--json]\nEXAMPLE: gbrain-next delete hello --brain ~/.gbrain-next --json\n",
-        "search" => "USAGE: gbrain-next search <QUERY> [--source <NS>] [--type <T>] [--match keyword|hybrid] [--limit <N>] [--json]\nEXAMPLE: gbrain-next search 'rust index' --brain ~/.gbrain-next --json\n",
-        "query" => "USAGE: gbrain-next query <QUERY> [--source <NS>] [--type <T>] [--match keyword|hybrid] [--limit <N>] [--json]\nEXAMPLE: gbrain-next query 'rust index' --brain ~/.gbrain-next --json\n",
-        "list" => "USAGE: gbrain-next list [--source <NS>] [--type <T>] [--include-deleted] [--limit <N>] [--json]\nEXAMPLE: gbrain-next list --brain ~/.gbrain-next --json\n",
-        "find" => "USAGE: gbrain-next find <PATTERN> [--source <NS>] [--type <T>] [--limit <N>] [--json]\nEXAMPLE: gbrain-next find 'hello*' --brain ~/.gbrain-next --json\n",
-        "links" => "USAGE: gbrain-next links <SLUG> [--source <NS>] [--json]\nEXAMPLE: gbrain-next links hello --brain ~/.gbrain-next --json\n",
-        "backlinks" => "USAGE: gbrain-next backlinks <SLUG> [--source <NS>] [--json]\nEXAMPLE: gbrain-next backlinks hello --brain ~/.gbrain-next --json\n",
-        "add-link" => "USAGE: gbrain-next add-link <FROM_SLUG> <TO_SLUG> [--kind <K>] [--source <NS>] [--to-source <NS>] [--json]\nEXAMPLE: gbrain-next add-link a b --kind mentions --brain ~/.gbrain-next --json\n",
-        "remove-link" => "USAGE: gbrain-next remove-link <FROM_SLUG> <TO_SLUG> [--kind <K>] [--source <NS>] [--to-source <NS>] [--json]\nEXAMPLE: gbrain-next remove-link a b --kind mentions --brain ~/.gbrain-next --json\n",
-        "timeline" => "USAGE: gbrain-next timeline [--source <NS>] [--since <EPOCH_US>] [--limit <N>] [--json]\nEXAMPLE: gbrain-next timeline --brain ~/.gbrain-next --json\n",
-        "alias" => "USAGE: gbrain-next alias add <SLUG> <ALIAS> [--source <NS>] [--json]\nEXAMPLE: gbrain-next alias add alice 'Alice Example' --brain ~/.gbrain-next --json\n",
-        "resolve-alias" => "USAGE: gbrain-next resolve-alias <ALIAS> [--source <NS>] [--json]\nEXAMPLE: gbrain-next resolve-alias 'Alice Example' --brain ~/.gbrain-next --json\n",
-        "remember" => "USAGE: gbrain-next remember --entity <SLUG> <FACT> [--kind fact|event|preference|commitment|belief] [--provenance <P>] [--json]\nEXAMPLE: gbrain-next remember --entity alice 'Prefers Rust' --brain ~/.gbrain-next --json\n",
-        "forget" => "USAGE: gbrain-next forget --entity <SLUG> <CLAIM> [--reason <R>] [--json]\nEXAMPLE: gbrain-next forget --entity alice 'Prefers Rust' --reason privacy --brain ~/.gbrain-next --json\n",
-        "index" => "USAGE: gbrain-next index compact [--full] [--storage] [--brain <DIR>] [--json] | gbrain-next index status [--brain <DIR>] [--json]\nEXAMPLE: gbrain-next index compact --brain ~/.gbrain-next --json\n",
-        "write-request" => "USAGE: gbrain-next write-request <REQUEST_ID> [--brain <DIR>] [--json]\nEXAMPLE: gbrain-next write-request req-1 --brain ~/.gbrain-next --json\n",
-        "export" => "USAGE: gbrain-next export --dir <EMPTY_DIR> [--source <NS>] [--brain <DIR>] [--json]\nEXAMPLE: gbrain-next export --dir ./backup-md --brain ~/.gbrain-next --json\n",
-        "doctor" => "USAGE: gbrain-next doctor [--brain <DIR>] [--selftest] [--json]\nEXAMPLE: gbrain-next doctor --brain ~/.gbrain-next --json\n",
-        "errors" => "USAGE: gbrain-next errors [CODE] [--json]\nEXAMPLE: gbrain-next errors fact_withdrawn --json\n",
-        "setup" => "USAGE: gbrain-next setup claude-code|codex [--brain <DIR>] [--name <NAME>] [--takeover --confirm-takeover] [--json]\nEXAMPLE: gbrain-next setup claude-code --brain ~/.gbrain-next --json\n",
-        "migrate" => "USAGE: gbrain-next migrate --from-pglite <EXPORT_DIR> [--brain <DIR>] [--dry-run] [--json]\nEXAMPLE: gbrain-next migrate --from-pglite ./export --brain ~/.gbrain-next --json\n",
-        "serve" => "USAGE: gbrain-next serve [--brain <DIR>] [--durability full|barrier] [--compaction-mode background|inline|defer|manual]\nEXAMPLE: gbrain-next serve --brain ~/.gbrain-next\n",
-        "bench" => "USAGE: gbrain-next bench ledger --tier 1k|10k|200k [--json]\nEXAMPLE: gbrain-next bench ledger --tier 1k --json\n",
+        "init" => {
+            "USAGE: gbrain-next init [--brain <DIR>] [--durability full|barrier] [--json]\nEXAMPLE: gbrain-next init --brain ~/.gbrain-next --json\n"
+        }
+        "import" => {
+            "USAGE: gbrain-next import <DIR> [--brain <DIR>] [--source <NS>] [--compaction-mode defer|inline|background|manual] [--json]\nEXAMPLE: gbrain-next import ./notes --brain ~/.gbrain-next --source notes --json\n"
+        }
+        "put" => {
+            "USAGE: gbrain-next put <SLUG> (--body <TEXT> | --file <PATH> | --stdin) [--title <T>] [--type <T>] [--source <NS>] [--private] [--json]\nEXAMPLE: gbrain-next put hello --title Hello --body 'World' --brain ~/.gbrain-next --json\n"
+        }
+        "edit" => {
+            "USAGE: gbrain-next edit <SLUG> [--old <TEXT>] (--new <TEXT> | --stdin) [--source <NS>] [--json]\nEXAMPLE: gbrain-next edit hello --old World --new Rust --brain ~/.gbrain-next --json\n"
+        }
+        "get" => {
+            "USAGE: gbrain-next get <SLUG[#line=N-M]> [--source <NS>] [--section <N>] [--json]\nEXAMPLE: gbrain-next get hello --brain ~/.gbrain-next --json\n"
+        }
+        "delete" => {
+            "USAGE: gbrain-next delete <SLUG> [--source <NS>] [--purge --confirm-purge] [--json]\nEXAMPLE: gbrain-next delete hello --brain ~/.gbrain-next --json\n"
+        }
+        "search" => {
+            "USAGE: gbrain-next search <QUERY> [--source <NS>] [--type <T>] [--match keyword|hybrid] [--limit <N>] [--json]\nEXAMPLE: gbrain-next search 'rust index' --brain ~/.gbrain-next --json\n"
+        }
+        "query" => {
+            "USAGE: gbrain-next query <QUERY> [--source <NS>] [--type <T>] [--match keyword|hybrid] [--limit <N>] [--json]\nEXAMPLE: gbrain-next query 'rust index' --brain ~/.gbrain-next --json\n"
+        }
+        "list" => {
+            "USAGE: gbrain-next list [--source <NS>] [--type <T>] [--include-deleted] [--limit <N>] [--json]\nEXAMPLE: gbrain-next list --brain ~/.gbrain-next --json\n"
+        }
+        "find" => {
+            "USAGE: gbrain-next find <PATTERN> [--source <NS>] [--type <T>] [--limit <N>] [--json]\nEXAMPLE: gbrain-next find 'hello*' --brain ~/.gbrain-next --json\n"
+        }
+        "links" => {
+            "USAGE: gbrain-next links <SLUG> [--source <NS>] [--json]\nEXAMPLE: gbrain-next links hello --brain ~/.gbrain-next --json\n"
+        }
+        "backlinks" => {
+            "USAGE: gbrain-next backlinks <SLUG> [--source <NS>] [--json]\nEXAMPLE: gbrain-next backlinks hello --brain ~/.gbrain-next --json\n"
+        }
+        "add-link" => {
+            "USAGE: gbrain-next add-link <FROM_SLUG> <TO_SLUG> [--kind <K>] [--source <NS>] [--to-source <NS>] [--json]\nEXAMPLE: gbrain-next add-link a b --kind mentions --brain ~/.gbrain-next --json\n"
+        }
+        "remove-link" => {
+            "USAGE: gbrain-next remove-link <FROM_SLUG> <TO_SLUG> [--kind <K>] [--source <NS>] [--to-source <NS>] [--json]\nEXAMPLE: gbrain-next remove-link a b --kind mentions --brain ~/.gbrain-next --json\n"
+        }
+        "timeline" => {
+            "USAGE: gbrain-next timeline [--source <NS>] [--since <EPOCH_US>] [--limit <N>] [--json]\nEXAMPLE: gbrain-next timeline --brain ~/.gbrain-next --json\n"
+        }
+        "alias" => {
+            "USAGE: gbrain-next alias add <SLUG> <ALIAS> [--source <NS>] [--json]\nEXAMPLE: gbrain-next alias add alice 'Alice Example' --brain ~/.gbrain-next --json\n"
+        }
+        "resolve-alias" => {
+            "USAGE: gbrain-next resolve-alias <ALIAS> [--source <NS>] [--json]\nEXAMPLE: gbrain-next resolve-alias 'Alice Example' --brain ~/.gbrain-next --json\n"
+        }
+        "remember" => {
+            "USAGE: gbrain-next remember --entity <SLUG> <FACT> [--kind fact|event|preference|commitment|belief] [--provenance <P>] [--json]\nEXAMPLE: gbrain-next remember --entity alice 'Prefers Rust' --brain ~/.gbrain-next --json\n"
+        }
+        "forget" => {
+            "USAGE: gbrain-next forget --entity <SLUG> <CLAIM> [--reason <R>] [--json]\nEXAMPLE: gbrain-next forget --entity alice 'Prefers Rust' --reason privacy --brain ~/.gbrain-next --json\n"
+        }
+        "index" => {
+            "USAGE: gbrain-next index compact [--full] [--storage] [--brain <DIR>] [--json] | gbrain-next index status [--brain <DIR>] [--json]\nEXAMPLE: gbrain-next index compact --brain ~/.gbrain-next --json\n"
+        }
+        "write-request" => {
+            "USAGE: gbrain-next write-request <REQUEST_ID> [--brain <DIR>] [--json]\nEXAMPLE: gbrain-next write-request req-1 --brain ~/.gbrain-next --json\n"
+        }
+        "export" => {
+            "USAGE: gbrain-next export --dir <EMPTY_DIR> [--source <NS>] [--brain <DIR>] [--json]\nEXAMPLE: gbrain-next export --dir ./backup-md --brain ~/.gbrain-next --json\n"
+        }
+        "doctor" => {
+            "USAGE: gbrain-next doctor [--brain <DIR>] [--selftest] [--json]\nEXAMPLE: gbrain-next doctor --brain ~/.gbrain-next --json\n"
+        }
+        "errors" => {
+            "USAGE: gbrain-next errors [CODE] [--json]\nEXAMPLE: gbrain-next errors fact_withdrawn --json\n"
+        }
+        "setup" => {
+            "USAGE: gbrain-next setup claude-code|codex [--brain <DIR>] [--name <NAME>] [--takeover --confirm-takeover] [--json]\nEXAMPLE: gbrain-next setup claude-code --brain ~/.gbrain-next --json\n"
+        }
+        "migrate" => {
+            "USAGE: gbrain-next migrate --from-pglite <EXPORT_DIR> [--brain <DIR>] [--dry-run] [--json]\nEXAMPLE: gbrain-next migrate --from-pglite ./export --brain ~/.gbrain-next --json\n"
+        }
+        "serve" => {
+            "USAGE: gbrain-next serve [--brain <DIR>] [--durability full|barrier] [--compaction-mode background|inline|defer|manual]\nEXAMPLE: gbrain-next serve --brain ~/.gbrain-next\n"
+        }
+        "bench" => {
+            "USAGE: gbrain-next bench ledger --tier 1k|10k|200k [--json]\nEXAMPLE: gbrain-next bench ledger --tier 1k --json\n"
+        }
         _ => return None,
     })
 }
@@ -160,11 +216,14 @@ impl Cli {
         }
     }
     fn compaction_mode(&self, default: CompactionMode) -> Result<CompactionMode, Error> {
-        let raw = self.get("--compaction-mode").map(str::to_owned).or_else(|| {
-            std::env::var("GBRAIN_NEXT_COMPACTION_MODE")
-                .ok()
-                .filter(|v| !v.trim().is_empty())
-        });
+        let raw = self
+            .get("--compaction-mode")
+            .map(str::to_owned)
+            .or_else(|| {
+                std::env::var("GBRAIN_NEXT_COMPACTION_MODE")
+                    .ok()
+                    .filter(|v| !v.trim().is_empty())
+            });
         match raw.as_deref().map(str::trim) {
             None => Ok(default),
             Some("defer") => Ok(CompactionMode::Defer),
@@ -191,7 +250,10 @@ impl Cli {
         raw.as_deref()
             .map(|s| {
                 s.trim().parse::<u64>().map_err(|_| {
-                    Error::invalid_argument("--compact-deadline-ms", "expected non-negative integer")
+                    Error::invalid_argument(
+                        "--compact-deadline-ms",
+                        "expected non-negative integer",
+                    )
                 })
             })
             .transpose()

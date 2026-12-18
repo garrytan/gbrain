@@ -198,7 +198,9 @@ pub fn read_index_status(dir: &Path) -> Res<Option<IndexStatusSnapshot>> {
     let mut raw = Vec::new();
     std::io::Read::read_to_end(&mut std::io::Read::take(f, 64 * 1024 + 1), &mut raw)?;
     if raw.len() > 64 * 1024 {
-        return Err(IndexError::corrupt(".gbrain-index-status.json exceeds 64 KiB"));
+        return Err(IndexError::corrupt(
+            ".gbrain-index-status.json exceeds 64 KiB",
+        ));
     }
     let parsed: IndexStatusSnapshot = serde_json::from_slice(&raw)
         .map_err(|e| IndexError::corrupt(format!("corrupt .gbrain-index-status.json: {e}")))?;
@@ -1245,8 +1247,11 @@ impl EngineCore {
                 .map(Arc::new)
                 .collect();
             let micro = prev.micro_segs.extend_cloned(&added);
-            let tombs =
-                BaseTombstoneStats::extend_with_arc(&prev.tombstones, prev.base_seg.as_deref(), &slots)?;
+            let tombs = BaseTombstoneStats::extend_with_arc(
+                &prev.tombstones,
+                prev.base_seg.as_deref(),
+                &slots,
+            )?;
             let ov = Arc::new(prev.micro_overlay.extend_with(&added));
             Arc::new(build_bundle(
                 ep,
@@ -1370,8 +1375,7 @@ impl EngineCore {
             let mut st = lm(&self.status_state);
             st.merge_in_flight = false;
             st.failed_compactions = st.failed_compactions.saturating_add(1);
-            st.consecutive_failed_compactions =
-                st.consecutive_failed_compactions.saturating_add(1);
+            st.consecutive_failed_compactions = st.consecutive_failed_compactions.saturating_add(1);
             st.last_error = Some(IndexStatusError {
                 code,
                 message: crate::error::sanitize(&err.to_string()),
@@ -1463,10 +1467,7 @@ impl EngineCore {
             let (_wg, _pw) = (lm(&self.write_gate), lw(&self.publish_lock));
             let pub_t0 = Instant::now();
             let prev = Arc::clone(&lr(&self.snapshot));
-            let old = prev
-                .base_manifest
-                .as_ref()
-                .map(|m| m.segment_file.clone());
+            let old = prev.base_manifest.as_ref().map(|m| m.segment_file.clone());
             let rx = self.ro_db.begin_read()?;
             let latest = read_epoch(&rx)?;
             if latest < cutoff {
@@ -1485,7 +1486,10 @@ impl EngineCore {
                 };
                 if is_contiguous(&raw_tail, prev.epoch, latest) {
                     let (pols, acls) = if raw_tail.is_empty() {
-                        (Arc::clone(&prev.policy_sets), Arc::clone(&prev.live_page_acls))
+                        (
+                            Arc::clone(&prev.policy_sets),
+                            Arc::clone(&prev.live_page_acls),
+                        )
                     } else {
                         let mut tail_slots: Vec<u32> = raw_tail
                             .iter()

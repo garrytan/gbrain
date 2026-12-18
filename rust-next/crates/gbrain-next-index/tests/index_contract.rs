@@ -4717,9 +4717,7 @@ fn t21_stage1_b1_persistent_overlay_sharded_cache_cancel_drop_and_status() {
             let scope = local_scope();
             for i in 0..40_u32 {
                 let q = format!("aurora shard{}", (t + i) % 15);
-                let resp = idx_c
-                    .search(&SearchRequest::bm25(q, 10), &scope)
-                    .unwrap();
+                let resp = idx_c.search(&SearchRequest::bm25(q, 10), &scope).unwrap();
                 assert_ne!(resp.hits.len(), 0);
             }
         }));
@@ -4731,7 +4729,11 @@ fn t21_stage1_b1_persistent_overlay_sharded_cache_cancel_drop_and_status() {
     // 1,200 sequential single-page commits testing persistent MicroOverlay + BaseTombstoneStats (no O(K^2)).
     let t0 = std::time::Instant::now();
     for i in 0..1_200_u64 {
-        let id = if i % 4 == 0 { 1 + (i % 600) } else { 10_000 + i };
+        let id = if i % 4 == 0 {
+            1 + (i % 600)
+        } else {
+            10_000 + i
+        };
         let op = make_page_op(
             id,
             "core",
@@ -4890,7 +4892,13 @@ fn t21_stage1_b1_persistent_overlay_sharded_cache_cancel_drop_and_status() {
             "RW reopen must preserve unrecovered last_error"
         );
         assert_eq!(idx4.current_status().failed_compactions, 1);
-        assert!(read_index_status(&dir).unwrap().unwrap().last_error.is_some());
+        assert!(
+            read_index_status(&dir)
+                .unwrap()
+                .unwrap()
+                .last_error
+                .is_some()
+        );
         idx4.compact().unwrap();
         let recovered = idx4.current_status();
         assert!(recovered.last_error.is_none());
@@ -4898,7 +4906,13 @@ fn t21_stage1_b1_persistent_overlay_sharded_cache_cancel_drop_and_status() {
             recovered.failed_compactions, 1,
             "cumulative failed_compactions must remain preserved after recovery"
         );
-        assert!(read_index_status(&dir).unwrap().unwrap().last_error.is_none());
+        assert!(
+            read_index_status(&dir)
+                .unwrap()
+                .unwrap()
+                .last_error
+                .is_none()
+        );
         // Verify consecutive attempts reset to 0 after recovery: a fresh injected failure starts at attempts=1 while failed_compactions=2!
         idx4.set_inject_rebuild_failure(true);
         let _ = idx4.compact();
@@ -4991,19 +5005,21 @@ fn t22_ingest_b_privacy_blocking_and_per_batch_compaction() {
     let mut opts = IngestOptions::new(ns("core"), SafeText::new("t22-run").unwrap());
     opts.timestamp_us = Some(TimestampUs::new(1_765_000_000_100_000).unwrap());
     let mut batch_hooks = 0_u32;
-    let rep = gbrain_next_index::ingest_markdown_dir_with_batch_hook(
-        &idx,
-        &src_dir,
-        &opts,
-        |np, nc| {
+    let rep =
+        gbrain_next_index::ingest_markdown_dir_with_batch_hook(&idx, &src_dir, &opts, |np, nc| {
             batch_hooks += 1;
             let _ = idx.maybe_compact()?;
             Ok((np, nc))
-        },
-    )
-    .unwrap();
-    assert_eq!(rep.failed_docs, 2, "withdrawn & purged docs must fail ingest");
-    assert_eq!(rep.extracted_docs, 36, "clean carol + 35 extra docs must succeed");
+        })
+        .unwrap();
+    assert_eq!(
+        rep.failed_docs, 2,
+        "withdrawn & purged docs must fail ingest"
+    );
+    assert_eq!(
+        rep.extracted_docs, 36,
+        "clean carol + 35 extra docs must succeed"
+    );
     assert!(
         batch_hooks >= 2,
         "batch hook must fire once per committed batch (got {batch_hooks})"
@@ -5042,7 +5058,10 @@ fn t22_ingest_b_privacy_blocking_and_per_batch_compaction() {
     .unwrap();
     let opts_p = IngestOptions::new(ns("core"), SafeText::new("t22-punct").unwrap());
     let rep_p = gbrain_next_index::ingest_markdown_dir(&idx, &src_punct, &opts_p).unwrap();
-    assert_eq!(rep_p.failed_docs, 1, "punctuated v2[..16] same-file contradiction must fail ingest");
+    assert_eq!(
+        rep_p.failed_docs, 1,
+        "punctuated v2[..16] same-file contradiction must fail ingest"
+    );
     assert_eq!(rep_p.failed_files[0].reason, "fact_withdrawn");
 
     // 5. Concurrent upsert of a later-batch slug during on_batch must NOT abort ingest with Conflict (Pass 2 #2.2).
@@ -5087,7 +5106,10 @@ fn t22_ingest_b_privacy_blocking_and_per_batch_compaction() {
         },
     )
     .unwrap();
-    assert_eq!(rep_c.failed_docs, 0, "later-batch concurrent slug must update cleanly without Conflict");
+    assert_eq!(
+        rep_c.failed_docs, 0,
+        "later-batch concurrent slug must update cleanly without Conflict"
+    );
     assert_eq!(rep_c.extracted_docs, 35);
 
     // 6. LivePageMap::live_non_deleted accurately tracks insert -> soft-delete -> undelete -> purge (Pass 2 #2.10).

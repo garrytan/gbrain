@@ -150,9 +150,7 @@ fn mcp_res(id: &Value, err: bool, p: &Value) -> Value {
     let txt = serde_json::to_string(p).unwrap_or_default();
     let mut content = vec![json!({ "type": "text", "text": txt })];
     let mut result = json!({ "isError": err, "content": content, "structuredContent": p });
-    if !err
-        && let Some(deg) = p.get("degraded").and_then(Value::as_str)
-    {
+    if !err && let Some(deg) = p.get("degraded").and_then(Value::as_str) {
         if let Some(notice) = p.get("degraded_notice").and_then(Value::as_str) {
             content.push(json!({ "type": "text", "text": notice }));
             result["content"] = Value::Array(content);

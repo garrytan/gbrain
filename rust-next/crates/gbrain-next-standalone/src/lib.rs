@@ -6,7 +6,11 @@ pub const BUILD_GIT_SHA: &str = env!("GBRAIN_NEXT_GIT_SHA");
 
 /// Canonical version string (`CARGO_PKG_VERSION` + build git SHA) for `--version`.
 pub fn build_version_string() -> String {
-    format!("gbrain-next {} ({})", env!("CARGO_PKG_VERSION"), BUILD_GIT_SHA)
+    format!(
+        "gbrain-next {} ({})",
+        env!("CARGO_PKG_VERSION"),
+        BUILD_GIT_SHA
+    )
 }
 
 pub mod bench;

@@ -361,7 +361,12 @@ impl Error {
             || format!("fingerprint_prefix={pfx}"),
             |r| format!("row_index={r} fingerprint_prefix={pfx}"),
         );
-        let mut e = Self::reg("rust_fact_purged", "claim previously purged", Some("fact_purged"), Some(ctx));
+        let mut e = Self::reg(
+            "rust_fact_purged",
+            "claim previously purged",
+            Some("fact_purged"),
+            Some(ctx),
+        );
         e.0.env.blocked_fact = Some(BlockedFactRef {
             row_index,
             fingerprint_prefix: pfx,
@@ -527,7 +532,9 @@ impl From<IndexError> for Error {
             }
             IndexError::Storage(s) => s.into(),
             IndexError::IoFailure { message } => Self::io("index", message),
-            IndexError::Cancelled => Self::reg("cancelled", "compaction cancelled", Some("sigint"), None),
+            IndexError::Cancelled => {
+                Self::reg("cancelled", "compaction cancelled", Some("sigint"), None)
+            }
         }
     }
 }
