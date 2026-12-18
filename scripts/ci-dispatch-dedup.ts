@@ -2687,6 +2687,25 @@ export async function evaluatePrScopeDedup(deps: DedupDeps, opts: PrScopeDedupOp
     base.detail = `newer ${postExternalVeto.event} run ${postExternalVeto.id} vetoed joined run ${joinedFinal.id}`;
     return base;
   }
+  const refreshedJoined = postSameTree.dispatchRuns.find(r => r.id === joinedFinal.id);
+  if (refreshedJoined) {
+    const refreshedAttempt = refreshedJoined.run_attempt ?? 1;
+    if (refreshedAttempt !== 1 || (refreshedJoined.status === 'completed' && refreshedJoined.conclusion !== 'success')) {
+      base.rejected.push({
+        run_id: joinedFinal.id,
+        reason: 'newer_veto_run',
+        detail: `joined run ${joinedFinal.id} changed attempt/conclusion during post-wait recheck (attempt=${refreshedAttempt}, status=${refreshedJoined.status}, conclusion=${String(refreshedJoined.conclusion)})`,
+      });
+      base.coordination_outcome = 'joined_then_rerun';
+      base.invalidation_reason = 'newer_veto_run';
+      base.failed_join_latency_penalty_ms = waitedMs;
+      base.detail = `joined run ${joinedFinal.id} was rerun or failed during post-wait recheck; falling back to fresh run`;
+      return base;
+    }
+    if (refreshedJoined.status === 'completed') {
+      joinedFinal = refreshedJoined;
+    }
+  }
   for (const newer of postSameTree.dispatchRuns) {
     if (newer.id === joinedFinal.id || !isNewerRun(newer, joinedFinal)) continue;
     if (newer.status === 'completed' && newer.conclusion !== 'success') {
@@ -2703,7 +2722,7 @@ export async function evaluatePrScopeDedup(deps: DedupDeps, opts: PrScopeDedupOp
     }
     if (ACTIVE_STATUSES.has(newer.status)) {
       const actVeto = await isActiveRunEligibleToJoin(deps, profile, newer, opts.ref, opts.expectedSha, base.rejected);
-      if (actVeto.veto) {
+      if (!actVeto.eligible && actVeto.veto) {
         base.coordination_outcome = 'joined_then_rerun';
         base.invalidation_reason = actVeto.reason;
         base.failed_join_latency_penalty_ms = waitedMs;
@@ -2771,7 +2790,7 @@ export function writePrScopeOutputs(res: PrScopeDedupResult, opts: { githubOutpu
       `coordination_outcome=${res.coordination_outcome}`,
       `invalidation_reason=${res.invalidation_reason ?? ''}`,
       `source_run_id=${res.source_run_id ?? ''}`,
-      `source_run_url=${inert(res.source_run_url ?? '', 300)}`,
+      `source_run_url=${(res.source_run_url ?? '').replace(/[\r\n]/g, '')}`,
       `source_macos_image_version=${inert(res.source_macos_image_version ?? '', 120)}`,
       `action_key_sha=${inert(res.action_key_sha, 64)}`,
       `effective_targets=${res.effective_targets}`,

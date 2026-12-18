@@ -2630,6 +2630,41 @@ describe('PR scope rust-engine dedup (evaluatePrScopeDedup + rust-engine.yml gra
     expect(joinVetoed.reused_linux).toBe(false);
     expect(joinVetoed.failed_join_latency_penalty_ms).toBe(2_000);
 
+    // (c2) Same-ID rerun (attempt 2 active/failed) appearing in post-wait snapshot MUST reject joined attempt 1
+    let tAtt2 = Date.parse('2026-12-18T14:14:00Z');
+    const runsAtt2: DedupRun[] = [{ ...inFlightRun }];
+    const att2Deps = makePrScopeDeps({
+      runs: runsAtt2,
+      onRunById: (_id, call) => {
+        if (call >= 2) {
+          runsAtt2[0] = { ...inFlightRun, run_attempt: 2, status: 'in_progress', conclusion: null };
+          return { ...inFlightRun, run_attempt: 1, status: 'completed', conclusion: 'success', updated_at: '2026-12-18T14:06:31Z' };
+        }
+        return inFlightRun;
+      },
+    });
+    const joinAtt2 = await evaluatePrScopeDedup(att2Deps, {
+      repo: REPO,
+      workflow: 'rust-engine.yml',
+      prNumber: 12352,
+      ref: 'fix/example-12352',
+      headRepo: REPO,
+      expectedSha: PR_SHA,
+      expectedBase: BASE_SHA,
+      checkoutTree: TREE_4C17,
+      workflowBlobSha: WF_BLOB_492A,
+      linuxImageVersion: '20261214.36.1',
+      prDedupMode: 'join',
+      joinPollMs: 1_000,
+      joinTimeoutMs: 5_000,
+      nowFn: () => tAtt2,
+      sleepFn: async ms => { tAtt2 += ms; },
+    });
+    expect(joinAtt2.decision).toBe('rerun');
+    expect(joinAtt2.coordination_outcome).toBe('joined_then_rerun');
+    expect(joinAtt2.invalidation_reason).toBe('newer_veto_run');
+    expect(joinAtt2.reused_linux).toBe(false);
+
     // (d) Missing sccache in artifact fails closed + CR/LF in image version rejected
     const missingSccache = await evaluatePrScopeDedup(
       makePrScopeDeps({
