@@ -520,45 +520,71 @@ describe('issue #12216: withdraw review proposal accept wait budget, write_pendi
     }
   }, 60_000);
 
-  test('accepting proposal recovers via fresh attempt after terminal failed forget, and invalid writeWaitMs fails before mutating state', async () => {
+  test('accepting proposal recovers via fresh attempt after compacted failed forget, attaches to in-flight retry, and validates writeWaitMs pre-mutation', async () => {
     for (const engine of engines) {
       const envDir = mkdtempSync(join(tmpdir(), 'gbrain-12216-env-'));
-      let srcDir: string | null = null;
+      const srcDirs: string[] = [];
       try {
         await withEnv({ GBRAIN_HOME: join(envDir, 'home'), GBRAIN_AUDIT_DIR: join(envDir, 'audit'), GBRAIN_WRITE_WAIT_MS: 'invalid-ms' }, async () => {
           const s = await seedWithdrawScenario(engine);
-          srcDir = s.dir;
+          srcDirs.push(s.dir);
           // 1. Invalid GBRAIN_WRITE_WAIT_MS must fail BEFORE moving pending -> accepting.
           await expect(acceptReviewProposal(engine, s.proposalId)).rejects.toThrow(/write_wait|wait/i);
           expect((await engine.getDecideReviewProposal(s.proposalId))?.status).toBe('pending');
         });
 
-        await withEnv({ GBRAIN_HOME: join(envDir, 'home'), GBRAIN_AUDIT_DIR: join(envDir, 'audit'), GBRAIN_WRITE_WAIT_MS: '15000' }, async () => {
+        await withEnv({ GBRAIN_HOME: join(envDir, 'home'), GBRAIN_AUDIT_DIR: join(envDir, 'audit'), GBRAIN_WRITE_WAIT_MS: '50' }, async () => {
           const s = await seedWithdrawScenario(engine);
-          srcDir = s.dir;
+          srcDirs.push(s.dir);
           const [src] = await engine.executeRaw<{ incarnation: string }>(
             `SELECT incarnation FROM sources WHERE id = $1`,
             [s.sourceId],
           );
-          // 2. Simulate a terminal failed attempt 0 in persistence_requests with proposal left in accepting.
+          // Obtain the real local_cli principal_id so replay matches this exact writer.
+          const [priorReq] = await engine.executeRaw<{ principal_id: string }>(
+            `SELECT principal_id FROM persistence_requests WHERE source_id = $1 AND principal_kind = 'local_cli' ORDER BY sequence DESC LIMIT 1`,
+            [s.sourceId],
+          );
+          // 2. Simulate a compacted terminal failed attempt 0 (intent=NULL, outcome=NULL, compacted=true) under the same local_cli principal.
           await engine.transitionDecideReviewProposal(s.proposalId, 'pending', 'accepting');
           await engine.executeRaw(
             `INSERT INTO persistence_requests (
                principal_kind, principal_id, request_id, operation, source_id, source_incarnation,
-               slug, digest, intent, authority, state, intent_bytes, terminal_reservation, error_code, error_message, completed_at
+               slug, digest, intent, authority, state, intent_bytes, terminal_reservation, compacted, error_code, error_message, completed_at
              ) VALUES (
-               'local_cli', 'cli-prior', $1::uuid, 'forget', $2, $3::uuid,
-               'people/alice-example', 'failed-digest', $4::jsonb, '{}'::jsonb, 'failed', 16, 0, 'source_changed', 'transient failure', now()
+               'local_cli', $1, $2::uuid, 'forget', $3, $4::uuid,
+               'people/alice-example', 'failed-digest', NULL, '{}'::jsonb, 'failed', 0, 0, true, 'source_changed', 'transient failure', now()
              )`,
             [
-              reviewRequestId(s.proposalId),
+              priorReq?.principal_id ?? 'cli-prior',
+              reviewRequestId(s.proposalId, 0),
               s.sourceId,
               src!.incarnation,
-              JSON.stringify({ id: String(s.candidateId), reason: `paraphrase of withdrawn fact #${s.anchorId} (review r${s.proposalId})` }),
             ],
           );
-          // Retrying accept must advance attempt (reviewRequestId(id, 1)) instead of replaying the failed attempt 0 forever.
-          const retried = await acceptReviewProposal(engine, s.proposalId);
+          // 3. Block queue so retry attempt 1 stays in flight; first retry must admit attempt 1 (not replay attempt 0).
+          const blocker = await blockPageQueue(engine, s.sourceId, s.config);
+          const firstRetry = await acceptReviewProposal(engine, s.proposalId, { writeWaitMs: 50 });
+          expect(firstRetry.status).toBe('pending');
+          expect(firstRetry.request_id).toBe(reviewRequestId(s.proposalId, 1));
+
+          // 4. Re-running accept while attempt 1 is still in flight must attach to attempt 1 (never replay failed attempt 0).
+          const secondRetry = await acceptReviewProposal(engine, s.proposalId, { writeWaitMs: 50 });
+          expect(secondRetry.status).toBe('pending');
+          expect(secondRetry.request_id).toBe(reviewRequestId(s.proposalId, 1));
+
+          // 5. Release blocker and wait for attempt 1 to commit; final accept settles cleanly to accepted.
+          await blocker.release();
+          const [attempt1Row] = await engine.executeRaw<{ id: string }>(
+            `SELECT * FROM persistence_requests WHERE request_id = $1::uuid AND source_id = $2 ORDER BY sequence DESC LIMIT 1`,
+            [reviewRequestId(s.proposalId, 1), s.sourceId],
+          );
+          expect(attempt1Row).toBeDefined();
+          startPersistenceConsumer(engine, s.config).wake(true);
+          const committed = await waitForWrite(engine, attempt1Row as never, s.config, 15_000);
+          expect(committed.state).toBe('committed');
+
+          const retried = await acceptReviewProposal(engine, s.proposalId, { writeWaitMs: 15_000 });
           expect(retried.status).toBe('accepted');
           expect((await engine.getDecideReviewProposal(s.proposalId))?.status).toBe('accepted');
           const [candAfter] = await engine.executeRaw<{ expired_at: unknown }>(
@@ -569,7 +595,7 @@ describe('issue #12216: withdraw review proposal accept wait budget, write_pendi
         });
       } finally {
         await disposePersistenceConsumer(engine);
-        if (srcDir) rmSync(srcDir, { recursive: true, force: true });
+        for (const d of srcDirs) rmSync(d, { recursive: true, force: true });
         rmSync(envDir, { recursive: true, force: true });
       }
     }
