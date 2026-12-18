@@ -949,22 +949,31 @@ pub(crate) fn fact_origin_allowed_on_target_full(
         return Ok(false);
     }
     let target_readers = target.and_then(|t| access_readers(&t.frontmatter));
-    let target_rule_entries: Vec<(String, Vec<String>)> = match target {
-        Some(t) => stamped_rules(read, t)?
-            .into_iter()
-            .map(|r| (format!("{}:{}", r.source_id, r.rule_id), r.readable_by))
-            .collect(),
-        None => match prospective_slug {
-            Some(slug) => folder_rules(read, &row.source_id, slug)?
-                .into_iter()
-                .map(|r| (format!("{}:{}", row.source_id, r.rule_id), r.readable_by))
-                .collect(),
-            None => Vec::new(),
-        },
+    let (target_live_rules, target_retired_rules) = match target {
+        Some(t) => (
+            if stamped(read, &t.source_id, &t.slug)? {
+                folder_rules(read, &t.source_id, &t.slug)?
+            } else {
+                Vec::new()
+            },
+            retired_rules(read, &t.source_id, t.id)?,
+        ),
+        None => (
+            match prospective_slug {
+                Some(slug) => folder_rules(read, &row.source_id, slug)?,
+                None => Vec::new(),
+            },
+            Vec::new(),
+        ),
     };
-    let target_rules: std::collections::BTreeSet<String> = target_rule_entries
+    let target_rules: std::collections::BTreeSet<String> = target_live_rules
         .iter()
-        .map(|(id, _)| id.clone())
+        .chain(target_retired_rules.iter())
+        .map(|r| format!("{}:{}", r.source_id, r.rule_id))
+        .collect();
+    let live_target_readers: Vec<Vec<String>> = target_live_rules
+        .into_iter()
+        .map(|r| r.readable_by)
         .collect();
     let target_slug = target
         .map(|t| t.slug.as_str())
@@ -993,13 +1002,24 @@ pub(crate) fn fact_origin_allowed_on_target_full(
                 return Ok(false);
             }
         }
-        let p_rules = stamped_rules(read, p)?;
-        if !p_rules.iter().all(|r| {
+        let p_live_rules = if stamped(read, &p.source_id, &p.slug)? {
+            folder_rules(read, &p.source_id, &p.slug)?
+        } else {
+            Vec::new()
+        };
+        let p_retired_rules = retired_rules(read, &p.source_id, p.id)?;
+        if !p_retired_rules
+            .iter()
+            .all(|r| target_rules.contains(&format!("{}:{}", r.source_id, r.rule_id)))
+        {
+            return Ok(false);
+        }
+        if !p_live_rules.iter().all(|r| {
             let qid = format!("{}:{}", r.source_id, r.rule_id);
             target_rules.contains(&qid)
-                || target_rule_entries
+                || live_target_readers
                     .iter()
-                    .any(|(_, tr)| tr.iter().all(|m| r.readable_by.contains(m)))
+                    .any(|tr| tr.iter().all(|m| r.readable_by.contains(m)))
         }) {
             return Ok(false);
         }

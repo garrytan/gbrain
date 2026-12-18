@@ -3591,32 +3591,54 @@ for (const backend of testBackends()) {
         );
         expect(privAnchorBlocked.stateRefused).toBe('egress_private_denied');
 
-        // 5. Unmanaged consolidate skips private-origin world facts targeting a public page and remote dry-run hides private targets in default source
+        // 5. Unmanaged consolidate skips private-origin world facts targeting a public page (even in a mixed bucket exercising withoutReadersSourced) and remote dry-run hides private targets in default source
         await engine.putPage('people/pub-cons-p40', { title: 'Pub Cons', type: 'person', compiled_truth: 'Public body.', timeline: '', frontmatter: {} }, { sourceId });
-        const emb = '[' + [1, ...new Array(1535).fill(0)].join(',') + ']';
+        const embPriv = '[' + [1, ...new Array(1535).fill(0)].join(',') + ']';
+        const embPub = '[' + [0, 1, ...new Array(1534).fill(0)].join(',') + ']';
         for (let i = 0; i < 3; i++) {
           const pf = await engine.insertFact({
             entity_slug: 'people/pub-cons-p40',
-            fact: `P40_PRIV_ORIGIN_CONSOL_${i}`,
+            fact: 'P40_PRIV_ORIGIN_CONSOL',
             source: 'mcp:put_page',
             source_session: ['put_page', 'notes/egress-private'].join(':'),
             visibility: 'world',
           }, { source_id: sourceId });
-          await engine.executeRaw(`UPDATE facts SET embedding = $2::halfvec, embedding_model = 'test', embedded_text_hash = md5(fact), valid_from = now() - interval '3 days' WHERE id = $1`, [Number(pf.id), emb]);
-          const privTgtF = await engine.insertFact({
-            entity_slug: 'notes/egress-private',
-            fact: `P40_PRIV_TARGET_DRYRUN_${i}`,
+          await engine.executeRaw(`UPDATE facts SET embedding = $2::halfvec, embedding_model = 'test', embedded_text_hash = md5(fact), valid_from = now() - interval '3 days' WHERE id = $1`, [Number(pf.id), embPriv]);
+          const cleanF = await engine.insertFact({
+            entity_slug: 'people/pub-cons-p40',
+            fact: 'P40_PUBLIC_CLEAN_CONSOL',
             source: 'mcp:remember',
             visibility: 'world',
           }, { source_id: sourceId });
-          await engine.executeRaw(`UPDATE facts SET embedding = $2::halfvec, embedding_model = 'test', embedded_text_hash = md5(fact), valid_from = now() - interval '3 days' WHERE id = $1`, [Number(privTgtF.id), emb]);
+          await engine.executeRaw(`UPDATE facts SET embedding = $2::halfvec, embedding_model = 'test', embedded_text_hash = md5(fact), valid_from = now() - interval '3 days' WHERE id = $1`, [Number(cleanF.id), embPub]);
+          const privTgtF = await engine.insertFact({
+            entity_slug: 'notes/egress-private',
+            fact: 'P40_PRIV_TARGET_DRYRUN',
+            source: 'mcp:remember',
+            visibility: 'world',
+          }, { source_id: sourceId });
+          await engine.executeRaw(`UPDATE facts SET embedding = $2::halfvec, embedding_model = 'test', embedded_text_hash = md5(fact), valid_from = now() - interval '3 days' WHERE id = $1`, [Number(privTgtF.id), embPriv]);
         }
+        // Positive control: local dry-run (remote: false) sees both notes/egress-private and clean public cluster, NEVER P40_PRIV_ORIGIN_CONSOL
+        const dryLoc = await runPhaseConsolidate(engine, { sourceId, dryRun: true, remote: false, minFactsPerBucket: 2, minOldestAgeMs: 0, clusterThreshold: 0.5 });
+        expect(dryLoc.status).toBe('ok');
+        const dryLocClusters = ((dryLoc.details as { clusters?: Array<{ entity_slug: string; claim: string | null }> } | undefined)?.clusters ?? []);
+        expect(dryLocClusters.some(c => c.entity_slug === 'notes/egress-private' && c.claim === 'P40_PRIV_TARGET_DRYRUN')).toBe(true);
+        expect(dryLocClusters.some(c => c.claim === 'P40_PRIV_ORIGIN_CONSOL')).toBe(false);
+        expect(dryLocClusters.some(c => c.entity_slug === 'people/pub-cons-p40' && c.claim === 'P40_PUBLIC_CLEAN_CONSOL')).toBe(true);
+
+        // Remote dry-run (remote: true) redacts notes/egress-private completely while keeping clean public cluster
         const dryRem = await runPhaseConsolidate(engine, { sourceId, dryRun: true, remote: true, minFactsPerBucket: 2, minOldestAgeMs: 0, clusterThreshold: 0.5 });
+        expect(dryRem.status).toBe('ok');
         const dryRemClusters = ((dryRem.details as { clusters?: Array<{ entity_slug: string; claim: string | null }> } | undefined)?.clusters ?? []);
-        expect(dryRemClusters.some(c => c.entity_slug === 'people/pub-cons-p40' || c.entity_slug === 'notes/egress-private')).toBe(false);
-        await runPhaseConsolidate(engine, { sourceId, dryRun: false, minFactsPerBucket: 2, minOldestAgeMs: 0, clusterThreshold: 0.5 });
+        expect(dryRemClusters.some(c => c.entity_slug === 'notes/egress-private' || c.claim === 'P40_PRIV_ORIGIN_CONSOL')).toBe(false);
+        expect(dryRemClusters.some(c => c.entity_slug === 'people/pub-cons-p40' && c.claim === 'P40_PUBLIC_CLEAN_CONSOL')).toBe(true);
+
+        // Live unmanaged consolidation promotes ONLY the clean public claim onto people/pub-cons-p40, never the private-origin claim
+        const liveCons = await runPhaseConsolidate(engine, { sourceId, dryRun: false, minFactsPerBucket: 2, minOldestAgeMs: 0, clusterThreshold: 0.5 });
+        expect(liveCons.status).toBe('ok');
         const pubTakes = await engine.executeRaw<{ claim: string }>(`SELECT t.claim FROM takes t JOIN pages p ON p.id = t.page_id WHERE p.source_id = $1 AND p.slug = 'people/pub-cons-p40'`, [sourceId]);
-        expect(pubTakes.length).toBe(0);
+        expect(pubTakes.map(t => t.claim)).toEqual(['P40_PUBLIC_CLEAN_CONSOL']);
 
         // 6. guardRemoteForget aligns with readForgetTarget on soft-deleted-page operator_curated world fact (files proposal, never skips silently)
         await engine.putPage('people/softdel-forget-p40', { title: 'Soft Del', type: 'person', compiled_truth: 'Body.', timeline: '', frontmatter: {} }, { sourceId });
