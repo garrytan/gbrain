@@ -18,6 +18,7 @@ import {
 import { runScaffold, ScaffoldError } from '../../core/skillpack/scaffold.ts';
 import { movedSkillNotices } from '../../core/skillpack/moved.ts';
 import { recordScaffoldBases } from '../../core/skillpack/safe-update.ts';
+import { registerScaffoldedSkills } from '../../core/skill-manifest.ts';
 import {
   RemoteSourceError,
   classifySpec,
@@ -148,13 +149,16 @@ export async function cmdScaffold(args: string[]): Promise<void> {
     });
     // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- targetWorkspace is the local operator's own workspace root, the same root runScaffold just wrote under.
     if (!dryRun) await recordScaffoldBases(join(targetWorkspace, 'skills'), result.files);
+    // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- the same operator workspace root runScaffold just wrote under.
+    const registered = dryRun ? [] : registerScaffoldedSkills(join(targetWorkspace, 'skills'), result.files);
     for (const notice of movedSkillNotices(all ? bundledSkillSlugs(loadBundleManifest(gbrainRoot)) : [name!])) console.error(notice);
     if (json) {
-      console.log(JSON.stringify({ ok: true, dryRun: result.dryRun, summary: result.summary, files: result.files }, null, 2));
+      console.log(JSON.stringify({ ok: true, dryRun: result.dryRun, summary: result.summary, files: result.files, ...(registered.length ? { registered } : {}) }, null, 2));
     } else {
       console.log(
         `${dryRun ? 'scaffold --dry-run' : 'scaffold'}: ${result.summary.wroteNew} wrote, ${result.summary.skippedExisting} skipped (already present), ${result.summary.pairedSourcesWritten} paired source(s)`,
       );
+      if (registered.length) console.log(`Registered ${registered.length} skill(s) in skills/manifest.json.`);
       // Next-action hint for the agent + the operator. Print only on
       // actual writes (re-runs that just skip are noise-quieter).
       if (!dryRun && result.summary.wroteNew > 0) {
