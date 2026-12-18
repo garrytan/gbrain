@@ -34,6 +34,7 @@ import { refreshManagedFilesystemRoots } from '../src/core/persistence/filesyste
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
 import { LocalStorage } from '../src/core/storage/local.ts';
 import { SupabaseStorage } from '../src/core/storage/supabase.ts';
+import { S3Storage } from '../src/core/storage/s3.ts';
 import { StorageAlreadyExistsError } from '../src/core/storage.ts';
 import { parse as parseYaml, stringify as stringifyYaml } from '../src/core/yaml-lite.ts';
 import { assertSafeE2eDatabaseUrl } from './helpers/db-guard.ts';
@@ -401,6 +402,90 @@ describe('#12499: files mirror/redirect/restore collision isolation & SHA-256 ve
       supaExcl.uploadFile('folder/item.bin', f1, 'application/octet-stream', sha256(b1), { exclusive: true }),
     ).rejects.toBeInstanceOf(StorageAlreadyExistsError);
     expect(seenUpsert).toBe('false');
+
+    // Supabase handles spaces, Unicode, #?% filenames and trailing-slash projectUrl via segment encoding.
+    const seenUrls: string[] = [];
+    const supaSpecial = new SupabaseStorage(
+      { ...supaCfg, projectUrl: 'https://acme-example.supabase.co/' },
+      async (url) => {
+        seenUrls.push(url);
+        return new Response(b1, { status: 200 });
+      },
+    );
+    const specialKey = '2023-abc123def456/My Document #42 (100%?) résumé 報告.pdf';
+    expect(await supaSpecial.exists(specialKey)).toBe(true);
+    expect(sha256(await supaSpecial.download(specialKey))).toBe(sha256(b1));
+    expect((await supaSpecial.hashObject(specialKey)).sha256).toBe(sha256(b1));
+    for (const u of seenUrls) {
+      expect(u).toStartWith('https://acme-example.supabase.co/storage/v1/object/brain-files/2023-abc123def456/');
+      expect(u).not.toContain('//storage/');
+      expect(new URL(u).search).toBe('');
+      expect(new URL(u).hash).toBe('');
+    }
+
+    // Mirror -> redirect -> restore round-trips filenames with spaces, Unicode, and #?% cleanly.
+    const dirSpecial = join(workDir, 'special-names');
+    mkdirSync(dirSpecial, { recursive: true });
+    for (const fname of ['Invoice #42.pdf', 'Budget 100%.csv', 'FAQ?.txt', 'My résumé 報告.pdf']) {
+      writeFileSync(join(dirSpecial, fname), makeBytes(fname.length, 512));
+    }
+    const beforeHashes = Object.fromEntries(
+      ['Invoice #42.pdf', 'Budget 100%.csv', 'FAQ?.txt', 'My résumé 報告.pdf'].map(n => [n, sha256(readFileSync(join(dirSpecial, n)))]),
+    );
+    expect((await runFilesCaptured(homeDir, ['mirror', dirSpecial])).exitCode).toBe(0);
+    expect((await runFilesCaptured(homeDir, ['redirect', dirSpecial])).exitCode).toBe(0);
+    expect((await runFilesCaptured(homeDir, ['restore', dirSpecial])).exitCode).toBe(0);
+    for (const [fname, expected] of Object.entries(beforeHashes)) {
+      expect(sha256(readFileSync(join(dirSpecial, fname)))).toBe(expected);
+    }
+
+    // S3Storage.uploadFile({ exclusive: true }): single-part conflict & multipart 412 conflict with abort cleanup.
+    const s3BaseCfg = {
+      backend: 's3' as const,
+      bucket: 'brain-files',
+      region: 'us-east-1',
+      accessKeyId: 'test',
+      secretAccessKey: 'test',
+    };
+    const s3Single = new S3Storage(s3BaseCfg);
+    (s3Single as unknown as { client: { send: (cmd: unknown) => Promise<unknown> } }).client = {
+      send: async (cmd: unknown) => {
+        const name = (cmd as { constructor?: { name?: string } })?.constructor?.name;
+        if (name === 'HeadObjectCommand') return { Metadata: {} };
+        throw new Error(`unexpected command: ${name}`);
+      },
+    };
+    await expect(
+      s3Single.uploadFile('folder/item.bin', f1, 'application/octet-stream', sha256(b1), { exclusive: true }),
+    ).rejects.toBeInstanceOf(StorageAlreadyExistsError);
+
+    const bigFile = join(workDir, 's3-multipart-excl.bin');
+    const bigBuf = Buffer.alloc(17 * 1024 * 1024, 0x5a);
+    writeFileSync(bigFile, bigBuf);
+    const s3Cmds: string[] = [];
+    let sawIfNoneMatch: string | undefined;
+    const s3Multi = new S3Storage(s3BaseCfg);
+    (s3Multi as unknown as { client: { send: (cmd: unknown) => Promise<unknown> } }).client = {
+      send: async (cmd: unknown) => {
+        const name = (cmd as { constructor?: { name?: string } })?.constructor?.name ?? '';
+        const input = (cmd as { input?: Record<string, unknown> })?.input ?? {};
+        s3Cmds.push(name);
+        if (name === 'HeadObjectCommand') throw Object.assign(new Error('NotFound'), { name: 'NotFound', $metadata: { httpStatusCode: 404 } });
+        if (name === 'CreateMultipartUploadCommand') return { UploadId: 'u-excl-1' };
+        if (name === 'UploadPartCommand') return { ETag: `"etag-${input.PartNumber}"` };
+        if (name === 'CompleteMultipartUploadCommand') {
+          sawIfNoneMatch = input.IfNoneMatch as string | undefined;
+          throw Object.assign(new Error('PreconditionFailed'), { name: 'PreconditionFailed', $metadata: { httpStatusCode: 412 } });
+        }
+        if (name === 'AbortMultipartUploadCommand') return {};
+        throw new Error(`unexpected command: ${name}`);
+      },
+    };
+    await expect(
+      s3Multi.uploadFile('folder/big.bin', bigFile, 'application/octet-stream', sha256(bigBuf), { exclusive: true }),
+    ).rejects.toBeInstanceOf(StorageAlreadyExistsError);
+    expect(sawIfNoneMatch).toBe('*');
+    expect(s3Cmds).toContain('AbortMultipartUploadCommand');
   });
 
   test('restore verifies SHA-256 before writing or deleting breadcrumb: refuses wrong bytes and exits non-zero on mismatch', async () => {

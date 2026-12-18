@@ -79,7 +79,7 @@ export class SupabaseStorage implements StorageBackend {
   private fetchImpl: FetchImpl;
 
   constructor(config: StorageConfig, fetchImpl: FetchImpl = fetch) {
-    this.projectUrl = config.projectUrl || '';
+    this.projectUrl = (config.projectUrl || '').replace(/\/+$/, '');
     this.serviceRoleKey = config.serviceRoleKey || '';
     this.bucket = config.bucket;
     this.fetchImpl = fetchImpl;
@@ -90,6 +90,33 @@ export class SupabaseStorage implements StorageBackend {
 
   private url(path: string): string {
     return `${this.projectUrl}/storage/v1/object/${this.bucket}/${path}`;
+  }
+
+  private assertSafeObjectPath(path: string): string {
+    if (!path || path.startsWith('/') || path.endsWith('/') || /[\x00-\x1f\x7f\\]/.test(path)) {
+      throw new Error(`Invalid Supabase storage object path: ${path}`);
+    }
+    const segments = path.split('/');
+    for (const seg of segments) {
+      if (!seg || seg === '.' || seg === '..') {
+        throw new Error(`Path traversal blocked in Supabase storage object path: ${path}`);
+      }
+    }
+    const encodedPath = segments.map(encodeURIComponent).join('/');
+    const base = new URL(this.projectUrl);
+    const basePath = base.pathname.replace(/\/+$/, '');
+    const objectUrl = `${this.projectUrl}/storage/v1/object/${encodeURIComponent(this.bucket)}/${encodedPath}`;
+    const parsed = new URL(objectUrl);
+    const expectedPathname = `${basePath}/storage/v1/object/${encodeURIComponent(this.bucket)}/${encodedPath}`;
+    if (
+      parsed.origin !== base.origin
+      || parsed.pathname !== expectedPathname
+      || parsed.search !== ''
+      || parsed.hash !== ''
+    ) {
+      throw new Error(`Path traversal blocked in Supabase storage object path: ${path}`);
+    }
+    return objectUrl;
   }
 
   private assertSafePrimitivePath(path: string): void {
@@ -150,7 +177,7 @@ export class SupabaseStorage implements StorageBackend {
   /** Upload from disk: TUS reads each chunk from the file, so memory is bounded by the chunk size (#7427). */
   async uploadFile(path: string, filePath: string, mime?: string, sha256?: string, opts?: UploadFileOptions): Promise<void> {
     const upsert = opts?.exclusive !== true;
-    this.assertSafePrimitivePath(path);
+    this.assertSafeObjectPath(path);
     const file = await open(filePath, 'r');
     const digest = new FileDigest(filePath, sha256);
     try {
@@ -184,8 +211,8 @@ export class SupabaseStorage implements StorageBackend {
 
   /** Standard single-request upload for files < 100 MB */
   private async uploadStandard(path: string, data: Buffer, mime?: string, upsert = true): Promise<void> {
-    this.assertSafePrimitivePath(path);
-    const res = await this.fetchImpl(this.url(path), {
+    const targetUrl = this.assertSafeObjectPath(path);
+    const res = await this.fetchImpl(targetUrl, {
       method: 'POST',
       headers: {
         ...this.headers(),
@@ -316,8 +343,8 @@ export class SupabaseStorage implements StorageBackend {
   }
 
   async download(path: string): Promise<Buffer> {
-    this.assertSafePrimitivePath(path);
-    const res = await this.fetchImpl(this.url(path), {
+    const targetUrl = this.assertSafeObjectPath(path);
+    const res = await this.fetchImpl(targetUrl, {
       headers: this.headers(),
     });
     if (!res.ok) throw new Error(`Supabase download failed: ${res.status}`);
@@ -325,8 +352,8 @@ export class SupabaseStorage implements StorageBackend {
   }
 
   async hashObject(path: string): Promise<{ size: number; sha256: string }> {
-    this.assertSafePrimitivePath(path);
-    const res = await this.fetchImpl(this.url(path), {
+    const targetUrl = this.assertSafeObjectPath(path);
+    const res = await this.fetchImpl(targetUrl, {
       headers: this.headers(),
     });
     if (!res.ok) throw new Error(`Supabase download failed: ${res.status}`);
@@ -386,8 +413,8 @@ export class SupabaseStorage implements StorageBackend {
   }
 
   async exists(path: string): Promise<boolean> {
-    this.assertSafePrimitivePath(path);
-    const res = await this.fetchImpl(this.url(path), {
+    const targetUrl = this.assertSafeObjectPath(path);
+    const res = await this.fetchImpl(targetUrl, {
       method: 'HEAD',
       headers: this.headers(),
     });

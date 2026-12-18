@@ -644,7 +644,7 @@ function toStorageRelPath(dir: string, filePath: string): string {
   if (
     !rel
     || rel !== rel.trim()
-    || /[\x00-\x1f\x7f]/.test(rel)
+    || /[\x00-\x1f\x7f\\]/.test(rel)
     || rel.startsWith('/')
     || rel.endsWith('/')
     || rel.split('/').some(s => s === '' || s === '.' || s === '..')
@@ -660,7 +660,7 @@ function validateRestoreStoragePath(raw: string): string {
     !trimmed
     || trimmed.startsWith('/')
     || trimmed.endsWith('/')
-    || /[\x00-\x1f\x7f\\#?%]/.test(trimmed)
+    || /[\x00-\x1f\x7f\\]/.test(trimmed)
     || trimmed.split('/').some(s => s === '' || s === '.' || s === '..')
   ) {
     throw new Error(`Blocked: invalid or unsafe storage_path "${raw}"`);
@@ -671,7 +671,7 @@ function validateRestoreStoragePath(raw: string): string {
 function sanitizeMirrorPrefix(raw: string | undefined): string {
   const trimmed = (raw ?? '').trim();
   if (!trimmed) return '';
-  if (trimmed.includes('\0') || trimmed.includes('\\') || trimmed.startsWith('/')) {
+  if (/[\x00-\x1f\x7f\\]/.test(trimmed) || trimmed.startsWith('/')) {
     throw new Error(`Blocked: .supabase marker prefix is invalid: ${raw}`);
   }
   const stripped = trimmed.replace(/\/+$/, '');
