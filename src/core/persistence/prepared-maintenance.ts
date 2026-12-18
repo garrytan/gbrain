@@ -124,7 +124,7 @@ export async function maintenancePreflight(engine: BrainEngine, sourceId: string
   const configuredRoot = source.local_path || (sourceId === 'default' ? await engine.getConfig('sync.repo_path') : null);
   if (opts.requireOwner && !writeThrough) {
     throw opError('owner_unavailable', 'Managed file maintenance requires write-through to be enabled.',
-      `sync.write_through is disabled for '${sourceId}', so file-based maintenance did not run. Enable sync.write_through or run without --fix.`,
+      `sync.write_through is disabled for '${sourceId}', so file-based maintenance did not run. Enable sync.write_through or run in report-only mode.`,
       { fix: ownerStatusFix(sourceId) });
   }
   if (writeThrough && (opts.requireOwner || configuredRoot || binding)) {
