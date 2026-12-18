@@ -2058,6 +2058,8 @@ describe('ci-dispatch-dedup controller (DEDUP-284307 v1 + #284365 + Git remote C
         expectedSha: PR_12200_SHA,
         expectedBase: MASTER_SHA,
         mode: 'execute',
+        leaseStore: store,
+        dispatchVisibilityWaitMs: 0,
         nowMs: Date.parse('2026-12-17T22:47:35Z'),
       });
       expect(rMovedHead.refused).toBe(true);
@@ -2083,6 +2085,8 @@ describe('ci-dispatch-dedup controller (DEDUP-284307 v1 + #284365 + Git remote C
         expectedSha: PR_12200_SHA,
         expectedBase: MASTER_SHA,
         mode: 'execute',
+        leaseStore: store,
+        dispatchVisibilityWaitMs: 0,
         nowMs: Date.parse('2026-12-17T22:47:35Z'),
       });
       expect(rMovedBase.refused).toBe(true);
@@ -2107,6 +2111,8 @@ describe('ci-dispatch-dedup controller (DEDUP-284307 v1 + #284365 + Git remote C
         workflow: 'rust-engine.yml',
         ref: PR_12200_BRANCH,
         mode: 'execute',
+        leaseStore: store,
+        dispatchVisibilityWaitMs: 0,
         nowMs: Date.parse('2026-12-17T22:47:35Z'),
       });
       expect(rSameTreeMove.refused).toBe(true);
