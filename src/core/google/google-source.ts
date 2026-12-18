@@ -210,6 +210,10 @@ async function flushPendingLoopDerivations(deps: GoogleSyncDeps, state: GoogleSo
       if (outcome === 'purged') { delete state.loop_grace_holds?.[tid]; touched.push(tid); continue; }
       if (outcome === 'failed') continue;
       if (!(await isPageLive(item.slug))) { delete state.loop_grace_holds?.[tid]; touched.push(tid); continue; }
+      if (item.movedPages?.length) {
+        await repointThreadLoopPageSlugs(deps.engine, deps.sourceId, item.movedPages.map((p) => p.slug), item.slug);
+        item.summary.deleted += await deleteEmailPages(deps, item.movedPages);
+      }
       const extractBefore = deps.extractCandidates.length;
       await deriveThreadLoops(deps, item.thread, item.slug, item.tier, item.newestMs, item.summary);
       if (!(await isPageLive(item.slug))) {
@@ -317,7 +321,7 @@ async function processThread(
   activePack: ActivePack,
   summary: GoogleSyncSummary,
   countedSlugs: Set<string>,
-  seen: { thread?: GmailThreadData; tier?: IngestTier; slug?: string | null; excludedSettled?: boolean; deletedSlugs?: Set<string> } = {},
+  seen: { thread?: GmailThreadData; tier?: IngestTier; slug?: string | null; excludedSettled?: boolean; deletedSlugs?: Set<string>; movedPending?: boolean; pendingWriteId?: string } = {},
   cutoffMs?: number,
 ): Promise<GmailThreadData | null> {
   const fetched = await gmail.getThread(threadId, deps.cfg.account, {
@@ -394,10 +398,25 @@ async function processThread(
   }
   const priorPages = existingPages ?? await querySourceEmailPages(deps, thread.threadId);
   const movedPages = priorPages.filter((p) => p.slug !== slug);
+  let pendingMovedPages: Array<{ slug: string; source_path: string | null }> | undefined;
+  if (importOut.pendingWriteId) seen.pendingWriteId = importOut.pendingWriteId;
   if (movedPages.length > 0) {
-    await repointThreadLoopPageSlugs(deps.engine, deps.sourceId, movedPages.map((p) => p.slug), slug);
-    summary.deleted += await deleteEmailPages(deps, movedPages);
-    seen.deletedSlugs = new Set(movedPages.map((p) => p.slug));
+    if (importOut.pendingWriteId && deps.managed) {
+      await deps.managed.drainPending({ slugs: new Set([slug]), signal: deps.opts.signal });
+      const outcome = deps.managed.writeOutcome(importOut.pendingWriteId);
+      if (outcome === 'committed') {
+        await repointThreadLoopPageSlugs(deps.engine, deps.sourceId, movedPages.map((p) => p.slug), slug);
+        summary.deleted += await deleteEmailPages(deps, movedPages);
+        seen.deletedSlugs = new Set(movedPages.map((p) => p.slug));
+      } else {
+        seen.movedPending = true;
+        if (outcome === 'pending') pendingMovedPages = movedPages;
+      }
+    } else {
+      await repointThreadLoopPageSlugs(deps.engine, deps.sourceId, movedPages.map((p) => p.slug), slug);
+      summary.deleted += await deleteEmailPages(deps, movedPages);
+      seen.deletedSlugs = new Set(movedPages.map((p) => p.slug));
+    }
   }
   for (const message of thread.messages) {
     const state = message.attachmentInspection?.state ?? 'not_inspected';
@@ -407,7 +426,15 @@ async function processThread(
     // #9011: mark processed so same-run grace settlement never acts on a stale revision or re-fetches,
     // while deferring open-loop, grace-hold, and extraction derivation until publication commits.
     deps.processedThreads.add(thread.threadId);
-    deps.pendingLoopDerivations?.push({ writeId: importOut.pendingWriteId, thread, slug, tier, newestMs, summary });
+    deps.pendingLoopDerivations?.push({
+      writeId: importOut.pendingWriteId,
+      thread,
+      slug,
+      tier,
+      newestMs,
+      summary,
+      ...(pendingMovedPages ? { movedPages: pendingMovedPages } : {}),
+    });
     return thread;
   }
   await deriveThreadLoops(deps, thread, slug, tier, newestMs, summary);
@@ -857,7 +884,7 @@ async function retierPrivatePages(g: GmailSweep): Promise<'aborted' | void> {
   let unsettled = 0;
   for (const [tid, threadPages] of [...byThread].slice(0, RETIER_MAX_THREADS)) {
     if (deps.opts.signal?.aborted) return 'aborted';
-    const seen: { thread?: GmailThreadData; tier?: IngestTier; slug?: string | null; excludedSettled?: boolean; deletedSlugs?: Set<string> } = {};
+    const seen: { thread?: GmailThreadData; tier?: IngestTier; slug?: string | null; excludedSettled?: boolean; deletedSlugs?: Set<string>; movedPending?: boolean; pendingWriteId?: string } = {};
     try {
       await processThread(deps, g.gmail, tid, g.activePack, g.summary, g.countedSlugs, seen);
     } catch (e) {
@@ -882,8 +909,12 @@ async function retierPrivatePages(g: GmailSweep): Promise<'aborted' | void> {
       deps.log(`[google] thread ${tid} was read but no page was rewritten while re-tiering; it is retried next sweep`);
       continue;
     }
-    rewritten++;
     const moved = threadPages.filter((p) => p.slug !== seen.slug && !seen.deletedSlugs?.has(p.slug));
+    if (seen.movedPending || (moved.length > 0 && seen.pendingWriteId && deps.managed && deps.managed.writeOutcome(seen.pendingWriteId) !== 'committed')) {
+      unsettled++;
+      continue;
+    }
+    rewritten++;
     if (moved.length > 0) {
       await repointThreadLoopPageSlugs(deps.engine, deps.sourceId, moved.map((p) => p.slug), seen.slug);
       g.summary.deleted += await deleteEmailPages(deps, moved);

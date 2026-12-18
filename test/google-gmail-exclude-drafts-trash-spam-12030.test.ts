@@ -1635,12 +1635,12 @@ describe('End-to-end Gmail sync (REST & gbrainio) and re-sync cleanup (#12030)',
         [pf.id, `llm:${T_LLM}:memo`],
       )).toEqual([{ status: 'dropped' }]);
 
-      // Restoring m2 on a full tier reopens its dropped LLM loop cleanly at zero LLM cost.
-      await applyThreadLoopVerdict(engine, pf.id, { threadId: T_LLM, account: OWNER, messages: [llmM1, llmM2] }, new Set([OWNER]), null, new Date(NOW_MS), undefined, { allowReplyReopen: true, allowLlmReopen: true });
-      expect(await engine.executeRaw<{ status: string; closed_by: string | null }>(
-        'SELECT status, closed_by FROM open_loops WHERE source_id = $1 AND dedup_key = $2',
+      // Restoring m2 on a full tier (even with bodyTruncated: true) reopens its dropped LLM loop cleanly at zero LLM cost.
+      await applyThreadLoopVerdict(engine, pf.id, { threadId: T_LLM, account: OWNER, messages: [llmM1, { ...llmM2, bodyTruncated: true }] }, new Set([OWNER]), 'emails/2026-04-q4-plan', new Date(NOW_MS), undefined, { allowReplyReopen: true, allowLlmReopen: true });
+      expect(await engine.executeRaw<{ status: string; closed_by: string | null; page_slug: string | null }>(
+        'SELECT status, closed_by, page_slug FROM open_loops WHERE source_id = $1 AND dedup_key = $2',
         [pf.id, `llm:${T_LLM}:memo`],
-      )).toEqual([{ status: 'open', closed_by: null }]);
+      )).toEqual([{ status: 'open', closed_by: null, page_slug: 'emails/2026-04-q4-plan' }]);
 
       // Excluded middle message [m1@T1, m2(excluded)@T2, m3@T3] where last_activity_at === newestVisibleIso (T3):
       // drops m2's LLM loop while keeping m1's rendered/subject-matched LLM loop open.

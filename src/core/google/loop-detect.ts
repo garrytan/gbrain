@@ -377,15 +377,17 @@ export async function applyThreadLoopVerdict(
     const visibleIds = visibleMessages.map((m) => m.id);
     await dropOrphanedEvidenceThreadLoops(engine, sourceId, thread.threadId, visibleIds, [...desired]);
     const newestVisibleMs = visibleMessages.reduce((max, m) => Math.max(max, m.internalDateMs), 0);
-    if (!hasTruncated && newestVisibleMs > 0) {
+    if (newestVisibleMs > 0) {
       const newestVisibleIso = new Date(newestVisibleMs).toISOString();
       const rendered = renderThreadPage(thread);
       const visibleBodies = [
         ...visibleMessages.flatMap((m) => [m.subject, m.bodyText]),
         ...(rendered ? [rendered.markdown] : []),
       ];
-      const { dropped } = await reconcileStaleLlmThreadLoops(engine, sourceId, thread.threadId, newestVisibleIso, visibleBodies);
-      if (dropped > 0) suppressions.excludedLlmThreads?.add(thread.threadId);
+      if (!hasTruncated) {
+        const { dropped } = await reconcileStaleLlmThreadLoops(engine, sourceId, thread.threadId, newestVisibleIso, visibleBodies);
+        if (dropped > 0) suppressions.excludedLlmThreads?.add(thread.threadId);
+      }
       const labelOk = !isExcludedByLabels(exclusion, visibleLabels) && exclusion.unresolved.length === 0;
       const anyVisibleSenderMuted = visibleMessages.some((m) => {
         const addr = m.fromAddress.trim().toLowerCase();
