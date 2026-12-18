@@ -118,16 +118,11 @@ export function resolveBrainId(
   const dotfile = readDotfileWalk(cwd);
   if (dotfile) return dotfile;
 
-  // 4. Registered mount path-prefix.
-  let mounts: MountEntry[] = [];
-  try {
-    mounts = mountsLoader();
-  } catch {
-    // mounts.json corruption shouldn't break brain resolution — fall through
-    // to 'host'. BrainRegistry.getBrain will throw the actionable error if
-    // the caller actually tried to touch a mount.
-    mounts = [];
-  }
+  // 4. Registered mount path-prefix (fail-closed: malformed/unreadable
+  // mounts.json must propagate rather than silently routing a mount folder
+  // into the private host brain; explicit --brain host / GBRAIN_BRAIN_ID=host
+  // bypasses this tier above — #12588).
+  const mounts = mountsLoader();
   const matched = longestPathPrefixMount(mounts, cwd);
   if (matched) return matched.id;
 

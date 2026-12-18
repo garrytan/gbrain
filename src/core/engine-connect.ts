@@ -16,6 +16,7 @@ import { dirname, join } from 'node:path';
 import { parse as parseJsonc, type ParseError } from 'jsonc-parser';
 import type { BrainEngine } from './engine.ts';
 import { isThinClient, loadConfig, toEngineConfig, type GBrainConfig } from './config.ts';
+import { diagnoseInvalidGbrainHome } from './gbrain-home-guard.ts';
 import { buildGatewayConfig } from './ai/build-gateway-config.ts';
 import { claudeUserMcpConfigPath, claudeUserSettingsPath, opencodeConfigDir } from './bootstrap/host-specs.ts';
 import { opError } from './ops/contract.ts';
@@ -644,6 +645,8 @@ export function detectRemoteGbrainMcp(
 
 /** No config on this machine: the classified error with the keyless-init fix (omitted when remote MCP is configured). */
 export function noBrainError(cwd: string | null = safeCwd(), opts?: RemoteMcpDetectOptions) {
+  const badHome = diagnoseInvalidGbrainHome();
+  if (badHome) return opError('config_error', badHome.message, badHome.suggestion, { reason: badHome.reason });
   const scan = scanRemoteGbrainMcp(cwd, undefined, opts);
   if (scan.detected) {
     const harnessLabel = REMOTE_MCP_HARNESS_LABEL[scan.detected.harness];

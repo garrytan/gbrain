@@ -5,6 +5,7 @@ import type { EngineConfig, EmbeddingColumnConfig } from './types.ts';
 import { applyDbPlaneReadSideMerge, type DbPlaneEngineReader } from './config-db-merge.ts';
 import { loadConfigSnapshot } from './config-snapshot.ts';
 import { loadGbrainEnvFile } from './gbrain-env-file.ts';
+import { readConfigFileStrict } from './gbrain-home-guard.ts';
 import { dotenvValuesForKey } from './env-trust.ts';
 import { REMOTE_PRIVATE_PAGES_KEY } from './search/private-visibility.ts';
 import { RUNTIME_READER_CONFIG_KEYS } from './config-runtime-keys.ts';
@@ -735,12 +736,8 @@ export function loadConfig(): GBrainConfig | null {
   // untrusted (#427 guard above).
   loadGbrainEnvFile(getConfigDir);
 
-  let fileConfig: GBrainConfig | null = null;
-  try {
-    const raw = readFileSync(getConfigPath(), 'utf-8');
-    const parsed = JSON.parse(raw) as Record<string, unknown>;
-    fileConfig = migrateLegacyEmbeddingConfig(parsed) as unknown as GBrainConfig;
-  } catch { /* no config file */ }
+  const parsed = readConfigFileStrict(getConfigPath);
+  const fileConfig = parsed ? (migrateLegacyEmbeddingConfig(parsed) as unknown as GBrainConfig) : null;
 
   // Try env vars (cwd-.env-origin DATABASE_URL excluded — see #427 guard above)
   const dbUrl = effectiveEnvDatabaseUrl();

@@ -2890,7 +2890,7 @@ export function runCli(): void {
 export function exitOnFatalCliError(e: any): void {
   let exitCode = 1;
   try {
-    exitCode = writeFatalCliError(e, { dbUrl: loadConfig()?.database_url ?? null, brainId: dbMarkerBrainId() });
+    exitCode = writeFatalCliError(e, { dbUrl: (() => { try { return loadConfig()?.database_url ?? null; } catch { /* silent-read-ok: fatal error renderer must not mask the original error on corrupt config */ return null; } })(), brainId: dbMarkerBrainId() });
   } catch {
     console.error(e?.message || e);
   }

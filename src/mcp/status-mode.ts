@@ -66,10 +66,21 @@ function brainPathFor(cfg: GBrainConfig | null): string | undefined {
  * Classify the startup failure (or re-probe): file reads only — config and
  * the lock holder's metadata. Returns null when nothing blocks a connect.
  */
+function safeLoadConfig(): GBrainConfig | null {
+  try { return loadConfig(); } catch { // silent-read-ok: status-mode fallback already classifies unreadable config separately
+    return null;
+  }
+}
+
 export function probeStatus(): Omit<StatusModeState, 'recovered'> | null {
   const cfgPath = configPath();
-  const cfg = loadConfig();
   const now = Date.now();
+  let cfg: GBrainConfig | null;
+  try {
+    cfg = loadConfig();
+  } catch {
+    return { reason: 'config_unreadable', config_path: cfgPath, brain_path: gbrainPath('brain.pglite'), checked_at: now };
+  }
   if (!cfg) return { reason: existsSync(cfgPath) ? 'config_unreadable' : 'no_brain', config_path: cfgPath, brain_path: gbrainPath('brain.pglite'), checked_at: now };
   const dataDir = brainPathFor(cfg);
   if (!dataDir) return null;
@@ -97,8 +108,8 @@ export function initialStatusState(fallback: StatusReason): StatusModeState {
   const probed = probeStatus();
   if (probed) return { ...probed, recovered: false };
   return { reason: fallback, config_path: configPath(), recovered: false, checked_at: Date.now(),
-    ...(fallback === 'lock_held' ? { brain_path: brainPathFor(loadConfig()), lock_owner: { transport: 'unknown' as const, serve: false } } : {}),
-    ...(fallback === 'brain_unopenable' ? { brain_path: brainPathFor(loadConfig()) } : {}) };
+    ...(fallback === 'lock_held' ? { brain_path: brainPathFor(safeLoadConfig()), lock_owner: { transport: 'unknown' as const, serve: false } } : {}),
+    ...(fallback === 'brain_unopenable' ? { brain_path: brainPathFor(safeLoadConfig()) } : {}) };
 }
 
 /**

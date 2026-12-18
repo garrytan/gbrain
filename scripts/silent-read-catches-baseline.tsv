@@ -789,7 +789,6 @@ src/core/config-db-merge.ts#readDbPlaneMergeValues	promise_catch_empty	1
 src/core/config-snapshot.ts#loadConfigSnapshot	catch_empty	1
 src/core/config.ts#ensureGitignore	catch_empty	1
 src/core/config.ts#getDbUrlSource	catch_empty	1
-src/core/config.ts#loadConfig	catch_empty	1
 src/core/config.ts#loadConfigFileOnly	catch_empty	1
 src/core/config.ts#loadConfigWithEngine>dbPrefixMap	catch_empty	1
 src/core/config.ts#saveConfig	catch_empty	1

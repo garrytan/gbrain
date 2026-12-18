@@ -1,0 +1,131 @@
+/**
+ * Guard for GBRAIN_HOME split-brain misconfigurations and fail-closed config.json reads (#12590).
+ */
+import { existsSync, readFileSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
+import { GBrainError } from './types.ts';
+
+export interface InvalidGbrainHomeDiagnosis {
+  reason: 'gbrain_home';
+  message: string;
+  suggestion: string;
+}
+
+const CONFIG_SENTINEL_KEYS = ['engine', 'database_path', 'database_url', 'remote_mcp'] as const;
+
+function looksLikeGbrainConfigDir(homePath: string): boolean {
+  const directConfig = join(homePath, 'config.json');
+  if (existsSync(directConfig)) {
+    if (basename(homePath) === '.gbrain') return true;
+    try {
+      const parsed = JSON.parse(readFileSync(directConfig, 'utf-8'));
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        const rec = parsed as Record<string, unknown>;
+        return CONFIG_SENTINEL_KEYS.some((k) => k in rec);
+      }
+    } catch { // silent-read-ok: unparseable config.json in a non-.gbrain dir is not assumed to belong to gbrain
+      return false;
+    }
+    return false;
+  }
+  return basename(homePath) === '.gbrain' && existsSync(join(homePath, 'brain.pglite'));
+}
+
+/**
+ * Inspect GBRAIN_HOME for relative/'..' paths or a folder that already holds
+ * gbrain's config.json itself (e.g. GBRAIN_HOME=~/.gbrain -> ~/.gbrain/.gbrain).
+ */
+export function diagnoseInvalidGbrainHome(env: NodeJS.ProcessEnv = process.env): InvalidGbrainHomeDiagnosis | null {
+  const raw = env.GBRAIN_HOME;
+  if (!raw || !raw.trim()) return null;
+  const trimmed = raw.trim();
+
+  if (!isAbsolute(trimmed)) {
+    const looksLikeDotGbrain = trimmed === '~/.gbrain' || trimmed === '~/.gbrain/' || trimmed === '~/.gbrain\\';
+    return {
+      reason: 'gbrain_home',
+      message: looksLikeDotGbrain
+        ? `GBRAIN_HOME (${trimmed}) is not an absolute path and points at the .gbrain folder itself. GBRAIN_HOME names the parent folder that contains .gbrain, not the .gbrain folder.`
+        : `GBRAIN_HOME (${trimmed}) must be an absolute path.`,
+      suggestion: looksLikeDotGbrain
+        ? `Unset GBRAIN_HOME to use ~/.gbrain, or set GBRAIN_HOME=${homedir()}.`
+        : 'Set GBRAIN_HOME to an absolute parent directory path (without ..), or unset it to use ~/.gbrain.',
+    };
+  }
+
+  if (trimmed.split(/[\\/]/).includes('..')) {
+    return {
+      reason: 'gbrain_home',
+      message: `GBRAIN_HOME (${trimmed}) must not contain '..' segments.`,
+      suggestion: 'Set GBRAIN_HOME to an absolute parent directory path without .. segments, or unset it to use ~/.gbrain.',
+    };
+  }
+
+  const homePath = resolve(trimmed);
+  if (existsSync(join(homePath, '.gbrain', 'config.json'))) return null;
+
+  if (looksLikeGbrainConfigDir(homePath)) {
+    const parent = dirname(homePath);
+    return {
+      reason: 'gbrain_home',
+      message: `GBRAIN_HOME (${trimmed}) holds config.json itself, so gbrain looks for its config in ${join(homePath, '.gbrain')} and finds none. GBRAIN_HOME names the folder that contains .gbrain, not the .gbrain folder.`,
+      suggestion: `Set GBRAIN_HOME=${parent}, or unset GBRAIN_HOME if the brain lives in ~/.gbrain.`,
+    };
+  }
+
+  return null;
+}
+
+/**
+ * Fail-closed config.json reader for loadConfig(): returns null ONLY on ENOENT,
+ * and throws a GBrainError (mapped to config_error) on invalid GBRAIN_HOME,
+ * non-ENOENT read errors, or malformed/non-object JSON.
+ */
+export function readConfigFileStrict(resolveConfigPath: () => string): Record<string, unknown> | null {
+  let cfgPath: string;
+  try {
+    cfgPath = resolveConfigPath();
+  } catch (err) {
+    const diag = diagnoseInvalidGbrainHome();
+    if (diag) throw new GBrainError(diag.message, 'Invalid GBRAIN_HOME configuration', diag.suggestion);
+    throw new GBrainError(
+      err instanceof Error ? err.message : String(err),
+      'Invalid GBRAIN_HOME configuration',
+      'Set GBRAIN_HOME to an absolute parent directory path without .. segments, or unset it to use ~/.gbrain.',
+    );
+  }
+
+  let raw: string;
+  try {
+    raw = readFileSync(cfgPath, 'utf-8');
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException | null)?.code === 'ENOENT') return null;
+    throw new GBrainError(
+      `Configuration file ${cfgPath} could not be read (${err instanceof Error ? err.message : String(err)}).`,
+      'Unreadable gbrain config.json',
+      `Check permissions or repair ${cfgPath} before continuing.`,
+    );
+  }
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch (err) {
+    throw new GBrainError(
+      `Configuration file ${cfgPath} is malformed JSON (${err instanceof Error ? err.message : String(err)}).`,
+      'Malformed gbrain config.json',
+      `Repair or move ${cfgPath} aside before continuing.`,
+    );
+  }
+
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new GBrainError(
+      `Configuration file ${cfgPath} must be a JSON object.`,
+      'Malformed gbrain config.json',
+      `Repair or move ${cfgPath} aside before continuing.`,
+    );
+  }
+
+  return parsed as Record<string, unknown>;
+}

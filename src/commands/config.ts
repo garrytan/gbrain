@@ -342,27 +342,20 @@ export async function handleDbPlaneRoutedKeys(key: string, value: string): Promi
   }
   const { isThinClient, loadConfigFileOnly, saveConfig } = await import('../core/config.ts');
   const cfg = (loadConfigFileOnly() ?? {}) as Parameters<typeof saveConfig>[0] & Record<string, unknown>;
-  // Thin-client guard (same bar as db-repair and init's re-run refusal):
-  // writing a local engine + URL into a remote_mcp config would create the
-  // hybrid local/remote state init explicitly refuses to create.
   if (isThinClient(cfg as Parameters<typeof isThinClient>[0])) {
     console.error('[config] this machine is a thin client (remote MCP) — a local database_url would conflict with the remote setup.');
     console.error('[config] To convert it to a local brain deliberately: gbrain init --url <conn> --force');
     process.exit(1);
   }
+  const { resolveConfigSetDatabasePathOrExit, warnEnvDatabaseOverride } = await import('./init-env-override.ts');
   const priorEngine = cfg.engine;
   const priorPath = typeof cfg.database_path === 'string' ? cfg.database_path : null;
-  if (key === 'database_url') {
-    cfg.database_url = value;
-    cfg.engine = 'postgres';
-    delete cfg.database_path;
-  } else {
-    cfg.database_path = value;
-    cfg.engine = 'pglite';
-    delete cfg.database_url;
-  }
+  const persisted = key === 'database_path' ? resolveConfigSetDatabasePathOrExit(value) : value;
+  if (key === 'database_url') { cfg.database_url = persisted; cfg.engine = 'postgres'; delete cfg.database_path; }
+  else { cfg.database_path = persisted; cfg.engine = 'pglite'; delete cfg.database_url; }
   saveConfig(cfg);
-  console.log(`Set ${key} = ${redactConfigValue(key, value)} (file plane: ~/.gbrain/config.json; engine inferred: ${cfg.engine})`);
+  console.log(`Set ${key} = ${redactConfigValue(key, persisted)} (file plane: ~/.gbrain/config.json; engine inferred: ${cfg.engine})`);
+  warnEnvDatabaseOverride(cfg, { source: 'config' });
   const { gbrainPath } = await import('../core/config.ts');
   const { inspectGraduationPath } = await import('../core/persistence/graduation-custody.ts');
   const graduated = priorEngine === 'pglite' && key === 'database_url' && inspectGraduationPath(priorPath ?? gbrainPath('brain.pglite')).state === 'graduated';

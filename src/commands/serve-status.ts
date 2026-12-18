@@ -30,7 +30,9 @@ export function statusModeEligible(args: readonly string[], hostBrain: boolean):
  * automatic repair failed. Lock contention is left to the connect error.
  */
 export function preConnectStatusReason(): StatusReason | null {
-  if (!loadConfig()) return 'no_brain';
+  let cfg: ReturnType<typeof loadConfig>;
+  try { cfg = loadConfig(); } catch { return 'config_unreadable'; }
+  if (!cfg) return 'no_brain';
   const probed = probeStatus();
   return probed && (probed.reason === 'missing_brain' || probed.reason === 'repair_failed' || probed.reason === 'engine_graduated') ? probed.reason : null;
 }
@@ -75,7 +77,7 @@ export async function runStatusModeServe(
     return runHttpStatusServe(state, args, probeAgain);
   }
   const { createDegradedEngine } = await import('../core/degraded-engine.ts');
-  const kind = loadConfig()?.engine === 'postgres' ? 'postgres' : 'pglite';
+  const kind = (() => { try { return loadConfig()?.engine === 'postgres' ? 'postgres' as const : 'pglite' as const; } catch { return 'pglite' as const; } })();
   const engine = markStatusModeEngine(createDegradedEngine({
     initialError: initialError ?? new Error(statusHeadline(state)),
     reconnect: () => statusReconnect(state, probeAgain),

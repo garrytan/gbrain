@@ -36,6 +36,8 @@ import {
 import { findRepoRoot } from '../core/repo-root.ts';
 import { writeMountsCache, clearMountsCache } from '../core/mounts-cache.ts';
 import { GBrainError } from '../core/types.ts';
+import { assertSafeMountPath } from './mount-path-guard.ts';
+import { assertSafePgliteDir, expandHomePrefixForPath, resolvePgliteDatabasePath } from '../core/pglite-path-guard.ts';
 
 function getMountsDir(): string { return configDir(); }
 // v0.40.3.0: GBRAIN_MOUNTS_PATH override exists for tests (libuv caches
@@ -146,7 +148,10 @@ function parseAddArgs(args: string[]): AddArgs {
     throw new GBrainError('pglite mount requires --db-path', '', 'Pass --db-path /path/to/mount/.pglite');
   }
 
-  return { id, path: resolve(path), engine, database_url, database_path, alias };
+  const resolvedMountPath = resolve(expandHomePrefixForPath(path, '--path'));
+  const resolvedDbPath = database_path !== undefined ? resolvePgliteDatabasePath(database_path) : undefined;
+
+  return { id, path: resolvedMountPath, engine, database_url, database_path: resolvedDbPath, alias };
 }
 
 // ── Subcommand: add ─────────────────────────────────────────────────────
@@ -154,14 +159,19 @@ function parseAddArgs(args: string[]): AddArgs {
 async function runAdd(args: string[]): Promise<void> {
   const parsed = parseAddArgs(args);
 
-  // Mount path must exist on disk — otherwise skill/handler loading will
-  // fail later with a less-actionable error.
-  if (!existsSync(parsed.path)) {
-    throw new GBrainError(
-      `Mount path does not exist: ${parsed.path}`,
-      'The local clone directory must exist before registering a mount',
-      `Clone the repo first (git clone <repo> ${parsed.path}) then re-run`,
-    );
+  // Guard mount path (exists, isDirectory, not root/home/configDir/GBRAIN_HOME)
+  // and PGLite db-path (not a non-empty non-brain folder) before touching mounts.json.
+  assertSafeMountPath(parsed.path, parsed.id);
+  switch (parsed.engine) {
+    case 'pglite':
+      if (parsed.database_path) assertSafePgliteDir(parsed.database_path, { command: 'mounts' });
+      break;
+    case 'postgres':
+      break;
+    default: {
+      const unreachable: never = parsed.engine;
+      void unreachable;
+    }
   }
 
   const file = readMountsFile();
