@@ -831,6 +831,8 @@ export async function runThink(
                 trajectoryFactIds.push(...boundedPoints.map(point => point.fact_id));
                 const fmt = formatTrajectoryBlock(boundedPoints, resolved.slug, {
                   intent: trajIntent,
+                  // The facts' days are the brain's days, as the pages' dates are.
+                  timeZone: temporal.timeZone,
                 });
                 if (fmt.rendered.length === 0) return null;
                 return { rendered: fmt.rendered, points: fmt.emittedPoints };
