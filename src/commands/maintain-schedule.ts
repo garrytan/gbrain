@@ -286,15 +286,18 @@ export async function uninstallSchedule(target: ScheduleTarget, env: ScheduleEnv
     const domain = `gui/${env.uid ?? (typeof process.getuid === 'function' ? process.getuid() : 501)}`;
     if (existsSync(paths.plist)) await env.run(['launchctl', 'bootout', domain, paths.plist], { timeoutMs: 60_000 });
     remove(paths.plist);
-  } else if (target === 'linux-systemd') {
-    if (existsSync(paths.timer)) await env.run(['systemctl', '--user', 'disable', '--now', `${env.names.unit}.timer`], { timeoutMs: 60_000 });
-    remove(paths.timer);
-    remove(paths.service);
-    await env.run(['systemctl', '--user', 'daemon-reload'], { timeoutMs: 15_000 });
-  } else if (target === 'linux-cron') {
+  } else if (target === 'linux-systemd' || target === 'linux-cron') {
+    // Both Linux targets: which one a session detects depends on its user bus (`su -`, an SSH login, a later
+    // boot), so the schedule may sit on the other one. A crontab read error counts only on the cron target.
+    if (existsSync(paths.timer) || existsSync(paths.service)) {
+      if (existsSync(paths.timer)) await env.run(['systemctl', '--user', 'disable', '--now', `${env.names.unit}.timer`], { timeoutMs: 60_000 });
+      remove(paths.timer);
+      remove(paths.service);
+      await env.run(['systemctl', '--user', 'daemon-reload'], { timeoutMs: 15_000 });
+    }
     const current = await readCrontab(env.run);
     const lines = 'error' in current ? [] : current.lines;
-    if ('error' in current) out.error = current.error;
+    if ('error' in current && target === 'linux-cron') out.error = current.error;
     const kept = lines.filter((l) => !isScheduleCronLine(l, env.names.cronMarker));
     if (kept.length !== lines.length) {
       const write = await writeCrontab(env, kept);
