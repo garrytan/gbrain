@@ -212,10 +212,12 @@ describe('engine parity: decide proposal tables', () => {
       const duplicate = await engine.insertDecideReviewProposal(review('r2', 'a', { p_action: 0.9 }));
       const otherSubject = (await engine.insertDecideReviewProposal(review('r1', 'a', { subject: 'people/ada', p_action: 0.123456789 })))!;
       const withdraw = (await engine.insertDecideReviewProposal(review('r1', 'w', { kind: 'withdraw', visibility: 'world' })))!;
+      const acceptingWithdraw = (await engine.insertDecideReviewProposal(review('r1', 'w2', { kind: 'withdraw', visibility: 'world' })))!;
       const entity = (await engine.insertDecideReviewProposal(review('r9', 'e', { kind: 'duplicate_entity' })))!;
       expect(await engine.transitionDecideReviewProposal(otherSubject, 'pending', 'accepting')).toBe(true);
       const wrongFrom = await engine.transitionDecideReviewProposal(otherSubject, 'pending', 'rejected');
       expect(await engine.transitionDecideReviewProposal(otherSubject, 'accepting', 'accepted')).toBe(true);
+      expect(await engine.transitionDecideReviewProposal(acceptingWithdraw, 'pending', 'accepting')).toBe(true);
       const missing = await engine.transitionDecideReviewProposal(first + 1000, 'pending', 'accepted');
       const view = (rows: Awaited<ReturnType<BrainEngine['listDecideReviewProposals']>>) => relative(rows, first, PG_TEXT, false)
         .map(({ decided: _d, ...rest }) => rest);
@@ -227,7 +229,7 @@ describe('engine parity: decide proposal tables', () => {
       const locked = (await engine.getDecideReviewProposal(withdraw, true))!;
       expect(one.created_at).toMatch(PG_TEXT);
       return {
-        offsets: { first: 0, duplicate, otherSubject: otherSubject - first, withdraw: withdraw - first, entity: entity - first, wrongFrom, missing },
+        offsets: { first: 0, duplicate, otherSubject: otherSubject - first, withdraw: withdraw - first, acceptingWithdraw: acceptingWithdraw - first, entity: entity - first, wrongFrom, missing },
         pending: view(pending), allIds: all.map((r) => [r.id - first, r.status]),
         accepted: accepted.map((r) => ({ id: r.id - first, subject: r.subject, p_action: r.p_action, status: r.status })),
         one: { ...one, id: one.id - first, created_at: 'shape-ok' },
