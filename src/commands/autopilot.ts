@@ -23,7 +23,7 @@ import { exitCliError } from '../cli/cli-error.ts';
 import { autopilotNoRepoRefusal, autopilotPgliteRefusal } from './autopilot-refusals.ts';
 import { readGlobalMaintenanceVerdict } from '../core/minions/global-maintenance-stall.ts';
 import { readAutopilotStatusHeartbeat } from '../core/autopilot-heartbeat.ts';
-import { detectExecutionEnvironment } from '../core/execution-env.ts';
+import { detectExecutionEnvironment, type ExecutionEnvironment } from '../core/execution-env.ts';
 import { join, dirname, isAbsolute, resolve as resolvePath } from 'path';
 import { execSync } from '../core/spawn.ts';
 import { defaultRelaunchDeps, relaunchAfterSwap, type RelaunchDeps } from './autopilot/relaunch.ts';
@@ -672,28 +672,31 @@ export type InstallTarget = 'macos' | 'linux-systemd' | 'ephemeral-container' | 
  *                           unreliable here (wiped on deploy); we hand
  *                           the user a start script instead.
  *   - linux-systemd → systemd user scope actually works (is-system-running
- *                     probe succeeds). Codex hardened from the naive
- *                     /run/systemd/system check.
+ *                     exits 0 or reports running/degraded, as serve reads it).
+ *                     Codex hardened from the naive /run/systemd/system check.
  *   - linux-cron  → fallback.
  */
-export function detectInstallTarget(): InstallTarget {
-  if (process.platform === 'darwin') return 'macos';
+export function detectInstallTarget(probe: { platform?: string; executionEnv?: ExecutionEnvironment; systemdBooted?: boolean;
+  userBus?: () => { status: number | null; stdout: string } } = {}): InstallTarget {
+  if ((probe.platform ?? process.platform) === 'darwin') return 'macos';
 
   // Shared detector (execution-env.ts): covers the original Render/Railway/
   // Fly//.dockerenv signals AND the cloud-sandbox signature — both get the
   // start-script treatment here (no reliable scheduler in either).
-  if (detectExecutionEnvironment() !== 'local') return 'ephemeral-container';
+  if ((probe.executionEnv ?? detectExecutionEnvironment()) !== 'local') return 'ephemeral-container';
 
-  if (existsSync('/run/systemd/system')) {
-    try {
-      execSync('systemctl --user is-system-running', { stdio: 'pipe', timeout: 3000 });
-      return 'linux-systemd';
-    } catch {
-      // user bus not available → fall through to cron.
-    }
+  if (probe.systemdBooted ?? existsSync('/run/systemd/system')) {
+    // A failed user unit makes is-system-running exit 1 with `degraded`; the manager still runs units.
+    const bus = (probe.userBus ?? probeUserBus)();
+    if (bus.status === 0 || /\b(running|degraded)\b/i.test(bus.stdout)) return 'linux-systemd';
   }
 
   return 'linux-cron';
+}
+
+function probeUserBus(): { status: number | null; stdout: string } {
+  try { return { status: 0, stdout: String(execSync('systemctl --user is-system-running', { stdio: 'pipe', timeout: 3000, encoding: 'utf-8' })) }; }
+  catch (e) { return { status: (e as { status?: number }).status ?? null, stdout: String((e as { stdout?: unknown }).stdout ?? '') }; }
 }
 
 /** systemd unit name. The launchd label lives in `autopilotLaunchdLabel()`
