@@ -397,6 +397,7 @@ for (const backend of testBackends()) {
         });
         const localNoEligText = localNoElig.map((f) => f.fact).join('\n');
         expect(localNoEligText).toContain(fx.tokens.control);
+        expect(localNoEligText).toContain(fx.tokens.quarantinedOrigin);
         expect(localNoEligText).not.toContain(fx.tokens.withdrawn);
         expect(localNoEligText).not.toContain(fx.tokens.deletedOrigin);
         const localActive = await engine.listFactsByEntity(fx.sourceId, 'people/target-example', {
@@ -3241,6 +3242,90 @@ for (const backend of testBackends()) {
             remote: true,
             excludePrivate: true,
           })).rejects.toThrow(/No fact with id/);
+
+          // Pass 27 SQL parity regressions:
+          // (a) empty put_page: prefix stays NULL (does not fall through to private context)
+          const p27EmptySess = await engine.transaction(tx => withWriteTrust(tx, { tier: 'operator_curated', origin: { channel: 'cli:remember' } }, () =>
+            tx.insertFact({
+              entity_slug: 'people/plain-p12',
+              fact: 'P27_EMPTY_PREFIX_NO_CONTEXT_FALLBACK',
+              source: 'mcp:put_page',
+              source_session: ['put_page', ''].join(':'),
+              context: 'notes/p12-secret-entity.md',
+              visibility: 'world',
+            }, { source_id: 'default' })));
+          const p27Listed = await engine.listFactsByEntity('default', 'people/plain-p12', {
+            activeOnly: true,
+            visibility: ['world'],
+            excludePrivate: true,
+            eligibility: {},
+          });
+          expect(p27Listed.some(r => Number(r.id) === Number(p27EmptySess.id))).toBe(true);
+
+          // (b) listExistingFactsForPage preserves clean absent-page unfenced rows while hiding absent member-page rows
+          const p27CleanAbsent = await engine.insertFact({
+            entity_slug: 'people/plain-p12',
+            fact: 'P27_CLEAN_ABSENT_UNFENCED',
+            source: 'mcp:remember',
+            visibility: 'world',
+          }, { source_id: 'default' });
+          const p27MemberAbsent = await engine.insertFact({
+            entity_slug: 'people/plain-p12',
+            fact: 'P27_MEMBER_ABSENT_UNFENCED',
+            source: 'mcp:remember',
+            visibility: 'world',
+          }, { source_id: 'default' });
+          await engine.executeRaw(
+            `UPDATE facts SET source_markdown_slug = CASE id WHEN $1 THEN 'people/p27-clean-absent' ELSE 'memory/members/bob-p27-absent' END WHERE id IN ($1, $2)`,
+            [Number(p27CleanAbsent.id), Number(p27MemberAbsent.id)],
+          );
+          const { factOriginAllowedOnSlugSql } = await import('../src/core/access/member-facts.ts');
+          const cleanAbsentRows = await engine.executeRaw<{ id: number }>(
+            `SELECT id FROM facts WHERE source_id = 'default' AND source_markdown_slug = 'people/p27-clean-absent' AND ${factOriginAllowedOnSlugSql('facts', 'facts.source_markdown_slug')}`,
+          );
+          expect(cleanAbsentRows.some(r => Number(r.id) === Number(p27CleanAbsent.id))).toBe(true);
+          const memberAbsentRows = await engine.executeRaw<{ id: number }>(
+            `SELECT id FROM facts WHERE source_id = 'default' AND source_markdown_slug = 'memory/members/bob-p27-absent' AND ${factOriginAllowedOnSlugSql('facts', 'facts.source_markdown_slug')}`,
+          );
+          expect(memberAbsentRows.some(r => Number(r.id) === Number(p27MemberAbsent.id))).toBe(false);
+
+          // (c) readMemberPageWithdrawal hides held backing fact whose uncreated entity sits under an unsatisfied folder rule
+          await engine.executeRaw(`INSERT INTO access_policy_state (source_id) VALUES ('default') ON CONFLICT DO NOTHING`);
+          await engine.executeRaw(
+            `INSERT INTO access_rules (source_id, rule_id, prefix, readable_by, revision, covers_derived)
+             VALUES ('default', 'p27-secret-folder', 'restricted-p27/', ARRAY['member:bob-example']::text[], 1, true) ON CONFLICT DO NOTHING`,
+          );
+          const p27HeldWd = await engine.insertFact({
+            entity_slug: 'restricted-p27/uncreated',
+            fact: 'P27_HELD_RULED_WITHDRAWAL_ORACLE',
+            source: 'manual',
+            visibility: 'world',
+          }, { source_id: 'default' });
+          await engine.executeRaw(
+            `UPDATE facts SET source_markdown_slug = 'memory/unattributed', expired_at = now() WHERE id = $1`,
+            [Number(p27HeldWd.id)],
+          );
+          await engine.insertFactWithdrawal('default', 'world', 'P27_HELD_RULED_WITHDRAWAL_ORACLE', 'restricted-p27/uncreated', null);
+          expect(await engine.readMemberPageWithdrawal({
+            sourceId: 'default',
+            visibility: 'world',
+            fact: 'P27_HELD_RULED_WITHDRAWAL_ORACLE',
+            entitySlug: 'restricted-p27/uncreated',
+            page: 'memory/members/alice-example',
+            owner: false,
+            identity: ['member:alice-example'],
+            satisfied: [],
+          })).toBeNull();
+          expect(await engine.readMemberPageWithdrawal({
+            sourceId: 'default',
+            visibility: 'world',
+            fact: 'P27_HELD_RULED_WITHDRAWAL_ORACLE',
+            entitySlug: 'restricted-p27/uncreated',
+            page: 'memory/members/alice-example',
+            owner: false,
+            identity: ['member:alice-example'],
+            satisfied: ['default:p27-secret-folder'],
+          })).not.toBeNull();
         });
       } finally {
         await close();

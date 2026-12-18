@@ -510,10 +510,9 @@ impl Store {
                         false,
                         &mut owner_only,
                     )?,
-                    None => super::privacy::fact_origin_allowed_on_slug(
+                    None => super::privacy::fact_origin_allowed_on_absent_slug(
                         &*read,
                         &r,
-                        &q.slug,
                         &mut owner_only,
                     )?,
                 };

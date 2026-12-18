@@ -871,14 +871,15 @@ pub(crate) fn fact_origin_allowed_in_source(
     origin_allowed_prospective(read, row, None, true, owner_only)
 }
 
-/// Slug-level origin check mirroring SQL `factOriginAllowedOnSlugSql(f, slug)` when no target page row exists yet.
-pub(crate) fn fact_origin_allowed_on_slug(
+/// Absent-slug origin check mirroring SQL `factOriginAllowedOnSlugSql(f, slug)` (`inheritFolderRules = false`)
+/// when no live target page row exists yet (evaluates at source level so absent/purged member or folder-ruled
+/// slugs stay closed).
+pub(crate) fn fact_origin_allowed_on_absent_slug(
     read: &dyn KvRead,
     row: &FactRecord,
-    slug: &str,
     owner_only: &mut OwnerOnlyCache,
 ) -> Result<bool> {
-    origin_allowed_prospective(read, row, Some(slug), false, owner_only)
+    origin_allowed_prospective(read, row, None, false, owner_only)
 }
 
 /// Target-aware origin check mirroring SQL `factOriginAllowedOnTargetSql` / `factOriginAllowedOnSlugSql` /
@@ -5699,5 +5700,111 @@ mod tests {
                 .unwrap(),
             None
         );
+
+        // Pass 27 regressions:
+        // (1) list_facts_for_page excludes unfenced rows on an absent member slug (matching SQL factOriginAllowedOnSlugSql(..., false))
+        let p27_absent_mem_id = store
+            .insert_facts(
+                &serde_json::from_value(json!({
+                    "sourceId": "default",
+                    "rows": [{
+                        "entity_slug": "people/plain-p13",
+                        "source_markdown_slug": "memory/members/bob-absent-p27",
+                        "fact": "RUST_P27_ABSENT_MEMBER_UNFENCED",
+                        "source": "mcp:remember",
+                        "visibility": "world",
+                    }],
+                }))
+                .unwrap(),
+            )
+            .unwrap()["ids"][0]
+            .as_i64()
+            .unwrap();
+        let absent_mem_rows = store
+            .list_facts_for_page(
+                &serde_json::from_value(json!({
+                    "sourceId": "default",
+                    "slug": "memory/members/bob-absent-p27",
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+        assert!(
+            !absent_mem_rows
+                .iter()
+                .any(|r| r["id"] == json!(p27_absent_mem_id))
+        );
+
+        // (2) list_supersessions gates quarantine strictly on eligible=true (matching FactQuery::admits and SQL eligibilityClause)
+        put_in(
+            "default",
+            "notes/quarantined-p27",
+            json!({ "visibility": "world", "quarantine": { "reason": "test" } }),
+        );
+        let p27_q_old = store
+            .insert_facts(
+                &serde_json::from_value(json!({
+                    "sourceId": "default",
+                    "rows": [{
+                        "entity_slug": "people/plain-p13",
+                        "source_markdown_slug": "notes/quarantined-p27",
+                        "fact": "RUST_P27_QUARANTINED_SUP_OLD",
+                        "source": "manual",
+                        "visibility": "world",
+                    }],
+                }))
+                .unwrap(),
+            )
+            .unwrap()["ids"][0]
+            .as_i64()
+            .unwrap();
+        let p27_q_new = store
+            .insert_facts(
+                &serde_json::from_value(json!({
+                    "sourceId": "default",
+                    "rows": [{
+                        "entity_slug": "people/plain-p13",
+                        "source_markdown_slug": "people/plain-p13",
+                        "fact": "RUST_P27_QUARANTINED_SUP_NEW",
+                        "source": "manual",
+                        "visibility": "world",
+                    }],
+                }))
+                .unwrap(),
+            )
+            .unwrap()["ids"][0]
+            .as_i64()
+            .unwrap();
+        store
+            .expire_fact(
+                &serde_json::from_value(json!({
+                    "id": p27_q_old,
+                    "supersededBy": p27_q_new,
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+        let sup_no_elig = store
+            .list_supersessions(
+                &serde_json::from_value(json!({
+                    "sourceId": "default",
+                    "limit": 50,
+                    "eligible": false,
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+        assert!(sup_no_elig.iter().any(|r| r["id"] == json!(p27_q_old)));
+        let sup_elig = store
+            .list_supersessions(
+                &serde_json::from_value(json!({
+                    "sourceId": "default",
+                    "limit": 50,
+                    "eligible": true,
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+        assert!(!sup_elig.iter().any(|r| r["id"] == json!(p27_q_old)));
     }
 }

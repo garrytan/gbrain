@@ -2148,7 +2148,7 @@ impl Store {
                 || hidden_by_policy(&*read, &row, &q.exclude_private, &mut owner_only)?
                 || hidden_by_deleted_page(&*read, &row)?
                 || hidden_by_rederive(&*read, &row)?
-                || hidden_by_quarantine(&*read, &row)?
+                || (q.eligible && hidden_by_quarantine(&*read, &row)?)
                 || hidden_by_withdrawal(&*read, &row, &mut withdrawals)?
                 || !trust.admits(&*read, "facts", row.id, row.tier())?
             {
