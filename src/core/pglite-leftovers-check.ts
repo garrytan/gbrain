@@ -143,17 +143,28 @@ export async function stampLegacyMigrationReceiptAfterClose(
   dataDir: string,
 ): Promise<void> {
   if (sourceKind !== 'pglite' || targetEngine !== 'postgres') return;
-  if (typeof sourceEngine.closeRetainingLock === 'function') {
-    const lock = await sourceEngine.closeRetainingLock();
-    try {
-      maybeWriteLegacyMigrationReceipt(sourceKind, targetEngine, dataDir);
-    } finally {
-      await releaseLock(lock);
+  try {
+    if (typeof sourceEngine.closeRetainingLock === 'function') {
+      let lock: LockHandle | null = null;
+      try {
+        lock = await sourceEngine.closeRetainingLock();
+      } catch { // silent-read-ok: unlocked/in-memory PGLite engines fall back to ordinary disconnect
+        await sourceEngine.disconnect();
+        maybeWriteLegacyMigrationReceipt(sourceKind, targetEngine, dataDir);
+        return;
+      }
+      try {
+        maybeWriteLegacyMigrationReceipt(sourceKind, targetEngine, dataDir);
+      } finally {
+        await releaseLock(lock);
+      }
+      return;
     }
-    return;
+    await sourceEngine.disconnect();
+    maybeWriteLegacyMigrationReceipt(sourceKind, targetEngine, dataDir);
+  } catch (e) {
+    console.warn(`  WARN legacy migration receipt could not be stamped: ${e instanceof Error ? e.message : String(e)}`);
   }
-  await sourceEngine.disconnect();
-  maybeWriteLegacyMigrationReceipt(sourceKind, targetEngine, dataDir);
 }
 
 export function writeLegacyMigrationReceipt(dataDir: string, now: Date = new Date()): boolean {

@@ -139,6 +139,11 @@ describe('#12629 foreign-database guard (PGLite unit)', () => {
       await emptyEngine.executeRaw('SET search_path TO gbrain_only');
       const isoProbe = await probeForeignDatabaseTables(emptyEngine);
       expect(isoProbe.isForeign).toBe(false);
+
+      // 4. Multi-schema gbrain in current_schema() with unrelated app_schema on search_path -> allowed
+      await emptyEngine.executeRaw('SET search_path TO gbrain_only, app_schema, public');
+      const multiSchemaProbe = await probeForeignDatabaseTables(emptyEngine);
+      expect(multiSchemaProbe.isForeign).toBe(false);
     } finally {
       await emptyEngine.executeRaw('SET search_path TO public');
       await emptyEngine.executeRaw('DROP SCHEMA IF EXISTS gbrain_only CASCADE');
@@ -179,7 +184,7 @@ describe('#12629 foreign-database guard (PGLite unit)', () => {
         env: {
           ...process.env,
           GBRAIN_HOME: tmpHome,
-          DATABASE_URL: 'postgres://foreign:secret@127.0.0.1:5432/foreign_app',
+          DATABASE_URL: 'postgres://127.0.0.1:5432/foreign_app',
           GBRAIN_DATABASE_URL: '',
         },
         stdout: 'pipe',
@@ -296,6 +301,42 @@ if (process.env.DATABASE_URL) {
       if (parsedPassword) {
         expect(statsRes.stdout + statsRes.stderr).not.toContain(parsedPassword);
       }
+      expect(await publicTableCount(appUrl)).toBe(2);
+
+      // 1b. probeOnly path (gbrain doctor --only connection) refuses uniformly
+      const docProbe = runCli(home, ['doctor', '--only', 'connection', '--json'], { DATABASE_URL: appUrl });
+      expect(docProbe.code).not.toBe(0);
+      const docJson = JSON.parse(docProbe.stdout) as { checks: Array<{ name: string; status: string; message: string }> };
+      expect(docJson.checks[0]?.name).toBe('connection');
+      expect(docJson.checks[0]?.status).toBe('fail');
+      expect(docJson.checks[0]?.message).toContain('non-gbrain tables');
+      expect(await publicTableCount(appUrl)).toBe(2);
+
+      const bridgeEnv: Record<string, string> = { ...(process.env as Record<string, string>), GBRAIN_HOME: home, DATABASE_URL: appUrl, GBRAIN_NO_UPDATE_CHECK: '1' };
+      delete bridgeEnv.GBRAIN_DATABASE_URL;
+
+      // 1c. runMigrateEngine --to postgres (bare DATABASE_URL, no --url) refuses without mutating target
+      const migEngineProc = Bun.spawnSync(
+        [
+          'bun',
+          '-e',
+          "import { PGLiteEngine } from './src/core/pglite-engine.ts'; import { runMigrateEngine } from './src/commands/migrate-engine.ts'; const src = new PGLiteEngine(); await src.connect({ engine: 'pglite' }); await src.initSchema(); try { await runMigrateEngine(src, ['--to', 'postgres']); } catch (e) { console.error(String(e?.reason ?? e?.message ?? e)); process.exit(1); } finally { await src.disconnect(); }",
+        ],
+        { cwd: join(import.meta.dir, '..'), env: bridgeEnv, stdout: 'pipe', stderr: 'pipe' },
+      );
+      expect(migEngineProc.exitCode).not.toBe(0);
+      expect(await publicTableCount(appUrl)).toBe(2);
+
+      // 1d. skill-brain-bridge direct-engine path refuses bare DATABASE_URL without running initSchema
+      const bridgeProc = Bun.spawnSync(
+        [
+          'bun',
+          '-e',
+          "import { openSkillBrain } from './src/commands/skill-brain-bridge.ts'; const client = openSkillBrain(); try { const r = await client.call('whoami', {}); console.log(JSON.stringify(r)); } catch (e) { console.error(String(e?.reason ?? e?.message ?? e)); process.exit(1); } finally { await client.close(); }",
+        ],
+        { cwd: join(import.meta.dir, '..'), env: bridgeEnv, stdout: 'pipe', stderr: 'pipe' },
+      );
+      expect(bridgeProc.stdout.toString() + bridgeProc.stderr.toString()).toContain(FOREIGN_DATABASE_REASON);
       expect(await publicTableCount(appUrl)).toBe(2);
 
       // 2. gbrain put

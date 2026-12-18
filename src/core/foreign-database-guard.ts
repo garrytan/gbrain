@@ -27,7 +27,7 @@ export const FOREIGN_DATABASE_REASON = 'foreign_database';
 
 const MAX_SHOWN_TABLES = 6;
 
-const USER_TABLES_SQL = `SELECT n.nspname AS schemaname, c.relname AS name
+const USER_TABLES_SQL = `SELECT pg_catalog.current_schema() AS cur_schema, n.nspname AS schemaname, c.relname AS name
 FROM pg_catalog.pg_class c
 JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
 WHERE n.nspname = ANY(pg_catalog.current_schemas(false))
@@ -68,10 +68,14 @@ function hasGbrainSchemaSignature(tableSet: ReadonlySet<string>): boolean {
 export async function probeForeignDatabaseTables(
   engine: Pick<BrainEngine, 'executeRaw'>,
 ): Promise<ForeignDatabaseProbeResult> {
-  const rows = await engine.executeRaw<{ schemaname?: string; name: string }>(USER_TABLES_SQL);
+  const rows = await engine.executeRaw<{ cur_schema?: string | null; schemaname?: string; name: string }>(USER_TABLES_SQL);
   const bySchema = new Map<string, string[]>();
   const allTables: string[] = [];
+  let curSchema: string | null = null;
   for (const r of rows) {
+    if (curSchema === null && typeof r.cur_schema === 'string' && r.cur_schema.length > 0) {
+      curSchema = r.cur_schema;
+    }
     if (typeof r.name !== 'string' || r.name.length === 0) continue;
     const schema = typeof r.schemaname === 'string' && r.schemaname.length > 0 ? r.schemaname : 'public';
     let list = bySchema.get(schema);
@@ -83,6 +87,18 @@ export async function probeForeignDatabaseTables(
     allTables.push(schema === 'public' ? r.name : `${schema}.${r.name}`);
   }
   if (allTables.length === 0) return { isForeign: false, tables: [] };
+
+  // When current_schema() already carries gbrain's own schema signature (e.g.,
+  // search_path = 'gbrain, public' where public holds unrelated app tables), allow.
+  if (curSchema !== null) {
+    const curTables = bySchema.get(curSchema);
+    if (curTables && hasGbrainSchemaSignature(new Set(curTables))) {
+      return {
+        isForeign: false,
+        tables: curTables.map((name) => (curSchema === 'public' ? name : `${curSchema}.${name}`)),
+      };
+    }
+  }
 
   const foreignTables: string[] = [];
   for (const [schema, schemaTables] of bySchema) {

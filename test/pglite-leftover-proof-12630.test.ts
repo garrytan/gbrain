@@ -286,6 +286,22 @@ describe('#12630 positive-proof migration gate (filesystem unit)', () => {
     expect(disconnectCalled).toBe(false);
     expect(receiptExistedBeforeRelease).toBe(true);
     expect(readLegacyMigrationReceipt(store)).not.toBeNull();
+
+    // Unlocked/in-memory engine whose closeRetainingLock throws falls back to disconnect() and still stamps receipt
+    const fallbackStore = join(root, 'lock-fallback-stamp');
+    mkdirSync(fallbackStore, { recursive: true });
+    let fallbackDisconnect = false;
+    await stampLegacyMigrationReceiptAfterClose(
+      {
+        disconnect: async () => { fallbackDisconnect = true; },
+        closeRetainingLock: async () => { throw new Error('no persistent lock'); },
+      },
+      'pglite',
+      'postgres',
+      fallbackStore,
+    );
+    expect(fallbackDisconnect).toBe(true);
+    expect(readLegacyMigrationReceipt(fallbackStore)).not.toBeNull();
   });
 
   test('reopening a PGLite store via CLI clears any stale legacy migration receipt', () => {

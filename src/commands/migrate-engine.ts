@@ -1394,16 +1394,16 @@ export async function runMigrateEngine(sourceEngine: BrainEngine, args: string[]
   console.log('\nVerifying target...');
   let targetVerified = false;
   try {
-    // #4485: compare timeline counts too (scoped to live pages on both sides).
-    let sourceTimelineCount: number | undefined; try { sourceTimelineCount = await countCopiedTimeline(sourceEngine); } catch { /* older schema: skip */ }
-    targetVerified = await verifyTarget(targetEngine, sourceStats.page_count, sourceTimelineCount);
-  } catch (e) {
-    console.warn(`  Verification could not complete: ${e instanceof Error ? e.message : String(e)}`);
-  }
-  if (configSwitched && targetVerified && sourceKind === 'pglite' && opts.targetEngine === 'postgres') {
-    await stampLegacyMigrationReceiptAfterClose(sourceEngine, sourceKind, opts.targetEngine, config.database_path || gbrainPath('brain.pglite'));
-  }
-  await targetEngine.disconnect();
+    try {
+      let sourceTimelineCount: number | undefined; try { sourceTimelineCount = await countCopiedTimeline(sourceEngine); } catch { /* older schema: skip */ }
+      targetVerified = await verifyTarget(targetEngine, sourceStats.page_count, sourceTimelineCount);
+    } catch (e) {
+      console.warn(`  Verification could not complete: ${e instanceof Error ? e.message : String(e)}`);
+    }
+    if (configSwitched && targetVerified && sourceKind === 'pglite' && opts.targetEngine === 'postgres') {
+      await stampLegacyMigrationReceiptAfterClose(sourceEngine, sourceKind, opts.targetEngine, config.database_path || gbrainPath('brain.pglite'));
+    }
+  } finally { await targetEngine.disconnect(); }
 }
 
 /**
