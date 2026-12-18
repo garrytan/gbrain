@@ -46,7 +46,8 @@ export function microBefore(iso: string): string {
   return fromMicros(toMicros(iso) - 1n);
 }
 
-export function horizonIso(now: number = Date.now()): string {
+/** `now` is the database clock: `updated_at` and `created_at` are stamped there, and a horizon ahead of it skips rows. */
+export function horizonIso(now: number): string {
   return toMicroIso(new Date(now - DELTA_COMMIT_LAG_MS).toISOString());
 }
 
