@@ -1504,6 +1504,8 @@ export async function decideAndDispatch(deps: DedupDeps, opts: DedupOptions): Pr
       result.coordination_outcome = 'refused';
       result.invalidation_reason = 'moved_head_or_base';
       result.refused = true;
+      result.source_run_url = null;
+      result.pregate_clear_hint = null;
       result.actual_compute_avoided = zeroComputeAvoided();
       result.source_run_wall_clock_seconds_proxy = 0;
       result.wall_clock_proxy_note = null;
@@ -1516,6 +1518,28 @@ export async function decideAndDispatch(deps: DedupDeps, opts: DedupOptions): Pr
     if (opts.expectedTree !== undefined && liveTreeSha !== opts.expectedTree) return failMoved(`${opts.ref} tree is ${liveTreeSha}, expected ${opts.expectedTree}`);
     if (opts.expectedBase !== undefined && liveMasterSha !== opts.expectedBase) return failMoved(`${baseBranch} moved to ${liveMasterSha}, expected ${opts.expectedBase}`);
     return { ok: true, liveHeadSha, liveMasterSha, liveTreeSha };
+  };
+
+  const revalidateBeforeAccept = async (
+    expectedHead: string,
+    stage: string,
+  ): Promise<{ ok: true } | { ok: false; result: DedupResult }> => {
+    const revFinal = await revalidateLive();
+    if (!revFinal.ok) return revFinal;
+    if (revFinal.liveHeadSha !== expectedHead) {
+      result.decision = 'rerun';
+      result.coordination_outcome = 'refused';
+      result.invalidation_reason = 'moved_head_or_base';
+      result.refused = true;
+      result.source_run_url = null;
+      result.pregate_clear_hint = null;
+      result.actual_compute_avoided = zeroComputeAvoided();
+      result.source_run_wall_clock_seconds_proxy = 0;
+      result.wall_clock_proxy_note = null;
+      result.detail = `${opts.ref} head moved from ${expectedHead} to ${revFinal.liveHeadSha} during ${stage}`;
+      return { ok: false, result };
+    }
+    return { ok: true };
   };
 
   if (dedupDisabled) {
@@ -1725,6 +1749,8 @@ export async function decideAndDispatch(deps: DedupDeps, opts: DedupOptions): Pr
         continue;
       }
 
+      const accepted = await revalidateBeforeAccept(liveHeadSha, 'candidate verification');
+      if (!accepted.ok) return accepted.result;
       const metrics = computeAvoidedMetrics('reuse', opts.repo, run, verdict.jobs);
       result.decision = 'reuse';
       result.coordination_outcome = 'reused_completed';
@@ -1898,6 +1924,8 @@ export async function decideAndDispatch(deps: DedupDeps, opts: DedupOptions): Pr
             }
             const v = await verifyCandidate(deps, profile, cand, opts.repo, opts.ref, liveHeadSha, liveTreeSha, freshnessMs, getNowMs(), isAsOfReplay);
             if (v.ok) {
+              const accepted = await revalidateBeforeAccept(liveHeadSha, 'sibling recovery verification');
+              if (!accepted.ok) return { reused: accepted.result };
               const metrics = computeAvoidedMetrics('join', opts.repo, cand, v.jobs);
               result.decision = 'join';
               result.coordination_outcome = 'joined_inflight_verified';
@@ -2042,6 +2070,8 @@ export async function decideAndDispatch(deps: DedupDeps, opts: DedupOptions): Pr
             );
           }
         } else {
+          const accepted = await revalidateBeforeAccept(liveHeadSha, 'post-join verification');
+          if (!accepted.ok) return accepted.result;
           const metrics = computeAvoidedMetrics('join', opts.repo, joinedFinal, postVerdict.jobs);
           result.decision = 'join';
           result.coordination_outcome = 'joined_inflight_verified';

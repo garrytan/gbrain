@@ -128,6 +128,7 @@ interface FakeState {
   dispatches: Array<{ workflow: string; ref: string; inputs: Record<string, string> }>;
   onDispatch?: (workflow: string, ref: string, inputs: Record<string, string>) => Promise<void> | void;
   onRunById?: (runId: number) => Promise<void> | void;
+  onArtifact?: (runId: number, name: string) => Promise<void> | void;
 }
 
 function makeDeps(state: FakeState): DedupDeps {
@@ -160,6 +161,7 @@ function makeDeps(state: FakeState): DedupDeps {
       return state.jobsByRun[`${runId}:${attempt}`] ?? [];
     },
     async artifact(runId, name) {
+      if (state.onArtifact) await state.onArtifact(runId, name);
       return state.artifactsByRun[`${runId}:${name}`] ?? { reason: `missing artifact ${name}` };
     },
     async dispatch(workflowFile, ref, inputs) {
@@ -2040,6 +2042,82 @@ describe('ci-dispatch-dedup controller (DEDUP-284307 v1 + #284365 + Git remote C
       });
       expect(rActAtt2.decision).toBe('rerun');
       expect(rActAtt2.invalidation_reason).toBe('newer_veto_run');
+
+      // 12o. Target branch head advancing during artifact download MUST fail closed (refused, moved_head_or_base)
+      const MOVED_HEAD_SHA = 'deadbeefdeadbeefdeadbeefdeadbeefdeadbeef';
+      const MOVED_TREE_SHA = 'beefdeadbeefdeadbeefdeadbeefdeadbeefdead';
+      const stateMovedHead = makePositiveRustState();
+      stateMovedHead.commits[MOVED_HEAD_SHA] = { tree: MOVED_TREE_SHA, parents: [PR_12200_SHA] };
+      stateMovedHead.onArtifact = () => {
+        stateMovedHead.refs[PR_12200_BRANCH] = MOVED_HEAD_SHA;
+      };
+      const rMovedHead = await decideAndDispatch(makeDeps(stateMovedHead), {
+        repo: REPO,
+        workflow: 'rust-engine.yml',
+        ref: PR_12200_BRANCH,
+        expectedSha: PR_12200_SHA,
+        expectedBase: MASTER_SHA,
+        mode: 'execute',
+        nowMs: Date.parse('2026-12-17T22:47:35Z'),
+      });
+      expect(rMovedHead.refused).toBe(true);
+      expect(rMovedHead.decision).toBe('rerun');
+      expect(rMovedHead.coordination_outcome).toBe('refused');
+      expect(rMovedHead.invalidation_reason).toBe('moved_head_or_base');
+      expect(rMovedHead.source_run_url).toBeNull();
+      expect(rMovedHead.pregate_clear_hint).toBeNull();
+      expect(rMovedHead.actual_compute_avoided.jobs).toBe(0);
+      expect(rMovedHead.dispatched).toBe(false);
+      expect(stateMovedHead.dispatches).toHaveLength(0);
+
+      // 12p. Expected base branch advancing during artifact download MUST fail closed (refused, moved_head_or_base)
+      const MOVED_BASE_SHA = 'cafebabecafebabecafebabecafebabecafebabe';
+      const stateMovedBase = makePositiveRustState();
+      stateMovedBase.onArtifact = () => {
+        stateMovedBase.refs.master = MOVED_BASE_SHA;
+      };
+      const rMovedBase = await decideAndDispatch(makeDeps(stateMovedBase), {
+        repo: REPO,
+        workflow: 'rust-engine.yml',
+        ref: PR_12200_BRANCH,
+        expectedSha: PR_12200_SHA,
+        expectedBase: MASTER_SHA,
+        mode: 'execute',
+        nowMs: Date.parse('2026-12-17T22:47:35Z'),
+      });
+      expect(rMovedBase.refused).toBe(true);
+      expect(rMovedBase.decision).toBe('rerun');
+      expect(rMovedBase.coordination_outcome).toBe('refused');
+      expect(rMovedBase.invalidation_reason).toBe('moved_head_or_base');
+      expect(rMovedBase.source_run_url).toBeNull();
+      expect(rMovedBase.pregate_clear_hint).toBeNull();
+      expect(rMovedBase.actual_compute_avoided.jobs).toBe(0);
+      expect(rMovedBase.dispatched).toBe(false);
+      expect(stateMovedBase.dispatches).toHaveLength(0);
+
+      // 12q. Same-tree head move during artifact download without expectedSha MUST also refuse fail-closed
+      const SAME_TREE_MOVED_SHA = '1122334455667788990011223344556677889900';
+      const stateSameTreeMove = makePositiveRustState();
+      stateSameTreeMove.commits[SAME_TREE_MOVED_SHA] = { tree: TREE_E358, parents: [PR_12200_SHA] };
+      stateSameTreeMove.onArtifact = () => {
+        stateSameTreeMove.refs[PR_12200_BRANCH] = SAME_TREE_MOVED_SHA;
+      };
+      const rSameTreeMove = await decideAndDispatch(makeDeps(stateSameTreeMove), {
+        repo: REPO,
+        workflow: 'rust-engine.yml',
+        ref: PR_12200_BRANCH,
+        mode: 'execute',
+        nowMs: Date.parse('2026-12-17T22:47:35Z'),
+      });
+      expect(rSameTreeMove.refused).toBe(true);
+      expect(rSameTreeMove.decision).toBe('rerun');
+      expect(rSameTreeMove.coordination_outcome).toBe('refused');
+      expect(rSameTreeMove.invalidation_reason).toBe('moved_head_or_base');
+      expect(rSameTreeMove.source_run_url).toBeNull();
+      expect(rSameTreeMove.pregate_clear_hint).toBeNull();
+      expect(rSameTreeMove.actual_compute_avoided.jobs).toBe(0);
+      expect(rSameTreeMove.dispatched).toBe(false);
+      expect(stateSameTreeMove.dispatches).toHaveLength(0);
     });
   });
 });
