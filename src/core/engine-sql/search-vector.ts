@@ -20,4 +20,16 @@ export async function countSearchVectorRows(exec: Exec): Promise<{ pages: number
   return { pages: counts[0]?.pages ?? 0, chunks: counts[0]?.chunks ?? 0 };
 }
 
+/**
+ * The body of the `update_page_search_vector` function the brain's `pages` trigger calls, where migration v123 and
+ * `gbrain reindex-search-vector` stamp the text search configuration; null before the schema exists.
+ */
+export async function readPageSearchVectorFunctionSource(exec: Exec): Promise<string | null> {
+  const rows = await exec.executeRaw<{ src: string }>(
+    `SELECT p.prosrc AS src FROM pg_trigger t JOIN pg_proc p ON p.oid = t.tgfoid
+      WHERE t.tgrelid = to_regclass('pages') AND p.proname = 'update_page_search_vector' LIMIT 1`
+  );
+  return rows[0]?.src ?? null;
+}
+
 export * from './search-vector-part6a.ts';
