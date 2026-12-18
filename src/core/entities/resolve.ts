@@ -775,7 +775,7 @@ export async function resolveStrictEntityReference(
   engine: BrainEngine,
   source_id: string,
   raw: string,
-  opts: EntityResolveOpts & { sameName?: boolean } = {},
+  opts: EntityResolveOpts & { sameName?: boolean; wholeWordBasename?: boolean } = {},
 ): Promise<StrictResolution> {
   const trimmed = raw.trim();
   if (!trimmed) return { slug: null, miss: 'no_page' };
@@ -806,7 +806,9 @@ export async function resolveStrictEntityReference(
     if (exact) return exact;
   }
   const token = slugify(trimmed);
-  if (!trimmed.includes('/') && token.includes('-')) {
+  // A one-word name is a page's whole basename only for a caller that named the entity itself (remember's `entity`);
+  // inferred subjects keep the multi-word rule, so a bare word in prose never lands on a page.
+  if (!trimmed.includes('/') && (token.includes('-') || (opts.wholeWordBasename === true && token !== ''))) {
     const basename = await pick(await live(BASENAME_DIRS.map(dir => `${dir}/${token}`)), 'basename');
     if (basename) return basename;
   }
