@@ -280,8 +280,11 @@ export async function checkLinkResolutionOpportunity(
     // full N-page walk hit the 60s budget every run on large brains and
     // returned a perpetual partial; this bounds the work to a fixed sample.
     const SAMPLE_LIMIT = 1000;
-    const sampled = await engine.executeRaw<{ compiled_truth: string | null; timeline: string | null }>(
-      `SELECT compiled_truth, timeline FROM pages WHERE deleted_at IS NULL${scope} ORDER BY id DESC LIMIT ${SAMPLE_LIMIT}`,
+    // #12089: the live rows in scope, counted with the sample: the slug index above holds distinct slugs (soft-deleted
+    // ones included), so a slug shared across sources hides rows past the sample and a deleted page invents some.
+    const sampled = await engine.executeRaw<{ compiled_truth: string | null; timeline: string | null; live_pages: number }>(
+      `SELECT compiled_truth, timeline, (SELECT COUNT(*)::int FROM pages WHERE deleted_at IS NULL${scope}) AS live_pages
+         FROM pages WHERE deleted_at IS NULL${scope} ORDER BY id DESC LIMIT ${SAMPLE_LIMIT}`,
       scopeParams,
     );
     // Decision #10: a segmented page's body columns are NULL, so the sample scans it as an empty body.
@@ -293,7 +296,7 @@ export async function checkLinkResolutionOpportunity(
       throw e;
     });
     const result = (check: Check) => withSkippedSegmented(check, Number(segmented?.n ?? 0));
-    const totalPages = allSlugs.size;
+    const totalPages = Number(sampled[0]?.live_pages ?? 0);
     const sampledNote = totalPages > SAMPLE_LIMIT
       ? ` (scanned the ${SAMPLE_LIMIT} most-recent of ${totalPages} pages)`
       : '';
