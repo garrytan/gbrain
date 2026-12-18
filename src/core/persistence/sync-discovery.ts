@@ -83,7 +83,7 @@ export interface SyncEntry { path: string; sourcePath: string; action: 'import' 
 /** Files that map to a slug another origin keeps; they are left out of the manifest until one is renamed. */
 export interface SyncSlugCollision { slug: string; kept: string; skipped: string[]; }
 /** #5032: a file sync skipped on this host with a named refusal, without failing the run. */
-export interface SyncFileRefusal { path: string; code: 'colon_slug_windows_write_through'; message: string; suggestion: string; docs: string; }
+export interface SyncFileRefusal { path: string; code: 'colon_slug_windows_write_through' | 'invalid_params'; message: string; suggestion: string; docs: string; }
 export interface SyncDiscovery { binding: WorktreeBinding; root: string; gitRoot: string; sourceId: string; incarnation: string;
   companyPlan?: CompanyBrainPlan; slugCollisions?: SyncSlugCollision[]; fileRefusals?: SyncFileRefusal[];
   from: string | null; target: string; entries: SyncEntry[]; uncommitted?: { added: number; modified: number; deleted: number }; slugMode: 'git-root' | 'source-root';
@@ -114,6 +114,11 @@ export function colonFileRefusal(sourceId: string, path: string, message: string
   return { path, code: 'colon_slug_windows_write_through', message,
     suggestion: `Rename it without ':' on a macOS or Linux checkout and commit, then run gbrain sync --source ${sourceId} --no-pull.`,
     docs: ERROR_CATALOGUE.colon_slug_windows_write_through.docs };
+}
+/** The named refusal of a file whose name gives no slug (`🎉.md`), which the pass would otherwise skip without a word. */
+export function emptySlugFileRefusal(sourceId: string, path: string): SyncFileRefusal {
+  return { path, code: 'invalid_params', message: `${path} has no letter or digit to build a page slug from; sync skipped it.`,
+    suggestion: `Rename it to a name with a letter or digit and commit, then run gbrain sync --source ${sourceId}.`, docs: 'docs/guides/error-codes.md#invalid_params' };
 }
 export interface ManagedSyncContext { binding: WorktreeBinding; root: string; gitRoot: string; sourceId: string; incarnation: string;
   source: { last_commit: string | null; config: Record<string, unknown> }; }
