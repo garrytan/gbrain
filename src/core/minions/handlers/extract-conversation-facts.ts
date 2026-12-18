@@ -50,7 +50,9 @@ export function makeExtractConversationFactsHandler(engine: BrainEngine): Minion
       // `gbrain extract-conversation-facts --background --workers 20`
       // works end-to-end.
       workers: typeof job.data.workers === 'number' ? job.data.workers : undefined,
-    });
+    // The job's abort (cancel, pause, timeout, lock loss) stops the run before its next LLM call.
+    }, job.signal);
+    if (job.signal?.aborted) throw job.signal.reason instanceof Error ? job.signal.reason : new Error('extract-conversation-facts aborted');
     return result;
   };
 }

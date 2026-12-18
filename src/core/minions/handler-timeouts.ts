@@ -78,6 +78,17 @@ export const HANDLER_DEFAULT_TIMEOUT_MS: Readonly<Record<string, number>> = {
   // rate-leased LLM synopsis call per chunk; large transcript pages need more
   // than the standard 30-min long-job budget.
   contextual_reindex_per_chunk: SIXTY_MIN_MS,
+  // `embed` (`gbrain embed --background`) and `embed-catch-up` (the onboard and
+  // doctor remediation step, estimated at up to an hour) walk a stale backlog
+  // page by page; `enrich` and `extract-conversation-facts` (`--background`,
+  // and the doctor remediation step estimated at 10 minutes) make one LLM call
+  // per page. Missing from this map, they got the tight null-default and were
+  // dead-lettered 5 minutes in. A stale embed pass stops itself at
+  // GBRAIN_EMBED_TIME_BUDGET_MS (30 min); a catch-up run has no budget of its own.
+  embed: SIXTY_MIN_MS,
+  'embed-catch-up': SIXTY_MIN_MS,
+  enrich: THIRTY_MIN_MS,
+  'extract-conversation-facts': THIRTY_MIN_MS,
 };
 
 /**
@@ -103,6 +114,10 @@ export const HANDLER_DEFAULT_LOCK_DURATION_MS: Readonly<Record<string, number>> 
   subagent: FIVE_MIN_MS,
   subagent_aggregator: FIVE_MIN_MS,
   'embed-backfill': FIVE_MIN_MS,
+  embed: FIVE_MIN_MS,
+  'embed-catch-up': FIVE_MIN_MS,
+  enrich: FIVE_MIN_MS,
+  'extract-conversation-facts': FIVE_MIN_MS,
   'connector-sync': FIVE_MIN_MS,
   'autopilot-cycle': FIVE_MIN_MS,
   'autopilot-global-maintenance': FIVE_MIN_MS,

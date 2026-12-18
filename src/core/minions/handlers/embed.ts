@@ -24,6 +24,8 @@ export function makeEmbedHandler(engine: BrainEngine): MinionHandler {
       // invocation whose whole point was to do neither.
       dryRun: !!job.data.dryRun,
       sourceId: typeof job.data.sourceId === 'string' ? job.data.sourceId : undefined,
+      // #1737: the job's abort (cancel, pause, timeout, lock loss) stops the run at the next page.
+      signal: job.signal,
       // Background parity (D7): the doc-recommended recovery
       // `embed --stale --catch-up --include-null-signature --background`
       // used to silently DEGRADE — the payload dropped these four, so the
@@ -50,6 +52,9 @@ export function makeEmbedHandler(engine: BrainEngine): MinionHandler {
         job.updateProgress({ done, total, embedded, phase: 'embed.pages' }).catch(() => {});
       },
     });
+    // A run stopped by the job's abort throws its reason, so the worker settles the job by that reason (a cancelled
+    // or paused job stays as it is, a timed-out one fails) instead of completing it half done.
+    if (job.signal?.aborted) throw job.signal.reason instanceof Error ? job.signal.reason : new Error('embed aborted');
     // #4599 (X6): a stall-watchdog abort is an error RESULT from core; the
     // handler layer converts it to a FAILED JOB (throw) — never process.exit.
     assertEmbedNotStalled(embedResult);

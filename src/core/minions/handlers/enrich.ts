@@ -39,7 +39,9 @@ export function makeEnrichHandler(engine: BrainEngine): MinionHandler {
       reenrichAfterMs: typeof job.data.reenrichAfterMs === 'number' ? job.data.reenrichAfterMs : undefined,
       dryRun: !!job.data.dryRun,
       force: !!job.data.force,
-    });
+    // The job's abort (cancel, pause, timeout, lock loss) stops the run before its next LLM call.
+    }, job.signal);
+    if (job.signal?.aborted) throw job.signal.reason instanceof Error ? job.signal.reason : new Error('enrich aborted');
     if (job.spend && result.budget_exhausted) {
       const { spendRefusal } = await import('../spend-authorization.ts');
       throw await spendRefusal(engine, job, job.spend.record, result.budget_exhausted_reason === 'no_pricing' && result.budget_exhausted_model

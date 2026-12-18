@@ -29,7 +29,10 @@ export function makeEmbedCatchUpHandler(engine: BrainEngine): MinionHandler {
       // D7/D12: submitters that detected a NULL-signature cohort thread the
       // widening through; absent = grandfather clause stays (unchanged).
       includeNullSignature: !!data.includeNullSignature,
+      // #1737: the job's abort (cancel, pause, timeout, lock loss) stops the run at the next page.
+      signal: job.signal,
     });
+    if (job.signal?.aborted) throw job.signal.reason instanceof Error ? job.signal.reason : new Error('embed-catch-up aborted');
     // #4599 (X6): stall abort → failed job (throw), same as the embed handler.
     assertEmbedNotStalled(catchUpResult);
     return catchUpResult;

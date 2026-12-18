@@ -23,7 +23,11 @@ export function makeExtractHandler(engine: BrainEngine): MinionHandler {
         jsonMode: false,
         sourceIdFilter,
         catchUp: false,
+        // GBRA-438: the job's abort (cancel, pause, timeout, lock loss) stops the sweep between batches.
+        signal: job.signal,
       });
+      // An aborted sweep throws its reason (no continuation: a cancelled job must not queue the rest of its work).
+      if (job.signal?.aborted) throw job.signal.reason instanceof Error ? job.signal.reason : new Error('extract aborted');
       // Internal 30-min budget hit with work remaining → chain a
       // continuation job so a very large deferred backlog converges without
       // waiting for the next sync. Forward-progress guard (pagesProcessed >
@@ -61,7 +65,8 @@ export function makeExtractHandler(engine: BrainEngine): MinionHandler {
     // drops every row on a non-'default' brain (silent "created 0"), and the
     // full-walk watermark stamp targets the wrong source.
     const sourceId = typeof job.data.sourceId === 'string' ? job.data.sourceId : undefined;
-    const result = await runExtractCore(engine, { mode, dir, dryRun: !!job.data.dryRun, sourceId });
+    const result = await runExtractCore(engine, { mode, dir, dryRun: !!job.data.dryRun, sourceId, signal: job.signal });
+    if (job.signal?.aborted) throw job.signal.reason instanceof Error ? job.signal.reason : new Error('extract aborted');
     // #5904: refused timeline writes fail the job instead of completing over rows that were never written.
     if (result.timeline_refused) throw new Error(`extract: ${result.timeline_refused} timeline write(s) refused; nothing written for them. Run gbrain extract --stale.`);
     return result;

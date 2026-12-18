@@ -724,6 +724,7 @@ test/links-extraction-yield.test.ts
 test/links-resolution-connection-loss.test.ts
 test/list-jobs-row-bound.test.ts
 test/list-pages-empty-type-notice-gbra449.test.ts
+test/long-job-handlers-run-control.test.ts
 test/loop-members-request-abort.test.ts
 test/lower-tier-label-hold.test.ts
 test/maintenance-idle-gbra438.test.ts
