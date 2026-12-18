@@ -24,6 +24,7 @@ import { extractCandidatesFromWindow } from '../core/context/entity-salience.ts'
 import {
   getCheckpointManifest,
   getSessionContextState,
+  getSessionContextStateWithManifest,
   upsertSessionContextState,
 } from '../core/context/session-state.ts';
 import { scheduleCheckpointHarvest, type HarvestAck } from '../core/context/checkpoint-harvest.ts';
@@ -115,11 +116,14 @@ export function makeContextPackIpcHandler(
       // policy generation/eligibility, and world withdrawal digest) is read
       // before the core content; a client memo whose v2 identity still matches
       // is revalidated without assembly, and an unreadable identity fails closed.
-      const identity = await coreTrustIdentity(engine, sessionSource);
-      // The OpenClaw lane reads the pressure gate on the same fetch; it checks remember's availability itself.
-      const pressure = await readPressureGate(engine, true).catch(() => null);
-      const learned = await learnedLineFromEngine(engine, sessionSource);
-      const atRisk = req.atRisk === true && opts.firstSessionLane === 'owner' ? await atRiskLineFromEngine(engine, sessionSource) : null;
+      // The OpenClaw lane reads the pressure gate and optional metadata concurrently with the trust identity;
+      // core content is still read strictly after the identity check (#5575 ENG-11).
+      const [identity, pressure, learned, atRisk] = await Promise.all([
+        coreTrustIdentity(engine, sessionSource),
+        readPressureGate(engine, true).catch(() => null),
+        learnedLineFromEngine(engine, sessionSource),
+        req.atRisk === true && opts.firstSessionLane === 'owner' ? atRiskLineFromEngine(engine, sessionSource) : Promise.resolve(null),
+      ]);
       const base = { text: '', pointers: [], factsCount: 0, mode: 'pack' as const, ...(pressure ? { pressure } : {}), ...(learned ? { learned } : {}), ...(atRisk ? { atRisk } : {}) };
       if (identity === null) return base;
       if (isV2CoreIdentity(identity) && identity === req.coreIdentity) return { ...base, coreTrust: { identity, unchanged: true } };
@@ -171,18 +175,16 @@ export function makeContextPackIpcHandler(
     if (sessionId && !req.sourceId) {
       try { freezeSessionSource(await serveCorpusDir(engine), sessionId, sessionSource, 'serve', { onlyExisting: true }); } catch { /* best effort */ }
     }
-    const state = sessionId
-      ? await getSessionContextState(engine, sessionSource, null, sessionId)
-      : null;
-    const banked = state?.standing_entities ?? [];
-    const entities = Array.from(new Set([...fromReq, ...fromWindow, ...banked]));
-
     if (req.bankOnly === true) {
+      const bankState = sessionId
+        ? await getSessionContextState(engine, sessionSource, null, sessionId)
+        : null;
+      const bankEntities = Array.from(new Set([...fromReq, ...fromWindow, ...(bankState?.standing_entities ?? [])]));
       // PreCompact banking: persist the standing set for the post-compaction
       // SessionStart; no assembly, empty block.
-      if (sessionId && entities.length) {
+      if (sessionId && bankEntities.length) {
         await upsertSessionContextState(engine, sessionSource, null, sessionId, {
-          standingEntities: entities.slice(0, PUSH_PACK_MAX_ENTITIES * 2),
+          standingEntities: bankEntities.slice(0, PUSH_PACK_MAX_ENTITIES * 2),
         });
       }
       // Cathedral 5 — flushCorpusFile companion: schedule a prompt harvest of
@@ -234,16 +236,26 @@ export function makeContextPackIpcHandler(
 
     const isSessionStart = typeof req.trigger === 'string' && req.trigger.startsWith('session-start');
     const wantsSections = isSessionStart && Array.isArray(req.sections);
+    // Read session state + checkpoint manifest in one round-trip alongside the first-session reservation.
     // Onboarding PR 2: the first-session section is reserved before assembly and seeds the transport's budget answer, so a
     // cold assembly that runs past the budget still delivers it; it counts only after the hook's receipt, as before.
-    const first = wantsSections && req.sections!.includes('first_session') ? await firstSessionFor(engine, req, sessionSource, sessionId, opts.firstSessionLane) : null;
+    const [sessionRead, first] = await Promise.all([
+      sessionId ? getSessionContextStateWithManifest(engine, sessionSource, null, sessionId) : Promise.resolve(null),
+      wantsSections && req.sections!.includes('first_session')
+        ? firstSessionFor(engine, req, sessionSource, sessionId, opts.firstSessionLane)
+        : Promise.resolve(null),
+    ]);
+    const state = sessionRead?.state ?? null;
+    const banked = state?.standing_entities ?? [];
+    const entities = Array.from(new Set([...fromReq, ...fromWindow, ...banked]));
     const firstSections = first?.section ? fitSessionStartSections([first.section]).kept : [];
     if (progress && first) progress.assembled = { text: '', pointers: [], factsCount: 0, mode: 'pack', sections: firstSections, firstSession: first.state };
     const deadlineAt = startedAt + (opts.deadlineMs ?? CONTEXT_PACK_SERVER_BUDGET_MS);
-    const checkpointLinks = sessionId
-      ? (await getCheckpointManifest(engine, sessionSource, null, sessionId)) ?? []
-      : undefined;
-    const result = await assembleContextPack(engine, {
+    const checkpointLinks = sessionId ? (sessionRead?.checkpointLinks ?? []) : undefined;
+
+    // Run pack assembly concurrently with independent read-only session-start sections.
+    // The transport's backstop returns progress.assembled as soon as pack assembly lands (and core attaches on arrival).
+    const packPromise = assembleContextPack(engine, {
       sourceId: sessionSource,
       entities,
       sessionId: sessionId ?? undefined,
@@ -257,19 +269,48 @@ export function makeContextPackIpcHandler(
       // post-compaction SessionStart renders them (fail-open []; links that
       // missed this pack surface on the next boundary — at-least-once).
       ...(checkpointLinks !== undefined ? { checkpointLinks } : {}),
+    }).then((res) => {
+      if (first) {
+        res.sections = firstSections;
+        res.firstSession = first.state;
+      }
+      if (progress && !progress.timedOut) progress.assembled = res;
+      return res;
     });
-    if (first) {
-      result.sections = firstSections;
-      result.firstSession = first.state;
-    }
+    const corePromise = isSessionStart ? coreForSession(engine, sessionSource) : Promise.resolve(null);
+    void Promise.all([packPromise, corePromise]).then(([res, core]) => { if (core) res.core = core; }).catch(() => {});
+    // Nightly learning: one count line per session (a compaction re-entry is the same session, so it gets none).
+    const learnedPromise = isSessionStart && req.trigger !== 'session-start:compact'
+      ? learnedLineFromEngine(engine, sessionSource)
+      : Promise.resolve(null);
+    // Three-features PR 1: what needs the user this week (on unless context.at_risk is off). Only the owner's lane gets it
+    // (a member-bound, read-only or HTTP binding gets nothing pushed, as with first_session); the push path is world-only
+    // (no private pages), reads only the session's source and the proactive trust floor, and every counted item is read
+    // again before it is shown.
+    const atRiskPromise = wantsSections && req.sections!.includes('at_risk') && opts.firstSessionLane === 'owner'
+      ? atRiskSessionSection(engine, sessionSource).catch(() => null)
+      : Promise.resolve(null);
+    // C2: confirmed standing rules, only while the owner switched them on (rules.session_start, off until the eval passes).
+    const rulesPromise = wantsSections && req.sections!.includes('standing_rules')
+      ? import('../core/rules/section.ts')
+          .then(({ rulesSectionFor, rulesSessionStartEnabled }) =>
+            rulesSessionStartEnabled(engine).then((on) => on ? rulesSectionFor(engine, { remote: false, sourceId: sessionSource }) : null))
+          .catch(() => null)
+      : Promise.resolve(null);
+
+    const [result, core, learned, atRisk, rules] = await Promise.all([
+      packPromise,
+      corePromise,
+      learnedPromise,
+      atRiskPromise,
+      rulesPromise,
+    ]);
+    if (core) result.core = core;
     // If the IPC backstop already fired before this pack was assembled, the caller never received it:
     // skip trailing session-state writes so stale standingEntities cannot overwrite newer compact-bank
     // writes and lastWakeAt never advances past undelivered changes.
     if (progress?.timedOut) return result;
-    // The transport's backstop returns this pack if the work below runs past it (core lands on it when it arrives).
     if (progress) progress.assembled = result;
-    const core = typeof req.trigger === 'string' && req.trigger.startsWith('session-start') ? await coreForSession(engine, sessionSource) : null;
-    if (core) result.core = core;
     if (sessionId) {
       // Bank the standing set; advance the wake cursor only on a COMPLETE
       // pack — a deadline-partial pack may have dropped the delta section,
@@ -286,28 +327,12 @@ export function makeContextPackIpcHandler(
     // Named sections (onboarding PR 2): a hook that declares `sections` composes them itself under one shared byte
     // budget in priority order and acknowledges the first-session section; an older hook keeps the learned line in the text.
     const sections: SessionStartSection[] = [];
-    // Nightly learning: one count line per session (a compaction re-entry is the same session, so it gets none).
-    if (isSessionStart && req.trigger !== 'session-start:compact') {
-      const learned = await learnedLineFromEngine(engine, sessionSource);
-      if (learned && wantsSections) sections.push({ name: 'nightly_learning', text: learned.text });
-      else if (learned) result.text = result.text ? `${learned.text}\n\n${result.text}` : learned.text;
-    }
+    if (learned && wantsSections) sections.push({ name: 'nightly_learning', text: learned.text });
+    else if (learned) result.text = result.text ? `${learned.text}\n\n${result.text}` : learned.text;
     if (wantsSections) {
       if (first?.section) sections.push(first.section);
-      // Three-features PR 1: what needs the user this week (on unless context.at_risk is off). Only the owner's lane gets it
-      // (a member-bound, read-only or HTTP binding gets nothing pushed, as with first_session); the push path is world-only
-      // (no private pages), reads only the session's source and the proactive trust floor, and every counted item is read
-      // again before it is shown.
-      if (req.sections!.includes('at_risk') && opts.firstSessionLane === 'owner') {
-        const atRisk = await atRiskSessionSection(engine, sessionSource).catch(() => null);
-        if (atRisk) sections.push(atRisk);
-      }
-      // C2: confirmed standing rules, only while the owner switched them on (rules.session_start, off until the eval passes).
-      if (req.sections!.includes('standing_rules')) {
-        const { rulesSectionFor, rulesSessionStartEnabled } = await import('../core/rules/section.ts');
-        const rules = await rulesSessionStartEnabled(engine).then(on => on ? rulesSectionFor(engine, { remote: false, sourceId: sessionSource }) : null).catch(() => null);
-        if (rules) sections.push({ name: 'standing_rules', text: rules.text });
-      }
+      if (atRisk) sections.push(atRisk);
+      if (rules) sections.push({ name: 'standing_rules', text: rules.text });
       result.sections = fitSessionStartSections(sections).kept;
     }
     // Wave 5 D5 "Before you start" (default off): SessionStart only, after the

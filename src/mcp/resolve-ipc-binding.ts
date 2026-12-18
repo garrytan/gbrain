@@ -21,6 +21,7 @@
 import { readPressureGate } from '../core/context/pressure.ts';
 import type { Server } from 'node:net';
 import type { BrainEngine } from '../core/engine.ts';
+import { withRequestConfigSnapshot } from '../core/config-snapshot.ts';
 import { withEngineScope } from '../core/engine-scope.ts';
 import { loadConfig } from '../core/config.ts';
 import {
@@ -311,19 +312,27 @@ export async function bindResolveIpcForServe(
       // [CX2-10] Always assembles against the server's OWN registered
       // source — cross-source requests are rejected in the IPC layer via
       // boundSourceId below, and the handler never honors a caller source.
-      turn_context: async (req) => ({
-        ...await turnContextWithBrief(engine, defaultSource, req),
-        // Context-pressure gate for the harness hook (pressure.ts); a surface without remember never warns.
-        pressure: await readPressureGate(engine, typeof opts.rememberCallable === 'function' ? opts.rememberCallable() : opts.rememberCallable ?? true),
-      }),
+      turn_context: (req) =>
+        withRequestConfigSnapshot(engine, async () => {
+          const rememberCallable = typeof opts.rememberCallable === 'function' ? opts.rememberCallable() : opts.rememberCallable ?? true;
+          const [context, pressure] = await Promise.all([
+            turnContextWithBrief(engine, defaultSource, req),
+            // Context-pressure gate for the harness hook (pressure.ts); a surface without remember never warns.
+            readPressureGate(engine, rememberCallable),
+          ]);
+          return { ...context, pressure };
+        }),
       // v0.45.7 ambient recall: boundary context pack. Extracted to
       // context-pack-handler.ts (directly testable against a real engine);
       // the runtime owns entity merge, banking, the since-cursor, and the
       // complete-pack-only monotonic cursor advance.
-      context_pack: makeContextPackIpcHandler(engine, defaultSource, {
-        ...(opts.firstSessionLane ? { firstSessionLane: opts.firstSessionLane } : {}),
-        deadlineMs: contextPackBudgetMs,
-      }),
+      context_pack: (() => {
+        const inner = makeContextPackIpcHandler(engine, defaultSource, {
+          ...(opts.firstSessionLane ? { firstSessionLane: opts.firstSessionLane } : {}),
+          deadlineMs: contextPackBudgetMs,
+        });
+        return (req, progress) => withRequestConfigSnapshot(engine, () => inner(req, progress));
+      })(),
       ...syncHandlers,
       ...sweepHandlers,
       // GST-4183 3c-B: the harness policy hook's authoritative answer; a lean (read-only) serve cannot hold budgets.

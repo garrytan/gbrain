@@ -17,6 +17,7 @@
  */
 import { createHash, randomUUID } from 'node:crypto';
 import type { BrainEngine } from '../engine.ts';
+import { noteRequestConfigWrite, withLiveConfigReads } from '../config-snapshot.ts';
 import type { Estimate } from './propose-estimate.ts';
 import { readInstallReceipt, type InstallReceipt } from './setup-history.ts';
 import { recordWeek1OnboardingStopped, syncWeek1ReceiptMetadata } from './week1-discovery.ts';
@@ -121,7 +122,7 @@ export async function readFirstSessionRecord(engine: BrainEngine, installId: str
  */
 async function updateRecord<T>(engine: BrainEngine, installId: string, change: (r: FirstSessionRecord) => { next: FirstSessionRecord | null; result: T }): Promise<T | null> {
   for (let attempt = 0; attempt < CAS_ATTEMPTS; attempt++) {
-    const raw = await engine.getConfig(FIRST_SESSION_KEY);
+    const raw = await withLiveConfigReads(() => engine.getConfig(FIRST_SESSION_KEY));
     const current = parse(raw);
     const base = current && current.install_id === installId ? current : emptyRecord(installId);
     const { next, result } = change(structuredClone(base));
@@ -130,7 +131,10 @@ async function updateRecord<T>(engine: BrainEngine, installId: string, change: (
     const rows = raw === null || raw === undefined
       ? await engine.executeRaw('INSERT INTO config (key, value) VALUES ($1, $2) ON CONFLICT (key) DO NOTHING RETURNING key', [FIRST_SESSION_KEY, text])
       : await engine.executeRaw('UPDATE config SET value = $1 WHERE key = $2 AND value = $3 RETURNING key', [text, FIRST_SESSION_KEY, raw]);
-    if (rows.length) return result;
+    if (rows.length) {
+      noteRequestConfigWrite(engine, FIRST_SESSION_KEY, text);
+      return result;
+    }
   }
   return null;
 }
