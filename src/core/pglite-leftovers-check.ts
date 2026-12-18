@@ -1,43 +1,32 @@
 /**
- * pglite-leftovers-check — detect abandoned PGLite stores after an engine
- * migration (#3856).
+ * pglite-leftovers-check — detect PGLite stores remaining when config.json
+ * selects Postgres (#3856, #12630).
  *
- * A pglite -> postgres migration leaves `brain.pglite/` (the old engine's
- * store) under the gbrain home, untouched, forever. It weighs roughly as much
- * as the live DB, nothing ever surfaces it, and it silently rides along in any
- * backup that archives the gbrain home — the reporting brain paid to
- * permanently archive a dead engine's corpse on Arweave for 2.5 months
- * (~half the monthly cost, once excluded by hand).
+ * Fail-closed deletion posture (#12630):
+ * A bare `brain.pglite/` directory beside `engine: "postgres"` in config.json
+ * is NOT proof that the brain moved to Postgres — `gbrain config set database_url`,
+ * `gbrain init --url`, and manual edits to config.json all flip config.json
+ * without copying any pages, leaving `brain.pglite/` as the user's ONLY copy.
  *
- * Pure assessment helpers (filesystem-only, no network, no shelling out) so
- * `gbrain doctor` can warn with receipts, in the same shape as
- * npm-squat-check.ts (#505). The caller supplies the engine kind — which MUST
- * come from the DURABLE file config, not the resolved/env-overridden one: a
- * transient `DATABASE_URL` (#427) can make a live PGLite brain look like
- * postgres for one process, and deletion advice must never rest on that.
+ * Deletion advice (`rm -rf`) is therefore gated on POSITIVE PROOF of migration:
+ *   1. Engine graduation's retained copy (`<path>.graduated-<run_id>`) backed
+ *      by a valid regular-file graduation tombstone at `<path>` whose `runId`
+ *      and `movedTo` match that directory.
+ *   2. An explicit, non-symlink, non-stale legacy migration receipt
+ *      (`.gbrain-legacy-migrated.json`) written inside the migrated PGLite
+ *      store when the legacy copier completed cleanly.
  *
- * Scope is deliberately `brain.pglite` alone — the one directory the engines
- * themselves create. gbrain does NOT create pre-migrate safety copies or any
- * other `brain.pglite.*` sibling (hand-made `.bak` copies, operator scripts,
- * etc.); every such sibling has unknown provenance and is NOT claimed.
+ * Without positive proof, this check emits a truthful warning with
+ * `migration_proven: false` and NO `rm -rf` command; callers surface
+ * `fix_unavailable_reason: 'operator_judgement'`.
  *
- * Migration-in-flight gate: `gbrain migrate` banks resume progress in
- * `migrate-manifest.json` at the gbrain home root and clears it only on clean
- * completion — the same completion that flips the durable engine (#3194). So
- * while the manifest exists, the durable engine can still read `postgres`
- * even though `brain.pglite/` is the LIVE TARGET of an interrupted
- * postgres -> pglite migration. Deleting it then would leave the manifest
- * behind, and a re-run would silently skip the "already completed" pages
- * against an empty store. The check therefore skips whenever the manifest is
- * present and never assesses leftovers, let alone offers deletion advice.
- *
- * Deliberately warn-only with a MANUAL remediation: deciding when the old
- * store is safe to drop is a policy question (#3856 ask 2) — this check only
- * makes the corpse visible, it never deletes anything. The remediation text
- * names no CLI command that does not exist (#3697).
+ * Pure assessment helpers (filesystem-only, no network, no shelling out). The
+ * caller supplies the engine kind from DURABLE file config (never env-overridden
+ * `DATABASE_URL`). Skips whenever `migrate-manifest.json` exists or a
+ * graduation run is in flight (#3194).
  */
-import { existsSync, lstatSync, opendirSync } from 'node:fs';
-import { join } from 'node:path';
+import { existsSync, lstatSync, opendirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { basename, dirname, join, resolve } from 'node:path';
 
 export interface PgliteLeftoverDir {
   path: string;
@@ -54,12 +43,15 @@ export interface PgliteLeftoversAssessment {
   status: 'ok' | 'warn' | 'skip';
   message: string;
   leftovers: PgliteLeftoverDir[];
-  /** Engine graduation's retained source copies (`<path>.graduated-<run_id>`). */
+  /** Engine graduation's tombstone-verified retained source copies (`<path>.graduated-<run_id>`). */
   retained?: PgliteLeftoverDir[];
+  /** True only when positive proof (graduation tombstone or fresh legacy migration receipt) confirms data moved. */
+  migration_proven?: boolean;
 }
 
 /** Engine graduation's retained copy of a moved brain: `<data dir>.graduated-<run_id>`. */
-export const GRADUATED_COPY_RE = /\.graduated-[A-Za-z0-9_-]+$/;
+export const GRADUATED_COPY_RE = /.graduated-[A-Za-z0-9_-]+$/;
+const GRADUATED_PATH_CAPTURE_RE = /^(.+).graduated-([A-Za-z0-9_-]+)$/;
 
 /** What graduation's manifest tells this check (file read by the caller). */
 export interface GraduationLeftoverContext {
@@ -81,28 +73,152 @@ export const SIZE_WALK_MAX_ENTRIES = 20_000;
  *  survives an interrupted run and is cleared only on clean completion. */
 export const MIGRATE_MANIFEST_NAME = 'migrate-manifest.json';
 
-/** True only for the one directory the legacy copier leaves: the old
- *  store `brain.pglite` (engine graduation's `<path>.graduated-<run_id>`
- *  copies are matched separately by GRADUATED_COPY_RE). gbrain never creates `brain.pglite.*` siblings
- *  (no pre-migrate copies, no backups) — those all have unknown provenance
- *  and are out of scope. */
+/** Explicit receipt written inside a PGLite store after a clean legacy PGLite -> Postgres copy. */
+export const LEGACY_MIGRATION_RECEIPT_NAME = '.gbrain-legacy-migrated.json';
+
+/** Grace window for post-copy PGLite shutdown checkpoint (pg_control flush) after writing the receipt. */
+const LEGACY_RECEIPT_MTIME_TOLERANCE_MS = 5_000;
+
+export interface LegacyMigrationReceipt {
+  version: 1;
+  kind: 'legacy_pglite_to_postgres';
+  migrated_at: string;
+  source_path: string;
+}
+
+function canonicalPath(p: string): string {
+  const abs = resolve(p);
+  try {
+    return realpathSync(abs);
+  } catch { // silent-read-ok: path may not exist yet or parent may need resolution
+    const parent = dirname(abs);
+    if (parent === abs) return abs;
+    try {
+      return join(realpathSync(parent), basename(abs));
+    } catch { // silent-read-ok: unresolvable parent keeps resolved literal path
+      return abs;
+    }
+  }
+}
+
+/**
+ * Write an explicit legacy PGLite -> Postgres migration receipt inside `dataDir`.
+ * Best-effort: returns true on success, false if `dataDir` is missing, a symlink, or unwritable.
+ */
+/** Write the legacy migration receipt only on a PGLite -> Postgres move (exhaustive over SQL engine kinds). */
+export function maybeWriteLegacyMigrationReceipt(
+  sourceKind: 'pglite' | 'postgres',
+  targetKind: 'pglite' | 'postgres',
+  dataDir: string,
+): void {
+  switch (sourceKind) {
+    case 'pglite':
+      switch (targetKind) {
+        case 'postgres': writeLegacyMigrationReceipt(dataDir); return;
+        case 'pglite': return;
+        default: { const unreachable: never = targetKind; return unreachable; }
+      }
+    case 'postgres': return;
+    default: { const unreachable: never = sourceKind; return unreachable; }
+  }
+}
+
+export function writeLegacyMigrationReceipt(dataDir: string, now: Date = new Date()): boolean {
+  try {
+    const st = lstatSync(dataDir);
+    if (!st.isDirectory() || st.isSymbolicLink()) return false;
+    const receipt: LegacyMigrationReceipt = {
+      version: 1,
+      kind: 'legacy_pglite_to_postgres',
+      migrated_at: now.toISOString(),
+      source_path: canonicalPath(dataDir),
+    };
+    const dest = join(dataDir, LEGACY_MIGRATION_RECEIPT_NAME);
+    const tmp = `${dest}.tmp-${process.pid}-${Math.random().toString(36).slice(2, 10)}`;
+    writeFileSync(tmp, `${JSON.stringify(receipt, null, 2)}\n`, { mode: 0o600 });
+    try {
+      renameSync(tmp, dest);
+    } catch { // silent-read-ok: clean up temp file on rename failure and fail closed
+      rmSync(tmp, { force: true });
+      return false;
+    }
+    return true;
+  } catch { // silent-read-ok: receipt write is best-effort and never breaks a completed migration
+    return false;
+  }
+}
+
+/** Read and validate a legacy migration receipt inside `storeDir`. Fails closed on symlinks or corrupt JSON. */
+export function readLegacyMigrationReceipt(storeDir: string): { receipt: LegacyMigrationReceipt; mtimeMs: number } | null {
+  const receiptPath = join(storeDir, LEGACY_MIGRATION_RECEIPT_NAME);
+  try {
+    const st = lstatSync(receiptPath);
+    if (!st.isFile() || st.isSymbolicLink()) return null;
+    const parsed = JSON.parse(readFileSync(receiptPath, 'utf8')) as Partial<LegacyMigrationReceipt>;
+    if (
+      parsed.version !== 1 ||
+      parsed.kind !== 'legacy_pglite_to_postgres' ||
+      typeof parsed.migrated_at !== 'string' ||
+      !Number.isFinite(Date.parse(parsed.migrated_at)) ||
+      typeof parsed.source_path !== 'string' ||
+      parsed.source_path.length === 0
+    ) {
+      return null;
+    }
+    if (canonicalPath(parsed.source_path) !== canonicalPath(storeDir)) return null;
+    return { receipt: parsed as LegacyMigrationReceipt, mtimeMs: st.mtimeMs };
+  } catch { // silent-read-ok: missing or malformed receipt means no positive migration proof
+    return null;
+  }
+}
+
+/**
+ * True ONLY when a valid, non-symlink regular-file graduation tombstone sits at
+ * the original `<dataDir>` path and proves it moved to `retainedDir`.
+ */
+export function hasValidGraduationTombstone(retainedDir: string): boolean {
+  const match = GRADUATED_PATH_CAPTURE_RE.exec(retainedDir);
+  if (!match) return false;
+  const sourcePath = match[1]!;
+  const runId = match[2]!;
+  try {
+    const st = lstatSync(sourcePath);
+    if (!st.isFile() || st.isSymbolicLink()) return false;
+    const parsed = JSON.parse(readFileSync(sourcePath, 'utf8')) as { kind?: unknown; runId?: unknown; movedTo?: unknown };
+    if (parsed.kind !== 'gbrain-engine-graduated' || parsed.runId !== runId || typeof parsed.movedTo !== 'string') {
+      return false;
+    }
+    return canonicalPath(parsed.movedTo) === canonicalPath(retainedDir);
+  } catch { // silent-read-ok: missing or corrupt tombstone fails closed
+    return false;
+  }
+}
+
+/** True only for the one directory the engines themselves create: `brain.pglite`. */
 export function isMigrationLeftoverName(name: string): boolean {
   return name === 'brain.pglite';
+}
+
+interface SizeWalkResult {
+  bytes: number;
+  incomplete: boolean;
+  maxNonReceiptFileMtimeMs: number | null;
 }
 
 /** Iterative, symlink-free size walk. Shares `budget` across calls; flags
  *  incompleteness on budget exhaustion AND on any unreadable entry (an
  *  unreadable multi-GB store must never be reported as exactly 0 B). */
-function walkSize(root: string, budget: { entries: number }): { bytes: number; incomplete: boolean } {
+function walkSize(root: string, budget: { entries: number }): SizeWalkResult {
   let bytes = 0;
   let incomplete = false;
+  let maxNonReceiptFileMtimeMs: number | null = null;
   const stack: string[] = [root];
   while (stack.length > 0) {
     const dir = stack.pop() as string;
     let handle: ReturnType<typeof opendirSync>;
     try {
       handle = opendirSync(dir);
-    } catch {
+    } catch { // silent-read-ok: unreadable subdir marks floor incomplete
       incomplete = true;
       continue;
     }
@@ -115,9 +231,7 @@ function walkSize(root: string, budget: { entries: number }): { bytes: number; i
         let entry: ReturnType<typeof handle.readSync>;
         try {
           entry = handle.readSync();
-        } catch {
-          // opendirSync can succeed on a dir whose entries we cannot read
-          // (mode 000) — the EACCES surfaces here, not at open (measured).
+        } catch { // silent-read-ok: mode-000 dir surfaces EACCES on readSync
           incomplete = true;
           break;
         }
@@ -129,8 +243,13 @@ function walkSize(root: string, budget: { entries: number }): { bytes: number; i
           stack.push(p);
         } else if (entry.isFile()) {
           try {
-            bytes += lstatSync(p).size;
-          } catch {
+            const st = lstatSync(p);
+            bytes += st.size;
+            const isRootReceipt = dir === root && entry.name === LEGACY_MIGRATION_RECEIPT_NAME;
+            if (!isRootReceipt && (maxNonReceiptFileMtimeMs === null || st.mtimeMs > maxNonReceiptFileMtimeMs)) {
+              maxNonReceiptFileMtimeMs = st.mtimeMs;
+            }
+          } catch { // silent-read-ok: stat raced or denied marks floor incomplete
             incomplete = true;
           }
         }
@@ -138,7 +257,7 @@ function walkSize(root: string, budget: { entries: number }): { bytes: number; i
     } finally {
       try {
         handle.closeSync();
-      } catch {
+      } catch { // silent-read-ok: handle already closed
         // already closed / racing unlink — nothing to do
       }
     }
@@ -147,7 +266,15 @@ function walkSize(root: string, budget: { entries: number }): { bytes: number; i
       break;
     }
   }
-  return { bytes, incomplete };
+  return { bytes, incomplete, maxNonReceiptFileMtimeMs };
+}
+
+function isLegacyReceiptFresh(storeDir: string, walk: SizeWalkResult): boolean {
+  const found = readLegacyMigrationReceipt(storeDir);
+  if (!found || walk.incomplete) return false;
+  const migratedMs = Date.parse(found.receipt.migrated_at);
+  const cutoffMs = Math.max(migratedMs, found.mtimeMs) + LEGACY_RECEIPT_MTIME_TOLERANCE_MS;
+  return walk.maxNonReceiptFileMtimeMs === null || walk.maxNonReceiptFileMtimeMs <= cutoffMs;
 }
 
 /** Human-readable size. For floors (incomplete walks) the value is rounded
@@ -161,21 +288,14 @@ function humanBytes(n: number, floor: boolean): string {
 }
 
 /**
- * Assess a gbrain home for abandoned PGLite migration leftovers.
+ * Assess a gbrain home for PGLite stores remaining under a durable `postgres` engine.
  *
- * - engine `postgres` is the ONLY value that can warn: that is the migration
- *   target #3856 documents, and the one case where `brain.pglite` is known
- *   dead weight. `pglite` means the store is live; anything else (missing /
- *   unreadable / future engines) skips — deletion advice must fail open.
- * - `migrate-manifest.json` present at the home root -> `skip`, even on a
- *   durable postgres engine: an engine migration is in progress or was
- *   interrupted, and `brain.pglite` may be its live target (see file header).
- * - postgres + no leftover dirs -> `ok`.
- * - postgres + leftovers -> `warn`, naming each dir with a floor-marked
- *   approximate size and its directory mtime.
+ * Deletion advice is fail-closed on positive proof of migration:
+ *   - graduation retained copy (`<path>.graduated-<run_id>`) + matching tombstone, or
+ *   - fresh legacy migration receipt (`.gbrain-legacy-migrated.json`) inside `brain.pglite`.
  *
- * `engineKind` must be the DURABLE file-config engine (see file header).
- * `maxEntries` exists for tests; production callers use the default.
+ * Without positive proof, warns truthfully with `migration_proven: false` and NO `rm -rf`.
+ * `engineKind` must be the DURABLE file-config engine (never env-overridden).
  */
 export function assessPgliteLeftovers(
   engineKind: string | null | undefined,
@@ -202,7 +322,7 @@ export function assessPgliteLeftovers(
       leftovers: [],
     };
   }
-  let names: string[] = [];
+  const names: string[] = [];
   const retainedPaths = new Set<string>();
   const budget = { entries: maxEntries };
   try {
@@ -211,52 +331,56 @@ export function assessPgliteLeftovers(
       for (;;) {
         const entry = handle.readSync();
         if (entry === null) break;
-        // Top-level symlinks are skipped too: a symlinked brain.pglite is not
-        // a store this check can claim ownership of.
+        // Top-level symlinks are skipped too: a symlinked store is not owned by this check.
         if (entry.isDirectory() && !entry.isSymbolicLink() && isMigrationLeftoverName(entry.name)) {
           names.push(entry.name);
         } else if (entry.isDirectory() && !entry.isSymbolicLink() && GRADUATED_COPY_RE.test(entry.name)) {
-          retainedPaths.add(join(gbrainHome, entry.name));
+          const candidate = join(gbrainHome, entry.name);
+          if (hasValidGraduationTombstone(candidate)) retainedPaths.add(candidate);
         }
       }
     } finally {
       handle.closeSync();
     }
-  } catch {
+  } catch { // silent-read-ok: unreadable gbrain home skips best-effort hygiene check
     return { status: 'skip', message: '', leftovers: [] };
   }
   if (graduation?.retainedPath) {
     try {
       const st = lstatSync(graduation.retainedPath);
-      if (st.isDirectory() && !st.isSymbolicLink()) retainedPaths.add(graduation.retainedPath);
-    } catch {
+      if (st.isDirectory() && !st.isSymbolicLink() && hasValidGraduationTombstone(graduation.retainedPath)) {
+        retainedPaths.add(graduation.retainedPath);
+      }
+    } catch { // silent-read-ok: retained copy already deleted
       // the user already deleted it — nothing to report
     }
   }
-  const measure = (p: string): PgliteLeftoverDir => {
+  const measure = (p: string): { dir: PgliteLeftoverDir; walk: SizeWalkResult } => {
     let mtime: string | null = null;
     try {
       const st = lstatSync(p);
       mtime = st.mtime ? st.mtime.toISOString() : null;
-    } catch {
+    } catch { // silent-read-ok: stat raced concurrent delete
       // stat raced a concurrent delete — still report the dir, without a date
     }
-    const { bytes, incomplete } = walkSize(p, budget);
-    return { path: p, approx_bytes: bytes, size_incomplete: incomplete, dir_mtime: mtime };
+    const walk = walkSize(p, budget);
+    return { dir: { path: p, approx_bytes: walk.bytes, size_incomplete: walk.incomplete, dir_mtime: mtime }, walk };
   };
-  const leftovers: PgliteLeftoverDir[] = names.sort().map(name => measure(join(gbrainHome, name)));
-  const retained: PgliteLeftoverDir[] = [...retainedPaths].sort().map(measure);
+  const measuredLeftovers = names.sort().map((name) => measure(join(gbrainHome, name)));
+  const leftovers: PgliteLeftoverDir[] = measuredLeftovers.map((m) => m.dir);
+  const retained: PgliteLeftoverDir[] = [...retainedPaths].sort().map((p) => measure(p).dir);
   if (retained.length > 0) {
-    const listing = retained.map(l => `${l.path} (${l.size_incomplete ? '>=' : ''}${humanBytes(l.approx_bytes, l.size_incomplete)})`).join('; ');
-    const legacy = leftovers.length ? ` The legacy copier's old store also remains: ${leftovers.map(l => l.path).join('; ')}.` : '';
+    const listing = retained.map((l) => `${l.path} (${l.size_incomplete ? '>=' : ''}${humanBytes(l.approx_bytes, l.size_incomplete)})`).join('; ');
+    const extra = leftovers.length ? ` Another PGLite directory also exists at ${leftovers.map((l) => l.path).join('; ')}; inspect it separately before removing.` : '';
     return {
       status: 'warn',
       message:
         `Engine graduation kept the PGLite brain it moved to Postgres: ${listing}. It still holds private ` +
         `memory and access-token hashes, and it is what a rollback to PGLite restores. Deleting it is the ` +
-        `user's call; afterwards a rollback is no longer possible.${legacy}`,
+        `user's call; afterwards a rollback is no longer possible.${extra}`,
       leftovers,
       retained,
+      migration_proven: true,
     };
   }
   if (leftovers.length === 0) {
@@ -275,15 +399,33 @@ export function assessPgliteLeftovers(
         `${l.dir_mtime ? `, dir mtime ${l.dir_mtime.slice(0, 10)}` : ''})`,
     )
     .join('; ');
+  const allProven = measuredLeftovers.every((m) => isLegacyReceiptFresh(m.dir.path, m.walk));
+  if (allProven) {
+    return {
+      status: 'warn',
+      message:
+        `Engine is postgres, and the legacy-migrated PGLite store remains: ${listing} — ` +
+        `${anyIncomplete ? 'at least ' : ''}${humanBytes(total, anyIncomplete)} of reclaimable disk ` +
+        `(legacy migration receipt verified). It also inflates any backup that archives the gbrain home. ` +
+        `Your live data is in the postgres engine; once you have verified that (a recent restore or backup of it), ` +
+        `the dir is safe to delete by hand — gbrain never deletes it for you. Preview: du -sh ${leftovers[0]!.path}; ` +
+        `then, after the user agrees: ${leftovers.map((l) => `rm -rf ${l.path}`).join('; ')}.`,
+      leftovers,
+      migration_proven: true,
+    };
+  }
   return {
     status: 'warn',
     message:
-      `Engine is postgres, but the old PGLite store remains: ${listing} — ` +
-      `${anyIncomplete ? 'at least ' : ''}${humanBytes(total, anyIncomplete)} of reclaimable disk. ` +
-      `It also inflates any backup that archives the gbrain home. Your live data is in the postgres ` +
-      `engine; once you have verified that (a recent restore or backup of it), the dir is safe to ` +
-      `delete by hand — gbrain never deletes it for you. Preview: du -sh ${leftovers[0]!.path}; then, after the user agrees: ` +
-      `${leftovers.map((l) => `rm -rf ${l.path}`).join('; ')}.`,
+      `Engine is postgres, but a PGLite store remains at ${listing} — ` +
+      `${anyIncomplete ? 'at least ' : ''}${humanBytes(total, anyIncomplete)} on disk — with no graduation ` +
+      `tombstone or legacy migration receipt proving its data was moved to Postgres. It may still hold the ` +
+      `only copy of your local pages (for example after gbrain config set database_url, gbrain init --url, ` +
+      `or editing config.json). Do not delete it until you have verified your Postgres brain; to move its ` +
+      `pages, point config.json back at it (gbrain config set database_path ${leftovers[0]!.path}), check ` +
+      `gbrain stats, then run gbrain migrate --to postgres (docs/guides/move-to-postgres.md). ` +
+      `Preview: du -sh ${leftovers[0]!.path}.`,
     leftovers,
+    migration_proven: false,
   };
 }
