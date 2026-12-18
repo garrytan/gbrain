@@ -146,9 +146,10 @@ afterAll(async () => {
 
 describe('/admin/handoff HTTP auth, CSRF, distinct-peer, and lifecycle invariants (PGLite)', () => {
   test('enforces cookie CSRF, Content-Type: application/json, 401 parameterized audit, and 503 when unconfigured', async () => {
-    const unconf = await startServer({ withRelayStore: false, relayAdminToken: 'unconf_handoff_token_0123456789abcdef' });
+    const unconfToken = `unconf_hnd_${randomBytes(16).toString('hex')}`;
+    const unconf = await startServer({ withRelayStore: false, relayAdminToken: unconfToken });
     const unconfRes = await fetch(`${unconf.base}/admin/handoff`, {
-      headers: { Authorization: 'Bearer unconf_handoff_token_0123456789abcdef' },
+      headers: { Authorization: `Bearer ${unconfToken}` },
     });
     expect(unconfRes.status).toBe(503);
     expect((await unconfRes.json() as { code: string }).code).toBe('RELAY_UNAVAILABLE');
