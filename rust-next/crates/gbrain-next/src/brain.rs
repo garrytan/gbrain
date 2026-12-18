@@ -1311,14 +1311,23 @@ impl BrainInner {
             req.body = redacted_body;
         }
         let cur_live = cur.as_ref().is_some_and(|m| m.deleted_at_us.is_none());
-        let (cur_pol, cur_al) = match cur.as_ref().filter(|_| cur_live) {
+        let (cur_pol, cur_al, cur_body) = match cur.as_ref().filter(|_| cur_live) {
             Some(m) => self.ro(|rx| {
+                let ob = if !ctx.replace_explicit_links && ctx.rmt {
+                    rx.open_table(PAGE_BODIES)?
+                        .get(m.dense_slot)?
+                        .map(|bg| decode_full_body(bg.value()).map(|(b, _, _)| b))
+                        .transpose()?
+                } else {
+                    None
+                };
                 Ok((
                     Some(Self::policy_in_rx(rx, m)?),
                     Self::aliases_for_slot_in_rx(rx, m.dense_slot)?,
+                    ob,
                 ))
             })?,
-            None => (None, Vec::new()),
+            None => (None, Vec::new(), None),
         };
         let req_policy_key = req.policy_key.clone();
         let mut expected_pol = req
@@ -1444,10 +1453,30 @@ impl BrainInner {
             } else {
                 HashSet::new()
             };
+            let old_body_wiki: HashSet<(String, String)> = cur_body
+                .as_deref()
+                .map(|ob| {
+                    extract_wiki_links(ob, &m.source_id, m.effective_date_us)
+                        .into_iter()
+                        .map(|l| {
+                            (
+                                l.to_source.as_str().to_owned(),
+                                l.to_slug.as_str().to_owned(),
+                            )
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
             for ex in st.links_from(m.page_id, &local_scope(true))? {
                 let keep = if ex.link_type.as_str() != "wiki_link" {
                     true
-                } else if ctx.rmt && !vis.contains(&lk_row(&ex)) {
+                } else if ctx.rmt
+                    && !vis.contains(&lk_row(&ex))
+                    && !old_body_wiki.contains(&(
+                        ex.to_source.as_str().to_owned(),
+                        ex.to_slug.as_str().to_owned(),
+                    ))
+                {
                     st.get_page_meta_by_slug(&ex.to_source, &ex.to_slug, &local_scope(true))
                         .is_ok()
                 } else {
@@ -1835,24 +1864,13 @@ impl BrainInner {
                                         FactBlockKind::Purged => continue,
                                         FactBlockKind::Withdrawn => {
                                             if ledger_hit.is_none() && seen_w.insert(v2.clone()) {
-                                                let why = cols[9]
-                                                    .strip_prefix("forgotten:")
-                                                    .map(str::trim)
-                                                    .filter(|s| !s.is_empty())
-                                                    .unwrap_or("withdrawn");
-                                                let why_safe =
-                                                    SafeText::new(sanitize_fact_cell(why))
-                                                        .unwrap_or_else(|_| {
-                                                            SafeText::new("withdrawn")
-                                                                .expect("valid")
-                                                        });
                                                 healed_withdrawals.push(
                                                     FactWithdrawalInput::for_claim(
                                                         src.clone(),
                                                         Some(slug.clone()),
                                                         c,
                                                         ts,
-                                                        why_safe,
+                                                        SafeText::new("withdrawn").expect("valid"),
                                                     ),
                                                 );
                                             }
@@ -2795,7 +2813,6 @@ impl<T: TrustBoundary> ScopedBrain<T> {
             out.push(BacklinkEntry { from, link });
         }
         if out.iter().any(|e| e.link.link_type.as_str() == "wiki_link") {
-            type WikiTargets = HashSet<(String, String)>;
             let allow_deleted = matches!(
                 sc.caller(),
                 gbrain_next_domain::TrustCaller::TrustedLocal {
@@ -2809,7 +2826,10 @@ impl<T: TrustBoundary> ScopedBrain<T> {
                 }
                 let pm = rx.open_table(PAGE_META)?;
                 let pb = rx.open_table(PAGE_BODIES)?;
-                let mut cache: HashMap<u32, Option<WikiTargets>> = HashMap::new();
+                let lt = rx.open_table(LINKS)?;
+                let target_src = src.as_str();
+                let target_slug = slug.as_str();
+                let mut cache: HashMap<u32, bool> = HashMap::new();
                 for entry in &out {
                     if entry.link.link_type.as_str() != "wiki_link" {
                         continue;
@@ -2819,80 +2839,77 @@ impl<T: TrustBoundary> ScopedBrain<T> {
                         continue;
                     }
                     let Some(mg) = pm.get(slot)? else {
-                        cache.insert(slot, None);
+                        cache.insert(slot, false);
                         continue;
                     };
                     let m = PageMetaRow::decode(mg.value())?;
                     if m.page_id != entry.from.page_id
                         || m.acl_ref != entry.from.acl_ref
+                        || m.member_owner_id != entry.from.member_owner_id
                         || (m.deleted_at_us.is_some() && !allow_deleted)
                     {
-                        cache.insert(slot, None);
+                        cache.insert(slot, false);
+                        continue;
+                    }
+                    let mut lk = Vec::with_capacity(
+                        4 + 1 + "wiki_link".len() + 1 + target_src.len() + 1 + target_slug.len(),
+                    );
+                    lk.extend_from_slice(&slot.to_be_bytes());
+                    lk.push(0);
+                    lk.extend_from_slice(b"wiki_link");
+                    lk.push(0);
+                    lk.extend_from_slice(target_src.as_bytes());
+                    lk.push(0);
+                    lk.extend_from_slice(target_slug.as_bytes());
+                    if lt.get(lk.as_slice())?.is_none() {
+                        cache.insert(slot, false);
                         continue;
                     }
                     let Some(bg) = pb.get(slot)? else {
-                        cache.insert(slot, None);
+                        cache.insert(slot, false);
                         continue;
                     };
-                    let mut live_wiki: HashSet<(String, String)> =
-                        BrainInner::links_for_slot_in_rx(rx, slot)?
-                            .into_iter()
-                            .filter(|l| l.link_type.as_str() == "wiki_link")
-                            .map(|l| {
-                                (
-                                    l.to_source.as_str().to_owned(),
-                                    l.to_slug.as_str().to_owned(),
-                                )
-                            })
-                            .collect();
                     let (raw_body, _, _) = decode_full_body(bg.value())?;
+                    let mut kept = true;
                     if raw_body.contains('|') {
                         let (scrubbed, did) =
                             scrub_blocked_fact_lines(rx, &m.source_id, &m.slug, &raw_body)?;
                         if did {
-                            let old_w: HashSet<(String, String)> =
+                            let old_has =
                                 extract_wiki_links(&raw_body, &m.source_id, m.effective_date_us)
                                     .into_iter()
-                                    .map(|l| {
-                                        (
-                                            l.to_source.as_str().to_owned(),
-                                            l.to_slug.as_str().to_owned(),
-                                        )
-                                    })
-                                    .collect();
-                            let new_w: HashSet<(String, String)> =
-                                extract_wiki_links(&scrubbed, &m.source_id, m.effective_date_us)
-                                    .into_iter()
-                                    .map(|l| {
-                                        (
-                                            l.to_source.as_str().to_owned(),
-                                            l.to_slug.as_str().to_owned(),
-                                        )
-                                    })
-                                    .collect();
-                            for k in old_w {
-                                if !new_w.contains(&k) {
-                                    live_wiki.remove(&k);
+                                    .any(|l| {
+                                        l.to_source.as_str() == target_src
+                                            && l.to_slug.as_str() == target_slug
+                                    });
+                            if old_has {
+                                let new_has = extract_wiki_links(
+                                    &scrubbed,
+                                    &m.source_id,
+                                    m.effective_date_us,
+                                )
+                                .into_iter()
+                                .any(|l| {
+                                    l.to_source.as_str() == target_src
+                                        && l.to_slug.as_str() == target_slug
+                                });
+                                if !new_has {
+                                    kept = false;
                                 }
                             }
                         }
                     }
-                    cache.insert(slot, Some(live_wiki));
+                    cache.insert(slot, kept);
                 }
                 Ok(Some(cache))
             })?;
             if let Some(allowed_by_slot) = allowed_by_slot {
                 out.retain(|e| {
-                    if e.link.link_type.as_str() != "wiki_link" {
-                        return true;
-                    }
-                    match allowed_by_slot.get(&e.from.dense_slot) {
-                        Some(Some(allowed)) => allowed.contains(&(
-                            e.link.to_source.as_str().to_owned(),
-                            e.link.to_slug.as_str().to_owned(),
-                        )),
-                        _ => false,
-                    }
+                    e.link.link_type.as_str() != "wiki_link"
+                        || allowed_by_slot
+                            .get(&e.from.dense_slot)
+                            .copied()
+                            .unwrap_or(false)
                 });
             }
         }
