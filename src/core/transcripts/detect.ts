@@ -18,6 +18,7 @@ import { closeSync, lstatSync, openSync, readSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import type { TranscriptAdapter, TranscriptFormat } from './types.ts';
+import { claudeProjectsDir, codexSessionsDir } from '../bootstrap/host-specs.ts';
 import { claudeCodeAdapter } from './claude-code.ts';
 import { codexAdapter } from './codex.ts';
 import { openclawAdapter } from './openclaw.ts';
@@ -45,8 +46,10 @@ export function harnessRoots(overrides?: HarnessRoot[]): HarnessRoot[] {
   const home = homedir();
   const env = process.env;
   return [
-    { format: 'claude-code', root: join(home, '.claude', 'projects'), extension: '.jsonl' },
-    { format: 'codex', root: join(home, '.codex', 'sessions'), extension: '.jsonl' },
+    // Claude Code and Codex move their whole store with CLAUDE_CONFIG_DIR and CODEX_HOME: the same resolvers that
+    // confine the hook lanes' transcript paths (<config dir>/projects, <codex home>/sessions).
+    { format: 'claude-code', root: claudeProjectsDir(), extension: '.jsonl' },
+    { format: 'codex', root: codexSessionsDir(), extension: '.jsonl' },
     { format: 'openclaw', root: join(home, '.openclaw', 'agents'), extension: '.jsonl' },
     // Hermes keeps every session in one SQLite store (hermes-agent
     // DEFAULT_DB_PATH = <hermes home>/state.db; HERMES_HOME honored).
