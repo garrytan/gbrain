@@ -252,8 +252,8 @@ assigns this gbrain-specific key; your own setting belongs in your shell or in
   `gbrain serve --http` from a directory you control. `GBRAIN_ADMIN_TOKEN` IS
   quarantined from cwd `.env` (supply it from your shell or `~/.gbrain/.env`),
   is rejected on `/mcp` and OAuth endpoints, and cookie-authenticated mutations
-  on `/admin/grants*` enforce same-origin CSRF checks (`Origin`/`Sec-Fetch-Site`
-  and `application/json`).
+  on `/admin/grants*` and `/admin/handoff*` enforce same-origin CSRF checks
+  (`Origin`/`Sec-Fetch-Site` and `application/json`).
 - *Compiled binaries included.* The check and the sanitized re-run behave
   identically in `bun run src/cli.ts` and in the compiled `gbrain` binary.
 

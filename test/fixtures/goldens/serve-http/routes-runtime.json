@@ -864,6 +864,51 @@
         },
         {
           "handlers": [
+            "rateLimit#3",
+            "requireRelayAdmin#7",
+            "<anonymous>"
+          ],
+          "method": "post",
+          "path": "/admin/handoff"
+        },
+        {
+          "handlers": [
+            "rateLimit#3",
+            "requireRelayAdmin#7",
+            "<anonymous>"
+          ],
+          "method": "get",
+          "path": "/admin/handoff"
+        },
+        {
+          "handlers": [
+            "rateLimit#3",
+            "requireRelayAdmin#7",
+            "<anonymous>"
+          ],
+          "method": "get",
+          "path": "/admin/handoff/:handoffId"
+        },
+        {
+          "handlers": [
+            "rateLimit#3",
+            "requireRelayAdmin#7",
+            "<anonymous>"
+          ],
+          "method": "post",
+          "path": "/admin/handoff/:handoffId/revoke"
+        },
+        {
+          "handlers": [
+            "rateLimit#3",
+            "requireRelayAdmin#7",
+            "<anonymous>"
+          ],
+          "method": "delete",
+          "path": "/admin/handoff/:handoffId"
+        },
+        {
+          "handlers": [
             "serveStatic"
           ],
           "method": "use",
@@ -1817,6 +1862,51 @@
           ],
           "method": "delete",
           "path": "/admin/grants/:grantId"
+        },
+        {
+          "handlers": [
+            "rateLimit#3",
+            "requireRelayAdmin#7",
+            "<anonymous>"
+          ],
+          "method": "post",
+          "path": "/admin/handoff"
+        },
+        {
+          "handlers": [
+            "rateLimit#3",
+            "requireRelayAdmin#7",
+            "<anonymous>"
+          ],
+          "method": "get",
+          "path": "/admin/handoff"
+        },
+        {
+          "handlers": [
+            "rateLimit#3",
+            "requireRelayAdmin#7",
+            "<anonymous>"
+          ],
+          "method": "get",
+          "path": "/admin/handoff/:handoffId"
+        },
+        {
+          "handlers": [
+            "rateLimit#3",
+            "requireRelayAdmin#7",
+            "<anonymous>"
+          ],
+          "method": "post",
+          "path": "/admin/handoff/:handoffId/revoke"
+        },
+        {
+          "handlers": [
+            "rateLimit#3",
+            "requireRelayAdmin#7",
+            "<anonymous>"
+          ],
+          "method": "delete",
+          "path": "/admin/handoff/:handoffId"
         },
         {
           "handlers": [
