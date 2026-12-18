@@ -209,7 +209,9 @@ interface RootReport { root: string; source_ids: string[]; branch: string | null
   /** GST-7048: disk-present files hidden by skip-worktree or lying outside the sparse-checkout cone. */
   skip_worktree_dirty?: string[];
   /** GST-7048: most recent unsettled push failure recorded in `$GBRAIN_HOME/brain-push.log` for this branch. */
-  push_log_failure?: { at?: string; detail: string } }
+  push_log_failure?: { at?: string; detail: string };
+  /** #12284: uncommitted changes past the first MAX_DIRTY_PATHS, whose age was not read (a bound of the check). */
+  undated_dirty?: number }
 
 const canonicalPath = (path: string) => { try { return realpathSync(path); } catch { return path; } };
 
@@ -290,12 +292,13 @@ function git(root: string, args: string[], timedOut?: Set<string>, input?: strin
 }
 
 /** #7145: what a bounded probe could not read, as a sentence, plus the matching unknown-health details. */
-function boundReport(timedOut: Set<string>, notProbed: number, total: number) {
-  if (!timedOut.size && !notProbed) return null;
+function boundReport(timedOut: Set<string>, notProbed: number, total: number, undated: RootReport[] = []) {
+  if (!timedOut.size && !notProbed && !undated.length) return null;
   const parts = [timedOut.size ? `git did not answer within ${GIT_TIMEOUT_MS / 1000} s in ${[...timedOut].join(', ')}` : '',
-    notProbed ? `only the first ${MAX_ROOTS} of ${total} source checkouts were probed` : ''].filter(Boolean);
+    notProbed ? `only the first ${MAX_ROOTS} of ${total} source checkouts were probed` : '',
+    ...undated.map(r => `${r.undated_dirty} uncommitted change(s) in ${r.root} past the first ${MAX_DIRTY_PATHS} were not dated`)].filter(Boolean);
   return { note: `${parts.join('; ')} (no setting), so what those checkouts hold was not read`,
-    details: { ...boundUnknownDetails(timedOut.size ? 'time' : 'roots'), limit: timedOut.size ? GIT_TIMEOUT_MS : MAX_ROOTS, timed_out: [...timedOut] } };
+    details: { ...boundUnknownDetails(timedOut.size ? 'time' : notProbed ? 'roots' : 'paths'), limit: timedOut.size ? GIT_TIMEOUT_MS : notProbed ? MAX_ROOTS : MAX_DIRTY_PATHS, timed_out: [...timedOut] } };
 }
 
 /** `tracked` collects each probed toplevel's modified tracked paths (toplevel-relative). */
@@ -327,7 +330,8 @@ function probe(root: string, sourceIds: string[], now: number, tracked: Map<stri
   return { root: top, source_ids: sourceIds, branch: git(top, ['branch', '--show-current'])?.trim() || null, ahead, behind, dirty: changed.length,
     oldest_unpushed_at: Number.isFinite(oldestUnpushed) ? new Date(oldestUnpushed).toISOString() : null,
     oldest_dirty_at: Number.isFinite(oldestDirty) ? new Date(oldestDirty).toISOString() : null, status,
-    ...(sparse ? { sparse_checkout: true as const } : {}), ...(skipDirty.length ? { skip_worktree_dirty: skipDirty } : {}) };
+    ...(sparse ? { sparse_checkout: true as const } : {}), ...(skipDirty.length ? { skip_worktree_dirty: skipDirty } : {}),
+    ...(changed.length > MAX_DIRTY_PATHS ? { undated_dirty: changed.length - MAX_DIRTY_PATHS } : {}) };
 }
 
 /** Every non-archived filesystem source root plus `sync.repo_path`, with the source ids that name each root. */
@@ -408,12 +412,13 @@ export async function gitConvergenceCheck(engine: BrainEngine, now = Date.now())
   const skipped = [...byTop.values()].filter((r): r is { root: string; source_ids: string[]; skipped: string } => 'skipped' in r);
   const details = { roots: reports, skipped, ...(roots.size > MAX_ROOTS ? { not_probed: roots.size - MAX_ROOTS } : {}),
     warn_after_hours: GIT_CONVERGENCE_WARN_MS / 3_600_000, fail_after_hours: GIT_CONVERGENCE_FAIL_MS / 3_600_000, fetched: false };
-  const bound = boundReport(timedOut, Math.max(0, roots.size - MAX_ROOTS), roots.size);
+  // #12284: only the first MAX_DIRTY_PATHS changes of a checkout are dated, so a stale change past them is a bound, not a pass.
+  const bound = boundReport(timedOut, Math.max(0, roots.size - MAX_ROOTS), roots.size, reports.filter(r => r.undated_dirty));
   if (!reports.length && !bound) return null;
   const bad = reports.filter(r => r.status !== 'ok');
   if (!bad.length && bound) {
     return { name: 'git_convergence', status: 'warn', details: { ...details, ...bound.details },
-      message: `Git convergence unknown: ${bound.note}; ${reports.filter(r => !timedOut.has(r.root)).length} other checkout(s) have no unpushed commits or stale uncommitted changes. `
+      message: `Git convergence unknown: ${bound.note}; ${reports.filter(r => !timedOut.has(r.root) && !r.undated_dirty).length} other checkout(s) have no unpushed commits or stale uncommitted changes. `
         + 'Run git status and git log @{u}..HEAD in each checkout named here to read what it holds.' };
   }
   const policyOnly = reports.filter(r => r.policy_only_mirror && r.status === 'ok');
