@@ -223,7 +223,7 @@ function resealEmbeddingUsd(chars: number): number | null {
 
 /** Bug 9 — surface per-file failures so callers (performFullSync) can gate state advances. */
 export interface RunImportResult {
-  imported: number;
+  imported: number; /** An interrupted run: the files it set out to import, so its partial can say how many remain. */ total?: number;
   skipped: number;
   errors: number;
   chunksCreated: number;
@@ -973,7 +973,7 @@ export async function runImport(
     if (!signal?.aborted) return;
     preserveCompletedPaths();
     console.error(`Import interrupted: ${imported} pages imported; completed paths preserved for resume.`);
-    throw new ImportAbortError('interrupted', 1, { imported, skipped, errors, chunksCreated, failures });
+    throw new ImportAbortError('interrupted', 1, { imported, skipped, errors, chunksCreated, failures, total: files.length });
   }
   if (errors > 0 || workerFailed) preserveCompletedPaths();
   if (workerFailed) throw workerError;
