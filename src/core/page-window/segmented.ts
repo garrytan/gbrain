@@ -37,6 +37,7 @@ import { openSegmentedBody, projectedLayout, projectedOutline, projectedUnits, r
 import { remoteReadStrips } from '../remote-body.ts';
 import { requireLegacyPart5Sql } from '../legacy-part5-surface.ts';
 import { TIMELINE_SEPARATOR, spanHoldsChunk } from './document.ts';
+import { EMPTY_TIMELINE_SENTINEL, StreamedTruthSentinelTracker } from '../streamed-timeline-sentinel.ts';
 import { DateRange, sliceWindow, slabWindow, windowAround, windowForBytes, windowFrom, type DocumentSlab, type OutlineEntry, type PageOutline, type WindowSlice } from './window.ts';
 
 export type ViewAudience = 'trusted' | 'remote';
@@ -260,10 +261,15 @@ export async function segmentedMarkdownDocument(engine: BrainEngine, body: Segme
     const projected = await segmentedReadDocument(engine, body);
     const h = pos;
     for (const u of projected.units) push(u);
+    const needsSentinel = projected.timelineByte < 0 && projected.total > 0
+      && await needsSegmentedEmptySentinel(engine, body, 'remote', pos + 1, projected.total);
+    if (needsSentinel) push(textUnit(0, EMPTY_TIMELINE_SENTINEL));
+    const tailBuf = Buffer.from(needsSentinel ? EMPTY_TIMELINE_SENTINEL + '\n' : '\n', 'utf8');
     read = async (start, end) => {
       const parts: Buffer[] = [Buffer.from(head, 'utf8').subarray(Math.min(start, h), Math.min(end, h))];
       if (end > h && start < h + projected.total) parts.push(await projectedBytes(engine, body, Math.max(0, start - h), Math.min(projected.total, end - h)));
-      if (end > h + projected.total) parts.push(Buffer.from('\n'));
+      const tailStart = h + projected.total;
+      if (end > tailStart) parts.push(tailBuf.subarray(Math.max(0, start - tailStart), Math.min(tailBuf.length, end - tailStart)));
       return Buffer.concat(parts);
     };
   } else {
@@ -297,6 +303,8 @@ export async function segmentedMarkdownDocument(engine: BrainEngine, body: Segme
     if (timeline.some(u => u.bytes > 0)) {
       push(textUnit(0, TIMELINE_SEPARATOR));
       timeline.forEach(push);
+    } else if (body.truthBytes > 0 && await needsSegmentedEmptySentinel(engine, body, 'trusted', pos + 1)) {
+      push(textUnit(0, EMPTY_TIMELINE_SENTINEL));
     }
     read = async (start, end) => {
       let i = unitAt(units, start);
@@ -317,6 +325,76 @@ export async function segmentedMarkdownDocument(engine: BrainEngine, body: Segme
   }
   push(textUnit(0, '\n'));
   return new SegmentedDocument(engine, body, pos, units, (start, end) => read(start, end));
+}
+
+const SENTINEL_SCAN_COLLECT_BYTES = 4 * 1024 * 1024;
+const SENTINEL_CACHE_MAX_ENTRIES = 1024;
+const EMPTY_SENTINEL_CACHE_SYM = Symbol('gbrain.emptySentinelCache');
+
+function emptySentinelCacheKey(
+  body: SegmentedBody,
+  audience: ViewAudience,
+  baseTotalBytes: number,
+  projectedEnd?: number,
+): string {
+  const hash = createHash('sha256');
+  hash.update(`${body.pageId}\0${body.generation}\0${body.pin?.revision ?? ''}\0${audience}\0${body.hideHeld ? 1 : 0}\0${body.stale ? 1 : 0}\0${baseTotalBytes}\0${projectedEnd ?? -1}\0${audience === 'remote' ? (body.layout?.lowTier ?? '') : ''}\0`);
+  for (const row of body.rows) if (row.region === 'truth') hash.update(row.sha256);
+  if (ledgerApplies(body.ledger)) hash.update(JSON.stringify(body.ledger));
+  return hash.digest('hex');
+}
+
+/**
+ * Whether a timeline-less segmented markdown view needs #7738's trailing empty `<!-- timeline -->` sentinel.
+ * Streams truth bytes once in O(1) memory through `StreamedTruthSentinelTracker` and memoizes the boolean in a
+ * bounded per-engine LRU cache keyed on the page's immutable truth segments, audience, revision, and ledger so
+ * cursor pagination stays O(1) per window (even with facts fences or withdrawals) without trusting pre-upgrade
+ * `page_view_digests` totals or adding a DB read to `streamSegmentedGet`.
+ */
+async function needsSegmentedEmptySentinel(
+  engine: BrainEngine,
+  body: SegmentedBody,
+  audience: ViewAudience,
+  baseTotalBytes: number,
+  projectedEnd?: number,
+): Promise<boolean> {
+  const host = engine as unknown as Record<symbol, Map<string, boolean> | undefined>;
+  let cache = host[EMPTY_SENTINEL_CACHE_SYM];
+  const key = emptySentinelCacheKey(body, audience, baseTotalBytes, projectedEnd);
+  const cached = cache?.get(key);
+  if (cached !== undefined) {
+    cache!.delete(key);
+    cache!.set(key, cached);
+    return cached;
+  }
+  const tracker = new StreamedTruthSentinelTracker();
+  let uncollected = 0;
+  const range = audience === 'remote'
+    ? readBodyRange(engine, { pageId: body.pageId, space: 'projected', start: 0, end: projectedEnd ?? Infinity, audience: 'remote', body })
+    : readBodyRange(engine, { pageId: body.pageId, space: 'stored', start: 0, end: Infinity, audience: 'trusted', region: 'truth', body });
+  for await (const piece of range) {
+    if (!piece.bytes.length) continue;
+    segmentedReadWork.bytes += piece.bytes.length;
+    tracker.push(piece.bytes);
+    uncollected += piece.bytes.length;
+    if (uncollected >= SENTINEL_SCAN_COLLECT_BYTES) {
+      Bun.gc(true);
+      uncollected = 0;
+    }
+  }
+  const result = tracker.finish();
+  if (!cache && Object.isExtensible(engine)) {
+    cache = new Map();
+    Object.defineProperty(engine, EMPTY_SENTINEL_CACHE_SYM, { value: cache, configurable: true });
+  }
+  if (cache) {
+    if (cache.size >= SENTINEL_CACHE_MAX_ENTRIES) {
+      const oldest = cache.keys().next().value;
+      if (oldest !== undefined) cache.delete(oldest);
+    }
+    cache.set(key, result);
+  }
+  return result;
 }
 
 export interface PageViewDigest { total_bytes: number; total_lines: number; sha256: string | null }
