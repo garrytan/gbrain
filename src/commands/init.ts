@@ -62,8 +62,8 @@ async function runInitBranches(args: string[]) {
   const isNonInteractive = args.includes('--non-interactive');
   const isMigrateOnly = args.includes('--migrate-only');
   const jsonOutput = args.includes('--json');
-  const fileState = readInitConfigState(jsonOutput, jsonOutput ? message => process.exit(initJsonError({ status: 'error', reason: 'invalid_existing_config', message },
-    'config_error', message, `Repair or move ${configPath()} aside, then re-run gbrain init.`)) : undefined);
+  const fileState = readInitConfigState(jsonOutput, jsonOutput ? (message, reason, suggestion) => process.exit(initJsonError({ status: 'error', reason, message },
+    'config_error', message, suggestion)) : undefined);
   const urlIndex = args.indexOf('--url');
   const manualUrl = urlIndex !== -1 ? args[urlIndex + 1] : null;
   const keyIndex = args.indexOf('--key');
