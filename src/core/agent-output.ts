@@ -607,6 +607,13 @@ function trustRaiseRefusalMessage(error: unknown): string | null {
   return `The trust-tier guard refused a write${table ? ` on ${table}` : ''}: raising a tier needs the owner's confirmation. Nothing was committed.`;
 }
 
+/** SourceOpError codes raised before anything changes, and the registered code each answers as. */
+const SOURCE_OP_REFUSALS: Readonly<Record<string, string>> = {
+  invalid_id: 'invalid_params', invalid_remote_url: 'invalid_params', protected_id: 'invalid_params',
+  source_id_taken: 'source_id_taken', overlapping_path: 'overlapping_path', not_a_git_repo: 'not_a_git_repo',
+  unmanaged_path: 'unmanaged_path', not_found: 'not_found', confirmation_required: 'confirmation_required',
+};
+
 const ROWS: Row[] = [
   {
     match: e => e instanceof OperationError,
@@ -759,6 +766,21 @@ const ROWS: Row[] = [
           argv: ['gbrain', 'sources', 'list', '--json'], mcp: { tool: 'sources_list', arguments: {} }, consent: [], actor: 'agent', requires_exclusive: false,
           why: 'Lists the source ids this brain has, so the next call can name one that exists.',
         },
+      };
+    },
+  },
+  {
+    // sources-ops: a refusal from sources add, remove or status, raised before anything changed. Without this row it
+    // answered internal_error ("not a caller mistake", and on a write "may have partly run").
+    match: e => named('SourceOpError')(e) && Object.hasOwn(SOURCE_OP_REFUSALS, String((e as { code?: unknown }).code)),
+    map: (e: Error & { code: string }) => {
+      const code = SOURCE_OP_REFUSALS[e.code]!;
+      return {
+        error: code, code, message: e.message,
+        suggestion: code === 'confirmation_required'
+          ? 'Nothing was removed. Show the user what the removal deletes (the same call with dry_run: true), and only with their approval call again with confirm_destructive: true.'
+          : code === 'not_found' ? 'Nothing was changed. Pass a source id that sources_list (gbrain sources list) shows.'
+            : 'Nothing was changed. Correct the request using the message above, then call again.',
       };
     },
   },

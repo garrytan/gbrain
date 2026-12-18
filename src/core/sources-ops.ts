@@ -82,7 +82,8 @@ export type SourceOpErrorCode =
   | 'clone_dir_outside_gbrain'
   | 'symlink_escape'
   | 'unmanaged_path'
-  | 'not_a_git_repo';
+  | 'not_a_git_repo'
+  | 'confirmation_required';
 
 export class SourceOpError extends Error {
   constructor(
@@ -1058,7 +1059,7 @@ export async function removeSource(
 
   if (pageCount > 0 && !opts.confirmDestructive && !opts.yes) {
     throw new SourceOpError(
-      'protected_id',
+      'confirmation_required',
       `Refusing to remove source "${opts.id}" with ${pageCount} pages without --confirm-destructive or --yes.`,
     );
   }
