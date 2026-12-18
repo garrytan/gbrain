@@ -4865,4 +4865,63 @@ Clean target.",
     assert_ne!(lc, 0);
     assert_eq!(lv["code"], "fact_withdrawn");
     assert!(!bad_dst.path().join("store.redb").exists());
+
+    // Also test ~~[withdrawn:<16hex>]~~ + active row AND legacy forgotten: + struck superseded plaintext row.
+    let h16_tag = gbrain_next_storage::fact_fingerprint_v2_hex("tag secret claim")[..16].to_owned();
+    for (case_name, body_case) in [
+        (
+            "tag16-vs-active",
+            format!(
+                "# TagContra\n\n## Facts\n<!-- gbrain:facts:begin -->\n| # | Claim | Kind | Confidence | Visibility | Notability | Valid From | Valid Until | Source | Context |\n|---|---|---|---|---|---|---|---|---|---|\n| 1 | ~~[withdrawn:{h16_tag}]~~ | fact | high | private | notable |  |  |  |  |\n| 2 | tag secret claim | fact | high | public | notable |  |  |  |  |\n<!-- gbrain:facts:end -->\n"
+            ),
+        ),
+        (
+            "forgotten-vs-superseded",
+            "# SupContra\n\n## Facts\n<!-- gbrain:facts:begin -->\n| # | Claim | Kind | Confidence | Visibility | Notability | Valid From | Valid Until | Source | Context |\n|---|---|---|---|---|---|---|---|---|---|\n| 1 | ~~sup secret claim~~ | fact | high | private | notable |  |  |  | forgotten: old |\n| 2 | ~~sup secret claim~~ | fact | high | public | notable |  |  |  | superseded by #3 |\n<!-- gbrain:facts:end -->\n"
+                .to_owned(),
+        ),
+    ] {
+        let c_src = tempdir().unwrap();
+        let c_dst = tempdir().unwrap();
+        let c_bundle = json!({
+            "pages": [{
+                "source": "work",
+                "slug": case_name,
+                "page_type": "note",
+                "title": case_name,
+                "body": body_case,
+                "effective_date_us": 1_700_000_003 * 1_000_000_i64,
+                "aliases": [],
+                "links": []
+            }]
+        });
+        fs::write(
+            c_src.path().join("export.json"),
+            serde_json::to_vec_pretty(&c_bundle).unwrap(),
+        )
+        .unwrap();
+        let (dc2, dv2, _) = run_cli_json(&[
+            "migrate",
+            "--from-pglite",
+            c_src.path().to_str().unwrap(),
+            "--brain",
+            c_dst.path().to_str().unwrap(),
+            "--dry-run",
+            "--json",
+        ]);
+        assert_ne!(dc2, 0, "{case_name} dry-run");
+        assert_eq!(dv2["code"], "fact_withdrawn", "{case_name} dry-run");
+        assert!(!c_dst.path().join("store.redb").exists());
+        let (lc2, lv2, _) = run_cli_json(&[
+            "migrate",
+            "--from-pglite",
+            c_src.path().to_str().unwrap(),
+            "--brain",
+            c_dst.path().to_str().unwrap(),
+            "--json",
+        ]);
+        assert_ne!(lc2, 0, "{case_name} live");
+        assert_eq!(lv2["code"], "fact_withdrawn", "{case_name} live");
+        assert!(!c_dst.path().join("store.redb").exists());
+    }
 }
