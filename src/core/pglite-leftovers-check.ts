@@ -35,9 +35,53 @@
  * store is safe to drop is a policy question (#3856 ask 2) — this check only
  * makes the corpse visible, it never deletes anything. The remediation text
  * names no CLI command that does not exist (#3697).
+ *
+ * A store is not always a migration's leftover. Pointing config.json from a
+ * PGLite brain at Postgres (`gbrain config set database_url`, `gbrain init`
+ * with a Postgres URL) copies no pages, and the store it leaves at its path
+ * still holds them; engine graduation, the move, renames the store instead.
+ * Those switches record themselves in the store (ENGINE_SWITCH_RECORD), and a
+ * recorded store is reported as not moved, never as safe to delete.
  */
-import { existsSync, lstatSync, opendirSync } from 'node:fs';
+import { existsSync, lstatSync, opendirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+
+/** The engine-switch record's file name, inside the PGLite store. */
+export const ENGINE_SWITCH_RECORD = '.gbrain-engine-switch.json';
+
+/** Which command pointed config.json away from the store, and when (null when the record cannot be read). */
+export interface EngineSwitchRecord {
+  by: string | null;
+  at: string | null;
+}
+
+/**
+ * Records in the PGLite store at `storePath` that `by` pointed config.json at Postgres without moving it. No PGLite
+ * datastore there (never created, or already moved): nothing to record. A failed write is reported, never thrown:
+ * config.json is already saved when this runs.
+ */
+export function recordEngineSwitch(storePath: string, by: string): void {
+  if (!existsSync(join(storePath, 'PG_VERSION'))) return;
+  try {
+    writeFileSync(join(storePath, ENGINE_SWITCH_RECORD), JSON.stringify({ by, at: new Date().toISOString() }) + '\n', { mode: 0o600 });
+  } catch (e) {
+    console.error(`[gbrain] warning: could not record in ${storePath} that its pages were not moved: ${e instanceof Error ? e.message : String(e)}`);
+  }
+}
+
+/** The switch record in the store at `storePath`, or null when there is none. A record that exists counts even when it is unreadable. */
+export function readEngineSwitch(storePath: string): EngineSwitchRecord | null {
+  const file = join(storePath, ENGINE_SWITCH_RECORD);
+  if (!existsSync(file)) return null;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(readFileSync(file, 'utf8'));
+  } catch {
+    return { by: null, at: null }; // silent-read-ok: an unreadable record still means the store was not moved
+  }
+  const record = (parsed ?? {}) as Record<string, unknown>;
+  return { by: typeof record.by === 'string' ? record.by : null, at: typeof record.at === 'string' ? record.at : null };
+}
 
 export interface PgliteLeftoverDir {
   path: string;
@@ -48,6 +92,8 @@ export interface PgliteLeftoverDir {
   /** The directory inode's own mtime (ISO) — labeled as such in the message: file
    *  contents can change without touching the parent dir's mtime. */
   dir_mtime: string | null;
+  /** Set when an engine switch left this store at its path without moving it (ENGINE_SWITCH_RECORD). */
+  switched?: EngineSwitchRecord;
 }
 
 export interface PgliteLeftoversAssessment {
@@ -244,11 +290,19 @@ export function assessPgliteLeftovers(
     const { bytes, incomplete } = walkSize(p, budget);
     return { path: p, approx_bytes: bytes, size_incomplete: incomplete, dir_mtime: mtime };
   };
-  const leftovers: PgliteLeftoverDir[] = names.sort().map(name => measure(join(gbrainHome, name)));
+  const leftovers: PgliteLeftoverDir[] = names.sort().map(name => {
+    const dir = measure(join(gbrainHome, name));
+    const switched = readEngineSwitch(dir.path);
+    return switched ? { ...dir, switched } : dir;
+  });
   const retained: PgliteLeftoverDir[] = [...retainedPaths].sort().map(measure);
   if (retained.length > 0) {
     const listing = retained.map(l => `${l.path} (${l.size_incomplete ? '>=' : ''}${humanBytes(l.approx_bytes, l.size_incomplete)})`).join('; ');
-    const legacy = leftovers.length ? ` The legacy copier's old store also remains: ${leftovers.map(l => l.path).join('; ')}.` : '';
+    const legacy = leftovers.length
+      ? leftovers.some(l => l.switched)
+        ? ` A PGLite brain that was never moved also remains: ${leftovers.map(l => l.path).join('; ')}; deleting it would lose its pages.`
+        : ` The legacy copier's old store also remains: ${leftovers.map(l => l.path).join('; ')}.`
+      : '';
     return {
       status: 'warn',
       message:
@@ -275,6 +329,20 @@ export function assessPgliteLeftovers(
         `${l.dir_mtime ? `, dir mtime ${l.dir_mtime.slice(0, 10)}` : ''})`,
     )
     .join('; ');
+  const unmoved = leftovers.find(l => l.switched);
+  if (unmoved) {
+    const { by, at } = unmoved.switched!;
+    return {
+      status: 'warn',
+      message:
+        `Engine is postgres, and the PGLite brain at ${listing} was not moved: ${by ? `\`${by}\`` : 'an engine switch'} ` +
+        `pointed config.json at Postgres${at ? ` on ${at.slice(0, 10)}` : ''} without copying anything, so the pages it holds ` +
+        `are not in the Postgres brain. To move them, point config.json back at it (gbrain config set database_path ` +
+        `${unmoved.path}), then run gbrain migrate --to postgres --url-env GBRAIN_TARGET_URL with GBRAIN_TARGET_URL set to ` +
+        `the Postgres URL (docs/guides/move-to-postgres.md); deleting it would lose them.`,
+      leftovers,
+    };
+  }
   return {
     status: 'warn',
     message:

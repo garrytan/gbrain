@@ -369,8 +369,8 @@ export async function handleDbPlaneRoutedKeys(key: string, value: string): Promi
   if (graduated) {
     console.error('[config] note: this brain was moved to Postgres by engine graduation; this config now points at it. Restart any MCP client that runs gbrain serve from this config.');
   } else if (priorEngine && priorEngine !== cfg.engine) {
-    // Pointing at the other engine's plane is a legitimate re-point, but it
-    // does NOT move data — say so, or the flip reads as a lossless switch.
+    // A legitimate re-point that moves no data: say so, and record it in the PGLite store left behind (pglite_leftovers reads it).
+    if (priorEngine === 'pglite' && key === 'database_url') (await import('../core/pglite-leftovers-check.ts')).recordEngineSwitch(priorPath ?? gbrainPath('brain.pglite'), 'gbrain config set database_url');
     console.error(
       `[config] note: engine flipped ${priorEngine} → ${cfg.engine}. Existing ${priorEngine} data was NOT moved — ` +
         `to move it, use: gbrain migrate --to ${cfg.engine === 'postgres' ? 'supabase' : 'pglite'}`,

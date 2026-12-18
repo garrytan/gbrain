@@ -1578,6 +1578,8 @@ export async function initPostgresCore(opts: {
     await ensureSoloDeclaredAudience(engine, config, { fresh: freshContentDatabase, skip: process.env.GBRAIN_SETUP_SKIP_AUDIENCE === '1' });
     preserveConversionConfig(false);
     saveConfig(config);
+    // A PGLite brain this init points away from keeps its pages in its store: record that it was not moved (doctor's pglite_leftovers).
+    if (existingFile.database_path) (await import('../core/pglite-leftovers-check.ts')).recordEngineSwitch(existingFile.database_path, 'gbrain init');
     if (freshContentDatabase) (await import('./migrations/fresh-install.ts')).recordFreshInstallMigrations();
     if (freshContentDatabase) { const n = await import('../core/behavior-change-notice.ts'); n.stampFreshBrainBaseline(n.behaviorBrainKey(config)); }
     const contentReceipt = await setupSharedBrainContent({ engine, config, sourceId: await resolveSourceId(engine, undefined), remote: false, dryRun: false, logger: { info: console.error, warn: console.error, error: console.error } }, { ...opts.content, fresh: freshContentDatabase });

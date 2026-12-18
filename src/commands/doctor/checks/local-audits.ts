@@ -494,8 +494,10 @@ async function runHomeDirInWorktree(ctx: DoctorContext): Promise<Check[]> {
         name: 'pglite_leftovers',
         status: leftovers.status,
         message: leftovers.message,
+        // A store an engine switch left at its path was never moved: no delete; the message names the move.
+        ...(!copy && store?.switched ? { details: { leftovers: leftovers.leftovers }, fix_unavailable_reason: 'operator_judgement' as const } : {}),
         // #7145: the legacy copier's old store gets the same consent-gated delete as a graduation copy, after a size preview.
-        ...(!copy && store ? {
+        ...(!copy && store && !store.switched ? {
           details: { leftovers: leftovers.leftovers, preview: ['du', '-sh', store.path] },
           fix: {
             argv: ['rm', '-rf', store.path], consent: ['destructive'], actor: 'agent', requires_exclusive: false,

@@ -197,4 +197,23 @@ describe('assessPgliteLeftovers', () => {
     // Default budget is the exported constant (production callers pass nothing).
     expect(SIZE_WALK_MAX_ENTRIES).toBe(20_000);
   });
+
+  test('a store an engine switch left behind is reported as never moved, never as safe to delete', () => {
+    const home = makeHome('switched');
+    const store = makeStore(home, 'brain.pglite', [1024]);
+    // The record `gbrain config set database_url` / `gbrain init` write into the store they point away from.
+    writeFileSync(join(store, '.gbrain-engine-switch.json'), JSON.stringify({ by: 'gbrain config set database_url', at: '2026-12-18T10:00:00.000Z' }));
+    const a = assessPgliteLeftovers('postgres', home);
+    expect(a.status).toBe('warn');
+    expect(a.leftovers[0]?.switched).toEqual({ by: 'gbrain config set database_url', at: '2026-12-18T10:00:00.000Z' });
+    expect(a.message).toContain('was not moved: `gbrain config set database_url` pointed config.json at Postgres on 2026-12-18');
+    expect(a.message).toContain('deleting it would lose them');
+    expect(a.message).not.toContain('safe to delete');
+    expect(a.message).not.toContain('reclaimable');
+    // Next to graduation's retained copy, the same store is still not the legacy copier's.
+    makeStore(home, 'brain.pglite.graduated-run1', [512]);
+    const both = assessPgliteLeftovers('postgres', home);
+    expect(both.message).toContain(`A PGLite brain that was never moved also remains: ${store}; deleting it would lose its pages.`);
+    expect(both.message).not.toContain('legacy copier');
+  });
 });
