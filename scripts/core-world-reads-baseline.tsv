@@ -340,7 +340,6 @@ src/core/cycle/transcript-discovery.ts	fs_import	1	W7: filesystem boundary moves
 src/core/db-lock.ts	process_env	1	W6: settings plane out of the core
 src/core/db-repair-receipts.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/db.ts	process_env	12	W6: settings plane out of the core
-src/core/destructive-guard.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/direct-pool-profile.ts	process_env	1	W6: settings plane out of the core
 src/core/disk-walk.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/docker-postgres.ts	process_env	1	W6: settings plane out of the core

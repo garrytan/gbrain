@@ -55,6 +55,7 @@ import {
   addSource as opsAddSource,
   recloneIfMissing,
   defaultCloneDir,
+  removeSourceClone,
   SourceOpError,
   type SourceRow as OpsSourceRow,
 } from '../core/sources-ops.ts';
@@ -868,6 +869,7 @@ async function runRemove(engine: BrainEngine, args: string[]): Promise<void> {
       `Residue may remain${src.local_path ? ` at ${src.local_path}` : ''} (git hardening / cron entry / stored credential) — \`gbrain doctor\` surfaces it.`,
     );
   }
+  removeSourceClone({ id, local_path: src.local_path, config: src.config }, { keep: keepStorage, announce: line => console.log(`  ${line}`) });
 }
 
 // ── Subcommand: archive (soft-delete) ───────────────────────
@@ -1055,6 +1057,7 @@ async function runPurge(engine: BrainEngine, args: string[]): Promise<void> {
     if (referents.length > 0) { console.error(formatClientReferentsBlock(id, referents)); process.exit(5); }
     const epBlock = await (await import('../core/episodes/removal-guard.ts')).episodeBlockMessageForCli(engine, id);
     if (epBlock) { console.error(epBlock); process.exit(5); }
+    const src = await fetchSource(engine, id);
     try {
       await (await import('../core/owned-folder/remove.ts')).removeOwnedFolderThen(engine, id, { cleanupOperation: 'purge', cleanupHolder: 'unmanaged:cli-purge' }, (claim) => deleteSourceRow(engine, id, { claim }));
     } catch (e) {
@@ -1063,6 +1066,7 @@ async function runPurge(engine: BrainEngine, args: string[]): Promise<void> {
       throw e;
     }
     console.log(`Permanently deleted source "${id}" (${impact.pageCount} pages cascaded).`);
+    if (src) removeSourceClone({ id, local_path: src.local_path, config: src.config }, { announce: line => console.log(`  ${line}`) });
     return;
   }
 
