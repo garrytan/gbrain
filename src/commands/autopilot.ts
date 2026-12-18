@@ -757,7 +757,9 @@ if [ ! -d '${q(repoPath)}' ]; then
   rm -f '${q(strikes)}' 2>/dev/null || true
 ${disableCmd}  exit 0
 fi
-rm -f '${q(strikes)}' 2>/dev/null || true
+# The repo is here, so an earlier absence is over: cron keeps running this wrapper after a
+# self-disable, and the daemon it starts is not disabled.
+rm -f '${q(strikes)}' '${q(marker)}' 2>/dev/null || true
 `;
 }
 
