@@ -385,7 +385,7 @@ function resolveSkillTools(
 
 /** Strip the leading `---\n...\n---` fence; return the prose body. */
 function stripFrontmatterFence(content: string): string {
-  const m = content.match(/^---\n[\s\S]*?\n---\n?/);
+  const m = content.match(/^\uFEFF?---\r?\n[\s\S]*?\r?\n---(?:\r?\n)?/);
   return m ? content.slice(m[0].length) : content;
 }
 
