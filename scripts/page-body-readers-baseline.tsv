@@ -290,6 +290,7 @@ src/core/export-snapshot.ts	inlineExportMarkdown	call:serializeMarkdown	SEGW
 src/core/export-snapshot.ts	inlineExportMarkdown	field	STREAM	
 src/core/export-snapshot.ts	readExportPages	field	STREAM	inline pages only: a segmented page skips the overlay here and streams through segmentedExportMarkdown (readBodyRange, trusted stored)
 src/core/export-snapshot.ts	segmentedExportHead	call:serializeMarkdown	NONE	not the page body: the frontmatter head, rendered with an empty body
+src/core/exported-code-page.ts	exportedCodePage	call:serializeMarkdown	NONE	not a stored page body: renders the file gbrain export writes for a code page from the imported file's own text, to recognise that file byte for byte; a code page is inline (importCodeFile never segments)
 src/core/extract-ner.ts	extractNerLinks	field	STREAM	
 src/core/extract-takes-from-pages.ts	extractTakesFromPages	call:serializePageToMarkdown	SEGW	
 src/core/extract-takes-from-pages.ts	extractTakesFromPages	field	STREAM	inline rows only (SQL filter)

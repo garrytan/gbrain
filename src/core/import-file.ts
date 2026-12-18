@@ -47,6 +47,7 @@ import { embedMultimodal, currentEmbeddingSignature } from './embedding.ts';
 import { embedBatchKeepingUsable, embedBatchWithBackoff } from './embed-retry.ts';
 import { isEmbeddingZeroNormError, type EmbeddingZeroNormError } from './ai/embedding-guard.ts';
 import { slugifyPath, slugifyCodePath, isCodeFilePath, hasMalformedPathSegment } from './sync.ts';
+import { exportedCodePage } from './exported-code-page.ts';
 import { addCodeReferenceLinks } from './engine-sql/links.ts';
 import type { ChunkInput, Page, PageInput, PageType } from './types.ts';
 import { assertPageRevision, type PageSnapshot } from './page-state/types.ts';
@@ -1077,6 +1078,9 @@ export async function importFromFile(
   }
   const privateHold = noncanonicalPrivateHold(content, preInferenceParsed.frontmatter) ?? noncanonicalReadersHold(content, preInferenceParsed.frontmatter);
   if (privateHold) return { slug: slugifyPath(relativePath), status: 'skipped', chunks: 0, error: privateHold.message, refusal: privateHold, skip_reason: privateHold.code };
+  // A code page `gbrain export` wrote as Markdown imports back as the code page it was (exported-code-page.ts).
+  const exportedCode = exportedCodePage(content, storedSlug);
+  if (exportedCode) return importCodeFile(engine, exportedCode.file, exportedCode.text, tagImportOriginUri({ noEmbed: opts.noEmbed, sourceId: opts.sourceId, history: opts.history, sourcePath: relativePath }, pathToFileURL(realpathOrResolve(filePath)).href));
   const recovery = { quoted: !!preInferenceParsed.errors?.some(e => e.code === 'YAML_PARSE' && e.recoverable),
     comment_value: !!preInferenceParsed.warnings?.some(w => w.code === 'FRONTMATTER_COMMENT_VALUE') };
 
@@ -1224,7 +1228,8 @@ export async function importCodeFile(
   relativePath: string,
   content: string,
   opts: { noEmbed?: boolean; force?: boolean; sourceId?: string; history?: import('./page-state/versions.ts').VersionHistory;
-    prepare?: (prepared: import('./persistence/prepared-import.ts').PreparedContentImport) => Promise<ImportResult> } = {},
+    prepare?: (prepared: import('./persistence/prepared-import.ts').PreparedContentImport) => Promise<ImportResult>;
+    /** The file that holds the page when it is not `relativePath` itself: the Markdown file of an exported code page. */ sourcePath?: string } = {},
 ): Promise<ImportResult> {
   if (needsEngineScope(engine)) return withEngineScope(engine, () => importCodeFile(engine, relativePath, content, opts));
   const originUri = getImportOriginUri(opts);
@@ -1255,7 +1260,7 @@ export async function importCodeFile(
     metadata: {
       slug,
       source_id: sourceId ?? 'default',
-      source_path: relativePath,
+      source_path: opts.sourcePath ?? relativePath,
       source_kind: 'code',
       content_type: 'code',
       language: lang,
@@ -1377,7 +1382,7 @@ export async function importCodeFile(
       // walk grew ghosts. Written on every import, not just the first:
       // putPage COALESCEs, so a NULL here would never overwrite a good value
       // but would also never backfill a row imported before this line existed.
-      source_path: relativePath,
+      source_path: opts.sourcePath ?? relativePath,
       ...(originUri && (!existing?.source_uri || existing.source_uri.startsWith('file:')) ? { source_uri: originUri } : {}),
       // `content` is authoritative source text (disk file, or the row's own
       // body via reindex-code): an emptied file is a deliberate clear.

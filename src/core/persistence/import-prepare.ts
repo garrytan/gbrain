@@ -13,6 +13,7 @@ import { parseMarkdown, parseMarkdownHead, serializePageToMarkdown } from '../ma
 import { applyInference } from '../frontmatter-inference.ts';
 import { getCompanyBrainProfile } from '../company-brain/profile.ts';
 import { hasMalformedPathSegment, isCodeFilePath, slugifyCodePath, slugifyPath } from '../sync.ts';
+import { exportedCodePage } from '../exported-code-page.ts';
 import { OperationError, opError } from '../ops/contract.ts';
 import { contentRefusalError, importSizeLimit, screenImportContent, type ContentRefusal } from '../import-screen.ts';
 import { fenceWhere } from '../fence-repair/refusal.ts';
@@ -267,7 +268,9 @@ export async function prepareManagedImportMutation(engine: BrainEngine, row: Wri
   assertImportBaseSnapshot(row, p, snapshot);
   let prepared: (Omit<PreparedContentImport, 'parsedPage'> & { parsedPage?: PreparedContentImport['parsedPage'] }) | undefined;
   const prepare = async (value: NonNullable<typeof prepared>) => { prepared = value; return value.result; };
-  const code = isCodeFilePath(p.sourcePath);
+  // A code page `gbrain export` wrote as Markdown is published back as that code page; its Markdown file stays as written.
+  const exported = isCodeFilePath(p.sourcePath) || isImageFilePath(p.sourcePath) ? null : exportedCodePage(content, row.slug);
+  const code = isCodeFilePath(p.sourcePath) || exported !== null;
   const image = isImageFilePath(p.sourcePath);
   const dbOnly = !code && !image && isSourceDbOnlySlug(root, row.slug, 'not_db_only');
   const imageBytes = image ? Buffer.from(content, 'base64') : undefined;
@@ -278,7 +281,8 @@ export async function prepareManagedImportMutation(engine: BrainEngine, row: Wri
   const result = image
     ? await importImageFile(engine, p.inputPath, p.sourcePath, tagImportOriginUri({ ...source, noEmbed: p.noEmbed, bytes: imageBytes, prepare }, externalOriginUri))
     : code
-    ? await importCodeFile(engine, p.sourcePath, content, tagImportOriginUri({ ...source, noEmbed: true, prepare }, externalOriginUri))
+    ? await importCodeFile(engine, exported?.file ?? p.sourcePath, exported?.text ?? content,
+      tagImportOriginUri({ ...source, noEmbed: true, prepare, ...(exported ? { sourcePath: p.sourcePath } : {}) }, externalOriginUri))
     : await importFromContent(engine, row.slug, content, { ...source, noEmbed: true, remote: false, preserveGateMarkers: true, preserveDbOnlyFences: dbOnly, prepare, fences: 'coordinated', boundedChunkWrites: true, writeGate: await ownerGateInput(engine, row, parseMarkdown(content, row.slug).frontmatter, p.sourcePath),
       coordinated: true, existingSnapshot: snapshot, activePack: p.activePack, sourcePath: p.sourcePath, filename: basename(p.sourcePath, '.md'), allowEmptyOverwrite: true,
       ...(externalOriginUri ? { source_uri: externalOriginUri } : {}),
