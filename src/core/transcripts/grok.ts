@@ -354,7 +354,10 @@ export const grokAdapter: TranscriptAdapter = {
         continue;
       }
       typedLines++;
-      if (mapped.kind === 'message') messages.push(mapped.message);
+      // Its place among the session's messages is the message's identity in the
+      // conversation archive: the times below are the session's, shared and
+      // moving as it grows.
+      if (mapped.kind === 'message') messages.push({ ...mapped.message, position: messages.length });
     }
 
     const fromPath = identityFromPath(path);

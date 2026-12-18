@@ -150,6 +150,8 @@ export interface ArchiveLedgerEntry {
   messages?: number;
   /** Identities (archiveMessageId) of the messages the page holds; a rewrite that would drop one is kept instead. */
   ids?: string[];
+  /** The ids come from message positions (a format with no time per message, Grok). Written before that, a day of such messages holds timestamp ids and is compared by message count. */
+  positions?: boolean;
   /** Signature of the source's message identities for the day when it was written; backfill skips a finished day whose source still matches. */
   source?: string;
   /** Version of the redaction rules (built-in detectors and the user's patterns) the day was written under; backfill re-checks a day written under other rules. */
@@ -920,6 +922,7 @@ async function archiveSource(engine: BrainEngine, opts: ArchiveRunOpts, ctx: { e
       if (!slice) { Object.assign(outcome, { status: 'error', code: 'archive_day_missing', message: 'the redacted session has no messages on this day' }); continue; }
       const complete = outcome.day < today;
       const ids = [...new Set(slice.indexes.map(i => archiveMessageId(raw[i]!)))];
+      const positions = slice.indexes.some(i => raw[i]!.position !== undefined);
       const lastTs = slice.messages[slice.messages.length - 1]?.timestamp;
       const quiet = quietMs === 0 || (!!lastTs && now.getTime() - Date.parse(lastTs) >= quietMs);
       const hold: DayWrite['hold'] = opts.mode === 'backfill' ? 'backfill' : (embedLive || complete || quiet ? 'release' : 'open');
@@ -941,7 +944,7 @@ async function archiveSource(engine: BrainEngine, opts: ArchiveRunOpts, ctx: { e
       ({ rendered, contentHash } = maybeKeepPlainArchiveDay(before?.hash, dayInput, rendered, contentHash));
       const allowMutableRewrite = conv.harness === 'gemini-cli' && (conv.session.meta.raw as { mutable_clean_parse?: unknown } | undefined)?.mutable_clean_parse === true;
       const filteredIds = conv.session.filteredMessageIds?.length ? new Set(conv.session.filteredMessageIds) : null;
-      const lost = !allowMutableRewrite && (before?.ids ? before.ids.some(id => !ids.includes(id) && !filteredIds?.has(id)) : (before?.messages ?? 0) > rendered.messages);
+      const lost = !allowMutableRewrite && (before?.ids && (!positions || before.positions) ? before.ids.some(id => !ids.includes(id) && !filteredIds?.has(id)) : (before?.messages ?? 0) > rendered.messages);
       if (before?.hash && lost) {
         outcome.status = 'kept';
         outcome.message = 'the source no longer holds every message the archive wrote for this day (a reset or compaction); the archived page is kept';
@@ -977,7 +980,7 @@ async function archiveSource(engine: BrainEngine, opts: ArchiveRunOpts, ctx: { e
         parts: rendered.parts,
         harness: conv.harness,
         ...(redacted.session.meta.raw ? { raw: redacted.session.meta.raw } : {}),
-        ledger: { source_id: sourceId, harness: conv.harness, conversation_key_hash: hash, day: outcome.day, hash: contentHash, complete, slug: rendered.baseSlug, parts: rendered.parts.length, messages: rendered.messages, ids, source: daySignature(ids), redaction: redactionVersion },
+        ledger: { source_id: sourceId, harness: conv.harness, conversation_key_hash: hash, day: outcome.day, hash: contentHash, complete, slug: rendered.baseSlug, parts: rendered.parts.length, messages: rendered.messages, ids, ...(positions ? { positions: true } : {}), source: daySignature(ids), redaction: redactionVersion },
         hold,
         staleSlugs: renamed.length ? renamed : Array.from({ length: Math.max(0, (before?.parts ?? 0) - rendered.parts.length) }, (_, i) => rendered.baseSlug + '-p' + (rendered.parts.length + i + 1)),
       });
