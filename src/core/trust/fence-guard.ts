@@ -40,6 +40,8 @@ import { gateInput } from './gate-outcomes.ts';
 import { insertTrustProposal } from './proposals.ts';
 import { recordContestedFact } from './supersede-handlers.ts';
 import { compareTrust, storedTrustTier, trustRankSql, type TrustTier, type WriteTrust } from './tier.ts';
+import { withEngineScope } from '../engine-scope.ts';
+import { recordSchemaVersionIfKnown, schemaVersionSeen } from '../migrate-pending.ts';
 
 
 type FenceFact = NewFact & { row_num: number };
@@ -134,8 +136,9 @@ export async function guardFenceRows<T extends FenceFact>(tx: BrainEngine, input
     if (at && g.visibility !== 'world' && at.visibility === 'world') widened.set(at.row_num, { from: g.visibility });
   }
   const restated = rows.filter(r => fresh.has(r.row_num) && r.visibility === 'world' && !widened.has(r.row_num));
+  if (restated.length && schemaVersionSeen(tx) === undefined) await recordSchemaVersionIfKnown(tx);
   const trustedPrivate = restated.length
-    ? await tx.listTrustedPrivateCopies(sourceId, slug, restated.map(r => ({ row_num: r.row_num, fact: r.fact, entity: r.entity_slug ?? null })))
+    ? await withEngineScope(tx, () => tx.listTrustedPrivateCopies(sourceId, slug, restated.map(r => ({ row_num: r.row_num, fact: r.fact, entity: r.entity_slug ?? null }))))
     : [];
   for (const r of restated) {
     const copy = trustedPrivate.find(t => Number(t.row_num) === r.row_num);
