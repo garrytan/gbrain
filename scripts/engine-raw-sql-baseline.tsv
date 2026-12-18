@@ -1259,6 +1259,7 @@ src/core/verbs/entity-references.ts	execute_raw	1
 src/core/verbs/entity-source.ts	execute_raw	1
 src/core/verbs/entity-text-mentions.ts	execute_raw	1
 src/core/verbs/entity-variants.ts	execute_raw	4
+src/core/voice-ref/linkage.ts	execute_raw	2	single joined raw_data scan (collectStoredVoiceRefLinks) and batch live-slug check (backfillVoiceRefLinks) over live non-rederive-hidden pages without adding BrainEngine prototype methods (export-surface-golden)
 src/core/wakeshift/drain.ts	execute_raw	11	GST-4023: one live read at delivery (owner binding plus the credential's current scope) so an owner-bound watch reads the whole queue only while it still holds admin, as agentOwnerFence does; the wakeshift tables have no engine methods yet
 src/core/wakeshift/forget.ts	sql_template	6
 src/core/wakeshift/spool.ts	execute_raw	3

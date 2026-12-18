@@ -22,6 +22,7 @@
 
 import { createHash } from 'crypto';
 import type { SpeakerOwnerBasis } from '../identity/speaker-owner.ts';
+import type { VoiceOriginatingEvent } from '../voice-ref/identity.ts';
 import type { HostSpecTarget } from '../bootstrap/host-specs.ts';
 import { slugifySegment } from '../sync.ts';
 
@@ -42,6 +43,50 @@ export interface TranscriptMessage {
   /** ISO 8601 UTC, from the SOURCE. Adapters never invent timestamps. */
   timestamp: string;
   text: string;
+  /** Exact platform-verified originating event identity when explicitly supplied by the source (never inferred). */
+  originatingEvent?: VoiceOriginatingEvent;
+  /** Canonical opaque voice reference (`voice:v1:<sha256>`) derived strictly from originatingEvent or explicitly supplied. */
+  voiceRef?: string;
+  /** Set when explicit voice metadata for this message conflicted; fail-closed so another copy cannot fill voiceRef. */
+  voiceRefConflict?: boolean;
+  /** Canonical opaque voice_refs implicated in this turn's conflict so day/reconcile poisoning stays fail-closed. */
+  voiceRefConflictRefs?: string[];
+}
+
+function collectConflictRefs(a: TranscriptMessage, b: TranscriptMessage): string[] {
+  const refs = new Set<string>();
+  if (a.voiceRef) refs.add(a.voiceRef);
+  for (const r of a.voiceRefConflictRefs ?? []) refs.add(r);
+  if (b.voiceRef) refs.add(b.voiceRef);
+  for (const r of b.voiceRefConflictRefs ?? []) refs.add(r);
+  return [...refs].sort();
+}
+
+export function mergeMessageVoiceMetadata(cur: TranscriptMessage, incoming: TranscriptMessage): TranscriptMessage {
+  if (cur.voiceRefConflict || incoming.voiceRefConflict) {
+    const refs = collectConflictRefs(cur, incoming);
+    const sameRefs = (cur.voiceRefConflictRefs ?? []).length === refs.length &&
+      refs.every((r, idx) => cur.voiceRefConflictRefs?.[idx] === r);
+    if (cur.voiceRefConflict && !cur.voiceRef && !cur.originatingEvent && sameRefs) return cur;
+    const { voiceRef: _dropRef, originatingEvent: _dropOrigin, voiceRefConflictRefs: _dropConflictRefs, ...rest } = cur;
+    return { ...rest, voiceRefConflict: true, ...(refs.length > 0 ? { voiceRefConflictRefs: refs } : {}) };
+  }
+  if (cur.voiceRef && incoming.voiceRef && cur.voiceRef !== incoming.voiceRef) {
+    const refs = collectConflictRefs(cur, incoming);
+    const { voiceRef: _dropRef, originatingEvent: _dropOrigin, voiceRefConflictRefs: _dropConflictRefs, ...rest } = cur;
+    return { ...rest, voiceRefConflict: true, ...(refs.length > 0 ? { voiceRefConflictRefs: refs } : {}) };
+  }
+  if (!cur.voiceRef && incoming.voiceRef) {
+    return {
+      ...cur,
+      voiceRef: incoming.voiceRef,
+      ...(incoming.originatingEvent && !cur.originatingEvent ? { originatingEvent: incoming.originatingEvent } : {}),
+    };
+  }
+  if (cur.voiceRef && cur.voiceRef === incoming.voiceRef && !cur.originatingEvent && incoming.originatingEvent) {
+    return { ...cur, originatingEvent: incoming.originatingEvent };
+  }
+  return cur;
 }
 
 export interface TranscriptSessionMeta {
