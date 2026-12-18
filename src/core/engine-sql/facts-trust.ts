@@ -909,12 +909,11 @@ export async function expireFactSuperseded(raw: EngineRawRead, factId: number, v
 }
 
 /**
- * Ends an active fact on `today` (a date) and expires it, as master's forget file-mirror stamp did. Runs in the caller's
- * transaction. PGLite casts the day text to midnight in the session TimeZone; postgres.js turns it into a Date
- * (`new Date(text)`), so Postgres stores UTC midnight; the Rust store stores UTC midnight.
+ * Ends an active fact on `today` (a YYYY-MM-DD date, stored as midnight UTC regardless of session TimeZone) and
+ * expires it, matching the Rust store. Runs in the caller's transaction.
  */
 export async function expireFactAtDate(raw: EngineRawRead, factId: number, today: string): Promise<void> {
-  await raw(`UPDATE facts SET valid_until = $1, expired_at = now()
+  await raw(`UPDATE facts SET valid_until = ($1::date::timestamp AT TIME ZONE 'UTC'), expired_at = now()
          WHERE id = $2 AND expired_at IS NULL`, [today, factId]);
 }
 
