@@ -2913,7 +2913,7 @@ export class PostgresEngine implements BrainEngine {
 
   async listSupersessions(
     source_id: string,
-    opts?: { since?: Date; limit?: number; visibility?: ('private' | 'world')[]; eligibility?: import('./engine.ts').FactListOpts['eligibility']; excludePrivate?: boolean },
+    opts?: { since?: Date; limit?: number; visibility?: ('private' | 'world')[]; eligibility?: import('./engine.ts').FactListOpts['eligibility']; excludePrivate?: boolean; grep?: string },
   ): Promise<FactRow[]> {
     return this.jitOffRead(tx => factsImpl.listSupersessions(unscopedExecutor(this.engineSqlOn(tx), 'facts: unscoped on master (EO4 inventory)'), source_id, opts));
   }

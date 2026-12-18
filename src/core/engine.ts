@@ -2849,11 +2849,12 @@ export interface BrainEngine extends Part6aProducers, Part6aMembers, Part5Facade
    * supersession. Ordering / `since` use COALESCE(expired_at, valid_until).
    * `visibility` filters BEFORE the LIMIT (same contract as
    * FactListOpts.visibility) so a remote world-only caller can't have a
-   * private row consume a limit slot.
+   * private row consume a limit slot. `grep` too (FactListOpts.grep, #12282):
+   * a newer non-matching supersession never takes an older match's slot.
    */
   listSupersessions(
     source_id: string,
-    opts?: { since?: Date; limit?: number; visibility?: FactVisibility[]; eligibility?: FactListOpts['eligibility']; excludePrivate?: boolean },
+    opts?: { since?: Date; limit?: number; visibility?: FactVisibility[]; eligibility?: FactListOpts['eligibility']; excludePrivate?: boolean; grep?: string },
   ): Promise<FactRow[]>;
 
   /**

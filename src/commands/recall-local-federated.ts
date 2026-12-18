@@ -100,6 +100,7 @@ export async function listRowsLocalFederated(
     const lists = await Promise.all(sourceIds.map(src => engine.listSupersessions(src, {
       since: resolvedSince ?? undefined,
       limit: flags.limit,
+      grep: flags.grep ?? undefined,
       eligibility: {},
     })));
     return mergeNewestFacts(lists, flags.limit, r => r.expired_at ?? r.valid_until ?? r.created_at);
