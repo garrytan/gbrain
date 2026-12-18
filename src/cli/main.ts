@@ -2747,6 +2747,7 @@ async function connectEngine(opts?: EngineConnectOptions): Promise<BrainEngine> 
   if (isThinClient(config) && !config.database_url) {
     refuseThinClient(dispatchedCommand, config.remote_mcp!.mcp_url);
   }
+  if (brainId === 'host') { const moved = (await import('../commands/doctor/missing-brain.ts')).movedBrainRefusal(dispatchedCommand || 'command'); if (moved) throw moved; } // never re-create a moved brain empty
   const effectiveOpts = withCliReadOnlyConnectOpts(opts, dispatchedCommand, dispatchedArgs, cliOpts.rawDryRun, config.engine);
   if (!effectiveOpts?.oneShotRead && !effectiveOpts?.readOnly) (await import('./capacity-shared-cache.ts')).enableCliSharedCapacityCache(); return exitOnRepairFailed(() => connectEngineForServe(ENGINE_CONNECT_HOOKS, effectiveOpts));
 }
