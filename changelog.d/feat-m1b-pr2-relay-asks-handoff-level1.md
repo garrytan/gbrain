@@ -1,6 +1,5 @@
----
-type: feat
-scope: mcp
----
+**Add Level 1 relay asks, epoch-fenced thread state, `/admin/handoff` lifecycle routes, and run-scoped participation verification to the opt-in relay store.**
 
-- Add Level 1 relay ask/exchange FSM, epoch-fenced thread state, `/admin/handoff` lifecycle routes, and `verifyLevel1Participation` verification with cross-run isolation, grant-bound lease/reply guards, poison-pill handoff expiry, and post-handoff participation correlation. Both `/admin/grants` and `/admin/handoff` are opt-in when `options.relayStore` is configured and return `503 RELAY_UNAVAILABLE` in default `gbrain serve --http`.
+### Added
+- Added Level 1 relay ask and exchange state transitions, epoch-fenced thread state checkpoints, `/admin/handoff` lifecycle routes, and `verifyLevel1Participation` verification with cross-run isolation, grant-bound lease and reply guards, poison-pill handoff expiry, and post-handoff participation correlation (#12260).
+- Kept `/admin/grants` and `/admin/handoff` opt-in when `options.relayStore` is configured so default `gbrain serve --http` continues returning `503 RELAY_UNAVAILABLE`.
