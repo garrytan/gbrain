@@ -21,11 +21,28 @@ export async function createEngine(config: EngineConfig): Promise<BrainEngine> {
   // top-of-stack best-effort; the sink is fail-open, so a not-yet-migrated
   // engine never breaks a chat call. An engine opened from settings never
   // comes through here (engine-open.ts): its sink is its own.
+  // An engine whose first connect fails is never disconnected by its caller (connectEngine, a degraded serve's
+  // reconnect attempt, a mount), so its stack entry is dropped there; otherwise the module-level stack would hold
+  // every such engine for the life of the process. A connected engine keeps its entry across a failed reconnect.
   const usageSink = makeEngineChatUsageSink(engine);
-  const deregisterUsageSink = registerChatUsageSink(usageSink, engine);
+  let deregisterUsageSink: (() => void) | null = registerChatUsageSink(usageSink, engine);
+  let connected = false;
+  const origConnect = engine.connect.bind(engine);
+  engine.connect = async (...args: Parameters<BrainEngine['connect']>): Promise<void> => {
+    try {
+      await origConnect(...args);
+    } catch (error) {
+      if (!connected) { deregisterUsageSink?.(); deregisterUsageSink = null; }
+      throw error;
+    }
+    connected = true;
+    deregisterUsageSink ??= registerChatUsageSink(usageSink, engine);
+  };
   const origDisconnect = engine.disconnect.bind(engine);
   engine.disconnect = async (): Promise<void> => {
-    deregisterUsageSink();
+    deregisterUsageSink?.();
+    deregisterUsageSink = null;
+    connected = false;
     await usageSink.drain();
     await origDisconnect();
   };
