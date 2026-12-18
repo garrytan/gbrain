@@ -39,5 +39,6 @@ pub use schema::{
 };
 pub use storage::{
     AliasLookup, CommitReceipt, DEFAULT_CACHE_SIZE_BYTES, IntegritySummary, OpenOptions,
-    PageStateSnapshot, Storage, StorageHealth, StorageIoStats,
+    PageStateSnapshot, Storage, StorageHealth, StorageIoStats, check_fact_blocked_tx,
+    has_any_fact_tombstones,
 };

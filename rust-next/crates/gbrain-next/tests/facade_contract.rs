@@ -4618,7 +4618,11 @@ fn stage1_b1_b_privacy_wlock_nonfreeze_withdrawals_purges_backfill_and_doctor_st
         let ep_before = brain.doctor().unwrap().epoch;
         let err = remote.put_page(pub_resurrect).unwrap_err();
         assert_eq!(err.code(), "fact_withdrawn");
-        assert_eq!(brain.doctor().unwrap().epoch, ep_before, "side_effects must be none");
+        assert_eq!(
+            brain.doctor().unwrap().epoch,
+            ep_before,
+            "side_effects must be none"
+        );
         let r_env = err.to_envelope(true);
         assert!(
             !r_env.message.to_ascii_lowercase().contains("acme"),
@@ -4703,13 +4707,7 @@ fn stage1_b1_b_privacy_wlock_nonfreeze_withdrawals_purges_backfill_and_doctor_st
 
         // GST-2346 member isolation: source-wide withdrawal blocks people/* but NOT memory/members/alice.
         local
-            .record_fact_withdrawal(
-                &src("people"),
-                None,
-                "Source wide secret.",
-                "policy",
-                None,
-            )
+            .record_fact_withdrawal(&src("people"), None, "Source wide secret.", "policy", None)
             .unwrap();
         assert_eq!(
             local
@@ -4754,7 +4752,12 @@ fn stage1_b1_b_privacy_wlock_nonfreeze_withdrawals_purges_backfill_and_doctor_st
             );
             brain
                 .local()
-                .put_page(PutPageRequest::new(src("people"), slug("leg-1"), "Legacy", body))
+                .put_page(PutPageRequest::new(
+                    src("people"),
+                    slug("leg-1"),
+                    "Legacy",
+                    body,
+                ))
                 .unwrap();
         }
         // Simulate pre-PR #12087 store by deleting META_KEY_WITHDRAWALS_BACKFILL & clearing FACT_WITHDRAWALS.
@@ -4765,7 +4768,9 @@ fn stage1_b1_b_privacy_wlock_nonfreeze_withdrawals_purges_backfill_and_doctor_st
                 use redb::ReadableTable;
                 let mut meta = tx.open_table(META_SCHEMA).unwrap();
                 let _ = meta.remove(META_KEY_WITHDRAWALS_BACKFILL).unwrap();
-                let mut fw = tx.open_table(gbrain_next_storage::FACT_WITHDRAWALS).unwrap();
+                let mut fw = tx
+                    .open_table(gbrain_next_storage::FACT_WITHDRAWALS)
+                    .unwrap();
                 let keys: Vec<Vec<u8>> = fw
                     .iter()
                     .unwrap()
@@ -4870,10 +4875,20 @@ fn stage1_b1_b_privacy_wlock_nonfreeze_withdrawals_purges_backfill_and_doctor_st
             trace_path: None,
         });
         write_index_status_atomic(dir.path(), &st).unwrap();
-        let ro = Brain::open(dir.path(), OpenOptions::read_only().with_degraded_index(true)).unwrap();
+        let ro = Brain::open(
+            dir.path(),
+            OpenOptions::read_only().with_degraded_index(true),
+        )
+        .unwrap();
         let doc = ro.doctor().unwrap();
-        assert!(!doc.ok, "doctor must fail immediately on non-retryable background error");
-        assert!(doc.degraded, "doctor must report degraded=true from failure #1");
+        assert!(
+            !doc.ok,
+            "doctor must fail immediately on non-retryable background error"
+        );
+        assert!(
+            doc.degraded,
+            "doctor must report degraded=true from failure #1"
+        );
     }
 }
 
@@ -5142,7 +5157,10 @@ fn stage1_b1_pass1_review_security_atomicity_and_doctor_fixes() {
             Some(RequestId::new("idem-wdr-1").unwrap()),
         )
         .unwrap();
-    assert!(replay_wdr.replayed, "same request_id withdrawal retry must replay cleanly");
+    assert!(
+        replay_wdr.replayed,
+        "same request_id withdrawal retry must replay cleanly"
+    );
     local
         .record_fact_purge(
             &src("notes"),
@@ -5159,7 +5177,10 @@ fn stage1_b1_pass1_review_security_atomicity_and_doctor_fixes() {
             Some(RequestId::new("idem-prg-1").unwrap()),
         )
         .unwrap();
-    assert!(replay_prg.replayed, "same request_id purge retry must replay cleanly");
+    assert!(
+        replay_prg.replayed,
+        "same request_id purge retry must replay cleanly"
+    );
 
     // Now forget claim 1 on wc-page — must succeed without deadlocking on pre-existing untouched claim 2!
     let f_rcpt = local
@@ -5214,11 +5235,20 @@ fn stage1_b1_pass1_review_security_atomicity_and_doctor_fixes() {
         write_index_status_atomic(dir.path(), &st).unwrap();
         let ro = Brain::open(dir.path(), OpenOptions::read_only()).unwrap();
         let d_local = ro.doctor().unwrap();
-        assert!(d_local.degraded, "attempt #1 retryable must set degraded=true");
-        assert!(d_local.ok, "attempt #1 retryable must keep ok=true until attempt #3");
+        assert!(
+            d_local.degraded,
+            "attempt #1 retryable must set degraded=true"
+        );
+        assert!(
+            d_local.ok,
+            "attempt #1 retryable must keep ok=true until attempt #3"
+        );
         let d_rmt = ro.remote_anonymous().doctor().unwrap();
         let le_rmt = d_rmt.index_status.unwrap().last_error.unwrap();
-        assert!(le_rmt.trace_path.is_none(), "remote doctor must scrub trace_path");
+        assert!(
+            le_rmt.trace_path.is_none(),
+            "remote doctor must scrub trace_path"
+        );
         assert!(le_rmt.fix.is_none(), "remote doctor must scrub fix");
 
         // Attempt #3 retryable flips ok=false.
@@ -5232,7 +5262,10 @@ fn stage1_b1_pass1_review_security_atomicity_and_doctor_fixes() {
         fs::write(dir.path().join(INDEX_STATUS_FILE), b"{corrupt json").unwrap();
         let d_corrupt = ro.doctor().unwrap();
         assert!(d_corrupt.degraded);
-        assert!(!d_corrupt.ok, "corrupt .gbrain-index-status.json must fail doctor");
+        assert!(
+            !d_corrupt.ok,
+            "corrupt .gbrain-index-status.json must fail doctor"
+        );
     }
 
     // 10. Pass 2 regressions:
@@ -5265,14 +5298,20 @@ fn stage1_b1_pass1_review_security_atomicity_and_doctor_fixes() {
         let ba = std::sync::Arc::clone(&brain2);
         let pa = imp_a.path().to_path_buf();
         let ta = std::thread::spawn(move || {
-            ba.import_dir(&pa, &IngestOptions::new(src("srca"), SafeText::new("run-a").unwrap()))
-                .unwrap()
+            ba.import_dir(
+                &pa,
+                &IngestOptions::new(src("srca"), SafeText::new("run-a").unwrap()),
+            )
+            .unwrap()
         });
         let bb = std::sync::Arc::clone(&brain2);
         let pb = imp_b.path().to_path_buf();
         let tb = std::thread::spawn(move || {
-            bb.import_dir(&pb, &IngestOptions::new(src("srcb"), SafeText::new("run-b").unwrap()))
-                .unwrap()
+            bb.import_dir(
+                &pb,
+                &IngestOptions::new(src("srcb"), SafeText::new("run-b").unwrap()),
+            )
+            .unwrap()
         });
         assert_eq!(ta.join().unwrap().extracted_docs, 36);
         assert_eq!(tb.join().unwrap().extracted_docs, 36);
@@ -5294,34 +5333,70 @@ fn stage1_b1_pass1_review_security_atomicity_and_doctor_fixes() {
         );
         let rmt3 = brain3.remote_anonymous();
         let e_hid = rmt3
-            .put_page(PutPageRequest::new(src("notes"), slug("secret-p2"), "P", &punct_contra))
+            .put_page(PutPageRequest::new(
+                src("notes"),
+                slug("secret-p2"),
+                "P",
+                &punct_contra,
+            ))
             .unwrap_err();
         let e_abs = rmt3
-            .put_page(PutPageRequest::new(src("notes"), slug("absent-p2"), "P", &punct_contra))
+            .put_page(PutPageRequest::new(
+                src("notes"),
+                slug("absent-p2"),
+                "P",
+                &punct_contra,
+            ))
             .unwrap_err();
-        assert_eq!(e_hid.code(), "fact_withdrawn", "punctuated v2[..16] contradiction must fail");
+        assert_eq!(
+            e_hid.code(),
+            "fact_withdrawn",
+            "punctuated v2[..16] contradiction must fail"
+        );
         assert_eq!(e_abs.code(), "fact_withdrawn");
-        assert_eq!(e_hid.to_envelope(true).message, e_abs.to_envelope(true).message);
+        assert_eq!(
+            e_hid.to_envelope(true).message,
+            e_abs.to_envelope(true).message
+        );
 
         // Composite PAGE_META > 256 KiB (180 KiB title + 100 KiB page_type) returns identical batch_limit_exceeded on hidden vs absent!
-        let mut r_hid = PutPageRequest::new(src("notes"), slug("secret-p2"), "t".repeat(180_000), "# B");
+        let mut r_hid =
+            PutPageRequest::new(src("notes"), slug("secret-p2"), "t".repeat(180_000), "# B");
         r_hid.page_type = "p".repeat(100_000);
-        let mut r_abs = PutPageRequest::new(src("notes"), slug("absent-p2"), "t".repeat(180_000), "# B");
+        let mut r_abs =
+            PutPageRequest::new(src("notes"), slug("absent-p2"), "t".repeat(180_000), "# B");
         r_abs.page_type = "p".repeat(100_000);
         let m_hid = rmt3.put_page(r_hid).unwrap_err();
         let m_abs = rmt3.put_page(r_abs).unwrap_err();
         assert_eq!(m_hid.reason(), Some("batch_limit_exceeded"));
         assert_eq!(m_abs.reason(), Some("batch_limit_exceeded"));
-        assert_eq!(m_hid.to_envelope(true).message, m_abs.to_envelope(true).message);
+        assert_eq!(
+            m_hid.to_envelope(true).message,
+            m_abs.to_envelope(true).message
+        );
 
         // Oversized remember fact (9 MiB -> ~18 MiB body, and ~8.38 MiB -> >16 MiB batch) returns identical error on hidden vs absent (zero oracle, Pass 3 #1)!
         for big_len in [9_000_000_usize, 8_388_500_usize] {
             let big_fact = "a".repeat(big_len);
             let rem_err_hidden = rmt3
-                .remember((&src("notes"), &slug("secret-p2")), &big_fact, "fact", "user_said", "", None)
+                .remember(
+                    (&src("notes"), &slug("secret-p2")),
+                    &big_fact,
+                    "fact",
+                    "user_said",
+                    "",
+                    None,
+                )
                 .unwrap_err();
             let rem_err_absent = rmt3
-                .remember((&src("notes"), &slug("absent-p2")), &big_fact, "fact", "user_said", "", None)
+                .remember(
+                    (&src("notes"), &slug("absent-p2")),
+                    &big_fact,
+                    "fact",
+                    "user_said",
+                    "",
+                    None,
+                )
                 .unwrap_err();
             assert_ne!(
                 rem_err_hidden.code(),
@@ -5336,11 +5411,83 @@ fn stage1_b1_pass1_review_security_atomicity_and_doctor_fixes() {
             );
         }
 
-        // Dot-prefixed slug on remember returns identical invalid_params on hidden vs absent (no permission_denied oracle).
-        let dot_err = rmt3
-            .remember((&src("notes"), &slug("a/.hidden")), "hello", "fact", "user_said", "", None)
+        // Dot-prefixed slug on remember returns identical invalid_params on hidden private page vs absent slug (no permission_denied oracle).
+        {
+            let mut hidden_dot_pol = gbrain_next_storage::PolicyKey::public_world(src("notes"));
+            hidden_dot_pol.is_private = true;
+            let dot_ts = gbrain_next_domain::TimestampUs::new(1_765_000_000_000_000).unwrap();
+            let dot_body = "# Hidden Dot\n\nprivate body\n";
+            let parsed_dot = gbrain_next_index::parse_document(
+                "dot.md",
+                dot_body,
+                &src("notes"),
+                &hidden_dot_pol,
+                350,
+                dot_ts,
+            )
+            .unwrap();
+            let dot_chunks: Vec<_> = parsed_dot
+                .chunks
+                .into_iter()
+                .enumerate()
+                .map(
+                    |(i, (sec, bs, be, dl))| gbrain_next_storage::ChunkWriteInput {
+                        chunk_id: gbrain_next_domain::ChunkId::new(91_001 + i as u64).unwrap(),
+                        section_id: sec,
+                        byte_start: bs,
+                        byte_end: be,
+                        doc_len: dl,
+                    },
+                )
+                .collect();
+            loc3.commit_batch(&gbrain_next_storage::WriteBatch {
+                request_id: RequestId::new("seed-hidden-dot").unwrap(),
+                ops: vec![gbrain_next_storage::WriteOp::UpsertPage(Box::new(
+                    gbrain_next_storage::PageWriteInput {
+                        page_id: gbrain_next_domain::PageId::new(91_001).unwrap(),
+                        source_id: src("notes"),
+                        member_owner_id: None,
+                        slug: slug("a/.hidden"),
+                        title: SafeText::new("Hidden Dot").unwrap(),
+                        page_type: SafeText::new("note").unwrap(),
+                        policy: hidden_dot_pol,
+                        effective_date_us: dot_ts,
+                        body: dot_body.to_owned(),
+                        sections: parsed_dot.sections,
+                        chunks: dot_chunks,
+                        links: Vec::new(),
+                        aliases: Vec::new(),
+                    },
+                ))],
+            })
+            .unwrap();
+        }
+        let dot_err_hidden = rmt3
+            .remember(
+                (&src("notes"), &slug("a/.hidden")),
+                "hello",
+                "fact",
+                "user_said",
+                "",
+                None,
+            )
             .unwrap_err();
-        assert_eq!(dot_err.code(), "invalid_params");
+        let dot_err_absent = rmt3
+            .remember(
+                (&src("notes"), &slug("a/.absent")),
+                "hello",
+                "fact",
+                "user_said",
+                "",
+                None,
+            )
+            .unwrap_err();
+        assert_eq!(dot_err_hidden.code(), "invalid_params");
+        assert_eq!(dot_err_absent.code(), "invalid_params");
+        assert_eq!(
+            dot_err_hidden.to_envelope(true).message,
+            dot_err_absent.to_envelope(true).message
+        );
 
         // Legacy page with pre-existing struck+active row for claim X plus unrelated active claim Y: forget("Y") MUST succeed without deadlocking (Pass 3 #2)!
         let legacy_body = "# Legacy\n\n## Facts\n<!-- gbrain:facts:begin -->\n| # | Claim | Kind | Confidence | Visibility | Notability | Valid From | Valid Until | Source | Context |\n|---|---|---|---|---|---|---|---|---|---|\n| 1 | ~~legacy claim alpha~~ | fact | high | public | notable | | | user_said | forgotten: old |\n| 2 | legacy claim alpha | fact | high | public | notable | | | user_said | |\n| 3 | unrelated claim beta | fact | high | public | notable | | | user_said | |\n<!-- gbrain:facts:end -->\n";
@@ -5361,13 +5508,15 @@ fn stage1_b1_pass1_review_security_atomicity_and_doctor_fixes() {
             .chunks
             .into_iter()
             .enumerate()
-            .map(|(i, (sec, bs, be, dl))| gbrain_next_storage::ChunkWriteInput {
-                chunk_id: gbrain_next_domain::ChunkId::new(base_chunk_num + i as u64).unwrap(),
-                section_id: sec,
-                byte_start: bs,
-                byte_end: be,
-                doc_len: dl,
-            })
+            .map(
+                |(i, (sec, bs, be, dl))| gbrain_next_storage::ChunkWriteInput {
+                    chunk_id: gbrain_next_domain::ChunkId::new(base_chunk_num + i as u64).unwrap(),
+                    section_id: sec,
+                    byte_start: bs,
+                    byte_end: be,
+                    doc_len: dl,
+                },
+            )
             .collect();
         loc3.commit_batch(&gbrain_next_storage::WriteBatch {
             request_id: RequestId::new("seed-legacy-mixed").unwrap(),
@@ -5391,8 +5540,325 @@ fn stage1_b1_pass1_review_security_atomicity_and_doctor_fixes() {
         })
         .unwrap();
         let forgot_y = loc3
-            .forget(&src("notes"), &legacy_slug, "unrelated claim beta", "user_asked", None)
+            .forget(
+                &src("notes"),
+                &legacy_slug,
+                "unrelated claim beta",
+                "user_asked",
+                None,
+            )
             .unwrap();
-        assert_eq!(forgot_y.withdrawn_count, 1, "forget(Y) on legacy page with pre-existing struck+active X must not deadlock");
+        assert_eq!(
+            forgot_y.withdrawn_count, 1,
+            "forget(Y) on legacy page with pre-existing struck+active X must not deadlock"
+        );
     }
+}
+
+#[test]
+fn ledger_withdrawal_and_purge_scrub_existing_claims_across_search_and_reopen() {
+    let dir = tempdir().unwrap();
+    let brain = Brain::open(dir.path(), OpenOptions::default()).unwrap();
+    let local = brain.local();
+    let remote = brain.remote_anonymous();
+
+    // 1. Specific-subject record_fact_withdrawal scrubs existing active claim from body & BM25.
+    local
+        .remember(
+            (&src("notes"), &slug("people/alice-w")),
+            "Alice keeps spare ciphertooth keys in locker nine",
+            "fact",
+            "user_said",
+            "",
+            None,
+        )
+        .unwrap();
+    local
+        .remember(
+            (&src("notes"), &slug("people/alice-w")),
+            "Alice designs rust compilers professionally",
+            "fact",
+            "user_said",
+            "",
+            None,
+        )
+        .unwrap();
+    assert!(
+        !remote
+            .search(&SearchRequest::new("ciphertooth", 10))
+            .unwrap()
+            .hits
+            .is_empty(),
+        "pre-withdrawal positive control must match"
+    );
+    let w_rcpt = local
+        .record_fact_withdrawal(
+            &src("notes"),
+            Some(&slug("people/alice-w")),
+            "Alice keeps spare ciphertooth keys in locker nine",
+            "privacy_withdrawal",
+            Some(RequestId::new("scrub-wdr-1").unwrap()),
+        )
+        .unwrap();
+    assert!(!w_rcpt.replayed);
+    // Idempotent replay with same request_id + same payload replays cleanly after scrub.
+    let w_replay = local
+        .record_fact_withdrawal(
+            &src("notes"),
+            Some(&slug("people/alice-w")),
+            "Alice keeps spare ciphertooth keys in locker nine",
+            "privacy_withdrawal",
+            Some(RequestId::new("scrub-wdr-1").unwrap()),
+        )
+        .unwrap();
+    assert!(w_replay.replayed);
+    // Same request_id with different payload conflicts.
+    assert!(
+        local
+            .record_fact_withdrawal(
+                &src("notes"),
+                Some(&slug("people/alice-w")),
+                "Different claim payload",
+                "privacy_withdrawal",
+                Some(RequestId::new("scrub-wdr-1").unwrap()),
+            )
+            .is_err()
+    );
+    assert!(
+        remote
+            .search(&SearchRequest::new("ciphertooth", 10))
+            .unwrap()
+            .hits
+            .is_empty(),
+        "withdrawn claim must not be retrievable via remote search"
+    );
+    assert!(
+        local
+            .search(&SearchRequest::new("ciphertooth", 10))
+            .unwrap()
+            .hits
+            .is_empty(),
+        "withdrawn claim must not be retrievable via local search"
+    );
+    let alice_doc = remote
+        .get_page(&src("notes"), &slug("people/alice-w"))
+        .unwrap();
+    assert!(!alice_doc.body.contains("ciphertooth"));
+    assert!(alice_doc.body.contains("compilers"));
+    assert!(
+        !remote
+            .search(&SearchRequest::new("compilers", 10))
+            .unwrap()
+            .hits
+            .is_empty(),
+        "unrelated active claim on the same page must remain searchable"
+    );
+
+    // 2. Wildcard (subject=None) withdrawal scrubs all non-member pages while isolating memory/members/ (GST-2346).
+    local
+        .remember(
+            (&src("notes"), &slug("people/bob-w")),
+            "Shared zephyrstone passcode rotates Fridays",
+            "fact",
+            "user_said",
+            "",
+            None,
+        )
+        .unwrap();
+    local
+        .remember(
+            (&src("notes"), &slug("people/carol-w")),
+            "Shared zephyrstone passcode rotates Fridays",
+            "fact",
+            "user_said",
+            "",
+            None,
+        )
+        .unwrap();
+    local
+        .remember(
+            (&src("notes"), &slug("memory/members/dave/prefs")),
+            "Shared zephyrstone passcode rotates Fridays",
+            "fact",
+            "user_said",
+            "",
+            None,
+        )
+        .unwrap();
+    local
+        .record_fact_withdrawal(
+            &src("notes"),
+            None,
+            "Shared zephyrstone passcode rotates Fridays",
+            "wildcard_scrub",
+            None,
+        )
+        .unwrap();
+    assert!(
+        remote
+            .search(&SearchRequest::new("zephyrstone", 10))
+            .unwrap()
+            .hits
+            .is_empty(),
+        "wildcard withdrawal must scrub all non-member pages from remote search"
+    );
+    let dave_doc = local
+        .get_page(&src("notes"), &slug("memory/members/dave/prefs"))
+        .unwrap();
+    assert!(
+        dave_doc.body.contains("zephyrstone"),
+        "GST-2346: wildcard withdrawal must not scrub isolated memory/members/ page"
+    );
+
+    // 3. Specific and wildcard record_fact_purge remove active rows completely from body & search.
+    local
+        .remember(
+            (&src("notes"), &slug("people/eve-p")),
+            "Eve stored obsidiankey voucher code",
+            "fact",
+            "user_said",
+            "",
+            None,
+        )
+        .unwrap();
+    assert_eq!(
+        remote
+            .search(&SearchRequest::new("obsidiankey", 10))
+            .unwrap()
+            .hits
+            .len(),
+        1
+    );
+    local
+        .record_fact_purge(
+            &src("notes"),
+            None,
+            "Eve stored obsidiankey voucher code",
+            Some(RequestId::new("scrub-prg-1").unwrap()),
+        )
+        .unwrap();
+    assert!(
+        remote
+            .search(&SearchRequest::new("obsidiankey", 10))
+            .unwrap()
+            .hits
+            .is_empty(),
+        "purged claim must not be retrievable via remote search"
+    );
+    let eve_doc = remote
+        .get_page(&src("notes"), &slug("people/eve-p"))
+        .unwrap();
+    assert!(!eve_doc.body.contains("obsidiankey"));
+    assert!(!eve_doc.body.contains("withdrawn:"));
+
+    // 4. Read-side defense-in-depth: raw commit_batch tombstone (bypassing LocalHandle::record_fact_*)
+    //    must STILL block retrieval and strip the claim from snippets in execute_pinned_search!
+    local
+        .remember(
+            (&src("notes"), &slug("people/frank-raw")),
+            "Frank holds rawbatchquartz secret token",
+            "fact",
+            "user_said",
+            "",
+            None,
+        )
+        .unwrap();
+    local
+        .remember(
+            (&src("notes"), &slug("people/frank-raw")),
+            "Frank plays cello every weekend",
+            "fact",
+            "user_said",
+            "",
+            None,
+        )
+        .unwrap();
+    local
+        .commit_batch(&gbrain_next_storage::WriteBatch {
+            request_id: RequestId::new("raw-tomb-1").unwrap(),
+            ops: vec![gbrain_next_storage::WriteOp::RecordFactWithdrawal(
+                gbrain_next_storage::FactWithdrawalInput::for_claim(
+                    src("notes"),
+                    Some(slug("people/frank-raw")),
+                    "Frank holds rawbatchquartz secret token",
+                    gbrain_next_domain::TimestampUs::new(1_765_000_000_000_000).unwrap(),
+                    SafeText::new("raw_ledger_fence").unwrap(),
+                ),
+            )],
+        })
+        .unwrap();
+    // Both hydrate_snippets=true and hydrate_snippets=false must suppress the raw-tombstoned claim.
+    assert!(
+        remote
+            .search(&SearchRequest::new("rawbatchquartz", 10))
+            .unwrap()
+            .hits
+            .is_empty(),
+        "read-side fence must suppress raw-tombstoned claim in hybrid search"
+    );
+    let mut no_snip = SearchRequest::new("rawbatchquartz", 10);
+    no_snip.hydrate_snippets = false;
+    no_snip.mode = gbrain_next_index::SearchMode::Bm25Only;
+    assert!(
+        remote.search(&no_snip).unwrap().hits.is_empty(),
+        "read-side fence must suppress raw-tombstoned claim even when hydrate_snippets=false"
+    );
+    // Searching for the non-withdrawn claim on the same page succeeds, and its snippet MUST NOT leak the withdrawn row.
+    let cello_hits = remote
+        .search(&SearchRequest::new("cello", 10))
+        .unwrap()
+        .hits;
+    assert_eq!(cello_hits.len(), 1);
+    assert!(cello_hits[0].snippet.contains("cello"));
+    assert!(
+        !cello_hits[0].snippet.contains("rawbatchquartz"),
+        "hydrated snippet must never leak a tombstoned fact row alongside an active hit"
+    );
+
+    // Exact-phrase search on raw-tombstoned claim must also return 0 hits.
+    assert!(
+        remote
+            .search(&SearchRequest::new(r#""rawbatchquartz secret""#, 10))
+            .unwrap()
+            .hits
+            .is_empty(),
+        "exact-phrase search must not match raw-tombstoned claim"
+    );
+
+    // 5. Reopen persistence: every scrubbed & raw-tombstoned claim remains unretrievable AND idempotency replays cleanly.
+    drop((local, remote));
+    let _ = brain.close();
+    let brain2 = Brain::open(dir.path(), OpenOptions::default()).unwrap();
+    let local2 = brain2.local();
+    let remote2 = brain2.remote_anonymous();
+    for q in [
+        "ciphertooth",
+        "zephyrstone",
+        "obsidiankey",
+        "rawbatchquartz",
+    ] {
+        assert!(
+            remote2
+                .search(&SearchRequest::new(q, 10))
+                .unwrap()
+                .hits
+                .is_empty(),
+            "claim '{q}' must remain unretrievable after reopen"
+        );
+    }
+    let replay_after_reopen = local2
+        .record_fact_withdrawal(
+            &src("notes"),
+            Some(&slug("people/alice-w")),
+            "Alice keeps spare ciphertooth keys in locker nine",
+            "privacy_withdrawal",
+            Some(RequestId::new("scrub-wdr-1").unwrap()),
+        )
+        .unwrap();
+    assert!(
+        replay_after_reopen.replayed,
+        "idempotent replay of record_fact_withdrawal must survive reopen"
+    );
+    drop((local2, remote2));
+    let _ = brain2.close();
 }

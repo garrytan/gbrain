@@ -25,7 +25,7 @@ use gbrain_next_index::{
 use gbrain_next_storage::{
     ALIASES, CHUNKS, ChunkWriteInput, CommitReceipt, DEFAULT_MAX_IDEMPOTENCY_KEYS,
     DIRTY_MARKER_FILE_NAME, DurabilityMode, FactBlockKind, FactPurgeInput, FactWithdrawalInput,
-    IndexLogOpKind, IntegritySummary, LINKS, LinkRow, LinkWriteInput, OpenMode,
+    IndexLogOpKind, IntegritySummary, LINKS, LinkRow, LinkWriteInput, MAX_BATCH_OPS, OpenMode,
     PAGE_BODIES, PAGE_ID_TO_SLOT, PAGE_META, POISON_MARKER_FILE_NAME, POLICY_SETS, PageMetaRow,
     PageWriteInput, PolicyKey, STORE_FILE_NAME, Storage, StorageError, StorageHealth,
     StoreUnreadableReason, WRITER_LIVE_LOCK_FILE_NAME, WriteBatch, WriteOp, decode_full_body,
@@ -746,9 +746,8 @@ impl Brain {
             self.inner.watermarks_stale.store(false, Ordering::Release);
             // Release BrainInner.wlock between batches so concurrent writers proceed AND per-batch compaction bounds peak RAM.
             drop(guard.take());
-            if let Err(
-                e @ IndexError::Storage(StorageError::KernelPoisoned { .. }),
-            ) = idx.maybe_compact()
+            if let Err(e @ IndexError::Storage(StorageError::KernelPoisoned { .. })) =
+                idx.maybe_compact()
             {
                 return Err(e);
             }
@@ -1517,16 +1516,17 @@ impl BrainInner {
                         || req_struck_keys.contains(&l16k)
                         || req_struck_keys.contains(&l16_v2k)
                     {
-                        return Err(Error::fact_withdrawn(
-                            Some(frow.row_num),
-                            &claim_v2[..16],
-                        ));
+                        return Err(Error::fact_withdrawn(Some(frow.row_num), &claim_v2[..16]));
                     }
                 }
             }
         }
         let owner = explicit_owner
-            .or_else(|| cur.as_ref().filter(|_| cur_live).and_then(|m| m.member_owner_id.clone()))
+            .or_else(|| {
+                cur.as_ref()
+                    .filter(|_| cur_live)
+                    .and_then(|m| m.member_owner_id.clone())
+            })
             .or(derived_owner);
         let mut ledger_ops = extra_ops;
         if !struck_withdrawals.is_empty() {
@@ -1569,7 +1569,8 @@ impl BrainInner {
         let exempt_active_fps: HashSet<String> = if ctx.skip_existing_active_fact_block
             && let Some(ref existing_meta) = cur
             && cur_live
-            && let Ok((_, old_body, _)) = st.read_full_body(existing_meta.page_id, &local_scope(true))
+            && let Ok((_, old_body, _)) =
+                st.read_full_body(existing_meta.page_id, &local_scope(true))
         {
             parse_facts_fence(&old_body, &req.slug)
                 .into_iter()
@@ -1958,7 +1959,12 @@ impl<T: TrustBoundary> ScopedBrain<T> {
         slug: &Sl,
         mut idem: IdemReq,
         opts: UpdateDocOpts,
-        f: impl FnOnce(&mut String, &mut Vec<String>, &mut Vec<LinkWriteInput>, &mut Vec<WriteOp>) -> Res<u32>,
+        f: impl FnOnce(
+            &mut String,
+            &mut Vec<String>,
+            &mut Vec<LinkWriteInput>,
+            &mut Vec<WriteOp>,
+        ) -> Res<u32>,
     ) -> Res<UpdateDocOutcome> {
         let st = self.inner.st()?;
         let _ = self.inner.check_healthy()?;
@@ -2235,8 +2241,11 @@ impl<T: TrustBoundary> ScopedBrain<T> {
                 let mut purge_inputs: Vec<FactPurgeInput> = Vec::new();
                 let mut withdrawal_inputs: Vec<FactWithdrawalInput> = Vec::new();
                 let mut seen_purges: HashSet<String> = HashSet::new();
-                let mut seen_withdrawals: HashSet<(Option<String>, Option<String>, Option<String>)> =
-                    HashSet::new();
+                let mut seen_withdrawals: HashSet<(
+                    Option<String>,
+                    Option<String>,
+                    Option<String>,
+                )> = HashSet::new();
                 for frow in parse_facts_fence(&body, slug) {
                     if frow.active {
                         let fp2 = fact_fingerprint_v2_hex(&frow.claim);
@@ -2249,14 +2258,9 @@ impl<T: TrustBoundary> ScopedBrain<T> {
                             ));
                         }
                     } else if (frow.forgotten || parse_withdrawn_tag(&frow.claim).is_some())
-                        && let Some(w) =
-                            withdrawn_input_from_struck_row(src, slug, &frow.claim, ts)
+                        && let Some(w) = withdrawn_input_from_struck_row(src, slug, &frow.claim, ts)
                     {
-                        let dk = (
-                            w.fp_v2.clone(),
-                            w.fp_v1.clone(),
-                            w.legacy_prefix_16.clone(),
-                        );
+                        let dk = (w.fp_v2.clone(), w.fp_v1.clone(), w.legacy_prefix_16.clone());
                         if seen_withdrawals.insert(dk) {
                             withdrawal_inputs.push(w);
                         }
@@ -2848,7 +2852,10 @@ impl<T: TrustBoundary> ScopedBrain<T> {
                 remember_claim: cur_was_none.then_some(fact.as_str()),
             };
             let r = self.inner.put_locked(&ctx, put, idem, Vec::new())?;
-            (mk_rcpt(r.request_id, r.page_id, false, r.epoch), !r.idempotent_replay)
+            (
+                mk_rcpt(r.request_id, r.page_id, false, r.epoch),
+                !r.idempotent_replay,
+            )
         };
         if committed_new {
             let _ = self.inner.post_write_compact()?;
@@ -2895,13 +2902,15 @@ impl<T: TrustBoundary> ScopedBrain<T> {
                     };
                     let reason_safe = SafeText::new(why_txt)
                         .unwrap_or_else(|_| SafeText::new("user_requested").expect("valid"));
-                    extra_ops.push(WriteOp::RecordFactWithdrawal(FactWithdrawalInput::for_claim(
-                        src.clone(),
-                        Some(slug.clone()),
-                        &claim_raw,
-                        now_ts(),
-                        reason_safe,
-                    )));
+                    extra_ops.push(WriteOp::RecordFactWithdrawal(
+                        FactWithdrawalInput::for_claim(
+                            src.clone(),
+                            Some(slug.clone()),
+                            &claim_raw,
+                            now_ts(),
+                            reason_safe,
+                        ),
+                    ));
                 }
                 Ok(n)
             },
@@ -2982,7 +2991,8 @@ impl LocalHandle {
             })?
             .0)
     }
-    /// Records a durable fact withdrawal fence (subject None means source-wide wildcard, respecting GST-2346).
+    /// Records a durable fact withdrawal fence and atomically scrubs matching active rows from live pages
+    /// (subject None means source-wide wildcard, excluding `memory/members/` per GST-2346).
     pub fn record_fact_withdrawal(
         &self,
         src: &Ns,
@@ -2991,43 +3001,10 @@ impl LocalHandle {
         reason: &str,
         rid: Rid,
     ) -> Res<CommitReceipt> {
-        let _ = self.inner.check_healthy()?;
-        self.inner.require_writable()?;
-        let cleaned = sanitize_fact_cell(claim);
-        if cleaned.is_empty() {
-            return Err(Error::invalid_argument("claim", "must not be empty"));
-        }
-        let why_txt = if reason.trim().is_empty() {
-            "user_requested".to_owned()
-        } else {
-            sanitize_fact_cell(reason)
-        };
-        let reason_safe = SafeText::new(why_txt)?;
-        let req_id = match rid {
-            Some(r) => r,
-            None => self.inner.req_id("wdr")?,
-        };
-        let rec = {
-            let _g = self.inner.lock();
-            self.inner.with_idx(|idx| {
-                idx.commit_persisted(&WriteBatch {
-                    request_id: req_id,
-                    ops: vec![WriteOp::RecordFactWithdrawal(FactWithdrawalInput::for_claim(
-                        src.clone(),
-                        subject.cloned(),
-                        &cleaned,
-                        now_ts(),
-                        reason_safe,
-                    ))],
-                })
-            })?
-        };
-        if !rec.replayed {
-            let _ = self.inner.post_write_compact()?;
-        }
-        Ok(rec)
+        self.record_fact_tombstone_and_scrub(src, subject, claim, Some(reason), false, rid)
     }
-    /// Records a durable fact purge tombstone (subject None means source-wide wildcard, respecting GST-2346).
+    /// Records a durable fact purge tombstone and atomically removes matching active rows from live pages
+    /// (subject None means source-wide wildcard, excluding `memory/members/` per GST-2346).
     pub fn record_fact_purge(
         &self,
         src: &Ns,
@@ -3035,29 +3012,251 @@ impl LocalHandle {
         claim: &str,
         rid: Rid,
     ) -> Res<CommitReceipt> {
+        self.record_fact_tombstone_and_scrub(src, subject, claim, None, true, rid)
+    }
+    fn record_fact_tombstone_and_scrub(
+        &self,
+        src: &Ns,
+        subject: Option<&Sl>,
+        claim: &str,
+        reason: Option<&str>,
+        purge: bool,
+        rid: Rid,
+    ) -> Res<CommitReceipt> {
+        const SCRUB_BATCH_BYTE_BUDGET: usize = 12 * 1024 * 1024;
         let _ = self.inner.check_healthy()?;
         self.inner.require_writable()?;
         let cleaned = sanitize_fact_cell(claim);
         if cleaned.is_empty() {
             return Err(Error::invalid_argument("claim", "must not be empty"));
         }
+        let why_txt = match reason {
+            Some(r) if !r.trim().is_empty() => sanitize_fact_cell(r),
+            _ => "user_requested".to_owned(),
+        };
+        let reason_safe = SafeText::new(why_txt.clone())?;
+        let target_v2 = fact_fingerprint_v2_hex(&cleaned);
+        let target_v1 = fact_fingerprint_v1_hex(&cleaned);
+        let idem_hash = sha_hex(&[
+            if purge {
+                "record_fact_purge"
+            } else {
+                "record_fact_withdrawal"
+            },
+            src.as_str(),
+            subject.map_or("*", Sl::as_str),
+            &cleaned,
+            &why_txt,
+        ]);
+        let explicit_rid = rid.is_some();
         let req_id = match rid {
             Some(r) => r,
-            None => self.inner.req_id("prg")?,
+            None => self.inner.req_id(if purge { "prg" } else { "wdr" })?,
         };
         let rec = {
             let _g = self.inner.lock();
-            self.inner.with_idx(|idx| {
+            let st = self.inner.st()?;
+            if explicit_rid && let Some(prev) = st.get_idempotency_record(req_id.as_str())? {
+                let cached = {
+                    let guard = self
+                        .inner
+                        .idem
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    guard.entries.get(req_id.as_str()).cloned()
+                };
+                if let Some(h) = cached {
+                    if h.0 != idem_hash {
+                        return Err(Error::conflict(
+                            "request_id already committed with a different payload",
+                        ));
+                    }
+                    let health = st.health()?;
+                    return Ok(CommitReceipt {
+                        epoch: prev.committed_epoch,
+                        replayed: true,
+                        durable: health.durable,
+                        durability_mode: health.durability_mode,
+                        op_count: h.3,
+                    });
+                }
+            }
+            let ts = now_ts();
+            let scrubbed_upserts: Vec<(WriteOp, usize)> = self.inner.ro(|rx| {
+                let bodies_tbl = rx.open_table(PAGE_BODIES)?;
+                let mut candidates: Vec<PageMetaRow> = Vec::new();
+                if let Some(slug) = subject {
+                    match st.get_page_meta_by_slug(src, slug, &local_scope(true)) {
+                        Ok(m) if m.deleted_at_us.is_none() => candidates.push(m),
+                        Ok(_) | Err(StorageError::NotFound) => {}
+                        Err(e) => return Err(e.into()),
+                    }
+                } else {
+                    let meta_tbl = rx.open_table(PAGE_META)?;
+                    for item in meta_tbl.iter()? {
+                        let (_, v) = item?;
+                        let meta = PageMetaRow::decode(v.value())?;
+                        if meta.deleted_at_us.is_none()
+                            && meta.source_id == *src
+                            && !meta.slug.as_str().starts_with(MEMBER_PAGE_PREFIX)
+                        {
+                            candidates.push(meta);
+                        }
+                    }
+                }
+                let mut out = Vec::new();
+                for meta in candidates {
+                    let Some(bg) = bodies_tbl.get(meta.dense_slot)? else {
+                        continue;
+                    };
+                    let (body, _, _) = decode_full_body(bg.value())?;
+                    if !body.contains("gbrain:facts:begin") {
+                        continue;
+                    }
+                    let (new_body, changed) = scrub_facts_for_ledger_tombstone(
+                        &body, &target_v2, &target_v1, purge, &why_txt,
+                    );
+                    if changed == 0 {
+                        continue;
+                    }
+                    let policy = BrainInner::policy_in_rx(rx, &meta)?;
+                    let aliases: Vec<SafeText> =
+                        BrainInner::aliases_for_slot_in_rx(rx, meta.dense_slot)?
+                            .into_iter()
+                            .filter_map(|a| SafeText::new(a).ok())
+                            .collect();
+                    let p = parse_document(
+                        "document.md",
+                        &new_body,
+                        &meta.source_id,
+                        &policy,
+                        DEFAULT_TARGET_CHUNK_WORDS,
+                        ts,
+                    )?;
+                    let (mut links, mut seen_l) = (p.links, HashSet::new());
+                    for ex in BrainInner::links_for_slot_in_rx(rx, meta.dense_slot)? {
+                        if ex.link_type.as_str() != "wiki_link" {
+                            links.push(to_lin(ex));
+                        }
+                    }
+                    links.retain(|l| seen_l.insert(lk_in(l)));
+                    let chunks = p
+                        .chunks
+                        .into_iter()
+                        .map(|(section_id, byte_start, byte_end, doc_len)| {
+                            Ok(ChunkWriteInput {
+                                chunk_id: ChunkId::new(
+                                    self.inner.next_c.fetch_add(1, Ordering::AcqRel),
+                                )?,
+                                section_id,
+                                byte_start,
+                                byte_end,
+                                doc_len,
+                            })
+                        })
+                        .collect::<Res<Vec<_>>>()?;
+                    let approx_bytes = new_body.len().saturating_add(4096);
+                    out.push((
+                        WriteOp::UpsertPage(Box::new(PageWriteInput {
+                            page_id: meta.page_id,
+                            source_id: meta.source_id,
+                            slug: meta.slug,
+                            title: meta.title,
+                            member_owner_id: meta.member_owner_id,
+                            page_type: meta.page_type,
+                            policy,
+                            effective_date_us: ts,
+                            body: new_body,
+                            sections: p.sections,
+                            chunks,
+                            links,
+                            aliases,
+                        })),
+                        approx_bytes,
+                    ));
+                }
+                Ok(out)
+            })?;
+            let tombstone_op = if purge {
+                WriteOp::RecordFactPurge(FactPurgeInput::for_claim(
+                    src.clone(),
+                    subject.cloned(),
+                    &cleaned,
+                    ts,
+                ))
+            } else {
+                WriteOp::RecordFactWithdrawal(FactWithdrawalInput::for_claim(
+                    src.clone(),
+                    subject.cloned(),
+                    &cleaned,
+                    ts,
+                    reason_safe,
+                ))
+            };
+            let mut batch0_ops = vec![tombstone_op];
+            let mut batch0_bytes: usize = 512;
+            let mut overflow: Vec<(WriteOp, usize)> = Vec::new();
+            let mut spilling = false;
+            for (op, sz) in scrubbed_upserts {
+                if !spilling
+                    && batch0_ops.len() < MAX_BATCH_OPS
+                    && batch0_bytes.saturating_add(sz) <= SCRUB_BATCH_BYTE_BUDGET
+                {
+                    batch0_bytes = batch0_bytes.saturating_add(sz);
+                    batch0_ops.push(op);
+                } else {
+                    spilling = true;
+                    overflow.push((op, sz));
+                }
+            }
+            let mut rec = self.inner.with_idx(|idx| {
                 idx.commit_persisted(&WriteBatch {
-                    request_id: req_id,
-                    ops: vec![WriteOp::RecordFactPurge(FactPurgeInput::for_claim(
-                        src.clone(),
-                        subject.cloned(),
-                        &cleaned,
-                        now_ts(),
-                    ))],
+                    request_id: req_id.clone(),
+                    ops: batch0_ops,
                 })
-            })?
+            })?;
+            if !rec.replayed && !overflow.is_empty() {
+                let mut cur_ops: Vec<WriteOp> = Vec::new();
+                let mut cur_bytes: usize = 0;
+                for (op, sz) in overflow {
+                    if !cur_ops.is_empty()
+                        && (cur_ops.len() >= MAX_BATCH_OPS
+                            || cur_bytes.saturating_add(sz) > SCRUB_BATCH_BYTE_BUDGET)
+                    {
+                        let fid = self.inner.req_id("wsc")?;
+                        let sub = self.inner.with_idx(|idx| {
+                            idx.commit_persisted(&WriteBatch {
+                                request_id: fid,
+                                ops: std::mem::take(&mut cur_ops),
+                            })
+                        })?;
+                        rec.epoch = sub.epoch;
+                        rec.op_count = rec.op_count.saturating_add(sub.op_count);
+                        cur_bytes = 0;
+                    }
+                    cur_bytes = cur_bytes.saturating_add(sz);
+                    cur_ops.push(op);
+                }
+                if !cur_ops.is_empty() {
+                    let fid = self.inner.req_id("wsc")?;
+                    let sub = self.inner.with_idx(|idx| {
+                        idx.commit_persisted(&WriteBatch {
+                            request_id: fid,
+                            ops: cur_ops,
+                        })
+                    })?;
+                    rec.epoch = sub.epoch;
+                    rec.op_count = rec.op_count.saturating_add(sub.op_count);
+                }
+            }
+            if explicit_rid {
+                self.inner.record_idem(
+                    req_id.as_str(),
+                    Idem(idem_hash, 0, rec.epoch, rec.op_count, 0, 0),
+                    true,
+                );
+            }
+            rec
         };
         if !rec.replayed {
             let _ = self.inner.post_write_compact()?;
@@ -3434,6 +3633,56 @@ fn backfill_legacy_withdrawals_once(ro_db: &ReadOnlyDatabase, st: &Storage) -> R
     drop((bodies_tbl, meta_tbl, rx));
     let _ = st.record_withdrawals_backfill(&rows)?;
     Ok(())
+}
+
+fn scrub_facts_for_ledger_tombstone(
+    body: &str,
+    target_v2: &str,
+    target_v1: &str,
+    purge: bool,
+    why: &str,
+) -> (String, usize) {
+    let mut f = None;
+    let mut in_f = false;
+    let mut changed = 0_usize;
+    let mut out = String::with_capacity(body.len());
+    for line in body.split_inclusive('\n') {
+        let tr = line.trim();
+        if !step_fence(tr, &mut f) && f.is_none() {
+            if tr.ends_with("gbrain:facts:begin -->") {
+                in_f = true;
+            } else if tr.ends_with("gbrain:facts:end -->") {
+                in_f = false;
+            } else if in_f
+                && let Some(inner) = tr.strip_prefix('|').and_then(|s| s.strip_suffix('|'))
+            {
+                let mut c: Vec<String> = inner.split('|').map(|s| s.trim().into()).collect();
+                if c.len() >= 10 && c[0].parse::<u32>().is_ok() && !c[1].starts_with("~~") {
+                    let row_v2 = fact_fingerprint_v2_hex(&c[1]);
+                    let row_v1 = fact_fingerprint_v1_hex(&c[1]);
+                    if row_v2 == target_v2 || row_v1 == target_v1 {
+                        changed += 1;
+                        if purge {
+                            continue;
+                        }
+                        let eol = if line.ends_with("\r\n") {
+                            "\r\n"
+                        } else if line.ends_with('\n') {
+                            "\n"
+                        } else {
+                            ""
+                        };
+                        c[1] = format!("~~[withdrawn:{}]~~", &row_v2[..16]);
+                        c[9] = format!("forgotten: {why}");
+                        let _ = write!(out, "| {} |{eol}", c.join(" | "));
+                        continue;
+                    }
+                }
+            }
+        }
+        out.push_str(line);
+    }
+    (out, changed)
 }
 
 fn strike_facts(body: &str, target: &str, reason: &str) -> Res<(String, u32, Option<String>)> {

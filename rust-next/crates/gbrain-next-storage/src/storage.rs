@@ -43,9 +43,9 @@ use crate::schema::{
     IndexLogEntry, IndexLogMutation, IndexLogOpKind, LINKS, LinkRow, META_KEY_COUNTERS,
     META_KEY_FORMAT, META_KEY_WITHDRAWALS_BACKFILL, META_SCHEMA, PAGE_ALIASES, PAGE_BODIES,
     PAGE_CHUNKS, PAGE_ID_TO_SLOT, PAGE_META, POLICY_KEY_TO_REF, POLICY_SETS, PageMetaRow,
-    PolicyKey, SLUG_INDEX, SOURCE_MANIFEST, STORE_FORMAT_VERSION, SourceManifestRow,
-    StoreCounters, StoreFormatMeta, fact_fingerprint_v1_hex, fact_fingerprint_v2_hex,
-    legacy_withdrawn_prefix_16, make_fact_ledger_key,
+    PolicyKey, SLUG_INDEX, SOURCE_MANIFEST, STORE_FORMAT_VERSION, SourceManifestRow, StoreCounters,
+    StoreFormatMeta, fact_fingerprint_v1_hex, fact_fingerprint_v2_hex, legacy_withdrawn_prefix_16,
+    make_fact_ledger_key,
 };
 
 /// Default `redb` page cache budget (64 MiB).
@@ -620,54 +620,7 @@ impl Storage {
         page_slug: &PageSlug,
         claim: &str,
     ) -> Res<Option<FactBlockMatch>> {
-        let v2 = fact_fingerprint_v2_hex(claim);
-        let v1 = fact_fingerprint_v1_hex(claim);
-        let l16_v0 = legacy_withdrawn_prefix_16(claim);
-        let v2_prefix = v2[..16].to_owned();
-        let mut keys = Vec::with_capacity(4);
-        keys.push(format!("v2:{v2}"));
-        keys.push(format!("v1:{v1}"));
-        keys.push(format!("l16:{l16_v0}"));
-        if v2_prefix != l16_v0 {
-            keys.push(format!("l16:{v2_prefix}"));
-        }
-        let is_member_page = page_slug.as_str().starts_with(MEMBER_PAGE_PREFIX);
-        let subjects: &[Option<&str>] = if is_member_page {
-            &[Some(page_slug.as_str())]
-        } else {
-            &[Some(page_slug.as_str()), None]
-        };
-        self.with_read(|rx| {
-            let probe = |table_def: redb::TableDefinition<'static, &'static [u8], &'static [u8]>| -> Res<bool> {
-                let tbl = match rx.open_table(table_def) {
-                    Ok(t) => t,
-                    Err(redb::TableError::TableDoesNotExist(_)) => return Ok(false),
-                    Err(e) => return Err(e.into()),
-                };
-                for &subj in subjects {
-                    for hk in &keys {
-                        let k = make_fact_ledger_key(source_id.as_str(), subj, hk);
-                        if tbl.get(k.as_slice())?.is_some() {
-                            return Ok(true);
-                        }
-                    }
-                }
-                Ok(false)
-            };
-            if probe(FACT_PURGES)? {
-                return Ok(Some(FactBlockMatch {
-                    kind: FactBlockKind::Purged,
-                    fingerprint_prefix: v2_prefix.clone(),
-                }));
-            }
-            if probe(FACT_WITHDRAWALS)? {
-                return Ok(Some(FactBlockMatch {
-                    kind: FactBlockKind::Withdrawn,
-                    fingerprint_prefix: v2_prefix.clone(),
-                }));
-            }
-            Ok(None)
-        })
+        self.with_read(|rx| check_fact_blocked_tx(&rx, source_id, page_slug, claim))
     }
 
     /// Returns whether the one-time legacy `FACT_WITHDRAWALS` backfill marker is persisted in `META_SCHEMA`.
@@ -2599,6 +2552,79 @@ macro_rules! fwd_range {
         fn $name(&self, s: Bound<u64>, e: Bound<u64>) -> Result<$ret, BackendError> { self.inner.$name(s, e) }
     )+ };
 }
+/// O(1) check whether either `FACT_PURGES` or `FACT_WITHDRAWALS` holds at least one entry.
+pub fn has_any_fact_tombstones(rx: &ReadTransaction) -> Res<bool> {
+    for table_def in [FACT_PURGES, FACT_WITHDRAWALS] {
+        match rx.open_table(table_def) {
+            Ok(tbl) => {
+                if !tbl.is_empty()? {
+                    return Ok(true);
+                }
+            }
+            Err(redb::TableError::TableDoesNotExist(_)) => {}
+            Err(e) => return Err(e.into()),
+        }
+    }
+    Ok(false)
+}
+
+/// Checks persistent `FACT_PURGES` then `FACT_WITHDRAWALS` within an active `ReadTransaction`
+/// (visibility-free, `GST-2346` member isolation).
+pub fn check_fact_blocked_tx(
+    rx: &ReadTransaction,
+    source_id: &SourceNamespace,
+    page_slug: &PageSlug,
+    claim: &str,
+) -> Res<Option<FactBlockMatch>> {
+    let v2 = fact_fingerprint_v2_hex(claim);
+    let v1 = fact_fingerprint_v1_hex(claim);
+    let l16_v0 = legacy_withdrawn_prefix_16(claim);
+    let v2_prefix = v2[..16].to_owned();
+    let mut keys = Vec::with_capacity(4);
+    keys.push(format!("v2:{v2}"));
+    keys.push(format!("v1:{v1}"));
+    keys.push(format!("l16:{l16_v0}"));
+    if v2_prefix != l16_v0 {
+        keys.push(format!("l16:{v2_prefix}"));
+    }
+    let is_member_page = page_slug.as_str().starts_with(MEMBER_PAGE_PREFIX);
+    let subjects: &[Option<&str>] = if is_member_page {
+        &[Some(page_slug.as_str())]
+    } else {
+        &[Some(page_slug.as_str()), None]
+    };
+    let probe =
+        |table_def: redb::TableDefinition<'static, &'static [u8], &'static [u8]>| -> Res<bool> {
+            let tbl = match rx.open_table(table_def) {
+                Ok(t) => t,
+                Err(redb::TableError::TableDoesNotExist(_)) => return Ok(false),
+                Err(e) => return Err(e.into()),
+            };
+            for &subj in subjects {
+                for hk in &keys {
+                    let k = make_fact_ledger_key(source_id.as_str(), subj, hk);
+                    if tbl.get(k.as_slice())?.is_some() {
+                        return Ok(true);
+                    }
+                }
+            }
+            Ok(false)
+        };
+    if probe(FACT_PURGES)? {
+        return Ok(Some(FactBlockMatch {
+            kind: FactBlockKind::Purged,
+            fingerprint_prefix: v2_prefix,
+        }));
+    }
+    if probe(FACT_WITHDRAWALS)? {
+        return Ok(Some(FactBlockMatch {
+            kind: FactBlockKind::Withdrawn,
+            fingerprint_prefix: v2_prefix,
+        }));
+    }
+    Ok(None)
+}
+
 fn is_backend_durability_unsupported(err: &BackendError) -> bool {
     matches!(err, BackendError::Unsupported)
         || matches!(err, BackendError::Io(e) if is_durability_unsupported(e))

@@ -10,7 +10,8 @@ use gbrain_next_domain::{
     AccessScope, ChunkId, PageId, PageSlug, SafeText, SourceNamespace, TrustCaller, normalize_alias,
 };
 use gbrain_next_storage::{
-    ALIASES, CHUNKS, ChunkRow, PAGE_BODIES, hydrate_body_range, hydrate_body_section,
+    ALIASES, CHUNKS, ChunkRow, PAGE_BODIES, check_fact_blocked_tx, has_any_fact_tombstones,
+    hydrate_body_range, hydrate_body_section,
 };
 use redb::{ReadTransaction, ReadableTable};
 use serde::{Deserialize, Serialize};
@@ -268,7 +269,9 @@ impl<V> Default for BucketMap<V> {
 impl<V: Clone> BucketMap<V> {
     #[inline]
     pub fn get(&self, slot: u32) -> Option<&V> {
-        self.buckets.get(&(slot >> OVERLAY_BUCKET_SHIFT))?.get(&slot)
+        self.buckets
+            .get(&(slot >> OVERLAY_BUCKET_SHIFT))?
+            .get(&slot)
     }
     #[inline]
     pub fn contains_key(&self, slot: u32) -> bool {
@@ -279,7 +282,11 @@ impl<V: Clone> BucketMap<V> {
         self.len == 0
     }
     pub fn insert(&mut self, slot: u32, val: V) -> Option<V> {
-        let bucket = Arc::make_mut(self.buckets.entry(slot >> OVERLAY_BUCKET_SHIFT).or_default());
+        let bucket = Arc::make_mut(
+            self.buckets
+                .entry(slot >> OVERLAY_BUCKET_SHIFT)
+                .or_default(),
+        );
         let prev = bucket.insert(slot, val);
         if prev.is_none() {
             self.len += 1;
@@ -1057,7 +1064,8 @@ pub(crate) fn execute_pinned_search(inp: PinnedSearchInput<'_>) -> Res<SearchRes
         }
     }
     let has_phrases = !phrases.is_empty();
-    let pool = if !hybrid && !has_phrases {
+    let has_fact_fences = has_any_fact_tombstones(inp.rx)?;
+    let pool = if !hybrid && !has_phrases && !has_fact_fences {
         eff_limit
     } else {
         eff_limit
@@ -1096,16 +1104,41 @@ pub(crate) fn execute_pinned_search(inp: PinnedSearchInput<'_>) -> Res<SearchRes
         if !hybrid && direct.len() >= eff_limit {
             break;
         }
+        if hybrid && fused.contains_key(&slot) {
+            continue;
+        }
         let need = (has_phrases && (!hybrid || idx < phrase_hyd_cap))
-            || (!hybrid && inp.req.hydrate_snippets);
-        let hyd = need
+            || (!hybrid && inp.req.hydrate_snippets)
+            || has_fact_fences;
+        let mut hyd = need
             .then(|| hyd_chunk(cid, slot, &mut counts))
             .transpose()?;
+        if has_fact_fences
+            && let Some((_, ref mut txt)) = hyd
+            && let Some(m) = inp.acl_filter.authorized_meta(slot)
+        {
+            let (scrubbed_txt, scrubbed) =
+                scrub_blocked_fact_lines(inp.rx, &m.source_id, &m.slug, txt)?;
+            if scrubbed {
+                *txt = scrubbed_txt;
+                let rem: HashSet<String> = tokenize_text(txt).into_iter().collect();
+                let still_matches = if qterms.is_empty() {
+                    false
+                } else if req_terms > 0 {
+                    qterms[..req_terms].iter().all(|q| rem.contains(q))
+                } else {
+                    qterms.iter().any(|q| rem.contains(q))
+                };
+                if !still_matches {
+                    continue;
+                }
+            }
+        }
         let ok_p = has_phrases
             && hyd
                 .as_ref()
                 .is_some_and(|(_, t)| matches_all_phrases(t, &phrases));
-        if (has_phrases && !ok_p) || (hybrid && fused.contains_key(&slot)) {
+        if has_phrases && !ok_p {
             continue;
         }
         let (sec, snippet) = hyd.unwrap_or_default();
@@ -1182,6 +1215,13 @@ pub(crate) fn execute_pinned_search(inp: PinnedSearchInput<'_>) -> Res<SearchRes
                 if let Some((span, txt)) = hydrate_body_section(bg.value(), 0)? {
                     counts.1 += 1;
                     (item.sec, item.snippet) = (Some(span.section_id), txt);
+                }
+            }
+            if has_fact_fences && !item.snippet.is_empty() {
+                let (scrubbed_txt, scrubbed) =
+                    scrub_blocked_fact_lines(inp.rx, &m.source_id, &m.slug, &item.snippet)?;
+                if scrubbed {
+                    item.snippet = scrubbed_txt;
                 }
             }
         }
@@ -1262,4 +1302,62 @@ fn lookup_aliases(inp: &PinnedSearchInput<'_>) -> Res<(Vec<u32>, bool)> {
     matched.sort_unstable();
     matched.dedup();
     Ok((matched, col))
+}
+
+fn step_markdown_fence(tr: &str, open: &mut Option<(char, usize)>) -> bool {
+    let ch = if tr.starts_with("```") {
+        Some('`')
+    } else if tr.starts_with("~~~") {
+        Some('~')
+    } else {
+        None
+    };
+    let Some(c) = ch else {
+        return false;
+    };
+    let n = tr.chars().take_while(|&x| x == c).count();
+    match *open {
+        None => {
+            *open = Some((c, n));
+            true
+        }
+        Some((oc, on)) if oc == c && n >= on && tr[n..].trim().is_empty() => {
+            *open = None;
+            true
+        }
+        Some(_) => false,
+    }
+}
+
+fn scrub_blocked_fact_lines(
+    rx: &ReadTransaction,
+    source_id: &SourceNamespace,
+    slug: &PageSlug,
+    text: &str,
+) -> Res<(String, bool)> {
+    if !text.contains('|') {
+        return Ok((text.to_owned(), false));
+    }
+    let mut fence = None;
+    let mut scrubbed = false;
+    let mut out = String::with_capacity(text.len());
+    for line in text.split_inclusive('\n') {
+        let tr = line.trim();
+        if !step_markdown_fence(tr, &mut fence)
+            && fence.is_none()
+            && let Some(inner) = tr.strip_prefix('|').and_then(|s| s.strip_suffix('|'))
+        {
+            let cols: Vec<&str> = inner.split('|').map(str::trim).collect();
+            if cols.len() >= 10
+                && cols[0].parse::<u32>().is_ok()
+                && !cols[1].starts_with("~~")
+                && check_fact_blocked_tx(rx, source_id, slug, cols[1])?.is_some()
+            {
+                scrubbed = true;
+                continue;
+            }
+        }
+        out.push_str(line);
+    }
+    Ok((out, scrubbed))
 }
