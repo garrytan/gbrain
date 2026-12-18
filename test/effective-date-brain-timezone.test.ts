@@ -1,7 +1,8 @@
 /**
  * A11: `brain.timezone` sets the IANA zone offset-less frontmatter datetimes
  * are read in. Unset keeps UTC; date-only values stay UTC calendar dates; the
- * syncing host's TZ never matters.
+ * syncing host's TZ never matters. `gbrain backfill effective_date` stores the
+ * same instants as import, whatever the host's zone.
  *
  * PGLite in-memory ($0).
  */
@@ -58,4 +59,26 @@ describe('import reads brain.timezone', () => {
     await importFromContent(engine, 'notes/zoned', page(2), { noEmbed: true });
     expect(await stored('notes/zoned')).toBe('2024-01-15T15:00');
   });
+});
+
+describe('gbrain backfill effective_date stores what import stores', () => {
+  test('a date-only, a naive and an offset date land on the same instants on any host', () => {
+    // PGLite takes its session TimeZone from the host, so each host zone runs in its own process.
+    const script = `import { PGLiteEngine } from '${process.cwd()}/src/core/pglite-engine.ts';
+      import { getBackfill } from '${process.cwd()}/src/core/backfill-registry.ts';
+      import { runBackfill } from '${process.cwd()}/src/core/backfill-base.ts';
+      const engine = new PGLiteEngine(); await engine.connect({}); await engine.initSchema();
+      await engine.setConfig('brain.timezone', 'America/New_York');
+      for (const [slug, date] of [['notes/day', '2024-07-15'], ['notes/naive', '2024-07-15T10:00:00'], ['notes/offset', '2024-07-15T10:00:00+02:00']])
+        await engine.putPage(slug, { type: 'note', title: slug, compiled_truth: 'Notes.', timeline: '', frontmatter: { date } });
+      await runBackfill(engine, getBackfill('effective_date').spec, { fresh: true });
+      const rows = await engine.executeRaw("SELECT slug, to_char(effective_date AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI') AS d FROM pages WHERE slug LIKE 'notes/%' ORDER BY slug");
+      console.log(rows.map(r => r.slug + '=' + r.d).join(','));
+      await engine.disconnect();`;
+    const run = (TZ: string) => spawnSync(process.execPath, ['-e', script], { env: { ...process.env, TZ }, encoding: 'utf8' }).stdout.trim().split('\n').pop();
+    // Import's instants: the UTC calendar day, 10:00 in New York (EDT), 10:00 at +02:00.
+    const imported = 'notes/day=2024-07-15 00:00,notes/naive=2024-07-15 14:00,notes/offset=2024-07-15 08:00';
+    expect(run('Asia/Tokyo')).toBe(imported);
+    expect(run('America/Los_Angeles')).toBe(imported);
+  }, 240_000);
 });

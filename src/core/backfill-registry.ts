@@ -16,6 +16,7 @@ import type { BrainEngine } from './engine.ts';
 import type { BackfillSpec } from './backfill-base.ts';
 import { computeEffectiveDate } from './effective-date.ts';
 import { computeEmotionalWeight } from './cycle/emotional-weight.ts';
+import { loadBrainTimeZone } from './import-file.ts';
 
 export interface RegisteredBackfill {
   spec: BackfillSpec<Record<string, unknown>>;
@@ -74,8 +75,10 @@ function effectiveDateBackfill(): RegisteredBackfill {
       idColumn: 'id',
       selectColumns: ['slug', 'frontmatter', 'import_filename', 'effective_date', 'effective_date_source', 'created_at', 'updated_at'],
       needsBackfill: 'effective_date IS NULL',
-      compute: async (rows) => {
+      compute: async (rows, engine) => {
         const updates: Array<{ id: number; updates: Record<string, unknown> }> = [];
+        // Naive frontmatter times read in brain.timezone, with import's own reader (an unset or invalid zone reads as UTC).
+        const timeZone = await loadBrainTimeZone(engine);
         for (const r of rows as unknown as PageRow[]) {
           const fm = parseFrontmatter(r.frontmatter);
           // Strip extension off import_filename (effective-date expects basename
@@ -89,14 +92,15 @@ function effectiveDateBackfill(): RegisteredBackfill {
             filename: filenameStem,
             createdAt: new Date(r.created_at),
             updatedAt: new Date(r.updated_at),
+            timeZone,
           });
           if (result.date !== null && result.source !== null) {
-            // result.date is Date; persist as ISO string (UTC midnight per
-            // computeEffectiveDate's date-truncation contract).
+            // The instant itself, as import and reindex-frontmatter store it: a bare YYYY-MM-DD in a timestamptz
+            // column is read at the session's midnight, which PGLite takes from the host (a day early east of UTC).
             updates.push({
               id: r.id,
               updates: {
-                effective_date: result.date.toISOString().slice(0, 10),
+                effective_date: result.date.toISOString(),
                 effective_date_source: result.source,
               },
             });
