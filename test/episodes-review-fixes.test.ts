@@ -2207,4 +2207,226 @@ describe('Pre-landing review critical regression suite', () => {
       opaqueId('task', 'capy', 'sub_combo_b'),
     ].sort());
   });
+
+  test('#26 projection-recurrence.ts: hot flaky test aa-hot never starves unrelated zz-other or other partitions, and preserves first-minimal anchor order', () => {
+    const mkRow = (
+      overrides: Partial<import('../src/core/episodes/types.ts').EpisodeObservation> & { event_id: string },
+    ): import('../src/core/episodes/types.ts').EpisodeObservation => ({
+      schema_version: 'engineering-event/v1',
+      source_id: 'build',
+      tenant: 'lab',
+      project: 'demo',
+      room: 'dev',
+      producer_stream: 's-0',
+      seq: 1,
+      occurred_at: '2026-01-05T00:00:00Z',
+      kind: 'test',
+      status: 'failed',
+      provenance: 'observed',
+      run_id: 'id-run-0',
+      test_id: 'aa-hot',
+      tool: 'bun-test',
+      error_code: 'assertion_failed',
+      cited_event_ids: [],
+      unknown_fields: [],
+      origin: 'portable',
+      producer: 'prod-a',
+      principal: 'alice-example',
+      verifier: false,
+      input_id: 'inp-1',
+      first_available_at: '2026-01-05T00:00:05Z',
+      redacted: false,
+      ...overrides,
+    });
+
+    const rows: import('../src/core/episodes/types.ts').EpisodeObservation[] = [
+      mkRow({ event_id: 'id-hot-anchor', run_id: 'id-hot-r0', test_id: 'aa-hot', before_commit: 'hc-0', after_commit: 'hc-1', seq: 1 }),
+    ];
+    for (let i = 0; i < 600; i++) {
+      rows.push(
+        mkRow({ event_id: 'id-hot-p-' + i, status: 'passed', run_id: 'id-hot-rp-' + i, test_id: 'aa-hot', before_commit: 'hc-1', after_commit: 'hc-2', seq: i * 2 + 2 }),
+        mkRow({ event_id: 'id-hot-f-' + i, run_id: 'id-hot-rf-' + i, test_id: 'aa-hot', before_commit: 'hc-2', after_commit: 'hc-3', seq: i * 2 + 3 }),
+      );
+    }
+    // Unrelated test sorted alphabetically AFTER aa-hot in the SAME partition
+    rows.push(
+      mkRow({ event_id: 'id-zz-1', run_id: 'id-zz-r1', test_id: 'zz-other', before_commit: 'zc-0', after_commit: 'zc-1', seq: 5000 }),
+      mkRow({ event_id: 'id-zz-2', run_id: 'id-zz-r2', test_id: 'zz-other', before_commit: 'zc-1', after_commit: 'zc-2', seq: 5001 }),
+    );
+    // Unrelated test in a LATER partition (room: 'zz-room')
+    rows.push(
+      mkRow({ event_id: 'id-part2-1', room: 'zz-room', run_id: 'id-p2-r1', test_id: 'p2-suite', before_commit: 'pc-0', after_commit: 'pc-1', seq: 1 }),
+      mkRow({ event_id: 'id-part2-2', room: 'zz-room', run_id: 'id-p2-r2', test_id: 'p2-suite', before_commit: 'pc-1', after_commit: 'pc-2', seq: 2 }),
+    );
+
+    const res = projectEpisodes(
+      rows,
+      { view: 'recurrence', source_id: 'build', project: 'demo' },
+      '2026-01-10T00:00:00Z',
+    );
+    expect(res.partial).toBe(true);
+    expect(res.gaps.recurrence_budget_exceeded).toBe(1);
+    const byId = new Map(res.items.map((i) => [i.event_id, i]));
+    // zz-other in same partition MUST still be fully classified!
+    expect(byId.get('id-zz-1')?.recurrence_class).toBe('anchor');
+    expect(byId.get('id-zz-1')?.recurrence_group?.later_event_ids).toEqual(['id-zz-2']);
+    expect(byId.get('id-zz-2')?.recurrence_class).toBe('later');
+    // p2-suite in later partition MUST still be fully classified!
+    expect(byId.get('id-part2-1')?.recurrence_class).toBe('anchor');
+    expect(byId.get('id-part2-2')?.recurrence_class).toBe('later');
+
+    // First-minimal anchor preservation on incomparable minima [b, a, c] where c < b and a is incomparable:
+    // Exact original rule picks 'id-inc-a' (first minimal element), NOT 'id-inc-c'.
+    const incRows = [
+      mkRow({ event_id: 'id-inc-b', run_id: 'id-inc-rb', test_id: 'inc-suite', occurred_at: '2026-01-05T00:00:01Z', before_commit: 'ic-1', after_commit: 'ic-2', seq: 1 }),
+      mkRow({ event_id: 'id-inc-a', run_id: 'id-inc-ra', test_id: 'inc-suite', occurred_at: '2026-01-05T00:00:02Z', seq: 2 }),
+      mkRow({ event_id: 'id-inc-c', run_id: 'id-inc-rc', test_id: 'inc-suite', occurred_at: '2026-01-05T00:00:03Z', before_commit: 'ic-0', after_commit: 'ic-1', seq: 3 }),
+    ];
+    const incRes = projectEpisodes(
+      incRows,
+      { view: 'recurrence', source_id: 'build', project: 'demo' },
+      '2026-01-10T00:00:00Z',
+    );
+    const incById = new Map(incRes.items.map((i) => [i.event_id, i]));
+    expect(incById.get('id-inc-a')?.recurrence_class).toBe('anchor');
+  });
+
+  test('#27 openclaw-gateway.ts: undated chat.history messages fail closed under live enrollment fence and --until', async () => {
+    const transport = {
+      async call(method: string) {
+        if (method === 'audit.activity.list') return { events: [], hasMore: false };
+        if (method === 'sessions.list') return { sessions: [], hasMore: false };
+        if (method === 'chat.history') {
+          return {
+            sessionId: 'sess-hist-fence',
+            messages: [
+              { role: 'system', __openclaw: { id: 'undated-reset', kind: 'reset' } },
+              { role: 'custom', customType: 'run-failed-before-reply', __openclaw: { id: 'undated-fail' } },
+              { role: 'assistant', __openclaw: { id: 'undated-tool' }, content: [{ type: 'toolCall', id: 'tc-undated', name: 'bash' }] },
+              {
+                role: 'assistant',
+                timestamp: '2026-12-16T00:10:00.000Z',
+                __openclaw: { id: 'dated-ok' },
+                content: [{ type: 'toolCall', id: 'tc-dated', name: 'bash' }],
+              },
+            ],
+            hasMore: false,
+          };
+        }
+        return {};
+      },
+    };
+
+    const fixedNow = Date.parse('2026-12-16T01:00:00.000Z');
+    const req: EpisodeRead = {
+      scope: SCOPE,
+      input: { id: 'oc-gw-hist-fence', origin: 'openclaw-gateway', producer: 'oc-gw', principal: 'p1', session_key: 'agent:main:root' },
+      cursor: {},
+      dictionary: [...defaultTerms, 'bash'],
+      maxBytes: 1024 * 1024,
+      maxEvents: 50,
+      deadline: Date.now() + 30_000,
+      since: '2026-12-16T00:00:00.000Z',
+      until: '2026-12-16T01:00:00.000Z',
+      live: true,
+    };
+
+    const collected: import('../src/core/episodes/types.ts').EpisodeEvent[] = [];
+    let cur: Record<string, unknown> = {};
+    for (let i = 0; i < 15; i++) {
+      const sl = await readOpenClawGateway({ ...req, cursor: cur }, { transport, now: () => fixedNow, includeChatHistoryRefs: true });
+      collected.push(...sl.events);
+      cur = sl.cursor;
+      if (!sl.more) break;
+    }
+    expect(collected).toHaveLength(1);
+    expect(collected[0]!.occurred_at).toBe('2026-12-16T00:10:00.000Z');
+  });
+
+  test('#28 openclaw-gateway.ts: chat.history page exceeding maxEvents paginates losslessly via historyEventSkip without advancing watermark prematurely', async () => {
+    let histCalls = 0;
+    const transport = {
+      async call(method: string, params?: Record<string, unknown>) {
+        if (method === 'audit.activity.list') return { events: [], hasMore: false };
+        if (method === 'sessions.list') return { sessions: [], hasMore: false };
+        if (method === 'chat.history') {
+          histCalls++;
+          const offset = Number(params?.offset ?? 0);
+          if (offset === 0) {
+            return {
+              sessionId: 'sess-hist-page',
+              messages: [
+                {
+                  role: 'assistant',
+                  timestamp: '2026-12-16T00:10:00.000Z',
+                  __openclaw: { id: 'msg-p1-a' },
+                  content: [
+                    { type: 'toolCall', id: 'tc-1', name: 'bash' },
+                    { type: 'toolCall', id: 'tc-2', name: 'bash' },
+                    { type: 'toolCall', id: 'tc-3', name: 'bash' },
+                  ],
+                },
+                {
+                  role: 'assistant',
+                  timestamp: '2026-12-16T00:11:00.000Z',
+                  __openclaw: { id: 'msg-p1-b' },
+                  content: [
+                    { type: 'toolCall', id: 'tc-4', name: 'unmapped_secret_tool' },
+                    { type: 'toolCall', id: 'tc-5', name: 'bash' },
+                  ],
+                },
+              ],
+              hasMore: true,
+              nextOffset: 2,
+            };
+          }
+          return {
+            sessionId: 'sess-hist-page',
+            messages: [
+              {
+                role: 'assistant',
+                timestamp: '2026-12-16T00:12:00.000Z',
+                __openclaw: { id: 'msg-p2-a' },
+                content: [{ type: 'toolCall', id: 'tc-6', name: 'bash' }],
+              },
+            ],
+            hasMore: false,
+          };
+        }
+        return {};
+      },
+    };
+
+    const fixedNow = Date.parse('2026-12-16T01:00:00.000Z');
+    const req: EpisodeRead = {
+      scope: SCOPE,
+      input: { id: 'oc-gw-hist-skip', origin: 'openclaw-gateway', producer: 'oc-gw', principal: 'p1', session_key: 'agent:main:root' },
+      cursor: {},
+      dictionary: [...defaultTerms, 'bash'],
+      maxBytes: 1024 * 1024,
+      maxEvents: 2,
+      deadline: Date.now() + 30_000,
+      since: '2026-12-16T00:00:00.000Z',
+      until: '2026-12-16T01:00:00.000Z',
+      live: true,
+    };
+
+    const collected: import('../src/core/episodes/types.ts').EpisodeEvent[] = [];
+    const totalGaps: Record<string, number> = {};
+    let cur: Record<string, unknown> = {};
+    for (let i = 0; i < 20; i++) {
+      const sl = await readOpenClawGateway({ ...req, cursor: cur }, { transport, now: () => fixedNow, includeChatHistoryRefs: true });
+      expect(sl.events.length).toBeLessThanOrEqual(2);
+      collected.push(...sl.events);
+      for (const [k, v] of Object.entries(sl.gaps)) totalGaps[k] = (totalGaps[k] ?? 0) + v;
+      cur = sl.cursor;
+      if (!sl.more) break;
+    }
+
+    expect(histCalls).toBe(4); // page 0 (0..2, 2..4, 4..5) + page 2 (0..1)
+    expect(collected).toHaveLength(6);
+    expect(new Set(collected.map((e) => e.event_id)).size).toBe(6);
+    expect(totalGaps.unmapped_tool).toBe(1); // not double-counted across continuation slices
+    expect(cur.watermarkMs).toBe(Date.parse('2026-12-16T01:00:00.000Z'));
+  });
 });
