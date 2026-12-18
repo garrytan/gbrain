@@ -312,8 +312,12 @@ export async function runGather(
       return [] as SearchResult[];
     }),
   ]).then(([hybrid, floor]) => {
+    // A page is (source, slug): a floor page of another source that shares a hit's slug is another page.
     const seen = new Set<string>();
-    const combined = [...hybrid, ...floor].filter(page => !seen.has(page.slug) && !!seen.add(page.slug));
+    const combined = [...hybrid, ...floor].filter(page => {
+      const key = `${page.source_id ?? 'default'}:${page.slug}`;
+      return !seen.has(key) && !!seen.add(key);
+    });
     const filtered = filterPagesToWindow(combined, window);
     windowDiagnostic = { dropped: filtered.droppedOutOfWindow, undatedKept: filtered.undatedKept };
     outsideWindowSlugs = filtered.dropped.map(page => page.slug);
@@ -438,7 +442,10 @@ export async function runGather(
     // deleted, or outside the temporal cutoff). Distinct from a hydrate ERROR.
     warnings.push('ANCHOR_PAGE_NOT_FOUND');
   }
-  if (anchorEligible && anchorPage && !pages.some(p => p.slug === anchorPage.slug)) {
+  // The anchor page is added unless that page (its source and slug) is already a hit: a same-slug hit of another
+  // source in a federated gather is a different page.
+  const anchorSource = anchorPage?.source_id ?? 'default';
+  if (anchorEligible && anchorPage && !pages.some(p => p.slug === anchorPage.slug && (p.source_id ?? 'default') === anchorSource)) {
     pages.unshift({
       slug: anchorPage.slug,
       page_id: anchorPage.id,
