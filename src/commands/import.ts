@@ -57,6 +57,7 @@ import { requestSignal } from '../core/request-signal.ts';
 import { isEngineCapabilityRefusal } from '../core/engine-capability-refusal.ts';
 import { readPageBodyPolicy } from '../core/page-body/limits.ts';
 import { importSourceRefusal } from './import-source-refusal.ts';
+import { resolveSyncYieldEvery } from './sync/checkpoint.ts';
 import { extractImportLinks, importLinksJsonFields, importLinksResultFields, importLinksSummaryLines } from './import-links.ts';
 import { wrapShadowSibling } from '../shadow/state.ts';
 import { errnoCodeOf, errorMessageOf, isConfirmedMissingError, parseGitUnreadableDirs, type UncheckablePath } from './sync/uncheckable.ts';
@@ -828,6 +829,8 @@ export async function runImport(
     }
     processed++;
     tickProgress();
+    // GBRA-438 class: PGLite statements resolve on a microtask chain, so without a macrotask turn a timer, Ctrl-C or SIGTERM waits for the whole unmanaged import.
+    if (!managedImport && processed % resolveSyncYieldEvery() === 0) await new Promise<void>(resolve => setTimeout(resolve, 0));
     if (analyzeEvery > 0 && processed % analyzeEvery === 0) {
       await maybeRefreshPlannerStats(engine, 'import', { throttle: false }).catch((e: unknown) =>
         console.error(`  Warning: planner statistics refresh failed (${e instanceof Error ? e.message : String(e)}); the import continues. Afterwards run: ${PLANNER_STATS_REPAIR_COMMAND}`));
