@@ -93,6 +93,11 @@ export const STRICT_SUBCOMMANDS: Readonly<Record<string, StrictSpec>> = {
  * edits and `--dry-run` is the only no-write boundary, so a `--dry-run=true`,
  * a typo or an unknown flag the handler would ignore refuses instead of
  * running the real apply. The harness lane (`--harness`) has its own parser.
+ *
+ * `jobs prune` deletes job rows by age alone: an age in another unit would run
+ * as that many days (`1y` as one day), and `--status`, `--queue` or `--name`,
+ * which `jobs list` reads, would be dropped from a delete across every queue.
+ * `--json` and `--yes` select nothing and stay accepted for existing scripts.
  */
 export const STRICT_SELF_HELP_SUBCOMMANDS: Readonly<Record<string, StrictSpec>> = {
   'skillpack reference': {
@@ -101,6 +106,18 @@ export const STRICT_SELF_HELP_SUBCOMMANDS: Readonly<Record<string, StrictSpec>> 
     maxPositionals: 1,
     when: args => !args.some(a => a === '--harness' || a.startsWith('--harness=')),
     fix: { argv: ['skillpack', 'reference', '--all'], why: 'Lists every bundled skill\'s drift against the workspace copy; changes nothing.' },
+  },
+  'jobs prune': {
+    flags: ['--dry-run', '--allow-bulk-purge', '--json', '--yes'],
+    values: { '--older-than': { re: /^0*[1-9]\d{0,4}d?$/, shape: 'a whole number of days (30 or 30d)' } },
+    separateValues: true,
+    maxPositionals: 0,
+    fix: { argv: ['jobs', 'prune', '--dry-run'], why: 'Counts the jobs a prune at the default 30 days would delete; changes nothing.' },
+    refusedWhy: {
+      '--status': 'The prune selects by age alone: it deletes completed, dead and cancelled jobs, and cannot be narrowed to one status.',
+      '--queue': 'The prune selects by age alone, across every queue; it cannot be narrowed to one queue.',
+      '--name': 'The prune selects by age alone, across every job name; it cannot be narrowed to one name.',
+    },
   },
 };
 

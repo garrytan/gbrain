@@ -438,9 +438,9 @@ USAGE
   gbrain jobs prune [--older-than 30d] [--dry-run]
 
 OPTIONS
-  --older-than AGE  Delete completed/failed/dead/cancelled jobs older than
-                    AGE in days (default 30d; bare N or Nd — hour forms
-                    are not supported)
+  --older-than AGE  Delete completed, dead and cancelled jobs (not failed)
+                    older than AGE whole days (default 30d; N or Nd), in every
+                    queue. Other units and filters are refused.
   --dry-run         Report what would be deleted without deleting
 `,
 };

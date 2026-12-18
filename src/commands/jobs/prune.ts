@@ -1,14 +1,14 @@
 /** `gbrain jobs prune` (dispatched by runJobs in src/commands/jobs.ts). */
+import { strictArgsRefusal } from '../../cli/strict-args.ts';
 import { assertBulkPurgeSafe } from '../../core/persistence/bulk-purge-breaker.ts';
 import { hasFlag, parseFlag, type JobsCommandContext } from './shared.ts';
 
 export async function runJobsPrune({ args, queue }: JobsCommandContext): Promise<void> {
-  const olderThanStr = parseFlag(args, '--older-than') ?? '30d';
-  const days = parseInt(olderThanStr, 10);
-  if (isNaN(days) || days <= 0) {
-    console.error('Error: --older-than must be a positive number (days). Example: --older-than 30d');
-    process.exit(1);
-  }
+  // cli.ts refuses the same tokens before dispatch; this covers in-process callers.
+  const refusal = strictArgsRefusal('jobs', ['prune', ...(args[0] === 'prune' ? args.slice(1) : args)]);
+  if (refusal) throw refusal;
+  // The table admits only `N` or `Nd`, so parseInt reads the whole value.
+  const days = parseInt(parseFlag(args, '--older-than') ?? '30d', 10);
 
   try { await queue.ensureSchema(); }
   catch (e) { console.error(e instanceof Error ? e.message : String(e)); process.exit(1); }
