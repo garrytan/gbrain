@@ -295,6 +295,19 @@ impl From<KernelError> for StorageError {
             KernelError::InvalidArgument { field, message } => {
                 Self::invalid_argument(field, message)
             }
+            KernelError::SafeIntegerOverflow {
+                field,
+                value_decimal,
+            } => Self::invalid_argument(
+                field,
+                format!("integer {value_decimal} exceeds IEEE-754 safe integer range"),
+            ),
+            KernelError::NullByteForbidden { field } => {
+                Self::invalid_argument(field, "must not contain NUL bytes")
+            }
+            KernelError::NonFiniteFloat { field } => {
+                Self::invalid_argument(field, "must be a finite floating-point number")
+            }
             KernelError::NotFound { .. } => Self::NotFound,
             KernelError::UnauthorizedScope { message } => Self::UnauthorizedScope {
                 message: sanitize(&message),

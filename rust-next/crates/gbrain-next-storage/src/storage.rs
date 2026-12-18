@@ -472,6 +472,17 @@ impl Storage {
         self.poisoned.load(Ordering::Acquire)
     }
 
+    /// Poisons this handle due to an external fatal I/O fault (e.g. a sibling read-only handle on
+    /// the same store file), reusing canonical poison persistence, `.dirty.marker` preservation,
+    /// and `.gbrain-writer-live.lock` release semantics.
+    pub fn poison_external(&self, reason: &str, detail: &str) -> StorageError {
+        if self.mode == OpenMode::ReadWrite {
+            self.poison_handle(reason, detail)
+        } else {
+            self.latch_ro_poisoned(next_correlation_id(), reason, detail)
+        }
+    }
+
     /// Returns a snapshot of instrumented I/O and decompression counters.
     pub fn io_stats(&self) -> StorageIoStats {
         StorageIoStats {
@@ -3465,6 +3476,56 @@ mod tests {
         );
         assert!(st.is_poisoned());
         let _ = st.close();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn poison_external_rw_marks_poisoned_and_releases_live_lock_on_persist_fail() {
+        use crate::{DIRTY_MARKER_FILE_NAME, POISON_MARKER_FILE_NAME};
+        let dir = std::env::temp_dir().join(format!(
+            "gbrain-storage-poison-ext-{}-{}",
+            std::process::id(),
+            now_utc_us()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let rw = Arc::new(Storage::open(&dir, OpenOptions::default()).unwrap());
+        let extra_clone = Arc::clone(&rw);
+        let ro = Storage::open(
+            &dir,
+            OpenOptions {
+                mode: OpenMode::ReadOnly,
+                ..OpenOptions::default()
+            },
+        )
+        .unwrap();
+        assert!(ro.health().is_ok());
+
+        // Force write_poison_artifacts to fail with EISDIR on every OS/UID (modeling ENOSPC/0500).
+        fs::create_dir_all(dir.join(POISON_MARKER_FILE_NAME).join("block")).unwrap();
+        let err = rw.poison_external("ro_read_io", "simulated sibling ro EIO");
+        assert!(matches!(err, StorageError::KernelPoisoned { .. }));
+        assert!(rw.is_poisoned());
+
+        // Remove the EISDIR blocker so poison.marker is absent (modeling ENOSPC where no marker was written).
+        fs::remove_dir_all(dir.join(POISON_MARKER_FILE_NAME)).unwrap();
+        let hooks = OsStorageHooks::new(dir.clone());
+        assert!(
+            !hooks.is_writer_lock_held(),
+            "poison_external must release .gbrain-writer-live.lock on persist failure even while extra Arc<Storage> clones exist"
+        );
+        assert!(dir.join(DIRTY_MARKER_FILE_NAME).exists());
+        assert!(
+            matches!(ro.health(), Err(StorageError::KernelPoisoned { .. })),
+            "concurrent ReadOnly handle must fail closed with KernelPoisoned"
+        );
+        drop(ro);
+        drop(extra_clone);
+        drop(rw);
+        assert!(
+            dir.join(DIRTY_MARKER_FILE_NAME).exists(),
+            ".dirty.marker must remain intact after drop"
+        );
         let _ = fs::remove_dir_all(&dir);
     }
 }
