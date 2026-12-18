@@ -130,10 +130,17 @@ async function withdrawCommitState(
   return { state: 'failed', attempt: MAX_ATTEMPTS };
 }
 
-export function pendingReviewAcceptResult(id: string, receipt: WriteReceipt, fix?: { argv?: readonly string[] }): ReviewActionResult {
+export function pendingReviewAcceptResult(
+  id: string,
+  receipt: WriteReceipt,
+  fix?: { argv?: readonly string[] },
+  opts?: { crossPrincipal?: boolean },
+): ReviewActionResult {
   const { routing } = cliRenderContext();
-  const poll = pollCommand(receipt.request_id, fix, routing);
   const resume = pinRouting(['gbrain', 'decide', 'proposals', 'accept', id], routing).map(shellQuote).join(' ');
+  const guidance = opts?.crossPrincipal
+    ? `The withdrawal write is accepted and still committing under another CLI registration (request ${receipt.request_id}). Re-run ${resume} once it commits.`
+    : `The withdrawal write is accepted and still committing (request ${receipt.request_id}). Check with ${pollCommand(receipt.request_id, fix, routing)} or re-run ${resume} once it commits.`;
   return {
     id,
     action: 'accept',
@@ -141,7 +148,7 @@ export function pendingReviewAcceptResult(id: string, receipt: WriteReceipt, fix
     reason: 'write_pending',
     request_id: receipt.request_id,
     write_request: receipt,
-    fix: `The withdrawal write is accepted and still committing (request ${receipt.request_id}). Check with ${poll} or re-run ${resume} once it commits.`,
+    fix: guidance,
   };
 }
 
@@ -205,6 +212,7 @@ export async function acceptReviewProposal(
   const finish = async (status: 'accepted' | 'accepted_no_action' | 'stale', reason?: string): Promise<ReviewActionResult> => {
     if (!(await transitionReviewProposal(engine, id, 'accepting', status))) {
       const now = await getReviewProposal(engine, id);
+      if (now?.status === status) return { id: ref, action: 'accept', status, ...(reason ? { reason } : {}) };
       return { id: ref, action: 'accept', status: 'refused', reason: `proposal is ${now?.status ?? 'gone'}` };
     }
     return { id: ref, action: 'accept', status, ...(reason ? { reason } : {}) };
@@ -228,19 +236,33 @@ export async function acceptReviewProposal(
   }
   const { runMemoryWrite } = await import('../persistence/verb-errors.ts');
   const config = loadConfig() ?? ({ engine: engine.kind } as GBrainConfig);
+  const opCtx = {
+    engine, config, remote: false, dryRun: false, sourceId: p.source_id, writeWaitMs,
+    logger: { info: () => {}, warn: () => {}, error: () => {} },
+  } as never;
   let forgetOut: Record<string, unknown> | undefined;
+  let attachedCrossPrincipal = false;
   try {
     if (commitState.state === 'in_flight' && commitState.inFlightRowId) {
       const { getWriteRequestById } = await import('../persistence/journal.ts');
       const { waitForWrite, writeResponse } = await import('../persistence/service.ts');
-      const existing = await getWriteRequestById(engine, commitState.inFlightRowId);
-      if (existing) {
-        forgetOut = await runMemoryWrite(async () => writeResponse(await waitForWrite(engine, existing, config, writeWaitMs)));
-      } else {
+      const { requestPrincipalForContext } = await import('../persistence/page-mutations.ts');
+      let existing = await getWriteRequestById(engine, commitState.inFlightRowId);
+      if (!existing) {
         commitState = await withdrawCommitState(engine, p);
         if (commitState.state === 'accepted') return finish('accepted');
-        const stale = await staleReason(engine, p);
-        if (stale) return finish('stale', stale);
+        if (commitState.state === 'in_flight' && commitState.inFlightRowId) {
+          existing = await getWriteRequestById(engine, commitState.inFlightRowId);
+          if (!existing) return { id: ref, action: 'accept', status: 'refused', reason: 'withdrawal request disappeared while in flight' };
+        } else {
+          const stale = await staleReason(engine, p);
+          if (stale) return finish('stale', stale);
+        }
+      }
+      if (existing) {
+        const localPrincipal = await requestPrincipalForContext(opCtx).catch(() => null);
+        attachedCrossPrincipal = localPrincipal === null || existing.principal_id !== localPrincipal.id;
+        forgetOut = await runMemoryWrite(async () => writeResponse(await waitForWrite(engine, existing, config, writeWaitMs)));
       }
     }
     if (forgetOut === undefined) {
@@ -248,17 +270,16 @@ export async function acceptReviewProposal(
         return { id: ref, action: 'accept', status: 'refused', reason: 'exceeded maximum withdrawal retry attempts' };
       }
       const { submitForgetMutation } = await import('../persistence/memory-mutations.ts');
-      forgetOut = await runMemoryWrite(() => submitForgetMutation({
-        engine, config, remote: false, dryRun: false, sourceId: p.source_id, writeWaitMs,
-        logger: { info: () => {}, warn: () => {}, error: () => {} },
-      } as never, 'forget', { id: p.b_ref, request_id: reviewRequestId(id, commitState.attempt), semantic_review: false,
-        reason: `paraphrase of withdrawn fact #${p.a_ref} (review r${id})` }));
+      forgetOut = await runMemoryWrite(() => submitForgetMutation(
+        opCtx, 'forget', { id: p.b_ref, request_id: reviewRequestId(id, commitState.attempt), semantic_review: false,
+          reason: `paraphrase of withdrawn fact #${p.a_ref} (review r${id})` },
+      ));
     }
   } catch (err) {
     const receipt = pendingReceiptOf(err);
     if (receipt) {
       if ((await withdrawCommitState(engine, p)).state === 'accepted') return finish('accepted');
-      return pendingReviewAcceptResult(ref, receipt, (err as { fix?: { argv?: readonly string[] } }).fix);
+      return pendingReviewAcceptResult(ref, receipt, (err as { fix?: { argv?: readonly string[] } }).fix, { crossPrincipal: attachedCrossPrincipal });
     }
     throw err;
   }

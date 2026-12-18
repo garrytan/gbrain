@@ -636,6 +636,8 @@ describe('issue #12216: withdraw review proposal accept wait budget, write_pendi
           const resumed = await acceptReviewProposal(engine, proposalId, { writeWaitMs: 50 });
           expect(resumed.status).toBe('pending');
           expect(resumed.request_id).toBe(reviewRequestId(proposalId, 0));
+          expect(resumed.fix).toContain(`gbrain decide proposals accept r${proposalId}`);
+          expect(resumed.fix).not.toContain('write-request');
 
           const countAfter = await engine.executeRaw<{ c: string }>(
             `SELECT count(*)::text AS c FROM persistence_requests WHERE source_id = $1 AND operation = 'forget' AND request_id = $2::uuid`,
