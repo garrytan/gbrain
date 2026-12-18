@@ -72,7 +72,7 @@ const get_stats: Operation = {
  * of the slug in its scope that it can read). The counters stay as memoized per scope.
  */
 async function visibleMostConnected(ctx: OperationContext, scope: { sourceId?: string; sourceIds?: string[] }, entries: Array<{ slug: string; link_count: number }>) {
-  if (ctx.remote === false || !entries?.length) return entries;
+  if (!appliesRemoteReadPolicy(ctx.remote) || !entries?.length) return entries;
   const sourceIds = scope.sourceIds ?? (scope.sourceId !== undefined ? [scope.sourceId] : null);
   const rows = await ctx.engine.executeRaw<{ slug: string }>(`SELECT DISTINCT p.slug FROM pages p
     WHERE p.slug = ANY($1::text[]) AND p.deleted_at IS NULL AND ($2::text[] IS NULL OR p.source_id = ANY($2::text[]))
@@ -314,9 +314,10 @@ const get_versions: Operation = {
     const versions = canReadWriteAttribution(ctx) ? await attributeVersions(ctx.engine, plain) : plain;
     // Wave B: a segmented version's body is never returned whole; body_ref names its size (no read serves an older segmented body yet, #7800).
     const out = [];
-    const snapshotTiers = ctx.remote === false || versions.length === 0 ? new Map<number, unknown>() : new Map((await ctx.engine.listVersionTrustTiers(versions.map(v => Number(v.id)))).map(r => [r.id, r.trust_tier] as const));
+    const remoteRead = appliesRemoteReadPolicy(ctx.remote);
+    const snapshotTiers = !remoteRead || versions.length === 0 ? new Map<number, unknown>() : new Map((await ctx.engine.listVersionTrustTiers(versions.map(v => Number(v.id)))).map(r => [r.id, r.trust_tier] as const));
     const reason = await remoteReasons(ctx, String(p.slug), versions);
-    const versionRows = ctx.remote === false || versions.length === 0 ? [] : await ctx.engine.executeRaw<{ version_id: number | string | null; id: number | string; slug: string; source_id: string; frontmatter: Record<string, unknown>; write_origin: unknown }>(
+    const versionRows = !remoteRead || versions.length === 0 ? [] : await ctx.engine.executeRaw<{ version_id: number | string | null; id: number | string; slug: string; source_id: string; frontmatter: Record<string, unknown>; write_origin: unknown }>(
       'SELECT pv.id AS version_id, p.id, p.slug, p.source_id, p.frontmatter, pv.write_origin FROM pages p LEFT JOIN page_versions pv ON pv.page_id = p.id AND pv.id = ANY($2::bigint[]) WHERE p.id = ANY($1::bigint[])',
       [[...new Set(versions.map(v => Number(v.page_id)))], versions.map(v => Number(v.id))]);
     const lives = new Map(versionRows.map(row => [Number(row.id), row] as const));

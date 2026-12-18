@@ -467,6 +467,30 @@ for (const kind of testBackends()) {
       );
       expect(rowsOf(bobQuery).map(r => r.slug)).not.toContain('notes/unsealed-as-sentinel');
 
+      // Keyless recall and get_chunks under --as bob-example also enforce requireSafeChunks
+      const bobRecall = await asBob.run(() =>
+        withEnv({ GBRAIN_BACKUP_CHECK: '0' }, () =>
+          dispatchToolCall(engine, 'recall', { topic: 'SYNTH_UNSEALED_BODY_5519', source_id: 'default' }, asBob.context({ remote: false, sourceId: 'default' }))),
+      );
+      expect(allTextOf(bobRecall)).not.toContain('SYNTH_UNSEALED_BODY_5519');
+      const bobChunks = await asBob.run(() =>
+        withEnv({ GBRAIN_BACKUP_CHECK: '0' }, () =>
+          dispatchToolCall(engine, 'get_chunks', { slug: 'notes/unsealed-as-sentinel', source_id: 'default' }, asBob.context({ remote: false, sourceId: 'default' }))),
+      );
+      expect(allTextOf(bobChunks)).not.toContain('SYNTH_UNSEALED_BODY_5519');
+
+      // Quarantined page body is omitted for get_page and get_versions under --as bob-example
+      const bobQuarGet = await asBob.run(() =>
+        withEnv({ GBRAIN_BACKUP_CHECK: '0' }, () =>
+          dispatchToolCall(engine, 'get_page', { slug: 'runbooks/cobalt-relay-quar', source_id: 'default' }, asBob.context({ remote: false, sourceId: 'default' }))),
+      );
+      expect(allTextOf(bobQuarGet)).not.toContain('Quarantined sentinel');
+      const bobQuarVers = await asBob.run(() =>
+        withEnv({ GBRAIN_BACKUP_CHECK: '0' }, () =>
+          dispatchToolCall(engine, 'get_versions', { slug: 'runbooks/cobalt-relay-quar', include_body: true, source_id: 'default' }, asBob.context({ remote: false, sourceId: 'default' }))),
+      );
+      expect(allTextOf(bobQuarVers)).not.toContain('Quarantined sentinel');
+
       // Brain owner --as alice-example: worldOnlyFacts(false) === false (owner parity preserved)
       const asOwner = await openAsPreview(engine, 'alice-example', 'search', true);
       expect(await asOwner.run(async () => worldOnlyFacts(false))).toBe(false);

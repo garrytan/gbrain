@@ -355,17 +355,18 @@ export async function getPageAsOf(ctx: OperationContext, p: Record<string, unkno
   let view: Record<string, unknown> | 'gone' | null = null;
   const requested = typeof p.max_bytes === 'number' && Number.isSafeInteger(p.max_bytes) && p.max_bytes > 0 ? p.max_bytes : pin?.maxBytes ?? DEFAULT_WINDOW_BYTES;
   // GST-4961: an edition verified as the operator's own meeting notes is quoted by tier alone; replaced_because belongs to the unverified successor (its own type and tier, matching get_versions).
-  const own = ctx.remote !== false && loaded.edition.type === 'meeting' && await isOperatorAuthoredMeetingEdition(ctx.engine, { pageId: identity.id }, loaded.edition, row.tier, { historical: row.version_id !== null, ...(row.version_id !== null ? { writeOrigin: loaded.edition.writeOrigin } : {}) });
-  const quotes = (tier: string | null, type: string | null = loaded.edition.type, exempt = own) => ctx.remote !== false && quotesStored(type, tier, exempt);
-  if (!read.pinGone && quarantined?.body_omitted !== true) view = await editionView(ctx, identity, loaded.edition, asOf, pin ? pin.offset : null, ctx.remote === false ? requested : Math.min(requested, MAX_WINDOW_BYTES), quotes(row.tier));
+  const remoteRead = appliesRemoteReadPolicy(ctx.remote);
+  const own = remoteRead && loaded.edition.type === 'meeting' && await isOperatorAuthoredMeetingEdition(ctx.engine, { pageId: identity.id }, loaded.edition, row.tier, { historical: row.version_id !== null, ...(row.version_id !== null ? { writeOrigin: loaded.edition.writeOrigin } : {}) });
+  const quotes = (tier: string | null, type: string | null = loaded.edition.type, exempt = own) => remoteRead && quotesStored(type, tier, exempt);
+  if (!read.pinGone && quarantined?.body_omitted !== true) view = await editionView(ctx, identity, loaded.edition, asOf, pin ? pin.offset : null, !remoteRead ? requested : Math.min(requested, MAX_WINDOW_BYTES), quotes(row.tier));
   if (read.pinGone || view === 'gone') { history = 'incomplete'; uncertain = true; why = 'edition_pruned'; view = null; }
   const reason = (s: string | null, tier: string | null, type: string | null, exempt: boolean) => {
-    if (s === null || ctx.remote === false) return s;
+    if (s === null || !remoteRead) return s;
     const clean = sanitizeRemoteBody(s);
     return quotes(tier, type, exempt) && clean ? fenceTranscriptText(clean, identity.slug) : clean;
   };
   const chosen = row.chosen;
-  const successor = chosen && ctx.remote !== false && row.reason !== null && row.version_id !== null
+  const successor = chosen && remoteRead && row.reason !== null && row.version_id !== null
     ? (await ctx.engine.listVersionReasonWriters([row.version_id]))[0] : undefined;
   const validTime = {
     as_of: asOf, status: verdict.status,

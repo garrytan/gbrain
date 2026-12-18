@@ -136,7 +136,7 @@ function searchOutput(ctx: OperationContext, p: Record<string, unknown>, results
   const rawScores = results.map(r => r.score);
   const weakTrim = { explicitKeywordMatch: p.match === 'keyword', explicitSnippet: typeof p.snippet_chars === 'number' && Number.isFinite(p.snippet_chars), explicitReturnUnit: p.return_unit !== undefined, offset: typeof p.offset === 'number' ? p.offset : 0, rawScores };
   results = neutralizeTranscriptRows(scoresFollowRank(results), evidence?.delivery.date_header === true, operatorMeetings);
-  const untrusted = ctx.remote !== false;
+  const untrusted = appliesRemoteReadPolicy(ctx.remote);
   const shown = ctx.remote !== false || p.fields !== undefined ? { rows } : {};
   const emit = (output: { meta: Record<string, unknown> }, returned: SearchResult[]) => {
     recordRecallOutcome(returned); recordSearchOutcomeRetrievalMeta(output.meta);
@@ -1225,7 +1225,7 @@ const query: Operation = {
         // only when the operator opted in AND the caller is trusted-local
         // (spend + privacy: think synthesizes with the configured LLM).
         if (!dateBounds.beforeDate) crag.escalate_to_think = true;
-        if (thinkCfg === 'true' && ctx.remote === false && !ops.hasOperators && !dateBounds.beforeDate) {
+        if (thinkCfg === 'true' && !appliesRemoteReadPolicy(ctx.remote) && !ops.hasOperators && !dateBounds.beforeDate) {
           try {
             const { runThink } = await import('../think/index.ts');
             const { embedQueryWithPrefix } = await import('../search/query-prefix.ts');

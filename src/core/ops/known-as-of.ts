@@ -37,7 +37,7 @@ const GET_PAGE_AS_OF_ARGS = ['slug', 'known_as_of', 'source_id', 'include_delete
  * world-only rule (remoteMayRead).
  */
 async function ownerPageRule(ctx: OperationContext): Promise<string | null> {
-  if (ctx.remote === false || !callerIsOwner()) return null;
+  if (!appliesRemoteReadPolicy(ctx.remote) || !callerIsOwner()) return null;
   return await resolveExcludePrivatePages(ctx.engine, ctx.remote) ? privatePagesFilterForCaller('p') : 'TRUE';
 }
 
@@ -51,7 +51,7 @@ async function targetSource(ctx: OperationContext, p: Record<string, unknown>, o
   const scope = federatedSearchScope(ctx, sourceIdParam);
   await assertExplicitSourceLive(ctx, sourceIdParam);
   if (scope.sourceId) return scope.sourceId;
-  const visible = ctx.remote === false
+  const visible = !appliesRemoteReadPolicy(ctx.remote)
     ? `AND NOT EXISTS (SELECT 1 FROM belief_page_lifetimes bpl JOIN pages p ON p.id = bpl.page_id WHERE bpl.page_lifetime = e.page_lifetime AND NOT ${rederiveHiddenSql('pages', 'p')})`
     : owner
       ? `AND EXISTS (SELECT 1 FROM pages p WHERE p.source_id = e.source_id AND p.slug = e.slug AND p.deleted_at IS NULL AND ${rederiveHiddenSql('pages', 'p')} AND ${owner})`
@@ -66,7 +66,7 @@ async function targetSource(ctx: OperationContext, p: Record<string, unknown>, o
     throw opError('invalid_params', `${op}: ${String(p.slug)} has recorded history in several sources (${rows.map(r => r.source_id).join(', ')}).`, 'Pass source_id to name one.');
   }
   if (scope.sourceIds?.length === 1) return scope.sourceIds[0]!;
-  if (ctx.remote !== false || scope.sourceIds) throw pageNotFoundError(ctx, String(p.slug), { includeDeleted: p.include_deleted === true });
+  if (appliesRemoteReadPolicy(ctx.remote) || scope.sourceIds) throw pageNotFoundError(ctx, String(p.slug), { includeDeleted: p.include_deleted === true });
   return 'default';
 }
 
@@ -77,7 +77,7 @@ async function readAsCaller(ctx: OperationContext, q: Parameters<typeof readPage
   try {
     return await readPageAtTime(ctx.engine, q);
   } catch (error) {
-    if (ctx.remote === false || !PAGE_REFUSALS.has(String((error as { code?: unknown }).code))) throw error;
+    if (!appliesRemoteReadPolicy(ctx.remote) || !PAGE_REFUSALS.has(String((error as { code?: unknown }).code))) throw error;
     const [row] = await ctx.engine.executeRaw<{ visible: boolean }>(`SELECT ${owner ?? remoteReadFloorSql('p')} AS visible FROM pages p
       WHERE p.source_id = $1 AND p.slug = $2 AND p.deleted_at IS NULL AND ${rederiveHiddenSql('pages', 'p')}`, [q.sourceId, q.slug]);
     if (row?.visible === true) throw error;
@@ -98,7 +98,7 @@ type GatedInterval = PageInterval & { quarantined?: QuarantinedView; live?: { so
  */
 async function readable(ctx: OperationContext, read: PageAtTime, intervals: PageInterval[], minTrust: unknown, owner: string | null): Promise<GatedInterval[]> {
   if (read.page_id != null && !(await pageTrustForRead(ctx, { id: read.page_id }, minTrust))) return [];
-  if (ctx.remote === false) return intervals;
+  if (!appliesRemoteReadPolicy(ctx.remote)) return intervals;
   if (read.page_id == null) return [];
   const [live] = await ctx.engine.executeRaw<{ slug: string; source_id: string; frontmatter: Record<string, unknown>; owner_reads: boolean }>(
     `SELECT p.slug, p.source_id, p.frontmatter, (p.deleted_at IS NULL AND ${owner ?? 'FALSE'}) AS owner_reads FROM pages p WHERE p.id = $1`, [read.page_id]);

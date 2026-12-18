@@ -26,7 +26,7 @@ import { isSearchMode } from '../search/mode.ts';
 import { stampEvidence, type EvidenceOpts } from '../search/evidence.ts';
 import { captureEvalCandidate, isEvalCaptureEnabled, isEvalScrubEnabled } from '../eval-capture.ts';
 import type { SearchResult, HybridSearchMeta, PageReadScope, PageReadPolicy } from '../types.ts';
-import { ownerWidened, resolveExcludePrivatePages, isPrivatePage } from '../search/private-visibility.ts';
+import { appliesRemoteReadPolicy, ownerWidened, resolveExcludePrivatePages, isPrivatePage } from '../search/private-visibility.ts';
 import { isPageHiddenByRederive } from '../eligibility/sql.ts';
 import { assertMemberPageWriter, assertScopePageWriter } from '../access/member-facts.ts';
 import { pageNotVisibleError, remoteTargetHidden } from '../persistence/page-visibility.ts';
@@ -782,7 +782,7 @@ export function assertSourceInCallerWriteScope(ctx: OperationContext, id: string
  * direct remote call (ownerWidened, GST-3058, R94), which reads every holder; a stored list is always honoured.
  */
 export function readHolders(ctx: OperationContext): string[] | undefined {
-  if (ctx.remote === false) return ctx.takesHoldersAllowList;
+  if (!appliesRemoteReadPolicy(ctx.remote)) return ctx.takesHoldersAllowList;
   return ctx.takesHoldersAllowList ?? (ownerWidened() ? undefined : ['world']);
 }
 
@@ -794,7 +794,7 @@ export async function readPolicyOpts(
   return {
     ...scope,
     excludePrivate: await resolveExcludePrivatePages(ctx.engine, ctx.remote),
-    requireSafeChunks: ctx.remote !== false,
+    requireSafeChunks: appliesRemoteReadPolicy(ctx.remote),
     takesHoldersAllowList: readHolders(ctx),
   };
 }

@@ -99,6 +99,7 @@ impl Store {
         query: &str,
         options: &KeywordOptions,
         with_stale: bool,
+        need_chunks: bool,
         mut visit: impl FnMut(PageRecord, Best) -> bool + Send,
     ) -> Result<()> {
         if query.trim().is_empty() {
@@ -206,7 +207,11 @@ impl Store {
                                 }
                             }
                             None => {
-                                let rep = representative(&*read, &page, options.detail_low)?;
+                                let rep = if need_chunks {
+                                    representative(&*read, &page, options.detail_low)?
+                                } else {
+                                    None
+                                };
                                 best = Some(Best {
                                     score: title_score,
                                     chunk: rep,
@@ -228,7 +233,7 @@ impl Store {
             )?;
             if use_title && keep_going && matches!(source, ChunkSource::Index { .. }) {
                 for page in all_pages(&*read)? {
-                    if seen_pages.contains(&page.id) || !filter.keeps(&*read, &page)? {
+                    if seen_pages.contains(&page.id) {
                         continue;
                     }
                     let Some(raw_title_score) =
@@ -236,8 +241,15 @@ impl Store {
                     else {
                         continue;
                     };
+                    if !filter.keeps(&*read, &page)? {
+                        continue;
+                    }
                     let score = raw_title_score * source_factor(&page, &options.boosts);
-                    let rep = representative(&*read, &page, options.detail_low)?;
+                    let rep = if need_chunks {
+                        representative(&*read, &page, options.detail_low)?
+                    } else {
+                        None
+                    };
                     let stale = if with_stale {
                         latest_entry_micros(&*read, page.id)?
                             .is_some_and(|latest| page.updated_at_us < latest)
@@ -316,7 +328,7 @@ impl Store {
     /// `countKeywordPages`: the matching pages, at most `KEYWORD_COUNT_CAP + 1`.
     pub fn count_keyword_pages(&self, query: &str, options: &KeywordOptions) -> Result<u64> {
         let mut n = 0usize;
-        self.keyword_pages(query, options, false, |_, _| {
+        self.keyword_pages(query, options, false, false, |_, _| {
             n += 1;
             n <= KEYWORD_COUNT_CAP
         })?;
@@ -345,7 +357,7 @@ impl Store {
         // Keyed by (score descending, page id) so the walk is the final order.
         let mut kept: BTreeMap<(std::cmp::Reverse<OrdF64>, u64), (PageRecord, Best)> =
             BTreeMap::new();
-        self.keyword_pages(query, options, false, |page, best| {
+        self.keyword_pages(query, options, false, true, |page, best| {
             let passes = after
                 .is_none_or(|(s, p)| best.score < s || (best.score == s && (page.id as f64) > p));
             if passes {
@@ -617,5 +629,28 @@ mod tests {
         assert_eq!(rows[0]["score"].as_f64().unwrap(), 1.0);
         assert_eq!(rows[2]["score"].as_f64().unwrap(), 1e-6);
         assert!(rows[0]["chunk_text"].as_str().unwrap().contains("alpha"));
+
+        // Chunkless title-only page returns synthetic chunk_id=0 and empty chunk_text,
+        // soft-deleted title-matching page is excluded, and language filter disables title arm.
+        put_titled("notes/chunkless", "Quartz Beacon", "");
+        put_titled("notes/deleted", "Quartz Beacon 2026", "unrelated body");
+        store.delete_page("notes/deleted", None).unwrap();
+        let qo = opts(json!({ "titlePrefixes": ["quartz beacon"] }));
+        assert_eq!(store.count_keyword_pages("Quartz Beacon", &qo).unwrap(), 1);
+        let qrows = store.search_keyword_pages("Quartz Beacon", &qo).unwrap();
+        assert_eq!(slugs(&qrows), ["notes/chunkless"]);
+        assert_eq!(qrows[0]["chunk_id"], 0);
+        assert_eq!(qrows[0]["chunk_text"], "");
+        let lang_o = opts(json!({ "titlePrefixes": ["quartz beacon"], "language": "rust" }));
+        assert_eq!(
+            store.count_keyword_pages("Quartz Beacon", &lang_o).unwrap(),
+            0
+        );
+        assert!(
+            store
+                .search_keyword_pages("Quartz Beacon", &lang_o)
+                .unwrap()
+                .is_empty()
+        );
     }
 }

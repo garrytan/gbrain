@@ -357,15 +357,16 @@ export async function assertFullReadFits(ctx: OperationContext, page: Pick<Page,
  * would say how much text the projection hides.
  */
 export async function segmentedFullReadError(ctx: OperationContext, page: Page, req: BodyRequest, pin: BodyPin): Promise<OperationError> {
+  const remoteRead = appliesRemoteReadPolicy(ctx.remote);
   let total = pageBodyBytes(page);
-  if (ctx.remote !== false) {
+  if (remoteRead) {
     const body = await openSegmentedBody(ctx.engine, { pageId: page.id, pin, hideHeld: worldOnlyFacts(ctx.remote) });
     total = (await segmentedReadDocument(ctx.engine, body)).total;
     await confirmBodyPin(ctx.engine, body);
   }
   const windows = "Read it in pieces: get_page body: 'auto' returns the outline and the first window, then body: 'window' with lines, bytes, around_chunk_id or next_cursor reads on.";
   const fix = segmentedReadFix(page.slug, page.source_id);
-  if (ctx.remote === false) {
+  if (!remoteRead) {
     return opError('page_body_segmented', `get_page: page ${page.slug} (source ${page.source_id}) stores its ${total}-byte body in segments; it is not returned as one string.`,
       `${windows} gbrain get (no --body) prints it whole, streamed.`, { fix });
   }
@@ -540,7 +541,7 @@ async function segmentedWindows(ctx: OperationContext, input: PartialReadInput, 
   } else {
     seg = await segmentedReadDocument(ctx.engine, body);
     size = { total_bytes: seg.total, total_lines: await readViewLines(seg, revision), ...(seg.timelineByte >= 0 ? { timeline_byte_start: seg.timelineByte } : {}),
-      ...stored, ...(mode === 'none' ? await tailDigest(ctx.engine, body, ctx.remote !== false) : {}) };
+      ...stored, ...(mode === 'none' ? await tailDigest(ctx.engine, body, appliesRemoteReadPolicy(ctx.remote)) : {}) };
   }
   return { size, doc: {
     total: seg.total, segmented: true, segments: seg,
@@ -560,7 +561,7 @@ async function segmentedWindows(ctx: OperationContext, input: PartialReadInput, 
  */
 async function editTarget(ctx: OperationContext, page: Page, doc: WindowDocument, win: WindowSlice, revision: string, exactOnly = false):
   Promise<{ revision: string; byte_start: number; byte_end: number } | undefined> {
-  const remote = ctx.remote !== false;
+  const remote = appliesRemoteReadPolicy(ctx.remote);
   if (doc.segments) {
     const seg = doc.segments;
     const { rows, truthBytes, bodyBytes } = seg.body;
@@ -730,7 +731,7 @@ export async function readPartialBody(ctx: OperationContext, input: PartialReadI
       total_bytes: whole.bytes.length, total_lines: totalLines(whole.bytes),
       ...(whole.timelineByte >= 0 ? { timeline_byte_start: whole.timelineByte } : {}),
       ...(markdown ? { sha256: sha256Hex(whole.bytes) } : {}),
-      ...(mode === 'none' ? await inlineTailDigest(ctx.engine, page.id, ctx.remote !== false) : {}),
+      ...(mode === 'none' ? await inlineTailDigest(ctx.engine, page.id, appliesRemoteReadPolicy(ctx.remote)) : {}),
     };
     doc = inlineDocument(whole);
   }

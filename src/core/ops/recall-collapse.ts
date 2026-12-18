@@ -9,7 +9,7 @@ import { OperationError, type OperationContext } from './contract.ts';
 import { admitsTrust, compareTrust, storedTrustTier, type TrustTier } from '../trust/tier.ts';
 import { loadPageTrust, stampPageTrust } from '../eligibility/stamp.ts';
 import { chunkFenceMarker, lowestFenceTrustMarker } from '../eligibility/fence-overlay.ts';
-import { worldOnlyFacts } from '../search/private-visibility.ts';
+import { appliesRemoteReadPolicy, worldOnlyFacts } from '../search/private-visibility.ts';
 import { isHardExcludedSlug, resolveHardExcludes } from '../search/source-boost.ts';
 import { PINNED_QUESTION_MARKER } from '../questions/identity.ts';
 import { ACTIVATION_SERVED_REVISION, SAFE_FENCE_CHUNKER_VERSION } from '../search/safe-chunks.ts';
@@ -196,7 +196,7 @@ async function loadPromotableChunk(
       {
         ...searchScope,
         excludePrivate,
-        requireSafeChunks: ctx.remote !== false,
+        requireSafeChunks: appliesRemoteReadPolicy(ctx.remote),
         chunkSources: ['compiled_truth', 'timeline'],
         maxRows: 3,
       },
@@ -208,7 +208,7 @@ async function loadPromotableChunk(
         fromIndex: 0,
         limit: 3,
         excludePrivate,
-        requireSafeChunks: ctx.remote !== false,
+        requireSafeChunks: appliesRemoteReadPolicy(ctx.remote),
       });
       candidates = fallback.chunks
         .filter(isPromotableTextChunk)
@@ -251,7 +251,7 @@ async function recoverNonSelfSuperseders(
           const originSnap = await ctx.engine.readPageSnapshot(l.origin_slug, {
             sourceId,
             excludePrivate,
-            requireSafeChunks: ctx.remote !== false,
+            requireSafeChunks: appliesRemoteReadPolicy(ctx.remote),
             requireLiveSource: true,
           });
           const originPage = originSnap?.page ?? null;
@@ -341,7 +341,7 @@ async function resolveCanonicalSuperseder(
       const snap = await ctx.engine.readPageSnapshot(targetSlug, {
         sourceId: rowSource,
         excludePrivate,
-        requireSafeChunks: ctx.remote !== false,
+        requireSafeChunks: appliesRemoteReadPolicy(ctx.remote),
         requireLiveSource: true,
       });
       const page = snap?.page ?? null;
@@ -350,7 +350,7 @@ async function resolveCanonicalSuperseder(
         || Object.hasOwn(page.frontmatter ?? {}, QUARANTINE_KEY)
         || Object.hasOwn(page.frontmatter ?? {}, PINNED_QUESTION_MARKER)
         || isHardExcludedSlug(page.slug, hardExcludes)
-        || (ctx.remote !== false && isUnsealedForRemote(page))
+        || (appliesRemoteReadPolicy(ctx.remote) && isUnsealedForRemote(page))
         || !trust.ok;
       if (!unreadable && page && verifyChunkPerHop) {
         let existingOk = eligibleExistingById.has(page.id);
@@ -465,7 +465,7 @@ async function fetchPromotedSupersederRows(
         {
           ...searchScope,
           excludePrivate,
-          requireSafeChunks: ctx.remote !== false,
+          requireSafeChunks: appliesRemoteReadPolicy(ctx.remote),
           chunkSources: ['compiled_truth', 'timeline'],
           maxRows: uncachedMissing.length * 3,
         },
@@ -482,7 +482,7 @@ async function fetchPromotedSupersederRows(
             fromIndex: 0,
             limit: 3,
             excludePrivate,
-            requireSafeChunks: ctx.remote !== false,
+            requireSafeChunks: appliesRemoteReadPolicy(ctx.remote),
           });
           const textChunks = fallback.chunks.filter(isPromotableTextChunk);
           const best = textChunks.find(c => c.chunk_source === 'compiled_truth') ?? textChunks[0];
@@ -498,7 +498,7 @@ async function fetchPromotedSupersederRows(
       }
     }
 
-    if (ctx.remote !== false) {
+    if (appliesRemoteReadPolicy(ctx.remote)) {
       const unchunkedRemoteCanonIds = new Set<number>();
       for (const page of missingPages) {
         if (!chunkByPageId.has(page.id)) unchunkedRemoteCanonIds.add(page.id);
@@ -537,7 +537,7 @@ async function fetchPromotedSupersederRows(
   // capability-refusal-ok: optional superseder chunk fetch degrades fail-closed while still allowing already-present canonical rows in existingRowsByPageId to promote
   } catch (err) {
     pushStageOnce(stages, { stage: 'supersede_check_failed', reason: isTimeoutError(err) ? 'timeout' : 'provider_error' });
-    if (ctx.remote !== false && !isEngineCapabilityRefusal(err)) {
+    if (appliesRemoteReadPolicy(ctx.remote) && !isEngineCapabilityRefusal(err)) {
       const unpromotedIds = missingPages.filter(p => !promotedById.has(p.id)).map(p => p.id);
       if (unpromotedIds.length > 0) stripUnpromotedCanonicals(workRows, resolvedCanon, new Set(unpromotedIds));
     }
@@ -563,7 +563,7 @@ export async function promoteRecallSuperseders(
   const readPolicy: PageReadPolicy = {
     ...searchScope,
     excludePrivate,
-    requireSafeChunks: ctx.remote !== false,
+    requireSafeChunks: appliesRemoteReadPolicy(ctx.remote),
     ...(takesHoldersAllowList !== undefined ? { takesHoldersAllowList } : {}),
   };
 
@@ -578,7 +578,7 @@ export async function promoteRecallSuperseders(
   const eligibleExistingById = new Map<number, SearchResult>();
   const ineligibleRowKeys = new Set<string>();
   const chunkCache = new Map<number, ChunkLoadResult>();
-  const verifyChunkPerHop = ctx.remote !== false || Boolean(searchScope.minTrust || searchScope.suppressFlagged);
+  const verifyChunkPerHop = appliesRemoteReadPolicy(ctx.remote) || Boolean(searchScope.minTrust || searchScope.suppressFlagged);
   type RowOutcome = { kind: 'canon'; page: Page } | { kind: 'strip' } | { kind: 'omit_by' } | { kind: 'keep' };
   const pageOutcome = new Map<number, RowOutcome>();
   const targetOutcome = new Map<string, RowOutcome>();
@@ -780,7 +780,7 @@ export async function recallKeylessKeywordRows(
   const kwOpts: SearchOpts = {
     limit: fetchLimit,
     excludePrivate,
-    requireSafeChunks: ctx.remote !== false,
+    requireSafeChunks: appliesRemoteReadPolicy(ctx.remote),
     keywordTimeoutCache: true,
     // GST-5929: natural-language question fallback (no explicit query operators) relaxes to OR-of-terms when strict AND finds 0 rows.
     ...(operators ? {} : { orFallback: true }),
@@ -835,7 +835,7 @@ export async function recallKeylessKeywordRows(
   const readPolicy: PageReadPolicy = {
     ...searchScope,
     excludePrivate,
-    requireSafeChunks: ctx.remote !== false,
+    requireSafeChunks: appliesRemoteReadPolicy(ctx.remote),
     ...(takesHoldersAllowList !== undefined ? { takesHoldersAllowList } : {}),
   };
   try {
