@@ -26,6 +26,18 @@ export const v080: Migration = {
   // different constraints, no ordering hazard between them.
   idempotent: true,
   sql: `
+      -- #11970: a take resolved after v43's backfill with only the legacy
+      -- boolean (resolved_outcome set, resolved_quality NULL) passes the
+      -- consistency CHECK, since NULL = 'correct' is unknown and a CHECK
+      -- accepts unknown, and stays out of the quality index. Convert it as
+      -- v43 did before the CHECK is re-created. Idempotent.
+      UPDATE takes
+      SET resolved_quality = CASE resolved_outcome
+        WHEN true  THEN 'correct'
+        WHEN false THEN 'incorrect'
+      END
+      WHERE resolved_outcome IS NOT NULL AND resolved_quality IS NULL;
+
       -- (b) Drop both possible names for the column-level CHECK:
       ALTER TABLE takes DROP CONSTRAINT IF EXISTS takes_resolved_quality_check;
       ALTER TABLE takes DROP CONSTRAINT IF EXISTS takes_resolved_quality_values;

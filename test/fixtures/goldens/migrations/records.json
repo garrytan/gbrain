@@ -1253,8 +1253,8 @@
         "idempotent": true,
         "name": "takes_unresolvable_quality_v0_37_2_0",
         "sql": {
-          "length": 1040,
-          "sha256": "cc2a2415d75d7cbb158881f20ed862640c76d3025a63b4bd6ad775549d608fd5"
+          "length": 1622,
+          "sha256": "d2b37af1685d999740af354b07c07e0c7ae6cd8325e6aa67457f3c6e6a1c9a8f"
         },
         "sqlFor": "absent",
         "transaction": "absent",
