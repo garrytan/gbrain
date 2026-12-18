@@ -51,7 +51,9 @@ until none are left. It runs at most once per `transcripts.archive.maintenance_f
 a time, never when the archive is off, and never fails the pass: its outcome, errors included, is recorded in
 `transcripts.archive.last_maintenance` and shown by doctor. One pass is bounded by count (the run window and
 `transcripts.archive.backfill_days_per_run` older days) and by time: after 120 seconds it starts no new conversation,
-and the next pass picks up the rest.
+and the next pass picks up the rest. Once that first backfill is done, a pass that comes after a gap longer than the
+window (no pass ran from Friday evening to Monday morning, say) first backfills from the last day an earlier pass
+reached, so the rest of that Friday, and any day no pass ran on, is archived too.
 
 `gbrain transcripts archive run` archives now, on demand, whatever the pass is doing; it works with automatic
 maintenance turned off (`maintenance.auto false`), and `gbrain transcripts archive status` says so when it is off.

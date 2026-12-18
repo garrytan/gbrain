@@ -9,7 +9,9 @@
  * archive at once (a repository write still takes the checkout's writer lock through gbrain git commit-push). One
  * pass archives the forward window (archive run) and then one bounded backfill run over older days
  * (transcripts.archive.backfill_days_per_run, newest first, embedding held as archive_backfill) until backfill has
- * nothing left. One pass is bounded by a count (the run window, transcripts.archive.run_window_days, and
+ * nothing left. After that, the backfill state records the last day a pass's forward window reached, and a pass whose
+ * window starts later (no pass ran for more than the window, e.g. a machine closed over a weekend) backfills from that
+ * day first. One pass is bounded by a count (the run window, transcripts.archive.run_window_days, and
  * backfill_days_per_run) and by time (ARCHIVE_MAINTENANCE_BUDGET_MS: no further reader or conversation starts after
  * it once one conversation has been written, so a slow reader still moves forward every pass).
  * On a managed brain each day page is a put_page write request through the write coordinator (submitPageMutation),
@@ -42,6 +44,7 @@ export const ARCHIVE_STALE_DAYS_KEY = 'transcripts.archive.stale_days';
 export const DEFAULT_ARCHIVE_STALE_DAYS = 2;
 /** The automatic backfill reads every session the readers hold; this is only the lower bound of its range. */
 export const ARCHIVE_BACKFILL_EARLIEST = '2000-01-01';
+const DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
 export const ARCHIVE_MAINTENANCE_LOCK_ID = 'gbrain-transcript-archive';
 const LOCK_TTL_MIN = 30;
 /** Wall-clock budget of one pass's archive work (forward run plus backfill); conversations not reached wait for the next pass. */
@@ -150,10 +153,15 @@ export async function runArchiveMaintenance(engine: BrainEngine, opts: ArchiveMa
         record.held += forward.held;
         record.errors.push(...resultErrors(forward));
         const state = await engine.getConfig(ARCHIVE_BACKFILL_STATE_KEY).catch(() => null);
-        const done = !!state && (JSON.parse(state) as { done?: boolean }).done === true;
+        const parsed = state ? JSON.parse(state) as { done?: boolean; at?: string; through?: string } : null;
+        const done = parsed?.done === true;
         if (forward.stopped_at_deadline) record.stopped_at_deadline = true;
-        if (!done && forward.from && !record.stopped_at_deadline && Date.now() < deadlineAtMs) {
-          const backfill = await run(engine, { mode: 'backfill', from: ARCHIVE_BACKFILL_EARLIEST, to: addDays(forward.from, -1), now, deadlineAtMs, makeContext, ...(readers ? { readers } : {}) });
+        // The forward window reaches back only run_window_days. After the first backfill, a pass that follows a gap
+        // longer than that (a machine closed from Friday evening to Monday) backfills from the last day an earlier
+        // pass's window reached, so a day that left the window before its last messages were archived is finished.
+        const through = done && typeof parsed?.through === 'string' && DAY_RE.test(parsed.through) && parsed.through < forward.from ? parsed.through : null;
+        if ((!done || through) && forward.from && !record.stopped_at_deadline && Date.now() < deadlineAtMs) {
+          const backfill = await run(engine, { mode: 'backfill', from: through ?? ARCHIVE_BACKFILL_EARLIEST, to: addDays(forward.from, -1), now, deadlineAtMs, makeContext, ...(readers ? { readers } : {}) });
           if (backfill.stopped_at_deadline) record.stopped_at_deadline = true;
           const errors = resultErrors(backfill);
           record.written += backfill.written;
@@ -161,7 +169,11 @@ export async function runArchiveMaintenance(engine: BrainEngine, opts: ArchiveMa
           record.held += backfill.held;
           record.errors.push(...errors);
           record.backfill = { written: backfill.written, deferred: backfill.deferred_days.length, done: backfill.deferred_days.length === 0 && errors.length === 0 && !backfill.stopped_at_deadline && backfill.held === 0 && !backfill.accepted };
-          if (record.backfill.done) await engine.setConfig(ARCHIVE_BACKFILL_STATE_KEY, JSON.stringify({ done: true, at }));
+        }
+        // Once nothing older than the forward window is left, record the window's last day as the next catch-up start.
+        if (forward.to && !record.stopped_at_deadline && (record.backfill ? record.backfill.done : done)) {
+          const next = JSON.stringify({ done: true, at: done && parsed?.at ? parsed.at : at, through: forward.to });
+          if (next !== state) await engine.setConfig(ARCHIVE_BACKFILL_STATE_KEY, next);
         }
         if (record.errors.length) {
           record.status = 'partial';
