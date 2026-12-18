@@ -1359,7 +1359,7 @@ describe('End-to-end Gmail sync (REST & gbrainio) and re-sync cleanup (#12030)',
       const graceRes = await settleDueGraceHolds({
         engine,
         sourceId: f.id,
-        state: graceState,
+        state: graceState as unknown as Parameters<typeof settleDueGraceHolds>[0]['state'],
         log: () => {},
         processed: new Set(),
         now: NOW_MS,
@@ -1510,6 +1510,134 @@ describe('End-to-end Gmail sync (REST & gbrainio) and re-sync cleanup (#12030)',
         'SELECT status, closed_by FROM open_loops WHERE source_id = $1 AND thread_id = $2',
         [pf.id, T_ORPHAN],
       )).toEqual([{ status: 'dropped', closed_by: 'excluded_thread' }]);
+
+      // Sibling check: open loop whose evidence message IS still visible is NOT dropped when an excluded draft is stripped.
+      const T_KEEP = '17ff900000000045';
+      const keepVisible = metaMsg({ id: '18ff900000000046', threadId: T_KEEP, fromAddress: OWNER, to: [ALICE], subject: 'Keep FYI', bodyText: 'Sharing deck.', internalDateMs: NOW_MS - 5 * DAY, labelIds: ['SENT'] });
+      await upsertOpenLoop(engine, {
+        sourceId: pf.id,
+        dedupKey: `thread:${T_KEEP}:unanswered_outbound`,
+        loopType: 'unanswered_outbound',
+        counterpartyEmail: ALICE,
+        summary: 'Visible evidence loop',
+        evidence: [{ message_id: keepVisible.id, quote: 'Sharing deck.' }],
+        threadId: T_KEEP,
+        pageSlug: null,
+        detector: 'deterministic_thread',
+        lastActivityAt: new Date(NOW_MS - 5 * DAY).toISOString(),
+        openedAt: new Date(NOW_MS - 5 * DAY).toISOString(),
+      });
+      await applyThreadLoopVerdict(engine, pf.id, { threadId: T_KEEP, account: OWNER, excludedMessageCount: 1, messages: [keepVisible] }, new Set([OWNER]), null, new Date(NOW_MS));
+      expect(await engine.executeRaw<{ status: string; closed_by: string | null }>(
+        'SELECT status, closed_by FROM open_loops WHERE source_id = $1 AND thread_id = $2',
+        [pf.id, T_KEEP],
+      )).toEqual([{ status: 'open', closed_by: null }]);
+
+      // Orphaned draft-backed loop MUST still be dropped when a newer visible message is held in grace (verdict.held).
+      const T_HELD = '17ff900000000050';
+      const freshIn = metaMsg({ id: '18ff900000000051', threadId: T_HELD, fromAddress: ALICE, to: [OWNER], subject: 'Fresh ask', bodyText: 'Quick question?', internalDateMs: NOW_MS - 2 * 3_600_000, labelIds: ['INBOX'] });
+      await upsertOpenLoop(engine, {
+        sourceId: pf.id,
+        dedupKey: `thread:${T_HELD}:unanswered_inbound`,
+        loopType: 'unanswered_inbound',
+        counterpartyEmail: ALICE,
+        summary: 'Orphaned draft loop under grace hold',
+        evidence: [{ message_id: '18ff900000000052', quote: 'Old trashed message?' }],
+        threadId: T_HELD,
+        pageSlug: null,
+        detector: 'deterministic_thread',
+        lastActivityAt: new Date(NOW_MS - 4 * DAY).toISOString(),
+        openedAt: new Date(NOW_MS - 4 * DAY).toISOString(),
+      });
+      const heldVerdict = await applyThreadLoopVerdict(engine, pf.id, { threadId: T_HELD, account: OWNER, excludedMessageCount: 1, messages: [freshIn] }, new Set([OWNER]), null, new Date(NOW_MS));
+      expect(heldVerdict.held?.spec.loopType).toBe('unanswered_inbound');
+      expect(await engine.executeRaw<{ status: string; closed_by: string | null }>(
+        'SELECT status, closed_by FROM open_loops WHERE source_id = $1 AND thread_id = $2',
+        [pf.id, T_HELD],
+      )).toEqual([{ status: 'dropped', closed_by: 'excluded_thread' }]);
+
+      // Partial Trash restore (T1 < T2): thread dropped via excluded_thread at T2 reopens when only earlier m1 (T1) is restored.
+      const T_PARTIAL = '17ff900000000060';
+      const pM1 = metaMsg({ id: '18ff900000000061', threadId: T_PARTIAL, fromAddress: ALICE, to: [OWNER], subject: 'Contract', bodyText: 'Can you review v1?', internalDateMs: NOW_MS - 6 * DAY, labelIds: ['INBOX'] });
+      await upsertOpenLoop(engine, {
+        sourceId: pf.id,
+        dedupKey: `thread:${T_PARTIAL}:unanswered_inbound`,
+        loopType: 'unanswered_inbound',
+        counterpartyEmail: ALICE,
+        summary: 'Review v2',
+        evidence: [{ message_id: '18ff900000000062', quote: 'Can you review v2?' }],
+        threadId: T_PARTIAL,
+        pageSlug: null,
+        detector: 'deterministic_thread',
+        lastActivityAt: new Date(NOW_MS - 2 * DAY).toISOString(),
+        openedAt: new Date(NOW_MS - 6 * DAY).toISOString(),
+      });
+      await engine.executeRaw(
+        `UPDATE open_loops SET status = 'dropped', closed_by = 'excluded_thread', closed_at = now(), last_activity_at = last_activity_at - interval '1 millisecond'
+          WHERE source_id = $1 AND thread_id = $2`,
+        [pf.id, T_PARTIAL],
+      );
+      await applyThreadLoopVerdict(engine, pf.id, { threadId: T_PARTIAL, account: OWNER, messages: [pM1] }, new Set([OWNER]), null, new Date(NOW_MS), undefined, { allowReplyReopen: true });
+      expect(await engine.executeRaw<{ status: string; closed_by: string | null }>(
+        'SELECT status, closed_by FROM open_loops WHERE source_id = $1 AND thread_id = $2',
+        [pf.id, T_PARTIAL],
+      )).toEqual([{ status: 'open', closed_by: null }]);
+
+      // Multi-message thread LLM loop reconciliation + zero-cost Trash restore reopen (respecting mute & tier boundaries).
+      const T_LLM = '17ff900000000070';
+      const llmM1 = metaMsg({ id: '18ff900000000071', threadId: T_LLM, fromAddress: ALICE, to: [OWNER], subject: 'Q4 Plan', bodyText: 'I will send the Q4 budget spreadsheet by Friday.', internalDateMs: NOW_MS - 5 * DAY, labelIds: ['INBOX'] });
+      const llmM2 = metaMsg({ id: '18ff900000000072', threadId: T_LLM, fromAddress: ALICE, to: [OWNER], subject: 'Re: Q4 Plan', bodyText: 'Also I will draft the board memo tonight.', internalDateMs: NOW_MS - 2 * DAY, labelIds: ['INBOX'] });
+      await upsertOpenLoop(engine, {
+        sourceId: pf.id,
+        dedupKey: `llm:${T_LLM}:budget`,
+        loopType: 'commitment_owed_to_me',
+        counterpartyEmail: ALICE,
+        summary: 'Send Q4 budget spreadsheet',
+        evidence: [{ message_id: llmM1.id, quote: 'I will send the Q4 budget spreadsheet by Friday.' }],
+        threadId: T_LLM,
+        pageSlug: null,
+        detector: 'llm_extract',
+        lastActivityAt: new Date(llmM2.internalDateMs).toISOString(),
+        openedAt: new Date(llmM1.internalDateMs).toISOString(),
+      });
+      await upsertOpenLoop(engine, {
+        sourceId: pf.id,
+        dedupKey: `llm:${T_LLM}:memo`,
+        loopType: 'commitment_owed_to_me',
+        counterpartyEmail: ALICE,
+        summary: 'Draft board memo',
+        evidence: [{ message_id: llmM2.id, quote: 'Also I will draft the board memo tonight.' }],
+        threadId: T_LLM,
+        pageSlug: null,
+        detector: 'llm_extract',
+        lastActivityAt: new Date(llmM2.internalDateMs).toISOString(),
+        openedAt: new Date(llmM2.internalDateMs).toISOString(),
+      });
+      // When m2 is trashed/excluded, m2's LLM loop is dropped and m1's surviving LLM loop is clamped to m1's timestamp.
+      await applyThreadLoopVerdict(engine, pf.id, { threadId: T_LLM, account: OWNER, excludedMessageCount: 1, messages: [llmM1] }, new Set([OWNER]), null, new Date(NOW_MS), undefined, { allowReplyReopen: true, allowLlmReopen: true });
+      const afterExcludeLlm = await engine.executeRaw<{ dedup_key: string; status: string; closed_by: string | null; last_activity_at: Date | string }>(
+        "SELECT dedup_key, status, closed_by, last_activity_at FROM open_loops WHERE source_id = $1 AND thread_id = $2 AND detector = 'llm_extract' ORDER BY dedup_key",
+        [pf.id, T_LLM],
+      );
+      expect(afterExcludeLlm.map((r) => ({ dedup_key: r.dedup_key, status: r.status, closed_by: r.closed_by }))).toEqual([
+        { dedup_key: `llm:${T_LLM}:budget`, status: 'open', closed_by: null },
+        { dedup_key: `llm:${T_LLM}:memo`, status: 'dropped', closed_by: 'excluded_thread' },
+      ]);
+      expect(new Date(afterExcludeLlm[0].last_activity_at).getTime()).toBe(llmM1.internalDateMs);
+
+      // Restoring m2 on a non-full (private) tier must NOT reopen its dropped LLM loop.
+      await applyThreadLoopVerdict(engine, pf.id, { threadId: T_LLM, account: OWNER, messages: [llmM1, llmM2] }, new Set([OWNER]), null, new Date(NOW_MS), undefined, { allowReplyReopen: true, allowLlmReopen: false });
+      expect(await engine.executeRaw<{ status: string }>(
+        'SELECT status FROM open_loops WHERE source_id = $1 AND dedup_key = $2',
+        [pf.id, `llm:${T_LLM}:memo`],
+      )).toEqual([{ status: 'dropped' }]);
+
+      // Restoring m2 on a full tier reopens its dropped LLM loop cleanly at zero LLM cost.
+      await applyThreadLoopVerdict(engine, pf.id, { threadId: T_LLM, account: OWNER, messages: [llmM1, llmM2] }, new Set([OWNER]), null, new Date(NOW_MS), undefined, { allowReplyReopen: true, allowLlmReopen: true });
+      expect(await engine.executeRaw<{ status: string; closed_by: string | null }>(
+        'SELECT status, closed_by FROM open_loops WHERE source_id = $1 AND dedup_key = $2',
+        [pf.id, `llm:${T_LLM}:memo`],
+      )).toEqual([{ status: 'open', closed_by: null }]);
 
       await disposePersistenceConsumer(engine);
     }

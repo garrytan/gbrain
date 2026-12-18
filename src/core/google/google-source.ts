@@ -74,7 +74,7 @@ import {
 } from './types.ts';
 import { LOOPS_EXTRACT_WINDOW_DAYS, loopExtractionEligibility } from './loops-extract.ts';
 import { dropExcludedThreadLoops } from '../loops/loops-store.ts';
-import { clearMuteRecheckCacheEntry, hasMuteRecheckThread } from './loop-detect.ts';
+import { clearMuteRecheckCacheEntry, hasMuteRecheckThread, markExcludedLlmCacheEntry } from './loop-detect.ts';
 import { recordGraceVerdict, recordWithheldVerdict, runLoopsCatchup, seedGraceBackfill, seedLoopRechecks, settleDueGraceHolds, type LoopsEnqueueReport } from './loop-catchup.ts';
 
 export type { GoogleSourceConfig } from './types.ts';
@@ -178,7 +178,10 @@ async function deriveThreadLoops(
   summary: GoogleSyncSummary,
 ): Promise<void> {
   deps.processedThreads.add(thread.threadId);
-  const verdict = await applyLoopDetection(deps, thread, slug, { allowReplyReopen: !thread.messages.some((m) => m.omitted) });
+  const verdict = await applyLoopDetection(deps, thread, slug, {
+    allowReplyReopen: !thread.messages.some((m) => m.omitted),
+    allowLlmReopen: tier === 'full',
+  });
   if (verdict && deps.loopState) recordGraceVerdict(deps.loopState, thread, verdict, slug, myAddressSet(deps.entry), deps.log, deps.exclusion);
   if (verdict && deps.loopState) recordWithheldVerdict(deps.loopState, verdict);
   if (verdict?.withheld) summary.loopsWithheld[verdict.withheld.reason] = (summary.loopsWithheld[verdict.withheld.reason] ?? 0) + 1;
@@ -344,7 +347,8 @@ async function processThread(
       return;
     }
     try {
-      await dropExcludedThreadLoops(deps.engine, deps.sourceId, thread.threadId, { settleMuteRecheck: hasMuteRecheck });
+      const dropped = await dropExcludedThreadLoops(deps.engine, deps.sourceId, thread.threadId, { settleMuteRecheck: hasMuteRecheck });
+      if (dropped > 0) markExcludedLlmCacheEntry(deps.engine, deps.sourceId, thread.threadId);
       if (hasMuteRecheck) clearMuteRecheckCacheEntry(deps.engine, deps.sourceId, thread.threadId);
     } catch (e) {
       deps.log(`[google] loop cleanup failed for excluded thread ${thread.threadId}: ${e instanceof Error ? e.message : String(e)}`);

@@ -157,7 +157,7 @@ export async function applyLoopDetection(
   deps: GoogleSyncDeps,
   thread: GmailThreadData,
   pageSlug: string,
-  opts?: { allowReplyReopen?: boolean },
+  opts?: { allowReplyReopen?: boolean; allowLlmReopen?: boolean },
 ): Promise<ThreadLoopVerdict | null> {
   try {
     const { applyThreadLoopVerdict } = await import('./loop-detect.ts');
