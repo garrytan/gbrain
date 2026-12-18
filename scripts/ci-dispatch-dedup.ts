@@ -483,6 +483,7 @@ export function gitRefCasLeaseStore(opts: {
       const deadline = args.nowFn() + args.timeoutMs;
 
       for (;;) {
+        // diff-guard-ok: bounded CAS retry loop polls single lease ref until acquired or timeoutMs deadline
         const current = await readRemoteLease(cwd, remote, ref);
         const now = args.nowFn();
 

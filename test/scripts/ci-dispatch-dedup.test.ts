@@ -30,6 +30,14 @@ const SHADOW_SHA_F496 = '48f299f544b2e3de6629219902ff7126eb041ad6';
 const PR_OREGON_SHA = '83168e64287d5be6bab9580c6b79943880947209';
 const PR_OREGON_BRANCH = 'chore/oregon-pr-f-topology-regression-health';
 
+const RUN_RUST_SHADOW = 50_167_547_617;
+const RUN_TEST_SHADOW = 50_096_160_455;
+const RUN_TEST_PR_FAIL = 50_099_307_597;
+const RUN_TEST_CANCELLED = 50_099_710_067;
+const RUN_RACE_DISPATCH = 99_000_000_010;
+const RUN_JOIN_CANCELLED = 99_000_000_020;
+const RUN_JOIN_BAD_POST = 99_000_000_021;
+
 function makeRustEngineJobs(runBaseIso = '2026-12-17T21:58:36Z'): DedupJob[] {
   const base = Date.parse(runBaseIso);
   const spec: Array<[string, number, number]> = [
@@ -172,7 +180,7 @@ function makePositiveRustState(): FakeState {
     runsByWorkflow: {
       'rust-engine.yml': [
         {
-          id: 50167547617,
+          id: RUN_RUST_SHADOW,
           run_attempt: 1,
           path: '.github/workflows/rust-engine.yml',
           event: 'workflow_dispatch',
@@ -188,10 +196,10 @@ function makePositiveRustState(): FakeState {
       ],
     },
     jobsByRun: {
-      '50167547617:1': makeRustEngineJobs('2026-12-17T21:58:36Z'),
+      [`${RUN_RUST_SHADOW}:1`]: makeRustEngineJobs('2026-12-17T21:58:36Z'),
     },
     artifactsByRun: {
-      '50167547617:rust-engine-tree': { value: makeRustTreeArtifact(50167547617, SHADOW_SHA_E358, TREE_E358) },
+      [`${RUN_RUST_SHADOW}:rust-engine-tree`]: { value: makeRustTreeArtifact(RUN_RUST_SHADOW, SHADOW_SHA_E358, TREE_E358) },
     },
     dispatches: [],
   };
@@ -226,7 +234,7 @@ function withTempLockDir<T>(fn: (lockDir: string) => Promise<T>): Promise<T> {
 }
 
 describe('ci-dispatch-dedup controller (DEDUP-284307 v1 + #284365 + Git remote CAS)', () => {
-  test('1. Positive replay (50167547617 -> 50176503415): reuses verified rust-engine.yml dispatch on identical tree e3587703c2af with separate reuse category and honest compute vs wall-clock receipt', async () => {
+  test('1. Positive replay (50_167_547_617 -> 50_176_503_415): reuses verified rust-engine.yml dispatch on identical tree e3587703c2af with separate reuse category and honest compute vs wall-clock receipt', async () => {
     await withBareRemoteTwoWorkers(async ({ workerA }) => {
       const state = makePositiveRustState();
       const res = await decideAndDispatch(makeDeps(state), {
@@ -251,21 +259,21 @@ describe('ci-dispatch-dedup controller (DEDUP-284307 v1 + #284365 + Git remote C
       expect(res.tree).toBe(TREE_E358);
       expect(res.revalidated_head_sha).toBe(PR_12200_SHA);
       expect(res.revalidated_master_sha).toBe(MASTER_SHA);
-      expect(res.source_run_url).toBe('https://github.com/garrytan/gbrain/actions/runs/50167547617');
+      expect(res.source_run_url).toBe(`https://github.com/garrytan/gbrain/actions/runs/${RUN_RUST_SHADOW}`);
       expect(res.actual_compute_avoided).toEqual({
         category: 'reuse',
         avoided_dispatch_count: 1,
         original_shadow_run_counted_as_avoided: false,
         jobs: 10,
         sum_job_runner_seconds: 4023,
-        source_run_id: 50167547617,
+        source_run_id: RUN_RUST_SHADOW,
         source_run_attempt: 1,
-        source_run_url: 'https://github.com/garrytan/gbrain/actions/runs/50167547617',
+        source_run_url: `https://github.com/garrytan/gbrain/actions/runs/${RUN_RUST_SHADOW}`,
         source_head_sha: SHADOW_SHA_E358,
         source_head_branch: 'gbrain-train/d3-12140-12200-e3587703',
       });
       expect(res.estimated_wall_clock_saved_seconds).toBe(1899);
-      expect(res.pregate_clear_hint).toContain('gstack-pregate clear --remote rust-engine.yml/addon --run-url https://github.com/garrytan/gbrain/actions/runs/50167547617');
+      expect(res.pregate_clear_hint).toContain(`gstack-pregate clear --remote rust-engine.yml/addon --run-url https://github.com/garrytan/gbrain/actions/runs/${RUN_RUST_SHADOW}`);
 
       // Lease ref cleanly deleted after decision
       const remaining = gitIn(workerA, 'ls-remote', 'origin', leaseRefFor('rust-engine.yml', TREE_E358));
@@ -295,7 +303,7 @@ describe('ci-dispatch-dedup controller (DEDUP-284307 v1 + #284365 + Git remote C
           await Bun.sleep(40);
           const sha = state.refs[ref]!;
           state.runsByWorkflow['rust-engine.yml']!.unshift({
-            id: 99000000010,
+            id: RUN_RACE_DISPATCH,
             run_attempt: 1,
             path: '.github/workflows/rust-engine.yml',
             event: 'workflow_dispatch',
@@ -386,7 +394,7 @@ describe('ci-dispatch-dedup controller (DEDUP-284307 v1 + #284365 + Git remote C
       expect(joiner.coordination_outcome).toBe('joined_inflight_verified');
       expect(joiner.invalidation_reason).toBeNull();
       expect(joiner.dispatched).toBe(false);
-      expect(joiner.joined_run_id).toBe(99000000010);
+      expect(joiner.joined_run_id).toBe(RUN_RACE_DISPATCH);
       expect(joiner.actual_compute_avoided.category).toBe('join');
       expect(joiner.actual_compute_avoided.avoided_dispatch_count).toBe(1);
       expect(joiner.actual_compute_avoided.jobs).toBe(10);
@@ -479,7 +487,7 @@ describe('ci-dispatch-dedup controller (DEDUP-284307 v1 + #284365 + Git remote C
       const stateCancelled = makePositiveRustState();
       stateCancelled.runsByWorkflow['rust-engine.yml'] = [
         {
-          id: 99000000020,
+          id: RUN_JOIN_CANCELLED,
           run_attempt: 1,
           path: '.github/workflows/rust-engine.yml',
           event: 'workflow_dispatch',
@@ -515,7 +523,7 @@ describe('ci-dispatch-dedup controller (DEDUP-284307 v1 + #284365 + Git remote C
       expect(resCancel.decision).toBe('rerun');
       expect(resCancel.coordination_outcome).toBe('joined_then_rerun');
       expect(resCancel.invalidation_reason).toBe('joined_run_failed_or_cancelled');
-      expect(resCancel.joined_run_id).toBe(99000000020);
+      expect(resCancel.joined_run_id).toBe(RUN_JOIN_CANCELLED);
       expect(resCancel.dispatched).toBe(true);
       expect(resCancel.actual_compute_avoided.category).toBe('none');
       expect(resCancel.actual_compute_avoided.avoided_dispatch_count).toBe(0);
@@ -528,7 +536,7 @@ describe('ci-dispatch-dedup controller (DEDUP-284307 v1 + #284365 + Git remote C
       const stateBadPost = makePositiveRustState();
       stateBadPost.runsByWorkflow['rust-engine.yml'] = [
         {
-          id: 99000000021,
+          id: RUN_JOIN_BAD_POST,
           run_attempt: 1,
           path: '.github/workflows/rust-engine.yml',
           event: 'workflow_dispatch',
@@ -548,9 +556,9 @@ describe('ci-dispatch-dedup controller (DEDUP-284307 v1 + #284365 + Git remote C
         r.conclusion = 'success';
         const jobs = makeRustEngineJobs('2026-12-17T22:15:51Z');
         jobs.find(j => j.name === 'Addon and Bun smoke / darwin-arm64')!.conclusion = 'skipped';
-        stateBadPost.jobsByRun['99000000021:1'] = jobs;
-        stateBadPost.artifactsByRun['99000000021:rust-engine-tree'] = {
-          value: makeRustTreeArtifact(99000000021, SHADOW_SHA_E358, TREE_E358),
+        stateBadPost.jobsByRun[`${RUN_JOIN_BAD_POST}:1`] = jobs;
+        stateBadPost.artifactsByRun[`${RUN_JOIN_BAD_POST}:rust-engine-tree`] = {
+          value: makeRustTreeArtifact(RUN_JOIN_BAD_POST, SHADOW_SHA_E358, TREE_E358),
         };
       };
 
@@ -578,7 +586,7 @@ describe('ci-dispatch-dedup controller (DEDUP-284307 v1 + #284365 + Git remote C
     });
   });
 
-  test('5. Negative control #1 (50096160455 vs 50099307597, tree f496f98ca11d): PR failure / missing stress coverage forces rerun with zero avoided compute', async () => {
+  test('5. Negative control #1 (50_096_160_455 vs 50_099_307_597, tree f496f98ca11d): PR failure / missing stress coverage forces rerun with zero avoided compute', async () => {
     await withTempLockDir(async lockDir => {
       const state: FakeState = {
         refs: { master: MASTER_SHA, [PR_OREGON_BRANCH]: PR_OREGON_SHA },
@@ -590,7 +598,7 @@ describe('ci-dispatch-dedup controller (DEDUP-284307 v1 + #284365 + Git remote C
         runsByWorkflow: {
           'test.yml': [
             {
-              id: 50096160455,
+              id: RUN_TEST_SHADOW,
               run_attempt: 1,
               path: '.github/workflows/test.yml',
               event: 'workflow_dispatch',
@@ -604,7 +612,7 @@ describe('ci-dispatch-dedup controller (DEDUP-284307 v1 + #284365 + Git remote C
               updated_at: '2026-12-17T16:20:42Z',
             },
             {
-              id: 50099307597,
+              id: RUN_TEST_PR_FAIL,
               run_attempt: 1,
               path: '.github/workflows/test.yml',
               event: 'pull_request',
@@ -620,14 +628,14 @@ describe('ci-dispatch-dedup controller (DEDUP-284307 v1 + #284365 + Git remote C
           ],
         },
         jobsByRun: {
-          '50096160455:1': makeTestFullJobs('2026-12-17T16:06:26Z', false),
-          '50099307597:1': [
+          [`${RUN_TEST_SHADOW}:1`]: makeTestFullJobs('2026-12-17T16:06:26Z', false),
+          [`${RUN_TEST_PR_FAIL}:1`]: [
             { name: 'stress-changed-tests / stress-changed-tests result', status: 'completed', conclusion: 'failure' },
             { name: 'cheap-tier (full suite not run)', status: 'completed', conclusion: 'failure' },
           ],
         },
         artifactsByRun: {
-          '50096160455:full-suite-tree': { value: makeTestTreeArtifact(50096160455, SHADOW_SHA_F496, TREE_F496) },
+          [`${RUN_TEST_SHADOW}:full-suite-tree`]: { value: makeTestTreeArtifact(RUN_TEST_SHADOW, SHADOW_SHA_F496, TREE_F496) },
         },
         dispatches: [],
       };
@@ -653,14 +661,14 @@ describe('ci-dispatch-dedup controller (DEDUP-284307 v1 + #284365 + Git remote C
     });
   });
 
-  test('6. Negative controls #2/#3/#5: later cancellation (50099710067), changed inputs, sizing_experiment, and green shards with failed aggregate all force rerun', async () => {
+  test('6. Negative controls #2/#3/#5: later cancellation (50_099_710_067), changed inputs, sizing_experiment, and green shards with failed aggregate all force rerun', async () => {
     await withTempLockDir(async lockDir => {
       const store = fsLockLeaseStore({ lockDir });
 
       // 6a. Newer cancelled run vetoes earlier pass
       const stateCancel = makePositiveRustState();
       stateCancel.runsByWorkflow['rust-engine.yml']!.unshift({
-        id: 50099710067,
+        id: RUN_TEST_CANCELLED,
         run_attempt: 1,
         path: '.github/workflows/rust-engine.yml',
         event: 'workflow_dispatch',
@@ -708,8 +716,8 @@ describe('ci-dispatch-dedup controller (DEDUP-284307 v1 + #284365 + Git remote C
 
       // 6c. Candidate artifact records sizing_experiment
       const stateSizing = makePositiveRustState();
-      stateSizing.artifactsByRun['50167547617:rust-engine-tree'] = {
-        value: makeRustTreeArtifact(50167547617, SHADOW_SHA_E358, TREE_E358, { sizing_experiment: '4x' }),
+      stateSizing.artifactsByRun[`${RUN_RUST_SHADOW}:rust-engine-tree`] = {
+        value: makeRustTreeArtifact(RUN_RUST_SHADOW, SHADOW_SHA_E358, TREE_E358, { sizing_experiment: '4x' }),
       };
       const rSizing = await decideAndDispatch(makeDeps(stateSizing), {
         repo: REPO,
@@ -751,8 +759,8 @@ describe('ci-dispatch-dedup controller (DEDUP-284307 v1 + #284365 + Git remote C
       // 7a. v1 workflow_dispatch-origin ONLY: push-origin run refused
       const statePush = makePositiveRustState();
       statePush.runsByWorkflow['rust-engine.yml']![0]!.event = 'push';
-      statePush.artifactsByRun['50167547617:rust-engine-tree'] = {
-        value: makeRustTreeArtifact(50167547617, SHADOW_SHA_E358, TREE_E358, { event: 'push' }),
+      statePush.artifactsByRun[`${RUN_RUST_SHADOW}:rust-engine-tree`] = {
+        value: makeRustTreeArtifact(RUN_RUST_SHADOW, SHADOW_SHA_E358, TREE_E358, { event: 'push' }),
       };
       const rPush = await decideAndDispatch(makeDeps(statePush), {
         repo: REPO,
@@ -823,8 +831,8 @@ describe('ci-dispatch-dedup controller (DEDUP-284307 v1 + #284365 + Git remote C
 
       // 7e. Missing OS coverage (macOS dropped)
       const stateOs = makePositiveRustState();
-      stateOs.artifactsByRun['50167547617:rust-engine-tree'] = {
-        value: makeRustTreeArtifact(50167547617, SHADOW_SHA_E358, TREE_E358, { os: ['Linux'] }),
+      stateOs.artifactsByRun[`${RUN_RUST_SHADOW}:rust-engine-tree`] = {
+        value: makeRustTreeArtifact(RUN_RUST_SHADOW, SHADOW_SHA_E358, TREE_E358, { os: ['Linux'] }),
       };
       const rOs = await decideAndDispatch(makeDeps(stateOs), {
         repo: REPO,
@@ -878,8 +886,8 @@ describe('ci-dispatch-dedup controller (DEDUP-284307 v1 + #284365 + Git remote C
 
       // 7h. Never chain reuse-of-reuse
       const stateReused = makePositiveRustState();
-      stateReused.artifactsByRun['50167547617:rust-engine-tree'] = {
-        value: makeRustTreeArtifact(50167547617, SHADOW_SHA_E358, TREE_E358, { reused: true }),
+      stateReused.artifactsByRun[`${RUN_RUST_SHADOW}:rust-engine-tree`] = {
+        value: makeRustTreeArtifact(RUN_RUST_SHADOW, SHADOW_SHA_E358, TREE_E358, { reused: true }),
       };
       const rReused = await decideAndDispatch(makeDeps(stateReused), {
         repo: REPO,
