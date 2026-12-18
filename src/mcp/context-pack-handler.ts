@@ -326,6 +326,7 @@ export function makeContextPackIpcHandler(
       atRiskPromise,
       rulesPromise,
     ]);
+    if (progress?.timedOut) return result;
     if (core) result.core = core;
     // Named sections (onboarding PR 2): a hook that declares `sections` composes them itself under one shared byte
     // budget in priority order and acknowledges the first-session section; an older hook keeps the learned line in the text.

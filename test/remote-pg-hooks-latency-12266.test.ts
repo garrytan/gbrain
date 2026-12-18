@@ -145,6 +145,49 @@ describe('#12266/#10681: fact list SQL omits embedding column', () => {
     expect(byEntity[0]!.embedding).toBeInstanceOf(Float32Array);
     expect(byEntity[0]!.embedding!.length).toBe(1536);
   });
+
+  test('Rust store-member adapter matches SQL by stripping embedding on listFactsSince/Keyset/BySession while keeping listFactsByEntity', async () => {
+    const rustFacts = await import('../src/core/rust-engine/store-members/facts.ts');
+    const rawRow = {
+      id: 1,
+      source_id: 'default',
+      entity_slug: 'people/alice-example',
+      fact: 'Alice leads infrastructure',
+      kind: 'fact',
+      visibility: 'world',
+      notability: 'high',
+      context: null,
+      valid_from: null,
+      valid_until: null,
+      expired_at: null,
+      superseded_by: null,
+      source: 'mcp:remember',
+      source_session: 'sess-rust-1',
+      confidence: 0.9,
+      consolidated_at: null,
+      embedding: [0.5, 0.25, 0.125],
+      embedding_model: 'test-model',
+      embedded_at: '2026-06-01T00:00:00.000Z',
+      created_at: '2026-06-01T00:00:00.000Z',
+    };
+    const fakeBrain = {
+      listFactsSince: async () => [{ ...rawRow }],
+      listFactsKeyset: async () => [{ ...rawRow, created_at_iso: '2026-06-01T00:00:00.000000Z' }],
+      listFactsBySession: async () => [{ ...rawRow }],
+      listFactsByEntity: async () => [{ ...rawRow }],
+    } as never;
+
+    const since = await rustFacts.listFactsSince(fakeBrain, 'default', new Date('2020-01-01T00:00:00Z'));
+    const keyset = await rustFacts.listFactsKeyset(fakeBrain, 'default', null);
+    const bySession = await rustFacts.listFactsBySession(fakeBrain, 'default', 'sess-rust-1');
+    const byEntity = await rustFacts.listFactsByEntity(fakeBrain, 'default', 'people/alice-example');
+
+    expect(since[0]!.embedding).toBeNull();
+    expect(keyset[0]!.embedding).toBeNull();
+    expect(bySession[0]!.embedding).toBeNull();
+    expect(byEntity[0]!.embedding).toBeInstanceOf(Float32Array);
+    expect(Array.from(byEntity[0]!.embedding!)).toEqual([0.5, 0.25, 0.125]);
+  });
 });
 
 describe('#12266: resolve-ipc-binding config snapshot, write-through, and parallel pressure gate', () => {
@@ -349,7 +392,7 @@ describe('#12266: resolve-ipc-binding config snapshot, write-through, and parall
 
       // Deterministic barrier: listFactsSince waits until readPressureGate enters getConfig('memory.pressure.enabled')
       // (with a bounded safety timeout so serial regression fails fast instead of hanging).
-      let pressureReached = false;
+      let barrierOutcome: 'unreached' | 'parallel' | 'timeout' = 'unreached';
       let releaseFacts!: () => void;
       const pressureBarrier = new Promise<void>((r) => { releaseFacts = r; });
 
@@ -357,14 +400,20 @@ describe('#12266: resolve-ipc-binding config snapshot, write-through, and parall
         get(target, prop, receiver) {
           if (prop === 'listFactsSince') {
             return async (...args: Parameters<BrainEngine['listFactsSince']>) => {
-              await Promise.race([pressureBarrier, new Promise((r) => setTimeout(r, 200))]);
+              let timer: ReturnType<typeof setTimeout> | undefined;
+              barrierOutcome = await Promise.race([
+                pressureBarrier.then(() => 'parallel' as const),
+                new Promise<'timeout'>((r) => {
+                  timer = setTimeout(() => r('timeout'), 200);
+                }),
+              ]);
+              if (timer) clearTimeout(timer);
               return target.listFactsSince(...args);
             };
           }
           if (prop === 'getConfig') {
             return async (key: string, opts?: { timeoutMs?: number }) => {
               if (key === 'memory.pressure.enabled') {
-                pressureReached = true;
                 releaseFacts();
               }
               return target.getConfig(key, opts);
@@ -385,7 +434,7 @@ describe('#12266: resolve-ipc-binding config snapshot, write-through, and parall
             { timeoutMs: 5000 },
           );
           expect(res).not.toBeNull();
-          expect(pressureReached).toBe(true);
+          expect(barrierOutcome).toBe('parallel');
         } finally {
           const closed = [binding.server, binding.persistence?.server].filter(Boolean).map((s) => once(s!, 'close'));
           binding.close();
@@ -599,10 +648,10 @@ describe('#12266: context-pack-handler single session_context_state read & fail-
     const postPackProgress: { assembled?: unknown; timedOut?: boolean } = {};
     const slowSectionEngine = new Proxy(engine, {
       get(target, prop, receiver) {
-        if (prop === 'listPages') {
-          return async (...args: Parameters<BrainEngine['listPages']>) => {
+        if (prop === 'getPage' || prop === 'listPages') {
+          return async (...args: unknown[]) => {
             if (postPackProgress.assembled) postPackProgress.timedOut = true;
-            return target.listPages(...args);
+            return (target[prop] as (...a: unknown[]) => Promise<unknown>)(...args);
           };
         }
         const v = Reflect.get(target, prop, receiver);
@@ -621,6 +670,7 @@ describe('#12266: context-pack-handler single session_context_state read & fail-
       },
       postPackProgress as never,
     );
+    expect(postPackProgress.timedOut).toBe(true);
     const deliveredState = await getSessionContextState(engine, 'default', null, 'sess-post-pack-timeout');
     expect(deliveredState?.standing_entities).toEqual(['Alice Example']);
     expect(deliveredState?.last_wake_at).toBeTruthy();
