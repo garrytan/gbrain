@@ -376,7 +376,11 @@ impl Store {
                         crate::facts::access_readers(&ep.frontmatter).is_none()
                             && !ep.frontmatter.contains_key("readable_by")
                             && crate::facts::privacy::stamped_rules(&*read, &ep)?.is_empty()
-                            && !crate::access_rules::pending_covers(&*read, &ep.source_id, &ep.slug)?
+                            && !crate::access_rules::pending_covers(
+                                &*read,
+                                &ep.source_id,
+                                &ep.slug,
+                            )?
                             && crate::facts::privacy::fact_origin_allowed_on_target(
                                 &*read,
                                 &fact,

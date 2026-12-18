@@ -167,8 +167,10 @@ fn grant_admits(read: &dyn KvRead, sources: &[String], row: &FactRecord) -> Resu
     {
         return Ok(false);
     }
-    Ok(!super::privacy::derivation_inputs_keep_private(read, row.id)?
-        && !super::privacy::renamed_origin_keeps_private(read, row)?)
+    Ok(
+        !super::privacy::derivation_inputs_keep_private(read, row.id)?
+            && !super::privacy::renamed_origin_keeps_private(read, row)?,
+    )
 }
 
 /// `memberFactAdmitSql(row)`: a private fact on a page `member` admits whose origin passes on that page.

@@ -99,7 +99,13 @@ impl Store {
                 member: input.member.clone(),
                 grant_sources: input.grant_sources.clone(),
             };
-            held_cells::live_rows(&*read, &caller, &input.source_id, &input.slug, self.env.now_micros())?
+            held_cells::live_rows(
+                &*read,
+                &caller,
+                &input.source_id,
+                &input.slug,
+                self.env.now_micros(),
+            )?
         } else {
             Vec::new()
         };

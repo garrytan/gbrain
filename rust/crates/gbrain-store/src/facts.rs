@@ -137,15 +137,14 @@ pub use fence_overlay::{FenceOverlayIncomingRow, FenceOverlayInput, FenceRowKey}
 pub use held_cells::{HeldFenceCellKey, HeldFenceCellsInput, HeldFenceMember};
 pub(crate) use page_purges::has_page_purges;
 pub use page_purges::{PagePurgeScope, PagePurgeUpsert};
+use privacy::hidden_by_private_provenance_with;
 pub use privacy::{LabelledOnly, PrivacyPolicy};
 pub(crate) use privacy::{
     OwnerOnlyCache, access_id, access_readers, caller_version_hidden, chronicle_depth,
     concept_inputs, declared_slugs, edition_hidden, hidden_by_provenance_page,
-    is_readers_sourced_fact, live_labelled,
-    names_no_readers_or_rules, owner_reads_page, page_hidden, page_hidden_with, privacy_allows,
-    stamped_rules, successor_withholds_reason,
+    is_readers_sourced_fact, live_labelled, names_no_readers_or_rules, owner_reads_page,
+    page_hidden, page_hidden_with, privacy_allows, stamped_rules, successor_withholds_reason,
 };
-use privacy::hidden_by_private_provenance_with;
 pub use widen::VisibilityWidening;
 use widen::visibility_admits;
 pub(crate) use widen::world_admits;
@@ -1695,9 +1694,9 @@ pub(crate) fn hidden_by_withdrawal(
         _ => false,
     };
     Ok(unbacked
-        && entries
-            .iter()
-            .any(|(subject, _)| !subject.starts_with(MEMBER_PAGE_PREFIX) && subject != "memory/scope"))
+        && entries.iter().any(|(subject, _)| {
+            !subject.starts_with(MEMBER_PAGE_PREFIX) && subject != "memory/scope"
+        }))
 }
 
 /// `privateProvenanceFilterUnderPolicy('facts')`, when the read passes `excludePrivate`. `owner_only` holds the
@@ -1721,15 +1720,16 @@ pub(crate) use crate::generations::fact_hidden_by_rederive as hidden_by_rederive
 /// `derivation_inputs` origin page carries a `quarantine` key.
 pub(crate) fn hidden_by_quarantine(read: &dyn KvRead, row: &FactRecord) -> Result<bool> {
     if let Some(slug) = &row.source_markdown_slug
-        && read_page(read, &row.source_id, slug)?
-            .is_some_and(|p| p.deleted_at_us.is_none() && p.frontmatter.contains_key(QUARANTINE_KEY))
+        && read_page(read, &row.source_id, slug)?.is_some_and(|p| {
+            p.deleted_at_us.is_none() && p.frontmatter.contains_key(QUARANTINE_KEY)
+        })
     {
         return Ok(true);
     }
     for slug in privacy::fact_provenance_slugs(read, row)? {
-        if read_page(read, &row.source_id, &slug)?
-            .is_some_and(|p| p.deleted_at_us.is_none() && p.frontmatter.contains_key(QUARANTINE_KEY))
-        {
+        if read_page(read, &row.source_id, &slug)?.is_some_and(|p| {
+            p.deleted_at_us.is_none() && p.frontmatter.contains_key(QUARANTINE_KEY)
+        }) {
             return Ok(true);
         }
     }

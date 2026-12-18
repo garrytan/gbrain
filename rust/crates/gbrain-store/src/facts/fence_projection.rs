@@ -477,8 +477,8 @@ impl Store {
         let mut owner_only = OwnerOnlyCache::default();
         let mut withdrawals = crate::trust::withdrawals::LedgerCache::default();
         let owner_only_form = policy.map_or(crate::owner_only::OwnerOnlyForm::Fn, |p| p.owner_only);
-        let target_page = crate::pages::read_page(&*read, source_id, slug)?
-            .filter(|p| p.deleted_at_us.is_none());
+        let target_page =
+            crate::pages::read_page(&*read, source_id, slug)?.filter(|p| p.deleted_at_us.is_none());
         let page = page_rows(&*read, source_id, slug)?;
         let mut best: BTreeMap<i32, (bool, u64, Value)> = BTreeMap::new();
         for (n, fact, entity) in &wanted {

@@ -184,8 +184,10 @@ fn kept_private(read: &dyn KvRead, row: &FactRecord) -> Result<bool> {
     {
         return Ok(true);
     }
-    Ok(super::privacy::derivation_inputs_keep_private(read, row.id)?
-        || super::privacy::renamed_origin_keeps_private(read, row)?)
+    Ok(
+        super::privacy::derivation_inputs_keep_private(read, row.id)?
+            || super::privacy::renamed_origin_keeps_private(read, row)?,
+    )
 }
 
 /// The visibility test of a list read: the row's visibility is listed (no list lists all), or the

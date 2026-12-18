@@ -492,8 +492,8 @@ impl Store {
             &[("sourceId", &q.source_id), ("slug", &q.slug)],
         )?;
         let read = self.read()?;
-        let target_page = read_page(&*read, &q.source_id, &q.slug)?
-            .filter(|p| p.deleted_at_us.is_none());
+        let target_page =
+            read_page(&*read, &q.source_id, &q.slug)?.filter(|p| p.deleted_at_us.is_none());
         let mut owner_only = super::privacy::OwnerOnlyCache::default();
         let mut withdrawals = crate::trust::withdrawals::LedgerCache::default();
         let mut rows: Vec<FactRecord> = Vec::new();
@@ -559,8 +559,8 @@ impl Store {
                 continue;
             };
             if row.row_num.is_none() && row.dimension.is_none() && row.expired_at_us.is_none() {
-                let Some(target) = read_page(&*read, source_id, entity)?
-                    .filter(|p| p.deleted_at_us.is_none())
+                let Some(target) =
+                    read_page(&*read, source_id, entity)?.filter(|p| p.deleted_at_us.is_none())
                 else {
                     continue;
                 };
@@ -609,8 +609,8 @@ impl Store {
         let mut withdrawals = crate::trust::withdrawals::LedgerCache::default();
         for row in &rows {
             let entity = row.entity_slug.as_deref().unwrap_or_default();
-            let Some(entity_page) = read_page(&*read, &row.source_id, entity)?
-                .filter(|p| p.deleted_at_us.is_none())
+            let Some(entity_page) =
+                read_page(&*read, &row.source_id, entity)?.filter(|p| p.deleted_at_us.is_none())
             else {
                 continue;
             };

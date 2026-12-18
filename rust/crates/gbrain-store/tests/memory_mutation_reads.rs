@@ -824,11 +824,27 @@ fn floor_hides_with_entity_honors_caller_record_folder_coverage() {
         "remoteFloor": uncovered_floor
     }));
     assert!(b.read_remote_forget_tier(&tier_covered).unwrap().is_none());
-    assert!(b.read_remote_forget_tier(&tier_uncovered).unwrap().is_some());
+    assert!(
+        b.read_remote_forget_tier(&tier_uncovered)
+            .unwrap()
+            .is_some()
+    );
 
     // read_linked_fact_copies & has_hidden_fact_copy hide private-entity world copies
-    page(&b, "secret/vip-entity", json!({ "visibility": "private" }), None);
-    let unlinked = claim(&b, "shared secret entity claim", None, "notes/public-origin", "world", 2);
+    page(
+        &b,
+        "secret/vip-entity",
+        json!({ "visibility": "private" }),
+        None,
+    );
+    let unlinked = claim(
+        &b,
+        "shared secret entity claim",
+        None,
+        "notes/public-origin",
+        "world",
+        2,
+    );
     let _linked_priv_ent = claim(
         &b,
         "shared secret entity claim",

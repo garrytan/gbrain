@@ -20,8 +20,8 @@ use super::purge::withdrawal_covers;
 use super::withdrawal_guard::preserve_withdrawal;
 use super::{
     FactRecord, OwnerOnlyCache, PrivacyPolicy, bigint, embedding, foreign_key,
-    hidden_by_private_provenance_with, like, opt_time, page_hidden,
-    read_fact, source_rows, timestamptz_text, write_fact,
+    hidden_by_private_provenance_with, like, opt_time, page_hidden, read_fact, source_rows,
+    timestamptz_text, write_fact,
 };
 use crate::Store;
 use crate::env::iso;
@@ -560,9 +560,11 @@ impl Store {
                             .filter(|p| p.deleted_at_us.is_none())
                         {
                             Some(own_p) => {
-                                let page_oo_hidden = owner_only
-                                    .sources(&*read)?
-                                    .page_hidden(&*read, &own_p, policy.owner_only)?;
+                                let page_oo_hidden = owner_only.sources(&*read)?.page_hidden(
+                                    &*read,
+                                    &own_p,
+                                    policy.owner_only,
+                                )?;
                                 super::access_readers(&own_p.frontmatter).is_none()
                                     && !own_p.frontmatter.contains_key("readable_by")
                                     && super::privacy::stamped_rules(&*read, &own_p)?.is_empty()
@@ -679,9 +681,12 @@ impl Store {
                     return Ok(false);
                 }
                 if !args.owner
-                    && owner_only
-                        .sources(&*read)?
-                        .fact_hidden(&*read, oo_form, f.id, &f.source_id)?
+                    && owner_only.sources(&*read)?.fact_hidden(
+                        &*read,
+                        oo_form,
+                        f.id,
+                        &f.source_id,
+                    )?
                 {
                     return Ok(false);
                 }
