@@ -135,16 +135,27 @@ async function replayedPage(tx: BrainEngine, intent: PurgeMirrorIntent, ledger: 
 /** Post-commit rebuild work collected per source during a restore-time purge replay. */
 export interface ReplayedPurgeSourceRebuild {
   incarnation?: string;
+  archived?: boolean;
   slugs: Set<string>;
   unsealed: Set<string>;
   derivationPurges?: Set<string>;
+}
+
+/** Deferred `coverage.restored` payload committed only after post-commit projection rebuilds and derivation sweeps succeed. */
+export interface DeferredCoverageRestored {
+  sources: ReadonlyArray<{ id: string; incarnation: string }>;
+  restoreId: string;
+  archivedAt: string;
+  state: PurgeReplayState;
+  replays: readonly ReplayRecord[];
+  lines: PurgeMirrorLine[] | null;
 }
 
 /** What one replay run shares across its purges: the stores the restored archive has, the journal census, and rewritten target pages needing post-commit projection rebuilds. */
 interface ReplayRun {
   present: ReadonlySet<string>;
   reasons: boolean;
-  census: Map<string, { targets: IntentRedactionTarget[]; complete: boolean }>;
+  census: Map<string, { targets: IntentRedactionTarget[]; pendingTargets: IntentRedactionTarget[]; complete: boolean }>;
   rebuiltBySource: Map<string, ReplayedPurgeSourceRebuild>;
 }
 
@@ -157,7 +168,7 @@ function sourceRebuildEntry(rebuiltBySource: Map<string, ReplayedPurgeSourceRebu
   return entry;
 }
 
-/** Restored facts and takes matched by a fact-scope purge mirror intent, deduplicated by row id. */
+/** Restored facts and takes matched by a fact-scope purge mirror intent (including consolidated takes), deduplicated by row id. */
 async function findFactReplayRows(tx: BrainEngine, intent: PurgeMirrorIntent): Promise<{
   rows: Array<{ id: number; fact: string; slug: string | null; entity_slug: string | null }>;
   takes: Array<{ id: number; claim: string; page_id: number }>;
@@ -174,10 +185,16 @@ async function findFactReplayRows(tx: BrainEngine, intent: PurgeMirrorIntent): P
       [intent.source_id, scope.fact_hash, scope.visibility, scope.subject],
     );
     for (const r of rows) rowMap.set(Number(r.id), { ...r, id: Number(r.id) });
+  }
+  const matchedFactIds = [...rowMap.keys()];
+  for (const scope of scopes) {
     const takes = await tx.executeRaw<{ id: number; claim: string; page_id: number }>(
-      `SELECT k.id, k.claim, k.page_id FROM takes k JOIN pages p ON p.id = k.page_id
-        WHERE p.source_id = $1 AND gbrain_fact_fingerprint(k.claim) = $2 AND ($3 = '*' OR p.slug = $3)`,
-      [intent.source_id, scope.fact_hash, scope.subject],
+      `SELECT DISTINCT k.id, k.claim, k.page_id FROM takes k JOIN pages p ON p.id = k.page_id
+        WHERE p.source_id = $1 AND (
+          k.id IN (SELECT consolidated_into FROM facts WHERE id = ANY($4::bigint[]) AND consolidated_into IS NOT NULL)
+          OR (gbrain_fact_fingerprint(k.claim) = $2 AND ($3 = '*' OR p.slug = $3))
+        )`,
+      [intent.source_id, scope.fact_hash, scope.subject, matchedFactIds],
     );
     for (const t of takes) takeMap.set(Number(t.id), { ...t, id: Number(t.id), page_id: Number(t.page_id) });
   }
@@ -190,13 +207,14 @@ async function findFactReplayRows(tx: BrainEngine, intent: PurgeMirrorIntent): P
 /**
  * #9469 & #12501: one journal pass per source for the whole replay run, not one per replayed purge. Before anything is
  * replayed, each page and fact purge to replay is matched to its restored rows and its claims are read; one sweep of
- * the source's request journal then finds every terminal request carrying any of them. Uncapped: a restore runs
- * offline, so it has no budget.
+ * the source's request journal then finds every terminal and pending request carrying any of them. Uncapped: a restore
+ * runs offline, so it has no budget.
  */
 async function replayRun(tx: BrainEngine, intents: readonly PurgeMirrorIntent[], ledger: boolean): Promise<ReplayRun> {
   const { PURGE_SWEEP_STORES, readPurgeClaims } = await import('../persistence/page-purge.ts');
   const checkedTables = [
     ...PURGE_SWEEP_STORES,
+    'persistence_brain',
     'derivation_inputs',
     'content_chunks',
     'page_projection_jobs',
@@ -208,10 +226,10 @@ async function replayRun(tx: BrainEngine, intents: readonly PurgeMirrorIntent[],
   ];
   const present = new Set((await tx.executeRaw<{ name: string }>('SELECT t AS name FROM unnest($1::text[]) AS t WHERE to_regclass(t) IS NOT NULL', [checkedTables])).map(r => r.name));
   const [reasonColumn] = await tx.executeRaw<{ present: boolean }>(`SELECT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name = 'page_versions' AND column_name = 'change_reason') AS present`);
-  const census = new Map<string, { targets: IntentRedactionTarget[]; complete: boolean }>();
+  const census = new Map<string, { targets: IntentRedactionTarget[]; pendingTargets: IntentRedactionTarget[]; complete: boolean }>();
   const rebuiltBySource = new Map<string, ReplayedPurgeSourceRebuild>();
   if (!present.has('persistence_requests')) return { present, reasons: false, census, rebuiltBySource };
-  if (intents.length && (await tx.executeRaw<{ present: boolean }>("SELECT to_regclass('persistence_brain') IS NOT NULL AS present"))[0]?.present) await declarePersistenceProtocol(tx);
+  if (intents.length && present.has('persistence_brain')) await declarePersistenceProtocol(tx);
   const groups = new Map<string, Array<{ key: string; claims: string[] }>>();
   const walkable = present.has('derivation_inputs');
   for (const intent of intents) {
@@ -237,7 +255,7 @@ async function replayRun(tx: BrainEngine, intents: readonly PurgeMirrorIntent[],
   }
   for (const [sourceId, members] of groups) {
     for (const [key, sweep] of await sweepRequestsForGroups(tx, sourceId, members, { matchCap: Number.MAX_SAFE_INTEGER })) {
-      census.set(key, { targets: sweep.targets, complete: sweep.complete && replayFault !== 'incomplete_census' });
+      census.set(key, { targets: sweep.targets, pendingTargets: sweep.pendingTargets ?? [], complete: sweep.complete && replayFault !== 'incomplete_census' });
     }
   }
   return { present, reasons: reasonColumn?.present === true, census, rebuiltBySource };
@@ -424,8 +442,9 @@ async function replayOne(tx: BrainEngine, intent: PurgeMirrorIntent, ledger: boo
       }
       // As purge_fact does (spec 11): segment texts that held the claim go now, not at GC, with the stagings holding them.
       for (const [i, claim] of claims.entries()) await purgeSegmentStorage(tx, src, claim, staged[i]!, [...segmented], replaced, intent.request);
-      if (segmented.size && run.present.has('page_segment_derivation_purges')) {
-        await recordDerivationPurge(tx, intent.request, src, pageIds, claims.flatMap(c => [c, escapeFenceCell(c)]));
+      if (run.present.has('page_segment_derivation_purges') && claims.length) {
+        const sweepPageIds = [...new Set([...pageIds, ...segmented])];
+        await recordDerivationPurge(tx, intent.request, src, sweepPageIds, claims.flatMap(c => [c, escapeFenceCell(c)]));
         const entry = sourceRebuildEntry(run.rebuiltBySource, src);
         (entry.derivationPurges ??= new Set<string>()).add(intent.request);
       }
@@ -439,11 +458,12 @@ async function replayOne(tx: BrainEngine, intent: PurgeMirrorIntent, ledger: boo
         const census = run.census.get(intent.request);
         if (!census || !census.complete) throw replayIncomplete(intent);
         const needles = [...new Set([...claims, ...claims.map(reasonNeedle)])];
-        await redactRequestIntents(tx, census.targets, intent.request, { skipPending: true, needles });
+        // Fail closed on carrying pending/recovering requests (matching live purge_fact), never silently leaving them unredacted.
+        await redactRequestIntents(tx, [...census.targets, ...census.pendingTargets], intent.request, { needles });
       }
     };
   }
-  const walkable = (await tx.executeRaw<{ present: boolean }>("SELECT to_regclass('derivation_inputs') IS NOT NULL AS present"))[0]?.present === true;
+  const walkable = run.present.has('derivation_inputs');
   const purgedHere = new Set(inputs.map(r => `${r.table}:${r.id}`));
   const replayExcludeSlugs = restoredPage ? [restoredPage.slug] : (intent.slug ? [intent.slug] : []);
   const excludeOwnOf = intent.scope === 'page' && restoredPage
@@ -546,12 +566,16 @@ export async function replayPurgesInRestore(tx: BrainEngine, input: {
   archivedAt: string;
   restoreId: string;
   allTimes?: boolean;
+  deferCoverageRestored?: boolean;
   onRebuilt?: (rebuilt: Map<string, ReplayedPurgeSourceRebuild>) => void;
+  onDeferredCoverage?: (deferred: DeferredCoverageRestored) => void;
 }):
   Promise<PurgeReplayResult> {
   const ledger = (await tx.executeRaw<{ present: boolean }>("SELECT to_regclass('belief_events') IS NOT NULL AS present"))[0]?.present === true;
-  const sources = await tx.executeRaw<{ id: string; incarnation: string }>('SELECT id, incarnation::text AS incarnation FROM sources ORDER BY id');
+  const sources = await tx.executeRaw<{ id: string; incarnation: string; archived: boolean }>('SELECT id, incarnation::text AS incarnation, archived FROM sources ORDER BY id');
   const replays: ReplayRecord[] = [];
+  let resumedState: PurgeReplayState | null = null;
+  let hasRebuilt = false;
   if (input.lines) {
     const committed = new Set(input.lines.filter(l => l.kind === 'committed').map(l => l.request));
     const seen = new Set<string>();
@@ -572,16 +596,88 @@ export async function replayPurgesInRestore(tx: BrainEngine, input: {
       const outcome = replay ? await replayOne(tx, intent, ledger, run) : 'unverified';
       replays.push({ request: intent.request, request_id: intent.request_id, scope: intent.scope, outcome });
     }
-    if (run.rebuiltBySource.size && input.onRebuilt) {
+    // Resume unfinished post-commit rebuilds/sweeps from a prior crashed or failed apply so retrying never overwrites partial with none.
+    if (input.deferCoverageRestored && sources.length) {
+      const hasDerivPurges = run.present.has('page_segment_derivation_purges');
+      const hasBodyStorage = run.present.has('page_body_manifest');
+      const sourceIds = sources.map(s => s.id);
+      const priorRows = await tx.executeRaw<{
+        id: string;
+        last_restore: unknown;
+        unfinalized_state: string | null;
+        deriv_purges: string[] | null;
+      }>(`SELECT s.id,
+          ${ledger ? `(SELECT e.cause FROM belief_events e WHERE e.source_id = s.id AND e.source_incarnation = s.incarnation
+            AND e.subject_kind = 'coverage' AND e.event_type = 'coverage.restored' ORDER BY e.id DESC LIMIT 1)` : 'NULL::jsonb'} AS last_restore,
+          ${ledger ? `(SELECT CASE WHEN count(*) = 0 THEN NULL WHEN bool_or(e.cause->>'outcome' = 'partial') THEN 'partial' ELSE 'complete' END
+            FROM belief_events e WHERE e.source_id = s.id AND e.source_incarnation = s.incarnation AND e.cause->>'op' = 'restore_replay'
+              AND e.id > COALESCE((SELECT max(c.id) FROM belief_events c WHERE c.source_id = s.id
+                AND c.source_incarnation = s.incarnation AND c.subject_kind = 'coverage' AND c.event_type = 'coverage.restored'), 0))` : 'NULL::text'} AS unfinalized_state,
+          ${hasDerivPurges ? `ARRAY(SELECT d.request_id::text FROM page_segment_derivation_purges d WHERE d.source_id = s.id ORDER BY d.created_at, d.request_id)` : 'ARRAY[]::text[]'} AS deriv_purges
+        FROM sources s WHERE s.id = ANY($1::text[])`, [sourceIds]);
+      const incompleteSources = new Set<string>();
+      for (const row of priorRows) {
+        const lastCause = row.last_restore == null
+          ? null
+          : (typeof row.last_restore === 'string' ? JSON.parse(row.last_restore) : row.last_restore) as { rebuild_failed?: boolean; pre_rebuild_state?: PurgeReplayState };
+        const derivs = row.deriv_purges ?? [];
+        const failedPrior = lastCause?.rebuild_failed === true;
+        const unfinalized = row.unfinalized_state === 'partial' || row.unfinalized_state === 'complete' ? row.unfinalized_state : null;
+        if (!failedPrior && !unfinalized && !derivs.length) continue;
+        incompleteSources.add(row.id);
+        const entry = sourceRebuildEntry(run.rebuiltBySource, row.id);
+        for (const reqId of derivs) (entry.derivationPurges ??= new Set<string>()).add(reqId);
+        const priorState: PurgeReplayState = unfinalized
+          ?? (failedPrior && lastCause?.pre_rebuild_state && lastCause.pre_rebuild_state in RANK ? lastCause.pre_rebuild_state : 'complete');
+        if (resumedState === null || RANK[priorState] > RANK[resumedState]) resumedState = priorState;
+      }
+      const unsealedSourceIds = sources.filter(s => !s.archived && incompleteSources.has(s.id)).map(s => s.id);
+      if (unsealedSourceIds.length && run.present.has('content_chunks')) {
+        const unsealedRows = await tx.executeRaw<{ source_id: string; slug: string; segmented: boolean }>(
+          `SELECT p.source_id, p.slug, ${hasBodyStorage ? "(p.body_storage = 'segmented')" : 'false'} AS segmented
+            FROM pages p
+            WHERE p.source_id = ANY($1::text[]) AND p.deleted_at IS NULL
+              AND p.knowledge_revision IS NOT NULL
+              AND p.text_projection_revision IS DISTINCT FROM p.knowledge_revision
+              AND (p.page_kind IN ('markdown', 'code') ${hasBodyStorage ? "OR p.body_storage = 'segmented'" : ''})
+            ORDER BY p.source_id, p.slug`,
+          [unsealedSourceIds],
+        );
+        for (const u of unsealedRows) {
+          const entry = sourceRebuildEntry(run.rebuiltBySource, u.source_id);
+          if (u.segmented) entry.unsealed.add(u.slug);
+          else entry.slugs.add(u.slug);
+        }
+      }
+    }
+    if (run.rebuiltBySource.size) {
+      hasRebuilt = true;
       for (const source of sources) {
         const entry = run.rebuiltBySource.get(source.id);
-        if (entry) entry.incarnation = source.incarnation;
+        if (entry) {
+          entry.incarnation = source.incarnation;
+          entry.archived = source.archived;
+        }
       }
-      input.onRebuilt(run.rebuiltBySource);
+      input.onRebuilt?.(run.rebuiltBySource);
     }
   }
-  const state: PurgeReplayState = input.lines ? replayState(replays) : 'unavailable';
+  const baseState: PurgeReplayState = input.lines ? replayState(replays) : 'unavailable';
+  const state: PurgeReplayState = input.lines && resumedState
+    ? (RANK[resumedState] > RANK[baseState] ? resumedState : baseState)
+    : baseState;
   if (!ledger) return { state, replays, ledger: 'absent' };
+  if (input.deferCoverageRestored && hasRebuilt) {
+    input.onDeferredCoverage?.({
+      sources,
+      restoreId: input.restoreId,
+      archivedAt: input.archivedAt,
+      state,
+      replays,
+      lines: input.lines,
+    });
+    return { state, replays };
+  }
   await appendCoverageRestoredEvents(tx, sources, {
     restoreId: input.restoreId,
     archivedAt: input.archivedAt,
@@ -602,6 +698,7 @@ async function appendCoverageRestoredEvents(
     replays: readonly ReplayRecord[];
     lines: PurgeMirrorLine[] | null;
     rebuildFailed?: boolean;
+    preRebuildState?: PurgeReplayState;
   },
 ): Promise<void> {
   for (const source of sources) {
@@ -626,7 +723,7 @@ async function appendCoverageRestoredEvents(
         restore_id: opts.restoreId,
         archived_at: opts.archivedAt,
         purge_replay: opts.state,
-        ...(opts.rebuildFailed ? { rebuild_failed: true } : {}),
+        ...(opts.rebuildFailed ? { rebuild_failed: true, ...(opts.preRebuildState ? { pre_rebuild_state: opts.preRebuildState } : {}) } : {}),
         replays: opts.replays.filter(r => newerFor(opts.lines, r.request, source.id)),
       },
     }], { publicationId: randomUUID(), origin: 'live', purgesPossible: false });
@@ -728,52 +825,95 @@ export async function finishReplayedPurgeRebuilds(
     if (replayFault === 'chunk_rebuild_fail') {
       throw replayRebuildIncomplete(sourceId, [...inlineSlugs, ...segmentedSlugs], 'forced chunk rebuild failure');
     }
-    if (inlineSlugs.length) {
-      const failures: ProjectionRebuildFailure[] = [];
-      for (let start = 0; start < inlineSlugs.length; start += 100) {
-        await rebuildPendingPageProjections(engine, 100, {
-          pages: { sourceId, slugs: inlineSlugs.slice(start, start + 100) },
-          onFailure: failure => { failures.push(failure); },
-        });
+    if (!entry.archived) {
+      if (inlineSlugs.length) {
+        const failures: ProjectionRebuildFailure[] = [];
+        for (let start = 0; start < inlineSlugs.length; start += 100) {
+          await rebuildPendingPageProjections(engine, 100, {
+            pages: { sourceId, slugs: inlineSlugs.slice(start, start + 100) },
+            onFailure: failure => { failures.push(failure); },
+          });
+        }
+        if (failures.length) {
+          throw replayRebuildIncomplete(sourceId, failures.map(f => f.slug), failures[0]!.reason);
+        }
+        const stillUnsealed: string[] = [];
+        for (const slug of inlineSlugs) {
+          const head = await engine.readProjectionHead(sourceId, slug);
+          if (!head) continue;
+          const seg = await engine.readSegmentedPageHead(head.id);
+          if (seg?.body_storage === 'segmented') continue;
+          if (head.sealed !== true) stillUnsealed.push(slug);
+        }
+        if (stillUnsealed.length) {
+          throw replayRebuildIncomplete(sourceId, stillUnsealed, 'inline projection remained unsealed');
+        }
       }
-      if (failures.length) {
-        throw replayRebuildIncomplete(sourceId, failures.map(f => f.slug), failures[0]!.reason);
-      }
-      const stillUnsealed: string[] = [];
-      for (const slug of inlineSlugs) {
+      for (const slug of segmentedSlugs) {
+        const built = await buildSegmentedProjection(engine, { sourceId, slug });
         const head = await engine.readProjectionHead(sourceId, slug);
         if (!head) continue;
         const seg = await engine.readSegmentedPageHead(head.id);
-        if (seg?.body_storage === 'segmented') continue;
-        if (head.sealed !== true) stillUnsealed.push(slug);
-      }
-      if (stillUnsealed.length) {
-        throw replayRebuildIncomplete(sourceId, stillUnsealed, 'inline projection remained unsealed');
-      }
-    }
-    for (const slug of segmentedSlugs) {
-      const built = await buildSegmentedProjection(engine, { sourceId, slug });
-      const head = await engine.readProjectionHead(sourceId, slug);
-      if (!head) continue;
-      const seg = await engine.readSegmentedPageHead(head.id);
-      if (seg?.body_storage !== 'segmented') continue;
-      const stale = await hasStaleChunks(
-        engine,
-        head.id,
-        Number(seg.body_generation),
-        await liveOccurrenceIds(engine, head.id, Number(seg.body_generation)),
-      );
-      if (!built.sealed || head.sealed !== true || stale) {
-        throw replayRebuildIncomplete(sourceId, [slug], stale ? 'segmented page still holds stale chunks' : 'segmented projection remained unsealed');
+        if (seg?.body_storage !== 'segmented') continue;
+        const stale = await hasStaleChunks(
+          engine,
+          head.id,
+          Number(seg.body_generation),
+          await liveOccurrenceIds(engine, head.id, Number(seg.body_generation)),
+        );
+        if (!built.sealed || head.sealed !== true || stale) {
+          throw replayRebuildIncomplete(sourceId, [slug], stale ? 'segmented page still holds stale chunks' : 'segmented projection remained unsealed');
+        }
       }
     }
     for (const reqId of derivationPurges) {
-      await continueDerivationPurges(engine, sourceId, { first: reqId, inline: true });
+      await continueDerivationPurges(engine, sourceId, { first: reqId });
       const remaining = await derivationPurgeState(engine, reqId);
       if (remaining !== null) {
         throw replayRebuildIncomplete(sourceId, segmentedSlugs, `page_segment_derivations sweep remained ${remaining.state}`);
       }
     }
+  }
+}
+
+/**
+ * Runs post-commit projection rebuilds and derivation sweeps, then appends the deferred `coverage.restored` event only
+ * after every rebuild and sweep succeeds. If the process crashes or disconnects before this completes, `coverage.restored`
+ * is never prematurely stamped `complete`, and retrying `replayPurges --apply` resumes the unfinished rebuilds.
+ */
+export async function finalizeReplayedPurgeRestore(
+  engine: BrainEngine,
+  rebuilt: ReadonlyMap<string, ReplayedPurgeSourceRebuild>,
+  deferred?: DeferredCoverageRestored,
+): Promise<void> {
+  try {
+    await finishReplayedPurgeRebuilds(engine, rebuilt);
+  } catch (error) {
+    if (deferred) {
+      await engine.transaction(async tx => {
+        await appendCoverageRestoredEvents(tx, deferred.sources, {
+          restoreId: deferred.restoreId,
+          archivedAt: deferred.archivedAt,
+          state: 'partial',
+          rebuildFailed: true,
+          preRebuildState: deferred.state,
+          lines: deferred.lines,
+          replays: deferred.replays.map(r => ({ ...r, outcome: r.outcome === 'complete' ? 'partial' as const : r.outcome })),
+        });
+      }).catch(() => undefined);
+    }
+    throw error;
+  }
+  if (deferred) {
+    await engine.transaction(async tx => {
+      await appendCoverageRestoredEvents(tx, deferred.sources, {
+        restoreId: deferred.restoreId,
+        archivedAt: deferred.archivedAt,
+        state: deferred.state,
+        replays: deferred.replays,
+        lines: deferred.lines,
+      });
+    });
   }
 }
 
@@ -783,6 +923,7 @@ export async function replayPurges(restored: BrainEngine, input: { lines: PurgeM
   const archivedAt = new Date(input.archivedAt).toISOString();
   let result: PurgeReplayResult | undefined;
   let rebuilt: Map<string, ReplayedPurgeSourceRebuild> | undefined;
+  let deferredCoverage: DeferredCoverageRestored | undefined;
   try {
     await restored.transaction(async tx => {
       result = await replayPurgesInRestore(tx, {
@@ -790,33 +931,15 @@ export async function replayPurges(restored: BrainEngine, input: { lines: PurgeM
         archivedAt,
         restoreId,
         allTimes: true,
+        deferCoverageRestored: input.apply,
         onRebuilt: map => { rebuilt = map; },
+        onDeferredCoverage: deferred => { deferredCoverage = deferred; },
       });
       if (!input.apply) throw preview;
     });
   } catch (error) { if (error !== preview) throw error; }
-  if (input.apply && rebuilt?.size) {
-    try {
-      await finishReplayedPurgeRebuilds(restored, rebuilt);
-    } catch (error) {
-      // Fail closed in the belief ledger too: never leave coverage.restored claiming 'complete' when post-commit chunk rebuild failed.
-      if (result && result.ledger !== 'absent') {
-        await restored.transaction(async tx => {
-          const affected = [...rebuilt!.entries()]
-            .filter(([, entry]) => typeof entry.incarnation === 'string')
-            .map(([id, entry]) => ({ id, incarnation: entry.incarnation! }));
-          await appendCoverageRestoredEvents(tx, affected, {
-            restoreId,
-            archivedAt,
-            state: 'partial',
-            rebuildFailed: true,
-            lines: input.lines,
-            replays: result!.replays.map(r => ({ ...r, outcome: r.outcome === 'complete' ? 'partial' as const : r.outcome })),
-          });
-        }).catch(() => undefined);
-      }
-      throw error;
-    }
+  if (input.apply && (rebuilt?.size || deferredCoverage)) {
+    await finalizeReplayedPurgeRestore(restored, rebuilt ?? new Map(), deferredCoverage);
   }
   return result!;
 }

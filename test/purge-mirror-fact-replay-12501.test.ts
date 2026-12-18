@@ -16,8 +16,11 @@ import { createPgliteBackup, restorePgliteBackup } from '../src/core/backup/snap
 import {
   __setPurgeReplayFaultForTests,
   purgeMirrorPath,
+  readPurgeMirror,
   readRestorePurgeReplay,
+  replayPurges,
   replayPurgesFromDatabase,
+  replayPurgesInRestore,
 } from '../src/core/belief/purge-mirror.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { operations } from '../src/core/operations.ts';
@@ -81,6 +84,7 @@ async function purgeFactByClaim(b: BeliefBrain, claim: string): Promise<Record<s
 
 interface StoreHitCounts {
   facts: number;
+  takes: number;
   pages: number;
   page_versions: number;
   content_chunks: number;
@@ -96,6 +100,7 @@ async function countTokenAcrossStores(engine: BrainEngine, token: string): Promi
     Number((await engine.executeRaw<{ n: number }>(sql, [needle]))[0]?.n ?? 0);
   return {
     facts: await count('SELECT count(*)::int AS n FROM facts WHERE strpos(lower(fact), $1) > 0'),
+    takes: await count('SELECT count(*)::int AS n FROM takes WHERE strpos(lower(claim), $1) > 0'),
     pages: await count("SELECT count(*)::int AS n FROM pages WHERE strpos(lower(COALESCE(compiled_truth, '') || COALESCE(timeline, '')), $1) > 0"),
     page_versions: await count("SELECT count(*)::int AS n FROM page_versions WHERE strpos(lower(COALESCE(compiled_truth, '') || COALESCE(timeline, '') || COALESCE(change_reason, '')), $1) > 0"),
     content_chunks: await count('SELECT count(*)::int AS n FROM content_chunks WHERE strpos(lower(chunk_text), $1) > 0'),
@@ -109,6 +114,7 @@ async function countTokenAcrossStores(engine: BrainEngine, token: string): Promi
 function zeroCounts(): StoreHitCounts {
   return {
     facts: 0,
+    takes: 0,
     pages: 0,
     page_versions: 0,
     content_chunks: 0,
@@ -144,6 +150,20 @@ function largeSegmentedPage(secretClaim: string, keptClaim: string): string {
     ...sections,
     '',
   ].join('\n');
+}
+
+async function seedSegmentDerivation(engine: BrainEngine, sourceId: string, slug: string, claim: string, occurrenceId = 9001): Promise<void> {
+  const [page] = await engine.executeRaw<{ id: number }>(
+    'SELECT id FROM pages WHERE source_id = $1 AND slug = $2',
+    [sourceId, slug],
+  );
+  if (!page) throw new Error(`page not found: ${slug}`);
+  await engine.executeRaw(
+    `INSERT INTO page_segment_derivations (page_id, pipeline, occurrence_id, pipeline_version, segment_sha256, context_hash, state, output, receipt)
+     VALUES ($1, 'links', $2::bigint, 1, decode(repeat('ab', 32), 'hex'), decode(repeat('cd', 32), 'hex'), 'done', $3::text::jsonb, $4::text::jsonb)
+     ON CONFLICT (page_id, pipeline, occurrence_id) DO UPDATE SET output = EXCLUDED.output, receipt = EXCLUDED.receipt`,
+    [Number(page.id), occurrenceId, JSON.stringify({ excerpt: claim }), JSON.stringify({ note: claim })],
+  );
 }
 
 async function searchSlugs(b: BeliefBrain, query: string): Promise<string[]> {
@@ -279,16 +299,18 @@ describe('issue #12501: fact-purge replay chunks & request intent redaction (PGL
         await b.put(slug, content);
         const sealBefore = await pageSealState(b.engine, SOURCE, slug);
         expect(sealBefore.body_storage).toBe('segmented');
-        // Also record a committed persistence_request carrying the secret claim.
+        // Also record a committed persistence_request and a page_segment_derivations row carrying the secret claim.
         await rememberOp.handler(b.ctx, {
           fact: SEG_SECRET_CLAIM,
           entity: slug,
           provenance: 'chat',
           request_id: randomUUID(),
         });
+        await seedSegmentDerivation(b.engine, SOURCE, slug, SEG_SECRET_CLAIM);
         const countsBefore = await countTokenAcrossStores(b.engine, SEG_SECRET_TOKEN);
         expect(countsBefore.content_chunks).toBeGreaterThan(0);
         expect(countsBefore.persistence_requests).toBeGreaterThan(0);
+        expect(countsBefore.page_segment_derivations).toBeGreaterThan(0);
       });
 
       const archive = join(fb.home, 'before-seg-purge.gbrain-backup');
@@ -337,6 +359,109 @@ describe('issue #12501: fact-purge replay chunks & request intent redaction (PGL
       secretSearch: [],
       keptSearch: ['notes/large-ledger-example'],
     });
+  }, 300_000);
+
+  test('inline fact-purge replay sweeps page_segment_derivations on a soft-deleted segmented page and deletes consolidated takes', async () => {
+    const r = await collect<Record<string, unknown>>(resolve => withFileBeliefBrain(SOURCE, async fb => {
+      const inlineSlug = 'people/alice-example';
+      const deletedSegSlug = 'notes/retired-large-example';
+      const consolidatedClaim = 'Synthesized consolidated take referencing ' + SECRET_TOKEN;
+
+      await fb.open(async b => {
+        await b.engine.setConfig('pages.segmented_storage', 'on');
+        await b.put(inlineSlug, beliefPage({ prose: 'Alice Example is an engineer.' }));
+        await rememberOp.handler(b.ctx, { fact: SECRET_CLAIM, entity: inlineSlug, provenance: 'chat', request_id: randomUUID() });
+        await rememberOp.handler(b.ctx, { fact: KEPT_CLAIM, entity: inlineSlug, provenance: 'chat', request_id: randomUUID() });
+
+        // Link a consolidated take to the purged fact via facts.consolidated_into (different claim wording).
+        const [pageRow] = await b.engine.executeRaw<{ id: number }>(
+          'SELECT id FROM pages WHERE source_id = $1 AND slug = $2',
+          [SOURCE, inlineSlug],
+        );
+        const [takeRow] = await b.engine.executeRaw<{ id: number }>(
+          `INSERT INTO takes (page_id, row_num, claim, kind, holder) VALUES ($1, 1, $2, 'take', 'alice-example') RETURNING id`,
+          [Number(pageRow!.id), consolidatedClaim],
+        );
+        await b.engine.executeRaw(
+          'UPDATE facts SET consolidated_into = $1 WHERE source_id = $2 AND fact = $3',
+          [Number(takeRow!.id), SOURCE, SECRET_CLAIM],
+        );
+
+        // Create a segmented page, seed a carrying derivation row, then soft-delete the segmented page.
+        await b.put(deletedSegSlug, largeSegmentedPage(KEPT_CLAIM, 'Another non-secret baseline entry.'));
+        await seedSegmentDerivation(b.engine, SOURCE, deletedSegSlug, SECRET_CLAIM, 9101);
+        await b.engine.executeRaw(
+          'UPDATE pages SET deleted_at = now() WHERE source_id = $1 AND slug = $2',
+          [SOURCE, deletedSegSlug],
+        );
+
+        const before = await countTokenAcrossStores(b.engine, SECRET_TOKEN);
+        expect(before.page_segment_derivations).toBeGreaterThan(0);
+        expect(before.takes).toBeGreaterThan(0);
+      });
+
+      const archive = join(fb.home, 'before-inline-deriv-consol.gbrain-backup');
+      await createPgliteBackup({ root: fb.home, output: archive });
+
+      await fb.open(async b => {
+        await purgeFactByClaim(b, SECRET_CLAIM);
+      });
+
+      const into = join(fb.home, 'restored-inline-deriv-consol');
+      const restoredResult = await restorePgliteBackup({ archive, into });
+      const opened = await openFileBeliefBrain(join(into, '.gbrain', 'brain.pglite'), SOURCE, join(into, 'content'));
+      try {
+        const afterRestore = await countTokenAcrossStores(opened.brain.engine, SECRET_TOKEN);
+        const [remainingSweep] = await opened.brain.engine.executeRaw<{ n: number }>(
+          'SELECT count(*)::int AS n FROM page_segment_derivation_purges WHERE source_id = $1',
+          [SOURCE],
+        );
+        resolve({
+          replayState: restoredResult.purge_replay.state,
+          afterRestore,
+          remainingSweeps: Number(remainingSweep?.n ?? 0),
+        });
+      } finally {
+        await opened.close();
+      }
+    }));
+
+    expect(r).toEqual({
+      replayState: 'complete',
+      afterRestore: zeroCounts(),
+      remainingSweeps: 0,
+    });
+  }, 300_000);
+
+  test('archived source in restored archive deletes chunks cleanly without failing on skipped projection rebuild', async () => {
+    const r = await collect<Record<string, unknown>>(resolve => withFileBeliefBrain(SOURCE, async fb => {
+      const slug = 'people/alice-example';
+      await fb.open(async b => {
+        await b.put(slug, beliefPage({ prose: 'Alice Example is an engineer.' }));
+        await rememberOp.handler(b.ctx, { fact: SECRET_CLAIM, entity: slug, provenance: 'chat', request_id: randomUUID() });
+      });
+      const archive = join(fb.home, 'before-archived-purge.gbrain-backup');
+      await fb.open(async b => {
+        await b.engine.executeRaw('UPDATE sources SET archived = true WHERE id = $1', [SOURCE]);
+      });
+      await createPgliteBackup({ root: fb.home, output: archive });
+      await fb.open(async b => {
+        await b.engine.executeRaw('UPDATE sources SET archived = false WHERE id = $1', [SOURCE]);
+        await purgeFactByClaim(b, SECRET_CLAIM);
+      });
+
+      const into = join(fb.home, 'restored-archived-source');
+      const restoredResult = await restorePgliteBackup({ archive, into });
+      const opened = await openFileBeliefBrain(join(into, '.gbrain', 'brain.pglite'), SOURCE, join(into, 'content'));
+      try {
+        const afterRestore = await countTokenAcrossStores(opened.brain.engine, SECRET_TOKEN);
+        resolve({ replayState: restoredResult.purge_replay.state, afterRestore });
+      } finally {
+        await opened.close();
+      }
+    }));
+
+    expect(r).toEqual({ replayState: 'complete', afterRestore: zeroCounts() });
   }, 300_000);
 
   test('fail closed on PGLite: incomplete request census stops restore and never publishes or reports complete', async () => {
@@ -613,6 +738,11 @@ for (const engineCase of testBackends().map(beliefEngineCase)) {
         await b.engine.setConfig('pages.flip_retire_max_rows', '1');
         await b.put(slug, largeSegmentedPage(SEG_SECRET_CLAIM, SEG_KEPT_CLAIM));
         await rememberOp.handler(b.ctx, { fact: SEG_SECRET_CLAIM, entity: slug, provenance: 'chat', request_id: randomUUID() });
+        await seedSegmentDerivation(b.engine, b.sourceId, slug, SEG_SECRET_CLAIM);
+        const beforeSeg = await countTokenAcrossStores(b.engine, SEG_SECRET_TOKEN);
+        expect(beforeSeg.content_chunks).toBeGreaterThan(0);
+        expect(beforeSeg.persistence_requests).toBeGreaterThan(0);
+        expect(beforeSeg.page_segment_derivations).toBeGreaterThan(0);
 
         const url = new URL(engineCase.databaseUrl!);
         const [{ db }] = await b.engine.executeRaw<{ db: string }>('SELECT current_database() AS db');
@@ -698,11 +828,12 @@ for (const engineCase of testBackends().map(beliefEngineCase)) {
       expect(r).toEqual({ threw: 'purge_replay_incomplete', recordedCount: 0 });
     }, 300_000);
 
-    test('fail closed on Postgres: chunk rebuild failure throws purge_replay_incomplete and records partial on coverage.restored', async () => {
+    test('fail closed & retry on Postgres: chunk rebuild failure records partial, retrying while failing never stamps none, and retrying after recovery seals and completes', async () => {
       const r = await collect<Record<string, unknown>>(resolve => beliefBrain(async b => {
         const slug = 'people/alice-example';
         await b.put(slug, beliefPage({ prose: 'Alice Example is an engineer.' }));
         await rememberOp.handler(b.ctx, { fact: SECRET_CLAIM, entity: slug, provenance: 'chat', request_id: randomUUID() });
+        await rememberOp.handler(b.ctx, { fact: KEPT_CLAIM, entity: slug, provenance: 'chat', request_id: randomUUID() });
 
         const url = new URL(engineCase.databaseUrl!);
         const [{ db }] = await b.engine.executeRaw<{ db: string }>('SELECT current_database() AS db');
@@ -719,16 +850,50 @@ for (const engineCase of testBackends().map(beliefEngineCase)) {
           await restored.connect({ database_url: url.toString(), poolSize: 2 });
 
           __setPurgeReplayFaultForTests('chunk_rebuild_fail');
-          let threw: string | null = null;
+          let firstThrew: string | null = null;
+          let secondThrew: string | null = null;
+          let statesAfterFirst: string[] = [];
+          let statesAfterSecond: string[] = [];
+          let sealBeforeRecovery = false;
           try {
-            await replayPurgesCli(restored, ['replay-purges', '--archived-at', archivedAt, '--purge-mirror', purgeMirrorPath(), '--apply']);
-          } catch (error) {
-            threw = (error as { code?: string }).code ?? String(error);
+            try {
+              await replayPurgesCli(restored, ['replay-purges', '--archived-at', archivedAt, '--purge-mirror', purgeMirrorPath(), '--apply']);
+            } catch (error) {
+              firstThrew = (error as { code?: string }).code ?? String(error);
+            }
+            statesAfterFirst = (await readRestorePurgeReplay(restored)).map(x => x.purge_replay);
+            sealBeforeRecovery = (await pageSealState(restored, b.sourceId, slug)).sealed;
+
+            try {
+              await replayPurgesCli(restored, ['replay-purges', '--archived-at', archivedAt, '--purge-mirror', purgeMirrorPath(), '--apply']);
+            } catch (error) {
+              secondThrew = (error as { code?: string }).code ?? String(error);
+            }
+            statesAfterSecond = (await readRestorePurgeReplay(restored)).map(x => x.purge_replay);
           } finally {
             __setPurgeReplayFaultForTests(null);
           }
-          const recorded = await readRestorePurgeReplay(restored);
-          resolve({ threw, recordedStates: recorded.map(x => x.purge_replay) });
+
+          const recovered = await replayPurgesCli(restored, ['replay-purges', '--archived-at', archivedAt, '--purge-mirror', purgeMirrorPath(), '--apply']);
+          const statesAfterRecovery = (await readRestorePurgeReplay(restored)).map(x => x.purge_replay);
+          const sealAfterRecovery = await pageSealState(restored, b.sourceId, slug);
+          const afterRecovery = await countTokenAcrossStores(restored, SECRET_TOKEN);
+          const [remainingSweeps] = await restored.executeRaw<{ n: number }>(
+            'SELECT count(*)::int AS n FROM page_segment_derivation_purges WHERE source_id = $1',
+            [b.sourceId],
+          );
+          resolve({
+            firstThrew,
+            statesAfterFirst,
+            sealBeforeRecovery,
+            secondThrew,
+            statesAfterSecond,
+            recoveredState: recovered.value.state,
+            statesAfterRecovery,
+            sealedAfterRecovery: sealAfterRecovery.sealed && sealAfterRecovery.chunkCount > 0,
+            afterRecovery,
+            remainingSweeps: Number(remainingSweeps?.n ?? 0),
+          });
         } finally {
           await restored.disconnect().catch(() => undefined);
           await admin.unsafe(`DROP DATABASE IF EXISTS ${clone} WITH (FORCE)`);
@@ -736,14 +901,86 @@ for (const engineCase of testBackends().map(beliefEngineCase)) {
         }
       }, { databaseUrl: engineCase.databaseUrl }));
 
-      expect(r).toEqual({ threw: 'purge_replay_incomplete', recordedStates: ['partial'] });
+      expect(r).toEqual({
+        firstThrew: 'purge_replay_incomplete',
+        statesAfterFirst: ['partial'],
+        sealBeforeRecovery: false,
+        secondThrew: 'purge_replay_incomplete',
+        statesAfterSecond: ['partial'],
+        recoveredState: 'complete',
+        statesAfterRecovery: ['complete'],
+        sealedAfterRecovery: true,
+        afterRecovery: zeroCounts(),
+        remainingSweeps: 0,
+      });
     }, 300_000);
 
-    test('skipPending on Postgres: committed carrying requests are redacted while a queued pending request keeps its intent', async () => {
+    test('crash-safety on Postgres: Tx1 commit before rebuild never stamps coverage.restored complete, and retry finishes sealing and stamps complete', async () => {
       const r = await collect<Record<string, unknown>>(resolve => beliefBrain(async b => {
         const slug = 'people/alice-example';
         await b.put(slug, beliefPage({ prose: 'Alice Example is an engineer.' }));
         await rememberOp.handler(b.ctx, { fact: SECRET_CLAIM, entity: slug, provenance: 'chat', request_id: randomUUID() });
+        await rememberOp.handler(b.ctx, { fact: KEPT_CLAIM, entity: slug, provenance: 'chat', request_id: randomUUID() });
+
+        const url = new URL(engineCase.databaseUrl!);
+        const [{ db }] = await b.engine.executeRaw<{ db: string }>('SELECT current_database() AS db');
+        const admin = postgres(engineCase.databaseUrl!, { max: 1, prepare: false });
+        await disposePersistenceConsumer(b.engine);
+        await admin.unsafe(`SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = '${db}' AND pid <> pg_backend_pid()`);
+        const clone = `gbrain_test_12501_cr_${randomUUID().replace(/-/g, '').slice(0, 16)}`;
+        await admin.unsafe(`CREATE DATABASE ${clone} TEMPLATE ${db}`);
+        const archivedAt = new Date().toISOString();
+        const restored = new PostgresEngine();
+        try {
+          await purgeFactByClaim(b, SECRET_CLAIM);
+          url.pathname = `/${clone}`;
+          await restored.connect({ database_url: url.toString(), poolSize: 2 });
+
+          const lines = readPurgeMirror(purgeMirrorPath());
+          await restored.transaction(async tx => {
+            await replayPurgesInRestore(tx, {
+              lines,
+              archivedAt,
+              restoreId: randomUUID(),
+              allTimes: true,
+              deferCoverageRestored: true,
+            });
+          });
+          const recordedAfterCrash = await readRestorePurgeReplay(restored);
+          const sealAfterCrash = await pageSealState(restored, b.sourceId, slug);
+
+          const recovered = await replayPurges(restored, { lines, archivedAt, apply: true });
+          const recordedAfterRecovery = await readRestorePurgeReplay(restored);
+          const sealAfterRecovery = await pageSealState(restored, b.sourceId, slug);
+          resolve({
+            recordedAfterCrash: recordedAfterCrash.length,
+            sealedAfterCrash: sealAfterCrash.sealed,
+            recoveredState: recovered.state,
+            recordedAfterRecovery: recordedAfterRecovery.map(x => x.purge_replay),
+            sealedAfterRecovery: sealAfterRecovery.sealed && sealAfterRecovery.chunkCount > 0,
+          });
+        } finally {
+          await restored.disconnect().catch(() => undefined);
+          await admin.unsafe(`DROP DATABASE IF EXISTS ${clone} WITH (FORCE)`);
+          await admin.end();
+        }
+      }, { databaseUrl: engineCase.databaseUrl }));
+
+      expect(r).toEqual({
+        recordedAfterCrash: 0,
+        sealedAfterCrash: false,
+        recoveredState: 'complete',
+        recordedAfterRecovery: ['complete'],
+        sealedAfterRecovery: true,
+      });
+    }, 300_000);
+
+    test('fail closed on Postgres: carrying queued persistence_requests refuses with purge_blocked_pending_recovery while unrelated pending requests do not block', async () => {
+      const r = await collect<Record<string, unknown>>(resolve => beliefBrain(async b => {
+        const slug = 'people/alice-example';
+        await b.put(slug, beliefPage({ prose: 'Alice Example is an engineer.' }));
+        await rememberOp.handler(b.ctx, { fact: SECRET_CLAIM, entity: slug, provenance: 'chat', request_id: randomUUID() });
+        await rememberOp.handler(b.ctx, { fact: KEPT_CLAIM, entity: slug, provenance: 'chat', request_id: randomUUID() });
 
         const url = new URL(engineCase.databaseUrl!);
         const [{ db }] = await b.engine.executeRaw<{ db: string }>('SELECT current_database() AS db');
@@ -759,34 +996,46 @@ for (const engineCase of testBackends().map(beliefEngineCase)) {
           url.pathname = `/${clone}`;
           await restored.connect({ database_url: url.toString(), poolSize: 2 });
 
-          // Insert a queued pending request carrying the purged claim into the restored clone (simulating a mid-flight dump)
           const [sample] = await restored.executeRaw<{ principal_kind: string; principal_id: string; source_incarnation: string }>(
             'SELECT principal_kind, principal_id, source_incarnation::text AS source_incarnation FROM persistence_requests WHERE source_id = $1 ORDER BY sequence DESC LIMIT 1',
             [b.sourceId],
           );
-          const pendingClientId = randomUUID();
+          const carryingPendingId = randomUUID();
+          const unrelatedPendingId = randomUUID();
           await restored.transaction(async tx => {
             await declarePersistenceProtocol(tx);
             await tx.executeRaw(
               `INSERT INTO persistence_requests (principal_kind, principal_id, request_id, operation, source_id, source_incarnation, slug, state, intent, digest, authority, intent_bytes, terminal_reservation)
-               VALUES ($1, $2, $3::uuid, 'remember', $4, $5::uuid, $6, 'queued', $7::text::jsonb, 'digest-pending-12501', '{}'::jsonb, 64, 0)`,
-              [sample!.principal_kind, sample!.principal_id, pendingClientId, b.sourceId, sample!.source_incarnation, slug, JSON.stringify({ fact: SECRET_CLAIM })],
+               VALUES ($1, $2, $3::uuid, 'remember', $4, $5::uuid, $6, 'queued', $7::text::jsonb, 'digest-carrying-12501', '{}'::jsonb, 64, 0),
+                      ($1, $2, $8::uuid, 'remember', $4, $5::uuid, $6, 'queued', $9::text::jsonb, 'digest-unrelated-12501', '{}'::jsonb, 64, 0)`,
+              [sample!.principal_kind, sample!.principal_id, carryingPendingId, b.sourceId, sample!.source_incarnation, slug, JSON.stringify({ fact: SECRET_CLAIM }), unrelatedPendingId, JSON.stringify({ fact: 'Unrelated benign pending note.' })],
             );
           });
 
+          let blockedCode: string | null = null;
+          try {
+            await replayPurgesCli(restored, ['replay-purges', '--archived-at', archivedAt, '--purge-mirror', purgeMirrorPath(), '--apply']);
+          } catch (error) {
+            blockedCode = (error as { code?: string }).code ?? String(error);
+          }
+          const recordedWhileBlocked = await readRestorePurgeReplay(restored);
+
+          await restored.transaction(async tx => {
+            await declarePersistenceProtocol(tx);
+            await tx.executeRaw("UPDATE persistence_requests SET state = 'cancelled' WHERE request_id = $1::uuid", [carryingPendingId]);
+          });
           const applied = await replayPurgesCli(restored, ['replay-purges', '--archived-at', archivedAt, '--purge-mirror', purgeMirrorPath(), '--apply']);
-          const [committedCarrying] = await restored.executeRaw<{ n: number }>(
-            "SELECT count(*)::int AS n FROM persistence_requests WHERE source_id = $1 AND state = 'committed' AND strpos(lower(COALESCE(intent::text, '')), $2) > 0",
-            [b.sourceId, SECRET_TOKEN],
-          );
-          const [pendingRow] = await restored.executeRaw<{ has_intent: boolean }>(
-            'SELECT intent IS NOT NULL AS has_intent FROM persistence_requests WHERE request_id = $1::uuid',
-            [pendingClientId],
+          const afterApply = await countTokenAcrossStores(restored, SECRET_TOKEN);
+          const [unrelatedRow] = await restored.executeRaw<{ state: string; has_intent: boolean }>(
+            'SELECT state, intent IS NOT NULL AS has_intent FROM persistence_requests WHERE request_id = $1::uuid',
+            [unrelatedPendingId],
           );
           resolve({
-            state: applied.value.state,
-            committedCarrying: Number(committedCarrying?.n ?? 0),
-            pendingKeptIntent: pendingRow?.has_intent === true,
+            blockedCode,
+            recordedWhileBlocked: recordedWhileBlocked.length,
+            appliedState: applied.value.state,
+            afterApply,
+            unrelatedPreserved: unrelatedRow?.state === 'queued' && unrelatedRow?.has_intent === true,
           });
         } finally {
           await restored.disconnect().catch(() => undefined);
@@ -795,7 +1044,13 @@ for (const engineCase of testBackends().map(beliefEngineCase)) {
         }
       }, { databaseUrl: engineCase.databaseUrl }));
 
-      expect(r).toEqual({ state: 'complete', committedCarrying: 0, pendingKeptIntent: true });
+      expect(r).toEqual({
+        blockedCode: 'purge_blocked_pending_recovery',
+        recordedWhileBlocked: 0,
+        appliedState: 'complete',
+        afterApply: zeroCounts(),
+        unrelatedPreserved: true,
+      });
     }, 300_000);
   });
 }
