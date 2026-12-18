@@ -1,0 +1,4 @@
+**Messages typed while Claude Code is working now reach the imported session page and the conversation archive.**
+
+### Fixed
+- When you send a message while Claude Code is still working on a turn, Claude Code adds it to the running turn and records it in the session file as an attachment line (`queued_command`), not as a user line. `gbrain transcripts ingest` and the conversation archive read only user and assistant lines, so these messages were missing from the session page and the day page, while the replies they caused stayed. Both now read a queued message you typed as one of your turns, where it was recorded, with the time you sent it. Task notifications and messages relayed from other sessions, which use the same line, stay out. Re-importing a session file rewrites its page. The archive adds the messages to the days its next pass reads; for older days, run `gbrain transcripts archive backfill --from <day>`.

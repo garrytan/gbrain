@@ -21,6 +21,9 @@
  *     is excluded; absent/unstructured origins stay compatible. Non-text
  *     placeholders and assistant text are retained, not classified by origin.
  *   - type 'summary' entries and system/compact-boundary entries are skipped.
+ *   - import reader only (parseClaudeSessionFile): a message the person sent
+ *     while a turn was running is an attachment line (queued_command,
+ *     commandMode 'prompt'), not a user line; it becomes a user turn.
  *   - malformed lines are counted (skippedLines), never fatal.
  *
  * Path confinement is the CALLER's job (src/commands/hook.ts), via the
@@ -55,7 +58,11 @@ export const SPEC_TARGET: HostSpecTarget = {
     '"compact_boundary"} among others — anything that is not a non-sidechain ' +
     'user/assistant message is skipped, as are root isMeta/isCompactSummary: true. ' +
     'User text with a non-empty string origin.kind other than "human" is excluded; ' +
-    'missing/unstructured origins stay compatible. Unknown fields tolerated elsewhere.',
+    'missing/unstructured origins stay compatible. A message sent while a turn runs is ' +
+    '{type: "attachment", attachment: {type: "queued_command", commandMode: "prompt", ' +
+    'prompt: string|blocks, origin?: {kind}}}, never a user line; the import reader takes it ' +
+    'as a user turn (other commandModes, non-human origins and relayed wrappers stay out). ' +
+    'Unknown fields tolerated elsewhere.',
 };
 
 // ── Byte caps ───────────────────────────────────────────────────────────────
@@ -505,6 +512,42 @@ function hasNonHumanOrigin(e: Record<string, unknown>): boolean {
   return typeof kind === 'string' && kind.length > 0 && kind !== 'human';
 }
 
+/**
+ * A message the person sends while Claude Code is mid-turn is never written as a `user` line: Claude Code absorbs it
+ * into the running turn and records `{type: 'attachment', attachment: {type: 'queued_command', commandMode: 'prompt',
+ * prompt, origin: {kind: 'human'}}}`, stamped with the time it was typed. `prompt` is a string, or content blocks when
+ * the message carried an image. Task notifications and messages relayed from other sessions use the same record with
+ * another commandMode or origin kind, or arrive as a wrapper tag; versions up to 2.1.177 wrote a person's prompt with no
+ * origin. Read by the import reader only (parseClaudeSessionFile); the hook lanes keep their turn shapes.
+ */
+const QUEUED_WRAPPER_RE = /^\s*<(task-notification|cross-session-message)[\s>]/;
+function entryToQueuedPrompt(e: Record<string, unknown>): { text: string; timestamp: string } | null {
+  if (e.type !== 'attachment' || isSkippedTurnEntry(e)) return null;
+  const att = e.attachment;
+  if (typeof att !== 'object' || att === null) return null;
+  const a = att as Record<string, unknown>;
+  if (a.type !== 'queued_command' || a.commandMode !== 'prompt') return null;
+  const kind = typeof a.origin === 'object' && a.origin !== null ? (a.origin as Record<string, unknown>).kind : undefined;
+  if (typeof kind === 'string' && kind.length > 0 && kind !== 'human') return null;
+  let text = '';
+  if (typeof a.prompt === 'string') text = a.prompt;
+  else if (Array.isArray(a.prompt)) {
+    const parts: string[] = [];
+    for (const block of a.prompt) {
+      if (typeof block !== 'object' || block === null) continue;
+      const b = block as Record<string, unknown>;
+      if (b.type === 'text') {
+        if (typeof b.text === 'string' && b.text.trim()) parts.push(b.text);
+      } else parts.push(`[${typeof b.type === 'string' && b.type ? b.type : 'unknown'}]`);
+    }
+    text = parts.join('\n');
+  }
+  text = text.trim();
+  if (!text || QUEUED_WRAPPER_RE.test(text) || RELAYED_SESSION_MESSAGE_RE.test(text)) return null;
+  const timestamp = typeof e.timestamp === 'string' ? e.timestamp : typeof a.timestamp === 'string' ? a.timestamp : '';
+  return { text, timestamp };
+}
+
 /** One transcript line → a turn plus its structural human-prompt origin. */
 function entryToTurn(entry: unknown): { turn: WindowTurn; genuineUser: boolean } | null {
   if (typeof entry !== 'object' || entry === null) return null;
@@ -754,7 +797,14 @@ export function parseClaudeSessionFile(
       turnShapedLines++;
     }
     if (e.type === 'user' && (isSkippedTurnEntry(e) || hasNonHumanOrigin(e))) excludedUserLines++;
-    if (!turn) continue;
+    if (!turn) {
+      // A message sent mid-turn; a record without its own entrypoint leaves the session's verdict to its user lines.
+      const queued = entryToQueuedPrompt(e);
+      if (!queued) continue;
+      if (e.entrypoint !== undefined) userEntrypoints.add(e.entrypoint);
+      turns.push({ role: 'user', ...queued });
+      continue;
+    }
     if (turn.turn.role === 'user') userEntrypoints.add(e.entrypoint);
     const timestamp = typeof e.timestamp === 'string' ? e.timestamp : '';
     turns.push({ role: turn.turn.role, text: turn.turn.text, timestamp });
