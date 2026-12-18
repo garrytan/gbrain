@@ -426,6 +426,8 @@ export interface TakesListOpts extends PageReadPolicy {
   page_slug?: string;       // resolved via JOIN
   holder?: string;
   kind?: TakeKind;
+  /** Leave out `fact` takes, as the scorecard, the calibration curve and the forecast journal do. */
+  excludeFacts?: boolean;
   active?: boolean;         // default true (only active rows)
   resolved?: boolean;       // true = only resolved; false = only unresolved; undefined = both
   /** Per-token MCP allow-list. Server applies AND holder = ANY($takesHoldersAllowList) when set. */

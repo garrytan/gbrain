@@ -7787,6 +7787,7 @@
           "beforeDate?: string | undefined",
           "beforeDateInclusive?: boolean | undefined",
           "eligibility?: ReadEligibility | undefined",
+          "excludeFacts?: boolean | undefined",
           "excludePrivate?: boolean | undefined",
           "holder?: string | undefined",
           "kind?: string | undefined",

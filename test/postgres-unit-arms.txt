@@ -541,6 +541,7 @@ test/git-gap-direction-evidence-d4.test.ts
 test/google-classic-purged-item-8644.test.ts
 test/google-connector-facts-fence-7292.test.ts
 test/google-withdrawn-fence-carry-8645.test.ts
+test/grade-takes-skips-facts.test.ts
 test/grade-takes-window.test.ts
 test/graduation-copy.test.ts
 test/graduation-digest.test.ts

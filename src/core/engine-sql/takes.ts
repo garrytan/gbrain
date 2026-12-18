@@ -313,6 +313,7 @@ export async function listTakes(exec: LegacyUnscopedRead, opts: TakesListOpts = 
         AND (${opts.page_slug ?? null}::text IS NULL OR p.slug   = ${opts.page_slug ?? null}::text)
         AND (${opts.holder ?? null}::text   IS NULL OR t.holder  = ${opts.holder ?? null}::text)
         AND (${opts.kind ?? null}::text     IS NULL OR t.kind    = ${opts.kind ?? null}::text)
+        AND (NOT ${opts.excludeFacts ?? false}::boolean OR t.kind <> 'fact')
         AND (${active}::boolean IS NULL OR t.active = ${active}::boolean)
         AND (
           ${opts.resolved === undefined ? null : opts.resolved}::boolean IS NULL
