@@ -113,6 +113,14 @@ export interface ParseSessionsOpts {
    * read, so an over-budget rollout still imports.
    */
   maxBytes?: number;
+  /** Optional session-id filter so multi-session stores (Hermes SQLite) query one session directly. */
+  sessionId?: string;
+  /** Optional run-scoped Hermes snapshot pool so one archive run snapshots state.db once. */
+  snapshotPool?: import('./hermes-snapshot.ts').HermesSnapshotPool;
+  /** Test seam for tmpdir free-space checks before snapshotting a SQLite store. */
+  statfs?: import('./hermes-snapshot.ts').StatfsFn;
+  /** Optional snapshot temp root override (defaults to os.tmpdir()). */
+  tmpRoot?: string;
 }
 
 export interface TranscriptAdapter {

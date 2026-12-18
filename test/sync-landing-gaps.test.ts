@@ -17,6 +17,8 @@ import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
 import { performManagedSync } from '../src/core/persistence/sync-run.ts';
 import { readSyncStatus } from '../src/core/persistence/sync-status.ts';
 import { readLandingGaps } from '../src/core/persistence/landing-gaps.ts';
+import { withRequestSignal } from '../src/core/request-signal.ts';
+import { StatementDeadlineError, withStatementDeadline } from '../src/core/statement-deadline.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 import { testBackends } from './helpers/test-backends.ts';
 import { withEnv } from './helpers/with-env.ts';
@@ -97,3 +99,99 @@ test('a source with no managed binding is not applicable', () => each(async engi
   finally { await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1'); }
   expect(await readLandingGaps(engine, 'land-classic-example')).toEqual({ status: 'not_applicable', reason: 'no_managed_binding' });
 }), 60_000);
+
+test('refused or timed-out second-stage reads return redacted unknown instead of escaping; active budget, request abort, and capability refusals still propagate', () => each(async engine => {
+  await engine.setConfig('embedding_disabled', 'false');
+  const s = await managedSource(engine);
+  expect((await readLandingGaps(engine, s.id, { afterSeconds: 0 })).status).toBe('ok');
+  const realList = engine.listEmbeddingStateRows.bind(engine);
+  const realExec = engine.executeRaw.bind(engine);
+  try {
+    engine.listEmbeddingStateRows = async () => { throw new Error('permission denied for table embedding_budget'); };
+    const refusedEmb = await readLandingGaps(engine, s.id, { afterSeconds: 0 });
+    expect(refusedEmb).toMatchObject({ status: 'unknown' });
+    if (refusedEmb.status !== 'unknown') throw new Error('unreachable');
+    expect(refusedEmb.reason).toContain('permission denied for table embedding_budget');
+
+    engine.listEmbeddingStateRows = async () => { throw 'password=secret-example host=10.20.30.40 ' + 'x'.repeat(200); };
+    const redacted = await readLandingGaps(engine, s.id, { afterSeconds: 0 });
+    expect(redacted).toMatchObject({ status: 'unknown' });
+    if (redacted.status !== 'unknown') throw new Error('unreachable');
+    expect(redacted.reason).not.toContain('secret-example');
+    expect(redacted.reason).not.toContain('10.20.30.40');
+    expect(redacted.reason.length).toBeLessThanOrEqual('landing measurement could not be read: '.length + 120);
+
+    engine.listEmbeddingStateRows = async () => { throw Object.assign(new Error('canceling statement due to statement timeout'), { code: '57014' }); };
+    const timedOut = await readLandingGaps(engine, s.id, { afterSeconds: 0 });
+    expect(timedOut).toMatchObject({ status: 'unknown' });
+    if (timedOut.status !== 'unknown') throw new Error('unreachable');
+    expect(timedOut.reason).toContain('statement timeout');
+
+    await engine.setConfig('sync.freshness_target_seconds', '0.001');
+    try {
+      const status = await readSyncStatus(engine, s.id, { detail: true });
+      expect(status.landing).toMatchObject({ status: 'unknown' });
+    } finally {
+      await engine.setConfig('sync.freshness_target_seconds', '');
+    }
+
+    engine.listEmbeddingStateRows = realList;
+    engine.executeRaw = ((sql: string, params?: unknown[], opts?: unknown) => {
+      if (sql.includes('FROM pages')) return Promise.reject(new Error('permission denied for table pages'));
+      return realExec(sql, params, opts as never);
+    }) as typeof engine.executeRaw;
+    const refusedPages = await readLandingGaps(engine, s.id, { afterSeconds: 0 });
+    expect(refusedPages).toMatchObject({ status: 'unknown' });
+    if (refusedPages.status !== 'unknown') throw new Error('unreachable');
+    expect(refusedPages.reason).toContain('permission denied for table pages');
+
+    engine.executeRaw = ((sql: string, params?: unknown[], opts?: unknown) => {
+      if (sql.includes('FROM pages')) return Promise.reject(Object.assign(new Error('raw sql unsupported'), { code: 'engine_capability_missing' }));
+      return realExec(sql, params, opts as never);
+    }) as typeof engine.executeRaw;
+    await expect(readLandingGaps(engine, s.id, { afterSeconds: 0 })).rejects.toMatchObject({ code: 'engine_capability_missing' });
+
+    engine.executeRaw = realExec;
+    engine.listEmbeddingStateRows = async () => { throw new StatementDeadlineError(1); };
+    await expect(readLandingGaps(engine, s.id, { afterSeconds: 0 })).rejects.toThrow(StatementDeadlineError);
+
+    engine.listEmbeddingStateRows = async () => { throw Object.assign(new Error('canceling statement due to statement timeout'), { code: '57014' }); };
+    await expect(withStatementDeadline({ startedAt: Date.now() - 1000, deadlineAt: Date.now() - 1, expired: true }, () => readLandingGaps(engine, s.id, { afterSeconds: 0 }))).rejects.toMatchObject({ code: '57014' });
+
+    const ac = new AbortController();
+    ac.abort(Object.assign(new Error('The operation was aborted.'), { name: 'AbortError' }));
+    engine.listEmbeddingStateRows = async () => { throw Object.assign(new Error('The operation was aborted.'), { name: 'AbortError' }); };
+    await expect(withRequestSignal(ac.signal, () => readLandingGaps(engine, s.id, { afterSeconds: 0 }))).rejects.toMatchObject({ name: 'AbortError' });
+
+    engine.listEmbeddingStateRows = realList;
+    engine.executeRaw = ((sql: string, params?: unknown[], opts?: unknown) => {
+      if (sql.includes('FROM persistence_source_bindings')) return Promise.reject(new Error('permission denied for table persistence_source_bindings'));
+      return realExec(sql, params, opts as never);
+    }) as typeof engine.executeRaw;
+    const refusedBinding = await readLandingGaps(engine, s.id, { afterSeconds: 0 });
+    expect(refusedBinding).toMatchObject({ status: 'unknown' });
+    if (refusedBinding.status !== 'unknown') throw new Error('unreachable');
+    expect(refusedBinding.reason).toContain('permission denied for table persistence_source_bindings');
+
+    engine.executeRaw = ((sql: string, params?: unknown[], opts?: unknown) => {
+      if (sql.includes('FROM persistence_source_bindings')) return Promise.reject(Object.assign(new Error('relation "persistence_source_bindings" does not exist'), { code: '42P01' }));
+      return realExec(sql, params, opts as never);
+    }) as typeof engine.executeRaw;
+    expect(await readLandingGaps(engine, s.id, { afterSeconds: 0 })).toEqual({ status: 'not_applicable', reason: 'no_managed_binding' });
+
+    engine.executeRaw = ((sql: string, params?: unknown[], opts?: unknown) => {
+      if (sql.includes('FROM persistence_requests')) return Promise.reject(new Error('connect failed password=secret-example host=10.20.30.40'));
+      return realExec(sql, params, opts as never);
+    }) as typeof engine.executeRaw;
+    const refusedReceipt = await readLandingGaps(engine, s.id, { afterSeconds: 0 });
+    expect(refusedReceipt).toMatchObject({ status: 'unknown' });
+    if (refusedReceipt.status !== 'unknown') throw new Error('unreachable');
+    expect(refusedReceipt.reason).not.toContain('secret-example');
+    expect(refusedReceipt.reason).not.toContain('10.20.30.40');
+    await expect(withRequestSignal(ac.signal, () => readLandingGaps(engine, s.id, { afterSeconds: 0 }))).rejects.toThrow();
+  } finally {
+    engine.listEmbeddingStateRows = realList;
+    engine.executeRaw = realExec;
+  }
+  expect((await readLandingGaps(engine, s.id, { afterSeconds: 0 })).status).toBe('ok');
+}), 240_000);

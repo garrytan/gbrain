@@ -18,11 +18,8 @@
  * the runtime backstop.
  */
 
-import { copyFileSync, existsSync, mkdtempSync, rmSync, statSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { basename, join } from 'node:path';
-import { Database } from 'bun:sqlite';
 import { classifyItemFailure } from '../item-failure.ts';
+import { openHermesSnapshot } from './hermes-snapshot.ts';
 import type { HostSpecTarget } from '../bootstrap/host-specs.ts';
 import { archiveMessageId } from './archive-message-id.ts';
 import { addScanOnlyTurn, setScanOnlyTurns, type ScanOnlyTurns } from './render.ts';
@@ -244,84 +241,37 @@ export const hermesAdapter: TranscriptAdapter = {
 
   async *parse(path: string, opts: ParseSessionsOpts = {}): AsyncGenerator<ParsedSession, FileDiagnostics> {
     const cap = opts.maxBytes ?? HERMES_DB_HARD_CAP;
-    const size = statSync(path).size;
-    // The cap bounds the TOTAL store (db + sidecars) — a runaway WAL can
-    // dwarf the main file, and only capping the db would let the snapshot
-    // blow through temp storage while advertising a 512MB bound.
-    let totalBytes = size;
-    for (const suffix of ['-wal', '-shm']) {
-      if (existsSync(path + suffix)) totalBytes += statSync(path + suffix).size;
-    }
-    if (totalBytes > cap) {
-      throw new Error(
-        `hermes store too large for import: ${totalBytes} bytes incl. sidecars (cap ${cap})`,
-      );
-    }
-
-    // A store with both WAL sidecars may have a live writer: VACUUM INTO runs
-    // inside one read transaction, so the snapshot holds exactly one committed
-    // state (WAL frames included) even while it commits and checkpoints. A
-    // store at rest, or one the read-only open cannot use (an unwritable
-    // directory), is copied instead, so nothing is ever created beside it.
-    // Any other failure, a busy writer included, surfaces: copying a store
-    // mid-transaction is the torn read the snapshot exists to prevent.
-    const tmp = mkdtempSync(join(tmpdir(), 'gbrain-hermes-'));
-    const copyPath = join(tmp, basename(path));
+    const snapOpts = { cap, statfs: opts.statfs, tmpRoot: opts.tmpRoot };
+    const { handle, owned } = opts.snapshotPool
+      ? opts.snapshotPool.acquire(path, snapOpts)
+      : { handle: openHermesSnapshot(path, snapOpts), owned: true };
+    const { db, mainSize: size } = handle;
     let sessions = 0;
     let skippedLines = 0;
     let filteredSyntheticRows = 0;
     let unexplainedEmptyRows = 0;
     let partialError: string | undefined;
     try {
-      let vacuumed = false;
-      if (existsSync(path + '-wal') && existsSync(path + '-shm')) {
-        try {
-          const source = new Database(path, { readonly: true });
-          try {
-            source.exec('PRAGMA busy_timeout = 5000');
-            source.query('VACUUM INTO ?').run(copyPath);
-            vacuumed = true;
-          } finally {
-            source.close();
-          }
-        } catch (err) {
-          rmSync(copyPath, { force: true });
-          const code = (err as { code?: unknown }).code;
-          if (typeof code !== 'string' || !(code.startsWith('SQLITE_READONLY') || code === 'SQLITE_CANTOPEN')) throw err;
-        }
-      }
-      if (!vacuumed) {
-        copyFileSync(path, copyPath);
-        for (const suffix of ['-wal', '-shm']) {
-          if (existsSync(path + suffix)) copyFileSync(path + suffix, copyPath + suffix);
-        }
-      }
-
-      const db = new Database(copyPath, { readonly: true });
+      let sessionRows: SessionRow[];
       try {
-        let sessionRows: SessionRow[];
-        try {
-          sessionRows = db
-            .query<SessionRow, []>(
-              'SELECT id, title, display_name, started_at, cwd, model, source ' +
-                'FROM sessions ORDER BY started_at',
-            )
-            .all();
-        } catch (err) {
-          // Missing/renamed tables = host schema drift, not a crash.
-          return {
-            bytesRead: size,
-            skippedLines: 0,
-            truncated: false,
-            sessions: 0,
-            zeroSessionsReason: `schema mismatch reading sessions table: ${String(err)}`,
-          };
-        }
+        const sessionSql = opts.sessionId !== undefined
+          ? 'SELECT id, title, display_name, started_at, cwd, model, source FROM sessions WHERE id = ?'
+          : 'SELECT id, title, display_name, started_at, cwd, model, source FROM sessions ORDER BY started_at';
+        sessionRows = db.query<SessionRow, string[]>(sessionSql).all(...(opts.sessionId !== undefined ? [opts.sessionId] : []));
+      } catch (err) {
+        // Missing/renamed tables = host schema drift, not a crash.
+        return {
+          bytesRead: size,
+          skippedLines: 0,
+          truncated: false,
+          sessions: 0,
+          zeroSessionsReason: `schema mismatch reading sessions table: ${String(err)}`,
+        };
+      }
 
+      if (sessionRows.length > 0) {
         // Older stores may lack tool columns or display_kind; select them only when present.
-        const columns = new Set(db.query<{ name: string }, []>('PRAGMA table_info(messages)').all().map(c => c.name));
-        const toolColumns = columns.has('tool_name') && columns.has('tool_call_id');
-        const displayKindExpr = columns.has('display_kind') ? 'display_kind' : 'NULL AS display_kind';
+        const { toolColumns, displayKindExpr } = handle.getMessagesSchema();
         const msgQuery = db.query<MessageRow, [string]>(
           toolColumns
             ? `SELECT role, content, timestamp, tool_call_id, ${displayKindExpr} FROM messages WHERE session_id = ? ` +
@@ -415,11 +365,9 @@ export const hermesAdapter: TranscriptAdapter = {
             yield built;
           }
         }
-      } finally {
-        db.close();
       }
     } finally {
-      rmSync(tmp, { recursive: true, force: true });
+      if (owned) handle.close();
     }
 
     const expectedEmpty =
