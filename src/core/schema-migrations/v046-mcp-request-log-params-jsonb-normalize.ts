@@ -21,12 +21,29 @@ export const v046: Migration = {
   // `params #>> '{}'` extracts the underlying string at the top level,
   // then ::jsonb re-parses it as JSON. The `WHERE` filter guards against
   // running on already-object rows AND limits the unwrap to strings that
-  // start with `{` (object-shaped) so a malformed legacy string can't
-  // abort the migration.
+  // start with `{` (object-shaped).
+  //
+  // #11991: the filter still admits strings the cast rejects (malformed text,
+  // 22P02, or a \u0000 escape, 22P05), and one of them rolled the whole UPDATE
+  // back, stopping the upgrade here. When the single UPDATE raises a data
+  // exception, the rows are converted one at a time and each unconvertible
+  // string is left as it is (the rule gbrain_try_jsonb, v263, applies later).
   sql: `
-      UPDATE mcp_request_log
-        SET params = (params #>> '{}')::jsonb
-        WHERE jsonb_typeof(params) = 'string'
-          AND params #>> '{}' LIKE '{%';
+      DO $v046$
+      DECLARE r record;
+      BEGIN
+        UPDATE mcp_request_log
+          SET params = (params #>> '{}')::jsonb
+          WHERE jsonb_typeof(params) = 'string'
+            AND params #>> '{}' LIKE '{%';
+      EXCEPTION WHEN data_exception THEN
+        FOR r IN SELECT id FROM mcp_request_log WHERE jsonb_typeof(params) = 'string' AND params #>> '{}' LIKE '{%' LOOP
+          BEGIN
+            UPDATE mcp_request_log SET params = (params #>> '{}')::jsonb WHERE id = r.id;
+          EXCEPTION WHEN data_exception THEN
+            NULL;
+          END;
+        END LOOP;
+      END $v046$;
     `,
 };
