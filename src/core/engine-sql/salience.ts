@@ -365,8 +365,14 @@ export async function findAnomalies(exec: LegacyUnscopedRead, opts: AnomaliesOpt
     // Boundaries: today's window is [since, since+1day); baseline is [since-lookback, since).
     const sinceIso = (opts.since ?? new Date().toISOString().slice(0, 10)); // YYYY-MM-DD
     const sinceDate = new Date(sinceIso + 'T00:00:00Z');
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(sinceIso) || Number.isNaN(sinceDate.getTime()) || sinceDate.toISOString().slice(0, 10) !== sinceIso) {
+      throw new RangeError('Invalid Date');
+    }
     const sinceEnd = new Date(sinceDate.getTime() + 86400000);
     const baselineStart = new Date(sinceDate.getTime() - lookbackDays * 86400000);
+    const sinceStartIso = sinceDate.toISOString();
+    const sinceEndIso = sinceEnd.toISOString();
+    const baselineStartIso = baselineStart.toISOString();
 
     // Source scope (array wins over scalar). Applied to the baseline AND today
     // windows so the anomaly math stays self-consistent. Parity with
@@ -384,24 +390,24 @@ export async function findAnomalies(exec: LegacyUnscopedRead, opts: AnomaliesOpt
     const tagBaseline = (await exec.run(sqlFragment`
       WITH days AS (
         SELECT day::date FROM generate_series(
-          ${baselineStart.toISOString()}::date,
-          ${sinceDate.toISOString()}::date - 1,
+          ${baselineStartIso}::date::timestamp,
+          (${sinceStartIso}::date - 1)::timestamp,
           '1 day'::interval
         ) AS day
       ),
       cohort_keys AS (
         SELECT DISTINCT t.tag FROM tags t JOIN pages p ON p.id = t.page_id
-         WHERE p.updated_at >= ${baselineStart.toISOString()}::timestamptz
-           AND p.updated_at <  ${sinceDate.toISOString()}::timestamptz
+         WHERE p.updated_at >= ${baselineStartIso}::timestamptz
+           AND p.updated_at <  ${sinceStartIso}::timestamptz
            ${sourceCondition} ${readCondition}
       ),
       touched AS (
         SELECT t.tag,
-               date_trunc('day', p.updated_at)::date AS day,
+               (p.updated_at AT TIME ZONE 'UTC')::date AS day,
                COUNT(DISTINCT p.id) AS cnt
           FROM tags t JOIN pages p ON p.id = t.page_id
-         WHERE p.updated_at >= ${baselineStart.toISOString()}::timestamptz
-           AND p.updated_at <  ${sinceDate.toISOString()}::timestamptz
+         WHERE p.updated_at >= ${baselineStartIso}::timestamptz
+           AND p.updated_at <  ${sinceStartIso}::timestamptz
            ${sourceCondition} ${readCondition}
          GROUP BY 1, 2
       )
@@ -413,24 +419,24 @@ export async function findAnomalies(exec: LegacyUnscopedRead, opts: AnomaliesOpt
     const typeBaseline = (await exec.run(sqlFragment`
       WITH days AS (
         SELECT day::date FROM generate_series(
-          ${baselineStart.toISOString()}::date,
-          ${sinceDate.toISOString()}::date - 1,
+          ${baselineStartIso}::date::timestamp,
+          (${sinceStartIso}::date - 1)::timestamp,
           '1 day'::interval
         ) AS day
       ),
       cohort_keys AS (
         SELECT DISTINCT p.type FROM pages p
-         WHERE p.updated_at >= ${baselineStart.toISOString()}::timestamptz
-           AND p.updated_at <  ${sinceDate.toISOString()}::timestamptz
+         WHERE p.updated_at >= ${baselineStartIso}::timestamptz
+           AND p.updated_at <  ${sinceStartIso}::timestamptz
            ${sourceCondition} ${readCondition}
       ),
       touched AS (
         SELECT p.type,
-               date_trunc('day', p.updated_at)::date AS day,
+               (p.updated_at AT TIME ZONE 'UTC')::date AS day,
                COUNT(DISTINCT p.id) AS cnt
           FROM pages p
-         WHERE p.updated_at >= ${baselineStart.toISOString()}::timestamptz
-           AND p.updated_at <  ${sinceDate.toISOString()}::timestamptz
+         WHERE p.updated_at >= ${baselineStartIso}::timestamptz
+           AND p.updated_at <  ${sinceStartIso}::timestamptz
            ${sourceCondition} ${readCondition}
          GROUP BY 1, 2
       )
@@ -445,8 +451,8 @@ export async function findAnomalies(exec: LegacyUnscopedRead, opts: AnomaliesOpt
              COUNT(DISTINCT p.id)::int AS count,
              array_agg(DISTINCT p.slug) AS slugs
         FROM tags t JOIN pages p ON p.id = t.page_id
-       WHERE p.updated_at >= ${sinceIso}::timestamptz
-         AND p.updated_at <  ${sinceEnd.toISOString()}::timestamptz
+       WHERE p.updated_at >= ${sinceStartIso}::timestamptz
+         AND p.updated_at <  ${sinceEndIso}::timestamptz
          ${sourceCondition} ${readCondition}
        GROUP BY 1
     `)).rows;
@@ -455,8 +461,8 @@ export async function findAnomalies(exec: LegacyUnscopedRead, opts: AnomaliesOpt
              COUNT(DISTINCT p.id)::int AS count,
              array_agg(DISTINCT p.slug) AS slugs
         FROM pages p
-       WHERE p.updated_at >= ${sinceIso}::timestamptz
-         AND p.updated_at <  ${sinceEnd.toISOString()}::timestamptz
+       WHERE p.updated_at >= ${sinceStartIso}::timestamptz
+         AND p.updated_at <  ${sinceEndIso}::timestamptz
          ${sourceCondition} ${readCondition}
        GROUP BY 1
     `)).rows;
