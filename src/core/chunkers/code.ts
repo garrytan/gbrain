@@ -154,8 +154,10 @@ export const CHUNKER_VERSION = 8;
  * typescript/tsx/javascript/python/ruby 1 (#5001): top-level call statements become `__module__` chunks (code-module-chunks.ts).
  * typescript/tsx/javascript/python/ruby 2 (#5001): so do top-level `if`/`for`/`try` blocks and anonymous definitions holding a call.
  * elixir 1 (#7080): modules and def/defp functions get their own named chunks and call edges (code-elixir.ts).
+ * c/cpp 1: functions, prototypes and globals are named from their declarator (`make_node`, not the `Node` they return), so
+ * they get their own named chunks instead of folding into anonymous `merged` runs.
  */
-export const GRAMMAR_REVISIONS: Partial<Record<SupportedCodeLanguage, number>> = { lua: 1, typescript: 2, tsx: 2, javascript: 2, python: 2, ruby: 2, elixir: 1 };
+export const GRAMMAR_REVISIONS: Partial<Record<SupportedCodeLanguage, number>> = { lua: 1, typescript: 2, tsx: 2, javascript: 2, python: 2, ruby: 2, elixir: 1, c: 1, cpp: 1 };
 /** The `sources.chunker_version` gate value: a change forces the next sync to walk every file (hash compare, no re-import of unchanged hashes). */
 export const chunkerStamp = (): string => [String(CHUNKER_VERSION), ...Object.entries(GRAMMAR_REVISIONS).map(([lang, rev]) => `${lang}=${rev}`)].join(';');
 
@@ -1459,6 +1461,18 @@ function splitLargeNode(node: any, source: string, chunkTarget: number): SplitRa
   return ranges;
 }
 
+/** Names a C/C++ declarator chain ends in; a qualified name (`Ledger::post_entry`) gives its last part. */
+const DECLARED_NAME_TYPES = new Set(['identifier', 'field_identifier', 'destructor_name', 'operator_name']);
+
+/** The name a C/C++ declarator chain declares, following each `declarator` (or a qualified name's `name`) field; null when it ends elsewhere. */
+function declaratorName(node: any): string | null {
+  for (let current = node; current; ) {
+    if (DECLARED_NAME_TYPES.has(current.type)) return current.text;
+    current = current.type === 'qualified_identifier' ? current.childForFieldName('name') : current.childForFieldName('declarator');
+  }
+  return null;
+}
+
 function extractSymbolName(node: any): string | null {
   // SQL (DerekStride): the chunk node is `statement` wrapping a single inner
   // child whose type is the actual statement kind. Dive in to find the target
@@ -1473,6 +1487,23 @@ function extractSymbolName(node: any): string | null {
 
   const directName = node.childForFieldName('name');
   if (directName?.text?.trim()) return sanitize(directName.text);
+
+  // C/C++: a function or variable names itself in its declarator chain (`Node *make_node(int v)`: pointer_declarator >
+  // function_declarator > identifier). The type before it is no name, though the identifier loop below would take it
+  // (`Node`, `std::string`), or find none (`int`, `unsigned long`).
+  const declarator = node.childForFieldName('declarator');
+  if (declarator) {
+    const declared = declaratorName(declarator);
+    if (declared) return sanitize(declared);
+  }
+  // C++: `template <…>` wraps the definition it templates, whose name it takes.
+  if (node.type === 'template_declaration') {
+    for (const child of node.namedChildren) {
+      if (child.type === 'template_parameter_list') continue;
+      const templated = extractSymbolName(child);
+      if (templated) return templated;
+    }
+  }
 
   const declaration = node.childForFieldName('declaration');
   if (declaration) {
