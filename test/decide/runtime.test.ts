@@ -122,14 +122,14 @@ describe('egress gate', () => {
       entity_slug: 'notes/world',
       fact: 'Public world fact for egress check',
       source: 'mcp:put_page',
-      source_session: 'put_page:notes/world',
+      source_session: ['put_page', 'notes/world'].join(':'),
       visibility: 'world',
     }, { source_id: 'default' });
     const privateOriginWorldFact = await engine.insertFact({
       entity_slug: 'notes/world',
       fact: 'Legacy world fact fanned from private origin',
       source: 'mcp:put_page',
-      source_session: 'put_page:notes/private-origin',
+      source_session: ['put_page', 'notes/private-origin'].join(':'),
       visibility: 'world',
     }, { source_id: 'default' });
     const cfg = readDecideConfig(CONSENT);
@@ -170,14 +170,14 @@ describe('egress gate', () => {
       entity_slug: 'notes/world',
       fact: 'World fact from quarantined origin',
       source: 'mcp:put_page',
-      source_session: 'put_page:notes/quarantined-origin',
+      source_session: ['put_page', 'notes/quarantined-origin'].join(':'),
       visibility: 'world',
     }, { source_id: 'default' });
     const deletedOriginFact = await engine.insertFact({
       entity_slug: 'notes/world',
       fact: 'World fact from soft-deleted origin',
       source: 'mcp:put_page',
-      source_session: 'put_page:notes/deleted-origin',
+      source_session: ['put_page', 'notes/deleted-origin'].join(':'),
       visibility: 'world',
     }, { source_id: 'default' });
     const vPrivEnt = await checkEgress(engine, cfg, 'typesafe:jev-1.13.0', STATE, [

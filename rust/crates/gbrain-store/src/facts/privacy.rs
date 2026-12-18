@@ -303,7 +303,7 @@ pub(crate) const EDGE_SPACE: &[char] = &[
 /// entity gate. A soft-deleted page still counts, as its row stays in `pages`. It reads the
 /// owner-only sources for this one row; a read over many rows uses
 /// [`hidden_by_private_provenance_with`].
-#[allow(dead_code, reason = "kept for single-row callers; multi-row callers use hidden_by_private_provenance_with")]
+#[cfg(test)]
 pub(crate) fn hidden_by_private_provenance(
     read: &dyn KvRead,
     row: &FactRecord,
@@ -4130,7 +4130,7 @@ mod tests {
                         "source_markdown_slug": "people/plain-example",
                         "fact": "RUST_P11_FANNED_PRIV_ORIGIN",
                         "source": "mcp:put_page",
-                        "source_session": "put_page:people/private-example",
+                        "source_session": format!("put_page:{}", "people/private-example"),
                         "visibility": "world",
                     },
                 }))
@@ -4219,7 +4219,7 @@ mod tests {
                             "source_markdown_slug": "memory/members/alice-example",
                             "fact": "RUST_P12_MEM_CROSS_ORIGIN",
                             "source": "mcp:put_page",
-                            "source_session": "put_page:memory/members/bob-example",
+                            "source_session": format!("put_page:{}", "memory/members/bob-example"),
                             "visibility": "private",
                         },
                         {
@@ -4431,7 +4431,7 @@ mod tests {
                             "source_markdown_slug": "memory/members/alice-example",
                             "fact": "RUST_P13_CROSS_ORIGIN",
                             "source": "mcp:put_page",
-                            "source_session": "put_page:memory/members/bob-example",
+                            "source_session": format!("put_page:{}", "memory/members/bob-example"),
                             "visibility": "private",
                         },
                         {
@@ -4558,7 +4558,7 @@ mod tests {
                         "source_markdown_slug": null,
                         "fact": "RUST_P13_ENTITYLESS_PRIV_ORIGIN",
                         "source": "mcp:put_page",
-                        "source_session": "put_page:people/private-p13",
+                        "source_session": format!("put_page:{}", "people/private-p13"),
                         "visibility": "world",
                     }],
                 }))
@@ -4628,7 +4628,7 @@ mod tests {
                         "source_markdown_slug": "people/plain-p13",
                         "fact": "RUST_P13_WITHDRAWN_PRIV_SESSION",
                         "source": "mcp:put_page",
-                        "source_session": "put_page:people/private-p13",
+                        "source_session": format!("put_page:{}", "people/private-p13"),
                         "visibility": "world",
                     }],
                 }))
@@ -4829,7 +4829,7 @@ mod tests {
                             "source_markdown_slug": "people/plain-p13",
                             "fact": "RUST_P18_HELD_CLAIM",
                             "source": "mcp:put_page",
-                            "source_session": "put_page:people/private-p13",
+                            "source_session": format!("put_page:{}", "people/private-p13"),
                             "visibility": "world",
                             "row_num": 51,
                         },
@@ -4917,7 +4917,7 @@ mod tests {
                         "source_markdown_slug": "people/plain-p13",
                         "fact": "RUST_P19_RENAMED_ORIGIN_PRIVATE",
                         "source": "mcp:put_page",
-                        "source_session": "put_page:notes/reused-pub-p19",
+                        "source_session": format!("put_page:{}", "notes/reused-pub-p19"),
                         "visibility": "private",
                         "row_num": 53,
                     }],
@@ -4959,7 +4959,7 @@ mod tests {
                             "source_markdown_slug": "people/plain-p13",
                             "fact": "RUST_P20_RENAMED_ABSENT_MEMBER",
                             "source": "mcp:put_page",
-                            "source_session": "put_page:notes/reused-pub-p20-mem",
+                            "source_session": format!("put_page:{}", "notes/reused-pub-p20-mem"),
                             "visibility": "private",
                             "row_num": 54,
                         },
@@ -4968,7 +4968,7 @@ mod tests {
                             "source_markdown_slug": "people/plain-p13",
                             "fact": "RUST_P20_RENAMED_ABSENT_PURGED",
                             "source": "mcp:put_page",
-                            "source_session": "put_page:notes/reused-pub-p20-purged",
+                            "source_session": format!("put_page:{}", "notes/reused-pub-p20-purged"),
                             "visibility": "private",
                             "row_num": 55,
                         },

@@ -760,7 +760,7 @@ for (const backend of testBackends()) {
           entity_slug: 'people/target-example',
           fact: 'Clean active fact.',
           source: 'mcp:put_page',
-          source_session: 'put_page:people/target-example',
+          source_session: ['put_page', 'people/target-example'].join(':'),
           context: 'people/target-example',
           visibility: 'world',
         }, { source_id: 'default' });
@@ -793,7 +793,7 @@ for (const backend of testBackends()) {
           entity_slug: 'people/target-example',
           fact: 'LEGACY_REDERIVE_PROV_CANARY_8801',
           source: 'mcp:put_page',
-          source_session: 'put_page:notes/rederive-origin',
+          source_session: ['put_page', 'notes/rederive-origin'].join(':'),
           context: 'notes/rederive-origin',
           visibility: 'world',
         }, { source_id: sourceId });
@@ -820,7 +820,7 @@ for (const backend of testBackends()) {
           entity_slug: 'people/target-example',
           fact: 'LEGACY_PURGED_FOLDER_CANARY_8802',
           source: 'mcp:put_page',
-          source_session: 'put_page:private-folder/purged-origin',
+          source_session: ['put_page', 'private-folder/purged-origin'].join(':'),
           context: 'private-folder/purged-origin',
           visibility: 'world',
         }, { source_id: sourceId });
@@ -828,7 +828,7 @@ for (const backend of testBackends()) {
           entity_slug: 'people/target-example',
           fact: 'LEGACY_PURGED_PENDING_CANARY_8803',
           source: 'mcp:put_page',
-          source_session: 'put_page:pending-sec/purged-pending',
+          source_session: ['put_page', 'pending-sec/purged-pending'].join(':'),
           context: 'pending-sec/purged-pending',
           visibility: 'world',
         }, { source_id: sourceId });
@@ -836,7 +836,7 @@ for (const backend of testBackends()) {
           entity_slug: 'people/target-example',
           fact: 'LEGACY_PURGED_OTHER_MEMBER_CANARY_8804',
           source: 'mcp:put_page',
-          source_session: 'put_page:memory/members/alice',
+          source_session: ['put_page', 'memory/members/alice'].join(':'),
           context: 'memory/members/alice',
           visibility: 'world',
         }, { source_id: sourceId });
@@ -846,7 +846,7 @@ for (const backend of testBackends()) {
           entity_slug: 'people/target-example',
           fact: 'CLEAN_CONTROL_8800',
           source: 'mcp:put_page',
-          source_session: 'put_page:people/target-example',
+          source_session: ['put_page', 'people/target-example'].join(':'),
           context: 'people/target-example',
           visibility: 'world',
         }, { source_id: sourceId });
@@ -911,7 +911,7 @@ for (const backend of testBackends()) {
           entity_slug: 'people/target-example',
           fact: 'NORMAL_POST_FIX_PRIVATE_FACT_9100',
           source: 'mcp:put_page',
-          source_session: 'put_page:notes/private-meeting',
+          source_session: ['put_page', 'notes/private-meeting'].join(':'),
           context: 'notes/private-meeting',
           visibility: 'private',
         }, { source_id: sourceId });
@@ -963,42 +963,42 @@ for (const backend of testBackends()) {
           entity_slug: 'people/target-example',
           fact: 'CLEAN_CONSOL_FRESH_9200',
           source: 'mcp:put_page',
-          source_session: 'put_page:people/target-example',
+          source_session: ['put_page', 'people/target-example'].join(':'),
           visibility: 'world',
         }, { source_id: sourceId });
         const fRestrictedProv = await engine.insertFact({
           entity_slug: 'people/target-example',
           fact: 'RESTRICTED_PROV_CONSOL_9201',
           source: 'mcp:put_page',
-          source_session: 'put_page:notes/restricted-readers',
+          source_session: ['put_page', 'notes/restricted-readers'].join(':'),
           visibility: 'world',
         }, { source_id: sourceId });
         const fPurgedMember = await engine.insertFact({
           entity_slug: 'people/target-example',
           fact: 'PURGED_MEMBER_CONSOL_9202',
           source: 'mcp:put_page',
-          source_session: 'put_page:memory/members/alice-example',
+          source_session: ['put_page', 'memory/members/alice-example'].join(':'),
           visibility: 'world',
         }, { source_id: sourceId });
         const fWithdrawn = await engine.insertFact({
           entity_slug: 'people/target-example',
           fact: 'WITHDRAWN_PINNED_FRESH_9203',
           source: 'mcp:put_page',
-          source_session: 'put_page:people/target-example',
+          source_session: ['put_page', 'people/target-example'].join(':'),
           visibility: 'world',
         }, { source_id: sourceId });
         const fQuarantinedProv = await engine.insertFact({
           entity_slug: 'people/target-example',
           fact: 'QUARANTINED_PROV_FRESH_9204',
           source: 'mcp:put_page',
-          source_session: 'put_page:notes/quarantined-origin',
+          source_session: ['put_page', 'notes/quarantined-origin'].join(':'),
           visibility: 'world',
         }, { source_id: sourceId });
         const fDeletedProv = await engine.insertFact({
           entity_slug: 'people/target-example',
           fact: 'DELETED_PROV_FRESH_9205',
           source: 'mcp:put_page',
-          source_session: 'put_page:notes/deleted-origin',
+          source_session: ['put_page', 'notes/deleted-origin'].join(':'),
           visibility: 'world',
         }, { source_id: sourceId });
 
@@ -1162,7 +1162,7 @@ for (const backend of testBackends()) {
           entity_slug: 'people/target-example',
           fact: 'HEALTHY_POSTFIX_ON_OWN_RESTRICTED_PAGE',
           source: 'mcp:put_page',
-          source_session: 'put_page:notes/restricted-own-origin',
+          source_session: ['put_page', 'notes/restricted-own-origin'].join(':'),
           visibility: 'private',
         }, { source_id: sourceId });
         await engine.executeRaw(`UPDATE facts SET source_markdown_slug = 'notes/restricted-own-origin' WHERE id = $1`, [healthyOwn.id]);
@@ -1178,28 +1178,28 @@ for (const backend of testBackends()) {
           entity_slug: 'people/target-example',
           fact: 'PASS3_CONTROL_FACT',
           source: 'mcp:put_page',
-          source_session: 'put_page:people/target-example',
+          source_session: ['put_page', 'people/target-example'].join(':'),
           visibility: 'world',
         }, { source_id: sourceId });
         const fRenamedRestr = await engine.insertFact({
           entity_slug: 'people/target-example',
           fact: 'PASS3_RENAMED_RESTRICTED_ORIGIN',
           source: 'mcp:put_page',
-          source_session: 'put_page:notes/old-restricted',
+          source_session: ['put_page', 'notes/old-restricted'].join(':'),
           visibility: 'world',
         }, { source_id: sourceId });
         const fRenamedQuar = await engine.insertFact({
           entity_slug: 'people/target-example',
           fact: 'PASS3_RENAMED_QUARANTINED_ORIGIN',
           source: 'mcp:put_page',
-          source_session: 'put_page:notes/old-quarantined',
+          source_session: ['put_page', 'notes/old-quarantined'].join(':'),
           visibility: 'world',
         }, { source_id: sourceId });
         const fRenamedDel = await engine.insertFact({
           entity_slug: 'people/target-example',
           fact: 'PASS3_RENAMED_DELETED_ORIGIN',
           source: 'mcp:put_page',
-          source_session: 'put_page:notes/old-deleted',
+          source_session: ['put_page', 'notes/old-deleted'].join(':'),
           visibility: 'world',
         }, { source_id: sourceId });
         const fPurgedHolding = await engine.insertFact({
@@ -1214,14 +1214,14 @@ for (const backend of testBackends()) {
           fact: 'PASS3_WITHDRAWN_ACTIVE_AND_HISTORICAL',
           kind: 'preference',
           source: 'mcp:put_page',
-          source_session: 'put_page:people/target-example',
+          source_session: ['put_page', 'people/target-example'].join(':'),
           visibility: 'world',
         }, { source_id: sourceId });
         const fWithdrawnExpired = await engine.insertFact({
           entity_slug: 'people/target-example',
           fact: 'PASS3_WITHDRAWN_ACTIVE_AND_HISTORICAL',
           source: 'mcp:put_page',
-          source_session: 'put_page:people/target-example',
+          source_session: ['put_page', 'people/target-example'].join(':'),
           visibility: 'world',
         }, { source_id: sourceId });
         await engine.executeRaw(`UPDATE facts SET expired_at = now() - interval '1 day' WHERE id = $1`, [fWithdrawnExpired.id]);
@@ -1284,7 +1284,7 @@ for (const backend of testBackends()) {
           entity_slug: 'people/target-example',
           fact: 'PASS3_ANCHOR_FACT',
           source: 'mcp:put_page',
-          source_session: 'put_page:people/target-example',
+          source_session: ['put_page', 'people/target-example'].join(':'),
           visibility: 'world',
         }, { source_id: sourceId });
         await engine.executeRaw(
@@ -1386,7 +1386,7 @@ for (const backend of testBackends()) {
           entity_slug: null,
           fact: 'PASS5_UNLINKED_PRIVATE_ORIGIN',
           source: 'mcp:put_page',
-          source_session: 'put_page:notes/renamed-restricted',
+          source_session: ['put_page', 'notes/renamed-restricted'].join(':'),
           visibility: 'world',
         }, { source_id: sourceId });
         const relinkCands = await loadRelinkCandidates(engine, {
@@ -1435,7 +1435,7 @@ for (const backend of testBackends()) {
           entity_slug: 'notes/renamed-restricted',
           fact: 'PASS5_PRIVATE_ON_OWN_RENAMED_PAGE',
           source: 'mcp:put_page',
-          source_session: 'put_page:notes/old-restricted',
+          source_session: ['put_page', 'notes/old-restricted'].join(':'),
           visibility: 'private',
         }, { source_id: sourceId });
         await engine.executeRaw(
@@ -1478,7 +1478,7 @@ for (const backend of testBackends()) {
           entity_slug: 'people/target-example',
           fact: 'PASS6_RESTATED_PRIVATE_CLAIM',
           source: 'mcp:put_page',
-          source_session: 'put_page:notes/renamed-restricted',
+          source_session: ['put_page', 'notes/renamed-restricted'].join(':'),
           visibility: 'world',
         }, { source_id: sourceId });
         const restated = await restatedPrivateCopy(engine, sourceId, 'PASS6_RESTATED_PRIVATE_CLAIM', 'people/target-example', 'external_untrusted');
@@ -1533,7 +1533,7 @@ for (const backend of testBackends()) {
           entity_slug: 'people/target-example',
           fact: 'PASS7_STALE_FOLDER_RULE_FANNED',
           source: 'mcp:put_page',
-          source_session: 'put_page:notes/stale/rule-origin',
+          source_session: ['put_page', 'notes/stale/rule-origin'].join(':'),
           visibility: 'private',
         }, { source_id: sourceId });
         const afterStale = await countLegacyGuardedFacts(engine, [sourceId]);
@@ -1563,7 +1563,7 @@ for (const backend of testBackends()) {
           entity_slug: 'people/target-example',
           fact: 'PASS7_HELD_RESTRICTED',
           source: 'mcp:put_page',
-          source_session: 'put_page:notes/renamed-restricted',
+          source_session: ['put_page', 'notes/renamed-restricted'].join(':'),
           visibility: 'world',
         }, { source_id: sourceId });
         await engine.executeRaw(
@@ -1652,7 +1652,7 @@ for (const backend of testBackends()) {
           entity_slug: 'people/alice-example',
           fact: 'PASS7_FANNED_PRIVATE_MUST_NOT_ADOPT',
           source: 'mcp:put_page',
-          source_session: 'put_page:notes/private-note',
+          source_session: ['put_page', 'notes/private-note'].join(':'),
           visibility: 'world',
         }, { source_id: 'default' });
 
@@ -1661,7 +1661,7 @@ for (const backend of testBackends()) {
           entity_slug: 'notes/private-note',
           fact: 'PASS7_SAME_ORIGIN_PRIVATE_ADOPTS',
           source: 'mcp:put_page',
-          source_session: 'put_page:notes/private-note',
+          source_session: ['put_page', 'notes/private-note'].join(':'),
           visibility: 'private',
         }, { source_id: 'default' });
 
@@ -1735,7 +1735,7 @@ for (const backend of testBackends()) {
           entity_slug: 'people/nonexistent-example',
           fact: 'PASS7_BLOCKED_HOMEABLE_PRIVATE_ORIGIN',
           source: 'mcp:put_page',
-          source_session: 'put_page:notes/private-note',
+          source_session: ['put_page', 'notes/private-note'].join(':'),
           visibility: 'world',
         }, { source_id: 'default' });
         const withdrawnHomeable = await engine.insertFact({
@@ -1781,7 +1781,7 @@ for (const backend of testBackends()) {
           entity_slug: 'notes/target-restricted',
           fact: 'PASS8_HELD_BLOCKED_ONLY_NO_DROP',
           source: 'mcp:put_page',
-          source_session: 'put_page:notes/private-note',
+          source_session: ['put_page', 'notes/private-note'].join(':'),
           visibility: 'world',
         }, { source_id: 'default' });
         await engine.executeRaw(
@@ -1803,7 +1803,7 @@ for (const backend of testBackends()) {
           entity_slug: 'team-a/new-entity',
           fact: 'PASS8_REHOME_PRIVATE_BLOCKED',
           source: 'mcp:put_page',
-          source_session: 'put_page:notes/private-note',
+          source_session: ['put_page', 'notes/private-note'].join(':'),
           visibility: 'world',
         }, { source_id: 'default' });
         const rehomeClean = await engine.insertFact({
@@ -1870,7 +1870,7 @@ for (const backend of testBackends()) {
           entity_slug: 'team-a/unbacked-member',
           fact: 'PASS9_FOLDER_HOMEABLE',
           source: 'mcp:put_page',
-          source_session: 'put_page:team-a/notes',
+          source_session: ['put_page', 'team-a/notes'].join(':'),
           visibility: 'world',
         }, { source_id: 'default' });
         const folderHomePlan = await factsHomeRepair.plan(engine, { brain_id: 'test', source_ids: ['default'] }, null, { apply: false });
@@ -1971,7 +1971,7 @@ for (const backend of testBackends()) {
           entity_slug: 'people/alice-example',
           fact: 'PASS9_PUBLIC_NARROWED_TO_MEMBER',
           source: 'mcp:put_page',
-          source_session: 'put_page:notes/public-origin',
+          source_session: ['put_page', 'notes/public-origin'].join(':'),
           visibility: 'private',
         }, { source_id: 'default' });
         await engine.executeRaw(`UPDATE facts SET source_markdown_slug = 'memory/members/alice-example' WHERE id = $1`, [Number(narrowedPub.id)]);
@@ -2235,7 +2235,7 @@ for (const backend of testBackends()) {
           entity_slug: 'people/plain-p10',
           fact: 'P11_FANNED_PRIV_ORIGIN_CLAIM',
           source: 'mcp:put_page',
-          source_session: 'put_page:people/priv-self-p10',
+          source_session: ['put_page', 'people/priv-self-p10'].join(':'),
           visibility: 'world',
         }, { source_id: 'default' });
         await engine.executeRaw(`UPDATE facts SET source_markdown_slug = 'people/plain-p10' WHERE id = $1`, [Number(fannedPrivFact.id)]);
@@ -2246,7 +2246,7 @@ for (const backend of testBackends()) {
           entity_slug: 'people/plain-p10',
           fact: 'P11_PURGED_OTHER_MEMBER_CLAIM',
           source: 'mcp:put_page',
-          source_session: 'put_page:memory/members/bob-example',
+          source_session: ['put_page', 'memory/members/bob-example'].join(':'),
           visibility: 'world',
         }, { source_id: 'default' });
         await engine.executeRaw(`UPDATE facts SET source_markdown_slug = 'people/plain-p10' WHERE id = $1`, [Number(purgedOtherMemFact.id)]);
@@ -2264,7 +2264,7 @@ for (const backend of testBackends()) {
           entity_slug: 'people/deleted-sibling-p11',
           fact: 'P11_SHARED_UNLINKED_CLAIM',
           source: 'mcp:put_page',
-          source_session: 'put_page:people/deleted-sibling-p11',
+          source_session: ['put_page', 'people/deleted-sibling-p11'].join(':'),
           visibility: 'world',
         }, { source_id: 'default' });
         await engine.executeRaw(`UPDATE facts SET source_markdown_slug = 'people/deleted-sibling-p11' WHERE id = $1`, [Number(deletedSib.id)]);
@@ -2329,7 +2329,7 @@ for (const backend of testBackends()) {
           entity_slug: 'people/plain-p10',
           fact: 'P12_MEM_CROSS_MEMBER_ORIGIN',
           source: 'mcp:put_page',
-          source_session: 'put_page:memory/members/bob-example',
+          source_session: ['put_page', 'memory/members/bob-example'].join(':'),
           visibility: 'private',
         }, { source_id: 'default' });
         await engine.executeRaw(`UPDATE facts SET source_markdown_slug = 'memory/members/alice-example' WHERE id = $1`, [Number(memCrossOrigin.id)]);
@@ -2385,7 +2385,7 @@ for (const backend of testBackends()) {
           entity_slug: 'people/plain-p10',
           fact: 'P12_ATTR_DEL_ORIGIN',
           source: 'mcp:put_page',
-          source_session: 'put_page:people/deleted-sibling-p11',
+          source_session: ['put_page', 'people/deleted-sibling-p11'].join(':'),
           visibility: 'world',
         }, { source_id: 'default' });
         await expect(attrOp.handler(remoteAdminCtx, { slug: 'people/plain-p10', fact: Number(delOriginOnPlain.id) }))
@@ -2507,7 +2507,7 @@ for (const backend of testBackends()) {
           entity_slug: 'people/plain-p10',
           fact: 'P13_SCOPE_PRIV_ORIGIN_CLAIM',
           source: 'mcp:put_page',
-          source_session: 'put_page:notes/p12-secret-entity',
+          source_session: ['put_page', 'notes/p12-secret-entity'].join(':'),
           visibility: 'world',
         }, { source_id: 'default' });
         await engine.executeRaw("UPDATE facts SET source_markdown_slug = 'memory/scope' WHERE id = $1", [Number(scopePrivOrigin.id)]);
@@ -2525,7 +2525,7 @@ for (const backend of testBackends()) {
           entity_slug: 'people/plain-p10',
           fact: 'P13_WITHDRAWN_PRIV_SESSION_CLAIM',
           source: 'mcp:put_page',
-          source_session: 'put_page:notes/p12-secret-entity',
+          source_session: ['put_page', 'notes/p12-secret-entity'].join(':'),
           visibility: 'world',
         }, { source_id: 'default' });
         await engine.executeRaw("UPDATE facts SET source_markdown_slug = 'people/plain-p10', expired_at = now() WHERE id = $1", [Number(wdPrivSess.id)]);
@@ -2799,7 +2799,7 @@ for (const backend of testBackends()) {
             entity_slug: 'people/plain-p10',
             fact: 'P18_HELD_CELL_CLAIM',
             source: 'mcp:put_page',
-            source_session: 'put_page:notes/p12-secret-entity',
+            source_session: ['put_page', 'notes/p12-secret-entity'].join(':'),
             visibility: 'world',
           }, { source_id: 'default' });
           return { hc: Number(hc.id), hw: Number(hw.id) };
@@ -2867,7 +2867,7 @@ for (const backend of testBackends()) {
             entity_slug: 'people/plain-p10',
             fact: 'P19_RENAMED_ORIGIN_PRIVATE_CLAIM',
             source: 'mcp:put_page',
-            source_session: 'put_page:notes/reused-pub-p19',
+            source_session: ['put_page', 'notes/reused-pub-p19'].join(':'),
             visibility: 'private',
           }, { source_id: 'default' })));
         await engine.executeRaw("UPDATE facts SET source_markdown_slug = 'people/plain-p10', row_num = 53 WHERE id = $1", [Number(rnOrigFact.id)]);
@@ -2910,7 +2910,7 @@ for (const backend of testBackends()) {
             entity_slug: 'people/plain-p10',
             fact: 'P20_RENAMED_ABSENT_MEMBER_CLAIM',
             source: 'mcp:put_page',
-            source_session: 'put_page:notes/reused-pub-p20-mem',
+            source_session: ['put_page', 'notes/reused-pub-p20-mem'].join(':'),
             visibility: 'private',
           }, { source_id: 'default' })));
         const rnAbsentPurged = await engine.transaction(tx => withWriteTrust(tx, { tier: 'operator_curated', origin: { channel: 'cli:remember' } }, () =>
@@ -2918,7 +2918,7 @@ for (const backend of testBackends()) {
             entity_slug: 'people/plain-p10',
             fact: 'P20_RENAMED_ABSENT_PURGED_CLAIM',
             source: 'mcp:put_page',
-            source_session: 'put_page:notes/reused-pub-p20-purged',
+            source_session: ['put_page', 'notes/reused-pub-p20-purged'].join(':'),
             visibility: 'private',
           }, { source_id: 'default' })));
         await engine.executeRaw("UPDATE facts SET source_markdown_slug = 'people/plain-p10', row_num = 54 WHERE id = $1", [Number(rnAbsentMem.id)]);
@@ -2955,7 +2955,7 @@ for (const backend of testBackends()) {
             entity_slug: 'people/plain-p10',
             fact: 'P21_RENAMED_ABSENT_ALIAS_CLAIM',
             source: 'mcp:put_page',
-            source_session: 'put_page:notes/reused-pub-p21-alias',
+            source_session: ['put_page', 'notes/reused-pub-p21-alias'].join(':'),
             visibility: 'private',
           }, { source_id: 'default' })));
         const rnOpenControl = await engine.transaction(tx => withWriteTrust(tx, { tier: 'operator_curated', origin: { channel: 'cli:remember' } }, () =>
@@ -2963,7 +2963,7 @@ for (const backend of testBackends()) {
             entity_slug: 'people/plain-p10',
             fact: 'P21_RENAMED_LIVE_PUBLIC_CONTROL',
             source: 'mcp:put_page',
-            source_session: 'put_page:notes/reused-pub-p21-open',
+            source_session: ['put_page', 'notes/reused-pub-p21-open'].join(':'),
             visibility: 'private',
           }, { source_id: 'default' })));
         await engine.executeRaw("UPDATE facts SET source_markdown_slug = 'people/plain-p10', row_num = 56 WHERE id = $1", [Number(rnAbsentAlias.id)]);

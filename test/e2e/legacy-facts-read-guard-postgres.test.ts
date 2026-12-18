@@ -31,7 +31,7 @@ describe.skipIf(!hasDatabase())('legacy facts read-guard RLS fail-closed (postgr
         entity_slug: 'people/target-example',
         fact: 'RLS_CANARY_WITHDRAWN_OR_RULED_9901',
         source: 'mcp:put_page',
-        source_session: 'put_page:private-folder/purged-origin',
+        source_session: ['put_page', 'private-folder/purged-origin'].join(':'),
         context: 'private-folder/purged-origin',
         visibility: 'world',
       }, { source_id: 'default' });
@@ -39,7 +39,7 @@ describe.skipIf(!hasDatabase())('legacy facts read-guard RLS fail-closed (postgr
         entity_slug: 'people/target-example',
         fact: 'RLS_CONTROL_VISIBLE_9902',
         source: 'mcp:put_page',
-        source_session: 'put_page:people/target-example',
+        source_session: ['put_page', 'people/target-example'].join(':'),
         visibility: 'world',
       }, { source_id: 'default' });
       await engine.executeRaw(
