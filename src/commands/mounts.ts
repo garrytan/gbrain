@@ -35,6 +35,7 @@ import {
 } from '../core/brain-registry.ts';
 import { findRepoRoot } from '../core/repo-root.ts';
 import { writeMountsCache, clearMountsCache } from '../core/mounts-cache.ts';
+import { checkMountPathBoundary, unsafeMountAddError } from '../core/mount-boundary-guard.ts';
 import { GBrainError } from '../core/types.ts';
 
 function getMountsDir(): string { return configDir(); }
@@ -164,6 +165,11 @@ async function runAdd(args: string[]): Promise<void> {
     );
   }
 
+  const boundary = checkMountPathBoundary(parsed.path, { home: process.env.HOME });
+  if (boundary.unsafe) {
+    throw unsafeMountAddError(parsed.id, boundary);
+  }
+
   const file = readMountsFile();
 
   // Duplicate id check.
@@ -232,10 +238,14 @@ function runList(args: string[]): void {
     // Redact raw db_url in json output (mounts.json is per-user 0600, but
     // stdout can be piped into logs). database_path is fine (it's a local
     // path, not a secret).
-    const redacted = file.mounts.map(m => ({
-      ...m,
-      database_url: m.database_url ? redactUrl(m.database_url) : undefined,
-    }));
+    const redacted = file.mounts.map(m => {
+      const boundary = checkMountPathBoundary(m.path, { home: process.env.HOME });
+      return {
+        ...m,
+        database_url: m.database_url ? redactUrl(m.database_url) : undefined,
+        ...(boundary.unsafe ? { boundary_warning: boundary.detail } : {}),
+      };
+    });
     process.stdout.write(JSON.stringify({ version: file.version, mounts: redacted }, null, 2) + '\n');
     return;
   }
@@ -261,6 +271,10 @@ function runList(args: string[]): void {
       process.stdout.write(`    db_path: ${m.database_path}\n`);
     }
     if (m.alias) process.stdout.write(`    alias:   ${m.alias}\n`);
+    const boundary = checkMountPathBoundary(m.path, { home: process.env.HOME });
+    if (boundary.unsafe) {
+      process.stdout.write(`    WARNING: UNSAFE PATH (${boundary.detail}) — ambient routing blocked; run 'gbrain mounts remove ${m.id}' then re-add with a dedicated directory\n`);
+    }
   }
 }
 
@@ -295,7 +309,7 @@ function runRemove(args: string[]): void {
   }
 
   writeMountsFile(file);
-  process.stdout.write(`Mount "${id}" removed from mounts.json\n`);
+  process.stdout.write(`Mount "${id}" removed from mounts.json (existing databases and files on disk were left untouched)\n`);
 
   // If removing the last mount, clear the cache entirely; otherwise
   // rewrite with the remaining mounts so the aggregated resolver doesn't

@@ -22,6 +22,7 @@
 import { readFileSync, lstatSync, type Stats } from 'fs';
 import { join, dirname, resolve } from 'path';
 import { HOST_BRAIN_ID, loadMounts, validateMountId, type MountEntry } from './brain-registry.ts';
+import { checkMountPathBoundary, isPathUnderMount, unsafeMountRoutingError } from './mount-boundary-guard.ts';
 import { isTrustedDotfile, realpathOrResolve } from './path-confine.ts';
 import { getCliOptions } from './cli-options.ts';
 import { hookSessionCwd } from './session-cwd.ts';
@@ -71,7 +72,7 @@ function longestPathPrefixMount(mounts: MountEntry[], cwd: string): MountEntry |
   for (const m of mounts) {
     if (m.enabled === false) continue;
     const p = realpathOrResolve(m.path);
-    if (cwdResolved === p || cwdResolved.startsWith(p + '/')) {
+    if (isPathUnderMount(cwdResolved, p)) {
       if (!best || p.length > best.pathLen) {
         best = { mount: m, pathLen: p.length };
       }
@@ -129,7 +130,11 @@ export function resolveBrainId(
     mounts = [];
   }
   const matched = longestPathPrefixMount(mounts, cwd);
-  if (matched) return matched.id;
+  if (matched) {
+    const boundary = checkMountPathBoundary(matched.path);
+    if (boundary.unsafe) throw unsafeMountRoutingError(matched, boundary);
+    return matched.id;
+  }
 
   // 5. Brain-level default — v2. Not wired in PR 0.
   // 6. Fallback.
