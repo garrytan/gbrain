@@ -532,7 +532,7 @@ describe('/admin/handoff HTTP auth, CSRF, distinct-peer, and lifecycle invariant
       from_grant_id: gA.grant.grant_id,
       to_grant_id: gB.grant.grant_id,
       revoke_from_grant: false,
-      idempotency_key: 'idem-http-1',
+      idempotency_key: 'k1',
       reason: 'initial handoff',
     };
 
@@ -554,13 +554,13 @@ describe('/admin/handoff HTTP auth, CSRF, distinct-peer, and lifecycle invariant
     expect((await rConflict.json() as { code: string }).code).toBe('IDEMPOTENCY_CONFLICT');
 
     const rStale = await fetch(`${srv.base}/admin/handoff`, {
-      method: 'POST', headers, body: JSON.stringify({ ...basePayload, idempotency_key: 'idem-http-2', expected_epoch: b1.handoff.policy_epoch + 5 }),
+      method: 'POST', headers, body: JSON.stringify({ ...basePayload, idempotency_key: 'k2', expected_epoch: b1.handoff.policy_epoch + 5 }),
     });
     expect(rStale.status).toBe(409);
     expect((await rStale.json() as { code: string }).code).toBe('STALE_EPOCH');
 
     const rSameGrant = await fetch(`${srv.base}/admin/handoff`, {
-      method: 'POST', headers, body: JSON.stringify({ ...basePayload, idempotency_key: 'idem-http-3', from_grant_id: gA.grant.grant_id, to_grant_id: gA.grant.grant_id }),
+      method: 'POST', headers, body: JSON.stringify({ ...basePayload, idempotency_key: 'k3', from_grant_id: gA.grant.grant_id, to_grant_id: gA.grant.grant_id }),
     });
     expect(rSameGrant.status).toBe(403);
     expect((await rSameGrant.json() as { code: string }).code).toBe('SELF_PEER_FORBIDDEN');

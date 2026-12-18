@@ -341,6 +341,58 @@ function reclaimHandoffAsksInTx(
   return Number(reclaimLeased.changes ?? 0) + Number(reclaimQueued.changes ?? 0);
 }
 
+function resolveHandoffEffectiveRunIdInTx(
+  host: RelayStoreHandoffHost,
+  params: {
+    namespaceId: string;
+    senderCanonical: string;
+    recipientCanonical: string;
+    fromGrantId?: string;
+    toGrantId?: string;
+    runId?: string;
+    assignmentId?: string;
+    nowMs: number;
+  },
+): string | undefined {
+  const { namespaceId, senderCanonical, recipientCanonical, fromGrantId, toGrantId, runId, assignmentId, nowMs } = params;
+  let fromRunId: string | undefined;
+  if (fromGrantId) {
+    const gRow = host.prepare('SELECT namespace_id, agent_canonical, run_id, assignment_id FROM relay_l1_grants WHERE grant_id = ? LIMIT 1')
+      .get(fromGrantId) as { namespace_id?: string; agent_canonical?: string; run_id?: string | null; assignment_id?: string | null } | null;
+    if (!gRow || gRow.namespace_id !== namespaceId || gRow.agent_canonical !== senderCanonical) {
+      throw new RelayStoreError('DENIED', 'from_grant_id does not match namespace or sender_agent_id.');
+    }
+    fromRunId = gRow.run_id == null ? undefined : String(gRow.run_id);
+  }
+
+  let toGrant: ScopedCapabilityGrant | null = null;
+  if (toGrantId) {
+    toGrant = host.verifyActiveGrantForPeerInTx(toGrantId, namespaceId, recipientCanonical, nowMs);
+  }
+  const toRunId = toGrant?.run_id;
+
+  const runCandidates = new Set<string>();
+  if (runId !== undefined) runCandidates.add(runId);
+  if (fromRunId !== undefined) runCandidates.add(fromRunId);
+  if (toRunId !== undefined) runCandidates.add(toRunId);
+  if (runCandidates.size > 1) {
+    throw new RelayStoreError('DENIED', 'Cross-run handoff rejected: run_id mismatch across handoff and grants.');
+  }
+  const effectiveRunId = runCandidates.size === 1 ? [...runCandidates][0] : undefined;
+  if (effectiveRunId !== undefined) {
+    if (toGrantId && toRunId !== effectiveRunId) {
+      throw new RelayStoreError('DENIED', 'to_grant_id must be bound to the handoff run_id.');
+    }
+    if (fromGrantId && fromRunId !== effectiveRunId) {
+      throw new RelayStoreError('DENIED', 'from_grant_id must be bound to the handoff run_id.');
+    }
+  }
+  if (assignmentId !== undefined && toGrant?.assignment_id !== undefined && assignmentId !== toGrant.assignment_id) {
+    throw new RelayStoreError('DENIED', 'assignment_id contradicts to_grant_id.');
+  }
+  return effectiveRunId;
+}
+
 export function createHandoffOp(host: RelayStoreHandoffHost, input: CreateRelayHandoffInput): CreateRelayHandoffResult {
     const startedMs = Date.now();
     const nowMs = host.nowFn();
@@ -453,42 +505,16 @@ export function createHandoffOp(host: RelayStoreHandoffHost, input: CreateRelayH
     const expiredHandoffs: RelayHandoffRecord[] = [];
 
     const outcome = host.runInImmediateTx(() => {
-      let fromRunId: string | undefined;
-      if (fromGrantId) {
-        const gRow = host.prepare('SELECT namespace_id, agent_canonical, run_id, assignment_id FROM relay_l1_grants WHERE grant_id = ? LIMIT 1')
-          .get(fromGrantId) as { namespace_id?: string; agent_canonical?: string; run_id?: string | null; assignment_id?: string | null } | null;
-        if (!gRow || gRow.namespace_id !== namespaceId || gRow.agent_canonical !== peers.sender.canonical) {
-          throw new RelayStoreError('DENIED', 'from_grant_id does not match namespace or sender_agent_id.');
-        }
-        fromRunId = gRow.run_id == null ? undefined : String(gRow.run_id);
-      }
-
-      let toGrant: ScopedCapabilityGrant | null = null;
-      if (toGrantId) {
-        toGrant = host.verifyActiveGrantForPeerInTx(toGrantId, namespaceId, peers.recipient.canonical, nowMs);
-      }
-      const toRunId = toGrant?.run_id;
-
-      // Derive and enforce one consistent effectiveRunId across input.run_id, from_grant_id, and to_grant_id
-      const runCandidates = new Set<string>();
-      if (runId !== undefined) runCandidates.add(runId);
-      if (fromRunId !== undefined) runCandidates.add(fromRunId);
-      if (toRunId !== undefined) runCandidates.add(toRunId);
-      if (runCandidates.size > 1) {
-        throw new RelayStoreError('DENIED', 'Cross-run handoff rejected: run_id mismatch across handoff and grants.');
-      }
-      const effectiveRunId = runCandidates.size === 1 ? [...runCandidates][0] : undefined;
-      if (effectiveRunId !== undefined) {
-        if (toGrantId && toRunId !== effectiveRunId) {
-          throw new RelayStoreError('DENIED', 'to_grant_id must be bound to the handoff run_id.');
-        }
-        if (fromGrantId && fromRunId !== effectiveRunId) {
-          throw new RelayStoreError('DENIED', 'from_grant_id must be bound to the handoff run_id.');
-        }
-      }
-      if (assignmentId !== undefined && toGrant?.assignment_id !== undefined && assignmentId !== toGrant.assignment_id) {
-        throw new RelayStoreError('DENIED', 'assignment_id contradicts to_grant_id.');
-      }
+      const effectiveRunId = resolveHandoffEffectiveRunIdInTx(host, {
+        namespaceId,
+        senderCanonical: peers.sender.canonical,
+        recipientCanonical: peers.recipient.canonical,
+        fromGrantId,
+        toGrantId,
+        runId,
+        assignmentId,
+        nowMs,
+      });
 
       const requestHash = computeCanonicalHash({
         namespace_id: namespaceId,
