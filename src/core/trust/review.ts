@@ -24,6 +24,7 @@
  */
 import type { BrainEngine } from '../engine.ts';
 import { opError } from '../ops/contract.ts';
+import { loadTrustReadConfig } from '../eligibility/policy.ts';
 import { currentHoldStore, trustKillSwitchState } from './owner-actions.ts';
 import { getTrustProposal, listTrustProposals, pendingTrustProposalsFor, SHARE_HELD_GUARD, trustProposalRef, type TrustProposalAction, type TrustProposalRow } from './proposals.ts';
 import { lowerPageState, readPageTrustState } from './page-handlers.ts';
@@ -168,9 +169,15 @@ function proposalItem(p: TrustProposalRow, page: string | null, markerRepair = f
 }
 
 // The standing-preference flag lives in write_gate_receipts (the write gate); read when the table exists.
+/** What a flagged item's review line says about proactive use: withheld only under `trust.agent_activation=suppress`. */
+function proactiveNote(suppressed: boolean): string {
+  return suppressed ? 'not used proactively until you confirm it' : 'not withheld for being unconfirmed; labeled unconfirmed where used, until you confirm it';
+}
+
 async function standingPreferences(engine: BrainEngine, filter: TrustReviewFilter): Promise<TrustReviewItem[]> {
   const [table] = await engine.executeRaw<{ t: string | null }>(`SELECT to_regclass('write_gate_receipts')::text AS t`);
   if (!table?.t) return [];
+  const note = proactiveNote((await loadTrustReadConfig(engine)).activation === 'suppress');
   const rows = await engine.executeRaw<{ id: number; source_id: string; kind: string; fact: string; trust_tier: string; slug: string | null; created_at: string }>(
     `SELECT f.id, f.source_id, f.kind, f.fact, f.trust_tier, f.source_markdown_slug AS slug, f.created_at FROM facts f
       WHERE f.kind IN ('preference', 'commitment') AND f.trust_tier IN ('agent_written', 'unknown', 'external_untrusted') AND f.expired_at IS NULL
@@ -186,16 +193,17 @@ async function standingPreferences(engine: BrainEngine, filter: TrustReviewFilte
     return {
       ref, kind: 'preference' as const, detail: r.kind, source_id: r.source_id, page: r.slug ? pageRef(r.source_id, r.slug) : null,
       day: day(created), created_at: created, tier, label: trustLabel(tier),
-      summary: `Unconfirmed standing ${r.kind}: "${snippet(r.fact)}" (not used proactively until you confirm it)`,
+      summary: `Unconfirmed standing ${r.kind}: "${snippet(r.fact)}" (${note})`,
       commands: { confirm: trust('confirm', ref), explain: trust('explain', ref) },
     };
   });
 }
 
-/** Pages withheld from proactive surfaces until confirmed (eligibility/sql.ts), unless a pending proposal already lists them. */
+/** Flagged pages (withheld from proactive surfaces only under `suppress`; eligibility/sql.ts), unless a pending proposal already lists them. */
 async function flaggedPages(engine: BrainEngine, filter: TrustReviewFilter): Promise<TrustReviewItem[]> {
   const [table] = await engine.executeRaw<{ t: string | null }>(`SELECT to_regclass('write_gate_receipts')::text AS t`);
   if (!table?.t) return [];
+  const note = proactiveNote((await loadTrustReadConfig(engine)).activation === 'suppress');
   const rows = await engine.executeRaw<{ source_id: string; slug: string; title: string | null; trust_tier: string; updated_at: string }>(
     `SELECT p.source_id, p.slug, p.title, p.trust_tier, p.updated_at FROM pages p
       WHERE p.deleted_at IS NULL AND ${QUARANTINE_FILTER_FRAGMENT} AND ${activationSuppressedSql('pages', 'p')}
@@ -209,7 +217,7 @@ async function flaggedPages(engine: BrainEngine, filter: TrustReviewFilter): Pro
     const updated = new Date(r.updated_at).toISOString();
     return {
       ref, kind: 'flagged_page' as const, detail: 'instruction_flag', source_id: r.source_id, page: ref, day: day(updated), created_at: updated, tier, label: trustLabel(tier),
-      summary: `Unconfirmed page "${snippet(r.title || r.slug)}": the write gate flagged it as an instruction (not used proactively until you confirm it)`,
+      summary: `Unconfirmed page "${snippet(r.title || r.slug)}": the write gate flagged it as an instruction (${note})`,
       commands: { confirm: trust('confirm', ref), explain: trust('explain', ref) },
     };
   });
