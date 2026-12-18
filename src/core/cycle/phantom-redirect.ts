@@ -556,13 +556,16 @@ async function materializeCanonicalToDisk(
 /** Frontmatter a bare phantom stub may carry; any other key is residue. */
 const PHANTOM_STUB_FRONTMATTER = new Set(['title', 'type', 'tags']);
 
-/** Anything a redirect would lose: body beyond the fence, timeline text or rows, custom frontmatter. */
+/**
+ * Anything a redirect would lose: body beyond the fence, timeline text or rows, takes rows (unmanaged consolidate
+ * stores the take it promotes from the phantom's facts in the database only), custom frontmatter.
+ */
 export async function phantomHasResidue(engine: BrainEngine, page: Page): Promise<boolean> {
   const residue = stripFenceAndFrontmatterAndLeadingH1(page.compiled_truth ?? '')
     + (page.timeline ?? '').trim()
     + Object.keys(page.frontmatter ?? {}).filter(key => !PHANTOM_STUB_FRONTMATTER.has(key)).join(',');
   if (residue.length > 0) return true;
-  return (await engine.executeRaw('SELECT 1 FROM timeline_entries WHERE page_id=$1 LIMIT 1', [page.id])).length > 0;
+  return (await engine.executeRaw('SELECT 1 FROM timeline_entries WHERE page_id=$1 UNION ALL SELECT 1 FROM takes WHERE page_id=$1 LIMIT 1', [page.id])).length > 0;
 }
 
 /**
