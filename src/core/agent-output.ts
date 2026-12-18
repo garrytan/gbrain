@@ -17,7 +17,8 @@ import { OperationError, __registerOperationErrorRenderer, provesNotAdmitted, ty
 import { StructuredAgentError } from './errors.ts';
 import { canonicalCodeFor, codeEntry, codeClass, codeRetryable, exitCodeForCode } from './error-catalogue.ts';
 import { VERB_NAMES } from './verbs.ts';
-import { classifyPgAccessError, formatDbAccessMarker } from './pg-access-classify.ts';
+import { classifyPgAccessError, formatDbAccessMarker, type PgAccessDiagnosis } from './pg-access-classify.ts';
+import { mountDatabaseFix, mountDatabaseWhy, mountOf } from './mount-db-fix.ts';
 import { isReadOnlyTransactionError } from './postgres-engine/read-write-transactions.ts';
 import { redactConnectionInfo } from './audit/redact-connection-info.ts';
 import { redactUrlsInText } from './url-redact.ts';
@@ -833,9 +834,16 @@ function argvFromPricing(command: string): string[] | undefined {
 }
 
 function dbParts(e: unknown, ctx: AgentErrorContext): EnvelopeParts | undefined {
-  const d = classifyPgAccessError(e, { url: ctx.db?.url ?? null, brainId: ctx.db?.brainId });
+  const brainId = ctx.db?.brainId ?? ctx.render.routing?.brain;
+  const d = classifyPgAccessError(e, { url: ctx.db?.url ?? null, brainId });
   if (d.reason === 'unknown') return undefined;
-  const verb = isVerbOp(ctx);
+  const parts = brainDbParts(d, isVerbOp(ctx));
+  // A mount's database has no local fix (src/core/mount-db-fix.ts): keep the diagnosis, drop the host's command.
+  const mount = mountOf(brainId);
+  return mount ? { ...parts, suggestion: `${formatDbAccessMarker(d)}. ${mountDatabaseWhy(mount)}`, fix: mountDatabaseFix(mount) } : parts;
+}
+
+function brainDbParts(d: PgAccessDiagnosis, verb: boolean): EnvelopeParts {
   if (d.reason === 'schema_missing') {
     return {
       error: 'unavailable', code: 'unavailable', reason: 'schema_missing', message: d.message,

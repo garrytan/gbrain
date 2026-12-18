@@ -141,7 +141,9 @@ async function runLocalDoctor(args: string[], ctx: CliDispatchContext): Promise<
       try {
         const d = classifyDbAccessError(e, { url: loadConfig()?.database_url ?? null, brainId: dbMarkerBrainId() });
         if (d.reason !== 'unknown' && shouldEmitDbAccessMarker()) {
-          console.error(`${formatDbMarker(d)}\n${d.remediation} Run: gbrain db-repair`);
+          const { mountOf, mountDatabaseWhy } = await import('../../core/mount-db-fix.ts');
+          const mount = mountOf(d.brainId); // db-repair refuses a mount
+          console.error(`${formatDbMarker(d)}\n${mount ? mountDatabaseWhy(mount) : `${d.remediation} Run: gbrain db-repair`}`);
         }
       } catch { /* marker is best-effort */ }
       await runDoctor(null, args, getDbUrlSource(), e, deadline);

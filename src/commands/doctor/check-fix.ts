@@ -14,6 +14,7 @@ import { embeddingEnablement, type ReadinessEntry, type ReadinessState } from '.
 import { loadConfig } from '../../core/config.ts';
 import { classifyPgAccessError } from '../../core/pg-access-classify.ts';
 import { brainRoutingArgs } from '../../core/brain-resolver.ts';
+import { cliMount, mountDatabaseFix } from '../../core/mount-db-fix.ts';
 import { repairForCheck } from '../../core/repair/registry.ts';
 import type { Check } from '../doctor.ts';
 
@@ -108,7 +109,8 @@ export function checkError(name: string, what: string, err?: unknown, opts: { st
     try {
       const d = classifyPgAccessError(err);
       if (d.reason !== 'unknown') {
-        fix = agentFix(['gbrain', 'db-repair'], `The database refused the check (${d.reason}). \`gbrain db-repair\` diagnoses it without changing anything.`, name,
+        const mount = cliMount(); // db-repair refuses a mount (src/core/mount-db-fix.ts)
+        fix = mount ? mountDatabaseFix(mount, name) : agentFix(['gbrain', 'db-repair'], `The database refused the check (${d.reason}). \`gbrain db-repair\` diagnoses it without changing anything.`, name,
           { docs: 'docs/ENGINES.md#engine-detection-and-access-repair' });
       }
     } catch { /* classification is best-effort */ }

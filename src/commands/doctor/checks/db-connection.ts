@@ -22,6 +22,8 @@ import { BACKUP_ARCHIVE_MAX_BYTES } from '../../../core/backup/archive.ts';
 import { BACKUP_SIZE_WARN_RATIO, PHYSICAL_COPY_RUNBOOK, estimatedTarBytes, formatGiB, physicalCopyFix } from '../../../core/backup/preflight.ts';
 import type { Check } from '../../doctor.ts';
 import { classifyPgAccessError } from '../../../core/pg-access-classify.ts';
+import { getMountsPath } from '../../../core/brain-registry.ts';
+import { cliMount, mountDatabaseFix, mountDatabaseWhy } from '../../../core/mount-db-fix.ts';
 import { dbRepairRecurrenceCheck } from './engine-fit.ts';
 import { STOP_DOCTOR, connectedEngine, cheapTier, type DoctorContext, type DoctorEntry } from '../context.ts';
 import { DoctorBudgetError, budgetUnknownCheck } from '../budget.ts';
@@ -191,15 +193,17 @@ function classifiedConnectionCheck(e: unknown, dbSource?: DbUrlSource): Check {
     return { name: 'connection', status: 'fail', readiness_state: 'unknown', message: `${String(legacy.message)} The database checks did not run.`,
       details: { reason: 'legacy_owner_unverified' }, fix: legacy.fix };
   }
-  const d = classifyPgAccessError(e, { url: loadConfig()?.database_url ?? null });
-  const source = describeUrlSource(dbSource ?? getDbUrlSource());
+  // On a mount the database is the mount's (mounts.json), and db-repair refuses it (src/core/mount-db-fix.ts).
+  const mount = cliMount();
+  const d = classifyPgAccessError(e, { url: loadConfig()?.database_url ?? null, ...(mount ? { brainId: mount } : {}) });
+  const source = mount ? `mount \`${mount}\` in ${getMountsPath()}` : describeUrlSource(dbSource ?? getDbUrlSource());
   return {
     name: 'connection',
     status: 'fail',
     message: source ? `${d.message} (database URL from ${source})` : d.message,
-    details: { reason: d.reason, transient: d.transient, fix_hint: `${d.remediation} Run: gbrain db-repair`, ...(source ? { url_source: source } : {}) },
+    details: { reason: d.reason, transient: d.transient, fix_hint: mount ? mountDatabaseWhy(mount) : `${d.remediation} Run: gbrain db-repair`, ...(source ? { url_source: source } : {}) },
     readiness_state: 'unknown',
-    fix: dbRepairFix(d.remediation),
+    fix: mount ? mountDatabaseFix(mount) : dbRepairFix(d.remediation),
   };
 }
 
