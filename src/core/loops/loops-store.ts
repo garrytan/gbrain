@@ -255,6 +255,42 @@ export async function rewindReplyClosedThreadLoop(
   );
 }
 
+/**
+ * Drop open deterministic thread loops whose sole evidence message is no longer
+ * among the thread's visible messages (e.g. a pre-fix unsent DRAFT or a trashed/
+ * discarded follow-up on a multi-message thread where remaining messages are
+ * FYI/non-substantive). Preserves loops whose type is still desired/held or
+ * whose evidence message remains visible, and rewinds `last_activity_at` by 1ms
+ * so untrash/restore still reopens cleanly.
+ */
+export async function dropOrphanedEvidenceThreadLoops(
+  engine: BrainEngine,
+  sourceId: string,
+  threadId: string,
+  visibleMessageIds: string[],
+  keepLoopTypes: LoopType[],
+): Promise<number> {
+  return runThreadLoopUpdate(
+    engine,
+    `UPDATE open_loops
+        SET status = 'dropped',
+            closed_at = now(),
+            closed_by = 'excluded_thread',
+            last_activity_at = last_activity_at - interval '1 millisecond',
+            updated_at = now()
+      WHERE source_id = $1
+        AND thread_id = $2
+        AND status = 'open'
+        AND detector = 'deterministic_thread'
+        AND ($3::text IS NULL OR NOT (loop_type = ANY(string_to_array($3, ','))))
+        AND jsonb_typeof(evidence) = 'array'
+        AND evidence->0->>'message_id' IS NOT NULL
+        AND NOT (evidence->0->>'message_id' = ANY($4::text[]))
+      RETURNING id`,
+    [sourceId, threadId, keepLoopTypes.length > 0 ? keepLoopTypes.join(',') : null, visibleMessageIds],
+  );
+}
+
 export interface ListLoopsOpts {
   sourceIds?: string[];
   status?: LoopStatus;

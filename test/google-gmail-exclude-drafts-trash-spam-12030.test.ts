@@ -1488,6 +1488,29 @@ describe('End-to-end Gmail sync (REST & gbrainio) and re-sync cleanup (#12030)',
         [pf.id, T_RESTORE],
       )).toEqual([{ status: 'open', closed_by: null }]);
 
+      // Stale open loop whose sole evidence was an excluded/discarded DRAFT on a multi-message FYI thread is dropped cleanly,
+      // while an open loop whose evidence message is still visible survives.
+      const T_ORPHAN = '17ff900000000040';
+      const fyiOut = metaMsg({ id: '18ff900000000041', threadId: T_ORPHAN, fromAddress: OWNER, to: [ALICE], subject: 'FYI', bodyText: 'Sharing the deck.', internalDateMs: NOW_MS - 5 * DAY, labelIds: ['SENT'] });
+      await upsertOpenLoop(engine, {
+        sourceId: pf.id,
+        dedupKey: `thread:${T_ORPHAN}:unanswered_outbound`,
+        loopType: 'unanswered_outbound',
+        counterpartyEmail: ALICE,
+        summary: 'Stale draft ask',
+        evidence: [{ message_id: '18ff900000000042', quote: 'Unsent draft question?' }],
+        threadId: T_ORPHAN,
+        pageSlug: null,
+        detector: 'deterministic_thread',
+        lastActivityAt: new Date(NOW_MS - 4 * DAY).toISOString(),
+        openedAt: new Date(NOW_MS - 4 * DAY).toISOString(),
+      });
+      await applyThreadLoopVerdict(engine, pf.id, { threadId: T_ORPHAN, account: OWNER, excludedMessageCount: 1, messages: [fyiOut] }, new Set([OWNER]), null, new Date(NOW_MS));
+      expect(await engine.executeRaw<{ status: string; closed_by: string | null }>(
+        'SELECT status, closed_by FROM open_loops WHERE source_id = $1 AND thread_id = $2',
+        [pf.id, T_ORPHAN],
+      )).toEqual([{ status: 'dropped', closed_by: 'excluded_thread' }]);
+
       await disposePersistenceConsumer(engine);
     }
   }), 120_000);

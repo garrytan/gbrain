@@ -43,6 +43,7 @@
 import type { BrainEngine } from '../engine.ts';
 import {
   closeThreadLoops,
+  dropOrphanedEvidenceThreadLoops,
   rewindReplyClosedThreadLoop,
   loadSuppressions,
   settleMuteRecheck,
@@ -362,6 +363,11 @@ export async function applyThreadLoopVerdict(
   const toClose = verdict.close.filter((t) => !desired.has(t));
   if (toClose.length > 0) {
     await closeThreadLoops(engine, sourceId, thread.threadId, 'reply_detected', toClose, hasExcluded ? { rewindActivityForReopen: true } : undefined);
+  }
+  if (canReopenReplyClosed) {
+    const visibleIds = thread.messages.filter((m) => !isExcludedGmailMessage(m.labelIds)).map((m) => m.id);
+    const keepTypes = [...desired, ...(verdict.held ? [verdict.held.spec.loopType] : [])];
+    await dropOrphanedEvidenceThreadLoops(engine, sourceId, thread.threadId, visibleIds, keepTypes);
   }
 
   for (const spec of verdict.open) {
