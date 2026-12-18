@@ -40,6 +40,7 @@ export const DEF_TYPES = [
   'trait declaration',                                     // PHP
   'trait definition', 'object definition',                 // Scala
   'contract declaration', 'modifier definition', 'event definition', // Solidity
+  'library declaration', 'error declaration', 'user defined type definition', 'constant variable declaration', // Solidity
   'namespace definition', 'template declaration', 'declaration', 'preproc def', // C/C++
   'type declaration', 'const declaration', 'var declaration', // Go
   'struct item', 'trait item', 'impl item', 'mod item',    // Rust

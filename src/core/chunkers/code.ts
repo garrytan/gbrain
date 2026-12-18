@@ -154,8 +154,9 @@ export const CHUNKER_VERSION = 8;
  * typescript/tsx/javascript/python/ruby 1 (#5001): top-level call statements become `__module__` chunks (code-module-chunks.ts).
  * typescript/tsx/javascript/python/ruby 2 (#5001): so do top-level `if`/`for`/`try` blocks and anonymous definitions holding a call.
  * elixir 1 (#7080): modules and def/defp functions get their own named chunks and call edges (code-elixir.ts).
+ * solidity 1: interfaces, libraries, structs, enums, errors, value types and constants at file level get chunks.
  */
-export const GRAMMAR_REVISIONS: Partial<Record<SupportedCodeLanguage, number>> = { lua: 1, typescript: 2, tsx: 2, javascript: 2, python: 2, ruby: 2, elixir: 1 };
+export const GRAMMAR_REVISIONS: Partial<Record<SupportedCodeLanguage, number>> = { lua: 1, typescript: 2, tsx: 2, javascript: 2, python: 2, ruby: 2, elixir: 1, solidity: 1 };
 /** The `sources.chunker_version` gate value: a change forces the next sync to walk every file (hash compare, no re-import of unchanged hashes). */
 export const chunkerStamp = (): string => [String(CHUNKER_VERSION), ...Object.entries(GRAMMAR_REVISIONS).map(([lang, rev]) => `${lang}=${rev}`)].join(';');
 
@@ -457,7 +458,11 @@ const TOP_LEVEL_TYPES: Partial<Record<SupportedCodeLanguage, Set<string>>> = {
   lua: new Set(['function_declaration', 'function_definition', 'local_declaration']),
   elixir: new Set(['call']),
   bash: new Set(['function_definition', 'variable_assignment']),
-  solidity: new Set(['contract_declaration', 'function_definition', 'modifier_definition', 'event_definition']),
+  solidity: new Set([
+    'contract_declaration', 'function_definition', 'modifier_definition', 'event_definition',
+    'interface_declaration', 'library_declaration', 'struct_declaration', 'enum_declaration', 'error_declaration',
+    'user_defined_type_definition', 'constant_variable_declaration',
+  ]),
   // SQL (DerekStride): every top-level node is `statement`, wrapping a single
   // child whose type is the actual kind (create_table, create_function, etc).
   // Catch-all `statement` here; extractSymbolName dives into the inner child
