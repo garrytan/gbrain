@@ -794,6 +794,13 @@ async function restoreFiles(args: string[]) {
     const storagePath = info.storage_path || info.path; // v0.9 or legacy format
     try {
       const data = await storage.download(storagePath);
+      // A file at the original's path (saved there since the redirect, or an upload-raw original edited since its
+      // upload) is newer than the stored copy as far as anyone knows: keep it, and its pointer, unless it holds the same bytes.
+      if (existsSync(originalPath) && fileHash(originalPath) !== createHash('sha256').update(data).digest('hex')) {
+        console.error(`  Kept ${originalPath}: a local file with other bytes is already there (the stored copy is ${storagePath}); move it away to restore.`);
+        failed++;
+        continue;
+      }
       atomicWriteFileSync(originalPath, data);
       unlinkSync(redirectPath);
       restored++;
