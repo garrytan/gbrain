@@ -4577,6 +4577,23 @@ names any function whose pinned path still lacks it.
 
 Verify with `gbrain doctor --only function_search_path --json`.
 
+## Unsafe mount path boundary
+
+<a id="mount-path-boundary"></a>
+
+A mount registered in `~/.gbrain/mounts.json` captures every command run inside its `path` or below it. If a mount points at `$HOME`, `~/.gbrain` (or `$GBRAIN_HOME/.gbrain`), the filesystem root `/`, or an ancestor of `$HOME`, GBrain refuses new registrations (`gbrain mounts add`) and blocks ambient directory routing for any pre-existing entry so personal commands and conversation archiving cannot route into a mounted brain.
+
+Recovery never moves or deletes files, pages, or databases automatically:
+
+1. Inspect your registered mounts (affected entries show an unsafe-path warning): `gbrain mounts list`
+2. Check doctor status without opening a database: `gbrain doctor --only mount_path_boundary --json`
+3. Remove the unsafe registration (leaves all databases and files on disk untouched): `gbrain mounts remove <id>`
+4. If `gbrain doctor` also flags a home-level `.gbrain-mount` file, remove it (`rm ~/.gbrain-mount`).
+5. Re-add the mount pointing at a dedicated project or team repository directory (for example `~/work/<id>`): `gbrain mounts add <id> --path ~/work/<id> --engine ...`
+6. If you previously installed scheduled host upkeep, refresh the wrapper so it pins `--brain host`: `gbrain maintain --schedule --yes`
+
+While recovering, explicit `--brain host` or `--brain <id>` flags continue to work. Verify with `gbrain doctor --only mount_path_boundary --json`.
+
 ---
 
 # Migrations

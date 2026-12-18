@@ -32,7 +32,7 @@ export const P0_CHECK_NAMES: ReadonlySet<string> = new Set([
   'rls_event_trigger', 'secret_store', 'shared_stdio_binding', 'transcript_secret_exposure',
   'unscoped_multi_user_token', 'unscoped_shared_reads',
   // Privacy: private content is readable by someone it should not be, or a privacy label, purge or withdrawal did not take.
-  'atom_fence_rows', 'compiled_context_withdrawal_stale', 'derivation_purge_sweeps', 'derived_visibility', 'google_file_modes', 'open_shared_pages', 'privacy_label_ignored', 'purge_mirror',
+  'atom_fence_rows', 'compiled_context_withdrawal_stale', 'derivation_purge_sweeps', 'derived_visibility', 'google_file_modes', 'mount_path_boundary', 'open_shared_pages', 'privacy_label_ignored', 'purge_mirror',
   'purge_parked_pages', 'purged_page_facts', 'unlabeled_people_folders',
   // Data loss or corruption: a write was lost, overwritten or never committed, a deletion Git never held, or a stored row is corrupt.
   'db_ahead_of_git', 'dream_write_deferred', 'git_index_lag', 'jsonb_integrity', 'lost_caller_writes',
