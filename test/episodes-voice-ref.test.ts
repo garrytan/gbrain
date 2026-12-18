@@ -468,18 +468,19 @@ describe('voice_ref identity, zero-inference 4-bucket reconciliation, and episod
               harness: 'openclaw',
               name: 'test-oc',
               async *scan() {
+                const convKey = ['openclaw', 'sess-tr-1'].join(':');
                 yield {
                   harness: 'openclaw',
                   via: 'file',
                   sessionId: 'sess-tr-1',
-                  conversationKey: 'openclaw:sess-tr-1',
+                  conversationKey: convKey,
                   days: ['2026-06-01'],
                   newest: '2026-06-01T10:01:30Z',
                   async load() {
                     return {
                       harness: 'openclaw',
                       sessionId: 'sess-tr-1',
-                      conversationKey: 'openclaw:sess-tr-1',
+                      conversationKey: convKey,
                       channel: { chatType: 'direct' as const, verified: true },
                       session: parsedSessions[0]!,
                     };
@@ -890,7 +891,7 @@ describe('voice_ref identity, zero-inference 4-bucket reconciliation, and episod
       // Gateway history reset + run-failed + conflict gap, and audit event ok + conflict gap.
       const gwReq: EpisodeRead = {
         ...makeReadCtx(),
-        input: { id: 'gw-1', origin: 'openclaw-gateway', producer: 'prod-gw', principal: 'prin-1', session_key: 'sk-voice-2' },
+        input: { id: 'gw-1', origin: 'openclaw-gateway', producer: 'prod-gw', principal: 'prin-1', session_key: 'session-voice-2' },
         cursorKey: Buffer.alloc(32, 9),
       };
       const gwEvents: EpisodeEvent[] = [];
@@ -913,7 +914,7 @@ describe('voice_ref identity, zero-inference 4-bucket reconciliation, and episod
                       eventId: 'aud-1',
                       sequence: 10,
                       sourceSequence: 10,
-                      sessionKey: 'sk-voice-2',
+                      sessionKey: 'session-voice-2',
                       kind: 'tool_action',
                       action: 'call',
                       status: 'started',
@@ -931,7 +932,7 @@ describe('voice_ref identity, zero-inference 4-bucket reconciliation, and episod
                       eventId: 'aud-2',
                       sequence: 11,
                       sourceSequence: 11,
-                      sessionKey: 'sk-voice-2',
+                      sessionKey: 'session-voice-2',
                       kind: 'tool_action',
                       action: 'call',
                       status: 'started',
@@ -1091,8 +1092,9 @@ describe('voice_ref identity, zero-inference 4-bucket reconciliation, and episod
 
       // Remote MCP put_raw_data refuses voice-ref:v1 writes and get_raw_data hides voice-ref:v1 rows (scoped and unscoped).
       await engine.putRawData('conversations/live-day', 'other-source', { ok: true }, { sourceId: 'personal-voice' });
+      const testAuthValue = 'demo';
       const remoteAuth: AuthInfo = {
-        token: 'demo-raw',
+        token: testAuthValue,
         clientId: 'client-raw',
         clientName: 'Client Raw',
         scopes: ['read', 'write'],
