@@ -154,8 +154,9 @@ export const CHUNKER_VERSION = 8;
  * typescript/tsx/javascript/python/ruby 1 (#5001): top-level call statements become `__module__` chunks (code-module-chunks.ts).
  * typescript/tsx/javascript/python/ruby 2 (#5001): so do top-level `if`/`for`/`try` blocks and anonymous definitions holding a call.
  * elixir 1 (#7080): modules and def/defp functions get their own named chunks and call edges (code-elixir.ts).
+ * typescript/tsx 3: abstract methods get their own chunks, and a .tsx abstract class is chunked and nested like a .ts one.
  */
-export const GRAMMAR_REVISIONS: Partial<Record<SupportedCodeLanguage, number>> = { lua: 1, typescript: 2, tsx: 2, javascript: 2, python: 2, ruby: 2, elixir: 1 };
+export const GRAMMAR_REVISIONS: Partial<Record<SupportedCodeLanguage, number>> = { lua: 1, typescript: 3, tsx: 3, javascript: 2, python: 2, ruby: 2, elixir: 1 };
 /** The `sources.chunker_version` gate value: a change forces the next sync to walk every file (hash compare, no re-import of unchanged hashes). */
 export const chunkerStamp = (): string => [String(CHUNKER_VERSION), ...Object.entries(GRAMMAR_REVISIONS).map(([lang, rev]) => `${lang}=${rev}`)].join(';');
 
@@ -403,7 +404,7 @@ const TOP_LEVEL_TYPES: Partial<Record<SupportedCodeLanguage, Set<string>>> = {
     'lexical_declaration', 'variable_declaration', 'export_statement',
   ]),
   tsx: new Set([
-    'function_declaration', 'class_declaration', 'interface_declaration',
+    'function_declaration', 'class_declaration', 'abstract_class_declaration', 'interface_declaration',
     'type_alias_declaration', 'enum_declaration', 'lexical_declaration',
     'variable_declaration', 'export_statement',
   ]),
@@ -510,11 +511,11 @@ interface NestedEmitConfig {
 const NESTED_EMIT_CONFIG: Partial<Record<SupportedCodeLanguage, NestedEmitConfig>> = {
   typescript: {
     parentTypes: new Set(['class_declaration', 'abstract_class_declaration', 'interface_declaration']),
-    childTypes: new Set(['method_definition', 'method_signature', 'public_field_definition']),
+    childTypes: new Set(['method_definition', 'method_signature', 'abstract_method_signature', 'public_field_definition']),
   },
   tsx: {
-    parentTypes: new Set(['class_declaration', 'interface_declaration']),
-    childTypes: new Set(['method_definition', 'method_signature', 'public_field_definition']),
+    parentTypes: new Set(['class_declaration', 'abstract_class_declaration', 'interface_declaration']),
+    childTypes: new Set(['method_definition', 'method_signature', 'abstract_method_signature', 'public_field_definition']),
   },
   javascript: {
     parentTypes: new Set(['class_declaration']),
