@@ -74,7 +74,7 @@ function envelope<R>(result: unknown): ExecResult<R> {
 
 export function postgresExecutor(conn: PgConn, deps: PostgresExecutorDeps): SqlExecutor {
   const query = async <R = Row>(sql: string, params?: readonly unknown[], opts?: QueryOpts): Promise<ExecResult<R>> =>
-    envelope<R>(await deps.runUnsafe<R>(conn, sql, bind(conn, params), { signal: opts?.signal, prepare: true, simple: false }));
+    envelope<R>(await deps.runUnsafe<R>(conn, sql, bind(conn, params), { signal: opts?.signal, prepare: opts?.prepare ?? true, simple: false }));
   return {
     dialect: 'postgres',
     capabilities: POSTGRES_CAPABILITIES,

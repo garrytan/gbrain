@@ -718,6 +718,7 @@ test/link-dates-per-row-gst2228.test.ts
 test/link-origin-scope.test.ts
 test/link-preparation-batch-metadata-gst6684.test.ts
 test/link-preparation-shared-index.test.ts
+test/link-reads-dated-prepared-statements.test.ts
 test/link-transitions-source-migration-gst2228.test.ts
 test/links-attendance-blocked.test.ts
 test/links-extraction-yield.test.ts
