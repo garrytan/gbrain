@@ -12,7 +12,9 @@
  * historical import sites and tests never chase the peel.
  */
 
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { embedBatch } from './embedding.ts';
+import { AITransientError } from './ai/errors.ts';
 import { isSingleInputOverLengthError } from './embed-overlength-classify.ts';
 import { isEmbeddingZeroNormError, type EmbeddingZeroNormError } from './ai/embedding-guard.ts';
 import { BudgetExhausted } from './budget/budget-tracker.ts';
@@ -432,13 +434,38 @@ export function abortableSleep(ms: number, signal?: AbortSignal): Promise<void> 
   });
 }
 
+/**
+ * A bulk run (an import, a sync) and the embedding provider it met. Once one request of the run has run out its whole
+ * deadline (the gateway's `AI_EMBED_TIMEOUT_MS`, "The operation timed out."), the provider is taken as not answering and
+ * is not called again in that run: every later embed fails at once with the same message, which the import handles as
+ * any embedding failure (text saved, chunks queued for `gbrain embed --stale`). Without it each file waited out six
+ * attempts of a full deadline. Outside a run (serve, workers, `embed --stale`) nothing changes.
+ */
+const embedRuns = new AsyncLocalStorage<{ notAnswering: string | null }>();
+
+export function withEmbedRunBreaker<T>(fn: () => Promise<T>): Promise<T> {
+  return embedRuns.getStore() ? fn() : embedRuns.run({ notAnswering: null }, fn);
+}
+
+/** The request ran out its deadline (`AbortSignal.timeout`), as opposed to a refused or reset connection. */
+function ranOutItsDeadline(e: unknown): boolean {
+  let cur: unknown = e;
+  for (let depth = 0; depth < 5 && cur !== undefined && cur !== null; depth++) {
+    if ((cur as { name?: unknown }).name === 'TimeoutError') return true;
+    cur = (cur as { cause?: unknown }).cause;
+  }
+  return /\bThe operation timed out\b/i.test(e instanceof Error ? e.message : String(e));
+}
+
 export async function embedBatchWithBackoff(
   texts: string[],
   opts: EmbedBatchWithBackoffOpts = {},
 ): Promise<Float32Array[]> {
   const signal = opts.abortSignal;
+  const run = embedRuns.getStore();
   for (let attempt = 0; attempt <= MAX_RATE_LIMIT_RETRIES; attempt++) {
     if (signal?.aborted) throw new Error('embed budget aborted');
+    if (run?.notAnswering) throw new AITransientError(`${run.notAnswering} (an earlier request of this run; the provider is not called again until the run ends)`);
     try {
       // D4a + D8: maxRetries:0 disables the SDK's stacked retries (so this
       // wrapper is the single source of truth) and abortSignal threads
@@ -459,6 +486,7 @@ export async function embedBatchWithBackoff(
       // branches below (#3374) — an abort is never reclassified as transient.
       if (signal?.aborted) throw e;
       const msg = e instanceof Error ? e.message : String(e);
+      if (run && ranOutItsDeadline(e)) { run.notAnswering = msg; throw e; }
       const rateLimitish = isEmbedRetriableError(e);
       // #3374 — transient NETWORK blips (socket timeout / conn reset) get a
       // plain bounded backoff beside the 429/gateway retry-after path.

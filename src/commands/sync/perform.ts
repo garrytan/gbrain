@@ -28,6 +28,7 @@ import type { SyncOpts, SyncResult } from '../sync.ts';
 import type { IdleSkip } from '../../core/persistence/sync-idle-skips.ts';
 import { runConnectorSync } from './connector.ts';
 import { performSyncInner } from './incremental.ts';
+import { withEmbedRunBreaker } from '../../core/embed-retry.ts';
 import { syncIdentityDecisions } from '../../core/entities/identity-decisions.ts';
 import { isConnectorSourceKind } from '../../core/persistence/connector-kinds.ts';
 import { ignoredPrivacyLabelRunNotice } from '../../core/search/ignored-privacy-labels.ts';
@@ -35,8 +36,9 @@ import { withReadDeadline } from '../../core/read-deadline.ts';
 import { withRequestSignal } from '../../core/request-signal.ts';
 import { extractIncrementalF6ForSync, isF6IncrementalEnabled, withF6SyncCommittedTracker, type ExpectedPageRevision } from '../../core/facts/f6-incremental.ts';
 
+/** One breaker for the sync's embeds (embed-retry.ts `withEmbedRunBreaker`). */
 export async function performSync(engine: BrainEngine, opts: SyncOpts): Promise<SyncResult> {
-  return performSyncWithRecursionFlag(engine, opts, false);
+  return withEmbedRunBreaker(() => performSyncWithRecursionFlag(engine, opts, false));
 }
 
 async function performSyncWithRecursionFlag(engine: BrainEngine, opts: SyncOpts, fromLockRecursion: boolean): Promise<SyncResult> {
