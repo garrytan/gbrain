@@ -259,8 +259,26 @@ export function crontabIndicatesAutopilotInstall(crontab: string): boolean {
   return crontab.split('\n').some((line) => {
     if (line.trimStart().startsWith('#')) return false;
     if (line.includes('autopilot-run.sh')) return true;
-    return line.includes('gbrain autopilot') && !line.includes('--status');
+    return line.includes('gbrain autopilot') && !runsAutopilotMode(line);
   });
+}
+
+/**
+ * Mode words of `gbrain autopilot`, without their dashes (the flag-registry generator harvests dashed literals): a line
+ * that runs one (a status monitor, a scheduled pause or resume) is not the daemon.
+ */
+const AUTOPILOT_MODE_WORDS = new Set(['status', 'pause', 'resume', 'retry-global', 'install', 'uninstall', 'help', 'h']);
+const AUTOPILOT_VALUE_FLAGS = new Set(['repo', 'interval', 'target', 'reason', 'phase']);
+
+function runsAutopilotMode(line: string): boolean {
+  const words = line.slice(line.indexOf('gbrain autopilot') + 'gbrain autopilot'.length).split(/\s+/).filter(Boolean);
+  for (let i = 0; i < words.length; i++) {
+    const word = words[i]!;
+    if (/^[;&|#<>]|^\d>/.test(word)) return false; // the autopilot command ends here
+    if (word.startsWith('--') && AUTOPILOT_VALUE_FLAGS.has(word.slice(2))) i++;
+    else if (AUTOPILOT_MODE_WORDS.has(word.replace(/^--?/, ''))) return true;
+  }
+  return false;
 }
 
 
