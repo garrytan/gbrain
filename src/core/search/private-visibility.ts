@@ -162,10 +162,10 @@ export function folderRulesAllowedSql(alias: string, satisfied: readonly string[
 function coverageSql(alias: string): string {
   if (!callerAccessStore.getStore()) return ` AND NOT EXISTS (SELECT 1 FROM access_pending_coverage pc WHERE pc.source_id = ${alias}.source_id AND ${ruleCoversSql(`${alias}.slug`, 'pc.prefix')}) AND NOT (SELECT gbrain_access_state_unreadable()) AND ${ACCESS_TABLES_READABLE_SQL}`;
   const coverage = currentCallerAccess().folderCoverage;
-  if (!coverage.length) return '';
-  return coverage.map(c => !isValidSourceId(c.source_id) || (c.prefix !== '' && !validPrefix(c.prefix)) ? ' AND FALSE'
+  if (!coverage.length) return ` AND ${ACCESS_TABLES_READABLE_SQL}`;
+  return `${coverage.map(c => !isValidSourceId(c.source_id) || (c.prefix !== '' && !validPrefix(c.prefix)) ? ' AND FALSE'
     : c.prefix === '' ? ` AND ${alias}.source_id <> '${c.source_id}'`
-    : ` AND NOT (${alias}.source_id = '${c.source_id}' AND ${ruleCoversSql(`${alias}.slug`, `'${c.prefix}'`)})`).join('');
+    : ` AND NOT (${alias}.source_id = '${c.source_id}' AND ${ruleCoversSql(`${alias}.slug`, `'${c.prefix}'`)})`).join('')} AND ${ACCESS_TABLES_READABLE_SQL}`;
 }
 
 /** The satisfied rule ids for `identity`: the current record's set when it is the record's identity, else none. */
@@ -1202,7 +1202,7 @@ function sharedHeldRuledSql(factAlias: string): string {
   const array = ids.length ? `ARRAY[${ids.map(id => `'${id}'`).join(', ')}]::text[]` : 'ARRAY[]::text[]';
   return ` AND NOT (${factAlias}.entity_slug IS NOT NULL AND ${holdingSlugSql(`${factAlias}.source_markdown_slug`)}`
     + ` AND (NOT COALESCE(gbrain_access_folder_rules(${factAlias}.source_id, ${factAlias}.entity_slug) <@ ${array}, true)`
-    + ` OR gbrain_access_pending_covers(${factAlias}.source_id, ${factAlias}.entity_slug)))`;
+    + ` OR gbrain_access_pending_covers(${factAlias}.source_id, ${factAlias}.entity_slug) OR NOT ${ACCESS_TABLES_READABLE_SQL}))`;
 }
 
 /**

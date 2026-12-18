@@ -7,7 +7,7 @@ import {
   factProvenanceOriginRuledSql,
   factProvenancePagesAllowedSql,
 } from '../../src/core/facts/provenance-slug-sql.ts';
-import { folderRestrictedSql, pageReadsToReadersOfSql, privatePagesFilterFragment, privateProvenanceFilterUnderPolicy } from '../../src/core/search/private-visibility.ts';
+import { folderRestrictedSql, pageReadsToReadersOfSql, privatePagesFilterForCaller, privatePagesFilterFragment, privateProvenanceFilterUnderPolicy, withCallerAccess } from '../../src/core/search/private-visibility.ts';
 import { refuseForgetReachingOtherCopies } from '../../src/core/persistence/forget-prepare.ts';
 import { quarantinedProvenanceFilterFragment } from '../../src/core/quarantine.ts';
 import { factReadsToReadersOfSql, readersSourcedFactSql } from '../../src/core/access/member-facts.ts';
@@ -402,30 +402,34 @@ describe.skipIf(!hasDatabase())('legacy facts read-guard RLS fail-closed (postgr
           }
         }
 
-        // A RESTRICTIVE policy on an auxiliary guard table (fact_withdrawals) fails closed, while a legitimate
+        // A RESTRICTIVE policy on any auxiliary guard table fails closed, while a legitimate
         // tenant-scoping RESTRICTIVE policy on pages stays readable.
-        const fwRestrict = `${role}_fw_restrict`;
-        await engine.executeRaw(`CREATE POLICY ${fwRestrict} ON fact_withdrawals AS RESTRICTIVE FOR SELECT TO ${role} USING (source_id = 'other')`);
-        try {
-          const restricted = await engine.transaction(async (tx) => {
-            await tx.executeRaw(`SET LOCAL ROLE ${role}`);
-            const elig = await tx.executeRaw<{ id: number }>(
-              `SELECT id FROM facts WHERE source_id = 'default' AND ${projectionEligibleSql('facts', 'facts', undefined)}`,
-            );
-            const card = await buildValueCard({ engine: tx, remote: false } as unknown as Parameters<typeof buildValueCard>[0]);
-            const docCheck = await legacyFactsReadGuardCheck(tx, ['default']);
-            return { elig: elig.length, cardFacts: card.rows.find(r => r.id === 'facts'), docCheck };
-          });
-          expect(restricted.elig).toBe(0);
-          expect(restricted.cardFacts).toMatchObject({ status: 'unavailable', code: 'rls_unreadable' });
-          expect((restricted.docCheck.details as Record<string, unknown>).health).toBe('unknown');
-          expect((restricted.docCheck.details as Record<string, unknown>).reason).toBe('rls_unreadable');
-          await expect(engine.transaction(async (tx) => {
-            await tx.executeRaw(`SET LOCAL ROLE ${role}`);
-            await refuseForgetReachingOtherCopies(tx, 'default', { id: Number(forgetUnlinked.id), entity_slug: null }, true, true);
-          })).rejects.toThrow(/claim_linked/);
-        } finally {
-          await engine.executeRaw(`DROP POLICY IF EXISTS ${fwRestrict} ON fact_withdrawals`);
+        for (const auxTbl of ['fact_withdrawals', 'derivation_inputs', 'needs_rederive', 'slug_aliases', 'slug_rename_history'] as const) {
+          const auxRestrict = `${role}_${auxTbl}_restrict`;
+          await engine.executeRaw(`CREATE POLICY ${auxRestrict} ON ${auxTbl} AS RESTRICTIVE FOR SELECT TO ${role} USING (false)`);
+          try {
+            const restricted = await engine.transaction(async (tx) => {
+              await tx.executeRaw(`SET LOCAL ROLE ${role}`);
+              const elig = await tx.executeRaw<{ id: number }>(
+                `SELECT id FROM facts WHERE source_id = 'default' AND ${projectionEligibleSql('facts', 'facts', undefined)}`,
+              );
+              const card = await buildValueCard({ engine: tx, remote: false } as unknown as Parameters<typeof buildValueCard>[0]);
+              const docCheck = await legacyFactsReadGuardCheck(tx, ['default']);
+              return { elig: elig.length, cardFacts: card.rows.find(r => r.id === 'facts'), docCheck };
+            });
+            expect(restricted.elig, `projectionEligibleSql when ${auxTbl} has RESTRICTIVE policy`).toBe(0);
+            expect(restricted.cardFacts, `buildValueCard when ${auxTbl} has RESTRICTIVE policy`).toMatchObject({ status: 'unavailable', code: 'rls_unreadable' });
+            expect((restricted.docCheck.details as Record<string, unknown>).health, `doctor health when ${auxTbl} has RESTRICTIVE policy`).toBe('unknown');
+            expect((restricted.docCheck.details as Record<string, unknown>).reason, `doctor reason when ${auxTbl} has RESTRICTIVE policy`).toBe('rls_unreadable');
+            if (auxTbl === 'fact_withdrawals') {
+              await expect(engine.transaction(async (tx) => {
+                await tx.executeRaw(`SET LOCAL ROLE ${role}`);
+                await refuseForgetReachingOtherCopies(tx, 'default', { id: Number(forgetUnlinked.id), entity_slug: null }, true, true);
+              })).rejects.toThrow(/claim_linked/);
+            }
+          } finally {
+            await engine.executeRaw(`DROP POLICY IF EXISTS ${auxRestrict} ON ${auxTbl}`);
+          }
         }
         for (const accessTbl of ['access_rules', 'access_pending_coverage', 'access_policy_state'] as const) {
           const arRestrict = `${role}_${accessTbl}_restrict`;
@@ -451,8 +455,27 @@ describe.skipIf(!hasDatabase())('legacy facts read-guard RLS fail-closed (postgr
               const pageReads = await tx.executeRaw<{ id: number }>(
                 `SELECT p.id FROM pages p JOIN pages t ON t.source_id = 'default' AND t.slug = 'people/target-example' WHERE p.source_id = 'default' AND p.slug = 'notes/rls-public-source' AND ${pageReadsToReadersOfSql('p', 't')}`,
               );
+              const callerPages = await tx.executeRaw<{ id: number }>(
+                withCallerAccess(
+                  { identity: ['member:alice-example'], folderCoverage: [], restricted: true },
+                  () => `SELECT id FROM pages p WHERE p.source_id = 'default' AND ${privatePagesFilterForCaller('p')}`,
+                ),
+              );
+              const folderAccess = await tx.readFolderAccess(['member:alice-example']);
+              const folderRestricted = await tx.isFolderRestricted('default', 'people/target-example');
               const docCheck = await legacyFactsReadGuardCheck(tx, ['default']);
-              return { origin: origin.length, readersSrc: readersSrc.length, openFacts: openFacts.length, privPages: privPages.length, folderRestr: folderRestr.length, pageReads: pageReads.length, docCheck };
+              return {
+                origin: origin.length,
+                readersSrc: readersSrc.length,
+                openFacts: openFacts.length,
+                privPages: privPages.length,
+                folderRestr: folderRestr.length,
+                pageReads: pageReads.length,
+                callerPages: callerPages.length,
+                coverageUnreadable: folderAccess.coverage.some(c => c.source_id === '!unreadable'),
+                folderRestricted,
+                docCheck,
+              };
             });
             expect(arRes.origin, `origin guard when ${accessTbl} has RESTRICTIVE policy`).toBe(0);
             expect(arRes.readersSrc, `readersSourced when ${accessTbl} has RESTRICTIVE policy`).toBeGreaterThanOrEqual(3);
@@ -460,6 +483,9 @@ describe.skipIf(!hasDatabase())('legacy facts read-guard RLS fail-closed (postgr
             expect(arRes.privPages, `privatePagesFilterFragment when ${accessTbl} has RESTRICTIVE policy`).toBe(0);
             expect(arRes.folderRestr, `folderRestrictedSql when ${accessTbl} has RESTRICTIVE policy`).toBe(1);
             expect(arRes.pageReads, `pageReadsToReadersOfSql when ${accessTbl} has RESTRICTIVE policy`).toBe(0);
+            expect(arRes.callerPages, `caller-scoped privatePagesFilterForCaller when ${accessTbl} has RESTRICTIVE policy`).toBe(0);
+            expect(arRes.coverageUnreadable, `readFolderAccess !unreadable sentinel when ${accessTbl} has RESTRICTIVE policy`).toBe(true);
+            expect(arRes.folderRestricted, `isFolderRestricted when ${accessTbl} has RESTRICTIVE policy`).toBe(true);
             expect((arRes.docCheck.details as Record<string, unknown>).health).toBe('unknown');
             expect((arRes.docCheck.details as Record<string, unknown>).reason).toBe('rls_unreadable');
           } finally {

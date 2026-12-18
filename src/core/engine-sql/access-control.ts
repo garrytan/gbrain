@@ -7,13 +7,14 @@ import type { LegacyUnscopedRead } from './brands.ts';
 import type { TimedRawRead } from './entity-reads.ts';
 import { edgeTrimSql } from '../edge-whitespace.ts';
 import { renderFragment, sqlFragment, trustedSql } from './fragment.ts';
+import { ACCESS_TABLES_READABLE_SQL } from '../facts/provenance-slug-sql.ts';
 
 /**
  * Whether a page known by its slug sits under an applied folder rule, under a pending or invalid folder prefix, or
  * this database role cannot read the folder access tables. Judged against the applied rules, not a page row's stamp.
  */
 const FOLDER_RESTRICTED_SQL =
-  'SELECT (gbrain_access_folder_rules($1, $2) IS NOT NULL OR gbrain_access_pending_covers($1, $2) OR gbrain_access_state_unreadable()) AS restricted';
+  `SELECT (gbrain_access_folder_rules($1, $2) IS NOT NULL OR gbrain_access_pending_covers($1, $2) OR gbrain_access_state_unreadable() OR NOT ${ACCESS_TABLES_READABLE_SQL}) AS restricted`;
 
 export async function isFolderRestricted(exec: LegacyUnscopedRead, sourceId: string, slug: string): Promise<boolean> {
   const [row] = await exec.executeRaw<{ restricted: boolean }>(FOLDER_RESTRICTED_SQL, [sourceId, slug]);
@@ -119,7 +120,7 @@ export const FOLDER_RULES_READABLE_BY_SQL = 'SELECT source_id, rule_id, readable
  * folder access tables adds `!unreadable` (covers everything). Pinned byte for byte.
  */
 export const FOLDER_COVERAGE_SQL = `SELECT * FROM (SELECT DISTINCT source_id, prefix FROM access_pending_coverage
-      UNION ALL SELECT '!unreadable', '' WHERE gbrain_access_state_unreadable()) c ORDER BY source_id COLLATE "C", prefix COLLATE "C"`;
+      UNION ALL SELECT '!unreadable', '' WHERE gbrain_access_state_unreadable() OR NOT ${ACCESS_TABLES_READABLE_SQL}) c ORDER BY source_id COLLATE "C", prefix COLLATE "C"`;
 
 /**
  * The folder access rows a caller's record is built from (access/caller.ts folderAccessForAll): the applied rules any
