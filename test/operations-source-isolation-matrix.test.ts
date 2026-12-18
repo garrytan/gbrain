@@ -101,6 +101,7 @@ const ON_THIS_DAY_ANCHOR = SAME_MMDD_THIS_YEAR > ANNIVERSARY
 
 // ─── The matrix ────────────────────────────────────────────────────────────
 const MATRIX: Row[] = [
+  { name: 'episode_query', mode: 'skip', reason: 'Separate enrollment and explicit private grant, not page data. test/episodes-scope.test.ts runs real remote dispatch with two dedicated sources and all five views on the shared PostgreSQL/PGLite contract.' },
   // LLM/eval/pipeline-dependent — owned by dedicated suites.
   { name: 'entity', mode: 'skip', reason: 'MEMORY_VERBS conformance suite owns it; LLM-shaped output' },
   { name: 'synthesize', mode: 'skip', reason: 'LLM-dependent; keyless envs cannot run it — verbs conformance owns the error path' },

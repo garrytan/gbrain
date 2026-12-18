@@ -555,6 +555,7 @@ export interface GBrainConfig {
      * Default OFF; local CLI callers bypass. The MCP advisor is read-only.
      */
     publish_advisor?: boolean;
+    publish_episodes?: boolean;
     /**
      * Explicit skills-dir override. Wins over autodetect — makes which skills
      * get published deterministic across laptop / daemon / container launches.
@@ -1690,6 +1691,7 @@ export const KNOWN_CONFIG_KEYS: readonly string[] = [
   // not prose skills. Default OFF; read-only over MCP.
   'mcp.publish_advisor',
   'mcp.publish_memory_settings', // GBRA-219: operator grant for set_memory_writeback over MCP (admin scope too); default off
+  'mcp.publish_episodes',
   // WP3 — unknown tool-call argument posture ('warn' default | 'reject').
   // Read dual-plane by src/mcp/validate-params.ts (DB > file > 'warn').
   'mcp.strict_params',

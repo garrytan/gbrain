@@ -197,7 +197,7 @@ export async function maybeDelegateLocalOperation(
   // An op that owns `source` (claim or timeline provenance) gets it on the wire, never as routing scope.
   const sourceInParams = options.source === undefined && !(await operationOwnsSource(operation));
   // GBRA-585: a write's source_id is its target, so the owner builds the write's grant on that source, as the direct path does.
-  const writeTarget = isPersistenceIpcMutation(operation) && typeof params.source_id === 'string' ? params.source_id : null;
+  const writeTarget = (isPersistenceIpcMutation(operation) || operation === 'episode_query') && typeof params.source_id === 'string' ? params.source_id : null;
   const explicit = options.source ?? (sourceInParams && typeof params.source === 'string' ? params.source : writeTarget);
   const source = resolveSourceIdEngineFree(explicit, cwd);
   if (params.dry_run === true) {
@@ -234,7 +234,7 @@ export async function maybeDelegateLocalOperation(
         throw new OperationError('known_names_schema_mismatch', "This shell's GBRAIN_SCHEMA_PACK differs from the running serve's, so the serve would answer with another definition of a person.",
           'Run the command with the same GBRAIN_SCHEMA_PACK as the serve (or none), or restart the serve with the setting you want.');
       }
-    } else if (operation === 'get_stats' || operation === 'find_conflicts' || operation === 'entity_timeline') {
+    } else if (operation === 'get_stats' || operation === 'find_conflicts' || operation === 'entity_timeline' || operation === 'episode_query') {
       // GST-5927: zero-LLM/zero-embedding reads on this PGLite-only owner route ignore provider keys,
       // search excludes, and Postgres-only statement timeouts; only get_stats with collapse_aliases
       // consults GBRAIN_SCHEMA_PACK.

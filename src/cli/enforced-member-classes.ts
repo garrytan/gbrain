@@ -34,6 +34,7 @@ const WRITE_OPS = [
 
 /** Operations the mode refuses: admin and local-only surfaces, label and batch writes, and reads without a leak test. */
 const REFUSED_OPS = [
+  'episode_query',
   // reads not yet covered by a no-trace test (each can move to READ_OPS with one)
   'assemble_evidence', 'check_claims', 'chronicle_day', 'chronicle_last_seen', 'chronicle_on_this_day', 'chronicle_since', 'context_pack',
   'delta', 'entity_identity_list', 'known_names', 'extraction_pending', 'fetch', 'find_contradictions', 'find_conflicts', 'entity_timeline', 'find_trajectory',
@@ -104,6 +105,7 @@ export const CLI_COMMAND_CLASSES: Readonly<Record<string, EnforcedClass | Enforc
   sources: { default: 'refused', sub: { refresh: 'allowed' } },
   git: { default: 'refused', sub: { 'commit-push': 'write' } },
   works: 'refused',
+  episodes: 'refused',
   recall: 'read',
   hook: 'silent',
   doctor: 'allowed',

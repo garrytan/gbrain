@@ -25,7 +25,7 @@ const gapsFor = (scopes: string[], allowedOperations: string[] | null) =>
 const diagnose = (gaps: Awaited<ReturnType<typeof gapsFor>>, hasSnapshot: boolean, target = { kind: 'legacy_token', flag: ['--token', 't'] } as const) =>
   describeGrantDiagnosis(gaps, { hasSnapshot, provenance: null, clientSurface: null, clientSurfaceSetBy: null, serverSurface: null, target: target as never });
 const MEMBERSHIP = ['join_brain', 'leave_brain', 'sync_brain_skills'];
-const APPROVAL_ONLY = [...MEMBERSHIP, 'reveal_secret'].sort();
+const APPROVAL_ONLY = [...MEMBERSHIP, 'reveal_secret', 'episode_query'].sort();
 
 describe('execution prerequisite table', () => {
   test('names registered operations and the enforcement it describes', () => {
@@ -135,5 +135,6 @@ describe('D17: --refresh-operations --add on a token with no snapshot', () => {
     expect([...granted].sort()).toEqual([...reachable, 'join_brain'].sort());
     expect(granted).not.toContain('sync_brain_skills');
     expect(granted).not.toContain('leave_brain');
+    expect(granted).not.toContain('episode_query');
   });
 });

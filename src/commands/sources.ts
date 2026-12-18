@@ -815,10 +815,9 @@ async function runRemove(engine: BrainEngine, args: string[]): Promise<void> {
   // PR6 D5b: FK-RESTRICT pre-check — a referenced source refuses with revoke
   // guidance, never a raw FK violation.
   const referents = await clientsReferencingSource(engine, id);
-  if (referents.length > 0) {
-    console.error(formatClientReferentsBlock(id, referents));
-    process.exit(5);
-  }
+  if (referents.length > 0) { console.error(formatClientReferentsBlock(id, referents)); process.exit(5); }
+  const epBlock = await (await import('../core/episodes/removal-guard.ts')).episodeBlockMessageForCli(engine, id);
+  if (epBlock) { console.error(epBlock); process.exit(5); }
 
   // cathedral-6 (F1): the row DELETE commits FIRST — atomically with an in-tx
   // referents re-check — and external teardown (unharden: git scaffolding /
@@ -832,19 +831,18 @@ async function runRemove(engine: BrainEngine, args: string[]): Promise<void> {
   // GST-3022: an owned-folder source's files leave its folder in one commit first (Git is the parent); a failure keeps the row.
   class SourceReferencedError extends Error {}
   try {
-    await (await import('../core/owned-folder/remove.ts')).removeOwnedFolderThen(engine, id, { keep: keepStorage }, () => engine.transaction(async (tx) => {
+    await (await import('../core/owned-folder/remove.ts')).removeOwnedFolderThen(engine, id, { keep: keepStorage, cleanupOperation: 'remove', cleanupHolder: 'unmanaged:cli-remove' }, (claim) => engine.transaction(async (tx) => {
+      await (await import('../core/episodes/removal-guard.ts')).assertSourceCleanupClaimInTx(tx, id, claim);
       const cols = await preflightOauthClientColumns(sqlQueryForEngine(tx));
       if (cols.has('source_id')) {
-        // PHYSICAL count (no deleted_at filter): the FK ignores soft-deletion.
-        const rows = await tx.executeRaw<{ n: string }>(
-          `SELECT COUNT(*)::text AS n FROM oauth_clients WHERE source_id = $1`,
-          [id],
-        );
+        const rows = await tx.executeRaw<{ n: string }>(`SELECT COUNT(*)::text AS n FROM oauth_clients WHERE source_id = $1`, [id]);
         if (Number(rows[0]?.n ?? 0) > 0) throw new SourceReferencedError();
       }
       await deleteSourceRow(tx, id);
     }));
   } catch (e) {
+    const epMsg = await (await import('../core/episodes/removal-guard.ts')).episodeRemovalFailureMessageForCli(engine, id, e);
+    if (epMsg) { console.error(epMsg); process.exit(5); }
     const code = typeof e === 'object' && e !== null && 'code' in e ? String((e as { code?: unknown }).code) : '';
     if (e instanceof SourceReferencedError || code === '23503') {
       const raced = await clientsReferencingSource(engine, id);
@@ -1054,12 +1052,16 @@ async function runPurge(engine: BrainEngine, args: string[]): Promise<void> {
     // PR6 D5b: FK-RESTRICT pre-check — refuse with revoke guidance instead of
     // letting the raw FK violation surface from the DELETE.
     const referents = await clientsReferencingSource(engine, id);
-    if (referents.length > 0) {
-      console.error(formatClientReferentsBlock(id, referents));
-      process.exit(5);
+    if (referents.length > 0) { console.error(formatClientReferentsBlock(id, referents)); process.exit(5); }
+    const epBlock = await (await import('../core/episodes/removal-guard.ts')).episodeBlockMessageForCli(engine, id);
+    if (epBlock) { console.error(epBlock); process.exit(5); }
+    try {
+      await (await import('../core/owned-folder/remove.ts')).removeOwnedFolderThen(engine, id, { cleanupOperation: 'purge', cleanupHolder: 'unmanaged:cli-purge' }, (claim) => deleteSourceRow(engine, id, { claim }));
+    } catch (e) {
+      const epMsg = await (await import('../core/episodes/removal-guard.ts')).episodeRemovalFailureMessageForCli(engine, id, e);
+      if (epMsg) { console.error(epMsg); process.exit(5); }
+      throw e;
     }
-
-    await (await import('../core/owned-folder/remove.ts')).removeOwnedFolderThen(engine, id, {}, () => deleteSourceRow(engine, id));
     console.log(`Permanently deleted source "${id}" (${impact.pageCount} pages cascaded).`);
     return;
   }
