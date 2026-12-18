@@ -160,7 +160,9 @@ function parsePendingMarker(raw: string | null): PendingPurgeReplayMarker | null
   if (!raw) return null;
   try {
     const parsed = JSON.parse(raw) as Partial<PendingPurgeReplayMarker>;
-    const state = parsed.state && parsed.state in RANK ? parsed.state : 'complete';
+    const state: PurgeReplayState = typeof parsed.state === 'string' && Object.hasOwn(RANK, parsed.state)
+      ? parsed.state as PurgeReplayState
+      : 'unverified';
     return {
       slugs: Array.isArray(parsed.slugs) ? parsed.slugs.filter((s): s is string => typeof s === 'string') : [],
       unsealed: Array.isArray(parsed.unsealed) ? parsed.unsealed.filter((s): s is string => typeof s === 'string') : [],
@@ -184,15 +186,20 @@ function mergeReplayRecords(prior: readonly ReplayRecord[], next: readonly Repla
 
 /** Reads durable pending purge replay markers from `config` (works on covered, uncovered, and pre-ledger brains). */
 export async function readPendingPurgeReplays(
-  engine: Pick<BrainEngine, 'listConfigKeys' | 'readStoredConfigValue'>,
+  engine: Pick<BrainEngine, 'listConfigKeys' | 'getConfigValues'>,
   sourceFilter?: readonly string[] | null,
 ): Promise<Array<{ source_id: string; marker: PendingPurgeReplayMarker }>> {
-  const keys = await engine.listConfigKeys(PENDING_REPLAY_CONFIG_PREFIX);
-  const out: Array<{ source_id: string; marker: PendingPurgeReplayMarker }> = [];
-  for (const key of keys) {
+  const keys = (await engine.listConfigKeys(PENDING_REPLAY_CONFIG_PREFIX)).filter(key => {
+    if (!key.startsWith(PENDING_REPLAY_CONFIG_PREFIX)) return false;
     const sourceId = key.slice(PENDING_REPLAY_CONFIG_PREFIX.length);
-    if (!sourceId || (sourceFilter && !sourceFilter.includes(sourceId))) continue;
-    const marker = parsePendingMarker(await engine.readStoredConfigValue(key));
+    return Boolean(sourceId) && (!sourceFilter || sourceFilter.includes(sourceId));
+  });
+  if (!keys.length) return [];
+  const rows = await engine.getConfigValues(keys);
+  const out: Array<{ source_id: string; marker: PendingPurgeReplayMarker }> = [];
+  for (const row of rows) {
+    const sourceId = row.key.slice(PENDING_REPLAY_CONFIG_PREFIX.length);
+    const marker = parsePendingMarker(row.value);
     if (marker) out.push({ source_id: sourceId, marker });
   }
   return out;
@@ -215,7 +222,7 @@ export interface DeferredCoverageRestored {
 interface ReplayRun {
   present: ReadonlySet<string>;
   reasons: boolean;
-  census: Map<string, { targets: IntentRedactionTarget[]; pendingTargets: IntentRedactionTarget[]; complete: boolean }>;
+  census: Map<string, { targets: IntentRedactionTarget[]; pendingTargets: IntentRedactionTarget[]; sweptNeedles: Set<string>; complete: boolean }>;
   rebuiltBySource: Map<string, ReplayedPurgeSourceRebuild>;
 }
 
@@ -316,7 +323,7 @@ async function replayRun(tx: BrainEngine, intents: readonly PurgeMirrorIntent[],
   ];
   const present = new Set((await tx.executeRaw<{ name: string }>('SELECT t AS name FROM unnest($1::text[]) AS t WHERE to_regclass(t) IS NOT NULL', [checkedTables])).map(r => r.name));
   const [reasonColumn] = await tx.executeRaw<{ present: boolean }>(`SELECT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name = 'page_versions' AND column_name = 'change_reason') AS present`);
-  const census = new Map<string, { targets: IntentRedactionTarget[]; pendingTargets: IntentRedactionTarget[]; complete: boolean }>();
+  const census = new Map<string, { targets: IntentRedactionTarget[]; pendingTargets: IntentRedactionTarget[]; sweptNeedles: Set<string>; complete: boolean }>();
   const rebuiltBySource = new Map<string, ReplayedPurgeSourceRebuild>();
   if (!present.has('persistence_requests')) return { present, reasons: false, census, rebuiltBySource };
   if (intents.length && present.has('persistence_brain')) await declarePersistenceProtocol(tx);
@@ -344,8 +351,19 @@ async function replayRun(tx: BrainEngine, intents: readonly PurgeMirrorIntent[],
     }
   }
   for (const [sourceId, members] of groups) {
+    const needlesByKey = new Map<string, Set<string>>();
+    for (const m of members) {
+      let set = needlesByKey.get(m.key);
+      if (!set) { set = new Set<string>(); needlesByKey.set(m.key, set); }
+      for (const c of m.claims) set.add(c);
+    }
     for (const [key, sweep] of await sweepRequestsForGroups(tx, sourceId, members, { matchCap: Number.MAX_SAFE_INTEGER })) {
-      census.set(key, { targets: sweep.targets, pendingTargets: sweep.pendingTargets ?? [], complete: sweep.complete && replayFault !== 'incomplete_census' });
+      census.set(key, {
+        targets: sweep.targets,
+        pendingTargets: sweep.pendingTargets ?? [],
+        sweptNeedles: needlesByKey.get(key) ?? new Set<string>(),
+        complete: sweep.complete && replayFault !== 'incomplete_census',
+      });
     }
   }
   return { present, reasons: reasonColumn?.present === true, census, rebuiltBySource };
@@ -375,8 +393,16 @@ async function replayOne(tx: BrainEngine, intent: PurgeMirrorIntent, ledger: boo
     await tx.insertFactPurge({ sourceId: src, visibility: f.visibility, subject: f.subject, factHash: f.fact_hash, requestId: intent.request, actor, reason: 'restore replay' });
   }
   const takeHashes = [...new Set([...intent.takes, ...(intent.scope === 'fact' ? intent.facts.map(f => f.fact_hash) : [])])];
-  for (const hash of takeHashes) {
-    await tx.insertTakePurge({ sourceId: src, subject: (intent.scope === 'page' ? intent.slug : intent.facts[0]?.subject) ?? '*', claimHash: hash, requestId: intent.request });
+  const takeSubjects = intent.scope === 'page'
+    ? [intent.slug ?? '*']
+    : (() => {
+        const subs = [...new Set(intent.facts.map(f => f.subject).filter(Boolean))];
+        return subs.length ? subs : ['*'];
+      })();
+  for (const subject of takeSubjects) {
+    for (const hash of takeHashes) {
+      await tx.insertTakePurge({ sourceId: src, subject, claimHash: hash, requestId: intent.request });
+    }
   }
   if (intent.content_hashes?.length) {
     await tx.replayPagePurges({ source_id: src, content_hashes: intent.content_hashes, slug: intent.slug, request: intent.request });
@@ -547,15 +573,33 @@ async function replayOne(tx: BrainEngine, intent: PurgeMirrorIntent, ledger: boo
         for (const claim of claims) await redactGitEffectReasons(tx, src, claim);
       }
       if (run.present.has('persistence_requests')) {
-        const census = run.census.get(intent.request);
+        const needles = [...new Set([...claims, ...claims.map(reasonNeedle)])];
+        let census = run.census.get(intent.request);
+        const missingNeedles = census ? needles.filter(n => !census!.sweptNeedles.has(n)) : needles;
+        if (missingNeedles.length) {
+          const extra = (await sweepRequestsForGroups(tx, src, [{ key: intent.request, claims: missingNeedles }], { matchCap: Number.MAX_SAFE_INTEGER })).get(intent.request);
+          const extraComplete = Boolean(extra?.complete) && replayFault !== 'incomplete_census';
+          const mergedTargets = new Map<string, IntentRedactionTarget>();
+          for (const t of [...(census?.targets ?? []), ...(extra?.targets ?? [])]) mergedTargets.set(t.id, t);
+          const mergedPending = new Map<string, IntentRedactionTarget>();
+          for (const t of [...(census?.pendingTargets ?? []), ...(extra?.pendingTargets ?? [])]) mergedPending.set(t.id, t);
+          const mergedSwept = new Set<string>([...(census?.sweptNeedles ?? []), ...missingNeedles]);
+          census = {
+            targets: [...mergedTargets.values()],
+            pendingTargets: [...mergedPending.values()],
+            sweptNeedles: mergedSwept,
+            complete: (census ? census.complete : true) && extraComplete,
+          };
+          run.census.set(intent.request, census);
+        }
         if (!census || !census.complete) throw replayIncomplete(intent);
         if (census.pendingTargets.length) {
           const ids = census.pendingTargets.map(t => t.id).join(', ');
           throw opError('purge_blocked_pending_recovery',
             `Purge replay for request ${intent.request} blocked: restored pending or recovering write request(s) (${ids}) still carry a purged claim.`,
-            'Cancel or resolve the carrying pending/recovering write request(s) in the restored database before retrying purge replay.');
+            'Cancel or resolve the carrying pending/recovering write request(s) in the restored database before retrying purge replay.',
+            { fix: readFix('Inspects pending writer requests for this source, read-only.', { argv: ['gbrain', 'sources', 'writer', 'status', '--source', src, '--json'] }) });
         }
-        const needles = [...new Set([...claims, ...claims.map(reasonNeedle)])];
         await redactRequestIntents(tx, census.targets, intent.request, { needles });
       }
     };
@@ -672,7 +716,6 @@ export async function replayPurgesInRestore(tx: BrainEngine, input: {
   const sources = await tx.executeRaw<{ id: string; incarnation: string; archived: boolean }>('SELECT id, incarnation::text AS incarnation, archived FROM sources ORDER BY id');
   const replays: ReplayRecord[] = [];
   let resumedState: PurgeReplayState | null = null;
-  let hasRebuilt = false;
   if (input.lines) {
     const committed = new Set(input.lines.filter(l => l.kind === 'committed').map(l => l.request));
     const seen = new Set<string>();
@@ -716,7 +759,6 @@ export async function replayPurgesInRestore(tx: BrainEngine, input: {
       ? (RANK[resumedState] > RANK[baseState] ? resumedState : baseState)
       : baseState;
     if (run.rebuiltBySource.size) {
-      hasRebuilt = true;
       const perSource = new Map<string, PendingPurgeReplayMarker>();
       const deferredSources: Array<{ id: string; incarnation: string }> = [];
       const untouchedSources: Array<{ id: string; incarnation: string }> = [];
@@ -752,10 +794,10 @@ export async function replayPurgesInRestore(tx: BrainEngine, input: {
       }
       input.onRebuilt?.(run.rebuiltBySource);
       if (input.deferCoverageRestored) {
-        const resumedOnly = priorMarkers.size > 0 && pending.length === 0;
-        if (ledger && !resumedOnly && untouchedSources.length) {
+        if (ledger && untouchedSources.length) {
           for (const source of untouchedSources) {
             const srcReplays = replays.filter(r => newerFor(input.lines, r.request, source.id));
+            if (priorMarkers.size > 0 && !srcReplays.length) continue;
             await appendCoverageRestoredEvents(tx, [source], {
               restoreId: input.restoreId,
               archivedAt: input.archivedAt,

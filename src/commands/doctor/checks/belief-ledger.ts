@@ -35,7 +35,7 @@ async function runBeliefLedger(ctx: DoctorContext): Promise<Check[]> {
     const pendingReplays = await readPendingPurgeReplays(engine, scope);
     if (pendingReplays.length) {
       const names = pendingReplays.map(p => p.source_id).join(', ');
-      const pages = pendingReplays.reduce((n, p) => n + p.marker.slugs.length + p.marker.unsealed.length, 0);
+      const pages = pendingReplays.reduce((n, p) => n + new Set([...p.marker.slugs, ...p.marker.unsealed]).size, 0);
       const sweeps = pendingReplays.reduce((n, p) => n + p.marker.derivationPurges.length, 0);
       checks.push({
         name: 'belief_ledger_coverage',

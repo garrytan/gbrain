@@ -1031,6 +1031,118 @@ describe('issue #12501: fact-purge replay chunks & request intent redaction (PGL
       doctorMentionsB: true,
     });
   }, 300_000);
+
+  test('multi-subject fact replay writes take_purges for every subject even when memory/unattributed is first, and incremental census sweeps newly-unbacked claims after a bare-slug page purge', async () => {
+    const r = await collect<Record<string, unknown>>(resolve => withFileBeliefBrain(SOURCE, async fb => {
+      const entitySlug = 'people/alice-example';
+      const bareSlug = 'alice-bare-example';
+      const holdingSlug = 'memory/unattributed';
+      const bareClaim = 'Alice Bare keeps the emerald-ibis backup code in the attic';
+      const bareToken = 'emerald-ibis';
+      let entityHash = '';
+      let bareHash = '';
+      let bareContentHash = '';
+      let incarnation = '';
+      await fb.open(async b => {
+        await b.put(entitySlug, beliefPage({ prose: 'Alice Example is an engineer.', takes: [SECRET_CLAIM, KEPT_CLAIM] }));
+        await b.put(bareSlug, beliefPage({ prose: 'Bare slug page for Alice.' }));
+        await b.put(holdingSlug, beliefPage({ prose: 'Holding page.', facts: [bareClaim] }));
+        await rememberOp.handler(b.ctx, { fact: SECRET_CLAIM, entity: entitySlug, provenance: 'chat', request_id: randomUUID() });
+        await rememberOp.handler(b.ctx, { fact: bareClaim, entity: bareSlug, provenance: 'chat', request_id: randomUUID() });
+        await b.engine.transaction(tx => withCoordinatedWrite(tx, [SOURCE], async () => {
+          // Move the holding-page fact onto bareSlug as entity_slug (backed while bareSlug exists, becomes unbacked once bareSlug page is purged!).
+          await tx.executeRaw(
+            'UPDATE facts SET entity_slug = $2 WHERE source_id = $1 AND source_markdown_slug = $3 AND fact = $4',
+            [SOURCE, bareSlug, holdingSlug, bareClaim],
+          );
+          await tx.executeRaw(
+            'DELETE FROM facts WHERE source_id = $1 AND entity_slug = $2 AND source_markdown_slug = $2 AND fact = $3',
+            [SOURCE, bareSlug, bareClaim],
+          );
+        }, TEST_WRITE_ATTRIBUTION));
+        const [inc] = await b.engine.executeRaw<{ incarnation: string }>('SELECT incarnation::text AS incarnation FROM sources WHERE id = $1', [SOURCE]);
+        incarnation = inc!.incarnation;
+        const [eh] = await b.engine.executeRaw<{ fp: string }>('SELECT gbrain_fact_fingerprint($1) AS fp', [SECRET_CLAIM]);
+        const [bh] = await b.engine.executeRaw<{ fp: string }>('SELECT gbrain_fact_fingerprint($1) AS fp', [bareClaim]);
+        const [bp] = await b.engine.executeRaw<{ content_hash: string }>('SELECT content_hash FROM pages WHERE source_id = $1 AND slug = $2', [SOURCE, bareSlug]);
+        entityHash = eh!.fp;
+        bareHash = bh!.fp;
+        bareContentHash = bp!.content_hash;
+      });
+
+      const archive = join(fb.home, 'multi-subject-and-unbacked-census.gbrain-backup');
+      await createPgliteBackup({ root: fb.home, output: archive });
+
+      const into = join(fb.home, 'restored-multi-subject');
+      await restorePgliteBackup({ archive, into, purgeMirror: join(fb.home, 'nonexistent-mirror.jsonl') });
+      const opened = await openFileBeliefBrain(join(into, '.gbrain', 'brain.pglite'), SOURCE, join(into, 'content'));
+      try {
+        const reqMulti = randomUUID();
+        const reqPage = randomUUID();
+        const reqFactAfterPage = randomUUID();
+        const t1 = new Date(Date.now() + 1000).toISOString();
+        const t2 = new Date(Date.now() + 2000).toISOString();
+        const t3 = new Date(Date.now() + 3000).toISOString();
+        const syntheticLines = [
+          // 1. Multi-subject fact intent with memory/unattributed FIRST (simulating unordered purgeLinesFromDatabase heap order)
+          {
+            kind: 'intent' as const, request: reqMulti, request_id: reqMulti, source_id: SOURCE, source_incarnation: incarnation,
+            scope: 'fact' as const, recorded_at: t1, purge_epoch: 1,
+            facts: [
+              { fact_hash: entityHash, visibility: 'world', subject: holdingSlug },
+              { fact_hash: entityHash, visibility: 'world', subject: entitySlug },
+            ],
+            takes: [entityHash], lifetimes: [],
+          },
+          { kind: 'committed' as const, request: reqMulti, recorded_at: t1 },
+          // 2. Page purge deleting bareSlug (flips holding-page fact from backed -> unbacked mid-restore!)
+          {
+            kind: 'intent' as const, request: reqPage, request_id: reqPage, source_id: SOURCE, source_incarnation: incarnation,
+            scope: 'page' as const, slug: bareSlug, content_hashes: [bareContentHash], recorded_at: t2, purge_epoch: 2,
+            facts: [], takes: [], lifetimes: [],
+          },
+          { kind: 'committed' as const, request: reqPage, recorded_at: t2 },
+          // 3. Subsequent entity-scoped fact purge whose subject is people/alice-example; before reqPage ran, bareClaim on bareSlug was backed and matched 0 rows in replayRun!
+          {
+            kind: 'intent' as const, request: reqFactAfterPage, request_id: reqFactAfterPage, source_id: SOURCE, source_incarnation: incarnation,
+            scope: 'fact' as const, recorded_at: t3, purge_epoch: 3,
+            facts: [{ fact_hash: bareHash, visibility: 'world', subject: entitySlug }],
+            takes: [], lifetimes: [],
+          },
+          { kind: 'committed' as const, request: reqFactAfterPage, recorded_at: t3 },
+        ];
+
+        const replayed = await replayPurges(opened.brain.engine, { lines: syntheticLines, archivedAt: new Date(0).toISOString(), apply: true });
+        const takeSubjects = (await opened.brain.engine.executeRaw<{ subject: string }>(
+          'SELECT subject FROM take_purges WHERE source_id = $1 AND request_id = $2::uuid ORDER BY subject',
+          [SOURCE, reqMulti],
+        )).map(x => x.subject);
+        const secretAfter = await countTokenAcrossStores(opened.brain.engine, SECRET_TOKEN);
+        const bareAfter = await countTokenAcrossStores(opened.brain.engine, bareToken);
+        resolve({
+          state: replayed.state,
+          takeSubjects,
+          secretChunks: secretAfter.content_chunks,
+          secretTakes: secretAfter.takes,
+          bareFacts: bareAfter.facts,
+          bareChunks: bareAfter.content_chunks,
+          bareRequests: bareAfter.persistence_requests,
+        });
+      } finally {
+        await opened.close();
+      }
+    }));
+
+    expect(r).toEqual({
+      state: 'complete',
+      takeSubjects: ['memory/unattributed', 'people/alice-example'],
+      secretChunks: 0,
+      secretTakes: 0,
+      bareFacts: 0,
+      bareChunks: 0,
+      bareRequests: 0,
+    });
+  }, 300_000);
 });
 
 for (const engineCase of testBackends().map(beliefEngineCase)) {
