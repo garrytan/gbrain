@@ -22,6 +22,7 @@
  *   gbrain extract links    [--source fs|db] [--dir <brain>] [--dry-run] [--json] [--type T] [--since DATE]
  *   gbrain extract timeline [--source fs|db] [--dir <brain>] [--dry-run] [--json] [--type T] [--since DATE]
  *   gbrain extract all      [--source fs|db] [--dir <brain>] [--dry-run] [--json] [--type T] [--since DATE]
+ *   gbrain extract takes    [--source db|fs] [--dir <brain>] [--dry-run] [--json]  (extract-takes-cli.ts)
  *
  * The DB-source path uses the v0.10.3 graph extractor (typed link inference,
  * within-page dedup, snapshot iteration so concurrent writes don't corrupt
@@ -856,6 +857,10 @@ Extraction:
                           [--type T] [--since DATE] [--include-frontmatter]
                           [--infer-dates] [--workers N|--concurrency N]
                           [--dry-run] [--json]
+  gbrain extract takes    [--source db|fs] [--source-id <id>] [--dir <brain-dir>]
+                          [--dry-run] [--json]
+      Reconcile the takes index with each page's ## Takes fence; a brain
+      without managed persistence needs it after import or sync.
   gbrain extract <links|timeline> --by-mention --source db
   gbrain extract links --by-mention --rebuild --source db
       Reconcile instead of accrete: per page, delete the stale
@@ -965,6 +970,7 @@ export async function runExtract(engine: BrainEngine, args: string[], authority?
     const { runExtractExplain } = await import('./extract-explain.ts');
     return runExtractExplain(engine, args);
   }
+  if (subcommand === 'takes') return (await import('./extract-takes-cli.ts')).runExtractTakes(engine, args.slice(1));
 
   // v0.42.7 (#1696): `gbrain extract --stale` — incremental link+timeline sweep
   // over pages whose links_extracted_at watermark is stale. Intercepts BEFORE

@@ -1,0 +1,4 @@
+**`gbrain extract takes` runs the takes reconciler instead of printing the usage.**
+
+### Fixed
+- The takes reconciler the docs name (`docs/architecture/system-of-record.md`: takes are rebuilt from their `## Takes` fences by `extract takes`) was not a subcommand of `gbrain extract`: `gbrain extract takes --source db` printed the usage and exited 1. On a brain without managed persistence, `gbrain import` and `gbrain sync` store a page and leave its fenced takes to that reconciler, so after importing exported pages into a fresh database-only brain the takes table stayed empty until `gbrain takes rebuild` ran on each page. `gbrain extract takes [--source db|fs] [--source-id <id>] [--dir <brain-dir>] [--dry-run] [--json]` now reconciles the takes index with each page's fence (`--source db` by default); on a managed brain the file walk is refused and the database pass publishes one request per page that needs a change, as before.
