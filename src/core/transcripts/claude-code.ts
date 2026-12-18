@@ -15,6 +15,7 @@ import type {
 } from './types.ts';
 import { TRANSCRIPT_JSONL_HARD_CAP, utcTimestamp } from './types.ts';
 import { parseClaudeSessionFile, SPEC_TARGET } from './claude-code-jsonl.ts';
+import { archiveMessageId } from './archive-message-id.ts';
 import { basename } from 'node:path';
 import { closeSync, openSync, readSync } from 'node:fs';
 
@@ -223,6 +224,11 @@ export const claudeCodeAdapter: TranscriptAdapter = {
           timestamp: utcTimestamp(t.timestamp),
           text: t.text,
         })),
+        // A branch's copies of its source session's turns are still in this file: the archive must not read their
+        // absence as a source that lost messages (a day archived with them before is rewritten, not kept).
+        ...(r.copiedTurns.length
+          ? { filteredMessageIds: r.copiedTurns.map((t) => archiveMessageId({ role: t.role, timestamp: utcTimestamp(t.timestamp), text: t.text })) }
+          : {}),
       };
     }
     // A file with NO turn-shaped records never had anything to import: a
