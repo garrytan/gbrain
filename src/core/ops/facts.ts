@@ -1153,13 +1153,12 @@ const delta: Operation = {
     const fetchedPages = pages.length;
     const fetchedFacts = facts.length;
     if (budgetTokens !== null) {
-      // packToBudget keeps a contiguous PREFIX (order-preserving, stops at the
-      // first overflow), which both arms' delivered-prefix cursors depend on.
-      // #4761: reserve the envelope + headers and every thread line, then cost
-      // each page/fact as its rendered line.
-      itemBudget =
-        budgetTokens - deltaHeaderCost(effectiveSince) - threads.reduce((n, t) => n + lineCost(renderThreadLine(t)), 0);
-      const pagePack = itemBudget > 0 ? packToBudget(pages, (pg) => lineCost(renderPageLine(pg)), itemBudget) : dropAll(pages);
+      // packToBudget keeps a contiguous PREFIX (for delivered-prefix cursors);
+      // #4761 reserves envelope/headers/threads and costs each rendered line.
+      itemBudget = budgetTokens - deltaHeaderCost(effectiveSince) - threads.reduce((n, t) => n + lineCost(renderThreadLine(t)), 0);
+      const pageCost = (pg: (typeof pages)[number]) => lineCost(renderPageLine(pg));
+      const rawPagePack = itemBudget > 0 ? packToBudget(pages, pageCost, itemBudget) : dropAll(pages);
+      const pagePack = deltaSources && deltaSources.length > 1 ? cur.trimFederatedPagePack(rawPages, rawPagePack, pageCost) : rawPagePack;
       pages = pagePack.items;
       const remaining = itemBudget - pagePack.meta.used;
       const factPack = remaining > 0 ? packToBudget(facts, (f) => lineCost(renderFactLine(f)), remaining) : dropAll(facts);
@@ -1243,7 +1242,7 @@ const delta: Operation = {
     // A budget too small for even ONE waiting item would return has_more
     // forever; say so with the budget that fits the next item.
     if (budgetTokens !== null && pages.length === 0 && facts.length === 0 && (pagesDropped > 0 || factsDropped > 0)) {
-      const nextItem = fetchedPages > 0 ? lineCost(renderPageLine(view.pages[0])) : fetchedFacts > 0 ? lineCost(renderFactLine(view.facts[0])) : 0;
+      const nextItem = fetchedPages > 0 ? cur.leadingPageGroupCost(rawPages, view.pages, Boolean(deltaSources && deltaSources.length > 1), (pg) => lineCost(renderPageLine(pg))) : fetchedFacts > 0 ? lineCost(renderFactLine(view.facts[0])) : 0;
       const needed = budgetTokens - itemBudget + nextItem;
       const bigger = { ...retryArgs, budget_tokens: needed };
       ctx.emitNotice?.({

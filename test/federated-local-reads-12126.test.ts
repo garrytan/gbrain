@@ -19,11 +19,18 @@
  *   - Remote callers (granted or no-grant) keep their existing scope posture unchanged.
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
-import type { BrainEngine } from '../src/core/engine.ts';
+import { MAX_SEARCH_LIMIT, type BrainEngine } from '../src/core/engine.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { operationsByName, type OperationContext } from '../src/core/operations.ts';
+import type { Notice } from '../src/core/agent-output.ts';
 import { localFederatedSourceIds } from '../src/core/source-resolver.ts';
 import { runRecall } from '../src/commands/recall.ts';
+import {
+  countUnconsolidatedFederated,
+  fetchCursorPageFederated,
+  mergeNewestFacts,
+  resolveRecallSourceScope,
+} from '../src/commands/recall-local-federated.ts';
 import { replaceWantedLinks } from '../src/core/wanted-links-store.ts';
 import { withEnv } from './helpers/with-env.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
@@ -487,6 +494,330 @@ for (const backend of testBackends()) {
           const envPinned = JSON.parse(envPinnedRaw) as { facts: Array<{ source_id: string }> };
           expect(envPinned.facts.some(f => f.source_id === 'fa')).toBe(false);
         });
+      });
+
+      test('federated recall covers --since, --session, --supersessions, --pending, entity-split, and bare arms', async () => {
+        const faSessionFact = await engine.insertFact({
+          fact: 'Session milestone agreed in fa',
+          kind: 'fact',
+          entity_slug: 'people/ada-probe',
+          visibility: 'world',
+          notability: 'high',
+          source: 'test',
+          source_session: 'sess-fed-12126',
+          valid_from: new Date('2026-12-08T12:00:00Z'),
+        }, { source_id: 'fa' });
+        const supersededOld = await engine.insertFact({
+          fact: 'Old office city in fa',
+          kind: 'fact',
+          entity_slug: 'people/ada-probe',
+          visibility: 'world',
+          notability: 'medium',
+          source: 'test',
+          valid_from: new Date('2026-12-07T00:00:00Z'),
+        }, { source_id: 'fa' });
+        await engine.expireFact(supersededOld.id, { supersededBy: faSessionFact.id });
+
+        await withEnv({ GBRAIN_SOURCE: undefined }, async () => {
+          const bySince = JSON.parse(await captureStdout(() => runRecall(engine, ['--since', '2026-12-01', '--json']))) as { facts: Array<{ source_id: string; fact: string }> };
+          expect(bySince.facts.some(f => f.source_id === 'fa' && f.fact.includes('Session milestone agreed in fa'))).toBe(true);
+          expect(bySince.facts.some(f => f.source_id === 'priv')).toBe(false);
+
+          const bySession = JSON.parse(await captureStdout(() => runRecall(engine, ['--session', 'sess-fed-12126', '--json']))) as { facts: Array<{ source_id: string; fact: string }> };
+          expect(bySession.facts.some(f => f.source_id === 'fa' && f.fact.includes('Session milestone agreed in fa'))).toBe(true);
+
+          const bySupersessions = JSON.parse(await captureStdout(() => runRecall(engine, ['--supersessions', '--json']))) as { facts: Array<{ source_id: string; fact: string }> };
+          expect(bySupersessions.facts.some(f => f.source_id === 'fa' && f.fact.includes('Old office city in fa'))).toBe(true);
+
+          const split = JSON.parse(await captureStdout(() => runRecall(engine, ['Ada Probe morning', '--json']))) as { facts: Array<{ source_id: string; fact: string }> };
+          expect(split.facts.some(f => f.source_id === 'fa' && f.fact.includes('Prefers morning calls in fa'))).toBe(true);
+
+          const bare = JSON.parse(await captureStdout(() => runRecall(engine, ['--json']))) as { facts: Array<{ source_id: string }> };
+          expect(bare.facts.some(f => f.source_id === 'fa')).toBe(true);
+          expect(bare.facts.some(f => f.source_id === 'priv')).toBe(false);
+
+          const pending = await countUnconsolidatedFederated(engine, ['default', 'fa']);
+          const defaultOnlyPending = await engine.countUnconsolidatedFacts('default');
+          expect(pending).toBeGreaterThan(defaultOnlyPending);
+        });
+      });
+    });
+
+    describe('11. Review regressions: federated delta budget/collapse & recall cursor/scope', () => {
+      const delta = operationsByName['delta']!;
+
+      test('resolveRecallSourceScope preserves resolved non-default source on localFederatedSourceIds failure and rethrows capability refusals', async () => {
+        const prevDefault = await engine.getConfig('sources.default');
+        await engine.setConfig('sources.default', 'fa');
+        try {
+          const transientStub = Object.assign(Object.create(engine), {
+            listActiveSourceConfigs: async () => { throw new Error('transient db glitch'); },
+          });
+          const scope = await resolveRecallSourceScope(transientStub, 'default', false, false, { cwd: '/tmp', env: undefined });
+          expect(scope).toEqual({ sourceId: 'fa', sourceIds: ['fa'] });
+
+          const capErr = Object.assign(new Error('capability unavailable'), { code: 'engine_capability_missing' });
+          const refusalStub = Object.assign(Object.create(engine), {
+            listActiveSourceConfigs: async () => { throw capErr; },
+          });
+          await expect(
+            resolveRecallSourceScope(refusalStub, 'default', false, false, { cwd: '/tmp', env: undefined }),
+          ).rejects.toBe(capErr);
+        } finally {
+          if (prevDefault) await engine.setConfig('sources.default', prevDefault);
+          else await engine.executeRaw("DELETE FROM config WHERE key = 'sources.default'");
+        }
+      });
+
+      test('fetchCursorPageFederated with limit > MAX_SEARCH_LIMIT never skips rows from a saturated source', async () => {
+        const sess = 'sess-cursor-clamp-12126';
+        for (let i = 1; i <= 110; i++) {
+          const row = await engine.insertFact({
+            fact: `default clamp row ${i}`,
+            kind: 'fact',
+            entity_slug: 'people/ada-probe',
+            visibility: 'world',
+            notability: 'medium',
+            source: 'test',
+            source_session: sess,
+          }, { source_id: 'default' });
+          const ts = new Date(Date.UTC(2026, 8, 1, 0, Math.floor(i / 60), i % 60)).toISOString();
+          await engine.executeRaw('UPDATE facts SET created_at = $1 WHERE id = $2', [ts, row.id]);
+        }
+        for (let i = 1; i <= 50; i++) {
+          const row = await engine.insertFact({
+            fact: `fa clamp row ${i}`,
+            kind: 'fact',
+            entity_slug: 'people/ada-probe',
+            visibility: 'world',
+            notability: 'medium',
+            source: 'test',
+            source_session: sess,
+          }, { source_id: 'fa' });
+          const ts = new Date(Date.UTC(2026, 8, 1, 1, Math.floor(i / 60), i % 60)).toISOString();
+          await engine.executeRaw('UPDATE facts SET created_at = $1 WHERE id = $2', [ts, row.id]);
+        }
+
+        const seen = new Set<string>();
+        let resumeAfter: { createdAt: string; id: number } | null = null;
+        for (let round = 0; round < 5; round++) {
+          const page = await fetchCursorPageFederated(
+            engine,
+            {
+              entity: null,
+              entityExplicit: false,
+              since: null,
+              sessionId: sess,
+              grep: null,
+              today: false,
+              supersessions: false,
+              includeExpired: false,
+              asContext: false,
+              json: true,
+              source: 'default',
+              limit: 150,
+              query: null,
+              question: null,
+              budgetTokens: null,
+              budgetPolicy: null,
+              sourceExplicit: false,
+              sinceLastRun: true,
+              pending: false,
+              rollup: false,
+              watchSeconds: null,
+            },
+            ['default', 'fa'],
+            { since: new Date('2026-08-31T00:00:00Z'), resumeAfter },
+            {
+              entityFactSlugs: async (_e, _s, slug) => [slug],
+              entityTextFallbackApplies: () => false,
+              noteEntityTextFallback: () => {},
+            },
+          );
+          expect(page.length).toBeLessThanOrEqual(MAX_SEARCH_LIMIT);
+          if (page.length === 0) break;
+          for (const r of page) seen.add(r.fact);
+          const newest = page[0]!;
+          resumeAfter = {
+            createdAt: newest.created_at_iso ?? new Date(newest.created_at).toISOString(),
+            id: newest.id,
+          };
+        }
+        expect(seen.size).toBe(160);
+        for (let i = 101; i <= 110; i++) {
+          expect(seen.has(`default clamp row ${i}`)).toBe(true);
+        }
+
+        const merged = mergeNewestFacts(
+          [
+            Array.from({ length: 80 }, (_, i) => ({ id: i + 1, created_at: new Date(1000 + i) }) as never),
+            Array.from({ length: 80 }, (_, i) => ({ id: 100 + i, created_at: new Date(2000 + i) }) as never),
+          ],
+          150,
+          r => r.created_at,
+        );
+        expect(merged.length).toBe(MAX_SEARCH_LIMIT);
+      });
+
+      test('federated delta with budget_tokens never splits a same-(updated_at, slug) tie across sources', async () => {
+        await engine.putPage('people/delta-before', {
+          title: 'Delta Before',
+          type: 'person',
+          compiled_truth: 'Earlier page before the tie.',
+          frontmatter: {},
+        }, { sourceId: 'default' });
+        await engine.putPage('people/delta-tie', {
+          title: 'Delta Tie Default',
+          type: 'person',
+          compiled_truth: 'Default tie page.',
+          frontmatter: {},
+        }, { sourceId: 'default' });
+        await engine.putPage('people/delta-tie', {
+          title: 'Delta Tie FA',
+          type: 'person',
+          compiled_truth: 'Federated tie page.',
+          frontmatter: {},
+        }, { sourceId: 'fa' });
+        await engine.executeRaw("UPDATE pages SET updated_at = '2026-12-09T12:00:00.000000Z' WHERE slug = 'people/delta-before'");
+        await engine.executeRaw("UPDATE pages SET updated_at = '2026-12-10T00:00:00.123456Z' WHERE slug = 'people/delta-tie'");
+
+        // Case A: tight budget fits only 1 of the 2 tied pages -> must not split, must emit delta_incomplete with needed budget for BOTH.
+        const notices: Notice[] = [];
+        const ctxWithNotice: OperationContext = { ...localFedCtx(), emitNotice: (n) => { notices.push(n); } };
+        const fullTie = await delta.handler(localFedCtx(), { since: '2026-12-09T23:00:00Z' }) as {
+          pages: Array<{ slug: string; title: string; source_id?: string }>;
+          text: string;
+        };
+        expect(fullTie.pages.filter(p => p.slug === 'people/delta-tie').length).toBe(2);
+
+        let tightBudget = 0;
+        for (let b = 40; b <= 200; b += 2) {
+          notices.length = 0;
+          const probe = await delta.handler(ctxWithNotice, { since: '2026-12-09T23:00:00Z', budget_tokens: b }) as {
+            pages: Array<{ slug: string; title: string }>;
+            has_more: boolean;
+            cursor_arms: { pages: { start: { since: string; slug: string | null }; next: { since: string; slug: string | null } } };
+          };
+          // Never delivers exactly 1 of the 2 tied pages!
+          expect(probe.pages.filter(p => p.slug === 'people/delta-tie').length).not.toBe(1);
+          if (probe.pages.length === 0 && probe.has_more && notices.some(n => n.code === 'delta_incomplete')) {
+            tightBudget = b;
+            expect(probe.cursor_arms.pages.next).toEqual(probe.cursor_arms.pages.start);
+          }
+          if (probe.pages.length === 2) break;
+        }
+        expect(tightBudget).toBeGreaterThan(0);
+
+        notices.length = 0;
+        const blocked = await delta.handler(ctxWithNotice, { since: '2026-12-09T23:00:00Z', budget_tokens: tightBudget }) as {
+          pages: Array<{ slug: string }>;
+          next_cursor: { cursor: string };
+        };
+        expect(blocked.pages.length).toBe(0);
+        const hint = notices.find(n => n.code === 'delta_incomplete');
+        expect(hint).toBeDefined();
+        const needed = Number((hint?.fix?.mcp?.arguments as { budget_tokens?: number } | undefined)?.budget_tokens ?? 0);
+        expect(needed).toBeGreaterThan(tightBudget);
+
+        const retry = await delta.handler(localFedCtx(), { cursor: blocked.next_cursor.cursor, budget_tokens: needed }) as {
+          pages: Array<{ slug: string; title: string }>;
+        };
+        expect(retry.pages.filter(p => p.slug === 'people/delta-tie').map(p => p.title).sort()).toEqual(['Delta Tie Default', 'Delta Tie FA']);
+
+        // Case B: preceding page + split tie across two pages delivers all 3 with zero skips.
+        let beforeOnly: { pages: Array<{ slug: string; title: string }>; next_cursor: { cursor: string } } | null = null;
+        for (let b = 50; b <= 200; b += 2) {
+          const r = await delta.handler(localFedCtx(), { since: '2026-12-09T00:00:00Z', budget_tokens: b }) as {
+            pages: Array<{ slug: string; title: string }>;
+            next_cursor: { cursor: string };
+          };
+          expect(r.pages.filter(p => p.slug === 'people/delta-tie').length).not.toBe(1);
+          if (r.pages.length === 1 && r.pages[0]!.slug === 'people/delta-before') {
+            beforeOnly = r;
+          }
+        }
+        expect(beforeOnly).not.toBeNull();
+        const page2 = await delta.handler(localFedCtx(), { cursor: beforeOnly!.next_cursor.cursor, budget_tokens: 500 }) as {
+          pages: Array<{ slug: string; title: string }>;
+        };
+        expect(page2.pages.filter(p => p.slug === 'people/delta-tie').map(p => p.title).sort()).toEqual(['Delta Tie Default', 'Delta Tie FA']);
+      });
+
+      test('federated delta multi-source duplicate collapse preserves first-seen order so budget_tokens advances cursor', async () => {
+        const f1 = await engine.insertFact({
+          fact: 'Ada prefers dark roast pour-over coffee',
+          kind: 'fact',
+          entity_slug: 'people/ada-probe',
+          visibility: 'world',
+          notability: 'high',
+          source: 'test',
+        }, { source_id: 'default' });
+        const f2 = await engine.insertFact({
+          fact: 'Ada runs autumn marathons in Boston',
+          kind: 'fact',
+          entity_slug: 'people/ada-probe',
+          visibility: 'world',
+          notability: 'high',
+          source: 'test',
+        }, { source_id: 'fa' });
+        const f3 = await engine.insertFact({
+          fact: 'Ada prefers dark roast pour-over coffee',
+          kind: 'fact',
+          entity_slug: 'people/ada-probe',
+          visibility: 'world',
+          notability: 'high',
+          source: 'test',
+        }, { source_id: 'default' });
+        await engine.executeRaw("UPDATE pages SET updated_at = '2026-12-01T00:00:00.000000Z'");
+        await engine.executeRaw("UPDATE facts SET created_at = '2026-12-11T00:00:01.000000Z' WHERE id = $1", [f1.id]);
+        await engine.executeRaw("UPDATE facts SET created_at = '2026-12-11T00:00:02.000000Z' WHERE id = $1", [f2.id]);
+        await engine.executeRaw("UPDATE facts SET created_at = '2026-12-11T00:00:03.000000Z' WHERE id = $1", [f3.id]);
+
+        // Find a budget that fits exactly 1 fact on the first page.
+        let oneFactBudget = 0;
+        for (let b = 45; b <= 160; b += 2) {
+          const probe = await delta.handler(localFedCtx(), { since: '2026-12-10T23:59:59Z', budget_tokens: b }) as {
+            facts: Array<{ id: number; fact: string }>;
+            has_more: boolean;
+          };
+          if (probe.facts.length === 1 && probe.has_more) {
+            oneFactBudget = b;
+            break;
+          }
+        }
+        expect(oneFactBudget).toBeGreaterThan(0);
+
+        const seenFacts = new Set<string>();
+        let cursor: string | undefined;
+        let lastCursor = '';
+        let advancedPastCluster = false;
+        for (let step = 0; step < 5; step++) {
+          const r = await delta.handler(
+            localFedCtx(),
+            cursor ? { cursor, budget_tokens: oneFactBudget } : { since: '2026-12-10T23:59:59Z', budget_tokens: oneFactBudget },
+          ) as {
+            facts: Array<{ id: number; fact: string }>;
+            has_more: boolean;
+            next_cursor: { cursor: string };
+            cursor_arms: { facts: { start: { since: string; id: number | null }; next: { since: string; id: number | null } } };
+          };
+          for (const f of r.facts) seenFacts.add(f.fact);
+          if (step === 0) {
+            expect(r.facts.length).toBe(1);
+            expect(r.facts[0]!.id).toBe(f3.id);
+            expect(r.cursor_arms.facts.next).not.toEqual(r.cursor_arms.facts.start);
+          }
+          expect(r.next_cursor.cursor).not.toBe(lastCursor);
+          lastCursor = r.next_cursor.cursor;
+          cursor = r.next_cursor.cursor;
+          if (r.cursor_arms.facts.next.since >= '2026-12-11T00:00:03.000000Z') {
+            advancedPastCluster = true;
+            break;
+          }
+        }
+        expect(advancedPastCluster).toBe(true);
+        expect(seenFacts.has('Ada prefers dark roast pour-over coffee')).toBe(true);
+        expect(seenFacts.has('Ada runs autumn marathons in Boston')).toBe(true);
       });
     });
   });

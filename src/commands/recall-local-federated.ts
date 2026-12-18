@@ -4,7 +4,8 @@
  * --supersessions, --since-last-run, bare). Keeps single-source reads on the
  * direct fast path and matches the `recall` operation's federated scope.
  */
-import type { BrainEngine, FactRow } from '../core/engine.ts';
+import { clampSearchLimit, MAX_SEARCH_LIMIT, type BrainEngine, type FactRow } from '../core/engine.ts';
+import { rethrowCapabilityRefusal } from '../core/engine-capability-refusal.ts';
 import type { RecallCursor } from '../core/recall-cursor-state.ts';
 import { resolveEntitySlug, resolveEntitySlugWithSource } from '../core/entities/resolve.ts';
 import { localFederatedSourceIds, resolveSourceWithTier } from '../core/source-resolver.ts';
@@ -25,22 +26,27 @@ export async function resolveRecallSourceScope(
     const id = env && env.length > 0 && SOURCE_ID_RE.test(env) ? env : 'default';
     return { sourceId: id, sourceIds: [id] };
   }
+  let resolved: Awaited<ReturnType<typeof resolveSourceWithTier>>;
   try {
-    const resolved = await resolveSourceWithTier(
+    resolved = await resolveSourceWithTier(
       engine,
       sourceExplicit || flagValue !== 'default' ? flagValue : null,
       routing.cwd,
       { env: routing.env },
     );
-    const federated = await localFederatedSourceIds(engine, resolved.source_id, resolved.tier);
-    const sourceIds = federated && federated.length > 1 ? federated : [resolved.source_id];
-    return { sourceId: resolved.source_id, sourceIds };
-  } catch {
+  } catch (err) {
+    rethrowCapabilityRefusal(err);
     process.stderr.write(
       `[recall] source not registered: ${flagValue}. Falling back to literal value.\n`,
     );
     return { sourceId: flagValue, sourceIds: [flagValue] };
   }
+  const federated = await localFederatedSourceIds(engine, resolved.source_id, resolved.tier).catch(err => {
+    rethrowCapabilityRefusal(err);
+    return undefined;
+  });
+  const sourceIds = federated && federated.length > 1 ? federated : [resolved.source_id];
+  return { sourceId: resolved.source_id, sourceIds };
 }
 
 export function mergeNewestFacts(
@@ -48,12 +54,13 @@ export function mergeNewestFacts(
   limit: number,
   keyOf: (r: FactRow) => Date | string | null | undefined,
 ): FactRow[] {
-  if (lists.length === 1) return lists[0]!.slice(0, limit);
+  const capped = clampSearchLimit(limit, 50, MAX_SEARCH_LIMIT);
+  if (lists.length === 1) return lists[0]!.slice(0, capped);
   const time = (r: FactRow) => {
     const v = keyOf(r);
     return (v instanceof Date ? v.getTime() : v ? Date.parse(String(v)) : 0) || 0;
   };
-  return lists.flat().sort((a, b) => (time(b) - time(a)) || (b.id - a.id)).slice(0, limit);
+  return lists.flat().sort((a, b) => (time(b) - time(a)) || (b.id - a.id)).slice(0, capped);
 }
 
 export interface RecallLocalHelpers {
@@ -188,10 +195,11 @@ export async function fetchCursorPageFederated(
   cursor: RecallCursor,
   helpers: Pick<RecallLocalHelpers, 'entityFactSlugs' | 'entityTextFallbackApplies' | 'noteEntityTextFallback'>,
 ): Promise<FactRow[]> {
+  const limit = clampSearchLimit(flags.limit, 50, MAX_SEARCH_LIMIT);
   const after = cursor.resumeAfter ?? { createdAt: cursor.since.toISOString(), id: 0 };
   const page = (src: string, narrow: { entitySlug?: string; grep?: string }) => engine.listFactsKeyset(src, after, {
     activeOnly: !flags.includeExpired,
-    limit: flags.limit,
+    limit,
     excludeAuditRows: true,
     eligibility: {},
     grep: flags.grep ?? undefined,
@@ -201,7 +209,7 @@ export async function fetchCursorPageFederated(
   const keyOf = (r: FactRow) => [r.created_at_iso ?? new Date(r.created_at).toISOString(), r.id] as const;
   const sortAsc = (rows: FactRow[]) => rows
     .sort((a, b) => { const [ka, ia] = keyOf(a), [kb, ib] = keyOf(b); return ka < kb ? -1 : ka > kb ? 1 : ia - ib; })
-    .slice(0, flags.limit);
+    .slice(0, limit);
   if (!flags.entity) {
     return sortAsc((await Promise.all(sourceIds.map(src => page(src, {})))).flat()).reverse();
   }

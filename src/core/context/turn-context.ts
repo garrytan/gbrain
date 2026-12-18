@@ -1083,7 +1083,12 @@ async function assembleDelta(
             bySource.set(src, [...(bySource.get(src) ?? []), r]);
           }
           const parts = await Promise.all([...bySource.entries()].map(([src, group]) => collapseHotFacts(engine, src, group, members)));
-          collapsed = parts.flat().sort(cmpAsc);
+          const firstIdx = new Map<number, number>();
+          kept.forEach((r, i) => {
+            const rep = members.get(r.id) ?? r.id;
+            if (!firstIdx.has(rep)) firstIdx.set(rep, i);
+          });
+          collapsed = parts.flat().sort((a, b) => (firstIdx.get(a.id) ?? 0) - (firstIdx.get(b.id) ?? 0));
         } else {
           collapsed = await collapseHotFacts(engine, opts.sourceId, kept, members);
         }
