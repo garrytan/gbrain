@@ -786,6 +786,17 @@ describe('voice_ref identity, zero-inference 4-bucket reconciliation, and episod
         expect(res.conflicts.every((c) => c.reason === 'ambiguous_voice_ref_in_batch')).toBe(true);
       }
 
+      // Mixed 1-to-2 + 2-to-1 intra-batch collision fails closed for every claimant (none binds t1).
+      const mixed = mergeVoiceRefPageLinks(null, [
+        { voice_ref: refA, turn_id: 't1' },
+        { voice_ref: refA, turn_id: 't2' },
+        { voice_ref: refB, turn_id: 't1' },
+      ]);
+      expect(mixed.created).toBe(0);
+      expect(mixed.payload.links).toEqual([]);
+      expect(mixed.conflicts).toHaveLength(3);
+      expect(mixed.conflicts.every((c) => c.reason === 'ambiguous_voice_ref_in_batch')).toBe(true);
+
       // Correction preserves previous_turn_ids ownership (blocks hijack by refB) and revert deduplicates cur.turn_id.
       const step1 = mergeVoiceRefPageLinks(null, [{ voice_ref: refA, turn_id: 't-v1' }]);
       const step2 = mergeVoiceRefPageLinks(step1.payload, [{ voice_ref: refA, turn_id: 't-v2' }]);
@@ -862,6 +873,19 @@ describe('voice_ref identity, zero-inference 4-bucket reconciliation, and episod
       );
       expect(conflicted.items).toHaveLength(2);
       expect(conflicted.items.every((i) => (i as { conflict?: boolean; conflict_fields?: string[] }).conflict === true && (i as { conflict_fields?: string[] }).conflict_fields?.includes('voice_ref'))).toBe(true);
+
+      // File flagging unknown_fields: ['voice_ref'] vs gateway carrying voice_ref also surfaces cross-producer conflict.
+      const fileUnknownVoice: EpisodeObservation = {
+        ...fileObs,
+        unknown_fields: ['voice_ref'],
+      };
+      const unknownConflicted = projectEpisodes(
+        [fileUnknownVoice, gwObsOnlyVoice],
+        { view: 'timeline', source_id: 'ep-voice', project: 'proj-alpha', format: 'full' },
+        '2026-06-01T12:00:00Z',
+      );
+      expect(unknownConflicted.items).toHaveLength(2);
+      expect(unknownConflicted.items.every((i) => (i as { conflict_fields?: string[] }).conflict_fields?.includes('voice_ref'))).toBe(true);
 
       // Gateway history reset + run-failed + conflict gap, and audit event ok + conflict gap.
       const gwReq: EpisodeRead = {
@@ -1059,10 +1083,51 @@ describe('voice_ref identity, zero-inference 4-bucket reconciliation, and episod
       });
       expect(rawDel).toHaveLength(1);
       expect((rawDel[0]!.data as { links: Array<{ turn_id: string }> }).links[0]!.turn_id).toBe('prior-turn-v1');
-      // Live page was linked cleanly.
+      // Live page was linked cleanly, and empty-string turnId returns [] rather than all links.
       const foundLive = await lookupVoiceRefOnSource(engine, { sourceId: 'personal-voice', voiceRef: refLive });
       expect(foundLive.status).toBe('unique');
       expect(foundLive.transcripts[0]!.slug).toBe('conversations/live-day');
+      expect(await lookupPageVoiceRefs(engine, { sourceId: 'personal-voice', slug: 'conversations/live-day', turnId: '' })).toEqual([]);
+
+      // Remote MCP put_raw_data refuses voice-ref:v1 writes and get_raw_data hides voice-ref:v1 rows (scoped and unscoped).
+      await engine.putRawData('conversations/live-day', 'other-source', { ok: true }, { sourceId: 'personal-voice' });
+      const remoteAuth: AuthInfo = {
+        token: 'demo-raw',
+        clientId: 'client-raw',
+        clientName: 'Client Raw',
+        scopes: ['read', 'write'],
+        sourceId: 'personal-voice',
+        allowedSources: ['personal-voice'],
+        hasSourceGrant: true,
+        privatePages: { mode: 'granted_sources', sources: ['personal-voice'] },
+        principal: { kind: 'oauth_client', id: 'client-raw' },
+        createdAt: Math.floor(Date.now() / 1000),
+      };
+      const remotePut = await dispatchToolCall(
+        engine,
+        'put_raw_data',
+        { slug: 'conversations/live-day', source: VOICE_REF_RAW_SOURCE, data: { schema_version: 'voice-ref/v1', links: [] } },
+        { auth: remoteAuth, remote: true, sourceId: 'personal-voice', transport: 'http' },
+      );
+      expect(remotePut.isError).toBe(true);
+      expect(JSON.parse(remotePut.content[0]!.text).code).toBe('permission_denied');
+      const remoteGetScoped = await dispatchToolCall(
+        engine,
+        'get_raw_data',
+        { slug: 'conversations/live-day', source: VOICE_REF_RAW_SOURCE },
+        { auth: remoteAuth, remote: true, sourceId: 'personal-voice', transport: 'http' },
+      );
+      expect(remoteGetScoped.isError).toBeFalsy();
+      expect(JSON.parse(remoteGetScoped.content[0]!.text)).toEqual([]);
+      const remoteGetAll = await dispatchToolCall(
+        engine,
+        'get_raw_data',
+        { slug: 'conversations/live-day' },
+        { auth: remoteAuth, remote: true, sourceId: 'personal-voice', transport: 'http' },
+      );
+      const allRows = JSON.parse(remoteGetAll.content[0]!.text) as Array<{ source: string }>;
+      expect(allRows.some((r) => r.source === VOICE_REF_RAW_SOURCE)).toBe(false);
+      expect(allRows.some((r) => r.source === 'other-source')).toBe(true);
 
       // Multi-file mergeScanEntries: gateway has refLive, file1 has refDel, file2 has refDel -> stays stripped (failed-closed).
       await withEnv({ GBRAIN_HOME: homeDir }, async () => {

@@ -647,6 +647,8 @@ function mergeScanEntries(gateway: ArchiveScanEntry, files: ArchiveScanEntry[]):
                 voiceRef: m.voiceRef,
                 ...(m.originatingEvent && !cur.originatingEvent ? { originatingEvent: m.originatingEvent } : {}),
               };
+            } else if (!conflictedVoiceIds.has(id) && cur.voiceRef === m.voiceRef && !cur.originatingEvent && m.originatingEvent) {
+              messages[existingIdx] = { ...cur, originatingEvent: m.originatingEvent };
             }
             continue;
           }

@@ -278,6 +278,13 @@ function detectCrossProducerConflicts(fileItem: EpisodeItem, gwItem: EpisodeItem
       conflicts.push(key);
     }
   }
+  if (
+    !conflicts.includes('voice_ref') &&
+    ((fileItem.unknown_fields.includes('voice_ref') && gwItem.voice_ref !== undefined) ||
+      (gwItem.unknown_fields.includes('voice_ref') && fileItem.voice_ref !== undefined))
+  ) {
+    conflicts.push('voice_ref');
+  }
   if (mergeDisjointMap(fileItem.args, gwItem.args).conflict) conflicts.push('args');
   if (mergeDisjointMap(fileItem.result, gwItem.result).conflict) conflicts.push('result');
   return conflicts.sort(compareCodeUnit);
