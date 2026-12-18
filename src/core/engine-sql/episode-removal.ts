@@ -258,8 +258,32 @@ export function partialSchemaError(detail: string) {
   );
 }
 
+function txRawExecutor(tx: Raw): Raw {
+  const candidate = tx as { kind?: string; _pageTransaction?: boolean };
+  if (candidate.kind !== 'pglite' || candidate._pageTransaction !== true) return tx;
+  if (Object.prototype.hasOwnProperty.call(tx, 'executeRaw')) return tx;
+  let cursor = Object.getPrototypeOf(tx) as object | null;
+  let shadowed = false;
+  for (let depth = 0; cursor && depth < 32; depth++) {
+    if (Object.prototype.hasOwnProperty.call(cursor, 'executeRaw')) {
+      const isPrototype = Object.prototype.hasOwnProperty.call(cursor, 'constructor');
+      if (!isPrototype) {
+        shadowed = true;
+      } else if (shadowed) {
+        const fn = (cursor as { executeRaw?: Raw['executeRaw'] }).executeRaw;
+        return typeof fn === 'function' ? { executeRaw: fn.bind(tx) } : tx;
+      } else {
+        return tx;
+      }
+    }
+    cursor = Object.getPrototypeOf(cursor) as object | null;
+  }
+  return tx;
+}
+
 export async function readEpisodeRemovalSchemaState(exec: Raw): Promise<EpisodeRemovalSchemaState> {
-  const [row] = await exec.executeRaw<{ enrollments?: boolean; claims?: boolean }>(SCHEMA_PROBE_SQL);
+  const raw = txRawExecutor(exec);
+  const [row] = await raw.executeRaw<{ enrollments?: boolean; claims?: boolean }>(SCHEMA_PROBE_SQL);
   const hasEnrollments = row?.enrollments === true;
   const hasClaims = row?.claims === true;
   if (hasEnrollments && hasClaims) return 'present';
@@ -268,27 +292,30 @@ export async function readEpisodeRemovalSchemaState(exec: Raw): Promise<EpisodeR
 }
 
 export async function inspectSourceEpisodeEnrollments(exec: Raw, sourceId: string): Promise<SourceEpisodeEnrollment[]> {
-  const schema = await readEpisodeRemovalSchemaState(exec);
+  const raw = txRawExecutor(exec);
+  const schema = await readEpisodeRemovalSchemaState(raw);
   if (schema === 'absent') return [];
   if (schema === 'partial') throw partialSchemaError(`source ${sourceId}`);
-  const rows = await exec.executeRaw<EnrollmentDbRow>(INSPECT_SOURCE_ENROLLMENTS_SQL, [sourceId]);
+  const rows = await raw.executeRaw<EnrollmentDbRow>(INSPECT_SOURCE_ENROLLMENTS_SQL, [sourceId]);
   return rows.map(mapEnrollment);
 }
 
 export async function inspectIncarnationEpisodeEnrollment(exec: Raw, sourceIncarnation: string): Promise<SourceEpisodeEnrollment | null> {
-  const schema = await readEpisodeRemovalSchemaState(exec);
+  const raw = txRawExecutor(exec);
+  const schema = await readEpisodeRemovalSchemaState(raw);
   if (schema === 'absent') return null;
   if (schema === 'partial') throw partialSchemaError(`incarnation ${sourceIncarnation}`);
-  const [row] = await exec.executeRaw<EnrollmentDbRow>(INSPECT_INCARNATION_ENROLLMENT_SQL, [sourceIncarnation]);
+  const [row] = await raw.executeRaw<EnrollmentDbRow>(INSPECT_INCARNATION_ENROLLMENT_SQL, [sourceIncarnation]);
   return row ? mapEnrollment(row) : null;
 }
 
 export async function claimSourceCleanupInTx(tx: Raw, opts: ClaimSourceCleanupOpts): Promise<SourceCleanupClaimResult> {
-  const schema = await readEpisodeRemovalSchemaState(tx);
+  const exec = txRawExecutor(tx);
+  const schema = await readEpisodeRemovalSchemaState(exec);
   if (schema === 'absent') return { status: 'schema_absent' };
   if (schema === 'partial') throw partialSchemaError(`source ${opts.sourceId}`);
 
-  const [src] = await tx.executeRaw<{ id: string; incarnation: string; archived: boolean; expired: boolean }>(
+  const [src] = await exec.executeRaw<{ id: string; incarnation: string; archived: boolean; expired: boolean }>(
     LOCK_SOURCE_FOR_CLEANUP_SQL,
     [opts.sourceId],
   );
@@ -300,10 +327,10 @@ export async function claimSourceCleanupInTx(tx: Raw, opts: ClaimSourceCleanupOp
     return { status: 'not_expired', sourceIncarnation: src.incarnation };
   }
 
-  const [enrolled] = await tx.executeRaw<EnrollmentDbRow>(INSPECT_INCARNATION_ENROLLMENT_SQL, [src.incarnation]);
+  const [enrolled] = await exec.executeRaw<EnrollmentDbRow>(INSPECT_INCARNATION_ENROLLMENT_SQL, [src.incarnation]);
   if (enrolled) return { status: 'enrolled', enrollment: mapEnrollment(enrolled) };
 
-  const [claimed] = await tx.executeRaw<ClaimDbRow>(UPSERT_CLEANUP_CLAIM_SQL, [
+  const [claimed] = await exec.executeRaw<ClaimDbRow>(UPSERT_CLEANUP_CLAIM_SQL, [
     src.incarnation,
     opts.claimId,
     src.id,
@@ -313,10 +340,10 @@ export async function claimSourceCleanupInTx(tx: Raw, opts: ClaimSourceCleanupOp
   ]);
   if (claimed) return { status: 'claimed', claim: mapClaim(claimed) };
 
-  const [active] = await tx.executeRaw<ClaimDbRow>(READ_ACTIVE_CLEANUP_CLAIM_SQL, [src.incarnation]);
+  const [active] = await exec.executeRaw<ClaimDbRow>(READ_ACTIVE_CLEANUP_CLAIM_SQL, [src.incarnation]);
   if (active) return { status: 'busy', activeClaim: mapClaim(active) };
 
-  const [retried] = await tx.executeRaw<ClaimDbRow>(UPSERT_CLEANUP_CLAIM_SQL, [
+  const [retried] = await exec.executeRaw<ClaimDbRow>(UPSERT_CLEANUP_CLAIM_SQL, [
     src.incarnation,
     opts.claimId,
     src.id,
@@ -325,7 +352,7 @@ export async function claimSourceCleanupInTx(tx: Raw, opts: ClaimSourceCleanupOp
     validTtlMs(opts.ttlMs),
   ]);
   if (retried) return { status: 'claimed', claim: mapClaim(retried) };
-  const [activeAfter] = await tx.executeRaw<ClaimDbRow>(READ_ACTIVE_CLEANUP_CLAIM_SQL, [src.incarnation]);
+  const [activeAfter] = await exec.executeRaw<ClaimDbRow>(READ_ACTIVE_CLEANUP_CLAIM_SQL, [src.incarnation]);
   if (activeAfter) return { status: 'busy', activeClaim: mapClaim(activeAfter) };
   return { status: 'not_found' };
 }
@@ -344,14 +371,15 @@ export async function verifyAndRenewSourceCleanupClaimInTx(
   tx: Raw,
   opts: { sourceId: string; sourceIncarnation: string; claimId: string; ttlMs?: number },
 ): Promise<SourceCleanupVerifyResult> {
-  const schema = await readEpisodeRemovalSchemaState(tx);
+  const exec = txRawExecutor(tx);
+  const schema = await readEpisodeRemovalSchemaState(exec);
   if (schema === 'absent') return { status: 'schema_absent' };
   if (schema === 'partial') throw partialSchemaError(`source ${opts.sourceId}`);
 
-  const [enrolled] = await tx.executeRaw<EnrollmentDbRow>(INSPECT_INCARNATION_ENROLLMENT_SQL, [opts.sourceIncarnation]);
+  const [enrolled] = await exec.executeRaw<EnrollmentDbRow>(INSPECT_INCARNATION_ENROLLMENT_SQL, [opts.sourceIncarnation]);
   if (enrolled) return { status: 'enrolled', enrollment: mapEnrollment(enrolled) };
 
-  const [renewed] = await tx.executeRaw<ClaimDbRow>(RENEW_CLEANUP_CLAIM_SQL, [
+  const [renewed] = await exec.executeRaw<ClaimDbRow>(RENEW_CLEANUP_CLAIM_SQL, [
     opts.sourceIncarnation,
     opts.claimId,
     validTtlMs(opts.ttlMs),
@@ -364,9 +392,10 @@ export async function releaseSourceCleanupClaim(
   exec: Raw,
   opts: { sourceIncarnation: string; claimId: string },
 ): Promise<boolean> {
-  const schema = await readEpisodeRemovalSchemaState(exec);
+  const raw = txRawExecutor(exec);
+  const schema = await readEpisodeRemovalSchemaState(raw);
   if (schema !== 'present') return false;
-  const rows = await exec.executeRaw<{ source_incarnation: string }>(RELEASE_CLEANUP_CLAIM_SQL, [
+  const rows = await raw.executeRaw<{ source_incarnation: string }>(RELEASE_CLEANUP_CLAIM_SQL, [
     opts.sourceIncarnation,
     opts.claimId,
   ]);
@@ -377,11 +406,12 @@ export async function assertNoSourceCleanupClaimForIncarnationInTx(
   tx: Raw,
   sourceIncarnation: string,
 ): Promise<{ ok: true; sourceIncarnation: string } | { ok: false; reason: 'cleanup_claimed'; sourceIncarnation: string; claim: SourceCleanupClaim }> {
-  const schema = await readEpisodeRemovalSchemaState(tx);
+  const exec = txRawExecutor(tx);
+  const schema = await readEpisodeRemovalSchemaState(exec);
   if (schema !== 'present') throw partialSchemaError(`enable interlock on incarnation ${sourceIncarnation}`);
 
-  await tx.executeRaw(REAP_EXPIRED_CLEANUP_CLAIM_SQL, [sourceIncarnation]);
-  const [active] = await tx.executeRaw<ClaimDbRow>(READ_ACTIVE_CLEANUP_CLAIM_SQL, [sourceIncarnation]);
+  await exec.executeRaw(REAP_EXPIRED_CLEANUP_CLAIM_SQL, [sourceIncarnation]);
+  const [active] = await exec.executeRaw<ClaimDbRow>(READ_ACTIVE_CLEANUP_CLAIM_SQL, [sourceIncarnation]);
   if (active) {
     return { ok: false, reason: 'cleanup_claimed', sourceIncarnation, claim: mapClaim(active) };
   }
@@ -392,10 +422,11 @@ export async function assertNoSourceCleanupClaimForEnableInTx(
   tx: Raw,
   opts: { sourceId: string; expectedIncarnation?: string },
 ): Promise<EnableInterlockResult> {
-  const schema = await readEpisodeRemovalSchemaState(tx);
+  const exec = txRawExecutor(tx);
+  const schema = await readEpisodeRemovalSchemaState(exec);
   if (schema !== 'present') throw partialSchemaError(`enable interlock on source ${opts.sourceId}`);
 
-  const [src] = await tx.executeRaw<{ id: string; incarnation: string; archived: boolean }>(
+  const [src] = await exec.executeRaw<{ id: string; incarnation: string; archived: boolean }>(
     LOCK_SOURCE_FOR_CLEANUP_SQL,
     [opts.sourceId],
   );
@@ -407,8 +438,8 @@ export async function assertNoSourceCleanupClaimForEnableInTx(
     return { ok: false, reason: 'archived', sourceIncarnation: src.incarnation };
   }
 
-  await tx.executeRaw(REAP_EXPIRED_CLEANUP_CLAIM_SQL, [src.incarnation]);
-  const [active] = await tx.executeRaw<ClaimDbRow>(READ_ACTIVE_CLEANUP_CLAIM_SQL, [src.incarnation]);
+  await exec.executeRaw(REAP_EXPIRED_CLEANUP_CLAIM_SQL, [src.incarnation]);
+  const [active] = await exec.executeRaw<ClaimDbRow>(READ_ACTIVE_CLEANUP_CLAIM_SQL, [src.incarnation]);
   if (active) {
     return { ok: false, reason: 'cleanup_claimed', sourceIncarnation: src.incarnation, claim: mapClaim(active) };
   }

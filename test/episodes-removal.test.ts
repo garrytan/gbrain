@@ -695,5 +695,34 @@ describe('episode source-removal safeguards (PGLite)', () => {
       };
       await expect(inspectSourceEpisodeEnrollments(brokenExec, 'any')).rejects.toThrow('permission denied');
     });
+
+    test('claimSourceCleanup and in-tx inspection complete without deadlocking when PGLite engine.executeRaw is wrapped with .bind(engine)', async () => {
+      const inc = await seedSource(engine, 'bound-spy-src');
+      const claimId = randomUUID();
+      const orig = engine.executeRaw.bind(engine);
+      let outerCalls = 0;
+      engine.executeRaw = (async (sql: string, params?: unknown[]) => {
+        outerCalls += 1;
+        return orig(sql, params);
+      }) as typeof engine.executeRaw;
+      try {
+        const res = await claimSourceCleanup(engine, {
+          sourceId: 'bound-spy-src',
+          expectedIncarnation: inc,
+          claimId,
+          operation: 'remove',
+          holder: 'test-holder',
+        });
+        expect(res.status).toBe('claimed');
+        await engine.transaction(async (tx) => {
+          expect(await inspectSourceEpisodeEnrollments(tx, 'bound-spy-src')).toEqual([]);
+        });
+        const callsBeforeRelease = outerCalls;
+        expect(await releaseSourceCleanupClaim(engine, { sourceIncarnation: inc, claimId })).toBe(true);
+        expect(outerCalls).toBeGreaterThan(callsBeforeRelease);
+      } finally {
+        delete (engine as Partial<typeof engine>).executeRaw;
+      }
+    });
   });
 });
