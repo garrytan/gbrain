@@ -248,7 +248,7 @@ export function extractTitleFromFilename(filename: string): string {
 
   // Don't title-case if it already has mixed case (e.g., "YC presidency")
   if (title === title.toLowerCase() || title === title.toUpperCase()) {
-    title = title.replace(/\b\w/g, c => c.toUpperCase());
+    title = title.replace(/(?<![\p{L}\p{M}\p{N}'’])\p{L}/gu, c => c.toUpperCase()); // as inferTitle: words in any script
   }
 
   return title || 'Untitled';

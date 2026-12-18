@@ -1261,10 +1261,11 @@ export function h1TitleLineValue(raw: string): string | null {
 function inferTitle(filePath?: string): string {
   if (!filePath) return 'Untitled';
 
-  // Extract filename without extension, convert dashes/underscores to spaces
+  // Filename without extension, dashes/underscores to spaces, each word's first letter capitalized: in any script, and a
+  // letter after an accented one or an apostrophe is inside the word (`Café Crème`, `Don't`; `\b\w` is ASCII-only).
   const parts = filePath.split('/');
   const filename = parts[parts.length - 1]?.replace(/\.md$/i, '') || 'Untitled';
-  return filename.replace(/[-_]/g, ' ').trim().replace(/\b\w/g, c => c.toUpperCase()) || 'Untitled';
+  return filename.replace(/[-_]/g, ' ').trim().replace(/(?<![\p{L}\p{M}\p{N}'’])\p{L}/gu, c => c.toUpperCase()) || 'Untitled';
 }
 
 function inferSlug(filePath?: string): string {
