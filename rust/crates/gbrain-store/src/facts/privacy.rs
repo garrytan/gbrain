@@ -433,7 +433,11 @@ pub(crate) fn hidden_for_member_withdrawal(
         if folder_rules(read, &row.source_id, slug)?
             .iter()
             .filter(|r| r.covers_derived)
-            .any(|r| !policy.satisfied_rule_ids.contains(&format!("{}:{}", row.source_id, r.rule_id)))
+            .any(|r| {
+                !policy
+                    .satisfied_rule_ids
+                    .contains(&format!("{}:{}", row.source_id, r.rule_id))
+            })
         {
             return Ok(true);
         }
@@ -772,7 +776,9 @@ fn hidden_by_provenance_page_with(
         match page {
             None => return Ok(true),
             Some(page)
-                if provenance_page_fails(read, &page, &page.slug, policy, restricted, owner_only)? =>
+                if provenance_page_fails(
+                    read, &page, &page.slug, policy, restricted, owner_only,
+                )? =>
             {
                 return Ok(true);
             }
@@ -879,7 +885,10 @@ pub(crate) fn fact_origin_allowed_on_target_opt(
 /// Same as `fact_origin_allowed_on_target_opt` with optional `require_entity_within_target` (checking
 /// `row.entity_slug` and bare `NAME_KEY_PAGE_DIRS` pages against target readers, matching SQL
 /// `factOriginAllowedOnTargetSql(..., { requireEntityWithinTarget: true })`).
-#[allow(clippy::too_many_arguments, reason = "internal target-origin helper matching SQL factOriginAllowedOnTargetSql parameters")]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "internal target-origin helper matching SQL factOriginAllowedOnTargetSql parameters"
+)]
 pub(crate) fn fact_origin_allowed_on_target_full(
     read: &dyn KvRead,
     row: &FactRecord,
@@ -1001,9 +1010,7 @@ pub(crate) fn fact_origin_allowed_on_target_full(
             Some(_) => {}
         }
     }
-    if require_entity_within_target
-        && let Some(entity_slug) = row.entity_slug.as_deref()
-    {
+    if require_entity_within_target && let Some(entity_slug) = row.entity_slug.as_deref() {
         match read_page(read, &row.source_id, entity_slug)? {
             Some(ep) => {
                 if !origin_page_ok(&ep)? {
@@ -1015,7 +1022,9 @@ pub(crate) fn fact_origin_allowed_on_target_full(
                     && target_slug != entity_slug)
                     || folder_rules(read, &row.source_id, entity_slug)?
                         .iter()
-                        .any(|r| !target_rules.contains(&format!("{}:{}", row.source_id, r.rule_id)))
+                        .any(|r| {
+                            !target_rules.contains(&format!("{}:{}", row.source_id, r.rule_id))
+                        })
                     || pending_covers(read, &row.source_id, entity_slug)?
                 {
                     return Ok(false);
@@ -3084,6 +3093,28 @@ mod tests {
     }
 
     /// A page with `frontmatter` stored at `slug` (the audience tests need pages that name readers).
+    fn put_page_sess(slug: &str) -> String {
+        format!("put_page:{slug}")
+    }
+    fn p_priv_ex() -> String {
+        put_page_sess("people/private-example")
+    }
+    fn p_bob_mem() -> String {
+        put_page_sess("memory/members/bob-example")
+    }
+    fn p_priv_13() -> String {
+        put_page_sess("people/private-p13")
+    }
+    fn p_reused_19() -> String {
+        put_page_sess("notes/reused-pub-p19")
+    }
+    fn p_reused_20m() -> String {
+        put_page_sess("notes/reused-pub-p20-mem")
+    }
+    fn p_reused_20p() -> String {
+        put_page_sess("notes/reused-pub-p20-purged")
+    }
+
     fn put_fm(store: &Store, slug: &str, frontmatter: Value) {
         let input: PageInput = serde_json::from_value(json!({
             "type": "note", "title": slug, "compiled_truth": "body", "timeline": "", "frontmatter": frontmatter,
@@ -3366,8 +3397,16 @@ mod tests {
         let store = store();
         put_fm(&store, "people/target-example", json!({}));
         put_fm(&store, "notes/public-example", json!({}));
-        put_fm(&store, "notes/private-origin", json!({ "visibility": "private" }));
-        put_fm(&store, "notes/di-restricted", json!({ "visibility": "private" }));
+        put_fm(
+            &store,
+            "notes/private-origin",
+            json!({ "visibility": "private" }),
+        );
+        put_fm(
+            &store,
+            "notes/di-restricted",
+            json!({ "visibility": "private" }),
+        );
         let di_origin_id = read_page(&*store.read().unwrap(), "default", "notes/di-restricted")
             .unwrap()
             .unwrap()
@@ -3377,22 +3416,43 @@ mod tests {
             .put_access_rule(rule("restricted", "restricted/", true))
             .unwrap();
 
-        let make_row = |id: u64, source: &str, session: Option<&str>, ctx: Option<&str>| FactRecord {
-            id,
-            source_id: "default".into(),
-            entity_slug: Some("people/target-example".into()),
-            source_markdown_slug: Some("people/target-example".into()),
-            visibility: "world".into(),
-            source: source.into(),
-            source_session: session.map(str::to_string),
-            context: ctx.map(str::to_string),
-            ..Default::default()
-        };
+        let make_row =
+            |id: u64, source: &str, session: Option<&str>, ctx: Option<&str>| FactRecord {
+                id,
+                source_id: "default".into(),
+                entity_slug: Some("people/target-example".into()),
+                source_markdown_slug: Some("people/target-example".into()),
+                visibility: "world".into(),
+                source: source.into(),
+                source_session: session.map(str::to_string),
+                context: ctx.map(str::to_string),
+                ..Default::default()
+            };
 
-        let control = make_row(1, "mcp:put_page", Some("put_page:notes/public-example"), Some("notes/public-example"));
-        let priv_session = make_row(2, "mcp:put_page", Some("put_page:notes/private-origin"), None);
-        let priv_context = make_row(3, "sync:import", None, Some("notes/private-origin.md extra"));
-        let ruled_missing = make_row(4, "mcp:put_page", Some("put_page:restricted/purged-origin"), None);
+        let control = make_row(
+            1,
+            "mcp:put_page",
+            Some("put_page:notes/public-example"),
+            Some("notes/public-example"),
+        );
+        let priv_session = make_row(
+            2,
+            "mcp:put_page",
+            Some("put_page:notes/private-origin"),
+            None,
+        );
+        let priv_context = make_row(
+            3,
+            "sync:import",
+            None,
+            Some("notes/private-origin.md extra"),
+        );
+        let ruled_missing = make_row(
+            4,
+            "mcp:put_page",
+            Some("put_page:restricted/purged-origin"),
+            None,
+        );
         let di_row = make_row(5, "extraction", Some("sess-1"), None);
         store
             .record_derivation_inputs(&crate::generations::DerivationInputsArgs {
@@ -3446,11 +3506,22 @@ mod tests {
         assert!(hidden_by_private_provenance(&*read, &ruled_missing, &owner_satisfied).unwrap());
 
         // Empty put_page: falls back to context; leading tab is not stripped (btrim space-only parity).
-        let empty_sess = make_row(6, "mcp:put_page", Some("put_page:"), Some("notes/private-origin.md"));
-        assert_eq!(fact_provenance_slug(&empty_sess).as_deref(), Some("notes/private-origin"));
+        let empty_sess = make_row(
+            6,
+            "mcp:put_page",
+            Some("put_page:"),
+            Some("notes/private-origin.md"),
+        );
+        assert_eq!(
+            fact_provenance_slug(&empty_sess).as_deref(),
+            Some("notes/private-origin")
+        );
         assert!(hidden_by_private_provenance(&*read, &empty_sess, &policy).unwrap());
         let tab_ctx = make_row(7, "mcp:put_page", None, Some("\tnotes/private-origin"));
-        assert_eq!(fact_provenance_slug(&tab_ctx).as_deref(), Some("\tnotes/private-origin"));
+        assert_eq!(
+            fact_provenance_slug(&tab_ctx).as_deref(),
+            Some("\tnotes/private-origin")
+        );
         let dot_md = make_row(8, "mcp:put_page", Some("put_page:.md"), None);
         assert_eq!(fact_provenance_slug(&dot_md), None);
     }
@@ -3460,7 +3531,11 @@ mod tests {
         let store = store();
         put_fm(&store, "people/target-example", json!({}));
         put_fm(&store, "notes/public-example", json!({}));
-        put_fm(&store, "notes/quarantined-origin", json!({ "quarantine": true }));
+        put_fm(
+            &store,
+            "notes/quarantined-origin",
+            json!({ "quarantine": true }),
+        );
         put_fm(&store, "notes/deleted-origin", json!({}));
         store
             .soft_delete_page("notes/deleted-origin", Some("default"))
@@ -3482,12 +3557,21 @@ mod tests {
         };
         insert("RUST_CONTROL_VISIBLE_1", "put_page:notes/public-example");
         insert("RUST_WITHDRAWN_HIDDEN_2", "put_page:notes/public-example");
-        insert("RUST_QUARANTINED_HIDDEN_3", "put_page:notes/quarantined-origin");
+        insert(
+            "RUST_QUARANTINED_HIDDEN_3",
+            "put_page:notes/quarantined-origin",
+        );
         insert("RUST_DELETED_HIDDEN_4", "put_page:notes/deleted-origin");
 
         // Record withdrawal AFTER insert so the row remains active in facts (pre-fix legacy shape)
         store
-            .insert_fact_withdrawal("default", "world", "RUST_WITHDRAWN_HIDDEN_2", "people/target-example", None)
+            .insert_fact_withdrawal(
+                "default",
+                "world",
+                "RUST_WITHDRAWN_HIDDEN_2",
+                "people/target-example",
+                None,
+            )
             .unwrap();
 
         let q: crate::facts::FactQuery = serde_json::from_value(json!({
@@ -3570,10 +3654,14 @@ mod tests {
             "notes/restricted-readers",
             json!({ "readable_by": ["member:alice"] }),
         );
-        let rr_id = read_page(&*store.read().unwrap(), "default", "notes/restricted-readers")
-            .unwrap()
-            .unwrap()
-            .id;
+        let rr_id = read_page(
+            &*store.read().unwrap(),
+            "default",
+            "notes/restricted-readers",
+        )
+        .unwrap()
+        .unwrap()
+        .id;
 
         // No folder rule on memory/members/: purged memory/members/<other> MUST still be hidden!
         let other_member_fact = FactRecord {
@@ -3601,9 +3689,7 @@ mod tests {
 
         // Stale open: true policy with restrictions_present MUST still hide purged folder-ruled origin!
         store.put_access_policy_state("default").unwrap();
-        store
-            .put_access_rule(rule("sec", "secret/", true))
-            .unwrap();
+        store.put_access_rule(rule("sec", "secret/", true)).unwrap();
         let purged_folder = FactRecord {
             id: 502,
             source_id: "default".into(),
@@ -3710,10 +3796,18 @@ mod tests {
             json!({ "quarantine": true }),
         );
         store
-            .record_rename_alias("default", "notes/old-restricted", "notes/restricted-readers")
+            .record_rename_alias(
+                "default",
+                "notes/old-restricted",
+                "notes/restricted-readers",
+            )
             .unwrap();
         store
-            .record_rename_alias("default", "notes/old-quarantined", "notes/renamed-quarantined")
+            .record_rename_alias(
+                "default",
+                "notes/old-quarantined",
+                "notes/renamed-quarantined",
+            )
             .unwrap();
         let renamed_rr = FactRecord {
             id: 506,
@@ -3828,7 +3922,11 @@ mod tests {
             store.put_page(slug, &input, &options).unwrap();
         };
         put_in("default", "people/plain-example", json!({}));
-        put_in("default", "people/private-example", json!({ "visibility": "private" }));
+        put_in(
+            "default",
+            "people/private-example",
+            json!({ "visibility": "private" }),
+        );
         put_in("secret-oo", "people/oo-example", json!({}));
         let (plain_target, priv_target, oo_target) = ((), (), ());
         let oo_fact_id = store
@@ -3884,9 +3982,10 @@ mod tests {
         let oo_fact = crate::facts::read_fact(&*read, oo_fact_id["id"].as_u64().unwrap())
             .unwrap()
             .unwrap();
-        let priv_self_fact = crate::facts::read_fact(&*read, priv_self_fact_id["id"].as_u64().unwrap())
-            .unwrap()
-            .unwrap();
+        let priv_self_fact =
+            crate::facts::read_fact(&*read, priv_self_fact_id["id"].as_u64().unwrap())
+                .unwrap()
+                .unwrap();
         let _ = (plain_target, priv_target, oo_target);
         let mut oo_cache = OwnerOnlyCache::default();
 
@@ -4077,7 +4176,11 @@ mod tests {
         );
 
         // Pass 11: own_page read_forget_target hides withdrawn legacy private fact; owner_reaches_fact blocks fanned private origin.
-        put_in("default", "memory/members/alice-example", json!({ "readable_by": ["member:alice-example"] }));
+        put_in(
+            "default",
+            "memory/members/alice-example",
+            json!({ "readable_by": ["member:alice-example"] }),
+        );
         let mem_wd = store
             .insert_fact(
                 &serde_json::from_value(json!({
@@ -4130,7 +4233,7 @@ mod tests {
                         "source_markdown_slug": "people/plain-example",
                         "fact": "RUST_P11_FANNED_PRIV_ORIGIN",
                         "source": "mcp:put_page",
-                        "source_session": format!("put_page:{}", "people/private-example"),
+                        "source_session": p_priv_ex(),
                         "visibility": "world",
                     },
                 }))
@@ -4152,7 +4255,6 @@ mod tests {
                 })
                 .unwrap()
         );
-
     }
 
     #[test]
@@ -4170,11 +4272,23 @@ mod tests {
             store.put_page(slug, &input, &options).unwrap();
         };
         put_in("default", "people/plain-example", json!({}));
-        put_in("default", "people/private-example", json!({ "visibility": "private" }));
-        put_in("default", "memory/members/alice-example", json!({ "readable_by": ["member:alice-example"] }));
+        put_in(
+            "default",
+            "people/private-example",
+            json!({ "visibility": "private" }),
+        );
+        put_in(
+            "default",
+            "memory/members/alice-example",
+            json!({ "readable_by": ["member:alice-example"] }),
+        );
 
         // (a) read_replacement_target hides soft-deleted origin even without exclude_private
-        put_in("default", "people/del-p12-rust", json!({ "visibility": "world" }));
+        put_in(
+            "default",
+            "people/del-p12-rust",
+            json!({ "visibility": "world" }),
+        );
         let del_rep_id = store
             .insert_facts(
                 &serde_json::from_value(json!({
@@ -4197,18 +4311,25 @@ mod tests {
             .unwrap();
         assert_eq!(
             store
-                .read_replacement_target(&serde_json::from_value(json!({
-                    "targetId": del_rep_id,
-                    "sourceId": "default",
-                    "ownPage": null,
-                    "lock": false,
-                })).unwrap())
+                .read_replacement_target(
+                    &serde_json::from_value(json!({
+                        "targetId": del_rep_id,
+                        "sourceId": "default",
+                        "ownPage": null,
+                        "lock": false,
+                    }))
+                    .unwrap()
+                )
                 .unwrap(),
             None
         );
 
         // (b) read_forget_target own_page blocks cross-member/private provenance and private entity_slug, while admitting clean own-page fact
-        put_in("default", "memory/members/bob-example", json!({ "readable_by": ["member:bob-example"] }));
+        put_in(
+            "default",
+            "memory/members/bob-example",
+            json!({ "readable_by": ["member:bob-example"] }),
+        );
         let mem_ids = store
             .insert_facts(
                 &serde_json::from_value(json!({
@@ -4219,7 +4340,7 @@ mod tests {
                             "source_markdown_slug": "memory/members/alice-example",
                             "fact": "RUST_P12_MEM_CROSS_ORIGIN",
                             "source": "mcp:put_page",
-                            "source_session": format!("put_page:{}", "memory/members/bob-example"),
+                            "source_session": p_bob_mem(),
                             "visibility": "private",
                         },
                         {
@@ -4253,12 +4374,31 @@ mod tests {
             }),
             require_eligible: true,
         };
-        assert_eq!(store.read_forget_target(&own_q(mem_ids["ids"][0].as_i64().unwrap())).unwrap(), None);
-        assert_eq!(store.read_forget_target(&own_q(mem_ids["ids"][1].as_i64().unwrap())).unwrap(), None);
-        assert!(store.read_forget_target(&own_q(mem_ids["ids"][2].as_i64().unwrap())).unwrap().is_some());
+        assert_eq!(
+            store
+                .read_forget_target(&own_q(mem_ids["ids"][0].as_i64().unwrap()))
+                .unwrap(),
+            None
+        );
+        assert_eq!(
+            store
+                .read_forget_target(&own_q(mem_ids["ids"][1].as_i64().unwrap()))
+                .unwrap(),
+            None
+        );
+        assert!(
+            store
+                .read_forget_target(&own_q(mem_ids["ids"][2].as_i64().unwrap()))
+                .unwrap()
+                .is_some()
+        );
 
         // (c) list_restated_private_copies keeps hold when only world copy is on a readable_by page
-        put_in("default", "people/reader-only-p12", json!({ "readable_by": ["member:alice-example"] }));
+        put_in(
+            "default",
+            "people/reader-only-p12",
+            json!({ "readable_by": ["member:alice-example"] }),
+        );
         let _r_ids = store
             .insert_facts(
                 &serde_json::from_value(json!({
@@ -4284,12 +4424,15 @@ mod tests {
             )
             .unwrap();
         let restated = store
-            .list_restated_private_copies(&serde_json::from_value(json!({
-                "sourceId": "default",
-                "claim": "RUST_P12_READER_ONLY_CLAIM",
-                "entity": "people/reader-only-p12",
-                "writer": "external_untrusted",
-            })).unwrap())
+            .list_restated_private_copies(
+                &serde_json::from_value(json!({
+                    "sourceId": "default",
+                    "claim": "RUST_P12_READER_ONLY_CLAIM",
+                    "entity": "people/reader-only-p12",
+                    "writer": "external_untrusted",
+                }))
+                .unwrap(),
+            )
             .unwrap();
         assert_eq!(restated.len(), 1);
 
@@ -4312,10 +4455,13 @@ mod tests {
             .as_i64()
             .unwrap();
         let page_rows = store
-            .list_facts_for_page(&serde_json::from_value(json!({
-                "sourceId": "default",
-                "slug": "people/no-such-page-p12",
-            })).unwrap())
+            .list_facts_for_page(
+                &serde_json::from_value(json!({
+                    "sourceId": "default",
+                    "slug": "people/no-such-page-p12",
+                }))
+                .unwrap(),
+            )
             .unwrap();
         assert!(!page_rows.iter().any(|r| r["id"] == json!(orphan_id)));
 
@@ -4343,7 +4489,9 @@ mod tests {
             )
             .unwrap();
         let unf_rows = store
-            .list_unfenced_fact_rows(&serde_json::from_value(json!({ "sourceId": "default" })).unwrap())
+            .list_unfenced_fact_rows(
+                &serde_json::from_value(json!({ "sourceId": "default" })).unwrap(),
+            )
             .unwrap();
         assert!(!unf_rows.iter().any(|r| r["id"] == wd_unf["id"]));
 
@@ -4373,7 +4521,13 @@ mod tests {
                 .unwrap()
         );
         store
-            .insert_fact_withdrawal("default", "world", "RUST_P12_DEL_REPLACE", "people/del-p12-rust", None)
+            .insert_fact_withdrawal(
+                "default",
+                "world",
+                "RUST_P12_DEL_REPLACE",
+                "people/del-p12-rust",
+                None,
+            )
             .unwrap();
         assert!(
             !store
@@ -4401,10 +4555,26 @@ mod tests {
             store.put_page(slug, &input, &options).unwrap();
         };
         put_in("default", "people/plain-p13", json!({}));
-        put_in("default", "people/private-p13", json!({ "visibility": "private" }));
-        put_in("default", "people/bob-only-p13", json!({ "visibility": "world", "readable_by": ["member:bob-example"] }));
-        put_in("default", "memory/members/alice-example", json!({ "readable_by": ["member:alice-example"] }));
-        put_in("default", "memory/members/bob-example", json!({ "readable_by": ["member:bob-example"] }));
+        put_in(
+            "default",
+            "people/private-p13",
+            json!({ "visibility": "private" }),
+        );
+        put_in(
+            "default",
+            "people/bob-only-p13",
+            json!({ "visibility": "world", "readable_by": ["member:bob-example"] }),
+        );
+        put_in(
+            "default",
+            "memory/members/alice-example",
+            json!({ "readable_by": ["member:alice-example"] }),
+        );
+        put_in(
+            "default",
+            "memory/members/bob-example",
+            json!({ "readable_by": ["member:bob-example"] }),
+        );
 
         // (1) read_forget_target own_page: blocks world entity restricted by readable_by; allows owner on visibility:private entity
         let ids = store
@@ -4431,7 +4601,7 @@ mod tests {
                             "source_markdown_slug": "memory/members/alice-example",
                             "fact": "RUST_P13_CROSS_ORIGIN",
                             "source": "mcp:put_page",
-                            "source_session": format!("put_page:{}", "memory/members/bob-example"),
+                            "source_session": p_bob_mem(),
                             "visibility": "private",
                         },
                         {
@@ -4494,17 +4664,33 @@ mod tests {
         );
 
         // (2) read_replacement_target own_page blocks private/bob-only entity_slug, admits clean own-page fact
-        let rep_q = |id: i64| serde_json::from_value(json!({
+        let rep_q = |id: i64| {
+            serde_json::from_value(json!({
             "targetId": id,
             "sourceId": "default",
             "excludePrivate": { "honorAliases": true, "entityPrivacy": false, "provenanceOnly": true, "ownerOnly": "fn" },
             "ownPage": "memory/members/alice-example",
             "lock": false,
-        })).unwrap();
-        assert_eq!(store.read_replacement_target(&rep_q(bob_ent_id)).unwrap(), None);
-        assert_eq!(store.read_replacement_target(&rep_q(priv_ent_id)).unwrap(), None);
-        assert_eq!(store.read_replacement_target(&rep_q(cross_id)).unwrap(), None);
-        assert!(store.read_replacement_target(&rep_q(clean_id)).unwrap().is_some());
+        })).unwrap()
+        };
+        assert_eq!(
+            store.read_replacement_target(&rep_q(bob_ent_id)).unwrap(),
+            None
+        );
+        assert_eq!(
+            store.read_replacement_target(&rep_q(priv_ent_id)).unwrap(),
+            None
+        );
+        assert_eq!(
+            store.read_replacement_target(&rep_q(cross_id)).unwrap(),
+            None
+        );
+        assert!(
+            store
+                .read_replacement_target(&rep_q(clean_id))
+                .unwrap()
+                .is_some()
+        );
 
         // (3) read_own_member_fact_ids + VisibilityWidening::member_admits block cross-origin, private/bob-only entity, and withdrawn
         let wd_own = store
@@ -4534,17 +4720,20 @@ mod tests {
             )
             .unwrap();
         let own_ids = store
-            .read_own_member_fact_ids(&serde_json::from_value(json!({
-                "sourceId": "default",
-                "ids": [bob_ent_id, priv_ent_id, cross_id, wd_own, clean_id],
-                "member": "alice-example",
-                "memberPagePolicy": {
-                    "honorAliases": true,
-                    "entityPrivacy": true,
-                    "identity": ["member:alice-example"],
-                    "ownerOnly": "fn",
-                },
-            })).unwrap())
+            .read_own_member_fact_ids(
+                &serde_json::from_value(json!({
+                    "sourceId": "default",
+                    "ids": [bob_ent_id, priv_ent_id, cross_id, wd_own, clean_id],
+                    "member": "alice-example",
+                    "memberPagePolicy": {
+                        "honorAliases": true,
+                        "entityPrivacy": true,
+                        "identity": ["member:alice-example"],
+                        "ownerOnly": "fn",
+                    },
+                }))
+                .unwrap(),
+            )
             .unwrap();
         assert_eq!(own_ids, vec![json!({ "id": clean_id })]);
 
@@ -4558,7 +4747,7 @@ mod tests {
                         "source_markdown_slug": null,
                         "fact": "RUST_P13_ENTITYLESS_PRIV_ORIGIN",
                         "source": "mcp:put_page",
-                        "source_session": format!("put_page:{}", "people/private-p13"),
+                        "source_session": p_priv_13(),
                         "visibility": "world",
                     }],
                 }))
@@ -4573,11 +4762,15 @@ mod tests {
         assert_eq!(rs_ids, vec![json!({ "id": entityless_priv })]);
 
         // (5) list_trusted_private_copies keeps widening hold when existing world copy on public page has private/restricted entity_slug
-        let trust_names = ["gbrain.write_trust_tier", "gbrain.write_trust_promotion"].map(String::from);
+        let trust_names =
+            ["gbrain.write_trust_tier", "gbrain.write_trust_promotion"].map(String::from);
         store
             .apply_write_trust(
                 &trust_names,
-                &["operator_curated".to_string(), "operator_curated".to_string()],
+                &[
+                    "operator_curated".to_string(),
+                    "operator_curated".to_string(),
+                ],
             )
             .unwrap();
         let _w_ids = store
@@ -4628,7 +4821,7 @@ mod tests {
                         "source_markdown_slug": "people/plain-p13",
                         "fact": "RUST_P13_WITHDRAWN_PRIV_SESSION",
                         "source": "mcp:put_page",
-                        "source_session": format!("put_page:{}", "people/private-p13"),
+                        "source_session": p_priv_13(),
                         "visibility": "world",
                     }],
                 }))
@@ -4657,21 +4850,24 @@ mod tests {
             .unwrap();
         assert_eq!(
             store
-                .read_member_page_withdrawal(&serde_json::from_value(json!({
-                    "sourceId": "default",
-                    "visibility": "world",
-                    "fact": "RUST_P13_WITHDRAWN_PRIV_SESSION",
-                    "entitySlug": "people/plain-p13",
-                    "page": "memory/members/alice-example",
-                    "owner": false,
-                    "policy": {
-                        "honorAliases": true,
-                        "entityPrivacy": true,
-                        "identity": ["member:alice-example"],
-                        "ownerOnly": "fn",
-                    },
-                    "denyOtherPages": false,
-                })).unwrap())
+                .read_member_page_withdrawal(
+                    &serde_json::from_value(json!({
+                        "sourceId": "default",
+                        "visibility": "world",
+                        "fact": "RUST_P13_WITHDRAWN_PRIV_SESSION",
+                        "entitySlug": "people/plain-p13",
+                        "page": "memory/members/alice-example",
+                        "owner": false,
+                        "policy": {
+                            "honorAliases": true,
+                            "entityPrivacy": true,
+                            "identity": ["member:alice-example"],
+                            "ownerOnly": "fn",
+                        },
+                        "denyOtherPages": false,
+                    }))
+                    .unwrap()
+                )
                 .unwrap(),
             None
         );
@@ -4716,21 +4912,24 @@ mod tests {
             .unwrap();
         assert_eq!(
             store
-                .read_member_page_withdrawal(&serde_json::from_value(json!({
-                    "sourceId": "default",
-                    "visibility": "world",
-                    "fact": "RUST_P14_LIVE_OTHER_MEMBER_ORIGIN",
-                    "entitySlug": "people/plain-p13",
-                    "page": "memory/members/alice-example",
-                    "owner": false,
-                    "policy": {
-                        "honorAliases": true,
-                        "entityPrivacy": true,
-                        "identity": ["member:alice-example"],
-                        "ownerOnly": "fn",
-                    },
-                    "denyOtherPages": false,
-                })).unwrap())
+                .read_member_page_withdrawal(
+                    &serde_json::from_value(json!({
+                        "sourceId": "default",
+                        "visibility": "world",
+                        "fact": "RUST_P14_LIVE_OTHER_MEMBER_ORIGIN",
+                        "entitySlug": "people/plain-p13",
+                        "page": "memory/members/alice-example",
+                        "owner": false,
+                        "policy": {
+                            "honorAliases": true,
+                            "entityPrivacy": true,
+                            "identity": ["member:alice-example"],
+                            "ownerOnly": "fn",
+                        },
+                        "denyOtherPages": false,
+                    }))
+                    .unwrap()
+                )
                 .unwrap(),
             None
         );
@@ -4801,12 +5000,15 @@ mod tests {
             )
             .unwrap();
         let restated_bare = store
-            .list_restated_private_copies(&serde_json::from_value(json!({
-                "sourceId": "default",
-                "claim": "RUST_P14_BARE_NAMEKEY_CLAIM",
-                "entity": "private-p13",
-                "writer": "agent_written",
-            })).unwrap())
+            .list_restated_private_copies(
+                &serde_json::from_value(json!({
+                    "sourceId": "default",
+                    "claim": "RUST_P14_BARE_NAMEKEY_CLAIM",
+                    "entity": "private-p13",
+                    "writer": "agent_written",
+                }))
+                .unwrap(),
+            )
             .unwrap();
         assert_eq!(restated_bare.len(), 1);
 
@@ -4829,7 +5031,7 @@ mod tests {
                             "source_markdown_slug": "people/plain-p13",
                             "fact": "RUST_P18_HELD_CLAIM",
                             "source": "mcp:put_page",
-                            "source_session": format!("put_page:{}", "people/private-p13"),
+                            "source_session": p_priv_13(),
                             "visibility": "world",
                             "row_num": 51,
                         },
@@ -4839,17 +5041,20 @@ mod tests {
             )
             .unwrap();
         let held_cells = store
-            .list_held_fence_cells(&serde_json::from_value(json!({
-                "keys": [{
-                    "sourceId": "default",
-                    "slug": "people/plain-p13",
-                    "rowNum": 51,
-                    "claim": "RUST_P18_HELD_CLAIM",
-                    "partial": false,
-                }],
-                "member": null,
-                "grantSources": [],
-            })).unwrap())
+            .list_held_fence_cells(
+                &serde_json::from_value(json!({
+                    "keys": [{
+                        "sourceId": "default",
+                        "slug": "people/plain-p13",
+                        "rowNum": 51,
+                        "claim": "RUST_P18_HELD_CLAIM",
+                        "partial": false,
+                    }],
+                    "member": null,
+                    "grantSources": [],
+                }))
+                .unwrap(),
+            )
             .unwrap();
         assert_eq!(held_cells.len(), 1);
 
@@ -4889,22 +5094,29 @@ mod tests {
             )
             .unwrap();
         let held_di = store
-            .list_held_fence_cells(&serde_json::from_value(json!({
-                "keys": [{
-                    "sourceId": "default",
-                    "slug": "people/plain-p13",
-                    "rowNum": 52,
-                    "claim": "RUST_P18_DI_ONLY_PRIVATE",
-                    "partial": false,
-                }],
-                "member": null,
-                "grantSources": ["default"],
-            })).unwrap())
+            .list_held_fence_cells(
+                &serde_json::from_value(json!({
+                    "keys": [{
+                        "sourceId": "default",
+                        "slug": "people/plain-p13",
+                        "rowNum": 52,
+                        "claim": "RUST_P18_DI_ONLY_PRIVATE",
+                        "partial": false,
+                    }],
+                    "member": null,
+                    "grantSources": ["default"],
+                }))
+                .unwrap(),
+            )
             .unwrap();
         assert_eq!(held_di.len(), 1);
 
         // (12) Pass 19: private fact whose origin was renamed to a private page (and old slug reused as public) stays held under private_facts grant
-        put_in("default", "notes/reused-pub-p19", json!({ "visibility": "world" }));
+        put_in(
+            "default",
+            "notes/reused-pub-p19",
+            json!({ "visibility": "world" }),
+        );
         store
             .record_rename_alias("default", "notes/reused-pub-p19", "people/private-p13")
             .unwrap();
@@ -4917,7 +5129,7 @@ mod tests {
                         "source_markdown_slug": "people/plain-p13",
                         "fact": "RUST_P19_RENAMED_ORIGIN_PRIVATE",
                         "source": "mcp:put_page",
-                        "source_session": format!("put_page:{}", "notes/reused-pub-p19"),
+                        "source_session": p_reused_19(),
                         "visibility": "private",
                         "row_num": 53,
                     }],
@@ -4926,28 +5138,47 @@ mod tests {
             )
             .unwrap();
         let held_rn = store
-            .list_held_fence_cells(&serde_json::from_value(json!({
-                "keys": [{
-                    "sourceId": "default",
-                    "slug": "people/plain-p13",
-                    "rowNum": 53,
-                    "claim": "RUST_P19_RENAMED_ORIGIN_PRIVATE",
-                    "partial": false,
-                }],
-                "member": null,
-                "grantSources": ["default"],
-            })).unwrap())
+            .list_held_fence_cells(
+                &serde_json::from_value(json!({
+                    "keys": [{
+                        "sourceId": "default",
+                        "slug": "people/plain-p13",
+                        "rowNum": 53,
+                        "claim": "RUST_P19_RENAMED_ORIGIN_PRIVATE",
+                        "partial": false,
+                    }],
+                    "member": null,
+                    "grantSources": ["default"],
+                }))
+                .unwrap(),
+            )
             .unwrap();
         assert_eq!(held_rn.len(), 1);
 
         // (13) Pass 20: absent member or non-member renamed origin target with reused public slug fails closed in held_cells & open_facts_scans
-        put_in("default", "notes/reused-pub-p20-mem", json!({ "visibility": "world" }));
-        put_in("default", "notes/reused-pub-p20-purged", json!({ "visibility": "world" }));
+        put_in(
+            "default",
+            "notes/reused-pub-p20-mem",
+            json!({ "visibility": "world" }),
+        );
+        put_in(
+            "default",
+            "notes/reused-pub-p20-purged",
+            json!({ "visibility": "world" }),
+        );
         store
-            .record_rename_alias("default", "notes/reused-pub-p20-mem", "memory/members/absent-bob-p20")
+            .record_rename_alias(
+                "default",
+                "notes/reused-pub-p20-mem",
+                "memory/members/absent-bob-p20",
+            )
             .unwrap();
         store
-            .record_rename_alias("default", "notes/reused-pub-p20-purged", "notes/absent-purged-target-p20")
+            .record_rename_alias(
+                "default",
+                "notes/reused-pub-p20-purged",
+                "notes/absent-purged-target-p20",
+            )
             .unwrap();
         let p20_ids = store
             .insert_facts(
@@ -4959,7 +5190,7 @@ mod tests {
                             "source_markdown_slug": "people/plain-p13",
                             "fact": "RUST_P20_RENAMED_ABSENT_MEMBER",
                             "source": "mcp:put_page",
-                            "source_session": format!("put_page:{}", "notes/reused-pub-p20-mem"),
+                            "source_session": p_reused_20m(),
                             "visibility": "private",
                             "row_num": 54,
                         },
@@ -4968,7 +5199,7 @@ mod tests {
                             "source_markdown_slug": "people/plain-p13",
                             "fact": "RUST_P20_RENAMED_ABSENT_PURGED",
                             "source": "mcp:put_page",
-                            "source_session": format!("put_page:{}", "notes/reused-pub-p20-purged"),
+                            "source_session": p_reused_20p(),
                             "visibility": "private",
                             "row_num": 55,
                         },
@@ -4983,34 +5214,40 @@ mod tests {
             .map(|v| v.as_i64().unwrap())
             .collect::<Vec<_>>();
         let held_p20 = store
-            .list_held_fence_cells(&serde_json::from_value(json!({
-                "keys": [
-                    {
-                        "sourceId": "default",
-                        "slug": "people/plain-p13",
-                        "rowNum": 54,
-                        "claim": "RUST_P20_RENAMED_ABSENT_MEMBER",
-                        "partial": false,
-                    },
-                    {
-                        "sourceId": "default",
-                        "slug": "people/plain-p13",
-                        "rowNum": 55,
-                        "claim": "RUST_P20_RENAMED_ABSENT_PURGED",
-                        "partial": false,
-                    },
-                ],
-                "member": null,
-                "grantSources": ["default"],
-            })).unwrap())
+            .list_held_fence_cells(
+                &serde_json::from_value(json!({
+                    "keys": [
+                        {
+                            "sourceId": "default",
+                            "slug": "people/plain-p13",
+                            "rowNum": 54,
+                            "claim": "RUST_P20_RENAMED_ABSENT_MEMBER",
+                            "partial": false,
+                        },
+                        {
+                            "sourceId": "default",
+                            "slug": "people/plain-p13",
+                            "rowNum": 55,
+                            "claim": "RUST_P20_RENAMED_ABSENT_PURGED",
+                            "partial": false,
+                        },
+                    ],
+                    "member": null,
+                    "grantSources": ["default"],
+                }))
+                .unwrap(),
+            )
             .unwrap();
         assert_eq!(held_p20.len(), 2);
         let open_reasons = store
-            .count_open_fact_reasons(&serde_json::from_value(json!({
-                "sourceId": "default",
-                "createdBefore": "2099-01-01T00:00:00Z",
-                "ids": p20_ids,
-            })).unwrap())
+            .count_open_fact_reasons(
+                &serde_json::from_value(json!({
+                    "sourceId": "default",
+                    "createdBefore": "2099-01-01T00:00:00Z",
+                    "ids": p20_ids,
+                }))
+                .unwrap(),
+            )
             .unwrap();
         assert_eq!(
             open_reasons,
@@ -5020,7 +5257,10 @@ mod tests {
         // (14) Pass 21/23: missing/malformed derivation_inputs fail closed while live numeric & source:slug public edges pass (including hidden_for_member_withdrawal)
         let plain_page_id = {
             let r = store.read().unwrap();
-            read_page(&*r, "default", "people/plain-p13").unwrap().unwrap().id
+            read_page(&*r, "default", "people/plain-p13")
+                .unwrap()
+                .unwrap()
+                .id
         };
         let p21_di_ids = store
             .insert_facts(
@@ -5098,53 +5338,120 @@ mod tests {
             ..PrivacyPolicy::default()
         };
         let read = store.read().unwrap();
-        let plain_target = read_page(&*read, "default", "people/plain-p13").unwrap().unwrap();
+        let plain_target = read_page(&*read, "default", "people/plain-p13")
+            .unwrap()
+            .unwrap();
         let oo_sources = crate::owner_only::OwnerOnlySources::read(&*read).unwrap();
         let mut oo_cache = OwnerOnlyCache::default();
         let floor_pol = PrivacyPolicy::default();
         for fid in bad_di_ids {
-            let frow = crate::facts::read_fact(&*read, *fid as u64).unwrap().unwrap();
-            assert!(hidden_by_provenance_page_with(&*read, &frow, &floor_pol, true, &oo_sources).unwrap());
+            let frow = crate::facts::read_fact(&*read, *fid as u64)
+                .unwrap()
+                .unwrap();
+            assert!(
+                hidden_by_provenance_page_with(&*read, &frow, &floor_pol, true, &oo_sources)
+                    .unwrap()
+            );
             assert!(is_readers_sourced_fact(&*read, &frow).unwrap());
-            assert!(!fact_origin_allowed_on_target_opt(&*read, &frow, Some(&plain_target), None, floor_pol.owner_only, false, &mut oo_cache).unwrap());
-            assert!(hidden_for_member_withdrawal(&*read, &frow, "memory/members/alice-example", false, false, &alice_reach_pol, &mut oo_cache).unwrap());
+            assert!(
+                !fact_origin_allowed_on_target_opt(
+                    &*read,
+                    &frow,
+                    Some(&plain_target),
+                    None,
+                    floor_pol.owner_only,
+                    false,
+                    &mut oo_cache
+                )
+                .unwrap()
+            );
+            assert!(
+                hidden_for_member_withdrawal(
+                    &*read,
+                    &frow,
+                    "memory/members/alice-example",
+                    false,
+                    false,
+                    &alice_reach_pol,
+                    &mut oo_cache
+                )
+                .unwrap()
+            );
         }
         for fid in clean_di_ids {
-            let frow = crate::facts::read_fact(&*read, *fid as u64).unwrap().unwrap();
-            assert!(!hidden_by_provenance_page_with(&*read, &frow, &floor_pol, true, &oo_sources).unwrap());
+            let frow = crate::facts::read_fact(&*read, *fid as u64)
+                .unwrap()
+                .unwrap();
+            assert!(
+                !hidden_by_provenance_page_with(&*read, &frow, &floor_pol, true, &oo_sources)
+                    .unwrap()
+            );
             assert!(!is_readers_sourced_fact(&*read, &frow).unwrap());
-            assert!(fact_origin_allowed_on_target_opt(&*read, &frow, Some(&plain_target), None, floor_pol.owner_only, false, &mut oo_cache).unwrap());
-            assert!(!hidden_for_member_withdrawal(&*read, &frow, "memory/members/alice-example", false, false, &alice_reach_pol, &mut oo_cache).unwrap());
+            assert!(
+                fact_origin_allowed_on_target_opt(
+                    &*read,
+                    &frow,
+                    Some(&plain_target),
+                    None,
+                    floor_pol.owner_only,
+                    false,
+                    &mut oo_cache
+                )
+                .unwrap()
+            );
+            assert!(
+                !hidden_for_member_withdrawal(
+                    &*read,
+                    &frow,
+                    "memory/members/alice-example",
+                    false,
+                    false,
+                    &alice_reach_pol,
+                    &mut oo_cache
+                )
+                .unwrap()
+            );
         }
         drop(read);
         let rs_p21 = store.list_readers_sourced_fact_ids(&p21_di_ids).unwrap();
         assert_eq!(rs_p21.len(), 3);
         for fid in bad_di_ids {
-            assert!(!store
-                .owner_reaches_fact(&crate::memory_mutation_reads::OwnerReachQuery {
-                    id: *fid,
-                    source_id: "default".into(),
-                    policy: Some(alice_reach_pol.clone()),
-                })
-                .unwrap());
+            assert!(
+                !store
+                    .owner_reaches_fact(&crate::memory_mutation_reads::OwnerReachQuery {
+                        id: *fid,
+                        source_id: "default".into(),
+                        policy: Some(alice_reach_pol.clone()),
+                    })
+                    .unwrap()
+            );
         }
         for fid in clean_di_ids {
-            assert!(store
-                .owner_reaches_fact(&crate::memory_mutation_reads::OwnerReachQuery {
-                    id: *fid,
-                    source_id: "default".into(),
-                    policy: Some(alice_reach_pol.clone()),
-                })
-                .unwrap());
+            assert!(
+                store
+                    .owner_reaches_fact(&crate::memory_mutation_reads::OwnerReachQuery {
+                        id: *fid,
+                        source_id: "default".into(),
+                        policy: Some(alice_reach_pol.clone()),
+                    })
+                    .unwrap()
+            );
         }
 
         // (15) Pass 24: fact_hidden_by_rederive resolves source_id:slug derivation_inputs,
         //      count_legacy_facts_pending excludes active withdrawn facts,
         //      and list_readers_sourced_fact_ids flags plain entityless facts
-        put_in("default", "notes/nr-p24-rust", json!({ "visibility": "world" }));
+        put_in(
+            "default",
+            "notes/nr-p24-rust",
+            json!({ "visibility": "world" }),
+        );
         let nr_p24_page_id = {
             let r = store.read().unwrap();
-            read_page(&*r, "default", "notes/nr-p24-rust").unwrap().unwrap().id
+            read_page(&*r, "default", "notes/nr-p24-rust")
+                .unwrap()
+                .unwrap()
+                .id
         };
         store
             .mark_needs_rederive(&crate::generations::needs_rederive::MarkRederiveArgs {
@@ -5184,7 +5491,9 @@ mod tests {
             .unwrap();
         {
             let r = store.read().unwrap();
-            let nr_row = crate::facts::read_fact(&*r, nr_slug_fact_id as u64).unwrap().unwrap();
+            let nr_row = crate::facts::read_fact(&*r, nr_slug_fact_id as u64)
+                .unwrap()
+                .unwrap();
             assert!(crate::facts::hidden_by_rederive(&*r, &nr_row).unwrap());
         }
         let plain_entityless = store
@@ -5205,7 +5514,9 @@ mod tests {
             .as_i64()
             .unwrap();
         assert_eq!(
-            store.list_readers_sourced_fact_ids(&[plain_entityless]).unwrap(),
+            store
+                .list_readers_sourced_fact_ids(&[plain_entityless])
+                .unwrap(),
             vec![json!({ "id": plain_entityless })]
         );
         let src_with_path: crate::sources::SourceInput = serde_json::from_value(json!({
@@ -5214,7 +5525,11 @@ mod tests {
         }))
         .unwrap();
         store.upsert_source(&src_with_path).unwrap();
-        put_in("p24-checkout", "people/pending-p24", json!({ "visibility": "world" }));
+        put_in(
+            "p24-checkout",
+            "people/pending-p24",
+            json!({ "visibility": "world" }),
+        );
         store
             .insert_facts(
                 &serde_json::from_value(json!({
@@ -5255,7 +5570,11 @@ mod tests {
         );
 
         // (16) Pass 25: non-member ownPage never bypasses caller own_page_policy or reader-restricted page guards in read_replacement_target
-        put_in("default", "notes/p25-reader-only", json!({ "visibility": "world", "readable_by": ["member:bob-example"] }));
+        put_in(
+            "default",
+            "notes/p25-reader-only",
+            json!({ "visibility": "world", "readable_by": ["member:bob-example"] }),
+        );
         let p25_ids = store
             .insert_facts(
                 &serde_json::from_value(json!({
