@@ -479,6 +479,8 @@ export interface ModeBundle {
    * HybridSearchOpts.metadataBoostGate → `search.metadata_boost_gate` config → bundle. knobsHash part `mbg=`.
    */
   metadata_boost_gate: MetadataBoostGate;
+  /** GST-6937/XMEMORY-283180: opt-in Arm 3 supersession promotion, veto-guarded echo collapse & keyless relaxed-title split (default false). Override: `search.supersession_promote` or `GBRAIN_SEARCH_SUPERSESSION_PROMOTE`. */
+  supersession_promote: boolean;
 }
 
 /**
@@ -556,6 +558,7 @@ export const MODE_BUNDLES: Readonly<Record<SearchMode, Readonly<ModeBundle>>> = 
     keyword_arm_confidence_floor: null,
     // Phase E3 — metadata boost gate `lexical` (flipped on the Cat 13 held-out receipt); `always` restores the pre-wave pipeline.
     metadata_boost_gate: 'lexical',
+    supersession_promote: false,
   }),
   balanced: Object.freeze({
     cache_enabled: true,
@@ -631,6 +634,7 @@ export const MODE_BUNDLES: Readonly<Record<SearchMode, Readonly<ModeBundle>>> = 
     keyword_arm_confidence_floor: null,
     // Phase E3 — metadata boost gate `lexical` (flipped on the Cat 13 held-out receipt); `always` restores the pre-wave pipeline.
     metadata_boost_gate: 'lexical',
+    supersession_promote: false,
   }),
   tokenmax: Object.freeze({
     cache_enabled: true,
@@ -706,6 +710,7 @@ export const MODE_BUNDLES: Readonly<Record<SearchMode, Readonly<ModeBundle>>> = 
     keyword_arm_confidence_floor: null,
     // Phase E3 — metadata boost gate `lexical` (flipped on the Cat 13 held-out receipt); `always` restores the pre-wave pipeline.
     metadata_boost_gate: 'lexical',
+    supersession_promote: false,
   }),
 });
 
@@ -784,6 +789,7 @@ export interface SearchKeyOverrides {
   autocut_jump?: number;
   autocut_min_top?: number;
   autocut_min_keep?: number;
+  supersession_promote?: boolean;
 }
 
 /**
@@ -858,6 +864,8 @@ export interface SearchPerCallOpts {
   keyword_arm_confidence_floor?: number | null;
   // Ranker wave (Phase E3) — metadata boost gate per-call override (`always` | `lexical`).
   metadata_boost_gate?: MetadataBoostGate;
+  /** GST-6937 rollback kill switch per-call override. */
+  supersession_promote?: boolean;
 }
 
 /**
@@ -973,6 +981,7 @@ export function resolveSearchMode(input: ResolveSearchModeInput): ResolvedSearch
     title_qualified: pick('title_qualified'),
     keyword_arm_confidence_floor: pick('keyword_arm_confidence_floor'),
     metadata_boost_gate: pick('metadata_boost_gate'),
+    supersession_promote: pc.supersession_promote ?? readSupersessionPromoteEnv() ?? ov.supersession_promote ?? bundle.supersession_promote,
     resolved_mode,
     mode_valid: valid,
   };
@@ -1003,6 +1012,7 @@ export function attributeKnob<K extends keyof ModeBundle>(
   if (pc[knob] !== undefined) {
     return { knob, value: resolved[knob], source: 'per-call', source_detail: 'SearchOpts' };
   }
+  if (knob === 'supersession_promote' && readSupersessionPromoteEnv() !== undefined) return { knob, value: resolved[knob], source: 'override', source_detail: 'env: GBRAIN_SEARCH_SUPERSESSION_PROMOTE' };
   if (ov[knob] !== undefined) {
     return { knob, value: resolved[knob], source: 'override', source_detail: `config: ${KNOB_CONFIG_KEY[knob]}` };
   }
@@ -1021,7 +1031,7 @@ export function attributeKnob<K extends keyof ModeBundle>(
  * reorder or add a knob without bumping a constant — a hash collision would
  * mean stale cache rows silently reading the wrong shape.
  */
-export const KNOBS_HASH_VERSION = 34;
+export const KNOBS_HASH_VERSION = 35;
 
 /**
  * v0.36 (D8 / CDX-2) — second-arg context for the cache key. The
@@ -1335,6 +1345,7 @@ export function knobsHash(
     ...(knobs.qualified_aliases === true ? ['qa=1'] : []),
     ...(knobs.title_qualified === true ? ['tq=1'] : []),
     ...(knobs.subquery_fusion === 'max_rrf' ? ['sqf=max_rrf', `sqvw=${knobs.expansion_variant_budget == null ? '1.000' : knobs.expansion_variant_budget.toFixed(3)}`] : []),
+    `sp=${knobs.supersession_promote === true ? 1 : 0}`,
   ];
   // #5691 (append-only, no version bump): only a non-empty query prefix adds
   // a part, so every row written without one keeps its key.
@@ -1623,6 +1634,8 @@ export function loadOverridesFromConfig(
     const g = normalizeMetadataBoostGate(mbg);
     if (g !== undefined) out.metadata_boost_gate = g;
   }
+  const sp = parseBoolKnob(get('search.supersession_promote'));
+  if (sp !== undefined) out.supersession_promote = sp;
 
   return out;
 }
@@ -1686,6 +1699,7 @@ export const KNOB_CONFIG_KEY: Readonly<Record<keyof ModeBundle, string>> = Objec
   title_qualified: 'search.title_qualified',
   keyword_arm_confidence_floor: 'search.keyword_arm_confidence_floor',
   metadata_boost_gate: 'search.metadata_boost_gate',
+  supersession_promote: 'search.supersession_promote',
 });
 
 /** The full list of config keys this module reads. Used by `gbrain search modes --reset`. */
@@ -1760,7 +1774,7 @@ export async function loadSearchModeConfig(
   };
 }
 
-/** `true`/`1`/`on` → true, `false`/`0`/`off` → false, anything else (or unset) → undefined. */
+const readSupersessionPromoteEnv = (): boolean | undefined => parseBoolKnob(process.env.GBRAIN_SEARCH_SUPERSESSION_PROMOTE);
 export function parseBoolKnob(v: string | undefined): boolean | undefined {
   if (v === undefined) return undefined;
   const l = v.trim().toLowerCase();
