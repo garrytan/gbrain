@@ -186,10 +186,13 @@ describe('rust-engine.yml/addon run_profile and rust-engine-tree artifact', () =
 
     const headSha = spawnSync('git', ['rev-parse', 'HEAD'], { cwd: root, encoding: 'utf8' }).stdout.trim();
     const headTree = spawnSync('git', ['rev-parse', 'HEAD^{tree}'], { cwd: root, encoding: 'utf8' }).stdout.trim();
+    const wfBlobSha = spawnSync('git', ['rev-parse', 'HEAD:.github/workflows/rust-engine.yml'], { cwd: root, encoding: 'utf8' }).stdout.trim();
     const fullTargets = '[{"target":"linux-x64-glibc"},{"target":"darwin-arm64"}]';
 
     const tmp = mkdtempSync(join(tmpdir(), 'gbrain-rust-tree-'));
     try {
+      mkdirSync(join(tmp, 'rust-engine-macos-image'), { recursive: true });
+      writeFileSync(join(tmp, 'rust-engine-macos-image/macos-image.json'), JSON.stringify({ macos_image_version: '20261215.0569.1' }));
       const ok = spawnSync('bash', ['-c', recordStep!.run!], {
         cwd: root,
         encoding: 'utf8',
@@ -202,6 +205,8 @@ describe('rust-engine.yml/addon run_profile and rust-engine-tree artifact', () =
           WORKFLOW: 'Rust engine',
           HEAD_SHA: headSha,
           TARGETS: fullTargets,
+          SCCACHE: 'on',
+          LINUX_IMAGE_VERSION: '20261214.36.1',
         },
       });
       expect(ok.status, ok.stderr).toBe(0);
@@ -213,6 +218,10 @@ describe('rust-engine.yml/addon run_profile and rust-engine-tree artifact', () =
         sha: headSha,
         head_sha: headSha,
         tree: headTree,
+        workflow_blob_sha: wfBlobSha,
+        sccache: 'on',
+        linux_image_version: '20261214.36.1',
+        macos_image_version: '20261215.0569.1',
         event: 'workflow_dispatch',
         workflow: 'Rust engine',
         os: ['Linux', 'macOS'],
