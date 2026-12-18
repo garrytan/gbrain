@@ -204,6 +204,7 @@ export function buildPostFusionOpts(req: HybridRequest): PostFusionOpts {
     excludePrivate: opts?.excludePrivate,
     requireSafeChunks: opts?.requireSafeChunks,
     takesHoldersAllowList: opts?.takesHoldersAllowList,
+    ...(req.searchOpts.beforeDate ? { beforeDate: req.searchOpts.beforeDate, beforeDateInclusive: req.searchOpts.beforeDateInclusive } : {}),
     minTrust: opts?.minTrust,
     suppressFlagged: opts?.suppressFlagged,
     applyBacklinks: true,
@@ -223,6 +224,11 @@ export function buildPostFusionOpts(req: HybridRequest): PostFusionOpts {
     // The raw query drives the matcher; default factor when the knob is unset.
     query,
     titleBoost: resolvedMode.title_boost,
+    supersessionPromote: resolvedMode.supersession_promote,
+    supersessionOffset: req.offset,
+    supersessionSearchOpts: req.searchOpts,
+    supersessionOperators: req.operators,
+    supersessionTrace: opts?.explainTarget,
   };
   return postFusionOpts;
 }
@@ -253,6 +259,8 @@ export async function buildRelationalList(req: HybridRequest): Promise<SearchRes
       suppressFlagged: opts?.suppressFlagged,
       excludeSlugPrefixes: opts?.exclude_slug_prefixes,
       includeSlugPrefixes: opts?.include_slug_prefixes,
+      ...(req.searchOpts.beforeDate ? { beforeDate: req.searchOpts.beforeDate, beforeDateInclusive: req.searchOpts.beforeDateInclusive } : {}),
+      ...(req.searchOpts.afterDate ? { afterDate: req.searchOpts.afterDate, afterDateInclusive: req.searchOpts.afterDateInclusive } : {}),
       planner: resolvedMode.relational_planner,
       orientOneHop: resolvedMode.relational_orient_onehop ?? resolvedMode.relational_planner,
       onMeta: (m) => {
