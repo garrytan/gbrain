@@ -471,3 +471,17 @@ export function isExcludedGmailMessage(labelIds: Iterable<string>): boolean {
   }
   return hasDraft && !hasSent;
 }
+
+/**
+ * Whether a stored email page's merged frontmatter `labels` array carries any
+ * excluded Gmail label (`DRAFT`, `TRASH`, or `SPAM`). Unlike per-message
+ * labels, a page's `labels` is the union across all messages, so a pre-fix
+ * mixed thread with both a SENT message and an unsent DRAFT carries both
+ * labels and must still be treated as excluded/stale until re-rendered.
+ */
+export function hasExcludedGmailPageLabel(labelIds: Iterable<string>): boolean {
+  for (const label of labelIds) {
+    if (label === 'DRAFT' || label === 'TRASH' || label === 'SPAM') return true;
+  }
+  return false;
+}

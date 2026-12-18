@@ -30,7 +30,7 @@ import { closeOpenLoop, loadSuppressions, upsertOpenLoop, type LoopType, type Op
 import { isCalendarSystemMail, isNoiseSender, sha8 } from './google-render.ts';
 import { hasBulkCategory } from './gmail-categories.ts';
 import { isExcludedByLabels, loadLoopsExclusionPolicy, NO_EXCLUSION, pageLabelIds, type LoopsExclusionPolicy } from './loops-exclusion.ts';
-import { bareAddress, isExcludedGmailMessage, isUnsentGmailDraft, type GmailMessageMeta, type GmailThreadData } from './types.ts';
+import { bareAddress, hasExcludedGmailPageLabel, isExcludedGmailMessage, isUnsentGmailDraft, type GmailMessageMeta, type GmailThreadData } from './types.ts';
 import { resolveCounterparty, type ResolvedCounterparty } from './counterparty.ts';
 import { maintenanceTransaction } from '../persistence/attribution.ts';
 import { deriveTrust } from '../trust/taint.ts';
@@ -588,8 +588,10 @@ export async function runLoopsExtract(
   // added after this job was queued still stops it before the model call.
   // An unresolved policy is retryable (the next sweep re-reads the labels),
   // never a paid run.
+  const fmLabels = pageLabelIds(fm);
+  if (hasExcludedGmailPageLabel(fmLabels)) return { ...empty, reason: 'excluded_gmail_label' };
   const exclusion = await loadLoopsExclusionPolicy(engine, payload.sourceId);
-  if (isExcludedByLabels(exclusion, pageLabelIds(fm))) return { ...empty, reason: 'excluded_label' };
+  if (isExcludedByLabels(exclusion, fmLabels)) return { ...empty, reason: 'excluded_label' };
   if (exclusion.unresolved.length > 0) {
     throw new LoopsExtractRetryableError(
       'excluded_label_unresolved',

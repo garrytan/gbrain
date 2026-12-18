@@ -258,6 +258,7 @@ export async function rewindReplyClosedThreadLoop(
        AND (
          (status = 'done' AND closed_by = 'reply_detected')
          OR (status = 'dropped' AND closed_by = 'excluded_thread')
+         OR (status = 'open' AND last_activity_at > $3::timestamptz)
        )
        AND detector = 'deterministic_thread'
      RETURNING id`,
@@ -320,11 +321,12 @@ export async function reconcileStaleLlmThreadLoops(
   newestVisibleIso: string,
   visibleBodies: string[],
 ): Promise<{ dropped: number; clamped: number }> {
-  const rows = await runThreadLoopSql<{ id: number; quote: string | null }>(
+  const rows = await runThreadLoopSql<{ id: number; quote: string | null; needs_clamp: boolean }>(
     engine,
-    `SELECT id, evidence->0->>'quote' AS quote FROM open_loops
+    `SELECT id, evidence->0->>'quote' AS quote, (last_activity_at > $3::timestamptz) AS needs_clamp
+      FROM open_loops
       WHERE source_id = $1 AND thread_id = $2 AND status = 'open'
-        AND detector = 'llm_extract' AND last_activity_at > $3::timestamptz`,
+        AND detector = 'llm_extract'`,
     [sourceId, threadId, newestVisibleIso],
   );
   if (rows.length === 0) return { dropped: 0, clamped: 0 };
@@ -334,7 +336,7 @@ export async function reconcileStaleLlmThreadLoops(
   for (const r of rows) {
     const q = typeof r.quote === 'string' ? normalizeQuoteForMatch(r.quote) : '';
     if (q.length > 0 && !haystack.includes(q)) toDrop.push(Number(r.id));
-    else toClamp.push(Number(r.id));
+    else if (r.needs_clamp) toClamp.push(Number(r.id));
   }
   let dropped = 0;
   let clamped = 0;

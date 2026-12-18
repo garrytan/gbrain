@@ -35,10 +35,10 @@ import { sanitizeForJsonb } from '../batch-rows.ts';
 import { connectorStateKey } from '../persistence/connector-state.ts';
 import { LOOPS_EXTRACT_ENQUEUE_CEILING, LOOPS_EXTRACT_JOB, LOOPS_EXTRACT_WINDOW_DAYS, isLoopsExtractionEnabled, loopExtractionEligibility } from './loops-extract.ts';
 import { invalidateSuppressionCache, openDueGraceHold, type ThreadLoopVerdict } from './loop-detect.ts';
-import { NO_EXCLUSION, type LoopsExclusionPolicy } from './loops-exclusion.ts';
+import { NO_EXCLUSION, pageLabelIds, type LoopsExclusionPolicy } from './loops-exclusion.ts';
 import { muteRecheckThreads } from '../loops/loops-store.ts';
 import { loopsSpendGate } from './loops-spend.ts';
-import type { GmailThreadData, GoogleSourceState, LoopGraceHold } from './types.ts';
+import { hasExcludedGmailPageLabel, isExcludedGmailMessage, type GmailThreadData, type GoogleSourceState, type LoopGraceHold } from './types.ts';
 import { isUsageLimit } from './sweep-shared.ts';
 
 export const GRACE_HOLDS_CAP = 2_000;
@@ -201,8 +201,7 @@ async function pageRevision(engine: BrainEngine, sourceId: string, slug: string)
   const page = await engine.getPage(slug, { sourceId });
   if (!page) return undefined;
   const fm = page.frontmatter as Record<string, unknown> | undefined;
-  const labels = Array.isArray(fm?.labels) ? fm.labels : [];
-  if (labels.some((l) => l === 'DRAFT' || l === 'TRASH' || l === 'SPAM')) return undefined;
+  if (hasExcludedGmailPageLabel(pageLabelIds(fm))) return undefined;
   const id = fm?.message_id;
   return typeof id === 'string' ? id : null;
 }
@@ -307,8 +306,10 @@ export async function runLoopsCatchup(ctx: {
   if (!spend.ok) return skip(spend.reason, spend.message);
 
   const cu = ctx.state.loops_catchup ??= { version: 1, floor_ms: now - LOOPS_EXTRACT_WINDOW_DAYS * DAY_MS, retried: [], done: false };
-  const pages = await ctx.engine.executeRaw<{ slug: string; thread_id: string; date: string }>(
-    `SELECT slug, frontmatter->>'thread_id' AS thread_id, frontmatter->>'date' AS date FROM pages
+  const pages = await ctx.engine.executeRaw<{ slug: string; thread_id: string; date: string; labels: unknown; message_ids: unknown }>(
+    `SELECT slug, frontmatter->>'thread_id' AS thread_id, frontmatter->>'date' AS date,
+            frontmatter->'labels' AS labels, frontmatter->'message_ids' AS message_ids
+      FROM pages
       WHERE source_id=$1 AND type='email' AND deleted_at IS NULL AND frontmatter->>'thread_id' IS NOT NULL AND frontmatter->>'date' >= $2
         AND COALESCE(frontmatter->>'extract_atoms', '') <> 'false'
       ORDER BY frontmatter->>'date' DESC`, [ctx.sourceId, new Date(cu.floor_ms).toISOString()]);
@@ -353,6 +354,11 @@ export async function runLoopsCatchup(ctx: {
       continue;
     }
     if (status !== undefined) { unsettled++; continue; }
+    if (hasExcludedGmailPageLabel(pageLabelIds({ labels: c.labels }))) {
+      ctx.log(`[google] loops catch-up: ${c.slug} still carries excluded Gmail labels (DRAFT/TRASH/SPAM); waiting for re-render`);
+      unsettled++;
+      continue;
+    }
     if (budget <= 0) { report.deferred++; unsettled++; continue; }
     let thread: GmailThreadData | null;
     try {
@@ -367,6 +373,15 @@ export async function runLoopsCatchup(ctx: {
       continue;
     }
     if (!thread) { await settle(c.slug, c.rev, 'skipped:thread_not_found'); continue; }
+    const storedMsgIds = Array.isArray(c.message_ids) ? c.message_ids.filter((id): id is string => typeof id === 'string') : [];
+    if (storedMsgIds.length > 0 && !thread.messages.some((m) => m.omitted)) {
+      const visibleMsgIds = new Set(thread.messages.filter((m) => !isExcludedGmailMessage(m.labelIds)).map((m) => m.id));
+      if (storedMsgIds.some((id) => !visibleMsgIds.has(id))) {
+        ctx.log(`[google] loops catch-up: ${c.slug} stored page still contains excluded/deleted message(s); waiting for re-render`);
+        unsettled++;
+        continue;
+      }
+    }
     const verdict = loopExtractionEligibility(thread, ctx.myAddresses, exclusion);
     if (!verdict.eligible) { await settle(c.slug, c.rev, `skipped:ineligible_${verdict.reason}`); continue; }
     await enqueue(c, key);

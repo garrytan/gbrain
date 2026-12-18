@@ -24,7 +24,8 @@ import { parseGoogleSourceConfig, runGoogleSync } from '../src/core/google/googl
 import type { GmailMessageMeta, GmailThreadData } from '../src/core/google/types.ts';
 import { CredentialError } from '../src/core/creds/errors.ts';
 import { MUTE_RECHECK, UNMUTED, closeOpenLoop, dropExcludedThreadLoops, upsertOpenLoop } from '../src/core/loops/loops-store.ts';
-import { settleDueGraceHolds } from '../src/core/google/loop-catchup.ts';
+import { runLoopsCatchup, settleDueGraceHolds } from '../src/core/google/loop-catchup.ts';
+import { runLoopsExtract } from '../src/core/google/loops-extract.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
 import { withEnv } from './helpers/with-env.ts';
 import { createConnectorFixture, googleConfig, json, options, withGoogleAccount } from './helpers/connector-fixture.ts';
@@ -1638,6 +1639,139 @@ describe('End-to-end Gmail sync (REST & gbrainio) and re-sync cleanup (#12030)',
         'SELECT status, closed_by FROM open_loops WHERE source_id = $1 AND dedup_key = $2',
         [pf.id, `llm:${T_LLM}:memo`],
       )).toEqual([{ status: 'open', closed_by: null }]);
+
+      // Excluded middle message [m1@T1, m2(excluded)@T2, m3@T3] where last_activity_at === newestVisibleIso (T3):
+      // drops m2's LLM loop while keeping m1's rendered/subject-matched LLM loop open.
+      const T_MID = '17ff900000000080';
+      const midM1 = metaMsg({ id: '18ff900000000081', threadId: T_MID, fromAddress: ALICE, to: [OWNER], subject: 'Hiring Roadmap', bodyText: 'I will share the engineering rubric tomorrow.', internalDateMs: NOW_MS - 6 * DAY, labelIds: ['INBOX'] });
+      const midM3 = metaMsg({ id: '18ff900000000083', threadId: T_MID, fromAddress: ALICE, to: [OWNER], subject: 'Re: Hiring Roadmap', bodyText: 'Following up on schedule.', internalDateMs: NOW_MS - 2 * DAY, labelIds: ['INBOX'] });
+      await upsertOpenLoop(engine, {
+        sourceId: pf.id,
+        dedupKey: `llm:${T_MID}:rubric`,
+        loopType: 'commitment_owed_to_me',
+        counterpartyEmail: ALICE,
+        summary: 'Share engineering rubric',
+        evidence: [{ message_id: midM1.id, quote: 'I will share the engineering rubric tomorrow.' }],
+        threadId: T_MID,
+        pageSlug: null,
+        detector: 'llm_extract',
+        lastActivityAt: new Date(midM3.internalDateMs).toISOString(),
+        openedAt: new Date(midM1.internalDateMs).toISOString(),
+      });
+      await upsertOpenLoop(engine, {
+        sourceId: pf.id,
+        dedupKey: `llm:${T_MID}:middle-draft`,
+        loopType: 'commitment_owed_to_me',
+        counterpartyEmail: ALICE,
+        summary: 'Excluded middle draft commitment',
+        evidence: [{ message_id: '18ff900000000082', quote: 'Secret unsent middle draft promise.' }],
+        threadId: T_MID,
+        pageSlug: null,
+        detector: 'llm_extract',
+        lastActivityAt: new Date(midM3.internalDateMs).toISOString(),
+        openedAt: new Date(NOW_MS - 4 * DAY).toISOString(),
+      });
+      await applyThreadLoopVerdict(engine, pf.id, { threadId: T_MID, account: OWNER, excludedMessageCount: 1, messages: [midM1, midM3] }, new Set([OWNER]), null, new Date(NOW_MS), undefined, { allowReplyReopen: true, allowLlmReopen: true });
+      expect(await engine.executeRaw<{ dedup_key: string; status: string; closed_by: string | null }>(
+        "SELECT dedup_key, status, closed_by FROM open_loops WHERE source_id = $1 AND thread_id = $2 AND detector = 'llm_extract' ORDER BY dedup_key",
+        [pf.id, T_MID],
+      )).toEqual([
+        { dedup_key: `llm:${T_MID}:middle-draft`, status: 'dropped', closed_by: 'excluded_thread' },
+        { dedup_key: `llm:${T_MID}:rubric`, status: 'open', closed_by: null },
+      ]);
+
+      // Open deterministic loop bumped to T2 by a later-excluded draft clamps last_activity_at back down to T1.
+      const T_CLAMP = '17ff900000000090';
+      const clampM1 = metaMsg({ id: '18ff900000000091', threadId: T_CLAMP, fromAddress: OWNER, to: [ALICE], subject: 'Contract?', bodyText: 'Did you sign the agreement?', internalDateMs: NOW_MS - 6 * DAY, labelIds: ['SENT'] });
+      await upsertOpenLoop(engine, {
+        sourceId: pf.id,
+        dedupKey: `thread:${T_CLAMP}:unanswered_outbound`,
+        loopType: 'unanswered_outbound',
+        counterpartyEmail: ALICE,
+        summary: 'Draft bumped',
+        evidence: [{ message_id: '18ff900000000092', quote: 'Unsent bump?' }],
+        threadId: T_CLAMP,
+        pageSlug: null,
+        detector: 'deterministic_thread',
+        lastActivityAt: new Date(NOW_MS - 1 * DAY).toISOString(),
+        openedAt: new Date(clampM1.internalDateMs).toISOString(),
+      });
+      await applyThreadLoopVerdict(engine, pf.id, { threadId: T_CLAMP, account: OWNER, excludedMessageCount: 1, messages: [clampM1] }, new Set([OWNER]), null, new Date(NOW_MS), undefined, { allowReplyReopen: true });
+      const clampedRow = await engine.executeRaw<{ status: string; last_activity_at: Date | string }>(
+        "SELECT status, last_activity_at FROM open_loops WHERE source_id = $1 AND thread_id = $2 AND detector = 'deterministic_thread'",
+        [pf.id, T_CLAMP],
+      );
+      expect(clampedRow).toHaveLength(1);
+      expect(clampedRow[0].status).toBe('open');
+      expect(new Date(clampedRow[0].last_activity_at).getTime()).toBe(clampM1.internalDateMs);
+
+      // runLoopsExtract refuses pre-fix stored pages carrying DRAFT/TRASH/SPAM labels before calling the LLM.
+      await engine.setConfig('loops.extraction_enabled', 'true');
+      const stalePreFixSlug = 'email/2026-04-stale-pre-fix-draft';
+      const staleMsgIdSlug = 'email/2026-04-stale-msgid-page';
+      await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
+      await engine.putPage(stalePreFixSlug, {
+        title: 'Stale pre-fix draft page',
+        type: 'email',
+        compiled_truth: 'Unsent draft body that must never reach LLM.',
+        frontmatter: {
+          thread_id: '17ff900000000095',
+          date: new Date(NOW_MS - 2 * DAY).toISOString(),
+          from: ALICE,
+          labels: ['INBOX', 'SENT', 'DRAFT'],
+          message_ids: ['18ff900000000095', '18ff900000000096'],
+        },
+      }, { sourceId: pf.id });
+      await engine.putPage(staleMsgIdSlug, {
+        title: 'Stale message_ids page',
+        type: 'email',
+        compiled_truth: 'Contains a later-trashed message body.',
+        frontmatter: {
+          thread_id: '17ff900000000097',
+          date: new Date(NOW_MS - 2 * DAY).toISOString(),
+          from: ALICE,
+          labels: ['INBOX'],
+          message_ids: ['18ff900000000097', '18ff900000000098'],
+        },
+      }, { sourceId: pf.id });
+      await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
+      const extractRes = await runLoopsExtract(engine, { slug: stalePreFixSlug, sourceId: pf.id, threadId: '17ff900000000095' });
+      expect(extractRes).toEqual({ status: 'skipped', reason: 'excluded_gmail_label', commitments: 0, decisions: 0, loop_ids: [] });
+
+      // runLoopsCatchup defers both a DRAFT-labeled pre-fix page and a page whose stored message_ids include an excluded message.
+      const catchupLogs: string[] = [];
+      const fetchedByCatchup: string[] = [];
+      const cuState = {} as unknown as Parameters<typeof runLoopsCatchup>[0]['state'];
+      await runLoopsCatchup({
+        engine,
+        sourceId: pf.id,
+        state: cuState,
+        myAddresses: new Set([OWNER]),
+        inFlight: new Set(),
+        log: (m) => catchupLogs.push(m),
+        now: NOW_MS,
+        fetchThread: async (tid) => {
+          fetchedByCatchup.push(tid);
+          if (tid === '17ff900000000097') {
+            return {
+              threadId: tid,
+              account: OWNER,
+              excludedMessageCount: 1,
+              messages: [metaMsg({ id: '18ff900000000097', threadId: tid, fromAddress: ALICE, to: [OWNER], subject: 'Hi', bodyText: 'Hello?', internalDateMs: NOW_MS - 2 * DAY, labelIds: ['INBOX'] })],
+            };
+          }
+          return null;
+        },
+      });
+      // Pre-fix DRAFT page must be skipped before even calling fetchThread; stale message_ids page must not be enqueued.
+      expect(fetchedByCatchup).not.toContain('17ff900000000095');
+      expect(catchupLogs.some((l) => l.includes('still carries excluded Gmail labels'))).toBe(true);
+      expect(catchupLogs.some((l) => l.includes('still contains excluded/deleted message'))).toBe(true);
+      const enqueuedStale = await engine.executeRaw<{ idempotency_key: string }>(
+        'SELECT idempotency_key FROM minion_jobs WHERE idempotency_key LIKE $1 OR idempotency_key LIKE $2',
+        [`%${stalePreFixSlug}%`, `%${staleMsgIdSlug}%`],
+      );
+      expect(enqueuedStale).toEqual([]);
 
       await disposePersistenceConsumer(engine);
     }

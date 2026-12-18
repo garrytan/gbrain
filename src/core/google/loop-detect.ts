@@ -54,7 +54,7 @@ import {
   type SuppressionSet,
 } from '../loops/loops-store.ts';
 import { resolveCounterparty, type ResolvedCounterparty } from './counterparty.ts';
-import { isCalendarSystemMail, isNoiseSender, isPositivelyAutomated, textAboveForward } from './google-render.ts';
+import { isCalendarSystemMail, isNoiseSender, isPositivelyAutomated, renderThreadPage, textAboveForward } from './google-render.ts';
 export { isPositivelyAutomated } from './google-render.ts';
 import { hasBulkCategory } from './gmail-categories.ts';
 import { isExcludedByLabels, NO_EXCLUSION, pageLabelIds, type LoopsExclusionPolicy } from './loops-exclusion.ts';
@@ -379,7 +379,11 @@ export async function applyThreadLoopVerdict(
     const newestVisibleMs = visibleMessages.reduce((max, m) => Math.max(max, m.internalDateMs), 0);
     if (!hasTruncated && newestVisibleMs > 0) {
       const newestVisibleIso = new Date(newestVisibleMs).toISOString();
-      const visibleBodies = visibleMessages.map((m) => m.bodyText);
+      const rendered = renderThreadPage(thread);
+      const visibleBodies = [
+        ...visibleMessages.flatMap((m) => [m.subject, m.bodyText]),
+        ...(rendered ? [rendered.markdown] : []),
+      ];
       const { dropped } = await reconcileStaleLlmThreadLoops(engine, sourceId, thread.threadId, newestVisibleIso, visibleBodies);
       if (dropped > 0) suppressions.excludedLlmThreads?.add(thread.threadId);
       const labelOk = !isExcludedByLabels(exclusion, visibleLabels) && exclusion.unresolved.length === 0;
@@ -388,7 +392,7 @@ export async function applyThreadLoopVerdict(
         return addr.length > 0 && suppressions.senders.has(addr);
       });
       const allowLlmReopen = opts?.allowLlmReopen ?? true;
-      if (allowLlmReopen && labelOk && !anyVisibleSenderMuted && !suppressions.threads.has(thread.threadId) && suppressions.excludedLlmThreads?.has(thread.threadId)) {
+      if (allowLlmReopen && labelOk && !anyVisibleSenderMuted && !suppressions.threads.has(thread.threadId.toLowerCase()) && suppressions.excludedLlmThreads?.has(thread.threadId)) {
         const { remaining } = await reopenExcludedLlmThreadLoops(
           engine,
           sourceId,
