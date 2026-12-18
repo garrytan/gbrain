@@ -187,6 +187,18 @@ export function wordCountOf(st: WordStats): number {
 }
 
 /**
+ * A character budget that stands for a token budget at `charsPerToken` characters per token, fitted to `s`: text that
+ * spends a token on fewer characters, by estimateTokens' count (a CJK character one token, other text four characters
+ * a token), gets proportionally fewer characters; text at `charsPerToken` or more characters per token keeps `maxChars`.
+ */
+export function charBudgetForText(s: string, maxChars: number, charsPerToken: number): number {
+  const { cjk } = wordStats(s);
+  const tokens = Math.ceil((s.length - cjk) / 4) + cjk;
+  const ratio = tokens > 0 ? s.length / tokens : charsPerToken;
+  return ratio < charsPerToken ? Math.max(1, Math.floor(maxChars * ratio / charsPerToken)) : maxChars;
+}
+
+/**
  * LIKE-pattern escape for PGLite/Postgres `ILIKE ... ESCAPE '\'`.
  * Must escape backslash FIRST so the introduced backslashes aren't double-escaped.
  */
