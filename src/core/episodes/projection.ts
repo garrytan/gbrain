@@ -107,6 +107,7 @@ function extractItemTokens(item: EpisodeItem): { primary: Set<string>; all: Set<
     item.pr_number,
     item.target_id,
     item.verifier_id,
+    item.voice_ref,
     item.origin,
     item.producer,
     item.producer_stream,
@@ -184,6 +185,7 @@ export function toCompactEpisodeItem(item: EpisodeItem, includeRecurrence = fals
   if (item.applicability !== undefined) compact.applicability = item.applicability;
   if (item.valid_until !== undefined) compact.valid_until = item.valid_until;
   if (item.counterexample !== undefined) compact.counterexample = item.counterexample;
+  if (item.voice_ref !== undefined) compact.voice_ref = item.voice_ref;
   if (item.reverted) {
     compact.reverted = true;
     compact.reverted_by_event_ids = item.reverted_by_event_ids;
@@ -271,6 +273,7 @@ function filterItems(
     if (query.experiment !== undefined && item.experiment_id !== query.experiment) continue;
     if (query.domain !== undefined && item.domain !== query.domain) continue;
     if (query.subject !== undefined && item.subject !== query.subject) continue;
+    if (query.voice_ref !== undefined && item.voice_ref !== query.voice_ref) continue;
     if (query.term !== undefined && scoreIndexedTerm(item, query.term) <= 0) continue;
 
     if (timeBounded) {

@@ -62,9 +62,13 @@ import { holdPageEmbedding } from '../page-embedding-budget.ts';
 import { PAGE_MAX_BYTES } from '../page-size-policy.ts';
 import { parseTranscriptMaxBytes, validateTranscriptMaxBytes } from './byte-cap.ts';
 import { createHermesSnapshotPool, type HermesSnapshotPool } from './hermes-snapshot.ts';
-import type { ParsedSession, TranscriptFormat } from './types.ts';
-import { transcriptFullId } from './types.ts';
+import { mergeMessageVoiceMetadata, transcriptFullId, type ParsedSession, type TranscriptFormat, type TranscriptMessage } from './types.ts';
 import { archiveMessageId } from './archive-message-id.ts';
+import {
+  collectDayVoiceLinks,
+  upsertPageVoiceRefLinks,
+  type VoiceRefLinkInput,
+} from '../voice-ref/index.ts';
 import { loadImportRedactionPatterns, PAGE_CEILING_FILL, redactSession, type RedactedSession, type RenderedPart, type SpeakerOwnerStamp } from './render.ts';
 import { deleteStaleTranscriptPart, submitTranscriptPart, transcriptPageCeiling } from './ingest.ts';
 import {
@@ -619,14 +623,28 @@ function mergeScanEntries(gateway: ArchiveScanEntry, files: ArchiveScanEntry[]):
     async load() {
       const base = await gateway.load();
       if (!base) return null;
-      const seen = new Set(base.session.messages.map(archiveMessageId));
-      const messages = [...base.session.messages];
+      const byId = new Map<string, number>();
+      const messages: TranscriptMessage[] = [];
+      for (const m of base.session.messages) {
+        const id = archiveMessageId(m);
+        const existingIdx = byId.get(id);
+        if (existingIdx !== undefined) {
+          messages[existingIdx] = mergeMessageVoiceMetadata(messages[existingIdx]!, m);
+        } else {
+          byId.set(id, messages.length);
+          messages.push(m);
+        }
+      }
       for (const f of files) {
         const conv = await f.load();
         for (const m of conv?.session.messages ?? []) {
           const id = archiveMessageId(m);
-          if (seen.has(id)) continue;
-          seen.add(id);
+          const existingIdx = byId.get(id);
+          if (existingIdx !== undefined) {
+            messages[existingIdx] = mergeMessageVoiceMetadata(messages[existingIdx]!, m);
+            continue;
+          }
+          byId.set(id, messages.length);
           messages.push(m);
         }
       }
@@ -638,6 +656,8 @@ function mergeScanEntries(gateway: ArchiveScanEntry, files: ArchiveScanEntry[]):
 
 /** A run writes its pages in batches of this many conversation-days or bytes, so memory stays bounded on a large store. */
 const FLUSH_DAYS = 200;
+
+
 /** Bump when the built-in redaction detectors change, so backfill re-redacts finished days written under the old ones. */
 const ARCHIVE_REDACTION_RULES = 'archive-redaction-1';
 const ARCHIVE_LOCK_PREFIX = 'transcripts-archive:';
@@ -648,6 +668,7 @@ interface DayWrite {
   parts: RenderedPart[];
   harness: string;
   raw?: Record<string, unknown>;
+  voiceLinks?: VoiceRefLinkInput[];
   ledger?: ArchiveLedgerEntry;
   hold: 'backfill' | 'open' | 'release' | null;
   staleSlugs: string[];
@@ -938,6 +959,7 @@ async function archiveSource(engine: BrainEngine, opts: ArchiveRunOpts, ctx: { e
       if (!slice) { Object.assign(outcome, { status: 'error', code: 'archive_day_missing', message: 'the redacted session has no messages on this day' }); continue; }
       const complete = outcome.day < today;
       const ids = [...new Set(slice.indexes.map(i => archiveMessageId(raw[i]!)))];
+      const voiceLinks = collectDayVoiceLinks(raw, slice.indexes, archiveMessageId);
       const lastTs = slice.messages[slice.messages.length - 1]?.timestamp;
       const quiet = quietMs === 0 || (!!lastTs && now.getTime() - Date.parse(lastTs) >= quietMs);
       const hold: DayWrite['hold'] = opts.mode === 'backfill' ? 'backfill' : (embedLive || complete || quiet ? 'release' : 'open');
@@ -969,6 +991,9 @@ async function archiveSource(engine: BrainEngine, opts: ArchiveRunOpts, ctx: { e
       if (before?.pending && !before.hash && before.pending.hash === contentHash) {
         const states = (await engine.executeRaw<{ state: string }>('SELECT state FROM persistence_requests WHERE request_id::text = ANY($1::text[])', [before.pending.requests])).map(r => r.state);
         if (states.length === before.pending.requests.length && states.every(s => s === 'committed')) {
+          if (voiceLinks.length > 0 && await pageExists(engine, sourceId, rendered.baseSlug)) {
+            await upsertPageVoiceRefLinks(engine, { sourceId, slug: rendered.baseSlug, links: voiceLinks });
+          }
           const { pending, ...rest } = before;
           await writeLedger(engine, { ...rest, hash: pending.hash, complete: pending.complete });
           outcome.status = 'unchanged';
@@ -979,6 +1004,7 @@ async function archiveSource(engine: BrainEngine, opts: ArchiveRunOpts, ctx: { e
         if (states.length === before.pending.requests.length && states.every(s => s === 'committed' || !isTerminalWriteState(s as WriteRequestState))) { outcome.status = 'accepted'; continue; }
       }
       if (before?.hash === contentHash && !before.held && await pageExists(engine, sourceId, rendered.baseSlug)) {
+        if (voiceLinks.length > 0) await upsertPageVoiceRefLinks(engine, { sourceId, slug: rendered.baseSlug, links: voiceLinks });
         outcome.status = 'unchanged';
         if (before.redaction !== redactionVersion) await writeLedger(engine, { ...before, redaction: redactionVersion });
         if (hold === 'release') await releaseOpenDayHold(engine, sourceId, rendered.parts.map(p => p.slug));
@@ -995,6 +1021,7 @@ async function archiveSource(engine: BrainEngine, opts: ArchiveRunOpts, ctx: { e
         parts: rendered.parts,
         harness: conv.harness,
         ...(redacted.session.meta.raw ? { raw: redacted.session.meta.raw } : {}),
+        ...(voiceLinks.length > 0 ? { voiceLinks } : {}),
         ledger: { source_id: sourceId, harness: conv.harness, conversation_key_hash: hash, day: outcome.day, hash: contentHash, complete, slug: rendered.baseSlug, parts: rendered.parts.length, messages: rendered.messages, ids, source: daySignature(ids), redaction: redactionVersion },
         hold,
         staleSlugs: renamed.length ? renamed : Array.from({ length: Math.max(0, (before?.parts ?? 0) - rendered.parts.length) }, (_, i) => rendered.baseSlug + '-p' + (rendered.parts.length + i + 1)),
@@ -1282,6 +1309,7 @@ async function flushWrites(engine: BrainEngine, opts: ArchiveRunOpts, target: { 
     }
     if (w.outcome.status !== 'written') continue;
     if (w.raw) await engine.putRawData(w.parts[0]!.slug, 'transcript:' + w.harness, w.raw, { sourceId });
+    if (w.voiceLinks?.length) await upsertPageVoiceRefLinks(engine, { sourceId, slug: w.parts[0]!.slug, links: w.voiceLinks });
     if (w.hold) {
       const ids = await engine.executeRaw<{ id: number }>('SELECT id FROM pages WHERE source_id = $1 AND slug = ANY($2::text[]) AND deleted_at IS NULL', [sourceId, w.parts.map(p => p.slug)]);
       for (const { id } of ids) {

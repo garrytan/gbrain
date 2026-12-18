@@ -55,7 +55,7 @@ export async function runUnindexedFilesPhase(engine: BrainEngine | null, opts: U
   const stored = await readUnindexedFiles(engine, rows.map(row => row.id));
   const scannedAt = (row: { id: string; incarnation: string }) => { const record = stored.get(row.id); return record?.incarnation === row.incarnation ? record.computed_at : ''; };
   rows.sort((a, b) => scannedAt(a).localeCompare(scannedAt(b)));
-  const sources: Array<{ source_id: string; budget_ms: number; complete: boolean; scanned: number; unindexed: number; slug_taken: number; scheduled_now: number; already_scheduled: number;
+  const sources: Array<{ source_id: string; budget_ms: number; complete: boolean; scanned: number; unindexed: number; slug_taken: number; deleted_page: number; scheduled_now: number; already_scheduled: number;
     metafile_skipped: number; by_code: Record<string, number> }> = [];
   const skipped: Array<{ source_id: string; reason: string }> = [];
   const errors: Array<{ source_id: string; code: string }> = [];
@@ -81,21 +81,21 @@ export async function runUnindexedFilesPhase(engine: BrainEngine | null, opts: U
         const refresh = await refreshUnindexedFiles(engine, row.id, { context, deadlineAt: sourceDeadlineAt, now, keep: room });
         scan = refresh.scan; scheduledNow = refresh.scheduled.length; room -= scheduledNow;
       }
-      sources.push({ source_id: row.id, budget_ms: budgetMs, complete: scan.complete, scanned: scan.scanned, unindexed: scan.unindexed, slug_taken: scan.slug_taken,
+      sources.push({ source_id: row.id, budget_ms: budgetMs, complete: scan.complete, scanned: scan.scanned, unindexed: scan.unindexed, slug_taken: scan.slug_taken, deleted_page: scan.deleted_page,
         scheduled_now: scheduledNow, already_scheduled: scan.scheduled, metafile_skipped: scan.metafile_skipped, by_code: scan.by_code });
     } catch (error) {
       if (isUncontainedPhaseError(error, opts.signal)) throw error;
       errors.push({ source_id: row.id, code: errorCode(error) });
     }
   }
-  const total = (key: 'scanned' | 'unindexed' | 'slug_taken' | 'scheduled_now' | 'already_scheduled' | 'metafile_skipped') => sources.reduce((n, source) => n + source[key], 0);
+  const total = (key: 'scanned' | 'unindexed' | 'slug_taken' | 'deleted_page' | 'scheduled_now' | 'already_scheduled' | 'metafile_skipped') => sources.reduce((n, source) => n + source[key], 0);
   const byCode: Record<string, number> = {};
   for (const source of sources) for (const [code, n] of Object.entries(source.by_code)) byCode[code] = (byCode[code] ?? 0) + n;
   const incomplete = sources.filter(source => !source.complete).length;
   const codes = Object.entries(byCode).map(([code, n]) => `${code} ${n}`).join(', ');
   const parts = [
     `${opts.dryRun ? 'dry run: ' : ''}checked ${total('scanned')} committed file(s) in ${sources.length} managed Git source(s)`,
-    total('unindexed') ? `${total('unindexed')} had no page and no hold (${codes}${total('slug_taken') ? `; ${total('slug_taken')} share a slug with another page` : ''})` : 'none was missing from the index',
+    total('unindexed') ? `${total('unindexed')} had no page and no hold (${codes}${total('slug_taken') ? `; ${total('slug_taken')} share a slug with another page` : ''}${total('deleted_page') ? `; ${total('deleted_page')} are deleted pages` : ''})` : 'none was missing from the index',
     opts.dryRun ? (total('unindexed') ? 'nothing was scheduled' : '') : total('scheduled_now') ? `${total('scheduled_now')} scheduled for a re-screen on the next sync` : '',
     total('already_scheduled') ? `${total('already_scheduled')} already wait for a re-screen` : '',
     total('metafile_skipped') ? `${total('metafile_skipped')} titled file(s) are named like folder scaffolding (index.md and the like), which sync skips on purpose; renaming one is the user's call` : '',
@@ -111,7 +111,7 @@ export async function runUnindexedFilesPhase(engine: BrainEngine | null, opts: U
     summary: [`${parts.join('; ')}.`, ...notes].join(' '),
     details: {
       mode: opts.dryRun ? 'dry_run' : 'apply', sources: sources.map(({ by_code: _codes, ...source }) => source), scanned: total('scanned'), unindexed: total('unindexed'),
-      slug_taken: total('slug_taken'), scheduled_now: total('scheduled_now'), already_scheduled: total('already_scheduled'), metafile_skipped: total('metafile_skipped'), by_code: byCode,
+      slug_taken: total('slug_taken'), deleted_page: total('deleted_page'), scheduled_now: total('scheduled_now'), already_scheduled: total('already_scheduled'), metafile_skipped: total('metafile_skipped'), by_code: byCode,
       complete: incomplete === 0 && errors.length === 0, time_budget_ms: timeBudgetMs, skipped, errors,
       ...(errors.length ? { fix: { argv: ['gbrain', 'doctor', '--only', 'unindexed_files', '--json'], consent: [], actor: 'agent', requires_exclusive: false,
         why: 'Shows each managed Git source\'s unindexed-file state and the next step; read-only.' } } : {}),
