@@ -75,6 +75,13 @@ export async function runDelegatedCliOperation(
     if (operation === 'entity') (await import('../cli/entity-format.ts')).markEntityMiss(operation, delegated.result);
     return true;
   } catch (error) {
+    // A read the owner did not answer before the call's own deadline ends as the same read with no owner ends: timed out, exit 124.
+    if (error instanceof PersistenceIpcTransportError && error.operationDeadline && !isPersistenceIpcMutation(operation)) {
+      const ms = options.timeoutMs ?? DEFAULT_READ_WALLCLOCK_MS;
+      console.error(`gbrain ${cliCommandOf()} timed out${getCliOptions().timeoutMs ? '' : ` (default ${ms}ms; pass --timeout=Ns to override)`}.`);
+      setCliExitVerdict(124);
+      return true;
+    }
     if (await reportPersistenceCliError(error, params.json === true)) return true;
     throw error;
   }

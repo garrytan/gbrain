@@ -381,6 +381,8 @@ export async function startPersistenceIpcServer(
 
 /** No receipt is fabricated when delivery is ambiguous: the durable state is unknown. */
 export class PersistenceIpcTransportError extends Error {
+  /** An operation request was sent and its exchange reached the caller's own deadline unanswered (not a lost connection). */
+  public operationDeadline = false;
   constructor(public sent: boolean, public requestId?: string) {
     super(sent && requestId
       ? `The persistence response was lost. Submission state is unknown for request ${requestId}.`
@@ -478,7 +480,11 @@ async function exchange(socketPath: string, request: unknown, timeoutMs: number,
       if (error) reject(error); else resolve(result);
     };
     const lost = () => settle(new PersistenceIpcTransportError(sent, requestId));
-    const timer = setTimeout(lost, timeoutMs);
+    const timer = setTimeout(() => {
+      const error = new PersistenceIpcTransportError(sent, requestId);
+      error.operationDeadline = sent && record(request) && request.kind === 'operation';
+      settle(error);
+    }, timeoutMs);
     socket.once('error', lost);
     socket.once('close', () => { if (!done) lost(); });
     socket.once('connect', () => {
