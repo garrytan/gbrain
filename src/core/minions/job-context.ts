@@ -65,6 +65,7 @@ export function buildJobContext(
     readInbox: async () => {
       return queue.readInbox(job.id, lockToken);
     },
+    readChildCompletions: async () => queue.readChildCompletions(job.id, lockToken),
   };
   Object.defineProperty(ctx, LOCK_TOKEN_SYMBOL, { value: lockToken, enumerable: true });
   return ctx;

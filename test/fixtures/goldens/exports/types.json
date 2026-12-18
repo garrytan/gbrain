@@ -9952,6 +9952,7 @@
           "isActive: () => Promise<boolean>",
           "log: (message: string | TranscriptEntry) => Promise<void>",
           "name: string",
+          "readChildCompletions?: (() => Promise<ChildDoneMessage[]>) | undefined",
           "readInbox: () => Promise<InboxMessage[]>",
           "shutdownSignal: AbortSignal",
           "signal: AbortSignal",
