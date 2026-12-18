@@ -423,6 +423,31 @@ describe('#12499: files mirror/redirect/restore collision isolation & SHA-256 ve
       expect(new URL(u).hash).toBe('');
     }
 
+    // getSignedUrl() and getUrl() public fallback must encode object segments identically to upload/exists/download.
+    const signSeen: string[] = [];
+    let failSign = false;
+    const supaSign = new SupabaseStorage(
+      { backend: 'supabase', bucket: 'brain-files', projectUrl: 'https://acme-example.supabase.co/', serviceRoleKey: 'sb_secret_test' },
+      async (url) => {
+        signSeen.push(url);
+        if (failSign) return new Response('not found', { status: 404 });
+        return new Response(JSON.stringify({ signedURL: '/object/sign/brain-files/2023-abc123def456/encoded?token=tok123' }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      },
+    );
+    const signed = await supaSign.getSignedUrl(specialKey);
+    expect(signed).toBe('https://acme-example.supabase.co/storage/v1/object/sign/brain-files/2023-abc123def456/encoded?token=tok123');
+    expect(signSeen[0]).toContain('/storage/v1/object/sign/brain-files/2023-abc123def456/My%20Document%20%2342%20(100%25%3F)%20');
+    expect(new URL(signSeen[0]!).search).toBe('');
+    expect(new URL(signSeen[0]!).hash).toBe('');
+    failSign = true;
+    const publicFallback = await supaSign.getUrl(specialKey);
+    expect(publicFallback).toContain('/storage/v1/object/public/brain-files/2023-abc123def456/My%20Document%20%2342%20(100%25%3F)%20');
+    expect(new URL(publicFallback).search).toBe('');
+    expect(new URL(publicFallback).hash).toBe('');
+
     // Mirror -> redirect -> restore round-trips filenames with spaces, Unicode, and #?% cleanly.
     const dirSpecial = join(workDir, 'special-names');
     mkdirSync(dirSpecial, { recursive: true });

@@ -92,7 +92,7 @@ export class SupabaseStorage implements StorageBackend {
     return `${this.projectUrl}/storage/v1/object/${this.bucket}/${path}`;
   }
 
-  private assertSafeObjectPath(path: string): string {
+  private buildSafeObjectUrl(kind: 'object' | 'object/sign' | 'object/public', path: string): string {
     if (!path || path.startsWith('/') || path.endsWith('/') || /[\x00-\x1f\x7f\\]/.test(path)) {
       throw new Error(`Invalid Supabase storage object path: ${path}`);
     }
@@ -105,9 +105,9 @@ export class SupabaseStorage implements StorageBackend {
     const encodedPath = segments.map(encodeURIComponent).join('/');
     const base = new URL(this.projectUrl);
     const basePath = base.pathname.replace(/\/+$/, '');
-    const objectUrl = `${this.projectUrl}/storage/v1/object/${encodeURIComponent(this.bucket)}/${encodedPath}`;
+    const objectUrl = `${this.projectUrl}/storage/v1/${kind}/${encodeURIComponent(this.bucket)}/${encodedPath}`;
     const parsed = new URL(objectUrl);
-    const expectedPathname = `${basePath}/storage/v1/object/${encodeURIComponent(this.bucket)}/${encodedPath}`;
+    const expectedPathname = `${basePath}/storage/v1/${kind}/${encodeURIComponent(this.bucket)}/${encodedPath}`;
     if (
       parsed.origin !== base.origin
       || parsed.pathname !== expectedPathname
@@ -117,6 +117,10 @@ export class SupabaseStorage implements StorageBackend {
       throw new Error(`Path traversal blocked in Supabase storage object path: ${path}`);
     }
     return objectUrl;
+  }
+
+  private assertSafeObjectPath(path: string): string {
+    return this.buildSafeObjectUrl('object', path);
   }
 
   private assertSafePrimitivePath(path: string): void {
@@ -504,7 +508,8 @@ export class SupabaseStorage implements StorageBackend {
 
   /** Generate a signed URL with 1-hour expiry for private bucket access */
   async getSignedUrl(path: string, expiresIn: number = SIGNED_URL_EXPIRY): Promise<string> {
-    const res = await this.fetchImpl(`${this.projectUrl}/storage/v1/object/sign/${this.bucket}/${path}`, {
+    const signUrl = this.buildSafeObjectUrl('object/sign', path);
+    const res = await this.fetchImpl(signUrl, {
       method: 'POST',
       headers: { ...this.headers(), 'Content-Type': 'application/json' },
       body: JSON.stringify({ expiresIn }),
@@ -530,7 +535,7 @@ export class SupabaseStorage implements StorageBackend {
       return await this.getSignedUrl(path);
     } catch {
       // Fall back to public URL
-      return `${this.projectUrl}/storage/v1/object/public/${this.bucket}/${path}`;
+      return this.buildSafeObjectUrl('object/public', path);
     }
   }
 }

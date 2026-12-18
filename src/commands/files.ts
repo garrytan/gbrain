@@ -683,7 +683,7 @@ function sanitizeMirrorPrefix(raw: string | undefined): string {
 }
 
 function computeMirrorPrefix(dir: string): string {
-  const canonicalDir = realpathSync(resolve(dir));
+  const canonicalDir = realpathSync(dir);
   const rawBase = basename(canonicalDir).replace(/[^A-Za-z0-9._-]+/g, '_').replace(/^\.+|\.+$/g, '');
   const safeBase = rawBase || 'dir';
   const dirHash = createHash('sha256').update(canonicalDir).digest('hex').slice(0, 12);
@@ -714,7 +714,7 @@ async function mirrorFiles(args: string[]) {
   if (existsSync(markerPath)) {
     const existing = parseYaml(readFileSync(markerPath, 'utf-8'));
     const existingPrefix = sanitizeMirrorPrefix(existing.prefix);
-    const isLegacyBasenameMarker = existing.key_version !== '2' && existingPrefix === sanitizeMirrorPrefix(`${basename(resolve(dir))}/`);
+    const isLegacyBasenameMarker = existing.key_version !== '2' && existingPrefix === sanitizeMirrorPrefix(`${basename(realpathSync(dir))}/`);
     prefix = isLegacyBasenameMarker ? computeMirrorPrefix(dir) : (existingPrefix || computeMirrorPrefix(dir));
   } else {
     prefix = computeMirrorPrefix(dir);
