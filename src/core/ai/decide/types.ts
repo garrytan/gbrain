@@ -27,6 +27,8 @@ export interface EvidenceItem {
   source_id?: string;
   /** Page provenance (class `candidates`). */
   slug?: string;
+  /** Additional page slugs whose text is embedded in `text` (e.g. superseded ancestor header); all must pass private egress checks. */
+  extra_slugs?: string[];
   /** Fact provenance (class `facts`). */
   fact_id?: number;
   /** Transcript provenance (class `conversation`). */

@@ -10,6 +10,86 @@ credits are retained; no result has been reassigned to another provider. Origina
 identifiers and attribution are available in the pre-removal Git revision
 `6040075c6cb95be5881cc2e1b76ef7d71f4e5d29` (retained on 2026-09-23).
 
+## [0.60.856.0] - 2026-12-18
+
+**Add a parameterized PG16 and PgBouncer topology regression harness and pooled-Postgres operator retirement guide.**
+
+<!-- readme-edit: Add plain-English Rust engine status and public Rust roadmap link -->
+**Added a public Rust engine roadmap and updated repository documentation to clarify that PostgreSQL and PGLite remain supported while standalone Rust development continues in `rust-next/`.**
+
+**Stop double-counting failing tests in `check-test-discriminates.sh` when Bun prints a failed-tests recap (#12115).**
+
+**Traversal cache clears now require an explicit source target or `all_sources` opt-out and preview the real wipe scope on dry runs.**
+
+**Database lock release now retries across transient connection drops and server restarts instead of stranding the lock until its TTL expires.**
+
+**Rewrite `gbrain doctor` dead facts-absorb and persistent writer-contention scans to a single pass without schema changes (#12131).**
+
+**Fixed a shard-ordering test flake where a leaked facts-drain first-run notice broke byte-identical MCP backlinks assertions in later test files.**
+
+**Text-fallback code chunks now report accurate 1-based start and end line ranges instead of always starting at line 1 (#12063).**
+
+**Enforce a single rewrite-only rule in the fix-wave gate by removing the `maintainer-override` bypass and aligning contributor documentation and auto-replies.**
+
+**A landing-gaps check whose page, binding, receipt, or embedding read is refused now reports `unknown` instead of discarding the passing doctor connection verdict.**
+
+**Invalid `gbrain notices` arguments under `--json` now return a structured `invalid_params` JSON error envelope instead of plain usage text or empty stdout.**
+
+**Fixed a test-ordering flake in the read-only guard test suite when an embedded-engine test runs earlier in the same Bun process.**
+
+**Prevent silent wikilink deletion on database interruptions and align embedding vectors by response index.**
+
+**The conversation archive now supports `transcripts.archive.max_bytes` and `--max-bytes` for large Hermes SQLite stores, takes one snapshot per run, and enforces disk-space and JSONL memory guards.**
+
+### Added
+- Added `scripts/bench/pooled-pg-topology-lib.ts`, `scripts/bench/pooled-pg-topology-regression.ts`, and `test/e2e/pooled-pg-topology-regression.test.ts` to verify multi-process transaction-pooler search, capped direct DDL, isolated indexing workers, streaming vector walks, 5-bucket outcome telemetry parity, zero-40P01 schema replay, 57014 timeout fallbacks, and `chunk_fts` skinny keyword projection readiness and kill-switch parity against real PostgreSQL 16 and PgBouncer.
+- Added `docs/guides/pooled-postgres-operations.md` covering pooled-Postgres operational health, `chunk_fts` readiness verification, dual-denominator per-1,000 comparable-search cancellation normalization, search-outcome buckets, and independent per-workaround retirement gates.
+
+- Add validated `transcripts.archive.max_bytes` config key and `--max-bytes N` CLI override on `gbrain transcripts archive run` and `backfill` so Hermes stores over the 512 MiB default archive cleanly in both manual and unattended maintenance passes (#10853).
+- Enforce a 16 GiB hard upper ceiling on `transcripts.archive.max_bytes` and `--max-bytes` across archive and ingest commands, and verify available free space in `TMPDIR` before creating a Hermes SQLite snapshot (#10853).
+
+### Documentation
+- Added `docs/architecture/rust-roadmap.md` as the canonical public Rust roadmap distinguishing the legacy experimental `rust/` Node-API addon, the permanently shelved PostgreSQL Rust accelerator, and the active standalone `rust-next/` engine, with live milestone links, reproducible benchmark scopes, safety guarantees, and contribution pointers.
+- Added plain-English storage engine framing and a prominent roadmap link to `README.md`, wired the roadmap into `docs/README.md` and `scripts/llms-config.ts`, and regenerated `llms.txt` and `llms-full.txt`.
+- Cross-linked `rust/README.md`, `rust-next/README.md`, and `CONTRIBUTING.md`, and removed internal ticket and approval jargon from `rust-next/README.md`.
+- Added a dated 2026-12-17 superseding status banner to `docs/research/2026-12-15-agent-native-rust-design.md` while preserving the original historical text intact below, and updated `docs/research/README.md`.
+
+### Fixed
+- Updated the `(fail)` line counter in `scripts/check-test-discriminates.sh` to discard only Bun's trailing failed-tests recap block before the pass summary so longer test runs report each failing test once without dropping failures when test output prints recap-shaped text, while keeping vacuous-failure detection intact (contributed by @DaCal90).
+- Added deterministic regression tests in `test/scripts/check-test-discriminates.test.ts` covering multi-failure recap output, single-failure recap output, and recap-shaped lines emitted in test stdout alongside existing short-run and import-crash checks.
+
+- Require an explicit `source_id` or `all_sources` flag in `code_traversal_cache_clear` instead of inheriting an implicit CLI source, an unbound stdio MCP default source, or read-scope sentinels such as `__all__` and `__none__`, rejecting ambiguous calls with `invalid_params` before dry-run preview or storage access (#12123).
+- Return `source_id` as `null` in `code_traversal_cache_clear` dry-run previews whenever `all_sources` is true so preview output matches live execution (#12123).
+
+- Retry the token-fenced `DELETE` in `tryAcquireDbLock` (`src/core/db-lock.ts`) for up to 15 seconds with bounded exponential backoff when lock release hits a transient connection drop, restart, or pooler exhaustion error, keeping exit cleanup registered until release settles while failing immediately on locally closed pools and permanent database errors (#12121).
+
+- Replaced the correlated `NOT EXISTS` subqueries in `factsAbsorbJobsStillDead` and `persistentWriterContention` inside `src/commands/doctor/checks/knowledge-health.ts` with bounded single-pass `UNION ALL` and window scans over usable completed `minion_jobs` rows so doctor no longer falls into quadratic scans after old failures are retried, when scoped to a source, or under hot-page writer contention (contributed by @DaCal90, @DaMa02, and @tadatrolai).
+- Added deterministic PGLite and PostgreSQL regression tests in `test/doctor-facts-absorb-single-pass-12131.test.ts` (registered in `test/postgres-unit-arms.txt`) verifying exact row-level equivalence, linear `EXPLAIN ANALYZE` row touches, and healthy-queue short-circuiting.
+
+- Reset the process-wide facts-drain notice state in `test/facts-absorb-destination-doctor-6991.test.ts` after `runFactsDrain` runs, matching every other `runFactsDrain` test file, and cleared it before each arm in `test/engine-parity/backlinks-hidden-target.test.ts` so prior tests in the same Bun shard cannot attach a one-shot `facts_drain_first_run` notice to the first `dispatchToolCall` response.
+
+- Replaced hardcoded `startLine: 1, endLine: countLines(chunk.text)` in `fallbackChunks` (`src/core/chunkers/code.ts`) with `chunkFallbackWithLines` (`src/core/chunkers/code-fallback.ts`), which maps recursive text chunk spans (`chunkProjectedText(..., { spans: true })`) through projected UTF-8 newline offsets to 1-based inclusive line ranges across HTML, JSON, YAML, Terraform, comment-only, masked component markup, and parse-fallback files while keeping `CHUNKER_VERSION` at 8 (Fixes #12063, reported by @bry-uips).
+- Added regression tests in `test/chunkers/code-fallback-lines.test.ts` covering multi-chunk fallback formats, collapsed blank lines, repeated boilerplate blocks, hard-capped runs, CRLF and multi-byte UTF-8, masked `.svelte` markup, `capOversizedChunks` range inheritance, and PGLite `importCodeFile` persistence.
+
+- Guard the binding, receipt, page liveness, and embedding-state reads in `readLandingGaps` (`src/core/persistence/landing-gaps.ts`) and the top-level DB reads in `sync_landing_gaps` (`src/commands/doctor/checks/landing-gaps.ts`) so non-budget read, permission, or server statement-timeout errors return a redacted `unknown` verdict instead of escaping to `gbrain doctor` and `gbrain sync status`, while preserving active doctor deadline, caller request-abort, and engine capability refusal propagation (#12088).
+
+- Return a structured `invalid_params` JSON error envelope with exit code 2 and a help suggestion when `gbrain notices` receives a missing subcommand, invalid or missing `week1` action, unknown subcommand, or invalid or missing `mute`/`unmute` notice code with `--json`, while keeping explicit `--help`/`-h`, human output, and valid JSON subcommands unchanged (#12077).
+
+- Updated the `needsEngineScope` assertions in `test/read-only-nowrite-guard.test.ts` to match the process-lifetime `processHasEmbeddedEngines()` latch when unscoped or targeting a different engine, while strictly asserting false when already scoped to the same engine or a sibling read-only wrapper and true when read-only polarity flips.
+
+- Rethrow database connection drops, transient network and DNS errors, stale cached plans, lock or statement timeouts in basename indexing, PGLite lifecycle interruptions, and Rust owner-IPC or store interruption errors in `src/core/link-target-metadata.ts` and `src/core/link-extraction.ts` so `runLinksEffect` and `prepareAutomaticLinks` fail and retry instead of caching an empty basename index or null target and silently deleting valid wikilinks (Fixes #12103, Supersedes #12111).
+- Reorder OpenAI-shaped embedding responses by `data[].index` in `src/core/ai/embedding-response-order.ts` and `src/core/ai/gateway.ts` across native OpenAI, OpenAI-compatible text (including Voyage and Perplexity base64 shims), Voyage multimodal, and OpenAI-compatible multimodal paths, preserving positional order only when `index` is omitted or zero on every row while failing loudly on mixed, duplicate, non-integer, or out-of-range indexes and charging multimodal `BudgetTracker` spend when post-HTTP validation fails (Fixes #12106, Supersedes #12118).
+- Added dual-backend PGLite and PostgreSQL regression coverage in `test/links-resolution-connection-loss.test.ts` (registered in `test/postgres-unit-arms.txt`) and loopback HTTP regression coverage in `test/embedding-response-index-order.test.ts` (Contributed by @DaCal90).
+
+- Reuse a single transactional Hermes SQLite snapshot per archive run with targeted per-session lookups and guaranteed `finally` cleanup instead of re-running `VACUUM INTO` once per session (#10853).
+- Keep single-file JSONL harnesses strictly capped at 50 MiB when `transcripts.archive.max_bytes` or `archive --max-bytes` is raised for Hermes SQLite stores (#10853).
+
+### Changed
+- Removed the `maintainer-override` label bypass, `OVERRIDE_LABEL`, `MAINTAINERS`, and timeline override lookup from `scripts/fix-wave-gate.ts` so every outside pull request fails closed regardless of labels, branch name, author, or scope, while keeping same-repo `garrytan/gbrain` branches passing cleanly.
+- Tightened `scripts/fix-wave-gate.ts` repository identity checks to fail closed on missing, null, empty, or ambiguous head or base repository metadata (including spoofed names, missing or non-positive repository ids, and `fork: true`).
+- Aligned the `scripts/fix-wave-gate.ts` auto-reply message, `.github/workflows/fix-wave-gate.yml` comments, `.github/PULL_REQUEST_TEMPLATE.md`, `CONTRIBUTING.md`, `docs/RELEASING.md`, and `docs/architecture/key-files/ci-health-and-test-guards.md` to one consistent rewrite-only rule across code, tests, documentation, and typo changes with full contributor attribution and distinct `master`, prerelease, verified release attestation, and `stable` status wording.
+- Added automated unit and CLI regression tests in `test/scripts/fix-wave-gate.test.ts` proving `maintainer-override` cannot admit an external pull request, unknown or ambiguous origin fails closed, genuine same-repo rewrites pass, and the auto-reply body matches the aligned policy.
+
 ## [0.60.855.0] - 2026-12-17
 
 <!-- behavior-change: postgres_chunk_fts_projection_gst7032 -->

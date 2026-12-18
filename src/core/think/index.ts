@@ -725,6 +725,9 @@ export async function runThink(
     anchor: opts.anchor,
     questionEmbedding,
     ...(window ? { window } : {}),
+    ...(resolvedWindow?.source ? { windowSource: resolvedWindow.source } : {}),
+    ...(opts.since !== undefined ? { since: opts.since } : {}),
+    ...(opts.until !== undefined ? { until: opts.until } : {}),
     takesHoldersAllowList: opts.remote === false ? opts.takesHoldersAllowList : opts.takesHoldersAllowList ?? (ownerWidened() ? undefined : ['world']),
     excludePrivate: opts.excludePrivate ?? await resolveExcludePrivatePages(engine, opts.remote),
     remote: opts.remote,
@@ -795,7 +798,10 @@ export async function runThink(
             const batch = candidateQueue.splice(0, 3);
             const settled = await Promise.allSettled(
               batch.map(async (cand) => {
-                const resolved = await resolveEntitySlugWithSource(engine, sourceIdScalar, cand.raw);
+                const resolved = await resolveEntitySlugWithSource(engine, sourceIdScalar, cand.raw, {
+                  ...(opts.until !== undefined ? { until: opts.until, liveReadPolicy: true } : {}),
+                  excludePrivate,
+                });
                 if (!resolved) return null;
                 if (resolved.source === 'fallback_slugify') return null;
                 if (seenSlugs.has(resolved.slug)) return null;

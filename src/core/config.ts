@@ -1446,6 +1446,7 @@ export const KNOWN_CONFIG_KEYS: readonly string[] = [
   'search.keyword_arm_confidence_floor',
   // Ranker wave (Phase E3): metadata boost gate — `lexical` skips post-fusion metadata boosts when the vector arm was the only voter (mode.ts reads; `always` | `lexical`).
   'search.metadata_boost_gate',
+  'search.supersession_promote', // GST-6937/XMEMORY-283180 opt-in toggle (default false; env GBRAIN_SEARCH_SUPERSESSION_PROMOTE) for Arm 3 supersession promotion, echo collapse & relaxed-title split
   'search.crag_escalation',
   'search.crag_think',
   // Evidence delivery (search/evidence-delivery.ts): default unit (auto),

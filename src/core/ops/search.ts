@@ -12,7 +12,8 @@ import { readHolders } from './context.ts';
  * in ../operations.ts. Never import from '../operations.ts' here (cycle).
  */
 
-import { hybridSearchCached, stampContentFlags, stampUnverifiedExtractions } from '../search/hybrid.ts';
+import { hasAnySupersedeEdges, hybridSearchCached, stampContentFlags, stampUnverifiedExtractions } from '../search/hybrid.ts';
+import { stampKeywordSupersession } from '../search/supersession-chain.ts';
 import { KEYWORD_SEARCH_TELEMETRY_MODE, recordLookupTelemetry } from '../search/telemetry.ts';
 import { anchorOpResults } from '../search/entity-anchor.ts';
 import { applyQueryArms } from '../search/query-arms.ts';
@@ -252,7 +253,7 @@ async function evidenceOutput(ctx: OperationContext, p: Record<string, unknown>,
 }
 
 /** Keyword rows (every one a direct FTS hit): the markers hybridSearch would stamp, then bookkeeping. */
-async function stampKeywordRows(ctx: OperationContext, results: SearchResult[], scope: SourceScope & { excludePrivate: boolean; beforeDate?: string; beforeDateInclusive?: boolean }, queryText: string, startedAt: number, timings: SearchTimings, keywordMode: boolean): Promise<void> {
+async function stampKeywordRows(ctx: OperationContext, results: SearchResult[], scope: SourceScope & { excludePrivate: boolean; beforeDate?: string; beforeDateInclusive?: boolean }, queryText: string, startedAt: number, timings: SearchTimings, keywordMode: boolean, degraded?: DegradedStageEntry[]): Promise<void> {
   // #3783: mark before stamping so evidence still reads keyword_exact.
   markKeywordHits(results);
   stampDeepResearchIds(results);
@@ -261,6 +262,7 @@ async function stampKeywordRows(ctx: OperationContext, results: SearchResult[], 
   // #1699 / #160: the content_flag channel and the unverified-stub marker still surface off the hybrid path.
   await timings.stage('post_fusion', () => stampContentFlags(ctx.engine, results, scope));
   await timings.stage('post_fusion', () => stampUnverifiedExtractions(ctx.engine, results, scope));
+  await timings.stage('post_fusion', () => stampKeywordSupersession(ctx.engine, results, { ...scope, requireSafeChunks: ctx.remote !== false }, degraded, hasAnySupersedeEdges));
   bumpLastRetrievedAt(ctx.engine, results.map((r) => r.page_id));
   maybeCaptureSearch(ctx, queryText, results, Date.now() - startedAt, false);
   recordLookupTelemetry(ctx.engine, KEYWORD_SEARCH_TELEMETRY_MODE);
@@ -439,7 +441,7 @@ async function buildRetrievalResponseMeta(
     // Facts saved about the entity the query names come first (newest first, one hop through entities they name).
     timed('entity_facts', opts.entity && ctx.emitResponseMeta ? entitySavedFacts(ctx.engine, opts.entity, { remote: ctx.remote !== false, excludePrivate, minTrust: scope.minTrust, operators: opts.operators, ...(opts.beforeDate ? { beforeDate: opts.beforeDate, beforeDateInclusive: opts.beforeDateInclusive } : {}) }) : []),
     timed('saved_facts', matchingSavedFacts(ctx, scoped, queryText, aliases.flatMap(a => [a.name, a.alias]), opts.operators)),
-    timed('held', opts.beforeDate ? { coverage: [], couldAffect: 0 } : stampHeldHits(ctx.engine, results as SearchResult[], scope, relevance, ctx).catch(() => null)),
+    timed('held', opts.beforeDate ? { coverage: [], couldAffect: 0 } : stampHeldHits(ctx.engine, results as SearchResult[], scoped, relevance, ctx).catch(() => null)),
     // GBRA-133 PR 2a.5: per-source freshness from the notifier's cached coverage record (no git call).
     timed('freshness', opts.beforeDate ? [] : readSourceFreshness(ctx.engine, scope)),
     timed('embedding_held', countEmbeddingHeld(ctx.engine, readinessScope, relevance)),
@@ -824,7 +826,7 @@ const search: Operation = {
       const rawKw = page ? page.rows : filterExcludedRows(dedupResults(await timings.stage('lexical', () => runKeywordOnlySearch(ctx.engine, ops.compiledWebsearchQuery, { limit: kwLimit, offset, ...keywordOpts, ...bounds }, addKeywordDegraded)).finally(lexicalDone.resolve)), ops).slice(0, limit);
       if (page?.bound) addKeywordDegraded(page.bound);
       const results = await keepFrontmatterMatches(ctx.engine, rawKw.map(r => ({ ...r })), where);
-      await stampKeywordRows(ctx, results, { ...scope, excludePrivate, ...cutoff }, queryText, startedAt, timings, paging.match === 'keyword' && !names);
+      await stampKeywordRows(ctx, results, { ...scope, excludePrivate, ...cutoff }, queryText, startedAt, timings, paging.match === 'keyword' && !names, keywordDegraded);
       return evidenceOutput(ctx, p, results, plan, { ...scope, excludePrivate }, null, snippetCap, timings,
         async (rows, operatorMeetings) => withCountMeta(withCountMeta(await buildRetrievalResponseMeta(ctx, scope, ops.cleanQuery, rows, null, { conceptHint: true, types, typeFilterNotice: typeFilter.notice, filterHintFor: { op: 'search', p }, timings, operatorMeetings, operators: ops, ...cutoff }),
           page ?? (keywordCount ? keywordCountMeta(await timings.part('response', 'keyword_count', () => keywordCount), offset + limit) : { meta: {} })), { meta: {}, degraded: keywordDegraded }), page !== null, undefined, ops);

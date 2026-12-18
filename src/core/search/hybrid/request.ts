@@ -201,6 +201,7 @@ export async function resolveHybridRequest(
       metadata_boost_gate: normalizeMetadataBoostGate(opts?.metadataBoostGate),
       // W3 — rerank gate per-call thread-through (eval A/B; knobsHash `rrg=`).
       reranker_gate: normalizeRerankGate(opts?.rerankGate),
+      supersession_promote: typeof opts?.supersessionPromote === 'boolean' ? opts.supersessionPromote : undefined,
     },
   }), opts?.pageRankCut);
 
@@ -282,6 +283,7 @@ export async function resolveHybridRequest(
     // defaults; the env override still wins inside resolveBoostMap.
     source_boosts: resolveBoostMap(undefined, modeInput.sourceBoosts),
     keywordPhrase: resolvedMode.keyword_phrase,
+    supersessionPromote: resolvedMode.supersession_promote,
     // v0.29.1: since/until take precedence over deprecated afterDate/beforeDate.
     // The engine still consumes the legacy field names; this aliasing keeps
     // PR #618 callers compiling while the new names are the public surface.

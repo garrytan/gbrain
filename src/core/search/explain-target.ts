@@ -148,11 +148,15 @@ export function diagnoseTrace(
   const idx = returned.findIndex(r => trace.matches(r));
   if (idx >= 0) {
     const reinjected = stages.some(o => o.stage === 'reranked' && !o.present) && trace.last('return_pool')?.present === true;
+    const promotedFrom = returned[idx]?.supersession_promoted_from;
+    const promotedSuffix = promotedFrom
+      ? ` It was promoted via the supersession chain from superseded ancestor ${promotedFrom}.`
+      : '';
     return reinjected
       ? { target, state: 'reinjected', code: 'target_reinjected', rank: idx + 1, arms, stages,
-          why: 'The page was cut earlier and put back on page 1 by the relational evidence slot or an identity tier (exact slug/title, declared alias).' }
+          why: `The page was cut earlier and put back on page 1 by the relational evidence slot or an identity tier (exact slug/title, declared alias).${promotedSuffix}` }
       : { target, state: 'retrieved', code: 'target_returned', rank: idx + 1, arms, stages,
-          why: `The page is result #${idx + 1}; score_details on that row shows how its score was formed.${returned[idx].keyword_fill === true ? ' It matched only some of the query\'s words, so it was added after the other results (keyword_fill: the keyless any-word fill).' : returned[idx].keyword_relaxed === true ? ' It matched only some of the query\'s words (keyword_relaxed: the any-word fallback).' : ''}` };
+          why: `The page is result #${idx + 1}; score_details on that row shows how its score was formed.${promotedSuffix}${returned[idx].keyword_fill === true ? ' It matched only some of the query\'s words, so it was added after the other results (keyword_fill: the keyless any-word fill).' : returned[idx].keyword_relaxed === true ? ' It matched only some of the query\'s words (keyword_relaxed: the any-word fallback).' : ''}` };
   }
   const into = returned.findIndex(r => r.collapsed?.some(c => c.slug === trace.target.slug && (trace.target.sourceId === undefined || (c.source_id ?? 'default') === trace.target.sourceId)));
   if (into >= 0) {
@@ -165,7 +169,7 @@ export function diagnoseTrace(
     return { target, state: 'not_recorded', code: 'target_not_recorded', arms, stages,
       why: 'This search path did not record stage observations for the target.' };
   }
-  if (arms.length === 0) {
+  if (arms.length === 0 && !trace.last('supersession_promote')?.present) {
     return { target, state: 'not_retrieved', code: 'target_not_retrieved', arms, stages,
       why: `No retrieval arm (semantic, keyword, title, relational) returned the page for this query.${degradedClause(degraded)}`,
       fix: retryAction('query', { ...retry.arguments, expand: true }, 'Expansion (one LLM call) recovers pages phrased differently from the question; or read the page directly with get_page.', ['paid', 'egress']) };
@@ -177,7 +181,7 @@ export function diagnoseTrace(
     const loss = LOSS_STAGES[0];
     return { target, state: 'dropped', code: loss.code, why: loss.why, arms, stages, lost_at: 'fused', last_seen: keywordRaw, last_rank: keywordRaw.rank, fix: getPage };
   }
-  let lastSeen: TargetObservation | undefined = trace.arms().filter(o => o.present).pop();
+  let lastSeen: TargetObservation | undefined = trace.arms().filter(o => o.present).pop() ?? (trace.last('supersession_promote')?.present ? trace.last('supersession_promote') : undefined);
   for (const loss of LOSS_STAGES) {
     const o = trace.last(loss.stage);
     if (!o) continue;
