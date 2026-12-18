@@ -2884,6 +2884,67 @@ for (const backend of testBackends()) {
           }]);
           expect(heldRn.length).toBe(1);
         });
+
+        // (13) Pass 20: absent/purged member or non-member renamed origin target with reused public slug fails closed under private_facts grant
+        await engine.putPage('notes/reused-pub-p20-mem', {
+          title: 'Reused Public P20 Mem',
+          type: 'note',
+          compiled_truth: 'Reused public page.',
+          timeline: '',
+          frontmatter: { visibility: 'world' },
+        }, { sourceId: 'default' });
+        await engine.putPage('notes/reused-pub-p20-purged', {
+          title: 'Reused Public P20 Purged',
+          type: 'note',
+          compiled_truth: 'Reused public page.',
+          timeline: '',
+          frontmatter: { visibility: 'world' },
+        }, { sourceId: 'default' });
+        await engine.executeRaw(
+          "INSERT INTO slug_rename_history (source_id, old_slug, new_slug) VALUES ('default', 'notes/reused-pub-p20-mem', 'memory/members/absent-bob-p20'), ('default', 'notes/reused-pub-p20-purged', 'notes/absent-purged-target-p20')",
+        );
+        const rnAbsentMem = await engine.transaction(tx => withWriteTrust(tx, { tier: 'operator_curated', origin: { channel: 'cli:remember' } }, () =>
+          tx.insertFact({
+            entity_slug: 'people/plain-p10',
+            fact: 'P20_RENAMED_ABSENT_MEMBER_CLAIM',
+            source: 'mcp:put_page',
+            source_session: 'put_page:notes/reused-pub-p20-mem',
+            visibility: 'private',
+          }, { source_id: 'default' })));
+        const rnAbsentPurged = await engine.transaction(tx => withWriteTrust(tx, { tier: 'operator_curated', origin: { channel: 'cli:remember' } }, () =>
+          tx.insertFact({
+            entity_slug: 'people/plain-p10',
+            fact: 'P20_RENAMED_ABSENT_PURGED_CLAIM',
+            source: 'mcp:put_page',
+            source_session: 'put_page:notes/reused-pub-p20-purged',
+            visibility: 'private',
+          }, { source_id: 'default' })));
+        await engine.executeRaw("UPDATE facts SET source_markdown_slug = 'people/plain-p10', row_num = 54 WHERE id = $1", [Number(rnAbsentMem.id)]);
+        await engine.executeRaw("UPDATE facts SET source_markdown_slug = 'people/plain-p10', row_num = 55 WHERE id = $1", [Number(rnAbsentPurged.id)]);
+        await withCallerAccess({
+          identity: ['member:alice-example'],
+          hidePrivate: true,
+          restricted: true,
+          privateFactSources: ['default'],
+        }, async () => {
+          const heldAbsent = await engine.listHeldFenceCells([
+            {
+              sourceId: 'default',
+              slug: 'people/plain-p10',
+              rowNum: 54,
+              claim: 'P20_RENAMED_ABSENT_MEMBER_CLAIM',
+              partial: false,
+            },
+            {
+              sourceId: 'default',
+              slug: 'people/plain-p10',
+              rowNum: 55,
+              claim: 'P20_RENAMED_ABSENT_PURGED_CLAIM',
+              partial: false,
+            },
+          ]);
+          expect(heldAbsent.length).toBe(2);
+        });
       } finally {
         await close();
       }

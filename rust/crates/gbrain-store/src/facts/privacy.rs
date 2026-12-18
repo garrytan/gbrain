@@ -569,20 +569,24 @@ pub(crate) fn fact_provenance_slugs(read: &dyn KvRead, row: &FactRecord) -> Resu
     }
 }
 
-/// `factPageReasons` renamed-origin check: true when any slug reachable from `fact_provenance_slug`
-/// via `slug_aliases` or `slug_rename_history` is a member page or resolves to a derivation-private,
-/// soft-deleted, or quarantined page.
+/// `factPageReasons` renamed-origin check: true when any renamed/aliased target reachable from
+/// `fact_provenance_slug` via `slug_aliases` or `slug_rename_history` is a member page, missing
+/// (fail closed), or resolves to a derivation-private, soft-deleted, or quarantined page.
 pub(crate) fn renamed_origin_keeps_private(read: &dyn KvRead, row: &FactRecord) -> Result<bool> {
-    for slug in fact_provenance_slugs(read, row)? {
+    for slug in fact_provenance_slugs(read, row)?.into_iter().skip(1) {
         if slug.starts_with(super::MEMBER_PAGE_PREFIX) {
             return Ok(true);
         }
-        if let Some(page) = read_page(read, &row.source_id, &slug)?
-            && (page.deleted_at_us.is_some()
-                || page.frontmatter.contains_key(super::QUARANTINE_KEY)
-                || super::repair::derivation_private(read, &page, false)?)
-        {
-            return Ok(true);
+        match read_page(read, &row.source_id, &slug)? {
+            None => return Ok(true),
+            Some(page)
+                if page.deleted_at_us.is_some()
+                    || page.frontmatter.contains_key(super::QUARANTINE_KEY)
+                    || super::repair::derivation_private(read, &page, false)? =>
+            {
+                return Ok(true);
+            }
+            Some(_) => {}
         }
     }
     Ok(false)
@@ -4915,5 +4919,82 @@ mod tests {
             })).unwrap())
             .unwrap();
         assert_eq!(held_rn.len(), 1);
+
+        // (13) Pass 20: absent member or non-member renamed origin target with reused public slug fails closed in held_cells & open_facts_scans
+        put_in("default", "notes/reused-pub-p20-mem", json!({ "visibility": "world" }));
+        put_in("default", "notes/reused-pub-p20-purged", json!({ "visibility": "world" }));
+        store
+            .record_rename_alias("default", "notes/reused-pub-p20-mem", "memory/members/absent-bob-p20")
+            .unwrap();
+        store
+            .record_rename_alias("default", "notes/reused-pub-p20-purged", "notes/absent-purged-target-p20")
+            .unwrap();
+        let p20_ids = store
+            .insert_facts(
+                &serde_json::from_value(json!({
+                    "sourceId": "default",
+                    "rows": [
+                        {
+                            "entity_slug": "people/plain-p13",
+                            "source_markdown_slug": "people/plain-p13",
+                            "fact": "RUST_P20_RENAMED_ABSENT_MEMBER",
+                            "source": "mcp:put_page",
+                            "source_session": "put_page:notes/reused-pub-p20-mem",
+                            "visibility": "private",
+                            "row_num": 54,
+                        },
+                        {
+                            "entity_slug": "people/plain-p13",
+                            "source_markdown_slug": "people/plain-p13",
+                            "fact": "RUST_P20_RENAMED_ABSENT_PURGED",
+                            "source": "mcp:put_page",
+                            "source_session": "put_page:notes/reused-pub-p20-purged",
+                            "visibility": "private",
+                            "row_num": 55,
+                        },
+                    ],
+                }))
+                .unwrap(),
+            )
+            .unwrap()["ids"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_i64().unwrap())
+            .collect::<Vec<_>>();
+        let held_p20 = store
+            .list_held_fence_cells(&serde_json::from_value(json!({
+                "keys": [
+                    {
+                        "sourceId": "default",
+                        "slug": "people/plain-p13",
+                        "rowNum": 54,
+                        "claim": "RUST_P20_RENAMED_ABSENT_MEMBER",
+                        "partial": false,
+                    },
+                    {
+                        "sourceId": "default",
+                        "slug": "people/plain-p13",
+                        "rowNum": 55,
+                        "claim": "RUST_P20_RENAMED_ABSENT_PURGED",
+                        "partial": false,
+                    },
+                ],
+                "member": null,
+                "grantSources": ["default"],
+            })).unwrap())
+            .unwrap();
+        assert_eq!(held_p20.len(), 2);
+        let open_reasons = store
+            .count_open_fact_reasons(&serde_json::from_value(json!({
+                "sourceId": "default",
+                "createdBefore": "2099-01-01T00:00:00Z",
+                "ids": p20_ids,
+            })).unwrap())
+            .unwrap();
+        assert_eq!(
+            open_reasons,
+            vec![json!({ "cls": "fenced", "reason": "provenance_private", "n": 2 })]
+        );
     }
 }
