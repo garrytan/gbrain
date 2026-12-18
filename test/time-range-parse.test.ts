@@ -67,6 +67,15 @@ describe('generic English', () => {
     expect(range('the lunch last Sunday', '2026-10-04')).toEqual(['2026-09-27', '2026-09-27']);
   });
 
+  test('"last <Month>" is the most recent one strictly before the reference month', () => {
+    expect(range('what did we ship last December', '2026-12-17')).toEqual(['2025-12-01', '2025-12-31']);
+    expect(range('what did we ship last December', '2026-12-01')).toEqual(['2025-12-01', '2025-12-31']);
+    expect(range('what did we ship last November', '2026-12-17')).toEqual(['2026-11-01', '2026-11-30']);
+    expect(range('the offsite last January', '2026-01-31')).toEqual(['2025-01-01', '2025-01-31']);
+    expect(range('the offsite last February', '2026-01-31')).toEqual(['2025-02-01', '2025-02-28']);
+    expect(range('the board meeting in December', '2026-12-17')).toEqual(['2026-12-01', '2026-12-31']);
+  });
+
   test('two separate times in different roles abstain; duration questions abstain', () => {
     expect(range('Which June deadline did we cancel in May?', ref)).toBe('multi_role');
     expect(range('How many days ago did I read the March 15th issue?', ref)).toBe('duration_question');
