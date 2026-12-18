@@ -653,6 +653,11 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
         "type": "string",
         "description": "Last row's slug (with updated_after)."
       },
+      "updated_after_source_id": {
+        "type": "string",
+        "description": "Last row's source_id (with updated_after_slug).",
+        "fullSurfaceOnly": true
+      },
       "sort": {
         "type": "string",
         "description": "Default updated_desc.",
