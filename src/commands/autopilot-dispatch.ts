@@ -825,10 +825,10 @@ export async function submitAutoDrains(
       // with backlog still above threshold reopens the same UTC day under
       // `<dayKey>:<n>`, still bounded by the daily cap above.
       const prior = await engine.executeRaw<{ idempotency_key: string; status: string; stopped: string | null; failures: string | null }>(
-        `SELECT idempotency_key, status, result->>'stopped' AS stopped, result->>'failure_count' AS failures FROM minion_jobs
-          WHERE name = 'extract-atoms-drain' AND idempotency_key IS NOT NULL AND (idempotency_key = $1 OR starts_with(idempotency_key, $2))
-          ORDER BY id DESC LIMIT 1`,
-        [dayKey, `${dayKey}:`],
+        `SELECT idempotency_key, status, result->>'stopped' AS stopped, result->>'failure_count' AS failures FROM (SELECT * FROM minion_jobs
+          WHERE created_at >= $3::timestamptz - interval '1 day' AND name = 'extract-atoms-drain' AND idempotency_key IS NOT NULL AND (idempotency_key = $1 OR starts_with(idempotency_key, $2)) OFFSET 0) today
+          ORDER BY id DESC LIMIT 1`, // only jobs since the day before can hold today's key; OFFSET 0 keeps that bound ahead of the sort
+        [dayKey, `${dayKey}:`, `${utcDay}T00:00:00Z`],
       );
       if (prior.length > 0) {
         const last = prior[0]!;

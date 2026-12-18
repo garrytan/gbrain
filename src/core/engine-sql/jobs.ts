@@ -144,8 +144,60 @@ function insertStatement(v: JobInsertValues, depth: number): { text: string; par
            RETURNING *`);
 }
 
-const PENDING_COND = `(status = 'waiting' OR (status = 'active' AND lock_until > now()))`;
-const SCOPE_EXACT = `COALESCE(data->>'sourceId', data->>'source_id') IS NOT DISTINCT FROM $3`;
+/*
+ * Backpressure reads of one (name, queue, source) scope. The source is compared with `=` or `IS NULL`, in one statement
+ * each, because idx_minion_jobs_waiting_scope cannot serve `IS NOT DISTINCT FROM`; `$3` is bound only for a named source.
+ */
+const PENDING_COUNT_SQL = {
+  named: `SELECT ((SELECT count(*) FROM minion_jobs
+                WHERE name = $1 AND queue = $2 AND status = 'waiting' AND COALESCE(data->>'sourceId', data->>'source_id') = $3)
+             + (SELECT count(*) FROM minion_jobs
+                WHERE name = $1 AND queue = $2 AND status = 'active' AND lock_until > now() AND COALESCE(data->>'sourceId', data->>'source_id') = $3))::text AS count`,
+  sourceless: `SELECT ((SELECT count(*) FROM minion_jobs
+                WHERE name = $1 AND queue = $2 AND status = 'waiting' AND COALESCE(data->>'sourceId', data->>'source_id') IS NULL)
+             + (SELECT count(*) FROM minion_jobs
+                WHERE name = $1 AND queue = $2 AND status = 'active' AND lock_until > now() AND COALESCE(data->>'sourceId', data->>'source_id') IS NULL))::text AS count`,
+} as const;
+const PENDING_ROW_SQL = {
+  named: `SELECT * FROM (
+               SELECT *, submission_authority IS NULL AS legacy_authority_is_null FROM minion_jobs
+               WHERE name = $1 AND queue = $2 AND status = 'waiting' AND COALESCE(data->>'sourceId', data->>'source_id') = $3
+               UNION ALL
+               SELECT *, submission_authority IS NULL AS legacy_authority_is_null FROM minion_jobs
+               WHERE name = $1 AND queue = $2 AND status = 'active' AND lock_until > now() AND COALESCE(data->>'sourceId', data->>'source_id') = $3
+             ) matches
+             ORDER BY CASE WHEN status = 'waiting' THEN 0 ELSE 1 END, created_at DESC, id DESC
+             LIMIT 1`,
+  sourceless: `SELECT * FROM (
+               SELECT *, submission_authority IS NULL AS legacy_authority_is_null FROM minion_jobs
+               WHERE name = $1 AND queue = $2 AND status = 'waiting' AND COALESCE(data->>'sourceId', data->>'source_id') IS NULL
+               UNION ALL
+               SELECT *, submission_authority IS NULL AS legacy_authority_is_null FROM minion_jobs
+               WHERE name = $1 AND queue = $2 AND status = 'active' AND lock_until > now() AND COALESCE(data->>'sourceId', data->>'source_id') IS NULL
+             ) matches
+             ORDER BY CASE WHEN status = 'waiting' THEN 0 ELSE 1 END, created_at DESC, id DESC
+             LIMIT 1`,
+} as const;
+const WAITING_COUNT_SQL = {
+  named: `SELECT count(*)::text AS count FROM minion_jobs
+             WHERE name = $1 AND queue = $2 AND status = 'waiting' AND COALESCE(data->>'sourceId', data->>'source_id') = $3`,
+  anySource: `SELECT count(*)::text AS count FROM minion_jobs
+             WHERE name = $1 AND queue = $2 AND status = 'waiting'`,
+} as const;
+const WAITING_ROW_SQL = {
+  named: `SELECT * FROM (
+               SELECT *, submission_authority IS NULL AS legacy_authority_is_null FROM minion_jobs
+               WHERE name = $1 AND queue = $2 AND status = 'waiting' AND COALESCE(data->>'sourceId', data->>'source_id') = $3
+               OFFSET 0) matches
+               ORDER BY created_at DESC, id DESC
+               LIMIT 1`,
+  anySource: `SELECT * FROM (
+               SELECT *, submission_authority IS NULL AS legacy_authority_is_null FROM minion_jobs
+               WHERE name = $1 AND queue = $2 AND status = 'waiting'
+               OFFSET 0) matches
+               ORDER BY created_at DESC, id DESC
+               LIMIT 1`,
+} as const;
 
 /**
  * Submission: idempotency fast path, parameter coalesce, delegated capacity, name quota, backpressure caps, parent
@@ -170,10 +222,14 @@ export async function admitJob(tx: BrainEngine, spec: AdmitJobSpec, policy: Admi
       `SELECT pg_advisory_xact_lock(hashtext('minion_admission:' || $1 || ':' || $2 || ':' || $3))`, [v.name, v.queue, paramHash]);
     const age = maxAgeHours != null ? sqlFragment`
               AND updated_at > now() - (${maxAgeHours} * interval '1 hour')` : sqlFragment``;
-    const { text, params } = renderFragment(sqlFragment`SELECT *, submission_authority IS NULL AS legacy_authority_is_null FROM minion_jobs
+    // OFFSET 0: match first, then sort. Otherwise the planner walks idx_minion_jobs_created for the newest match, and a
+    // payload that matches nothing, the usual case, reads the whole job history.
+    const { text, params } = renderFragment(sqlFragment`SELECT * FROM (
+            SELECT *, submission_authority IS NULL AS legacy_authority_is_null FROM minion_jobs
             WHERE name = ${v.name} AND queue = ${v.queue} AND status = 'waiting'
               AND parent_job_id IS NULL
               AND data->>'__param_hash' = ${paramHash}${age}
+            OFFSET 0) matches
             ORDER BY created_at DESC, id DESC
             LIMIT 1`);
     const [match] = await tx.executeRaw<JobRow>(text, params);
@@ -194,39 +250,23 @@ export async function admitJob(tx: BrainEngine, spec: AdmitJobSpec, policy: Admi
     const scope = [v.name, v.queue, bp.sourceId];
     await tx.executeRaw(
       `SELECT pg_advisory_xact_lock(hashtext('minion_maxwaiting:' || $1 || ':' || $2 || ':' || coalesce($3, '')))`, scope);
+    const named = bp.sourceId !== null;
+    const bound = named ? scope : [v.name, v.queue];
     if (bp.maxPending !== undefined) {
       const maxPending = Math.max(1, Math.floor(bp.maxPending));
-      const [counted] = await tx.executeRaw<{ count: string }>(
-        `SELECT count(*)::text AS count
-             FROM minion_jobs
-             WHERE name = $1 AND queue = $2 AND (status = 'waiting' OR (status = 'active' AND lock_until > now()))
-               AND COALESCE(data->>'sourceId', data->>'source_id') IS NOT DISTINCT FROM $3`, scope);
+      const [counted] = await tx.executeRaw<{ count: string }>(named ? PENDING_COUNT_SQL.named : PENDING_COUNT_SQL.sourceless, bound);
       const pending = parseInt(counted?.count ?? '0', 10);
       if (pending >= maxPending) {
-        const [existing] = await tx.executeRaw<JobRow>(
-          `SELECT *, submission_authority IS NULL AS legacy_authority_is_null FROM minion_jobs
-               WHERE name = $1 AND queue = $2 AND (status = 'waiting' OR (status = 'active' AND lock_until > now()))
-                 AND COALESCE(data->>'sourceId', data->>'source_id') IS NOT DISTINCT FROM $3
-               ORDER BY CASE WHEN status = 'waiting' THEN 0 ELSE 1 END, created_at DESC, id DESC
-               LIMIT 1`, scope);
+        const [existing] = await tx.executeRaw<JobRow>(named ? PENDING_ROW_SQL.named : PENDING_ROW_SQL.sourceless, bound);
         if (existing) return coalesce(existing, { queue: v.queue, name: v.name, pending_count: pending, max_pending: maxPending });
       }
     }
     if (bp.maxWaiting !== undefined) {
       const maxWaiting = Math.max(1, Math.floor(bp.maxWaiting));
-      const [counted] = await tx.executeRaw<{ count: string }>(
-        `SELECT count(*)::text AS count
-             FROM minion_jobs
-             WHERE name = $1 AND queue = $2 AND status = 'waiting'
-               AND ($3::text IS NULL OR COALESCE(data->>'sourceId', data->>'source_id') IS NOT DISTINCT FROM $3)`, scope);
+      const [counted] = await tx.executeRaw<{ count: string }>(named ? WAITING_COUNT_SQL.named : WAITING_COUNT_SQL.anySource, bound);
       const waiting = parseInt(counted?.count ?? '0', 10);
       if (waiting >= maxWaiting) {
-        const [existing] = await tx.executeRaw<JobRow>(
-          `SELECT *, submission_authority IS NULL AS legacy_authority_is_null FROM minion_jobs
-               WHERE name = $1 AND queue = $2 AND status = 'waiting'
-                 AND ($3::text IS NULL OR COALESCE(data->>'sourceId', data->>'source_id') IS NOT DISTINCT FROM $3)
-               ORDER BY created_at DESC, id DESC
-               LIMIT 1`, scope);
+        const [existing] = await tx.executeRaw<JobRow>(named ? WAITING_ROW_SQL.named : WAITING_ROW_SQL.anySource, bound);
         if (existing) return coalesce(existing, { queue: v.queue, name: v.name, waiting_count: waiting, max_waiting: maxWaiting });
       }
     }

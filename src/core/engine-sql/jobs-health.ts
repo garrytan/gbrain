@@ -191,14 +191,33 @@ export interface QueueWedgeRow { queue: string; active_healthy: number; waiting:
  * that died mid-job) does not mask a wedge (Codex #6).
  */
 export async function listQueueWedgeCounts(tx: Raw): Promise<QueueWedgeRow[]> {
+  // The queue names come from skipping along (queue, status, updated_at), then each queue's live jobs and newest completion
+  // are index reads. Past 1024 queues one pass over the table is cheaper, and the second branch does that instead.
   const rows = await tx.executeRaw<{ queue: string; active_healthy: string | number; waiting: string | number; mins_since_completion: string | number | null }>(
-    `SELECT queue,
+    `WITH RECURSIVE queues(queue, n) AS (
+       (SELECT queue, 1 FROM minion_jobs ORDER BY queue LIMIT 1)
+       UNION ALL
+       SELECT (SELECT m.queue FROM minion_jobs m WHERE m.queue > q.queue ORDER BY m.queue LIMIT 1), q.n + 1
+         FROM queues q WHERE q.queue IS NOT NULL AND q.n <= 1024
+     )
+     SELECT q.queue, live.active_healthy, live.waiting,
+            EXTRACT(EPOCH FROM (now() - (SELECT max(updated_at) FROM minion_jobs c WHERE c.queue = q.queue AND c.status = 'completed'))) / 60
+              AS mins_since_completion
+       FROM queues q,
+            LATERAL (SELECT count(*) FILTER (WHERE l.status = 'active' AND l.lock_until > now()) AS active_healthy,
+                            count(*) FILTER (WHERE l.status = 'waiting') AS waiting
+                       FROM minion_jobs l WHERE l.queue = q.queue AND l.status IN ('active', 'waiting')) live
+      WHERE q.queue IS NOT NULL AND q.queue NOT LIKE 'dream-inline-%'
+        AND (SELECT count(queue) FROM queues) <= 1024
+     UNION ALL
+     SELECT queue,
          count(*) FILTER (WHERE status = 'active' AND lock_until > now()) AS active_healthy,
          count(*) FILTER (WHERE status = 'waiting') AS waiting,
          EXTRACT(EPOCH FROM (now() - max(updated_at) FILTER (WHERE status = 'completed'))) / 60
            AS mins_since_completion
        FROM minion_jobs
        WHERE queue NOT LIKE 'dream-inline-%'
+         AND (SELECT count(queue) FROM queues) > 1024
        GROUP BY queue`);
   return rows.map(r => ({ queue: r.queue, active_healthy: num(r.active_healthy), waiting: num(r.waiting), mins_since_completion: numOrNull(r.mins_since_completion) }))
     .sort((a, b) => byteCmp(a.queue, b.queue));
@@ -221,8 +240,29 @@ export interface PrivateQueueHealthRow {
 
 /** Per private dream queue (`dream-inline-%`), by queue name. */
 export async function listPrivateQueueHealth(tx: Raw): Promise<PrivateQueueHealthRow[]> {
+  // Only the private queues' rows are read: their names come from skipping along (queue, status, updated_at), because
+  // `LIKE` cannot seek that index under a linguistic collation. Past 1024 queues one pass over the table is cheaper.
   const rows = await tx.executeRaw<Record<string, unknown>>(
-    `SELECT queue,
+    `WITH RECURSIVE queues(queue, n) AS (
+       (SELECT queue, 1 FROM minion_jobs ORDER BY queue LIMIT 1)
+       UNION ALL
+       SELECT (SELECT m.queue FROM minion_jobs m WHERE m.queue > q.queue ORDER BY m.queue LIMIT 1), q.n + 1
+         FROM queues q WHERE q.queue IS NOT NULL AND q.n <= 1024
+     )
+     SELECT q.queue, p.*
+       FROM queues q,
+            LATERAL (SELECT min(data->>'source_id') AS source_id,
+                            count(*) FILTER (WHERE status = 'active' AND lock_until > now()) AS active_healthy,
+                            count(*) FILTER (WHERE status IN ('waiting','delayed')) AS waiting,
+                            count(*) FILTER (WHERE status = 'paused') AS paused,
+                            EXTRACT(EPOCH FROM (now() - min(created_at) FILTER (WHERE status IN ('waiting','delayed')))) / 60
+                              AS oldest_waiting_minutes,
+                            EXTRACT(EPOCH FROM min(created_at)) * 1000 AS birth_epoch_ms
+                       FROM minion_jobs j WHERE j.queue = q.queue) p
+      WHERE q.queue IS NOT NULL AND q.queue LIKE 'dream-inline-%'
+        AND (SELECT count(queue) FROM queues) <= 1024
+     UNION ALL
+     SELECT queue,
          min(data->>'source_id') AS source_id,
          count(*) FILTER (WHERE status = 'active' AND lock_until > now()) AS active_healthy,
          count(*) FILTER (WHERE status IN ('waiting','delayed')) AS waiting,
@@ -232,6 +272,7 @@ export async function listPrivateQueueHealth(tx: Raw): Promise<PrivateQueueHealt
          EXTRACT(EPOCH FROM min(created_at)) * 1000 AS birth_epoch_ms
        FROM minion_jobs
        WHERE queue LIKE 'dream-inline-%'
+         AND (SELECT count(queue) FROM queues) > 1024
        GROUP BY queue
        ORDER BY queue`);
   return rows.map(r => ({
@@ -260,6 +301,8 @@ export async function readWedgeSignals(tx: Raw, queue: string, handlerNames: rea
     stalled: string; active_healthy: string; waiting: string; waiting_claimable: string;
     last_completed: string | null; last_completed_claimable: string | null;
   }>(
+    // Counts read the live statuses only, and each completion time is read from the newest end of
+    // (queue, status, updated_at): an aggregate over `queue = $1` would read every job the queue ever ran.
     `SELECT
        count(*) FILTER (WHERE status = 'active' AND lock_until < now())::text AS stalled,
        count(*) FILTER (WHERE status = 'active' AND lock_until > now())::text AS active_healthy,
@@ -267,11 +310,13 @@ export async function readWedgeSignals(tx: Raw, queue: string, handlerNames: rea
        count(*) FILTER (WHERE (status = 'waiting'
                           OR (status = 'delayed' AND delay_until <= now()))
                          AND name = ANY($2::text[]))::text AS waiting_claimable,
-       max(updated_at) FILTER (WHERE status = 'completed')::text AS last_completed,
-       max(updated_at) FILTER (WHERE status = 'completed'
-                               AND name = ANY($2::text[]))::text AS last_completed_claimable
+       (SELECT max(updated_at) FROM minion_jobs
+         WHERE queue = $1 AND status = 'completed')::text AS last_completed,
+       (SELECT updated_at FROM minion_jobs
+         WHERE queue = $1 AND status = 'completed' AND name = ANY($2::text[])
+         ORDER BY updated_at DESC LIMIT 1)::text AS last_completed_claimable
      FROM minion_jobs
-     WHERE queue = $1`,
+     WHERE queue = $1 AND status IN ('waiting', 'active', 'delayed')`,
     [queue, [...handlerNames]],
     opts,
   );
@@ -292,9 +337,10 @@ export async function readWedgeSignals(tx: Raw, queue: string, handlerNames: rea
 /** The age in whole seconds of the oldest waiting job in `queue`, or null with none. */
 export async function readOldestWaitingAge(tx: Raw, queue: string, opts?: Signal): Promise<number | null> {
   const rows = await tx.executeRaw<{ age: number | string | null }>(
+    // OFFSET 0: read the waiting jobs, then take the minimum. Otherwise the planner walks idx_minion_jobs_created from
+    // the oldest job to the first waiting one, which is the whole job history.
     `SELECT EXTRACT(EPOCH FROM (now() - min(created_at)))::int AS age
-       FROM minion_jobs
-      WHERE queue = $1 AND status = 'waiting'`,
+       FROM (SELECT created_at FROM minion_jobs WHERE queue = $1 AND status = 'waiting' OFFSET 0) waiting`,
     [queue],
     opts,
   );

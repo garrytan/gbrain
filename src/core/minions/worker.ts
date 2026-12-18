@@ -925,8 +925,8 @@ export class MinionWorker extends EventEmitter {
             await new Promise(resolve => setTimeout(resolve, 100));
           }
         } else {
-          // At concurrency limit, wait briefly before re-checking for free slots
-          await new Promise(resolve => setTimeout(resolve, 100));
+          // At the concurrency limit: re-check as soon as a job settles, or after 100 ms
+          await Promise.race([new Promise(resolve => setTimeout(resolve, 100)), ...[...this.inFlight.values()].map(f => f.promise)]);
         }
       }
     };

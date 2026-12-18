@@ -137,6 +137,27 @@ function delayReason(job: MinionJob): { reason: DelayReason; detail?: string } {
 type LockRow = { holder_pid: number; holder_host: string | null; acquired_at: unknown; ttl_expires_at: unknown; beacon: Record<string, unknown> | null; holder_owned: boolean };
 type SpendRow = { root: number; self: boolean; settled_cents: number | string | null; priced: number | string; unsettled: number | string };
 
+const AHEAD_OF_ONE_SQL = `SELECT j.id, (SELECT count(*) FROM minion_jobs w
+                      WHERE w.queue = j.queue AND w.status = 'waiting'
+                        AND (w.priority, w.created_at, w.id) < (j.priority, j.created_at, j.id)) AS ahead
+         FROM minion_jobs j WHERE j.id = ANY($1::int[])`;
+
+/**
+ * The same counts for a page of jobs in one pass over their queues' waiting rows: a count per job would read the backlog
+ * once for every job on the page. A job claimed since its row was read is added back to be placed, and counts nobody.
+ */
+const AHEAD_OF_EACH_SQL = `WITH target AS (SELECT id, queue, status, priority, created_at FROM minion_jobs WHERE id = ANY($1::int[])),
+     placed AS (
+       SELECT id, queue, status, priority, created_at FROM minion_jobs
+        WHERE status = 'waiting' AND queue IN (SELECT queue FROM target)
+       UNION ALL
+       SELECT id, queue, status, priority, created_at FROM target WHERE status <> 'waiting')
+     SELECT id, ahead FROM (
+       SELECT id, count(*) FILTER (WHERE status = 'waiting')
+                  OVER (PARTITION BY queue ORDER BY priority, created_at, id ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) AS ahead
+         FROM placed) ranked
+      WHERE id = ANY($1::int[])`;
+
 /** Insight for each job, keyed by id. Read-only. */
 export async function describeJobs(engine: BrainEngine, jobs: MinionJob[], opts: InsightOpts = {}): Promise<Map<number, JobInsight>> {
   const out = new Map<number, JobInsight>();
@@ -161,10 +182,7 @@ export async function describeJobs(engine: BrainEngine, jobs: MinionJob[], opts:
   const holders = new Map<string, Array<{ id: number; name: string; owned: boolean }>>();
   if (waiting.length > 0) {
     const ahead = await engine.executeRaw<{ id: number; ahead: number | string }>(
-      `SELECT j.id, (SELECT count(*) FROM minion_jobs w
-                      WHERE w.queue = j.queue AND w.status = 'waiting'
-                        AND (w.priority, w.created_at, w.id) < (j.priority, j.created_at, j.id)) AS ahead
-         FROM minion_jobs j WHERE j.id = ANY($1::int[])`, [waiting.map(j => j.id)]);
+      waiting.length > 1 ? AHEAD_OF_EACH_SQL : AHEAD_OF_ONE_SQL, [waiting.map(j => j.id)]);
     for (const r of ahead) positions.set(Number(r.id), num(r.ahead));
     const active = await engine.executeRaw<{ id: number; name: string; queue: string; owned: boolean }>(
       `SELECT a.id, a.name, a.queue, ${owned('a', 3)} AS owned FROM minion_jobs a

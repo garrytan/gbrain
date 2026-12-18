@@ -61,8 +61,13 @@ export async function untakenWaitingJobs(engine: BrainEngine, name: string) {
        HAVING min(updated_at) < now() - $2::text::interval
      )
      SELECT queue, waiting, oldest_age_seconds FROM stuck s
-      WHERE NOT EXISTS (SELECT 1 FROM minion_jobs j WHERE j.queue = s.queue
-        AND ((j.status = 'active' AND j.lock_until > now()) OR j.started_at > now() - $2::text::interval))
+      WHERE NOT EXISTS (SELECT 1 FROM minion_jobs j WHERE j.queue = s.queue AND j.status = 'active' AND j.lock_until > now())
+        -- A job that started inside the window was also updated inside it, so the updated_at bound (with an hour to
+        -- spare for transaction clocks) lets the (queue, status, updated_at) index skip the queue's history.
+        AND NOT EXISTS (SELECT 1 FROM minion_jobs j WHERE j.queue = s.queue
+          AND j.status IN ('active', 'cancelled', 'completed', 'dead', 'delayed', 'failed', 'paused', 'waiting', 'waiting-children')
+          AND j.updated_at > now() - $2::text::interval - interval '1 hour'
+          AND j.started_at > now() - $2::text::interval)
       ORDER BY oldest_age_seconds DESC
       LIMIT 1`,
     [name, `${threshold_hours} hours`],

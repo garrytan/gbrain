@@ -39,6 +39,9 @@ export function markedJobSql(param: string): string {
   return `(COALESCE(stacktrace, '[]'::jsonb) @> jsonb_build_array(${param}::text))`;
 }
 
+/** `markedJobSql` with the mark as a literal, the form the planner can match to idx_minion_jobs_waiting_suspect. */
+export const MARKED_JOB_LITERAL_SQL = `(COALESCE(stacktrace, '[]'::jsonb) @> '${JSON.stringify([WATCHDOG_SUSPECT_MARK]).replaceAll("'", "''")}'::jsonb)`;
+
 /** SQL true for a job without the mark ($n): what a worker with other jobs in flight may claim. */
 export function unmarkedJobSql(param: string): string {
   return `NOT ${markedJobSql(param)}`;

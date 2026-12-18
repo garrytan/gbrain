@@ -27,7 +27,8 @@ export async function listJobPage(engine: BrainEngine, opts: {
   if (opts.cursor !== undefined) {
     const cursor = parseJobListCursor(opts.cursor);
     params.push(cursor.micros, cursor.id);
-    where.push(`(${CREATED_US}, id) < ($1::bigint, $2::bigint)`);
+    // The bound is on the column itself, so idx_minion_jobs_created starts the page at the cursor.
+    where.push(`(created_at, id) < ('epoch'::timestamptz + $1::bigint * interval '1 microsecond', $2::bigint)`);
   }
   if (opts.status) { params.push(opts.status); where.push(`status = $${params.length}`); }
   if (opts.queue) { params.push(opts.queue); where.push(`queue = $${params.length}`); }
