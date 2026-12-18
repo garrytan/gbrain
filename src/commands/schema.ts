@@ -260,9 +260,19 @@ async function runShow(args: string[]): Promise<void> {
     manifest = loadPackFromFile(path);
   } else {
     const cfg = loadConfig();
-    const pack = source && cfg
-      ? await withConnectedEngine((engine) => loadActivePackForEngine(engine, { remote: false, sourceId: source }))
-      : await loadActivePack({ cfg, remote: false, dbConfig: await readDbSchemaPackConfig(cfg), sourceId: source });
+    const pack = await (source && cfg
+      ? withConnectedEngine((engine) => loadActivePackForEngine(engine, { remote: false, sourceId: source }))
+      : loadActivePack({ cfg, remote: false, dbConfig: await readDbSchemaPackConfig(cfg), sourceId: source })
+    ).catch(async (e: unknown) => {
+      if (!(e instanceof UnknownPackError)) throw e;
+      const { writeCliRefusal } = await import('../cli/cli-error.ts');
+      return process.exit(writeCliRefusal(opError('invalid_params',
+        `The configured schema pack "${e.name_}" is not installed.`,
+        'Run `gbrain schema list` for the installed packs, then correct the configured selection or clear it.', {
+          fix: { argv: ['gbrain', 'schema', 'list'], consent: [], actor: 'agent', requires_exclusive: false,
+            why: 'Lists the installed schema packs, so the configured name can be corrected.' },
+        }), 'schema', { json: jsonFlag }));
+    });
     manifest = pack.manifest;
   }
   if (asFilingRules) {
