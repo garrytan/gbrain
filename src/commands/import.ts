@@ -1028,13 +1028,15 @@ export async function runImport(
   // the pages actually landed in, not the unresolved CLI arg (see #3838:
   // pre-fix this field always read 'default' regardless of where
   // resolveSourceWithTier actually routed the run).
+  // `skipped` also counts the files that failed; the row names them apart, or a run kept for its failures reads like the
+  // unchanged poll #3969 stopped logging ("Imported 0 pages, 5 skipped, 0 chunks").
   if (shouldLogIngest({ imported, errors, chunksCreated }, logNoop)) {
     await engine.logIngest({
       source_type: 'directory',
       source_ref: dir,
       source_id: sourceId ?? 'default',
       pages_updated: importedSlugs,
-      summary: `Imported ${imported} pages, ${skipped} skipped, ${chunksCreated} chunks`,
+      summary: `Imported ${imported} pages, ${errors > 0 ? `${errors} failed, ${skipped - errors}` : skipped} skipped, ${chunksCreated} chunks`,
     });
   }
 
