@@ -698,15 +698,17 @@ function addCounts(counts: Record<string, number>, add: Record<string, number | 
 }
 
 /** A round's candidates its batches will not carry, settled for the pass: identity holds (and the origin each keeps) and skipped slug collisions. */
-function settleUnbatched(level: ShadowLevel, built: Awaited<ReturnType<typeof batchEntries>>, imports: ShadowPath[], S: Map<string, string>, counts: { collisions: number }): void {
+function settleUnbatched(level: ShadowLevel, built: Awaited<ReturnType<typeof batchEntries>>, imports: ShadowPath[], S: Map<string, string>, counts: { collisions: number }): string[] {
   const settledKey = (path: string, levelOid: string | null) => `${path}\0${levelOid ?? ''}`;
+  const handled: string[] = [];
   for (const { entry, origin } of built.identity) {
-    S.set(settledKey(entry.path, entry.state.level), 'held');
+    S.set(settledKey(entry.path, entry.state.level), 'held'); handled.push(entryPaths(level, entry.path).path);
     if (origin) S.set(settledKey(origin.path, origin.state.level), 'identity_origin');
   }
   for (const entry of [...built.skipped, ...built.collisions.flatMap(c => c.skipped.map(sourcePath => imports.find(i => entryPaths(level, i.path).sourcePath === sourcePath)!))].filter(Boolean)) {
-    S.set(settledKey(entry.path, entry.state.level), 'collision'); counts.collisions++;
+    S.set(settledKey(entry.path, entry.state.level), 'collision'); handled.push(entryPaths(level, entry.path).path); counts.collisions++;
   }
+  return handled;
 }
 
 /** Earlier passes' requests that committed since they stopped are this pass's imports (sync-pass-carried.ts): counted, and their pages returned. */
@@ -737,15 +739,16 @@ async function creditInFlight(engine: BrainEngine, level: ShadowLevel, inFlight:
  * batch that stops (a deadline, a yield, a block) consumes those of the entries its cursor passed, so the next pass resumes
  * after them instead of re-screening every one again.
  */
-function retryConsumer(engine: BrainEngine, sourceId: string, incarnation: string, retry: readonly string[]): (paths: Iterable<string>) => Promise<void> {
-  const open = new Set(retry);
-  return async paths => {
+function retryConsumer(engine: BrainEngine, sourceId: string, incarnation: string, retry: readonly string[], persist = true): ((paths: Iterable<string>) => Promise<void>) & { consumed: Set<string> } {
+  const open = new Set(retry), consumed = new Set<string>();
+  return Object.assign(async (paths: Iterable<string>) => {
     if (!open.size) return;
-    const taken = [...new Set(paths)].filter(path => open.has(path));
+    const taken: string[] = [], seen = new Set<string>();
+    for (const path of paths) if (open.has(path) && !seen.has(path)) { seen.add(path); taken.push(path); }
     if (!taken.length) return;
-    await clearGitHoldRetryPaths(engine, sourceId, incarnation, taken);
-    for (const path of taken) open.delete(path);
-  };
+    if (persist) await clearGitHoldRetryPaths(engine, sourceId, incarnation, taken);
+    for (const path of taken) { open.delete(path); consumed.add(path); }
+  }, { consumed });
 }
 
 /** The pass stamp (design v3.2 §3.3): what its converged checkpoint publishes; closing the open episode counts what it released. */
@@ -892,7 +895,7 @@ export async function runSyncPass(engine: BrainEngine, input: SyncPassInput): Pr
   // The entries this round's batches settled before the round folds its candidates into S: a slice that stops mid-round
   // reports them (yieldSettled); a blocked stop reports S as it replays.
   let roundSettled = 0, yieldSettled = 0, inBatch = 0;
-  const retryConsumed = new Set<string>(retry), consumeRetry = retryConsumer(engine, sourceId, incarnation, remote ? [] : retry);
+  const consumeRetry = retryConsumer(engine, sourceId, incarnation, retry, !remote);
   const sliceBase = { started: performance.now(), pages: 0, committed: (index: number) => { inBatch = index; beat.tick(() => save('open', null, false, true, true)); } };
   let batchNo = 0, waits = 0, candidatesFirst = 0;
   let lastMismatch: ShadowPath[] = [];
@@ -1029,7 +1032,7 @@ export async function runSyncPass(engine: BrainEngine, input: SyncPassInput): Pr
       if (folded && mode === 'committed' && await ownWritebackCommit(engine, { gitRoot: context.gitRoot, localPath: context.binding.local_path ?? context.root, from: folded.head,
         writeIds: value.obligations.converged?.writeback ?? [] })) return synced(true);
       const levelInput = { sourceId, context, workingTree: mode === 'working',
-        pass: { noSchemaPack: processingOptions.noSchemaPack, episodeFullId: episode?.full_id ?? null, retryConsumed: round > 1 ? retryConsumed : undefined, exclude: opts.exclude, includeHidden: opts.includeHidden, strategy: opts.strategy, bootstrap: markersOwed(),
+        pass: { noSchemaPack: processingOptions.noSchemaPack, episodeFullId: episode?.full_id ?? null, retryConsumed: round > 1 ? consumeRetry.consumed : undefined, exclude: opts.exclude, includeHidden: opts.includeHidden, strategy: opts.strategy, bootstrap: markersOwed(),
           slugMode: value.obligations.slug_mode, cache: levelCache, levelReuse, passId, recorded: applied.recorded, onProgress: () => { value.telemetry.step = { name: 'level_read', at: new Date().toISOString() }; beat.report(); }, assertActive, ...(input.signal ? { signal: input.signal } : {}), ...(opts.conversionBinding ? { conversion: opts.conversionBinding } : {}) } };
       // GST-3534: HEAD moved under the pass; its last round stamps the newest drained round's commit when a read of it now settles (never in a conversion, whose binding must classify the HEAD it flips at).
       const confirmed = round === PASS_MAX_ROUNDS && drained && !remote && configured && admission !== 'classify_only' && !opts.conversionBinding
@@ -1104,7 +1107,7 @@ export async function runSyncPass(engine: BrainEngine, input: SyncPassInput): Pr
       });
       collisions.push(...built.collisions);
       if (!remote && built.identity.length) await holdPassIdentities(engine, level, { passId, observedAt: startedAt }, applied, built.identity);
-      settleUnbatched(level, built, imports, S, counts);
+      await consumeRetry(settleUnbatched(level, built, imports, S, counts));
       identityDowngrades.push(...built.downgrades.filter(pair => !identityDowngrades.some(seen => seen.from === pair.from && seen.to === pair.to)));
       if (optOutEpisode && !value.obligations.episode && built.entries.length) value.obligations.episode = episode = optOutEpisode;
       // #6694: the mode this pass publishes pages under is recorded before the first of them, so a pin changed before the stamp refuses there.
