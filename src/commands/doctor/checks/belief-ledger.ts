@@ -22,6 +22,7 @@ import {
   DRIFT_SAMPLE_PAGES, coverageIntervals, coveredSources, fillCommitMarks, orphanLifetimes, reconcileBeliefDrift, scanBeliefDrift, unmarkedPublications,
 } from '../../../core/belief/coverage-report.ts';
 import { preimageGaps } from '../../../core/belief/preimages.ts';
+import { readPendingPurgeReplays } from '../../../core/belief/purge-mirror.ts';
 
 const DOCS = 'docs/designs/BELIEF_LEDGER.md#73-the-doctor-coverage-check';
 const UNSAFE_REPLAY = new Set(['unavailable', 'partial', 'unverified']);
@@ -31,6 +32,30 @@ async function runBeliefLedger(ctx: DoctorContext): Promise<Check[]> {
   try {
     const engine = connectedEngine(ctx);
     const scope = doctorSourceIds(ctx);
+    const pendingReplays = await readPendingPurgeReplays(engine, scope);
+    if (pendingReplays.length) {
+      const names = pendingReplays.map(p => p.source_id).join(', ');
+      const pages = pendingReplays.reduce((n, p) => n + p.marker.slugs.length + p.marker.unsealed.length, 0);
+      const sweeps = pendingReplays.reduce((n, p) => n + p.marker.derivationPurges.length, 0);
+      checks.push({
+        name: 'belief_ledger_coverage',
+        status: 'warn',
+        details: { pending_purge_replays: pendingReplays, docs: DOCS },
+        message: `A restore-time purge replay for ${names} did not finish its post-commit chunk rebuilds (${pages} page(s)) or derivation sweeps (${sweeps} sweep(s)). Rebuilt pages may be unsealed or still hold pending derivation sweeps until replay is retried.`,
+        fix: {
+          argv: ['gbrain', 'beliefs', 'status', '--source', pendingReplays[0]!.source_id, '--json'],
+          consent: [],
+          actor: 'user',
+          ask_user: true,
+          requires_exclusive: false,
+          docs: DOCS,
+          why: 'Re-running purge replay finishes the pending chunk projection rebuilds and segment derivation sweeps and clears the pending marker.',
+          user_message: `Your restored brain (${names}) has an incomplete purge replay rebuild. Re-run gbrain beliefs replay-purges --apply (Postgres) or re-run gbrain backup restore (PGLite) to finish sealing the rebuilt pages.`,
+          verify: doctorVerify('belief_ledger_coverage'),
+        },
+      });
+      return checks;
+    }
     const sources = (await coveredSources(engine)).filter(id => !scope || scope.includes(id));
     if (!sources.length) {
       checks.push(infoCheck('belief_ledger_coverage', 'The belief ledger is off: no source records what this brain had recorded, and when.', 'disabled_by_choice',
