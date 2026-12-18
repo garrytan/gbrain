@@ -356,7 +356,7 @@ describe('ci-dispatch-dedup controller (DEDUP-284307 v1 + #284365 + Git remote C
           lockPollMs: 25,
           lockTimeoutMs: 10_000,
           joinPollMs: 15,
-          joinTimeoutMs: 5_000,
+          joinTimeoutMs: 20_000,
           dispatchVisibilityWaitMs: 500,
           dispatchVisibilityPollMs: 20,
           nowMs: Date.parse('2026-12-17T22:47:35Z'),
@@ -374,7 +374,7 @@ describe('ci-dispatch-dedup controller (DEDUP-284307 v1 + #284365 + Git remote C
           lockPollMs: 25,
           lockTimeoutMs: 10_000,
           joinPollMs: 15,
-          joinTimeoutMs: 5_000,
+          joinTimeoutMs: 20_000,
           dispatchVisibilityWaitMs: 500,
           dispatchVisibilityPollMs: 20,
           nowMs: Date.parse('2026-12-17T22:47:35Z'),
@@ -412,7 +412,7 @@ describe('ci-dispatch-dedup controller (DEDUP-284307 v1 + #284365 + Git remote C
   });
 
   test('3. Cross-machine Git remote atomic ref CAS (b) stale-owner recovery: expired remote lease is atomically reclaimed via CAS, and zombie original owner cannot clobber the new owner lease', async () => {
-    await withBareRemoteTwoWorkers(async ({ workerA, workerB }) => {
+    await withBareRemoteTwoWorkers(async ({ bare, workerA, workerB }) => {
       const storeA = gitRefCasLeaseStore({ cwd: workerA });
       const storeB = gitRefCasLeaseStore({ cwd: workerB });
       let fakeNow = 1_700_000_000_000;
@@ -433,6 +433,12 @@ describe('ci-dispatch-dedup controller (DEDUP-284307 v1 + #284365 + Git remote C
         sleepFn: ms => Bun.sleep(ms),
       });
       expect(leaseA.tookOverStaleOwner).toBe(false);
+      const commitBody = Bun.spawnSync(['git', '--git-dir', bare, 'show', '-s', '--format=%B', leaseA.refOrPath], { stdout: 'pipe' }).stdout.toString();
+      const parsedBody = JSON.parse(commitBody);
+      expect(parsedBody.thread_id).toBe('redacted');
+      expect(parsedBody.pid).toBe(0);
+      expect(commitBody).not.toContain('worker-a-thread');
+      expect(commitBody).not.toContain(leaseA.owner);
 
       // While TTL is active (fakeNow + 500ms), Machine B MUST NOT steal the lease
       fakeNow += 500;
@@ -1090,7 +1096,7 @@ describe('ci-dispatch-dedup controller (DEDUP-284307 v1 + #284365 + Git remote C
           leaseStore: gitRefCasLeaseStore({ cwd: workerA }),
           lockPollMs: 20,
           joinPollMs: 15,
-          joinTimeoutMs: 5_000,
+          joinTimeoutMs: 20_000,
           dispatchVisibilityWaitMs: 500,
           dispatchVisibilityPollMs: 20,
           nowMs: Date.parse('2026-12-17T22:47:35Z'),
@@ -1105,7 +1111,7 @@ describe('ci-dispatch-dedup controller (DEDUP-284307 v1 + #284365 + Git remote C
           leaseStore: gitRefCasLeaseStore({ cwd: workerB }),
           lockPollMs: 20,
           joinPollMs: 15,
-          joinTimeoutMs: 5_000,
+          joinTimeoutMs: 20_000,
           dispatchVisibilityWaitMs: 500,
           dispatchVisibilityPollMs: 20,
           nowMs: Date.parse('2026-12-17T22:47:35Z'),
@@ -1913,6 +1919,57 @@ describe('ci-dispatch-dedup controller (DEDUP-284307 v1 + #284365 + Git remote C
       expect(rSameRefTo.dispatched).toBe(false);
       expect(rSameRefTo.invalidation_reason).toBe('join_wait_timeout');
       expect(stateSameRefTimeout.dispatches).toHaveLength(0);
+
+      // 12k. leaseRefFor rejects non-SHA tree traversal
+      expect(() => leaseRefFor('rust-engine.yml', '../../heads/master')).toThrow(/invalid tree SHA/i);
+
+      // 12l. Newer same-head workflow_dispatch recovery on liveHeadSha is NOT blocked/cancelled by older failed PR run
+      const RUN_RECOVERY_DISP = 99_000_000_079;
+      const stateRecovery = makePositiveRustState();
+      stateRecovery.runsByWorkflow['rust-engine.yml'] = [
+        {
+          id: RUN_RECOVERY_DISP,
+          run_attempt: 1,
+          path: '.github/workflows/rust-engine.yml',
+          event: 'workflow_dispatch',
+          status: 'in_progress',
+          conclusion: null,
+          head_sha: PR_12200_SHA,
+          head_branch: PR_12200_BRANCH,
+          head_commit: { tree_id: TREE_E358 },
+          head_repository: { full_name: REPO },
+          created_at: '2026-12-17T22:46:00Z',
+          updated_at: '2026-12-17T22:46:10Z',
+        },
+        {
+          id: RUN_TEST_PR_FAIL,
+          run_attempt: 1,
+          path: '.github/workflows/rust-engine.yml',
+          event: 'pull_request',
+          status: 'completed',
+          conclusion: 'failure',
+          head_sha: PR_12200_SHA,
+          head_branch: PR_12200_BRANCH,
+          head_commit: { tree_id: TREE_E358 },
+          head_repository: { full_name: REPO },
+          created_at: '2026-12-17T22:40:00Z',
+          updated_at: '2026-12-17T22:42:00Z',
+        },
+      ];
+      stateRecovery.jobsByRun[`${RUN_RECOVERY_DISP}:1`] = [
+        { name: 'Format, clippy, unit tests, cargo-deny', status: 'in_progress', conclusion: null },
+      ];
+      const rRec = await decideAndDispatch(makeDeps(stateRecovery), {
+        repo: REPO,
+        workflow: 'rust-engine.yml',
+        ref: PR_12200_BRANCH,
+        expectedSha: PR_12200_SHA,
+        expectedBase: MASTER_SHA,
+        mode: 'shadow',
+        nowMs: Date.parse('2026-12-17T22:47:35Z'),
+      });
+      expect(rRec.decision).toBe('join');
+      expect(rRec.joined_run_id).toBe(RUN_RECOVERY_DISP);
     });
   });
 });

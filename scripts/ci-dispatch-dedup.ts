@@ -36,7 +36,7 @@
  *   bun scripts/ci-dispatch-dedup.ts --workflow rust-engine.yml --ref <branch> \
  *     --expected-sha <40-hex> [--expected-base <40-hex>] [--repo garrytan/gbrain] \
  *     [--input k=v ...] [--freshness-hours 24] [--lock-backend git-ref-cas|fs] \
- *     [--lock-remote origin] [--join-timeout-seconds 1800] [--shadow | --execute]
+ *     [--lock-remote origin] [--join-timeout-seconds 2700] [--shadow | --execute]
  */
 import { createHash, randomUUID } from 'node:crypto';
 import { closeSync, constants, mkdirSync, openSync, readFileSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
@@ -375,6 +375,7 @@ export function validateLockRefPrefix(refPrefix: string): string {
 
 export function leaseRefFor(workflow: string, tree: string, refPrefix = DEFAULT_LEASE_REF_PREFIX): string {
   const safePrefix = validateLockRefPrefix(refPrefix);
+  if (!SHA_RE.test(tree)) throw new Error(`invalid tree SHA for lease ref: ${tree}`);
   const slug = workflow.replace(/\.ya?ml$/i, '').replace(/[^a-zA-Z0-9._-]+/g, '-');
   return `${safePrefix}/${slug}/${tree}`;
 }
@@ -1211,6 +1212,15 @@ async function checkTargetPrHealth(
   if (completedPrRuns.length === 0) return null;
   const latestPr = completedPrRuns[0]!;
   if (latestPr.conclusion !== 'success') {
+    const newerHeadDispatch = headRuns.some(
+      r => r.head_repository?.full_name === repo
+        && (!r.path || r.path === profile.workflowPath)
+        && profile.allowedEvents.includes(r.event)
+        && r.head_sha === liveHeadSha
+        && isNewerRun(r, latestPr)
+        && (ACTIVE_STATUSES.has(r.status) || (r.status === 'completed' && r.conclusion === 'success')),
+    );
+    if (newerHeadDispatch) return null;
     return `newest pull_request ${profile.file} run ${latestPr.id} on ${liveHeadSha.slice(0, 12)} concluded ${String(latestPr.conclusion)}`;
   }
   if (profile.prStressJob) {
@@ -1780,12 +1790,15 @@ export async function decideAndDispatch(deps: DedupDeps, opts: DedupOptions): Pr
       );
 
       // Refresh joinedFinal from the authoritative post-lease snapshot so a re-run into attempt 2
-      // (failing, cancelled, or in-progress) cannot be masked by a stale pre-lease attempt-1 view.
+      // (failing, cancelled, or in-progress) or a completion right at timeout is never masked.
       const refreshedJoined = sameTreePost.find(r => r.id === joinedFinal.id);
       if (refreshedJoined) {
         joinedFinal = refreshedJoined;
-      } else if (!timedOut) {
+      } else {
         joinedFinal = await deps.runById(joinedFinal.id);
+      }
+      if (joinedFinal.status === 'completed') {
+        timedOut = false;
       }
       const newerSameTreePost = sameTreePost.filter(r => r.id !== joinedFinal.id && isNewerRun(r, joinedFinal));
       const cachedActiveVerdicts = new Map<number, Awaited<ReturnType<typeof isActiveRunEligibleToJoin>>>();
@@ -1853,6 +1866,41 @@ export async function decideAndDispatch(deps: DedupDeps, opts: DedupOptions): Pr
         return null;
       };
 
+      const activeHealthySameRefRun = async (): Promise<DedupRun | null> => {
+        const candidates = [joinedFinal, ...newerSameTreePost].filter(
+          r => ACTIVE_STATUSES.has(r.status) && r.head_branch === opts.ref,
+        );
+        for (const r of candidates) {
+          const av = cachedActiveVerdicts.get(r.id)
+            ?? await isActiveRunEligibleToJoin(deps, profile, r, opts.ref, liveHeadSha, result.rejected);
+          cachedActiveVerdicts.set(r.id, av);
+          if (av.eligible) return r;
+        }
+        return null;
+      };
+
+      const executePhase3RerunOrRefuseSameRef = async (
+        reason: InvalidationReason,
+        detail: string,
+      ): Promise<DedupResult> => {
+        // Never dispatch a duplicate on opts.ref while any healthy same-tree run is already active
+        // on opts.ref (workflows set concurrency cancel-in-progress: true keyed on github.ref).
+        const activeSameRef = await activeHealthySameRefRun();
+        if (activeSameRef) {
+          result.decision = 'rerun';
+          result.coordination_outcome = 'refused';
+          result.invalidation_reason = reason;
+          result.refused = true;
+          result.dispatched = false;
+          result.actual_compute_avoided = zeroComputeAvoided();
+          result.source_run_wall_clock_seconds_proxy = 0;
+          result.wall_clock_proxy_note = null;
+          result.detail = `active healthy run ${activeSameRef.id} (${activeSameRef.status}) already running on same ref ${opts.ref}; refusing duplicate dispatch to avoid cancelling active run`;
+          return result;
+        }
+        return await executeFreshRerun(lease2.expiresAt, 'joined_then_rerun', reason, detail, liveHeadSha, knownPostIds);
+      };
+
       if (timedOut) {
         result.rejected.push({
           run_id: currentJoinTarget.id,
@@ -1861,28 +1909,9 @@ export async function decideAndDispatch(deps: DedupDeps, opts: DedupOptions): Pr
         });
         const sibling = await findSiblingReplacement();
         if (sibling?.reused) return sibling.reused;
-        // Never dispatch a duplicate on the SAME ref while the joined run is still active:
-        // workflows use concurrency cancel-in-progress: true keyed on github.ref, so dispatching
-        // would cancel the healthy in-flight run and burn compute.
-        if (ACTIVE_STATUSES.has(joinedFinal.status) && joinedFinal.head_branch === opts.ref) {
-          result.decision = 'rerun';
-          result.coordination_outcome = 'refused';
-          result.invalidation_reason = 'join_wait_timeout';
-          result.refused = true;
-          result.dispatched = false;
-          result.actual_compute_avoided = zeroComputeAvoided();
-          result.source_run_wall_clock_seconds_proxy = 0;
-          result.wall_clock_proxy_note = null;
-          result.detail = `joined run ${currentJoinTarget.id} still ${joinedFinal.status} on same ref ${opts.ref} after ${Math.round(joinTimeoutMs / 1000)}s; refusing duplicate dispatch to avoid cancelling active run`;
-          return result;
-        }
-        return await executeFreshRerun(
-          lease2.expiresAt,
-          'joined_then_rerun',
+        return await executePhase3RerunOrRefuseSameRef(
           'join_wait_timeout',
           `joined run ${currentJoinTarget.id} still ${joinedFinal.status} after ${Math.round(joinTimeoutMs / 1000)}s; dispatching fresh`,
-          liveHeadSha,
-          knownPostIds,
         );
       }
       if (allPostVetoes.length > 0) {
@@ -1897,14 +1926,28 @@ export async function decideAndDispatch(deps: DedupDeps, opts: DedupOptions): Pr
         if (sibling?.active) {
           nextJoinTarget = sibling.active;
         } else {
-          return await executeFreshRerun(
-              lease2.expiresAt,
-              'joined_then_rerun',
+          return await executePhase3RerunOrRefuseSameRef(
             'newer_veto_run',
             `newer ${veto.event} run ${veto.id} (${String(veto.conclusion)}) vetoed joined run ${joinedFinal.id}; dispatching fresh`,
-            liveHeadSha,
-            knownPostIds,
           );
+        }
+      } else if (ACTIVE_STATUSES.has(joinedFinal.status)) {
+        const av = cachedActiveVerdicts.get(joinedFinal.id)
+          ?? await isActiveRunEligibleToJoin(deps, profile, joinedFinal, opts.ref, liveHeadSha, result.rejected);
+        cachedActiveVerdicts.set(joinedFinal.id, av);
+        if (av.eligible && rejoinsUsed < MAX_PHASE3_REJOINS && clock() < waitDeadline) {
+          nextJoinTarget = joinedFinal;
+        } else {
+          const sibling = await findSiblingReplacement();
+          if (sibling?.reused) return sibling.reused;
+          if (sibling?.active) {
+            nextJoinTarget = sibling.active;
+          } else {
+            return await executePhase3RerunOrRefuseSameRef(
+              'joined_run_failed_or_cancelled',
+              `joined run ${joinedFinal.id} re-entered ${joinedFinal.status}; failing closed with zero avoided compute`,
+            );
+          }
         }
       } else if (joinedFinal.status !== 'completed' || joinedFinal.conclusion !== 'success') {
         result.rejected.push({
@@ -1917,13 +1960,9 @@ export async function decideAndDispatch(deps: DedupDeps, opts: DedupOptions): Pr
         if (sibling?.active) {
           nextJoinTarget = sibling.active;
         } else {
-          return await executeFreshRerun(
-              lease2.expiresAt,
-              'joined_then_rerun',
+          return await executePhase3RerunOrRefuseSameRef(
             'joined_run_failed_or_cancelled',
             `joined run ${joinedFinal.id} concluded ${String(joinedFinal.conclusion)}; failing closed to fresh rerun with zero avoided compute`,
-            liveHeadSha,
-            knownPostIds,
           );
         }
       } else {
@@ -1935,13 +1974,9 @@ export async function decideAndDispatch(deps: DedupDeps, opts: DedupOptions): Pr
           if (sibling?.active) {
             nextJoinTarget = sibling.active;
           } else {
-            return await executeFreshRerun(
-              lease2.expiresAt,
-              'joined_then_rerun',
+            return await executePhase3RerunOrRefuseSameRef(
               postVerdict.reason,
               `joined run ${joinedFinal.id} failed post-completion revalidation: ${postVerdict.detail}`,
-              liveHeadSha,
-              knownPostIds,
             );
           }
         } else {
@@ -2101,7 +2136,7 @@ function parseCliArgs(argv: string[]) {
       inputs[kv.slice(0, eq)] = kv.slice(eq + 1);
     } else if (a === '--help' || a === '-h') {
       console.log(
-        'Usage: bun scripts/ci-dispatch-dedup.ts --workflow <file> --ref <branch> [--expected-sha <40-hex>] [--expected-base <40-hex>] [--repo owner/name] [--input k=v] [--freshness-hours 24] [--lock-backend git-ref-cas|fs] [--lock-remote origin] [--lock-ttl-seconds 120] [--join-timeout-seconds 1800] [--join-poll-seconds 15] [--shadow|--execute] [--force-fresh] [--as-of ISO]',
+        'Usage: bun scripts/ci-dispatch-dedup.ts --workflow <file> --ref <branch> [--expected-sha <40-hex>] [--expected-base <40-hex>] [--repo owner/name] [--input k=v] [--freshness-hours 24] [--lock-backend git-ref-cas|fs] [--lock-remote origin] [--lock-ttl-seconds 120] [--join-timeout-seconds 2700] [--join-poll-seconds 15] [--shadow|--execute] [--force-fresh] [--as-of ISO]',
       );
       process.exit(0);
     } else {
