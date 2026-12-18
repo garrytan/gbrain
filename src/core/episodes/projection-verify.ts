@@ -548,7 +548,11 @@ function applyVerificationsAndDisputes(
       refs.add(resolvePartitionId(aliases, pKey, cite));
     }
     if (item.target_id && !isReversal && !(item.kind === 'verification' && item.verdict === 'contradicts')) {
-      refs.add(resolvePartitionId(aliases, pKey, item.target_id));
+      const resolvedTarget = resolvePartitionId(aliases, pKey, item.target_id);
+      refs.add(resolvedTarget);
+      if (!byId.has(resolvedTarget)) {
+        for (const t of byExpId.get(item.target_id) ?? []) refs.add(t.event_id);
+      }
     }
     for (const refId of refs) {
       if (refId === item.event_id) continue;

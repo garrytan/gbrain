@@ -1073,7 +1073,7 @@ export async function dispatchToolCall(
       if (roomDeclaration) scoped = { ...scoped, roomDeclaration, roomAttested: !!attested?.actor };
       if (opts.enforcedMember || currentScopedGrant()) access = { ...access, hidePrivate: true, owner: false, privateReadableSources: [], ...(currentScopedGrant() ? { strictScopedPrivacy: true, remotePolicy: { ...(access.remotePolicy ?? { restricted: true }), privacyRelaxed: false } } : {}) };
       if (name === EPISODE_QUERY_OP_NAME && (!opts.allowedOps || opts.allowedOps.has(name))) {
-        const refusal = await episodeRefusal(engine, opts, op, roomDeclaration != null || audienceInArguments(params) || !!currentScopedGrant());
+        const refusal = await episodeRefusal(engine, opts, op, roomDeclaration != null || audience != null || audienceInArguments(params) || !!currentScopedGrant());
         if (refusal) return errorResult(refusal, opts, { op: name });
         scoped = { ...scoped, publishGates: { ...scoped.publishGates, [EPISODES_PUBLISH_GATE_KEY]: true } };
       }

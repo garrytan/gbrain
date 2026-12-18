@@ -2965,6 +2965,8 @@ CREATE TABLE public."episode_source_cleanup_claims" (
 
 ALTER TABLE public."episode_source_cleanup_claims" ENABLE ROW LEVEL SECURITY;
 
+REVOKE ALL ON TABLE public."episode_source_cleanup_claims" FROM PUBLIC;
+
 CREATE TABLE public."eval_candidates" (
   id integer DEFAULT nextval('eval_candidates_id_seq'::regclass) NOT NULL,
   tool_name text NOT NULL,

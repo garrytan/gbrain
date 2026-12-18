@@ -3997,6 +3997,7 @@ CREATE TABLE IF NOT EXISTS episode_source_cleanup_claims (
 );
 CREATE INDEX IF NOT EXISTS episode_source_cleanup_claims_expires_idx
   ON episode_source_cleanup_claims (expires_at);
+REVOKE ALL ON episode_source_cleanup_claims FROM PUBLIC;
 DO \$rls\$ BEGIN
   IF EXISTS (SELECT 1 FROM pg_roles r WHERE pg_has_role(current_user, r.oid, 'USAGE') AND (r.rolbypassrls OR r.rolsuper)) THEN
     ALTER TABLE episode_source_cleanup_claims ENABLE ROW LEVEL SECURITY;

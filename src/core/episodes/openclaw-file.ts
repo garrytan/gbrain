@@ -961,13 +961,13 @@ function scanChunkLines(
   ctx: MapContext,
   events: EpisodeEvent[],
   maxEvents: number,
-): boolean {
+): 'continue' | 'stop' | 'line_split' {
   const { cursor, gaps } = ctx;
   let pos = 0;
   while (pos < chunk.length && events.length < maxEvents) {
     const nl = chunk.indexOf(0x0a, pos);
     if (nl < 0) {
-      return processUnterminatedTail(source, chunk, pos, lineLimit, sinceMs, untilMs, ctx, events, maxEvents);
+      return processUnterminatedTail(source, chunk, pos, lineLimit, sinceMs, untilMs, ctx, events, maxEvents) ? 'stop' : 'continue';
     }
 
     const lineByteLen = nl - pos + 1;
@@ -1003,12 +1003,12 @@ function scanChunkLines(
 
     const mapped = mapRawOpenClawEntry(parsedObj, cursor.line, ctx);
     if (emitMappedLine(mapped, sinceMs, untilMs, ctx, events, maxEvents, true)) {
-      return true;
+      return 'line_split';
     }
     advanceLineCursor(source, cursor, lineByteLen);
     pos = nl + 1;
   }
-  return false;
+  return 'continue';
 }
 
 function computeFileHasMore(
@@ -1023,7 +1023,7 @@ function computeFileHasMore(
   if (cursor.offset >= source.size) return false;
   if (cursor.discardingOversized || cursor.blockOffset > 0) return true;
   if (eventsCount >= maxEvents || bytesRead >= maxBytes) return true;
-  const rem = source.readSlice(cursor.offset, Math.min(source.size - cursor.offset, 4096));
+  const rem = source.readSlice(cursor.offset, Math.min(source.size - cursor.offset, OPENCLAW_FILE_MAX_RECORD_BYTES));
   return rem.indexOf(0x0a) >= 0;
 }
 
@@ -1100,6 +1100,7 @@ export async function readOpenClawFile(req: EpisodeRead, nowFn: () => number = D
       }
     }
 
+    let stoppedAtLineSplit = false;
     while (cursor.offset < source.size && events.length < maxEvents && bytesRead < maxBytes) {
       if (req.deadline > 0 && nowFn() >= req.deadline) {
         return { events, cursor: serializeFileCursor(cursor), gaps, bytes: bytesRead, more: true };
@@ -1107,10 +1108,15 @@ export async function readOpenClawFile(req: EpisodeRead, nowFn: () => number = D
       const chunk = source.readSlice(cursor.offset, maxBytes - bytesRead);
       if (chunk.length === 0) break;
       bytesRead += chunk.length;
-      if (scanChunkLines(source, chunk, lineLimit, sinceMs, untilMs, ctx, events, maxEvents)) break;
+      const scanStatus = scanChunkLines(source, chunk, lineLimit, sinceMs, untilMs, ctx, events, maxEvents);
+      if (scanStatus === 'line_split') {
+        stoppedAtLineSplit = true;
+        break;
+      }
+      if (scanStatus === 'stop') break;
     }
 
-    const more = computeFileHasMore(source, cursor, events.length, maxEvents, bytesRead, maxBytes);
+    const more = stoppedAtLineSplit || computeFileHasMore(source, cursor, events.length, maxEvents, bytesRead, maxBytes);
     return { events, cursor: serializeFileCursor(cursor), gaps, bytes: bytesRead, more };
   } finally {
     source.close();

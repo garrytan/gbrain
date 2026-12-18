@@ -146,13 +146,13 @@ async function replay(frame: { output: OutputChunk[] }): Promise<void> {
 
 async function opRequest(command: string, args: string[]): Promise<{ op: OperationMeta; params: Record<string, unknown> } | string> {
   const { cliOps, OPERATION_MANIFEST } = await import('./op-manifest.ts');
-  const { cliAliases, parseOpArgs } = await import('./main.ts');
+  const { cliAliases, parseOpArgs, rewriteEpisodeQuerySourceFlag } = await import('./main.ts');
   let op: OperationMeta | undefined;
   let opArgs = args;
   if (command === 'episodes') {
     if (args[0] !== 'query' || args.includes('--help') || args.includes('-h')) return 'not_a_socket_op';
     op = OPERATION_MANIFEST.find(o => o.name === 'episode_query');
-    opArgs = args.slice(1).map(arg => arg.replace(/^--source(?==|$)/, '--source-id'));
+    opArgs = rewriteEpisodeQuerySourceFlag(args.slice(1));
   } else {
     op = cliOps.get(command) ?? cliAliases.get(command);
   }

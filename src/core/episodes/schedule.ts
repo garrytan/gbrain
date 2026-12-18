@@ -5,7 +5,7 @@ export const EPISODES_SLICE_BUDGET_MS = 12_000;
 export const EPISODES_STEP_NAME = 'episodes_sync';
 
 const SAFE_CODE_RE = /^[a-z][a-z0-9_]{0,63}$/;
-const NON_WARN_CODES = new Set(['ok', 'partial', 'nothing_due', 'episodes_disabled', 'aborted', 'budget_exhausted']);
+const NON_WARN_CODES = new Set(['ok', 'partial', 'episodes_partial', 'nothing_due', 'not_due', 'episodes_disabled', 'aborted', 'budget_exhausted']);
 
 export interface EpisodesSyncResult {
   more: boolean;
@@ -127,7 +127,7 @@ export function episodesStepStatus(
   result: EpisodesScheduleTickResult,
 ): { status: 'ok' | 'warn' | 'skipped'; code?: string; reason?: string } {
   if (!result.ran) return { status: 'skipped', reason: result.code };
-  if (result.code === 'nothing_due' || result.code === 'episodes_disabled') {
+  if (result.code === 'nothing_due' || result.code === 'not_due' || result.code === 'episodes_disabled') {
     return { status: 'skipped', reason: result.code };
   }
   if (isEpisodesWarningCode(result.code)) return { status: 'warn', code: result.code };

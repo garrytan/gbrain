@@ -529,6 +529,13 @@ async function runColdResumeSlice(ctx: GatewaySliceContext): Promise<EpisodeSlic
   try {
     rawDoc = await transport.call('sessions.list', { limit: 100, ...(sweep.listOffset ? { offset: sweep.listOffset } : {}) }, callOpts);
   } catch (err) {
+    if (classifyCaughtError(err).kind === 'oversized') {
+      addGap(gaps, 'sessions_list_oversized');
+      sweep.listOffset = 0;
+      sweep.activeToken = undefined;
+      const more = advanceAfterAuditTool(cursor, includeHistory);
+      return { events: [], cursor: serializeGatewayCursor(cursor), gaps, bytes: 0, more };
+    }
     return handleTransportFailure(err, cursor, gaps, 'discover', includeHistory);
   }
   const bytes = safeJsonByteLength(rawDoc);
@@ -1069,7 +1076,20 @@ function handleTransportFailure(
   includeHistory: boolean,
 ): EpisodeSlice {
   const { kind } = classifyCaughtError(err);
-  if (kind === 'oversized') return handleOversizedPage(cursor, gaps);
+  if (kind === 'oversized') {
+    if (phase === 'discover') {
+      addGap(gaps, 'sessions_list_oversized');
+      if (cursor.sweep) cursor.sweep.discovered = true;
+      const more = advanceAfterAuditTool(cursor, includeHistory);
+      return { events: [], cursor: serializeGatewayCursor(cursor), gaps, bytes: 0, more };
+    }
+    if (phase === 'history' && cursor.sweep && cursor.sweep.pageLimit <= 1) {
+      addGap(gaps, 'chat_history_oversized');
+      finishSweep(cursor);
+      return { events: [], cursor: serializeGatewayCursor(cursor), gaps, bytes: 0, more: false };
+    }
+    return handleOversizedPage(cursor, gaps);
+  }
   if (kind === 'audit_unavailable') {
     if (phase === 'discover') {
       addGap(gaps, 'sessions_list_unavailable');

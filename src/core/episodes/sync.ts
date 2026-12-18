@@ -9,7 +9,7 @@ import type { EpisodeInput, EpisodePolicy, EpisodeRead, EpisodeSlice } from './t
 function request(p: EpisodePolicy, input: EpisodeInput, since: string, cursor: EpisodeRead['cursor'], deadline: number, live = true): EpisodeRead {
   return {
     input, scope: scopeOf(p), cursor, maxEvents: 100, maxBytes: 1048576,
-    since, until: new Date().toISOString(), live, deadline, dictionary: [...defaultTerms, ...p.dictionary],
+    since, until: live ? '' : new Date().toISOString(), live, deadline, dictionary: [...defaultTerms, ...p.dictionary],
   };
 }
 
@@ -31,7 +31,7 @@ async function readInput(req: EpisodeRead): Promise<EpisodeSlice> {
 export async function previewEpisodes(p: EpisodePolicy) {
   const input = p.inputs[0];
   const now = new Date().toISOString();
-  const req = request(p, input, now, {}, Date.now() + 12000, false);
+  const req = request(p, input, '', {}, Date.now() + 12000, false);
   const slice = await readInput(req);
   const rows = normalizeRows(req, slice.events, now, slice.gaps);
   return { input: input.id, count: rows.length, redacted: rows.filter(r => r.redacted).length, gaps: slice.gaps,

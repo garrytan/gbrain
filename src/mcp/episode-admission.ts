@@ -11,7 +11,7 @@ export async function episodeRefusal(engine: BrainEngine, opts: DispatchOpts, op
   const published = await readPublishGate(engine, opts.config ?? loadConfig(), EPISODES_PUBLISH_GATE_KEY, opts.transport);
   if (!published) return episodeDisabledError(ctx, { gateOff: true });
   if (!op || shared || opts.enforcedMember || opts.actor?.header != null || opts.actor?.audience != null ||
-      opts.onBehalfOf?.header != null || !opts.sourceId || !opAllowedForBoundClient(opts.auth, op) ||
+      opts.onBehalfOf?.header != null || opts.onBehalfOf?.requestMeta != null || !opts.sourceId || !opAllowedForBoundClient(opts.auth, op) ||
       !episodesCallerEligible(opts.auth, { transport: opts.transport, attest: opts.auth?.attest })) {
     return episodeUnavailableError(ctx);
   }

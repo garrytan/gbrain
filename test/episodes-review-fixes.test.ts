@@ -9,7 +9,12 @@ import { readOpenClawFile } from '../src/core/episodes/openclaw-file.ts';
 import { readOpenClawGateway } from '../src/core/episodes/openclaw-gateway.ts';
 import { loadFixture, portableSlice } from '../src/core/episodes/portable.ts';
 import { enableEpisodes, episodeStatus, importFixture, queryEpisodes } from '../src/core/episodes/service.ts';
-import { episodesDue, historicalSlice, syncDueEpisodes } from '../src/core/episodes/sync.ts';
+import { episodesDue, historicalSlice, previewEpisodes, syncDueEpisodes } from '../src/core/episodes/sync.ts';
+import { projectEpisodes } from '../src/core/episodes/projection.ts';
+import { episodesStepStatus, isEpisodesWarningCode } from '../src/core/episodes/schedule.ts';
+import { EPISODE_REMOVAL_SCHEMA_SQL } from '../src/core/episodes/removal-schema.ts';
+import { GatewayTransportError } from '../src/core/transcripts/openclaw-gateway.ts';
+import { rewriteEpisodeQuerySourceFlag } from '../src/cli/main.ts';
 import type { EpisodePolicy, EpisodeRead, EpisodeScope } from '../src/core/episodes/types.ts';
 import { defaultTerms, sanitizeEvent } from '../src/core/episodes/validate.ts';
 import { readWorker } from '../src/core/episodes/workers.ts';
@@ -865,5 +870,190 @@ describe('Pre-landing review critical regression suite', () => {
     }
     const expected = full.events.map(e => e.event_id + ':' + (e.result?.provisional ? 'p' : 'c'));
     expect(paginated).toEqual(expected);
+  });
+
+  test('#13 sync.ts: previewEpisodes samples pre-existing dated events and live sync does not drop events newer than slice start', async () => {
+    const dir = tempDir('gb-ep-preview-');
+    const portPath = join(dir, 'events.jsonl');
+    writeFileSync(
+      portPath,
+      JSON.stringify({
+        schema_version: 'engineering-event/v1',
+        ...SCOPE,
+        event_id: 'ev1',
+        producer_stream: 'p',
+        seq: 1,
+        occurred_at: '2026-01-01T00:00:00Z',
+        kind: 'tool_result',
+        status: 'ok',
+        provenance: 'observed',
+        run_id: 'r1',
+        tool: 'bash',
+        cited_event_ids: [],
+        unknown_fields: [],
+      }) + '\n',
+    );
+    const policy: EpisodePolicy = {
+      ...SCOPE,
+      retention_days: 30,
+      retained_events: 1000,
+      retained_bytes: 1048576,
+      dictionary: [...defaultTerms],
+      readers: [],
+      inputs: [{ id: 'p', origin: 'portable', producer: 'portable', principal: 'p1', path: portPath }],
+    };
+    const prev = await previewEpisodes(policy);
+    expect(prev.count).toBe(1);
+    expect(prev.gaps.out_of_range).toBeUndefined();
+
+    const ocPath = join(dir, 'live.jsonl');
+    const futureIso = new Date(Date.now() + 5_000).toISOString();
+    writeFileSync(
+      ocPath,
+      JSON.stringify({ type: 'session', id: 'sess-live', timestamp: '2026-01-01T00:00:00Z' }) + '\n' +
+      JSON.stringify({ type: 'message', id: 'm1', timestamp: futureIso, message: { role: 'toolResult', toolCallId: 'c1', toolName: 'bash', isError: true } }) + '\n',
+    );
+    const home = tempDir('gb-ep-live-home-');
+    await withEnv({ GBRAIN_HOME: home }, async () => {
+      const livePolicy: EpisodePolicy = {
+        ...policy,
+        inputs: [{ id: 'oc', origin: 'openclaw-file', producer: 'openclaw', principal: 'p1', path: ocPath }],
+      };
+      await enableEpisodes(sharedEngine, livePolicy);
+      await syncDueEpisodes(sharedEngine, new Date(Date.now() + 120_000), Date.now() + 10_000);
+      const q = await queryEpisodes(sharedEngine, { source_id: SCOPE.source_id, project: SCOPE.project, view: 'timeline' });
+      expect(Array.isArray(q.items) ? q.items.length : 0).toBeGreaterThanOrEqual(1);
+    });
+  });
+
+  test('#14 openclaw-file.ts: line-boundary split before a >4 KiB record preserves more=true and reads remaining records', async () => {
+    const dir = tempDir('gb-ep-oc-4k-');
+    const filePath = join(dir, 'big-lines.jsonl');
+    const pad = 'x'.repeat(6000);
+    const l1 = JSON.stringify({ type: 'session', id: 'sess-4k', timestamp: '2026-01-01T00:00:00Z' });
+    const l2 = JSON.stringify({ type: 'message', id: 'm1', timestamp: '2026-01-01T00:01:00Z', message: { role: 'toolResult', toolCallId: 'c1', toolName: 'bash', isError: true } });
+    const l3 = JSON.stringify({
+      type: 'message',
+      id: 'm2',
+      timestamp: '2026-01-01T00:02:00Z',
+      message: {
+        role: 'assistant',
+        content: [
+          { type: 'text', text: pad },
+          { type: 'toolCall', id: 'c2', name: 'bash' },
+          { type: 'toolCall', id: 'c3', name: 'read' },
+        ],
+      },
+    });
+    writeFileSync(filePath, [l1, l2, l3].join('\n') + '\n');
+    const req: EpisodeRead = {
+      scope: SCOPE,
+      input: { id: 'oc', origin: 'openclaw-file', producer: 'openclaw', principal: 'p1', path: filePath },
+      cursor: {},
+      live: false,
+      dictionary: [...defaultTerms],
+      maxEvents: 3,
+      maxBytes: 1048576,
+      since: '2026-01-01T00:00:00Z',
+      until: '2026-01-02T00:00:00Z',
+      deadline: Date.now() + 5000,
+    };
+    const s1 = await readOpenClawFile(req);
+    expect(s1.events.length).toBe(2);
+    expect(s1.more).toBe(true);
+    const s2 = await readOpenClawFile({ ...req, cursor: s1.cursor });
+    expect(s2.events.length).toBe(2);
+  });
+
+  test('#15 projection-verify.ts: dispute propagation expands experiment_id targets so supporting verification is disputed and ineligible', () => {
+    const base = {
+      schema: 'engineering-event/v1' as const,
+      source_id: SCOPE.source_id,
+      tenant: SCOPE.tenant,
+      project: SCOPE.project,
+      room: SCOPE.room,
+      origin: 'portable' as const,
+      producer: 'p-a',
+      principal: 'p1',
+      provenance: 'observed' as const,
+    };
+    const rows = [
+      { ...base, event_id: 'exp-attempt-1', kind: 'experiment_attempt' as const, experiment_id: 'exp-42', status: 'passed' as const, occurred_at: '2026-01-01T00:01:00Z' },
+      { ...base, event_id: 'ver-contra-1', producer: 'verifier-ind', principal: 'verifier-1', kind: 'verification' as const, target_id: 'exp-42', verdict: 'contradicts' as const, status: 'failed' as const, occurred_at: '2026-01-01T00:02:00Z' },
+      { ...base, event_id: 'ver-support-1', producer: 'verifier-ind-2', principal: 'verifier-2', kind: 'verification' as const, target_id: 'exp-42', verdict: 'supports' as const, status: 'passed' as const, occurred_at: '2026-01-01T00:01:30Z' },
+    ];
+    const proj = projectEpisodes(rows.map((ev, i) => ({
+      ...ev,
+      variant_hash: 'v' + String(i),
+      revision: i + 1,
+      verifier: ev.producer.startsWith('verifier-'),
+    })) as unknown as import('../src/core/episodes/types.ts').EpisodeObservation[], { source_id: SCOPE.source_id, project: SCOPE.project, view: 'timeline' }, '2026-01-01T00:05:00Z');
+    const support = proj.items.find(i => i.event_id === 'ver-support-1');
+    expect(support).toBeDefined();
+    expect(support?.disputed).toBe(true);
+    expect(support?.evidence_eligibility).toBe('disputed');
+    const eligibleOnly = projectEpisodes(rows.map((ev, i) => ({
+      ...ev,
+      variant_hash: 'v' + String(i),
+      revision: i + 1,
+      verifier: ev.producer.startsWith('verifier-'),
+    })) as unknown as import('../src/core/episodes/types.ts').EpisodeObservation[], { source_id: SCOPE.source_id, project: SCOPE.project, view: 'timeline', eligibility: 'eligible' }, '2026-01-01T00:05:00Z');
+    expect(eligibleOnly.items.find(i => i.event_id === 'ver-support-1')).toBeUndefined();
+  });
+
+  test('#16 openclaw-gateway.ts: transport oversized error on sessions.list degrades with sessions_list_oversized instead of stalling', async () => {
+    const req: EpisodeRead = {
+      scope: SCOPE,
+      input: { id: 'gw', origin: 'openclaw-gateway', producer: 'openclaw', principal: 'p1', session_key: 'root-key' },
+      cursor: {},
+      live: false,
+      dictionary: [...defaultTerms],
+      maxEvents: 10,
+      maxBytes: 1048576,
+      since: '2026-01-01T00:00:00Z',
+      until: '2026-01-02T00:00:00Z',
+      deadline: Date.now() + 5000,
+    };
+    const oversizedTransport = {
+      async call(method: string) {
+        if (method === 'audit.activity.list') return { events: [] };
+        if (method === 'sessions.list') {
+          throw new GatewayTransportError({ kind: 'oversized', method: 'sessions.list' });
+        }
+        return {};
+      },
+    };
+    const s1 = await readOpenClawGateway(req, { transport: oversizedTransport });
+    const s2 = await readOpenClawGateway({ ...req, cursor: s1.cursor }, { transport: oversizedTransport });
+    const s3 = await readOpenClawGateway({ ...req, cursor: s2.cursor }, { transport: oversizedTransport });
+    expect(s3.gaps.sessions_list_oversized).toBe(1);
+    expect(s3.retry).toBeUndefined();
+    expect(s3.more).toBe(false);
+  });
+
+  test('#17 removal-schema + schedule + episodeRefusal requestMeta hardening', async () => {
+    expect(EPISODE_REMOVAL_SCHEMA_SQL).toContain('REVOKE ALL ON episode_source_cleanup_claims FROM PUBLIC;');
+    expect(isEpisodesWarningCode('not_due')).toBe(false);
+    expect(isEpisodesWarningCode('episodes_partial')).toBe(false);
+    expect(episodesStepStatus({ due: true, ran: true, more: false, code: 'not_due' })).toEqual({ status: 'skipped', reason: 'not_due' });
+    expect(rewriteEpisodeQuerySourceFlag(['--source', 'build', '--term', '--source', '--', '--source'])).toEqual(['--source-id', 'build', '--term', '--source', '--', '--source']);
+    const op = operationsByName['episode_query'];
+    await sharedEngine.setConfig('mcp.publish_episodes', 'true');
+    const ref = await episodeRefusal(
+      sharedEngine,
+      {
+        transport: 'http',
+        sourceId: 'build',
+        onBehalfOf: { requestMeta: 'someone' },
+        auth: {
+          mode: 'oauth_client',
+          principal: 'p1',
+          operations: ['episode_query'],
+          sources: [{ source_id: 'build', access: 'private_read' }],
+        } as unknown as AuthInfo,
+      },
+      op,
+    );
+    expect(ref?.code).toBe('episodes_unavailable');
   });
 });
