@@ -4,7 +4,7 @@ import { readFileSync, readdirSync, realpathSync, statSync, lstatSync, existsSyn
 import { join, relative, extname, basename, dirname, resolve, sep } from 'path';
 import { createHash } from 'crypto';
 import type { BrainEngine } from '../core/engine.ts';
-import { hashStorageFile, hashStoredObject, uploadUnchangedFile, type StorageBackend, type StorageConfig } from '../core/storage.ts';
+import { hashStorageFile, hashStoredObject, isStorageAlreadyExistsError, uploadUnchangedFile, type StorageBackend, type StorageConfig } from '../core/storage.ts';
 import { sqlQueryForEngine, executeRawJsonb, FILES_METADATA_MERGE_SQL } from '../core/sql-query.ts';
 import { humanSize } from '../core/file-resolver.ts';
 import { createProgress } from '../core/progress.ts';
@@ -641,10 +641,31 @@ function isRedirectBreadcrumb(filePath: string): boolean {
 
 function toStorageRelPath(dir: string, filePath: string): string {
   const rel = relative(dir, filePath).split(sep).join('/');
-  if (!rel || rel.startsWith('/') || rel.split('/').some(s => s === '' || s === '.' || s === '..')) {
+  if (
+    !rel
+    || rel !== rel.trim()
+    || /[\x00-\x1f\x7f]/.test(rel)
+    || rel.startsWith('/')
+    || rel.endsWith('/')
+    || rel.split('/').some(s => s === '' || s === '.' || s === '..')
+  ) {
     throw new Error(`Invalid relative storage path for ${filePath}`);
   }
   return rel;
+}
+
+function validateRestoreStoragePath(raw: string): string {
+  const trimmed = raw.trim();
+  if (
+    !trimmed
+    || trimmed.startsWith('/')
+    || trimmed.endsWith('/')
+    || /[\x00-\x1f\x7f\\#?%]/.test(trimmed)
+    || trimmed.split('/').some(s => s === '' || s === '.' || s === '..')
+  ) {
+    throw new Error(`Blocked: invalid or unsafe storage_path "${raw}"`);
+  }
+  return trimmed;
 }
 
 function sanitizeMirrorPrefix(raw: string | undefined): string {
@@ -751,8 +772,24 @@ async function mirrorFiles(args: string[]) {
   let uploaded = 0;
   for (const item of plan) {
     if (item.action === 'upload') {
-      await uploadUnchangedFile(storage, item.storagePath, item.filePath, item.localHash, item.mime || undefined);
-      uploaded++;
+      try {
+        await uploadUnchangedFile(storage, item.storagePath, item.filePath, item.localHash, item.mime || undefined, { exclusive: true });
+        uploaded++;
+      } catch (err) {
+        if (isStorageAlreadyExistsError(err)) {
+          const remote = await hashStoredObject(storage, item.storagePath);
+          if (remote.sha256 === item.localHash) {
+            unchanged++;
+            continue;
+          }
+          console.error(
+            `  CONFLICT ${item.storagePath}: remote storage already holds different content ` +
+            `(local sha256:${item.localHash.slice(0, 12)}, remote sha256:${remote.sha256.slice(0, 12)}) — refusing to overwrite`,
+          );
+          process.exit(1);
+        }
+        throw err;
+      }
     }
   }
 
@@ -800,13 +837,7 @@ async function redirectFiles(args: string[]) {
   const isLegacyMarker = marker.key_version !== '2';
   const files = collectFiles(dir).filter(f => !isRedirectBreadcrumb(f));
 
-  if (dryRun) {
-    for (const f of files) { console.log(`  Would redirect: ${toStorageRelPath(dir, f)}`); }
-    console.log(`\nDry run: ${files.length} files would be redirected.`);
-    return;
-  }
-
-  // Verify remote files exist AND match SHA-256 before deleting locals.
+  // Verify remote files exist AND match SHA-256 before deleting locals (and under --dry-run).
   const { storage, storageConfig } = await requireStorageBackend('redirect');
   const backend = storageConfig.backend;
 
@@ -848,6 +879,12 @@ async function redirectFiles(args: string[]) {
       continue;
     }
 
+    if (dryRun) {
+      console.log(`  Would redirect: ${relPath} -> ${resolvedStoragePath}`);
+      redirected++;
+      continue;
+    }
+
     const statAfter = statSync(filePath);
     if (statAfter.size !== statBefore.size || statAfter.mtimeMs !== statBefore.mtimeMs) {
       if (fileHash(filePath) !== localHash) {
@@ -879,7 +916,11 @@ async function redirectFiles(args: string[]) {
     redirected++;
   }
 
-  console.log(`Redirected ${redirected} files. Originals removed, breadcrumbs created.`);
+  if (dryRun) {
+    console.log(`\nDry run: ${redirected} files would be redirected.`);
+  } else {
+    console.log(`Redirected ${redirected} files. Originals removed, breadcrumbs created.`);
+  }
   if (skippedMismatch > 0) {
     console.error(`Skipped ${skippedMismatch} file(s) due to remote SHA-256 mismatch (local originals preserved).`);
   }
@@ -889,7 +930,9 @@ async function redirectFiles(args: string[]) {
   if (skippedMismatch > 0 || skippedMissing > 0) {
     process.exit(1);
   }
-  console.log('To undo: gbrain files restore <dir>');
+  if (!dryRun) {
+    console.log('To undo: gbrain files restore <dir>');
+  }
 }
 
 async function restoreFiles(args: string[]) {
@@ -923,9 +966,18 @@ async function restoreFiles(args: string[]) {
   for (const redirectPath of redirectFiles) {
     const info = parseYaml(readFileSync(redirectPath, 'utf-8'));
     const originalPath = redirectPath.replace(/\.redirect(\.yaml)?$/, '');
-    const storagePath = info.storage_path || info.path; // v0.9 or legacy format
-    if (!storagePath) {
+    const rawStoragePath = info.storage_path || info.path; // v0.9 or legacy format
+    if (!rawStoragePath) {
       console.error(`  Failed to restore ${originalPath}: redirect pointer ${redirectPath} has no storage_path`);
+      failed++;
+      continue;
+    }
+    let storagePath: string;
+    try {
+      storagePath = validateRestoreStoragePath(rawStoragePath);
+    } catch (e: unknown) {
+      const msg = e instanceof Error ? e.message : String(e);
+      console.error(`  Failed to restore ${rawStoragePath}: ${msg}`);
       failed++;
       continue;
     }

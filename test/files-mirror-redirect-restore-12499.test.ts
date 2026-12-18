@@ -33,6 +33,8 @@ import { claimWorktree } from '../src/core/persistence/ownership.ts';
 import { refreshManagedFilesystemRoots } from '../src/core/persistence/filesystem-guard.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
 import { LocalStorage } from '../src/core/storage/local.ts';
+import { SupabaseStorage } from '../src/core/storage/supabase.ts';
+import { StorageAlreadyExistsError } from '../src/core/storage.ts';
 import { parse as parseYaml, stringify as stringifyYaml } from '../src/core/yaml-lite.ts';
 import { assertSafeE2eDatabaseUrl } from './helpers/db-guard.ts';
 import { withEnv } from './helpers/with-env.ts';
@@ -259,7 +261,7 @@ describe('#12499: files mirror/redirect/restore collision isolation & SHA-256 ve
     expect(sha256(readFileSync(join(dirA, 'scan.pdf')))).toBe(hashA);
   });
 
-  test('redirect verifies remote SHA-256 before unlinking: refuses unlink and exits non-zero on remote hash mismatch', async () => {
+  test('redirect verifies remote SHA-256 before unlinking (both live and --dry-run): refuses unlink and exits non-zero on mismatch or missing object', async () => {
     const dirA = join(workDir, 'verify-redirect');
     mkdirSync(dirA, { recursive: true });
     const bytesA = makeBytes(31, 2500);
@@ -273,14 +275,132 @@ describe('#12499: files mirror/redirect/restore collision isolation & SHA-256 ve
     // Tamper with remote object out-of-band.
     writeFileSync(join(storageDir, `${markerA.prefix}contract.pdf`), makeBytes(99, 2500));
 
+    // --dry-run must also detect and report SHA-256 mismatch with exit 1 without mutating disk.
+    const dryRes = await runFilesCaptured(homeDir, ['redirect', dirA, '--dry-run']);
+    expect(dryRes.exitCode).toBe(1);
+    expect(dryRes.stderr).toMatch(/mismatch/i);
+    expect(existsSync(fileA)).toBe(true);
+    expect(existsSync(`${fileA}.redirect.yaml`)).toBe(false);
+
+    // Live redirect refuses unlink and exits 1.
     const res = await runFilesCaptured(homeDir, ['redirect', dirA]);
     expect(res.exitCode).toBe(1);
     expect(res.stderr).toMatch(/mismatch/i);
-
-    // Local original MUST survive intact and no breadcrumb may be created.
     expect(existsSync(fileA)).toBe(true);
     expect(sha256(readFileSync(fileA))).toBe(hashA);
     expect(existsSync(`${fileA}.redirect.yaml`)).toBe(false);
+
+    // Missing remote object also exits 1 and preserves local original.
+    rmSync(join(storageDir, `${markerA.prefix}contract.pdf`));
+    const missingRes = await runFilesCaptured(homeDir, ['redirect', dirA]);
+    expect(missingRes.exitCode).toBe(1);
+    expect(missingRes.stderr).toMatch(/not found in remote storage/i);
+    expect(existsSync(fileA)).toBe(true);
+    expect(existsSync(`${fileA}.redirect.yaml`)).toBe(false);
+  });
+
+  test('security boundaries: rejects unsafe .supabase prefixes, traversal storage_path, and missing breadcrumb storage_path', async () => {
+    // 1) Traversal & absolute .supabase marker prefixes blocked before touching storage or disk.
+    for (const badPrefix of ['../escape/', '/abs/path/', 'a/../b/']) {
+      const dirBad = join(workDir, `bad-prefix-${randomUUID().slice(0, 6)}`);
+      mkdirSync(dirBad, { recursive: true });
+      const file = join(dirBad, 'secret.pdf');
+      writeFileSync(file, makeBytes(65, 512));
+      writeFileSync(
+        join(dirBad, '.supabase'),
+        stringifyYaml({ synced_at: '2026-12-01T00:00:00.000Z', bucket: 'brain-files', prefix: badPrefix, file_count: 1 }),
+      );
+      await expect(runFilesCaptured(homeDir, ['mirror', dirBad])).rejects.toThrow(/Blocked: \.supabase marker prefix/);
+      await expect(runFilesCaptured(homeDir, ['redirect', dirBad])).rejects.toThrow(/Blocked: \.supabase marker prefix/);
+      expect(existsSync(file)).toBe(true);
+    }
+
+    // 2) Traversal storage_path and missing storage_path in .redirect.yaml fail closed (exit 1, breadcrumb preserved).
+    const dirRestoreBad = join(workDir, 'bad-restore');
+    mkdirSync(dirRestoreBad, { recursive: true });
+    const travPtr = join(dirRestoreBad, 'leak.pdf.redirect.yaml');
+    writeFileSync(
+      travPtr,
+      stringifyYaml({ target: 'supabase://brain-files/../other-bucket/secret.pdf', bucket: 'brain-files', storage_path: '../other-bucket/secret.pdf' }),
+    );
+    const emptyPtr = join(dirRestoreBad, 'empty.pdf.redirect.yaml');
+    writeFileSync(emptyPtr, stringifyYaml({ bucket: 'brain-files' }));
+
+    const badRestore = await runFilesCaptured(homeDir, ['restore', dirRestoreBad]);
+    expect(badRestore.exitCode).toBe(1);
+    expect(badRestore.stderr).toMatch(/invalid or unsafe storage_path/i);
+    expect(badRestore.stderr).toMatch(/has no storage_path/i);
+    expect(existsSync(join(dirRestoreBad, 'leak.pdf'))).toBe(false);
+    expect(existsSync(travPtr)).toBe(true);
+    expect(existsSync(emptyPtr)).toBe(true);
+  });
+
+  test('storage exclusive upload & Supabase boundary hardening: exists throws on 429/500, download blocks traversal, hashObject streams, exclusive refuses overwrite', async () => {
+    // LocalStorage.uploadFile({ exclusive: true }) refuses overwrite without touching existing bytes.
+    const local = new LocalStorage(storageDir);
+    const f1 = join(workDir, 'ex1.bin');
+    const f2 = join(workDir, 'ex2.bin');
+    const b1 = makeBytes(91, 1024);
+    const b2 = makeBytes(92, 1024);
+    writeFileSync(f1, b1);
+    writeFileSync(f2, b2);
+    await local.uploadFile('excl/item.bin', f1, undefined, sha256(b1), { exclusive: true });
+    await expect(
+      local.uploadFile('excl/item.bin', f2, undefined, sha256(b2), { exclusive: true }),
+    ).rejects.toBeInstanceOf(StorageAlreadyExistsError);
+    expect(sha256(readFileSync(join(storageDir, 'excl/item.bin')))).toBe(sha256(b1));
+
+    // SupabaseStorage hardening with stubbed fetch.
+    const supaCfg = {
+      backend: 'supabase' as const,
+      bucket: 'brain-files',
+      projectUrl: 'https://acme-example.supabase.co',
+      serviceRoleKey: 'sr-test-key',
+    };
+
+    // exists(): 200 -> true, 404/400 -> false, 429/500/401 -> throws (never false-negative!).
+    const statuses = [200, 404, 400, 429, 500, 401];
+    let idx = 0;
+    const supaExists = new SupabaseStorage(supaCfg, async () => new Response(null, { status: statuses[idx++]! }));
+    expect(await supaExists.exists('a/b.pdf')).toBe(true);
+    expect(await supaExists.exists('a/b.pdf')).toBe(false);
+    expect(await supaExists.exists('a/b.pdf')).toBe(false);
+    await expect(supaExists.exists('a/b.pdf')).rejects.toThrow('Supabase exists check failed: 429');
+    await expect(supaExists.exists('a/b.pdf')).rejects.toThrow('Supabase exists check failed: 500');
+    await expect(supaExists.exists('a/b.pdf')).rejects.toThrow('Supabase exists check failed: 401');
+
+    // download() and exists() refuse traversal paths before calling fetch.
+    let fetchCalled = false;
+    const supaGuard = new SupabaseStorage(supaCfg, async () => { fetchCalled = true; return new Response(null, { status: 200 }); });
+    await expect(supaGuard.download('../other-bucket/secret.pdf')).rejects.toThrow(/Path traversal blocked/);
+    await expect(supaGuard.exists('../other-bucket/secret.pdf')).rejects.toThrow(/Path traversal blocked/);
+    expect(fetchCalled).toBe(false);
+
+    // hashObject() streams ReadableStream chunks and computes exact { size, sha256 }.
+    const chunkA = makeBytes(93, 600);
+    const chunkB = makeBytes(94, 700);
+    const combined = Buffer.concat([chunkA, chunkB]);
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(chunkA);
+        controller.enqueue(chunkB);
+        controller.close();
+      },
+    });
+    const supaHash = new SupabaseStorage(supaCfg, async () => new Response(stream, { status: 200 }));
+    const digest = await supaHash.hashObject('folder/streamed.bin');
+    expect(digest).toEqual({ size: combined.length, sha256: sha256(combined) });
+
+    // uploadFile(..., { exclusive: true }) sends x-upsert: false and throws StorageAlreadyExistsError on 409.
+    let seenUpsert: string | undefined;
+    const supaExcl = new SupabaseStorage(supaCfg, async (_url, init) => {
+      seenUpsert = (init.headers as Record<string, string>)['x-upsert'];
+      return new Response(JSON.stringify({ statusCode: '409', error: 'Duplicate' }), { status: 409 });
+    });
+    await expect(
+      supaExcl.uploadFile('folder/item.bin', f1, 'application/octet-stream', sha256(b1), { exclusive: true }),
+    ).rejects.toBeInstanceOf(StorageAlreadyExistsError);
+    expect(seenUpsert).toBe('false');
   });
 
   test('restore verifies SHA-256 before writing or deleting breadcrumb: refuses wrong bytes and exits non-zero on mismatch', async () => {

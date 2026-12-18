@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { open } from 'fs/promises';
 import {
   abortStreamBody,
@@ -10,6 +11,7 @@ import {
   type StorageBackend,
   type StorageConfig,
   type StorageObjectMeta,
+  type UploadFileOptions,
 } from '../storage.ts';
 
 /** Size thresholds for upload method selection */
@@ -146,7 +148,9 @@ export class SupabaseStorage implements StorageBackend {
   }
 
   /** Upload from disk: TUS reads each chunk from the file, so memory is bounded by the chunk size (#7427). */
-  async uploadFile(path: string, filePath: string, mime?: string, sha256?: string): Promise<void> {
+  async uploadFile(path: string, filePath: string, mime?: string, sha256?: string, opts?: UploadFileOptions): Promise<void> {
+    const upsert = opts?.exclusive !== true;
+    this.assertSafePrimitivePath(path);
     const file = await open(filePath, 'r');
     const digest = new FileDigest(filePath, sha256);
     try {
@@ -154,7 +158,7 @@ export class SupabaseStorage implements StorageBackend {
       if (size < TUS_THRESHOLD) {
         const data = await digest.read(file, Buffer.allocUnsafe(size), size, 0);
         digest.assertMatches(size);
-        await this.uploadStandard(path, data, mime);
+        await this.uploadStandard(path, data, mime, upsert);
         return;
       }
       const chunk = Buffer.allocUnsafe(TUS_CHUNK_SIZE);
@@ -162,7 +166,7 @@ export class SupabaseStorage implements StorageBackend {
         const bytes = await digest.read(file, chunk, length, offset);
         if (offset + length === size) digest.assertMatches(size);
         return bytes;
-      }, mime);
+      }, mime, upsert);
     } finally {
       await file.close();
     }
@@ -180,6 +184,7 @@ export class SupabaseStorage implements StorageBackend {
 
   /** Standard single-request upload for files < 100 MB */
   private async uploadStandard(path: string, data: Buffer, mime?: string, upsert = true): Promise<void> {
+    this.assertSafePrimitivePath(path);
     const res = await this.fetchImpl(this.url(path), {
       method: 'POST',
       headers: {
@@ -311,11 +316,41 @@ export class SupabaseStorage implements StorageBackend {
   }
 
   async download(path: string): Promise<Buffer> {
+    this.assertSafePrimitivePath(path);
     const res = await this.fetchImpl(this.url(path), {
       headers: this.headers(),
     });
     if (!res.ok) throw new Error(`Supabase download failed: ${res.status}`);
     return Buffer.from(await res.arrayBuffer());
+  }
+
+  async hashObject(path: string): Promise<{ size: number; sha256: string }> {
+    this.assertSafePrimitivePath(path);
+    const res = await this.fetchImpl(this.url(path), {
+      headers: this.headers(),
+    });
+    if (!res.ok) throw new Error(`Supabase download failed: ${res.status}`);
+    const hash = createHash('sha256');
+    let size = 0;
+    if (res.body && typeof res.body.getReader === 'function') {
+      const reader = res.body.getReader();
+      try {
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          if (value && value.byteLength > 0) {
+            hash.update(value);
+            size += value.byteLength;
+          }
+        }
+      } finally {
+        reader.releaseLock();
+      }
+      return { size, sha256: hash.digest('hex') };
+    }
+    const bytes = Buffer.from(await res.arrayBuffer());
+    hash.update(bytes);
+    return { size: bytes.length, sha256: hash.digest('hex') };
   }
 
   async downloadBounded(path: string, maxBytes: number): Promise<Buffer> {
@@ -351,11 +386,14 @@ export class SupabaseStorage implements StorageBackend {
   }
 
   async exists(path: string): Promise<boolean> {
+    this.assertSafePrimitivePath(path);
     const res = await this.fetchImpl(this.url(path), {
       method: 'HEAD',
       headers: this.headers(),
     });
-    return res.ok;
+    if (res.ok) return true;
+    if (res.status === 404 || res.status === 400) return false;
+    throw new Error(`Supabase exists check failed: ${res.status}`);
   }
 
   async list(prefix: string): Promise<string[]> {
