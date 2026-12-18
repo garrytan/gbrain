@@ -339,7 +339,10 @@ async function readHistory(transport: GatewayTransport, budget: HistoryBudget, s
       const voiceFields = voice.status === 'ok'
         ? { voiceRef: voice.value.voiceRef, ...(voice.value.originatingEvent ? { originatingEvent: voice.value.originatingEvent } : {}) }
         : voice.status === 'conflict'
-          ? { voiceRefConflict: true as const }
+          ? {
+              voiceRefConflict: true as const,
+              ...(voice.conflictedVoiceRefs?.length ? { voiceRefConflictRefs: voice.conflictedVoiceRefs } : {}),
+            }
           : {};
       const nextMsg: TranscriptMessage = { role: m.role, timestamp, text, ...voiceFields };
       if (typeof id === 'string') {

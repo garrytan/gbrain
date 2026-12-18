@@ -33,6 +33,7 @@ export interface ArchivedTranscriptTurnRef {
   originating_event?: Partial<VoiceOriginatingEvent> | null;
   voice_ref?: string | null;
   voice_ref_conflict?: boolean;
+  voice_ref_conflict_refs?: readonly string[];
 }
 
 export interface VoiceRefExactMatch {
@@ -120,9 +121,18 @@ export function assessVoiceRefCoverage(input: {
     });
     if (turn.voice_ref_conflict === true || extracted.status === 'conflict') {
       if (turnKey) conflictedTurnKeys.add(turnKey);
-      if (typeof turn.voice_ref === 'string') conflictedArchivedRefs.add(turn.voice_ref);
+      if (isVoiceRef(turn.voice_ref)) conflictedArchivedRefs.add(turn.voice_ref);
+      for (const ref of turn.voice_ref_conflict_refs ?? []) {
+        if (isVoiceRef(ref)) conflictedArchivedRefs.add(ref);
+      }
+      if (extracted.status === 'conflict') {
+        for (const ref of extracted.conflictedVoiceRefs ?? []) conflictedArchivedRefs.add(ref);
+      }
       const fromOrigin = extractExplicitVoiceIdentity({ originating_event: turn.originating_event });
       if (fromOrigin.status === 'ok') conflictedArchivedRefs.add(fromOrigin.value.voiceRef);
+      else if (fromOrigin.status === 'conflict') {
+        for (const ref of fromOrigin.conflictedVoiceRefs ?? []) conflictedArchivedRefs.add(ref);
+      }
       continue;
     }
     if (extracted.status !== 'ok') continue;
@@ -166,8 +176,12 @@ export function assessVoiceRefCoverage(input: {
       refOriginalCounts.set(extracted.value.voiceRef, (refOriginalCounts.get(extracted.value.voiceRef) ?? 0) + 1);
     } else if (extracted.status === 'conflict') {
       if (isVoiceRef(orig.voice_ref)) conflictedOriginalRefs.add(orig.voice_ref);
+      for (const ref of extracted.conflictedVoiceRefs ?? []) conflictedOriginalRefs.add(ref);
       const fromOrigin = extractExplicitVoiceIdentity({ originating_event: orig.originating_event });
       if (fromOrigin.status === 'ok') conflictedOriginalRefs.add(fromOrigin.value.voiceRef);
+      else if (fromOrigin.status === 'conflict') {
+        for (const ref of fromOrigin.conflictedVoiceRefs ?? []) conflictedOriginalRefs.add(ref);
+      }
     }
     return { orig, extracted };
   });

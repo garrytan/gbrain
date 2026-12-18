@@ -385,18 +385,29 @@ function foldSameEventIdGroup(group: EpisodeObservation[], gaps: Record<string, 
     if (values.size > 1) conflictFields.push(key);
   }
   conflictFields.sort(compareCodeUnit);
-  if (conflictFields.length === 1 && conflictFields[0] === 'voice_ref') {
+  if (
+    conflictFields.length === 1 &&
+    conflictFields[0] === 'voice_ref' &&
+    distinct.every((d) => !d.unknown_fields.includes('voice_ref'))
+  ) {
     const definedVoiceRefs = new Set(
       distinct.map((d) => d.voice_ref).filter((v): v is string => typeof v === 'string' && v.length > 0),
     );
     if (definedVoiceRefs.size === 1) {
-      const withVoice = distinct.find((d) => typeof d.voice_ref === 'string' && d.voice_ref.length > 0) ?? distinct[0]!;
+      const [singleVoiceRef] = definedVoiceRefs;
+      const anchor = distinct[0]!;
       const mergedOrigins = Array.from(
         new Set(distinct.flatMap((d) => d.reconciled_origins ?? [d.origin])),
       ).sort(compareCodeUnit) as EpisodeOrigin[];
-      withVoice.reconciled_origins = mergedOrigins;
-      withVoice.provisional_superseded = provisionalSuperseded;
-      return [withVoice];
+      const earliestAvailable = distinct
+        .map((d) => d.first_available_at)
+        .filter((v): v is string => typeof v === 'string' && v.length > 0)
+        .sort(compareCodeUnit)[0];
+      anchor.voice_ref = singleVoiceRef;
+      if (earliestAvailable) anchor.first_available_at = earliestAvailable;
+      anchor.reconciled_origins = mergedOrigins;
+      anchor.provisional_superseded = provisionalSuperseded;
+      return [anchor];
     }
   }
   addGap(gaps, 'observation_conflict');

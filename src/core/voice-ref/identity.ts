@@ -34,7 +34,7 @@ export type VoiceIdentityExtraction =
   | { status: 'absent' }
   | { status: 'partial'; presentFields: VoiceIdentityField[] }
   | { status: 'invalid'; reason: string }
-  | { status: 'conflict'; reason: string }
+  | { status: 'conflict'; reason: string; conflictedVoiceRefs?: string[] }
   | { status: 'ok'; value: ExtractedVoiceIdentity };
 
 export function isVoiceRef(value: unknown): value is string {
@@ -69,7 +69,7 @@ type AliasIdResolution =
   | { state: 'absent' }
   | { state: 'ok'; value: string }
   | { state: 'invalid' }
-  | { state: 'conflict' };
+  | { state: 'conflict'; values: [string, string] };
 
 function resolveOpaqueAliasPair(snake: unknown, camel: unknown): AliasIdResolution {
   const hasSnake = snake !== undefined && snake !== null;
@@ -81,7 +81,9 @@ function resolveOpaqueAliasPair(snake: unknown, camel: unknown): AliasIdResoluti
 
   if (hasSnake && parsedSnake === null) return { state: 'invalid' };
   if (hasCamel && parsedCamel === null) return { state: 'invalid' };
-  if (hasSnake && hasCamel && parsedSnake !== parsedCamel) return { state: 'conflict' };
+  if (hasSnake && hasCamel && parsedSnake !== parsedCamel) {
+    return { state: 'conflict', values: [parsedSnake!, parsedCamel!] };
+  }
 
   return { state: 'ok', value: (parsedSnake ?? parsedCamel)! };
 }
@@ -89,7 +91,7 @@ function resolveOpaqueAliasPair(snake: unknown, camel: unknown): AliasIdResoluti
 type DetailedOriginParse =
   | { status: 'ok'; value: VoiceOriginatingEvent }
   | { status: 'partial'; presentFields: VoiceIdentityField[] }
-  | { status: 'conflict'; reason: string }
+  | { status: 'conflict'; reason: string; conflictedVoiceRefs?: string[] }
   | { status: 'invalid'; reason: string };
 
 function parseOriginatingEventDetailed(raw: unknown): DetailedOriginParse {
@@ -103,7 +105,30 @@ function parseOriginatingEventDetailed(raw: unknown): DetailedOriginParse {
   const msg = resolveOpaqueAliasPair(rec.message_id, rec.messageId);
 
   if (chat.state === 'conflict' || topic.state === 'conflict' || msg.state === 'conflict') {
-    return { status: 'conflict', reason: 'conflicting_originating_event_aliases' };
+    const candidateRefs = new Set<string>();
+    if (
+      channel !== null &&
+      chat.state !== 'invalid' && chat.state !== 'absent' &&
+      msg.state !== 'invalid' && msg.state !== 'absent' &&
+      topic.state !== 'invalid'
+    ) {
+      const chatVals = chat.state === 'conflict' ? chat.values : [chat.value];
+      const topicVals: Array<string | undefined> = topic.state === 'conflict' ? topic.values : topic.state === 'ok' ? [topic.value] : [undefined];
+      const msgVals = msg.state === 'conflict' ? msg.values : [msg.value];
+      for (const c of chatVals) {
+        for (const t of topicVals) {
+          for (const m of msgVals) {
+            candidateRefs.add(makeVoiceRef(t !== undefined ? { channel, chat_id: c, topic_id: t, message_id: m } : { channel, chat_id: c, message_id: m }));
+          }
+        }
+      }
+    }
+    const sorted = [...candidateRefs].sort();
+    return {
+      status: 'conflict',
+      reason: 'conflicting_originating_event_aliases',
+      ...(sorted.length > 0 ? { conflictedVoiceRefs: sorted } : {}),
+    };
   }
   if ((hasChannel && channel === null) || chat.state === 'invalid' || topic.state === 'invalid' || msg.state === 'invalid') {
     return { status: 'invalid', reason: 'invalid_originating_event' };
@@ -184,6 +209,7 @@ function readCandidateVoiceRefs(source: Record<string, unknown>): unknown[] {
 export function extractExplicitVoiceIdentity(...sources: Array<Record<string, unknown> | null | undefined>): VoiceIdentityExtraction {
   const origins: VoiceOriginatingEvent[] = [];
   const rawRefs: string[] = [];
+  const conflictRefs = new Set<string>();
   let sawPartialFields: VoiceIdentityField[] | null = null;
   let sawInvalid: string | null = null;
   let sawConflict: string | null = null;
@@ -200,6 +226,7 @@ export function extractExplicitVoiceIdentity(...sources: Array<Record<string, un
           origins.push(detailed.value);
         } else if (detailed.status === 'conflict') {
           sawConflict = detailed.reason;
+          for (const ref of detailed.conflictedVoiceRefs ?? []) conflictRefs.add(ref);
         } else if (detailed.status === 'partial') {
           sawPartialFields = detailed.presentFields;
         } else {
@@ -217,20 +244,33 @@ export function extractExplicitVoiceIdentity(...sources: Array<Record<string, un
     }
   }
 
-  if (sawConflict) {
-    return { status: 'conflict', reason: sawConflict };
-  }
-
-  const derivedRefs = new Set<string>();
+  const derivedRefs = new Set<string>(conflictRefs);
   for (const origin of origins) derivedRefs.add(makeVoiceRef(origin));
   for (const ref of rawRefs) derivedRefs.add(ref);
+  const sortedRefs = [...derivedRefs].sort();
+
+  if (sawConflict) {
+    return {
+      status: 'conflict',
+      reason: sawConflict,
+      ...(sortedRefs.length > 0 ? { conflictedVoiceRefs: sortedRefs } : {}),
+    };
+  }
 
   if (derivedRefs.size > 1) {
-    return { status: 'conflict', reason: 'conflicting_voice_identity' };
+    return {
+      status: 'conflict',
+      reason: 'conflicting_voice_identity',
+      conflictedVoiceRefs: sortedRefs,
+    };
   }
   if (derivedRefs.size === 1) {
     if (sawInvalid || sawPartialFields) {
-      return { status: 'conflict', reason: sawInvalid ?? 'partial_alongside_voice_ref' };
+      return {
+        status: 'conflict',
+        reason: sawInvalid ?? 'partial_alongside_voice_ref',
+        conflictedVoiceRefs: sortedRefs,
+      };
     }
     const [voiceRef] = derivedRefs;
     const primaryOrigin = origins[0];

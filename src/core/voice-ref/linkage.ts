@@ -45,8 +45,8 @@ export interface VoiceRefLinkInput {
 export interface VoiceRefLinkConflict {
   voice_ref: string;
   turn_id: string;
-  existing_voice_ref: string;
-  reason: 'turn_claimed_by_other_voice_ref' | 'ambiguous_voice_ref_in_batch';
+  existing_voice_ref?: string;
+  reason: 'turn_claimed_by_other_voice_ref' | 'ambiguous_voice_ref_in_batch' | 'target_page_missing_or_deleted';
 }
 
 export interface MergeVoiceRefResult {
@@ -349,12 +349,22 @@ export async function upsertPageVoiceRefLinks(
   ): Promise<MergeVoiceRefResult> => {
     const liveSlugs = await findLivePageSlugs(tx, opts.sourceId, [opts.slug], lockForUpdate);
     if (!liveSlugs.has(opts.slug)) {
+      const missingConflicts: VoiceRefLinkConflict[] = [];
+      for (const link of opts.links) {
+        if (isVoiceRef(link.voice_ref) && typeof link.turn_id === 'string' && VOICE_TURN_ID_RE.test(link.turn_id)) {
+          missingConflicts.push({
+            voice_ref: link.voice_ref,
+            turn_id: link.turn_id,
+            reason: 'target_page_missing_or_deleted',
+          });
+        }
+      }
       return {
         payload: { schema_version: 'voice-ref/v1', links: [] },
         created: 0,
         updated: 0,
         unchanged: 0,
-        conflicts: [],
+        conflicts: missingConflicts,
       };
     }
     const existingRows = await tx.getRawData(opts.slug, VOICE_REF_RAW_SOURCE, { sourceId: opts.sourceId });
@@ -628,6 +638,7 @@ export interface DayVoiceMessageInput {
   role: 'user' | 'assistant';
   voiceRef?: string;
   voiceRefConflict?: boolean;
+  voiceRefConflictRefs?: readonly string[];
   originatingEvent?: VoiceOriginatingEvent;
 }
 
@@ -648,6 +659,9 @@ export function collectDayVoiceLinks<T extends DayVoiceMessageInput>(
       const prev = byTurn.get(turnId);
       if (prev) conflictedRefs.add(prev.voice_ref);
       if (msg.voiceRef) conflictedRefs.add(msg.voiceRef);
+      for (const ref of msg.voiceRefConflictRefs ?? []) {
+        if (isVoiceRef(ref)) conflictedRefs.add(ref);
+      }
       byTurn.delete(turnId);
       continue;
     }

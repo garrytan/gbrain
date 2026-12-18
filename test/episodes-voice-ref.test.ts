@@ -1543,5 +1543,211 @@ describe('voice_ref identity, zero-inference 4-bucket reconciliation, and episod
         rmSync(homeDir, { recursive: true, force: true });
       }
     });
+
+    test('upstream voiceRefConflictRefs poisons sibling turns/originals across mergeScanEntries, loadSession, alias conflicts, foldSameEventIdGroup, and backfill contention', async () => {
+      const originA = { channel: 'telegram', chat_id: 'chat-r3', message_id: 'msg-r3-a' };
+      const originB = { channel: 'telegram', chat_id: 'chat-r3', message_id: 'msg-r3-b' };
+      const refA = makeVoiceRef(originA)!;
+      const refB = makeVoiceRef(originB)!;
+
+      // (1) extractExplicitVoiceIdentity exposes conflictedVoiceRefs for both cross-field and alias-pair conflicts.
+      const crossExt = extractExplicitVoiceIdentity({ originatingEvent: originA, voice_ref: refB });
+      expect(crossExt.status).toBe('conflict');
+      if (crossExt.status === 'conflict') {
+        expect(crossExt.conflictedVoiceRefs).toEqual([refA, refB].sort());
+      }
+      const aliasExt = extractExplicitVoiceIdentity({
+        originatingEvent: { channel: 'telegram', chat_id: 'chat-r3', message_id: 'msg-r3-a', messageId: 'msg-r3-b' },
+      });
+      expect(aliasExt.status).toBe('conflict');
+      if (aliasExt.status === 'conflict') {
+        expect(aliasExt.conflictedVoiceRefs).toEqual([refA, refB].sort());
+      }
+
+      // (2) Gateway+file mergeScanEntries conflict on Turn 1 (refA vs refB) poisons Turn 2 carrying refA on the same day!
+      const homeDir = mkdtempSync(join(tmpdir(), 'gb-voice-r3-home-'));
+      const rotDir = mkdtempSync(join(tmpdir(), 'gb-voice-r3-rot-'));
+      try {
+        await engine.executeRaw(`INSERT INTO sources (id, name) VALUES ('personal-voice', 'Personal') ON CONFLICT DO NOTHING`);
+        await withEnv({ GBRAIN_HOME: homeDir }, async () => {
+          const ck = ['openclaw', 'sess-r3-merge'].join(':');
+          await runTranscriptArchive(engine, {
+            mode: 'run',
+            sourceId: 'personal-voice',
+            now: new Date('2026-06-10T12:00:00Z'),
+            readers: [
+              {
+                harness: 'openclaw',
+                name: 'r3-gw-file-poison',
+                async *scan() {
+                  yield {
+                    harness: 'openclaw',
+                    via: 'gateway',
+                    sessionId: 'sess-r3-merge',
+                    conversationKey: ck,
+                    days: ['2026-06-09'],
+                    newest: '2026-06-09T10:05:00Z',
+                    async load() {
+                      return {
+                        harness: 'openclaw',
+                        sessionId: 'sess-r3-merge',
+                        conversationKey: ck,
+                        channel: { chatType: 'direct' as const, verified: true },
+                        session: {
+                          meta: { harness: 'openclaw', sessionId: 'sess-r3-merge', startedAt: '2026-06-09T10:00:00Z' },
+                          messages: [
+                            { role: 'user', timestamp: '2026-06-09T10:00:00Z', text: 'turn 1 merged conflict', voiceRef: refA, originatingEvent: originA },
+                            { role: 'user', timestamp: '2026-06-09T10:05:00Z', text: 'turn 2 sibling claiming refA', voiceRef: refA, originatingEvent: originA },
+                          ],
+                        },
+                      };
+                    },
+                  };
+                  yield {
+                    harness: 'openclaw',
+                    via: 'file',
+                    sessionId: 'sess-r3-merge',
+                    conversationKey: ck,
+                    days: ['2026-06-09'],
+                    newest: '2026-06-09T10:05:00Z',
+                    async load() {
+                      return {
+                        harness: 'openclaw',
+                        sessionId: 'sess-r3-merge',
+                        conversationKey: ck,
+                        channel: { chatType: 'direct' as const, verified: true },
+                        session: {
+                          meta: { harness: 'openclaw', sessionId: 'sess-r3-merge', startedAt: '2026-06-09T10:00:00Z' },
+                          messages: [
+                            { role: 'user', timestamp: '2026-06-09T10:00:00Z', text: 'turn 1 merged conflict', voiceRef: refB, originatingEvent: originB },
+                            { role: 'user', timestamp: '2026-06-09T10:05:00Z', text: 'turn 2 sibling claiming refA', voiceRef: refA, originatingEvent: originA },
+                          ],
+                        },
+                      };
+                    },
+                  };
+                },
+              },
+            ],
+          });
+          expect((await lookupVoiceRefOnSource(engine, { sourceId: 'personal-voice', voiceRef: refA })).status).toBe('unmatched');
+          expect((await lookupVoiceRefOnSource(engine, { sourceId: 'personal-voice', voiceRef: refB })).status).toBe('unmatched');
+        });
+
+        // (3) Multi-file loadSession conflict propagates voiceRefConflictRefs onto the deduplicated message.
+        writeFileSync(join(rotDir, 'sess-r3-rot.jsonl'), [
+          JSON.stringify({ type: 'session', id: 'sess-r3-rot', timestamp: '2026-06-09T11:00:00Z' }),
+          JSON.stringify({ type: 'message', timestamp: '2026-06-09T11:00:00Z', message: { role: 'user', timestamp: '2026-06-09T11:00:00Z', content: 'rot turn 1', originatingEvent: originA } }),
+        ].join('\n') + '\n');
+        writeFileSync(join(rotDir, 'sess-r3-rot.jsonl.reset.2026-06-09T11-05-00Z'), [
+          JSON.stringify({ type: 'session', id: 'sess-r3-rot', timestamp: '2026-06-09T11:00:00Z' }),
+          JSON.stringify({ type: 'message', timestamp: '2026-06-09T11:00:00Z', message: { role: 'user', timestamp: '2026-06-09T11:00:00Z', content: 'rot turn 1', originatingEvent: originB } }),
+        ].join('\n') + '\n');
+        const rotEntries = [];
+        for await (const e of fileReader({ format: 'openclaw', root: rotDir, extension: '.jsonl' }).scan!({ dayOf: (ts) => ts.slice(0, 10) })) {
+          rotEntries.push(e);
+        }
+        const rotLoaded = await rotEntries[0]!.load();
+        expect(rotLoaded!.session.messages[0]!.voiceRefConflict).toBe(true);
+        expect(rotLoaded!.session.messages[0]!.voiceRefConflictRefs).toEqual([refA, refB].sort());
+
+        // (4) assessVoiceRefCoverage poisons sibling turn/original via voice_ref_conflict_refs AND alias-conflicted originating_event.
+        const t1 = archiveMessageId({ role: 'user', timestamp: '2026-06-09T12:00:00Z', text: 't1' });
+        const t2 = archiveMessageId({ role: 'user', timestamp: '2026-06-09T12:01:00Z', text: 't2' });
+        const covUpstream = assessVoiceRefCoverage({
+          originals: [{ original_id: 'orig-up-a', voice_ref: refA }],
+          archivedTurns: [
+            { slug: 'conversations/up-1', turn_id: t1, voice_ref_conflict: true, voice_ref_conflict_refs: [refA, refB] },
+            { slug: 'conversations/up-2', turn_id: t2, voice_ref: refA },
+          ],
+        });
+        expect(covUpstream.counts.exact_unique_association).toBe(0);
+        expect(covUpstream.counts.ambiguous_association).toBe(1);
+
+        const covAlias = assessVoiceRefCoverage({
+          originals: [
+            { original_id: 'orig-alias-bad', originating_event: { channel: 'telegram', chat_id: 'chat-r3', message_id: 'msg-r3-a', messageId: 'msg-r3-b' } as unknown as { channel: string; chat_id: string; message_id: string } },
+            { original_id: 'orig-alias-sib', voice_ref: refA },
+          ],
+          archivedTurns: [{ slug: 'conversations/alias-1', turn_id: t2, voice_ref: refA }],
+        });
+        expect(covAlias.counts.exact_unique_association).toBe(0);
+        expect(covAlias.counts.ambiguous_association).toBe(2);
+
+        // (5) foldSameEventIdGroup refuses to fold when unknown_fields includes 'voice_ref', and preserves distinct[0] metadata on clean pre-upgrade fold.
+        const foldBase: Omit<EpisodeObservation, 'event_id' | 'voice_ref'> = {
+          ...makeBaseEvent(),
+          origin: 'openclaw-gateway',
+          producer: 'prod-fold-early',
+          principal: 'prin-fold',
+          verifier: false,
+          input_id: 'in-fold-1',
+          first_available_at: '2026-06-09T10:00:01Z',
+          redacted: false,
+        };
+        const craftedConflict = projectEpisodes(
+          [
+            { ...foldBase, event_id: 'ev-fold-bad', unknown_fields: ['voice_ref'] },
+            { ...foldBase, event_id: 'ev-fold-bad', voice_ref: refA, unknown_fields: ['voice_ref'] },
+          ],
+          { view: 'timeline', source_id: 'ep-voice', project: 'proj-alpha', format: 'full' },
+          '2026-06-09T12:00:00Z',
+        );
+        expect(craftedConflict.items).toHaveLength(2);
+        expect(craftedConflict.items.every((i) => i.conflict === true)).toBe(true);
+
+        const cleanFold = projectEpisodes(
+          [
+            { ...foldBase, event_id: 'ev-fold-ok', first_available_at: '2026-06-09T10:00:01Z', producer: 'prod-fold-early' },
+            { ...foldBase, event_id: 'ev-fold-ok', first_available_at: '2026-06-09T10:05:00Z', producer: 'prod-fold-late', voice_ref: refA },
+          ],
+          { view: 'timeline', source_id: 'ep-voice', project: 'proj-alpha', format: 'full' },
+          '2026-06-09T12:00:00Z',
+        );
+        expect(cleanFold.items).toHaveLength(1);
+        expect(cleanFold.items[0]!.voice_ref).toBe(refA);
+        expect(cleanFold.items[0]!.producer).toBe('prod-fold-early');
+        expect(cleanFold.items[0]!.first_available_at).toBe('2026-06-09T10:00:01Z');
+
+        // (6) backfillVoiceRefLinks cross-page conflict + upsertPageVoiceRefLinks missing target conflict + lock contention.
+        await engine.putPage('conversations/r3-page-a', { title: 'Page A', type: 'transcript', compiled_truth: 'a' }, { sourceId: 'personal-voice' });
+        await engine.putPage('conversations/r3-page-b', { title: 'Page B', type: 'transcript', compiled_truth: 'b' }, { sourceId: 'personal-voice' });
+        const refCross = makeVoiceRef({ channel: 'telegram', chat_id: 'chat-r3', message_id: 'msg-r3-cross' })!;
+        await upsertPageVoiceRefLinks(engine, {
+          sourceId: 'personal-voice',
+          slug: 'conversations/r3-page-a',
+          links: [{ voice_ref: refCross, turn_id: t1 }],
+        });
+        const bfCross = await backfillVoiceRefLinks(engine, {
+          sourceId: 'personal-voice',
+          originals: [{ original_id: 'orig-cross', voice_ref: refCross }],
+          archivedTurns: [{ slug: 'conversations/r3-page-b', turn_id: t2, voice_ref: refCross }],
+        });
+        expect(bfCross.created).toBe(0);
+        expect(bfCross.conflicts.some((c) => c.reason === 'voice_ref_already_linked_to_other_page')).toBe(true);
+
+        const missingUpsert = await upsertPageVoiceRefLinks(engine, {
+          sourceId: 'personal-voice',
+          slug: 'conversations/r3-does-not-exist',
+          links: [{ voice_ref: refCross, turn_id: t2 }],
+        });
+        expect(missingUpsert.created).toBe(0);
+        expect(missingUpsert.conflicts).toEqual([{ voice_ref: refCross, turn_id: t2, reason: 'target_page_missing_or_deleted' }]);
+
+        const { withRefreshingLock } = await import('../src/core/db-lock.ts');
+        await withRefreshingLock(engine, 'transcripts-archive:personal-voice', async () => {
+          await expect(
+            backfillVoiceRefLinks(engine, {
+              sourceId: 'personal-voice',
+              originals: [],
+              archivedTurns: [],
+            }),
+          ).rejects.toThrow();
+        });
+      } finally {
+        rmSync(homeDir, { recursive: true, force: true });
+        rmSync(rotDir, { recursive: true, force: true });
+      }
+    });
   });
 });
