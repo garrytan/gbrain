@@ -367,7 +367,15 @@ export function rowToAskRecord(row: Record<string, unknown>, nowMs?: number): Re
   let leaseHolder = row.lease_holder == null ? null : String(row.lease_holder);
   let leaseGrantId = row.lease_grant_id == null ? null : String(row.lease_grant_id);
   let leaseExpiresAtMs = row.lease_expires_at_ms == null ? null : Number(row.lease_expires_at_ms);
-  if (nowMs !== undefined && (status === 'queued' || status === 'leased') && deadlineMs <= nowMs) {
+  const failCount = Number(row.fail_count);
+  const maxFailCount = Number(row.max_fail_count);
+  const isPoisonPillExpired =
+    nowMs !== undefined &&
+    status === 'leased' &&
+    leaseExpiresAtMs !== null &&
+    leaseExpiresAtMs <= nowMs &&
+    failCount + 1 >= maxFailCount;
+  if (nowMs !== undefined && (((status === 'queued' || status === 'leased') && deadlineMs <= nowMs) || isPoisonPillExpired)) {
     status = 'expired';
     leaseHolder = null;
     leaseGrantId = null;

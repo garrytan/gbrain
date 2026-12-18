@@ -1240,6 +1240,131 @@ describe('RelayStore Ask FSM, P10 invariants, Thread CAS, and Handoff state-mach
     });
     expect(revokePreserveDirectOk.ok).toBe(true);
 
+    // 7k. Cross-namespace admin/handoff/complete and admin/handoff/revoke do not deactivate active handoff in ns
+    const crossNsDeactivateIgnored = await runV('v-xns-deact', s => {
+      emitReads(s);
+      s.record({ namespace_id: ns, agent_id: 'w-c', worker_id: 'w-c', sender_agent_id: 'w-c', recipient_agent_id: 'w-a', grant_id: 'gc', token_sha256: 'a'.repeat(64), tool: 'relay/ask', outcome: 'allow', code: 'OK', latency_ms: 1, peer_exchange_id: 'ex-1', thread_id: 'th-1', run_id: 'run-v', assignment_id: 'asgn-c' });
+      s.record({ namespace_id: ns, agent_id: 'w-a', worker_id: 'w-b', sender_agent_id: 'w-a', recipient_agent_id: 'w-b', grant_id: 'admin', token_sha256: '0'.repeat(64), tool: 'admin/handoff/create', outcome: 'allow', code: 'OK', latency_ms: 1, peer_exchange_id: 'ho-xns', thread_id: 'th-1', run_id: 'run-v' });
+      s.record({ namespace_id: nsOther, agent_id: 'admin', worker_id: 'w-b', sender_agent_id: 'w-a', recipient_agent_id: 'w-b', grant_id: 'admin', token_sha256: '0'.repeat(64), tool: 'admin/handoff/complete', outcome: 'allow', code: 'OK', latency_ms: 1, peer_exchange_id: 'ho-xns', thread_id: 'th-1', run_id: 'run-v' });
+      s.record({ namespace_id: nsOther, agent_id: 'admin', worker_id: 'w-b', sender_agent_id: 'w-a', recipient_agent_id: 'w-b', grant_id: 'admin', token_sha256: '0'.repeat(64), tool: 'admin/handoff/revoke', outcome: 'allow', code: 'OK', latency_ms: 1, peer_exchange_id: 'ho-xns', thread_id: 'th-1', run_id: 'run-v' });
+      s.record({ namespace_id: ns, agent_id: 'w-x', worker_id: 'w-d', sender_agent_id: 'w-x', recipient_agent_id: 'w-d', grant_id: 'admin', token_sha256: '0'.repeat(64), tool: 'admin/handoff/create', outcome: 'allow', code: 'OK', latency_ms: 1, peer_exchange_id: 'ho-xns-sup', thread_id: 'th-1', run_id: 'run-v' });
+      s.record({ namespace_id: ns, agent_id: 'w-d', worker_id: 'w-d', sender_agent_id: 'w-c', recipient_agent_id: 'w-d', grant_id: 'gd', token_sha256: 'b'.repeat(64), tool: 'relay/reply', outcome: 'allow', code: 'OK', latency_ms: 1, peer_exchange_id: 'ex-1', thread_id: 'th-1', run_id: 'run-v', assignment_id: 'asgn-d' });
+    });
+    expect(crossNsDeactivateIgnored.ok).toBe(true);
+
+    // 7l. NaN / negative required_distinct_sources fails closed
+    const nanSources = await runV('v-nan-src', s => {
+      emitReads(s);
+      s.record({ namespace_id: ns, agent_id: 'w-c', worker_id: 'w-c', sender_agent_id: 'w-c', recipient_agent_id: 'w-d', grant_id: 'gc', token_sha256: 'a'.repeat(64), tool: 'relay/ask', outcome: 'allow', code: 'OK', latency_ms: 1, peer_exchange_id: 'ex-1', thread_id: 'th-1', run_id: 'run-v', assignment_id: 'asgn-c' });
+      s.record({ namespace_id: ns, agent_id: 'w-d', worker_id: 'w-d', sender_agent_id: 'w-c', recipient_agent_id: 'w-d', grant_id: 'gd', token_sha256: 'b'.repeat(64), tool: 'relay/reply', outcome: 'allow', code: 'OK', latency_ms: 1, peer_exchange_id: 'ex-1', thread_id: 'th-1', run_id: 'run-v', assignment_id: 'asgn-d' });
+    }, 0, Number.NaN);
+    expect(nanSources.ok).toBe(false);
+    expect(nanSources.reasons).toContain('insufficient_distinct_sources');
+
+    await auditSink.close();
+  });
+
+  test('Step 11 fixes: replyAsk cross-run audit/oracle isolation, handoff TTL expiry audit sync, poison-pill read projection, and non-finite quota guards', async () => {
+    const dir = makeTmpDir();
+    let clockMs = 1_767_000_000_000;
+    const dbPath = join(dir, 'step11-fixes.sqlite');
+    const auditDbPath = join(dir, 'step11-audit.sqlite');
+    const hmacSecret = 'step11-hmac-secret-0123456789abcd';
+    const auditSink = createRelayAuditSink({
+      writer: createSqliteAuditWriter(auditDbPath),
+      maxBatchSize: 1,
+      flushIntervalMs: 5,
+      hmacSecret,
+    });
+    // Non-finite quota/payload options fall back safely to defaults (never disable caps)
+    const store = trackStore(createRelayStore({
+      dbPath,
+      auditSink,
+      now: () => clockMs,
+      quotas: { maxPerPrincipal: Number.NaN, maxPerNamespace: Number.POSITIVE_INFINITY, maxGlobal: Number.NaN },
+      maxPayloadBytes: Number.NaN,
+      maxFailCount: 1,
+      defaultLeaseMs: 4_000,
+    }));
+    const ns = generateOpaqueId128();
+    const gC = store.issueGrant({ namespace_id: ns, agent_id: 'w-c', worker_id: 'w-c', run_id: 'run-exp', assignment_id: 'asgn-c', allowed_source_ids: ['src-c'] });
+    const gA = store.issueGrant({ namespace_id: ns, agent_id: 'w-a', worker_id: 'w-a', run_id: 'run-exp', assignment_id: 'asgn-a', allowed_source_ids: ['src-a'] });
+    const gB = store.issueGrant({ namespace_id: ns, agent_id: 'w-b', worker_id: 'w-b', run_id: 'run-exp', assignment_id: 'asgn-b', allowed_source_ids: ['src-b'] });
+    const gD = store.issueGrant({ namespace_id: ns, agent_id: 'w-d', worker_id: 'w-d', run_id: 'run-exp', assignment_id: 'asgn-d', allowed_source_ids: ['src-d'] });
+    const gForeign = store.issueGrant({ namespace_id: ns, agent_id: 'w-c', worker_id: 'w-c', run_id: 'run-other', assignment_id: 'asgn-other', allowed_source_ids: ['src-c'] });
+
+    // 1. replyAsk cross-run & grant-less SELF_PEER_FORBIDDEN oracle/audit-injection blocked with DENIED
+    const ask = store.createAsk({
+      namespace_id: ns, thread_id: 'th-exp-sync', logical_task_id: 'lt-exp-sync', step_id: 's1',
+      sender_agent_id: 'w-c', recipient_agent_id: 'w-a', sender_grant_id: gC.grant.grant_id,
+      question: 'Need handoff then expiry sync', deadline_ms: clockMs + 60_000, ttl_ms: 120_000,
+    });
+    expectRelayError(() => store.replyAsk({
+      namespace_id: ns, ask_id: ask.ask.ask_id, responder_agent_id: 'w-c',
+      expected_epoch: ask.ask.epoch, status: 'answered', text: 'unbound self-peer probe',
+    }), 'DENIED');
+    expectRelayError(() => store.replyAsk({
+      namespace_id: ns, ask_id: ask.ask.ask_id, responder_agent_id: 'w-c',
+      responder_grant_id: gForeign.grant.grant_id, expected_epoch: ask.ask.epoch, status: 'answered', text: 'cross-run self-peer probe',
+    }), 'DENIED');
+    await auditSink.flush();
+    expect(readSqliteAuditRecords(auditDbPath, { runId: 'run-exp' }).filter(r => r.code === 'SELF_PEER_FORBIDDEN').length).toBe(0);
+    expect(readSqliteAuditRecords(auditDbPath, { runId: 'run-other' }).filter(r => r.tool === 'relay/reply' || r.code === 'SELF_PEER_FORBIDDEN').length).toBe(0);
+
+    // 2. Handoff TTL expiry emits admin/handoff/expire before admin/handoff/create so verifier stays synced with SQLite
+    auditSink.record({ namespace_id: ns, agent_id: 'w-c', worker_id: 'w-c', grant_id: gC.grant.grant_id, token_sha256: 'a'.repeat(64), tool: 'get_page', outcome: 'allow', code: 'OK', latency_ms: 1, run_id: 'run-exp', assignment_id: 'asgn-c', gbrain_source_id: 'src-c' });
+    auditSink.record({ namespace_id: ns, agent_id: 'w-b', worker_id: 'w-b', grant_id: gB.grant.grant_id, token_sha256: 'b'.repeat(64), tool: 'get_page', outcome: 'allow', code: 'OK', latency_ms: 1, run_id: 'run-exp', assignment_id: 'asgn-b', gbrain_source_id: 'src-b' });
+    store.createHandoff({
+      namespace_id: ns, thread_id: 'th-exp-sync', logical_task_id: 'lt-exp-sync',
+      sender_agent_id: 'w-a', recipient_agent_id: 'w-b', to_grant_id: gB.grant.grant_id, run_id: 'run-exp', ttl_ms: 5_000,
+    });
+    clockMs += 6_000;
+    // H1 expired; H2(w-x -> w-d) does NOT supersede H1 in SQLite and emits admin/handoff/expire before admin/handoff/create
+    store.createHandoff({
+      namespace_id: ns, thread_id: 'th-exp-sync', logical_task_id: 'lt-exp-sync',
+      sender_agent_id: 'w-x', recipient_agent_id: 'w-d', to_grant_id: gD.grant.grant_id, run_id: 'run-exp', ttl_ms: 60_000,
+    });
+    const leasedByB = store.leaseAsk({ namespace_id: ns, recipient_agent_id: 'w-b', recipient_grant_id: gB.grant.grant_id, thread_id: 'th-exp-sync' })!;
+    expect(leasedByB.ask_id).toBe(ask.ask.ask_id);
+    store.replyAsk({
+      namespace_id: ns, ask_id: leasedByB.ask_id, responder_agent_id: 'w-b',
+      responder_grant_id: gB.grant.grant_id, expected_epoch: leasedByB.epoch, status: 'answered', text: 'Answered by B after H1 TTL',
+    });
+    await auditSink.flush();
+    const persisted = readSqliteAuditRecords(auditDbPath, { runId: 'run-exp' });
+    expect(persisted.some(r => r.tool === 'admin/handoff/expire')).toBe(true);
+    const verdict = verifyLevel1Participation({
+      run_id: 'run-exp',
+      expected_workers: [
+        { worker_id: 'w-c', assignment_id: 'asgn-c' },
+        { worker_id: 'w-b', assignment_id: 'asgn-b' },
+      ],
+      required_distinct_sources: 2,
+      audit_records: persisted,
+      dropped_for_run: 0,
+      hmac_secret: hmacSecret,
+    });
+    expect(verdict.ok).toBe(true);
+
+    // 3. Poison-pill read projection in getAsk & listAsks before reclaimExpired runs
+    const ppAsk = store.createAsk({
+      namespace_id: ns, thread_id: 'th-pp-read', logical_task_id: 'lt-pp-read', step_id: 'pp-1',
+      sender_agent_id: 'w-c', recipient_agent_id: 'w-b', sender_grant_id: gC.grant.grant_id,
+      question: 'poison read projection', deadline_ms: clockMs + 60_000, ttl_ms: 120_000, max_fail_count: 1,
+    });
+    store.leaseAsk({ namespace_id: ns, recipient_agent_id: 'w-b', recipient_grant_id: gB.grant.grant_id, thread_id: 'th-pp-read', lease_ms: 4_000 });
+    clockMs += 5_000;
+    expect(store.getAsk(ppAsk.ask.ask_id, ns)?.status).toBe('expired');
+    expect(store.listAsks({ namespace_id: ns, thread_id: 'th-pp-read', status: 'leased' })).toEqual([]);
+    expect(store.listAsks({ namespace_id: ns, thread_id: 'th-pp-read', status: 'expired' }).map(a => a.ask_id)).toEqual([ppAsk.ask.ask_id]);
+
+    // 4. Non-finite maxPayloadBytes still enforces RELAY_L1_MAX_PAYLOAD_BYTES cap
+    expectRelayError(() => store.createAsk({
+      namespace_id: ns, thread_id: 'th-cap', logical_task_id: 'lt-cap', step_id: 'cap-1',
+      sender_agent_id: 'w-c', recipient_agent_id: 'w-b', sender_grant_id: gC.grant.grant_id,
+      question: 'x'.repeat(RELAY_L1_MAX_PAYLOAD_BYTES + 1),
+    }), 'PAYLOAD_TOO_LARGE');
+
     await auditSink.close();
   });
 });

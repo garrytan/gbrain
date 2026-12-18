@@ -260,16 +260,18 @@ export class RelayStore {
     this.nowFn = opts.now ?? Date.now;
     this.extraSecretNeedles = opts.extraSecretNeedles ? [...opts.extraSecretNeedles] : [];
     this.adminTokenSha256 = opts.adminTokenSha256?.toLowerCase();
-    this.maxPerNamespace = Math.max(1, Math.floor(opts.quotas?.maxPerNamespace ?? RELAY_L1_DEFAULT_QUOTA_NAMESPACE));
-    this.maxPerPrincipal = Math.max(1, Math.floor(opts.quotas?.maxPerPrincipal ?? RELAY_L1_DEFAULT_QUOTA_PRINCIPAL));
-    this.maxGlobal = Math.max(1, Math.floor(opts.quotas?.maxGlobal ?? RELAY_L1_DEFAULT_QUOTA_GLOBAL));
+    const finiteOr = (v: number | undefined, fallback: number): number =>
+      typeof v === 'number' && Number.isFinite(v) ? v : fallback;
+    this.maxPerNamespace = Math.max(1, Math.floor(finiteOr(opts.quotas?.maxPerNamespace, RELAY_L1_DEFAULT_QUOTA_NAMESPACE)));
+    this.maxPerPrincipal = Math.max(1, Math.floor(finiteOr(opts.quotas?.maxPerPrincipal, RELAY_L1_DEFAULT_QUOTA_PRINCIPAL)));
+    this.maxGlobal = Math.max(1, Math.floor(finiteOr(opts.quotas?.maxGlobal, RELAY_L1_DEFAULT_QUOTA_GLOBAL)));
     this.maxPayloadBytes = Math.min(
       RELAY_L1_MAX_PAYLOAD_BYTES,
-      Math.max(256, Math.floor(opts.maxPayloadBytes ?? RELAY_L1_MAX_PAYLOAD_BYTES)),
+      Math.max(256, Math.floor(finiteOr(opts.maxPayloadBytes, RELAY_L1_MAX_PAYLOAD_BYTES))),
     );
-    this.defaultMaxFailCount = Math.max(1, Math.min(10, Math.floor(opts.maxFailCount ?? RELAY_L1_DEFAULT_MAX_FAIL_COUNT)));
-    this.defaultLeaseMs = Math.max(RELAY_L1_MIN_LEASE_MS, Math.min(RELAY_L1_MAX_LEASE_MS, Math.floor(opts.defaultLeaseMs ?? RELAY_L1_DEFAULT_LEASE_MS)));
-    this.defaultAskDedupTtlMs = Math.max(RELAY_L1_MIN_TTL_MS, Math.min(RELAY_L1_MAX_ASK_TTL_MS, Math.floor(opts.defaultAskDedupTtlMs ?? RELAY_L1_DEFAULT_ASK_DEDUP_TTL_MS)));
+    this.defaultMaxFailCount = Math.max(1, Math.min(10, Math.floor(finiteOr(opts.maxFailCount, RELAY_L1_DEFAULT_MAX_FAIL_COUNT))));
+    this.defaultLeaseMs = Math.max(RELAY_L1_MIN_LEASE_MS, Math.min(RELAY_L1_MAX_LEASE_MS, Math.floor(finiteOr(opts.defaultLeaseMs, RELAY_L1_DEFAULT_LEASE_MS))));
+    this.defaultAskDedupTtlMs = Math.max(RELAY_L1_MIN_TTL_MS, Math.min(RELAY_L1_MAX_ASK_TTL_MS, Math.floor(finiteOr(opts.defaultAskDedupTtlMs, RELAY_L1_DEFAULT_ASK_DEDUP_TTL_MS))));
 
     this.grantStore = {
       budget: this.budget,

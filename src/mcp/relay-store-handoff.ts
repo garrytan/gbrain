@@ -251,6 +251,28 @@ function upsertHandoffThreadEpochInTx(
   return nextEpoch;
 }
 
+function emitHandoffExpiredAudit(host: RelayStoreHandoffHost, exp: RelayHandoffRecord): void {
+  host.emitAudit({
+    namespace_id: exp.namespace_id,
+    agent_id: exp.sender_agent_id,
+    worker_id: exp.worker_id ?? exp.recipient_agent_id,
+    sender_agent_id: exp.sender_agent_id,
+    recipient_agent_id: exp.recipient_agent_id,
+    grant_id: exp.to_grant_id ?? exp.from_grant_id ?? 'admin',
+    token_sha256: '0'.repeat(64),
+    tool: 'admin/handoff/expire',
+    outcome: 'allow',
+    status: 200,
+    code: 'EXPIRED',
+    latency_ms: 0,
+    peer_exchange_id: exp.handoff_id,
+    thread_id: exp.thread_id,
+    policy_epoch: exp.policy_epoch,
+    ...(exp.run_id ? { run_id: exp.run_id } : {}),
+    ...(exp.assignment_id ? { assignment_id: exp.assignment_id } : {}),
+  });
+}
+
 function reclaimHandoffAsksInTx(
   host: RelayStoreHandoffHost,
   params: {
@@ -428,6 +450,7 @@ export function createHandoffOp(host: RelayStoreHandoffHost, input: CreateRelayH
     );
 
     let notifyRevokeInfo: { grantId: string; tokenSha: string } | null = null;
+    const expiredHandoffs: RelayHandoffRecord[] = [];
 
     const outcome = host.runInImmediateTx(() => {
       let fromRunId: string | undefined;
@@ -502,12 +525,19 @@ export function createHandoffOp(host: RelayStoreHandoffHost, input: CreateRelayH
         }
       }
 
-      // Expire past-TTL active handoffs first, then fail closed if another run holds an active handoff on this thread
-      host.prepare(`
-        UPDATE relay_l1_handoffs
-        SET status = 'expired', updated_at_ms = ?
+      // Capture & expire past-TTL active handoffs first, then fail closed if another run holds an active handoff on this thread
+      const expiringRows = host.prepare(`
+        SELECT * FROM relay_l1_handoffs
         WHERE namespace_id = ? AND thread_id = ? AND status = 'active' AND expires_at_ms <= ?
-      `).run(nowMs, namespaceId, threadId, nowMs);
+      `).all(namespaceId, threadId, nowMs) as Array<Record<string, unknown>>;
+      if (expiringRows.length > 0) {
+        host.prepare(`
+          UPDATE relay_l1_handoffs
+          SET status = 'expired', updated_at_ms = ?
+          WHERE namespace_id = ? AND thread_id = ? AND status = 'active' AND expires_at_ms <= ?
+        `).run(nowMs, namespaceId, threadId, nowMs);
+        expiredHandoffs.push(...expiringRows.map(r => rowToHandoffRecord(r, nowMs)));
+      }
 
       const foreignActive = effectiveRunId !== undefined
         ? host.prepare(
@@ -597,6 +627,10 @@ export function createHandoffOp(host: RelayStoreHandoffHost, input: CreateRelayH
     if (notifyRevokeInfo) {
       const info = notifyRevokeInfo as { grantId: string; tokenSha: string };
       host.notifyRevoked(info.grantId, info.tokenSha);
+    }
+
+    for (const exp of expiredHandoffs) {
+      emitHandoffExpiredAudit(host, exp);
     }
 
     host.emitAudit({
@@ -700,7 +734,7 @@ export function revokeHandoffOp(host: RelayStoreHandoffHost, handoffId: string, 
     }
     let notifyRevokeInfo: { grantId: string; tokenSha: string } | null = null;
 
-    const txOutcome = host.runInImmediateTx((): { kind: 'expired' } | { kind: 'revoked'; result: RevokeRelayHandoffResult } => {
+    const txOutcome = host.runInImmediateTx((): { kind: 'expired'; handoff?: RelayHandoffRecord } | { kind: 'revoked'; result: RevokeRelayHandoffResult } => {
       const row = host.prepare('SELECT * FROM relay_l1_handoffs WHERE handoff_id = ? LIMIT 1')
         .get(cleanId) as Record<string, unknown> | null;
       if (!row) throw new RelayStoreError('NOT_FOUND', 'Handoff not found.');
@@ -710,10 +744,12 @@ export function revokeHandoffOp(host: RelayStoreHandoffHost, handoffId: string, 
         return { kind: 'revoked', result: { handoff: current, already_revoked: true, revoked_to_grant: false } };
       }
       if (current.status === 'expired') {
+        let transitioned = false;
         if (String(row.status) === 'active') {
           host.prepare("UPDATE relay_l1_handoffs SET status = 'expired', updated_at_ms = ? WHERE handoff_id = ?").run(nowMs, cleanId);
+          transitioned = true;
         }
-        return { kind: 'expired' };
+        return { kind: 'expired', ...(transitioned ? { handoff: current } : {}) };
       }
       if (current.status === 'completed') {
         throw new RelayStoreError('INVALID_TRANSITION', "Cannot revoke handoff in terminal state 'completed'.");
@@ -757,6 +793,7 @@ export function revokeHandoffOp(host: RelayStoreHandoffHost, handoffId: string, 
     });
 
     if (txOutcome.kind === 'expired') {
+      if (txOutcome.handoff) emitHandoffExpiredAudit(host, txOutcome.handoff);
       throw new RelayStoreError('INVALID_TRANSITION', "Cannot revoke handoff in terminal state 'expired'.");
     }
     const outcome = txOutcome.result;
@@ -795,16 +832,18 @@ export function completeHandoffOp(host: RelayStoreHandoffHost, handoffId: string
     const nowMs = host.nowFn();
     const cleanId = validateUrlSegmentIdentifier(handoffId, 'handoff_id');
 
-    const txOutcome = host.runInImmediateTx((): { kind: 'expired' } | { kind: 'completed'; handoff: RelayHandoffRecord } => {
+    const txOutcome = host.runInImmediateTx((): { kind: 'expired'; handoff?: RelayHandoffRecord } | { kind: 'completed'; handoff: RelayHandoffRecord } => {
       const row = host.prepare('SELECT * FROM relay_l1_handoffs WHERE handoff_id = ? LIMIT 1')
         .get(cleanId) as Record<string, unknown> | null;
       if (!row) throw new RelayStoreError('NOT_FOUND', 'Handoff not found.');
       const current = rowToHandoffRecord(row, nowMs);
       if (current.status === 'expired') {
+        let transitioned = false;
         if (String(row.status) === 'active') {
           host.prepare("UPDATE relay_l1_handoffs SET status = 'expired', updated_at_ms = ? WHERE handoff_id = ?").run(nowMs, cleanId);
+          transitioned = true;
         }
-        return { kind: 'expired' };
+        return { kind: 'expired', ...(transitioned ? { handoff: current } : {}) };
       }
       if (current.status !== 'active') {
         throw new RelayStoreError('INVALID_TRANSITION', `Cannot complete handoff in state '${current.status}'.`);
@@ -824,7 +863,7 @@ export function completeHandoffOp(host: RelayStoreHandoffHost, handoffId: string
       if (current.to_grant_id) {
         const recipientCanonical = normalizePeerAgentId(current.recipient_agent_id, 'recipient_agent_id').canonical;
         const toGrant = host.verifyActiveGrantForPeerInTx(current.to_grant_id, current.namespace_id, recipientCanonical, nowMs);
-        if (current.run_id !== undefined && toGrant.run_id !== current.run_id) {
+        if (toGrant.run_id !== current.run_id) {
           throw new RelayStoreError('DENIED', 'Handoff to_grant_id run_id no longer matches handoff.');
         }
       }
@@ -838,6 +877,7 @@ export function completeHandoffOp(host: RelayStoreHandoffHost, handoffId: string
     });
 
     if (txOutcome.kind === 'expired') {
+      if (txOutcome.handoff) emitHandoffExpiredAudit(host, txOutcome.handoff);
       throw new RelayStoreError('INVALID_TRANSITION', "Cannot complete handoff in state 'expired'.");
     }
     const completed = txOutcome.handoff;
@@ -974,7 +1014,7 @@ export function verifyLevel1Participation(input: VerifyLevel1ParticipationInput)
     } else if (
       r.ok &&
       r.outcome === 'allow' &&
-      r.tool === 'admin/handoff/complete' &&
+      (r.tool === 'admin/handoff/complete' || r.tool === 'admin/handoff/expire') &&
       r.peer_exchange_id
     ) {
       const handoff = handoffById.get(r.peer_exchange_id);
@@ -1099,7 +1139,7 @@ export function verifyLevel1Participation(input: VerifyLevel1ParticipationInput)
     reasons.push('incomplete_worker_participation');
   }
   const minSources = input.required_distinct_sources ?? 2;
-  if (distinctSources.size < minSources) {
+  if (!Number.isSafeInteger(minSources) || minSources < 0 || distinctSources.size < minSources) {
     reasons.push('insufficient_distinct_sources');
   }
 

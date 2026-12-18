@@ -531,6 +531,15 @@ export function replyAskOp(host: RelayStoreAsksHost, input: ReplyRelayAskInput):
     if (!row) throw new RelayStoreError('DENIED', 'Access denied.');
 
     const ask = rowToAskRecord(row);
+    // Cross-run & grant-binding isolation (checked before distinct-peer/state/lease oracles and audit writes)
+    const responderRunId = grant?.run_id ?? undefined;
+    if (ask.run_id !== responderRunId) {
+      throw new RelayStoreError('DENIED', 'Responder grant run_id does not match ask run_id.');
+    }
+    if (!responderGrantId && ask.sender_grant_id !== null) {
+      throw new RelayStoreError('DENIED', 'Responder grant is required for grant-bound asks.');
+    }
+
     // Enforce distinct peer at reply time too
     try {
       assertDistinctPeers(ask.sender_agent_id, responder.display, 'sender_agent_id', 'responder_agent_id');
@@ -541,7 +550,7 @@ export function replyAskOp(host: RelayStoreAsksHost, input: ReplyRelayAskInput):
           sender_agent_id: ask.sender_agent_id,
           recipient_agent_id: responder.display,
           grant_id: responderGrantId ?? undefined,
-          run_id: grant?.run_id ?? ask.run_id,
+          run_id: responderRunId,
           assignment_id: grant?.assignment_id,
           question_id: grant?.question_id ?? ask.question_id,
           worker_id: grant?.worker_id ?? responder.display,
@@ -559,7 +568,7 @@ export function replyAskOp(host: RelayStoreAsksHost, input: ReplyRelayAskInput):
         sender_agent_id: ask.sender_agent_id,
         recipient_agent_id: responder.display,
         grant_id: responderGrantId,
-        run_id: grant?.run_id ?? ask.run_id,
+        run_id: responderRunId,
         assignment_id: grant?.assignment_id,
         question_id: grant?.question_id ?? ask.question_id,
         worker_id: grant?.worker_id ?? responder.display,
@@ -568,15 +577,6 @@ export function replyAskOp(host: RelayStoreAsksHost, input: ReplyRelayAskInput):
         tool: 'relay/reply',
       });
       throw new RelayStoreError('SELF_PEER_FORBIDDEN', 'Sender grant cannot reply to its own ask.');
-    }
-
-    // Cross-run & grant-binding isolation (checked before any state/lease oracle)
-    const responderRunId = grant?.run_id ?? undefined;
-    if (ask.run_id !== responderRunId) {
-      throw new RelayStoreError('DENIED', 'Responder grant run_id does not match ask run_id.');
-    }
-    if (!responderGrantId && ask.sender_grant_id !== null) {
-      throw new RelayStoreError('DENIED', 'Responder grant is required for grant-bound asks.');
     }
     const recipientCanonical = String(row.recipient_canonical);
     if (recipientCanonical !== responder.canonical && ask.lease_holder !== responder.canonical) {
@@ -744,12 +744,15 @@ export function listAsksOp(host: RelayStoreAsksHost, filter: ListRelayAsksFilter
   const runId = validateOptionalSafeIdentifier(filter.run_id, 'run_id');
   if (threadId) { clauses.push('thread_id = ?'); params.push(threadId); }
   if (filter.status) {
-    if (filter.status === 'queued' || filter.status === 'leased') {
-      clauses.push('status = ? AND deadline_ms > ?');
-      params.push(filter.status, nowMs);
-    } else if (filter.status === 'expired') {
-      clauses.push("(status = 'expired' OR (status IN ('queued', 'leased') AND deadline_ms <= ?))");
+    if (filter.status === 'queued') {
+      clauses.push("status = 'queued' AND deadline_ms > ?");
       params.push(nowMs);
+    } else if (filter.status === 'leased') {
+      clauses.push("status = 'leased' AND deadline_ms > ? AND NOT (lease_expires_at_ms IS NOT NULL AND lease_expires_at_ms <= ? AND (fail_count + 1) >= max_fail_count)");
+      params.push(nowMs, nowMs);
+    } else if (filter.status === 'expired') {
+      clauses.push("(status = 'expired' OR (status IN ('queued', 'leased') AND deadline_ms <= ?) OR (status = 'leased' AND lease_expires_at_ms IS NOT NULL AND lease_expires_at_ms <= ? AND (fail_count + 1) >= max_fail_count))");
+      params.push(nowMs, nowMs);
     } else {
       clauses.push('status = ?');
       params.push(filter.status);
