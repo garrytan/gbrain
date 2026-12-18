@@ -1151,9 +1151,7 @@ function cronWrapperMatchesRepoPath(sourceId: string, expectedRepoPath: string):
   const wrapper = cronWrapperPath(sourceId);
   if (!existsSync(wrapper)) return false;
   let body: string;
-  try {
-    body = readFileSync(wrapper, 'utf-8');
-  } catch {
+  try { body = readFileSync(wrapper, 'utf-8'); } catch { // silent-read-ok: unreadable wrapper fails closed (cannot prove ownership)
     return false;
   }
   const captured = extractCronWrapperRepoPath(body);
@@ -1161,59 +1159,46 @@ function cronWrapperMatchesRepoPath(sourceId: string, expectedRepoPath: string):
   const capturedCanon = canonicalComparePath(captured);
   if (capturedCanon === canonicalComparePath(expectedRepoPath)) return true;
   try {
-    const root = resolveRepoRoot(expectedRepoPath);
-    if (capturedCanon === canonicalComparePath(root)) return true;
-  } catch {
-    // Directory may already be deleted or outside a git repo; direct path match above already ran.
+    if (capturedCanon === canonicalComparePath(resolveRepoRoot(expectedRepoPath))) return true;
+  } catch { // silent-read-ok: checkout may already be deleted or outside a git repo; direct match above already ran
   }
   return false;
 }
 
 function removeDurabilityCron(sourceId: string, dryRun = false, expectedRepoPath?: string): boolean {
-  if (expectedRepoPath !== undefined && !cronWrapperMatchesRepoPath(sourceId, expectedRepoPath)) {
-    return false;
-  }
+  if (expectedRepoPath !== undefined && !cronWrapperMatchesRepoPath(sourceId, expectedRepoPath)) return false;
   const runtimeEnv = process.env;
+  const wrapper = cronWrapperPath(sourceId);
+  const defangWrapper = () => {
+    try { if (existsSync(wrapper)) rmSync(wrapper); } catch { // silent-read-ok: best-effort wrapper defang; preserve primary plist/crontab error
+    }
+  };
   let removed = false;
   if (process.platform === 'darwin') {
     const plistPath = launchdPlistPath(sourceId);
     if (existsSync(plistPath)) {
       if (!dryRun) {
         try { execFileSync('launchctl', ['unload', plistPath], { stdio: 'ignore', env: runtimeEnv }); } catch { /* */ }
-        try {
-          rmSync(plistPath);
-        } catch (err) {
-          const wrapper = cronWrapperPath(sourceId);
-          if (existsSync(wrapper)) rmSync(wrapper);
-          throw err;
-        }
+        try { rmSync(plistPath); } catch (err) { defangWrapper(); throw err; }
       }
       removed = true;
     }
   } else {
     const marker = `# ${cronLabel(sourceId)}`;
     let cur = '';
-    try {
-      cur = execFileSync('crontab', ['-l'], { encoding: 'utf-8', stdio: ['ignore', 'pipe', 'ignore'], env: runtimeEnv });
-    } catch { // silent-read-ok: crontab -l exits non-zero when no user crontab exists
+    try { cur = execFileSync('crontab', ['-l'], { encoding: 'utf-8', stdio: ['ignore', 'pipe', 'ignore'], env: runtimeEnv }); } catch { // silent-read-ok: crontab -l exits non-zero when no user crontab exists
     }
+    const matchesCronLine = (l: string) => hasCronMarker(l, marker) && (expectedRepoPath === undefined || l.includes(wrapper));
     const lines = cur.split('\n');
-    if (lines.some(l => l && hasCronMarker(l, marker))) {
+    if (lines.some(l => l && matchesCronLine(l))) {
       if (!dryRun) {
-        const kept = lines.filter(l => l && !hasCronMarker(l, marker));
+        const kept = lines.filter(l => l && !matchesCronLine(l));
         const next = kept.length > 0 ? kept.join('\n') + '\n' : '';
-        try {
-          execFileSync('crontab', ['-'], { input: next, stdio: ['pipe', 'ignore', 'ignore'], env: runtimeEnv });
-        } catch (err) {
-          const wrapper = cronWrapperPath(sourceId);
-          if (existsSync(wrapper)) rmSync(wrapper);
-          throw err;
-        }
+        try { execFileSync('crontab', ['-'], { input: next, stdio: ['pipe', 'ignore', 'ignore'], env: runtimeEnv }); } catch (err) { defangWrapper(); throw err; }
       }
       removed = true;
     }
   }
-  const wrapper = cronWrapperPath(sourceId);
   if (existsSync(wrapper)) {
     if (!dryRun) rmSync(wrapper);
     removed = true;

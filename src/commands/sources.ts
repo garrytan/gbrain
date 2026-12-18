@@ -831,6 +831,7 @@ async function runRemove(engine: BrainEngine, args: string[]): Promise<void> {
   // registration committing between the re-check and the DELETE.
   // GST-3022: an owned-folder source's files leave its folder in one commit first (Git is the parent); a failure keeps the row.
   class SourceReferencedError extends Error {}
+  let deleted = false;
   try {
     await (await import('../core/owned-folder/remove.ts')).removeOwnedFolderThen(engine, id, { keep: keepStorage, cleanupOperation: 'remove', cleanupHolder: 'unmanaged:cli-remove' }, (claim) => engine.transaction(async (tx) => {
       await (await import('../core/episodes/removal-guard.ts')).assertSourceCleanupClaimInTx(tx, id, claim);
@@ -839,7 +840,7 @@ async function runRemove(engine: BrainEngine, args: string[]): Promise<void> {
         const rows = await tx.executeRaw<{ n: string }>(`SELECT COUNT(*)::text AS n FROM oauth_clients WHERE source_id = $1`, [id]);
         if (Number(rows[0]?.n ?? 0) > 0) throw new SourceReferencedError();
       }
-      await deleteSourceRow(tx, id);
+      deleted = await deleteSourceRow(tx, id);
     }));
   } catch (e) {
     const epMsg = await (await import('../core/episodes/removal-guard.ts')).episodeRemovalFailureMessageForCli(engine, id, e);
@@ -860,9 +861,12 @@ async function runRemove(engine: BrainEngine, args: string[]): Promise<void> {
   // (the path/label were captured from `src` before the delete). Best-effort;
   // on failure the DB row is already gone — print exactly what remains so the
   // operator can sweep the residue (doctor also surfaces it).
-  try {
+  if (deleted) try {
+    const { isHostAbsolutePath } = await import('../core/path-confine.ts');
     const { unhardenBrainRepo } = await import('../core/brain-repo-durability.ts');
-    await unhardenBrainRepo({ repoPath: src.local_path ?? '', sourceId: id, logger: (l) => console.error(l) });
+    if (src.local_path && isHostAbsolutePath(src.local_path)) {
+      await unhardenBrainRepo({ repoPath: src.local_path, sourceId: id, verifyCronOwnership: true, logger: (l) => console.error(l) });
+    }
   } catch (e) {
     console.error(
       `[gbrain] source row "${id}" is deleted, but durability teardown failed (non-fatal): ${(e as Error).message}. ` +

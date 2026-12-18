@@ -437,6 +437,9 @@ describe('#12321 CLI flag registry, boolean arg edge cases, and sources harden -
     expect(validateCommandFlags('sources', ['harden', 'demo', '--preview'])).toBeNull();
 
     expect(hasExplicitDryRunOrPreviewFlag(['--dry-run'])).toBe(true);
+    expect(hasExplicitDryRunOrPreviewFlag(['--dry_run'])).toBe(true);
+    expect(hasExplicitDryRunOrPreviewFlag(['--dryrun'])).toBe(true);
+    expect(hasExplicitDryRunOrPreviewFlag(['--DRY_RUN'])).toBe(true);
     expect(hasExplicitDryRunOrPreviewFlag(['--dry-run', '0'])).toBe(true);
     expect(hasExplicitDryRunOrPreviewFlag(['--dry-run', 'false'])).toBe(true);
     expect(hasExplicitDryRunOrPreviewFlag(['__dry_run'])).toBe(false);

@@ -436,6 +436,18 @@ describe('#12397 cross-brain cron job ownership isolation', () => {
       expect(existsSync(wrapperPath)).toBe(true);
       expect(isDurabilityHardened(hostRepo)).toBe(true);
 
+      // Mounted brain sources remove (different local_path) must also preserve host job
+      const otherBrain = engines[0]!;
+      await otherBrain.executeRaw(
+        "INSERT INTO sources (id, name, local_path, config) VALUES ($1, $1, $2, '{}'::jsonb)",
+        [sharedSourceId, otherRepo],
+      );
+      const rOther = await captureRun(() => runSources(otherBrain, ['remove', sharedSourceId, '--confirm-destructive']));
+      expect(rOther.exit).toBeNull();
+      expect(hasScheduledJob(homeDir, sharedSourceId)).toBe(true);
+      expect(existsSync(wrapperPath)).toBe(true);
+      expect(isDurabilityHardened(hostRepo)).toBe(true);
+
       // Owning brain purge still removes cron + wrapper even if its checkout directory was already deleted
       rmSync(hostRepo, { recursive: true, force: true });
       await teardownDeletedSourceDurability(sharedSourceId, hostRepo);
