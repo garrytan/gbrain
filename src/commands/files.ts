@@ -469,8 +469,10 @@ async function syncFiles(engine: BrainEngine, dir?: string) {
     const mimeType = getMimeType(filePath);
 
     const sql = sqlQueryForEngine(engine);
+    // Unchanged only while the backend still holds the object, as in `upload` (#4302): an object deleted from the
+    // bucket, or a new empty one, is uploaded again instead of being skipped on every run.
     const existing = await sql`SELECT id FROM files WHERE content_hash = ${hash} AND storage_path = ${storagePath}`;
-    if (existing.length > 0) {
+    if (existing.length > 0 && (await storage.exists(storagePath).catch(() => false))) {
       skipped++;
       continue;
     }
@@ -624,7 +626,10 @@ async function verifyFiles(engine: BrainEngine) {
   console.log(`${verified} files verified, ${mismatches} mismatches, ${missing} missing, ${unverifiable} unverifiable`);
   if (mismatches > 0 || missing > 0 || unverifiable > 0) {
     console.error(`VERIFY FAILED: ${mismatches} mismatches, ${missing} missing, ${unverifiable} unverifiable.`);
-    console.error(`Run: gbrain files sync --retry-failed`);
+    if (missing > 0) {
+      console.error('Upload the missing files again with the command that stored them: gbrain files sync <dir>, '
+        + 'gbrain files upload <file> --page <slug>, or gbrain files upload-raw <file> --page <slug> for a git-storage file.');
+    }
     process.exit(1);
   }
 }
