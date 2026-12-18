@@ -48,9 +48,10 @@
  * in pass 2 (`body_flags.has_nul` says whether it changes anything). Lone
  * surrogates cannot occur: the file must be valid UTF-8 (`invalid_utf8`).
  */
+import { stepFence } from '../fence-lines.ts';
 import { scanDataFrontmatter } from '../data-frontmatter.ts';
 import {
-  bareTimelineSectionLine, coerceFrontmatterString, comparableFrontmatter, embeddedTitleLineValue, FENCE_TOGGLE_RE,
+  bareTimelineSectionLine, coerceFrontmatterString, comparableFrontmatter, embeddedTitleLineValue,
   frontmatterQuoteFence, h1TitleLineValue, isBareTimelineHeading, isTimelineHeadingAfterDash, nullBytesError,
   parsedMarkdownFields, parseMarkdownHead, quoteAmbiguousFrontmatterLine, timelineSentinelKind, validatorFrontmatterFence,
   type ParsedMarkdown, type ParsedMarkdownHead, type ParseOpts,
@@ -650,7 +651,7 @@ export class BodyScanner {
   private firstOutside: SentinelCandidate | null = null;
   private pendingDash: { candidate: SentinelCandidate; opener: boolean; mispaired: boolean } | null = null;
 
-  private inFence = false;
+  private fence: string | null = null;
   private bareCandidate: BareCandidate | null = null;
   private bare: BareSection | null = null;
 
@@ -960,10 +961,10 @@ export class BodyScanner {
       targets.push(candidate.timelineWalk);
     }
 
-    const toggle = FENCE_TOGGLE_RE.test(text);
-    const inFence = this.inFence;
-    if (toggle) this.inFence = !inFence;
-    this.stepBare(line, toggle || inFence, targets);
+    const inFence = this.fence !== null;
+    const next = stepFence(this.fence, text);
+    if (next !== undefined) this.fence = next;
+    this.stepBare(line, next !== undefined || inFence, targets);
     this.titleLine = this.bodyTitle === null && this.titleWalk.open === null;
     targets.push(this.allWalk);
     return targets;

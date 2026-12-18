@@ -11,6 +11,7 @@
  * names, so its existing importers are unaffected.
  */
 
+import { closedFenceLines } from './fence-lines.ts';
 import { parseInlineCitationTimelineEntries, findTimelineSourceDelimiter, parseTimelineEntries } from './link-extraction.ts';
 import { isDatedTimelineLine, isValidDate, supersededInlineCitationEntries } from './timeline-citations.ts';
 import { createHash } from 'node:crypto';
@@ -39,13 +40,17 @@ const bulletLinePattern = /^-\s+\*\*\d{4}-\d{2}-\d{2}\*\*\s*\|/;
 /** Extract timeline entries from markdown content */
 export function extractTimelineFromContent(content: string, slug: string): ExtractedTimelineEntry[] {
   const entries: ExtractedTimelineEntry[] = [];
+  // Bullets and headings are matched on the text without its closed code blocks; offsets are unchanged.
+  const rows = content.split('\n');
+  const fenced = closedFenceLines(rows);
+  const prose = fenced.size ? rows.map((row, i) => fenced.has(i) ? ' '.repeat(row.length) : row).join('\n') : content;
 
   // Format 1: Bullet — - **YYYY-MM-DD** | Source — Summary
   // The delimiter search is link-aware (see findDelimiterOutsideLinks): a
   // no-delimiter bullet is kept whole as the summary rather than fragmented.
   const bulletPattern = /^-\s+\*\*(\d{4}-\d{2}-\d{2})\*\*\s*\|\s*(.+)$/gm;
   let match;
-  while ((match = bulletPattern.exec(content)) !== null) {
+  while ((match = bulletPattern.exec(prose)) !== null) {
     if (!isValidDate(match[1])) continue;
     const rest = match[2].trim();
     // #4277: dated auto-generated backlink receipts
@@ -66,7 +71,7 @@ export function extractTimelineFromContent(content: string, slug: string): Extra
 
   // Format 2: Header — ### YYYY-MM-DD — Title
   const headerPattern = /^###\s+(\d{4}-\d{2}-\d{2})\s*[—–-]\s*(.+)$/gm;
-  while ((match = headerPattern.exec(content)) !== null) {
+  while ((match = headerPattern.exec(prose)) !== null) {
     if (!isValidDate(match[1])) continue;
     const afterIdx = match.index + match[0].length;
     const nextHeader = content.indexOf('\n### ', afterIdx);

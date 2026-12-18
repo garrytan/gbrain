@@ -1,4 +1,5 @@
 import { dataFrontmatter as matter, FRONTMATTER_CLOSE_RE, FrontmatterLanguageError, loadBoundedYaml as yamlLoad, YamlAliasBoundError } from './data-frontmatter.ts';
+import { stepFence } from './fence-lines.ts';
 import type { Page, PageType } from './types.ts';
 import { resolveSlugForPath, slugifyPath } from './sync.ts';
 import {
@@ -968,13 +969,14 @@ const DATED_BULLET_RE = /^\s*[-*+]\s+\**\d{4}\b/;
  */
 function findBareTimelineSection(lines: string[]): { start: number; end: number } | null {
   const firstContent = firstContentLineIndex(lines);
-  let inFence = false;
+  let fence: string | null = null;
   for (let i = 0; i < lines.length; i++) {
-    if (FENCE_TOGGLE_RE.test(lines[i])) {
-      inFence = !inFence;
+    const next = stepFence(fence, lines[i]);
+    if (next !== undefined) {
+      fence = next;
       continue;
     }
-    if (inFence) continue;
+    if (fence !== null) continue;
     if (!isBareTimelineHeading(lines[i])) continue;
     if (i <= firstContent) continue;
 
@@ -1249,7 +1251,7 @@ function inferTitleFromBody(body: string): string {
   return '';
 }
 
-/** A line that toggles the simple fence state of inferTitleFromBody and findBareTimelineSection. */
+/** A line that may open or close a fence; timeline-order.ts still toggles on it. */
 export const FENCE_TOGGLE_RE = /^\s*(`{3,}|~{3,})/;
 
 /** The title an H1 line gives (exactly one leading `#`, whitespace, then the heading text), or null. */

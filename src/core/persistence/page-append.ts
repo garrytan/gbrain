@@ -20,6 +20,7 @@
  * which mines those bytes alone (#7122, effect-links.ts); timeline rows and fence projections of the appended text follow
  * PR 4's incremental derivation.
  */
+import { stepFence } from '../fence-lines.ts';
 import { normalizeSlug } from '../utils.ts';
 import { createHash } from 'node:crypto';
 import { StringDecoder } from 'node:string_decoder';
@@ -32,7 +33,7 @@ import { readFix } from '../ops/op-fix.ts';
 import { FACTS_FENCE_BEGIN, FACTS_FENCE_END } from '../facts-fence.ts';
 import { TAKES_FENCE_BEGIN, TAKES_FENCE_END } from '../takes-fence.ts';
 import { LINKS_FENCE_BEGIN, LINKS_FENCE_END } from '../links-fence.ts';
-import { bareTimelineSectionLine, FENCE_TOGGLE_RE, isBareTimelineHeading, parseMarkdown, serializePageToMarkdown, timelineSentinelKind } from '../markdown.ts';
+import { bareTimelineSectionLine, isBareTimelineHeading, parseMarkdown, serializePageToMarkdown, timelineSentinelKind } from '../markdown.ts';
 import { buildContentFlagMarker, CONTENT_FLAG_KEY, isQuarantined } from '../quarantine.ts';
 import { sizeStateField } from '../page-embedding-budget.ts';
 import { assertKnowledgePublicationAllowed } from '../shared-skills/knowledge-guard.ts';
@@ -270,7 +271,7 @@ async function appendedText(engine: BrainEngine, intent: AppendIntent): Promise<
  */
 class StreamedTruthSentinelTracker {
   // Collapse any consecutive run of >=3 whitespace chars or >=3 '*' chars to length 2 before capping at 64 chars.
-  // Every regex in findBareTimelineSection (FENCE_TOGGLE_RE, isBareTimelineHeading, bareTimelineSectionLine,
+  // Every regex in findBareTimelineSection (stepFence, isBareTimelineHeading, bareTimelineSectionLine,
   // DATED_BULLET_RE) is invariant under this compression and finishes well before char 64, giving O(1) memory
   // with exact grammar equivalence on arbitrary-length lines.
   private static readonly MAX_COMPRESSED_CHARS = 64;
@@ -279,7 +280,7 @@ class StreamedTruthSentinelTracker {
   private sawLineChar = false;
   private wsRun = 0;
   private starRun = 0;
-  private inFence = false;
+  private fence: string | null = null;
   private sawContent = false;
   private candidate: { datedBullets: number } | null = null;
   private foundBareSection = false;
@@ -361,19 +362,21 @@ class StreamedTruthSentinelTracker {
         this.sawContent = true;
         return;
       } else if (step === 'blank' || step === 'wrap') {
-        if (FENCE_TOGGLE_RE.test(line)) this.inFence = !this.inFence;
+        const next = stepFence(this.fence, line);
+        if (next !== undefined) this.fence = next;
         if (line.trim().length > 0) this.sawContent = true;
         return;
       } else {
         this.candidate = null;
       }
     }
-    if (FENCE_TOGGLE_RE.test(line)) {
-      this.inFence = !this.inFence;
+    const next = stepFence(this.fence, line);
+    if (next !== undefined) {
+      this.fence = next;
       this.sawContent = true;
       return;
     }
-    if (!this.inFence && this.sawContent && isBareTimelineHeading(line)) {
+    if (this.fence === null && this.sawContent && isBareTimelineHeading(line)) {
       this.candidate = { datedBullets: 0 };
     }
     if (line.trim().length > 0) this.sawContent = true;

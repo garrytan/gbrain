@@ -11,6 +11,7 @@
  * methods. Auto-link config is the one impure helper (reads engine.getConfig).
  */
 
+import { closedFenceLines } from './fence-lines.ts';
 import type { BrainEngine, LinkBatchInput } from './engine.ts';
 import type { PageType, EffectiveDateSource } from './types.ts';
 import { ensureWellFormed } from './text-safe.ts';
@@ -2226,9 +2227,12 @@ export const TIMELINE_HEADING_RE = /^\s*###\s+(\d{4}-\d{2}-\d{2})\s*[\-–—]+\
 export function parseTimelineEntries(content: string): TimelineCandidate[] {
   const result: TimelineCandidate[] = [];
   const lines = content.split('\n');
+  // A dated bullet or heading quoted in a code block is an example, as a link or citation there is.
+  const fenced = closedFenceLines(lines);
 
   let i = 0;
   while (i < lines.length) {
+    if (fenced.has(i)) { i++; continue; }
     const headingMatch = TIMELINE_HEADING_RE.exec(lines[i]);
     const isHeadingEntry = headingMatch !== null;
     let date: string;
