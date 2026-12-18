@@ -82,6 +82,8 @@ export interface ThinkGatherResult {
   graphRefs?: Array<{ slug: string; sourceId: string }>;
   /** Pages the search found that the window dropped as dated outside it: not evidence, but still who the question is about (GST-731). */
   outsideWindowSlugs: string[];
+  /** The same pages with their sources: a federated gather spans sources, and runThink resolves each entity in its own. */
+  outsideWindowRefs?: Array<{ slug: string; sourceId: string }>;
   /**
    * Machine-stable warning codes for per-stream failures (D6: code-only on the
    * wire; the raw error text goes to stderr/server logs). Lets MCP/remote
@@ -252,6 +254,7 @@ export async function runGather(
 
   let windowDiagnostic: ThinkGatherResult['diagnostics']['window'];
   let outsideWindowSlugs: string[] = [];
+  let outsideWindowRefs: Array<{ slug: string; sourceId: string }> = [];
   // GBRA-200: a degraded page search (keyword-only fallback, a cut arm) is reported, never silent.
   const searchDegraded = new Set<string>();
   const onMeta = (m: HybridSearchMeta) => { for (const d of m.degraded ?? []) if (affectsRecall(d)) searchDegraded.add(d.stage); };
@@ -317,6 +320,7 @@ export async function runGather(
     const filtered = filterPagesToWindow(combined, window);
     windowDiagnostic = { dropped: filtered.droppedOutOfWindow, undatedKept: filtered.undatedKept };
     outsideWindowSlugs = filtered.dropped.map(page => page.slug);
+    outsideWindowRefs = filtered.dropped.map(page => ({ slug: page.slug, sourceId: page.source_id ?? opts.sourceId ?? 'default' }));
     return filtered.kept.slice(0, gatherLimit);
   }) : hybridSearch(engine, opts.question, withLiteralQueryOperators({
     limit: gatherLimit,
@@ -488,6 +492,7 @@ export async function runGather(
     graphSlugs: finalGraphSlugs,
     graphRefs: finalGraphRefs,
     outsideWindowSlugs,
+    outsideWindowRefs,
     warnings,
     diagnostics: {
       pagesFromHybrid,
