@@ -1869,6 +1869,50 @@ describe('ci-dispatch-dedup controller (DEDUP-284307 v1 + #284365 + Git remote C
       expect(rAtt2.coordination_outcome).toBe('joined_then_rerun');
       expect(rAtt2.invalidation_reason).toBe('joined_run_failed_or_cancelled');
       expect(rAtt2.actual_compute_avoided.jobs).toBe(0);
+
+      // 12j. Same-ref join timeout refuses duplicate dispatch so cancel-in-progress never cancels active run
+      const RUN_SAME_REF_SLOW = 99_000_000_078;
+      const stateSameRefTimeout = makePositiveRustState();
+      stateSameRefTimeout.runsByWorkflow['rust-engine.yml'] = [
+        {
+          id: RUN_SAME_REF_SLOW,
+          run_attempt: 1,
+          path: '.github/workflows/rust-engine.yml',
+          event: 'workflow_dispatch',
+          status: 'in_progress',
+          conclusion: null,
+          head_sha: PR_12200_SHA,
+          head_branch: PR_12200_BRANCH,
+          head_commit: { tree_id: TREE_E358 },
+          head_repository: { full_name: REPO },
+          created_at: '2026-12-17T22:40:00Z',
+          updated_at: '2026-12-17T22:45:00Z',
+        },
+      ];
+      stateSameRefTimeout.jobsByRun[`${RUN_SAME_REF_SLOW}:1`] = [
+        { name: 'Format, clippy, unit tests, cargo-deny', status: 'in_progress', conclusion: null },
+      ];
+      let fakeToNow = Date.parse('2026-12-17T22:47:35Z');
+      const rSameRefTo = await decideAndDispatch(makeDeps(stateSameRefTimeout), {
+        repo: REPO,
+        workflow: 'rust-engine.yml',
+        ref: PR_12200_BRANCH,
+        expectedSha: PR_12200_SHA,
+        expectedBase: MASTER_SHA,
+        mode: 'execute',
+        leaseStore: store,
+        joinPollMs: 5,
+        joinTimeoutMs: 10,
+        nowFn: () => fakeToNow,
+        sleepFn: async ms => {
+          fakeToNow += ms;
+        },
+        dispatchVisibilityWaitMs: 0,
+      });
+      expect(rSameRefTo.refused).toBe(true);
+      expect(rSameRefTo.dispatched).toBe(false);
+      expect(rSameRefTo.invalidation_reason).toBe('join_wait_timeout');
+      expect(stateSameRefTimeout.dispatches).toHaveLength(0);
     });
   });
 });

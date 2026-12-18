@@ -57,7 +57,7 @@ const DEFAULT_FS_LOCK_POLL_MS = 150;
 const DEFAULT_GIT_LOCK_POLL_MS = 1_500;
 const LIVE_CLOCK_SKEW_TOLERANCE_MS = 60_000;
 const DEFAULT_GIT_CMD_TIMEOUT_MS = 15_000;
-const DEFAULT_JOIN_TIMEOUT_MS = 30 * 60_000;
+const DEFAULT_JOIN_TIMEOUT_MS = 45 * 60_000;
 const DEFAULT_JOIN_POLL_MS = 15_000;
 const DEFAULT_DISPATCH_VISIBILITY_WAIT_MS = 15_000;
 const DEFAULT_DISPATCH_VISIBILITY_POLL_MS = 500;
@@ -459,7 +459,13 @@ function isPermanentPushErrorStderr(stderr: string): boolean {
 }
 
 async function createLeaseCommit(cwd: string, payload: LeasePayload): Promise<string> {
-  const r = await runGit(cwd, ['commit-tree', EMPTY_TREE_OID, '-m', JSON.stringify(payload)]);
+  const publicPayload: LeasePayload = {
+    ...payload,
+    owner: createHash('sha256').update(payload.owner).digest('hex').slice(0, 24),
+    thread_id: 'redacted',
+    pid: 0,
+  };
+  const r = await runGit(cwd, ['commit-tree', EMPTY_TREE_OID, '-m', JSON.stringify(publicPayload)]);
   if (r.code !== 0 || !SHA_RE.test(r.stdout.trim())) {
     throw new Error(`failed to build Git lease commit in ${cwd}: ${r.stderr.trim() || r.stdout.trim()}`);
   }
@@ -1855,6 +1861,21 @@ export async function decideAndDispatch(deps: DedupDeps, opts: DedupOptions): Pr
         });
         const sibling = await findSiblingReplacement();
         if (sibling?.reused) return sibling.reused;
+        // Never dispatch a duplicate on the SAME ref while the joined run is still active:
+        // workflows use concurrency cancel-in-progress: true keyed on github.ref, so dispatching
+        // would cancel the healthy in-flight run and burn compute.
+        if (ACTIVE_STATUSES.has(joinedFinal.status) && joinedFinal.head_branch === opts.ref) {
+          result.decision = 'rerun';
+          result.coordination_outcome = 'refused';
+          result.invalidation_reason = 'join_wait_timeout';
+          result.refused = true;
+          result.dispatched = false;
+          result.actual_compute_avoided = zeroComputeAvoided();
+          result.source_run_wall_clock_seconds_proxy = 0;
+          result.wall_clock_proxy_note = null;
+          result.detail = `joined run ${currentJoinTarget.id} still ${joinedFinal.status} on same ref ${opts.ref} after ${Math.round(joinTimeoutMs / 1000)}s; refusing duplicate dispatch to avoid cancelling active run`;
+          return result;
+        }
         return await executeFreshRerun(
           lease2.expiresAt,
           'joined_then_rerun',
