@@ -409,7 +409,7 @@ describe('#12499: files mirror/redirect/restore collision isolation & SHA-256 ve
       { ...supaCfg, projectUrl: 'https://acme-example.supabase.co/' },
       async (url) => {
         seenUrls.push(url);
-        return new Response(b1, { status: 200 });
+        return new Response(new Uint8Array(b1), { status: 200 });
       },
     );
     const specialKey = '2023-abc123def456/My Document #42 (100%?) résumé 報告.pdf';
