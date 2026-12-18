@@ -491,6 +491,26 @@ describe('runServe stdio lifecycle', () => {
     expect(h.logs.some(l => l.includes('stdio-idle-timeout (1s)'))).toBe(true);
   }, 5000);
 
+  // #12693: a tool call that runs longer than the idle timeout sends nothing on stdin. The server used to shut down
+  // under it, so the client never got the answer; like the stdin-EOF drain (#4409), it now waits for the request.
+  test('a request still in flight is not idleness: the idle timeout waits for it, then gives a whole window', async () => {
+    const h = makeHarness();
+    let inFlight = 0;
+    await startInBackground(h.engine, ['--stdio-idle-timeout', '1'], { ...h.opts, pendingRpcs: () => inFlight });
+    h.stdin.emit('data', Buffer.from('{"jsonrpc":"2.0","id":3,"method":"tools/call"}'));
+    inFlight = 1;
+    await new Promise(r => setTimeout(r, 2_500));
+    expect(h.engine.disconnectCalls).toBe(0);
+    expect(h.logs.some(l => l.includes('stdio-idle-timeout'))).toBe(false);
+
+    inFlight = 0;
+    const answeredAt = Date.now();
+    await h.exited;
+    expect(Date.now() - answeredAt).toBeGreaterThanOrEqual(900);
+    expect(h.engine.disconnectCalls).toBe(1);
+    expect(h.logs.some(l => l.includes('stdio-idle-timeout (1s)'))).toBe(true);
+  }, 10_000);
+
   test.each([
     ['abc', /--stdio-idle-timeout/],
     ['30junk', /--stdio-idle-timeout/],
