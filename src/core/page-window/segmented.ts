@@ -37,6 +37,7 @@ import { openSegmentedBody, projectedLayout, projectedOutline, projectedUnits, r
 import { remoteReadStrips } from '../remote-body.ts';
 import { requireLegacyPart5Sql } from '../legacy-part5-surface.ts';
 import { TIMELINE_SEPARATOR, spanHoldsChunk } from './document.ts';
+import { EMPTY_TIMELINE_SENTINEL, StreamedTruthSentinelTracker } from '../streamed-timeline-sentinel.ts';
 import { DateRange, sliceWindow, slabWindow, windowAround, windowForBytes, windowFrom, type DocumentSlab, type OutlineEntry, type PageOutline, type WindowSlice } from './window.ts';
 
 export type ViewAudience = 'trusted' | 'remote';
@@ -260,10 +261,15 @@ export async function segmentedMarkdownDocument(engine: BrainEngine, body: Segme
     const projected = await segmentedReadDocument(engine, body);
     const h = pos;
     for (const u of projected.units) push(u);
+    const needsSentinel = projected.timelineByte < 0 && projected.total > 0
+      && await needsSegmentedEmptySentinel(engine, body, 'remote', pos + 1, projected.total);
+    if (needsSentinel) push(textUnit(0, EMPTY_TIMELINE_SENTINEL));
+    const tailBuf = Buffer.from(needsSentinel ? EMPTY_TIMELINE_SENTINEL + '\n' : '\n', 'utf8');
     read = async (start, end) => {
       const parts: Buffer[] = [Buffer.from(head, 'utf8').subarray(Math.min(start, h), Math.min(end, h))];
       if (end > h && start < h + projected.total) parts.push(await projectedBytes(engine, body, Math.max(0, start - h), Math.min(projected.total, end - h)));
-      if (end > h + projected.total) parts.push(Buffer.from('\n'));
+      const tailStart = h + projected.total;
+      if (end > tailStart) parts.push(tailBuf.subarray(Math.max(0, start - tailStart), Math.min(tailBuf.length, end - tailStart)));
       return Buffer.concat(parts);
     };
   } else {
@@ -297,6 +303,8 @@ export async function segmentedMarkdownDocument(engine: BrainEngine, body: Segme
     if (timeline.some(u => u.bytes > 0)) {
       push(textUnit(0, TIMELINE_SEPARATOR));
       timeline.forEach(push);
+    } else if (body.truthBytes > 0 && await needsSegmentedEmptySentinel(engine, body, 'trusted', pos + 1)) {
+      push(textUnit(0, EMPTY_TIMELINE_SENTINEL));
     }
     read = async (start, end) => {
       let i = unitAt(units, start);
@@ -319,15 +327,61 @@ export async function segmentedMarkdownDocument(engine: BrainEngine, body: Segme
   return new SegmentedDocument(engine, body, pos, units, (start, end) => read(start, end));
 }
 
+const SENTINEL_SCAN_COLLECT_BYTES = 1024 * 1024;
+const EMPTY_TIMELINE_SENTINEL_BYTES = Buffer.byteLength(EMPTY_TIMELINE_SENTINEL, 'utf8');
+
+/**
+ * Whether a timeline-less segmented markdown view needs #7738's trailing empty `<!-- timeline -->` sentinel.
+ * When the page has no facts fences or withdrawal ledger and `body.pin?.revision` already has a cached markdown
+ * digest in `page_view_digests`, the cached total byte count answers in O(1) without reading segments (keeping
+ * cursor pagination linear); otherwise streams truth bytes once in O(1) memory through `StreamedTruthSentinelTracker`.
+ */
+async function needsSegmentedEmptySentinel(
+  engine: BrainEngine,
+  body: SegmentedBody,
+  audience: ViewAudience,
+  baseTotalBytes: number,
+  projectedEnd?: number,
+): Promise<boolean> {
+  if (body.pin?.revision && !ledgerApplies(body.ledger) && !body.rows.some(r => r.hasFacts)) {
+    const cached = await readRawPageViewDigest(engine, body.pageId, body.pin.revision, 'markdown', audience);
+    if (cached) {
+      if (cached.total_bytes === baseTotalBytes) return false;
+      if (cached.total_bytes === baseTotalBytes + EMPTY_TIMELINE_SENTINEL_BYTES) return true;
+    }
+  }
+  const tracker = new StreamedTruthSentinelTracker();
+  let uncollected = 0;
+  const range = audience === 'remote'
+    ? readBodyRange(engine, { pageId: body.pageId, space: 'projected', start: 0, end: projectedEnd ?? Infinity, audience: 'remote', body })
+    : readBodyRange(engine, { pageId: body.pageId, space: 'stored', start: 0, end: Infinity, audience: 'trusted', region: 'truth', body });
+  for await (const piece of range) {
+    if (!piece.bytes.length) continue;
+    tracker.push(piece.bytes);
+    uncollected += piece.bytes.length;
+    if (uncollected >= SENTINEL_SCAN_COLLECT_BYTES) {
+      Bun.gc(true);
+      uncollected = 0;
+    }
+  }
+  return tracker.finish();
+}
+
 export interface PageViewDigest { total_bytes: number; total_lines: number; sha256: string | null }
 
-export async function readPageViewDigest(doc: SegmentedDocument, revision: string, view: 'read' | 'markdown', audience: ViewAudience): Promise<PageViewDigest | null> {
-  requireLegacyPart5Sql(doc.engine, 'readPageViewDigest');
-  const [row] = await doc.engine.executeRaw<{ total_bytes: unknown; total_lines: unknown; sha256: string | null }>(
+async function readRawPageViewDigest(engine: BrainEngine, pageId: number, revision: string, view: 'read' | 'markdown', audience: ViewAudience): Promise<PageViewDigest | null> {
+  requireLegacyPart5Sql(engine, 'readPageViewDigest');
+  const [row] = await engine.executeRaw<{ total_bytes: unknown; total_lines: unknown; sha256: string | null }>(
     `SELECT total_bytes, total_lines, sha256 FROM page_view_digests WHERE page_id=$1 AND revision=$2 AND view=$3 AND audience=$4`,
-    [doc.body.pageId, revision, view, audience]);
-  if (!row || Number(row.total_bytes) !== doc.total) return null;
+    [pageId, revision, view, audience]);
+  if (!row) return null;
   return { total_bytes: Number(row.total_bytes), total_lines: Number(row.total_lines), sha256: row.sha256 };
+}
+
+export async function readPageViewDigest(doc: SegmentedDocument, revision: string, view: 'read' | 'markdown', audience: ViewAudience): Promise<PageViewDigest | null> {
+  const row = await readRawPageViewDigest(doc.engine, doc.body.pageId, revision, view, audience);
+  if (!row || row.total_bytes !== doc.total) return null;
+  return row;
 }
 
 /** Best effort: a reader that cannot write the cache recomputes next time. Rows of older revisions go. */
