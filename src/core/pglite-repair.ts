@@ -34,13 +34,14 @@
  *   GBRAIN_PGLITE_WAL_REPAIR_COOLDOWN_SECONDS    default 3600
  */
 import {
-  existsSync, lstatSync, readdirSync, readFileSync, statSync, writeFileSync,
+  existsSync, lstatSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync,
   mkdirSync, rmSync, renameSync,
 } from 'node:fs';
 import { readFile, rename } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
 import { resetWal, writeFileAtomicSynced, WalResetUnsupportedError, PG_CONTROL_FILE_SIZE, isWalSegmentName } from './pglite-resetwal.ts';
 import { msSinceLastReap, isProcessAlive } from './pglite-lock.ts';
+import { opError } from './ops/contract.ts';
 
 // A recent reap on this data dir — by ANY process — means a holder that may
 // still be alive lost its lock; auto WAL surgery stays off until the window
@@ -836,4 +837,30 @@ export async function attemptWalRepairAndRetry<T>(
       repairError: `unexpected repair-path error: ${String((err as Error)?.message ?? err)}`,
     };
   }
+}
+
+/** What a PGLite data directory holds (an interrupted initdb leaves a subset), gbrain's own markers, and OS litter. */
+const PGLITE_DIR_ENTRY = /^(?:PG_VERSION|base|global|pg_[a-z_]+(?:\.conf)?|postgresql(?:\.auto)?\.conf|postmaster\.(?:pid|opts)|\.gbrain-[a-z0-9-]+|\.DS_Store|Thumbs\.db|desktop\.ini|lost\+found)$/;
+
+/**
+ * The entries of an existing folder with no PG_VERSION that are not a PGLite data directory's own; [] otherwise.
+ * PGLite runs initdb in any folder without a PG_VERSION, also one that already holds other files (a notes folder named
+ * as `database_path` in config.json or by `config set`), and writes its data directory among them. Postgres's own
+ * initdb refuses a non-empty directory; PGLiteEngine.connect refuses before it takes the lock and creates anything.
+ */
+function foreignDatastoreEntries(dir: string): string[] {
+  if (!existsSync(dir) || !statSync(dir).isDirectory() || existsSync(join(dir, 'PG_VERSION'))) return [];
+  return readdirSync(dir).filter(entry => !PGLITE_DIR_ENTRY.test(entry)).sort();
+}
+
+/** Refuses, before the lock is taken, a data directory that would be created among other files (PGLiteEngine.connect). */
+export async function refuseForeignDatastoreFolder(dataDir: string): Promise<void> {
+  const foreign = foreignDatastoreEntries(dataDir);
+  if (foreign.length === 0) return;
+  const dir = realpathSync(dataDir);
+  const shown = foreign.slice(0, 5).join(', ') + (foreign.length > 5 ? `, and ${foreign.length - 5} more` : '');
+  throw opError('config_error',
+    `${dir} already holds files that are not a gbrain database (${shown}), so gbrain did not create its database there.`,
+    'Point database_path (in config.json, or the mount\'s db_path in mounts.json) at a new or empty folder, or at the folder that holds the brain.',
+    { reason: 'path_not_empty' });
 }
