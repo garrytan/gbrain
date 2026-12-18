@@ -212,7 +212,6 @@ export async function acceptReviewProposal(
   const finish = async (status: 'accepted' | 'accepted_no_action' | 'stale', reason?: string): Promise<ReviewActionResult> => {
     if (!(await transitionReviewProposal(engine, id, 'accepting', status))) {
       const now = await getReviewProposal(engine, id);
-      if (now?.status === status) return { id: ref, action: 'accept', status, ...(reason ? { reason } : {}) };
       return { id: ref, action: 'accept', status: 'refused', reason: `proposal is ${now?.status ?? 'gone'}` };
     }
     return { id: ref, action: 'accept', status, ...(reason ? { reason } : {}) };
