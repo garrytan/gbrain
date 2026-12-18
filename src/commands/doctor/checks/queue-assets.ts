@@ -194,13 +194,15 @@ async function runImageAssets(ctx: DoctorContext): Promise<Check[]> {
   // v0.27.1: image_assets — vanished images (files row exists but file
   // missing on disk). Cherry-4b. Engine-agnostic; uses listFilesForPage's
   // sibling SQL via raw query for cross-engine compatibility.
+  // The rows of soft-deleted pages are left out: sync soft-deletes an image's page when the image is removed from the
+  // repo or renamed (a new page at the new slug), so their files are gone by design until the purge drops the rows.
   if (engine) {
     progress.heartbeat('image_assets');
     try {
       const rows = await engine.executeRaw<{ storage_path: string; source_local_path: string | null; page_source_path: string | null; metadata: unknown }>(
         `SELECT f.storage_path, f.metadata, s.local_path AS source_local_path, p.source_path AS page_source_path FROM files f
            LEFT JOIN sources s ON s.id = COALESCE(f.source_id, 'default') LEFT JOIN pages p ON p.id = f.page_id
-          WHERE f.mime_type LIKE 'image/%' ORDER BY f.id LIMIT 1000`
+          WHERE f.mime_type LIKE 'image/%' AND p.deleted_at IS NULL ORDER BY f.id LIMIT 1000`
       );
       let vanished = 0;
       let foreign = 0;
