@@ -65,8 +65,8 @@ import { createHermesSnapshotPool, type HermesSnapshotPool } from './hermes-snap
 import { mergeMessageVoiceMetadata, transcriptFullId, type ParsedSession, type TranscriptFormat, type TranscriptMessage } from './types.ts';
 import { archiveMessageId } from './archive-message-id.ts';
 import {
+  collectDayVoiceLinks,
   upsertPageVoiceRefLinks,
-  voiceOriginIdentityFields,
   type VoiceRefLinkInput,
 } from '../voice-ref/index.ts';
 import { loadImportRedactionPatterns, PAGE_CEILING_FILL, redactSession, type RedactedSession, type RenderedPart, type SpeakerOwnerStamp } from './render.ts';
@@ -657,54 +657,7 @@ function mergeScanEntries(gateway: ArchiveScanEntry, files: ArchiveScanEntry[]):
 /** A run writes its pages in batches of this many conversation-days or bytes, so memory stays bounded on a large store. */
 const FLUSH_DAYS = 200;
 
-function collectDayVoiceLinks(raw: ParsedSession['messages'], indexes: readonly number[]): VoiceRefLinkInput[] {
-  const byTurn = new Map<string, VoiceRefLinkInput>();
-  const conflictedTurns = new Set<string>();
-  const conflictedRefs = new Set<string>();
-  for (const i of indexes) {
-    const msg = raw[i]!;
-    if (msg.role !== 'user') continue;
-    const turnId = archiveMessageId(msg);
-    if (msg.voiceRefConflict) {
-      conflictedTurns.add(turnId);
-      const prev = byTurn.get(turnId);
-      if (prev) conflictedRefs.add(prev.voice_ref);
-      if (msg.voiceRef) conflictedRefs.add(msg.voiceRef);
-      byTurn.delete(turnId);
-      continue;
-    }
-    if (!msg.voiceRef) continue;
-    if (conflictedTurns.has(turnId)) {
-      conflictedRefs.add(msg.voiceRef);
-      continue;
-    }
-    const existing = byTurn.get(turnId);
-    if (existing) {
-      if (existing.voice_ref !== msg.voiceRef) {
-        conflictedTurns.add(turnId);
-        conflictedRefs.add(existing.voice_ref);
-        conflictedRefs.add(msg.voiceRef);
-        byTurn.delete(turnId);
-      } else if (!existing.channel && msg.originatingEvent) {
-        byTurn.set(turnId, {
-          ...existing,
-          channel: msg.originatingEvent.channel,
-          identity_fields: voiceOriginIdentityFields(msg.originatingEvent),
-        });
-      }
-      continue;
-    }
-    byTurn.set(turnId, {
-      voice_ref: msg.voiceRef,
-      turn_id: turnId,
-      ...(msg.originatingEvent ? {
-        channel: msg.originatingEvent.channel,
-        identity_fields: voiceOriginIdentityFields(msg.originatingEvent),
-      } : {}),
-    });
-  }
-  return [...byTurn.values()].filter((entry) => !conflictedRefs.has(entry.voice_ref));
-}
+
 /** Bump when the built-in redaction detectors change, so backfill re-redacts finished days written under the old ones. */
 const ARCHIVE_REDACTION_RULES = 'archive-redaction-1';
 const ARCHIVE_LOCK_PREFIX = 'transcripts-archive:';
@@ -1006,7 +959,7 @@ async function archiveSource(engine: BrainEngine, opts: ArchiveRunOpts, ctx: { e
       if (!slice) { Object.assign(outcome, { status: 'error', code: 'archive_day_missing', message: 'the redacted session has no messages on this day' }); continue; }
       const complete = outcome.day < today;
       const ids = [...new Set(slice.indexes.map(i => archiveMessageId(raw[i]!)))];
-      const voiceLinks = collectDayVoiceLinks(raw, slice.indexes);
+      const voiceLinks = collectDayVoiceLinks(raw, slice.indexes, archiveMessageId);
       const lastTs = slice.messages[slice.messages.length - 1]?.timestamp;
       const quiet = quietMs === 0 || (!!lastTs && now.getTime() - Date.parse(lastTs) >= quietMs);
       const hold: DayWrite['hold'] = opts.mode === 'backfill' ? 'backfill' : (embedLive || complete || quiet ? 'release' : 'open');

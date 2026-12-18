@@ -5,7 +5,9 @@ import {
   VOICE_REF_RAW_SOURCE,
   VOICE_TURN_ID_RE,
   isVoiceRef,
+  voiceOriginIdentityFields,
   type VoiceIdentityField,
+  type VoiceOriginatingEvent,
 } from './identity.ts';
 import {
   assessVoiceRefCoverage,
@@ -620,4 +622,64 @@ export async function backfillVoiceRefLinks(
   if (dryRun) return await runBody();
   const { withRefreshingLock } = await import('../db-lock.ts');
   return await withRefreshingLock(engine, 'transcripts-archive:' + opts.sourceId, (signal) => runBody(signal));
+}
+
+export interface DayVoiceMessageInput {
+  role: 'user' | 'assistant';
+  voiceRef?: string;
+  voiceRefConflict?: boolean;
+  originatingEvent?: VoiceOriginatingEvent;
+}
+
+export function collectDayVoiceLinks<T extends DayVoiceMessageInput>(
+  raw: readonly T[],
+  indexes: readonly number[],
+  turnIdOf: (msg: T) => string,
+): VoiceRefLinkInput[] {
+  const byTurn = new Map<string, VoiceRefLinkInput>();
+  const conflictedTurns = new Set<string>();
+  const conflictedRefs = new Set<string>();
+  for (const i of indexes) {
+    const msg = raw[i]!;
+    if (msg.role !== 'user') continue;
+    const turnId = turnIdOf(msg);
+    if (msg.voiceRefConflict) {
+      conflictedTurns.add(turnId);
+      const prev = byTurn.get(turnId);
+      if (prev) conflictedRefs.add(prev.voice_ref);
+      if (msg.voiceRef) conflictedRefs.add(msg.voiceRef);
+      byTurn.delete(turnId);
+      continue;
+    }
+    if (!msg.voiceRef) continue;
+    if (conflictedTurns.has(turnId)) {
+      conflictedRefs.add(msg.voiceRef);
+      continue;
+    }
+    const existing = byTurn.get(turnId);
+    if (existing) {
+      if (existing.voice_ref !== msg.voiceRef) {
+        conflictedTurns.add(turnId);
+        conflictedRefs.add(existing.voice_ref);
+        conflictedRefs.add(msg.voiceRef);
+        byTurn.delete(turnId);
+      } else if (!existing.channel && msg.originatingEvent) {
+        byTurn.set(turnId, {
+          ...existing,
+          channel: msg.originatingEvent.channel,
+          identity_fields: voiceOriginIdentityFields(msg.originatingEvent),
+        });
+      }
+      continue;
+    }
+    byTurn.set(turnId, {
+      voice_ref: msg.voiceRef,
+      turn_id: turnId,
+      ...(msg.originatingEvent ? {
+        channel: msg.originatingEvent.channel,
+        identity_fields: voiceOriginIdentityFields(msg.originatingEvent),
+      } : {}),
+    });
+  }
+  return [...byTurn.values()].filter((entry) => !conflictedRefs.has(entry.voice_ref));
 }

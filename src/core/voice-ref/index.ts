@@ -29,12 +29,14 @@ export {
 
 export {
   backfillVoiceRefLinks,
+  collectDayVoiceLinks,
   collectStoredVoiceRefLinks,
   lookupPageVoiceRefs,
   lookupVoiceRefOnSource,
   mergeVoiceRefPageLinks,
   parseVoiceRefPageRawData,
   upsertPageVoiceRefLinks,
+  type DayVoiceMessageInput,
   type MergeVoiceRefResult,
   type VoiceRefBackfillResult,
   type VoiceRefForwardLookup,
