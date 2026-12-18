@@ -2844,6 +2844,8 @@ impl<T: TrustBoundary> ScopedBrain<T> {
                     };
                     let m = PageMetaRow::decode(mg.value())?;
                     if m.page_id != entry.from.page_id
+                        || m.source_id != entry.from.source_id
+                        || m.slug != entry.from.slug
                         || m.acl_ref != entry.from.acl_ref
                         || m.member_owner_id != entry.from.member_owner_id
                         || (m.deleted_at_us.is_some() && !allow_deleted)

@@ -7718,6 +7718,15 @@ fn pass9_remote_put_hidden_tombstoned_link_remember_inpage_and_extra_links_strip
             "# Pub P9\n\nClean replacement body.",
         ))
         .unwrap();
+        // Restore soft-peer-p9 so LocalTrust::access_scope() (include_deleted=false) cannot mask a resurrected edge.
+        local
+            .put_page(PutPageRequest::new(
+                src("notes"),
+                slug("soft-peer-p9"),
+                "Soft Peer",
+                "# Soft Peer",
+            ))
+            .unwrap();
         let after = local.links_from(&src("notes"), &slug("pub-p9")).unwrap();
         assert!(!after.iter().any(|l| l.to_slug.as_str() == "secret-peer-p9"));
         assert!(!after.iter().any(|l| l.to_slug.as_str() == "soft-peer-p9"));
@@ -7729,6 +7738,13 @@ fn pass9_remote_put_hidden_tombstoned_link_remember_inpage_and_extra_links_strip
         assert_eq!(
             local
                 .backlinks_to(&src("notes"), &slug("secret-peer-p9"))
+                .unwrap()
+                .len(),
+            0
+        );
+        assert_eq!(
+            local
+                .backlinks_to(&src("notes"), &slug("soft-peer-p9"))
                 .unwrap()
                 .len(),
             0
@@ -7948,5 +7964,168 @@ fn pass9_remote_put_hidden_tombstoned_link_remember_inpage_and_extra_links_strip
             .unwrap();
         assert!(!ls.iter().any(|l| l.to_slug.as_str() == "strip-peer-p9"));
         assert!(ls.iter().any(|l| l.to_slug.as_str() == "keep-peer-p9"));
+    }
+
+    // 4. backlinks_to rejects concurrent in-place slug rename (preserving page_id/acl_ref/member_owner_id) across tombstones.
+    {
+        use std::sync::{
+            Arc,
+            atomic::{AtomicBool, AtomicUsize, Ordering},
+        };
+        let dir = tempdir().unwrap();
+        let brain = Arc::new(Brain::open(dir.path(), OpenOptions::default()).unwrap());
+        let local = brain.local();
+        local
+            .put_page(PutPageRequest::new(
+                src("notes"),
+                slug("rename-target-p10"),
+                "Rename Target",
+                "# Rename Target",
+            ))
+            .unwrap();
+        for round in 0..8_u64 {
+            let old_s = slug(&format!("old-rn-{round}"));
+            let new_s = slug(&format!("new-rn-{round}"));
+            let pid = gbrain_next_domain::PageId::new(92_000 + round).unwrap();
+            let old_body = "# Old\n\n## Facts\n<!-- gbrain:facts:begin -->\n\
+| # | Claim | Kind | Confidence | Visibility | Notability | Valid From | Valid Until | Source | Context |\n\
+|---|---|---|---|---|---|---|---|---|---|\n\
+| 1 | Withdrawn rename claim [[rename-target-p10]] | fact | high | public | notable |  |  | user_said |  |\n\
+<!-- gbrain:facts:end -->\n";
+            let p_old = gbrain_next_index::parse_document(
+                "old.md",
+                old_body,
+                &src("notes"),
+                &gbrain_next_storage::PolicyKey::public_world(src("notes")),
+                350,
+                ts,
+            )
+            .unwrap();
+            let chunks_old: Vec<_> = p_old
+                .chunks
+                .into_iter()
+                .enumerate()
+                .map(
+                    |(i, (sec, bs, be, dl))| gbrain_next_storage::ChunkWriteInput {
+                        chunk_id: gbrain_next_domain::ChunkId::new(
+                            (92_000 + round) * 10 + i as u64,
+                        )
+                        .unwrap(),
+                        section_id: sec,
+                        byte_start: bs,
+                        byte_end: be,
+                        doc_len: dl,
+                    },
+                )
+                .collect();
+            local
+                .commit_batch(&WriteBatch {
+                    request_id: RequestId::new(format!("p10-rn-seed-{round}")).unwrap(),
+                    ops: vec![
+                        WriteOp::UpsertPage(Box::new(gbrain_next_storage::PageWriteInput {
+                            page_id: pid,
+                            source_id: src("notes"),
+                            member_owner_id: None,
+                            slug: old_s.clone(),
+                            title: SafeText::new("Old").unwrap(),
+                            page_type: SafeText::new("note").unwrap(),
+                            policy: gbrain_next_storage::PolicyKey::public_world(src("notes")),
+                            effective_date_us: ts,
+                            body: old_body.to_owned(),
+                            sections: p_old.sections,
+                            chunks: chunks_old,
+                            links: p_old.links,
+                            aliases: Vec::new(),
+                        })),
+                        WriteOp::RecordFactWithdrawal(FactWithdrawalInput::for_claim(
+                            src("notes"),
+                            Some(old_s.clone()),
+                            "Withdrawn rename claim [[rename-target-p10]]",
+                            ts,
+                            SafeText::new("raw").unwrap(),
+                        )),
+                    ],
+                })
+                .unwrap();
+
+            let start = Arc::new(std::sync::Barrier::new(2));
+            let stop = Arc::new(AtomicBool::new(false));
+            let reads = Arc::new(AtomicUsize::new(0));
+            let b_rd = Arc::clone(&brain);
+            let start_rd = Arc::clone(&start);
+            let stop_rd = Arc::clone(&stop);
+            let reads_rd = Arc::clone(&reads);
+            let old_rd = old_s.clone();
+            let reader = std::thread::spawn(move || {
+                let rmt = b_rd.remote_anonymous();
+                start_rd.wait();
+                while !stop_rd.load(Ordering::Acquire) {
+                    reads_rd.fetch_add(1, Ordering::Relaxed);
+                    let bl = rmt
+                        .backlinks_to(&src("notes"), &slug("rename-target-p10"))
+                        .unwrap();
+                    assert!(
+                        !bl.iter().any(|e| e.from.slug == old_rd),
+                        "backlinks_to leaked old-slug across concurrent in-place rename"
+                    );
+                }
+            });
+            start.wait();
+            let new_body = "# New\n\nBenign [[rename-target-p10]].\n";
+            let p_new = gbrain_next_index::parse_document(
+                "new.md",
+                new_body,
+                &src("notes"),
+                &gbrain_next_storage::PolicyKey::public_world(src("notes")),
+                350,
+                ts,
+            )
+            .unwrap();
+            let chunks_new: Vec<_> = p_new
+                .chunks
+                .into_iter()
+                .enumerate()
+                .map(
+                    |(i, (sec, bs, be, dl))| gbrain_next_storage::ChunkWriteInput {
+                        chunk_id: gbrain_next_domain::ChunkId::new(
+                            (93_000 + round) * 10 + i as u64,
+                        )
+                        .unwrap(),
+                        section_id: sec,
+                        byte_start: bs,
+                        byte_end: be,
+                        doc_len: dl,
+                    },
+                )
+                .collect();
+            local
+                .commit_batch(&WriteBatch {
+                    request_id: RequestId::new(format!("p10-rn-move-{round}")).unwrap(),
+                    ops: vec![WriteOp::UpsertPage(Box::new(
+                        gbrain_next_storage::PageWriteInput {
+                            page_id: pid,
+                            source_id: src("notes"),
+                            member_owner_id: None,
+                            slug: new_s,
+                            title: SafeText::new("New").unwrap(),
+                            page_type: SafeText::new("note").unwrap(),
+                            policy: gbrain_next_storage::PolicyKey::public_world(src("notes")),
+                            effective_date_us: ts,
+                            body: new_body.to_owned(),
+                            sections: p_new.sections,
+                            chunks: chunks_new,
+                            links: p_new.links,
+                            aliases: Vec::new(),
+                        },
+                    ))],
+                })
+                .unwrap();
+            while reads.load(Ordering::Relaxed) == 0 {
+                std::thread::yield_now();
+            }
+            stop.store(true, Ordering::Release);
+            reader.join().unwrap();
+            assert!(reads.load(Ordering::Relaxed) > 0);
+        }
     }
 }
