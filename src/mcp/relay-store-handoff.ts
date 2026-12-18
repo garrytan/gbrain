@@ -883,11 +883,17 @@ export function verifyLevel1Participation(input: VerifyLevel1ParticipationInput)
   const distinctSources = new Set<string>();
   const peerPairs = new Set<string>();
   let rejectedSelfPeerCount = 0;
-  const validAsks = new Map<string, { namespaceId: string; sender: string; recipient: string; grantId: string; threadId?: string; idx: number }>();
-  type HandoffEdge = { from: string; to: string; idx: number; revokedAtIdx?: number };
-  const handoffsByThread = new Map<string, HandoffEdge[]>();
+  const validAsks = new Map<string, {
+    namespaceId: string;
+    sender: string;
+    currentOwner: string | null;
+    grantId: string;
+    threadId?: string;
+  }>();
+  type ActiveHandoff = { namespaceId: string; threadId: string; from: string; to: string; active: boolean };
+  const activeHandoffByThread = new Map<string, ActiveHandoff>();
   const seenHandoffIds = new Set<string>();
-  const handoffEdgeById = new Map<string, HandoffEdge>();
+  const handoffById = new Map<string, ActiveHandoff>();
   const completedReplies = new Map<string, { sender: string; recipient: string; grantId: string; threadId?: string }>();
 
   const hasValidGrantId = (grantId: string | undefined): boolean =>
@@ -897,38 +903,7 @@ export function verifyLevel1Participation(input: VerifyLevel1ParticipationInput)
     grantId !== 'unbound' &&
     grantId !== 'admin';
 
-  const isReachableViaHandoff = (
-    namespaceId: string,
-    threadId: string | undefined,
-    fromPeer: string,
-    toPeer: string,
-    afterIdx: number,
-    replyIdx: number,
-  ): boolean => {
-    if (fromPeer === toPeer) return true;
-    if (!threadId) return false;
-    const edges = handoffsByThread.get(`${namespaceId}\0${threadId}`);
-    if (!edges || edges.length === 0) return false;
-    // Track earliest causal index at which each peer became reachable after the ask via non-revoked edges
-    const earliestIdx = new Map<string, number>([[fromPeer, afterIdx]]);
-    const queue: Array<{ peer: string; idx: number }> = [{ peer: fromPeer, idx: afterIdx }];
-    while (queue.length > 0) {
-      const cur = queue.shift()!;
-      for (const edge of edges) {
-        if (edge.from !== cur.peer || edge.idx <= cur.idx) continue;
-        if (edge.revokedAtIdx !== undefined && edge.revokedAtIdx < replyIdx) continue;
-        if (edge.to === toPeer) return true;
-        const prevBest = earliestIdx.get(edge.to);
-        if (prevBest === undefined || edge.idx < prevBest) {
-          earliestIdx.set(edge.to, edge.idx);
-          queue.push({ peer: edge.to, idx: edge.idx });
-        }
-      }
-    }
-    return false;
-  };
-
-  // Single causal pass: relay/ask -> optional post-ask handoff chain -> relay/reply
+  // Single causal pass: track each open ask's authoritative currentOwner across handoff create, supersession, and revoke
   for (let idx = 0; idx < runRecords.length; idx++) {
     const r = runRecords[idx]!;
     if (r.code === 'SELF_PEER_FORBIDDEN') rejectedSelfPeerCount++;
@@ -951,9 +926,8 @@ export function verifyLevel1Participation(input: VerifyLevel1ParticipationInput)
         validAsks.set(r.peer_exchange_id, {
           namespaceId: r.namespace_id,
           sender: s,
-          recipient: d,
+          currentOwner: d,
           grantId: r.grant_id,
-          idx,
           ...(r.thread_id ? { threadId: r.thread_id } : {}),
         });
       }
@@ -971,27 +945,53 @@ export function verifyLevel1Participation(input: VerifyLevel1ParticipationInput)
       const toPeer = r.recipient_agent_id.trim().toLowerCase();
       if (fromPeer.length > 0 && toPeer.length > 0 && fromPeer !== toPeer) {
         const key = `${r.namespace_id}\0${r.thread_id}`;
-        let edges = handoffsByThread.get(key);
-        if (!edges) {
-          edges = [];
-          handoffsByThread.set(key, edges);
+        const reclaimPeers = new Set<string>([fromPeer]);
+        const prevActive = activeHandoffByThread.get(key);
+        if (prevActive && prevActive.active) {
+          prevActive.active = false;
+          if (prevActive.to !== toPeer) reclaimPeers.add(prevActive.to);
         }
-        const edge: HandoffEdge = { from: fromPeer, to: toPeer, idx };
-        edges.push(edge);
+        const nextHandoff: ActiveHandoff = {
+          namespaceId: r.namespace_id,
+          threadId: r.thread_id,
+          from: fromPeer,
+          to: toPeer,
+          active: true,
+        };
+        activeHandoffByThread.set(key, nextHandoff);
         if (r.peer_exchange_id) {
           seenHandoffIds.add(r.peer_exchange_id);
-          handoffEdgeById.set(r.peer_exchange_id, edge);
+          handoffById.set(r.peer_exchange_id, nextHandoff);
+        }
+        for (const [askId, ask] of validAsks) {
+          if (completedReplies.has(askId)) continue;
+          if (ask.namespaceId !== r.namespace_id || ask.threadId !== r.thread_id) continue;
+          if (ask.currentOwner !== null && reclaimPeers.has(ask.currentOwner)) {
+            ask.currentOwner = ask.sender === toPeer ? null : toPeer;
+          }
         }
       }
     } else if (
       r.ok &&
       r.outcome === 'allow' &&
       r.tool === 'admin/handoff/revoke' &&
+      r.code !== 'ALREADY_REVOKED' &&
       r.peer_exchange_id
     ) {
-      const edge = handoffEdgeById.get(r.peer_exchange_id);
-      if (edge && edge.revokedAtIdx === undefined) {
-        edge.revokedAtIdx = idx;
+      const handoff = handoffById.get(r.peer_exchange_id);
+      if (handoff && handoff.active) {
+        handoff.active = false;
+        const key = `${handoff.namespaceId}\0${handoff.threadId}`;
+        if (activeHandoffByThread.get(key) === handoff) {
+          activeHandoffByThread.delete(key);
+        }
+        for (const [askId, ask] of validAsks) {
+          if (completedReplies.has(askId)) continue;
+          if (ask.namespaceId !== handoff.namespaceId || ask.threadId !== handoff.threadId) continue;
+          if (ask.currentOwner === handoff.to && ask.sender !== handoff.from) {
+            ask.currentOwner = handoff.from;
+          }
+        }
       }
     } else if (
       r.ok &&
@@ -1012,13 +1012,8 @@ export function verifyLevel1Participation(input: VerifyLevel1ParticipationInput)
       if (pairedAsk.namespaceId !== r.namespace_id) continue;
       if (pairedAsk.sender !== s || pairedAsk.grantId === r.grant_id) continue;
       if (pairedAsk.threadId && r.thread_id && pairedAsk.threadId !== r.thread_id) continue;
+      if (pairedAsk.currentOwner !== d) continue;
       const effectiveThreadId = pairedAsk.threadId ?? r.thread_id;
-      if (
-        d !== pairedAsk.recipient &&
-        !isReachableViaHandoff(r.namespace_id, effectiveThreadId, pairedAsk.recipient, d, pairedAsk.idx, idx)
-      ) {
-        continue;
-      }
       const pair = s < d ? `${s}<->${d}` : `${d}<->${s}`;
       peerPairs.add(pair);
       completedReplies.set(r.peer_exchange_id, {
