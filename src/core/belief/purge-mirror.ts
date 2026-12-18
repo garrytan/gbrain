@@ -931,6 +931,7 @@ export async function finalizeReplayedPurgeRestore(
           lines: deferred.lines,
           replays: deferred.replays.map(r => ({ ...r, outcome: r.outcome === 'complete' ? 'partial' as const : r.outcome })),
         });
+      // silent-read-ok: best-effort partial coverage audit write before rethrowing the rebuild failure
       }).catch(() => undefined);
     }
     throw error;
