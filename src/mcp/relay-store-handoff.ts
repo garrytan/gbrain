@@ -261,9 +261,10 @@ function reclaimHandoffAsksInTx(
     recipientCanonical: string;
     effectiveRunId?: string;
     nowMs: number;
+    cancelSelfLoops?: boolean;
   },
 ): number {
-  const { namespaceId, threadId, senderCanonical, recipientDisplay, recipientCanonical, effectiveRunId, nowMs } = params;
+  const { namespaceId, threadId, senderCanonical, recipientDisplay, recipientCanonical, effectiveRunId, nowMs, cancelSelfLoops = true } = params;
   const runClause = effectiveRunId !== undefined ? 'run_id = ?' : 'run_id IS NULL';
   const runParams = effectiveRunId !== undefined ? [effectiveRunId] : [];
 
@@ -305,13 +306,15 @@ function reclaimHandoffAsksInTx(
   `).run(recipientDisplay, recipientCanonical, nowMs, namespaceId, threadId, ...runParams, senderCanonical, nowMs, recipientCanonical);
 
   // 5. Cancel both leased and queued self-loops where sender_canonical = recipientCanonical
-  host.prepare(`
-    UPDATE relay_l1_asks
-    SET status = 'cancelled', epoch = epoch + 1, lease_holder = NULL, lease_grant_id = NULL, lease_expires_at_ms = NULL, updated_at_ms = ?
-    WHERE namespace_id = ? AND thread_id = ? AND ${runClause}
-      AND deadline_ms > ? AND sender_canonical = ?
-      AND ((status = 'leased' AND lease_holder = ?) OR (status = 'queued' AND recipient_canonical = ?))
-  `).run(nowMs, namespaceId, threadId, ...runParams, nowMs, recipientCanonical, senderCanonical, senderCanonical);
+  if (cancelSelfLoops) {
+    host.prepare(`
+      UPDATE relay_l1_asks
+      SET status = 'cancelled', epoch = epoch + 1, lease_holder = NULL, lease_grant_id = NULL, lease_expires_at_ms = NULL, updated_at_ms = ?
+      WHERE namespace_id = ? AND thread_id = ? AND ${runClause}
+        AND deadline_ms > ? AND sender_canonical = ?
+        AND ((status = 'leased' AND lease_holder = ?) OR (status = 'queued' AND recipient_canonical = ?))
+    `).run(nowMs, namespaceId, threadId, ...runParams, nowMs, recipientCanonical, senderCanonical, senderCanonical);
+  }
 
   return Number(reclaimLeased.changes ?? 0) + Number(reclaimQueued.changes ?? 0);
 }
@@ -499,23 +502,42 @@ export function createHandoffOp(host: RelayStoreHandoffHost, input: CreateRelayH
         }
       }
 
+      // Expire past-TTL active handoffs first, then fail closed if another run holds an active handoff on this thread
+      host.prepare(`
+        UPDATE relay_l1_handoffs
+        SET status = 'expired', updated_at_ms = ?
+        WHERE namespace_id = ? AND thread_id = ? AND status = 'active' AND expires_at_ms <= ?
+      `).run(nowMs, namespaceId, threadId, nowMs);
+
+      const foreignActive = effectiveRunId !== undefined
+        ? host.prepare(
+            "SELECT handoff_id FROM relay_l1_handoffs WHERE namespace_id = ? AND thread_id = ? AND status = 'active' AND (run_id IS NULL OR run_id <> ?) LIMIT 1",
+          ).get(namespaceId, threadId, effectiveRunId)
+        : host.prepare(
+            "SELECT handoff_id FROM relay_l1_handoffs WHERE namespace_id = ? AND thread_id = ? AND status = 'active' AND run_id IS NOT NULL LIMIT 1",
+          ).get(namespaceId, threadId);
+      if (foreignActive) {
+        throw new RelayStoreError('DENIED', 'Active handoff on this thread belongs to another run.');
+      }
+
+      const runClause = effectiveRunId !== undefined ? 'run_id = ?' : 'run_id IS NULL';
+      const runParams = effectiveRunId !== undefined ? [effectiveRunId] : [];
+      const supersededRows = host.prepare(
+        `SELECT DISTINCT recipient_canonical FROM relay_l1_handoffs WHERE namespace_id = ? AND thread_id = ? AND status = 'active' AND ${runClause}`,
+      ).all(namespaceId, threadId, ...runParams) as Array<{ recipient_canonical: string }>;
+
       // Bump thread policy_epoch atomically (Probe #7b)
       const nextEpoch = upsertHandoffThreadEpochInTx(host, {
         namespaceId, threadId, logicalTaskId, expectedEpoch: input.expected_epoch,
         checkpointJson, checkpointSha, nowMs, ttlMs,
       });
 
-      // Supersede any prior active handoffs on this thread so at most one active handoff exists per thread
-      host.prepare(`
-        UPDATE relay_l1_handoffs
-        SET status = 'expired', updated_at_ms = ?
-        WHERE namespace_id = ? AND thread_id = ? AND status = 'active' AND expires_at_ms <= ?
-      `).run(nowMs, namespaceId, threadId, nowMs);
+      // Supersede same-run prior active handoffs on this thread so at most one active handoff exists per thread
       host.prepare(`
         UPDATE relay_l1_handoffs
         SET status = 'revoked', revoked_at_ms = ?, updated_at_ms = ?, reason = COALESCE(reason, 'superseded')
-        WHERE namespace_id = ? AND thread_id = ? AND status = 'active'
-      `).run(nowMs, nowMs, namespaceId, threadId);
+        WHERE namespace_id = ? AND thread_id = ? AND status = 'active' AND ${runClause}
+      `).run(nowMs, nowMs, namespaceId, threadId, ...runParams);
 
       // Atomically revoke from_grant_id (Probe #7a)
       let revokedFrom = false;
@@ -527,15 +549,24 @@ export function createHandoffOp(host: RelayStoreHandoffHost, input: CreateRelayH
         }
       }
 
-      // Expire deadlined & poison-pill asks, transfer unexpired leased & queued asks to recipient, cancel self-loops
-      const reclaimedAsks = reclaimHandoffAsksInTx(host, {
-        namespaceId, threadId,
-        senderCanonical: peers.sender.canonical,
-        recipientDisplay: peers.recipient.display,
-        recipientCanonical: peers.recipient.canonical,
-        effectiveRunId,
-        nowMs,
-      });
+      // Expire deadlined & poison-pill asks, transfer unexpired leased & queued asks from sender and superseded recipients
+      const reclaimFromPeers = new Set<string>([peers.sender.canonical]);
+      for (const sr of supersededRows) {
+        if (sr.recipient_canonical && sr.recipient_canonical !== peers.recipient.canonical) {
+          reclaimFromPeers.add(sr.recipient_canonical);
+        }
+      }
+      let reclaimedAsks = 0;
+      for (const fromPeer of reclaimFromPeers) {
+        reclaimedAsks += reclaimHandoffAsksInTx(host, {
+          namespaceId, threadId,
+          senderCanonical: fromPeer,
+          recipientDisplay: peers.recipient.display,
+          recipientCanonical: peers.recipient.canonical,
+          effectiveRunId,
+          nowMs,
+        });
+      }
 
       const handoffId = generateOpaqueId128();
       const effectiveWorker = workerId ?? peers.recipient.display;
@@ -709,6 +740,18 @@ export function revokeHandoffOp(host: RelayStoreHandoffHost, handoffId: string, 
         WHERE handoff_id = ? AND status = 'active'
       `).run(nowMs, nowMs, cleanReason, cleanId);
 
+      // Return queued/leased asks held by the revoked recipient back to the original sender (without cancelling asks the sender sent to the recipient)
+      reclaimHandoffAsksInTx(host, {
+        namespaceId: current.namespace_id,
+        threadId: current.thread_id,
+        senderCanonical: String(row.recipient_canonical),
+        recipientDisplay: current.sender_agent_id,
+        recipientCanonical: String(row.sender_canonical),
+        effectiveRunId: current.run_id,
+        nowMs,
+        cancelSelfLoops: false,
+      });
+
       const updated = host.prepare('SELECT * FROM relay_l1_handoffs WHERE handoff_id = ?').get(cleanId) as Record<string, unknown>;
       return { kind: 'revoked', result: { handoff: rowToHandoffRecord(updated, nowMs), already_revoked: false, revoked_to_grant: revokedTo } };
     });
@@ -835,13 +878,16 @@ export function verifyLevel1Participation(input: VerifyLevel1ParticipationInput)
   if (distinctExpected.size < input.expected_workers.length) reasons.push('duplicate_expected_worker_id');
   if (runRecords.length === 0) reasons.push('no_audit_records_for_run');
   if (!chain.ok) reasons.push('audit_chain_invalid');
-  if (input.dropped_for_run > 0) reasons.push('audit_drops_detected');
+  if (!Number.isSafeInteger(input.dropped_for_run) || input.dropped_for_run !== 0) reasons.push('audit_drops_detected');
 
   const distinctSources = new Set<string>();
   const peerPairs = new Set<string>();
   let rejectedSelfPeerCount = 0;
-  const validAsks = new Map<string, { sender: string; recipient: string; grantId: string; threadId?: string; idx: number }>();
-  const handoffsByThread = new Map<string, Array<{ from: string; to: string; idx: number }>>();
+  const validAsks = new Map<string, { namespaceId: string; sender: string; recipient: string; grantId: string; threadId?: string; idx: number }>();
+  type HandoffEdge = { from: string; to: string; idx: number; revokedAtIdx?: number };
+  const handoffsByThread = new Map<string, HandoffEdge[]>();
+  const seenHandoffIds = new Set<string>();
+  const handoffEdgeById = new Map<string, HandoffEdge>();
   const completedReplies = new Map<string, { sender: string; recipient: string; grantId: string; threadId?: string }>();
 
   const hasValidGrantId = (grantId: string | undefined): boolean =>
@@ -852,22 +898,25 @@ export function verifyLevel1Participation(input: VerifyLevel1ParticipationInput)
     grantId !== 'admin';
 
   const isReachableViaHandoff = (
+    namespaceId: string,
     threadId: string | undefined,
     fromPeer: string,
     toPeer: string,
     afterIdx: number,
+    replyIdx: number,
   ): boolean => {
     if (fromPeer === toPeer) return true;
     if (!threadId) return false;
-    const edges = handoffsByThread.get(threadId);
+    const edges = handoffsByThread.get(`${namespaceId}\0${threadId}`);
     if (!edges || edges.length === 0) return false;
-    // Track earliest causal index at which each peer became reachable after the ask
+    // Track earliest causal index at which each peer became reachable after the ask via non-revoked edges
     const earliestIdx = new Map<string, number>([[fromPeer, afterIdx]]);
     const queue: Array<{ peer: string; idx: number }> = [{ peer: fromPeer, idx: afterIdx }];
     while (queue.length > 0) {
       const cur = queue.shift()!;
       for (const edge of edges) {
         if (edge.from !== cur.peer || edge.idx <= cur.idx) continue;
+        if (edge.revokedAtIdx !== undefined && edge.revokedAtIdx < replyIdx) continue;
         if (edge.to === toPeer) return true;
         const prevBest = earliestIdx.get(edge.to);
         if (prevBest === undefined || edge.idx < prevBest) {
@@ -883,7 +932,7 @@ export function verifyLevel1Participation(input: VerifyLevel1ParticipationInput)
   for (let idx = 0; idx < runRecords.length; idx++) {
     const r = runRecords[idx]!;
     if (r.code === 'SELF_PEER_FORBIDDEN') rejectedSelfPeerCount++;
-    if (r.ok && r.outcome === 'allow' && SCOPED_ALLOWED_READ_OPS.has(r.tool) && r.gbrain_source_id) {
+    if (r.ok && r.outcome === 'allow' && hasValidGrantId(r.grant_id) && SCOPED_ALLOWED_READ_OPS.has(r.tool) && r.gbrain_source_id) {
       distinctSources.add(r.gbrain_source_id);
     }
     if (
@@ -900,6 +949,7 @@ export function verifyLevel1Participation(input: VerifyLevel1ParticipationInput)
       const actor = r.agent_id.trim().toLowerCase();
       if (s.length > 0 && d.length > 0 && s !== d && actor === s && !validAsks.has(r.peer_exchange_id)) {
         validAsks.set(r.peer_exchange_id, {
+          namespaceId: r.namespace_id,
           sender: s,
           recipient: d,
           grantId: r.grant_id,
@@ -911,19 +961,37 @@ export function verifyLevel1Participation(input: VerifyLevel1ParticipationInput)
       r.ok &&
       r.outcome === 'allow' &&
       r.tool === 'admin/handoff/create' &&
+      r.code !== 'IDEMPOTENT_REPLAY' &&
       r.thread_id &&
       r.sender_agent_id &&
-      r.recipient_agent_id
+      r.recipient_agent_id &&
+      (!r.peer_exchange_id || !seenHandoffIds.has(r.peer_exchange_id))
     ) {
       const fromPeer = r.sender_agent_id.trim().toLowerCase();
       const toPeer = r.recipient_agent_id.trim().toLowerCase();
       if (fromPeer.length > 0 && toPeer.length > 0 && fromPeer !== toPeer) {
-        let edges = handoffsByThread.get(r.thread_id);
+        const key = `${r.namespace_id}\0${r.thread_id}`;
+        let edges = handoffsByThread.get(key);
         if (!edges) {
           edges = [];
-          handoffsByThread.set(r.thread_id, edges);
+          handoffsByThread.set(key, edges);
         }
-        edges.push({ from: fromPeer, to: toPeer, idx });
+        const edge: HandoffEdge = { from: fromPeer, to: toPeer, idx };
+        edges.push(edge);
+        if (r.peer_exchange_id) {
+          seenHandoffIds.add(r.peer_exchange_id);
+          handoffEdgeById.set(r.peer_exchange_id, edge);
+        }
+      }
+    } else if (
+      r.ok &&
+      r.outcome === 'allow' &&
+      r.tool === 'admin/handoff/revoke' &&
+      r.peer_exchange_id
+    ) {
+      const edge = handoffEdgeById.get(r.peer_exchange_id);
+      if (edge && edge.revokedAtIdx === undefined) {
+        edge.revokedAtIdx = idx;
       }
     } else if (
       r.ok &&
@@ -938,12 +1006,17 @@ export function verifyLevel1Participation(input: VerifyLevel1ParticipationInput)
       const d = r.recipient_agent_id.trim().toLowerCase();
       const actor = r.agent_id.trim().toLowerCase();
       if (s.length === 0 || d.length === 0 || s === d || actor !== d) continue;
+      if (completedReplies.has(r.peer_exchange_id)) continue;
       const pairedAsk = validAsks.get(r.peer_exchange_id);
       if (!pairedAsk) continue;
+      if (pairedAsk.namespaceId !== r.namespace_id) continue;
       if (pairedAsk.sender !== s || pairedAsk.grantId === r.grant_id) continue;
       if (pairedAsk.threadId && r.thread_id && pairedAsk.threadId !== r.thread_id) continue;
       const effectiveThreadId = pairedAsk.threadId ?? r.thread_id;
-      if (d !== pairedAsk.recipient && !isReachableViaHandoff(effectiveThreadId, pairedAsk.recipient, d, pairedAsk.idx)) {
+      if (
+        d !== pairedAsk.recipient &&
+        !isReachableViaHandoff(r.namespace_id, effectiveThreadId, pairedAsk.recipient, d, pairedAsk.idx, idx)
+      ) {
         continue;
       }
       const pair = s < d ? `${s}<->${d}` : `${d}<->${s}`;

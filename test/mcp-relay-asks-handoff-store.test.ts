@@ -746,4 +746,431 @@ describe('RelayStore Ask FSM, P10 invariants, Thread CAS, and Handoff state-mach
     expect(dropVerdict.ok).toBe(false);
     expect(dropVerdict.reasons).toContain('audit_drops_detected');
   });
+
+  test('RelayAskFSM full state-matrix: queued reply refusals, queued/leased cancel & expire, withheld/denied replies, poison-pill cancel, post-deadline idempotency, listAsks', () => {
+    const dir = makeTmpDir();
+    let clockMs = 1_765_000_000_000;
+    const dbPath = join(dir, 'ask-matrix.sqlite');
+    const store = trackStore(createRelayStore({ dbPath, now: () => clockMs, defaultLeaseMs: 10_000, defaultAskDedupTtlMs: 120_000 }));
+    const ns = generateOpaqueId128();
+    const gA = store.issueGrant({ namespace_id: ns, agent_id: 'worker-a', run_id: 'run-m', assignment_id: 'asgn-a', allowed_source_ids: ['src-a'] });
+    const gB = store.issueGrant({ namespace_id: ns, agent_id: 'worker-b', run_id: 'run-m', assignment_id: 'asgn-b', allowed_source_ids: ['src-b'] });
+
+    // queued x reply_{answered,withheld,denied} -> STALE_EPOCH, row remains queued
+    for (const status of ['answered', 'withheld', 'denied'] as const) {
+      const created = store.createAsk({
+        namespace_id: ns, thread_id: 'th-q', logical_task_id: 'lt-q', step_id: `q-${status}`,
+        sender_agent_id: 'worker-a', recipient_agent_id: 'worker-b', sender_grant_id: gA.grant.grant_id,
+        question: `queued ${status}`,
+      });
+      expectRelayError(() => store.replyAsk({
+        namespace_id: ns, ask_id: created.ask.ask_id, responder_agent_id: 'worker-b',
+        responder_grant_id: gB.grant.grant_id, expected_epoch: created.ask.epoch, status, text: 'unleased',
+      }), 'STALE_EPOCH');
+      const row = store.getAsk(created.ask.ask_id, ns)!;
+      expect(row.status).toBe('queued');
+      expect(row.reply_text).toBeNull();
+    }
+
+    // queued x cancel -> cancelled, epoch+1, idempotent re-cancel, un-leasable
+    const qCancel = store.createAsk({
+      namespace_id: ns, thread_id: 'th-qc', logical_task_id: 'lt-qc', step_id: 'qc-1',
+      sender_agent_id: 'worker-a', recipient_agent_id: 'worker-b', sender_grant_id: gA.grant.grant_id,
+      question: 'cancel queued',
+    });
+    const cancelledQ = store.cancelAsk(qCancel.ask.ask_id, ns);
+    expect(cancelledQ.status).toBe('cancelled');
+    expect(cancelledQ.epoch).toBe(qCancel.ask.epoch + 1);
+    expect(cancelledQ.lease_holder).toBeNull();
+    expect(store.cancelAsk(qCancel.ask.ask_id, ns).status).toBe('cancelled');
+    expect(store.leaseAsk({ namespace_id: ns, recipient_agent_id: 'worker-b', recipient_grant_id: gB.grant.grant_id, thread_id: 'th-qc' })).toBeNull();
+
+    // leased x reply_withheld and leased x reply_denied -> terminal state + lease cleared
+    for (const status of ['withheld', 'denied'] as const) {
+      const created = store.createAsk({
+        namespace_id: ns, thread_id: `th-l-${status}`, logical_task_id: `lt-l-${status}`, step_id: 's1',
+        sender_agent_id: 'worker-a', recipient_agent_id: 'worker-b', sender_grant_id: gA.grant.grant_id,
+        question: `leased ${status}`,
+      });
+      const leased = store.leaseAsk({ namespace_id: ns, recipient_agent_id: 'worker-b', recipient_grant_id: gB.grant.grant_id, thread_id: `th-l-${status}` })!;
+      const res = store.replyAsk({
+        namespace_id: ns, ask_id: leased.ask_id, responder_agent_id: 'worker-b',
+        responder_grant_id: gB.grant.grant_id, expected_epoch: leased.epoch, status, text: `body-${status}`,
+      });
+      expect(res.ask.status).toBe(status);
+      expect(res.ask.epoch).toBe(leased.epoch + 1);
+      expect(res.ask.lease_holder).toBeNull();
+      expect(res.ask.lease_grant_id).toBeNull();
+      expect(res.ask.reply_envelope?.untrusted).toBe(true);
+      expectRelayError(() => store.cancelAsk(leased.ask_id, ns), 'TERMINAL_STATE');
+      expectRelayError(() => store.replyAsk({
+        namespace_id: ns, ask_id: leased.ask_id, responder_agent_id: 'worker-b',
+        responder_grant_id: gB.grant.grant_id, expected_epoch: res.ask.epoch, status: 'answered', text: 'override',
+      }), 'TERMINAL_STATE');
+    }
+
+    // leased x cancel -> cancelled, lease cleared, late reply rejected with TERMINAL_STATE
+    const lCancel = store.createAsk({
+      namespace_id: ns, thread_id: 'th-lc', logical_task_id: 'lt-lc', step_id: 'lc-1',
+      sender_agent_id: 'worker-a', recipient_agent_id: 'worker-b', sender_grant_id: gA.grant.grant_id,
+      question: 'cancel leased',
+    });
+    const leasedC = store.leaseAsk({ namespace_id: ns, recipient_agent_id: 'worker-b', recipient_grant_id: gB.grant.grant_id, thread_id: 'th-lc' })!;
+    const cancelledL = store.cancelAsk(leasedC.ask_id, ns);
+    expect(cancelledL.status).toBe('cancelled');
+    expect(cancelledL.epoch).toBe(leasedC.epoch + 1);
+    expect(cancelledL.lease_holder).toBeNull();
+    expect(cancelledL.lease_grant_id).toBeNull();
+    expect(cancelledL.lease_expires_at_ms).toBeNull();
+    expectRelayError(() => store.replyAsk({
+      namespace_id: ns, ask_id: leasedC.ask_id, responder_agent_id: 'worker-b',
+      responder_grant_id: gB.grant.grant_id, expected_epoch: leasedC.epoch, status: 'answered', text: 'late',
+    }), 'TERMINAL_STATE');
+
+    // queued x expire + post-deadline idempotency replay + listAsks filter branches
+    const explicitDeadline = clockMs + 5_000;
+    const qExp = store.createAsk({
+      namespace_id: ns, thread_id: 'th-qexp', logical_task_id: 'lt-qexp', step_id: 'qexp-1',
+      sender_agent_id: 'worker-a', recipient_agent_id: 'worker-b', sender_grant_id: gA.grant.grant_id,
+      question: 'expire queued', deadline_ms: explicitDeadline, ttl_ms: 120_000,
+    });
+    const qAlive = store.createAsk({
+      namespace_id: ns, thread_id: 'th-qexp', logical_task_id: 'lt-qexp', step_id: 'qexp-2',
+      sender_agent_id: 'worker-a', recipient_agent_id: 'worker-b', sender_grant_id: gA.grant.grant_id,
+      question: 'alive queued', deadline_ms: clockMs + 60_000, ttl_ms: 120_000,
+    });
+    // Poison-pill leased ask for cancelAsk expiry materialization
+    const qPoison = store.createAsk({
+      namespace_id: ns, thread_id: 'th-pc', logical_task_id: 'lt-pc', step_id: 'pc-1',
+      sender_agent_id: 'worker-a', recipient_agent_id: 'worker-b', sender_grant_id: gA.grant.grant_id,
+      question: 'poison cancel', deadline_ms: clockMs + 60_000, ttl_ms: 120_000, max_fail_count: 1,
+    });
+    store.leaseAsk({ namespace_id: ns, recipient_agent_id: 'worker-b', recipient_grant_id: gB.grant.grant_id, thread_id: 'th-pc', lease_ms: 4_000 });
+
+    clockMs += 6_000;
+
+    // listAsks lazily excludes deadlined queued asks from status:'queued' and includes them in status:'expired'
+    const listedQueued = store.listAsks({ namespace_id: ns, thread_id: 'th-qexp', run_id: 'run-m', status: 'queued', limit: 10 });
+    expect(listedQueued.map(a => a.ask_id)).toEqual([qAlive.ask.ask_id]);
+    const listedExpiredLazy = store.listAsks({ namespace_id: ns, thread_id: 'th-qexp', status: 'expired' });
+    expect(listedExpiredLazy.map(a => a.ask_id)).toContain(qExp.ask.ask_id);
+
+    // cancelAsk on poison-pill-exhausted leased ask persists expired before throwing EXPIRED (before reclaimExpired runs)
+    expectRelayError(() => store.cancelAsk(qPoison.ask.ask_id, ns), 'EXPIRED');
+    expect(store.getAsk(qPoison.ask.ask_id, ns)?.status).toBe('expired');
+
+    // reclaimExpired transitions deadlined queued ask to persisted SQLite expired with epoch+1
+    const reclaimRes = store.reclaimExpired(clockMs);
+    expect(reclaimRes.expired).toBeGreaterThanOrEqual(1);
+
+    // Idempotent replay with explicit deadline_ms after deadline still succeeds
+    const replayedPostDeadline = store.createAsk({
+      namespace_id: ns, thread_id: 'th-qexp', logical_task_id: 'lt-qexp', step_id: 'qexp-1',
+      sender_agent_id: 'worker-a', recipient_agent_id: 'worker-b', sender_grant_id: gA.grant.grant_id,
+      question: 'expire queued', deadline_ms: explicitDeadline, ttl_ms: 120_000,
+    });
+    expect(replayedPostDeadline.idempotent_replay).toBe(true);
+    expect(replayedPostDeadline.ask.ask_id).toBe(qExp.ask.ask_id);
+    const ro = new Database(dbPath, { readonly: true });
+    try {
+      const persisted = ro.prepare('SELECT status, epoch, lease_holder FROM relay_l1_asks WHERE ask_id = ?').get(qExp.ask.ask_id) as {
+        status: string; epoch: number; lease_holder: string | null;
+      };
+      expect(persisted).toEqual({ status: 'expired', epoch: qExp.ask.epoch + 1, lease_holder: null });
+    } finally {
+      ro.close();
+    }
+  });
+
+  test('Pass 1 security & FSM fixes: createAsk audit-spoofing prevention, cross-run handoff isolation, revoke/supersede reclaim, expired handoff cells, and verifier hardening', async () => {
+    const dir = makeTmpDir();
+    let clockMs = 1_766_000_000_000;
+    const dbPath = join(dir, 'security-fixes.sqlite');
+    const auditDbPath = join(dir, 'security-fixes-audit.sqlite');
+    const hmacSecret = 'sec-fixes-hmac-secret-0123456789ab';
+    const auditSink = createRelayAuditSink({
+      writer: createSqliteAuditWriter(auditDbPath),
+      maxBatchSize: 1,
+      flushIntervalMs: 5,
+      hmacSecret,
+    });
+    const store = trackStore(createRelayStore({ dbPath, auditSink, now: () => clockMs, defaultLeaseMs: 5_000 }));
+    const ns = generateOpaqueId128();
+    const nsOther = generateOpaqueId128();
+
+    const gA1 = store.issueGrant({ namespace_id: ns, agent_id: 'agent-a', worker_id: 'worker-a', run_id: 'run-1', assignment_id: 'asgn-a', allowed_source_ids: ['src-a'] });
+    const gB1 = store.issueGrant({ namespace_id: ns, agent_id: 'agent-b', worker_id: 'worker-b', run_id: 'run-1', assignment_id: 'asgn-b', allowed_source_ids: ['src-b'] });
+    const gB1Second = store.issueGrant({ namespace_id: ns, agent_id: 'agent-b', worker_id: 'worker-b', run_id: 'run-1', assignment_id: 'asgn-b', allowed_source_ids: ['src-b'] });
+    const gC1 = store.issueGrant({ namespace_id: ns, agent_id: 'agent-c', worker_id: 'worker-c', run_id: 'run-1', assignment_id: 'asgn-c', allowed_source_ids: ['src-c'] });
+    const gD1 = store.issueGrant({ namespace_id: ns, agent_id: 'agent-d', worker_id: 'worker-d', run_id: 'run-1', assignment_id: 'asgn-d', allowed_source_ids: ['src-d'] });
+    const gA2 = store.issueGrant({ namespace_id: ns, agent_id: 'agent-a', worker_id: 'worker-a', run_id: 'run-2', assignment_id: 'asgn-a2', allowed_source_ids: ['src-a'] });
+    const gB2 = store.issueGrant({ namespace_id: ns, agent_id: 'agent-b', worker_id: 'worker-b', run_id: 'run-2', assignment_id: 'asgn-b2', allowed_source_ids: ['src-b'] });
+
+    // 1. Cross-run audit-stream spoofing blocked in createAskOp (SELF_PEER_FORBIDDEN & SECRET_BLOCKED)
+    const spoofSecret = ['gh' + 'p_', randomBytes(18).toString('hex')].join('');
+    expectRelayError(() => store.createAsk({
+      namespace_id: ns, thread_id: 'th-spoof', logical_task_id: 'lt-spoof', step_id: 'sp-1',
+      sender_agent_id: 'agent-a', recipient_agent_id: 'agent-a',
+      run_id: 'run-victim', assignment_id: 'asgn-victim', question: 'spoof self peer without grant',
+    }), 'SELF_PEER_FORBIDDEN');
+    expectRelayError(() => store.createAsk({
+      namespace_id: ns, thread_id: 'th-spoof', logical_task_id: 'lt-spoof', step_id: 'sp-2',
+      sender_agent_id: 'agent-a', recipient_agent_id: 'agent-b',
+      sender_grant_id: gA2.grant.grant_id, run_id: 'run-victim', question: `Leak ${spoofSecret}`,
+    }), 'SECRET_BLOCKED');
+    // Legitimate run-1 grant omitting input.run_id still attributes denial to run-1
+    expectRelayError(() => store.createAsk({
+      namespace_id: ns, thread_id: 'th-spoof', logical_task_id: 'lt-spoof', step_id: 'sp-3',
+      sender_agent_id: 'agent-a', recipient_agent_id: 'agent-a',
+      sender_grant_id: gA1.grant.grant_id, question: 'legit self peer',
+    }), 'SELF_PEER_FORBIDDEN');
+    await auditSink.flush();
+    expect(readSqliteAuditRecords(auditDbPath, { runId: 'run-victim' }).length).toBe(0);
+    const run1Denials = readSqliteAuditRecords(auditDbPath, { runId: 'run-1' }).filter(r => r.code === 'SELF_PEER_FORBIDDEN');
+    expect(run1Denials.length).toBe(1);
+
+    // 2. Cross-run handoff isolation on shared (namespace_id, thread_id)
+    const hRun1 = store.createHandoff({
+      namespace_id: ns, thread_id: 'th-shared', logical_task_id: 'lt-shared',
+      sender_agent_id: 'agent-a', recipient_agent_id: 'agent-b',
+      from_grant_id: gA1.grant.grant_id, to_grant_id: gB1.grant.grant_id,
+      revoke_from_grant: false, run_id: 'run-1', checkpoint: { owner: 'run-1' }, ttl_ms: 60_000,
+    });
+    expectRelayError(() => store.createHandoff({
+      namespace_id: ns, thread_id: 'th-shared', logical_task_id: 'lt-shared',
+      sender_agent_id: 'agent-a', recipient_agent_id: 'agent-b',
+      from_grant_id: gA2.grant.grant_id, to_grant_id: gB2.grant.grant_id,
+      run_id: 'run-2', checkpoint: { owner: 'run-2' }, ttl_ms: 60_000,
+    }), 'DENIED');
+    expect(store.getHandoff(hRun1.handoff.handoff_id)?.status).toBe('active');
+    expect(store.getThreadState(ns, 'th-shared')?.state).toEqual({ owner: 'run-1' });
+
+    // 3. Revoking a handoff returns moved asks to original sender (without cancelling sender->recipient asks)
+    const askToA = store.createAsk({
+      namespace_id: ns, thread_id: 'th-rev', logical_task_id: 'lt-rev', step_id: 'rev-1',
+      sender_agent_id: 'agent-c', recipient_agent_id: 'agent-a', sender_grant_id: gC1.grant.grant_id,
+      question: 'Needs A or handoff',
+    });
+    const askAtoB = store.createAsk({
+      namespace_id: ns, thread_id: 'th-rev', logical_task_id: 'lt-rev', step_id: 'rev-2',
+      sender_agent_id: 'agent-a', recipient_agent_id: 'agent-b', sender_grant_id: gA1.grant.grant_id,
+      question: 'Direct A to B',
+    });
+    const hRev = store.createHandoff({
+      namespace_id: ns, thread_id: 'th-rev', logical_task_id: 'lt-rev',
+      sender_agent_id: 'agent-a', recipient_agent_id: 'agent-b',
+      to_grant_id: gB1.grant.grant_id, run_id: 'run-1', ttl_ms: 60_000,
+    });
+    expect(hRev.reclaimed_asks).toBe(1);
+    expect(store.getAsk(askToA.ask.ask_id, ns)?.recipient_agent_id).toBe('agent-b');
+
+    const rev1 = store.revokeHandoff(hRev.handoff.handoff_id, { revokeToGrant: true });
+    expect(rev1.already_revoked).toBe(false);
+    expect(rev1.revoked_to_grant).toBe(true);
+    // Idempotent second revoke returns already_revoked: true
+    expect(store.revokeHandoff(hRev.handoff.handoff_id).already_revoked).toBe(true);
+    // Revoked recipient B cannot lease askToA even with a second same-run grant; A gets it back; askAtoB stays intact
+    expect(store.getAsk(askToA.ask.ask_id, ns)?.recipient_agent_id).toBe('agent-a');
+    expect(store.getAsk(askAtoB.ask.ask_id, ns)?.status).toBe('queued');
+    const leasedBackByA = store.leaseAsk({
+      namespace_id: ns, recipient_agent_id: 'agent-a', recipient_grant_id: gA1.grant.grant_id, thread_id: 'th-rev',
+    });
+    expect(leasedBackByA?.ask_id).toBe(askToA.ask.ask_id);
+
+    // 4. Superseding A->B with A->C reclaims asks held by superseded recipient B to C
+    const askSup = store.createAsk({
+      namespace_id: ns, thread_id: 'th-sup', logical_task_id: 'lt-sup', step_id: 'sup-1',
+      sender_agent_id: 'agent-d', recipient_agent_id: 'agent-a', sender_grant_id: gD1.grant.grant_id,
+      question: 'Follows supersede chain',
+    });
+    store.createHandoff({
+      namespace_id: ns, thread_id: 'th-sup', logical_task_id: 'lt-sup',
+      sender_agent_id: 'agent-a', recipient_agent_id: 'agent-b',
+      to_grant_id: gB1Second.grant.grant_id, run_id: 'run-1', ttl_ms: 60_000,
+    });
+    expect(store.getAsk(askSup.ask.ask_id, ns)?.recipient_agent_id).toBe('agent-b');
+    const hSup2 = store.createHandoff({
+      namespace_id: ns, thread_id: 'th-sup', logical_task_id: 'lt-sup',
+      sender_agent_id: 'agent-a', recipient_agent_id: 'agent-c',
+      to_grant_id: gC1.grant.grant_id, run_id: 'run-1', ttl_ms: 60_000,
+    });
+    expect(hSup2.reclaimed_asks).toBe(1);
+    expect(store.getAsk(askSup.ask.ask_id, ns)?.recipient_agent_id).toBe('agent-c');
+    expect(store.leaseAsk({ namespace_id: ns, recipient_agent_id: 'agent-b', recipient_grant_id: gB1Second.grant.grant_id, thread_id: 'th-sup' })).toBeNull();
+    expect(store.leaseAsk({ namespace_id: ns, recipient_agent_id: 'agent-c', recipient_grant_id: gC1.grant.grant_id, thread_id: 'th-sup' })?.ask_id).toBe(askSup.ask.ask_id);
+
+    // 5. reclaimHandoffAsksInTx deadlined expiry, timed-out reclaimable leased ask fail_count+1, and leased self-loop cancel
+    const deadlinedAsk = store.createAsk({
+      namespace_id: ns, thread_id: 'th-rc', logical_task_id: 'lt-rc', step_id: 'rc-dead',
+      sender_agent_id: 'agent-c', recipient_agent_id: 'agent-a', sender_grant_id: gC1.grant.grant_id,
+      question: 'deadlined', deadline_ms: clockMs + 3_000, ttl_ms: 120_000,
+    });
+    const timedOutReclaim = store.createAsk({
+      namespace_id: ns, thread_id: 'th-rc', logical_task_id: 'lt-rc', step_id: 'rc-to',
+      sender_agent_id: 'agent-c', recipient_agent_id: 'agent-a', sender_grant_id: gC1.grant.grant_id,
+      question: 'timed out reclaimable', deadline_ms: clockMs + 60_000, ttl_ms: 120_000, max_fail_count: 3,
+    });
+    const leasedSelfLoop = store.createAsk({
+      namespace_id: ns, thread_id: 'th-rc', logical_task_id: 'lt-rc', step_id: 'rc-sl',
+      sender_agent_id: 'agent-d', recipient_agent_id: 'agent-a', sender_grant_id: gD1.grant.grant_id,
+      question: 'leased self-loop when handed to D', deadline_ms: clockMs + 60_000, ttl_ms: 120_000,
+    });
+    store.leaseAsk({ namespace_id: ns, recipient_agent_id: 'agent-a', recipient_grant_id: gA1.grant.grant_id, thread_id: 'th-rc', lease_ms: 4_000 });
+    store.leaseAsk({ namespace_id: ns, recipient_agent_id: 'agent-a', recipient_grant_id: gA1.grant.grant_id, thread_id: 'th-rc', lease_ms: 4_000 });
+    store.leaseAsk({ namespace_id: ns, recipient_agent_id: 'agent-a', recipient_grant_id: gA1.grant.grant_id, thread_id: 'th-rc', lease_ms: 30_000 });
+    clockMs += 5_000;
+    const hRc = store.createHandoff({
+      namespace_id: ns, thread_id: 'th-rc', logical_task_id: 'lt-rc',
+      sender_agent_id: 'agent-a', recipient_agent_id: 'agent-d',
+      to_grant_id: gD1.grant.grant_id, run_id: 'run-1', ttl_ms: 60_000,
+    });
+    expect(hRc.reclaimed_asks).toBe(1);
+    expect(store.getAsk(deadlinedAsk.ask.ask_id, ns)?.status).toBe('expired');
+    const rcRow = store.getAsk(timedOutReclaim.ask.ask_id, ns)!;
+    expect(rcRow.status).toBe('queued');
+    expect(rcRow.recipient_agent_id).toBe('agent-d');
+    expect(rcRow.fail_count).toBe(1);
+    expect(store.getAsk(leasedSelfLoop.ask.ask_id, ns)?.status).toBe('cancelled');
+
+    // 6. RelayHandoffFSM active_expired x {complete, revoke, supersede} + completeHandoff negative paths
+    const hExpC = store.createHandoff({
+      namespace_id: ns, thread_id: 'th-hexp-c', logical_task_id: 'lt-hexp-c',
+      sender_agent_id: 'agent-a', recipient_agent_id: 'agent-d', to_grant_id: gD1.grant.grant_id, run_id: 'run-1', ttl_ms: 5_000,
+    });
+    const hExpR = store.createHandoff({
+      namespace_id: ns, thread_id: 'th-hexp-r', logical_task_id: 'lt-hexp-r',
+      sender_agent_id: 'agent-a', recipient_agent_id: 'agent-d', to_grant_id: gD1.grant.grant_id, run_id: 'run-1', ttl_ms: 5_000,
+    });
+    const hExpS = store.createHandoff({
+      namespace_id: ns, thread_id: 'th-hexp-s', logical_task_id: 'lt-hexp-s',
+      sender_agent_id: 'agent-a', recipient_agent_id: 'agent-d', to_grant_id: gD1.grant.grant_id, run_id: 'run-1', ttl_ms: 5_000,
+    });
+    // completeHandoff STALE_EPOCH on wrong expectedEpoch
+    expectRelayError(() => store.completeHandoff(hExpC.handoff.handoff_id, { expectedEpoch: hExpC.handoff.policy_epoch + 1 }), 'STALE_EPOCH');
+    const threadEpochBeforeExpR = store.getThreadState(ns, 'th-hexp-r')!.policy_epoch;
+    clockMs += 6_000;
+
+    expectRelayError(() => store.completeHandoff(hExpC.handoff.handoff_id), 'INVALID_TRANSITION');
+    expectRelayError(() => store.revokeHandoff(hExpR.handoff.handoff_id), 'INVALID_TRANSITION');
+    expect(store.getThreadState(ns, 'th-hexp-r')).toBeNull(); // thread also expired; epoch not bumped on expired handoff
+    expect(threadEpochBeforeExpR).toBe(1);
+    store.createHandoff({
+      namespace_id: ns, thread_id: 'th-hexp-s', logical_task_id: 'lt-hexp-s',
+      sender_agent_id: 'agent-d', recipient_agent_id: 'agent-c', to_grant_id: gC1.grant.grant_id, run_id: 'run-1', ttl_ms: 60_000,
+    });
+
+    const ro = new Database(dbPath, { readonly: true });
+    try {
+      expect(ro.prepare('SELECT status, completed_at_ms FROM relay_l1_handoffs WHERE handoff_id = ?').get(hExpC.handoff.handoff_id)).toEqual({ status: 'expired', completed_at_ms: null });
+      expect(ro.prepare('SELECT status, revoked_at_ms FROM relay_l1_handoffs WHERE handoff_id = ?').get(hExpR.handoff.handoff_id)).toEqual({ status: 'expired', revoked_at_ms: null });
+      expect(ro.prepare('SELECT status, revoked_at_ms FROM relay_l1_handoffs WHERE handoff_id = ?').get(hExpS.handoff.handoff_id)).toEqual({ status: 'expired', revoked_at_ms: null });
+    } finally {
+      ro.close();
+    }
+
+    // completeHandoff refuses revoked to_grant_id and completed handoff
+    const gTemp = store.issueGrant({ namespace_id: ns, agent_id: 'agent-c', run_id: 'run-1', allowed_source_ids: ['src-c'] });
+    const hRevGrant = store.createHandoff({
+      namespace_id: ns, thread_id: 'th-rg', logical_task_id: 'lt-rg',
+      sender_agent_id: 'agent-a', recipient_agent_id: 'agent-c', to_grant_id: gTemp.grant.grant_id, run_id: 'run-1', ttl_ms: 60_000,
+    });
+    store.revokeGrant(gTemp.grant.grant_id);
+    expectRelayError(() => store.completeHandoff(hRevGrant.handoff.handoff_id), 'REVOKED');
+    expectRelayError(() => store.completeHandoff(hRev.handoff.handoff_id), 'INVALID_TRANSITION');
+
+    // 7. verifyLevel1Participation: multi-hop A->B->D, out-of-order rejection, IDEMPOTENT_REPLAY handoff rejection,
+    //    revoked handoff rejection, namespace isolation, unbound distinctSources rejection, NaN dropped_for_run rejection
+    const runV = async (name: string, emit: (sink: ReturnType<typeof createRelayAuditSink>) => void, droppedForRun = 0, reqSources = 1) => {
+      const p = join(dir, `${name}.sqlite`);
+      const s = createRelayAuditSink({ writer: createSqliteAuditWriter(p), maxBatchSize: 1, flushIntervalMs: 5, hmacSecret });
+      emit(s);
+      await s.close();
+      return verifyLevel1Participation({
+        run_id: 'run-v',
+        expected_workers: [
+          { worker_id: 'w-c', assignment_id: 'asgn-c' },
+          { worker_id: 'w-d', assignment_id: 'asgn-d' },
+        ],
+        required_distinct_sources: reqSources,
+        audit_records: readSqliteAuditRecords(p, { runId: 'run-v' }),
+        dropped_for_run: droppedForRun,
+        hmac_secret: hmacSecret,
+      });
+    };
+
+    const emitReads = (s: ReturnType<typeof createRelayAuditSink>) => {
+      s.record({ namespace_id: ns, agent_id: 'w-c', worker_id: 'w-c', grant_id: 'gc', token_sha256: 'a'.repeat(64), tool: 'get_page', outcome: 'allow', code: 'OK', latency_ms: 1, run_id: 'run-v', assignment_id: 'asgn-c', gbrain_source_id: 'src-c' });
+      s.record({ namespace_id: ns, agent_id: 'w-d', worker_id: 'w-d', grant_id: 'gd', token_sha256: 'b'.repeat(64), tool: 'get_page', outcome: 'allow', code: 'OK', latency_ms: 1, run_id: 'run-v', assignment_id: 'asgn-d', gbrain_source_id: 'src-d' });
+    };
+
+    // 7a. 2-hop handoff A->B->D passes
+    const multiHopOk = await runV('v-multihop', s => {
+      emitReads(s);
+      s.record({ namespace_id: ns, agent_id: 'w-c', worker_id: 'w-c', sender_agent_id: 'w-c', recipient_agent_id: 'w-a', grant_id: 'gc', token_sha256: 'a'.repeat(64), tool: 'relay/ask', outcome: 'allow', code: 'OK', latency_ms: 1, peer_exchange_id: 'ex-1', thread_id: 'th-1', run_id: 'run-v', assignment_id: 'asgn-c' });
+      s.record({ namespace_id: ns, agent_id: 'w-a', worker_id: 'w-b', sender_agent_id: 'w-a', recipient_agent_id: 'w-b', grant_id: 'admin', token_sha256: '0'.repeat(64), tool: 'admin/handoff/create', outcome: 'allow', code: 'OK', latency_ms: 1, peer_exchange_id: 'ho-1', thread_id: 'th-1', run_id: 'run-v' });
+      s.record({ namespace_id: ns, agent_id: 'w-b', worker_id: 'w-d', sender_agent_id: 'w-b', recipient_agent_id: 'w-d', grant_id: 'admin', token_sha256: '0'.repeat(64), tool: 'admin/handoff/create', outcome: 'allow', code: 'OK', latency_ms: 1, peer_exchange_id: 'ho-2', thread_id: 'th-1', run_id: 'run-v' });
+      s.record({ namespace_id: ns, agent_id: 'w-d', worker_id: 'w-d', sender_agent_id: 'w-c', recipient_agent_id: 'w-d', grant_id: 'gd', token_sha256: 'b'.repeat(64), tool: 'relay/reply', outcome: 'allow', code: 'OK', latency_ms: 1, peer_exchange_id: 'ex-1', thread_id: 'th-1', run_id: 'run-v', assignment_id: 'asgn-d' });
+    });
+    expect(multiHopOk.ok).toBe(true);
+
+    // 7b. Out-of-order handoff (B->D before A->B) rejected
+    const outOfOrder = await runV('v-ooo', s => {
+      emitReads(s);
+      s.record({ namespace_id: ns, agent_id: 'w-c', worker_id: 'w-c', sender_agent_id: 'w-c', recipient_agent_id: 'w-a', grant_id: 'gc', token_sha256: 'a'.repeat(64), tool: 'relay/ask', outcome: 'allow', code: 'OK', latency_ms: 1, peer_exchange_id: 'ex-1', thread_id: 'th-1', run_id: 'run-v', assignment_id: 'asgn-c' });
+      s.record({ namespace_id: ns, agent_id: 'w-b', worker_id: 'w-d', sender_agent_id: 'w-b', recipient_agent_id: 'w-d', grant_id: 'admin', token_sha256: '0'.repeat(64), tool: 'admin/handoff/create', outcome: 'allow', code: 'OK', latency_ms: 1, peer_exchange_id: 'ho-2', thread_id: 'th-1', run_id: 'run-v' });
+      s.record({ namespace_id: ns, agent_id: 'w-a', worker_id: 'w-b', sender_agent_id: 'w-a', recipient_agent_id: 'w-b', grant_id: 'admin', token_sha256: '0'.repeat(64), tool: 'admin/handoff/create', outcome: 'allow', code: 'OK', latency_ms: 1, peer_exchange_id: 'ho-1', thread_id: 'th-1', run_id: 'run-v' });
+      s.record({ namespace_id: ns, agent_id: 'w-d', worker_id: 'w-d', sender_agent_id: 'w-c', recipient_agent_id: 'w-d', grant_id: 'gd', token_sha256: 'b'.repeat(64), tool: 'relay/reply', outcome: 'allow', code: 'OK', latency_ms: 1, peer_exchange_id: 'ex-1', thread_id: 'th-1', run_id: 'run-v', assignment_id: 'asgn-d' });
+    });
+    expect(outOfOrder.ok).toBe(false);
+
+    // 7c. IDEMPOTENT_REPLAY of pre-ask handoff rejected
+    const replayHandoff = await runV('v-replay', s => {
+      emitReads(s);
+      s.record({ namespace_id: ns, agent_id: 'w-a', worker_id: 'w-d', sender_agent_id: 'w-a', recipient_agent_id: 'w-d', grant_id: 'admin', token_sha256: '0'.repeat(64), tool: 'admin/handoff/create', outcome: 'allow', code: 'OK', latency_ms: 1, peer_exchange_id: 'ho-pre', thread_id: 'th-1', run_id: 'run-v' });
+      s.record({ namespace_id: ns, agent_id: 'w-c', worker_id: 'w-c', sender_agent_id: 'w-c', recipient_agent_id: 'w-a', grant_id: 'gc', token_sha256: 'a'.repeat(64), tool: 'relay/ask', outcome: 'allow', code: 'OK', latency_ms: 1, peer_exchange_id: 'ex-1', thread_id: 'th-1', run_id: 'run-v', assignment_id: 'asgn-c' });
+      s.record({ namespace_id: ns, agent_id: 'w-a', worker_id: 'w-d', sender_agent_id: 'w-a', recipient_agent_id: 'w-d', grant_id: 'admin', token_sha256: '0'.repeat(64), tool: 'admin/handoff/create', outcome: 'allow', code: 'IDEMPOTENT_REPLAY', latency_ms: 1, peer_exchange_id: 'ho-pre', thread_id: 'th-1', run_id: 'run-v' });
+      s.record({ namespace_id: ns, agent_id: 'w-d', worker_id: 'w-d', sender_agent_id: 'w-c', recipient_agent_id: 'w-d', grant_id: 'gd', token_sha256: 'b'.repeat(64), tool: 'relay/reply', outcome: 'allow', code: 'OK', latency_ms: 1, peer_exchange_id: 'ex-1', thread_id: 'th-1', run_id: 'run-v', assignment_id: 'asgn-d' });
+    });
+    expect(replayHandoff.ok).toBe(false);
+
+    // 7d. Post-revoke reply rejected
+    const revokedEdge = await runV('v-revoked', s => {
+      emitReads(s);
+      s.record({ namespace_id: ns, agent_id: 'w-c', worker_id: 'w-c', sender_agent_id: 'w-c', recipient_agent_id: 'w-a', grant_id: 'gc', token_sha256: 'a'.repeat(64), tool: 'relay/ask', outcome: 'allow', code: 'OK', latency_ms: 1, peer_exchange_id: 'ex-1', thread_id: 'th-1', run_id: 'run-v', assignment_id: 'asgn-c' });
+      s.record({ namespace_id: ns, agent_id: 'w-a', worker_id: 'w-d', sender_agent_id: 'w-a', recipient_agent_id: 'w-d', grant_id: 'admin', token_sha256: '0'.repeat(64), tool: 'admin/handoff/create', outcome: 'allow', code: 'OK', latency_ms: 1, peer_exchange_id: 'ho-rev', thread_id: 'th-1', run_id: 'run-v' });
+      s.record({ namespace_id: ns, agent_id: 'admin', worker_id: 'w-d', sender_agent_id: 'w-a', recipient_agent_id: 'w-d', grant_id: 'admin', token_sha256: '0'.repeat(64), tool: 'admin/handoff/revoke', outcome: 'allow', code: 'OK', latency_ms: 1, peer_exchange_id: 'ho-rev', thread_id: 'th-1', run_id: 'run-v' });
+      s.record({ namespace_id: ns, agent_id: 'w-d', worker_id: 'w-d', sender_agent_id: 'w-c', recipient_agent_id: 'w-d', grant_id: 'gd', token_sha256: 'b'.repeat(64), tool: 'relay/reply', outcome: 'allow', code: 'OK', latency_ms: 1, peer_exchange_id: 'ex-1', thread_id: 'th-1', run_id: 'run-v', assignment_id: 'asgn-d' });
+    });
+    expect(revokedEdge.ok).toBe(false);
+
+    // 7e. Cross-namespace handoff cannot authorize reply in another namespace
+    const crossNs = await runV('v-crossns', s => {
+      emitReads(s);
+      s.record({ namespace_id: ns, agent_id: 'w-c', worker_id: 'w-c', sender_agent_id: 'w-c', recipient_agent_id: 'w-a', grant_id: 'gc', token_sha256: 'a'.repeat(64), tool: 'relay/ask', outcome: 'allow', code: 'OK', latency_ms: 1, peer_exchange_id: 'ex-1', thread_id: 'th-1', run_id: 'run-v', assignment_id: 'asgn-c' });
+      s.record({ namespace_id: nsOther, agent_id: 'w-a', worker_id: 'w-d', sender_agent_id: 'w-a', recipient_agent_id: 'w-d', grant_id: 'admin', token_sha256: '0'.repeat(64), tool: 'admin/handoff/create', outcome: 'allow', code: 'OK', latency_ms: 1, peer_exchange_id: 'ho-ns', thread_id: 'th-1', run_id: 'run-v' });
+      s.record({ namespace_id: ns, agent_id: 'w-d', worker_id: 'w-d', sender_agent_id: 'w-c', recipient_agent_id: 'w-d', grant_id: 'gd', token_sha256: 'b'.repeat(64), tool: 'relay/reply', outcome: 'allow', code: 'OK', latency_ms: 1, peer_exchange_id: 'ex-1', thread_id: 'th-1', run_id: 'run-v', assignment_id: 'asgn-d' });
+    });
+    expect(crossNs.ok).toBe(false);
+
+    // 7f. Unbound/admin grant_id reads do NOT satisfy required_distinct_sources, and NaN dropped_for_run fails closed
+    const unboundSrc = await runV('v-unbound', s => {
+      s.record({ namespace_id: ns, agent_id: 'w-c', worker_id: 'w-c', grant_id: 'gc', token_sha256: 'a'.repeat(64), tool: 'get_page', outcome: 'allow', code: 'OK', latency_ms: 1, run_id: 'run-v', assignment_id: 'asgn-c', gbrain_source_id: 'src-c' });
+      s.record({ namespace_id: ns, agent_id: 'w-d', worker_id: 'w-d', grant_id: 'gd', token_sha256: 'b'.repeat(64), tool: 'get_page', outcome: 'allow', code: 'OK', latency_ms: 1, run_id: 'run-v', assignment_id: 'asgn-d', gbrain_source_id: 'src-c' });
+      s.record({ namespace_id: ns, agent_id: 'admin', worker_id: 'admin', grant_id: 'admin', token_sha256: '0'.repeat(64), tool: 'get_page', outcome: 'allow', code: 'OK', latency_ms: 1, run_id: 'run-v', gbrain_source_id: 'src-forged' });
+      s.record({ namespace_id: ns, agent_id: 'w-c', worker_id: 'w-c', sender_agent_id: 'w-c', recipient_agent_id: 'w-d', grant_id: 'gc', token_sha256: 'a'.repeat(64), tool: 'relay/ask', outcome: 'allow', code: 'OK', latency_ms: 1, peer_exchange_id: 'ex-1', thread_id: 'th-1', run_id: 'run-v', assignment_id: 'asgn-c' });
+      s.record({ namespace_id: ns, agent_id: 'w-d', worker_id: 'w-d', sender_agent_id: 'w-c', recipient_agent_id: 'w-d', grant_id: 'gd', token_sha256: 'b'.repeat(64), tool: 'relay/reply', outcome: 'allow', code: 'OK', latency_ms: 1, peer_exchange_id: 'ex-1', thread_id: 'th-1', run_id: 'run-v', assignment_id: 'asgn-d' });
+    }, 0, 2);
+    expect(unboundSrc.ok).toBe(false);
+    expect(unboundSrc.distinct_sources_read).toEqual(['src-c']);
+
+    const nanDrops = await runV('v-nan', s => {
+      emitReads(s);
+      s.record({ namespace_id: ns, agent_id: 'w-c', worker_id: 'w-c', sender_agent_id: 'w-c', recipient_agent_id: 'w-d', grant_id: 'gc', token_sha256: 'a'.repeat(64), tool: 'relay/ask', outcome: 'allow', code: 'OK', latency_ms: 1, peer_exchange_id: 'ex-1', thread_id: 'th-1', run_id: 'run-v', assignment_id: 'asgn-c' });
+      s.record({ namespace_id: ns, agent_id: 'w-d', worker_id: 'w-d', sender_agent_id: 'w-c', recipient_agent_id: 'w-d', grant_id: 'gd', token_sha256: 'b'.repeat(64), tool: 'relay/reply', outcome: 'allow', code: 'OK', latency_ms: 1, peer_exchange_id: 'ex-1', thread_id: 'th-1', run_id: 'run-v', assignment_id: 'asgn-d' });
+    }, Number.NaN, 2);
+    expect(nanDrops.ok).toBe(false);
+    expect(nanDrops.reasons).toContain('audit_drops_detected');
+
+    await auditSink.close();
+  });
 });

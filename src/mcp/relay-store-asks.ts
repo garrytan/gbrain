@@ -119,6 +119,28 @@ export function reclaimExpiredInTxOp(
   };
 }
 
+function resolveTrustedGrantAuditContext(
+  host: RelayStoreAsksHost,
+  namespaceId: string,
+  agentCanonical: string | null,
+  grantId: string | undefined,
+): { grant_id?: string; run_id?: string; assignment_id?: string; question_id?: string; worker_id?: string } {
+  if (!grantId || !agentCanonical) return {};
+  const row = host.prepare(
+    'SELECT namespace_id, agent_canonical, run_id, assignment_id, question_id, worker_id FROM relay_l1_grants WHERE grant_id = ? LIMIT 1',
+  ).get(grantId) as Record<string, unknown> | null;
+  if (!row || String(row.namespace_id) !== namespaceId || String(row.agent_canonical) !== agentCanonical) {
+    return {};
+  }
+  return {
+    grant_id: grantId,
+    ...(row.run_id != null ? { run_id: String(row.run_id) } : {}),
+    ...(row.assignment_id != null ? { assignment_id: String(row.assignment_id) } : {}),
+    ...(row.question_id != null ? { question_id: String(row.question_id) } : {}),
+    ...(row.worker_id != null ? { worker_id: String(row.worker_id) } : {}),
+  };
+}
+
 export function createAskOp(host: RelayStoreAsksHost, input: CreateRelayAskInput): CreateRelayAskResult {
   const startedMs = Date.now();
   const nowMs = host.nowFn();
@@ -137,15 +159,22 @@ export function createAskOp(host: RelayStoreAsksHost, input: CreateRelayAskInput
     peers = assertDistinctPeers(input.sender_agent_id, input.recipient_agent_id);
   } catch (err) {
     if (err instanceof RelayStoreError && err.code === 'SELF_PEER_FORBIDDEN') {
+      let senderCanonical: string | null = null;
+      try {
+        senderCanonical = normalizePeerAgentId(input.sender_agent_id, 'sender_agent_id').canonical;
+      } catch {
+        senderCanonical = null;
+      }
+      const trustedAudit = resolveTrustedGrantAuditContext(host, namespaceId, senderCanonical, senderGrantId);
       host.recordDistinctPeerViolation({
         namespace_id: namespaceId,
         sender_agent_id: String(input.sender_agent_id ?? ''),
         recipient_agent_id: String(input.recipient_agent_id ?? ''),
-        grant_id: senderGrantId,
-        run_id: declaredRunId,
-        assignment_id: declaredAssignmentId,
-        question_id: declaredQuestionId,
-        worker_id: declaredWorkerId,
+        grant_id: trustedAudit.grant_id,
+        run_id: trustedAudit.run_id,
+        assignment_id: trustedAudit.assignment_id,
+        question_id: trustedAudit.question_id,
+        worker_id: trustedAudit.worker_id,
         thread_id: threadId,
         tool: 'relay/ask',
       });
@@ -182,6 +211,7 @@ export function createAskOp(host: RelayStoreAsksHost, input: CreateRelayAskInput
     sourceIds = deduped;
   }
 
+  const trustedAudit = resolveTrustedGrantAuditContext(host, namespaceId, peers.sender.canonical, senderGrantId);
   host.assertCleanPayload(
     {
       namespaceId,
@@ -201,18 +231,30 @@ export function createAskOp(host: RelayStoreAsksHost, input: CreateRelayAskInput
     {
       namespace_id: namespaceId,
       agent_id: peers.sender.display,
-      worker_id: declaredWorkerId ?? peers.sender.display,
-      grant_id: senderGrantId,
-      run_id: declaredRunId,
-      assignment_id: declaredAssignmentId,
+      worker_id: trustedAudit.worker_id ?? peers.sender.display,
+      grant_id: trustedAudit.grant_id,
+      run_id: trustedAudit.run_id,
+      assignment_id: trustedAudit.assignment_id,
       tool: 'relay/ask',
     },
   );
 
   const ttlMs = validatePositiveIntInRange(input.ttl_ms, 'ttl_ms', RELAY_L1_MIN_TTL_MS, RELAY_L1_MAX_ASK_TTL_MS, host.defaultAskDedupTtlMs);
-  const deadlineMs = input.deadline_ms !== undefined
-    ? validatePositiveIntInRange(input.deadline_ms, 'deadline_ms', nowMs + 1, nowMs + RELAY_L1_MAX_ASK_TTL_MS, nowMs + 60_000)
-    : nowMs + Math.min(ttlMs, 60_000);
+  if (input.deadline_ms !== undefined) {
+    if (
+      typeof input.deadline_ms !== 'number' ||
+      !Number.isFinite(input.deadline_ms) ||
+      !Number.isInteger(input.deadline_ms) ||
+      input.deadline_ms <= 0 ||
+      input.deadline_ms > nowMs + RELAY_L1_MAX_ASK_TTL_MS
+    ) {
+      throw new RelayStoreError(
+        'INVALID_INPUT',
+        `deadline_ms must be an integer between 1 and ${nowMs + RELAY_L1_MAX_ASK_TTL_MS}.`,
+      );
+    }
+  }
+  const deadlineMs = input.deadline_ms !== undefined ? input.deadline_ms : nowMs + Math.min(ttlMs, 60_000);
   const expiresAtMs = Math.max(deadlineMs, nowMs + ttlMs);
   const maxFailCount = validatePositiveIntInRange(input.max_fail_count, 'max_fail_count', 1, 10, host.defaultMaxFailCount);
 
@@ -265,6 +307,13 @@ export function createAskOp(host: RelayStoreAsksHost, input: CreateRelayAskInput
         throw new RelayStoreError('IDEMPOTENCY_CONFLICT', 'step_id already used with different request payload.');
       }
       return { ask: rowToAskRecord(existing, nowMs), tokenSha: boundGrant?.token_sha256 ?? '0'.repeat(64), idempotent_replay: true };
+    }
+
+    if (input.deadline_ms !== undefined && input.deadline_ms <= nowMs) {
+      throw new RelayStoreError(
+        'INVALID_INPUT',
+        `deadline_ms must be an integer between ${nowMs + 1} and ${nowMs + RELAY_L1_MAX_ASK_TTL_MS}.`,
+      );
     }
 
     // Check quotas (per-principal, per-namespace, global) — zero unexpired eviction
@@ -646,12 +695,19 @@ export function cancelAskOp(host: RelayStoreAsksHost, askId: string, namespaceId
     if (TERMINAL_ASK_STATUSES.has(ask.status)) {
       throw new RelayStoreError('TERMINAL_STATE', `Ask is already in terminal state '${ask.status}'.`);
     }
-    if (ask.deadline_ms <= nowMs) {
+    const isPoisonPillExpired =
+      ask.status === 'leased' &&
+      ask.lease_expires_at_ms !== null &&
+      ask.lease_expires_at_ms <= nowMs &&
+      ask.fail_count + 1 >= ask.max_fail_count;
+    if (ask.deadline_ms <= nowMs || isPoisonPillExpired) {
       host.prepare(`
         UPDATE relay_l1_asks
-        SET status = 'expired', epoch = epoch + 1, lease_holder = NULL, lease_grant_id = NULL, lease_expires_at_ms = NULL, updated_at_ms = ?
+        SET status = 'expired', epoch = epoch + 1,
+            fail_count = CASE WHEN ? = 1 THEN fail_count + 1 ELSE fail_count END,
+            lease_holder = NULL, lease_grant_id = NULL, lease_expires_at_ms = NULL, updated_at_ms = ?
         WHERE ask_id = ? AND status IN ('queued', 'leased')
-      `).run(nowMs, cleanAskId);
+      `).run(isPoisonPillExpired ? 1 : 0, nowMs, cleanAskId);
       return { kind: 'expired' };
     }
     host.prepare(`

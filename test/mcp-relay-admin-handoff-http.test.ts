@@ -515,4 +515,58 @@ describe('/admin/handoff HTTP auth, CSRF, distinct-peer, and lifecycle invariant
       expect(verdict.unique_peer_relationships).toBe(5);
     });
   });
+
+  test('POST /admin/handoff idempotency 200/409, stale expected_epoch 409, identical grant IDs 403, and GET invalid status 400', async () => {
+    const adminToken = `adm_hnd3_${randomBytes(24).toString('hex')}`;
+    const srv = await startServer({ relayAdminToken: adminToken });
+    const ns = generateOpaqueId128();
+    const gA = srv.relayStore!.issueGrant({ namespace_id: ns, agent_id: 'agent-a', allowed_source_ids: ['src-a'] });
+    const gB = srv.relayStore!.issueGrant({ namespace_id: ns, agent_id: 'agent-b', allowed_source_ids: ['src-b'] });
+    const headers = { Authorization: `Bearer ${adminToken}`, 'Content-Type': 'application/json' };
+    const basePayload = {
+      namespace_id: ns,
+      thread_id: 'th-http-idem',
+      logical_task_id: 'lt-http-idem',
+      sender_agent_id: 'agent-a',
+      recipient_agent_id: 'agent-b',
+      from_grant_id: gA.grant.grant_id,
+      to_grant_id: gB.grant.grant_id,
+      revoke_from_grant: false,
+      idempotency_key: 'idem-http-1',
+      reason: 'initial handoff',
+    };
+
+    const r1 = await fetch(`${srv.base}/admin/handoff`, { method: 'POST', headers, body: JSON.stringify(basePayload) });
+    expect(r1.status).toBe(201);
+    const b1 = await r1.json() as { handoff: { handoff_id: string; policy_epoch: number }; idempotent_replay: boolean };
+    expect(b1.idempotent_replay).toBe(false);
+
+    const r2 = await fetch(`${srv.base}/admin/handoff`, { method: 'POST', headers, body: JSON.stringify(basePayload) });
+    expect(r2.status).toBe(200);
+    const b2 = await r2.json() as { handoff: { handoff_id: string }; idempotent_replay: boolean };
+    expect(b2.idempotent_replay).toBe(true);
+    expect(b2.handoff.handoff_id).toBe(b1.handoff.handoff_id);
+
+    const rConflict = await fetch(`${srv.base}/admin/handoff`, {
+      method: 'POST', headers, body: JSON.stringify({ ...basePayload, reason: 'mutated' }),
+    });
+    expect(rConflict.status).toBe(409);
+    expect((await rConflict.json() as { code: string }).code).toBe('IDEMPOTENCY_CONFLICT');
+
+    const rStale = await fetch(`${srv.base}/admin/handoff`, {
+      method: 'POST', headers, body: JSON.stringify({ ...basePayload, idempotency_key: 'idem-http-2', expected_epoch: b1.handoff.policy_epoch + 5 }),
+    });
+    expect(rStale.status).toBe(409);
+    expect((await rStale.json() as { code: string }).code).toBe('STALE_EPOCH');
+
+    const rSameGrant = await fetch(`${srv.base}/admin/handoff`, {
+      method: 'POST', headers, body: JSON.stringify({ ...basePayload, idempotency_key: 'idem-http-3', from_grant_id: gA.grant.grant_id, to_grant_id: gA.grant.grant_id }),
+    });
+    expect(rSameGrant.status).toBe(403);
+    expect((await rSameGrant.json() as { code: string }).code).toBe('SELF_PEER_FORBIDDEN');
+
+    const rBadStatus = await fetch(`${srv.base}/admin/handoff?status=bogus`, { headers: { Authorization: `Bearer ${adminToken}` } });
+    expect(rBadStatus.status).toBe(400);
+    expect((await rBadStatus.json() as { code: string }).code).toBe('INVALID_INPUT');
+  });
 });
