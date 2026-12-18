@@ -361,8 +361,11 @@ describe('upload callers hash and upload from disk (#7427)', () => {
     expect(sha256Of(join(storageDir, 'media/cli-example/cli-single.mp4'))).toBe(sha256Of(single));
     expect(sha256Of(join(storageDir, 'media/raw-example/cli-single.mp4'))).toBe(sha256Of(single));
     expect(sha256Of(join(storageDir, 'media/clip.mp4'))).toBe(sha256Of(synced));
-    expect(existsSync(join(storageDir, 'clip.mp4'))).toBe(true);
-    expect(sha256Of(join(storageDir, 'clip.mp4'))).toBe(sha256Of(mirrored));
+    const { parse: parseYaml } = await import('../src/core/yaml-lite.ts');
+    const mirrorMarker = parseYaml(fs.readFileSync(join(mirrorDir, '.supabase'), 'utf-8'));
+    expect(mirrorMarker.prefix).toMatch(/^cli-mirror-[0-9a-f]{12}\/$/);
+    expect(existsSync(join(storageDir, `${mirrorMarker.prefix}clip.mp4`))).toBe(true);
+    expect(sha256Of(join(storageDir, `${mirrorMarker.prefix}clip.mp4`))).toBe(sha256Of(mirrored));
     rmSync(home, { recursive: true, force: true });
     rmSync(storageDir, { recursive: true, force: true });
   });

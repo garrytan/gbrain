@@ -90,6 +90,8 @@ describe('CI runner routing', () => {
       checks: 'ubuntu-latest',
       'keyword-goldens': 'ubuntu-latest',
       'linux-addon': 'ubuntu-24.04',
+      'reuse-join': 'ubuntu-latest',
+      'rust-engine-reused': 'ubuntu-latest',
       'rust-engine-tree': 'ubuntu-latest',
       scope: 'ubuntu-latest',
       'without-rust': 'ubuntu-latest',
