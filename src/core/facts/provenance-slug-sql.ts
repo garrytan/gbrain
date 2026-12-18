@@ -36,7 +36,7 @@ export const RENAME_TABLES_READABLE_SQL = `(${SLUG_ALIASES_READABLE_SQL} AND ${S
  * Uses pure prefix/suffix string operations so scans avoid per-row regex cost.
  */
 export function factProvenanceSlugSql(f: string): string {
-  const raw = `COALESCE(CASE WHEN starts_with(${f}.source_session, 'put_page:') THEN NULLIF(substr(${f}.source_session, 10), '') WHEN starts_with(${f}.source_session, 'sync:') THEN NULLIF(substr(${f}.source_session, 6), '') END, CASE WHEN ${f}.source IN ('mcp:put_page','sync:import','file_upload','code_import','hook:writeback','mcp:extract_facts') THEN NULLIF(split_part(btrim(COALESCE(${f}.context,'')), ' ', 1), '') END)`;
+  const raw = `COALESCE(CASE WHEN starts_with(${f}.source_session, 'put_page:') THEN substr(${f}.source_session, 10) WHEN starts_with(${f}.source_session, 'sync:') THEN substr(${f}.source_session, 6) END, CASE WHEN ${f}.source IN ('mcp:put_page','sync:import','file_upload','code_import','hook:writeback','mcp:extract_facts') THEN NULLIF(split_part(btrim(COALESCE(${f}.context,'')), ' ', 1), '') END)`;
   return `NULLIF(CASE WHEN right(${raw}, 3) = '.md' THEN left(${raw}, length(${raw}) - 3) ELSE ${raw} END, '')`;
 }
 

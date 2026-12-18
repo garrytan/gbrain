@@ -51,7 +51,7 @@ const digest = (text: string): string => createHash('sha256').update(text).diges
 /** The digest of what the store implements. Moving it is a statement that privacy.rs was read against the new text. */
 const PINNED = {
   pages: '357b40ced0cb33966ec6078d77942ae7e814738d52fbff657820419d90508230',
-  facts: 'bddb0f0c88e4e69122086301ecaae10a36ff1fa55bef5e9f17d1a36ae68bdfbe',
+  facts: '86cc3ef27c3fadb0959e1c1026e1db24f5bc2126a9b5e6c81ef64a7606d051dc',
   ownerOnlyLineage: digest(`((SELECT gbrain_owner_only_lineage()) AND gbrain_owner_only_lineage('pages', p.id))`),
   ownerOnlyFactLineage: digest(`((SELECT gbrain_owner_only_lineage()) AND gbrain_owner_only_lineage('facts', facts.id))`),
   ownerOnlyModeLineage: digest(`((SELECT gbrain_owner_only_lineage()) AND gbrain_owner_only_lineage('pages', p.id, (SELECT gbrain_owner_only_read_mode())))`),

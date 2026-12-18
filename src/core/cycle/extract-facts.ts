@@ -61,7 +61,7 @@ import type { Page } from '../types.ts';
 import type { GBrainConfig } from '../config.ts';
 import type { PreparedMutation } from '../persistence/coordinator.ts';
 import { isTerminal, type WriteRequest } from '../persistence/model.ts';
-import { factOriginAllowedOnTargetSql } from '../access/member-facts.ts';
+import { factOriginAllowedOnSlugSql, factOriginAllowedOnTargetSql } from '../access/member-facts.ts';
 import { projectionEligibleSql } from '../eligibility/sql.ts';
 import { withEngineScope } from '../engine-scope.ts';
 import { recordSchemaVersionIfKnown, schemaVersionSeen } from '../migrate-pending.ts';
@@ -424,7 +424,7 @@ async function listExistingFactsForPage(
         AND source_markdown_slug = $2
         AND COALESCE(source, '') NOT LIKE 'cli:%'
         AND NOT (row_num IS NULL AND expired_at IS NOT NULL)
-        AND NOT (row_num IS NULL AND NOT (${projectionEligibleSql('facts', 'facts', undefined)} AND EXISTS (SELECT 1 FROM pages target_p WHERE target_p.source_id = facts.source_id AND target_p.slug = facts.source_markdown_slug AND target_p.deleted_at IS NULL AND ${factOriginAllowedOnTargetSql('facts', 'target_p')})))
+        AND NOT (row_num IS NULL AND NOT (${projectionEligibleSql('facts', 'facts', undefined)} AND CASE WHEN EXISTS (SELECT 1 FROM pages target_p WHERE target_p.source_id = facts.source_id AND target_p.slug = facts.source_markdown_slug) THEN EXISTS (SELECT 1 FROM pages target_p WHERE target_p.source_id = facts.source_id AND target_p.slug = facts.source_markdown_slug AND target_p.deleted_at IS NULL AND ${factOriginAllowedOnTargetSql('facts', 'target_p')}) ELSE ${factOriginAllowedOnSlugSql('facts', 'facts.source_markdown_slug')} END))
       ORDER BY row_num ASC, id ASC`,
     [sourceId, slug],
   )));

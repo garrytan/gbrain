@@ -492,8 +492,7 @@ impl Store {
             &[("sourceId", &q.source_id), ("slug", &q.slug)],
         )?;
         let read = self.read()?;
-        let target_page =
-            read_page(&*read, &q.source_id, &q.slug)?.filter(|p| p.deleted_at_us.is_none());
+        let target_page = read_page(&*read, &q.source_id, &q.slug)?;
         let mut owner_only = super::privacy::OwnerOnlyCache::default();
         let mut withdrawals = crate::trust::withdrawals::LedgerCache::default();
         let mut rows: Vec<FactRecord> = Vec::new();
@@ -503,6 +502,7 @@ impl Store {
             }
             if r.row_num.is_none() {
                 let target_ok = match target_page.as_ref() {
+                    Some(tp) if tp.deleted_at_us.is_some() => false,
                     Some(tp) => super::privacy::fact_origin_allowed_on_target(
                         &*read,
                         &r,
@@ -510,7 +510,12 @@ impl Store {
                         false,
                         &mut owner_only,
                     )?,
-                    None => false,
+                    None => super::privacy::fact_origin_allowed_on_slug(
+                        &*read,
+                        &r,
+                        &q.slug,
+                        &mut owner_only,
+                    )?,
                 };
                 if !target_ok
                     || hidden_by_deleted_page(&*read, &r)?

@@ -550,7 +550,6 @@ pub(crate) fn fact_provenance_slug(row: &FactRecord) -> Option<String> {
         .and_then(|s| {
             s.strip_prefix("put_page:")
                 .or_else(|| s.strip_prefix("sync:"))
-                .filter(|rest| !rest.is_empty())
         })
         .or_else(|| {
             if !PAGE_EXTRACTION_SOURCES.contains(&row.source.as_str()) {
@@ -845,13 +844,41 @@ pub(crate) fn fact_origin_allowed_on_target(
     )
 }
 
+fn origin_allowed_prospective(
+    read: &dyn KvRead,
+    row: &FactRecord,
+    prospective_slug: Option<&str>,
+    require_target_non_private: bool,
+    owner_only: &mut OwnerOnlyCache,
+) -> Result<bool> {
+    fact_origin_allowed_on_target_opt(
+        read,
+        row,
+        None,
+        prospective_slug,
+        OwnerOnlyForm::Fn,
+        require_target_non_private,
+        owner_only,
+    )
+}
+
 /// Source-level origin check mirroring SQL `factOriginAllowedInSourceSql(f)` for entity-less facts.
 pub(crate) fn fact_origin_allowed_in_source(
     read: &dyn KvRead,
     row: &FactRecord,
     owner_only: &mut OwnerOnlyCache,
 ) -> Result<bool> {
-    fact_origin_allowed_on_target_opt(read, row, None, None, OwnerOnlyForm::Fn, true, owner_only)
+    origin_allowed_prospective(read, row, None, true, owner_only)
+}
+
+/// Slug-level origin check mirroring SQL `factOriginAllowedOnSlugSql(f, slug)` when no target page row exists yet.
+pub(crate) fn fact_origin_allowed_on_slug(
+    read: &dyn KvRead,
+    row: &FactRecord,
+    slug: &str,
+    owner_only: &mut OwnerOnlyCache,
+) -> Result<bool> {
+    origin_allowed_prospective(read, row, Some(slug), false, owner_only)
 }
 
 /// Target-aware origin check mirroring SQL `factOriginAllowedOnTargetSql` / `factOriginAllowedOnSlugSql` /
@@ -3500,18 +3527,15 @@ mod tests {
         }];
         assert!(hidden_by_private_provenance(&*read, &ruled_missing, &owner_satisfied).unwrap());
 
-        // Empty put_page: falls back to context; leading tab is not stripped (btrim space-only parity).
+        // Empty put_page:/sync: stays None (does not fall through to context; facts_repair parity);
+        // leading tab is not stripped (btrim space-only parity).
         let empty_sess = make_row(
             6,
             "mcp:put_page",
             Some("put_page:"),
             Some("notes/private-origin.md"),
         );
-        assert_eq!(
-            fact_provenance_slug(&empty_sess).as_deref(),
-            Some("notes/private-origin")
-        );
-        assert!(hidden_by_private_provenance(&*read, &empty_sess, &policy).unwrap());
+        assert_eq!(fact_provenance_slug(&empty_sess), None);
         let tab_ctx = make_row(7, "mcp:put_page", None, Some("\tnotes/private-origin"));
         assert_eq!(
             fact_provenance_slug(&tab_ctx).as_deref(),
@@ -4445,24 +4469,37 @@ mod tests {
             .unwrap();
         assert_eq!(restated.len(), 1);
 
-        // (d) list_facts_for_page excludes unfenced rows when target page is absent, and list_unfenced_fact_rows excludes withdrawn rows
-        let orphan_id = store
+        // (d) list_facts_for_page excludes unfenced rows with restricted origins on an absent target page while preserving clean absent-page legacy rows (facts_cycle parity), and list_unfenced_fact_rows excludes withdrawn rows
+        let orphan_ids: Vec<i64> = store
             .insert_facts(
                 &serde_json::from_value(json!({
                     "sourceId": "default",
-                    "rows": [{
-                        "entity_slug": "people/no-such-page-p12",
-                        "source_markdown_slug": "people/no-such-page-p12",
-                        "fact": "RUST_P12_ORPHAN_UNFENCED",
-                        "source": "mcp:remember",
-                        "visibility": "world",
-                    }],
+                    "rows": [
+                        {
+                            "entity_slug": "people/no-such-page-p12",
+                            "source_markdown_slug": "people/no-such-page-p12",
+                            "fact": "RUST_P12_ORPHAN_CLEAN_UNFENCED",
+                            "source": "mcp:remember",
+                            "visibility": "world",
+                        },
+                        {
+                            "entity_slug": "people/no-such-page-p12",
+                            "source_markdown_slug": "people/no-such-page-p12",
+                            "fact": "RUST_P12_ORPHAN_RESTRICTED_UNFENCED",
+                            "source": "mcp:put_page",
+                            "source_session": "put_page:memory/members/bob-example",
+                            "visibility": "world",
+                        },
+                    ],
                 }))
                 .unwrap(),
             )
-            .unwrap()["ids"][0]
-            .as_i64()
-            .unwrap();
+            .unwrap()["ids"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_i64().unwrap())
+            .collect();
         let page_rows = store
             .list_facts_for_page(
                 &serde_json::from_value(json!({
@@ -4472,7 +4509,8 @@ mod tests {
                 .unwrap(),
             )
             .unwrap();
-        assert!(!page_rows.iter().any(|r| r["id"] == json!(orphan_id)));
+        assert!(page_rows.iter().any(|r| r["id"] == json!(orphan_ids[0])));
+        assert!(!page_rows.iter().any(|r| r["id"] == json!(orphan_ids[1])));
 
         let wd_unf = store
             .insert_fact(
