@@ -88,7 +88,7 @@ async function phaseBBackfillStorage(opts: OrchestratorOpts): Promise<Orchestrat
       if (report.skipped > 0 && !storage) {
         return {
           name: 'backfill_storage',
-          status: 'skipped',
+          status: 'failed',
           detail: `${report.skipped}/${report.total} files pending; storage backend not configured (wire storage + re-run)`,
         };
       }
