@@ -60,6 +60,8 @@ import { ownerView } from '../access/owner.ts';
 import { SPEAKER_OWNER_KEY, sourceSpeakerOwnerStamp } from '../identity/speaker-owner.ts';
 import { holdPageEmbedding } from '../page-embedding-budget.ts';
 import { PAGE_MAX_BYTES } from '../page-size-policy.ts';
+import { parseTranscriptMaxBytes, validateTranscriptMaxBytes } from './byte-cap.ts';
+import { createHermesSnapshotPool, type HermesSnapshotPool } from './hermes-snapshot.ts';
 import type { ParsedSession, TranscriptFormat } from './types.ts';
 import { transcriptFullId } from './types.ts';
 import { archiveMessageId } from './archive-message-id.ts';
@@ -78,6 +80,7 @@ export const ARCHIVE_SOURCE_KEY = 'transcripts.archive.source';
 export const ARCHIVE_BACKFILL_CAP_KEY = 'transcripts.archive.backfill_days_per_run';
 export const ARCHIVE_RUN_WINDOW_KEY = 'transcripts.archive.run_window_days';
 export const ARCHIVE_QUIET_MINUTES_KEY = 'transcripts.archive.quiet_minutes';
+export const ARCHIVE_MAX_BYTES_KEY = 'transcripts.archive.max_bytes';
 export const ARCHIVE_BACKFILL_HOLD_REASON = 'archive_backfill';
 export const ARCHIVE_OPEN_DAY_HOLD_REASON = 'archive_open_day';
 export const DEFAULT_ARCHIVE_SOURCE = 'conversations';
@@ -123,7 +126,15 @@ export interface ArchiveScanEntry {
   load(): Promise<ArchiveConversation | null>;
 }
 
-export interface ArchiveScanOpts { sinceMs?: number; minMtimeMs?: number; dayOf: (ts: string) => string }
+export interface ArchiveScanOpts {
+  sinceMs?: number;
+  minMtimeMs?: number;
+  dayOf: (ts: string) => string;
+  /** Validated store byte-cap override (applies to SQLite stores like Hermes; JSONL stays bounded at TRANSCRIPT_JSONL_HARD_CAP). */
+  maxBytes?: number;
+  /** Run-scoped Hermes snapshot pool closed by archiveSource() in finally. */
+  snapshotPool?: HermesSnapshotPool;
+}
 
 export interface ArchiveReader {
   harness: TranscriptFormat;
@@ -247,6 +258,10 @@ export interface ArchiveRunOpts {
   now?: Date;
   /** Override transcripts.archive.quiet_minutes for this run (0 releases same-day open-day holds immediately). */
   quietMinutes?: number;
+  /** Override transcripts.archive.max_bytes for this run (SQLite store cap up to 16 GiB; JSONL stays bounded at 50 MiB). */
+  maxBytes?: number;
+  /** Test seam: custom Hermes snapshot pool (closed by the archive run in finally). */
+  snapshotPool?: HermesSnapshotPool;
   /** Opt-in live-session archive embedding for mode='run' (releases archive_open_day holds and embeds touched pages). */
   embed?: boolean;
   /** Injectable batch embedding function for deterministic tests. */
@@ -793,12 +808,39 @@ async function archiveSource(engine: BrainEngine, opts: ArchiveRunOpts, ctx: { e
     result.errors.push({ harness: '*', code: 'archive_owner_unset', message: result.message, fix: ownerFix });
   }
 
+  const maxBytes = await resolveArchiveMaxBytes(engine, opts.maxBytes);
   const readers = opts.readers ?? await defaultArchiveReaders();
   const sinceMs = opts.mode === 'run' ? Date.parse(from + 'T00:00:00.000Z') - 2 * 86_400_000 : undefined;
   const minMtimeMs = opts.mode === 'backfill' ? Date.parse(from + 'T00:00:00.000Z') - 2 * 86_400_000 : sinceMs;
   const dayOf = (ts: string) => localDay(ts, tz.timezone);
   const pastDeadline = () => opts.deadlineAtMs !== undefined && Date.now() >= opts.deadlineAtMs && (result.stopped_at_deadline = true);
-  const entries = await readReaders(engine, readers, { sinceMs, minMtimeMs, dayOf }, { sourceId, mode: opts.mode, dryRun, at: now.toISOString(), result, pastDeadline });
+  const snapshotPool = opts.snapshotPool ?? createHermesSnapshotPool();
+  const pending: ArchiveDayOutcome[] = [];
+  const pendingKey = INDEX_PENDING_PREFIX + sourceId;
+  const touched = new Set<string>(dryRun ? [] : readDays(await engine.getConfig(`${INDEX_PENDING_PREFIX}${sourceId}`)));
+  const embedLive = opts.mode === 'run' && opts.embed === true;
+  const embedSlugs = new Set<string>();
+  let batch: DayWrite[] = [];
+  let batchBytes = 0;
+  const ledger = new Map((await readArchiveLedger(engine, sourceId)).map(e => [e.harness + '.' + e.conversation_key_hash + '.' + e.day, e]));
+  const flushBatch = async () => {
+    if (!batch.length) return;
+    if (ctx.signal?.aborted) throw ctx.signal.reason;
+    await flushWrites(engine, opts, { sourceId, writeMode, root: source.local_path, context, shared: privacy.shared }, batch);
+    for (const w of batch) {
+      if ((w.outcome.status !== 'written' && w.outcome.status !== 'accepted') || !w.ledger) continue;
+      ledger.set(w.ledger.harness + '.' + w.ledger.conversation_key_hash + '.' + w.ledger.day, w.ledger);
+      touched.add(w.outcome.day);
+      if (embedLive && w.outcome.status === 'written') {
+        for (const part of w.parts) embedSlugs.add(part.slug);
+      }
+    }
+    if (!dryRun && touched.size) await engine.setConfig(pendingKey, JSON.stringify([...touched].sort()));
+    batch = [];
+    batchBytes = 0;
+  };
+  try {
+  const entries = await readReaders(engine, readers, { sinceMs, minMtimeMs, dayOf, ...(maxBytes !== undefined ? { maxBytes } : {}), snapshotPool }, { sourceId, mode: opts.mode, dryRun, at: now.toISOString(), result, pastDeadline });
   // A Gateway conversation and the session files of the same session id are one conversation: a reset in place leaves
   // the earlier messages only in the .jsonl.reset.* file, so the file messages merge in, each message once.
   const filesBySession = new Map<string, ArchiveScanEntry[]>();
@@ -816,7 +858,6 @@ async function archiveSource(engine: BrainEngine, opts: ArchiveRunOpts, ctx: { e
 
   const patterns = loadImportRedactionPatterns();
   const redactionVersion = sha256(ARCHIVE_REDACTION_RULES + '\u0000' + patterns.map(p => p.source).join('\u0000'));
-  const ledger = new Map((await readArchiveLedger(engine, sourceId)).map(e => [e.harness + '.' + e.conversation_key_hash + '.' + e.day, e]));
   const legacy = await legacyCovered(engine, await configuredSource(engine, opts.sourceId));
   const covered = (harness: string, day: string) => legacy.has(harness + '.' + day) || legacy.has('*.' + day);
 
@@ -850,30 +891,7 @@ async function archiveSource(engine: BrainEngine, opts: ArchiveRunOpts, ctx: { e
   const pageCeiling = dryRun ? Math.floor(PAGE_MAX_BYTES * PAGE_CEILING_FILL) : await transcriptPageCeiling(engine);
   const ownerStamp = dryRun ? { member: null } : await sourceSpeakerOwnerStamp(engine, sourceId);
   const quietMs = await resolveArchiveQuietMs(engine, opts.quietMinutes);
-  const embedLive = opts.mode === 'run' && opts.embed === true;
-  const embedSlugs = new Set<string>();
   const groups = new Map<string, boolean>();
-  const pending: ArchiveDayOutcome[] = [];
-  const pendingKey = INDEX_PENDING_PREFIX + sourceId;
-  const touched = new Set<string>(dryRun ? [] : readDays(await engine.getConfig(`${INDEX_PENDING_PREFIX}${sourceId}`)));
-  let batch: DayWrite[] = [];
-  let batchBytes = 0;
-  const flushBatch = async () => {
-    if (!batch.length) return;
-    if (ctx.signal?.aborted) throw ctx.signal.reason;
-    await flushWrites(engine, opts, { sourceId, writeMode, root: source.local_path, context, shared: privacy.shared }, batch);
-    for (const w of batch) {
-      if ((w.outcome.status !== 'written' && w.outcome.status !== 'accepted') || !w.ledger) continue;
-      ledger.set(w.ledger.harness + '.' + w.ledger.conversation_key_hash + '.' + w.ledger.day, w.ledger);
-      touched.add(w.outcome.day);
-      if (embedLive && w.outcome.status === 'written') {
-        for (const part of w.parts) embedSlugs.add(part.slug);
-      }
-    }
-    if (!dryRun && touched.size) await engine.setConfig(pendingKey, JSON.stringify([...touched].sort()));
-    batch = [];
-    batchBytes = 0;
-  };
 
   const hold = async (outcome: ArchiveDayOutcome, held: ArchiveHeld, prior: ArchiveLedgerEntry | undefined) => {
     Object.assign(outcome, { status: 'held', code: held.code, message: held.message });
@@ -1002,6 +1020,9 @@ async function archiveSource(engine: BrainEngine, opts: ArchiveRunOpts, ctx: { e
     }
     result.deferred_days = ordered.slice(next).sort();
   }
+  } finally {
+    snapshotPool.close();
+  }
   const owners = privacy.shared ? [privacy.owner!] : undefined;
   let indexWrites: DayWrite[] = [];
   if (writeMode === 'repo') {
@@ -1057,6 +1078,25 @@ function recordArchiveOutcomes(result: ArchiveRunResult, pending: ArchiveDayOutc
     else if (d.status === 'held') result.held++;
     else if (d.status === 'planned') result.planned++;
   }
+}
+
+async function resolveArchiveMaxBytes(engine: BrainEngine, override?: number): Promise<number | undefined> {
+  if (override !== undefined) {
+    const checked = validateTranscriptMaxBytes(override, '--max-bytes');
+    if (!checked.ok) {
+      const { opError } = await import('../ops/contract.ts');
+      throw opError('invalid_params', checked.error, 'Pass a valid size such as --max-bytes 1gb (up to 16gb).');
+    }
+    return checked.bytes;
+  }
+  const raw = (await engine.getConfig(ARCHIVE_MAX_BYTES_KEY))?.trim();
+  if (!raw) return undefined;
+  const parsed = parseTranscriptMaxBytes(raw, ARCHIVE_MAX_BYTES_KEY);
+  if (!parsed.ok) {
+    const { opError } = await import('../ops/contract.ts');
+    throw opError('invalid_params', parsed.error, 'Set a valid size with gbrain config set transcripts.archive.max_bytes 1gb (up to 16gb), or unset it.');
+  }
+  return parsed.bytes;
 }
 
 async function resolveArchiveQuietMs(engine: BrainEngine, override?: number): Promise<number> {
