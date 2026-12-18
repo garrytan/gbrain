@@ -14,7 +14,8 @@ import { confirmedSyncDelta, confirmRenameIdentities, explicitIdVeto, frontmatte
 import { isSyncable, isSyncMetafile, isCodeFilePath, isImageFilePath, matchesAnyGlob, readMetafilePagesMode, resolveSlugForPath, slugifyPath, type DowngradedRename, type SyncManifest } from '../sync.ts';
 import { diskMetafileHeads, firstMetafileHead, gitMetafileHeads, listMetafileNamedBlobs, metafilePagePredicate, type GitMetafileHeads } from '../sync-metafile-pages.ts';
 import { databaseOnlyPageSql } from './unbound-pages.ts';
-import { validateSlug } from '../utils.ts';
+import { normalizeSlug, validateSlug } from '../utils.ts';
+import { isOpPageSlug } from '../page-slug-grammar.ts';
 import { resolveSlugRootMode } from '../sync-anchor.ts';
 import { assertManagedRepoPathApplicable, syncContentDirectory, syncNotApplicableError } from '../sync-applicability.ts';
 import { isWriteTargetContained } from '../path-confine.ts';
@@ -794,7 +795,22 @@ async function foldLegacyPages(engine: BrainEngine, identities: LegacyIdentity[]
  * the folded slug and are named on the entry, so the freeze holds the file `legacy_slug_conflict`. #6729: so does the one
  * page when its explicit frontmatter id differs from the file's (`explicitIdVeto`): it is another document.
  */
+/**
+ * #5966/#3772: gbrain renders a page whose slug its path does not derive (`notes/café`, a legacy `notes/a--b`) at
+ * `<slug>.md` with a `slug:` line, and the classic importer restores that identity. A file with no page behind it yet
+ * (a database rebuilt from a clone) keeps it here too: only a file whose path is such a slug is read, and its line must
+ * name exactly that slug.
+ */
+function stampedSlug(discovery: SyncDiscovery, entry: SyncEntry, derived: string): string {
+  const bare = entry.sourcePath.replace(/\.mdx?$/i, '');
+  if (bare === entry.sourcePath || bare === derived || bare !== normalizeSlug(bare) || !isOpPageSlug(bare)) return derived;
+  let declared: string;
+  try { declared = parseMarkdown(readSyncContent(discovery, entry), entry.sourcePath).slug; } catch { return derived; }
+  return declared === bare && slugifyPath(declared) === derived ? declared : derived;
+}
 export async function adoptLegacyPage(engine: BrainEngine, discovery: SyncDiscovery, identities: LegacyIdentity[], holder: LegacyIdentity | undefined, slug: string, entry: SyncEntry): Promise<string> {
+  const stamped = stampedSlug(discovery, entry, slug);
+  if (stamped !== slug) return stamped;
   if (holder && holder.deleted_at == null) return slug;
   let folded = legacyByFold.get(identities);
   if (!folded) legacyByFold.set(identities, folded = foldLegacyPages(engine, identities));
