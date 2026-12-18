@@ -35,7 +35,7 @@ pub use ingest::{
 };
 pub use search::{
     BM25_B, BM25_K1, MatchMode, SearchHit, SearchMeta, SearchMode, SearchRequest, SearchResponse,
-    SignalAttribution, bm25_idf, bm25_term_score,
+    SignalAttribution, bm25_idf, bm25_term_score, scrub_blocked_fact_lines,
 };
 pub use segment::{
     BlockDirEntry, Bm25Segment, CURRENT_MANIFEST_FILE, CurrentManifest, DEFAULT_RUN_BUDGET_BYTES,

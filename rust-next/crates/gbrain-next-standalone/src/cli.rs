@@ -682,7 +682,9 @@ fn exec(a: &Cli, cmd: &str) -> Option<Result<Value, Error>> {
                     }
                     to_v(brain.compact_with_storage(compact_storage)?)
                 } else {
-                    to_v(rw(false)?.compact_with_storage(compact_storage)?)
+                    let mut opts = a.open_opts(false)?;
+                    opts.compaction_mode = Some(CompactionMode::Manual);
+                    to_v(Brain::open(&dir, opts)?.compact_with_storage(compact_storage)?)
                 }
             }
             "status" => {

@@ -7,7 +7,8 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 use gbrain_next_domain::{
-    AccessScope, ChunkId, PageId, PageSlug, SafeText, SourceNamespace, TrustCaller, normalize_alias,
+    AccessScope, ChunkId, PageId, PageSlug, SafeText, SourceNamespace, TrustCaller,
+    normalize_alias, parse_withdrawn_tag,
 };
 use gbrain_next_storage::{
     ALIASES, CHUNKS, ChunkRow, PAGE_BODIES, check_fact_blocked_tx, has_any_fact_tombstones,
@@ -842,6 +843,12 @@ impl Scorer<'_> {
         }
     }
 }
+struct FieldScoreOut {
+    hits: Vec<Scored>,
+    skipped: u64,
+    avgdl: f64,
+    term_idfs: HashMap<String, f64>,
+}
 fn score_field(
     inp: &PinnedSearchInput<'_>,
     f: FieldKind,
@@ -849,9 +856,15 @@ fn score_field(
     cap: usize,
     pub_idf: bool,
     required_prefix: usize,
-) -> Res<(Vec<Scored>, u64)> {
+    collect_idfs: bool,
+) -> Res<FieldScoreOut> {
     if terms.is_empty() {
-        return Ok((Vec::new(), 0));
+        return Ok(FieldScoreOut {
+            hits: Vec::new(),
+            skipped: 0,
+            avgdl: 1.0,
+            term_idfs: HashMap::new(),
+        });
     }
     let fi = f.idx();
     let req_n = required_prefix.min(terms.len());
@@ -885,7 +898,12 @@ fn score_field(
             .saturating_add(mp);
         if total_df == 0 || (pub_idf && world_df == 0 && !can_priv) {
             if is_req {
-                return Ok((Vec::new(), 0));
+                return Ok(FieldScoreOut {
+                    hits: Vec::new(),
+                    skipped: 0,
+                    avgdl: avg,
+                    term_idfs: HashMap::new(),
+                });
             }
             continue;
         }
@@ -898,7 +916,12 @@ fn score_field(
         ));
     }
     if specs.is_empty() {
-        return Ok((Vec::new(), 0));
+        return Ok(FieldScoreOut {
+            hits: Vec::new(),
+            skipped: 0,
+            avgdl: avg,
+            term_idfs: HashMap::new(),
+        });
     }
     let (mut sc, mut skipped) = (
         Scorer {
@@ -965,7 +988,20 @@ fn score_field(
             }
         }
     }
-    Ok((sc.top, skipped))
+    let term_idfs = if collect_idfs {
+        specs
+            .iter()
+            .map(|&(t, _, idf, _)| (t.to_owned(), idf))
+            .collect()
+    } else {
+        HashMap::new()
+    };
+    Ok(FieldScoreOut {
+        hits: sc.top,
+        skipped,
+        avgdl: avg,
+        term_idfs,
+    })
 }
 fn count_tomb_df(
     seg: &Bm25Segment,
@@ -1073,9 +1109,32 @@ pub(crate) fn execute_pinned_search(inp: PinnedSearchInput<'_>) -> Res<SearchRes
             .clamp(32, MAX_POOL.max(eff_limit))
     };
     let phrase_hyd_cap = MAX_PHRASE_HYD.max(pool);
-    let (body, skipped) = score_field(&inp, FieldKind::Body, &qterms, pool, pub_idf, req_terms)?;
+    let body_out = score_field(
+        &inp,
+        FieldKind::Body,
+        &qterms,
+        pool,
+        pub_idf,
+        req_terms,
+        has_fact_fences,
+    )?;
+    let (body, skipped, body_avgdl, body_idfs) = (
+        body_out.hits,
+        body_out.skipped,
+        body_out.avgdl,
+        body_out.term_idfs,
+    );
     let (titles, aliases, alias_col) = if hybrid && !has_phrases {
-        let tc = score_field(&inp, FieldKind::Title, &qterms, pool, pub_idf, req_terms)?.0;
+        let tc = score_field(
+            &inp,
+            FieldKind::Title,
+            &qterms,
+            pool,
+            pub_idf,
+            req_terms,
+            false,
+        )?
+        .hits;
         let (asl, acol) = lookup_aliases(&inp)?;
         (tc, asl, acol)
     } else {
@@ -1100,8 +1159,9 @@ pub(crate) fn execute_pinned_search(inp: PinnedSearchInput<'_>) -> Res<SearchRes
     };
     let (mut fused, mut direct, mut b_rk, mut p_rk) =
         (HashMap::<u32, Fused>::new(), Vec::new(), 0_usize, 0_usize);
-    for (idx, &(cid, slot, sc)) in body.iter().enumerate() {
-        if !hybrid && direct.len() >= eff_limit {
+    let mut any_body_scrubbed = false;
+    for (idx, &(cid, slot, mut sc)) in body.iter().enumerate() {
+        if !hybrid && !has_fact_fences && direct.len() >= eff_limit {
             break;
         }
         if hybrid && fused.contains_key(&slot) {
@@ -1121,17 +1181,35 @@ pub(crate) fn execute_pinned_search(inp: PinnedSearchInput<'_>) -> Res<SearchRes
                 scrub_blocked_fact_lines(inp.rx, &m.source_id, &m.slug, txt)?;
             if scrubbed {
                 *txt = scrubbed_txt;
-                let rem: HashSet<String> = tokenize_text(txt).into_iter().collect();
+                let rem_toks = tokenize_text(txt);
+                let mut tf_map: HashMap<&str, u16> = HashMap::new();
+                for tok in &rem_toks {
+                    let e = tf_map.entry(tok.as_str()).or_insert(0);
+                    *e = e.saturating_add(1);
+                }
                 let still_matches = if qterms.is_empty() {
                     false
                 } else if req_terms > 0 {
-                    qterms[..req_terms].iter().all(|q| rem.contains(q))
+                    qterms[..req_terms]
+                        .iter()
+                        .all(|q| tf_map.contains_key(q.as_str()))
                 } else {
-                    qterms.iter().any(|q| rem.contains(q))
+                    qterms.iter().any(|q| tf_map.contains_key(q.as_str()))
                 };
                 if !still_matches {
                     continue;
                 }
+                // Recompute BM25 strictly over scrubbed tokens to eliminate pre-scrub score oracle.
+                let dl = (rem_toks.len() as u32).max(1);
+                sc = qterms
+                    .iter()
+                    .filter_map(|q| {
+                        let tf = *tf_map.get(q.as_str())?;
+                        let idf = *body_idfs.get(q.as_str())?;
+                        Some(bm25_term_score(idf, tf, dl, body_avgdl))
+                    })
+                    .sum();
+                any_body_scrubbed = true;
             }
         }
         let ok_p = has_phrases
@@ -1176,6 +1254,37 @@ pub(crate) fn execute_pinned_search(inp: PinnedSearchInput<'_>) -> Res<SearchRes
                 score: sc,
                 signals,
             });
+        }
+    }
+    if any_body_scrubbed {
+        if hybrid {
+            // Re-rank RRF body positions strictly by recomputed post-scrub BM25 score.
+            let mut body_ranked: Vec<(u32, f64, bool)> = fused
+                .values()
+                .filter_map(|f| {
+                    Some((f.slot, f.signals.body_bm25?, f.signals.exact_phrase_matched))
+                })
+                .collect();
+            body_ranked.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+            let mut pr = 0_usize;
+            for (rank, (slot, _, ok_p)) in body_ranked.into_iter().enumerate() {
+                if let Some(f) = fused.get_mut(&slot) {
+                    pr += usize::from(ok_p);
+                    f.score = W_BODY / (RRF_K + (rank + 1) as f64)
+                        + if ok_p {
+                            W_PHRASE / (RRF_K + pr as f64)
+                        } else {
+                            0.0
+                        };
+                }
+            }
+        } else {
+            direct.sort_by(|a, b| {
+                b.score
+                    .total_cmp(&a.score)
+                    .then_with(|| (a.cid, a.slot).cmp(&(b.cid, b.slot)))
+            });
+            direct.truncate(eff_limit);
         }
     }
     let mut ranked = if hybrid {
@@ -1304,32 +1413,11 @@ fn lookup_aliases(inp: &PinnedSearchInput<'_>) -> Res<(Vec<u32>, bool)> {
     Ok((matched, col))
 }
 
-fn step_markdown_fence(tr: &str, open: &mut Option<(char, usize)>) -> bool {
-    let ch = if tr.starts_with("```") {
-        Some('`')
-    } else if tr.starts_with("~~~") {
-        Some('~')
-    } else {
-        None
-    };
-    let Some(c) = ch else {
-        return false;
-    };
-    let n = tr.chars().take_while(|&x| x == c).count();
-    match *open {
-        None => {
-            *open = Some((c, n));
-            true
-        }
-        Some((oc, on)) if oc == c && n >= on && tr[n..].trim().is_empty() => {
-            *open = None;
-            true
-        }
-        Some(_) => false,
-    }
-}
-
-fn scrub_blocked_fact_lines(
+/// Fail-closed read-side fact tombstone scrubber shared by search, `get_page`, `get_page_slice`, and export.
+/// Drops any 10+-column Markdown fact table row carrying a withdrawn or purged plaintext claim
+/// (active or legacy plaintext `~~...~~`, excluding hash-only `~~[withdrawn:<hex>]~~` tags),
+/// independent of chunk boundaries or code-fence state.
+pub fn scrub_blocked_fact_lines(
     rx: &ReadTransaction,
     source_id: &SourceNamespace,
     slug: &PageSlug,
@@ -1338,23 +1426,27 @@ fn scrub_blocked_fact_lines(
     if !text.contains('|') {
         return Ok((text.to_owned(), false));
     }
-    let mut fence = None;
     let mut scrubbed = false;
     let mut out = String::with_capacity(text.len());
     for line in text.split_inclusive('\n') {
         let tr = line.trim();
-        if !step_markdown_fence(tr, &mut fence)
-            && fence.is_none()
-            && let Some(inner) = tr.strip_prefix('|').and_then(|s| s.strip_suffix('|'))
-        {
+        if let Some(inner) = tr.strip_prefix('|').and_then(|s| s.strip_suffix('|')) {
             let cols: Vec<&str> = inner.split('|').map(str::trim).collect();
-            if cols.len() >= 10
-                && cols[0].parse::<u32>().is_ok()
-                && !cols[1].starts_with("~~")
-                && check_fact_blocked_tx(rx, source_id, slug, cols[1])?.is_some()
-            {
-                scrubbed = true;
-                continue;
+            if cols.len() >= 10 && cols[0].parse::<u32>().is_ok() {
+                let struck = cols[1]
+                    .strip_prefix("~~")
+                    .and_then(|s| s.strip_suffix("~~"));
+                let claim_to_check = match struck {
+                    None => Some(cols[1]),
+                    Some(plain) if parse_withdrawn_tag(plain).is_none() => Some(plain),
+                    Some(_) => None,
+                };
+                if let Some(claim) = claim_to_check
+                    && check_fact_blocked_tx(rx, source_id, slug, claim)?.is_some()
+                {
+                    scrubbed = true;
+                    continue;
+                }
             }
         }
         out.push_str(line);

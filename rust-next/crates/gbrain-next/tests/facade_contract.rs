@@ -5859,6 +5859,345 @@ fn ledger_withdrawal_and_purge_scrub_existing_claims_across_search_and_reopen() 
         replay_after_reopen.replayed,
         "idempotent replay of record_fact_withdrawal must survive reopen"
     );
+    assert_eq!(replay_after_reopen.epoch, w_rcpt.epoch);
     drop((local2, remote2));
     let _ = brain2.close();
+
+    // 6. Sidecar-absent replay: deleting .gbrain-idem.jsonl MUST NOT break idempotent replay.
+    let _ = fs::remove_file(dir.path().join(".gbrain-idem.jsonl"));
+    let brain3 = Brain::open(dir.path(), OpenOptions::default()).unwrap();
+    let local3 = brain3.local();
+    let replay_no_sidecar = local3
+        .record_fact_withdrawal(
+            &src("notes"),
+            Some(&slug("people/alice-w")),
+            "Alice keeps spare ciphertooth keys in locker nine",
+            "privacy_withdrawal",
+            Some(RequestId::new("scrub-wdr-1").unwrap()),
+        )
+        .unwrap();
+    assert!(replay_no_sidecar.replayed);
+    assert_eq!(replay_no_sidecar.epoch, w_rcpt.epoch);
+    drop(local3);
+    let _ = brain3.close();
+}
+
+#[test]
+fn pass5_b_privacy_hardening_overflow_fences_resurrection_read_scrub_and_deferred_open() {
+    // A. Wildcard overflow (>63 pages) + replay epoch parity + raw get_page/get_page_slice/export_dir read fence + BM25 score oracle + MatchMode::And + title-only snippet + raw RecordFactPurge.
+    {
+        let dir = tempdir().unwrap();
+        let brain = Brain::open(dir.path(), OpenOptions::default()).unwrap();
+        let local = brain.local();
+        let remote = brain.remote_anonymous();
+
+        // 70 pages with shared claim (> MAX_BATCH_OPS = 64) to exercise multi-batch scrub + replay epoch parity.
+        for i in 0..70 {
+            local
+                .remember(
+                    (&src("notes"), &slug(&format!("ovf/p-{i:02}"))),
+                    "Shared overflowonyx credential rotates weekly",
+                    "fact",
+                    "user_said",
+                    "",
+                    None,
+                )
+                .unwrap();
+        }
+        let ovf_r1 = local
+            .record_fact_withdrawal(
+                &src("notes"),
+                None,
+                "Shared overflowonyx credential rotates weekly",
+                "overflow_policy",
+                Some(RequestId::new("ovf-wdr-1").unwrap()),
+            )
+            .unwrap();
+        assert!(!ovf_r1.replayed);
+        assert!(
+            remote
+                .search(&SearchRequest::new("overflowonyx", 10))
+                .unwrap()
+                .hits
+                .is_empty(),
+            "all 70 overflow pages must be scrubbed from search"
+        );
+        let ovf_r2 = local
+            .record_fact_withdrawal(
+                &src("notes"),
+                None,
+                "Shared overflowonyx credential rotates weekly",
+                "overflow_policy",
+                Some(RequestId::new("ovf-wdr-1").unwrap()),
+            )
+            .unwrap();
+        assert!(ovf_r2.replayed);
+        assert_eq!(ovf_r2.epoch, ovf_r1.epoch);
+
+        // B. Active ~~-prefixed claim & legacy plaintext struck row: withdraw, forget, purge, and write-path resurrection prevention.
+        let tilde_body = "# Tilde\n\n## Facts\n<!-- gbrain:facts:begin -->\n| # | Claim | Kind | Confidence | Visibility | Notability | Valid From | Valid Until | Source | Context |\n|---|---|---|---|---|---|---|---|---|---|\n| 1 | ~~tildequartz secret | fact | high | public | notable | | | user_said | |\n| 2 | ~~tildeforget secret | fact | high | public | notable | | | user_said | |\n| 3 | ~~legacyquartz secret~~ | fact | high | public | notable | | | user_said | superseded by #4 |\n| 4 | active keep fact | fact | high | public | notable | | | user_said | |\n<!-- gbrain:facts:end -->\n";
+        local
+            .put_page(PutPageRequest::new(
+                src("notes"),
+                slug("people/tilde"),
+                "Tilde",
+                tilde_body,
+            ))
+            .unwrap();
+        // forget() must successfully withdraw active ~~-prefixed claim (#2).
+        let fg_tilde = local
+            .forget(
+                &src("notes"),
+                &slug("people/tilde"),
+                "tildeforget secret",
+                "user",
+                None,
+            )
+            .unwrap();
+        assert_eq!(fg_tilde.withdrawn_count, 1);
+        // record_fact_withdrawal scrubs ~~-prefixed active claim (#1), record_fact_purge removes legacy struck row (#3).
+        local
+            .record_fact_withdrawal(
+                &src("notes"),
+                Some(&slug("people/tilde")),
+                "tildequartz secret",
+                "policy",
+                None,
+            )
+            .unwrap();
+        local
+            .record_fact_purge(
+                &src("notes"),
+                Some(&slug("people/tilde")),
+                "legacyquartz secret",
+                None,
+            )
+            .unwrap();
+        for tok in ["tildequartz", "tildeforget", "legacyquartz"] {
+            assert!(
+                remote
+                    .search(&SearchRequest::new(tok, 10))
+                    .unwrap()
+                    .hits
+                    .is_empty(),
+                "token '{tok}' must not be retrievable"
+            );
+        }
+        // Write-path resurrection via ~~<withdrawn or purged>~~ MUST fail closed in put_page & import_dir.
+        let res_body = "# Res\n\n## Facts\n<!-- gbrain:facts:begin -->\n| # | Claim | Kind | Confidence | Visibility | Notability | Valid From | Valid Until | Source | Context |\n|---|---|---|---|---|---|---|---|---|---|\n| 1 | ~~legacyquartz secret~~ | fact | high | public | notable | | | user_said | superseded by #2 |\n<!-- gbrain:facts:end -->\n";
+        let res_err = local
+            .put_page(PutPageRequest::new(
+                src("notes"),
+                slug("people/tilde"),
+                "Tilde",
+                res_body,
+            ))
+            .unwrap_err();
+        assert_eq!(res_err.code(), "rust_fact_purged");
+        let res_w_body = "# ResW\n\n## Facts\n<!-- gbrain:facts:begin -->\n| # | Claim | Kind | Confidence | Visibility | Notability | Valid From | Valid Until | Source | Context |\n|---|---|---|---|---|---|---|---|---|---|\n| 1 | ~~tildequartz secret~~ | fact | high | public | notable | | | user_said | superseded by #2 |\n<!-- gbrain:facts:end -->\n";
+        let res_w_err = local
+            .put_page(PutPageRequest::new(
+                src("notes"),
+                slug("people/tilde"),
+                "Tilde",
+                res_w_body,
+            ))
+            .unwrap_err();
+        assert_eq!(res_w_err.code(), "fact_withdrawn");
+
+        // C. delete_page(Purge) MUST tombstone superseded plaintext rows too.
+        let sup_body = "# Sup\n\n## Facts\n<!-- gbrain:facts:begin -->\n| # | Claim | Kind | Confidence | Visibility | Notability | Valid From | Valid Until | Source | Context |\n|---|---|---|---|---|---|---|---|---|---|\n| 1 | ~~supersededonyx secret~~ | fact | high | public | notable | | | user_said | superseded by #2 |\n| 2 | replacement fact | fact | high | public | notable | | | user_said | |\n<!-- gbrain:facts:end -->\n";
+        local
+            .put_page(PutPageRequest::new(
+                src("notes"),
+                slug("people/sup-del"),
+                "Sup",
+                sup_body,
+            ))
+            .unwrap();
+        local
+            .delete_page(
+                &src("notes"),
+                &slug("people/sup-del"),
+                DeleteMode::Purge {
+                    confirm_purge: true,
+                },
+                None,
+            )
+            .unwrap();
+        let re_sup = local
+            .remember(
+                (&src("notes"), &slug("people/sup-del")),
+                "supersededonyx secret",
+                "fact",
+                "user_said",
+                "",
+                None,
+            )
+            .unwrap_err();
+        assert_eq!(re_sup.code(), "rust_fact_purged");
+
+        // D. Read-side fences on raw commit_batch tombstone: chunk-spanning code fence, mismatched fence,
+        //    get_page, get_page_slice, export_dir, title-only snippet, MatchMode::And, BM25 score oracle, raw RecordFactPurge.
+        let filler = "word ".repeat(420);
+        let fence_body = format!(
+            "# SoloFenceTitle\n\n```rust\n{filler}\n```\n\n````md\ncode\n```\n\n## Facts\n<!-- gbrain:facts:begin -->\n| # | Claim | Kind | Confidence | Visibility | Notability | Valid From | Valid Until | Source | Context |\n|---|---|---|---|---|---|---|---|---|---|\n| 1 | fencebreakquartz hidden claim | fact | high | public | notable | | | user_said | |\n| 2 | rawpurgequartz hidden claim | fact | high | public | notable | | | user_said | |\n| 3 | activeanchor visible claim | fact | high | public | notable | | | user_said | |\n<!-- gbrain:facts:end -->\n"
+        );
+        local
+            .put_page(PutPageRequest::new(
+                src("notes"),
+                slug("people/fence-raw"),
+                "SoloFenceTitle",
+                fence_body,
+            ))
+            .unwrap();
+        local
+            .commit_batch(&gbrain_next_storage::WriteBatch {
+                request_id: RequestId::new("raw-fence-tomb").unwrap(),
+                ops: vec![
+                    gbrain_next_storage::WriteOp::RecordFactWithdrawal(
+                        gbrain_next_storage::FactWithdrawalInput::for_claim(
+                            src("notes"),
+                            Some(slug("people/fence-raw")),
+                            "fencebreakquartz hidden claim",
+                            gbrain_next_domain::TimestampUs::new(1_765_000_000_000_000).unwrap(),
+                            SafeText::new("raw").unwrap(),
+                        ),
+                    ),
+                    gbrain_next_storage::WriteOp::RecordFactPurge(
+                        gbrain_next_storage::FactPurgeInput::for_claim(
+                            src("notes"),
+                            Some(slug("people/fence-raw")),
+                            "rawpurgequartz hidden claim",
+                            gbrain_next_domain::TimestampUs::new(1_765_000_000_000_000).unwrap(),
+                        ),
+                    ),
+                ],
+            })
+            .unwrap();
+        assert_eq!(
+            remote
+                .search(&SearchRequest::new("fencebreakquartz", 10))
+                .unwrap()
+                .hits
+                .len(),
+            0
+        );
+        assert_eq!(
+            remote
+                .search(&SearchRequest::new("rawpurgequartz", 10))
+                .unwrap()
+                .hits
+                .len(),
+            0
+        );
+        // MatchMode::And across tombstoned + active row returns 0 hits.
+        let mut and_req = SearchRequest::new("fencebreakquartz activeanchor", 10);
+        and_req.match_mode = gbrain_next_index::MatchMode::And;
+        assert_eq!(remote.search(&and_req).unwrap().hits.len(), 0);
+        // BM25 score oracle check: querying "activeanchor fencebreakquartz" vs "activeanchor nonexistentxyz" produces identical body_bm25.
+        let mut bm_guess = SearchRequest::new("activeanchor fencebreakquartz", 10);
+        bm_guess.mode = gbrain_next_index::SearchMode::Bm25Only;
+        let mut bm_miss = SearchRequest::new("activeanchor nonexistentxyz", 10);
+        bm_miss.mode = gbrain_next_index::SearchMode::Bm25Only;
+        let h_guess = remote.search(&bm_guess).unwrap().hits;
+        let h_miss = remote.search(&bm_miss).unwrap().hits;
+        assert_eq!(h_guess.len(), 1);
+        assert_eq!(h_miss.len(), 1);
+        assert!(
+            (h_guess[0].score - h_miss[0].score).abs() < 1e-9,
+            "BM25 score must not leak tombstoned term presence: {} vs {}",
+            h_guess[0].score,
+            h_miss[0].score
+        );
+        // Title-only hybrid hit snippet must scrub tombstoned rows too.
+        let title_hits = remote
+            .search(&SearchRequest::new("SoloFenceTitle", 10))
+            .unwrap()
+            .hits;
+        assert_eq!(title_hits.len(), 1);
+        assert!(!title_hits[0].snippet.contains("fencebreakquartz"));
+        assert!(!title_hits[0].snippet.contains("rawpurgequartz"));
+        // get_page, get_page_slice, and export_dir must all enforce the read-side fence.
+        let gp = remote
+            .get_page(&src("notes"), &slug("people/fence-raw"))
+            .unwrap();
+        assert!(!gp.body.contains("fencebreakquartz"));
+        assert!(!gp.body.contains("rawpurgequartz"));
+        assert!(gp.body.contains("activeanchor"));
+        let sl = remote
+            .get_page_slice(&src("notes"), "people/fence-raw", None, None)
+            .unwrap();
+        assert!(!sl.content.contains("fencebreakquartz"));
+        assert!(!sl.content.contains("rawpurgequartz"));
+        let exp_dir = tempdir().unwrap();
+        local
+            .export_dir(exp_dir.path(), Some(&src("notes")))
+            .unwrap();
+        let exp_text =
+            fs::read_to_string(exp_dir.path().join("notes/people/fence-raw.md")).unwrap();
+        assert!(!exp_text.contains("fencebreakquartz"));
+        assert!(!exp_text.contains("rawpurgequartz"));
+        assert!(exp_text.contains("activeanchor"));
+        drop((local, remote));
+        let _ = brain.close();
+    }
+
+    // E. Red-Team #2: over-threshold deferred uncompacted store (cur_base.is_none() with complete INDEX_LOG)
+    //    must keep ReadOnly search & doctor healthy and honor CompactionMode::Defer/Manual on reopen.
+    {
+        let dir = tempdir().unwrap();
+        let defer_opts = OpenOptions {
+            compaction_mode: Some(gbrain_next_index::CompactionMode::Defer),
+            auto_compact_chunk_threshold: 2,
+            ..Default::default()
+        };
+        {
+            let b = Brain::open(dir.path(), defer_opts.clone()).unwrap();
+            let loc = b.local();
+            for i in 0..5 {
+                loc.put_page(PutPageRequest::new(
+                    src("notes"),
+                    slug(&format!("defer-{i}")),
+                    format!("Defer {i}"),
+                    format!("# Defer {i}\n\ndeferredsearchabletoken{i} body"),
+                ))
+                .unwrap();
+            }
+            assert_eq!(
+                b.index_stats().base_epoch,
+                0,
+                "Defer mode must not compact during writes"
+            );
+            drop(loc);
+            let _ = b.close();
+        }
+        // ReadOnly search & doctor on the over-threshold uncompacted store MUST succeed (not fail cold build / degraded).
+        {
+            let mut ro_opts = OpenOptions::read_only();
+            ro_opts.auto_compact_chunk_threshold = 2;
+            let ro = Brain::open(dir.path(), ro_opts).unwrap();
+            let doc = ro.doctor().unwrap();
+            assert!(
+                doc.ok && !doc.degraded,
+                "healthy deferred store must not be flagged degraded: {doc:?}"
+            );
+            let hits = ro
+                .remote_anonymous()
+                .search(&SearchRequest::new("deferredsearchabletoken3", 10))
+                .unwrap()
+                .hits;
+            assert_eq!(hits.len(), 1);
+        }
+        // Reopening RW with Defer mode must NOT trigger synchronous compaction during open().
+        {
+            let rw_defer = Brain::open(dir.path(), defer_opts).unwrap();
+            assert_eq!(
+                rw_defer.index_stats().base_epoch,
+                0,
+                "RW open in Defer mode must not compact synchronously"
+            );
+            let _ = rw_defer.close();
+        }
+    }
 }

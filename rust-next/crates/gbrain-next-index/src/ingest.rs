@@ -638,33 +638,35 @@ where
                     }
                     let mut blocked_reason: Option<&'static str> = None;
                     for frow in &p.prose_facts {
-                        if frow.active {
-                            if let Some(hit) =
-                                index
-                                    .storage()
-                                    .check_fact_blocked(&src, &p.slug, &frow.claim)?
+                        let has_plaintext =
+                            frow.active || parse_withdrawn_tag(&frow.claim).is_none();
+                        if !has_plaintext {
+                            continue;
+                        }
+                        if let Some(hit) =
+                            index
+                                .storage()
+                                .check_fact_blocked(&src, &p.slug, &frow.claim)?
+                        {
+                            blocked_reason = Some(match hit.kind {
+                                FactBlockKind::Purged => "fact_purged",
+                                FactBlockKind::Withdrawn => "fact_withdrawn",
+                            });
+                            break;
+                        }
+                        if (frow.active || !frow.forgotten) && !doc_struck_keys.is_empty() {
+                            let claim_v2 = fact_fingerprint_v2_hex(&frow.claim);
+                            let v2 = format!("v2:{claim_v2}");
+                            let v1 = format!("v1:{}", fact_fingerprint_v1_hex(&frow.claim));
+                            let l16 = format!("l16:{}", legacy_withdrawn_prefix_16(&frow.claim));
+                            let l16_v2 = format!("l16:{}", &claim_v2[..16]);
+                            if doc_struck_keys.contains(&v2)
+                                || doc_struck_keys.contains(&v1)
+                                || doc_struck_keys.contains(&l16)
+                                || doc_struck_keys.contains(&l16_v2)
                             {
-                                blocked_reason = Some(match hit.kind {
-                                    FactBlockKind::Purged => "fact_purged",
-                                    FactBlockKind::Withdrawn => "fact_withdrawn",
-                                });
+                                blocked_reason = Some("fact_withdrawn");
                                 break;
-                            }
-                            if !doc_struck_keys.is_empty() {
-                                let claim_v2 = fact_fingerprint_v2_hex(&frow.claim);
-                                let v2 = format!("v2:{claim_v2}");
-                                let v1 = format!("v1:{}", fact_fingerprint_v1_hex(&frow.claim));
-                                let l16 =
-                                    format!("l16:{}", legacy_withdrawn_prefix_16(&frow.claim));
-                                let l16_v2 = format!("l16:{}", &claim_v2[..16]);
-                                if doc_struck_keys.contains(&v2)
-                                    || doc_struck_keys.contains(&v1)
-                                    || doc_struck_keys.contains(&l16)
-                                    || doc_struck_keys.contains(&l16_v2)
-                                {
-                                    blocked_reason = Some("fact_withdrawn");
-                                    break;
-                                }
                             }
                         }
                     }

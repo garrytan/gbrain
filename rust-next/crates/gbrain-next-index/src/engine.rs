@@ -498,7 +498,7 @@ impl LexicalIndex {
             .set_concurrency_mode(ConcurrencyMode::SingleWriter)
             .open_read_only_with_backend(ro_backend)
             .map_err(|e| IndexError::Storage(map_ro_db_err(e)))?;
-        let (base, mut corrupt, rx, ep, pols, acls, micro, need_cold_build);
+        let (base, mut corrupt, rx, ep, pols, acls, micro, need_cold_build, deferred_over_thresh);
         let mut attempts = 0_u8;
         loop {
             attempts += 1;
@@ -531,34 +531,57 @@ impl LexicalIndex {
                 })
                 .sum();
             let raw_bytes: u64 = raw.iter().map(|(_, b)| *b).sum();
-            let over_thresh = cur_base.is_none()
+            let raw_cov: HashSet<u32> = raw
+                .iter()
+                .flat_map(|(e, _)| {
+                    e.mutations
+                        .iter()
+                        .filter(|m| m.kind == IndexLogOpKind::UpsertPage)
+                        .map(|m| m.dense_slot)
+                })
+                .collect();
+            let missing_history = cur_base.is_none()
                 && cur_corrupt.is_none()
                 && cur_ep > 0
+                && (!contiguous
+                    || cur_acls
+                        .iter()
+                        .any(|(s, m)| !m.deleted && !raw_cov.contains(s)));
+            let cur_deferred_over = cur_base.is_none()
+                && cur_corrupt.is_none()
+                && cur_ep > 0
+                && !missing_history
                 && (raw_chunks >= options.compact_chunk_threshold
                     || raw_bytes >= options.compact_bytes_threshold);
-            let cur_micro: Vec<_> = if cur_corrupt.is_some() || over_thresh {
-                Vec::new()
-            } else {
-                hydrate_deltas(&cur_rx, raw, &cur_acls)?
-                    .into_iter()
-                    .map(Arc::new)
-                    .collect()
-            };
-            let cur_cold = cur_base.is_none()
-                && cur_corrupt.is_none()
-                && cur_ep > 0
-                && (over_thresh || {
-                    let cov: HashSet<u32> = cur_micro
-                        .iter()
-                        .flat_map(|d| d.upserted_pages.iter().map(|p| p.dense_slot))
-                        .collect();
-                    cur_acls.iter().any(|(s, m)| !m.deleted && !cov.contains(s))
-                });
+            let skip_hydrate_for_sync_compact = !read_only
+                && cur_deferred_over
+                && options.compaction_mode == CompactionMode::OpportunisticInline
+                && options.inline_compact_deadline_ms.is_none();
+            let cur_micro: Vec<_> =
+                if cur_corrupt.is_some() || missing_history || skip_hydrate_for_sync_compact {
+                    Vec::new()
+                } else {
+                    hydrate_deltas(&cur_rx, raw, &cur_acls)?
+                        .into_iter()
+                        .map(Arc::new)
+                        .collect()
+                };
+            let cur_cold = missing_history;
             if read_only && (cur_corrupt.is_some() || cur_cold) && attempts < 4 {
                 thread::yield_now();
                 continue;
             }
-            (base, corrupt, rx, ep, pols, acls, micro, need_cold_build) = (
+            (
+                base,
+                corrupt,
+                rx,
+                ep,
+                pols,
+                acls,
+                micro,
+                need_cold_build,
+                deferred_over_thresh,
+            ) = (
                 cur_base,
                 cur_corrupt,
                 cur_rx,
@@ -567,6 +590,7 @@ impl LexicalIndex {
                 cur_acls,
                 cur_micro,
                 cur_cold,
+                cur_deferred_over,
             );
             break;
         }
@@ -719,6 +743,23 @@ impl LexicalIndex {
         }
         if need_cold_build {
             let _ = core.compact_inner(None, false, None)?;
+        } else if deferred_over_thresh {
+            match options.compaction_mode {
+                CompactionMode::OpportunisticInline => {
+                    let deadline = options
+                        .inline_compact_deadline_ms
+                        .map(|ms| Instant::now() + Duration::from_millis(ms));
+                    match core.compact_inner(None, false, deadline) {
+                        Ok(_) | Err(IndexError::Cancelled) => {}
+                        Err(e) => return Err(e),
+                    }
+                }
+                CompactionMode::Background => {
+                    *lm(&core.bg_notify.0) = true;
+                    core.bg_notify.1.notify_one();
+                }
+                CompactionMode::Defer | CompactionMode::Manual => {}
+            }
         } else if let Some(reason) = corrupt {
             if options.corrupt_recovery == CorruptRecoveryPolicy::RebuildSynchronouslyOnOpen {
                 core.compact_inner(None, false, None).map_err(|e| {
