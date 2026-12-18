@@ -7,6 +7,7 @@ import { openSegmentedBody, readBodyRange, type BodyLedger } from './page-body/r
 import { TIMELINE_SEPARATOR } from './page-window/document.ts';
 import type { Page } from './types.ts';
 import { serializeMarkdown, slugStampedFrontmatter } from './markdown.ts';
+import { StreamedTruthSentinelTracker } from './page-body/truth-sentinel.ts';
 
 const EXPORT_COLLECT_BYTES = 1024 * 1024;
 
@@ -108,7 +109,10 @@ export async function* segmentedExportMarkdown(tx: BrainEngine, page: Pick<Page,
     uncollected = 0;
   };
   yield head;
+  // #7738, as serializeMarkdown and splicedPageFile: a truth whose own dated timeline section would split off on reimport ends with an empty sentinel.
+  const truth = new StreamedTruthSentinelTracker();
   for await (const piece of readBodyRange(tx, { pageId: page.id, space: 'stored', start: 0, end: Infinity, audience: 'trusted', region: 'truth', body })) {
+    truth.push(piece.bytes);
     yield piece.bytes;
     collect(piece.bytes.length);
   }
@@ -120,5 +124,6 @@ export async function* segmentedExportMarkdown(tx: BrainEngine, page: Pick<Page,
     yield piece.bytes;
     collect(piece.bytes.length);
   }
+  if (!separated && truth.finish()) yield '\n\n<!-- timeline -->';
   yield '\n';
 }

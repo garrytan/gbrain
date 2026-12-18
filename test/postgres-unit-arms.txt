@@ -661,6 +661,7 @@ test/large-pages/segmented-embedding-paths.test.ts
 test/large-pages/segmented-embedding.test.ts
 test/large-pages/segmented-evidence-read-cost.test.ts
 test/large-pages/segmented-evidence.test.ts
+test/large-pages/segmented-export-timeline-sentinel.test.ts
 test/large-pages/segmented-extraction-stale.test.ts
 test/large-pages/segmented-facts-forced-lines.test.ts
 test/large-pages/segmented-facts-reconcile.test.ts
