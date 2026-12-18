@@ -66,6 +66,8 @@ async function runResolverHealth(ctx: DoctorContext): Promise<Check[]> {
         printAutoFixReport(ctx.autoFixReport, dryRun, jsonOutput);
       }
     }
+    // --json has no printed report: the edits --fix made (or proposes under --dry-run) ride on this check's details.
+    const autoFix = doFix ? { details: { auto_fix: detected.source === 'install_path' ? { refused: 'install_path' } : autoFixDetails(ctx.autoFixReport, dryRun) } } : {};
 
     const report = checkResolvable(skillsDir, { skillsDirSource: detected.source === 'explicit' ? null : detected.source });
     if (report.errors.length === 0 && report.warnings.length === 0) {
@@ -73,6 +75,7 @@ async function runResolverHealth(ctx: DoctorContext): Promise<Check[]> {
         name: 'resolver_health',
         status: 'ok',
         message: `${report.summary.total_skills} skills, all reachable`,
+        ...autoFix,
       });
     } else {
       const status = report.errors.length > 0 ? 'fail' as const : 'warn' as const;
@@ -87,6 +90,7 @@ async function runResolverHealth(ctx: DoctorContext): Promise<Check[]> {
           action: i.action,
           fix: i.fix,
         })),
+        ...autoFix,
       };
       checks.push(check);
     }
@@ -201,10 +205,17 @@ export const skillConformanceEntry: DoctorEntry = {
   run: runSkillConformance,
 };
 
-/** Print the auto-fix report in human-readable form. JSON output goes through
- *  outputResults alongside the check list; this is the pretty-print path. */
+/** The auto-fix report as `resolver_health` details: what was applied (or proposed under --dry-run) and skipped. */
+function autoFixDetails(report: AutoFixReport | null, dryRun: boolean): Record<string, unknown> {
+  const row = (o: AutoFixReport['fixed'][number]) => ({ skill: o.skill, path: o.skillPath, pattern: o.patternLabel, status: o.status,
+    ...(o.reason ? { reason: o.reason } : {}), ...(o.before !== undefined ? { before: o.before, after: o.after ?? '' } : {}) });
+  return { mode: dryRun ? 'proposed' : 'applied', fixed: (report?.fixed ?? []).map(row), skipped: (report?.skipped ?? []).map(row) };
+}
+
+/** Print the auto-fix report in human-readable form. Under --json the same
+ *  report rides on the resolver_health check's details (autoFixDetails). */
 function printAutoFixReport(report: AutoFixReport, dryRun: boolean, jsonOutput: boolean): void {
-  if (jsonOutput) return; // JSON consumers read autoFixReport via the check issues / caller
+  if (jsonOutput) return; // JSON: resolver_health details.auto_fix
   const verb = dryRun ? 'PROPOSED' : 'APPLIED';
   for (const outcome of report.fixed) {
     console.log(`[${verb}] ${outcome.skillPath} (${outcome.patternLabel})`);
