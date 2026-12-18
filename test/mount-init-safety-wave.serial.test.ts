@@ -882,7 +882,7 @@ describe('Pass 2 hardening regressions (secret non-echo, status/doctor URL redac
     const rawUrl = ['postgresql://alice-example:', secret, '@db.example.invalid:5432/prod'].join('');
     writeFileSync(join(hostHome, '.gbrain', 'config.json'), JSON.stringify({ engine: 'pglite', database_path: rawUrl }));
 
-    await withEnv({ GBRAIN_HOME: hostHome, HOME: hostHome }, async () => {
+    await withEnv({ GBRAIN_HOME: hostHome, HOME: hostHome, DATABASE_URL: undefined, GBRAIN_DATABASE_URL: undefined }, async () => {
       const { probeStatus } = await import('../src/mcp/status-mode.ts');
       const { missingBrainRefusal } = await import('../src/commands/doctor/missing-brain.ts');
       const st = probeStatus();
@@ -897,7 +897,7 @@ describe('Pass 2 hardening regressions (secret non-echo, status/doctor URL redac
 
   test('getDbUrlSource and doctor --fast tolerate invalid GBRAIN_HOME without crashing', async () => {
     const base = mktmp('gbrain-doc-badhome-');
-    await withEnv({ GBRAIN_HOME: '~/.gbrain', HOME: base }, async () => {
+    await withEnv({ GBRAIN_HOME: '~/.gbrain', HOME: base, DATABASE_URL: undefined, GBRAIN_DATABASE_URL: undefined }, async () => {
       const { getDbUrlSource } = await import('../src/core/config.ts');
       expect(() => getDbUrlSource()).not.toThrow();
     });
