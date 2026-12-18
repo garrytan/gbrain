@@ -453,6 +453,8 @@ export async function runGather(
       // so it pins the top slot ahead of the fused hybrid scores.
       score: pages.length > 0 ? pages[0].score : 1,
       stale: false,
+      effective_date: anchorPage.effective_date instanceof Date ? anchorPage.effective_date.toISOString() : null,
+      effective_date_source: anchorPage.effective_date_source ?? null,
     });
   }
 
