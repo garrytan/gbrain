@@ -17,7 +17,7 @@ import { archiveMessageId, type ArchiveConversation, type ArchiveReader } from '
 import { addScanOnlyTurn, scanOnlyTurns, setScanOnlyTurns, type ScanOnlyTurns } from './render.ts';
 import { effectiveArchiveMaxBytes, isSqliteTranscriptFormat } from './byte-cap.ts';
 import type { HermesSnapshotPool } from './hermes-snapshot.ts';
-import type { ParsedSession, ParseSessionsOpts, TranscriptFormat, TranscriptMessage } from './types.ts';
+import { mergeMessageVoiceMetadata, type ParsedSession, type ParseSessionsOpts, type TranscriptFormat, type TranscriptMessage } from './types.ts';
 
 const NO_SESSIONS = (harness: string) => 'no readable sessions for ' + harness + '; use gbrain connectors or an export with gbrain transcripts ingest';
 
@@ -118,6 +118,7 @@ export async function loadSession(
   let metaNewest = '';
   const bases = new Set<string | undefined>();
   const seen = new Map<string, TranscriptMessage>();
+  const seenIdx = new Map<string, number>();
   const turns: ScanOnlyTurns = new Map();
   const messages: TranscriptMessage[] = [];
   const filteredIds = new Set<string>();
@@ -140,8 +141,23 @@ export async function loadSession(
       if (!meta || last > metaNewest) { meta = session.meta; metaNewest = last; }
       for (const m of session.messages) {
         const id = archiveMessageId(m);
-        if (seen.has(id)) continue;
+        const existingIdx = seenIdx.get(id);
+        if (existingIdx !== undefined) {
+          const existing = messages[existingIdx]!;
+          const merged = mergeMessageVoiceMetadata(existing, m);
+          if (merged !== existing) {
+            messages[existingIdx] = merged;
+            seen.set(id, merged);
+            const prevTurns = turns.get(existing);
+            if (prevTurns) {
+              turns.delete(existing);
+              turns.set(merged, prevTurns);
+            }
+          }
+          continue;
+        }
         seen.set(id, m);
+        seenIdx.set(id, messages.length);
         messages.push(m);
       }
       for (const [next, texts] of scanOnlyTurns(session) ?? []) {
