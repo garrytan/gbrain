@@ -2106,6 +2106,10 @@ export class MinionQueue {
       backoff_type: source.backoff_type,
       backoff_delay: source.backoff_delay,
       backoff_jitter: source.backoff_jitter,
+      timeout_ms: source.timeout_ms ?? undefined,
+      lock_duration_ms: source.lock_duration_ms ?? undefined,
+      max_stalled: source.max_stalled,
+      quiet_hours: (source.quiet_hours ?? undefined) as MinionJobInput['quiet_hours'],
     }, { submissionAuthority: authority, delegatedClientId: clientId,
       allowProtectedSubmit: authority.kind === 'remote_agent' || (authority.kind === 'application' && isProtectedJobName(source.name)) });
   }
