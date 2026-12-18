@@ -540,6 +540,21 @@ export async function configurePgliteCodecs(db: PGlite): Promise<void> {
     JOIN pg_type e ON e.oid=a.typelem WHERE a.typcategory='A' AND e.typtype='c'`);
   for (const { oid } of rows) delete db.parsers[oid];
   useBufferByteaCodec(db);
+  useUtcDateOnlyTimestamptz(db);
+}
+
+const DATE_ONLY = /^\d{4}-\d{2}-\d{2}$/;
+
+/**
+ * A date-only string ('2026-06-01') bound to a timestamptz parameter is midnight UTC on Postgres: postgres.js turns
+ * the string into a Date before sending it, and JavaScript reads an ISO date as UTC (gbrain's own date math reads it
+ * the same way). PGLite sent the string as is, and the server read it as midnight in the session zone, which on
+ * PGLite is the computer's UTC offset. Send it as midnight UTC here too; every other value is serialized as before.
+ */
+function useUtcDateOnlyTimestamptz(db: PGlite): void {
+  const serialize = db.serializers[types.TIMESTAMPTZ]!;
+  db.serializers[types.TIMESTAMPTZ] = (value: unknown) =>
+    typeof value === 'string' && DATE_ONLY.test(value) ? `${value}T00:00:00.000Z` : serialize(value);
 }
 
 /**
