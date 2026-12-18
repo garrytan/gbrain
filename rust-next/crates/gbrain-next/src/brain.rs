@@ -582,11 +582,13 @@ impl Brain {
                 "index compact --full requires read-write access (cannot combine with --readonly)",
             ));
         }
+        opts.validate()?;
         let dir = path.as_ref().to_path_buf();
         opts.mode = OpenMode::ReadWrite;
         opts.create_if_missing = false;
         opts.corrupt_recovery = CorruptRecoveryPolicy::RebuildSynchronouslyOnOpen;
         opts.allow_degraded_index = false;
+        opts.compaction_mode = Some(gbrain_next_index::CompactionMode::Manual);
         Self::open(&dir, opts).map_err(|e| {
             if e.code() == "rust_store_locked" {
                 e.with_fix_command(format!(
@@ -4014,11 +4016,19 @@ fn backfill_legacy_withdrawals_once(ro_db: &ReadOnlyDatabase, st: &Storage) -> R
     let ts = now_ts();
     let mut rows = Vec::new();
     for item in meta_tbl.iter()? {
-        let (_, v) = item?;
+        let (slot_g, v) = item?;
         let meta = PageMetaRow::decode(v.value())?;
-        let Some(bg) = bodies_tbl.get(meta.dense_slot)? else {
-            continue;
-        };
+        if slot_g.value() != meta.dense_slot {
+            return Err(StorageError::corrupt(format!(
+                "PAGE_META slot mismatch: key={} row={}",
+                slot_g.value(),
+                meta.dense_slot
+            ))
+            .into());
+        }
+        let bg = bodies_tbl.get(meta.dense_slot)?.ok_or_else(|| {
+            StorageError::corrupt(format!("missing PAGE_BODIES for slot {}", meta.dense_slot))
+        })?;
         let (body, _, _) = decode_full_body(bg.value())?;
         for frow in parse_facts_fence(&body, &meta.slug) {
             if !frow.active

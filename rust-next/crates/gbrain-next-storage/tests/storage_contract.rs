@@ -4397,6 +4397,54 @@ fn t26_stage1_b_privacy_pg_golden_hashes_withdrawals_purges_and_backfill() {
         FactBlockKind::Purged
     );
 
+    // Idempotency request_sha256 must separate wildcard subject=None (0x01) from page-scoped subject=Some("*") (0x02 "*").
+    let star_slug = PageSlug::new("*").unwrap();
+    st.commit(
+        &WriteBatch::new(req("star-idem-w")).push(WriteOp::RecordFactWithdrawal(
+            FactWithdrawalInput::for_claim(
+                people.clone(),
+                None,
+                "Wildcard vs star withdrawal",
+                ts(410),
+                SafeText::new("test").unwrap(),
+            ),
+        )),
+    )
+    .unwrap();
+    assert!(matches!(
+        st.commit(
+            &WriteBatch::new(req("star-idem-w")).push(WriteOp::RecordFactWithdrawal(
+                FactWithdrawalInput::for_claim(
+                    people.clone(),
+                    Some(star_slug.clone()),
+                    "Wildcard vs star withdrawal",
+                    ts(410),
+                    SafeText::new("test").unwrap(),
+                ),
+            ))
+        ),
+        Err(StorageError::Conflict { .. })
+    ));
+    st.commit(
+        &WriteBatch::new(req("star-idem-p")).push(WriteOp::RecordFactPurge(
+            FactPurgeInput::for_claim(people.clone(), None, "Wildcard vs star purge", ts(411)),
+        )),
+    )
+    .unwrap();
+    assert!(matches!(
+        st.commit(
+            &WriteBatch::new(req("star-idem-p")).push(WriteOp::RecordFactPurge(
+                FactPurgeInput::for_claim(
+                    people.clone(),
+                    Some(star_slug),
+                    "Wildcard vs star purge",
+                    ts(411),
+                ),
+            ))
+        ),
+        Err(StorageError::Conflict { .. })
+    ));
+
     st.close().unwrap();
     let _ = std::fs::remove_dir_all(&dir);
 }

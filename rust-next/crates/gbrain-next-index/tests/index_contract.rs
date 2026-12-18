@@ -5535,4 +5535,104 @@ pub const LITERAL_EXAMPLE: &str = \"| 1 | ~~literal code~~ | fact | high | publi
         }
         let _ = fs::remove_dir_all(&base_dir);
     }
+
+    // 5. Corrupt REG_SLOTS on compacted base + over-threshold deferred deltas MUST trigger corrupt rebuild (never silently stay Ready with 0 hits).
+    for (mode, recovery) in [
+        (
+            CompactionMode::Background,
+            CorruptRecoveryPolicy::ReturnRebuildingAndRebuildAsync,
+        ),
+        (
+            CompactionMode::Manual,
+            CorruptRecoveryPolicy::RebuildSynchronouslyOnOpen,
+        ),
+    ] {
+        let cdir = temp_dir(&format!("p13-corrupt-regslots-{mode:?}"));
+        let seg_path = {
+            let (st, idx) = open_pair(&cdir, IndexOptions::default());
+            commit_ops(
+                &idx,
+                "p13-c-seed",
+                vec![make_page_op(
+                    1,
+                    "notes",
+                    "c-base",
+                    "C Base",
+                    "p13corruptbasetok",
+                    pub_policy("notes"),
+                    vec![],
+                    None,
+                )],
+            );
+            idx.compact().unwrap();
+            let cur = fs::read_to_string(cdir.join("CURRENT")).unwrap();
+            let manifest: serde_json::Value = serde_json::from_str(&cur).unwrap();
+            let sf = manifest["segment_file"].as_str().unwrap().to_owned();
+            drop((idx, st));
+            cdir.join(sf)
+        };
+        // Append over-threshold deferred deltas BEFORE flipping REG_SLOTS byte 21 so Defer open succeeds cleanly.
+        {
+            let (st, idx) = open_pair(
+                &cdir,
+                IndexOptions {
+                    compaction_mode: CompactionMode::Defer,
+                    compact_chunk_threshold: 2,
+                    ..IndexOptions::default()
+                },
+            );
+            for i in 2..=5_u64 {
+                commit_ops(
+                    &idx,
+                    &format!("p13-c-def-{i}"),
+                    vec![make_page_op(
+                        i,
+                        "notes",
+                        &format!("c-def-{i}"),
+                        &format!("C Def {i}"),
+                        &format!("p13corruptdeftok{i}"),
+                        pub_policy("notes"),
+                        vec![],
+                        None,
+                    )],
+                );
+            }
+            drop((idx, st));
+        }
+        // Flip byte 21 inside REG_SLOTS (CRC mismatch while footer/header stay intact).
+        let mut raw_seg = fs::read(&seg_path).unwrap();
+        raw_seg[21] ^= 0xff;
+        fs::write(&seg_path, raw_seg).unwrap();
+
+        let (st, idx) = open_pair(
+            &cdir,
+            IndexOptions {
+                compaction_mode: mode,
+                compact_chunk_threshold: 2,
+                corrupt_recovery: recovery,
+                ..IndexOptions::default()
+            },
+        );
+        if recovery == CorruptRecoveryPolicy::RebuildSynchronouslyOnOpen {
+            assert_eq!(idx.stats().rebuilds_completed, 1);
+        } else {
+            idx.wait_for_rebuild();
+        }
+        assert_eq!(
+            idx.search(&SearchRequest::new("p13corruptbasetok", 5), &local_scope())
+                .unwrap()
+                .hits
+                .len(),
+            1
+        );
+        assert_eq!(
+            idx.search(&SearchRequest::new("p13corruptdeftok4", 5), &local_scope())
+                .unwrap()
+                .hits
+                .len(),
+            1
+        );
+        drop((idx, st));
+        let _ = fs::remove_dir_all(&cdir);
+    }
 }

@@ -8282,4 +8282,109 @@ fn pass9_remote_put_hidden_tombstoned_link_remember_inpage_and_extra_links_strip
             )
             .unwrap();
     }
+
+    // 6. Brain::open_for_repair forces Manual compaction on over-threshold post-base deferred deltas (no double-compact or bg race),
+    //    and backfill_legacy_withdrawals_once fails closed on corrupt or missing PAGE_BODIES without persisting META_KEY_WITHDRAWALS_BACKFILL.
+    {
+        use gbrain_next_storage::{META_KEY_WITHDRAWALS_BACKFILL, META_SCHEMA};
+        let dir = tempdir().unwrap();
+        {
+            let brain = Brain::open(dir.path(), OpenOptions::default()).unwrap();
+            brain
+                .local()
+                .put_page(PutPageRequest::new(
+                    src("notes"),
+                    slug("r-base"),
+                    "Base",
+                    "# Base",
+                ))
+                .unwrap();
+            brain.compact().unwrap();
+        }
+        {
+            let opts = OpenOptions {
+                compaction_mode: Some(gbrain_next_index::CompactionMode::Defer),
+                ..OpenOptions::default()
+            };
+            let brain = Brain::open(dir.path(), opts).unwrap();
+            for i in 1..=4_u32 {
+                brain
+                    .local()
+                    .put_page(PutPageRequest::new(
+                        src("notes"),
+                        slug(&format!("r-def-{i}")),
+                        format!("Def {i}"),
+                        format!("# Def {i}"),
+                    ))
+                    .unwrap();
+            }
+        }
+        let repair_opts = OpenOptions {
+            auto_compact_chunk_threshold: 2,
+            compaction_mode: Some(gbrain_next_index::CompactionMode::Background),
+            ..OpenOptions::default()
+        };
+        let rbrain = Brain::open_for_repair(dir.path(), repair_opts).unwrap();
+        assert_eq!(rbrain.index_stats().compactions_completed, 0);
+        assert!(rbrain.index_stats().pending_index_log_chunks >= 2);
+        rbrain.compact().unwrap();
+        assert_eq!(rbrain.index_stats().compactions_completed, 1);
+        drop(rbrain);
+
+        // Corrupt or missing PAGE_BODIES blob -> backfill fails closed and leaves META_KEY_WITHDRAWALS_BACKFILL unset.
+        for missing_body in [false, true] {
+            let bdir = tempdir().unwrap();
+            let slot = {
+                let brain = Brain::open(bdir.path(), OpenOptions::default()).unwrap();
+                brain
+                    .local()
+                    .put_page(PutPageRequest::new(
+                        src("notes"),
+                        slug("bf-doc"),
+                        "BF",
+                        "# BF",
+                    ))
+                    .unwrap();
+                brain
+                    .local()
+                    .get_page(&src("notes"), &slug("bf-doc"))
+                    .unwrap()
+                    .meta
+                    .dense_slot
+            };
+            {
+                let db = Builder::new()
+                    .set_concurrency_mode(ConcurrencyMode::SingleWriter)
+                    .open(bdir.path().join(STORE_FILE_NAME))
+                    .unwrap();
+                let wx = db.begin_write().unwrap();
+                {
+                    let mut m = wx.open_table(META_SCHEMA).unwrap();
+                    let _ = m.remove(META_KEY_WITHDRAWALS_BACKFILL).unwrap();
+                    let mut pb = wx.open_table(PAGE_BODIES).unwrap();
+                    if missing_body {
+                        let _ = pb.remove(slot).unwrap();
+                    } else {
+                        pb.insert(slot, b"corrupt-not-valid-body-blob".as_slice())
+                            .unwrap();
+                    }
+                }
+                wx.commit().unwrap();
+            }
+            assert!(
+                Brain::open(bdir.path(), OpenOptions::default()).is_err(),
+                "backfill must fail closed when missing_body={missing_body}"
+            );
+            let ro = Builder::new()
+                .set_concurrency_mode(ConcurrencyMode::SingleWriter)
+                .open_read_only(bdir.path().join(STORE_FILE_NAME))
+                .unwrap();
+            let rx = ro.begin_read().unwrap();
+            let m = rx.open_table(META_SCHEMA).unwrap();
+            assert!(
+                m.get(META_KEY_WITHDRAWALS_BACKFILL).unwrap().is_none(),
+                "backfill marker must stay unset after corrupt/missing body failure"
+            );
+        }
+    }
 }

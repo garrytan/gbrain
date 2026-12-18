@@ -498,7 +498,17 @@ impl LexicalIndex {
             .set_concurrency_mode(ConcurrencyMode::SingleWriter)
             .open_read_only_with_backend(ro_backend)
             .map_err(|e| IndexError::Storage(map_ro_db_err(e)))?;
-        let (base, mut corrupt, rx, ep, pols, acls, micro, need_cold_build, deferred_over_thresh);
+        let (
+            base,
+            mut corrupt,
+            rx,
+            ep,
+            pols,
+            acls,
+            micro,
+            need_cold_build,
+            mut deferred_over_thresh,
+        );
         let mut attempts = 0_u8;
         loop {
             attempts += 1;
@@ -597,6 +607,7 @@ impl LexicalIndex {
             Ok(b) => b,
             Err(IndexError::Rebuilding { message, .. }) => {
                 corrupt = Some(message);
+                deferred_over_thresh = false;
                 assemble_bundle(ep, None, Vec::new(), acls, pols)?
             }
             Err(e) => return Err(e),
@@ -742,6 +753,20 @@ impl LexicalIndex {
         }
         if need_cold_build {
             let _ = core.compact_inner(None, false, None)?;
+        } else if let Some(reason) = corrupt {
+            if options.corrupt_recovery == CorruptRecoveryPolicy::RebuildSynchronouslyOnOpen {
+                core.compact_inner(None, false, None).map_err(|e| {
+                    if matches!(e, IndexError::Storage(StorageError::KernelPoisoned { .. })) {
+                        return e;
+                    }
+                    let msg = format!("synchronous rebuild failed: {e}");
+                    *lm(&core.rebuild_status) = RebuildStatus::FatalCorrupt(msg.clone());
+                    IndexError::corrupt(msg)
+                })?;
+                core.counters[3].fetch_add(1, Ordering::Relaxed);
+            } else {
+                index.spawn_rebuild(&reason);
+            }
         } else if deferred_over_thresh {
             match options.compaction_mode {
                 CompactionMode::OpportunisticInline => {
@@ -758,20 +783,6 @@ impl LexicalIndex {
                     core.bg_notify.1.notify_one();
                 }
                 CompactionMode::Defer | CompactionMode::Manual => {}
-            }
-        } else if let Some(reason) = corrupt {
-            if options.corrupt_recovery == CorruptRecoveryPolicy::RebuildSynchronouslyOnOpen {
-                core.compact_inner(None, false, None).map_err(|e| {
-                    if matches!(e, IndexError::Storage(StorageError::KernelPoisoned { .. })) {
-                        return e;
-                    }
-                    let msg = format!("synchronous rebuild failed: {e}");
-                    *lm(&core.rebuild_status) = RebuildStatus::FatalCorrupt(msg.clone());
-                    IndexError::corrupt(msg)
-                })?;
-                core.counters[3].fetch_add(1, Ordering::Relaxed);
-            } else {
-                index.spawn_rebuild(&reason);
             }
         }
         Ok(index)

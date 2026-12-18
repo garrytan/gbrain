@@ -663,9 +663,7 @@ fn exec(a: &Cli, cmd: &str) -> Option<Result<Value, Error>> {
                 }
                 let compact_storage = a.has("--storage");
                 if a.has("--full") {
-                    let mut opts = a.open_opts(false)?;
-                    opts.compaction_mode = Some(CompactionMode::Manual);
-                    let brain = Brain::open_for_repair(&dir, opts)?;
+                    let brain = Brain::open_for_repair(&dir, a.open_opts(false)?)?;
                     if brain.index_stats().rebuilds_completed > 0 && brain.is_base_up_to_date() {
                         let st_compacted = if compact_storage {
                             brain.compact_storage_only()?
