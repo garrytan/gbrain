@@ -37,6 +37,7 @@ import { normalizeModelId } from '../model-id.ts';
 import { hasAnthropicKey } from '../ai/anthropic-key.ts';
 import { resolveThinkWindow, trajectoryPointsInWindow } from './temporal-window.ts';
 import { resolveThinkTemporalContext } from './temporal-context.ts';
+import { dayInZone } from '../effective-date.ts';
 import { ownerWidened, resolveExcludePrivatePages, worldOnlyFacts } from '../search/private-visibility.ts';
 import { deliverEvidence, effectivePlan, resolveEvidencePlan, EVIDENCE_BLOCK_CHAR_CAP, THINK_RETURN_UNIT_CONFIG_KEY, type DeliveryMeta } from '../search/evidence-delivery.ts';
 import { evidenceTitlesEnabled } from '../search/evidence-date.ts';
@@ -711,7 +712,8 @@ export async function runThink(
     }
   }
 
-  const persistSlug = synthesisSlug(opts.question, new Date().toISOString().slice(0, 10));
+  // The synthesis page is dated with the brain's day (brain.timezone), the day `temporal` reads as today.
+  const persistSlug = synthesisSlug(opts.question, dayInZone(new Date(), temporal.timeZone));
   const persistBase = { sourceId: opts.sourceId ?? 'default', slug: persistSlug,
     revision: (await engine.readPageSnapshot(persistSlug, { sourceId: opts.sourceId ?? 'default', includeDeleted: true }))?.revision ?? null };
 
@@ -1186,7 +1188,9 @@ export async function persistSynthesis(
     return { slug: '', evidenceInserted: 0, warnings: ['SYNTHESIS_EMPTY_NOT_PERSISTED'] };
   }
 
-  const today = new Date().toISOString().slice(0, 10);
+  // The brain's day (brain.timezone, from the run's temporal frame), as runThink dated persist_base: west of UTC the
+  // UTC day turns over in the afternoon, east of it in the morning.
+  const today = dayInZone(new Date(), result.temporal?.time_zone ?? 'UTC');
   const slug = synthesisSlug(result.question, today);
 
   // Build the markdown body. A claim whose quote is not in the evidence is not saved as prose;
