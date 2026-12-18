@@ -7,6 +7,7 @@ import { episodeError } from '../core/episodes/errors.ts';
 import { writeCliError } from '../cli/cli-error.ts';
 import { boundedFile, loadFixture, parseObject } from '../core/episodes/portable.ts';
 import { defaultTerms, digest, failure, parsePolicy, requireValid, scopeOf, timestamp, token } from '../core/episodes/validate.ts';
+import { isVoiceRef } from '../core/voice-ref/identity.ts';
 import { enableEpisodes, episodeStatus, fixtureRows, importFixture, normalizeRows, purgeEpisodes, queryEpisodes, requireOwner, stopEpisodes } from '../core/episodes/service.ts';
 import { historicalSlice, loadEnrolledPolicy, previewEpisodes, syncEpisodes } from '../core/episodes/sync.ts';
 import { episodeTransaction } from '../core/engine-sql/episodes.ts';
@@ -29,7 +30,7 @@ Off by default. Read cited execution evidence, not conversations or usage.
   query --view timeline|tree|search|event|recurrence [--run ID] [--event ID]
         [--since UTC] [--until UTC] [--tool NAME] [--skill ID] [--revision ID]
         [--outcome STATUS] [--experiment ID] [--domain NAME] [--subject NAME]
-        [--term QUERY] [--format compact|full] [--eligibility all|eligible]
+        [--voice-ref REF] [--term QUERY] [--format compact|full] [--eligibility all|eligible]
         [--cursor ID] [--limit N]
   export                           one scoped page of permitted evidence
   purge --preview|--confirm TOKEN  remove the whole partition only after approval
@@ -37,7 +38,7 @@ Use episode_query on a scoped MCP connection. See docs/guides/engineering-episod
 `;
 
 const strings = ['source', 'project', 'policy', 'epoch', 'receipt', 'manifest', 'from', 'available-through', 'resume', 'input', 'junit', 'job',
-  'view', 'run', 'event', 'since', 'until', 'tool', 'skill', 'revision', 'outcome', 'experiment', 'domain', 'subject', 'term', 'format', 'eligibility', 'cursor', 'limit', 'confirm'];
+  'view', 'run', 'event', 'since', 'until', 'tool', 'skill', 'revision', 'outcome', 'experiment', 'domain', 'subject', 'voice-ref', 'term', 'format', 'eligibility', 'cursor', 'limit', 'confirm'];
 const flags = ['json', 'dry-run', 'apply', 'preview'];
 const options = Object.fromEntries([...strings.map(k => [k, { type: 'string' as const }]), ...flags.map(k => [k, { type: 'boolean' as const }])]);
 
@@ -117,9 +118,10 @@ async function perform(engine: BrainEngine, cmd: string, args: string[]): Promis
       return { emitted: rows.length, digest: digest(text), searchable: false };
     }
     case 'export': {
-      allowed('view', 'run', 'event', 'since', 'until', 'tool', 'skill', 'revision', 'outcome', 'experiment', 'domain', 'subject', 'term', 'format', 'eligibility', 'cursor', 'limit');
-      const { source, json, limit, ...fields } = v;
-      const q = { ...fields, ...scope, view: v.view ?? 'timeline', limit: Number(limit ?? 8) } as EpisodeQuery;
+      allowed('view', 'run', 'event', 'since', 'until', 'tool', 'skill', 'revision', 'outcome', 'experiment', 'domain', 'subject', 'voice-ref', 'term', 'format', 'eligibility', 'cursor', 'limit');
+      const { source, json, limit, 'voice-ref': voiceRef, ...fields } = v;
+      if (voiceRef !== undefined) requireValid(isVoiceRef(voiceRef));
+      const q = { ...fields, ...scope, ...(voiceRef !== undefined ? { voice_ref: voiceRef as string } : {}), view: v.view ?? 'timeline', limit: Number(limit ?? 8) } as EpisodeQuery;
       requireValid(['timeline', 'tree', 'search', 'event', 'recurrence'].includes(q.view));
       requireValid([q.since, q.until].every(t => !t || timestamp(t)));
       return queryEpisodes(engine, q);

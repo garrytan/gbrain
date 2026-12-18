@@ -10,6 +10,37 @@ credits are retained; no result has been reassigned to another provider. Origina
 identifiers and attribution are available in the pre-removal Git revision
 `6040075c6cb95be5881cc2e1b76ef7d71f4e5d29` (retained on 2026-09-23).
 
+## [0.60.860.0] - 2026-12-18
+
+**Jobs CLI subcommands and agent logs now validate numeric flags, job IDs, and prune arguments strictly so malformed inputs fail closed instead of deleting unintended rows or spinning tight loops.**
+
+<!-- behavior-change: jobs_cli_strict_arg_validation -->
+
+### Fixed
+- Require a strict integer >= 100 ms for `gbrain jobs watch --refresh-ms` (both CLI and `runWatch`) to prevent 1 ms busy-loop database polling on `NaN`, `0`, negative, or suffixed values, and update `jobs watch --help` to document both space and equals forms (#12469).
+- Validate `--concurrency`, `--max-crashes`, and `--health-interval` strictly in `gbrain jobs supervisor start`, harden `--health-interval` in `gbrain jobs work`, and fail safe in `resolveHardStopMaxCrashes`, `buildWorkerArgs`, and `ChildWorkerSupervisor` so invalid values never disable the crash-loop breaker (#12470).
+- Validate `gbrain jobs list --limit` as a strict positive integer before database or remote calls (#12468), and require whole digits in `parseMaxRssFlag`, `parseMaxWaitingFlag`, and `resolveWorkerConcurrency` so inputs such as `512gb`, `0gb`, and `5abc` cannot misconfigure limits or disable the RSS watchdog (#12471).
+- Require a full positive integer job ID and reject extra arguments in `gbrain jobs delete`, `cancel`, `retry`, `get`, `wait`, and `gbrain agent logs` so prefix-matching strings like request UUIDs or comma lists never act on unintended jobs (#12438).
+- Register `gbrain jobs prune` in strict argument validation (both CLI dispatch and in-process entry) so non-day `--older-than` units, ignored filters (`--status`, `--queue`, `--name`), equals forms, duplicates, and positionals exit 2 without deleting rows, and fix `jobs prune --help` to state that failed jobs are kept (#12446).
+
+## [0.60.859.0] - 2026-12-18
+
+**The automatic facts drain now preserves rolling 24-hour spend across zero-spend deferral ticks and high-frequency runs.**
+
+**Preserve trailing empty timeline sentinels across segmented Markdown exports and views (#12319).**
+
+**Unindexed-file scans now recognize `sync-origin-deleted` markers as deleted pages without starving schedulable files, and managed sync honors unheld `sync-hold-retry` re-screens for legacy spelling twins without silently resurrecting proven deletions.**
+
+### Fixed
+- **Automatic facts drain daily budget tracking (#12326)** — `writeFactsDrainState` now retains active 24-hour spending runs (up to 200 verbatim records with overflow rolled into 5-minute `spend_buckets`) while coalescing consecutive identical zero-spend deferrals and capping non-spending history at 20 entries, preventing resident `gbrain serve` ticks from evicting prior spend and re-spending `facts.drain_daily_budget_usd` inside the same 24-hour window. Reported by @DaCal90.
+
+- Emitted the trailing empty `<!-- timeline -->` sentinel from `segmentedExportMarkdown`, `segmentedMarkdownDocument`, `get_page` markdown windows, `streamSegmentedGet`, and `splicedPageFile` whenever a segmented page has a bare dated `## Timeline` or `## History` section in compiled truth and an empty timeline.
+- Prevented managed write-through operations such as `add_tag`, `remove_tag`, `edit_page`, and `append_page` on large segmented pages from losing the sentinel and locking out follow-up writes with `source_changed`.
+- Added a shared streaming `StreamedTruthSentinelTracker` with per-engine LRU memoization so paginated markdown views stay linear without trusting stale pre-upgrade `page_view_digests` sizes.
+
+- **Deleted-origin markers in `unindexed_files`, maintenance, and `sources retry-held --unindexed` (#12197)** — `findUnindexedFiles()` now checks `op_checkpoints` `sync-origin-deleted` rows (both `deleted` purge markers and `legacy` deletion markers with a committed deletion proof matching the committed blob) alongside soft-deleted `pages` rows, classifies them as `deleted_page` mutually exclusively with `slug_taken`, and tracks retained schedulable files separately from blocked entries so blocked markers never starve later schedulable files. `sources retry-held --unindexed` and the `unindexed_files` maintenance phase now report `deleted_page` counts and avoid claiming blocked files were scheduled.
+- **Unheld `sync-hold-retry` re-screens in managed sync (#12197)** — `readShadowLevel()` now propagates `retried` into `classifySyncPath()` for unheld scheduled paths, so an explicit re-screen of an unheld legacy spelling twin writes a `page_identity_changed` hold naming the live twin in `identity_paths` instead of silently clearing `sync-hold-retry`, while proven `legacy` and purged `deleted` markers never resurrect deleted pages. `retryConsumer()` now short-circuits on empty retry sets and consumes only pinned retry paths as they settle.
+
 ## [0.60.858.0] - 2026-12-18
 
 **GBrain can now show which attempts failed, what changed and whether the problem returned.**

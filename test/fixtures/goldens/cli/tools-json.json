@@ -2,8 +2,8 @@
   "golden": {
     "exitCode": 0,
     "stderr": "",
-    "stdoutBytes": 357445,
-    "stdoutSha256": "ca4f649c2824a0bcbf3d97974bc6a52b990403974ba1479dc8f32871a5b77004",
+    "stdoutBytes": 357673,
+    "stdoutSha256": "8702cb66bf81076882416b16ba22d9db3d583bca10c467429c2d2be8b1ad04a0",
     "toolNames": [
       "remember",
       "entity",
@@ -7589,7 +7589,8 @@
           "term": "string?",
           "tool": "string?",
           "until": "string?",
-          "view": "string?"
+          "view": "string?",
+          "voice_ref": "string?"
         },
         "required_scopes": [],
         "schema": {
@@ -7701,6 +7702,10 @@
                 "recurrence",
                 "event"
               ],
+              "type": "string"
+            },
+            "voice_ref": {
+              "description": "Filter by exact canonical opaque voice reference (voice:v1:<64-hex>; zero raw audio or transcript transfer).",
               "type": "string"
             }
           },
