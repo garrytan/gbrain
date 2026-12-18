@@ -200,7 +200,8 @@ export function skillMetadata(name: string, files: StoredSkillFile[], params: Re
     }
     markers.set(canonical, ['true', 'yes'].includes(value.toLowerCase()));
   }
-  const requirements = stringList([...stringList(params.requirements, 'requirements'), ...stringList(fm.requires, 'requires'), ...stringList(fm.tools, 'tools').map(t => `tool:${t}`)], 'requirements');
+  // A `tools:` entry `mcp:<op>` declares the operation <op> (as skill-drift and the host catalog read it).
+  const requirements = stringList([...stringList(params.requirements, 'requirements'), ...stringList(fm.requires, 'requires'), ...stringList(fm.tools, 'tools').map(t => `tool:${t.startsWith('mcp:') ? t.slice('mcp:'.length) : t}`)], 'requirements');
   return { description, triggers: stringList(params.triggers ?? fm.triggers, 'triggers'), requirements,
     tools_declared: Object.hasOwn(fm, 'tools') || requirements.some(requirement => requirement.startsWith('tool:')),
     private: params.private === true || markers.get('private') === true || markers.get('publish') === false || markers.get('mcp_publish') === false,

@@ -337,6 +337,8 @@ function opCallableByCaller(op: Operation, ctx: OperationContext, gateDisabled?:
  * Split a skill's declared `tools:` into what the caller can vs cannot actually
  * use, cross-referenced against this server's op set AND the caller's scope.
  * A declared tool not in the op set is unavailable (not on this server).
+ * `mcp:<op>` declares the operation itself, as skill-drift reads it; a usable
+ * one is listed under the operation's name, the name the caller calls.
  */
 export function crossReferenceTools(
   declared: string[],
@@ -346,8 +348,9 @@ export function crossReferenceTools(
   const usable: string[] = [];
   const unavailable: string[] = [];
   for (const tool of declared) {
-    const op = operations.find(o => o.name === tool);
-    if (op && opCallableByCaller(op, ctx, gateDisabled)) usable.push(tool);
+    const name = tool.startsWith('mcp:') ? tool.slice('mcp:'.length) : tool;
+    const op = operations.find(o => o.name === name);
+    if (op && opCallableByCaller(op, ctx, gateDisabled)) usable.push(name);
     else unavailable.push(tool);
   }
   return { usable_tools: usable, unavailable_tools: unavailable };
