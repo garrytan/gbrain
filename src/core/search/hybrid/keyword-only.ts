@@ -158,7 +158,7 @@ async function keylessRowStages(
   const inBlocks = (rows: SearchResult[]) => pageBlock ? rows.sort((a, b) => blockAt(a) - blockAt(b)) : rows;
   const aliasLookup = await lookupAliasHop(engine, query, aliasHopOpts);
   recordFullQueryAliasHits(req, aliasLookup);
-  const noEmbedDeduped = inBlocks(prioritize(req, own(await collapsePool(req, dedupResults(pooled, { regions: await segmentRegions(engine, pooled), collapseTemplateEchoes: resolvedMode.supersession_promote })))));
+  const noEmbedDeduped = inBlocks(prioritize(req, own(await collapsePool(req, dedupResults(pooled, { regions: await segmentRegions(engine, pooled), collapseTemplateEchoes: resolvedMode.supersession_promote, window: req.offset + req.limit })))));
   trace?.observe('deduped', noEmbedDeduped);
   const noEmbedPreExact = filterExcludedRows(await applyAliasHopLookup(engine, noEmbedDeduped, aliasLookup, aliasHopOptsWithHygiene(req)), req.operators);
   // #1663 — structural exact-lookup tier (slug / exact-title identity).
@@ -430,7 +430,7 @@ export async function searchVectorFallback(
   trace?.observe('fused', fallbackResults);
   const aliasLookup = await lookupAliasHop(engine, query, aliasHopOpts);
   recordFullQueryAliasHits(req, aliasLookup);
-  const kwDeduped = prioritize(req, await collapsePool(req, dedupResults(fallbackResults, { regions: await segmentRegions(engine, fallbackResults), collapseTemplateEchoes: resolvedMode.supersession_promote })));
+  const kwDeduped = prioritize(req, await collapsePool(req, dedupResults(fallbackResults, { regions: await segmentRegions(engine, fallbackResults), collapseTemplateEchoes: resolvedMode.supersession_promote, window: offset + limit })));
   trace?.observe('deduped', kwDeduped);
   const kwPreExact = filterExcludedRows(await applyAliasHopLookup(engine, kwDeduped, aliasLookup, aliasHopOptsWithHygiene(req)), req.operators);
   // #1663 — structural exact-lookup tier (slug / exact-title identity).

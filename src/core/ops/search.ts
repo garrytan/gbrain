@@ -823,7 +823,7 @@ const search: Operation = {
       const addKeywordDegraded = (entry: DegradedStageEntry) => { if (!keywordDegraded.some(d => d.stage === entry.stage)) keywordDegraded.push(entry); };
       const bounds = page ? {} : await keywordOnlyBounds(ctx.engine, ops.compiledWebsearchQuery, addKeywordDegraded, setup);
       const kwLimit = !page && ops.hasExclusions ? Math.min(limit * 2, searchLimitCap()) : limit;
-      const rawKw = page ? page.rows : filterExcludedRows(dedupResults(await timings.stage('lexical', () => runKeywordOnlySearch(ctx.engine, ops.compiledWebsearchQuery, { limit: kwLimit, offset, ...keywordOpts, ...bounds }, addKeywordDegraded)).finally(lexicalDone.resolve)), ops).slice(0, limit);
+      const rawKw = page ? page.rows : filterExcludedRows(dedupResults(await timings.stage('lexical', () => runKeywordOnlySearch(ctx.engine, ops.compiledWebsearchQuery, { limit: kwLimit, offset, ...keywordOpts, ...bounds }, addKeywordDegraded)).finally(lexicalDone.resolve), { window: limit }), ops).slice(0, limit);
       if (page?.bound) addKeywordDegraded(page.bound);
       const results = await keepFrontmatterMatches(ctx.engine, rawKw.map(r => ({ ...r })), where);
       await stampKeywordRows(ctx, results, { ...scope, excludePrivate, ...cutoff }, queryText, startedAt, timings, paging.match === 'keyword' && !names, keywordDegraded);

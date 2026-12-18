@@ -126,9 +126,9 @@ export async function searchByImage(
       true, // apply boost
     );
     fused.sort((a, b) => b.score - a.score);
-    return dedupResults(fused).slice(offset, offset + limit);
+    return dedupResults(fused, { window: offset + limit }).slice(offset, offset + limit);
   }
 
   // Image-only: return the deduped image branch directly.
-  return dedupResults(imageList).slice(offset, offset + limit);
+  return dedupResults(imageList, { window: offset + limit }).slice(offset, offset + limit);
 }
