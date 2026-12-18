@@ -34,9 +34,11 @@ export interface KeptChunkRow { id: number; chunk_index: number; vector: boolean
 export async function reuseStoredChunkVectors(
   exec: BrainEngine,
   into: ChunkInput[],
-  { slug, sourceId, title, corpusGeneration, tier, prepared, keepUnembedded = false, requireRecordedInput = false }: { slug: string; sourceId: string; title: string; corpusGeneration: string | null; tier: 'title' | 'none'; prepared: boolean; keepUnembedded?: boolean;
+  { slug, sourceId, title, corpusGeneration, tier, prepared, keepUnembedded = false, requireRecordedInput = false, tombstone = false }: { slug: string; sourceId: string; title: string; corpusGeneration: string | null; tier: 'title' | 'none'; prepared: boolean; keepUnembedded?: boolean;
     /** #6961: a fenced page admits only vectors whose embedding input was recorded, never the legacy raw-text match. */
-    requireRecordedInput?: boolean },
+    requireRecordedInput?: boolean;
+    /** restore_page: the stored rows are a soft-deleted page's, whose text projection the delete cleared, so they are read unsealed. */
+    tombstone?: boolean },
 ): Promise<Map<number, KeptChunkRow | null>> {
   const reused = new Map<number, KeptChunkRow | null>();
   const target = await embeddingWriteTarget(exec);
@@ -50,7 +52,7 @@ export async function reuseStoredChunkVectors(
   const textOnly = new Set(rows.filter(row => row.text_only).map(row => Number(row.chunk_index)));
   // Reuse is keyed on chunk source + text, so a stored chunk's current-input
   // hash is the hash its matching new chunk would record.
-  const all = await exec.getChunks(slug, { sourceId, includeEmbedding: true, requireSafeChunks: true });
+  const all = await exec.getChunks(slug, { sourceId, includeEmbedding: true, requireSafeChunks: true, ...(tombstone ? { includeUnsealed: true } : {}) });
   const stored = all.filter(chunk => chunk.embedding && (!requireRecordedInput || recorded.get(chunk.chunk_index) != null) && canReuseMarkdownVector(recorded.get(chunk.chunk_index), rows[0]!.contextual_retrieval_mode, tier, provenance, chunk));
   const identity = (chunk: ChunkInput | Chunk) => JSON.stringify([chunk.chunk_text, chunk.chunk_source,
     chunk.language ?? null, chunk.symbol_name ?? null, chunk.symbol_type ?? null, chunk.start_line ?? null, chunk.end_line ?? null,
