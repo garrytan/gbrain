@@ -154,8 +154,9 @@ export const CHUNKER_VERSION = 8;
  * typescript/tsx/javascript/python/ruby 1 (#5001): top-level call statements become `__module__` chunks (code-module-chunks.ts).
  * typescript/tsx/javascript/python/ruby 2 (#5001): so do top-level `if`/`for`/`try` blocks and anonymous definitions holding a call.
  * elixir 1 (#7080): modules and def/defp functions get their own named chunks and call edges (code-elixir.ts).
+ * cpp 1: namespaces, classes and structs nest (NESTED_EMIT_CONFIG), so what they define gets its own chunk.
  */
-export const GRAMMAR_REVISIONS: Partial<Record<SupportedCodeLanguage, number>> = { lua: 1, typescript: 2, tsx: 2, javascript: 2, python: 2, ruby: 2, elixir: 1 };
+export const GRAMMAR_REVISIONS: Partial<Record<SupportedCodeLanguage, number>> = { lua: 1, typescript: 2, tsx: 2, javascript: 2, python: 2, ruby: 2, elixir: 1, cpp: 1 };
 /** The `sources.chunker_version` gate value: a change forces the next sync to walk every file (hash compare, no re-import of unchanged hashes). */
 export const chunkerStamp = (): string => [String(CHUNKER_VERSION), ...Object.entries(GRAMMAR_REVISIONS).map(([lang, rev]) => `${lang}=${rev}`)].join(';');
 
@@ -506,6 +507,8 @@ interface NestedEmitConfig {
    */
   definition?: (node: any) => { name: string; type: string; role: 'parent' | 'leaf' } | null;
   bodyTypes?: Set<string>;
+  /** The parent chunk keeps the text outside its nested definitions, as Elixir's does, instead of a header and a member list. */
+  keepParentText?: boolean;
 }
 const NESTED_EMIT_CONFIG: Partial<Record<SupportedCodeLanguage, NestedEmitConfig>> = {
   typescript: {
@@ -550,6 +553,14 @@ const NESTED_EMIT_CONFIG: Partial<Record<SupportedCodeLanguage, NestedEmitConfig
     childTypes: new Set(['method_declaration', 'constructor_declaration', 'property_declaration']),
   },
   elixir: { parentTypes: new Set(), childTypes: new Set(), definition: elixirDefinition, bodyTypes: new Set(['do_block']) },
+  // C++ code lives in namespaces and classes: without nesting, a namespace was one chunk and nothing it defined could be
+  // found by name. Prototypes, fields, `using` and typedefs stay in the parent chunk's text.
+  cpp: {
+    parentTypes: new Set(['namespace_definition', 'class_specifier', 'struct_specifier']),
+    childTypes: new Set(['function_definition', 'template_declaration']),
+    bodyTypes: new Set(['field_declaration_list']),
+    keepParentText: true,
+  },
 };
 
 let initDone = false;
@@ -1273,6 +1284,8 @@ function findNestableParent(node: any, config: NestedEmitConfig | undefined): an
   // scope-header chunk's range keeps the decorator text; emitNestedScoped
   // unwraps for name/type/children.
   if (config.parentTypes.has(unwrapDecorated(node).type)) return node;
+  // A C++ `template <…>` or declaration around a class stays one chunk: nesting the class would drop the wrapper's text.
+  if (config.keepParentText) return null;
   // One-level unwrap — TS export_statement wraps a class_declaration.
   // We don't go deeper because that would accidentally treat a method
   // inside a class as a top-level parent.
@@ -1335,7 +1348,10 @@ function emitNestedScoped(
   // decorated class's scope header keeps its decorator line.
   const def = unwrapDecorated(node);
   const symbolType = config.definition?.(def)?.type ?? normalizeSymbolType(def.type);
-  const { parents, leaves } = collectImmediateNestedChildren(def, config);
+  const nested = collectImmediateNestedChildren(def, config);
+  // An unnamed parent (`namespace { … }`) emits nothing of its own, so its text stays in this chunk.
+  const parents = nested.parents.filter(p => nameOf(p) !== null);
+  const leaves = nested.leaves;
 
   // Parent scope-header chunk: declaration + member digest.
   const digestNames = [
@@ -1343,7 +1359,7 @@ function emitNestedScoped(
     ...leaves.map(nameOf).filter((n): n is string => Boolean(n)),
   ];
   chunks.push(buildChunk({
-    body: config.definition
+    body: config.definition || config.keepParentText
       ? textOutside(node, [...parents, ...leaves], source, digestNames)
       : buildScopeHeaderBody(node, source, digestNames, def),
     filePath, language, symbolName: name, symbolType,
