@@ -3149,7 +3149,7 @@ for (const backend of testBackends()) {
           timeline: '',
           frontmatter: { visibility: 'world' },
         }, { sourceId: 'default' });
-        await engine.softDeletePage('notes/del-p24', 'default');
+        await engine.softDeletePage('notes/del-p24', { sourceId: 'default' });
         await engine.putPage('notes/quar-p24', {
           title: 'Quarantined P24',
           type: 'note',
