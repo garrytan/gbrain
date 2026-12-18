@@ -1298,16 +1298,16 @@ now triaged promptly when it arrives, under the stewardship model in
 responsiveness is open and the code supply chain is closed. External PRs are
 read as text only and welcomed as high-signal repros, reference implementations,
 and design proposals—never checked out, run, cherry-picked, or directly merged
-into `master`. Accepted code fixes are re-implemented from scratch on current
-`master` through the full test, evaluation, security, and signed-release
-pipeline with full contributor attribution (`Contributed by @handle`,
-`Co-Authored-By:`, `CHANGELOG.md`), and the internal PR lists the outside PR on
-a `Supersedes #N` line so the [closeout](#fix-wave-closeout) closes it cleanly
-with a link to the verified fix. Direct external merges are rare exceptions,
-limited to narrowly scoped, mechanically verified typo or human-readable
-documentation fixes (never agent-loaded Markdown) or explicitly trusted
-maintainers after full internal review and CI. The steps below document the
-older batch procedure; steps 4 to 7 still apply to any internal rebuild PR.
+into `master`. Every accepted outside contribution (code, tests, documentation, and typo
+corrections alike) is independently implemented and reviewed from scratch on
+current `master` through the full test, evaluation, and security checks with
+full contributor attribution (`Contributed by @handle`, `Co-Authored-By:`,
+`CHANGELOG.md`), and the internal PR lists the outside PR on a `Supersedes #N`
+line so the [closeout](#fix-wave-closeout) closes it cleanly with a link to the
+verified commit (reporting `master` merge separately from prerelease, verified
+release attestation, and `stable` promotion). No outside branch is merged
+directly, including docs, typos, or familiar authors. The steps below document
+the older batch procedure; steps 4 to 7 still apply to any internal rebuild PR.
 
 1. **Categorize** — group PRs by theme (bug fixes, features, infra, docs)
 2. **Deduplicate** — if two PRs fix the same thing, pick the cleanest design
@@ -1356,40 +1356,37 @@ older batch procedure; steps 4 to 7 still apply to any internal rebuild PR.
 ### Fix-wave gate
 
 `.github/workflows/fix-wave-gate.yml` (job `contributor-gate`) fails every PR into
-master unless its head repository is `garrytan/gbrain` or the `maintainer-override`
-label counts. Only maintainers can push to `garrytan/gbrain`, so GBRA thread PRs
-(`capy/*`) and `garrytan/*` branches pass; fork PRs fail whatever their branch is
-called. When a contributor PR opens, a second job posts one comment with the same
-text as the failure: how outside contributions are handled (responsiveness is
-open while the code supply chain is closed; external PRs are welcomed as
-high-signal reference implementations, repros, and design proposals; accepted
-code fixes are rebuilt and verified internally with full attribution via
-`Contributed by @handle`, `Co-Authored-By:`, and `CHANGELOG.md`, then closed
-cleanly with a link to the verified fix; rare direct-merge exceptions are
-limited to narrowly scoped, mechanically verified typo/human-readable doc fixes
-or explicitly trusted maintainers), what proof speeds up triage, who the
-open-PR limit applies to, and links to `CONTRIBUTING.md#welcome-prs` and
+master unless its head repository is `garrytan/gbrain` with a matching positive
+integer repository id to the `garrytan/gbrain` base repository and
+`head.repo.fork !== true`. Only maintainers can push to `garrytan/gbrain`, so
+GBRA thread PRs (`capy/*`) and `garrytan/*` branches pass; fork PRs fail whatever
+their branch, labels, or author. When a contributor PR opens, a second job posts
+one comment with the same text as the failure: how outside contributions are
+handled (responsiveness is open while the code supply chain is closed; outside
+PRs are welcomed as high-signal bug reports, repros, and reference
+implementations; every accepted outside contribution—code, tests, documentation,
+and typo corrections alike—is independently implemented and reviewed from
+scratch on `master` with full attribution via `Contributed by @handle`,
+`Co-Authored-By:`, and `CHANGELOG.md`, then closed cleanly with a link to the
+verified commit, keeping `master` merge, prerelease, verified release
+attestation, and `stable` promotion distinct), what proof speeds up triage, who
+the open-PR limit applies to, and links to `CONTRIBUTING.md#welcome-prs` and
 `CONTRIBUTING.md#how-an-outside-pull-request-is-handled`.
 
 The workflow uses `pull_request_target`, so the workflow and
 `scripts/fix-wave-gate.ts` always come from the default branch: a PR that edits
-either cannot change its own result. It reads only the event payload and the PR
-timeline, never PR code, with `permissions: {}` at the top, `pull-requests: read`
-for the gate and `pull-requests: write` only for the comment job. A null head
-repository (deleted fork) fails closed. The check re-runs on `opened`, `edited`,
-`reopened`, `synchronize`, `labeled` and `unlabeled`.
+either cannot change its own result. It reads only the event payload (and PR
+comments in the comment job), never PR code, with `permissions: {}` at the top,
+`pull-requests: read` for the gate and `pull-requests: write` only for the
+comment job. Missing, null, empty, or ambiguous head/base repository metadata
+(such as a deleted fork, missing repository id, spoofed name, or `fork: true`)
+fails closed. The check re-runs on `opened`, `edited`, `reopened`,
+`synchronize`, `labeled` and `unlabeled`.
 
-**`maintainer-override` label.** Who: a human on `MAINTAINERS` in
-`scripts/fix-wave-gate.ts` (starts as `garrytan`; changing it is a reviewed PR to
-master). When: only for an approved direct-merge exception—a narrowly scoped,
-mechanically verified typo or human-readable documentation fix (never
-agent-loaded Markdown such as `SKILL.md`, `AGENTS.md`, `CLAUDE.md`, or prompts)
-or a PR opened from a trusted maintainer's fork; record the reason in a PR comment. How it
-is checked: the label counts only when the most recent `labeled` timeline event for it
-was made by an allowlisted `User`; bots (`capy-ai[bot]`, `github-actions[bot]`, any
-`[bot]` login) never qualify, and removing the label fails the PR again. Audit: the run
-log prints a `notice` naming who applied the label, when, and the timeline event id,
-and the step summary repeats it.
+**No label or override bypass.** No label, human allowlist override, docs/typo
+exception, trusted-outside-author exception, or bot/agent exception can clear
+`contributor-gate` for an outside PR. Accepted outside contributions always land
+through an independent internal implementation on a `garrytan/gbrain` branch.
 
 **Turning it on (repository settings, maintainer only).** The guard is active only
 after this step; until then the check is advisory. Settings → Rules → Rulesets (or
@@ -1397,9 +1394,11 @@ Settings → Branches → the `master` protection rule) → Require status check
 add `contributor-gate` with GitHub Actions as the source → save. The check must have
 run once on any PR before GitHub offers it in the picker.
 
-**Residual risk.** A same-repo branch (`capy/*` or `garrytan/*`) that carries
-contributor commits passes by design. Keeping contributor work inside a revised fix
-wave on those branches stays a policy rule, enforced by review, not by this check.
+**Residual risk.** A same-repo branch (`capy/*` or `garrytan/*`) passes the
+technical head-repo check by design; branch location or author alone does not
+prove independent origin. Maintainers verify independent implementation from
+trusted `master` during internal review and hold any PR whose origin is
+unclear.
 
 ### Fix-wave closeout
 

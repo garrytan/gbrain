@@ -17,7 +17,7 @@ import { configureGateway, resetGateway, __setChatTransportForTests, __setEmbedT
 import { MinionQueue } from '../src/core/minions/queue.ts';
 import { MinionWorker } from '../src/core/minions/worker.ts';
 import { makeFactsAbsorbHandler } from '../src/core/minions/handlers/facts-absorb.ts';
-import { runFactsDrain } from '../src/core/facts/drain.ts';
+import { __resetFactsDrainNoticesForTests, runFactsDrain, takeFactsDrainNotice } from '../src/core/facts/drain.ts';
 import { JobRefusedError, UnrecoverableError } from '../src/core/minions/errors.ts';
 import { jobRefusal } from '../src/core/minions/refusal.ts';
 import { stripFactsAttributionSuffix } from '../src/core/minions/error-classify.ts';
@@ -1033,8 +1033,10 @@ describe('GST-6991 Pass 3 PGLite-specific regressions (red-team#2 & red-team#3)'
       } finally {
         __setChatTransportForTests(null);
         resetGateway();
+        __resetFactsDrainNoticesForTests();
       }
     });
+    expect(takeFactsDrainNotice()).toBeNull();
 
     const after = (await queue.getJob(job.id))!;
     expect(after.status).toBe('dead');
