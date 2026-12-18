@@ -33,9 +33,53 @@ export const CLAUDE_EXPORT_SPEC_TARGET: HostSpecTarget = {
   note:
     'Top level: ARRAY of conversations {uuid, name, created_at ISO, ' +
     'chat_messages:[{uuid, text, sender, created_at}]}. sender "human" maps ' +
-    'to user; "assistant" stays. Empty-text messages are skipped. Monolithic ' +
+    'to user; "assistant" stays. An artifact Claude wrote is a content block {type: "tool_use", name: ' +
+    '"artifacts", input: {id, title, type, language?, command, content | old_str/new_str}}; one carrying its whole ' +
+    'content follows the message text. Empty-text messages are skipped. Monolithic ' +
     'JSON: over-cap files are REJECTED, never truncated.',
 };
+
+/** Fence languages for artifact types that are not documents (`application/vnd.ant.code` names its own `language`). */
+const ARTIFACT_LANGUAGES: Record<string, string> = {
+  'text/html': 'html',
+  'image/svg+xml': 'svg',
+  'application/vnd.ant.mermaid': 'mermaid',
+  'application/vnd.ant.react': 'jsx',
+};
+
+/** A fence longer than any backtick run in the text, so the artifact cannot close it early. */
+function fenced(text: string, language: string): string {
+  const longest = Math.max(2, ...[...text.matchAll(/`+/g)].map((m) => m[0].length));
+  const fence = '`'.repeat(longest + 1);
+  return `${fence}${language}\n${text}\n${fence}`;
+}
+
+/**
+ * Artifacts Claude wrote in the message. The export keeps them only as content blocks, `{type: 'tool_use', name:
+ * 'artifacts', input: {id, title, type, language?, command, content}}`; the message's `text` shows each as a placeholder
+ * or nothing. An artifact that carries its whole content (`create`, or a rewrite) follows the text, headed
+ * `Artifact: <title>`: a markdown document as written, anything else fenced in its language. An `update` carries only
+ * `old_str`/`new_str` and cannot be shown without replaying every version, so it adds nothing, like other tool blocks.
+ */
+function artifactBlocks(r: Record<string, unknown>): string[] {
+  if (!Array.isArray(r.content)) return [];
+  const out: string[] = [];
+  for (const block of r.content) {
+    if (typeof block !== 'object' || block === null) continue;
+    const b = block as Record<string, unknown>;
+    if (b.type !== 'tool_use' || b.name !== 'artifacts' || typeof b.input !== 'object' || b.input === null) continue;
+    const input = b.input as Record<string, unknown>;
+    if (typeof input.content !== 'string' || !input.content.trim()) continue;
+    const title = typeof input.title === 'string' && input.title.trim() ? input.title.trim() : 'untitled';
+    const type = typeof input.type === 'string' ? input.type : '';
+    const language = typeof input.language === 'string' && input.language.trim()
+      ? input.language.trim()
+      : ARTIFACT_LANGUAGES[type] ?? '';
+    const body = type === 'text/markdown' ? input.content.trim() : fenced(input.content, language);
+    out.push(`Artifact: ${title}\n\n${body}`);
+  }
+  return out;
+}
 
 export const claudeExportAdapter: TranscriptAdapter = {
   format: 'claude-export',
@@ -67,7 +111,8 @@ export const claudeExportAdapter: TranscriptAdapter = {
         const r = row as Record<string, unknown>;
         const role = r.sender === 'human' ? 'user' : r.sender === 'assistant' ? 'assistant' : null;
         if (!role) continue;
-        const text = typeof r.text === 'string' ? r.text.trim() : '';
+        const typed = typeof r.text === 'string' ? r.text.trim() : '';
+        const text = [typed, ...(role === 'assistant' ? artifactBlocks(r) : [])].filter(Boolean).join('\n\n');
         if (!text) continue;
         messages.push({
           role,

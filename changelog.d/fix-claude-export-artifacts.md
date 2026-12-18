@@ -1,0 +1,4 @@
+**Importing a Claude.ai export keeps the artifacts Claude wrote: documents, code and diagrams.**
+
+### Fixed
+- In a Claude.ai export, an artifact Claude writes (a document, a piece of code, a diagram) exists only as a content block of the message (`tool_use` named `artifacts`, with the title, type and content); the message's plain text shows it as a placeholder or not at all. `gbrain transcripts ingest` read only the plain text, so artifacts were missing from the conversation page, and a reply that was only an artifact was skipped. An artifact that carries its whole content now follows the message text, headed `Artifact: <title>`: a markdown document as written, anything else in a code block in its language. Edits to an artifact (`update`, which holds only the changed fragment) are left out, like other tool calls. Re-importing the export rewrites the pages already imported.
