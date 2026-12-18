@@ -114,21 +114,38 @@ export function trajectoryPointsInWindow<T extends { valid_from: Date; valid_unt
 // PR #5086 (@tarush1989), wave 14 P3.17: a window from exactly one explicit date in the question.
 const MONTH_NAMES = ['january', 'february', 'march', 'april', 'may', 'june', 'july', 'august', 'september', 'october', 'november', 'december'];
 const MONTH_NAME_YEAR = new RegExp(`\\b(${MONTH_NAMES.join('|')})\\s+(\\d{4})\\b`, 'gi');
+/**
+ * Words that make the date next to them a bound or an exclusion, not the span the question is about: "since
+ * September 2026", "before 2026-09-15", "not in 2026-09", "2026-09 onwards", "September 2026 to now". The words
+ * before the date are the ones search's date boost abstains on (search/temporal-date-boost.ts), plus "by" and
+ * "as of"; the question then names a range with one end, which the caller spells out as since/until.
+ */
+const BOUND_BEFORE_DATE =
+  /\b(?:before|prior\s+to|earlier\s+than|after|following|since|until|till|up\s+to|by|as\s+of|starting|except|excluding|not\s+in|not\s+on)\s+(?:the\s+)?(?:(?:early|mid|late)[-\s]?)?$/i;
+const BOUND_AFTER_DATE =
+  /^\s*(?:onwards?\b|(?:and|or)\s+(?:later|earlier|after|before|since)\b|(?:and|to|until|till|through)\s+(?:now|today)\b|to\s+(?:date|the\s+present)\b)/i;
 
 /**
  * The one explicit date a question names, as `since`/`until` bounds spanning it: an ISO day (`2026-09-15`), an ISO
  * month (`2026-09`) or an English month name with a four-digit year ("September 2026"). Fail closed to null on
  * anything else: no token, a bare year ("in 2026", "GPT-4"), two or more distinct tokens (a range the caller must
- * spell out), a token `parseTemporalWindow` refuses (`2026-13`, `2026-02-30`), a relative phrase ("next week").
+ * spell out), a token `parseTemporalWindow` refuses (`2026-13`, `2026-02-30`), a relative phrase ("next week"), a
+ * date the question uses as a bound or an exclusion ("since September 2026", "2026-09 onwards").
  * Deterministic: no clock, no timezone.
  */
 export function parseQuestionWindow(question: string | null | undefined): { since: string; until: string } | null {
   if (typeof question !== 'string' || !question) return null;
   const tokens = new Set<string>();
-  for (const m of question.matchAll(/\b(\d{4}-\d{2}-\d{2})\b/g)) tokens.add(m[1]);
-  for (const m of question.matchAll(/\b(\d{4}-\d{2})\b(?!-\d)/g)) tokens.add(m[1]);
-  for (const m of question.matchAll(MONTH_NAME_YEAR)) tokens.add(`${m[2]}-${String(MONTH_NAMES.indexOf(m[1].toLowerCase()) + 1).padStart(2, '0')}`);
-  if (tokens.size !== 1) return null;
+  let bound = false;
+  const add = (token: string, m: RegExpMatchArray) => {
+    tokens.add(token);
+    const at = m.index ?? 0;
+    if (BOUND_BEFORE_DATE.test(question.slice(0, at)) || BOUND_AFTER_DATE.test(question.slice(at + m[0].length))) bound = true;
+  };
+  for (const m of question.matchAll(/\b(\d{4}-\d{2}-\d{2})\b/g)) add(m[1], m);
+  for (const m of question.matchAll(/\b(\d{4}-\d{2})\b(?!-\d)/g)) add(m[1], m);
+  for (const m of question.matchAll(MONTH_NAME_YEAR)) add(`${m[2]}-${String(MONTH_NAMES.indexOf(m[1].toLowerCase()) + 1).padStart(2, '0')}`, m);
+  if (tokens.size !== 1 || bound) return null;
   const [token] = tokens;
   try { parseTemporalWindow(token, token); } catch { return null; }
   return { since: token, until: token };
