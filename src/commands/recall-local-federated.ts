@@ -24,12 +24,13 @@ export async function resolveRecallSourceScope(
   thinClient: boolean,
   sourceExplicit: boolean,
   routing: RecallRouting,
-): Promise<{ sourceId: string; sourceIds: string[] }> {
+): Promise<{ sourceId: string; sourceIds: string[]; pinned: boolean }> {
   if (thinClient) {
-    if (sourceExplicit || flagValue !== 'default') return { sourceId: flagValue, sourceIds: [flagValue] };
-    const env = process.env.GBRAIN_SOURCE;
-    const id = env && env.length > 0 && SOURCE_ID_RE.test(env) ? env : 'default';
-    return { sourceId: id, sourceIds: [id] };
+    if (sourceExplicit || flagValue !== 'default') return { sourceId: flagValue, sourceIds: [flagValue], pinned: true };
+    const env = routing.env ?? process.env.GBRAIN_SOURCE;
+    const pinnedEnv = Boolean(env && env.length > 0 && SOURCE_ID_RE.test(env));
+    const id = pinnedEnv ? env! : 'default';
+    return { sourceId: id, sourceIds: [id], pinned: pinnedEnv };
   }
   let resolved: Awaited<ReturnType<typeof resolveSourceWithTier>>;
   try {
@@ -44,14 +45,19 @@ export async function resolveRecallSourceScope(
     process.stderr.write(
       `[recall] source not registered: ${flagValue}. Falling back to literal value.\n`,
     );
-    return { sourceId: flagValue, sourceIds: [flagValue] };
+    return {
+      sourceId: flagValue,
+      sourceIds: [flagValue],
+      pinned: sourceExplicit || flagValue !== 'default' || Boolean(routing.env),
+    };
   }
+  const pinned = resolved.tier === 'flag' || resolved.tier === 'env' || resolved.tier === 'dotfile';
   const federated = await localFederatedSourceIds(engine, resolved.source_id, resolved.tier).catch(err => {
     rethrowCapabilityRefusal(err);
     return undefined;
   });
   const sourceIds = federated && federated.length > 1 ? federated : [resolved.source_id];
-  return { sourceId: resolved.source_id, sourceIds };
+  return { sourceId: resolved.source_id, sourceIds, pinned };
 }
 
 export function mergeNewestFacts(

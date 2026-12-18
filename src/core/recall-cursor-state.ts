@@ -199,12 +199,13 @@ export function readRecallCursor(sourceId: string, variant: CursorVariant = 'bri
 export function readUnpinnedRecallCursor(sourceId: string, variant: CursorVariant = 'briefing'): RecallCursor | null {
   const path = existingCursorReadPath(sourceId, variant);
   if (!path) return null;
+  let rec: Partial<CursorRecord>;
   try {
-    const rec = JSON.parse(readFileSync(path, 'utf8')) as Partial<CursorRecord>;
-    if (rec.pinned === true) return null;
-  } catch {
-    return null;
+    rec = JSON.parse(readFileSync(path, 'utf8')) as Partial<CursorRecord>;
+  } catch { // silent-read-ok: delegate unreadable or corrupt legacy cursor to readRecallCursor for canonical stderr warning
+    return readRecallCursor(sourceId, variant);
   }
+  if (rec.pinned === true) return null;
   return readRecallCursor(sourceId, variant);
 }
 

@@ -18,7 +18,7 @@
  *   - Explicit --source / source_id / source_ids / GBRAIN_SOURCE pins narrow to that source.
  *   - Remote callers (granted or no-grant) keep their existing scope posture unchanged.
  */
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
@@ -558,7 +558,7 @@ for (const backend of testBackends()) {
             listActiveSourceConfigs: async () => { throw new Error('transient db glitch'); },
           });
           const scope = await resolveRecallSourceScope(transientStub, 'default', false, false, { cwd: '/tmp', env: undefined });
-          expect(scope).toEqual({ sourceId: 'fa', sourceIds: ['fa'] });
+          expect(scope).toEqual({ sourceId: 'fa', sourceIds: ['fa'], pinned: false });
 
           const capErr = Object.assign(new Error('capability unavailable'), { code: 'engine_capability_missing' });
           const refusalStub = Object.assign(Object.create(engine), {
@@ -892,6 +892,44 @@ for (const backend of testBackends()) {
           });
         } finally {
           rmSync(upgradeHome, { recursive: true, force: true });
+        }
+
+        // Dotfile-pinned recall (.gbrain-source = 'default') must mark default.json as pinned
+        // so a subsequent unqualified federated recall does not adopt it and skip unseen peer facts.
+        const dotHome = mkdtempSync(join(tmpdir(), 'gbrain-recall-dotfile-home-12126-'));
+        const dotDir = mkdtempSync(join(tmpdir(), 'gbrain-recall-dotfile-cwd-12126-'));
+        const prevCwd = process.cwd();
+        try {
+          writeFileSync(join(dotDir, '.gbrain-source'), 'default\n');
+          const dotScope = await resolveRecallSourceScope(engine, 'default', false, false, { cwd: dotDir, env: undefined });
+          expect(dotScope).toEqual({ sourceId: 'default', sourceIds: ['default'], pinned: true });
+
+          const faDotFact = await engine.insertFact({
+            fact: 'Unseen federated fact created before dotfile-pinned default run',
+            kind: 'fact',
+            entity_slug: 'people/ada-probe',
+            visibility: 'world',
+            notability: 'high',
+            source: 'test',
+            source_session: 'sess-dotfile-cursor-12126',
+          }, { source_id: 'fa' });
+          await engine.executeRaw('UPDATE facts SET created_at = $1 WHERE id = $2', [new Date(Date.now() - 5_000).toISOString(), faDotFact.id]);
+
+          await withEnv({ GBRAIN_HOME: dotHome, GBRAIN_SOURCE: undefined }, async () => {
+            process.chdir(dotDir);
+            try {
+              await captureStdout(() => runRecall(engine, ['--since-last-run', '--session', 'sess-dotfile-cursor-12126', '--json']));
+            } finally {
+              process.chdir(prevCwd);
+            }
+            const fedRaw = await captureStdout(() => runRecall(engine, ['--since-last-run', '--session', 'sess-dotfile-cursor-12126', '--json']));
+            const fed = JSON.parse(fedRaw) as { facts: Array<{ fact: string; source_id: string }> };
+            expect(fed.facts.some(f => f.source_id === 'fa' && f.fact.includes('Unseen federated fact created before dotfile-pinned default run'))).toBe(true);
+          });
+        } finally {
+          process.chdir(prevCwd);
+          rmSync(dotHome, { recursive: true, force: true });
+          rmSync(dotDir, { recursive: true, force: true });
         }
       });
     });

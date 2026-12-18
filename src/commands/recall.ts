@@ -368,7 +368,7 @@ export async function runRecall(engine: BrainEngine, args: string[], opts?: { ti
     );
   }
 
-  const { sourceId, sourceIds } = await resolveRecallSourceScope(engine, flags.source, thinClient, flags.sourceExplicit, routing);
+  const { sourceId, sourceIds, pinned } = await resolveRecallSourceScope(engine, flags.source, thinClient, flags.sourceExplicit, routing);
 
   // MEMORY_VERBS v1 [c4]: the verb params route through the recall OP so the
   // CLI and MCP exercise the same arm (query/budget packing/superset envelope).
@@ -383,10 +383,10 @@ export async function runRecall(engine: BrainEngine, args: string[], opts?: { ti
 
   if (flags.watchSeconds !== null) {
     if (!thinClient && process.env.GBRAIN_ENFORCED_MEMBER === undefined) { const t = await import('../core/search/telemetry.ts'); t.recordLookupTelemetry(engine, t.RECALL_TELEMETRY_MODE); }
-    await runWatchLoop(engine, flags, sourceId, thinClient, flags.watchSeconds, sourceIds);
+    await runWatchLoop(engine, flags, sourceId, thinClient, flags.watchSeconds, sourceIds, pinned);
     return;
   }
-  await runRecallOnce(engine, flags, sourceId, thinClient, 'briefing', undefined, sourceIds);
+  await runRecallOnce(engine, flags, sourceId, thinClient, 'briefing', undefined, sourceIds, pinned);
 }
 
 /** The caller's GBRAIN_SOURCE and cwd for source resolution; the warm CLI socket passes the CLI's, never the serve's. */
@@ -750,6 +750,7 @@ async function runRecallOnce(
   cursorVariant: 'briefing' | 'watch',
   cursorOverride?: RecallCursor | null,
   sourceIds: string[] = [sourceId],
+  pinned = false,
 ): Promise<RecallCursor> {
   // Codex round 1 #2: T_start is captured BEFORE the first read SQL fires.
   // Facts inserted during render/write get included by the next run.
@@ -758,7 +759,7 @@ async function runRecallOnce(
   const enforced = process.env.GBRAIN_ENFORCED_MEMBER !== undefined; // GST-2476 G2: the remote arm, answered in process as the member
   const cursorSources = thinClient || enforced ? [sourceId] : sourceIds;
   const cursorKey = recallCursorKey(sourceId, cursorSources);
-  const pinnedCursorWrite = !thinClient && !enforced && cursorKey === sourceId && (flags.sourceExplicit || Boolean(process.env.GBRAIN_SOURCE));
+  const pinnedCursorWrite = !thinClient && !enforced && cursorKey === sourceId && pinned;
   const cursor: RecallCursor | null = flags.sinceLastRun
     ? (cursorOverride !== undefined ? cursorOverride : readFederatedRecallCursor(sourceId, cursorSources, cursorVariant)) ?? wallClockCursor(defaultCursorStart())
     : null;
@@ -993,6 +994,7 @@ async function runWatchLoop(
   thinClient: boolean,
   intervalSec: number,
   sourceIds: string[] = [sourceId],
+  pinned = false,
 ): Promise<void> {
   const isTty = process.stdout.isTTY === true;
   let sigintReceived = false;
@@ -1043,6 +1045,7 @@ async function runWatchLoop(
           'watch',
           priorTickStart,
           sourceIds,
+          pinned,
         );
         priorTickStart = tStart;
         consecutiveFailures = 0;
