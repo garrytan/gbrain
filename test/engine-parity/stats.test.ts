@@ -197,6 +197,7 @@ describe('engine parity: stats without vectors', () => {
         emptyScope: view(await engine.findAnomalies({ since: today, sourceIds: ['anomaly-b'] })),
         tomorrow: view(await engine.findAnomalies({ since: new Date(Date.parse(today) + 86_400_000).toISOString().slice(0, 10), lookback_days: 2 })),
         badDate: await outcome(() => engine.findAnomalies({ since: 'not-a-date' })),
+        rolloverDate: await outcome(() => engine.findAnomalies({ since: '2026-02-30' })),
       };
     },
   );

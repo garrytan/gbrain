@@ -235,8 +235,8 @@ export function registerBareDateUtcSuite(label: string, getEngine: () => BrainEn
       }
       expect(normDst(dstHavana)).toEqual(utcDstNorm);
 
-      // Calendar-invalid rollover dates (e.g. Feb 30) must be rejected instead of silently querying March 2.
-      await expect(engine.findAnomalies({ since: '2026-02-30', sourceId })).rejects.toThrow(RangeError);
+      // Calendar-invalid rollover dates (e.g. Feb 30) must be rejected with RangeError('Invalid Date') instead of silently querying March 2.
+      await expect(engine.findAnomalies({ since: '2026-02-30', sourceId })).rejects.toThrow(new RangeError('Invalid Date'));
     }, 60_000);
   });
 }
