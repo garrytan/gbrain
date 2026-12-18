@@ -1022,11 +1022,18 @@ async function restoreFiles(args: string[]) {
         continue;
       }
       let existingOriginal = null;
+      let statFailed = false;
       try {
         existingOriginal = lstatSync(originalPath);
       } catch (statErr: unknown) {
-        if ((statErr as NodeJS.ErrnoException)?.code !== 'ENOENT') throw statErr;
+        if ((statErr as NodeJS.ErrnoException)?.code !== 'ENOENT') {
+          const msg = statErr instanceof Error ? statErr.message : String(statErr);
+          console.error(`  Failed to restore ${storagePath || originalPath}: ${msg}`);
+          failed++;
+          statFailed = true;
+        }
       }
+      if (statFailed) continue;
       if (existingOriginal) {
         if (!existingOriginal.isFile() || fileHash(originalPath) !== actualHash) {
           console.error(
