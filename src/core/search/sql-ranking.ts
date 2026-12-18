@@ -21,7 +21,7 @@ import { quarantineFilterFragment } from '../quarantine.ts';
 import { unverifiedExtractionFragment } from '../extraction-review.ts';
 import { privatePagesFilterForCaller } from './private-visibility.ts';
 import { chunkVisibleFilter, requiresSafeChunks, safeChunksFilter, servedTextProjectionFilter } from './safe-chunks.ts';
-import { pageEligibleSql, rederiveHiddenSql } from '../eligibility/sql.ts';
+import { pageEligibleSql, rederiveHiddenSql, rederivePageProbeSql } from '../eligibility/sql.ts';
 import { RETIRED_ATOMS_EXCLUDE_PREFIX } from './source-boost.ts';
 import type { TrustTier } from '../trust/tier.ts';
 
@@ -200,6 +200,17 @@ export function buildVisibilityClause(
      * (`chunkVisibleFilter`) in place of the page-only projection filter.
      */
     chunkAlias?: string;
+    /**
+     * The clause filters a LATERAL probe of one matching chunk's page, which
+     * runs once per match. The checks that do not depend on the page are
+     * written so the statement evaluates them once: the live source ids as
+     * one array (the probe joins no `sources` row, `sourceAlias` is unused)
+     * and `rederivePageProbeSql`. Same rows as the join form. The ids are
+     * read in key order so the read has an index path: under the keyword
+     * statements' `enable_seqscan = off`, a sequential-only read costs 1e10
+     * and puts the whole statement over `jit_above_cost`.
+     */
+    pageProbe?: boolean;
   },
 ): string {
   // Single source of truth for the quarantine SQL lives in quarantine.ts so
@@ -217,7 +228,11 @@ export function buildVisibilityClause(
   const trustClause = opts?.minTrust || opts?.suppressFlagged
     ? ` AND ${pageEligibleSql(pageAlias, { floor: opts.minTrust, suppressFlagged: opts.suppressFlagged })}` : '';
   const projection = opts?.chunkAlias ? chunkVisibleFilter(pageAlias, opts.chunkAlias) : servedTextProjectionFilter(pageAlias);
-  return `AND ${pageAlias}.deleted_at IS NULL AND ${rederiveHiddenSql('pages', pageAlias)} AND ${projection} AND NOT ${sourceAlias}.archived AND ${quarantine}${pinnedQuestion}${privateClause}${chunksClause}${trustClause}`;
+  const unmarked = opts?.pageProbe ? rederivePageProbeSql(pageAlias) : rederiveHiddenSql('pages', pageAlias);
+  const liveSource = opts?.pageProbe
+    ? `${pageAlias}.source_id = ANY(ARRAY(SELECT live_source.id FROM sources live_source WHERE NOT live_source.archived ORDER BY live_source.id))`
+    : `NOT ${sourceAlias}.archived`;
+  return `AND ${pageAlias}.deleted_at IS NULL AND ${unmarked} AND ${projection} AND ${liveSource} AND ${quarantine}${pinnedQuestion}${privateClause}${chunksClause}${trustClause}`;
 }
 
 // ============================================================

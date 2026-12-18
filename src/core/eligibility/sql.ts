@@ -113,6 +113,15 @@ export function rederiveHiddenSql(table: EligibilityTable, alias: string): strin
 }
 
 /**
+ * `rederiveHiddenSql('pages', alias)` for a probe that runs once per matching
+ * row: whether any page is marked at all does not depend on the row, so it is
+ * read once per statement, and only a brain with a marked page probes by id.
+ */
+export function rederivePageProbeSql(alias: string): string {
+  return `(${REDERIVE_READABLE_SQL} AND (NOT EXISTS (SELECT 1 FROM needs_rederive elig_nr_any WHERE elig_nr_any.derived_table = 'pages') OR NOT EXISTS (SELECT 1 FROM needs_rederive elig_nr WHERE elig_nr.derived_table = 'pages' AND elig_nr.derived_id = ${alias}.id::text)))`;
+}
+
+/**
  * True when page `alias` owns any take row marked in `needs_rederive` (or when
  * `needs_rederive` is hidden from the current role by RLS with no policy).
  * Salience reads treat `pages.emotional_weight` as 0 (and `salience_touched_at`
