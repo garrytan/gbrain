@@ -28,6 +28,7 @@ import { atomicCopyFileSync } from '../src/core/atomic-write.ts';
 import { join, resolve } from 'node:path';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { runFiles } from '../src/commands/files.ts';
+import { parse as parseYaml } from '../src/core/yaml-lite.ts';
 import { acquirePageLock, _setPageLockFsForTests } from '../src/core/page-lock.ts';
 import { withEnv } from './helpers/with-env.ts';
 
@@ -105,7 +106,9 @@ describe('#12105: files restore atomic write under EFBIG', () => {
     const redirectPath = `${originalPath}.redirect.yaml`;
     expect(existsSync(originalPath)).toBe(false);
     expect(existsSync(redirectPath)).toBe(true);
-    const storedFile = join(storageDir, 'diagram.png');
+    const redirectMeta = parseYaml(readFileSync(redirectPath, 'utf-8'));
+    expect(redirectMeta.storage_path).toMatch(/^media-[0-9a-f]{12}\/diagram\.png$/);
+    const storedFile = join(storageDir, redirectMeta.storage_path);
     expect(existsSync(storedFile)).toBe(true);
     expect(sha256(readFileSync(storedFile))).toBe(expectedHash);
 
