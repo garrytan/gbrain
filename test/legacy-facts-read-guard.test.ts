@@ -3335,6 +3335,61 @@ for (const backend of testBackends()) {
             identity: ['member:alice-example'],
             satisfied: ['default:p27-secret-folder'],
           })).toBe(true);
+
+          // Pass 29 SQL 3-valued NULL regression: source_markdown_slug IS NULL on a folder-ruled / pending entity must evaluate boolean TRUE (never NULL)
+          const p29NullSlugFact = await engine.insertFact({
+            entity_slug: 'restricted-p27/uncreated',
+            fact: 'P29_NULL_SLUG_RULED_ENTITY',
+            source: 'manual',
+            visibility: 'world',
+          }, { source_id: 'default' });
+          await engine.executeRaw(`UPDATE facts SET source_markdown_slug = NULL WHERE id = $1`, [Number(p29NullSlugFact.id)]);
+          expect(await ownerReachesFact(engine, Number(p29NullSlugFact.id), 'default', {
+            identity: ['member:alice-example'],
+            satisfied: [],
+          })).toBe(true);
+          const { remoteEntityFloorSql } = await import('../src/core/access/member-facts.ts');
+          const floorBool = await engine.executeRaw<{ ok: boolean | null }>(
+            `SELECT (${remoteEntityFloorSql('facts', true)}) AS ok FROM facts WHERE id = $1`,
+            [Number(p29NullSlugFact.id)],
+          );
+          expect(floorBool[0]?.ok).toBe(true);
+          await engine.executeRaw(`UPDATE facts SET expired_at = now() WHERE id = $1`, [Number(p29NullSlugFact.id)]);
+          await engine.insertFactWithdrawal('default', 'world', 'P29_NULL_SLUG_RULED_ENTITY', 'restricted-p27/uncreated', null);
+          expect(await engine.readMemberPageWithdrawal({
+            sourceId: 'default',
+            visibility: 'world',
+            fact: 'P29_NULL_SLUG_RULED_ENTITY',
+            entitySlug: 'restricted-p27/uncreated',
+            page: 'memory/members/alice-example',
+            owner: false,
+            identity: ['member:alice-example'],
+            satisfied: [],
+          })).not.toBeNull();
+          // Also verify access_pending_coverage denies held facts in ownerReachesFact and readMemberPageWithdrawal (owner: false & true)
+          await engine.executeRaw(`INSERT INTO access_pending_coverage (source_id, prefix, reason, revision) VALUES ('default', 'pending-p29/', 'pending', 1)`);
+          const p29PendingHeld = await engine.insertFact({
+            entity_slug: 'pending-p29/uncreated',
+            fact: 'P29_PENDING_HELD_FACT',
+            source: 'manual',
+            visibility: 'world',
+          }, { source_id: 'default' });
+          await engine.executeRaw(`UPDATE facts SET source_markdown_slug = 'memory/unattributed', expired_at = now() WHERE id = $1`, [Number(p29PendingHeld.id)]);
+          await engine.insertFactWithdrawal('default', 'world', 'P29_PENDING_HELD_FACT', 'pending-p29/uncreated', null);
+          expect(await ownerReachesFact(engine, Number(p29PendingHeld.id), 'default', {
+            identity: ['member:alice-example'],
+            satisfied: [],
+          })).toBe(false);
+          expect(await engine.readMemberPageWithdrawal({
+            sourceId: 'default',
+            visibility: 'world',
+            fact: 'P29_PENDING_HELD_FACT',
+            entitySlug: 'pending-p29/uncreated',
+            page: 'memory/members/alice-example',
+            owner: true,
+            identity: ['member:alice-example'],
+            satisfied: [],
+          })).toBeNull();
         });
       } finally {
         await close();

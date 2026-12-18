@@ -99,7 +99,7 @@ export async function countLegacyGuardedFacts(
   const pageMemberAccessExpr = (p: string) =>
     `(${p}.page_readers IS NOT NULL OR ${p}.frontmatter ? 'readable_by' OR (${folderRestrictedSql(p)} AND ((${p}.folder_rule_ids IS NOT NULL AND cardinality(COALESCE(gbrain_access_lineage_rules(${p}.source_id, ${p}.folder_rule_ids), ARRAY[]::text[])) > 0) OR (EXISTS (SELECT 1 FROM access_pending_coverage LIMIT 1) AND gbrain_access_pending_covers(${p}.source_id, ${p}.slug)))))`;
   const pagePrivateForFactsExpr = (p: string) =>
-    `(NOT ${privateSnapshotFilterFragment(p)} OR ${privacyAliasSql(p)} OR ${pageMemberAccessExpr(p)})`;
+    `(NOT ${privateSnapshotFilterFragment(p)} OR (${p}.frontmatter->>'visibility' IS NULL AND ${privacyAliasSql(p)}) OR ${pageMemberAccessExpr(p)})`;
   const renamedAnyPrivateArms = factRenamedOriginPageArmsSql('f', 'rp', pagePrivateForFactsExpr('rp'), 'drp_rn');
   const renamedMemberAccessArms = factRenamedOriginPageArmsSql('f', 'rp', pageMemberAccessExpr('rp'), 'dma_rn');
   const originAnyPrivateExpr = `(`
