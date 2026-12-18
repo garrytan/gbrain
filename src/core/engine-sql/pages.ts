@@ -901,6 +901,11 @@ export function staleForExtractionSql(versionTs: string): SqlFragment {
   return stalePagesWhere({ versionTs, attendance: 'exclude', held: 'exclude' });
 }
 
+/** #8358: which of these page ids link extraction still owes work (staleForExtractionSql): the link drift preview leaves them to the drain. */
+export function staleAmongStatement(ids: readonly number[], versionTs: string): { text: string; params: unknown[] } {
+  return renderFragment(sqlFragment`SELECT id FROM pages WHERE id = ANY(${[...ids]}::int[]) AND ${staleForExtractionSql(versionTs)}`);
+}
+
 /**
  * #6803 (D1): the live page count, the stale count without attendance-blocked pages and the attendance-blocked count
  * in one statement, so doctor's `links_extraction_lag` and the sync nudge share one predicate and one threshold input.

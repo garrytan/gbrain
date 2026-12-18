@@ -3370,6 +3370,7 @@ Source: https://raw.githubusercontent.com/garrytan/gbrain/stable/docs/guides/tro
 | Facts extraction or embedding reports `(cause=AIConfigError model_not_found)` or `gbrain models doctor` says `model_not_found` while the key is valid | the provider refused the model, not the key (a 404, or a 403 "project does not have access to model"): the fix text names the config key that selected the model when the gateway knows it ("Selected via models.tier.reasoning. Fix: gbrain config set …"; an env var or config.json pin says what to clear); otherwise check the model id with `gbrain models`, enable the model for the project in the provider console or set another model (`gbrain config set models.facts <provider:model>`) | user (provider console); agent for the config change, after the user agrees | none | `gbrain models doctor` reports the model `ok` |
 | Doctor `links_extraction_lag` or sync says "N page(s) have un-extracted edges" | `gbrain extract --stale --dry-run --json`, then on the host `gbrain extract --stale --catch-up [--source-id <id>]` | user above 120 s, else agent | none | dry run: `actionable: 0` |
 | Doctor `links_extraction_lag` says "N page(s) failed link extraction 3 runs in a row and are held", or `extract --stale` lists failed pages | Read each page's code (`unknown_source`: the page's source row is gone; restore the source or delete the page), fix the cause, then `gbrain extract --stale [--source-id <id>] --retry-held` | agent | none | `gbrain extract --stale --dry-run --json`: `held: 0` |
+| After an upgrade, typed edges still read as the previous release derived them (a link inference fix in the CHANGELOG) while `gbrain extract --stale --dry-run --json` says `actionable: 0` | `gbrain extract --link-drift [--source-id <id>]` lists the pages whose stored links the current extractor would retype, reverse, add or remove; on the host, the same command with `--apply-digest <digest>` re-extracts exactly those pages ([links typed by an older extractor](#links-typed-by-an-older-extractor)) | agent previews; brain host applies | none | the preview reports `drifted: 0` |
 | `gbrain apply-migrations --yes` or `gbrain upgrade` stops with `Migration <N> … exhausted retries` / SQLSTATE 57014 and the schema stays behind (`migrations_pending`, reason `still_behind`) | upgrade first (#7108: long backfills run in committed batches), then follow the error's or doctor `schema_version`'s `fix` ([migration statement timeout](#migration-statement-timeout)) | agent; a longer `--statement-timeout` or ending a session only after the user agrees | none for a rerun | `gbrain doctor --only schema_version --json` |
 | `gbrain apply-migrations`, `gbrain upgrade` or `gbrain init` stops with `foreign_table` ("`<schema>.<table>.<column>` is `<type>`, but gbrain's `<table>` needs `<type>`"), or an older release stopped at v210 with `operator does not exist: timestamp with time zone > bigint` | a table another application created under one of gbrain's names (`oauth_tokens`, `oauth_clients`, `oauth_codes`) is in the same schema; nothing was changed. Ask the user, then move that table or give gbrain its own database ([foreign table](#foreign-table)) and run `gbrain apply-migrations --force-schema --yes` | user (the other application's table); agent for the rerun | none for the rerun | `gbrain doctor --only schema_version --json` |
 | A gbrain call failed with a code you don't recognize | follow `fix.next` ([protocol](../protocol/AGENT_OPERATOR_v1.md)); `gbrain errors <code>` | agent | as the fix's `consent` | the fix's `verify` |
@@ -4359,6 +4360,35 @@ records no last-known results, so it never replaces a full run's. `--only` namin
 stays the narrower page-class verdict with its own exit codes. A thin client
 refuses `--priority p0|hygiene` (`doctor_tier_unavailable`): run it on the
 brain host.
+
+## Links typed by an older extractor
+
+<a id="links-typed-by-an-older-extractor"></a>
+
+A fix to link inference (an edge type, a direction, a reference that now
+resolves) reaches a page only when the page is extracted again. The extractor
+watermark (`LINK_EXTRACTOR_VERSION_TS`) moves only when a release means to
+re-extract every page, so pages an earlier release extracted keep the edges it
+derived until they are edited (#8358). `gbrain extract --stale` does not list
+them: they are not stale.
+
+`gbrain extract --link-drift [--source-id <id>] [--limit 200] [--after-slug <slug>] [--json]`
+previews one slug window and writes nothing: it prepares each page's links with
+the current extractor, as put_page and the stale drain prepare them, and compares
+them with the stored derived links. It lists the pages that differ, with the
+edges a re-extraction would retype (`was` becomes `type`), reverse, add or
+remove, and prints a digest; `next_after_slug` names the next window. Pages
+already stale for extraction are counted as `pending` and left to
+`gbrain extract --stale`.
+
+To apply a window, run the same command with `--apply-digest <digest>` on the
+brain host. It previews the window again and writes nothing unless the digest
+matches; then it re-extracts exactly the listed pages on the managed extraction
+path. A page edited in between keeps its new revision and is reported as
+skipped. Preview again to confirm `drifted: 0`.
+
+Not covered: `mentions` edges (`gbrain extract --by-mention --rebuild`
+reconciles them), links fences (authored, not inferred) and quarantined pages.
 
 ## Content-drift sweep
 

@@ -141,7 +141,7 @@ export async function applyAttendanceDelta(tx: Pick<BrainEngine, 'executeRaw' | 
 }
 
 /** Validate and normalize one origin's candidate rows (deduplicated, producer and origin stamped). */
-function derivedLinkRows(origin: DerivedLinkOrigin, links: LinkBatchInput[], opts: DerivedLinkReplacementOptions) {
+function derivedLinkRows(origin: Pick<DerivedLinkOrigin, 'slug' | 'sourceId'>, links: LinkBatchInput[], opts: DerivedLinkReplacementOptions) {
   const producers = ['markdown', 'wikilink-resolved', ...(opts.includeFrontmatter === false ? [] : ['frontmatter'])];
   const unique = new Map<string, LinkBatchInput>();
   for (const link of links) {
@@ -324,6 +324,39 @@ export async function replaceDerivedLinksBatchOrReplay(engine: Pick<BrainEngine,
   }
 }
 
+/** A stored derived link of one origin, as a preserving publication reads it. */
+export interface StoredDerivedLink { id: number; from_slug: string; to_slug: string; from_source_id: string; to_source_id: string; link_type: string;
+  link_source: string | null; origin_slug: string | null; origin_source_id: string | null; context: string; origin_field: string | null }
+
+/** The stored derived links a publication for origin page $1 owns: producers $2, legacy NULL producer when $3. */
+const ORIGIN_DERIVED_LINKS_SQL = `SELECT l.id, f.slug from_slug, t.slug to_slug,
+      f.source_id from_source_id, t.source_id to_source_id, l.link_type, l.link_source,
+      o.slug origin_slug, o.source_id origin_source_id, l.context, l.origin_field
+    FROM links l JOIN pages f ON f.id=l.from_page_id JOIN pages t ON t.id=l.to_page_id
+    LEFT JOIN pages o ON o.id=l.origin_page_id
+    WHERE (l.link_source=ANY($2::text[]) OR ($3::boolean AND l.link_source IS NULL))
+      AND (l.origin_page_id=$1 OR (l.origin_page_id IS NULL AND l.from_page_id=$1
+        AND (l.link_source IN ('markdown','wikilink-resolved') OR l.link_source IS NULL)))`;
+
+/** The identity a preserving publication keeps a stored derived link by: endpoints, type, producer and frontmatter origin. */
+export function derivedLinkIdentity(row: Pick<LinkBatchInput, 'from_source_id' | 'from_slug' | 'to_source_id' | 'to_slug' | 'link_type'>
+  & { link_source?: string | null; origin_slug?: string | null }): string {
+  return JSON.stringify([row.from_source_id, row.from_slug, row.to_source_id, row.to_slug, row.link_type ?? '', row.link_source ?? 'markdown', row.origin_slug ?? null]);
+}
+
+/**
+ * #8358: what a preserving publication of `links` would change for one origin, without writing: the rows it would
+ * add and the stored rows it would delete, chosen exactly as publishDerivedLinks chooses them. Read-only; no guards.
+ */
+export async function previewDerivedLinkChanges(engine: Pick<BrainEngine, 'executeRaw'>, origin: { slug: string; sourceId: string; pageId: number },
+  links: LinkBatchInput[], opts: Pick<DerivedLinkReplacementOptions, 'includeFrontmatter' | 'includeLegacyNullProducer'> = {}) {
+  const { producers, rows } = derivedLinkRows(origin, links, opts);
+  const existing = await engine.executeRaw<StoredDerivedLink>(ORIGIN_DERIVED_LINKS_SQL, [origin.pageId, producers, opts.includeLegacyNullProducer !== false]);
+  const wanted = new Set(rows.map(derivedLinkIdentity));
+  const retained = new Set(existing.map(derivedLinkIdentity));
+  return { add: rows.filter(row => !retained.has(derivedLinkIdentity(row))), remove: existing.filter(row => !wanted.has(derivedLinkIdentity(row))) };
+}
+
 /** Under the caller's guards: check the origin read, then replace its derived links and temporal evidence. */
 async function publishDerivedLinks(tx: BrainEngine, origin: DerivedLinkOrigin, producers: string[], rows: LinkBatchInput[],
   opts: DerivedLinkReplacementOptions, snapshot: PageSnapshot | null): Promise<{ created: number; removed: number }> {
@@ -335,8 +368,7 @@ async function publishDerivedLinks(tx: BrainEngine, origin: DerivedLinkOrigin, p
   // The wanted-page replacement and every read the checks below need are sent together, then judged in order.
   // Temporal evidence (tense, dated transitions, relationship state) is part
   // of the same derived projection: captured before, replaced after.
-  type Existing = { id: number; from_slug: string; to_slug: string; from_source_id: string; to_source_id: string; link_type: string;
-    link_source: string | null; origin_slug: string | null; origin_source_id: string | null; context: string; origin_field: string | null };
+  type Existing = StoredDerivedLink;
   const [, temporalKeysBefore, ambiguous, missing, changed, existing, inlineRanges] = await pipelined(tx, [
     async () => { if (opts.wanted) await replaceWantedLinks(tx, { pageId: id, sourceId: origin.sourceId }, opts.wanted); },
     () => relationshipKeysForOrigin(tx, Number(id)),
@@ -351,14 +383,7 @@ async function publishDerivedLinks(tx: BrainEngine, origin: DerivedLinkOrigin, p
         AS v(slug text, "sourceId" text, revision text)
         LEFT JOIN pages p ON p.slug=v.slug AND p.source_id=v."sourceId" AND p.deleted_at IS NULL
         WHERE p.id IS NULL OR p.knowledge_revision::text <> v.revision LIMIT 1`, [], [{ rows: opts.expectedEndpoints }]) : Promise.resolve([]),
-    () => opts.preserveExisting ? tx.executeRaw<Existing>(`SELECT l.id, f.slug from_slug, t.slug to_slug,
-          f.source_id from_source_id, t.source_id to_source_id, l.link_type, l.link_source,
-          o.slug origin_slug, o.source_id origin_source_id, l.context, l.origin_field
-        FROM links l JOIN pages f ON f.id=l.from_page_id JOIN pages t ON t.id=l.to_page_id
-        LEFT JOIN pages o ON o.id=l.origin_page_id
-        WHERE (l.link_source=ANY($2::text[]) OR ($3::boolean AND l.link_source IS NULL))
-          AND (l.origin_page_id=$1 OR (l.origin_page_id IS NULL AND l.from_page_id=$1
-            AND (l.link_source IN ('markdown','wikilink-resolved') OR l.link_source IS NULL)))`, [id, producers, opts.includeLegacyNullProducer !== false]) : Promise.resolve([]),
+    () => opts.preserveExisting ? tx.executeRaw<Existing>(ORIGIN_DERIVED_LINKS_SQL, [id, producers, opts.includeLegacyNullProducer !== false]) : Promise.resolve([]),
     () => opts.lineGrammar ? Promise.resolve(opts.lineGrammar.effectiveRanges) : effectiveRangesEnabled(tx),
   ]) as [unknown, Awaited<ReturnType<typeof relationshipKeysForOrigin>>, unknown[], unknown[], unknown[], Existing[], boolean];
   const withTemporal = async (result: { created: number; removed: number }) => {
@@ -387,9 +412,7 @@ async function publishDerivedLinks(tx: BrainEngine, origin: DerivedLinkOrigin, p
     if (invalid.length) throw new TypeError('Canonical attendance requires person endpoints');
   }
   if (opts.preserveExisting) {
-    const identity = (row: Pick<LinkBatchInput, 'from_source_id' | 'from_slug' | 'to_source_id' | 'to_slug' | 'link_type'>
-      & { link_source?: string | null; origin_slug?: string | null }) => JSON.stringify([row.from_source_id, row.from_slug,
-      row.to_source_id, row.to_slug, row.link_type ?? '', row.link_source ?? 'markdown', row.origin_slug ?? null]);
+    const identity = derivedLinkIdentity;
     const wanted = new Map(rows.map(row => [identity(row), row]));
     const retained = new Set(existing.map(identity));
     const obsolete = existing.filter(row => !wanted.has(identity(row))).map(row => row.id);

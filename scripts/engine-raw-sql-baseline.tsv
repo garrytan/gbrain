@@ -431,7 +431,7 @@ src/core/cycle/unindexed-files.ts	execute_raw	1
 src/core/db-lock.ts	execute_raw	2
 src/core/db.ts	driver_call	2
 src/core/db.ts	sql_template	4
-src/core/derived-links.ts	execute_raw	10
+src/core/derived-links.ts	execute_raw	11	#8358: previewDerivedLinkChanges reads the stored derived links of one origin with the same statement a preserving publication reads them (ORIGIN_DERIVED_LINKS_SQL)
 src/core/destructive-guard.ts	execute_raw	16
 src/core/eligibility/activation.ts	execute_raw	1
 src/core/eligibility/explain.ts	execute_raw	3
@@ -601,6 +601,7 @@ src/core/learning/stats.ts	execute_raw	1	nightly learning PR 1: the learning_ite
 src/core/ledger/store.ts	execute_raw	1	GST-3824 L2 follow-up: policy_reserve waits while an action ledger write is still publishing (unfinished persistence_requests under actions/), which no engine read answers
 src/core/line-grammar-config.ts	execute_raw	2
 src/core/link-extraction.ts	execute_raw	1
+src/core/link-drift.ts	execute_raw	1	#8358: the link drift preview asks which pages of its window are stale for extraction (engine-sql/pages.ts staleAmongStatement) and leaves them to the drain
 src/core/link-reconciliation.ts	execute_raw	5
 src/core/link-relationship-notes.ts	execute_raw	1
 src/core/link-relationships.ts	execute_raw	10
