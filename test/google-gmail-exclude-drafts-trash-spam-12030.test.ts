@@ -1738,9 +1738,9 @@ describe('End-to-end Gmail sync (REST & gbrainio) and re-sync cleanup (#12030)',
       const extractRes = await runLoopsExtract(engine, { slug: stalePreFixSlug, sourceId: pf.id, threadId: '17ff900000000095' });
       expect(extractRes).toEqual({ status: 'skipped', reason: 'excluded_gmail_label', commitments: 0, decisions: 0, loop_ids: [] });
 
-      // runLoopsCatchup defers both a DRAFT-labeled pre-fix page and a page whose stored message_ids include an excluded message.
+      // runLoopsCatchup settles permanently-deleted (404) stale DRAFT pages so cu.done converges,
+      // and queues a due no-spec grace hold to re-render live stale pages without enqueueing loops_extract.
       const catchupLogs: string[] = [];
-      const fetchedByCatchup: string[] = [];
       const cuState = {} as unknown as Parameters<typeof runLoopsCatchup>[0]['state'];
       await runLoopsCatchup({
         engine,
@@ -1751,7 +1751,6 @@ describe('End-to-end Gmail sync (REST & gbrainio) and re-sync cleanup (#12030)',
         log: (m) => catchupLogs.push(m),
         now: NOW_MS,
         fetchThread: async (tid) => {
-          fetchedByCatchup.push(tid);
           if (tid === '17ff900000000097') {
             return {
               threadId: tid,
@@ -1763,10 +1762,10 @@ describe('End-to-end Gmail sync (REST & gbrainio) and re-sync cleanup (#12030)',
           return null;
         },
       });
-      // Pre-fix DRAFT page must be skipped before even calling fetchThread; stale message_ids page must not be enqueued.
-      expect(fetchedByCatchup).not.toContain('17ff900000000095');
-      expect(catchupLogs.some((l) => l.includes('still carries excluded Gmail labels'))).toBe(true);
-      expect(catchupLogs.some((l) => l.includes('still contains excluded/deleted message'))).toBe(true);
+      // 404 stale DRAFT page (17ff900000000095) settled cleanly instead of stalling cu.done; live stale page (17ff900000000097) queued re-render hold.
+      expect(cuState.loop_grace_holds?.['17ff900000000095']).toBeUndefined();
+      expect(cuState.loop_grace_holds?.['17ff900000000097']).toEqual({ due_ms: NOW_MS, slug: staleMsgIdSlug, rev: null, spec: null });
+      expect(catchupLogs.some((l) => l.includes('queued re-render for next sweep'))).toBe(true);
       const enqueuedStale = await engine.executeRaw<{ idempotency_key: string }>(
         'SELECT idempotency_key FROM minion_jobs WHERE idempotency_key LIKE $1 OR idempotency_key LIKE $2',
         [`%${stalePreFixSlug}%`, `%${staleMsgIdSlug}%`],

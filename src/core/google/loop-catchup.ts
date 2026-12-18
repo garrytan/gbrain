@@ -354,11 +354,6 @@ export async function runLoopsCatchup(ctx: {
       continue;
     }
     if (status !== undefined) { unsettled++; continue; }
-    if (hasExcludedGmailPageLabel(pageLabelIds({ labels: c.labels }))) {
-      ctx.log(`[google] loops catch-up: ${c.slug} still carries excluded Gmail labels (DRAFT/TRASH/SPAM); waiting for re-render`);
-      unsettled++;
-      continue;
-    }
     if (budget <= 0) { report.deferred++; unsettled++; continue; }
     let thread: GmailThreadData | null;
     try {
@@ -373,14 +368,27 @@ export async function runLoopsCatchup(ctx: {
       continue;
     }
     if (!thread) { await settle(c.slug, c.rev, 'skipped:thread_not_found'); continue; }
+    const visibleMessages = thread.messages.filter((m) => !isExcludedGmailMessage(m.labelIds));
+    const staleLabels = hasExcludedGmailPageLabel(pageLabelIds({ labels: c.labels }));
     const storedMsgIds = Array.isArray(c.message_ids) ? c.message_ids.filter((id): id is string => typeof id === 'string') : [];
-    if (storedMsgIds.length > 0 && !thread.messages.some((m) => m.omitted)) {
-      const visibleMsgIds = new Set(thread.messages.filter((m) => !isExcludedGmailMessage(m.labelIds)).map((m) => m.id));
-      if (storedMsgIds.some((id) => !visibleMsgIds.has(id))) {
-        ctx.log(`[google] loops catch-up: ${c.slug} stored page still contains excluded/deleted message(s); waiting for re-render`);
-        unsettled++;
+    const visibleMsgIds = new Set(visibleMessages.map((m) => m.id));
+    const staleMsgIds = storedMsgIds.length > 0
+      && !thread.messages.some((m) => m.omitted)
+      && (visibleMessages.length > 0 || (thread.excludedMessageCount ?? 0) > 0)
+      && storedMsgIds.some((id) => !visibleMsgIds.has(id));
+    if (staleLabels || staleMsgIds) {
+      if (visibleMessages.length > 0 && hasExcludedGmailPageLabel(visibleMessages.flatMap((m) => m.labelIds))) {
+        await settle(c.slug, c.rev, 'skipped:excluded_gmail_label');
         continue;
       }
+      const holds = ctx.state.loop_grace_holds ??= {};
+      if (!holds[c.thread_id]) {
+        holds[c.thread_id] = { due_ms: now, slug: c.slug, rev: null, spec: null };
+        pruneGraceHolds(holds, ctx.log);
+      }
+      ctx.log(`[google] loops catch-up: ${c.slug} stored page is stale (excluded Gmail labels or deleted messages); queued re-render for next sweep`);
+      unsettled++;
+      continue;
     }
     const verdict = loopExtractionEligibility(thread, ctx.myAddresses, exclusion);
     if (!verdict.eligible) { await settle(c.slug, c.rev, `skipped:ineligible_${verdict.reason}`); continue; }
