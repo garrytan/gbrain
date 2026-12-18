@@ -1,6 +1,6 @@
 import { constants } from 'node:fs';
 import { open } from 'node:fs/promises';
-import { dirname, join, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { createHash } from 'node:crypto';
 import { digest, failure, parsePolicy, record, requireValid, timestamp, token } from './validate.ts';
 import type { EpisodeEvent, EpisodePolicy, EpisodeRead, EpisodeSlice } from './types.ts';
@@ -9,7 +9,12 @@ export async function boundedFile(path: string, maxBytes = 1048576) {
   const handle = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   try {
     const stat = await handle.stat();
-    requireValid(stat.isFile() && stat.size <= maxBytes);
+    requireValid(stat.isFile());
+    if (stat.size > maxBytes) {
+      const mib = maxBytes / 1048576;
+      throw failure('episodes_invalid', `${basename(path)} is ${stat.size} bytes; an episode input file is read only up to ` +
+        `${maxBytes} bytes (${Number.isInteger(mib) ? mib : mib.toFixed(2)} MiB).`);
+    }
     const bytes = Buffer.alloc(maxBytes + 1);
     let end = 0;
     while (end < bytes.length) {

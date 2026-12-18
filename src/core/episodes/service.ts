@@ -5,6 +5,7 @@ import { configDir } from '../config.ts';
 import type { BrainEngine } from '../engine.ts';
 import { episodeOwner, episodeTransaction, episodeWriter, type EpisodeEnrollment, type EpisodeState, type EpisodeStore } from '../engine-sql/episodes.ts';
 import { boundedFile, type Fixture } from './portable.ts';
+import type { EpisodeProjectionResult } from './projection-types.ts';
 import type { EpisodeEvent, EpisodeObservation, EpisodePolicy, EpisodeQuery, EpisodeRead, EpisodeScope } from './types.ts';
 import { digest, failure, parsePolicy, requireValid, sanitizeEvent, scopeOf, token } from './validate.ts';
 
@@ -174,7 +175,7 @@ export async function publish(store: EpisodeStore, e: EpisodeEnrollment, p: Epis
   if (e.state.daily.day !== day) e.state.daily = { day, bytes: 0, events: 0 };
   const daily = e.state.daily;
   const result = await store.append(e, rows);
-  const stats = await store.stats(e, e.revision + 1);
+  const stats = await store.stats(e);
   daily.events += result.inserted;
   daily.bytes += result.bytes;
   const retainedCap = p.retained_events ?? e.state.retained_events ?? DEFAULT_RETAINED_EVENTS;
@@ -238,9 +239,31 @@ export async function importFixture(engine: BrainEngine, fixture: Fixture, resum
   return { ...result, searchable: (await episodeStatus(engine, p, result.epoch)).count };
 }
 
+/**
+ * The projection behind the cursor last handed out, so the next page of that walk does not read and project the
+ * partition again. It is reused only while a fresh read would give the same projection: same partition, removal epoch,
+ * snapshot version, reader and filters, no row of the snapshot expired, and no `valid_until` in it passed when it is read
+ * at the live clock. One entry; the last page of its walk or the next first page with more pages replaces it.
+ */
+let walked: { selection: string; stats: { count: number; expiry: string | null }; result: EpisodeProjectionResult; until: number } | null = null;
+
+/** Until when, by the clock alone, a projection of `rows` stays what a fresh read gives (see `walked`). */
+function stableUntil(rows: readonly EpisodeObservation[], expiry: string | null, clock: number, live: boolean,
+  parseIsoMs: (value: string | null | undefined) => number | null) {
+  let until = expiry === null ? Infinity : Date.parse(expiry);
+  if (live) {
+    for (const row of rows) {
+      const valid = parseIsoMs(row.valid_until);
+      if (valid !== null && valid >= clock && valid + 1 < until) until = valid + 1;
+    }
+  }
+  return until;
+}
+
 export async function queryEpisodes(engine: BrainEngine, q: EpisodeQuery, reader?: string): Promise<Record<string, unknown>> {
   if (reader === undefined) await requireOwner(engine);
   const { projectEpisodes, toCompactEpisodeItem } = await import('./projection.ts');
+  const { parseIsoMs } = await import('./projection-reconcile.ts');
   requireValid(token(q.source_id) && token(q.project));
   const format = q.format ?? (q.view === 'event' ? 'full' : 'compact');
   const eligibility = q.eligibility ?? 'all';
@@ -256,11 +279,28 @@ export async function queryEpisodes(engine: BrainEngine, q: EpisodeQuery, reader
     const offset = Number(index);
     const version = Number(rev);
     if (!Number.isSafeInteger(offset) || !Number.isSafeInteger(version) || offset < 0 || version < 0 || version > e.revision) throw failure('cursor_stale');
-    const stats = await store.stats(e, version);
+    const selection = JSON.stringify([e.epoch, e.removal_epoch, reader, Object.entries({ ...filters, format, eligibility }).sort(), version, e.state.asOf ?? null]);
+    const clock = Date.parse(e.clock);
+    const reused = cursor && walked?.selection === selection && clock < walked.until ? walked : null;
+    let stats: { count: number; expiry: string | null };
+    let result: EpisodeProjectionResult;
+    let until = Infinity;
+    if (reused) ({ stats, result } = reused);
+    else {
+      // One read gives the snapshot's rows and its coverage (count, earliest expiry).
+      const snapshot = await store.snapshot(e, version);
+      stats = { count: snapshot.count, expiry: snapshot.expiry };
+      result = projectEpisodes(snapshot.rows, { ...q, format, eligibility }, e.state.asOf ?? e.clock);
+      until = stableUntil(snapshot.rows, snapshot.expiry, clock, e.state.asOf === undefined && q.until === undefined, parseIsoMs);
+    }
     const key = (n: number) => `${version}.${n}.${digest(JSON.stringify([e.epoch, e.removal_epoch, reader, Object.entries({ ...filters, format, eligibility }).sort(), version, n, stats]))}`;
     if (cursor && cursor !== key(offset)) throw failure('cursor_stale');
-    const result = projectEpisodes(await store.read(e, version), { ...q, format, eligibility }, e.state.asOf ?? e.clock);
     const page = result.items.slice(offset, offset + limit);
+    if (offset + page.length >= result.items.length) {
+      if (walked?.selection === selection) walked = null;
+    } else if (!reused) {
+      walked = { selection, stats, result, until };
+    }
     const items = format === 'compact'
       ? page.map(item => toCompactEpisodeItem(item, q.view === 'recurrence'))
       : page;

@@ -1,0 +1,6 @@
+**Engineering episodes: the next page of a query reuses its first page's projection, a page reads the partition once, sync and `episodes status` no longer sum every row's bytes, and an input file past 1 MiB says so.**
+
+### Fixed
+- The next page of an `episodes` query walk reuses the projection its first page built, as long as a fresh read would give the same one (same partition snapshot, removal epoch, reader and filters, no row expired and no `valid_until` passed since), instead of reading and projecting the whole partition again; every page reads the partition once, taking its coverage count and expiry from those rows instead of a second scan. The first page of a view still reads the whole partition (#11868).
+- Every sync summed `octet_length(data::text)` over the whole partition twice (in publish and for the receipt's `searchable` count), and so did `episodes status`. The partition's row and byte totals are now kept with its enrollment (added on insert, taken off on prune), and the active figures are those totals less the expired rows, which prune keeps few; a partition whose totals another writer did not keep is counted once and kept from then on.
+- `episodes import --manifest` and the local policy reads refused a file over 1 MiB with a bare `episodes_invalid`; the error's `detail` and `why` now name the file, its size and the 1 MiB limit.
