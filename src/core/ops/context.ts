@@ -799,17 +799,21 @@ export async function readPolicyOpts(
   };
 }
 
-/** Map the operation-layer scope names onto runThink's public options. */
+/**
+ * Map the operation-layer scope names onto runThink's public options. An unqualified read with no source grant spans
+ * the transport's federated set, as `search` and the other read verbs do (`federatedSearchScope`, #3242) and as the
+ * `think` CLI does (#4652); the resolved source stays the run's own source, as the CLI passes it.
+ */
 export function thinkSourceScopeOpts(ctx: OperationContext): {
   sourceId?: string;
   allowedSources?: string[];
 } {
-  const scope = sourceScopeOpts(ctx);
-  return scope.sourceIds !== undefined
-    ? { allowedSources: scope.sourceIds }
-    : scope.sourceId !== undefined
-      ? { sourceId: scope.sourceId }
-      : {};
+  const scope = federatedSearchScope(ctx);
+  if (scope.sourceIds !== undefined) {
+    const home = ctx.auth?.allowedSources === undefined && ctx.sourceId !== undefined && scope.sourceIds.includes(ctx.sourceId) ? ctx.sourceId : undefined;
+    return { ...(home !== undefined ? { sourceId: home } : {}), allowedSources: scope.sourceIds };
+  }
+  return scope.sourceId !== undefined ? { sourceId: scope.sourceId } : {};
 }
 
 /**
