@@ -43,7 +43,8 @@ export const SPEC_TARGET: HostSpecTarget = {
     '$set/$patch/$rewindTo ops) and legacy monolithic JSON files under ' +
     '(GEMINI_CONFIG_DIR || (GEMINI_CLI_HOME || HOME)/.gemini)/tmp/<project>/chats/ (plus depth-1 ' +
     'subagent subdirectories). Working directory resolves from sibling .project_root or ' +
-    '<geminiRoot>/projects.json, falling back to inline cwd/directories.',
+    '<geminiRoot>/projects.json, falling back to inline cwd/directories. Resuming a legacy .json session ' +
+    'continues it in <stem>.jsonl (the record copied, then the new turns): a .json with such a sibling is not read.',
 };
 
 const DETECT_FALLBACK_BYTES = 512 * 1024;
@@ -464,6 +465,14 @@ function validateGeminiAncestryNotSymlinked(filePath: string): string | null {
   return null;
 }
 
+function isRegularFile(path: string): boolean {
+  try {
+    return lstatSync(path).isFile();
+  } catch {
+    return false;
+  }
+}
+
 function readRegularFileBounded(path: string, maxBytes: number): { ok: true; text: string; bytesRead: number } | { ok: false; error: string } {
   let preStat;
   try {
@@ -523,6 +532,12 @@ export const geminiCliAdapter: TranscriptAdapter = {
     path: string,
     opts: ParseSessionsOpts = {},
   ): AsyncGenerator<ParsedSession, FileDiagnostics> {
+    // Gemini CLI resumes a legacy .json session into <stem>.jsonl: the whole record is copied there, then the new
+    // turns follow, and the .json is never written again. Read beside it, the .json would replace the session's page
+    // with the turns before the resume.
+    if (path.endsWith('.json') && isRegularFile(path + 'l')) {
+      return { bytesRead: 0, skippedLines: 0, truncated: false, sessions: 0, expectedEmpty: true, zeroSessionsReason: `superseded by ${basename(path)}l` };
+    }
     const maxBytes = opts.maxBytes ?? TRANSCRIPT_JSONL_HARD_CAP;
     const file = readRegularFileBounded(path, maxBytes);
     if (!file.ok) {
