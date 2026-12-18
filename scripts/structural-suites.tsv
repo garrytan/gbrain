@@ -369,6 +369,7 @@ test/scripts/check-test-discriminates.test.ts	(file-level)	7	exec-scan
 test/scripts/check-test-expiry-clocks.test.ts	(file-level)	18	exec-scan
 test/scripts/chunk-visibility-ratchet.test.ts	check-chunk-visibility.ts	6	readFileSync
 test/scripts/ci-bounded-run.test.ts	(file-level)	7	readFileSync
+test/scripts/ci-dispatch-dedup.test.ts	PR scope rust-engine dedup (evaluatePrScopeDedup + rust-engine.yml graph)	5	readFileSync
 test/scripts/ci-executed-counts.test.ts	CLI	2	readFileSync
 test/scripts/ci-gates.test.ts	CI execution evidence	11	readFileSync
 test/scripts/ci-gates.test.ts	test:full exit status	0	readFileSync
