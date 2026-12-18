@@ -19,13 +19,14 @@ use gbrain_next_domain::{
 use gbrain_next_index::{
     CompactionReceipt, CorruptRecoveryPolicy, DEFAULT_TARGET_CHUNK_WORDS, IndexError, IndexStats,
     IndexStatusSnapshot, IngestOptions, IngestReport, LexicalIndex, SearchRequest, SearchResponse,
-    extract_wiki_links, ingest_markdown_dir_persisted, parse_document, parse_facts_fence,
+    extract_wiki_links, ingest_markdown_dir_with_batch_hook, parse_document, parse_facts_fence,
     read_index_status,
 };
 use gbrain_next_storage::{
     ALIASES, CHUNKS, ChunkWriteInput, CommitReceipt, DEFAULT_MAX_IDEMPOTENCY_KEYS,
     DIRTY_MARKER_FILE_NAME, DurabilityMode, FactBlockKind, FactPurgeInput, FactWithdrawalInput,
-    IndexLogOpKind, IntegritySummary, LINKS, LinkRow, LinkWriteInput, MAX_BATCH_OPS, OpenMode,
+    IndexLogOpKind, IntegritySummary, LINKS, LinkRow, LinkWriteInput, MAX_DECODE_BLOB_BYTES,
+    MAX_DECODE_STRING_BYTES, OpenMode,
     PAGE_BODIES, PAGE_ID_TO_SLOT, PAGE_META, POISON_MARKER_FILE_NAME, POLICY_SETS, PageMetaRow,
     PageWriteInput, PolicyKey, STORE_FILE_NAME, Storage, StorageError, StorageHealth,
     StoreUnreadableReason, WRITER_LIVE_LOCK_FILE_NAME, WriteBatch, WriteOp, decode_full_body,
@@ -105,6 +106,7 @@ struct UpdateDocOpts {
     fact_gate: bool,
     preserve_existing_policy: bool,
     skip_if_zero: bool,
+    skip_existing_active_fact_block: bool,
 }
 enum UpdateDocOutcome {
     Committed(PutPageReceipt, u32),
@@ -117,6 +119,7 @@ struct PutCtx<'a> {
     replace_explicit_links: bool,
     fact_gate: bool,
     preserve_existing_policy: bool,
+    skip_existing_active_fact_block: bool,
 }
 
 struct PutVerify<'a> {
@@ -571,6 +574,12 @@ impl Brain {
     }
     /// Opens a brain strictly locally for offline repair (`gbrain-next index compact --full`).
     pub fn open_for_repair(path: impl AsRef<Path>, mut opts: OpenOptions) -> Res<Self> {
+        if opts.mode == OpenMode::ReadOnly {
+            return Err(Error::invalid_argument(
+                "mode",
+                "index compact --full requires read-write access (cannot combine with --readonly)",
+            ));
+        }
         let dir = path.as_ref().to_path_buf();
         opts.mode = OpenMode::ReadWrite;
         opts.create_if_missing = false;
@@ -628,6 +637,26 @@ impl Brain {
             .idx
             .as_ref()
             .map_or((0, 0), LexicalIndex::publish_lock_hold_us)
+    }
+    /// Returns true when the lexical index base segment already covers the latest epoch with zero pending log chunks and no active error.
+    pub fn is_base_up_to_date(&self) -> bool {
+        self.inner
+            .idx
+            .as_ref()
+            .is_some_and(LexicalIndex::is_base_up_to_date)
+    }
+    /// Returns current lexical index statistics (or default when opened with degraded index).
+    pub fn index_stats(&self) -> IndexStats {
+        self.inner
+            .idx
+            .as_ref()
+            .map_or_else(IndexStats::default, LexicalIndex::stats)
+    }
+    /// Compacts only the underlying `redb` storage file without rebuilding the BM25 index.
+    pub fn compact_storage_only(&self) -> Res<bool> {
+        let _ = self.inner.check_healthy()?;
+        self.inner.require_writable()?;
+        Ok(self.inner.st.compact()?)
     }
     /// `local`.
     pub fn local(&self) -> LocalHandle {
@@ -695,39 +724,64 @@ impl Brain {
                 "Markdown directory contains .gbrain/access folder rulebooks; keyless M2a cannot enforce folder rulebooks on direct import",
             ));
         }
-        let res: Res<IngestReport> = {
-            let _g = self.inner.lock();
-            match ingest_markdown_dir_persisted(idx, source_dir, opts) {
-                Ok(rep) => {
+        let mut guard = Some(self.inner.lock());
+        let mut init_opts = opts.clone();
+        init_opts.starting_page_id = init_opts
+            .starting_page_id
+            .max(self.inner.next_p.load(Ordering::Acquire));
+        init_opts.starting_chunk_id = init_opts
+            .starting_chunk_id
+            .max(self.inner.next_c.load(Ordering::Acquire));
+        let res = ingest_markdown_dir_with_batch_hook(idx, source_dir, &init_opts, |np, nc| {
+            self.inner.next_p.fetch_max(np, Ordering::AcqRel);
+            self.inner.next_c.fetch_max(nc, Ordering::AcqRel);
+            self.inner.watermarks_stale.store(false, Ordering::Release);
+            // Release BrainInner.wlock between batches so concurrent writers proceed AND per-batch compaction bounds peak RAM.
+            drop(guard.take());
+            if let Err(
+                e @ IndexError::Storage(StorageError::KernelPoisoned { .. }),
+            ) = idx.maybe_compact()
+            {
+                return Err(e);
+            }
+            guard = Some(self.inner.lock());
+            Ok((
+                self.inner.next_p.load(Ordering::Acquire),
+                self.inner.next_c.load(Ordering::Acquire),
+            ))
+        });
+        match res {
+            Ok(rep) => {
+                self.inner
+                    .next_p
+                    .fetch_max(rep.next_page_id, Ordering::AcqRel);
+                self.inner
+                    .next_c
+                    .fetch_max(rep.next_chunk_id, Ordering::AcqRel);
+                self.inner.watermarks_stale.store(false, Ordering::Release);
+                let _ = idx.sync_from_storage_persisted()?;
+                drop(guard);
+                let _ = self.inner.post_write_compact()?;
+                Ok(rep)
+            }
+            Err(err) => {
+                if guard.is_none() {
+                    guard = Some(self.inner.lock());
+                }
+                if let Ok((_, pages)) = self.inner.st.snapshot_page_state()
+                    && let Some(&mp) = pages.keys().max()
+                {
                     self.inner
                         .next_p
-                        .fetch_max(rep.next_page_id, Ordering::AcqRel);
-                    self.inner
-                        .next_c
-                        .fetch_max(rep.next_chunk_id, Ordering::AcqRel);
-                    self.inner.watermarks_stale.store(false, Ordering::Release);
-                    let _ = idx.sync_from_storage_persisted()?;
-                    Ok(rep)
+                        .fetch_max(mp.saturating_add(1), Ordering::AcqRel);
                 }
-                Err(err) => {
-                    if let Ok((_, pages)) = self.inner.st.snapshot_page_state()
-                        && let Some(&mp) = pages.keys().max()
-                    {
-                        self.inner
-                            .next_p
-                            .fetch_max(mp.saturating_add(1), Ordering::AcqRel);
-                    }
-                    if self.inner.refresh_watermarks().is_err() {
-                        self.inner.watermarks_stale.store(true, Ordering::Release);
-                    }
-                    Err(err.into())
+                if self.inner.refresh_watermarks().is_err() {
+                    self.inner.watermarks_stale.store(true, Ordering::Release);
                 }
+                drop(guard);
+                Err(err.into())
             }
-        };
-        let rep = res?;
-        // Release BrainInner.wlock BEFORE invoking maybe_compact().
-        let _ = self.inner.post_write_compact()?;
-        Ok(rep)
+        }
     }
     /// `export_dir`.
     pub fn export_dir(&self, dest_dir: &Path, src: Option<&Ns>) -> Res<ExportReport> {
@@ -1411,13 +1465,101 @@ impl BrainInner {
                 "member_owner_id must match memory/members/<id> slug prefix",
             ));
         }
+        // Enforce field-size limits BEFORE any hidden-slug check so oversized remote requests return identical batch_limit_exceeded on hidden vs absent slugs (zero oracle).
+        if title_safe.as_str().len() > MAX_DECODE_STRING_BYTES {
+            return Err(StorageError::BatchLimitExceeded {
+                message: format!(
+                    "title exceeds cap ({} > {MAX_DECODE_STRING_BYTES})",
+                    title_safe.as_str().len()
+                ),
+            }
+            .into());
+        }
+        if ptype_safe.as_str().len() > MAX_DECODE_STRING_BYTES {
+            return Err(StorageError::BatchLimitExceeded {
+                message: format!(
+                    "page_type exceeds cap ({} > {MAX_DECODE_STRING_BYTES})",
+                    ptype_safe.as_str().len()
+                ),
+            }
+            .into());
+        }
+        if let Some(bad_a) = aliases
+            .iter()
+            .find(|a| a.as_str().len() > MAX_DECODE_STRING_BYTES)
+        {
+            return Err(StorageError::BatchLimitExceeded {
+                message: format!(
+                    "alias exceeds cap ({} > {MAX_DECODE_STRING_BYTES})",
+                    bad_a.as_str().len()
+                ),
+            }
+            .into());
+        }
+        if req.body.len() > MAX_DECODE_BLOB_BYTES {
+            return Err(StorageError::BatchLimitExceeded {
+                message: format!(
+                    "body exceeds cap ({} > {MAX_DECODE_BLOB_BYTES})",
+                    req.body.len()
+                ),
+            }
+            .into());
+        }
+        // Security: reject unauthorized remote writes to hidden private slugs BEFORE check_fact_blocked so withdrawn/purged facts on hidden private pages cannot be probed.
+        if ctx.rmt
+            && cur.is_none()
+            && st
+                .get_page_meta_by_slug(&req.source, &req.slug, &local_scope(true))
+                .is_ok()
+        {
+            return Err(Error::permission_denied("access denied"));
+        }
+        // When forget() strikes one fact on a page that already contains other active rows matching a wildcard withdrawal, exempt untouched pre-existing active rows so forget() never deadlocks.
+        let exempt_active_fps: HashSet<String> = if ctx.skip_existing_active_fact_block
+            && let Some(ref existing_meta) = cur
+            && cur_live
+            && let Ok((_, old_body, _)) = st.read_full_body(existing_meta.page_id, &local_scope(true))
+        {
+            parse_facts_fence(&old_body, &req.slug)
+                .into_iter()
+                .filter(|r| r.active)
+                .map(|r| fact_fingerprint_v2_hex(&r.claim))
+                .collect()
+        } else {
+            HashSet::new()
+        };
         let owner = explicit_owner
             .or_else(|| cur.filter(|_| cur_live).and_then(|m| m.member_owner_id))
             .or(derived_owner);
-        // B-privacy: fail closed pre-write (side_effects: none) on active ## Facts rows matching FACT_PURGES or FACT_WITHDRAWALS across ALL visibilities.
+        // B-privacy: fail closed pre-write (side_effects: none) on active ## Facts rows matching FACT_PURGES, FACT_WITHDRAWALS, or same-request struck rows.
         let mut ledger_ops = extra_ops;
-        for frow in parse_facts_fence(&req.body, &req.slug) {
+        let parsed_facts = parse_facts_fence(&req.body, &req.slug);
+        let mut struck_withdrawals: Vec<FactWithdrawalInput> = Vec::new();
+        let mut req_struck_keys: HashSet<String> = HashSet::new();
+        for frow in &parsed_facts {
+            if !frow.active
+                && (frow.forgotten || parse_withdrawn_tag(&frow.claim).is_some())
+                && let Some(w_op) =
+                    withdrawn_input_from_struck_row(&req.source, &req.slug, &frow.claim, ts)
+            {
+                if let Some(ref v2) = w_op.fp_v2 {
+                    req_struck_keys.insert(format!("v2:{v2}"));
+                }
+                if let Some(ref v1) = w_op.fp_v1 {
+                    req_struck_keys.insert(format!("v1:{v1}"));
+                }
+                if let Some(ref l16) = w_op.legacy_prefix_16 {
+                    req_struck_keys.insert(format!("l16:{l16}"));
+                }
+                struck_withdrawals.push(w_op);
+            }
+        }
+        for frow in &parsed_facts {
             if frow.active {
+                let claim_v2 = fact_fingerprint_v2_hex(&frow.claim);
+                if exempt_active_fps.contains(&claim_v2) {
+                    continue;
+                }
                 if let Some(hit) = st.check_fact_blocked(&req.source, &req.slug, &frow.claim)? {
                     return Err(match hit.kind {
                         FactBlockKind::Purged => {
@@ -1428,13 +1570,24 @@ impl BrainInner {
                         }
                     });
                 }
-            } else if (frow.forgotten || parse_withdrawn_tag(&frow.claim).is_some())
-                && ledger_ops.len() + 1 < MAX_BATCH_OPS
-                && let Some(w_op) =
-                    withdrawn_input_from_struck_row(&req.source, &req.slug, &frow.claim, ts)
-            {
-                ledger_ops.push(WriteOp::RecordFactWithdrawal(w_op));
+                if !req_struck_keys.is_empty() {
+                    let v2k = format!("v2:{claim_v2}");
+                    let v1k = format!("v1:{}", fact_fingerprint_v1_hex(&frow.claim));
+                    let l16k = format!("l16:{}", legacy_withdrawn_prefix_16(&frow.claim));
+                    if req_struck_keys.contains(&v2k)
+                        || req_struck_keys.contains(&v1k)
+                        || req_struck_keys.contains(&l16k)
+                    {
+                        return Err(Error::fact_withdrawn(
+                            Some(frow.row_num),
+                            &claim_v2[..16],
+                        ));
+                    }
+                }
             }
+        }
+        if !struck_withdrawals.is_empty() {
+            ledger_ops.push(WriteOp::RecordFactWithdrawals(struck_withdrawals));
         }
         let up = PageWriteInput {
             page_id: pid,
@@ -1643,16 +1796,27 @@ impl BrainInner {
                 "unclean .dirty.marker with no live writer; reopen ReadWrite for recovery",
             ));
         }
-        let (mut index_status, status_err) = match read_index_status(&self.dir) {
-            Ok(Some(st)) => (Some(st), None),
-            Ok(None) => (self.idx.as_ref().map(LexicalIndex::current_status), None),
-            Err(e) => (None, Some(e.to_string())),
+        let (mut index_status, status_err) = if mode == OpenMode::ReadWrite {
+            if let Some(ref idx) = self.idx {
+                (Some(idx.current_status()), None)
+            } else {
+                match read_index_status(&self.dir) {
+                    Ok(st) => (st, None),
+                    Err(e) => (None, Some(e.to_string())),
+                }
+            }
+        } else {
+            match read_index_status(&self.dir) {
+                Ok(Some(st)) => (Some(st), None),
+                Ok(None) => (self.idx.as_ref().map(LexicalIndex::current_status), None),
+                Err(e) => (None, Some(e.to_string())),
+            }
         };
         let mut bg_error_active = false;
-        let mut bg_non_retryable = false;
+        let mut bg_fatal = false;
         if let Some(ref err_s) = status_err {
             bg_error_active = true;
-            bg_non_retryable = true;
+            bg_fatal = true;
             checks.push(ck(
                 "index_status",
                 false,
@@ -1662,7 +1826,7 @@ impl BrainInner {
             && let Some(ref le) = st.last_error
         {
             bg_error_active = true;
-            bg_non_retryable = !le.retryable;
+            bg_fatal = !le.retryable || le.attempts >= 3;
             checks.push(ck(
                 "background_compaction",
                 false,
@@ -1680,7 +1844,7 @@ impl BrainInner {
             le.fix = None;
         }
         let degraded = poisoned || dirty_unclean || !idx_ok || bg_error_active;
-        let ok = fp_ok && !poisoned && !dirty_unclean && idx_ok && !bg_non_retryable && !bg_error_active;
+        let ok = fp_ok && !poisoned && !dirty_unclean && idx_ok && !bg_fatal;
         let tc = if rmt {
             HandleTrustCeiling::RemoteOnly
         } else {
@@ -1784,6 +1948,7 @@ impl<T: TrustBoundary> ScopedBrain<T> {
                 fact_gate,
                 preserve_existing_policy,
                 skip_if_zero: false,
+                skip_existing_active_fact_block: false,
             },
             |body, aliases, exp, _| f(body, aliases, exp),
         )? {
@@ -1856,6 +2021,7 @@ impl<T: TrustBoundary> ScopedBrain<T> {
                 replace_explicit_links: true,
                 fact_gate: opts.fact_gate,
                 preserve_existing_policy: opts.preserve_existing_policy,
+                skip_existing_active_fact_block: opts.skip_existing_active_fact_block,
             };
             let mut req = doc_to_put(
                 doc.meta,
@@ -1954,6 +2120,7 @@ impl<T: TrustBoundary> ScopedBrain<T> {
                 replace_explicit_links: false,
                 fact_gate: false,
                 preserve_existing_policy: false,
+                skip_existing_active_fact_block: false,
             };
             self.inner.put_locked(&ctx, req, idem, Vec::new())?
         };
@@ -2066,31 +2233,30 @@ impl<T: TrustBoundary> ScopedBrain<T> {
             };
             let ts = now_ts();
             let mut ops = Vec::new();
-            let mut overflow_ops = Vec::new();
             if purged {
-                if let Ok((_, body, _)) = st.read_full_body(pid, &local_scope(true)) {
-                    for frow in parse_facts_fence(&body, slug) {
-                        let extra = if frow.active {
-                            Some(WriteOp::RecordFactPurge(FactPurgeInput::for_claim(
-                                src.clone(),
-                                Some(slug.clone()),
-                                &frow.claim,
-                                ts,
-                            )))
-                        } else if frow.forgotten || parse_withdrawn_tag(&frow.claim).is_some() {
+                let (_, body, _) = st.read_full_body(pid, &local_scope(true))?;
+                let mut purge_inputs: Vec<FactPurgeInput> = Vec::new();
+                let mut withdrawal_inputs: Vec<FactWithdrawalInput> = Vec::new();
+                for frow in parse_facts_fence(&body, slug) {
+                    if frow.active {
+                        purge_inputs.push(FactPurgeInput::for_claim(
+                            src.clone(),
+                            Some(slug.clone()),
+                            &frow.claim,
+                            ts,
+                        ));
+                    } else if (frow.forgotten || parse_withdrawn_tag(&frow.claim).is_some())
+                        && let Some(w) =
                             withdrawn_input_from_struck_row(src, slug, &frow.claim, ts)
-                                .map(WriteOp::RecordFactWithdrawal)
-                        } else {
-                            None
-                        };
-                        if let Some(op) = extra {
-                            if ops.len() + 1 < MAX_BATCH_OPS {
-                                ops.push(op);
-                            } else {
-                                overflow_ops.push(op);
-                            }
-                        }
+                    {
+                        withdrawal_inputs.push(w);
                     }
+                }
+                if !purge_inputs.is_empty() {
+                    ops.push(WriteOp::RecordFactPurges(purge_inputs));
+                }
+                if !withdrawal_inputs.is_empty() {
+                    ops.push(WriteOp::RecordFactWithdrawals(withdrawal_inputs));
                 }
                 ops.push(WriteOp::PurgePage { page_id: pid });
             } else {
@@ -2105,15 +2271,6 @@ impl<T: TrustBoundary> ScopedBrain<T> {
                     ops,
                 })
             })?;
-            for chunk in overflow_ops.chunks(MAX_BATCH_OPS) {
-                let ov_id = self.inner.req_id("del-fp")?;
-                let _ = self.inner.with_idx(|idx| {
-                    idx.commit_persisted(&WriteBatch {
-                        request_id: ov_id,
-                        ops: chunk.to_vec(),
-                    })
-                })?;
-            }
             if let Some(h) = idem.hash {
                 self.inner.record_idem(
                     id.as_str(),
@@ -2569,6 +2726,15 @@ impl<T: TrustBoundary> ScopedBrain<T> {
                     _ => {}
                 }
             }
+            // Security: reject unauthorized remote remember on hidden private slugs BEFORE check_fact_blocked.
+            if self.trust.is_remote()
+                && cur.is_none()
+                && st
+                    .get_page_meta_by_slug(src, slug, &local_scope(true))
+                    .is_ok()
+            {
+                return Err(Error::permission_denied("access denied"));
+            }
             // Persistent visibility-free FACT_PURGES + FACT_WITHDRAWALS check (respecting GST-2346).
             if let Some(hit) = st.check_fact_blocked(src, slug, &fact)? {
                 return Err(match hit.kind {
@@ -2673,6 +2839,7 @@ impl<T: TrustBoundary> ScopedBrain<T> {
                 replace_explicit_links: cur_live,
                 fact_gate: true,
                 preserve_existing_policy: cur_live,
+                skip_existing_active_fact_block: false,
             };
             let r = self.inner.put_locked(&ctx, put, idem, Vec::new())?;
             (mk_rcpt(r.request_id, r.page_id, false, r.epoch), !r.idempotent_replay)
@@ -2709,6 +2876,7 @@ impl<T: TrustBoundary> ScopedBrain<T> {
                 fact_gate: true,
                 preserve_existing_policy: true,
                 skip_if_zero: true,
+                skip_existing_active_fact_block: true,
             },
             |body, _, _, extra_ops| {
                 let (nb, n, struck) = strike_facts(body, tgt, reason)?;

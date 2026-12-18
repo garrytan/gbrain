@@ -1087,8 +1087,8 @@ fn handle_uds_frame(brain: &Brain, fwd: &UdsForwardRequest) -> Option<Value> {
 }
 #[cfg(unix)]
 struct PromotedOwner {
-    // Field order guarantees _uds drains workers and unlinks .gbrain-owner.sock before brain drops .gbrain-owner.lock.
-    _uds: UdsOwnerGuard,
+    // Field order guarantees uds drains workers and unlinks .gbrain-owner.sock before brain drops .gbrain-owner.lock.
+    uds: UdsOwnerGuard,
     brain: Arc<Brain>,
 }
 #[cfg(unix)]
@@ -1115,7 +1115,7 @@ fn promote_owner(
             let b = Arc::new(brain);
             let guard = spawn_uds_listener(Arc::clone(&b), Arc::new(AtomicBool::new(false)))?;
             Ok(Some(PromotedOwner {
-                _uds: guard,
+                uds: guard,
                 brain: b,
             }))
         }
@@ -1189,7 +1189,7 @@ fn serve_as_uds_client<R: BufRead, W: Write>(
             ));
         }
     }
-    feed_lines_recover(reader, MAX_STDIO_LINE_BYTES, writer, |line, wr| {
+    let res = feed_lines_recover(reader, MAX_STDIO_LINE_BYTES, writer, |line, wr| {
         let Ok(rpc) = serde_json::from_str::<Value>(line) else {
             write_json(wr, &rpc_err(&Value::Null, -32700, "invalid JSON-RPC"))?;
             return Ok(true);
@@ -1295,7 +1295,14 @@ fn serve_as_uds_client<R: BufRead, W: Write>(
                 ),
             ),
         }
-    })
+    });
+    if let Some(p) = promoted.take() {
+        drop(p.uds);
+        if let Ok(b) = Arc::try_unwrap(p.brain) {
+            let _ = b.close();
+        }
+    }
+    res
 }
 
 #[cfg(all(test, unix))]

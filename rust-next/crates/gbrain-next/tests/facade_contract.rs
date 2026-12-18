@@ -4940,3 +4940,298 @@ fn stage1_b1_concurrent_writers_and_import_dir_never_freeze_on_wlock() {
     let ro = Brain::open(dir.path(), OpenOptions::read_only()).unwrap();
     assert_eq!(ro.doctor().unwrap().page_count, 40);
 }
+
+#[test]
+fn stage1_b1_pass1_review_security_atomicity_and_doctor_fixes() {
+    use gbrain_next_index::{
+        INDEX_STATUS_FILE, IndexStatusError, IngestOptions, read_index_status,
+        write_index_status_atomic,
+    };
+
+    let dir = tempdir().unwrap();
+    let brain = Brain::open(dir.path(), OpenOptions::default()).unwrap();
+    let local = brain.local();
+
+    // 1. Remote cross-visibility zero-oracle on hidden private page (put_page AND remember must return permission_denied, never fact_withdrawn/fact_purged).
+    let mut priv_req = PutPageRequest::new(
+        src("notes"),
+        slug("hidden-priv"),
+        "Hidden Private",
+        "# Hidden Private\n",
+    );
+    priv_req.mark_private = true;
+    local.put_page(priv_req).unwrap();
+    local
+        .remember(
+            (&src("notes"), &slug("hidden-priv")),
+            "secret board salary number",
+            "fact",
+            "user_said",
+            "private_note",
+            None,
+        )
+        .unwrap();
+    local
+        .forget(
+            &src("notes"),
+            &slug("hidden-priv"),
+            "secret board salary number",
+            "privacy",
+            None,
+        )
+        .unwrap();
+
+    let unauth_remote = brain.remote_anonymous();
+    let probe_body = "# Probe\n\n## Facts\n<!-- gbrain:facts:begin -->\n| # | Claim | Kind | Confidence | Visibility | Notability | Valid From | Valid Until | Source | Context |\n|---|---|---|---|---|---|---|---|---|---|\n| 1 | secret board salary number | fact | high | public | notable | | | user_said | |\n<!-- gbrain:facts:end -->\n";
+    let e_put = unauth_remote
+        .put_page(PutPageRequest::new(
+            src("notes"),
+            slug("hidden-priv"),
+            "Probe",
+            probe_body,
+        ))
+        .unwrap_err();
+    assert_eq!(
+        e_put.code(),
+        "permission_denied",
+        "remote put_page on hidden private slug must NOT leak fact_withdrawn oracle: {e_put:?}"
+    );
+    let e_rem = unauth_remote
+        .remember(
+            (&src("notes"), &slug("hidden-priv")),
+            "secret board salary number",
+            "fact",
+            "user_said",
+            "probe",
+            None,
+        )
+        .unwrap_err();
+    assert_eq!(
+        e_rem.code(),
+        "permission_denied",
+        "remote remember on hidden private slug must NOT leak fact_withdrawn oracle: {e_rem:?}"
+    );
+
+    // 2. Atomic delete_page(Purge) with 75 facts (> MAX_BATCH_OPS=64) records ALL 75 purges in ONE atomic batch.
+    let mut big_facts = String::from(
+        "# Big Purge\n\n## Facts\n<!-- gbrain:facts:begin -->\n| # | Claim | Kind | Confidence | Visibility | Notability | Valid From | Valid Until | Source | Context |\n|---|---|---|---|---|---|---|---|---|---|\n",
+    );
+    for i in 1..=75_u32 {
+        use std::fmt::Write as _;
+        let _ = writeln!(
+            big_facts,
+            "| {i} | unique purged fact alpha {i} | fact | high | public | notable | | | user_said | |"
+        );
+    }
+    big_facts.push_str("<!-- gbrain:facts:end -->\n");
+    local
+        .put_page(PutPageRequest::new(
+            src("notes"),
+            slug("big-purge"),
+            "Big Purge",
+            &big_facts,
+        ))
+        .unwrap();
+    let del_rcpt = local
+        .delete_page(
+            &src("notes"),
+            &slug("big-purge"),
+            DeleteMode::Purge {
+                confirm_purge: true,
+            },
+            None,
+        )
+        .unwrap();
+    assert!(del_rcpt.purged);
+    for idx in [1_u32, 64, 75] {
+        let err = local
+            .remember(
+                (&src("notes"), &slug("big-purge")),
+                &format!("unique purged fact alpha {idx}"),
+                "fact",
+                "user_said",
+                "retry",
+                None,
+            )
+            .unwrap_err();
+        assert_eq!(
+            err.code(),
+            "rust_fact_purged",
+            "fact #{idx} of 75 must be durably blocked after atomic purge"
+        );
+    }
+
+    // 3. put_page with 75 struck facts (> 63) records ALL 75 withdrawals atomically.
+    let mut big_struck = String::from(
+        "# Big Struck\n\n## Facts\n<!-- gbrain:facts:begin -->\n| # | Claim | Kind | Confidence | Visibility | Notability | Valid From | Valid Until | Source | Context |\n|---|---|---|---|---|---|---|---|---|---|\n",
+    );
+    for i in 1..=75_u32 {
+        use std::fmt::Write as _;
+        let _ = writeln!(
+            big_struck,
+            "| {i} | ~~unique struck fact beta {i}~~ | fact | high | public | notable | | | user_said | forgotten: user_requested |"
+        );
+    }
+    big_struck.push_str("<!-- gbrain:facts:end -->\n");
+    local
+        .put_page(PutPageRequest::new(
+            src("notes"),
+            slug("big-struck"),
+            "Big Struck",
+            &big_struck,
+        ))
+        .unwrap();
+    let e75 = local
+        .remember(
+            (&src("notes"), &slug("big-struck")),
+            "unique struck fact beta 75",
+            "fact",
+            "user_said",
+            "retry",
+            None,
+        )
+        .unwrap_err();
+    assert_eq!(
+        e75.code(),
+        "fact_withdrawn",
+        "75th struck row must be recorded in FACT_WITHDRAWALS without truncation at 63"
+    );
+
+    // 4. Same-request struck + active contradiction in put_page is rejected pre-write.
+    let contra_body = "# Contra\n\n## Facts\n<!-- gbrain:facts:begin -->\n| # | Claim | Kind | Confidence | Visibility | Notability | Valid From | Valid Until | Source | Context |\n|---|---|---|---|---|---|---|---|---|---|\n| 1 | ~~contradictory claim gamma~~ | fact | high | public | notable | | | user_said | forgotten: user |\n| 2 | contradictory claim gamma | fact | high | public | notable | | | user_said | |\n<!-- gbrain:facts:end -->\n";
+    let e_contra = local
+        .put_page(PutPageRequest::new(
+            src("notes"),
+            slug("contra"),
+            "Contra",
+            contra_body,
+        ))
+        .unwrap_err();
+    assert_eq!(
+        e_contra.code(),
+        "fact_withdrawn",
+        "put_page must reject same-request struck+active contradiction"
+    );
+
+    // 5. forget() wildcard non-deadlock: page with 2 active claims where claim B matches a source-wide wildcard can still forget claim A!
+    let wc_body = "# Wildcard Page\n\n## Facts\n<!-- gbrain:facts:begin -->\n| # | Claim | Kind | Confidence | Visibility | Notability | Valid From | Valid Until | Source | Context |\n|---|---|---|---|---|---|---|---|---|---|\n| 1 | claim to forget one | fact | high | public | notable | | | user_said | |\n| 2 | claim already wildcard withdrawn | fact | high | public | notable | | | user_said | |\n<!-- gbrain:facts:end -->\n";
+    local
+        .put_page(PutPageRequest::new(
+            src("notes"),
+            slug("wc-page"),
+            "WC Page",
+            wc_body,
+        ))
+        .unwrap();
+    local
+        .record_fact_withdrawal(
+            &src("notes"),
+            None,
+            "claim already wildcard withdrawn",
+            "wildcard_policy",
+            Some(RequestId::new("idem-wdr-1").unwrap()),
+        )
+        .unwrap();
+    // 6. Idempotent retry of record_fact_withdrawal & record_fact_purge with SAME request_id succeeds (replayed=true, no Conflict).
+    let replay_wdr = local
+        .record_fact_withdrawal(
+            &src("notes"),
+            None,
+            "claim already wildcard withdrawn",
+            "wildcard_policy",
+            Some(RequestId::new("idem-wdr-1").unwrap()),
+        )
+        .unwrap();
+    assert!(replay_wdr.replayed, "same request_id withdrawal retry must replay cleanly");
+    local
+        .record_fact_purge(
+            &src("notes"),
+            None,
+            "wildcard purged fact",
+            Some(RequestId::new("idem-prg-1").unwrap()),
+        )
+        .unwrap();
+    let replay_prg = local
+        .record_fact_purge(
+            &src("notes"),
+            None,
+            "wildcard purged fact",
+            Some(RequestId::new("idem-prg-1").unwrap()),
+        )
+        .unwrap();
+    assert!(replay_prg.replayed, "same request_id purge retry must replay cleanly");
+
+    // Now forget claim 1 on wc-page — must succeed without deadlocking on pre-existing untouched claim 2!
+    let f_rcpt = local
+        .forget(
+            &src("notes"),
+            &slug("wc-page"),
+            "claim to forget one",
+            "user_asked",
+            None,
+        )
+        .unwrap();
+    assert_eq!(f_rcpt.withdrawn_count, 1);
+
+    // 7. Brain::import_dir enforces B-privacy blocking and persists struck rows.
+    let imp_dir = tempdir().unwrap();
+    fs::write(
+        imp_dir.path().join("wc-import.md"),
+        "# Wildcard Import\n\n## Facts\n<!-- gbrain:facts:begin -->\n| # | Claim | Kind | Confidence | Visibility | Notability | Valid From | Valid Until | Source | Context |\n|---|---|---|---|---|---|---|---|---|---|\n| 1 | wildcard purged fact | fact | high | public | notable | | | user_said | |\n<!-- gbrain:facts:end -->\n",
+    )
+    .unwrap();
+    let imp_rep = brain
+        .import_dir(
+            imp_dir.path(),
+            &IngestOptions::new(src("notes"), SafeText::new("imp-bpriv").unwrap()),
+        )
+        .unwrap();
+    assert_eq!(imp_rep.failed_docs, 1);
+    assert_eq!(imp_rep.failed_files[0].reason, "fact_purged");
+
+    // 8. Brain::open_for_repair rejects OpenMode::ReadOnly.
+    assert_eq!(
+        Brain::open_for_repair(dir.path(), OpenOptions::read_only())
+            .unwrap_err()
+            .code(),
+        "invalid_params"
+    );
+
+    // 9. Doctor semantics: retryable attempt #1 -> degraded=true, ok=true; attempt #3 -> ok=false; remote scrubs fix/trace_path; corrupt status on RO -> ok=false.
+    let _ = brain.close();
+    {
+        let mut st = read_index_status(dir.path()).unwrap().unwrap();
+        st.failed_compactions = 1;
+        st.last_error = Some(IndexStatusError {
+            code: "busy".into(),
+            message: "transient busy".into(),
+            retryable: true,
+            at_us: 1_765_000_000_000_000,
+            attempts: 1,
+            fix: Some("retry later".into()),
+            trace_path: Some("/tmp/internal-trace.log".into()),
+        });
+        write_index_status_atomic(dir.path(), &st).unwrap();
+        let ro = Brain::open(dir.path(), OpenOptions::read_only()).unwrap();
+        let d_local = ro.doctor().unwrap();
+        assert!(d_local.degraded, "attempt #1 retryable must set degraded=true");
+        assert!(d_local.ok, "attempt #1 retryable must keep ok=true until attempt #3");
+        let d_rmt = ro.remote_anonymous().doctor().unwrap();
+        let le_rmt = d_rmt.index_status.unwrap().last_error.unwrap();
+        assert!(le_rmt.trace_path.is_none(), "remote doctor must scrub trace_path");
+        assert!(le_rmt.fix.is_none(), "remote doctor must scrub fix");
+
+        // Attempt #3 retryable flips ok=false.
+        st.last_error.as_mut().unwrap().attempts = 3;
+        write_index_status_atomic(dir.path(), &st).unwrap();
+        let d3 = ro.doctor().unwrap();
+        assert!(d3.degraded);
+        assert!(!d3.ok, "attempt #3 retryable must flip ok=false");
+
+        // Corrupt status file on RO fails closed.
+        fs::write(dir.path().join(INDEX_STATUS_FILE), b"{corrupt json").unwrap();
+        let d_corrupt = ro.doctor().unwrap();
+        assert!(d_corrupt.degraded);
+        assert!(!d_corrupt.ok, "corrupt .gbrain-index-status.json must fail doctor");
+    }
+}

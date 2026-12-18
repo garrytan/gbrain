@@ -29,7 +29,8 @@ pub use error::{
 pub use ingest::{
     DEFAULT_INGEST_EXTENSIONS, DEFAULT_MAX_FILE_BYTES, DEFAULT_TARGET_CHUNK_WORDS,
     FailedIngestFile, IngestOptions, IngestReport, ParsedDocument, ProseFactOrigin, ProseFactRow,
-    extract_wiki_links, ingest_markdown_dir, ingest_markdown_dir_persisted, parse_document,
+    extract_wiki_links, ingest_markdown_dir, ingest_markdown_dir_persisted,
+    ingest_markdown_dir_with_batch_hook, parse_document,
     parse_facts_fence, parse_markdown_sections,
 };
 pub use search::{

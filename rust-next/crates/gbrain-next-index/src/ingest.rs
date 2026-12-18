@@ -13,13 +13,15 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use gbrain_next_domain::{
     AclRef, ChunkId, MAX_SAFE_INT, MEMBER_PAGE_PREFIX, MIN_SAFE_I64, MemberId, PageId, PageReaders,
     PageSlug, Principal, RequestId, SafeText, SourceNamespace, TimestampUs, normalize_alias,
+    parse_withdrawn_tag,
 };
 use gbrain_next_storage::{
     BatchReceipt, BatchReceiptStatus, ChunkWriteInput, ExtractionLedgerRow, ExtractionStatus,
-    LinkRow, LinkWriteInput, MAX_BATCH_BYTES, MAX_BATCH_OPS, MAX_DECODE_BLOB_BYTES,
-    MAX_DECODE_STRING_BYTES, MAX_DECODE_VEC_ITEMS, MAX_SECTIONS_PER_PAGE, OpenMode, PageMetaRow,
-    PageWriteInput, PolicyKey, SectionSpan, SourceManifestRow, StorageError, WriteBatch, WriteOp,
-    normalize_sections,
+    FactBlockKind, FactWithdrawalInput, LinkRow, LinkWriteInput, MAX_BATCH_BYTES, MAX_BATCH_OPS,
+    MAX_DECODE_BLOB_BYTES, MAX_DECODE_STRING_BYTES, MAX_DECODE_VEC_ITEMS, MAX_SECTIONS_PER_PAGE,
+    OpenMode, PageMetaRow, PageWriteInput, PolicyKey, SectionSpan, SourceManifestRow, StorageError,
+    WriteBatch, WriteOp, fact_fingerprint_v1_hex, fact_fingerprint_v2_hex,
+    legacy_withdrawn_prefix_16, normalize_sections,
 };
 use unicode_normalization::UnicodeNormalization;
 
@@ -357,30 +359,46 @@ fn ledger_row_bytes(src: &SourceNamespace, rel: &str, ts: TimestampUs) -> Option
 }
 
 /// Walks `root_dir` in deterministic UTF-8 byte order (`W32`), parses Markdown/code files
-/// into `H4` sections, chunks, wiki links, and `## Facts` rows, commits `W34`
-/// `SOURCE_MANIFEST` + `EXTRACTION_LEDGER` + `BATCH_RECEIPTS` through `index`, and triggers
-/// `maybe_compact` after ingestion completes.
+/// into `H4` sections, chunks, wiki links, and `## Facts` rows, enforces `B-privacy`
+/// (`FACT_WITHDRAWALS`/`FACT_PURGES`), commits `W34` receipts through `index`, and triggers
+/// `maybe_compact` after every batch to keep peak RAM bounded on large corpora.
 pub fn ingest_markdown_dir(
     index: &LexicalIndex,
     root_dir: impl AsRef<Path>,
     opts: &IngestOptions,
 ) -> Res<IngestReport> {
-    let rep = ingest_markdown_dir_persisted(index, root_dir, opts)?;
-    if let Err(e @ IndexError::Storage(StorageError::KernelPoisoned { .. })) =
-        index.maybe_compact()
-    {
-        return Err(e);
-    }
-    Ok(rep)
+    ingest_markdown_dir_with_batch_hook(index, root_dir, opts, |np, nc| {
+        if let Err(e @ IndexError::Storage(StorageError::KernelPoisoned { .. })) =
+            index.maybe_compact()
+        {
+            return Err(e);
+        }
+        Ok((np, nc))
+    })
 }
 
 /// Walks `root_dir` in deterministic UTF-8 byte order (`W32`) using `commit_persisted`
-/// WITHOUT running `maybe_compact` so callers holding outer write locks can release them first.
+/// WITHOUT running `maybe_compact` between batches.
 pub fn ingest_markdown_dir_persisted(
     index: &LexicalIndex,
     root_dir: impl AsRef<Path>,
     opts: &IngestOptions,
 ) -> Res<IngestReport> {
+    ingest_markdown_dir_with_batch_hook(index, root_dir, opts, |np, nc| Ok((np, nc)))
+}
+
+/// Walks `root_dir` committing one batch at a time and invoking `on_batch(next_page_id, next_chunk_id)`
+/// after every committed batch so callers holding an outer write lock can advance watermarks, drop the
+/// lock, run `maybe_compact()` off-lock (keeping peak RAM flat on large imports), and re-acquire it.
+pub fn ingest_markdown_dir_with_batch_hook<F>(
+    index: &LexicalIndex,
+    root_dir: impl AsRef<Path>,
+    opts: &IngestOptions,
+    mut on_batch: F,
+) -> Res<IngestReport>
+where
+    F: FnMut(u64, u64) -> Res<(u64, u64)>,
+{
     let root = root_dir.as_ref();
     if !root.is_dir() {
         return Err(IndexError::invalid_argument(
@@ -489,7 +507,8 @@ pub fn ingest_markdown_dir_persisted(
         .saturating_add(512);
     let hard_max_b = MAX_BATCH_BYTES.saturating_sub(overhead);
     let pack_b = ((MAX_BATCH_BYTES * 3) / 4).min(hard_max_b);
-    let max_ops = MAX_BATCH_OPS - 2;
+    // Reserve 3 slots: UpdateSourceManifest (batch 0), RecordBatchReceipt, and RecordFactWithdrawals.
+    let max_ops = MAX_BATCH_OPS - 3;
     let (mut next_p, mut next_c) = (
         opts.starting_page_id.max(state.top_page + 1),
         opts.starting_chunk_id.max(state.top_chunk + 1).max(1),
@@ -555,7 +574,8 @@ pub fn ingest_markdown_dir_persisted(
             .map(|(rel, _)| ledger_row_bytes(&src, rel, ts).unwrap_or(512))
             .collect();
         let mut rem_led: usize = led_costs.iter().copied().sum();
-        let mut batch_ops = Vec::with_capacity(batch_slice.len().saturating_mul(2) + 2);
+        let mut batch_ops = Vec::with_capacity(batch_slice.len().saturating_mul(2) + 3);
+        let mut batch_withdrawals: Vec<FactWithdrawalInput> = Vec::new();
         let mut batch_bytes = 0_usize;
         if bi == 0 {
             batch_ops.push(WriteOp::UpdateSourceManifest(SourceManifestRow {
@@ -571,11 +591,82 @@ pub fn ingest_markdown_dir_persisted(
             let doc_id = SafeText::new(rel)?;
             match load_and_parse(rel, abs, &src, &base_pol, opts, ts) {
                 Ok((body, p)) if seen.insert(p.slug.as_str().to_owned()) => {
+                    // B-privacy: check all active ## Facts rows against FACT_PURGES / FACT_WITHDRAWALS and same-file struck rows.
+                    let mut doc_withdrawals: Vec<FactWithdrawalInput> = Vec::new();
+                    let mut doc_struck_keys: HashSet<String> = HashSet::new();
+                    for frow in &p.prose_facts {
+                        if !frow.active
+                            && (frow.forgotten || parse_withdrawn_tag(&frow.claim).is_some())
+                            && let Some(w) =
+                                ingest_withdrawal_from_struck(&src, &p.slug, &frow.claim, ts)
+                        {
+                            if let Some(ref v2) = w.fp_v2 {
+                                doc_struck_keys.insert(format!("v2:{v2}"));
+                            }
+                            if let Some(ref v1) = w.fp_v1 {
+                                doc_struck_keys.insert(format!("v1:{v1}"));
+                            }
+                            if let Some(ref l16) = w.legacy_prefix_16 {
+                                doc_struck_keys.insert(format!("l16:{l16}"));
+                            }
+                            doc_withdrawals.push(w);
+                        }
+                    }
+                    let mut blocked_reason: Option<&'static str> = None;
+                    for frow in &p.prose_facts {
+                        if frow.active {
+                            if let Some(hit) = index
+                                .storage()
+                                .check_fact_blocked(&src, &p.slug, &frow.claim)?
+                            {
+                                blocked_reason = Some(match hit.kind {
+                                    FactBlockKind::Purged => "fact_purged",
+                                    FactBlockKind::Withdrawn => "fact_withdrawn",
+                                });
+                                break;
+                            }
+                            if !doc_struck_keys.is_empty() {
+                                let v2 = format!("v2:{}", fact_fingerprint_v2_hex(&frow.claim));
+                                let v1 = format!("v1:{}", fact_fingerprint_v1_hex(&frow.claim));
+                                let l16 = format!("l16:{}", legacy_withdrawn_prefix_16(&frow.claim));
+                                if doc_struck_keys.contains(&v2)
+                                    || doc_struck_keys.contains(&v1)
+                                    || doc_struck_keys.contains(&l16)
+                                {
+                                    blocked_reason = Some("fact_withdrawn");
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    if let Some(reason) = blocked_reason {
+                        failed_docs += 1;
+                        failed_files.push(FailedIngestFile {
+                            path: rel.clone(),
+                            reason: reason.to_owned(),
+                        });
+                        batch_ops.push(mk_led(
+                            doc_id,
+                            ExtractionStatus::Failed,
+                            Some(reason),
+                        )?);
+                        batch_bytes = batch_bytes.saturating_add(led_b);
+                        continue;
+                    }
+                    let w_bytes: usize = doc_withdrawals
+                        .iter()
+                        .map(|w| {
+                            512_usize
+                                .saturating_add(w.source_id.as_str().len() * 3)
+                                .saturating_add(w.subject.as_ref().map_or(1, |s| s.as_str().len()) * 3)
+                        })
+                        .sum();
                     let fits = check_and_size_page(&body, &p, &src, ts).filter(|&pb| {
                         let used_ops = batch_ops.len().saturating_sub(head_extra);
                         used_ops + 2 + rem_items <= max_batch_ops_here
                             && batch_bytes
                                 .saturating_add(pb)
+                                .saturating_add(w_bytes)
                                 .saturating_add(led_b)
                                 .saturating_add(rem_led)
                                 <= hard_max_b
@@ -638,7 +729,11 @@ pub fn ingest_markdown_dir_persisted(
                             aliases: p.aliases,
                         })));
                         batch_ops.push(mk_led(doc_id, ExtractionStatus::Extracted, None)?);
-                        batch_bytes = batch_bytes.saturating_add(pb).saturating_add(led_b);
+                        batch_withdrawals.extend(doc_withdrawals);
+                        batch_bytes = batch_bytes
+                            .saturating_add(pb)
+                            .saturating_add(w_bytes)
+                            .saturating_add(led_b);
                     } else {
                         failed_docs += 1;
                         failed_files.push(FailedIngestFile {
@@ -677,6 +772,9 @@ pub fn ingest_markdown_dir_persisted(
                 }
             }
         }
+        if !batch_withdrawals.is_empty() {
+            batch_ops.push(WriteOp::RecordFactWithdrawals(batch_withdrawals));
+        }
         batch_ops.push(WriteOp::RecordBatchReceipt(BatchReceipt {
             source_id: src.clone(),
             run_id: opts.run_id.clone(),
@@ -699,6 +797,9 @@ pub fn ingest_markdown_dir_persisted(
         if !receipt.replayed {
             index.record_allocated_ids(next_p.saturating_sub(1), next_c.saturating_sub(1));
         }
+        let (refreshed_p, refreshed_c) = on_batch(next_p, next_c)?;
+        next_p = next_p.max(refreshed_p);
+        next_c = next_c.max(refreshed_c);
     }
     Ok(IngestReport {
         source_id: src,
@@ -1827,6 +1928,46 @@ fn strip_md_ext(raw: &str) -> String {
         .collect();
     segs.join("/")
 }
+fn ingest_withdrawal_from_struck(
+    src: &SourceNamespace,
+    slug: &PageSlug,
+    raw_claim: &str,
+    ts: TimestampUs,
+) -> Option<FactWithdrawalInput> {
+    let reason = SafeText::new("import_withdrawn").ok()?;
+    if let Some(hex) = parse_withdrawn_tag(raw_claim) {
+        if hex.len() == 64 {
+            return Some(FactWithdrawalInput {
+                source_id: src.clone(),
+                subject: Some(slug.clone()),
+                fp_v2: Some(hex),
+                fp_v1: None,
+                legacy_prefix_16: None,
+                withdrawn_at_us: ts,
+                reason,
+            });
+        }
+        return Some(FactWithdrawalInput::for_legacy_prefix(
+            src.clone(),
+            Some(slug.clone()),
+            &hex,
+            ts,
+            reason,
+        ));
+    }
+    let cleaned = raw_claim.trim();
+    if cleaned.is_empty() {
+        return None;
+    }
+    Some(FactWithdrawalInput::for_claim(
+        src.clone(),
+        Some(slug.clone()),
+        cleaned,
+        ts,
+        reason,
+    ))
+}
+
 fn collect_files_sorted(
     root: &Path,
     dir: &Path,

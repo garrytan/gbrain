@@ -1988,30 +1988,19 @@ fn apply_validated_batch(
                 )?;
             }
             StagedOp::RecordFactWithdrawal(w) => {
-                let subj = w.subject.as_ref().map(PageSlug::as_str);
-                for hk in w.hash_keys() {
-                    let row = FactWithdrawalRow {
-                        source_id: w.source_id.clone(),
-                        subject: w.subject.clone(),
-                        fact_hash: hk.clone(),
-                        withdrawn_at_us: w.withdrawn_at_us,
-                        reason: w.reason.clone(),
-                    };
-                    let key = make_fact_ledger_key(w.source_id.as_str(), subj, &hk);
-                    withdrawals.insert(key.as_slice(), row.encode().as_slice())?;
+                insert_fact_withdrawal(&mut withdrawals, w)?;
+            }
+            StagedOp::RecordFactWithdrawals(ws) => {
+                for w in *ws {
+                    insert_fact_withdrawal(&mut withdrawals, w)?;
                 }
             }
             StagedOp::RecordFactPurge(p) => {
-                let subj = p.subject.as_ref().map(PageSlug::as_str);
-                for hk in p.hash_keys() {
-                    let row = FactPurgeRow {
-                        source_id: p.source_id.clone(),
-                        subject: p.subject.clone(),
-                        fact_hash: hk.clone(),
-                        purged_at_us: p.purged_at_us,
-                    };
-                    let key = make_fact_ledger_key(p.source_id.as_str(), subj, &hk);
-                    purges.insert(key.as_slice(), row.encode().as_slice())?;
+                insert_fact_purge(&mut purges, p)?;
+            }
+            StagedOp::RecordFactPurges(ps) => {
+                for p in *ps {
+                    insert_fact_purge(&mut purges, p)?;
                 }
             }
         }
@@ -2060,6 +2049,43 @@ struct W34RunMeta {
     expected_batches: u32,
     committed_batches: u32,
     failed_batches: u32,
+}
+
+fn insert_fact_withdrawal(
+    withdrawals: &mut Table<'_, &[u8], &[u8]>,
+    w: &crate::overlay::FactWithdrawalInput,
+) -> Res<()> {
+    let subj = w.subject.as_ref().map(PageSlug::as_str);
+    for hk in w.hash_keys() {
+        let row = FactWithdrawalRow {
+            source_id: w.source_id.clone(),
+            subject: w.subject.clone(),
+            fact_hash: hk.clone(),
+            withdrawn_at_us: w.withdrawn_at_us,
+            reason: w.reason.clone(),
+        };
+        let key = make_fact_ledger_key(w.source_id.as_str(), subj, &hk);
+        withdrawals.insert(key.as_slice(), row.encode().as_slice())?;
+    }
+    Ok(())
+}
+
+fn insert_fact_purge(
+    purges: &mut Table<'_, &[u8], &[u8]>,
+    p: &crate::overlay::FactPurgeInput,
+) -> Res<()> {
+    let subj = p.subject.as_ref().map(PageSlug::as_str);
+    for hk in p.hash_keys() {
+        let row = FactPurgeRow {
+            source_id: p.source_id.clone(),
+            subject: p.subject.clone(),
+            fact_hash: hk.clone(),
+            purged_at_us: p.purged_at_us,
+        };
+        let key = make_fact_ledger_key(p.source_id.as_str(), subj, &hk);
+        purges.insert(key.as_slice(), row.encode().as_slice())?;
+    }
+    Ok(())
 }
 
 fn w34_effective_watermark(m: &W34RunMeta) -> TimestampUs {

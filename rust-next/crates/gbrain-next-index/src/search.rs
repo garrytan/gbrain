@@ -251,16 +251,16 @@ const OVERLAY_BUCKET_SHIFT: u32 = 8; // 256 slots per Arc-shared bucket
 const PERSISTENT_CHUNK_SIZE: usize = 256;
 const BODY_RANGE_BUCKET_SHIFT: u32 = 12; // 4,096 body doc_ids per Arc-shared bucket
 
-/// 256-slot `Arc`-bucketed persistent copy-on-write map (eliminates `O(K^2)` full-map cloning).
+/// 256-slot `Arc`-bucketed persistent copy-on-write map (eliminates `O(K^2)` full-map cloning and supports `O(populated)` bucket ranges).
 #[derive(Debug, Clone)]
 pub(crate) struct BucketMap<V> {
-    buckets: HashMap<u32, Arc<HashMap<u32, V>>>,
+    buckets: BTreeMap<u32, Arc<HashMap<u32, V>>>,
     len: usize,
 }
 impl<V> Default for BucketMap<V> {
     fn default() -> Self {
         Self {
-            buckets: HashMap::new(),
+            buckets: BTreeMap::new(),
             len: 0,
         }
     }
@@ -287,8 +287,11 @@ impl<V: Clone> BucketMap<V> {
         prev
     }
     #[inline]
-    pub fn bucket(&self, bucket_id: u32) -> Option<&HashMap<u32, V>> {
-        self.buckets.get(&bucket_id).map(Arc::as_ref)
+    pub fn range_buckets(
+        &self,
+        range: std::ops::RangeInclusive<u32>,
+    ) -> impl Iterator<Item = &HashMap<u32, V>> {
+        self.buckets.range(range).map(|(_, b)| b.as_ref())
     }
 }
 
@@ -542,10 +545,8 @@ impl BaseTombstoneStats {
             FieldKind::Title => {
                 let b_lo = lo >> OVERLAY_BUCKET_SHIFT;
                 let b_hi = hi >> OVERLAY_BUCKET_SHIFT;
-                for b in b_lo..=b_hi {
-                    if let Some(bucket) = self.tombstoned.bucket(b)
-                        && bucket.keys().any(|&s| s >= lo && s <= hi)
-                    {
+                for bucket in self.tombstoned.range_buckets(b_lo..=b_hi) {
+                    if bucket.keys().any(|&s| s >= lo && s <= hi) {
                         return true;
                     }
                 }

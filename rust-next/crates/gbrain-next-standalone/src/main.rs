@@ -57,7 +57,8 @@ fn run_abi_info(rest: &[String]) -> ExitCode {
         match flag.as_str() {
             "--json" => json_mode = true,
             other => {
-                eprintln!("invalid_params: unknown flag '{other}' for abi-info");
+                let safe = other.split_once('=').map_or(other, |(k, _)| k);
+                eprintln!("invalid_params: unknown flag '{safe}' for abi-info");
                 return ExitCode::from(2);
             }
         }
@@ -178,7 +179,8 @@ fn run_execute(rest: &[String]) -> ExitCode {
                 i += 2;
             }
             other => {
-                eprintln!("invalid_params: unknown flag '{other}' for execute");
+                let safe = other.split_once('=').map_or(other, |(k, _)| k);
+                eprintln!("invalid_params: unknown flag '{safe}' for execute");
                 return ExitCode::from(2);
             }
         }

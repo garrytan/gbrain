@@ -4603,4 +4603,87 @@ fn stage1_b1_cli_mcp_doctor_hardening_version_redaction_compaction_and_degraded(
         );
         assert!(dir.path().join(INDEX_STATUS_FILE).is_file());
     }
+
+    // 8. Pass 1 hardening: index compact --readonly/--full refusal, negative flags, CLI hybrid degraded banner, unknown --flag=secret redaction.
+    {
+        let dir = tempdir().unwrap();
+        let b = dir.path().to_str().unwrap();
+        let (ic, _, _) = run_cli_json(&["init", &format!("--brain={b}"), "--json"]);
+        assert_eq!(ic, 0);
+        let (pc, _, _) = run_cli_json(&[
+            "put",
+            "hdoc",
+            "--title",
+            "Hybrid Doc",
+            "--body",
+            "# Hybrid Doc\n\nkeyless hybrid banner probe",
+            &format!("--brain={b}"),
+            "--json",
+        ]);
+        assert_eq!(pc, 0);
+
+        // CLI search --match hybrid emits [gbrain degraded: keyless_hybrid_bm25_fallback] on stderr!
+        let (hc, hv, hse) = run_cli_json(&[
+            "search",
+            "hybrid",
+            "--match",
+            "hybrid",
+            &format!("--brain={b}"),
+            "--json",
+        ]);
+        assert_eq!(hc, 0, "hybrid search failed: {hv}");
+        assert_eq!(hv["degraded"], "keyless_hybrid_bm25_fallback");
+        assert!(
+            hse.contains("[gbrain degraded: keyless_hybrid_bm25_fallback]"),
+            "CLI hybrid search stderr must include degraded notice: {hse}"
+        );
+
+        // index compact --readonly and --full --readonly refused!
+        let bflag = format!("--brain={b}");
+        for extra in [vec!["--readonly"], vec!["--full", "--readonly"]] {
+            let mut argv = vec!["index", "compact", bflag.as_str(), "--json"];
+            argv.extend(extra);
+            let (rc, rv, _) = run_cli_json(&argv);
+            assert_eq!(rc, 2, "expected exit 2 for readonly compact: {rv}");
+            assert_eq!(rv["code"], "invalid_params");
+        }
+        // index status --full / --storage refused!
+        for bad in ["--full", "--storage"] {
+            let (sc, sv, _) =
+                run_cli_json(&["index", "status", bad, &format!("--brain={b}"), "--json"]);
+            assert_eq!(sc, 2, "expected exit 2 for index status {bad}: {sv}");
+            assert_eq!(sv["code"], "invalid_params");
+        }
+        // Negative flag validation: invalid compaction-mode, invalid compact-deadline-ms, --selftest on search.
+        for bad_args in [
+            vec!["search", "x", "--compaction-mode=bogus", bflag.as_str(), "--json"],
+            vec!["search", "x", "--compact-deadline-ms=abc", bflag.as_str(), "--json"],
+            vec!["search", "x", "--selftest", bflag.as_str(), "--json"],
+        ] {
+            let (bc, bv, _) = run_cli_json(&bad_args);
+            assert_eq!(bc, 2, "expected exit 2 for {bad_args:?}: {bv}");
+            assert_eq!(bv["code"], "invalid_params");
+        }
+        // Boolean flag with =value rejected with exit 2 and invalid_params.
+        let jv_out = Command::new(bin())
+            .args(["search", "x", "--json=true", bflag.as_str()])
+            .output()
+            .expect("run --json=true");
+        assert_eq!(jv_out.status.code(), Some(2));
+        assert!(String::from_utf8_lossy(&jv_out.stderr).contains("invalid_params"));
+        // Unknown --flag=secret in abi-info and execute strips =secret!
+        for sub in ["abi-info", "execute"] {
+            let out = Command::new(bin())
+                .args([sub, "--unknown-flag=topsecretval"])
+                .output()
+                .expect("run bin");
+            assert_eq!(out.status.code(), Some(2));
+            let se = String::from_utf8_lossy(&out.stderr);
+            assert!(
+                !se.contains("topsecretval"),
+                "{sub} leaked flag value in stderr: {se}"
+            );
+            assert!(se.contains("--unknown-flag"));
+        }
+    }
 }

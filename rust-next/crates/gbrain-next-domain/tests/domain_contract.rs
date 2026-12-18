@@ -2451,4 +2451,24 @@ fn stage1_b_privacy_pg_fact_normalize_24_golden_vectors() {
             "PG normalize mismatch for {claim:?}"
         );
     }
+    // Non-secret diagnostic text mentioning *_key: must NOT be mangled.
+    let diag = "invalid argument 'policy_key': not allowed";
+    assert_eq!(redact_secrets_and_urls(diag), diag);
+    assert_eq!(
+        redact_secrets_and_urls("invalid argument 'api_route_key': missing"),
+        "invalid argument 'api_route_key': missing"
+    );
+    // parse_withdrawn_tag boundaries (16-hex, 64-hex, uppercase, invalid).
+    assert_eq!(
+        gbrain_next_domain::parse_withdrawn_tag("[WITHDRAWN:5BE373E2AF3711A7]"),
+        Some("5be373e2af3711a7".to_owned())
+    );
+    let h64 = "a".repeat(64);
+    assert_eq!(
+        gbrain_next_domain::parse_withdrawn_tag(&format!("[withdrawn:{h64}]")),
+        Some(h64)
+    );
+    assert_eq!(gbrain_next_domain::parse_withdrawn_tag("[withdrawn:1234]"), None);
+    assert_eq!(gbrain_next_domain::parse_withdrawn_tag("[withdrawn:zzzzzzzzzzzzzzzz]"), None);
+    assert_eq!(gbrain_next_domain::normalize_lowered_claim("  a.b,  c! "), "a.b c");
 }

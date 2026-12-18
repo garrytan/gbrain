@@ -415,7 +415,9 @@ pub fn try_dispatch(args: &[String]) -> Option<ExitCode> {
     }
     match exec(&cli, cmd) {
         Some(Ok(v)) => {
-            if v.get("degraded").and_then(Value::as_bool) == Some(true) {
+            if let Some(reason) = v.get("degraded").and_then(Value::as_str) {
+                eprintln!("[gbrain degraded: {reason}]");
+            } else if v.get("degraded").and_then(Value::as_bool) == Some(true) {
                 if let Some(reason) = v.get("degraded_reason").and_then(Value::as_str) {
                     eprintln!("[gbrain degraded: {reason}]");
                 } else {
@@ -591,15 +593,49 @@ fn exec(a: &Cli, cmd: &str) -> Option<Result<Value, Error>> {
         "forget" => a.req("--entity").and_then(|e| wr(false, "forget", &[("entity_slug", json!(e)), ("claim", json!(tail()))])),
         "index" => a.arg(0, "subcommand").and_then(|s| match s {
             "compact" => {
+                if a.has("--readonly") {
+                    return Err(Error::invalid_argument(
+                        "--readonly",
+                        "index compact requires ReadWrite access",
+                    ));
+                }
                 let compact_storage = a.has("--storage");
-                let brain = if a.has("--full") {
-                    Brain::open_for_repair(&dir, a.open_opts(false)?)?
+                if a.has("--full") {
+                    let brain = Brain::open_for_repair(&dir, a.open_opts(false)?)?;
+                    if brain.index_stats().rebuilds_completed > 0 && brain.is_base_up_to_date() {
+                        let st_compacted = if compact_storage {
+                            brain.compact_storage_only()?
+                        } else {
+                            false
+                        };
+                        let st = brain.index_stats();
+                        return Ok(json!({
+                            "repaired_on_open": true,
+                            "cutoff_epoch": st.base_epoch,
+                            "latest_epoch": st.epoch,
+                            "pruned_index_log_entries": 0,
+                            "preserved_micro_epochs": [],
+                            "storage_compacted": st_compacted,
+                        }));
+                    }
+                    to_v(brain.compact_with_storage(compact_storage)?)
                 } else {
-                    rw(false)?
-                };
-                to_v(brain.compact_with_storage(compact_storage)?)
+                    to_v(rw(false)?.compact_with_storage(compact_storage)?)
+                }
             }
             "status" => {
+                if a.has("--full") {
+                    return Err(Error::invalid_argument(
+                        "--full",
+                        "--full is only supported on 'index compact'",
+                    ));
+                }
+                if a.has("--storage") {
+                    return Err(Error::invalid_argument(
+                        "--storage",
+                        "--storage is only supported on 'index compact'",
+                    ));
+                }
                 let b = ro_storage()?;
                 match b.index_status() {
                     Some(st) => to_v(st),

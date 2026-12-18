@@ -114,8 +114,12 @@ pub enum WriteOp {
     RecordExtractionStatus(ExtractionLedgerRow),
     /// Record persistent `FACT_WITHDRAWALS` hashes (v2, v1, and/or legacy 16-hex prefix; zero claim text).
     RecordFactWithdrawal(FactWithdrawalInput),
+    /// Atomically record many `FACT_WITHDRAWALS` entries inside one `WriteOp` (bounded by `MAX_BATCH_BYTES`).
+    RecordFactWithdrawals(Vec<FactWithdrawalInput>),
     /// Record persistent `FACT_PURGES` hashes (zero claim text).
     RecordFactPurge(FactPurgeInput),
+    /// Atomically record many `FACT_PURGES` entries inside one `WriteOp` (bounded by `MAX_BATCH_BYTES`).
+    RecordFactPurges(Vec<FactPurgeInput>),
 }
 
 /// Atomic `FACT_WITHDRAWALS` write input (stores hashes only; zero claim text on disk).
@@ -320,7 +324,9 @@ pub(crate) enum StagedOp<'a> {
     UpdateSourceManifest(&'a SourceManifestRow),
     RecordExtractionStatus(&'a ExtractionLedgerRow),
     RecordFactWithdrawal(&'a FactWithdrawalInput),
+    RecordFactWithdrawals(&'a [FactWithdrawalInput]),
     RecordFactPurge(&'a FactPurgeInput),
+    RecordFactPurges(&'a [FactPurgeInput]),
 }
 
 pub(crate) struct StagedUpsert<'a> {
@@ -421,16 +427,24 @@ fn precheck_raw_op_bytes(op: &WriteOp) -> Res<usize> {
             check_row_cap("ExtractionLedgerRow", row_raw, MAX_DECODE_STRING_BYTES)?;
             Ok(64_usize.saturating_add(row_raw))
         }
-        WriteOp::RecordFactWithdrawal(w) => {
-            check_row_cap("reason", w.reason.as_str().len(), MAX_DECODE_STRING_BYTES)?;
-            Ok(256_usize
-                .saturating_add(w.source_id.as_str().len())
-                .saturating_add(w.subject.as_ref().map_or(1, |s| s.as_str().len()))
-                .saturating_add(w.reason.as_str().len()))
+        WriteOp::RecordFactWithdrawal(w) => precheck_withdrawal_bytes(w),
+        WriteOp::RecordFactWithdrawals(ws) => {
+            let mut total = 16_usize;
+            for w in ws {
+                total = total.saturating_add(precheck_withdrawal_bytes(w)?);
+                check_row_cap("MAX_BATCH_BYTES", total, MAX_BATCH_BYTES)?;
+            }
+            Ok(total)
         }
-        WriteOp::RecordFactPurge(p) => Ok(256_usize
-            .saturating_add(p.source_id.as_str().len())
-            .saturating_add(p.subject.as_ref().map_or(1, |s| s.as_str().len()))),
+        WriteOp::RecordFactPurge(p) => Ok(precheck_purge_bytes(p)),
+        WriteOp::RecordFactPurges(ps) => {
+            let mut total = 16_usize;
+            for p in ps {
+                total = total.saturating_add(precheck_purge_bytes(p));
+                check_row_cap("MAX_BATCH_BYTES", total, MAX_BATCH_BYTES)?;
+            }
+            Ok(total)
+        }
     }
 }
 
@@ -607,35 +621,121 @@ fn validate_single_op<'a>(op: &'a WriteOp, hasher: &mut Sha256) -> Res<(StagedOp
             Ok((StagedOp::RecordExtractionStatus(e), 64 + enc.len()))
         }
         WriteOp::RecordFactWithdrawal(w) => {
-            validate_fact_hashes(w.fp_v2.as_deref(), w.fp_v1.as_deref(), w.legacy_prefix_16.as_deref())?;
             hasher.update([7_u8]);
-            hasher.update(w.source_id.as_str().as_bytes());
-            hasher.update([0_u8]);
-            hasher.update(w.subject.as_ref().map_or("*", PageSlug::as_str).as_bytes());
-            hasher.update([0_u8]);
-            for hk in w.hash_keys() {
-                hasher.update(hk.as_bytes());
-                hasher.update([0_u8]);
+            let bytes = validate_and_hash_withdrawal(w, hasher)?;
+            Ok((StagedOp::RecordFactWithdrawal(w), bytes))
+        }
+        WriteOp::RecordFactWithdrawals(ws) => {
+            hasher.update([9_u8]);
+            hasher.update((ws.len() as u32).to_le_bytes());
+            let mut bytes = 16_usize;
+            for w in ws {
+                bytes = bytes.saturating_add(validate_and_hash_withdrawal(w, hasher)?);
+                check_row_cap("MAX_BATCH_BYTES", bytes, MAX_BATCH_BYTES)?;
             }
-            hasher.update(w.withdrawn_at_us.get().to_le_bytes());
-            hasher.update(w.reason.as_str().as_bytes());
-            Ok((StagedOp::RecordFactWithdrawal(w), 256))
+            Ok((StagedOp::RecordFactWithdrawals(ws.as_slice()), bytes))
         }
         WriteOp::RecordFactPurge(p) => {
-            validate_fact_hashes(p.fp_v2.as_deref(), p.fp_v1.as_deref(), p.legacy_prefix_16.as_deref())?;
             hasher.update([8_u8]);
-            hasher.update(p.source_id.as_str().as_bytes());
-            hasher.update([0_u8]);
-            hasher.update(p.subject.as_ref().map_or("*", PageSlug::as_str).as_bytes());
-            hasher.update([0_u8]);
-            for hk in p.hash_keys() {
-                hasher.update(hk.as_bytes());
-                hasher.update([0_u8]);
+            let bytes = validate_and_hash_purge(p, hasher)?;
+            Ok((StagedOp::RecordFactPurge(p), bytes))
+        }
+        WriteOp::RecordFactPurges(ps) => {
+            hasher.update([10_u8]);
+            hasher.update((ps.len() as u32).to_le_bytes());
+            let mut bytes = 16_usize;
+            for p in ps {
+                bytes = bytes.saturating_add(validate_and_hash_purge(p, hasher)?);
+                check_row_cap("MAX_BATCH_BYTES", bytes, MAX_BATCH_BYTES)?;
             }
-            hasher.update(p.purged_at_us.get().to_le_bytes());
-            Ok((StagedOp::RecordFactPurge(p), 256))
+            Ok((StagedOp::RecordFactPurges(ps.as_slice()), bytes))
         }
     }
+}
+
+fn precheck_withdrawal_bytes(w: &FactWithdrawalInput) -> Res<usize> {
+    check_row_cap("reason", w.reason.as_str().len(), MAX_DECODE_STRING_BYTES)?;
+    Ok(160_usize
+        .saturating_add(w.source_id.as_str().len())
+        .saturating_add(w.subject.as_ref().map_or(1, |s| s.as_str().len()))
+        .saturating_add(w.reason.as_str().len())
+        .saturating_mul(3))
+}
+
+fn precheck_purge_bytes(p: &FactPurgeInput) -> usize {
+    160_usize
+        .saturating_add(p.source_id.as_str().len())
+        .saturating_add(p.subject.as_ref().map_or(1, |s| s.as_str().len()))
+        .saturating_mul(3)
+}
+
+fn validate_and_hash_withdrawal(w: &FactWithdrawalInput, hasher: &mut Sha256) -> Res<usize> {
+    validate_fact_hashes(
+        w.fp_v2.as_deref(),
+        w.fp_v1.as_deref(),
+        w.legacy_prefix_16.as_deref(),
+    )?;
+    // Exclude wall-clock withdrawn_at_us from request_sha256 so idempotent retries replay cleanly.
+    hasher.update(w.source_id.as_str().as_bytes());
+    hasher.update([0_u8]);
+    hasher.update(w.subject.as_ref().map_or("*", PageSlug::as_str).as_bytes());
+    hasher.update([0_u8]);
+    let hks = w.hash_keys();
+    let mut total = 0_usize;
+    for hk in &hks {
+        hasher.update(hk.as_bytes());
+        hasher.update([0_u8]);
+        let enc = crate::schema::FactWithdrawalRow {
+            source_id: w.source_id.clone(),
+            subject: w.subject.clone(),
+            fact_hash: hk.clone(),
+            withdrawn_at_us: w.withdrawn_at_us,
+            reason: w.reason.clone(),
+        }
+        .encode();
+        check_row_cap("FactWithdrawalRow", enc.len(), MAX_DECODE_STRING_BYTES)?;
+        let key_len = w.source_id.as_str().len()
+            + w.subject.as_ref().map_or(1, |s| s.as_str().len())
+            + hk.len()
+            + 2;
+        total = total.saturating_add(key_len).saturating_add(enc.len());
+    }
+    hasher.update(w.reason.as_str().as_bytes());
+    hasher.update([0_u8]);
+    Ok(total.max(64))
+}
+
+fn validate_and_hash_purge(p: &FactPurgeInput, hasher: &mut Sha256) -> Res<usize> {
+    validate_fact_hashes(
+        p.fp_v2.as_deref(),
+        p.fp_v1.as_deref(),
+        p.legacy_prefix_16.as_deref(),
+    )?;
+    // Exclude wall-clock purged_at_us from request_sha256 so idempotent retries replay cleanly.
+    hasher.update(p.source_id.as_str().as_bytes());
+    hasher.update([0_u8]);
+    hasher.update(p.subject.as_ref().map_or("*", PageSlug::as_str).as_bytes());
+    hasher.update([0_u8]);
+    let hks = p.hash_keys();
+    let mut total = 0_usize;
+    for hk in &hks {
+        hasher.update(hk.as_bytes());
+        hasher.update([0_u8]);
+        let enc = crate::schema::FactPurgeRow {
+            source_id: p.source_id.clone(),
+            subject: p.subject.clone(),
+            fact_hash: hk.clone(),
+            purged_at_us: p.purged_at_us,
+        }
+        .encode();
+        check_row_cap("FactPurgeRow", enc.len(), MAX_DECODE_STRING_BYTES)?;
+        let key_len = p.source_id.as_str().len()
+            + p.subject.as_ref().map_or(1, |s| s.as_str().len())
+            + hk.len()
+            + 2;
+        total = total.saturating_add(key_len).saturating_add(enc.len());
+    }
+    Ok(total.max(64))
 }
 
 pub(crate) fn validate_fact_hashes(

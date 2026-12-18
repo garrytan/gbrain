@@ -5,8 +5,20 @@ use std::process::Command;
 
 fn main() {
     println!("cargo:rerun-if-env-changed=GBRAIN_NEXT_GIT_SHA");
-    if Path::new("../../../.git/HEAD").exists() {
+    let head_path = Path::new("../../../.git/HEAD");
+    if head_path.exists() {
         println!("cargo:rerun-if-changed=../../../.git/HEAD");
+        if let Ok(head_txt) = std::fs::read_to_string(head_path)
+            && let Some(ref_rel) = head_txt.trim().strip_prefix("ref: ")
+        {
+            let ref_file = format!("../../../.git/{ref_rel}");
+            if Path::new(&ref_file).exists() {
+                println!("cargo:rerun-if-changed={ref_file}");
+            }
+            if Path::new("../../../.git/packed-refs").exists() {
+                println!("cargo:rerun-if-changed=../../../.git/packed-refs");
+            }
+        }
     }
     let sha = std::env::var("GBRAIN_NEXT_GIT_SHA")
         .ok()

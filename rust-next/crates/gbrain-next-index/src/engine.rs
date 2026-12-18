@@ -395,7 +395,10 @@ struct EngineCore {
     snapshot: RwLock<Arc<SnapshotBundle>>,
     rebuild_status: Mutex<RebuildStatus>,
     status_state: Mutex<StatusState>,
+    status_persist_lock: Mutex<()>,
     bg_notify: (Mutex<bool>, Condvar),
+    bg_non_retryable_paused: AtomicBool,
+    abandoned_merges: AtomicU64,
     shutting_down: AtomicBool,
     cancel_flag: Arc<AtomicBool>,
     counters: [AtomicU64; 4],
@@ -582,6 +585,28 @@ impl LexicalIndex {
             sweep_orphan_files(&dir, active);
         }
         let open_ms = u64::try_from(open_t0.elapsed().as_millis()).unwrap_or(u64::MAX);
+        // Preserve unrecovered last_error / counters from prior .gbrain-index-status.json until a successful compaction clears them.
+        let seeded_status = read_index_status(&dir).ok().flatten();
+        let init_paused = seeded_status
+            .as_ref()
+            .and_then(|s| s.last_error.as_ref())
+            .is_some_and(|e| !e.retryable);
+        let init_state = if let Some(prev) = seeded_status {
+            StatusState {
+                merge_in_flight: false,
+                last_merge_ms: prev.last_merge_ms,
+                last_error: prev.last_error,
+                failed_compactions: prev.failed_compactions,
+                open_ms,
+                peak_uds_clients: prev.peak_uds_clients,
+                uds_rejections_total: prev.uds_rejections_total,
+            }
+        } else {
+            StatusState {
+                open_ms,
+                ..StatusState::default()
+            }
+        };
         let core = Arc::new(EngineCore {
             dir,
             storage,
@@ -594,11 +619,11 @@ impl LexicalIndex {
             publish_lock: RwLock::new(()),
             snapshot: RwLock::new(Arc::new(initial)),
             rebuild_status: Mutex::new(RebuildStatus::Ready),
-            status_state: Mutex::new(StatusState {
-                open_ms,
-                ..StatusState::default()
-            }),
+            status_state: Mutex::new(init_state),
+            status_persist_lock: Mutex::new(()),
             bg_notify: (Mutex::new(false), Condvar::new()),
+            bg_non_retryable_paused: AtomicBool::new(init_paused),
+            abandoned_merges: AtomicU64::new(0),
             shutting_down: AtomicBool::new(false),
             cancel_flag: Arc::new(AtomicBool::new(false)),
             counters: std::array::from_fn(|_| AtomicU64::new(0)),
@@ -631,13 +656,32 @@ impl LexicalIndex {
                             }
                             *g = false;
                             drop(g);
+                            if bg.bg_non_retryable_paused.load(Ordering::Acquire) {
+                                continue;
+                            }
                             if let Err(e) = bg.compact_inner(None, true, None) {
+                                if matches!(e, IndexError::Cancelled) {
+                                    if bg.shutting_down.load(Ordering::Acquire) {
+                                        bg.abandoned_merges.fetch_add(1, Ordering::AcqRel);
+                                        return;
+                                    }
+                                    continue;
+                                }
                                 if matches!(
                                     e,
-                                    IndexError::Cancelled
-                                        | IndexError::Storage(StorageError::KernelPoisoned { .. })
+                                    IndexError::Storage(StorageError::KernelPoisoned { .. })
                                 ) {
                                     return;
+                                }
+                                let (pc, pb) = {
+                                    let s = lr(&bg.snapshot);
+                                    (s.pending_index_log_chunks, s.pending_index_log_bytes)
+                                };
+                                bg.failed_compact_chunks.store(pc.max(1), Ordering::Release);
+                                bg.failed_compact_bytes.store(pb.max(1), Ordering::Release);
+                                if !is_index_error_retryable(&e) {
+                                    bg.bg_non_retryable_paused.store(true, Ordering::Release);
+                                    continue;
                                 }
                                 // Short interruptible backoff respecting shutdown/cancel.
                                 for _ in 0..5 {
@@ -800,14 +844,20 @@ impl LexicalIndex {
     pub fn current_status(&self) -> IndexStatusSnapshot {
         self.core.build_status_snapshot()
     }
-    /// Updates local UDS telemetry counters in `.gbrain-index-status.json`.
+    /// Updates local UDS telemetry counters in memory (`O(1)`, zero `fsync` on the accept loop); flushed on compaction/shutdown.
     pub fn record_uds_metrics(&self, peak_uds_clients: u64, uds_rejections_total: u64) {
-        {
-            let mut st = lm(&self.core.status_state);
-            st.peak_uds_clients = st.peak_uds_clients.max(peak_uds_clients);
-            st.uds_rejections_total = st.uds_rejections_total.max(uds_rejections_total);
-        }
-        self.core.persist_status_best_effort();
+        let mut st = lm(&self.core.status_state);
+        st.peak_uds_clients = st.peak_uds_clients.max(peak_uds_clients);
+        st.uds_rejections_total = st.uds_rejections_total.max(uds_rejections_total);
+    }
+    /// Returns true if the base immutable segment already covers `latest_epoch` with zero pending `INDEX_LOG` entries and no active error.
+    pub fn is_base_up_to_date(&self) -> bool {
+        let snap = lr(&self.core.snapshot);
+        let has_err = lm(&self.core.status_state).last_error.is_some();
+        snap.base_manifest.is_some()
+            && snap.base_epoch == snap.epoch
+            && snap.pending_index_log_chunks == 0
+            && !has_err
     }
     /// Explicitly drains any in-flight background compaction/rebuild cleanly without cancelling it.
     pub fn drain_background(&self) -> (bool, u64) {
@@ -819,7 +869,7 @@ impl LexicalIndex {
         }
         self.wait_for_rebuild();
         self.core.persist_status_best_effort();
-        (true, 0)
+        (true, self.core.abandoned_merges.load(Ordering::Acquire))
     }
     pub(crate) fn lock_ingest(&self) -> std::sync::MutexGuard<'_, ()> {
         lm(&self.core.ingest_lock)
@@ -1022,6 +1072,12 @@ impl LexicalIndex {
                     }
                     Ok(None) => Ok(false),
                     Err(IndexError::Cancelled) => {
+                        self.core
+                            .failed_compact_chunks
+                            .store(p_chunks.max(1), Ordering::Release);
+                        self.core
+                            .failed_compact_bytes
+                            .store(p_bytes.max(1), Ordering::Release);
                         if self.core.options.emit_stderr_progress {
                             eprintln!(
                                 "[gbrain notice] inline compaction deferred after {}ms deadline; run 'gbrain-next index compact' to finish",
@@ -1042,6 +1098,9 @@ impl LexicalIndex {
                 }
             }
             CompactionMode::Background => {
+                if self.core.bg_non_retryable_paused.load(Ordering::Acquire) {
+                    return Ok(false);
+                }
                 *lm(&self.core.bg_notify.0) = true;
                 self.core.bg_notify.1.notify_one();
                 Ok(false)
@@ -1256,7 +1315,7 @@ impl EngineCore {
                 }]
             })
             .unwrap_or_default();
-        let page_count = snap.live_page_acls.iter().filter(|(_, m)| !m.deleted).count() as u64;
+        let page_count = snap.live_page_acls.live_non_deleted() as u64;
         IndexStatusSnapshot {
             schema_version: INDEX_STATUS_SCHEMA_VERSION,
             engine_kind: default_engine_kind(),
@@ -1284,6 +1343,8 @@ impl EngineCore {
         if self.read_only {
             return;
         }
+        // Serialize snapshot construction + atomic rename so concurrent threads never regress status.
+        let _guard = lm(&self.status_persist_lock);
         let status = self.build_status_snapshot();
         let _ = write_index_status_atomic(&self.dir, &status);
     }
@@ -1510,6 +1571,7 @@ impl EngineCore {
         *lm(&self.rebuild_status) = RebuildStatus::Ready;
         self.failed_compact_chunks.store(0, Ordering::Release);
         self.failed_compact_bytes.store(0, Ordering::Release);
+        self.bg_non_retryable_paused.store(false, Ordering::Release);
         if old_file
             .as_deref()
             .is_some_and(|o| o != build.manifest.segment_file)

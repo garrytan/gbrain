@@ -553,7 +553,6 @@ fn redact_kv_passwords(input: &str) -> Cow<'_, str> {
         b"master_key",
         b"master-key",
         b"masterkey",
-        b"key",
         b"bearer",
     ];
     let bytes = input.as_bytes();
@@ -602,7 +601,15 @@ fn redact_kv_passwords(input: &str) -> Cow<'_, str> {
                     || (bytes[key_start - 1].is_ascii_lowercase()
                         && bytes[key_start].is_ascii_uppercase());
                 boundary_ok && bytes[key_start..key_end].eq_ignore_ascii_case(key)
-            });
+            })
+            || (key_end >= scan_pos + 3
+                && bytes[key_end - 3..key_end].eq_ignore_ascii_case(b"key")
+                && (key_end == 3
+                    || matches!(
+                        bytes[key_end - 4],
+                        b' ' | b'\t' | b'\n' | b'\r' | b'"' | b'\'' | b'{' | b',' | b';' | b'?' | b'&' | b'(' | b'['
+                    )
+                    || (bytes[key_end - 4] == b'-' && bytes[sep_idx] == b'=')));
 
         if !matched_key {
             scan_pos = sep_idx + 1;

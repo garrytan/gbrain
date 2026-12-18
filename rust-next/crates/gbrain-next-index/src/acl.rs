@@ -86,20 +86,33 @@ const ACL_BUCKET_SHIFT: u32 = 8;
 pub struct LivePageMap {
     buckets: HashMap<u32, Arc<HashMap<u32, Arc<LivePageMeta>>>>,
     len: usize,
+    live_non_deleted: usize,
 }
 
 impl LivePageMap {
     /// Builds a bucketed `LivePageMap` from a flat slot map (used on full load / compaction).
     pub fn from_flat(flat: HashMap<u32, LivePageMeta>) -> Self {
         let len = flat.len();
+        let mut live_non_deleted = 0_usize;
         let mut raw: HashMap<u32, HashMap<u32, Arc<LivePageMeta>>> = HashMap::new();
         for (slot, meta) in flat {
+            if !meta.deleted {
+                live_non_deleted += 1;
+            }
             raw.entry(slot >> ACL_BUCKET_SHIFT)
                 .or_default()
                 .insert(slot, Arc::new(meta));
         }
         let buckets = raw.into_iter().map(|(k, v)| (k, Arc::new(v))).collect();
-        Self { buckets, len }
+        Self {
+            buckets,
+            len,
+            live_non_deleted,
+        }
+    }
+    /// Returns the number of live non-deleted pages in `O(1)`.
+    pub const fn live_non_deleted(&self) -> usize {
+        self.live_non_deleted
     }
     /// Looks up live metadata for `dense_slot` in `O(1)`.
     #[inline]
@@ -330,6 +343,7 @@ pub(crate) fn patch_live_acls_and_policies(
     let mut pols_mut: Option<HashMap<AclRef, PolicyKey>> = None;
     let mut buckets = prev_live.buckets.clone();
     let mut len = prev_live.len;
+    let mut live_non_deleted = prev_live.live_non_deleted;
     let (pm, ps) = (rx.open_table(PAGE_META)?, rx.open_table(POLICY_SETS)?);
     for (bid, bslots) in by_bucket {
         let mut bmap = buckets.get(&bid).map(|b| (**b).clone()).unwrap_or_default();
@@ -353,14 +367,29 @@ pub(crate) fn patch_live_acls_and_policies(
                 } else {
                     None
                 };
-                if bmap
-                    .insert(slot, Arc::new(LivePageMeta::from_row(row, pol)))
-                    .is_none()
-                {
-                    len += 1;
+                let next_meta = Arc::new(LivePageMeta::from_row(row, pol));
+                let next_live = !next_meta.deleted;
+                match bmap.insert(slot, next_meta) {
+                    None => {
+                        len += 1;
+                        if next_live {
+                            live_non_deleted += 1;
+                        }
+                    }
+                    Some(prev_meta) => {
+                        let was_live = !prev_meta.deleted;
+                        if was_live && !next_live {
+                            live_non_deleted = live_non_deleted.saturating_sub(1);
+                        } else if !was_live && next_live {
+                            live_non_deleted += 1;
+                        }
+                    }
                 }
-            } else if bmap.remove(&slot).is_some() {
+            } else if let Some(prev_meta) = bmap.remove(&slot) {
                 len = len.saturating_sub(1);
+                if !prev_meta.deleted {
+                    live_non_deleted = live_non_deleted.saturating_sub(1);
+                }
             }
         }
         if bmap.is_empty() {
@@ -370,5 +399,12 @@ pub(crate) fn patch_live_acls_and_policies(
         }
     }
     let next_pols = pols_mut.map_or_else(|| Arc::clone(prev_pols), Arc::new);
-    Ok((next_pols, LivePageMap { buckets, len }))
+    Ok((
+        next_pols,
+        LivePageMap {
+            buckets,
+            len,
+            live_non_deleted,
+        },
+    ))
 }

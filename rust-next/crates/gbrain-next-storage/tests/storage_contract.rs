@@ -4123,6 +4123,134 @@ fn t26_stage1_b_privacy_pg_golden_hashes_withdrawals_purges_and_backfill() {
     let hit_l = st.check_fact_blocked(&people, &bob, "Legacy #12087 claim.").unwrap().unwrap();
     assert_eq!(hit_l.kind, FactBlockKind::Withdrawn);
 
+    // Second call to record_withdrawals_backfill is an idempotent no-op returning 0.
+    assert!(st.has_withdrawals_backfill_marker().unwrap());
+    assert_eq!(st.record_withdrawals_backfill(&[]).unwrap(), 0);
+
+    // Negative validate_fact_hashes checks & oversized FactWithdrawalRow cap.
+    for bad in [
+        FactWithdrawalInput {
+            source_id: people.clone(),
+            subject: Some(alice.clone()),
+            fp_v2: None,
+            fp_v1: None,
+            legacy_prefix_16: None,
+            withdrawn_at_us: ts(200),
+            reason: SafeText::new("r").unwrap(),
+        },
+        FactWithdrawalInput {
+            source_id: people.clone(),
+            subject: Some(alice.clone()),
+            fp_v2: Some("abc".into()),
+            fp_v1: None,
+            legacy_prefix_16: None,
+            withdrawn_at_us: ts(200),
+            reason: SafeText::new("r").unwrap(),
+        },
+        FactWithdrawalInput {
+            source_id: people.clone(),
+            subject: Some(alice.clone()),
+            fp_v2: None,
+            fp_v1: Some("z".repeat(64)),
+            legacy_prefix_16: None,
+            withdrawn_at_us: ts(200),
+            reason: SafeText::new("r").unwrap(),
+        },
+        FactWithdrawalInput {
+            source_id: people.clone(),
+            subject: Some(alice.clone()),
+            fp_v2: None,
+            fp_v1: None,
+            legacy_prefix_16: Some("0123456789abcde".into()),
+            withdrawn_at_us: ts(200),
+            reason: SafeText::new("r").unwrap(),
+        },
+        FactWithdrawalInput::for_claim(
+            people.clone(),
+            Some(alice.clone()),
+            "oversized reason",
+            ts(200),
+            SafeText::new("x".repeat(262_144)).unwrap(),
+        ),
+    ] {
+        let err = st
+            .commit(&WriteBatch::new(req("bad-fw")).push(WriteOp::RecordFactWithdrawal(bad)))
+            .unwrap_err();
+        assert!(
+            matches!(err, StorageError::InvalidArgument { .. } | StorageError::BatchLimitExceeded { .. }),
+            "{err:?}"
+        );
+    }
+
+    // Idempotent retry across different timestamps replays cleanly without Conflict.
+    let w1 = st
+        .commit(&WriteBatch::new(req("idem-fw")).push(WriteOp::RecordFactWithdrawal(
+            FactWithdrawalInput::for_claim(
+                people.clone(),
+                Some(alice.clone()),
+                "idempotent retry claim",
+                ts(300),
+                SafeText::new("r").unwrap(),
+            ),
+        )))
+        .unwrap();
+    assert!(!w1.replayed);
+    let w2 = st
+        .commit(&WriteBatch::new(req("idem-fw")).push(WriteOp::RecordFactWithdrawal(
+            FactWithdrawalInput::for_claim(
+                people.clone(),
+                Some(alice.clone()),
+                "idempotent retry claim",
+                ts(999),
+                SafeText::new("r").unwrap(),
+            ),
+        )))
+        .unwrap();
+    assert!(w2.replayed);
+
+    // Bulk >64 withdrawals/purges commit atomically in ONE WriteOp!
+    let bulk_w: Vec<FactWithdrawalInput> = (0..80)
+        .map(|i| {
+            FactWithdrawalInput::for_claim(
+                people.clone(),
+                Some(alice.clone()),
+                &format!("bulk withdrawn claim {i}"),
+                ts(400),
+                SafeText::new("bulk").unwrap(),
+            )
+        })
+        .collect();
+    let bulk_p: Vec<FactPurgeInput> = (0..80)
+        .map(|i| {
+            FactPurgeInput::for_claim(
+                people.clone(),
+                Some(alice.clone()),
+                &format!("bulk purged claim {i}"),
+                ts(401),
+            )
+        })
+        .collect();
+    st.commit(
+        &WriteBatch::new(req("bulk-80"))
+            .push(WriteOp::RecordFactWithdrawals(bulk_w))
+            .push(WriteOp::RecordFactPurges(bulk_p)),
+    )
+    .unwrap();
+    assert_eq!(
+        st.check_fact_blocked(&people, &alice, "bulk withdrawn claim 79")
+            .unwrap()
+            .unwrap()
+            .kind,
+        FactBlockKind::Withdrawn
+    );
+    assert_eq!(
+        st.check_fact_blocked(&people, &alice, "bulk purged claim 79")
+            .unwrap()
+            .unwrap()
+            .kind,
+        FactBlockKind::Purged
+    );
+
     st.close().unwrap();
     let _ = std::fs::remove_dir_all(&dir);
 }
