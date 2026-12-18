@@ -29,7 +29,9 @@ import { operations, type OperationContext } from '../../src/core/operations.ts'
 import { OperationError } from '../../src/core/ops/contract.ts';
 import { materializeSegmentedBody } from '../../src/core/page-body/ingest.ts';
 import { openSegmentedBody } from '../../src/core/page-body/read-range.ts';
-import { markdownHead, segmentedMarkdownDocument } from '../../src/core/page-window/segmented.ts';
+import { markdownHead, segmentedMarkdownDocument, segmentedReadWork } from '../../src/core/page-window/segmented.ts';
+import { renderFactsTable } from '../../src/core/facts-fence.ts';
+import { createHash } from 'node:crypto';
 import { formatGetPage, streamSegmentedGet } from '../../src/cli/page-render.ts';
 import { isolatedPersistencePostgres } from '../helpers/persistence-postgres.ts';
 import { openTwinBrain, type TwinBrain } from '../helpers/segmented-twins.ts';
@@ -249,6 +251,211 @@ for (const kind of testBackends()) {
         }
       }
     }, 180_000);
+
+    const seedPair = async (slug: string, content: string) => {
+      await importFromContent(inlineEngine, slug, content, { sourceId: 'default', noEmbed: true });
+      await importFromContent(segmentedEngine, slug, content, { sourceId: 'default', noEmbed: true });
+      const [rInl] = await inlineEngine.executeRaw<{ body_storage: string }>('SELECT body_storage FROM pages WHERE slug=$1', [slug]);
+      const [rSeg] = await segmentedEngine.executeRaw<{ body_storage: string }>('SELECT body_storage FROM pages WHERE slug=$1', [slug]);
+      expect(rInl?.body_storage).toBe('inline');
+      expect(rSeg?.body_storage).toBe('segmented');
+    };
+
+    test('self-heals stale pre-upgrade page_view_digests rows missing the empty timeline sentinel', async () => {
+      const slug = 'notes/stale-digest-self-heal';
+      const truth = `${BIG_PROSE}\n\n${DATED_TIMELINE_SECTION}`;
+      const md = `---\ntitle: Stale digest self heal\ntype: note\n---\n\n${truth}\n\n<!-- timeline -->\n`;
+      await seedPair(slug, md);
+
+      const snapSeg = (await segmentedEngine.readPageSnapshot(slug, { sourceId: 'default' }))!;
+      const inlRes = await getPage.handler(opCtx(inlineEngine, false), {
+        slug,
+        body: 'window',
+        view: 'markdown',
+        bytes: { offset: 0, length: 4096 },
+      }) as Record<string, any>;
+      const sentinelBytes = Buffer.byteLength('\n\n<!-- timeline -->', 'utf8');
+      const stalePreFixTotalBytes = Number(inlRes.size.total_bytes) - sentinelBytes;
+
+      // Seed a pre-upgrade page_view_digests row (missing the 19-byte sentinel) for both audiences.
+      for (const audience of ['trusted', 'remote'] as const) {
+        await segmentedEngine.executeRaw(
+          `INSERT INTO page_view_digests (page_id, revision, view, audience, total_bytes, total_lines, sha256)
+           VALUES ($1, $2, 'markdown', $3, $4, $5, $6)
+           ON CONFLICT (page_id, revision, view, audience)
+           DO UPDATE SET total_bytes=EXCLUDED.total_bytes, total_lines=EXCLUDED.total_lines, sha256=EXCLUDED.sha256`,
+          [snapSeg.page.id, snapSeg.revision, audience, stalePreFixTotalBytes, Number(inlRes.size.total_lines) - 2, '0'.repeat(64)],
+        );
+      }
+
+      // Both trusted and remote markdown windows must ignore the stale pre-fix row and refresh page_view_digests.
+      for (const remote of [false, true]) {
+        const expected = await getPage.handler(opCtx(inlineEngine, remote), {
+          slug,
+          body: 'window',
+          view: 'markdown',
+          bytes: { offset: Math.max(0, Number(inlRes.size.total_bytes) - 256), length: 512 },
+        }) as Record<string, any>;
+        const got = await getPage.handler(opCtx(segmentedEngine, remote), {
+          slug,
+          body: 'window',
+          view: 'markdown',
+          bytes: { offset: Math.max(0, Number(expected.size.total_bytes) - 256), length: 512 },
+        }) as Record<string, any>;
+        expect(got.size.total_bytes).toBe(expected.size.total_bytes);
+        expect(got.size.total_lines).toBe(expected.size.total_lines);
+        expect(got.size.sha256).toBe(expected.size.sha256);
+        expect(got.window.text).toBe(expected.window.text);
+        expect(got.window.text).toContain('\n\n<!-- timeline -->\n');
+        if (!remote) expect(got.window.text.endsWith('\n\n<!-- timeline -->\n')).toBe(true);
+
+        const audience = remote ? 'remote' : 'trusted';
+        const [refreshed] = await segmentedEngine.executeRaw<{ total_bytes: unknown; sha256: string }>(
+          `SELECT total_bytes, sha256 FROM page_view_digests WHERE page_id=$1 AND revision=$2 AND view='markdown' AND audience=$3`,
+          [snapSeg.page.id, snapSeg.revision, audience],
+        );
+        expect(Number(refreshed!.total_bytes)).toBe(expected.size.total_bytes);
+        expect(refreshed!.sha256).toBe(expected.size.sha256);
+      }
+    }, 180_000);
+
+    test('emits empty timeline sentinel when remote strips a protected-only timeline on a >1 MiB segmented page', async () => {
+      const slug = 'notes/protected-only-timeline';
+      const truth = `${BIG_PROSE}\n\n${DATED_TIMELINE_SECTION}`;
+      const timeline = '<!-- gbrain:protected:begin -->\n- 2024-09-01: Private board note\n<!-- gbrain:protected:end -->';
+      const md = `---\ntitle: Protected timeline\ntype: note\n---\n\n${truth}\n\n<!-- timeline -->\n\n${timeline}\n`;
+      await seedPair(slug, md);
+
+      // Trusted caller sees the protected timeline (no empty sentinel).
+      const inlTrusted = await getPage.handler(opCtx(inlineEngine, false), {
+        slug,
+        body: 'window',
+        view: 'markdown',
+        bytes: { offset: 0, length: 4096 },
+      }) as Record<string, any>;
+      const segTrusted = await getPage.handler(opCtx(segmentedEngine, false), {
+        slug,
+        body: 'window',
+        view: 'markdown',
+        bytes: { offset: 0, length: 4096 },
+      }) as Record<string, any>;
+      expect(segTrusted.size.total_bytes).toBe(inlTrusted.size.total_bytes);
+      expect(segTrusted.size.sha256).toBe(inlTrusted.size.sha256);
+
+      // Remote caller strips the protected timeline -> empty timeline -> must emit trailing sentinel matching inline.
+      const inlRemoteHead = await getPage.handler(opCtx(inlineEngine, true), {
+        slug,
+        body: 'window',
+        view: 'markdown',
+        bytes: { offset: 0, length: 4096 },
+      }) as Record<string, any>;
+      const tailOffset = Math.max(0, Number(inlRemoteHead.size.total_bytes) - 256);
+      const inlRemoteTail = await getPage.handler(opCtx(inlineEngine, true), {
+        slug,
+        body: 'window',
+        view: 'markdown',
+        bytes: { offset: tailOffset, length: 512 },
+      }) as Record<string, any>;
+      const segRemoteTail = await getPage.handler(opCtx(segmentedEngine, true), {
+        slug,
+        body: 'window',
+        view: 'markdown',
+        bytes: { offset: tailOffset, length: 512 },
+      }) as Record<string, any>;
+      expect(segRemoteTail.size.total_bytes).toBe(inlRemoteTail.size.total_bytes);
+      expect(segRemoteTail.size.total_lines).toBe(inlRemoteTail.size.total_lines);
+      expect(segRemoteTail.size.sha256).toBe(inlRemoteTail.size.sha256);
+      expect(segRemoteTail.window.text).toBe(inlRemoteTail.window.text);
+      expect(segRemoteTail.window.text).toContain('\n\n<!-- timeline -->\n');
+    }, 180_000);
+
+    test('keeps warm pagination O(1) and accounts segmentedReadWork.bytes when hasFacts and withdrawal ledger apply', async () => {
+      const slug = 'notes/facts-and-ledger-o1';
+      const factsFence = renderFactsTable([
+        {
+          rowNum: 1,
+          claim: 'Acme Example headquarters is in San Francisco',
+          active: true,
+          kind: 'fact',
+          confidence: 0.9,
+          visibility: 'world',
+          notability: 'high',
+          source: 'board-memo',
+          context: 'verified',
+        },
+      ]);
+      const truth = `${BIG_PROSE}\n\n${factsFence}\n\n${DATED_TIMELINE_SECTION}`;
+      const md = `---\ntitle: Facts and ledger\ntype: note\n---\n\n${truth}\n\n<!-- timeline -->\n`;
+      await seedPair(slug, md);
+
+      const snapSeg = (await segmentedEngine.readPageSnapshot(slug, { sourceId: 'default' }))!;
+      const ledger = {
+        withdrawals: [
+          {
+            visibility: 'world' as const,
+            fact_hash: createHash('sha256').update('acme example headquarters is in san francisco').digest('hex'),
+            withdrawn_at: '2026-01-01T00:00:00.000Z',
+          },
+        ],
+      };
+
+      // Export parity with active withdrawal ledger + facts fence.
+      const head = markdownHead(snapSeg.page, snapSeg.tags);
+      const exportParts: Buffer[] = [];
+      for await (const piece of segmentedExportMarkdown(segmentedEngine, { id: snapSeg.page.id }, ledger, head, snapSeg.revision)) {
+        exportParts.push(Buffer.from(piece));
+      }
+      const exported = Buffer.concat(exportParts).toString('utf8');
+      expect(exported.endsWith('\n\n<!-- timeline -->\n')).toBe(true);
+      expect(exported).toContain('~~Acme Example headquarters is in San Francisco~~');
+
+      const body = await openSegmentedBody(segmentedEngine, {
+        pageId: snapSeg.page.id,
+        generation: snapSeg.bodyGeneration,
+        ledger,
+        pin: { revision: snapSeg.revision, generation: snapSeg.bodyGeneration },
+      });
+      expect(body.rows.some(r => r.hasFacts)).toBe(true);
+
+      // Cold call: scans truth once and accounts scanned bytes in segmentedReadWork.bytes.
+      const origRead = segmentedEngine.readSegmentTexts.bind(segmentedEngine);
+      let coldLoaded = 0;
+      segmentedEngine.readSegmentTexts = async (sourceId, hashes) => {
+        const texts = await origRead(sourceId, hashes);
+        for (const t of texts.values()) coldLoaded += t.byteLength;
+        return texts;
+      };
+      segmentedReadWork.bytes = 0;
+      let coldDoc;
+      let coldWorkBytes = 0;
+      try {
+        coldDoc = await segmentedMarkdownDocument(segmentedEngine, body, head, 'trusted');
+        coldWorkBytes = segmentedReadWork.bytes;
+      } finally {
+        segmentedEngine.readSegmentTexts = origRead;
+      }
+      expect(coldWorkBytes).toBeGreaterThan(1_000_000);
+      expect(coldLoaded).toBeGreaterThan(1_000_000);
+      expect(coldDoc.total).toBe(Buffer.byteLength(exported, 'utf8'));
+
+      // Warm call: hits per-engine emptySentinelCache — zero full-truth rescan even with hasFacts + ledgerApplies.
+      let warmLoaded = 0;
+      segmentedEngine.readSegmentTexts = async (sourceId, hashes) => {
+        const texts = await origRead(sourceId, hashes);
+        for (const t of texts.values()) warmLoaded += t.byteLength;
+        return texts;
+      };
+      segmentedReadWork.bytes = 0;
+      try {
+        const warmDoc = await segmentedMarkdownDocument(segmentedEngine, body, head, 'trusted');
+        expect(warmDoc.total).toBe(coldDoc.total);
+      } finally {
+        segmentedEngine.readSegmentTexts = origRead;
+      }
+      // Only the facts-fence segment (+ preceding boundary segment) is overlaid; the full >1 MiB truth is NOT rescanned.
+      expect(warmLoaded).toBeLessThan(coldLoaded - 1_000_000);
+      expect(segmentedReadWork.bytes).toBeLessThan(coldWorkBytes - 1_000_000);
+    }, 180_000);
   });
 
   describe(`managed brain tag/append lockout regression #12319 (${kind})`, () => {
@@ -262,7 +469,7 @@ for (const kind of testBackends()) {
       mkdirSync(join(brain.root, 'notes'), { recursive: true });
     }, 300_000);
 
-    afterAll(() => brain.close(), 120_000);
+    afterAll(() => brain?.close(), 120_000);
 
     test('appending a dated ## Timeline section to a >1 MiB segmented page survives multiple tags and follow-up appends without source_changed', async () => {
       const initial = `---\ntitle: Meeting log\ntype: note\n---\n\n${BIG_PROSE}\n`;

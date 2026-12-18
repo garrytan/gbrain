@@ -327,14 +327,29 @@ export async function segmentedMarkdownDocument(engine: BrainEngine, body: Segme
   return new SegmentedDocument(engine, body, pos, units, (start, end) => read(start, end));
 }
 
-const SENTINEL_SCAN_COLLECT_BYTES = 1024 * 1024;
-const EMPTY_TIMELINE_SENTINEL_BYTES = Buffer.byteLength(EMPTY_TIMELINE_SENTINEL, 'utf8');
+const SENTINEL_SCAN_COLLECT_BYTES = 4 * 1024 * 1024;
+const SENTINEL_CACHE_MAX_ENTRIES = 1024;
+const EMPTY_SENTINEL_CACHE_SYM = Symbol('gbrain.emptySentinelCache');
+
+function emptySentinelCacheKey(
+  body: SegmentedBody,
+  audience: ViewAudience,
+  baseTotalBytes: number,
+  projectedEnd?: number,
+): string {
+  const hash = createHash('sha256');
+  hash.update(`${body.pageId}\0${body.generation}\0${body.pin?.revision ?? ''}\0${audience}\0${body.hideHeld ? 1 : 0}\0${body.stale ? 1 : 0}\0${baseTotalBytes}\0${projectedEnd ?? -1}\0${audience === 'remote' ? (body.layout?.lowTier ?? '') : ''}\0`);
+  for (const row of body.rows) if (row.region === 'truth') hash.update(row.sha256);
+  if (ledgerApplies(body.ledger)) hash.update(JSON.stringify(body.ledger));
+  return hash.digest('hex');
+}
 
 /**
  * Whether a timeline-less segmented markdown view needs #7738's trailing empty `<!-- timeline -->` sentinel.
- * When the page has no facts fences or withdrawal ledger and `body.pin?.revision` already has a cached markdown
- * digest in `page_view_digests`, the cached total byte count answers in O(1) without reading segments (keeping
- * cursor pagination linear); otherwise streams truth bytes once in O(1) memory through `StreamedTruthSentinelTracker`.
+ * Streams truth bytes once in O(1) memory through `StreamedTruthSentinelTracker` and memoizes the boolean in a
+ * bounded per-engine LRU cache keyed on the page's immutable truth segments, audience, revision, and ledger so
+ * cursor pagination stays O(1) per window (even with facts fences or withdrawals) without trusting pre-upgrade
+ * `page_view_digests` totals or adding a DB read to `streamSegmentedGet`.
  */
 async function needsSegmentedEmptySentinel(
   engine: BrainEngine,
@@ -343,12 +358,14 @@ async function needsSegmentedEmptySentinel(
   baseTotalBytes: number,
   projectedEnd?: number,
 ): Promise<boolean> {
-  if (body.pin?.revision && !ledgerApplies(body.ledger) && !body.rows.some(r => r.hasFacts)) {
-    const cached = await readRawPageViewDigest(engine, body.pageId, body.pin.revision, 'markdown', audience);
-    if (cached) {
-      if (cached.total_bytes === baseTotalBytes) return false;
-      if (cached.total_bytes === baseTotalBytes + EMPTY_TIMELINE_SENTINEL_BYTES) return true;
-    }
+  const host = engine as unknown as Record<symbol, Map<string, boolean> | undefined>;
+  let cache = host[EMPTY_SENTINEL_CACHE_SYM];
+  const key = emptySentinelCacheKey(body, audience, baseTotalBytes, projectedEnd);
+  const cached = cache?.get(key);
+  if (cached !== undefined) {
+    cache!.delete(key);
+    cache!.set(key, cached);
+    return cached;
   }
   const tracker = new StreamedTruthSentinelTracker();
   let uncollected = 0;
@@ -357,6 +374,7 @@ async function needsSegmentedEmptySentinel(
     : readBodyRange(engine, { pageId: body.pageId, space: 'stored', start: 0, end: Infinity, audience: 'trusted', region: 'truth', body });
   for await (const piece of range) {
     if (!piece.bytes.length) continue;
+    segmentedReadWork.bytes += piece.bytes.length;
     tracker.push(piece.bytes);
     uncollected += piece.bytes.length;
     if (uncollected >= SENTINEL_SCAN_COLLECT_BYTES) {
@@ -364,24 +382,30 @@ async function needsSegmentedEmptySentinel(
       uncollected = 0;
     }
   }
-  return tracker.finish();
+  const result = tracker.finish();
+  if (!cache && Object.isExtensible(engine)) {
+    cache = new Map();
+    Object.defineProperty(engine, EMPTY_SENTINEL_CACHE_SYM, { value: cache, configurable: true });
+  }
+  if (cache) {
+    if (cache.size >= SENTINEL_CACHE_MAX_ENTRIES) {
+      const oldest = cache.keys().next().value;
+      if (oldest !== undefined) cache.delete(oldest);
+    }
+    cache.set(key, result);
+  }
+  return result;
 }
 
 export interface PageViewDigest { total_bytes: number; total_lines: number; sha256: string | null }
 
-async function readRawPageViewDigest(engine: BrainEngine, pageId: number, revision: string, view: 'read' | 'markdown', audience: ViewAudience): Promise<PageViewDigest | null> {
-  requireLegacyPart5Sql(engine, 'readPageViewDigest');
-  const [row] = await engine.executeRaw<{ total_bytes: unknown; total_lines: unknown; sha256: string | null }>(
-    `SELECT total_bytes, total_lines, sha256 FROM page_view_digests WHERE page_id=$1 AND revision=$2 AND view=$3 AND audience=$4`,
-    [pageId, revision, view, audience]);
-  if (!row) return null;
-  return { total_bytes: Number(row.total_bytes), total_lines: Number(row.total_lines), sha256: row.sha256 };
-}
-
 export async function readPageViewDigest(doc: SegmentedDocument, revision: string, view: 'read' | 'markdown', audience: ViewAudience): Promise<PageViewDigest | null> {
-  const row = await readRawPageViewDigest(doc.engine, doc.body.pageId, revision, view, audience);
-  if (!row || row.total_bytes !== doc.total) return null;
-  return row;
+  requireLegacyPart5Sql(doc.engine, 'readPageViewDigest');
+  const [row] = await doc.engine.executeRaw<{ total_bytes: unknown; total_lines: unknown; sha256: string | null }>(
+    `SELECT total_bytes, total_lines, sha256 FROM page_view_digests WHERE page_id=$1 AND revision=$2 AND view=$3 AND audience=$4`,
+    [doc.body.pageId, revision, view, audience]);
+  if (!row || Number(row.total_bytes) !== doc.total) return null;
+  return { total_bytes: Number(row.total_bytes), total_lines: Number(row.total_lines), sha256: row.sha256 };
 }
 
 /** Best effort: a reader that cannot write the cache recomputes next time. Rows of older revisions go. */
