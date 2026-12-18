@@ -203,7 +203,7 @@ describe('list_pages pagination meta for remote callers', () => {
     await seed(12);
     const { result, pagination } = await remote({ limit: 10, sort: 'updated_asc' });
     const last = result[result.length - 1];
-    expect(pagination.next).toEqual({ sort: 'updated_asc', updated_after: last.updated_at_iso, updated_after_slug: last.slug });
+    expect(pagination.next).toEqual({ sort: 'updated_asc', updated_after: last.updated_at_iso, updated_after_slug: last.slug, updated_after_source_id: last.source_id });
   }, 30_000);
 
   test('following the notice fix until no notice comes back enumerates every row exactly once', async () => {

@@ -11,7 +11,8 @@
  *   `truncated`, the effective `limit`, `clamped_from` when a remote caller's
  *   limit was capped, and `next` — the params that fetch the following page,
  *   every other param unchanged. Under sort=updated_asc `next` is the
- *   lossless (updated_at, slug) keyset; any other sort continues by offset.
+ *   lossless (updated_at, slug, source_id) keyset (a slug is unique only within
+ *   its source); any other sort continues by offset.
  * - the model-visible `listing_truncated` notice (kind info, never deduped):
  *   `_meta` is not a channel the model sees, so a full page would otherwise
  *   read as a complete listing.
@@ -21,12 +22,33 @@
  * (`unusedTypeNotice`), so a guessed type is not read as "no such pages".
  */
 import type { Action, Notice } from '../agent-output.ts';
+import type { PageFilters } from '../types.ts';
+import type { Operation, OperationContext } from './contract.ts';
+import { invalidParam } from './op-fix.ts';
+
+/** The caller's updated_after cursor: the keyset is only coherent under updated_asc's (updated_at, slug, source_id) order. */
+export function listPagesKeyset(ctx: OperationContext, p: Record<string, unknown>, params: Operation['params']): {
+  updatedAfter: string | undefined;
+  updatedAfterKeyset: PageFilters['updatedAfterKeyset'];
+} {
+  const text = (key: string) => (typeof p[key] === 'string' ? p[key] as string : undefined);
+  const updatedAfter = text('updated_after');
+  const slug = text('updated_after_slug');
+  const sourceId = text('updated_after_source_id');
+  if (slug !== undefined && updatedAfter === undefined) {
+    throw invalidParam(ctx, 'list_pages', 'updated_after', "list_pages: updated_after_slug requires updated_after (the cursor row's updated_at_iso).", { def: params.updated_after, example: '2026-08-11T00:00:00.000000Z' });
+  }
+  if (sourceId !== undefined && slug === undefined) {
+    throw invalidParam(ctx, 'list_pages', 'updated_after_slug', "list_pages: updated_after_source_id requires updated_after_slug (the cursor row's slug).", { def: params.updated_after_slug, example: 'notes/example' });
+  }
+  return { updatedAfter, updatedAfterKeyset: updatedAfter !== undefined && slug !== undefined ? { updatedAt: updatedAfter, slug, sourceId } : undefined };
+}
 
 export interface ListPagesPagination {
   truncated: boolean;
   limit: number;
   clamped_from?: number;
-  next?: { sort: 'updated_asc'; updated_after: string; updated_after_slug: string } | { offset: number };
+  next?: { sort: 'updated_asc'; updated_after: string; updated_after_slug: string; updated_after_source_id: string } | { offset: number };
 }
 
 export function listPagesPagination(opts: {
@@ -35,14 +57,14 @@ export function listPagesPagination(opts: {
   requestedLimit: number | undefined;
   offset: number | undefined;
   sort: string | undefined;
-  last: { slug: string; updated_at_iso?: string } | undefined;
+  last: { slug: string; source_id: string; updated_at_iso?: string } | undefined;
 }): ListPagesPagination {
   const { truncated, limit, requestedLimit, last } = opts;
   const clamped = requestedLimit !== undefined && Number.isFinite(requestedLimit) && requestedLimit > limit;
   let next: ListPagesPagination['next'];
   if (truncated && last) {
     next = opts.sort === 'updated_asc' && last.updated_at_iso
-      ? { sort: 'updated_asc', updated_after: last.updated_at_iso, updated_after_slug: last.slug }
+      ? { sort: 'updated_asc', updated_after: last.updated_at_iso, updated_after_slug: last.slug, updated_after_source_id: last.source_id }
       : { offset: (opts.offset ?? 0) + limit };
   }
   return {

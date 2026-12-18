@@ -41,7 +41,7 @@ import { unquoteAnyTranscriptText } from '../search/transcript-quote.ts';
 import { withIgnoredPrivacyLabelNotice } from '../search/ignored-privacy-labels.ts';
 import { withImplicitPlacement } from '../access/implicit-placement.ts';
 import { LIST_PAGES_DESCRIPTION, CAPTURE_DESCRIPTION } from '../operations-descriptions.ts';
-import { listPagesPagination, listingTruncatedNotice, unusedTypeNotice } from './list-pages-pagination.ts';
+import { listPagesPagination, listingTruncatedNotice, unusedTypeNotice, listPagesKeyset } from './list-pages-pagination.ts';
 import { OperationError, opError, type Operation, type OperationContext } from './contract.ts';
 import { invalidParam, readFix } from './op-fix.ts';
 import { WHERE_PARAM, whereOpParam } from './where-param.ts';
@@ -540,6 +540,9 @@ const list_pages: Operation = {
       type: 'string',
       description: "Last row's slug (with updated_after).",
     },
+    updated_after_source_id: {
+      type: 'string', description: "Last row's source_id (with updated_after_slug).", fullSurfaceOnly: true,
+    },
     sort: {
       type: 'string', description: 'Default updated_desc.',
       enum: [...LIST_PAGES_SORT_VALUES],
@@ -568,14 +571,7 @@ const list_pages: Operation = {
       ? (rawSort as ListPagesSort)
       : undefined;
     // The keyset is only coherent under updated_asc's (updated_at, slug) total order.
-    const updatedAfter = typeof p.updated_after === 'string' ? p.updated_after : undefined;
-    const updatedAfterSlug = typeof p.updated_after_slug === 'string' ? p.updated_after_slug : undefined;
-    if (updatedAfterSlug !== undefined && updatedAfter === undefined) {
-      throw invalidParam(ctx, 'list_pages', 'updated_after', "list_pages: updated_after_slug requires updated_after (the cursor row's updated_at_iso).", { def: list_pages.params.updated_after, example: '2026-08-11T00:00:00.000000Z' });
-    }
-    const updatedAfterKeyset = updatedAfter !== undefined && updatedAfterSlug !== undefined
-      ? { updatedAt: updatedAfter, slug: updatedAfterSlug }
-      : undefined;
+    const { updatedAfter, updatedAfterKeyset } = listPagesKeyset(ctx, p, list_pages.params);
     if (updatedAfterKeyset) sort = 'updated_asc';
     // v0.34.1 (#861 — P0 leak seal): thread the auth'd client's source scope
     // into the listPages filter so an OAuth client scoped to src-A cannot
@@ -666,7 +662,7 @@ const list_pages: Operation = {
         `[list_pages] output truncated at ${limit} rows (default 50). ` +
         `Pass an explicit limit, page through with ` +
         `updated_after=<last row's updated_at_iso> + ` +
-        `updated_after_slug=<last row's slug>, or narrow with type/tag.`,
+        `updated_after_slug=<last row's slug> (+ updated_after_source_id=<its source_id> over several sources), or narrow with type/tag.`,
       );
     }
     // MCP callers see neither that notice nor the clamp warning (server log):

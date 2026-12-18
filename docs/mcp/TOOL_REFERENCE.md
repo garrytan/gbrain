@@ -363,6 +363,7 @@ List pages with optional filters. For 'what's recent / what did I touch this wee
 | `offset` | number | starter (callable) | Skip first N rows (pagination). |
 | `updated_after` | string | starter | ISO date (YYYY-MM-DD) or full timestamp. Returns pages with updated_at > value. Bare (without updated_after_slug) this is LOSSY across rows sharing one timestamp — a bulk sync stamps one now() across a transaction; pair with updated_after_slug to page exactly. |
 | `updated_after_slug` | string | starter | Keyset cursor slug: pass the last row's slug together with updated_after set to that row's updated_at_iso (column precision — a millisecond-rounded value re-selects same-millisecond rows). Resumes strictly after (updated_at, slug) and forces sort=updated_asc. |
+| `updated_after_source_id` | string | full only | Last row's source_id (with updated_after_slug). |
 | `sort` | string (`updated_desc`, `updated_asc`, `created_desc`, `slug`) | starter | Sort order. Default updated_desc. Options: updated_desc, updated_asc, created_desc, slug. |
 | `include_deleted` | boolean | full only | Include soft-deleted pages (default: false). Used by restore workflows and operator diagnostics. Full surface only: a starter caller that passes it is refused (`param_not_on_surface`). |
 | `slug_prefix` | string | starter (callable) | Literal slug prefix, e.g. 'deals/'. |

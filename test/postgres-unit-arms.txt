@@ -453,6 +453,7 @@ test/engine-sql-facts-keyset.test.ts
 test/engine-swap-managed-storage.test.ts
 test/engine-swap-refresh-drain.test.ts
 test/enrich-owner-contact.test.ts
+test/entity-card-open-threads-ties.test.ts
 test/entity-company-auto-link.test.ts
 test/entity-dedupe-decisions.test.ts
 test/entity-dedupe-person-confirm.test.ts
@@ -472,6 +473,7 @@ test/extract-stale-frontmatter-loop-9295.test.ts
 test/extract-stale-managed-signal-gbra438.test.ts
 test/extract-timeline-from-meetings-managed.test.ts
 test/extraction-pending-privacy.test.ts
+test/extraction-pending-ties.test.ts
 test/extraction-watermark-atoms.test.ts
 test/facade-member-atomic.test.ts
 test/fact-embedding-oversized-7211.test.ts
@@ -594,6 +596,7 @@ test/ingest-capture-keeps-readers.test.ts
 test/ingest-log-validation-and-read-guard.test.ts
 test/ingest-pages-updated-validation.test.ts
 test/init-cold-home-embedding.test.ts
+test/jobs-list-ties.test.ts
 test/keyword-statement-timeout-knob-6495.test.ts
 test/keyword-timeout-negative-cache-6495.test.ts
 test/keyword-timeout-rerun-7082.test.ts
@@ -729,7 +732,9 @@ test/links-attendance-blocked.test.ts
 test/links-extraction-yield.test.ts
 test/links-resolution-connection-loss.test.ts
 test/list-jobs-row-bound.test.ts
+test/list-pages-created-desc-ties.test.ts
 test/list-pages-empty-type-notice-gbra449.test.ts
+test/list-pages-keyset-two-sources.test.ts
 test/loop-members-request-abort.test.ts
 test/lower-tier-label-hold.test.ts
 test/maintenance-idle-gbra438.test.ts
@@ -1086,6 +1091,7 @@ test/repair-visibility-propose-gst2670.test.ts
 test/repair4-scoped-status-trust.test.ts
 test/request-tools-combined-gbra449.test.ts
 test/requester-scope.test.ts
+test/resolve-slugs-ties.test.ts
 test/restated-private-cross-entity-2891.test.ts
 test/retired-fact-history-10055.test.ts
 test/retrieval-coverage-notices.test.ts
@@ -1246,6 +1252,7 @@ test/sync-waiver-budget.test.ts
 test/sync-waiver-run-imports.test.ts
 test/tags-versions-parity.test.ts
 test/take-resolution-survives-publish.test.ts
+test/takes-search-ties.test.ts
 test/takes-vector-lifecycle-5885.serial.test.ts
 test/terminal-failures-6650.test.ts
 test/terminal-failures-scale-11104.test.ts

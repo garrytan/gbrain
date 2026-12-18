@@ -92,7 +92,7 @@ export async function listExtractionPendingPages(raw: EngineRawRead, opts: { sou
        JOIN sources s ON s.id = p.source_id
        WHERE ${trustedSql(unverifiedExtractionFragment('p'))}
          ${trustedSql(buildVisibilityClause('p', 's'))}${privacy}${sourceScopeFragment('p.source_id', opts)}
-       ORDER BY p.created_at DESC
+       ORDER BY p.created_at DESC, p.id DESC
        LIMIT ${opts.limit} OFFSET ${opts.offset}`);
   return raw<ExtractionPendingRow>(text, params);
 }
