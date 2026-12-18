@@ -12,6 +12,55 @@ import type { SelectionSummary } from '../../core/minions/legacy-selection.ts';
 import { setCliExitVerdict } from '../../core/cli-force-exit.ts';
 import { parseNiceValue } from '../../core/minions/niceness.ts';
 import { defaultTimeoutMsFor, defaultLockDurationMsFor } from '../../core/minions/handler-timeouts.ts';
+import { parseJobId } from './job-id.ts';
+
+export { parseJobId };
+
+/** Maximum signed 32-bit timer delay in ms; larger values overflow setTimeout/setInterval to 1ms. */
+export const MAX_TIMER_MS = 2_147_483_647;
+
+/** Parse an unsigned whole-digit non-negative safe integer (rejects suffixes, decimals, signs, and whitespace). */
+export function parseStrictNonNegativeInt(raw: string | undefined): number | null {
+  if (typeof raw !== 'string' || !/^\d+$/.test(raw)) return null;
+  const n = Number(raw);
+  return Number.isSafeInteger(n) && n >= 0 ? n : null;
+}
+
+/** Parse an unsigned whole-digit positive safe integer >= 1 (rejects 0, suffixes, decimals, signs, and whitespace). */
+export function parseStrictPositiveInt(raw: string | undefined): number | null {
+  const n = parseStrictNonNegativeInt(raw);
+  return n !== null && n >= 1 ? n : null;
+}
+
+/**
+ * Require a single strict positive integer job ID at args[1] for
+ * `jobs delete|cancel|retry|get <id>`. Rejects missing IDs, prefix/UUID/comma/
+ * decimal/suffix inputs, and any extra arguments beyond allowed boolean flags.
+ */
+export function requireJobId(
+  args: string[],
+  subcommand: 'delete' | 'cancel' | 'retry' | 'get',
+  allowedBoolFlags: readonly string[] = ['--json'],
+): number {
+  const raw = args[1];
+  const usage = `Usage: gbrain jobs ${subcommand} <id>`;
+  if (raw === undefined || raw === '') {
+    console.error(`Error: job ID required. ${usage}`);
+    process.exit(1);
+  }
+  const id = parseJobId(raw);
+  if (id === null) {
+    console.error(`Error: "${raw}" is not a job ID (expected a positive integer). ${usage}`);
+    process.exit(1);
+  }
+  const allowed = new Set(allowedBoolFlags);
+  const extras = args.slice(2).filter(token => !allowed.has(token));
+  if (extras.length > 0) {
+    console.error(`Error: gbrain jobs ${subcommand} takes one job ID, got: ${args.slice(1).join(' ')}. ${usage}`);
+    process.exit(1);
+  }
+  return id;
+}
 
 /** What runJobs hands every subcommand. `engine` is `engineOrNull` narrowed; only the thin-client `list`/`get` and local `supervisor status` paths see null. */
 export interface JobsCommandContext {
@@ -37,10 +86,10 @@ export function hasFlag(args: string[], flag: string): boolean {
  *  Exported for unit tests; the CLI handler at `jobs submit` wraps this
  *  with process.exit(1) on throw so operators see 'must be positive integer'. */
 export function parseMaxWaitingFlag(args: string[]): number | undefined {
+  if (!args.includes('--max-waiting')) return undefined;
   const raw = parseFlag(args, '--max-waiting');
-  if (raw === undefined) return undefined;
-  const parsed = parseInt(raw, 10);
-  if (!Number.isFinite(parsed) || parsed < 1) {
+  const parsed = parseStrictPositiveInt(raw);
+  if (parsed === null) {
     throw new Error('--max-waiting must be a positive integer (will be clamped to [1, 100])');
   }
   return Math.max(1, Math.min(100, parsed));
@@ -50,14 +99,14 @@ export function parseMaxWaitingFlag(args: string[]): number | undefined {
  *  - undefined if the flag is absent (caller decides the default)
  *  - 0 if `--max-rss 0` (explicit disable)
  *  - the value if >= 256
- *  Errors and exits the process if the flag is non-numeric, negative, or
- *  positive but < 256 (likely a GB-vs-MB unit-confusion typo). */
+ *  Errors and exits the process if the flag is non-numeric, negative, has a
+ *  unit suffix (e.g. 512gb / 0gb), or is positive but < 256. */
 export function parseMaxRssFlag(args: string[]): number | undefined {
+  if (!args.includes('--max-rss')) return undefined;
   const raw = parseFlag(args, '--max-rss');
-  if (raw === undefined) return undefined;
-  const parsed = parseInt(raw, 10);
-  if (!Number.isFinite(parsed) || parsed < 0) {
-    console.error(`Error: --max-rss must be a non-negative integer (MB), got "${raw}"`);
+  const parsed = parseStrictNonNegativeInt(raw);
+  if (parsed === null) {
+    console.error(`Error: --max-rss must be a non-negative integer (MB), got "${raw ?? ''}"`);
     process.exit(1);
   }
   if (parsed === 0) return 0;
@@ -89,17 +138,16 @@ export function parseNiceFlag(args: string[], env: NodeJS.ProcessEnv = process.e
 }
 
 export function resolveWorkerConcurrency(args: string[], env: NodeJS.ProcessEnv = process.env): number {
-  const raw = parseFlag(args, '--concurrency') ?? env.GBRAIN_WORKER_CONCURRENCY ?? '1';
-  const parsed = parseInt(raw, 10);
-  // Without validation, NaN / 0 / negative values flow through to the worker
-  // loop where `inFlight.size < concurrency` is always false → the worker
-  // claims zero jobs and the queue silently wedges. One typo in a systemd
-  // unit reproduces the original production incident. Clamp to ≥1 and surface
-  // the misconfig loudly so operators see it at worker startup.
-  if (!Number.isFinite(parsed) || parsed < 1) {
-    const source = parseFlag(args, '--concurrency') !== undefined
-      ? '--concurrency flag'
-      : 'GBRAIN_WORKER_CONCURRENCY env';
+  const hasFlagArg = args.includes('--concurrency');
+  const flagVal = parseFlag(args, '--concurrency');
+  const raw = hasFlagArg ? (flagVal ?? '') : (env.GBRAIN_WORKER_CONCURRENCY ?? '1');
+  const parsed = parseStrictPositiveInt(raw);
+  // Without validation, NaN / 0 / negative / suffixed values flow through to
+  // the worker loop where `inFlight.size < concurrency` is always false → the
+  // worker claims zero jobs and the queue silently wedges. Clamp to ≥1 and
+  // surface the misconfig loudly so operators see it at worker startup.
+  if (parsed === null) {
+    const source = hasFlagArg ? '--concurrency flag' : 'GBRAIN_WORKER_CONCURRENCY env';
     process.stderr.write(
       `[gbrain jobs] invalid concurrency from ${source} (${JSON.stringify(raw)}); ` +
       `falling back to 1. Set a positive integer.\n`
