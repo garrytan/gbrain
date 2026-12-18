@@ -880,7 +880,7 @@ src/core/persistence/page-append.ts	execute_raw	3
 src/core/persistence/page-batch.ts	execute_raw	2
 src/core/persistence/page-mutations.ts	execute_raw	4
 src/core/persistence/page-prepare.ts	execute_raw	11
-src/core/persistence/page-purge.ts	execute_raw	31	+1 #12022: clear request-scoped needs_rederive marks for facts in unpurgePage alongside fact_purges
+src/core/persistence/page-purge.ts	execute_raw	33	+1 #12022: clear request-scoped needs_rederive marks for facts in unpurgePage alongside fact_purges; +2: the retention purge's attachment cleanup beside sweepPurgedPage's files sweep (backendBlobsOfPage reads a page's backend-lane files rows before its purge; deleteFilesOfPurgedPages deletes the files rows of pages a classic purge deleted outright)
 src/core/persistence/page-upload.ts	execute_raw	16
 src/core/persistence/page-visibility.ts	execute_raw	10
 src/core/persistence/parked-groups.ts	execute_raw	1

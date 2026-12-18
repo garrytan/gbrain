@@ -33,6 +33,7 @@
  */
 
 import type { BrainEngine } from '../engine.ts';
+import { relationExists } from './rebuildable-cache.ts';
 import type { OperationContext } from '../ops/contract.ts';
 import { opError, type OperationError } from '../ops/contract.ts';
 import { readFix } from '../ops/op-fix.ts';
@@ -685,6 +686,62 @@ export async function purgePageInTransaction(tx: BrainEngine, row: WriteRequest,
 }
 
 /**
+ * A files row whose storage_path is a key in the storage backend: its metadata names a backend lane (#4910). A git-lane
+ * row (upload-raw's small files) or an image import names a file in the brain repo; the same path in the bucket may be
+ * that file's copy from `gbrain files mirror` (the only copy once `files redirect` ran), so a retention purge never
+ * deletes it. Rows from before the lane was stamped carry no lane and are left as well.
+ */
+const BACKEND_LANE_SQL = `jsonb_typeof(f.metadata) = 'object' AND COALESCE(f.metadata->>'storage', 'git') <> 'git'`;
+
+/** The backend-lane storage paths among the files rows a page purge of (sourceId, slug, pageId) removes (the predicate
+ * of sweepPurgedPage). Read before the purge, which deletes the rows. */
+export async function backendBlobsOfPage(engine: Pick<BrainEngine, 'executeRaw'>, sourceId: string, slug: string, pageId: number): Promise<Set<string>> {
+  if (!await relationExists(engine, 'files')) return new Set();
+  const rows = await engine.executeRaw<{ storage_path: string }>(`SELECT f.storage_path FROM files f
+    WHERE (f.page_id = $1 OR (f.page_id IS NULL AND f.page_slug = $2 AND (f.source_id = $3 OR f.source_id IS NULL))) AND ${BACKEND_LANE_SQL}`,
+    [pageId, slug, sourceId]);
+  return new Set(rows.map(r => r.storage_path));
+}
+
+/**
+ * The files rows of pages a retention purge deleted outright (purgeDeletedPages, a recorded tombstone's expiry): a row
+ * bound to such a page lost its page_id with it (ON DELETE SET NULL) and still names its slug. Deleted with the
+ * unbound-row test sweepPurgedPage applies; returns the backend-lane storage paths, for deletePurgedPageBlobs after commit.
+ */
+export async function deleteFilesOfPurgedPages(tx: Pick<BrainEngine, 'executeRaw'>, pages: ReadonlyArray<{ source_id: string; slug: string }>): Promise<string[]> {
+  if (!pages.length || !await relationExists(tx, 'files')) return [];
+  const rows = await tx.executeRaw<{ storage_path: string; backend: boolean }>(`DELETE FROM files f USING unnest($1::text[], $2::text[]) AS d(source_id, slug)
+    WHERE f.page_id IS NULL AND f.page_slug = d.slug AND (f.source_id = d.source_id OR f.source_id IS NULL)
+    RETURNING f.storage_path, (${BACKEND_LANE_SQL}) AS backend`,
+    [pages.map(p => p.source_id), pages.map(p => p.slug)]);
+  return rows.filter(r => r.backend && r.storage_path).map(r => r.storage_path);
+}
+
+/**
+ * After commit: delete the stored blobs of a page purge (`purge.blobs`, the storage paths of the files rows it removed).
+ * Returns the paths it could not delete. Every caller of a page purge runs it: delete_page through finishPagePurge, and
+ * the retention purge (purge-deleted.ts), whose rows are gone once the purge commits.
+ */
+export async function deletePurgedPageBlobs(ctx: Pick<OperationContext, 'engine' | 'config'>, blobs: readonly string[]): Promise<string[]> {
+  const remaining: string[] = [];
+  if (!blobs.length) return remaining;
+  try {
+    const { createStorage, settingsStorage } = await import('../storage.ts');
+    const embedded = isEmbeddedEngine(ctx.engine);
+    const storage = embedded ? await settingsStorage(ctx.engine)
+      : await createStorage((ctx.config as { storage?: unknown } | undefined)?.storage as never);
+    if (!storage) throw new Error('This engine was opened with no settings.storage.');
+    for (const path of blobs) {
+      try {
+        if (embedded && !(await storage.exists(path))) { remaining.push(path); continue; }
+        await storage.delete(path);
+      } catch { remaining.push(path); }
+    }
+  } catch { remaining.push(...blobs); }
+  return remaining;
+}
+
+/**
  * After commit: delete the purged page's stored blobs (any that remain are listed by storage path), then build the
  * store-by-store receipt the fact purge returns: residuals first, every swept inventory store with a status.
  */
@@ -695,22 +752,7 @@ export async function finishPagePurge(ctx: Pick<OperationContext, 'engine' | 'co
   const finished = purgeReceipts.get(key);
   if (finished) return { ...result, ...finished };
   const purge = (result.purge ?? {}) as { blobs?: string[]; removed?: Record<string, number> };
-  const remaining: string[] = [];
-  if (purge.blobs?.length) {
-    try {
-      const { createStorage, settingsStorage } = await import('../storage.ts');
-      const embedded = isEmbeddedEngine(ctx.engine);
-      const storage = embedded ? await settingsStorage(ctx.engine)
-        : await createStorage((ctx.config as { storage?: unknown } | undefined)?.storage as never);
-      if (!storage) throw new Error('This engine was opened with no settings.storage.');
-      for (const path of purge.blobs) {
-        try {
-          if (embedded && !(await storage.exists(path))) { remaining.push(path); continue; }
-          await storage.delete(path);
-        } catch { remaining.push(path); }
-      }
-    } catch { remaining.push(...purge.blobs); }
-  }
+  const remaining = await deletePurgedPageBlobs(ctx, purge.blobs ?? []);
   const { verifyPagePurge } = await import('../facts/purge-verify.ts');
   const receipt = await verifyPagePurge(ctx.engine, { sourceId, slug, requestId: String(result.request_id), removed: purge.removed ?? {},
     blobsRemaining: remaining, context: purgeContext.get(key) ?? null });
