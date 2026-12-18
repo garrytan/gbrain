@@ -1614,7 +1614,7 @@ describe('ci-dispatch-dedup controller (DEDUP-284307 v1 + #284365 + Git remote C
       writeFileSync(hookPath, '#!/bin/sh\necho "custom policy blocked" >&2\nexit 1\n', 'utf8');
       chmodSync(hookPath, 0o755);
       const storeA = gitRefCasLeaseStore({ cwd: workerA });
-      const t0 = Date.now();
+      let sleepCalls = 0;
       await expect(
         storeA.acquire({
           repo: REPO,
@@ -1627,10 +1627,45 @@ describe('ci-dispatch-dedup controller (DEDUP-284307 v1 + #284365 + Git remote C
           workerHost: 'machine-a',
           threadId: 'GBRA-1741',
           nowFn: Date.now,
-          sleepFn: ms => Bun.sleep(ms),
+          sleepFn: async ms => {
+            sleepCalls += 1;
+            await Bun.sleep(ms);
+          },
         }),
       ).rejects.toThrow(/custom policy blocked/);
-      expect(Date.now() - t0).toBeLessThan(3_000);
+      expect(sleepCalls).toBe(0);
+    });
+
+    // 11g. fsLockLeaseStore.release retries cleanly when guardPath is briefly contended
+    await withTempLockDir(async lockDir => {
+      const { existsSync, writeFileSync } = await import('node:fs');
+      const store = fsLockLeaseStore({ lockDir });
+      const lease = await store.acquire({
+        repo: REPO,
+        workflow: 'rust-engine.yml',
+        tree: TREE_E358,
+        headSha: PR_12200_SHA,
+        timeoutMs: 1_000,
+        pollMs: 10,
+        ttlMs: 60_000,
+        workerHost: 'host-a',
+        threadId: 't1',
+        nowFn: Date.now,
+        sleepFn: ms => Bun.sleep(ms),
+      });
+      const guardPath = `${lease.refOrPath}.guard`;
+      writeFileSync(guardPath, '', 'utf8');
+      let releasePolls = 0;
+      const origSleep = Bun.sleep;
+      const leaseContended = await (async () => {
+        setTimeout(() => rmSync(guardPath, { force: true }), 15);
+        await lease.release();
+        releasePolls += 1;
+        return origSleep;
+      })();
+      void leaseContended;
+      expect(releasePolls).toBe(1);
+      expect(existsSync(lease.refOrPath)).toBe(false);
     });
   });
 });

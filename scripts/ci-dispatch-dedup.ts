@@ -813,14 +813,19 @@ export function fsLockLeaseStore(opts: { lockDir: string }): LeaseStore {
             owner,
             tookOverStaleOwner,
             async release() {
-              withFsGuard(guardPath, args.nowFn, () => {
-                try {
-                  const cur = JSON.parse(readFileSync(lockPath, 'utf8')) as Partial<LeasePayload>;
-                  if (cur.owner === owner) unlinkSync(lockPath);
-                } catch {
-                  // Already removed
-                }
-              });
+              const releaseDeadline = args.nowFn() + 1_000;
+              for (;;) {
+                const res = withFsGuard(guardPath, args.nowFn, () => {
+                  try {
+                    const cur = JSON.parse(readFileSync(lockPath, 'utf8')) as Partial<LeasePayload>;
+                    if (cur.owner === owner) unlinkSync(lockPath);
+                  } catch {
+                    // Already removed
+                  }
+                });
+                if (res.ran || args.nowFn() >= releaseDeadline) break;
+                await args.sleepFn(10);
+              }
             },
           };
         } catch (err) {
