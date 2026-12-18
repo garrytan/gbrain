@@ -942,4 +942,416 @@ describe('ci-dispatch-dedup controller (DEDUP-284307 v1 + #284365 + Git remote C
       expect(parsed.actual_compute_avoided.sum_job_runner_seconds).toBe(0);
     });
   });
+
+  test('8. Phase 3 N-way join fallback prevents thundering-herd cancellation cascade: two joiners on a cancelled run dispatch ONLY ONE replacement and the second re-joins it', async () => {
+    await withBareRemoteTwoWorkers(async ({ workerA, workerB }) => {
+      const RUN_INITIAL_CANCEL = 99_000_000_030;
+      const RUN_RECOVERY = 99_000_000_031;
+      const state: FakeState = {
+        refs: { master: MASTER_SHA, [PR_12200_BRANCH]: PR_12200_SHA },
+        commits: {
+          [MASTER_SHA]: { tree: '0cb6ac19ce653aa216aa8cebc0ea89d336225d4f', parents: [] },
+          [SHADOW_SHA_E358]: { tree: TREE_E358, parents: [] },
+          [PR_12200_SHA]: { tree: TREE_E358, parents: [MASTER_SHA] },
+        },
+        runsByWorkflow: {
+          'rust-engine.yml': [
+            {
+              id: RUN_INITIAL_CANCEL,
+              run_attempt: 1,
+              path: '.github/workflows/rust-engine.yml',
+              event: 'workflow_dispatch',
+              status: 'in_progress',
+              conclusion: null,
+              head_sha: SHADOW_SHA_E358,
+              head_branch: 'gbrain-train/d3-12140-12200-e3587703',
+              head_commit: { tree_id: TREE_E358 },
+              head_repository: { full_name: REPO },
+              created_at: '2026-12-17T22:40:00Z',
+              updated_at: '2026-12-17T22:40:05Z',
+            },
+          ],
+        },
+        jobsByRun: {},
+        artifactsByRun: {},
+        dispatches: [],
+        async onDispatch(_wf, ref) {
+          state.runsByWorkflow['rust-engine.yml']!.unshift({
+            id: RUN_RECOVERY,
+            run_attempt: 1,
+            path: '.github/workflows/rust-engine.yml',
+            event: 'workflow_dispatch',
+            status: 'in_progress',
+            conclusion: null,
+            head_sha: state.refs[ref]!,
+            head_branch: ref,
+            head_commit: { tree_id: TREE_E358 },
+            head_repository: { full_name: REPO },
+            created_at: '2026-12-17T22:42:00Z',
+            updated_at: '2026-12-17T22:42:05Z',
+          });
+        },
+      };
+
+      // Ensure BOTH workers observe RUN_INITIAL_CANCEL in_progress and enter Phase 2 before it cancels
+      let seenInitialJobs = 0;
+      let recoveryPolls = 0;
+      const baseDeps = makeDeps(state);
+      const deps: DedupDeps = {
+        ...baseDeps,
+        async jobs(runId, attempt) {
+          if (runId === RUN_INITIAL_CANCEL) seenInitialJobs += 1;
+          return baseDeps.jobs(runId, attempt);
+        },
+      };
+      state.onRunById = async runId => {
+        if (runId === RUN_INITIAL_CANCEL) {
+          if (seenInitialJobs < 2) return;
+          const r = state.runsByWorkflow['rust-engine.yml']!.find(x => x.id === RUN_INITIAL_CANCEL)!;
+          r.status = 'completed';
+          r.conclusion = 'cancelled';
+        } else if (runId === RUN_RECOVERY) {
+          recoveryPolls += 1;
+          if (recoveryPolls >= 2) {
+            const r = state.runsByWorkflow['rust-engine.yml']!.find(x => x.id === RUN_RECOVERY)!;
+            r.status = 'completed';
+            r.conclusion = 'success';
+            r.updated_at = '2026-12-17T22:47:30Z';
+            state.jobsByRun[`${RUN_RECOVERY}:1`] = makeRustEngineJobs('2026-12-17T22:15:51Z');
+            state.artifactsByRun[`${RUN_RECOVERY}:rust-engine-tree`] = {
+              value: makeRustTreeArtifact(RUN_RECOVERY, PR_12200_SHA, TREE_E358),
+            };
+          }
+        }
+      };
+
+      const [rA, rB] = await Promise.all([
+        decideAndDispatch(deps, {
+          repo: REPO,
+          workflow: 'rust-engine.yml',
+          ref: PR_12200_BRANCH,
+          expectedSha: PR_12200_SHA,
+          expectedBase: MASTER_SHA,
+          mode: 'execute',
+          leaseStore: gitRefCasLeaseStore({ cwd: workerA }),
+          lockPollMs: 20,
+          joinPollMs: 15,
+          joinTimeoutMs: 5_000,
+          dispatchVisibilityWaitMs: 500,
+          dispatchVisibilityPollMs: 20,
+          nowMs: Date.parse('2026-12-17T22:47:35Z'),
+        }),
+        decideAndDispatch(deps, {
+          repo: REPO,
+          workflow: 'rust-engine.yml',
+          ref: PR_12200_BRANCH,
+          expectedSha: PR_12200_SHA,
+          expectedBase: MASTER_SHA,
+          mode: 'execute',
+          leaseStore: gitRefCasLeaseStore({ cwd: workerB }),
+          lockPollMs: 20,
+          joinPollMs: 15,
+          joinTimeoutMs: 5_000,
+          dispatchVisibilityWaitMs: 500,
+          dispatchVisibilityPollMs: 20,
+          nowMs: Date.parse('2026-12-17T22:47:35Z'),
+        }),
+      ]);
+
+      expect(state.dispatches).toHaveLength(1);
+      const [fallbackRunner, siblingRejoiner] = rA.dispatched ? [rA, rB] : [rB, rA];
+      expect(fallbackRunner.decision).toBe('rerun');
+      expect(fallbackRunner.coordination_outcome).toBe('joined_then_rerun');
+      expect(fallbackRunner.actual_compute_avoided.jobs).toBe(0);
+      expect(fallbackRunner.actual_compute_avoided.sum_job_runner_seconds).toBe(0);
+      expect(siblingRejoiner.decision).toBe('join');
+      expect(siblingRejoiner.joined_run_id).toBe(RUN_RECOVERY);
+      expect(siblingRejoiner.dispatched).toBe(false);
+    });
+  });
+
+  test('9. Security & fail-closed hardening: kill switch bypasses broken lease, commit() 404 veto retained / 5xx rethrown, empty CLI --expected-sha fails exit 2, cancelled PR run cannot mask prior PR failure, corrupt Git lease recovers via %ct, remote/prefix injection rejected, requiresExactHeadOnPr + diagnostic race-hunt + join timeout', async () => {
+    let leaseCalls = 0;
+    const brokenLease = {
+      backend: 'git-ref-cas' as const,
+      async acquire(): Promise<never> {
+        leaseCalls += 1;
+        throw new Error('remote git down');
+      },
+    };
+    const stateKill = makePositiveRustState();
+    const rKill = await decideAndDispatch(makeDeps(stateKill), {
+      repo: REPO,
+      workflow: 'rust-engine.yml',
+      ref: PR_12200_BRANCH,
+      expectedSha: PR_12200_SHA,
+      expectedBase: MASTER_SHA,
+      mode: 'execute',
+      dedupDisabled: true,
+      leaseStore: brokenLease,
+      nowMs: Date.parse('2026-12-17T22:47:35Z'),
+    });
+    expect(leaseCalls).toBe(0);
+    expect(rKill.decision).toBe('rerun');
+    expect(rKill.invalidation_reason).toBe('kill_switch_disabled');
+    expect(rKill.dispatched).toBe(true);
+
+    const emptyPin = Bun.spawnSync(
+      ['bun', 'scripts/ci-dispatch-dedup.ts', '--workflow', 'rust-engine.yml', '--ref', PR_12200_BRANCH, '--expected-sha', '', '--shadow'],
+      { cwd: join(import.meta.dir, '../..'), stdout: 'pipe', stderr: 'pipe' },
+    );
+    expect(emptyPin.exitCode).toBe(2);
+    expect(emptyPin.stderr.toString()).toContain('invalid --expected-sha');
+
+    expect(() => gitRefCasLeaseStore({ remote: '--upload-pack=sh' })).toThrow(/invalid lock remote/);
+    expect(() => gitRefCasLeaseStore({ refPrefix: 'refs/heads' })).toThrow(/invalid lock ref prefix/);
+    expect(() => gitRefCasLeaseStore({ refPrefix: 'refs/gbrain-dedup/../heads' })).toThrow(/invalid lock ref prefix/);
+
+    await withTempLockDir(async lockDir => {
+      const store = fsLockLeaseStore({ lockDir });
+
+      const statePrunedVeto = makePositiveRustState();
+      const PRUNED_SHA = 'cccccccccccccccccccccccccccccccccccccccc';
+      statePrunedVeto.runsByWorkflow['rust-engine.yml']!.unshift({
+        id: 99_000_000_040,
+        run_attempt: 1,
+        path: '.github/workflows/rust-engine.yml',
+        event: 'workflow_dispatch',
+        status: 'completed',
+        conclusion: 'failure',
+        head_sha: PRUNED_SHA,
+        head_branch: 'gbrain-train/pruned',
+        head_commit: { tree_id: TREE_E358 },
+        head_repository: { full_name: REPO },
+        created_at: '2026-12-17T22:35:00Z',
+        updated_at: '2026-12-17T22:39:00Z',
+      });
+      const rPruned = await decideAndDispatch(makeDeps(statePrunedVeto), {
+        repo: REPO,
+        workflow: 'rust-engine.yml',
+        ref: PR_12200_BRANCH,
+        expectedSha: PR_12200_SHA,
+        expectedBase: MASTER_SHA,
+        mode: 'execute',
+        leaseStore: store,
+        dispatchVisibilityWaitMs: 0,
+        nowMs: Date.parse('2026-12-17T22:47:35Z'),
+      });
+      expect(rPruned.decision).toBe('rerun');
+      expect(rPruned.invalidation_reason).toBe('failed_aggregate');
+
+      const state500 = makePositiveRustState();
+      const deps500 = makeDeps(state500);
+      const origCommit = deps500.commit;
+      deps500.commit = async sha => {
+        if (sha === SHADOW_SHA_E358) throw Object.assign(new Error('503 Service Unavailable'), { status: 503 });
+        return origCommit(sha);
+      };
+      await expect(
+        decideAndDispatch(deps500, {
+          repo: REPO,
+          workflow: 'rust-engine.yml',
+          ref: PR_12200_BRANCH,
+          expectedSha: PR_12200_SHA,
+          expectedBase: MASTER_SHA,
+          mode: 'execute',
+          leaseStore: store,
+          dispatchVisibilityWaitMs: 0,
+          nowMs: Date.parse('2026-12-17T22:47:35Z'),
+        }),
+      ).rejects.toThrow(/503/);
+
+      const stateCancelPr = makePositiveRustState();
+      stateCancelPr.runsByWorkflow['rust-engine.yml']!.unshift(
+        {
+          id: 99_000_000_042,
+          run_attempt: 1,
+          path: '.github/workflows/rust-engine.yml',
+          event: 'pull_request',
+          status: 'completed',
+          conclusion: 'cancelled',
+          head_sha: PR_12200_SHA,
+          head_branch: PR_12200_BRANCH,
+          head_commit: { tree_id: TREE_E358 },
+          head_repository: { full_name: REPO },
+          created_at: '2026-12-17T22:40:00Z',
+          updated_at: '2026-12-17T22:41:00Z',
+        },
+        {
+          id: 99_000_000_041,
+          run_attempt: 1,
+          path: '.github/workflows/rust-engine.yml',
+          event: 'pull_request',
+          status: 'completed',
+          conclusion: 'failure',
+          head_sha: PR_12200_SHA,
+          head_branch: PR_12200_BRANCH,
+          head_commit: { tree_id: TREE_E358 },
+          head_repository: { full_name: REPO },
+          created_at: '2026-12-17T22:35:00Z',
+          updated_at: '2026-12-17T22:38:00Z',
+        },
+      );
+      const rCancelPr = await decideAndDispatch(makeDeps(stateCancelPr), {
+        repo: REPO,
+        workflow: 'rust-engine.yml',
+        ref: PR_12200_BRANCH,
+        expectedSha: PR_12200_SHA,
+        expectedBase: MASTER_SHA,
+        mode: 'execute',
+        leaseStore: store,
+        dispatchVisibilityWaitMs: 0,
+        nowMs: Date.parse('2026-12-17T22:47:35Z'),
+      });
+      expect(rCancelPr.decision).toBe('rerun');
+      expect(rCancelPr.invalidation_reason).toBe('target_head_pr_failed');
+
+      const stateExactPr: FakeState = {
+        refs: { master: MASTER_SHA, [PR_OREGON_BRANCH]: PR_OREGON_SHA },
+        commits: {
+          [MASTER_SHA]: { tree: '0cb6ac19ce653aa216aa8cebc0ea89d336225d4f', parents: [] },
+          [SHADOW_SHA_F496]: { tree: TREE_F496, parents: [] },
+          [PR_OREGON_SHA]: { tree: TREE_F496, parents: [MASTER_SHA] },
+        },
+        runsByWorkflow: {
+          'test.yml': [
+            {
+              id: RUN_TEST_SHADOW,
+              run_attempt: 1,
+              path: '.github/workflows/test.yml',
+              event: 'workflow_dispatch',
+              status: 'completed',
+              conclusion: 'success',
+              head_sha: SHADOW_SHA_F496,
+              head_branch: 'gbrain-train/d3-12132-12140-f496f98c',
+              head_commit: { tree_id: TREE_F496 },
+              head_repository: { full_name: REPO },
+              created_at: '2026-12-17T16:06:07Z',
+              updated_at: '2026-12-17T16:20:42Z',
+            },
+          ],
+        },
+        jobsByRun: { [`${RUN_TEST_SHADOW}:1`]: makeTestFullJobs('2026-12-17T16:06:26Z', false) },
+        artifactsByRun: { [`${RUN_TEST_SHADOW}:full-suite-tree`]: { value: makeTestTreeArtifact(RUN_TEST_SHADOW, SHADOW_SHA_F496, TREE_F496) } },
+        dispatches: [],
+      };
+      const rExactPr = await decideAndDispatch(makeDeps(stateExactPr), {
+        repo: REPO,
+        workflow: 'test.yml',
+        ref: PR_OREGON_BRANCH,
+        expectedSha: PR_OREGON_SHA,
+        expectedBase: MASTER_SHA,
+        mode: 'execute',
+        leaseStore: store,
+        dispatchVisibilityWaitMs: 0,
+        nowMs: Date.parse('2026-12-17T16:29:00Z'),
+      });
+      expect(rExactPr.decision).toBe('rerun');
+      expect(rExactPr.invalidation_reason).toBe('exact_head_obligation_required');
+      expect(rExactPr.dispatched).toBe(true);
+
+      const RUN_DIAG = 99_000_000_045;
+      const stateDiag = makePositiveRustState();
+      stateDiag.runsByWorkflow['test.yml'] = [
+        {
+          id: RUN_DIAG,
+          run_attempt: 1,
+          path: '.github/workflows/test.yml',
+          event: 'workflow_dispatch',
+          status: 'in_progress',
+          conclusion: null,
+          head_sha: PR_12200_SHA,
+          head_branch: PR_12200_BRANCH,
+          head_commit: { tree_id: TREE_E358 },
+          head_repository: { full_name: REPO },
+          created_at: '2026-12-17T22:40:00Z',
+          updated_at: '2026-12-17T22:41:00Z',
+        },
+      ];
+      stateDiag.jobsByRun[`${RUN_DIAG}:1`] = [{ name: 'race-hunt / Stress plan', status: 'in_progress', conclusion: null }];
+      const rDiag = await decideAndDispatch(makeDeps(stateDiag), {
+        repo: REPO,
+        workflow: 'test.yml',
+        ref: PR_12200_BRANCH,
+        expectedSha: PR_12200_SHA,
+        expectedBase: MASTER_SHA,
+        mode: 'execute',
+        leaseStore: store,
+        dispatchVisibilityWaitMs: 0,
+        nowMs: Date.parse('2026-12-17T22:47:35Z'),
+      });
+      expect(rDiag.decision).toBe('rerun');
+      expect(rDiag.invalidation_reason).toBe('changed_inputs');
+
+      const stateTimeout = makePositiveRustState();
+      stateTimeout.runsByWorkflow['rust-engine.yml'] = [
+        {
+          id: 99_000_000_046,
+          run_attempt: 1,
+          path: '.github/workflows/rust-engine.yml',
+          event: 'workflow_dispatch',
+          status: 'in_progress',
+          conclusion: null,
+          head_sha: SHADOW_SHA_E358,
+          head_branch: 'gbrain-train/d3-12140-12200-e3587703',
+          head_commit: { tree_id: TREE_E358 },
+          head_repository: { full_name: REPO },
+          created_at: '2026-12-17T22:40:00Z',
+          updated_at: '2026-12-17T22:40:05Z',
+        },
+      ];
+      const rTimeout = await decideAndDispatch(makeDeps(stateTimeout), {
+        repo: REPO,
+        workflow: 'rust-engine.yml',
+        ref: PR_12200_BRANCH,
+        expectedSha: PR_12200_SHA,
+        expectedBase: MASTER_SHA,
+        mode: 'execute',
+        leaseStore: store,
+        joinTimeoutMs: 0,
+        joinPollMs: 5,
+        dispatchVisibilityWaitMs: 0,
+        nowMs: Date.parse('2026-12-17T22:47:35Z'),
+      });
+      expect(rTimeout.decision).toBe('rerun');
+      expect(rTimeout.coordination_outcome).toBe('joined_then_rerun');
+      expect(rTimeout.invalidation_reason).toBe('join_wait_timeout');
+      expect(rTimeout.actual_compute_avoided.jobs).toBe(0);
+      expect(rTimeout.actual_compute_avoided.sum_job_runner_seconds).toBe(0);
+
+      await expect(
+        decideAndDispatch(makeDeps(makePositiveRustState()), {
+          repo: REPO,
+          workflow: 'rust-engine.yml',
+          ref: PR_12200_BRANCH,
+          mode: 'execute',
+          asOfMs: Date.parse('2026-12-17T22:47:35Z'),
+          leaseStore: store,
+        }),
+      ).rejects.toThrow(/strictly forbidden/);
+    });
+
+    await withBareRemoteTwoWorkers(async ({ workerA, workerB }) => {
+      const ref = leaseRefFor('rust-engine.yml', TREE_E358);
+      const corruptOid = gitIn(workerA, 'commit-tree', '4b825dc642cb6eb9a060e54bf8d69288fbee4904', '-m', 'NOT-VALID-JSON');
+      gitIn(workerA, 'push', 'origin', `${corruptOid}:${ref}`);
+      const storeB = gitRefCasLeaseStore({ cwd: workerB });
+      const futureClock = () => Date.now() + 600_000;
+      const lease = await storeB.acquire({
+        repo: REPO,
+        workflow: 'rust-engine.yml',
+        tree: TREE_E358,
+        headSha: PR_12200_SHA,
+        timeoutMs: 2_000,
+        pollMs: 20,
+        ttlMs: 1_000,
+        workerHost: 'machine-b',
+        threadId: 'GBRA-1741',
+        nowFn: futureClock,
+        sleepFn: ms => Bun.sleep(ms),
+      });
+      expect(lease.tookOverStaleOwner).toBe(true);
+      await lease.release();
+    });
+  });
 });

@@ -8,7 +8,8 @@
  * revalidation): exact repo, exact workflow, workflow_dispatch origin ONLY,
  * exact git tree, default inputs, full required job matrix, toolchain/OS parity,
  * verified tree.json artifact, aggregate success, freshness window <= 24h, zero
- * newer failed/cancelled vetoes, and revalidated live head/base.
+ * newer failed/cancelled vetoes (including failed push/PR runs on identical tree),
+ * and revalidated live head/base.
  *
  * Authoritative cross-machine coordination:
  *   Default in --execute mode is Git remote atomic ref CAS
@@ -23,11 +24,13 @@
  *   - Unsuccessful join -> fresh rerun records actual_compute_avoided.jobs = 0
  *     and sum_job_runner_seconds = 0 (zero avoided-compute credit).
  *   - Original shadow execution is NEVER counted as avoided compute.
+ *   - source_run_wall_clock_seconds_proxy is explicitly labeled as a proxy only.
  *
  * NEVER substitutes for mandatory exact-head GitHub ruleset checks
  * (rust-addon-required, Rust master preserved (base), pull_request cheap-tier
  * or stress-changed-tests) or PR exact-head full-suite/e2e-full-suite runs.
- * Fresh rerun on ANY doubt. Instant kill switch: GBRAIN_DISPATCH_DEDUP=0.
+ * Fresh rerun on ANY doubt. Instant kill switch: GBRAIN_DISPATCH_DEDUP=0
+ * (bypasses lease backend completely while preserving live head/base validation).
  *
  * Usage:
  *   bun scripts/ci-dispatch-dedup.ts --workflow rust-engine.yml --ref <branch> \
@@ -36,7 +39,7 @@
  *     [--lock-remote origin] [--join-timeout-seconds 1800] [--shadow | --execute]
  */
 import { createHash, randomUUID } from 'node:crypto';
-import { closeSync, constants, mkdirSync, openSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
+import { closeSync, constants, mkdirSync, openSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { hostname as osHostname, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { attemptJobs } from './ci-reuse.ts';
@@ -48,15 +51,20 @@ export const DEFAULT_FRESHNESS_HOURS = 24;
 export const MAX_FRESHNESS_HOURS = 24;
 export const DEFAULT_LEASE_REF_PREFIX = 'refs/gbrain-dedup-leases';
 const EMPTY_TREE_OID = '4b825dc642cb6eb9a060e54bf8d69288fbee4904';
-const DEFAULT_LOCK_TIMEOUT_MS = 30_000;
-const DEFAULT_LOCK_POLL_MS = 150;
 const DEFAULT_LOCK_TTL_MS = 120_000;
+const DEFAULT_LOCK_TIMEOUT_MS = 150_000;
+const DEFAULT_LOCK_POLL_MS = 150;
+const DEFAULT_GIT_CMD_TIMEOUT_MS = 15_000;
 const DEFAULT_JOIN_TIMEOUT_MS = 30 * 60_000;
 const DEFAULT_JOIN_POLL_MS = 15_000;
-const DEFAULT_DISPATCH_VISIBILITY_WAIT_MS = 5_000;
+const DEFAULT_DISPATCH_VISIBILITY_WAIT_MS = 15_000;
 const DEFAULT_DISPATCH_VISIBILITY_POLL_MS = 500;
+const MAX_PHASE3_REJOINS = 1;
 const MAX_CANDIDATES_TO_INSPECT = 60;
 const SHA_RE = /^[0-9a-f]{40}$/;
+const REMOTE_NAME_RE = /^[A-Za-z0-9._-]+$/;
+const REF_PREFIX_RE = /^refs\/[A-Za-z0-9._/-]+$/;
+const FORBIDDEN_REF_PREFIXES = ['refs/heads', 'refs/tags', 'refs/remotes'] as const;
 
 /** Workflows governed by mandatory exact-head GitHub rulesets or pull_request gates: NEVER deduped or suppressed. */
 export const EXACT_HEAD_PROTECTED_WORKFLOWS = [
@@ -81,7 +89,8 @@ export interface DedupProfile {
   readonly allowedEvents: readonly string[];
   readonly requiredOs: readonly string[];
   readonly requiredJobs: readonly string[];
-  readonly diagnosticJobs: readonly string[];
+  readonly diagnosticJobNames: readonly string[];
+  readonly diagnosticJobPrefixes: readonly string[];
   readonly aggregateJob: string;
   readonly prStressJob?: string;
   readonly pregateProfileName?: string;
@@ -112,7 +121,8 @@ export const DEDUP_PROFILES: Readonly<Record<string, DedupProfile>> = {
       'Builds and runs with no Rust installed',
       'rust-engine-tree',
     ],
-    diagnosticJobs: [],
+    diagnosticJobNames: [],
+    diagnosticJobPrefixes: [],
     aggregateJob: 'rust-engine-tree',
     pregateProfileName: 'rust-engine.yml/addon',
     defaultInputs: {},
@@ -137,12 +147,13 @@ export const DEDUP_PROFILES: Readonly<Record<string, DedupProfile>> = {
       'executed-receipts',
       'full-suite',
     ],
-    diagnosticJobs: [
+    diagnosticJobNames: [
       'full-suite-not-run',
       'Native-only result (full CI not run)',
       'unit-suite-not-run',
       'race-hunt',
     ],
+    diagnosticJobPrefixes: ['race-hunt / '],
     aggregateJob: 'full-suite',
     prStressJob: 'stress-changed-tests / stress-changed-tests result',
     defaultInputs: {},
@@ -164,10 +175,8 @@ export const DEDUP_PROFILES: Readonly<Record<string, DedupProfile>> = {
       'Tier 1 (Mechanical)',
       'e2e-full-suite',
     ],
-    diagnosticJobs: [
-      'full-suite-not-run',
-      'e2e-full-suite-not-run',
-    ],
+    diagnosticJobNames: ['e2e-cheap-only (full E2E not run)', 'full-suite-not-run'],
+    diagnosticJobPrefixes: [],
     aggregateJob: 'e2e-full-suite',
     defaultInputs: {},
     requiresExactHeadOnPr: true,
@@ -376,9 +385,45 @@ export function isShadowRef(ref: string): boolean {
   return ref.startsWith('gbrain-train/');
 }
 
+export function validateGitRefName(ref: string, label: string): void {
+  if (
+    !ref
+    || ref.startsWith('/')
+    || ref.endsWith('/')
+    || ref.startsWith('-')
+    || ref.includes('..')
+    || ref.includes('//')
+    || /[\s~^:?*[\]\\@{}\x00-\x1f\x7f]/.test(ref)
+  ) {
+    throw new Error(`invalid ${label}: ${JSON.stringify(ref)}`);
+  }
+}
+
+export function validateLockRemote(remote: string): void {
+  if (!remote || remote.startsWith('-') || !REMOTE_NAME_RE.test(remote)) {
+    throw new Error(`invalid lock remote ${JSON.stringify(remote)} (expected remote name matching /^[A-Za-z0-9._-]+$/)`);
+  }
+}
+
+export function validateLockRefPrefix(refPrefix: string): string {
+  const normalized = refPrefix.replace(/\/+$/, '');
+  if (
+    !REF_PREFIX_RE.test(normalized)
+    || normalized.includes('..')
+    || normalized.includes('//')
+    || FORBIDDEN_REF_PREFIXES.some(p => normalized === p || normalized.startsWith(`${p}/`))
+  ) {
+    throw new Error(
+      `invalid lock ref prefix ${JSON.stringify(refPrefix)} (must match refs/<namespace> and never target refs/heads, refs/tags, or refs/remotes)`,
+    );
+  }
+  return normalized;
+}
+
 export function leaseRefFor(workflow: string, tree: string, refPrefix = DEFAULT_LEASE_REF_PREFIX): string {
-  const slug = workflow.replace(/.ya?ml$/i, '').replace(/[^a-zA-Z0-9._-]+/g, '-');
-  return `${refPrefix.replace(/\/+$/, '')}/${slug}/${tree}`;
+  const safePrefix = validateLockRefPrefix(refPrefix);
+  const slug = workflow.replace(/\.ya?ml$/i, '').replace(/[^a-zA-Z0-9._-]+/g, '-');
+  return `${safePrefix}/${slug}/${tree}`;
 }
 
 function runUrl(repo: string, runId: number): string {
@@ -410,17 +455,54 @@ function isProcessAlive(pid: number): boolean {
   }
 }
 
-async function runGit(cwd: string, args: string[]): Promise<{ code: number; stdout: string; stderr: string }> {
+function isNotFoundCommitError(err: unknown): boolean {
+  const status = (err as { status?: number; statusCode?: number } | null)?.status
+    ?? (err as { status?: number; statusCode?: number } | null)?.statusCode;
+  if (status === 404 || status === 422) return true;
+  const msg = err instanceof Error ? err.message : String(err);
+  return /\b(404|422|Not Found|No commit found|unknown commit)\b/i.test(msg);
+}
+
+async function runGit(
+  cwd: string,
+  args: string[],
+  timeoutMs = DEFAULT_GIT_CMD_TIMEOUT_MS,
+): Promise<{ code: number; stdout: string; stderr: string; timedOut: boolean }> {
   const proc = Bun.spawn(['git', '-C', cwd, ...args], {
+    stdin: 'ignore',
     stdout: 'pipe',
     stderr: 'pipe',
+    env: { ...process.env, GIT_TERMINAL_PROMPT: '0' },
   });
-  const [stdout, stderr, code] = await Promise.all([
-    new Response(proc.stdout).text(),
-    new Response(proc.stderr).text(),
-    proc.exited,
-  ]);
-  return { code, stdout, stderr };
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    try {
+      proc.kill();
+    } catch {
+      // Process already exited
+    }
+  }, timeoutMs);
+  try {
+    const [stdout, stderr, code] = await Promise.all([
+      new Response(proc.stdout).text(),
+      new Response(proc.stderr).text(),
+      proc.exited,
+    ]);
+    return { code: timedOut ? 124 : code, stdout, stderr: timedOut ? `git timed out after ${timeoutMs}ms: ${stderr}` : stderr, timedOut };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function isCasContentionStderr(stderr: string): boolean {
+  return /(stale info|fetch first|non-fast-forward|cannot lock ref|atomic push failed|\[rejected\]|failed to push some refs)/i.test(stderr);
+}
+
+function isPermanentPushErrorStderr(stderr: string): boolean {
+  return /(authentication failed|permission denied|could not read username|repository not found|pre-push hook|GH006|GH013|protected branch|ruleset|returned error: 40[13]|HTTP 40[13]|does not appear to be a git repository)/i.test(
+    stderr,
+  );
 }
 
 async function createLeaseCommit(cwd: string, payload: LeasePayload): Promise<string> {
@@ -431,27 +513,47 @@ async function createLeaseCommit(cwd: string, payload: LeasePayload): Promise<st
   return r.stdout.trim();
 }
 
-async function readRemoteLease(cwd: string, remote: string, ref: string): Promise<{ oid: string; payload: Partial<LeasePayload> | null } | null> {
-  const ls = await runGit(cwd, ['ls-remote', remote, ref]);
+interface RemoteLeaseState {
+  oid: string;
+  status: 'parsed' | 'malformed' | 'fetch_race';
+  payload: Partial<LeasePayload> | null;
+  commitTimestampMs: number | null;
+}
+
+async function readRemoteLease(cwd: string, remote: string, ref: string): Promise<RemoteLeaseState | null> {
+  const ls = await runGit(cwd, ['ls-remote', '--', remote, ref]);
   if (ls.code !== 0) {
     throw new Error(`git ls-remote ${remote} ${ref} failed: ${ls.stderr.trim()}`);
   }
-  const firstLine = ls.stdout.trim().split('\n').find(Boolean);
-  if (!firstLine) return null;
-  const oid = firstLine.split(/\s+/)[0] ?? '';
+  const exactLine = ls.stdout
+    .trim()
+    .split('\n')
+    .map(l => l.trim().split(/\s+/))
+    .find(parts => parts.length >= 2 && parts[1] === ref);
+  if (!exactLine) return null;
+  const oid = exactLine[0] ?? '';
   if (!SHA_RE.test(oid)) return null;
 
-  const fetched = await runGit(cwd, ['fetch', '--no-tags', '--quiet', remote, ref]);
+  const fetched = await runGit(cwd, ['fetch', '--no-tags', '--quiet', '--', remote, ref]);
   if (fetched.code !== 0) {
-    // Ref may have just been deleted or raced; let caller retry.
-    return { oid, payload: null };
+    return { oid, status: 'fetch_race', payload: null, commitTimestampMs: null };
   }
-  const shown = await runGit(cwd, ['show', '-s', '--format=%B', oid]);
-  if (shown.code !== 0) return { oid, payload: null };
+  const shown = await runGit(cwd, ['show', '-s', '--format=%ct%n%B', oid]);
+  if (shown.code !== 0) {
+    return { oid, status: 'fetch_race', payload: null, commitTimestampMs: null };
+  }
+  const nl = shown.stdout.indexOf('\n');
+  const ctSec = Number(nl >= 0 ? shown.stdout.slice(0, nl).trim() : '');
+  const commitTimestampMs = Number.isFinite(ctSec) && ctSec > 0 ? ctSec * 1000 : null;
+  const body = (nl >= 0 ? shown.stdout.slice(nl + 1) : shown.stdout).trim();
   try {
-    return { oid, payload: JSON.parse(shown.stdout.trim()) as Partial<LeasePayload> };
+    const parsed = JSON.parse(body) as unknown;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return { oid, status: 'malformed', payload: null, commitTimestampMs };
+    }
+    return { oid, status: 'parsed', payload: parsed as Partial<LeasePayload>, commitTimestampMs };
   } catch {
-    return { oid, payload: null };
+    return { oid, status: 'malformed', payload: null, commitTimestampMs };
   }
 }
 
@@ -459,13 +561,14 @@ async function readRemoteLease(cwd: string, remote: string, ref: string): Promis
  * Authoritative cross-machine coordination via Git remote atomic ref CAS.
  *
  * Protocol on refs/gbrain-dedup-leases/<workflow>/<tree>:
- *   - Create-only acquire:   git push <remote> <oid>:<ref> --force-with-lease=<ref>:
- *   - Stale-owner takeover:  git push <remote> <oid>:<ref> --force-with-lease=<ref>:<staleOid>
- *   - Conditional update:    git push <remote> <nextOid>:<ref> --force-with-lease=<ref>:<currentOid>
- *   - Conditional release:   git push <remote> :<ref> --force-with-lease=<ref>:<currentOid>
+ *   - Create-only acquire:   git push --force-with-lease=<ref>: -- <remote> <oid>:<ref>
+ *   - Stale-owner takeover:  git push --force-with-lease=<ref>:<staleOid> -- <remote> <oid>:<ref>
+ *   - Conditional update:    git push --force-with-lease=<ref>:<currentOid> -- <remote> <nextOid>:<ref>
+ *   - Conditional release:   git push --force-with-lease=<ref>:<currentOid> -- <remote> :<ref>
  *
- * Works identically across completely separate machines pointing at the same Git
- * remote, without touching the working tree, index, or any branch ref.
+ * Respects all configured pre-push hooks on every git push. Fails fast with stderr
+ * on auth/hook/ruleset errors instead of retrying as CAS contention, and uses
+ * commit timestamp (%ct) fallback to recover malformed lease refs after TTL expiry.
  */
 export function gitRefCasLeaseStore(opts: {
   cwd?: string;
@@ -475,6 +578,49 @@ export function gitRefCasLeaseStore(opts: {
   const cwd = opts.cwd ?? process.cwd();
   const remote = opts.remote ?? 'origin';
   const refPrefix = opts.refPrefix ?? DEFAULT_LEASE_REF_PREFIX;
+  validateLockRemote(remote);
+  validateLockRefPrefix(refPrefix);
+
+  const makeHandle = (
+    ref: string,
+    owner: string,
+    tookOverStaleOwner: boolean,
+    initialOid: string,
+    initialPayload: LeasePayload,
+  ): LeaseHandle => {
+    let currentOid = initialOid;
+    let currentPayload = initialPayload;
+    return {
+      backend: 'git-ref-cas',
+      refOrPath: ref,
+      owner,
+      tookOverStaleOwner,
+      async update(patch) {
+        const nextPayload: LeasePayload = { ...currentPayload, ...patch };
+        const nextOid = await createLeaseCommit(cwd, nextPayload);
+        const upd = await runGit(cwd, [
+          'push',
+          `--force-with-lease=${ref}:${currentOid}`,
+          '--',
+          remote,
+          `${nextOid}:${ref}`,
+        ]);
+        if (upd.code === 0) {
+          currentOid = nextOid;
+          currentPayload = nextPayload;
+        }
+      },
+      async release() {
+        await runGit(cwd, [
+          'push',
+          `--force-with-lease=${ref}:${currentOid}`,
+          '--',
+          remote,
+          `:${ref}`,
+        ]);
+      },
+    };
+  };
 
   return {
     backend: 'git-ref-cas',
@@ -505,54 +651,39 @@ export function gitRefCasLeaseStore(opts: {
             state: 'acquiring',
             run_id: null,
           };
-          let currentOid = await createLeaseCommit(cwd, payload);
+          const ourOid = await createLeaseCommit(cwd, payload);
           const pushed = await runGit(cwd, [
             'push',
-            remote,
-            `${currentOid}:${ref}`,
             `--force-with-lease=${ref}:`,
+            '--',
+            remote,
+            `${ourOid}:${ref}`,
           ]);
           if (pushed.code === 0) {
-            let currentPayload = payload;
-            return {
-              backend: 'git-ref-cas',
-              refOrPath: ref,
-              owner,
-              tookOverStaleOwner: false,
-              async update(patch) {
-                const nextPayload: LeasePayload = { ...currentPayload, ...patch };
-                const nextOid = await createLeaseCommit(cwd, nextPayload);
-                const upd = await runGit(cwd, [
-                  'push',
-                        remote,
-                  `${nextOid}:${ref}`,
-                  `--force-with-lease=${ref}:${currentOid}`,
-                ]);
-                if (upd.code === 0) {
-                  currentOid = nextOid;
-                  currentPayload = nextPayload;
-                }
-              },
-              async release() {
-                // Conditional delete: only removes ref if our exact OID still owns it.
-                await runGit(cwd, [
-                  'push',
-                        remote,
-                  `:${ref}`,
-                  `--force-with-lease=${ref}:${currentOid}`,
-                ]);
-              },
-            };
+            return makeHandle(ref, owner, false, ourOid, payload);
           }
-          // Atomic create lost to another machine; loop to inspect holder or wait.
-        } else {
-          const holder = current.payload;
-          const expiresAt = typeof holder?.expires_at === 'number'
-            ? holder.expires_at
-            : typeof holder?.acquired_at === 'number'
-              ? holder.acquired_at + args.ttlMs
+          if (isPermanentPushErrorStderr(pushed.stderr) || !isCasContentionStderr(pushed.stderr)) {
+            throw new Error(`git push lease create failed on ${remote} ${ref}: ${pushed.stderr.trim() || `exit ${pushed.code}`}`);
+          }
+        } else if (current.status !== 'fetch_race') {
+          let expired = false;
+          if (current.status === 'parsed' && current.payload) {
+            const holder = current.payload;
+            const expiresAt = typeof holder.expires_at === 'number'
+              ? holder.expires_at
+              : typeof holder.acquired_at === 'number'
+                ? holder.acquired_at + args.ttlMs
+                : current.commitTimestampMs !== null
+                  ? current.commitTimestampMs + args.ttlMs
+                  : Number.NEGATIVE_INFINITY;
+            expired = now > expiresAt;
+          } else if (current.status === 'malformed') {
+            const fallbackExpiry = current.commitTimestampMs !== null
+              ? current.commitTimestampMs + args.ttlMs
               : Number.NEGATIVE_INFINITY;
-          const expired = holder !== null && now > expiresAt;
+            expired = now > fallbackExpiry;
+          }
+
           if (expired) {
             const payload: LeasePayload = {
               schema: LEASE_SCHEMA_VERSION,
@@ -570,43 +701,19 @@ export function gitRefCasLeaseStore(opts: {
               state: 'acquiring',
               run_id: null,
             };
-            let currentOid = await createLeaseCommit(cwd, payload);
+            const ourOid = await createLeaseCommit(cwd, payload);
             const takeover = await runGit(cwd, [
               'push',
-                remote,
-              `${currentOid}:${ref}`,
               `--force-with-lease=${ref}:${current.oid}`,
+              '--',
+              remote,
+              `${ourOid}:${ref}`,
             ]);
             if (takeover.code === 0) {
-              let currentPayload = payload;
-              return {
-                backend: 'git-ref-cas',
-                refOrPath: ref,
-                owner,
-                tookOverStaleOwner: true,
-                async update(patch) {
-                  const nextPayload: LeasePayload = { ...currentPayload, ...patch };
-                  const nextOid = await createLeaseCommit(cwd, nextPayload);
-                  const upd = await runGit(cwd, [
-                    'push',
-                            remote,
-                    `${nextOid}:${ref}`,
-                    `--force-with-lease=${ref}:${currentOid}`,
-                  ]);
-                  if (upd.code === 0) {
-                    currentOid = nextOid;
-                    currentPayload = nextPayload;
-                  }
-                },
-                async release() {
-                  await runGit(cwd, [
-                    'push',
-                            remote,
-                    `:${ref}`,
-                    `--force-with-lease=${ref}:${currentOid}`,
-                  ]);
-                },
-              };
+              return makeHandle(ref, owner, true, ourOid, payload);
+            }
+            if (isPermanentPushErrorStderr(takeover.stderr) || !isCasContentionStderr(takeover.stderr)) {
+              throw new Error(`git push stale-lease takeover failed on ${remote} ${ref}: ${takeover.stderr.trim() || `exit ${takeover.code}`}`);
             }
           }
         }
@@ -624,14 +731,15 @@ export function gitRefCasLeaseStore(opts: {
 
 /**
  * Optional filesystem lock store (for single-host or shared-directory deployments).
- * PID liveness is only checked when holder.hostname === local hostname; remote
- * host locks are reclaimed strictly on TTL expiry.
+ * Uses mode 0o700 lockDir, atomic rename-to-tombstone stale-lock reclamation
+ * (preventing TOCTOU deletion of another worker's fresh lock), mtime fallback
+ * for empty/corrupt lock files, and temp-file rename updates.
  */
 export function fsLockLeaseStore(opts: { lockDir: string }): LeaseStore {
   return {
     backend: 'fs',
     async acquire(args) {
-      mkdirSync(opts.lockDir, { recursive: true });
+      mkdirSync(opts.lockDir, { recursive: true, mode: 0o700 });
       const digest = createHash('sha256').update([args.repo, args.workflow, args.tree].join('\0')).digest('hex').slice(0, 32);
       const lockPath = join(opts.lockDir, `dispatch-${digest}.lock`);
       const owner = randomUUID();
@@ -674,7 +782,14 @@ export function fsLockLeaseStore(opts: { lockDir: string }): LeaseStore {
                 const cur = JSON.parse(readFileSync(lockPath, 'utf8')) as Partial<LeasePayload>;
                 if (cur.owner === owner) {
                   currentPayload = { ...currentPayload, ...patch };
-                  writeFileSync(lockPath, JSON.stringify(currentPayload), 'utf8');
+                  const tmpPath = `${lockPath}.upd.${owner}`;
+                  const ufd = openSync(tmpPath, constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY, 0o600);
+                  try {
+                    writeFileSync(ufd, JSON.stringify(currentPayload), 'utf8');
+                  } finally {
+                    closeSync(ufd);
+                  }
+                  renameSync(tmpPath, lockPath);
                 }
               } catch {
                 // Ignore if already removed
@@ -683,7 +798,11 @@ export function fsLockLeaseStore(opts: { lockDir: string }): LeaseStore {
             async release() {
               try {
                 const cur = JSON.parse(readFileSync(lockPath, 'utf8')) as Partial<LeasePayload>;
-                if (cur.owner === owner) unlinkSync(lockPath);
+                if (cur.owner === owner) {
+                  const tomb = `${lockPath}.rel.${owner}`;
+                  renameSync(lockPath, tomb);
+                  unlinkSync(tomb);
+                }
               } catch {
                 // Already removed
               }
@@ -693,22 +812,35 @@ export function fsLockLeaseStore(opts: { lockDir: string }): LeaseStore {
           if ((err as { code?: string }).code !== 'EEXIST') throw err;
           let reclaimed = false;
           try {
-            const holder = JSON.parse(readFileSync(lockPath, 'utf8')) as Partial<LeasePayload>;
             const checkNow = args.nowFn();
-            const expiresAt = typeof holder.expires_at === 'number'
-              ? holder.expires_at
-              : typeof holder.acquired_at === 'number'
-                ? holder.acquired_at + args.ttlMs
-                : Number.NEGATIVE_INFINITY;
-            const expired = checkNow > expiresAt;
-            const sameHostDead = holder.hostname === args.workerHost && typeof holder.pid === 'number' && !isProcessAlive(holder.pid);
-            if (expired || sameHostDead) {
-              unlinkSync(lockPath);
+            let shouldReclaim = false;
+            try {
+              const holder = JSON.parse(readFileSync(lockPath, 'utf8')) as Partial<LeasePayload>;
+              const expiresAt = typeof holder.expires_at === 'number'
+                ? holder.expires_at
+                : typeof holder.acquired_at === 'number'
+                  ? holder.acquired_at + args.ttlMs
+                  : Number.NEGATIVE_INFINITY;
+              const expired = checkNow > expiresAt;
+              const sameHostDead = holder.hostname === args.workerHost && typeof holder.pid === 'number' && !isProcessAlive(holder.pid);
+              shouldReclaim = expired || sameHostDead;
+            } catch {
+              const st = statSync(lockPath);
+              shouldReclaim = checkNow > st.mtimeMs + args.ttlMs;
+            }
+            if (shouldReclaim) {
+              const tombstone = `${lockPath}.reclaim.${owner}.${randomUUID().slice(0, 8)}`;
+              renameSync(lockPath, tombstone);
+              try {
+                unlinkSync(tombstone);
+              } catch {
+                // Best-effort tombstone cleanup
+              }
               tookOverStaleOwner = true;
               reclaimed = true;
             }
           } catch {
-            // Lock vanished or mid-write
+            // Lock vanished or another worker won the atomic rename
           }
           if (reclaimed) continue;
           if (args.nowFn() >= deadline) {
@@ -750,9 +882,19 @@ function inputsMatchDefault(inputs: Record<string, string>, defaults: Readonly<R
 }
 
 function hasDiagnosticJob(profile: DedupProfile, jobs: DedupJob[]): boolean {
-  if (profile.diagnosticJobs.length === 0) return false;
-  const diagSet = new Set(profile.diagnosticJobs);
-  return jobs.some(j => diagSet.has(j.name) && j.conclusion !== 'skipped');
+  const diagNames = new Set(profile.diagnosticJobNames);
+  for (const j of jobs) {
+    if (diagNames.has(j.name)) return true;
+    if (profile.diagnosticJobPrefixes.some(p => j.name.startsWith(p))) return true;
+  }
+  return false;
+}
+
+function activeRunHasSkippedOrFailedRequiredJob(profile: DedupProfile, jobs: DedupJob[]): boolean {
+  const req = new Set(profile.requiredJobs);
+  return jobs.some(
+    j => req.has(j.name) && (j.conclusion === 'skipped' || (j.conclusion !== null && FAILING_CONCLUSIONS.has(j.conclusion)) || j.conclusion === 'cancelled'),
+  );
 }
 
 function computeAvoidedMetrics(
@@ -760,7 +902,7 @@ function computeAvoidedMetrics(
   repo: string,
   run: DedupRun,
   jobs: DedupJob[],
-): { actual: ActualComputeAvoided; estimatedWallSeconds: number } {
+): { actual: ActualComputeAvoided; sourceWallClockProxySeconds: number } {
   let sumSeconds = 0;
   let executedCount = 0;
   let minStart = Number.POSITIVE_INFINITY;
@@ -792,7 +934,7 @@ function computeAvoidedMetrics(
       source_head_sha: run.head_sha,
       source_head_branch: run.head_branch ?? null,
     },
-    estimatedWallSeconds: wallSeconds,
+    sourceWallClockProxySeconds: wallSeconds,
   };
 }
 
@@ -814,16 +956,32 @@ const ACTIVE_STATUSES = new Set(['queued', 'in_progress', 'waiting', 'requested'
 
 function filterAsOf(runs: DedupRun[], asOfMs?: number): DedupRun[] {
   if (asOfMs === undefined) return runs;
-  return runs.filter(r => {
-    if (!r.created_at) return false;
-    const ts = Date.parse(r.created_at);
-    return Number.isFinite(ts) && ts <= asOfMs;
-  });
+  const out: DedupRun[] = [];
+  for (const r of runs) {
+    if (!r.created_at) continue;
+    const created = Date.parse(r.created_at);
+    if (!Number.isFinite(created) || created > asOfMs) continue;
+    if (r.status === 'completed' && r.updated_at) {
+      const updated = Date.parse(r.updated_at);
+      if (Number.isFinite(updated) && updated > asOfMs) {
+        out.push({ ...r, status: 'in_progress', conclusion: null });
+        continue;
+      }
+    }
+    out.push(r);
+  }
+  return out;
 }
 
 function runOrderMs(r: DedupRun): number {
   const ts = r.created_at ? Date.parse(r.created_at) : Number.NaN;
   return Number.isFinite(ts) ? ts : 0;
+}
+
+function isNewerRun(a: DedupRun, b: DedupRun): boolean {
+  const ta = runOrderMs(a);
+  const tb = runOrderMs(b);
+  return ta > tb || (ta === tb && a.id > b.id);
 }
 
 function baseResult(
@@ -945,6 +1103,9 @@ async function verifyCandidate(
   if (!Number.isFinite(completedMs)) {
     return { ok: false, reason: 'stale_over_24h', detail: `${at} has no valid completion timestamp` };
   }
+  if (completedMs > nowMs) {
+    return { ok: false, reason: 'no_matching_run', detail: `${at} completed after as-of window` };
+  }
   if (nowMs - completedMs > freshnessMs) {
     return {
       ok: false,
@@ -1011,14 +1172,20 @@ async function checkTargetPrHealth(
   headRuns: DedupRun[],
 ): Promise<string | null> {
   const completedPrRuns = headRuns
-    .filter(r => r.event === 'pull_request' && r.status === 'completed' && r.head_repository?.full_name === repo)
+    .filter(
+      r =>
+        r.event === 'pull_request'
+        && r.status === 'completed'
+        && r.head_sha === liveHeadSha
+        && r.head_repository?.full_name === repo,
+    )
     .sort((a, b) => runOrderMs(b) - runOrderMs(a) || b.id - a.id);
   if (completedPrRuns.length === 0) return null;
   const latestPr = completedPrRuns[0]!;
-  if (latestPr.conclusion !== null && FAILING_CONCLUSIONS.has(latestPr.conclusion)) {
-    return `newest pull_request ${profile.file} run ${latestPr.id} on ${liveHeadSha.slice(0, 12)} concluded ${latestPr.conclusion}`;
+  if (latestPr.conclusion !== 'success') {
+    return `newest pull_request ${profile.file} run ${latestPr.id} on ${liveHeadSha.slice(0, 12)} concluded ${String(latestPr.conclusion)}`;
   }
-  if (profile.prStressJob && latestPr.conclusion === 'success') {
+  if (profile.prStressJob) {
     const prJobs = await deps.jobs(latestPr.id, latestPr.run_attempt);
     const stressHits = prJobs.filter(j => j.name === profile.prStressJob);
     if (stressHits.length > 0 && stressHits.some(j => j.conclusion !== 'success')) {
@@ -1026,6 +1193,24 @@ async function checkTargetPrHealth(
     }
   }
   return null;
+}
+
+async function resolveSameTreeMatch(
+  deps: DedupDeps,
+  run: DedupRun,
+  liveTreeSha: string,
+): Promise<boolean> {
+  if (!SHA_RE.test(run.head_sha)) return false;
+  if (run.head_commit?.tree_id && run.head_commit.tree_id !== liveTreeSha) return false;
+  try {
+    const c = await deps.commit(run.head_sha);
+    return c.tree === liveTreeSha;
+  } catch (err) {
+    if (isNotFoundCommitError(err)) {
+      return run.head_commit?.tree_id === liveTreeSha;
+    }
+    throw err;
+  }
 }
 
 async function collectSameTreeRuns(
@@ -1036,7 +1221,7 @@ async function collectSameTreeRuns(
   headRuns: DedupRun[],
   recentRuns: DedupRun[],
   rejected: RejectedCandidate[],
-): Promise<DedupRun[]> {
+): Promise<{ dispatchRuns: DedupRun[]; vetoRuns: DedupRun[] }> {
   const byId = new Map<number, DedupRun>();
   const seenRejected = new Set(rejected.map(r => `${r.run_id}:${r.reason}`));
   const pushRej = (run_id: number, reason: InvalidationReason, detail: string) => {
@@ -1049,23 +1234,10 @@ async function collectSameTreeRuns(
 
   for (const r of [...headRuns, ...recentRuns]) {
     if (r.path && r.path !== profile.workflowPath) continue;
-    if (!profile.allowedEvents.includes(r.event)) {
-      if (r.event === 'push' && r.head_repository?.full_name === repo) {
-        if (!r.head_commit?.tree_id || r.head_commit.tree_id === liveTreeSha) {
-          try {
-            const c = SHA_RE.test(r.head_sha) ? await deps.commit(r.head_sha) : null;
-            if (c?.tree === liveTreeSha) {
-              pushRej(r.id, 'push_origin_not_eligible', `run ${r.id} event push is not eligible in v1 (workflow_dispatch only)`);
-            }
-          } catch {
-            // Ignore unreachable commit
-          }
-        }
-      }
-      continue;
-    }
     if (r.head_repository?.full_name !== repo) {
-      pushRej(r.id, 'artifact_invalid_or_reused', `run ${r.id} is from ${r.head_repository?.full_name ?? 'unknown'}`);
+      if (profile.allowedEvents.includes(r.event)) {
+        pushRej(r.id, 'artifact_invalid_or_reused', `run ${r.id} is from ${r.head_repository?.full_name ?? 'unknown'}`);
+      }
       continue;
     }
     if (!byId.has(r.id)) byId.set(r.id, r);
@@ -1075,22 +1247,29 @@ async function collectSameTreeRuns(
     .sort((a, b) => runOrderMs(b) - runOrderMs(a) || b.id - a.id)
     .slice(0, MAX_CANDIDATES_TO_INSPECT);
 
-  const sameTree: DedupRun[] = [];
+  const dispatchRuns: DedupRun[] = [];
+  const vetoRuns: DedupRun[] = [];
+
   for (const r of sorted) {
-    if (!SHA_RE.test(r.head_sha)) continue;
-    if (r.head_commit?.tree_id && r.head_commit.tree_id !== liveTreeSha) continue;
-    try {
-      const c = await deps.commit(r.head_sha);
-      if (c.tree === liveTreeSha) sameTree.push(r);
-    } catch {
-      // Ignore unreachable commits on unrelated runs
+    const matched = await resolveSameTreeMatch(deps, r, liveTreeSha);
+    if (!matched) continue;
+
+    if (profile.allowedEvents.includes(r.event)) {
+      dispatchRuns.push(r);
+    } else if (r.event === 'push') {
+      pushRej(r.id, 'push_origin_not_eligible', `run ${r.id} event push is not eligible in v1 (workflow_dispatch only)`);
+      if (r.status === 'completed' && r.conclusion !== 'success') {
+        vetoRuns.push(r);
+      }
+    } else if (r.status === 'completed' && r.conclusion !== 'success') {
+      vetoRuns.push(r);
     }
   }
-  return sameTree;
+  return { dispatchRuns, vetoRuns };
 }
 
 function resolveLeaseStore(opts: DedupOptions): LeaseStore {
-  if (opts.mode === 'shadow') return noopShadowLeaseStore();
+  if (opts.mode === 'shadow' || opts.dedupDisabled) return noopShadowLeaseStore();
   if (opts.leaseStore) return opts.leaseStore;
   const backend = opts.lockBackend ?? (opts.lockDir ? 'fs' : 'git-ref-cas');
   if (backend === 'fs') {
@@ -1102,6 +1281,44 @@ function resolveLeaseStore(opts: DedupOptions): LeaseStore {
     remote: opts.lockRemote ?? process.env.GBRAIN_DISPATCH_DEDUP_REMOTE ?? 'origin',
     refPrefix: opts.lockRefPrefix ?? process.env.GBRAIN_DISPATCH_DEDUP_REF_PREFIX ?? DEFAULT_LEASE_REF_PREFIX,
   });
+}
+
+async function isActiveRunEligibleToJoin(
+  deps: DedupDeps,
+  profile: DedupProfile,
+  run: DedupRun,
+  ref: string,
+  liveHeadSha: string,
+  rejected: RejectedCandidate[],
+): Promise<boolean> {
+  const eligibleScope = !profile.requiresExactHeadOnPr || isShadowRef(ref) || run.head_sha === liveHeadSha;
+  if (!eligibleScope) return false;
+
+  const hasDiagnosticModes = profile.diagnosticJobNames.length > 0 || profile.diagnosticJobPrefixes.length > 0;
+  let activeJobs: DedupJob[];
+  try {
+    activeJobs = await deps.jobs(run.id, run.run_attempt);
+  } catch (err) {
+    if (hasDiagnosticModes) {
+      rejected.push({
+        run_id: run.id,
+        reason: 'no_matching_run',
+        detail: `active run ${run.id} jobs lookup failed on workflow with diagnostic modes: ${err instanceof Error ? err.message : String(err)}`,
+      });
+      return false;
+    }
+    activeJobs = [];
+  }
+
+  if (hasDiagnosticJob(profile, activeJobs)) {
+    rejected.push({ run_id: run.id, reason: 'changed_inputs', detail: `active run ${run.id} is diagnostic` });
+    return false;
+  }
+  if (activeRunHasSkippedOrFailedRequiredJob(profile, activeJobs)) {
+    rejected.push({ run_id: run.id, reason: 'skipped_required_job', detail: `active run ${run.id} already has a skipped or failed required job` });
+    return false;
+  }
+  return true;
 }
 
 /**
@@ -1117,11 +1334,15 @@ export async function decideAndDispatch(deps: DedupDeps, opts: DedupOptions): Pr
   const clock = opts.nowFn ?? Date.now;
   const sleep = opts.sleepFn ?? Bun.sleep;
 
+  validateGitRefName(opts.ref, '--ref');
+  const baseBranch = opts.baseBranch ?? 'master';
+  validateGitRefName(baseBranch, '--base-branch');
+
   if (opts.mode === 'execute' && (opts.asOfMs !== undefined || opts.shadowHeadSha !== undefined)) {
     throw new Error('--as-of and --shadow-head-sha are strictly forbidden in --execute mode');
   }
 
-  const profile = DEDUP_PROFILES[opts.workflow];
+  const profile = Object.hasOwn(DEDUP_PROFILES, opts.workflow) ? DEDUP_PROFILES[opts.workflow] : undefined;
   if (!profile || (EXACT_HEAD_PROTECTED_WORKFLOWS as readonly string[]).includes(opts.workflow)) {
     result.decision = 'rerun';
     result.coordination_outcome = 'refused';
@@ -1131,7 +1352,6 @@ export async function decideAndDispatch(deps: DedupDeps, opts: DedupOptions): Pr
     return result;
   }
 
-  const baseBranch = opts.baseBranch ?? 'master';
   const freshnessHours = Math.min(opts.freshnessHours ?? profile.maxFreshnessHours, MAX_FRESHNESS_HOURS);
   const freshnessMs = freshnessHours * 3600_000;
   const lockTimeoutMs = opts.lockTimeoutMs ?? DEFAULT_LOCK_TIMEOUT_MS;
@@ -1150,6 +1370,51 @@ export async function decideAndDispatch(deps: DedupDeps, opts: DedupOptions): Pr
   const preHeadSha = await resolveTargetHead();
   const preTreeSha = (await deps.commit(preHeadSha)).tree;
 
+  const revalidateLive = async (): Promise<{ ok: true; liveHeadSha: string; liveMasterSha: string; liveTreeSha: string } | { ok: false; result: DedupResult }> => {
+    const liveHeadSha = await resolveTargetHead();
+    const liveMasterSha = await deps.branchHead(baseBranch);
+    const liveTreeSha = (await deps.commit(liveHeadSha)).tree;
+    result.revalidated_head_sha = liveHeadSha;
+    result.revalidated_master_sha = liveMasterSha;
+    result.tree = liveTreeSha;
+
+    const failMoved = (detail: string) => {
+      result.decision = 'rerun';
+      result.coordination_outcome = 'refused';
+      result.invalidation_reason = 'moved_head_or_base';
+      result.refused = true;
+      result.actual_compute_avoided = zeroComputeAvoided();
+      result.source_run_wall_clock_seconds_proxy = 0;
+      result.wall_clock_proxy_note = null;
+      result.detail = detail;
+      return { ok: false as const, result };
+    };
+
+    if (liveTreeSha !== preTreeSha) return failMoved(`${opts.ref} tree changed from ${preTreeSha} to ${liveTreeSha} while acquiring lease`);
+    if (opts.expectedSha !== undefined && liveHeadSha !== opts.expectedSha) return failMoved(`${opts.ref} head moved to ${liveHeadSha}, expected ${opts.expectedSha}`);
+    if (opts.expectedTree !== undefined && liveTreeSha !== opts.expectedTree) return failMoved(`${opts.ref} tree is ${liveTreeSha}, expected ${opts.expectedTree}`);
+    if (opts.expectedBase !== undefined && liveMasterSha !== opts.expectedBase) return failMoved(`${baseBranch} moved to ${liveMasterSha}, expected ${opts.expectedBase}`);
+    return { ok: true, liveHeadSha, liveMasterSha, liveTreeSha };
+  };
+
+  if (opts.dedupDisabled) {
+    const rev = await revalidateLive();
+    if (!rev.ok) return rev.result;
+    result.decision = 'rerun';
+    result.coordination_outcome = 'fresh_rerun';
+    result.invalidation_reason = 'kill_switch_disabled';
+    result.refused = false;
+    result.detail = 'GBRAIN_DISPATCH_DEDUP=0 or --force-fresh rollback switch active';
+    result.actual_compute_avoided = zeroComputeAvoided();
+    result.source_run_wall_clock_seconds_proxy = 0;
+    result.wall_clock_proxy_note = null;
+    if (opts.mode === 'execute') {
+      await deps.dispatch(profile.file, opts.ref, inputs);
+      result.dispatched = true;
+    }
+    return result;
+  }
+
   const acquireLease = () =>
     leaseStore.acquire({
       repo: opts.repo,
@@ -1165,75 +1430,19 @@ export async function decideAndDispatch(deps: DedupDeps, opts: DedupOptions): Pr
       sleepFn: sleep,
     });
 
-  const revalidateLive = async (): Promise<{ ok: true; liveHeadSha: string; liveMasterSha: string; liveTreeSha: string } | { ok: false; result: DedupResult }> => {
-    const liveHeadSha = await resolveTargetHead();
-    const liveMasterSha = await deps.branchHead(baseBranch);
-    const liveTreeSha = (await deps.commit(liveHeadSha)).tree;
-    result.revalidated_head_sha = liveHeadSha;
-    result.revalidated_master_sha = liveMasterSha;
-    result.tree = liveTreeSha;
-
-    if (liveTreeSha !== preTreeSha) {
-      result.decision = 'rerun';
-      result.coordination_outcome = 'refused';
-      result.invalidation_reason = 'moved_head_or_base';
-      result.refused = true;
-      result.actual_compute_avoided = zeroComputeAvoided();
-      result.source_run_wall_clock_seconds_proxy = 0;
-      result.wall_clock_proxy_note = null;
-      result.detail = `${opts.ref} tree changed from ${preTreeSha} to ${liveTreeSha} while acquiring lease`;
-      return { ok: false, result };
-    }
-    if (opts.expectedSha && liveHeadSha !== opts.expectedSha) {
-      result.decision = 'rerun';
-      result.coordination_outcome = 'refused';
-      result.invalidation_reason = 'moved_head_or_base';
-      result.refused = true;
-      result.actual_compute_avoided = zeroComputeAvoided();
-      result.source_run_wall_clock_seconds_proxy = 0;
-      result.wall_clock_proxy_note = null;
-      result.detail = `${opts.ref} head moved to ${liveHeadSha}, expected ${opts.expectedSha}`;
-      return { ok: false, result };
-    }
-    if (opts.expectedTree && liveTreeSha !== opts.expectedTree) {
-      result.decision = 'rerun';
-      result.coordination_outcome = 'refused';
-      result.invalidation_reason = 'moved_head_or_base';
-      result.refused = true;
-      result.actual_compute_avoided = zeroComputeAvoided();
-      result.source_run_wall_clock_seconds_proxy = 0;
-      result.wall_clock_proxy_note = null;
-      result.detail = `${opts.ref} tree is ${liveTreeSha}, expected ${opts.expectedTree}`;
-      return { ok: false, result };
-    }
-    if (opts.expectedBase && liveMasterSha !== opts.expectedBase) {
-      result.decision = 'rerun';
-      result.coordination_outcome = 'refused';
-      result.invalidation_reason = 'moved_head_or_base';
-      result.refused = true;
-      result.actual_compute_avoided = zeroComputeAvoided();
-      result.source_run_wall_clock_seconds_proxy = 0;
-      result.wall_clock_proxy_note = null;
-      result.detail = `${baseBranch} moved to ${liveMasterSha}, expected ${opts.expectedBase}`;
-      return { ok: false, result };
-    }
-    return { ok: true, liveHeadSha, liveMasterSha, liveTreeSha };
-  };
-
   const executeFreshRerun = async (
     lease: LeaseHandle,
     outcome: 'fresh_rerun' | 'joined_then_rerun',
     reason: InvalidationReason,
     detail: string,
     expectedHead: string,
-    knownRunIdsBeforeDispatch?: Set<number>,
+    knownRunIdsBeforeDispatch: Set<number>,
   ): Promise<DedupResult> => {
     result.decision = 'rerun';
     result.coordination_outcome = outcome;
     result.invalidation_reason = reason;
     result.refused = false;
     result.detail = detail;
-    // Honest metric guarantee: ANY rerun (including unsuccessful join -> rerun) records ZERO avoided compute.
     result.actual_compute_avoided = zeroComputeAvoided();
     result.source_run_wall_clock_seconds_proxy = 0;
     result.wall_clock_proxy_note = null;
@@ -1252,7 +1461,7 @@ export async function decideAndDispatch(deps: DedupDeps, opts: DedupOptions): Pr
         result.detail = `${opts.ref} moved to ${finalHead} right before dispatch`;
         return result;
       }
-      if (opts.expectedBase && finalMaster !== opts.expectedBase) {
+      if (opts.expectedBase !== undefined && finalMaster !== opts.expectedBase) {
         result.coordination_outcome = 'refused';
         result.invalidation_reason = 'moved_head_or_base';
         result.refused = true;
@@ -1262,15 +1471,12 @@ export async function decideAndDispatch(deps: DedupDeps, opts: DedupOptions): Pr
       await deps.dispatch(profile.file, opts.ref, inputs);
       result.dispatched = true;
 
-      // Hold the authoritative remote CAS lease briefly until the newly dispatched run
-      // becomes visible on GitHub Actions API (up to visibilityWaitMs) so the next waiting
-      // worker immediately discovers and joins it instead of double-dispatching.
       if (visibilityWaitMs > 0) {
         const visDeadline = clock() + visibilityWaitMs;
         for (;;) {
           const postHeadRuns = await deps.runsForHead(profile.file, finalHead).catch(() => [] as DedupRun[]);
           const created = postHeadRuns.find(
-            r => r.event === 'workflow_dispatch' && (!knownRunIdsBeforeDispatch || !knownRunIdsBeforeDispatch.has(r.id)),
+            r => r.event === 'workflow_dispatch' && !knownRunIdsBeforeDispatch.has(r.id),
           );
           if (created) {
             await lease.update({ state: 'dispatched', run_id: created.id });
@@ -1287,8 +1493,6 @@ export async function decideAndDispatch(deps: DedupDeps, opts: DedupOptions): Pr
   let inFlightToJoin: DedupRun | null = null;
   let initialLiveHead = preHeadSha;
 
-  // Phase 1: Under authoritative cross-machine lease, revalidate head/base, check completed reuse,
-  // or identify an active in-flight run to join.
   const lease1 = await acquireLease();
   if (lease1.tookOverStaleOwner) result.stale_lease_reclaimed = true;
   try {
@@ -1296,26 +1500,6 @@ export async function decideAndDispatch(deps: DedupDeps, opts: DedupOptions): Pr
     if (!rev.ok) return rev.result;
     const { liveHeadSha, liveTreeSha } = rev;
     initialLiveHead = liveHeadSha;
-
-    if (opts.dedupDisabled) {
-      return await executeFreshRerun(
-        lease1,
-        'fresh_rerun',
-        'kill_switch_disabled',
-        'GBRAIN_DISPATCH_DEDUP=0 or --force-fresh rollback switch active',
-        liveHeadSha,
-      );
-    }
-
-    if (!inputsMatchDefault(inputs, profile.defaultInputs)) {
-      return await executeFreshRerun(
-        lease1,
-        'fresh_rerun',
-        'changed_inputs',
-        `non-default workflow inputs passed (${Object.keys(inputs).sort().join(', ')}); fresh rerun required`,
-        liveHeadSha,
-      );
-    }
 
     const [headRunsRaw, recentRunsRaw] = await Promise.all([
       deps.runsForHead(profile.file, liveHeadSha),
@@ -1325,30 +1509,53 @@ export async function decideAndDispatch(deps: DedupDeps, opts: DedupOptions): Pr
     const recentRuns = filterAsOf(recentRunsRaw, opts.asOfMs);
     const knownHeadIds = new Set(headRuns.map(r => r.id));
 
+    if (!inputsMatchDefault(inputs, profile.defaultInputs)) {
+      return await executeFreshRerun(
+        lease1,
+        'fresh_rerun',
+        'changed_inputs',
+        `non-default workflow inputs passed (${Object.keys(inputs).sort().join(', ')}); fresh rerun required`,
+        liveHeadSha,
+        knownHeadIds,
+      );
+    }
+
     const prFailure = await checkTargetPrHealth(deps, profile, opts.repo, liveHeadSha, headRuns);
     if (prFailure) {
       return await executeFreshRerun(lease1, 'fresh_rerun', 'target_head_pr_failed', prFailure, liveHeadSha, knownHeadIds);
     }
 
-    const sameTreeRuns = await collectSameTreeRuns(deps, profile, opts.repo, liveTreeSha, headRuns, recentRuns, result.rejected);
+    const { dispatchRuns, vetoRuns } = await collectSameTreeRuns(deps, profile, opts.repo, liveTreeSha, headRuns, recentRuns, result.rejected);
+    const newestExternalVeto = vetoRuns[0] ?? null;
 
-    for (const run of sameTreeRuns) {
-      const eligibleScope = !profile.requiresExactHeadOnPr || isShadowRef(opts.ref) || run.head_sha === liveHeadSha;
-
+    for (const run of dispatchRuns) {
       if (ACTIVE_STATUSES.has(run.status)) {
-        if (!eligibleScope) continue;
-        const activeJobs = await deps.jobs(run.id, run.run_attempt).catch(() => [] as DedupJob[]);
-        if (hasDiagnosticJob(profile, activeJobs)) {
-          result.rejected.push({ run_id: run.id, reason: 'changed_inputs', detail: `active run ${run.id} is diagnostic` });
-          continue;
+        if (await isActiveRunEligibleToJoin(deps, profile, run, opts.ref, liveHeadSha, result.rejected)) {
+          inFlightToJoin = run;
+          break;
         }
-        inFlightToJoin = run;
-        break;
+        continue;
       }
 
       if (run.status !== 'completed') {
         result.rejected.push({ run_id: run.id, reason: 'no_matching_run', detail: `run ${run.id} status ${run.status}` });
         continue;
+      }
+
+      if (newestExternalVeto && isNewerRun(newestExternalVeto, run)) {
+        result.rejected.push({
+          run_id: newestExternalVeto.id,
+          reason: 'newer_veto_run',
+          detail: `newer ${newestExternalVeto.event} run ${newestExternalVeto.id} (${String(newestExternalVeto.conclusion)}) on tree ${liveTreeSha.slice(0, 12)} vetoes older run ${run.id}`,
+        });
+        return await executeFreshRerun(
+          lease1,
+          'fresh_rerun',
+          'newer_veto_run',
+          `newer ${newestExternalVeto.event} run ${newestExternalVeto.id} (${String(newestExternalVeto.conclusion)}) on tree ${liveTreeSha.slice(0, 12)} vetoed reuse`,
+          liveHeadSha,
+          knownHeadIds,
+        );
       }
 
       if (run.conclusion === 'cancelled') {
@@ -1382,6 +1589,9 @@ export async function decideAndDispatch(deps: DedupDeps, opts: DedupOptions): Pr
       const verdict = await verifyCandidate(deps, profile, run, opts.repo, opts.ref, liveHeadSha, liveTreeSha, freshnessMs, getNowMs());
       if (!verdict.ok) {
         result.rejected.push({ run_id: run.id, reason: verdict.reason, detail: verdict.detail });
+        if (verdict.reason === 'failed_aggregate') {
+          return await executeFreshRerun(lease1, 'fresh_rerun', 'failed_aggregate', verdict.detail, liveHeadSha, knownHeadIds);
+        }
         continue;
       }
 
@@ -1392,7 +1602,7 @@ export async function decideAndDispatch(deps: DedupDeps, opts: DedupOptions): Pr
       result.detail = `reusing verified ${profile.file} run ${run.id} attempt ${run.run_attempt} on identical tree ${liveTreeSha}`;
       result.source_run_url = metrics.actual.source_run_url;
       result.actual_compute_avoided = metrics.actual;
-      result.source_run_wall_clock_seconds_proxy = metrics.estimatedWallSeconds;
+      result.source_run_wall_clock_seconds_proxy = metrics.sourceWallClockProxySeconds;
       result.wall_clock_proxy_note = 'proxy only: matched source run wall-clock span; does not prove realized end-to-end landing acceleration';
       result.pregate_clear_hint = profile.pregateProfileName
         ? `gstack-pregate clear --remote ${profile.pregateProfileName} --run-url ${metrics.actual.source_run_url}`
@@ -1410,8 +1620,6 @@ export async function decideAndDispatch(deps: DedupDeps, opts: DedupOptions): Pr
     await lease1.release();
   }
 
-  // Phase 2: In-flight run discovered. Release lease during long poll so we never hold a short TTL lock
-  // while GitHub Actions runs; in --shadow mode report join without blocking and with 0 avoided compute.
   result.joined_run_id = inFlightToJoin.id;
   result.joined_run_url = runUrl(opts.repo, inFlightToJoin.id);
   result.source_run_url = result.joined_run_url;
@@ -1441,136 +1649,217 @@ export async function decideAndDispatch(deps: DedupDeps, opts: DedupOptions): Pr
 
   const waitStart = clock();
   const waitDeadline = waitStart + joinTimeoutMs;
-  let joinedFinal: DedupRun = inFlightToJoin;
-  let timedOut = false;
+  let currentJoinTarget: DedupRun = inFlightToJoin;
+  let rejoinsUsed = 0;
 
-  while (joinedFinal.status !== 'completed') {
-    if (clock() >= waitDeadline) {
-      timedOut = true;
-      break;
+  for (;;) {
+    result.joined_run_id = currentJoinTarget.id;
+    result.joined_run_url = runUrl(opts.repo, currentJoinTarget.id);
+    result.source_run_url = result.joined_run_url;
+
+    let joinedFinal: DedupRun = currentJoinTarget;
+    let timedOut = false;
+
+    while (joinedFinal.status !== 'completed') {
+      if (clock() >= waitDeadline) {
+        timedOut = true;
+        break;
+      }
+      await sleep(joinPollMs);
+      joinedFinal = await deps.runById(currentJoinTarget.id);
     }
-    await sleep(joinPollMs);
-    joinedFinal = await deps.runById(inFlightToJoin.id);
+    result.join_waited_ms = Math.max(0, clock() - waitStart);
+
+    let nextJoinTarget: DedupRun | null = null;
+    const lease2 = await acquireLease();
+    if (lease2.tookOverStaleOwner) result.stale_lease_reclaimed = true;
+    try {
+      const rev2 = await revalidateLive();
+      if (!rev2.ok) return rev2.result;
+      const { liveHeadSha, liveTreeSha } = rev2;
+      if (liveHeadSha !== initialLiveHead) {
+        result.decision = 'rerun';
+        result.coordination_outcome = 'refused';
+        result.invalidation_reason = 'moved_head_or_base';
+        result.refused = true;
+        result.actual_compute_avoided = zeroComputeAvoided();
+        result.source_run_wall_clock_seconds_proxy = 0;
+        result.wall_clock_proxy_note = null;
+        result.detail = `${opts.ref} moved from ${initialLiveHead} to ${liveHeadSha} while waiting for joined run ${currentJoinTarget.id}`;
+        return result;
+      }
+
+      const [headRunsPost, recentRunsPost] = await Promise.all([
+        deps.runsForHead(profile.file, liveHeadSha),
+        deps.recentRuns(profile.file),
+      ]);
+      const knownPostIds = new Set(headRunsPost.map(r => r.id));
+
+      const prFailurePost = await checkTargetPrHealth(deps, profile, opts.repo, liveHeadSha, headRunsPost);
+      if (prFailurePost) {
+        return await executeFreshRerun(lease2, 'joined_then_rerun', 'target_head_pr_failed', prFailurePost, liveHeadSha, knownPostIds);
+      }
+
+      const { dispatchRuns: sameTreePost, vetoRuns: postVetoes } = await collectSameTreeRuns(
+        deps,
+        profile,
+        opts.repo,
+        liveTreeSha,
+        headRunsPost,
+        recentRunsPost,
+        result.rejected,
+      );
+
+      const findSiblingReplacement = async (): Promise<{ reused?: DedupResult; active?: DedupRun } | null> => {
+        const newerCandidates = sameTreePost.filter(r => r.id !== joinedFinal.id && isNewerRun(r, joinedFinal));
+        for (const cand of newerCandidates) {
+          if (ACTIVE_STATUSES.has(cand.status)) {
+            if (rejoinsUsed < MAX_PHASE3_REJOINS && clock() < waitDeadline) {
+              if (await isActiveRunEligibleToJoin(deps, profile, cand, opts.ref, liveHeadSha, result.rejected)) {
+                return { active: cand };
+              }
+            }
+          } else if (cand.status === 'completed' && cand.conclusion === 'success') {
+            const v = await verifyCandidate(deps, profile, cand, opts.repo, opts.ref, liveHeadSha, liveTreeSha, freshnessMs, getNowMs());
+            if (v.ok) {
+              const metrics = computeAvoidedMetrics('join', opts.repo, cand, v.jobs);
+              result.decision = 'join';
+              result.coordination_outcome = 'joined_inflight_verified';
+              result.invalidation_reason = null;
+              result.joined_run_id = cand.id;
+              result.joined_run_url = metrics.actual.source_run_url;
+              result.source_run_url = metrics.actual.source_run_url;
+              result.detail = `joined sibling recovery run ${cand.id} attempt ${cand.run_attempt} after prior run ${joinedFinal.id} did not pass`;
+              result.actual_compute_avoided = metrics.actual;
+              result.source_run_wall_clock_seconds_proxy = metrics.sourceWallClockProxySeconds;
+              result.wall_clock_proxy_note = 'proxy only: matched source run wall-clock span; does not prove realized end-to-end landing acceleration';
+              result.pregate_clear_hint = profile.pregateProfileName
+                ? `gstack-pregate clear --remote ${profile.pregateProfileName} --run-url ${metrics.actual.source_run_url}`
+                : null;
+              return { reused: result };
+            }
+          }
+        }
+        return null;
+      };
+
+      if (timedOut) {
+        result.rejected.push({
+          run_id: currentJoinTarget.id,
+          reason: 'join_wait_timeout',
+          detail: `joined run ${currentJoinTarget.id} did not complete within ${Math.round(joinTimeoutMs / 1000)}s`,
+        });
+        const sibling = await findSiblingReplacement();
+        if (sibling?.reused) return sibling.reused;
+        return await executeFreshRerun(
+          lease2,
+          'joined_then_rerun',
+          'join_wait_timeout',
+          `joined run ${currentJoinTarget.id} still ${joinedFinal.status} after ${Math.round(joinTimeoutMs / 1000)}s; dispatching fresh`,
+          liveHeadSha,
+          knownPostIds,
+        );
+      }
+
+      const allPostVetoes = [
+        ...sameTreePost.filter(r => r.id !== joinedFinal.id && isNewerRun(r, joinedFinal) && r.status === 'completed' && r.conclusion !== 'success'),
+        ...postVetoes.filter(r => isNewerRun(r, joinedFinal)),
+      ];
+      if (allPostVetoes.length > 0) {
+        const veto = allPostVetoes[0]!;
+        result.rejected.push({
+          run_id: veto.id,
+          reason: 'newer_veto_run',
+          detail: `newer ${veto.event} run ${veto.id} concluded ${String(veto.conclusion)} while waiting on joined run ${joinedFinal.id}`,
+        });
+        const sibling = await findSiblingReplacement();
+        if (sibling?.reused) return sibling.reused;
+        if (sibling?.active) {
+          nextJoinTarget = sibling.active;
+        } else {
+          return await executeFreshRerun(
+            lease2,
+            'joined_then_rerun',
+            'newer_veto_run',
+            `newer ${veto.event} run ${veto.id} (${String(veto.conclusion)}) vetoed joined run ${joinedFinal.id}; dispatching fresh`,
+            liveHeadSha,
+            knownPostIds,
+          );
+        }
+      } else if (joinedFinal.conclusion !== 'success') {
+        result.rejected.push({
+          run_id: joinedFinal.id,
+          reason: 'joined_run_failed_or_cancelled',
+          detail: `joined run ${joinedFinal.id} concluded ${String(joinedFinal.conclusion)}`,
+        });
+        const sibling = await findSiblingReplacement();
+        if (sibling?.reused) return sibling.reused;
+        if (sibling?.active) {
+          nextJoinTarget = sibling.active;
+        } else {
+          return await executeFreshRerun(
+            lease2,
+            'joined_then_rerun',
+            'joined_run_failed_or_cancelled',
+            `joined run ${joinedFinal.id} concluded ${String(joinedFinal.conclusion)}; failing closed to fresh rerun with zero avoided compute`,
+            liveHeadSha,
+            knownPostIds,
+          );
+        }
+      } else {
+        const postVerdict = await verifyCandidate(deps, profile, joinedFinal, opts.repo, opts.ref, liveHeadSha, liveTreeSha, freshnessMs, getNowMs());
+        if (!postVerdict.ok) {
+          result.rejected.push({ run_id: joinedFinal.id, reason: postVerdict.reason, detail: postVerdict.detail });
+          const sibling = await findSiblingReplacement();
+          if (sibling?.reused) return sibling.reused;
+          if (sibling?.active) {
+            nextJoinTarget = sibling.active;
+          } else {
+            return await executeFreshRerun(
+              lease2,
+              'joined_then_rerun',
+              postVerdict.reason,
+              `joined run ${joinedFinal.id} failed post-completion revalidation: ${postVerdict.detail}`,
+              liveHeadSha,
+              knownPostIds,
+            );
+          }
+        } else {
+          const metrics = computeAvoidedMetrics('join', opts.repo, joinedFinal, postVerdict.jobs);
+          result.decision = 'join';
+          result.coordination_outcome = 'joined_inflight_verified';
+          result.invalidation_reason = null;
+          result.detail = `joined and revalidated completed ${profile.file} run ${joinedFinal.id} attempt ${joinedFinal.run_attempt} on identical tree ${liveTreeSha}`;
+          result.source_run_url = metrics.actual.source_run_url;
+          result.actual_compute_avoided = metrics.actual;
+          result.source_run_wall_clock_seconds_proxy = metrics.sourceWallClockProxySeconds;
+          result.wall_clock_proxy_note = 'proxy only: matched source run wall-clock span; does not prove realized end-to-end landing acceleration';
+          result.pregate_clear_hint = profile.pregateProfileName
+            ? `gstack-pregate clear --remote ${profile.pregateProfileName} --run-url ${metrics.actual.source_run_url}`
+            : null;
+          return result;
+        }
+      }
+    } finally {
+      await lease2.release();
+    }
+
+    if (nextJoinTarget) {
+      rejoinsUsed += 1;
+      currentJoinTarget = nextJoinTarget;
+      continue;
+    }
+    break;
   }
-  result.join_waited_ms = Math.max(0, clock() - waitStart);
 
-  // Phase 3: Re-acquire authoritative lease for post-completion revalidation and serialized fallback rerun.
-  const lease2 = await acquireLease();
-  if (lease2.tookOverStaleOwner) result.stale_lease_reclaimed = true;
-  try {
-    const rev2 = await revalidateLive();
-    if (!rev2.ok) return rev2.result;
-    const { liveHeadSha, liveTreeSha } = rev2;
-    if (liveHeadSha !== initialLiveHead) {
-      result.decision = 'rerun';
-      result.coordination_outcome = 'refused';
-      result.invalidation_reason = 'moved_head_or_base';
-      result.refused = true;
-      result.actual_compute_avoided = zeroComputeAvoided();
-      result.source_run_wall_clock_seconds_proxy = 0;
-      result.wall_clock_proxy_note = null;
-      result.detail = `${opts.ref} moved from ${initialLiveHead} to ${liveHeadSha} while waiting for joined run ${inFlightToJoin.id}`;
-      return result;
-    }
-
-    const [headRunsPost, recentRunsPost] = await Promise.all([
-      deps.runsForHead(profile.file, liveHeadSha),
-      deps.recentRuns(profile.file),
-    ]);
-    const knownPostIds = new Set(headRunsPost.map(r => r.id));
-
-    if (timedOut) {
-      result.rejected.push({
-        run_id: inFlightToJoin.id,
-        reason: 'join_wait_timeout',
-        detail: `joined run ${inFlightToJoin.id} did not complete within ${Math.round(joinTimeoutMs / 1000)}s`,
-      });
-      return await executeFreshRerun(
-        lease2,
-        'joined_then_rerun',
-        'join_wait_timeout',
-        `joined run ${inFlightToJoin.id} still ${joinedFinal.status} after ${Math.round(joinTimeoutMs / 1000)}s; dispatching fresh`,
-        liveHeadSha,
-        knownPostIds,
-      );
-    }
-
-    const prFailurePost = await checkTargetPrHealth(deps, profile, opts.repo, liveHeadSha, headRunsPost);
-    if (prFailurePost) {
-      return await executeFreshRerun(lease2, 'joined_then_rerun', 'target_head_pr_failed', prFailurePost, liveHeadSha, knownPostIds);
-    }
-
-    const sameTreePost = await collectSameTreeRuns(deps, profile, opts.repo, liveTreeSha, headRunsPost, recentRunsPost, result.rejected);
-    const newerVeto = sameTreePost.find(
-      r => r.id !== joinedFinal.id && (runOrderMs(r) > runOrderMs(joinedFinal) || (runOrderMs(r) === runOrderMs(joinedFinal) && r.id > joinedFinal.id)) && r.status === 'completed' && r.conclusion !== 'success',
-    );
-    if (newerVeto) {
-      result.rejected.push({
-        run_id: newerVeto.id,
-        reason: 'newer_veto_run',
-        detail: `newer run ${newerVeto.id} concluded ${String(newerVeto.conclusion)} while waiting on joined run ${joinedFinal.id}`,
-      });
-      return await executeFreshRerun(
-        lease2,
-        'joined_then_rerun',
-        'newer_veto_run',
-        `newer run ${newerVeto.id} (${String(newerVeto.conclusion)}) vetoed joined run ${joinedFinal.id}; dispatching fresh`,
-        liveHeadSha,
-        knownPostIds,
-      );
-    }
-
-    if (joinedFinal.conclusion !== 'success') {
-      result.rejected.push({
-        run_id: joinedFinal.id,
-        reason: 'joined_run_failed_or_cancelled',
-        detail: `joined run ${joinedFinal.id} concluded ${String(joinedFinal.conclusion)}`,
-      });
-      return await executeFreshRerun(
-        lease2,
-        'joined_then_rerun',
-        'joined_run_failed_or_cancelled',
-        `joined run ${joinedFinal.id} concluded ${String(joinedFinal.conclusion)}; failing closed to fresh rerun with zero avoided compute`,
-        liveHeadSha,
-        knownPostIds,
-      );
-    }
-
-    const postVerdict = await verifyCandidate(deps, profile, joinedFinal, opts.repo, opts.ref, liveHeadSha, liveTreeSha, freshnessMs, getNowMs());
-    if (!postVerdict.ok) {
-      result.rejected.push({ run_id: joinedFinal.id, reason: postVerdict.reason, detail: postVerdict.detail });
-      return await executeFreshRerun(
-        lease2,
-        'joined_then_rerun',
-        postVerdict.reason,
-        `joined run ${joinedFinal.id} failed post-completion revalidation: ${postVerdict.detail}`,
-        liveHeadSha,
-        knownPostIds,
-      );
-    }
-
-    const metrics = computeAvoidedMetrics('join', opts.repo, joinedFinal, postVerdict.jobs);
-    result.decision = 'join';
-    result.coordination_outcome = 'joined_inflight_verified';
-    result.invalidation_reason = null;
-    result.detail = `joined and revalidated completed ${profile.file} run ${joinedFinal.id} attempt ${joinedFinal.run_attempt} on identical tree ${liveTreeSha}`;
-    result.source_run_url = metrics.actual.source_run_url;
-    result.actual_compute_avoided = metrics.actual;
-    result.source_run_wall_clock_seconds_proxy = metrics.estimatedWallSeconds;
-    result.wall_clock_proxy_note = 'proxy only: matched source run wall-clock span; does not prove realized end-to-end landing acceleration';
-    result.pregate_clear_hint = profile.pregateProfileName
-      ? `gstack-pregate clear --remote ${profile.pregateProfileName} --run-url ${metrics.actual.source_run_url}`
-      : null;
-    return result;
-  } finally {
-    await lease2.release();
-  }
+  return result;
 }
 
 export function apiDedupDeps(client: GitHubClient): DedupDeps {
   const commits = new Map<string, Promise<{ tree: string; parents: string[] }>>();
   return {
     async branchHead(ref) {
+      validateGitRefName(ref, 'ref');
       const encoded = ref.split('/').map(encodeURIComponent).join('/');
       const r = await client.request<{ sha: string }>('GET', `repos/{repo}/commits/heads/${encoded}`);
       if (!SHA_RE.test(r.sha)) throw new Error(`invalid SHA for ref ${ref}: ${String(r.sha)}`);
@@ -1598,12 +1887,17 @@ export function apiDedupDeps(client: GitHubClient): DedupDeps {
       ).workflow_runs;
     },
     async recentRuns(workflowFile) {
-      return (
-        await client.request<{ workflow_runs: DedupRun[] }>(
+      const [dispatches, pushes] = await Promise.all([
+        client.request<{ workflow_runs: DedupRun[] }>(
           'GET',
           `repos/{repo}/actions/workflows/${encodeURIComponent(workflowFile)}/runs?event=workflow_dispatch&per_page=100`,
-        )
-      ).workflow_runs;
+        ),
+        client.request<{ workflow_runs: DedupRun[] }>(
+          'GET',
+          `repos/{repo}/actions/workflows/${encodeURIComponent(workflowFile)}/runs?event=push&per_page=25`,
+        ),
+      ]);
+      return [...dispatches.workflow_runs, ...pushes.workflow_runs];
     },
     async runById(runId) {
       return await client.request<DedupRun>('GET', `repos/{repo}/actions/runs/${runId}`);
@@ -1692,19 +1986,23 @@ function parseCliArgs(argv: string[]) {
   }
 
   if (!workflow || !ref) throw new Error('both --workflow and --ref are required');
+  validateGitRefName(ref, '--ref');
+  validateGitRefName(baseBranch, '--base-branch');
   if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo)) throw new Error(`invalid --repo: ${repo}`);
-  if (expectedSha && !SHA_RE.test(expectedSha)) throw new Error(`invalid --expected-sha: ${expectedSha}`);
-  if (expectedTree && !SHA_RE.test(expectedTree)) throw new Error(`invalid --expected-tree: ${expectedTree}`);
-  if (expectedBase && !SHA_RE.test(expectedBase)) throw new Error(`invalid --expected-base: ${expectedBase}`);
-  if (shadowHeadSha && !SHA_RE.test(shadowHeadSha)) throw new Error(`invalid --shadow-head-sha: ${shadowHeadSha}`);
+  if (expectedSha !== undefined && !SHA_RE.test(expectedSha)) throw new Error(`invalid --expected-sha: ${JSON.stringify(expectedSha)}`);
+  if (expectedTree !== undefined && !SHA_RE.test(expectedTree)) throw new Error(`invalid --expected-tree: ${JSON.stringify(expectedTree)}`);
+  if (expectedBase !== undefined && !SHA_RE.test(expectedBase)) throw new Error(`invalid --expected-base: ${JSON.stringify(expectedBase)}`);
+  if (shadowHeadSha !== undefined && !SHA_RE.test(shadowHeadSha)) throw new Error(`invalid --shadow-head-sha: ${JSON.stringify(shadowHeadSha)}`);
+  if (lockRemote !== undefined) validateLockRemote(lockRemote);
+  if (lockRefPrefix !== undefined) validateLockRefPrefix(lockRefPrefix);
   if (freshnessHours !== undefined && !(freshnessHours > 0 && freshnessHours <= MAX_FRESHNESS_HOURS)) {
     throw new Error(`--freshness-hours must be in (0, ${MAX_FRESHNESS_HOURS}]`);
   }
   if (lockTtlSeconds !== undefined && !(lockTtlSeconds > 0)) throw new Error('--lock-ttl-seconds must be positive');
   if (joinTimeoutSeconds !== undefined && !(joinTimeoutSeconds >= 0)) throw new Error('--join-timeout-seconds must be >= 0');
   if (joinPollSeconds !== undefined && !(joinPollSeconds > 0)) throw new Error('--join-poll-seconds must be positive');
-  const asOfMs = asOfIso ? Date.parse(asOfIso) : undefined;
-  if (asOfIso && !Number.isFinite(asOfMs)) throw new Error(`invalid --as-of timestamp: ${asOfIso}`);
+  const asOfMs = asOfIso !== undefined ? Date.parse(asOfIso) : undefined;
+  if (asOfIso !== undefined && !Number.isFinite(asOfMs)) throw new Error(`invalid --as-of timestamp: ${JSON.stringify(asOfIso)}`);
   if (mode === 'execute' && (asOfMs !== undefined || shadowHeadSha !== undefined)) {
     throw new Error('--as-of and --shadow-head-sha are only permitted in --shadow mode');
   }
@@ -1741,7 +2039,6 @@ if (import.meta.main) {
     const cli = parseCliArgs(process.argv.slice(2));
     const deps = apiDedupDeps(restClient(cli.repo));
     const res = await decideAndDispatch(deps, cli);
-    // Emit one canonical machine-readable JSON trace line (DEDUP-284307 / #284365)
     console.log(JSON.stringify(res));
     if (res.refused) {
       process.exit(res.invalidation_reason === 'protected_workflow' ? 2 : 3);
