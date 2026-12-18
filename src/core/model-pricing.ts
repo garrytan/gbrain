@@ -295,7 +295,7 @@ export const CANONICAL_PRICING: Record<string, ModelPricing> = {
   // Gemini 3.5 Flash-Lite: Google's named replacement for 2.5-flash and the
   // recipe's chat default. Standard paid tier, checked 2026-11-19 at
   // https://ai.google.dev/gemini-api/docs/pricing.
-  'google:gemini-3.5-flash-lite':         { input:  0.30, output:  2.50 },
+  'google:gemini-3.5-flash-lite':         { input:  0.30, output:  2.50, cache_read: 0.03 },
   // Gemini 3.8 Flash + Gemini 4 family: Paid Tier + implicit context-caching
   // rates verified 2026-12-01 at https://ai.google.dev/gemini-api/docs/pricing
   // (gemini-3.8-flash promo rates through 2026-12-31; $1.50/$7.50/$0.15 from 2027-01-01).
