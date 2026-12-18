@@ -5,7 +5,7 @@
  * in ../operations.ts. Never import from '../operations.ts' here (cycle).
  */
 
-import { assertSourceInCallerScope, readPolicyOpts } from './context.ts';
+import { assertSourceInCallerScope, localFederatedScope, readPolicyOpts } from './context.ts';
 import type { Operation } from './contract.ts';
 import { invalidParam } from './op-fix.ts';
 import { encodeListingCursor, LISTING_DEFAULT_LIMIT, LISTING_MAX_LIMIT, pageSortedRows } from '../bounded-listing.ts';
@@ -62,7 +62,7 @@ const find_orphans: Operation = {
     // A remote caller's inbound links count only from referrers in its scope.
     const named = p.source_id === undefined ? undefined : String(p.source_id);
     if (named !== undefined) assertSourceInCallerScope(ctx, named);
-    const scope = named !== undefined ? await readPolicyOpts(ctx, { sourceId: named }) : await readPolicyOpts(ctx);
+    const scope = named !== undefined ? await readPolicyOpts(ctx, { sourceId: named }) : await readPolicyOpts(ctx, localFederatedScope(ctx));
     const limit = p.limit === undefined ? ORPHANS_DEFAULT_LIMIT : Number(p.limit);
     const offset = p.offset === undefined ? 0 : Number(p.offset);
     const limitOk = Number.isInteger(limit) && limit >= 1 && limit <= ORPHANS_MAX_LIMIT;

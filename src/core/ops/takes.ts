@@ -16,6 +16,7 @@ import { stampRowTrust } from '../eligibility/stamp.ts';
 import { fenceTranscriptText, quotesTier, unquoteTranscriptText } from '../search/transcript-quote.ts';
 import { opTransport, paramUse } from './op-fix.ts';
 import {
+  localFederatedScope,
   readPolicyOpts,
   readHolders,
   thinkSourceScopeOpts,
@@ -103,8 +104,8 @@ const takes_list: Operation = {
   handler: async (ctx, p) => {
     const eligibility = await resolveReadEligibility(ctx, { minTrust: p.min_trust });
     const rows = await ctx.engine.listTakes({
-      // #2200-class: honor federated/source scope (via the take's page.source_id).
-      ...await readPolicyOpts(ctx),
+      // #2200-class / #12126: honor federated/source scope (via the take's page.source_id).
+      ...await readPolicyOpts(ctx, localFederatedScope(ctx)),
       page_slug: p.page_slug as string | undefined,
       holder: p.holder as string | undefined,
       kind: p.kind as never,
@@ -138,7 +139,7 @@ const takes_search: Operation = {
   handler: async (ctx, p) => {
     const eligibility = await resolveReadEligibility(ctx, { minTrust: p.min_trust });
     const hits = await ctx.engine.searchTakes(p.query as string, {
-      ...await readPolicyOpts(ctx),
+      ...await readPolicyOpts(ctx, localFederatedScope(ctx)),
       limit: p.limit as number | undefined,
       takesHoldersAllowList: readHolders(ctx),
       eligibility,

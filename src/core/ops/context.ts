@@ -1051,6 +1051,17 @@ export function federatedSearchScope(
 }
 
 /**
+ * #12126: widen an unqualified trusted-local read (`ctx.remote === false`) to
+ * the transport-computed federated set (`ctx.localFederatedSourceIds`), keeping
+ * remote callers on their existing `sourceScopeOpts(ctx)` posture.
+ */
+export function localFederatedScope(
+  ctx: OperationContext,
+): { sourceId?: string; sourceIds?: string[] } {
+  return ctx.remote === false ? federatedSearchScope(ctx) : sourceScopeOpts(ctx);
+}
+
+/**
  * #4620 — the #1712 rule on the op path: an EXPLICIT per-call `source_id`
  * that names no live (unarchived) source fails loudly instead of silently
  * scoping the read to a source with no rows (page_not_found with a
