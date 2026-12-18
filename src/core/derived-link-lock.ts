@@ -1,5 +1,6 @@
 import type { BrainEngine } from './engine.ts';
 import { readPostgresLockTimeout, setLocalPostgresLockTimeout } from './engine-sql/derived-link-lock.ts';
+import { settleAtCommit } from './page-state/transactions.ts';
 import { getCode } from './retry-matcher.ts';
 
 /** Only a bounded lock acquisition can produce this deferrable error (#9535). */
@@ -46,7 +47,8 @@ export async function withDerivedLinkLockTimeout<T>(
     if (getCode(error) === '55P03') throw new DerivedLinkLockBusyError();
     throw error;
   }
-  await setLocalPostgresLockTimeout(tx, prior.value);
+  // Sent ahead of whatever the transaction sends next; its answer is checked at COMMIT, so it costs no round trip of its own.
+  await settleAtCommit(tx, setLocalPostgresLockTimeout(tx, prior.value));
   return result;
 }
 

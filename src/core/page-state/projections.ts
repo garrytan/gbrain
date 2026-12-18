@@ -34,7 +34,7 @@ import { isRetryableConnError } from '../retry-matcher.ts';
 import { ACTIVATION_SERVED_REVISION } from '../search/safe-chunks.ts';
 import { withStoredSlug } from '../utils.ts';
 
-export { sealPageTextProjection } from './text-seal.ts';
+export { sealAndReadBack, sealPageTextProjection } from './text-seal.ts';
 import { sealPageTextProjection } from './text-seal.ts';
 import { DEFERRED_CHUNK_CLAIM, DEFERRED_CHUNK_REPLACEMENT, projectionJobProbes } from '../engine-sql/projection-rebuild.ts';
 

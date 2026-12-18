@@ -165,6 +165,11 @@ export function openRequestConfigSnapshot(engine: BulkConfigReader, seed?: Recor
   };
 }
 
+/** `fn(...args)` reading config from `snapshot`, for a call site that wants no closure of its own. */
+export function readInConfigSnapshot<A extends unknown[], T>(snapshot: RequestConfigSnapshot, fn: (...args: A) => Promise<T>, ...args: A): Promise<T> {
+  return snapshot.run(() => fn(...args));
+}
+
 /** Run `fn` reading config live and leave the request's snapshot as it was: a read that must see the current value. */
 export async function withLiveConfigReads<T>(fn: () => Promise<T>): Promise<T> {
   const store = requestSnapshot.getStore();
