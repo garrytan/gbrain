@@ -109,6 +109,8 @@ export interface VectorSearchStatement {
   scopeScanSql?: string;
   /** The joined statement's ANN attempts run with JOINED_STATEMENT_SETTINGS although it backs no walk (DATE_FILTER_MATERIAL_OFF_MIN_CHUNKS). */
   dateFilterMaterialOff: boolean;
+  /** The same for an untrusted read narrowed by page type alone (JOINED_STATEMENT_SETTINGS). */
+  typeFilterMaterialOff: boolean;
 }
 
 /**
@@ -150,6 +152,16 @@ export const INDEX_WALK_SETTINGS: Readonly<Record<string, string>> = { enable_so
  * date filter, a small source scope) keep their plans: there the planner may
  * prefer an exact scope-first scan once the materialized join is ruled out,
  * which orders a different, exact window.
+ *
+ * One filtered shape has no walk and takes these settings too: an untrusted
+ * read narrowed by `type` / `types` alone. The private-page rule misleads the
+ * planner the same way there: it materialized the type's pages and rescanned
+ * them for each ordered chunk. On 600k synthetic chunks such a search took
+ * 3.2-3.8 s p50, and for the two largest types 8 of 60 searches reached the
+ * 8 s deadline with no rows; with materialization off, 20-281 ms. Where the
+ * planner had chosen an exact scan of a type instead, it may now take the HNSW
+ * scan a trusted read of that type takes, with that read's recall. A trusted
+ * read with a type filter is already fast and keeps the planner's plan.
  */
 export const JOINED_STATEMENT_SETTINGS: Readonly<Record<string, string>> = { enable_material: 'off' };
 
@@ -449,10 +461,12 @@ export function buildVectorSearchStatement(input: VectorSearchStatementInput): V
     || (share !== undefined && share < INDEX_WALK_MIN_SCOPE_SHARE);
   const scopeScan = relaxed && share !== undefined && share < SCOPE_SCAN_MAX_SHARE && chunks !== undefined && chunks <= SCOPE_SCAN_MAX_CHUNKS;
   const walk = relaxed && !narrowed && !(scopeScan && chunks! <= SCOPE_SCAN_FIRST_MAX_CHUNKS);
-  const dateFilterMaterialOff = relaxed && !!(opts?.afterDate || opts?.beforeDate)
+  const measuredShape = relaxed
     && !(opts?.where || opts?.exclude_slugs?.length || opts?.exclude_slug_prefixes?.length || opts?.language || opts?.symbolKind || opts?.detail === 'low')
-    && (opts?.sourceIds?.length || opts?.sourceId ? share !== undefined && share >= INDEX_WALK_MIN_SCOPE_SHARE : true)
-    && (input.brainChunks ?? -1) >= DATE_FILTER_MATERIAL_OFF_MIN_CHUNKS;
+    && (opts?.sourceIds?.length || opts?.sourceId ? share !== undefined && share >= INDEX_WALK_MIN_SCOPE_SHARE : true);
+  const dated = !!(opts?.afterDate || opts?.beforeDate);
+  const dateFilterMaterialOff = measuredShape && dated && (input.brainChunks ?? -1) >= DATE_FILTER_MATERIAL_OFF_MIN_CHUNKS;
+  const typeFilterMaterialOff = measuredShape && !dated && !!opts?.excludePrivate && !!(opts?.type || opts?.types?.length);
   const overfetch = indexWalkOverfetch(share);
   const preMigration = modelParam ? `(${modelParam}::text IS NULL AND NOT EXISTS(SELECT 1 FROM config WHERE key='embedding_migration.state'))` : '';
   const hashCurrent = `(cc.embedded_text_hash=md5(cc.chunk_text) OR cc.embedded_text_hash IS NULL)`;
@@ -622,6 +636,7 @@ export function buildVectorSearchStatement(input: VectorSearchStatementInput): V
     relaxed,
     indexWalkOverfetch: overfetch,
     dateFilterMaterialOff,
+    typeFilterMaterialOff,
     ...(walk ? { indexWalkSql: statement(indexWalkCandidates, true) } : {}),
     ...(scopeScan ? { scopeScanSql: statement(scopeScanCandidates, true) } : {}),
   };
