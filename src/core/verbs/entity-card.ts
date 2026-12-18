@@ -388,6 +388,18 @@ export async function selectEntityCandidates(
     consider(r.slug, isExact ? ARM_EXACT : ARM_SUFFIX);
   }
 
+  // A renamed page keeps its old slug as an alias (slug_aliases) that get_page follows; an exact slug that names no live
+  // page follows it here too, at exact-match rank. A live page at that slug still wins.
+  if (!/\s/.test(trimmed) && !rowBySlug.has(trimmed)) {
+    try {
+      const canonical = await engine.resolveSlugWithAlias(trimmed, sourceId, { excludePrivate: scope.excludePrivate });
+      if (canonical !== trimmed) consider(canonical, ARM_EXACT);
+    } catch (err) {
+      rethrowCapabilityRefusal(err);
+      lookupReadFailed(err, opts.degraded);
+    }
+  }
+
   // Hydrate alias-resolved slugs that arm 2 didn't fetch.
   const missing = [...rankBySlug.keys()].filter(s => !rowBySlug.has(s));
   if (missing.length) {
