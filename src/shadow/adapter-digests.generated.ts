@@ -275,7 +275,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/pool-pairs.ts", "8d557aa8fa880c0e6f79988a7f9091792f0b45f5fc0b128bcf0fe81ea1dbb9f0"],
 
-  ["store-members/private-provenance.ts", "9212011cfebef4c1f2364d666ab3596bbc3edc415a0923d9ebc324e5f46dbd61"],
+  ["store-members/private-provenance.ts", "5da220563ba3a093d3dcf5e0d8c9aa36ce20aafcf5e82199ed79bf253b226d76"],
 
   ["store-members/purge-absent-stores.ts", "ea55c73bbaa74be44d9ede47e2e123fd4588d620b6520aeba90cf5bfbdec6ba8"],
 

@@ -27,7 +27,7 @@ import type { OperationContext } from './contract.ts';
 type SourceScope = { sourceId?: string; sourceIds?: string[]; minTrust?: TrustTier; beforeDate?: string; beforeDateInclusive?: boolean };
 
 export async function reconcileTypeFilter(ctx: OperationContext, scope: SourceScope, excludePrivate: boolean,
-  types: string[] | undefined): Promise<{ types: string[] | undefined; notice?: string }> {
+  types: string[] | undefined, opts?: { strict?: boolean }): Promise<{ types: string[] | undefined; notice?: string }> {
   if (!types || scope.sourceIds?.length === 0) return { types };
   if (!scope.beforeDate && lacksRawSql(ctx.engine)) return { types };
   // A schema-pack lookup failure propagates: typed reads fail closed rather than fall back to literal types.
@@ -55,7 +55,11 @@ export async function reconcileTypeFilter(ctx: OperationContext, scope: SourceSc
   types.forEach((type, i) => (expanded[i].length === 0 || row?.[`t${i}`] === true ? keep : missing).push(type));
   if (missing.length === 0) return { types };
   const available = [...new Set((row?.available ?? []) as string[])].sort().join(', ');
-  return keep.length === 0
-    ? { types: undefined, notice: `No pages have type ${missing.join(', ')}, so the type filter was dropped and every page type was searched. Page types in this brain: ${available}.` }
-    : { types: keep, notice: `No pages have type ${missing.join(', ')}; filtered to ${keep.join(', ')}. Page types in this brain: ${available}.` };
+  if (keep.length === 0) {
+    if (opts?.strict) {
+      return { types, notice: `No pages have type ${missing.join(', ')}. Page types in this brain: ${available}.` };
+    }
+    return { types: undefined, notice: `No pages have type ${missing.join(', ')}, so the type filter was dropped and every page type was searched. Page types in this brain: ${available}.` };
+  }
+  return { types: keep, notice: `No pages have type ${missing.join(', ')}; filtered to ${keep.join(', ')}. Page types in this brain: ${available}.` };
 }

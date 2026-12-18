@@ -515,16 +515,16 @@ export function ownerFenceView(holders: readonly string[] | undefined): { keepTa
   return storedFactsShown(holders, false) ? { keepTakes: holders === undefined } : undefined;
 }
 
+/** True when remote read policy applies (untrusted caller or local `--as <member>` preview). */
+export const appliesRemoteReadPolicy = (remote: boolean | undefined): boolean =>
+  remote !== false || currentCallerAccess().applyRemoteReadPolicy;
+
 /**
- * GST-2089: whether a fact read stays world-only (visibility = 'world'). Only the trusted local CLI (remote strictly
- * false) and the brain owner (CallerAccess.owner, the page rule) read private facts; provenance, source grants and
- * member access still apply to both. Fact arms decide their visibility list here and nowhere else.
- * GBRA-575: a world-only read is not always world-only row by row. Its caller's private-facts grant
- * (privateFactSources) still admits private facts in the sources that grant names: the visibility list stays
- * ['world'] and factVisibilitySql widens it per row, because a whole-read boolean cannot see which source a row is in.
+ * GST-2089/GBRA-575: whether fact reads stay world-only (visibility = 'world', widened per row by privateFactSources).
+ * Only plain trusted local CLI (remote === false without --as) and the brain owner (CallerAccess.owner) read private facts.
  */
 export function worldOnlyFacts(remote: boolean | undefined): boolean {
-  return remote !== false && !callerIsOwner();
+  return appliesRemoteReadPolicy(remote) && !callerIsOwner();
 }
 
 /**
