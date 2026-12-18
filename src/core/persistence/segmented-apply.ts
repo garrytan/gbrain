@@ -38,6 +38,9 @@ import { pageBodyOverCeilingError } from '../page-body/page-shape.ts';
 import { assertOriginUnclaimed } from './origin-guard.ts';
 import { OperationError } from '../ops/contract.ts';
 import { PAGE_CHANGED_DURING_PREPARATION_MESSAGE } from '../page-state/types.ts';
+import { embeddingWriteTarget } from '../page-state/projections.ts';
+import { plainEmbeddingTier } from '../embedding-input-hash.ts';
+import { quoteIdentifier } from '../search/embedding-column.ts';
 
 const BODY_KEYS = new Set(['compiled_truth', 'timeline', 'content']);
 
@@ -145,6 +148,8 @@ export interface SegmentedApplyInput {
   retireMaxRows: number;
   /** The persistence request committing the staging, when the write is journaled. */
   requestId?: string | null;
+  /** The contextual retrieval mode the write stores with the page (the import paths); omitted when the write keeps the page's mode. */
+  contextualMode?: string | null;
 }
 
 /** `complete`: every occurrence has chunks and no retired occurrence's row is still stored, so the caller seals as its last step (`sealSegmentedPage`). */
@@ -173,11 +178,15 @@ export async function applySegmentedBody(tx: BrainEngine, input: SegmentedApplyI
     await tx.stageManifestRows(prepared.createRows.map(row => ({ ...row, pageId: pageId! })));
   }
   if (pageId === null) throw new Error(`Segmented replace of ${input.slug} has no page id.`);
+  const [before] = prepared.createRows ? [] : await tx.executeRaw<KeptInputState>(`SELECT title, contextual_retrieval_mode AS mode,
+    COALESCE(frontmatter, '{}'::jsonb) ? 'embed_skip' AS skipped FROM pages WHERE id=$1`, [pageId]);
   const flip = await tx.flipBodyGeneration({ pageId, expectedGeneration: prepared.expectedGeneration, newGeneration: prepared.newGeneration,
     stagingId: prepared.stagingId, closeOccurrences: prepared.closeOccurrences, retireChunkOccurrences: prepared.retireChunkOccurrences,
     retireInlineChunks: input.promotion, retireMaxRows: input.retireMaxRows, body: prepared.body, meta: input.meta, textUnchanged: prepared.textUnchanged });
   if (!prepared.createRows) await tx.executeRaw('DELETE FROM content_chunks WHERE page_id=$1 AND body_generation=$2 AND NOT (chunk_index = ANY($3::int[]))',
     [pageId, prepared.newGeneration, prepared.stagedChunkIndexes]);
+  if (before) await clearKeptVectors(tx, pageId, prepared.newGeneration, before,
+    { title: input.meta.title, mode: input.contextualMode === undefined ? before.mode : input.contextualMode });
   const createChunks = prepared.createChunks?.slug === input.slug ? prepared.createChunks.chunks : null;
   if (createChunks?.length) await tx.stageSegmentChunks(pageId, prepared.newGeneration, createChunks);
   await faultPoint('segmented:flipped', { sourceId: input.sourceId });
@@ -188,6 +197,25 @@ export async function applySegmentedBody(tx: BrainEngine, input: SegmentedApplyI
   // projection chunks only occurrences without rows and this flip retires every occurrence the preparation chunked again.
   const complete = chunked && !flip.retireDeferred && !prepared.priorStale;
   return { pageId, complete, retireDeferred: flip.retireDeferred };
+}
+
+interface KeptInputState { title: string; mode: string | null; skipped?: boolean }
+
+/**
+ * A kept row (a segment the write leaves as it is) keeps its vector, and under a contextual mode its embedding input
+ * holds the page title. When the write changes the title, or turns a contextual mode on, the vectors of the rows below
+ * the new generation no longer match their input: they are cleared, so the page's embedding pass embeds them again, as
+ * an inline page's projection rebuild does. Rows this write staged got their vectors checked against the new input
+ * (reuseSegmentChunkVectors); fenced code embeds its raw text. Turning the mode off is updatePageContextualRetrievalState's.
+ */
+async function clearKeptVectors(tx: BrainEngine, pageId: number, generation: number, before: KeptInputState,
+  after: { title: string; mode: string | null }): Promise<void> {
+  if (before.skipped || plainEmbeddingTier(after.mode) === 'none') return;
+  if (before.title === after.title && plainEmbeddingTier(before.mode) !== 'none') return;
+  const vector = quoteIdentifier((await embeddingWriteTarget(tx)).column.name);
+  await tx.executeRaw(`UPDATE content_chunks SET ${vector}=NULL, embedded_at=NULL, embedded_text_hash=NULL, embedding_input_hash=NULL,
+    embedding_pending_since=now() WHERE page_id=$1 AND body_generation<$2 AND chunk_source IN ('compiled_truth', 'timeline') AND ${vector} IS NOT NULL`,
+  [pageId, generation]);
 }
 
 /**
@@ -261,7 +289,7 @@ export async function stageSegmentedImport(engine: BrainEngine, input: { slug: s
   const staged: SegmentedImport = { prepared, stagedFrom, applied: null,
     apply: async (tx, meta, contextual) => {
       staged.applied = await applySegmentedBody(tx, { slug: input.slug, sourceId: input.sourceId, pageId: live?.id ?? null, prepared, meta,
-        promotion: live?.storage === 'inline', retireMaxRows: input.policy.flipRetireMaxRows });
+        promotion: live?.storage === 'inline', retireMaxRows: input.policy.flipRetireMaxRows, contextualMode: contextual.mode });
       await tx.updatePageContextualRetrievalState(input.slug, input.sourceId, contextual.mode, contextual.corpusGeneration);
       return staged.applied;
     },

@@ -474,7 +474,8 @@ async function importScanned(engine: BrainEngine, input: { file: FileHandle; bom
   const refs = prepared.body.body_flags.has_protected ? [] : [...codeRefs.refs.values()];
   const apply = async (tx: BrainEngine, preimage?: PageSnapshot | null) => {
     if (existing) await tx.createVersion(slug, preimage ? { sourceId, ...opts.history, preimage } : { sourceId, ...opts.history });
-    const result = await applySegmentedBody(tx, { slug, sourceId, pageId: live?.id ?? null, prepared, meta, promotion: live?.storage === 'inline', retireMaxRows: input.policy.flipRetireMaxRows });
+    const result = await applySegmentedBody(tx, { slug, sourceId, pageId: live?.id ?? null, prepared, meta, promotion: live?.storage === 'inline', retireMaxRows: input.policy.flipRetireMaxRows,
+      contextualMode: mode });
     await tx.updatePageContextualRetrievalState(slug, sourceId, mode, corpusGeneration);
     await tx.pruneFrontmatterTags(slug, parsed.tags, { sourceId });
     await addPageTags(tx, result.pageId, parsed.tags, 'frontmatter');

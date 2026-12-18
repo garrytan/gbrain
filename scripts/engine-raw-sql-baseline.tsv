@@ -917,7 +917,7 @@ src/core/persistence/resolve-paths.ts	execute_raw	5
 src/core/persistence/rows-behind.ts	execute_raw	4
 src/core/persistence/schema-admission.ts	execute_raw	3
 src/core/persistence/searchable.ts	execute_raw	2
-src/core/persistence/segmented-apply.ts	execute_raw	9
+src/core/persistence/segmented-apply.ts	execute_raw	11	+2: the kept-row re-embed on a retitle or a switch to a contextual mode reads the page row before the flip and clears the kept vectors after it, in the same publication transaction as the other statements here; it converts with them
 src/core/persistence/segmented-mirror-gate.ts	execute_raw	1
 src/core/persistence/semantic-pages.ts	execute_raw	2
 src/core/persistence/skill-activation.ts	execute_raw	12
