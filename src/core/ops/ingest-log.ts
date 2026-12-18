@@ -10,6 +10,16 @@ import type { Operation } from './contract.ts';
 import { clampSearchLimit } from '../engine.ts';
 import { linkReadScopeOpts } from './context.ts';
 import { remotePageAccess } from '../persistence/page-visibility.ts';
+import { invalidParam } from './op-fix.ts';
+
+function isValidPagesUpdated(raw: unknown): raw is string[] {
+  if (!Array.isArray(raw)) return false;
+  for (let i = 0; i < raw.length; i++) {
+    const entry = raw[i];
+    if (typeof entry !== 'string' || entry.trim().length === 0) return false;
+  }
+  return true;
+}
 
 /** Row kinds whose source_ref and summary name one page while pages_updated stays empty. */
 const PAGE_REF_TYPES = new Set(['facts:absorb', 'write-verify-guard']);
@@ -40,6 +50,15 @@ const log_ingest: Operation = {
   mutating: true,
   scope: 'write',
   handler: async (ctx, p) => {
+    if (!isValidPagesUpdated(p.pages_updated)) {
+      throw invalidParam(
+        ctx,
+        'log_ingest',
+        'pages_updated',
+        'Parameter "pages_updated" must be an array of non-empty page slug strings; nothing was logged.',
+        { example: ['notes/example'] },
+      );
+    }
     if (ctx.dryRun) return { dry_run: true, action: 'log_ingest' };
     await ctx.engine.logIngest({
       // Thread ctx.sourceId (same pattern as get_chunks/get_page above): on a
@@ -49,7 +68,7 @@ const log_ingest: Operation = {
       ...(ctx.sourceId ? { source_id: ctx.sourceId } : {}),
       source_type: p.source_type as string,
       source_ref: p.source_ref as string,
-      pages_updated: p.pages_updated as string[],
+      pages_updated: p.pages_updated,
       summary: p.summary as string,
     });
     return { status: 'ok' };
@@ -82,11 +101,17 @@ const get_ingest_log: Operation = {
     // summary may describe any of them), with no host filesystem path (a sync row's source_ref names the checkout).
     // A row that names its page in source_ref alone is checked on that page; one whose ref names a page the reader
     // cannot read is dropped too.
-    const { known, readable } = await remotePageAccess(ctx.engine, rows.flatMap(r => [...(r.pages_updated ?? []), r.source_ref].map(slug => ({ source_id: r.source_id, slug }))));
+    const checkable = rows.filter(
+      r => typeof r.source_id === 'string' && typeof r.source_ref === 'string' && isValidPagesUpdated(r.pages_updated),
+    );
+    if (checkable.length === 0) return [];
+    const { known, readable } = await remotePageAccess(
+      ctx.engine,
+      checkable.flatMap(r => [...r.pages_updated, r.source_ref].map(slug => ({ source_id: r.source_id, slug }))),
+    );
     const key = (r: { source_id: string }, slug: string) => `${r.source_id}\u0000${slug}`;
-    return rows.filter(r => {
-      const pages = r.pages_updated ?? [];
-      if (!pages.every(slug => readable.has(key(r, slug)))) return false;
+    return checkable.filter(r => {
+      if (!r.pages_updated.every(slug => readable.has(key(r, slug)))) return false;
       if (PAGE_REF_TYPES.has(r.source_type)) return readable.has(key(r, r.source_ref));
       return !known.has(key(r, r.source_ref)) || readable.has(key(r, r.source_ref));
     }).map(r => ({ ...r, source_ref: remoteSourceRef(r.source_type, r.source_ref) }));
