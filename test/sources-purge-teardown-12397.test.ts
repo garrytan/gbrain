@@ -26,7 +26,7 @@ import { purgeExpiredSources } from '../src/core/destructive-guard.ts';
 import { removeSource } from '../src/core/sources-ops.ts';
 import { operations } from '../src/core/operations.ts';
 import type { OperationContext } from '../src/core/ops/contract.ts';
-import { durabilityJobStatus, hardenBrainRepo, isDurabilityHardened, teardownDeletedSourceDurability } from '../src/core/brain-repo-durability.ts';
+import { durabilityJobStatus, hardenBrainRepo, installDurabilityCron, isDurabilityHardened, plistMatchesWrapper, removeDurabilityCron, teardownDeletedSourceDurability } from '../src/core/brain-repo-durability.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 import { withEnv } from './helpers/with-env.ts';
 
@@ -454,5 +454,49 @@ describe('#12397 cross-brain cron job ownership isolation', () => {
       expect(hasScheduledJob(homeDir, sharedSourceId)).toBe(false);
       expect(existsSync(wrapperPath)).toBe(false);
     });
+  });
+
+  test('macOS launchd plist ownership check preserves another GBRAIN_HOME plist sharing HOME and sourceId', async () => {
+    const sharedHome = join(tmpRoot, 'home-darwin-shared-' + (++seq));
+    const brainAHome = join(tmpRoot, 'brain-a-home-' + seq);
+    const brainBHome = join(tmpRoot, 'brain-b-home-' + seq);
+    mkdirSync(sharedHome, { recursive: true });
+    mkdirSync(brainAHome, { recursive: true });
+    mkdirSync(brainBHome, { recursive: true });
+    const { work: repoA } = makeHardenedSourceRepo('darwin-a');
+    const { work: repoB } = makeHardenedSourceRepo('darwin-b');
+    const sharedId = 'darwin-shared-' + seq;
+    const plistPath = join(sharedHome, 'Library', 'LaunchAgents', 'com.gbrain.brain-pull.' + sharedId + '.plist');
+
+    // Brain A installs the shared LaunchAgent plist pointing to Brain A's wrapper
+    await withEnv({ HOME: sharedHome, GBRAIN_HOME: brainAHome, PATH: binDir + ':' + (process.env.PATH ?? '') }, async () => {
+      const res = installDurabilityCron(sharedId, repoA, 'main', 900, false, 'darwin');
+      expect(res.status).toBe('fixed');
+    });
+    expect(existsSync(plistPath)).toBe(true);
+    const wrapperA = join(brainAHome, '.gbrain', 'brain-pull-' + sharedId + '.sh');
+    const wrapperB = join(brainBHome, '.gbrain', 'brain-pull-' + sharedId + '.sh');
+    const plistBody = readFileSync(plistPath, 'utf-8');
+    expect(plistMatchesWrapper(plistBody, wrapperA)).toBe(true);
+    expect(plistMatchesWrapper(plistBody, wrapperB)).toBe(false);
+
+    // Brain B creates its own wrapper in brainBHome; verified teardown removes Brain B's wrapper but preserves Brain A's LaunchAgent plist
+    await withEnv({ HOME: sharedHome, GBRAIN_HOME: brainBHome, PATH: binDir + ':' + (process.env.PATH ?? '') }, async () => {
+      mkdirSync(join(brainBHome, '.gbrain'), { recursive: true });
+      writeFileSync(wrapperB, '#!/bin/sh\nexec \'gbrain\' sources pull --path \'' + repoB + '\' --branch \'main\'\n', { mode: 0o755 });
+      const removed = removeDurabilityCron(sharedId, false, repoB, 'darwin');
+      expect(removed).toBe(true);
+      expect(existsSync(wrapperB)).toBe(false);
+    });
+    expect(existsSync(plistPath)).toBe(true);
+    expect(existsSync(wrapperA)).toBe(true);
+
+    // Brain A's own verified teardown removes both the plist and Brain A's wrapper
+    await withEnv({ HOME: sharedHome, GBRAIN_HOME: brainAHome, PATH: binDir + ':' + (process.env.PATH ?? '') }, async () => {
+      const removed = removeDurabilityCron(sharedId, false, repoA, 'darwin');
+      expect(removed).toBe(true);
+    });
+    expect(existsSync(plistPath)).toBe(false);
+    expect(existsSync(wrapperA)).toBe(false);
   });
 });

@@ -1030,20 +1030,24 @@ function writeCronWrapper(sourceId: string, repoPath: string, branch: string): s
   return wrapper;
 }
 
+const xmlEsc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+
 export function generateBrainPullPlist(label: string, wrapperPath: string, gbrainDir: string, intervalSec: number): string {
-  const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
   return `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-  <key>Label</key><string>${esc(label)}</string>
-  <key>ProgramArguments</key><array><string>${esc(wrapperPath)}</string></array>
+  <key>Label</key><string>${xmlEsc(label)}</string>
+  <key>ProgramArguments</key><array><string>${xmlEsc(wrapperPath)}</string></array>
   <key>StartInterval</key><integer>${intervalSec}</integer>
-  <key>StandardOutPath</key><string>${esc(gbrainDir)}/brain-pull.log</string>
-  <key>StandardErrorPath</key><string>${esc(gbrainDir)}/brain-pull.err</string>
+  <key>StandardOutPath</key><string>${xmlEsc(gbrainDir)}/brain-pull.log</string>
+  <key>StandardErrorPath</key><string>${xmlEsc(gbrainDir)}/brain-pull.err</string>
 </dict>
 </plist>`;
 }
+
+export const plistMatchesWrapper = (plistBody: string, wrapperPath: string): boolean =>
+  plistBody.includes(`<string>${xmlEsc(wrapperPath)}</string>`);
 
 export function installDurabilityCron(
   sourceId: string,
@@ -1165,7 +1169,7 @@ function cronWrapperMatchesRepoPath(sourceId: string, expectedRepoPath: string):
   return false;
 }
 
-function removeDurabilityCron(sourceId: string, dryRun = false, expectedRepoPath?: string): boolean {
+export function removeDurabilityCron(sourceId: string, dryRun = false, expectedRepoPath?: string, platform: NodeJS.Platform = process.platform): boolean {
   if (expectedRepoPath !== undefined && !cronWrapperMatchesRepoPath(sourceId, expectedRepoPath)) return false;
   const runtimeEnv = process.env;
   const wrapper = cronWrapperPath(sourceId);
@@ -1174,14 +1178,23 @@ function removeDurabilityCron(sourceId: string, dryRun = false, expectedRepoPath
     }
   };
   let removed = false;
-  if (process.platform === 'darwin') {
+  if (platform === 'darwin') {
     const plistPath = launchdPlistPath(sourceId);
     if (existsSync(plistPath)) {
-      if (!dryRun) {
-        try { execFileSync('launchctl', ['unload', plistPath], { stdio: 'ignore', env: runtimeEnv }); } catch { /* */ }
-        try { rmSync(plistPath); } catch (err) { defangWrapper(); throw err; }
+      let owned = expectedRepoPath === undefined;
+      if (!owned) {
+        try { owned = plistMatchesWrapper(readFileSync(plistPath, 'utf-8'), wrapper); } catch { // silent-read-ok: unreadable plist fails closed (cannot prove ownership)
+          owned = false;
+        }
       }
-      removed = true;
+      if (owned) {
+        if (!dryRun) {
+          try { execFileSync('launchctl', ['unload', plistPath], { stdio: 'ignore', env: runtimeEnv }); } catch { // silent-read-ok: launchd job may already be unloaded
+          }
+          try { rmSync(plistPath); } catch (err) { defangWrapper(); throw err; }
+        }
+        removed = true;
+      }
     }
   } else {
     const marker = `# ${cronLabel(sourceId)}`;
