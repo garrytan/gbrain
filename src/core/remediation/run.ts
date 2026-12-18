@@ -123,7 +123,8 @@ async function runJobInline(
   const { MinionWorker } = await import('../minions/worker.ts');
   const { registerBuiltinHandlers } = await import('../../commands/jobs.ts');
   const { waitForCompletion } = await import('../minions/wait-for-completion.ts');
-  const worker = new MinionWorker(engine, { queue: 'default', pollInterval: 100, healthCheckInterval: 0 });
+  // Claim only this step's job: the jobs queued ahead of it stay for the queue's own worker or drain.
+  const worker = new MinionWorker(engine, { queue: 'default', pollInterval: 100, healthCheckInterval: 0, onlyJobId: jobId });
   await registerBuiltinHandlers(worker, engine);
   const running = worker.start();
   try {

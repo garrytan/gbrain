@@ -221,6 +221,10 @@ export interface MinionQueueOpts {
 
 export interface MinionWorkerOpts {
   queue?: string;
+  /** Claim only this job: a worker started in process for one job (`gbrain jobs submit --follow`, a remediation step
+   *  run inline) runs that job, not the jobs queued ahead of it. The maintenance sweeps stay queue-wide. Default null:
+   *  any waiting job of a registered name. */
+  onlyJobId?: number | null;
   /** #7242: called (never awaited, errors swallowed) after each job this worker ran settles; terminal-hook.ts re-reads the row. */
   onJobSettled?: (job: MinionJob) => void;
   concurrency?: number; // default 1

@@ -233,8 +233,9 @@ export async function runJobsSubmit({ args, engine, queue }: JobsCommandContext)
     // 'unhealthy' listener, a DB blip would trip emitUnhealthy's
     // no-listener fallback and call process.exit(1) from inside the
     // library, killing the user's CLI session.
+    // Claim only the submitted job: the jobs queued ahead of it stay for the queue's own worker or drain.
     const worker = new MinionWorker(engine, {
-      queue: queueName, pollInterval: 100, healthCheckInterval: 0,
+      queue: queueName, pollInterval: 100, healthCheckInterval: 0, onlyJobId: job.id,
     });
 
     // Register built-in handlers

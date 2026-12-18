@@ -304,6 +304,7 @@ export class MinionWorker extends EventEmitter {
     } catch { this.eldHistogram = null; /* fail-open */ }
     this.opts = {
       queue: opts?.queue ?? 'default',
+      onlyJobId: opts?.onlyJobId ?? null,
       concurrency: opts?.concurrency ?? 1,
       lockDuration: opts?.lockDuration ?? 30000,
       stalledInterval: opts?.stalledInterval ?? 30000,
@@ -858,7 +859,7 @@ export class MinionWorker extends EventEmitter {
               this.opts.lockDuration,
               this.opts.queue,
               this.registeredNames,
-              { excludeWatchdogSuspects: this.inFlight.size > 0, suspectWaitMs: this.suspectOverdue ? this.opts.watchdogSuspectWaitMs : undefined, excludeNames: claimExclusions(this.opts, [...this.inFlight.values()].map(f => f.job.name)) },
+              { excludeWatchdogSuspects: this.inFlight.size > 0, suspectWaitMs: this.suspectOverdue ? this.opts.watchdogSuspectWaitMs : undefined, excludeNames: claimExclusions(this.opts, [...this.inFlight.values()].map(f => f.job.name)), onlyJobId: this.opts.onlyJobId ?? undefined },
             ).catch(error => recoverClaimAfterError(
               this.engine, this.opts.queue, lockToken, this.opts.lockDuration, error,
               () => this.reconnectAfterConnectionError('claim', error),
