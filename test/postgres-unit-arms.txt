@@ -52,6 +52,9 @@ test/access-who-can-read-owner-only.test.ts
 test/access-writes.test.ts
 test/action-ledger.test.ts
 test/activation-unbound-rooted-6449.test.ts
+test/admin-abandoned-threads-ties.test.ts
+test/admin-calibration-pattern-takes-ties.test.ts
+test/admin-request-log-ties.test.ts
 test/adopt-local-edit.test.ts
 test/agent-noise-scrubber-extraction.test.ts
 test/agent-policy.test.ts
@@ -116,6 +119,7 @@ test/conversation-facts-oversized-sidecar.test.ts
 test/conversation-facts-purged-claim-7438.test.ts
 test/conversation-facts-soft-expire-10443.test.ts
 test/conversation-owner-guard-gst3216.test.ts
+test/core-suggest-ties.test.ts
 test/cycle-synthesize-reattach-batched-11044.test.ts
 test/cycle-synthesize-summary-derivation-10662.test.ts
 test/cycle-world-fence-rows.test.ts
@@ -505,6 +509,7 @@ test/file-drift-ghost-retire-and-delete-holds-11057.test.ts
 test/file-drift-normalisation-gst2568.test.ts
 test/file-drift-soft-delete-hold-release-gbra133.test.ts
 test/file-upload-follows-rename.test.ts
+test/files-list-ties.test.ts
 test/first-session-suggestion.test.ts
 test/folder-holding-coverage-gst2497.test.ts
 test/folder-holding-page-gst2492.test.ts
@@ -772,6 +777,7 @@ test/managed-sync-stale-group-head.test.ts
 test/mcp-sources-not-readable.test.ts
 test/member-forget-refusal-9101.test.ts
 test/member-read-access.test.ts
+test/memory-proposals-awaiting-ties.test.ts
 test/migration-0-53-host-move-7900.test.ts
 test/migration-managed-read-indexes.test.ts
 test/migration-persistence-foreground-committed-index.test.ts
@@ -924,6 +930,7 @@ test/pathological/lp-h-purge-orphan-segment-text.test.ts
 test/pathological/w1-write-through-staging-window.serial.test.ts
 test/people-candidates-9906.test.ts
 test/people-promotion-receipts-pre-v347.test.ts
+test/people-promotions-pending-ties.test.ts
 test/people-synthesize-9906.test.ts
 test/persistence-background-pause.test.ts
 test/persistence-bounded-read-session.test.ts
@@ -1268,6 +1275,7 @@ test/trust-owner-actions.test.ts
 test/trust-release-strict-home-gst2676.test.ts
 test/trust-relower-managed-sync-children.test.ts
 test/trust-relower-owner-decision-10178.test.ts
+test/two-pass-symbol-cap-ties.test.ts
 test/unbound-source-6536.test.ts
 test/unindexed-files-convergence-7149.test.ts
 test/unindexed-files.test.ts
