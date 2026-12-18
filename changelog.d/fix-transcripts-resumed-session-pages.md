@@ -1,0 +1,4 @@
+**`gbrain transcripts ingest` gives each file of a resumed Claude Code or Codex session its own page, instead of letting the two overwrite each other.**
+
+### Fixed
+- A resumed session is written to a new file that carries the id of the session it continues: some Claude Code versions start the new transcript with records copied from the session it continues, under that session's id, and Codex continues a thread in a new rollout (`rollout-<time>-<thread>_<rollout>.jsonl`) that keeps the thread id and holds only the turns after the resume. The importer keyed the page on that id, so both files wrote one page and the one imported last replaced the other's text on every run; `gbrain transcripts status` also listed a resumed Claude Code transcript as never imported. Each such file now has its own page, and the next run gives a shared page back to the earlier file. The conversation archive still reads the files of one session as one conversation.

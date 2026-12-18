@@ -69,6 +69,10 @@ export const CODEX_SPEC_TARGET: HostSpecTarget = {
     'turn_context, compacted: all skipped. Unknown fields tolerated.',
 };
 
+const UUID = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}';
+/** rollout-<ts>-<thread id>_<rollout id>.jsonl: a later rollout of a thread (resumed). */
+const ROLLOUT_SEGMENT_RE = new RegExp(`-(${UUID})_(${UUID})\\.jsonl$`, 'i');
+
 function textFromBlocks(content: unknown, blockType: string): string {
   if (!Array.isArray(content)) return '';
   const parts: string[] = [];
@@ -295,10 +299,15 @@ export const codexAdapter: TranscriptAdapter = {
     if (messages.length > 0) {
       sessions = 1;
       const sid = sessionId || basename(path, '.jsonl');
+      // A resumed thread goes on in a new rollout, rollout-<ts>-<thread id>_<rollout id>.jsonl, whose session_meta
+      // keeps the thread id and which holds only the turns after the resume: a later segment of the thread.
+      const named = ROLLOUT_SEGMENT_RE.exec(basename(path));
+      const segmentId = named && named[1]!.toLowerCase() === sid.toLowerCase() && named[2]!.toLowerCase() !== sid.toLowerCase() ? named[2] : undefined;
       yield {
         meta: {
           harness: 'codex',
           sessionId: sid,
+          ...(segmentId ? { segmentId } : {}),
           cwd,
           startedAt: startedAt || messages[0].timestamp || undefined,
           raw: rawMeta ?? { session_id: sid, source_path: path },
