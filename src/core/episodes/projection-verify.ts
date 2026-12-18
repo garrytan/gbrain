@@ -552,6 +552,35 @@ function applyVerificationsAndDisputes(
     }
   }
 
+  if (propagateDisputesAndReconcileSupport(activeItems, pKey, aliases, byId, byExpId, verificationsByTarget, isActiveValidSupport, gaps)) {
+    partial = true;
+  }
+
+  for (const item of activeItems) {
+    item.evidence_eligibility = computeEvidenceEligibility(item);
+    if (item.has_missing_evidence) {
+      item.evidence_status = 'partial';
+    } else if (item.status === 'unknown' || item.unknown_fields.length > 0) {
+      item.evidence_status = 'unknown';
+    } else {
+      item.evidence_status = 'complete';
+    }
+  }
+
+  return partial;
+}
+
+function propagateDisputesAndReconcileSupport(
+  activeItems: EpisodeItem[],
+  pKey: string,
+  aliases: Map<string, Map<string, string>>,
+  byId: Map<string, EpisodeItem[]>,
+  byExpId: Map<string, EpisodeItem[]>,
+  verificationsByTarget: Map<EpisodeItem, EpisodeItem[]>,
+  isActiveValidSupport: (v: EpisodeItem) => boolean,
+  gaps: Record<string, number>,
+): boolean {
+  let partial = false;
   const dependents = new Map<string, EpisodeItem[]>();
   const addDependent = (dependedId: string, dependent: EpisodeItem) => {
     const list = dependents.get(dependedId);
@@ -584,16 +613,12 @@ function applyVerificationsAndDisputes(
   }
 
   const directlyDisputed = activeItems.filter((item) => item.disputed);
-
   for (const origin of directlyDisputed) {
     const queue: { item: EpisodeItem; depth: number; viaId: string }[] = [];
     const visited = new Set<EpisodeItem>([origin]);
-
-    const firstDeps = dependents.get(origin.event_id) ?? [];
-    for (const dep of firstDeps) {
+    for (const dep of dependents.get(origin.event_id) ?? []) {
       queue.push({ item: dep, depth: 1, viaId: origin.event_id });
     }
-
     let head = 0;
     while (head < queue.length) {
       const current = queue[head++]!;
@@ -604,7 +629,6 @@ function applyVerificationsAndDisputes(
       }
       if (visited.has(current.item)) continue;
       visited.add(current.item);
-
       current.item.disputed = true;
       current.item.dispute_citations = sortedUnique([
         ...current.item.dispute_citations,
@@ -614,9 +638,7 @@ function applyVerificationsAndDisputes(
         ...current.item.disputed_via_event_ids,
         current.viaId,
       ]);
-
-      const nextDeps = dependents.get(current.item.event_id) ?? [];
-      for (const next of nextDeps) {
+      for (const next of dependents.get(current.item.event_id) ?? []) {
         if (!visited.has(next)) {
           queue.push({ item: next, depth: current.depth + 1, viaId: current.item.event_id });
         }
@@ -662,18 +684,6 @@ function applyVerificationsAndDisputes(
       item.verification_state = stillRep || item.provenance === 'agent_reported' ? 'reported' : 'unknown';
     }
   }
-
-  for (const item of activeItems) {
-    item.evidence_eligibility = computeEvidenceEligibility(item);
-    if (item.has_missing_evidence) {
-      item.evidence_status = 'partial';
-    } else if (item.status === 'unknown' || item.unknown_fields.length > 0) {
-      item.evidence_status = 'unknown';
-    } else {
-      item.evidence_status = 'complete';
-    }
-  }
-
   return partial;
 }
 

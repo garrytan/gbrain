@@ -1566,7 +1566,7 @@ describe('Pre-landing review critical regression suite', () => {
         event_id: 'id-claim-expired',
         seq: 15,
         artifact_hash: 'sha256-exp',
-        valid_until: '2026-01-06T00:00:00Z',
+        valid_until: '2026-01-06T00:00:00Z', // expiry-clock-ok: fixed NOW constant passed to projectEpisodes
       }),
       base({
         event_id: 'id-verif-expired-target',
