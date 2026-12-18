@@ -779,3 +779,16 @@ async function applyLaterColumnGaps(target: ForwardReferenceBootstrapTarget, gap
     `);
   }
 }
+
+/**
+ * Up to six tables of the current schema when it has no gbrain `config` table, i.e. a database that holds another
+ * application's tables and no gbrain schema (src/core/app-database-url.ts); [] when the schema is gbrain's or empty.
+ */
+export async function tablesWithoutGbrainSchema(exec: { executeRaw<T = Record<string, unknown>>(sql: string, params?: unknown[]): Promise<T[]> }): Promise<string[]> {
+  const rows = await exec.executeRaw<{ name: string }>(
+    `SELECT tablename AS name FROM pg_tables WHERE schemaname = current_schema()
+      AND NOT EXISTS (SELECT 1 FROM pg_tables WHERE schemaname = current_schema() AND tablename = 'config')
+      ORDER BY tablename LIMIT 6`,
+  );
+  return rows.map(r => r.name);
+}
