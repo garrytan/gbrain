@@ -774,7 +774,7 @@ async function runAuditPhaseSlice(ctx: GatewaySliceContext, activeSessionKey: st
 }
 
 async function runDiscoverPhaseSlice(ctx: GatewaySliceContext): Promise<EpisodeSlice> {
-  const { req, cursor, sweep, rootKeyHash, maxBytes, includeHistory, transport, callOpts, gaps } = ctx;
+  const { req, cursor, sweep, rootKeyHash, maxBytes, includeHistory, sinceMs, untilMs, transport, callOpts, gaps } = ctx;
   let rawDoc: unknown;
   try {
     rawDoc = await transport.call('sessions.list', { limit: 100, ...(sweep.listOffset ? { offset: sweep.listOffset } : {}) }, callOpts);
@@ -803,13 +803,23 @@ async function runDiscoverPhaseSlice(ctx: GatewaySliceContext): Promise<EpisodeS
     const sealed = sealChildKey(req, rootKeyHash, item.key, childHash, item.depth);
     sweep.pendingChildren.push({ h: childHash, d: item.depth, ...(sealed ? { t: sealed } : {}) });
 
+    const createdAtIso = normalizeUtcTimestamp(item.row.createdAt);
+    const createdMs = createdAtIso ? Date.parse(createdAtIso) : null;
+    const withinWindow = createdMs !== null
+      ? createdMs >= sweep.afterMs
+        && createdMs <= sweep.beforeMs
+        && (sinceMs === null || createdMs >= sinceMs)
+        && (untilMs === null || createdMs <= untilMs)
+      : !(req.live && sinceMs !== null) && untilMs === null;
+    if (!withinWindow) continue;
+
     const childSessionId = nonEmptyString(item.row.sessionId);
     const del = eventBase(
       req,
       'delegation',
       'oc-gw:spawn:' + sessionKeyHash(item.parentKey) + ':' + childHash + ':' + (childSessionId ? sha256Hex(childSessionId, 12) : 'nosid'),
     );
-    del.occurred_at = normalizeUtcTimestamp(item.row.createdAt);
+    del.occurred_at = createdAtIso;
     if (!del.occurred_at) pushUnknown(del, 'occurred_at');
     del.status = 'ok';
     del.parent_run_id = item.depth === 1 ? (req.input.run_id ?? null) : null;

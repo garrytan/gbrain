@@ -709,7 +709,7 @@ function applySseFrame(
       ev.worker_id = resolveSseWorker(req, state);
       ev.turn_id = opaqueId('turn', producer, fileName, ordinal);
       ev.runtime = 'capy';
-      ev.result = { provisional: true };
+      delete ev.result;
       ev.unknown_fields = ['error_code', 'occurred_at', 'reason', 'task_verified_ok'];
       state.pendingTurn = null;
       state.openTurnOrdinal = undefined;
@@ -825,13 +825,14 @@ function readCapySseFile(ctx: FileReadContext, dict: Set<string>): FileReadOutco
   const parseGaps: Record<string, number> = skip === 0 ? gaps : {};
   const chunk = readBoundedSlice(filePath, startOffset, pinnedBytes !== undefined ? Math.min(remainingBytes, pinnedBytes) : remainingBytes);
   const parseEof = pinnedBytes !== undefined ? prevState?.frameChunkEof === true : chunk.eof;
+  const initialDiscarding = prevState?.discardingOversized === true;
   const extracted = extractSseFrames(
     chunk.buf,
     startOffset,
     parseEof,
     req.live,
     parseGaps,
-    skip === 0 && prevState?.discardingOversized === true,
+    initialDiscarding,
   );
   const frames = extracted.frames;
   let nextOffset = extracted.nextOffset;
@@ -903,6 +904,7 @@ function readCapySseFile(ctx: FileReadContext, dict: Set<string>): FileReadOutco
           frameEventSkip: skip + sliced.length,
           frameChunkBytes: chunk.bytesRead,
           ...(parseEof ? { frameChunkEof: true } : {}),
+          ...(initialDiscarding ? { discardingOversized: true } : {}),
         }),
     sseTurnOrdinal: exhaustedResolved ? state.turnOrdinal : prevState?.sseTurnOrdinal ?? 0,
     sseRunOrdinal: exhaustedResolved ? state.runOrdinal : prevState?.sseRunOrdinal ?? 0,

@@ -4,6 +4,21 @@ import { addGap, compareCodeUnit, compareTotalSort, parseIsoMs, partitionKey, so
 
 const FAILURE_STATUSES = new Set(['failed', 'error', 'timeout', 'crashed', 'discarded']);
 const PASS_STATUSES = new Set(['passed', 'ok', 'completed']);
+const MAX_RECURRENCE_WORK = 200_000;
+
+interface RecurrenceWorkBudget {
+  steps: number;
+  exceeded: boolean;
+}
+
+function consumeWork(budget: RecurrenceWorkBudget, count = 1): boolean {
+  budget.steps += count;
+  if (budget.steps > MAX_RECURRENCE_WORK) {
+    budget.exceeded = true;
+    return false;
+  }
+  return true;
+}
 
 interface FailureTuple {
   partition: string;
@@ -34,8 +49,16 @@ interface PartitionGraphs {
   commitNext: Map<string, Set<string>>;
   lineageNext: Map<string, Set<string>>;
   runNext: Map<string, Set<string>>;
+  commitReachCache: Map<string, Set<string>>;
+  lineageReachCache: Map<string, Set<string>>;
+  runReachCache: Map<string, Set<string>>;
   regressionEdges: Map<string, ExplicitEdge[]>;
+  incidentRegressionItems: Map<string, EpisodeItem[]>;
   skillRevsByRun: Map<string, Map<string, Set<string>>>;
+  byTupleKey: Map<string, EpisodeItem[]>;
+  correctionsByTarget: Map<string, EpisodeItem[]>;
+  correctionsWithCommit: EpisodeItem[];
+  passingBySubjectVariant: Map<string, EpisodeItem[]>;
   items: EpisodeItem[];
   byId: Map<string, EpisodeItem[]>;
 }
@@ -106,11 +129,11 @@ function codeRevisionOf(item: EpisodeItem): string | null {
 function commitStrictlyPrecedes(
   a: CommitInterval | null,
   b: CommitInterval | null,
-  commitNext: Map<string, Set<string>>,
+  graphs: PartitionGraphs,
 ): boolean {
   if (!a || !b) return false;
-  if (a.end !== b.end && reaches(commitNext, a.end, b.end)) return true;
-  if (a.end !== b.start && reaches(commitNext, a.end, b.start)) return true;
+  if (a.end !== b.end && cachedReaches(graphs.commitNext, graphs.commitReachCache, a.end, b.end)) return true;
+  if (a.end !== b.start && cachedReaches(graphs.commitNext, graphs.commitReachCache, a.end, b.start)) return true;
   if (a.strictTransition && a.end === b.start && !b.strictTransition) return true;
   return false;
 }
@@ -173,26 +196,41 @@ function addEdge(graph: Map<string, Set<string>>, from: string, to: string): voi
   set.add(to);
 }
 
-function reaches(graph: Map<string, Set<string>>, start: string, goal: string): boolean {
+function cachedReaches(
+  graph: Map<string, Set<string>>,
+  cache: Map<string, Set<string>>,
+  start: string,
+  goal: string,
+): boolean {
   if (start === goal) return false;
-  const visited = new Set<string>([start]);
-  const queue: { node: string; depth: number }[] = [{ node: start, depth: 0 }];
-  let head = 0;
-
-  while (head < queue.length) {
-    const cur = queue[head++]!;
-    if (cur.depth >= MAX_TRAVERSAL_DEPTH) continue;
-    const neighbors = graph.get(cur.node);
-    if (!neighbors) continue;
-    for (const next of Array.from(neighbors).sort(compareCodeUnit)) {
-      if (next === goal) return true;
-      if (visited.has(next)) continue;
-      if (visited.size >= MAX_TRAVERSAL_VISITED) continue;
-      visited.add(next);
-      queue.push({ node: next, depth: cur.depth + 1 });
+  let reachable = cache.get(start);
+  if (reachable === undefined) {
+    reachable = new Set<string>();
+    const visited = new Set<string>([start]);
+    const queue: { node: string; depth: number }[] = [{ node: start, depth: 0 }];
+    let head = 0;
+    while (head < queue.length) {
+      const cur = queue[head++]!;
+      if (cur.depth >= MAX_TRAVERSAL_DEPTH) continue;
+      const neighbors = graph.get(cur.node);
+      if (!neighbors) continue;
+      for (const next of Array.from(neighbors).sort(compareCodeUnit)) {
+        reachable.add(next);
+        if (visited.has(next)) continue;
+        if (visited.size >= MAX_TRAVERSAL_VISITED) continue;
+        visited.add(next);
+        queue.push({ node: next, depth: cur.depth + 1 });
+      }
     }
+    cache.set(start, reachable);
   }
-  return false;
+  return reachable.has(goal);
+}
+
+function pushToMap<K, V>(map: Map<K, V[]>, key: K, val: V): void {
+  const list = map.get(key);
+  if (list) list.push(val);
+  else map.set(key, [val]);
 }
 
 function buildPartitionGraphs(
@@ -204,14 +242,20 @@ function buildPartitionGraphs(
   const lineageNext = new Map<string, Set<string>>();
   const runNext = new Map<string, Set<string>>();
   const regressionEdges = new Map<string, ExplicitEdge[]>();
+  const incidentRegressionItems = new Map<string, EpisodeItem[]>();
   const skillRevsByRun = new Map<string, Map<string, Set<string>>>();
+  const byTupleKey = new Map<string, EpisodeItem[]>();
+  const correctionsByTarget = new Map<string, EpisodeItem[]>();
+  const correctionsWithCommit: EpisodeItem[] = [];
+  const passingBySubjectVariant = new Map<string, EpisodeItem[]>();
+  const failuresByRun = new Map<string, EpisodeItem[]>();
   const byId = new Map<string, EpisodeItem[]>();
 
   for (const item of partitionItems) {
-    const list = byId.get(item.event_id);
-    if (list) list.push(item);
-    else byId.set(item.event_id, [item]);
+    pushToMap(byId, item.event_id, item);
+  }
 
+  for (const item of partitionItems) {
     if (item.before_commit && item.after_commit && item.before_commit !== item.after_commit) {
       addEdge(commitNext, item.before_commit, item.after_commit);
     }
@@ -221,11 +265,16 @@ function buildPartitionGraphs(
     if (item.parent_run_id && item.run_id) {
       addEdge(runNext, item.parent_run_id, item.run_id);
     }
-    if (item.kind === 'correction' && item.target_id) {
-      const targetId = resolveId(aliases, pKey, item.target_id);
-      if (partitionItems.some((x) => x.event_id === targetId)) {
-        addEdge(lineageNext, targetId, item.event_id);
+    if (item.kind === 'correction') {
+      if (item.target_id) {
+        const targetId = resolveId(aliases, pKey, item.target_id);
+        if (byId.has(targetId)) addEdge(lineageNext, targetId, item.event_id);
+        pushToMap(correctionsByTarget, targetId, item);
       }
+      for (const cite of item.cited_event_ids) {
+        pushToMap(correctionsByTarget, resolveId(aliases, pKey, cite), item);
+      }
+      if (codeRevisionOf(item) !== null) correctionsWithCommit.push(item);
     }
     if (item.run_id && item.skill_id && item.revision) {
       let runSkills = skillRevsByRun.get(item.run_id);
@@ -239,6 +288,16 @@ function buildPartitionGraphs(
         runSkills.set(item.skill_id, revs);
       }
       revs.add(item.revision);
+    }
+    const tuple = extractFailureTuple(item);
+    if (tuple) pushToMap(byTupleKey, tuple.key, item);
+    if (isFailureItem(item) && item.run_id) pushToMap(failuresByRun, item.run_id, item);
+    if (PASS_STATUSES.has(item.status) && (item.kind === 'test' || item.kind === 'experiment_attempt')) {
+      const subjectKind = item.kind === 'test' ? 'test' : 'experiment';
+      const subjectId = item.kind === 'test' ? item.test_id : item.experiment_id;
+      if (subjectId) {
+        pushToMap(passingBySubjectVariant, subjectKind + '\0' + subjectId + '\0' + (item.variant ?? ''), item);
+      }
     }
   }
 
@@ -267,10 +326,8 @@ function buildPartitionGraphs(
       }
     }
     if (laterIds.size === 0 && item.run_id) {
-      for (const other of partitionItems) {
-        if (other.run_id === item.run_id && isFailureItem(other) && other.event_id !== targetId) {
-          laterIds.add(other.event_id);
-        }
+      for (const other of failuresByRun.get(item.run_id) ?? []) {
+        if (other.event_id !== targetId) laterIds.add(other.event_id);
       }
     }
 
@@ -282,14 +339,29 @@ function buildPartitionGraphs(
         linkEventId: item.event_id,
         cited: item.cited_event_ids,
       };
-      const pairKey = targetId + '\0' + laterId;
-      const existing = regressionEdges.get(pairKey);
-      if (existing) existing.push(edge);
-      else regressionEdges.set(pairKey, [edge]);
+      pushToMap(regressionEdges, targetId + '\0' + laterId, edge);
+      for (const laterItem of byId.get(laterId) ?? []) pushToMap(incidentRegressionItems, targetId, laterItem);
+      for (const targetItem of targetItems) pushToMap(incidentRegressionItems, laterId, targetItem);
     }
   }
 
-  return { commitNext, lineageNext, runNext, regressionEdges, skillRevsByRun, items: partitionItems, byId };
+  return {
+    commitNext,
+    lineageNext,
+    runNext,
+    commitReachCache: new Map(),
+    lineageReachCache: new Map(),
+    runReachCache: new Map(),
+    regressionEdges,
+    incidentRegressionItems,
+    skillRevsByRun,
+    byTupleKey,
+    correctionsByTarget,
+    correctionsWithCommit,
+    passingBySubjectVariant,
+    items: partitionItems,
+    byId,
+  };
 }
 
 function compareOrder(
@@ -302,8 +374,8 @@ function compareOrder(
 
   const ivA = commitIntervalOf(anchor);
   const ivB = commitIntervalOf(candidate);
-  const commitAToB = (candidate.origin !== 'junit' || ivB?.strictTransition === true) && commitStrictlyPrecedes(ivA, ivB, graphs.commitNext);
-  const commitBToA = (anchor.origin !== 'junit' || ivA?.strictTransition === true) && commitStrictlyPrecedes(ivB, ivA, graphs.commitNext);
+  const commitAToB = (candidate.origin !== 'junit' || ivB?.strictTransition === true) && commitStrictlyPrecedes(ivA, ivB, graphs);
+  const commitBToA = (anchor.origin !== 'junit' || ivA?.strictTransition === true) && commitStrictlyPrecedes(ivB, ivA, graphs);
 
   if (commitAToB) {
     dirs.add('after');
@@ -315,11 +387,11 @@ function compareOrder(
   }
 
   const linAToB =
-    reaches(graphs.lineageNext, anchor.event_id, candidate.event_id) ||
-    (anchor.run_id !== null && candidate.run_id !== null && reaches(graphs.runNext, anchor.run_id, candidate.run_id));
+    cachedReaches(graphs.lineageNext, graphs.lineageReachCache, anchor.event_id, candidate.event_id) ||
+    (anchor.run_id !== null && candidate.run_id !== null && cachedReaches(graphs.runNext, graphs.runReachCache, anchor.run_id, candidate.run_id));
   const linBToA =
-    reaches(graphs.lineageNext, candidate.event_id, anchor.event_id) ||
-    (anchor.run_id !== null && candidate.run_id !== null && reaches(graphs.runNext, candidate.run_id, anchor.run_id));
+    cachedReaches(graphs.lineageNext, graphs.lineageReachCache, candidate.event_id, anchor.event_id) ||
+    (anchor.run_id !== null && candidate.run_id !== null && cachedReaches(graphs.runNext, graphs.runReachCache, candidate.run_id, anchor.run_id));
 
   if (linAToB) {
     dirs.add('after');
@@ -395,54 +467,58 @@ function collectIntermediateEvents(
   graphs: PartitionGraphs,
   pKey: string,
   aliases: Map<string, Map<string, string>>,
+  budget: RecurrenceWorkBudget,
 ): string[] {
   const result = new Set<string>();
   const cEarly = codeRevisionOf(earlier);
   const cLate = codeRevisionOf(later);
 
-  for (const item of graphs.items) {
+  for (const item of graphs.correctionsByTarget.get(earlier.event_id) ?? []) {
+    if (!consumeWork(budget)) break;
     if (item.event_id === earlier.event_id || item.event_id === later.event_id) continue;
+    result.add(item.event_id);
+  }
 
-    if (item.kind === 'correction') {
-      const targetsEarlier =
-        (item.target_id !== undefined && resolveId(aliases, pKey, item.target_id) === earlier.event_id) ||
-        item.cited_event_ids.some((c) => resolveId(aliases, pKey, c) === earlier.event_id);
+  if (cEarly !== null && cLate !== null && !budget.exceeded) {
+    for (const item of graphs.correctionsWithCommit) {
+      if (!consumeWork(budget)) break;
+      if (item.event_id === earlier.event_id || item.event_id === later.event_id) continue;
+      if (result.has(item.event_id)) continue;
       const cItem = codeRevisionOf(item);
-      const betweenCommits =
-        cEarly !== null &&
-        cLate !== null &&
-        cItem !== null &&
-        (cItem === cLate || (reaches(graphs.commitNext, cEarly, cItem) && reaches(graphs.commitNext, cItem, cLate)));
-      if (targetsEarlier || betweenCommits) {
+      if (
+        cItem !== null
+        && (cItem === cLate
+          || (cachedReaches(graphs.commitNext, graphs.commitReachCache, cEarly, cItem)
+            && cachedReaches(graphs.commitNext, graphs.commitReachCache, cItem, cLate)))
+      ) {
         result.add(item.event_id);
       }
-      continue;
     }
+  }
 
-    if (tuple && PASS_STATUSES.has(item.status) && (item.kind === 'test' || item.kind === 'experiment_attempt')) {
-      const sameSubject =
-        (tuple.subject_kind === 'test' && item.test_id === tuple.subject_id) ||
-        (tuple.subject_kind === 'experiment' && item.experiment_id === tuple.subject_id);
-      const sameVariant = (item.variant ?? null) === tuple.variant;
-      if (!sameSubject || !sameVariant) continue;
+  if (tuple && !budget.exceeded) {
+    const passKey = tuple.subject_kind + '\0' + tuple.subject_id + '\0' + (tuple.variant ?? '');
+    for (const item of graphs.passingBySubjectVariant.get(passKey) ?? []) {
+      if (!consumeWork(budget)) break;
+      if (item.event_id === earlier.event_id || item.event_id === later.event_id) continue;
       const cItem = codeRevisionOf(item);
       const betweenCommits =
-        cEarly !== null &&
-        cLate !== null &&
-        cItem !== null &&
-        reaches(graphs.commitNext, cEarly, cItem) &&
-        reaches(graphs.commitNext, cItem, cLate);
+        cEarly !== null
+        && cLate !== null
+        && cItem !== null
+        && cachedReaches(graphs.commitNext, graphs.commitReachCache, cEarly, cItem)
+        && cachedReaches(graphs.commitNext, graphs.commitReachCache, cItem, cLate);
       const betweenSerial =
-        earlier.producer_stream === item.producer_stream &&
-        later.producer_stream === item.producer_stream &&
-        typeof earlier.seq === 'number' &&
-        typeof item.seq === 'number' &&
-        typeof later.seq === 'number' &&
-        earlier.seq < item.seq &&
-        item.seq < later.seq &&
-        cItem !== null &&
-        cItem !== cEarly &&
-        cItem !== cLate;
+        earlier.producer_stream === item.producer_stream
+        && later.producer_stream === item.producer_stream
+        && typeof earlier.seq === 'number'
+        && typeof item.seq === 'number'
+        && typeof later.seq === 'number'
+        && earlier.seq < item.seq
+        && item.seq < later.seq
+        && cItem !== null
+        && cItem !== cEarly
+        && cItem !== cLate;
       if (betweenCommits || betweenSerial) {
         result.add(item.event_id);
       }
@@ -570,6 +646,7 @@ function classifyForAnchor(
   pKey: string,
   aliases: Map<string, Map<string, string>>,
   gaps: Record<string, number>,
+  budget: RecurrenceWorkBudget,
 ): EpisodeItem[] {
   const anchorFailure = resolveAnchorFailure(anchorEvent, graphs, pKey, aliases);
   const anchorTuple = anchorFailure ? extractFailureTuple(anchorFailure) : null;
@@ -590,28 +667,40 @@ function classifyForAnchor(
   }
 
   const rawCandidates: EpisodeItem[] = [];
-  for (const cand of graphs.items) {
-    if (cand.event_id === anchorEvent.event_id) continue;
-    if (isExplicitEdgeKind(cand)) continue;
-    if (!anchorFailure) continue;
-
-    const isLinkedOriginalFailure =
-      anchorEvent.kind === 'correction' && cand.event_id === anchorFailure.event_id;
-
-    if (!isLinkedOriginalFailure && isExcludedCandidate(anchorFailure, anchorEvent, cand)) {
-      continue;
+  if (anchorFailure) {
+    const candidatePool = new Set<EpisodeItem>();
+    if (anchorTuple) {
+      for (const item of graphs.byTupleKey.get(anchorTuple.key) ?? []) candidatePool.add(item);
     }
+    for (const item of graphs.incidentRegressionItems.get(anchorFailure.event_id) ?? []) candidatePool.add(item);
+    if (anchorEvent.event_id !== anchorFailure.event_id) {
+      for (const item of graphs.incidentRegressionItems.get(anchorEvent.event_id) ?? []) candidatePool.add(item);
+    }
+    if (anchorEvent.kind === 'correction') candidatePool.add(anchorFailure);
 
-    const candTuple = extractFailureTuple(cand);
-    const exactTupleMatch = anchorTuple !== null && candTuple !== null && candTuple.key === anchorTuple.key;
+    for (const cand of candidatePool) {
+      if (!consumeWork(budget)) break;
+      if (cand.event_id === anchorEvent.event_id) continue;
+      if (isExplicitEdgeKind(cand)) continue;
 
-    const fwdRegEdges = graphs.regressionEdges.get(anchorFailure.event_id + '\0' + cand.event_id) ?? [];
-    const revRegEdges = graphs.regressionEdges.get(cand.event_id + '\0' + anchorFailure.event_id) ?? [];
-    const anchorDirectFwd = graphs.regressionEdges.get(anchorEvent.event_id + '\0' + cand.event_id) ?? [];
-    const explicitEdgeMatch = fwdRegEdges.length > 0 || revRegEdges.length > 0 || anchorDirectFwd.length > 0;
+      const isLinkedOriginalFailure =
+        anchorEvent.kind === 'correction' && cand.event_id === anchorFailure.event_id;
 
-    if (!exactTupleMatch && !explicitEdgeMatch && !isLinkedOriginalFailure) continue;
-    rawCandidates.push(cand);
+      if (!isLinkedOriginalFailure && isExcludedCandidate(anchorFailure, anchorEvent, cand)) {
+        continue;
+      }
+
+      const candTuple = extractFailureTuple(cand);
+      const exactTupleMatch = anchorTuple !== null && candTuple !== null && candTuple.key === anchorTuple.key;
+
+      const fwdRegEdges = graphs.regressionEdges.get(anchorFailure.event_id + '\0' + cand.event_id) ?? [];
+      const revRegEdges = graphs.regressionEdges.get(cand.event_id + '\0' + anchorFailure.event_id) ?? [];
+      const anchorDirectFwd = graphs.regressionEdges.get(anchorEvent.event_id + '\0' + cand.event_id) ?? [];
+      const explicitEdgeMatch = fwdRegEdges.length > 0 || revRegEdges.length > 0 || anchorDirectFwd.length > 0;
+
+      if (!exactTupleMatch && !explicitEdgeMatch && !isLinkedOriginalFailure) continue;
+      rawCandidates.push(cand);
+    }
   }
 
   const candidates = deduplicateCandidatesByRun(rawCandidates);
@@ -650,9 +739,9 @@ function classifyForAnchor(
     const earlier = verdict.relation === 'prior' ? cand : anchorFailure;
     const later = verdict.relation === 'prior' ? anchorFailure : cand;
     const intermediates =
-      verdict.relation === 'unordered'
+      verdict.relation === 'unordered' || budget.exceeded
         ? []
-        : collectIntermediateEvents(earlier, later, anchorTuple, graphs, pKey, aliases);
+        : collectIntermediateEvents(earlier, later, anchorTuple, graphs, pKey, aliases, budget);
     if (anchorEvent.kind === 'correction') {
       if (!intermediates.includes(anchorEvent.event_id)) intermediates.push(anchorEvent.event_id);
       intermediates.sort(compareCodeUnit);
@@ -738,10 +827,12 @@ export function projectRecurrenceView(
 
   const out: EpisodeItem[] = [];
   let partial = false;
+  const budget: RecurrenceWorkBudget = { steps: 0, exceeded: false };
 
   if (anchorEventId !== undefined) {
     let foundAnchor = false;
     for (const pKey of Array.from(byPartition.keys()).sort(compareCodeUnit)) {
+      if (budget.exceeded) break;
       const pItems = byPartition.get(pKey)!;
       const resolvedAnchor = resolveId(aliases, pKey, anchorEventId);
       const anchors = pItems.filter(
@@ -751,59 +842,61 @@ export function projectRecurrenceView(
       foundAnchor = true;
       const graphs = buildPartitionGraphs(pItems, pKey, aliases);
       for (const anchor of anchors) {
-        out.push(...classifyForAnchor(anchor, graphs, pKey, aliases, gaps));
+        if (budget.exceeded) break;
+        out.push(...classifyForAnchor(anchor, graphs, pKey, aliases, gaps, budget));
       }
     }
     if (!foundAnchor) {
       addGap(gaps, 'missing_anchor');
       partial = true;
     }
+    if (budget.exceeded) {
+      addGap(gaps, 'recurrence_budget_exceeded');
+      partial = true;
+    }
     return { items: Array.from(new Set(out)), partial, gaps };
   }
 
   for (const pKey of Array.from(byPartition.keys()).sort(compareCodeUnit)) {
+    if (budget.exceeded) break;
     const pItems = byPartition.get(pKey)!;
     const graphs = buildPartitionGraphs(pItems, pKey, aliases);
-    const byTuple = new Map<string, EpisodeItem[]>();
-
-    for (const item of pItems) {
-      const tuple = extractFailureTuple(item);
-      if (!tuple) continue;
-      const list = byTuple.get(tuple.key);
-      if (list) list.push(item);
-      else byTuple.set(tuple.key, [item]);
-    }
 
     const handledAnchors = new Set<string>();
-    for (const tupleKey of Array.from(byTuple.keys()).sort(compareCodeUnit)) {
-      const group = byTuple.get(tupleKey)!;
+    for (const tupleKey of Array.from(graphs.byTupleKey.keys()).sort(compareCodeUnit)) {
+      if (budget.exceeded) break;
+      const group = graphs.byTupleKey.get(tupleKey)!;
       const distinctRuns = new Set(group.map((g) => g.run_id).filter((r): r is string => r !== null));
       if (distinctRuns.size < 2) continue;
 
       let chosenAnchor = group[0]!;
-      for (const candidate of group) {
-        const isMinimal = group.every(
-          (other) => other === candidate || compareOrder(candidate, other, graphs).relation !== 'prior',
-        );
-        if (isMinimal) {
+      for (let i = 1; i < group.length; i++) {
+        if (!consumeWork(budget)) break;
+        const candidate = group[i]!;
+        if (compareOrder(chosenAnchor, candidate, graphs).relation === 'prior') {
           chosenAnchor = candidate;
-          break;
         }
       }
       handledAnchors.add(chosenAnchor.event_id);
-      out.push(...classifyForAnchor(chosenAnchor, graphs, pKey, aliases, gaps));
+      out.push(...classifyForAnchor(chosenAnchor, graphs, pKey, aliases, gaps, budget));
     }
 
     for (const edges of graphs.regressionEdges.values()) {
+      if (budget.exceeded) break;
       for (const edge of edges) {
+        if (budget.exceeded) break;
         if (handledAnchors.has(edge.targetId)) continue;
         const targets = graphs.byId.get(edge.targetId) ?? [];
         if (targets.length === 0) continue;
         handledAnchors.add(edge.targetId);
-        out.push(...classifyForAnchor(targets[0]!, graphs, pKey, aliases, gaps));
+        out.push(...classifyForAnchor(targets[0]!, graphs, pKey, aliases, gaps, budget));
       }
     }
   }
 
+  if (budget.exceeded) {
+    addGap(gaps, 'recurrence_budget_exceeded');
+    partial = true;
+  }
   return { items: Array.from(new Set(out)), partial, gaps };
 }

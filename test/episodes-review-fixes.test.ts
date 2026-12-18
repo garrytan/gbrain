@@ -1706,6 +1706,28 @@ describe('Pre-landing review critical regression suite', () => {
     expect(s2Turns[1]!.status).toBe('ok');
     expect(s2Turns[1]!.session_id).toBe(expectedSession);
 
+    // Project both live slices: turn 1 end must supersede provisional running turn 1 with zero observation_conflict
+    const projectedObs = [...s1.events, ...s2.events]
+      .map((ev) => sanitizeEvent(ev, baseReq))
+      .filter((x): x is NonNullable<typeof x> => x !== null)
+      .map((ev) => ({ ...ev, first_available_at: '2026-01-01T00:05:00Z' }));
+    const proj = projectEpisodes(
+      projectedObs,
+      { view: 'timeline', source_id: SCOPE.source_id, project: SCOPE.project },
+      '2026-01-01T00:10:00Z',
+    );
+    const projTurns = proj.items.filter((i) => i.turn_id !== undefined && i.kind === 'run');
+    expect(projTurns).toHaveLength(2);
+    expect(projTurns[0]).toMatchObject({
+      event_id: s1Turn!.event_id,
+      status: 'ok',
+      provisional_superseded: true,
+      conflict: false,
+      disputed: false,
+    });
+    expect(proj.gaps.observation_conflict).toBeUndefined();
+    expect(proj.disputes).toEqual([]);
+
     // Also verify maxEvents: 1 pagination across the full file matches single-shot reads for turn IDs & session IDs
     let pCur: Record<string, unknown> = {};
     const pagedEvents: import('../src/core/episodes/types.ts').EpisodeEvent[] = [];
@@ -1750,5 +1772,439 @@ describe('Pre-landing review critical regression suite', () => {
     for (const ev of byteChunkEvents) {
       expect(ev.session_id).toBe(expectedSession);
     }
+  });
+
+  test('#22 openclaw-gateway.ts: discover phase enforces since/until fence on delegation events while still sweeping active pre-enable children', async () => {
+    const dir = tempDir('gb-ep-ocgw-fence-');
+    const calls: string[] = [];
+    const transport = {
+      async call(method: string, params?: Record<string, unknown>) {
+        calls.push(method + ':' + JSON.stringify(params ?? {}));
+        if (method === 'sessions.list') {
+          return {
+            sessions: [
+              { key: 'agent:main:root', sessionId: 'sess-root', createdAt: '2025-01-01T00:00:00Z' },
+              { key: 'agent:main:subagent:old-child', spawnedBy: 'agent:main:root', sessionId: 'sess-old', createdAt: '2025-01-01T00:00:00Z' },
+              { key: 'agent:main:subagent:just-before', spawnedBy: 'agent:main:root', sessionId: 'sess-before', createdAt: '2026-12-15T23:59:59.999Z' },
+              { key: 'agent:main:subagent:at-lower', spawnedBy: 'agent:main:root', sessionId: 'sess-lower', createdAt: '2026-12-16T00:00:00.000Z' },
+              { key: 'agent:main:subagent:new-child', spawnedBy: 'agent:main:root', sessionId: 'sess-new', createdAt: '2026-12-16T00:02:00.000Z' },
+              { key: 'agent:main:subagent:at-upper', spawnedBy: 'agent:main:root', sessionId: 'sess-upper', createdAt: '2026-12-16T01:00:00.000Z' },
+              { key: 'agent:main:subagent:just-after', spawnedBy: 'agent:main:root', sessionId: 'sess-after', createdAt: '2026-12-16T01:00:00.001Z' },
+              { key: 'agent:main:subagent:future-child', spawnedBy: 'agent:main:root', sessionId: 'sess-future', createdAt: '2026-12-17T00:00:00.000Z' },
+              { key: 'agent:main:subagent:undated-child', spawnedBy: 'agent:main:root', sessionId: 'sess-undated' },
+            ],
+            hasMore: false,
+          };
+        }
+        if (method === 'audit.activity.list') {
+          const sk = String(params?.sessionKey ?? '');
+          const kind = String(params?.kind ?? '');
+          if (sk === 'agent:main:subagent:old-child' && kind === 'agent_run') {
+            return {
+              events: [{
+                eventId: 'ev-old-child-post-enable',
+                eventType: 'agent_run',
+                schemaVersion: 1,
+                kind: 'agent_run',
+                action: 'run',
+                status: 'succeeded',
+                agentId: 'main',
+                runId: 'run-old-post',
+                sessionId: 'sess-old',
+                sessionKey: 'agent:main:subagent:old-child',
+                sequence: 1,
+                sourceSequence: 1,
+                occurredAt: '2026-12-16T00:05:00.000Z',
+                actor: { kind: 'agent', id: 'main' },
+                redaction: { mode: 'metadata' },
+              }],
+              hasMore: false,
+            };
+          }
+          return { events: [], hasMore: false };
+        }
+        return { messages: [], hasMore: false };
+      },
+    };
+
+    const fixedNow = Date.parse('2026-12-16T01:00:00.000Z');
+    const req: EpisodeRead = {
+      scope: SCOPE,
+      input: {
+        id: 'oc-gw-fence',
+        origin: 'openclaw-gateway',
+        producer: 'oc-gw',
+        principal: 'p1',
+        session_key: 'agent:main:root',
+      },
+      cursor: {},
+      dictionary: [...defaultTerms],
+      maxBytes: 1024 * 1024,
+      maxEvents: 50,
+      deadline: Date.now() + 30_000,
+      since: '2026-12-16T00:00:00.000Z',
+      until: '2026-12-16T01:00:00.000Z',
+      live: true,
+    };
+
+    const allEvents: import('../src/core/episodes/types.ts').EpisodeEvent[] = [];
+    let cur: Record<string, unknown> = {};
+    for (let i = 0; i < 20; i++) {
+      const sl = await readOpenClawGateway({ ...req, cursor: cur }, { transport, now: () => fixedNow });
+      allEvents.push(...sl.events);
+      cur = sl.cursor;
+      if (!sl.more) break;
+    }
+
+    const delegations = allEvents.filter((e) => e.kind === 'delegation');
+    // Only inclusive [sinceMs, untilMs] & [sweep.afterMs, sweep.beforeMs] children emit delegations;
+    // below-lower, above-upper, and undated-under-live delegations are excluded at both boundaries.
+    expect(delegations.map((d) => d.occurred_at).sort()).toEqual([
+      '2026-12-16T00:00:00.000Z',
+      '2026-12-16T00:02:00.000Z',
+      '2026-12-16T01:00:00.000Z',
+    ]);
+    // Post-enrollment audit event on the pre-enrollment child MUST still be collected!
+    expect(allEvents.some((e) => e.occurred_at === '2026-12-16T00:05:00.000Z')).toBe(true);
+  });
+
+  test('#23 worker-capy.ts & worker-agentrun.ts: pinned-chunk frameEventSkip continuation preserves discardingOversized without duplicating events', async () => {
+    const dir = tempDir('gb-ep-oversize-pin-');
+
+    // (a) Capy SSE: oversized multi-line frame whose tail after 68KB has event:/data: lines, followed by 4 real frames, read with maxEvents: 2
+    const sseFile = join(dir, 'oversize-tail.sse');
+    const sseOversize =
+      'event: transcript\ndata: {"id":"big","text":"' + 'A'.repeat(69_000) + '"}\n' +
+      'event: subagent\ndata: {"subagentId":"smuggled_tail","status":"working","archived":false}\n\n';
+    const sseReal = [1, 2, 3, 4]
+      .map((n) => 'event: subagent\ndata: {"subagentId":"real_' + n + '","status":"done","archived":false}\n\n')
+      .join('');
+    writeFileSync(sseFile, sseOversize + sseReal);
+
+    let sseCur: Record<string, unknown> = {};
+    const sseEvents: import('../src/core/episodes/types.ts').EpisodeEvent[] = [];
+    for (let i = 0; i < 12; i++) {
+      const s = await readWorker({
+        scope: SCOPE,
+        input: { id: 'capy-pin', origin: 'capy', producer: 'capy', principal: 'p1', path: sseFile },
+        cursor: sseCur,
+        dictionary: [...defaultTerms],
+        maxBytes: 68_000,
+        maxEvents: 2,
+        deadline: Date.now() + 30_000,
+        since: '',
+        until: '',
+        live: false,
+      });
+      sseEvents.push(...s.events);
+      sseCur = s.cursor;
+      if (!s.more) break;
+    }
+    expect(sseEvents).toHaveLength(4);
+    expect(new Set(sseEvents.map((e) => e.event_id)).size).toBe(4);
+
+    // (b) AgentRun JSONL: oversized line whose tail after 68KB is valid JSON, followed by 4 real JSONL lines, read with maxEvents: 2
+    const arFile = join(dir, 'oversize-tail.jsonl');
+    const pad = 'X'.repeat(68_000 - 15);
+    const arOversize = '{"run_id":"' + pad + '","a":1}{"run_id":"smuggled_json","status":"completed"}\n';
+    const arReal = [1, 2, 3, 4]
+      .map((n) => JSON.stringify({ run_id: 'ar-real-' + n, status: 'completed' }) + '\n')
+      .join('');
+    // Place valid JSON right at byte offset 68_000 so failing to discard the oversized tail parses it!
+    const exactOversize = '{"run_id":"' + 'Z'.repeat(68_000 - '{"run_id":"'.length) + '{"run_id":"smuggled_tail","status":"completed"}\n';
+    void arOversize;
+    writeFileSync(arFile, exactOversize + arReal);
+
+    let arCur: Record<string, unknown> = {};
+    const arEvents: import('../src/core/episodes/types.ts').EpisodeEvent[] = [];
+    for (let i = 0; i < 12; i++) {
+      const s = await readWorker({
+        scope: SCOPE,
+        input: { id: 'ar-pin', origin: 'agentrun', producer: 'agentrun', principal: 'p1', path: arFile },
+        cursor: arCur,
+        dictionary: [...defaultTerms],
+        maxBytes: 68_000,
+        maxEvents: 2,
+        deadline: Date.now() + 30_000,
+        since: '',
+        until: '',
+        live: false,
+      });
+      arEvents.push(...s.events);
+      arCur = s.cursor;
+      if (!s.more) break;
+    }
+    expect(arEvents).toHaveLength(4);
+    expect(new Set(arEvents.map((e) => e.event_id)).size).toBe(4);
+  });
+
+  test('#24 projection-recurrence.ts: 50k-item fixture exact parity, linear scaling, and bounded adversarial budget degradation', () => {
+    const mkRow = (
+      overrides: Partial<import('../src/core/episodes/types.ts').EpisodeObservation> & { event_id: string },
+    ): import('../src/core/episodes/types.ts').EpisodeObservation => ({
+      schema_version: 'engineering-event/v1',
+      source_id: 'build',
+      tenant: 'lab',
+      project: 'demo',
+      room: 'dev',
+      producer_stream: 's-0',
+      seq: 1,
+      occurred_at: '2026-01-05T00:00:00Z',
+      kind: 'test',
+      status: 'failed',
+      provenance: 'observed',
+      run_id: 'id-run-0',
+      test_id: 'test-suite-0',
+      tool: 'bun-test',
+      error_code: 'assertion_failed',
+      cited_event_ids: [],
+      unknown_fields: [],
+      origin: 'portable',
+      producer: 'prod-a',
+      principal: 'alice-example',
+      verifier: false,
+      input_id: 'inp-1',
+      first_available_at: '2026-01-05T00:00:05Z',
+      redacted: false,
+      ...overrides,
+    });
+
+    // (a) 50,000-item fixture (25,000 distinct recurring failure tuples x 2 runs = 50,000 items)
+    const groups = 25_000;
+    const rows50k: import('../src/core/episodes/types.ts').EpisodeObservation[] = [];
+    for (let g = 0; g < groups; g++) {
+      rows50k.push(
+        mkRow({
+          event_id: 'id-fail-' + g + '-0',
+          producer_stream: 's-' + g,
+          seq: 1,
+          run_id: 'id-run-' + g + '-0',
+          test_id: 'test-suite-' + g,
+          before_commit: 'c-' + g + '-0',
+          after_commit: 'c-' + g + '-1',
+        }),
+        mkRow({
+          event_id: 'id-fail-' + g + '-1',
+          producer_stream: 's-' + g,
+          seq: 2,
+          run_id: 'id-run-' + g + '-1',
+          test_id: 'test-suite-' + g,
+          before_commit: 'c-' + g + '-1',
+          after_commit: 'c-' + g + '-2',
+        }),
+      );
+    }
+    const t0 = performance.now();
+    const res50k = projectEpisodes(
+      rows50k,
+      { view: 'recurrence', source_id: 'build', project: 'demo' },
+      '2026-01-10T00:00:00Z',
+    );
+    const elapsed50kMs = performance.now() - t0;
+    expect(res50k.items.length).toBe(50_000);
+    expect(res50k.partial).toBe(false);
+    expect(res50k.gaps.recurrence_budget_exceeded).toBeUndefined();
+    expect(elapsed50kMs).toBeLessThan(5000);
+    // Spot-check exact recurrence classification parity on first, middle, and last groups
+    const byId50k = new Map(res50k.items.map((i) => [i.event_id, i]));
+    for (const g of [0, 12_500, 24_999]) {
+      const a = byId50k.get('id-fail-' + g + '-0')!;
+      const b = byId50k.get('id-fail-' + g + '-1')!;
+      expect(a.recurrence_class).toBe('anchor');
+      expect(a.recurrence_group?.later_event_ids).toEqual(['id-fail-' + g + '-1']);
+      expect(a.recurrence_group?.order_basis).toBe('commit_ancestry');
+      expect(b.recurrence_class).toBe('later');
+      expect(b.recurrence_group?.anchor_event_id).toBe('id-fail-' + g + '-0');
+    }
+
+    // (b) Exact parity across correction + intermediate pass + explicit regression edge
+    const parityRows = [
+      mkRow({ event_id: 'id-f1', run_id: 'id-r1', test_id: 'suite-p', before_commit: 'c0', after_commit: 'c1', seq: 1 }),
+      mkRow({ event_id: 'id-corr1', kind: 'correction', status: 'passed', run_id: 'id-r2', target_id: 'id-f1', before_commit: 'c1', after_commit: 'c2', seq: 2 }),
+      mkRow({ event_id: 'id-pass1', kind: 'test', status: 'passed', run_id: 'id-r2', test_id: 'suite-p', before_commit: 'c1', after_commit: 'c2', seq: 3 }),
+      mkRow({ event_id: 'id-f2', run_id: 'id-r3', test_id: 'suite-p', before_commit: 'c2', after_commit: 'c3', seq: 4 }),
+      mkRow({ event_id: 'id-reg1', kind: 'regression_link', status: 'ok', run_id: 'id-r3', target_id: 'id-f1', cited_event_ids: ['id-f2', 'id-corr1'], seq: 5 }),
+    ];
+    const parityRes = projectEpisodes(
+      parityRows,
+      { view: 'recurrence', source_id: 'build', project: 'demo' },
+      '2026-01-10T00:00:00Z',
+    );
+    const parityById = new Map(parityRes.items.map((i) => [i.event_id, i]));
+    expect(parityById.get('id-f1')?.recurrence_class).toBe('anchor');
+    expect(parityById.get('id-f1')?.recurrence_group?.later_event_ids).toEqual(['id-f2']);
+    expect(parityById.get('id-f1')?.recurrence_group?.intermediate_event_ids).toEqual(['id-corr1', 'id-pass1']);
+    expect(parityById.get('id-f1')?.recurrence_group?.explicit_edge_ids).toEqual(['id-reg1']);
+    expect(parityById.get('id-f1')?.recurrence_group?.match_type).toBe('both');
+
+    // (c) Adversarial dense single-test flaky case triggers clean bounded degradation without stalling
+    const advRows: import('../src/core/episodes/types.ts').EpisodeObservation[] = [
+      mkRow({ event_id: 'id-adv-anchor', run_id: 'id-adv-r0', test_id: 'flaky-hot', before_commit: 'ac-0', after_commit: 'ac-1', seq: 1 }),
+    ];
+    for (let i = 0; i < 600; i++) {
+      advRows.push(
+        mkRow({
+          event_id: 'id-adv-p-' + i,
+          status: 'passed',
+          run_id: 'id-adv-rp-' + i,
+          test_id: 'flaky-hot',
+          before_commit: 'ac-1',
+          after_commit: 'ac-2',
+          seq: i * 2 + 2,
+        }),
+        mkRow({
+          event_id: 'id-adv-f-' + i,
+          run_id: 'id-adv-rf-' + i,
+          test_id: 'flaky-hot',
+          before_commit: 'ac-2',
+          after_commit: 'ac-3',
+          seq: i * 2 + 3,
+        }),
+      );
+    }
+    const tAdv = performance.now();
+    const advRes = projectEpisodes(
+      advRows,
+      { view: 'recurrence', source_id: 'build', project: 'demo' },
+      '2026-01-10T00:00:00Z',
+    );
+    const advElapsedMs = performance.now() - tAdv;
+    expect(advRes.partial).toBe(true);
+    expect(advRes.gaps.recurrence_budget_exceeded).toBe(1);
+    expect(advElapsedMs).toBeLessThan(2000);
+  });
+
+  test('#25 worker-capy.ts combined chunk-boundary invariant: oversized tail + pinned frameEventSkip + split turn end + committed tool supersession across chunks', async () => {
+    const dir = tempDir('gb-ep-sse-combined-');
+    const ssePath = join(dir, 'combined.sse');
+    const rawThread = 'CANARY_COMBINED_THREAD_777';
+    const expectedSession = opaqueId('session', 'capy', rawThread);
+    const expectedRun = opaqueId('run', 'capy', rawThread);
+    const expectedWorker = opaqueId('worker', 'capy', rawThread);
+
+    // Slice 1: status (sets thread identity) + turn 1 start + provisional tool_call + start of oversized >68KB frame
+    const part1 = [
+      'event: status',
+      'data: ' + JSON.stringify({ threadId: rawThread, status: 'working' }),
+      '',
+      'event: turn',
+      'data: ' + JSON.stringify({ phase: 'start' }),
+      '',
+      'event: tool_call',
+      'data: ' + JSON.stringify({ callId: 'call-combo-1', name: 'bash' }),
+      '',
+    ].join('\n') + '\n';
+
+    const oversizeFrame =
+      'event: transcript\ndata: {"id":"big-combo","text":"' + 'B'.repeat(69_000) + '"}\n' +
+      'event: subagent\ndata: {"subagentId":"smuggled_combo_tail","status":"working","archived":false}\n\n';
+
+    // Following oversized frame tail: committed tool transcript + turn 1 end + 2 subagent frames + turn 2 start/end
+    // With maxBytes: 68_000 and maxEvents: 2, the chunk containing the oversized tail MUST pin frameEventSkip AND preserve discardingOversized!
+    const part2 = [
+      'event: transcript',
+      'data: ' + JSON.stringify({ id: 'm-combo-tool', source: 'tool', callId: 'call-combo-1', calls: [{ tool: 'bash', durationMs: 9 }], createdAt: '2026-01-01T00:01:00Z' }),
+      '',
+      'event: turn',
+      'data: ' + JSON.stringify({ phase: 'end', outcome: 'settled' }),
+      '',
+      'event: subagent',
+      'data: ' + JSON.stringify({ subagentId: 'sub_combo_a', status: 'done', archived: false }),
+      '',
+      'event: subagent',
+      'data: ' + JSON.stringify({ subagentId: 'sub_combo_b', status: 'done', archived: false }),
+      '',
+      'event: turn',
+      'data: ' + JSON.stringify({ phase: 'start' }),
+      '',
+      'event: turn',
+      'data: ' + JSON.stringify({ phase: 'end', outcome: 'settled' }),
+      '',
+    ].join('\n') + '\n';
+
+    writeFileSync(ssePath, part1 + oversizeFrame + part2);
+
+    const baseReq: EpisodeRead = {
+      scope: SCOPE,
+      input: { id: 'capy-combo', origin: 'capy', producer: 'capy', principal: 'p1', path: ssePath },
+      cursor: {},
+      live: false,
+      dictionary: [...defaultTerms, 'bash'],
+      maxEvents: 2,
+      maxBytes: 68_000,
+      since: '',
+      until: '',
+      deadline: Date.now() + 30_000,
+    };
+
+    let cur: Record<string, unknown> = {};
+    const allEvents: import('../src/core/episodes/types.ts').EpisodeEvent[] = [];
+    const totalGaps: Record<string, number> = {};
+    for (let i = 0; i < 20; i++) {
+      const s = await readWorker({ ...baseReq, cursor: cur });
+      expect(JSON.stringify(s.cursor)).not.toContain(rawThread);
+      allEvents.push(...s.events);
+      for (const [k, v] of Object.entries(s.gaps)) totalGaps[k] = (totalGaps[k] ?? 0) + v;
+      cur = s.cursor;
+      if (!s.more) break;
+    }
+
+    expect(totalGaps.oversized_record).toBe(1);
+    // Every emitted event must carry the persisted thread session_id
+    for (const ev of allEvents) {
+      expect(ev.session_id).toBe(expectedSession);
+    }
+
+    // Project ALL slices together: turn 1 AND tool_call 1 must supersede their provisional rows cleanly,
+    // turn 2 must get ordinal 2, smuggled tail subagent must not appear, and zero observation_conflict!
+    const obs = allEvents
+      .map((ev) => sanitizeEvent(ev, baseReq))
+      .filter((x): x is NonNullable<typeof x> => x !== null)
+      .map((ev) => ({ ...ev, first_available_at: '2026-01-01T00:05:00Z' }));
+    const proj = projectEpisodes(
+      obs,
+      { view: 'timeline', source_id: SCOPE.source_id, project: SCOPE.project },
+      '2026-01-01T00:10:00Z',
+    );
+    expect(proj.gaps.observation_conflict).toBeUndefined();
+    expect(proj.disputes).toEqual([]);
+
+    const turns = proj.items.filter((i) => i.turn_id !== undefined && i.kind === 'run');
+    expect(turns).toHaveLength(2);
+    expect(turns[0]).toMatchObject({
+      turn_id: opaqueId('turn', 'capy', 'combined.sse', 1),
+      status: 'ok',
+      provisional_superseded: true,
+      conflict: false,
+      disputed: false,
+      session_id: expectedSession,
+      run_id: expectedRun,
+      worker_id: expectedWorker,
+    });
+    expect(turns[1]).toMatchObject({
+      turn_id: opaqueId('turn', 'capy', 'combined.sse', 2),
+      status: 'ok',
+      conflict: false,
+      disputed: false,
+      session_id: expectedSession,
+    });
+
+    const tools = proj.items.filter((i) => i.kind === 'tool_call');
+    expect(tools).toHaveLength(1);
+    expect(tools[0]).toMatchObject({
+      tool: 'bash',
+      provisional_superseded: true,
+      conflict: false,
+      disputed: false,
+      session_id: expectedSession,
+      run_id: expectedRun,
+    });
+
+    const subagents = proj.items.filter((i) => i.task_id !== undefined);
+    expect(subagents).toHaveLength(2);
+    expect(subagents.map((s) => s.task_id).sort()).toEqual([
+      opaqueId('task', 'capy', 'sub_combo_a'),
+      opaqueId('task', 'capy', 'sub_combo_b'),
+    ].sort());
   });
 });

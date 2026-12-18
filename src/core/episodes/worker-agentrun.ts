@@ -468,7 +468,8 @@ function readAgentRunJsonlFile(ctx: FileReadContext, dict: Set<string>): FileRea
   const resolved: Array<{ event: EpisodeEvent; endOffset: number }> = [];
   let pos = 0;
   let nextOffset = startOffset;
-  let discardingOversized = skip === 0 && prevState?.discardingOversized === true;
+  const initialDiscarding = prevState?.discardingOversized === true;
+  let discardingOversized = initialDiscarding;
 
   if (discardingOversized) {
     const nl = buf.indexOf(0x0a, pos);
@@ -602,6 +603,7 @@ function readAgentRunJsonlFile(ctx: FileReadContext, dict: Set<string>): FileRea
             frameEventSkip: skip + sliced.length,
             frameChunkBytes: chunk.bytesRead,
             ...(parseEof ? { frameChunkEof: true } : {}),
+            ...(initialDiscarding ? { discardingOversized: true } : {}),
           }),
     },
     done: reachedEof,
