@@ -660,20 +660,30 @@ const FLUSH_DAYS = 200;
 function collectDayVoiceLinks(raw: ParsedSession['messages'], indexes: readonly number[]): VoiceRefLinkInput[] {
   const byTurn = new Map<string, VoiceRefLinkInput>();
   const conflictedTurns = new Set<string>();
+  const conflictedRefs = new Set<string>();
   for (const i of indexes) {
     const msg = raw[i]!;
     if (msg.role !== 'user') continue;
     const turnId = archiveMessageId(msg);
     if (msg.voiceRefConflict) {
       conflictedTurns.add(turnId);
+      const prev = byTurn.get(turnId);
+      if (prev) conflictedRefs.add(prev.voice_ref);
+      if (msg.voiceRef) conflictedRefs.add(msg.voiceRef);
       byTurn.delete(turnId);
       continue;
     }
-    if (!msg.voiceRef || conflictedTurns.has(turnId)) continue;
+    if (!msg.voiceRef) continue;
+    if (conflictedTurns.has(turnId)) {
+      conflictedRefs.add(msg.voiceRef);
+      continue;
+    }
     const existing = byTurn.get(turnId);
     if (existing) {
       if (existing.voice_ref !== msg.voiceRef) {
         conflictedTurns.add(turnId);
+        conflictedRefs.add(existing.voice_ref);
+        conflictedRefs.add(msg.voiceRef);
         byTurn.delete(turnId);
       } else if (!existing.channel && msg.originatingEvent) {
         byTurn.set(turnId, {
@@ -693,7 +703,7 @@ function collectDayVoiceLinks(raw: ParsedSession['messages'], indexes: readonly 
       } : {}),
     });
   }
-  return [...byTurn.values()];
+  return [...byTurn.values()].filter((entry) => !conflictedRefs.has(entry.voice_ref));
 }
 /** Bump when the built-in redaction detectors change, so backfill re-redacts finished days written under the old ones. */
 const ARCHIVE_REDACTION_RULES = 'archive-redaction-1';

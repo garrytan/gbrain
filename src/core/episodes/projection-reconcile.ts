@@ -385,6 +385,20 @@ function foldSameEventIdGroup(group: EpisodeObservation[], gaps: Record<string, 
     if (values.size > 1) conflictFields.push(key);
   }
   conflictFields.sort(compareCodeUnit);
+  if (conflictFields.length === 1 && conflictFields[0] === 'voice_ref') {
+    const definedVoiceRefs = new Set(
+      distinct.map((d) => d.voice_ref).filter((v): v is string => typeof v === 'string' && v.length > 0),
+    );
+    if (definedVoiceRefs.size === 1) {
+      const withVoice = distinct.find((d) => typeof d.voice_ref === 'string' && d.voice_ref.length > 0) ?? distinct[0]!;
+      const mergedOrigins = Array.from(
+        new Set(distinct.flatMap((d) => d.reconciled_origins ?? [d.origin])),
+      ).sort(compareCodeUnit) as EpisodeOrigin[];
+      withVoice.reconciled_origins = mergedOrigins;
+      withVoice.provisional_superseded = provisionalSuperseded;
+      return [withVoice];
+    }
+  }
   addGap(gaps, 'observation_conflict');
 
   for (const item of distinct) {

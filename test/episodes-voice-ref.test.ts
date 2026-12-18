@@ -172,7 +172,11 @@ describe('voice_ref identity, zero-inference 4-bucket reconciliation, and episod
           { original_id: 'orig-6-multi-turn', originating_event: originMultiTurn },
           { original_id: 'orig-7a-dup-ref', originating_event: originDupOrig },
           { original_id: 'orig-7b-dup-ref', voice_ref: refDupOrig },
-          { original_id: 'orig-8-self-conflict', originating_event: originExact, voice_ref: refUnmatched },
+          {
+            original_id: 'orig-8-self-conflict',
+            originating_event: { channel: 'telegram', chat_id: 'chat-a', message_id: 'self-c-1' },
+            voice_ref: makeVoiceRef({ channel: 'telegram', chat_id: 'chat-a', message_id: 'self-c-2' })!,
+          },
           { original_id: 'orig-9-turn-conflict', originating_event: originConflictedTurn },
         ],
         archivedTurns: [
@@ -1385,6 +1389,159 @@ describe('voice_ref identity, zero-inference 4-bucket reconciliation, and episod
       expect((await lookupVoiceRefOnSource(engine, { sourceId: 'personal-voice', voiceRef: refA })).status).toBe('unmatched');
       expect(bf.coverage.counts.exact_unique_association).toBe(0);
       expect(bf.coverage.counts.ambiguous_association).toBe(1);
+    });
+
+    test('poisons conflicted original refs, fills pre-upgrade same-id voice_ref forward, handles voice_ref_conflict flag, multi-page gateway conflict, and day-level ref poisoning', async () => {
+      const originA = { channel: 'telegram', chat_id: 'chat-r2', message_id: 'msg-r2-a' };
+      const originB = { channel: 'telegram', chat_id: 'chat-r2', message_id: 'msg-r2-b' };
+      const refA = makeVoiceRef(originA)!;
+      const refB = makeVoiceRef(originB)!;
+      const turn1 = archiveMessageId({ role: 'user', timestamp: '2026-06-07T10:00:00Z', text: 'turn one' });
+
+      // (1) Red-team CRITICAL: conflicted original poisons both its explicit voice_ref and derived origin ref against sibling originals.
+      const origConflictReport = assessVoiceRefCoverage({
+        originals: [
+          { original_id: 'orig-bad', voice_ref: refA, originating_event: originB },
+          { original_id: 'orig-sib-a', voice_ref: refA },
+          { original_id: 'orig-sib-b', originating_event: originB },
+        ],
+        archivedTurns: [
+          { slug: 'conversations/orig-c', turn_id: turn1, voice_ref: refA },
+          { slug: 'conversations/orig-c2', turn_id: turn1, voice_ref: refB },
+        ],
+      });
+      expect(origConflictReport.counts.exact_unique_association).toBe(0);
+      expect(origConflictReport.counts.ambiguous_association).toBe(3);
+      expect(origConflictReport.buckets.ambiguous_association.every((i) => i.reason === 'conflicting_original_identity')).toBe(true);
+
+      // (2) Direct voice_ref_conflict: true on ArchivedTranscriptTurnRef invalidates sibling claim on the same (slug, turn_id).
+      const flagReport = assessVoiceRefCoverage({
+        originals: [{ original_id: 'orig-flag', voice_ref: refA }],
+        archivedTurns: [
+          { slug: 'conversations/flag-turn', turn_id: turn1, voice_ref: refA },
+          { slug: 'conversations/flag-turn', turn_id: turn1, voice_ref_conflict: true },
+        ],
+      });
+      expect(flagReport.counts.exact_unique_association).toBe(0);
+      expect(flagReport.counts.ambiguous_association).toBe(1);
+      expect(flagReport.buckets.ambiguous_association[0]?.reason).toBe('conflicting_archived_identity');
+
+      // (3) Pre-upgrade same-event_id observation (no voice_ref) + post-upgrade re-read (with voice_ref) merges forward without disputing.
+      const upgradeBase: Omit<EpisodeObservation, 'event_id' | 'voice_ref'> = {
+        ...makeBaseEvent(),
+        origin: 'openclaw-gateway',
+        producer: 'prod-up',
+        principal: 'prin-up',
+        verifier: false,
+        input_id: 'in-up',
+        first_available_at: '2026-06-07T10:00:01Z',
+        redacted: false,
+      };
+      const preUpgradeObs: EpisodeObservation = {
+        ...upgradeBase,
+        event_id: 'ev-upgrade-1',
+      };
+      const postUpgradeObs: EpisodeObservation = {
+        ...upgradeBase,
+        event_id: 'ev-upgrade-1',
+        voice_ref: refA,
+      };
+      const upgradeProj = projectEpisodes(
+        [preUpgradeObs, postUpgradeObs],
+        { view: 'timeline', source_id: 'ep-voice', project: 'proj-alpha', format: 'full' },
+        '2026-06-07T12:00:00Z',
+      );
+      expect(upgradeProj.items).toHaveLength(1);
+      expect(upgradeProj.items[0]!.voice_ref).toBe(refA);
+      expect(upgradeProj.items[0]!.conflict).toBe(false);
+      expect(upgradeProj.items[0]!.disputed).toBe(false);
+
+      // (4) Multi-page chat.history duplicate __openclaw.id with disagreeing originatingEvent fails closed.
+      const multiPageGw = openclawGatewayReader({
+        transport: {
+          async call(method, params) {
+            if (method === 'sessions.list') {
+              return { sessions: [{ key: 's-mp', updatedAt: Date.parse('2026-06-07T10:00:00Z') }], hasMore: false };
+            }
+            if (method === 'chat.history') {
+              const offset = Number((params as { offset?: number } | undefined)?.offset ?? 0);
+              if (offset === 0) {
+                return {
+                  sessionId: 'sess-mp',
+                  hasMore: true,
+                  nextOffset: 1,
+                  messages: [
+                    { role: 'user', timestamp: '2026-06-07T10:00:00Z', content: 'paged voice note', originatingEvent: originA, __openclaw: { id: 'mp-1' } },
+                  ],
+                };
+              }
+              return {
+                sessionId: 'sess-mp',
+                hasMore: false,
+                messages: [
+                  { role: 'user', timestamp: '2026-06-07T10:00:00Z', content: 'paged voice note', originatingEvent: originB, __openclaw: { id: 'mp-1' } },
+                ],
+              };
+            }
+            return {};
+          },
+        },
+      });
+      const mpConvs = await multiPageGw.list();
+      expect(mpConvs).toHaveLength(1);
+      expect(mpConvs[0]!.session.messages).toHaveLength(1);
+      expect(mpConvs[0]!.session.messages[0]!.voiceRef).toBeUndefined();
+      expect(mpConvs[0]!.session.messages[0]!.voiceRefConflict).toBe(true);
+
+      // (5) Day-level ref poisoning in collectDayVoiceLinks: turn1 conflicts between refA and refB, so turn2 on the same day cannot link refA.
+      const homeDir = mkdtempSync(join(tmpdir(), 'gb-voice-r2-home-'));
+      try {
+        await engine.executeRaw(`INSERT INTO sources (id, name) VALUES ('personal-voice', 'Personal') ON CONFLICT DO NOTHING`);
+        await withEnv({ GBRAIN_HOME: homeDir }, async () => {
+          await runTranscriptArchive(engine, {
+            mode: 'run',
+            sourceId: 'personal-voice',
+            now: new Date('2026-06-08T12:00:00Z'),
+            readers: [
+              {
+                harness: 'openclaw',
+                name: 'day-ref-poison',
+                async *scan() {
+                  const ck = ['openclaw', 'sess-day-poison'].join(':');
+                  yield {
+                    harness: 'openclaw',
+                    via: 'gateway',
+                    sessionId: 'sess-day-poison',
+                    conversationKey: ck,
+                    days: ['2026-06-07'],
+                    newest: '2026-06-07T10:05:00Z',
+                    async load() {
+                      return {
+                        harness: 'openclaw',
+                        sessionId: 'sess-day-poison',
+                        conversationKey: ck,
+                        channel: { chatType: 'direct' as const, verified: true },
+                        session: {
+                          meta: { harness: 'openclaw', sessionId: 'sess-day-poison', startedAt: '2026-06-07T10:00:00Z' },
+                          messages: [
+                            { role: 'user', timestamp: '2026-06-07T10:00:00Z', text: 'same turn conflict', voiceRef: refA, originatingEvent: originA },
+                            { role: 'user', timestamp: '2026-06-07T10:00:00Z', text: 'same turn conflict', voiceRef: refB, originatingEvent: originB },
+                            { role: 'user', timestamp: '2026-06-07T10:05:00Z', text: 'later turn reusing poisoned ref', voiceRef: refA, originatingEvent: originA },
+                          ],
+                        },
+                      };
+                    },
+                  };
+                },
+              },
+            ],
+          });
+          expect((await lookupVoiceRefOnSource(engine, { sourceId: 'personal-voice', voiceRef: refA })).status).toBe('unmatched');
+          expect((await lookupVoiceRefOnSource(engine, { sourceId: 'personal-voice', voiceRef: refB })).status).toBe('unmatched');
+        });
+      } finally {
+        rmSync(homeDir, { recursive: true, force: true });
+      }
     });
   });
 });

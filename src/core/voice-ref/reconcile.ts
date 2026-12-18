@@ -1,6 +1,7 @@
 import {
   VOICE_TURN_ID_RE,
   extractExplicitVoiceIdentity,
+  isVoiceRef,
   type VoiceOriginatingEvent,
 } from './identity.ts';
 
@@ -154,6 +155,7 @@ export function assessVoiceRefCoverage(input: {
   // 2. Pre-extract each original strictly from explicit originating_event / voice_ref.
   const originalIdCounts = new Map<string, number>();
   const refOriginalCounts = new Map<string, number>();
+  const conflictedOriginalRefs = new Set<string>();
   const parsedOriginals = input.originals.map((orig) => {
     originalIdCounts.set(orig.original_id, (originalIdCounts.get(orig.original_id) ?? 0) + 1);
     const extracted = extractExplicitVoiceIdentity({
@@ -162,6 +164,10 @@ export function assessVoiceRefCoverage(input: {
     });
     if (extracted.status === 'ok') {
       refOriginalCounts.set(extracted.value.voiceRef, (refOriginalCounts.get(extracted.value.voiceRef) ?? 0) + 1);
+    } else if (extracted.status === 'conflict') {
+      if (isVoiceRef(orig.voice_ref)) conflictedOriginalRefs.add(orig.voice_ref);
+      const fromOrigin = extractExplicitVoiceIdentity({ originating_event: orig.originating_event });
+      if (fromOrigin.status === 'ok') conflictedOriginalRefs.add(fromOrigin.value.voiceRef);
     }
     return { orig, extracted };
   });
@@ -208,6 +214,14 @@ export function assessVoiceRefCoverage(input: {
     }
 
     const { voiceRef, channel, identityFields } = extracted.value;
+    if (conflictedOriginalRefs.has(voiceRef)) {
+      ambiguous.push({
+        original_id: orig.original_id,
+        voice_ref: voiceRef,
+        reason: 'conflicting_original_identity',
+      });
+      continue;
+    }
     if ((refOriginalCounts.get(voiceRef) ?? 0) > 1) {
       ambiguous.push({
         original_id: orig.original_id,

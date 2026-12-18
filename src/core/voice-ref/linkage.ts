@@ -519,7 +519,7 @@ export async function backfillVoiceRefLinks(
     throw new Error(`Invalid source_id for voice_ref backfill: ${opts.sourceId}`);
   }
   const dryRun = opts.dryRun === true;
-  const runBody = async (): Promise<VoiceRefBackfillResult> => {
+  const runBody = async (signal?: AbortSignal): Promise<VoiceRefBackfillResult> => {
     const coverage = assessVoiceRefCoverage({
       originals: opts.originals,
       archivedTurns: opts.archivedTurns,
@@ -581,6 +581,9 @@ export async function backfillVoiceRefLinks(
     let unchanged = 0;
 
     for (const [slug, links] of Array.from(bySlug.entries()).sort(([a], [b]) => compareCodeUnit(a, b))) {
+      if (signal?.aborted) {
+        throw signal.reason instanceof Error ? signal.reason : new Error('voice_ref backfill lock lost');
+      }
       let merged: MergeVoiceRefResult;
       if (dryRun) {
         const existingRows = await engine.getRawData(slug, VOICE_REF_RAW_SOURCE, { sourceId: opts.sourceId });
@@ -616,5 +619,5 @@ export async function backfillVoiceRefLinks(
 
   if (dryRun) return await runBody();
   const { withRefreshingLock } = await import('../db-lock.ts');
-  return await withRefreshingLock(engine, 'transcripts-archive:' + opts.sourceId, () => runBody());
+  return await withRefreshingLock(engine, 'transcripts-archive:' + opts.sourceId, (signal) => runBody(signal));
 }
