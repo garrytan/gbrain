@@ -57,7 +57,7 @@ describe('replayed receipts (B4)', () => {
 
   test('revision_conflict fills the same read from receipt fields', () => {
     const e = replay(oldStyleRow({ state: 'conflict', error_code: 'revision_conflict', error_message: 'The page changed during preparation.' }));
-    expect(envelope(e, 'cli').fix?.command).toBe('gbrain get --include-content --source notes -- people/alice-example');
+    expect(envelope(e, 'cli').fix?.command).toBe('gbrain get --include-content --include-deleted --source notes -- people/alice-example');
   });
 
   test('an unsafe slug drops the template; the fix falls back to the receipt read', () => {
