@@ -75,7 +75,7 @@ export interface PersistenceIpcRequest {
   write_wait_ms?: number;
   /** GBRA-498: the room the CLI's `--room` named; sent only to owners advertising `room`, which answer `{ [PERSISTENCE_ROOM_MARKED_KEY]: … }`. */
   room?: string;
-  /** G8: a read asks for its degraded stamp and notices; sent only to owners advertising `meta`, which answer `{ [PERSISTENCE_META_KEY]: … }`. */
+  /** G8: a read or write asks for its degraded stamp and notices; sent only to owners advertising `meta`, which answer `{ [PERSISTENCE_META_KEY]: … }`. */
   with_meta?: true;
   /** GST-4183: the calling CLI's agent marker (interaction.ts ownerWriteAgentMarker); sent only to owners advertising `agent_marker`. */
   agent_marker?: string;
