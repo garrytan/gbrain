@@ -529,8 +529,8 @@ async function main() {
     return;
   }
   if (command === 'episodes' && subArgs[0] === 'query' && !helpRequested) {
-    const queryArgs = rewriteEpisodeQuerySourceFlag(subArgs.slice(1));
-    return runSharedOperation(command, queryArgs, cliOpts);
+    const { rewriteEpisodeQuerySourceFlag } = await import('./commands/episodes.ts');
+    return runSharedOperation(command, rewriteEpisodeQuerySourceFlag(subArgs.slice(1)), cliOpts);
   }
   if (CLI_ONLY.has(command)) {
     const endRead = (await import('./slow-read.ts')).beginCommandRead(command, subArgs); try { await handleCliOnly(command, subArgs); } finally { endRead(); }
@@ -538,38 +538,6 @@ async function main() {
   }
 
   await runSharedOperation(command, subArgs, cliOpts);
-}
-
-export function rewriteEpisodeQuerySourceFlag(args: string[]): string[] {
-  const out: string[] = [];
-  let expectValue = false;
-  let afterStop = false;
-  for (const arg of args) {
-    if (afterStop || expectValue) {
-      out.push(arg);
-      expectValue = false;
-      continue;
-    }
-    if (arg === '--') {
-      afterStop = true;
-      out.push(arg);
-      continue;
-    }
-    if (arg === '--source') {
-      out.push('--source-id');
-      expectValue = true;
-      continue;
-    }
-    if (arg.startsWith('--source=')) {
-      out.push('--source-id=' + arg.slice('--source='.length));
-      continue;
-    }
-    out.push(arg);
-    if (arg.startsWith('--') && !arg.includes('=') && arg !== '--json' && arg !== '--help') {
-      expectValue = true;
-    }
-  }
-  return out;
 }
 
 /** GST-2476 G2: the gate's class for this invocation; undefined when GBRAIN_ENFORCED_MEMBER is unset. */

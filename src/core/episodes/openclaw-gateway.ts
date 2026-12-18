@@ -542,7 +542,9 @@ async function runColdResumeSlice(ctx: GatewaySliceContext): Promise<EpisodeSlic
   if (bytes > ctx.maxBytes) {
     addGap(gaps, 'sessions_list_oversized');
     sweep.listOffset = 0;
-    return { events: [], cursor: serializeGatewayCursor(cursor), gaps, bytes: 0, more: false, retry: 'failed' };
+    sweep.activeToken = undefined;
+    const more = advanceAfterAuditTool(cursor, includeHistory);
+    return { events: [], cursor: serializeGatewayCursor(cursor), gaps, bytes: 0, more };
   }
   const doc = asRecord(rawDoc);
   if (!doc || !Array.isArray(doc.sessions)) {

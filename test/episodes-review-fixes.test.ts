@@ -14,7 +14,7 @@ import { projectEpisodes } from '../src/core/episodes/projection.ts';
 import { episodesStepStatus, isEpisodesWarningCode } from '../src/core/episodes/schedule.ts';
 import { EPISODE_REMOVAL_SCHEMA_SQL } from '../src/core/episodes/removal-schema.ts';
 import { GatewayTransportError } from '../src/core/transcripts/openclaw-gateway.ts';
-import { rewriteEpisodeQuerySourceFlag } from '../src/cli/main.ts';
+import { rewriteEpisodeQuerySourceFlag } from '../src/cli/commands/episodes.ts';
 import type { EpisodePolicy, EpisodeRead, EpisodeScope } from '../src/core/episodes/types.ts';
 import { defaultTerms, sanitizeEvent } from '../src/core/episodes/validate.ts';
 import { readWorker } from '../src/core/episodes/workers.ts';
@@ -271,7 +271,9 @@ describe('Pre-landing review critical regression suite', () => {
     }, { transport: oversizedTransport });
     expect(coldResumeOver.gaps.sessions_list_oversized).toBe(1);
     expect(coldResumeOver.bytes).toBe(0);
-    expect(coldResumeOver.retry).toBe('failed');
+    expect(coldResumeOver.retry).toBeUndefined();
+    expect(coldResumeOver.more).toBe(true);
+    expect((coldResumeOver.cursor as { sweep?: { phase?: string } }).sweep?.phase).toBe('discover');
 
     // 4a-iii. Oversized chat.history during history phase returns bytes: 0
     const oversizedHistoryTransport = {
@@ -1036,24 +1038,41 @@ describe('Pre-landing review critical regression suite', () => {
     expect(isEpisodesWarningCode('not_due')).toBe(false);
     expect(isEpisodesWarningCode('episodes_partial')).toBe(false);
     expect(episodesStepStatus({ due: true, ran: true, more: false, code: 'not_due' })).toEqual({ status: 'skipped', reason: 'not_due' });
-    expect(rewriteEpisodeQuerySourceFlag(['--source', 'build', '--term', '--source', '--', '--source'])).toEqual(['--source-id', 'build', '--term', '--source', '--', '--source']);
+    expect(rewriteEpisodeQuerySourceFlag(['--dry-run', '--source', 'build', '--term', '--source', '--', '--source'])).toEqual(['--dry-run', '--source-id', 'build', '--term', '--source', '--', '--source']);
     const op = operationsByName['episode_query'];
     await sharedEngine.setConfig('mcp.publish_episodes', 'true');
-    const ref = await episodeRefusal(
+    const okMeta = await episodeRefusal(
       sharedEngine,
       {
         transport: 'http',
         sourceId: 'build',
-        onBehalfOf: { requestMeta: 'someone' },
-        auth: {
-          mode: 'oauth_client',
-          principal: 'p1',
-          operations: ['episode_query'],
-          sources: [{ source_id: 'build', access: 'private_read' }],
-        } as unknown as AuthInfo,
+        onBehalfOf: { requestMeta: { progressToken: 1, session_id: 's1' } },
+        auth: eligibleAuth(),
       },
       op,
     );
-    expect(ref?.code).toBe('episodes_unavailable');
+    expect(okMeta).toBeUndefined();
+    const refMeta = await episodeRefusal(
+      sharedEngine,
+      {
+        transport: 'http',
+        sourceId: 'build',
+        onBehalfOf: { requestMeta: { on_behalf_of: ['alice'] } },
+        auth: eligibleAuth(),
+      },
+      op,
+    );
+    expect(refMeta?.code).toBe('episodes_unavailable');
+    const refMalformed = await episodeRefusal(
+      sharedEngine,
+      {
+        transport: 'http',
+        sourceId: 'build',
+        onBehalfOf: { requestMeta: 'bad' },
+        auth: eligibleAuth(),
+      },
+      op,
+    );
+    expect(refMalformed?.code).toBe('episodes_unavailable');
   });
 });
