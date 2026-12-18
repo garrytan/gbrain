@@ -31,7 +31,7 @@ import type { Operation, OperationContext, ParamDef } from './contract.ts';
 import type { Notice } from '../agent-output.ts';
 import { OperationError, opError, verbError } from './contract.ts';
 import { invalidParam, paramUse } from './op-fix.ts';
-import { parseSourceIdParam, sourceScopeOpts, stampEvidenceSafe } from './context.ts';
+import { localFederatedScope, parseSourceIdParam, sourceScopeOpts, stampEvidenceSafe } from './context.ts';
 import { parseSourceIdsParam, requestSourceScope, SOURCE_IDS_PARAM } from './search-source-scope.ts';
 import { boundRecallChars, MEMORY_RECALL_MAX_CHARS, parseMaxChars } from './qm-memory.ts';
 import { markKeywordHits } from '../search/evidence.ts';
@@ -719,10 +719,11 @@ const dropAll = <T>(items: T[]) => ({ items: [] as T[], meta: { budget: 0, used:
  * the facts' own ids, so hot memory (and every MCP `_meta`) stays unchanged.
  * Fail-soft like the rest of the pack: a failed read leaves `provenance` null.
  */
-async function withProvenance<T extends { id: number }>(engine: BrainEngine, sourceId: string, facts: T[]): Promise<Array<T & { provenance: string | null }>> {
+async function withProvenance<T extends { id: number }>(engine: BrainEngine, sourceScope: string | readonly string[], facts: T[]): Promise<Array<T & { provenance: string | null }>> {
   if (facts.length === 0) return [];
   const rows = await engine.executeRaw<{ id: number | string; source: string | null }>(
-    'SELECT id, source FROM facts WHERE source_id = $1 AND id = ANY($2::bigint[])', [sourceId, facts.map((f) => f.id)],
+    Array.isArray(sourceScope) ? 'SELECT id, source FROM facts WHERE source_id = ANY($1::text[]) AND id = ANY($2::bigint[])' : 'SELECT id, source FROM facts WHERE source_id = $1 AND id = ANY($2::bigint[])',
+    [Array.isArray(sourceScope) ? [...sourceScope] : sourceScope, facts.map((f) => f.id)],
   ).catch(() => []);
   const byId = new Map(rows.map((r) => [Number(r.id), r.source]));
   return facts.map((f) => ({ ...f, provenance: byId.get(f.id) ?? null }));
@@ -1119,9 +1120,9 @@ const delta: Operation = {
       };
     }
 
-    const effectiveSince = start.pages.since;
+    const effectiveSince = start.pages.since, deltaSources = !sessionId && ctx.remote === false ? localFederatedScope(ctx).sourceIds : undefined;
     const res = await assembleDeltaContext(ctx.engine, {
-      sourceId,
+      sourceId, ...(deltaSources && deltaSources.length > 1 ? { sources: deltaSources } : {}),
       since: effectiveSince,
       ...(start.pages.slug !== undefined ? { sinceSlug: start.pages.slug } : {}),
       factsAfter: start.facts,
@@ -1138,7 +1139,7 @@ const delta: Operation = {
     // (one echo dictionary). The cursors read the raw rows at the delivered
     // index and local callers get the delivered facts back raw below.
     const rawPages = res.deltaPages ?? [];
-    const rawFacts = await withProvenance(ctx.engine, sourceId, res.facts ?? []);
+    const rawFacts = await withProvenance(ctx.engine, deltaSources && deltaSources.length > 1 ? deltaSources : sourceId, res.facts ?? []);
     const view = redactRetrievalOutput([{ pages: rawPages, facts: rawFacts, threads: res.openThreads ?? [] }], {}).results[0];
     let pages = view.pages;
     let facts = view.facts;

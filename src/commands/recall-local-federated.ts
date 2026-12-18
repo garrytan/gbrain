@@ -1,0 +1,253 @@
+/**
+ * #12126: federated source resolution and multi-source local read helpers for
+ * the `gbrain recall` CLI (non-verb arms: entity, --grep, --since, --session,
+ * --supersessions, --since-last-run, bare). Keeps single-source reads on the
+ * direct fast path and matches the `recall` operation's federated scope.
+ */
+import type { BrainEngine, FactRow } from '../core/engine.ts';
+import type { RecallCursor } from '../core/recall-cursor-state.ts';
+import { resolveEntitySlug, resolveEntitySlugWithSource } from '../core/entities/resolve.ts';
+import { localFederatedSourceIds, resolveSourceWithTier } from '../core/source-resolver.ts';
+import type { ParsedFlags, RecallRouting } from './recall.ts';
+
+const SOURCE_ID_RE = /^[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?$/;
+
+export async function resolveRecallSourceScope(
+  engine: BrainEngine,
+  flagValue: string,
+  thinClient: boolean,
+  sourceExplicit: boolean,
+  routing: RecallRouting,
+): Promise<{ sourceId: string; sourceIds: string[] }> {
+  if (thinClient) {
+    if (sourceExplicit || flagValue !== 'default') return { sourceId: flagValue, sourceIds: [flagValue] };
+    const env = process.env.GBRAIN_SOURCE;
+    const id = env && env.length > 0 && SOURCE_ID_RE.test(env) ? env : 'default';
+    return { sourceId: id, sourceIds: [id] };
+  }
+  try {
+    const resolved = await resolveSourceWithTier(
+      engine,
+      sourceExplicit || flagValue !== 'default' ? flagValue : null,
+      routing.cwd,
+      { env: routing.env },
+    );
+    const federated = await localFederatedSourceIds(engine, resolved.source_id, resolved.tier);
+    const sourceIds = federated && federated.length > 1 ? federated : [resolved.source_id];
+    return { sourceId: resolved.source_id, sourceIds };
+  } catch {
+    process.stderr.write(
+      `[recall] source not registered: ${flagValue}. Falling back to literal value.\n`,
+    );
+    return { sourceId: flagValue, sourceIds: [flagValue] };
+  }
+}
+
+export function mergeNewestFacts(
+  lists: FactRow[][],
+  limit: number,
+  keyOf: (r: FactRow) => Date | string | null | undefined,
+): FactRow[] {
+  if (lists.length === 1) return lists[0]!.slice(0, limit);
+  const time = (r: FactRow) => {
+    const v = keyOf(r);
+    return (v instanceof Date ? v.getTime() : v ? Date.parse(String(v)) : 0) || 0;
+  };
+  return lists.flat().sort((a, b) => (time(b) - time(a)) || (b.id - a.id)).slice(0, limit);
+}
+
+export interface RecallLocalHelpers {
+  entityFactSlugs: (engine: BrainEngine, sourceId: string, slug: string) => Promise<string[]>;
+  entityTextFallbackApplies: (flags: ParsedFlags, matched: number) => boolean;
+  noteEntityTextFallback: (entity: string, matched: number) => void;
+  splitMayMatch: (engine: BrainEngine, sourceId: string, names: string[]) => Promise<boolean>;
+  entitySplitApplies: (flags: ParsedFlags) => boolean;
+  entitySplitSpans: (positional: string) => Array<{ name: string; topic: string }>;
+  noteEntitySplit: (positional: string, name: string, slug: string, topic: string, n: number) => void;
+  rankByTopic: (rows: FactRow[], topic: string) => FactRow[];
+}
+
+export async function listRowsLocalFederated(
+  engine: BrainEngine,
+  flags: ParsedFlags,
+  sourceIds: string[],
+  resolvedSince: Date | null,
+  helpers: RecallLocalHelpers,
+): Promise<FactRow[]> {
+  if (flags.supersessions) {
+    const lists = await Promise.all(sourceIds.map(src => engine.listSupersessions(src, {
+      since: resolvedSince ?? undefined,
+      limit: flags.limit,
+      eligibility: {},
+    })));
+    return mergeNewestFacts(lists, flags.limit, r => r.expired_at ?? r.valid_until ?? r.created_at);
+  }
+  const windowEventTime = !flags.sinceLastRun;
+  const windowIncludeUndated = flags.today || flags.sinceLastRun;
+  if (flags.entity) {
+    const perSource = await Promise.all(sourceIds.map(async src => {
+      const slug = (await resolveEntitySlug(engine, src, flags.entity!)) ?? flags.entity!;
+      const slugs = await helpers.entityFactSlugs(engine, src, slug);
+      return Promise.all(slugs.map(entitySlug => resolvedSince
+        ? engine.listFactsSince(src, resolvedSince, {
+            eventTime: windowEventTime,
+            includeUndated: windowIncludeUndated,
+            entitySlug,
+            sessionId: flags.sessionId || undefined,
+            activeOnly: !flags.includeExpired,
+            limit: flags.limit,
+            grep: flags.grep ?? undefined,
+            excludeAuditRows: true,
+            eligibility: {},
+          })
+        : engine.listFactsByEntity(src, entitySlug, {
+            sessionId: flags.sessionId || undefined,
+            activeOnly: !flags.includeExpired,
+            limit: flags.limit,
+            grep: flags.grep ?? undefined,
+            excludeAuditRows: true,
+            eligibility: {},
+          })));
+    }));
+    const rows = mergeNewestFacts(
+      perSource.flat(),
+      flags.limit,
+      resolvedSince && !windowEventTime ? r => r.created_at : r => r.valid_from ?? r.created_at,
+    );
+    if (helpers.entityTextFallbackApplies(flags, rows.length)) {
+      const textLists = await Promise.all(sourceIds.map(src => engine.listFactsSince(src, resolvedSince ?? new Date(0), {
+        eventTime: resolvedSince ? windowEventTime : true,
+        includeUndated: !resolvedSince || windowIncludeUndated,
+        activeOnly: !flags.includeExpired,
+        limit: flags.limit,
+        grep: flags.entity!.toLowerCase(),
+        excludeAuditRows: true,
+        eligibility: {},
+      })));
+      const textRows = mergeNewestFacts(
+        textLists,
+        flags.limit,
+        resolvedSince && !windowEventTime ? r => r.created_at : r => r.valid_from ?? r.created_at,
+      );
+      if (textRows.length > 0) {
+        helpers.noteEntityTextFallback(flags.entity, textRows.length);
+        return textRows;
+      }
+    }
+    return rows;
+  }
+  if (flags.sessionId) {
+    const lists = await Promise.all(sourceIds.map(src => resolvedSince
+      ? engine.listFactsSince(src, resolvedSince, {
+          eventTime: windowEventTime,
+          includeUndated: windowIncludeUndated,
+          sessionId: flags.sessionId!,
+          activeOnly: !flags.includeExpired,
+          limit: flags.limit,
+          grep: flags.grep ?? undefined,
+          excludeAuditRows: true,
+          eligibility: {},
+        })
+      : engine.listFactsBySession(src, flags.sessionId!, {
+          activeOnly: !flags.includeExpired,
+          limit: flags.limit,
+          grep: flags.grep ?? undefined,
+          excludeAuditRows: true,
+          eligibility: {},
+        })));
+    return mergeNewestFacts(lists, flags.limit, resolvedSince && windowEventTime ? r => r.valid_from ?? r.created_at : r => r.created_at);
+  }
+  if (resolvedSince) {
+    const lists = await Promise.all(sourceIds.map(src => engine.listFactsSince(src, resolvedSince, {
+      eventTime: windowEventTime,
+      includeUndated: windowIncludeUndated,
+      activeOnly: !flags.includeExpired,
+      limit: flags.limit,
+      grep: flags.grep ?? undefined,
+      excludeAuditRows: true,
+      eligibility: {},
+    })));
+    return mergeNewestFacts(lists, flags.limit, windowEventTime ? r => r.valid_from ?? r.created_at : r => r.created_at);
+  }
+  const lists = await Promise.all(sourceIds.map(src => engine.listFactsSince(src, new Date(0), {
+    eventTime: true,
+    includeUndated: true,
+    activeOnly: !flags.includeExpired,
+    limit: flags.limit,
+    grep: flags.grep ?? undefined,
+    excludeAuditRows: true,
+    eligibility: {},
+  })));
+  return mergeNewestFacts(lists, flags.limit, r => r.valid_from ?? r.created_at);
+}
+
+export async function fetchCursorPageFederated(
+  engine: BrainEngine,
+  flags: ParsedFlags,
+  sourceIds: string[],
+  cursor: RecallCursor,
+  helpers: Pick<RecallLocalHelpers, 'entityFactSlugs' | 'entityTextFallbackApplies' | 'noteEntityTextFallback'>,
+): Promise<FactRow[]> {
+  const after = cursor.resumeAfter ?? { createdAt: cursor.since.toISOString(), id: 0 };
+  const page = (src: string, narrow: { entitySlug?: string; grep?: string }) => engine.listFactsKeyset(src, after, {
+    activeOnly: !flags.includeExpired,
+    limit: flags.limit,
+    excludeAuditRows: true,
+    eligibility: {},
+    grep: flags.grep ?? undefined,
+    sessionId: flags.sessionId || undefined,
+    ...narrow,
+  });
+  const keyOf = (r: FactRow) => [r.created_at_iso ?? new Date(r.created_at).toISOString(), r.id] as const;
+  const sortAsc = (rows: FactRow[]) => rows
+    .sort((a, b) => { const [ka, ia] = keyOf(a), [kb, ib] = keyOf(b); return ka < kb ? -1 : ka > kb ? 1 : ia - ib; })
+    .slice(0, flags.limit);
+  if (!flags.entity) {
+    return sortAsc((await Promise.all(sourceIds.map(src => page(src, {})))).flat()).reverse();
+  }
+  const perSource = await Promise.all(sourceIds.map(async src => {
+    const slugs = await helpers.entityFactSlugs(engine, src, (await resolveEntitySlug(engine, src, flags.entity!)) ?? flags.entity!);
+    return (await Promise.all(slugs.map(entitySlug => page(src, { entitySlug })))).flat();
+  }));
+  const entityRows = sortAsc(perSource.flat());
+  if (!helpers.entityTextFallbackApplies(flags, entityRows.length)) return entityRows.reverse();
+  const textRows = sortAsc((await Promise.all(sourceIds.map(src => page(src, { grep: flags.entity!.toLowerCase() })))).flat());
+  if (textRows.length === 0) return entityRows.reverse();
+  helpers.noteEntityTextFallback(flags.entity, textRows.length);
+  return textRows.reverse();
+}
+
+export async function entitySplitLocalFederated(
+  engine: BrainEngine,
+  flags: ParsedFlags,
+  sourceIds: string[],
+  resolvedSince: Date | null,
+  fetchFor: (srcIds: string[], splitFlags: ParsedFlags) => Promise<FactRow[]>,
+  helpers: RecallLocalHelpers,
+): Promise<FactRow[]> {
+  if (!helpers.entitySplitApplies(flags)) return [];
+  const spans = helpers.entitySplitSpans(flags.entity!);
+  const names = spans.map(s => s.name);
+  const matchingSources = (await Promise.all(sourceIds.map(async src => (await helpers.splitMayMatch(engine, src, names)) ? src : null)))
+    .filter((s): s is string => s !== null);
+  if (matchingSources.length === 0) return [];
+  for (const span of spans) {
+    const hits: Array<{ src: string; slug: string }> = [];
+    for (const src of matchingSources) {
+      const resolved = await resolveEntitySlugWithSource(engine, src, span.name);
+      if (resolved && resolved.source !== 'fallback_slugify') hits.push({ src, slug: resolved.slug });
+    }
+    if (hits.length === 0) continue;
+    const perHit = await Promise.all(hits.map(h => fetchFor([h.src], { ...flags, entity: h.slug, entityExplicit: true })));
+    const rows = mergeNewestFacts(perHit, flags.limit, r => r.valid_from ?? r.created_at);
+    if (!rows.length) continue;
+    helpers.noteEntitySplit(flags.entity!, span.name, hits[0]!.slug, span.topic, rows.length);
+    return helpers.rankByTopic(rows, span.topic);
+  }
+  return [];
+}
+
+export async function countUnconsolidatedFederated(engine: BrainEngine, sourceIds: string[]): Promise<number> {
+  const counts = await Promise.all(sourceIds.map(src => engine.countUnconsolidatedFacts(src)));
+  return counts.reduce((a, b) => a + b, 0);
+}

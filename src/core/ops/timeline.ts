@@ -11,8 +11,10 @@ import { MERGE_PRECONDITION_PARAMS, WRITE_REQUEST_PARAM } from '../persistence/p
 
 import { opError, type Operation, type OperationContext } from './contract.ts';
 import { opTransport } from './op-fix.ts';
-import { parseSourceIdParam, readPolicyOpts } from './context.ts';
+import { localFederatedScope, parseSourceIdParam, readPolicyOpts } from './context.ts';
+import { resolvePreferredPageSnapshot } from './get-page-twin.ts';
 import { parseSourceIdsParam, requestSourceScope, SOURCE_IDS_PARAM } from './search-source-scope.ts';
+import { isPrivatePageForCaller, resolveExcludePrivatePages } from '../search/private-visibility.ts';
 import { MIN_TRUST_PARAM, resolveReadEligibility } from '../eligibility/policy.ts';
 import { stampRowTrust } from '../eligibility/stamp.ts';
 import { quoteTimelineRows } from './timeline-quote.ts';
@@ -111,7 +113,34 @@ const get_timeline: Operation = {
     const sourceIds = parseSourceIdsParam(ctx, 'get_timeline', p.source_ids);
     const named = sourceIdParam !== undefined || sourceIds !== undefined ? await requestSourceScope(ctx, sourceIdParam, sourceIds) : undefined;
     if (named?.sourceIds?.length === 0) return [];
-    const scope = await readPolicyOpts(ctx, named);
+    let targetSlug = p.slug as string;
+    let resolvedScope = named;
+    // #12126: on an unqualified local read over federated sources, resolve the
+    // single preferred page the same way get_page does (exact slug before alias,
+    // anchor source first, fresher proven twin) and read that page's timeline.
+    if (named === undefined && ctx.remote === false) {
+      const fedScope = localFederatedScope(ctx);
+      if (fedScope.sourceIds && fedScope.sourceIds.length > 1 && typeof ctx.engine.readPageSnapshot === 'function') {
+        const excludePrivate = await resolveExcludePrivatePages(ctx.engine, ctx.remote);
+        const rawSlug = p.slug as string;
+        const snapshot = await resolvePreferredPageSnapshot(ctx, rawSlug, {
+          snapshot: await ctx.engine.readPageSnapshot(rawSlug, { includeDeleted: false, excludePrivate, ...fedScope, resolveAlias: true }),
+          sourceIdParam: undefined,
+          sourceOpts: fedScope,
+          includeDeleted: false,
+          excludePrivate,
+          minTrust: p.min_trust,
+        });
+        let page = snapshot?.page ?? null;
+        if (page && excludePrivate && isPrivatePageForCaller(page)) page = null;
+        if (!page) return [];
+        targetSlug = page.slug;
+        resolvedScope = { sourceId: page.source_id };
+      } else {
+        resolvedScope = fedScope;
+      }
+    }
+    const scope = await readPolicyOpts(ctx, resolvedScope);
     // #4352 remediation: a `visibility: private` page's timeline reads
     // exactly like a missing page's ([]) for untrusted callers — no
     // existence oracle.
@@ -119,14 +148,14 @@ const get_timeline: Operation = {
     const before = typeof p.before === 'string' ? p.before : typeof p.until === 'string' ? p.until : undefined;
     const limit = typeof p.limit === 'number' ? p.limit : undefined;
     const eligibility = await resolveReadEligibility(ctx, { minTrust: p.min_trust });
-    const entries = await ctx.engine.getTimeline(p.slug as string, {
+    const entries = await ctx.engine.getTimeline(targetSlug, {
       ...scope,
       ...(after ? { after } : {}),
       ...(before ? { before } : {}),
       ...(limit !== undefined ? { limit } : {}),
       eligibility,
     });
-    return quoteTimelineRows(ctx, p.slug as string, await stampRowTrust(ctx.engine, 'timeline_entries', entries, e => (e as { id: number }).id));
+    return quoteTimelineRows(ctx, targetSlug, await stampRowTrust(ctx.engine, 'timeline_entries', entries, e => (e as { id: number }).id));
   },
   scope: 'read',
   cliHints: { name: 'timeline', positional: ['slug'] },
