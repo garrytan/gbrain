@@ -66,6 +66,7 @@ export interface EpisodeEvent extends EpisodeScope {
   domain?: string;
   subject?: string;
   counterexample?: string;
+  voice_ref?: string;
   cited_event_ids: string[];
   unknown_fields: string[];
 }
@@ -124,6 +125,7 @@ export interface EpisodeQuery {
   experiment?: string;
   domain?: string;
   subject?: string;
+  voice_ref?: string;
   term?: string;
   format?: EpisodeFormat;
   eligibility?: EpisodeEligibilityFilter;
