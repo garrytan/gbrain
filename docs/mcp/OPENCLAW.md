@@ -101,8 +101,9 @@ byte/line size, and first and last lines. Full payloads are kept in a bounded,
 owner-only per-session store under `~/.gbrain/context-folds/` (works on both
 Postgres and repo-less PGLite brains, survives gateway restarts, and isolates
 sessions strictly). The plugin registers the `unfold` tool so the agent can
-reopen any retained output on demand (`unfold({ id: "f1" })`, capped at
-12,000 characters by default). If folding cannot fit the available token room,
+reopen any retained output on demand (`unfold({ id: "f1" })`, 12,000
+characters per call by default; a cut output names the `offset` that reads on,
+as in `unfold({ id: "f1", offset: 12000 })`). If folding cannot fit the available token room,
 or when manual `/compact` includes custom instructions, compaction falls back
 automatically to OpenClaw's built-in summary compactor.
 

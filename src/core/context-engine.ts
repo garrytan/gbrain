@@ -103,7 +103,7 @@ export interface ContextEngine {
     customInstructions?: string;
     [key: string]: unknown;
   }): Promise<CompactResult>;
-  unfold(params: { sessionId?: string; sessionKey?: string; id: string; maxChars?: number }): Promise<UnfoldResult>;
+  unfold(params: { sessionId?: string; sessionKey?: string; id: string; maxChars?: number; offset?: number }): Promise<UnfoldResult>;
 }
 
 // Runtime helpers — loaded lazily on first assemble()/compact() call. The SDK
