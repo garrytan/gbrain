@@ -45,7 +45,7 @@ function mapCapyStatus(
   gaps: Record<string, number>,
 ): { status: EpisodeStatus; unmapped: boolean } {
   const s = nonEmptyString(rawStatus);
-  if (!s || !(s in CAPY_STATUS_MAP)) {
+  if (!s || !Object.hasOwn(CAPY_STATUS_MAP, s)) {
     addGap(gaps, 'unmapped_status');
     return { status: 'unknown', unmapped: true };
   }
@@ -166,7 +166,7 @@ function mapCapyToolMessage(
         addGap(gaps, 'malformed_record');
         continue;
       }
-      const nativeId = calls.length === 1 ? 'capy:msg:tool:' + id : 'capy:msg:tool:' + id + ':call:' + i;
+      const nativeId = calls.length === 1 ? 'capy:msg:tool:' + rawCallId : 'capy:msg:tool:' + rawCallId + ':call:' + i;
       const callKey = calls.length === 1 ? rawCallId : rawCallId + '#' + i;
       const ev = eventBase(req, 'tool_call', nativeId);
       ev.occurred_at = createdIso;
@@ -203,7 +203,7 @@ function mapCapyToolMessage(
     return out;
   }
 
-  const ev = eventBase(req, 'tool_call', 'capy:msg:tool:' + id);
+  const ev = eventBase(req, 'tool_call', 'capy:msg:tool:' + rawCallId);
   ev.occurred_at = createdIso;
   ev.status = 'unknown';
   ev.run_id = runId;
@@ -372,54 +372,79 @@ interface ParsedSseFrame {
   endByteOffset: number;
 }
 
+function findSseSeparator(buf: Buffer, from: number): { idx: number; len: number } | null {
+  const len = buf.length;
+  for (let i = from; i < len - 1; i++) {
+    if (buf[i] === 0x0a && buf[i + 1] === 0x0a) return { idx: i, len: 2 };
+    if (
+      i + 3 < len &&
+      buf[i] === 0x0d &&
+      buf[i + 1] === 0x0a &&
+      buf[i + 2] === 0x0d &&
+      buf[i + 3] === 0x0a
+    ) {
+      return { idx: i, len: 4 };
+    }
+  }
+  return null;
+}
+
+function sseTailOverlap(buf: Buffer): number {
+  let back = 0;
+  while (back < 3 && back < buf.length - 1) {
+    const b = buf[buf.length - 1 - back];
+    if (b === 0x0a || b === 0x0d) back++;
+    else break;
+  }
+  return back;
+}
+
 function extractSseFrames(
   buf: Buffer,
   baseOffset: number,
   eof: boolean,
   live: boolean,
   gaps: Record<string, number>,
-): { frames: ParsedSseFrame[]; nextOffset: number } {
+  initialDiscarding = false,
+): { frames: ParsedSseFrame[]; nextOffset: number; discardingOversized: boolean } {
   const frames: ParsedSseFrame[] = [];
   let pos = 0;
   const len = buf.length;
+  let discarding = initialDiscarding;
+
+  if (discarding) {
+    const sep = findSseSeparator(buf, 0);
+    if (!sep) {
+      if (eof && !live) return { frames, nextOffset: baseOffset + len, discardingOversized: false };
+      const overlap = eof ? 0 : sseTailOverlap(buf);
+      return { frames, nextOffset: baseOffset + len - overlap, discardingOversized: true };
+    }
+    pos = sep.idx + sep.len;
+    discarding = false;
+  }
 
   while (pos < len) {
-    let sepIdx = -1;
-    let sepLen = 0;
-    for (let i = pos; i < len - 1; i++) {
-      if (buf[i] === 0x0a && buf[i + 1] === 0x0a) {
-        sepIdx = i;
-        sepLen = 2;
-        break;
-      }
-      if (
-        i + 3 < len &&
-        buf[i] === 0x0d &&
-        buf[i + 1] === 0x0a &&
-        buf[i + 2] === 0x0d &&
-        buf[i + 3] === 0x0a
-      ) {
-        sepIdx = i;
-        sepLen = 4;
-        break;
-      }
-    }
+    const sep = findSseSeparator(buf, pos);
+    const sepIdx = sep ? sep.idx : -1;
+    const sepLen = sep ? sep.len : 0;
 
     if (sepIdx === -1) {
       const remaining = len - pos;
       if (remaining > MAX_RECORD_BYTES) {
         addGap(gaps, 'oversized_record');
-        return { frames, nextOffset: baseOffset + len };
+        if (eof && !live) return { frames, nextOffset: baseOffset + len, discardingOversized: false };
+        const overlap = eof ? 0 : sseTailOverlap(buf);
+        return { frames, nextOffset: baseOffset + len - overlap, discardingOversized: true };
       }
       const trailing = buf.subarray(pos).toString('utf8').trim();
       if (trailing.length === 0) {
-        return { frames, nextOffset: baseOffset + len };
+        return { frames, nextOffset: baseOffset + len, discardingOversized: false };
       }
       if (eof && !live) {
         addGap(gaps, 'truncated_frame');
-        return { frames, nextOffset: baseOffset + len };
+        return { frames, nextOffset: baseOffset + len, discardingOversized: false };
       }
-      return { frames, nextOffset: baseOffset + pos };
+      return { frames, nextOffset: baseOffset + pos, discardingOversized: false };
     }
 
     const frameBytes = sepIdx - pos;
@@ -456,7 +481,7 @@ function extractSseFrames(
     }
   }
 
-  return { frames, nextOffset: baseOffset + pos };
+  return { frames, nextOffset: baseOffset + pos, discardingOversized: false };
 }
 
 interface SseStreamState {
@@ -758,9 +783,17 @@ function readCapySseFile(ctx: FileReadContext, dict: Set<string>): FileReadOutco
   const parseGaps: Record<string, number> = skip === 0 ? gaps : {};
   const chunk = readBoundedSlice(filePath, startOffset, pinnedBytes !== undefined ? Math.min(remainingBytes, pinnedBytes) : remainingBytes);
   const parseEof = pinnedBytes !== undefined ? prevState?.frameChunkEof === true : chunk.eof;
-  const extracted = extractSseFrames(chunk.buf, startOffset, parseEof, req.live, parseGaps);
+  const extracted = extractSseFrames(
+    chunk.buf,
+    startOffset,
+    parseEof,
+    req.live,
+    parseGaps,
+    skip === 0 && prevState?.discardingOversized === true,
+  );
   const frames = extracted.frames;
   let nextOffset = extracted.nextOffset;
+  let discardingOversized = extracted.discardingOversized;
   if (frames.length === 0 && nextOffset === startOffset && !chunk.eof && chunk.bytesRead > 0) {
     if (sliceBytesSoFar > 0) {
       return {
@@ -779,7 +812,8 @@ function readCapySseFile(ctx: FileReadContext, dict: Set<string>): FileReadOutco
       };
     }
     addGap(parseGaps, 'oversized_record');
-    nextOffset = startOffset + chunk.bytesRead;
+    nextOffset = startOffset + chunk.bytesRead - sseTailOverlap(chunk.buf);
+    discardingOversized = true;
   }
 
   const state: SseStreamState = {
@@ -818,11 +852,13 @@ function readCapySseFile(ctx: FileReadContext, dict: Set<string>): FileReadOutco
     done: reachedEof,
     streamable: true,
     byteOffset: exhaustedResolved ? nextOffset : startOffset,
-    ...(exhaustedResolved ? {} : {
-      frameEventSkip: skip + sliced.length,
-      frameChunkBytes: chunk.bytesRead,
-      ...(parseEof ? { frameChunkEof: true } : {}),
-    }),
+    ...(exhaustedResolved
+      ? (discardingOversized ? { discardingOversized: true } : {})
+      : {
+          frameEventSkip: skip + sliced.length,
+          frameChunkBytes: chunk.bytesRead,
+          ...(parseEof ? { frameChunkEof: true } : {}),
+        }),
     sseTurnOrdinal: exhaustedResolved ? state.turnOrdinal : prevState?.sseTurnOrdinal ?? 0,
     sseRunOrdinal: exhaustedResolved ? state.runOrdinal : prevState?.sseRunOrdinal ?? 0,
     ...(exhaustedResolved

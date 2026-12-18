@@ -768,11 +768,10 @@ function reconcileFileContinuity(
   gaps: Record<string, number>,
 ): boolean {
   if (cursor.offset === 0) {
-    if (!cursor.headerHash) {
-      cursor.headerHash = header.hash;
-      cursor.inodeHash = source.inodeHash;
-      if (header.sessionId) cursor.sessionHash = sha256Hex(header.sessionId, 32);
-    }
+    cursor.headerHash = header.hash;
+    cursor.inodeHash = source.inodeHash;
+    if (header.sessionId) cursor.sessionHash = sha256Hex(header.sessionId, 32);
+    else delete cursor.sessionHash;
     return true;
   }
   const sameHeader = Boolean(cursor.headerHash && header.hash === cursor.headerHash);

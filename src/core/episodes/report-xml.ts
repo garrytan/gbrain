@@ -159,7 +159,7 @@ function decodeXmlEntities(raw: string): string {
       }
       out += String.fromCodePoint(cp);
     } else {
-      const mapped = NAMED_ENTITIES[entity];
+      const mapped = Object.hasOwn(NAMED_ENTITIES, entity) ? NAMED_ENTITIES[entity] : undefined;
       if (mapped === undefined) {
         throw new EpisodeReportError('malformed_junit', 'unsupported XML named entity in attribute');
       }

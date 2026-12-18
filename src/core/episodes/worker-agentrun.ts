@@ -101,7 +101,7 @@ function mapAgentRunSnapshot(
 
   let mappedStatus: EpisodeStatus = 'unknown';
   let unmappedStatus = false;
-  if (rawStatus in AGENTRUN_STATUS_MAP) {
+  if (Object.hasOwn(AGENTRUN_STATUS_MAP, rawStatus)) {
     mappedStatus = AGENTRUN_STATUS_MAP[rawStatus]!;
   } else {
     unmappedStatus = true;
@@ -468,6 +468,20 @@ function readAgentRunJsonlFile(ctx: FileReadContext, dict: Set<string>): FileRea
   const resolved: Array<{ event: EpisodeEvent; endOffset: number }> = [];
   let pos = 0;
   let nextOffset = startOffset;
+  let discardingOversized = skip === 0 && prevState?.discardingOversized === true;
+
+  if (discardingOversized) {
+    const nl = buf.indexOf(0x0a, pos);
+    if (nl === -1) {
+      pos = buf.length;
+      nextOffset = startOffset + buf.length;
+      if (parseEof && !req.live) discardingOversized = false;
+    } else {
+      pos = nl + 1;
+      nextOffset = startOffset + pos;
+      discardingOversized = false;
+    }
+  }
 
   while (pos < buf.length) {
     const nl = buf.indexOf(0x0a, pos);
@@ -476,6 +490,7 @@ function readAgentRunJsonlFile(ctx: FileReadContext, dict: Set<string>): FileRea
       if (rem > MAX_RECORD_BYTES) {
         addGap(parseGaps, 'oversized_record');
         nextOffset = startOffset + buf.length;
+        discardingOversized = !(parseEof && !req.live);
         break;
       }
       const trimmed = buf.subarray(pos).toString('utf8').trim();
@@ -563,6 +578,7 @@ function readAgentRunJsonlFile(ctx: FileReadContext, dict: Set<string>): FileRea
     }
     addGap(parseGaps, 'oversized_record');
     nextOffset = startOffset + chunk.bytesRead;
+    discardingOversized = true;
   }
 
   const available = resolved.slice(skip);
@@ -580,11 +596,13 @@ function readAgentRunJsonlFile(ctx: FileReadContext, dict: Set<string>): FileRea
       done: reachedEof,
       streamable: true,
       byteOffset: exhaustedResolved ? nextOffset : startOffset,
-      ...(exhaustedResolved ? {} : {
-        frameEventSkip: skip + sliced.length,
-        frameChunkBytes: chunk.bytesRead,
-        ...(parseEof ? { frameChunkEof: true } : {}),
-      }),
+      ...(exhaustedResolved
+        ? (discardingOversized ? { discardingOversized: true } : {})
+        : {
+            frameEventSkip: skip + sliced.length,
+            frameChunkBytes: chunk.bytesRead,
+            ...(parseEof ? { frameChunkEof: true } : {}),
+          }),
     },
     done: reachedEof,
     moreInFile: !exhaustedResolved || (!chunk.eof && nextOffset < st.size),

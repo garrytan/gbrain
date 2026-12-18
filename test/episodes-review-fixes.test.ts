@@ -16,6 +16,7 @@ import { EPISODE_REMOVAL_SCHEMA_SQL } from '../src/core/episodes/removal-schema.
 import { GatewayTransportError } from '../src/core/transcripts/openclaw-gateway.ts';
 import { rewriteEpisodeQuerySourceFlag } from '../src/cli/commands/episodes.ts';
 import type { EpisodePolicy, EpisodeRead, EpisodeScope } from '../src/core/episodes/types.ts';
+import { parseBunJUnitXml } from '../src/core/episodes/report-xml.ts';
 import { defaultTerms, sanitizeEvent } from '../src/core/episodes/validate.ts';
 import { readWorker } from '../src/core/episodes/workers.ts';
 import { episodeRefusal } from '../src/mcp/episode-admission.ts';
@@ -1212,5 +1213,211 @@ describe('Pre-landing review critical regression suite', () => {
     }
     expect(arGaps.malformed_record ?? 0).toBeGreaterThanOrEqual(1);
     expect(arEvents.length).toBeGreaterThanOrEqual(5);
+  });
+
+  test('#19 p5 red-team + adversarial fixes: partial line-1 headerHash, rawCallId supersession, Object.hasOwn maps, and cross-slice discardingOversized drain', async () => {
+    const ocDir = tempDir('gb-ep-oc-hdr-');
+    const ocFile = join(ocDir, 'session.jsonl');
+    const line1Full = JSON.stringify({ type: 'session', id: 'sess-live-1', timestamp: '2026-12-01T10:00:00.000Z' });
+    writeFileSync(ocFile, line1Full.slice(0, 20));
+    const ocBaseReq: EpisodeRead = {
+      scope: SCOPE,
+      input: { id: 'in-oc-hdr', origin: 'openclaw-file', producer: 'openclaw', principal: 'p1', path: ocFile },
+      cursor: {},
+      dictionary: [...defaultTerms, 'bash'],
+      maxBytes: 65536,
+      maxEvents: 50,
+      deadline: Date.now() + 30_000,
+      since: '',
+      until: '',
+      live: true,
+    };
+    const oc1 = await readOpenClawFile(ocBaseReq);
+    expect(oc1.retry).toBeUndefined();
+    const line2 = JSON.stringify({
+      type: 'message',
+      id: 'm1',
+      timestamp: '2026-12-01T10:00:01.000Z',
+      message: { role: 'assistant', content: [{ type: 'toolCall', id: 'tc1', name: 'bash', arguments: {} }] },
+    });
+    writeFileSync(ocFile, line1Full + '\n' + line2 + '\n');
+    const oc2 = await readOpenClawFile({ ...ocBaseReq, cursor: oc1.cursor });
+    expect(oc2.retry).toBeUndefined();
+    expect(oc2.events.length).toBeGreaterThanOrEqual(1);
+    const line3 = JSON.stringify({
+      type: 'message',
+      id: 'm2',
+      timestamp: '2026-12-01T10:00:02.000Z',
+      message: { role: 'toolResult', toolCallId: 'tc1', toolName: 'bash', isError: false, content: [] },
+    });
+    writeFileSync(ocFile, line1Full + '\n' + line2 + '\n' + line3 + '\n');
+    const oc3 = await readOpenClawFile({ ...ocBaseReq, cursor: oc2.cursor });
+    expect(oc3.retry).toBeUndefined();
+    expect(oc3.gaps.unprovable_generation ?? 0).toBe(0);
+    expect(oc3.events.length).toBeGreaterThanOrEqual(1);
+
+    const supDir = tempDir('gb-ep-capy-sup-');
+    const supSse = join(supDir, 'stream.sse');
+    const supPart1 = [
+      'event: run',
+      'data: {"phase":"start"}',
+      '',
+      'event: turn',
+      'data: {"phase":"start"}',
+      '',
+      'event: tool_call',
+      'data: {"callId":"call-sup-42","name":"bash","text":"x"}',
+      '',
+    ].join('\n') + '\n';
+    const supPart2 = [
+      'id: 01JEVSUP0001',
+      'event: transcript',
+      'data: {"id":"msg-distinct-99","callId":"call-sup-42","source":"tool","tool":"bash","text":"done","createdAt":"2026-12-01T12:00:00.000Z"}',
+      '',
+    ].join('\n') + '\n';
+    writeFileSync(supSse, supPart1);
+    const supReq: EpisodeRead = {
+      scope: SCOPE,
+      input: { id: 'in-capy-sup', origin: 'capy', producer: 'capy', principal: 'p1', path: supSse },
+      cursor: {},
+      dictionary: [...defaultTerms, 'bash'],
+      maxBytes: 65536,
+      maxEvents: 50,
+      deadline: Date.now() + 30_000,
+      since: '',
+      until: '',
+      live: true,
+    };
+    const sup1 = await readWorker(supReq);
+    writeFileSync(supSse, supPart1 + supPart2);
+    const sup2 = await readWorker({ ...supReq, cursor: sup1.cursor });
+    const allSup = [...sup1.events, ...sup2.events].filter((e) => e.kind === 'tool_call');
+    expect(allSup.length).toBe(2);
+    expect(allSup[0]!.event_id).toBe(allSup[1]!.event_id);
+    const proj = projectEpisodes(
+      allSup.map((ev, i) => ({ ...ev, variant_hash: 'v' + String(i), revision: i + 1, verifier: false })) as unknown as import('../src/core/episodes/types.ts').EpisodeObservation[],
+      { source_id: SCOPE.source_id, project: SCOPE.project, view: 'timeline' },
+      '2026-12-01T12:05:00Z',
+    );
+    expect(proj.items).toHaveLength(1);
+    expect(proj.items[0]!.occurred_at).toBe('2026-12-01T12:00:00.000Z');
+
+    const protoDir = tempDir('gb-ep-proto-');
+    const capyProto = join(protoDir, 'capy.json');
+    writeFileSync(
+      capyProto,
+      JSON.stringify({
+        items: [{
+          id: 'sub_proto',
+          threadId: 'jam_01P',
+          parentId: 'jam_01P',
+          subagentPath: '1',
+          taskPath: '1',
+          projectId: 'proj_01P',
+          status: 'toString',
+          archived: false,
+          createdAt: '2026-12-01T10:00:00.000Z',
+          updatedAt: '2026-12-01T10:00:01.000Z',
+        }],
+        cursor: null,
+      }),
+    );
+    const capyProtoRes = await readWorker({
+      scope: SCOPE,
+      input: { id: 'in-capy-proto', origin: 'capy', producer: 'capy', principal: 'p1', path: capyProto },
+      cursor: {},
+      dictionary: [...defaultTerms],
+      maxBytes: 65536,
+      maxEvents: 50,
+      deadline: Date.now() + 30_000,
+      since: '',
+      until: '',
+      live: false,
+    });
+    expect(capyProtoRes.events.length).toBeGreaterThanOrEqual(1);
+    expect(capyProtoRes.events.every((e) => typeof e.status === 'string')).toBe(true);
+    expect(capyProtoRes.events.some((e) => e.status === 'unknown')).toBe(true);
+    expect(capyProtoRes.gaps.unmapped_status).toBe(1);
+
+    const arProto = join(protoDir, 'ar.json');
+    writeFileSync(arProto, JSON.stringify({ run_id: 'ar_proto_1', status: 'constructor', pending: null }));
+    const arProtoRes = await readWorker({
+      scope: SCOPE,
+      input: { id: 'in-ar-proto', origin: 'agentrun', producer: 'agentrun', principal: 'p1', path: arProto },
+      cursor: {},
+      dictionary: [...defaultTerms],
+      maxBytes: 65536,
+      maxEvents: 50,
+      deadline: Date.now() + 30_000,
+      since: '',
+      until: '',
+      live: false,
+    });
+    expect(arProtoRes.events).toHaveLength(1);
+    expect(arProtoRes.events[0]!.status).toBe('unknown');
+    expect(arProtoRes.gaps.unmapped_status).toBe(1);
+
+    expect(() =>
+      parseBunJUnitXml('<testsuites><testsuite name="s"><testcase classname="c" name="x&toString;y"/></testsuite></testsuites>'),
+    ).toThrow(/unsupported XML named entity/i);
+
+    const bigDir = tempDir('gb-ep-oversized-');
+    const arBig = join(bigDir, 'big.jsonl');
+    const arHuge = JSON.stringify({ run_id: 'ar_big', status: 'running', pending: null, pad: 'A'.repeat(110_000) });
+    const arAfter = JSON.stringify({ run_id: 'ar_ok_after', status: 'completed', pending: null, updated_at: '2026-12-01T10:00:05.000Z' });
+    writeFileSync(arBig, arHuge + '\n' + arAfter + '\n');
+    let arBigCursor: Record<string, unknown> = {};
+    const arBigEvents: import('../src/core/episodes/types.ts').EpisodeEvent[] = [];
+    const arBigGaps: Record<string, number> = {};
+    for (let i = 0; i < 8; i++) {
+      const s = await readWorker({
+        scope: SCOPE,
+        input: { id: 'in-ar-big', origin: 'agentrun', producer: 'agentrun', principal: 'p1', path: arBig },
+        cursor: arBigCursor,
+        dictionary: [...defaultTerms],
+        maxBytes: 70_000,
+        maxEvents: 20,
+        deadline: Date.now() + 30_000,
+        since: '',
+        until: '',
+        live: false,
+      });
+      arBigEvents.push(...s.events);
+      for (const [k, v] of Object.entries(s.gaps)) arBigGaps[k] = (arBigGaps[k] ?? 0) + v;
+      arBigCursor = s.cursor;
+      if (!s.more) break;
+    }
+    expect(arBigGaps.oversized_record).toBe(1);
+    expect(arBigGaps.malformed_record ?? 0).toBe(0);
+    expect(arBigEvents).toHaveLength(1);
+
+    const capyBig = join(bigDir, 'big.sse');
+    const hugeFrame = 'event: transcript\ndata: {"id":"big","text":"' + 'B'.repeat(70_000) + '"}\nevent: tool_call\ndata: {"callId":"smuggled","name":"bash"}\n\n';
+    const validFrame = 'event: subagent\ndata: {"subagentId":"sub_after","subagentPath":"1","status":"done","archived":false}\n\n';
+    writeFileSync(capyBig, hugeFrame + validFrame);
+    let capyBigCursor: Record<string, unknown> = {};
+    const capyBigEvents: import('../src/core/episodes/types.ts').EpisodeEvent[] = [];
+    const capyBigGaps: Record<string, number> = {};
+    for (let i = 0; i < 8; i++) {
+      const s = await readWorker({
+        scope: SCOPE,
+        input: { id: 'in-capy-big', origin: 'capy', producer: 'capy', principal: 'p1', path: capyBig },
+        cursor: capyBigCursor,
+        dictionary: [...defaultTerms, 'bash'],
+        maxBytes: 68_000,
+        maxEvents: 20,
+        deadline: Date.now() + 30_000,
+        since: '',
+        until: '',
+        live: false,
+      });
+      capyBigEvents.push(...s.events);
+      for (const [k, v] of Object.entries(s.gaps)) capyBigGaps[k] = (capyBigGaps[k] ?? 0) + v;
+      capyBigCursor = s.cursor;
+      if (!s.more) break;
+    }
+    expect(capyBigGaps.oversized_record).toBe(1);
+    expect(capyBigEvents.find((e) => e.kind === 'tool_call')).toBeUndefined();
+    expect(capyBigEvents).toHaveLength(1);
   });
 });

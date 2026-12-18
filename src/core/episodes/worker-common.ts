@@ -36,6 +36,7 @@ export interface FileCursorState {
   frameEventSkip?: number;
   frameChunkBytes?: number;
   frameChunkEof?: boolean;
+  discardingOversized?: boolean;
   anchor?: string;
   sseTurnOrdinal?: number;
   sseRunOrdinal?: number;
@@ -222,6 +223,7 @@ function cloneFileCursor(raw: Record<string, unknown>): FileCursorState {
     ...(typeof raw.frameEventSkip === 'number' ? { frameEventSkip: raw.frameEventSkip } : {}),
     ...(typeof raw.frameChunkBytes === 'number' && Number.isInteger(raw.frameChunkBytes) && raw.frameChunkBytes > 0 ? { frameChunkBytes: raw.frameChunkBytes } : {}),
     ...(raw.frameChunkEof === true ? { frameChunkEof: true } : {}),
+    ...(raw.discardingOversized === true ? { discardingOversized: true } : {}),
     ...(typeof raw.anchor === 'string' ? { anchor: raw.anchor } : {}),
     ...(typeof raw.sseTurnOrdinal === 'number' ? { sseTurnOrdinal: raw.sseTurnOrdinal } : {}),
     ...(typeof raw.sseRunOrdinal === 'number' ? { sseRunOrdinal: raw.sseRunOrdinal } : {}),
