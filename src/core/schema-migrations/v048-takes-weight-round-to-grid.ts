@@ -33,10 +33,15 @@ export const v048: Migration = {
       -- (The naive "weight <> ROUND(...)" form fires every time because
       -- mixed REAL/NUMERIC comparison promotes weight to DOUBLE PRECISION
       -- first, surfacing the 1e-7 noise as inequality.)
+      -- #11527: within the tolerance, compare REAL with REAL: the stored
+      -- weight against the exact value the SET would write. A grid point
+      -- equals itself, so it is never rewritten, while a real near-grid
+      -- weight such as 0.5005 (0.0005 from the grid) is rounded too.
       UPDATE takes
          SET weight = (ROUND(weight::numeric * 20) / 20)::real
        WHERE weight IS NOT NULL
-         AND abs(weight::numeric - ROUND(weight::numeric * 20) / 20) > 0.001;
+         AND (abs(weight::numeric - ROUND(weight::numeric * 20) / 20) > 0.001
+              OR weight <> (ROUND(weight::numeric * 20) / 20)::real);
     `,
   transaction: false,
 };

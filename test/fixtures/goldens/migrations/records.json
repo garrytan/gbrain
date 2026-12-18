@@ -791,8 +791,8 @@
         "idempotent": "absent",
         "name": "takes_weight_round_to_grid",
         "sql": {
-          "length": 786,
-          "sha256": "c4a5a3eb5fe156fd70f627959c891fcf7b33f28593c51d7936a1c8f49973a089"
+          "length": 1147,
+          "sha256": "9b4749c13103b1400ef0bdaf13eb4c74d17e8179d7d09c7e802b84f46f233e49"
         },
         "sqlFor": "absent",
         "transaction": false,
