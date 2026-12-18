@@ -667,6 +667,7 @@ test/large-pages/segmented-derived-passes.test.ts
 test/large-pages/segmented-derived-work.test.ts
 test/large-pages/segmented-embedding-paths.test.ts
 test/large-pages/segmented-embedding.test.ts
+test/large-pages/segmented-empty-timeline-sentinel.test.ts
 test/large-pages/segmented-evidence-read-cost.test.ts
 test/large-pages/segmented-evidence.test.ts
 test/large-pages/segmented-extraction-stale.test.ts
@@ -1120,6 +1121,7 @@ test/search/temporal-cutoff-isolation.test.ts
 test/secret-store-backup.test.ts
 test/secret-store-purge.test.ts
 test/secret-store.test.ts
+test/segmented-export-empty-timeline-sentinel.test.ts
 test/segmented-untiled-hold-gst1209.test.ts
 test/serve-head-watcher-managed.serial.test.ts
 test/serve-http-access.test.ts
