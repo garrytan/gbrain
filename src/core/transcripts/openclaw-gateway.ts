@@ -36,8 +36,8 @@ import { execFileBounded } from '../bounded-child-exec.ts';
 import { opError } from '../ops/contract.ts';
 import { applyRedaction, planRedaction } from '../secret-scan.ts';
 import { sanitizeForJsonb } from '../batch-rows.ts';
-import type { TranscriptMessage } from './types.ts';
-import { utcTimestamp } from './types.ts';
+import { mergeMessageVoiceMetadata, utcTimestamp, type TranscriptMessage } from './types.ts';
+import { extractExplicitVoiceIdentity } from '../voice-ref/identity.ts';
 import type { ArchiveChannel } from './archive-day.ts';
 import { extractOpenClawCronJobRaw } from './agent-noise-scrubber.ts';
 import { conversationHash8 } from './archive-day.ts';
@@ -319,21 +319,43 @@ async function readHistory(transport: GatewayTransport, budget: HistoryBudget, s
     if (page.hasMore !== true || typeof page.nextOffset !== 'number' || page.nextOffset <= offset) break;
     offset = page.nextOffset;
   }
-  const seen = new Set<string>();
+  const seen = new Map<string, number>();
   const messages: TranscriptMessage[] = [];
   for (const page of pages.reverse()) {
     for (const raw of Array.isArray(page.messages) ? page.messages : []) {
       const m = asRecord(raw);
       const id = asRecord(m.__openclaw).id;
-      if (typeof id === 'string') {
-        if (seen.has(id)) continue;
-        seen.add(id);
+      if (m.role !== 'user' && m.role !== 'assistant') {
+        if (typeof id === 'string' && !seen.has(id)) seen.set(id, -1);
+        continue;
       }
-      if (m.role !== 'user' && m.role !== 'assistant') continue;
       const text = messageText(m.content);
       const timestamp = messageTimestamp(m.timestamp);
-      if (!text || !timestamp) continue;
-      messages.push({ role: m.role, timestamp, text });
+      if (!text || !timestamp) {
+        if (typeof id === 'string' && !seen.has(id)) seen.set(id, -1);
+        continue;
+      }
+      const voice = extractExplicitVoiceIdentity(m);
+      const voiceFields = voice.status === 'ok'
+        ? { voiceRef: voice.value.voiceRef, ...(voice.value.originatingEvent ? { originatingEvent: voice.value.originatingEvent } : {}) }
+        : voice.status === 'conflict'
+          ? {
+              voiceRefConflict: true as const,
+              ...(voice.conflictedVoiceRefs?.length ? { voiceRefConflictRefs: voice.conflictedVoiceRefs } : {}),
+            }
+          : {};
+      const nextMsg: TranscriptMessage = { role: m.role, timestamp, text, ...voiceFields };
+      if (typeof id === 'string') {
+        const existingIdx = seen.get(id);
+        if (existingIdx !== undefined) {
+          if (existingIdx >= 0) {
+            messages[existingIdx] = mergeMessageVoiceMetadata(messages[existingIdx]!, nextMsg);
+          }
+          continue;
+        }
+        seen.set(id, messages.length);
+      }
+      messages.push(nextMsg);
     }
   }
   const sessionId = pages.map(p => p.sessionId).find((v): v is string => typeof v === 'string');

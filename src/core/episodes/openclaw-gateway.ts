@@ -5,6 +5,7 @@ import {
   type GatewayCallOptions,
   type GatewayTransport,
 } from '../transcripts/openclaw-gateway.ts';
+import { extractExplicitVoiceIdentity } from '../voice-ref/identity.ts';
 import { eventBase, opaqueId } from './identity.ts';
 import type { EpisodeEvent, EpisodeKind, EpisodeRead, EpisodeSlice, EpisodeStatus } from './types.ts';
 import {
@@ -676,6 +677,12 @@ function mapAuditEventRecord(
   const mapped = mapAuditStatus(eventType, statusRaw);
   const ev = eventBase(req, mapped.kind, 'oc-gw:audit:' + eventId);
   ev.seq = seq;
+  const auditVoice = extractExplicitVoiceIdentity(rec);
+  if (auditVoice.status === 'ok') ev.voice_ref = auditVoice.value.voiceRef;
+  else if (auditVoice.status === 'conflict') {
+    addGap(gaps, 'conflicting_voice_ref');
+    pushUnknown(ev, 'voice_ref');
+  }
   ev.occurred_at = occurredIso;
   ev.status = mapped.status;
   if (mapped.toolExitOk !== undefined) ev.tool_exit_ok = mapped.toolExitOk;
@@ -919,6 +926,18 @@ function mapHistoryMessageEvents(
     return [];
   }
 
+  const histVoice = extractExplicitVoiceIdentity(msg);
+  let histVoiceConflictRecorded = false;
+  const attachHistVoice = (ev: EpisodeEvent) => {
+    if (histVoice.status === 'ok') ev.voice_ref = histVoice.value.voiceRef;
+    else if (histVoice.status === 'conflict') {
+      pushUnknown(ev, 'voice_ref');
+      if (!histVoiceConflictRecorded) {
+        addGap(ctx.gaps, 'conflicting_voice_ref');
+        histVoiceConflictRecorded = true;
+      }
+    }
+  };
   const role = nonEmptyString(msg.role);
   if (role === 'system' && oc?.kind === 'reset') {
     const ev = eventBase(req, 'restart', 'oc-gw:hist:' + rootKeyHash + ':' + msgId + ':reset');
@@ -929,6 +948,7 @@ function mapHistoryMessageEvents(
     ev.session_id = sessionHandle;
     if (workerHandle) ev.worker_id = workerHandle;
     ev.runtime = 'openclaw';
+    attachHistVoice(ev);
     unmappedFlags.push(false);
     return [ev];
   }
@@ -943,6 +963,7 @@ function mapHistoryMessageEvents(
     if (workerHandle) ev.worker_id = workerHandle;
     ev.runtime = 'openclaw';
     pushUnknown(ev, 'reason');
+    attachHistVoice(ev);
     unmappedFlags.push(false);
     return [ev];
   }
@@ -978,6 +999,7 @@ function mapHistoryMessageEvents(
     }
     pushUnknown(ev, 'args');
     ev.runtime = 'openclaw';
+    attachHistVoice(ev);
     events.push(ev);
     unmappedFlags.push(unmapped);
   }

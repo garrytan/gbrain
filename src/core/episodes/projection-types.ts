@@ -161,6 +161,7 @@ export interface EpisodeCompactItem {
   valid_until?: string;
   applicability_status: EpisodeApplicabilityStatus;
   counterexample?: string;
+  voice_ref?: string;
   verification_state: EpisodeVerificationState;
   evidence_eligibility: EpisodeEvidenceEligibility;
   reverted?: boolean;
