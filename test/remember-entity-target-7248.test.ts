@@ -62,6 +62,14 @@ describe('remember: a folder-less entity names exactly one page (#7248)', () => 
     expect(page).toContain('Alice Example runs on Sundays');
   });
 
+  test('a page file name names its page, written or not, and recall reads the fact back through it', async () => {
+    expect(await remember({ fact: 'Alice Example keeps bees', entity: 'people/alice-example.md' })).toMatchObject({ status: 'inserted', entity_slug: 'people/alice-example' });
+    expect(await remember({ fact: 'Alice Example sails on weekends', entity: 'alice-example.md' })).toMatchObject({ status: 'inserted', entity_slug: 'people/alice-example' });
+    expect(await remember({ fact: 'Dana Example rides a tandem', entity: 'people/dana-example.md' })).toMatchObject({ status: 'inserted', entity_slug: 'people/dana-example' });
+    const recalled = await operationsByName.recall!.handler(context(), { entity: 'people/alice-example.md' }) as { facts: Array<{ fact: string }> };
+    expect(recalled.facts.map(f => f.fact)).toEqual(expect.arrayContaining(['Alice Example keeps bees', 'Alice Example sails on weekends']));
+  });
+
   test('a basename two pages share is refused with both, and nothing is saved', async () => {
     const e = await refusal({ fact: 'Alex Example closed the round', entity: 'alex-example' });
     expect(e.code).toBe('invalid_params');
