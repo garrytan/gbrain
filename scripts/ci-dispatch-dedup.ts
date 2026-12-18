@@ -101,7 +101,7 @@ export const SELF_MOD_BLOCKLIST = [
 ] as const;
 
 export function isSelfModBlockedPath(path: string): boolean {
-  return (SELF_MOD_BLOCKLIST as readonly string[]).includes(path) || (path.startsWith('scripts/ci-rust-') && path.endsWith('.ts'));
+  return (SELF_MOD_BLOCKLIST as readonly string[]).includes(path) || path.startsWith('scripts/ci-rust-');
 }
 
 export const PR_SCOPE_SCHEMA_VERSION = 'gbrain-ci-pr-scope-dedup/v1' as const;
@@ -2223,7 +2223,7 @@ function computePrActionKeySha(opts: {
 }
 
 function isKnownImageVersion(v: unknown): v is string {
-  return typeof v === 'string' && v.trim().length > 0 && v.trim().toLowerCase() !== 'unknown';
+  return typeof v === 'string' && !/[\r\n]/.test(v) && v.trim().length > 0 && v.trim().toLowerCase() !== 'unknown';
 }
 
 async function resolveCandidateWorkflowBlobSha(
@@ -2256,7 +2256,7 @@ export async function evaluatePrScopeDedup(deps: DedupDeps, opts: PrScopeDedupOp
   const isAsOfReplay = opts.asOfMs !== undefined;
   const freshnessMs = Math.min(opts.freshnessHours ?? DEFAULT_FRESHNESS_HOURS, MAX_FRESHNESS_HOURS) * 3600_000;
   const joinTimeoutMs = opts.joinTimeoutMs ?? 35 * 60_000;
-  const joinPollMs = opts.joinPollMs ?? DEFAULT_JOIN_POLL_MS;
+  const joinPollMs = opts.joinPollMs ?? 45_000;
 
   const base: PrScopeDedupResult = {
     schema: PR_SCOPE_SCHEMA_VERSION,
@@ -2302,6 +2302,14 @@ export async function evaluatePrScopeDedup(deps: DedupDeps, opts: PrScopeDedupOp
   if (effectiveMode === 'off') {
     base.invalidation_reason = 'kill_switch_disabled';
     base.detail = 'PR rust-engine dedup disabled (GBRAIN_PR_RUST_DEDUP_MODE=off or GBRAIN_DISPATCH_DEDUP=0)';
+    return base;
+  }
+
+  if (isAsOfReplay && (effectiveMode === 'skip-only' || effectiveMode === 'join')) {
+    base.coordination_outcome = 'refused';
+    base.invalidation_reason = 'artifact_invalid_or_reused';
+    base.refused = true;
+    base.detail = 'asOfMs replay override is forbidden in active PR dedup modes';
     return base;
   }
 
@@ -2435,11 +2443,11 @@ export async function evaluatePrScopeDedup(deps: DedupDeps, opts: PrScopeDedupOp
         detail: `run ${run.id} workflow_blob_sha ${candWfSha?.slice(0, 12) ?? 'missing'} != ${opts.workflowBlobSha.slice(0, 12)}`,
       };
     }
-    if (artifactRecord.sccache !== undefined && String(artifactRecord.sccache) !== sccache) {
+    if (typeof artifactRecord.sccache !== 'string' || artifactRecord.sccache !== sccache) {
       return {
         ok: false,
         reason: 'toolchain_env_mismatch',
-        detail: `run ${run.id} sccache=${String(artifactRecord.sccache)} != ${sccache}`,
+        detail: `run ${run.id} sccache=${String(artifactRecord.sccache ?? 'missing')} != ${sccache}`,
       };
     }
     const sourceLinuxImg = isKnownImageVersion(artifactRecord.linux_image_version) ? artifactRecord.linux_image_version.trim() : null;
@@ -2578,8 +2586,8 @@ export async function evaluatePrScopeDedup(deps: DedupDeps, opts: PrScopeDedupOp
   }
 
   if (!inFlightToJoin) {
-    base.invalidation_reason = 'no_matching_run';
-    base.detail = `no eligible completed or in-flight ${profile.file} run on tree ${opts.checkoutTree.slice(0, 12)}`;
+    base.invalidation_reason = base.rejected[0]?.reason ?? 'no_matching_run';
+    base.detail = base.rejected[0]?.detail ?? `no eligible completed or in-flight ${profile.file} run on tree ${opts.checkoutTree.slice(0, 12)}`;
     return base;
   }
 
@@ -2615,15 +2623,6 @@ export async function evaluatePrScopeDedup(deps: DedupDeps, opts: PrScopeDedupOp
       base.detail = `join wait on run ${joinedFinal.id} exceeded ${Math.round(joinTimeoutMs / 1000)}s; falling back to fresh run`;
       return base;
     }
-    const drift = await revalidateLivePr();
-    if (drift) {
-      base.coordination_outcome = 'joined_then_rerun';
-      base.invalidation_reason = 'moved_head_or_base';
-      base.join_waited_ms = elapsed;
-      base.failed_join_latency_penalty_ms = elapsed;
-      base.detail = `${drift} during join wait; falling back to fresh run`;
-      return base;
-    }
     await sleep(Math.min(joinPollMs, joinTimeoutMs - elapsed));
     joinedFinal = await deps.runById(joinedFinal.id);
   }
@@ -2646,6 +2645,72 @@ export async function evaluatePrScopeDedup(deps: DedupDeps, opts: PrScopeDedupOp
     base.failed_join_latency_penalty_ms = waitedMs;
     base.detail = `joined run ${joinedFinal.id} concluded ${String(joinedFinal.conclusion)}; falling back to fresh run (penalty=${Math.round(waitedMs / 1000)}s)`;
     return base;
+  }
+
+  // Post-wait veto and PR-health rechecks (parity with decideAndDispatch):
+  // refuse reuse if ANY newer same-tree failure/cancellation/active-failing-job or PR failure appeared during wait.
+  const [postHeadRunsRaw, postRecentRunsRaw] = await Promise.all([
+    deps.runsForHead(profile.file, opts.expectedSha),
+    deps.recentRuns(profile.file),
+  ]);
+  const postHeadRuns = filterAsOf(postHeadRunsRaw, opts.asOfMs);
+  const postRecentRuns = filterAsOf(postRecentRunsRaw, opts.asOfMs);
+
+  const postPrFailure = await checkTargetPrHealth(deps, profile, opts.repo, opts.expectedSha, postHeadRuns);
+  if (postPrFailure) {
+    base.coordination_outcome = 'joined_then_rerun';
+    base.invalidation_reason = 'target_head_pr_failed';
+    base.failed_join_latency_penalty_ms = waitedMs;
+    base.detail = `${postPrFailure} during join wait; falling back to fresh run`;
+    return base;
+  }
+
+  const postSameTree = await collectSameTreeRuns(
+    deps,
+    profile,
+    opts.repo,
+    opts.checkoutTree,
+    postHeadRuns,
+    postRecentRuns,
+    base.rejected,
+  );
+  const postExternalVeto = postSameTree.vetoRuns[0] ?? null;
+  if (postExternalVeto && isNewerRun(postExternalVeto, joinedFinal)) {
+    base.rejected.push({
+      run_id: postExternalVeto.id,
+      reason: 'newer_veto_run',
+      detail: `newer ${postExternalVeto.event} run ${postExternalVeto.id} (${String(postExternalVeto.conclusion)}) appeared during join wait`,
+    });
+    base.coordination_outcome = 'joined_then_rerun';
+    base.invalidation_reason = 'newer_veto_run';
+    base.failed_join_latency_penalty_ms = waitedMs;
+    base.detail = `newer ${postExternalVeto.event} run ${postExternalVeto.id} vetoed joined run ${joinedFinal.id}`;
+    return base;
+  }
+  for (const newer of postSameTree.dispatchRuns) {
+    if (newer.id === joinedFinal.id || !isNewerRun(newer, joinedFinal)) continue;
+    if (newer.status === 'completed' && newer.conclusion !== 'success') {
+      base.rejected.push({
+        run_id: newer.id,
+        reason: 'newer_veto_run',
+        detail: `newer dispatch run ${newer.id} concluded ${String(newer.conclusion)} during join wait`,
+      });
+      base.coordination_outcome = 'joined_then_rerun';
+      base.invalidation_reason = 'newer_veto_run';
+      base.failed_join_latency_penalty_ms = waitedMs;
+      base.detail = `newer dispatch run ${newer.id} (${String(newer.conclusion)}) vetoed joined run ${joinedFinal.id}`;
+      return base;
+    }
+    if (ACTIVE_STATUSES.has(newer.status)) {
+      const actVeto = await isActiveRunEligibleToJoin(deps, profile, newer, opts.ref, opts.expectedSha, base.rejected);
+      if (actVeto.veto) {
+        base.coordination_outcome = 'joined_then_rerun';
+        base.invalidation_reason = actVeto.reason;
+        base.failed_join_latency_penalty_ms = waitedMs;
+        base.detail = actVeto.detail;
+        return base;
+      }
+    }
   }
 
   const postVerdict = await verifyCandidate(
@@ -2679,6 +2744,15 @@ export async function evaluatePrScopeDedup(deps: DedupDeps, opts: PrScopeDedupOp
     return base;
   }
 
+  const finalJoinDrift = await revalidateLivePr();
+  if (finalJoinDrift) {
+    base.coordination_outcome = 'joined_then_rerun';
+    base.invalidation_reason = 'moved_head_or_base';
+    base.failed_join_latency_penalty_ms = waitedMs;
+    base.detail = `${finalJoinDrift} before accepting joined run; falling back to fresh run`;
+    return base;
+  }
+
   return applyVerifiedAcceptance(
     'join',
     'joined_inflight_verified',
@@ -2697,9 +2771,9 @@ export function writePrScopeOutputs(res: PrScopeDedupResult, opts: { githubOutpu
       `coordination_outcome=${res.coordination_outcome}`,
       `invalidation_reason=${res.invalidation_reason ?? ''}`,
       `source_run_id=${res.source_run_id ?? ''}`,
-      `source_run_url=${res.source_run_url ?? ''}`,
-      `source_macos_image_version=${res.source_macos_image_version ?? ''}`,
-      `action_key_sha=${res.action_key_sha}`,
+      `source_run_url=${inert(res.source_run_url ?? '', 300)}`,
+      `source_macos_image_version=${inert(res.source_macos_image_version ?? '', 120)}`,
+      `action_key_sha=${inert(res.action_key_sha, 64)}`,
       `effective_targets=${res.effective_targets}`,
       `failed_join_latency_penalty_ms=${res.failed_join_latency_penalty_ms}`,
     ];
@@ -2791,18 +2865,20 @@ export function apiDedupDeps(client: GitHubClient): DedupDeps {
       const expected = pr.changed_files ?? 0;
       if (!(expected > 0 && expected < 3000)) return { files: [], complete: false };
       const files: string[] = [];
+      let seenItems = 0;
       for (let page = 1; page <= 30; page += 1) {
         const batch = await client.request<Array<{ filename: string; previous_filename?: string }>>(
           'GET',
           `repos/{repo}/pulls/${prNumber}/files?per_page=100&page=${page}`,
         );
+        seenItems += batch.length;
         for (const item of batch) {
           files.push(item.filename);
           if (item.previous_filename) files.push(item.previous_filename);
         }
         if (batch.length < 100) break;
       }
-      return { files, complete: files.length >= expected };
+      return { files, complete: seenItems === expected };
     },
     async prState(prNumber) {
       const pr = await client.request<{
@@ -2819,7 +2895,7 @@ export function apiDedupDeps(client: GitHubClient): DedupDeps {
   };
 }
 
-function parseCliArgs(argv: string[]) {
+export function parseCliArgs(argv: string[]) {
   const inputs: Record<string, string> = {};
   let repo = 'garrytan/gbrain';
   let workflow = '';
@@ -2946,11 +3022,17 @@ function parseCliArgs(argv: string[]) {
     if (!(typeof prNumber === 'number' && Number.isSafeInteger(prNumber) && prNumber > 0)) {
       throw new Error('--pr <positive integer> is required with --pr-scope-check');
     }
+    if (!headRepo) {
+      throw new Error('--head-repo <owner/repo> is required with --pr-scope-check');
+    }
     if (!expectedSha || !expectedBase || !checkoutTree || !workflowBlobSha) {
       throw new Error('--expected-sha, --expected-base, --checkout-tree, and --workflow-blob-sha are required with --pr-scope-check');
     }
     if (!SHA_RE.test(checkoutTree)) throw new Error(`invalid --checkout-tree: ${JSON.stringify(checkoutTree)}`);
     if (!SHA_RE.test(workflowBlobSha)) throw new Error(`invalid --workflow-blob-sha: ${JSON.stringify(workflowBlobSha)}`);
+    if ((prDedupMode === 'skip-only' || prDedupMode === 'join') && (asOfMs !== undefined || shadowHeadSha !== undefined)) {
+      throw new Error('--as-of and --shadow-head-sha are forbidden in active --pr-dedup-mode (skip-only|join)');
+    }
   }
 
   return {

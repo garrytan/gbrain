@@ -284,7 +284,7 @@ jobs:
           checkout_tree=""
           wf_blob_sha=""
           dedup_eligible=false
-          self_mod_paths='^(\.github/workflows/(rust-engine|test|e2e|rust-addon-required|rust-master-preserved-base)\.yml$|scripts/(ci-dispatch-dedup|ci-reuse|ci-manifest|ci-executed-counts|ci-rust-.*)\.ts$|scripts/(ci-full-suite-tree|ci-manifest-diff|pregate-remote-gate)\.sh$|scripts/lib/gh-issue\.ts$|\.gstack/pregate\.json$)'
+          self_mod_paths='^(\.github/workflows/(rust-engine|test|e2e|rust-addon-required|rust-master-preserved-base)\.yml$|scripts/(ci-dispatch-dedup|ci-reuse|ci-manifest|ci-executed-counts)\.ts$|scripts/ci-rust-[^/]+$|scripts/(ci-full-suite-tree|ci-manifest-diff|pregate-remote-gate)\.sh$|scripts/lib/gh-issue\.ts$|\.gstack/pregate\.json$)'
           # What the checks job reads: rust/ (including rust/Cargo.{toml,lock} and rust/**/Cargo.{toml,lock},
           # excluding unrelated directories such as rust-next/), this workflow, the two files outside rust/
           # that cargo tests read (gbrain-store/tests/keys_registry.rs and src/seed/format_tests.rs),
@@ -516,7 +516,9 @@ jobs:
           GBRAIN_DISPATCH_DEDUP: ${{ vars.GBRAIN_DISPATCH_DEDUP || '1' }}
         run: |
           set -euo pipefail
-          if ! bun scripts/ci-dispatch-dedup.ts --pr-scope-check             --repo "$REPO"             --workflow rust-engine.yml             --pr "$PR_NUMBER"             --ref "$HEAD_REF"             --head-repo "$HEAD_REPO"             --expected-sha "$HEAD_SHA"             --expected-base "$BASE_SHA"             --base-branch "$BASE_REF"             --checkout-tree "$CHECKOUT_TREE"             --workflow-blob-sha "$WF_BLOB_SHA"             --sccache "${GBRAIN_CI_SCCACHE:-on}"             --linux-image-version "${ImageVersion:-unknown}"             --scope-macos "$SCOPE_MACOS"             --pr-dedup-mode "$PR_DEDUP_MODE"             --github-output "$GITHUB_OUTPUT"             --summary "$GITHUB_STEP_SUMMARY"             --json; then
+          dedup_timeout=120
+          if [ "$PR_DEDUP_MODE" = join ]; then dedup_timeout=2400; fi
+          if ! timeout "$dedup_timeout" bun scripts/ci-dispatch-dedup.ts --pr-scope-check             --repo "$REPO"             --workflow rust-engine.yml             --pr "$PR_NUMBER"             --ref "$HEAD_REF"             --head-repo "$HEAD_REPO"             --expected-sha "$HEAD_SHA"             --expected-base "$BASE_SHA"             --base-branch "$BASE_REF"             --checkout-tree "$CHECKOUT_TREE"             --workflow-blob-sha "$WF_BLOB_SHA"             --sccache "${GBRAIN_CI_SCCACHE:-on}"             --linux-image-version "${ImageVersion:-unknown}"             --scope-macos "$SCOPE_MACOS"             --pr-dedup-mode "$PR_DEDUP_MODE"             --github-output "$GITHUB_OUTPUT"             --summary "$GITHUB_STEP_SUMMARY"             --json; then
             echo "::warning::PR rust-engine dedup check errored; failing closed to fresh run."
             {
               echo "reused_linux=false"
@@ -1796,7 +1798,7 @@ jobs:
       ${{ !cancelled()
       && github.event_name == 'pull_request'
       && needs.reuse-join.result == 'success'
-      && (needs.reuse-join.outputs.decision == 'reuse' || needs.reuse-join.outputs.decision == 'join') }}
+      && (needs.reuse-join.outputs.decision == 'reuse' || needs.reuse-join.outputs.decision == 'join' || needs.reuse-join.outputs.coordination_outcome == 'joined_then_rerun') }}
     runs-on: ubuntu-latest
     timeout-minutes: 8
     steps:
@@ -1831,7 +1833,7 @@ jobs:
             --arg action_key_sha "$ACTION_KEY_SHA" \
             --arg checkout_tree "$CHECKOUT_TREE" \
             --arg workflow_blob_sha "$WF_BLOB_SHA" \
-            --arg failed_join_latency_penalty_ms "$PENALTY_MS" \
+            --argjson failed_join_latency_penalty_ms "${PENALTY_MS:-0}" \
             '{
               schema: $schema,
               mode: $mode,

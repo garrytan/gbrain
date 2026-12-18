@@ -10,9 +10,12 @@ import {
   EXACT_HEAD_PROTECTED_WORKFLOWS,
   PR_SCOPE_SCHEMA_VERSION,
   SELF_MOD_BLOCKLIST,
+  apiDedupDeps,
   decideAndDispatch,
   evaluatePrScopeDedup,
   fsLockLeaseStore,
+  isSelfModBlockedPath,
+  parseCliArgs,
   gitRefCasLeaseStore,
   leaseRefFor,
   writePrScopeOutputs,
@@ -2531,5 +2534,143 @@ describe('PR scope rust-engine dedup (evaluatePrScopeDedup + rust-engine.yml gra
     expect(uploads).toHaveLength(1);
     expect(uploads[0]!.with?.name).toBe('rust-engine-reuse-receipt');
     expect(uploads[0]!.with?.name).not.toBe('rust-engine-tree');
+  });
+
+  test('5. Review hardening: post-wait veto rechecks in join mode, prFiles rename completeness, non-.ts ci-rust-* blocklist, missing sccache fail-closed, CR/LF image guard, and --as-of/--head-repo CLI guards', async () => {
+    // (a) apiDedupDeps.prFiles MUST NOT let renamed files double-count past truncated pagination
+    const fakeClient = {
+      async request(_m: string, p: string) {
+        if (p.endsWith('/pulls/123')) return { changed_files: 3 };
+        return [
+          { filename: 'src/b.ts', previous_filename: 'src/a.ts' },
+          { filename: 'src/c.ts' },
+        ];
+      },
+    };
+    const prFilesRes = await apiDedupDeps(fakeClient as any).prFiles!(123);
+    expect(prFilesRes.complete).toBe(false);
+
+    // (b) Non-.ts scripts/ci-rust-* evidence files are self-modification blocklisted
+    expect(isSelfModBlockedPath('scripts/ci-rust-test-runner.py')).toBe(true);
+    expect(isSelfModBlockedPath('scripts/ci-rust-source-classes.json')).toBe(true);
+    const smPy = await evaluatePrScopeDedup(
+      makePrScopeDeps({ prFiles: { files: ['scripts/ci-rust-test-runner.py'], complete: true } }),
+      {
+        repo: REPO,
+        workflow: 'rust-engine.yml',
+        prNumber: 12352,
+        ref: 'fix/example-12352',
+        headRepo: REPO,
+        expectedSha: PR_SHA,
+        expectedBase: BASE_SHA,
+        checkoutTree: TREE_4C17,
+        workflowBlobSha: WF_BLOB_492A,
+        linuxImageVersion: '20261214.36.1',
+        prDedupMode: 'skip-only',
+        nowMs: Date.parse('2026-12-18T14:20:00Z'),
+      },
+    );
+    expect(smPy.refused).toBe(true);
+    expect(smPy.invalidation_reason).toBe('self_modification_blocklist');
+
+    // (c) Post-wait veto in join mode: a newer failed run appearing during join wait MUST reject reuse with joined_then_rerun
+    const inFlightRun: DedupRun = {
+      id: RUN_FORECAST_12352,
+      run_attempt: 1,
+      event: 'workflow_dispatch',
+      status: 'in_progress',
+      conclusion: null,
+      head_sha: FORECAST_SHA,
+      head_branch: 'gbrain-train/d1-12352-4c17a16a',
+      path: '.github/workflows/rust-engine.yml',
+      created_at: '2026-12-18T13:41:21Z',
+      updated_at: '2026-12-18T13:42:00Z',
+      head_repository: { full_name: REPO },
+    };
+    const newerFailedRun: DedupRun = {
+      ...inFlightRun,
+      id: RUN_FORECAST_12352 + 99,
+      status: 'completed',
+      conclusion: 'failure',
+      created_at: '2026-12-18T14:05:00Z',
+      updated_at: '2026-12-18T14:06:00Z',
+    };
+    let tVeto = Date.parse('2026-12-18T14:14:00Z');
+    const runsDynamic: DedupRun[] = [inFlightRun];
+    const vetoDeps = makePrScopeDeps({
+      runs: runsDynamic,
+      onRunById: (_id, call) => {
+        if (call >= 2) {
+          runsDynamic.unshift(newerFailedRun);
+          return { ...inFlightRun, status: 'completed', conclusion: 'success', updated_at: '2026-12-18T14:06:31Z' };
+        }
+        return inFlightRun;
+      },
+    });
+    const joinVetoed = await evaluatePrScopeDedup(vetoDeps, {
+      repo: REPO,
+      workflow: 'rust-engine.yml',
+      prNumber: 12352,
+      ref: 'fix/example-12352',
+      headRepo: REPO,
+      expectedSha: PR_SHA,
+      expectedBase: BASE_SHA,
+      checkoutTree: TREE_4C17,
+      workflowBlobSha: WF_BLOB_492A,
+      linuxImageVersion: '20261214.36.1',
+      prDedupMode: 'join',
+      joinPollMs: 1_000,
+      joinTimeoutMs: 5_000,
+      nowFn: () => tVeto,
+      sleepFn: async ms => { tVeto += ms; },
+    });
+    expect(joinVetoed.decision).toBe('rerun');
+    expect(joinVetoed.coordination_outcome).toBe('joined_then_rerun');
+    expect(joinVetoed.invalidation_reason).toBe('newer_veto_run');
+    expect(joinVetoed.reused_linux).toBe(false);
+    expect(joinVetoed.failed_join_latency_penalty_ms).toBe(2_000);
+
+    // (d) Missing sccache in artifact fails closed + CR/LF in image version rejected
+    const missingSccache = await evaluatePrScopeDedup(
+      makePrScopeDeps({
+        artifact: {
+          ...makeRustTreeArtifact(RUN_FORECAST_12352, FORECAST_SHA, TREE_4C17),
+          workflow_blob_sha: WF_BLOB_492A,
+          linux_image_version: '20261214.36.1',
+          macos_image_version: '20261215.0569.1\nreused_linux=true',
+        },
+      }),
+      {
+        repo: REPO,
+        workflow: 'rust-engine.yml',
+        prNumber: 12352,
+        ref: 'fix/example-12352',
+        headRepo: REPO,
+        expectedSha: PR_SHA,
+        expectedBase: BASE_SHA,
+        checkoutTree: TREE_4C17,
+        workflowBlobSha: WF_BLOB_492A,
+        linuxImageVersion: '20261214.36.1',
+        prDedupMode: 'skip-only',
+        nowMs: Date.parse('2026-12-18T14:20:00Z'),
+      },
+    );
+    expect(missingSccache.decision).toBe('rerun');
+    expect(missingSccache.invalidation_reason).toBe('toolchain_env_mismatch');
+
+    // (e) CLI forbids --as-of in active PR modes and requires --head-repo
+    expect(() =>
+      parseCliArgs([
+        '--pr-scope-check', '--pr', '12352', '--workflow', 'rust-engine.yml', '--ref', 'fix/x',
+        '--expected-sha', PR_SHA, '--expected-base', BASE_SHA, '--checkout-tree', TREE_4C17, '--workflow-blob-sha', WF_BLOB_492A,
+      ]),
+    ).toThrow(/--head-repo/);
+    expect(() =>
+      parseCliArgs([
+        '--pr-scope-check', '--pr', '12352', '--workflow', 'rust-engine.yml', '--ref', 'fix/x', '--head-repo', REPO,
+        '--expected-sha', PR_SHA, '--expected-base', BASE_SHA, '--checkout-tree', TREE_4C17, '--workflow-blob-sha', WF_BLOB_492A,
+        '--pr-dedup-mode', 'join', '--as-of', '2026-12-18T14:00:00Z',
+      ]),
+    ).toThrow(/--as-of/);
   });
 });
