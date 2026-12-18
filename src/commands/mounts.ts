@@ -456,6 +456,13 @@ function runSetMountFlag(
     );
   }
 
+  if (field === 'enabled' && value === true) {
+    const boundary = checkMountPathBoundary(mount.path, { home: process.env.HOME });
+    if (boundary.unsafe) {
+      throw unsafeMountAddError(mount.id, boundary);
+    }
+  }
+
   // No-op check so the cache refresh + write don't churn when state matches.
   // For `enabled` field, default is true when unset — coerce for comparison.
   const currentValue = field === 'enabled' ? (mount.enabled ?? true) : (mount[field] ?? false);

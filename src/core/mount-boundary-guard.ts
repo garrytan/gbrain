@@ -102,13 +102,13 @@ export function checkMountPathBoundary(
     };
   }
   const cfg = resolveConfigBoundary(opts);
-  if (isSameOrInside(resolvedPath, cfg)) {
+  if (resolvedPath === cfg) {
     return {
       unsafe: true,
       reason: 'config_dir',
       resolvedPath,
       boundaryPath: cfg,
-      detail: `is inside the gbrain config directory (${cfg})`,
+      detail: `points to the gbrain config directory (${cfg})`,
     };
   }
   if (isSameOrInside(cfg, resolvedPath)) {
@@ -188,5 +188,14 @@ export function unsafeMountRoutingError(mount: MountEntry, check: UnsafeMountPat
     `Refused ambient routing: mount "${mount.id}" has an unsafe path (${mount.path})`,
     `This pre-existing mount entry ${check.detail}. GBrain stopped before routing this command so personal data cannot be sent to "${mount.id}". No files, pages, or databases were moved or deleted.`,
     `Inspect mounts with 'gbrain mounts list', remove the unsafe entry without touching any database using 'gbrain mounts remove ${mount.id}', then re-add it with a dedicated directory (or pass '--brain host' / '--brain ${mount.id}' explicitly).`,
+  );
+}
+
+/** Fail-closed refusal when a .gbrain-mount dotfile sits at $HOME, configDir, /, or an ancestor. */
+export function unsafeDotfileRoutingError(dotfilePath: string, mountId: string, check: UnsafeMountPathCheck): GBrainError {
+  return new GBrainError(
+    `Refused ambient routing: unsafe .gbrain-mount file at ${dotfilePath} (targets "${mountId}")`,
+    `The directory containing this dotfile ${check.detail}. GBrain stopped before routing this command so personal data cannot be sent to "${mountId}". No files, pages, or databases were moved or deleted.`,
+    `Remove the unsafe dotfile ('rm ${dotfilePath}') and place '.gbrain-mount' only inside a dedicated team repository folder (or pass '--brain host' / '--brain ${mountId}' explicitly).`,
   );
 }

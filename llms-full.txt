@@ -4588,7 +4588,9 @@ Recovery never moves or deletes files, pages, or databases automatically:
 1. Inspect your registered mounts (affected entries show an unsafe-path warning): `gbrain mounts list`
 2. Check doctor status without opening a database: `gbrain doctor --only mount_path_boundary --json`
 3. Remove the unsafe registration (leaves all databases and files on disk untouched): `gbrain mounts remove <id>`
-4. Re-add the mount pointing at a dedicated project or team repository directory (for example `~/work/<id>`): `gbrain mounts add <id> --path ~/work/<id> --engine ...`
+4. If `gbrain doctor` also flags a home-level `.gbrain-mount` file, remove it (`rm ~/.gbrain-mount`).
+5. Re-add the mount pointing at a dedicated project or team repository directory (for example `~/work/<id>`): `gbrain mounts add <id> --path ~/work/<id> --engine ...`
+6. If you previously installed scheduled host upkeep, refresh the wrapper so it pins `--brain host`: `gbrain maintain --schedule --yes`
 
 While recovering, explicit `--brain host` or `--brain <id>` flags continue to work. Verify with `gbrain doctor --only mount_path_boundary --json`.
 

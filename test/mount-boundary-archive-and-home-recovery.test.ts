@@ -22,6 +22,9 @@ import { spawnSync } from 'node:child_process';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { resolveBrainId } from '../src/core/brain-resolver.ts';
+import { checkMountPathBoundary } from '../src/core/mount-boundary-guard.ts';
+import { buildMountPathBoundaryCheck } from '../src/commands/doctor/checks/mount-path-boundary.ts';
+import { addMember } from '../src/core/access/members.ts';
 import { HOST_BRAIN_ID, type MountEntry } from '../src/core/brain-registry.ts';
 import { resolveArchiveEnabled } from '../src/core/transcripts/archive-default.ts';
 import { runArchiveMaintenance } from '../src/core/transcripts/archive-maintenance.ts';
@@ -84,6 +87,7 @@ for (const backend of testBackends()) {
       else {
         await engine.executeRaw('DELETE FROM pages');
         await engine.executeRaw('DELETE FROM config');
+        await engine.executeRaw('DELETE FROM access_members');
       }
     });
 
@@ -111,7 +115,7 @@ for (const backend of testBackends()) {
       expect(explicitMount.source).toBe('explicit');
     });
 
-    test('runArchiveMaintenance skips mounted brain and writes 0 personal transcript pages', async () => {
+    test('runArchiveMaintenance skips mounted brain, reconciles prior personal audience, and writes 0 personal transcript pages', async () => {
       await engine.setConfig('brain.audience', 'personal');
       await withEnv({ GBRAIN_BRAIN_ID: 'acme-example' }, async () => {
         const outcome = await runArchiveMaintenance(engine, {
@@ -127,6 +131,21 @@ for (const backend of testBackends()) {
         expect(outcome.code).toBe('archive_off');
         const rows = await engine.executeRaw<{ slug: string }>('SELECT slug FROM pages');
         expect(rows).toEqual([]);
+
+        // Even while archiving stays off on a mounted brain, reconcileArchiveAudience must still
+        // run so previously-archived personal sources transition to shared/owner-only.
+        await addMember(engine, 'alice-example');
+        await engine.setConfig('access.owner_member', 'alice-example');
+        await engine.setConfig('brain.audience', 'shared');
+        await engine.setConfig('transcripts.archive.audience.conversations', 'personal');
+        const reconciledOutcome = await runArchiveMaintenance(engine, {
+          runner: 'serve',
+          now: new Date('2026-12-18T12:05:00Z'),
+          readers: [staticReader('claude-code', [])],
+        });
+        expect(reconciledOutcome.status).toBe('skipped');
+        expect(reconciledOutcome.code).toBe('archive_off');
+        expect(await engine.getConfig('transcripts.archive.audience.conversations')).toBe('shared');
       });
     });
 
@@ -149,6 +168,7 @@ for (const backend of testBackends()) {
   });
 }
 
+if (testBackends().includes('pglite')) {
 describe('scheduled maintenance wrapper pins --brain host', () => {
   test('SCHEDULED_RUN_ARGS, renderScheduleWrapper, and windowsScheduleCommand explicitly pass --brain host', () => {
     expect(SCHEDULED_RUN_ARGS.slice(0, 2)).toEqual(['--brain', 'host']);
@@ -193,12 +213,28 @@ describe('pre-existing unsafe home/ancestor mount fail-closed & safe non-destruc
     return dbPath;
   }
 
-  test('resolveBrainId fails closed on pre-existing $HOME, configDir, and ancestor mounts without silent fallback', async () => {
+  test('checkMountPathBoundary, resolveBrainId, and buildMountPathBoundaryCheck cover all boundary classes and dotfiles', async () => {
     const fakeHome = join(root, 'unit-fake-home');
     const fakePersonal = join(fakeHome, 'notes');
     const fakeConfigDir = join(fakeHome, '.gbrain');
+    const fakeCloneDir = join(fakeConfigDir, 'clones', 'acme-example');
+    const fakeWorkDir = join(fakeHome, 'work', 'acme-example');
+    const externalHome = join(root, 'external-cfg-parent', 'gbrain-root');
+    const externalConfigDir = join(externalHome, '.gbrain');
     mkdirSync(fakePersonal, { recursive: true });
-    mkdirSync(fakeConfigDir, { recursive: true });
+    mkdirSync(fakeCloneDir, { recursive: true });
+    mkdirSync(fakeWorkDir, { recursive: true });
+    mkdirSync(externalConfigDir, { recursive: true });
+
+    expect(checkMountPathBoundary('/', { home: fakeHome, configDir: fakeConfigDir })).toMatchObject({ unsafe: true, reason: 'filesystem_root' });
+    expect(checkMountPathBoundary(fakeHome, { home: fakeHome, configDir: fakeConfigDir })).toMatchObject({ unsafe: true, reason: 'home_dir' });
+    expect(checkMountPathBoundary(dirname(fakeHome), { home: fakeHome, configDir: fakeConfigDir })).toMatchObject({ unsafe: true, reason: 'home_ancestor' });
+    expect(checkMountPathBoundary(fakeConfigDir, { home: fakeHome, configDir: fakeConfigDir })).toMatchObject({ unsafe: true, reason: 'config_dir' });
+    expect(checkMountPathBoundary(dirname(externalHome), { home: fakeHome, configDir: externalConfigDir })).toMatchObject({ unsafe: true, reason: 'config_dir_ancestor' });
+    // Dedicated folders (and clones under ~/.gbrain/clones/<id>) stay allowed
+    expect(checkMountPathBoundary(fakeWorkDir, { home: fakeHome, configDir: fakeConfigDir })).toMatchObject({ unsafe: false });
+    expect(checkMountPathBoundary(fakeCloneDir, { home: fakeHome, configDir: fakeConfigDir })).toMatchObject({ unsafe: false });
+
     await withEnv({ HOME: fakeHome, GBRAIN_HOME: fakeHome }, () => {
       const homeMount: MountEntry[] = [
         { id: 'acme-example', path: fakeHome, engine: 'pglite', database_path: '/tmp/acme.pglite', enabled: true },
@@ -210,8 +246,53 @@ describe('pre-existing unsafe home/ancestor mount fail-closed & safe non-destruc
       ];
       expect(() => resolveBrainId(null, fakePersonal, () => ancestorMount)).toThrow(/unsafe path|mounts remove acme-parent/i);
 
+      const rootMount: MountEntry[] = [
+        { id: 'acme-root', path: '/', engine: 'pglite', database_path: '/tmp/acme.pglite', enabled: true },
+      ];
+      expect(() => resolveBrainId(null, fakePersonal, () => rootMount)).toThrow(/mounts remove acme-root/i);
+
+      const cfgMount: MountEntry[] = [
+        { id: 'acme-cfg', path: fakeConfigDir, engine: 'pglite', database_path: '/tmp/acme.pglite', enabled: true },
+      ];
+      expect(() => resolveBrainId(null, fakeConfigDir, () => cfgMount)).toThrow(/mounts remove acme-cfg/i);
+
+      // Safe dedicated mount still resolves cleanly
+      const safeMount: MountEntry[] = [
+        { id: 'acme-work', path: fakeWorkDir, engine: 'pglite', database_path: '/tmp/acme.pglite', enabled: true },
+      ];
+      expect(resolveBrainId(null, fakeWorkDir, () => safeMount)).toBe('acme-work');
+
       // Explicit --brain host still works for controlled recovery
       expect(resolveBrainId('host', fakePersonal, () => homeMount)).toBe('host');
+
+      // Direct unit coverage of buildMountPathBoundaryCheck (also proves zero circular import)
+      const missingPath = join(fakeConfigDir, 'does-not-exist.json');
+      expect(buildMountPathBoundaryCheck({ mountsPath: missingPath, home: fakeHome, configDir: fakeConfigDir, explicitOnly: false })).toBeNull();
+      expect(buildMountPathBoundaryCheck({ mountsPath: missingPath, home: fakeHome, configDir: fakeConfigDir, explicitOnly: true })?.status).toBe('ok');
+
+      const disabledPath = join(fakeConfigDir, 'mounts-disabled.json');
+      writeFileSync(disabledPath, JSON.stringify({
+        version: 1,
+        mounts: [{ id: 'acme-example', path: fakeHome, engine: 'pglite', database_path: '/tmp/acme.pglite', enabled: false }],
+      }));
+      expect(buildMountPathBoundaryCheck({ mountsPath: disabledPath, home: fakeHome, configDir: fakeConfigDir })?.status).toBe('warn');
+
+      const malformedPath = join(fakeConfigDir, 'mounts-bad.json');
+      writeFileSync(malformedPath, '{not valid json');
+      expect(buildMountPathBoundaryCheck({ mountsPath: malformedPath, home: fakeHome, configDir: fakeConfigDir })?.status).toBe('warn');
+
+      // Tier-3 .gbrain-mount dotfile at $HOME pointing to a mount fails closed & triggers P0 doctor check
+      const homeDotfile = join(fakeHome, '.gbrain-mount');
+      writeFileSync(homeDotfile, 'acme-example\n');
+      try {
+        expect(() => resolveBrainId(null, fakePersonal, () => [])).toThrow(/unsafe .gbrain-mount|rm /i);
+        expect(buildMountPathBoundaryCheck({ mountsPath: missingPath, home: fakeHome, configDir: fakeConfigDir })?.status).toBe('fail');
+        // Explicit "host" dotfile opt-out still works
+        writeFileSync(homeDotfile, 'host\n');
+        expect(resolveBrainId(null, fakePersonal, () => [])).toBe('host');
+      } finally {
+        rmSync(homeDotfile, { force: true });
+      }
     });
   });
 
@@ -282,6 +363,12 @@ describe('pre-existing unsafe home/ancestor mount fail-closed & safe non-destruc
     const parsedDocFull = JSON.parse(docFull.stdout);
     expect((parsedDocFull.checks || []).some((c: { name: string; status: string }) => c.name === 'mount_path_boundary' && c.status === 'fail')).toBe(true);
 
+    // 3b. Disabling then attempting to re-enable an unsafe mount refuses cleanly
+    expect(runCli(['mounts', 'disable', 'acme-example'], { home, cwd: home }).status).toBe(0);
+    const reEnable = runCli(['mounts', 'enable', 'acme-example'], { home, cwd: home });
+    expect(reEnable.status).not.toBe(0);
+    expect(reEnable.stderr + reEnable.stdout).toMatch(/unsafe|home|dedicated/i);
+
     // 4. Safe non-destructive removal leaves all original data untouched
     const rmRes = runCli(['mounts', 'remove', 'acme-example'], { home, cwd: home });
     expect(rmRes.status).toBe(0);
@@ -324,3 +411,4 @@ describe('pre-existing unsafe home/ancestor mount fail-closed & safe non-destruc
     expect(JSON.parse(archInHost.stdout).written).toBe(1);
   }, 120_000);
 });
+}

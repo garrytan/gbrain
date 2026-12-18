@@ -116,10 +116,6 @@ export async function runArchiveMaintenance(engine: BrainEngine, opts: ArchiveMa
   const now = opts.now ?? new Date();
   const at = now.toISOString();
   try {
-    const preEnablement = await resolveArchiveEnabled(engine);
-    if (preEnablement.source === 'mount') {
-      return { status: 'skipped', code: 'archive_off', message: 'The conversation archive is off on this brain (' + preEnablement.reason + '); nothing ran.' };
-    }
     const { reconcileArchiveAudience } = await import('./archive.ts');
     await reconcileArchiveAudience(engine);
     const enablement = await resolveArchiveEnabled(engine);

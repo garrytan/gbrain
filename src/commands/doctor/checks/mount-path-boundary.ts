@@ -1,49 +1,101 @@
 /**
- * mount_path_boundary check: flags any registered mount in mounts.json whose
- * path captures $HOME, the gbrain config directory, /, or an ancestor.
+ * mount_path_boundary check: flags any registered mount in mounts.json or
+ * home/config-level .gbrain-mount dotfile whose path captures $HOME, the
+ * gbrain config directory, /, or an ancestor.
  *
  * Filesystem-first (runs without a live DB connection and under --fast) so
  * installations blocked by a pre-existing unsafe mount retain working
  * diagnostics and non-destructive recovery guidance.
  */
 
-import { existsSync } from 'node:fs';
+import { existsSync, lstatSync, readFileSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { join, resolve } from 'node:path';
 import type { Check } from '../../doctor.ts';
 import type { DoctorContext, DoctorEntry } from '../context.ts';
-import { inspectMountsFileBoundary } from '../../../core/mount-boundary-guard.ts';
-import { getMountsPath } from '../../../core/brain-registry.ts';
-import { parseOnlyChecks } from '../registry.ts';
+import { checkMountPathBoundary, inspectMountsFileBoundary } from '../../../core/mount-boundary-guard.ts';
+import { getMountsPath, HOST_BRAIN_ID } from '../../../core/brain-registry.ts';
+import { configDir as defaultConfigDir } from '../../../core/config.ts';
+import { isTrustedDotfile, realpathOrResolve } from '../../../core/path-confine.ts';
 
 const CHECK_NAME = 'mount_path_boundary';
+const BRAIN_ID_RE = /^[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?$/;
+
+interface UnsafeDotfileFinding {
+  path: string;
+  mountId: string;
+  reason: string;
+  boundaryPath: string;
+}
+
+function findUnsafeBoundaryDotfiles(opts?: { home?: string; configDir?: string }): UnsafeDotfileFinding[] {
+  const home = realpathOrResolve(resolve(opts?.home ?? process.env.HOME ?? homedir()));
+  const cfg = realpathOrResolve(resolve(opts?.configDir ?? defaultConfigDir()));
+  const dirs = Array.from(new Set([home, cfg]));
+  const findings: UnsafeDotfileFinding[] = [];
+  for (const dir of dirs) {
+    const candidate = join(dir, '.gbrain-mount');
+    try {
+      const st = lstatSync(candidate);
+      if (!isTrustedDotfile(st)) continue;
+      const content = readFileSync(candidate, 'utf8').trim().split('\n')[0].trim();
+      if (!content || content === HOST_BRAIN_ID || !BRAIN_ID_RE.test(content)) continue;
+      const boundary = checkMountPathBoundary(dir, { home, configDir: cfg });
+      if (boundary.unsafe) {
+        findings.push({
+          path: candidate,
+          mountId: content,
+          reason: boundary.reason,
+          boundaryPath: boundary.boundaryPath,
+        });
+      }
+    } catch { // silent-read-ok: missing or unreadable dotfile is not an active unsafe dotfile
+    }
+  }
+  return findings;
+}
+
+function hasExplicitOnlyCheck(args: readonly string[], name: string): boolean {
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i]!;
+    const raw = a === '--only' ? args[i + 1] : a.startsWith('--only=') ? a.slice('--only='.length) : null;
+    if (!raw) continue;
+    if (raw.split(',').map((s) => s.trim()).includes(name)) return true;
+  }
+  return false;
+}
 
 export function buildMountPathBoundaryCheck(
   opts?: { mountsPath?: string; home?: string; configDir?: string; explicitOnly?: boolean },
 ): Check | null {
   const mountsPath = opts?.mountsPath ?? getMountsPath();
+  const home = opts?.home ?? process.env.HOME;
   const inspection = inspectMountsFileBoundary(mountsPath, {
-    home: opts?.home ?? process.env.HOME,
+    home,
     configDir: opts?.configDir,
     exists: existsSync(mountsPath),
   });
-  if (!inspection.exists) {
+  const unsafeDotfiles = findUnsafeBoundaryDotfiles({ home, configDir: opts?.configDir });
+
+  if (!inspection.exists && unsafeDotfiles.length === 0) {
     if (!opts?.explicitOnly) return null;
     return {
       name: CHECK_NAME,
       status: 'ok',
-      message: 'No mounts.json registered; all commands route to the host brain.',
+      message: 'No mounts.json or unsafe home-level .gbrain-mount dotfiles found.',
     };
   }
-  if (inspection.parseError) {
+  if (inspection.parseError && unsafeDotfiles.length === 0) {
     return {
       name: CHECK_NAME,
-      status: 'fail',
-      message: `mounts.json at ${inspection.mountsPath} could not be parsed (${inspection.parseError}). Fix the JSON syntax or remove the broken entry before relying on mount routing; no databases or files were moved.`,
+      status: 'warn',
+      message: `mounts.json at ${inspection.mountsPath} could not be parsed (${inspection.parseError}). Ambient routing falls back safely to the host brain until mounts.json is repaired; no databases or files were moved.`,
       details: { mounts_path: inspection.mountsPath, parse_error: inspection.parseError },
     };
   }
   const activeUnsafe = inspection.unsafeMounts.filter((u) => u.mount.enabled !== false);
   const disabledUnsafe = inspection.unsafeMounts.filter((u) => u.mount.enabled === false);
-  if (activeUnsafe.length === 0 && disabledUnsafe.length === 0) {
+  if (activeUnsafe.length === 0 && disabledUnsafe.length === 0 && unsafeDotfiles.length === 0) {
     return {
       name: CHECK_NAME,
       status: 'ok',
@@ -52,18 +104,32 @@ export function buildMountPathBoundaryCheck(
     };
   }
   const list = [...activeUnsafe, ...disabledUnsafe];
-  const summary = list.map((u) => `"${u.mount.id}" (${u.mount.path}: ${u.check.reason})`).join(', ');
-  const removeCmds = list.map((u) => `gbrain mounts remove ${u.mount.id}`).join(' && ');
+  const parts: string[] = [];
+  if (list.length > 0) {
+    parts.push(`mounts.json: ${list.map((u) => `"${u.mount.id}" (${u.mount.path}: ${u.check.reason})`).join(', ')}`);
+  }
+  if (unsafeDotfiles.length > 0) {
+    parts.push(`dotfiles: ${unsafeDotfiles.map((d) => `${d.path} -> "${d.mountId}" (${d.reason})`).join(', ')}`);
+  }
+  const recoverySteps: string[] = [];
+  if (list.length > 0) {
+    recoverySteps.push(list.map((u) => `gbrain mounts remove ${u.mount.id}`).join(' && '));
+  }
+  if (unsafeDotfiles.length > 0) {
+    recoverySteps.push(unsafeDotfiles.map((d) => `rm ${d.path}`).join(' && '));
+  }
+  const isBlocking = activeUnsafe.length > 0 || unsafeDotfiles.length > 0;
   return {
     name: CHECK_NAME,
-    status: activeUnsafe.length > 0 ? 'fail' : 'warn',
+    status: isBlocking ? 'fail' : 'warn',
     message:
-      `Unsafe mount path boundary detected in ${inspection.mountsPath}: ${summary}. ` +
-      `Ambient directory routing is blocked for unsafe mounts so personal writes cannot route into a mounted brain. ` +
+      `Unsafe mount path boundary detected (${parts.join('; ')}). ` +
+      `Ambient directory routing is blocked so personal writes cannot route into a mounted brain. ` +
       `No files, pages, or databases were moved or deleted. ` +
-      `Inspect with 'gbrain mounts list', remove the unsafe registration with '${removeCmds}', and re-add using a dedicated directory.`,
+      `Inspect with 'gbrain mounts list', clear the unsafe entry with '${recoverySteps.join(' && ')}', and re-add using a dedicated directory.`,
     details: {
       mounts_path: inspection.mountsPath,
+      ...(inspection.parseError ? { parse_error: inspection.parseError } : {}),
       unsafe_mounts: list.map((u) => ({
         id: u.mount.id,
         path: u.mount.path,
@@ -72,14 +138,22 @@ export function buildMountPathBoundaryCheck(
         boundary_path: u.check.boundaryPath,
         recovery_command: `gbrain mounts remove ${u.mount.id}`,
       })),
+      ...(unsafeDotfiles.length > 0 ? {
+        unsafe_dotfiles: unsafeDotfiles.map((d) => ({
+          path: d.path,
+          mount_id: d.mountId,
+          reason: d.reason,
+          boundary_path: d.boundaryPath,
+          recovery_command: `rm ${d.path}`,
+        })),
+      } : {}),
     },
   };
 }
 
 async function runMountPathBoundary(ctx: DoctorContext): Promise<Check[]> {
   const checks: Check[] = [];
-  const only = parseOnlyChecks(ctx.args);
-  const check = buildMountPathBoundaryCheck({ explicitOnly: only?.has('mount_path_boundary') === true });
+  const check = buildMountPathBoundaryCheck({ explicitOnly: hasExplicitOnlyCheck(ctx.args, CHECK_NAME) });
   if (check) checks.push({ ...check, name: 'mount_path_boundary' });
   return checks;
 }
@@ -87,5 +161,7 @@ async function runMountPathBoundary(ctx: DoctorContext): Promise<Check[]> {
 export const mountPathBoundaryEntry: DoctorEntry = {
   name: 'mount_path_boundary',
   emits: ['mount_path_boundary'],
+  phase: 'filesystem',
+  tiers: ['quick', 'ops', 'deep'],
   run: runMountPathBoundary,
 };
