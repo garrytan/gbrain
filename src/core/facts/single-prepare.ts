@@ -164,20 +164,16 @@ export function factDedupProvenanceSql(alias: string, pageSlug: string | undefin
 export async function decideSingleFact(engine: BrainEngine, sourceId: string, input: SingleFactIntent, embedding: Float32Array | null, embeddingModel?: string | null, lane?: string | null, opts: { excludePrivate?: boolean; dropOnly?: boolean; dedupVetoMode?: DedupVetoMode; onVeto?: (result: DedupVetoResult) => void } = {}): Promise<FactDecision> {
   if (opts.excludePrivate && schemaVersionSeen(engine) === undefined) await recordSchemaVersionIfKnown(engine);
   const runScoped = <T>(fn: () => Promise<T>) => (opts.excludePrivate ? withEngineScope(engine, fn) : fn());
-  const rawMatches = await engine.executeRaw<{ id: number }>(`SELECT id FROM facts WHERE source_id=$1
-    AND entity_slug IS NOT DISTINCT FROM $2 AND visibility=$3 AND expired_at IS NULL
-    AND (valid_until IS NULL OR valid_until>now())
-    AND gbrain_fact_fingerprint(fact)=gbrain_fact_fingerprint($4)
-    AND ($5::text IS NULL OR attributed_to IS NULL OR attributed_to=$5)
-    AND ${input.page_slug ? 'source_markdown_slug=$6' : `($6::text IS NULL AND NOT ${onOwnedMemoryPageSql('facts')})`}
-    ORDER BY id LIMIT 1`, [sourceId, input.entity_slug, input.visibility, input.fact, input.attributed_to ?? null, input.page_slug ?? null]);
-  const [exact] = rawMatches.length === 0 ? [] : await runScoped(() => engine.executeRaw<FactCandidate>(`SELECT * FROM facts WHERE source_id=$1
-    AND entity_slug IS NOT DISTINCT FROM $2 AND visibility=$3 AND expired_at IS NULL
-    AND (valid_until IS NULL OR valid_until>now()) AND ${projectionEligibleSql('facts', 'facts', undefined)}
-    AND gbrain_fact_fingerprint(fact)=gbrain_fact_fingerprint($4)
-    AND ($5::text IS NULL OR attributed_to IS NULL OR attributed_to=$5)${factDedupProvenanceSql('facts', input.page_slug, opts.excludePrivate === true)}
-    AND ${input.page_slug ? 'source_markdown_slug=$6' : `($6::text IS NULL AND NOT ${onOwnedMemoryPageSql('facts')})`}
-    ORDER BY id LIMIT 1`, [sourceId, input.entity_slug, input.visibility, input.fact, input.attributed_to ?? null, input.page_slug ?? null]));
+  const [exact] = await runScoped(() => engine.executeRaw<FactCandidate>(`WITH cand AS MATERIALIZED (
+    SELECT * FROM facts WHERE source_id=$1
+      AND entity_slug IS NOT DISTINCT FROM $2 AND visibility=$3 AND expired_at IS NULL
+      AND (valid_until IS NULL OR valid_until>now())
+      AND gbrain_fact_fingerprint(fact)=gbrain_fact_fingerprint($4)
+      AND ($5::text IS NULL OR attributed_to IS NULL OR attributed_to=$5)
+      AND ${input.page_slug ? 'source_markdown_slug=$6' : `($6::text IS NULL AND NOT ${onOwnedMemoryPageSql('facts')})`}
+  )
+  SELECT * FROM cand facts WHERE ${projectionEligibleSql('facts', 'facts', undefined)}${factDedupProvenanceSql('facts', input.page_slug, opts.excludePrivate === true)}
+  ORDER BY id LIMIT 1`, [sourceId, input.entity_slug, input.visibility, input.fact, input.attributed_to ?? null, input.page_slug ?? null]));
   if (exact) return { status: 'duplicate', candidate: { ...exact, id: Number(exact.id) } };
   if (embedding && input.entity_slug) {
     const candidates = await listSupersessionCandidates(engine, sourceId, input.entity_slug, input.fact, embedding, embeddingModel, undefined, input.attributed_to ?? null,

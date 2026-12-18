@@ -245,35 +245,24 @@ export async function runPhaseConsolidate(
         AND EXISTS (SELECT 1 FROM pages bucket_page WHERE bucket_page.source_id = facts.source_id AND bucket_page.slug = facts.entity_slug AND bucket_page.deleted_at IS NULL)
         AND (attributed_to IS NULL OR attributed_to = 'user')
         AND ($2::boolean=false OR visibility='world')
-        AND ($1::text IS NULL OR source_id=$1) AND ${projectionEligibleSql('facts', 'facts', undefined)} AND NOT ${readersSourcedFactSql('facts')}
+        AND ($1::text IS NULL OR source_id=$1) AND ($4::boolean=false OR NOT ${ownerOnlySourceSql('facts.source_id')})
+        AND ${projectionEligibleSql('facts', 'facts', undefined)} AND NOT ${readersSourcedFactSql('facts')}
       GROUP BY source_id, entity_slug
       HAVING COUNT(*) >= $3
-    `, [opts.sourceId ?? null, managed, minPerBucket]);
+    `, [opts.sourceId ?? null, managed, minPerBucket, dryRun && !showPrivate]);
   } catch (err) {
     rethrowCapabilityRefusal(err);
     return {
-      phase: 'consolidate',
-      status: 'fail',
-      duration_ms: 0,
-      summary: 'failed to scan unconsolidated facts',
+      phase: 'consolidate', status: 'fail', duration_ms: 0, summary: 'failed to scan unconsolidated facts',
       details: { error: err instanceof Error ? err.message : String(err) },
-      error: {
-        class: 'ConsolidateScanFailed',
-        code: 'consolidate_scan_failed',
-        message: err instanceof Error ? err.message : String(err),
-      },
+      error: { class: 'ConsolidateScanFailed', code: 'consolidate_scan_failed', message: err instanceof Error ? err.message : String(err) },
     };
   }
-
-  const ownerOnlySources = dryRun && !showPrivate && buckets.length > 0
-    ? new Set((await engine.executeRaw<{ id: string }>(`SELECT id FROM sources WHERE id = ANY($1::text[]) AND ${ownerOnlySourceSql('id')}`, [[...new Set(buckets.map(b => b.source_id))]])).map(r => r.id))
-    : new Set<string>();
   const run = new ItemRun('consolidate.buckets');
   const bucketFailures: BucketFailure[] = [];
   const deferral = await DreamWriteDeferralPass.start(engine, 'consolidate', managed && !dryRun);
   let bucketsFailed = reconciledBucketFailures(deferral, bucketFailures);
   for (const b of buckets) {
-    if (dryRun && !showPrivate && ownerOnlySources.has(b.source_id)) continue;
     // #1972: bail at the top of the bucket loop on abort. Each prior bucket's
     // per-row INSERT/consolidate is already committed, so breaking returns a
     // valid partial envelope (the inner cluster loop is bounded at limit 100,

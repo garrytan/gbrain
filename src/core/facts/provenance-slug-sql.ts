@@ -146,13 +146,18 @@ export function factRenamedOriginPageArmsSql(
  * (`factProvenanceSlugSql`), renamed targets via `slug_aliases` /
  * `slug_rename_history`, and recorded `derivation_inputs` page edges.
  */
+/** Non-body metadata columns of `pages` needed by read/origin policy predicates. */
+export const pagePolicyColsSql = (p: string): string =>
+  `${p}.id, ${p}.source_id, ${p}.slug, ${p}.type, ${p}.page_readers, ${p}.frontmatter, ${p}.folder_rule_ids, ${p}.deleted_at`;
+
 export function factProvenancePagesAllowedSql(factAlias: string, policy: string): string {
   const prov = factProvenanceSlugSql(factAlias);
+  const cols = pagePolicyColsSql('pp');
   const arms = [
-    `SELECT pp.* FROM pages pp WHERE pp.source_id = ${factAlias}.source_id AND pp.slug IN (${factAlias}.source_markdown_slug, ${prov})`,
-    `SELECT pp.* FROM slug_aliases priv_rna JOIN pages pp ON pp.source_id = priv_rna.source_id AND pp.slug = priv_rna.canonical_slug WHERE EXISTS (SELECT 1 FROM slug_aliases priv_rna_any LIMIT 1) AND priv_rna.source_id = ${factAlias}.source_id AND priv_rna.alias_slug = ${prov}`,
-    `SELECT pp.* FROM slug_rename_history priv_rnh JOIN pages pp ON pp.source_id = priv_rnh.source_id AND pp.slug = priv_rnh.new_slug WHERE EXISTS (SELECT 1 FROM slug_rename_history priv_rnh_any LIMIT 1) AND priv_rnh.source_id = ${factAlias}.source_id AND priv_rnh.old_slug = ${prov}`,
-    `SELECT pp.* FROM derivation_inputs di_priv JOIN pages pp ON ${factDerivationInputPageMatchSql('di_priv', 'pp')} WHERE ${factDerivationInputPagesExistSql('di_priv_any')} AND di_priv.derived_table = 'facts' AND di_priv.derived_id = ${factAlias}.id::text AND di_priv.input_table = 'pages'`,
+    `SELECT ${cols} FROM pages pp WHERE pp.source_id = ${factAlias}.source_id AND pp.slug IN (${factAlias}.source_markdown_slug, ${prov})`,
+    `SELECT ${cols} FROM slug_aliases priv_rna JOIN pages pp ON pp.source_id = priv_rna.source_id AND pp.slug = priv_rna.canonical_slug WHERE EXISTS (SELECT 1 FROM slug_aliases priv_rna_any LIMIT 1) AND priv_rna.source_id = ${factAlias}.source_id AND priv_rna.alias_slug = ${prov}`,
+    `SELECT ${cols} FROM slug_rename_history priv_rnh JOIN pages pp ON pp.source_id = priv_rnh.source_id AND pp.slug = priv_rnh.new_slug WHERE EXISTS (SELECT 1 FROM slug_rename_history priv_rnh_any LIMIT 1) AND priv_rnh.source_id = ${factAlias}.source_id AND priv_rnh.old_slug = ${prov}`,
+    `SELECT ${cols} FROM derivation_inputs di_priv JOIN pages pp ON ${factDerivationInputPageMatchSql('di_priv', 'pp')} WHERE ${factDerivationInputPagesExistSql('di_priv_any')} AND di_priv.derived_table = 'facts' AND di_priv.derived_id = ${factAlias}.id::text AND di_priv.input_table = 'pages'`,
   ];
   return `(${PAGES_READABLE_SQL} AND ${ORIGIN_AUX_TABLES_READABLE_SQL} AND NOT EXISTS (SELECT 1 FROM (${arms.join(' UNION ALL ')}) pp WHERE NOT (${policy})))`;
 }

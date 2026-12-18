@@ -21,7 +21,7 @@ import { withEngineScope } from '../engine-scope.ts';
 import { recordSchemaVersionIfKnown, schemaVersionSeen } from '../migrate-pending.ts';
 import { factPagesOpenSql, factProvenanceSlugSql, unpagedFactSql } from '../facts/private-fact-pages.ts';
 import { NAME_KEY_PAGE_DIRS } from '../entities/basename-dirs.ts';
-import { ACCESS_TABLES_READABLE_SQL, factDerivationInputGuardSql, factDerivationInputPageMatchSql, factDerivationInputPagesExistSql, factProvenanceOriginRuledSql, factProvenancePagesAllowedSql, factRenamedOriginPageArmsSql, ORIGIN_AUX_TABLES_READABLE_SQL, PAGES_READABLE_SQL } from '../facts/provenance-slug-sql.ts';
+import { ACCESS_TABLES_READABLE_SQL, factDerivationInputGuardSql, factDerivationInputPageMatchSql, factDerivationInputPagesExistSql, factProvenanceOriginRuledSql, factProvenancePagesAllowedSql, factRenamedOriginPageArmsSql, ORIGIN_AUX_TABLES_READABLE_SQL, pagePolicyColsSql, PAGES_READABLE_SQL } from '../facts/provenance-slug-sql.ts';
 import { ownedMemoryPageRowSql, unbackedEntitySql, withdrawalCoversRowSql, withdrawalReachedRowSql } from '../facts/withdrawal-schema.ts';
 import type { BrainEngine } from '../engine.ts';
 import { ACCESS_ID_RE, MEMBER_PAGE_PREFIX, normalizeReaders, SCOPE_PAGE_SLUG } from './principals.ts';
@@ -344,11 +344,12 @@ export function factOriginAllowedOnTargetSql(f: string, t: string, opts?: { pros
     : '';
   const originSlugA = prospective ? `${f}.source_markdown_slug` : `CASE WHEN ${f}.source_markdown_slug IS DISTINCT FROM ${t}.slug THEN ${f}.source_markdown_slug END`;
   const originSlugB = prospective ? prov : `CASE WHEN ${prov} IS DISTINCT FROM ${t}.slug THEN ${prov} END`;
+  const cols = pagePolicyColsSql('fact_page');
   const originPageArms = [
-    `SELECT fact_page.* FROM pages fact_page WHERE fact_page.source_id = ${f}.source_id AND fact_page.slug IN (${originSlugA}, ${originSlugB})`,
-    `SELECT fact_page.* FROM slug_aliases fo_rna JOIN pages fact_page ON fact_page.source_id = fo_rna.source_id AND fact_page.slug = fo_rna.canonical_slug WHERE EXISTS (SELECT 1 FROM slug_aliases fo_rna_any LIMIT 1) AND fo_rna.source_id = ${f}.source_id AND fo_rna.alias_slug = ${prov}`,
-    `SELECT fact_page.* FROM slug_rename_history fo_rnh JOIN pages fact_page ON fact_page.source_id = fo_rnh.source_id AND fact_page.slug = fo_rnh.new_slug WHERE EXISTS (SELECT 1 FROM slug_rename_history fo_rnh_any LIMIT 1) AND fo_rnh.source_id = ${f}.source_id AND fo_rnh.old_slug = ${prov}`,
-    `SELECT fact_page.* FROM derivation_inputs fo_di JOIN pages fact_page ON ${factDerivationInputPageMatchSql('fo_di', 'fact_page')} WHERE ${factDerivationInputPagesExistSql('fo_di_any')} AND fo_di.derived_table = 'facts' AND fo_di.derived_id = ${f}.id::text AND fo_di.input_table = 'pages'`,
+    `SELECT ${cols} FROM pages fact_page WHERE fact_page.source_id = ${f}.source_id AND fact_page.slug IN (${originSlugA}, ${originSlugB})`,
+    `SELECT ${cols} FROM slug_aliases fo_rna JOIN pages fact_page ON fact_page.source_id = fo_rna.source_id AND fact_page.slug = fo_rna.canonical_slug WHERE EXISTS (SELECT 1 FROM slug_aliases fo_rna_any LIMIT 1) AND fo_rna.source_id = ${f}.source_id AND fo_rna.alias_slug = ${prov}`,
+    `SELECT ${cols} FROM slug_rename_history fo_rnh JOIN pages fact_page ON fact_page.source_id = fo_rnh.source_id AND fact_page.slug = fo_rnh.new_slug WHERE EXISTS (SELECT 1 FROM slug_rename_history fo_rnh_any LIMIT 1) AND fo_rnh.source_id = ${f}.source_id AND fo_rnh.old_slug = ${prov}`,
+    `SELECT ${cols} FROM derivation_inputs fo_di JOIN pages fact_page ON ${factDerivationInputPageMatchSql('fo_di', 'fact_page')} WHERE ${factDerivationInputPagesExistSql('fo_di_any')} AND fo_di.derived_table = 'facts' AND fo_di.derived_id = ${f}.id::text AND fo_di.input_table = 'pages'`,
   ];
   const renamedPurgedArms = [
     `SELECT 1 FROM slug_aliases fo_rna WHERE EXISTS (SELECT 1 FROM slug_aliases fo_rna_any LIMIT 1) AND fo_rna.source_id = ${f}.source_id AND fo_rna.alias_slug = ${prov} AND ${purgedSlugClosed('fo_rna.canonical_slug')}`,
