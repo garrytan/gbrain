@@ -352,6 +352,7 @@ export async function handleDbPlaneRoutedKeys(key: string, value: string): Promi
   }
   const priorEngine = cfg.engine;
   const priorPath = typeof cfg.database_path === 'string' ? cfg.database_path : null;
+  const priorUrl = typeof cfg.database_url === 'string' ? cfg.database_url : undefined;
   if (key === 'database_url') {
     cfg.database_url = value;
     cfg.engine = 'postgres';
@@ -368,13 +369,12 @@ export async function handleDbPlaneRoutedKeys(key: string, value: string): Promi
   const graduated = priorEngine === 'pglite' && key === 'database_url' && inspectGraduationPath(priorPath ?? gbrainPath('brain.pglite')).state === 'graduated';
   if (graduated) {
     console.error('[config] note: this brain was moved to Postgres by engine graduation; this config now points at it. Restart any MCP client that runs gbrain serve from this config.');
-  } else if (priorEngine && priorEngine !== cfg.engine) {
-    // Pointing at the other engine's plane is a legitimate re-point, but it
-    // does NOT move data — say so, or the flip reads as a lossless switch.
-    console.error(
-      `[config] note: engine flipped ${priorEngine} → ${cfg.engine}. Existing ${priorEngine} data was NOT moved — ` +
-        `to move it, use: gbrain migrate --to ${cfg.engine === 'postgres' ? 'supabase' : 'pglite'}`,
-    );
+  } else {
+    // Pointing at the other engine's plane is a legitimate re-point, but it does NOT move data — say so, and in which
+    // order it can still move (config.json back first: migrate moves the brain config.json names), or the flip reads
+    // as a lossless switch.
+    const note = (await import('./engine-switch-note.ts')).engineSwitchNote({ engine: priorEngine, database_path: priorPath ?? undefined, database_url: priorUrl }, key === 'database_url' ? { postgresUrl: value } : { pglitePath: value }, 'config');
+    if (note) console.error(note);
   }
   return true;
 }

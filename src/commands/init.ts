@@ -1266,6 +1266,7 @@ export async function initPGLite(opts: {
     // install→first-verb-call from this. Idempotent on re-init.
     config.protocol_installed_at = config.protocol_installed_at ?? new Date().toISOString();
     await ensureSoloDeclaredAudience(engine, config, { fresh: freshContentDatabase, skip: process.env.GBRAIN_SETUP_SKIP_AUDIENCE === '1' });
+    { const note = (await import('./engine-switch-note.ts')).engineSwitchNote(existingFile, { pglitePath: dbPath }, 'init'); if (note) console.error(note); }
     preserveConversionConfig(false);
     saveConfig(config);
     if (freshContentDatabase) (await import('./migrations/fresh-install.ts')).recordFreshInstallMigrations();
@@ -1576,6 +1577,7 @@ export async function initPostgresCore(opts: {
     // MEMORY_VERBS v1 [D6C]: TTHW stamp (see the PGLite path).
     config.protocol_installed_at = config.protocol_installed_at ?? new Date().toISOString();
     await ensureSoloDeclaredAudience(engine, config, { fresh: freshContentDatabase, skip: process.env.GBRAIN_SETUP_SKIP_AUDIENCE === '1' });
+    { const note = (await import('./engine-switch-note.ts')).engineSwitchNote(existingFile, { postgresUrl: databaseUrl }, 'init'); if (note) console.error(note); }
     preserveConversionConfig(false);
     saveConfig(config);
     if (freshContentDatabase) (await import('./migrations/fresh-install.ts')).recordFreshInstallMigrations();

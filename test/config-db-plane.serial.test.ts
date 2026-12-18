@@ -119,20 +119,22 @@ describe('config set database_url/database_path — file plane, engine-free', ()
     expect(cfg.database_path).toBe(dbPath);
     expect(cfg.engine).toBe('pglite');
     expect('database_url' in cfg).toBe(false);
-    // The flip note points at the data-moving recipe for the pglite direction.
-    expect(errs.join('\n')).toContain('engine flipped postgres → pglite');
-    expect(errs.join('\n')).toContain('gbrain migrate --to pglite');
+    // The flip note names the database left behind (never its URL) and the copy recipe into the new path.
+    expect(errs.join('\n')).toContain('The postgres database config.json named was not moved');
+    expect(errs.join('\n')).toContain(`gbrain migrate --to pglite --path ${dbPath}`);
+    expect(errs.join('\n')).not.toContain(PG_URL);
   });
 
-  test('engine-flip warning: pglite → postgres names the flip and the migrate recipe', async () => {
+  test('engine-flip warning: pglite → postgres names the brain left behind and the migrate recipe', async () => {
     writeConfig({ engine: 'pglite', database_path: join(home, '.gbrain', 'brain.pglite') });
     const handled = await runRouted('database_url', PG_URL);
     expect(handled).toBe(true);
 
     const err = errs.join('\n');
-    expect(err).toContain('engine flipped pglite → postgres');
-    expect(err).toContain('NOT moved');
-    expect(err).toContain('gbrain migrate --to supabase');
+    expect(err).toContain(`The pglite brain at ${join(home, '.gbrain', 'brain.pglite')} was not moved`);
+    // migrate moves the brain config.json names, so config.json goes back to the PGLite brain first.
+    expect(err).toContain(`gbrain config set database_path ${join(home, '.gbrain', 'brain.pglite')}`);
+    expect(err).toContain('gbrain migrate --to postgres');
 
     const cfg = readConfig();
     expect(cfg.engine).toBe('postgres');

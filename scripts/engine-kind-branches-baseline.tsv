@@ -15,7 +15,6 @@ src/commands/autopilot-health.ts	kind_compare	1
 src/commands/autopilot-refusals.ts	kind_compare	1
 src/commands/autopilot.ts	kind_compare	1
 src/commands/beliefs-replay-purges.ts	kind_compare	1
-src/commands/config.ts	kind_compare	1
 src/commands/connectors/sync.ts	kind_compare	1
 src/commands/db-repair.ts	kind_compare	1
 src/commands/diag.ts	kind_compare	1
