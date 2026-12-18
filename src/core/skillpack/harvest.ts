@@ -111,7 +111,8 @@ export function runHarvest(opts: HarvestOptions): HarvestResult {
   }
 
   const gbrainSkillDir = join(opts.gbrainRoot, 'skills', opts.slug);
-  if (existsSync(gbrainSkillDir) && !opts.overwriteLocal) {
+  const skillDirExisted = existsSync(gbrainSkillDir);
+  if (skillDirExisted && !opts.overwriteLocal) {
     throw new HarvestError(
       `Slug collision: gbrain already has skills/${opts.slug}/. Pass --overwrite-local to replace.`,
       'slug_collision',
@@ -152,27 +153,31 @@ export function runHarvest(opts: HarvestOptions): HarvestResult {
     // Validate both batches before writing either, so a refused paired
     // source cannot leave a half-copied skill dir behind. The real copies
     // below re-run the same gates.
-    copyArtifacts(skillItems, {
-      rejectSymlinks: true,
-      confineRealpath: hostSkillDir,
-      dryRun: true,
-    });
-    copyArtifacts(pairedItems, {
-      rejectSymlinks: true,
-      confineRealpath: opts.hostRepoRoot,
-      dryRun: true,
-    });
-    if (!dryRun) {
-      copyArtifacts(skillItems, {
+    const planned = [
+      ...copyArtifacts(skillItems, {
         rejectSymlinks: true,
         confineRealpath: hostSkillDir,
-      });
-      copyArtifacts(pairedItems, {
+        dryRun: true,
+      }).files,
+      ...copyArtifacts(pairedItems, {
         rejectSymlinks: true,
         confineRealpath: opts.hostRepoRoot,
-      });
-    }
-    filesCopied = items.map(i => i.target);
+        dryRun: true,
+      }).files,
+    ];
+    const copied = dryRun ? planned : [
+      ...copyArtifacts(skillItems, {
+        rejectSymlinks: true,
+        confineRealpath: hostSkillDir,
+      }).files,
+      ...copyArtifacts(pairedItems, {
+        rejectSymlinks: true,
+        confineRealpath: opts.hostRepoRoot,
+      }).files,
+    ];
+    // An existing target is never overwritten (copyArtifacts skips it), so
+    // only the files this run writes are harvested, linted and rolled back.
+    filesCopied = copied.filter(f => f.outcome === 'wrote_new').map(f => f.target);
   } catch (err) {
     const e = err as Error & { code?: string };
     if (e.code === 'symlink_rejected') {
@@ -196,7 +201,7 @@ export function runHarvest(opts: HarvestOptions): HarvestResult {
     } catch (err) {
       if (err instanceof PrivacyLintError) {
         // Rollback: remove every file we just wrote.
-        rollbackHarvest(gbrainSkillDir, pairedItems.map(i => i.target));
+        rollbackHarvest(skillDirExisted ? null : gbrainSkillDir, filesCopied);
         return {
           status: 'lint_failed',
           slug: opts.slug,
@@ -243,17 +248,17 @@ function readHostSkillSources(hostRoot: string, slug: string): string[] {
   return result.sources;
 }
 
-/** Delete everything we just wrote. */
-function rollbackHarvest(gbrainSkillDir: string, pairedTargets: string[]): void {
-  for (const target of [gbrainSkillDir, ...pairedTargets]) assertLegacySkillFilesystemWrite(target);
-  try {
-    if (existsSync(gbrainSkillDir)) {
-      rmSync(gbrainSkillDir, { recursive: true, force: true });
-    }
-  } catch {}
-  for (const p of pairedTargets) {
+/** Delete everything we just wrote: the files, and the skill dir when this run created it. Files that were already there stay. */
+function rollbackHarvest(createdSkillDir: string | null, written: string[]): void {
+  for (const target of [...(createdSkillDir ? [createdSkillDir] : []), ...written]) assertLegacySkillFilesystemWrite(target);
+  for (const p of written) {
     try {
       if (existsSync(p)) rmSync(p, { force: true });
+    } catch {}
+  }
+  if (createdSkillDir) {
+    try {
+      if (existsSync(createdSkillDir)) rmSync(createdSkillDir, { recursive: true, force: true });
     } catch {}
   }
 }
