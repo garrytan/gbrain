@@ -108,7 +108,7 @@ import { readPageSnapshotsBatch } from './page-snapshot-batch.ts';
 import { createPageVersion, type VersionHistory } from './page-state/versions.ts';
 import { moveSlugBindings, recordRenameAlias } from './page-state/rename-alias.ts';
 import { dropPhantomMigrationDuplicates } from './facts/ontology-rekey.ts';
-import { composablePgliteTransaction, refuseThroughEnclosing, runTransaction, transactionMemo, withStatementSignal } from './page-state/transactions.ts';
+import { activePgliteTransaction, composablePgliteTransaction, refuseThroughEnclosing, runTransaction, transactionMemo, withStatementSignal } from './page-state/transactions.ts';
 import { configurePgliteCodecs, inCallerTransaction, PgliteStatementCache, untilSettled } from './pglite-statements.ts';
 import { snapshotSchemaInputs } from './snapshot-schema-inputs.ts';
 import type { PageReadScope } from './types.ts';
@@ -1358,7 +1358,7 @@ export class PGLiteEngine implements BrainEngine {
       Object.defineProperty(txEngine, '_pageTransaction', { value: true });
       Object.defineProperty(txEngine, '_heldPageKeys', { value: held });
       Object.defineProperty(txEngine, 'db', { get: () => tx });
-      return await runTransaction(tx, () => fn(txEngine));
+      return await runTransaction(tx, () => fn(txEngine), this._db ?? undefined);
     }));
     if (this._pageTransaction || !this._dbWork) return run();
     this._statements?.refuseReentry(); this._statements?.refuseOutOfOrder(); // the guard below queues behind a held reservation
@@ -3233,10 +3233,12 @@ export class PGLiteEngine implements BrainEngine {
       throw new DOMException('aborted', 'AbortError');
     }
     // #5449: an autocommit write is its own outermost transaction, so it takes the WAL checkpoint guard.
-    const queryPromise = !this._pageTransaction && this._dbWork !== null && writesWal(sql)
+    const activeTx = !this._pageTransaction && this._db ? activePgliteTransaction(this._db) : undefined;
+    const targetDb = activeTx ?? this.db;
+    const queryPromise = !this._pageTransaction && !activeTx && this._dbWork !== null && writesWal(sql)
       ? (this._checkpointGuard ??= new PgliteCheckpointGuard())
-        .runStatement(q => this.db.query(q), () => this.db.query(sql, params)).then((r) => r.rows as T[])
-      : withStatementSignal(opts?.signal, () => this.db.query(sql, params)).then((r) => r.rows as T[]); // held for a nested transaction: not sent once aborted
+        .runStatement(q => targetDb.query(q), () => targetDb.query(sql, params)).then((r) => r.rows as T[])
+      : withStatementSignal(opts?.signal, () => targetDb.query(sql, params)).then((r) => r.rows as T[]); // held for a nested transaction: not sent once aborted
     if (!opts?.signal) return queryPromise;
     const abortPromise = new Promise<T[]>((_resolve, reject) => {
       opts.signal!.addEventListener('abort', () => {

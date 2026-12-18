@@ -47,8 +47,6 @@ writes_to:
 
 ## What This Is
 
-For execution evidence rather than speech, use the separate opt-in `gbrain episodes query` or a scoped `episode_query` read. See [engineering episodes](https://github.com/garrytan/gbrain/blob/master/docs/guides/engineering-episodes.md). Never enable it from archive consent or pass conversation text as an event.
-
 Two halves of one loop:
 
 1. **IMPORT** — raw export or session log → dated markdown pages under
@@ -154,3 +152,4 @@ Follow the [agent operator protocol](../conventions/agent-operator-protocol.md) 
 - Treating `gbrain transcripts audit-secrets` as coverage for Manual Lane pages (it scans only importer-stamped pages).
 - Splitting a conversation under 24 MiB into part pages on local CLI or telling users to delete original exports after a Native search-copy import.
 - Importing private chats into a shared workspace without explicit confirmation.
+- Enabling engineering episodes from archive consent or passing conversation text as an episode event: for execution evidence rather than speech, use the separate opt-in `gbrain episodes query` or a scoped `episode_query` read ([engineering episodes](https://github.com/garrytan/gbrain/blob/master/docs/guides/engineering-episodes.md)).

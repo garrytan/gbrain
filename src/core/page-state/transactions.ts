@@ -23,6 +23,8 @@ class Scope {
   opensAsked = 0;
   opensAdmitted = 0;
   readonly root: Scope;
+  pgliteOwner: object | null = null;
+  pgliteHandle: PGlite | null = null;
   private readonly held: Held[] = [];
   private readonly quietWaiters: Array<() => void> = [];
   private readonly onClose: Array<() => void> = [];
@@ -307,12 +309,25 @@ const wrappedHandleError = () => new Error('This transaction handle wraps a nest
  * ROLLBACK: once the callback settled and every nested transaction it left open has ended, so none ends after the COMMIT
  * and none of the work they held back is dropped from a transaction that reports success.
  */
-export function runTransaction<T>(handle: object, run: () => Promise<T>): Promise<T> {
+export function runTransaction<T>(handle: object, run: () => Promise<T>, pgliteOwner?: object): Promise<T> {
   const scope = scopeOf(handle);
   if (!scope || scope.parent) return run();
-  let work: Promise<T>;
-  try { work = run(); } catch (error) { work = Promise.reject(error); }
-  return endWhenDone(scope, work);
+  const invoke = () => {
+    try { return run(); } catch (error) { return Promise.reject(error); }
+  };
+  if (pgliteOwner) {
+    scope.pgliteOwner = pgliteOwner;
+    return endWhenDone(scope, callerScope.run(scope, invoke));
+  }
+  return endWhenDone(scope, invoke());
+}
+
+/** Active composable PGLite transaction handle for owner in the current async context, or undefined once ended. */
+export function activePgliteTransaction(owner: object): PGlite | undefined {
+  for (let s = callerScope.getStore(); s; s = s.parent ?? s.caller) {
+    if (!s.ended && s.root.pgliteOwner === owner && s.pgliteHandle) return s.pgliteHandle;
+  }
+  return undefined;
 }
 
 /**
@@ -400,10 +415,14 @@ const PGLITE_STATEMENTS = new Set<PropertyKey>(['query', 'exec', 'sql', 'listen'
 export function composablePgliteTransaction(handle: Transaction, prepare?: (handle: Transaction) => Transaction): PGlite {
   if (isComposable(handle)) return handle as unknown as PGlite;
   if (scopeOf(handle)) throw wrappedHandleError();
-  const root = new Scope(null, undefined);
+  let caller = callerScope.getStore();
+  while (caller && caller.ended && !caller.parent) caller = caller.caller;
+  const root = new Scope(null, caller);
   const box: { handle: Transaction | null } = { handle: prepare ? prepare(handle) : handle };
-  root.registerClose(() => { box.handle = null; });
-  return scopedPglite(box, root);
+  const proxy = scopedPglite(box, root);
+  root.pgliteHandle = proxy;
+  root.registerClose(() => { box.handle = null; root.pgliteOwner = null; root.pgliteHandle = null; });
+  return proxy;
 }
 
 function scopedPglite(box: { handle: Transaction | null }, scope: Scope): PGlite {
@@ -430,7 +449,10 @@ function scopedPglite(box: { handle: Transaction | null }, scope: Scope): PGlite
         const name = `gbrain_nested_${++scope.root.names}`;
         await target.exec(`SAVEPOINT ${name}`);
         try {
-          const result = await runAs(child, () => fn(scopedPglite(box, child)));
+          const childHandle = scopedPglite(box, child);
+          child.pgliteHandle = childHandle;
+          child.registerClose(() => { child.pgliteHandle = null; });
+          const result = await runAs(child, () => fn(childHandle));
           await target.exec(`RELEASE SAVEPOINT ${name}`);
           return result;
         } catch (error) {

@@ -5875,8 +5875,8 @@
         "idempotent": true,
         "name": "engineering_episodes",
         "sql": {
-          "length": 3113,
-          "sha256": "0239df66de22de17e1a5fd095c5e927f876cca73613ba2d77ff4de7c4fc4b437"
+          "length": 3401,
+          "sha256": "5c5147618fdca68486738f9635b54a5e46286f07901a9cf0cebc2b6b385f655a"
         },
         "sqlFor": "absent",
         "transaction": "absent",

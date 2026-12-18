@@ -3178,7 +3178,8 @@ CREATE INDEX IF NOT EXISTS episode_source_cleanup_claims_expires_idx
   ON episode_source_cleanup_claims (expires_at);
 REVOKE ALL ON episode_source_cleanup_claims FROM PUBLIC;
 DO \$rls\$ BEGIN
-  IF EXISTS (SELECT 1 FROM pg_roles r WHERE pg_has_role(current_user, r.oid, 'USAGE') AND (r.rolbypassrls OR r.rolsuper)) THEN
+  IF EXISTS (SELECT 1 FROM pg_roles r WHERE pg_has_role(current_user, r.oid, 'USAGE') AND (r.rolbypassrls OR r.rolsuper))
+    AND EXISTS (SELECT 1 FROM pg_class c WHERE c.oid = to_regclass('episode_source_cleanup_claims') AND NOT c.relrowsecurity) THEN
     ALTER TABLE episode_source_cleanup_claims ENABLE ROW LEVEL SECURITY;
   END IF;
 END \$rls\$;
@@ -3219,11 +3220,15 @@ CREATE INDEX IF NOT EXISTS episode_evidence_skill ON episode_evidence(epoch, (da
 REVOKE ALL ON episode_enrollments FROM PUBLIC;
 REVOKE ALL ON episode_replay_seals FROM PUBLIC;
 REVOKE ALL ON episode_evidence FROM PUBLIC;
-DO \$rls\$ BEGIN
+DO \$rls\$
+DECLARE target TEXT;
+BEGIN
   IF EXISTS (SELECT 1 FROM pg_roles r WHERE pg_has_role(current_user, r.oid, 'USAGE') AND (r.rolbypassrls OR r.rolsuper)) THEN
-    ALTER TABLE episode_enrollments ENABLE ROW LEVEL SECURITY;
-    ALTER TABLE episode_replay_seals ENABLE ROW LEVEL SECURITY;
-    ALTER TABLE episode_evidence ENABLE ROW LEVEL SECURITY;
+    FOREACH target IN ARRAY ARRAY['episode_enrollments','episode_replay_seals','episode_evidence'] LOOP
+      IF EXISTS (SELECT 1 FROM pg_class c WHERE c.oid = to_regclass(quote_ident(target)) AND NOT c.relrowsecurity) THEN
+        EXECUTE format('ALTER TABLE %I ENABLE ROW LEVEL SECURITY', target);
+      END IF;
+    END LOOP;
   END IF;
 END \$rls\$;
 

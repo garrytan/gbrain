@@ -1072,11 +1072,6 @@ export async function dispatchToolCall(
       else if (readOnly || op?.scope === 'read') scoped = await memberFloorScope(engine, resolved, async () => boundMemberId(await boundIdentity(engine, opts.auth, opts.transport, opts.transport === 'stdio' && !opts.auth ? opts.stdioMember : undefined)));
       if (roomDeclaration) scoped = { ...scoped, roomDeclaration, roomAttested: !!attested?.actor };
       if (opts.enforcedMember || currentScopedGrant()) access = { ...access, hidePrivate: true, owner: false, privateReadableSources: [], ...(currentScopedGrant() ? { strictScopedPrivacy: true, remotePolicy: { ...(access.remotePolicy ?? { restricted: true }), privacyRelaxed: false } } : {}) };
-      if (name === EPISODE_QUERY_OP_NAME && (!opts.allowedOps || opts.allowedOps.has(name))) {
-        const refusal = await episodeRefusal(engine, opts, op, roomDeclaration != null || audience != null || audienceInArguments(params) || !!currentScopedGrant());
-        if (refusal) return errorResult(refusal, opts, { op: name });
-        scoped = { ...scoped, publishGates: { ...scoped.publishGates, [EPISODES_PUBLISH_GATE_KEY]: true } };
-      }
       // GST-363: on a brain that serves several people, a read from a connection bound to nobody is refused (or, in its grace, noticed) before any work.
       // An op this connection cannot reach (hidden by its surface, localOnly off stdio, or cliOnly over MCP) keeps its own refusal instead.
       const reachable = !!op && (!opts.allowedOps || opts.allowedOps.has(name)) && (!op.localOnly || opts.transport === 'stdio') && !op.cliOnly;
@@ -1095,9 +1090,14 @@ export async function dispatchToolCall(
         if (dbFailure instanceof OperationError) throw dbFailure;
         return errorResult(dbFailure, opts, { op: name });
       }
+      if (name === EPISODE_QUERY_OP_NAME && (!opts.allowedOps || opts.allowedOps.has(name))) {
+        const refusal = await episodeRefusal(engine, opts, op, roomDeclaration != null || audience != null || audienceInArguments(params) || !!currentScopedGrant());
+        if (refusal) return errorResult(refusal, opts, { op: name });
+        scoped = { ...scoped, publishGates: { ...scoped.publishGates, [EPISODES_PUBLISH_GATE_KEY]: true } };
+      }
     } catch (thrown) {
       const e = identityLookupUnavailable(thrown) ?? thrown;
-      if (name === EPISODE_QUERY_OP_NAME && (!opts.allowedOps || opts.allowedOps.has(name))) {
+      if (name === EPISODE_QUERY_OP_NAME && (!opts.allowedOps || opts.allowedOps.has(name)) && !(e instanceof OperationError && (e.code === 'requester_scope_required' || e.code === 'requester_scope_unknown'))) {
         return errorResult(await episodeRefusal(engine, opts), opts, { op: name });
       }
       if (!(e instanceof OperationError) || !/^(on_behalf_of_|actor_|requester_scope_(required|unknown)$)/.test(String(e.code))) {

@@ -17,7 +17,8 @@ export const EPISODE_REMOVAL_SCHEMA_STATEMENTS: readonly string[] = [
   ON episode_source_cleanup_claims (expires_at);`,
   `REVOKE ALL ON episode_source_cleanup_claims FROM PUBLIC;`,
   `DO $rls$ BEGIN
-  IF EXISTS (SELECT 1 FROM pg_roles r WHERE pg_has_role(current_user, r.oid, 'USAGE') AND (r.rolbypassrls OR r.rolsuper)) THEN
+  IF EXISTS (SELECT 1 FROM pg_roles r WHERE pg_has_role(current_user, r.oid, 'USAGE') AND (r.rolbypassrls OR r.rolsuper))
+    AND EXISTS (SELECT 1 FROM pg_class c WHERE c.oid = to_regclass('episode_source_cleanup_claims') AND NOT c.relrowsecurity) THEN
     ALTER TABLE episode_source_cleanup_claims ENABLE ROW LEVEL SECURITY;
   END IF;
 END $rls$;`,

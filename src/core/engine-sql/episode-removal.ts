@@ -249,7 +249,7 @@ function validTtlMs(raw?: number): number {
   return Number.isFinite(ttl) && ttl >= 1 ? Math.trunc(ttl) : DEFAULT_EPISODE_CLEANUP_CLAIM_TTL_MS;
 }
 
-function partialSchemaError(detail: string) {
+export function partialSchemaError(detail: string) {
   return opError(
     'migrations_pending',
     'Episode removal safeguard schema is partially installed, so source lifecycle stopped rather than running unguarded.',

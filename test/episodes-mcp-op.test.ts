@@ -368,14 +368,19 @@ describe('anti-enumeration denial matrix (constant episodes_unavailable + whoami
     expect((subagentErr as { code?: string })?.code).toBe('episodes_unavailable');
     expect(serviceCalls).toBe(0);
 
-    // Multi-member brain unbound caller (requester_scope_required) also normalizes identically.
+    // Multi-member brain post-grace unbound caller fails closed at GST-363 requester_scope_required before episode admission (identical whether publish gate is on or off).
     await addMember(engine, 'alice-example', { name: 'Alice Example' });
     await addMember(engine, 'bob-example', { name: 'Bob Example' });
-    const multiRes = await callDispatch({ source_id: 'build', project: 'demo' }, {
-      auth: eligibleAuth({ createdAt: Math.floor(Date.now() / 1000) + 60 }),
-    });
-    expect(multiRes.isError).toBe(true);
-    expect(compareShape(multiRes.body)).toEqual(baselineShape);
+    await engine.setConfig('access.serves_since', new Date(Date.now() - 15 * 24 * 3600 * 1000).toISOString().replace(/\.\d{3}Z$/, 'Z'));
+    const unboundAuth = eligibleAuth({ createdAt: Math.floor(Date.now() / 1000) + 60 });
+    const multiOn = await callDispatch({ source_id: 'build', project: 'demo' }, { auth: unboundAuth });
+    await engine.setConfig('mcp.publish_episodes', 'false');
+    const multiOff = await callDispatch({ source_id: 'build', project: 'demo' }, { auth: unboundAuth });
+    await engine.setConfig('mcp.publish_episodes', 'true');
+    expect(multiOn.isError).toBe(true);
+    expect(multiOn.body.code).toBe('requester_scope_required');
+    expect(compareShape(multiOn.body)).toEqual(compareShape(multiOff.body));
+    expect(serviceCalls).toBe(0);
   });
 });
 

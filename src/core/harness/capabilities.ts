@@ -13,7 +13,7 @@ import type { CatalogProvenance } from '../grants/profiles.ts';
 import type { Action, Notice } from '../agent-output.ts';
 import { EXECUTION_PREREQUISITES, addedOnlyByName, requiresExplicitApproval } from '../ops/execution-prerequisites.ts';
 import { NO_SOURCES } from '../source-id.ts';
-import { EPISODE_QUERY_OP_NAME, episodesCallerEligible } from '../../mcp/publish-gates.ts';
+import { EPISODE_QUERY_OP_NAME, episodesCallerEligible } from '../episodes/caller-policy.ts';
 
 type GrantSurface = 'verbs' | 'core' | 'starter' | 'full';
 

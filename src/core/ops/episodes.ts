@@ -12,9 +12,8 @@ import {
   EPISODES_PUBLISH_GATE_KEY,
   episodeGrantedPrivateSources,
   episodesCallerEligible,
-  readPublishGate,
   verifiedEpisodePrincipal,
-} from '../../mcp/publish-gates.ts';
+} from '../episodes/caller-policy.ts';
 
 export { EPISODE_QUERY_OP_NAME, EPISODES_PUBLISH_GATE_KEY, episodeGrantedPrivateSources, episodesCallerEligible, verifiedEpisodePrincipal };
 
@@ -527,6 +526,7 @@ export async function episodeRemoteRefusalError(
   config: OperationContext['config'] | undefined,
   ctx: Pick<OperationContext, 'remote' | 'transport'>,
 ): Promise<OperationError> {
+  const { readPublishGate } = await import('../../mcp/publish-gates.ts');
   const published = await readPublishGate(engine, config ?? null, EPISODES_PUBLISH_GATE_KEY, ctx.transport);
   if (!published) return episodeDisabledError(ctx, { gateOff: true });
   return episodeUnavailableError(ctx);
@@ -634,6 +634,7 @@ const episode_query: Operation = {
   handler: async (ctx, p) => {
     const isLocalCli = ctx.remote === false;
     if (!isLocalCli) {
+      const { readPublishGate } = await import('../../mcp/publish-gates.ts');
       const published = await readPublishGate(ctx.engine, ctx.config, EPISODES_PUBLISH_GATE_KEY, ctx.transport);
       if (!published) throw episodeDisabledError(ctx, { gateOff: true });
     }
