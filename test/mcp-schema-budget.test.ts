@@ -137,7 +137,7 @@ const MINIMUM_GUIDANCE: Record<string, string[]> = {
   put_page: ['REPLACES the whole page', 'get_page include_content:true', 'expected_revision', 'Keep a request_id UUID; retry with identical arguments', 'edit_page'],
   edit_page: ['prefer this over put_page', 'expected_revision', 'exactly once', 'all or none', 'revision_conflict'],
   get_page: ['include_content:true', 'put_page', 'edit_page'],
-  list_pages: ['sort=updated_desc', 'Default 50', 'truncated', 'updated_after_slug'],
+  list_pages: ['sort=updated_desc', 'Default 50', 'truncated', 'updated_after_slug', 'sort=updated_asc'],
   capture: ['inbox/', 'idempotent', 'put_page', 'remember'],
   remember: ['provenance', '`entity`', '`status`', 'write_pending', 'get_write_request'],
   recall: ['entity', '`query`', 'world facts only', 'synthesize'],
