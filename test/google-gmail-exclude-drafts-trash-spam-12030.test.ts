@@ -25,6 +25,7 @@ import type { GmailMessageMeta, GmailThreadData } from '../src/core/google/types
 import { CredentialError } from '../src/core/creds/errors.ts';
 import { MUTE_RECHECK, UNMUTED, closeOpenLoop, dropExcludedThreadLoops, upsertOpenLoop } from '../src/core/loops/loops-store.ts';
 import { runLoopsCatchup, settleDueGraceHolds } from '../src/core/google/loop-catchup.ts';
+import { __setChatTransportForTests } from '../src/core/ai/gateway.ts';
 import { runLoopsExtract } from '../src/core/google/loops-extract.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
 import { withEnv } from './helpers/with-env.ts';
@@ -1739,30 +1740,54 @@ describe('End-to-end Gmail sync (REST & gbrainio) and re-sync cleanup (#12030)',
       expect(extractRes).toEqual({ status: 'skipped', reason: 'excluded_gmail_label', commitments: 0, decisions: 0, loop_ids: [] });
 
       // runLoopsCatchup settles permanently-deleted (404) stale DRAFT pages so cu.done converges,
-      // and queues a due no-spec grace hold to re-render live stale pages without enqueueing loops_extract.
+      // and overwrites any cached/future grace hold with a due no-spec re-render hold without enqueueing loops_extract.
       const catchupLogs: string[] = [];
-      const cuState = {} as unknown as Parameters<typeof runLoopsCatchup>[0]['state'];
-      await runLoopsCatchup({
-        engine,
-        sourceId: pf.id,
-        state: cuState,
-        myAddresses: new Set([OWNER]),
-        inFlight: new Set(),
-        log: (m) => catchupLogs.push(m),
-        now: NOW_MS,
-        fetchThread: async (tid) => {
-          if (tid === '17ff900000000097') {
-            return {
-              threadId: tid,
-              account: OWNER,
-              excludedMessageCount: 1,
-              messages: [metaMsg({ id: '18ff900000000097', threadId: tid, fromAddress: ALICE, to: [OWNER], subject: 'Hi', bodyText: 'Hello?', internalDateMs: NOW_MS - 2 * DAY, labelIds: ['INBOX'] })],
-            };
-          }
-          return null;
+      const cuState = {
+        loop_grace_holds: {
+          '17ff900000000097': {
+            due_ms: NOW_MS + DAY,
+            slug: staleMsgIdSlug,
+            rev: '18ff900000000098',
+            spec: {
+              loopType: 'unanswered_inbound',
+              counterpartyEmail: ALICE,
+              summary: 'Stale cached grace spec',
+              evidence: [{ message_id: '18ff900000000098', quote: 'Trashed body' }],
+              lastActivityMs: NOW_MS - 2 * DAY,
+              openedMs: NOW_MS - 2 * DAY,
+            },
+          },
         },
+      } as unknown as Parameters<typeof runLoopsCatchup>[0]['state'];
+      __setChatTransportForTests(async () => {
+        throw new Error('unexpected chat call');
       });
-      // 404 stale DRAFT page (17ff900000000095) settled cleanly instead of stalling cu.done; live stale page (17ff900000000097) queued re-render hold.
+      try {
+        await runLoopsCatchup({
+          engine,
+          sourceId: pf.id,
+          state: cuState,
+          myAddresses: new Set([OWNER]),
+          inFlight: new Set(),
+          log: (m) => catchupLogs.push(m),
+          now: NOW_MS,
+          fetchThread: async (tid) => {
+            if (tid === '17ff900000000097') {
+              return {
+                threadId: tid,
+                account: OWNER,
+                excludedMessageCount: 1,
+                messages: [metaMsg({ id: '18ff900000000097', threadId: tid, fromAddress: ALICE, to: [OWNER], subject: 'Hi', bodyText: 'Hello?', internalDateMs: NOW_MS - 2 * DAY, labelIds: ['INBOX'] })],
+              };
+            }
+            return null;
+          },
+        });
+      } finally {
+        __setChatTransportForTests(null);
+      }
+      // 404 stale DRAFT page (17ff900000000095) settled cleanly instead of stalling cu.done;
+      // live stale page (17ff900000000097) overwrote its stale future/spec hold with a due no-spec re-render hold.
       expect(cuState.loop_grace_holds?.['17ff900000000095']).toBeUndefined();
       expect(cuState.loop_grace_holds?.['17ff900000000097']).toEqual({ due_ms: NOW_MS, slug: staleMsgIdSlug, rev: null, spec: null });
       expect(catchupLogs.some((l) => l.includes('queued re-render for next sweep'))).toBe(true);
@@ -1771,6 +1796,49 @@ describe('End-to-end Gmail sync (REST & gbrainio) and re-sync cleanup (#12030)',
         [`%${stalePreFixSlug}%`, `%${staleMsgIdSlug}%`],
       );
       expect(enqueuedStale).toEqual([]);
+
+      // Moving slug on re-sync (when earliest pre-fix unsent DRAFT is stripped or earliest message is purged)
+      // deletes the stale old-slug page so only the new clean slug remains live.
+      const T_MOVE = '17ff900000000099';
+      const oldSlug = 'emails/2026-04-01-old-draft-subject-17ff9000';
+      await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
+      await engine.putPage(oldSlug, {
+        title: 'Old draft subject',
+        type: 'email',
+        compiled_truth: 'Stale pre-fix draft + real follow-up.',
+        frontmatter: {
+          thread_id: T_MOVE,
+          date: new Date(NOW_MS - 2 * DAY).toISOString(),
+          from: ALICE,
+          labels: ['INBOX', 'DRAFT'],
+          message_ids: ['18ff90000000009a', '18ff90000000009b'],
+        },
+      }, { sourceId: pf.id });
+      await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
+      const moveFetch: typeof fetch = (async (input) => {
+        const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+        if (url.includes('/profile')) return json({ emailAddress: OWNER, historyId: '2300' });
+        if (url.includes('/settings/sendAs')) return json({ sendAs: [{ sendAsEmail: OWNER, isPrimary: true }] });
+        if (url.includes('/labels')) return json({ labels: [{ id: 'INBOX', name: 'INBOX' }] });
+        if (url.includes('/history')) return json({ historyId: '2300', history: [{ id: '2300', messagesAdded: [{ message: { id: '18ff90000000009b', threadId: T_MOVE } }] }] });
+        if (url.includes(`/threads/${T_MOVE}`)) {
+          return json({
+            id: T_MOVE,
+            messages: [
+              rawMsg({ id: '18ff90000000009a', threadId: T_MOVE, from: OWNER, to: ALICE, subject: 'Old draft subject', body: 'Unsent draft.', ms: NOW_MS - 10 * DAY, labelIds: ['DRAFT'] }),
+              rawMsg({ id: '18ff90000000009b', threadId: T_MOVE, from: ALICE, to: OWNER, subject: 'Real live subject', body: 'Can we meet next week?', ms: NOW_MS - 2 * DAY, labelIds: ['INBOX'] }),
+            ],
+          });
+        }
+        return json({ error: { message: `unexpected: ${url}` } }, 404);
+      }) as typeof fetch;
+      await runGoogleSync(engine, pf.id, pcfg, options, withGoogleAccount(moveFetch, OWNER));
+      const movePages = await engine.executeRaw<{ slug: string }>(
+        "SELECT slug FROM pages WHERE source_id = $1 AND type = 'email' AND deleted_at IS NULL AND frontmatter @> jsonb_build_object('thread_id', $2::text)",
+        [pf.id, T_MOVE],
+      );
+      expect(movePages).toHaveLength(1);
+      expect(movePages[0].slug).not.toBe(oldSlug);
 
       await disposePersistenceConsumer(engine);
     }

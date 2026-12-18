@@ -62,7 +62,6 @@ import { GbrainioGmailReader } from './gbrainio-gmail.ts';
 import { applyTierFrontmatter, classifyThreadTier, entryHash, isPrivateThread, parsePrivateSenders, type IngestTier, type PrivateSenders } from './ingest-tiers.ts';
 import { renderThreadPage, threadRelPath } from './google-render.ts';
 import { gmailRedactionOn, redactThreadBodies } from './gmail-redact.ts';
-import { slugifyPath } from '../sync.ts';
 import {
   ALL_GOOGLE_SERVICES,
   isGmailHoldKey,
@@ -301,20 +300,14 @@ const BACKFILL_BATCH_THREADS = 25;
 
 async function querySourceEmailPages(
   deps: GoogleSyncDeps,
-  query: { by: 'slug'; slug: string } | { by: 'threadId'; threadId: string },
+  threadId: string,
 ): Promise<Array<{ slug: string; source_path: string | null }>> {
-  const [sql, params] = query.by === 'slug'
-    ? [
-        'SELECT slug, source_path FROM pages WHERE source_id = $1 AND slug = $2 AND deleted_at IS NULL',
-        [deps.sourceId, query.slug],
-      ]
-    : [
-        `SELECT slug, source_path FROM pages
-          WHERE source_id = $1 AND deleted_at IS NULL AND slug LIKE 'emails/%'
-            AND frontmatter @> jsonb_build_object('thread_id', $2::text)`,
-        [deps.sourceId, query.threadId],
-      ];
-  return deps.engine.executeRaw<{ slug: string; source_path: string | null }>(sql, params);
+  return deps.engine.executeRaw<{ slug: string; source_path: string | null }>(
+    `SELECT slug, source_path FROM pages
+      WHERE source_id = $1 AND type = 'email' AND deleted_at IS NULL
+        AND frontmatter @> jsonb_build_object('thread_id', $2::text)`,
+    [deps.sourceId, threadId],
+  );
 }
 
 async function processThread(
@@ -324,7 +317,7 @@ async function processThread(
   activePack: ActivePack,
   summary: GoogleSyncSummary,
   countedSlugs: Set<string>,
-  seen: { thread?: GmailThreadData; tier?: IngestTier; slug?: string | null; excludedSettled?: boolean } = {},
+  seen: { thread?: GmailThreadData; tier?: IngestTier; slug?: string | null; excludedSettled?: boolean; deletedSlugs?: Set<string> } = {},
   cutoffMs?: number,
 ): Promise<GmailThreadData | null> {
   const fetched = await gmail.getThread(threadId, deps.cfg.account, {
@@ -334,7 +327,7 @@ async function processThread(
   seen.thread = thread;
   summary.threadsSeen++;
   const settleExcluded = async (): Promise<void> => {
-    const stalePages = await querySourceEmailPages(deps, { by: 'threadId', threadId: thread.threadId });
+    const stalePages = await querySourceEmailPages(deps, thread.threadId);
     if (stalePages.length > 0) {
       summary.deleted += await deleteEmailPages(deps, stalePages);
     }
@@ -360,9 +353,10 @@ async function processThread(
   }
   const newestMs = thread.messages[thread.messages.length - 1]?.internalDateMs ?? 0;
   // #8482: the change feed and held retries name threads of any age; the history window keeps a thread with no page out, as the backfill does.
+  let existingPages: Array<{ slug: string; source_path: string | null }> | undefined;
   if (cutoffMs !== undefined && newestMs < cutoffMs) {
-    const [page] = await querySourceEmailPages(deps, { by: 'slug', slug: slugifyPath(threadRelPath(thread)) });
-    if (!page) return null;
+    existingPages = await querySourceEmailPages(deps, thread.threadId);
+    if (existingPages.length === 0) return null;
   }
   const ownerStamp = await sourceSpeakerOwnerStamp(deps.engine, deps.sourceId);
   const rendered = renderThreadPage(thread, ownerStamp ?? undefined);
@@ -396,6 +390,12 @@ async function processThread(
   if (slug === null) {
     delete deps.loopState?.loop_grace_holds?.[thread.threadId];
     return thread;
+  }
+  const priorPages = existingPages ?? await querySourceEmailPages(deps, thread.threadId);
+  const movedPages = priorPages.filter((p) => p.slug !== slug);
+  if (movedPages.length > 0) {
+    summary.deleted += await deleteEmailPages(deps, movedPages);
+    seen.deletedSlugs = new Set(movedPages.map((p) => p.slug));
   }
   for (const message of thread.messages) {
     const state = message.attachmentInspection?.state ?? 'not_inspected';
@@ -855,7 +855,7 @@ async function retierPrivatePages(g: GmailSweep): Promise<'aborted' | void> {
   let unsettled = 0;
   for (const [tid, threadPages] of [...byThread].slice(0, RETIER_MAX_THREADS)) {
     if (deps.opts.signal?.aborted) return 'aborted';
-    const seen: { thread?: GmailThreadData; tier?: IngestTier; slug?: string | null; excludedSettled?: boolean } = {};
+    const seen: { thread?: GmailThreadData; tier?: IngestTier; slug?: string | null; excludedSettled?: boolean; deletedSlugs?: Set<string> } = {};
     try {
       await processThread(deps, g.gmail, tid, g.activePack, g.summary, g.countedSlugs, seen);
     } catch (e) {
@@ -881,7 +881,7 @@ async function retierPrivatePages(g: GmailSweep): Promise<'aborted' | void> {
       continue;
     }
     rewritten++;
-    const moved = threadPages.filter((p) => p.slug !== seen.slug);
+    const moved = threadPages.filter((p) => p.slug !== seen.slug && !seen.deletedSlugs?.has(p.slug));
     if (moved.length > 0) g.summary.deleted += await deleteEmailPages(deps, moved);
   }
   if (rewritten > 0) {

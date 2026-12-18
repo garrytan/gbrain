@@ -382,7 +382,8 @@ export async function runLoopsCatchup(ctx: {
         continue;
       }
       const holds = ctx.state.loop_grace_holds ??= {};
-      if (!holds[c.thread_id]) {
+      const existing = holds[c.thread_id];
+      if (!existing || existing.spec !== null || existing.rev !== null || existing.due_ms > now) {
         holds[c.thread_id] = { due_ms: now, slug: c.slug, rev: null, spec: null };
         pruneGraceHolds(holds, ctx.log);
       }
