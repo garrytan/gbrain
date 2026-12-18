@@ -155,7 +155,9 @@ export function mapOpenclawLine(entry: unknown): OpenclawLineResult {
   const voice = extractExplicitVoiceIdentity(m, e);
   const voiceFields = voice.status === 'ok'
     ? { voiceRef: voice.value.voiceRef, ...(voice.value.originatingEvent ? { originatingEvent: voice.value.originatingEvent } : {}) }
-    : {};
+    : voice.status === 'conflict'
+      ? { voiceRefConflict: true as const }
+      : {};
   return { kind: 'message', message: { role, timestamp, text, ...voiceFields }, ...(toolCalls.length > 0 ? { toolCalls } : {}) };
 }
 

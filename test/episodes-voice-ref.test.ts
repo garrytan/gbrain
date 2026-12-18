@@ -19,6 +19,7 @@ import { openclawAdapter } from '../src/core/transcripts/openclaw.ts';
 import { openclawGatewayReader } from '../src/core/transcripts/openclaw-gateway.ts';
 import { archiveMessageId } from '../src/core/transcripts/archive-message-id.ts';
 import { runTranscriptArchive } from '../src/core/transcripts/archive.ts';
+import { fileReader } from '../src/core/transcripts/archive-readers.ts';
 import type { EpisodeEvent, EpisodeObservation, EpisodeRead } from '../src/core/episodes/types.ts';
 import type { ParsedSession } from '../src/core/transcripts/types.ts';
 import {
@@ -1182,6 +1183,208 @@ describe('voice_ref identity, zero-inference 4-bucket reconciliation, and episod
         });
         expect((await lookupVoiceRefOnSource(engine, { sourceId: 'personal-voice', voiceRef: refDel })).status).toBe('unmatched');
       });
+    });
+
+    test('conflict markers survive gateway/file normalization, multi-file loadSession dedupe, and turn-level coverage reconciliation', async () => {
+      const originA = { channel: 'telegram', chat_id: 'chat-r1', message_id: 'msg-r1-a' };
+      const originB = { channel: 'telegram', chat_id: 'chat-r1', message_id: 'msg-r1-b' };
+      const originC = { channel: 'telegram', chat_id: 'chat-r1', message_id: 'msg-r1-c' };
+      const refA = makeVoiceRef(originA)!;
+      const refB = makeVoiceRef(originB)!;
+      const refC = makeVoiceRef(originC)!;
+
+      // (1) Gateway message with conflicting originatingEvent (B) vs voice_ref (A) must NOT be filled by a file copy carrying A.
+      const gwReader = openclawGatewayReader({
+        transport: {
+          async call(method) {
+            if (method === 'sessions.list') {
+              return { sessions: [{ key: 's-r1-gw', updatedAt: Date.parse('2026-06-05T10:00:00Z') }], hasMore: false };
+            }
+            if (method === 'chat.history') {
+              return {
+                sessionId: 'sess-r1-gw',
+                hasMore: false,
+                messages: [
+                  {
+                    role: 'user',
+                    timestamp: '2026-06-05T10:00:00Z',
+                    content: 'conflicted gateway voice note',
+                    originatingEvent: originB,
+                    voice_ref: refA,
+                    __openclaw: { id: 'gw-r1-1' },
+                  },
+                ],
+              };
+            }
+            return {};
+          },
+        },
+      });
+      const gwConvs = await gwReader.list();
+      expect(gwConvs).toHaveLength(1);
+      expect(gwConvs[0]!.session.messages[0]!.voiceRef).toBeUndefined();
+      expect(gwConvs[0]!.session.messages[0]!.voiceRefConflict).toBe(true);
+
+      const dir = mkdtempSync(join(tmpdir(), 'gb-voice-r1-'));
+      try {
+        const conflictFile = join(dir, 'sess-r1-conflict.jsonl');
+        writeFileSync(conflictFile, [
+          JSON.stringify({ type: 'session', id: 'sess-r1-conflict', timestamp: '2026-06-05T10:00:00Z' }),
+          JSON.stringify({
+            type: 'message',
+            timestamp: '2026-06-05T10:00:00Z',
+            message: {
+              role: 'user',
+              timestamp: '2026-06-05T10:00:00Z',
+              content: 'conflicted file voice note',
+              originatingEvent: originB,
+              voice_ref: refA,
+            },
+          }),
+        ].join('\n') + '\n');
+        const parsedConflict: ParsedSession[] = [];
+        for await (const s of openclawAdapter.parse(conflictFile)) parsedConflict.push(s);
+        expect(parsedConflict[0]!.messages[0]!.voiceRef).toBeUndefined();
+        expect(parsedConflict[0]!.messages[0]!.voiceRefConflict).toBe(true);
+
+        const homeDir = mkdtempSync(join(tmpdir(), 'gb-voice-r1-home-'));
+        try {
+          await engine.executeRaw(`INSERT INTO sources (id, name) VALUES ('personal-voice', 'Personal') ON CONFLICT DO NOTHING`);
+          await withEnv({ GBRAIN_HOME: homeDir }, async () => {
+            await runTranscriptArchive(engine, {
+              mode: 'run',
+              sourceId: 'personal-voice',
+              now: new Date('2026-06-06T12:00:00Z'),
+              readers: [
+                {
+                  harness: 'openclaw',
+                  name: 'gw-conflict-vs-file',
+                  async *scan() {
+                    const ck = ['openclaw', 'sess-r1-gw'].join(':');
+                    yield {
+                      harness: 'openclaw',
+                      via: 'gateway',
+                      sessionId: 'sess-r1-gw',
+                      conversationKey: ck,
+                      days: ['2026-06-05'],
+                      newest: '2026-06-05T10:00:00Z',
+                      async load() {
+                        return gwConvs[0]!;
+                      },
+                    };
+                    yield {
+                      harness: 'openclaw',
+                      via: 'file',
+                      sessionId: 'sess-r1-gw',
+                      conversationKey: ck,
+                      days: ['2026-06-05'],
+                      newest: '2026-06-05T10:00:00Z',
+                      async load() {
+                        return {
+                          harness: 'openclaw',
+                          sessionId: 'sess-r1-gw',
+                          conversationKey: ck,
+                          channel: { chatType: 'direct' as const, verified: true },
+                          session: {
+                            meta: { harness: 'openclaw', sessionId: 'sess-r1-gw', startedAt: '2026-06-05T10:00:00Z' },
+                            messages: [
+                              {
+                                role: 'user',
+                                timestamp: '2026-06-05T10:00:00Z',
+                                text: 'conflicted gateway voice note',
+                                voiceRef: refA,
+                                originatingEvent: originA,
+                              },
+                            ],
+                          },
+                        };
+                      },
+                    };
+                  },
+                },
+              ],
+            });
+            expect((await lookupVoiceRefOnSource(engine, { sourceId: 'personal-voice', voiceRef: refA })).status).toBe('unmatched');
+          });
+
+          // (2) Multi-file loadSession deduplication: live + reset files for the same session with identical role/timestamp/text
+          //     but conflicting originatingEvent (A vs B) must fail closed rather than keeping the first file's voiceRef.
+          const rotRoot = join(dir, 'rot-sessions');
+          const { mkdirSync } = await import('node:fs');
+          mkdirSync(rotRoot, { recursive: true });
+          writeFileSync(join(rotRoot, 'sess-rot.jsonl'), [
+            JSON.stringify({ type: 'session', id: 'sess-rot', timestamp: '2026-06-05T11:00:00Z' }),
+            JSON.stringify({
+              type: 'message',
+              timestamp: '2026-06-05T11:00:00Z',
+              message: {
+                role: 'user',
+                timestamp: '2026-06-05T11:00:00Z',
+                content: 'rotated duplicate turn',
+                originatingEvent: originA,
+              },
+            }),
+          ].join('\n') + '\n');
+          writeFileSync(join(rotRoot, 'sess-rot.jsonl.reset.2026-06-05T11-05-00Z'), [
+            JSON.stringify({ type: 'session', id: 'sess-rot', timestamp: '2026-06-05T11:00:00Z' }),
+            JSON.stringify({
+              type: 'message',
+              timestamp: '2026-06-05T11:00:00Z',
+              message: {
+                role: 'user',
+                timestamp: '2026-06-05T11:00:00Z',
+                content: 'rotated duplicate turn',
+                originatingEvent: originB,
+              },
+            }),
+          ].join('\n') + '\n');
+
+          const reader = fileReader({ format: 'openclaw', root: rotRoot, extension: '.jsonl' });
+          const entries = [];
+          for await (const entry of reader.scan!({ dayOf: (ts) => ts.slice(0, 10) })) entries.push(entry);
+          expect(entries).toHaveLength(1);
+          const loaded = await entries[0]!.load();
+          expect(loaded).not.toBeNull();
+          expect(loaded!.session.messages).toHaveLength(1);
+          expect(loaded!.session.messages[0]!.voiceRef).toBeUndefined();
+          expect(loaded!.session.messages[0]!.voiceRefConflict).toBe(true);
+        } finally {
+          rmSync(homeDir, { recursive: true, force: true });
+        }
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+
+      // (3) Conflicted archived row on (slug S, turn T) invalidates another claim A on that same (slug S, turn T).
+      const turnId = archiveMessageId({ role: 'user', timestamp: '2026-06-05T12:00:00Z', text: 'shared turn' });
+      const report = assessVoiceRefCoverage({
+        originals: [{ original_id: 'orig-r1-a', voice_ref: refA }],
+        archivedTurns: [
+          { slug: 'conversations/shared-turn', turn_id: turnId, voice_ref: refA },
+          { slug: 'conversations/shared-turn', turn_id: turnId, originating_event: originB, voice_ref: refC },
+        ],
+      });
+      expect(report.counts.exact_unique_association).toBe(0);
+      expect(report.counts.ambiguous_association).toBe(1);
+      expect(report.buckets.ambiguous_association[0]).toEqual({
+        original_id: 'orig-r1-a',
+        voice_ref: refA,
+        reason: 'conflicting_archived_identity',
+      });
+      const bf = await backfillVoiceRefLinks(engine, {
+        sourceId: 'personal-voice',
+        originals: [{ original_id: 'orig-r1-a', voice_ref: refA }],
+        archivedTurns: [
+          { slug: 'conversations/shared-turn', turn_id: turnId, voice_ref: refA },
+          { slug: 'conversations/shared-turn', turn_id: turnId, originating_event: originB, voice_ref: refC },
+        ],
+      });
+      expect(bf.created).toBe(0);
+      expect(bf.updated).toBe(0);
+      expect(bf.skipped_non_unique).toBe(1);
+      expect((await lookupVoiceRefOnSource(engine, { sourceId: 'personal-voice', voiceRef: refA })).status).toBe('unmatched');
+      expect(bf.coverage.counts.exact_unique_association).toBe(0);
+      expect(bf.coverage.counts.ambiguous_association).toBe(1);
     });
   });
 });

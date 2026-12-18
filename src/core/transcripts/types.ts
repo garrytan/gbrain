@@ -47,6 +47,31 @@ export interface TranscriptMessage {
   originatingEvent?: VoiceOriginatingEvent;
   /** Canonical opaque voice reference (`voice:v1:<sha256>`) derived strictly from originatingEvent or explicitly supplied. */
   voiceRef?: string;
+  /** Set when explicit voice metadata for this message conflicted; fail-closed so another copy cannot fill voiceRef. */
+  voiceRefConflict?: boolean;
+}
+
+export function mergeMessageVoiceMetadata(cur: TranscriptMessage, incoming: TranscriptMessage): TranscriptMessage {
+  if (cur.voiceRefConflict || incoming.voiceRefConflict) {
+    if (cur.voiceRefConflict && !cur.voiceRef && !cur.originatingEvent) return cur;
+    const { voiceRef: _dropRef, originatingEvent: _dropOrigin, ...rest } = cur;
+    return { ...rest, voiceRefConflict: true };
+  }
+  if (cur.voiceRef && incoming.voiceRef && cur.voiceRef !== incoming.voiceRef) {
+    const { voiceRef: _dropRef, originatingEvent: _dropOrigin, ...rest } = cur;
+    return { ...rest, voiceRefConflict: true };
+  }
+  if (!cur.voiceRef && incoming.voiceRef) {
+    return {
+      ...cur,
+      voiceRef: incoming.voiceRef,
+      ...(incoming.originatingEvent && !cur.originatingEvent ? { originatingEvent: incoming.originatingEvent } : {}),
+    };
+  }
+  if (cur.voiceRef && cur.voiceRef === incoming.voiceRef && !cur.originatingEvent && incoming.originatingEvent) {
+    return { ...cur, originatingEvent: incoming.originatingEvent };
+  }
+  return cur;
 }
 
 export interface TranscriptSessionMeta {

@@ -62,8 +62,7 @@ import { holdPageEmbedding } from '../page-embedding-budget.ts';
 import { PAGE_MAX_BYTES } from '../page-size-policy.ts';
 import { parseTranscriptMaxBytes, validateTranscriptMaxBytes } from './byte-cap.ts';
 import { createHermesSnapshotPool, type HermesSnapshotPool } from './hermes-snapshot.ts';
-import type { ParsedSession, TranscriptFormat } from './types.ts';
-import { transcriptFullId } from './types.ts';
+import { mergeMessageVoiceMetadata, transcriptFullId, type ParsedSession, type TranscriptFormat, type TranscriptMessage } from './types.ts';
 import { archiveMessageId } from './archive-message-id.ts';
 import {
   upsertPageVoiceRefLinks,
@@ -625,31 +624,24 @@ function mergeScanEntries(gateway: ArchiveScanEntry, files: ArchiveScanEntry[]):
       const base = await gateway.load();
       if (!base) return null;
       const byId = new Map<string, number>();
-      const conflictedVoiceIds = new Set<string>();
-      const messages = base.session.messages.map((m, idx) => {
-        byId.set(archiveMessageId(m), idx);
-        return m;
-      });
+      const messages: TranscriptMessage[] = [];
+      for (const m of base.session.messages) {
+        const id = archiveMessageId(m);
+        const existingIdx = byId.get(id);
+        if (existingIdx !== undefined) {
+          messages[existingIdx] = mergeMessageVoiceMetadata(messages[existingIdx]!, m);
+        } else {
+          byId.set(id, messages.length);
+          messages.push(m);
+        }
+      }
       for (const f of files) {
         const conv = await f.load();
         for (const m of conv?.session.messages ?? []) {
           const id = archiveMessageId(m);
           const existingIdx = byId.get(id);
           if (existingIdx !== undefined) {
-            const cur = messages[existingIdx]!;
-            if (cur.voiceRef && m.voiceRef && cur.voiceRef !== m.voiceRef) {
-              conflictedVoiceIds.add(id);
-              const { voiceRef: _dropRef, originatingEvent: _dropOrigin, ...rest } = cur;
-              messages[existingIdx] = rest;
-            } else if (!conflictedVoiceIds.has(id) && !cur.voiceRef && m.voiceRef) {
-              messages[existingIdx] = {
-                ...cur,
-                voiceRef: m.voiceRef,
-                ...(m.originatingEvent && !cur.originatingEvent ? { originatingEvent: m.originatingEvent } : {}),
-              };
-            } else if (!conflictedVoiceIds.has(id) && cur.voiceRef === m.voiceRef && !cur.originatingEvent && m.originatingEvent) {
-              messages[existingIdx] = { ...cur, originatingEvent: m.originatingEvent };
-            }
+            messages[existingIdx] = mergeMessageVoiceMetadata(messages[existingIdx]!, m);
             continue;
           }
           byId.set(id, messages.length);
@@ -666,20 +658,42 @@ function mergeScanEntries(gateway: ArchiveScanEntry, files: ArchiveScanEntry[]):
 const FLUSH_DAYS = 200;
 
 function collectDayVoiceLinks(raw: ParsedSession['messages'], indexes: readonly number[]): VoiceRefLinkInput[] {
-  const voiceLinks: VoiceRefLinkInput[] = [];
+  const byTurn = new Map<string, VoiceRefLinkInput>();
+  const conflictedTurns = new Set<string>();
   for (const i of indexes) {
     const msg = raw[i]!;
-    if (msg.role !== 'user' || !msg.voiceRef) continue;
-    voiceLinks.push({
+    if (msg.role !== 'user') continue;
+    const turnId = archiveMessageId(msg);
+    if (msg.voiceRefConflict) {
+      conflictedTurns.add(turnId);
+      byTurn.delete(turnId);
+      continue;
+    }
+    if (!msg.voiceRef || conflictedTurns.has(turnId)) continue;
+    const existing = byTurn.get(turnId);
+    if (existing) {
+      if (existing.voice_ref !== msg.voiceRef) {
+        conflictedTurns.add(turnId);
+        byTurn.delete(turnId);
+      } else if (!existing.channel && msg.originatingEvent) {
+        byTurn.set(turnId, {
+          ...existing,
+          channel: msg.originatingEvent.channel,
+          identity_fields: voiceOriginIdentityFields(msg.originatingEvent),
+        });
+      }
+      continue;
+    }
+    byTurn.set(turnId, {
       voice_ref: msg.voiceRef,
-      turn_id: archiveMessageId(msg),
+      turn_id: turnId,
       ...(msg.originatingEvent ? {
         channel: msg.originatingEvent.channel,
         identity_fields: voiceOriginIdentityFields(msg.originatingEvent),
       } : {}),
     });
   }
-  return voiceLinks;
+  return [...byTurn.values()];
 }
 /** Bump when the built-in redaction detectors change, so backfill re-redacts finished days written under the old ones. */
 const ARCHIVE_REDACTION_RULES = 'archive-redaction-1';

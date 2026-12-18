@@ -31,6 +31,7 @@ export interface ArchivedTranscriptTurnRef {
   channel?: string;
   originating_event?: Partial<VoiceOriginatingEvent> | null;
   voice_ref?: string | null;
+  voice_ref_conflict?: boolean;
 }
 
 export interface VoiceRefExactMatch {
@@ -105,13 +106,19 @@ export function assessVoiceRefCoverage(input: {
   const turnsByRef = new Map<string, Map<string, NormalizedTurnMatch>>();
   const refsByTurnKey = new Map<string, Set<string>>();
   const conflictedArchivedRefs = new Set<string>();
+  const conflictedTurnKeys = new Set<string>();
 
   for (const turn of input.archivedTurns) {
+    const validSlug = typeof turn.slug === 'string' && turn.slug.trim().length > 0 && !/[\u0000-\u001f\u007f]/.test(turn.slug);
+    const validTurnId = typeof turn.turn_id === 'string' && VOICE_TURN_ID_RE.test(turn.turn_id);
+    const turnKey = validSlug && validTurnId ? turn.slug + '\u0000' + turn.turn_id : null;
+
     const extracted = extractExplicitVoiceIdentity({
       originating_event: turn.originating_event,
       voice_ref: turn.voice_ref,
     });
-    if (extracted.status === 'conflict') {
+    if (turn.voice_ref_conflict === true || extracted.status === 'conflict') {
+      if (turnKey) conflictedTurnKeys.add(turnKey);
       if (typeof turn.voice_ref === 'string') conflictedArchivedRefs.add(turn.voice_ref);
       const fromOrigin = extractExplicitVoiceIdentity({ originating_event: turn.originating_event });
       if (fromOrigin.status === 'ok') conflictedArchivedRefs.add(fromOrigin.value.voiceRef);
@@ -119,30 +126,27 @@ export function assessVoiceRefCoverage(input: {
     }
     if (extracted.status !== 'ok') continue;
     const ref = extracted.value.voiceRef;
-    const validSlug = typeof turn.slug === 'string' && turn.slug.trim().length > 0 && !/[\u0000-\u001f\u007f]/.test(turn.slug);
-    const validTurnId = typeof turn.turn_id === 'string' && VOICE_TURN_ID_RE.test(turn.turn_id);
-    if (!validSlug || !validTurnId) {
+    if (!turnKey) {
       conflictedArchivedRefs.add(ref);
       continue;
     }
-    const key = turn.slug + '\u0000' + turn.turn_id;
     let bucket = turnsByRef.get(ref);
     if (!bucket) {
       bucket = new Map();
       turnsByRef.set(ref, bucket);
     }
-    bucket.set(key, { slug: turn.slug, turn_id: turn.turn_id, key });
+    bucket.set(turnKey, { slug: turn.slug, turn_id: turn.turn_id, key: turnKey });
 
-    let turnRefs = refsByTurnKey.get(key);
+    let turnRefs = refsByTurnKey.get(turnKey);
     if (!turnRefs) {
       turnRefs = new Set();
-      refsByTurnKey.set(key, turnRefs);
+      refsByTurnKey.set(turnKey, turnRefs);
     }
     turnRefs.add(ref);
   }
 
-  for (const refs of refsByTurnKey.values()) {
-    if (refs.size > 1) {
+  for (const [turnKey, refs] of refsByTurnKey.entries()) {
+    if (refs.size > 1 || conflictedTurnKeys.has(turnKey)) {
       for (const ref of refs) conflictedArchivedRefs.add(ref);
     }
   }
