@@ -334,6 +334,7 @@ export async function runManagedSourceLifecycle(engine:BrainEngine,input:SourceL
     if(input.operation==='rebind'&&root&&currentRoot&&currentRoot!==root.worktree&&manifests.has(currentRoot)&&manifests.has(root.worktree)
       &&storedManifestScope(manifests.get(currentRoot))!==storedManifestScope(manifests.get(root.worktree)))
       manifests.set(root.worktree,worktreeManifest(root.worktree,{progress:humanManifestProgress(),scope:storedManifestScope(manifests.get(currentRoot))}));
+    if (cleanupClaim) await acquireManagedEpisodeCleanupClaim(engine, input, requestId, before);
     // #7702/#8905: a remove or purge first deletes the source's pages in bounded batches, each its own transaction behind
     // the final transaction's preconditions; any precondition that would refuse or replay stops batching and the final
     // transaction reports it. Committed batches are durable, so a retry with the same request_id resumes. A batch

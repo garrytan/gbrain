@@ -20,6 +20,7 @@ import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
 import { purgeExpiredSources, softDeleteSource } from '../src/core/destructive-guard.ts';
 import { removeSource } from '../src/core/sources-ops.ts';
 import {
+  DEFAULT_EPISODE_CLEANUP_CLAIM_TTL_MS,
   EPISODE_CLEANUP_CLAIMS_TABLE,
   EPISODE_ENROLLMENTS_TABLE,
   EPISODE_REMOVAL_SCHEMA_SQL,
@@ -214,4 +215,67 @@ describe('managed source lifecycle episode removal safeguards (PGLite)', () => {
       expect(res.state).toBe('committed');
       expect(await engine.executeRaw('SELECT id FROM sources WHERE id = $1', [source])).toHaveLength(0);
     }, { withPages: 1, installEpisodes: false }), 60_000);
+
+  test('managed remove renews cleanup claim after slow manifest walk and still refuses concurrent enrollment', () =>
+    withManagedFixture(async ({ source, incarnation }) => {
+      await engine.executeRaw("UPDATE persistence_worktrees SET manifest = '{}'::jsonb");
+      let expiredOnce = false;
+      const wrappedEngine = new Proxy(engine, {
+        get(target, prop, receiver) {
+          if (prop === 'transaction') {
+            return async <T>(fn: (tx: BrainEngine) => Promise<T>): Promise<T> => {
+              const out = await target.transaction(fn);
+              if (!expiredOnce) {
+                const rows = await target.executeRaw<{ c: number }>('SELECT count(*)::int AS c FROM episode_source_cleanup_claims WHERE source_incarnation = $1::uuid', [incarnation]);
+                if (rows[0]?.c === 1) {
+                  expiredOnce = true;
+                  await target.executeRaw("UPDATE episode_source_cleanup_claims SET claimed_at = now() - INTERVAL '20 minutes', expires_at = now() - INTERVAL '1 second' WHERE source_incarnation = $1::uuid", [incarnation]);
+                }
+              }
+              return out;
+            };
+          }
+          const value = Reflect.get(target, prop, receiver);
+          return typeof value === 'function' ? value.bind(target) : value;
+        },
+      });
+      const res = await runManagedSourceLifecycle(wrappedEngine, { operation: 'remove', sourceId: source, confirmDestructive: true });
+      expect(DEFAULT_EPISODE_CLEANUP_CLAIM_TTL_MS).toBeGreaterThanOrEqual(10 * 60_000);
+      expect(expiredOnce).toBe(true);
+      expect(res.state).toBe('committed');
+      expect(res.pages_deleted).toBe(2);
+      expect(await engine.executeRaw('SELECT id FROM sources WHERE id = $1', [source])).toHaveLength(0);
+    }, { withPages: 2 }), 60_000);
+
+  test('managed remove still fails closed when an episode enrollment races in after slow manifest walk claim expiry', () =>
+    withManagedFixture(async ({ source, incarnation }) => {
+      await engine.executeRaw("UPDATE persistence_worktrees SET manifest = '{}'::jsonb");
+      let racedOnce = false;
+      const wrappedEngine = new Proxy(engine, {
+        get(target, prop, receiver) {
+          if (prop === 'transaction') {
+            return async <T>(fn: (tx: BrainEngine) => Promise<T>): Promise<T> => {
+              const out = await target.transaction(fn);
+              if (!racedOnce) {
+                const rows = await target.executeRaw<{ c: number }>('SELECT count(*)::int AS c FROM episode_source_cleanup_claims WHERE source_incarnation = $1::uuid', [incarnation]);
+                if (rows[0]?.c === 1) {
+                  racedOnce = true;
+                  await target.executeRaw("UPDATE episode_source_cleanup_claims SET claimed_at = now() - INTERVAL '20 minutes', expires_at = now() - INTERVAL '1 second' WHERE source_incarnation = $1::uuid", [incarnation]);
+                  await enroll(incarnation, 'proj-raced-manifest');
+                }
+              }
+              return out;
+            };
+          }
+          const value = Reflect.get(target, prop, receiver);
+          return typeof value === 'function' ? value.bind(target) : value;
+        },
+      });
+      await expect(
+        runManagedSourceLifecycle(wrappedEngine, { operation: 'remove', sourceId: source, confirmDestructive: true }),
+      ).rejects.toMatchObject({ code: 'source_referenced', reason: 'episode_enrollment_active' });
+      expect(racedOnce).toBe(true);
+      const [cnt] = await engine.executeRaw<{ n: number }>('SELECT count(*)::int AS n FROM pages WHERE source_id = $1', [source]);
+      expect(cnt.n).toBe(2);
+    }, { withPages: 2 }), 60_000);
 });

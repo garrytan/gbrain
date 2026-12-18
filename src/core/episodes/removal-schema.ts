@@ -1,6 +1,6 @@
 export const EPISODE_ENROLLMENTS_TABLE = 'episode_enrollments' as const;
 export const EPISODE_CLEANUP_CLAIMS_TABLE = 'episode_source_cleanup_claims' as const;
-export const DEFAULT_EPISODE_CLEANUP_CLAIM_TTL_MS = 60_000;
+export const DEFAULT_EPISODE_CLEANUP_CLAIM_TTL_MS = 15 * 60_000;
 
 export const EPISODE_REMOVAL_SCHEMA_STATEMENTS: readonly string[] = [
   `CREATE TABLE IF NOT EXISTS episode_source_cleanup_claims (

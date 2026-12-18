@@ -1075,4 +1075,142 @@ describe('Pre-landing review critical regression suite', () => {
     );
     expect(refMalformed?.code).toBe('episodes_unavailable');
   });
+
+  test('#18 worker-capy + worker-agentrun: pinned frameChunkBytes preserves committed SSE transcript events and tail parse gaps across multi-slice pagination', async () => {
+    const capyDir = tempDir('gb-ep-capy-pin-');
+    writeFileSync(
+      join(capyDir, '01-init.json'),
+      JSON.stringify({
+        items: [{
+          id: 'sub_01INIT',
+          threadId: 'jam_01PIN',
+          parentId: 'jam_01PIN',
+          subagentPath: '1',
+          taskPath: '1',
+          projectId: 'proj_01PIN',
+          title: 'p'.repeat(450),
+          status: 'done',
+          archived: false,
+          createdAt: '2026-12-01T10:00:00.000Z',
+          updatedAt: '2026-12-01T10:00:05.000Z',
+        }],
+        cursor: null,
+      }),
+    );
+    const ssePrefix = [
+      'event: run',
+      'data: {"phase":"start"}',
+      '',
+      'event: turn',
+      'data: {"phase":"start"}',
+      '',
+      'event: tool_call',
+      'data: {"callId":"toolu_01PIN1","name":"bash","text":"x"}',
+      '',
+      'event: tool_call',
+      'data: {"callId":"toolu_01PIN2","name":"read","text":"y"}',
+      '',
+      'event: turn',
+      'data: {"phase":"end","outcome":"settled"}',
+      '',
+    ].join('\n') + '\n';
+    const sseTail = [
+      'id: 01JEVPIN0000001',
+      'event: transcript',
+      'data: {"id":"toolu_01PIN1","source":"tool","tool":"bash","text":"committed","createdAt":"2026-12-01T12:34:56.000Z"}',
+      '',
+      'event: transcript',
+      'data: {broken-json-tail',
+      '',
+    ].join('\n') + '\n';
+    writeFileSync(join(capyDir, '02-live.sse'), ssePrefix + sseTail);
+    const initSize = Buffer.byteLength(
+      JSON.stringify({
+        items: [{
+          id: 'sub_01INIT',
+          threadId: 'jam_01PIN',
+          parentId: 'jam_01PIN',
+          subagentPath: '1',
+          taskPath: '1',
+          projectId: 'proj_01PIN',
+          title: 'p'.repeat(450),
+          status: 'done',
+          archived: false,
+          createdAt: '2026-12-01T10:00:00.000Z',
+          updatedAt: '2026-12-01T10:00:05.000Z',
+        }],
+        cursor: null,
+      }),
+    );
+    const capyMaxBytes = initSize + Buffer.byteLength(ssePrefix);
+    let capyCursor: Record<string, unknown> = {};
+    const capyEvents: import('../src/core/episodes/types.ts').EpisodeEvent[] = [];
+    const capyGaps: Record<string, number> = {};
+    for (let step = 0; step < 10; step++) {
+      const slice = await readWorker({
+        scope: SCOPE,
+        input: { id: 'in-capy-pin', origin: 'capy', producer: 'capy', principal: 'p1', path: capyDir },
+        cursor: capyCursor,
+        dictionary: [...defaultTerms, 'bash', 'read'],
+        maxBytes: capyMaxBytes,
+        maxEvents: 3,
+        deadline: Date.now() + 30_000,
+        since: '',
+        until: '',
+        live: false,
+      });
+      capyEvents.push(...slice.events);
+      for (const [k, v] of Object.entries(slice.gaps)) capyGaps[k] = (capyGaps[k] ?? 0) + v;
+      capyCursor = slice.cursor;
+      if (!slice.more) break;
+    }
+    const committedTool = capyEvents.find(
+      (ev) => ev.kind === 'tool_call' && ev.occurred_at === '2026-12-01T12:34:56.000Z',
+    );
+    expect(committedTool).toBeDefined();
+    expect(capyGaps.malformed_record ?? 0).toBeGreaterThanOrEqual(1);
+
+    const arDir = tempDir('gb-ep-ar-pin-');
+    const padJson = JSON.stringify({
+      run_id: 'ar_pad_01',
+      status: 'completed',
+      pending: null,
+      prompt: 'z'.repeat(350),
+    });
+    writeFileSync(join(arDir, '01-pad.json'), padJson);
+    const arPrefix = [
+      JSON.stringify({ run_id: 'ar_run_1', status: 'running', pending: null, updated_at: '2026-12-01T10:00:01.000Z' }),
+      JSON.stringify({ run_id: 'ar_run_2', status: 'running', pending: null, updated_at: '2026-12-01T10:00:02.000Z' }),
+      JSON.stringify({ run_id: 'ar_run_3', status: 'completed', pending: null, updated_at: '2026-12-01T10:00:03.000Z' }),
+    ].join('\n') + '\n';
+    const arTail = [
+      '{malformed-agentrun-tail',
+      JSON.stringify({ run_id: 'ar_run_4', status: 'completed', pending: null, updated_at: '2026-12-01T10:00:04.000Z' }),
+    ].join('\n') + '\n';
+    writeFileSync(join(arDir, '02-events.jsonl'), arPrefix + arTail);
+    const arMaxBytes = Buffer.byteLength(padJson) + Buffer.byteLength(arPrefix);
+    let arCursor: Record<string, unknown> = {};
+    const arEvents: import('../src/core/episodes/types.ts').EpisodeEvent[] = [];
+    const arGaps: Record<string, number> = {};
+    for (let step = 0; step < 10; step++) {
+      const slice = await readWorker({
+        scope: SCOPE,
+        input: { id: 'in-ar-pin', origin: 'agentrun', producer: 'agentrun', principal: 'p1', path: arDir },
+        cursor: arCursor,
+        dictionary: [...defaultTerms],
+        maxBytes: arMaxBytes,
+        maxEvents: 2,
+        deadline: Date.now() + 30_000,
+        since: '',
+        until: '',
+        live: false,
+      });
+      arEvents.push(...slice.events);
+      for (const [k, v] of Object.entries(slice.gaps)) arGaps[k] = (arGaps[k] ?? 0) + v;
+      arCursor = slice.cursor;
+      if (!slice.more) break;
+    }
+    expect(arGaps.malformed_record ?? 0).toBeGreaterThanOrEqual(1);
+    expect(arEvents.length).toBeGreaterThanOrEqual(5);
+  });
 });

@@ -751,9 +751,14 @@ function readCapySseFile(ctx: FileReadContext, dict: Set<string>): FileReadOutco
 
   const startOffset = prevState?.byteOffset ?? 0;
   const skip = prevState?.frameEventSkip ?? 0;
+  const pinnedBytes = skip > 0 && prevState?.frameChunkBytes !== undefined ? prevState.frameChunkBytes : undefined;
+  if (pinnedBytes !== undefined && remainingBytes < pinnedBytes && sliceBytesSoFar > 0) {
+    return { events: [], bytesRead: 0, fileState: prevState!, done: false, moreInFile: true };
+  }
   const parseGaps: Record<string, number> = skip === 0 ? gaps : {};
-  const chunk = readBoundedSlice(filePath, startOffset, remainingBytes);
-  const extracted = extractSseFrames(chunk.buf, startOffset, chunk.eof, req.live, parseGaps);
+  const chunk = readBoundedSlice(filePath, startOffset, pinnedBytes !== undefined ? Math.min(remainingBytes, pinnedBytes) : remainingBytes);
+  const parseEof = pinnedBytes !== undefined ? prevState?.frameChunkEof === true : chunk.eof;
+  const extracted = extractSseFrames(chunk.buf, startOffset, parseEof, req.live, parseGaps);
   const frames = extracted.frames;
   let nextOffset = extracted.nextOffset;
   if (frames.length === 0 && nextOffset === startOffset && !chunk.eof && chunk.bytesRead > 0) {
@@ -813,7 +818,11 @@ function readCapySseFile(ctx: FileReadContext, dict: Set<string>): FileReadOutco
     done: reachedEof,
     streamable: true,
     byteOffset: exhaustedResolved ? nextOffset : startOffset,
-    ...(exhaustedResolved ? {} : { frameEventSkip: skip + sliced.length }),
+    ...(exhaustedResolved ? {} : {
+      frameEventSkip: skip + sliced.length,
+      frameChunkBytes: chunk.bytesRead,
+      ...(parseEof ? { frameChunkEof: true } : {}),
+    }),
     sseTurnOrdinal: exhaustedResolved ? state.turnOrdinal : prevState?.sseTurnOrdinal ?? 0,
     sseRunOrdinal: exhaustedResolved ? state.runOrdinal : prevState?.sseRunOrdinal ?? 0,
     ...(exhaustedResolved
