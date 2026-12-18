@@ -3569,10 +3569,24 @@ mod tests {
             )
             .unwrap();
 
+        let q_no_elig: crate::facts::FactQuery = serde_json::from_value(json!({
+            "sourceId": "default",
+            "entitySlug": "people/target-example",
+            "activeOnly": true,
+            "limit": 50,
+        }))
+        .unwrap();
+        let listed_no_elig =
+            serde_json::to_string(&store.list_facts_by_entity(&q_no_elig).unwrap()).unwrap();
+        assert!(listed_no_elig.contains("RUST_CONTROL_VISIBLE_1"));
+        assert!(!listed_no_elig.contains("RUST_WITHDRAWN_HIDDEN_2"));
+        assert!(!listed_no_elig.contains("RUST_DELETED_HIDDEN_4"));
+
         let q: crate::facts::FactQuery = serde_json::from_value(json!({
             "sourceId": "default",
             "entitySlug": "people/target-example",
             "activeOnly": true,
+            "eligible": true,
             "limit": 50,
         }))
         .unwrap();
