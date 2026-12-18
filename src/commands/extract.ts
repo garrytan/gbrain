@@ -81,7 +81,7 @@ import { addProjectedPageTimeline, addProjectedTimelineBatch } from '../core/tru
 import { createProgress } from '../core/progress.ts';
 import { getCliOptions, cliOptsToProgressOptions } from '../core/cli-options.ts';
 import { pathToSlug, slugifyPath, slugifySegment, readMetafilePagesMode, DEFAULT_METAFILE_PAGES_MODE, type MetafilePagesMode } from '../core/sync.ts';
-import { indexMarkdownTree, indexSlugPath, markdownWalk, withEndpointPageTypes, type MarkdownTree, type PageTypeLookup } from './extract-tree.ts';
+import { indexMarkdownTree, indexSlugPath, markdownWalk, stampedFileSlugs, walkSlug, withEndpointPageTypes, type MarkdownTree, type PageTypeLookup } from './extract-tree.ts';
 // v0.41.18.0: withRetry + isRetryableConnError + WithRetryOpts moved to
 // src/core/retry.ts as the canonical primitive. Engine methods
 // (addLinksBatch/addTimelineEntriesBatch/upsertChunks) now self-retry via
@@ -319,10 +319,10 @@ export function walkMarkdownFiles(dir: string, metafilePages: MetafilePagesMode 
  * on directory-read order.
  */
 export function buildSlugPathIndex(
-  files: ReadonlyArray<{ relPath: string }>,
+  files: ReadonlyArray<{ relPath: string }>, stamped?: ReadonlyMap<string, string>,
 ): Map<string, string> {
   const index = new Map<string, string>();
-  for (const file of files) indexSlugPath(index, pathToSlug(file.relPath), file.relPath);
+  for (const file of files) indexSlugPath(index, walkSlug(file.relPath, stamped), file.relPath);
   return index;
 }
 
@@ -476,12 +476,12 @@ async function loadSourceLinkPacks(engine: BrainEngine, sourceIds: string[], pac
   }
 }
 
-function loadFsPageTypes(files: ReadonlyArray<{ path: string; relPath: string }>, pack: LinkExtractionPack | null): Map<string, string> {
+function loadFsPageTypes(files: ReadonlyArray<{ path: string; relPath: string }>, pack: LinkExtractionPack | null, stamped?: ReadonlyMap<string, string>): Map<string, string> {
   const types = new Map<string, string>();
   const activePack = pack?.page_types ? { page_types: pack.page_types } : undefined;
   for (const file of files) {
-    try { types.set(pathToSlug(file.relPath), parseMarkdown(readFileSync(file.path, 'utf-8'), file.relPath, { activePack }).type); }
-    catch { types.set(pathToSlug(file.relPath), 'unknown'); }
+    try { types.set(walkSlug(file.relPath, stamped), parseMarkdown(readFileSync(file.path, 'utf-8'), file.relPath, { activePack }).type); }
+    catch { types.set(walkSlug(file.relPath, stamped), 'unknown'); }
   }
   return types;
 }
@@ -509,13 +509,13 @@ export async function extractLinksFromFile(
   content: string, relPath: string, allSlugs: Set<string>,
   opts?: { includeFrontmatter?: boolean; globalBasename?: boolean; pack?: LinkExtractionPack | null;
     pageTypes?: PageTypeLookup; aliases?: ReadonlyMap<string, string>;
-    lineGrammar?: { enabled?: boolean; allowUndeclaredTypes?: boolean }; sourceId?: string },
+    lineGrammar?: { enabled?: boolean; allowUndeclaredTypes?: boolean }; sourceId?: string; slug?: string },
 ): Promise<ExtractedLink[]> {
   const links: ExtractedLink[] = [];
   // Renamed pages: `allSlugs` also holds their old slugs (see
   // loadSlugAliasTargets), which resolve here to the page's current slug.
   const canonical = (target: string) => opts?.aliases?.get(target) ?? target;
-  const slug = pathToSlug(relPath);
+  const slug = opts?.slug ?? pathToSlug(relPath); // a stamped file's page slug (walkSlug), else the path's
   const fileDir = dirname(relPath);
   // Issue #972: globalBasename routes bare `[[name]]` wikilinks through
   // basename lookup against allSlugs when the ancestor walk fails. Off
@@ -795,6 +795,7 @@ export async function runExtractCore(engine: BrainEngine, opts: ExtractOpts): Pr
   }
 
   const lost = new LostWrites();
+  const stamped = await stampedFileSlugs(engine, opts.sourceId ?? 'default');
   // Full walk path: CLI `gbrain extract` or first-run.
   //
   // #3957 review (D4): snapshot the walked pages' updated_at BEFORE the walk
@@ -804,18 +805,18 @@ export async function runExtractCore(engine: BrainEngine, opts: ExtractOpts): Pr
   if (!dryRun && opts.mode === 'all') {
     const stampSourceId = opts.sourceId ?? 'default';
     const walkRefs = walkMarkdownFiles(opts.dir, await readMetafilePagesMode(engine))
-      .map(f => ({ slug: pathToSlug(f.relPath), source_id: stampSourceId }));
+      .map(f => ({ slug: walkSlug(f.relPath, stamped), source_id: stampSourceId }));
     stampRefs = refsWithSnapshotStamps(walkRefs, await snapshotStampTimes(engine, walkRefs));
   }
   if (opts.mode === 'links' || opts.mode === 'all') {
-    const r = await extractLinksFromDir(engine, opts.dir, dryRun, jsonMode, workers, opts.signal, opts.sourceId, quiet, lost);
+    const r = await extractLinksFromDir(engine, opts.dir, dryRun, jsonMode, workers, opts.signal, opts.sourceId, quiet, lost, stamped);
     result.links_created = r.created;
     result.pages_processed = r.pages;
     const processed = new Set(r.processed);
     stampRefs = stampRefs.filter(ref => processed.has(ref.slug));
   }
   if (opts.mode === 'timeline' || opts.mode === 'all') {
-    const r = await extractTimelineFromDir(engine, opts.dir, dryRun, jsonMode, workers, opts.signal, opts.sourceId, quiet, lost);
+    const r = await extractTimelineFromDir(engine, opts.dir, dryRun, jsonMode, workers, opts.signal, opts.sourceId, quiet, lost, stamped);
     result.timeline_entries_created = r.created;
     result.pages_processed = Math.max(result.pages_processed, r.pages);
     const processed = new Set(r.processed);
@@ -1372,7 +1373,8 @@ async function extractForSlugs(
   // Same real-path resolution the sync hooks use (see buildSlugPathIndex).
   // Rebuilding `slug + '.md'` here made the cycle's incremental extract treat
   // every non-slug filename as a deleted file and skip it without a word.
-  const slugToPath = buildSlugPathIndex(allFiles);
+  const stamped = await stampedFileSlugs(engine, sourceId ?? 'default');
+  const slugToPath = buildSlugPathIndex(allFiles, stamped);
   const allSlugs = new Set(slugToPath.keys());
   const quarantined = await quarantinedSlugs(engine, sourceId ?? 'default');
 
@@ -1405,7 +1407,7 @@ async function extractForSlugs(
   // pack frontmatter_links.
   const pack = (await loadActivePackForLocalEngine(engine, { sourceId: sourceId ?? 'default' }))?.manifest ?? null;
   if (doLinks && !pack) throw new Error('Cannot extract links: active schema pack is unavailable.');
-  const pageTypes = loadFsPageTypes(allFiles, pack);
+  const pageTypes = loadFsPageTypes(allFiles, pack, stamped);
   const ownership = !dryRun && doLinks ? await fileLinkOwnership(engine, sourceId ?? 'default') : undefined;
   const aliases = doLinks ? await loadSlugAliasTargets(engine, sourceId ?? 'default', allSlugs) : undefined;
 
@@ -1471,7 +1473,7 @@ async function extractForSlugs(
         const content = readFileSync(fullPath, 'utf-8');
 
         if (doLinks) {
-          const links = await extractLinksFromFile(content, relPath, allSlugs, { globalBasename, includeFrontmatter, pack, pageTypes, aliases, sourceId: sourceId ?? 'default' });
+          const links = await extractLinksFromFile(content, relPath, allSlugs, { globalBasename, includeFrontmatter, pack, pageTypes, aliases, sourceId: sourceId ?? 'default', slug });
           if (dryRun) {
             for (const link of links) {
               if (!stdoutQuiet) console.log(`  ${link.from_slug} → ${link.to_slug} (${link.link_type})`);
@@ -1541,11 +1543,11 @@ async function extractLinksFromDir(
   sourceId?: string,
   // Embedded callers own the report: nothing on stdout (see ExtractOpts.quiet).
   quiet: boolean = false,
-  lost: LostWrites = new LostWrites(),
+  lost: LostWrites = new LostWrites(), stamped?: ReadonlyMap<string, string>,
 ): Promise<{ created: number; pages: number; processed: string[] }> {
   const stdoutQuiet = jsonMode || quiet;
   const files = walkMarkdownFiles(brainDir, await readMetafilePagesMode(engine));
-  const allSlugs = new Set(files.map(f => pathToSlug(f.relPath)));
+  const allSlugs = new Set(files.map(f => walkSlug(f.relPath, stamped)));
   const quarantined = await quarantinedSlugs(engine, sourceId ?? 'default');
 
   // Issue #972: read once before the walk so the per-file calls don't
@@ -1555,7 +1557,7 @@ async function extractLinksFromDir(
   // #3190: pack-aware typing + pack frontmatter_links (loaded once per walk).
   const pack = (await loadActivePackForLocalEngine(engine, { sourceId: sourceId ?? 'default' }))?.manifest ?? null;
   if (!pack) throw new Error('Cannot extract links: active schema pack is unavailable.');
-  const pageTypes = loadFsPageTypes(files, pack);
+  const pageTypes = loadFsPageTypes(files, pack, stamped);
   const ownership = dryRun ? undefined : await fileLinkOwnership(engine, sourceId ?? 'default');
   const processed: string[] = [];
 
@@ -1578,13 +1580,13 @@ async function extractLinksFromDir(
     onItem: async (file) => {
       // #1972: bail before this file on abort; each page's links are replaced in its own transaction.
       if (isAborted(signal)) return;
-      if (quarantined.has(pathToSlug(file.relPath))) return;
+      if (quarantined.has(walkSlug(file.relPath, stamped))) return;
       try {
-        const slug = pathToSlug(file.relPath);
+        const slug = walkSlug(file.relPath, stamped);
         const snapshot = ownership && (isLinkPageMetadataAttendanceOrigin(ownership.metadata.get(`${sourceId ?? 'default'}\0${slug}`)) || ownership.origins.has(slug))
           ? await engine.readPageSnapshot(slug, { sourceId: sourceId ?? 'default' }) : null;
         const content = readFileSync(file.path, 'utf-8');
-        const links = await extractLinksFromFile(content, file.relPath, allSlugs, { globalBasename, pack, pageTypes, sourceId: sourceId ?? 'default' });
+        const links = await extractLinksFromFile(content, file.relPath, allSlugs, { globalBasename, pack, pageTypes, sourceId: sourceId ?? 'default', slug });
         if (ownership) {
           const written = await extractionWrite('links', links.length, [{ slug, source_id: sourceId ?? 'default' }], async () => {
             if ((snapshot && isAttendanceOriginPage({ type: snapshot.page.type, slug: snapshot.page.slug, frontmatter: snapshot.page.frontmatter })) || ownership.origins.has(slug) || links.some(link => link.link_type === 'attended' && link.origin_slug === slug && link.to_slug === slug)) {
@@ -1630,7 +1632,7 @@ async function extractTimelineFromDir(
   sourceId?: string,
   // Embedded callers own the report: nothing on stdout (see ExtractOpts.quiet).
   quiet: boolean = false,
-  lost: LostWrites = new LostWrites(),
+  lost: LostWrites = new LostWrites(), stamped?: ReadonlyMap<string, string>,
 ): Promise<{ created: number; pages: number; processed: string[] }> {
   const processed: string[] = [];
   const stdoutQuiet = jsonMode || quiet;
@@ -1670,10 +1672,10 @@ async function extractTimelineFromDir(
     onItem: async (file) => {
       // #1972: bail before this file on abort; trailing flush() commits the batch.
       if (isAborted(signal)) return;
-      if (quarantined.has(pathToSlug(file.relPath))) return;
+      if (quarantined.has(walkSlug(file.relPath, stamped))) return;
       try {
         const content = readFileSync(file.path, 'utf-8');
-        const slug = pathToSlug(file.relPath);
+        const slug = walkSlug(file.relPath, stamped);
         if (!dryRunSeen) await retractRemovedTimelineEntries(engine, slug, sourceId ?? 'default', content);
         for (const entry of extractTimelineFromContent(content, slug)) {
           if (dryRunSeen) {
@@ -1740,7 +1742,7 @@ export async function extractLinksForSlugs(
   slugs: string[],
   opts?: { sourceId?: string; includeFrontmatter?: boolean; tree?: MarkdownTree },
 ): Promise<ExtractForSlugsResult> {
-  const tree = opts?.tree ?? await indexMarkdownTree(repoPath, await readMetafilePagesMode(engine));
+  const tree = opts?.tree ?? await indexMarkdownTree(repoPath, await readMetafilePagesMode(engine), await stampedFileSlugs(engine, opts?.sourceId ?? 'default'));
   // Resolve each requested slug to its REAL path (see buildSlugPathIndex).
   // The old reconstructed path missed any file whose name is not already a
   // slug: `existsSync` was false, the page was skipped in silence, and the
@@ -1782,7 +1784,7 @@ export async function extractLinksForSlugs(
     const out: Array<{ slug: string; relPath: string; content: string; links: LinkBatchInput[] } | { slug: string; error: string }> = [];
     for (const file of files) {
       if ('error' in file) { out.push(file); continue; }
-      try { out.push({ ...file, links: await extractLinksFromFile(file.content, file.relPath, allSlugs, { globalBasename, includeFrontmatter, pack, pageTypes, aliases, sourceId: sourceId ?? 'default' }) }); }
+      try { out.push({ ...file, links: await extractLinksFromFile(file.content, file.relPath, allSlugs, { globalBasename, includeFrontmatter, pack, pageTypes, aliases, sourceId: sourceId ?? 'default', slug: file.slug }) }); }
       catch (e) { out.push({ slug: file.slug, error: e instanceof Error ? e.message : String(e) }); }
     }
     return out;
@@ -1823,7 +1825,7 @@ export async function extractTimelineForSlugs(
 ): Promise<ExtractForSlugsResult> {
   // Real-path resolution, same as extractLinksForSlugs. Both halves come off
   // one `links_extracted_at` stamp, so both must agree on what was read.
-  const slugToPath = (opts?.tree ?? await indexMarkdownTree(repoPath, await readMetafilePagesMode(engine))).slugToPath;
+  const slugToPath = (opts?.tree ?? await indexMarkdownTree(repoPath, await readMetafilePagesMode(engine), await stampedFileSlugs(engine, opts?.sourceId ?? 'default'))).slugToPath;
   // v0.18.0+ multi-source: source-qualify so timeline rows don't fan out
   // across every source containing the slug (Data R1's HIGH 2).
   const sourceId = opts?.sourceId ?? 'default';

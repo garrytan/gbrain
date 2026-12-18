@@ -6,6 +6,7 @@
 import { readFileSync, readdirSync, lstatSync } from 'fs';
 import { join, relative } from 'path';
 import { parseMarkdown } from '../core/markdown.ts';
+import type { BrainEngine } from '../core/engine.ts';
 import type { LinkExtractionPack } from '../core/link-extraction.ts';
 import { pathToSlug, pruneDir, isSyncable, DEFAULT_METAFILE_PAGES_MODE, type MetafilePagesMode } from '../core/sync.ts';
 import { diskMetafileHeads, metafilePagePredicate } from '../core/sync-metafile-pages.ts';
@@ -42,15 +43,35 @@ export interface MarkdownTree { files: Array<{ path: string; relPath: string; sl
  * yielding to the event loop after each directory, so a resident's commit-triggered sync never holds its event loop
  * for the whole walk (about 0.75 s at 100k files). The sync hooks share one tree per run.
  */
-export async function indexMarkdownTree(dir: string, metafilePages: MetafilePagesMode = DEFAULT_METAFILE_PAGES_MODE): Promise<MarkdownTree> {
+export async function indexMarkdownTree(dir: string, metafilePages: MetafilePagesMode = DEFAULT_METAFILE_PAGES_MODE,
+  stamped?: ReadonlyMap<string, string>): Promise<MarkdownTree> {
   const tree: MarkdownTree = { files: [], slugToPath: new Map() };
   const emit = (file: { path: string; relPath: string }) => {
-    const slug = pathToSlug(file.relPath);
+    const slug = walkSlug(file.relPath, stamped);
     tree.files.push({ ...file, slug });
     indexSlugPath(tree.slugToPath, slug, file.relPath);
   };
   for (const _ of markdownWalk(dir, dir, emit, metafilePages)) await new Promise<void>(resolve => setImmediate(resolve));
   return tree;
+}
+
+/**
+ * #5966: a page whose slug its file's path does not derive (an accent, a hyphen run) keeps it through the `slug:` line
+ * import honours. The walk names such a file by that slug, read here from the source's live pages (file path → slug);
+ * named by `pathToSlug`, it is a page that does not exist, so links into it, its own links and its timeline were lost.
+ * The pattern is a superset of the slugs `pathToSlug` can change (doctor's `slug_path_mismatch` reads the same).
+ */
+export async function stampedFileSlugs(engine: Pick<BrainEngine, 'executeRaw'>, sourceId: string): Promise<Map<string, string>> {
+  const rows = await engine.executeRaw<{ slug: string; source_path: string }>(
+    `SELECT slug, source_path FROM pages
+      WHERE source_id = $1 AND deleted_at IS NULL AND source_path ~ '\\.mdx?$' AND slug ~ '[^a-z0-9/._-]|--|-/|/-|^-|-$|//'`,
+    [sourceId]);
+  return new Map(rows.filter(row => pathToSlug(row.source_path) !== row.slug).map(row => [row.source_path, row.slug]));
+}
+
+/** The slug the walk names a file by: its page's stamped slug (`stampedFileSlugs`), else the one its path derives. */
+export function walkSlug(relPath: string, stamped?: ReadonlyMap<string, string>): string {
+  return stamped?.get(relPath) ?? pathToSlug(relPath);
 }
 
 export function indexSlugPath(index: Map<string, string>, slug: string, relPath: string): void {

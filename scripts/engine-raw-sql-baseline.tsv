@@ -181,6 +181,7 @@ src/commands/extract-mentions-explain.ts	execute_raw	6
 src/commands/extract-stale-options.ts	execute_raw	1
 src/commands/extract-status.ts	execute_raw	1
 src/commands/extract-timeline-db.ts	execute_raw	2
+src/commands/extract-tree.ts	execute_raw	1	#5966 stamped slugs: the file walk reads once per run the live pages whose slug their source_path does not derive (the slug pattern doctor's slug_path_mismatch reads raw too), so a stamped file is named by its page; converts with the extract area (extract.ts)
 src/commands/extract.ts	execute_raw	3
 src/commands/files.ts	execute_raw	4
 src/commands/files.ts	sql_template	6
