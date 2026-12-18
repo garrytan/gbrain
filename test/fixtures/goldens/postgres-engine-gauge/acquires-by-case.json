@@ -456,9 +456,15 @@
     "searchTakes#default": {},
     "searchTakes#sourceId": {},
     "searchTakes#sourceIds+excludePrivate": {},
-    "searchTakesVector#default": {},
-    "searchTakesVector#sourceId": {},
-    "searchTakesVector#sourceIds+excludePrivate": {},
+    "searchTakesVector#default": {
+      "raw": 4
+    },
+    "searchTakesVector#sourceId": {
+      "raw": 4
+    },
+    "searchTakesVector#sourceIds+excludePrivate": {
+      "raw": 4
+    },
     "setEmotionalWeightBatch#default": {},
     "setEmotionalWeightBatch#empty": {},
     "setPageAliases#default": {

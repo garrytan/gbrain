@@ -21,6 +21,7 @@ import { EXTERNAL_DATA_RULE, needsDataEnvelope, trustAttributes } from '../eligi
 import { hybridSearch } from '../search/hybrid.ts';
 import { filterPageRefsByTemporalBounds, listWindowFloorPagesWithTemporalBounds, resolveAnchorSourceWithTemporalBounds, searchTakesWithTemporalBounds, traversePathsWithTemporalBounds } from '../search/relational-recall.ts';
 import { normalizeStrictUtcTimestamp, parseStrictUtcMicros, resolvePartialUtcBound, resolveTighterLowerBound, resolveTighterUpperBound, type UtcDateBound } from '../link-validity.ts';
+import { hnswIterativeScanFor } from '../search/hnsw-iterative-scan.ts';
 import { withLiteralQueryOperators } from '../search/query-operators.ts';
 import { INTERNAL_BREADTH_SEARCH_OPTS } from '../search/internal-breadth.ts';
 import { resolveHardExcludes } from '../search/source-boost.ts';
@@ -364,6 +365,7 @@ export async function runGather(
             limit: takesLimit,
             ...pageScope,
             eligibility: {},
+            hnswIterativeScan: hnswIterativeScanFor(engine),
           })
       ).catch((e) => {
         rethrowCapabilityRefusal(e);
