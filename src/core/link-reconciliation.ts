@@ -320,6 +320,22 @@ export async function loadEffectiveSlugAliases(
   }
 }
 
+/**
+ * A link written against a renamed page's old slug follows its slug_aliases row to the page, as links-preparation does
+ * for managed writes and the file walker through loadSlugAliasTargets: a same-source target that is no live page, whose
+ * alias names one, is retargeted. `cache` keeps one alias read per source.
+ */
+export async function retargetSlugAliases<T extends { targetSlug: string; targetSourceId?: string }>(engine: BrainEngine,
+  cache: Map<string, Promise<ReadonlyMap<string, string>>>, candidates: T[], sourceId: string, slugToSources: ReadonlyMap<string, string[]>): Promise<T[]> {
+  if (!cache.has(sourceId)) cache.set(sourceId, loadEffectiveSlugAliases(engine, sourceId));
+  const aliases = await cache.get(sourceId)!;
+  const live = (slug: string) => slugToSources.get(slug)?.includes(sourceId) === true;
+  return candidates.map(c => {
+    const to = (c.targetSourceId ?? sourceId) === sourceId && !live(c.targetSlug) ? aliases.get(c.targetSlug) : undefined;
+    return to !== undefined && live(to) ? { ...c, targetSlug: to } : c;
+  });
+}
+
 export async function replaceFileLinks(engine: BrainEngine, slug: string, sourceId: string,
   links: LinkBatchInput[], includeFrontmatter: boolean,
   snapshot: NonNullable<Awaited<ReturnType<BrainEngine['readPageSnapshot']>>>,

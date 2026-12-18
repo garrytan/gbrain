@@ -47,7 +47,7 @@ import type { BrainEngine, LinkBatchInput, TimelineBatchInput } from '../core/en
 import { isMissingSchemaObject } from '../core/utils.ts';
 import type { PageType } from '../core/types.ts';
 import { parseMarkdown } from '../core/markdown.ts';
-import { resolveCandidateSources, resolveLinkFallbackDefault, loadLinkPageMetadata, capturedLinkEndpoints, fileLinkOwnership, replaceFileLinks, replacePageFileLinks, isLinkPageMetadataAttendanceOrigin, isSelfSupersedesLinkRow, exactSupersedesCandidates, RESOLVER_EXACT_SUPERSEDES, type LinkPageMetadata } from '../core/link-reconciliation.ts';
+import { resolveCandidateSources, retargetSlugAliases, resolveLinkFallbackDefault, loadLinkPageMetadata, capturedLinkEndpoints, fileLinkOwnership, replaceFileLinks, replacePageFileLinks, isLinkPageMetadataAttendanceOrigin, isSelfSupersedesLinkRow, exactSupersedesCandidates, RESOLVER_EXACT_SUPERSEDES, type LinkPageMetadata } from '../core/link-reconciliation.ts';
 import { extractPlainTextBodyAttendees, isAttendanceOriginPage, isTranscriptLikeOrigin, parseAttendanceEntry } from '../core/attendance-extraction.ts';
 import { isRetiredPageFrontmatter } from '../core/entities/resolve.ts';
 import { collectWantedLinks, isWantedPagesEnabled, wantedReadAt } from '../core/wanted-links.ts';
@@ -1546,6 +1546,7 @@ async function extractLinksFromDir(
   const stdoutQuiet = jsonMode || quiet;
   const files = walkMarkdownFiles(brainDir, await readMetafilePagesMode(engine));
   const allSlugs = new Set(files.map(f => pathToSlug(f.relPath)));
+  const aliases = await loadSlugAliasTargets(engine, sourceId ?? 'default', allSlugs); // renamed pages' old slugs, as in extractForSlugs
   const quarantined = await quarantinedSlugs(engine, sourceId ?? 'default');
 
   // Issue #972: read once before the walk so the per-file calls don't
@@ -1584,12 +1585,12 @@ async function extractLinksFromDir(
         const snapshot = ownership && (isLinkPageMetadataAttendanceOrigin(ownership.metadata.get(`${sourceId ?? 'default'}\0${slug}`)) || ownership.origins.has(slug))
           ? await engine.readPageSnapshot(slug, { sourceId: sourceId ?? 'default' }) : null;
         const content = readFileSync(file.path, 'utf-8');
-        const links = await extractLinksFromFile(content, file.relPath, allSlugs, { globalBasename, pack, pageTypes, sourceId: sourceId ?? 'default' });
+        const links = await extractLinksFromFile(content, file.relPath, allSlugs, { globalBasename, pack, pageTypes, aliases, sourceId: sourceId ?? 'default' });
         if (ownership) {
           const written = await extractionWrite('links', links.length, [{ slug, source_id: sourceId ?? 'default' }], async () => {
             if ((snapshot && isAttendanceOriginPage({ type: snapshot.page.type, slug: snapshot.page.slug, frontmatter: snapshot.page.frontmatter })) || ownership.origins.has(slug) || links.some(link => link.link_type === 'attended' && link.origin_slug === slug && link.to_slug === slug)) {
               if (!snapshot) throw new Error('Link extraction origin is missing');
-              const replaced = await replaceFileLinks(engine, slug, sourceId ?? 'default', links, false, snapshot, ownership, content, { pack, globalBasename });
+              const replaced = await replaceFileLinks(engine, slug, sourceId ?? 'default', links, false, snapshot, ownership, content, { pack, globalBasename, aliases });
               if (replaced !== undefined) return replaced;
             }
             // A file with no page row yet has nothing to reconcile; it is not processed.
@@ -1891,7 +1892,7 @@ async function extractLinksFromDB(
   // C3 (D6) + S4 (P2.18): the links_extracted_at watermark covers links AND timeline, so this phase never stamps it;
   // it reports each page it published (keyed by revision) to the caller's `completed`, and 'all' stamps the pages
   // both phases completed.
-  const resolvers = new Map<string, ReturnType<typeof makeResolver>>();
+  const resolvers = new Map<string, ReturnType<typeof makeResolver>>(), aliasMaps = new Map<string, Promise<ReadonlyMap<string, string>>>();
   const unresolved: UnresolvedFrontmatterRef[] = [];
   // Issue #972: opt-in global-basename wikilink resolution. Read once
   // per extract run; threaded into each extractPageLinks call.
@@ -2033,8 +2034,9 @@ async function extractLinksFromDB(
       : await extractPageLinks(slug, page.compiled_truth + '\n' + page.timeline, page.frontmatter, page.type, resolver, linkOpts);
     unresolved.push(...extracted.unresolved);
     if (!extracted.attendanceComplete) { skippedAttendanceIncomplete++; pendingRetry.set(`${source_id}\0${slug}`, { source_id, slug }); continue; }
+    const candidates = await retargetSlugAliases(engine, aliasMaps, extracted.candidates, source_id, slugToSources); // old slugs of renamed pages
 
-    for (const c of extracted.candidates) {
+    for (const c of candidates) {
       // v0.32.8 F10 cross-source link resolution, extracted to the shared pure
       // helper in v0.42.7 (#1696) so extract --stale reuses the exact same
       // endpoint-validation + from/to source-id picking. #2589: the reason
@@ -2073,7 +2075,7 @@ async function extractLinksFromDB(
     }
     if (!dryRun) {
       try {
-        const wanted = wantedPages ? collectWantedLinks({ candidates: extracted.candidates,
+        const wanted = wantedPages ? collectWantedLinks({ candidates,
           frontmatterUnresolved: includeFrontmatter ? extracted.unresolved : [], originSourceId: source_id,
           crossSourceAllowed: federatedSourceIds.has(source_id) || crossSource, resolve: c => resolveCandidateSources(c, slug, source_id,
             allSlugs, slugToSources, federatedSourceIds.has(source_id), { crossSource, defaultSourceId: linkDefaultSourceId }) }) : [];
@@ -2216,7 +2218,7 @@ export async function extractStaleFromDB(
   // resolution even with `link_resolution.global_basename` enabled, stamping
   // pages as extracted with their bare wikilinks dropped. Mirrors
   // extractLinksFromDB (including the codex-[P1] `sourceId` scoping).
-  const resolvers = new Map<string, ReturnType<typeof makeResolver>>();
+  const resolvers = new Map<string, ReturnType<typeof makeResolver>>(), aliasMaps = new Map<string, Promise<ReadonlyMap<string, string>>>();
   const globalBasename = await isGlobalBasenameEnabled(engine);
   const packs = new Map<string, LinkExtractionPack | null>();
   // Issue #2589: mirrors extractLinksFromDB (see resolveCandidateSources).
@@ -2302,13 +2304,14 @@ export async function extractStaleFromDB(
         });
         if (!extracted) continue;
         if (!extracted.attendanceComplete) { skippedAttendanceIncomplete++; attendanceBlocked.push({ slug: page.slug, source_id: page.source_id, revision: snapshot.revision }); continue; }
-        for (const c of extracted.candidates) {
+        const candidates = await retargetSlugAliases(engine, aliasMaps, extracted.candidates, page.source_id, slugToSources); // old slugs of renamed pages
+        for (const c of candidates) {
           const r = resolveCandidateSources(c, page.slug, page.source_id, allSlugs, slugToSources, federatedSourceIds.has(page.source_id), { crossSource, defaultSourceId: linkDefaultSourceId });
           if (!r.ok) { if (r.reason === 'cross_source') skippedCrossSource++; else skippedMissingTarget++; continue; }
           const linkRow = resolvedLinkCandidate(c, page.slug, page.source_id, r); if (!isSelfSupersedesLinkRow(linkRow)) linkRows.push(linkRow);
         }
         const origin = { slug: page.slug, sourceId: page.source_id, expectedRevision: snapshot.revision, sourceIncarnation: snapshot.sourceIncarnation };
-        const wanted = wantedEnabled ? collectWantedLinks({ candidates: extracted.candidates,
+        const wanted = wantedEnabled ? collectWantedLinks({ candidates,
           frontmatterUnresolved: includeFrontmatter ? extracted.unresolved : [], originSourceId: page.source_id,
           crossSourceAllowed: federatedSourceIds.has(page.source_id) || crossSource, resolve: c => resolveCandidateSources(c, page.slug,
             page.source_id, allSlugs, slugToSources, federatedSourceIds.has(page.source_id), { crossSource, defaultSourceId: linkDefaultSourceId }) }) : [];
