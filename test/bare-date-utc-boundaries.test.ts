@@ -91,9 +91,11 @@ describe('pglite host TZ inheritance (#12236)', () => {
 
   for (const hostTz of ['America/Los_Angeles', 'Asia/Tokyo']) {
     test(`real host TZ=${hostTz} parses bare dates in UTC`, async () => {
+      const childEnv: Record<string, string | undefined> = { ...process.env, TZ: hostTz };
+      delete childEnv.PGTZ;
       const proc = Bun.spawn([process.execPath, '-e', probeScript], {
         cwd: process.cwd(),
-        env: { ...process.env, TZ: hostTz },
+        env: childEnv,
         stdout: 'pipe',
         stderr: 'pipe',
       });

@@ -215,8 +215,28 @@ export function registerBareDateUtcSuite(label: string, getEngine: () => BrainEn
         tx.findAnomalies({ since: '2026-03-10', lookback_days: 5, sigma: 1.0, sourceId: dstSourceId }));
       const dstHavana = await inTimeZone(engine, 'America/Havana', (tx) =>
         tx.findAnomalies({ since: '2026-03-10', lookback_days: 5, sigma: 1.0, sourceId: dstSourceId }));
-      expect(dstHavana.map((r) => ({ ...r, page_slugs: [...r.page_slugs].sort() })))
-        .toEqual(dstUtc.map((r) => ({ ...r, page_slugs: [...r.page_slugs].sort() })));
+      const normDst = (rows: typeof dstUtc) =>
+        rows
+          .map((r) => ({
+            cohort_kind: r.cohort_kind,
+            cohort_value: r.cohort_value,
+            count: r.count,
+            baseline_mean: Number(r.baseline_mean.toFixed(6)),
+            baseline_stddev: Number(r.baseline_stddev.toFixed(6)),
+            sigma_observed: Number(r.sigma_observed.toFixed(6)),
+            page_slugs: [...r.page_slugs].sort(),
+          }))
+          .sort((a, b) => `${a.cohort_kind}:${a.cohort_value}`.localeCompare(`${b.cohort_kind}:${b.cohort_value}`));
+      const utcDstNorm = normDst(dstUtc);
+      expect(utcDstNorm.length).toBe(2);
+      for (const r of utcDstNorm) {
+        expect(r.count).toBe(3);
+        expect(r.baseline_mean).toBe(0.2);
+      }
+      expect(normDst(dstHavana)).toEqual(utcDstNorm);
+
+      // Calendar-invalid rollover dates (e.g. Feb 30) must be rejected instead of silently querying March 2.
+      await expect(engine.findAnomalies({ since: '2026-02-30', sourceId })).rejects.toThrow(RangeError);
     }, 60_000);
   });
 }

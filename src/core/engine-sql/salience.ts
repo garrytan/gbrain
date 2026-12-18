@@ -365,6 +365,9 @@ export async function findAnomalies(exec: LegacyUnscopedRead, opts: AnomaliesOpt
     // Boundaries: today's window is [since, since+1day); baseline is [since-lookback, since).
     const sinceIso = (opts.since ?? new Date().toISOString().slice(0, 10)); // YYYY-MM-DD
     const sinceDate = new Date(sinceIso + 'T00:00:00Z');
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(sinceIso) || Number.isNaN(sinceDate.getTime()) || sinceDate.toISOString().slice(0, 10) !== sinceIso) {
+      throw new RangeError(`Invalid since date: ${sinceIso}`);
+    }
     const sinceEnd = new Date(sinceDate.getTime() + 86400000);
     const baselineStart = new Date(sinceDate.getTime() - lookbackDays * 86400000);
     const sinceStartIso = sinceDate.toISOString();
