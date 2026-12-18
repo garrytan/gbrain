@@ -178,6 +178,11 @@ function runCleanupPass(): Promise<void> {
   return cleanupPass;
 }
 
+/** Whether the exit path's cleanup pass has started (an unowned SIGTERM/SIGHUP, a crash, a broken pipe): the process is on its way out. */
+export function cleanupPassStarted(): boolean {
+  return cleanupPass !== null;
+}
+
 async function runCleanupEntries(entries: CleanupEntry[]): Promise<void> {
   if (entries.length === 0) return;
 
