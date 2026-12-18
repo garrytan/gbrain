@@ -44,6 +44,7 @@ export const DEF_TYPES = [
   'type declaration', 'const declaration', 'var declaration', // Go
   'struct item', 'trait item', 'impl item', 'mod item',    // Rust
   'type item', 'const item', 'static item',                // Rust
+  'macro definition', 'union item',                        // Rust macro_rules!, union
   'lexical declaration', 'variable declaration',           // TS/JS top-level const/let/var
   'local declaration',                                     // Lua
 ];
