@@ -974,12 +974,26 @@ export function verifyLevel1Participation(input: VerifyLevel1ParticipationInput)
     } else if (
       r.ok &&
       r.outcome === 'allow' &&
+      r.tool === 'admin/handoff/complete' &&
+      r.peer_exchange_id
+    ) {
+      const handoff = handoffById.get(r.peer_exchange_id);
+      if (handoff && handoff.active && handoff.namespaceId === r.namespace_id) {
+        handoff.active = false;
+        const key = `${handoff.namespaceId}\0${handoff.threadId}`;
+        if (activeHandoffByThread.get(key) === handoff) {
+          activeHandoffByThread.delete(key);
+        }
+      }
+    } else if (
+      r.ok &&
+      r.outcome === 'allow' &&
       r.tool === 'admin/handoff/revoke' &&
       r.code !== 'ALREADY_REVOKED' &&
       r.peer_exchange_id
     ) {
       const handoff = handoffById.get(r.peer_exchange_id);
-      if (handoff && handoff.active) {
+      if (handoff && handoff.active && handoff.namespaceId === r.namespace_id) {
         handoff.active = false;
         const key = `${handoff.namespaceId}\0${handoff.threadId}`;
         if (activeHandoffByThread.get(key) === handoff) {

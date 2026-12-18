@@ -1200,6 +1200,46 @@ describe('RelayStore Ask FSM, P10 invariants, Thread CAS, and Handoff state-mach
     });
     expect(supersededRogueRej.ok).toBe(false);
 
+    // 7i. Completed handoff is NOT superseded by later unrelated handoff (active_handoff x complete)
+    const completedNotSupersededOk = await runV('v-comp-ok', s => {
+      emitReads(s);
+      s.record({ namespace_id: ns, agent_id: 'w-a', worker_id: 'w-d', sender_agent_id: 'w-a', recipient_agent_id: 'w-d', grant_id: 'admin', token_sha256: '0'.repeat(64), tool: 'admin/handoff/create', outcome: 'allow', code: 'OK', latency_ms: 1, peer_exchange_id: 'ho-c1', thread_id: 'th-1', run_id: 'run-v' });
+      s.record({ namespace_id: ns, agent_id: 'admin', worker_id: 'w-d', sender_agent_id: 'w-a', recipient_agent_id: 'w-d', grant_id: 'admin', token_sha256: '0'.repeat(64), tool: 'admin/handoff/complete', outcome: 'allow', code: 'OK', latency_ms: 1, peer_exchange_id: 'ho-c1', thread_id: 'th-1', run_id: 'run-v' });
+      s.record({ namespace_id: ns, agent_id: 'w-c', worker_id: 'w-c', sender_agent_id: 'w-c', recipient_agent_id: 'w-d', grant_id: 'gc', token_sha256: 'a'.repeat(64), tool: 'relay/ask', outcome: 'allow', code: 'OK', latency_ms: 1, peer_exchange_id: 'ex-1', thread_id: 'th-1', run_id: 'run-v', assignment_id: 'asgn-c' });
+      s.record({ namespace_id: ns, agent_id: 'w-x', worker_id: 'w-y', sender_agent_id: 'w-x', recipient_agent_id: 'w-y', grant_id: 'admin', token_sha256: '0'.repeat(64), tool: 'admin/handoff/create', outcome: 'allow', code: 'OK', latency_ms: 1, peer_exchange_id: 'ho-c2', thread_id: 'th-1', run_id: 'run-v' });
+      s.record({ namespace_id: ns, agent_id: 'w-d', worker_id: 'w-d', sender_agent_id: 'w-c', recipient_agent_id: 'w-d', grant_id: 'gd', token_sha256: 'b'.repeat(64), tool: 'relay/reply', outcome: 'allow', code: 'OK', latency_ms: 1, peer_exchange_id: 'ex-1', thread_id: 'th-1', run_id: 'run-v', assignment_id: 'asgn-d' });
+    });
+    expect(completedNotSupersededOk.ok).toBe(true);
+
+    const completedNoStealRej = await runV('v-comp-nosteal', s => {
+      emitReads(s);
+      s.record({ namespace_id: ns, agent_id: 'w-a', worker_id: 'w-b', sender_agent_id: 'w-a', recipient_agent_id: 'w-b', grant_id: 'admin', token_sha256: '0'.repeat(64), tool: 'admin/handoff/create', outcome: 'allow', code: 'OK', latency_ms: 1, peer_exchange_id: 'ho-c3', thread_id: 'th-1', run_id: 'run-v' });
+      s.record({ namespace_id: ns, agent_id: 'admin', worker_id: 'w-b', sender_agent_id: 'w-a', recipient_agent_id: 'w-b', grant_id: 'admin', token_sha256: '0'.repeat(64), tool: 'admin/handoff/complete', outcome: 'allow', code: 'OK', latency_ms: 1, peer_exchange_id: 'ho-c3', thread_id: 'th-1', run_id: 'run-v' });
+      s.record({ namespace_id: ns, agent_id: 'w-c', worker_id: 'w-c', sender_agent_id: 'w-c', recipient_agent_id: 'w-b', grant_id: 'gc', token_sha256: 'a'.repeat(64), tool: 'relay/ask', outcome: 'allow', code: 'OK', latency_ms: 1, peer_exchange_id: 'ex-1', thread_id: 'th-1', run_id: 'run-v', assignment_id: 'asgn-c' });
+      s.record({ namespace_id: ns, agent_id: 'w-x', worker_id: 'w-d', sender_agent_id: 'w-x', recipient_agent_id: 'w-d', grant_id: 'admin', token_sha256: '0'.repeat(64), tool: 'admin/handoff/create', outcome: 'allow', code: 'OK', latency_ms: 1, peer_exchange_id: 'ho-c4', thread_id: 'th-1', run_id: 'run-v' });
+      s.record({ namespace_id: ns, agent_id: 'w-d', worker_id: 'w-d', sender_agent_id: 'w-c', recipient_agent_id: 'w-d', grant_id: 'gd', token_sha256: 'b'.repeat(64), tool: 'relay/reply', outcome: 'allow', code: 'OK', latency_ms: 1, peer_exchange_id: 'ex-1', thread_id: 'th-1', run_id: 'run-v', assignment_id: 'asgn-d' });
+    });
+    expect(completedNoStealRej.ok).toBe(false);
+
+    // 7j. Self-loop cancellation on handoff create (ask.sender === toPeer) & preserve direct sender->recipient ask on revoke
+    const selfLoopCancelRej = await runV('v-selfloop-cancel', s => {
+      emitReads(s);
+      s.record({ namespace_id: ns, agent_id: 'w-c', worker_id: 'w-c', sender_agent_id: 'w-c', recipient_agent_id: 'w-a', grant_id: 'gc', token_sha256: 'a'.repeat(64), tool: 'relay/ask', outcome: 'allow', code: 'OK', latency_ms: 1, peer_exchange_id: 'ex-1', thread_id: 'th-1', run_id: 'run-v', assignment_id: 'asgn-c' });
+      s.record({ namespace_id: ns, agent_id: 'w-a', worker_id: 'w-c', sender_agent_id: 'w-a', recipient_agent_id: 'w-c', grant_id: 'admin', token_sha256: '0'.repeat(64), tool: 'admin/handoff/create', outcome: 'allow', code: 'OK', latency_ms: 1, peer_exchange_id: 'ho-sl1', thread_id: 'th-1', run_id: 'run-v' });
+      s.record({ namespace_id: ns, agent_id: 'w-c', worker_id: 'w-d', sender_agent_id: 'w-c', recipient_agent_id: 'w-d', grant_id: 'admin', token_sha256: '0'.repeat(64), tool: 'admin/handoff/create', outcome: 'allow', code: 'OK', latency_ms: 1, peer_exchange_id: 'ho-sl2', thread_id: 'th-1', run_id: 'run-v' });
+      s.record({ namespace_id: ns, agent_id: 'w-d', worker_id: 'w-d', sender_agent_id: 'w-c', recipient_agent_id: 'w-d', grant_id: 'gd', token_sha256: 'b'.repeat(64), tool: 'relay/reply', outcome: 'allow', code: 'OK', latency_ms: 1, peer_exchange_id: 'ex-1', thread_id: 'th-1', run_id: 'run-v', assignment_id: 'asgn-d' });
+    });
+    expect(selfLoopCancelRej.ok).toBe(false);
+
+    const revokePreserveDirectOk = await runV('v-rev-direct', s => {
+      emitReads(s);
+      s.record({ namespace_id: ns, agent_id: 'w-c', worker_id: 'w-d', sender_agent_id: 'w-c', recipient_agent_id: 'w-d', grant_id: 'admin', token_sha256: '0'.repeat(64), tool: 'admin/handoff/create', outcome: 'allow', code: 'OK', latency_ms: 1, peer_exchange_id: 'ho-dir', thread_id: 'th-1', run_id: 'run-v' });
+      s.record({ namespace_id: ns, agent_id: 'w-c', worker_id: 'w-c', sender_agent_id: 'w-c', recipient_agent_id: 'w-d', grant_id: 'gc', token_sha256: 'a'.repeat(64), tool: 'relay/ask', outcome: 'allow', code: 'OK', latency_ms: 1, peer_exchange_id: 'ex-1', thread_id: 'th-1', run_id: 'run-v', assignment_id: 'asgn-c' });
+      s.record({ namespace_id: ns, agent_id: 'admin', worker_id: 'w-d', sender_agent_id: 'w-c', recipient_agent_id: 'w-d', grant_id: 'admin', token_sha256: '0'.repeat(64), tool: 'admin/handoff/revoke', outcome: 'allow', code: 'OK', latency_ms: 1, peer_exchange_id: 'ho-dir', thread_id: 'th-1', run_id: 'run-v' });
+      s.record({ namespace_id: ns, agent_id: 'w-d', worker_id: 'w-d', sender_agent_id: 'w-c', recipient_agent_id: 'w-d', grant_id: 'gd', token_sha256: 'b'.repeat(64), tool: 'relay/reply', outcome: 'allow', code: 'OK', latency_ms: 1, peer_exchange_id: 'ex-1', thread_id: 'th-1', run_id: 'run-v', assignment_id: 'asgn-d' });
+    });
+    expect(revokePreserveDirectOk.ok).toBe(true);
+
     await auditSink.close();
   });
 });
