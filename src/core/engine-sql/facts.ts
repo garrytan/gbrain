@@ -562,11 +562,14 @@ export async function listFactsBySession(
 export async function listSupersessions(
   exec: LegacyUnscopedRead,
     source_id: string,
-    opts?: { since?: Date; limit?: number; visibility?: ('private' | 'world')[]; eligibility?: import('../engine.ts').FactListOpts['eligibility']; excludePrivate?: boolean },
+    opts?: { since?: Date; limit?: number; visibility?: ('private' | 'world')[]; eligibility?: import('../engine.ts').FactListOpts['eligibility']; excludePrivate?: boolean; grep?: string },
   ): Promise<FactRow[]> {
     const limit = clampSearchLimit(opts?.limit, 50, MAX_SEARCH_LIMIT);
     const since = opts?.since ?? null;
     const visibility = (opts?.visibility && opts.visibility.length > 0) ? opts.visibility : null;
+    // #12282: before the LIMIT, as in the other fact lists. Appended to the clause line, so the
+    // statement text without grep is byte for byte the one before.
+    const grep = grepPattern(opts);
     // v0.46 (#3014) — filter on `superseded_by` alone; the ontology
     // writer closes a superseded row via `valid_until` (not `expired_at`,
     // which would break its `--asof` time-travel), so requiring both
@@ -578,7 +581,7 @@ export async function listSupersessions(
       WHERE source_id = ${source_id}
         AND superseded_by IS NOT NULL
         ${since ? sqlFragment`AND COALESCE(expired_at, valid_until) >= ${since}` : sqlFragment``}
-        ${visibilityClause(visibility)}${privacyClause(opts)}${eligibilityClause(opts)}
+        ${visibilityClause(visibility)}${privacyClause(opts)}${eligibilityClause(opts)}${grep ? sqlFragment` AND fact ILIKE ${grep} ESCAPE '\\'` : sqlFragment``}
       ORDER BY COALESCE(expired_at, valid_until) DESC, id DESC
       LIMIT ${limit}
     `)).rows;

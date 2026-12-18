@@ -848,14 +848,6 @@ async function runRecallOnce(
     }
   }
 
-  // `--grep` narrows in SQL before LIMIT on every engine path (op params,
-  // thin-client params, and fetchRowsLocal's list calls). listSupersessions
-  // takes no grep option, so the client-side filter remains only there.
-  if (flags.grep && flags.supersessions) {
-    const g = flags.grep;
-    rows = rows.filter(r => r.fact.toLowerCase().includes(g));
-  }
-
   const rollup = flags.rollup ? computeRollup(rows) : null;
 
   const ambiguousEntity = ambiguous.candidates;
