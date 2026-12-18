@@ -717,6 +717,7 @@ test/legacy-part5-refusal-secrets.test.ts
 test/link-context-world-rows-2957.test.ts
 test/link-cross-source.test.ts
 test/link-dates-per-row-gst2228.test.ts
+test/link-extraction-same-folder-stored-slug.test.ts
 test/link-origin-scope.test.ts
 test/link-preparation-batch-metadata-gst6684.test.ts
 test/link-preparation-shared-index.test.ts
