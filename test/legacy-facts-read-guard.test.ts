@@ -56,6 +56,7 @@ import type { GBrainConfig } from '../src/core/config.ts';
 import { testBackends, requirePostgresTestDatabase } from './helpers/test-backends.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 import { withEnv } from './helpers/with-env.ts';
+import { configureGateway, resetGateway } from '../src/core/ai/gateway.ts';
 
 const OWNER = 'owner-example';
 const ALICE = 'alice-example';
@@ -65,6 +66,7 @@ let sharedPglite: PGLiteEngine | null = null;
 const HAS_PGLITE = testBackends().includes('pglite');
 
 beforeAll(async () => {
+  configureGateway({ embedding_model: 'openai:text-embedding-3-small', embedding_dimensions: 1536, env: {} });
   if (!HAS_PGLITE) return;
   sharedPglite = new PGLiteEngine();
   await sharedPglite.connect({});
@@ -72,6 +74,7 @@ beforeAll(async () => {
 });
 
 afterAll(async () => {
+  resetGateway();
   if (sharedPglite) {
     await sharedPglite.disconnect();
     sharedPglite = null;

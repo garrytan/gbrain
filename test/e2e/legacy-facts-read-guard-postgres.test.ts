@@ -7,7 +7,8 @@ import {
   factProvenanceOriginRuledSql,
   factProvenancePagesAllowedSql,
 } from '../../src/core/facts/provenance-slug-sql.ts';
-import { privateProvenanceFilterUnderPolicy } from '../../src/core/search/private-visibility.ts';
+import { folderRestrictedSql, pageReadsToReadersOfSql, privatePagesFilterFragment, privateProvenanceFilterUnderPolicy } from '../../src/core/search/private-visibility.ts';
+import { refuseForgetReachingOtherCopies } from '../../src/core/persistence/forget-prepare.ts';
 import { quarantinedProvenanceFilterFragment } from '../../src/core/quarantine.ts';
 import { factReadsToReadersOfSql, readersSourcedFactSql } from '../../src/core/access/member-facts.ts';
 import { factPagesOpenSql } from '../../src/core/facts/private-fact-pages.ts';
@@ -52,6 +53,37 @@ describe.skipIf(!hasDatabase())('legacy facts read-guard RLS fail-closed (postgr
         source: 'mcp:remember',
         visibility: 'world',
       }, { source_id: 'default' });
+      await engine.putPage('notes/rls-public-source', {
+        title: 'Public Source Note',
+        type: 'note',
+        compiled_truth: 'Public page readable by everyone.',
+        timeline: '',
+        frontmatter: { visibility: 'world' },
+      }, { sourceId: 'default' });
+      await engine.putPage('notes/rls-private-sibling', {
+        title: 'Private Sibling Note',
+        type: 'note',
+        compiled_truth: 'Private page carrying a sibling claim.',
+        timeline: '',
+        frontmatter: { visibility: 'private' },
+      }, { sourceId: 'default' });
+      const forgetUnlinked = await engine.insertFact({
+        entity_slug: null,
+        fact: 'RLS_FORGET_HIDDEN_SIBLING_CLAIM_9904',
+        source: 'mcp:remember',
+        visibility: 'world',
+      }, { source_id: 'default' });
+      const forgetPrivateSibling = await engine.insertFact({
+        entity_slug: 'notes/rls-private-sibling',
+        fact: 'RLS_FORGET_HIDDEN_SIBLING_CLAIM_9904',
+        source: 'mcp:put_page',
+        source_session: ['put_page', 'notes/rls-private-sibling'].join(':'),
+        visibility: 'world',
+      }, { source_id: 'default' });
+      await engine.executeRaw(
+        `UPDATE facts SET source_markdown_slug = 'notes/rls-private-sibling' WHERE id = $1`,
+        [Number(forgetPrivateSibling.id)],
+      );
       await engine.executeRaw(
         `INSERT INTO fact_withdrawals (source_id, visibility, subject, fact_hash)
          VALUES ('default', 'world', 'people/target-example', gbrain_fact_fingerprint('RLS_CANARY_WITHDRAWN_OR_RULED_9901'))`,
@@ -277,7 +309,14 @@ describe.skipIf(!hasDatabase())('legacy facts read-guard RLS fail-closed (postgr
               expect(iso.originRuled, `factProvenanceOriginRuledSql when only ${hidden} is hidden`).toBe(0);
               expect(iso.readersSrc, `readersSourcedFactSql when only ${hidden} is hidden`).toBeGreaterThanOrEqual(3);
               expect(iso.enrichReads, `factReadsToReadersOfSql when only ${hidden} is hidden`).toBe(0);
+              expect(iso.openFacts, `factPagesOpenSql when only ${hidden} is hidden`).toBe(0);
               expect(iso.replTarget, `readReplacementTarget when only ${hidden} is hidden`).toBeNull();
+            }
+            if (hidden === 'fact_withdrawals') {
+              await expect(engine.transaction(async (tx) => {
+                await tx.executeRaw(`SET LOCAL ROLE ${role}`);
+                await refuseForgetReachingOtherCopies(tx, 'default', { id: Number(forgetUnlinked.id), entity_slug: null }, true, true);
+              })).rejects.toThrow(/claim_linked/);
             }
           } finally {
             await engine.executeRaw(`CREATE POLICY ${pName} ON ${hidden} FOR SELECT TO ${role} USING (true)`);
@@ -373,12 +412,18 @@ describe.skipIf(!hasDatabase())('legacy facts read-guard RLS fail-closed (postgr
             const elig = await tx.executeRaw<{ id: number }>(
               `SELECT id FROM facts WHERE source_id = 'default' AND ${projectionEligibleSql('facts', 'facts', undefined)}`,
             );
+            const card = await buildValueCard({ engine: tx, remote: false } as unknown as Parameters<typeof buildValueCard>[0]);
             const docCheck = await legacyFactsReadGuardCheck(tx, ['default']);
-            return { elig: elig.length, docCheck };
+            return { elig: elig.length, cardFacts: card.rows.find(r => r.id === 'facts'), docCheck };
           });
           expect(restricted.elig).toBe(0);
+          expect(restricted.cardFacts).toMatchObject({ status: 'unavailable', code: 'rls_unreadable' });
           expect((restricted.docCheck.details as Record<string, unknown>).health).toBe('unknown');
           expect((restricted.docCheck.details as Record<string, unknown>).reason).toBe('rls_unreadable');
+          await expect(engine.transaction(async (tx) => {
+            await tx.executeRaw(`SET LOCAL ROLE ${role}`);
+            await refuseForgetReachingOtherCopies(tx, 'default', { id: Number(forgetUnlinked.id), entity_slug: null }, true, true);
+          })).rejects.toThrow(/claim_linked/);
         } finally {
           await engine.executeRaw(`DROP POLICY IF EXISTS ${fwRestrict} ON fact_withdrawals`);
         }
@@ -397,12 +442,24 @@ describe.skipIf(!hasDatabase())('legacy facts read-guard RLS fail-closed (postgr
               const openFacts = await tx.executeRaw<{ id: number }>(
                 `SELECT id FROM facts WHERE source_id = 'default' AND ${factPagesOpenSql('facts')}`,
               );
+              const privPages = await tx.executeRaw<{ id: number }>(
+                `SELECT id FROM pages p WHERE p.source_id = 'default' AND ${privatePagesFilterFragment('p')}`,
+              );
+              const folderRestr = await tx.executeRaw<{ id: number }>(
+                `SELECT id FROM pages p WHERE p.source_id = 'default' AND p.slug = 'people/target-example' AND ${folderRestrictedSql('p')}`,
+              );
+              const pageReads = await tx.executeRaw<{ id: number }>(
+                `SELECT p.id FROM pages p JOIN pages t ON t.source_id = 'default' AND t.slug = 'people/target-example' WHERE p.source_id = 'default' AND p.slug = 'notes/rls-public-source' AND ${pageReadsToReadersOfSql('p', 't')}`,
+              );
               const docCheck = await legacyFactsReadGuardCheck(tx, ['default']);
-              return { origin: origin.length, readersSrc: readersSrc.length, openFacts: openFacts.length, docCheck };
+              return { origin: origin.length, readersSrc: readersSrc.length, openFacts: openFacts.length, privPages: privPages.length, folderRestr: folderRestr.length, pageReads: pageReads.length, docCheck };
             });
             expect(arRes.origin, `origin guard when ${accessTbl} has RESTRICTIVE policy`).toBe(0);
             expect(arRes.readersSrc, `readersSourced when ${accessTbl} has RESTRICTIVE policy`).toBeGreaterThanOrEqual(3);
             expect(arRes.openFacts, `factPagesOpenSql when ${accessTbl} has RESTRICTIVE policy`).toBe(0);
+            expect(arRes.privPages, `privatePagesFilterFragment when ${accessTbl} has RESTRICTIVE policy`).toBe(0);
+            expect(arRes.folderRestr, `folderRestrictedSql when ${accessTbl} has RESTRICTIVE policy`).toBe(1);
+            expect(arRes.pageReads, `pageReadsToReadersOfSql when ${accessTbl} has RESTRICTIVE policy`).toBe(0);
             expect((arRes.docCheck.details as Record<string, unknown>).health).toBe('unknown');
             expect((arRes.docCheck.details as Record<string, unknown>).reason).toBe('rls_unreadable');
           } finally {
