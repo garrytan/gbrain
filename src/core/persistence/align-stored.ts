@@ -1,4 +1,4 @@
-import { inferTypeFromPack, resolveParsedSubtype, type ParsedMarkdown } from '../markdown.ts';
+import { inferTypeFromPack, parseMarkdown, resolveParsedSubtype, type ParseOpts, type ParsedMarkdown } from '../markdown.ts';
 
 /**
  * Aligns a canonical file's parse with what its import over `stored` keeps (#1035, #5521): a file without an explicit
@@ -11,6 +11,21 @@ import { inferTypeFromPack, resolveParsedSubtype, type ParsedMarkdown } from '..
  */
 export function alignWithStored(parsed: ParsedMarkdown, stored: { type: string; frontmatter?: Record<string, unknown> | null }, inferred: boolean, retypeStamp = true, write = false): void {
   if (!(retypeStamp && (keepRetypeStamp(parsed, stored) || keepPackRenamedType(parsed, stored, write))) && (inferred || !parsed.typeExplicit)) parsed.type = stored.type as ParsedMarkdown['type'];
+  resolveParsedSubtype(parsed, stored);
+  keepStoredOnlyStamps(parsed, stored, retypeStamp);
+}
+
+/**
+ * `alignWithStored` for a file import over the stored page. When a sync rename `moved` the file, a moved file with no
+ * `type:` of its own whose stored type is only what its old path implied for this content (a note filed from inbox/ into
+ * people/) takes the type of its new place, as a fresh import and a managed sync give it (#1035 keeps a stored type, not
+ * a type the path alone gave).
+ */
+export function alignMovedWithStored(parsed: ParsedMarkdown, stored: { type: string; frontmatter?: Record<string, unknown> | null },
+  retypeStamp: boolean, moved?: { content: string; fromSlug: string; activePack?: ParseOpts['activePack'] }): void {
+  const oldPlaceType = moved && !parsed.typeExplicit
+    ? parseMarkdown(moved.content, `${moved.fromSlug}.md`, moved.activePack ? { activePack: moved.activePack } : undefined).type : undefined;
+  if (oldPlaceType === undefined || stored.type !== oldPlaceType) return alignWithStored(parsed, stored, false, retypeStamp, true);
   resolveParsedSubtype(parsed, stored);
   keepStoredOnlyStamps(parsed, stored, retypeStamp);
 }

@@ -18,7 +18,7 @@ import { realpathOrResolve } from './path-confine.ts';
 import { createHash } from 'crypto';
 import type { BrainEngine, FileSpec } from './engine.ts';
 import { classifyImportHold, parseMarkdown, resolveParsedSubtype, type ParseOpts, type ParsedMarkdown } from './markdown.ts';
-import { alignWithStored } from './persistence/align-stored.ts';
+import { alignMovedWithStored } from './persistence/align-stored.ts';
 import { CODE_FILE_MAX_BYTES, isLargePageBytes } from './page-size-policy.ts';
 import { importSizeLimit, MAX_FILE_SIZE, screenImportContent, settleContentDisposition, stripGateOwnedMarkers, type ContentRefusal, type FenceScreen } from './import-screen.ts';
 import type { WriteGateAssessment, WriteGateInput } from './write-gate.ts';
@@ -236,6 +236,7 @@ export async function importFromContent(
     prepareFrontmatter?: (page: ParsedPage) => void;
     noEmbed?: boolean;
     sourceId?: string;
+    /** A sync rename moved this page from that slug: its stored type may be only what the old place implied (alignMovedWithStored). */ renamedFromSlug?: string;
     /**
      * v0.29.1: basename without extension for filename-date precedence on
      * `daily/`, `meetings/` slugs. importFromFile threads this from the
@@ -475,7 +476,8 @@ export async function importFromContent(
     // put (get_page → edit body → put_page without `type:`) silently regressed
     // a curated type to the path-inferred default ('concept' for bare slugs).
     // Explicit frontmatter type stays an override; new pages still infer. The stored subtype and grandfather stamp are kept too.
-    if (existing) alignWithStored(parsed, existing, false, opts.sourcePath !== undefined, true);
+    if (existing) alignMovedWithStored(parsed, existing, opts.sourcePath !== undefined, opts.renamedFromSlug === undefined ? undefined
+      : { content, fromSlug: opts.renamedFromSlug, ...(opts.activePack ? { activePack: opts.activePack } : {}) });
     else resolveParsedSubtype(parsed, existing);
     // Alias-footgun visibility: an explicit frontmatter `type:` that is an
     // ALIAS of a canonical pack type (or entirely undeclared) is stored
@@ -1020,6 +1022,7 @@ export async function importFromFile(
     bodyPolicy?: PageBodyPolicy;
     /** GST-4056: the channel of this write, stored as the page's content author (importFromContent `content_author`). */
     content_author?: string | null;
+    /** A sync rename moved this page from that slug (importFromContent `renamedFromSlug`). */ renamedFromSlug?: string;
   } = {},
 ): Promise<ImportResult> {
   if (needsEngineScope(engine)) return withEngineScope(engine, () => importFromFile(engine, filePath, relativePath, opts));
