@@ -40,7 +40,9 @@ async function inspectAcceptingReviewProposals(engine: BrainEngine): Promise<Stu
   let stuckWarn: string | null = null;
   let stuckDetails: StuckAcceptingSummary['stuckDetails'] = null;
   if (stuck.length > 0) {
-    const oldestMinutes = Math.max(1, Math.round(Math.max(...stuck.map((r) => r.ageMs)) / 60_000));
+    let maxAgeMs = 0;
+    for (const r of stuck) if (r.ageMs > maxAgeMs) maxAgeMs = r.ageMs;
+    const oldestMinutes = Math.max(1, Math.round(maxAgeMs / 60_000));
     const sweeps = [...new Set(stuck.map((r) => r.sweep_id))];
     const resumeCmd = stuck.length === 1
       ? `gbrain decide proposals accept r${stuck[0]!.id}`

@@ -472,8 +472,8 @@ describe('issue #12216: withdraw review proposal accept wait budget, write_pendi
               reviewRequestId(s.proposalId),
               s.sourceId,
               src!.incarnation,
-              JSON.stringify({ id: String(s.oldSuperId) }),
-              JSON.stringify({ id: String(s.oldSuperId), expired: true }),
+              { id: String(s.oldSuperId) },
+              { id: String(s.oldSuperId), expired: true },
             ],
           );
           // Reconciling an accepting proposal must NOT be fooled into marking it accepted by the remote spoof row.
@@ -545,15 +545,15 @@ describe('issue #12216: withdraw review proposal accept wait budget, write_pendi
             `SELECT principal_id FROM persistence_requests WHERE source_id = $1 AND principal_kind = 'local_cli' ORDER BY sequence DESC LIMIT 1`,
             [s.sourceId],
           );
-          // 2. Simulate a compacted terminal failed attempt 0 (intent=NULL, outcome=NULL, compacted=true) under the same local_cli principal.
+          // 2. Simulate a real compacted terminal failed attempt 0 (intent=NULL, outcome='{}'::jsonb, compacted=true) under the same local_cli principal.
           await engine.transitionDecideReviewProposal(s.proposalId, 'pending', 'accepting');
           await engine.executeRaw(
             `INSERT INTO persistence_requests (
                principal_kind, principal_id, request_id, operation, source_id, source_incarnation,
-               slug, digest, intent, authority, state, intent_bytes, terminal_reservation, compacted, error_code, error_message, completed_at
+               slug, digest, intent, authority, state, intent_bytes, terminal_reservation, outcome, compacted, error_code, error_message, completed_at
              ) VALUES (
                'local_cli', $1, $2::uuid, 'forget', $3, $4::uuid,
-               'people/alice-example', 'failed-digest', NULL, '{}'::jsonb, 'failed', 0, 0, true, 'source_changed', 'transient failure', now()
+               'people/alice-example', 'failed-digest', NULL, '{}'::jsonb, 'failed', 0, 0, '{}'::jsonb, true, 'source_changed', 'transient failure', now()
              )`,
             [
               priorReq?.principal_id ?? 'cli-prior',
@@ -597,6 +597,73 @@ describe('issue #12216: withdraw review proposal accept wait budget, write_pendi
         await disposePersistenceConsumer(engine);
         for (const d of srcDirs) rmSync(d, { recursive: true, force: true });
         rmSync(envDir, { recursive: true, force: true });
+      }
+    }
+  }, 60_000);
+
+  test('cross-principal local_cli retry attaches to existing in-flight forget without admitting a duplicate write', async () => {
+    for (const engine of engines) {
+      const envDirA = mkdtempSync(join(tmpdir(), 'gbrain-12216-host-a-'));
+      const envDirB = mkdtempSync(join(tmpdir(), 'gbrain-12216-host-b-'));
+      let srcDir: string | null = null;
+      try {
+        let proposalId = 0;
+        let sourceId = '';
+        let candidateId = 0;
+        let config!: GBrainConfig;
+        let blocker!: { release: () => Promise<void> };
+        await withEnv({ GBRAIN_HOME: join(envDirA, 'home'), GBRAIN_AUDIT_DIR: join(envDirA, 'audit'), GBRAIN_WRITE_WAIT_MS: '50' }, async () => {
+          const s = await seedWithdrawScenario(engine);
+          srcDir = s.dir;
+          proposalId = s.proposalId;
+          sourceId = s.sourceId;
+          candidateId = s.candidateId;
+          config = s.config;
+          blocker = await blockPageQueue(engine, sourceId, config);
+          const first = await acceptReviewProposal(engine, proposalId, { writeWaitMs: 50 });
+          expect(first.status).toBe('pending');
+          expect(first.request_id).toBe(reviewRequestId(proposalId, 0));
+        });
+
+        // A different local_cli registration (different GBRAIN_HOME / principal_id) resumes while attempt 0 is still queued.
+        await withEnv({ GBRAIN_HOME: join(envDirB, 'home'), GBRAIN_AUDIT_DIR: join(envDirB, 'audit'), GBRAIN_WRITE_WAIT_MS: '50' }, async () => {
+          const countBefore = await engine.executeRaw<{ c: string }>(
+            `SELECT count(*)::text AS c FROM persistence_requests WHERE source_id = $1 AND operation = 'forget' AND request_id = $2::uuid`,
+            [sourceId, reviewRequestId(proposalId, 0)],
+          );
+          expect(Number(countBefore[0]?.c ?? 0)).toBe(1);
+
+          const resumed = await acceptReviewProposal(engine, proposalId, { writeWaitMs: 50 });
+          expect(resumed.status).toBe('pending');
+          expect(resumed.request_id).toBe(reviewRequestId(proposalId, 0));
+
+          const countAfter = await engine.executeRaw<{ c: string }>(
+            `SELECT count(*)::text AS c FROM persistence_requests WHERE source_id = $1 AND operation = 'forget' AND request_id = $2::uuid`,
+            [sourceId, reviewRequestId(proposalId, 0)],
+          );
+          expect(Number(countAfter[0]?.c ?? 0)).toBe(1);
+
+        });
+
+        // Host A (canonical worktree owner) releases the blocker and commits attempt 0; host B then settles cleanly to accepted.
+        await withEnv({ GBRAIN_HOME: join(envDirA, 'home'), GBRAIN_AUDIT_DIR: join(envDirA, 'audit'), GBRAIN_WRITE_WAIT_MS: '50' }, async () => {
+          await blocker.release();
+          await waitForForgetCommit(engine, proposalId, config);
+        });
+        await withEnv({ GBRAIN_HOME: join(envDirB, 'home'), GBRAIN_AUDIT_DIR: join(envDirB, 'audit'), GBRAIN_WRITE_WAIT_MS: '50' }, async () => {
+          const settled = await acceptReviewProposal(engine, proposalId, { writeWaitMs: 15_000 });
+          expect(settled.status).toBe('accepted');
+          const [candAfter] = await engine.executeRaw<{ expired_at: unknown }>(
+            `SELECT expired_at FROM facts WHERE id = $1`,
+            [candidateId],
+          );
+          expect(candAfter?.expired_at).not.toBeNull();
+        });
+      } finally {
+        await disposePersistenceConsumer(engine);
+        if (srcDir) rmSync(srcDir, { recursive: true, force: true });
+        rmSync(envDirA, { recursive: true, force: true });
+        rmSync(envDirB, { recursive: true, force: true });
       }
     }
   }, 60_000);
