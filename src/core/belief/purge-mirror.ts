@@ -168,15 +168,28 @@ function sourceRebuildEntry(rebuiltBySource: Map<string, ReplayedPurgeSourceRebu
   return entry;
 }
 
+async function queueInlineProjectionJobs(tx: BrainEngine, sourceId: string, pageIds: readonly number[]): Promise<void> {
+  if (!pageIds.length) return;
+  await tx.executeRaw(`INSERT INTO page_projection_jobs(source_incarnation, slug, revision, reason)
+    SELECT s.incarnation, p.slug, p.knowledge_revision, 'canonical_change'
+    FROM pages p JOIN sources s ON s.id = p.source_id
+    WHERE p.source_id = $1 AND p.id = ANY($2::integer[]) AND p.deleted_at IS NULL
+      AND p.knowledge_revision IS NOT NULL AND p.text_projection_revision IS DISTINCT FROM p.knowledge_revision
+    ON CONFLICT(source_incarnation, slug) DO UPDATE SET revision = EXCLUDED.revision, reason = EXCLUDED.reason, updated_at = now()`,
+    [sourceId, [...pageIds]]);
+}
+
 /** Restored facts and takes matched by a fact-scope purge mirror intent (including consolidated takes), deduplicated by row id. */
 async function findFactReplayRows(tx: BrainEngine, intent: PurgeMirrorIntent): Promise<{
   rows: Array<{ id: number; fact: string; slug: string | null; entity_slug: string | null }>;
   takes: Array<{ id: number; claim: string; page_id: number }>;
   claims: string[];
+  byScope: Array<{ scope: PurgeMirrorFact; factIds: number[] }>;
 }> {
   const scopes = intent.facts.length ? intent.facts : [{ fact_hash: '', visibility: 'world', subject: '*' }];
   const rowMap = new Map<number, { id: number; fact: string; slug: string | null; entity_slug: string | null }>();
   const takeMap = new Map<number, { id: number; claim: string; page_id: number }>();
+  const byScope: Array<{ scope: PurgeMirrorFact; factIds: number[] }> = [];
   for (const scope of scopes) {
     const rows = await tx.executeRaw<{ id: number; fact: string; slug: string | null; entity_slug: string | null }>(
       `SELECT id, fact, source_markdown_slug AS slug, entity_slug FROM facts WHERE source_id = $1
@@ -184,7 +197,13 @@ async function findFactReplayRows(tx: BrainEngine, intent: PurgeMirrorIntent): P
         AND ($4 = '*' OR entity_slug = $4 OR source_markdown_slug = $4) AND NOT ${outcomeMarkerSql('facts')}`,
       [intent.source_id, scope.fact_hash, scope.visibility, scope.subject],
     );
-    for (const r of rows) rowMap.set(Number(r.id), { ...r, id: Number(r.id) });
+    const scopeIds: number[] = [];
+    for (const r of rows) {
+      const id = Number(r.id);
+      scopeIds.push(id);
+      rowMap.set(id, { ...r, id });
+    }
+    byScope.push({ scope, factIds: scopeIds });
   }
   const matchedFactIds = [...rowMap.keys()];
   for (const scope of scopes) {
@@ -201,7 +220,7 @@ async function findFactReplayRows(tx: BrainEngine, intent: PurgeMirrorIntent): P
   const rows = [...rowMap.values()];
   const takes = [...takeMap.values()];
   const claims = [...new Set([...rows.map(r => r.fact), ...takes.map(t => t.claim)])];
-  return { rows, takes, claims };
+  return { rows, takes, claims, byScope };
 }
 
 /**
@@ -335,7 +354,7 @@ async function replayOne(tx: BrainEngine, intent: PurgeMirrorIntent, ledger: boo
       };
     }
   } else {
-    const { rows, takes, claims: factClaims } = await findFactReplayRows(tx, intent);
+    const { rows, takes, claims: factClaims, byScope } = await findFactReplayRows(tx, intent);
     claims = factClaims;
     inputs = [...rows.map(r => ({ table: 'facts', id: Number(r.id) })), ...takes.map(t => ({ table: 'takes', id: Number(t.id) }))];
     if (claims.length) removeRows = async () => {
@@ -385,6 +404,12 @@ async function replayOne(tx: BrainEngine, intent: PurgeMirrorIntent, ledger: boo
       if (run.present.has('core_edit_notices')) {
         for (const claim of claims) await tx.blankPurgeCoreEditNotices(src, claim.toLowerCase());
       }
+      // GST-2492: holding pages holding a fact for an entity with no page need a holding-page tombstone before rewritePageBodies/deletePurgedFacts.
+      for (const { scope, factIds: scopeFactIds } of byScope) {
+        if (scope.subject !== '*' && scopeFactIds.length) {
+          await tx.insertHoldingPagePurges(src, scope.visibility, scope.fact_hash, intent.request, actor, 'restore replay', scopeFactIds);
+        }
+      }
       if (factIds.length) await tx.deletePurgedFacts(factIds, src);
       await sweepPeopleStores(tx, src, { factIds });
       await clearRebuildableCache(tx, 'query_cache');
@@ -398,13 +423,7 @@ async function replayOne(tx: BrainEngine, intent: PurgeMirrorIntent, ledger: boo
         // #12501 / #8502: delete rewritten inline pages' chunks and void their projection seal, matching live purge_fact.
         await tx.deletePurgedChunks(inlineIds);
         if (run.present.has('page_projection_jobs')) {
-          await tx.executeRaw(`INSERT INTO page_projection_jobs(source_incarnation, slug, revision, reason)
-            SELECT s.incarnation, p.slug, p.knowledge_revision, 'canonical_change'
-            FROM pages p JOIN sources s ON s.id = p.source_id
-            WHERE p.source_id = $1 AND p.id = ANY($2::integer[]) AND p.deleted_at IS NULL
-              AND p.knowledge_revision IS NOT NULL AND p.text_projection_revision IS DISTINCT FROM p.knowledge_revision
-            ON CONFLICT(source_incarnation, slug) DO UPDATE SET revision = EXCLUDED.revision, reason = EXCLUDED.reason, updated_at = now()`,
-            [src, inlineIds]);
+          await queueInlineProjectionJobs(tx, src, inlineIds);
         }
         const liveInlineSlugs = inlinePages
           .filter(p => p.deleted_at === null && (p.page_kind === 'markdown' || p.page_kind === 'code'))
@@ -592,11 +611,7 @@ export async function replayPurgesInRestore(tx: BrainEngine, input: {
       pending.push({ intent, replay: committed.has(intent.request) || replayFault === 'replay_uncommitted' });
     }
     const run = await replayRun(tx, pending.filter(p => p.replay).map(p => p.intent), ledger);
-    for (const { intent, replay } of pending) {
-      const outcome = replay ? await replayOne(tx, intent, ledger, run) : 'unverified';
-      replays.push({ request: intent.request, request_id: intent.request_id, scope: intent.scope, outcome });
-    }
-    // Resume unfinished post-commit rebuilds/sweeps from a prior crashed or failed apply so retrying never overwrites partial with none.
+    // Inspect prior crashed/failed apply state BEFORE replayOne mutates this tx so fresh restores never sweep unrelated unsealed pages.
     if (input.deferCoverageRestored && sources.length) {
       const hasDerivPurges = run.present.has('page_segment_derivation_purges');
       const hasBodyStorage = run.present.has('page_body_manifest');
@@ -611,6 +626,7 @@ export async function replayPurgesInRestore(tx: BrainEngine, input: {
             AND e.subject_kind = 'coverage' AND e.event_type = 'coverage.restored' ORDER BY e.id DESC LIMIT 1)` : 'NULL::jsonb'} AS last_restore,
           ${ledger ? `(SELECT CASE WHEN count(*) = 0 THEN NULL WHEN bool_or(e.cause->>'outcome' = 'partial') THEN 'partial' ELSE 'complete' END
             FROM belief_events e WHERE e.source_id = s.id AND e.source_incarnation = s.incarnation AND e.cause->>'op' = 'restore_replay'
+              AND EXISTS (SELECT 1 FROM belief_events cov WHERE cov.source_id = s.id AND cov.source_incarnation = s.incarnation AND cov.subject_kind = 'coverage')
               AND e.id > COALESCE((SELECT max(c.id) FROM belief_events c WHERE c.source_id = s.id
                 AND c.source_incarnation = s.incarnation AND c.subject_kind = 'coverage' AND c.event_type = 'coverage.restored'), 0))` : 'NULL::text'} AS unfinalized_state,
           ${hasDerivPurges ? `ARRAY(SELECT d.request_id::text FROM page_segment_derivation_purges d WHERE d.source_id = s.id ORDER BY d.created_at, d.request_id)` : 'ARRAY[]::text[]'} AS deriv_purges
@@ -633,8 +649,8 @@ export async function replayPurgesInRestore(tx: BrainEngine, input: {
       }
       const unsealedSourceIds = sources.filter(s => !s.archived && incompleteSources.has(s.id)).map(s => s.id);
       if (unsealedSourceIds.length && run.present.has('content_chunks')) {
-        const unsealedRows = await tx.executeRaw<{ source_id: string; slug: string; segmented: boolean }>(
-          `SELECT p.source_id, p.slug, ${hasBodyStorage ? "(p.body_storage = 'segmented')" : 'false'} AS segmented
+        const unsealedRows = await tx.executeRaw<{ source_id: string; page_id: number; slug: string; segmented: boolean }>(
+          `SELECT p.source_id, p.id AS page_id, p.slug, ${hasBodyStorage ? "(p.body_storage = 'segmented')" : 'false'} AS segmented
             FROM pages p
             WHERE p.source_id = ANY($1::text[]) AND p.deleted_at IS NULL
               AND p.knowledge_revision IS NOT NULL
@@ -643,12 +659,27 @@ export async function replayPurgesInRestore(tx: BrainEngine, input: {
             ORDER BY p.source_id, p.slug`,
           [unsealedSourceIds],
         );
+        const inlineIdsBySource = new Map<string, number[]>();
         for (const u of unsealedRows) {
           const entry = sourceRebuildEntry(run.rebuiltBySource, u.source_id);
           if (u.segmented) entry.unsealed.add(u.slug);
-          else entry.slugs.add(u.slug);
+          else {
+            entry.slugs.add(u.slug);
+            const list = inlineIdsBySource.get(u.source_id) ?? [];
+            list.push(Number(u.page_id));
+            inlineIdsBySource.set(u.source_id, list);
+          }
+        }
+        if (run.present.has('page_projection_jobs')) {
+          for (const [sourceId, ids] of inlineIdsBySource) {
+            await queueInlineProjectionJobs(tx, sourceId, ids);
+          }
         }
       }
+    }
+    for (const { intent, replay } of pending) {
+      const outcome = replay ? await replayOne(tx, intent, ledger, run) : 'unverified';
+      replays.push({ request: intent.request, request_id: intent.request_id, scope: intent.scope, outcome });
     }
     if (run.rebuiltBySource.size) {
       hasRebuilt = true;
@@ -867,7 +898,7 @@ export async function finishReplayedPurgeRebuilds(
       }
     }
     for (const reqId of derivationPurges) {
-      await continueDerivationPurges(engine, sourceId, { first: reqId });
+      await continueDerivationPurges(engine, sourceId, { first: reqId, retry: reqId });
       const remaining = await derivationPurgeState(engine, reqId);
       if (remaining !== null) {
         throw replayRebuildIncomplete(sourceId, segmentedSlugs, `page_segment_derivations sweep remained ${remaining.state}`);
