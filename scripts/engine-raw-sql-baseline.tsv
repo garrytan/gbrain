@@ -266,6 +266,7 @@ src/commands/sources.ts	execute_raw	14
 src/commands/status.ts	execute_raw	7
 src/commands/storage.ts	execute_raw	1
 src/commands/sweep.ts	execute_raw	2
+src/commands/sync/finalize.ts	execute_raw	1	#11916: a resumed sync re-derives the range's pages whose links_extracted_at is NULL or older than updated_at (one query on source_id and the diff's paths)
 src/commands/sync/full.ts	execute_raw	2
 src/commands/sync/holds.ts	execute_raw	5
 src/commands/sync/perform.ts	execute_raw	1
