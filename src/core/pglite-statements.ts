@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { protocol, types, type PGlite, type Results, type Transaction } from '@electric-sql/pglite';
 import type { ReservedConnection } from './engine.ts';
+import { eventLoopTurn } from './pglite-event-loop.ts';
 
 type Field = { name: string; dataTypeID: number };
 type BackendMessage = { name: string; dataTypeIDs?: number[]; fields?: (Field | string | null)[]; text?: string };
@@ -115,9 +116,10 @@ type GuardedDatabase = ExclusiveDatabase & { [BROKEN]?: PgliteReservationCleanup
  * holds the mutex: a statement queued behind a reservation before its cleanup ROLLBACK failed would
  * otherwise run inside the writes left open (a queued COMMIT saves them; a queued write is acknowledged,
  * then lost on close). PGlite's query, exec, sql and transaction all take this mutex on the instance.
- * The wrapper holds only the database, never a cache, so it cannot keep a finished cache reachable.
+ * The wrapper holds only the database and its owning engine, never a cache, so it cannot keep a finished
+ * cache reachable. It is also where an engine that shares the event loop gives the loop its turn.
  */
-function recheckBrokenUnderMutex(db: GuardedDatabase): void {
+function recheckBrokenUnderMutex(db: GuardedDatabase, owner?: object): void {
   for (const member of PGLITE_PRIVATE_MEMBERS) {
     if (typeof db[member] !== 'function') {
       throw new Error(`PGLite: this PGlite build has no ${member}(), which withReservedConnection depends on. `
@@ -129,8 +131,11 @@ function recheckBrokenUnderMutex(db: GuardedDatabase): void {
   const runExclusive = db._runExclusiveTransaction;
   db._runExclusiveTransaction = function <T>(this: ExclusiveDatabase, fn: () => Promise<T>): Promise<T> {
     return runExclusive.call(this, () => {
-      const broken = db[BROKEN];
-      return broken ? Promise.reject(broken) : fn();
+      const run = () => {
+        const broken = db[BROKEN];
+        return broken ? Promise.reject(broken) : fn();
+      };
+      return eventLoopTurn(owner, db)?.then(run) ?? run();
     }) as Promise<T>;
   };
 }
@@ -273,8 +278,8 @@ export class PgliteStatementCache {
   private retired: string[] = [];
   private next = 0;
 
-  constructor(private readonly db: PGlite, private readonly capacity = 256) {
-    recheckBrokenUnderMutex(db as GuardedDatabase);
+  constructor(private readonly db: PGlite, private readonly capacity = 256, owner?: object) {
+    recheckBrokenUnderMutex(db as GuardedDatabase, owner);
   }
 
   /** Route a PGlite handle's query/exec through the cache; transaction handles skip the outer mutex. */
