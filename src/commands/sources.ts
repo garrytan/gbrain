@@ -1043,6 +1043,7 @@ async function runPurge(engine: BrainEngine, args: string[]): Promise<void> {
   const confirmDestructive = args.includes('--confirm-destructive');
 
   if (id) {
+    if (id === 'default') { console.error('Error: cannot purge the "default" source.'); process.exit(USAGE_EXIT_CODE); }
     const src = await fetchSource(engine, id);
     const impact = await assessDestructiveImpact(engine, id);
     if (!impact) {

@@ -13,10 +13,7 @@ function argsBeforeSeparator(args: readonly string[]): readonly string[] {
 
 function isDryRunOrPreviewToken(arg: string, normalizedPrimary: string): boolean {
   const low = arg.toLowerCase();
-  if (low === normalizedPrimary) return true;
-  if (!low.startsWith('--')) return false;
-  const name = low.slice(2);
-  return name === 'dry-run' || name === 'dry_run' || name === 'preview';
+  return low === normalizedPrimary || low === '--dry-run' || low === '--preview' || low.replace(/_/g, '-') === '--dry-run';
 }
 
 /** True when CLI args explicitly request dry-run or preview mode. */
@@ -26,7 +23,8 @@ export function hasExplicitDryRunOrPreviewFlag(args: readonly string[], primaryF
   for (let i = 0; i < scoped.length; i++) {
     const arg = scoped[i]!;
     if (!isDryRunOrPreviewToken(arg, normalizedPrimary)) continue;
-    if (scoped[i + 1]?.toLowerCase() !== 'false') return true;
+    const next = scoped[i + 1]?.toLowerCase();
+    if (next !== 'false' && next !== '0') return true;
   }
   return false;
 }

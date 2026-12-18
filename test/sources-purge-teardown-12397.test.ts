@@ -26,7 +26,7 @@ import { purgeExpiredSources } from '../src/core/destructive-guard.ts';
 import { removeSource } from '../src/core/sources-ops.ts';
 import { operations } from '../src/core/operations.ts';
 import type { OperationContext } from '../src/core/ops/contract.ts';
-import { hardenBrainRepo, isDurabilityHardened } from '../src/core/brain-repo-durability.ts';
+import { durabilityJobStatus, hardenBrainRepo, isDurabilityHardened, teardownDeletedSourceDurability } from '../src/core/brain-repo-durability.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 import { withEnv } from './helpers/with-env.ts';
 
@@ -46,6 +46,16 @@ function runGit(dir: string, ...args: string[]): string {
 
 function readCronTable(): string {
   return existsSync(cronStore) ? readFileSync(cronStore, 'utf8') : '';
+}
+
+function hasScheduledJob(homeDir: string, sourceId: string): boolean {
+  if (process.platform === 'darwin') {
+    return existsSync(join(homeDir, 'Library', 'LaunchAgents', 'com.gbrain.brain-pull.' + sourceId + '.plist'));
+  }
+  const marker = '# com.gbrain.brain-pull.' + sourceId;
+  return readCronTable()
+    .split('\n')
+    .some((line) => line.trimEnd().endsWith(marker));
 }
 
 function makeHardenedSourceRepo(name: string): { work: string; bare: string } {
@@ -115,6 +125,9 @@ beforeAll(async () => {
     'utf8',
   );
   chmodSync(fakeCrontab, 0o755);
+  const fakeLaunchctl = join(binDir, 'launchctl');
+  writeFileSync(fakeLaunchctl, '#!/usr/bin/env bash\nexit 0\n', 'utf8');
+  chmodSync(fakeLaunchctl, 0o755);
 
   await withEnv({ GBRAIN_HOME: join(tmpRoot, 'boot-home'), GBRAIN_PGLITE_SNAPSHOT: undefined }, async () => {
     const lite = new PGLiteEngine();
@@ -149,6 +162,7 @@ for (const backend of ['pglite', 'postgres'] as const) {
         writeFileSync(cronStore, '', 'utf8');
 
         const env = {
+          HOME: homeDir,
           GBRAIN_HOME: homeDir,
           PATH: binDir + ':' + (process.env.PATH ?? ''),
         };
@@ -179,7 +193,7 @@ for (const backend of ['pglite', 'postgres'] as const) {
             expect(isDurabilityHardened(work)).toBe(true);
             expect(hasCredentialManaged(work)).toBe(true);
             expect(existsSync(join(homeDir, '.gbrain', 'brain-pull-' + id + '.sh'))).toBe(true);
-            expect(readCronTable()).toContain('# com.gbrain.brain-pull.' + id);
+            expect(hasScheduledJob(homeDir, id)).toBe(true);
           }
 
           // 1. Control: sources remove <id>
@@ -215,11 +229,10 @@ for (const backend of ['pglite', 'postgres'] as const) {
           const opRes = (await sourcesRemoveOp.handler(localCtx, { id: ids.op, confirm_destructive: true })) as { dryRun: boolean };
           expect(opRes.dryRun).toBe(false);
 
-          const finalCron = readCronTable();
           for (const id of Object.values(ids)) {
             const dbRows = await engine.executeRaw<{ id: string }>('SELECT id FROM sources WHERE id = $1', [id]);
             expect(dbRows).toEqual([]);
-            expect(finalCron).not.toContain('# com.gbrain.brain-pull.' + id);
+            expect(hasScheduledJob(homeDir, id)).toBe(false);
             expect(existsSync(join(homeDir, '.gbrain', 'brain-pull-' + id + '.sh'))).toBe(false);
             expect(isDurabilityHardened(repos[id])).toBe(false);
             expect(hasCredentialManaged(repos[id])).toBe(false);
@@ -237,6 +250,7 @@ for (const backend of ['pglite', 'postgres'] as const) {
         writeFileSync(cronStore, '', 'utf8');
 
         const env = {
+          HOME: homeDir,
           GBRAIN_HOME: homeDir,
           PATH: binDir + ':' + (process.env.PATH ?? ''),
         };
@@ -261,9 +275,10 @@ for (const backend of ['pglite', 'postgres'] as const) {
 
           const rShort = await captureRun(() => runSources(engine, ['purge', shortId, '--confirm-destructive']));
           expect(rShort.exit).toBeNull();
-          const cronAfterShort = readCronTable();
-          expect(cronAfterShort.split('\n').some((l) => l.trimEnd().endsWith('# com.gbrain.brain-pull.' + shortId))).toBe(false);
-          expect(cronAfterShort.split('\n').some((l) => l.trimEnd().endsWith('# com.gbrain.brain-pull.' + longerId))).toBe(true);
+          expect(hasScheduledJob(homeDir, shortId)).toBe(false);
+          expect(hasScheduledJob(homeDir, longerId)).toBe(true);
+          expect(durabilityJobStatus(shortId).live).toBeUndefined();
+          expect(durabilityJobStatus(longerId).live).toBe(true);
 
           const prevCwd = process.cwd();
           try {
@@ -287,6 +302,7 @@ for (const backend of ['pglite', 'postgres'] as const) {
         writeFileSync(cronStore, '', 'utf8');
 
         const env = {
+          HOME: homeDir,
           GBRAIN_HOME: homeDir,
           PATH: binDir + ':' + (process.env.PATH ?? ''),
         };
@@ -320,10 +336,9 @@ for (const backend of ['pglite', 'postgres'] as const) {
           const resOmitted = await removeSource(engine, { id: omittedId, confirmDestructive: true });
           expect(resOmitted.dryRun).toBe(false);
 
-          const cron = readCronTable();
           for (const [id, repo] of [[remoteId, remoteRepo], [omittedId, omittedRepo]] as const) {
             expect(await engine.executeRaw('SELECT id FROM sources WHERE id = $1', [id])).toEqual([]);
-            expect(cron).toContain('# com.gbrain.brain-pull.' + id);
+            expect(hasScheduledJob(homeDir, id)).toBe(true);
             expect(existsSync(join(homeDir, '.gbrain', 'brain-pull-' + id + '.sh'))).toBe(true);
             expect(isDurabilityHardened(repo)).toBe(true);
           }
@@ -332,3 +347,53 @@ for (const backend of ['pglite', 'postgres'] as const) {
     );
   });
 }
+
+describe('#12397 crontab write-failure safety', () => {
+  test.skipIf(process.platform === 'darwin')(
+    'crontab write failure during teardown warns loudly and preserves wrapper instead of silently reporting removed',
+    async () => {
+      const homeDir = join(tmpRoot, 'home-failcron-' + (++seq));
+      const failBin = join(tmpRoot, 'fail-bin-' + seq);
+      const failStore = join(tmpRoot, 'fail-crontab-' + seq + '.txt');
+      mkdirSync(homeDir, { recursive: true });
+      mkdirSync(failBin, { recursive: true });
+      const { work } = makeHardenedSourceRepo('failcron');
+      const sourceId = 'failcron-' + seq;
+      const marker = '# com.gbrain.brain-pull.' + sourceId;
+
+      writeFileSync(failStore, '', 'utf8');
+      await withEnv({ HOME: homeDir, GBRAIN_HOME: homeDir, PATH: binDir + ':' + (process.env.PATH ?? '') }, async () => {
+        await hardenBrainRepo({ repoPath: work, sourceId, installCron: true, verify: false });
+      });
+
+      writeFileSync(failStore, readCronTable(), 'utf8');
+      const failingCrontab = join(failBin, 'crontab');
+      writeFileSync(
+        failingCrontab,
+        [
+          '#!/usr/bin/env bash',
+          'set -euo pipefail',
+          'if [ "${1:-}" = "-l" ]; then cat "' + failStore + '"; exit 0; fi',
+          'echo "simulated crontab write failure" >&2',
+          'exit 1',
+          '',
+        ].join('\n'),
+        'utf8',
+      );
+      chmodSync(failingCrontab, 0o755);
+
+      const errs: string[] = [];
+      const errSpy = spyOn(console, 'error').mockImplementation((...a: unknown[]) => { errs.push(a.join(' ')); });
+      try {
+        await withEnv({ HOME: homeDir, GBRAIN_HOME: homeDir, PATH: failBin + ':' + (process.env.PATH ?? '') }, async () => {
+          await teardownDeletedSourceDurability(sourceId, work);
+        });
+      } finally {
+        errSpy.mockRestore();
+      }
+      expect(errs.some((w) => w.includes('durability teardown failed'))).toBe(true);
+      expect(existsSync(join(homeDir, '.gbrain', 'brain-pull-' + sourceId + '.sh'))).toBe(true);
+      expect(readFileSync(failStore, 'utf8')).toContain(marker);
+    },
+  );
+});

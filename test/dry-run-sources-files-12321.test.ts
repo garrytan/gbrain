@@ -27,6 +27,9 @@ import { createReadOnlyEngine } from '../src/core/read-only-engine.ts';
 import { runSources } from '../src/commands/sources.ts';
 import { runPull } from '../src/commands/sources-harden.ts';
 import { runFiles } from '../src/commands/files.ts';
+import { hasExplicitDryRunOrPreviewFlag, firstPositionalArg } from '../src/commands/dry-run-args.ts';
+import { parseSourceLifecycleArgs } from '../src/commands/sources-lifecycle-args.ts';
+import { validateCommandFlags } from '../src/cli/flag-validation.ts';
 import { hardenBrainRepo } from '../src/core/brain-repo-durability.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 import { withEnv } from './helpers/with-env.ts';
@@ -397,7 +400,45 @@ for (const backend of ['pglite', 'postgres'] as const) {
         expect(rPurge.exit).toBeNull();
         const pRows = await engine.executeRaw<{ id: string }>('SELECT id FROM sources WHERE id = $1', [idP]);
         expect(pRows.length).toBe(0);
+
+        // Protected default source must be refused even when flags precede positional id
+        const rDefaultPurge = await captureCmd(() => runSources(engine, ['purge', '--confirm-destructive', 'default']));
+        expect(rDefaultPurge.exit).toBe(2);
+        expect(rDefaultPurge.errs.join('\n')).toContain('default');
       },
     );
   });
 }
+
+describe('#12321 CLI flag registry, boolean arg edge cases, and sources harden --preview', () => {
+  test('CLI flag registry accepts --preview on files and dry-run arg helpers handle false/0/--', () => {
+    expect(validateCommandFlags('files', ['clean', '/tmp', '--preview'])).toBeNull();
+    expect(validateCommandFlags('files', ['upload-raw', '/tmp', '--preview'])).toBeNull();
+    expect(validateCommandFlags('sources', ['harden', 'demo', '--preview'])).toBeNull();
+
+    expect(hasExplicitDryRunOrPreviewFlag(['--dry-run', 'false'])).toBe(false);
+    expect(hasExplicitDryRunOrPreviewFlag(['--dry-run', '0'])).toBe(false);
+    expect(hasExplicitDryRunOrPreviewFlag(['--', '--dry-run'])).toBe(false);
+    expect(hasExplicitDryRunOrPreviewFlag(['--preview'])).toBe(true);
+    expect(firstPositionalArg(['--dry-run', '0', 'my-src'])).toBe('my-src');
+    expect(firstPositionalArg(['--preview', 'my-src'])).toBe('my-src');
+
+    const managed = parseSourceLifecycleArgs(['remove', 'notes', '--preview']);
+    expect(managed.params.dry_run).toBe(true);
+  });
+
+  test('sources harden <id> --preview does not install hooks or cron on a local git repo', async () => {
+    const engine = engines[0]!;
+    const id = 'harden-prev-' + (++seq);
+    const { work } = makeGitRepoWithOrigin('harden-prev');
+    await engine.executeRaw(
+      "INSERT INTO sources (id, name, local_path, config) VALUES ($1, $1, $2, '{}'::jsonb)",
+      [id, work],
+    );
+    const ro = createReadOnlyEngine(engine, 'dry-run');
+    const res = await captureCmd(() => runSources(ro, ['harden', id, '--preview', '--no-verify']));
+    expect(res.exit).toBeNull();
+    expect(existsSync(join(work, '.git', 'hooks', 'post-commit'))).toBe(false);
+    expect(existsSync(join(work, 'scripts', 'brain-commit-push.sh'))).toBe(false);
+  });
+});

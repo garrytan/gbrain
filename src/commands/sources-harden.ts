@@ -74,11 +74,10 @@ async function loadSourceRows(engine: BrainEngine, id: string | undefined, all: 
 
 export async function runHarden(engine: BrainEngine, args: string[]): Promise<void> {
   const all = args.includes('--all');
-  const id = all ? undefined : args.find(a => !a.startsWith('--')
-    && a !== flagVal(args, '--pat-file') && a !== flagVal(args, '--branch'));
+  const id = all ? undefined : firstPositionalArg(args, new Set(['--pat-file', '--branch']));
   if (!all && !id) throw hardenUsageError();
   const json = args.includes('--json');
-  const dryRun = args.includes('--dry-run');
+  const dryRun = hasExplicitDryRunOrPreviewFlag(args);
   const installCron = !args.includes('--no-cron');
   const verify = !args.includes('--no-verify');
   const branch = flagVal(args, '--branch');
@@ -124,7 +123,7 @@ export async function runHarden(engine: BrainEngine, args: string[]): Promise<vo
 
   // Fix-path invalidation: hardening changes the backup-coverage answer for
   // every touched repo — drop the cached verdict so the next check re-probes.
-  if (reports.length > 0) invalidateBackupStatus();
+  if (!dryRun && reports.length > 0) invalidateBackupStatus();
 
   // Non-zero exit if any source needs attention, so cron/automation notices.
   // Route through setCliExitVerdict — a raw process.exitCode write is zeroed by

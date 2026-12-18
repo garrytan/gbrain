@@ -983,11 +983,12 @@ export function durabilityJobStatus(
   } else if (binaryOnPath('crontab')) {
     try {
       const tab = execSync('crontab -l 2>/dev/null', { encoding: 'utf-8', env: process.env });
-      if (tab.includes(cronLabel(sourceId))) {
+      if (tab.split('\n').some(l => l && hasCronMarker(l, `# ${cronLabel(sourceId)}`))) {
         kind = 'crontab';
         live = true; // the line exists; cron itself is the OS's liveness domain
       }
-    } catch { /* no crontab for this user */ }
+    } catch { // silent-read-ok: crontab -l exits non-zero when no user crontab exists
+    }
   }
   let logFresh: boolean | undefined;
   try {
@@ -1119,18 +1120,19 @@ function removeDurabilityCron(sourceId: string, dryRun = false): boolean {
     }
   } else {
     const marker = `# ${cronLabel(sourceId)}`;
+    let cur = '';
     try {
-      const cur = execFileSync('crontab', ['-l'], { encoding: 'utf-8', stdio: ['ignore', 'pipe', 'ignore'], env: runtimeEnv });
-      const lines = cur.split('\n');
-      if (lines.some(l => l && hasCronMarker(l, marker))) {
-        if (!dryRun) {
-          const kept = lines.filter(l => l && !hasCronMarker(l, marker));
-          const next = kept.length > 0 ? kept.join('\n') + '\n' : '';
-          execFileSync('crontab', ['-'], { input: next, stdio: ['pipe', 'ignore', 'ignore'], env: runtimeEnv });
-        }
-        removed = true;
-      }
+      cur = execFileSync('crontab', ['-l'], { encoding: 'utf-8', stdio: ['ignore', 'pipe', 'ignore'], env: runtimeEnv });
     } catch { // silent-read-ok: crontab -l exits non-zero when no user crontab exists
+    }
+    const lines = cur.split('\n');
+    if (lines.some(l => l && hasCronMarker(l, marker))) {
+      if (!dryRun) {
+        const kept = lines.filter(l => l && !hasCronMarker(l, marker));
+        const next = kept.length > 0 ? kept.join('\n') + '\n' : '';
+        execFileSync('crontab', ['-'], { input: next, stdio: ['pipe', 'ignore', 'ignore'], env: runtimeEnv });
+      }
+      removed = true;
     }
   }
   const wrapper = cronWrapperPath(sourceId);
