@@ -13,7 +13,7 @@ import {
   type RecallCursor,
 } from '../core/recall-cursor-state.ts';
 import { resolveEntitySlug, resolveEntitySlugWithSource } from '../core/entities/resolve.ts';
-import { unlinkedNamesakes, type EntityCandidate } from '../core/facts/question-recall.ts';
+import type { EntityCandidate } from '../core/facts/question-recall.ts';
 import { localFederatedSourceIds, resolveSourceWithTier } from '../core/source-resolver.ts';
 import type { ParsedFlags, RecallRouting } from './recall.ts';
 
@@ -133,6 +133,7 @@ export async function listRowsLocalFederated(
       return { slug, lists, rows: lists.flat() };
     }));
     if (sourceIds.length > 1) {
+      const { unlinkedNamesakes } = await import('../core/facts/question-recall.ts');
       const ambiguous = await unlinkedNamesakes(engine, perSource.map(p => p.rows.map(r => ({ ...r, entity_slug: p.slug }))));
       if (ambiguous) {
         helpers.onAmbiguousEntity?.(ambiguous);
@@ -243,6 +244,7 @@ export async function fetchCursorPageFederated(
     return { slug, rows };
   }));
   if (sourceIds.length > 1) {
+    const { unlinkedNamesakes } = await import('../core/facts/question-recall.ts');
     const ambiguous = await unlinkedNamesakes(engine, perSource.map(p => p.rows.map(r => ({ ...r, entity_slug: p.slug }))));
     if (ambiguous) {
       helpers.onAmbiguousEntity?.(ambiguous);
@@ -280,6 +282,7 @@ export async function entitySplitLocalFederated(
     if (hits.length === 0) continue;
     const perHit = await Promise.all(hits.map(h => fetchFor([h.src], { ...flags, entity: h.slug, entityExplicit: true })));
     if (hits.length > 1) {
+      const { unlinkedNamesakes } = await import('../core/facts/question-recall.ts');
       const ambiguous = await unlinkedNamesakes(engine, perHit.map((hitRows, i) => hitRows.map(r => ({ ...r, entity_slug: hits[i]!.slug }))));
       if (ambiguous) {
         helpers.onAmbiguousEntity?.(ambiguous);
