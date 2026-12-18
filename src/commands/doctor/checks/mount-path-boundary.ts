@@ -68,15 +68,7 @@ function findUnsafeBoundaryDotfiles(opts?: { home?: string; configDir?: string }
   return findings;
 }
 
-function hasExplicitOnlyCheck(args: readonly string[], name: string): boolean {
-  for (let i = 0; i < args.length; i++) {
-    const a = args[i]!;
-    const raw = a === '--only' ? args[i + 1] : a.startsWith('--only=') ? a.slice('--only='.length) : null;
-    if (!raw) continue;
-    if (raw.split(',').map((s) => s.trim()).includes(name)) return true;
-  }
-  return false;
-}
+
 
 export function buildMountPathBoundaryCheck(
   opts?: { mountsPath?: string; home?: string; configDir?: string; explicitOnly?: boolean },
@@ -166,7 +158,7 @@ export function buildMountPathBoundaryCheck(
 
 async function runMountPathBoundary(ctx: DoctorContext): Promise<Check[]> {
   const checks: Check[] = [];
-  const check = buildMountPathBoundaryCheck({ explicitOnly: hasExplicitOnlyCheck(ctx.args, CHECK_NAME) });
+  const check = buildMountPathBoundaryCheck({ explicitOnly: ctx.only?.has(CHECK_NAME) === true });
   if (check) checks.push({ ...check, name: 'mount_path_boundary' });
   return checks;
 }
@@ -174,7 +166,6 @@ async function runMountPathBoundary(ctx: DoctorContext): Promise<Check[]> {
 export const mountPathBoundaryEntry: DoctorEntry = {
   name: 'mount_path_boundary',
   emits: ['mount_path_boundary'],
-  phase: 'filesystem',
-  tiers: ['quick', 'ops', 'deep'],
+  tier: 'ops',
   run: runMountPathBoundary,
 };
