@@ -853,7 +853,7 @@ async function applySelfUpgradeSetup(noAutopilotInstall: boolean): Promise<void>
   try {
     const { loadConfigFileOnly, saveConfig } = await import('../core/config.ts');
     const cfg = loadConfigFileOnly();
-    if (cfg) {
+    if (cfg && !Object.keys(cfg).every((k) => k === 'skills' || k === 'secrets')) {
       const su = cfg.self_upgrade ?? {};
       let changed = false;
       if (su.mode === undefined) {

@@ -308,7 +308,22 @@ if (process.env.DATABASE_URL) {
       const cfgAfterPostUpg = JSON.parse(await Bun.file(configPath).text()) as Record<string, unknown>;
       expect(cfgAfterPostUpg.engine).toBe('pglite');
       expect(cfgAfterPostUpg.database_url).toBeUndefined();
+
+      // 8. Non-JSON post-upgrade prints foreign-database message + suggestion to stderr and leaves config untouched
+      const postUpgHuman = runCli(home, ['post-upgrade', '--no-autopilot-install'], { DATABASE_URL: appUrl });
+      expect(postUpgHuman.code).not.toBe(0);
+      expect(postUpgHuman.stderr).toContain('non-gbrain tables');
       expect(await publicTableCount(appUrl)).toBe(2);
+
+      // 9. Brainless settings-only config.json ({ skills }) stays untouched on post-upgrade without DATABASE_URL
+      const homeSkillsOnly = join(work, 'home-skills-only');
+      mkdirSync(join(homeSkillsOnly, '.gbrain'), { recursive: true });
+      const skillsOnlyCfgPath = join(homeSkillsOnly, '.gbrain', 'config.json');
+      const skillsOnlyRaw = JSON.stringify({ skills: { resolver: { enabled: true } } });
+      writeFileSync(skillsOnlyCfgPath, skillsOnlyRaw);
+      const skillsPostUpg = runCli(homeSkillsOnly, ['post-upgrade', '--no-autopilot-install', '--json']);
+      expect(skillsPostUpg.code, skillsPostUpg.stderr).toBe(0);
+      expect(JSON.parse(await Bun.file(skillsOnlyCfgPath).text())).toEqual({ skills: { resolver: { enabled: true } } });
     }, 150_000);
 
     test('db-repair --yes refuses pgvector_missing on a vector-less foreign DB with a pages table under bare DATABASE_URL', async () => {
