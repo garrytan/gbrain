@@ -34,6 +34,13 @@ function remoteSourceRef(sourceType: string, ref: string): string {
   return ref.replace(HOST_PATH_RE, '$1<local path>');
 }
 
+/**
+ * Slugs one row lists for a remote reader. A directory import or a full sync names every page it imported in one row
+ * (3,000 notes make an 81 KB answer), so a remote row lists the first REMOTE_PAGES_PER_ROW and counts all of them in
+ * pages_updated_total.
+ */
+const REMOTE_PAGES_PER_ROW = 50;
+
 // --- Ingest Log ---
 
 const log_ingest: Operation = {
@@ -114,7 +121,14 @@ const get_ingest_log: Operation = {
       if (!r.pages_updated.every(slug => readable.has(key(r, slug)))) return false;
       if (PAGE_REF_TYPES.has(r.source_type)) return readable.has(key(r, r.source_ref));
       return !known.has(key(r, r.source_ref)) || readable.has(key(r, r.source_ref));
-    }).map(r => ({ ...r, source_ref: remoteSourceRef(r.source_type, r.source_ref) }));
+    }).map(r => {
+      const pages = r.pages_updated ?? [];
+      return {
+        ...r,
+        source_ref: remoteSourceRef(r.source_type, r.source_ref),
+        ...(pages.length > REMOTE_PAGES_PER_ROW ? { pages_updated: pages.slice(0, REMOTE_PAGES_PER_ROW), pages_updated_total: pages.length } : {}),
+      };
+    });
   },
   scope: 'read',
 };
