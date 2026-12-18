@@ -43,7 +43,7 @@ async function runBeliefLedger(ctx: DoctorContext): Promise<Check[]> {
         details: { pending_purge_replays: pendingReplays, docs: DOCS },
         message: `A restore-time purge replay for ${names} did not finish its post-commit chunk rebuilds (${pages} page(s)) or derivation sweeps (${sweeps} sweep(s)). Rebuilt pages may be unsealed or still hold pending derivation sweeps until replay is retried.`,
         fix: {
-          argv: ['gbrain', 'beliefs', 'status', '--source', pendingReplays[0]!.source_id, '--json'],
+          argv: ['gbrain', 'doctor', '--only', 'belief_ledger_coverage', '--json'],
           consent: [],
           actor: 'user',
           ask_user: true,

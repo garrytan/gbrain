@@ -964,6 +964,73 @@ describe('issue #12501: fact-purge replay chunks & request intent redaction (PGL
       proposals: 0,
     });
   }, 300_000);
+
+  test('multi-source restore preserves unverified purge_replay state and doctor warning on source B when source A triggers deferred rebuilds', async () => {
+    const r = await collect<Record<string, unknown>>(resolve => withFileBeliefBrain(SOURCE, async fb => {
+      const sourceB = 'fact-replay-12501-b';
+      const slugA = 'people/alice-example';
+      const slugB = 'people/bob-example';
+      let incarnationB = '';
+      await fb.open(async b => {
+        await b.put(slugA, beliefPage({ prose: 'Alice Example is an engineer.' }));
+        await rememberOp.handler(b.ctx, { fact: SECRET_CLAIM, entity: slugA, provenance: 'chat', request_id: randomUUID() });
+        await rememberOp.handler(b.ctx, { fact: KEPT_CLAIM, entity: slugA, provenance: 'chat', request_id: randomUUID() });
+        // Register a second covered source B in the same brain.
+        await b.engine.executeRaw('INSERT INTO sources(id,name,local_path) VALUES($1,$1,$2)', [sourceB, join(fb.home, 'content-b')]);
+        const [srcRow] = await b.engine.executeRaw<{ incarnation: string }>('SELECT incarnation::text AS incarnation FROM sources WHERE id = $1', [sourceB]);
+        incarnationB = srcRow!.incarnation;
+        const { enableBeliefLedger } = await import('../src/core/belief/coverage.ts');
+        await enableBeliefLedger(b.engine, sourceB);
+      });
+
+      const archive = join(fb.home, 'multi-source-unverified.gbrain-backup');
+      await createPgliteBackup({ root: fb.home, output: archive });
+
+      const unverifiedReqId = randomUUID();
+      await fb.open(async b => {
+        await purgeFactByClaim(b, SECRET_CLAIM);
+        const { appendPurgeIntent } = await import('../src/core/belief/purge-mirror.ts');
+        appendPurgeIntent({
+          request: unverifiedReqId,
+          request_id: unverifiedReqId,
+          source_id: sourceB,
+          source_incarnation: incarnationB,
+          scope: 'fact',
+          purge_epoch: 1,
+          facts: [{ fact_hash: 'deadbeef'.repeat(8), visibility: 'world', subject: slugB }],
+          takes: [],
+          lifetimes: [],
+        });
+      });
+
+      const into = join(fb.home, 'restored-multi-source');
+      const restoredResult = await restorePgliteBackup({ archive, into });
+      const opened = await openFileBeliefBrain(join(into, '.gbrain', 'brain.pglite'), SOURCE, join(into, 'content'));
+      try {
+        const recorded = await readRestorePurgeReplay(opened.brain.engine);
+        const bySource = Object.fromEntries(recorded.map(x => [x.source_id, { state: x.purge_replay, replayCount: x.replays.length }]));
+        const doctorRaw = await beliefLedgerEntry.run({ engine: opened.brain.engine, tier: 'fast', doFix: false, dryRun: false } as unknown as DoctorContext);
+        const doctorCheck = Array.isArray(doctorRaw) ? doctorRaw[0] : undefined;
+        resolve({
+          overallState: restoredResult.purge_replay.state,
+          sourceA: bySource[SOURCE],
+          sourceB: bySource[sourceB],
+          doctorStatus: doctorCheck?.status,
+          doctorMentionsB: Boolean(doctorCheck?.message?.includes(sourceB)),
+        });
+      } finally {
+        await opened.close();
+      }
+    }));
+
+    expect(r).toEqual({
+      overallState: 'unverified',
+      sourceA: { state: 'complete', replayCount: 1 },
+      sourceB: { state: 'unverified', replayCount: 1 },
+      doctorStatus: 'warn',
+      doctorMentionsB: true,
+    });
+  }, 300_000);
 });
 
 for (const engineCase of testBackends().map(beliefEngineCase)) {

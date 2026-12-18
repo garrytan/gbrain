@@ -692,7 +692,7 @@ export async function replayPurgesInRestore(tx: BrainEngine, input: {
     const hasConfig = run.present.has('config');
     const priorMarkers = new Map<string, PendingPurgeReplayMarker>();
     // Resume ONLY work a prior purge replay recorded in config (coverage-independent; never touches unrelated archived live sweeps or unrelated unsealed pages).
-    if (input.deferCoverageRestored && hasConfig && sources.length) {
+    if (hasConfig && sources.length) {
       for (const source of sources) {
         const marker = parsePendingMarker(await tx.readStoredConfigValue(`${PENDING_REPLAY_CONFIG_PREFIX}${source.id}`));
         if (!marker) continue;
@@ -701,7 +701,7 @@ export async function replayPurgesInRestore(tx: BrainEngine, input: {
         for (const s of marker.slugs) entry.slugs.add(s);
         for (const s of marker.unsealed) entry.unsealed.add(s);
         for (const reqId of marker.derivationPurges) (entry.derivationPurges ??= new Set<string>()).add(reqId);
-        if (!source.archived && marker.slugs.length && run.present.has('page_projection_jobs')) {
+        if (input.deferCoverageRestored && !source.archived && marker.slugs.length && run.present.has('page_projection_jobs')) {
           await queueInlineProjectionJobs(tx, source.id, [], marker.slugs);
         }
         if (resumedState === null || RANK[marker.state] > RANK[resumedState]) resumedState = marker.state;
@@ -754,13 +754,16 @@ export async function replayPurgesInRestore(tx: BrainEngine, input: {
       if (input.deferCoverageRestored) {
         const resumedOnly = priorMarkers.size > 0 && pending.length === 0;
         if (ledger && !resumedOnly && untouchedSources.length) {
-          await appendCoverageRestoredEvents(tx, untouchedSources, {
-            restoreId: input.restoreId,
-            archivedAt: input.archivedAt,
-            state: 'none',
-            replays: [],
-            lines: input.lines,
-          });
+          for (const source of untouchedSources) {
+            const srcReplays = replays.filter(r => newerFor(input.lines, r.request, source.id));
+            await appendCoverageRestoredEvents(tx, [source], {
+              restoreId: input.restoreId,
+              archivedAt: input.archivedAt,
+              state: replayState(srcReplays),
+              replays: srcReplays,
+              lines: input.lines,
+            });
+          }
         }
         input.onDeferredCoverage?.({
           sources: deferredSources,
