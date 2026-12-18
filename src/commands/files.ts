@@ -3,6 +3,7 @@ import { readFileSync, readdirSync, statSync, lstatSync, existsSync, writeFileSy
 import { join, relative, extname, basename, dirname, resolve } from 'path';
 import { createHash } from 'crypto';
 import type { BrainEngine } from '../core/engine.ts';
+import { dryRunPreview, dryRunRequested, withoutDryRunFlag } from './sources-dry-run.ts';
 import { hashStorageFile, uploadUnchangedFile, type StorageBackend, type StorageConfig } from '../core/storage.ts';
 import { sqlQueryForEngine, executeRawJsonb, FILES_METADATA_MERGE_SQL } from '../core/sql-query.ts';
 import { humanSize } from '../core/file-resolver.ts';
@@ -111,7 +112,7 @@ export async function runFiles(engine: BrainEngine, args: string[]) {
       await mirrorFiles(args.slice(1));
       break;
     case 'unmirror':
-      await unmirrorFiles(args.slice(1));
+      await unmirrorFiles(engine, args.slice(1));
       break;
     case 'redirect':
       await redirectFiles(args.slice(1));
@@ -120,7 +121,7 @@ export async function runFiles(engine: BrainEngine, args: string[]) {
       await restoreFiles(args.slice(1));
       break;
     case 'clean':
-      await cleanFiles(args.slice(1));
+      await cleanFiles(engine, args.slice(1));
       break;
     case 'upload-raw':
       await uploadRaw(engine, args.slice(1));
@@ -671,11 +672,12 @@ async function mirrorFiles(args: string[]) {
   console.log(`Mirrored ${uploaded} files. Marker written to ${dir}/.supabase`);
 }
 
-async function unmirrorFiles(args: string[]) {
-  const dir = args.find(a => !a.startsWith('--'));
+async function unmirrorFiles(engine: BrainEngine, args: string[]) {
+  const dir = withoutDryRunFlag(args).find(a => !a.startsWith('--'));
   if (!dir) { console.error('Usage: gbrain files unmirror <dir>'); process.exit(1); }
 
   const markerPath = join(dir, '.supabase');
+  if (existsSync(markerPath) && dryRunPreview(engine, args, `Would remove the mirror marker from ${dir}.`)) return;
   if (existsSync(markerPath)) {
     assertManagedFilesystemWrite(markerPath);
     unlinkSync(markerPath);
@@ -810,12 +812,13 @@ async function restoreFiles(args: string[]) {
   console.log(`Restored ${restored} files. ${failed > 0 ? `${failed} failed.` : ''}`);
 }
 
-async function cleanFiles(args: string[]) {
-  const dir = args.find(a => !a.startsWith('--'));
+async function cleanFiles(engine: BrainEngine, args: string[]) {
+  const dir = withoutDryRunFlag(args).find(a => !a.startsWith('--'));
   const confirmed = args.includes('--yes');
+  const dryRun = dryRunRequested(engine, args);
   if (!dir || !existsSync(dir)) { console.error('Usage: gbrain files clean <dir> [--yes]'); process.exit(1); }
 
-  if (!confirmed) {
+  if (!confirmed && !dryRun) {
     console.error('WARNING: This permanently removes redirect pointers.');
     console.error('After this, files are only accessible from cloud storage.');
     console.error('Git history still has the originals if you need them.');
@@ -836,10 +839,15 @@ async function cleanFiles(args: string[]) {
       }
       if (stat.isSymbolicLink()) continue;
       if (stat.isDirectory()) findAndClean(full);
-      else if (entry.endsWith('.redirect.yaml') || entry.endsWith('.redirect')) { assertManagedFilesystemWrite(full); unlinkSync(full); cleaned++; }
+      else if (entry.endsWith('.redirect.yaml') || entry.endsWith('.redirect')) {
+        if (!dryRun) { assertManagedFilesystemWrite(full); unlinkSync(full); }
+        cleaned++;
+      }
     }
   }
   findAndClean(dir);
+
+  if (dryRunPreview(engine, args, `Would remove ${cleaned} redirect breadcrumbs under ${dir}.`)) return;
 
   console.log(`Cleaned ${cleaned} redirect breadcrumbs. Cloud storage is now the only source.`);
 }

@@ -83,6 +83,7 @@ import { pullStrategyOf } from '../core/git-remote.ts';
 import { isValidSourceId } from '../core/source-id.ts';
 import { opError } from '../core/ops/contract.ts';
 import { requireLegacyPart5Sql } from '../core/legacy-part5-surface.ts';
+import { dryRunPreview, dryRunRequested, withoutDryRunFlag } from './sources-dry-run.ts';
 
 // ── Validation ──────────────────────────────────────────────
 
@@ -941,7 +942,7 @@ export async function runSetCrMode(engine: BrainEngine, args: string[]): Promise
 }
 
 async function runArchive(engine: BrainEngine, args: string[]): Promise<void> {
-  const id = args[0];
+  const id = withoutDryRunFlag(args)[0];
   if (!id) {
     console.error('Usage: gbrain sources archive <id>');
     process.exit(2);
@@ -958,6 +959,8 @@ async function runArchive(engine: BrainEngine, args: string[]): Promise<void> {
     console.error(`Source "${id}" not found.`);
     process.exit(4);
   }
+
+  if (dryRunPreview(engine, args, `Would archive source "${id}": ${impact.pageCount} page(s) leave search and are purged 72h later.`)) return;
 
   const result = await softDeleteSource(engine, id);
   if (!result) {
@@ -1033,7 +1036,8 @@ async function runRestore(engine: BrainEngine, args: string[]): Promise<void> {
 // ── Subcommand: purge ───────────────────────────────────────
 
 async function runPurge(engine: BrainEngine, args: string[]): Promise<void> {
-  const id = args[0];
+  const dryRun = dryRunRequested(engine, args);
+  const id = withoutDryRunFlag(args)[0];
   const confirmDestructive = args.includes('--confirm-destructive');
 
   if (id) {
@@ -1045,6 +1049,8 @@ async function runPurge(engine: BrainEngine, args: string[]): Promise<void> {
     }
 
     console.log(formatImpact(impact));
+
+    if (dryRunPreview(engine, args)) return;
 
     if (!confirmDestructive) {
       console.error(`Pass --confirm-destructive to permanently delete source "${id}".`);
@@ -1065,12 +1071,13 @@ async function runPurge(engine: BrainEngine, args: string[]): Promise<void> {
   }
 
   // No id: purge all expired archives
-  const { purged, blocked } = await purgeExpiredSources(engine);
+  const { purged, blocked } = await purgeExpiredSources(engine, { dryRun });
+  if (dryRun) console.log('(dry-run; no side effects)');
   if (purged.length === 0 && blocked.length === 0) {
     console.log('No expired archives to purge.');
   } else {
     if (purged.length > 0) {
-      console.log(`Purged ${purged.length} expired archive(s): ${purged.join(', ')}`);
+      console.log(`${dryRun ? 'Would purge' : 'Purged'} ${purged.length} expired archive(s): ${purged.join(', ')}`);
     }
     for (const b of blocked) {
       console.log(`Blocked: ${b.id} — ${b.reason}`);
@@ -1141,8 +1148,8 @@ async function runDefault(engine: BrainEngine, args: string[]): Promise<void> {
 
 // ── Subcommand: attach / detach (CWD dotfile) ──────────────
 
-function runAttach(args: string[]): void {
-  const id = args[0];
+function runAttach(engine: BrainEngine, args: string[]): void {
+  const id = withoutDryRunFlag(args)[0];
   if (!id) {
     console.error('Usage: gbrain sources attach <id>');
     process.exit(2);
@@ -1150,18 +1157,20 @@ function runAttach(args: string[]): void {
   validateSourceId(id);
   const cwd = process.cwd();
   const dotfile = join(cwd, '.gbrain-source');
+  if (dryRunPreview(engine, args, `Would attach ${cwd} to source "${id}" via .gbrain-source.`)) return;
   writeFileSync(dotfile, id + '\n', 'utf8');
   ensureLocalGitExclude(cwd, [dotfile]);
   console.log(`Attached ${cwd} to source "${id}" via .gbrain-source.`);
   console.log(`Commands run from this directory (or any subdirectory) will default to this source.`);
 }
 
-function runDetach(): void {
+function runDetach(engine: BrainEngine, args: string[]): void {
   const dotfile = join(process.cwd(), '.gbrain-source');
   if (!existsSync(dotfile)) {
     console.log(`No .gbrain-source file in ${process.cwd()}.`);
     return;
   }
+  if (dryRunPreview(engine, args, `Would detach ${process.cwd()} (remove .gbrain-source).`)) return;
   unlinkSync(dotfile);
   console.log(`Detached ${process.cwd()} (removed .gbrain-source).`);
 }
@@ -1936,8 +1945,8 @@ export async function runSources(engine: BrainEngine, args: string[]): Promise<v
     case 'remove':     return runRemove(engine, rest);
     case 'rename':     return runRename(engine, rest);
     case 'default':    return runDefault(engine, rest);
-    case 'attach':     runAttach(rest); return;
-    case 'detach':     runDetach(); return;
+    case 'attach':     runAttach(engine, rest); return;
+    case 'detach':     runDetach(engine, rest); return;
     case 'federate':   return runFederate(engine, rest, true);
     case 'unfederate': return runFederate(engine, rest, false);
     case 'mirror-readonly': case 'mirror-writable': return (await import('./sources-mirror.ts')).runMirrorMode(engine, rest, sub === 'mirror-readonly');
