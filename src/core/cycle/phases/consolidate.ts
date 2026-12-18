@@ -45,13 +45,10 @@ import { DEFAULT_WRITE_GATE_CONFIG, type WriteGateConfig } from '../../write-gat
 import { loadImportSanityConfig } from '../../import-screen.ts';
 import { decideTakeWrite, recordFlaggedRow, recordWriteGateHold, type GatedRowDecision } from '../../write-gate-store.ts';
 import type { TaintInput, WriteTrust } from '../../trust/tier.ts';
-import { factOriginAllowedInSourceSql, factOriginAllowedOnTargetSql, readersSourcedFactSql } from '../../access/member-facts.ts';
-import { ownerOnlyForm, ownerOnlyPageSql } from '../../access/owner-only.ts';
+import { readersSourcedFactSql } from '../../access/member-facts.ts';
 import { rethrowCapabilityRefusal } from '../../engine-capability-refusal.ts';
 import { projectionEligibleSql } from '../../eligibility/sql.ts';
-import { withEngineScope } from '../../engine-scope.ts';
-import { recordSchemaVersionIfKnown, schemaVersionSeen } from '../../migrate-pending.ts';
-import { namesReadersSql, withoutCallerAccess } from '../../search/private-visibility.ts';
+import { ownerOnlySourceSql } from '../../access/owner-only.ts';
 
 export interface ConsolidatePhaseOpts {
   dryRun?: boolean;
@@ -178,44 +175,15 @@ export function parseClusterThreshold(value: string): number {
   return n;
 }
 
-/** GST-359 C2: `facts` without those on a page that names readers (a member page): they never become a take on the entity page. */
+/** GST-359 C2: `facts` without ineligible rows or those on a page that names readers (a member page): they never become a take on the entity page. */
 async function withoutReadersSourced(engine: BrainEngine, facts: FactRow[]): Promise<FactRow[]> {
   if (facts.length === 0) return [];
-  if (schemaVersionSeen(engine) === undefined) await recordSchemaVersionIfKnown(engine);
-  const rows = await withoutCallerAccess(() => withEngineScope(engine, () =>
-    engine.executeRaw<{ id: number }>(`SELECT id FROM facts WHERE id = ANY($1::bigint[]) AND (NOT ${projectionEligibleSql('facts', 'facts', undefined)} OR ${readersSourcedFactSql('facts')} OR CASE WHEN facts.entity_slug IS NOT NULL THEN NOT EXISTS (SELECT 1 FROM pages bp WHERE bp.source_id = facts.source_id AND bp.slug = facts.entity_slug AND bp.deleted_at IS NULL AND bp.page_readers IS NULL AND NOT ${namesReadersSql('bp')} AND bp.folder_rule_ids IS NULL AND NOT gbrain_access_pending_covers(bp.source_id, bp.slug) AND ${factOriginAllowedOnTargetSql('facts', 'bp', { requireTargetNonPrivate: true })}) ELSE NOT ${factOriginAllowedInSourceSql('facts')} END)`, [facts.map(f => f.id)])));
+  const rows = await engine.executeRaw<{ id: number }>(
+    `SELECT id FROM facts WHERE id = ANY($1::bigint[]) AND (NOT ${projectionEligibleSql('facts', 'facts', undefined)} OR ${readersSourcedFactSql('facts')})`,
+    [facts.map(f => f.id)],
+  );
   const restricted = new Set(rows.map(row => Number(row.id)));
   return facts.filter(f => !restricted.has(f.id));
-}
-
-async function scanConsolidationBuckets(
-  engine: BrainEngine,
-  sourceId: string | null,
-  managed: boolean,
-  minPerBucket: number,
-): Promise<Array<{ source_id: string; entity_slug: string; count: number; is_owner_only: boolean }>> {
-  if (schemaVersionSeen(engine) === undefined) await recordSchemaVersionIfKnown(engine);
-  const ooForm = ownerOnlyForm(schemaVersionSeen(engine));
-  return withoutCallerAccess(() => withEngineScope(engine, () => engine.executeRaw<{
-    source_id: string; entity_slug: string; count: number; is_owner_only: boolean;
-  }>(`
-      SELECT facts.source_id, facts.entity_slug, COUNT(*)::int AS count,
-        bool_or(${ownerOnlyPageSql('bucket_page', ooForm)}) AS is_owner_only
-      FROM facts
-      JOIN pages bucket_page ON bucket_page.source_id = facts.source_id AND bucket_page.slug = facts.entity_slug AND bucket_page.deleted_at IS NULL
-      WHERE facts.consolidated_at IS NULL
-        AND facts.expired_at IS NULL
-        AND (facts.valid_until IS NULL OR facts.valid_until > now())
-        AND facts.entity_slug IS NOT NULL
-        AND bucket_page.page_readers IS NULL AND NOT ${namesReadersSql('bucket_page')} AND bucket_page.folder_rule_ids IS NULL
-        AND NOT gbrain_access_pending_covers(bucket_page.source_id, bucket_page.slug)
-        AND ${factOriginAllowedOnTargetSql('facts', 'bucket_page', { requireTargetNonPrivate: true })}
-        AND (facts.attributed_to IS NULL OR facts.attributed_to = 'user')
-        AND ($2::boolean=false OR facts.visibility='world')
-        AND ($1::text IS NULL OR facts.source_id=$1) AND ${projectionEligibleSql('facts', 'facts', undefined)} AND NOT ${readersSourcedFactSql('facts')}
-      GROUP BY facts.source_id, facts.entity_slug
-      HAVING COUNT(*) >= $3
-    `, [sourceId, managed, minPerBucket])));
 }
 
 async function createConsolidateVetoTracker(engine: BrainEngine) {
@@ -263,9 +231,24 @@ export async function runPhaseConsolidate(
 
   // Pull every (source_id, entity_slug) bucket of unconsolidated facts whose entity is a live page (a take needs one, and
   // GBRA-574: an unbacked name key has none, so its bucket is never read). Uses the partial idx_facts_unconsolidated index.
-  let buckets: Array<{ source_id: string; entity_slug: string; count: number; is_owner_only: boolean }>;
+  let buckets: Array<{ source_id: string; entity_slug: string; count: number }>;
   try {
-    buckets = await scanConsolidationBuckets(engine, opts.sourceId ?? null, managed, minPerBucket);
+    buckets = await engine.executeRaw<{
+      source_id: string; entity_slug: string; count: number;
+    }>(`
+      SELECT source_id, entity_slug, COUNT(*)::int AS count
+      FROM facts
+      WHERE consolidated_at IS NULL
+        AND expired_at IS NULL
+        AND (valid_until IS NULL OR valid_until > now())
+        AND entity_slug IS NOT NULL
+        AND EXISTS (SELECT 1 FROM pages bucket_page WHERE bucket_page.source_id = facts.source_id AND bucket_page.slug = facts.entity_slug AND bucket_page.deleted_at IS NULL)
+        AND (attributed_to IS NULL OR attributed_to = 'user')
+        AND ($2::boolean=false OR visibility='world')
+        AND ($1::text IS NULL OR source_id=$1) AND ${projectionEligibleSql('facts', 'facts', undefined)} AND NOT ${readersSourcedFactSql('facts')}
+      GROUP BY source_id, entity_slug
+      HAVING COUNT(*) >= $3
+    `, [opts.sourceId ?? null, managed, minPerBucket]);
   } catch (err) {
     rethrowCapabilityRefusal(err);
     return {
@@ -282,11 +265,15 @@ export async function runPhaseConsolidate(
     };
   }
 
+  const ownerOnlySources = dryRun && !showPrivate && buckets.length > 0
+    ? new Set((await engine.executeRaw<{ id: string }>(`SELECT id FROM sources WHERE id = ANY($1::text[]) AND ${ownerOnlySourceSql('id')}`, [[...new Set(buckets.map(b => b.source_id))]])).map(r => r.id))
+    : new Set<string>();
   const run = new ItemRun('consolidate.buckets');
   const bucketFailures: BucketFailure[] = [];
   const deferral = await DreamWriteDeferralPass.start(engine, 'consolidate', managed && !dryRun);
   let bucketsFailed = reconciledBucketFailures(deferral, bucketFailures);
   for (const b of buckets) {
+    if (dryRun && !showPrivate && ownerOnlySources.has(b.source_id)) continue;
     // #1972: bail at the top of the bucket loop on abort. Each prior bucket's
     // per-row INSERT/consolidate is already committed, so breaking returns a
     // valid partial envelope (the inner cluster loop is bounded at limit 100,
@@ -299,7 +286,6 @@ export async function runPhaseConsolidate(
     // One bucket the writer refuses (an entity or evidence page made private or deleted while its world facts
     // stay active) is counted and sampled; later buckets still consolidate. Abort, budget and lost-connection
     // errors stay run-scoped; an accepted write still publishing defers its source (W3), or ends the phase with deferral off.
-    if (dryRun && !showPrivate && b.is_owner_only) continue;
     if (deferral?.hold(b.source_id)) continue;
     let maintenance: MaintenanceAuthority | null = null;
     try {
@@ -376,7 +362,7 @@ export async function runPhaseConsolidate(
           factsConsolidated += cluster.length;
           nextRowNum += 1;
           if (preview.length < DRY_RUN_CLUSTER_CAP) {
-            const text = (f: FactRow) => (showPrivate || (!b.is_owner_only && f.visibility === 'world') ? f.fact : null);
+            const text = (f: FactRow) => (showPrivate || f.visibility === 'world' ? f.fact : null);
             preview.push({ source_id: b.source_id, entity_slug: b.entity_slug, claim: text(best),
               members: cluster.map(f => ({ id: f.id, visibility: f.visibility, fact: text(f) })) });
           }

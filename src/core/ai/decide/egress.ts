@@ -72,26 +72,27 @@ async function visibleItems(
       }
     }
   }
-  const factPairs = opts.checkFacts ? items.filter((i) => i.class === 'facts' && i.fact_id !== undefined && i.visibility === 'world') : [];
+  const factPairs = opts.checkFacts ? items.filter((i) => i.class === 'facts' && i.fact_id !== undefined && i.visibility === 'world' && !(i.synthetic === true && i.source_id === 'dataset')) : [];
   if (pageSlugs.length === 0 && factPairs.length === 0) return { pages: new Set(), facts: new Set() };
   if (schemaVersionSeen(engine) === undefined) await recordSchemaVersionIfKnown(engine);
   return withEngineScope(engine, async () => {
     const pagePredicate = withoutCallerAccess(() => privatePagesFilterFragment('p'));
     const factPredicate = withoutCallerAccess(() => `(${remoteProvenanceFloorSql('f')} AND ${remoteEntityFloorSql('f', false)})`);
-    const factOriginActive = `${deletedPageProjectionHiddenSql('facts', 'f')} AND ${quarantinedProjectionHiddenSql('facts', 'f')} AND ${rederiveHiddenSql('facts', 'f')} AND ${withdrawnFactHiddenSql('f')}`;
+    const factOriginActive = `${deletedPageProjectionHiddenSql('facts', 'f')} AND ${quarantinedProjectionHiddenSql('facts', 'f')} AND ${rederiveHiddenSql('facts', 'f')} AND (want.allow_withdrawn = '1' OR ${withdrawnFactHiddenSql('f')})`;
     const rows = await engine.executeRaw<{ kind: 'p' | 'f'; source_id: string; key: string }>(
       `SELECT 'p'::text AS kind, p.source_id, p.slug AS key FROM pages p
          JOIN unnest($1::text[], $2::text[]) AS want(source_id, slug) ON want.source_id = p.source_id AND want.slug = p.slug
         WHERE p.deleted_at IS NULL AND ${pagePredicate}
        UNION ALL
        SELECT 'f'::text AS kind, f.source_id, f.id::text AS key FROM facts f
-         JOIN unnest($3::text[], $4::bigint[]) AS want(source_id, id) ON want.source_id = f.source_id AND want.id = f.id
+         JOIN unnest($3::text[], $4::bigint[], $5::text[]) AS want(source_id, id, allow_withdrawn) ON want.source_id = f.source_id AND want.id = f.id
         WHERE f.visibility = 'world' AND ${factPredicate} AND ${factOriginActive}`,
       [
         pageSources,
         pageSlugs,
         factPairs.map((i) => i.source_id ?? 'default'),
         factPairs.map((i) => i.fact_id!),
+        factPairs.map((i) => (i.allowWithdrawn === true ? '1' : '0')),
       ],
     );
     const pages = new Set<string>();
@@ -118,7 +119,7 @@ export async function checkEgress(
   const all = [...Object.values(state), ...questions.flatMap((q) => Object.values(q.inputs ?? {}))];
   const needsPageCheck = thirdParty && opts.consent !== 'reranker' && cfg.egressPrivate === 'deny' && all.some((i) => i.class === 'candidates');
   const needsFactCheck = thirdParty && cfg.egressPrivate === 'deny' && !keyDefaultClasses.includes('facts')
-    && all.some((i) => i.class === 'facts' && i.visibility === 'world' && i.fact_id !== undefined);
+    && all.some((i) => i.class === 'facts' && i.visibility === 'world' && i.fact_id !== undefined && !(i.synthetic === true && i.source_id === 'dataset'));
   let visible = new Set<string>();
   let visibleFactSet = new Set<string>();
   let pageCheckFailed = false;
@@ -150,6 +151,7 @@ export async function checkEgress(
     if (item.class === 'conversation') return 'egress_private_denied';
     if (item.class === 'facts') {
       if (item.visibility !== 'world') return 'egress_private_denied';
+      if (item.synthetic === true && item.source_id === 'dataset') return undefined;
       if (factCheckFailed) return 'egress_private_denied';
       return visibleFactSet.has(`${item.source_id ?? 'default'}\u0000${item.fact_id}`) ? undefined : 'egress_private_denied';
     }

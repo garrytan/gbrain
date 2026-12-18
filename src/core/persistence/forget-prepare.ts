@@ -26,7 +26,7 @@ import { rebuildPendingPageProjections } from '../page-state/projections.ts';
 import { projectionEligibleSql, WITHDRAWALS_READABLE_SQL, withdrawnFactHiddenSql } from '../eligibility/sql.ts';
 import { withEngineScope } from '../engine-scope.ts';
 import { recordSchemaVersionIfKnown, schemaVersionSeen } from '../migrate-pending.ts';
-import { callerAccessRecord, currentCallerAccess, ownerReadPolicyFragment, privateEntityFilterForCaller, privatePagesFilterForCaller, readPolicyFragment, remoteProvenanceFloorSql, resolveExcludePrivatePages, withCallerAccess } from '../search/private-visibility.ts';
+import { callerAccessRecord, currentCallerAccess, ownerReadPolicyFragment, privatePagesFilterForCaller, readPolicyFragment, remoteProvenanceFloorSql, resolveExcludePrivatePages, withCallerAccess } from '../search/private-visibility.ts';
 import { folderAccessForAll, memberIdentityFor } from '../access/caller.ts';
 import { ACCESS_ID_RE } from '../access/principals.ts';
 import { remoteForgetRaced, supersessionGuarded } from '../trust/supersede-handlers.ts';
@@ -137,9 +137,8 @@ export async function readForgetTarget(engine: BrainEngine, id: number, sourceId
     WHERE id=$1 AND source_id=$2 AND ${ownPage ? `visibility='private' AND source_markdown_slug=$3 AND ${projectionEligibleSql('facts', 'facts', undefined)} AND EXISTS (SELECT 1 FROM pages member_page
       WHERE member_page.source_id=facts.source_id AND member_page.slug=$3 AND member_page.deleted_at IS NULL AND member_page.page_readers && ARRAY[$4::text]
         AND ${privatePagesFilterForCaller('member_page')}
-        AND ${factOriginAllowedOnTargetSql('facts', 'member_page')})
-      AND ${privateEntityFilterForCaller('facts', true)}`
-    : `($3::boolean=false OR visibility='world')${requireEligible ? ` AND ${projectionEligibleSql('facts', 'facts', undefined)}` : ''}${excludePrivate ? ` AND ${remoteProvenanceFloorSql('facts')} AND ${remoteEntityFloorSql('facts', true)}` : ''}`}${lock ? ' FOR UPDATE' : ''}`,
+        AND ${factOriginAllowedOnTargetSql('facts', 'member_page')})`
+    : `($3::boolean=false OR visibility='world')${requireEligible ? ` AND ${projectionEligibleSql('facts', 'facts', undefined, { allowSoftDeleted: true })}` : ''}${excludePrivate ? ` AND ${remoteProvenanceFloorSql('facts')} AND ${remoteEntityFloorSql('facts', true)}` : ''}`}${lock ? ' FOR UPDATE' : ''}`,
   ownPage ? [id, sourceId, ownPage, `member:${ownPage.slice(MEMBER_PAGE_PREFIX.length)}`] : [id, sourceId, remote]);
   if (ownPage) {
     const memberId = ownPage.startsWith(MEMBER_PAGE_PREFIX) ? ownPage.slice(MEMBER_PAGE_PREFIX.length) : '';

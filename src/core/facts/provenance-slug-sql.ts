@@ -20,15 +20,22 @@ export function tableReadableUnderRlsSql(
 ): string {
   const pol = `${aliasPrefix}pol`;
   const r = `${aliasPrefix}r`;
-  const rpol = `${aliasPrefix}rpol`;
-  const rr = `${aliasPrefix}rr`;
-  const roleMatches = (p: string, u: string) =>
-    `EXISTS (SELECT 1 FROM pg_catalog.unnest(${p}.polroles) AS ${u}(id) WHERE CASE WHEN ${u}.id = 0::oid THEN true ELSE pg_catalog.pg_has_role(${u}.id, 'USAGE') END)`;
-  const permissive = `EXISTS (SELECT 1 FROM pg_catalog.pg_policy ${pol} WHERE ${pol}.polrelid = '${table}'::pg_catalog.regclass AND ${pol}.polpermissive AND ${pol}.polcmd::text IN ('*', 'r') AND ${roleMatches(pol, r)})`;
-  const noRestrictive = opts?.allowRestrictive
-    ? ''
-    : ` AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_policy ${rpol} WHERE ${rpol}.polrelid = '${table}'::pg_catalog.regclass AND NOT ${rpol}.polpermissive AND ${rpol}.polcmd::text IN ('*', 'r') AND ${roleMatches(rpol, rr)})`;
-  return `(NOT pg_catalog.row_security_active('${table}') OR (${permissive}${noRestrictive}))`;
+  const agg = opts?.allowRestrictive ? `bool_or(${pol}.polpermissive)` : `bool_and(${pol}.polpermissive)`;
+  return `(NOT pg_catalog.row_security_active('${table}') OR COALESCE((SELECT ${agg} FROM pg_catalog.pg_policy ${pol} WHERE ${pol}.polrelid = '${table}'::pg_catalog.regclass AND ${pol}.polcmd::text IN ('*', 'r') AND EXISTS (SELECT 1 FROM pg_catalog.unnest(${pol}.polroles) AS ${r}(id) WHERE CASE WHEN ${r}.id = 0::oid THEN true ELSE pg_catalog.pg_has_role(${r}.id, 'USAGE') END)), false))`;
+}
+
+/** Single-scan fail-closed RLS catalog guard covering multiple tables at once. */
+export function tablesReadableUnderRlsSql(
+  tables: readonly string[],
+  aliasPrefix: string,
+  opts?: { allowRestrictive?: boolean },
+): string {
+  const t = `${aliasPrefix}t`;
+  const pol = `${aliasPrefix}p`;
+  const r = `${aliasPrefix}r`;
+  const agg = opts?.allowRestrictive ? `bool_or(${pol}.polpermissive)` : `bool_and(${pol}.polpermissive)`;
+  const list = tables.map((n) => `'${n}'`).join(',');
+  return `NOT EXISTS (SELECT 1 FROM pg_catalog.unnest(ARRAY[${list}]::text[]) AS ${t}(rel) WHERE pg_catalog.row_security_active(${t}.rel) AND NOT COALESCE((SELECT ${agg} FROM pg_catalog.pg_policy ${pol} WHERE ${pol}.polrelid = ${t}.rel::pg_catalog.regclass AND ${pol}.polcmd::text IN ('*', 'r') AND EXISTS (SELECT 1 FROM pg_catalog.unnest(${pol}.polroles) AS ${r}(id) WHERE CASE WHEN ${r}.id = 0::oid THEN true ELSE pg_catalog.pg_has_role(${r}.id, 'USAGE') END)), false))`;
 }
 
 /** Fail-closed RLS catalog guard for `pages` (allows tenant-scoping RESTRICTIVE policies). */
@@ -43,10 +50,16 @@ export const DERIVATION_INPUTS_READABLE_SQL = tableReadableUnderRlsSql('derivati
 export const SLUG_ALIASES_READABLE_SQL = tableReadableUnderRlsSql('slug_aliases', 'elig_sa');
 /** Fail-closed RLS catalog guard for `slug_rename_history`. */
 export const SLUG_RENAME_HISTORY_READABLE_SQL = tableReadableUnderRlsSql('slug_rename_history', 'elig_srh');
-/** Fail-closed RLS catalog guard covering both slug-rename tables. */
-export const RENAME_TABLES_READABLE_SQL = `(${SLUG_ALIASES_READABLE_SQL} AND ${SLUG_RENAME_HISTORY_READABLE_SQL})`;
-/** Fail-closed RLS catalog guard covering access policy tables (rejects RESTRICTIVE policies). */
-export const ACCESS_TABLES_READABLE_SQL = `(${tableReadableUnderRlsSql('access_rules', 'elig_ar')} AND ${tableReadableUnderRlsSql('access_pending_coverage', 'elig_apc')} AND ${tableReadableUnderRlsSql('access_policy_state', 'elig_aps')})`;
+/** Fail-closed RLS catalog guard covering both slug-rename tables in one scan. */
+export const RENAME_TABLES_READABLE_SQL = tablesReadableUnderRlsSql(['slug_aliases', 'slug_rename_history'], 'elig_rn');
+/** Fail-closed RLS catalog guard covering derivation_inputs + slug-rename tables in one scan. */
+export const ORIGIN_AUX_TABLES_READABLE_SQL = tablesReadableUnderRlsSql(['derivation_inputs', 'slug_aliases', 'slug_rename_history'], 'elig_ox');
+/** Fail-closed RLS catalog guard covering all fact projection auxiliary tables in one scan. */
+export const FACT_PROJECTION_TABLES_READABLE_SQL = tablesReadableUnderRlsSql(['fact_withdrawals', 'needs_rederive', 'derivation_inputs', 'slug_aliases', 'slug_rename_history'], 'elig_fp');
+/** Fail-closed RLS catalog guard covering non-withdrawal fact projection auxiliary tables in one scan. */
+export const FACT_REDERIVE_TABLES_READABLE_SQL = tablesReadableUnderRlsSql(['needs_rederive', 'derivation_inputs', 'slug_aliases', 'slug_rename_history'], 'elig_fr');
+/** Fail-closed RLS catalog guard covering access policy tables in one scan (rejects RESTRICTIVE policies). */
+export const ACCESS_TABLES_READABLE_SQL = tablesReadableUnderRlsSql(['access_rules', 'access_pending_coverage', 'access_policy_state'], 'elig_ac');
 
 /**
  * The page slug a fact records as its extraction origin (distinct from the
@@ -57,7 +70,7 @@ export const ACCESS_TABLES_READABLE_SQL = `(${tableReadableUnderRlsSql('access_r
  */
 export function factProvenanceSlugSql(f: string): string {
   const raw = `COALESCE(CASE WHEN starts_with(${f}.source_session, 'put_page:') THEN substr(${f}.source_session, 10) WHEN starts_with(${f}.source_session, 'sync:') THEN substr(${f}.source_session, 6) END, CASE WHEN ${f}.source IN ('mcp:put_page','sync:import','file_upload','code_import','hook:writeback','mcp:extract_facts') THEN NULLIF(split_part(btrim(COALESCE(${f}.context,'')), ' ', 1), '') END)`;
-  return `NULLIF(CASE WHEN right(${raw}, 3) = '.md' THEN left(${raw}, length(${raw}) - 3) ELSE ${raw} END, '')`;
+  return `NULLIF(regexp_replace(${raw}, '\\.md$', ''), '')`;
 }
 
 /** Fast-path guard: true when any fact has a recorded page derivation input. */
@@ -116,11 +129,12 @@ export function factRenamedOriginPageArmsSql(
   pageCond: string,
   prefix = 'elig_rn',
   extraGuardSql?: string,
+  includeRlsGuard = true,
 ): string[] {
   const prov = factProvenanceSlugSql(factAlias);
   const guard = extraGuardSql ? `${extraGuardSql} AND ` : '';
   return [
-    `SELECT 1 WHERE NOT ${RENAME_TABLES_READABLE_SQL}`,
+    ...(includeRlsGuard ? [`SELECT 1 WHERE NOT ${RENAME_TABLES_READABLE_SQL}`] : []),
     `SELECT 1 FROM slug_aliases ${prefix}a JOIN pages ${pageAlias} ON ${pageAlias}.source_id = ${prefix}a.source_id AND ${pageAlias}.slug = ${prefix}a.canonical_slug WHERE ${guard}EXISTS (SELECT 1 FROM slug_aliases ${prefix}a_any LIMIT 1) AND ${prefix}a.source_id = ${factAlias}.source_id AND ${prefix}a.alias_slug = ${prov} AND ${pageCond}`,
     `SELECT 1 FROM slug_rename_history ${prefix}h JOIN pages ${pageAlias} ON ${pageAlias}.source_id = ${prefix}h.source_id AND ${pageAlias}.slug = ${prefix}h.new_slug WHERE ${guard}EXISTS (SELECT 1 FROM slug_rename_history ${prefix}h_any LIMIT 1) AND ${prefix}h.source_id = ${factAlias}.source_id AND ${prefix}h.old_slug = ${prov} AND ${pageCond}`,
   ];
@@ -134,11 +148,13 @@ export function factRenamedOriginPageArmsSql(
  */
 export function factProvenancePagesAllowedSql(factAlias: string, policy: string): string {
   const prov = factProvenanceSlugSql(factAlias);
-  const renamedArms = factRenamedOriginPageArmsSql(factAlias, 'pp', `NOT (${policy})`, 'priv_rn');
-  return `(${PAGES_READABLE_SQL} AND NOT EXISTS (SELECT 1 FROM pages pp WHERE pp.source_id = ${factAlias}.source_id AND pp.slug = ${factAlias}.source_markdown_slug AND NOT (${policy}))`
-    + ` AND NOT EXISTS (SELECT 1 FROM pages pp WHERE pp.source_id = ${factAlias}.source_id AND pp.slug = ${prov} AND NOT (${policy}))`
-    + ` AND NOT EXISTS (${renamedArms.join(' UNION ALL ')})`
-    + ` AND ${factDerivationInputGuardSql(factAlias, 'di_priv_any', 'di_priv', 'pp', `NOT (${policy})`)})`;
+  const arms = [
+    `SELECT pp.* FROM pages pp WHERE pp.source_id = ${factAlias}.source_id AND pp.slug IN (${factAlias}.source_markdown_slug, ${prov})`,
+    `SELECT pp.* FROM slug_aliases priv_rna JOIN pages pp ON pp.source_id = priv_rna.source_id AND pp.slug = priv_rna.canonical_slug WHERE EXISTS (SELECT 1 FROM slug_aliases priv_rna_any LIMIT 1) AND priv_rna.source_id = ${factAlias}.source_id AND priv_rna.alias_slug = ${prov}`,
+    `SELECT pp.* FROM slug_rename_history priv_rnh JOIN pages pp ON pp.source_id = priv_rnh.source_id AND pp.slug = priv_rnh.new_slug WHERE EXISTS (SELECT 1 FROM slug_rename_history priv_rnh_any LIMIT 1) AND priv_rnh.source_id = ${factAlias}.source_id AND priv_rnh.old_slug = ${prov}`,
+    `SELECT pp.* FROM derivation_inputs di_priv JOIN pages pp ON ${factDerivationInputPageMatchSql('di_priv', 'pp')} WHERE ${factDerivationInputPagesExistSql('di_priv_any')} AND di_priv.derived_table = 'facts' AND di_priv.derived_id = ${factAlias}.id::text AND di_priv.input_table = 'pages'`,
+  ];
+  return `(${PAGES_READABLE_SQL} AND ${ORIGIN_AUX_TABLES_READABLE_SQL} AND NOT EXISTS (SELECT 1 FROM (${arms.join(' UNION ALL ')}) pp WHERE NOT (${policy})))`;
 }
 
 export interface ProvenanceOriginRuleOpts {

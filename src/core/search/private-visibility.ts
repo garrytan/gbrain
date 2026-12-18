@@ -1018,7 +1018,9 @@ export function folderRestrictedSql(alias: string): string {
 export function pageReadsToReadersOfSql(p: string, t: string, requireLabelledMatch = true, prospective = false, skipOwnerOnly = false): string {
   const unlabelled = (a: string) => `(${a}.page_readers IS NULL AND NOT ${namesReadersSql(a)} AND ${a}.folder_rule_ids IS NULL)`;
   const readersWithin = `(${p}.page_readers IS NOT NULL AND ${t}.page_readers IS NOT NULL AND ${t}.page_readers <@ ${p}.page_readers)`;
-  const rulesWithin = `(${p}.folder_rule_ids IS NOT NULL AND ${t}.folder_rule_ids IS NOT NULL AND ${p}.folder_rule_ids <@ ${t}.folder_rule_ids)`;
+  const rulesWithin = requireLabelledMatch
+    ? `(${p}.folder_rule_ids IS NOT NULL AND ${t}.folder_rule_ids IS NOT NULL AND ${p}.folder_rule_ids <@ ${t}.folder_rule_ids)`
+    : `(${p}.folder_rule_ids IS NOT NULL AND ${t}.folder_rule_ids IS NOT NULL AND (${p}.folder_rule_ids <@ ${t}.folder_rule_ids OR NOT EXISTS (SELECT 1 FROM unnest(${p}.folder_rule_ids) AS pr_rid(id) WHERE NOT (pr_rid.id = ANY(${t}.folder_rule_ids)) AND NOT EXISTS (SELECT 1 FROM access_rules pr_rp JOIN access_rules pr_rt ON pr_rt.source_id = ${t}.source_id AND (${t}.source_id || ':' || pr_rt.rule_id) = ANY(${t}.folder_rule_ids) WHERE pr_rp.source_id = ${p}.source_id AND (${p}.source_id || ':' || pr_rp.rule_id) = pr_rid.id AND pr_rt.readable_by <@ pr_rp.readable_by))))`;
   const labelled = requireLabelledMatch ? ` AND (${unlabelled(t)} OR (${t}.page_readers IS NOT NULL AND ${readersWithin}) OR (${t}.page_readers IS NULL AND NOT ${namesReadersSql(t)} AND ${rulesWithin}))` : '';
   return `(${p}.id = ${t}.id OR (${privacyPartSql(p)} AND ${originAllowedSql(p)}
     AND ((${p}.page_readers IS NULL AND NOT ${namesReadersSql(p)}) OR ${readersWithin})
@@ -1200,7 +1202,7 @@ function sharedHeldRuledSql(factAlias: string): string {
   const satisfied = access.restricted ? access.satisfiedRuleIds : [];
   const ids = satisfied.length && satisfied.every(validQualifiedRuleId) ? [...new Set(satisfied)].sort() : [];
   const array = ids.length ? `ARRAY[${ids.map(id => `'${id}'`).join(', ')}]::text[]` : 'ARRAY[]::text[]';
-  return ` AND NOT (${factAlias}.entity_slug IS NOT NULL AND ${holdingSlugSql(`${factAlias}.source_markdown_slug`)}`
+  return ` AND NOT (${factAlias}.entity_slug IS NOT NULL AND COALESCE(${holdingSlugSql(`${factAlias}.source_markdown_slug`)}, false)`
     + ` AND (NOT COALESCE(gbrain_access_folder_rules(${factAlias}.source_id, ${factAlias}.entity_slug) <@ ${array}, true)`
     + ` OR gbrain_access_pending_covers(${factAlias}.source_id, ${factAlias}.entity_slug) OR NOT ${ACCESS_TABLES_READABLE_SQL}))`;
 }

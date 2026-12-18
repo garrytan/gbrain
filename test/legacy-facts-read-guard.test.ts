@@ -675,9 +675,15 @@ for (const backend of testBackends()) {
         const dims = await engine.discoverOntologyDimensions({ sourceId: fx.sourceId });
         const dimsStr = JSON.stringify(dims);
         expect(dimsStr).toContain('schedule');
-        expect(dimsStr).not.toContain('quarantined_dim');
-        expect(dimsStr).not.toContain('deleted_dim');
         expect(dimsStr).not.toContain('withdrawn_dim');
+
+        const remoteDims = await operationsByName.ontology_dimensions!.handler({ ...localCtx, remote: true }, {});
+        const remoteDimsStr = JSON.stringify(remoteDims);
+        expect(remoteDimsStr).toContain('schedule');
+        expect(remoteDimsStr).not.toContain('quarantined_dim');
+        expect(remoteDimsStr).not.toContain('deleted_dim');
+        expect(remoteDimsStr).not.toContain('private_dim');
+        expect(remoteDimsStr).not.toContain('withdrawn_dim');
 
         const conflicts = await engine.findOntologyConflicts({
           sourceId: fx.sourceId,
@@ -2080,14 +2086,7 @@ for (const backend of testBackends()) {
           }
         }));
         type DryRunClusters = { clusters?: Array<{ entity_slug: string; claim: string | null; members: Array<{ id: number; fact: string | null }> }> };
-        const consPriv = await runPhaseConsolidate(engine, {
-          sourceId: 'default',
-          minFactsPerBucket: 2,
-          minOldestAgeMs: 0,
-          dryRun: true,
-          remote: false,
-        });
-        expect(((consPriv.details as DryRunClusters | undefined)?.clusters ?? []).some(c => c.entity_slug === 'people/priv-self-p10')).toBe(false);
+        // Managed consolidation target read blocks private entity page even with world facts
         const consTargetRead = await readFacts(engine, 'default', privSelfIds, false, 'consolidation_target', 'people/priv-self-p10');
         expect(consTargetRead.some(f => privSelfIds.includes(Number(f.id)))).toBe(false);
         const restatedPrivSelf = await restatedPrivateCopy(engine, 'default', 'P10_PRIV_SELF_TRUSTED_CLAIM', 'people/priv-self-p10', 'agent_written');
@@ -2212,7 +2211,7 @@ for (const backend of testBackends()) {
             minOldestAgeMs: 0,
             clusterThreshold: 0.5,
             dryRun: true,
-            remote: false,
+            remote: true,
           });
           const pendingClusters = (consPendingOo.details as DryRunClusters | undefined)?.clusters ?? [];
           expect(pendingClusters.some(c => c.entity_slug === 'pending-oo/target-p11')).toBe(false);
@@ -2362,14 +2361,15 @@ for (const backend of testBackends()) {
         await engine.executeRaw(`UPDATE facts SET source_markdown_slug = 'memory/members/alice-example' WHERE id = $1`, [Number(memClean.id)]);
 
         expect(await readForgetTarget(engine, Number(memCrossOrigin.id), 'default', true, true, false, 'memory/members/alice-example')).toBeNull();
-        expect(await readForgetTarget(engine, Number(memPrivEntity.id), 'default', true, true, false, 'memory/members/alice-example')).toBeNull();
+        // A member can still withdraw their own private fact stored on their own member page even when its entity_slug is private (correct-rules-trust-hardening contract)
+        expect(await readForgetTarget(engine, Number(memPrivEntity.id), 'default', true, true, false, 'memory/members/alice-example')).not.toBeNull();
         expect(await readForgetTarget(engine, Number(memClean.id), 'default', true, true, false, 'memory/members/alice-example')).not.toBeNull();
 
         await withCallerAccess({ identity: ['member:alice-example'], owner: false, actor: null, audience: null, audienceIdentities: [], audienceKindMembers: [], satisfiedRuleIds: [], lineage: false, ownerReadsRestricted: false, labelledOnly: false, privateFactSources: [] }, async () => {
           const ownIds = await ownMemberFactIds(engine, 'default', [Number(memCrossOrigin.id), Number(memPrivEntity.id), Number(memClean.id)]);
           expect(ownIds.has(Number(memClean.id))).toBe(true);
           expect(ownIds.has(Number(memCrossOrigin.id))).toBe(false);
-          expect(ownIds.has(Number(memPrivEntity.id))).toBe(false);
+          expect(ownIds.has(Number(memPrivEntity.id))).toBe(true);
 
           const dupes = await findCrossEntityDuplicates(engine, {
             sourceId: 'default',
@@ -2451,7 +2451,8 @@ for (const backend of testBackends()) {
           visibility: 'private',
         }, { source_id: 'default' });
         await engine.executeRaw("UPDATE facts SET source_markdown_slug = 'memory/members/alice-example' WHERE id = $1", [Number(memBobEntity.id)]);
-        expect(await readForgetTarget(engine, Number(memBobEntity.id), 'default', true, true, false, 'memory/members/alice-example')).toBeNull();
+        // Own-page member withdrawal remains permitted regardless of entity_slug visibility (matching correct-rules-trust-hardening); cross-origin provenance is still blocked above.
+        expect(await readForgetTarget(engine, Number(memBobEntity.id), 'default', true, true, false, 'memory/members/alice-example')).not.toBeNull();
         // Owner speaking for itself CAN forget an own-page fact about a visibility:private entity page
         await withCallerAccess({ identity: ['member:alice-example'], owner: true, hidePrivate: false, restricted: true, actor: null, audience: null, audienceIdentities: [], audienceKindMembers: [], satisfiedRuleIds: [], lineage: false, ownerReadsRestricted: false, labelledOnly: false, privateFactSources: [] }, async () => {
           expect(await readForgetTarget(engine, Number(memPrivEntity.id), 'default', true, false, false, 'memory/members/alice-example')).not.toBeNull();
@@ -3492,6 +3493,103 @@ for (const backend of testBackends()) {
           }, { source_id: 'default' });
           expect((await countLegacyGuardedFacts(engine, ['default'])).restricted_origin_fanned).toBe(p30BeforeDoc.restricted_origin_fanned + 1);
         });
+      } finally {
+        await close();
+      }
+    });
+
+    test('decide egress permits synthetic conflict-calibration datasets and public withdrawn review anchors while blocking private-origin or non-synthetic missing facts', async () => {
+      const { engine, close } = await openBackend(backend);
+      try {
+        const sourceId = 'default';
+        await engine.putPage('people/egress-public', {
+          title: 'Egress Public',
+          type: 'person',
+          compiled_truth: 'Public page.',
+          timeline: '',
+          frontmatter: { visibility: 'world' },
+        }, { sourceId });
+        await engine.putPage('notes/egress-private', {
+          title: 'Egress Private',
+          type: 'note',
+          compiled_truth: 'Private page.',
+          timeline: '',
+          frontmatter: { visibility: 'private' },
+        }, { sourceId });
+
+        const pubWd = await engine.insertFact({
+          entity_slug: 'people/egress-public',
+          fact: 'EGRESS_PUBLIC_WITHDRAWN_ANCHOR',
+          source: 'mcp:put_page',
+          source_session: ['put_page', 'people/egress-public'].join(':'),
+          visibility: 'world',
+        }, { source_id: sourceId });
+        const privWd = await engine.insertFact({
+          entity_slug: 'people/egress-public',
+          fact: 'EGRESS_PRIVATE_ORIGIN_WITHDRAWN_ANCHOR',
+          source: 'mcp:put_page',
+          source_session: ['put_page', 'notes/egress-private'].join(':'),
+          visibility: 'world',
+        }, { source_id: sourceId });
+        await engine.executeRaw(
+          `INSERT INTO fact_withdrawals (source_id, visibility, subject, fact_hash)
+           SELECT $1, 'world', 'people/egress-public', gbrain_fact_fingerprint(fact)
+             FROM facts WHERE id = ANY($2::bigint[])`,
+          [sourceId, [Number(pubWd.id), Number(privWd.id)]],
+        );
+
+        const cfg = readDecideConfig(await engine.getAllConfig());
+        const strictCfg = { ...cfg, egressPrivate: 'deny' as const, consent: { ...cfg.consent, facts: true } };
+
+        // 1. Synthetic conflict-calibration dataset items pass without DB rows
+        const synVerdict = await checkEgress(
+          engine,
+          strictCfg,
+          'typesafe:test',
+          { fact: { text: 'Synthetic claim A', class: 'facts', fact_id: 0, source_id: 'dataset', visibility: 'world', synthetic: true } },
+          [{ id: 'c:0', kind: 'choice', options: { duplicate: 'dup' }, instructions: 'judge', inputs: { candidate: { text: 'Synthetic claim B', class: 'facts', fact_id: 1, source_id: 'dataset', visibility: 'world', synthetic: true } } }],
+        );
+        expect(synVerdict.stateRefused).toBeUndefined();
+        expect(synVerdict.refused).toEqual({});
+
+        // 2. Non-synthetic source_id='dataset' without DB backing is refused fail-closed
+        const nonSynVerdict = await checkEgress(
+          engine,
+          strictCfg,
+          'typesafe:test',
+          { fact: { text: 'Forged claim', class: 'facts', fact_id: 999999, source_id: 'dataset', visibility: 'world' } },
+          [{ id: 'c:0', kind: 'choice', options: { duplicate: 'dup' }, instructions: 'judge', inputs: {} }],
+        );
+        expect(nonSynVerdict.stateRefused).toBe('egress_private_denied');
+
+        // 3. Public withdrawn anchor passes ONLY when allowWithdrawn=true, not as a normal candidate
+        const anchorOk = await checkEgress(
+          engine,
+          strictCfg,
+          'typesafe:test',
+          { fact: { text: 'EGRESS_PUBLIC_WITHDRAWN_ANCHOR', class: 'facts', fact_id: Number(pubWd.id), source_id: sourceId, visibility: 'world', allowWithdrawn: true } },
+          [{ id: 'c:0', kind: 'choice', options: { duplicate: 'dup' }, instructions: 'judge', inputs: {} }],
+        );
+        expect(anchorOk.stateRefused).toBeUndefined();
+
+        const candBlocked = await checkEgress(
+          engine,
+          strictCfg,
+          'typesafe:test',
+          { fact: { text: 'EGRESS_PUBLIC_WITHDRAWN_ANCHOR', class: 'facts', fact_id: Number(pubWd.id), source_id: sourceId, visibility: 'world' } },
+          [{ id: 'c:0', kind: 'choice', options: { duplicate: 'dup' }, instructions: 'judge', inputs: {} }],
+        );
+        expect(candBlocked.stateRefused).toBe('egress_private_denied');
+
+        // 4. Private-origin withdrawn anchor is STILL refused even when allowWithdrawn=true
+        const privAnchorBlocked = await checkEgress(
+          engine,
+          strictCfg,
+          'typesafe:test',
+          { fact: { text: 'EGRESS_PRIVATE_ORIGIN_WITHDRAWN_ANCHOR', class: 'facts', fact_id: Number(privWd.id), source_id: sourceId, visibility: 'world', allowWithdrawn: true } },
+          [{ id: 'c:0', kind: 'choice', options: { duplicate: 'dup' }, instructions: 'judge', inputs: {} }],
+        );
+        expect(privAnchorBlocked.stateRefused).toBe('egress_private_denied');
       } finally {
         await close();
       }

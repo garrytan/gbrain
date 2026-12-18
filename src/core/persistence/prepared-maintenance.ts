@@ -496,10 +496,22 @@ export async function submitMaintenanceConsolidation(engine: BrainEngine, author
   slug: string, cluster: FactRow[], take: { claim: string; weight: number; source: string; since: string },
   derivation?: DerivationDeclaration): Promise<Record<string, unknown>> {
   const sourceId = authority.writer.sourceId;
-  const facts = await readFacts(engine, sourceId, cluster.map(f => f.id), false, 'consolidation_target', slug);
-  if (facts.length !== cluster.length || facts.some(f => f.value.visibility !== 'world' || f.value.expired_at || f.value.consolidated_at)) {
+  const rawFacts = await readFacts(engine, sourceId, cluster.map(f => f.id));
+  if (rawFacts.length !== cluster.length || rawFacts.some(f => f.value.visibility !== 'world' || f.value.expired_at || f.value.consolidated_at)) {
     throw opError('revision_conflict', 'The consolidation facts are no longer eligible.',
       `Facts on ${slug} in '${sourceId}' were expired, consolidated or made private after clustering; nothing was submitted. The next consolidate run re-clusters the current facts.`);
+  }
+  const pages: EvidencePage[] = [];
+  for (const pageSlug of [...new Set([slug, ...rawFacts.map(f => f.value.source_markdown_slug).filter((s): s is string => typeof s === 'string' && !!s)])].sort()) {
+    const snapshot = await engine.readPageSnapshot(pageSlug, { sourceId, excludePrivate: true });
+    if (!snapshot) throw opError('page_not_found', 'The consolidation evidence page is unavailable.',
+      `Evidence page ${pageSlug} in '${sourceId}' was deleted or made private after clustering; nothing was submitted. The next consolidate run re-clusters without it.`);
+    pages.push({ slug: pageSlug, revision: snapshot.revision, id: snapshot.page.id });
+  }
+  const facts = await readFacts(engine, sourceId, cluster.map(f => f.id), false, 'consolidation_target', slug);
+  if (facts.length !== cluster.length) {
+    throw opError('page_not_found', 'The consolidation evidence page is unavailable.',
+      `Evidence behind facts on ${slug} in '${sourceId}' is restricted, deleted, quarantined, or withdrawn; nothing was submitted. The next consolidate run re-clusters without it.`);
   }
   for (const fact of facts) {
     const observed = cluster.find(f => f.id === fact.id)!;
@@ -509,13 +521,6 @@ export async function submitMaintenanceConsolidation(engine: BrainEngine, author
       throw opError('revision_conflict', 'The consolidation input changed after clustering.',
         `A fact on ${slug} in '${sourceId}' was edited after clustering; nothing was submitted. The next consolidate run re-clusters the current facts.`);
     }
-  }
-  const pages: EvidencePage[] = [];
-  for (const pageSlug of [...new Set([slug, ...facts.map(f => f.value.source_markdown_slug).filter((s): s is string => typeof s === 'string' && !!s)])].sort()) {
-    const snapshot = await withoutCallerAccess(() => engine.readPageSnapshot(pageSlug, { sourceId }));
-    if (!snapshot) throw opError('page_not_found', 'The consolidation evidence page is unavailable.',
-      `Evidence page ${pageSlug} in '${sourceId}' was deleted or made private after clustering; nothing was submitted. The next consolidate run re-clusters without it.`);
-    pages.push({ slug: pageSlug, revision: snapshot.revision, id: snapshot.page.id });
   }
   const target = pages.find(p => p.slug === slug)!;
   const intent = { kind: 'managed_maintenance_consolidate', expected_revision: target.revision, facts, pages, ...take, ...(derivation ? { derivation } : {}) };
@@ -939,7 +944,7 @@ async function prepareMaintenanceKind(engine: BrainEngine, row: WriteRequest, co
       const expectedSlugs = new Set([row.slug, ...current.map(f => f.value.source_markdown_slug).filter((s): s is string => typeof s === 'string' && !!s)]);
       for (const page of pages) {
         const snap = expectedSlugs.has(page.slug)
-          ? await withoutCallerAccess(() => tx.readPageSnapshot(page.slug, { sourceId: row.source_id }))
+          ? await tx.readPageSnapshot(page.slug, { sourceId: row.source_id, excludePrivate: true })
           : null;
         if (!snap || snap.page.id !== page.id || snap.revision !== page.revision) {
           throw opError('revision_conflict', 'A consolidation evidence page changed.',

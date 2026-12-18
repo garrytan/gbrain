@@ -236,7 +236,7 @@ async function withdrawAnchor(engine: BrainEngine, row: QueueRow, cfg: DecideCon
   const subject = anchor.entity_slug ?? '*';
   return {
     a_ref: row.a_ref, subject, visibility: anchor.visibility,
-    state: { fact: { text: anchor.fact, class: 'facts', fact_id: anchor.id, source_id: row.source_id, visibility: anchor.visibility } },
+    state: { fact: { text: anchor.fact, class: 'facts', fact_id: Number(anchor.id), source_id: row.source_id, visibility: anchor.visibility, allowWithdrawn: true } },
     pairs: rows.map(c => ({
       subject: `review:withdraw:${row.source_id}:${anchorId}:${Number(c.id)}`, b_ref: String(Number(c.id)), candidateHash: c.text_hash,
       candidate: { text: c.fact, class: 'facts', fact_id: Number(c.id), source_id: row.source_id, visibility: c.visibility },

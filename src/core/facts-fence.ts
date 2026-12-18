@@ -68,7 +68,7 @@ export const isHoldingSlug = (slug: string | null | undefined): boolean =>
   slug === UNATTRIBUTED_MEMORY_SLUG || typeof slug === 'string' && slug.endsWith(`/${UNATTRIBUTED_MEMORY_SLUG}`);
 
 /** SQL twin of isHoldingSlug over a text expression. */
-export const holdingSlugSql = (column: string): string => `COALESCE(${column} = '${UNATTRIBUTED_MEMORY_SLUG}' OR ${column} LIKE '%/${UNATTRIBUTED_MEMORY_SLUG}', false)`;
+export const holdingSlugSql = (column: string): string => `(${column} = '${UNATTRIBUTED_MEMORY_SLUG}' OR ${column} LIKE '%/${UNATTRIBUTED_MEMORY_SLUG}')`;
 
 /** The holding page of `entity`'s own folder (memory/unattributed for an entity with no folder). */
 export const folderHoldingSlug = (entity: string): string =>
