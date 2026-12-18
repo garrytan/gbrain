@@ -344,13 +344,20 @@ describe.skipIf(!hasDatabase())('legacy facts read-guard RLS fail-closed (postgr
           const pName = `${role}_${tbl}_open`;
           await engine.executeRaw(`DROP POLICY ${pName} ON ${tbl}`);
           try {
-            const docCheck = await engine.transaction(async (tx) => {
+            const res = await engine.transaction(async (tx) => {
               await tx.executeRaw(`SET LOCAL ROLE ${role}`);
-              return legacyFactsReadGuardCheck(tx, sIds ? [...sIds] : undefined);
+              const docCheck = await legacyFactsReadGuardCheck(tx, sIds ? [...sIds] : undefined);
+              const cardFacts = tbl === 'facts'
+                ? (await buildValueCard({ engine: tx, remote: false } as unknown as Parameters<typeof buildValueCard>[0])).rows.find(r => r.id === 'facts')
+                : undefined;
+              return { docCheck, cardFacts };
             });
-            expect(docCheck.status, `doctor when ${tbl} policy dropped`).toBe('warn');
-            expect((docCheck.details as Record<string, unknown>).health).toBe('unknown');
-            expect((docCheck.details as Record<string, unknown>).reason).toBe('rls_unreadable');
+            expect(res.docCheck.status, `doctor when ${tbl} policy dropped`).toBe('warn');
+            expect((res.docCheck.details as Record<string, unknown>).health).toBe('unknown');
+            expect((res.docCheck.details as Record<string, unknown>).reason).toBe('rls_unreadable');
+            if (tbl === 'facts') {
+              expect(res.cardFacts).toMatchObject({ status: 'unavailable', code: 'rls_unreadable' });
+            }
           } finally {
             await engine.executeRaw(`CREATE POLICY ${pName} ON ${tbl} FOR SELECT TO ${role} USING (true)`);
           }
@@ -387,11 +394,15 @@ describe.skipIf(!hasDatabase())('legacy facts read-guard RLS fail-closed (postgr
               const readersSrc = await tx.executeRaw<{ id: number }>(
                 `SELECT id FROM facts WHERE source_id = 'default' AND ${readersSourcedFactSql('facts')}`,
               );
+              const openFacts = await tx.executeRaw<{ id: number }>(
+                `SELECT id FROM facts WHERE source_id = 'default' AND ${factPagesOpenSql('facts')}`,
+              );
               const docCheck = await legacyFactsReadGuardCheck(tx, ['default']);
-              return { origin: origin.length, readersSrc: readersSrc.length, docCheck };
+              return { origin: origin.length, readersSrc: readersSrc.length, openFacts: openFacts.length, docCheck };
             });
             expect(arRes.origin, `origin guard when ${accessTbl} has RESTRICTIVE policy`).toBe(0);
             expect(arRes.readersSrc, `readersSourced when ${accessTbl} has RESTRICTIVE policy`).toBeGreaterThanOrEqual(3);
+            expect(arRes.openFacts, `factPagesOpenSql when ${accessTbl} has RESTRICTIVE policy`).toBe(0);
             expect((arRes.docCheck.details as Record<string, unknown>).health).toBe('unknown');
             expect((arRes.docCheck.details as Record<string, unknown>).reason).toBe('rls_unreadable');
           } finally {
