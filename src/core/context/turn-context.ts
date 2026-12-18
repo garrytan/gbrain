@@ -36,7 +36,12 @@ import {
   DEFAULT_MAX_POINTERS,
   type ReflexPointer,
 } from './retrieval-reflex.ts';
-import { volunteerContext, type VolunteeredPage } from './volunteer.ts';
+import {
+  candidatesByNorm,
+  gateVolunteeredPointers,
+  VOLUNTEER_MAX_PAGES_CAP,
+  type VolunteeredPage,
+} from './volunteer.ts';
 import { getBrainHotMemoryMeta, type HotMemoryLane } from '../facts/meta-hook.ts';
 import { collapseHotFacts } from '../facts/capture-dedup.ts';
 import { toMicroIso, type ArmStatus, type RawFactRef } from './delta-cursor.ts';
@@ -384,27 +389,30 @@ export async function assembleTurnContext(
   // [G11], and serializing an independent DB read wastes it. Each arm keeps
   // its own try/catch degradation (an error empties that arm, never the block).
 
-  // Arm A: reflex pointers → volunteered pages.
+  // Arm A: reflex pointers → volunteered pages (one shared resolve pass, #10681/#12266).
   const pointersVolunteerArm = (async (): Promise<{
     pointers: ReflexPointer[];
     volunteered: VolunteeredPage[];
   }> => {
-    // 1. Reflex pointers — window candidate extraction + precision-biased
-    //    resolution, slug-only suppression (the windowed contract, codex D7).
+    // 1. Single reflex resolution with the wide volunteer pool cap; slice the
+    //    top DEFAULT_MAX_POINTERS for section 1 and gate the remainder for section 2.
     let pointers: ReflexPointer[] = [];
+    let volunteered: VolunteeredPage[] = [];
+    let candidates: ReturnType<typeof extractCandidatesFromWindow> = [];
+    let block: Awaited<ReturnType<typeof resolveEntitiesToPointers>> = null;
     try {
-      const candidates = extractCandidatesFromWindow(window);
+      candidates = extractCandidatesFromWindow(window);
       if (candidates.length) {
-        const block = await resolveEntitiesToPointers(engine, opts.sourceId, candidates, {
+        block = await resolveEntitiesToPointers(engine, opts.sourceId, candidates, {
           priorContextText: opts.priorContextText,
           suppression: 'slug-only',
-          maxPointers: DEFAULT_MAX_POINTERS,
+          maxPointers: Math.max(DEFAULT_MAX_POINTERS, VOLUNTEER_MAX_PAGES_CAP * 2),
           lexicalArms: opts.lexicalArms,
           excludePrivate: true,
           eligibility: policy,
           onWithheld,
         });
-        pointers = block?.pointers ?? [];
+        pointers = block?.pointers.slice(0, DEFAULT_MAX_POINTERS) ?? [];
       }
     } catch {
       pointers = [];
@@ -412,21 +420,13 @@ export async function assembleTurnContext(
 
     // 2. Volunteered pages (≤3), excluding slugs already surfaced as pointers
     //    this turn; priorContextText suppression handles earlier turns.
-    let volunteered: VolunteeredPage[] = [];
     try {
-      if (window.length) {
+      if (block && window.length) {
         const excludeSlugs = new Set(pointers.map((p) => p.slug));
-        volunteered = await volunteerContext(engine, window, {
-          sourceIds: [opts.sourceId],
-          priorContext: opts.priorContextText,
-          excludeSlugs,
+        volunteered = gateVolunteeredPointers(block, candidatesByNorm(candidates), {
           maxPages: MAX_VOLUNTEERED_PAGES,
-          // v0.46.15+ lexical-arms kill switch rides the same threading as the
-          // pointer arm above (ResolvePointersOpts.lexicalArms).
-          lexicalArms: opts.lexicalArms,
-          excludePrivate: true,
-          eligibility: policy,
-          onWithheld,
+          excludeSlugs,
+          windowSize: window.length,
         });
       }
     } catch {

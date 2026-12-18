@@ -17,6 +17,7 @@
  */
 import { createHash, randomUUID } from 'node:crypto';
 import type { BrainEngine } from '../engine.ts';
+import { noteRequestConfigWrite, withLiveConfigReads } from '../config-snapshot.ts';
 import type { Estimate } from './propose-estimate.ts';
 import { readInstallReceipt, type InstallReceipt } from './setup-history.ts';
 import { recordWeek1OnboardingStopped, syncWeek1ReceiptMetadata } from './week1-discovery.ts';
@@ -121,16 +122,22 @@ export async function readFirstSessionRecord(engine: BrainEngine, installId: str
  */
 async function updateRecord<T>(engine: BrainEngine, installId: string, change: (r: FirstSessionRecord) => { next: FirstSessionRecord | null; result: T }): Promise<T | null> {
   for (let attempt = 0; attempt < CAS_ATTEMPTS; attempt++) {
-    const raw = await engine.getConfig(FIRST_SESSION_KEY);
+    const raw = await withLiveConfigReads(() => engine.getConfig(FIRST_SESSION_KEY));
     const current = parse(raw);
     const base = current && current.install_id === installId ? current : emptyRecord(installId);
     const { next, result } = change(structuredClone(base));
-    if (!next) return result;
+    if (!next) {
+      noteRequestConfigWrite(engine, FIRST_SESSION_KEY, raw ?? null);
+      return result;
+    }
     const text = JSON.stringify(next);
     const rows = raw === null || raw === undefined
       ? await engine.executeRaw('INSERT INTO config (key, value) VALUES ($1, $2) ON CONFLICT (key) DO NOTHING RETURNING key', [FIRST_SESSION_KEY, text])
       : await engine.executeRaw('UPDATE config SET value = $1 WHERE key = $2 AND value = $3 RETURNING key', [text, FIRST_SESSION_KEY, raw]);
-    if (rows.length) return result;
+    if (rows.length) {
+      noteRequestConfigWrite(engine, FIRST_SESSION_KEY, text);
+      return result;
+    }
   }
   return null;
 }
@@ -277,7 +284,9 @@ export async function stopFirstSession(engine: BrainEngine, opts: { by: StoppedB
   const already = await updateRecord<boolean>(engine, installId, (r) => r.stopped
     ? { next: null, result: true }
     : { next: { ...r, reservations: [], stopped: { at, by: opts.by } }, result: false });
-  const stored = parse(await engine.getConfig(FIRST_SESSION_KEY));
+  const storedRaw = await withLiveConfigReads(() => engine.getConfig(FIRST_SESSION_KEY));
+  noteRequestConfigWrite(engine, FIRST_SESSION_KEY, storedRaw ?? null);
+  const stored = parse(storedRaw);
   const verified = !!stored?.stopped && stored.install_id === installId;
   if (verified && opts.local !== false) recordWeek1OnboardingStopped({ at: stored?.stopped?.at ?? at });
   return { stopped: verified, verified, already: already === true, status: await firstSessionStatus(engine, { now: opts.now, local: opts.local }) };
@@ -308,7 +317,9 @@ export async function decideProposal(engine: BrainEngine, opts: { signal: string
     const state: ProposalState = { decision: opts.decision, at, by: opts.by, ...(opts.decision === 'accepted' ? { estimate: opts.estimate ?? null, items: opts.items ?? [] } : {}) };
     return { next: { ...r, proposals: { ...(r.proposals ?? {}), [opts.signal]: state } }, result: false };
   });
-  const stored = parse(await engine.getConfig(FIRST_SESSION_KEY));
+  const storedRaw = await withLiveConfigReads(() => engine.getConfig(FIRST_SESSION_KEY));
+  noteRequestConfigWrite(engine, FIRST_SESSION_KEY, storedRaw ?? null);
+  const stored = parse(storedRaw);
   const state = stored?.install_id === installId ? stored.proposals?.[opts.signal] ?? null : null;
   return { signal: opts.signal, decision: opts.decision, verified: already !== null && state?.decision === opts.decision, already: already === true, state };
 }
