@@ -78,6 +78,8 @@ interface GatewaySweepState {
   retentionGapLogged?: boolean;
   historyOffset?: number;
   historyLastEventId?: string;
+  historyLastEventOccurrence?: number;
+  historyPageSlices?: number;
   historyNoMaxBytes?: boolean;
 }
 
@@ -111,6 +113,7 @@ const MAX_VISITED_HASHES = 64;
 const MAX_AUDIT_PAGES_PER_PHASE = 200;
 const MAX_LIST_PAGES = 10;
 const MAX_HISTORY_PAGES = 10;
+const MAX_HISTORY_SLICES_PER_PAGE = 200;
 const MAX_SEALED_KEY_BYTES = 512;
 const SEAL_IV_BYTES = 12;
 const SEAL_TAG_BYTES = 16;
@@ -230,6 +233,21 @@ function parseGatewayCursor(raw: Record<string, unknown>, expectedRootKeyHash: s
         phase === 'history' && typeof sw.historyLastEventId === 'string' && sw.historyLastEventId.length > 0 && sw.historyLastEventId.length <= 256
           ? sw.historyLastEventId
           : undefined;
+      const historyLastEventOccurrence =
+        historyLastEventId !== undefined &&
+        typeof sw.historyLastEventOccurrence === 'number' &&
+        Number.isInteger(sw.historyLastEventOccurrence) &&
+        sw.historyLastEventOccurrence >= 1 &&
+        sw.historyLastEventOccurrence <= 10_000
+          ? sw.historyLastEventOccurrence
+          : undefined;
+      const historyPageSlices =
+        phase === 'history' &&
+        typeof sw.historyPageSlices === 'number' &&
+        Number.isInteger(sw.historyPageSlices) &&
+        sw.historyPageSlices >= 1
+          ? Math.min(sw.historyPageSlices, MAX_HISTORY_SLICES_PER_PAGE)
+          : undefined;
 
       sweep = {
         afterMs,
@@ -249,6 +267,8 @@ function parseGatewayCursor(raw: Record<string, unknown>, expectedRootKeyHash: s
         retentionGapLogged: sw.retentionGapLogged === true ? true : undefined,
         historyOffset,
         historyLastEventId,
+        historyLastEventOccurrence,
+        historyPageSlices,
         historyNoMaxBytes: sw.historyNoMaxBytes === true ? true : undefined,
       };
     }
@@ -287,7 +307,15 @@ function serializeGatewayCursor(c: OpenClawGatewayCursor): Record<string, unknow
     if (c.sweep.pageCursor) sw.pageCursor = c.sweep.pageCursor;
     if (c.sweep.retentionGapLogged) sw.retentionGapLogged = true;
     if (c.sweep.historyOffset !== undefined) sw.historyOffset = c.sweep.historyOffset;
-    if (c.sweep.historyLastEventId) sw.historyLastEventId = c.sweep.historyLastEventId;
+    if (c.sweep.historyLastEventId) {
+      sw.historyLastEventId = c.sweep.historyLastEventId;
+      if (c.sweep.historyLastEventOccurrence !== undefined && c.sweep.historyLastEventOccurrence >= 1) {
+        sw.historyLastEventOccurrence = c.sweep.historyLastEventOccurrence;
+      }
+    }
+    if (c.sweep.historyPageSlices !== undefined && c.sweep.historyPageSlices >= 1) {
+      sw.historyPageSlices = c.sweep.historyPageSlices;
+    }
     if (c.sweep.historyNoMaxBytes) sw.historyNoMaxBytes = true;
     out.sweep = sw;
   }
@@ -352,6 +380,8 @@ function advanceAfterAuditTool(cursor: OpenClawGatewayCursor, includeHistory: bo
     sw.phase = 'history';
     sw.historyOffset = 0;
     sw.historyLastEventId = undefined;
+    sw.historyLastEventOccurrence = undefined;
+    sw.historyPageSlices = undefined;
     return true;
   }
   cursor.watermarkMs = Math.max(cursor.watermarkMs ?? 0, sw.beforeMs);
@@ -1008,15 +1038,20 @@ async function runHistoryPhaseSlice(ctx: GatewaySliceContext): Promise<EpisodeSl
   let startIdx = 0;
   let drifted = false;
   if (sweep.historyLastEventId !== undefined) {
-    let lastIdx = -1;
-    for (let i = pageEvents.length - 1; i >= 0; i--) {
+    const targetOcc = sweep.historyLastEventOccurrence ?? 1;
+    let matchIdx = -1;
+    let seen = 0;
+    for (let i = 0; i < pageEvents.length; i++) {
       if (pageEvents[i]!.event_id === sweep.historyLastEventId) {
-        lastIdx = i;
-        break;
+        seen++;
+        if (seen === targetOcc) {
+          matchIdx = i;
+          break;
+        }
       }
     }
-    if (lastIdx >= 0) {
-      startIdx = lastIdx + 1;
+    if (matchIdx >= 0) {
+      startIdx = matchIdx + 1;
     } else {
       startIdx = 0;
       drifted = true;
@@ -1030,18 +1065,30 @@ async function runHistoryPhaseSlice(ctx: GatewaySliceContext): Promise<EpisodeSl
 
   const exhaustedPage = startIdx + events.length >= pageEvents.length;
   if (!exhaustedPage && events.length > 0) {
-    if (drifted) {
-      sweep.pagesInPhase += 1;
-      if (sweep.pagesInPhase >= MAX_HISTORY_PAGES) {
-        sweep.historyLastEventId = undefined;
-        finishSweep(cursor);
-        return { events, cursor: serializeGatewayCursor(cursor), gaps, bytes, more: false };
-      }
+    const nextSlices = (sweep.historyPageSlices ?? 0) + 1;
+    if (drifted) sweep.pagesInPhase += 1;
+    if (nextSlices >= MAX_HISTORY_SLICES_PER_PAGE || (drifted && sweep.pagesInPhase >= MAX_HISTORY_PAGES)) {
+      sweep.historyLastEventId = undefined;
+      sweep.historyLastEventOccurrence = undefined;
+      sweep.historyPageSlices = undefined;
+      addGap(gaps, 'chat_history_truncated');
+      finishSweep(cursor);
+      return { events, cursor: serializeGatewayCursor(cursor), gaps, bytes, more: false };
     }
-    sweep.historyLastEventId = events[events.length - 1]!.event_id;
+    const lastEmittedIdx = startIdx + events.length - 1;
+    const lastId = events[events.length - 1]!.event_id;
+    let occ = 0;
+    for (let i = 0; i <= lastEmittedIdx; i++) {
+      if (pageEvents[i]!.event_id === lastId) occ++;
+    }
+    sweep.historyLastEventId = lastId;
+    sweep.historyLastEventOccurrence = occ;
+    sweep.historyPageSlices = nextSlices;
     return { events, cursor: serializeGatewayCursor(cursor), gaps, bytes, more: true };
   }
   sweep.historyLastEventId = undefined;
+  sweep.historyLastEventOccurrence = undefined;
+  sweep.historyPageSlices = undefined;
 
   if (doc.hasMore === true && typeof doc.nextOffset === 'number' && doc.nextOffset > (sweep.historyOffset ?? 0) && sweep.pagesInPhase + 1 < MAX_HISTORY_PAGES) {
     sweep.historyOffset = doc.nextOffset;
@@ -1136,6 +1183,8 @@ function handleOversizedPage(cursor: OpenClawGatewayCursor, gaps: Record<string,
   if (sw && sw.pageLimit > 1) {
     sw.pageLimit = Math.max(1, Math.floor(sw.pageLimit / 2));
     sw.historyLastEventId = undefined;
+    sw.historyLastEventOccurrence = undefined;
+    sw.historyPageSlices = undefined;
     addGap(gaps, 'page_shrunk');
     return { events: [], cursor: serializeGatewayCursor(cursor), gaps, bytes: 0, more: true };
   }

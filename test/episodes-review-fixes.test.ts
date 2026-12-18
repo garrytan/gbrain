@@ -2763,4 +2763,112 @@ describe('Pre-landing review critical regression suite', () => {
     expect(sinceOnlyCollected).toHaveLength(2);
     expect(cur2.watermarkMs).toBe(fixedNow);
   });
+
+  test('#32 openclaw-gateway.ts: duplicate same-second event_ids preserve intervening events via occurrence ordinal and sliding-window continuations terminate boundedly with chat_history_truncated', async () => {
+    const fixedNow = Date.parse('2026-12-16T01:00:00.000Z');
+    // (a) Duplicate id-less run-failed-before-reply messages at identical timestamp second with distinct intervening tool calls.
+    const dupTransport = {
+      async call(method: string) {
+        if (method === 'audit.activity.list') return { events: [], hasMore: false };
+        if (method === 'sessions.list') return { sessions: [], hasMore: false };
+        if (method === 'chat.history') {
+          return {
+            sessionId: 'sess-dup-occ',
+            messages: [
+              { role: 'custom', customType: 'run-failed-before-reply', timestamp: '2026-12-16T00:10:00.000Z' },
+              { role: 'assistant', timestamp: '2026-12-16T00:10:00.000Z', __openclaw: { id: 'm-mid-1' }, content: [{ type: 'toolCall', id: 'tc-mid-1', name: 'bash' }] },
+              { role: 'assistant', timestamp: '2026-12-16T00:10:00.000Z', __openclaw: { id: 'm-mid-2' }, content: [{ type: 'toolCall', id: 'tc-mid-2', name: 'read' }] },
+              { role: 'custom', customType: 'run-failed-before-reply', timestamp: '2026-12-16T00:10:00.000Z' },
+              { role: 'assistant', timestamp: '2026-12-16T00:10:00.000Z', __openclaw: { id: 'm-tail' }, content: [{ type: 'toolCall', id: 'tc-tail', name: 'write' }] },
+            ],
+            hasMore: false,
+          };
+        }
+        return {};
+      },
+    };
+
+    const baseReq: EpisodeRead = {
+      scope: SCOPE,
+      input: { id: 'oc-gw-dup-occ', origin: 'openclaw-gateway', producer: 'oc-gw', principal: 'p1', session_key: 'agent:main:root' },
+      cursor: {},
+      dictionary: [...defaultTerms, 'bash', 'read', 'write'],
+      maxBytes: 1024 * 1024,
+      maxEvents: 1,
+      deadline: Date.now() + 30_000,
+      since: '2026-12-16T00:00:00.000Z',
+      until: '2026-12-16T01:00:00.000Z',
+      live: true,
+    };
+
+    const emitted: import('../src/core/episodes/types.ts').EpisodeEvent[] = [];
+    let cur: Record<string, unknown> = {};
+    for (let i = 0; i < 20; i++) {
+      const sl = await readOpenClawGateway({ ...baseReq, cursor: cur }, { transport: dupTransport, now: () => fixedNow, includeChatHistoryRefs: true });
+      emitted.push(...sl.events);
+      cur = sl.cursor;
+      if (!sl.more) break;
+    }
+    expect(emitted).toHaveLength(5);
+    expect(emitted.map((e) => e.tool ?? e.kind)).toEqual(['run', 'bash', 'read', 'run', 'write']);
+    expect(cur.watermarkMs).toBe(fixedNow);
+
+    // (b) Sliding-window clock-skewed/hostile gateway keeping historyLastEventId in-window (drifted=false)
+    // must terminate boundedly at MAX_HISTORY_SLICES_PER_PAGE with chat_history_truncated instead of looping forever.
+    let seqMsg = 3;
+    const slidingMsgs: Record<string, unknown>[] = [
+      { role: 'assistant', timestamp: new Date(fixedNow - 10_000).toISOString(), __openclaw: { id: 'sm-0' }, content: [{ type: 'toolCall', id: 'stc-0-0', name: 'bash' }] },
+      { role: 'assistant', timestamp: new Date(fixedNow - 9_000).toISOString(), __openclaw: { id: 'sm-1' }, content: [{ type: 'toolCall', id: 'stc-1-0', name: 'bash' }, { type: 'toolCall', id: 'stc-1-1', name: 'bash' }] },
+      { role: 'assistant', timestamp: new Date(fixedNow - 8_000).toISOString(), __openclaw: { id: 'sm-2' }, content: [{ type: 'toolCall', id: 'stc-2-0', name: 'bash' }, { type: 'toolCall', id: 'stc-2-1', name: 'bash' }] },
+    ];
+    let slidingHistCalls = 0;
+    const slidingTransport = {
+      async call(method: string) {
+        if (method === 'audit.activity.list') return { events: [], hasMore: false };
+        if (method === 'sessions.list') return { sessions: [], hasMore: false };
+        if (method === 'chat.history') {
+          slidingHistCalls++;
+          if (slidingHistCalls > 1) {
+            const k = seqMsg++;
+            slidingMsgs.push({
+              role: 'assistant',
+              timestamp: new Date(fixedNow - 1_000).toISOString(),
+              __openclaw: { id: `sm-${k}` },
+              content: [
+                { type: 'toolCall', id: `stc-${k}-0`, name: 'bash' },
+                { type: 'toolCall', id: `stc-${k}-1`, name: 'bash' },
+              ],
+            });
+          }
+          return {
+            sessionId: 'sess-sliding-cap',
+            messages: slidingMsgs.slice(-3),
+            hasMore: true,
+            nextOffset: 3,
+          };
+        }
+        return {};
+      },
+    };
+
+    let cur2: Record<string, unknown> = {};
+    let stopped = false;
+    const totalGaps: Record<string, number> = {};
+    for (let i = 0; i < 250; i++) {
+      const sl = await readOpenClawGateway(
+        { ...baseReq, cursor: cur2, maxEvents: 2 },
+        { transport: slidingTransport, now: () => fixedNow, includeChatHistoryRefs: true },
+      );
+      for (const [k, v] of Object.entries(sl.gaps)) totalGaps[k] = (totalGaps[k] ?? 0) + v;
+      cur2 = sl.cursor;
+      if (!sl.more) {
+        stopped = true;
+        break;
+      }
+    }
+    expect(stopped).toBe(true);
+    expect(slidingHistCalls).toBeLessThanOrEqual(200);
+    expect(totalGaps.chat_history_truncated).toBe(1);
+    expect(cur2.watermarkMs).toBe(fixedNow);
+  });
 });
