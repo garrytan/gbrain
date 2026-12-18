@@ -1,0 +1,4 @@
+**A job admitted before a provider halt no longer reopens the halt cooldown while its recovery probe is still out.**
+
+### Fixed
+- **Provider-halt cooldown kept by the call that armed it** — The queued-job cooldown for a broken LLM provider is one entry per provider, and every job that settled after its handler changed whatever entry the provider had by then. A job admitted before the halt that succeeded later deleted the cooldown armed after it, probe in flight included, so jobs the halt had deferred reached the provider again before the probe settled; a probe that deferred or failed on its own merits likewise reopened a cooldown re-armed while it ran. Each job now changes only the entry it was admitted under (a success still clears a streak-only entry), so the deferred jobs wait for the probe, and a new job after a successful probe runs as before. (#12276)
