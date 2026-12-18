@@ -13,6 +13,8 @@
  *   - claim = the first substantive line of stripGapsSection(answer),
  *     markdown markers stripped, sanitized to a single fence-safe cell
  *     (control chars collapsed, fence-marker text removed, bounded length).
+ *     A heading or a horizontal rule is not a claim: think's prompt asks for
+ *     an `Answer` section, so the first line is usually `## Answer`.
  *   - holder = resolveOwnerHolder (config emotional_weight.user_holder,
  *     else 'self') — the take is the OWNER's synthesized position.
  *   - persistence goes md-first through addTakeToPage (the same canonical
@@ -59,16 +61,19 @@ export interface PersistTakeResult {
 
 /**
  * Extract the claim line: first substantive line of the gaps-stripped answer,
- * heading/bullet/quote markers removed, sanitized to a single fence-safe
- * cell. Returns null when the answer has no substantive line. Pure — the
- * unit-test surface.
+ * bullet/quote markers removed, sanitized to a single fence-safe cell.
+ * Heading lines (`## Answer`, the section think's prompt asks for) and
+ * horizontal rules are skipped: they label the answer, they do not state it.
+ * Returns null when the answer has no substantive line. Pure — the unit-test
+ * surface.
  */
 export function claimFromAnswer(answer: string): string | null {
   const stripped = stripGapsSection(answer ?? '');
   for (const raw of stripped.split('\n')) {
     let line = raw.trim();
     if (!line) continue;
-    line = line.replace(/^#{1,6}\s+/, '').replace(/^[-*+>]\s+/, '').trim();
+    if (/^#{1,6}(?:\s|$)/.test(line) || /^(?:[-*_]\s*){3,}$/.test(line)) continue;
+    line = line.replace(/^[-*+>]\s+/, '').trim();
     if (!line) continue;
     // Fence-cell safety (assertSafeCellText would THROW on these; sanitizing
     // here keeps --take best-effort instead of failing the whole think run):
