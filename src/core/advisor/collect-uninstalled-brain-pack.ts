@@ -16,7 +16,30 @@ import { loadSkillpackManifest } from './../skillpack/manifest-v1.ts';
 import { loadState, findEntry } from './../skillpack/state.ts';
 import { loadNagState, findNag, decideNagAction } from './../skillpack/nag-state.ts';
 import { deriveBrainId } from './../skillpack/brain-resident-locate.ts';
-import type { AdvisorCollector, AdvisorFinding } from './types.ts';
+import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
+import { isMissingSchemaObject } from '../utils.ts';
+import type { AdvisorCollector, AdvisorContext, AdvisorFinding } from './types.ts';
+
+/**
+ * Packs the active shared skill catalog publishes, keyed `source\0pack`, for
+ * each source's current incarnation. Empty while the brain serves the host
+ * catalog (skill bundles not enabled, or a schema from before shared skills).
+ */
+async function packsServedBySharedCatalog(engine: AdvisorContext['engine']): Promise<Set<string>> {
+  try {
+    const rows = await engine.executeRaw<{ source_id: string; pack_id: string }>(
+      `SELECT p.source_id, p.pack_id FROM shared_skill_packs p
+         JOIN sources s ON s.id = p.source_id AND s.incarnation = p.source_incarnation
+        WHERE (SELECT skill_bundles_enabled FROM persistence_brain WHERE singleton = 1) IS TRUE`);
+    return new Set(rows.map(row => `${row.source_id}\0${row.pack_id}`));
+  } catch (err) {
+    rethrowCapabilityRefusal(err);
+    // silent-read-ok: a schema from before shared skills has no shared catalog, so it serves no pack
+    if (isMissingSchemaObject(err, 'table', ['shared_skill_packs', 'persistence_brain'])
+      || isMissingSchemaObject(err, 'column', ['skill_bundles_enabled'])) return new Set();
+    throw err;
+  }
+}
 
 export const collectUninstalledBrainPack: AdvisorCollector = {
   id: 'uninstalled-brain-pack',
@@ -32,6 +55,7 @@ export const collectUninstalledBrainPack: AdvisorCollector = {
     }
     const state = loadState();
     const nag = loadNagState();
+    const served = await packsServedBySharedCatalog(ctx.engine);
 
     for (const src of sources) {
       const localPath = src.local_path;
@@ -39,6 +63,10 @@ export const collectUninstalledBrainPack: AdvisorCollector = {
       try {
         const manifest = loadSkillpackManifest(localPath);
         if (manifest.brain_resident !== true) continue;
+        // Already served to every harness by list_skills/get_skill (the packaged
+        // gbrain-memory pack of a new brain's content root): copying it with
+        // scaffold would only add legacy copies of the same skills.
+        if (served.has(`${src.id}\0${manifest.name}`)) continue;
 
         const entry = findEntry(state, manifest.name);
         const installed = !!entry && entry.version === manifest.version;
