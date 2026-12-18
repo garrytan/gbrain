@@ -1,0 +1,4 @@
+---
+kind: add
+---
+Opt-in search.supersession_promote (default false, also controlled by GBRAIN_SEARCH_SUPERSESSION_PROMOTE=1 or 0 with segregated search_cache keys) enables bounded multi-hop same-source supersession traversal (up to 8 hops and 64 traversed nodes across top 15 distinct-template fused anchors plus up to 5 exact keyword anchors) and veto-guarded cross-page repeated-template echo collapse via claimsDivergeWithVeto. Caller ACL, privacy, trust, safe-chunk, and temporal cutoffs are enforced before computing or emitting any edge, demotion, or annotation, so inaccessible corrections never leak or demote visible pages. Queries asking about a change retain both predecessor and active replacement with their chronology and supporting sources. Leaving search.supersession_promote false preserves baseline single-hop downranking with zero echo collapse and zero promotion.

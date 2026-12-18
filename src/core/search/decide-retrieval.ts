@@ -26,11 +26,19 @@ import { gradeRetrievalConfidence } from './crag.ts';
 import type { DecideSearchContext, EvidenceCoPackHandler } from './decide-stage.ts';
 import { intentToDetail, type QueryIntent, type QuerySuggestions } from './query-intent.ts';
 import { capRerankDoc } from './rerank.ts';
+import { formatSupersessionHeader } from './supersession-chain.ts';
 
 /** A candidate as decide evidence (page provenance for the egress gate). */
 export function candidateItem(r: SearchResult): EvidenceItem {
-  const text = capRerankDoc([r.title, r.chunk_text].filter(Boolean).join('\n'));
-  return { text, class: 'candidates', slug: r.slug, source_id: r.source_id ?? 'default' };
+  const supHeader = formatSupersessionHeader(r);
+  const text = capRerankDoc([supHeader, r.title, r.chunk_text].filter(Boolean).join('\n'));
+  return {
+    text,
+    class: 'candidates',
+    slug: r.slug,
+    source_id: r.source_id ?? 'default',
+    ...(supHeader && r.supersession_promoted_from ? { extra_slugs: [r.supersession_promoted_from] } : {}),
+  };
 }
 
 const fmt = (n: number): string => n.toFixed(2);

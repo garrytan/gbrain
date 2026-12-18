@@ -47,15 +47,17 @@ import {
 } from '../../scripts/bench/search-outcome-baseline-lib.ts';
 import {
   DEFAULT_E2E_TOPOLOGY_PROFILE,
+  assertDistinctPgBouncerEndpoints,
+  buildIsolatedBenchWorkerEnv,
+  normalizePgEndpoint,
   probeKeywordProjectionLeg,
   topologyProfileFromEnv,
 } from '../../scripts/bench/pooled-pg-topology-lib.ts';
 import { assertSafeE2eDatabaseUrl } from '../helpers/db-guard.ts';
 import { withEnv } from '../helpers/with-env.ts';
 
-const explicitPgBouncer = Boolean(process.env.GBRAIN_PGBOUNCER_URL && process.env.GBRAIN_PGBOUNCER_DIRECT_URL);
-if (process.env.GBRAIN_CI_REQUIRE_PGBOUNCER === '1' && !explicitPgBouncer) {
-  throw new Error('Pooled-PG topology regression requires the configured CI PgBouncer fixture.');
+if (process.env.GBRAIN_CI_REQUIRE_PGBOUNCER === '1') {
+  assertDistinctPgBouncerEndpoints(process.env.GBRAIN_PGBOUNCER_URL, process.env.GBRAIN_PGBOUNCER_DIRECT_URL);
 }
 const pooled = process.env.GBRAIN_PGBOUNCER_URL ?? process.env.DATABASE_URL;
 const direct = process.env.GBRAIN_PGBOUNCER_DIRECT_URL ?? process.env.DATABASE_URL;
@@ -310,6 +312,9 @@ describe.skipIf(!available)('parameterized multi-process PG16 + PgBouncer topolo
   });
 
   test('transaction-pooled lane disables pipelining, streams broad vector index walk without Materialize, and enforces remote ACL isolation', async () => {
+    if (process.env.GBRAIN_CI_REQUIRE_PGBOUNCER === '1') {
+      expect(normalizePgEndpoint(pooledDbUrl)).not.toBe(normalizePgEndpoint(directDbUrl));
+    }
     const db = searchEngine!;
     const maxPipeline = (db.sql as unknown as { options?: { max_pipeline?: number } }).options?.max_pipeline;
     expect(maxPipeline).toBe(0);
@@ -410,7 +415,7 @@ describe.skipIf(!available)('parameterized multi-process PG16 + PgBouncer topolo
         const readyFile = join(home, 'worker-ready-' + w + '-' + randomUUID().slice(0, 8));
         // diff-guard-ok: bounded worker fan-out (profile.jobWorkers <= 8)
         const proc = Bun.spawn([
-          'bun', 'scripts/bench/pooled-pg-topology-regression.ts',
+          'bun', '--no-env-file', 'scripts/bench/pooled-pg-topology-regression.ts',
           '--job-worker',
           '--worker-id', String(w),
           '--dims', String(profile.dims),
@@ -421,13 +426,7 @@ describe.skipIf(!available)('parameterized multi-process PG16 + PgBouncer topolo
           '--worker-pause-ms', String(profile.workerPauseMs),
         ], {
           cwd: REPO_ROOT,
-          env: {
-            ...process.env,
-            GBRAIN_HOME: home,
-            GBRAIN_BENCH_WORKER_DB_URL: pooledDbUrl,
-            GBRAIN_DIRECT_DATABASE_URL: directDbUrl,
-            GBRAIN_DIRECT_POOL_SIZE: String(profile.directPoolMax),
-          },
+          env: buildIsolatedBenchWorkerEnv(process.env, home, pooledDbUrl, directDbUrl, profile.directPoolMax),
           stdout: 'pipe',
           stderr: 'pipe',
         });

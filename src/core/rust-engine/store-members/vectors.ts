@@ -38,7 +38,7 @@ const VECTOR_IGNORED = [
   'afterDateInclusive', 'beforeDateInclusive', 'recencyBoost', 'salience', 'recency', 'since', 'until', 'tokenBudget',
   'useCache', 'intentWeighting', 'reranker', 'floorRatio', 'crossModal', 'graph_signals', 'relationalRetrieval',
   'relationalRetrievalDepth', 'relationalRerankPin', 'relationalPlanner', 'relationalOrientOneHop',
-  'relationalChainSlots', 'takesHoldersAllowList',
+  'relationalChainSlots', 'takesHoldersAllowList', 'supersessionPromote',
 ] as const;
 
 /** `SearchOpts` keys that do not change which takes `searchTakesVector` returns (its SQL never reads them). */
