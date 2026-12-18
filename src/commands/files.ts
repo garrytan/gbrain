@@ -174,7 +174,7 @@ async function listFiles(engine: BrainEngine, slug?: string) {
 
 async function uploadFile(engine: BrainEngine, args: string[]) {
   const dryRun = hasExplicitDryRunOrPreviewFlag(args);
-  const filePath = firstPositionalArg(args, new Set(['--page']));
+  const filePath = firstPositionalArg(args, new Set(['--page', '--source']));
   const pageSlug = args.find((a, i) => args[i - 1] === '--page') || null;
 
   if (!filePath || !existsSync(filePath)) {
@@ -479,7 +479,7 @@ async function signedUrl(args: string[]) {
 
 async function syncFiles(engine: BrainEngine, args: string[]) {
   const dryRun = hasExplicitDryRunOrPreviewFlag(args);
-  const dir = firstPositionalArg(args);
+  const dir = firstPositionalArg(args, new Set(['--source']));
   if (!dir || !existsSync(dir)) {
     console.error('Usage: gbrain files sync <directory>');
     process.exit(1);
@@ -683,12 +683,10 @@ async function verifyFiles(engine: BrainEngine) {
 // ─────────────────────────────────────────────────────────────────
 
 async function mirrorFiles(args: string[]) {
-  const dir = firstPositionalArg(args);
+  const dir = firstPositionalArg(args, new Set(['--source']));
   const dryRun = hasExplicitDryRunOrPreviewFlag(args);
   if (!dir || !existsSync(dir)) { console.error('Usage: gbrain files mirror <dir> [--dry-run]'); process.exit(1); }
 
-  const { stringify } = await import('../core/yaml-lite.ts');
-  const { storage, storageConfig } = await requireStorageBackend('mirror');
   const files = collectFiles(dir);
   console.log(`Found ${files.length} files to mirror`);
 
@@ -697,6 +695,9 @@ async function mirrorFiles(args: string[]) {
     console.log(`\nDry run: ${files.length} files would be uploaded.`);
     return;
   }
+
+  const { stringify } = await import('../core/yaml-lite.ts');
+  const { storage, storageConfig } = await requireStorageBackend('mirror');
 
   let uploaded = 0;
   for (const filePath of files) {
@@ -721,7 +722,7 @@ async function mirrorFiles(args: string[]) {
 
 async function unmirrorFiles(args: string[]) {
   const dryRun = hasExplicitDryRunOrPreviewFlag(args);
-  const dir = firstPositionalArg(args);
+  const dir = firstPositionalArg(args, new Set(['--source']));
   if (!dir) { console.error('Usage: gbrain files unmirror <dir>'); process.exit(1); }
 
   const markerPath = join(dir, '.supabase');
@@ -739,7 +740,7 @@ async function unmirrorFiles(args: string[]) {
 }
 
 async function redirectFiles(args: string[]) {
-  const dir = firstPositionalArg(args);
+  const dir = firstPositionalArg(args, new Set(['--source']));
   const dryRun = hasExplicitDryRunOrPreviewFlag(args);
   if (!dir || !existsSync(dir)) { console.error('Usage: gbrain files redirect <dir> [--dry-run]'); process.exit(1); }
 
@@ -812,7 +813,7 @@ async function redirectFiles(args: string[]) {
 
 async function restoreFiles(args: string[]) {
   const dryRun = hasExplicitDryRunOrPreviewFlag(args);
-  const dir = firstPositionalArg(args);
+  const dir = firstPositionalArg(args, new Set(['--source']));
   if (!dir || !existsSync(dir)) { console.error('Usage: gbrain files restore <dir>'); process.exit(1); }
 
   const redirectFiles: string[] = [];
@@ -871,7 +872,7 @@ async function restoreFiles(args: string[]) {
 
 async function cleanFiles(args: string[]) {
   const dryRun = hasExplicitDryRunOrPreviewFlag(args, '--dry-run');
-  const dir = firstPositionalArg(args);
+  const dir = firstPositionalArg(args, new Set(['--source']));
   const confirmed = args.includes('--yes');
   if (!dir || !existsSync(dir)) { console.error('Usage: gbrain files clean <dir> [--yes]'); process.exit(1); }
 

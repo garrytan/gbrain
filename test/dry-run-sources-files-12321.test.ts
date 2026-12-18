@@ -340,11 +340,27 @@ for (const backend of ['pglite', 'postgres'] as const) {
         const rUpload = await captureCmd(() => runFiles(ro, ['upload', localBin, '--page', 'notes/demo', '--dry-run']));
         expect(rUpload.exit).toBeNull();
 
+        const rMirror = await captureCmd(() => runFiles(ro, ['mirror', assets, '--dry-run']));
+        expect(rMirror.exit).toBeNull();
+        expect(rMirror.logs.join('\n')).toContain('Dry run');
+        expect(existsSync(join(assets, '.supabase'))).toBe(false);
+
         const rUploadRaw = await captureCmd(() => runFiles(ro, ['upload-raw', localBin, '--page', 'notes/demo', '--dry-run']));
         expect(rUploadRaw.exit).toBeNull();
         const rawJson = JSON.parse(rUploadRaw.logs.join('\n'));
         expect(rawJson.dry_run).toBe(true);
         expect(existsSync(localBin + '.redirect.yaml')).toBe(false);
+
+        const smallTxt = join(assets, 'notes.txt');
+        writeFileSync(smallTxt, 'synthetic small text');
+        const gitSrcId = 'raw-git-' + backend + '-' + (++seq);
+        await seedSourceWithPage(engine, gitSrcId, { localPath: base });
+        const rUploadRawGit = await captureCmd(() => runFiles(ro, ['upload-raw', smallTxt, '--page', 'notes/demo', '--source', gitSrcId, '--dry-run']));
+        expect(rUploadRawGit.exit).toBeNull();
+        const rawGitJson = JSON.parse(rUploadRawGit.logs.join('\n'));
+        expect(rawGitJson.dry_run).toBe(true);
+        expect(rawGitJson.storage).toBe('git');
+        expect(existsSync(rawGitJson.path)).toBe(false);
       },
     );
 

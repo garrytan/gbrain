@@ -350,7 +350,7 @@ for (const backend of ['pglite', 'postgres'] as const) {
 
 describe('#12397 crontab write-failure safety', () => {
   test.skipIf(process.platform === 'darwin')(
-    'crontab write failure during teardown warns loudly and preserves wrapper instead of silently reporting removed',
+    'crontab write failure during teardown warns loudly, defangs wrapper, and still cleans hook and credential wiring',
     async () => {
       const homeDir = join(tmpRoot, 'home-failcron-' + (++seq));
       const failBin = join(tmpRoot, 'fail-bin-' + seq);
@@ -400,4 +400,33 @@ describe('#12397 crontab write-failure safety', () => {
       expect(readFileSync(failStore, 'utf8')).toContain(marker);
     },
   );
+
+  test('subdirectory source teardown removes enclosing repo hook and credential when sole sourceRoot, and preserves them when a sibling subdir remains', async () => {
+    const homeDir = join(tmpRoot, 'home-subdir-' + (++seq));
+    mkdirSync(homeDir, { recursive: true });
+    const { work } = makeHardenedSourceRepo('subdir-parent');
+    const subA = join(work, 'brain-a');
+    const subB = join(work, 'brain-b');
+    mkdirSync(subA, { recursive: true });
+    mkdirSync(subB, { recursive: true });
+    const idA = 'subdir-a-' + seq;
+    const idB = 'subdir-b-' + seq;
+
+    await withEnv({ HOME: homeDir, GBRAIN_HOME: homeDir, PATH: binDir + ':' + (process.env.PATH ?? '') }, async () => {
+      await hardenBrainRepo({ repoPath: subA, sourceId: idA, pat: 'synthetic-pat-fixture-value', installCron: false, verify: false });
+      await hardenBrainRepo({ repoPath: subB, sourceId: idB, pat: 'synthetic-pat-fixture-value', installCron: false, verify: false });
+      expect(isDurabilityHardened(work)).toBe(true);
+      expect(hasCredentialManaged(work)).toBe(true);
+
+      // Removing subA while subB remains must keep shared hook and credential intact
+      await teardownDeletedSourceDurability(idA, subA);
+      expect(isDurabilityHardened(work)).toBe(true);
+      expect(hasCredentialManaged(work)).toBe(true);
+
+      // Removing last remaining subdir subB tears down enclosing repo hook and credential
+      await teardownDeletedSourceDurability(idB, subB);
+      expect(isDurabilityHardened(work)).toBe(false);
+      expect(hasCredentialManaged(work)).toBe(false);
+    });
+  });
 });

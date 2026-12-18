@@ -1114,7 +1114,13 @@ function removeDurabilityCron(sourceId: string, dryRun = false): boolean {
     if (existsSync(plistPath)) {
       if (!dryRun) {
         try { execFileSync('launchctl', ['unload', plistPath], { stdio: 'ignore', env: runtimeEnv }); } catch { /* */ }
-        rmSync(plistPath);
+        try {
+          rmSync(plistPath);
+        } catch (err) {
+          const wrapper = cronWrapperPath(sourceId);
+          if (existsSync(wrapper)) rmSync(wrapper);
+          throw err;
+        }
       }
       removed = true;
     }
@@ -1373,6 +1379,41 @@ function headMatchesOrigin(repoPath: string, branch: string): boolean {
   } catch { return false; }
 }
 
+function resolveUnhardenGitTarget(repoPath: string, dryRun: boolean): { gitRoot: string; teardownShared: boolean } | null {
+  if (!repoPath || !isHostAbsolutePath(repoPath) || !existsSync(repoPath)) return null;
+  if (isGitRepo(repoPath)) return { gitRoot: repoPath, teardownShared: true };
+  let root: string;
+  try {
+    root = resolveRepoRoot(repoPath);
+  } catch { // silent-read-ok: path is not inside a git worktree
+    return null;
+  }
+  if (!isHostAbsolutePath(root) || !isGitRepo(root)) return null;
+  const run = (args: string[]) => execFileSync('git', ['-C', root, 'config', '--local', ...args], {
+    stdio: ['ignore', 'pipe', 'ignore'], timeout: 10_000, env: gitChildEnv({ ...GIT_ENV }),
+  }).toString();
+  let current: string[] = [];
+  try {
+    current = run(['--get-all', SOURCE_ROOT_CONFIG]).split('\n').map(v => v.trim()).filter(Boolean);
+  } catch { // silent-read-ok: gbrain.sourceRoot is unset
+  }
+  const rel = relative(realpathSync(root), realpathSync(repoPath)).split(sep).join('/');
+  const remaining = current.filter(v => v !== rel);
+  if (remaining.length > 0) {
+    if (!dryRun && remaining.length !== current.length) {
+      try {
+        run(['--unset-all', SOURCE_ROOT_CONFIG]);
+        for (const v of remaining) run(['--add', SOURCE_ROOT_CONFIG, v]);
+      } catch { /* best-effort */ }
+    }
+    return { gitRoot: root, teardownShared: false };
+  }
+  if (!dryRun && current.length > 0) {
+    try { run(['--unset-all', SOURCE_ROOT_CONFIG]); } catch { /* best-effort */ }
+  }
+  return { gitRoot: root, teardownShared: true };
+}
+
 /** Remove durability scaffolding: cron, local hook, credential wiring. Leaves
  *  committed content (helper, resolver block) intact. Idempotent. */
 export async function unhardenBrainRepo(opts: UnhardenOpts): Promise<DurabilityStep[]> {
@@ -1392,9 +1433,10 @@ export async function unhardenBrainRepo(opts: UnhardenOpts): Promise<DurabilityS
     failures.push(err);
     steps.push({ step: 'cron', status: 'needs_attention', detail: `cron teardown failed: ${err.message.slice(0, 120)}` });
   }
-  const gitRepo = isGitRepo(repoPath);
+  const target = resolveUnhardenGitTarget(repoPath, dryRun);
+  const gitRoot = target && target.teardownShared ? target.gitRoot : null;
   try {
-    const hookRemoved = gitRepo ? (dryRun ? isDurabilityHardened(repoPath) : uninstallLocalHook(repoPath)) : false;
+    const hookRemoved = gitRoot ? (dryRun ? isDurabilityHardened(gitRoot) : uninstallLocalHook(gitRoot)) : false;
     steps.push({
       step: 'hook',
       status: hookRemoved ? 'fixed' : 'skipped',
@@ -1406,8 +1448,8 @@ export async function unhardenBrainRepo(opts: UnhardenOpts): Promise<DurabilityS
     steps.push({ step: 'hook', status: 'needs_attention', detail: `hook teardown failed: ${err.message.slice(0, 120)}` });
   }
   try {
-    const credRemoved = gitRepo
-      ? (dryRun ? gitConfigGet(repoPath, CRED_MANAGED_KEY, true) === 'true' : removeCredentialWiring(repoPath))
+    const credRemoved = gitRoot
+      ? (dryRun ? gitConfigGet(gitRoot, CRED_MANAGED_KEY, true) === 'true' : removeCredentialWiring(gitRoot))
       : false;
     steps.push({
       step: 'credential',
