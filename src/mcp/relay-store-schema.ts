@@ -1,7 +1,7 @@
 /**
  * Hardened SQLite schema, constants, error model, peer-ID normalization,
  * fail-closed L1 token scanning, and canonical hashing for Level 1 RelayStore
- * (MR-279104 M1B PR 1/2 / GST-6802).
+ * (MR-279104 M1B / GST-6802).
  *
  * Strictly isolated from Relay v1 (relay.sqlite), Relay v2 (relay-v2.sqlite),
  * and the owner BrainEngine database (zero BrainEngine schema mutations).
@@ -11,9 +11,20 @@ import { chmodSync, lstatSync, mkdirSync, realpathSync, statSync } from 'node:fs
 import { basename, dirname, join, resolve } from 'node:path';
 import { Database } from 'bun:sqlite';
 
+export const RELAY_L1_MAX_PAYLOAD_BYTES = 64 * 1024;
 export const RELAY_L1_MIN_TTL_MS = 1_000;
 export const RELAY_L1_DEFAULT_TTL_MS = 5 * 60 * 1000;
 export const RELAY_L1_MAX_GRANT_TTL_MS = 60 * 60 * 1000;
+export const RELAY_L1_MAX_HANDOFF_TTL_MS = 60 * 60 * 1000;
+export const RELAY_L1_DEFAULT_ASK_DEDUP_TTL_MS = 2 * 60 * 60 * 1000;
+export const RELAY_L1_MAX_ASK_TTL_MS = 24 * 60 * 60 * 1000;
+export const RELAY_L1_DEFAULT_LEASE_MS = 30_000;
+export const RELAY_L1_MIN_LEASE_MS = 1_000;
+export const RELAY_L1_MAX_LEASE_MS = 5 * 60 * 1000;
+export const RELAY_L1_DEFAULT_MAX_FAIL_COUNT = 3;
+export const RELAY_L1_DEFAULT_QUOTA_NAMESPACE = 256;
+export const RELAY_L1_DEFAULT_QUOTA_PRINCIPAL = 64;
+export const RELAY_L1_DEFAULT_QUOTA_GLOBAL = 16_384;
 export const RELAY_L1_DEFAULT_LIST_LIMIT = 50;
 export const RELAY_L1_MAX_LIST_LIMIT = 200;
 export const RELAY_L1_MAX_SOURCES_PER_GRANT = 256;
@@ -29,11 +40,17 @@ export type RelayStoreErrorCode =
   | 'UNAUTHORIZED'
   | 'REVOKED'
   | 'DENIED'
+  | 'SELF_PEER_FORBIDDEN'
   | 'SECRET_BLOCKED'
   | 'NOT_FOUND'
+  | 'STALE_EPOCH'
   | 'IDEMPOTENCY_CONFLICT'
+  | 'TERMINAL_STATE'
+  | 'INVALID_TRANSITION'
+  | 'EXPIRED'
   | 'PAYLOAD_TOO_LARGE'
   | 'UNSUPPORTED_MEDIA_TYPE'
+  | 'CAPACITY_FULL'
   | 'RELAY_UNAVAILABLE'
   | 'TIMEOUT';
 
@@ -43,11 +60,17 @@ const RELAY_ERROR_HTTP_STATUS: Readonly<Record<RelayStoreErrorCode, number>> = O
   UNAUTHORIZED: 401,
   REVOKED: 401,
   DENIED: 403,
+  SELF_PEER_FORBIDDEN: 403,
   SECRET_BLOCKED: 403,
   NOT_FOUND: 404,
+  STALE_EPOCH: 409,
   IDEMPOTENCY_CONFLICT: 409,
+  TERMINAL_STATE: 409,
+  INVALID_TRANSITION: 409,
+  EXPIRED: 410,
   PAYLOAD_TOO_LARGE: 413,
   UNSUPPORTED_MEDIA_TYPE: 415,
+  CAPACITY_FULL: 429,
   RELAY_UNAVAILABLE: 503,
   TIMEOUT: 504,
 });
@@ -96,6 +119,23 @@ export function normalizePeerAgentId(raw: unknown, field = 'agent_id'): Normaliz
     throw new RelayStoreError('INVALID_PEER_ID', `${field} must match ^[A-Za-z0-9._:@/-]{1,128}$ after trimming.`);
   }
   return { display: trimmed, canonical: trimmed.toLowerCase() };
+}
+
+export function assertDistinctPeers(
+  senderRaw: unknown,
+  recipientRaw: unknown,
+  senderField = 'sender_agent_id',
+  recipientField = 'recipient_agent_id',
+): { sender: NormalizedPeerId; recipient: NormalizedPeerId } {
+  const sender = normalizePeerAgentId(senderRaw, senderField);
+  const recipient = normalizePeerAgentId(recipientRaw, recipientField);
+  if (sender.canonical === recipient.canonical) {
+    throw new RelayStoreError(
+      'SELF_PEER_FORBIDDEN',
+      `${senderField} and ${recipientField} must be distinct peers.`,
+    );
+  }
+  return { sender, recipient };
 }
 
 export function validateSafeIdentifier(raw: unknown, field: string, maxLen = 128): string {
@@ -155,6 +195,15 @@ export function computeCanonicalHash(value: unknown): string {
   return createHash('sha256').update(JSON.stringify(sortKeysDeep(value)), 'utf8').digest('hex');
 }
 
+export function computeServerIdempotencyKey(
+  namespaceId: string,
+  logicalTaskId: string,
+  stepId: string,
+  runId?: string,
+): string {
+  return createHash('sha256').update(JSON.stringify([namespaceId, runId ?? null, logicalTaskId, stepId]), 'utf8').digest('hex');
+}
+
 export function clampListLimit(raw: unknown): number {
   if (raw === undefined || raw === null || raw === '') return RELAY_L1_DEFAULT_LIST_LIMIT;
   const n = typeof raw === 'number' ? raw : Number.parseInt(String(raw), 10);
@@ -207,6 +256,95 @@ export const RELAY_L1_SCHEMA_STATEMENTS: readonly string[] = [
     grant_id TEXT NOT NULL,
     revoked_at_ms INTEGER NOT NULL
   )`,
+  `CREATE TABLE IF NOT EXISTS relay_l1_threads (
+    namespace_id TEXT NOT NULL,
+    thread_id TEXT NOT NULL,
+    logical_task_id TEXT NOT NULL,
+    policy_epoch INTEGER NOT NULL DEFAULT 0,
+    state_json TEXT,
+    state_sha256 TEXT,
+    created_at_ms INTEGER NOT NULL,
+    updated_at_ms INTEGER NOT NULL,
+    expires_at_ms INTEGER NOT NULL,
+    PRIMARY KEY (namespace_id, thread_id),
+    UNIQUE (namespace_id, logical_task_id)
+  )`,
+  `CREATE TABLE IF NOT EXISTS relay_l1_asks (
+    enqueue_seq INTEGER PRIMARY KEY AUTOINCREMENT,
+    ask_id TEXT NOT NULL UNIQUE,
+    namespace_id TEXT NOT NULL,
+    thread_id TEXT NOT NULL,
+    logical_task_id TEXT NOT NULL,
+    step_id TEXT NOT NULL,
+    idempotency_key TEXT NOT NULL,
+    request_hash TEXT NOT NULL,
+    sender_agent_id TEXT NOT NULL,
+    sender_canonical TEXT NOT NULL,
+    recipient_agent_id TEXT NOT NULL,
+    recipient_canonical TEXT NOT NULL,
+    sender_grant_id TEXT,
+    recipient_grant_id TEXT,
+    run_id TEXT,
+    assignment_id TEXT,
+    question_id TEXT,
+    worker_id TEXT,
+    status TEXT NOT NULL CHECK (status IN ('queued', 'leased', 'answered', 'withheld', 'denied', 'expired', 'cancelled')),
+    epoch INTEGER NOT NULL DEFAULT 1,
+    fail_count INTEGER NOT NULL DEFAULT 0,
+    max_fail_count INTEGER NOT NULL DEFAULT 3,
+    lease_holder TEXT,
+    lease_grant_id TEXT,
+    lease_expires_at_ms INTEGER,
+    deadline_ms INTEGER NOT NULL,
+    expires_at_ms INTEGER NOT NULL,
+    question_text TEXT NOT NULL,
+    question_sha256 TEXT NOT NULL,
+    reply_text TEXT,
+    reply_sha256 TEXT,
+    reply_envelope_json TEXT,
+    source_ids_json TEXT,
+    created_at_ms INTEGER NOT NULL,
+    updated_at_ms INTEGER NOT NULL,
+    CHECK (sender_canonical <> recipient_canonical),
+    UNIQUE (namespace_id, logical_task_id, idempotency_key)
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_relay_l1_asks_fairness ON relay_l1_asks (namespace_id, recipient_canonical, status, deadline_ms ASC, fail_count ASC, enqueue_seq ASC)`,
+  `CREATE INDEX IF NOT EXISTS idx_relay_l1_asks_lease ON relay_l1_asks (status, lease_expires_at_ms)`,
+  `CREATE INDEX IF NOT EXISTS idx_relay_l1_asks_expires ON relay_l1_asks (expires_at_ms)`,
+  `CREATE INDEX IF NOT EXISTS idx_relay_l1_asks_thread ON relay_l1_asks (namespace_id, thread_id, enqueue_seq ASC)`,
+  `CREATE INDEX IF NOT EXISTS idx_relay_l1_asks_ns_sender ON relay_l1_asks (namespace_id, sender_canonical, expires_at_ms)`,
+  `CREATE TABLE IF NOT EXISTS relay_l1_handoffs (
+    handoff_id TEXT PRIMARY KEY,
+    namespace_id TEXT NOT NULL,
+    thread_id TEXT NOT NULL,
+    logical_task_id TEXT NOT NULL,
+    idempotency_key TEXT,
+    request_hash TEXT NOT NULL,
+    sender_agent_id TEXT NOT NULL,
+    sender_canonical TEXT NOT NULL,
+    recipient_agent_id TEXT NOT NULL,
+    recipient_canonical TEXT NOT NULL,
+    from_grant_id TEXT,
+    to_grant_id TEXT,
+    run_id TEXT,
+    assignment_id TEXT,
+    worker_id TEXT,
+    status TEXT NOT NULL CHECK (status IN ('active', 'completed', 'revoked', 'expired')),
+    policy_epoch INTEGER NOT NULL,
+    checkpoint_json TEXT,
+    checkpoint_sha256 TEXT,
+    reason TEXT,
+    created_at_ms INTEGER NOT NULL,
+    updated_at_ms INTEGER NOT NULL,
+    expires_at_ms INTEGER NOT NULL,
+    revoked_at_ms INTEGER,
+    completed_at_ms INTEGER,
+    CHECK (sender_canonical <> recipient_canonical),
+    UNIQUE (namespace_id, idempotency_key)
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_relay_l1_handoffs_ns ON relay_l1_handoffs (namespace_id, created_at_ms DESC)`,
+  `CREATE INDEX IF NOT EXISTS idx_relay_l1_handoffs_run ON relay_l1_handoffs (run_id, assignment_id, worker_id)`,
+  `CREATE INDEX IF NOT EXISTS idx_relay_l1_handoffs_thread ON relay_l1_handoffs (namespace_id, thread_id, created_at_ms DESC)`,
 ];
 
 function lstatOrNull(p: string) {

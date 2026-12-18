@@ -156,6 +156,11 @@ const ALLOWLIST: AllowlistEntry[] = [
   { method: 'get', path: '/admin/grants/:grantId', count: 1, mustCarry: 'adminLimits.failures, requireRelayAdmin', rationale: 'Level 1 relay grant lookup (requireRelayAdmin)' },
   { method: 'post', path: '/admin/grants/:grantId/revoke', count: 1, mustCarry: 'adminLimits.failures, requireRelayAdmin', rationale: 'Level 1 relay grant revoke (requireRelayAdmin)' },
   { method: 'delete', path: '/admin/grants/:grantId', count: 1, mustCarry: 'adminLimits.failures, requireRelayAdmin', rationale: 'Level 1 relay grant delete/revoke (requireRelayAdmin)' },
+  { method: 'post', path: '/admin/handoff', count: 1, mustCarry: 'adminLimits.failures, requireRelayAdmin', rationale: 'Level 1 relay handoff creation (requireRelayAdmin)' },
+  { method: 'get', path: '/admin/handoff', count: 1, mustCarry: 'adminLimits.failures, requireRelayAdmin', rationale: 'Level 1 relay handoff listing (requireRelayAdmin)' },
+  { method: 'get', path: '/admin/handoff/:handoffId', count: 1, mustCarry: 'adminLimits.failures, requireRelayAdmin', rationale: 'Level 1 relay handoff lookup (requireRelayAdmin)' },
+  { method: 'post', path: '/admin/handoff/:handoffId/revoke', count: 1, mustCarry: 'adminLimits.failures, requireRelayAdmin', rationale: 'Level 1 relay handoff revoke (requireRelayAdmin)' },
+  { method: 'delete', path: '/admin/handoff/:handoffId', count: 1, mustCarry: 'adminLimits.failures, requireRelayAdmin', rationale: 'Level 1 relay handoff delete/revoke (requireRelayAdmin)' },
 ];
 
 // ---------------------------------------------------------------------------

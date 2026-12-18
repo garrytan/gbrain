@@ -1213,6 +1213,12 @@ export async function filterPageRefsByTemporalBounds(
 }
 
 /** Policy- and cutoff-enforcing anchor source lookup for gather.ts (excludes archived, quarantined, needs_rederive, private, out-of-bounds). */
+function upperOnlyTemporalBounds(bounds: TemporalBounds): TemporalBounds {
+  return bounds.beforeDate
+    ? { beforeDate: bounds.beforeDate, beforeDateInclusive: bounds.beforeDateInclusive }
+    : {};
+}
+
 export async function resolveAnchorSourceWithTemporalBounds(
   engine: BrainEngine,
   slug: string,
@@ -1220,8 +1226,11 @@ export async function resolveAnchorSourceWithTemporalBounds(
 ): Promise<string | null> {
   requireLegacyPart5Sql(engine, 'resolveAnchorPage');
   const bounds = normalizedTemporalBounds(opts);
+  const upperOnly = upperOnlyTemporalBounds(bounds);
   const params: unknown[] = [slug];
-  const filter = pageReadFilter('p', opts, params, true) + temporalBoundsClause('p', bounds, params);
+  // Enforce upper cutoff only on the anchor entity so --since + --anchor still
+  // resolves an older entity page while --until strictly blocks future anchors.
+  const filter = pageReadFilter('p', opts, params, true) + temporalBoundsClause('p', upperOnly, params);
   const rows = await execRelationalRaw<{ source_id: string }>(
     engine,
     `SELECT p.source_id FROM pages p
@@ -1241,22 +1250,33 @@ export async function traversePathsWithTemporalBounds(
 ): Promise<GraphPath[]> {
   requireLegacyPart5Sql(engine, 'traversePaths');
   const bounds = normalizedTemporalBounds(opts);
+  const upperOnly = upperOnlyTemporalBounds(bounds);
   const depth = Math.min(Math.max(1, opts.depth ?? 2), 5);
   const validityOn = await edgeValidityEnabled(engine);
   const params: unknown[] = [slug, depth];
-  const seedFilter = pageReadFilter('p', opts, params, true) + temporalBoundsClause('p', bounds, params);
-  const stepPage = pageReadFilter('p2', opts, params, true) + temporalBoundsClause('p2', bounds, params);
-  const stepOrigin = originCutoffFilterSql('l', 'lo', opts, bounds, params);
-  const stepTemporal = validityOn && bounds.beforeDate
-    ? linkTemporalSql('l', { status: 'live' }, bounds, opts.excludePrivate, params)
+  // Apply upperOnly bounds during seed + intermediate walk so an older anchor
+  // or bridge entity created before --since still reaches in-window neighbors,
+  // then filter returned edges so at least one endpoint satisfies afterDate.
+  const seedFilter = pageReadFilter('p', opts, params, true) + temporalBoundsClause('p', upperOnly, params);
+  const stepPage = pageReadFilter('p2', opts, params, true) + temporalBoundsClause('p2', upperOnly, params);
+  const stepOrigin = originCutoffFilterSql('l', 'lo', opts, upperOnly, params);
+  const stepTemporal = validityOn && upperOnly.beforeDate
+    ? linkTemporalSql('l', { status: 'live' }, upperOnly, opts.excludePrivate, params)
     : '';
   const stepPred = `${stepPage} AND ${stepOrigin} ${stepTemporal}`;
-  const edgePf = pageReadFilter('pf', opts, params, true) + temporalBoundsClause('pf', bounds, params);
-  const edgePt = pageReadFilter('pt', opts, params, true) + temporalBoundsClause('pt', bounds, params);
-  const edgeOrigin = originCutoffFilterSql('l', 'eo', opts, bounds, params);
-  const edgeTemporal = validityOn && bounds.beforeDate
-    ? linkTemporalSql('l', { status: 'live' }, bounds, opts.excludePrivate, params)
+  const edgePf = pageReadFilter('pf', opts, params, true) + temporalBoundsClause('pf', upperOnly, params);
+  const edgePt = pageReadFilter('pt', opts, params, true) + temporalBoundsClause('pt', upperOnly, params);
+  const edgeOrigin = originCutoffFilterSql('l', 'eo', opts, upperOnly, params);
+  const edgeTemporal = validityOn && upperOnly.beforeDate
+    ? linkTemporalSql('l', { status: 'live' }, upperOnly, opts.excludePrivate, params)
     : '';
+  let edgeLowerBound = '';
+  if (bounds.afterDate) {
+    params.push(bounds.afterDate);
+    const op = bounds.afterDateInclusive ? '>=' : '>';
+    const ref = `$${params.length}::text::timestamptz`;
+    edgeLowerBound = ` AND (COALESCE(pf.effective_date, pf.updated_at, pf.created_at) ${op} ${ref} OR COALESCE(pt.effective_date, pt.updated_at, pt.created_at) ${op} ${ref})`;
+  }
   const rows = await execRelationalRaw<Record<string, unknown>>(engine, `
     WITH RECURSIVE bfs(depth, frontier, visited) AS (
       SELECT 0, array_agg(p.id ORDER BY p.slug, p.id), array_agg(p.id ORDER BY p.slug, p.id)
@@ -1317,6 +1337,7 @@ export async function traversePathsWithTemporalBounds(
       AND ${edgePt}
       AND ${edgeOrigin}
       ${edgeTemporal}
+      ${edgeLowerBound}
     ORDER BY depth, from_slug, to_slug, from_source_id, to_source_id
     LIMIT ${CUTOFF_TRAVERSE_PATH_CAP + 1}`, params);
   const bounded = rows.slice(0, CUTOFF_TRAVERSE_PATH_CAP);

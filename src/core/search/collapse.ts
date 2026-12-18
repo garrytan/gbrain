@@ -48,7 +48,7 @@ import {
   extractRedirectTargetFromBody,
 } from './stub-hygiene.ts';
 
-export type CollapseReason = 'twin' | 'redirect' | 'family';
+export type CollapseReason = 'twin' | 'redirect' | 'family' | 'echo';
 export interface CollapsedRef { slug: string; source_id?: string; reason: CollapseReason }
 
 export interface CollapseDecision { twins: number; redirects: number; families: number; redirect_reads: number }

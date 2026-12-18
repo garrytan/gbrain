@@ -39,6 +39,7 @@ and maintenance commands remain available.
 | `relational_rerank_pin`       | 3              | 3          | 3              |
 | `keyword_arm_confidence_floor` | `null` (off)  | `null` (off) | `null` (off)  |
 | `metadata_boost_gate`         | `lexical`      | `lexical`  | `lexical`      |
+| `supersession_promote`        | false          | false      | false          |
 | `searchLimit` default         | 10             | 25         | 50             |
 | `reranker` (cross-encoder)    | off            | `voyage:rerank-3-lite` | `voyage:rerank-3-lite` |
 | `autocut` (rerank-cliff cut)  | off            | off        | off            |
@@ -164,6 +165,20 @@ Several of the knobs deserve a sentence:
   `gbrain config set search.reranker.gate shadow`, later
   `gbrain search stats`, and `gbrain config set search.reranker.gate off`
   restores the default).
+- **`supersession_promote`** (config key `search.supersession_promote`,
+  default `false` in every bundle; env `GBRAIN_SEARCH_SUPERSESSION_PROMOTE=1|0`
+  overrides config) opts in to bounded multi-hop same-source supersession
+  traversal (up to 8 hops and 64 nodes), veto-guarded cross-page repeated-template
+  echo collapse, a 0.05x weight on relaxed title-arm matches during keyless or
+  vector-fallback search, and conditional `[ACTIVE, supersedes ...]` markers on
+  promoted canonical pages. Caller ACL, privacy, trust, safe-chunk, and temporal
+  `--until` cutoffs are enforced before computing or emitting any edge or
+  annotation, and hitting the hop or node cap fails closed with
+  `supersede_chain_truncated` (`bounds_exceeded`). Leaving it `false` preserves
+  baseline single-hop supersession downranking. **Say to your agent:** *"Enable
+  multi-hop supersession promotion for search"* (no skill backs this; your agent
+  runs `gbrain config set search.supersession_promote true`, and
+  `gbrain config set search.supersession_promote false` restores the default).
 - **`keyword_arm_confidence_floor`** (config key
   `search.keyword_arm_confidence_floor`; off in every bundle) down-weights the
   keyword and title arms in the fusion when the keyword arm's top-vs-second

@@ -729,6 +729,56 @@
     },
     {
       "handlers": [
+        "adminLimits.failures",
+        "requireRelayAdmin",
+        "<inline>"
+      ],
+      "method": "post",
+      "path": "/admin/handoff",
+      "when": []
+    },
+    {
+      "handlers": [
+        "adminLimits.failures",
+        "requireRelayAdmin",
+        "<inline>"
+      ],
+      "method": "get",
+      "path": "/admin/handoff",
+      "when": []
+    },
+    {
+      "handlers": [
+        "adminLimits.failures",
+        "requireRelayAdmin",
+        "<inline>"
+      ],
+      "method": "get",
+      "path": "/admin/handoff/:handoffId",
+      "when": []
+    },
+    {
+      "handlers": [
+        "adminLimits.failures",
+        "requireRelayAdmin",
+        "<inline>"
+      ],
+      "method": "post",
+      "path": "/admin/handoff/:handoffId/revoke",
+      "when": []
+    },
+    {
+      "handlers": [
+        "adminLimits.failures",
+        "requireRelayAdmin",
+        "<inline>"
+      ],
+      "method": "delete",
+      "path": "/admin/handoff/:handoffId",
+      "when": []
+    },
+    {
+      "handlers": [
         "express.static(adminDistPath)"
       ],
       "method": "use",

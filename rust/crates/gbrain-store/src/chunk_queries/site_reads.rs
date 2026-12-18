@@ -28,12 +28,14 @@ use super::{
 };
 use crate::Store;
 use crate::chunks::{
-    ChunkRecord, clear_chunks, delete_chunks_matching, in_live_body, read_chunks, read_segment_view,
+    ChunkRecord, clear_chunks, delete_chunks_matching, in_live_body, keyed_chunks, read_chunks,
+    read_segment_view,
 };
 use crate::error::Result;
 use crate::facts::{PrivacyPolicy, like, page_hidden};
 use crate::generations::needs_rederive::page_marked;
 use crate::keys;
+use crate::keyword::{DateBound, DateWindow};
 use crate::kv::{KvRead, scan_prefix};
 use crate::pages::{PageRecord, all_pages, read_page, read_page_by_id};
 use crate::sources::{DEFAULT_SOURCE, read_source};
@@ -62,6 +64,8 @@ pub struct ChunkReadScope {
     pub suppress_flagged: bool,
     /// Only pages at or above the safe-chunk fence (`chunker_version >= 4`) are read.
     pub require_safe_chunks: bool,
+    /// `beforeDate` / `beforeDateInclusive`: hide pages dated past the cutoff.
+    pub before_date: Option<DateBound>,
 }
 
 impl ChunkReadScope {
@@ -239,6 +243,11 @@ impl<'a> Policy<'a> {
         let trust = TrustPolicy::parse(scope.min_trust.as_deref(), scope.suppress_flagged)?;
         let tier = TrustTier::stored(page.trust_tier.as_deref());
         if !trust.admits(self.read, "pages", page.id, tier)? {
+            return Ok(false);
+        }
+        if scope.before_date.is_some()
+            && !DateWindow::parse(None, scope.before_date.as_ref())?.admits(page)
+        {
             return Ok(false);
         }
         Ok(page.deleted_at_us.is_none()
@@ -699,20 +708,27 @@ impl Store {
             }
             // `chunkGenerationFilter`: a chunk of the live body. A chunk whose occurrence a deferred retire
             // closed has no live manifest row, so it is not one, though its generation is not above the page's.
-            let view = read_segment_view(&*read, page.id)?;
             let segmented_page = segmented(&page);
-            let mut chunks: Vec<ChunkRecord> = read_chunks(&*read, page.id)?
-                .into_iter()
-                .filter(|c| in_live_body(c, segmented_page, &view))
-                .filter(|c| {
-                    if hit.chunk_id > 0 {
-                        i64::try_from(c.id).is_ok_and(|id| id == hit.chunk_id)
-                    } else {
-                        c.chunk_index == 0
-                    }
-                })
-                .collect();
-            chunks.sort_by_key(|c| c.id);
+            let chunks: Vec<ChunkRecord> = if hit.chunk_id > 0 {
+                let view = read_segment_view(&*read, page.id)?;
+                let mut matched: Vec<ChunkRecord> = read_chunks(&*read, page.id)?
+                    .into_iter()
+                    .filter(|c| in_live_body(c, segmented_page, &view))
+                    .filter(|c| i64::try_from(c.id).is_ok_and(|id| id == hit.chunk_id))
+                    .collect();
+                matched.sort_by_key(|c| c.id);
+                matched.truncate(1);
+                matched
+            } else {
+                let mut ordered = keyed_chunks(&*read, page.id, Some(segmented_page))?;
+                ordered.sort_by_key(|(key, c)| (*key, c.id));
+                ordered
+                    .into_iter()
+                    .map(|(_, c)| c)
+                    .find(|c| c.modality == "text")
+                    .into_iter()
+                    .collect()
+            };
             let base = json!({
                 "ord": hit.ord,
                 "page_id": page.id,
@@ -971,5 +987,43 @@ mod tests {
             .map(|r| (r["ord"].as_i64().unwrap(), r["chunk_index"].clone()))
             .collect();
         assert_eq!(got, vec![(0, json!(1)), (1, json!(0)), (2, Value::Null)]);
+    }
+
+    #[test]
+    fn resolve_frozen_hits_enforces_before_date_cutoff() {
+        let store = store();
+        let ids = code(&store, "dated", &[("x", "function", "x")], true);
+        let hit = FrozenHit {
+            source_id: "default".into(),
+            slug: "dated".into(),
+            chunk_id: ids[0] as i64,
+            ord: 0,
+        };
+        let hidden = store
+            .resolve_frozen_hits(&FrozenHitsInput {
+                hits: vec![hit.clone()],
+                scope: ChunkReadScope {
+                    before_date: Some(DateBound {
+                        micros: (915_148_800_i64 * 1_000_000).to_string(),
+                        inclusive: false,
+                    }),
+                    ..ChunkReadScope::default()
+                },
+            })
+            .unwrap();
+        assert!(hidden.is_empty());
+        let visible = store
+            .resolve_frozen_hits(&FrozenHitsInput {
+                hits: vec![hit],
+                scope: ChunkReadScope {
+                    before_date: Some(DateBound {
+                        micros: (4_070_908_800_i64 * 1_000_000).to_string(),
+                        inclusive: true,
+                    }),
+                    ..ChunkReadScope::default()
+                },
+            })
+            .unwrap();
+        assert_eq!(visible.len(), 1);
     }
 }

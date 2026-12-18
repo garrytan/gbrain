@@ -1607,6 +1607,8 @@ export interface BrainEngine extends Part6aProducers, Part6aMembers, Part5Facade
   hasSupersedeEdges(): Promise<boolean>;
   /** Superseded page id -> slug of a live same-source page that supersedes it; under a policy all three pages must be readable. */
   supersedingPageSlugs(pageIds: number[], policy?: PageReadPolicy): Promise<Map<number, string>>;
+  /** Visible same-source `supersedes` edges targeting `pageIds` with provenance, trust tiers and timestamps (GST-6937). */
+  supersedingPageEdges(pageIds: number[], policy?: PageReadPolicy): Promise<import('./types.ts').SupersedingEdgeRow[]>;
   /** The refs that are the canonical slug of a `slug_aliases` row, on a page the policy may read. */
   aliasCanonicalRefs(refs: Array<{ slug: string; source_id: string }>, policy?: PageReadPolicy): Promise<Array<{ source_id: string; canonical_slug: string }>>;
   /** Collapse facts per existing page id: redirect target, bounded body length and, for `bodyIds`, body md5 and lead. */

@@ -10,7 +10,7 @@ Use this map to find the right doc in one jump. Start with the track that matche
 4. [Personal brain tutorial](tutorials/personal-brain.md) — build a local brain from scratch (also see [company brain](tutorials/company-brain.md) and [household brain](tutorials/household-brain.md)).
 5. [Brains and sources](architecture/brains-and-sources.md) — the two-axis model: a brain is a database, a source is a repository inside it.
 6. [Where your memory lives](guides/where-your-memory-lives.md) — Git files vs database rows, and [memory boundaries](guides/memory-boundaries.md).
-7. [Engines](ENGINES.md) — PGLite vs Postgres + pgvector, and [moving from PGLite to Postgres](guides/move-to-postgres.md).
+7. [Engines](ENGINES.md) — PGLite vs Postgres + pgvector, [moving from PGLite to Postgres](guides/move-to-postgres.md), and the [Rust engine roadmap](architecture/rust-roadmap.md).
 
 ## 2. Agent and MCP setup
 
@@ -27,13 +27,13 @@ Use this map to find the right doc in one jump. Start with the track that matche
 2. [Health checks](GBRAIN_VERIFY.md), [troubleshooting](guides/troubleshooting.md), [repair guide](guides/repair.md), [credential vault](guides/credential-vault.md), and [error codes](guides/error-codes.md).
 3. [Search modes](guides/search-modes.md), [evidence delivery](evidence-delivery.md), [conversation archive](guides/conversation-archive.md), [chat connectors](guides/chat-connectors.md), and [published works catalog](guides/published-works.md).
 4. [Schemas and page anatomy](guides/page-anatomy.md) — [recommended schema](GBRAIN_RECOMMENDED_SCHEMA.md), [schema authoring tutorial](schema-author-tutorial.md), and [access designations](guides/access-designations.md).
-5. [Operations runbooks](operations/spend-controls.md) — [spend controls](operations/spend-controls.md), [local usage ledger](guides/usage-ledger.md), [backups](operations/backup-check.md), [cron scheduling](guides/cron-schedule.md), [stability policy](STABILITY.md), and [upgrades](UPGRADING_DOWNSTREAM_AGENTS.md).
+5. [Operations runbooks](operations/spend-controls.md) — [pooled Postgres operations](guides/pooled-postgres-operations.md), [spend controls](operations/spend-controls.md), [local usage ledger](guides/usage-ledger.md), [backups](operations/backup-check.md), [cron scheduling](guides/cron-schedule.md), [stability policy](STABILITY.md), and [upgrades](UPGRADING_DOWNSTREAM_AGENTS.md).
 6. [AI providers](ai-providers/google.md) — [Google](ai-providers/google.md), [Claude CLI](ai-providers/claude-cli.md), [local reranker](ai-providers/llama-server-reranker.md), and [TypeSafe / System One](ai-providers/typesafe.md).
 
 ## 4. Contributors
 
 1. [Contributing guide](../CONTRIBUTING.md) and [repository orientation](../CLAUDE.md) — where changes go, invariants, and ship rules.
-2. [Key files index](architecture/KEY_FILES.md) — subsystem-by-subsystem map of `src/`, plus [retrieval](architecture/RETRIEVAL.md), [system of record](architecture/system-of-record.md), and [thin client](architecture/thin-client.md).
+2. [Key files index](architecture/KEY_FILES.md) — subsystem-by-subsystem map of `src/`, plus [retrieval](architecture/RETRIEVAL.md), [system of record](architecture/system-of-record.md), [thin client](architecture/thin-client.md), and the [Rust engine roadmap](architecture/rust-roadmap.md).
 3. [Testing guide](TESTING.md) — unit, serial, slow, and E2E tiers, [CI guards](ci-guards.md), [CI event parity](ci-event-parity.md), and [CI red runbook](ci-red-runbook.md).
 4. [Releasing guide](RELEASING.md) — changelog fragments, direct landing, and the stable channel.
 5. [Eval benchmarks](eval-bench.md) and [proof table](proof.md) — BrainBench, LongMemEval, and query replay.

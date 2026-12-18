@@ -1,0 +1,4552 @@
+//! Integration tests for the public `gbrain-next` embeddable facade crate.
+
+use std::fs;
+use std::path::PathBuf;
+
+use gbrain_next::{
+    Brain, DeleteMode, ERROR_REGISTRY, Error, OpenOptions, PutPageRequest, lookup_error_code,
+};
+use gbrain_next_domain::{
+    EXPECTED_SCHEMA_FINGERPRINT_FNV1A, PageReaders, PageSlug, Principal, RequestId, SafeText,
+    SourceNamespace, TimestampUs, WireCallerAccess,
+};
+use gbrain_next_index::{IngestOptions, SearchRequest, parse_facts_fence};
+use gbrain_next_storage::PolicyKey;
+struct TempDir(PathBuf);
+impl TempDir {
+    fn path(&self) -> &std::path::Path {
+        &self.0
+    }
+}
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+fn tempdir() -> std::io::Result<TempDir> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static SEQ: AtomicU64 = AtomicU64::new(1);
+    let p = std::env::temp_dir().join(format!(
+        "gbrain-next-facade-{}-{}",
+        std::process::id(),
+        SEQ.fetch_add(1, Ordering::Relaxed)
+    ));
+    fs::create_dir_all(&p)?;
+    Ok(TempDir(p))
+}
+
+fn src(s: &str) -> SourceNamespace {
+    SourceNamespace::new(s).expect("valid source")
+}
+fn slug(s: &str) -> PageSlug {
+    PageSlug::new(s).expect("valid slug")
+}
+
+#[test]
+fn error_size_and_shared_ts_registry_compat() {
+    assert_eq!(std::mem::size_of::<Error>(), 8);
+    let ts_path =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../src/core/error-registry.ts");
+    let ts_src = fs::read_to_string(&ts_path).expect("read src/core/error-registry.ts");
+    let mut shared_count = 0usize;
+    let mut rust_only_count = 0usize;
+    for entry in ERROR_REGISTRY {
+        assert!(
+            !entry.summary.is_empty(),
+            "empty summary for {}",
+            entry.code
+        );
+        assert!(
+            !entry.suggestion.is_empty(),
+            "empty suggestion for {}",
+            entry.code
+        );
+        assert_eq!(lookup_error_code(entry.code), Some(entry));
+        if entry.shared_with_ts {
+            shared_count += 1;
+            let needle = format!("code: '{}'", entry.code);
+            let alt = format!("'{}':", entry.code);
+            let bare = format!("{}:", entry.code);
+            assert!(
+                ts_src.contains(&needle) || ts_src.contains(&alt) || ts_src.contains(&bare),
+                "shared code '{}' missing from src/core/error-registry.ts",
+                entry.code
+            );
+        } else {
+            rust_only_count += 1;
+            assert!(
+                entry.code.starts_with("rust_"),
+                "non-shared code must have rust_ prefix: {}",
+                entry.code
+            );
+        }
+    }
+    assert!(shared_count >= 10);
+    assert!(rust_only_count >= 6);
+}
+
+#[test]
+fn local_and_remote_trust_boundaries_and_purge_consent() {
+    let dir = tempdir().unwrap();
+    let brain = Brain::open(dir.path(), OpenOptions::default()).unwrap();
+    let local = brain.local();
+
+    local
+        .put_page(PutPageRequest::new(
+            src("notes"),
+            slug("public-doc"),
+            "Public Doc",
+            "# Public\n\nPublic quarterly roadmap alpha.",
+        ))
+        .unwrap();
+
+    let mut priv_req = PutPageRequest::new(
+        src("notes"),
+        slug("private-doc"),
+        "Private Doc",
+        "# Private\n\nSecret compensation beta.",
+    );
+    let mut priv_pol = PolicyKey::public_world(src("notes"));
+    priv_pol.is_private = true;
+    priv_req.policy_key = Some(priv_pol);
+    local.put_page(priv_req).unwrap();
+
+    let alice = Principal::parse_strict("member:alice-example").unwrap();
+    let mut mem_req = PutPageRequest::new(
+        src("notes"),
+        slug("alice-doc"),
+        "Alice Doc",
+        "# Alice\n\nMember confidential gamma.",
+    );
+    let mut mem_pol = PolicyKey::public_world(src("notes"));
+    mem_pol.page_readers = PageReaders::AllowList(vec![alice.clone()]);
+    mem_req.policy_key = Some(mem_pol);
+    local.put_page(mem_req).unwrap();
+
+    assert_eq!(local.list_pages(None, None, false, 100).unwrap().len(), 3);
+
+    let anon = brain.remote_anonymous();
+    assert_eq!(anon.list_pages(None, None, false, 100).unwrap().len(), 1);
+    assert_eq!(
+        anon.get_page(&src("notes"), &slug("private-doc"))
+            .unwrap_err()
+            .code(),
+        "not_found"
+    );
+    assert_eq!(
+        anon.get_page(&src("notes"), &slug("alice-doc"))
+            .unwrap_err()
+            .code(),
+        "not_found"
+    );
+    assert_eq!(
+        anon.search(&SearchRequest::new("compensation beta", 10))
+            .unwrap()
+            .hits
+            .len(),
+        0
+    );
+
+    let alice_remote = brain
+        .remote_from_wire(WireCallerAccess {
+            identity: vec![alice],
+            ..WireCallerAccess::default()
+        })
+        .unwrap();
+    assert_eq!(
+        alice_remote
+            .list_pages(None, None, false, 100)
+            .unwrap()
+            .len(),
+        2
+    );
+    assert!(
+        alice_remote
+            .get_page(&src("notes"), &slug("alice-doc"))
+            .is_ok()
+    );
+    assert_eq!(
+        alice_remote
+            .get_page(&src("notes"), &slug("private-doc"))
+            .unwrap_err()
+            .code(),
+        "not_found"
+    );
+
+    // Remote purge is refused with permission_denied
+    let rerr = alice_remote
+        .delete_page(
+            &src("notes"),
+            &slug("public-doc"),
+            DeleteMode::Purge {
+                confirm_purge: true,
+            },
+            None,
+        )
+        .unwrap_err();
+    assert_eq!(rerr.code(), "permission_denied");
+
+    // Local purge without confirm_purge fails with exit 3 confirmation_required and does NOT delete
+    let cerr = local
+        .delete_page(
+            &src("notes"),
+            &slug("public-doc"),
+            DeleteMode::Purge {
+                confirm_purge: false,
+            },
+            None,
+        )
+        .unwrap_err();
+    assert_eq!(cerr.code(), "confirmation_required");
+    assert_eq!(cerr.exit_code(), 3);
+    assert_eq!(cerr.reason(), Some("purge_confirmation_required"));
+    assert_eq!(cerr.fix().next, "ask_user");
+    assert!(local.get_page(&src("notes"), &slug("public-doc")).is_ok());
+
+    // Local purge with confirm_purge succeeds
+    let del = local
+        .delete_page(
+            &src("notes"),
+            &slug("public-doc"),
+            DeleteMode::Purge {
+                confirm_purge: true,
+            },
+            None,
+        )
+        .unwrap();
+    assert!(del.purged);
+    assert_eq!(
+        local
+            .get_page(&src("notes"), &slug("public-doc"))
+            .unwrap_err()
+            .code(),
+        "not_found"
+    );
+}
+
+#[test]
+fn crud_slice_links_timeline_w32_and_alias_w186() {
+    let dir = tempdir().unwrap();
+    let brain = Brain::open(dir.path(), OpenOptions::default()).unwrap();
+    let local = brain.local();
+    let ts = TimestampUs::new(1_700_000_000 * 1_000_000).unwrap();
+
+    let mut p1 = PutPageRequest::new(
+        src("notes"),
+        slug("alpha-note"),
+        "Alpha Note",
+        "# Alpha\nLine two\nLine three\n\n## Details\nLinks to [[beta-note]].",
+    );
+    p1.updated_at_us = Some(ts);
+    p1.aliases = vec!["Caf\u{00e9} Alpha".into()];
+    local.put_page(p1).unwrap();
+
+    let mut p2 = PutPageRequest::new(
+        src("notes"),
+        slug("beta-note"),
+        "Beta Note",
+        "# Beta\nSecond page at identical timestamp.",
+    );
+    p2.updated_at_us = Some(ts);
+    p2.aliases = vec!["Cafe\u{0301} Alpha".into()]; // NFD collides with NFC Café Alpha (W186)
+    local.put_page(p2).unwrap();
+
+    // W32 equal timestamp deterministic byte tie-break (alpha-note < beta-note)
+    let tl_eq = local.timeline(Some(&src("notes")), None, 10).unwrap();
+    assert_eq!(tl_eq.len(), 2);
+    assert_eq!(tl_eq[0].slug.as_str(), "alpha-note");
+    assert_eq!(tl_eq[1].slug.as_str(), "beta-note");
+
+    // Edit page unique & non-unique
+    local
+        .edit_page(
+            &src("notes"),
+            &slug("alpha-note"),
+            Some("Line two"),
+            "Line TWO edited",
+            None,
+        )
+        .unwrap();
+    let slice = local
+        .get_page_slice(&src("notes"), "alpha-note#line=2-3", None, None)
+        .unwrap();
+    assert_eq!(slice.content, "Line TWO edited\nLine three");
+    assert!(slice.truncated);
+    let sec_slice = local
+        .get_page_slice(&src("notes"), "alpha-note", None, Some(1))
+        .unwrap();
+    assert!(sec_slice.content.contains("## Details"));
+
+    // Links & backlinks + explicit add_link / remove_link
+    assert_eq!(
+        local
+            .links_from(&src("notes"), &slug("alpha-note"))
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(
+        local
+            .backlinks_to(&src("notes"), &slug("beta-note"))
+            .unwrap()
+            .len(),
+        1
+    );
+    local
+        .add_link(
+            &src("notes"),
+            &slug("beta-note"),
+            None,
+            &slug("alpha-note"),
+            "references",
+            None,
+        )
+        .unwrap();
+    assert_eq!(
+        local
+            .backlinks_to(&src("notes"), &slug("alpha-note"))
+            .unwrap()
+            .len(),
+        1
+    );
+    local
+        .remove_link(
+            &src("notes"),
+            &slug("beta-note"),
+            None,
+            &slug("alpha-note"),
+            "references",
+            None,
+        )
+        .unwrap();
+    assert_eq!(
+        local
+            .backlinks_to(&src("notes"), &slug("alpha-note"))
+            .unwrap()
+            .len(),
+        0
+    );
+
+    // After beta-note mutation at a newer timestamp, timeline returns newest first
+    let tl = local.timeline(Some(&src("notes")), None, 10).unwrap();
+    assert_eq!(tl.len(), 2);
+    assert_eq!(tl[0].slug.as_str(), "beta-note");
+
+    // W186 Unicode alias normalization & explicit collision flagging
+    let res = local.resolve_alias("  CAFE\u{0301}  alpha ").unwrap();
+    assert!(res.collision);
+    assert_eq!(res.matches.len(), 2);
+
+    // Find pages (glob & exact)
+    let found = local.find_pages("alpha-*", None, None, 10).unwrap();
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].slug.as_str(), "alpha-note");
+}
+
+#[test]
+fn remember_forget_and_fact_withdrawn_roundtrip() {
+    let dir = tempdir().unwrap();
+    let brain = Brain::open(dir.path(), OpenOptions::default()).unwrap();
+    let local = brain.local();
+
+    let r1 = local
+        .remember(
+            (&src("people"), &slug("alice-example")),
+            "Alice prefers Rust over Python for storage engines",
+            "preference",
+            "user_said",
+            "cli-test",
+            None,
+        )
+        .unwrap();
+    assert!(!r1.already_present);
+
+    // Idempotent duplicate remember
+    let r2 = local
+        .remember(
+            (&src("people"), &slug("alice-example")),
+            "Alice prefers Rust over Python for storage engines",
+            "preference",
+            "user_said",
+            "cli-test",
+            None,
+        )
+        .unwrap();
+    assert!(r2.already_present);
+
+    let doc = local
+        .get_page(&src("people"), &slug("alice-example"))
+        .unwrap();
+    let parsed = parse_facts_fence(&doc.body, &slug("alice-example"));
+    assert_eq!(parsed.len(), 1);
+    assert!(parsed[0].active);
+
+    // Forget withdraws the claim and never promises physical erasure
+    let fg = local
+        .forget(
+            &src("people"),
+            &slug("alice-example"),
+            "prefers Rust over Python",
+            "outdated",
+            None,
+        )
+        .unwrap();
+    assert_eq!(fg.withdrawn_count, 1);
+    assert!(fg.erasure_note.contains("not physically erased"));
+
+    // Re-remembering exact withdrawn claim is refused with fact_withdrawn
+    let err = local
+        .remember(
+            (&src("people"), &slug("alice-example")),
+            "Alice prefers Rust over Python for storage engines",
+            "preference",
+            "user_said",
+            "cli-test",
+            None,
+        )
+        .unwrap_err();
+    assert_eq!(err.code(), "fact_withdrawn");
+}
+
+#[test]
+fn idempotency_import_export_compact_doctor_and_concurrent_ro() {
+    let dir = tempdir().unwrap();
+    let src_dir = tempdir().unwrap();
+    let exp_dir = tempdir().unwrap();
+    fs::write(
+        src_dir.path().join("guide.md"),
+        "# Guide\n\nRust embedded BM25 guide.",
+    )
+    .unwrap();
+
+    let brain = Brain::open(dir.path(), OpenOptions::default().with_auto_compact(1, 1)).unwrap();
+    let local = brain.local();
+
+    let rid = RequestId::new("req-idem-001").unwrap();
+    let mut put = PutPageRequest::new(
+        src("notes"),
+        slug("idem-doc"),
+        "Idem Doc",
+        "# Idem\nBody text.",
+    );
+    put.request_id = Some(rid.clone());
+    let first = local.put_page(put.clone()).unwrap();
+    assert!(!first.idempotent_replay);
+    assert!(first.auto_compacted);
+
+    let second = local.put_page(put).unwrap();
+    assert!(second.idempotent_replay);
+    assert_eq!(second.epoch, first.epoch);
+
+    let wr = local.write_request(rid.as_str()).unwrap();
+    assert_eq!(wr.status, "committed");
+    assert_eq!(wr.epoch, Some(first.epoch));
+    assert!(wr.payload_sha256.is_some());
+    assert_eq!(
+        local.write_request("req-missing").unwrap().status,
+        "not_found"
+    );
+
+    let ing = brain
+        .import_dir(
+            src_dir.path(),
+            &IngestOptions::new(src("docs"), SafeText::new("run-1").unwrap()),
+        )
+        .unwrap();
+    assert_eq!(ing.extracted_docs, 1);
+
+    let exp = brain.export_dir(exp_dir.path(), None).unwrap();
+    assert_eq!(exp.pages_exported, 2);
+    assert!(exp_dir.path().join("notes/idem-doc.md").is_file());
+
+    let c = brain.compact().unwrap();
+    assert!(c.latest_epoch >= first.epoch);
+
+    let vi = brain.verify_integrity().unwrap();
+    assert!(vi.page_count >= 2);
+
+    let doc_rep = brain.doctor().unwrap();
+    assert!(doc_rep.ok);
+    assert!(doc_rep.durable);
+    assert_eq!(
+        doc_rep.abi.schema_fingerprint_fnv1a,
+        EXPECTED_SCHEMA_FINGERPRINT_FNV1A
+    );
+
+    // Concurrent Send+Sync readers + separate ReadOnly Brain handle
+    let b_clone = brain.clone();
+    let ro = Brain::open(dir.path(), OpenOptions::read_only()).unwrap();
+    let t = std::thread::spawn(move || {
+        let hits = b_clone
+            .remote_anonymous()
+            .search(&SearchRequest::new("embedded BM25", 5))
+            .unwrap();
+        assert_ne!(hits.hits.len(), 0);
+    });
+    let ro_hits = ro
+        .local()
+        .search(&SearchRequest::new("embedded BM25", 5))
+        .unwrap();
+    assert_ne!(ro_hits.hits.len(), 0);
+    t.join().unwrap();
+}
+
+#[test]
+fn remote_envelope_scrubs_paths_and_poison_never_exits() {
+    let poison_err = Error::poisoned(
+        "corr-99",
+        Some("/home/alice/.gbrain-next/poison-99.json".into()),
+        "fsync failed on /home/alice/.gbrain-next/store.redb (poison-99.json)",
+    );
+    assert_eq!(poison_err.code(), "rust_next_kernel_poisoned");
+    assert_eq!(poison_err.exit_code(), 1);
+    assert!(poison_err.trace_path().is_some());
+
+    let local_env = poison_err.to_envelope(false);
+    assert!(local_env.trace_path.is_some());
+    assert!(local_env.context.is_some());
+
+    let remote_env = poison_err.to_envelope(true);
+    assert!(remote_env.trace_path.is_none());
+    assert!(remote_env.context.is_none());
+    assert!(remote_env.fix.command.is_none());
+    assert!(!remote_env.message.contains("/home/alice"));
+    assert!(!remote_env.message.contains("poison-99.json"));
+    assert_eq!(remote_env.correlation_id.as_deref(), Some("corr-99"));
+}
+
+#[test]
+fn frontmatter_acl_preserved_and_remote_cannot_overwrite_hidden_pages() {
+    let dir = tempdir().unwrap();
+    let brain = Brain::open(dir.path(), OpenOptions::default()).unwrap();
+    let local = brain.local();
+
+    // Frontmatter is_private: true must be preserved (not overwritten by public default)
+    local
+        .put_page(PutPageRequest::new(
+            src("notes"),
+            slug("fm-secret"),
+            "FM Secret",
+            "---\nprivate: true\n---\n# Secret\n\nConfidential fm_secret_tok99.",
+        ))
+        .unwrap();
+
+    let anon = brain.remote_anonymous();
+    assert_eq!(
+        anon.get_page(&src("notes"), &slug("fm-secret"))
+            .unwrap_err()
+            .code(),
+        "not_found"
+    );
+    assert_eq!(
+        anon.search(&SearchRequest::new("fm_secret_tok99", 5))
+            .unwrap()
+            .hits
+            .len(),
+        0
+    );
+
+    // Remote caller attempting to overwrite hidden slug gets permission_denied and leaves body intact
+    let err = anon
+        .put_page(PutPageRequest::new(
+            src("notes"),
+            slug("fm-secret"),
+            "Hijacked",
+            "# Hijacked\n\nPublic overwrite attempt.",
+        ))
+        .unwrap_err();
+    assert_eq!(err.code(), "permission_denied");
+    assert!(
+        local
+            .get_page(&src("notes"), &slug("fm-secret"))
+            .unwrap()
+            .body
+            .contains("fm_secret_tok99")
+    );
+
+    // Remote caller attempting remember on hidden slug is also refused
+    let rerr = anon
+        .remember(
+            (&src("notes"), &slug("fm-secret")),
+            "Injected claim",
+            "fact",
+            "user_said",
+            "mcp",
+            None,
+        )
+        .unwrap_err();
+    assert_eq!(rerr.code(), "permission_denied");
+
+    // Remote caller attempting to supply policy_key or member_owner_id is refused
+    let mut bad = PutPageRequest::new(src("notes"), slug("pub-try"), "Pub", "# Pub");
+    bad.member_owner_id = Some("member:mallory".into());
+    assert_eq!(anon.put_page(bad).unwrap_err().code(), "permission_denied");
+}
+
+#[test]
+fn idempotency_conflict_and_caller_isolation() {
+    let dir = tempdir().unwrap();
+    let brain = Brain::open(dir.path(), OpenOptions::default()).unwrap();
+    let local = brain.local();
+    let rid = RequestId::new("shared-req-1").unwrap();
+
+    let mut req1 = PutPageRequest::new(src("notes"), slug("idem-a"), "A", "# A\nFirst body.");
+    req1.request_id = Some(rid.clone());
+    let first = local.put_page(req1.clone()).unwrap();
+    assert!(!first.idempotent_replay);
+
+    // Exact replay returns original page_id and epoch
+    let rep = local.put_page(req1).unwrap();
+    assert!(rep.idempotent_replay);
+    assert_eq!(rep.page_id, first.page_id);
+    assert_eq!(rep.epoch, first.epoch);
+
+    // Conflicting payload with same request_id MUST return invalid_params (conflict), never fake replay
+    let mut conflict_req =
+        PutPageRequest::new(src("notes"), slug("idem-a"), "A", "# A\nDifferent body.");
+    conflict_req.request_id = Some(rid.clone());
+    let cerr = local.put_page(conflict_req).unwrap_err();
+    assert_eq!(cerr.code(), "invalid_params");
+    assert_eq!(cerr.reason(), Some("conflict"));
+
+    // Local cannot use reserved rmt: prefix
+    let mut bad_pfx = PutPageRequest::new(src("notes"), slug("idem-b"), "B", "# B");
+    bad_pfx.request_id = Some(RequestId::new("rmt:forged").unwrap());
+    assert_eq!(
+        local.put_page(bad_pfx).unwrap_err().code(),
+        "invalid_params"
+    );
+
+    // Caller isolation: remote Alice's request_id is invisible to remote Bob and omits payload_sha256
+    let alice = brain
+        .remote_from_wire(WireCallerAccess {
+            identity: vec![Principal::parse_strict("member:alice-example").unwrap()],
+            ..WireCallerAccess::default()
+        })
+        .unwrap();
+    let bob = brain
+        .remote_from_wire(WireCallerAccess {
+            identity: vec![Principal::parse_strict("member:bob-example").unwrap()],
+            ..WireCallerAccess::default()
+        })
+        .unwrap();
+    let mut areq = PutPageRequest::new(src("notes"), slug("alice-pub"), "Alice", "# Alice");
+    areq.request_id = Some(RequestId::new("caller-req-1").unwrap());
+    alice.put_page(areq).unwrap();
+
+    let awr = alice.write_request("caller-req-1").unwrap();
+    assert_eq!(awr.status, "committed");
+    assert!(awr.payload_sha256.is_none());
+    assert_eq!(
+        bob.write_request("caller-req-1").unwrap().status,
+        "not_found"
+    );
+}
+
+#[test]
+fn concurrent_rmw_and_commit_batch_watermarks() {
+    use gbrain_next_domain::{ChunkId, PageId};
+    use gbrain_next_storage::{ChunkWriteInput, PageWriteInput, SectionSpan, WriteBatch, WriteOp};
+
+    let dir = tempdir().unwrap();
+    let brain = Brain::open(dir.path(), OpenOptions::default()).unwrap();
+    let local = brain.local();
+    local
+        .put_page(PutPageRequest::new(
+            src("notes"),
+            slug("hub"),
+            "Hub",
+            "# Hub\n\nCentral page.",
+        ))
+        .unwrap();
+
+    // 4 concurrent threads adding distinct aliases and links must not lose updates
+    let mut handles = Vec::new();
+    for i in 0..4 {
+        let b = brain.clone();
+        handles.push(std::thread::spawn(move || {
+            let l = b.local();
+            l.add_alias(&src("notes"), &slug("hub"), &format!("Hub Alias {i}"), None)
+                .unwrap();
+            l.add_link(
+                &src("notes"),
+                &slug("hub"),
+                None,
+                &slug(&format!("target-{i}")),
+                "references",
+                None,
+            )
+            .unwrap();
+        }));
+    }
+    for h in handles {
+        h.join().unwrap();
+    }
+    let doc = local.get_page(&src("notes"), &slug("hub")).unwrap();
+    assert_eq!(doc.aliases.len(), 4);
+    assert_eq!(doc.links.len(), 4);
+
+    // commit_batch with high page_id/chunk_id must advance watermarks so next put_page never collides
+    let body = "# High\n\nHigh id page.".to_owned();
+    let up = PageWriteInput {
+        page_id: PageId::new(500).unwrap(),
+        source_id: src("notes"),
+        slug: slug("high-id"),
+        title: SafeText::new("High").unwrap(),
+        member_owner_id: None,
+        page_type: SafeText::new("note").unwrap(),
+        policy: PolicyKey::public_world(src("notes")),
+        effective_date_us: TimestampUs::new(1_700_000_000 * 1_000_000).unwrap(),
+        sections: vec![SectionSpan {
+            section_id: 0,
+            byte_start: 0,
+            byte_end: body.len() as u32,
+        }],
+        chunks: vec![ChunkWriteInput {
+            chunk_id: ChunkId::new(900).unwrap(),
+            section_id: 0,
+            byte_start: 0,
+            byte_end: body.len() as u32,
+            doc_len: 4,
+        }],
+        body,
+        links: Vec::new(),
+        aliases: Vec::new(),
+    };
+    local
+        .commit_batch(&WriteBatch {
+            request_id: RequestId::new("raw-high-1").unwrap(),
+            ops: vec![WriteOp::UpsertPage(Box::new(up))],
+        })
+        .unwrap();
+
+    let next_put = local
+        .put_page(PutPageRequest::new(
+            src("notes"),
+            slug("after-batch"),
+            "After",
+            "# After\n\nNo id collision.",
+        ))
+        .unwrap();
+    assert!(next_put.page_id.get() > 500);
+}
+
+#[test]
+fn edit_drops_removed_wikilinks_and_remove_link_mentions_unlinks_body() {
+    let dir = tempdir().unwrap();
+    let brain = Brain::open(dir.path(), OpenOptions::default()).unwrap();
+    let local = brain.local();
+    local
+        .put_page(PutPageRequest::new(
+            src("notes"),
+            slug("src-doc"),
+            "Src",
+            "# Src\n\nMentions [[beta-doc]] and [[gamma-doc]].",
+        ))
+        .unwrap();
+    local
+        .add_link(
+            &src("notes"),
+            &slug("src-doc"),
+            None,
+            &slug("explicit-doc"),
+            "references",
+            None,
+        )
+        .unwrap();
+    assert_eq!(
+        local
+            .links_from(&src("notes"), &slug("src-doc"))
+            .unwrap()
+            .len(),
+        3
+    );
+
+    // Editing body to remove [[gamma-doc]] must drop gamma-doc link while keeping explicit-doc
+    local
+        .edit_page(
+            &src("notes"),
+            &slug("src-doc"),
+            Some("and [[gamma-doc]]"),
+            "only",
+            None,
+        )
+        .unwrap();
+    let links = local.links_from(&src("notes"), &slug("src-doc")).unwrap();
+    assert_eq!(links.len(), 2);
+    assert!(!links.iter().any(|l| l.to_slug.as_str() == "gamma-doc"));
+    assert!(links.iter().any(|l| l.to_slug.as_str() == "explicit-doc"));
+
+    // remove_link(..., "mentions") must unlink [[beta-doc]] in body so it does not resurrect
+    local
+        .remove_link(
+            &src("notes"),
+            &slug("src-doc"),
+            None,
+            &slug("beta-doc"),
+            "mentions",
+            None,
+        )
+        .unwrap();
+    let links_after = local.links_from(&src("notes"), &slug("src-doc")).unwrap();
+    assert_eq!(links_after.len(), 1);
+    assert_eq!(links_after[0].to_slug.as_str(), "explicit-doc");
+    assert!(
+        !local
+            .get_page(&src("notes"), &slug("src-doc"))
+            .unwrap()
+            .body
+            .contains("[[beta-doc]]")
+    );
+}
+
+#[test]
+fn forget_redacts_claim_from_recall_sanitizes_cells_and_soft_delete_can_purge() {
+    let dir = tempdir().unwrap();
+    let brain = Brain::open(dir.path(), OpenOptions::default()).unwrap();
+    let local = brain.local();
+
+    local
+        .remember(
+            (&src("people"), &slug("alice-example")),
+            "Secret unicorn_tok_7731 | pipe\nnewline ~~strike~~",
+            "fact",
+            "user_said",
+            "chat | 1",
+            None,
+        )
+        .unwrap();
+    assert_ne!(
+        local
+            .search(&SearchRequest::new("unicorn_tok_7731", 5))
+            .unwrap()
+            .hits
+            .len(),
+        0
+    );
+
+    // Forget must redact claim text so BM25 recall no longer returns forgotten token
+    let fgt = local
+        .forget(
+            &src("people"),
+            &slug("alice-example"),
+            "unicorn_tok_7731",
+            "retracted",
+            None,
+        )
+        .unwrap();
+    assert_eq!(fgt.withdrawn_count, 1);
+    assert_eq!(
+        local
+            .search(&SearchRequest::new("unicorn_tok_7731", 5))
+            .unwrap()
+            .hits
+            .len(),
+        0
+    );
+    // Re-remembering same sanitized claim must still fail with fact_withdrawn
+    assert_eq!(
+        local
+            .remember(
+                (&src("people"), &slug("alice-example")),
+                "Secret unicorn_tok_7731 | pipe\nnewline ~~strike~~",
+                "fact",
+                "user_said",
+                "chat | 1",
+                None,
+            )
+            .unwrap_err()
+            .code(),
+        "fact_withdrawn"
+    );
+
+    // Soft-deleted page MUST still be purgeable with confirm_purge: true
+    local
+        .delete_page(
+            &src("people"),
+            &slug("alice-example"),
+            DeleteMode::Soft,
+            None,
+        )
+        .unwrap();
+    let purged = local
+        .delete_page(
+            &src("people"),
+            &slug("alice-example"),
+            DeleteMode::Purge {
+                confirm_purge: true,
+            },
+            None,
+        )
+        .unwrap();
+    assert!(purged.purged);
+}
+
+#[test]
+fn export_preserves_acl_dotted_slugs_strips_frontmatter_and_rejects_folder_rules() {
+    use gbrain_next_domain::QualifiedRuleId;
+
+    let dir = tempdir().unwrap();
+    let exp_dir = tempdir().unwrap();
+    let brain = Brain::open(dir.path(), OpenOptions::default()).unwrap();
+    let local = brain.local();
+
+    let mut p1 = PutPageRequest::new(
+        src("notes"),
+        slug("v1.2"),
+        "Release 1.2",
+        "---\nslug: old\n---\n# Release 1.2\n\nBody 1.2.",
+    );
+    let mut pol = PolicyKey::public_world(src("notes"));
+    pol.is_private = true;
+    pol.page_readers = PageReaders::AllowList(vec![
+        Principal::parse_strict("member:alice-example").unwrap(),
+    ]);
+    p1.policy_key = Some(pol);
+    local.put_page(p1).unwrap();
+
+    local
+        .put_page(PutPageRequest::new(
+            src("notes"),
+            slug("v1.3"),
+            "Release 1.3",
+            "# Release 1.3\n\nBody 1.3.",
+        ))
+        .unwrap();
+
+    let rep = local.export_dir(exp_dir.path(), None).unwrap();
+    assert_eq!(rep.pages_exported, 2);
+    let md12 = fs::read_to_string(exp_dir.path().join("notes/v1.2.md")).unwrap();
+    let md13 = fs::read_to_string(exp_dir.path().join("notes/v1.3.md")).unwrap();
+    assert!(md12.contains("private: true"));
+    assert!(md12.contains("member:alice-example"));
+    assert_eq!(
+        md12.matches("---\n").count(),
+        2,
+        "must not duplicate frontmatter: {md12}"
+    );
+    assert!(md13.contains("Body 1.3."));
+    // Re-importing exported Markdown into a fresh brain must preserve private: true + readable_by
+    let reimp_dir = tempdir().unwrap();
+    let reimp_brain = Brain::open(reimp_dir.path(), OpenOptions::default()).unwrap();
+    reimp_brain
+        .import_dir(
+            &exp_dir.path().join("notes"),
+            &IngestOptions::new(src("notes"), SafeText::new("reimp-1").unwrap()),
+        )
+        .unwrap();
+    assert_eq!(
+        reimp_brain
+            .remote_anonymous()
+            .get_page(&src("notes"), &slug("v1.2"))
+            .unwrap_err()
+            .code(),
+        "not_found"
+    );
+    assert!(
+        reimp_brain
+            .remote_anonymous()
+            .get_page(&src("notes"), &slug("v1.3"))
+            .is_ok()
+    );
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let mode = fs::metadata(exp_dir.path().join("notes/v1.2.md"))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0o600);
+    }
+
+    // Pages with folder_rule_ids must be refused explicitly rather than silently dropping folder ACLs
+    let mut fpage = PutPageRequest::new(src("notes"), slug("folder-acl"), "Folder", "# Folder");
+    let mut fpol = PolicyKey::public_world(src("notes"));
+    fpol.folder_rule_ids
+        .push(QualifiedRuleId::new("notes:rule-1").unwrap());
+    fpage.policy_key = Some(fpol);
+    local.put_page(fpage).unwrap();
+
+    let exp_dir2 = tempdir().unwrap();
+    let err = local.export_dir(exp_dir2.path(), None).unwrap_err();
+    assert_eq!(err.code(), "engine_capability_missing");
+    assert_eq!(err.reason(), Some("folder_acl_export"));
+    assert!(
+        !exp_dir2.path().join("notes/v1.2.md").exists(),
+        "failed export preflight must write zero partial files"
+    );
+}
+
+#[test]
+fn pass2_remote_frontmatter_acl_mutation_and_member_page_squatting_blocked() {
+    let dir = tempdir().unwrap();
+    let brain = Brain::open(dir.path(), OpenOptions::default()).unwrap();
+    let local = brain.local();
+    local
+        .put_page(PutPageRequest::new(
+            src("notes"),
+            slug("shared"),
+            "Shared",
+            "# Shared\n\nOpen doc.",
+        ))
+        .unwrap();
+
+    let bob_wire = WireCallerAccess {
+        identity: vec![Principal::parse_strict("member:bob-example").unwrap()],
+        ..WireCallerAccess::default()
+    };
+    let alice_wire = WireCallerAccess {
+        identity: vec![Principal::parse_strict("member:alice-example").unwrap()],
+        ..WireCallerAccess::default()
+    };
+    let bob = brain.remote_from_wire(bob_wire).unwrap();
+    let alice = brain.remote_from_wire(alice_wire).unwrap();
+    let anon = brain.remote_anonymous();
+
+    for hijack in [
+        "---\nreadable_by: [\"member:bob-example\"]\n---\n# Hijacked",
+        "---\nprivate: true\n---\n# Locked",
+        "---\nowner_only: true\n---\n# OwnerOnly",
+    ] {
+        let err = bob
+            .put_page(PutPageRequest::new(
+                src("notes"),
+                slug("shared"),
+                "Shared",
+                hijack,
+            ))
+            .unwrap_err();
+        assert_eq!(err.code(), "permission_denied");
+        let e2 = bob
+            .edit_page(&src("notes"), &slug("shared"), None, hijack, None)
+            .unwrap_err();
+        assert_eq!(e2.code(), "permission_denied");
+    }
+    assert!(alice.get_page(&src("notes"), &slug("shared")).is_ok());
+
+    let mem_slug = slug("memory/members/alice-example");
+    assert_eq!(
+        bob.put_page(PutPageRequest::new(
+            src("team"),
+            mem_slug.clone(),
+            "Squat",
+            "# Squat",
+        ))
+        .unwrap_err()
+        .code(),
+        "permission_denied"
+    );
+    assert_eq!(
+        anon.put_page(PutPageRequest::new(
+            src("team"),
+            mem_slug.clone(),
+            "Squat",
+            "# Squat",
+        ))
+        .unwrap_err()
+        .code(),
+        "permission_denied"
+    );
+    assert_eq!(
+        bob.remember(
+            (&src("team"), &mem_slug),
+            "Planted fact",
+            "fact",
+            "user_said",
+            "chat",
+            None,
+        )
+        .unwrap_err()
+        .code(),
+        "permission_denied"
+    );
+
+    alice
+        .put_page(PutPageRequest::new(
+            src("team"),
+            mem_slug.clone(),
+            "Alice Memory",
+            "# Alice Memory",
+        ))
+        .unwrap();
+    assert!(alice.get_page(&src("team"), &mem_slug).is_ok());
+    assert_eq!(
+        bob.get_page(&src("team"), &mem_slug).unwrap_err().code(),
+        "not_found"
+    );
+
+    let labelled = brain
+        .remote_from_wire(WireCallerAccess {
+            identity: vec![Principal::parse_strict("member:bob-example").unwrap()],
+            labelled_only: true,
+            ..WireCallerAccess::default()
+        })
+        .unwrap();
+    assert_eq!(
+        labelled
+            .put_page(PutPageRequest::new(
+                src("notes"),
+                slug("unlabelled-create"),
+                "Blocked",
+                "# Blocked",
+            ))
+            .unwrap_err()
+            .code(),
+        "permission_denied"
+    );
+}
+
+#[test]
+fn pass2_idempotency_survives_sidecar_loss_barrier_mode_and_remote_auto_ids() {
+    let dir = tempdir().unwrap();
+    {
+        let brain = Brain::open(dir.path(), OpenOptions::default()).unwrap();
+        let mut req = PutPageRequest::new(
+            src("notes"),
+            slug("idem-crash"),
+            "Crash Title",
+            "# Crash Body",
+        );
+        req.request_id = Some(RequestId::new("crash-r1").unwrap());
+        let r1 = brain.local().put_page(req).unwrap();
+        assert!(!r1.idempotent_replay);
+    }
+    let _ = fs::remove_file(dir.path().join(".gbrain-idem.jsonl"));
+
+    let brain = Brain::open(dir.path(), OpenOptions::default()).unwrap();
+    let mut same = PutPageRequest::new(
+        src("notes"),
+        slug("idem-crash"),
+        "Crash Title",
+        "# Crash Body",
+    );
+    same.request_id = Some(RequestId::new("crash-r1").unwrap());
+    let r2 = brain.local().put_page(same).unwrap();
+    assert!(r2.idempotent_replay);
+
+    let mut diff = PutPageRequest::new(
+        src("notes"),
+        slug("idem-crash"),
+        "Different Title",
+        "# Different Body",
+    );
+    diff.request_id = Some(RequestId::new("crash-r1").unwrap());
+    assert_eq!(
+        brain.local().put_page(diff).unwrap_err().code(),
+        "invalid_params"
+    );
+
+    let rmt = brain.remote_anonymous();
+    let r_put = rmt
+        .put_page(PutPageRequest::new(
+            src("notes"),
+            slug("rmt-auto"),
+            "Auto",
+            "# Auto",
+        ))
+        .unwrap();
+    assert_eq!(
+        rmt.write_request(&r_put.request_id).unwrap().status,
+        "committed"
+    );
+    assert_eq!(
+        brain
+            .local()
+            .write_request(&r_put.request_id)
+            .unwrap()
+            .status,
+        "not_found"
+    );
+    let r_del = rmt
+        .delete_page(&src("notes"), &slug("rmt-auto"), DeleteMode::Soft, None)
+        .unwrap();
+    assert_eq!(
+        rmt.write_request(&r_del.request_id).unwrap().status,
+        "committed"
+    );
+
+    let bdir = tempdir().unwrap();
+    let barrier_store = Brain::open(
+        bdir.path(),
+        OpenOptions::default().with_durability(gbrain_next_storage::DurabilityMode::Barrier),
+    )
+    .unwrap();
+    let mut breq = PutPageRequest::new(src("notes"), slug("b1"), "B1", "# B1");
+    breq.request_id = Some(RequestId::new("bar-1").unwrap());
+    let br1 = barrier_store.local().put_page(breq.clone()).unwrap();
+    let br2 = barrier_store.local().put_page(breq).unwrap();
+    assert!(!br1.durable);
+    assert!(br2.idempotent_replay);
+}
+
+#[test]
+fn pass2_export_preflight_rejects_non_member_slug_member_owner_id() {
+    let dir = tempdir().unwrap();
+    let brain = Brain::open(dir.path(), OpenOptions::default()).unwrap();
+    let local = brain.local();
+    local
+        .put_page(PutPageRequest::new(
+            src("notes"),
+            slug("aaa-public"),
+            "Public",
+            "# Public",
+        ))
+        .unwrap();
+    let mut owned = PutPageRequest::new(
+        src("notes"),
+        slug("zzz-owned"),
+        "Owned",
+        "# Owned outside memory/members",
+    );
+    owned.member_owner_id = Some("alice-example".into());
+    local.put_page(owned).unwrap();
+
+    let dest = tempdir().unwrap();
+    let err = local.export_dir(dest.path(), None).unwrap_err();
+    assert_eq!(err.code(), "engine_capability_missing");
+    assert_eq!(err.reason(), Some("member_owner_acl_export"));
+    assert!(!dest.path().join("notes/aaa-public.md").exists());
+}
+
+#[test]
+fn pass2_remove_link_wiki_link_code_fences_and_put_preserves_explicit_and_hidden_links() {
+    let dir = tempdir().unwrap();
+    let brain = Brain::open(dir.path(), OpenOptions::default()).unwrap();
+    let local = brain.local();
+    local
+        .put_page(PutPageRequest::new(
+            src("notes"),
+            slug("beta-doc"),
+            "Beta",
+            "# Beta",
+        ))
+        .unwrap();
+    local
+        .put_page(PutPageRequest::new(
+            src("notes"),
+            slug("gamma-doc"),
+            "Gamma",
+            "# Gamma",
+        ))
+        .unwrap();
+    let mut secret_req =
+        PutPageRequest::new(src("notes"), slug("secret-target"), "Secret", "# Secret");
+    let mut spol = PolicyKey::public_world(src("notes"));
+    spol.is_private = true;
+    secret_req.policy_key = Some(spol);
+    local.put_page(secret_req).unwrap();
+
+    let body = "See [[Beta Doc]], [[gamma-doc.md]], and `[[beta-doc]]`.\n```\n[[Beta Doc]]\n```\n";
+    local
+        .put_page(PutPageRequest::new(src("notes"), slug("hub"), "Hub", body))
+        .unwrap();
+    let ls = local.links_from(&src("notes"), &slug("hub")).unwrap();
+    assert!(
+        ls.iter()
+            .any(|l| l.to_slug.as_str() == "beta-doc" && l.link_type.as_str() == "wiki_link")
+    );
+
+    local
+        .remove_link(
+            &src("notes"),
+            &slug("hub"),
+            None,
+            &slug("beta-doc"),
+            "wiki_link",
+            None,
+        )
+        .unwrap();
+    let doc = local.get_page(&src("notes"), &slug("hub")).unwrap();
+    assert!(!doc.links.iter().any(|l| l.to_slug.as_str() == "beta-doc"));
+    assert!(doc.links.iter().any(|l| l.to_slug.as_str() == "gamma-doc"));
+    assert!(doc.body.contains("`[[beta-doc]]`"));
+    assert!(doc.body.contains("```\n[[Beta Doc]]\n```"));
+
+    local
+        .add_link(
+            &src("notes"),
+            &slug("hub"),
+            None,
+            &slug("gamma-doc"),
+            "depends_on",
+            None,
+        )
+        .unwrap();
+    local
+        .add_link(
+            &src("notes"),
+            &slug("hub"),
+            None,
+            &slug("secret-target"),
+            "references",
+            None,
+        )
+        .unwrap();
+    brain
+        .remote_anonymous()
+        .put_page(PutPageRequest::new(
+            src("notes"),
+            slug("hub"),
+            "Hub",
+            "# Hub updated remotely",
+        ))
+        .unwrap();
+    let after = local.links_from(&src("notes"), &slug("hub")).unwrap();
+    assert!(
+        after
+            .iter()
+            .any(|l| l.to_slug.as_str() == "gamma-doc" && l.link_type.as_str() == "depends_on")
+    );
+    assert!(
+        after
+            .iter()
+            .any(|l| l.to_slug.as_str() == "secret-target" && l.link_type.as_str() == "references")
+    );
+}
+
+#[test]
+fn pass2_soft_deleted_local_remember_gbra575_fact_gate_and_options_zero_cap() {
+    let dir = tempdir().unwrap();
+    let brain = Brain::open(dir.path(), OpenOptions::default()).unwrap();
+    let local = brain.local();
+    local
+        .remember(
+            (&src("people"), &slug("alice-example")),
+            "Alice leads platform engineering",
+            "fact",
+            "user_said",
+            "meeting",
+            None,
+        )
+        .unwrap();
+    local
+        .delete_page(
+            &src("people"),
+            &slug("alice-example"),
+            DeleteMode::Soft,
+            None,
+        )
+        .unwrap();
+    local
+        .remember(
+            (&src("people"), &slug("alice-example")),
+            "Alice prefers Rust",
+            "preference",
+            "user_said",
+            "chat",
+            None,
+        )
+        .unwrap();
+    let doc = local
+        .get_page(&src("people"), &slug("alice-example"))
+        .unwrap();
+    assert!(doc.body.contains("Alice prefers Rust"));
+
+    local
+        .put_page(PutPageRequest::new(
+            src("notes"),
+            slug("dup"),
+            "Dup",
+            "foo bar foo",
+        ))
+        .unwrap();
+    assert_eq!(
+        local
+            .edit_page(&src("notes"), &slug("dup"), Some("foo"), "baz", None)
+            .unwrap_err()
+            .code(),
+        "invalid_params"
+    );
+    assert_eq!(
+        local
+            .edit_page(&src("notes"), &slug("dup"), Some("absent"), "baz", None)
+            .unwrap_err()
+            .code(),
+        "invalid_params"
+    );
+
+    let mut priv_ent = PutPageRequest::new(
+        src("people"),
+        slug("secret-entity"),
+        "Secret Entity",
+        "# Secret Entity\n\n## Facts\n\n<!--- gbrain:facts:begin -->\n| # | Fact | Kind | Confidence | Visibility | Notability | Valid From | Valid Until | Source | Context |\n|---|---|---|---|---|---|---|---|---|---|\n| 1 | Secret likes tea | preference | high | shared | notable |  |  | chat | origin=user_said |\n<!--- gbrain:facts:end -->\n",
+    );
+    let mut ppol = PolicyKey::public_world(src("people"));
+    ppol.is_private = true;
+    priv_ent.policy_key = Some(ppol);
+    local.put_page(priv_ent).unwrap();
+
+    let read_only_priv = brain
+        .remote_from_wire(WireCallerAccess {
+            identity: vec![Principal::parse_strict("member:bob-example").unwrap()],
+            private_readable_sources: vec![src("people")],
+            ..WireCallerAccess::default()
+        })
+        .unwrap();
+    assert!(
+        read_only_priv
+            .get_page(&src("people"), &slug("secret-entity"))
+            .is_ok()
+    );
+    assert_eq!(
+        read_only_priv
+            .remember(
+                (&src("people"), &slug("secret-entity")),
+                "New fact",
+                "fact",
+                "user_said",
+                "chat",
+                None,
+            )
+            .unwrap_err()
+            .code(),
+        "not_found"
+    );
+    assert_eq!(
+        read_only_priv
+            .forget(
+                &src("people"),
+                &slug("secret-entity"),
+                "Secret likes tea",
+                "test",
+                None,
+            )
+            .unwrap_err()
+            .code(),
+        "not_found"
+    );
+
+    let with_fact_grant = brain
+        .remote_from_wire(WireCallerAccess {
+            identity: vec![Principal::parse_strict("member:bob-example").unwrap()],
+            private_readable_sources: vec![src("people")],
+            private_fact_sources: vec![src("people")],
+            ..WireCallerAccess::default()
+        })
+        .unwrap();
+    with_fact_grant
+        .remember(
+            (&src("people"), &slug("secret-entity")),
+            "Secret likes coffee",
+            "preference",
+            "user_said",
+            "chat",
+            None,
+        )
+        .unwrap();
+    let fg = with_fact_grant
+        .forget(
+            &src("people"),
+            &slug("secret-entity"),
+            "Secret likes tea",
+            "test",
+            None,
+        )
+        .unwrap();
+    assert_eq!(fg.withdrawn_count, 1);
+
+    let mdir = tempdir().unwrap();
+    {
+        let mb = Brain::open(mdir.path(), OpenOptions::default().with_auto_compact(0, 0)).unwrap();
+        mb.local()
+            .put_page(PutPageRequest::new(src("notes"), slug("m1"), "M1", "# M1"))
+            .unwrap();
+    }
+    let ro = Brain::open(
+        mdir.path(),
+        OpenOptions::read_only().with_auto_compact(0, 0),
+    )
+    .unwrap();
+    assert!(ro.local().get_page(&src("notes"), &slug("m1")).is_ok());
+}
+
+#[test]
+fn pass3_remote_delete_and_put_sidecar_miss_fail_closed_without_oracles() {
+    let dir = tempdir().unwrap();
+    let brain = Brain::open(dir.path(), OpenOptions::default()).unwrap();
+    let local = brain.local();
+    let mut priv_live = PutPageRequest::new(src("notes"), slug("priv-live"), "PL", "# Secret Live");
+    priv_live.mark_private = true;
+    local.put_page(priv_live).unwrap();
+    let mut priv_del = PutPageRequest::new(src("notes"), slug("priv-del"), "PD", "# Secret Del");
+    priv_del.mark_private = true;
+    local.put_page(priv_del).unwrap();
+    local
+        .delete_page(&src("notes"), &slug("priv-del"), DeleteMode::Soft, None)
+        .unwrap();
+
+    let remote = brain.remote_anonymous();
+    let mut pub_a = PutPageRequest::new(src("notes"), slug("pub-a"), "Pub A", "# Pub A");
+    pub_a.request_id = Some(RequestId::new("r1").unwrap());
+    remote.put_page(pub_a).unwrap();
+    // Intervening commit advances epoch beyond r1's committed_epoch.
+    remote
+        .put_page(PutPageRequest::new(
+            src("notes"),
+            slug("pub-b"),
+            "Pub B",
+            "# Pub B",
+        ))
+        .unwrap();
+    drop(remote);
+    drop(local);
+    drop(brain);
+
+    let _ = fs::remove_file(dir.path().join(".gbrain-idem.jsonl"));
+    let reopened = Brain::open(dir.path(), OpenOptions::default()).unwrap();
+    let rmt = reopened.remote_anonymous();
+
+    // All three delete targets must return identical fail-closed conflict (no 3-way private oracle or fabricated PageId(1)).
+    for target in ["priv-live", "priv-del", "no-such-slug"] {
+        let err = rmt
+            .delete_page(
+                &src("notes"),
+                &slug(target),
+                DeleteMode::Soft,
+                Some(RequestId::new("r1").unwrap()),
+            )
+            .unwrap_err();
+        assert_eq!(err.code(), "invalid_params");
+        assert_eq!(err.reason(), Some("conflict"));
+    }
+
+    // Conflicting put_page, edit_page, and remember after sidecar loss + intervening commit must fail closed (never replay or poison sidecar).
+    let mut diff_put = PutPageRequest::new(src("notes"), slug("pub-b"), "Diff", "# Diff");
+    diff_put.request_id = Some(RequestId::new("r1").unwrap());
+    assert_eq!(
+        rmt.put_page(diff_put).unwrap_err().reason(),
+        Some("conflict")
+    );
+    assert_eq!(
+        rmt.edit_page(
+            &src("notes"),
+            &slug("pub-a"),
+            None,
+            "# Mutated",
+            Some(RequestId::new("r1").unwrap()),
+        )
+        .unwrap_err()
+        .reason(),
+        Some("conflict")
+    );
+    assert_eq!(
+        rmt.remember(
+            (&src("notes"), &slug("pub-a")),
+            "Conflicting fact",
+            "fact",
+            "user_said",
+            "chat",
+            Some(RequestId::new("r1").unwrap()),
+        )
+        .unwrap_err()
+        .reason(),
+        Some("conflict")
+    );
+}
+
+#[test]
+fn pass3_hidden_link_receipt_oracle_dangling_wikilink_and_non_body_policy_preservation() {
+    let dir = tempdir().unwrap();
+    let brain = Brain::open(dir.path(), OpenOptions::default()).unwrap();
+    let local = brain.local();
+    let mut secret = PutPageRequest::new(src("notes"), slug("secret-deal"), "Secret", "# Secret");
+    secret.mark_private = true;
+    local.put_page(secret).unwrap();
+    let mut soft_target = PutPageRequest::new(src("notes"), slug("soft-target"), "Soft", "# Soft");
+    soft_target.mark_private = false;
+    local.put_page(soft_target).unwrap();
+    local
+        .put_page(PutPageRequest::new(
+            src("notes"),
+            slug("hub"),
+            "Hub",
+            "# Hub
+
+See [[dangling-typo]].",
+        ))
+        .unwrap();
+    local
+        .add_link(
+            &src("notes"),
+            &slug("hub"),
+            None,
+            &slug("secret-deal"),
+            "mentions",
+            None,
+        )
+        .unwrap();
+    local
+        .add_link(
+            &src("notes"),
+            &slug("hub"),
+            None,
+            &slug("soft-target"),
+            "references",
+            None,
+        )
+        .unwrap();
+    local
+        .delete_page(&src("notes"), &slug("soft-target"), DeleteMode::Soft, None)
+        .unwrap();
+
+    // Remote add_link / put_page link_count must only reflect remote-visible links (no dedup differential oracle).
+    let remote = brain.remote_anonymous();
+    let r_hit = remote
+        .add_link(
+            &src("notes"),
+            &slug("hub"),
+            None,
+            &slug("secret-deal"),
+            "mentions",
+            None,
+        )
+        .unwrap();
+    let r_miss = remote
+        .add_link(
+            &src("notes"),
+            &slug("hub"),
+            None,
+            &slug("no-such-page"),
+            "mentions",
+            None,
+        )
+        .unwrap();
+    assert_eq!(r_hit.link_count, 0);
+    assert_eq!(r_miss.link_count, 0);
+
+    // Dangling [[dangling-typo]] wiki-link must be dropped on remote put_page without accumulating phantom links.
+    let updated = remote
+        .put_page(PutPageRequest::new(
+            src("notes"),
+            slug("hub"),
+            "Hub",
+            "# Hub clean body",
+        ))
+        .unwrap();
+    assert_eq!(updated.link_count, 0);
+    let local_links = local.get_page(&src("notes"), &slug("hub")).unwrap().links;
+    assert!(
+        !local_links
+            .iter()
+            .any(|l| l.to_slug.as_str() == "dangling-typo"),
+        "dangling wiki-link must not accumulate"
+    );
+    // Hidden private link and explicit link to soft-deleted page must both survive non-body update_doc_locked.
+    local
+        .add_alias(&src("notes"), &slug("hub"), "Hub Alias", None)
+        .unwrap();
+    assert!(
+        local
+            .get_page(&src("notes"), &slug("hub"))
+            .unwrap()
+            .links
+            .iter()
+            .any(|l| l.to_slug.as_str() == "secret-deal")
+    );
+    local
+        .put_page(PutPageRequest::new(
+            src("notes"),
+            slug("soft-target"),
+            "Soft",
+            "# Restored",
+        ))
+        .unwrap();
+    assert!(
+        local
+            .get_page(&src("notes"), &slug("hub"))
+            .unwrap()
+            .links
+            .iter()
+            .any(|l| l.to_slug.as_str() == "soft-target" && l.link_type.as_str() == "references")
+    );
+
+    // Non-body mutations (add_alias, add_link, remember, forget) must preserve authoritative policy on ignore_body_frontmatter pages.
+    let mut json_pub = PutPageRequest::new(
+        src("notes"),
+        slug("public-hr"),
+        "Public HR",
+        "---\nprivate: true\n---\n# Public HR",
+    );
+    json_pub.ignore_body_frontmatter = true;
+    local.put_page(json_pub).unwrap();
+    local
+        .add_alias(&src("notes"), &slug("public-hr"), "HR Pub", None)
+        .unwrap();
+    remote
+        .add_link(
+            &src("notes"),
+            &slug("public-hr"),
+            None,
+            &slug("hub"),
+            "related",
+            None,
+        )
+        .unwrap();
+    remote
+        .remember(
+            (&src("notes"), &slug("public-hr")),
+            "Public policy active",
+            "fact",
+            "user_said",
+            "chat",
+            None,
+        )
+        .unwrap();
+    assert!(
+        !local
+            .page_policy(&src("notes"), &slug("public-hr"))
+            .unwrap()
+            .is_private
+    );
+}
+
+#[test]
+fn pass3_remember_no_oracle_group_member_self_page_and_import_folder_rulebook() {
+    let dir = tempdir().unwrap();
+    let brain = Brain::open(dir.path(), OpenOptions::default()).unwrap();
+    let local = brain.local();
+    let mut priv_exec = PutPageRequest::new(
+        src("people"),
+        slug("secret-exec"),
+        "Secret Exec",
+        "# Secret Exec",
+    );
+    priv_exec.mark_private = true;
+    local.put_page(priv_exec).unwrap();
+
+    // labelled_only remote caller must get identical fail-closed not_found on private vs absent page (zero 2-way oracle).
+    let labelled_alice = brain
+        .remote_from_wire(WireCallerAccess {
+            identity: vec![
+                Principal::parse_strict("member:alice-example").unwrap(),
+                Principal::parse_strict("group:eng").unwrap(),
+            ],
+            labelled_only: true,
+            ..WireCallerAccess::default()
+        })
+        .unwrap();
+    let e_hidden = labelled_alice
+        .remember(
+            (&src("people"), &slug("secret-exec")),
+            "Probe",
+            "fact",
+            "user_said",
+            "chat",
+            None,
+        )
+        .unwrap_err();
+    let e_absent = labelled_alice
+        .remember(
+            (&src("people"), &slug("no-such-exec")),
+            "Probe",
+            "fact",
+            "user_said",
+            "chat",
+            None,
+        )
+        .unwrap_err();
+    assert_eq!(e_hidden.code(), "not_found");
+    assert_eq!(e_absent.code(), "not_found");
+
+    // Group-affiliated single member ([member:alice-example, group:eng]) can create own memory/members/<id> via remember AND put_page.
+    let mem_rem = slug("memory/members/alice-example");
+    let mem_put = slug("memory/members/alice-example/notes");
+    labelled_alice
+        .remember(
+            (&src("team"), &mem_rem),
+            "Alice prefers dark mode",
+            "preference",
+            "user_said",
+            "chat",
+            None,
+        )
+        .unwrap();
+    labelled_alice
+        .put_page(PutPageRequest::new(
+            src("team"),
+            mem_put.clone(),
+            "Alice Notes",
+            "# Alice Notes",
+        ))
+        .unwrap();
+    assert!(labelled_alice.get_page(&src("team"), &mem_rem).is_ok());
+    assert!(labelled_alice.get_page(&src("team"), &mem_put).is_ok());
+    assert_eq!(
+        brain
+            .remote_anonymous()
+            .get_page(&src("team"), &mem_rem)
+            .unwrap_err()
+            .code(),
+        "not_found"
+    );
+
+    // Brain::import_dir must refuse directories containing .gbrain/access* folder rulebooks before committing any pages.
+    let md_dir = tempdir().unwrap();
+    fs::create_dir_all(md_dir.path().join("restricted/.gbrain")).unwrap();
+    fs::write(
+        md_dir.path().join("restricted/.gbrain/access.yml"),
+        "default: deny\n",
+    )
+    .unwrap();
+    fs::write(
+        md_dir.path().join("restricted/secret.md"),
+        "# Restricted Secret\n",
+    )
+    .unwrap();
+    let before = local.list_pages(None, None, false, 100).unwrap().len();
+    let err = brain
+        .import_dir(
+            md_dir.path(),
+            &IngestOptions::new(src("notes"), SafeText::new("run-import-guard").unwrap()),
+        )
+        .unwrap_err();
+    assert_eq!(err.code(), "engine_capability_missing");
+    assert_eq!(err.reason(), Some("folder_acl_migration"));
+    assert_eq!(
+        local.list_pages(None, None, false, 100).unwrap().len(),
+        before
+    );
+}
+
+#[test]
+fn pass3_atomic_export_poison_doctor_async_rebuild_and_negative_guards() {
+    use std::sync::Arc;
+
+    // 1. Atomic export_dir snapshot: concurrent upgrade from public -> private never pairs public frontmatter with # Secret body.
+    let dir = tempdir().unwrap();
+    let brain = Arc::new(Brain::open(dir.path(), OpenOptions::default()).unwrap());
+    brain
+        .local()
+        .put_page(PutPageRequest::new(
+            src("notes"),
+            slug("doc"),
+            "Doc",
+            "# Public",
+        ))
+        .unwrap();
+    let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let bw = Arc::clone(&brain);
+    let sw = Arc::clone(&stop);
+    let writer = std::thread::spawn(move || {
+        let mut flag = true;
+        while !sw.load(std::sync::atomic::Ordering::Acquire) {
+            let mut req = PutPageRequest::new(
+                src("notes"),
+                slug("doc"),
+                "Doc",
+                if flag { "# Secret" } else { "# Public" },
+            );
+            req.mark_private = flag;
+            let _ = bw.local().put_page(req);
+            flag = !flag;
+        }
+    });
+    let ro = Brain::open(dir.path(), OpenOptions::read_only()).unwrap();
+    for i in 0..16 {
+        let out = tempdir().unwrap();
+        ro.export_dir(out.path(), None).unwrap();
+        let md = fs::read_to_string(out.path().join("notes/doc.md")).unwrap();
+        if md.contains("# Secret") {
+            assert!(
+                md.contains("private: true"),
+                "iteration {i}: confidential body exported without private: true! md={md}"
+            );
+        }
+    }
+    stop.store(true, std::sync::atomic::Ordering::Release);
+    writer.join().unwrap();
+    drop(ro);
+    drop(brain);
+
+    // 2. ReadOnly doctor detects on-disk poison.marker and unclean .dirty.marker.
+    fs::write(
+        dir.path()
+            .join(gbrain_next_storage::POISON_MARKER_FILE_NAME),
+        b"poison",
+    )
+    .unwrap();
+    let rep_p = Brain::open(dir.path(), OpenOptions::read_only())
+        .unwrap()
+        .doctor()
+        .unwrap();
+    assert!(!rep_p.ok);
+    assert!(rep_p.poisoned);
+    assert!(
+        rep_p
+            .checks
+            .iter()
+            .any(|c| c.name == "poison_state" && !c.ok)
+    );
+    let _ = fs::remove_file(
+        dir.path()
+            .join(gbrain_next_storage::POISON_MARKER_FILE_NAME),
+    );
+    fs::write(
+        dir.path().join(gbrain_next_storage::DIRTY_MARKER_FILE_NAME),
+        b"dirty",
+    )
+    .unwrap();
+    let rep_d = Brain::open(dir.path(), OpenOptions::read_only())
+        .unwrap()
+        .doctor()
+        .unwrap();
+    assert!(!rep_d.ok);
+    assert!(
+        rep_d
+            .checks
+            .iter()
+            .any(|c| c.name == "crash_marker" && !c.ok)
+    );
+    let _ = fs::remove_file(dir.path().join(gbrain_next_storage::DIRTY_MARKER_FILE_NAME));
+
+    // 3. ReturnRebuildingAndRebuildAsync genuinely hits Rebuilding when CURRENT is corrupt and recovers via async rebuild.
+    fs::write(dir.path().join("CURRENT"), b"{corrupt-manifest").unwrap();
+    let async_opts = OpenOptions {
+        corrupt_recovery: gbrain_next_index::CorruptRecoveryPolicy::ReturnRebuildingAndRebuildAsync,
+        ..OpenOptions::default()
+    };
+    let ab = Brain::open(dir.path(), async_opts).unwrap();
+    let al = ab.local();
+    let mut rebuilt = false;
+    for _ in 0..80 {
+        match al.search(&SearchRequest::new("Doc", 5)) {
+            Ok(resp) if resp.hits.iter().any(|h| h.slug.as_str() == "doc") => {
+                rebuilt = true;
+                break;
+            }
+            Ok(_) => std::thread::sleep(std::time::Duration::from_millis(25)),
+            Err(e) if e.code() == "rust_index_rebuilding" => {
+                std::thread::sleep(std::time::Duration::from_millis(25));
+            }
+            Err(e) => panic!("unexpected async rebuild error: {e}"),
+        }
+    }
+    assert!(rebuilt, "async rebuild did not recover search for doc");
+
+    // 4. ERROR_REGISTRY contains member_owner_acl_export and negative-path guard clauses reject invalid inputs.
+    assert!(
+        lookup_error_code("engine_capability_missing")
+            .unwrap()
+            .reasons
+            .contains(&"member_owner_acl_export")
+    );
+    for bad_spec in [
+        "doc#line=0-2",
+        "doc#line=5-2",
+        "doc#line=abc",
+        "doc#badfrag",
+    ] {
+        assert_eq!(
+            al.get_page_slice(&src("notes"), bad_spec, None, None)
+                .unwrap_err()
+                .code(),
+            "invalid_params",
+            "spec={bad_spec}"
+        );
+    }
+    assert_eq!(
+        al.get_page_slice(&src("notes"), "doc", Some((0, 1)), None)
+            .unwrap_err()
+            .code(),
+        "invalid_params"
+    );
+    assert_eq!(
+        al.put_page(PutPageRequest::new(src("notes"), slug("e"), "   ", "# x"))
+            .unwrap_err()
+            .code(),
+        "invalid_params"
+    );
+    assert_eq!(
+        al.add_link(&src("notes"), &slug("doc"), None, &slug("doc"), "  ", None)
+            .unwrap_err()
+            .code(),
+        "invalid_params"
+    );
+    assert_eq!(
+        al.find_pages("   ", None, None, 5).unwrap_err().code(),
+        "invalid_params"
+    );
+    assert_eq!(
+        al.add_alias(&src("notes"), &slug("doc"), "   ", None)
+            .unwrap_err()
+            .code(),
+        "invalid_params"
+    );
+    assert_eq!(
+        al.resolve_alias("   ").unwrap_err().code(),
+        "invalid_params"
+    );
+    assert_eq!(
+        al.remember(
+            (&src("notes"), &slug("doc")),
+            "   ",
+            "fact",
+            "user_said",
+            "chat",
+            None
+        )
+        .unwrap_err()
+        .code(),
+        "invalid_params"
+    );
+    assert_eq!(
+        al.remember(
+            (&src("notes"), &slug("doc")),
+            "Valid",
+            "bogus_kind",
+            "user_said",
+            "chat",
+            None
+        )
+        .unwrap_err()
+        .code(),
+        "invalid_params"
+    );
+    assert_eq!(
+        al.forget(&src("notes"), &slug("doc"), "   ", "reason", None)
+            .unwrap_err()
+            .code(),
+        "invalid_params"
+    );
+}
+
+#[test]
+fn pass4_zero_write_oracle_local_member_clamp_unmerged_verify_and_update_replay() {
+    use std::sync::Arc;
+
+    // 1. Zero-write private-page existence oracles eliminated in put_page & remember.
+    let dir = tempdir().unwrap();
+    let brain = Arc::new(Brain::open(dir.path(), OpenOptions::default()).unwrap());
+    let local = brain.local();
+    let mut priv_req = PutPageRequest::new(src("notes"), slug("secret"), "S", "# S");
+    priv_req.mark_private = true;
+    local.put_page(priv_req).unwrap();
+    let rmt = brain.remote_anonymous();
+    let mut committed = PutPageRequest::new(src("notes"), slug("pub"), "Pub", "# Pub");
+    committed.request_id = Some(RequestId::new("rmt-r1").unwrap());
+    rmt.put_page(committed).unwrap();
+
+    for (label, mk_req) in [
+        (
+            "fm_acl",
+            Box::new(|s: PageSlug| {
+                PutPageRequest::new(src("notes"), s, "P", "---\nprivate: true\n---\n# P")
+            }) as Box<dyn Fn(PageSlug) -> PutPageRequest>,
+        ),
+        (
+            "nul_title",
+            Box::new(|s: PageSlug| PutPageRequest::new(src("notes"), s, "Bad\0T", "# P")),
+        ),
+        (
+            "dup_rid",
+            Box::new(|s: PageSlug| {
+                let mut r = PutPageRequest::new(src("notes"), s, "P", "# P");
+                r.request_id = Some(RequestId::new("rmt-r1").unwrap());
+                r
+            }),
+        ),
+    ] {
+        let e_hit = rmt.put_page(mk_req(slug("secret"))).unwrap_err();
+        let e_miss = rmt.put_page(mk_req(slug("absent"))).unwrap_err();
+        assert_eq!(
+            e_hit.to_envelope(true).message,
+            e_miss.to_envelope(true).message,
+            "oracle mismatch for {label}"
+        );
+        assert_eq!(e_hit.code(), e_miss.code(), "code mismatch for {label}");
+    }
+    let er_hit = rmt
+        .remember(
+            (&src("notes"), &slug("secret")),
+            "Fact",
+            "fact",
+            "user_said",
+            "chat",
+            Some(RequestId::new("rmt-r1").unwrap()),
+        )
+        .unwrap_err();
+    let er_miss = rmt
+        .remember(
+            (&src("notes"), &slug("absent")),
+            "Fact",
+            "fact",
+            "user_said",
+            "chat",
+            Some(RequestId::new("rmt-r1").unwrap()),
+        )
+        .unwrap_err();
+    assert_eq!(er_hit.code(), "invalid_params");
+    assert_eq!(er_hit.reason(), Some("conflict"));
+    assert_eq!(er_miss.reason(), Some("conflict"));
+
+    // 2. Local put_page with ignore_body_frontmatter=true on memory/members/<id> still clamps readers.
+    let mut mem_req = PutPageRequest::new(
+        src("team"),
+        slug("memory/members/alice-example"),
+        "Alice",
+        "# Secret Alice",
+    );
+    mem_req.ignore_body_frontmatter = true;
+    local.put_page(mem_req).unwrap();
+    assert_eq!(
+        rmt.get_page(&src("team"), &slug("memory/members/alice-example"))
+            .unwrap_err()
+            .code(),
+        "not_found"
+    );
+    let alice = brain
+        .remote_from_wire(WireCallerAccess {
+            identity: vec![Principal::parse_strict("member:alice-example").unwrap()],
+            ..WireCallerAccess::default()
+        })
+        .unwrap();
+    assert!(
+        alice
+            .get_page(&src("team"), &slug("memory/members/alice-example"))
+            .is_ok()
+    );
+
+    // 3. update_doc_locked idempotency replay survives soft-delete and returns conflict on mismatch.
+    local
+        .put_page(PutPageRequest::new(
+            src("people"),
+            slug("ephemeral"),
+            "Eph",
+            "# Eph",
+        ))
+        .unwrap();
+    local
+        .remember(
+            (&src("people"), &slug("ephemeral")),
+            "Claim to forget",
+            "fact",
+            "user_said",
+            "chat",
+            None,
+        )
+        .unwrap();
+    let f1 = local
+        .forget(
+            &src("people"),
+            &slug("ephemeral"),
+            "Claim to forget",
+            "done",
+            Some(RequestId::new("fg-1").unwrap()),
+        )
+        .unwrap();
+    assert_eq!(f1.withdrawn_count, 1);
+    local
+        .delete_page(&src("people"), &slug("ephemeral"), DeleteMode::Soft, None)
+        .unwrap();
+    let f2 = local
+        .forget(
+            &src("people"),
+            &slug("ephemeral"),
+            "Claim to forget",
+            "done",
+            Some(RequestId::new("fg-1").unwrap()),
+        )
+        .unwrap();
+    assert_eq!(f2.withdrawn_count, 1);
+    assert_eq!(f2.epoch, f1.epoch);
+    assert_eq!(
+        local
+            .forget(
+                &src("people"),
+                &slug("ephemeral"),
+                "Different claim",
+                "done",
+                Some(RequestId::new("fg-1").unwrap()),
+            )
+            .unwrap_err()
+            .reason(),
+        Some("conflict")
+    );
+
+    // 4. Concurrent writes to unrelated pages do not livelock get_page on unmodified page.
+    let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let bw = Arc::clone(&brain);
+    let sw = Arc::clone(&stop);
+    let writer = std::thread::spawn(move || {
+        let mut n = 0_u64;
+        while !sw.load(std::sync::atomic::Ordering::Acquire) {
+            n += 1;
+            let _ = bw.local().put_page(PutPageRequest::new(
+                src("notes"),
+                slug(&format!("churn-{}", n % 4)),
+                "Churn",
+                format!("# Churn {n}"),
+            ));
+        }
+    });
+    for _ in 0..32 {
+        assert_eq!(
+            local
+                .get_page(&src("notes"), &slug("pub"))
+                .unwrap()
+                .meta
+                .title
+                .as_str(),
+            "Pub"
+        );
+    }
+    stop.store(true, std::sync::atomic::Ordering::Release);
+    writer.join().unwrap();
+
+    // 5. export_dir rejects non-empty destination directory in preflight without writing.
+    let non_empty = tempdir().unwrap();
+    fs::write(non_empty.path().join("existing.txt"), "keep").unwrap();
+    assert_eq!(
+        brain.export_dir(non_empty.path(), None).unwrap_err().code(),
+        "invalid_params"
+    );
+    assert!(!non_empty.path().join("notes").exists());
+
+    // 6. has_folder_access_rulebook detects .gbrain/access.approved too.
+    let app_dir = tempdir().unwrap();
+    fs::create_dir_all(app_dir.path().join(".gbrain")).unwrap();
+    fs::write(app_dir.path().join(".gbrain/access.approved"), "v1\n").unwrap();
+    fs::write(app_dir.path().join("note.md"), "# Note\n").unwrap();
+    assert_eq!(
+        brain
+            .import_dir(
+                app_dir.path(),
+                &IngestOptions::new(src("notes"), SafeText::new("r-app").unwrap()),
+            )
+            .unwrap_err()
+            .reason(),
+        Some("folder_acl_migration")
+    );
+
+    // 7. Same-epoch sidecar loss rejects conflicting put_page dropping mark_private/aliases without poisoning sidecar.
+    let sdir = tempdir().unwrap();
+    {
+        let sb = Brain::open(sdir.path(), OpenOptions::default()).unwrap();
+        let mut r = PutPageRequest::new(src("notes"), slug("doc"), "Doc", "# Doc");
+        r.mark_private = true;
+        r.aliases = vec!["Secret".into()];
+        r.request_id = Some(RequestId::new("same-ep-1").unwrap());
+        sb.local().put_page(r).unwrap();
+    }
+    let _ = fs::remove_file(sdir.path().join(".gbrain-idem.jsonl"));
+    let reopened = Brain::open(sdir.path(), OpenOptions::default()).unwrap();
+    let mut diff = PutPageRequest::new(src("notes"), slug("doc"), "Doc", "# Doc");
+    diff.request_id = Some(RequestId::new("same-ep-1").unwrap());
+    assert_eq!(
+        reopened.local().put_page(diff).unwrap_err().reason(),
+        Some("conflict")
+    );
+    let mut exact = PutPageRequest::new(src("notes"), slug("doc"), "Doc", "# Doc");
+    exact.mark_private = true;
+    exact.aliases = vec!["Secret".into()];
+    exact.request_id = Some(RequestId::new("same-ep-1").unwrap());
+    assert!(reopened.local().put_page(exact).unwrap().idempotent_replay);
+}
+
+#[test]
+fn pass5_zero_oracle_ro_guards_poison_enforcement_degraded_index_and_export_prefix() {
+    let dir = tempdir().unwrap();
+    let brain = Brain::open(dir.path(), OpenOptions::default()).unwrap();
+    let local = brain.local();
+    let rmt = brain.remote_anonymous();
+
+    // Seed public, hidden private, soft-deleted, linked, and shared-alias pages.
+    let mut priv_req = PutPageRequest::new(src("notes"), slug("secret"), "Secret", "# Secret");
+    priv_req.mark_private = true;
+    priv_req.aliases = vec!["shared-alias".into()];
+    local.put_page(priv_req).unwrap();
+
+    let mut pub_req = PutPageRequest::new(
+        src("notes"),
+        slug("pub"),
+        "Public",
+        "# Public
+See [[target]]",
+    );
+    pub_req.aliases = vec!["shared-alias".into()];
+    pub_req.request_id = Some(RequestId::new("p5-pub-1").unwrap());
+    local.put_page(pub_req).unwrap();
+    local
+        .put_page(PutPageRequest::new(
+            src("notes"),
+            slug("target"),
+            "Target",
+            "# Target",
+        ))
+        .unwrap();
+    local
+        .put_page(PutPageRequest::new(
+            src("notes"),
+            slug("softdel"),
+            "Gone",
+            "# Gone",
+        ))
+        .unwrap();
+    local
+        .delete_page(
+            &src("notes"),
+            &slug("softdel"),
+            DeleteMode::Soft,
+            Some(RequestId::new("p5-del-1").unwrap()),
+        )
+        .unwrap();
+    local
+        .remember(
+            (&src("notes"), &slug("pub")),
+            "Existing claim",
+            "fact",
+            "user_said",
+            "chat",
+            Some(RequestId::new("p5-rem-1").unwrap()),
+        )
+        .unwrap();
+
+    // 1. Oversized (> 256 KiB) title/page_type/alias remote put_page returns identical batch_limit_exceeded on hidden private, soft-deleted, and absent slugs (zero oracle).
+    let oversized = "x".repeat(262_145);
+    for (label, mk_req) in [
+        (
+            "oversized_title",
+            Box::new(|s: PageSlug, big: &str| {
+                PutPageRequest::new(src("notes"), s, big.to_owned(), "# B")
+            }) as Box<dyn Fn(PageSlug, &str) -> PutPageRequest>,
+        ),
+        (
+            "oversized_page_type",
+            Box::new(|s: PageSlug, big: &str| {
+                let mut r = PutPageRequest::new(src("notes"), s, "T", "# B");
+                r.page_type = big.to_owned();
+                r
+            }),
+        ),
+        (
+            "oversized_alias",
+            Box::new(|s: PageSlug, big: &str| {
+                let mut r = PutPageRequest::new(src("notes"), s, "T", "# B");
+                r.aliases = vec![big.to_owned()];
+                r
+            }),
+        ),
+    ] {
+        let e_priv = rmt
+            .put_page(mk_req(slug("secret"), &oversized))
+            .unwrap_err();
+        let e_soft = rmt
+            .put_page(mk_req(slug("softdel"), &oversized))
+            .unwrap_err();
+        let e_miss = rmt
+            .put_page(mk_req(slug("absent"), &oversized))
+            .unwrap_err();
+        assert_eq!(e_priv.reason(), Some("batch_limit_exceeded"), "{label}");
+        assert_eq!(e_soft.reason(), Some("batch_limit_exceeded"), "{label}");
+        assert_eq!(e_miss.reason(), Some("batch_limit_exceeded"), "{label}");
+        assert_eq!(
+            e_priv.to_envelope(true).message,
+            e_miss.to_envelope(true).message,
+            "{label}"
+        );
+    }
+    // Normal-sized remote put_page and remember on hidden private/soft-deleted slugs still return permission_denied.
+    for hidden in ["secret", "softdel"] {
+        assert_eq!(
+            rmt.put_page(PutPageRequest::new(src("notes"), slug(hidden), "T", "# B"))
+                .unwrap_err()
+                .code(),
+            "permission_denied"
+        );
+        assert_eq!(
+            rmt.remember(
+                (&src("notes"), &slug(hidden)),
+                "New fact",
+                "fact",
+                "user_said",
+                "chat",
+                None,
+            )
+            .unwrap_err()
+            .code(),
+            "permission_denied"
+        );
+    }
+
+    // 2. resolve_alias computes collision strictly from final visible matches (2 local -> collision=true; 1 remote -> collision=false).
+    let local_al = local.resolve_alias("shared-alias").unwrap();
+    assert_eq!(local_al.matches.len(), 2);
+    assert!(local_al.collision);
+    let rmt_al = rmt.resolve_alias("shared-alias").unwrap();
+    assert_eq!(rmt_al.matches.len(), 1);
+    assert!(!rmt_al.collision);
+
+    // 3. ReadOnly Brain rejects ALL mutations BEFORE replay/already_present shortcuts with read_only_tx (and zero remote slug oracle).
+    let ro_brain = Brain::open(dir.path(), OpenOptions::read_only()).unwrap();
+    let ro_loc = ro_brain.local();
+    let ro_rmt = ro_brain.remote_anonymous();
+    let mut replay_put = PutPageRequest::new(
+        src("notes"),
+        slug("pub"),
+        "Public",
+        "# Public
+See [[target]]",
+    );
+    replay_put.aliases = vec!["shared-alias".into()];
+    replay_put.request_id = Some(RequestId::new("p5-pub-1").unwrap());
+    assert_eq!(
+        ro_loc.put_page(replay_put).unwrap_err().reason(),
+        Some("read_only_tx")
+    );
+    assert_eq!(
+        ro_loc
+            .edit_page(&src("notes"), &slug("pub"), None, "# New", None)
+            .unwrap_err()
+            .reason(),
+        Some("read_only_tx")
+    );
+    assert_eq!(
+        ro_loc
+            .delete_page(
+                &src("notes"),
+                &slug("softdel"),
+                DeleteMode::Soft,
+                Some(RequestId::new("p5-del-1").unwrap()),
+            )
+            .unwrap_err()
+            .reason(),
+        Some("read_only_tx")
+    );
+    // Purge consent & remote refusal still run ahead of ReadOnly.
+    assert_eq!(
+        ro_loc
+            .delete_page(
+                &src("notes"),
+                &slug("pub"),
+                DeleteMode::Purge {
+                    confirm_purge: false
+                },
+                None
+            )
+            .unwrap_err()
+            .code(),
+        "confirmation_required"
+    );
+    assert_eq!(
+        ro_rmt
+            .delete_page(
+                &src("notes"),
+                &slug("pub"),
+                DeleteMode::Purge {
+                    confirm_purge: true
+                },
+                None
+            )
+            .unwrap_err()
+            .code(),
+        "permission_denied"
+    );
+    assert_eq!(
+        ro_loc
+            .remember(
+                (&src("notes"), &slug("pub")),
+                "Existing claim",
+                "fact",
+                "user_said",
+                "chat",
+                Some(RequestId::new("p5-rem-1").unwrap()),
+            )
+            .unwrap_err()
+            .reason(),
+        Some("read_only_tx")
+    );
+    assert_eq!(
+        ro_loc
+            .remember(
+                (&src("notes"), &slug("pub")),
+                "Existing claim",
+                "fact",
+                "user_said",
+                "chat",
+                None
+            )
+            .unwrap_err()
+            .reason(),
+        Some("read_only_tx")
+    );
+    assert_eq!(
+        ro_brain.compact().unwrap_err().reason(),
+        Some("read_only_tx")
+    );
+    assert_eq!(
+        ro_rmt
+            .put_page(PutPageRequest::new(
+                src("notes"),
+                slug("secret"),
+                "T",
+                "# B"
+            ))
+            .unwrap_err()
+            .reason(),
+        Some("read_only_tx")
+    );
+    assert_eq!(
+        ro_rmt
+            .put_page(PutPageRequest::new(
+                src("notes"),
+                slug("absent"),
+                "T",
+                "# B"
+            ))
+            .unwrap_err()
+            .reason(),
+        Some("read_only_tx")
+    );
+    assert_eq!(
+        ro_rmt
+            .remember(
+                (&src("notes"), &slug("secret")),
+                "F",
+                "fact",
+                "user_said",
+                "chat",
+                None
+            )
+            .unwrap_err()
+            .reason(),
+        Some("read_only_tx")
+    );
+    drop(ro_brain);
+
+    // 4. export_dir preflight detects file-vs-directory prefix collisions ("a" -> notes/a.md vs "a.md/b" -> notes/a.md/b.md) in both orders before creating dest.
+    for order in [["a", "a.md/b"], ["a.md/b", "a"]] {
+        let pdir = tempdir().unwrap();
+        let pb = Brain::open(pdir.path(), OpenOptions::default()).unwrap();
+        for sl in order {
+            pb.local()
+                .put_page(PutPageRequest::new(src("notes"), slug(sl), sl, "# Body"))
+                .unwrap();
+        }
+        let dest_root = tempdir().unwrap();
+        let dest = dest_root.path().join("exported");
+        assert_eq!(
+            pb.export_dir(&dest, None).unwrap_err().code(),
+            "invalid_params"
+        );
+        assert!(
+            !dest.exists(),
+            "preflight must not create dest on prefix collision"
+        );
+    }
+
+    // 5. allow_degraded_index permits doctor, export_dir, and storage reads when BM25 CURRENT is corrupt while search fails with rust_next_index_corrupt.
+    drop(brain);
+    fs::write(dir.path().join("CURRENT"), b"{corrupt-json").unwrap();
+    assert_eq!(
+        Brain::open(dir.path(), OpenOptions::read_only())
+            .unwrap_err()
+            .code(),
+        "rust_next_index_corrupt"
+    );
+    let deg = Brain::open(
+        dir.path(),
+        OpenOptions::read_only().with_degraded_index(true),
+    )
+    .unwrap();
+    let drep = deg.doctor().unwrap();
+    assert!(!drep.ok);
+    assert!(!drep.poisoned);
+    assert!(
+        drep.checks
+            .iter()
+            .any(|c| c.name == "lexical_index" && !c.ok)
+    );
+    assert_eq!(
+        deg.local()
+            .get_page(&src("notes"), &slug("pub"))
+            .unwrap()
+            .meta
+            .title
+            .as_str(),
+        "Public"
+    );
+    let exp_dir = tempdir().unwrap();
+    let exp_sub = exp_dir.path().join("backup");
+    assert!(deg.export_dir(&exp_sub, None).unwrap().pages_exported >= 2);
+    assert_eq!(
+        deg.local()
+            .search(&SearchRequest::new("Public", 5))
+            .unwrap_err()
+            .code(),
+        "rust_next_index_corrupt"
+    );
+    drop(deg);
+
+    // 6. ro_poisoned enforces rust_next_kernel_poisoned across ALL public methods, alerts concurrent ReadOnly handles immediately,
+    // doctor() returns Ok(poisoned=true), and RoPoisonPreDropGuard writes poison.marker BEFORE Storage::drop releases .gbrain-owner.lock.
+    let pdir = tempdir().unwrap();
+    let pbrain = Brain::open(pdir.path(), OpenOptions::default()).unwrap();
+    let ploc = pbrain.local();
+    ploc.put_page(PutPageRequest::new(
+        src("notes"),
+        slug("p1"),
+        "P1",
+        "# P1
+See [[p2]]",
+    ))
+    .unwrap();
+    ploc.put_page(PutPageRequest::new(src("notes"), slug("p2"), "P2", "# P2"))
+        .unwrap();
+    let concurrent_ro = Brain::open(pdir.path(), OpenOptions::read_only()).unwrap();
+    // Truncate store.redb in place so ro_db.begin_read() fails and latches ro_poisoned.
+    fs::OpenOptions::new()
+        .write(true)
+        .truncate(true)
+        .open(pdir.path().join("store.redb"))
+        .unwrap();
+    assert_eq!(
+        ploc.page_policy(&src("notes"), &slug("p1"))
+            .unwrap_err()
+            .code(),
+        "rust_next_kernel_poisoned"
+    );
+    assert!(pbrain.is_poisoned());
+    assert_eq!(
+        concurrent_ro
+            .local()
+            .list_pages(None, None, false, 10)
+            .unwrap_err()
+            .code(),
+        "rust_next_kernel_poisoned"
+    );
+    drop(concurrent_ro);
+    // Simulate marker write failure during disk fault by deleting poison.marker before testing doctor & pre-drop retry under lock.
+    let _ = fs::remove_file(
+        pdir.path()
+            .join(gbrain_next_storage::POISON_MARKER_FILE_NAME),
+    );
+
+    let doc_p = pbrain.doctor().unwrap();
+    assert!(!doc_p.ok);
+    assert!(doc_p.poisoned);
+
+    assert_eq!(
+        pbrain.compact().unwrap_err().code(),
+        "rust_next_kernel_poisoned"
+    );
+    assert_eq!(
+        pbrain.verify_integrity().unwrap_err().code(),
+        "rust_next_kernel_poisoned"
+    );
+    assert_eq!(
+        ploc.list_pages(None, None, false, 10).unwrap_err().code(),
+        "rust_next_kernel_poisoned"
+    );
+    assert_eq!(
+        ploc.timeline(None, None, 10).unwrap_err().code(),
+        "rust_next_kernel_poisoned"
+    );
+    assert_eq!(
+        ploc.find_pages("p1", None, None, 10).unwrap_err().code(),
+        "rust_next_kernel_poisoned"
+    );
+    assert_eq!(
+        ploc.get_page_slice(&src("notes"), "p1", None, None)
+            .unwrap_err()
+            .code(),
+        "rust_next_kernel_poisoned"
+    );
+    assert_eq!(
+        ploc.search(&SearchRequest::new("P1", 5))
+            .unwrap_err()
+            .code(),
+        "rust_next_kernel_poisoned"
+    );
+    assert_eq!(
+        ploc.links_from(&src("notes"), &slug("p1"))
+            .unwrap_err()
+            .code(),
+        "rust_next_kernel_poisoned"
+    );
+    assert_eq!(
+        ploc.backlinks_to(&src("notes"), &slug("p2"))
+            .unwrap_err()
+            .code(),
+        "rust_next_kernel_poisoned"
+    );
+    assert_eq!(
+        ploc.resolve_alias("p1").unwrap_err().code(),
+        "rust_next_kernel_poisoned"
+    );
+    assert_eq!(
+        ploc.delete_page(
+            &src("notes"),
+            &slug("p1"),
+            DeleteMode::Purge {
+                confirm_purge: true
+            },
+            None
+        )
+        .unwrap_err()
+        .code(),
+        "rust_next_kernel_poisoned"
+    );
+    assert_eq!(
+        ploc.remember(
+            (&src("notes"), &slug("p1")),
+            "Fact",
+            "fact",
+            "user_said",
+            "chat",
+            None
+        )
+        .unwrap_err()
+        .code(),
+        "rust_next_kernel_poisoned"
+    );
+    assert_eq!(
+        ploc.write_request("req-1").unwrap_err().code(),
+        "rust_next_kernel_poisoned"
+    );
+    assert_eq!(
+        ploc.commit_batch(&gbrain_next_storage::WriteBatch {
+            request_id: RequestId::new("b-1").unwrap(),
+            ops: vec![],
+        })
+        .unwrap_err()
+        .code(),
+        "rust_next_kernel_poisoned"
+    );
+    drop(ploc);
+    drop(pbrain);
+    assert!(
+        pdir.path()
+            .join(gbrain_next_storage::POISON_MARKER_FILE_NAME)
+            .exists()
+            || pdir
+                .path()
+                .join(gbrain_next_storage::DIRTY_MARKER_FILE_NAME)
+                .exists()
+    );
+}
+
+#[test]
+fn pass6_degraded_index_propagates_store_corrupt_and_rw_ignores_flag() {
+    let dir = tempdir().unwrap();
+    {
+        let b = Brain::open(dir.path(), OpenOptions::default()).unwrap();
+        b.local()
+            .put_page(PutPageRequest::new(
+                src("notes"),
+                slug("p1"),
+                "Alpha",
+                "# Alpha",
+            ))
+            .unwrap();
+    }
+
+    // 1. ReadWrite with with_degraded_index(true) MUST NOT silently open degraded when CURRENT is corrupt; it rebuilds synchronously.
+    fs::write(dir.path().join("CURRENT"), b"{corrupt").unwrap();
+    {
+        let rw = Brain::open(dir.path(), OpenOptions::default().with_degraded_index(true)).unwrap();
+        let doc = rw.doctor().unwrap();
+        assert!(
+            doc.ok,
+            "ReadWrite must rebuild corrupt index, not stay degraded"
+        );
+        assert!(
+            rw.local()
+                .search(&SearchRequest::new("Alpha", 5))
+                .unwrap()
+                .hits
+                .iter()
+                .any(|h| h.slug.as_str() == "p1")
+        );
+    }
+
+    // 2. ReadOnly with with_degraded_index(true) MUST propagate StorageError::StoreCorrupt (e.g. corrupt INDEX_LOG row) rather than swallowing it as lexical_index degraded.
+    {
+        let db = redb::Database::open(dir.path().join("store.redb")).unwrap();
+        let tx = db.begin_write().unwrap();
+        {
+            let mut tbl = tx.open_table(gbrain_next_storage::INDEX_LOG).unwrap();
+            tbl.insert(999_u64, &b"\xff\xff\xff\xff"[..]).unwrap();
+        }
+        tx.commit().unwrap();
+    }
+    let err = Brain::open(
+        dir.path(),
+        OpenOptions::read_only().with_degraded_index(true),
+    )
+    .unwrap_err();
+    assert_eq!(err.code(), "rust_next_store_corrupt");
+}
+
+#[test]
+fn pass7_forget_ambiguity_noop_crlf_lossless_export_and_guards() {
+    // 1. forget refuses ambiguous matches (writing nothing), skips no-op writes without epoch bump, and preserves CRLF.
+    let dir = tempdir().unwrap();
+    let brain = Brain::open(dir.path(), OpenOptions::default()).unwrap();
+    let local = brain.local();
+    let crlf_body = "# Alice\r\n\r\n## Facts\r\n\r\n<!-- gbrain:facts:begin -->\r\n| # | Claim | Kind | Confidence | Visibility | Importance | Valid From | Valid To | Source | Notes |\r\n| 1 | Alice prefers Rust | preference | high | shared | notable |  |  | chat | origin=user_said |\r\n| 2 | Alice drinks green tea | preference | high | shared | notable |  |  | chat | origin=user_said |\r\n| 3 | Alice works at Acme | fact | high | shared | notable |  |  | chat | origin=user_said |\r\n<!-- gbrain:facts:end -->\r\n";
+    local
+        .put_page(PutPageRequest::new(
+            src("people"),
+            slug("alice-example"),
+            "Alice",
+            crlf_body,
+        ))
+        .unwrap();
+    let ep_before = brain.doctor().unwrap().epoch;
+
+    // Whole-token ambiguous query refuses without writing; raw partial-word substring "a" matches nothing.
+    let err = local
+        .forget(
+            &src("people"),
+            &slug("alice-example"),
+            "Alice",
+            "test",
+            None,
+        )
+        .unwrap_err();
+    assert_eq!(err.code(), "invalid_params");
+    assert!(err.to_string().contains("matches multiple"));
+    let partial_noop = local
+        .forget(&src("people"), &slug("alice-example"), "a", "test", None)
+        .unwrap();
+    assert_eq!(partial_noop.withdrawn_count, 0);
+    assert_eq!(brain.doctor().unwrap().epoch, ep_before);
+
+    let noop = local
+        .forget(
+            &src("people"),
+            &slug("alice-example"),
+            "nonexistent claim",
+            "test",
+            None,
+        )
+        .unwrap();
+    assert_eq!(noop.withdrawn_count, 0);
+    assert_eq!(brain.doctor().unwrap().epoch, ep_before);
+    assert!(
+        local
+            .get_page(&src("people"), &slug("alice-example"))
+            .unwrap()
+            .body
+            .contains("\r\n")
+    );
+
+    let hit = local
+        .forget(
+            &src("people"),
+            &slug("alice-example"),
+            "drinks green tea",
+            "changed",
+            None,
+        )
+        .unwrap();
+    assert_eq!(hit.withdrawn_count, 1);
+    let after = local
+        .get_page(&src("people"), &slug("alice-example"))
+        .unwrap();
+    assert!(after.body.contains("\r\n"));
+    assert!(after.body.contains("Alice prefers Rust"));
+    assert!(after.body.contains("Alice works at Acme"));
+    assert!(!after.body.contains("drinks green tea"));
+
+    // 2. export_dir preserves custom frontmatter, effective_date_us, explicit typed links, creates 0700 dirs, and catches NFC/NFD collisions.
+    let mut custom = PutPageRequest::new(
+        src("notes"),
+        slug("meta-doc"),
+        "Meta Doc",
+        "---\ntags: [alpha, beta]\ndate: 2024-05-01\ncustom_key: keep-me\n---\n# Meta Doc\nBody.",
+    );
+    custom.updated_at_us =
+        Some(gbrain_next_domain::TimestampUs::new(1_714_521_600_000_000).unwrap());
+    local.put_page(custom).unwrap();
+    local
+        .put_page(PutPageRequest::new(
+            src("notes"),
+            slug("cited-doc"),
+            "Cited Doc",
+            "# Cited Doc",
+        ))
+        .unwrap();
+    local
+        .add_link(
+            &src("notes"),
+            &slug("meta-doc"),
+            None,
+            &slug("cited-doc"),
+            "cites",
+            None,
+        )
+        .unwrap();
+    let meta_ts = local
+        .get_page(&src("notes"), &slug("meta-doc"))
+        .unwrap()
+        .meta
+        .effective_date_us
+        .get();
+    let exp_root = tempdir().unwrap();
+    let exp_dir = exp_root.path().join("out");
+    local.export_dir(&exp_dir, Some(&src("notes"))).unwrap();
+    let exported = fs::read_to_string(exp_dir.join("notes/meta-doc.md")).unwrap();
+    assert!(exported.contains(&format!("effective_date_us: {meta_ts}")));
+    assert!(exported.contains("tags: [alpha, beta]"));
+    assert!(exported.contains("date: 2024-05-01"));
+    assert!(exported.contains("custom_key: keep-me"));
+    assert!(exported.contains("gbrain_links:"));
+    assert!(exported.contains("cites"));
+    assert_eq!(exported.matches("---\n").count(), 2);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dmode = fs::metadata(exp_dir.join("notes"))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(dmode, 0o700);
+    }
+
+    // NFC vs NFD slug collision caught before creating dest.
+    let cdir = tempdir().unwrap();
+    let cb = Brain::open(cdir.path(), OpenOptions::default()).unwrap();
+    cb.local()
+        .put_page(PutPageRequest::new(
+            src("notes"),
+            slug("caf\u{00e9}"),
+            "NFC",
+            "# NFC",
+        ))
+        .unwrap();
+    cb.local()
+        .put_page(PutPageRequest::new(
+            src("notes"),
+            slug("cafe\u{0301}"),
+            "NFD",
+            "# NFD",
+        ))
+        .unwrap();
+    let col_root = tempdir().unwrap();
+    let col_dest = col_root.path().join("col");
+    assert_eq!(
+        cb.export_dir(&col_dest, None).unwrap_err().code(),
+        "invalid_params"
+    );
+    assert!(!col_dest.exists());
+
+    // 3. is_sole_member_caller refuses remote caller when audience is Some([member:alice-example]).
+    let shared_aud = brain
+        .remote_from_wire(WireCallerAccess {
+            identity: vec![Principal::parse_strict("member:alice-example").unwrap()],
+            audience: Some(vec![gbrain_next_domain::AudienceEntry::Principal(
+                Principal::parse_strict("member:alice-example").unwrap(),
+            )]),
+            ..WireCallerAccess::default()
+        })
+        .unwrap();
+    assert_eq!(
+        shared_aud
+            .put_page(PutPageRequest::new(
+                src("team"),
+                slug("memory/members/alice-example"),
+                "Alice",
+                "# Alice",
+            ))
+            .unwrap_err()
+            .code(),
+        "permission_denied"
+    );
+
+    // 4. has_folder_access_rulebook detects symlinked .gbrain dir and broken symlink access.yml.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+        let real_rules = tempdir().unwrap();
+        fs::write(real_rules.path().join("access.yml"), "rules: []\n").unwrap();
+        let sym_tree = tempdir().unwrap();
+        symlink(real_rules.path(), sym_tree.path().join(".gbrain")).unwrap();
+        assert!(gbrain_next::has_folder_access_rulebook(sym_tree.path()).unwrap());
+
+        let broken_tree = tempdir().unwrap();
+        fs::create_dir_all(broken_tree.path().join(".gbrain")).unwrap();
+        symlink(
+            "/nonexistent/rulebook.yml",
+            broken_tree.path().join(".gbrain/access.yml"),
+        )
+        .unwrap();
+        assert!(gbrain_next::has_folder_access_rulebook(broken_tree.path()).unwrap());
+    }
+}
+
+#[test]
+fn pass8_export_yaml_member_id_frontmatter_and_forget_hardening() {
+    use gbrain_next_domain::PageReaders;
+    let dir = tempdir().unwrap();
+    let brain = Brain::open(dir.path(), OpenOptions::default()).unwrap();
+    let local = brain.local();
+
+    // 1. Valid MemberIds containing '--' or trailing '-' must keep AllowList([member:...]), NOT Nobody (p8/red-team#1).
+    for mid in ["alice--example", "bob-"] {
+        let mslug = slug(&format!("memory/members/{mid}"));
+        local
+            .put_page(PutPageRequest::new(
+                src("team"),
+                mslug.clone(),
+                "Member Note",
+                "# Private note",
+            ))
+            .unwrap();
+        let pol = local.page_policy(&src("team"), &mslug).unwrap();
+        assert_eq!(
+            pol.page_readers,
+            PageReaders::AllowList(vec![
+                Principal::parse_strict(format!("member:{mid}")).unwrap()
+            ]),
+            "member slug {mid} must not fail closed to Nobody"
+        );
+    }
+
+    // 2. render_md must strip 0-indented block sequences & '#' comments under managed keys while preserving custom sequences & comments (p8/specialist-batched#1)
+    // and split_frontmatter must parse BOM + leading blanks + %YAML + ---yaml (p8/red-team#6).
+    let fm_body = "﻿
+%YAML 1.2
+---yaml
+readable_by:
+# comment under managed key
+- member:mallory-example
+custom_tags:
+# custom comment
+- keep-alpha
+...
+
+# Clean Body
+";
+    let (raw_fm, rest) = gbrain_next::split_frontmatter(fm_body);
+    assert!(raw_fm.is_some());
+    assert!(rest.starts_with("# Clean Body"));
+    let d2 = tempdir().unwrap();
+    let b2 = Brain::open(d2.path(), OpenOptions::default()).unwrap();
+    let l2 = b2.local();
+    l2.put_page(PutPageRequest::new(
+        src("notes"),
+        slug("fm-seq"),
+        "FM Seq",
+        fm_body,
+    ))
+    .unwrap();
+    let exp2 = tempdir().unwrap();
+    let dest2 = exp2.path().join("out");
+    l2.export_dir(&dest2, None).unwrap();
+    let exported = fs::read_to_string(dest2.join("notes/fm-seq.md")).unwrap();
+    assert!(!exported.contains("mallory-example"), "exported={exported}");
+    assert!(!exported.contains("comment under managed key"));
+    assert!(exported.contains("custom_tags:"));
+    assert!(exported.contains("- keep-alpha"));
+    assert!(exported.contains("# custom comment"));
+
+    // 3. export_dir preflight refuses unrepresentable YAML chars (U+2028 / U+0008) before creating dest (p8/red-team#2).
+    let d3 = tempdir().unwrap();
+    let b3 = Brain::open(d3.path(), OpenOptions::default()).unwrap();
+    let l3 = b3.local();
+    l3.put_page(PutPageRequest::new(
+        src("notes"),
+        slug("bad-yaml"),
+        "Title Sep",
+        "# Body",
+    ))
+    .unwrap();
+    let exp3 = tempdir().unwrap();
+    let dest3 = exp3.path().join("out");
+    assert_eq!(
+        l3.export_dir(&dest3, None).unwrap_err().code(),
+        "engine_capability_missing"
+    );
+    assert!(!dest3.exists());
+
+    // 4. export_dir preflight refuses AllowList.len() > 256 (p8/red-team#3).
+    let d4 = tempdir().unwrap();
+    let b4 = Brain::open(d4.path(), OpenOptions::default()).unwrap();
+    let l4 = b4.local();
+    let mut big_pol = PolicyKey::public_world(src("notes"));
+    big_pol.page_readers = PageReaders::AllowList(
+        (0..257)
+            .map(|i| Principal::parse_strict(format!("member:u-{i}")).unwrap())
+            .collect(),
+    );
+    let mut req4 = PutPageRequest::new(src("notes"), slug("big-acl"), "Big ACL", "# Body");
+    req4.policy_key = Some(big_pol);
+    l4.put_page(req4).unwrap();
+    let exp4 = tempdir().unwrap();
+    let dest4 = exp4.path().join("out");
+    assert_eq!(
+        l4.export_dir(&dest4, None).unwrap_err().code(),
+        "engine_capability_missing"
+    );
+    assert!(!dest4.exists());
+
+    // 5. forget matches pipe/newline claims via sanitize_fact_cell (p8/red-team#7) and 0-match forget does not advance epoch (p8/specialist-batched#5).
+    l2.put_page(PutPageRequest::new(
+        src("notes"),
+        slug("entity-a"),
+        "Entity A",
+        "# Entity A",
+    ))
+    .unwrap();
+    l2.remember(
+        (&src("notes"), &slug("entity-a")),
+        "prefers A | B
+options",
+        "preference",
+        "user_said",
+        "chat",
+        None,
+    )
+    .unwrap();
+    let ep_before = l2.doctor().unwrap().epoch;
+    let miss = l2
+        .forget(
+            &src("notes"),
+            &slug("entity-a"),
+            "nonexistent claim",
+            "test",
+            None,
+        )
+        .unwrap();
+    assert_eq!(miss.withdrawn_count, 0);
+    assert_eq!(l2.doctor().unwrap().epoch, ep_before);
+    let hit = l2
+        .forget(
+            &src("notes"),
+            &slug("entity-a"),
+            "prefers A | B
+options",
+            "test",
+            None,
+        )
+        .unwrap();
+    assert_eq!(hit.withdrawn_count, 1);
+
+    // 6. has_folder_access_rulebook propagates PermissionDenied on unreadable symlinked .gbrain (p8/specialist-batched#2).
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{PermissionsExt as _, symlink};
+        let target = tempdir().unwrap();
+        let locked = target.path().join("locked");
+        fs::create_dir_all(&locked).unwrap();
+        fs::write(
+            locked.join("access.yml"),
+            "rules: []
+",
+        )
+        .unwrap();
+        let sym_root = tempdir().unwrap();
+        symlink(&locked, sym_root.path().join(".gbrain")).unwrap();
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+        let res = gbrain_next::has_folder_access_rulebook(sym_root.path());
+        let _ = fs::set_permissions(&locked, fs::Permissions::from_mode(0o700));
+        // Under non-root, symlink_metadata inside a 000 directory fails with PermissionDenied;
+        // under root, access.yml is readable and returns Ok(true). Either way it MUST NOT return Ok(false).
+        assert!(
+            !matches!(res, Ok(false)),
+            "unreadable symlinked .gbrain must never fail open to Ok(false): {res:?}"
+        );
+    }
+}
+
+#[test]
+fn pass9_dot_slug_guard_custom_fm_roundtrip_and_eloop_rulebook() {
+    use gbrain_next_storage::{PageWriteInput, WriteBatch, WriteOp};
+    let dir = tempdir().unwrap();
+    let brain = Brain::open(dir.path(), OpenOptions::default()).unwrap();
+    let local = brain.local();
+    let remote = brain.remote_anonymous();
+
+    // 1. Dot-prefixed slug segments (.gbrain/access/poison, .hidden/note) rejected at put_page for both local and remote (p9/red-team#2).
+    for bad in [".gbrain/access/poison", ".hidden/note", "sub/.secret"] {
+        assert_eq!(
+            remote
+                .put_page(PutPageRequest::new(src("notes"), slug(bad), "Bad", "# Bad"))
+                .unwrap_err()
+                .code(),
+            "invalid_params"
+        );
+        assert_eq!(
+            local
+                .put_page(PutPageRequest::new(src("notes"), slug(bad), "Bad", "# Bad"))
+                .unwrap_err()
+                .code(),
+            "invalid_params"
+        );
+    }
+
+    // Even if a dot-prefixed slug is injected via raw commit_batch, export_dir preflight refuses it before creating dest.
+    let d_dot = tempdir().unwrap();
+    let b_dot = Brain::open(d_dot.path(), OpenOptions::default()).unwrap();
+    let l_dot = b_dot.local();
+    l_dot
+        .commit_batch(&WriteBatch {
+            request_id: gbrain_next_domain::RequestId::new("raw-dot-slug").unwrap(),
+            ops: vec![WriteOp::UpsertPage(Box::new(PageWriteInput {
+                page_id: gbrain_next_domain::PageId::new(1).unwrap(),
+                source_id: src("notes"),
+                slug: slug(".gbrain/access/poison"),
+                page_type: gbrain_next_domain::SafeText::new("note").unwrap(),
+                title: gbrain_next_domain::SafeText::new("Poison").unwrap(),
+                member_owner_id: None,
+                policy: PolicyKey::public_world(src("notes")),
+                effective_date_us: gbrain_next_domain::TimestampUs::new(1_700_000_000_000_000)
+                    .unwrap(),
+                body: "# Raw".into(),
+                sections: vec![],
+                chunks: vec![],
+                links: vec![],
+                aliases: vec![],
+            }))],
+        })
+        .unwrap();
+    let exp_dot = tempdir().unwrap();
+    let dest_dot = exp_dot.path().join("out");
+    assert_eq!(
+        l_dot.export_dir(&dest_dot, None).unwrap_err().code(),
+        "engine_capability_missing"
+    );
+    assert!(!dest_dot.exists());
+
+    // 2. Custom frontmatter containing U+2028 or un-roundtrippable tab indentation is refused in export_dir preflight (p9/specialist-batched#2, #4).
+    for bad_fm in [
+        "---\ncustom_key: \"bad\u{2028}sep\"\n---\n# Body\n",
+        "---\ncustom_key:\n\t- tab-indented\n---\n# Body\n",
+    ] {
+        let db = tempdir().unwrap();
+        let br = Brain::open(db.path(), OpenOptions::default()).unwrap();
+        let lo = br.local();
+        let mut req = PutPageRequest::new(src("notes"), slug("bad-fm"), "Bad FM", bad_fm);
+        req.ignore_body_frontmatter = true;
+        lo.put_page(req).unwrap();
+        let ex = tempdir().unwrap();
+        let de = ex.path().join("out");
+        assert_eq!(
+            lo.export_dir(&de, None).unwrap_err().code(),
+            "engine_capability_missing"
+        );
+        assert!(!de.exists());
+    }
+
+    // 3. Preserved 0-indented custom YAML sequence is indented by 2 spaces so export_dir passes round-trip parse_document preflight with original PolicyKey (p9/specialist-batched#2).
+    let d_seq = tempdir().unwrap();
+    let b_seq = Brain::open(d_seq.path(), OpenOptions::default()).unwrap();
+    let l_seq = b_seq.local();
+    let mut seq_req = PutPageRequest::new(
+        src("notes"),
+        slug("seq-rt"),
+        "Seq RT",
+        "---\n- orphan-before-key\ncustom_tags:\n- keep-alpha\n- keep-beta\n---\n# Public Body\n",
+    );
+    seq_req.ignore_body_frontmatter = true;
+    l_seq.put_page(seq_req).unwrap();
+    let ex_seq = tempdir().unwrap();
+    let out_seq = ex_seq.path().join("out");
+    l_seq.export_dir(&out_seq, None).unwrap();
+    let md_seq = fs::read_to_string(out_seq.join("notes/seq-rt.md")).unwrap();
+    assert!(!md_seq.contains("orphan-before-key"));
+    assert!(md_seq.contains("  - keep-alpha"), "md_seq={md_seq}");
+
+    // 4. Deterministic ELOOP symlink-loop checks for has_folder_access_rulebook regardless of UID (p9/specialist-batched#4, #5).
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+        let loop_root = tempdir().unwrap();
+        let gbrain_sym = loop_root.path().join(".gbrain");
+        symlink(&gbrain_sym, &gbrain_sym).unwrap();
+        assert!(gbrain_next::has_folder_access_rulebook(loop_root.path()).is_err());
+
+        let top_loop = tempdir().unwrap();
+        let self_dir = top_loop.path().join("self");
+        symlink(&self_dir, &self_dir).unwrap();
+        assert!(gbrain_next::has_folder_access_rulebook(&self_dir).is_err());
+    }
+}
+
+#[test]
+fn pass10_derived_page_type_acl_private_nobody_custom_fm_and_merge_key() {
+    use gbrain_next_domain::PageReaders;
+    let dir = tempdir().unwrap();
+    let brain = Brain::open(dir.path(), OpenOptions::default()).unwrap();
+    let local = brain.local();
+    let remote = brain.remote_anonymous();
+
+    // 1. Untrusted remote MCP caller cannot bypass ACL or brick export_dir via derived page_type (p10/red-team#1).
+    for pt in ["question", "atom", "concept", "event"] {
+        let mut r = PutPageRequest::new(src("notes"), slug(&format!("rmt-{pt}")), "T", "# Body");
+        r.page_type = pt.into();
+        assert_eq!(
+            remote.put_page(r).unwrap_err().code(),
+            "permission_denied",
+            "remote put_page with page_type={pt} must be refused"
+        );
+    }
+
+    // Local put_page with derived page_type enforces exact ingest.rs ACL and round-trips export_dir cleanly.
+    let mut loc_ev = PutPageRequest::new(src("notes"), slug("loc-event"), "Event", "# Event");
+    loc_ev.page_type = "event".into();
+    local.put_page(loc_ev).unwrap();
+    let ev_pol = local
+        .page_policy(&src("notes"), &slug("loc-event"))
+        .unwrap();
+    assert!(
+        ev_pol.is_private
+            && ev_pol.is_derived
+            && ev_pol.derived_origin_restricted
+            && !ev_pol.owner_only
+    );
+    assert!(remote.get_page(&src("notes"), &slug("loc-event")).is_err());
+
+    let mut loc_q = PutPageRequest::new(src("notes"), slug("loc-q"), "Question", "# Q");
+    loc_q.page_type = "question".into();
+    local.put_page(loc_q).unwrap();
+    let q_pol = local.page_policy(&src("notes"), &slug("loc-q")).unwrap();
+    assert!(
+        q_pol.is_private && q_pol.is_derived && q_pol.derived_origin_restricted && q_pol.owner_only
+    );
+
+    // 2. Unquoted YAML merge key (<<: *anchor) after a custom key is stripped cleanly so export_dir succeeds (p10/red-team#3).
+    let mut mk_req = PutPageRequest::new(
+        src("notes"),
+        slug("merge-key"),
+        "Merge Key",
+        "---\ncustom_tag: keep\n<<: *anchor\n  nested: drop\n---\n# Merge Key\n",
+    );
+    mk_req.ignore_body_frontmatter = true;
+    local.put_page(mk_req).unwrap();
+
+    let exp = tempdir().unwrap();
+    let dest = exp.path().join("out");
+    local.export_dir(&dest, None).unwrap();
+    let exported = fs::read_to_string(dest.join("notes/merge-key.md")).unwrap();
+    assert!(exported.contains("custom_tag: keep"));
+    assert!(!exported.contains("<<:"));
+
+    // 3. Malformed tab-indented custom frontmatter is refused in export_dir preflight even on is_private=true, PageReaders::Nobody pages (p10/specialist-batched#4).
+    let d_nb = tempdir().unwrap();
+    let b_nb = Brain::open(d_nb.path(), OpenOptions::default()).unwrap();
+    let l_nb = b_nb.local();
+    let mut nb_pol = PolicyKey::public_world(src("notes"));
+    nb_pol.is_private = true;
+    nb_pol.page_readers = PageReaders::Nobody;
+    let mut nb_req = PutPageRequest::new(
+        src("notes"),
+        slug("private-tab"),
+        "Private Tab",
+        "---\ncustom:\n\t- tab\n---\n# Private\n",
+    );
+    nb_req.policy_key = Some(nb_pol);
+    nb_req.ignore_body_frontmatter = true;
+    l_nb.put_page(nb_req).unwrap();
+    let exp_nb = tempdir().unwrap();
+    let dest_nb = exp_nb.path().join("out");
+    assert_eq!(
+        l_nb.export_dir(&dest_nb, None).unwrap_err().code(),
+        "engine_capability_missing"
+    );
+    assert!(!dest_nb.exists());
+}
+
+#[test]
+fn pass11_poison_external_ro_latches_in_memory_without_mutating_disk_or_writer() {
+    use gbrain_next_storage::{
+        OpenMode, OpenOptions as StorageOpenOptions, POISON_MARKER_FILE_NAME, Storage, StorageError,
+    };
+    let dir = tempdir().unwrap();
+    let rw = Storage::open(dir.path(), StorageOpenOptions::default()).unwrap();
+    let ro_opts = StorageOpenOptions {
+        mode: OpenMode::ReadOnly,
+        ..StorageOpenOptions::default()
+    };
+    let ro = Storage::open(dir.path(), ro_opts).unwrap();
+
+    let err = ro.poison_external("ro_read_io", "simulated ro pread EIO");
+    assert!(matches!(err, StorageError::KernelPoisoned { .. }));
+    assert!(ro.is_poisoned());
+    assert!(matches!(
+        ro.health(),
+        Err(StorageError::KernelPoisoned { .. })
+    ));
+    assert!(!dir.path().join(POISON_MARKER_FILE_NAME).exists());
+    assert!(!rw.is_poisoned());
+    assert!(rw.health().is_ok());
+}
+
+#[test]
+fn pass12_import_dir_safe_int_overflow_does_not_poison() {
+    use gbrain_next_storage::POISON_MARKER_FILE_NAME;
+    let dir = tempdir().unwrap();
+    let src_dir = tempdir().unwrap();
+    fs::write(
+        src_dir.path().join("a.md"),
+        "# Hello
+
+Body text.
+",
+    )
+    .unwrap();
+
+    let rw = Brain::open(dir.path(), OpenOptions::default()).unwrap();
+    let mut bad_page = IngestOptions::new(src("notes"), SafeText::new("run-bad-p").unwrap());
+    bad_page.starting_page_id = 9_007_199_254_740_992; // MAX_SAFE_INT + 1
+    let err_p = rw.import_dir(src_dir.path(), &bad_page).unwrap_err();
+    assert_eq!(err_p.code(), "invalid_params");
+    assert!(!rw.is_poisoned());
+    assert!(!dir.path().join(POISON_MARKER_FILE_NAME).exists());
+
+    let mut bad_chunk = IngestOptions::new(src("notes"), SafeText::new("run-bad-c").unwrap());
+    bad_chunk.starting_chunk_id = 9_007_199_254_740_992;
+    let err_c = rw.import_dir(src_dir.path(), &bad_chunk).unwrap_err();
+    assert_eq!(err_c.code(), "invalid_params");
+    assert!(!rw.is_poisoned());
+    assert!(!dir.path().join(POISON_MARKER_FILE_NAME).exists());
+
+    // Brain remains completely healthy after invalid IngestOptions.
+    let rec = rw
+        .local()
+        .put_page(PutPageRequest::new(
+            src("notes"),
+            slug("healthy-after-bad-ingest"),
+            "Healthy",
+            "# Healthy
+
+Still works.",
+        ))
+        .unwrap();
+    assert!(rec.epoch > 0);
+}
+
+#[test]
+fn pass12_lexical_index_ro_db_io_fault_poisons_rw_and_ro_public_boundaries() {
+    use gbrain_next_storage::{DIRTY_MARKER_FILE_NAME, POISON_MARKER_FILE_NAME, STORE_FILE_NAME};
+
+    let seed_brain = |dir: &std::path::Path| {
+        let opts = OpenOptions {
+            redb_read_cache_bytes: 0,
+            ..OpenOptions::default()
+        };
+        let rw = Brain::open(dir, opts).unwrap();
+        let body = format!(
+            "# Quantum Ledger
+
+{}",
+            "quantum lattice token ".repeat(220)
+        );
+        for i in 0..4 {
+            rw.local()
+                .put_page(PutPageRequest::new(
+                    src("notes"),
+                    slug(&format!("doc-{i}")),
+                    format!("Doc {i}"),
+                    body.clone(),
+                ))
+                .unwrap();
+        }
+        rw
+    };
+
+    // 1. ReadOnly Brain::search hitting real store.redb read I/O fault latches RO in memory only.
+    {
+        let dir = tempdir().unwrap();
+        let rw = seed_brain(dir.path());
+        let ro_opts = OpenOptions {
+            redb_read_cache_bytes: 0,
+            ..OpenOptions::read_only()
+        };
+        let ro = Brain::open(dir.path(), ro_opts).unwrap();
+        fs::OpenOptions::new()
+            .write(true)
+            .truncate(true)
+            .open(dir.path().join(STORE_FILE_NAME))
+            .unwrap();
+        let err = ro
+            .local()
+            .search(&SearchRequest::new("quantum", 10))
+            .unwrap_err();
+        assert_eq!(err.code(), "rust_next_kernel_poisoned");
+        assert!(ro.is_poisoned());
+        assert!(!dir.path().join(POISON_MARKER_FILE_NAME).exists());
+        assert!(!rw.is_poisoned());
+        drop(ro);
+        drop(rw);
+    }
+
+    // 2. ReadWrite Brain::search hitting real store.redb read I/O fault poisons RW, writes poison.marker,
+    // evicts concurrent RO, and preserves .dirty.marker on Drop.
+    {
+        let dir = tempdir().unwrap();
+        let rw = seed_brain(dir.path());
+        let ro = Brain::open(dir.path(), OpenOptions::read_only()).unwrap();
+        fs::OpenOptions::new()
+            .write(true)
+            .truncate(true)
+            .open(dir.path().join(STORE_FILE_NAME))
+            .unwrap();
+        let err = rw
+            .local()
+            .search(&SearchRequest::new("quantum", 10))
+            .unwrap_err();
+        assert_eq!(err.code(), "rust_next_kernel_poisoned");
+        assert!(rw.is_poisoned());
+        assert!(dir.path().join(POISON_MARKER_FILE_NAME).exists());
+        assert_eq!(
+            ro.local()
+                .get_page(&src("notes"), &slug("doc-0"))
+                .unwrap_err()
+                .code(),
+            "rust_next_kernel_poisoned"
+        );
+        drop(ro);
+        drop(rw);
+        assert!(dir.path().join(DIRTY_MARKER_FILE_NAME).exists());
+    }
+
+    // 3. ReadWrite Brain::compact hitting real store.redb read I/O fault poisons RW and writes poison.marker.
+    {
+        let dir = tempdir().unwrap();
+        let rw = seed_brain(dir.path());
+        fs::OpenOptions::new()
+            .write(true)
+            .truncate(true)
+            .open(dir.path().join(STORE_FILE_NAME))
+            .unwrap();
+        let err = rw.compact().unwrap_err();
+        assert_eq!(err.code(), "rust_next_kernel_poisoned");
+        assert!(rw.is_poisoned());
+        assert!(dir.path().join(POISON_MARKER_FILE_NAME).exists());
+    }
+
+    // 4. ReadWrite Brain::import_dir hitting real store.redb read I/O fault during inspect_ingest_state poisons RW.
+    {
+        let dir = tempdir().unwrap();
+        let src_dir = tempdir().unwrap();
+        fs::write(
+            src_dir.path().join("x.md"),
+            "# X
+
+Hello.
+",
+        )
+        .unwrap();
+        let rw = seed_brain(dir.path());
+        fs::OpenOptions::new()
+            .write(true)
+            .truncate(true)
+            .open(dir.path().join(STORE_FILE_NAME))
+            .unwrap();
+        let err = rw
+            .import_dir(
+                src_dir.path(),
+                &IngestOptions::new(src("notes"), SafeText::new("run-eio").unwrap()),
+            )
+            .unwrap_err();
+        assert_eq!(err.code(), "rust_next_kernel_poisoned");
+        assert!(rw.is_poisoned());
+        assert!(dir.path().join(POISON_MARKER_FILE_NAME).exists());
+    }
+
+    // 5. Direct LexicalIndex::compact_with_hook hitting real store.redb read I/O fault on the
+    // second ro_db read (after before_publish) must poison Storage inside LexicalIndex itself.
+    {
+        use gbrain_next_index::{IndexError, IndexOptions, LexicalIndex};
+        use gbrain_next_storage::{OpenOptions as StorageOpenOptions, Storage, StorageError};
+        let dir = tempdir().unwrap();
+        let rw = seed_brain(dir.path());
+        drop(rw);
+        let st = std::sync::Arc::new(
+            Storage::open(
+                dir.path(),
+                StorageOpenOptions {
+                    cache_size_bytes: 0,
+                    ..StorageOpenOptions::default()
+                },
+            )
+            .unwrap(),
+        );
+        let iopts = IndexOptions {
+            redb_read_cache_bytes: 0,
+            ..IndexOptions::default()
+        };
+        let idx = LexicalIndex::open(dir.path(), std::sync::Arc::clone(&st), iopts).unwrap();
+        let store_path = dir.path().join(STORE_FILE_NAME);
+        let err = idx
+            .compact_with_hook(move |_| {
+                let _ = fs::OpenOptions::new()
+                    .write(true)
+                    .truncate(true)
+                    .open(&store_path);
+            })
+            .unwrap_err();
+        assert!(
+            matches!(
+                err,
+                IndexError::Storage(StorageError::KernelPoisoned { .. })
+            ),
+            "expected KernelPoisoned from LexicalIndex::compact_with_hook, got {err:?}"
+        );
+        assert!(st.is_poisoned());
+        assert!(dir.path().join(POISON_MARKER_FILE_NAME).exists());
+    }
+
+    // 6. Direct LexicalIndex::sync_from_storage hitting real store.redb read I/O fault must poison Storage.
+    {
+        use gbrain_next_index::{IndexError, IndexOptions, LexicalIndex};
+        use gbrain_next_storage::{OpenOptions as StorageOpenOptions, Storage, StorageError};
+        let dir = tempdir().unwrap();
+        let rw = seed_brain(dir.path());
+        drop(rw);
+        let st = std::sync::Arc::new(
+            Storage::open(
+                dir.path(),
+                StorageOpenOptions {
+                    cache_size_bytes: 0,
+                    ..StorageOpenOptions::default()
+                },
+            )
+            .unwrap(),
+        );
+        let iopts = IndexOptions {
+            redb_read_cache_bytes: 0,
+            ..IndexOptions::default()
+        };
+        let idx = LexicalIndex::open(dir.path(), std::sync::Arc::clone(&st), iopts).unwrap();
+        fs::OpenOptions::new()
+            .write(true)
+            .truncate(true)
+            .open(dir.path().join(STORE_FILE_NAME))
+            .unwrap();
+        let err = idx.sync_from_storage().unwrap_err();
+        assert!(
+            matches!(
+                err,
+                IndexError::Storage(StorageError::KernelPoisoned { .. })
+            ),
+            "expected KernelPoisoned from LexicalIndex::sync_from_storage, got {err:?}"
+        );
+        assert!(st.is_poisoned());
+        assert!(dir.path().join(POISON_MARKER_FILE_NAME).exists());
+    }
+}
+
+#[test]
+fn step11_soft_deleted_put_drops_stale_metadata_and_ro_open_faults_poison_or_corrupt() {
+    use gbrain_next_index::{IndexError, IndexOptions, LexicalIndex};
+    use gbrain_next_storage::{
+        DIRTY_MARKER_FILE_NAME, OpenOptions as StorageOpenOptions, POISON_MARKER_FILE_NAME,
+        STORE_FILE_NAME, Storage, StorageError,
+    };
+
+    // 1. Local put_page onto a soft-deleted slug must NOT inherit deleted aliases or explicit typed links (outside-voice#5).
+    {
+        let dir = tempdir().unwrap();
+        let brain = Brain::open(dir.path(), OpenOptions::default()).unwrap();
+        let local = brain.local();
+        let mut first = PutPageRequest::new(src("notes"), slug("recycle"), "Old", "# Old");
+        first.aliases = vec!["Stale Alias".into()];
+        local.put_page(first).unwrap();
+        local
+            .add_link(
+                &src("notes"),
+                &slug("recycle"),
+                None,
+                &slug("other"),
+                "cites",
+                None,
+            )
+            .unwrap();
+        local
+            .delete_page(&src("notes"), &slug("recycle"), DeleteMode::Soft, None)
+            .unwrap();
+
+        let fresh = PutPageRequest::new(src("notes"), slug("recycle"), "Fresh", "# Fresh");
+        local.put_page(fresh).unwrap();
+        let doc = local.get_page(&src("notes"), &slug("recycle")).unwrap();
+        assert!(
+            doc.aliases.is_empty(),
+            "soft-deleted page aliases must not survive fresh local put_page: {:?}",
+            doc.aliases
+        );
+        assert!(
+            doc.links.is_empty(),
+            "soft-deleted page explicit links must not survive fresh local put_page: {:?}",
+            doc.links
+        );
+    }
+
+    // 2. LexicalIndex::open hitting a missing/unopenable store.redb must poison Storage and preserve .dirty.marker (adversarial-native#1).
+    {
+        let dir = tempdir().unwrap();
+        let st =
+            std::sync::Arc::new(Storage::open(dir.path(), StorageOpenOptions::default()).unwrap());
+        // Unlink store.redb after Storage::open so open_readonly_nofollow hits ENOENT I/O failure.
+        fs::remove_file(dir.path().join(STORE_FILE_NAME)).unwrap();
+        let err = LexicalIndex::open(
+            dir.path(),
+            std::sync::Arc::clone(&st),
+            IndexOptions::default(),
+        )
+        .unwrap_err();
+        assert!(
+            matches!(
+                err,
+                IndexError::Storage(StorageError::KernelPoisoned { .. })
+            ),
+            "expected KernelPoisoned when open_readonly_nofollow fails on store.redb, got {err:?}"
+        );
+        assert!(st.is_poisoned());
+        assert!(dir.path().join(POISON_MARKER_FILE_NAME).exists());
+        drop(st);
+        assert!(
+            dir.path().join(DIRTY_MARKER_FILE_NAME).exists(),
+            ".dirty.marker must remain on disk after poisoned Storage drops"
+        );
+    }
+
+    // 3. LexicalIndex::open hitting a 0-byte store.redb returns StoreCorrupt (rust_next_store_corrupt), not database_error (adversarial-native#1/#6).
+    {
+        let dir = tempdir().unwrap();
+        let st =
+            std::sync::Arc::new(Storage::open(dir.path(), StorageOpenOptions::default()).unwrap());
+        fs::OpenOptions::new()
+            .write(true)
+            .truncate(true)
+            .open(dir.path().join(STORE_FILE_NAME))
+            .unwrap();
+        let err = LexicalIndex::open(
+            dir.path(),
+            std::sync::Arc::clone(&st),
+            IndexOptions::default(),
+        )
+        .unwrap_err();
+        assert!(
+            matches!(err, IndexError::Storage(StorageError::StoreCorrupt { .. })),
+            "expected StoreCorrupt for 0-byte store.redb, got {err:?}"
+        );
+    }
+}
+
+#[test]
+fn pass15_soft_deleted_put_drops_stale_acl_owner_and_remember_recreates_preserving_tombstones() {
+    // 1. Local put_page onto a soft-deleted slug drops stale ACL (readable_by/is_private) and stale member_owner_id (p15/specialist-batched#1).
+    {
+        let dir = tempdir().unwrap();
+        let brain = Brain::open(dir.path(), OpenOptions::default()).unwrap();
+        let local = brain.local();
+        let mut old = PutPageRequest::new(
+            src("notes"),
+            slug("acl-recycle"),
+            "Old",
+            "---\nprivate: true\nreadable_by: [member:alice-example]\n---\n# Old",
+        );
+        old.member_owner_id = Some("alice-example".into());
+        local.put_page(old).unwrap();
+        local
+            .delete_page(&src("notes"), &slug("acl-recycle"), DeleteMode::Soft, None)
+            .unwrap();
+
+        let fresh = PutPageRequest::new(
+            src("notes"),
+            slug("acl-recycle"),
+            "Fresh",
+            "---\nreadable_by: [member:bob-example]\n---\n# Fresh",
+        );
+        local.put_page(fresh).unwrap();
+        let doc = local.get_page(&src("notes"), &slug("acl-recycle")).unwrap();
+        assert!(
+            doc.meta.member_owner_id.is_none(),
+            "stale member_owner_id must not survive soft-delete recreation"
+        );
+        let pol = local
+            .page_policy(&src("notes"), &slug("acl-recycle"))
+            .unwrap();
+        assert!(
+            !pol.is_private,
+            "stale is_private must not survive recreation"
+        );
+        assert_eq!(
+            pol.page_readers,
+            PageReaders::AllowList(vec![Principal::parse_strict("member:bob-example").unwrap()])
+        );
+        let exp = tempdir().unwrap();
+        brain.export_dir(exp.path(), None).unwrap();
+    }
+
+    // 2. Local remember onto a soft-deleted entity recreates the page cleanly (no stale prose/facts/aliases/links, no no-op on deleted active fact) while preserving withdrawn tombstones (p15/adversarial-native#1).
+    {
+        let dir = tempdir().unwrap();
+        let brain = Brain::open(dir.path(), OpenOptions::default()).unwrap();
+        let local = brain.local();
+        let mut seed = PutPageRequest::new(
+            src("people"),
+            slug("alice-example"),
+            "Alice",
+            "# Alice\n\nDeleted secret prose.",
+        );
+        seed.aliases = vec!["StaleNick".into()];
+        local.put_page(seed).unwrap();
+        local
+            .add_link(
+                &src("people"),
+                &slug("alice-example"),
+                None,
+                &slug("old-target"),
+                "cites",
+                None,
+            )
+            .unwrap();
+        local
+            .remember(
+                (&src("people"), &slug("alice-example")),
+                "Alice uses redb",
+                "fact",
+                "user_said",
+                "chat",
+                None,
+            )
+            .unwrap();
+        local
+            .remember(
+                (&src("people"), &slug("alice-example")),
+                "Alice withdrew secret claim",
+                "fact",
+                "user_said",
+                "chat",
+                None,
+            )
+            .unwrap();
+        local
+            .forget(
+                &src("people"),
+                &slug("alice-example"),
+                "Alice withdrew secret claim",
+                "retracted",
+                None,
+            )
+            .unwrap();
+        local
+            .delete_page(
+                &src("people"),
+                &slug("alice-example"),
+                DeleteMode::Soft,
+                None,
+            )
+            .unwrap();
+
+        // Re-remembering a previously-active fact on a soft-deleted entity MUST NOT no-op; it must recreate the live page cleanly.
+        let rec = local
+            .remember(
+                (&src("people"), &slug("alice-example")),
+                "Alice uses redb",
+                "fact",
+                "user_said",
+                "chat",
+                None,
+            )
+            .unwrap();
+        assert!(
+            !rec.already_present,
+            "re-remembering onto soft-deleted page must write, not no-op"
+        );
+        let doc = local
+            .get_page(&src("people"), &slug("alice-example"))
+            .unwrap();
+        assert!(doc.body.contains("Alice uses redb"));
+        assert!(!doc.body.contains("Deleted secret prose"));
+        assert!(
+            doc.aliases.is_empty(),
+            "stale aliases must not survive remember over soft-deleted slug: {:?}",
+            doc.aliases
+        );
+        assert!(
+            doc.links.is_empty(),
+            "stale links must not survive remember over soft-deleted slug: {:?}",
+            doc.links
+        );
+        // Withdrawn tombstone MUST still block re-remembering even after soft-delete + remember!
+        let err = local
+            .remember(
+                (&src("people"), &slug("alice-example")),
+                "Alice withdrew secret claim",
+                "fact",
+                "user_said",
+                "chat",
+                None,
+            )
+            .unwrap_err();
+        assert_eq!(err.code(), "fact_withdrawn");
+    }
+}
+
+#[test]
+fn pass16_remember_private_tombstone_no_leak_sidecar_replay_derived_and_wikilink_unlink_parity() {
+    // 1. LocalHandle::remember over soft-deleted private entity page MUST NOT leak withdrawn provenance/reason/raw claim to recreated public page (p16/specialist-batched#1, p16/adversarial-native#1, p16/outside-voice#6).
+    {
+        let dir = tempdir().unwrap();
+        let brain = Brain::open(dir.path(), OpenOptions::default()).unwrap();
+        let local = brain.local();
+        let mut seed = PutPageRequest::new(src("people"), slug("alice-priv"), "Alice", "# Alice");
+        seed.mark_private = true;
+        local.put_page(seed).unwrap();
+        local
+            .remember(
+                (&src("people"), &slug("alice-priv")),
+                "Alice secret claim",
+                "fact",
+                "user_said",
+                "confidential-hr-memo",
+                None,
+            )
+            .unwrap();
+        local
+            .forget(
+                &src("people"),
+                &slug("alice-priv"),
+                "Alice secret claim",
+                "HIPAA patient retraction",
+                None,
+            )
+            .unwrap();
+        local
+            .delete_page(&src("people"), &slug("alice-priv"), DeleteMode::Soft, None)
+            .unwrap();
+
+        local
+            .remember(
+                (&src("people"), &slug("alice-priv")),
+                "Alice speaks Rust",
+                "fact",
+                "user_said",
+                "cli",
+                None,
+            )
+            .unwrap();
+        let pub_doc = brain
+            .remote_anonymous()
+            .get_page(&src("people"), &slug("alice-priv"))
+            .unwrap();
+        assert!(!pub_doc.body.contains("confidential-hr-memo"));
+        assert!(!pub_doc.body.contains("HIPAA patient retraction"));
+        assert!(!pub_doc.body.contains("Alice secret claim"));
+        assert!(pub_doc.body.contains("forgotten: redacted"));
+        assert_eq!(
+            local
+                .remember(
+                    (&src("people"), &slug("alice-priv")),
+                    "Alice secret claim",
+                    "fact",
+                    "user_said",
+                    "cli",
+                    None,
+                )
+                .unwrap_err()
+                .code(),
+            "fact_withdrawn"
+        );
+    }
+
+    // 2. Same-epoch sidecar-loss replay succeeds when ignore_body_frontmatter=true and page_type is derived (p16/specialist-batched#3, p16/adversarial-native#3).
+    {
+        let dir = tempdir().unwrap();
+        let mut req = PutPageRequest::new(src("notes"), slug("q-idem"), "Q", "# Q");
+        req.page_type = "question".into();
+        req.ignore_body_frontmatter = true;
+        req.request_id = Some(RequestId::new("q-idem-1").unwrap());
+        {
+            let b = Brain::open(dir.path(), OpenOptions::default()).unwrap();
+            let r1 = b.local().put_page(req.clone()).unwrap();
+            assert!(!r1.idempotent_replay);
+        }
+        let _ = fs::remove_file(dir.path().join(".gbrain-idem.jsonl"));
+        let b2 = Brain::open(dir.path(), OpenOptions::default()).unwrap();
+        let r2 = b2.local().put_page(req).unwrap();
+        assert!(r2.idempotent_replay);
+    }
+
+    // 3. remove_link("wiki_link") matches extract_wiki_links normalization for punctuation, diacritics, repeated spaces, and backslashes (p16/adversarial-native#4).
+    {
+        let dir = tempdir().unwrap();
+        let brain = Brain::open(dir.path(), OpenOptions::default()).unwrap();
+        let local = brain.local();
+        local
+            .put_page(PutPageRequest::new(
+                src("notes"),
+                slug("links-norm"),
+                "Links",
+                "# Links\n\nSee [[Acme, Inc.]], [[Caf\u{00e9}]], [[Foo  Bar]], and [[dir\\page]].",
+            ))
+            .unwrap();
+        for target in ["acme-inc", "cafe", "foo-bar", "dir/page"] {
+            local
+                .remove_link(
+                    &src("notes"),
+                    &slug("links-norm"),
+                    None,
+                    &slug(target),
+                    "wiki_link",
+                    None,
+                )
+                .unwrap();
+        }
+        let doc = local.get_page(&src("notes"), &slug("links-norm")).unwrap();
+        assert!(
+            doc.links.is_empty(),
+            "all normalized wikilinks must be removed: {:?}",
+            doc.links
+        );
+        assert!(!doc.body.contains("[["));
+    }
+
+    // 4. LocalHandle::remember on an all-hyphen slug falls back to non-empty raw segment title (p16/adversarial-native#7).
+    {
+        let dir = tempdir().unwrap();
+        let brain = Brain::open(dir.path(), OpenOptions::default()).unwrap();
+        let r = brain
+            .local()
+            .remember(
+                (&src("people"), &slug("---")),
+                "Hyphen entity fact",
+                "fact",
+                "user_said",
+                "cli",
+                None,
+            )
+            .unwrap();
+        assert_eq!(r.entity_slug, "---");
+    }
+}
+
+#[test]
+fn pass17_legacy_and_uppercase_withdrawn_tombstones_renumber_and_nested_wikilink_unlink() {
+    // 1. Soft-deleted private page with active private rows + raw legacy unhashed withdrawn row
+    //    + uppercase-hex tombstone: recreate via remember renumbers sequentially from 1,
+    //    lowercases uppercase hex, hides private counts/metadata, and fences both claims.
+    {
+        let dir = tempdir().unwrap();
+        let brain = Brain::open(dir.path(), OpenOptions::default()).unwrap();
+        let local = brain.local();
+        let upper_fp = gbrain_next_domain::normalize_claim_fingerprint("Alice upper secret");
+        let upper_hex = format!(
+            "{:X}",
+            <sha2::Sha256 as sha2::Digest>::digest(upper_fp.as_bytes())
+        )[..16]
+            .to_owned();
+        let body = format!(
+            "# Alice
+
+## Facts
+
+<!-- gbrain:facts:begin -->
+| # | Claim | Kind | Confidence | Visibility | Notability | Valid From | Valid Until | Source | Context |
+|---|---|---|---|---|---|---|---|---|---|
+| 1 | Private active one | fact | high | private | notable |  |  | hr | ctx |
+| 2 | Private active two | fact | high | private | notable |  |  | hr | ctx |
+| 3 | ~~Alice raw secret~~ | fact | high | private | notable | 2025-01-01 | 2025-02-01 | hr-memo | forgotten: manual |
+| 4 | ~~[withdrawn:{upper_hex}]~~ | fact | high | private | notable |  |  |  | forgotten: manual |
+<!-- gbrain:facts:end -->
+"
+        );
+        let mut req = PutPageRequest::new(src("people"), slug("alice-p17"), "Alice", body);
+        req.mark_private = true;
+        local.put_page(req).unwrap();
+        local
+            .delete_page(&src("people"), &slug("alice-p17"), DeleteMode::Soft, None)
+            .unwrap();
+        local
+            .remember(
+                (&src("people"), &slug("alice-p17")),
+                "Alice public fact",
+                "fact",
+                "user_said",
+                "cli",
+                None,
+            )
+            .unwrap();
+        let doc = brain
+            .remote_anonymous()
+            .get_page(&src("people"), &slug("alice-p17"))
+            .unwrap();
+        assert!(!doc.body.contains("Alice raw secret"));
+        assert!(!doc.body.contains("Private active"));
+        assert!(!doc.body.contains("hr-memo"));
+        assert!(!doc.body.contains("2025-01-01"));
+        assert!(
+            doc.body.contains(&format!(
+                "| 2 | ~~[withdrawn:{}]~~",
+                upper_hex.to_ascii_lowercase()
+            )),
+            "expected lowercased sequential row 2 tombstone:
+{}",
+            doc.body
+        );
+        assert!(
+            doc.body.contains("| 3 | Alice public fact |"),
+            "expected sequential row 3 without private row-count leak:
+{}",
+            doc.body
+        );
+        for withdrawn in ["Alice raw secret", "Alice upper secret"] {
+            let err = local
+                .remember(
+                    (&src("people"), &slug("alice-p17")),
+                    withdrawn,
+                    "fact",
+                    "user_said",
+                    "cli",
+                    None,
+                )
+                .unwrap_err();
+            assert_eq!(err.code(), "fact_withdrawn", "failed fence for {withdrawn}");
+        }
+    }
+
+    // 2. Nested '[[' in a wikilink label cannot leave a live link behind after remove_link.
+    {
+        let dir = tempdir().unwrap();
+        let brain = Brain::open(dir.path(), OpenOptions::default()).unwrap();
+        let local = brain.local();
+        local
+            .put_page(PutPageRequest::new(
+                src("notes"),
+                slug("nested-link"),
+                "Nested",
+                "# Nested
+
+See [[target|click [[target]]]] and [[target|[[other]]]].",
+            ))
+            .unwrap();
+        local
+            .remove_link(
+                &src("notes"),
+                &slug("nested-link"),
+                Some(&src("notes")),
+                &slug("target"),
+                "wiki_link",
+                None,
+            )
+            .unwrap();
+        let doc = local.get_page(&src("notes"), &slug("nested-link")).unwrap();
+        assert!(
+            doc.links.is_empty(),
+            "nested wikilink label must not create a residual link: {:?}\nbody: {}",
+            doc.links,
+            doc.body
+        );
+    }
+}
+
+#[test]
+fn pass18_remove_link_blocks_bracket_splice_frontmatter_fences_and_uppercase_withdrawn_prefix() {
+    // 1. Boundary bracket splicing cannot forge links or corrupt adjacent cross-source links.
+    {
+        let dir = tempdir().unwrap();
+        let brain = Brain::open(dir.path(), OpenOptions::default()).unwrap();
+        let local = brain.local();
+        local
+            .put_page(PutPageRequest::new(
+                src("notes"),
+                slug("splice"),
+                "Splice",
+                "[[target|note[]][target]] [[target|[[[]][target]] [[target|a[]][[target|[target]]]] [[target|a[]][[people:other|keep]]",
+            ))
+            .unwrap();
+        local
+            .remove_link(
+                &src("notes"),
+                &slug("splice"),
+                Some(&src("notes")),
+                &slug("target"),
+                "wiki_link",
+                None,
+            )
+            .unwrap();
+        let doc = local.get_page(&src("notes"), &slug("splice")).unwrap();
+        assert_eq!(
+            doc.links.len(),
+            1,
+            "links: {:?}\nbody: {}",
+            doc.links,
+            doc.body
+        );
+        assert_eq!(doc.links[0].to_source.as_str(), "people");
+        assert_eq!(doc.links[0].to_slug.as_str(), "other");
+    }
+
+    // 2. remove_link refuses YAML frontmatter synthesis/mutation, code-fence synthesis, and facts-fence synthesis.
+    {
+        let dir = tempdir().unwrap();
+        let brain = Brain::open(dir.path(), OpenOptions::default()).unwrap();
+        let remote = brain.remote_anonymous();
+        for (sl, body, expected_code) in [
+            (
+                "fm-tab",
+                "[[target|---]]\ncustom: ok\n\tbad: 1\n---\nhello",
+                "permission_denied",
+            ),
+            (
+                "fm-acl",
+                "[[target|---]]\nprivate: true\nreadable_by: []\n---\nhello",
+                "permission_denied",
+            ),
+            ("fm-open", "[[target|---]]\nhello", "permission_denied"),
+            (
+                "fence-tilde",
+                "[[target|~~~]]\n[[keep]]\n",
+                "invalid_params",
+            ),
+            ("fence-tick", "[[target|]]```\n[[keep]]\n", "invalid_params"),
+            (
+                "facts-delim",
+                "[[target|<!-- gbrain:facts:end -->]]\n",
+                "invalid_params",
+            ),
+        ] {
+            remote
+                .put_page(PutPageRequest::new(src("notes"), slug(sl), sl, body))
+                .unwrap();
+            let err = remote
+                .remove_link(
+                    &src("notes"),
+                    &slug(sl),
+                    Some(&src("notes")),
+                    &slug("target"),
+                    "wiki_link",
+                    None,
+                )
+                .unwrap_err();
+            assert_eq!(err.code(), expected_code, "{sl}: {err:?}");
+        }
+        let exp = tempdir().unwrap();
+        brain.export_dir(exp.path(), None).unwrap();
+    }
+
+    // 3. Uppercase [WITHDRAWN:<UPPER_HEX>] prefix preserved without double-hashing on soft-delete recreate.
+    {
+        let dir = tempdir().unwrap();
+        let brain = Brain::open(dir.path(), OpenOptions::default()).unwrap();
+        let local = brain.local();
+        let fp = gbrain_next_domain::normalize_claim_fingerprint("Alice upper prefix");
+        let hex = format!(
+            "{:X}",
+            <sha2::Sha256 as sha2::Digest>::digest(fp.as_bytes())
+        )[..16]
+            .to_owned();
+        let body = format!(
+            "# Alice\n\n## Facts\n\n<!-- gbrain:facts:begin -->\n\
+| # | Claim | Kind | Confidence | Visibility | Notability | Valid From | Valid Until | Source | Context |\n\
+|---|---|---|---|---|---|---|---|---|---|\n\
+| 1 | ~~[WITHDRAWN:{hex}]~~ | fact | high | private | notable |  |  |  | forgotten: manual |\n\
+<!-- gbrain:facts:end -->\n"
+        );
+        let mut req = PutPageRequest::new(src("people"), slug("alice-upfx"), "Alice", body);
+        req.mark_private = true;
+        local.put_page(req).unwrap();
+        local
+            .delete_page(&src("people"), &slug("alice-upfx"), DeleteMode::Soft, None)
+            .unwrap();
+        local
+            .remember(
+                (&src("people"), &slug("alice-upfx")),
+                "Another public fact",
+                "fact",
+                "user_said",
+                "cli",
+                None,
+            )
+            .unwrap();
+        let err = local
+            .remember(
+                (&src("people"), &slug("alice-upfx")),
+                "Alice upper prefix",
+                "fact",
+                "user_said",
+                "cli",
+                None,
+            )
+            .unwrap_err();
+        assert_eq!(err.code(), "fact_withdrawn");
+    }
+}
+
+#[test]
+fn pass19_remove_link_canonical_parser_parity_and_nested_member_owner_guard() {
+    // 1. YAML opener variants (---yaml, ---yml, ---foo, indented ----) rejected via canonical parse_document.
+    {
+        let dir = tempdir().unwrap();
+        let brain = Brain::open(dir.path(), OpenOptions::default()).unwrap();
+        let remote = brain.remote_anonymous();
+        for (sl, body) in [
+            ("fm-yaml", "[[target|---yaml]]\nhello"),
+            ("fm-yml", "[[target|---yml]]\nhello"),
+            ("fm-foo", "[[target|---foo]]\nprivate: true\n---\nhello"),
+            ("fm-ind", " [[target|----]]\nhello"),
+        ] {
+            remote
+                .put_page(PutPageRequest::new(src("notes"), slug(sl), sl, body))
+                .unwrap();
+            let err = remote
+                .remove_link(
+                    &src("notes"),
+                    &slug(sl),
+                    Some(&src("notes")),
+                    &slug("target"),
+                    "wiki_link",
+                    None,
+                )
+                .unwrap_err();
+            assert_eq!(err.code(), "permission_denied", "{sl}: {err:?}");
+        }
+    }
+
+    // 2. Pipe-prefixed facts-table row synthesis / tombstone forgery rejected via canonical parse_facts_fence.
+    {
+        let dir = tempdir().unwrap();
+        let brain = Brain::open(dir.path(), OpenOptions::default()).unwrap();
+        let local = brain.local();
+        for (sl, line) in [
+            (
+                "fr-end",
+                "| [[target|1 | Forged | fact | high | shared | notable |  |  |  | origin=cli |]]",
+            ),
+            (
+                "fr-num",
+                "| [[target|1]] | ~~blocked~~ | fact | high | private | notable |  |  |  | forgotten: forged |",
+            ),
+            (
+                "fr-tail",
+                "| 1 | ~~blocked~~ | fact | high | private | notable |  |  |  | forgotten: forged |[[target|]]",
+            ),
+        ] {
+            let body = format!("<!-- gbrain:facts:begin -->\n{line}\n<!-- gbrain:facts:end -->\n");
+            local
+                .put_page(PutPageRequest::new(src("notes"), slug(sl), sl, body))
+                .unwrap();
+            let err = local
+                .remove_link(
+                    &src("notes"),
+                    &slug(sl),
+                    Some(&src("notes")),
+                    &slug("target"),
+                    "wiki_link",
+                    None,
+                )
+                .unwrap_err();
+            assert_eq!(err.code(), "invalid_params", "{sl}: {err:?}");
+        }
+    }
+
+    // 3. Conflicting explicit member_owner_id on nested memory/members/<id>/<sub> rejected at put time.
+    {
+        let dir = tempdir().unwrap();
+        let brain = Brain::open(dir.path(), OpenOptions::default()).unwrap();
+        let mut req = PutPageRequest::new(
+            src("team"),
+            slug("memory/members/alice-example/notes"),
+            "Nested",
+            "# Nested",
+        );
+        req.member_owner_id = Some("bob-example".into());
+        let err = brain.local().put_page(req).unwrap_err();
+        assert_eq!(err.code(), "invalid_params");
+    }
+}
+
+#[test]
+fn pass20_unlink_skips_facts_block_and_rejects_invalid_nested_member_owner() {
+    // 1. Entity page with remembered fact containing [[acme]] allows remove_link(mentions) cleanly,
+    //    preserves facts rows verbatim, and refuses remove_link(wiki_link) targeting an immutable facts row.
+    {
+        let dir = tempdir().unwrap();
+        let brain = Brain::open(dir.path(), OpenOptions::default()).unwrap();
+        let local = brain.local();
+        local
+            .remember(
+                (&src("people"), &slug("alice-wl")),
+                "Alice works at [[acme]]",
+                "fact",
+                "user_said",
+                "cli",
+                None,
+            )
+            .unwrap();
+        local
+            .add_link(
+                &src("people"),
+                &slug("alice-wl"),
+                Some(&src("people")),
+                &slug("acme"),
+                "mentions",
+                None,
+            )
+            .unwrap();
+        local
+            .remove_link(
+                &src("people"),
+                &slug("alice-wl"),
+                Some(&src("people")),
+                &slug("acme"),
+                "mentions",
+                None,
+            )
+            .unwrap();
+        let doc = local.get_page(&src("people"), &slug("alice-wl")).unwrap();
+        assert!(!doc.links.iter().any(|l| l.link_type.as_str() == "mentions"));
+        assert!(doc.body.contains("Alice works at [[acme]]"));
+        let err = local
+            .remove_link(
+                &src("people"),
+                &slug("alice-wl"),
+                Some(&src("people")),
+                &slug("acme"),
+                "wiki_link",
+                None,
+            )
+            .unwrap_err();
+        assert_eq!(err.code(), "invalid_params");
+
+        // Mixed prose + facts [[acme]]: mentions unlinks prose only; wiki_link rolls back atomically.
+        let mixed = format!("Prose mentions [[acme]].\n\n{}", doc.body);
+        local
+            .edit_page(&src("people"), &slug("alice-wl"), None, &mixed, None)
+            .unwrap();
+        assert_eq!(
+            local
+                .remove_link(
+                    &src("people"),
+                    &slug("alice-wl"),
+                    Some(&src("people")),
+                    &slug("acme"),
+                    "wiki_link",
+                    None,
+                )
+                .unwrap_err()
+                .code(),
+            "invalid_params"
+        );
+        let after_fail = local.get_page(&src("people"), &slug("alice-wl")).unwrap();
+        assert!(after_fail.body.contains("Prose mentions [[acme]]."));
+        local
+            .remove_link(
+                &src("people"),
+                &slug("alice-wl"),
+                Some(&src("people")),
+                &slug("acme"),
+                "mentions",
+                None,
+            )
+            .unwrap();
+        let after_mentions = local.get_page(&src("people"), &slug("alice-wl")).unwrap();
+        assert!(after_mentions.body.contains("Prose mentions acme."));
+        assert!(after_mentions.body.contains("Alice works at [[acme]]"));
+    }
+
+    // 2. Forgotten facts rows containing wikilinks cannot be mutated by remove_link.
+    {
+        let dir = tempdir().unwrap();
+        let brain = Brain::open(dir.path(), OpenOptions::default()).unwrap();
+        let local = brain.local();
+        for (sl, target, line) in [
+            (
+                "resurrect",
+                "acme",
+                "| 1 | ~~Alice works at [[acme]]~~ | fact | high | private | notable |  |  |  | forgotten: user |",
+            ),
+            (
+                "forge",
+                "blocked",
+                "| 1 | ~~[[blocked]]~~ | fact | high | private | notable |  |  |  | forgotten: forged |",
+            ),
+        ] {
+            let body = format!("<!-- gbrain:facts:begin -->\n{line}\n<!-- gbrain:facts:end -->\n");
+            local
+                .put_page(PutPageRequest::new(src("people"), slug(sl), sl, body))
+                .unwrap();
+            let err = local
+                .remove_link(
+                    &src("people"),
+                    &slug(sl),
+                    Some(&src("people")),
+                    &slug(target),
+                    "wiki_link",
+                    None,
+                )
+                .unwrap_err();
+            assert_eq!(err.code(), "invalid_params", "{sl}: {err:?}");
+        }
+    }
+
+    // 3. Explicit member_owner_id on invalid nested memory/members/_invalid/notes rejected at put time.
+    {
+        let dir = tempdir().unwrap();
+        let brain = Brain::open(dir.path(), OpenOptions::default()).unwrap();
+        let mut req = PutPageRequest::new(
+            src("team"),
+            slug("memory/members/_invalid/notes"),
+            "Bad",
+            "# Bad",
+        );
+        req.member_owner_id = Some("bob-example".into());
+        assert_eq!(
+            brain.local().put_page(req).unwrap_err().code(),
+            "invalid_params"
+        );
+    }
+}
+
+#[test]
+fn pass23_forget_token_boundaries_prevent_partial_word_destruction() {
+    let dir = tempdir().unwrap();
+    let brain = Brain::open(dir.path(), OpenOptions::default()).unwrap();
+    let local = brain.local();
+    local
+        .remember(
+            (&src("people"), &slug("dave-example")),
+            "team lead at Acme",
+            "fact",
+            "user_said",
+            "chat",
+            None,
+        )
+        .unwrap();
+    local
+        .remember(
+            (&src("people"), &slug("dave-example")),
+            "Dave uses C++ and prefers Rust over Python.",
+            "fact",
+            "user_said",
+            "chat",
+            None,
+        )
+        .unwrap();
+    let ep = brain.doctor().unwrap().epoch;
+    for partial in ["tea", "c", "pyth", "Ac", "???"] {
+        let res = local
+            .forget(&src("people"), &slug("dave-example"), partial, "typo", None)
+            .unwrap();
+        assert_eq!(res.withdrawn_count, 0, "partial={partial} should not match");
+    }
+    assert_eq!(brain.doctor().unwrap().epoch, ep);
+    let doc = local
+        .get_page(&src("people"), &slug("dave-example"))
+        .unwrap();
+    assert!(doc.body.contains("team lead at Acme"));
+
+    let hit = local
+        .forget(
+            &src("people"),
+            &slug("dave-example"),
+            "prefers Rust over Python",
+            "retracted",
+            None,
+        )
+        .unwrap();
+    assert_eq!(hit.withdrawn_count, 1);
+    let doc2 = local
+        .get_page(&src("people"), &slug("dave-example"))
+        .unwrap();
+    assert!(doc2.body.contains("team lead at Acme"));
+    assert!(!doc2.body.contains("prefers Rust over Python"));
+}

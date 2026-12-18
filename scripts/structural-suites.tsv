@@ -364,7 +364,7 @@ test/scripts/check-master-preserved.test.ts	(file-level)	82	readFileSync
 test/scripts/check-public-surface.test.ts	dropped manifest entries	7	bun-file
 test/scripts/check-public-surface.test.ts	the base it compares with	10	bun-file
 test/scripts/check-public-surface.test.ts	the committed manifest	3	bun-file
-test/scripts/check-test-discriminates.test.ts	(file-level)	3	exec-scan
+test/scripts/check-test-discriminates.test.ts	(file-level)	7	exec-scan
 test/scripts/check-test-expiry-clocks.test.ts	(file-level)	18	exec-scan
 test/scripts/chunk-visibility-ratchet.test.ts	check-chunk-visibility.ts	6	readFileSync
 test/scripts/ci-bounded-run.test.ts	(file-level)	7	readFileSync
@@ -387,7 +387,7 @@ test/scripts/classify-tests.test.ts	classify-tests detectors	23	bun-file,doctor-
 test/scripts/classify-tests.test.ts	structural-suites manifest	1	readFileSync
 test/scripts/convergence-split.test.ts	managed-sync convergence cells (GST-4289)	3	readFileSync
 test/scripts/coverage-diff-gate.test.ts	exemptions	3	readFileSync
-test/scripts/data-safety-native-workflow.test.ts	data-safety native CI coverage	22	readFileSync
+test/scripts/data-safety-native-workflow.test.ts	data-safety native CI coverage	23	readFileSync
 test/scripts/e2e-backend-matrix.test.ts	scripts/e2e-backend-matrix.txt	3	readFileSync
 test/scripts/e2e-live-key-only.test.ts	shared live-key E2E exclusion list	4	readFileSync
 test/scripts/e2e-matrix.test.ts	frozen E2E matrix	9	readFileSync
@@ -398,6 +398,7 @@ test/scripts/e2e-shard-budget.test.ts	E2E shard-time budget	4	readFileSync
 test/scripts/e2e-wiring.test.ts	(file-level)	14	readFileSync
 test/scripts/engine-pregate-issue.test.ts	engine pre-gate issue routing	15	readFileSync
 test/scripts/engine-raw-sql-ratchet.test.ts	check-engine-raw-sql-ratchet.ts: shrink-only baseline	11	readFileSync
+test/scripts/fix-wave-gate.test.ts	fix-wave gate decision	7	readFileSync
 test/scripts/fix-wave-gate.test.ts	fix-wave gate workflow	3	readFileSync
 test/scripts/full-ci-workflow.test.ts	full CI on pull requests	10	readFileSync
 test/scripts/full-ci-workflow.test.ts	full-ci label lifetime	7	readFileSync
