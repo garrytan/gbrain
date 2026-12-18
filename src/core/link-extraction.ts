@@ -1105,6 +1105,10 @@ export async function extractBodyLinks(slug: string, content: string, pageType: 
       }, item.index);
     }
   }
+  // A transcript-imported page quotes file citations and shell text, not references it authored: its links still
+  // resolve to existing pages, but an unresolved one is never recorded as a wanted page.
+  const imported = opts.frontmatter?.transcript_import;
+  if (imported && typeof imported === 'object') for (const link of links) delete link.candidate.authoredRef;
   return { links, attendanceComplete: [...attendancePending].every(index => attendanceResolved.has(index) && !attendanceAmbiguous.has(index)) };
 }
 
