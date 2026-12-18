@@ -4443,21 +4443,22 @@ fn pass20_unlink_skips_facts_block_and_rejects_invalid_nested_member_owner() {
         assert!(after_mentions.body.contains("Alice works at [[acme]]"));
     }
 
-    // 2. Forgotten facts rows containing wikilinks cannot be mutated by remove_link.
+    // 2. Struck facts rows containing wikilinks cannot be mutated by remove_link, and legacy
+    //    forgotten facts rows are redacted on write to hash-only tombstones with zero persisted links.
     {
         let dir = tempdir().unwrap();
         let brain = Brain::open(dir.path(), OpenOptions::default()).unwrap();
         let local = brain.local();
         for (sl, target, line) in [
             (
-                "resurrect",
+                "resurrect-sup",
                 "acme",
-                "| 1 | ~~Alice works at [[acme]]~~ | fact | high | private | notable |  |  |  | forgotten: user |",
+                "| 1 | ~~Alice works at [[acme]]~~ | fact | high | private | notable |  |  |  | superseded by #2 |",
             ),
             (
-                "forge",
+                "forge-sup",
                 "blocked",
-                "| 1 | ~~[[blocked]]~~ | fact | high | private | notable |  |  |  | forgotten: forged |",
+                "| 1 | ~~[[blocked]]~~ | fact | high | private | notable |  |  |  | superseded by #2 |",
             ),
         ] {
             let body = format!("<!-- gbrain:facts:begin -->\n{line}\n<!-- gbrain:facts:end -->\n");
@@ -4475,6 +4476,40 @@ fn pass20_unlink_skips_facts_block_and_rejects_invalid_nested_member_owner() {
                 )
                 .unwrap_err();
             assert_eq!(err.code(), "invalid_params", "{sl}: {err:?}");
+        }
+        for (sl, claim, target, line) in [
+            (
+                "resurrect",
+                "Alice works at [[acme]]",
+                "acme",
+                "| 1 | ~~Alice works at [[acme]]~~ | fact | high | private | notable |  |  |  | forgotten: user |",
+            ),
+            (
+                "forge",
+                "[[blocked]]",
+                "blocked",
+                "| 1 | ~~[[blocked]]~~ | fact | high | private | notable |  |  |  | forgotten: forged |",
+            ),
+        ] {
+            let body = format!("<!-- gbrain:facts:begin -->\n{line}\n<!-- gbrain:facts:end -->\n");
+            local
+                .put_page(PutPageRequest::new(src("people"), slug(sl), sl, body))
+                .unwrap();
+            let doc = local.get_page(&src("people"), &slug(sl)).unwrap();
+            assert!(doc.body.contains("~~[withdrawn:"));
+            assert!(!doc.body.contains(target));
+            assert_eq!(doc.links.len(), 0);
+            let err = local
+                .remember(
+                    (&src("people"), &slug(sl)),
+                    claim,
+                    "fact",
+                    "user_said",
+                    "cli",
+                    None,
+                )
+                .unwrap_err();
+            assert_eq!(err.code(), "fact_withdrawn", "{sl}: {err:?}");
         }
     }
 
@@ -6681,5 +6716,417 @@ Prose mentions [[public-peer]].
         assert_eq!(by_path.get("w-sup.md"), Some(&"fact_withdrawn"));
         assert_eq!(by_path.get("p-forg.md"), Some(&"fact_purged"));
         assert_eq!(by_path.get("same-clash.md"), Some(&"fact_withdrawn"));
+    }
+}
+
+#[test]
+fn pass7_pre_f_healing_links_backlinks_forget_put_redaction_and_soft_delete_purge() {
+    use gbrain_next_storage::{
+        FactPurgeInput, FactWithdrawalInput, PAGE_BODIES, STORE_FILE_NAME, WriteBatch, WriteOp,
+        decode_full_body, fact_fingerprint_v2_hex,
+    };
+    use redb::{Builder, ConcurrencyMode, ReadableDatabase, ReadableTable};
+
+    let ts = TimestampUs::new(1_765_000_000_000_000).unwrap();
+
+    let seed_unhealed = |local: &gbrain_next::LocalHandle, name: &str| {
+        for peer in ["peer-p7", "prose-drop-p7", "keep-p7"] {
+            let _ = local.put_page(PutPageRequest::new(
+                src("notes"),
+                slug(peer),
+                peer,
+                format!("# {peer}"),
+            ));
+        }
+        let body = "# Unhealed\n\nIntro prose linking [[peer-p7]] and [[prose-drop-p7]] and [[keep-p7]].\n\n## Facts\n<!-- gbrain:facts:begin -->\n\
+| # | Claim | Kind | Confidence | Visibility | Notability | Valid From | Valid Until | Source | Context |\n\
+|---|---|---|---|---|---|---|---|---|---|\n\
+| 1 | Secret merger AcmeCorp [[peer-p7]] | fact | high | public | notable | | | user_said | |\n\
+| 2 | Raw withdrawn beta [[secret-w-p7]] | fact | high | public | notable | | | user_said | |\n\
+| 3 | Public AcmeCorp note | fact | high | public | notable | | | user_said | |\n\
+<!-- gbrain:facts:end -->\n";
+        local
+            .put_page(PutPageRequest::new(src("notes"), slug(name), name, body))
+            .unwrap();
+        local
+            .commit_batch(&WriteBatch {
+                request_id: RequestId::new(format!("raw-tmb-{name}")).unwrap(),
+                ops: vec![
+                    WriteOp::RecordFactPurge(FactPurgeInput::for_claim(
+                        src("notes"),
+                        Some(slug(name)),
+                        "Secret merger AcmeCorp [[peer-p7]]",
+                        ts,
+                    )),
+                    WriteOp::RecordFactWithdrawal(FactWithdrawalInput::for_claim(
+                        src("notes"),
+                        Some(slug(name)),
+                        "Raw withdrawn beta [[secret-w-p7]]",
+                        ts,
+                        SafeText::new("raw").unwrap(),
+                    )),
+                ],
+            })
+            .unwrap();
+    };
+
+    // 1. Each mutator independently heals a fresh unhealed page containing raw Purged + Withdrawn rows.
+    {
+        let dir = tempdir().unwrap();
+        let brain = Brain::open(dir.path(), OpenOptions::default()).unwrap();
+        let local = brain.local();
+        let rmt = brain.remote_anonymous();
+
+        seed_unhealed(&local, "m-edit");
+        let probe_err = rmt
+            .edit_page(
+                &src("notes"),
+                &slug("m-edit"),
+                Some("merger"),
+                "merger_",
+                None,
+            )
+            .unwrap_err();
+        assert_eq!(probe_err.code(), "invalid_params");
+        let reinject_err = local
+            .edit_page(
+                &src("notes"),
+                &slug("m-edit"),
+                Some("<!-- gbrain:facts:end -->"),
+                "| 9 | Secret merger AcmeCorp [[peer-p7]] | fact | high | public | notable | | | user_said | |\n<!-- gbrain:facts:end -->",
+                None,
+            )
+            .unwrap_err();
+        assert_eq!(reinject_err.code(), "rust_fact_purged");
+        local
+            .edit_page(
+                &src("notes"),
+                &slug("m-edit"),
+                Some("Intro prose"),
+                "Edited intro",
+                None,
+            )
+            .unwrap();
+        let d = local.get_page(&src("notes"), &slug("m-edit")).unwrap();
+        assert!(!d.body.contains("Secret merger"));
+        assert!(!d.body.contains("Raw withdrawn beta"));
+        assert!(d.body.contains("~~[withdrawn:"));
+        assert!(d.body.contains("Public AcmeCorp note"));
+        assert!(!d.links.iter().any(|l| l.to_slug.as_str() == "secret-w-p7"));
+
+        seed_unhealed(&local, "m-alias");
+        local
+            .add_alias(&src("notes"), &slug("m-alias"), "Fresh Alias", None)
+            .unwrap();
+        let d = local.get_page(&src("notes"), &slug("m-alias")).unwrap();
+        assert!(!d.body.contains("Secret merger"));
+        assert!(d.body.contains("~~[withdrawn:"));
+        assert!(!d.links.iter().any(|l| l.to_slug.as_str() == "secret-w-p7"));
+
+        seed_unhealed(&local, "m-addlink");
+        local
+            .add_link(
+                &src("notes"),
+                &slug("m-addlink"),
+                Some(&src("notes")),
+                &slug("keep-p7"),
+                "mentions",
+                None,
+            )
+            .unwrap();
+        let d = local.get_page(&src("notes"), &slug("m-addlink")).unwrap();
+        assert!(!d.body.contains("Secret merger"));
+        assert!(d.body.contains("~~[withdrawn:"));
+        assert!(!d.links.iter().any(|l| l.to_slug.as_str() == "secret-w-p7"));
+
+        seed_unhealed(&local, "m-remlink");
+        local
+            .remove_link(
+                &src("notes"),
+                &slug("m-remlink"),
+                Some(&src("notes")),
+                &slug("peer-p7"),
+                "wiki_link",
+                None,
+            )
+            .unwrap();
+        let d = local.get_page(&src("notes"), &slug("m-remlink")).unwrap();
+        assert!(!d.body.contains("[[peer-p7]]"));
+        assert!(!d.body.contains("Secret merger"));
+        assert!(d.body.contains("~~[withdrawn:"));
+        assert!(!d.links.iter().any(|l| l.to_slug.as_str() == "peer-p7"));
+
+        seed_unhealed(&local, "m-rem");
+        local
+            .remember(
+                (&src("notes"), &slug("m-rem")),
+                "Unrelated remembered fact",
+                "fact",
+                "user_said",
+                "cli",
+                None,
+            )
+            .unwrap();
+        let d = local.get_page(&src("notes"), &slug("m-rem")).unwrap();
+        assert!(!d.body.contains("Secret merger"));
+        assert!(d.body.contains("~~[withdrawn:"));
+        assert!(d.body.contains("Unrelated remembered fact"));
+        assert!(!d.links.iter().any(|l| l.to_slug.as_str() == "secret-w-p7"));
+
+        seed_unhealed(&local, "m-forget");
+        let ep_before = brain.doctor().unwrap().epoch;
+        let probe_f = rmt
+            .forget(&src("notes"), &slug("m-forget"), "merger", "probe", None)
+            .unwrap();
+        assert_eq!(probe_f.withdrawn_count, 0);
+        assert_eq!(brain.doctor().unwrap().epoch, ep_before);
+        let real_f = rmt
+            .forget(&src("notes"), &slug("m-forget"), "AcmeCorp", "user", None)
+            .unwrap();
+        assert_eq!(real_f.withdrawn_count, 1);
+        let d = local.get_page(&src("notes"), &slug("m-forget")).unwrap();
+        assert!(!d.body.contains("Secret merger"));
+        assert!(!d.body.contains("Public AcmeCorp note"));
+        assert!(!d.links.iter().any(|l| l.to_slug.as_str() == "secret-w-p7"));
+    }
+
+    // 2. links_from and backlinks_to hide scrubbed tombstoned fact wiki_links while preserving explicit wiki_links.
+    {
+        let dir = tempdir().unwrap();
+        let brain = Brain::open(dir.path(), OpenOptions::default()).unwrap();
+        let local = brain.local();
+        for peer in ["secret-partner-p7", "explicit-peer-p7"] {
+            local
+                .put_page(PutPageRequest::new(
+                    src("notes"),
+                    slug(peer),
+                    peer,
+                    format!("# {peer}"),
+                ))
+                .unwrap();
+        }
+        let body = "# Link Fence\n\n## Facts\n<!-- gbrain:facts:begin -->\n\
+| # | Claim | Kind | Confidence | Visibility | Notability | Valid From | Valid Until | Source | Context |\n\
+|---|---|---|---|---|---|---|---|---|---|\n\
+| 1 | Met secretly with [[secret-partner-p7]] | fact | high | public | notable | | | user_said | |\n\
+<!-- gbrain:facts:end -->\n";
+        local
+            .put_page(PutPageRequest::new(
+                src("notes"),
+                slug("src-link"),
+                "Link Fence",
+                body,
+            ))
+            .unwrap();
+        local
+            .add_link(
+                &src("notes"),
+                &slug("src-link"),
+                Some(&src("notes")),
+                &slug("explicit-peer-p7"),
+                "wiki_link",
+                None,
+            )
+            .unwrap();
+        local
+            .commit_batch(&WriteBatch {
+                request_id: RequestId::new("raw-tmb-links").unwrap(),
+                ops: vec![WriteOp::RecordFactWithdrawal(
+                    FactWithdrawalInput::for_claim(
+                        src("notes"),
+                        Some(slug("src-link")),
+                        "Met secretly with [[secret-partner-p7]]",
+                        ts,
+                        SafeText::new("raw").unwrap(),
+                    ),
+                )],
+            })
+            .unwrap();
+        let rmt = brain.remote_anonymous();
+        let lf = rmt.links_from(&src("notes"), &slug("src-link")).unwrap();
+        assert!(!lf.iter().any(|l| l.to_slug.as_str() == "secret-partner-p7"));
+        assert!(lf.iter().any(|l| l.to_slug.as_str() == "explicit-peer-p7"));
+        let bl_secret = rmt
+            .backlinks_to(&src("notes"), &slug("secret-partner-p7"))
+            .unwrap();
+        assert_eq!(bl_secret.len(), 0);
+        let bl_exp = rmt
+            .backlinks_to(&src("notes"), &slug("explicit-peer-p7"))
+            .unwrap();
+        assert_eq!(bl_exp.len(), 1);
+    }
+
+    // 3. put_page & edit_page(None) redact legacy forgotten rows before persisting to PAGE_BODIES / LINKS.
+    {
+        let dir = tempdir().unwrap();
+        let brain = Brain::open(dir.path(), OpenOptions::default()).unwrap();
+        let local = brain.local();
+        let rmt = brain.remote_anonymous();
+        local
+            .put_page(PutPageRequest::new(
+                src("notes"),
+                slug("secret-peer-put"),
+                "Secret Peer",
+                "# Secret Peer",
+            ))
+            .unwrap();
+        let legacy_claim = "Secret legacy [[secret-peer-put]]";
+        let legacy_h16 = &fact_fingerprint_v2_hex(legacy_claim)[..16];
+        let body = format!(
+            "# Put Redact\n\n## Facts\n<!-- gbrain:facts:begin -->\n\
+| # | Claim | Kind | Confidence | Visibility | Notability | Valid From | Valid Until | Source | Context |\n\
+|---|---|---|---|---|---|---|---|---|---|\n\
+| 1 | ~~{legacy_claim}~~ | fact | high | shared | notable |  |  |  | forgotten: old |\n\
+<!-- gbrain:facts:end -->\n"
+        );
+        let mut req = PutPageRequest::new(src("notes"), slug("put-redacted"), "Put Redact", &body);
+        req.request_id = Some(RequestId::new("put-red-r1").unwrap());
+        local.put_page(req).unwrap();
+        let mut replay_req =
+            PutPageRequest::new(src("notes"), slug("put-redacted"), "Put Redact", &body);
+        replay_req.request_id = Some(RequestId::new("put-red-r1").unwrap());
+        assert!(local.put_page(replay_req).unwrap().idempotent_replay);
+        assert_eq!(
+            local
+                .put_page(PutPageRequest::new(
+                    src("notes"),
+                    slug("put-redacted"),
+                    "Put Redact",
+                    &body,
+                ))
+                .unwrap_err()
+                .code(),
+            "fact_withdrawn"
+        );
+        local
+            .put_page(PutPageRequest::new(
+                src("notes"),
+                slug("edit-none-red"),
+                "Edit None",
+                "# Edit None",
+            ))
+            .unwrap();
+        let body2 = "# Edit None\n\n## Facts\n<!-- gbrain:facts:begin -->\n\
+| # | Claim | Kind | Confidence | Visibility | Notability | Valid From | Valid Until | Source | Context |\n\
+|---|---|---|---|---|---|---|---|---|---|\n\
+| 1 | ~~Remote edit legacy [[secret-peer-put]]~~ | fact | high | shared | notable |  |  |  | forgotten: old |\n\
+<!-- gbrain:facts:end -->\n";
+        rmt.edit_page(&src("notes"), &slug("edit-none-red"), None, body2, None)
+            .unwrap();
+        assert_eq!(
+            local
+                .links_from(&src("notes"), &slug("put-redacted"))
+                .unwrap()
+                .len(),
+            0
+        );
+        assert_eq!(
+            local
+                .links_from(&src("notes"), &slug("edit-none-red"))
+                .unwrap()
+                .len(),
+            0
+        );
+        drop((rmt, local, brain));
+        let ro = Builder::new()
+            .set_concurrency_mode(ConcurrencyMode::SingleWriter)
+            .open_read_only(dir.path().join(STORE_FILE_NAME))
+            .unwrap();
+        let rx = ro.begin_read().unwrap();
+        let pb = rx.open_table(PAGE_BODIES).unwrap();
+        let mut saw_tag = false;
+        for item in pb.iter().unwrap() {
+            let (_, val) = item.unwrap();
+            let (raw_b, _, _) = decode_full_body(val.value()).unwrap();
+            assert!(!raw_b.contains("Secret legacy"));
+            assert!(!raw_b.contains("Remote edit legacy"));
+            if raw_b.contains(&format!("~~[withdrawn:{legacy_h16}]~~")) {
+                saw_tag = true;
+            }
+        }
+        assert!(saw_tag);
+    }
+
+    // 4. remember() recreating a soft-deleted page omits purged legacy rows.
+    {
+        let dir = tempdir().unwrap();
+        let brain = Brain::open(dir.path(), OpenOptions::default()).unwrap();
+        let local = brain.local();
+        let raw_body = "# SoftDel\n\n## Facts\n<!-- gbrain:facts:begin -->\n\
+| # | Claim | Kind | Confidence | Visibility | Notability | Valid From | Valid Until | Source | Context |\n\
+|---|---|---|---|---|---|---|---|---|---|\n\
+| 1 | ~~Purged soft deleted claim~~ | fact | high | private | notable |  |  |  | forgotten: old |\n\
+| 2 | ~~Kept withdrawn claim~~ | fact | high | private | notable |  |  |  | forgotten: old |\n\
+<!-- gbrain:facts:end -->\n";
+        let parsed = gbrain_next_index::parse_document(
+            "soft.md",
+            raw_body,
+            &src("notes"),
+            &gbrain_next_storage::PolicyKey::public_world(src("notes")),
+            350,
+            ts,
+        )
+        .unwrap();
+        let chunks: Vec<_> = parsed
+            .chunks
+            .into_iter()
+            .enumerate()
+            .map(
+                |(i, (sec, bs, be, dl))| gbrain_next_storage::ChunkWriteInput {
+                    chunk_id: gbrain_next_domain::ChunkId::new(77_000 + i as u64).unwrap(),
+                    section_id: sec,
+                    byte_start: bs,
+                    byte_end: be,
+                    doc_len: dl,
+                },
+            )
+            .collect();
+        local
+            .commit_batch(&WriteBatch {
+                request_id: RequestId::new("seed-sd-purge").unwrap(),
+                ops: vec![
+                    WriteOp::UpsertPage(Box::new(gbrain_next_storage::PageWriteInput {
+                        page_id: gbrain_next_domain::PageId::new(77_000).unwrap(),
+                        source_id: src("notes"),
+                        member_owner_id: None,
+                        slug: slug("sd-purge"),
+                        title: SafeText::new("SoftDel").unwrap(),
+                        page_type: SafeText::new("note").unwrap(),
+                        policy: gbrain_next_storage::PolicyKey::public_world(src("notes")),
+                        effective_date_us: ts,
+                        body: raw_body.to_owned(),
+                        sections: parsed.sections,
+                        chunks,
+                        links: Vec::new(),
+                        aliases: Vec::new(),
+                    })),
+                    WriteOp::RecordFactPurge(FactPurgeInput::for_claim(
+                        src("notes"),
+                        Some(slug("sd-purge")),
+                        "Purged soft deleted claim",
+                        ts,
+                    )),
+                ],
+            })
+            .unwrap();
+        local
+            .delete_page(&src("notes"), &slug("sd-purge"), DeleteMode::Soft, None)
+            .unwrap();
+        local
+            .remember(
+                (&src("notes"), &slug("sd-purge")),
+                "Fresh recreated fact",
+                "fact",
+                "user_said",
+                "cli",
+                None,
+            )
+            .unwrap();
+        let doc = local.get_page(&src("notes"), &slug("sd-purge")).unwrap();
+        let purged_h16 = &fact_fingerprint_v2_hex("Purged soft deleted claim")[..16];
+        let kept_h16 = &fact_fingerprint_v2_hex("Kept withdrawn claim")[..16];
+        assert!(!doc.body.contains(purged_h16));
+        assert!(doc.body.contains(kept_h16));
+        assert!(doc.body.contains("Fresh recreated fact"));
     }
 }

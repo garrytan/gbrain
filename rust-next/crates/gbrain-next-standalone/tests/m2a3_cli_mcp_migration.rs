@@ -4819,4 +4819,50 @@ Clean target.",
         )
         .unwrap_err();
     assert_eq!(err.code(), "fact_withdrawn");
+
+    // Preflight MUST reject same-page legacy forgotten + active contradiction in BOTH --dry-run and live migrate without creating target/store.redb.
+    let bad_src = tempdir().unwrap();
+    let bad_dst = tempdir().unwrap();
+    let bad_bundle = json!({
+        "pages": [
+            {
+                "source": "work",
+                "slug": "contra-page",
+                "page_type": "note",
+                "title": "Contra Page",
+                "body": "# Contra\n\n## Facts\n<!-- gbrain:facts:begin -->\n| # | Claim | Kind | Confidence | Visibility | Notability | Valid From | Valid Until | Source | Context |\n|---|---|---|---|---|---|---|---|---|---|\n| 1 | ~~dup secret claim~~ | fact | high | private | notable |  |  |  | forgotten: old |\n| 2 | dup secret claim | fact | high | public | notable |  |  |  |  |\n<!-- gbrain:facts:end -->\n",
+                "effective_date_us": 1_700_000_002 * 1_000_000_i64,
+                "aliases": [],
+                "links": []
+            }
+        ]
+    });
+    fs::write(
+        bad_src.path().join("export.json"),
+        serde_json::to_vec_pretty(&bad_bundle).unwrap(),
+    )
+    .unwrap();
+    let (dc, dv, _) = run_cli_json(&[
+        "migrate",
+        "--from-pglite",
+        bad_src.path().to_str().unwrap(),
+        "--brain",
+        bad_dst.path().to_str().unwrap(),
+        "--dry-run",
+        "--json",
+    ]);
+    assert_ne!(dc, 0);
+    assert_eq!(dv["code"], "fact_withdrawn");
+    assert!(!bad_dst.path().join("store.redb").exists());
+    let (lc, lv, _) = run_cli_json(&[
+        "migrate",
+        "--from-pglite",
+        bad_src.path().to_str().unwrap(),
+        "--brain",
+        bad_dst.path().to_str().unwrap(),
+        "--json",
+    ]);
+    assert_ne!(lc, 0);
+    assert_eq!(lv["code"], "fact_withdrawn");
+    assert!(!bad_dst.path().join("store.redb").exists());
 }

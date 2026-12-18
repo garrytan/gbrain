@@ -20,7 +20,8 @@ use gbrain_next_index::{
 use gbrain_next_storage::{
     DurabilityMode, FactWithdrawalInput, LinkRow, LinkWriteInput, MAX_BATCH_BYTES,
     MAX_DECODE_STRING_BYTES, PageMetaRow, PolicyKey, STORE_FILE_NAME, WriteBatch, WriteOp,
-    encode_body_blob, normalize_sections, now_utc_us,
+    encode_body_blob, fact_fingerprint_v1_hex, fact_fingerprint_v2_hex, legacy_withdrawn_prefix_16,
+    normalize_sections, now_utc_us,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -517,19 +518,51 @@ pub fn migrate_from_pglite(
             raw_links.extend(ex.iter().cloned());
         }
         let mut links = parse_links(&source, &raw_links)?;
-        for frow in parse_facts_fence(&body, &slug) {
-            if !frow.active
-                && frow.forgotten
-                && !frow.claim.trim().is_empty()
-                && parse_withdrawn_tag(&frow.claim).is_none()
-            {
-                migrated_withdrawals.push(FactWithdrawalInput::for_claim(
-                    source.clone(),
-                    Some(slug.clone()),
-                    &frow.claim,
-                    effective_date_us,
-                    SafeText::new("legacy_migrated")?,
-                ));
+        let page_facts = parse_facts_fence(&body, &slug);
+        let mut page_struck_keys: HashSet<String> = HashSet::new();
+        for frow in &page_facts {
+            if !frow.active && (frow.forgotten || parse_withdrawn_tag(&frow.claim).is_some()) {
+                if let Some(hex) = parse_withdrawn_tag(&frow.claim) {
+                    if hex.len() == 64 {
+                        page_struck_keys.insert(format!("v2:{hex}"));
+                        page_struck_keys.insert(format!("v1:{hex}"));
+                    } else {
+                        page_struck_keys.insert(format!("l16:{hex}"));
+                    }
+                } else if !frow.claim.trim().is_empty() {
+                    let v2 = fact_fingerprint_v2_hex(&frow.claim);
+                    let v1 = fact_fingerprint_v1_hex(&frow.claim);
+                    let l16 = legacy_withdrawn_prefix_16(&frow.claim);
+                    page_struck_keys.insert(format!("v2:{v2}"));
+                    page_struck_keys.insert(format!("v1:{v1}"));
+                    page_struck_keys.insert(format!("l16:{l16}"));
+                    page_struck_keys.insert(format!("l16:{}", &v2[..16]));
+                    if frow.forgotten {
+                        migrated_withdrawals.push(FactWithdrawalInput::for_claim(
+                            source.clone(),
+                            Some(slug.clone()),
+                            &frow.claim,
+                            effective_date_us,
+                            SafeText::new("legacy_migrated")?,
+                        ));
+                    }
+                }
+            }
+        }
+        if !page_struck_keys.is_empty() {
+            for frow in &page_facts {
+                if frow.active || (!frow.forgotten && parse_withdrawn_tag(&frow.claim).is_none()) {
+                    let v2 = fact_fingerprint_v2_hex(&frow.claim);
+                    let v1 = fact_fingerprint_v1_hex(&frow.claim);
+                    let l16 = legacy_withdrawn_prefix_16(&frow.claim);
+                    if page_struck_keys.contains(&format!("v2:{v2}"))
+                        || page_struck_keys.contains(&format!("v1:{v1}"))
+                        || page_struck_keys.contains(&format!("l16:{l16}"))
+                        || page_struck_keys.contains(&format!("l16:{}", &v2[..16]))
+                    {
+                        return Err(Error::fact_withdrawn(Some(frow.row_num), &v2[..16]));
+                    }
+                }
             }
         }
         let (redacted_body, n_redacted) = redact_legacy_forgotten_rows(&body);

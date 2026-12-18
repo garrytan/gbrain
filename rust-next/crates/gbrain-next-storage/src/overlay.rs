@@ -888,4 +888,83 @@ mod tests {
             Err(StorageError::BatchLimitExceeded { .. })
         ));
     }
+
+    #[test]
+    fn validated_op_budget_dominates_raw_and_encoded_and_rejects_invalid_ops() {
+        let valid = WriteOp::UpsertPage(Box::new(PageWriteInput {
+            page_id: PageId::new(1).unwrap(),
+            source_id: SourceNamespace::new("notes").unwrap(),
+            slug: PageSlug::new("budget-ok").unwrap(),
+            title: SafeText::new("Budget OK").unwrap(),
+            member_owner_id: None,
+            page_type: SafeText::new("note").unwrap(),
+            policy: PolicyKey::public_world(SourceNamespace::new("notes").unwrap()),
+            effective_date_us: TimestampUs::new(1).unwrap(),
+            body: "hello budget world".into(),
+            sections: vec![SectionSpan {
+                section_id: 0,
+                byte_start: 0,
+                byte_end: 18,
+            }],
+            chunks: vec![ChunkWriteInput {
+                chunk_id: ChunkId::new(1).unwrap(),
+                section_id: 0,
+                byte_start: 0,
+                byte_end: 18,
+                doc_len: 3,
+            }],
+            links: vec![],
+            aliases: vec![SafeText::new("Budget Alias").unwrap()],
+        }));
+        let budget = WriteBatch::validated_op_budget(&valid).unwrap();
+        let raw = precheck_raw_op_bytes(&valid).unwrap();
+        let mut hasher = Sha256::new();
+        let (_, enc) = validate_single_op(&valid, &mut hasher).unwrap();
+        assert!(budget >= raw && budget >= enc);
+
+        let bad_utf8 = WriteOp::UpsertPage(Box::new(PageWriteInput {
+            page_id: PageId::new(2).unwrap(),
+            source_id: SourceNamespace::new("notes").unwrap(),
+            slug: PageSlug::new("budget-bad-utf8").unwrap(),
+            title: SafeText::new("Bad UTF-8").unwrap(),
+            member_owner_id: None,
+            page_type: SafeText::new("note").unwrap(),
+            policy: PolicyKey::public_world(SourceNamespace::new("notes").unwrap()),
+            effective_date_us: TimestampUs::new(1).unwrap(),
+            body: "é".into(),
+            sections: vec![SectionSpan {
+                section_id: 0,
+                byte_start: 0,
+                byte_end: 2,
+            }],
+            chunks: vec![ChunkWriteInput {
+                chunk_id: ChunkId::new(2).unwrap(),
+                section_id: 0,
+                byte_start: 0,
+                byte_end: 1,
+                doc_len: 1,
+            }],
+            links: vec![],
+            aliases: vec![],
+        }));
+        assert!(matches!(
+            WriteBatch::validated_op_budget(&bad_utf8),
+            Err(StorageError::InvalidArgument { .. })
+        ));
+
+        let huge = SafeText::new("x".repeat(MAX_DECODE_STRING_BYTES + 1)).unwrap();
+        let bad_huge = WriteOp::RecordBatchReceipt(BatchReceipt {
+            source_id: SourceNamespace::new("notes").unwrap(),
+            run_id: huge,
+            batch_index: 0,
+            expected_batches: 1,
+            item_count: 1,
+            status: BatchReceiptStatus::Committed,
+            recorded_at_us: TimestampUs::new(1).unwrap(),
+        });
+        assert!(matches!(
+            WriteBatch::validated_op_budget(&bad_huge),
+            Err(StorageError::BatchLimitExceeded { .. })
+        ));
+    }
 }

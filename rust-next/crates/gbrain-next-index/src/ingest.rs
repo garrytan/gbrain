@@ -529,18 +529,26 @@ where
             let (item_ops, item_b, item_has_w) =
                 match load_and_parse(rel, abs, &src, &base_pol, opts, ts) {
                     Ok((mut body, mut p)) if plan_seen.insert(p.slug.as_str().to_owned()) => {
-                        let (redacted_body, n_redacted) = redact_legacy_forgotten_rows(&body);
-                        if n_redacted > 0 {
-                            body = redacted_body;
-                            if let Ok(rp) = parse_document(
-                                rel,
-                                &body,
-                                &src,
-                                &base_pol,
-                                opts.target_chunk_words,
-                                ts,
-                            ) {
-                                p = rp;
+                        let has_legacy_forgotten = p.prose_facts.iter().any(|f| {
+                            !f.active
+                                && f.forgotten
+                                && !f.claim.trim().is_empty()
+                                && parse_withdrawn_tag(&f.claim).is_none()
+                        });
+                        if has_legacy_forgotten {
+                            let (redacted_body, n_redacted) = redact_legacy_forgotten_rows(&body);
+                            if n_redacted > 0 {
+                                body = redacted_body;
+                                if let Ok(rp) = parse_document(
+                                    rel,
+                                    &body,
+                                    &src,
+                                    &base_pol,
+                                    opts.target_chunk_words,
+                                    ts,
+                                ) {
+                                    p = rp;
+                                }
                             }
                         }
                         let struck_n = p
@@ -704,17 +712,25 @@ where
                         batch_bytes = batch_bytes.saturating_add(led_b);
                         continue;
                     }
-                    let (redacted_body, n_redacted) = redact_legacy_forgotten_rows(&body);
-                    if n_redacted > 0 {
-                        body = redacted_body;
-                        p = parse_document(
-                            rel,
-                            &body,
-                            &src,
-                            &base_pol,
-                            opts.target_chunk_words,
-                            ts,
-                        )?;
+                    let has_legacy_forgotten = p.prose_facts.iter().any(|f| {
+                        !f.active
+                            && f.forgotten
+                            && !f.claim.trim().is_empty()
+                            && parse_withdrawn_tag(&f.claim).is_none()
+                    });
+                    if has_legacy_forgotten {
+                        let (redacted_body, n_redacted) = redact_legacy_forgotten_rows(&body);
+                        if n_redacted > 0 {
+                            body = redacted_body;
+                            p = parse_document(
+                                rel,
+                                &body,
+                                &src,
+                                &base_pol,
+                                opts.target_chunk_words,
+                                ts,
+                            )?;
+                        }
                     }
                     let w_bytes =
                         estimate_withdrawals_batch_bytes(&src, &p.slug, doc_withdrawals.len());

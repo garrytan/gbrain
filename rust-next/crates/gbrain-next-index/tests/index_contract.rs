@@ -5382,4 +5382,69 @@ w34legacydoc{i} body content
         drop((idx, st));
     }
     let _ = fs::remove_dir_all(&defer_dir);
+
+    // 3. Direct unit coverage for redact_legacy_forgotten_rows and non-Markdown .rs/.txt preservation.
+    {
+        let sample = "Intro\r\n```md\r\n<!-- gbrain:facts:begin -->\r\n\
+| 1 | ~~fenced example~~ | fact | high | public | notable |  |  |  | forgotten: ex |\r\n\
+<!-- gbrain:facts:end -->\r\n```\r\n\
+<!-- gbrain:facts:begin -->\r\n\
+| 1 | ~~legacy crlf secret~~ | fact | high | public | notable |  |  |  | forgotten: user |\r\n\
+| 2 | ~~kept superseded~~ | fact | high | public | notable |  |  |  | superseded by #3 |\r\n\
+| 3 | ~~[withdrawn:0123456789abcdef]~~ | fact | high | public | notable |  |  |  | forgotten: old |\r\n\
+<!-- gbrain:facts:end -->\r\n";
+        let (out1, n1) = gbrain_next_index::redact_legacy_forgotten_rows(sample);
+        assert_eq!(n1, 1);
+        assert!(out1.contains("~~fenced example~~"));
+        assert!(out1.contains("~~kept superseded~~"));
+        assert!(!out1.contains("legacy crlf secret"));
+        assert!(out1.contains("~~[withdrawn:0123456789abcdef]~~"));
+        assert!(out1.contains("\r\n"));
+        let (out2, n2) = gbrain_next_index::redact_legacy_forgotten_rows(&out1);
+        assert_eq!(n2, 0);
+        assert_eq!(out2, out1);
+
+        let nm_dir = temp_dir("p7-non-md-store");
+        let nm_src = temp_dir("p7-non-md-src");
+        let literal_rs = "// <!-- gbrain:facts:begin -->\n\
+// | 1 | ~~literal rust doc example~~ | fact | high | public | notable |  |  |  | forgotten: ex |\n\
+// <!-- gbrain:facts:end -->\n\
+pub const LITERAL_EXAMPLE: &str = \"| 1 | ~~literal code~~ | fact | high | public | notable |  |  |  | forgotten: ex |\";\n";
+        let literal_txt = "<!-- gbrain:facts:begin -->\n\
+| 1 | ~~literal txt doc~~ | fact | high | public | notable |  |  |  | forgotten: ex |\n\
+<!-- gbrain:facts:end -->\n";
+        fs::write(nm_src.join("sample.rs"), literal_rs).unwrap();
+        fs::write(nm_src.join("readme.txt"), literal_txt).unwrap();
+        let (st, idx) = open_pair(&nm_dir, IndexOptions::default());
+        let rep = ingest_markdown_dir(
+            &idx,
+            &nm_src,
+            &IngestOptions::new(ns("code"), txt("run-nm-1")),
+        )
+        .unwrap();
+        assert_eq!(rep.extracted_docs, 2);
+        let ro = Builder::new()
+            .set_concurrency_mode(ConcurrencyMode::SingleWriter)
+            .open_read_only(nm_dir.join("store.redb"))
+            .unwrap();
+        let rx = ro.begin_read().unwrap();
+        let pb = rx.open_table(PAGE_BODIES).unwrap();
+        let mut saw_rs = false;
+        let mut saw_txt = false;
+        for item in pb.iter().unwrap() {
+            let (_, val) = item.unwrap();
+            let (b, _, _) = gbrain_next_storage::decode_full_body(val.value()).unwrap();
+            if b.contains("~~literal code~~") {
+                saw_rs = true;
+            }
+            if b.contains("~~literal txt doc~~") {
+                saw_txt = true;
+            }
+        }
+        assert!(saw_rs);
+        assert!(saw_txt);
+        drop((pb, rx, ro, idx, st));
+        let _ = fs::remove_dir_all(&nm_dir);
+        let _ = fs::remove_dir_all(&nm_src);
+    }
 }
