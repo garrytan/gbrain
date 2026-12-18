@@ -42,6 +42,12 @@ export interface TranscriptMessage {
   /** ISO 8601 UTC, from the SOURCE. Adapters never invent timestamps. */
   timestamp: string;
   text: string;
+  /**
+   * The message's place among its session's messages (0 for the first), set only by an adapter whose format records no
+   * time per message (Grok, whose messages share session-level times). The conversation archive identifies such a
+   * message by it.
+   */
+  position?: number;
 }
 
 export interface TranscriptSessionMeta {
