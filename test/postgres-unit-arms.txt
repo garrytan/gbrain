@@ -1092,6 +1092,7 @@ test/retrieval-coverage-notices.test.ts
 test/run-child-engine-scope.test.ts
 test/salience-enrich-parity.test.ts
 test/schema-missing-tables.test.ts
+test/schema-replay-catalog-race.test.ts
 test/schema-replay-deadlock-6143.test.ts
 test/scripts/test-stress-postgres.test.ts
 test/search-during-upgrade-rebuild-9192.test.ts
