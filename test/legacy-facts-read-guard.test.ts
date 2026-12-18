@@ -2567,7 +2567,7 @@ for (const backend of testBackends()) {
 
         // (2) storedMemberCallerAccess keeps hidePrivate=true when authority.excludePrivate=true even with excludePrivate=false,
         //     and drops privateReadableSources for active private_pages='granted_sources' tokens when member is disabled or restrictedNamespace=true
-        await engine.executeRaw("INSERT INTO access_members (id, disabled_at) VALUES ('disabled-p15', now()) ON CONFLICT (id) DO UPDATE SET disabled_at = now()");
+        await engine.executeRaw("INSERT INTO access_members (id, disabled_at) VALUES ('disabled-p15', now()), ('alice-example', NULL) ON CONFLICT (id) DO UPDATE SET disabled_at = EXCLUDED.disabled_at");
         const [disabledTok] = await engine.executeRaw<{ id: string }>(
           "INSERT INTO access_tokens (name, token_hash, scopes, private_pages, member_id, source_grant, source_id) VALUES ('p15-disabled-priv', 'hash-p15-disabled-priv', ARRAY['read','write']::text[], 'granted_sources', 'disabled-p15', 'scalar', 'default') RETURNING id::text AS id",
         );
@@ -2598,6 +2598,7 @@ for (const backend of testBackends()) {
           ...disabledAuth,
           principal: { kind: 'legacy_token' as const, id: enabledTok!.id },
         }, true);
+        expect(storedEnabledWrite.identity).toEqual(['member:alice-example']);
         expect(storedEnabledWrite.privateReadableSources).toEqual([]);
 
         // (3) Non-ownPage readForgetTarget & guardRemoteForget hide world fact on public page whose entity_slug is visibility:private
@@ -3006,8 +3007,18 @@ for (const backend of testBackends()) {
           expect(heldRows).toEqual([54, 55, 56]);
         });
 
-        // (14) Pass 21: missing/hard-deleted and malformed derivation_inputs page edges fail closed across privacy, access, origin-admission, and doctor
+        // (14) Pass 21: missing/hard-deleted and malformed derivation_inputs page edges fail closed across privacy, access, origin-admission, and doctor (with positive control)
+        const [plainP10Row] = await engine.executeRaw<{ id: number }>(
+          "SELECT id FROM pages WHERE source_id = 'default' AND slug = 'people/plain-p10' LIMIT 1",
+        );
         const beforeMissingDiDoc = await countLegacyGuardedFacts(engine, ['default']);
+        const cleanDiFact = await engine.transaction(tx => withWriteTrust(tx, { tier: 'operator_curated', origin: { channel: 'cli:remember' } }, () =>
+          tx.insertFact({
+            entity_slug: 'people/plain-p10',
+            fact: 'P21_CLEAN_DI_CONTROL_CLAIM',
+            source: 'manual',
+            visibility: 'world',
+          }, { source_id: 'default' })));
         const missingDiFact = await engine.transaction(tx => withWriteTrust(tx, { tier: 'operator_curated', origin: { channel: 'cli:remember' } }, () =>
           tx.insertFact({
             entity_slug: 'people/plain-p10',
@@ -3023,25 +3034,32 @@ for (const backend of testBackends()) {
             visibility: 'world',
           }, { source_id: 'default' })));
         await engine.executeRaw(
-          "INSERT INTO derivation_inputs (derived_table, derived_id, input_table, input_id) VALUES ('facts', $1, 'pages', '999999999'), ('facts', $2, 'pages', 'not-a-page-id')",
-          [String(Number(missingDiFact.id)), String(Number(badDiFact.id))],
+          "INSERT INTO derivation_inputs (derived_table, derived_id, input_table, input_id) VALUES ('facts', $1, 'pages', $2), ('facts', $3, 'pages', '999999999'), ('facts', $4, 'pages', 'not-a-page-id')",
+          [String(Number(cleanDiFact.id)), String(Number(plainP10Row!.id)), String(Number(missingDiFact.id)), String(Number(badDiFact.id))],
         );
-        const p21Ids = [Number(missingDiFact.id), Number(badDiFact.id)];
-        const p21Priv = await engine.executeRaw<{ id: number }>(
-          `SELECT id FROM facts WHERE id = ANY($1::bigint[]) AND ${privateProvenanceFilterUnderPolicy('facts')}`,
-          [p21Ids],
-        );
-        expect(p21Priv.length).toBe(0);
-        const p21ReadersSrc = await engine.executeRaw<{ id: number }>(
-          `SELECT id FROM facts WHERE id = ANY($1::bigint[]) AND ${readersSourcedFactSql('facts')}`,
-          [p21Ids],
-        );
-        expect(p21ReadersSrc.length).toBe(2);
-        const p21OriginOk = await engine.executeRaw<{ id: number }>(
-          `SELECT facts.id FROM facts JOIN pages t ON t.source_id = facts.source_id AND t.slug = 'people/plain-p10' WHERE facts.id = ANY($1::bigint[]) AND ${factOriginAllowedOnTargetSql('facts', 't')}`,
-          [p21Ids],
-        );
-        expect(p21OriginOk.length).toBe(0);
+        const p21Ids = [Number(cleanDiFact.id), Number(missingDiFact.id), Number(badDiFact.id)];
+        await withEngineScope(engine, async () => {
+          const p21Priv = await engine.executeRaw<{ id: number }>(
+            `SELECT id FROM facts WHERE id = ANY($1::bigint[]) AND ${privateProvenanceFilterUnderPolicy('facts')}`,
+            [p21Ids],
+          );
+          expect(p21Priv.map(r => Number(r.id))).toEqual([Number(cleanDiFact.id)]);
+          const p21ReadersSrc = await engine.executeRaw<{ id: number }>(
+            `SELECT id FROM facts WHERE id = ANY($1::bigint[]) AND ${readersSourcedFactSql('facts')} ORDER BY id`,
+            [p21Ids],
+          );
+          expect(p21ReadersSrc.map(r => Number(r.id))).toEqual([Number(missingDiFact.id), Number(badDiFact.id)].sort((a, b) => a - b));
+          const p21OriginOk = await engine.executeRaw<{ id: number }>(
+            `SELECT facts.id FROM facts JOIN pages t ON t.source_id = facts.source_id AND t.slug = 'people/plain-p10' WHERE facts.id = ANY($1::bigint[]) AND ${factOriginAllowedOnTargetSql('facts', 't')}`,
+            [p21Ids],
+          );
+          expect(p21OriginOk.map(r => Number(r.id))).toEqual([Number(cleanDiFact.id)]);
+          const p21EnrichOk = await engine.executeRaw<{ id: number }>(
+            `SELECT facts.id FROM facts JOIN pages t ON t.source_id = facts.source_id AND t.slug = 'people/plain-p10' WHERE facts.id = ANY($1::bigint[]) AND ${factReadsToReadersOfSql('facts', 't')}`,
+            [p21Ids],
+          );
+          expect(p21EnrichOk.map(r => Number(r.id))).toEqual([Number(cleanDiFact.id)]);
+        });
         const afterMissingDiDoc = await countLegacyGuardedFacts(engine, ['default']);
         expect(afterMissingDiDoc.restricted_origin_fanned).toBe(beforeMissingDiDoc.restricted_origin_fanned + 2);
       } finally {
