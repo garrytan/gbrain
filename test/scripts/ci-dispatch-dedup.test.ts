@@ -71,6 +71,9 @@ function makeTestFullJobs(baseIso = '2026-12-17T16:06:26Z', includeStressResult 
     'dependency-audit',
     'executed-receipts',
     'full-suite',
+    'security-regressions (macos-26, full)',
+    'native-locks / darwin-arm64 / bun-1.4.4',
+    'native-locks / darwin-x64 / bun-1.4.4',
     'stress-changed-tests / Stress plan',
     ...(includeStressResult ? ['stress-changed-tests / stress-changed-tests result'] : []),
   ];
@@ -143,7 +146,7 @@ function makeDeps(state: FakeState): DedupDeps {
       return (state.runsByWorkflow[workflowFile] ?? []).filter(r => r.head_sha === sha);
     },
     async recentRuns(workflowFile) {
-      return (state.runsByWorkflow[workflowFile] ?? []).filter(r => r.event === 'workflow_dispatch' || r.event === 'push');
+      return (state.runsByWorkflow[workflowFile] ?? []).filter(r => r.event === 'workflow_dispatch' || r.event === 'push' || r.event === 'pull_request');
     },
     async runById(runId) {
       if (state.onRunById) await state.onRunById(runId);
@@ -274,7 +277,7 @@ describe('ci-dispatch-dedup controller (DEDUP-284307 v1 + #284365 + Git remote C
       });
       expect(res.source_run_wall_clock_seconds_proxy).toBe(1899);
       expect(res.wall_clock_proxy_note).toContain('proxy only');
-      expect(res.pregate_clear_hint).toContain(`gstack-pregate clear --remote rust-engine.yml/addon --run-url https://github.com/garrytan/gbrain/actions/runs/${RUN_RUST_SHADOW}`);
+      expect(res.pregate_clear_hint).toContain(`gstack-pregate clear --remote rust-engine.yml/addon --run https://github.com/garrytan/gbrain/actions/runs/${RUN_RUST_SHADOW}`);
 
       // Lease ref cleanly deleted after decision
       const remaining = gitIn(workerA, 'ls-remote', 'origin', leaseRefFor('rust-engine.yml', TREE_E358));
@@ -1454,6 +1457,180 @@ describe('ci-dispatch-dedup controller (DEDUP-284307 v1 + #284365 + Git remote C
       expect(rVetoMono.invalidation_reason).toBe('newer_veto_run');
       expect(rVetoMono.dispatched).toBe(true);
       expect(rVetoMono.actual_compute_avoided.jobs).toBe(0);
+    });
+  });
+
+  test('11. Pass 1 review hardening: active failing job vetoes reuse, NTP clock skew tolerated in live mode, partial rerun >24h carried job fails freshness, test.yml macOS cells required, cross-head PR failure vetoes shadow reuse, and permanent pre-push hook error fails fast', async () => {
+    await withTempLockDir(async lockDir => {
+      const store = fsLockLeaseStore({ lockDir });
+
+      const RUN_ACTIVE_FAIL = 99_000_000_060;
+      const stateActiveFail = makePositiveRustState();
+      stateActiveFail.runsByWorkflow['rust-engine.yml']!.unshift({
+        id: RUN_ACTIVE_FAIL,
+        run_attempt: 1,
+        path: '.github/workflows/rust-engine.yml',
+        event: 'workflow_dispatch',
+        status: 'in_progress',
+        conclusion: null,
+        head_sha: PR_12200_SHA,
+        head_branch: PR_12200_BRANCH,
+        head_commit: { tree_id: TREE_E358 },
+        head_repository: { full_name: REPO },
+        created_at: '2026-12-17T22:40:00Z',
+        updated_at: '2026-12-17T22:42:00Z',
+      });
+      stateActiveFail.jobsByRun[`${RUN_ACTIVE_FAIL}:1`] = [
+        { name: 'Format, clippy, unit tests, cargo-deny', status: 'completed', conclusion: 'failure' },
+        { name: 'Addon and Bun smoke / darwin-arm64', status: 'in_progress', conclusion: null },
+      ];
+      const rActiveFail = await decideAndDispatch(makeDeps(stateActiveFail), {
+        repo: REPO,
+        workflow: 'rust-engine.yml',
+        ref: PR_12200_BRANCH,
+        expectedSha: PR_12200_SHA,
+        expectedBase: MASTER_SHA,
+        mode: 'execute',
+        leaseStore: store,
+        dispatchVisibilityWaitMs: 0,
+        nowMs: Date.parse('2026-12-17T22:47:35Z'),
+      });
+      expect(rActiveFail.decision).toBe('rerun');
+      expect(rActiveFail.invalidation_reason).toBe('failed_aggregate');
+      expect(rActiveFail.dispatched).toBe(true);
+
+      const stateSkew = makePositiveRustState();
+      const rSkew = await decideAndDispatch(makeDeps(stateSkew), {
+        repo: REPO,
+        workflow: 'rust-engine.yml',
+        ref: PR_12200_BRANCH,
+        expectedSha: PR_12200_SHA,
+        expectedBase: MASTER_SHA,
+        mode: 'execute',
+        leaseStore: store,
+        dispatchVisibilityWaitMs: 0,
+        nowMs: Date.parse('2026-12-17T22:30:13Z'),
+      });
+      expect(rSkew.decision).toBe('reuse');
+
+      const statePartialStale = makePositiveRustState();
+      const staleJobs = makeRustEngineJobs('2026-12-17T21:58:36Z');
+      staleJobs.find(j => j.name === 'Format, clippy, unit tests, cargo-deny')!.completed_at = '2026-12-16T20:00:00Z';
+      statePartialStale.jobsByRun[`${RUN_RUST_SHADOW}:1`] = staleJobs;
+      const rPartialStale = await decideAndDispatch(makeDeps(statePartialStale), {
+        repo: REPO,
+        workflow: 'rust-engine.yml',
+        ref: PR_12200_BRANCH,
+        expectedSha: PR_12200_SHA,
+        expectedBase: MASTER_SHA,
+        mode: 'execute',
+        leaseStore: store,
+        dispatchVisibilityWaitMs: 0,
+        nowMs: Date.parse('2026-12-17T22:47:35Z'),
+      });
+      expect(rPartialStale.decision).toBe('rerun');
+      expect(rPartialStale.invalidation_reason).toBe('stale_over_24h');
+
+      const stateNoMac: FakeState = {
+        refs: { master: MASTER_SHA, 'gbrain-train/d3-shadow-2': SHADOW_SHA_F496 },
+        commits: {
+          [MASTER_SHA]: { tree: '0cb6ac19ce653aa216aa8cebc0ea89d336225d4f', parents: [] },
+          [SHADOW_SHA_F496]: { tree: TREE_F496, parents: [] },
+        },
+        runsByWorkflow: {
+          'test.yml': [
+            {
+              id: RUN_TEST_SHADOW,
+              run_attempt: 1,
+              path: '.github/workflows/test.yml',
+              event: 'workflow_dispatch',
+              status: 'completed',
+              conclusion: 'success',
+              head_sha: SHADOW_SHA_F496,
+              head_branch: 'gbrain-train/d3-12132-12140-f496f98c',
+              head_commit: { tree_id: TREE_F496 },
+              head_repository: { full_name: REPO },
+              created_at: '2026-12-17T16:06:07Z',
+              updated_at: '2026-12-17T16:20:42Z',
+            },
+          ],
+        },
+        jobsByRun: {
+          [`${RUN_TEST_SHADOW}:1`]: makeTestFullJobs('2026-12-17T16:06:26Z', false).filter(
+            j => !j.name.includes('macos-26') && !j.name.includes('darwin-'),
+          ),
+        },
+        artifactsByRun: { [`${RUN_TEST_SHADOW}:full-suite-tree`]: { value: makeTestTreeArtifact(RUN_TEST_SHADOW, SHADOW_SHA_F496, TREE_F496) } },
+        dispatches: [],
+      };
+      const rNoMac = await decideAndDispatch(makeDeps(stateNoMac), {
+        repo: REPO,
+        workflow: 'test.yml',
+        ref: 'gbrain-train/d3-shadow-2',
+        expectedSha: SHADOW_SHA_F496,
+        expectedBase: MASTER_SHA,
+        mode: 'execute',
+        leaseStore: store,
+        dispatchVisibilityWaitMs: 0,
+        nowMs: Date.parse('2026-12-17T16:29:00Z'),
+      });
+      expect(rNoMac.decision).toBe('rerun');
+      expect(rNoMac.invalidation_reason).toBe('skipped_required_job');
+
+      const stateCrossPrVeto = makePositiveRustState();
+      stateCrossPrVeto.refs['gbrain-train/d3-next-shadow'] = SHADOW_SHA_E358;
+      stateCrossPrVeto.runsByWorkflow['rust-engine.yml']!.unshift({
+        id: 99_000_000_065,
+        run_attempt: 1,
+        path: '.github/workflows/rust-engine.yml',
+        event: 'pull_request',
+        status: 'completed',
+        conclusion: 'failure',
+        head_sha: PR_12200_SHA,
+        head_branch: PR_12200_BRANCH,
+        head_commit: { tree_id: TREE_E358 },
+        head_repository: { full_name: REPO },
+        created_at: '2026-12-17T22:40:00Z',
+        updated_at: '2026-12-17T22:45:00Z',
+      });
+      const rCrossPr = await decideAndDispatch(makeDeps(stateCrossPrVeto), {
+        repo: REPO,
+        workflow: 'rust-engine.yml',
+        ref: 'gbrain-train/d3-next-shadow',
+        expectedSha: SHADOW_SHA_E358,
+        expectedBase: MASTER_SHA,
+        mode: 'execute',
+        leaseStore: store,
+        dispatchVisibilityWaitMs: 0,
+        nowMs: Date.parse('2026-12-17T22:47:35Z'),
+      });
+      expect(rCrossPr.decision).toBe('rerun');
+      expect(rCrossPr.invalidation_reason).toBe('newer_veto_run');
+    });
+
+    await withBareRemoteTwoWorkers(async ({ workerA }) => {
+      const hookPath = join(workerA, '.git/hooks/pre-push');
+      const { writeFileSync, chmodSync } = await import('node:fs');
+      writeFileSync(hookPath, '#!/bin/sh\necho "custom policy blocked" >&2\nexit 1\n', 'utf8');
+      chmodSync(hookPath, 0o755);
+      const storeA = gitRefCasLeaseStore({ cwd: workerA });
+      const t0 = Date.now();
+      await expect(
+        storeA.acquire({
+          repo: REPO,
+          workflow: 'rust-engine.yml',
+          tree: TREE_E358,
+          headSha: SHADOW_SHA_E358,
+          timeoutMs: 10_000,
+          pollMs: 50,
+          ttlMs: 5_000,
+          workerHost: 'machine-a',
+          threadId: 'GBRA-1741',
+          nowFn: Date.now,
+          sleepFn: ms => Bun.sleep(ms),
+        }),
+      ).rejects.toThrow(/custom policy blocked/);
+      expect(Date.now() - t0).toBeLessThan(3_000);
     });
   });
 });
