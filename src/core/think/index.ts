@@ -516,7 +516,10 @@ export function composeExtractiveFallback(
 
 /**
  * Persist citations into synthesis_evidence. Resolves slugs to page_ids
- * via the engine. Pages that don't exist in the brain are skipped + warn'd.
+ * via the engine. Pages that don't exist in the brain are skipped + warn'd,
+ * and so are take rows a page does not have (CITATION_TAKE_NOT_IN_BRAIN):
+ * synthesis_evidence references takes(page_id, row_num), so one such row
+ * would fail the whole insert after the synthesis page is published.
  * Pages without a row_num are page-level citations and are NOT persisted
  * (synthesis_evidence is a take→synthesis FK; page-level citations live in
  * the answer body's [slug] markers only).
@@ -531,32 +534,42 @@ async function persistCitations(
   // #5426: the same slug can exist in several sources. Bind each citation to
   // a page in the sources the synthesis drew from (preferring its own source),
   // never to a same-slug page elsewhere in the brain. Unscoped only for an
-  // unscoped think.
+  // unscoped think. A page that holds the cited take row wins over one that does not.
   const sources = scope.allowedSources?.length ? scope.allowedSources : scope.sourceId ? [scope.sourceId] : null;
-  // Resolve unique slugs to page_ids
-  const slugToPageId = new Map<string, number>();
+  // Resolve each unique take citation (slug#row) to a page_id, and whether that page has the row.
+  const takeToPage = new Map<string, { id: number; hasTake: boolean } | null>();
+  const keyOf = (c: ParsedCitation) => `${c.page_slug}#${c.row_num}`;
   for (const c of citations) {
     if (c.row_num === null) continue;  // page-level, skip
-    if (slugToPageId.has(c.page_slug)) continue;
+    if (takeToPage.has(keyOf(c))) continue;
+    // A row number no take can have (fractional, past the integer column) matches no take row.
+    const row = Number.isSafeInteger(c.row_num) && c.row_num <= 2_147_483_647 ? c.row_num : 0;
     const rows = sources
-      ? await engine.executeRaw<{ id: number }>(
-        `SELECT id FROM pages WHERE slug = $1 AND source_id = ANY($2::text[]) ORDER BY (source_id = $3) DESC, id LIMIT 1`,
-        [c.page_slug, sources, scope.sourceId ?? ''],
+      ? await engine.executeRaw<{ id: number; has_take: boolean }>(
+        `SELECT p.id, (t.page_id IS NOT NULL) AS has_take FROM pages p LEFT JOIN takes t ON t.page_id = p.id AND t.row_num = $2::int
+          WHERE p.slug = $1 AND p.source_id = ANY($3::text[]) ORDER BY (t.page_id IS NOT NULL) DESC, (p.source_id = $4) DESC, p.id LIMIT 1`,
+        [c.page_slug, row, sources, scope.sourceId ?? ''],
       )
-      : await engine.executeRaw<{ id: number }>(
-        `SELECT id FROM pages WHERE slug = $1 LIMIT 1`,
-        [c.page_slug],
+      : await engine.executeRaw<{ id: number; has_take: boolean }>(
+        `SELECT p.id, (t.page_id IS NOT NULL) AS has_take FROM pages p LEFT JOIN takes t ON t.page_id = p.id AND t.row_num = $2::int
+          WHERE p.slug = $1 ORDER BY (t.page_id IS NOT NULL) DESC, p.id LIMIT 1`,
+        [c.page_slug, row],
       );
-    if (rows[0]) slugToPageId.set(c.page_slug, rows[0].id);
+    takeToPage.set(keyOf(c), rows[0] ? { id: rows[0].id, hasTake: rows[0].has_take === true } : null);
   }
   const evidenceInputs: SynthesisEvidenceInput[] = [];
   for (const c of citations) {
     if (c.row_num === null) continue;
-    const pageId = slugToPageId.get(c.page_slug);
-    if (!pageId) {
+    const resolved = takeToPage.get(keyOf(c));
+    if (!resolved) {
       warnings.push(`CITATION_PAGE_NOT_IN_BRAIN: ${c.page_slug}#${c.row_num}`);
       continue;
     }
+    if (!resolved.hasTake) {
+      warnings.push(`CITATION_TAKE_NOT_IN_BRAIN: ${c.page_slug}#${c.row_num}`);
+      continue;
+    }
+    const pageId = resolved.id;
     evidenceInputs.push({
       synthesis_page_id: synthesisPageId,
       take_page_id: pageId,

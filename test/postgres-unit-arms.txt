@@ -1243,6 +1243,7 @@ test/takes-vector-lifecycle-5885.serial.test.ts
 test/terminal-failures-6650.test.ts
 test/terminal-failures-scale-11104.test.ts
 test/think-remote-model.test.ts
+test/think-save-citation-take-row.test.ts
 test/think-save-managed.test.ts
 test/timeline-chunk-reuse.test.ts
 test/timeline-date-parity.test.ts
