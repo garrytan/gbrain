@@ -2343,7 +2343,7 @@ describe('Pre-landing review critical regression suite', () => {
     expect(collected[0]!.occurred_at).toBe('2026-12-16T00:10:00.000Z');
   });
 
-  test('#28 openclaw-gateway.ts: chat.history page exceeding maxEvents paginates losslessly via historyEventSkip without advancing watermark prematurely', async () => {
+  test('#28 openclaw-gateway.ts: chat.history page exceeding maxEvents paginates losslessly via historyLastEventId without advancing watermark prematurely', async () => {
     let histCalls = 0;
     const transport = {
       async call(method: string, params?: Record<string, unknown>) {
@@ -2428,5 +2428,339 @@ describe('Pre-landing review critical regression suite', () => {
     expect(new Set(collected.map((e) => e.event_id)).size).toBe(6);
     expect(totalGaps.unmapped_tool).toBe(1); // not double-counted across continuation slices
     expect(cur.watermarkMs).toBe(Date.parse('2026-12-16T01:00:00.000Z'));
+  });
+
+  test('#29 projection-recurrence.ts: commit-indexed corrections avoid O(G*K) cliff on 48k fixtures and whole-query ceiling bounds multi-group blowups', () => {
+    const mkRow = (
+      over: Partial<import('../src/core/episodes/types.ts').EpisodeObservation> & { event_id: string },
+    ): import('../src/core/episodes/types.ts').EpisodeObservation => ({
+      schema_version: 'engineering-event/v1',
+      source_id: 'build',
+      tenant: 'lab',
+      project: 'demo',
+      room: 'main',
+      producer_stream: 's1',
+      seq: 1,
+      occurred_at: '2026-01-05T00:00:00Z',
+      kind: 'test',
+      status: 'failed',
+      provenance: 'observed',
+      run_id: 'r1',
+      test_id: 't1',
+      tool: 'bun-test',
+      error_code: 'test_failed',
+      cited_event_ids: [],
+      unknown_fields: [],
+      origin: 'portable',
+      producer: 'prod-a',
+      principal: 'alice-example',
+      verifier: false,
+      input_id: 'inp-1',
+      first_available_at: '2026-01-05T00:00:05Z',
+      redacted: false,
+      ...over,
+    });
+
+    // (a) 48k fixture: 4,000 failure groups x 2 runs + 40,000 unrelated correction rows with commits
+    // plus 1 matching intermediate correction between g0's commits.
+    const rows: import('../src/core/episodes/types.ts').EpisodeObservation[] = [];
+    for (let g = 0; g < 4000; g++) {
+      rows.push(
+        mkRow({
+          event_id: `g${g}-f1`,
+          run_id: `g${g}-r1`,
+          test_id: `suite-${g}`,
+          before_commit: `g${g}-c0`,
+          after_commit: `g${g}-c1`,
+          seq: g * 2 + 1,
+        }),
+        mkRow({
+          event_id: `g${g}-f2`,
+          run_id: `g${g}-r2`,
+          test_id: `suite-${g}`,
+          before_commit: `g${g}-c1`,
+          after_commit: `g${g}-c2`,
+          seq: g * 2 + 2,
+        }),
+      );
+    }
+    rows.push(
+      mkRow({
+        event_id: 'g0-mid-corr',
+        kind: 'correction',
+        status: 'ok',
+        test_id: undefined,
+        tool: undefined,
+        error_code: undefined,
+        run_id: 'g0-rc',
+        before_commit: 'g0-c1',
+        after_commit: 'g0-c2',
+        seq: 9000,
+      }),
+    );
+    for (let k = 0; k < 40000; k++) {
+      rows.push(
+        mkRow({
+          event_id: `corr-${k}`,
+          kind: 'correction',
+          status: 'ok',
+          test_id: undefined,
+          tool: undefined,
+          error_code: undefined,
+          run_id: `corr-r-${k}`,
+          after_commit: `corr-c-${k}`,
+          seq: 10000 + k,
+        }),
+      );
+    }
+
+    const t0 = performance.now();
+    const res = projectEpisodes(
+      rows,
+      { view: 'recurrence', source_id: 'build', project: 'demo' },
+      '2026-01-10T00:00:00Z',
+    );
+    const elapsedMs = performance.now() - t0;
+    expect(elapsedMs).toBeLessThan(3500);
+    expect(res.partial).toBe(false);
+    expect(res.gaps.recurrence_budget_exceeded).toBeUndefined();
+    const byId = new Map(res.items.map((i) => [i.event_id, i]));
+    expect(byId.get('g0-f1')?.recurrence_group?.intermediate_event_ids).toContain('g0-mid-corr');
+    expect(byId.get('g3999-f1')?.recurrence_group?.later_event_ids).toEqual(['g3999-f2']);
+
+    // (b) Multi-group amplification: 100 groups x 256 items with minimal commit last (~6.5M comparisons)
+    // must hit whole-query ceiling cleanly with partial=true and recurrence_budget_exceeded=1.
+    const multiRows: import('../src/core/episodes/types.ts').EpisodeObservation[] = [];
+    for (let g = 0; g < 100; g++) {
+      for (let i = 0; i < 256; i++) {
+        const revIdx = 256 - i;
+        multiRows.push(
+          mkRow({
+            event_id: `mg-${g}-${i}`,
+            run_id: `mg-r-${g}-${i}`,
+            test_id: `multi-${g}`,
+            before_commit: `mc-${g}-${revIdx - 1}`,
+            after_commit: `mc-${g}-${revIdx}`,
+            seq: g * 300 + i,
+          }),
+        );
+      }
+    }
+    const t1 = performance.now();
+    const multiRes = projectEpisodes(
+      multiRows,
+      { view: 'recurrence', source_id: 'build', project: 'demo' },
+      '2026-01-10T00:00:00Z',
+    );
+    const multiMs = performance.now() - t1;
+    expect(multiMs).toBeLessThan(2000);
+    expect(multiRes.partial).toBe(true);
+    expect(multiRes.gaps.recurrence_budget_exceeded).toBe(1);
+  });
+
+  test('#30 projection-recurrence.ts: selectMinimalAnchor preserves exact first-minimal order and minimality at n=257 including non-transitive order', () => {
+    const mkRow = (
+      over: Partial<import('../src/core/episodes/types.ts').EpisodeObservation> & { event_id: string },
+    ): import('../src/core/episodes/types.ts').EpisodeObservation => ({
+      schema_version: 'engineering-event/v1',
+      source_id: 'build',
+      tenant: 'lab',
+      project: 'demo',
+      room: 'main',
+      producer_stream: 's1',
+      seq: 1,
+      occurred_at: '2026-01-05T00:00:00Z',
+      kind: 'test',
+      status: 'failed',
+      provenance: 'observed',
+      run_id: 'r1',
+      test_id: 'inc-257',
+      tool: 'bun-test',
+      error_code: 'test_failed',
+      cited_event_ids: [],
+      unknown_fields: [],
+      origin: 'portable',
+      producer: 'prod-a',
+      principal: 'alice-example',
+      verifier: false,
+      input_id: 'inp-1',
+      first_available_at: '2026-01-05T00:00:05Z',
+      redacted: false,
+      ...over,
+    });
+
+    // (a) First-minimal continuity across 256 -> 257 on incomparable minima [b, a, c, ...254 fillers]
+    const inc257: import('../src/core/episodes/types.ts').EpisodeObservation[] = [
+      mkRow({ event_id: 'id-inc-b', run_id: 'id-inc-rb', producer_stream: 'sb', occurred_at: '2026-01-05T00:00:01Z', before_commit: 'ic-1', after_commit: 'ic-2', seq: 1 }),
+      mkRow({ event_id: 'id-inc-a', run_id: 'id-inc-ra', producer_stream: 'sa', occurred_at: '2026-01-05T00:00:02Z', seq: 1 }),
+      mkRow({ event_id: 'id-inc-c', run_id: 'id-inc-rc', producer_stream: 'sc', occurred_at: '2026-01-05T00:00:03Z', before_commit: 'ic-0', after_commit: 'ic-1', seq: 1 }),
+    ];
+    for (let i = 0; i < 254; i++) {
+      inc257.push(
+        mkRow({
+          event_id: `id-inc-f-${String(i).padStart(3, '0')}`,
+          run_id: `id-inc-rf-${i}`,
+          producer_stream: `sf-${i}`,
+          occurred_at: '2026-01-05T00:01:00Z',
+          seq: 1,
+        }),
+      );
+    }
+    const resA = projectEpisodes(inc257, { view: 'recurrence', source_id: 'build', project: 'demo' }, '2026-01-10T00:00:00Z');
+    const byIdA = new Map(resA.items.map((i) => [i.event_id, i]));
+    expect(byIdA.get('id-inc-a')?.recurrence_class).toBe('anchor');
+
+    // (b) Non-transitive minimality at n=257: id-x < id-d (parent_event_id), id-d < id-c (commit), id-c < id-e (parent_event_id).
+    const nt257: import('../src/core/episodes/types.ts').EpisodeObservation[] = [
+      mkRow({ event_id: 'id-e', test_id: 'nt-257', run_id: 'nt-re', producer_stream: 'se', parent_event_id: 'id-c', occurred_at: '2026-01-05T00:00:01Z', seq: 1 }),
+      mkRow({ event_id: 'id-d', test_id: 'nt-257', run_id: 'nt-rd', producer_stream: 'sd', parent_event_id: 'id-x', before_commit: 'nc-0', after_commit: 'nc-1', occurred_at: '2026-01-05T00:00:02Z', seq: 1 }),
+      mkRow({ event_id: 'id-c', test_id: 'nt-257', run_id: 'nt-rc', producer_stream: 'sc', before_commit: 'nc-1', after_commit: 'nc-2', occurred_at: '2026-01-05T00:00:03Z', seq: 1 }),
+      mkRow({ event_id: 'id-x', test_id: 'nt-257', run_id: 'nt-rx', producer_stream: 'sx', occurred_at: '2026-01-05T00:00:04Z', seq: 1 }),
+    ];
+    for (let i = 0; i < 253; i++) {
+      nt257.push(
+        mkRow({
+          event_id: `id-nt-f-${String(i).padStart(3, '0')}`,
+          test_id: 'nt-257',
+          run_id: `nt-rf-${i}`,
+          producer_stream: `snt-${i}`,
+          occurred_at: '2026-01-05T00:01:00Z',
+          seq: 1,
+        }),
+      );
+    }
+    const resB = projectEpisodes(nt257, { view: 'recurrence', source_id: 'build', project: 'demo' }, '2026-01-10T00:00:00Z');
+    const byIdB = new Map(resB.items.map((i) => [i.event_id, i]));
+    expect(byIdB.get('id-x')?.recurrence_class).toBe('anchor');
+    expect(byIdB.get('id-x')?.recurrence_group?.prior_event_ids).toEqual([]);
+    expect(byIdB.get('id-x')?.recurrence_group?.later_event_ids).toContain('id-d');
+  });
+
+  test('#31 openclaw-gateway.ts: backward-walking chat.history continuation survives live append without dropping events + hardens cursor/maxEvents/since', async () => {
+    const fixedNow = Date.parse('2026-12-16T01:00:00.000Z');
+    const messages: Record<string, unknown>[] = [];
+    for (let i = 0; i < 8; i++) {
+      messages.push({
+        role: 'assistant',
+        timestamp: new Date(fixedNow - (12 - i) * 60_000).toISOString(),
+        __openclaw: { id: `m${i}` },
+        content: [{ type: 'toolCall', id: `tc-m${i}-0`, name: 'bash' }],
+      });
+    }
+    for (const idx of [8, 9]) {
+      messages.push({
+        role: 'assistant',
+        timestamp: new Date(fixedNow - (12 - idx) * 60_000).toISOString(),
+        __openclaw: { id: `m${idx}` },
+        content: [
+          { type: 'toolCall', id: `tc-m${idx}-0`, name: 'bash' },
+          { type: 'toolCall', id: `tc-m${idx}-1`, name: 'bash' },
+          { type: 'toolCall', id: `tc-m${idx}-2`, name: 'bash' },
+        ],
+      });
+    }
+
+    let histCalls = 0;
+    let appended = false;
+    const transport = {
+      async call(method: string, params?: Record<string, unknown>) {
+        if (method === 'audit.activity.list') return { events: [], hasMore: false };
+        if (method === 'sessions.list') return { sessions: [], hasMore: false };
+        if (method === 'chat.history') {
+          histCalls++;
+          // Simulate live append after slice 1 on offset=0
+          if (histCalls === 2 && !appended) {
+            appended = true;
+            messages.push({
+              role: 'assistant',
+              timestamp: new Date(fixedNow + 2000).toISOString(),
+              __openclaw: { id: 'm10' },
+              content: [{ type: 'toolCall', id: 'tc-m10-0', name: 'bash' }],
+            });
+          }
+          const offset = Number(params?.offset ?? 0);
+          const limit = 2;
+          const endIdx = Math.max(0, messages.length - offset);
+          const startIdx = Math.max(0, endIdx - limit);
+          const page = messages.slice(startIdx, endIdx);
+          return {
+            sessionId: 'sess-live-append',
+            messages: page,
+            hasMore: startIdx > 0,
+            nextOffset: offset + limit,
+          };
+        }
+        return {};
+      },
+    };
+
+    const req: EpisodeRead = {
+      scope: SCOPE,
+      input: { id: 'oc-gw-live-append', origin: 'openclaw-gateway', producer: 'oc-gw', principal: 'p1', session_key: 'agent:main:root' },
+      cursor: {},
+      dictionary: [...defaultTerms, 'bash'],
+      maxBytes: 1024 * 1024,
+      maxEvents: 2,
+      deadline: Date.now() + 30_000,
+      since: '2026-12-16T00:00:00.000Z',
+      until: '',
+      live: true,
+    };
+
+    const uniqueIds = new Set<string>();
+    let cur: Record<string, unknown> = {};
+    for (let i = 0; i < 30; i++) {
+      const sl = await readOpenClawGateway({ ...req, cursor: cur }, { transport, now: () => fixedNow, includeChatHistoryRefs: true });
+      expect(sl.events.length).toBeLessThanOrEqual(2);
+      for (const ev of sl.events) uniqueIds.add(ev.event_id);
+      cur = sl.cursor;
+      if (sl.more) {
+        expect(cur.watermarkMs).toBeUndefined();
+      } else {
+        break;
+      }
+    }
+    expect(uniqueIds.size).toBe(14);
+    expect(cur.watermarkMs).toBe(fixedNow);
+
+    // Non-live since-only read must also fail closed on undated messages, and fractional maxEvents=0.5 must not wedge.
+    const undatedTransport = {
+      async call(method: string) {
+        if (method === 'audit.activity.list') return { events: [], hasMore: false };
+        if (method === 'sessions.list') return { sessions: [], hasMore: false };
+        if (method === 'chat.history') {
+          return {
+            sessionId: 'sess-since-only',
+            messages: [
+              { role: 'assistant', __openclaw: { id: 'undated-1' }, content: [{ type: 'toolCall', id: 'tc-u1', name: 'bash' }] },
+              {
+                role: 'assistant',
+                timestamp: '2026-12-16T00:10:00.000Z',
+                __openclaw: { id: 'dated-1' },
+                content: [
+                  { type: 'toolCall', id: 'tc-d1', name: 'bash' },
+                  { type: 'toolCall', id: 'tc-d2', name: 'bash' },
+                ],
+              },
+            ],
+            hasMore: false,
+          };
+        }
+        return {};
+      },
+    };
+    const sinceOnlyCollected: string[] = [];
+    let cur2: Record<string, unknown> = {};
+    for (let i = 0; i < 15; i++) {
+      const sl = await readOpenClawGateway(
+        { ...req, cursor: cur2, live: false, since: '2026-12-16T00:00:00.000Z', until: '', maxEvents: 0.5 },
+        { transport: undatedTransport, now: () => fixedNow, includeChatHistoryRefs: true },
+      );
+      for (const ev of sl.events) sinceOnlyCollected.push(ev.event_id);
+      cur2 = sl.cursor;
+      if (!sl.more) break;
+    }
+    expect(sinceOnlyCollected).toHaveLength(2);
+    expect(cur2.watermarkMs).toBe(fixedNow);
   });
 });

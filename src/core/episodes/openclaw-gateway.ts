@@ -77,7 +77,7 @@ interface GatewaySweepState {
   discovered: boolean;
   retentionGapLogged?: boolean;
   historyOffset?: number;
-  historyEventSkip?: number;
+  historyLastEventId?: string;
   historyNoMaxBytes?: boolean;
 }
 
@@ -226,7 +226,10 @@ function parseGatewayCursor(raw: Record<string, unknown>, expectedRootKeyHash: s
         : OPENCLAW_DEFAULT_MAX_EVENTS;
       const listOffset = typeof sw.listOffset === 'number' && Number.isInteger(sw.listOffset) && sw.listOffset >= 0 ? sw.listOffset : 0;
       const historyOffset = typeof sw.historyOffset === 'number' && Number.isInteger(sw.historyOffset) && sw.historyOffset >= 0 ? sw.historyOffset : undefined;
-      const historyEventSkip = typeof sw.historyEventSkip === 'number' && Number.isInteger(sw.historyEventSkip) && sw.historyEventSkip > 0 ? sw.historyEventSkip : undefined;
+      const historyLastEventId =
+        phase === 'history' && typeof sw.historyLastEventId === 'string' && sw.historyLastEventId.length > 0 && sw.historyLastEventId.length <= 256
+          ? sw.historyLastEventId
+          : undefined;
 
       sweep = {
         afterMs,
@@ -245,7 +248,7 @@ function parseGatewayCursor(raw: Record<string, unknown>, expectedRootKeyHash: s
         discovered: sw.discovered === true,
         retentionGapLogged: sw.retentionGapLogged === true ? true : undefined,
         historyOffset,
-        historyEventSkip,
+        historyLastEventId,
         historyNoMaxBytes: sw.historyNoMaxBytes === true ? true : undefined,
       };
     }
@@ -284,7 +287,7 @@ function serializeGatewayCursor(c: OpenClawGatewayCursor): Record<string, unknow
     if (c.sweep.pageCursor) sw.pageCursor = c.sweep.pageCursor;
     if (c.sweep.retentionGapLogged) sw.retentionGapLogged = true;
     if (c.sweep.historyOffset !== undefined) sw.historyOffset = c.sweep.historyOffset;
-    if (c.sweep.historyEventSkip !== undefined && c.sweep.historyEventSkip > 0) sw.historyEventSkip = c.sweep.historyEventSkip;
+    if (c.sweep.historyLastEventId) sw.historyLastEventId = c.sweep.historyLastEventId;
     if (c.sweep.historyNoMaxBytes) sw.historyNoMaxBytes = true;
     out.sweep = sw;
   }
@@ -348,6 +351,7 @@ function advanceAfterAuditTool(cursor: OpenClawGatewayCursor, includeHistory: bo
     sw.activeToken = undefined;
     sw.phase = 'history';
     sw.historyOffset = 0;
+    sw.historyLastEventId = undefined;
     return true;
   }
   cursor.watermarkMs = Math.max(cursor.watermarkMs ?? 0, sw.beforeMs);
@@ -854,25 +858,34 @@ async function runDiscoverPhaseSlice(ctx: GatewaySliceContext): Promise<EpisodeS
 
 function mapHistoryMessageEvents(
   rawMsg: unknown,
-  idx: number,
   ctx: GatewaySliceContext,
   sessionHandle: string | null,
   runHandle: string | null,
   workerHandle: string | undefined,
   room: number,
+  unmappedFlags: boolean[],
 ): EpisodeEvent[] {
-  const { req, sweep, rootKeyHash, dict, sinceMs, untilMs, gaps } = ctx;
+  const { req, sweep, rootKeyHash, dict, sinceMs, untilMs } = ctx;
   const msg = asRecord(rawMsg);
   if (!msg || room <= 0) return [];
   const oc = asRecord(msg.__openclaw);
-  const msgId = nonEmptyString(oc?.id) ?? ('hist-' + String(sweep.historyOffset ?? 0) + '-' + String(idx));
+  let fallbackMsgId: string | undefined;
+  const ocId = nonEmptyString(oc?.id);
+  if (!ocId) {
+    try {
+      fallbackMsgId = 'hist-' + sha256Hex(JSON.stringify(msg)).slice(0, 16);
+    } catch {
+      fallbackMsgId = 'hist-' + String(sweep.historyOffset ?? 0);
+    }
+  }
+  const msgId = ocId ?? fallbackMsgId!;
   const occurredAt = normalizeUtcTimestamp(msg.timestamp ?? oc?.recordTimestampMs);
   const ms = occurredAt ? Date.parse(occurredAt) : null;
   if (ms !== null) {
     if (ms < sweep.afterMs || ms > sweep.beforeMs) return [];
     if (sinceMs !== null && ms < sinceMs) return [];
     if (untilMs !== null && ms > untilMs) return [];
-  } else if ((req.live && sinceMs !== null) || untilMs !== null) {
+  } else if (sinceMs !== null || untilMs !== null) {
     return [];
   }
 
@@ -886,6 +899,7 @@ function mapHistoryMessageEvents(
     ev.session_id = sessionHandle;
     if (workerHandle) ev.worker_id = workerHandle;
     ev.runtime = 'openclaw';
+    unmappedFlags.push(false);
     return [ev];
   }
 
@@ -899,6 +913,7 @@ function mapHistoryMessageEvents(
     if (workerHandle) ev.worker_id = workerHandle;
     ev.runtime = 'openclaw';
     pushUnknown(ev, 'reason');
+    unmappedFlags.push(false);
     return [ev];
   }
 
@@ -920,12 +935,13 @@ function mapHistoryMessageEvents(
     if (workerHandle) ev.worker_id = workerHandle;
     ev.call_id = resolveCallId(req, rawCallId);
     if (!ev.call_id) pushUnknown(ev, 'call_id');
+    let unmapped = false;
     if (rawTool) {
       const mappedTool = mapDictionaryToken(rawTool, dict);
       if (mappedTool) ev.tool = mappedTool;
       else {
         pushUnknown(ev, 'tool');
-        addGap(gaps, 'unmapped_tool');
+        unmapped = true;
       }
     } else {
       pushUnknown(ev, 'tool');
@@ -933,6 +949,7 @@ function mapHistoryMessageEvents(
     pushUnknown(ev, 'args');
     ev.runtime = 'openclaw';
     events.push(ev);
+    unmappedFlags.push(unmapped);
   }
   return events;
 }
@@ -981,21 +998,50 @@ async function runHistoryPhaseSlice(ctx: GatewaySliceContext): Promise<EpisodeSl
   const sessionHandle = resolveRootSessionId(req, rawSessionId, false);
   const runHandle = resolveRootRunId(req, undefined);
   const workerHandle = resolveRootWorkerId(req, undefined);
-  const skip = sweep.historyEventSkip ?? 0;
-  const mapCtx: GatewaySliceContext = skip === 0 ? ctx : { ...ctx, gaps: {} };
   const pageEvents: EpisodeEvent[] = [];
+  const pageUnmapped: boolean[] = [];
 
   for (let idx = 0; idx < doc.messages.length; idx++) {
-    pageEvents.push(...mapHistoryMessageEvents(doc.messages[idx], idx, mapCtx, sessionHandle, runHandle, workerHandle, Number.MAX_SAFE_INTEGER));
+    pageEvents.push(...mapHistoryMessageEvents(doc.messages[idx], ctx, sessionHandle, runHandle, workerHandle, Number.MAX_SAFE_INTEGER, pageUnmapped));
   }
 
-  const events = pageEvents.slice(skip, skip + maxEvents);
-  const exhaustedPage = skip + events.length >= pageEvents.length;
-  if (!exhaustedPage) {
-    sweep.historyEventSkip = skip + events.length;
+  let startIdx = 0;
+  let drifted = false;
+  if (sweep.historyLastEventId !== undefined) {
+    let lastIdx = -1;
+    for (let i = pageEvents.length - 1; i >= 0; i--) {
+      if (pageEvents[i]!.event_id === sweep.historyLastEventId) {
+        lastIdx = i;
+        break;
+      }
+    }
+    if (lastIdx >= 0) {
+      startIdx = lastIdx + 1;
+    } else {
+      startIdx = 0;
+      drifted = true;
+    }
+  }
+
+  const events = pageEvents.slice(startIdx, startIdx + maxEvents);
+  for (let i = startIdx; i < startIdx + events.length; i++) {
+    if (pageUnmapped[i]) addGap(gaps, 'unmapped_tool');
+  }
+
+  const exhaustedPage = startIdx + events.length >= pageEvents.length;
+  if (!exhaustedPage && events.length > 0) {
+    if (drifted) {
+      sweep.pagesInPhase += 1;
+      if (sweep.pagesInPhase >= MAX_HISTORY_PAGES) {
+        sweep.historyLastEventId = undefined;
+        finishSweep(cursor);
+        return { events, cursor: serializeGatewayCursor(cursor), gaps, bytes, more: false };
+      }
+    }
+    sweep.historyLastEventId = events[events.length - 1]!.event_id;
     return { events, cursor: serializeGatewayCursor(cursor), gaps, bytes, more: true };
   }
-  sweep.historyEventSkip = undefined;
+  sweep.historyLastEventId = undefined;
 
   if (doc.hasMore === true && typeof doc.nextOffset === 'number' && doc.nextOffset > (sweep.historyOffset ?? 0) && sweep.pagesInPhase + 1 < MAX_HISTORY_PAGES) {
     sweep.historyOffset = doc.nextOffset;
@@ -1034,7 +1080,7 @@ export async function readOpenClawGateway(req: EpisodeRead, opts: OpenClawGatewa
   }
 
   const maxBytes = req.maxBytes > 0 ? Math.min(req.maxBytes, OPENCLAW_DEFAULT_MAX_BYTES) : OPENCLAW_DEFAULT_MAX_BYTES;
-  const maxEvents = req.maxEvents > 0 ? req.maxEvents : OPENCLAW_DEFAULT_MAX_EVENTS;
+  const maxEvents = req.maxEvents > 0 ? Math.max(1, Math.floor(req.maxEvents)) : OPENCLAW_DEFAULT_MAX_EVENTS;
   const sinceMs = parseIsoMs(req.since);
   const untilMs = parseIsoMs(req.until);
   const sweep = cursor.sweep ?? initializeSweep(req, cursor, rootSessionKey, rootKeyHash, sinceMs, untilMs, nowMs, maxEvents, gaps);
@@ -1089,6 +1135,7 @@ function handleOversizedPage(cursor: OpenClawGatewayCursor, gaps: Record<string,
   const sw = cursor.sweep;
   if (sw && sw.pageLimit > 1) {
     sw.pageLimit = Math.max(1, Math.floor(sw.pageLimit / 2));
+    sw.historyLastEventId = undefined;
     addGap(gaps, 'page_shrunk');
     return { events: [], cursor: serializeGatewayCursor(cursor), gaps, bytes: 0, more: true };
   }

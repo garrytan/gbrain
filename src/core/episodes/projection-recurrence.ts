@@ -4,17 +4,34 @@ import { addGap, compareCodeUnit, compareTotalSort, parseIsoMs, partitionKey, so
 
 const FAILURE_STATUSES = new Set(['failed', 'error', 'timeout', 'crashed', 'discarded']);
 const PASS_STATUSES = new Set(['passed', 'ok', 'completed']);
-const MAX_RECURRENCE_WORK = 200_000;
+const MAX_RECURRENCE_GROUP_WORK = 200_000;
+const MAX_RECURRENCE_QUERY_WORK = 2_000_000;
 
-interface RecurrenceWorkBudget {
+interface RecurrenceQueryBudget {
   steps: number;
   exceeded: boolean;
 }
 
+interface RecurrenceWorkBudget {
+  steps: number;
+  exceeded: boolean;
+  query: RecurrenceQueryBudget;
+}
+
+function createGroupBudget(query: RecurrenceQueryBudget): RecurrenceWorkBudget {
+  return { steps: 0, exceeded: query.exceeded, query };
+}
+
 function consumeWork(budget: RecurrenceWorkBudget, count = 1): boolean {
-  budget.steps += count;
-  if (budget.steps > MAX_RECURRENCE_WORK) {
+  if (budget.exceeded || budget.query.exceeded) {
     budget.exceeded = true;
+    return false;
+  }
+  budget.steps += count;
+  budget.query.steps += count;
+  if (budget.steps > MAX_RECURRENCE_GROUP_WORK || budget.query.steps > MAX_RECURRENCE_QUERY_WORK) {
+    budget.exceeded = true;
+    if (budget.query.steps > MAX_RECURRENCE_QUERY_WORK) budget.query.exceeded = true;
     return false;
   }
   return true;
@@ -62,7 +79,7 @@ interface PartitionGraphs {
   skillRevsByRun: Map<string, Map<string, Set<string>>>;
   byTupleKey: Map<string, EpisodeItem[]>;
   correctionsByTarget: Map<string, EpisodeItem[]>;
-  correctionsWithCommit: EpisodeItem[];
+  correctionsByCommit: Map<string, EpisodeItem[]>;
   passingBySubjectVariant: Map<string, PassingBucket>;
   items: EpisodeItem[];
   byId: Map<string, EpisodeItem[]>;
@@ -201,13 +218,11 @@ function addEdge(graph: Map<string, Set<string>>, from: string, to: string): voi
   set.add(to);
 }
 
-function cachedReaches(
+function getReachableSet(
   graph: Map<string, Set<string>>,
   cache: Map<string, Set<string>>,
   start: string,
-  goal: string,
-): boolean {
-  if (start === goal) return false;
+): ReadonlySet<string> {
   let reachable = cache.get(start);
   if (reachable === undefined) {
     reachable = new Set<string>();
@@ -229,7 +244,17 @@ function cachedReaches(
     }
     cache.set(start, reachable);
   }
-  return reachable.has(goal);
+  return reachable;
+}
+
+function cachedReaches(
+  graph: Map<string, Set<string>>,
+  cache: Map<string, Set<string>>,
+  start: string,
+  goal: string,
+): boolean {
+  if (start === goal) return false;
+  return getReachableSet(graph, cache, start).has(goal);
 }
 
 function pushToMap<K, V>(map: Map<K, V[]>, key: K, val: V): void {
@@ -251,7 +276,7 @@ function buildPartitionGraphs(
   const skillRevsByRun = new Map<string, Map<string, Set<string>>>();
   const byTupleKey = new Map<string, EpisodeItem[]>();
   const correctionsByTarget = new Map<string, EpisodeItem[]>();
-  const correctionsWithCommit: EpisodeItem[] = [];
+  const correctionsByCommit = new Map<string, EpisodeItem[]>();
   const passingBySubjectVariant = new Map<string, PassingBucket>();
   const failuresByRun = new Map<string, EpisodeItem[]>();
   const byId = new Map<string, EpisodeItem[]>();
@@ -279,7 +304,8 @@ function buildPartitionGraphs(
       for (const cite of item.cited_event_ids) {
         pushToMap(correctionsByTarget, resolveId(aliases, pKey, cite), item);
       }
-      if (codeRevisionOf(item) !== null) correctionsWithCommit.push(item);
+      const cItem = codeRevisionOf(item);
+      if (cItem !== null) pushToMap(correctionsByCommit, cItem, item);
     }
     if (item.run_id && item.skill_id && item.revision) {
       let runSkills = skillRevsByRun.get(item.run_id);
@@ -360,6 +386,12 @@ function buildPartitionGraphs(
     }
   }
 
+  for (const bucket of passingBySubjectVariant.values()) {
+    for (const list of bucket.byStream.values()) {
+      list.sort((a, b) => (a.seq as number) - (b.seq as number));
+    }
+  }
+
   return {
     commitNext,
     lineageNext,
@@ -372,7 +404,7 @@ function buildPartitionGraphs(
     skillRevsByRun,
     byTupleKey,
     correctionsByTarget,
-    correctionsWithCommit,
+    correctionsByCommit,
     passingBySubjectVariant,
     items: partitionItems,
     byId,
@@ -494,62 +526,84 @@ function collectIntermediateEvents(
     result.add(item.event_id);
   }
 
+  const reachableFromEarly =
+    cEarly !== null && cLate !== null && !budget.exceeded
+      ? getReachableSet(graphs.commitNext, graphs.commitReachCache, cEarly)
+      : null;
+
+  const visitCommitIndexed = (byCommit: Map<string, EpisodeItem[]>) => {
+    if (!reachableFromEarly || cEarly === null || cLate === null || byCommit.size === 0) return;
+    if (reachableFromEarly.size <= byCommit.size) {
+      for (const cItem of reachableFromEarly) {
+        if (!consumeWork(budget)) break;
+        if (cItem === cEarly || cItem === cLate) continue;
+        const matched = byCommit.get(cItem);
+        if (!matched) continue;
+        if (!cachedReaches(graphs.commitNext, graphs.commitReachCache, cItem, cLate)) continue;
+        for (const item of matched) {
+          if (!consumeWork(budget)) break;
+          if (item.event_id === earlier.event_id || item.event_id === later.event_id) continue;
+          result.add(item.event_id);
+        }
+      }
+    } else {
+      for (const [cItem, matched] of byCommit.entries()) {
+        if (!consumeWork(budget)) break;
+        if (cItem === cEarly || cItem === cLate) continue;
+        if (!reachableFromEarly.has(cItem)) continue;
+        if (!cachedReaches(graphs.commitNext, graphs.commitReachCache, cItem, cLate)) continue;
+        for (const item of matched) {
+          if (!consumeWork(budget)) break;
+          if (item.event_id === earlier.event_id || item.event_id === later.event_id) continue;
+          result.add(item.event_id);
+        }
+      }
+    }
+  };
+
   if (cEarly !== null && cLate !== null && !budget.exceeded) {
-    for (const item of graphs.correctionsWithCommit) {
-      if (!consumeWork(budget)) break;
-      if (item.event_id === earlier.event_id || item.event_id === later.event_id) continue;
-      if (result.has(item.event_id)) continue;
-      const cItem = codeRevisionOf(item);
-      if (
-        cItem !== null
-        && (cItem === cLate
-          || (cachedReaches(graphs.commitNext, graphs.commitReachCache, cEarly, cItem)
-            && cachedReaches(graphs.commitNext, graphs.commitReachCache, cItem, cLate)))
-      ) {
+    const lateCorrections = graphs.correctionsByCommit.get(cLate);
+    if (lateCorrections) {
+      for (const item of lateCorrections) {
+        if (!consumeWork(budget)) break;
+        if (item.event_id === earlier.event_id || item.event_id === later.event_id) continue;
         result.add(item.event_id);
       }
     }
+    if (!budget.exceeded) visitCommitIndexed(graphs.correctionsByCommit);
   }
 
   if (tuple && !budget.exceeded) {
     const passKey = tuple.subject_kind + '\0' + tuple.subject_id + '\0' + (tuple.variant ?? '');
     const bucket = graphs.passingBySubjectVariant.get(passKey);
     if (bucket) {
-      if (cEarly !== null && cLate !== null) {
-        for (const [cItem, passItems] of bucket.byCommit.entries()) {
-          if (!consumeWork(budget)) break;
-          if (
-            cachedReaches(graphs.commitNext, graphs.commitReachCache, cEarly, cItem)
-            && cachedReaches(graphs.commitNext, graphs.commitReachCache, cItem, cLate)
-          ) {
-            for (const item of passItems) {
-              if (!consumeWork(budget)) break;
-              if (item.event_id === earlier.event_id || item.event_id === later.event_id) continue;
-              result.add(item.event_id);
-            }
-          }
-        }
-      }
+      if (cEarly !== null && cLate !== null) visitCommitIndexed(bucket.byCommit);
       if (
         !budget.exceeded
         && earlier.producer_stream === later.producer_stream
         && typeof earlier.seq === 'number'
         && typeof later.seq === 'number'
+        && earlier.seq < later.seq
       ) {
-        for (const item of bucket.byStream.get(earlier.producer_stream) ?? []) {
-          if (!consumeWork(budget)) break;
-          if (item.event_id === earlier.event_id || item.event_id === later.event_id) continue;
-          if (result.has(item.event_id)) continue;
-          const cItem = codeRevisionOf(item);
-          if (
-            typeof item.seq === 'number'
-            && earlier.seq < item.seq
-            && item.seq < later.seq
-            && cItem !== null
-            && cItem !== cEarly
-            && cItem !== cLate
-          ) {
-            result.add(item.event_id);
+        const streamItems = bucket.byStream.get(earlier.producer_stream);
+        if (streamItems && streamItems.length > 0) {
+          let lo = 0;
+          let hi = streamItems.length;
+          while (lo < hi) {
+            const mid = (lo + hi) >>> 1;
+            if ((streamItems[mid]!.seq as number) <= earlier.seq) lo = mid + 1;
+            else hi = mid;
+          }
+          for (let i = lo; i < streamItems.length; i++) {
+            const item = streamItems[i]!;
+            if ((item.seq as number) >= later.seq) break;
+            if (!consumeWork(budget)) break;
+            if (item.event_id === earlier.event_id || item.event_id === later.event_id) continue;
+            if (result.has(item.event_id)) continue;
+            const cItem = codeRevisionOf(item);
+            if (cItem !== null && cItem !== cEarly && cItem !== cLate) {
+              result.add(item.event_id);
+            }
           }
         }
       }
@@ -738,6 +792,7 @@ function classifyForAnchor(
 
   for (const cand of candidates) {
     if (!anchorFailure) continue;
+    if (!consumeWork(budget)) break;
     const candTuple = extractFailureTuple(cand);
     const exactTupleMatch = anchorTuple !== null && candTuple !== null && candTuple.key === anchorTuple.key;
     const fwdRegEdges = graphs.regressionEdges.get(anchorFailure.event_id + '\0' + cand.event_id) ?? [];
@@ -847,35 +902,19 @@ function selectMinimalAnchor(
   graphs: PartitionGraphs,
   budget: RecurrenceWorkBudget,
 ): EpisodeItem {
-  if (group.length <= 256) {
-    for (const candidate of group) {
-      let isMinimal = true;
-      for (const other of group) {
-        if (other === candidate) continue;
-        if (!consumeWork(budget)) return candidate;
-        if (compareOrder(candidate, other, graphs).relation === 'prior') {
-          isMinimal = false;
-          break;
-        }
+  for (const candidate of group) {
+    let isMinimal = true;
+    for (const other of group) {
+      if (other === candidate) continue;
+      if (!consumeWork(budget)) return candidate;
+      if (compareOrder(candidate, other, graphs).relation === 'prior') {
+        isMinimal = false;
+        break;
       }
-      if (isMinimal) return candidate;
     }
-    return group[0]!;
+    if (isMinimal) return candidate;
   }
-  let chosenIdx = 0;
-  for (let i = 1; i < group.length; i++) {
-    if (!consumeWork(budget)) break;
-    if (compareOrder(group[chosenIdx]!, group[i]!, graphs).relation === 'prior') {
-      chosenIdx = i;
-    }
-  }
-  for (let i = 0; i < chosenIdx; i++) {
-    if (!consumeWork(budget)) break;
-    if (compareOrder(group[chosenIdx]!, group[i]!, graphs).relation === 'prior') {
-      chosenIdx = i;
-    }
-  }
-  return group[chosenIdx]!;
+  return group[0]!;
 }
 
 export function projectRecurrenceView(
@@ -895,10 +934,12 @@ export function projectRecurrenceView(
   const out: EpisodeItem[] = [];
   let partial = false;
   let anyBudgetExceeded = false;
+  const queryBudget: RecurrenceQueryBudget = { steps: 0, exceeded: false };
 
   if (anchorEventId !== undefined) {
     let foundAnchor = false;
     for (const pKey of Array.from(byPartition.keys()).sort(compareCodeUnit)) {
+      if (queryBudget.exceeded) break;
       const pItems = byPartition.get(pKey)!;
       const resolvedAnchor = resolveId(aliases, pKey, anchorEventId);
       const anchors = pItems.filter(
@@ -908,7 +949,8 @@ export function projectRecurrenceView(
       foundAnchor = true;
       const graphs = buildPartitionGraphs(pItems, pKey, aliases);
       for (const anchor of anchors) {
-        const groupBudget: RecurrenceWorkBudget = { steps: 0, exceeded: false };
+        if (queryBudget.exceeded) break;
+        const groupBudget = createGroupBudget(queryBudget);
         out.push(...classifyForAnchor(anchor, graphs, pKey, aliases, gaps, groupBudget));
         if (groupBudget.exceeded) anyBudgetExceeded = true;
       }
@@ -917,7 +959,7 @@ export function projectRecurrenceView(
       addGap(gaps, 'missing_anchor');
       partial = true;
     }
-    if (anyBudgetExceeded) {
+    if (anyBudgetExceeded || queryBudget.exceeded) {
       addGap(gaps, 'recurrence_budget_exceeded');
       partial = true;
     }
@@ -925,16 +967,18 @@ export function projectRecurrenceView(
   }
 
   for (const pKey of Array.from(byPartition.keys()).sort(compareCodeUnit)) {
+    if (queryBudget.exceeded) break;
     const pItems = byPartition.get(pKey)!;
     const graphs = buildPartitionGraphs(pItems, pKey, aliases);
 
     const handledAnchors = new Set<string>();
     for (const tupleKey of Array.from(graphs.byTupleKey.keys()).sort(compareCodeUnit)) {
+      if (queryBudget.exceeded) break;
       const group = graphs.byTupleKey.get(tupleKey)!;
       const distinctRuns = new Set(group.map((g) => g.run_id).filter((r): r is string => r !== null));
       if (distinctRuns.size < 2) continue;
 
-      const groupBudget: RecurrenceWorkBudget = { steps: 0, exceeded: false };
+      const groupBudget = createGroupBudget(queryBudget);
       const chosenAnchor = selectMinimalAnchor(group, graphs, groupBudget);
       handledAnchors.add(chosenAnchor.event_id);
       out.push(...classifyForAnchor(chosenAnchor, graphs, pKey, aliases, gaps, groupBudget));
@@ -942,19 +986,21 @@ export function projectRecurrenceView(
     }
 
     for (const edges of graphs.regressionEdges.values()) {
+      if (queryBudget.exceeded) break;
       for (const edge of edges) {
+        if (queryBudget.exceeded) break;
         if (handledAnchors.has(edge.targetId)) continue;
         const targets = graphs.byId.get(edge.targetId) ?? [];
         if (targets.length === 0) continue;
         handledAnchors.add(edge.targetId);
-        const groupBudget: RecurrenceWorkBudget = { steps: 0, exceeded: false };
+        const groupBudget = createGroupBudget(queryBudget);
         out.push(...classifyForAnchor(targets[0]!, graphs, pKey, aliases, gaps, groupBudget));
         if (groupBudget.exceeded) anyBudgetExceeded = true;
       }
     }
   }
 
-  if (anyBudgetExceeded) {
+  if (anyBudgetExceeded || queryBudget.exceeded) {
     addGap(gaps, 'recurrence_budget_exceeded');
     partial = true;
   }
