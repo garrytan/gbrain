@@ -21,6 +21,9 @@
  *     is excluded; absent/unstructured origins stay compatible. Non-text
  *     placeholders and assistant text are retained, not classified by origin.
  *   - type 'summary' entries and system/compact-boundary entries are skipped.
+ *   - import reader only (parseClaudeSessionFile): records a branch copied from
+ *     another session (forkedFrom names that session) are skipped; the source
+ *     session's own file holds them.
  *   - malformed lines are counted (skippedLines), never fatal.
  *
  * Path confinement is the CALLER's job (src/commands/hook.ts), via the
@@ -55,7 +58,9 @@ export const SPEC_TARGET: HostSpecTarget = {
     '"compact_boundary"} among others — anything that is not a non-sidechain ' +
     'user/assistant message is skipped, as are root isMeta/isCompactSummary: true. ' +
     'User text with a non-empty string origin.kind other than "human" is excluded; ' +
-    'missing/unstructured origins stay compatible. Unknown fields tolerated elsewhere.',
+    'missing/unstructured origins stay compatible. A record whose forkedFrom.sessionId names another ' +
+    'session (a /branch or forkSession copy of that session\'s turns) is skipped by the import reader. ' +
+    'Unknown fields tolerated elsewhere.',
 };
 
 // ── Byte caps ───────────────────────────────────────────────────────────────
@@ -686,6 +691,8 @@ export interface ParsedClaudeSession {
   /** ISO of the first turn's timestamp ('' when absent). */
   startedAt: string;
   turns: TimedTurn[];
+  /** Turns of records copied from another session (isCopiedFromAnotherSession), left out of `turns`. */
+  copiedTurns: TimedTurn[];
   bytesRead: number;
   skippedLines: number;
   /**
@@ -711,6 +718,19 @@ export interface ParsedClaudeSession {
 }
 
 /**
+ * Claude Code's /branch and the Agent SDK's forkSession start the new session's file with a copy of the source session's
+ * records: each copy carries the new sessionId and a new uuid, keeps its source timestamp (the last copy is restamped to
+ * the fork time) and names its origin in `forkedFrom: {sessionId: <source>, messageUuid}`. Those turns are the source
+ * conversation's, whose own file holds them.
+ */
+function isCopiedFromAnotherSession(e: Record<string, unknown>): boolean {
+  const from = e.forkedFrom;
+  if (typeof from !== 'object' || from === null) return false;
+  const source = (from as Record<string, unknown>).sessionId;
+  return typeof source === 'string' && source.length > 0 && source !== e.sessionId;
+}
+
+/**
  * Full-file parse for imports: unlike `parseTranscript`, this NEVER
  * tail-reads (the slug date needs the session start) — a file over
  * `maxBytes` throws so the caller can reject it loudly. One .jsonl file is
@@ -727,6 +747,7 @@ export function parseClaudeSessionFile(
   }
   const raw = readFileSync(path, 'utf8');
   const turns: TimedTurn[] = [];
+  const copiedTurns: TimedTurn[] = [];
   let sessionId = '';
   let cwd: string | undefined;
   let skippedLines = 0;
@@ -746,6 +767,11 @@ export function parseClaudeSessionFile(
     const e = entry as Record<string, unknown>;
     if (!sessionId && typeof e.sessionId === 'string' && e.sessionId) sessionId = e.sessionId;
     if (!cwd && typeof e.cwd === 'string' && e.cwd) cwd = e.cwd;
+    if (isCopiedFromAnotherSession(e)) {
+      const copied = entryToTurn(entry);
+      if (copied) copiedTurns.push({ role: copied.turn.role, text: copied.turn.text, timestamp: typeof e.timestamp === 'string' ? e.timestamp : '' });
+      continue;
+    }
     const turn = entryToTurn(entry);
     if (
       !isSkippedTurnEntry(e) && (e.type === 'user' || e.type === 'assistant') &&
@@ -764,6 +790,7 @@ export function parseClaudeSessionFile(
     cwd,
     startedAt: turns.find((t) => t.timestamp)?.timestamp ?? '',
     turns,
+    copiedTurns,
     bytesRead: size,
     skippedLines,
     turnShapedLines,
