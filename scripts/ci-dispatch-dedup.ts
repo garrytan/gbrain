@@ -918,6 +918,7 @@ function inputsMatchDefault(inputs: Record<string, string>, defaults: Readonly<R
 function hasDiagnosticJob(profile: DedupProfile, jobs: DedupJob[]): boolean {
   const diagNames = new Set(profile.diagnosticJobNames);
   for (const j of jobs) {
+    if (j.conclusion === 'skipped') continue;
     if (diagNames.has(j.name)) return true;
     if (profile.diagnosticJobPrefixes.some(p => j.name.startsWith(p))) return true;
   }
@@ -1091,13 +1092,6 @@ async function verifyCandidate(
       detail: `${at} event ${run.event} is not allowed in v1 ([${profile.allowedEvents.join(', ')}])`,
     };
   }
-  if (profile.requiresExactHeadOnPr && !isShadowRef(ref) && run.head_sha !== liveHeadSha) {
-    return {
-      ok: false,
-      reason: 'exact_head_obligation_required',
-      detail: `${profile.file} on PR ref ${ref} requires exact head ${liveHeadSha.slice(0, 12)}, never shadow ${run.head_sha.slice(0, 12)}`,
-    };
-  }
   if (run.status !== 'completed') {
     return { ok: false, reason: 'no_matching_run', detail: `${at} status is ${run.status}` };
   }
@@ -1113,33 +1107,51 @@ async function verifyCandidate(
   if (run.head_commit?.tree_id && run.head_commit.tree_id !== liveTreeSha) {
     return { ok: false, reason: 'no_matching_run', detail: `${at} head_commit.tree_id ${run.head_commit.tree_id} != ${liveTreeSha}` };
   }
-  let headCommit: { tree: string; parents: string[] };
+  let headCommit: { tree: string; parents: string[] } | null = null;
+  let commitPruned = false;
   try {
     headCommit = await deps.commit(run.head_sha);
   } catch (err) {
     if (isNotFoundCommitError(err)) {
-      return {
-        ok: false,
-        reason: 'artifact_invalid_or_reused',
-        detail: `${at} head commit ${run.head_sha.slice(0, 12)} is unreachable (pruned); failing closed`,
-      };
+      commitPruned = true;
+    } else {
+      throw err;
     }
-    throw err;
   }
-  if (headCommit.tree !== liveTreeSha) {
+  if (headCommit && headCommit.tree !== liveTreeSha) {
     return { ok: false, reason: 'no_matching_run', detail: `${at} commit tree ${headCommit.tree} != ${liveTreeSha}` };
   }
+  if (commitPruned && run.head_commit?.tree_id !== liveTreeSha) {
+    return { ok: false, reason: 'no_matching_run', detail: `${at} head commit ${run.head_sha.slice(0, 12)} is pruned without matching tree_id` };
+  }
 
+  // Inspect attempt jobs BEFORE non-veto early returns (exact_head_obligation_required,
+  // pruned commit, diagnostic inputs) so a strictly newer same-tree failing/cancelled job
+  // always vetoes older passing evidence.
   const jobs = await deps.jobs(run.id, run.run_attempt);
+  const badJob = jobs.find(j => j.conclusion !== null && FAILING_CONCLUSIONS.has(j.conclusion)) ?? jobs.find(j => j.conclusion === 'cancelled');
+  if (badJob) {
+    return { ok: false, reason: 'failed_aggregate', detail: `${at} job ${inert(badJob.name, 120)} concluded ${String(badJob.conclusion)}` };
+  }
+  if (profile.requiresExactHeadOnPr && !isShadowRef(ref) && run.head_sha !== liveHeadSha) {
+    return {
+      ok: false,
+      reason: 'exact_head_obligation_required',
+      detail: `${profile.file} on PR ref ${ref} requires exact head ${liveHeadSha.slice(0, 12)}, never shadow ${run.head_sha.slice(0, 12)}`,
+    };
+  }
+  if (commitPruned) {
+    return {
+      ok: false,
+      reason: 'artifact_invalid_or_reused',
+      detail: `${at} head commit ${run.head_sha.slice(0, 12)} is unreachable (pruned); failing closed`,
+    };
+  }
   if (jobs.length === 0) {
     return { ok: false, reason: 'skipped_required_job', detail: `${at} reported zero jobs` };
   }
   if (hasDiagnosticJob(profile, jobs)) {
     return { ok: false, reason: 'changed_inputs', detail: `${at} executed a diagnostic/non-default job` };
-  }
-  const badJob = jobs.find(j => j.conclusion !== null && FAILING_CONCLUSIONS.has(j.conclusion)) ?? jobs.find(j => j.conclusion === 'cancelled');
-  if (badJob) {
-    return { ok: false, reason: 'failed_aggregate', detail: `${at} job ${inert(badJob.name, 120)} concluded ${String(badJob.conclusion)}` };
   }
   for (const requiredName of profile.requiredJobs) {
     const hits = jobs.filter(j => j.name === requiredName);
@@ -1406,13 +1418,17 @@ async function isActiveRunEligibleToJoin(
     return { eligible: false, veto: false, reason: 'skipped_required_job', detail };
   }
   if (profile.requiredJobPatterns.length > 0) {
-    // Only join an active run on matrix-conditional workflows (e.g. test.yml macOS cells) once
-    // every required matrix cell pattern has actually been scheduled (avoiding 30m wait-then-rerun
-    // on macos=skip runs).
+    // Reject immediately if a required matrix cell already concluded skipped. Only treat
+    // cellMatches.length === 0 as disqualifying once upstream scheduling gates (e.g. macos-scope)
+    // have completed or post-gate jobs have materialized, so a freshly queued run can still be
+    // joined during its first ~30-90s without triggering a duplicate dispatch that cancels it.
+    const matrixSchedulingResolved = activeJobs.some(
+      j => (j.name === 'macos-scope' && j.status === 'completed') || j.name === profile.aggregateJob,
+    );
     for (const pat of profile.requiredJobPatterns) {
       const cellMatches = activeJobs.filter(j => pat.test(j.name));
-      if (cellMatches.length === 0 || cellMatches.some(j => j.conclusion === 'skipped')) {
-        const detail = `active run ${run.id} has not scheduled required matrix cell matching ${pat.toString()}`;
+      if (cellMatches.some(j => j.conclusion === 'skipped') || (matrixSchedulingResolved && cellMatches.length === 0)) {
+        const detail = `active run ${run.id} skipped or omitted required matrix cell matching ${pat.toString()}`;
         rejected.push({ run_id: run.id, reason: 'skipped_required_job', detail });
         return { eligible: false, veto: false, reason: 'skipped_required_job', detail };
       }
@@ -1823,20 +1839,40 @@ export async function decideAndDispatch(deps: DedupDeps, opts: DedupOptions): Pr
         result.rejected,
       );
 
-      const allCompletedPostVetoes = [
-        ...sameTreePost.filter(r => r.id !== joinedFinal.id && r.status === 'completed' && r.conclusion !== 'success'),
-        ...postVetoes.filter(r => r.status === 'completed' && r.conclusion !== 'success'),
-      ].sort((a, b) => runOrderMs(b) - runOrderMs(a) || b.id - a.id);
-      const newestPostVeto = allCompletedPostVetoes[0] ?? null;
+      const newerSameTreePost = sameTreePost.filter(r => r.id !== joinedFinal.id && isNewerRun(r, joinedFinal));
+      const cachedActiveVerdicts = new Map<number, Awaited<ReturnType<typeof isActiveRunEligibleToJoin>>>();
+      const allPostVetoes: DedupRun[] = [
+        ...newerSameTreePost.filter(r => r.status === 'completed' && r.conclusion !== 'success'),
+        ...postVetoes.filter(r => isNewerRun(r, joinedFinal)),
+      ];
+      // Compute unified job-level vetoes once before timedOut / findSiblingReplacement so
+      // newestPostVeto enforces strict veto monotonicity across all veto sources.
+      for (const newerRun of newerSameTreePost) {
+        if (ACTIVE_STATUSES.has(newerRun.status)) {
+          const av = await isActiveRunEligibleToJoin(deps, profile, newerRun, opts.ref, liveHeadSha, result.rejected);
+          cachedActiveVerdicts.set(newerRun.id, av);
+          if (!av.eligible && av.veto) {
+            allPostVetoes.push({ ...newerRun, conclusion: 'failure' });
+          }
+        } else if (newerRun.status === 'completed' && newerRun.conclusion === 'success') {
+          const newerJobs = await deps.jobs(newerRun.id, newerRun.run_attempt);
+          const bad = newerJobs.find(j => (j.conclusion !== null && FAILING_CONCLUSIONS.has(j.conclusion)) || j.conclusion === 'cancelled');
+          if (bad) {
+            allPostVetoes.push({ ...newerRun, conclusion: bad.conclusion });
+          }
+        }
+      }
+      allPostVetoes.sort((a, b) => runOrderMs(b) - runOrderMs(a) || b.id - a.id);
+      const newestPostVeto = allPostVetoes[0] ?? null;
 
       const findSiblingReplacement = async (): Promise<{ reused?: DedupResult; active?: DedupRun } | null> => {
-        const newerCandidates = sameTreePost.filter(r => r.id !== joinedFinal.id && isNewerRun(r, joinedFinal));
-        for (const cand of newerCandidates) {
+        for (const cand of newerSameTreePost) {
           if (newestPostVeto && !isNewerRun(cand, newestPostVeto)) {
             return null;
           }
           if (ACTIVE_STATUSES.has(cand.status)) {
-            const activeVerdict = await isActiveRunEligibleToJoin(deps, profile, cand, opts.ref, liveHeadSha, result.rejected);
+            const activeVerdict = cachedActiveVerdicts.get(cand.id)
+              ?? await isActiveRunEligibleToJoin(deps, profile, cand, opts.ref, liveHeadSha, result.rejected);
             if (!activeVerdict.eligible && activeVerdict.veto) return null;
             if (activeVerdict.eligible && rejoinsUsed < MAX_PHASE3_REJOINS && clock() < waitDeadline) {
               return { active: cand };
@@ -1885,26 +1921,6 @@ export async function decideAndDispatch(deps: DedupDeps, opts: DedupOptions): Pr
           liveHeadSha,
           knownPostIds,
         );
-      }
-
-      const allPostVetoes: DedupRun[] = [
-        ...sameTreePost.filter(r => r.id !== joinedFinal.id && isNewerRun(r, joinedFinal) && r.status === 'completed' && r.conclusion !== 'success'),
-        ...postVetoes.filter(r => isNewerRun(r, joinedFinal)),
-      ];
-      // Also veto if any strictly newer active or completed-success run on the same tree already has a failing/cancelled job.
-      for (const newerRun of sameTreePost.filter(r => r.id !== joinedFinal.id && isNewerRun(r, joinedFinal))) {
-        if (ACTIVE_STATUSES.has(newerRun.status)) {
-          const av = await isActiveRunEligibleToJoin(deps, profile, newerRun, opts.ref, liveHeadSha, result.rejected);
-          if (!av.eligible && av.veto) {
-            allPostVetoes.push({ ...newerRun, conclusion: 'failure' });
-          }
-        } else if (newerRun.status === 'completed' && newerRun.conclusion === 'success') {
-          const newerJobs = await deps.jobs(newerRun.id, newerRun.run_attempt);
-          const bad = newerJobs.find(j => (j.conclusion !== null && FAILING_CONCLUSIONS.has(j.conclusion)) || j.conclusion === 'cancelled');
-          if (bad) {
-            allPostVetoes.push({ ...newerRun, conclusion: bad.conclusion });
-          }
-        }
       }
       if (allPostVetoes.length > 0) {
         const veto = allPostVetoes[0]!;
