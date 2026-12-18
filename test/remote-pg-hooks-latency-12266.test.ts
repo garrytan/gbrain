@@ -37,9 +37,11 @@ import { resolveEntitiesToPointers } from '../src/core/context/retrieval-reflex.
 import { extractCandidatesFromWindow } from '../src/core/context/entity-salience.ts';
 import {
   acknowledgeFirstSession,
+  decideProposal,
   FIRST_SESSION_KEY,
   firstSessionSectionFor,
   firstSessionStatus,
+  stopFirstSession,
 } from '../src/core/onboard/first-session.ts';
 import { withEnv } from './helpers/with-env.ts';
 
@@ -216,7 +218,7 @@ describe('#12266: resolve-ipc-binding config snapshot, write-through, and parall
 
       await withEnv({ GBRAIN_HOME: tmp, GBRAIN_DATABASE_URL: undefined, DATABASE_URL: undefined }, async () => {
         const secret = ensureIpcSecretForConfig(cfg)!;
-        const binding = await bindResolveIpcForServe(engine, 'default');
+        const binding = await bindResolveIpcForServe(engine, 'default', undefined, { lean: true });
         try {
           expect(binding.socketPath).not.toBeNull();
 
@@ -366,14 +368,23 @@ describe('#12266: resolve-ipc-binding config snapshot, write-through, and parall
           const status = await firstSessionStatus(engine, { lane: 'owner' });
           expect(status.delivered_sessions).toBe(1);
 
+          // decideProposal and stopFirstSession read back live and sync the active snapshot.
+          const decided = await decideProposal(engine, { signal: 's1', decision: 'declined', by: 'cli' });
+          expect(decided).toMatchObject({ signal: 's1', decision: 'declined', verified: true });
+
+          const stopped = await stopFirstSession(engine, { by: 'cli', local: false });
+          expect(stopped).toMatchObject({ stopped: true, verified: true });
+          expect(stopped.status.state).toBe('off');
+          expect(stopped.status.reason).toBe('stopped');
+
           // Live no-op CAS read also syncs external updates into the active snapshot.
-          const afterAck = JSON.parse((await engine.getConfig(FIRST_SESSION_KEY))!);
-          afterAck.stopped = { at: new Date().toISOString(), by: 'cli' };
-          const stoppedJson = JSON.stringify(afterAck);
-          await engine.executeRaw('UPDATE config SET value = $1 WHERE key = $2', [stoppedJson, FIRST_SESSION_KEY]);
+          const afterStop = JSON.parse((await engine.getConfig(FIRST_SESSION_KEY))!);
+          afterStop.stopped = { at: '2026-06-02T00:00:00.000Z', by: 'mcp' };
+          const externalJson = JSON.stringify(afterStop);
+          await engine.executeRaw('UPDATE config SET value = $1 WHERE key = $2', [externalJson, FIRST_SESSION_KEY]);
           const noopAck = await acknowledgeFirstSession(engine, { token: 'unknown-token' });
           expect(noopAck).toEqual({ ok: false, reason: 'unknown_reservation' });
-          expect(await engine.getConfig(FIRST_SESSION_KEY)).toBe(stoppedJson);
+          expect(await engine.getConfig(FIRST_SESSION_KEY)).toBe(externalJson);
         });
       });
     } finally {
@@ -426,7 +437,7 @@ describe('#12266: resolve-ipc-binding config snapshot, write-through, and parall
 
       await withEnv({ GBRAIN_HOME: tmp, GBRAIN_DATABASE_URL: undefined, DATABASE_URL: undefined }, async () => {
         const secret = ensureIpcSecretForConfig(cfg)!;
-        const binding = await bindResolveIpcForServe(spied, 'default');
+        const binding = await bindResolveIpcForServe(spied, 'default', undefined, { lean: true });
         try {
           const res = await requestTurnContext(
             binding.socketPath!,
@@ -551,7 +562,7 @@ describe('#12266: context-pack-handler single session_context_state read & fail-
     const outageRead = await getSessionContextStateWithManifest(outageEngine, 'default', null, 'sess-prev132');
     expect(outageRead).toEqual({ state: null, checkpointLinks: null });
 
-    // Capability refusals propagate instead of silently degrading to null/empty.
+    // Capability refusals propagate on SQL engines that claim raw_sql.
     const refusingEngine = new Proxy(engine, {
       get(target, prop, receiver) {
         if (prop === 'executeRaw') {
@@ -567,6 +578,44 @@ describe('#12266: context-pack-handler single session_context_state read & fail-
     await expect(getSessionContextStateWithManifest(refusingEngine, 'default', null, 'sess-prev132')).rejects.toMatchObject({
       code: 'engine_capability_missing',
     });
+
+    // Engines whose capabilities lack raw_sql (e.g. Rust engine) degrade cleanly via lacksRawSql(engine)
+    // so session-start and bankOnly context_pack hooks still deliver instead of throwing.
+    const rustLikeEngine = new Proxy(engine, {
+      get(target, prop, receiver) {
+        if (prop === 'capabilities') return new Set(['read', 'write']);
+        if (prop === 'executeRaw') {
+          return async () => { throw capabilityMissing('raw_sql', 'executeRaw'); };
+        }
+        const v = Reflect.get(target, prop, receiver);
+        return typeof v === 'function' ? v.bind(target) : v;
+      },
+    });
+    expect(await getSessionContextState(rustLikeEngine, 'default', null, 'sess-rust-cap')).toBeNull();
+    expect(await getSessionContextStateWithManifest(rustLikeEngine, 'default', null, 'sess-rust-cap')).toEqual({
+      state: null,
+      checkpointLinks: [],
+    });
+    const rustPack = await makeContextPackIpcHandler(rustLikeEngine, 'default')({
+      kind: 'context_pack',
+      protocol: 2,
+      secret: 's',
+      sessionId: 'sess-rust-cap',
+      trigger: 'session-start:startup',
+    });
+    expect(rustPack).not.toBeNull();
+    expect(rustPack!.mode).toBe('pack');
+
+    const rustBank = await makeContextPackIpcHandler(rustLikeEngine, 'default')({
+      kind: 'context_pack',
+      protocol: 2,
+      secret: 's',
+      sessionId: 'sess-rust-cap',
+      entities: ['Alice Example'],
+      bankOnly: true,
+    });
+    expect(rustBank).not.toBeNull();
+    expect(rustBank!.mode).toBe('pack');
   });
 
   test('parallelizes independent section reads while preserving progress.assembled seeding and timedOut/degradedReason gating', async () => {
@@ -644,11 +693,12 @@ describe('#12266: context-pack-handler single session_context_state read & fail-
     expect(degradedState?.last_wake_at).toBeNull();
 
     // When pack finishes BEFORE timeout (progress.assembled delivered) and a slow secondary section
-    // triggers timeout afterward, upsertSessionContextState STILL runs for the delivered pack.
+    // triggers timeout afterward, upsertSessionContextState STILL runs for the delivered pack while
+    // late secondary-section results do not mutate progress.assembled.core or .sections.
     const postPackProgress: { assembled?: unknown; timedOut?: boolean } = {};
     const slowSectionEngine = new Proxy(engine, {
       get(target, prop, receiver) {
-        if (prop === 'getPage' || prop === 'listPages') {
+        if (prop === 'getConfig' || prop === 'getPage' || prop === 'listPages') {
           return async (...args: unknown[]) => {
             if (postPackProgress.assembled) postPackProgress.timedOut = true;
             return (target[prop] as (...a: unknown[]) => Promise<unknown>)(...args);
@@ -671,6 +721,8 @@ describe('#12266: context-pack-handler single session_context_state read & fail-
       postPackProgress as never,
     );
     expect(postPackProgress.timedOut).toBe(true);
+    expect((postPackProgress.assembled as { core?: unknown }).core).toBeUndefined();
+    expect((postPackProgress.assembled as { sections?: unknown }).sections).toBeUndefined();
     const deliveredState = await getSessionContextState(engine, 'default', null, 'sess-post-pack-timeout');
     expect(deliveredState?.standing_entities).toEqual(['Alice Example']);
     expect(deliveredState?.last_wake_at).toBeTruthy();

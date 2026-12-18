@@ -18,6 +18,7 @@
  */
 
 import type { BrainEngine } from '../engine.ts';
+import { lacksRawSql } from '../engine-capabilities.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { isReadOnlyEngine } from '../read-only-state.ts';
 import { isMissingSchemaObject } from '../utils.ts';
@@ -146,6 +147,7 @@ export async function getSessionContextState(
   clientId: string | null | undefined,
   sessionId: string,
 ): Promise<SessionContextState | null> {
+  if (lacksRawSql(engine)) return null;
   try {
     const r = await readSessionStateRow(engine, sourceId, clientId, sessionId, false);
     if (!r) return null;
@@ -324,6 +326,7 @@ export async function getSessionContextStateWithManifest(
   clientId: string | null | undefined,
   sessionId: string,
 ): Promise<SessionContextStateWithManifest> {
+  if (lacksRawSql(engine)) return { state: null, checkpointLinks: [] };
   try {
     const r = await readSessionStateRow(engine, sourceId, clientId, sessionId, true);
     if (!r) return { state: null, checkpointLinks: [] };

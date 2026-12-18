@@ -151,7 +151,7 @@ describePg('#12266 & #10681 on real Postgres', () => {
           await recordInstallReceipt(engine, { harness: 'claude-code', createdBySetup: true });
 
           const secret = ensureIpcSecretForConfig(cfg)!;
-          const binding = await bindResolveIpcForServe(engine, 'default');
+          const binding = await bindResolveIpcForServe(engine, 'default', undefined, { lean: true });
           try {
             expect(binding.socketPath).not.toBeNull();
             await engine.putPage('people/alice-example', {

@@ -242,14 +242,19 @@ export function makeContextPackIpcHandler(
     const [sessionRead, first] = await Promise.all([
       sessionId ? getSessionContextStateWithManifest(engine, sessionSource, null, sessionId) : Promise.resolve(null),
       wantsSections && req.sections!.includes('first_session')
-        ? firstSessionFor(engine, req, sessionSource, sessionId, opts.firstSessionLane)
+        ? firstSessionFor(engine, req, sessionSource, sessionId, opts.firstSessionLane).then((f) => {
+            if (progress && f && !progress.timedOut && !progress.assembled) {
+              const seededSections = f.section ? fitSessionStartSections([f.section]).kept : [];
+              progress.assembled = { text: '', pointers: [], factsCount: 0, mode: 'pack', sections: seededSections, firstSession: f.state };
+            }
+            return f;
+          })
         : Promise.resolve(null),
     ]);
     const state = sessionRead?.state ?? null;
     const banked = state?.standing_entities ?? [];
     const entities = Array.from(new Set([...fromReq, ...fromWindow, ...banked]));
     const firstSections = first?.section ? fitSessionStartSections([first.section]).kept : [];
-    if (progress && first) progress.assembled = { text: '', pointers: [], factsCount: 0, mode: 'pack', sections: firstSections, firstSession: first.state };
     const deadlineAt = startedAt + (opts.deadlineMs ?? CONTEXT_PACK_SERVER_BUDGET_MS);
     const checkpointLinks = sessionId ? (sessionRead?.checkpointLinks ?? []) : undefined;
 
@@ -326,6 +331,11 @@ export function makeContextPackIpcHandler(
       atRiskPromise,
       rulesPromise,
     ]);
+    // A compaction or /clear re-entry is a context reset, so clear the in-memory brief ledger even if
+    // the post-pack wave ran past the IPC transport backstop.
+    if (isSessionStart && (req.trigger === 'session-start:compact' || req.trigger === 'session-start:clear')) {
+      resetBriefLedger(sessionSource, sessionId ?? undefined);
+    }
     if (progress?.timedOut) return result;
     if (core) result.core = core;
     // Named sections (onboarding PR 2): a hook that declares `sections` composes them itself under one shared byte
@@ -340,10 +350,8 @@ export function makeContextPackIpcHandler(
       result.sections = fitSessionStartSections(sections).kept;
     }
     // Wave 5 D5 "Before you start" (default off): SessionStart only, after the
-    // pack, inside what is left of a request-start cutoff. A compaction or
-    // /clear re-entry is a context reset, so the session's ledger starts over.
+    // pack, inside what is left of a request-start cutoff.
     if (isSessionStart && await briefEnabled(engine)) {
-      if (req.trigger === 'session-start:compact' || req.trigger === 'session-start:clear') resetBriefLedger(sessionSource, sessionId ?? undefined);
       const clock = { now: Date.now(), stopAt: startedAt + SESSION_BRIEF_CUTOFF_MS };
       const brief = await withBriefDeadline(proactiveEligibility({ engine }, 'context_pack').then((eligibility) =>
         sessionStartBrief(engine, { sourceId: sessionSource, sessionId: sessionId ?? undefined, eligibility, clock })), clock);
