@@ -1,0 +1,4 @@
+**`gbrain jobs submit <name> --follow` and `gbrain doctor --remediate` run the job they started, not the jobs queued ahead of it.**
+
+### Fixed
+- `--follow`, and the remediation runner when it runs a step's job in process (PGLite, or a queue with no worker), started an ordinary worker on the queue, which claims the oldest waiting job of any registered name first. Every job already waiting in that queue ran, one at a time and to completion, before the one they started: on PGLite that included the `facts-absorb` jobs the facts drain keeps queued under its per-run and daily spend caps, which then ran as paid chat calls outside those caps, and on Postgres `--follow` took jobs from the resident worker. The in-process worker now claims only its own job; the queue's own worker or drain runs the rest.
