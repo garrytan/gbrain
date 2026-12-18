@@ -3975,6 +3975,11 @@ mod tests {
 
     #[test]
     fn fact_origin_allowed_on_target_opt_fails_closed_and_enforces_non_private_target() {
+        run_fact_origin_allowed_on_target_opt_checks();
+    }
+
+    #[inline(never)]
+    fn run_fact_origin_allowed_on_target_opt_checks() {
         let store = crate::test_support::store();
         let oo_src: crate::sources::SourceInput =
             serde_json::from_value(json!({ "id": "secret-oo", "config": { "owner_only": true } }))
