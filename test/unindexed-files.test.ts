@@ -577,7 +577,7 @@ test('#12197: held retried legacy-marked file keeps its hold and marker; unbatch
     'notes/concurrent-b.md': note('Concurrent B'),
   });
   await s.sync();
-  await s.legacy({ 'notes/import-a.md': note('Import A'), 'notes/clash-winner.md': '---\ntype: note\ntitle: Clash\nslug: notes/live\n---\n# Clash\n\nCollides with live.\n' });
+  await s.legacy({ 'notes/import-a.md': note('Import A'), 'notes/live-.md': note('Path Slug Collision') });
   const inc = await incarnationOf(engine, s.id);
   const blobOid = (path: string) => git(s.repo, 'rev-parse', 'HEAD:' + path);
   await unmanaged(engine, async () => {
@@ -595,17 +595,18 @@ test('#12197: held retried legacy-marked file keeps its hold and marker; unbatch
       meta: { blob_oid: blobOid('notes/concurrent-b.md'), recovery_version: 1 } });
   });
 
-  // Schedule held-legacy (held + proven legacy marker), clash-winner (unbatched slug collision), and import-a (imports in round 1).
+  // Schedule held-legacy (held + proven legacy marker), notes/live-.md (unbatched path-slug collision with notes/live.md), and import-a (imports in round 1).
   // When round 2 starts, schedule notes/concurrent-b.md concurrently: round 1's settled paths must NOT suppress it.
-  await requestGitHoldRetry(engine, s.id, inc, ['notes/held-legacy.md', 'notes/clash-winner.md', 'notes/import-a.md']);
+  await requestGitHoldRetry(engine, s.id, inc, ['notes/held-legacy.md', 'notes/live-.md', 'notes/import-a.md']);
   let triggeredRound2 = false;
+  let syncRes: Awaited<ReturnType<typeof s.sync>>;
   installFaultHook(async (point, detail) => {
     if (point === 'sync:round_start' && detail.sourceId === s.id && detail.round === 2 && !triggeredRound2) {
       triggeredRound2 = true;
       await requestGitHoldRetry(engine, s.id, inc, ['notes/concurrent-b.md']);
     }
   });
-  try { await s.sync(); } finally { installFaultHook(undefined); }
+  try { syncRes = await s.sync(); } finally { installFaultHook(undefined); }
 
   expect(triggeredRound2).toBe(true);
   // held-legacy kept its hold and marker and never resurrected
@@ -613,11 +614,14 @@ test('#12197: held retried legacy-marked file keeps its hold and marker; unbatch
   const [heldLegacyMarker] = await engine.executeRaw('SELECT 1 FROM op_checkpoints WHERE op=$1 AND fingerprint=$2',
     [SYNC_ORIGIN_DELETED_OP, originMarkerFingerprint(s.id, inc, 'notes/held-legacy.md')]);
   expect(heldLegacyMarker).toBeDefined();
-  expect((await s.holds()).some(h => h.path === 'notes/held-legacy.md')).toBe(true);
-  // live page stayed intact despite clash-winner collision
+  const holdsAfter = await s.holds();
+  expect(holdsAfter.some(h => h.path === 'notes/held-legacy.md')).toBe(true);
+  // notes/live-.md settled via unbatched path-slug collision (slugCollisions, no hold written, live page intact)
+  expect(syncRes!.slugCollisions).toEqual([{ slug: 'notes/live', kept: 'notes/live.md', skipped: ['notes/live-.md'] }]);
+  expect(holdsAfter.some(h => h.path === 'notes/live-.md')).toBe(false);
   expect((await engine.getPage('notes/live', { sourceId: s.id }))?.title).toBe('Live');
   // concurrent-b scheduled at round 2 start was NOT suppressed by round 1's consumed set and imported cleanly;
-  // all pinned retries (held-legacy, clash-winner unbatched collision, import-a) cleared immediately.
+  // all pinned retries (held-legacy, notes/live-.md unbatched collision, import-a) cleared immediately.
   expect((await engine.getPage('notes/concurrent-b', { sourceId: s.id }))?.title).toBe('Concurrent B');
   expect(await readGitHoldRetryPaths(engine, s.id, inc)).toEqual(['notes/concurrent-b.md']);
   await s.sync();
