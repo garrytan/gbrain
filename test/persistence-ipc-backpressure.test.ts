@@ -5,7 +5,7 @@ import net, { type Socket } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
-  PERSISTENCE_IPC_MAX_CONNECTIONS, PersistenceIpcTransportError,
+  PERSISTENCE_IPC_MAX_CONNECTIONS,
   requestPersistenceOperation, startPersistenceIpcServer, type PersistenceIpcRequest,
 } from '../src/core/persistence/ipc.ts';
 
@@ -34,8 +34,9 @@ test('incomplete IPC frames exhaust only the bounded connection slots and releas
       await once(socket, 'connect');
       socket.write('{"version":1');
     }
+    // The listener refuses it typed and unread (queue_capacity, not admitted); the caller retried until its deadline.
     await expect(requestPersistenceOperation(socketPath, request, 1000))
-      .rejects.toBeInstanceOf(PersistenceIpcTransportError);
+      .rejects.toMatchObject({ code: 'queue_capacity', detail: 'listener_capacity' });
     expect(dispatches).toBe(0);
     expect(sockets.every(socket => !socket.destroyed)).toBe(true);
 
