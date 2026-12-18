@@ -154,6 +154,15 @@ describe.skipIf(!hasDatabase())('legacy facts read-guard RLS fail-closed (postgr
           const enrichReads = await tx.executeRaw<{ id: number }>(
             `SELECT facts.id FROM facts JOIN pages t ON t.source_id = facts.source_id AND t.slug = facts.entity_slug WHERE facts.source_id = 'default' AND ${factReadsToReadersOfSql('facts', 't')}`,
           );
+          const openFacts = await tx.executeRaw<{ id: number }>(
+            `SELECT id FROM facts WHERE source_id = 'default' AND ${factPagesOpenSql('facts')}`,
+          );
+          const replTarget = await tx.readReplacementTarget({
+            targetId: Number(cleanLinked.id),
+            sourceId: 'default',
+            excludePrivate: true,
+            ownPage: null,
+          });
           const docCheck = await legacyFactsReadGuardCheck(tx, ['default']);
           return {
             eligIds: elig.map(r => Number(r.id)),
@@ -163,6 +172,8 @@ describe.skipIf(!hasDatabase())('legacy facts read-guard RLS fail-closed (postgr
             quarIds: quar.map(r => Number(r.id)),
             readersSrcControl: readersSrcControl.length,
             enrichReadsIds: enrichReads.map(r => Number(r.id)),
+            openFactsIds: openFacts.map(r => Number(r.id)),
+            replTarget,
             docCheck,
           };
         });
@@ -176,6 +187,8 @@ describe.skipIf(!hasDatabase())('legacy facts read-guard RLS fail-closed (postgr
         expect(baseline.quarIds).toContain(Number(cleanLinked.id));
         expect(baseline.readersSrcControl).toBe(0);
         expect(baseline.enrichReadsIds).toContain(Number(cleanLinked.id));
+        expect(baseline.openFactsIds).toContain(Number(cleanLinked.id));
+        expect(baseline.replTarget).not.toBeNull();
         expect((baseline.docCheck.details as Record<string, unknown>).health).not.toBe('unknown');
 
         for (const hidden of isolatedTargets) {
@@ -264,6 +277,7 @@ describe.skipIf(!hasDatabase())('legacy facts read-guard RLS fail-closed (postgr
               expect(iso.originRuled, `factProvenanceOriginRuledSql when only ${hidden} is hidden`).toBe(0);
               expect(iso.readersSrc, `readersSourcedFactSql when only ${hidden} is hidden`).toBeGreaterThanOrEqual(3);
               expect(iso.enrichReads, `factReadsToReadersOfSql when only ${hidden} is hidden`).toBe(0);
+              expect(iso.replTarget, `readReplacementTarget when only ${hidden} is hidden`).toBeNull();
             }
           } finally {
             await engine.executeRaw(`CREATE POLICY ${pName} ON ${hidden} FOR SELECT TO ${role} USING (true)`);

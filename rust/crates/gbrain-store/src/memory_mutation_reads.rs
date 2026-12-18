@@ -612,9 +612,11 @@ impl Store {
                 return Ok(false);
             }
         }
-        for page in crate::facts::privacy::fact_derivation_input_pages(&*read, row.id)? {
-            if !check_page(&page)? {
-                return Ok(false);
+        for page in crate::facts::privacy::fact_derivation_input_page_opts(&*read, row.id)? {
+            match page {
+                None => return Ok(false),
+                Some(page) if !check_page(&page)? => return Ok(false),
+                Some(_) => {}
             }
         }
         Ok(true)

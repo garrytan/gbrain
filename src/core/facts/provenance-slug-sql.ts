@@ -50,15 +50,23 @@ export function factDerivationInputPagesExistSql(alias = 'elig_di_any'): string 
  * on fact alias `f`. Caller supplies the `SELECT 1` prefix and any extra
  * `AND ...` filter on `pageAlias`.
  */
-export function factDerivationInputPageJoinSql(factAlias: string, diAlias: string, pageAlias: string): string {
-  return `FROM derivation_inputs ${diAlias} JOIN pages ${pageAlias} ON ${pageAlias}.id = (CASE WHEN ${diAlias}.input_id ~ '^[0-9]{1,18}$' THEN ${diAlias}.input_id::bigint END) WHERE ${diAlias}.derived_table = 'facts' AND ${diAlias}.derived_id = ${factAlias}.id::text AND ${diAlias}.input_table = 'pages'`;
+export function factDerivationInputPageJoinSql(
+  factAlias: string,
+  diAlias: string,
+  pageAlias: string,
+  opts?: { leftJoin?: boolean },
+): string {
+  const join = opts?.leftJoin ? 'LEFT JOIN' : 'JOIN';
+  return `FROM derivation_inputs ${diAlias} ${join} pages ${pageAlias} ON ${pageAlias}.id = (CASE WHEN ${diAlias}.input_id ~ '^[0-9]{1,18}$' THEN ${diAlias}.input_id::bigint END) WHERE ${diAlias}.derived_table = 'facts' AND ${diAlias}.derived_id = ${factAlias}.id::text AND ${diAlias}.input_table = 'pages'`;
 }
 
 /**
  * RLS-fail-closed guard over `derivation_inputs` page inputs for a fact: fails
  * closed if the current role cannot read `derivation_inputs` under RLS, fast-
  * paths when no fact has a page derivation input, and otherwise hides the fact
- * if any recorded input page satisfies `badPageCond`.
+ * if any recorded input page satisfies `badPageCond` (and when `failClosedOnMissing`
+ * is true, also hides the fact if any recorded page edge has a missing/RLS-hidden
+ * or malformed `pages` target).
  */
 export function factDerivationInputGuardSql(
   factAlias: string,
@@ -66,8 +74,11 @@ export function factDerivationInputGuardSql(
   diAlias: string,
   pageAlias: string,
   badPageCond: string,
+  opts?: { failClosedOnMissing?: boolean },
 ): string {
-  return `(${DERIVATION_INPUTS_READABLE_SQL} AND (NOT ${factDerivationInputPagesExistSql(anyAlias)} OR NOT EXISTS (SELECT 1 ${factDerivationInputPageJoinSql(factAlias, diAlias, pageAlias)} AND ${badPageCond})))`;
+  const leftJoin = opts?.failClosedOnMissing === true;
+  const cond = leftJoin ? `(${pageAlias}.id IS NULL OR (${badPageCond}))` : badPageCond;
+  return `(${DERIVATION_INPUTS_READABLE_SQL} AND (NOT ${factDerivationInputPagesExistSql(anyAlias)} OR NOT EXISTS (SELECT 1 ${factDerivationInputPageJoinSql(factAlias, diAlias, pageAlias, { leftJoin })} AND ${cond})))`;
 }
 
 /**
@@ -104,7 +115,7 @@ export function factProvenancePagesAllowedSql(factAlias: string, policy: string)
   return `(NOT EXISTS (SELECT 1 FROM pages pp WHERE pp.source_id = ${factAlias}.source_id AND pp.slug = ${factAlias}.source_markdown_slug AND NOT (${policy}))`
     + ` AND NOT EXISTS (SELECT 1 FROM pages pp WHERE pp.source_id = ${factAlias}.source_id AND pp.slug = ${prov} AND NOT (${policy}))`
     + ` AND NOT EXISTS (${renamedArms.join(' UNION ALL ')})`
-    + ` AND ${factDerivationInputGuardSql(factAlias, 'di_priv_any', 'di_priv', 'pp', `NOT (${policy})`)})`;
+    + ` AND ${factDerivationInputGuardSql(factAlias, 'di_priv_any', 'di_priv', 'pp', `NOT (${policy})`, { failClosedOnMissing: true })})`;
 }
 
 export interface ProvenanceOriginRuleOpts {

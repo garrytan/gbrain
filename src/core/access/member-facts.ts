@@ -284,7 +284,7 @@ export function readersSourcedFactSql(alias: string): string {
     + ` OR EXISTS (SELECT 1 FROM pages readers_page WHERE readers_page.source_id = ${alias}.source_id AND readers_page.slug = ${alias}.source_markdown_slug AND ${pageRestricted})`
     + ` OR (${prov} IS NOT NULL AND EXISTS (SELECT 1 FROM pages readers_page WHERE readers_page.source_id = ${alias}.source_id AND readers_page.slug = ${prov} AND ${pageRestricted}))`
     + ` OR EXISTS (${[...renamedPageArms, ...renamedSlugArms].join(' UNION ALL ')})`
-    + ` OR NOT ${factDerivationInputGuardSql(alias, 'rs_di_any', 'rs_di', 'readers_page', pageRestricted)}`
+    + ` OR NOT ${factDerivationInputGuardSql(alias, 'rs_di_any', 'rs_di', 'readers_page', pageRestricted, { failClosedOnMissing: true })}`
     + ` OR ${slugRestricted(prov)}`
     + ` OR ${slugRestricted(`${alias}.source_markdown_slug`)})`;
 }
@@ -312,7 +312,7 @@ export function factReadsToReadersOfSql(f: string, t: string): string {
     WHERE fact_page.source_id = ${f}.source_id AND fact_page.slug IN (${f}.source_markdown_slug, ${prov})
       AND NOT ${pageReadsToReadersOfSql('fact_page', t)})`
     + ` AND NOT EXISTS (${[...renamedPageArms, ...renamedPurgedArms].join(' UNION ALL ')})`
-    + ` AND ${factDerivationInputGuardSql(f, 'fr_di_any', 'fr_di', 'fact_page', `NOT ${pageReadsToReadersOfSql('fact_page', t)}`)}`
+    + ` AND ${factDerivationInputGuardSql(f, 'fr_di_any', 'fr_di', 'fact_page', `NOT ${pageReadsToReadersOfSql('fact_page', t)}`, { failClosedOnMissing: true })}`
     + ` AND NOT ${purgedSlugClosed(prov)}`
     + ` AND NOT ${purgedSlugClosed(`${f}.source_markdown_slug`)})`;
 }
@@ -350,7 +350,7 @@ export function factOriginAllowedOnTargetSql(f: string, t: string, opts?: { pros
     WHERE fact_page.source_id = ${f}.source_id AND fact_page.slug IN (${f}.source_markdown_slug, ${prov})
       AND NOT ${pageOk('fact_page')})`
     + ` AND NOT EXISTS (${[...renamedPageArms, ...renamedPurgedArms].join(' UNION ALL ')})`
-    + ` AND ${factDerivationInputGuardSql(f, 'fo_di_any', 'fo_di', 'fact_page', `NOT ${pageOk('fact_page')}`)}`
+    + ` AND ${factDerivationInputGuardSql(f, 'fo_di_any', 'fo_di', 'fact_page', `NOT ${pageOk('fact_page')}`, { failClosedOnMissing: true })}`
     + ` AND NOT ${purgedSlugClosed(prov)}`
     + ` AND NOT ${purgedSlugClosed(`${f}.source_markdown_slug`)}${entityWithinTarget})`;
 }

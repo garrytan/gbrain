@@ -9,7 +9,7 @@ import { sqlQueryForEngine } from '../src/core/sql-query.ts';
 import { mintLegacyToken } from '../src/core/token-mint.ts';
 import { noGrantFederatedScope } from '../src/core/source-resolver.ts';
 import { dispatchToolCall } from '../src/mcp/dispatch.ts';
-import { __resetPrivateVisibilityCacheForTests } from '../src/core/search/private-visibility.ts';
+import { __resetPrivateVisibilityCacheForTests, privateProvenanceFilterUnderPolicy } from '../src/core/search/private-visibility.ts';
 import { setOwner, setOwnerReadsRestricted } from '../src/core/access/owner.ts';
 import { bindCredential } from '../src/core/access/members.ts';
 import { applyApproved, previewApply, proposeRevision } from '../src/core/access/policy.ts';
@@ -2921,6 +2921,51 @@ for (const backend of testBackends()) {
           }, { source_id: 'default' })));
         await engine.executeRaw("UPDATE facts SET source_markdown_slug = 'people/plain-p10', row_num = 54 WHERE id = $1", [Number(rnAbsentMem.id)]);
         await engine.executeRaw("UPDATE facts SET source_markdown_slug = 'people/plain-p10', row_num = 55 WHERE id = $1", [Number(rnAbsentPurged.id)]);
+        await engine.putPage('notes/reused-pub-p21-alias', {
+          title: 'Reused Public P21 Alias',
+          type: 'note',
+          compiled_truth: 'Reused public alias page.',
+          timeline: '',
+          frontmatter: { visibility: 'world' },
+        }, { sourceId: 'default' });
+        await engine.putPage('notes/reused-pub-p21-open', {
+          title: 'Reused Public P21 Open',
+          type: 'note',
+          compiled_truth: 'Reused public open page.',
+          timeline: '',
+          frontmatter: { visibility: 'world' },
+        }, { sourceId: 'default' });
+        await engine.putPage('notes/live-pub-target-p21', {
+          title: 'Live Public Target P21',
+          type: 'note',
+          compiled_truth: 'Live open target page.',
+          timeline: '',
+          frontmatter: { visibility: 'world' },
+        }, { sourceId: 'default' });
+        await engine.executeRaw(
+          "INSERT INTO slug_aliases (source_id, alias_slug, canonical_slug) VALUES ('default', 'notes/reused-pub-p21-alias', 'notes/absent-alias-target-p21')",
+        );
+        await engine.executeRaw(
+          "INSERT INTO slug_rename_history (source_id, old_slug, new_slug) VALUES ('default', 'notes/reused-pub-p21-open', 'notes/live-pub-target-p21')",
+        );
+        const rnAbsentAlias = await engine.transaction(tx => withWriteTrust(tx, { tier: 'operator_curated', origin: { channel: 'cli:remember' } }, () =>
+          tx.insertFact({
+            entity_slug: 'people/plain-p10',
+            fact: 'P21_RENAMED_ABSENT_ALIAS_CLAIM',
+            source: 'mcp:put_page',
+            source_session: 'put_page:notes/reused-pub-p21-alias',
+            visibility: 'private',
+          }, { source_id: 'default' })));
+        const rnOpenControl = await engine.transaction(tx => withWriteTrust(tx, { tier: 'operator_curated', origin: { channel: 'cli:remember' } }, () =>
+          tx.insertFact({
+            entity_slug: 'people/plain-p10',
+            fact: 'P21_RENAMED_LIVE_PUBLIC_CONTROL',
+            source: 'mcp:put_page',
+            source_session: 'put_page:notes/reused-pub-p21-open',
+            visibility: 'private',
+          }, { source_id: 'default' })));
+        await engine.executeRaw("UPDATE facts SET source_markdown_slug = 'people/plain-p10', row_num = 56 WHERE id = $1", [Number(rnAbsentAlias.id)]);
+        await engine.executeRaw("UPDATE facts SET source_markdown_slug = 'people/plain-p10', row_num = 57 WHERE id = $1", [Number(rnOpenControl.id)]);
         await withCallerAccess({
           identity: ['member:alice-example'],
           hidePrivate: true,
@@ -2942,9 +2987,63 @@ for (const backend of testBackends()) {
               claim: 'P20_RENAMED_ABSENT_PURGED_CLAIM',
               partial: false,
             },
+            {
+              sourceId: 'default',
+              slug: 'people/plain-p10',
+              rowNum: 56,
+              claim: 'P21_RENAMED_ABSENT_ALIAS_CLAIM',
+              partial: false,
+            },
+            {
+              sourceId: 'default',
+              slug: 'people/plain-p10',
+              rowNum: 57,
+              claim: 'P21_RENAMED_LIVE_PUBLIC_CONTROL',
+              partial: false,
+            },
           ]);
-          expect(heldAbsent.length).toBe(2);
+          const heldRows = heldAbsent.map(h => h.row_num).sort((a, b) => a - b);
+          expect(heldRows).toEqual([54, 55, 56]);
         });
+
+        // (14) Pass 21: missing/hard-deleted and malformed derivation_inputs page edges fail closed across privacy, access, origin-admission, and doctor
+        const beforeMissingDiDoc = await countLegacyGuardedFacts(engine, ['default']);
+        const missingDiFact = await engine.transaction(tx => withWriteTrust(tx, { tier: 'operator_curated', origin: { channel: 'cli:remember' } }, () =>
+          tx.insertFact({
+            entity_slug: 'people/plain-p10',
+            fact: 'P21_MISSING_DI_PAGE_CLAIM',
+            source: 'manual',
+            visibility: 'world',
+          }, { source_id: 'default' })));
+        const badDiFact = await engine.transaction(tx => withWriteTrust(tx, { tier: 'operator_curated', origin: { channel: 'cli:remember' } }, () =>
+          tx.insertFact({
+            entity_slug: 'people/plain-p10',
+            fact: 'P21_MALFORMED_DI_PAGE_CLAIM',
+            source: 'manual',
+            visibility: 'world',
+          }, { source_id: 'default' })));
+        await engine.executeRaw(
+          "INSERT INTO derivation_inputs (derived_table, derived_id, input_table, input_id) VALUES ('facts', $1, 'pages', '999999999'), ('facts', $2, 'pages', 'not-a-page-id')",
+          [String(Number(missingDiFact.id)), String(Number(badDiFact.id))],
+        );
+        const p21Ids = [Number(missingDiFact.id), Number(badDiFact.id)];
+        const p21Priv = await engine.executeRaw<{ id: number }>(
+          `SELECT id FROM facts WHERE id = ANY($1::bigint[]) AND ${privateProvenanceFilterUnderPolicy('facts')}`,
+          [p21Ids],
+        );
+        expect(p21Priv.length).toBe(0);
+        const p21ReadersSrc = await engine.executeRaw<{ id: number }>(
+          `SELECT id FROM facts WHERE id = ANY($1::bigint[]) AND ${readersSourcedFactSql('facts')}`,
+          [p21Ids],
+        );
+        expect(p21ReadersSrc.length).toBe(2);
+        const p21OriginOk = await engine.executeRaw<{ id: number }>(
+          `SELECT facts.id FROM facts JOIN pages t ON t.source_id = facts.source_id AND t.slug = 'people/plain-p10' WHERE facts.id = ANY($1::bigint[]) AND ${factOriginAllowedOnTargetSql('facts', 't')}`,
+          [p21Ids],
+        );
+        expect(p21OriginOk.length).toBe(0);
+        const afterMissingDiDoc = await countLegacyGuardedFacts(engine, ['default']);
+        expect(afterMissingDiDoc.restricted_origin_fanned).toBe(beforeMissingDiDoc.restricted_origin_fanned + 2);
       } finally {
         await close();
       }

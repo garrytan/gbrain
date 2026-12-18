@@ -461,9 +461,11 @@ pub(crate) fn hidden_for_member_withdrawal(
             }
         }
     }
-    for page in fact_derivation_input_pages(read, row.id)? {
-        if page_hides(&page)? {
-            return Ok(true);
+    for page in fact_derivation_input_page_opts(read, row.id)? {
+        match page {
+            None => return Ok(true),
+            Some(page) if page_hides(&page)? => return Ok(true),
+            Some(_) => {}
         }
     }
     if deny_other_pages {
@@ -625,26 +627,41 @@ pub(crate) fn derivation_inputs_keep_private(read: &dyn KvRead, fact_id: u64) ->
     Ok(false)
 }
 
+/// Returns one entry per recorded `pages` derivation edge of `fact_id`, emitting `None`
+/// when `input_id` is malformed or its target page is missing so privacy/access/origin
+/// callers fail closed (matching `derivation_inputs_keep_private` and SQL `LEFT JOIN`).
+pub(crate) fn fact_derivation_input_page_opts(
+    read: &dyn KvRead,
+    fact_id: u64,
+) -> Result<Vec<Option<PageRecord>>> {
+    let mut pages = Vec::new();
+    for (table, input_id) in crate::generations::inputs_of(read, "facts", &fact_id.to_string())? {
+        if table != "pages" {
+            continue;
+        }
+        if input_id.is_empty()
+            || input_id.len() > 18
+            || !input_id.bytes().all(|b| b.is_ascii_digit())
+        {
+            pages.push(None);
+            continue;
+        }
+        match input_id.parse::<u64>() {
+            Ok(page_id) => pages.push(read_page_by_id(read, page_id)?),
+            Err(_) => pages.push(None),
+        }
+    }
+    Ok(pages)
+}
+
 pub(crate) fn fact_derivation_input_pages(
     read: &dyn KvRead,
     fact_id: u64,
 ) -> Result<Vec<PageRecord>> {
-    let mut pages = Vec::new();
-    for (table, input_id) in crate::generations::inputs_of(read, "facts", &fact_id.to_string())? {
-        if table != "pages"
-            || input_id.is_empty()
-            || input_id.len() > 18
-            || !input_id.bytes().all(|b| b.is_ascii_digit())
-        {
-            continue;
-        }
-        if let Ok(page_id) = input_id.parse::<u64>()
-            && let Some(page) = read_page_by_id(read, page_id)?
-        {
-            pages.push(page);
-        }
-    }
-    Ok(pages)
+    Ok(fact_derivation_input_page_opts(read, fact_id)?
+        .into_iter()
+        .flatten()
+        .collect())
 }
 
 fn provenance_page_fails(
@@ -758,9 +775,15 @@ fn hidden_by_provenance_page_with(
             }
         }
     }
-    for page in fact_derivation_input_pages(read, row.id)? {
-        if provenance_page_fails(read, &page, &page.slug, policy, restricted, owner_only)? {
-            return Ok(true);
+    for page in fact_derivation_input_page_opts(read, row.id)? {
+        match page {
+            None => return Ok(true),
+            Some(page)
+                if provenance_page_fails(read, &page, &page.slug, policy, restricted, owner_only)? =>
+            {
+                return Ok(true);
+            }
+            Some(_) => {}
         }
     }
     Ok(false)
@@ -805,9 +828,11 @@ pub(crate) fn is_readers_sourced_fact(read: &dyn KvRead, row: &FactRecord) -> Re
             }
         }
     }
-    for page in fact_derivation_input_pages(read, row.id)? {
-        if page_restricted(&page)? {
-            return Ok(true);
+    for page in fact_derivation_input_page_opts(read, row.id)? {
+        match page {
+            None => return Ok(true),
+            Some(page) if page_restricted(&page)? => return Ok(true),
+            Some(_) => {}
         }
     }
     Ok(false)
@@ -976,9 +1001,11 @@ pub(crate) fn fact_origin_allowed_on_target_full(
             }
         }
     }
-    for page in fact_derivation_input_pages(read, row.id)? {
-        if !origin_page_ok(&page)? {
-            return Ok(false);
+    for page in fact_derivation_input_page_opts(read, row.id)? {
+        match page {
+            None => return Ok(false),
+            Some(page) if !origin_page_ok(&page)? => return Ok(false),
+            Some(_) => {}
         }
     }
     if require_entity_within_target
@@ -4996,5 +5023,83 @@ mod tests {
             open_reasons,
             vec![json!({ "cls": "fenced", "reason": "provenance_private", "n": 2 })]
         );
+
+        // (14) Pass 21: missing/hard-deleted and malformed derivation_inputs page edges fail closed across privacy/access/origin/forget guards
+        let p21_di_ids = store
+            .insert_facts(
+                &serde_json::from_value(json!({
+                    "sourceId": "default",
+                    "rows": [
+                        {
+                            "entity_slug": "people/plain-p13",
+                            "source_markdown_slug": "people/plain-p13",
+                            "fact": "RUST_P21_MISSING_DI_PAGE",
+                            "source": "manual",
+                            "visibility": "world",
+                        },
+                        {
+                            "entity_slug": "people/plain-p13",
+                            "source_markdown_slug": "people/plain-p13",
+                            "fact": "RUST_P21_MALFORMED_DI_PAGE",
+                            "source": "manual",
+                            "visibility": "world",
+                        },
+                    ],
+                }))
+                .unwrap(),
+            )
+            .unwrap()["ids"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_i64().unwrap())
+            .collect::<Vec<_>>();
+        store
+            .record_derivation_inputs(
+                &serde_json::from_value(json!({
+                    "derived": { "table": "facts", "id": p21_di_ids[0].to_string() },
+                    "inputs": [{ "table": "pages", "id": "999999999" }],
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+        store
+            .record_derivation_inputs(
+                &serde_json::from_value(json!({
+                    "derived": { "table": "facts", "id": p21_di_ids[1].to_string() },
+                    "inputs": [{ "table": "pages", "id": "not-a-page-id" }],
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+        let read = store.read().unwrap();
+        let plain_target = read_page(&*read, "default", "people/plain-p13").unwrap().unwrap();
+        let oo_sources = crate::owner_only::OwnerOnlySources::read(&*read).unwrap();
+        let mut oo_cache = OwnerOnlyCache::default();
+        let floor_pol = PrivacyPolicy::default();
+        for fid in &p21_di_ids {
+            let frow = crate::facts::read_fact(&*read, *fid as u64).unwrap().unwrap();
+            assert!(hidden_by_provenance_page_with(&*read, &frow, &floor_pol, true, &oo_sources).unwrap());
+            assert!(is_readers_sourced_fact(&*read, &frow).unwrap());
+            assert!(!fact_origin_allowed_on_target_opt(&*read, &frow, Some(&plain_target), None, floor_pol.owner_only, false, &mut oo_cache).unwrap());
+        }
+        drop(read);
+        let rs_p21 = store.list_readers_sourced_fact_ids(&p21_di_ids).unwrap();
+        assert_eq!(rs_p21.len(), 2);
+        let alice_reach_pol = PrivacyPolicy {
+            honor_aliases: true,
+            entity_privacy: true,
+            identity: vec!["member:alice-example".into()],
+            ..PrivacyPolicy::default()
+        };
+        for fid in &p21_di_ids {
+            assert!(!store
+                .owner_reaches_fact(&crate::memory_mutation_reads::OwnerReachQuery {
+                    id: *fid,
+                    source_id: "default".into(),
+                    policy: Some(alice_reach_pol.clone()),
+                })
+                .unwrap());
+        }
     }
 }
