@@ -107,6 +107,7 @@ import { TERMINAL_AUDIT_SOURCE, NON_EXTRACTABLE_AUDIT_SOURCE } from '../core/fac
 import { resolveDefaultVisibility, tightenToStoredPage, type FactVisibility } from '../core/facts/visibility.ts';
 import { formatSaveTimeResolutionCounts } from '../core/entities/resolve-on-save.ts';
 import { conversationEntityHints } from '../core/facts/conversation-entity-hints.ts';
+import { rethrowIfAborted } from '../core/abort-check.ts';
 import { nonExtractableAuditFact, outcomeSession, regularPageVersionToken, terminalAuditFact, type DeclinedWindow } from '../core/facts/conversation-window-extract.ts';
 export { segmentObservationDate } from '../core/facts/conversation-window-extract.ts';
 import { processSegmentedConversationPage, type GrammarPreview } from '../core/facts/conversation-incremental.ts';
@@ -941,7 +942,8 @@ async function processPage(
       fallbackDate: deriveDateContext({ page, ...(fallbackDate ? { fallbackDate } : {}) }).fallbackDate,
       propagateError: (error) =>
         error instanceof BudgetExhausted ||
-        (state.signal?.aborted === true && isAbortError(error)),
+        state.signal?.aborted === true ||
+        isAbortError(error),
     });
     if (fallbackMessages && fallbackMessages.length > 0) {
       messages = fallbackMessages;
@@ -1310,7 +1312,7 @@ export async function runExtractConversationFactsCore(
         try {
           await processPageWithLock(page);
         } catch (error) {
-          if (isAbortError(error) || error instanceof BudgetExhausted || stopsRun(error)) throw error;
+          if (signal?.aborted || isAbortError(error) || error instanceof BudgetExhausted || stopsRun(error)) throw error;
           recordPageFailure(result, sourceId, slug, error);
         }
       }
@@ -1375,19 +1377,14 @@ export async function runExtractConversationFactsCore(
             workers,
             signal,
             onItem: (page) => processPageWithLock(page),
-            onError: (error) => (isAbortError(error) || stopsRun(error) ? 'abort' : 'continue'),
+            onError: (error) => (signal?.aborted || isAbortError(error) || stopsRun(error) ? 'abort' : 'continue'),
             failureLabel: (page) => page.slug,
           });
           const cancellation = poolResult.failures.find((failure) =>
             isAbortError(failure.error) || stopsRun(failure.error),
           );
           if (cancellation) throw cancellation.error;
-          if (signal?.aborted) {
-            if (signal.reason instanceof Error) throw signal.reason;
-            throw Object.assign(new Error('caller cancelled'), {
-              name: 'AbortError',
-            });
-          }
+          rethrowIfAborted(signal, 'caller cancelled');
           for (const failure of poolResult.failures) recordPageFailure(result, sourceId, failure.label, failure.error);
 
           processedPagesCount += claimable.length;
@@ -1402,6 +1399,7 @@ export async function runExtractConversationFactsCore(
     }
 
     // The last partial batch publishes before the final checkpoint flush.
+    rethrowIfAborted(signal, 'extract-conversation-facts aborted');
     await flushManagedBatch(state);
     if (!dryRun) {
       await recordCompleted(engine, checkpointKey(sourceId), cpMapToEntries(state.cpMap));
@@ -1429,7 +1427,7 @@ export async function runExtractConversationFactsCore(
       }
     }
   } catch (err) {
-    await flushManagedBatch(state, { afterError: true }); // spent model work still publishes
+    if (!signal?.aborted) await flushManagedBatch(state, { afterError: true }); // spent model work still publishes
     if (err instanceof BudgetExhausted) {
       Object.assign(result, { budget_exhausted: true, budget_reason: err.reason, budget_model: err.modelId });
       if (err.pricing) result.budget_pricing = err.pricing;

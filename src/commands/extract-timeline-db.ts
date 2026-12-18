@@ -69,6 +69,7 @@ export interface TimelineDbOptions {
   slugs?: readonly string[];
   /** S4 (P2.18): receives `extractCompletionKey` for each page whose timeline write landed (or had nothing to write). */
   completed?: Set<string>;
+  signal?: AbortSignal;
 }
 
 /**
@@ -153,6 +154,7 @@ export async function extractTimelineFromDB(engine: BrainEngine, opts: TimelineD
   // to change then admits no request without another read.
   let readBatch: TimelineReadBatch = { start: 0, covered: 0, snapshots: new Map(), stored: new Map() };
   for (const [index, { slug, source_id }] of refs.entries()) {
+    if (opts.signal?.aborted) break;
     if (analyzeEvery > 0 && walked > 0 && walked % analyzeEvery === 0) {
       await flush();
       await maybeRefreshPlannerStats(engine, 'extract', { throttle: false }).catch(() => undefined);
@@ -215,7 +217,7 @@ export async function extractTimelineFromDB(engine: BrainEngine, opts: TimelineD
     result.pages++;
     progress.tick(1);
   }
-  await flush();
+  if (!opts.signal?.aborted) await flush();
   progress.finish();
   result.refusal_codes = [...codes];
 

@@ -216,7 +216,7 @@ export async function extractManagedStaleLinks(engine: BrainEngine,
     Math.min(maxPages, await engine.countStalePagesForExtraction({ sourceId: opts.sourceId, versionTs, held: 'exclude' })));
   if (opts.slugs?.length && opts.sourceId) await each([...new Set(opts.slugs)].map(slug => ({ slug, sourceId: opts.sourceId! })));
   let afterPageId = 0;
-  while (opts.backlog !== false && budget()) {
+  while (opts.backlog !== false && budget() && !opts.signal?.aborted) {
     const rows = await engine.listStalePagesForExtraction({ batchSize: 25, afterPageId, sourceId: opts.sourceId, versionTs, held: 'exclude' });
     if (!rows.length) break;
     afterPageId = rows[rows.length - 1]!.id;
@@ -239,7 +239,7 @@ export async function extractManagedStaleLinks(engine: BrainEngine,
   if (tripped.size) result.systemic = [...tripped].map(([sourceId, error]) => ({ source_id: sourceId, code: error.code, reason: error.reason ?? null,
     message: error.message, fix: linkExtractionRetryFix(sourceId, false) }));
   result.remaining = await engine.countStalePagesForExtraction({ sourceId: opts.sourceId, versionTs, held: 'exclude' });
-  if (withMentions) {
+  if (withMentions && !opts.signal?.aborted) {
     const mentionBudget = opts.maxPages !== undefined && !opts.slugs?.length ? Math.max(0, opts.maxPages - started) : undefined;
     result.mentions = await runMentionPass(engine, { sourceId: opts.sourceId, signal: opts.signal,
       ...(mentionBudget === undefined ? {} : { maxPages: mentionBudget }),
