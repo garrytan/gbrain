@@ -32,10 +32,34 @@ export const CLAUDE_EXPORT_SPEC_TARGET: HostSpecTarget = {
   ],
   note:
     'Top level: ARRAY of conversations {uuid, name, created_at ISO, ' +
-    'chat_messages:[{uuid, text, sender, created_at}]}. sender "human" maps ' +
-    'to user; "assistant" stays. Empty-text messages are skipped. Monolithic ' +
-    'JSON: over-cap files are REJECTED, never truncated.',
+    'chat_messages:[{uuid, text, sender, created_at, attachments}]}. sender "human" maps ' +
+    'to user; "assistant" stays. Text pasted or uploaded as text is not in `text` but in ' +
+    'attachments:[{file_name, file_size, file_type, extracted_content}] (files[] repeats the ' +
+    'name with no content); it follows the typed text as a <pasted_content> block. Messages ' +
+    'with neither are skipped. Monolithic JSON: over-cap files are REJECTED, never truncated.',
 };
+
+/**
+ * Text the person pasted or uploaded as text. The export keeps it out of `text`: a long paste becomes an attachment
+ * (`paste.txt`) whose text is `extracted_content`, and `files[]` lists the same name again without it, so a message that
+ * was only a paste has an empty `text`. Each attachment with text follows the typed text in the paste block Claude Code
+ * pastes keep on their pages (pasted-content.ts), marked as pasted material rather than the person's own words. A file
+ * the export carries no text for (an image, a PDF) adds nothing.
+ */
+function pastedBlocks(r: Record<string, unknown>): string[] {
+  if (!Array.isArray(r.attachments)) return [];
+  const blocks: string[] = [];
+  for (const attachment of r.attachments) {
+    if (typeof attachment !== 'object' || attachment === null) continue;
+    const a = attachment as Record<string, unknown>;
+    const content = typeof a.extracted_content === 'string' ? a.extracted_content.trim() : '';
+    if (!content) continue;
+    const name = typeof a.file_name === 'string' ? a.file_name.trim().replace(/["<>\r\n]/g, '_').slice(0, 200) : '';
+    const id = name || `attachment-${blocks.length + 1}`;
+    blocks.push(`<pasted_content id="${id}">\n${content}\n</pasted_content id="${id}">`);
+  }
+  return blocks;
+}
 
 export const claudeExportAdapter: TranscriptAdapter = {
   format: 'claude-export',
@@ -67,7 +91,8 @@ export const claudeExportAdapter: TranscriptAdapter = {
         const r = row as Record<string, unknown>;
         const role = r.sender === 'human' ? 'user' : r.sender === 'assistant' ? 'assistant' : null;
         if (!role) continue;
-        const text = typeof r.text === 'string' ? r.text.trim() : '';
+        const typed = typeof r.text === 'string' ? r.text.trim() : '';
+        const text = [typed, ...pastedBlocks(r)].filter(Boolean).join('\n\n');
         if (!text) continue;
         messages.push({
           role,
