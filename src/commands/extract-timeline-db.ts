@@ -217,7 +217,7 @@ export async function extractTimelineFromDB(engine: BrainEngine, opts: TimelineD
     result.pages++;
     progress.tick(1);
   }
-  if (!opts.signal?.aborted) await flush();
+  await flush();
   progress.finish();
   result.refusal_codes = [...codes];
 

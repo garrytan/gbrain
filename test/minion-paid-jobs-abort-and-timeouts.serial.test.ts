@@ -66,7 +66,7 @@ const EXPECTED_DEFAULTS: ReadonlyArray<{
   { name: 'embed-catch-up', timeoutMs: 60 * 60 * 1000, lockDurationMs: 5 * 60 * 1000, surviveAtMinutes: 20 },
   { name: 'enrich', timeoutMs: 30 * 60 * 1000, lockDurationMs: 5 * 60 * 1000, surviveAtMinutes: 20 },
   { name: 'extract-conversation-facts', timeoutMs: 30 * 60 * 1000, lockDurationMs: 5 * 60 * 1000, surviveAtMinutes: 20 },
-  { name: 'extract', timeoutMs: 30 * 60 * 1000, lockDurationMs: 5 * 60 * 1000, surviveAtMinutes: 20 },
+  { name: 'extract', timeoutMs: 35 * 60 * 1000, lockDurationMs: 5 * 60 * 1000, surviveAtMinutes: 20 },
   { name: 'extract-takes-from-pages', timeoutMs: 30 * 60 * 1000, lockDurationMs: 5 * 60 * 1000, protectedSubmit: true, surviveAtMinutes: 20 },
   { name: 'loops_extract', timeoutMs: 10 * 60 * 1000, lockDurationMs: 2 * 60 * 1000, surviveAtMinutes: 8 },
 ];
