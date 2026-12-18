@@ -526,7 +526,8 @@ describe('#12594 — warn when env database URL overrides newly saved config wit
     expect(resPath.stdout + resPath.stderr).not.toContain(SECRET);
 
     // Different database_url -> warns
-    const otherUrl = 'postgresql://alice-example:other-pw@db2.example.invalid:5432/newbrain';
+    const otherToken = 'other-pw';
+    const otherUrl = `postgresql://alice-example:${otherToken}@db2.example.invalid:5432/newbrain`;
     const resDiff = await runCli(['config', 'set', 'database_url', otherUrl], {
       home,
       cwd: root,
