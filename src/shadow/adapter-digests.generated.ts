@@ -149,7 +149,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/facts-write-path.ts", "45b7557546ad67014dc83f45f65fa4fd64378634c8081057ebcd1f796cf51808"],
 
-  ["store-members/facts.ts", "c2e0cacf7222b6f36d0ebb6ddb383852799fbc8d3753cb116b2a1c6274942ca1"],
+  ["store-members/facts.ts", "1e87bdb5e9c94f77b1c0b3d8be3f1bafe559dc52d5947bf00f13303d7d13fa3f"],
 
   ["store-members/fence-census.ts", "d388583a53a8abcbcaf6f612b89fd8d6ec9b944d7f0df25060d85b2ffebdd4fb"],
 
@@ -309,7 +309,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/sources.ts", "2549da9851f73d12361420ebc0729be9fa28d97669f3e318a302f54c39121355"],
 
-  ["store-members/stats.ts", "26050f3ab413d6b4a50c4a0e2623ae76f36d3574ccefa7c8c08221c501d733ae"],
+  ["store-members/stats.ts", "0a8f04f8d1007386496547b42fbe7bb587c292052d7317ce25c431d963fe9059"],
 
   ["store-members/sync-hold-store.ts", "ef169389be21df8d24a9d92fd006c7d4b5d86d5a798843b96632d3feb91de8ff"],
 

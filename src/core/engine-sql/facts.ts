@@ -460,6 +460,8 @@ export async function listFactsByEntity(
     return rows.map(rowToFact);
   }
 
+const FACT_LIST_COLUMNS = 'id, source_id, entity_slug, fact, kind, visibility, notability, context, valid_from, valid_until, expired_at, superseded_by, consolidated_at, consolidated_into, source, source_session, confidence, embedding_model, embedded_text_hash, embedded_at, created_at, attributed_to, trust_tier, write_origin, claim_metric, claim_value, claim_unit, claim_period';
+
 export async function listFactsSince(
   exec: LegacyUnscopedRead,
     source_id: string,
@@ -474,7 +476,7 @@ export async function listFactsSince(
     const visibility = (opts?.visibility && opts.visibility.length > 0) ? opts.visibility : null;
     const eventTime = opts?.eventTime === true;
     const rows = (await exec.run<FactRowSqlShape>(sqlFragment`
-      SELECT *${opts?.fingerprint ? sqlFragment`, gbrain_fact_fingerprint(fact) AS fact_fingerprint` : sqlFragment``} FROM facts
+      SELECT ${trustedSql(FACT_LIST_COLUMNS)}${opts?.fingerprint ? sqlFragment`, gbrain_fact_fingerprint(fact) AS fact_fingerprint` : sqlFragment``} FROM facts
       WHERE source_id = ${source_id}
         ${eventTime && opts?.includeUndated !== true ? sqlFragment`AND valid_from IS NOT NULL` : sqlFragment``}
         AND ${eventTime ? sqlFragment`COALESCE(valid_from, created_at)` : sqlFragment`created_at`} >= ${since}${recallNarrowing(opts)}
@@ -514,7 +516,7 @@ export async function listFactsKeyset(
       ? sqlFragment`AND created_at > ${after.createdAt}::text::timestamptz`
       : sqlFragment`AND (created_at > ${after.createdAt}::text::timestamptz OR (created_at = ${after.createdAt}::text::timestamptz AND id > ${after.id}))`;
   const rows = (await exec.run<FactRowSqlShape>(sqlFragment`
-    SELECT *${opts?.fingerprint ? sqlFragment`, gbrain_fact_fingerprint(fact) AS fact_fingerprint` : sqlFragment``},
+    SELECT ${trustedSql(FACT_LIST_COLUMNS)}${opts?.fingerprint ? sqlFragment`, gbrain_fact_fingerprint(fact) AS fact_fingerprint` : sqlFragment``},
            to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS created_at_iso
     FROM facts
     WHERE source_id = ${source_id}
@@ -542,7 +544,7 @@ export async function listFactsBySession(
     const excludeAuditRows = opts?.excludeAuditRows === true;
     const grepPat = grepPattern(opts);
     const rows = (await exec.run<FactRowSqlShape>(sqlFragment`
-      SELECT *${opts?.fingerprint ? sqlFragment`, gbrain_fact_fingerprint(fact) AS fact_fingerprint` : sqlFragment``} FROM facts
+      SELECT ${trustedSql(FACT_LIST_COLUMNS)}${opts?.fingerprint ? sqlFragment`, gbrain_fact_fingerprint(fact) AS fact_fingerprint` : sqlFragment``} FROM facts
       WHERE source_id = ${source_id}
         AND source_session = ${sessionId}
         ${activeOnly ? sqlFragment`AND expired_at IS NULL AND (valid_until IS NULL OR valid_until > now())` : sqlFragment``}
