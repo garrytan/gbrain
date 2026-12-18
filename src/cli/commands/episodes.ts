@@ -20,8 +20,8 @@ export function rewriteEpisodeQuerySourceFlag(args: string[]): string[] {
       expectValue = true;
       continue;
     }
-    if (arg.startsWith('--source=')) {
-      out.push('--source-id=' + arg.slice('--source='.length));
+    if (/^--source=/.test(arg)) {
+      out.push(arg.replace(/^--source(?==|$)/, '--source-id'));
       continue;
     }
     out.push(arg);
