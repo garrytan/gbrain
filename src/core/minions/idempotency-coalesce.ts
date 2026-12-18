@@ -2,7 +2,9 @@
  * The coalesce rule of `MinionQueue.add` (#5157 / #5114) and the webhook
  * ingest's idempotency-key fast path. The rule applies `coalesceDecision` to the
  * raw row, so SQL NULL authority stays distinguishable from JSONB null; the
- * statements run in engine-sql/jobs.ts `admitJob`.
+ * statements run in engine-sql/jobs.ts `admitJob`. And
+ * `releaseCompletedIdempotencyKey`, which frees a completed row's key for a
+ * submitter whose key names work that comes back.
  */
 import type { BrainEngine } from '../engine.ts';
 import { ERROR_CATALOGUE } from '../error-catalogue.ts';
@@ -32,4 +34,20 @@ export async function coalesceOnIdempotencyKey(tx: BrainEngine, key: string, aut
   const job = rowToMinionJob(existing);
   job.coalesced = true;
   return job;
+}
+
+/**
+ * Free the idempotency key a completed job holds, so the next submission with that key queues new work. The key stays
+ * in the row's data, as for a dead or cancelled row whose key `add()` frees. For keys that name an intent that comes
+ * back, like a `--background` command's content hash (D9): a waiting or active row keeps its key and still coalesces,
+ * and so does a failed one. Returns the id of the row it freed, or null.
+ */
+export async function releaseCompletedIdempotencyKey(engine: BrainEngine, key: string): Promise<number | null> {
+  const rows = await engine.executeRaw<{ id: number }>(
+    `UPDATE minion_jobs SET idempotency_key = NULL, data = data || $2::text::jsonb
+      WHERE idempotency_key = $1 AND status = 'completed'
+      RETURNING id`,
+    [key, JSON.stringify({ __released_idempotency_key: key })],
+  );
+  return rows.length > 0 ? Number(rows[0]!.id) : null;
 }

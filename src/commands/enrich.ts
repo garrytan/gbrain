@@ -1148,13 +1148,17 @@ export async function runEnrich(engine: BrainEngine, args: string[]): Promise<vo
       return;
     }
     const { MinionQueue } = await import('../core/minions/queue.ts');
+    const { releaseCompletedIdempotencyKey } = await import('../core/minions/idempotency-coalesce.ts');
     const queue = new MinionQueue(engine);
     const jobs = [];
     for (const sid of sourceIds) {
+      const key = backgroundIdempotencyKey(sid, args);
+      // As in maybeBackground: a completed run's key no longer swallows this one.
+      await releaseCompletedIdempotencyKey(engine, key);
       jobs.push(await queue.add(
         'enrich',
         { ...buildJobParams(args), sourceId: sid },
-        { idempotency_key: backgroundIdempotencyKey(sid, args) },
+        { idempotency_key: key },
         spend ? { spendAuthorization: spend } : undefined,
       ));
     }

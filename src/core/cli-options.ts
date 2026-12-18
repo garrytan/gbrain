@@ -547,7 +547,13 @@ export async function maybeBackground(opts: MaybeBackgroundOpts): Promise<boolea
 
   try {
     const { MinionQueue } = await import('./minions/queue.ts');
+    const { releaseCompletedIdempotencyKey } = await import('./minions/idempotency-coalesce.ts');
     const queue = new MinionQueue(opts.engine);
+    // A completed run of the same command held the key for good (the queue frees a key only from a dead or cancelled
+    // row), so every later identical command printed that old job and queued nothing; #3626 fixed the same for
+    // `doctor --remediate`. A waiting or active job still coalesces, and so does a failed one (replay is
+    // `doctor --remediate`'s job, above).
+    await releaseCompletedIdempotencyKey(opts.engine, idempotency_key);
     const job = await queue.add(opts.jobName, params, {
       queue: 'default',
       idempotency_key,
