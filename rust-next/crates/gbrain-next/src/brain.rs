@@ -214,6 +214,7 @@ struct BrainInner {
     next_c: AtomicU64,
     req_seq: AtomicU64,
     watermarks_stale: AtomicBool,
+    import_lock: Mutex<()>,
     wlock: Mutex<()>,
     ro_db: ReadOnlyDatabase,
     idem: Mutex<IdemStore>,
@@ -565,6 +566,7 @@ impl Brain {
             next_c: AtomicU64::new(1),
             req_seq: AtomicU64::new(1),
             watermarks_stale: AtomicBool::new(false),
+            import_lock: Mutex::new(()),
             wlock: Mutex::new(()),
             ro_db,
             idem: Mutex::new(idem),
@@ -724,6 +726,12 @@ impl Brain {
                 "Markdown directory contains .gbrain/access folder rulebooks; keyless M2a cannot enforce folder rulebooks on direct import",
             ));
         }
+        // Acquire import_lock BEFORE wlock so lock order is strictly import_lock -> wlock -> ingest_lock (zero AB-BA deadlock across concurrent import_dir calls).
+        let _import_guard = self
+            .inner
+            .import_lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut guard = Some(self.inner.lock());
         let mut init_opts = opts.clone();
         init_opts.starting_page_id = init_opts
@@ -1465,77 +1473,12 @@ impl BrainInner {
                 "member_owner_id must match memory/members/<id> slug prefix",
             ));
         }
-        // Enforce field-size limits BEFORE any hidden-slug check so oversized remote requests return identical batch_limit_exceeded on hidden vs absent slugs (zero oracle).
-        if title_safe.as_str().len() > MAX_DECODE_STRING_BYTES {
-            return Err(StorageError::BatchLimitExceeded {
-                message: format!(
-                    "title exceeds cap ({} > {MAX_DECODE_STRING_BYTES})",
-                    title_safe.as_str().len()
-                ),
-            }
-            .into());
-        }
-        if ptype_safe.as_str().len() > MAX_DECODE_STRING_BYTES {
-            return Err(StorageError::BatchLimitExceeded {
-                message: format!(
-                    "page_type exceeds cap ({} > {MAX_DECODE_STRING_BYTES})",
-                    ptype_safe.as_str().len()
-                ),
-            }
-            .into());
-        }
-        if let Some(bad_a) = aliases
-            .iter()
-            .find(|a| a.as_str().len() > MAX_DECODE_STRING_BYTES)
-        {
-            return Err(StorageError::BatchLimitExceeded {
-                message: format!(
-                    "alias exceeds cap ({} > {MAX_DECODE_STRING_BYTES})",
-                    bad_a.as_str().len()
-                ),
-            }
-            .into());
-        }
-        if req.body.len() > MAX_DECODE_BLOB_BYTES {
-            return Err(StorageError::BatchLimitExceeded {
-                message: format!(
-                    "body exceeds cap ({} > {MAX_DECODE_BLOB_BYTES})",
-                    req.body.len()
-                ),
-            }
-            .into());
-        }
-        // Security: reject unauthorized remote writes to hidden private slugs BEFORE check_fact_blocked so withdrawn/purged facts on hidden private pages cannot be probed.
-        if ctx.rmt
-            && cur.is_none()
-            && st
-                .get_page_meta_by_slug(&req.source, &req.slug, &local_scope(true))
-                .is_ok()
-        {
-            return Err(Error::permission_denied("access denied"));
-        }
-        // When forget() strikes one fact on a page that already contains other active rows matching a wildcard withdrawal, exempt untouched pre-existing active rows so forget() never deadlocks.
-        let exempt_active_fps: HashSet<String> = if ctx.skip_existing_active_fact_block
-            && let Some(ref existing_meta) = cur
-            && cur_live
-            && let Ok((_, old_body, _)) = st.read_full_body(existing_meta.page_id, &local_scope(true))
-        {
-            parse_facts_fence(&old_body, &req.slug)
-                .into_iter()
-                .filter(|r| r.active)
-                .map(|r| fact_fingerprint_v2_hex(&r.claim))
-                .collect()
-        } else {
-            HashSet::new()
-        };
-        let owner = explicit_owner
-            .or_else(|| cur.filter(|_| cur_live).and_then(|m| m.member_owner_id))
-            .or(derived_owner);
-        // B-privacy: fail closed pre-write (side_effects: none) on active ## Facts rows matching FACT_PURGES, FACT_WITHDRAWALS, or same-request struck rows.
-        let mut ledger_ops = extra_ops;
+        // Pure-input checks (same-request struck+active contradiction + full WriteBatch::validate_pure caps) run BEFORE any hidden-slug DB check so invalid remote requests have zero slug-existence oracle.
         let parsed_facts = parse_facts_fence(&req.body, &req.slug);
         let mut struck_withdrawals: Vec<FactWithdrawalInput> = Vec::new();
         let mut req_struck_keys: HashSet<String> = HashSet::new();
+        let mut seen_struck_dedup: HashSet<(Option<String>, Option<String>, Option<String>)> =
+            HashSet::new();
         for frow in &parsed_facts {
             if !frow.active
                 && (frow.forgotten || parse_withdrawn_tag(&frow.claim).is_some())
@@ -1551,32 +1494,28 @@ impl BrainInner {
                 if let Some(ref l16) = w_op.legacy_prefix_16 {
                     req_struck_keys.insert(format!("l16:{l16}"));
                 }
-                struck_withdrawals.push(w_op);
+                let dk = (
+                    w_op.fp_v2.clone(),
+                    w_op.fp_v1.clone(),
+                    w_op.legacy_prefix_16.clone(),
+                );
+                if seen_struck_dedup.insert(dk) {
+                    struck_withdrawals.push(w_op);
+                }
             }
         }
-        for frow in &parsed_facts {
-            if frow.active {
-                let claim_v2 = fact_fingerprint_v2_hex(&frow.claim);
-                if exempt_active_fps.contains(&claim_v2) {
-                    continue;
-                }
-                if let Some(hit) = st.check_fact_blocked(&req.source, &req.slug, &frow.claim)? {
-                    return Err(match hit.kind {
-                        FactBlockKind::Purged => {
-                            Error::fact_purged(Some(frow.row_num), &hit.fingerprint_prefix)
-                        }
-                        FactBlockKind::Withdrawn => {
-                            Error::fact_withdrawn(Some(frow.row_num), &hit.fingerprint_prefix)
-                        }
-                    });
-                }
-                if !req_struck_keys.is_empty() {
+        if !req_struck_keys.is_empty() {
+            for frow in &parsed_facts {
+                if frow.active {
+                    let claim_v2 = fact_fingerprint_v2_hex(&frow.claim);
                     let v2k = format!("v2:{claim_v2}");
                     let v1k = format!("v1:{}", fact_fingerprint_v1_hex(&frow.claim));
                     let l16k = format!("l16:{}", legacy_withdrawn_prefix_16(&frow.claim));
+                    let l16_v2k = format!("l16:{}", &claim_v2[..16]);
                     if req_struck_keys.contains(&v2k)
                         || req_struck_keys.contains(&v1k)
                         || req_struck_keys.contains(&l16k)
+                        || req_struck_keys.contains(&l16_v2k)
                     {
                         return Err(Error::fact_withdrawn(
                             Some(frow.row_num),
@@ -1586,6 +1525,10 @@ impl BrainInner {
                 }
             }
         }
+        let owner = explicit_owner
+            .or_else(|| cur.as_ref().filter(|_| cur_live).and_then(|m| m.member_owner_id.clone()))
+            .or(derived_owner);
+        let mut ledger_ops = extra_ops;
         if !struck_withdrawals.is_empty() {
             ledger_ops.push(WriteOp::RecordFactWithdrawals(struck_withdrawals));
         }
@@ -1611,6 +1554,50 @@ impl BrainInner {
             request_id: rid.clone(),
             ops,
         };
+        // Validate ALL composite size/encoding/vec/batch caps purely in memory BEFORE hidden-slug lookup (zero oracle).
+        wb.validate_pure()?;
+        // Security: reject unauthorized remote writes to hidden private slugs BEFORE DB-backed check_fact_blocked so withdrawn/purged facts on hidden private pages cannot be probed.
+        if ctx.rmt
+            && cur.is_none()
+            && st
+                .get_page_meta_by_slug(&req.source, &req.slug, &local_scope(true))
+                .is_ok()
+        {
+            return Err(Error::permission_denied("access denied"));
+        }
+        // When forget() strikes one fact on a page that already contains other active rows matching a wildcard withdrawal, exempt untouched pre-existing active rows so forget() never deadlocks.
+        let exempt_active_fps: HashSet<String> = if ctx.skip_existing_active_fact_block
+            && let Some(ref existing_meta) = cur
+            && cur_live
+            && let Ok((_, old_body, _)) = st.read_full_body(existing_meta.page_id, &local_scope(true))
+        {
+            parse_facts_fence(&old_body, &req.slug)
+                .into_iter()
+                .filter(|r| r.active)
+                .map(|r| fact_fingerprint_v2_hex(&r.claim))
+                .collect()
+        } else {
+            HashSet::new()
+        };
+        // B-privacy: fail closed pre-write (side_effects: none) on active ## Facts rows matching FACT_PURGES or FACT_WITHDRAWALS across ALL visibilities.
+        for frow in &parsed_facts {
+            if frow.active {
+                let claim_v2 = fact_fingerprint_v2_hex(&frow.claim);
+                if exempt_active_fps.contains(&claim_v2) {
+                    continue;
+                }
+                if let Some(hit) = st.check_fact_blocked(&req.source, &req.slug, &frow.claim)? {
+                    return Err(match hit.kind {
+                        FactBlockKind::Purged => {
+                            Error::fact_purged(Some(frow.row_num), &hit.fingerprint_prefix)
+                        }
+                        FactBlockKind::Withdrawn => {
+                            Error::fact_withdrawn(Some(frow.row_num), &hit.fingerprint_prefix)
+                        }
+                    });
+                }
+            }
+        }
         let r = {
             let idx = self.require_index()?;
             match idx.commit_persisted(&wb) {
@@ -2237,19 +2224,32 @@ impl<T: TrustBoundary> ScopedBrain<T> {
                 let (_, body, _) = st.read_full_body(pid, &local_scope(true))?;
                 let mut purge_inputs: Vec<FactPurgeInput> = Vec::new();
                 let mut withdrawal_inputs: Vec<FactWithdrawalInput> = Vec::new();
+                let mut seen_purges: HashSet<String> = HashSet::new();
+                let mut seen_withdrawals: HashSet<(Option<String>, Option<String>, Option<String>)> =
+                    HashSet::new();
                 for frow in parse_facts_fence(&body, slug) {
                     if frow.active {
-                        purge_inputs.push(FactPurgeInput::for_claim(
-                            src.clone(),
-                            Some(slug.clone()),
-                            &frow.claim,
-                            ts,
-                        ));
+                        let fp2 = fact_fingerprint_v2_hex(&frow.claim);
+                        if seen_purges.insert(fp2) {
+                            purge_inputs.push(FactPurgeInput::for_claim(
+                                src.clone(),
+                                Some(slug.clone()),
+                                &frow.claim,
+                                ts,
+                            ));
+                        }
                     } else if (frow.forgotten || parse_withdrawn_tag(&frow.claim).is_some())
                         && let Some(w) =
                             withdrawn_input_from_struck_row(src, slug, &frow.claim, ts)
                     {
-                        withdrawal_inputs.push(w);
+                        let dk = (
+                            w.fp_v2.clone(),
+                            w.fp_v1.clone(),
+                            w.legacy_prefix_16.clone(),
+                        );
+                        if seen_withdrawals.insert(dk) {
+                            withdrawal_inputs.push(w);
+                        }
                     }
                 }
                 if !purge_inputs.is_empty() {
@@ -2725,6 +2725,21 @@ impl<T: TrustBoundary> ScopedBrain<T> {
                     }
                     _ => {}
                 }
+            }
+            // Pure input size caps BEFORE hidden-slug lookup so oversized remote remember has zero slug-existence oracle.
+            let est_row_bytes = fact
+                .len()
+                .saturating_add(prov.len())
+                .saturating_add(origin.len())
+                .saturating_add(256);
+            if est_row_bytes > MAX_DECODE_BLOB_BYTES
+                || prov.len() > MAX_DECODE_STRING_BYTES
+                || origin.len() > MAX_DECODE_STRING_BYTES
+            {
+                return Err(StorageError::BatchLimitExceeded {
+                    message: format!("remember payload exceeds cap ({est_row_bytes}B)"),
+                }
+                .into());
             }
             // Security: reject unauthorized remote remember on hidden private slugs BEFORE check_fact_blocked.
             if self.trust.is_remote()

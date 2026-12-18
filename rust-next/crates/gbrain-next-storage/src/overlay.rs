@@ -266,6 +266,12 @@ impl WriteBatch {
         self
     }
 
+    /// Validates all structural, encoding, and byte-cap invariants on this batch purely in memory (zero DB access).
+    pub fn validate_pure(&self) -> Res<()> {
+        let _ = self.validate()?;
+        Ok(())
+    }
+
     pub(crate) fn validate(&self) -> Res<ValidatedBatch<'_>> {
         if self.ops.is_empty() {
             return Err(StorageError::invalid_argument(

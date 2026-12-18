@@ -1221,12 +1221,13 @@ fn serve_as_uds_client<R: BufRead, W: Write>(
         let mut sw = match connect_or_promote(dir, dur, mode, deadline_ms, &sp)? {
             ConnectOrPromote::Stream(s) => s,
             ConnectOrPromote::Promoted(p) => {
-                if let Some(v) =
-                    handle_mcp_request(&p.brain, CallerAccess::fail_closed_remote(), &rpc)
+                promoted = Some(p);
+                if let Some(p_ref) = &promoted
+                    && let Some(v) =
+                        handle_mcp_request(&p_ref.brain, CallerAccess::fail_closed_remote(), &rpc)
                 {
                     write_json(wr, &v)?;
                 }
-                promoted = Some(p);
                 return Ok(true);
             }
             ConnectOrPromote::Unavailable => {

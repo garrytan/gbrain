@@ -11,8 +11,9 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use gbrain_next_domain::{
-    AclRef, ChunkId, MAX_SAFE_INT, MEMBER_PAGE_PREFIX, MIN_SAFE_I64, MemberId, PageId, PageReaders,
-    PageSlug, Principal, RequestId, SafeText, SourceNamespace, TimestampUs, normalize_alias,
+    AccessScope, AclRef, ChunkId, HandleTrustCeiling, LocalAuthority, MAX_SAFE_INT,
+    MEMBER_PAGE_PREFIX, MIN_SAFE_I64, MemberId, PageId, PageReaders, PageSlug, PolicyCaps,
+    Principal, RequestId, SafeText, SourceNamespace, TimestampUs, normalize_alias,
     parse_withdrawn_tag,
 };
 use gbrain_next_storage::{
@@ -438,10 +439,13 @@ where
     let (expected_docs, src) = (files.len() as u64, opts.source_id.clone());
     let _ingest_guard = index.lock_ingest();
     let state = index.inspect_ingest_state(&src, opts.run_id.as_str())?;
-    let (mut existing, committed_batches, existing_chunks) = (
-        state.existing,
-        state.committed_batches,
-        state.existing_chunks,
+    let (committed_batches, existing_chunks) = (state.committed_batches, state.existing_chunks);
+    let local_all_scope = AccessScope::trusted_local(
+        &LocalAuthority::from_ceiling(HandleTrustCeiling::LocalFull).expect("LocalFull"),
+        false,
+        true,
+        None,
+        PolicyCaps::all_supported(),
     );
     let ts = match opts.timestamp_us {
         Some(t) => t,
@@ -507,8 +511,8 @@ where
         .saturating_add(512);
     let hard_max_b = MAX_BATCH_BYTES.saturating_sub(overhead);
     let pack_b = ((MAX_BATCH_BYTES * 3) / 4).min(hard_max_b);
-    // Reserve 3 slots: UpdateSourceManifest (batch 0), RecordBatchReceipt, and RecordFactWithdrawals.
-    let max_ops = MAX_BATCH_OPS - 3;
+    // Reserve 2 baseline slots (UpdateSourceManifest on batch 0 + RecordBatchReceipt); add +1 only when a batch emits RecordFactWithdrawals.
+    let max_ops = MAX_BATCH_OPS - 2;
     let (mut next_p, mut next_c) = (
         opts.starting_page_id.max(state.top_page + 1),
         opts.starting_chunk_id.max(state.top_chunk + 1).max(1),
@@ -518,31 +522,50 @@ where
     let mut batches: Vec<std::ops::Range<usize>> = Vec::new();
     {
         let mut plan_seen: HashSet<String> = HashSet::new();
-        let (mut b_start, mut cur_ops, mut cur_b) = (0_usize, 0_usize, 0_usize);
+        let (mut b_start, mut cur_ops, mut cur_b, mut cur_has_w) = (0_usize, 0_usize, 0_usize, false);
         for (i, (rel, abs)) in files.iter().enumerate() {
             let led_b = ledger_row_bytes(&src, rel, ts).unwrap_or(512);
-            let (item_ops, item_b) = match load_and_parse(rel, abs, &src, &base_pol, opts, ts) {
-                Ok((body, p)) if plan_seen.insert(p.slug.as_str().to_owned()) => {
-                    match check_and_size_page(&body, &p, &src, ts) {
-                        Some(pb) if pb.saturating_add(led_b) <= hard_max_b => {
-                            (2_usize, pb.saturating_add(led_b))
+            let (item_ops, item_b, item_has_w) =
+                match load_and_parse(rel, abs, &src, &base_pol, opts, ts) {
+                    Ok((body, p)) if plan_seen.insert(p.slug.as_str().to_owned()) => {
+                        let struck_n = p
+                            .prose_facts
+                            .iter()
+                            .filter(|f| {
+                                !f.active
+                                    && (f.forgotten || parse_withdrawn_tag(&f.claim).is_some())
+                                    && !f.claim.trim().is_empty()
+                            })
+                            .count();
+                        let w_est = estimate_withdrawals_batch_bytes(&src, &p.slug, struck_n);
+                        match check_and_size_page(&body, &p, &src, ts) {
+                            Some(pb)
+                                if pb.saturating_add(w_est).saturating_add(led_b) <= hard_max_b =>
+                            {
+                                (
+                                    2_usize,
+                                    pb.saturating_add(w_est).saturating_add(led_b),
+                                    struck_n > 0,
+                                )
+                            }
+                            _ => (1_usize, led_b, false),
                         }
-                        _ => (1_usize, led_b),
                     }
-                }
-                _ => (1_usize, led_b),
-            };
+                    _ => (1_usize, led_b, false),
+                };
             let head_extra = usize::from(batches.is_empty());
+            let w_extra = usize::from(cur_has_w || item_has_w);
             if cur_ops > 0
-                && (cur_ops + item_ops + head_extra > max_ops
+                && (cur_ops + item_ops + head_extra + w_extra > max_ops
                     || cur_b.saturating_add(item_b) > pack_b)
             {
                 batches.push(b_start..i);
                 b_start = i;
-                (cur_ops, cur_b) = (0, 0);
+                (cur_ops, cur_b, cur_has_w) = (0, 0, false);
             }
             cur_ops += item_ops;
             cur_b = cur_b.saturating_add(item_b);
+            cur_has_w |= item_has_w;
         }
         if b_start < files.len() || batches.is_empty() {
             batches.push(b_start..files.len());
@@ -626,12 +649,15 @@ where
                                 break;
                             }
                             if !doc_struck_keys.is_empty() {
-                                let v2 = format!("v2:{}", fact_fingerprint_v2_hex(&frow.claim));
+                                let claim_v2 = fact_fingerprint_v2_hex(&frow.claim);
+                                let v2 = format!("v2:{claim_v2}");
                                 let v1 = format!("v1:{}", fact_fingerprint_v1_hex(&frow.claim));
                                 let l16 = format!("l16:{}", legacy_withdrawn_prefix_16(&frow.claim));
+                                let l16_v2 = format!("l16:{}", &claim_v2[..16]);
                                 if doc_struck_keys.contains(&v2)
                                     || doc_struck_keys.contains(&v1)
                                     || doc_struck_keys.contains(&l16)
+                                    || doc_struck_keys.contains(&l16_v2)
                                 {
                                     blocked_reason = Some("fact_withdrawn");
                                     break;
@@ -653,17 +679,16 @@ where
                         batch_bytes = batch_bytes.saturating_add(led_b);
                         continue;
                     }
-                    let w_bytes: usize = doc_withdrawals
-                        .iter()
-                        .map(|w| {
-                            512_usize
-                                .saturating_add(w.source_id.as_str().len() * 3)
-                                .saturating_add(w.subject.as_ref().map_or(1, |s| s.as_str().len()) * 3)
-                        })
-                        .sum();
+                    let w_bytes = estimate_withdrawals_batch_bytes(
+                        &src,
+                        &p.slug,
+                        doc_withdrawals.len(),
+                    );
                     let fits = check_and_size_page(&body, &p, &src, ts).filter(|&pb| {
                         let used_ops = batch_ops.len().saturating_sub(head_extra);
-                        used_ops + 2 + rem_items <= max_batch_ops_here
+                        let w_op_slot =
+                            usize::from(!batch_withdrawals.is_empty() || !doc_withdrawals.is_empty());
+                        used_ops + 2 + rem_items + w_op_slot <= max_batch_ops_here
                             && batch_bytes
                                 .saturating_add(pb)
                                 .saturating_add(w_bytes)
@@ -672,13 +697,19 @@ where
                                 <= hard_max_b
                     });
                     if let Some(pb) = fits {
-                        let page_id = if let Some(&id) = existing.get(p.slug.as_str()) {
-                            id
-                        } else {
-                            let id = PageId::new(next_p)?;
-                            next_p += 1;
-                            existing.insert(p.slug.as_str().to_owned(), id);
-                            id
+                        // Resolve live slug ownership directly from storage so concurrent writes between batches never conflict on stale PageIds.
+                        let page_id = match index.storage().get_page_meta_by_slug(
+                            &src,
+                            &p.slug,
+                            &local_all_scope,
+                        ) {
+                            Ok(m) => m.page_id,
+                            Err(StorageError::NotFound) => {
+                                let id = PageId::new(next_p)?;
+                                next_p += 1;
+                                id
+                            }
+                            Err(e) => return Err(e.into()),
                         };
                         let reuse_cids = is_committed_batch
                             .then(|| existing_chunks.get(&page_id))
@@ -1928,6 +1959,22 @@ fn strip_md_ext(raw: &str) -> String {
         .collect();
     segs.join("/")
 }
+fn estimate_withdrawals_batch_bytes(
+    src: &SourceNamespace,
+    slug: &PageSlug,
+    count: usize,
+) -> usize {
+    if count == 0 {
+        return 0;
+    }
+    // Strictly dominates both overlay.rs::precheck_withdrawal_bytes (16 + sum(528 + 3*src + 3*slug))
+    // and validate_and_hash_withdrawal encoded bytes across v2/v1/l16 hash keys.
+    let per_row = 768_usize
+        .saturating_add(src.as_str().len().saturating_mul(6))
+        .saturating_add(slug.as_str().len().saturating_mul(6));
+    16_usize.saturating_add(count.saturating_mul(per_row))
+}
+
 fn ingest_withdrawal_from_struck(
     src: &SourceNamespace,
     slug: &PageSlug,

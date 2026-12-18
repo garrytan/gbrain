@@ -5234,4 +5234,99 @@ fn stage1_b1_pass1_review_security_atomicity_and_doctor_fixes() {
         assert!(d_corrupt.degraded);
         assert!(!d_corrupt.ok, "corrupt .gbrain-index-status.json must fail doctor");
     }
+
+    // 10. Pass 2 regressions:
+    // (a) Concurrent Brain::import_dir across 2 threads on multi-batch dirs never AB-BA deadlocks (Pass 2 #2.1).
+    {
+        let dir2 = tempdir().unwrap();
+        let brain2 = std::sync::Arc::new(
+            Brain::open(
+                dir2.path(),
+                OpenOptions::default()
+                    .with_compaction_mode(gbrain_next::CompactionMode::OpportunisticInline)
+                    .with_auto_compact(1, 1),
+            )
+            .unwrap(),
+        );
+        let imp_a = tempdir().unwrap();
+        let imp_b = tempdir().unwrap();
+        for i in 0..36_u32 {
+            fs::write(
+                imp_a.path().join(format!("a-{i:02}.md")),
+                format!("# A {i}\n\nAlpha doc {i}.\n"),
+            )
+            .unwrap();
+            fs::write(
+                imp_b.path().join(format!("b-{i:02}.md")),
+                format!("# B {i}\n\nBeta doc {i}.\n"),
+            )
+            .unwrap();
+        }
+        let ba = std::sync::Arc::clone(&brain2);
+        let pa = imp_a.path().to_path_buf();
+        let ta = std::thread::spawn(move || {
+            ba.import_dir(&pa, &IngestOptions::new(src("srca"), SafeText::new("run-a").unwrap()))
+                .unwrap()
+        });
+        let bb = std::sync::Arc::clone(&brain2);
+        let pb = imp_b.path().to_path_buf();
+        let tb = std::thread::spawn(move || {
+            bb.import_dir(&pb, &IngestOptions::new(src("srcb"), SafeText::new("run-b").unwrap()))
+                .unwrap()
+        });
+        assert_eq!(ta.join().unwrap().extracted_docs, 36);
+        assert_eq!(tb.join().unwrap().extracted_docs, 36);
+    }
+
+    // (b) Same-request punctuated v2[..16] tombstone + active claim rejected in put_page (Pass 2 #2.3),
+    //     and remote contradictory put_page + composite PAGE_META (>256 KiB) + oversized remember have ZERO hidden-slug oracle (Pass 2 #2.8).
+    {
+        let dir3 = tempdir().unwrap();
+        let brain3 = Brain::open(dir3.path(), OpenOptions::default()).unwrap();
+        let loc3 = brain3.local();
+        let mut hidden = PutPageRequest::new(src("notes"), slug("secret-p2"), "Secret", "# Secret");
+        hidden.mark_private = true;
+        loc3.put_page(hidden).unwrap();
+
+        let h16 = &gbrain_next_storage::fact_fingerprint_v2_hex("Alice lives in NYC.")[..16];
+        let punct_contra = format!(
+            "# Punct\n\n## Facts\n<!-- gbrain:facts:begin -->\n| # | Claim | Kind | Confidence | Visibility | Notability | Valid From | Valid Until | Source | Context |\n|---|---|---|---|---|---|---|---|---|---|\n| 1 | ~~[withdrawn:{h16}]~~ | fact | high | public | notable | | | user_said | forgotten: user |\n| 2 | Alice lives in NYC. | fact | high | public | notable | | | user_said | |\n<!-- gbrain:facts:end -->\n"
+        );
+        let rmt3 = brain3.remote_anonymous();
+        let e_hid = rmt3
+            .put_page(PutPageRequest::new(src("notes"), slug("secret-p2"), "P", &punct_contra))
+            .unwrap_err();
+        let e_abs = rmt3
+            .put_page(PutPageRequest::new(src("notes"), slug("absent-p2"), "P", &punct_contra))
+            .unwrap_err();
+        assert_eq!(e_hid.code(), "fact_withdrawn", "punctuated v2[..16] contradiction must fail");
+        assert_eq!(e_abs.code(), "fact_withdrawn");
+        assert_eq!(e_hid.to_envelope(true).message, e_abs.to_envelope(true).message);
+
+        // Composite PAGE_META > 256 KiB (180 KiB title + 100 KiB page_type) returns identical batch_limit_exceeded on hidden vs absent!
+        let mut r_hid = PutPageRequest::new(src("notes"), slug("secret-p2"), "t".repeat(180_000), "# B");
+        r_hid.page_type = "p".repeat(100_000);
+        let mut r_abs = PutPageRequest::new(src("notes"), slug("absent-p2"), "t".repeat(180_000), "# B");
+        r_abs.page_type = "p".repeat(100_000);
+        let m_hid = rmt3.put_page(r_hid).unwrap_err();
+        let m_abs = rmt3.put_page(r_abs).unwrap_err();
+        assert_eq!(m_hid.reason(), Some("batch_limit_exceeded"));
+        assert_eq!(m_abs.reason(), Some("batch_limit_exceeded"));
+        assert_eq!(m_hid.to_envelope(true).message, m_abs.to_envelope(true).message);
+
+        // Oversized remember provenance > 256 KiB returns identical batch_limit_exceeded on hidden vs absent!
+        let big_prov = "p".repeat(300_000);
+        let rem_err_hidden = rmt3
+            .remember((&src("notes"), &slug("secret-p2")), "hello", "fact", "user_said", &big_prov, None)
+            .unwrap_err();
+        let rem_err_absent = rmt3
+            .remember((&src("notes"), &slug("absent-p2")), "hello", "fact", "user_said", &big_prov, None)
+            .unwrap_err();
+        assert_eq!(rem_err_hidden.reason(), Some("batch_limit_exceeded"));
+        assert_eq!(rem_err_absent.reason(), Some("batch_limit_exceeded"));
+        assert_eq!(
+            rem_err_hidden.to_envelope(true).message,
+            rem_err_absent.to_envelope(true).message
+        );
+    }
 }

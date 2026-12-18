@@ -41,7 +41,6 @@ use crate::segment::{
 pub(crate) struct IngestInspectState {
     pub top_page: u64,
     pub top_chunk: u64,
-    pub existing: HashMap<String, PageId>,
     pub committed_batches: HashMap<u32, TimestampUs>,
     pub existing_chunks: HashMap<PageId, Vec<u64>>,
 }
@@ -378,6 +377,7 @@ struct StatusState {
     last_merge_ms: Option<u64>,
     last_error: Option<IndexStatusError>,
     failed_compactions: u64,
+    consecutive_failed_compactions: u64,
     open_ms: u64,
     peak_uds_clients: u64,
     uds_rejections_total: u64,
@@ -592,11 +592,13 @@ impl LexicalIndex {
             .and_then(|s| s.last_error.as_ref())
             .is_some_and(|e| !e.retryable);
         let init_state = if let Some(prev) = seeded_status {
+            let consecutive = prev.last_error.as_ref().map_or(0, |e| e.attempts);
             StatusState {
                 merge_in_flight: false,
                 last_merge_ms: prev.last_merge_ms,
                 last_error: prev.last_error,
                 failed_compactions: prev.failed_compactions,
+                consecutive_failed_compactions: consecutive,
                 open_ms,
                 peak_uds_clients: prev.peak_uds_clients,
                 uds_rejections_total: prev.uds_rejections_total,
@@ -899,16 +901,14 @@ impl LexicalIndex {
             .last()?
             .map_or(0, |(k, _)| k.value())
             .max(self.core.max_alloc_chunk.load(Ordering::Acquire));
-        let (mut top_page, mut own, mut own_slots) = (
+        let (mut top_page, mut own_slots) = (
             self.core.max_alloc_page.load(Ordering::Acquire),
-            HashMap::new(),
             HashMap::new(),
         );
         for item in rx.open_table(PAGE_META)?.iter()? {
             let row = PageMetaRow::decode(item?.1.value())?;
             top_page = top_page.max(row.page_id.get());
             if row.source_id == *src {
-                own.insert(row.slug.as_str().to_owned(), row.page_id);
                 own_slots.insert(row.dense_slot, row.page_id);
             }
         }
@@ -948,7 +948,6 @@ impl LexicalIndex {
         Ok(IngestInspectState {
             top_page,
             top_chunk,
-            existing: own,
             committed_batches,
             existing_chunks,
         })
@@ -1371,12 +1370,14 @@ impl EngineCore {
             let mut st = lm(&self.status_state);
             st.merge_in_flight = false;
             st.failed_compactions = st.failed_compactions.saturating_add(1);
+            st.consecutive_failed_compactions =
+                st.consecutive_failed_compactions.saturating_add(1);
             st.last_error = Some(IndexStatusError {
                 code,
                 message: crate::error::sanitize(&err.to_string()),
                 retryable,
                 at_us: now_utc_us(),
-                attempts: st.failed_compactions,
+                attempts: st.consecutive_failed_compactions,
                 fix,
                 trace_path: None,
             });
@@ -1585,6 +1586,7 @@ impl EngineCore {
             st.merge_in_flight = false;
             st.last_merge_ms = Some(merge_ms);
             st.last_error = None;
+            st.consecutive_failed_compactions = 0;
         }
         self.persist_status_best_effort();
         Ok(Some(CompactionReceipt {

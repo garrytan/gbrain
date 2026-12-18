@@ -5012,7 +5012,120 @@ fn t22_ingest_b_privacy_blocking_and_per_batch_compaction() {
         "import_dir must persist struck [withdrawn:<hex>] rows into FACT_WITHDRAWALS"
     );
 
+    // 4. Same-file struck ~~[withdrawn:<v2[..16]>]~~ + active punctuated claim MUST fail ingest (Pass 2 #2.4).
+    let src_punct = temp_dir("t22-punct");
+    let punct_v2_16 = &gbrain_next_storage::fact_fingerprint_v2_hex("Alice lives in NYC.")[..16];
+    fs::write(
+        src_punct.join("punct.md"),
+        format!(
+            "# Punct\n\n## Facts\n<!-- gbrain:facts:begin -->\n| # | Claim | Kind | Confidence | Visibility | Notability | Valid From | Valid Until | Source | Context |\n|---|---|---|---|---|---|---|---|---|---|\n| 1 | ~~[withdrawn:{punct_v2_16}]~~ | fact | high | public | normal | | | user_said | forgotten: user_requested |\n| 2 | Alice lives in NYC. | fact | high | public | normal | | | user_said | |\n<!-- gbrain:facts:end -->\n"
+        ),
+    )
+    .unwrap();
+    let opts_p = IngestOptions::new(ns("core"), SafeText::new("t22-punct").unwrap());
+    let rep_p = gbrain_next_index::ingest_markdown_dir(&idx, &src_punct, &opts_p).unwrap();
+    assert_eq!(rep_p.failed_docs, 1, "punctuated v2[..16] same-file contradiction must fail ingest");
+    assert_eq!(rep_p.failed_files[0].reason, "fact_withdrawn");
+
+    // 5. Concurrent upsert of a later-batch slug during on_batch must NOT abort ingest with Conflict (Pass 2 #2.2).
+    let src_conc = temp_dir("t22-conc-slug");
+    for i in 0..34_u32 {
+        fs::write(
+            src_conc.join(format!("a-{i:02}.md")),
+            format!("# A {i}\n\nBody {i}.\n"),
+        )
+        .unwrap();
+    }
+    fs::write(
+        src_conc.join("z-target.md"),
+        "# Z Target From Import\n\nUpdated body.\n",
+    )
+    .unwrap();
+    let mut injected = false;
+    let rep_c = gbrain_next_index::ingest_markdown_dir_with_batch_hook(
+        &idx,
+        &src_conc,
+        &IngestOptions::new(ns("core"), SafeText::new("t22-conc").unwrap()),
+        |np, nc| {
+            if !injected {
+                injected = true;
+                let op = make_page_op(
+                    np,
+                    "core",
+                    "z-target",
+                    "Z Target Concurrent",
+                    "concurrently created before batch 1",
+                    pub_policy("core"),
+                    vec![],
+                    None,
+                );
+                idx.commit_persisted(&WriteBatch {
+                    request_id: RequestId::new("t22-conc-put").unwrap(),
+                    ops: vec![op],
+                })?;
+                return Ok((np + 1, nc + 1));
+            }
+            Ok((np, nc))
+        },
+    )
+    .unwrap();
+    assert_eq!(rep_c.failed_docs, 0, "later-batch concurrent slug must update cleanly without Conflict");
+    assert_eq!(rep_c.extracted_docs, 35);
+
+    // 6. LivePageMap::live_non_deleted accurately tracks insert -> soft-delete -> undelete -> purge (Pass 2 #2.10).
+    let before_pages = idx.current_status().page_count;
+    let live_pid = 88_001_u64;
+    idx.commit_persisted(&WriteBatch {
+        request_id: RequestId::new("t22-lp-ins").unwrap(),
+        ops: vec![make_page_op(
+            live_pid,
+            "core",
+            "lp-track",
+            "LP Track",
+            "live page counter check",
+            pub_policy("core"),
+            vec![],
+            None,
+        )],
+    })
+    .unwrap();
+    assert_eq!(idx.current_status().page_count, before_pages + 1);
+    idx.commit_persisted(&WriteBatch {
+        request_id: RequestId::new("t22-lp-soft").unwrap(),
+        ops: vec![WriteOp::SoftDeletePage {
+            page_id: pid(live_pid),
+            deleted_at_us: ts,
+        }],
+    })
+    .unwrap();
+    assert_eq!(idx.current_status().page_count, before_pages);
+    idx.commit_persisted(&WriteBatch {
+        request_id: RequestId::new("t22-lp-undel").unwrap(),
+        ops: vec![make_page_op(
+            live_pid,
+            "core",
+            "lp-track",
+            "LP Track Restored",
+            "live page counter restored",
+            pub_policy("core"),
+            vec![],
+            None,
+        )],
+    })
+    .unwrap();
+    assert_eq!(idx.current_status().page_count, before_pages + 1);
+    idx.commit_persisted(&WriteBatch {
+        request_id: RequestId::new("t22-lp-purge").unwrap(),
+        ops: vec![WriteOp::PurgePage {
+            page_id: pid(live_pid),
+        }],
+    })
+    .unwrap();
+    assert_eq!(idx.current_status().page_count, before_pages);
+
     drop((idx, st));
     let _ = fs::remove_dir_all(&dir);
     let _ = fs::remove_dir_all(&src_dir);
+    let _ = fs::remove_dir_all(&src_punct);
+    let _ = fs::remove_dir_all(&src_conc);
 }

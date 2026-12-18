@@ -2390,6 +2390,17 @@ fn stage1_b1_key_backup_aead_redaction() {
         (r#"{"key":"json_key_secret_05"}"#, "json_key_secret_05"),
         ("--backup-key=dash_backup_06", "dash_backup_06"),
         ("--aead-key=dash_aead_07", "dash_aead_07"),
+        ("X-Secret-Key: hdr_sec_08", "hdr_sec_08"),
+        ("X-Access-Key: hdr_acc_09", "hdr_acc_09"),
+        ("X-Private-Key: hdr_prv_10", "hdr_prv_10"),
+        ("X-Signing-Key: hdr_sgn_11", "hdr_sgn_11"),
+        ("X-Encryption-Key: hdr_enc_12", "hdr_enc_12"),
+        ("X-Auth-Key: hdr_auth_13", "hdr_auth_13"),
+        ("SUPABASE_SERVICE_ROLE_KEY=supa_srv_14", "supa_srv_14"),
+        ("auth_key=auth_eq_15", "auth_eq_15"),
+        ("hmacKey: hmac_camel_16", "hmac_camel_16"),
+        ("`key`: backtick_key_17", "backtick_key_17"),
+        ("CUSTOM_DEPLOY_KEY=custom_env_18", "custom_env_18"),
     ];
     for (raw, leaked) in cases {
         let out = inert_text(&redact_secrets_and_urls(raw));
