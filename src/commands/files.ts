@@ -4,7 +4,7 @@ import { readFileSync, readdirSync, statSync, lstatSync, existsSync, unlinkSync,
 import { join, relative, extname, basename, dirname, resolve } from 'path';
 import { createHash } from 'crypto';
 import type { BrainEngine } from '../core/engine.ts';
-import { hashStorageFile, uploadUnchangedFile, type StorageBackend, type StorageConfig } from '../core/storage.ts';
+import { hashStorageFile, hashStoredObject, uploadUnchangedFile, type StorageBackend, type StorageConfig } from '../core/storage.ts';
 import { sqlQueryForEngine, executeRawJsonb, FILES_METADATA_MERGE_SQL } from '../core/sql-query.ts';
 import { humanSize } from '../core/file-resolver.ts';
 import { createProgress } from '../core/progress.ts';
@@ -718,6 +718,7 @@ async function redirectFiles(args: string[]) {
 
   let redirected = 0;
   let skippedMissing = 0;
+  let skippedDiffering = 0;
   for (const filePath of files) {
     const relPath = relative(dir, filePath);
     const hash = fileHash(filePath);
@@ -728,6 +729,14 @@ async function redirectFiles(args: string[]) {
     if (!remoteExists) {
       console.error(`  Skipping ${relPath}: not found in remote storage (would lose data)`);
       skippedMissing++;
+      continue;
+    }
+    // ...and holds this file's bytes: the key is the path relative to <dir>, so
+    // mirroring another folder with the same relative name replaced the object.
+    const stored = await hashStoredObject(storage, relPath);
+    if (stored.sha256 !== hash) {
+      console.error(`  Skipping ${relPath}: the stored object holds other bytes (sha256 ${stored.sha256.slice(0, 12)}, this file ${hash.slice(0, 12)}), another file mirrored under the same name; the original stays (would lose data)`);
+      skippedDiffering++;
       continue;
     }
 
@@ -752,6 +761,9 @@ async function redirectFiles(args: string[]) {
   console.log(`Redirected ${redirected} files. Originals removed, breadcrumbs created.`);
   if (skippedMissing > 0) {
     console.log(`Skipped ${skippedMissing} files (not found in remote storage — run 'gbrain files mirror' first).`);
+  }
+  if (skippedDiffering > 0) {
+    console.log(`Skipped ${skippedDiffering} files whose stored object holds other bytes (named above): another mirrored folder stored a file under the same name.`);
   }
   console.log('To undo: gbrain files restore <dir>');
 }
@@ -794,6 +806,13 @@ async function restoreFiles(args: string[]) {
     const storagePath = info.storage_path || info.path; // v0.9 or legacy format
     try {
       const data = await storage.download(storagePath);
+      // The pointer records the replaced file's sha256 (older pointers have none); a stored object holding
+      // other bytes (another mirrored folder with the same relative name) is never written in its place.
+      const recorded = typeof info.hash === 'string' ? /^sha256:([0-9a-f]{64})$/i.exec(info.hash.trim())?.[1]?.toLowerCase() : undefined;
+      const got = createHash('sha256').update(data).digest('hex');
+      if (recorded && got !== recorded) {
+        throw new Error(`the stored object ${storagePath} holds other bytes (sha256 ${got.slice(0, 12)}) than ${redirectPath} recorded (sha256 ${recorded.slice(0, 12)}); nothing was written and the pointer is kept`);
+      }
       atomicWriteFileSync(originalPath, data);
       unlinkSync(redirectPath);
       restored++;
