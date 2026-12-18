@@ -536,8 +536,14 @@ async function verifyFiles(engine: BrainEngine) {
   // small-file lane) are checked against the brain repo on disk.
   const { loadConfig } = await import('../core/config.ts');
   const config = loadConfig();
+  // A backend that is configured but cannot be opened (a missing or misspelled credential, an unknown backend) is not
+  // the no-backend case: its rows are not phantoms. Keep the reason; git-lane rows are still checked below.
+  const opened: { error?: string } = {};
   const storage = config?.storage
-    ? await (await import('../core/storage.ts')).createStorage(config.storage as any).catch(() => null)
+    ? await (await import('../core/storage.ts')).createStorage(config.storage as any).catch((error: unknown) => {
+      opened.error = error instanceof Error ? error.message : String(error);
+      return null;
+    })
     : null;
   const repoPath = await engine.getConfig('sync.repo_path').catch(() => null);
   // Git-lane root resolution mirrors upload-raw's resolvePageWriteTarget:
@@ -608,10 +614,15 @@ async function verifyFiles(engine: BrainEngine) {
     } else {
       // #4022: no backend — byte existence cannot be checked; report, never vouch.
       unverifiable++;
-      console.error(`  UNVERIFIABLE: ${row.storage_path} (no storage backend configured)`);
+      console.error(`  UNVERIFIABLE: ${row.storage_path} (${opened.error ? 'the storage backend could not be opened' : 'no storage backend configured'})`);
     }
   }
-  if (unverifiable > 0) {
+  if (unverifiable > 0 && opened.error) {
+    console.error(
+      `gbrain files verify: ${unverifiable} cloud file row(s) not checked: the configured storage backend could not be\n` +
+      `  opened (${opened.error}). Fix the storage settings and run it again.`,
+    );
+  } else if (unverifiable > 0) {
     console.error(
       `gbrain files verify: ${unverifiable} cloud file row(s) recorded, but no storage backend is configured.\n` +
       `  Byte existence cannot be checked and these rows cannot be retrieved, so they are\n` +
