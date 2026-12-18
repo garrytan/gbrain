@@ -46,6 +46,7 @@ import { usageError } from '../cli/cli-error.ts';
 import { parseSinceParam, SINCE_GRAMMAR } from '../core/facts/since-parse.ts';
 import { formatDateBracket } from '../core/search/chunk-header.ts';
 import {
+  AMBIGUOUS_ENTITY_SUGGESTION,
   countUnconsolidatedFederated,
   entitySplitLocalFederated,
   fetchCursorPageFederated,
@@ -55,6 +56,7 @@ import {
   resolveRecallSourceScope,
   type RecallLocalHelpers,
 } from './recall-local-federated.ts';
+import type { EntityCandidate } from '../core/facts/question-recall.ts';
 
 // Same kebab-case shape gate the source-resolver applies. v0.32: applied
 // locally on thin-client where the canonical resolver's assertSourceExists
@@ -770,6 +772,7 @@ async function runRecallOnce(
 
   let rows: FactRow[];
   let pendingCount: number | undefined;
+  const ambiguous: { candidates: EntityCandidate[] | null } = { candidates: null };
 
   if (thinClient || enforced) {
     const cfg = loadConfig();
@@ -822,13 +825,23 @@ async function runRecallOnce(
       }
     }
   } else {
-    const localHelpers: RecallLocalHelpers = { entityFactSlugs, entityTextFallbackApplies, noteEntityTextFallback, splitMayMatch, entitySplitApplies, entitySplitSpans, noteEntitySplit, rankByTopic };
+    const localHelpers: RecallLocalHelpers = {
+      entityFactSlugs,
+      entityTextFallbackApplies,
+      noteEntityTextFallback,
+      splitMayMatch,
+      entitySplitApplies,
+      entitySplitSpans,
+      noteEntitySplit,
+      rankByTopic,
+      onAmbiguousEntity: (candidates) => { ambiguous.candidates = candidates; },
+    };
     rows = pageable
       // A page marks ended slot values without dropping them, so the keyset cursor still advances past every row read.
       ? await withSlotEnds(engine, flags, sourceIds, await fetchCursorPageFederated(engine, flags, sourceIds, cursor!, localHelpers), false)
       : await fetchRowsLocal(engine, flags, sourceIds, resolvedSince, localHelpers);
-    if (rows.length === 0 && !pageable) rows = await entitySplitLocalFederated(engine, flags, sourceIds, resolvedSince, (srcs, splitFlags) => fetchRowsLocal(engine, splitFlags, srcs, resolvedSince, localHelpers), localHelpers);
-    if (rows.length === 0 && cursorVariant === 'briefing' && await keylessQuestionFallback(engine, flags, sourceId)) return wallClockCursor(tStart);
+    if (rows.length === 0 && !ambiguous.candidates && !pageable) rows = await entitySplitLocalFederated(engine, flags, sourceIds, resolvedSince, (srcs, splitFlags) => fetchRowsLocal(engine, splitFlags, srcs, resolvedSince, localHelpers), localHelpers);
+    if (rows.length === 0 && !ambiguous.candidates && cursorVariant === 'briefing' && await keylessQuestionFallback(engine, flags, sourceId)) return wallClockCursor(tStart);
     if (cursorVariant === 'briefing') { const t = await import('../core/search/telemetry.ts'); t.recordLookupTelemetry(engine, t.RECALL_TELEMETRY_MODE); }
     if (flags.pending) {
       pendingCount = await countUnconsolidatedFederated(engine, sourceIds);
@@ -845,15 +858,21 @@ async function runRecallOnce(
 
   const rollup = flags.rollup ? computeRollup(rows) : null;
 
+  const ambiguousEntity = ambiguous.candidates;
   if (flags.json) {
     const payload: Record<string, unknown> = {
       facts: rows.map(factRowToJson),
       total: rows.length,
-      ...(recallMissed(flags, rows.length) ? { status: 'no_results' } : {}),
+      ...(ambiguousEntity
+        ? { ambiguous_entity: { candidates: ambiguousEntity, suggestion: AMBIGUOUS_ENTITY_SUGGESTION } }
+        : (recallMissed(flags, rows.length) ? { status: 'no_results' } : {})),
     };
     if (rollup) payload.top_entities = rollup;
     if (pendingCount !== undefined) payload.pending_consolidation_count = pendingCount;
     process.stdout.write(JSON.stringify(payload, null, 2) + '\n');
+  } else if (ambiguousEntity) {
+    const list = ambiguousEntity.map(c => `${c.source_id}:${c.entity_slug}`).join(', ');
+    process.stdout.write(`Ambiguous entity across sources (${list}). ${AMBIGUOUS_ENTITY_SUGGESTION}\n`);
   } else if (flags.asContext) {
     process.stdout.write(renderAsContext(rows) + '\n');
   } else if (flags.supersessions) {
@@ -868,6 +887,7 @@ async function runRecallOnce(
     }
   }
 
+  if (ambiguousEntity) return cursor ?? wallClockCursor(tStart);
   await markRecallMiss(flags, rows.length);
   return cursor ? advanceCursor(cursorKey, cursorVariant, rows, flags.limit, pageable, thinClient, tStart, pinnedCursorWrite) : wallClockCursor(tStart);
 }

@@ -13,8 +13,11 @@ import {
   type RecallCursor,
 } from '../core/recall-cursor-state.ts';
 import { resolveEntitySlug, resolveEntitySlugWithSource } from '../core/entities/resolve.ts';
+import { unlinkedNamesakes, type EntityCandidate } from '../core/facts/question-recall.ts';
 import { localFederatedSourceIds, resolveSourceWithTier } from '../core/source-resolver.ts';
 import type { ParsedFlags, RecallRouting } from './recall.ts';
+
+export const AMBIGUOUS_ENTITY_SUGGESTION = 'These are different entities in different sources. Pass source_id to read one, or link them with entity_identity_link if they are the same.';
 
 const SOURCE_ID_RE = /^[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?$/;
 
@@ -83,6 +86,7 @@ export interface RecallLocalHelpers {
   entitySplitSpans: (positional: string) => Array<{ name: string; topic: string }>;
   noteEntitySplit: (positional: string, name: string, slug: string, topic: string, n: number) => void;
   rankByTopic: (rows: FactRow[], topic: string) => FactRow[];
+  onAmbiguousEntity?: (candidates: EntityCandidate[]) => void;
 }
 
 export async function listRowsLocalFederated(
@@ -106,7 +110,7 @@ export async function listRowsLocalFederated(
     const perSource = await Promise.all(sourceIds.map(async src => {
       const slug = (await resolveEntitySlug(engine, src, flags.entity!)) ?? flags.entity!;
       const slugs = await helpers.entityFactSlugs(engine, src, slug);
-      return Promise.all(slugs.map(entitySlug => resolvedSince
+      const lists = await Promise.all(slugs.map(entitySlug => resolvedSince
         ? engine.listFactsSince(src, resolvedSince, {
             eventTime: windowEventTime,
             includeUndated: windowIncludeUndated,
@@ -126,9 +130,17 @@ export async function listRowsLocalFederated(
             excludeAuditRows: true,
             eligibility: {},
           })));
+      return { slug, lists, rows: lists.flat() };
     }));
+    if (sourceIds.length > 1) {
+      const ambiguous = await unlinkedNamesakes(engine, perSource.map(p => p.rows.map(r => ({ ...r, entity_slug: p.slug }))));
+      if (ambiguous) {
+        helpers.onAmbiguousEntity?.(ambiguous);
+        return [];
+      }
+    }
     const rows = mergeNewestFacts(
-      perSource.flat(),
+      perSource.flatMap(p => p.lists),
       flags.limit,
       resolvedSince && !windowEventTime ? r => r.created_at : r => r.valid_from ?? r.created_at,
     );
@@ -204,7 +216,7 @@ export async function fetchCursorPageFederated(
   flags: ParsedFlags,
   sourceIds: string[],
   cursor: RecallCursor,
-  helpers: Pick<RecallLocalHelpers, 'entityFactSlugs' | 'entityTextFallbackApplies' | 'noteEntityTextFallback'>,
+  helpers: Pick<RecallLocalHelpers, 'entityFactSlugs' | 'entityTextFallbackApplies' | 'noteEntityTextFallback' | 'onAmbiguousEntity'>,
 ): Promise<FactRow[]> {
   const limit = clampSearchLimit(flags.limit, 50, MAX_SEARCH_LIMIT);
   const after = cursor.resumeAfter ?? { createdAt: cursor.since.toISOString(), id: 0 };
@@ -225,10 +237,19 @@ export async function fetchCursorPageFederated(
     return sortAsc((await Promise.all(sourceIds.map(src => page(src, {})))).flat()).reverse();
   }
   const perSource = await Promise.all(sourceIds.map(async src => {
-    const slugs = await helpers.entityFactSlugs(engine, src, (await resolveEntitySlug(engine, src, flags.entity!)) ?? flags.entity!);
-    return (await Promise.all(slugs.map(entitySlug => page(src, { entitySlug })))).flat();
+    const slug = (await resolveEntitySlug(engine, src, flags.entity!)) ?? flags.entity!;
+    const slugs = await helpers.entityFactSlugs(engine, src, slug);
+    const rows = (await Promise.all(slugs.map(entitySlug => page(src, { entitySlug })))).flat();
+    return { slug, rows };
   }));
-  const entityRows = sortAsc(perSource.flat());
+  if (sourceIds.length > 1) {
+    const ambiguous = await unlinkedNamesakes(engine, perSource.map(p => p.rows.map(r => ({ ...r, entity_slug: p.slug }))));
+    if (ambiguous) {
+      helpers.onAmbiguousEntity?.(ambiguous);
+      return [];
+    }
+  }
+  const entityRows = sortAsc(perSource.flatMap(p => p.rows));
   if (!helpers.entityTextFallbackApplies(flags, entityRows.length)) return entityRows.reverse();
   const textRows = sortAsc((await Promise.all(sourceIds.map(src => page(src, { grep: flags.entity!.toLowerCase() })))).flat());
   if (textRows.length === 0) return entityRows.reverse();
@@ -258,6 +279,13 @@ export async function entitySplitLocalFederated(
     }
     if (hits.length === 0) continue;
     const perHit = await Promise.all(hits.map(h => fetchFor([h.src], { ...flags, entity: h.slug, entityExplicit: true })));
+    if (hits.length > 1) {
+      const ambiguous = await unlinkedNamesakes(engine, perHit.map((hitRows, i) => hitRows.map(r => ({ ...r, entity_slug: hits[i]!.slug }))));
+      if (ambiguous) {
+        helpers.onAmbiguousEntity?.(ambiguous);
+        return [];
+      }
+    }
     const rows = mergeNewestFacts(perHit, flags.limit, r => r.valid_from ?? r.created_at);
     if (!rows.length) continue;
     helpers.noteEntitySplit(flags.entity!, span.name, hits[0]!.slug, span.topic, rows.length);

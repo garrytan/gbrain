@@ -36,6 +36,7 @@ import {
   resolveRecallSourceScope,
 } from '../src/commands/recall-local-federated.ts';
 import { replaceWantedLinks } from '../src/core/wanted-links-store.ts';
+import { linkEntityIdentity } from '../src/core/entity-identity.ts';
 import { withEnv } from './helpers/with-env.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 import { requirePostgresTestDatabase, testBackends } from './helpers/test-backends.ts';
@@ -946,6 +947,95 @@ for (const backend of testBackends()) {
           });
         } finally {
           rmSync(corruptHome, { recursive: true, force: true });
+        }
+      });
+
+      test('federated local recall refuses unlinked same-slug namesakes across entity, cursor-page, and entity-split arms while merging identity-linked entities', async () => {
+        for (const src of ['default', 'fa'] as const) {
+          await engine.putPage('people/sam-namesake', {
+            type: 'person',
+            title: 'Sam Namesake',
+            compiled_truth: `The ${src} Sam Namesake.`,
+            frontmatter: {},
+          }, { sourceId: src });
+          await engine.insertFact({
+            entity_slug: 'people/sam-namesake',
+            fact: `Prefers morning tea in ${src}`,
+            kind: 'fact',
+            visibility: 'world',
+            source: 'synthetic-namesake',
+            confidence: 0.9,
+          }, { source_id: src });
+
+          await engine.putPage('people/theo-linked', {
+            type: 'person',
+            title: 'Theo Linked',
+            compiled_truth: `Linked Theo in ${src}.`,
+            frontmatter: {},
+          }, { sourceId: src });
+          await engine.insertFact({
+            entity_slug: 'people/theo-linked',
+            fact: `Theo Linked fact in ${src}`,
+            kind: 'fact',
+            visibility: 'world',
+            source: 'synthetic-linked',
+            confidence: 0.9,
+          }, { source_id: src });
+        }
+        await linkEntityIdentity(engine, { entityId: 'theo-linked-12126', slug: 'people/theo-linked', sourceId: 'default' });
+        await linkEntityIdentity(engine, { entityId: 'theo-linked-12126', slug: 'people/theo-linked', sourceId: 'fa' });
+
+        const home = mkdtempSync(join(tmpdir(), 'gbrain-recall-namesake-12126-'));
+        try {
+          await withEnv({ GBRAIN_HOME: home, GBRAIN_SOURCE: undefined }, async () => {
+            // 1. Direct entity arm refuses unlinked namesakes
+            const byName = JSON.parse(await captureStdout(() => runRecall(engine, ['Sam Namesake', '--json']))) as {
+              facts: unknown[];
+              total: number;
+              ambiguous_entity?: { candidates: Array<{ source_id: string; entity_slug: string }> };
+            };
+            expect(byName.facts).toEqual([]);
+            expect(byName.total).toBe(0);
+            expect(byName.ambiguous_entity?.candidates.map(c => c.source_id).sort()).toEqual(['default', 'fa']);
+
+            // 2. Entity-split arm refuses unlinked namesakes
+            const bySplit = JSON.parse(await captureStdout(() => runRecall(engine, ['Sam Namesake morning', '--json']))) as {
+              facts: unknown[];
+              total: number;
+              ambiguous_entity?: { candidates: Array<{ source_id: string; entity_slug: string }> };
+            };
+            expect(bySplit.facts).toEqual([]);
+            expect(bySplit.total).toBe(0);
+            expect(bySplit.ambiguous_entity?.candidates.map(c => c.source_id).sort()).toEqual(['default', 'fa']);
+
+            // 3. Cursor-page (--since-last-run) arm refuses unlinked namesakes and does NOT advance cursor
+            const byCursor = JSON.parse(await captureStdout(() => runRecall(engine, ['people/sam-namesake', '--since-last-run', '--json']))) as {
+              facts: unknown[];
+              total: number;
+              ambiguous_entity?: { candidates: Array<{ source_id: string; entity_slug: string }> };
+            };
+            expect(byCursor.facts).toEqual([]);
+            expect(byCursor.total).toBe(0);
+            expect(byCursor.ambiguous_entity?.candidates.map(c => c.source_id).sort()).toEqual(['default', 'fa']);
+
+            // 4. Explicit --source narrows to one namesake without ambiguity
+            const narrowed = JSON.parse(await captureStdout(() => runRecall(engine, ['Sam Namesake', '--source', 'fa', '--json']))) as {
+              facts: Array<{ source_id: string; fact: string }>;
+              ambiguous_entity?: unknown;
+            };
+            expect(narrowed.ambiguous_entity).toBeUndefined();
+            expect(narrowed.facts.map(f => [f.source_id, f.fact])).toEqual([['fa', 'Prefers morning tea in fa']]);
+
+            // 5. Identity-linked entities merge cleanly across federated sources
+            const linked = JSON.parse(await captureStdout(() => runRecall(engine, ['Theo Linked', '--json']))) as {
+              facts: Array<{ source_id: string; fact: string }>;
+              ambiguous_entity?: unknown;
+            };
+            expect(linked.ambiguous_entity).toBeUndefined();
+            expect(linked.facts.map(f => f.source_id).sort()).toEqual(['default', 'fa']);
+          });
+        } finally {
+          rmSync(home, { recursive: true, force: true });
         }
       });
     });

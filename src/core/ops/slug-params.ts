@@ -349,7 +349,7 @@ export function withNormalizedSlugParams(op: Operation, handler: Operation['hand
       // Already in normal form: master read it as sent. Only where that finds no page, a page stored under another spelling of the name answers.
       try {
         const result = await handler(ctx, params);
-        if (op.name === 'get_timeline' && ctx.remote === false && Array.isArray(result) && result.length === 0 && scalars.length > 0) {
+        if (op.name === 'get_timeline' && ctx.remote === false && params.source_ids === undefined && Array.isArray(result) && result.length === 0 && scalars.length > 0) {
           const { chosen, run } = await choose(false);
           if (JSON.stringify(chosen) !== JSON.stringify(params)) return await run(chosen);
         }
