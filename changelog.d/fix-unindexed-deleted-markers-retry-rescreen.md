@@ -1,0 +1,5 @@
+**Unindexed-file scans now recognize `sync-origin-deleted` markers as deleted pages and managed sync honors unheld `sync-hold-retry` re-screens instead of silently clearing them.**
+
+### Fixed
+- **Deleted-origin markers in `unindexed_files` and `sources retry-held --unindexed` (#12197)** — `findUnindexedFiles()` now checks `op_checkpoints` `sync-origin-deleted` rows (both `deleted` purge markers and `legacy` deletion markers with a committed deletion proof matching the committed blob) alongside soft-deleted `pages` rows, classifying them as `deleted_page` instead of scheduling them. `sources retry-held --unindexed` now lists and schedules only eligible paths, reports `deleted_page` counts, and avoids claiming blocked files were scheduled.
+- **Unheld `sync-hold-retry` re-screens in managed sync (#12197)** — `readShadowLevel()` now carries `retried` into `classifySyncPath()` for unheld scheduled paths as well as held paths, so an explicit re-screen of an unheld legacy-marked file or legacy spelling twin imports or records a hold instead of settling as `action: 'none'` and silently clearing `sync-hold-retry`, while purged `deleted` markers still never resurrect.

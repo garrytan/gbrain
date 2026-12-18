@@ -66,6 +66,8 @@ export interface SyncPathState {
    * GST-2843 `moved`: the hold's basis or drift moved since it was written (`holdBasisMoved`, `movedDriftHolds`).
    */
   hold: { atLevel: boolean; rescreenDue: boolean; retried: boolean; unscreened?: boolean; deletionSide?: boolean; moved?: boolean; retryOnly?: boolean } | null;
+  /** #12197: named in `sync-hold-retry` (e.g. `sources retry-held --unindexed`), with or without an existing hold row. */
+  retried?: boolean;
   /**
    * A deletion marker at the origin: `deleted` (with the blob ids it held) or `legacy` (the baseline blob of a page deleted
    * before PR 4; `deletion` is the committed deleting request that proves it, and a legacy marker without one settles nothing).
@@ -204,7 +206,11 @@ function afterHold(s: SyncPathState): Matched {
   const proof = dbSame || s.attested !== null;
   const inPlace = fileSame && dbSame && s.derivedCurrent === true && s.hold === null;
   const obligation = !s.record?.parserSame || !s.page?.originMatches || (s.episodeUnsatisfied && !inPlace);
-  if (s.spelling) return { cls: 'spelling', settled: s.spelling === 'legacy', action: s.spelling === 'legacy' ? 'none' : 'refuse' };
+  const unheldRetried = s.retried === true && s.hold === null;
+  if (s.spelling) {
+    const settled = s.spelling === 'legacy' && !unheldRetried;
+    return { cls: 'spelling', settled, action: settled ? 'none' : 'refuse' };
+  }
   if (s.mode === 'committed' && s.tree === null && !live) return { cls: 'untracked', settled: true, action: 'none' };
   if (live && s.level === null) {
     if (s.mode === 'committed' && s.present) return { cls: 'kept', settled: true, action: 'none' };
@@ -233,7 +239,7 @@ function afterHold(s: SyncPathState): Matched {
     if (restored) return { cls: 'deleted_edited', settled: false, action: 'hold', side: 'deleted', state: tombstone ? 'tombstone_edited' : 'purged_differs', restored: true };
     if (sameBytes) return { cls: 'deleted_same', settled: true, action: 'none' };
     if (!syncRestored && (tombstone || deletedMarker) && !s.published) return { cls: 'deleted_edited', settled: false, action: 'hold', side: 'deleted', state: tombstone ? 'tombstone_edited' : 'purged_differs' };
-    if (!syncRestored && s.marker?.kind === 'legacy' && s.marker.deletion && !s.fullObligation && s.level !== null && s.marker.blobOids.includes(s.level)) return { cls: 'legacy_same', settled: true, action: 'none' };
+    if (!syncRestored && s.marker?.kind === 'legacy' && s.marker.deletion && !s.fullObligation && !unheldRetried && s.level !== null && s.marker.blobOids.includes(s.level)) return { cls: 'legacy_same', settled: true, action: 'none' };
   }
   if (s.mode === 'committed' && s.tree !== null && !CLEAN.has(s.dirty) && s.dirty !== 'deleted') {
     const absorbed = (s.tree !== null && !!s.record && s.record.blobOids.includes(s.tree)) || (s.diskOid !== null && !!s.record && s.record.blobOids.includes(s.diskOid));

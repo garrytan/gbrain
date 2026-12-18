@@ -30,7 +30,8 @@ function reference(s: SyncPathState): SyncClass {
   if (!s.hold) return rest;
   if (s.level !== null && (rest === 'matched' || rest === 'import')) return 'held';
   const dirtySettled = (s.tree !== null && !!s.record?.blobOids.includes(s.tree)) || (s.diskOid !== null && !!s.record?.blobOids.includes(s.diskOid)) || s.published;
-  return SETTLED.has(rest) || (rest === 'dirty' && dirtySettled) ? 'held' : rest;
+  const spellingSettled = s.spelling === 'legacy' && !(s.retried && !s.hold);
+  return SETTLED.has(rest) || (rest === 'dirty' && dirtySettled) || (rest === 'spelling' && spellingSettled) ? 'held' : rest;
 }
 
 function referenceAfterHold(s: SyncPathState): SyncClass {
@@ -53,7 +54,7 @@ function referenceAfterHold(s: SyncPathState): SyncClass {
     if (sameBytes) return 'deleted_same';
     const deletedEvidence = state === 'tombstone' || s.marker?.kind === 'deleted';
     if (deletedEvidence && !s.published) return 'deleted_edited';
-    if (s.marker?.kind === 'legacy' && s.marker.deletion && !s.fullObligation && s.marker.blobOids.includes(s.level)) return 'legacy_same';
+    if (s.marker?.kind === 'legacy' && s.marker.deletion && !s.fullObligation && !(s.retried && !s.hold) && s.marker.blobOids.includes(s.level)) return 'legacy_same';
     return dirtyCommitted ? dirtyClass() : 'import';
   }
   if (s.level === null && s.mode === 'committed' && s.present) return 'kept';
@@ -119,6 +120,10 @@ describe('rows (v3.2 §2.3)', () => {
     ['10 a baseline-equal legacy marker without a deletion settles nothing (b1)', { page: null, record: null, marker: { kind: 'legacy', blobOids: ['A'] } }, 'import', false],
     ['10 a legacy-marked path under a full obligation imports (b5)', { page: null, record: null, marker: { kind: 'legacy', blobOids: ['A'], deletion: 'req-1' }, fullObligation: true }, 'import', false],
     ['10 a legacy-marked file that changed imports', { tree: 'B', level: 'B', page: null, record: null, marker: { kind: 'legacy', blobOids: ['A'] } }, 'import', false],
+    ['10 an unheld retried legacy-marked path imports (#12197)', { page: null, record: null, marker: { kind: 'legacy', blobOids: ['A'], deletion: 'req-1' }, retried: true }, 'import', false],
+    ['10 a held retried legacy-marked path still stands as held', { page: null, record: null, marker: { kind: 'legacy', blobOids: ['A'], deletion: 'req-1' }, hold: { atLevel: true, rescreenDue: false, retried: true }, retried: true }, 'held', true],
+    ['8 an unheld retried deleted-marked path stays deleted_same (never resurrects purged page)', { page: null, record: null, marker: { kind: 'deleted', blobOids: ['A'] }, retried: true }, 'deleted_same', true],
+    ['2 an unheld retried legacy spelling twin refuses so sync holds it (#12197)', { page: null, record: null, spelling: 'legacy', retried: true }, 'spelling', false],
     ['11 dirty, absorbed', { dirty: 'modified', diskOid: 'C' }, 'dirty', true],
     ['11 dirty, not absorbed', { tree: 'B', level: 'B', dirty: 'modified', diskOid: 'C' }, 'dirty', false],
     ['11 dirty unknown is never clean', { tree: 'B', level: 'B', dirty: 'unknown', diskOid: null }, 'dirty', false],
@@ -198,7 +203,7 @@ const stateArb: fc.Arbitrary<SyncPathState> = fc.record({
     { atLevel: true, rescreenDue: true, retried: false }, { atLevel: true, rescreenDue: false, retried: true }, { atLevel: true, rescreenDue: false, retried: false, deletionSide: true }),
   marker: fc.constantFrom<SyncPathState['marker']>(null, { kind: 'deleted', blobOids: ['A'] }, { kind: 'deleted', blobOids: [] }, { kind: 'legacy', blobOids: ['A'] }, { kind: 'legacy', blobOids: ['A'], deletion: 'req-1' }),
   baseline: fc.constantFrom<string | null>(null, 'A', 'B'),
-  spelling: fc.boolean(), episodeUnsatisfied: fc.boolean(), fullObligation: fc.boolean(), keepDb: fc.boolean(), openWork: fc.boolean(),
+  spelling: fc.constantFrom<SyncPathState['spelling']>(false, true, 'legacy'), retried: fc.boolean(), episodeUnsatisfied: fc.boolean(), fullObligation: fc.boolean(), keepDb: fc.boolean(), openWork: fc.boolean(),
   removedFile: fc.constantFrom<true | undefined>(undefined, true),
 }).map(({ working, removedFile, ...raw }) => {
   // Consistency the pass guarantees: committed L = T[p] and Dp only for T paths; working L = the bytes, present ⇔ L.

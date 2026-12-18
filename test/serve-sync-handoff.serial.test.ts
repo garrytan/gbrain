@@ -50,6 +50,9 @@ import { maybeDelegateManagedSyncToServe, type ManagedDelegationDeps } from '../
 import { implyManagedNoPull } from '../src/commands/sync/managed-no-pull.ts';
 import type { ConsumerRow } from '../src/core/persistence/consumer-heartbeat.ts';
 import type { SyncOpts } from '../src/commands/sync.ts';
+import { readGitHoldRetryPaths, requestGitHoldRetry } from '../src/core/persistence/sync-holds.ts';
+import { originMarkerFingerprint } from '../src/core/persistence/sync-markers.ts';
+import { SYNC_ORIGIN_DELETED_OP } from '../src/core/persistence/sync-pass-row.ts';
 import { withEnv } from './helpers/with-env.ts';
 import { VERSION } from '../src/version.ts';
 
@@ -240,6 +243,37 @@ describe('sync_start authorization hand-off (serve half)', () => {
     const first = done.lines?.[0]?.text ?? '';
     expect(first).toStartWith('[gbrain notice]');
     expect(first).toContain('`explicitProcessing`');
+  }), 180_000);
+  test('#12197: serve-delegated managed sync honors unheld sync-hold-retry re-screens instead of silently clearing them', async () => withEnv({ GBRAIN_HOME: home }, async () => {
+    const f = await fixture(2);
+    const local = await registerLocalWriter(engine, 'cli');
+    const first = await startDelegatedSync(engine, { sourceId: f.id, noPull: true, noEmbed: true, timeoutSeconds: 120 }, randomUUID(),
+      { registration: { id: local.id, credential: local.credential, lane: 'cli' } });
+    expect(first.ok).toBe(true);
+    expect((await waitTerminal(first.jobId!)).state).toBe('done');
+
+    const [src] = await engine.executeRaw<{ incarnation: string }>('SELECT incarnation::text AS incarnation FROM sources WHERE id=$1', [f.id]);
+    const inc = src!.incarnation;
+    const blobOid = git(f.root, 'rev-parse', 'HEAD:notes/n1.md');
+    await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
+    try {
+      await engine.executeRaw("DELETE FROM pages WHERE source_id=$1 AND slug='notes/n1'", [f.id]);
+      await engine.executeRaw(
+        'INSERT INTO op_checkpoints(op,fingerprint,completed_keys,updated_at) VALUES($1,$2,jsonb_build_array($3::text::jsonb),now()) ON CONFLICT(op,fingerprint) DO UPDATE SET completed_keys=EXCLUDED.completed_keys, updated_at=now()',
+        [SYNC_ORIGIN_DELETED_OP, originMarkerFingerprint(f.id, inc, 'notes/n1.md'), JSON.stringify({ source_id: f.id, incarnation: inc, kind: 'legacy', blob_oids: [blobOid], deletion: 'req-serve-12197', at: new Date().toISOString() })]);
+    } finally {
+      await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
+    }
+
+    await requestGitHoldRetry(engine, f.id, inc, ['notes/n1.md']);
+    const second = await startDelegatedSync(engine, { sourceId: f.id, noPull: true, noEmbed: true, timeoutSeconds: 120 }, randomUUID(),
+      { registration: { id: local.id, credential: local.credential, lane: 'cli' } });
+    expect(second.ok).toBe(true);
+    const done = await waitTerminal(second.jobId!);
+    expect(done.state).toBe('done');
+    expect(done.result?.added).toBe(1);
+    expect(await engine.getPage('notes/n1', { sourceId: f.id })).not.toBeNull();
+    expect(await readGitHoldRetryPaths(engine, f.id, inc)).toEqual([]);
   }), 180_000);
 });
 
