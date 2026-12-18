@@ -1153,6 +1153,8 @@ async function preflightSchema(
       }
     }
   } catch (err) {
+    const { isForeignDatabaseError } = await import('../core/foreign-database-guard.ts');
+    if (isForeignDatabaseError(err)) throw err;
     // Non-fatal by default: if DB is unreachable, orchestrator migrations can
     // still run their filesystem-only phases. #4364: keep the (redacted)
     // reason so --list/--dry-run say UNREACHABLE and --require-db fails hard —

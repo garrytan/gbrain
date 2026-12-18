@@ -12,8 +12,8 @@ import { opError } from '../core/ops/contract.ts';
 import { sqlEngineKind } from '../core/sql-engine-kind.ts';
 import { ItemRun } from '../core/item-failure.ts';
 import { createEngine } from '../core/engine-factory.ts';
-import { loadConfig, saveConfig, toEngineConfig, gbrainPath, effectiveEnvDatabaseUrl, type GBrainConfig } from '../core/config.ts';
-import { maybeWriteLegacyMigrationReceipt } from '../core/pglite-leftovers-check.ts';
+import { loadConfig, saveConfig, toEngineConfig, gbrainPath, effectiveEnvDatabaseUrl, getDbUrlSource, type GBrainConfig } from '../core/config.ts';
+import { clearLegacyMigrationReceipt, maybeWriteLegacyMigrationReceipt } from '../core/pglite-leftovers-check.ts';
 import type { BrainEngine } from '../core/engine.ts';
 import type { EffectiveDateSource, EngineConfig, Page, PageKind } from '../core/types.ts';
 import { writeFileSync, readFileSync, existsSync, unlinkSync, statSync, mkdirSync, renameSync } from 'fs';
@@ -1061,8 +1061,10 @@ export async function runMigrateEngine(sourceEngine: BrainEngine, args: string[]
   console.log(`Connecting to target (${opts.targetEngine})...`);
   const targetEngine = await createEngine(targetConfig);
   await targetEngine.connect(targetConfig);
-  await targetEngine.initSchema();
   try {
+    if (opts.targetEngine === 'postgres') await (await import('../core/foreign-database-guard.ts')).assertNotForeignDatabase(targetEngine, { source: opts.targetUrl ? undefined : getDbUrlSource() });
+    if (opts.targetEngine === 'pglite' && targetConfig.database_path) clearLegacyMigrationReceipt(targetConfig.database_path);
+    await targetEngine.initSchema();
     await assertUnmanagedCanonicalWriter(targetEngine, 'engine migration', { migration: { side: 'target', ...migration } });
     await assertLegacyEngineMigration(targetEngine, { side: 'target', ...migration });
   } catch (error) {
@@ -1328,7 +1330,6 @@ export async function runMigrateEngine(sourceEngine: BrainEngine, args: string[]
         console.warn('WARNING: a DATABASE_URL-style env var is exported and does not match the migration target.');
         console.warn('It overrides config.json for every gbrain process — unset it (shell profile, launchd plist, systemd unit) or the brain stays on the old engine.');
       }
-      maybeWriteLegacyMigrationReceipt(sourceKind, opts.targetEngine, config.database_path ?? gbrainPath('brain.pglite'));
       clearManifest();
     }
   } finally {
@@ -1400,10 +1401,8 @@ export async function runMigrateEngine(sourceEngine: BrainEngine, args: string[]
     // which excludes soft-deleted pages, so a soft-deleted source page that
     // still owns timeline rows produced a false WARN under whole-table
     // counts. Both sides use the identical predicate.
-    let sourceTimelineCount: number | undefined;
-    try {
-      sourceTimelineCount = await countCopiedTimeline(sourceEngine);
-    } catch { /* older schema: skip the timeline parity check */ }
+    let sourceTimelineCount: number | undefined; try { sourceTimelineCount = await countCopiedTimeline(sourceEngine); } catch { /* older schema: skip */ }
+    if (cleanRun && sourceKind === 'pglite' && opts.targetEngine === 'postgres') { await sourceEngine.disconnect(); maybeWriteLegacyMigrationReceipt(sourceKind, opts.targetEngine, config.database_path ?? gbrainPath('brain.pglite')); }
     await verifyTarget(targetEngine, sourceStats.page_count, sourceTimelineCount);
   } catch (e) {
     console.warn(`  Verification could not complete: ${e instanceof Error ? e.message : String(e)}`);

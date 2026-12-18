@@ -18,8 +18,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
   assessPgliteLeftovers,
+  clearLegacyMigrationReceipt,
   hasValidGraduationTombstone,
   LEGACY_MIGRATION_RECEIPT_NAME,
+  maybeWriteLegacyMigrationReceipt,
   readLegacyMigrationReceipt,
   writeLegacyMigrationReceipt,
 } from '../src/core/pglite-leftovers-check.ts';
@@ -136,6 +138,57 @@ describe('#12630 positive-proof migration gate (filesystem unit)', () => {
     expect(hasValidGraduationTombstone(retainedMis)).toBe(false);
     expect(assessPgliteLeftovers('postgres', homeMismatch).retained ?? []).toHaveLength(0);
   });
+
+  test('receipt whose file mtime is newer than migrated_at + 5s (e.g. copy/restore without -p) fails closed', () => {
+    const { home, store } = makeStore('copied-receipt');
+    const oldDate = new Date(Date.now() - 86_400_000 * 30);
+    expect(writeLegacyMigrationReceipt(store, oldDate)).toBe(true);
+    // Simulate cp -r / tar without -p setting every file's mtime (including the receipt) to now.
+    const nowDate = new Date();
+    utimesSync(join(store, 'PG_VERSION'), nowDate, nowDate);
+    utimesSync(join(store, LEGACY_MIGRATION_RECEIPT_NAME), nowDate, nowDate);
+
+    const res = assessPgliteLeftovers('postgres', home);
+    expect(res.status).toBe('warn');
+    expect(res.migration_proven).toBe(false);
+    expect(res.message).not.toContain('rm -rf');
+  });
+
+  test('valid legacy receipt fails closed when bounded size walk is incomplete', () => {
+    const { home, store } = makeStore('incomplete-walk');
+    writeFileSync(join(store, 'extra-a'), 'a');
+    writeFileSync(join(store, 'extra-b'), 'b');
+    expect(writeLegacyMigrationReceipt(store)).toBe(true);
+
+    const res = assessPgliteLeftovers('postgres', home, 1);
+    expect(res.status).toBe('warn');
+    expect(res.leftovers[0]?.size_incomplete).toBe(true);
+    expect(res.migration_proven).toBe(false);
+    expect(res.message).not.toContain('rm -rf');
+  });
+
+  test('maybeWriteLegacyMigrationReceipt writes only for pglite->postgres, and clearLegacyMigrationReceipt removes regular receipts only', () => {
+    const { store: s1 } = makeStore('matrix-pglite-pg');
+    maybeWriteLegacyMigrationReceipt('pglite', 'postgres', s1);
+    expect(readLegacyMigrationReceipt(s1)).not.toBeNull();
+    expect(clearLegacyMigrationReceipt(s1)).toBe(true);
+    expect(readLegacyMigrationReceipt(s1)).toBeNull();
+
+    const { store: s2 } = makeStore('matrix-pg-pglite');
+    maybeWriteLegacyMigrationReceipt('postgres', 'pglite', s2);
+    expect(readLegacyMigrationReceipt(s2)).toBeNull();
+
+    const { store: s3 } = makeStore('matrix-pglite-pglite');
+    maybeWriteLegacyMigrationReceipt('pglite', 'pglite', s3);
+    expect(readLegacyMigrationReceipt(s3)).toBeNull();
+
+    // Symlink receipt must not be unlinked by clearLegacyMigrationReceipt.
+    const { store: s4 } = makeStore('matrix-symlink');
+    const outside = join(root, 'outside-clear-target.json');
+    writeFileSync(outside, '{}');
+    symlinkSync(outside, join(s4, LEGACY_MIGRATION_RECEIPT_NAME));
+    expect(clearLegacyMigrationReceipt(s4)).toBe(false);
+  });
 });
 
 if (process.env.DATABASE_URL) {
@@ -214,6 +267,29 @@ if (process.env.DATABASE_URL) {
       const statsRun = runCli(home, ['stats', '--json']);
       expect(statsRun.code).toBe(0);
       expect(JSON.parse(statsRun.stdout).page_count).toBe(1);
+    }, 120_000);
+
+    test('doctor ignores graduation-manifest.json retainedPath when manifest state is rolled_back', async () => {
+      const home = join(work, 'home-rolled-back');
+      mkdirSync(join(home, '.gbrain'), { recursive: true });
+      const pgUrl = await createScratchDb();
+      const retained = join(home, '.gbrain', 'brain.pglite.graduated-run99');
+      mkdirSync(retained, { recursive: true });
+      writeFileSync(join(retained, 'PG_VERSION'), '16');
+      writeFileSync(join(home, '.gbrain', 'config.json'), JSON.stringify({ engine: 'postgres', database_url: pgUrl }));
+      writeFileSync(join(home, '.gbrain', 'graduation-manifest.json'), JSON.stringify({
+        state: 'rolled_back',
+        runId: 'run99',
+        sourcePath: join(home, '.gbrain', 'brain.pglite'),
+        retainedPath: retained,
+      }));
+
+      const docRun = runCli(home, ['doctor', '--only', 'pglite_leftovers', '--json']);
+      const report = JSON.parse(docRun.stdout) as { checks: Array<{ name: string; status: string; message: string; fix?: unknown; fix_unavailable_reason?: string; details?: Record<string, unknown> }> };
+      const check = report.checks.find((c) => c.name === 'pglite_leftovers')!;
+      expect(check.status).toBe('ok');
+      expect(check.fix).toBeUndefined();
+      expect(check.message).not.toContain('rm -rf');
     }, 120_000);
 
     test('gbrain init --url over a PGLite brain with pages emits NO rm -rf and sets operator_judgement', async () => {

@@ -220,6 +220,7 @@ async function runInitBranches(args: string[]) {
 
   // Supabase/Postgres mode
   let databaseUrl: string;
+  let urlSource: import('../core/config.ts').DbUrlSource | undefined;
   if (manualUrl) {
     databaseUrl = manualUrl;
   } else if (isNonInteractive) {
@@ -230,6 +231,7 @@ async function runInitBranches(args: string[]) {
     const envUrl = effectiveEnvDatabaseUrl();
     if (envUrl) {
       databaseUrl = envUrl;
+      urlSource = process.env.GBRAIN_DATABASE_URL ? 'env:GBRAIN_DATABASE_URL' : 'env:DATABASE_URL';
     } else if (preservedPostgresUrl) {
       databaseUrl = preservedPostgresUrl;
     } else if (keptPostgresUrl) {
@@ -244,7 +246,7 @@ async function runInitBranches(args: string[]) {
     databaseUrl = await supabaseWizard();
   }
 
-  return initPostgres({ databaseUrl, jsonOutput, apiKey, aiOpts, schemaPack, skipEmbedCheck, content });
+  return initPostgres({ databaseUrl, urlSource, jsonOutput, apiKey, aiOpts, schemaPack, skipEmbedCheck, content });
 }
 
 const INIT_BOOLEAN_FLAGS = new Set([
@@ -880,7 +882,7 @@ async function initMigrateOnly(opts: { jsonOutput: boolean }) {
     }
   } catch (e) {
     // Preserve the CLI's shared retryable busy envelope for migration callers.
-    if (e instanceof PgliteBusyError || (e as { code?: unknown }).code === 'client_behind') throw e;
+    if (e instanceof PgliteBusyError || (e as { code?: unknown }).code === 'client_behind' || (e as { reason?: unknown }).reason === 'foreign_database') throw e;
     const isNoConfig = e instanceof MigrateOnlyError && e.message.startsWith('No brain configured');
     const msg = e instanceof Error ? e.message : String(e);
     if (opts.jsonOutput) process.exit(initJsonError({ status: 'error', reason: isNoConfig ? 'no_config' : 'migrate_failed', message: msg },
@@ -1364,6 +1366,7 @@ async function initPostgres(opts: Parameters<typeof initPostgresCore>[0]) {
 
 export async function initPostgresCore(opts: {
   databaseUrl: string;
+  urlSource?: import('../core/config.ts').DbUrlSource;
   jsonOutput: boolean;
   apiKey: string | null;
   aiOpts?: ResolvedAIOptions;
@@ -1443,6 +1446,7 @@ export async function initPostgresCore(opts: {
       throw e;
     }
 
+    await (await import('../core/foreign-database-guard.ts')).assertNotForeignDatabase(engine, { source: opts.urlSource });
     const freshContentDatabase = await isNewContentDatabase(engine);
     await assertInitEmbeddingIdentity(engine, resolvedModel);
     const kept = await keptEmbeddingIdentity(engine, opts.aiOpts, freshContentDatabase);

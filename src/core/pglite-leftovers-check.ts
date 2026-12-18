@@ -25,7 +25,7 @@
  * `DATABASE_URL`). Skips whenever `migrate-manifest.json` exists or a
  * graduation run is in flight (#3194).
  */
-import { existsSync, lstatSync, opendirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, opendirSync, readFileSync, realpathSync, renameSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 
 export interface PgliteLeftoverDir {
@@ -269,11 +269,25 @@ function walkSize(root: string, budget: { entries: number }): SizeWalkResult {
   return { bytes, incomplete, maxNonReceiptFileMtimeMs };
 }
 
+/** Best-effort removal of a stale legacy migration receipt when a PGLite store is reopened or targeted. */
+export function clearLegacyMigrationReceipt(storeDir: string): boolean {
+  try {
+    const receiptPath = join(storeDir, LEGACY_MIGRATION_RECEIPT_NAME);
+    const st = lstatSync(receiptPath);
+    if (st.isSymbolicLink() || !st.isFile()) return false;
+    unlinkSync(receiptPath);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function isLegacyReceiptFresh(storeDir: string, walk: SizeWalkResult): boolean {
   const found = readLegacyMigrationReceipt(storeDir);
   if (!found || walk.incomplete) return false;
   const migratedMs = Date.parse(found.receipt.migrated_at);
-  const cutoffMs = Math.max(migratedMs, found.mtimeMs) + LEGACY_RECEIPT_MTIME_TOLERANCE_MS;
+  const cutoffMs = migratedMs + LEGACY_RECEIPT_MTIME_TOLERANCE_MS;
+  if (found.mtimeMs > cutoffMs) return false;
   return walk.maxNonReceiptFileMtimeMs === null || walk.maxNonReceiptFileMtimeMs <= cutoffMs;
 }
 

@@ -982,8 +982,9 @@ export async function runPostUpgrade(args: string[] = []): Promise<void> {
   // without replaying DDL a second time when apply-migrations already brought
   // the schema to head.
   try {
-    const { loadConfig: lcSchema, toEngineConfig: toCfgSchema, isThinClient: isThinSchema } = await import('../core/config.ts');
+    const { loadConfig: lcSchema, toEngineConfig: toCfgSchema, isThinClient: isThinSchema, getDbUrlSource } = await import('../core/config.ts');
     const { createEngine } = await import('../core/engine-factory.ts');
+    const { assertNotForeignDatabase } = await import('../core/foreign-database-guard.ts');
     const cfgSchema = lcSchema();
     if (cfgSchema && isThinSchema(cfgSchema)) {
       report.schema = 'skipped_thin_client';
@@ -991,6 +992,7 @@ export async function runPostUpgrade(args: string[] = []): Promise<void> {
       const engine = await createEngine(toCfgSchema(cfgSchema));
       try {
         await engine.connect(toCfgSchema(cfgSchema));
+        await assertNotForeignDatabase(engine, { source: getDbUrlSource() });
         await engine.initSchema({ ifNeeded: true });
         console.log('  Schema up to date.');
         report.schema = 'up_to_date';

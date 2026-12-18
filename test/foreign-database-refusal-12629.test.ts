@@ -229,8 +229,136 @@ if (process.env.DATABASE_URL) {
       // 4. gbrain apply-migrations --yes --json
       const migRes = runCli(home, ['apply-migrations', '--yes', '--non-interactive', '--no-autopilot-install', '--json'], { DATABASE_URL: appUrl });
       expect(migRes.code).not.toBe(0);
+      const migEnv = JSON.parse(migRes.stdout) as { code: string; reason: string };
+      expect(migEnv.code).toBe('config_error');
+      expect(migEnv.reason).toBe(FOREIGN_DATABASE_REASON);
       expect(await publicTableCount(appUrl)).toBe(2);
     }, 120_000);
+
+    test('config-less foreign DB refuses apply-migrations --yes, init --migrate-only, init --non-interactive, search (read-only), and serve without mutating schema or config.json', async () => {
+      const home = join(work, 'home-configless');
+      mkdirSync(home, { recursive: true });
+      expect(runCli(home, ['init', '--pglite', '--no-embedding', '--non-interactive']).code).toBe(0);
+      const configPath = join(home, '.gbrain', 'config.json');
+      const configBefore = await Bun.file(configPath).text();
+
+      const { url: appUrl } = await createScratchDb(true);
+      const appSql = postgres(appUrl, { max: 1, prepare: false });
+      try {
+        await appSql.unsafe('CREATE TABLE orders (id serial PRIMARY KEY, total int)');
+        await appSql.unsafe('CREATE TABLE customers (id serial PRIMARY KEY, email text)');
+      } finally {
+        await appSql.end();
+      }
+
+      // 1. apply-migrations --yes --json (no config table in foreign DB)
+      const migRes = runCli(home, ['apply-migrations', '--yes', '--non-interactive', '--no-autopilot-install', '--json'], { DATABASE_URL: appUrl });
+      expect(migRes.code).not.toBe(0);
+      const migEnv = JSON.parse(migRes.stdout) as { code: string; reason: string };
+      expect(migEnv.code).toBe('config_error');
+      expect(migEnv.reason).toBe(FOREIGN_DATABASE_REASON);
+      expect(await publicTableCount(appUrl)).toBe(2);
+
+      // 2. init --migrate-only --json
+      const initMigRes = runCli(home, ['init', '--migrate-only', '--json'], { DATABASE_URL: appUrl });
+      expect(initMigRes.code).not.toBe(0);
+      const initMigEnv = JSON.parse(initMigRes.stdout) as { code: string; reason: string };
+      expect(initMigEnv.code).toBe('config_error');
+      expect(initMigEnv.reason).toBe(FOREIGN_DATABASE_REASON);
+      expect(await publicTableCount(appUrl)).toBe(2);
+
+      // 3. init --non-interactive --no-embedding --json (without --url)
+      const initNiRes = runCli(home, ['init', '--non-interactive', '--no-embedding', '--json'], { DATABASE_URL: appUrl });
+      expect(initNiRes.code).not.toBe(0);
+      const initNiEnv = JSON.parse(initNiRes.stdout) as { code: string; reason: string };
+      expect(initNiEnv.code).toBe('config_error');
+      expect(initNiEnv.reason).toBe(FOREIGN_DATABASE_REASON);
+      expect(await publicTableCount(appUrl)).toBe(2);
+      expect(await Bun.file(configPath).text()).toBe(configBefore);
+
+      // 4. read-only search --json refuses bare DATABASE_URL on foreign DB
+      const searchRes = runCli(home, ['search', 'orders', '--json'], { DATABASE_URL: appUrl });
+      expect(searchRes.code).not.toBe(0);
+      const searchEnv = JSON.parse(searchRes.stdout) as { code: string; reason: string };
+      expect(searchEnv.code).toBe('config_error');
+      expect(searchEnv.reason).toBe(FOREIGN_DATABASE_REASON);
+      expect(await publicTableCount(appUrl)).toBe(2);
+
+      // 5. gbrain serve refuses foreign DB instead of entering Postgres degraded mode
+      const serveRes = runCli(home, ['serve', '--json'], { DATABASE_URL: appUrl });
+      expect(serveRes.code).not.toBe(0);
+      expect(serveRes.stdout + serveRes.stderr).toContain('non-gbrain tables');
+      expect(await publicTableCount(appUrl)).toBe(2);
+    }, 150_000);
+
+    test('db-repair --yes refuses pgvector_missing on a vector-less foreign DB with a pages table under bare DATABASE_URL', async () => {
+      const home = join(work, 'home-pages-novec');
+      mkdirSync(home, { recursive: true });
+      expect(runCli(home, ['init', '--pglite', '--no-embedding', '--non-interactive']).code).toBe(0);
+
+      const { url: appUrl } = await createScratchDb(false);
+      const appSql = postgres(appUrl, { max: 1, prepare: false });
+      try {
+        await appSql.unsafe('CREATE TABLE pages (id serial PRIMARY KEY, slug text)');
+      } finally {
+        await appSql.end();
+      }
+
+      const repairRes = runCli(home, ['db-repair', '--yes', '--json'], { DATABASE_URL: appUrl });
+      expect(repairRes.code).not.toBe(0);
+      const repairJson = JSON.parse(repairRes.stdout) as { fixed: boolean; applied: string[]; tier: string; message: string };
+      expect(repairJson.fixed).toBe(false);
+      expect(repairJson.applied).toEqual([]);
+      expect(repairJson.tier).toBe('manual');
+      expect(repairJson.message).toContain('non-gbrain tables');
+
+      const verifySql = postgres(appUrl, { max: 1, prepare: false });
+      try {
+        const ext = await verifySql`SELECT extname FROM pg_extension WHERE extname = 'vector'`;
+        expect(ext.length).toBe(0);
+      } finally {
+        await verifySql.end();
+      }
+      expect(await publicTableCount(appUrl)).toBe(1);
+    }, 120_000);
+
+    test('init --prefer-postgres refuses bare DATABASE_URL on pages-only foreign DB and non-public search_path foreign DB', async () => {
+      // (a) Foreign CMS DB with public.pages only (no config/content_chunks)
+      const homePages = join(work, 'home-prefer-pages');
+      mkdirSync(homePages, { recursive: true });
+      const { url: pagesUrl } = await createScratchDb(true);
+      const pagesSql = postgres(pagesUrl, { max: 1, prepare: false });
+      try {
+        await pagesSql.unsafe('CREATE TABLE pages (id serial PRIMARY KEY, body text)');
+      } finally {
+        await pagesSql.end();
+      }
+      const prefPages = runCli(homePages, ['init', '--prefer-postgres', '--no-embedding', '--non-interactive', '--json'], { DATABASE_URL: pagesUrl });
+      expect(await publicTableCount(pagesUrl)).toBe(1);
+      expect(prefPages.stderr).toContain('refusing to adopt');
+
+      // (b) Foreign DB with empty public schema and non-public search_path schema holding foreign tables
+      const homeNonPub = join(work, 'home-prefer-nonpub');
+      mkdirSync(homeNonPub, { recursive: true });
+      const { name: nonPubDb, url: nonPubUrl } = await createScratchDb(true);
+      const nonPubSql = postgres(nonPubUrl, { max: 1, prepare: false });
+      try {
+        await nonPubSql.unsafe('CREATE SCHEMA app_schema');
+        await nonPubSql.unsafe('CREATE TABLE app_schema.invoices (id serial PRIMARY KEY)');
+        await nonPubSql.unsafe(`ALTER DATABASE ${nonPubDb} SET search_path TO app_schema`);
+      } finally {
+        await nonPubSql.end();
+      }
+      const prefNonPub = runCli(homeNonPub, ['init', '--prefer-postgres', '--no-embedding', '--non-interactive', '--json'], { DATABASE_URL: nonPubUrl });
+      const checkNonPub = postgres(nonPubUrl, { max: 1, prepare: false });
+      try {
+        const [{ n }] = await checkNonPub`SELECT count(*)::int AS n FROM pg_catalog.pg_tables WHERE schemaname = 'app_schema'`;
+        expect(Number(n)).toBe(1);
+      } finally {
+        await checkNonPub.end();
+      }
+      expect(prefNonPub.stderr).toContain('refusing to adopt');
+    }, 150_000);
 
     test('empty DB with extensions (including extension-owned tables with pg_depend.deptype = e) and existing gbrain DB continue working under bare DATABASE_URL', async () => {
       const home = join(work, 'home-empty-ext');
