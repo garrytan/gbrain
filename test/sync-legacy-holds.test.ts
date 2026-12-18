@@ -141,21 +141,25 @@ test('slug conflicts and over-size files are held, and a slug conflict re-screen
   const { id, root } = await source({ 'notes/a.md': good('Alpha') });
   await sync(id, root);
   write(root, { 'notes/spoof.md': '---\ntitle: Spoof\nslug: notes/a\n---\nBody.\n', 'notes/huge.md': `---\ntitle: Huge\n---\n${'x'.repeat(PAGE_MAX_BYTES + 100_000)}\n` });
-  const result = await sync(id, root);
-  expect(result.status).toBe('synced');
-  expect(await lastCommit(id)).toBe(git(root, 'rev-parse', 'HEAD'));
-  const byPath = Object.fromEntries((await holds(id)).map(h => [h.path, h]));
-  expect(byPath['notes/spoof.md']).toMatchObject({ code: 'frontmatter_slug_conflict', meta: { key: 'slug' } });
-  expect(byPath['notes/spoof.md'].message).not.toContain('notes/a"');
-  expect(byPath['notes/huge.md']).toMatchObject({ code: 'file_too_large', upstream_version: null });
-  expect(result.held!.find(h => h.path === 'notes/huge.md')!.fix.why).toContain('size limit is fixed');
+  // A 24 MiB pages.max_bytes puts the file over the page ceiling; under the default ceiling it streams in (segmented storage).
+  await engine.setConfig('pages.max_bytes', String(PAGE_MAX_BYTES));
+  try {
+    const result = await sync(id, root);
+    expect(result.status).toBe('synced');
+    expect(await lastCommit(id)).toBe(git(root, 'rev-parse', 'HEAD'));
+    const byPath = Object.fromEntries((await holds(id)).map(h => [h.path, h]));
+    expect(byPath['notes/spoof.md']).toMatchObject({ code: 'frontmatter_slug_conflict', meta: { key: 'slug' } });
+    expect(byPath['notes/spoof.md'].message).not.toContain('notes/a"');
+    expect(byPath['notes/huge.md']).toMatchObject({ code: 'file_too_large', upstream_version: null });
+    expect(result.held!.find(h => h.path === 'notes/huge.md')!.fix.why).toContain('size limit is fixed');
 
-  const before = byPath['notes/spoof.md'].observed_at;
-  const again = await sync(id, root);
-  expect(again.status).toBe('up_to_date');
-  const after = Object.fromEntries((await holds(id)).map(h => [h.path, h]));
-  expect(after['notes/spoof.md'].observed_at > before).toBe(true);
-  expect(after['notes/spoof.md'].held_at).toBe(byPath['notes/spoof.md'].held_at);
+    const before = byPath['notes/spoof.md'].observed_at;
+    const again = await sync(id, root);
+    expect(again.status).toBe('up_to_date');
+    const after = Object.fromEntries((await holds(id)).map(h => [h.path, h]));
+    expect(after['notes/spoof.md'].observed_at > before).toBe(true);
+    expect(after['notes/spoof.md'].held_at).toBe(byPath['notes/spoof.md'].held_at);
+  } finally { await engine.unsetConfig('pages.max_bytes'); }
 }), 120_000);
 
 test('a rename onto a broken file keeps the old page through a full sync and moves it with its id once fixed', () => eachEngine(async () => {

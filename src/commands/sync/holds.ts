@@ -24,6 +24,7 @@ import { classifyImportHold, parseMarkdown } from '../../core/markdown.ts';
 import { noncanonicalPrivateHold } from '../../core/persistence/visibility-request.ts';
 import { noncanonicalReadersHold } from '../../core/persistence/readers-request.ts';
 import { readSourceFileSync } from '../../core/minions/source-filesystem.ts';
+import { readPageBodyPolicy, type PageBodyPolicy } from '../../core/page-body/limits.ts';
 import { maintenanceBeliefTransaction } from '../../core/belief/writers.ts';
 import type { SyncRename } from '../../core/persistence/sync-discovery.ts';
 import {
@@ -95,6 +96,13 @@ function readImportContent(filePath: string): { content: string; upstreamVersion
   return { content, upstreamVersion: createHash('sha256').update(content).digest('hex') };
 }
 
+/** The test `importFromFile` applies before it streams a file instead of refusing it as too large. */
+function streamsIn(filePath: string, relPath: string, policy: PageBodyPolicy | undefined): boolean {
+  if (!policy?.segmented || isCodeFilePath(relPath)) return false;
+  const size = lstatSync(filePath).size;
+  return size > importSizeLimit(relPath) && size <= policy.maxBytes;
+}
+
 function currentVersion(filePath: string): string | null | undefined {
   try { return readImportContent(filePath)?.upstreamVersion ?? null; } catch { return undefined; }
 }
@@ -159,11 +167,14 @@ export function planHoldRescreen(holds: LegacyHolds, input: { root: string; gitR
  * The legacy import's content screen, read-only: the size, frontmatter and
  * slug checks `importFromFile` applies, for a rename destination before any
  * page moves and for dry runs. Code files and malformed names screen by size only.
+ * A Markdown file `importFromFile` streams under `bodyPolicy` (over the string
+ * ceiling, at most `pages.max_bytes`) is screened by that import, as managed sync leaves it to its preparation.
  */
-export function screenLegacyFile(filePath: string, relPath: string, activePack?: SyncActivePack): HoldScreen {
+export function screenLegacyFile(filePath: string, relPath: string, activePack?: SyncActivePack, bodyPolicy?: PageBodyPolicy): HoldScreen {
   let read: ReturnType<typeof readImportContent>;
   try {
     if (lstatSync(filePath).isSymbolicLink()) return { refusal: null, upstreamVersion: null };
+    if (streamsIn(filePath, relPath, bodyPolicy)) return { refusal: null, upstreamVersion: null };
     read = readImportContent(filePath);
   } catch {
     return { refusal: null, upstreamVersion: null };
@@ -284,10 +295,11 @@ export async function wouldHoldFields(engine: BrainEngine, holds: LegacyHolds | 
   if (!holds?.active) return { dry_run: true };
   const now = new Date().toISOString();
   const refused: Array<{ path: string; screen: HoldScreen & { refusal: ContentRefusal } }> = [];
+  const bodyPolicy = await readPageBodyPolicy(engine);
   for (const path of new Set(paths)) {
     const filePath = fileUnderRoot(root, path);
     if (!filePath) continue;
-    const screen = screenLegacyFile(filePath, path, activePack);
+    const screen = screenLegacyFile(filePath, path, activePack, bodyPolicy);
     if (screen.refusal) refused.push({ path, screen: screen as HoldScreen & { refusal: ContentRefusal } });
   }
   const pages = refused.length ? await engine.executeRaw<{ id: number | string; slug: string; source_path: string }>(
@@ -404,10 +416,10 @@ async function currentPage(engine: BrainEngine, sourceId: string, where: { id: n
  * as `rename_held` instead of overwriting those changes.
  */
 export async function holdRenameDestination(engine: BrainEngine, holds: LegacyHolds | null,
-  input: { from: string; to: string; filePath: string; oldSlug: string | undefined; activePack?: SyncActivePack }): Promise<boolean> {
+  input: { from: string; to: string; filePath: string; oldSlug: string | undefined; activePack?: SyncActivePack; bodyPolicy?: PageBodyPolicy }): Promise<boolean> {
   if (!holds?.active || !existsSync(input.filePath)) return false;
   const pending = pendingRename(holds, input.from, input.to);
-  const screen = screenLegacyFile(input.filePath, input.to, input.activePack);
+  const screen = screenLegacyFile(input.filePath, input.to, input.activePack, input.bodyPolicy);
   if (screen.refusal) {
     const page = pending || input.oldSlug === undefined ? undefined : await currentPage(engine, holds.sourceId, { slug: input.oldSlug });
     const renameFrom = pending ?? (page ? { sourcePath: input.from, slug: page.slug, pageId: page.id, revision: page.revision } : undefined);
@@ -434,11 +446,12 @@ async function holdChangedRename(engine: BrainEngine, holds: LegacyHolds, to: st
  */
 export async function moveHeldRenames(engine: BrainEngine, holds: LegacyHolds | null, root: string): Promise<void> {
   if (!holds?.active) return;
+  const bodyPolicy = await readPageBodyPolicy(engine);
   for (const record of holds.existing.values()) {
     const origin = record.meta.rename_from;
     const filePath = fileUnderRoot(root, record.path);
     if (!origin || !filePath) continue;
-    const screen = screenLegacyFile(filePath, record.path);
+    const screen = screenLegacyFile(filePath, record.path, undefined, bodyPolicy);
     if (screen.refusal) continue;
     const current = await currentPage(engine, holds.sourceId, { id: origin.pageId });
     if (!current) continue;
