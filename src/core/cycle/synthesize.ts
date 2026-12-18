@@ -74,6 +74,7 @@ import type { MinionJobInput, SubagentHandlerData } from '../minions/types.ts';
 import { resolveMaxOutputTokens } from '../minions/handlers/subagent.ts';
 import { BudgetMeter, buildBatchSubmitEstimate, loadAllowUnpriced, loadPricingOverrides, parseBudgetUsd } from './budget-meter.ts';
 import { runSubagentsInline, runDrainRenewalTick, percentile, INLINE_LOCK_MS } from './inline-drain.ts';
+import { estimateTokens } from '../search/token-budget.ts';
 import { buildManifestContext, buildLinkManifest, type ManifestContext } from './link-manifest.ts';
 import { resolveCycleDate, utcDate } from './cycle-date.ts';
 import { throwIfAborted } from '../abort-check.ts';
@@ -901,7 +902,7 @@ async function runPhaseSynthesizeInner(
       const callsPerChild = config.mode === 'agentic' ? config.maxTurns : 1;
       const spend = synthMeter.check(buildBatchSubmitEstimate(
         subagentModel,
-        prompts.map(p => ({ estimatedInputTokens: Math.ceil(p.length / 4), maxOutputTokens: childMaxOutputTokens, calls: callsPerChild })),
+        prompts.map(p => ({ estimatedInputTokens: estimateTokens(p), maxOutputTokens: childMaxOutputTokens, calls: callsPerChild })),
         `synthesize:${basename(t.filePath)}`,
       ));
       if (!spend.allowed) {
