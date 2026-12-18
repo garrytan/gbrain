@@ -10,6 +10,15 @@ credits are retained; no result has been reassigned to another provider. Origina
 identifiers and attribution are available in the pre-removal Git revision
 `6040075c6cb95be5881cc2e1b76ef7d71f4e5d29` (retained on 2026-09-23).
 
+## [0.60.862.0] - 2026-12-18
+
+**Mounted brains now keep local conversation archiving off by default, unsafe home or config-directory mounts fail closed with non-destructive recovery, and scheduled host upkeep pins `--brain host`.**
+
+### Fixed
+- **Default conversation archiving and audience stamping on mounted brains** — `resolveArchiveEnabled` now keeps local harness conversation archiving off by default on mounted brains even when `brain.audience` is set to `personal`, while still honoring an explicit per-brain `transcripts.archive.enabled` override and running audience reconciliation during maintenance. Fresh `gbrain init` no longer auto-stamps `brain.audience=personal` for company-brain schema packs or mounted targets.
+- **Mount-path boundary protection and safe recovery** — `gbrain mounts add` and `gbrain mounts enable` refuse paths pointing at `$HOME`, `~/.gbrain`, the filesystem root, or an ancestor of either. Pre-existing unsafe `mounts.json` entries and home-level `.gbrain-mount` dotfiles fail closed during ambient directory routing without moving or deleting any files or databases, while `gbrain mounts list`, `gbrain mounts remove`, and the new P0 `mount_path_boundary` doctor check remain available for recovery.
+- **Scheduled host upkeep routing** — `gbrain maintain --schedule` now writes `--brain host` into generated cron, launchd, systemd, and Windows task invocations so background host maintenance stays pinned to the personal host brain.
+
 ## [0.60.861.0] - 2026-12-18
 
 **Add opaque `voice_ref` linkage for engineering episodes and archived transcripts without a schema migration.**
