@@ -87,7 +87,7 @@ graph TD
 
 Today the store is one dense graph: every pair of domains imports in both directions. The
 allowlist (`rust/scripts/store-boundaries/allowlist.tsv`) records **683 module pairs** with
-**8,994 resolved import sites**. Counts of module pairs per domain pair (row imports column; **bold**
+**9,000 resolved import sites**. Counts of module pairs per domain pair (row imports column; **bold**
 means against the target order). Resolution now counts use-site references and glob bindings, so
 import-site totals differ from the old lexical count without a runtime dependency change:
 
@@ -104,7 +104,7 @@ import-site totals differ from the old lexical count without a runtime dependenc
 
 | Kind | Module pairs | Import sites | Lands in |
 |---|---:|---:|---|
-| Allowed direction | 385 | 6,567 | A crate dependency (`dep`), or a dev-dependency when only tests use it (`dev-dep`). |
+| Allowed direction | 385 | 6,573 | A crate dependency (`dep`), or a dev-dependency when only tests use it (`dev-dep`). |
 | Against the order, the importer is in `core` | 50 | 325 | The facade (wiring): `Store::open` and the hook lists are built where every domain is visible. |
 | Against the order, only types or constants imported | 18 | 103 | `core`: the type moves down so both sides can see it. |
 | Against the order, only pure Postgres-semantics helpers (and types) imported | 26 | 105 | `core`: the helper moves down (`cli_reads::pg_text`, `pg_jsonb`, `pg_case`, `timeline_queries::timestamptz_text`, `jsonb_field_text`, `dream::int4`, `jsonb_check`, `facts::like`). |
@@ -835,7 +835,7 @@ in" says where the import goes after the split: `dep A → B` is a crate depende
 | `facts` | `generations` | 67 | `generations::ActivationInput`, `generations::DerivationInputsArgs`, `generations::GenerationKey`, `generations::GenerationView`, +11 | dep facts → pages |
 | `facts` | `page_body` | 32 | `page_body::body_storage_columns`, `page_body::derivation_sweep::note_scope_entry`, `page_body::live_facts_slot_rows`, `page_body::purge_probe::count_page_texts`, +13 | dep facts → pages |
 | `facts` | `page_ops` | 2 | `page_ops::PurgeOptions::default`, `page_ops::write_changed` | dep facts → pages |
-| `facts` | `pages` | 489 | `pages::PageInput`, `pages::PageInput::default`, `pages::PageRecord`, `pages::PageText::null`, +9 | dep facts → pages |
+| `facts` | `pages` | 493 | `pages::PageInput`, `pages::PageInput::default`, `pages::PageRecord`, `pages::PageText::null`, +9 | dep facts → pages |
 | `facts` | `raw_files` | 5 | `raw_files::FileRecord`, `raw_files::probe_files`, `raw_files::purge::count_detached_named`, `raw_files::raw_records_of` | dep facts → pages |
 | `facts` | `sources` | 106 | `sources::SourceInput`, `sources::SourceRecord`, `sources::all_sources`, `sources::read_source`, +2 | dep facts → pages |
 | `handover_reads` | `pages` | 10 | `pages::PageRecord`, `pages::all_pages` | dep facts → pages |
@@ -868,12 +868,12 @@ in" says where the import goes after the split: `dep A → B` is a crate depende
 | `concept_rebuild` | `guest_promotions` | 1 | `guest_promotions::page_promoted` | dep facts → access |
 | `concept_rebuild` | `secret_store` | 1 | `secret_store::page_holds_last_original` | dep facts → access |
 | `concept_rebuild` | `trust` | 2 | `trust::label_guards::read`, `trust::write_gate::source_hold_slugs` | dep facts → access |
-| `dream_reads` | `access_rules` | 5 | `access_rules::AccessRuleRecord`, `access_rules::PendingCoverageRecord` | dev-dep facts → access |
+| `dream_reads` | `access_rules` | 5 | `access_rules::AccessRuleRecord`, `access_rules::PendingCoverageRecord`, `access_rules::pending_covers` | dep facts → access |
 | `facts` | `access_flag` | 3 | `access_flag::RESTRICTIONS_PRESENT_KEY` | dep facts → access |
-| `facts` | `access_policy` | 15 | `access_policy::AccessRuleChanges`, `access_policy::AccessRuleInsert`, `access_policy::kept_rule_ids`, `access_policy::kept_rules`, +1 | dep facts → access |
+| `facts` | `access_policy` | 16 | `access_policy::AccessRuleChanges`, `access_policy::AccessRuleInsert`, `access_policy::kept_rule_ids`, `access_policy::kept_rules`, +1 | dep facts → access |
 | `facts` | `access_rules` | 66 | `access_rules::AccessRuleRecord`, `access_rules::PendingCoverageRecord`, `access_rules::folder_rules`, `access_rules::has_exact_prefix`, +4 | dep facts → access |
 | `facts` | `guest_sources` | 4 | `guest_sources::GuardOp::Insert`, `guest_sources::GuardOp::Update`, `guest_sources::GuardTable::Facts`, `guest_sources::guard_row` | dep facts → access |
-| `facts` | `owner_only` | 91 | `owner_only::OwnerOnlyForm`, `owner_only::OwnerOnlySources` | dep facts → access |
+| `facts` | `owner_only` | 92 | `owner_only::OwnerOnlyForm`, `owner_only::OwnerOnlySources` | dep facts → access |
 | `facts` | `owner_only_marks` | 2 | `owner_only_marks::mark_row_before_delete` | dep facts → access |
 | `facts` | `secret_store` | 2 | `secret_store::page_occurrence_ids`, `secret_store::purge` | dep facts → access |
 | `facts` | `trust` | 284 | `trust::OriginStamp`, `trust::StampRow`, `trust::TrustPolicy`, `trust::TrustTable`, +34 | dep facts → access |

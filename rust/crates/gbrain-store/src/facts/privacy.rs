@@ -6029,4 +6029,178 @@ mod tests {
             .unwrap();
         assert_eq!(p30_trusted.len(), 1);
     }
+
+    #[test]
+    fn fact_origin_allowed_on_target_excludes_retired_rules_from_reader_subset_fallback() {
+        run_retired_folder_rule_target_checks();
+    }
+
+    #[inline(never)]
+    fn run_retired_folder_rule_target_checks() {
+        let store = store();
+        store.put_access_policy_state("default").unwrap();
+        store
+            .apply_access_rule_changes(
+                "default",
+                &serde_json::from_value(json!({
+                    "remove": [],
+                    "insert": [
+                        {
+                            "rule_id": "live-rule",
+                            "prefix": "live/",
+                            "readable_by": ["member:alice-example"],
+                            "covers_derived": true,
+                        },
+                        {
+                            "rule_id": "old-rule",
+                            "prefix": "old/",
+                            "readable_by": ["member:alice-example"],
+                            "covers_derived": true,
+                        },
+                    ],
+                    "pending": [],
+                    "revision": 1,
+                    "actor": "test",
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+        let put_page = |slug: &str| {
+            let input: PageInput = serde_json::from_value(json!({
+                "type": "note",
+                "title": slug,
+                "compiled_truth": "body",
+                "timeline": "",
+                "frontmatter": {},
+            }))
+            .unwrap();
+            store
+                .put_page(
+                    slug,
+                    &input,
+                    &PutPageOptions {
+                        source_id: Some("default".into()),
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+        };
+        put_page("live/origin");
+        put_page("live/target");
+        put_page("old/origin");
+        put_page("old/target");
+
+        let inserted = store
+            .insert_facts(
+                &serde_json::from_value(json!({
+                    "sourceId": "default",
+                    "rows": [
+                        {
+                            "entity_slug": "people/plain-retired-test",
+                            "source_markdown_slug": "live/origin",
+                            "fact": "LIVE_RULE_FACT",
+                            "source": "manual",
+                            "visibility": "world",
+                        },
+                        {
+                            "entity_slug": "people/plain-retired-test",
+                            "source_markdown_slug": "old/origin",
+                            "fact": "OLD_RULE_FACT",
+                            "source": "manual",
+                            "visibility": "world",
+                        },
+                    ],
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+        let live_fact_id = inserted["ids"][0].as_u64().unwrap();
+        let old_fact_id = inserted["ids"][1].as_u64().unwrap();
+
+        // Retire old-rule without restamping old/origin or old/target so both retain kept stamp default:old-rule.
+        store
+            .apply_access_rule_changes(
+                "default",
+                &serde_json::from_value(json!({
+                    "remove": ["old-rule"],
+                    "insert": [],
+                    "pending": [],
+                    "revision": 2,
+                    "actor": "test",
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+
+        let read = store.read().unwrap();
+        let live_target = read_page(&*read, "default", "live/target")
+            .unwrap()
+            .unwrap();
+        let old_target = read_page(&*read, "default", "old/target").unwrap().unwrap();
+        let live_fact = super::super::read_fact(&*read, live_fact_id)
+            .unwrap()
+            .unwrap();
+        let old_fact = super::super::read_fact(&*read, old_fact_id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            live_fact.source_markdown_slug.as_deref(),
+            Some("live/origin")
+        );
+        assert_eq!(old_fact.source_markdown_slug.as_deref(), Some("old/origin"));
+        assert_eq!(
+            retired_rules(&*read, "default", old_target.id)
+                .unwrap()
+                .len(),
+            1
+        );
+        let mut oo = OwnerOnlyCache::default();
+        let form = OwnerOnlyForm::Fn;
+
+        // (1) Target stamped with only a retired rule must deny a fact from a live folder-ruled origin
+        //     (retired stub's empty readable_by must not vacuously satisfy live origin's reader subset).
+        assert!(
+            !fact_origin_allowed_on_target_full(
+                &*read,
+                &live_fact,
+                Some(&old_target),
+                None,
+                form,
+                false,
+                false,
+                &mut oo,
+            )
+            .unwrap()
+        );
+
+        // (2) Origin stamped with a retired rule must be denied on a target with only a different live rule.
+        assert!(
+            !fact_origin_allowed_on_target_full(
+                &*read,
+                &old_fact,
+                Some(&live_target),
+                None,
+                form,
+                false,
+                false,
+                &mut oo,
+            )
+            .unwrap()
+        );
+
+        // (3) Origin and target sharing the exact same retired rule ID remain allowed.
+        assert!(
+            fact_origin_allowed_on_target_full(
+                &*read,
+                &old_fact,
+                Some(&old_target),
+                None,
+                form,
+                false,
+                false,
+                &mut oo,
+            )
+            .unwrap()
+        );
+    }
 }
