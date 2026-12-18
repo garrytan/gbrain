@@ -1343,9 +1343,7 @@ function emitNestedScoped(
     ...leaves.map(nameOf).filter((n): n is string => Boolean(n)),
   ];
   chunks.push(buildChunk({
-    body: config.definition
-      ? textOutside(node, [...parents, ...leaves], source, digestNames)
-      : buildScopeHeaderBody(node, source, digestNames, def),
+    body: textOutside(node, [...parents, ...leaves], source, digestNames),
     filePath, language, symbolName: name, symbolType,
     startLine: node.startPosition.row + 1,
     endLine: node.endPosition.row + 1,
@@ -1389,25 +1387,6 @@ function textOutside(node: any, nested: any[], source: string, memberNames: stri
   }
   text = (text + source.slice(at, node.endIndex)).replace(/\n[ \t]*(?=\n)/g, '\n').replace(/\n{3,}/g, '\n\n');
   return memberNames.length === 0 ? text : `${text}\n\n// Members: ${memberNames.slice(0, 20).join(', ')}`;
-}
-
-/**
- * Build a slim scope-header body for a parent chunk. The full method
- * bodies land in their own nested chunks, so the parent just needs the
- * declaration line + a digest of member names so class-level queries
- * still hit something.
- */
-function buildScopeHeaderBody(node: any, source: string, memberNames: string[], declNode: any = node): string {
-  const full = source.slice(node.startIndex, node.endIndex);
-  // #3821: when `node` is a decorated_definition wrapper, `declNode` is the
-  // inner def — the declaration must run THROUGH the def's first line so a
-  // decorated class header reads "@dataclass\nclass Config:" instead of
-  // stopping at the bare decorator line.
-  const declOffset = Math.max(0, (declNode?.startIndex ?? node.startIndex) - node.startIndex);
-  const firstLineBreak = full.indexOf('\n', declOffset);
-  const declaration = firstLineBreak > 0 ? full.slice(0, firstLineBreak) : full.slice(0, declOffset + 120);
-  if (memberNames.length === 0) return declaration;
-  return `${declaration}\n\n// Members: ${memberNames.slice(0, 20).join(', ')}`;
 }
 
 interface SplitRange {
