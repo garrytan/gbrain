@@ -131,7 +131,7 @@ export function buildMountPathBoundaryCheck(
       `Unsafe mount path boundary detected (${parts.join('; ')}). ` +
       `Ambient directory routing is blocked so personal writes cannot route into a mounted brain. ` +
       `No files, pages, or databases were moved or deleted. ` +
-      `Inspect with 'gbrain mounts list', clear the unsafe entry with '${recoverySteps.join(' && ')}', and re-add using a dedicated directory.`,
+      `Inspect with 'gbrain mounts list', clear the unsafe entry with (${recoverySteps.join(' && ')}), and re-add using a dedicated directory.`,
     details: {
       mounts_path: inspection.mountsPath,
       ...(inspection.parseError ? { parse_error: inspection.parseError } : {}),
@@ -157,6 +157,7 @@ export function buildMountPathBoundaryCheck(
 }
 
 async function runMountPathBoundary(ctx: DoctorContext): Promise<Check[]> {
+  if (ctx.remote) return [];
   const checks: Check[] = [];
   const check = buildMountPathBoundaryCheck({ explicitOnly: ctx.only?.has(CHECK_NAME) === true });
   if (check) checks.push({ ...check, name: 'mount_path_boundary' });
@@ -166,6 +167,5 @@ async function runMountPathBoundary(ctx: DoctorContext): Promise<Check[]> {
 export const mountPathBoundaryEntry: DoctorEntry = {
   name: 'mount_path_boundary',
   emits: ['mount_path_boundary'],
-  tier: 'ops',
   run: runMountPathBoundary,
 };
