@@ -1,6 +1,6 @@
 {
   "golden": {
-    "count": 349,
+    "count": 350,
     "gaps": [
       17,
       18,
@@ -24,6 +24,7 @@
       "FACT_UNLINKED_INDEX_SQL": "87dcf23c3fa570d93bfb214b6bbb024faa9ff9bff227aa78869a29580be03298",
       "FTS_CJK_BOUNDARY_REGEX": "e8605bc0f2c6f3ecd2b451cbc8a4fe27ae0974d048f0bea655533cf37e0ff88d",
       "FTS_INPUT_FUNCTION_SQL": "66e1b0698e456974839b80fa07d18a530048633a4f0e31ec9633ef0449d3eb58",
+      "INDEXES": "ef836c4337c8b063dfe8848a1e902ced29d06f99064c8b0906f2c6aa12bc1404",
       "INGEST_LOG_MARKED_INDEX": "1099f19af7873878974239a9a6f1a627827221eebd75aea01896246e0809e91c",
       "INGEST_LOG_UNMARKED_INDEX": "c94e6b009f830527d2f1d6af1683bee94189474e8e67aa4c60165ab4abbd8726",
       "ISSUANCE_CLOCK_SLACK_SECONDS": "8f36c80392df6f9b9c754826289b63969d9d41ca8955213291e4413d614dce35",
@@ -123,7 +124,7 @@
       "widenIdentityIndex": "86a6176bd7637d964dbc1d3cd3b1bdfa3ca0161e1ee248c37d7380a1471282e6",
       "withSchemaLockTimeout": "95605bd3004955e11e936c7a4aa6889319b401098abf9db18ef3e48da2c3fc59"
     },
-    "latest": 354,
+    "latest": 355,
     "records": [
       {
         "handler": {
@@ -5869,6 +5870,37 @@
         "transaction": false,
         "verify": "absent",
         "version": 354
+      },
+      {
+        "handler": {
+          "form": "arrow",
+          "helpers": [
+            "INDEXES",
+            "PLANNER_REPAIR_TABLES",
+            "analyzeAfterIndexBuild",
+            "analyzeDeferred",
+            "analyzeYieldingToVacuum",
+            "buildIndexOnline",
+            "buildIndexesOnlineOrStop",
+            "dropInvalidConcurrentIndex",
+            "indexBuildingError",
+            "lockTableForAnalyze",
+            "migrationNotice",
+            "quietMigrationNotices",
+            "tableRows"
+          ],
+          "sha256": "95c3179cae5319ecc17eab0f574eb3691c1af954253d1acc0f8031678a6ccd73"
+        },
+        "idempotent": true,
+        "name": "minion_jobs_foreign_key_indexes",
+        "sql": {
+          "length": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "sqlFor": "absent",
+        "transaction": false,
+        "verify": "absent",
+        "version": 355
       }
     ],
     "versions": [
@@ -6220,7 +6252,8 @@
       351,
       352,
       353,
-      354
+      354,
+      355
     ]
   },
   "normalizer": "migrations-record-v1"
