@@ -931,6 +931,22 @@ for (const backend of testBackends()) {
           rmSync(dotHome, { recursive: true, force: true });
           rmSync(dotDir, { recursive: true, force: true });
         }
+
+        // Non-object / corrupt legacy cursor files must return null without throwing.
+        const corruptHome = mkdtempSync(join(tmpdir(), 'gbrain-recall-corrupt-12126-'));
+        try {
+          await withEnv({ GBRAIN_HOME: corruptHome, GBRAIN_SOURCE: undefined }, async () => {
+            const { _cursorPathForTests, readUnpinnedRecallCursor, writeCursor } = await import('../src/core/recall-cursor-state.ts');
+            writeCursor('default', new Date(Date.now() - 60_000), 'briefing');
+            const p = _cursorPathForTests('default', 'briefing');
+            writeFileSync(p, 'null\n');
+            expect(readUnpinnedRecallCursor('default', 'briefing')).toBeNull();
+            writeFileSync(p, '{corrupt');
+            expect(readUnpinnedRecallCursor('default', 'briefing')).toBeNull();
+          });
+        } finally {
+          rmSync(corruptHome, { recursive: true, force: true });
+        }
       });
     });
   });

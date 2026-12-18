@@ -1031,19 +1031,13 @@ async function assembleDelta(
               limit: sources.length + 1,
               sort: 'updated_asc',
             });
-            const atOrBefore = expanded.filter(p => {
-              const ts = toMicroIso(pageUpdatedIso(p));
-              return ts < boundTs || (ts === boundTs && p.slug <= bound.slug);
-            });
-            let eCut = atOrBefore.length;
-            if (expanded.length > sources.length && eCut > 0) {
-              const nextRow = expanded[eCut];
-              if (nextRow) {
-                const nextTs = toMicroIso(pageUpdatedIso(nextRow));
-                while (eCut > 0 && atOrBefore[eCut - 1]!.slug === nextRow.slug && toMicroIso(pageUpdatedIso(atOrBefore[eCut - 1]!)) === nextTs) eCut--;
-              }
+            let eCut = Math.min(expanded.length, sources.length);
+            if (expanded.length > sources.length) {
+              const nextRow = expanded[sources.length]!;
+              const nextTs = toMicroIso(pageUpdatedIso(nextRow));
+              while (eCut > 0 && expanded[eCut - 1]!.slug === nextRow.slug && toMicroIso(pageUpdatedIso(expanded[eCut - 1]!)) === nextTs) eCut--;
             }
-            window = atOrBefore.slice(0, eCut);
+            window = expanded.slice(0, eCut);
             overflow = expanded.length > window.length;
           }
         }

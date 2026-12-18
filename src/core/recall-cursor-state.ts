@@ -142,7 +142,7 @@ export function readCursor(sourceId: string, variant: CursorVariant = 'briefing'
     process.stderr.write(`[recall] cursor JSON corrupt at ${path}; falling back to default window\n`);
     return null;
   }
-  if (rec.schema_version !== 1 || typeof rec.last_run_iso !== 'string') {
+  if (!rec || typeof rec !== 'object' || rec.schema_version !== 1 || typeof rec.last_run_iso !== 'string') {
     process.stderr.write(`[recall] cursor shape unexpected at ${path}; falling back to default window\n`);
     return null;
   }
@@ -205,7 +205,7 @@ export function readUnpinnedRecallCursor(sourceId: string, variant: CursorVarian
   } catch { // silent-read-ok: delegate unreadable or corrupt legacy cursor to readRecallCursor for canonical stderr warning
     return readRecallCursor(sourceId, variant);
   }
-  if (rec.pinned === true) return null;
+  if (rec?.pinned === true) return null;
   return readRecallCursor(sourceId, variant);
 }
 

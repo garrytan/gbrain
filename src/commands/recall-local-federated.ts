@@ -27,7 +27,7 @@ export async function resolveRecallSourceScope(
 ): Promise<{ sourceId: string; sourceIds: string[]; pinned: boolean }> {
   if (thinClient) {
     if (sourceExplicit || flagValue !== 'default') return { sourceId: flagValue, sourceIds: [flagValue], pinned: true };
-    const env = routing.env ?? process.env.GBRAIN_SOURCE;
+    const env = Object.hasOwn(routing, 'env') ? routing.env : process.env.GBRAIN_SOURCE;
     const pinnedEnv = Boolean(env && env.length > 0 && SOURCE_ID_RE.test(env));
     const id = pinnedEnv ? env! : 'default';
     return { sourceId: id, sourceIds: [id], pinned: pinnedEnv };
@@ -48,7 +48,7 @@ export async function resolveRecallSourceScope(
     return {
       sourceId: flagValue,
       sourceIds: [flagValue],
-      pinned: sourceExplicit || flagValue !== 'default' || Boolean(routing.env),
+      pinned: true,
     };
   }
   const pinned = resolved.tier === 'flag' || resolved.tier === 'env' || resolved.tier === 'dotfile';
