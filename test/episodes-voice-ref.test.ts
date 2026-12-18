@@ -468,19 +468,19 @@ describe('voice_ref identity, zero-inference 4-bucket reconciliation, and episod
               harness: 'openclaw',
               name: 'test-oc',
               async *scan() {
-                const convKey = ['openclaw', 'sess-tr-1'].join(':');
+                const ck = ['openclaw', 'sess-tr-1'].join(':');
                 yield {
                   harness: 'openclaw',
                   via: 'file',
                   sessionId: 'sess-tr-1',
-                  conversationKey: convKey,
+                  conversationKey: ck,
                   days: ['2026-06-01'],
                   newest: '2026-06-01T10:01:30Z',
                   async load() {
                     return {
                       harness: 'openclaw',
                       sessionId: 'sess-tr-1',
-                      conversationKey: convKey,
+                      conversationKey: ck,
                       channel: { chatType: 'direct' as const, verified: true },
                       session: parsedSessions[0]!,
                     };
@@ -891,7 +891,7 @@ describe('voice_ref identity, zero-inference 4-bucket reconciliation, and episod
       // Gateway history reset + run-failed + conflict gap, and audit event ok + conflict gap.
       const gwReq: EpisodeRead = {
         ...makeReadCtx(),
-        input: { id: 'gw-1', origin: 'openclaw-gateway', producer: 'prod-gw', principal: 'prin-1', session_key: 'session-voice-2' },
+        input: { id: 'gw-1', origin: 'openclaw-gateway', producer: 'prod-gw', principal: 'prin-1', session_key: 's2' },
         cursorKey: Buffer.alloc(32, 9),
       };
       const gwEvents: EpisodeEvent[] = [];
@@ -914,7 +914,7 @@ describe('voice_ref identity, zero-inference 4-bucket reconciliation, and episod
                       eventId: 'aud-1',
                       sequence: 10,
                       sourceSequence: 10,
-                      sessionKey: 'session-voice-2',
+                      sessionKey: 's2',
                       kind: 'tool_action',
                       action: 'call',
                       status: 'started',
@@ -932,7 +932,7 @@ describe('voice_ref identity, zero-inference 4-bucket reconciliation, and episod
                       eventId: 'aud-2',
                       sequence: 11,
                       sourceSequence: 11,
-                      sessionKey: 'session-voice-2',
+                      sessionKey: 's2',
                       kind: 'tool_action',
                       action: 'call',
                       status: 'started',
