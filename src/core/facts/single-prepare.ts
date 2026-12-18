@@ -255,7 +255,7 @@ export async function replacementVisibility(engine: BrainEngine, sourceId: strin
 export async function decideReplacement(engine: BrainEngine, sourceId: string, input: SingleFactIntent, targetId: number,
   opts: { pageSlug: string; remote: boolean; lock?: boolean; excludePrivate?: boolean; slugPrefixes?: string[] | null }): Promise<FactDecision> {
   // GST-359: a member's write may replace a fact on its own member page (the page this write goes to), private or not.
-  const ownPage = input.page_slug && input.page_slug === opts.pageSlug ? input.page_slug : null;
+  const ownPage = input.page_slug && input.page_slug === opts.pageSlug && input.page_slug.startsWith(MEMBER_PAGE_PREFIX) ? input.page_slug : null;
   const notFound = () => verbError('not_found', `No fact with id "${targetId}" to replace.`,
     'Pass the fact_id of an active fact from recall (facts[].fact_id) about the same entity, or omit replaces to save a new fact.');
   if (opts.excludePrivate && schemaVersionSeen(engine) === undefined) await recordSchemaVersionIfKnown(engine);

@@ -15,7 +15,7 @@ import type { OperationContext } from '../ops/contract.ts';
 import { callerAccessRecord, currentCallerAccess, currentOwnerOnlyForm, factWithinPageReadersSql, folderRestrictedSql, isDerivationPrivate, namesReadersSql, originAllowedSql, ownerReadPolicyFragment, pageReadsToReadersOfSql, privacyPartSql, privateEntityFilterForCaller, privateFactSources, privatePagesFilterForCaller, readPolicyFragment, remoteProvenanceFloorSql, withCallerAccess, withFolderRestricted } from '../search/private-visibility.ts';
 import { holdingSlugSql } from '../facts-fence.ts';
 import { validQualifiedRuleId } from './folder-rules.ts';
-import { ownerOnlyFactSql } from './owner-only.ts';
+import { ownerOnlyFactSql, ownerOnlyPageSql } from './owner-only.ts';
 import { projectionEligibleSql } from '../eligibility/sql.ts';
 import { withEngineScope } from '../engine-scope.ts';
 import { recordSchemaVersionIfKnown, schemaVersionSeen } from '../migrate-pending.ts';
@@ -426,7 +426,9 @@ export function replacementTargetPrivacySql(f: string, ownPage: string | null, o
     const ownBranch = `(${f}.source_markdown_slug = ${ownParamSql} AND EXISTS (SELECT 1 FROM pages own_p WHERE own_p.source_id = ${f}.source_id AND own_p.slug = ${ownParamSql} AND own_p.deleted_at IS NULL AND own_p.page_readers && ARRAY['member:${memberId}']::text[] AND ${ownPagePolicy} AND ${factOriginAllowedOnTargetSql(f, 'own_p')}) AND ${ownEntity})`;
     return { sql: `(${ownBranch} OR ${floorBranch})`, usesOwnParam: true };
   }
-  const ownBranch = `(${f}.source_markdown_slug = ${ownParamSql} AND EXISTS (SELECT 1 FROM pages own_p WHERE own_p.source_id = ${f}.source_id AND own_p.slug = ${ownParamSql} AND own_p.deleted_at IS NULL AND ${factOriginAllowedOnTargetSql(f, 'own_p')}) AND ${entityFloor})`;
+  if (hasCaller) return { sql: floorBranch, usesOwnParam: false };
+  const ownPageUnrestricted = `(own_p.page_readers IS NULL AND NOT (own_p.frontmatter ? 'readable_by') AND own_p.folder_rule_ids IS NULL AND NOT gbrain_access_pending_covers(own_p.source_id, own_p.slug) AND NOT (SELECT gbrain_access_state_unreadable()) AND NOT ${ownerOnlyPageSql('own_p', currentOwnerOnlyForm())})`;
+  const ownBranch = `(${f}.source_markdown_slug = ${ownParamSql} AND EXISTS (SELECT 1 FROM pages own_p WHERE own_p.source_id = ${f}.source_id AND own_p.slug = ${ownParamSql} AND own_p.deleted_at IS NULL AND ${ownPageUnrestricted} AND ${factOriginAllowedOnTargetSql(f, 'own_p')}) AND ${entityFloor})`;
   return { sql: `(${ownBranch} OR ${floorBranch})`, usesOwnParam: true };
 }
 

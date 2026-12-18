@@ -5253,5 +5253,62 @@ mod tests {
             pending_counts,
             vec![json!({ "entity_slug": "people/pending-p24", "n": 1 })]
         );
+
+        // (16) Pass 25: non-member ownPage never bypasses caller own_page_policy or reader-restricted page guards in read_replacement_target
+        put_in("default", "notes/p25-reader-only", json!({ "visibility": "world", "readable_by": ["member:bob-example"] }));
+        let p25_ids = store
+            .insert_facts(
+                &serde_json::from_value(json!({
+                    "sourceId": "default",
+                    "rows": [
+                        {
+                            "entity_slug": null,
+                            "source_markdown_slug": "notes/p25-reader-only",
+                            "fact": "RUST_P25_READER_ONLY_NONMEMBER_OWN",
+                            "source": "manual",
+                            "visibility": "world",
+                        },
+                        {
+                            "entity_slug": null,
+                            "source_markdown_slug": "people/private-p13",
+                            "fact": "RUST_P25_PRIV_NONMEMBER_OWN",
+                            "source": "manual",
+                            "visibility": "world",
+                        },
+                    ],
+                }))
+                .unwrap(),
+            )
+            .unwrap()["ids"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_i64().unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            store
+                .read_replacement_target(&serde_json::from_value(json!({
+                    "targetId": p25_ids[0],
+                    "sourceId": "default",
+                    "excludePrivate": { "honorAliases": true, "entityPrivacy": false, "provenanceOnly": true, "ownerOnly": "fn" },
+                    "ownPage": "notes/p25-reader-only",
+                    "lock": false,
+                })).unwrap())
+                .unwrap(),
+            None
+        );
+        assert_eq!(
+            store
+                .read_replacement_target(&serde_json::from_value(json!({
+                    "targetId": p25_ids[1],
+                    "sourceId": "default",
+                    "excludePrivate": { "honorAliases": true, "entityPrivacy": false, "provenanceOnly": true, "ownerOnly": "fn" },
+                    "ownPage": "people/private-p13",
+                    "ownPagePolicy": { "honorAliases": true, "entityPrivacy": true, "identity": ["member:alice-example"], "ownerOnly": "fn" },
+                    "lock": false,
+                })).unwrap())
+                .unwrap(),
+            None
+        );
     }
 }

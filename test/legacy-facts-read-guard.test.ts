@@ -3169,6 +3169,8 @@ for (const backend of testBackends()) {
           [String(Number(nrP24.id))],
         );
         const beforeSupP24 = await countLegacyGuardedFacts(engine, ['default']);
+        const liveControlP24 = await engine.transaction(tx => withWriteTrust(tx, { tier: 'operator_curated', origin: { channel: 'cli:remember' } }, () =>
+          tx.insertFact({ entity_slug: 'people/plain-p10', fact: 'P24_SLUG_DI_LIVE_CONTROL', source: 'manual', visibility: 'world' }, { source_id: 'default' })));
         const supDelFact = await engine.transaction(tx => withWriteTrust(tx, { tier: 'operator_curated', origin: { channel: 'cli:remember' } }, () =>
           tx.insertFact({ entity_slug: 'people/plain-p10', fact: 'P24_SLUG_DI_DELETED', source: 'manual', visibility: 'world' }, { source_id: 'default' })));
         const supQuarFact = await engine.transaction(tx => withWriteTrust(tx, { tier: 'operator_curated', origin: { channel: 'cli:remember' } }, () =>
@@ -3177,16 +3179,48 @@ for (const backend of testBackends()) {
           tx.insertFact({ entity_slug: 'people/plain-p10', fact: 'P24_SLUG_DI_REDERIVE', source: 'manual', visibility: 'world' }, { source_id: 'default' })));
         expect(Number(delP24.id)).toBeGreaterThan(0);
         await engine.executeRaw(
-          "INSERT INTO derivation_inputs (derived_table, derived_id, input_table, input_id) VALUES ('facts', $1, 'pages', 'default:notes/del-p24'), ('facts', $2, 'pages', 'default:notes/quar-p24'), ('facts', $3, 'pages', 'default:notes/nr-p24')",
-          [String(Number(supDelFact.id)), String(Number(supQuarFact.id)), String(Number(supNrFact.id))],
+          "INSERT INTO derivation_inputs (derived_table, derived_id, input_table, input_id) VALUES ('facts', $1, 'pages', 'default:people/plain-p10'), ('facts', $2, 'pages', 'default:notes/del-p24'), ('facts', $3, 'pages', 'default:notes/quar-p24'), ('facts', $4, 'pages', 'default:notes/nr-p24')",
+          [String(Number(liveControlP24.id)), String(Number(supDelFact.id)), String(Number(supQuarFact.id)), String(Number(supNrFact.id))],
         );
         const p24Elig = await engine.executeRaw<{ id: number }>(
           `SELECT id FROM facts WHERE id = ANY($1::bigint[]) AND ${projectionEligibleSql('facts', 'facts', undefined)}`,
-          [[Number(supDelFact.id), Number(supQuarFact.id), Number(supNrFact.id)]],
+          [[Number(liveControlP24.id), Number(supDelFact.id), Number(supQuarFact.id), Number(supNrFact.id)]],
         );
-        expect(p24Elig.length).toBe(0);
+        expect(p24Elig.map(r => Number(r.id))).toEqual([Number(liveControlP24.id)]);
         const afterSupP24 = await countLegacyGuardedFacts(engine, ['default']);
         expect(afterSupP24.suppressed_origin_active).toBe(beforeSupP24.suppressed_origin_active + 3);
+
+        // (17) Pass 25: non-member ownPage never bypasses caller privacy or restricted/owner-only page guards in readReplacementTarget & decideReplacement
+        await engine.putPage('notes/p25-reader-only', {
+          title: 'Reader Only P25',
+          type: 'note',
+          compiled_truth: 'Restricted non-member page.',
+          timeline: '',
+          frontmatter: { visibility: 'world', readable_by: ['member:bob-example'] },
+        }, { sourceId: 'default' });
+        const p25ReaderFact = await engine.transaction(tx => withWriteTrust(tx, { tier: 'operator_curated', origin: { channel: 'cli:remember' } }, () =>
+          tx.insertFact({ entity_slug: null, fact: 'P25_READER_ONLY_NONMEMBER_OWN', source: 'manual', visibility: 'world' }, { source_id: 'default' })));
+        await engine.executeRaw("UPDATE facts SET source_markdown_slug = 'notes/p25-reader-only' WHERE id = $1", [Number(p25ReaderFact.id)]);
+        const p25PrivFact = await engine.transaction(tx => withWriteTrust(tx, { tier: 'operator_curated', origin: { channel: 'cli:remember' } }, () =>
+          tx.insertFact({ entity_slug: null, fact: 'P25_PRIVATE_NONMEMBER_OWN', source: 'manual', visibility: 'world' }, { source_id: 'default' })));
+        await engine.executeRaw("UPDATE facts SET source_markdown_slug = 'notes/p12-secret-entity' WHERE id = $1", [Number(p25PrivFact.id)]);
+        await withEngineScope(engine, async () => {
+          expect(await engine.readReplacementTarget({ targetId: Number(p25ReaderFact.id), sourceId: 'default', excludePrivate: true, ownPage: 'notes/p25-reader-only' })).toBeNull();
+          await withCallerAccess({ identity: ['member:alice-example'], hidePrivate: true, restricted: true }, async () => {
+            expect(await engine.readReplacementTarget({ targetId: Number(p25PrivFact.id), sourceId: 'default', excludePrivate: true, ownPage: 'notes/p12-secret-entity' })).toBeNull();
+          });
+          await expect(decideReplacement(engine, 'default', {
+            fact: 'P25_REPLACE_ATTEMPT',
+            kind: 'fact',
+            visibility: 'world',
+            entity_slug: null,
+            page_slug: 'notes/p12-secret-entity',
+          }, Number(p25PrivFact.id), {
+            pageSlug: 'notes/p12-secret-entity',
+            remote: true,
+            excludePrivate: true,
+          })).rejects.toThrow(/No fact with id/);
+        });
       } finally {
         await close();
       }

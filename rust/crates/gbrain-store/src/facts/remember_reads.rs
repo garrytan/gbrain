@@ -553,29 +553,40 @@ impl Store {
                                 _ => false,
                             }
                         }
-                    } else if slug == "memory/scope" {
+                    } else if slug == "memory/scope" || args.own_page_policy.is_some() {
                         false
                     } else {
                         match read_page(&*read, &f.source_id, slug)?
                             .filter(|p| p.deleted_at_us.is_none())
                         {
                             Some(own_p) => {
-                                super::privacy::fact_origin_allowed_on_target_opt(
-                                    &*read,
-                                    &f,
-                                    Some(&own_p),
-                                    None,
-                                    policy.owner_only,
-                                    false,
-                                    &mut owner_only,
-                                )? && !super::privacy::hidden_by_entity_policy_with(
-                                    &*read,
-                                    &f,
-                                    args.own_page_policy
-                                        .as_ref()
-                                        .unwrap_or(&floor_entity_policy),
-                                    &mut owner_only,
-                                )?
+                                let page_oo_hidden = owner_only
+                                    .sources(&*read)?
+                                    .page_hidden(&*read, &own_p, policy.owner_only)?;
+                                super::access_readers(&own_p.frontmatter).is_none()
+                                    && !own_p.frontmatter.contains_key("readable_by")
+                                    && super::privacy::stamped_rules(&*read, &own_p)?.is_empty()
+                                    && !crate::access_rules::pending_covers(
+                                        &*read,
+                                        &own_p.source_id,
+                                        &own_p.slug,
+                                    )?
+                                    && !page_oo_hidden
+                                    && super::privacy::fact_origin_allowed_on_target_opt(
+                                        &*read,
+                                        &f,
+                                        Some(&own_p),
+                                        None,
+                                        policy.owner_only,
+                                        false,
+                                        &mut owner_only,
+                                    )?
+                                    && !super::privacy::hidden_by_entity_policy_with(
+                                        &*read,
+                                        &f,
+                                        &floor_entity_policy,
+                                        &mut owner_only,
+                                    )?
                             }
                             None => false,
                         }
