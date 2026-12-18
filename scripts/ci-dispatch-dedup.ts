@@ -40,7 +40,7 @@
  */
 import { spawn } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
-import { closeSync, constants, mkdirSync, openSync, readFileSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { appendFileSync, closeSync, constants, mkdirSync, openSync, readFileSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { hostname as osHostname, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { attemptJobs } from './ci-reuse.ts';
@@ -82,6 +82,29 @@ export const EXACT_HEAD_PROTECTED_WORKFLOWS = [
   'readme-quickstart.yml',
   'scale-tier.yml',
 ] as const;
+
+export const SELF_MOD_BLOCKLIST = [
+  '.github/workflows/rust-engine.yml',
+  '.github/workflows/test.yml',
+  '.github/workflows/e2e.yml',
+  '.github/workflows/rust-addon-required.yml',
+  '.github/workflows/rust-master-preserved-base.yml',
+  '.gstack/pregate.json',
+  'scripts/ci-dispatch-dedup.ts',
+  'scripts/ci-reuse.ts',
+  'scripts/ci-full-suite-tree.sh',
+  'scripts/ci-executed-counts.ts',
+  'scripts/ci-manifest.ts',
+  'scripts/ci-manifest-diff.sh',
+  'scripts/pregate-remote-gate.sh',
+  'scripts/lib/gh-issue.ts',
+] as const;
+
+export function isSelfModBlockedPath(path: string): boolean {
+  return (SELF_MOD_BLOCKLIST as readonly string[]).includes(path) || (path.startsWith('scripts/ci-rust-') && path.endsWith('.ts'));
+}
+
+export const PR_SCOPE_SCHEMA_VERSION = 'gbrain-ci-pr-scope-dedup/v1' as const;
 
 export interface DedupProfile {
   readonly file: string;
@@ -170,6 +193,9 @@ export interface DedupDeps {
   jobs(runId: number, attempt: number): Promise<DedupJob[]>;
   artifact(runId: number, name: string, file: string): Promise<{ value?: unknown; reason?: string }>;
   dispatch(workflowFile: string, ref: string, inputs: Record<string, string>): Promise<void>;
+  fileBlobSha?(path: string, refSha: string): Promise<string | null>;
+  prFiles?(prNumber: number): Promise<{ files: string[]; complete: boolean }>;
+  prState?(prNumber: number): Promise<{ headSha: string; baseSha: string; baseRef: string; headRepo: string | null }>;
 }
 
 /** Canonical decision enum (DEDUP-284307 / #284365). */
@@ -199,6 +225,12 @@ export type InvalidationReason =
   | 'exact_head_obligation_required'
   | 'toolchain_env_mismatch'
   | 'artifact_invalid_or_reused'
+  | 'checkout_tree_mismatch'
+  | 'workflow_definition_mismatch'
+  | 'self_modification_blocklist'
+  | 'fork_run_untrusted'
+  | 'in_flight_not_completed'
+  | 'runner_image_mismatch'
   | 'no_matching_run';
 
 export interface ActualComputeAvoided {
@@ -1065,7 +1097,7 @@ async function verifyCandidate(
   freshnessMs: number,
   nowMs: number,
   isAsOfReplay: boolean,
-): Promise<{ ok: true; jobs: DedupJob[] } | { ok: false; reason: InvalidationReason; detail: string }> {
+): Promise<{ ok: true; jobs: DedupJob[]; artifactRecord: Record<string, unknown> } | { ok: false; reason: InvalidationReason; detail: string }> {
   const at = `run ${run.id} attempt ${run.run_attempt}`;
   if (run.head_repository?.full_name !== repo) {
     return { ok: false, reason: 'artifact_invalid_or_reused', detail: `${at} ran for ${run.head_repository?.full_name ?? 'unknown'}, not ${repo}` };
@@ -1233,7 +1265,7 @@ async function verifyCandidate(
     return { ok: false, reason: 'artifact_invalid_or_reused', detail: `${at} artifact records no executed test files` };
   }
 
-  return { ok: true, jobs };
+  return { ok: true, jobs, artifactRecord: rec };
 }
 
 async function checkTargetPrHealth(
@@ -2102,6 +2134,594 @@ export async function decideAndDispatch(deps: DedupDeps, opts: DedupOptions): Pr
   return result;
 }
 
+export type PrScopeDedupMode = 'off' | 'shadow' | 'skip-only' | 'join';
+
+export interface PrScopeDedupOptions {
+  repo: string;
+  workflow: string;
+  prNumber: number;
+  ref: string;
+  headRepo: string;
+  expectedSha: string;
+  expectedBase: string;
+  baseBranch?: string;
+  checkoutTree: string;
+  workflowBlobSha: string;
+  sccache?: string;
+  linuxImageVersion?: string;
+  macosImageVersion?: string;
+  scopeMacos?: boolean;
+  prDedupMode: PrScopeDedupMode;
+  dedupDisabled?: boolean;
+  freshnessHours?: number;
+  joinTimeoutMs?: number;
+  joinPollMs?: number;
+  asOfMs?: number;
+  nowMs?: number;
+  nowFn?: () => number;
+  sleepFn?: (ms: number) => Promise<unknown>;
+}
+
+export interface PrScopeDedupResult {
+  schema: typeof PR_SCOPE_SCHEMA_VERSION;
+  decision: DedupDecisionKind;
+  coordination_outcome: CoordinationOutcome;
+  invalidation_reason: InvalidationReason | null;
+  refused: boolean;
+  detail: string;
+  pr_dedup_mode: PrScopeDedupMode;
+  reused_linux: boolean;
+  reused_macos: boolean;
+  would_reuse_linux: boolean;
+  would_reuse_macos: boolean;
+  effective_targets: string;
+  action_key_sha: string;
+  workflow: string;
+  repo: string;
+  pr_number: number;
+  ref: string;
+  tree: string | null;
+  checkout_tree: string;
+  workflow_blob_sha: string;
+  source_run_id: number | null;
+  source_run_url: string | null;
+  joined_run_id: number | null;
+  join_waited_ms: number;
+  failed_join_latency_penalty_ms: number;
+  source_linux_image_version: string | null;
+  source_macos_image_version: string | null;
+  rejected: RejectedCandidate[];
+}
+
+function computePrActionKeySha(opts: {
+  repo: string;
+  workflow: string;
+  workflowBlobSha: string;
+  checkoutTree: string;
+  prHeadTree: string;
+  expectedBase: string;
+  sccache: string;
+  linuxImageVersion: string;
+  macosImageVersion: string;
+}): string {
+  return createHash('sha256')
+    .update(
+      JSON.stringify({
+        repo: opts.repo,
+        workflow: opts.workflow,
+        workflow_blob_sha: opts.workflowBlobSha,
+        checkout_tree: opts.checkoutTree,
+        pr_head_tree: opts.prHeadTree,
+        expected_base: opts.expectedBase,
+        sccache: opts.sccache,
+        linux_image_version: opts.linuxImageVersion,
+        macos_image_version: opts.macosImageVersion,
+      }),
+    )
+    .digest('hex')
+    .slice(0, 16);
+}
+
+function isKnownImageVersion(v: unknown): v is string {
+  return typeof v === 'string' && v.trim().length > 0 && v.trim().toLowerCase() !== 'unknown';
+}
+
+async function resolveCandidateWorkflowBlobSha(
+  deps: DedupDeps,
+  profile: DedupProfile,
+  run: DedupRun,
+  artifactRecord?: Record<string, unknown>,
+): Promise<string | null> {
+  const fromArtifact = artifactRecord?.workflow_blob_sha;
+  if (typeof fromArtifact === 'string' && SHA_RE.test(fromArtifact)) return fromArtifact;
+  if (!deps.fileBlobSha) return null;
+  try {
+    const fetched = await deps.fileBlobSha(profile.workflowPath, run.head_sha);
+    return fetched && SHA_RE.test(fetched) ? fetched : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function evaluatePrScopeDedup(deps: DedupDeps, opts: PrScopeDedupOptions): Promise<PrScopeDedupResult> {
+  const baseBranch = opts.baseBranch ?? 'master';
+  const sccache = opts.sccache ?? 'on';
+  const linuxImg = opts.linuxImageVersion?.trim() || 'unknown';
+  const macosImg = opts.macosImageVersion?.trim() || 'unknown';
+  const dedupDisabled = opts.dedupDisabled ?? (process.env.GBRAIN_DISPATCH_DEDUP === '0');
+  const effectiveMode: PrScopeDedupMode = dedupDisabled ? 'off' : opts.prDedupMode;
+  const clock = opts.nowFn ?? Date.now;
+  const sleep = opts.sleepFn ?? Bun.sleep;
+  const getNowMs = () => opts.nowMs ?? clock();
+  const isAsOfReplay = opts.asOfMs !== undefined;
+  const freshnessMs = Math.min(opts.freshnessHours ?? DEFAULT_FRESHNESS_HOURS, MAX_FRESHNESS_HOURS) * 3600_000;
+  const joinTimeoutMs = opts.joinTimeoutMs ?? 35 * 60_000;
+  const joinPollMs = opts.joinPollMs ?? DEFAULT_JOIN_POLL_MS;
+
+  const base: PrScopeDedupResult = {
+    schema: PR_SCOPE_SCHEMA_VERSION,
+    decision: 'rerun',
+    coordination_outcome: 'fresh_rerun',
+    invalidation_reason: null,
+    refused: false,
+    detail: '',
+    pr_dedup_mode: effectiveMode,
+    reused_linux: false,
+    reused_macos: false,
+    would_reuse_linux: false,
+    would_reuse_macos: false,
+    effective_targets: '',
+    action_key_sha: computePrActionKeySha({
+      repo: opts.repo,
+      workflow: opts.workflow,
+      workflowBlobSha: opts.workflowBlobSha,
+      checkoutTree: opts.checkoutTree,
+      prHeadTree: '',
+      expectedBase: opts.expectedBase,
+      sccache,
+      linuxImageVersion: linuxImg,
+      macosImageVersion: macosImg,
+    }),
+    workflow: opts.workflow,
+    repo: opts.repo,
+    pr_number: opts.prNumber,
+    ref: opts.ref,
+    tree: null,
+    checkout_tree: opts.checkoutTree,
+    workflow_blob_sha: opts.workflowBlobSha,
+    source_run_id: null,
+    source_run_url: null,
+    joined_run_id: null,
+    join_waited_ms: 0,
+    failed_join_latency_penalty_ms: 0,
+    source_linux_image_version: null,
+    source_macos_image_version: null,
+    rejected: [],
+  };
+
+  if (effectiveMode === 'off') {
+    base.invalidation_reason = 'kill_switch_disabled';
+    base.detail = 'PR rust-engine dedup disabled (GBRAIN_PR_RUST_DEDUP_MODE=off or GBRAIN_DISPATCH_DEDUP=0)';
+    return base;
+  }
+
+  const profile = Object.hasOwn(DEDUP_PROFILES, opts.workflow) ? DEDUP_PROFILES[opts.workflow] : undefined;
+  if (!profile || (EXACT_HEAD_PROTECTED_WORKFLOWS as readonly string[]).includes(opts.workflow)) {
+    base.coordination_outcome = 'refused';
+    base.invalidation_reason = 'protected_workflow';
+    base.refused = true;
+    base.detail = `workflow ${opts.workflow} is protected or outside narrow PR scope dedup`;
+    return base;
+  }
+
+  if (opts.headRepo !== opts.repo) {
+    base.coordination_outcome = 'refused';
+    base.invalidation_reason = 'fork_run_untrusted';
+    base.refused = true;
+    base.detail = `fork PR (${opts.headRepo} != ${opts.repo}) is never eligible for cross-run reuse`;
+    return base;
+  }
+
+  if (!SHA_RE.test(opts.expectedSha) || !SHA_RE.test(opts.expectedBase) || !SHA_RE.test(opts.checkoutTree) || !SHA_RE.test(opts.workflowBlobSha)) {
+    base.coordination_outcome = 'refused';
+    base.invalidation_reason = 'artifact_invalid_or_reused';
+    base.refused = true;
+    base.detail = 'invalid 40-hex SHA input; failing closed';
+    return base;
+  }
+
+  if (!deps.prFiles) {
+    base.coordination_outcome = 'refused';
+    base.invalidation_reason = 'self_modification_blocklist';
+    base.refused = true;
+    base.detail = 'prFiles dependency unavailable; cannot verify self-modification blocklist';
+    return base;
+  }
+  const changed = await deps.prFiles(opts.prNumber);
+  if (!changed.complete) {
+    base.coordination_outcome = 'refused';
+    base.invalidation_reason = 'self_modification_blocklist';
+    base.refused = true;
+    base.detail = 'PR changed-file list incomplete; failing closed on self-modification blocklist';
+    return base;
+  }
+  const blockedFile = changed.files.find(f => isSelfModBlockedPath(f));
+  if (blockedFile) {
+    base.coordination_outcome = 'refused';
+    base.invalidation_reason = 'self_modification_blocklist';
+    base.refused = true;
+    base.detail = `PR modifies ${blockedFile}; never reuse own CI or dedup changes`;
+    return base;
+  }
+
+  const prCommit = await deps.commit(opts.expectedSha);
+  base.tree = prCommit.tree;
+  base.action_key_sha = computePrActionKeySha({
+    repo: opts.repo,
+    workflow: opts.workflow,
+    workflowBlobSha: opts.workflowBlobSha,
+    checkoutTree: opts.checkoutTree,
+    prHeadTree: prCommit.tree,
+    expectedBase: opts.expectedBase,
+    sccache,
+    linuxImageVersion: linuxImg,
+    macosImageVersion: macosImg,
+  });
+
+  if (opts.checkoutTree !== prCommit.tree) {
+    base.invalidation_reason = 'checkout_tree_mismatch';
+    base.detail = `checked-out merge tree ${opts.checkoutTree.slice(0, 12)} != PR head tree ${prCommit.tree.slice(0, 12)} (base moved; fail fresh)`;
+    return base;
+  }
+
+  const revalidateLivePr = async (): Promise<string | null> => {
+    const liveBase = await deps.branchHead(baseBranch);
+    if (liveBase !== opts.expectedBase) {
+      return `${baseBranch} moved from ${opts.expectedBase.slice(0, 12)} to ${liveBase.slice(0, 12)}`;
+    }
+    if (deps.prState) {
+      const st = await deps.prState(opts.prNumber);
+      if (st.headRepo !== opts.repo) return `PR head repo changed to ${String(st.headRepo)}`;
+      if (st.headSha !== opts.expectedSha) return `PR head moved from ${opts.expectedSha.slice(0, 12)} to ${st.headSha.slice(0, 12)}`;
+      if (st.baseSha !== opts.expectedBase) return `PR base moved from ${opts.expectedBase.slice(0, 12)} to ${st.baseSha.slice(0, 12)}`;
+    }
+    return null;
+  };
+
+  const preDrift = await revalidateLivePr();
+  if (preDrift) {
+    base.invalidation_reason = 'moved_head_or_base';
+    base.detail = preDrift;
+    return base;
+  }
+
+  const [headRunsRaw, recentRunsRaw] = await Promise.all([
+    deps.runsForHead(profile.file, opts.expectedSha),
+    deps.recentRuns(profile.file),
+  ]);
+  const headRuns = filterAsOf(headRunsRaw, opts.asOfMs);
+  const recentRuns = filterAsOf(recentRunsRaw, opts.asOfMs);
+
+  const prFailure = await checkTargetPrHealth(deps, profile, opts.repo, opts.expectedSha, headRuns);
+  if (prFailure) {
+    base.invalidation_reason = 'target_head_pr_failed';
+    base.detail = prFailure;
+    return base;
+  }
+
+  const { dispatchRuns, vetoRuns } = await collectSameTreeRuns(
+    deps,
+    profile,
+    opts.repo,
+    opts.checkoutTree,
+    headRuns,
+    recentRuns,
+    base.rejected,
+  );
+  const newestExternalVeto = vetoRuns[0] ?? null;
+
+  const verifyExtraActionKey = async (
+    run: DedupRun,
+    artifactRecord: Record<string, unknown>,
+  ): Promise<
+    | { ok: true; sourceLinuxImg: string | null; sourceMacosImg: string | null; macosExactMatch: boolean }
+    | { ok: false; reason: InvalidationReason; detail: string }
+  > => {
+    const candWfSha = await resolveCandidateWorkflowBlobSha(deps, profile, run, artifactRecord);
+    if (!candWfSha || candWfSha !== opts.workflowBlobSha) {
+      return {
+        ok: false,
+        reason: 'workflow_definition_mismatch',
+        detail: `run ${run.id} workflow_blob_sha ${candWfSha?.slice(0, 12) ?? 'missing'} != ${opts.workflowBlobSha.slice(0, 12)}`,
+      };
+    }
+    if (artifactRecord.sccache !== undefined && String(artifactRecord.sccache) !== sccache) {
+      return {
+        ok: false,
+        reason: 'toolchain_env_mismatch',
+        detail: `run ${run.id} sccache=${String(artifactRecord.sccache)} != ${sccache}`,
+      };
+    }
+    const sourceLinuxImg = isKnownImageVersion(artifactRecord.linux_image_version) ? artifactRecord.linux_image_version.trim() : null;
+    const sourceMacosImg = isKnownImageVersion(artifactRecord.macos_image_version) ? artifactRecord.macos_image_version.trim() : null;
+    if (!sourceLinuxImg || !isKnownImageVersion(linuxImg) || sourceLinuxImg !== linuxImg) {
+      return {
+        ok: false,
+        reason: 'runner_image_mismatch',
+        detail: `run ${run.id} linux_image_version ${sourceLinuxImg ?? 'missing'} != target ${linuxImg}`,
+      };
+    }
+    const macosExactMatch = Boolean(sourceMacosImg && isKnownImageVersion(macosImg) && sourceMacosImg === macosImg);
+    return { ok: true, sourceLinuxImg, sourceMacosImg, macosExactMatch };
+  };
+
+  const applyVerifiedAcceptance = (
+    decision: 'reuse' | 'join',
+    outcome: 'reused_completed' | 'joined_inflight_verified',
+    run: DedupRun,
+    extra: { sourceLinuxImg: string | null; sourceMacosImg: string | null; macosExactMatch: boolean },
+    detail: string,
+  ): PrScopeDedupResult => {
+    const willSkipLinux = effectiveMode === 'skip-only' || effectiveMode === 'join';
+    const willSkipMacos = willSkipLinux && extra.macosExactMatch;
+    base.decision = decision;
+    base.coordination_outcome = outcome;
+    base.invalidation_reason = null;
+    base.source_run_id = run.id;
+    base.source_run_url = runUrl(opts.repo, run.id);
+    base.source_linux_image_version = extra.sourceLinuxImg;
+    base.source_macos_image_version = extra.sourceMacosImg;
+    base.would_reuse_linux = true;
+    base.would_reuse_macos = extra.macosExactMatch;
+    base.reused_linux = willSkipLinux;
+    base.reused_macos = willSkipMacos;
+    if (willSkipLinux && !willSkipMacos && opts.scopeMacos !== false) {
+      base.effective_targets = JSON.stringify([{ target: 'darwin-arm64' }]);
+    }
+    base.detail = detail;
+    return base;
+  };
+
+  let inFlightToJoin: DedupRun | null = null;
+
+  for (const run of dispatchRuns) {
+    if (newestExternalVeto && isNewerRun(newestExternalVeto, run)) {
+      base.rejected.push({
+        run_id: newestExternalVeto.id,
+        reason: 'newer_veto_run',
+        detail: `newer ${newestExternalVeto.event} run ${newestExternalVeto.id} (${String(newestExternalVeto.conclusion)}) vetoes older run ${run.id}`,
+      });
+      base.invalidation_reason = 'newer_veto_run';
+      base.detail = `newer ${newestExternalVeto.event} run ${newestExternalVeto.id} vetoed reuse/join`;
+      return base;
+    }
+
+    if (ACTIVE_STATUSES.has(run.status)) {
+      const activeVerdict = await isActiveRunEligibleToJoin(deps, profile, run, opts.ref, opts.expectedSha, base.rejected);
+      if (activeVerdict.eligible) {
+        const candWfSha = await resolveCandidateWorkflowBlobSha(deps, profile, run);
+        if (!candWfSha || candWfSha !== opts.workflowBlobSha) {
+          base.rejected.push({
+            run_id: run.id,
+            reason: 'workflow_definition_mismatch',
+            detail: `in-flight run ${run.id} workflow_blob_sha ${candWfSha?.slice(0, 12) ?? 'missing'} != ${opts.workflowBlobSha.slice(0, 12)}`,
+          });
+          continue;
+        }
+        inFlightToJoin = run;
+        break;
+      }
+      if (activeVerdict.veto) {
+        base.invalidation_reason = activeVerdict.reason;
+        base.detail = activeVerdict.detail;
+        return base;
+      }
+      continue;
+    }
+
+    if (run.status !== 'completed') continue;
+    if (run.conclusion === 'cancelled') {
+      base.rejected.push({ run_id: run.id, reason: 'newer_veto_run', detail: `run ${run.id} was cancelled` });
+      base.invalidation_reason = 'newer_veto_run';
+      base.detail = `newest same-tree run ${run.id} was cancelled; refusing to reuse older evidence`;
+      return base;
+    }
+    if (run.conclusion !== 'success') {
+      base.rejected.push({ run_id: run.id, reason: 'failed_aggregate', detail: `run ${run.id} concluded ${String(run.conclusion)}` });
+      base.invalidation_reason = 'failed_aggregate';
+      base.detail = `newest same-tree run ${run.id} concluded ${String(run.conclusion)}; fresh rerun required`;
+      return base;
+    }
+
+    const verdict = await verifyCandidate(
+      deps,
+      profile,
+      run,
+      opts.repo,
+      opts.ref,
+      opts.expectedSha,
+      opts.checkoutTree,
+      freshnessMs,
+      getNowMs(),
+      isAsOfReplay,
+    );
+    if (!verdict.ok) {
+      base.rejected.push({ run_id: run.id, reason: verdict.reason, detail: verdict.detail });
+      if (verdict.reason === 'failed_aggregate' || verdict.reason === 'newer_veto_run') {
+        base.invalidation_reason = verdict.reason;
+        base.detail = verdict.detail;
+        return base;
+      }
+      continue;
+    }
+
+    const extra = await verifyExtraActionKey(run, verdict.artifactRecord);
+    if (!extra.ok) {
+      base.rejected.push({ run_id: run.id, reason: extra.reason, detail: extra.detail });
+      continue;
+    }
+
+    const postDrift = await revalidateLivePr();
+    if (postDrift) {
+      base.invalidation_reason = 'moved_head_or_base';
+      base.detail = postDrift;
+      return base;
+    }
+
+    return applyVerifiedAcceptance(
+      'reuse',
+      'reused_completed',
+      run,
+      extra,
+      `${effectiveMode === 'shadow' ? 'shadow ' : ''}reused completed ${profile.file} run ${run.id} on tree ${opts.checkoutTree.slice(0, 12)} (linux_img=${extra.sourceLinuxImg}, macos_reuse=${extra.macosExactMatch})`,
+    );
+  }
+
+  if (!inFlightToJoin) {
+    base.invalidation_reason = 'no_matching_run';
+    base.detail = `no eligible completed or in-flight ${profile.file} run on tree ${opts.checkoutTree.slice(0, 12)}`;
+    return base;
+  }
+
+  base.joined_run_id = inFlightToJoin.id;
+  base.source_run_id = inFlightToJoin.id;
+  base.source_run_url = runUrl(opts.repo, inFlightToJoin.id);
+
+  if (effectiveMode === 'skip-only') {
+    base.invalidation_reason = 'in_flight_not_completed';
+    base.detail = `matching run ${inFlightToJoin.id} is still in progress; skip-only mode runs fresh`;
+    return base;
+  }
+
+  if (effectiveMode === 'shadow') {
+    base.decision = 'join';
+    base.coordination_outcome = 'joined_inflight_shadow';
+    base.invalidation_reason = null;
+    base.would_reuse_linux = true;
+    base.detail = `shadow join: eligible in-flight ${profile.file} run ${inFlightToJoin.id} on tree ${opts.checkoutTree.slice(0, 12)} (no wait, 0 jobs skipped)`;
+    return base;
+  }
+
+  // effectiveMode === 'join': bounded wait + post-completion verification
+  const waitStart = clock();
+  let joinedFinal = inFlightToJoin;
+  while (ACTIVE_STATUSES.has(joinedFinal.status)) {
+    const elapsed = clock() - waitStart;
+    if (elapsed >= joinTimeoutMs) {
+      base.coordination_outcome = 'joined_then_rerun';
+      base.invalidation_reason = 'join_wait_timeout';
+      base.join_waited_ms = elapsed;
+      base.failed_join_latency_penalty_ms = elapsed;
+      base.detail = `join wait on run ${joinedFinal.id} exceeded ${Math.round(joinTimeoutMs / 1000)}s; falling back to fresh run`;
+      return base;
+    }
+    const drift = await revalidateLivePr();
+    if (drift) {
+      base.coordination_outcome = 'joined_then_rerun';
+      base.invalidation_reason = 'moved_head_or_base';
+      base.join_waited_ms = elapsed;
+      base.failed_join_latency_penalty_ms = elapsed;
+      base.detail = `${drift} during join wait; falling back to fresh run`;
+      return base;
+    }
+    await sleep(Math.min(joinPollMs, joinTimeoutMs - elapsed));
+    joinedFinal = await deps.runById(joinedFinal.id);
+  }
+
+  const waitedMs = clock() - waitStart;
+  base.join_waited_ms = waitedMs;
+
+  const postWaitDrift = await revalidateLivePr();
+  if (postWaitDrift) {
+    base.coordination_outcome = 'joined_then_rerun';
+    base.invalidation_reason = 'moved_head_or_base';
+    base.failed_join_latency_penalty_ms = waitedMs;
+    base.detail = `${postWaitDrift} after join wait; falling back to fresh run`;
+    return base;
+  }
+
+  if (joinedFinal.status !== 'completed' || joinedFinal.conclusion !== 'success') {
+    base.coordination_outcome = 'joined_then_rerun';
+    base.invalidation_reason = 'joined_run_failed_or_cancelled';
+    base.failed_join_latency_penalty_ms = waitedMs;
+    base.detail = `joined run ${joinedFinal.id} concluded ${String(joinedFinal.conclusion)}; falling back to fresh run (penalty=${Math.round(waitedMs / 1000)}s)`;
+    return base;
+  }
+
+  const postVerdict = await verifyCandidate(
+    deps,
+    profile,
+    joinedFinal,
+    opts.repo,
+    opts.ref,
+    opts.expectedSha,
+    opts.checkoutTree,
+    freshnessMs,
+    getNowMs(),
+    isAsOfReplay,
+  );
+  if (!postVerdict.ok) {
+    base.rejected.push({ run_id: joinedFinal.id, reason: postVerdict.reason, detail: postVerdict.detail });
+    base.coordination_outcome = 'joined_then_rerun';
+    base.invalidation_reason = postVerdict.reason;
+    base.failed_join_latency_penalty_ms = waitedMs;
+    base.detail = `joined run ${joinedFinal.id} failed post-completion verification: ${postVerdict.detail}`;
+    return base;
+  }
+
+  const postExtra = await verifyExtraActionKey(joinedFinal, postVerdict.artifactRecord);
+  if (!postExtra.ok) {
+    base.rejected.push({ run_id: joinedFinal.id, reason: postExtra.reason, detail: postExtra.detail });
+    base.coordination_outcome = 'joined_then_rerun';
+    base.invalidation_reason = postExtra.reason;
+    base.failed_join_latency_penalty_ms = waitedMs;
+    base.detail = `joined run ${joinedFinal.id} failed action-key check: ${postExtra.detail}`;
+    return base;
+  }
+
+  return applyVerifiedAcceptance(
+    'join',
+    'joined_inflight_verified',
+    joinedFinal,
+    postExtra,
+    `joined and verified ${profile.file} run ${joinedFinal.id} after ${Math.round(waitedMs / 1000)}s (linux_img=${postExtra.sourceLinuxImg}, macos_reuse=${postExtra.macosExactMatch})`,
+  );
+}
+
+export function writePrScopeOutputs(res: PrScopeDedupResult, opts: { githubOutput?: string; summary?: string }): void {
+  if (opts.githubOutput) {
+    const lines = [
+      `reused_linux=${res.reused_linux ? 'true' : 'false'}`,
+      `reused_macos=${res.reused_macos ? 'true' : 'false'}`,
+      `decision=${res.decision}`,
+      `coordination_outcome=${res.coordination_outcome}`,
+      `invalidation_reason=${res.invalidation_reason ?? ''}`,
+      `source_run_id=${res.source_run_id ?? ''}`,
+      `source_run_url=${res.source_run_url ?? ''}`,
+      `source_macos_image_version=${res.source_macos_image_version ?? ''}`,
+      `action_key_sha=${res.action_key_sha}`,
+      `effective_targets=${res.effective_targets}`,
+      `failed_join_latency_penalty_ms=${res.failed_join_latency_penalty_ms}`,
+    ];
+    appendFileSync(opts.githubOutput, `${lines.join('\n')}\n`);
+  }
+  if (opts.summary) {
+    const summaryLine = [
+      '### PR Rust Engine Deduplication (' + res.pr_dedup_mode + ')',
+      '- **Decision:** ' + res.decision + ' (' + res.coordination_outcome + ')',
+      '- **Reused Linux / macOS:** ' + res.reused_linux + ' / ' + res.reused_macos + ' (would reuse: ' + res.would_reuse_linux + ' / ' + res.would_reuse_macos + ')',
+      '- **Action Key SHA:** ' + res.action_key_sha + ' (tree ' + res.checkout_tree.slice(0, 12) + ', wf ' + res.workflow_blob_sha.slice(0, 12) + ')',
+      res.source_run_url ? '- **Source Run:** ' + res.source_run_url : '- **Source Run:** none',
+      res.failed_join_latency_penalty_ms > 0 ? '- **Failed-Join Latency Penalty:** ' + Math.round(res.failed_join_latency_penalty_ms / 1000) + 's' : null,
+      '- **Detail:** ' + inert(res.detail, 300),
+      '',
+    ]
+      .filter((x): x is string => x !== null)
+      .join('\n');
+    appendFileSync(opts.summary, `${summaryLine}\n`);
+  }
+}
+
 export function apiDedupDeps(client: GitHubClient): DedupDeps {
   const commits = new Map<string, Promise<{ tree: string; parents: string[] }>>();
   return {
@@ -2161,6 +2781,41 @@ export function apiDedupDeps(client: GitHubClient): DedupDeps {
       const body = Object.keys(inputs).length > 0 ? { ref, inputs } : { ref };
       await client.request('POST', `repos/{repo}/actions/workflows/${encodeURIComponent(workflowFile)}/dispatches`, body);
     },
+    async fileBlobSha(path, refSha) {
+      const encoded = path.split('/').map(encodeURIComponent).join('/');
+      const r = await client.request<{ sha?: string }>('GET', `repos/{repo}/contents/${encoded}?ref=${encodeURIComponent(refSha)}`);
+      return typeof r.sha === 'string' && SHA_RE.test(r.sha) ? r.sha : null;
+    },
+    async prFiles(prNumber) {
+      const pr = await client.request<{ changed_files?: number }>('GET', `repos/{repo}/pulls/${prNumber}`);
+      const expected = pr.changed_files ?? 0;
+      if (!(expected > 0 && expected < 3000)) return { files: [], complete: false };
+      const files: string[] = [];
+      for (let page = 1; page <= 30; page += 1) {
+        const batch = await client.request<Array<{ filename: string; previous_filename?: string }>>(
+          'GET',
+          `repos/{repo}/pulls/${prNumber}/files?per_page=100&page=${page}`,
+        );
+        for (const item of batch) {
+          files.push(item.filename);
+          if (item.previous_filename) files.push(item.previous_filename);
+        }
+        if (batch.length < 100) break;
+      }
+      return { files, complete: files.length >= expected };
+    },
+    async prState(prNumber) {
+      const pr = await client.request<{
+        head: { sha: string; repo?: { full_name?: string } | null };
+        base: { sha: string; ref: string };
+      }>('GET', `repos/{repo}/pulls/${prNumber}`);
+      return {
+        headSha: pr.head.sha,
+        baseSha: pr.base.sha,
+        baseRef: pr.base.ref,
+        headRepo: pr.head.repo?.full_name ?? null,
+      };
+    },
   };
 }
 
@@ -2187,6 +2842,18 @@ function parseCliArgs(argv: string[]) {
   let joinTimeoutSeconds: number | undefined;
   let joinPollSeconds: number | undefined;
   let threadId: string | undefined;
+  let prScopeCheck = false;
+  let prNumber: number | undefined;
+  let headRepo: string | undefined;
+  let checkoutTree: string | undefined;
+  let workflowBlobSha: string | undefined;
+  let sccache: string | undefined;
+  let linuxImageVersion: string | undefined;
+  let macosImageVersion: string | undefined;
+  let scopeMacos: boolean | undefined;
+  let prDedupMode: PrScopeDedupMode = 'shadow';
+  let githubOutput: string | undefined;
+  let summaryPath: string | undefined;
 
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i]!;
@@ -2220,6 +2887,23 @@ function parseCliArgs(argv: string[]) {
     else if (a === '--join-timeout-seconds') joinTimeoutSeconds = Number(next());
     else if (a === '--join-poll-seconds') joinPollSeconds = Number(next());
     else if (a === '--thread-id') threadId = next();
+    else if (a === '--pr-scope-check') prScopeCheck = true;
+    else if (a === '--pr') prNumber = Number(next());
+    else if (a === '--head-repo') headRepo = next();
+    else if (a === '--checkout-tree') checkoutTree = next();
+    else if (a === '--workflow-blob-sha') workflowBlobSha = next();
+    else if (a === '--sccache') sccache = next();
+    else if (a === '--linux-image-version') linuxImageVersion = next();
+    else if (a === '--macos-image-version') macosImageVersion = next();
+    else if (a === '--scope-macos') scopeMacos = next() !== 'false';
+    else if (a === '--pr-dedup-mode') {
+      const v = next();
+      if (v !== 'off' && v !== 'shadow' && v !== 'skip-only' && v !== 'join') {
+        throw new Error(`invalid --pr-dedup-mode: ${v} (expected off|shadow|skip-only|join)`);
+      }
+      prDedupMode = v;
+    } else if (a === '--github-output') githubOutput = next();
+    else if (a === '--summary') summaryPath = next();
     else if (a === '--json') continue;
     else if (a === '--input' || a === '-f') {
       const kv = next();
@@ -2258,7 +2942,30 @@ function parseCliArgs(argv: string[]) {
     throw new Error('--as-of and --shadow-head-sha are only permitted in --shadow mode');
   }
 
+  if (prScopeCheck) {
+    if (!(typeof prNumber === 'number' && Number.isSafeInteger(prNumber) && prNumber > 0)) {
+      throw new Error('--pr <positive integer> is required with --pr-scope-check');
+    }
+    if (!expectedSha || !expectedBase || !checkoutTree || !workflowBlobSha) {
+      throw new Error('--expected-sha, --expected-base, --checkout-tree, and --workflow-blob-sha are required with --pr-scope-check');
+    }
+    if (!SHA_RE.test(checkoutTree)) throw new Error(`invalid --checkout-tree: ${JSON.stringify(checkoutTree)}`);
+    if (!SHA_RE.test(workflowBlobSha)) throw new Error(`invalid --workflow-blob-sha: ${JSON.stringify(workflowBlobSha)}`);
+  }
+
   return {
+    prScopeCheck,
+    prNumber,
+    headRepo: headRepo ?? repo,
+    checkoutTree,
+    workflowBlobSha,
+    sccache,
+    linuxImageVersion,
+    macosImageVersion,
+    scopeMacos,
+    prDedupMode,
+    githubOutput,
+    summaryPath,
     repo,
     workflow,
     ref,
@@ -2289,6 +2996,34 @@ if (import.meta.main) {
   try {
     const cli = parseCliArgs(process.argv.slice(2));
     const deps = apiDedupDeps(restClient(cli.repo));
+    if (cli.prScopeCheck) {
+      const res = await evaluatePrScopeDedup(deps, {
+        repo: cli.repo,
+        workflow: cli.workflow,
+        prNumber: cli.prNumber!,
+        ref: cli.ref,
+        headRepo: cli.headRepo,
+        expectedSha: cli.expectedSha!,
+        expectedBase: cli.expectedBase!,
+        baseBranch: cli.baseBranch,
+        checkoutTree: cli.checkoutTree!,
+        workflowBlobSha: cli.workflowBlobSha!,
+        sccache: cli.sccache,
+        linuxImageVersion: cli.linuxImageVersion,
+        macosImageVersion: cli.macosImageVersion,
+        scopeMacos: cli.scopeMacos,
+        prDedupMode: cli.prDedupMode,
+        dedupDisabled: cli.dedupDisabled,
+        freshnessHours: cli.freshnessHours,
+        joinTimeoutMs: cli.joinTimeoutMs,
+        joinPollMs: cli.joinPollMs,
+        asOfMs: cli.asOfMs,
+        nowMs: cli.nowMs,
+      });
+      writePrScopeOutputs(res, { githubOutput: cli.githubOutput, summary: cli.summaryPath });
+      console.log(JSON.stringify(res));
+      process.exit(0);
+    }
     const res = await decideAndDispatch(deps, cli);
     console.log(JSON.stringify(res));
     if (res.refused) {

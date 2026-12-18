@@ -3,13 +3,19 @@ import { execFileSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { runInNewContext } from 'node:vm';
+import { load as loadYaml } from 'js-yaml';
 import {
   DEDUP_PROFILES,
   EXACT_HEAD_PROTECTED_WORKFLOWS,
+  PR_SCOPE_SCHEMA_VERSION,
+  SELF_MOD_BLOCKLIST,
   decideAndDispatch,
+  evaluatePrScopeDedup,
   fsLockLeaseStore,
   gitRefCasLeaseStore,
   leaseRefFor,
+  writePrScopeOutputs,
   type DedupDeps,
   type DedupJob,
   type DedupRun,
@@ -2125,5 +2131,405 @@ describe('ci-dispatch-dedup controller (DEDUP-284307 v1 + #284365 + Git remote C
       expect(rSameTreeMove.dispatched).toBe(false);
       expect(stateSameTreeMove.dispatches).toHaveLength(0);
     });
+  });
+});
+
+describe('PR scope rust-engine dedup (evaluatePrScopeDedup + rust-engine.yml graph)', () => {
+  const TREE_4C17 = '4c17a16a0e04d6bc7f74cb541662b9edc6cef2ec';
+  const WF_BLOB_492A = '492a92008c56e07638e0ffb1a62404d92b505df6';
+  const FORECAST_SHA = '9ab6c20ebab53f3e4cf7c6f753dfd33a22fbdd01';
+  const PR_SHA = '205df7a264c8a674f0231c15858700897ea7d2a2';
+  const BASE_SHA = 'ba945cfd5e5971b1c2c7a557fea8933ba17d39be';
+  const RUN_FORECAST_12352 = 50_307_289_984;
+
+  function makePrScopeDeps(overrides: {
+    runs?: DedupRun[];
+    headRuns?: DedupRun[];
+    jobsByRun?: Record<number, DedupJob[]>;
+    artifact?: Record<string, unknown> | null;
+    prFiles?: { files: string[]; complete: boolean };
+    prState?: { headSha: string; baseSha: string; baseRef: string; headRepo: string | null };
+    branchHead?: string;
+    wfBlobBySha?: Record<string, string | null>;
+    onRunById?: (runId: number, call: number) => DedupRun;
+  } = {}): DedupDeps {
+    const defaultRun: DedupRun = {
+      id: RUN_FORECAST_12352,
+      run_attempt: 1,
+      event: 'workflow_dispatch',
+      status: 'completed',
+      conclusion: 'success',
+      head_sha: FORECAST_SHA,
+      head_branch: 'gbrain-train/d1-12352-4c17a16a',
+      path: '.github/workflows/rust-engine.yml',
+      created_at: '2026-12-18T13:41:21Z',
+      updated_at: '2026-12-18T14:06:31Z',
+      head_repository: { full_name: REPO },
+    };
+    const runs = overrides.runs ?? [defaultRun];
+    const headRuns = overrides.headRuns ?? [];
+    const jobsByRun: Record<number, DedupJob[]> = overrides.jobsByRun ?? {
+      [RUN_FORECAST_12352]: makeRustEngineJobs('2026-12-18T13:41:21Z'),
+    };
+    const defaultArtifact: Record<string, unknown> = {
+      ...makeRustTreeArtifact(RUN_FORECAST_12352, FORECAST_SHA, TREE_4C17),
+      workflow_blob_sha: WF_BLOB_492A,
+      sccache: 'on',
+      linux_image_version: '20261214.36.1',
+      macos_image_version: '20261215.0569.1',
+    };
+    const artifactVal = overrides.artifact === undefined ? defaultArtifact : overrides.artifact;
+    const commits: Record<string, { tree: string; parents: string[] }> = {
+      [FORECAST_SHA]: { tree: TREE_4C17, parents: [BASE_SHA] },
+      [PR_SHA]: { tree: TREE_4C17, parents: [BASE_SHA] },
+    };
+    let runByIdCalls = 0;
+
+    return {
+      async branchHead() {
+        return overrides.branchHead ?? BASE_SHA;
+      },
+      async commit(sha) {
+        const c = commits[sha];
+        if (!c) throw new Error(`unknown commit ${sha}`);
+        return c;
+      },
+      async runsForHead() {
+        return headRuns;
+      },
+      async recentRuns() {
+        return runs;
+      },
+      async runById(runId) {
+        runByIdCalls += 1;
+        if (overrides.onRunById) return overrides.onRunById(runId, runByIdCalls);
+        const found = runs.find(r => r.id === runId);
+        if (!found) throw new Error(`unknown run ${runId}`);
+        return found;
+      },
+      async jobs(runId) {
+        return jobsByRun[runId] ?? [];
+      },
+      async artifact() {
+        return artifactVal ? { value: artifactVal } : { reason: 'missing' };
+      },
+      async dispatch() {
+        throw new Error('evaluatePrScopeDedup must never dispatch');
+      },
+      async fileBlobSha(_path, refSha) {
+        if (overrides.wfBlobBySha && Object.hasOwn(overrides.wfBlobBySha, refSha)) {
+          return overrides.wfBlobBySha[refSha] ?? null;
+        }
+        return WF_BLOB_492A;
+      },
+      async prFiles() {
+        return overrides.prFiles ?? { files: ['src/core/decide-proposals.ts', 'test/decide-proposals.test.ts'], complete: true };
+      },
+      async prState() {
+        return overrides.prState ?? { headSha: PR_SHA, baseSha: BASE_SHA, baseRef: 'master', headRepo: REPO };
+      },
+    };
+  }
+
+  test('1. Shadow default skips 0 jobs, active mode skips Linux while keeping macOS fresh on unverified/mismatched ImageVersion', async () => {
+    const deps = makePrScopeDeps();
+    const baseOpts = {
+      repo: REPO,
+      workflow: 'rust-engine.yml',
+      prNumber: 12352,
+      ref: 'fix/example-12352',
+      headRepo: REPO,
+      expectedSha: PR_SHA,
+      expectedBase: BASE_SHA,
+      checkoutTree: TREE_4C17,
+      workflowBlobSha: WF_BLOB_492A,
+      sccache: 'on',
+      linuxImageVersion: '20261214.36.1',
+      scopeMacos: true,
+      nowMs: Date.parse('2026-12-18T14:20:00Z'),
+    };
+
+    // Shadow mode: observes reuse hit, skips 0 jobs
+    const shadow = await evaluatePrScopeDedup(deps, { ...baseOpts, prDedupMode: 'shadow' });
+    expect(shadow.schema).toBe(PR_SCOPE_SCHEMA_VERSION);
+    expect(shadow.decision).toBe('reuse');
+    expect(shadow.coordination_outcome).toBe('reused_completed');
+    expect(shadow.reused_linux).toBe(false);
+    expect(shadow.reused_macos).toBe(false);
+    expect(shadow.would_reuse_linux).toBe(true);
+    expect(shadow.would_reuse_macos).toBe(false);
+    expect(shadow.effective_targets).toBe('');
+    expect(shadow.source_run_id).toBe(RUN_FORECAST_12352);
+    expect(shadow.source_macos_image_version).toBe('20261215.0569.1');
+
+    // Active skip-only mode from ubuntu-latest (no macOS ImageVersion known): reuses Linux only, runs darwin-arm64 fresh
+    const activeLinuxOnly = await evaluatePrScopeDedup(deps, { ...baseOpts, prDedupMode: 'skip-only' });
+    expect(activeLinuxOnly.decision).toBe('reuse');
+    expect(activeLinuxOnly.reused_linux).toBe(true);
+    expect(activeLinuxOnly.reused_macos).toBe(false);
+    expect(activeLinuxOnly.effective_targets).toBe('[{"target":"darwin-arm64"}]');
+
+    // macOS runner image patch drift (20261215.0569.1 vs 20261207.0551.1): MUST NOT reuse macOS despite <24h TTL
+    const macDrift = await evaluatePrScopeDedup(deps, {
+      ...baseOpts,
+      prDedupMode: 'skip-only',
+      macosImageVersion: '20261207.0551.1',
+    });
+    expect(macDrift.reused_linux).toBe(true);
+    expect(macDrift.reused_macos).toBe(false);
+    expect(macDrift.effective_targets).toBe('[{"target":"darwin-arm64"}]');
+
+    // Exact macOS ImageVersion match: reuses both platforms
+    const macExact = await evaluatePrScopeDedup(deps, {
+      ...baseOpts,
+      prDedupMode: 'skip-only',
+      macosImageVersion: '20261215.0569.1',
+    });
+    expect(macExact.reused_linux).toBe(true);
+    expect(macExact.reused_macos).toBe(true);
+    expect(macExact.effective_targets).toBe('');
+
+    // Linux runner image mismatch: fails closed completely (0 jobs skipped)
+    const linuxDrift = await evaluatePrScopeDedup(deps, {
+      ...baseOpts,
+      prDedupMode: 'skip-only',
+      linuxImageVersion: '20261216.01.1',
+    });
+    expect(linuxDrift.decision).toBe('rerun');
+    expect(linuxDrift.reused_linux).toBe(false);
+    expect(linuxDrift.reused_macos).toBe(false);
+    expect(linuxDrift.rejected.some(r => r.reason === 'runner_image_mismatch')).toBe(true);
+  });
+
+  test('2. In-flight join handles shadow, skip-only, verified join, and records exact failed_join_latency_penalty_ms on failure/cancel/timeout/drift', async () => {
+    const inFlightRun: DedupRun = {
+      id: RUN_FORECAST_12352,
+      run_attempt: 1,
+      event: 'workflow_dispatch',
+      status: 'in_progress',
+      conclusion: null,
+      head_sha: FORECAST_SHA,
+      head_branch: 'gbrain-train/d1-12352-4c17a16a',
+      path: '.github/workflows/rust-engine.yml',
+      created_at: '2026-12-18T13:41:21Z',
+      updated_at: '2026-12-18T13:42:00Z',
+      head_repository: { full_name: REPO },
+    };
+    const baseOpts = {
+      repo: REPO,
+      workflow: 'rust-engine.yml',
+      prNumber: 12352,
+      ref: 'fix/example-12352',
+      headRepo: REPO,
+      expectedSha: PR_SHA,
+      expectedBase: BASE_SHA,
+      checkoutTree: TREE_4C17,
+      workflowBlobSha: WF_BLOB_492A,
+      linuxImageVersion: '20261214.36.1',
+      joinPollMs: 1_000,
+      joinTimeoutMs: 5_000,
+    };
+
+    // Shadow mode detects join without waiting and skips 0 jobs
+    const shadowJoin = await evaluatePrScopeDedup(makePrScopeDeps({ runs: [inFlightRun] }), {
+      ...baseOpts,
+      prDedupMode: 'shadow',
+    });
+    expect(shadowJoin.decision).toBe('join');
+    expect(shadowJoin.coordination_outcome).toBe('joined_inflight_shadow');
+    expect(shadowJoin.join_waited_ms).toBe(0);
+    expect(shadowJoin.reused_linux).toBe(false);
+
+    // skip-only mode does not wait on in-flight run
+    const skipOnly = await evaluatePrScopeDedup(makePrScopeDeps({ runs: [inFlightRun] }), {
+      ...baseOpts,
+      prDedupMode: 'skip-only',
+    });
+    expect(skipOnly.decision).toBe('rerun');
+    expect(skipOnly.invalidation_reason).toBe('in_flight_not_completed');
+    expect(skipOnly.join_waited_ms).toBe(0);
+
+    // join mode: completes green and passes post-completion verification -> 0 failed-join penalty
+    let tOk = Date.parse('2026-12-18T14:14:00Z');
+    const depsOk = makePrScopeDeps({
+      runs: [inFlightRun],
+      onRunById: (_id, call) =>
+        call >= 2 ? { ...inFlightRun, status: 'completed', conclusion: 'success', updated_at: '2026-12-18T14:06:31Z' } : inFlightRun,
+    });
+    const joinOk = await evaluatePrScopeDedup(depsOk, {
+      ...baseOpts,
+      prDedupMode: 'join',
+      nowFn: () => tOk,
+      sleepFn: async ms => { tOk += ms; },
+    });
+    expect(joinOk.decision).toBe('join');
+    expect(joinOk.coordination_outcome).toBe('joined_inflight_verified');
+    expect(joinOk.reused_linux).toBe(true);
+    expect(joinOk.reused_macos).toBe(false);
+    expect(joinOk.join_waited_ms).toBe(2_000);
+    expect(joinOk.failed_join_latency_penalty_ms).toBe(0);
+
+    // join mode: forecast fails after 3s wait -> joined_then_rerun with failed_join_latency_penalty_ms === 3000
+    let tFail = Date.parse('2026-12-18T14:14:00Z');
+    const depsFail = makePrScopeDeps({
+      runs: [inFlightRun],
+      onRunById: (_id, call) =>
+        call >= 3 ? { ...inFlightRun, status: 'completed', conclusion: 'failure' } : inFlightRun,
+    });
+    const joinFail = await evaluatePrScopeDedup(depsFail, {
+      ...baseOpts,
+      prDedupMode: 'join',
+      nowFn: () => tFail,
+      sleepFn: async ms => { tFail += ms; },
+    });
+    expect(joinFail.decision).toBe('rerun');
+    expect(joinFail.coordination_outcome).toBe('joined_then_rerun');
+    expect(joinFail.invalidation_reason).toBe('joined_run_failed_or_cancelled');
+    expect(joinFail.reused_linux).toBe(false);
+    expect(joinFail.join_waited_ms).toBe(3_000);
+    expect(joinFail.failed_join_latency_penalty_ms).toBe(3_000);
+
+    // join mode: timeout -> joined_then_rerun with failed_join_latency_penalty_ms === joinTimeoutMs
+    let tTo = Date.parse('2026-12-18T14:14:00Z');
+    const joinTimeout = await evaluatePrScopeDedup(makePrScopeDeps({ runs: [inFlightRun] }), {
+      ...baseOpts,
+      prDedupMode: 'join',
+      nowFn: () => tTo,
+      sleepFn: async ms => { tTo += ms; },
+    });
+    expect(joinTimeout.decision).toBe('rerun');
+    expect(joinTimeout.coordination_outcome).toBe('joined_then_rerun');
+    expect(joinTimeout.invalidation_reason).toBe('join_wait_timeout');
+    expect(joinTimeout.failed_join_latency_penalty_ms).toBe(5_000);
+  });
+
+  test('3. Hard fail-closed negative controls: kill switch, protected workflows, forks, self-mod blocklist, master drift, workflow blob drift, and outputs writer', async () => {
+    const baseOpts = {
+      repo: REPO,
+      workflow: 'rust-engine.yml',
+      prNumber: 12352,
+      ref: 'fix/example-12352',
+      headRepo: REPO,
+      expectedSha: PR_SHA,
+      expectedBase: BASE_SHA,
+      checkoutTree: TREE_4C17,
+      workflowBlobSha: WF_BLOB_492A,
+      linuxImageVersion: '20261214.36.1',
+      prDedupMode: 'skip-only' as const,
+      nowMs: Date.parse('2026-12-18T14:20:00Z'),
+    };
+
+    const off = await evaluatePrScopeDedup(makePrScopeDeps(), { ...baseOpts, prDedupMode: 'off' });
+    expect(off.invalidation_reason).toBe('kill_switch_disabled');
+    expect(off.reused_linux).toBe(false);
+
+    const killed = await evaluatePrScopeDedup(makePrScopeDeps(), { ...baseOpts, dedupDisabled: true });
+    expect(killed.invalidation_reason).toBe('kill_switch_disabled');
+    expect(killed.reused_linux).toBe(false);
+
+    for (const wf of ['test.yml', 'e2e.yml', 'rust-addon-required.yml', 'rust-master-preserved-base.yml']) {
+      const prot = await evaluatePrScopeDedup(makePrScopeDeps(), { ...baseOpts, workflow: wf });
+      expect(prot.refused, wf).toBe(true);
+      expect(prot.invalidation_reason, wf).toBe('protected_workflow');
+    }
+
+    const fork = await evaluatePrScopeDedup(makePrScopeDeps(), { ...baseOpts, headRepo: 'contributor/gbrain' });
+    expect(fork.refused).toBe(true);
+    expect(fork.invalidation_reason).toBe('fork_run_untrusted');
+
+    for (const blocked of ['.github/workflows/rust-engine.yml', 'scripts/ci-dispatch-dedup.ts', '.gstack/pregate.json']) {
+      expect((SELF_MOD_BLOCKLIST as readonly string[]).includes(blocked)).toBe(true);
+      const sm = await evaluatePrScopeDedup(makePrScopeDeps({ prFiles: { files: ['src/foo.ts', blocked], complete: true } }), baseOpts);
+      expect(sm.refused, blocked).toBe(true);
+      expect(sm.invalidation_reason, blocked).toBe('self_modification_blocklist');
+    }
+
+    const incompleteFiles = await evaluatePrScopeDedup(makePrScopeDeps({ prFiles: { files: [], complete: false } }), baseOpts);
+    expect(incompleteFiles.refused).toBe(true);
+    expect(incompleteFiles.invalidation_reason).toBe('self_modification_blocklist');
+
+    const treeDrift = await evaluatePrScopeDedup(makePrScopeDeps(), { ...baseOpts, checkoutTree: 'f'.repeat(40) });
+    expect(treeDrift.invalidation_reason).toBe('checkout_tree_mismatch');
+    expect(treeDrift.reused_linux).toBe(false);
+
+    const wfDrift = await evaluatePrScopeDedup(makePrScopeDeps(), { ...baseOpts, workflowBlobSha: 'a'.repeat(40) });
+    expect(wfDrift.decision).toBe('rerun');
+    expect(wfDrift.rejected.some(r => r.reason === 'workflow_definition_mismatch')).toBe(true);
+
+    const sccacheDrift = await evaluatePrScopeDedup(makePrScopeDeps(), { ...baseOpts, sccache: 'off' });
+    expect(sccacheDrift.decision).toBe('rerun');
+    expect(sccacheDrift.rejected.some(r => r.reason === 'toolchain_env_mismatch')).toBe(true);
+
+    const movedBase = await evaluatePrScopeDedup(makePrScopeDeps({ branchHead: '9'.repeat(40) }), baseOpts);
+    expect(movedBase.invalidation_reason).toBe('moved_head_or_base');
+
+    // writePrScopeOutputs emits valid GitHub Actions outputs + summary
+    const tmp = mkdtempSync(join(tmpdir(), 'gbrain-pr-dedup-out-'));
+    try {
+      const ghOut = join(tmp, 'github_output');
+      const ghSum = join(tmp, 'summary.md');
+      const res = await evaluatePrScopeDedup(makePrScopeDeps(), baseOpts);
+      writePrScopeOutputs(res, { githubOutput: ghOut, summary: ghSum });
+      const outText = readFileSync(ghOut, 'utf8');
+      expect(outText).toContain('reused_linux=true');
+      expect(outText).toContain('reused_macos=false');
+      expect(outText).toContain('effective_targets=[{"target":"darwin-arm64"}]');
+      expect(outText).toContain('failed_join_latency_penalty_ms=0');
+      expect(readFileSync(ghSum, 'utf8')).toContain('PR Rust Engine Deduplication (skip-only)');
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  test('4. rust-engine.yml workflow graph defaults to shadow, preserves workflow_dispatch/push/fail-closed execution, and never lets rust-engine-reused upload rust-engine-tree', () => {
+    const wfPath = join(import.meta.dir, '../../.github/workflows/rust-engine.yml');
+    const wf = loadYaml(readFileSync(wfPath, 'utf8')) as {
+      jobs: Record<string, { if?: string; needs?: string | string[]; steps?: Array<{ name?: string; uses?: string; env?: Record<string, string>; with?: Record<string, unknown> }> }>;
+    };
+
+    const evalIf = (expr: string, ctx: Record<string, unknown>) => {
+      const jsExpr = expr
+        .replace(/^\$\{\{\s*|\s*\}\}$/g, '')
+        .replace(/needs\.([\w-]+)\./g, (_, j: string) => `needs[${JSON.stringify(j)}].`)
+        .replace(/github\.event\.pull_request\.head\.repo\.full_name/g, '(github.event?.pull_request?.head?.repo?.full_name ?? null)');
+      return Boolean(runInNewContext(jsExpr, { cancelled: () => false, ...ctx }, { timeout: 100 }));
+    };
+
+    // Default mode in reuse-join must be 'shadow'
+    const dedupStep = wf.jobs['reuse-join']!.steps!.find(s => s.name === 'Evaluate PR rust-engine dedup')!;
+    expect(dedupStep.env?.PR_DEDUP_MODE).toBe("${{ vars.GBRAIN_PR_RUST_DEDUP_MODE || 'shadow' }}");
+
+    // reuse-join runs ONLY on same-repo pull_request with dedup_eligible=true and mode!=off
+    const rjIf = wf.jobs['reuse-join']!.if!;
+    const okScope = { result: 'success', outputs: { run: 'true', rust: 'true', macos: 'true', checks: 'true', dedup_eligible: 'true' } };
+    expect(evalIf(rjIf, { github: { event_name: 'pull_request', repository: REPO, event: { pull_request: { head: { repo: { full_name: REPO } } } } }, needs: { scope: okScope }, vars: {} })).toBe(true);
+    expect(evalIf(rjIf, { github: { event_name: 'pull_request', repository: REPO, event: { pull_request: { head: { repo: { full_name: 'fork/gbrain' } } } } }, needs: { scope: okScope }, vars: {} })).toBe(false);
+    expect(evalIf(rjIf, { github: { event_name: 'workflow_dispatch', repository: REPO, event: {} }, needs: { scope: okScope }, vars: {} })).toBe(false);
+    expect(evalIf(rjIf, { github: { event_name: 'pull_request', repository: REPO, event: { pull_request: { head: { repo: { full_name: REPO } } } } }, needs: { scope: okScope }, vars: { GBRAIN_PR_RUST_DEDUP_MODE: 'off' } })).toBe(false);
+    expect(evalIf(rjIf, { github: { event_name: 'pull_request', repository: REPO, event: { pull_request: { head: { repo: { full_name: REPO } } } } }, needs: { scope: okScope }, vars: { GBRAIN_DISPATCH_DEDUP: '0' } })).toBe(false);
+    expect(evalIf(rjIf, { github: { event_name: 'pull_request', repository: REPO, event: { pull_request: { head: { repo: { full_name: REPO } } } } }, needs: { scope: { ...okScope, outputs: { ...okScope.outputs, dedup_eligible: 'false' } } }, vars: {} })).toBe(false);
+
+    // Every downstream job MUST run on workflow_dispatch (when reuse-join is skipped), on PR in shadow mode, and fail-closed when reuse-join failed
+    const downstream = ['checks', 'linux-addon', 'addon', 'shadow-follow', 'shadow-follow-pg', 'keyword-goldens', 'without-rust'] as const;
+    for (const j of downstream) {
+      const expr = wf.jobs[j]!.if!;
+      const dispatchNeeds = { scope: okScope, 'linux-addon': { result: 'success' }, 'reuse-join': { result: 'skipped', outputs: { reused_linux: '', reused_macos: '' } } };
+      expect(evalIf(expr, { github: { event_name: 'workflow_dispatch' }, needs: dispatchNeeds }), `${j} workflow_dispatch`).toBe(true);
+      const shadowNeeds = { scope: okScope, 'linux-addon': { result: 'success' }, 'reuse-join': { result: 'success', outputs: { reused_linux: 'false', reused_macos: 'false' } } };
+      expect(evalIf(expr, { github: { event_name: 'pull_request' }, needs: shadowNeeds }), `${j} shadow PR`).toBe(true);
+      const failedRjNeeds = { scope: okScope, 'linux-addon': { result: 'success' }, 'reuse-join': { result: 'failure', outputs: { reused_linux: '', reused_macos: '' } } };
+      expect(evalIf(expr, { github: { event_name: 'pull_request' }, needs: failedRjNeeds }), `${j} failed reuse-join`).toBe(true);
+
+      // Active Linux-only reuse skips Linux jobs, but addon MUST still run for darwin-arm64 when scope.macos=true & reused_macos=false
+      const activeLinuxOnlyNeeds = { scope: okScope, 'linux-addon': { result: 'skipped' }, 'reuse-join': { result: 'success', outputs: { reused_linux: 'true', reused_macos: 'false' } } };
+      expect(evalIf(expr, { github: { event_name: 'pull_request' }, needs: activeLinuxOnlyNeeds }), `${j} active linux-only reuse`).toBe(j === 'addon');
+    }
+
+    // rust-engine-reused NEVER uploads rust-engine-tree
+    const reusedJob = wf.jobs['rust-engine-reused']!;
+    const uploads = reusedJob.steps!.filter(s => s.uses?.startsWith('actions/upload-artifact@'));
+    expect(uploads).toHaveLength(1);
+    expect(uploads[0]!.with?.name).toBe('rust-engine-reuse-receipt');
+    expect(uploads[0]!.with?.name).not.toBe('rust-engine-tree');
   });
 });
