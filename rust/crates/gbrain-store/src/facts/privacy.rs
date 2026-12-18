@@ -391,13 +391,22 @@ fn hidden_by_entity_policy_sources(
         }
     }
     // `sharedHeldRuledSql`: a held fact is hidden when its entity sits under a folder rule (live,
-    // whatever the access state) the caller does not satisfy, or under a pending prefix. The rules the
-    // caller satisfies are `satisfied_rule_ids`, as `source:rule` ids (`gbrain_access_folder_rules`).
-    match (&row.entity_slug, held) {
-        (Some(entity), Some(_)) => {
+    // whatever the access state) the caller does not satisfy, or under a pending prefix.
+    held_entity_access_denied(read, row, &policy.satisfied_rule_ids)
+}
+
+/// `sharedHeldRuledSql` / `heldEntityRuledSql`: true when `row` sits on a holding page and its
+/// `entity_slug` is covered by a folder rule not in `satisfied` or by a pending prefix.
+pub(crate) fn held_entity_access_denied(
+    read: &dyn KvRead,
+    row: &FactRecord,
+    satisfied: &[String],
+) -> Result<bool> {
+    match (&row.entity_slug, &row.source_markdown_slug) {
+        (Some(entity), Some(slug)) if holding_slug(slug) => {
             let unsatisfied = folder_rules(read, &row.source_id, entity)?.iter().any(|r| {
                 let id = format!("{}:{}", r.source_id, r.rule_id);
-                !policy.satisfied_rule_ids.contains(&id)
+                !satisfied.contains(&id)
             });
             Ok(unsatisfied || pending_covers(read, &row.source_id, entity)?)
         }
@@ -486,7 +495,7 @@ pub(crate) fn hidden_for_member_withdrawal(
                 }
             }
         }
-        return Ok(false);
+        return held_entity_access_denied(read, row, &policy.satisfied_rule_ids);
     }
     hidden_by_entity_policy_sources(read, row, policy, oo)
 }
@@ -5806,5 +5815,82 @@ mod tests {
             )
             .unwrap();
         assert!(!sup_elig.iter().any(|r| r["id"] == json!(p27_q_old)));
+
+        // Pass 28 regressions:
+        // (1) read_member_page_withdrawal with deny_other_pages=true blocks held fact whose uncreated entity sits under an unsatisfied folder rule
+        store.put_access_policy_state("default").unwrap();
+        store
+            .put_access_rule(rule("p28-secret", "restricted-p28/", true))
+            .unwrap();
+        let p28_held_id = store
+            .insert_facts(
+                &serde_json::from_value(json!({
+                    "sourceId": "default",
+                    "rows": [{
+                        "entity_slug": "restricted-p28/uncreated",
+                        "source_markdown_slug": "memory/unattributed",
+                        "fact": "RUST_P28_DENY_OTHER_PAGES_HELD_RULED",
+                        "source": "manual",
+                        "visibility": "world",
+                    }],
+                }))
+                .unwrap(),
+            )
+            .unwrap()["ids"][0]
+            .as_i64()
+            .unwrap();
+        store
+            .expire_fact(&serde_json::from_value(json!({ "id": p28_held_id })).unwrap())
+            .unwrap();
+        store
+            .insert_fact_withdrawal(
+                "default",
+                "world",
+                "RUST_P28_DENY_OTHER_PAGES_HELD_RULED",
+                "restricted-p28/uncreated",
+                None,
+            )
+            .unwrap();
+        assert_eq!(
+            store
+                .read_member_page_withdrawal(
+                    &serde_json::from_value(json!({
+                        "sourceId": "default",
+                        "visibility": "world",
+                        "fact": "RUST_P28_DENY_OTHER_PAGES_HELD_RULED",
+                        "entitySlug": "restricted-p28/uncreated",
+                        "page": "memory/members/alice-example",
+                        "owner": true,
+                        "policy": {
+                            "honorAliases": true,
+                            "entityPrivacy": true,
+                            "ownerOnly": "fn",
+                        },
+                        "denyOtherPages": true,
+                    }))
+                    .unwrap()
+                )
+                .unwrap(),
+            None
+        );
+
+        // (2) owner_reaches_fact blocks held fact whose uncreated entity sits under an unsatisfied folder rule
+        assert!(
+            !store
+                .owner_reaches_fact(
+                    &serde_json::from_value(json!({
+                        "id": p28_held_id,
+                        "sourceId": "default",
+                        "policy": {
+                            "honorAliases": true,
+                            "entityPrivacy": true,
+                            "identity": ["member:alice-example"],
+                            "ownerOnly": "fn",
+                        },
+                    }))
+                    .unwrap()
+                )
+                .unwrap()
+        );
     }
 }

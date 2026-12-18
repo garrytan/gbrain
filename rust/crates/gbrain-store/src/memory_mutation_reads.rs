@@ -613,6 +613,10 @@ impl Store {
                     }
                 }
             }
+            let satisfied = policy.map_or(&[][..], |p| p.satisfied_rule_ids.as_slice());
+            if crate::facts::privacy::held_entity_access_denied(&*read, &row, satisfied)? {
+                return Ok(false);
+            }
         }
         for prov in crate::facts::privacy::fact_provenance_slugs(&*read, &row)? {
             if !check_origin_slug(&prov)? {

@@ -34,7 +34,8 @@ import { materializedPage } from './segmented-apply.ts';
 import { prepareFileTarget, snapshotLedger, unreadPageFile } from './page-prepare.ts';
 import { pageIdentityError } from './page-identity.ts';
 import { withTrustKeep } from './context.ts';
-import { callerMember, factOriginAllowedOnTargetSql, MEMBER_PAGE_PREFIX, memberEntityAllowedSql, onOwnedMemoryPageSql, remoteEntityFloorSql } from '../access/member-facts.ts';
+import { callerMember, factOriginAllowedOnTargetSql, heldEntityRuledSql, MEMBER_PAGE_PREFIX, memberEntityAllowedSql, onOwnedMemoryPageSql, remoteEntityFloorSql } from '../access/member-facts.ts';
+import { validQualifiedRuleId } from '../access/folder-rules.ts';
 import { factProvenanceOriginRuledSql, factProvenancePagesAllowedSql } from '../facts/provenance-slug-sql.ts';
 import { unbackedEntitySql } from '../facts/withdrawal-schema.ts';
 import { storedMemberCallerAccess, storedOwnerSpeaksForItself } from './page-visibility.ts';
@@ -112,14 +113,15 @@ export async function ownerReachesFact(engine: BrainEngine, id: number, sourceId
   if (schemaVersionSeen(engine) === undefined) await recordSchemaVersionIfKnown(engine);
   return withEngineScope(engine, async () => {
     const ownerPage = (alias: string) => `(${ownerReadPolicyFragment(alias, owner.identity, owner.satisfied)} AND ${readPolicyFragment(alias, owner.identity, true, owner.satisfied)})`;
-    const satisfiedArr = owner.satisfied.length
-      ? `ARRAY[${owner.satisfied.map(r => `'${r.replace(/'/g, "''")}'`).join(',')}]::text[]`
+    const validSatisfied = owner.satisfied.length && owner.satisfied.every(validQualifiedRuleId) ? [...new Set(owner.satisfied)].sort() : [];
+    const satisfiedArr = validSatisfied.length
+      ? `ARRAY[${validSatisfied.map(r => `'${r}'`).join(',')}]::text[]`
       : 'ARRAY[]::text[]';
     const ownMember = owner.identity.find(p => p.startsWith('member:'))?.slice('member:'.length);
     const ownMemberSlug = ownMember && /^[a-z0-9._-]+$/i.test(ownMember) ? `${MEMBER_PAGE_PREFIX}${ownMember}` : null;
     return (await engine.executeRaw(`SELECT 1 FROM facts WHERE id=$1 AND source_id=$2 AND NOT ${onOwnedMemoryPageSql('facts')}
       AND ${factProvenancePagesAllowedSql('facts', ownerPage('pp'))}
-      AND ${memberEntityAllowedSql('facts', ownerPage)}
+      AND (${memberEntityAllowedSql('facts', ownerPage)}${heldEntityRuledSql('facts', satisfiedArr)})
       ${factProvenanceOriginRuledSql('facts', { satisfiedArraySql: satisfiedArr, ownMemberSlug, lineage: true })}`, [id, sourceId])).length > 0;
   });
 }

@@ -3326,6 +3326,15 @@ for (const backend of testBackends()) {
             identity: ['member:alice-example'],
             satisfied: ['default:p27-secret-folder'],
           })).not.toBeNull();
+          const { ownerReachesFact } = await import('../src/core/persistence/forget-prepare.ts');
+          expect(await ownerReachesFact(engine, Number(p27HeldWd.id), 'default', {
+            identity: ['member:alice-example'],
+            satisfied: [],
+          })).toBe(false);
+          expect(await ownerReachesFact(engine, Number(p27HeldWd.id), 'default', {
+            identity: ['member:alice-example'],
+            satisfied: ['default:p27-secret-folder'],
+          })).toBe(true);
         });
       } finally {
         await close();
