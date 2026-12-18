@@ -927,9 +927,16 @@ function mapHistoryMessageEvents(
   }
 
   const histVoice = extractExplicitVoiceIdentity(msg);
+  let histVoiceConflictRecorded = false;
   const attachHistVoice = (ev: EpisodeEvent) => {
     if (histVoice.status === 'ok') ev.voice_ref = histVoice.value.voiceRef;
-    else if (histVoice.status === 'conflict') pushUnknown(ev, 'voice_ref');
+    else if (histVoice.status === 'conflict') {
+      pushUnknown(ev, 'voice_ref');
+      if (!histVoiceConflictRecorded) {
+        addGap(ctx.gaps, 'conflicting_voice_ref');
+        histVoiceConflictRecorded = true;
+      }
+    }
   };
   const role = nonEmptyString(msg.role);
   if (role === 'system' && oc?.kind === 'reset') {
@@ -941,6 +948,7 @@ function mapHistoryMessageEvents(
     ev.session_id = sessionHandle;
     if (workerHandle) ev.worker_id = workerHandle;
     ev.runtime = 'openclaw';
+    attachHistVoice(ev);
     unmappedFlags.push(false);
     return [ev];
   }
@@ -955,6 +963,7 @@ function mapHistoryMessageEvents(
     if (workerHandle) ev.worker_id = workerHandle;
     ev.runtime = 'openclaw';
     pushUnknown(ev, 'reason');
+    attachHistVoice(ev);
     unmappedFlags.push(false);
     return [ev];
   }

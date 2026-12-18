@@ -636,7 +636,10 @@ function mergeScanEntries(gateway: ArchiveScanEntry, files: ArchiveScanEntry[]):
           const existingIdx = byId.get(id);
           if (existingIdx !== undefined) {
             const cur = messages[existingIdx]!;
-            if (!cur.voiceRef && m.voiceRef) {
+            if (cur.voiceRef && m.voiceRef && cur.voiceRef !== m.voiceRef) {
+              const { voiceRef: _dropRef, originatingEvent: _dropOrigin, ...rest } = cur;
+              messages[existingIdx] = rest;
+            } else if (!cur.voiceRef && m.voiceRef) {
               messages[existingIdx] = {
                 ...cur,
                 voiceRef: m.voiceRef,
@@ -657,6 +660,23 @@ function mergeScanEntries(gateway: ArchiveScanEntry, files: ArchiveScanEntry[]):
 
 /** A run writes its pages in batches of this many conversation-days or bytes, so memory stays bounded on a large store. */
 const FLUSH_DAYS = 200;
+
+function collectDayVoiceLinks(raw: ParsedSession['messages'], indexes: readonly number[]): VoiceRefLinkInput[] {
+  const voiceLinks: VoiceRefLinkInput[] = [];
+  for (const i of indexes) {
+    const msg = raw[i]!;
+    if (msg.role !== 'user' || !msg.voiceRef) continue;
+    voiceLinks.push({
+      voice_ref: msg.voiceRef,
+      turn_id: archiveMessageId(msg),
+      ...(msg.originatingEvent ? {
+        channel: msg.originatingEvent.channel,
+        identity_fields: voiceOriginIdentityFields(msg.originatingEvent),
+      } : {}),
+    });
+  }
+  return voiceLinks;
+}
 /** Bump when the built-in redaction detectors change, so backfill re-redacts finished days written under the old ones. */
 const ARCHIVE_REDACTION_RULES = 'archive-redaction-1';
 const ARCHIVE_LOCK_PREFIX = 'transcripts-archive:';
@@ -958,19 +978,7 @@ async function archiveSource(engine: BrainEngine, opts: ArchiveRunOpts, ctx: { e
       if (!slice) { Object.assign(outcome, { status: 'error', code: 'archive_day_missing', message: 'the redacted session has no messages on this day' }); continue; }
       const complete = outcome.day < today;
       const ids = [...new Set(slice.indexes.map(i => archiveMessageId(raw[i]!)))];
-      const voiceLinks: VoiceRefLinkInput[] = [];
-      for (const i of slice.indexes) {
-        const msg = raw[i]!;
-        if (!msg.voiceRef) continue;
-        voiceLinks.push({
-          voice_ref: msg.voiceRef,
-          turn_id: archiveMessageId(msg),
-          ...(msg.originatingEvent ? {
-            channel: msg.originatingEvent.channel,
-            identity_fields: voiceOriginIdentityFields(msg.originatingEvent),
-          } : {}),
-        });
-      }
+      const voiceLinks = collectDayVoiceLinks(raw, slice.indexes);
       const lastTs = slice.messages[slice.messages.length - 1]?.timestamp;
       const quiet = quietMs === 0 || (!!lastTs && now.getTime() - Date.parse(lastTs) >= quietMs);
       const hold: DayWrite['hold'] = opts.mode === 'backfill' ? 'backfill' : (embedLive || complete || quiet ? 'release' : 'open');
@@ -1002,6 +1010,9 @@ async function archiveSource(engine: BrainEngine, opts: ArchiveRunOpts, ctx: { e
       if (before?.pending && !before.hash && before.pending.hash === contentHash) {
         const states = (await engine.executeRaw<{ state: string }>('SELECT state FROM persistence_requests WHERE request_id::text = ANY($1::text[])', [before.pending.requests])).map(r => r.state);
         if (states.length === before.pending.requests.length && states.every(s => s === 'committed')) {
+          if (voiceLinks.length > 0 && await pageExists(engine, sourceId, rendered.baseSlug)) {
+            await upsertPageVoiceRefLinks(engine, { sourceId, slug: rendered.baseSlug, links: voiceLinks });
+          }
           const { pending, ...rest } = before;
           await writeLedger(engine, { ...rest, hash: pending.hash, complete: pending.complete });
           outcome.status = 'unchanged';

@@ -1,7 +1,9 @@
 import type { BrainEngine } from '../engine.ts';
+import { rederiveHiddenSql } from '../eligibility/sql.ts';
 import { isValidSourceId } from '../source-id.ts';
 import {
   VOICE_REF_RAW_SOURCE,
+  VOICE_TURN_ID_RE,
   isVoiceRef,
   type VoiceIdentityField,
 } from './identity.ts';
@@ -13,7 +15,7 @@ import {
 } from './reconcile.ts';
 
 const MAX_PREVIOUS_TURN_IDS = 64;
-const TURN_ID_RE = /^[^\s\u0000-\u001f\u007f\u2028\u2029]{1,128}$/;
+const MAX_EPISODE_LOOKUP_PAGES = 20;
 const CHANNEL_RE = /^[a-z][a-z0-9_-]{0,31}$/;
 const ALLOWED_IDENTITY_FIELDS = new Set<string>(['channel', 'chat_id', 'topic_id', 'message_id']);
 
@@ -42,7 +44,7 @@ export interface VoiceRefLinkConflict {
   voice_ref: string;
   turn_id: string;
   existing_voice_ref: string;
-  reason: 'turn_claimed_by_other_voice_ref';
+  reason: 'turn_claimed_by_other_voice_ref' | 'ambiguous_voice_ref_in_batch';
 }
 
 export interface MergeVoiceRefResult {
@@ -68,6 +70,7 @@ export interface VoiceRefForwardLookup {
   status: 'unmatched' | 'unique' | 'ambiguous';
   transcripts: VoiceRefTranscriptMatch[];
   episode_event_ids?: string[];
+  episode_event_ids_truncated?: boolean;
 }
 
 export interface VoiceRefBackfillResult {
@@ -109,16 +112,18 @@ export function parseVoiceRefPageRawData(raw: unknown): VoiceRefPageRawData {
     if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
     const entry = item as Record<string, unknown>;
     if (!isVoiceRef(entry.voice_ref)) continue;
-    if (typeof entry.turn_id !== 'string' || !TURN_ID_RE.test(entry.turn_id)) continue;
+    if (typeof entry.turn_id !== 'string' || !VOICE_TURN_ID_RE.test(entry.turn_id)) continue;
     const version = typeof entry.turn_version === 'number' && Number.isSafeInteger(entry.turn_version) && entry.turn_version >= 1
       ? entry.turn_version
       : 1;
     const prev = Array.isArray(entry.previous_turn_ids)
-      ? entry.previous_turn_ids.filter((id): id is string => typeof id === 'string' && TURN_ID_RE.test(id)).slice(-MAX_PREVIOUS_TURN_IDS)
+      ? entry.previous_turn_ids
+        .filter((id): id is string => typeof id === 'string' && VOICE_TURN_ID_RE.test(id) && id !== entry.turn_id)
+        .slice(-MAX_PREVIOUS_TURN_IDS)
       : [];
     const channel = typeof entry.channel === 'string' && CHANNEL_RE.test(entry.channel) ? entry.channel : undefined;
     const identity_fields = Array.isArray(entry.identity_fields)
-      ? normalizeIdentityFields(entry.identity_fields.filter((f): f is string => typeof f === 'string'))
+      ? normalizeIdentityFields(entry.identity_fields.filter((v): v is string => typeof v === 'string'))
       : undefined;
     links.push({
       voice_ref: entry.voice_ref,
@@ -138,9 +143,13 @@ export function parseVoiceRefPageRawData(raw: unknown): VoiceRefPageRawData {
  * for a single transcript page.
  *
  * - Same (voice_ref, turn_id): no-op (unchanged).
- * - Same voice_ref, new turn_id (transcript text edited/corrected): preserves voice_ref,
- *   increments turn_version, and records prior turn_id in previous_turn_ids.
- * - Different voice_ref claiming an already-bound turn_id: recorded as conflict, never overwritten.
+ * - Same voice_ref appearing with multiple distinct turn_ids in the same batch:
+ *   recorded as conflict (`ambiguous_voice_ref_in_batch`), never flip-flopped.
+ * - Same voice_ref, new turn_id across runs (transcript text edited/corrected):
+ *   preserves voice_ref, increments turn_version, retains prior turn_id in
+ *   previous_turn_ids, and keeps historical turn_ids reserved to this voice_ref.
+ * - Different voice_ref claiming a current or historical turn_id: recorded as
+ *   conflict (`turn_claimed_by_other_voice_ref`), never overwritten.
  */
 export function mergeVoiceRefPageLinks(
   existing: VoiceRefPageRawData | null,
@@ -152,6 +161,9 @@ export function mergeVoiceRefPageLinks(
   for (const link of base.links) {
     byRef.set(link.voice_ref, { ...link, previous_turn_ids: [...link.previous_turn_ids] });
     ownerByTurn.set(link.turn_id, link.voice_ref);
+    for (const prevId of link.previous_turn_ids) {
+      if (!ownerByTurn.has(prevId)) ownerByTurn.set(prevId, link.voice_ref);
+    }
   }
 
   let created = 0;
@@ -159,10 +171,46 @@ export function mergeVoiceRefPageLinks(
   let unchanged = 0;
   const conflicts: VoiceRefLinkConflict[] = [];
 
+  // Collapse incoming links per voice_ref first so multiple distinct turn_ids in
+  // one batch fail closed as ambiguity instead of churning turn_version on every run.
+  const batchTurnsByRef = new Map<string, Map<string, VoiceRefLinkInput>>();
   for (const item of incoming) {
-    if (!isVoiceRef(item.voice_ref) || typeof item.turn_id !== 'string' || !TURN_ID_RE.test(item.turn_id)) {
+    if (!isVoiceRef(item.voice_ref) || typeof item.turn_id !== 'string' || !VOICE_TURN_ID_RE.test(item.turn_id)) {
       continue;
     }
+    let turns = batchTurnsByRef.get(item.voice_ref);
+    if (!turns) {
+      turns = new Map();
+      batchTurnsByRef.set(item.voice_ref, turns);
+    }
+    const prior = turns.get(item.turn_id);
+    if (!prior) {
+      turns.set(item.turn_id, item);
+    } else {
+      turns.set(item.turn_id, {
+        voice_ref: item.voice_ref,
+        turn_id: item.turn_id,
+        channel: prior.channel ?? item.channel,
+        identity_fields: prior.identity_fields ?? item.identity_fields,
+      });
+    }
+  }
+
+  for (const [voiceRef, turns] of batchTurnsByRef.entries()) {
+    if (turns.size > 1) {
+      const sortedTurnIds = Array.from(turns.keys()).sort(compareCodeUnit);
+      for (const turnId of sortedTurnIds) {
+        conflicts.push({
+          voice_ref: voiceRef,
+          turn_id: turnId,
+          existing_voice_ref: voiceRef,
+          reason: 'ambiguous_voice_ref_in_batch',
+        });
+      }
+      continue;
+    }
+
+    const item = Array.from(turns.values())[0]!;
     const channel = item.channel && CHANNEL_RE.test(item.channel.toLowerCase()) ? item.channel.toLowerCase() : undefined;
     const identityFields = normalizeIdentityFields(item.identity_fields);
 
@@ -207,16 +255,11 @@ export function mergeVoiceRefPageLinks(
       continue;
     }
 
-    // Transcript correction: preserve original voice_ref and retain prior turn_id history.
-    if (ownerByTurn.get(cur.turn_id) === cur.voice_ref) {
-      ownerByTurn.delete(cur.turn_id);
-    }
-    if (!cur.previous_turn_ids.includes(cur.turn_id)) {
-      cur.previous_turn_ids.push(cur.turn_id);
-      if (cur.previous_turn_ids.length > MAX_PREVIOUS_TURN_IDS) {
-        cur.previous_turn_ids = cur.previous_turn_ids.slice(-MAX_PREVIOUS_TURN_IDS);
-      }
-    }
+    // Transcript correction: preserve original voice_ref, retain prior turn_id history,
+    // keep historical turn_ids reserved to this voice_ref, and deduplicate on edit revert.
+    const nextPrev = cur.previous_turn_ids.filter((id) => id !== item.turn_id && id !== cur.turn_id);
+    nextPrev.push(cur.turn_id);
+    cur.previous_turn_ids = nextPrev.slice(-MAX_PREVIOUS_TURN_IDS);
     cur.turn_id = item.turn_id;
     cur.turn_version += 1;
     if (!cur.channel && channel) cur.channel = channel;
@@ -282,25 +325,33 @@ export async function lookupPageVoiceRefs(
 }
 
 /**
- * Read-only scan of stored voice-ref/v1 raw_data rows on a single active source.
- * Scoped strictly to non-deleted pages on `sourceId`; never touches shared/world search
- * indexes or raw transcript content.
+ * Single-query read-only scan of stored voice-ref/v1 raw_data rows on one active source.
+ * Scoped strictly to live, non-rederive-hidden pages on `sourceId`; never touches
+ * shared/world search indexes or raw transcript content.
  */
 export async function collectStoredVoiceRefLinks(
-  engine: Pick<BrainEngine, 'getAllSlugs' | 'getRawData'>,
+  engine: Pick<BrainEngine, 'executeRaw'>,
   sourceId: string,
 ): Promise<Array<{ slug: string; link: VoiceRefTurnLink }>> {
   if (!isValidSourceId(sourceId)) {
     throw new Error(`Invalid source_id for voice_ref scan: ${sourceId}`);
   }
-  const slugs = Array.from(await engine.getAllSlugs({ sourceId })).sort(compareCodeUnit);
+  const rows = await engine.executeRaw<{ slug: string; data: unknown }>(
+    `SELECT p.slug, r.data
+     FROM raw_data r
+     JOIN pages p ON p.id = r.page_id
+     WHERE p.source_id = $1
+       AND r.source = $2
+       AND p.deleted_at IS NULL
+       AND ${rederiveHiddenSql('pages', 'p')}
+     ORDER BY p.slug COLLATE "C"`,
+    [sourceId, VOICE_REF_RAW_SOURCE],
+  );
   const out: Array<{ slug: string; link: VoiceRefTurnLink }> = [];
-  for (const slug of slugs) {
-    const rows = await engine.getRawData(slug, VOICE_REF_RAW_SOURCE, { sourceId });
-    if (rows.length === 0) continue;
-    const parsed = parseVoiceRefPageRawData(rows[0]!.data);
+  for (const row of rows) {
+    const parsed = parseVoiceRefPageRawData(row.data);
     for (const link of parsed.links) {
-      out.push({ slug, link });
+      out.push({ slug: row.slug, link });
     }
   }
   return out;
@@ -335,21 +386,40 @@ export async function lookupVoiceRefOnSource(
     .sort((a, b) => compareCodeUnit(a.slug + '\u0000' + a.turn_id, b.slug + '\u0000' + b.turn_id));
 
   let episode_event_ids: string[] | undefined;
+  let episode_event_ids_truncated: boolean | undefined;
   if (opts.project !== undefined) {
     const epSource = opts.episodeSourceId ?? opts.sourceId;
     const { queryEpisodes } = await import('../episodes/service.ts');
-    const res = await queryEpisodes(engine, {
-      view: 'timeline',
-      source_id: epSource,
-      project: opts.project,
-      voice_ref: opts.voiceRef,
-      format: 'compact',
-      limit: 100,
-    });
-    const items = Array.isArray(res.items) ? (res.items as Array<{ event_id?: unknown }>) : [];
-    episode_event_ids = items
-      .map((item) => item.event_id)
-      .filter((id): id is string => typeof id === 'string');
+    const seenIds = new Set<string>();
+    const collectedIds: string[] = [];
+    let cursor: string | undefined;
+    let truncated = false;
+    for (let page = 0; page < MAX_EPISODE_LOOKUP_PAGES; page++) {
+      const res = await queryEpisodes(engine, {
+        view: 'timeline',
+        source_id: epSource,
+        project: opts.project,
+        voice_ref: opts.voiceRef,
+        format: 'compact',
+        limit: 100,
+        ...(cursor ? { cursor } : {}),
+      });
+      const items = Array.isArray(res.items) ? (res.items as Array<{ event_id?: unknown }>) : [];
+      for (const item of items) {
+        if (typeof item.event_id === 'string' && !seenIds.has(item.event_id)) {
+          seenIds.add(item.event_id);
+          collectedIds.push(item.event_id);
+        }
+      }
+      if (typeof res.cursor !== 'string' || res.cursor.length === 0) {
+        truncated = false;
+        break;
+      }
+      cursor = res.cursor;
+      truncated = true;
+    }
+    episode_event_ids = collectedIds;
+    if (truncated) episode_event_ids_truncated = true;
   }
 
   const status = transcripts.length === 0 ? 'unmatched' : transcripts.length === 1 ? 'unique' : 'ambiguous';
@@ -359,17 +429,19 @@ export async function lookupVoiceRefOnSource(
     status,
     transcripts,
     ...(episode_event_ids !== undefined ? { episode_event_ids } : {}),
+    ...(episode_event_ids_truncated ? { episode_event_ids_truncated: true } : {}),
   };
 }
 
 /**
  * Idempotent, zero-inference backfill for historical voice custody records.
  * Classifies every original into the 4 mutually exclusive coverage buckets first,
- * and writes links ONLY for `Exact unique association` items (never inferred, never
- * overwriting a voice_ref already bound to a different page slug).
+ * verifies target slugs are live (never overwriting soft-deleted pages or crashing
+ * mid-batch on missing slugs), and writes links ONLY for `Exact unique association`
+ * items (never inferred, never overwriting a voice_ref bound to another page slug).
  */
 export async function backfillVoiceRefLinks(
-  engine: Pick<BrainEngine, 'getAllSlugs' | 'getRawData' | 'putRawData'>,
+  engine: Pick<BrainEngine, 'executeRaw' | 'getRawData' | 'putRawData'>,
   opts: {
     sourceId: string;
     originals: readonly HistoricalVoiceOriginal[];
@@ -386,7 +458,7 @@ export async function backfillVoiceRefLinks(
     archivedTurns: opts.archivedTurns,
   });
 
-  // Check existing links across pages in this source so we never bind one voice_ref to two different pages.
+  // Check existing links across live pages in this source so we never bind one voice_ref to two different pages.
   const existingStored = await collectStoredVoiceRefLinks(engine, opts.sourceId);
   const existingSlugsByRef = new Map<string, Set<string>>();
   for (const { slug, link } of existingStored) {
@@ -398,10 +470,34 @@ export async function backfillVoiceRefLinks(
     set.add(slug);
   }
 
+  const candidateSlugs = [...new Set(coverage.buckets.exact_unique_association.map((m) => m.slug))].sort(compareCodeUnit);
+  const liveSlugs = new Set<string>();
+  if (candidateSlugs.length > 0) {
+    const liveRows = await engine.executeRaw<{ slug: string }>(
+      `SELECT p.slug
+       FROM pages p
+       WHERE p.source_id = $1
+         AND p.slug = ANY($2::text[])
+         AND p.deleted_at IS NULL
+         AND ${rederiveHiddenSql('pages', 'p')}`,
+      [opts.sourceId, candidateSlugs],
+    );
+    for (const row of liveRows) liveSlugs.add(row.slug);
+  }
+
   const bySlug = new Map<string, VoiceRefLinkInput[]>();
   const conflicts: Array<{ voice_ref: string; slug: string; turn_id: string; reason: string }> = [];
 
   for (const match of coverage.buckets.exact_unique_association) {
+    if (!liveSlugs.has(match.slug)) {
+      conflicts.push({
+        voice_ref: match.voice_ref,
+        slug: match.slug,
+        turn_id: match.turn_id,
+        reason: 'target_page_missing_or_deleted',
+      });
+      continue;
+    }
     const existingSlugs = existingSlugsByRef.get(match.voice_ref);
     if (existingSlugs && (!existingSlugs.has(match.slug) || existingSlugs.size > 1)) {
       conflicts.push({

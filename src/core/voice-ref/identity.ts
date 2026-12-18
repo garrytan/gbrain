@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 export const VOICE_REF_PREFIX = 'voice:v1:';
 export const VOICE_REF_RE = /^voice:v1:[a-f0-9]{64}$/;
 export const VOICE_REF_RAW_SOURCE = 'voice-ref:v1';
+export const VOICE_TURN_ID_RE = /^[^\s\u0000-\u001f\u007f\u2028\u2029]{1,128}$/;
 
 const CHANNEL_RE = /^[a-z][a-z0-9_-]{0,31}$/;
 const OPAQUE_ID_RE = /^[^\s\u0000-\u001f\u007f\u2028\u2029:/?#\\]{1,128}$/;
@@ -64,44 +65,74 @@ function parseChannel(value: unknown): string | null {
   return lower;
 }
 
-function presentIdentityFields(raw: Record<string, unknown>): VoiceIdentityField[] {
-  const fields: VoiceIdentityField[] = [];
-  if (raw.channel !== undefined && raw.channel !== null && raw.channel !== '') fields.push('channel');
-  if ((raw.chat_id ?? raw.chatId) !== undefined && (raw.chat_id ?? raw.chatId) !== null && (raw.chat_id ?? raw.chatId) !== '') {
-    fields.push('chat_id');
+type AliasIdResolution =
+  | { state: 'absent' }
+  | { state: 'ok'; value: string }
+  | { state: 'invalid' }
+  | { state: 'conflict' };
+
+function resolveOpaqueAliasPair(snake: unknown, camel: unknown): AliasIdResolution {
+  const hasSnake = snake !== undefined && snake !== null;
+  const hasCamel = camel !== undefined && camel !== null;
+  if (!hasSnake && !hasCamel) return { state: 'absent' };
+
+  const parsedSnake = hasSnake ? parseOpaqueId(snake) : null;
+  const parsedCamel = hasCamel ? parseOpaqueId(camel) : null;
+
+  if (hasSnake && parsedSnake === null) return { state: 'invalid' };
+  if (hasCamel && parsedCamel === null) return { state: 'invalid' };
+  if (hasSnake && hasCamel && parsedSnake !== parsedCamel) return { state: 'conflict' };
+
+  return { state: 'ok', value: (parsedSnake ?? parsedCamel)! };
+}
+
+type DetailedOriginParse =
+  | { status: 'ok'; value: VoiceOriginatingEvent }
+  | { status: 'partial'; presentFields: VoiceIdentityField[] }
+  | { status: 'conflict'; reason: string }
+  | { status: 'invalid'; reason: string };
+
+function parseOriginatingEventDetailed(raw: unknown): DetailedOriginParse {
+  const rec = asRecord(raw);
+  if (!rec) return { status: 'invalid', reason: 'invalid_originating_event' };
+
+  const hasChannel = rec.channel !== undefined && rec.channel !== null;
+  const channel = hasChannel ? parseChannel(rec.channel) : null;
+  const chat = resolveOpaqueAliasPair(rec.chat_id, rec.chatId);
+  const topic = resolveOpaqueAliasPair(rec.topic_id, rec.topicId);
+  const msg = resolveOpaqueAliasPair(rec.message_id, rec.messageId);
+
+  if (chat.state === 'conflict' || topic.state === 'conflict' || msg.state === 'conflict') {
+    return { status: 'conflict', reason: 'conflicting_originating_event_aliases' };
   }
-  if ((raw.topic_id ?? raw.topicId) !== undefined && (raw.topic_id ?? raw.topicId) !== null && (raw.topic_id ?? raw.topicId) !== '') {
-    fields.push('topic_id');
+  if ((hasChannel && channel === null) || chat.state === 'invalid' || topic.state === 'invalid' || msg.state === 'invalid') {
+    return { status: 'invalid', reason: 'invalid_originating_event' };
   }
-  if ((raw.message_id ?? raw.messageId) !== undefined && (raw.message_id ?? raw.messageId) !== null && (raw.message_id ?? raw.messageId) !== '') {
-    fields.push('message_id');
+
+  const presentFields: VoiceIdentityField[] = [];
+  if (channel !== null) presentFields.push('channel');
+  if (chat.state === 'ok') presentFields.push('chat_id');
+  if (topic.state === 'ok') presentFields.push('topic_id');
+  if (msg.state === 'ok') presentFields.push('message_id');
+
+  if (channel === null || chat.state !== 'ok' || msg.state !== 'ok') {
+    if (presentFields.length > 0) {
+      return { status: 'partial', presentFields };
+    }
+    return { status: 'invalid', reason: 'invalid_originating_event' };
   }
-  return fields;
+
+  return {
+    status: 'ok',
+    value: topic.state === 'ok'
+      ? { channel, chat_id: chat.value, topic_id: topic.value, message_id: msg.value }
+      : { channel, chat_id: chat.value, message_id: msg.value },
+  };
 }
 
 export function parseVoiceOriginatingEvent(raw: unknown): VoiceOriginatingEvent | null {
-  const rec = asRecord(raw);
-  if (!rec) return null;
-
-  const channel = parseChannel(rec.channel);
-  const rawChat = rec.chat_id !== undefined ? rec.chat_id : rec.chatId;
-  const rawTopic = rec.topic_id !== undefined ? rec.topic_id : rec.topicId;
-  const rawMsg = rec.message_id !== undefined ? rec.message_id : rec.messageId;
-
-  const chat_id = parseOpaqueId(rawChat);
-  const message_id = parseOpaqueId(rawMsg);
-  if (!channel || !chat_id || !message_id) return null;
-
-  let topic_id: string | null = null;
-  if (rawTopic !== undefined && rawTopic !== null) {
-    const parsedTopic = parseOpaqueId(rawTopic);
-    if (!parsedTopic) return null;
-    topic_id = parsedTopic;
-  }
-
-  return topic_id === null
-    ? { channel, chat_id, message_id }
-    : { channel, chat_id, topic_id, message_id };
+  const res = parseOriginatingEventDetailed(raw);
+  return res.status === 'ok' ? res.value : null;
 }
 
 export function voiceOriginIdentityFields(origin: VoiceOriginatingEvent): VoiceIdentityField[] {
@@ -129,18 +160,20 @@ export function makeVoiceRef(origin: VoiceOriginatingEvent): string {
   return VOICE_REF_PREFIX + createHash('sha256').update(canonical).digest('hex');
 }
 
-function readCandidateOrigin(source: Record<string, unknown>): unknown {
+function readCandidateOrigins(source: Record<string, unknown>): unknown[] {
+  const out: unknown[] = [];
   for (const key of ['originatingEvent', 'originating_event', 'voiceOrigin', 'voice_origin']) {
-    if (source[key] !== undefined && source[key] !== null) return source[key];
+    if (source[key] !== undefined && source[key] !== null) out.push(source[key]);
   }
-  return undefined;
+  return out;
 }
 
-function readCandidateVoiceRef(source: Record<string, unknown>): unknown {
+function readCandidateVoiceRefs(source: Record<string, unknown>): unknown[] {
+  const out: unknown[] = [];
   for (const key of ['voiceRef', 'voice_ref']) {
-    if (source[key] !== undefined && source[key] !== null) return source[key];
+    if (source[key] !== undefined && source[key] !== null) out.push(source[key]);
   }
-  return undefined;
+  return out;
 }
 
 /**
@@ -153,6 +186,7 @@ export function extractExplicitVoiceIdentity(...sources: Array<Record<string, un
   const rawRefs: string[] = [];
   let sawPartialFields: VoiceIdentityField[] | null = null;
   let sawInvalid: string | null = null;
+  let sawConflict: string | null = null;
 
   for (const src of sources) {
     if (!src) continue;
@@ -160,24 +194,20 @@ export function extractExplicitVoiceIdentity(...sources: Array<Record<string, un
     for (const candidate of [src, nested]) {
       if (!candidate) continue;
 
-      const rawOrigin = readCandidateOrigin(candidate);
-      if (rawOrigin !== undefined) {
-        const parsed = parseVoiceOriginatingEvent(rawOrigin);
-        if (parsed) {
-          origins.push(parsed);
+      for (const rawOrigin of readCandidateOrigins(candidate)) {
+        const detailed = parseOriginatingEventDetailed(rawOrigin);
+        if (detailed.status === 'ok') {
+          origins.push(detailed.value);
+        } else if (detailed.status === 'conflict') {
+          sawConflict = detailed.reason;
+        } else if (detailed.status === 'partial') {
+          sawPartialFields = detailed.presentFields;
         } else {
-          const rec = asRecord(rawOrigin);
-          const fields = rec ? presentIdentityFields(rec) : [];
-          if (fields.length > 0 && fields.length < 3) {
-            sawPartialFields = fields;
-          } else {
-            sawInvalid = 'invalid_originating_event';
-          }
+          sawInvalid = detailed.reason;
         }
       }
 
-      const rawRef = readCandidateVoiceRef(candidate);
-      if (rawRef !== undefined) {
+      for (const rawRef of readCandidateVoiceRefs(candidate)) {
         if (isVoiceRef(rawRef)) {
           rawRefs.push(rawRef);
         } else {
@@ -185,6 +215,10 @@ export function extractExplicitVoiceIdentity(...sources: Array<Record<string, un
         }
       }
     }
+  }
+
+  if (sawConflict) {
+    return { status: 'conflict', reason: sawConflict };
   }
 
   const derivedRefs = new Set<string>();
@@ -209,11 +243,11 @@ export function extractExplicitVoiceIdentity(...sources: Array<Record<string, un
       },
     };
   }
-  if (sawPartialFields) {
-    return { status: 'partial', presentFields: sawPartialFields };
-  }
   if (sawInvalid) {
     return { status: 'invalid', reason: sawInvalid };
+  }
+  if (sawPartialFields) {
+    return { status: 'partial', presentFields: sawPartialFields };
   }
   return { status: 'absent' };
 }

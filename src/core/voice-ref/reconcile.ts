@@ -1,4 +1,5 @@
 import {
+  VOICE_TURN_ID_RE,
   extractExplicitVoiceIdentity,
   type VoiceOriginatingEvent,
 } from './identity.ts';
@@ -100,8 +101,9 @@ export function assessVoiceRefCoverage(input: {
   originals: readonly HistoricalVoiceOriginal[];
   archivedTurns: readonly ArchivedTranscriptTurnRef[];
 }): VoiceRefCoverageReport {
-  // 1. Index archived transcript turns strictly by exact canonical voice_ref.
+  // 1. Index archived transcript turns strictly by exact canonical voice_ref and enforce 1-to-1 (slug, turn_id) uniqueness.
   const turnsByRef = new Map<string, Map<string, NormalizedTurnMatch>>();
+  const refsByTurnKey = new Map<string, Set<string>>();
   const conflictedArchivedRefs = new Set<string>();
 
   for (const turn of input.archivedTurns) {
@@ -117,6 +119,12 @@ export function assessVoiceRefCoverage(input: {
     }
     if (extracted.status !== 'ok') continue;
     const ref = extracted.value.voiceRef;
+    const validSlug = typeof turn.slug === 'string' && turn.slug.trim().length > 0 && !/[\u0000-\u001f\u007f]/.test(turn.slug);
+    const validTurnId = typeof turn.turn_id === 'string' && VOICE_TURN_ID_RE.test(turn.turn_id);
+    if (!validSlug || !validTurnId) {
+      conflictedArchivedRefs.add(ref);
+      continue;
+    }
     const key = turn.slug + '\u0000' + turn.turn_id;
     let bucket = turnsByRef.get(ref);
     if (!bucket) {
@@ -124,6 +132,19 @@ export function assessVoiceRefCoverage(input: {
       turnsByRef.set(ref, bucket);
     }
     bucket.set(key, { slug: turn.slug, turn_id: turn.turn_id, key });
+
+    let turnRefs = refsByTurnKey.get(key);
+    if (!turnRefs) {
+      turnRefs = new Set();
+      refsByTurnKey.set(key, turnRefs);
+    }
+    turnRefs.add(ref);
+  }
+
+  for (const refs of refsByTurnKey.values()) {
+    if (refs.size > 1) {
+      for (const ref of refs) conflictedArchivedRefs.add(ref);
+    }
   }
 
   // 2. Pre-extract each original strictly from explicit originating_event / voice_ref.

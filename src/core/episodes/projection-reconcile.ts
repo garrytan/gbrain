@@ -332,6 +332,7 @@ function mergeFileAndGateway(fileItem: EpisodeItem, gwItem: EpisodeItem): Episod
     valid_until: fileItem.valid_until ?? gwItem.valid_until,
     domain: fileItem.domain ?? gwItem.domain,
     subject: fileItem.subject ?? gwItem.subject,
+    voice_ref: fileItem.voice_ref ?? gwItem.voice_ref,
     counterexample: fileItem.counterexample ?? gwItem.counterexample,
     applicability_conditions: fileItem.applicability ?? gwItem.applicability ?? null,
     applicability_valid_until: fileItem.valid_until ?? gwItem.valid_until ?? null,

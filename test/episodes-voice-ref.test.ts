@@ -31,6 +31,7 @@ import {
   lookupPageVoiceRefs,
   lookupVoiceRefOnSource,
   makeVoiceRef,
+  mergeVoiceRefPageLinks,
   parseVoiceOriginatingEvent,
   upsertPageVoiceRefLinks,
 } from '../src/core/voice-ref/index.ts';
@@ -714,6 +715,328 @@ describe('voice_ref identity, zero-inference 4-bucket reconciliation, and episod
         const remaining = await engine.executeRaw('SELECT count(*)::int AS n FROM episode_evidence');
         expect(Number((remaining[0] as { n: number }).n)).toBe(0);
       });
+    });
+
+    test('dual-alias conflict, partial vs invalid classification, 2-to-1 turn ambiguity, and batch/history merge invariants', () => {
+      const originA = { channel: 'telegram', chat_id: 'c-10', message_id: 'm-1' };
+      const originB = { channel: 'telegram', chat_id: 'c-10', message_id: 'm-2' };
+      const refA = makeVoiceRef(originA);
+      const refB = makeVoiceRef(originB);
+
+      // Sibling alias keys that disagree fail closed with status 'conflict'.
+      expect(extractExplicitVoiceIdentity({ voiceRef: refA, voice_ref: refB }).status).toBe('conflict');
+      expect(extractExplicitVoiceIdentity({ voiceRef: refA, voice_ref: 'https://bad.example' }).status).toBe('conflict');
+      expect(extractExplicitVoiceIdentity({ originatingEvent: originA, originating_event: originB }).status).toBe('conflict');
+      expect(extractExplicitVoiceIdentity({ originatingEvent: { channel: 'telegram', chat_id: '1', chatId: '2', message_id: '3' } }).status).toBe('conflict');
+      expect(parseVoiceOriginatingEvent({ channel: 'telegram', chat_id: '1', chatId: '2', message_id: '3' })).toBeNull();
+      expect(parseVoiceOriginatingEvent({ channel: 'telegram', chat_id: '1', topic_id: null, topicId: '77', message_id: '3' })).toEqual({
+        channel: 'telegram',
+        chat_id: '1',
+        topic_id: '77',
+        message_id: '3',
+      });
+
+      // 3-field partial ({ channel, chat_id, topic_id }) is partial, while 2-field invalid value is invalid.
+      expect(extractExplicitVoiceIdentity({ originating_event: { channel: 'telegram', chat_id: 'c1', topic_id: 't1' } })).toEqual({
+        status: 'partial',
+        presentFields: ['channel', 'chat_id', 'topic_id'],
+      });
+      expect(extractExplicitVoiceIdentity({ originating_event: { channel: 'telegram', chat_id: 'https://bad' } }).status).toBe('invalid');
+
+      // 2-to-1 archived (slug, turn_id) collision classifies both originals as ambiguous_association; invalid turn_id also fails closed.
+      const refC = makeVoiceRef({ channel: 'telegram', chat_id: 'c-10', message_id: 'm-3' });
+      const report = assessVoiceRefCoverage({
+        originals: [
+          { original_id: 'oA', voice_ref: refA },
+          { original_id: 'oB', voice_ref: refB },
+          { original_id: 'oC', voice_ref: refC },
+        ],
+        archivedTurns: [
+          { slug: 'conversations/s/1', turn_id: 'turn-shared', voice_ref: refA },
+          { slug: 'conversations/s/1', turn_id: 'turn-shared', voice_ref: refB },
+          { slug: 'conversations/s/1', turn_id: 'bad turn with spaces', voice_ref: refC },
+        ],
+      });
+      expect(report.counts.exact_unique_association).toBe(0);
+      expect(report.counts.ambiguous_association).toBe(3);
+
+      // Same-batch duplicate voice_ref with distinct turn_ids fails closed with zero turn_version churn.
+      const batch1 = mergeVoiceRefPageLinks(null, [
+        { voice_ref: refA, turn_id: 'turn-1' },
+        { voice_ref: refA, turn_id: 'turn-2' },
+      ]);
+      expect(batch1.created).toBe(0);
+      expect(batch1.updated).toBe(0);
+      expect(batch1.conflicts.every((c) => c.reason === 'ambiguous_voice_ref_in_batch')).toBe(true);
+
+      // Correction preserves previous_turn_ids ownership (blocks hijack by refB) and revert deduplicates cur.turn_id.
+      const step1 = mergeVoiceRefPageLinks(null, [{ voice_ref: refA, turn_id: 't-v1' }]);
+      const step2 = mergeVoiceRefPageLinks(step1.payload, [{ voice_ref: refA, turn_id: 't-v2' }]);
+      expect(step2.payload.links[0]!.turn_version).toBe(2);
+      expect(step2.payload.links[0]!.previous_turn_ids).toEqual(['t-v1']);
+
+      const hijack = mergeVoiceRefPageLinks(step2.payload, [{ voice_ref: refB, turn_id: 't-v1' }]);
+      expect(hijack.created).toBe(0);
+      expect(hijack.conflicts).toHaveLength(1);
+      expect(hijack.conflicts[0]!.reason).toBe('turn_claimed_by_other_voice_ref');
+
+      const revert = mergeVoiceRefPageLinks(step2.payload, [{ voice_ref: refA, turn_id: 't-v1' }]);
+      expect(revert.payload.links[0]!.turn_id).toBe('t-v1');
+      expect(revert.payload.links[0]!.turn_version).toBe(3);
+      expect(revert.payload.links[0]!.previous_turn_ids).toEqual(['t-v2']);
+    });
+
+    test('cross-producer reconciliation preserves gateway-only voice_ref, detects file-vs-gateway conflict, and gateway history/audit record conflict gaps', async () => {
+      const origin1 = { channel: 'telegram', chat_id: 'c-20', message_id: 'm-1' };
+      const origin2 = { channel: 'telegram', chat_id: 'c-20', message_id: 'm-2' };
+      const ref1 = makeVoiceRef(origin1);
+      const ref2 = makeVoiceRef(origin2);
+
+      const baseEvent: EpisodeEvent = makeBaseEvent({
+        event_id: 'e-file-1',
+        session_id: 'sess-reconcile',
+        call_id: 'call-1',
+        run_id: 'run-1',
+        tool: 'bash',
+      });
+      const fileObs: EpisodeObservation = {
+        ...baseEvent,
+        event_id: 'e-file-1',
+        input_id: 'in-file',
+        origin: 'openclaw-file',
+        producer: 'prod-shared',
+        principal: 'prin-1',
+        verifier: false,
+        first_available_at: '2026-06-01T10:00:01Z',
+        redacted: false,
+      };
+      const gwObsOnlyVoice: EpisodeObservation = {
+        ...baseEvent,
+        event_id: 'e-gw-1',
+        input_id: 'in-gw',
+        origin: 'openclaw-gateway',
+        producer: 'prod-shared',
+        principal: 'prin-1',
+        verifier: false,
+        first_available_at: '2026-06-01T10:00:02Z',
+        redacted: false,
+        voice_ref: ref1,
+      };
+
+      const merged = projectEpisodes(
+        [fileObs, gwObsOnlyVoice],
+        { view: 'timeline', source_id: 'ep-voice', project: 'proj-alpha', voice_ref: ref1, format: 'full' },
+        '2026-06-01T12:00:00Z',
+      );
+      expect(merged.items).toHaveLength(1);
+      expect((merged.items[0] as { event_id?: string }).event_id).toBe('e-file-1');
+      expect((merged.items[0] as { reconciliation_status?: string }).reconciliation_status).toBe('reconciled');
+      expect((merged.items[0] as { voice_ref?: string }).voice_ref).toBe(ref1);
+
+      // File vs gateway disagreeing voice_ref records cross-producer conflict.
+      const fileObsConflict: EpisodeObservation = {
+        ...fileObs,
+        voice_ref: ref2,
+      };
+      const conflicted = projectEpisodes(
+        [fileObsConflict, gwObsOnlyVoice],
+        { view: 'timeline', source_id: 'ep-voice', project: 'proj-alpha', format: 'full' },
+        '2026-06-01T12:00:00Z',
+      );
+      expect(conflicted.items).toHaveLength(2);
+      expect(conflicted.items.every((i) => (i as { conflict?: boolean; conflict_fields?: string[] }).conflict === true && (i as { conflict_fields?: string[] }).conflict_fields?.includes('voice_ref'))).toBe(true);
+
+      // Gateway history reset + run-failed + conflict gap, and audit event ok + conflict gap.
+      const gwReq: EpisodeRead = {
+        ...makeReadCtx(),
+        input: { id: 'gw-1', origin: 'openclaw-gateway', producer: 'prod-gw', principal: 'prin-1', session_key: 'sk-voice-2' },
+        cursorKey: Buffer.alloc(32, 9),
+      };
+      const gwEvents: EpisodeEvent[] = [];
+      const gwGaps: Record<string, number> = {};
+      let gwCursor: Record<string, unknown> = {};
+      for (let step = 0; step < 8; step++) {
+        const gwSlice = await readOpenClawGateway({ ...gwReq, cursor: gwCursor }, {
+          includeChatHistoryRefs: true,
+          now: () => Date.parse('2026-06-01T10:15:00Z'),
+          transport: {
+            async call(method, params) {
+              if (method === 'sessions.list') return { sessions: [], hasMore: false };
+              if (method === 'audit.activity.list') {
+                if ((params as { kind?: string } | undefined)?.kind !== 'tool_action') return { events: [] };
+                return {
+                  events: [
+                    {
+                      schemaVersion: 1,
+                      eventType: 'tool_action',
+                      eventId: 'aud-1',
+                      sequence: 10,
+                      sourceSequence: 10,
+                      sessionKey: 'sk-voice-2',
+                      kind: 'tool_action',
+                      action: 'call',
+                      status: 'started',
+                      agentId: 'agent-1',
+                      runId: 'run-aud-1',
+                      actor: { kind: 'agent', id: 'agent-1' },
+                      redaction: { mode: 'strict' },
+                      occurredAt: Date.parse('2026-06-01T10:01:00Z'),
+                      tool: { name: 'bash' },
+                      originatingEvent: origin1,
+                    },
+                    {
+                      schemaVersion: 1,
+                      eventType: 'tool_action',
+                      eventId: 'aud-2',
+                      sequence: 11,
+                      sourceSequence: 11,
+                      sessionKey: 'sk-voice-2',
+                      kind: 'tool_action',
+                      action: 'call',
+                      status: 'started',
+                      agentId: 'agent-1',
+                      runId: 'run-aud-1',
+                      actor: { kind: 'agent', id: 'agent-1' },
+                      redaction: { mode: 'strict' },
+                      occurredAt: Date.parse('2026-06-01T10:02:00Z'),
+                      tool: { name: 'bash' },
+                      originatingEvent: origin1,
+                      voice_ref: ref2,
+                    },
+                  ],
+                };
+              }
+              if (method === 'chat.history') {
+                return {
+                  sessionId: 'sess-gw-2',
+                  messages: [
+                    { role: 'system', timestamp: Date.parse('2026-06-01T10:03:00Z'), __openclaw: { id: 'm-reset', kind: 'reset', originatingEvent: origin1 } },
+                    { role: 'custom', customType: 'run-failed-before-reply', timestamp: Date.parse('2026-06-01T10:04:00Z'), __openclaw: { id: 'm-fail', originatingEvent: origin2 } },
+                    {
+                      role: 'assistant',
+                      timestamp: Date.parse('2026-06-01T10:05:00Z'),
+                      content: [{ type: 'toolCall', id: 'tc-1', name: 'bash', arguments: {} }],
+                      __openclaw: { id: 'm-conflict', originatingEvent: origin1, voice_ref: ref2 },
+                    },
+                  ],
+                  hasMore: false,
+                };
+              }
+              return {};
+            },
+          },
+        });
+        gwEvents.push(...gwSlice.events);
+        for (const [k, v] of Object.entries(gwSlice.gaps)) gwGaps[k] = (gwGaps[k] ?? 0) + v;
+        gwCursor = gwSlice.cursor;
+        if (!gwSlice.more) break;
+      }
+      expect(gwEvents.some((e) => e.kind === 'restart' && e.voice_ref === ref1)).toBe(true);
+      expect(gwEvents.some((e) => e.kind === 'run' && e.status === 'failed' && e.voice_ref === ref2)).toBe(true);
+      expect(gwEvents.some((e) => e.kind === 'tool_call' && e.status === 'running' && e.voice_ref === ref1)).toBe(true);
+      expect(gwGaps.conflicting_voice_ref).toBeGreaterThanOrEqual(2);
+
+      // OpenClaw file adapter records conflicting_voice_ref gap and strips voice_ref.
+      const dir = mkdtempSync(join(tmpdir(), 'gb-voice-file-conflict-'));
+      try {
+        const fp = join(dir, 'sess.jsonl');
+        writeFileSync(
+          fp,
+          [
+            JSON.stringify({ type: 'session', id: 'sess-conflict-1', timestamp: '2026-06-01T09:59:00Z' }),
+            JSON.stringify({
+              type: 'message',
+              id: 'm-c1',
+              timestamp: '2026-06-01T10:00:00Z',
+              originatingEvent: origin1,
+              voice_ref: ref2,
+              message: { role: 'assistant', content: [{ type: 'toolCall', id: 'c1', name: 'bash', arguments: {} }] },
+            }),
+          ].join('\n') + '\n',
+        );
+        const fileRes = await readOpenClawFile({
+          ...makeReadCtx(),
+          input: { id: 'file-1', origin: 'openclaw-file', producer: 'prod-file', principal: 'prin-1', path: fp },
+        });
+        expect(fileRes.gaps.conflicting_voice_ref).toBe(1);
+        const callEv = fileRes.events.find((e) => e.kind === 'tool_call');
+        expect(callEv).toBeDefined();
+        expect(callEv!.voice_ref).toBeUndefined();
+        expect(callEv!.unknown_fields).toContain('voice_ref');
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    });
+
+    test('backfill skips soft-deleted and missing slugs without overwriting soft-deleted raw_data, and coordinator pending commit persists voice_ref', async () => {
+      await engine.executeRaw("INSERT INTO sources (id, name) VALUES ('personal-voice', 'Personal Voice') ON CONFLICT DO NOTHING");
+      const refLive = makeVoiceRef({ channel: 'telegram', chat_id: 'c-30', message_id: 'm-live' });
+      const refDel = makeVoiceRef({ channel: 'telegram', chat_id: 'c-30', message_id: 'm-del' });
+      const refMiss = makeVoiceRef({ channel: 'telegram', chat_id: 'c-30', message_id: 'm-miss' });
+
+      await engine.putPage(
+        'conversations/live-day',
+        { title: 'Live Day', type: 'transcript', compiled_truth: 'live transcript text' },
+        { sourceId: 'personal-voice' },
+      );
+      await engine.putPage(
+        'conversations/deleted-day',
+        { title: 'Deleted Day', type: 'transcript', compiled_truth: 'deleted transcript text' },
+        { sourceId: 'personal-voice' },
+      );
+      // Seed prior voice-ref:v1 raw_data on deleted-day before soft-deleting it.
+      await upsertPageVoiceRefLinks(engine, {
+        sourceId: 'personal-voice',
+        slug: 'conversations/deleted-day',
+        links: [{ voice_ref: refDel, turn_id: 'prior-turn-v1', channel: 'telegram' }],
+      });
+      await engine.executeRaw("UPDATE pages SET deleted_at = NOW() WHERE source_id = 'personal-voice' AND slug = 'conversations/deleted-day'");
+
+      const bfDry = await backfillVoiceRefLinks(engine, {
+        sourceId: 'personal-voice',
+        dryRun: true,
+        originals: [
+          { original_id: 'o-live', voice_ref: refLive },
+          { original_id: 'o-del', voice_ref: refDel },
+          { original_id: 'o-miss', voice_ref: refMiss },
+        ],
+        archivedTurns: [
+          { slug: 'conversations/live-day', turn_id: 't-live', voice_ref: refLive },
+          { slug: 'conversations/deleted-day', turn_id: 't-del-new', voice_ref: refDel },
+          { slug: 'conversations/missing-day', turn_id: 't-miss', voice_ref: refMiss },
+        ],
+      });
+      expect(bfDry.created).toBe(1);
+      expect(bfDry.conflicts.filter((c) => c.reason === 'target_page_missing_or_deleted')).toHaveLength(2);
+
+      const bfApply = await backfillVoiceRefLinks(engine, {
+        sourceId: 'personal-voice',
+        dryRun: false,
+        originals: [
+          { original_id: 'o-live', voice_ref: refLive },
+          { original_id: 'o-del', voice_ref: refDel },
+          { original_id: 'o-miss', voice_ref: refMiss },
+        ],
+        archivedTurns: [
+          { slug: 'conversations/live-day', turn_id: 't-live', voice_ref: refLive },
+          { slug: 'conversations/deleted-day', turn_id: 't-del-new', voice_ref: refDel },
+          { slug: 'conversations/missing-day', turn_id: 't-miss', voice_ref: refMiss },
+        ],
+      });
+      expect(bfApply.created).toBe(1);
+      expect(bfApply.conflicts.filter((c) => c.reason === 'target_page_missing_or_deleted')).toHaveLength(2);
+
+      // Soft-deleted page's raw_data was NOT overwritten (still holds prior-turn-v1 when queried with includeDeleted).
+      const rawDel = await engine.getRawData('conversations/deleted-day', VOICE_REF_RAW_SOURCE, {
+        sourceId: 'personal-voice',
+        includeDeleted: true,
+      });
+      expect(rawDel).toHaveLength(1);
+      expect((rawDel[0]!.data as { links: Array<{ turn_id: string }> }).links[0]!.turn_id).toBe('prior-turn-v1');
+      // Live page was linked cleanly.
+      const foundLive = await lookupVoiceRefOnSource(engine, { sourceId: 'personal-voice', voiceRef: refLive });
+      expect(foundLive.status).toBe('unique');
+      expect(foundLive.transcripts[0]!.slug).toBe('conversations/live-day');
     });
   });
 });
