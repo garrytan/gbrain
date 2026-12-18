@@ -450,7 +450,12 @@ async function runGit(
 }
 
 function isCasContentionStderr(stderr: string): boolean {
-  return /(stale info|fetch first|non-fast-forward|cannot lock ref|atomic push failed|reference already exists|lock file exists)/i.test(stderr);
+  return /(stale info|fetch first|non-fast-forward|cannot lock ref|failed to lock|failed to update ref|incorrect old value|reference update failed|atomic push failed|reference already exists|lock file exists|remote ref does not exist)/i.test(stderr);
+}
+
+function isTransientPushError(r: { timedOut: boolean; stderr: string }): boolean {
+  if (r.timedOut) return true;
+  return /(returned error: 50[0234]|HTTP 50[0234]|connection reset|timed out|could not resolve host|temporary failure|unexpected disconnect|early EOF|RPC failed)/i.test(r.stderr);
 }
 
 function isPermanentPushErrorStderr(stderr: string): boolean {
@@ -626,7 +631,7 @@ export function gitRefCasLeaseStore(opts: {
           if (pushed.code === 0) {
             return makeHandle(ref, owner, false, ourOid, payload);
           }
-          if (isPermanentPushErrorStderr(pushed.stderr) || !isCasContentionStderr(pushed.stderr)) {
+          if (isPermanentPushErrorStderr(pushed.stderr) || (!isCasContentionStderr(pushed.stderr) && !isTransientPushError(pushed))) {
             throw new Error(`git push lease create failed on ${remote} ${ref}: ${pushed.stderr.trim() || `exit ${pushed.code}`}`);
           }
         } else if (current.status !== 'fetch_race') {
@@ -676,7 +681,7 @@ export function gitRefCasLeaseStore(opts: {
             if (takeover.code === 0) {
               return makeHandle(ref, owner, true, ourOid, payload);
             }
-            if (isPermanentPushErrorStderr(takeover.stderr) || !isCasContentionStderr(takeover.stderr)) {
+            if (isPermanentPushErrorStderr(takeover.stderr) || (!isCasContentionStderr(takeover.stderr) && !isTransientPushError(takeover))) {
               throw new Error(`git push stale-lease takeover failed on ${remote} ${ref}: ${takeover.stderr.trim() || `exit ${takeover.code}`}`);
             }
           }
@@ -1081,6 +1086,9 @@ async function verifyCandidate(
   if (badJob) {
     return { ok: false, reason: 'failed_aggregate', detail: `${at} job ${inert(badJob.name, 120)} concluded ${String(badJob.conclusion)}` };
   }
+  if (run.run_attempt > 1) {
+    return { ok: false, reason: 'no_matching_run', detail: `${at} is a partial re-run (run_attempt=${run.run_attempt}); refusing reuse in v1` };
+  }
   if (profile.requiresExactHeadOnPr && !isShadowRef(ref) && run.head_sha !== liveHeadSha) {
     return {
       ok: false,
@@ -1362,6 +1370,12 @@ async function isActiveRunEligibleToJoin(
       reason: 'exact_head_obligation_required',
       detail: `active run ${run.id} head ${run.head_sha.slice(0, 12)} != ${liveHeadSha.slice(0, 12)}`,
     };
+  }
+
+  if (run.run_attempt > 1) {
+    const detail = `active run ${run.id} is a partial re-run (run_attempt=${run.run_attempt}); refusing join in v1`;
+    rejected.push({ run_id: run.id, reason: 'no_matching_run', detail });
+    return { eligible: false, veto: false, reason: 'no_matching_run', detail };
   }
 
   if (hasDiagnosticJob(profile, activeJobs)) {
@@ -1867,9 +1881,16 @@ export async function decideAndDispatch(deps: DedupDeps, opts: DedupOptions): Pr
       };
 
       const activeHealthySameRefRun = async (): Promise<DedupRun | null> => {
-        const candidates = [joinedFinal, ...newerSameTreePost].filter(
-          r => ACTIVE_STATUSES.has(r.status) && r.head_branch === opts.ref,
-        );
+        const seen = new Set<number>();
+        const candidates: DedupRun[] = [];
+        for (const r of [joinedFinal, ...sameTreePost]) {
+          if (seen.has(r.id)) continue;
+          seen.add(r.id);
+          if (!ACTIVE_STATUSES.has(r.status) || r.head_branch !== opts.ref) continue;
+          if (newestPostVeto && !isNewerRun(r, newestPostVeto)) continue;
+          if (joinedFinal.status === 'completed' && joinedFinal.conclusion !== 'success' && !isNewerRun(r, joinedFinal)) continue;
+          candidates.push(r);
+        }
         for (const r of candidates) {
           const av = cachedActiveVerdicts.get(r.id)
             ?? await isActiveRunEligibleToJoin(deps, profile, r, opts.ref, liveHeadSha, result.rejected);
@@ -1892,6 +1913,7 @@ export async function decideAndDispatch(deps: DedupDeps, opts: DedupOptions): Pr
           result.invalidation_reason = reason;
           result.refused = true;
           result.dispatched = false;
+          result.source_run_url = null;
           result.actual_compute_avoided = zeroComputeAvoided();
           result.source_run_wall_clock_seconds_proxy = 0;
           result.wall_clock_proxy_note = null;

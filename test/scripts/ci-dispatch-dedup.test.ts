@@ -437,7 +437,8 @@ describe('ci-dispatch-dedup controller (DEDUP-284307 v1 + #284365 + Git remote C
       const parsedBody = JSON.parse(commitBody);
       expect(parsedBody.thread_id).toBe('redacted');
       expect(parsedBody.pid).toBe(0);
-      expect(commitBody).not.toContain('worker-a-thread');
+      expect(commitBody).not.toContain('GBRA-1712');
+      expect(commitBody).not.toContain('machine-a');
       expect(commitBody).not.toContain(leaseA.owner);
 
       // While TTL is active (fakeNow + 500ms), Machine B MUST NOT steal the lease
@@ -1970,6 +1971,42 @@ describe('ci-dispatch-dedup controller (DEDUP-284307 v1 + #284365 + Git remote C
       });
       expect(rRec.decision).toBe('join');
       expect(rRec.joined_run_id).toBe(RUN_RECOVERY_DISP);
+
+      // 12m. Partial re-run (run_attempt=2) passing run with carried-over shards is NEVER reused in v1
+      const RUN_PARTIAL_RERUN = 99_000_000_080;
+      const statePartial = makePositiveRustState();
+      statePartial.runsByWorkflow['rust-engine.yml'] = [
+        {
+          id: RUN_PARTIAL_RERUN,
+          run_attempt: 2,
+          path: '.github/workflows/rust-engine.yml',
+          event: 'workflow_dispatch',
+          status: 'completed',
+          conclusion: 'success',
+          head_sha: SHADOW_SHA_E358,
+          head_branch: 'gbrain-train/d3-12140-12200-e3587703',
+          head_commit: { tree_id: TREE_E358 },
+          head_repository: { full_name: REPO },
+          created_at: '2026-12-17T21:00:00Z',
+          run_started_at: '2026-12-17T22:30:00Z',
+          updated_at: '2026-12-17T22:34:00Z',
+        },
+      ];
+      statePartial.jobsByRun[`${RUN_PARTIAL_RERUN}:2`] = makeRustEngineJobs('2026-12-17T22:15:00Z');
+      statePartial.artifactsByRun[`${RUN_PARTIAL_RERUN}:rust-engine-tree`] = {
+        value: makeRustTreeArtifact(RUN_PARTIAL_RERUN, SHADOW_SHA_E358, TREE_E358),
+      };
+      const rPartial = await decideAndDispatch(makeDeps(statePartial), {
+        repo: REPO,
+        workflow: 'rust-engine.yml',
+        ref: PR_12200_BRANCH,
+        expectedSha: PR_12200_SHA,
+        expectedBase: MASTER_SHA,
+        mode: 'shadow',
+        nowMs: Date.parse('2026-12-17T22:47:35Z'),
+      });
+      expect(rPartial.decision).toBe('rerun');
+      expect(rPartial.invalidation_reason).toBe('no_matching_run');
     });
   });
 });
