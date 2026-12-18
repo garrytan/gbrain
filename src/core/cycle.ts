@@ -527,9 +527,9 @@ export interface CycleOpts {
   phases?: CyclePhase[];
   /**
    * Brain directory (git repo). Required for filesystem phases (lint,
-   * backlinks, sync, synthesize, extract, patterns). `null` when the brain has
-   * no on-disk checkout (postgres/remote engine) — those phases are skipped
-   * with reason `no_brain_dir` and the DB-only phases still run.
+   * backlinks, sync, and checkout-backed synthesize/patterns). `null` when
+   * the brain has no on-disk checkout — filesystem phases skip with reason
+   * `no_brain_dir` while DB-only phases (including DB-only patterns) still run.
    */
   brainDir: string | null;
   /** Whether sync should run `git pull`. Default false (cron-safe). */
@@ -2563,8 +2563,6 @@ async function runCycleUnscoped(
           summary: 'no database connected',
           details: { reason: 'no_database' },
         });
-      } else if (brainDir === null) {
-        phaseResults.push(skipNoBrainDir('patterns'));
       } else {
         progress.start('cycle.patterns');
         const { runPhasePatterns } = await import('./cycle/patterns.ts');

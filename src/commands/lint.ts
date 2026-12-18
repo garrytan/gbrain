@@ -856,7 +856,7 @@ export async function runLintCore(opts: LintOpts): Promise<LintResult> {
   // the managed source has no active canonical owner, which the cycle reports
   // as the phase's failure instead of a per-page filesystem refusal.
   const maintenance: MaintenanceAuthority | null = applyFixes && managed
-    ? await maintenancePreflight(opts.engine!, opts.sourceId ?? 'default', isSingleFile ? undefined : opts.target)
+    ? await maintenancePreflight(opts.engine!, opts.sourceId ?? 'default', isSingleFile ? undefined : opts.target, { requireOwner: true })
     : null;
   // #5180: a single-file target on a managed brain derives its slug from the owned worktree root.
   // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- local_path/relative_path are the operator's own worktree binding rows (persistence_host_bindings / persistence_source_bindings) that maintenancePreflight just validated with assertPhysicalRoot; the join reproduces the binding root the coordinator itself uses (prepared-maintenance.ts) and only feeds relative() for slug derivation — no filesystem operation
