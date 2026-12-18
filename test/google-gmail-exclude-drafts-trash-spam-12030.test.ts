@@ -933,14 +933,15 @@ describe('End-to-end Gmail sync (REST & gbrainio) and re-sync cleanup (#12030)',
         const res2 = await runGoogleSync(engine, f.id, cfg, options, withGoogleAccount(restFetch, OWNER));
         expect(res2.deleted).toBeGreaterThanOrEqual(1);
 
-        // Trashed thread's page, backing file, and open loops are removed (unmanaged deletePages scrubs page_slug stores).
+        // Trashed thread's page and backing file are removed; open_loops page_slug is detached before deletePages
+        // so rows transition cleanly to dropped/excluded_thread instead of being hard-deleted by scrubPurgedSlugStores.
         expect(await engine.getPage(trashedPage!.slug, { sourceId: f.id })).toBeNull();
         expect(existsSync(join(cfg.dir, trashedPage!.source_path!))).toBe(false);
-        const trashedLoops = await engine.executeRaw<{ status: string; closed_by: string | null }>(
-          'SELECT status, closed_by FROM open_loops WHERE source_id = $1 AND thread_id = $2',
+        const trashedLoops = await engine.executeRaw<{ status: string; closed_by: string | null; page_slug: string | null }>(
+          'SELECT status, closed_by, page_slug FROM open_loops WHERE source_id = $1 AND thread_id = $2',
           [f.id, T_TRASHED],
         );
-        expect(trashedLoops).toEqual([]);
+        expect(trashedLoops).toEqual([{ status: 'dropped', closed_by: 'excluded_thread', page_slug: null }]);
 
         // Genuinely empty upstream payload fails closed: existing page and file survive.
         expect(await engine.getPage(emptyErrPage!.slug, { sourceId: f.id })).not.toBeNull();
@@ -1815,6 +1816,19 @@ describe('End-to-end Gmail sync (REST & gbrainio) and re-sync cleanup (#12030)',
         },
       }, { sourceId: pf.id });
       await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
+      await upsertOpenLoop(engine, {
+        sourceId: pf.id,
+        dedupKey: `manual:${T_MOVE}:keep`,
+        loopType: 'commitment_owed_to_me',
+        counterpartyEmail: ALICE,
+        summary: 'Manual loop that must repoint on slug move',
+        evidence: [{ page_slug: oldSlug, quote: 'Can we meet next week?' }],
+        threadId: T_MOVE,
+        pageSlug: oldSlug,
+        detector: 'manual',
+        lastActivityAt: new Date(NOW_MS - 2 * DAY).toISOString(),
+        openedAt: new Date(NOW_MS - 2 * DAY).toISOString(),
+      });
       const moveFetch: typeof fetch = (async (input) => {
         const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
         if (url.includes('/profile')) return json({ emailAddress: OWNER, historyId: '2300' });
@@ -1839,6 +1853,10 @@ describe('End-to-end Gmail sync (REST & gbrainio) and re-sync cleanup (#12030)',
       );
       expect(movePages).toHaveLength(1);
       expect(movePages[0].slug).not.toBe(oldSlug);
+      expect(await engine.executeRaw<{ page_slug: string | null; status: string }>(
+        "SELECT page_slug, status FROM open_loops WHERE source_id = $1 AND dedup_key = $2",
+        [pf.id, `manual:${T_MOVE}:keep`],
+      )).toEqual([{ page_slug: movePages[0].slug, status: 'open' }]);
 
       await disposePersistenceConsumer(engine);
     }

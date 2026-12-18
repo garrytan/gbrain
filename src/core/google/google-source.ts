@@ -72,7 +72,7 @@ import {
   type GoogleSourceState,
 } from './types.ts';
 import { LOOPS_EXTRACT_WINDOW_DAYS, loopExtractionEligibility } from './loops-extract.ts';
-import { dropExcludedThreadLoops } from '../loops/loops-store.ts';
+import { dropExcludedThreadLoops, repointThreadLoopPageSlugs } from '../loops/loops-store.ts';
 import { clearMuteRecheckCacheEntry, hasMuteRecheckThread, markExcludedLlmCacheEntry } from './loop-detect.ts';
 import { recordGraceVerdict, recordWithheldVerdict, runLoopsCatchup, seedGraceBackfill, seedLoopRechecks, settleDueGraceHolds, type LoopsEnqueueReport } from './loop-catchup.ts';
 
@@ -329,6 +329,7 @@ async function processThread(
   const settleExcluded = async (): Promise<void> => {
     const stalePages = await querySourceEmailPages(deps, thread.threadId);
     if (stalePages.length > 0) {
+      await repointThreadLoopPageSlugs(deps.engine, deps.sourceId, stalePages.map((p) => p.slug), null);
       summary.deleted += await deleteEmailPages(deps, stalePages);
     }
     seen.excludedSettled = true;
@@ -394,6 +395,7 @@ async function processThread(
   const priorPages = existingPages ?? await querySourceEmailPages(deps, thread.threadId);
   const movedPages = priorPages.filter((p) => p.slug !== slug);
   if (movedPages.length > 0) {
+    await repointThreadLoopPageSlugs(deps.engine, deps.sourceId, movedPages.map((p) => p.slug), slug);
     summary.deleted += await deleteEmailPages(deps, movedPages);
     seen.deletedSlugs = new Set(movedPages.map((p) => p.slug));
   }
@@ -882,7 +884,10 @@ async function retierPrivatePages(g: GmailSweep): Promise<'aborted' | void> {
     }
     rewritten++;
     const moved = threadPages.filter((p) => p.slug !== seen.slug && !seen.deletedSlugs?.has(p.slug));
-    if (moved.length > 0) g.summary.deleted += await deleteEmailPages(deps, moved);
+    if (moved.length > 0) {
+      await repointThreadLoopPageSlugs(deps.engine, deps.sourceId, moved.map((p) => p.slug), seen.slug);
+      g.summary.deleted += await deleteEmailPages(deps, moved);
+    }
   }
   if (rewritten > 0) {
     deps.log(`[google] ${rewritten} page(s) rewritten as private after the private-senders list grew; on a git-backed brain, earlier commits still hold their previous text`);

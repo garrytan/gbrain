@@ -373,6 +373,31 @@ export async function reconcileStaleLlmThreadLoops(
  * trashed/spammed thread is restored and the loop's verbatim quote reappears
  * in visible bodies (zero LLM cost, bypassing idempotency-key coalescing).
  */
+/**
+ * Repoint (or detach with `newSlug = null`) `open_loops.page_slug` before
+ * deleting old/excluded email pages so `scrubPurgedSlugStores` never hard-
+ * deletes manual loops, user-closed audit rows, or `excluded_thread`-dropped
+ * `llm_extract` rows on unmanaged immediate deletes or managed 72h purges.
+ */
+export async function repointThreadLoopPageSlugs(
+  engine: BrainEngine,
+  sourceId: string,
+  oldSlugs: string[],
+  newSlug: string | null,
+): Promise<number> {
+  if (oldSlugs.length === 0) return 0;
+  return runThreadLoopUpdate(
+    engine,
+    `UPDATE open_loops
+        SET page_slug = $2,
+            updated_at = now()
+      WHERE source_id = $1
+        AND page_slug = ANY($3::text[])
+      RETURNING id`,
+    [sourceId, newSlug, oldSlugs],
+  );
+}
+
 export async function reopenExcludedLlmThreadLoops(
   engine: BrainEngine,
   sourceId: string,
@@ -380,6 +405,7 @@ export async function reopenExcludedLlmThreadLoops(
   newestVisibleIso: string,
   visibleBodies: string[],
   suppressedSenders?: Set<string>,
+  pageSlug?: string | null,
 ): Promise<{ reopened: number; remaining: number }> {
   const rows = await runThreadLoopSql<{ id: number; quote: string | null; counterparty_email: string | null }>(
     engine,
@@ -404,12 +430,13 @@ export async function reopenExcludedLlmThreadLoops(
         SET status = 'open',
             closed_at = NULL,
             closed_by = NULL,
+            page_slug = COALESCE($4, page_slug),
             last_activity_at = $3::timestamptz,
             updated_at = now()
       WHERE source_id = $1 AND id = ANY($2::bigint[])
         AND status = 'dropped' AND closed_by = 'excluded_thread'
       RETURNING id`,
-    [sourceId, toReopen, newestVisibleIso],
+    [sourceId, toReopen, newestVisibleIso, pageSlug ?? null],
   );
   return { reopened, remaining: Math.max(0, rows.length - reopened) };
 }

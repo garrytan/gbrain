@@ -400,6 +400,7 @@ export async function applyThreadLoopVerdict(
           newestVisibleIso,
           visibleBodies,
           suppressions.senders,
+          pageSlug,
         );
         if (remaining === 0) suppressions.excludedLlmThreads.delete(thread.threadId);
       }
