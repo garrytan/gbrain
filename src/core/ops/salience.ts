@@ -30,7 +30,7 @@ const get_recent_salience: Operation = {
   description: GET_RECENT_SALIENCE_DESCRIPTION,
   scope: 'read',
   params: {
-    days: { type: 'number', description: 'Default 14.' },
+    days: { type: 'number', maximum: 100_000, description: 'Default 14.' },
     limit: { type: 'number', description: 'Default 20.' },
     slugPrefix: {
       type: 'string',
@@ -80,7 +80,7 @@ const find_anomalies: Operation = {
       description: 'YYYY-MM-DD (default today).',
     },
     lookback_days: {
-      type: 'number',
+      type: 'number', maximum: 100_000,
       description: 'Baseline days (default 30).',
       fullSurfaceOnly: true,
     },

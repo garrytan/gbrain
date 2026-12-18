@@ -55,7 +55,7 @@ Cancel a waiting, active, or delayed job. Remote callers, admin scope included, 
 
 | Parameter | Type | Availability | Guidance |
 | --- | --- | --- | --- |
-| `id` (required) | number | starter | Job ID |
+| `id` (required) | integer | starter | Job ID |
 
 ## `cancel_write_request`
 
@@ -627,7 +627,7 @@ Traverse link graph from a page. Remote callers default to bidirectional edges (
 | Parameter | Type | Availability | Guidance |
 | --- | --- | --- | --- |
 | `slug` (required) | string | starter | Slug of the page to start the traversal from, e.g. 'people/alice-example'. This is the start-node param — there is no `start` or `root` param. |
-| `depth` | number | starter | Max traversal depth (capped at 10). Default 5, except a remote call that lets direction default to 'both' uses 2 (a both-direction walk from a hub reaches much of the brain and fills the 5,000-edge cap); an explicit depth is always honored up to the cap. |
+| `depth` | integer | starter | Max traversal depth (capped at 10). Default 5, except a remote call that lets direction default to 'both' uses 2 (a both-direction walk from a hub reaches much of the brain and fills the 5,000-edge cap); an explicit depth is always honored up to the cap. |
 | `link_type` | string | starter | Filter to one link type (per-edge filter, traversal only follows matching edges) |
 | `direction` | string (`in`, `out`, `both`) | starter | Traversal direction ('in', 'out', or 'both'). Remote callers default to 'both'; trusted local no-filter callers get the legacy outgoing-node output. |
 | `hops` | `Array<object { link_type, toward }>` | full only | Typed chain of 1-3 hops from the start page, e.g. `[{"link_type":"invested_in","toward":"object"},{"link_type":"founded","toward":"subject"}]` (companies the person invested in, then their founders). `toward` follows the relationship's meaning (`object`: subject → object; `subject`: object → subject), not stored link direction. Returns `{anchor, answers, paths, diagnostics}` with each answer's evidence edges; a chain that finds nothing carries a `relational_chain` notice with the next call. Not combinable with `depth`, `link_type` or `direction`; each hop walks live relationships. Advertised on the full surface only. Chain link types: founded, invested_in, led_round, advises, works_at, attended, yc_partner. See docs/guides/multi-hop.md. |
