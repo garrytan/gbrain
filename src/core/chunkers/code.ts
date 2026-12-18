@@ -154,8 +154,10 @@ export const CHUNKER_VERSION = 8;
  * typescript/tsx/javascript/python/ruby 1 (#5001): top-level call statements become `__module__` chunks (code-module-chunks.ts).
  * typescript/tsx/javascript/python/ruby 2 (#5001): so do top-level `if`/`for`/`try` blocks and anonymous definitions holding a call.
  * elixir 1 (#7080): modules and def/defp functions get their own named chunks and call edges (code-elixir.ts).
+ * rust 1: an `impl` block is named after the type it implements, so generic impls nest and trait-impl methods are
+ * qualified by their type (`Point::fmt`, not `Display::fmt`).
  */
-export const GRAMMAR_REVISIONS: Partial<Record<SupportedCodeLanguage, number>> = { lua: 1, typescript: 2, tsx: 2, javascript: 2, python: 2, ruby: 2, elixir: 1 };
+export const GRAMMAR_REVISIONS: Partial<Record<SupportedCodeLanguage, number>> = { lua: 1, typescript: 2, tsx: 2, javascript: 2, python: 2, ruby: 2, elixir: 1, rust: 1 };
 /** The `sources.chunker_version` gate value: a change forces the next sync to walk every file (hash compare, no re-import of unchanged hashes). */
 export const chunkerStamp = (): string => [String(CHUNKER_VERSION), ...Object.entries(GRAMMAR_REVISIONS).map(([lang, rev]) => `${lang}=${rev}`)].join(';');
 
@@ -1459,6 +1461,16 @@ function splitLargeNode(node: any, source: string, chunkTarget: number): SplitRa
   return ranges;
 }
 
+/** The base name of a Rust type: `Wrapper` for `Wrapper<T>`, `&'a Wrapper` or `crate::model::Wrapper`; null for a tuple or `dyn` type. */
+function rustTypeName(node: any): string | null {
+  for (let current = node; current; ) {
+    if (current.type === 'type_identifier' || current.type === 'primitive_type') return current.text;
+    current = current.type === 'scoped_type_identifier' ? current.childForFieldName('name')
+      : ['generic_type', 'reference_type', 'pointer_type'].includes(current.type) ? current.childForFieldName('type') : null;
+  }
+  return null;
+}
+
 function extractSymbolName(node: any): string | null {
   // SQL (DerekStride): the chunk node is `statement` wrapping a single inner
   // child whose type is the actual statement kind. Dive in to find the target
@@ -1473,6 +1485,16 @@ function extractSymbolName(node: any): string | null {
 
   const directName = node.childForFieldName('name');
   if (directName?.text?.trim()) return sanitize(directName.text);
+
+  // Rust: an `impl` block is named after the type it implements (`impl<T> From<T> for Wrapper<T>` gives `Wrapper`), so its
+  // methods nest under that type. The identifier loop below took the trait (`Display`), or nothing for a generic type,
+  // which left the block's methods without chunks of their own. A blanket `impl<T> Trait for T` keeps the trait's name.
+  if (node.type === 'impl_item') {
+    const implemented = rustTypeName(node.childForFieldName('type'));
+    const own = (node.childForFieldName('type_parameters')?.namedChildren ?? [])
+      .map((p: any) => (p.type === 'type_identifier' ? p : p.namedChildren[0])?.text);
+    if (implemented && !own.includes(implemented)) return sanitize(implemented);
+  }
 
   const declaration = node.childForFieldName('declaration');
   if (declaration) {
