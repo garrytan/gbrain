@@ -557,9 +557,9 @@ export async function bootstrapDoctorChecks(engine: BrainEngine | null, entryDea
   // degraded entries are DESIGNED fallbacks (pull-mode, no serve).
   let hooksSeen = false;
   try {
-    const { readHeartbeatTail, HEARTBEAT_FAILURE_WINDOW, HEARTBEAT_FAILURE_RATE_THRESHOLD } =
-      await import('../hook.ts');
-    const tail = await readHeartbeatTail(HEARTBEAT_FAILURE_WINDOW);
+    const { HEARTBEAT_FAILURE_WINDOW, HEARTBEAT_FAILURE_RATE_THRESHOLD } = await import('../hook.ts');
+    const { readHookFailureWindow } = await import('../../core/context/hook-heartbeat.ts');
+    const tail = await readHookFailureWindow(HEARTBEAT_FAILURE_WINDOW);
     if (tail.length > 0) {
       hooksSeen = true;
       const failures = tail.filter((e) => e.outcome === 'error').length;

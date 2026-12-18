@@ -240,6 +240,18 @@ export async function readHeartbeatTail(n: number): Promise<HookHeartbeatEntry[]
   }
 }
 
+/** The heartbeat events the hook lanes write (`gbrain hook` and the tool-policy hooks). The serve's harvests, the OpenClaw gateway and capture dedup write to the same file under other events. */
+export const HOOK_LANE_EVENTS: ReadonlySet<string> = new Set(['session-start', 'user-prompt', 'stop', 'compact', 'session-end', 'writeback-bank', 'pre-tool', 'post-tool']);
+
+/**
+ * The last `n` hook-lane entries (oldest → newest), taken from a tail ten times as long. The failure-rate readers judge
+ * hook invocations: a run of harvest errors from serve (a provider out of quota) or of gateway compactions sharing the
+ * file must not read as hooks failing.
+ */
+export async function readHookFailureWindow(n: number): Promise<HookHeartbeatEntry[]> {
+  return (await readHeartbeatTail(n * 10)).filter((e) => HOOK_LANE_EVENTS.has(e.event)).slice(-n);
+}
+
 // ── Session receipts (memorable integration) ────────────────────────────────
 //
 // Folded in here rather than given its own module: it shares this file's
