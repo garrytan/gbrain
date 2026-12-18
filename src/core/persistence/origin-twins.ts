@@ -64,7 +64,7 @@ export async function readOriginClaimants(engine: Pick<BrainEngine, 'executeRaw'
 
 export type OriginConflictReason = 'no_canonical_claimant' | 'content_differs' | 'file_unreadable' | 'explicit_id_conflict' | 'visibility_differs'
   | 'trust_tier_differs' | 'twin_has_withdrawals' | 'twin_slug_path_occupied'
-  /** A twin holds a link, relationship date, timeline entry or raw payload its survivor holds differently (persistence/twin-merge.ts). */
+  /** A twin holds a link, relationship date, timeline entry or raw payload its survivor holds differently, or a take its survivor does not hold the same (persistence/twin-merge.ts). */
   | 'twin_evidence_conflicts';
 
 export type OriginTwinVerdict =

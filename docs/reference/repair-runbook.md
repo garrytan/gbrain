@@ -1821,7 +1821,7 @@ commands a person uses to decide it:
 | `twin_slug_path_occupied` | A file sits at the twin's own slug path (`<twin-slug>.md`), which the twin's purge would compare or remove. Rename or remove it, sync, preview again. |
 | `twin_has_withdrawals` | Claims were forgotten on the twin. Forget the same claims on the legacy page first, or retire the twin by hand. |
 | `legacy_records_file_uri` | The legacy page records a file URI of its own; reconcile it first. |
-| `twin_evidence_conflicts` | The twin holds a link, relationship date, timeline entry or raw data row that the legacy page holds differently, so the merge would lose it. Make them agree, or retire the twin by hand, then preview again. |
+| `twin_evidence_conflicts` | The twin holds a link, relationship date, timeline entry or raw data row that the legacy page holds differently, or a take (or a take's grade) that the legacy page does not hold the same, so the merge would lose it. Make them agree, or retire the twin by hand, then preview again. |
 
 The apply needs the user's consent: without `--yes` a terminal asks, and a
 non-interactive run exits 3 (`ask_user`) with the consent payload and changes
@@ -1923,7 +1923,8 @@ The preview lists each group with its pages, ids, revisions and verdict, using t
   rule, private visibility or restricted origin), the pages share one visibility and one trust tier, no other page has
   slug-keyed fact withdrawals or purges or a file other than this one at its own slug path (a raw-stem twin such as
   `notes/example-` names this very file, #10648), and no other page holds a
-  manual link, relationship date, timeline entry or raw payload that differs from the canonical page's. The apply
+  manual link, relationship date, timeline entry or raw payload that differs from the canonical page's, or a take the
+  canonical page does not hold the same (one stored only in the database, or a grade only it carries). The apply
   merges each other page into the canonical one. Links in every role, link transitions, timeline rows, raw data,
   attachments, user-added tags, free-text aliases and facts other pages assert move to it; an exact duplicate, or a link
   re-derived from the shared body, is dropped. The twin's slug becomes an alias. The twin forgets the file, is marked

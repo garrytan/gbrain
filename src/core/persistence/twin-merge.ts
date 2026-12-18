@@ -20,7 +20,9 @@
  * the merge would lose, so `twinMergeConflicts` lists it and the merge refuses before writing (the group needs a person).
  *
  * Kept on the twin (they go with it when it is purged and come back if it is restored): its import-owned tags, chunks,
- * embeddings, page versions and the projections of its own body. A page version of the twin is written first.
+ * embeddings, page versions and the projections of its own body. A page version of the twin is written first. Its takes
+ * stay too, so a take the survivor does not hold with the same claim, or a resolution the survivor's take lacks (a take
+ * unmanaged `consolidate` stored only in the database, a grade unmanaged `grade_takes` applied), is distinct evidence.
  */
 import type { BrainEngine } from '../engine.ts';
 import { opError } from '../ops/contract.ts';
@@ -38,7 +40,7 @@ const DERIVED_TRANSITION_PRODUCERS = ['timeline', 'frontmatter', 'inline', 'drea
 
 export interface TwinMergePage { page_id: number; slug: string }
 export interface TwinMergeResult { links_moved: number[]; facts_moved: number[]; transitions_moved: number; tags_moved: string[]; deduplicated: number }
-export interface TwinMergeConflict { table: 'links' | 'link_transitions' | 'timeline_entries' | 'raw_data'; id: number; detail: string }
+export interface TwinMergeConflict { table: 'links' | 'link_transitions' | 'timeline_entries' | 'raw_data' | 'takes'; id: number; detail: string }
 
 type Exec = Pick<BrainEngine, 'executeRaw'>;
 
@@ -82,7 +84,12 @@ export async function twinMergeConflicts(exec: Exec, survivorId: number, twinId:
   const raw = (await exec.executeRaw<{ id: number; source: string }>(`SELECT s.id, s.source FROM raw_data s JOIN raw_data o ON o.page_id=$2::int AND o.source=s.source
       WHERE s.page_id=$1::int AND o.data IS DISTINCT FROM s.data`, params))
     .map(row => ({ table: 'raw_data' as const, id: Number(row.id), detail: `raw data of source ${row.source} that differs from the survivor's` }));
-  return [...links, ...transitions, ...timeline, ...raw];
+  const takes = (await exec.executeRaw<{ id: number; row_num: number }>(`SELECT s.id, s.row_num FROM takes s WHERE s.page_id=$1::int
+      AND NOT EXISTS (SELECT 1 FROM takes o WHERE o.page_id=$2::int AND o.row_num=s.row_num AND o.claim=s.claim AND o.kind=s.kind AND o.holder=s.holder
+        AND (s.resolved_quality IS NULL OR (o.resolved_quality=s.resolved_quality AND o.resolved_source IS NOT DISTINCT FROM s.resolved_source
+          AND o.resolved_value IS NOT DISTINCT FROM s.resolved_value AND o.resolved_unit IS NOT DISTINCT FROM s.resolved_unit)))`, params))
+    .map(row => ({ table: 'takes' as const, id: Number(row.id), detail: `take #${row.row_num}, which the survivor does not hold with the same claim and resolution` }));
+  return [...links, ...transitions, ...timeline, ...raw, ...takes];
 }
 
 async function relationshipKeys(exec: Exec, table: 'links' | 'link_transitions', pageIds: number[]): Promise<RelationshipKey[]> {
