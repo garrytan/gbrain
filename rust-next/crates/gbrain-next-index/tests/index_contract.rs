@@ -4659,3 +4659,205 @@ fn t20_pass8_review_fixes() {
         let _ = fs::remove_dir_all(d);
     }
 }
+
+#[test]
+fn t21_stage1_b1_persistent_overlay_sharded_cache_cancel_drop_and_status() {
+    use gbrain_next_index::{
+        INDEX_STATUS_FILE, PAGE_CACHE_SHARDS, PAGE_CACHE_TOTAL_SLOTS, read_index_status,
+    };
+
+    // 1. 64-shard >= 256-slot Bm25Segment page_cache constants + concurrent reader stress.
+    assert_eq!(PAGE_CACHE_SHARDS, 64);
+    const { assert!(PAGE_CACHE_TOTAL_SLOTS >= 256) };
+
+    // 2. Persistent 256-slot Arc-bucketed MicroOverlay & BaseTombstoneStats + commit_persisted/maybe_compact + lock-free publish reuse.
+    let dir = temp_dir("t21-b1-overlay-cache");
+    let (st, idx) = open_pair(
+        &dir,
+        IndexOptions {
+            compaction_mode: CompactionMode::Defer,
+            compact_chunk_threshold: 50_000,
+            compact_bytes_threshold: 64 * 1024 * 1024,
+            ..IndexOptions::default()
+        },
+    );
+    let idx = Arc::new(idx);
+
+    // Seed initial base segment with 600 docs, then compact once.
+    for batch in 0..15_u64 {
+        let ops: Vec<WriteOp> = (0..40_u64)
+            .map(|k| {
+                let id = 1 + batch * 40 + k;
+                make_page_op(
+                    id,
+                    "core",
+                    &format!("base-{id}"),
+                    &format!("Base Doc {id}"),
+                    &format!("aurora quantum ledger base{id} shard{batch}"),
+                    pub_policy("core"),
+                    vec![],
+                    None,
+                )
+            })
+            .collect();
+        let req = RequestId::new(format!("t21-seed-{batch}")).unwrap();
+        idx.commit_persisted(&WriteBatch {
+            request_id: req,
+            ops,
+        })
+        .unwrap();
+    }
+    let _ = idx.compact().unwrap();
+
+    // Concurrent readers hitting sharded page_cache across 8 threads.
+    let mut rhandles = Vec::new();
+    for t in 0..8_u32 {
+        let idx_c = Arc::clone(&idx);
+        rhandles.push(std::thread::spawn(move || {
+            let scope = local_scope();
+            for i in 0..40_u32 {
+                let q = format!("aurora shard{}", (t + i) % 15);
+                let resp = idx_c
+                    .search(&SearchRequest::bm25(q, 10), &scope)
+                    .unwrap();
+                assert_ne!(resp.hits.len(), 0);
+            }
+        }));
+    }
+    for h in rhandles {
+        h.join().unwrap();
+    }
+
+    // 1,200 sequential single-page commits testing persistent MicroOverlay + BaseTombstoneStats (no O(K^2)).
+    let t0 = std::time::Instant::now();
+    for i in 0..1_200_u64 {
+        let id = if i % 4 == 0 { 1 + (i % 600) } else { 10_000 + i };
+        let op = make_page_op(
+            id,
+            "core",
+            &format!("delta-{id}"),
+            &format!("Delta Doc {id}"),
+            &format!("nebula burst token{i} doc{id}"),
+            pub_policy("core"),
+            vec![],
+            None,
+        );
+        let req = RequestId::new(format!("t21-d-{i}")).unwrap();
+        idx.commit_persisted(&WriteBatch {
+            request_id: req,
+            ops: vec![op],
+        })
+        .unwrap();
+    }
+    assert!(
+        t0.elapsed().as_secs() < 15,
+        "1200 commits took too long (possible O(K^2) regression): {:?}",
+        t0.elapsed()
+    );
+    // Defer mode must NOT auto-compact on maybe_compact().
+    assert!(!idx.maybe_compact().unwrap());
+    let scope = local_scope();
+    let hit = idx
+        .search(&SearchRequest::bm25("token1199 doc11199", 5), &scope)
+        .unwrap();
+    assert_eq!(hit.hits[0].page_id, pid(11_199));
+
+    // Verify atomic 0600 .gbrain-index-status.json exists and parses cleanly.
+    let st_path = dir.join(INDEX_STATUS_FILE);
+    assert!(st_path.is_file(), "missing .gbrain-index-status.json");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = fs::metadata(&st_path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600, ".gbrain-index-status.json must be 0600");
+    }
+    let status = read_index_status(&dir).unwrap().unwrap();
+    assert_eq!(status.mode, "defer");
+    assert_eq!(status.failed_compactions, 0);
+    assert!(status.last_error.is_none());
+
+    // 3. Cooperative cancel on Drop <= 500ms removing .bm25-build-*.
+    drop((idx, st));
+    {
+        let (st2, idx2) = open_pair(
+            &dir,
+            IndexOptions {
+                compaction_mode: CompactionMode::Background,
+                compact_chunk_threshold: 1,
+                compact_bytes_threshold: 1,
+                ..IndexOptions::default()
+            },
+        );
+        let op = make_page_op(
+            99_999,
+            "core",
+            "cancel-trigger",
+            "Cancel Trigger",
+            "trigger background compaction now",
+            pub_policy("core"),
+            vec![],
+            None,
+        );
+        idx2.commit_persisted(&WriteBatch {
+            request_id: RequestId::new("t21-cancel-1").unwrap(),
+            ops: vec![op],
+        })
+        .unwrap();
+        let _ = idx2.maybe_compact().unwrap();
+        let drop_t0 = std::time::Instant::now();
+        drop(idx2);
+        let drop_ms = drop_t0.elapsed().as_millis();
+        assert!(
+            drop_ms <= 500,
+            "cooperative Drop took {drop_ms}ms > 500ms budget"
+        );
+        drop(st2);
+        let leftover: Vec<_> = fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().starts_with(".bm25-build-"))
+            .collect();
+        assert!(
+            leftover.is_empty(),
+            "leftover .bm25-build-* dirs after Drop: {leftover:?}"
+        );
+    }
+
+    // 4. Inline compaction deadline cancellation leaves writes durable & removes .bm25-build-*.
+    {
+        let (st3, idx3) = open_pair(
+            &dir,
+            IndexOptions {
+                compaction_mode: CompactionMode::OpportunisticInline,
+                compact_chunk_threshold: 1,
+                compact_bytes_threshold: 1,
+                inline_compact_deadline_ms: Some(1),
+                ..IndexOptions::default()
+            },
+        );
+        let op = make_page_op(
+            99_998,
+            "core",
+            "deadline-doc",
+            "Deadline Doc",
+            "deadline token durable write",
+            pub_policy("core"),
+            vec![],
+            None,
+        );
+        idx3.commit_persisted(&WriteBatch {
+            request_id: RequestId::new("t21-deadline-1").unwrap(),
+            ops: vec![op],
+        })
+        .unwrap();
+        // Should return Ok(false) when cancelled by 1ms deadline, or Ok(true) if it finished in <1ms; never Err!
+        let _ = idx3.maybe_compact().unwrap();
+        let hits = idx3
+            .search(&SearchRequest::bm25("deadline token", 5), &local_scope())
+            .unwrap();
+        assert_eq!(hits.hits[0].page_id, pid(99_998));
+        drop((idx3, st3));
+    }
+
+    let _ = fs::remove_dir_all(&dir);
+}

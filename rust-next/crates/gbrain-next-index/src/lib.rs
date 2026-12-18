@@ -17,17 +17,20 @@ pub use acl::{LivePageMap, LivePageMeta, QueryAclFilter, is_policy_public_world}
 pub use crc32c::{crc32c, crc32c_update};
 pub use engine::{
     CompactionMode, CompactionReceipt, CorruptRecoveryPolicy, DEFAULT_COMPACT_BYTES_THRESHOLD,
-    DEFAULT_COMPACT_CHUNK_THRESHOLD, DEFAULT_REDB_READ_CACHE_BYTES, IndexOptions, IndexStats,
-    LexicalIndex, MAX_SEQLOCK_RETRIES, SnapshotBundle, current_manifest_path,
+    DEFAULT_COMPACT_CHUNK_THRESHOLD, DEFAULT_REDB_READ_CACHE_BYTES, INDEX_STATUS_FILE,
+    INDEX_STATUS_SCHEMA_VERSION, IndexOptions, IndexStats, IndexStatusError, IndexStatusSnapshot,
+    LexicalIndex, MAX_SEQLOCK_RETRIES, SnapshotBundle, TierStatus, current_manifest_path,
+    read_index_status, write_index_status_atomic,
 };
 pub use error::{
     DEFAULT_REBUILD_MAX_RETRIES, DEFAULT_REBUILD_RETRY_AFTER_MS, DEGRADED_INDEX_REBUILDING,
     IndexError, IndexErrorEnvelope,
 };
 pub use ingest::{
-    DEFAULT_INGEST_EXTENSIONS, DEFAULT_MAX_FILE_BYTES, DEFAULT_TARGET_CHUNK_WORDS, IngestOptions,
-    IngestReport, ParsedDocument, ProseFactOrigin, ProseFactRow, extract_wiki_links,
-    ingest_markdown_dir, parse_document, parse_facts_fence, parse_markdown_sections,
+    DEFAULT_INGEST_EXTENSIONS, DEFAULT_MAX_FILE_BYTES, DEFAULT_TARGET_CHUNK_WORDS,
+    FailedIngestFile, IngestOptions, IngestReport, ParsedDocument, ProseFactOrigin, ProseFactRow,
+    extract_wiki_links, ingest_markdown_dir, ingest_markdown_dir_persisted, parse_document,
+    parse_facts_fence, parse_markdown_sections,
 };
 pub use search::{
     BM25_B, BM25_K1, MatchMode, SearchHit, SearchMeta, SearchMode, SearchRequest, SearchResponse,
@@ -35,7 +38,8 @@ pub use search::{
 };
 pub use segment::{
     BlockDirEntry, Bm25Segment, CURRENT_MANIFEST_FILE, CurrentManifest, DEFAULT_RUN_BUDGET_BYTES,
-    DOC_PAGE_ENTRIES, DocRecord, FieldCounts, FieldKind, POSTINGS_BLOCK_DOCS, SEGMENT_MAGIC,
+    DOC_PAGE_ENTRIES, DocRecord, FieldCounts, FieldKind, PAGE_CACHE_SHARDS,
+    PAGE_CACHE_SLOTS_PER_SHARD, PAGE_CACHE_TOTAL_SLOTS, POSTINGS_BLOCK_DOCS, SEGMENT_MAGIC,
     SEGMENT_VERSION, SegmentBuildOptions, SegmentBuildReceipt, SegmentBuilder, SegmentHeader,
     SegmentIntegrityReport, SlotSummary, TERM_BLOCK_SIZE, TermMeta,
 };

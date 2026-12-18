@@ -3,7 +3,7 @@
 //! (`a11 F1`), bounded 4-signal keyless RRF fusion, and canonical `W186` alias-fanout.
 
 use std::cmp::Ordering;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 use gbrain_next_domain::{
@@ -180,6 +180,8 @@ pub(crate) struct EpochMicroDelta {
     pub upserted_pages: Vec<EpochPageDelta>,
     pub approx_log_bytes: u64,
     pub chunk_count: u64,
+    /// Pre-tokenized immutable shard cached once at hydration so compaction publish never re-tokenizes.
+    pub micro_shard: Option<Arc<MicroShard>>,
 }
 
 #[derive(Debug, Clone)]
@@ -212,16 +214,16 @@ impl MicroShard {
         }
         dl
     }
-    fn from_delta(d: &EpochMicroDelta) -> Self {
+    pub(crate) fn from_pages(epoch: u64, pages: &[EpochPageDelta]) -> Self {
         let mut sh = Self {
-            epoch: d.epoch,
+            epoch,
             ..Self::default()
         };
-        let mut last_idx: HashMap<u32, usize> = HashMap::with_capacity(d.upserted_pages.len());
-        for (i, p) in d.upserted_pages.iter().enumerate() {
+        let mut last_idx: HashMap<u32, usize> = HashMap::with_capacity(pages.len());
+        for (i, p) in pages.iter().enumerate() {
             last_idx.insert(p.dense_slot, i);
         }
-        for (i, p) in d.upserted_pages.iter().enumerate() {
+        for (i, p) in pages.iter().enumerate() {
             if last_idx.get(&p.dense_slot) != Some(&i) {
                 continue;
             }
@@ -236,12 +238,125 @@ impl MicroShard {
         }
         sh
     }
+    fn from_delta(d: &EpochMicroDelta) -> Arc<Self> {
+        if let Some(ref cached) = d.micro_shard {
+            Arc::clone(cached)
+        } else {
+            Arc::new(Self::from_pages(d.epoch, &d.upserted_pages))
+        }
+    }
 }
+
+const OVERLAY_BUCKET_SHIFT: u32 = 8; // 256 slots per Arc-shared bucket
+const PERSISTENT_CHUNK_SIZE: usize = 256;
+const BODY_RANGE_BUCKET_SHIFT: u32 = 12; // 4,096 body doc_ids per Arc-shared bucket
+
+/// 256-slot `Arc`-bucketed persistent copy-on-write map (eliminates `O(K^2)` full-map cloning).
+#[derive(Debug, Clone)]
+pub(crate) struct BucketMap<V> {
+    buckets: HashMap<u32, Arc<HashMap<u32, V>>>,
+    len: usize,
+}
+impl<V> Default for BucketMap<V> {
+    fn default() -> Self {
+        Self {
+            buckets: HashMap::new(),
+            len: 0,
+        }
+    }
+}
+impl<V: Clone> BucketMap<V> {
+    #[inline]
+    pub fn get(&self, slot: u32) -> Option<&V> {
+        self.buckets.get(&(slot >> OVERLAY_BUCKET_SHIFT))?.get(&slot)
+    }
+    #[inline]
+    pub fn contains_key(&self, slot: u32) -> bool {
+        self.get(slot).is_some()
+    }
+    #[inline]
+    pub const fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+    pub fn insert(&mut self, slot: u32, val: V) -> Option<V> {
+        let bucket = Arc::make_mut(self.buckets.entry(slot >> OVERLAY_BUCKET_SHIFT).or_default());
+        let prev = bucket.insert(slot, val);
+        if prev.is_none() {
+            self.len += 1;
+        }
+        prev
+    }
+    #[inline]
+    pub fn bucket(&self, bucket_id: u32) -> Option<&HashMap<u32, V>> {
+        self.buckets.get(&bucket_id).map(Arc::as_ref)
+    }
+}
+
+/// 256-element `Arc`-chunked persistent append vector (eliminates `O(K^2)` `Vec` cloning).
+#[derive(Debug, Clone)]
+pub(crate) struct PersistentChunkedVec<T> {
+    chunks: Vec<Arc<Vec<T>>>,
+    tail: Arc<Vec<T>>,
+    len: usize,
+}
+impl<T> Default for PersistentChunkedVec<T> {
+    fn default() -> Self {
+        Self {
+            chunks: Vec::new(),
+            tail: Arc::new(Vec::new()),
+            len: 0,
+        }
+    }
+}
+impl<T: Clone> PersistentChunkedVec<T> {
+    pub fn from_vec(items: Vec<T>) -> Self {
+        let mut out = Self::default();
+        for item in items {
+            out.push(item);
+        }
+        out
+    }
+    pub fn push(&mut self, item: T) {
+        if self.tail.len() >= PERSISTENT_CHUNK_SIZE {
+            let full = std::mem::replace(&mut self.tail, Arc::new(Vec::with_capacity(16)));
+            self.chunks.push(full);
+        }
+        Arc::make_mut(&mut self.tail).push(item);
+        self.len += 1;
+    }
+    pub fn extend_cloned(&self, items: &[T]) -> Self {
+        let mut out = self.clone();
+        for item in items {
+            out.push(item.clone());
+        }
+        out
+    }
+    #[inline]
+    pub const fn len(&self) -> usize {
+        self.len
+    }
+    #[inline]
+    pub const fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+    pub fn iter(&self) -> impl Iterator<Item = &T> {
+        self.chunks
+            .iter()
+            .flat_map(|c| c.iter())
+            .chain(self.tail.iter())
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+struct SlotOverlayState {
+    latest_epoch: Option<u64>,
+    counts: Option<(bool, u32, u64, u32)>,
+}
+
 #[derive(Debug, Clone, Default)]
 pub(crate) struct MicroOverlay {
-    pub shards: Vec<Arc<MicroShard>>,
-    pub latest_epoch: HashMap<u32, Option<u64>>,
-    pub slot_counts: HashMap<u32, (bool, u32, u64, u32)>,
+    pub shards: PersistentChunkedVec<Arc<MicroShard>>,
+    slots: BucketMap<SlotOverlayState>,
     pub counts: [FieldCounts; 2],
 }
 impl MicroOverlay {
@@ -253,36 +368,56 @@ impl MicroOverlay {
         for d in deltas {
             for &s in &d.mutated_slots {
                 ov.drop_slot(s);
-                ov.latest_epoch.insert(s, None);
+                ov.slots.insert(
+                    s,
+                    SlotOverlayState {
+                        latest_epoch: None,
+                        counts: None,
+                    },
+                );
             }
             if d.upserted_pages.is_empty() {
                 continue;
             }
-            let sh = Arc::new(MicroShard::from_delta(d));
+            let sh = MicroShard::from_delta(d);
             for &(s, ip, bc, bdl, tdl) in &sh.stats {
                 ov.drop_slot(s);
                 ov.counts[0].add(bc, bdl, ip);
                 ov.counts[1].add(1, u64::from(tdl), ip);
-                ov.slot_counts.insert(s, (ip, bc, bdl, tdl));
-                ov.latest_epoch.insert(s, Some(sh.epoch));
+                ov.slots.insert(
+                    s,
+                    SlotOverlayState {
+                        latest_epoch: Some(sh.epoch),
+                        counts: Some((ip, bc, bdl, tdl)),
+                    },
+                );
             }
             ov.shards.push(sh);
         }
         ov
     }
     fn drop_slot(&mut self, s: u32) {
-        if let Some((ip, bc, bdl, tdl)) = self.slot_counts.remove(&s) {
+        if let Some(prev) = self.slots.get(s).copied()
+            && let Some((ip, bc, bdl, tdl)) = prev.counts
+        {
             self.counts[0].sub(bc, bdl, ip);
             self.counts[1].sub(1, u64::from(tdl), ip);
+            self.slots.insert(
+                s,
+                SlotOverlayState {
+                    latest_epoch: prev.latest_epoch,
+                    counts: None,
+                },
+            );
         }
     }
     #[inline]
     fn is_live(&self, slot: u32, ep: u64) -> bool {
-        self.latest_epoch.get(&slot) == Some(&Some(ep))
+        self.slots.get(slot).and_then(|s| s.latest_epoch) == Some(ep)
     }
     fn term_df(&self, fi: usize, term: &str) -> (u32, u32) {
         let (mut tot, mut pub_c) = (0_u32, 0_u32);
-        for sh in &self.shards {
+        for sh in self.shards.iter() {
             if let Some(list) = sh.post[fi].get(term) {
                 for &(did, _) in list {
                     let (_, slot, _, is_pub) = sh.docs[fi][did as usize];
@@ -296,80 +431,125 @@ impl MicroOverlay {
     }
 }
 
+fn insert_merged_range(ranges: &mut Vec<(u32, u32)>, lo: u32, hi: u32) {
+    ranges.push((lo, hi));
+    ranges.sort_unstable();
+    let mut merged: Vec<(u32, u32)> = Vec::with_capacity(ranges.len());
+    for (r_lo, r_hi) in ranges.drain(..) {
+        if let Some(last) = merged.last_mut()
+            && r_lo <= last.1.saturating_add(1)
+        {
+            last.1 = last.1.max(r_hi);
+        } else {
+            merged.push((r_lo, r_hi));
+        }
+    }
+    *ranges = merged;
+}
+
 #[derive(Debug, Clone, Default)]
 pub(crate) struct BaseTombstoneStats {
-    pub tombstoned_slots: HashSet<u32>,
+    tombstoned: BucketMap<()>,
     pub dead: [FieldCounts; 2],
-    body_ranges: Vec<(u32, u32)>,
-    slots_sorted: Vec<u32>,
+    body_buckets: BTreeMap<u32, Arc<Vec<(u32, u32)>>>,
 }
 impl BaseTombstoneStats {
-    fn add_slot(&mut self, seg: &Bm25Segment, slot: u32) -> Res<()> {
-        if !self.tombstoned_slots.contains(&slot)
-            && let Some(s) = seg.slot_summary(slot)?
-        {
-            self.tombstoned_slots.insert(slot);
-            self.dead[0].add(s.chunk_count, s.total_doc_len, s.is_public_world);
-            self.dead[1].add(1, u64::from(s.title_doc_len), s.is_public_world);
-            self.slots_sorted.push(slot);
-            if s.chunk_count > 0 {
-                self.body_ranges.push((s.min_doc_id, s.max_doc_id));
+    fn add_summary(&mut self, slot: u32, s: crate::segment::SlotSummary) {
+        self.tombstoned.insert(slot, ());
+        self.dead[0].add(s.chunk_count, s.total_doc_len, s.is_public_world);
+        self.dead[1].add(1, u64::from(s.title_doc_len), s.is_public_world);
+        if s.chunk_count > 0 {
+            let b_lo = s.min_doc_id >> BODY_RANGE_BUCKET_SHIFT;
+            let b_hi = s.max_doc_id >> BODY_RANGE_BUCKET_SHIFT;
+            for b in b_lo..=b_hi {
+                let bucket_start = b << BODY_RANGE_BUCKET_SHIFT;
+                let bucket_end = bucket_start | ((1_u32 << BODY_RANGE_BUCKET_SHIFT) - 1);
+                let clipped_lo = s.min_doc_id.max(bucket_start);
+                let clipped_hi = s.max_doc_id.min(bucket_end);
+                let vec = Arc::make_mut(self.body_buckets.entry(b).or_default());
+                insert_merged_range(vec, clipped_lo, clipped_hi);
             }
         }
-        Ok(())
-    }
-    fn normalize_ranges(&mut self) {
-        self.slots_sorted.sort_unstable();
-        self.body_ranges.sort_unstable();
-        let mut merged: Vec<(u32, u32)> = Vec::with_capacity(self.body_ranges.len());
-        for (lo, hi) in self.body_ranges.drain(..) {
-            if let Some(last) = merged.last_mut()
-                && lo <= last.1.saturating_add(1)
-            {
-                last.1 = last.1.max(hi);
-            } else {
-                merged.push((lo, hi));
-            }
-        }
-        self.body_ranges = merged;
     }
     pub fn compute(base: Option<&Bm25Segment>, candidates: HashSet<u32>) -> Res<Self> {
         let mut out = Self::default();
         if let Some(seg) = base {
             for slot in candidates {
-                out.add_slot(seg, slot)?;
+                if !out.tombstoned.contains_key(slot)
+                    && let Some(s) = seg.slot_summary(slot)?
+                {
+                    out.add_summary(slot, s);
+                }
             }
-            out.normalize_ranges();
         }
         Ok(out)
     }
-    pub fn extend_with(&self, base: Option<&Bm25Segment>, slots: &[u32]) -> Res<Self> {
+    pub fn extend_with_arc(
+        prev: &Arc<Self>,
+        base: Option<&Bm25Segment>,
+        slots: &[u32],
+    ) -> Res<Arc<Self>> {
         let Some(seg) = base else {
-            return Ok(Self::default());
+            return Ok(if prev.tombstoned.is_empty() {
+                Arc::clone(prev)
+            } else {
+                Arc::new(Self::default())
+            });
         };
-        let mut out = self.clone();
-        let before = out.tombstoned_slots.len();
+        let mut pending = Vec::new();
         for &slot in slots {
-            out.add_slot(seg, slot)?;
+            if !prev.tombstoned.contains_key(slot)
+                && let Some(s) = seg.slot_summary(slot)?
+            {
+                pending.push((slot, s));
+            }
         }
-        if out.tombstoned_slots.len() > before {
-            out.normalize_ranges();
+        if pending.is_empty() {
+            return Ok(Arc::clone(prev));
         }
-        Ok(out)
+        let mut out = (**prev).clone();
+        for (slot, s) in pending {
+            if !out.tombstoned.contains_key(slot) {
+                out.add_summary(slot, s);
+            }
+        }
+        Ok(Arc::new(out))
+    }
+    #[inline]
+    pub const fn is_empty(&self) -> bool {
+        self.tombstoned.is_empty()
     }
     #[inline]
     pub fn is_tombstoned(&self, slot: u32) -> bool {
-        self.tombstoned_slots.contains(&slot)
+        self.tombstoned.contains_key(slot)
     }
     fn overlaps_block(&self, f: FieldKind, lo: u32, hi: u32) -> bool {
+        if self.tombstoned.is_empty() {
+            return false;
+        }
         match f {
             FieldKind::Body => {
-                let i = self.body_ranges.partition_point(|&(_, r_hi)| r_hi < lo);
-                self.body_ranges.get(i).is_some_and(|&(r_lo, _)| r_lo <= hi)
+                let b_lo = lo >> BODY_RANGE_BUCKET_SHIFT;
+                let b_hi = hi >> BODY_RANGE_BUCKET_SHIFT;
+                for (_, ranges) in self.body_buckets.range(b_lo..=b_hi) {
+                    let i = ranges.partition_point(|&(_, r_hi)| r_hi < lo);
+                    if ranges.get(i).is_some_and(|&(r_lo, _)| r_lo <= hi) {
+                        return true;
+                    }
+                }
+                false
             }
             FieldKind::Title => {
-                let i = self.slots_sorted.partition_point(|&s| s < lo);
-                self.slots_sorted.get(i).is_some_and(|&s| s <= hi)
+                let b_lo = lo >> OVERLAY_BUCKET_SHIFT;
+                let b_hi = hi >> OVERLAY_BUCKET_SHIFT;
+                for b in b_lo..=b_hi {
+                    if let Some(bucket) = self.tombstoned.bucket(b)
+                        && bucket.keys().any(|&s| s >= lo && s <= hi)
+                    {
+                        return true;
+                    }
+                }
+                false
             }
         }
     }
@@ -756,7 +936,7 @@ fn score_field(
     if !inp.micro.shards.is_empty() {
         let mut acc: HashMap<(u64, u32), (f64, usize)> = HashMap::new();
         for &(term, _, idf, is_req) in &specs {
-            for sh in &inp.micro.shards {
+            for sh in inp.micro.shards.iter() {
                 if let Some(list) = sh.post[fi].get(term) {
                     for &(did, tf) in list {
                         let (cid, slot, dl, _) = sh.docs[fi][did as usize];
@@ -785,7 +965,7 @@ fn count_tomb_df(
     meta: &TermMeta,
     tombs: &BaseTombstoneStats,
 ) -> Res<(u32, u32)> {
-    if tombs.tombstoned_slots.is_empty() {
+    if tombs.is_empty() {
         return Ok((0, 0));
     }
     let dirs = seg.read_block_dir(f, meta)?;

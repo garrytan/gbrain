@@ -148,6 +148,15 @@ impl IngestOptions {
     }
 }
 
+/// One file that failed extraction during directory ingestion.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct FailedIngestFile {
+    /// Relative path inside the source directory.
+    pub path: String,
+    /// Short machine-readable failure reason (e.g. `non_utf8`, `duplicate_slug`, `exceeds_batch_bytes`).
+    pub reason: String,
+}
+
 /// Summary returned by `ingest_markdown_dir`.
 #[derive(Debug, Clone)]
 pub struct IngestReport {
@@ -159,6 +168,8 @@ pub struct IngestReport {
     pub extracted_docs: u64,
     /// Files recorded as `ExtractionStatus::Failed` (e.g. non-UTF-8 or oversized).
     pub failed_docs: u64,
+    /// Relative paths and reasons for files that failed extraction (for partial-import diagnostics).
+    pub failed_files: Vec<FailedIngestFile>,
     /// Total chunks indexed.
     pub total_chunks: u64,
     /// Total wiki links extracted.
@@ -346,9 +357,26 @@ fn ledger_row_bytes(src: &SourceNamespace, rel: &str, ts: TimestampUs) -> Option
 }
 
 /// Walks `root_dir` in deterministic UTF-8 byte order (`W32`), parses Markdown/code files
-/// into `H4` sections, chunks, wiki links, and `## Facts` rows, and commits `W34`
-/// `SOURCE_MANIFEST` + `EXTRACTION_LEDGER` + `BATCH_RECEIPTS` through `index`.
+/// into `H4` sections, chunks, wiki links, and `## Facts` rows, commits `W34`
+/// `SOURCE_MANIFEST` + `EXTRACTION_LEDGER` + `BATCH_RECEIPTS` through `index`, and triggers
+/// `maybe_compact` after ingestion completes.
 pub fn ingest_markdown_dir(
+    index: &LexicalIndex,
+    root_dir: impl AsRef<Path>,
+    opts: &IngestOptions,
+) -> Res<IngestReport> {
+    let rep = ingest_markdown_dir_persisted(index, root_dir, opts)?;
+    if let Err(e @ IndexError::Storage(StorageError::KernelPoisoned { .. })) =
+        index.maybe_compact()
+    {
+        return Err(e);
+    }
+    Ok(rep)
+}
+
+/// Walks `root_dir` in deterministic UTF-8 byte order (`W32`) using `commit_persisted`
+/// WITHOUT running `maybe_compact` so callers holding outer write locks can release them first.
+pub fn ingest_markdown_dir_persisted(
     index: &LexicalIndex,
     root_dir: impl AsRef<Path>,
     opts: &IngestOptions,
@@ -505,7 +533,8 @@ pub fn ingest_markdown_dir(
     // Pass 2 (O(MAX_BATCH_BYTES) RAM): read, parse, commit, and immediately drop one batch at a time.
     let (mut seen, expected_batches) = (HashSet::new(), batches.len() as u32);
     let (mut extracted_docs, mut failed_docs, mut total_chunks, mut total_links) = (0, 0, 0, 0);
-    let (mut final_epoch, mut prose_facts) = (index.epoch(), Vec::new());
+    let (mut final_epoch, mut prose_facts, mut failed_files) =
+        (index.epoch(), Vec::new(), Vec::new());
     let mk_led = |doc_id, status, detail: Option<&str>| -> Res<WriteOp> {
         let detail = detail.map(SafeText::new).transpose()?;
         Ok(WriteOp::RecordExtractionStatus(ExtractionLedgerRow {
@@ -612,6 +641,10 @@ pub fn ingest_markdown_dir(
                         batch_bytes = batch_bytes.saturating_add(pb).saturating_add(led_b);
                     } else {
                         failed_docs += 1;
+                        failed_files.push(FailedIngestFile {
+                            path: rel.clone(),
+                            reason: "exceeds_batch_bytes".into(),
+                        });
                         batch_ops.push(mk_led(
                             doc_id,
                             ExtractionStatus::Failed,
@@ -622,6 +655,10 @@ pub fn ingest_markdown_dir(
                 }
                 Ok(_) => {
                     failed_docs += 1;
+                    failed_files.push(FailedIngestFile {
+                        path: rel.clone(),
+                        reason: "duplicate_slug".into(),
+                    });
                     batch_ops.push(mk_led(
                         doc_id,
                         ExtractionStatus::Failed,
@@ -631,6 +668,10 @@ pub fn ingest_markdown_dir(
                 }
                 Err(why) => {
                     failed_docs += 1;
+                    failed_files.push(FailedIngestFile {
+                        path: rel.clone(),
+                        reason: why.to_owned(),
+                    });
                     batch_ops.push(mk_led(doc_id, ExtractionStatus::Failed, Some(why))?);
                     batch_bytes = batch_bytes.saturating_add(led_b);
                 }
@@ -650,7 +691,7 @@ pub fn ingest_markdown_dir(
             src.as_str(),
             opts.run_id.as_str()
         ))?;
-        let receipt = index.commit(&WriteBatch {
+        let receipt = index.commit_persisted(&WriteBatch {
             request_id,
             ops: batch_ops,
         })?;
@@ -664,6 +705,7 @@ pub fn ingest_markdown_dir(
         expected_docs,
         extracted_docs,
         failed_docs,
+        failed_files,
         total_chunks,
         total_links,
         prose_facts,

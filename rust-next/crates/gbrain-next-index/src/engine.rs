@@ -8,13 +8,15 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
 
 use gbrain_next_domain::{AccessScope, AclRef, PageId, SourceNamespace, TimestampUs};
 use gbrain_next_storage::{
     BATCH_RECEIPTS, BatchReceipt, BatchReceiptStatus, CHUNKS, ChunkRow, CommitReceipt,
     IDEMPOTENCY_KEYS, INDEX_LOG, IndexLogEntry, IndexLogOpKind, META_SCHEMA, OpenMode, PAGE_BODIES,
     PAGE_META, POLICY_SETS, PageMetaRow, PolicyKey, STORE_FILE_NAME, Storage, StorageError,
-    StoreUnreadableReason, WriteBatch, hydrate_body_range, make_slug_key, prefix_upper_bound,
+    StoreUnreadableReason, WriteBatch, atomic_write_0600, hydrate_body_range, make_slug_key,
+    now_utc_us, prefix_upper_bound,
 };
 use redb::{
     Builder, ConcurrencyMode, ReadOnlyDatabase, ReadTransaction, ReadableDatabase, ReadableTable,
@@ -27,8 +29,8 @@ use crate::acl::{
 };
 use crate::error::IndexError;
 use crate::search::{
-    BaseTombstoneStats, EpochMicroDelta, EpochPageDelta, MicroOverlay, PinnedSearchInput,
-    SearchRequest, SearchResponse, execute_pinned_search,
+    BaseTombstoneStats, EpochMicroDelta, EpochPageDelta, MicroOverlay, MicroShard,
+    PersistentChunkedVec, PinnedSearchInput, SearchRequest, SearchResponse, execute_pinned_search,
 };
 use crate::segment::{
     Bm25Segment, CURRENT_MANIFEST_FILE, CurrentManifest, DEFAULT_RUN_BUDGET_BYTES,
@@ -51,6 +53,10 @@ pub const DEFAULT_COMPACT_BYTES_THRESHOLD: u64 = 64 * 1024 * 1024;
 pub const DEFAULT_REDB_READ_CACHE_BYTES: usize = 8 * 1024 * 1024;
 /// Maximum lock-free seqlock retries before bounded `RwLock` fallback (`a11 F4`).
 pub const MAX_SEQLOCK_RETRIES: usize = 3;
+/// Strictly local atomic `0600` index telemetry and background-error status filename.
+pub const INDEX_STATUS_FILE: &str = ".gbrain-index-status.json";
+/// Schema version for `.gbrain-index-status.json`.
+pub const INDEX_STATUS_SCHEMA_VERSION: u32 = 1;
 type Res<T> = Result<T, IndexError>;
 type BasePair = Option<(CurrentManifest, Arc<Bm25Segment>)>;
 fn lm<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -74,6 +80,173 @@ pub enum CompactionMode {
     Background,
     /// Compact only on explicit `compact()` calls.
     Manual,
+    /// Defer automatic compaction during writes until `serve` background worker or explicit `index compact`.
+    Defer,
+}
+
+impl CompactionMode {
+    /// Returns canonical lowercase CLI/status label for this compaction mode.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::OpportunisticInline => "inline",
+            Self::Background => "background",
+            Self::Manual => "manual",
+            Self::Defer => "defer",
+        }
+    }
+}
+
+/// Per-tier immutable segment summary recorded in `.gbrain-index-status.json`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TierStatus {
+    /// Tier index (`2` for base full-corpus segment).
+    pub tier: u8,
+    /// Active segment count in this tier.
+    pub segments: u32,
+    /// Total bytes across segments in this tier.
+    pub bytes: u64,
+}
+
+/// Last background or inline compaction error persisted in `.gbrain-index-status.json`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IndexStatusError {
+    /// Canonical `snake_case` error code.
+    pub code: String,
+    /// Redacted diagnostic message.
+    pub message: String,
+    /// False for non-retryable errors (`ENOSPC`, `EACCES`, `rust_next_index_corrupt`, etc.).
+    pub retryable: bool,
+    /// UTC microsecond timestamp when the error occurred.
+    pub at_us: i64,
+    /// Cumulative failure count at the time of this error.
+    pub attempts: u64,
+    /// Suggested operator remediation command.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fix: Option<String>,
+    /// Optional local trace path (never forwarded to remote callers).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub trace_path: Option<String>,
+}
+
+fn default_engine_kind() -> String {
+    "rust-next".to_owned()
+}
+fn default_build_version() -> String {
+    env!("CARGO_PKG_VERSION").to_owned()
+}
+
+/// Strictly local atomic `0600` status snapshot persisted at `.gbrain-index-status.json`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IndexStatusSnapshot {
+    /// Status schema version (`1`).
+    pub schema_version: u32,
+    /// Engine family identifier (`"rust-next"`).
+    #[serde(default = "default_engine_kind")]
+    pub engine_kind: String,
+    /// Crate version string of the writer that produced this snapshot.
+    #[serde(default = "default_build_version")]
+    pub build_version: String,
+    /// Storage on-disk format version (`1`).
+    #[serde(default)]
+    pub store_format: u32,
+    /// Lexical segment format version (`2`).
+    #[serde(default)]
+    pub index_format: u32,
+    /// Active compaction mode (`inline`, `background`, `manual`, or `defer`).
+    pub mode: String,
+    /// Base compacted epoch (`checkpoint_lsn`).
+    #[serde(default)]
+    pub checkpoint_lsn: u64,
+    /// Latest durable storage epoch (`durable_lsn`).
+    #[serde(default)]
+    pub durable_lsn: u64,
+    /// Active immutable segment tier summary.
+    pub tiers: Vec<TierStatus>,
+    /// Pending uncompacted `INDEX_LOG` chunks.
+    pub l0_chunks: u64,
+    /// Pending uncompacted `INDEX_LOG` approximate bytes.
+    pub pending_bytes: u64,
+    /// True while a compaction or rebuild is currently running.
+    pub merge_in_flight: bool,
+    /// Duration of the last completed compaction in milliseconds.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_merge_ms: Option<u64>,
+    /// Active unrecovered compaction error (cleared upon next successful compaction).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_error: Option<IndexStatusError>,
+    /// Total failed compaction attempts observed.
+    pub failed_compactions: u64,
+    /// Initial index open duration in milliseconds.
+    pub open_ms: u64,
+    /// Live non-deleted page count at last update.
+    pub page_count: u64,
+    /// Peak concurrent UDS clients observed by `serve`.
+    pub peak_uds_clients: u64,
+    /// Cumulative UDS connection rejections observed by `serve`.
+    pub uds_rejections_total: u64,
+    /// UTC microsecond timestamp of this snapshot.
+    pub updated_at_us: i64,
+}
+
+/// Reads `.gbrain-index-status.json` inside `dir` without following symlinks.
+pub fn read_index_status(dir: &Path) -> Res<Option<IndexStatusSnapshot>> {
+    let path = dir.join(INDEX_STATUS_FILE);
+    let f = match crate::segment::open_readonly_nofollow(&path) {
+        Ok(f) => f,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e.into()),
+    };
+    let mut raw = Vec::new();
+    std::io::Read::read_to_end(&mut std::io::Read::take(f, 64 * 1024 + 1), &mut raw)?;
+    if raw.len() > 64 * 1024 {
+        return Err(IndexError::corrupt(".gbrain-index-status.json exceeds 64 KiB"));
+    }
+    let parsed: IndexStatusSnapshot = serde_json::from_slice(&raw)
+        .map_err(|e| IndexError::corrupt(format!("corrupt .gbrain-index-status.json: {e}")))?;
+    Ok(Some(parsed))
+}
+
+/// Atomically writes `0600` `.gbrain-index-status.json` inside `dir`.
+pub fn write_index_status_atomic(dir: &Path, status: &IndexStatusSnapshot) -> Res<()> {
+    let bytes = serde_json::to_vec_pretty(status).map_err(|e| IndexError::io(e.to_string()))?;
+    atomic_write_0600(dir, &dir.join(INDEX_STATUS_FILE), &bytes)?;
+    Ok(())
+}
+
+fn is_index_error_retryable(err: &IndexError) -> bool {
+    match err {
+        IndexError::Rebuilding { .. } => true,
+        IndexError::Corrupt { .. } | IndexError::InvalidArgument { .. } | IndexError::Cancelled => {
+            false
+        }
+        IndexError::Storage(s) => match s {
+            StorageError::StoreLocked { .. } => true,
+            StorageError::StoreCorrupt { .. }
+            | StorageError::KernelPoisoned { .. }
+            | StorageError::StoreUnreadable { .. }
+            | StorageError::ReadOnly { .. }
+            | StorageError::InvalidArgument { .. }
+            | StorageError::UnauthorizedScope { .. } => false,
+            _ => !message_indicates_non_retryable(&s.to_string()),
+        },
+        IndexError::IoFailure { message } => !message_indicates_non_retryable(message),
+    }
+}
+
+fn message_indicates_non_retryable(msg: &str) -> bool {
+    let low = msg.to_ascii_lowercase();
+    low.contains("enospc")
+        || low.contains("no space")
+        || low.contains("storage full")
+        || low.contains("disk quota")
+        || low.contains("eacces")
+        || low.contains("eperm")
+        || low.contains("permission denied")
+        || low.contains("erofs")
+        || low.contains("read-only file system")
+        || low.contains("rust_next_index_corrupt")
+        || low.contains("rust_index_corrupt")
+        || low.contains("corrupt")
 }
 
 /// Recovery policy when `CURRENT` or `bm25.seg` is corrupt on open (`a9 F6`).
@@ -102,8 +275,10 @@ pub struct IndexOptions {
     pub run_budget_bytes: usize,
     /// Page cache size for the concurrent redb `ReadOnlyDatabase` handle (default 8 MiB).
     pub redb_read_cache_bytes: usize,
-    /// Whether to emit non-hanging progress lines to stderr on corrupt rebuilds.
+    /// Whether to emit non-hanging progress lines to stderr on corrupt rebuilds and large inline compactions.
     pub emit_stderr_progress: bool,
+    /// Optional inline compaction time budget in milliseconds; exceeded budget defers cleanly without failing writes.
+    pub inline_compact_deadline_ms: Option<u64>,
 }
 impl Default for IndexOptions {
     fn default() -> Self {
@@ -115,6 +290,7 @@ impl Default for IndexOptions {
             run_budget_bytes: DEFAULT_RUN_BUDGET_BYTES,
             redb_read_cache_bytes: DEFAULT_REDB_READ_CACHE_BYTES,
             emit_stderr_progress: false,
+            inline_compact_deadline_ms: None,
         }
     }
 }
@@ -129,7 +305,7 @@ pub struct SnapshotBundle {
     pub base_seg: Option<Arc<Bm25Segment>>,
     /// Active `CURRENT` manifest for `base_seg`.
     pub base_manifest: Option<CurrentManifest>,
-    pub(crate) micro_segs: Vec<Arc<EpochMicroDelta>>,
+    pub(crate) micro_segs: PersistentChunkedVec<Arc<EpochMicroDelta>>,
     pub(crate) micro_overlay: Arc<MicroOverlay>,
     pub(crate) tombstones: Arc<BaseTombstoneStats>,
     /// Copy-on-write bucketed per-page ACL & metadata table indexed by `dense_slot`.
@@ -196,6 +372,16 @@ enum RebuildStatus {
     Rebuilding(String),
     FatalCorrupt(String),
 }
+#[derive(Debug, Clone, Default)]
+struct StatusState {
+    merge_in_flight: bool,
+    last_merge_ms: Option<u64>,
+    last_error: Option<IndexStatusError>,
+    failed_compactions: u64,
+    open_ms: u64,
+    peak_uds_clients: u64,
+    uds_rejections_total: u64,
+}
 struct EngineCore {
     dir: PathBuf,
     storage: Arc<Storage>,
@@ -208,13 +394,17 @@ struct EngineCore {
     publish_lock: RwLock<()>,
     snapshot: RwLock<Arc<SnapshotBundle>>,
     rebuild_status: Mutex<RebuildStatus>,
+    status_state: Mutex<StatusState>,
     bg_notify: (Mutex<bool>, Condvar),
     shutting_down: AtomicBool,
+    cancel_flag: Arc<AtomicBool>,
     counters: [AtomicU64; 4],
     max_alloc_page: AtomicU64,
     max_alloc_chunk: AtomicU64,
     failed_compact_chunks: AtomicU64,
     failed_compact_bytes: AtomicU64,
+    last_publish_lock_us: AtomicU64,
+    max_publish_lock_us: AtomicU64,
     inject_rebuild_failure: AtomicBool,
 }
 
@@ -271,6 +461,7 @@ impl LexicalIndex {
         poison_on_ro_io(&st, Self::open_impl(dir.as_ref(), storage, options))
     }
     fn open_impl(dir: &Path, storage: Arc<Storage>, options: IndexOptions) -> Res<Self> {
+        let open_t0 = Instant::now();
         let dir = dir.to_path_buf();
         let health = storage.health()?;
         let read_only = health.mode == OpenMode::ReadOnly;
@@ -390,6 +581,7 @@ impl LexicalIndex {
                 .map(|m| m.segment_file.as_str());
             sweep_orphan_files(&dir, active);
         }
+        let open_ms = u64::try_from(open_t0.elapsed().as_millis()).unwrap_or(u64::MAX);
         let core = Arc::new(EngineCore {
             dir,
             storage,
@@ -402,15 +594,23 @@ impl LexicalIndex {
             publish_lock: RwLock::new(()),
             snapshot: RwLock::new(Arc::new(initial)),
             rebuild_status: Mutex::new(RebuildStatus::Ready),
+            status_state: Mutex::new(StatusState {
+                open_ms,
+                ..StatusState::default()
+            }),
             bg_notify: (Mutex::new(false), Condvar::new()),
             shutting_down: AtomicBool::new(false),
+            cancel_flag: Arc::new(AtomicBool::new(false)),
             counters: std::array::from_fn(|_| AtomicU64::new(0)),
             max_alloc_page: AtomicU64::new(0),
             max_alloc_chunk: AtomicU64::new(0),
             failed_compact_chunks: AtomicU64::new(0),
             failed_compact_bytes: AtomicU64::new(0),
+            last_publish_lock_us: AtomicU64::new(0),
+            max_publish_lock_us: AtomicU64::new(0),
             inject_rebuild_failure: AtomicBool::new(false),
         });
+        core.persist_status_best_effort();
         let bg_compact = (!read_only && options.compaction_mode == CompactionMode::Background)
             .then(|| {
                 let bg = core.clone();
@@ -431,14 +631,21 @@ impl LexicalIndex {
                             }
                             *g = false;
                             drop(g);
-                            if let Err(e) = bg.compact_inner(None, true) {
+                            if let Err(e) = bg.compact_inner(None, true, None) {
                                 if matches!(
                                     e,
-                                    IndexError::Storage(StorageError::KernelPoisoned { .. })
+                                    IndexError::Cancelled
+                                        | IndexError::Storage(StorageError::KernelPoisoned { .. })
                                 ) {
                                     return;
                                 }
-                                thread::sleep(std::time::Duration::from_millis(50));
+                                // Short interruptible backoff respecting shutdown/cancel.
+                                for _ in 0..5 {
+                                    if bg.shutting_down.load(Ordering::Acquire) {
+                                        return;
+                                    }
+                                    thread::sleep(Duration::from_millis(10));
+                                }
                             }
                         }
                     })
@@ -463,10 +670,10 @@ impl LexicalIndex {
             return Ok(index);
         }
         if need_cold_build {
-            let _ = core.compact_inner(None, false)?;
+            let _ = core.compact_inner(None, false, None)?;
         } else if let Some(reason) = corrupt {
             if options.corrupt_recovery == CorruptRecoveryPolicy::RebuildSynchronouslyOnOpen {
-                core.compact_inner(None, false).map_err(|e| {
+                core.compact_inner(None, false, None).map_err(|e| {
                     if matches!(e, IndexError::Storage(StorageError::KernelPoisoned { .. })) {
                         return e;
                     }
@@ -508,8 +715,9 @@ impl LexicalIndex {
             pending_index_log_bytes: s.pending_index_log_bytes,
         }
     }
-    /// Commits a `WriteBatch` to redb, publishes `SnapshotBundle`, and fires auto-compaction if triggered.
-    pub fn commit(&self, batch: &WriteBatch) -> Res<CommitReceipt> {
+    /// Commits a `WriteBatch` to redb and publishes `SnapshotBundle` WITHOUT running `maybe_compact`.
+    /// Callers holding outer locks (e.g. `BrainInner.wlock`) MUST release those locks before calling `maybe_compact`.
+    pub fn commit_persisted(&self, batch: &WriteBatch) -> Res<CommitReceipt> {
         let (r, sync_err) = {
             let (_wg, _pw) = (lm(&self.core.write_gate), lw(&self.core.publish_lock));
             let r = self.core.storage.commit(batch)?;
@@ -525,7 +733,13 @@ impl LexicalIndex {
         }
         if let Some(IndexError::Rebuilding { message, .. }) = sync_err {
             self.spawn_rebuild(&message);
-        } else if !r.replayed
+        }
+        Ok(r)
+    }
+    /// Commits a `WriteBatch` to redb, publishes `SnapshotBundle`, and fires auto-compaction if triggered.
+    pub fn commit(&self, batch: &WriteBatch) -> Res<CommitReceipt> {
+        let r = self.commit_persisted(batch)?;
+        if !r.replayed
             && let Err(e @ IndexError::Storage(StorageError::KernelPoisoned { .. })) =
                 self.maybe_compact()
         {
@@ -545,8 +759,8 @@ impl LexicalIndex {
             other => other,
         }
     }
-    /// Catches up `SnapshotBundle` with any direct `Storage::commit()` writes in `INDEX_LOG`.
-    pub fn sync_from_storage(&self) -> Res<u64> {
+    /// Catches up `SnapshotBundle` with direct `Storage::commit()` writes WITHOUT running `maybe_compact`.
+    pub fn sync_from_storage_persisted(&self) -> Res<u64> {
         if self.core.read_only || self.core.storage.is_poisoned() {
             let _ = self.core.storage.health()?;
         }
@@ -563,12 +777,49 @@ impl LexicalIndex {
         if self.core.read_only || self.core.storage.is_poisoned() {
             let _ = self.core.storage.health()?;
         }
+        Ok(ep)
+    }
+    /// Catches up `SnapshotBundle` with any direct `Storage::commit()` writes in `INDEX_LOG`.
+    pub fn sync_from_storage(&self) -> Res<u64> {
+        let ep = self.sync_from_storage_persisted()?;
         if let Err(e @ IndexError::Storage(StorageError::KernelPoisoned { .. })) =
             self.maybe_compact()
         {
             return Err(e);
         }
         Ok(ep)
+    }
+    /// Returns the last and maximum compaction `publish_lock` hold duration in microseconds.
+    pub fn publish_lock_hold_us(&self) -> (u64, u64) {
+        (
+            self.core.last_publish_lock_us.load(Ordering::Relaxed),
+            self.core.max_publish_lock_us.load(Ordering::Relaxed),
+        )
+    }
+    /// Returns the live status snapshot mirrored into `.gbrain-index-status.json`.
+    pub fn current_status(&self) -> IndexStatusSnapshot {
+        self.core.build_status_snapshot()
+    }
+    /// Updates local UDS telemetry counters in `.gbrain-index-status.json`.
+    pub fn record_uds_metrics(&self, peak_uds_clients: u64, uds_rejections_total: u64) {
+        {
+            let mut st = lm(&self.core.status_state);
+            st.peak_uds_clients = st.peak_uds_clients.max(peak_uds_clients);
+            st.uds_rejections_total = st.uds_rejections_total.max(uds_rejections_total);
+        }
+        self.core.persist_status_best_effort();
+    }
+    /// Explicitly drains any in-flight background compaction/rebuild cleanly without cancelling it.
+    pub fn drain_background(&self) -> (bool, u64) {
+        self.core.shutting_down.store(true, Ordering::Release);
+        *lm(&self.core.bg_notify.0) = true;
+        self.core.bg_notify.1.notify_all();
+        if let Some(h) = lm(&self.bg_compact).take() {
+            let _ = h.join();
+        }
+        self.wait_for_rebuild();
+        self.core.persist_status_best_effort();
+        (true, 0)
     }
     pub(crate) fn lock_ingest(&self) -> std::sync::MutexGuard<'_, ()> {
         lm(&self.core.ingest_lock)
@@ -682,7 +933,7 @@ impl LexicalIndex {
     /// Executes watermarked compaction at current epoch `E_c`.
     pub fn compact(&self) -> Res<CompactionReceipt> {
         self.core
-            .compact_inner(None, false)?
+            .compact_inner(None, false, None)?
             .ok_or_else(|| IndexError::io("unexpected empty manual compaction"))
     }
     /// Executes watermarked compaction invoking `before_publish(E_c)` between `CURRENT`+fsync and swap.
@@ -691,7 +942,7 @@ impl LexicalIndex {
         before_publish: F,
     ) -> Res<CompactionReceipt> {
         self.core
-            .compact_inner(Some(Box::new(before_publish)), false)?
+            .compact_inner(Some(Box::new(before_publish)), false, None)?
             .ok_or_else(|| IndexError::io("unexpected empty manual compaction"))
     }
     /// Runs full offline integrity verification (streaming SHA-256 + every CRC32C block).
@@ -724,9 +975,11 @@ impl LexicalIndex {
             .inject_rebuild_failure
             .store(enabled, Ordering::Release);
     }
-    fn maybe_compact(&self) -> Res<()> {
+    /// Runs or schedules automatic compaction strictly AFTER releasing any outer write locks.
+    /// Returns `Ok(true)` iff a synchronous inline compaction completed.
+    pub fn maybe_compact(&self) -> Res<bool> {
         if self.core.read_only || !self.core.above_compact_threshold() {
-            return Ok(());
+            return Ok(false);
         }
         let (p_chunks, p_bytes) = {
             let s = lr(&self.core.snapshot);
@@ -740,27 +993,61 @@ impl LexicalIndex {
             && p_chunks < fc.saturating_add(self.core.options.compact_chunk_threshold)
             && p_bytes < fb.saturating_add(self.core.options.compact_bytes_threshold)
         {
-            return Ok(());
+            return Ok(false);
         }
         match self.core.options.compaction_mode {
             CompactionMode::OpportunisticInline => {
-                if let Err(e) = self.core.compact_inner(None, true) {
-                    self.core
-                        .failed_compact_chunks
-                        .store(p_chunks.max(1), Ordering::Release);
-                    self.core
-                        .failed_compact_bytes
-                        .store(p_bytes.max(1), Ordering::Release);
-                    return Err(e);
+                let loud = self.core.options.emit_stderr_progress
+                    && (p_chunks >= 1_000 || p_bytes >= 4 * 1024 * 1024);
+                let deadline = self
+                    .core
+                    .options
+                    .inline_compact_deadline_ms
+                    .map(|ms| Instant::now() + Duration::from_millis(ms));
+                let t0 = Instant::now();
+                if loud {
+                    eprintln!(
+                        "[gbrain notice] compacting lexical index ({p_chunks} pending chunks)..."
+                    );
+                }
+                match self.core.compact_inner(None, true, deadline) {
+                    Ok(Some(_)) => {
+                        if loud {
+                            eprintln!(
+                                "[gbrain notice] lexical index compacted in {}ms",
+                                t0.elapsed().as_millis()
+                            );
+                        }
+                        Ok(true)
+                    }
+                    Ok(None) => Ok(false),
+                    Err(IndexError::Cancelled) => {
+                        if self.core.options.emit_stderr_progress {
+                            eprintln!(
+                                "[gbrain notice] inline compaction deferred after {}ms deadline; run 'gbrain-next index compact' to finish",
+                                t0.elapsed().as_millis()
+                            );
+                        }
+                        Ok(false)
+                    }
+                    Err(e) => {
+                        self.core
+                            .failed_compact_chunks
+                            .store(p_chunks.max(1), Ordering::Release);
+                        self.core
+                            .failed_compact_bytes
+                            .store(p_bytes.max(1), Ordering::Release);
+                        Err(e)
+                    }
                 }
             }
             CompactionMode::Background => {
                 *lm(&self.core.bg_notify.0) = true;
                 self.core.bg_notify.1.notify_one();
+                Ok(false)
             }
-            CompactionMode::Manual => {}
+            CompactionMode::Manual | CompactionMode::Defer => Ok(false),
         }
-        Ok(())
     }
     fn spawn_rebuild(&self, reason: &str) {
         if self.core.read_only {
@@ -786,11 +1073,14 @@ impl LexicalIndex {
         let core = self.core.clone();
         match thread::Builder::new()
             .name("gbrain-bm25-rebuild".into())
-            .spawn(move || match core.compact_inner(None, false) {
+            .spawn(move || match core.compact_inner(None, false, None) {
                 Ok(_) => {
                     core.counters[3].fetch_add(1, Ordering::Relaxed);
                 }
-                Err(IndexError::Storage(StorageError::KernelPoisoned { .. })) => {
+                Err(
+                    IndexError::Cancelled
+                    | IndexError::Storage(StorageError::KernelPoisoned { .. }),
+                ) => {
                     *lm(&core.rebuild_status) = RebuildStatus::Ready;
                 }
                 Err(e) => {
@@ -810,12 +1100,14 @@ impl LexicalIndex {
 impl Drop for LexicalIndex {
     fn drop(&mut self) {
         self.core.shutting_down.store(true, Ordering::Release);
+        self.core.cancel_flag.store(true, Ordering::Release);
         *lm(&self.core.bg_notify.0) = true;
         self.core.bg_notify.1.notify_all();
         if let Some(h) = lm(&self.bg_compact).take() {
             let _ = h.join();
         }
         self.wait_for_rebuild();
+        self.core.persist_status_best_effort();
     }
 }
 
@@ -894,12 +1186,9 @@ impl EngineCore {
                 .into_iter()
                 .map(Arc::new)
                 .collect();
-            let mut micro = prev.micro_segs.clone();
-            micro.extend(added.iter().cloned());
-            let tombs = Arc::new(
-                prev.tombstones
-                    .extend_with(prev.base_seg.as_deref(), &slots)?,
-            );
+            let micro = prev.micro_segs.extend_cloned(&added);
+            let tombs =
+                BaseTombstoneStats::extend_with_arc(&prev.tombstones, prev.base_seg.as_deref(), &slots)?;
             let ov = Arc::new(prev.micro_overlay.extend_with(&added));
             Arc::new(build_bundle(
                 ep,
@@ -953,20 +1242,106 @@ impl EngineCore {
         *lw(&self.snapshot) = Arc::clone(&next);
         Ok((rx, next))
     }
+    fn build_status_snapshot(&self) -> IndexStatusSnapshot {
+        let snap = Arc::clone(&lr(&self.snapshot));
+        let st = lm(&self.status_state).clone();
+        let tiers = snap
+            .base_manifest
+            .as_ref()
+            .map(|m| {
+                vec![TierStatus {
+                    tier: 2,
+                    segments: 1,
+                    bytes: m.file_len,
+                }]
+            })
+            .unwrap_or_default();
+        let page_count = snap.live_page_acls.iter().filter(|(_, m)| !m.deleted).count() as u64;
+        IndexStatusSnapshot {
+            schema_version: INDEX_STATUS_SCHEMA_VERSION,
+            engine_kind: default_engine_kind(),
+            build_version: default_build_version(),
+            store_format: gbrain_next_storage::STORE_FORMAT_VERSION,
+            index_format: crate::segment::SEGMENT_VERSION,
+            mode: self.options.compaction_mode.as_str().to_owned(),
+            checkpoint_lsn: snap.base_epoch,
+            durable_lsn: snap.epoch,
+            tiers,
+            l0_chunks: snap.pending_index_log_chunks,
+            pending_bytes: snap.pending_index_log_bytes,
+            merge_in_flight: st.merge_in_flight,
+            last_merge_ms: st.last_merge_ms,
+            last_error: st.last_error,
+            failed_compactions: st.failed_compactions,
+            open_ms: st.open_ms,
+            page_count,
+            peak_uds_clients: st.peak_uds_clients,
+            uds_rejections_total: st.uds_rejections_total,
+            updated_at_us: now_utc_us(),
+        }
+    }
+    fn persist_status_best_effort(&self) {
+        if self.read_only {
+            return;
+        }
+        let status = self.build_status_snapshot();
+        let _ = write_index_status_atomic(&self.dir, &status);
+    }
+    fn record_compact_error(&self, err: &IndexError) {
+        if matches!(err, IndexError::Cancelled) {
+            lm(&self.status_state).merge_in_flight = false;
+            self.persist_status_best_effort();
+            return;
+        }
+        let retryable = is_index_error_retryable(err);
+        let code = match err {
+            IndexError::Corrupt { .. } => "rust_next_index_corrupt".to_owned(),
+            _ => err.code().to_owned(),
+        };
+        let fix = if retryable {
+            Some("gbrain-next doctor --json".to_owned())
+        } else {
+            Some(format!(
+                "gbrain-next index compact --full --brain '{}'",
+                self.dir.display()
+            ))
+        };
+        {
+            let mut st = lm(&self.status_state);
+            st.merge_in_flight = false;
+            st.failed_compactions = st.failed_compactions.saturating_add(1);
+            st.last_error = Some(IndexStatusError {
+                code,
+                message: crate::error::sanitize(&err.to_string()),
+                retryable,
+                at_us: now_utc_us(),
+                attempts: st.failed_compactions,
+                fix,
+                trace_path: None,
+            });
+        }
+        self.persist_status_best_effort();
+    }
     fn compact_inner(
         &self,
         before_publish: Option<Box<dyn FnOnce(u64) + Send>>,
         auto_triggered: bool,
+        deadline: Option<Instant>,
     ) -> Res<Option<CompactionReceipt>> {
-        poison_on_ro_io(
+        let res = poison_on_ro_io(
             &self.storage,
-            self.compact_inner_impl(before_publish, auto_triggered),
-        )
+            self.compact_inner_impl(before_publish, auto_triggered, deadline),
+        );
+        if let Err(ref e) = res {
+            self.record_compact_error(e);
+        }
+        res
     }
     fn compact_inner_impl(
         &self,
         before_publish: Option<Box<dyn FnOnce(u64) + Send>>,
         auto_triggered: bool,
+        deadline: Option<Instant>,
     ) -> Res<Option<CompactionReceipt>> {
         if self.read_only {
             return Err(IndexError::Storage(StorageError::ReadOnly {
@@ -991,12 +1366,25 @@ impl EngineCore {
         if self.inject_rebuild_failure.load(Ordering::Acquire) {
             return Err(IndexError::io("injected rebuild failure"));
         }
+        let merge_t0 = Instant::now();
+        {
+            lm(&self.status_state).merge_in_flight = true;
+        }
+        self.persist_status_best_effort();
+        let cancel = Some(Arc::clone(&self.cancel_flag));
         let (cutoff, build) = {
             let rx = self.ro_db.begin_read()?;
             let e_c = read_epoch(&rx)?;
             (
                 e_c,
-                stream_build_segment(&self.dir, &rx, e_c, self.options.run_budget_bytes)?,
+                stream_build_segment(
+                    &self.dir,
+                    &rx,
+                    e_c,
+                    self.options.run_budget_bytes,
+                    cancel.as_ref(),
+                    deadline,
+                )?,
             )
         };
         let new_seg = Arc::new(Bm25Segment::open(
@@ -1011,7 +1399,9 @@ impl EngineCore {
         }
         let (latest_epoch, preserved_micro_epochs, old_file) = {
             let (_wg, _pw) = (lm(&self.write_gate), lw(&self.publish_lock));
-            let old = lr(&self.snapshot)
+            let pub_t0 = Instant::now();
+            let prev = Arc::clone(&lr(&self.snapshot));
+            let old = prev
                 .base_manifest
                 .as_ref()
                 .map(|m| m.segment_file.clone());
@@ -1022,23 +1412,98 @@ impl EngineCore {
                     "store epoch behind compaction cutoff",
                 ));
             }
-            let (pols, acls) = load_live_acls_and_policies(&rx)?;
-            let (raw_ret, ok) = load_deltas(&rx, cutoff, latest, &acls)?;
-            if !ok {
-                return Err(IndexError::rebuilding(
-                    "INDEX_LOG gap after compaction cutoff",
-                ));
-            }
-            let retained: Vec<_> = raw_ret.into_iter().map(Arc::new).collect();
-            let preserved = retained.iter().map(|m| m.epoch).collect();
-            let next = assemble_bundle(
-                latest,
-                Some((build.manifest.clone(), new_seg)),
-                retained,
-                Arc::new(acls),
-                Arc::new(pols),
-            )?;
+            let can_reuse_prev = prev.epoch >= cutoff
+                && prev.epoch <= latest
+                && micro_covers_range(&prev.micro_segs, cutoff, prev.epoch);
+            let (next, preserved) = if can_reuse_prev {
+                let raw_tail = if latest > prev.epoch {
+                    read_raw_deltas(&rx, prev.epoch)?
+                } else {
+                    Vec::new()
+                };
+                if is_contiguous(&raw_tail, prev.epoch, latest) {
+                    let (pols, acls) = if raw_tail.is_empty() {
+                        (Arc::clone(&prev.policy_sets), Arc::clone(&prev.live_page_acls))
+                    } else {
+                        let mut tail_slots: Vec<u32> = raw_tail
+                            .iter()
+                            .flat_map(|(e, _)| e.mutations.iter().map(|m| m.dense_slot))
+                            .collect();
+                        tail_slots.sort_unstable();
+                        tail_slots.dedup();
+                        let (p, a) = patch_live_acls_and_policies(
+                            &rx,
+                            &prev.policy_sets,
+                            &prev.live_page_acls,
+                            &tail_slots,
+                        )?;
+                        (p, Arc::new(a))
+                    };
+                    let mut retained: Vec<Arc<EpochMicroDelta>> = prev
+                        .micro_segs
+                        .iter()
+                        .filter(|m| m.epoch > cutoff)
+                        .cloned()
+                        .collect();
+                    if !raw_tail.is_empty() {
+                        retained.extend(
+                            hydrate_deltas(&rx, raw_tail, &acls)?
+                                .into_iter()
+                                .map(Arc::new),
+                        );
+                    }
+                    let preserved: Vec<u64> = retained.iter().map(|m| m.epoch).collect();
+                    let next = assemble_compacted_bundle(
+                        latest,
+                        Some((build.manifest.clone(), new_seg)),
+                        retained,
+                        acls,
+                        pols,
+                    )?;
+                    (next, preserved)
+                } else {
+                    let (pols, acls) = load_live_acls_and_policies(&rx)?;
+                    let (raw_ret, ok) = load_deltas(&rx, cutoff, latest, &acls)?;
+                    if !ok {
+                        return Err(IndexError::rebuilding(
+                            "INDEX_LOG gap after compaction cutoff",
+                        ));
+                    }
+                    let retained: Vec<_> = raw_ret.into_iter().map(Arc::new).collect();
+                    let preserved: Vec<u64> = retained.iter().map(|m| m.epoch).collect();
+                    let next = assemble_compacted_bundle(
+                        latest,
+                        Some((build.manifest.clone(), new_seg)),
+                        retained,
+                        Arc::new(acls),
+                        Arc::new(pols),
+                    )?;
+                    (next, preserved)
+                }
+            } else {
+                let (pols, acls) = load_live_acls_and_policies(&rx)?;
+                let (raw_ret, ok) = load_deltas(&rx, cutoff, latest, &acls)?;
+                if !ok {
+                    return Err(IndexError::rebuilding(
+                        "INDEX_LOG gap after compaction cutoff",
+                    ));
+                }
+                let retained: Vec<_> = raw_ret.into_iter().map(Arc::new).collect();
+                let preserved: Vec<u64> = retained.iter().map(|m| m.epoch).collect();
+                let next = assemble_compacted_bundle(
+                    latest,
+                    Some((build.manifest.clone(), new_seg)),
+                    retained,
+                    Arc::new(acls),
+                    Arc::new(pols),
+                )?;
+                (next, preserved)
+            };
             *lw(&self.snapshot) = Arc::new(next);
+            let hold_us = u64::try_from(pub_t0.elapsed().as_micros()).unwrap_or(u64::MAX);
+            self.last_publish_lock_us.store(hold_us, Ordering::Relaxed);
+            self.max_publish_lock_us
+                .fetch_max(hold_us, Ordering::Relaxed);
             (latest, preserved, old)
         };
         let pruned_index_log_entries = self.storage.prune_index_log_up_to(cutoff)?;
@@ -1052,6 +1517,14 @@ impl EngineCore {
             let _ = fs::remove_file(self.dir.join(old_file.unwrap()));
         }
         self.counters[2].fetch_add(1, Ordering::Relaxed);
+        let merge_ms = u64::try_from(merge_t0.elapsed().as_millis()).unwrap_or(u64::MAX);
+        {
+            let mut st = lm(&self.status_state);
+            st.merge_in_flight = false;
+            st.last_merge_ms = Some(merge_ms);
+            st.last_error = None;
+        }
+        self.persist_status_best_effort();
         Ok(Some(CompactionReceipt {
             cutoff_epoch: cutoff,
             latest_epoch,
@@ -1071,10 +1544,33 @@ fn open_current_seg(dir: &Path) -> Res<BasePair> {
     }
     Ok(Some((m, Arc::new(seg))))
 }
+fn micro_covers_range(
+    micro: &PersistentChunkedVec<Arc<EpochMicroDelta>>,
+    after_ep: u64,
+    target_ep: u64,
+) -> bool {
+    if target_ep <= after_ep {
+        return true;
+    }
+    let expected_count = target_ep - after_ep;
+    let mut expected_ep = after_ep + 1;
+    let mut seen = 0_u64;
+    for m in micro.iter() {
+        if m.epoch <= after_ep {
+            continue;
+        }
+        if m.epoch != expected_ep {
+            return false;
+        }
+        expected_ep += 1;
+        seen += 1;
+    }
+    seen == expected_count
+}
 fn build_bundle(
     epoch: u64,
     base: BasePair,
-    micro_segs: Vec<Arc<EpochMicroDelta>>,
+    micro_segs: PersistentChunkedVec<Arc<EpochMicroDelta>>,
     micro_overlay: Arc<MicroOverlay>,
     tombstones: Arc<BaseTombstoneStats>,
     live_page_acls: Arc<LivePageMap>,
@@ -1095,6 +1591,33 @@ fn build_bundle(
         policy_sets,
     }
 }
+fn assemble_compacted_bundle(
+    epoch: u64,
+    base: BasePair,
+    micro: Vec<Arc<EpochMicroDelta>>,
+    acls: Arc<LivePageMap>,
+    pols: Arc<HashMap<AclRef, PolicyKey>>,
+) -> Res<SnapshotBundle> {
+    // Base segment was built strictly at cutoff excluding deleted rows; only post-cutoff mutations can tombstone it.
+    let tomb: HashSet<u32> = micro
+        .iter()
+        .flat_map(|m| m.mutated_slots.iter().copied())
+        .collect();
+    let ts = Arc::new(BaseTombstoneStats::compute(
+        base.as_ref().map(|(_, s)| s.as_ref()),
+        tomb,
+    )?);
+    let ov = Arc::new(MicroOverlay::from_deltas(&micro));
+    Ok(build_bundle(
+        epoch,
+        base,
+        PersistentChunkedVec::from_vec(micro),
+        ov,
+        ts,
+        acls,
+        pols,
+    ))
+}
 fn assemble_bundle(
     epoch: u64,
     base: BasePair,
@@ -1112,7 +1635,15 @@ fn assemble_bundle(
         tomb,
     )?);
     let ov = Arc::new(MicroOverlay::from_deltas(&micro));
-    Ok(build_bundle(epoch, base, micro, ov, ts, acls, pols))
+    Ok(build_bundle(
+        epoch,
+        base,
+        PersistentChunkedVec::from_vec(micro),
+        ov,
+        ts,
+        acls,
+        pols,
+    ))
 }
 fn read_epoch(rx: &ReadTransaction) -> Res<u64> {
     let tbl = rx.open_table(META_SCHEMA)?;
@@ -1194,12 +1725,15 @@ fn hydrate_deltas(
                 chunks,
             });
         }
+        let micro_shard = (!upserted_pages.is_empty())
+            .then(|| Arc::new(MicroShard::from_pages(entry.epoch, &upserted_pages)));
         out.push(EpochMicroDelta {
             epoch: entry.epoch,
             mutated_slots,
             upserted_pages,
             approx_log_bytes,
             chunk_count,
+            micro_shard,
         });
     }
     Ok(out)
@@ -1219,8 +1753,20 @@ fn stream_build_segment(
     rx: &ReadTransaction,
     cutoff: u64,
     run_budget_bytes: usize,
+    cancel: Option<&Arc<AtomicBool>>,
+    deadline: Option<Instant>,
 ) -> Res<SegmentBuildReceipt> {
-    let mut b = SegmentBuilder::new(dir, SegmentBuildOptions { run_budget_bytes })?;
+    let check_cancel = || -> Res<()> {
+        if cancel.as_ref().is_some_and(|f| f.load(Ordering::Acquire))
+            || deadline.is_some_and(|d| Instant::now() >= d)
+        {
+            return Err(IndexError::Cancelled);
+        }
+        Ok(())
+    };
+    check_cancel()?;
+    let mut b = SegmentBuilder::new(dir, SegmentBuildOptions { run_budget_bytes })?
+        .with_cancel(cancel.cloned(), deadline);
     let (mut pub_pols, mut live) = (HashSet::new(), HashMap::new());
     for item in rx.open_table(POLICY_SETS)?.iter()? {
         let (k, v) = item?;
@@ -1228,7 +1774,10 @@ fn stream_build_segment(
             pub_pols.insert(AclRef(k.value()));
         }
     }
-    for item in rx.open_table(PAGE_META)?.iter()? {
+    for (pi, item) in rx.open_table(PAGE_META)?.iter()?.enumerate() {
+        if pi.trailing_zeros() >= 6 {
+            check_cancel()?;
+        }
         let row = PageMetaRow::decode(item?.1.value())?;
         if row.deleted_at_us.is_none() {
             let ip = pub_pols.contains(&row.acl_ref);
@@ -1237,7 +1786,10 @@ fn stream_build_segment(
         }
     }
     let (bod_t, mut cached) = (rx.open_table(PAGE_BODIES)?, None::<(u32, Vec<u8>)>);
-    for item in rx.open_table(CHUNKS)?.iter()? {
+    for (ci, item) in rx.open_table(CHUNKS)?.iter()?.enumerate() {
+        if ci.trailing_zeros() >= 6 {
+            check_cancel()?;
+        }
         let (k, v) = item?;
         let cr = ChunkRow::decode(v.value())?;
         let Some(&ip) = live.get(&cr.dense_slot) else {

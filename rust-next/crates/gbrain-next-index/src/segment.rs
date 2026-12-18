@@ -8,8 +8,9 @@ use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io::{self, BufReader, BufWriter, Read, Write};
 use std::os::unix::fs::{DirBuilderExt, FileExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
-use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering as AtomicOrdering};
+use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 use gbrain_next_storage::{atomic_write_0600, sync_dir};
 use serde::{Deserialize, Serialize};
@@ -39,7 +40,12 @@ const SLOT_REC_LEN: usize = 28;
 const BLOCK_DIR_LEN: usize = 14;
 const PUBLIC_BIT: u32 = 1 << 31;
 const LEN_MASK: u32 = !PUBLIC_BIT;
-const CACHE_SLOTS: usize = 16;
+/// Number of lock-striped shards in `Bm25Segment.page_cache`.
+pub const PAGE_CACHE_SHARDS: usize = 64;
+/// Cached pages retained per shard (`64 * 4 = 256` total slots).
+pub const PAGE_CACHE_SLOTS_PER_SHARD: usize = 4;
+/// Total cached pages across all shards (`>= 256`).
+pub const PAGE_CACHE_TOTAL_SLOTS: usize = PAGE_CACHE_SHARDS * PAGE_CACHE_SLOTS_PER_SHARD;
 const MAX_LZ4_DECODE_BYTES: usize = 64 * 1024 * 1024;
 const MAX_CURRENT_BYTES: u64 = 64 * 1024;
 const MAX_MERGE_FANIN: usize = 64;
@@ -96,7 +102,16 @@ const REG_POST: usize = 2;
 const REG_DICT: usize = 3;
 const REG_FENCE: usize = 4;
 type Res<T> = Result<T, IndexError>;
-type PageCache = (usize, Vec<((usize, u64), Vec<u8>)>);
+type PageCacheShard = (usize, Vec<((usize, u64), Arc<[u8]>)>);
+
+#[inline]
+fn page_cache_shard(reg: usize, page_idx: usize) -> usize {
+    let mut h = ((reg as u64) << 32) ^ (page_idx as u64);
+    h ^= h >> 30;
+    h = h.wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    h ^= h >> 27;
+    (h as usize) & (PAGE_CACHE_SHARDS - 1)
+}
 type TermBlock = Vec<(String, TermMeta)>;
 type RunHead = (Vec<u8>, u32, u32, u32);
 struct HashWriter<W>(W, Sha256, u64);
@@ -384,7 +399,7 @@ pub struct Bm25Segment {
     /// Verified header metadata.
     pub header: SegmentHeader,
     fence: Vec<FenceEntry>,
-    page_cache: Mutex<PageCache>,
+    page_cache: [Mutex<PageCacheShard>; PAGE_CACHE_SHARDS],
 }
 
 impl Bm25Segment {
@@ -442,20 +457,21 @@ impl Bm25Segment {
             file,
             header,
             fence,
-            page_cache: Mutex::new((0, Vec::new())),
+            page_cache: std::array::from_fn(|_| Mutex::new((0, Vec::new()))),
         })
     }
     /// Returns the filesystem path of this segment file.
     pub fn path(&self) -> &Path {
         &self.path
     }
-    /// Evicts OS page cache (`fadvise DontNeed`) and the internal CRC-verified page cache.
+    /// Evicts OS page cache (`fadvise DontNeed`) and the internal 64-shard CRC-verified page cache.
     pub fn evict_page_cache(&self) -> io::Result<()> {
-        let mut c = self
-            .page_cache
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        (c.0, c.1) = (0, Vec::new());
+        for shard in &self.page_cache {
+            let mut c = shard
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            (c.0, c.1) = (0, Vec::new());
+        }
         #[cfg(target_os = "linux")]
         rustix::fs::fadvise(&self.file, 0, None, rustix::fs::Advice::DontNeed)
             .map_err(io::Error::from)?;
@@ -502,40 +518,48 @@ impl Bm25Segment {
     }
     fn read_paged(&self, reg: usize, rl: usize, idx: usize, out: &mut [u8]) -> Res<()> {
         let ((off, len), full) = (self.header.regions[reg], (DOC_PAGE_ENTRIES * rl + 4) as u64);
-        let (poff, slot) = (
-            off + (idx / DOC_PAGE_ENTRIES) as u64 * full,
-            idx % DOC_PAGE_ENTRIES,
-        );
+        let page_idx = idx / DOC_PAGE_ENTRIES;
+        let (poff, slot) = (off + page_idx as u64 * full, idx % DOC_PAGE_ENTRIES);
         let plen = (off + len).saturating_sub(poff).min(full) as usize;
-        if plen < 4 + (slot + 1) * rl {
+        let end = (slot + 1) * rl;
+        if plen < 4 + end {
             return Err(IndexError::rebuilding("truncated paged block"));
         }
-        let mut cache = self
-            .page_cache
+        let key = (reg, poff);
+        let shard = &self.page_cache[page_cache_shard(reg, page_idx)];
+        {
+            let cache = shard
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some((_, page)) = cache.1.iter().find(|(k, _)| *k == key) {
+                if page.len() < end {
+                    return Err(IndexError::rebuilding("truncated paged block"));
+                }
+                out.copy_from_slice(&page[slot * rl..end]);
+                return Ok(());
+            }
+        }
+        // Perform pread + CRC32C strictly outside any shard lock.
+        let mut raw = read_at_vec(&self.file, poff, plen)?;
+        let dl = verify_crc(&raw, "corrupt paged CRC32C")?.len();
+        raw.truncate(dl);
+        if raw.len() < end {
+            return Err(IndexError::rebuilding("truncated paged block"));
+        }
+        out.copy_from_slice(&raw[slot * rl..end]);
+        let page: Arc<[u8]> = Arc::from(raw.into_boxed_slice());
+        let mut cache = shard
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let key = (reg, poff);
-        let pos = if let Some(p) = cache.1.iter().position(|(k, _)| *k == key) {
-            p
-        } else {
-            let mut raw = read_at_vec(&self.file, poff, plen)?;
-            let dl = verify_crc(&raw, "corrupt paged CRC32C")?.len();
-            raw.truncate(dl);
-            if cache.1.len() < CACHE_SLOTS {
-                cache.1.push((key, raw));
-                cache.1.len() - 1
+        if !cache.1.iter().any(|(k, _)| *k == key) {
+            if cache.1.len() < PAGE_CACHE_SLOTS_PER_SHARD {
+                cache.1.push((key, page));
             } else {
-                let s = cache.0 % CACHE_SLOTS;
+                let s = cache.0 % PAGE_CACHE_SLOTS_PER_SHARD;
                 cache.0 = cache.0.wrapping_add(1);
-                cache.1[s] = (key, raw);
-                s
+                cache.1[s] = (key, page);
             }
-        };
-        let end = (slot + 1) * rl;
-        if cache.1[pos].1.len() < end {
-            return Err(IndexError::rebuilding("truncated paged block"));
         }
-        out.copy_from_slice(&cache.1[pos].1[slot * rl..end]);
         Ok(())
     }
     /// Looks up one term via RAM fence binary search + lazy CRC32C on one 64-term block.
@@ -714,10 +738,31 @@ fn flush_paged(w: &mut impl Write, buf: &mut Vec<u8>) -> Res<()> {
     }
     Ok(())
 }
+#[derive(Clone, Default)]
+struct CancelGuard {
+    flag: Option<Arc<AtomicBool>>,
+    deadline: Option<Instant>,
+}
+impl CancelGuard {
+    #[inline]
+    fn check(&self) -> Res<()> {
+        if self
+            .flag
+            .as_ref()
+            .is_some_and(|f| f.load(AtomicOrdering::Acquire))
+            || self.deadline.is_some_and(|d| Instant::now() >= d)
+        {
+            return Err(IndexError::Cancelled);
+        }
+        Ok(())
+    }
+}
 struct RunAcc {
     tmp: PathBuf,
     budget: usize,
     approx: usize,
+    docs_seen: u32,
+    cancel: CancelGuard,
     map: BTreeMap<String, Vec<(u32, u16, u32)>>,
     runs: Vec<PathBuf>,
     tf: HashMap<String, u16>,
@@ -728,12 +773,18 @@ impl RunAcc {
             tmp,
             budget: budget.max(4096),
             approx: 0,
+            docs_seen: 0,
+            cancel: CancelGuard::default(),
             map: BTreeMap::new(),
             runs: Vec::new(),
             tf: HashMap::new(),
         }
     }
     fn add_doc(&mut self, field: FieldKind, doc_id: u32, is_pub: bool, text: &str) -> Res<u32> {
+        self.docs_seen = self.docs_seen.wrapping_add(1);
+        if self.docs_seen.trailing_zeros() >= 8 {
+            self.cancel.check()?;
+        }
         self.tf.clear();
         let toks = tokenize_text(text);
         let dl = (toks.len() as u32).min(LEN_MASK);
@@ -760,9 +811,13 @@ impl RunAcc {
             return Ok(());
         }
         let path = self.tmp.join(format!("run_{:05}.bin", self.runs.len()));
+        self.cancel.check()?;
         let mut w = BufWriter::with_capacity(128 * 1024, create_file_0600(&path)?);
         let mut enc = Vec::with_capacity(1024);
-        for (term, mut list) in std::mem::take(&mut self.map) {
+        for (ti, (term, mut list)) in std::mem::take(&mut self.map).into_iter().enumerate() {
+            if ti.trailing_zeros() >= 8 {
+                self.cancel.check()?;
+            }
             list.sort_unstable_by_key(|&(dp, _, _)| dp & LEN_MASK);
             enc.clear();
             let (mut prev, mut df_pub) = (0_u32, 0_u32);
@@ -802,7 +857,7 @@ impl RunAcc {
                 let out_p = self.tmp.join(format!("mrun_{extra}_{ci:04}.bin"));
                 let mut w = BufWriter::with_capacity(128 * 1024, create_file_0600(&out_p)?);
                 let (mut enc, mut prev_d, mut first) = (Vec::new(), 0_u32, true);
-                kway_merge_runs(chunk, |ev| {
+                kway_merge_runs(chunk, &self.cancel, |ev| {
                     match ev {
                         MergeEv::Post(d, tf, dl) => {
                             write_posting(&mut enc, if first { d } else { d - prev_d }, tf, dl);
@@ -832,7 +887,7 @@ impl RunAcc {
         );
         let (mut n, mut prev, mut md, mut mtf, mut mdl, mut ttf, mut tdl) =
             (0_usize, 0_u32, 0_u32, 0_u16, u32::MAX, 0_u16, u32::MAX);
-        kway_merge_runs(&self.runs, |ev| {
+        kway_merge_runs(&self.runs, &self.cancel, |ev| {
             match ev {
                 MergeEv::Post(doc, tf_r, dl_r) => {
                     let (tf, dl) = (tf_r.min(u32::from(u16::MAX)) as u16, dl_r.max(1));
@@ -917,7 +972,11 @@ enum MergeEv<'a> {
     Post(u32, u32, u32),
     End(&'a [u8], u32, u32),
 }
-fn kway_merge_runs(runs: &[PathBuf], mut on: impl FnMut(MergeEv<'_>) -> Res<()>) -> Res<()> {
+fn kway_merge_runs(
+    runs: &[PathBuf],
+    cancel: &CancelGuard,
+    mut on: impl FnMut(MergeEv<'_>) -> Res<()>,
+) -> Res<()> {
     let (mut rrs, mut heads, mut heap) = (
         Vec::with_capacity(runs.len()),
         Vec::with_capacity(runs.len()),
@@ -932,8 +991,12 @@ fn kway_merge_runs(runs: &[PathBuf], mut on: impl FnMut(MergeEv<'_>) -> Res<()>)
         rrs.push(r);
         heads.push(rec);
     }
-    let (mut act, mut raw, mut tbuf) = (Vec::new(), Vec::new(), Vec::new());
+    let (mut act, mut raw, mut tbuf, mut terms_seen) = (Vec::new(), Vec::new(), Vec::new(), 0_u32);
     while let Some(Reverse((term, fi))) = heap.pop() {
+        terms_seen = terms_seen.wrapping_add(1);
+        if terms_seen.trailing_zeros() >= 8 {
+            cancel.check()?;
+        }
         act.clear();
         act.push(fi);
         tbuf.clear();
@@ -1062,6 +1125,16 @@ impl SegmentBuilder {
             title_counts: FieldCounts::default(),
         })
     }
+    /// Attaches a cooperative cancellation flag and/or deadline (checked per run/spill/merge).
+    #[must_use]
+    pub fn with_cancel(
+        mut self,
+        flag: Option<Arc<AtomicBool>>,
+        deadline: Option<Instant>,
+    ) -> Self {
+        self.acc.cancel = CancelGuard { flag, deadline };
+        self
+    }
     fn slot_mut(&mut self, dense_slot: u32, is_public_world: bool) -> &mut SlotSummary {
         let s = self.slots.entry(dense_slot).or_insert(SlotSummary {
             dense_slot,
@@ -1120,6 +1193,7 @@ impl SegmentBuilder {
     }
     /// Merges runs, streams `bm25-<epoch>.seg` with SHA-256, fsyncs, and optionally writes `CURRENT`.
     pub fn finish(mut self, epoch: u64, publish_current: bool) -> Res<SegmentBuildReceipt> {
+        self.acc.cancel.check()?;
         flush_paged(&mut self.hw, &mut self.docs_buf)?;
         let docs_len = self.hw.2;
         let mut slots: Vec<SlotSummary> = self.slots.into_values().collect();
@@ -1144,8 +1218,10 @@ impl SegmentBuilder {
         flush_paged(&mut self.hw, &mut sbuf)?;
         drop((slots, sbuf));
         let post_off = self.hw.2;
+        let cancel = self.acc.cancel.clone();
         let (fence, dict_p, dict_len, post_len, runs_spilled, merge_passes) =
             self.acc.merge_into(&mut self.hw)?;
+        cancel.check()?;
         let dict_off = self.hw.2;
         io::copy(&mut File::open(&dict_p)?, &mut self.hw)?;
         let fence_off = self.hw.2;
@@ -1186,6 +1262,7 @@ impl SegmentBuilder {
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_nanos());
         let seq = BUILD_SEQ.fetch_add(1, AtomicOrdering::Relaxed);
+        cancel.check()?;
         let segment_file = format!("bm25-{epoch:020}-{}-{ns}-{seq}.seg", std::process::id());
         fs::rename(&self.seg_p, self.out_dir.join(&segment_file))?;
         sync_dir(&self.out_dir)?;
