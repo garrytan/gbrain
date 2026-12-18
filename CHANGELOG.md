@@ -10,6 +10,56 @@ credits are retained; no result has been reassigned to another provider. Origina
 identifiers and attribution are available in the pre-removal Git revision
 `6040075c6cb95be5881cc2e1b76ef7d71f4e5d29` (retained on 2026-09-23).
 
+## [0.60.862.0] - 2026-12-18
+
+**Mounted brains now keep local conversation archiving off by default, unsafe home or config-directory mounts fail closed with non-destructive recovery, and scheduled host upkeep pins `--brain host`.**
+
+### Fixed
+- **Default conversation archiving and audience stamping on mounted brains** — `resolveArchiveEnabled` now keeps local harness conversation archiving off by default on mounted brains even when `brain.audience` is set to `personal`, while still honoring an explicit per-brain `transcripts.archive.enabled` override and running audience reconciliation during maintenance. Fresh `gbrain init` no longer auto-stamps `brain.audience=personal` for company-brain schema packs or mounted targets.
+- **Mount-path boundary protection and safe recovery** — `gbrain mounts add` and `gbrain mounts enable` refuse paths pointing at `$HOME`, `~/.gbrain`, the filesystem root, or an ancestor of either. Pre-existing unsafe `mounts.json` entries and home-level `.gbrain-mount` dotfiles fail closed during ambient directory routing without moving or deleting any files or databases, while `gbrain mounts list`, `gbrain mounts remove`, and the new P0 `mount_path_boundary` doctor check remain available for recovery.
+- **Scheduled host upkeep routing** — `gbrain maintain --schedule` now writes `--brain host` into generated cron, launchd, systemd, and Windows task invocations so background host maintenance stays pinned to the personal host brain.
+
+## [0.60.861.0] - 2026-12-18
+
+**Add opaque `voice_ref` linkage for engineering episodes and archived transcripts without a schema migration.**
+
+**Add shadow-default pull-request deduplication for Rust engine CI against verified workflow-dispatch runs.**
+
+**`gbrain files mirror`, `redirect`, and `restore` now isolate folder keys and verify SHA-256 digests before overwriting or deleting files.**
+
+**Concurrent action-ledger retries now replay cleanly instead of failing with idempotency conflicts, and date persistence stays invariant across non-UTC session timezones.**
+
+### Added
+- Canonical opaque `voice_ref` identity derivation and strict validation in `src/core/voice-ref/` with zero raw audio, transcript text, URL, credential, or private ID persistence.
+- Optional `voice_ref` support across `engineering-event/v1`, episode sanitization, compact/full projections, conflict reconciliation, OpenClaw adapters, and `episode_query` / `gbrain episodes query --voice-ref`.
+- Correction-preserving two-way transcript linkage in owner-private `raw_data` (`voice-ref:v1`) with idempotent backfill and disjoint four-bucket zero-inference historical coverage assessment.
+
+<!-- public-surface: no-behavior-change: additive optional voice_ref filter on episode_query only; no existing CLI or MCP contract changed -->
+
+- Added `evaluatePrScopeDedup` and `--pr-scope-check` to `scripts/ci-dispatch-dedup.ts` to match trusted same-repository pull requests against verified `workflow_dispatch` runs on identical checkout tree, workflow definition blob, compiler cache setting, and `ubuntu-latest` runner image revision.
+- Added a `reuse-join` job and `rust-engine-reused` receipt job to `.github/workflows/rust-engine.yml`, defaulting `GBRAIN_PR_RUST_DEDUP_MODE` to `shadow` (zero skipped jobs, bounded 120s check timeout) with instant rollback via `GBRAIN_PR_RUST_DEDUP_MODE=off` or `GBRAIN_DISPATCH_DEDUP=0`.
+- Recorded `workflow_blob_sha`, `sccache`, `linux_image_version`, and `macos_image_version` provenance fields in `rust-engine-tree`, kept `darwin-arm64` running fresh unless an explicit `--macos-image-version` matches strictly, and logged `failed_join_latency_penalty_ms` on join fallbacks.
+
+### Fixed
+- **Prevent basename collisions and unverified deletes in `files mirror`, `redirect`, and `restore` (#12499)** — `files mirror` now stores objects under collision-safe folder-scoped prefixes recorded in `.supabase` and refuses to overwrite remote objects with differing SHA-256 hashes; `files redirect` verifies the remote object's SHA-256 before unlinking local originals, uses the configured storage backend scheme in pointer targets, and enforces managed-worktree write guards before mutating disk; `files restore` verifies downloaded bytes against the recorded breadcrumb SHA-256 before writing or removing pointers while remaining backward-compatible with legacy `.redirect.yaml` and `.redirect` files. Contributed by @DaCal90.
+
+- **Action-ledger concurrent idempotency replay (#12473)** — `logAction` now retries once on write-journal idempotency conflicts and terminal status-transition races when `request_id` matches, waiting briefly via `waitForWrite` for an in-flight admission so overlapping identical `log_action` and `policy_reserve` settle calls replay cleanly while conflicting payloads still fail closed with `idempotency_conflict`. Contributed by @DaCal90.
+- **Registered `effective_date` backfill timezone handling (#12465)** — `effectiveDateBackfill` now loads `brain.timezone` once per backfill run via `runCache`, passes it to `computeEffectiveDate`, and persists the full UTC ISO timestamp instead of a truncated `YYYY-MM-DD` string, matching `importFromContent` under non-UTC Postgres and host timezones. Contributed by @DaCal90.
+- **UTC midnight invariant for `expireFactAtDate` (#11992)** — `expireFactAtDate` now writes `valid_until = ($1::date::timestamp AT TIME ZONE 'UTC')` so expired facts always anchor at UTC midnight regardless of the Postgres session timezone. Contributed by @DaCal90.
+
+## [0.60.860.0] - 2026-12-18
+
+**Jobs CLI subcommands and agent logs now validate numeric flags, job IDs, and prune arguments strictly so malformed inputs fail closed instead of deleting unintended rows or spinning tight loops.**
+
+<!-- behavior-change: jobs_cli_strict_arg_validation -->
+
+### Fixed
+- Require a strict integer >= 100 ms for `gbrain jobs watch --refresh-ms` (both CLI and `runWatch`) to prevent 1 ms busy-loop database polling on `NaN`, `0`, negative, or suffixed values, and update `jobs watch --help` to document both space and equals forms (#12469).
+- Validate `--concurrency`, `--max-crashes`, and `--health-interval` strictly in `gbrain jobs supervisor start`, harden `--health-interval` in `gbrain jobs work`, and fail safe in `resolveHardStopMaxCrashes`, `buildWorkerArgs`, and `ChildWorkerSupervisor` so invalid values never disable the crash-loop breaker (#12470).
+- Validate `gbrain jobs list --limit` as a strict positive integer before database or remote calls (#12468), and require whole digits in `parseMaxRssFlag`, `parseMaxWaitingFlag`, and `resolveWorkerConcurrency` so inputs such as `512gb`, `0gb`, and `5abc` cannot misconfigure limits or disable the RSS watchdog (#12471).
+- Require a full positive integer job ID and reject extra arguments in `gbrain jobs delete`, `cancel`, `retry`, `get`, `wait`, and `gbrain agent logs` so prefix-matching strings like request UUIDs or comma lists never act on unintended jobs (#12438).
+- Register `gbrain jobs prune` in strict argument validation (both CLI dispatch and in-process entry) so non-day `--older-than` units, ignored filters (`--status`, `--queue`, `--name`), equals forms, duplicates, and positionals exit 2 without deleting rows, and fix `jobs prune --help` to state that failed jobs are kept (#12446).
+
 ## [0.60.859.0] - 2026-12-18
 
 **The automatic facts drain now preserves rolling 24-hour spend across zero-spend deferral ticks and high-frequency runs.**
