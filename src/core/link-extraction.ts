@@ -896,7 +896,7 @@ export async function extractBodyLinks(slug: string, content: string, pageType: 
   const lookupFor = (ref: EntityRef, refPass: number) => {
     if (!resolver.resolveBasenameMatches) return;
     const href = refPass === 0 ? markdownHrefAt(content, ref.index ?? content.indexOf(ref.name)) : null;
-    return bodyLookup(ref, !!opts.globalBasename, href ? pageRelativeMarkdownSlugs(slug, href) : []);
+    return bodyLookup(ref, !!opts.globalBasename, href ? pageRelativeMarkdownSlugs(slug, href) : [], slug);
   };
   const lookups = batch && await preloadBodyTargets(batch, passRefs, inWindow, lookupFor);
   for (const [refPass, refs] of passRefs.entries()) for (const ref of refs) {
@@ -937,6 +937,8 @@ export async function extractBodyLinks(slug: string, content: string, pageType: 
     // DIR_PATTERN.
     if (ref.needsResolution) {
       const slashIdx = ref.slug.lastIndexOf('/');
+      const live = lookup ? (await basenameMatches()).filter(m => m !== slug) : [];
+      const nearest = lookup?.walk?.find(s => live.includes(s)); // #1964 below: the first page on the walk is the link, alone
       // #2576 (bug 2): a slash-shaped wikilink outside DIR_PATTERN
       // (`[[ops/services/pointer-agent]]`) gets the SAME treatment a
       // whitelisted dir gets from pass 2b — a direct, verb-typed candidate
@@ -946,7 +948,7 @@ export async function extractBodyLinks(slug: string, content: string, pageType: 
       // when no such page exists, exactly as they do for 2b candidates.
       // Pre-fix these refs were silently dropped (flag off) or demoted to
       // untyped wikilink_basename edges (flag on).
-      if (slashIdx !== -1 && ref.slug !== slug) {
+      if (slashIdx !== -1 && ref.slug !== slug && (!nearest || nearest === ref.slug)) {
         const litIdx = ref.index ?? content.indexOf(ref.slug);
         const litContext = litIdx >= 0 ? excerpt(content, litIdx, 240) : ref.name;
         candidates.push({
@@ -987,12 +989,14 @@ export async function extractBodyLinks(slug: string, content: string, pageType: 
       // then match by exact slug or path-suffix (wiki-root-relative authoring).
       // This runs regardless of global_basename — it's dir-qualified, so the
       // cross-dir false-positive risk the flag guards against doesn't apply.
-      // Mirrors the FS path's resolveSlug ancestor walk. Bare `[[name]]`
+      // Mirrors the FS path's resolveSlug walk: the first page on lookup.walk
+      // is the link, alone (not every page whose slug ends with the path);
+      // only with none on it are the suffix matches kept. Bare `[[name]]`
       // wikilinks still require the global_basename flag.
       // The EXACT raw literal is excluded — the direct typed candidate
       // above already covers it (#2576), so keeping it would double-emit.
-      const matches = lookup ? (await basenameMatches()).filter(m => m !== slug &&
-        (lookup.filter ? m !== ref.slug && lookup.filter(m) : !bareDirect.has(m))) : [];
+      const matches = nearest ? [nearest].filter(m => m !== ref.slug)
+        : live.filter(m => lookup!.filter ? m !== ref.slug && lookup!.filter(m) : !bareDirect.has(m));
       const idx = ref.index ?? content.indexOf(ref.slug);
       const context = idx >= 0 ? excerpt(content, idx, 240) : ref.name;
       const targets = [...new Set([...bareDirect, ...matches])];
