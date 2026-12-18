@@ -1,0 +1,4 @@
+**What you tell Claude Code when you reject a tool call, and your answers to its questions, now reach the imported session page and the conversation archive.**
+
+### Fixed
+- When you reject a tool call in Claude Code and type what to do instead ("No, and tell Claude what to do differently", or Revise on a plan), Claude Code passes your words to the model inside the call's result, after "To tell you how to proceed, the user said:", and writes no message of yours. Your answers to Claude's multiple-choice questions (AskUserQuestion) travel the same way. `gbrain transcripts ingest` and the conversation archive showed every tool result as `[tool result]`, so these words were missing. They are now a turn of yours right after the tool result. A rejection without a reason, Claude Code's own request to clarify and empty answers add nothing. Re-importing a session file rewrites its page.
