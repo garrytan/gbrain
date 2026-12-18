@@ -1199,7 +1199,7 @@ function isGitRepo(repoPath: string): boolean {
  * change files outside it. A source at the toplevel records nothing unless another source already narrowed
  * the checkout. Best-effort.
  */
-function recordSourceRoot(top: string, sourcePath: string, alreadyHardened = false): void {
+function recordSourceRoot(top: string, sourcePath: string): void {
   const run = (args: string[]) => execFileSync('git', ['-C', top, 'config', '--local', ...args], {
     stdio: ['ignore', 'pipe', 'ignore'], timeout: 10_000, env: gitChildEnv({ ...GIT_ENV }) }).toString();
   try {
@@ -1207,10 +1207,6 @@ function recordSourceRoot(top: string, sourcePath: string, alreadyHardened = fal
     if (relativeEscapesRoot(rel)) return;
     let current: string[] = [];
     try { current = run(['--get-all', SOURCE_ROOT_CONFIG]).split('\n').map(v => v.trim()).filter(Boolean); } catch { /* unset */ }
-    if (rel && !current.length && alreadyHardened) {
-      run(['--add', SOURCE_ROOT_CONFIG, '.']);
-      current.push('.');
-    }
     const value = rel || '.';
     if (current.includes(value) || (!rel && !current.length)) return;
     run(['--add', SOURCE_ROOT_CONFIG, value]);
@@ -1309,7 +1305,6 @@ export async function hardenBrainRepo(opts: HardenOpts): Promise<DurabilityRepor
   // 3. local untracked hook (+ #6530 local git config: the CLI path the
   // helper falls back to, and autostash off / pull.ff=only so a stray
   // `git pull` in the shared checkout refuses instead of stashing others' work)
-  const alreadyHardened = isDurabilityHardened(repoPath);
   push('hook', installLocalHook(repoPath, dryRun));
   if (!dryRun) {
     try {
@@ -1318,7 +1313,7 @@ export async function hardenBrainRepo(opts: HardenOpts): Promise<DurabilityRepor
       gitConfigSet(repoPath, 'merge.autoStash', 'false');
       gitConfigSet(repoPath, 'pull.ff', 'only');
     } catch { /* best-effort: the helper still resolves gbrain from PATH */ }
-    recordSourceRoot(repoPath, opts.repoPath, alreadyHardened);
+    recordSourceRoot(repoPath, opts.repoPath);
   }
   // 4. committed helper
   push('helper', installHelper(repoPath, dryRun));
@@ -1384,53 +1379,6 @@ function headMatchesOrigin(repoPath: string, branch: string): boolean {
   } catch { return false; }
 }
 
-function unsetExactSourceRoot(gitRoot: string, entry: string): void {
-  const escaped = entry.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  execFileSync('git', ['-C', gitRoot, 'config', '--local', '--unset-all', SOURCE_ROOT_CONFIG, `^${escaped}$`], {
-    stdio: ['ignore', 'pipe', 'ignore'], timeout: 10_000, env: gitChildEnv({ ...GIT_ENV }),
-  });
-}
-
-function resolveUnhardenGitTarget(
-  repoPath: string,
-  dryRun: boolean,
-): { gitRoot: string; teardownShared: boolean; clearEntry: string | null; error?: Error } | null {
-  if (!repoPath || !isHostAbsolutePath(repoPath) || !existsSync(repoPath)) return null;
-  let root: string;
-  if (isGitRepo(repoPath)) {
-    root = repoPath;
-  } else {
-    try {
-      root = resolveRepoRoot(repoPath);
-    } catch { // silent-read-ok: path is not inside a git worktree
-      return null;
-    }
-  }
-  if (!isHostAbsolutePath(root) || !isGitRepo(root)) return null;
-  let current: string[] = [];
-  try {
-    const raw = execFileSync('git', ['-C', root, 'config', '--local', '--get-all', SOURCE_ROOT_CONFIG], {
-      stdio: ['ignore', 'pipe', 'ignore'], timeout: 10_000, env: gitChildEnv({ ...GIT_ENV }),
-    }).toString();
-    current = raw.split('\n').map(v => v.trim()).filter(Boolean);
-  } catch (err) { // silent-read-ok: exit 1 means gbrain.sourceRoot is unset; other errors fail closed and surface
-    if ((err as { status?: number })?.status !== 1) {
-      return { gitRoot: root, teardownShared: false, clearEntry: null, error: err instanceof Error ? err : new Error(String(err)) };
-    }
-  }
-  const rel = relative(realpathSync(root), realpathSync(repoPath)).split(sep).join('/');
-  const entry = rel || '.';
-  if (rel !== '' && !current.includes(rel)) return null;
-  const remaining = current.filter(v => v !== entry);
-  if (remaining.length > 0) {
-    if (!dryRun && current.includes(entry)) {
-      try { unsetExactSourceRoot(root, entry); } catch { /* best-effort */ }
-    }
-    return { gitRoot: root, teardownShared: false, clearEntry: null };
-  }
-  return { gitRoot: root, teardownShared: true, clearEntry: current.includes(entry) ? entry : null };
-}
-
 /** Remove durability scaffolding: cron, local hook, credential wiring. Leaves
  *  committed content (helper, resolver block) intact. Idempotent. */
 export async function unhardenBrainRepo(opts: UnhardenOpts): Promise<DurabilityStep[]> {
@@ -1438,34 +1386,20 @@ export async function unhardenBrainRepo(opts: UnhardenOpts): Promise<DurabilityS
   const dryRun = opts.dryRun === true;
   const steps: DurabilityStep[] = [];
   const failures: Error[] = [];
-  let sharedFailed = false;
-  const runStep = (step: StepName, fn: () => boolean, okMsg: string, skipMsg: string, shared = false) => {
+  const runStep = (step: StepName, fn: () => boolean, okMsg: string, skipMsg: string) => {
     try {
       const done = fn();
       steps.push({ step, status: done ? 'fixed' : 'skipped', detail: done ? (dryRun ? `would remove ${okMsg} (dry-run)` : `${okMsg} removed`) : skipMsg });
     } catch (e) {
-      if (shared) sharedFailed = true;
       const err = e instanceof Error ? e : new Error(String(e));
       failures.push(err);
       steps.push({ step, status: 'needs_attention', detail: `${step} teardown failed: ${err.message.slice(0, 120)}` });
     }
   };
   runStep('cron', () => removeDurabilityCron(sourceId, dryRun), 'cron', 'no cron');
-  const target = resolveUnhardenGitTarget(repoPath, dryRun);
-  if (target?.error) {
-    sharedFailed = true;
-    failures.push(target.error);
-    const detail = `git config read failed: ${target.error.message.slice(0, 120)}`;
-    steps.push({ step: 'hook', status: 'needs_attention', detail }, { step: 'credential', status: 'needs_attention', detail });
-  } else {
-    const gitRoot = target && target.teardownShared ? target.gitRoot : null;
-    runStep('hook', () => (gitRoot ? (dryRun ? isDurabilityHardened(gitRoot) : uninstallLocalHook(gitRoot)) : false), 'hook', 'no gbrain hook', true);
-    runStep('credential', () => (gitRoot ? (dryRun ? gitConfigGet(gitRoot, CRED_MANAGED_KEY, true) === 'true' : removeCredentialWiring(gitRoot)) : false), 'credential wiring', 'no gbrain credential wiring', true);
-  }
-  const gitRoot = target && target.teardownShared ? target.gitRoot : null;
-  if (!dryRun && !sharedFailed && target?.clearEntry && gitRoot) {
-    try { unsetExactSourceRoot(gitRoot, target.clearEntry); } catch { /* best-effort */ }
-  }
+  const gitRepo = isGitRepo(repoPath);
+  runStep('hook', () => (gitRepo ? (dryRun ? isDurabilityHardened(repoPath) : uninstallLocalHook(repoPath)) : false), 'hook', 'no gbrain hook');
+  runStep('credential', () => (gitRepo ? (dryRun ? gitConfigGet(repoPath, CRED_MANAGED_KEY, true) === 'true' : removeCredentialWiring(repoPath)) : false), 'credential wiring', 'no gbrain credential wiring');
   opts.logger?.(steps.map(s => `[${s.step}] ${s.status}: ${s.detail}`).join('\n'));
   if (failures.length > 0) throw new Error(failures.map(f => f.message).join('; '));
   return steps;
