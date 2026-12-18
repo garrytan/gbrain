@@ -283,7 +283,7 @@ export function isAbandonedPgliteLock(engine: object, lockId: string, acquisitio
   const preOpen = root[PRE_OPEN_LOCKS_SYM];
   if (!preOpen || !preOpen.has(lockId)) return false;
   const recorded = preOpen.get(lockId);
-  return recorded === null || recorded === acquisitionToken;
+  return recorded === acquisitionToken;
 }
 
 export function consumeAbandonedPgliteLock(engine: object, lockId: string): void {
