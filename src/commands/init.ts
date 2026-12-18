@@ -70,6 +70,7 @@ async function runInitBranches(args: string[]) {
   const apiKey = keyIndex !== -1 ? args[keyIndex + 1] : null;
   const pathIndex = args.indexOf('--path');
   const customPath = pathIndex !== -1 ? args[pathIndex + 1] : null;
+  if (pathIndex !== -1 && args[pathIndex + 1]) (await import('../core/pglite-datastore-path.ts')).refuseMisreadDatastorePath(args[pathIndex + 1]); // a URL or an unexpanded ~ is not a folder
   const contentRootIndex = args.indexOf('--content-root');
   if (args.includes('--git') && args.includes('--no-git')) failInitFlag('Choose --git or --no-git, not both.', jsonOutput);
   if (args.includes('--db-only') && (contentRootIndex !== -1 || args.includes('--git'))) failInitFlag('--db-only cannot be combined with --content-root or --git.', jsonOutput);

@@ -36,6 +36,7 @@ import {
 import { findRepoRoot } from '../core/repo-root.ts';
 import { writeMountsCache, clearMountsCache } from '../core/mounts-cache.ts';
 import { GBrainError } from '../core/types.ts';
+import { refuseMisreadDatastorePath } from '../core/pglite-datastore-path.ts';
 
 function getMountsDir(): string { return configDir(); }
 // v0.40.3.0: GBRAIN_MOUNTS_PATH override exists for tests (libuv caches
@@ -146,6 +147,7 @@ function parseAddArgs(args: string[]): AddArgs {
     throw new GBrainError('pglite mount requires --db-path', '', 'Pass --db-path /path/to/mount/.pglite');
   }
 
+  if (database_path) refuseMisreadDatastorePath(database_path); // a URL or an unexpanded ~ is not a folder
   return { id, path: resolve(path), engine, database_url, database_path, alias };
 }
 
