@@ -1236,9 +1236,10 @@ export async function runExtractConversationFactsCore(
       }
 
       try {
-        await withRefreshingLock(
-          engine,
-          lockId,
+        // A dry run writes nothing, so it takes no page lock (and runs on the read-only engine).
+        const underLock = <T>(fn: () => Promise<T>): Promise<T> => dryRun ? fn()
+          : withRefreshingLock(engine, lockId, fn, { ttlMinutes: PER_PAGE_LOCK_TTL_MINUTES });
+        await underLock(
           async () => {
             // Re-fetch under the advisory lock. Batch enumeration is only a
             // candidate list; it must never become the snapshot we certify.
@@ -1271,8 +1272,7 @@ export async function runExtractConversationFactsCore(
             const snapshot = await preparePageSnapshot(engine, currentPage, { allowSidecar: !state.disableSidecarRead });
             return processPage(state, snapshot, opts.sinceIso);
           },
-          { ttlMinutes: PER_PAGE_LOCK_TTL_MINUTES },
-        ).then(() => undefined);
+        );
       } catch (err) {
         if (err instanceof LockUnavailableError) {
           // D6: skip-and-continue. Page stays in backlog; next

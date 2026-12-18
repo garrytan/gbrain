@@ -445,6 +445,9 @@ async function enrichOne(ctx: EnrichOneCtx, candidate: EnrichCandidate): Promise
   const slug = candidate.slug;
   const lockId = `enrich:${sourceId}:${slug}`;
 
+  // A dry run writes nothing, so it takes no page lock (and runs on the read-only engine).
+  if (ctx.dryRun) return void await withEngineScope(engine, () => enrichOneLocked(ctx, candidate));
+
   try {
     await withRefreshingLock(
       engine,
