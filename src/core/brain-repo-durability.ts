@@ -51,7 +51,7 @@ import { readFix } from './ops/op-fix.ts';
 import filingRulesDoc from '../../skills/_brain-filing-rules.json';
 import { GIT_PATHSPEC_ENV_VARS, gitChildEnv } from './git-env.ts';
 import { commitAndPush, commitPathsLocked, readCredentialRefusal, readIntegrateConflict, SOURCE_ROOT_CONFIG } from './git/commit-push.ts';
-import { relativeEscapesRoot } from './path-confine.ts';
+import { isHostAbsolutePath, relativeEscapesRoot } from './path-confine.ts';
 
 export { execFileBounded, type BoundedExecOptions } from './bounded-child-exec.ts';
 
@@ -94,6 +94,7 @@ export interface HardenOpts {
 export interface UnhardenOpts {
   repoPath: string;
   sourceId: string;
+  dryRun?: boolean;
   logger?: (line: string) => void;
 }
 
@@ -1064,13 +1065,14 @@ export function installDurabilityCron(
     };
   }
   const wrapper = dryRun ? cronWrapperPath(sourceId) : writeCronWrapper(sourceId, repoPath, branch);
+  const runtimeEnv = process.env;
   if (platform === 'darwin') {
     const plistPath = launchdPlistPath(sourceId);
     if (dryRun) return { status: 'fixed', detail: `would install launchd ${cronLabel(sourceId)} every ${intervalSec}s (dry-run)` };
     mkdirSync(dirname(plistPath), { recursive: true });
     writeFileSync(plistPath, generateBrainPullPlist(cronLabel(sourceId), wrapper, gbrainHome(), intervalSec));
-    try { execSync(`launchctl unload "${plistPath}" 2>/dev/null`, { stdio: 'ignore' }); } catch { /* */ }
-    try { execSync(`launchctl load "${plistPath}"`, { stdio: 'ignore' }); } catch { /* loaded best-effort */ }
+    try { execFileSync('launchctl', ['unload', plistPath], { stdio: 'ignore', env: runtimeEnv }); } catch { /* */ }
+    try { execFileSync('launchctl', ['load', plistPath], { stdio: 'ignore', env: runtimeEnv }); } catch { /* loaded best-effort */ }
     return { status: 'fixed', detail: `launchd ${cronLabel(sourceId)} every ${intervalSec}s` };
   }
   // Linux: crontab line, deduped on the label marker.
@@ -1078,42 +1080,64 @@ export function installDurabilityCron(
   const marker = `# ${cronLabel(sourceId)}`;
   const cronLine = `*/${minutes} * * * * ${wrapper} ${marker}`;
   if (dryRun) return { status: 'fixed', detail: `would install crontab (every ${minutes}m) (dry-run)` };
-  // env: process.env on both calls — Bun otherwise resolves `crontab` against
+  // env: runtimeEnv on both calls — Bun otherwise resolves `crontab` against
   // the STARTUP env snapshot, making runtime PATH changes (and PATH-shimmed
   // test fakes) invisible (the workspace-push.ts / status.ts precedent).
   let existingCron = '';
-  try { existingCron = execSync('crontab -l 2>/dev/null', { encoding: 'utf-8', env: process.env }); } catch { /* none */ }
-  const kept = existingCron.split('\n').filter(l => l && !l.includes(marker));
+  try { existingCron = execFileSync('crontab', ['-l'], { encoding: 'utf-8', stdio: ['ignore', 'pipe', 'ignore'], env: runtimeEnv }); } catch { /* none */ }
+  const kept = existingCron.split('\n').filter(l => l && !hasCronMarker(l, marker));
   const next = [...kept, cronLine, ''].join('\n');
   try {
-    execSync('crontab -', { input: next, stdio: ['pipe', 'ignore', 'ignore'], env: process.env });
+    execFileSync('crontab', ['-'], { input: next, stdio: ['pipe', 'ignore', 'ignore'], env: runtimeEnv });
     return { status: 'fixed', detail: `crontab every ${minutes}m` };
   } catch (e) {
     return { status: 'needs_attention', detail: `crontab install failed: ${(e as Error).message.slice(0, 120)}` };
   }
 }
 
-function removeDurabilityCron(sourceId: string): boolean {
+function hasCronMarker(line: string, marker: string): boolean {
+  let idx = line.indexOf(marker);
+  while (idx !== -1) {
+    const end = idx + marker.length;
+    if (end === line.length || /\s/.test(line[end]!)) return true;
+    idx = line.indexOf(marker, end);
+  }
+  return false;
+}
+
+function removeDurabilityCron(sourceId: string, dryRun = false): boolean {
+  const runtimeEnv = process.env;
   let removed = false;
   if (process.platform === 'darwin') {
     const plistPath = launchdPlistPath(sourceId);
     if (existsSync(plistPath)) {
-      try { execSync(`launchctl unload "${plistPath}" 2>/dev/null`, { stdio: 'ignore' }); } catch { /* */ }
-      rmSync(plistPath); removed = true;
+      if (!dryRun) {
+        try { execFileSync('launchctl', ['unload', plistPath], { stdio: 'ignore', env: runtimeEnv }); } catch { /* */ }
+        rmSync(plistPath);
+      }
+      removed = true;
     }
   } else {
     const marker = `# ${cronLabel(sourceId)}`;
     try {
-      const cur = execSync('crontab -l 2>/dev/null', { encoding: 'utf-8' });
-      if (cur.includes(marker)) {
-        const next = cur.split('\n').filter(l => l && !l.includes(marker)).join('\n') + '\n';
-        execSync('crontab -', { input: next, stdio: ['pipe', 'ignore', 'ignore'] });
+      const cur = execFileSync('crontab', ['-l'], { encoding: 'utf-8', stdio: ['ignore', 'pipe', 'ignore'], env: runtimeEnv });
+      const lines = cur.split('\n');
+      if (lines.some(l => l && hasCronMarker(l, marker))) {
+        if (!dryRun) {
+          const kept = lines.filter(l => l && !hasCronMarker(l, marker));
+          const next = kept.length > 0 ? kept.join('\n') + '\n' : '';
+          execFileSync('crontab', ['-'], { input: next, stdio: ['pipe', 'ignore', 'ignore'], env: runtimeEnv });
+        }
         removed = true;
       }
-    } catch { /* none */ }
+    } catch { // silent-read-ok: crontab -l exits non-zero when no user crontab exists
+    }
   }
   const wrapper = cronWrapperPath(sourceId);
-  if (existsSync(wrapper)) { rmSync(wrapper); removed = true; }
+  if (existsSync(wrapper)) {
+    if (!dryRun) rmSync(wrapper);
+    removed = true;
+  }
   return removed;
 }
 
@@ -1146,7 +1170,7 @@ export function acceptPat(opts: { patFile?: string }): AcceptPatResult | null {
 // ── Orchestration ───────────────────────────────────────────────────────────
 
 function isGitRepo(repoPath: string): boolean {
-  return existsSync(join(repoPath, '.git'));
+  return !!repoPath && isHostAbsolutePath(repoPath) && existsSync(join(repoPath, '.git'));
 }
 
 /**
@@ -1345,13 +1369,52 @@ function headMatchesOrigin(repoPath: string, branch: string): boolean {
  *  committed content (helper, resolver block) intact. Idempotent. */
 export async function unhardenBrainRepo(opts: UnhardenOpts): Promise<DurabilityStep[]> {
   const { repoPath, sourceId } = opts;
+  const dryRun = opts.dryRun === true;
   const steps: DurabilityStep[] = [];
-  const cronRemoved = removeDurabilityCron(sourceId);
-  steps.push({ step: 'cron', status: cronRemoved ? 'fixed' : 'skipped', detail: cronRemoved ? 'cron removed' : 'no cron' });
-  const hookRemoved = isGitRepo(repoPath) ? uninstallLocalHook(repoPath) : false;
-  steps.push({ step: 'hook', status: hookRemoved ? 'fixed' : 'skipped', detail: hookRemoved ? 'hook removed' : 'no gbrain hook' });
-  const credRemoved = isGitRepo(repoPath) ? removeCredentialWiring(repoPath) : false;
-  steps.push({ step: 'credential', status: credRemoved ? 'fixed' : 'skipped', detail: credRemoved ? 'credential wiring removed' : 'no gbrain credential wiring' });
+  const cronRemoved = removeDurabilityCron(sourceId, dryRun);
+  steps.push({
+    step: 'cron',
+    status: cronRemoved ? 'fixed' : 'skipped',
+    detail: cronRemoved ? (dryRun ? 'would remove cron (dry-run)' : 'cron removed') : 'no cron',
+  });
+  const gitRepo = isGitRepo(repoPath);
+  const hookRemoved = gitRepo ? (dryRun ? isDurabilityHardened(repoPath) : uninstallLocalHook(repoPath)) : false;
+  steps.push({
+    step: 'hook',
+    status: hookRemoved ? 'fixed' : 'skipped',
+    detail: hookRemoved ? (dryRun ? 'would remove hook (dry-run)' : 'hook removed') : 'no gbrain hook',
+  });
+  const credRemoved = gitRepo
+    ? (dryRun ? gitConfigGet(repoPath, CRED_MANAGED_KEY, true) === 'true' : removeCredentialWiring(repoPath))
+    : false;
+  steps.push({
+    step: 'credential',
+    status: credRemoved ? 'fixed' : 'skipped',
+    detail: credRemoved ? (dryRun ? 'would remove credential wiring (dry-run)' : 'credential wiring removed') : 'no gbrain credential wiring',
+  });
   opts.logger?.(steps.map(s => `[${s.step}] ${s.status}: ${s.detail}`).join('\n'));
   return steps;
+}
+
+/**
+ * Best-effort post-commit durability teardown for a deleted source row.
+ * Safe when repoPath is empty or relative (removes only the cron/launchd entry).
+ */
+export async function teardownDeletedSourceDurability(
+  sourceId: string,
+  repoPath: string | null | undefined,
+  logger?: (line: string) => void,
+): Promise<void> {
+  try {
+    await unhardenBrainRepo({
+      repoPath: repoPath && isHostAbsolutePath(repoPath) ? repoPath : '',
+      sourceId,
+      ...(logger ? { logger } : {}),
+    });
+  } catch (e) {
+    console.error(
+      `[gbrain] source row "${sourceId}" is deleted, but durability teardown failed (non-fatal): ${(e as Error).message}. ` +
+      `Residue may remain${repoPath ? ` at ${repoPath}` : ''} (git hardening / cron entry / stored credential) — \`gbrain doctor\` surfaces it.`,
+    );
+  }
 }

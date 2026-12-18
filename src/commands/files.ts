@@ -9,6 +9,7 @@ import { sqlQueryForEngine, executeRawJsonb, FILES_METADATA_MERGE_SQL } from '..
 import { humanSize } from '../core/file-resolver.ts';
 import { createProgress } from '../core/progress.ts';
 import { getCliOptions, cliOptsToProgressOptions } from '../core/cli-options.ts';
+import { firstPositionalArg, hasExplicitDryRunOrPreviewFlag } from './dry-run-args.ts';
 
 /** Size threshold: files >= 100 MB use TUS resumable upload */
 const SIZE_THRESHOLD = 100 * 1024 * 1024;
@@ -103,7 +104,7 @@ export async function runFiles(engine: BrainEngine, args: string[]) {
       await uploadFile(engine, args.slice(1));
       break;
     case 'sync':
-      await syncFiles(engine, args[1]);
+      await syncFiles(engine, args.slice(1));
       break;
     case 'verify':
       await verifyFiles(engine);
@@ -172,12 +173,22 @@ async function listFiles(engine: BrainEngine, slug?: string) {
 }
 
 async function uploadFile(engine: BrainEngine, args: string[]) {
-  const filePath = args.find(a => !a.startsWith('--'));
+  const dryRun = hasExplicitDryRunOrPreviewFlag(args);
+  const filePath = firstPositionalArg(args, new Set(['--page']));
   const pageSlug = args.find((a, i) => args[i - 1] === '--page') || null;
 
   if (!filePath || !existsSync(filePath)) {
     console.error('Usage: gbrain files upload <file> --page <slug>');
     process.exit(1);
+  }
+
+  if (dryRun) {
+    const stat = statSync(filePath);
+    const hash = fileHash(filePath);
+    const filename = basename(filePath);
+    const storagePath = pageSlug ? `${pageSlug}/${filename}` : `unsorted/${hash.slice(0, 8)}-${filename}`;
+    console.log(`Dry run: would upload ${filePath} (${humanSize(stat.size)}) to ${storagePath}. (no side effects)`);
+    return;
   }
 
   // Precondition first: a backend-less upload can only produce a phantom row
@@ -239,7 +250,8 @@ async function uploadFile(engine: BrainEngine, args: string[]) {
  * On a managed canonical worktree the pointer write is refused before the upload (#7346).
  */
 async function uploadRaw(engine: BrainEngine, args: string[]) {
-  const filePath = args.find(a => !a.startsWith('--'));
+  const dryRun = hasExplicitDryRunOrPreviewFlag(args);
+  const filePath = firstPositionalArg(args, new Set(['--page', '--type', '--source']));
   const pageSlug = args.find((a, i) => args[i - 1] === '--page') || null;
   const fileType = args.find((a, i) => args[i - 1] === '--type') || null;
   const noPointer = args.includes('--no-pointer');
@@ -299,6 +311,20 @@ async function uploadRaw(engine: BrainEngine, args: string[]) {
     const destDir = join(pageDir, '.raw', pageName);
     // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- filename is basename() of the operator's own CLI file arg (basename yields a single separator-free segment), joined under the brain-repo sidecar dir above
     const dest = join(destDir, filename);
+    if (dryRun) {
+      const hash = fileHash(filePath);
+      const storagePath = relative(target.writeRoot, dest);
+      console.log(JSON.stringify({
+        dry_run: true,
+        storage: 'git',
+        path: dest,
+        storagePath,
+        size: stat.size,
+        size_human: humanSize(stat.size),
+        hash: `sha256:${hash}`,
+      }));
+      return;
+    }
     // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- identity comparison only (skip self-copy when source already IS the dest); no fs path is derived from this expression
     if (resolve(dest) !== resolve(filePath)) {
       // #5963: refuse on a managed root before mkdir, so a refused upload leaves no empty .raw/ directory.
@@ -328,6 +354,21 @@ async function uploadRaw(engine: BrainEngine, args: string[]) {
       storage: 'git',
       path: dest,
       storagePath,
+      size: stat.size,
+      size_human: humanSize(stat.size),
+      hash: `sha256:${hash}`,
+    }));
+    return;
+  }
+
+  if (dryRun) {
+    const hash = fileHash(filePath);
+    const storagePath = pageSlug ? `${pageSlug}/${filename}` : `unsorted/${hash.slice(0, 8)}-${filename}`;
+    console.log(JSON.stringify({
+      dry_run: true,
+      storage: 'cloud',
+      storagePath,
+      pointerPath: !noPointer && pageSlug ? filePath + '.redirect.yaml' : null,
       size: stat.size,
       size_human: humanSize(stat.size),
       hash: `sha256:${hash}`,
@@ -436,10 +477,19 @@ async function signedUrl(args: string[]) {
   console.log(url);
 }
 
-async function syncFiles(engine: BrainEngine, dir?: string) {
+async function syncFiles(engine: BrainEngine, args: string[]) {
+  const dryRun = hasExplicitDryRunOrPreviewFlag(args);
+  const dir = firstPositionalArg(args);
   if (!dir || !existsSync(dir)) {
     console.error('Usage: gbrain files sync <directory>');
     process.exit(1);
+  }
+
+  const files = collectFiles(dir);
+  if (dryRun) {
+    for (const f of files) { console.log(`  Would sync: ${relative(dir, f)}`); }
+    console.log(`Dry run: ${files.length} file(s) would be synced from ${dir}. (no side effects)`);
+    return;
   }
 
   // Pre-fix this command inserted a `files` row per file and reported them as
@@ -447,7 +497,6 @@ async function syncFiles(engine: BrainEngine, dir?: string) {
   // was a phantom, even on a brain WITH storage configured.
   const { storage, storageConfig } = await requireStorageBackend('sync');
 
-  const files = collectFiles(dir);
   console.log(`Found ${files.length} files to sync`);
 
   let uploaded = 0;
@@ -634,8 +683,8 @@ async function verifyFiles(engine: BrainEngine) {
 // ─────────────────────────────────────────────────────────────────
 
 async function mirrorFiles(args: string[]) {
-  const dir = args.find(a => !a.startsWith('--'));
-  const dryRun = args.includes('--dry-run');
+  const dir = firstPositionalArg(args);
+  const dryRun = hasExplicitDryRunOrPreviewFlag(args);
   if (!dir || !existsSync(dir)) { console.error('Usage: gbrain files mirror <dir> [--dry-run]'); process.exit(1); }
 
   const { stringify } = await import('../core/yaml-lite.ts');
@@ -671,22 +720,27 @@ async function mirrorFiles(args: string[]) {
 }
 
 async function unmirrorFiles(args: string[]) {
-  const dir = args.find(a => !a.startsWith('--'));
+  const dryRun = hasExplicitDryRunOrPreviewFlag(args);
+  const dir = firstPositionalArg(args);
   if (!dir) { console.error('Usage: gbrain files unmirror <dir>'); process.exit(1); }
 
   const markerPath = join(dir, '.supabase');
   if (existsSync(markerPath)) {
+    if (dryRun) {
+      console.log(`Dry run: would remove mirror marker from ${dir}. Files remain in storage. (no side effects)`);
+      return;
+    }
     assertManagedFilesystemWrite(markerPath);
     unlinkSync(markerPath);
     console.log(`Removed mirror marker from ${dir}. Files remain in storage.`);
   } else {
-    console.log(`No mirror marker found in ${dir}. Nothing to do.`);
+    console.log(`No mirror marker found in ${dir}. Nothing to do.${dryRun ? ' (dry-run; no side effects)' : ''}`);
   }
 }
 
 async function redirectFiles(args: string[]) {
-  const dir = args.find(a => !a.startsWith('--'));
-  const dryRun = args.includes('--dry-run');
+  const dir = firstPositionalArg(args);
+  const dryRun = hasExplicitDryRunOrPreviewFlag(args);
   if (!dir || !existsSync(dir)) { console.error('Usage: gbrain files redirect <dir> [--dry-run]'); process.exit(1); }
 
   const markerPath = join(dir, '.supabase');
@@ -757,16 +811,10 @@ async function redirectFiles(args: string[]) {
 }
 
 async function restoreFiles(args: string[]) {
-  const dir = args.find(a => !a.startsWith('--'));
+  const dryRun = hasExplicitDryRunOrPreviewFlag(args);
+  const dir = firstPositionalArg(args);
   if (!dir || !existsSync(dir)) { console.error('Usage: gbrain files restore <dir>'); process.exit(1); }
 
-  const { createStorage } = await import('../core/storage.ts');
-  const { loadConfig } = await import('../core/config.ts');
-  const { parse: parseYaml } = await import('../core/yaml-lite.ts');
-  const config = loadConfig();
-  if (!config?.storage) { console.error('No storage backend configured.'); process.exit(1); }
-
-  const storage = await createStorage(config.storage as any);
   const redirectFiles: string[] = [];
 
   function findRedirects(d: string) {
@@ -785,6 +833,20 @@ async function restoreFiles(args: string[]) {
     }
   }
   findRedirects(dir);
+
+  if (dryRun) {
+    for (const r of redirectFiles) { console.log(`  Would restore: ${relative(dir, r)}`); }
+    console.log(`Dry run: ${redirectFiles.length} file(s) would be restored in ${dir}. (no side effects)`);
+    return;
+  }
+
+  const { createStorage } = await import('../core/storage.ts');
+  const { loadConfig } = await import('../core/config.ts');
+  const { parse: parseYaml } = await import('../core/yaml-lite.ts');
+  const config = loadConfig();
+  if (!config?.storage) { console.error('No storage backend configured.'); process.exit(1); }
+
+  const storage = await createStorage(config.storage as any);
 
   let restored = 0;
   let failed = 0;
@@ -808,11 +870,12 @@ async function restoreFiles(args: string[]) {
 }
 
 async function cleanFiles(args: string[]) {
-  const dir = args.find(a => !a.startsWith('--'));
+  const dryRun = hasExplicitDryRunOrPreviewFlag(args, '--dry-run');
+  const dir = firstPositionalArg(args);
   const confirmed = args.includes('--yes');
   if (!dir || !existsSync(dir)) { console.error('Usage: gbrain files clean <dir> [--yes]'); process.exit(1); }
 
-  if (!confirmed) {
+  if (!dryRun && !confirmed) {
     console.error('WARNING: This permanently removes redirect pointers.');
     console.error('After this, files are only accessible from cloud storage.');
     console.error('Git history still has the originals if you need them.');
@@ -833,10 +896,21 @@ async function cleanFiles(args: string[]) {
       }
       if (stat.isSymbolicLink()) continue;
       if (stat.isDirectory()) findAndClean(full);
-      else if (entry.endsWith('.redirect.yaml') || entry.endsWith('.redirect')) { assertManagedFilesystemWrite(full); unlinkSync(full); cleaned++; }
+      else if (entry.endsWith('.redirect.yaml') || entry.endsWith('.redirect')) {
+        if (!dryRun) {
+          assertManagedFilesystemWrite(full);
+          unlinkSync(full);
+        }
+        cleaned++;
+      }
     }
   }
   findAndClean(dir);
+
+  if (dryRun) {
+    console.log(`Dry run: ${cleaned} redirect breadcrumb(s) would be cleaned in ${dir}. (no side effects)`);
+    return;
+  }
 
   console.log(`Cleaned ${cleaned} redirect breadcrumbs. Cloud storage is now the only source.`);
 }
