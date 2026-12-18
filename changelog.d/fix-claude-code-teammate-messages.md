@@ -1,0 +1,4 @@
+**Messages from your Claude Code agent-team teammates are no longer imported as your own words.**
+
+### Fixed
+- In a Claude Code agent team, a teammate's message reaches the lead session as a user line: "Another Claude session sent a message:" and a `<teammate-message>` envelope, which Claude Code 2.1.303 to 2.1.306 record without marking who wrote it. gbrain already set aside messages relayed from another Claude session (#9768), but only in their `<cross-session-message>` form, so a teammate's report was taken as something you said: in the hook lanes and on imported pages of a session marked as yours. A `<teammate-message>` or `<agent-message>` delivery, with or without the lead-in, is now set aside the same way. Re-importing a session file rewrites its page, and a day the conversation archive already wrote with these messages is rewritten without them instead of being kept as it was (which also stopped that day's later messages from reaching the archive).
