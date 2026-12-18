@@ -599,16 +599,20 @@ test('#12197: held retried legacy-marked file keeps its hold and marker; unbatch
   // When round 2 starts, schedule notes/concurrent-b.md concurrently: round 1's settled paths must NOT suppress it.
   await requestGitHoldRetry(engine, s.id, inc, ['notes/held-legacy.md', 'notes/live-.md', 'notes/import-a.md']);
   let triggeredRound2 = false;
+  let retryBeforeRound2: string[] | undefined;
   let syncRes: Awaited<ReturnType<typeof s.sync>>;
   installFaultHook(async (point, detail) => {
     if (point === 'sync:round_start' && detail.sourceId === s.id && detail.round === 2 && !triggeredRound2) {
       triggeredRound2 = true;
+      retryBeforeRound2 = await readGitHoldRetryPaths(engine, s.id, inc);
       await requestGitHoldRetry(engine, s.id, inc, ['notes/concurrent-b.md']);
     }
   });
   try { syncRes = await s.sync(); } finally { installFaultHook(undefined); }
 
   expect(triggeredRound2).toBe(true);
+  // All pinned retries (held-legacy, notes/live-.md unbatched collision, import-a) were consumed before round 2 / before stamp
+  expect(retryBeforeRound2).toEqual([]);
   // held-legacy kept its hold and marker and never resurrected
   expect(await engine.getPage('notes/held-legacy', { sourceId: s.id })).toBeNull();
   const [heldLegacyMarker] = await engine.executeRaw('SELECT 1 FROM op_checkpoints WHERE op=$1 AND fingerprint=$2',
@@ -628,21 +632,40 @@ test('#12197: held retried legacy-marked file keeps its hold and marker; unbatch
   expect(await readGitHoldRetryPaths(engine, s.id, inc)).toEqual([]);
 }), 240_000);
 
-test('#12197: subdirectory source-root source detects sync-origin-deleted markers under both origin and legacy Git-root spellings', () => each(async engine => {
-  const s = await source(engine, { 'brain/notes/live.md': note('Live'), 'brain/notes/origin-del.md': note('Origin Del'), 'brain/notes/legacy-spell.md': note('Legacy Spell') }, { subdir: 'brain', mode: 'source-root' });
+test('#12197: subdirectory source-root source scopes deleted lookups by origin/slug and checks blob OID on purged markers', () => each(async engine => {
+  const s = await source(engine, {
+    'brain/notes/live.md': note('Live'),
+    'brain/notes/origin-del.md': note('Origin Del'),
+    'brain/notes/purged-edited.md': note('Purged Edited'),
+    'brain/brain/notes/nested.md': note('Nested'),
+  }, { subdir: 'brain', mode: 'source-root' });
   await s.sync();
+  await s.legacy({ 'brain/notes/nested.md': note('Outer Unindexed') });
   const inc = await incarnationOf(engine, s.id);
   const blobOid = (path: string) => git(s.repo, 'rev-parse', 'HEAD:' + path);
   await unmanaged(engine, async () => {
-    await engine.executeRaw("DELETE FROM pages WHERE source_id=$1 AND slug IN ('notes/origin-del','notes/legacy-spell')", [s.id]);
+    // Soft-delete brain/brain/notes/nested.md (origin='brain/notes/nested.md', slug='brain/notes/nested'):
+    // must NOT falsely match unrelated brain/notes/nested.md (root='notes/nested.md', legacy='brain/notes/nested.md', slug='notes/nested').
+    await engine.executeRaw("UPDATE pages SET deleted_at=now() WHERE source_id=$1 AND slug='brain/notes/nested'", [s.id]);
+    await engine.executeRaw("DELETE FROM pages WHERE source_id=$1 AND slug IN ('notes/origin-del','notes/purged-edited')", [s.id]);
     const writeMarker = (origin: string, value: Record<string, unknown>) => engine.executeRaw(
       'INSERT INTO op_checkpoints(op,fingerprint,completed_keys,updated_at) VALUES($1,$2,jsonb_build_array($3::text::jsonb),now()) ON CONFLICT(op,fingerprint) DO UPDATE SET completed_keys=EXCLUDED.completed_keys, updated_at=now()',
       [SYNC_ORIGIN_DELETED_OP, originMarkerFingerprint(s.id, inc, origin), JSON.stringify({ source_id: s.id, incarnation: inc, at: new Date().toISOString(), ...value })]);
     await writeMarker('notes/origin-del.md', { kind: 'legacy', blob_oids: [blobOid('brain/notes/origin-del.md')], deletion: 'req-sub-1' });
-    await writeMarker('brain/notes/legacy-spell.md', { kind: 'deleted', blob_oids: [blobOid('brain/notes/legacy-spell.md')], page_id: 202, slug: 'notes/legacy-spell' });
+    // Purged marker whose blob no longer matches the committed file: must stay schedulable so sync writes purged_differs hold
+    await writeMarker('notes/purged-edited.md', { kind: 'deleted', blob_oids: ['0000000000000000000000000000000000000000'], page_id: 202, slug: 'notes/purged-edited' });
+    // Marker on nested brain/notes/nested.md must NOT leak onto outer notes/nested.md
+    await writeMarker('brain/notes/nested.md', { kind: 'deleted', blob_oids: [blobOid('brain/notes/nested.md')], page_id: 203, slug: 'brain/notes/nested' });
   });
   const scan = await findUnindexedFiles(engine, s.id);
-  expect(scan).toMatchObject({ complete: true, unindexed: 2, deleted_page: 2, slug_taken: 0 });
-  expect((await retryUnindexed(engine, s.id))).toMatchObject({ scheduled: 0, items: [], unindexed: { unindexed: 2, deleted_page: 2 } });
+  const byPath = new Map(scan.files.map(file => [file.path, file]));
+  expect(byPath.get('notes/origin-del.md')?.deleted_page).toBe(true);
+  expect(byPath.get('brain/notes/nested.md')?.deleted_page).toBe(true);
+  expect(byPath.get('notes/nested.md')?.deleted_page).toBe(false);
+  expect(byPath.get('notes/purged-edited.md')?.deleted_page).toBe(false);
+  expect(scan).toMatchObject({ complete: true, unindexed: 4, deleted_page: 2, slug_taken: 0 });
+  const receipt = await retryUnindexed(engine, s.id);
+  expect(receipt.scheduled).toBe(2);
+  expect(receipt.items.map(i => i.key).sort()).toEqual(['notes/nested.md', 'notes/purged-edited.md']);
 }), 240_000);
 

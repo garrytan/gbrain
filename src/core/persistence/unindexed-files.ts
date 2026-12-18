@@ -207,11 +207,8 @@ const eligibilityKey = (scope: string, slugMode: string, exclude: string[]) => c
 type OriginDeletedValue = { kind?: unknown; blob_oids?: unknown; deletion?: unknown } | null | undefined;
 function isDeletedOriginMarker(value: OriginDeletedValue, blobOid: string): boolean {
   if (!value || typeof value !== 'object') return false;
-  if (value.kind === 'legacy') {
-    if (typeof value.deletion !== 'string' || !value.deletion.length) return false;
-    return Array.isArray(value.blob_oids) && value.blob_oids.includes(blobOid);
-  }
-  return true;
+  if (!Array.isArray(value.blob_oids) || !value.blob_oids.includes(blobOid)) return false;
+  return value.kind !== 'legacy' || (typeof value.deletion === 'string' && value.deletion.length > 0);
 }
 
 /** Files of one managed Git source with no live page, no hold and no scheduled re-screen; bounded by `opts`. */
@@ -270,14 +267,21 @@ export async function findUnindexedFiles(engine: BrainEngine, sourceId: string, 
       const taken = new Set(slugs.length ? (await engine.executeRaw<{ slug: string }>(
         'SELECT slug FROM pages WHERE source_id=$1 AND deleted_at IS NULL AND slug = ANY($2::text[])', [sourceId, slugs])).map(page => page.slug) : []);
       const deletedOrigins = [...new Set(fresh.flatMap(row => row.legacy ? [row.origin, row.legacy] : [row.origin]))];
-      const markerFps = [...new Set(deletedOrigins.flatMap(origin => { try { return [originMarkerFingerprint(sourceId, incarnation, origin)]; } catch { return []; } }))];
-      const deletedRows = fresh.length ? await engine.executeRaw<{ source_path: string | null; fingerprint: string | null; marker: OriginDeletedValue }>(
-        `SELECT source_path, NULL::text AS fingerprint, NULL::jsonb AS marker FROM pages WHERE source_id=$1 AND deleted_at IS NOT NULL AND source_path = ANY($2::text[])
+      const markerFps = [...new Set(fresh.flatMap(row => { try { return [originMarkerFingerprint(sourceId, incarnation, row.origin)]; } catch { return []; } }))];
+      const deletedRows = fresh.length ? await engine.executeRaw<{ source_path: string | null; slug: string | null; fingerprint: string | null; marker: OriginDeletedValue }>(
+        `SELECT source_path, slug, NULL::text AS fingerprint, NULL::jsonb AS marker FROM pages WHERE source_id=$1 AND deleted_at IS NOT NULL AND source_path = ANY($2::text[])
          UNION ALL
-         SELECT NULL::text AS source_path, fingerprint, completed_keys->0 AS marker FROM op_checkpoints WHERE op=$3 AND fingerprint = ANY($4::text[])`,
+         SELECT NULL::text AS source_path, NULL::text AS slug, fingerprint, completed_keys->0 AS marker FROM op_checkpoints WHERE op=$3 AND fingerprint = ANY($4::text[])`,
         [sourceId, deletedOrigins, SYNC_ORIGIN_DELETED_OP, markerFps]) : [];
-      const deleted = new Set(deletedRows.flatMap(row => row.source_path !== null ? [row.source_path] : []));
-      const deletedMarkers = new Map(deletedRows.flatMap(row => row.fingerprint !== null ? [[row.fingerprint, row.marker] as const] : []));
+      const deleted = new Map<string, Set<string>>();
+      const deletedMarkers = new Map<string, OriginDeletedValue>();
+      for (const row of deletedRows) {
+        if (row.source_path !== null) {
+          const set = deleted.get(row.source_path) ?? new Set<string>();
+          if (row.slug !== null) set.add(row.slug);
+          deleted.set(row.source_path, set);
+        } else if (row.fingerprint !== null) deletedMarkers.set(row.fingerprint, row.marker);
+      }
       // #7149: a committed symlink's blob is its target path, not page content; it is named as one instead of screened.
       const codes = new Map<string, string>(fresh.filter(row => row.mode === SYMLINK_MODE).map(row => [row.root, 'symlink']));
       const toScreen = fresh.filter(row => row.mode !== SYMLINK_MODE).slice(0, Math.max(0, screenLimit - screened));
@@ -288,10 +292,9 @@ export async function findUnindexedFiles(engine: BrainEngine, sourceId: string, 
         codes.set(row.root, result.status === 'refused' ? result.refusal.code : 'clean');
       }, pastDeadline);
       for (const row of fresh) {
-        const markerDeleted = (row.legacy ? [row.origin, row.legacy] : [row.origin]).some(origin => {
-          try { return isDeletedOriginMarker(deletedMarkers.get(originMarkerFingerprint(sourceId, incarnation, origin)), row.oid); } catch { return false; }
-        });
-        const code = codes.get(row.root) ?? 'unscreened', deletedPage = deleted.has(row.origin) || (row.legacy !== null && deleted.has(row.legacy)) || markerDeleted;
+        let markerDeleted = false;
+        try { markerDeleted = isDeletedOriginMarker(deletedMarkers.get(originMarkerFingerprint(sourceId, incarnation, row.origin)), row.oid); } catch { markerDeleted = false; }
+        const code = codes.get(row.root) ?? 'unscreened', deletedPage = deleted.has(row.origin) || (row.legacy !== null && (deleted.get(row.legacy)?.has(resolveSlugForPath(row.root)) ?? false)) || markerDeleted;
         const slugTaken = !deletedPage && taken.has(resolveSlugForPath(row.origin)), blocked = deletedPage || slugTaken;
         scan.unindexed++;
         if (slugTaken) scan.slug_taken++;
