@@ -6988,6 +6988,10 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
         "type": "string",
         "description": "Filter by registered subject token (strict scope matching)."
       },
+      "voice_ref": {
+        "type": "string",
+        "description": "Filter by exact canonical opaque voice reference (voice:v1:<64-hex>; zero raw audio or transcript transfer)."
+      },
       "term": {
         "type": "string",
         "description": "Tokenized conjunctive filter across indexed fields, args, and result slots (case-insensitive, supports multi-word queries)."
