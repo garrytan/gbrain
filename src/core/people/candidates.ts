@@ -198,10 +198,12 @@ export async function duplicateCheck(engine: BrainEngine, c: Pick<PeopleCandidat
   if (c.kind === 'relationship') return { status: 'new', pages: [] };
   try {
     const base = c.key.split('/').pop()!;
+    // Every arm has an index (basename, the lower(title) hash, (source_id, slug)); the alias arm is a slug list read once,
+    // so the OR plans as a BitmapOr instead of a walk of every page of the source.
     const rows = await engine.executeRaw<{ slug: string }>(`SELECT DISTINCT p.slug FROM pages p
        WHERE p.source_id = $1 AND p.deleted_at IS NULL AND strpos(p.slug, '/') > 0
          AND (regexp_replace(p.slug, '^.*/', '') = $2 OR lower(p.title) = lower($3)
-           OR EXISTS (SELECT 1 FROM page_aliases a WHERE a.source_id = p.source_id AND a.slug = p.slug AND a.alias_norm = $5))
+           OR p.slug = ANY(ARRAY(SELECT a.slug FROM page_aliases a WHERE a.source_id = $1 AND a.alias_norm = $5)))
        ORDER BY p.slug LIMIT $4`, [c.source_id, base, c.name, CROWDED_LIMIT + 1, normalizeAlias(c.name)]);
     const pages = new Set(rows.map(r => r.slug));
     if (pages.size > CROWDED_LIMIT) return { status: 'crowded', pages: [...pages].slice(0, CROWDED_LIMIT) };
