@@ -3390,6 +3390,17 @@ for (const backend of testBackends()) {
             identity: ['member:alice-example'],
             satisfied: [],
           })).toBeNull();
+
+          // Pass 30 regression: readCandidateFacts excludes cli:extract-conversation-facts rows with source_markdown_slug IS NULL
+          const { readCandidateFacts } = await import('../src/core/people/candidates.ts');
+          const p30NullConv = await engine.insertFact({
+            entity_slug: null,
+            fact: 'P30_NULL_SLUG_CONV_CANDIDATE',
+            source: 'cli:extract-conversation-facts',
+            visibility: 'world',
+          }, { source_id: 'default' });
+          await engine.executeRaw(`UPDATE facts SET source_markdown_slug = NULL WHERE id = $1`, [Number(p30NullConv.id)]);
+          expect(await readCandidateFacts(engine, 'default', [Number(p30NullConv.id)])).toEqual([]);
         });
       } finally {
         await close();
