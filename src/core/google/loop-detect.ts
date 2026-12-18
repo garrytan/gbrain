@@ -379,13 +379,19 @@ export async function applyThreadLoopVerdict(
     const newestVisibleMs = visibleMessages.reduce((max, m) => Math.max(max, m.internalDateMs), 0);
     if (newestVisibleMs > 0) {
       const newestVisibleIso = new Date(newestVisibleMs).toISOString();
-      const rendered = renderThreadPage(thread);
-      const visibleBodies = [
-        ...visibleMessages.flatMap((m) => [m.subject, m.bodyText]),
-        ...(rendered ? [rendered.markdown] : []),
-      ];
+      let cachedBodies: string[] | undefined;
+      const getVisibleBodies = (): string[] => {
+        if (!cachedBodies) {
+          const rendered = renderThreadPage(thread);
+          cachedBodies = [
+            ...visibleMessages.flatMap((m) => [m.subject, m.bodyText]),
+            ...(rendered ? [rendered.markdown] : []),
+          ];
+        }
+        return cachedBodies;
+      };
       if (!hasTruncated) {
-        const { dropped } = await reconcileStaleLlmThreadLoops(engine, sourceId, thread.threadId, newestVisibleIso, visibleBodies);
+        const { dropped } = await reconcileStaleLlmThreadLoops(engine, sourceId, thread.threadId, newestVisibleIso, getVisibleBodies);
         if (dropped > 0) suppressions.excludedLlmThreads?.add(thread.threadId);
       }
       const labelOk = !isExcludedByLabels(exclusion, visibleLabels) && exclusion.unresolved.length === 0;
@@ -400,7 +406,7 @@ export async function applyThreadLoopVerdict(
           sourceId,
           thread.threadId,
           newestVisibleIso,
-          visibleBodies,
+          getVisibleBodies,
           suppressions.senders,
           pageSlug,
         );

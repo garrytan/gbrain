@@ -126,7 +126,7 @@ export interface GoogleSyncDeps {
   /** #9389: rewrite each fetched Gmail body through gmail-redact.ts before anything reads it (`google.gmail.redact_credentials`). */
   redactCredentials?: boolean;
   /** #9011: Gmail threads whose page publication is still pending; loops/grace holds derive only after their write commits. */
-  pendingLoopDerivations?: Array<{ writeId: string; thread: GmailThreadData; slug: string; tier: IngestTier; newestMs: number; summary: GoogleSyncSummary; movedPages?: Array<{ slug: string; source_path: string | null }> }>;
+  pendingLoopDerivations?: Array<{ writeId: string; thread: GmailThreadData; slug: string; tier: IngestTier; newestMs: number; summary: GoogleSyncSummary }>;
 }
 
 export type ActivePack = ParseOpts['activePack'];

@@ -319,7 +319,7 @@ export async function reconcileStaleLlmThreadLoops(
   sourceId: string,
   threadId: string,
   newestVisibleIso: string,
-  visibleBodies: string[],
+  visibleBodies: string[] | (() => string[]),
 ): Promise<{ dropped: number; clamped: number }> {
   const rows = await runThreadLoopSql<{ id: number; quote: string | null; needs_clamp: boolean }>(
     engine,
@@ -330,7 +330,8 @@ export async function reconcileStaleLlmThreadLoops(
     [sourceId, threadId, newestVisibleIso],
   );
   if (rows.length === 0) return { dropped: 0, clamped: 0 };
-  const haystack = normalizeQuoteForMatch(visibleBodies.join('\n'));
+  const bodies = typeof visibleBodies === 'function' ? visibleBodies() : visibleBodies;
+  const haystack = normalizeQuoteForMatch(bodies.join('\n'));
   const toDrop: number[] = [];
   const toClamp: number[] = [];
   for (const r of rows) {
@@ -403,7 +404,7 @@ export async function reopenExcludedLlmThreadLoops(
   sourceId: string,
   threadId: string,
   newestVisibleIso: string,
-  visibleBodies: string[],
+  visibleBodies: string[] | (() => string[]),
   suppressedSenders?: Set<string>,
   pageSlug?: string | null,
 ): Promise<{ reopened: number; remaining: number }> {
@@ -416,7 +417,8 @@ export async function reopenExcludedLlmThreadLoops(
     [sourceId, threadId],
   );
   if (rows.length === 0) return { reopened: 0, remaining: 0 };
-  const haystack = normalizeQuoteForMatch(visibleBodies.join('\n'));
+  const bodies = typeof visibleBodies === 'function' ? visibleBodies() : visibleBodies;
+  const haystack = normalizeQuoteForMatch(bodies.join('\n'));
   const toReopen: number[] = [];
   for (const r of rows) {
     if (r.counterparty_email && suppressedSenders?.has(r.counterparty_email.toLowerCase())) continue;

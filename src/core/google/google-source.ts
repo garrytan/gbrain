@@ -210,10 +210,6 @@ async function flushPendingLoopDerivations(deps: GoogleSyncDeps, state: GoogleSo
       if (outcome === 'purged') { delete state.loop_grace_holds?.[tid]; touched.push(tid); continue; }
       if (outcome === 'failed') continue;
       if (!(await isPageLive(item.slug))) { delete state.loop_grace_holds?.[tid]; touched.push(tid); continue; }
-      if (item.movedPages?.length) {
-        await repointThreadLoopPageSlugs(deps.engine, deps.sourceId, item.movedPages.map((p) => p.slug), item.slug);
-        item.summary.deleted += await deleteEmailPages(deps, item.movedPages);
-      }
       const extractBefore = deps.extractCandidates.length;
       await deriveThreadLoops(deps, item.thread, item.slug, item.tier, item.newestMs, item.summary);
       if (!(await isPageLive(item.slug))) {
@@ -398,7 +394,6 @@ async function processThread(
   }
   const priorPages = existingPages ?? await querySourceEmailPages(deps, thread.threadId);
   const movedPages = priorPages.filter((p) => p.slug !== slug);
-  let pendingMovedPages: Array<{ slug: string; source_path: string | null }> | undefined;
   if (importOut.pendingWriteId) seen.pendingWriteId = importOut.pendingWriteId;
   if (movedPages.length > 0) {
     if (importOut.pendingWriteId && deps.managed) {
@@ -410,7 +405,9 @@ async function processThread(
         seen.deletedSlugs = new Set(movedPages.map((p) => p.slug));
       } else {
         seen.movedPending = true;
-        if (outcome === 'pending') pendingMovedPages = movedPages;
+        if (outcome === 'pending' && deps.loopState) {
+          (deps.loopState.loop_grace_holds ??= {})[thread.threadId] = { due_ms: Date.now(), slug, rev: null, spec: null };
+        }
       }
     } else {
       await repointThreadLoopPageSlugs(deps.engine, deps.sourceId, movedPages.map((p) => p.slug), slug);
@@ -426,15 +423,7 @@ async function processThread(
     // #9011: mark processed so same-run grace settlement never acts on a stale revision or re-fetches,
     // while deferring open-loop, grace-hold, and extraction derivation until publication commits.
     deps.processedThreads.add(thread.threadId);
-    deps.pendingLoopDerivations?.push({
-      writeId: importOut.pendingWriteId,
-      thread,
-      slug,
-      tier,
-      newestMs,
-      summary,
-      ...(pendingMovedPages ? { movedPages: pendingMovedPages } : {}),
-    });
+    deps.pendingLoopDerivations?.push({ writeId: importOut.pendingWriteId, thread, slug, tier, newestMs, summary });
     return thread;
   }
   await deriveThreadLoops(deps, thread, slug, tier, newestMs, summary);
