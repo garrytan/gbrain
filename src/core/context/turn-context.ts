@@ -1010,7 +1010,7 @@ async function assembleDelta(
         const pageUpdatedIso = (p: (typeof pages)[number]) =>
           p.updated_at_iso ?? (p.updated_at instanceof Date ? p.updated_at.toISOString() : String(p.updated_at));
         let window = pages.slice(0, DELTA_PAGE_FETCH_LIMIT);
-        const overflow = pages.length > DELTA_PAGE_FETCH_LIMIT;
+        let overflow = pages.length > DELTA_PAGE_FETCH_LIMIT;
         // #12126: on a multi-source federated delta, never split an identical
         // (updated_at, slug) tie across the page boundary, or advancing the
         // v1 (updated_at, slug) cursor would skip the undelivered peer row.
@@ -1019,7 +1019,21 @@ async function assembleDelta(
           const boundTs = toMicroIso(pageUpdatedIso(bound));
           let cut = window.length;
           while (cut > 0 && window[cut - 1]!.slug === bound.slug && toMicroIso(pageUpdatedIso(window[cut - 1]!)) === boundTs) cut--;
-          if (cut > 0) window = window.slice(0, cut);
+          if (cut > 0) {
+            window = window.slice(0, cut);
+          } else {
+            const expanded = await engine.listPages({
+              ...(opts.sinceSlug !== undefined
+                ? { updatedAfterKeyset: { updatedAt: since, slug: opts.sinceSlug } }
+                : { updated_after: since }),
+              sourceIds: sources,
+              excludePrivate: remote,
+              limit: sources.length + 1,
+              sort: 'updated_asc',
+            });
+            window = expanded.filter(p => p.slug === bound.slug && toMicroIso(pageUpdatedIso(p)) === boundTs);
+            overflow = expanded.length > window.length;
+          }
         }
         const pageSource = (p: (typeof pages)[number]) => p.source_id ?? opts.sourceId;
         // Labels are best-effort on an unfloored read; with a floor, an unreadable tier fails the arm closed.

@@ -50,6 +50,7 @@ import {
   entitySplitLocalFederated,
   fetchCursorPageFederated,
   listRowsLocalFederated,
+  recallCursorKey,
   resolveRecallSourceScope,
   type RecallLocalHelpers,
 } from './recall-local-federated.ts';
@@ -753,13 +754,14 @@ async function runRecallOnce(
   // Facts inserted during render/write get included by the next run.
   const tStart = new Date();
 
+  const enforced = process.env.GBRAIN_ENFORCED_MEMBER !== undefined; // GST-2476 G2: the remote arm, answered in process as the member
+  const cursorKey = recallCursorKey(sourceId, thinClient || enforced ? [sourceId] : sourceIds);
   const cursor: RecallCursor | null = flags.sinceLastRun
-    ? (cursorOverride !== undefined ? cursorOverride : readRecallCursor(sourceId, cursorVariant)) ?? wallClockCursor(defaultCursorStart())
+    ? (cursorOverride !== undefined ? cursorOverride : readRecallCursor(cursorKey, cursorVariant)) ?? wallClockCursor(defaultCursorStart())
     : null;
   const resolvedSince: Date | null = cursor ? cursor.since : flags.since;
   // #6945: only the local cursor read can page (oldest first, by keyset);
   // thin-client and --supersessions keep the newest-N window.
-  const enforced = process.env.GBRAIN_ENFORCED_MEMBER !== undefined; // GST-2476 G2: the remote arm, answered in process as the member
   const pageable = cursor !== null && !thinClient && !enforced && !flags.supersessions;
 
   let rows: FactRow[];
@@ -863,7 +865,7 @@ async function runRecallOnce(
   }
 
   await markRecallMiss(flags, rows.length);
-  return cursor ? advanceCursor(sourceId, cursorVariant, rows, flags.limit, pageable, thinClient, tStart) : wallClockCursor(tStart);
+  return cursor ? advanceCursor(cursorKey, cursorVariant, rows, flags.limit, pageable, thinClient, tStart) : wallClockCursor(tStart);
 }
 
 /**
@@ -1003,8 +1005,9 @@ async function runWatchLoop(
   }
 
   try {
+    const watchCursorKey = recallCursorKey(sourceId, thinClient || process.env.GBRAIN_ENFORCED_MEMBER !== undefined ? [sourceId] : sourceIds);
     let activeConnKey = activeRemoteConnectionKey();
-    let priorTickStart: RecallCursor = readRecallCursor(sourceId, 'watch') ?? wallClockCursor(defaultCursorStart());
+    let priorTickStart: RecallCursor = readRecallCursor(watchCursorKey, 'watch') ?? wallClockCursor(defaultCursorStart());
 
     const effectiveFlags: ParsedFlags = { ...flags, sinceLastRun: true };
 
@@ -1012,7 +1015,7 @@ async function runWatchLoop(
       const nextConnKey = activeRemoteConnectionKey();
       if (nextConnKey !== activeConnKey) {
         activeConnKey = nextConnKey;
-        priorTickStart = readRecallCursor(sourceId, 'watch') ?? wallClockCursor(defaultCursorStart());
+        priorTickStart = readRecallCursor(watchCursorKey, 'watch') ?? wallClockCursor(defaultCursorStart());
         process.stderr.write('[recall watch] active remote connection changed; resetting watch cursor to current connection\n');
       }
       if (isTty) {

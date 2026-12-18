@@ -18,6 +18,9 @@
  *   - Explicit --source / source_id / source_ids / GBRAIN_SOURCE pins narrow to that source.
  *   - Remote callers (granted or no-grant) keep their existing scope posture unchanged.
  */
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { MAX_SEARCH_LIMIT, type BrainEngine } from '../src/core/engine.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
@@ -29,6 +32,7 @@ import {
   countUnconsolidatedFederated,
   fetchCursorPageFederated,
   mergeNewestFacts,
+  recallCursorKey,
   resolveRecallSourceScope,
 } from '../src/commands/recall-local-federated.ts';
 import { replaceWantedLinks } from '../src/core/wanted-links-store.ts';
@@ -819,6 +823,99 @@ for (const backend of testBackends()) {
         expect(seenFacts.has('Ada prefers dark roast pour-over coffee')).toBe(true);
         expect(seenFacts.has('Ada runs autumn marathons in Boston')).toBe(true);
       });
+
+      test('pinned recall --source default --since-last-run never advances the federated feed checkpoint', async () => {
+        expect(recallCursorKey('default', ['default'])).toBe('default');
+        expect(recallCursorKey('default', ['default', 'fa'])).not.toBe('default');
+        expect(recallCursorKey('default', ['fa', 'default'])).toBe(recallCursorKey('default', ['default', 'fa']));
+
+        const home = mkdtempSync(join(tmpdir(), 'gbrain-recall-cursor-12126-'));
+        try {
+          const faFact = await engine.insertFact({
+            fact: 'Unseen federated fact created before pinned default run',
+            kind: 'fact',
+            entity_slug: 'people/ada-probe',
+            visibility: 'world',
+            notability: 'high',
+            source: 'test',
+            source_session: 'sess-cursor-isolation-12126',
+          }, { source_id: 'fa' });
+          const recentIso = new Date(Date.now() - 5_000).toISOString();
+          await engine.executeRaw('UPDATE facts SET created_at = $1 WHERE id = $2', [recentIso, faFact.id]);
+
+          await withEnv({ GBRAIN_HOME: home, GBRAIN_SOURCE: undefined }, async () => {
+            // Pinned default run writes default.json at tStart (~now)
+            await captureStdout(() => runRecall(engine, ['--source', 'default', '--since-last-run', '--session', 'sess-cursor-isolation-12126', '--json']));
+
+            // Unqualified federated run reads its own namespaced cursor and must see the fa fact
+            const fedRaw = await captureStdout(() => runRecall(engine, ['--since-last-run', '--session', 'sess-cursor-isolation-12126', '--json']));
+            const fed = JSON.parse(fedRaw) as { facts: Array<{ fact: string; source_id: string }> };
+            expect(fed.facts.some(f => f.source_id === 'fa' && f.fact.includes('Unseen federated fact created before pinned default run'))).toBe(true);
+          });
+        } finally {
+          rmSync(home, { recursive: true, force: true });
+        }
+      });
+
+      test('federated delta delivers full >50-source same-(updated_at, slug) tie group without dropping peers', async () => {
+        if (backend !== 'pglite') return;
+        const tieEngine = new PGLiteEngine();
+        await tieEngine.connect({});
+        await tieEngine.initSchema();
+        try {
+          const allSources = ['default'];
+          for (let i = 1; i <= 51; i++) {
+            const id = `fed-${String(i).padStart(2, '0')}`;
+            allSources.push(id);
+            await tieEngine.executeRaw(
+              `INSERT INTO sources (id, name, local_path, config) VALUES ($1, $1, $2, '{"federated": true}'::jsonb)`,
+              [id, `/tmp/${id}`],
+            );
+          }
+          for (const src of allSources) {
+            await tieEngine.putPage('people/mega-tie', {
+              type: 'person',
+              title: `Mega Tie ${src}`,
+              compiled_truth: `Body for ${src}.`,
+              frontmatter: {},
+            }, { sourceId: src });
+          }
+          await tieEngine.putPage('people/after-mega-tie', {
+            type: 'person',
+            title: 'After Mega Tie',
+            compiled_truth: 'Later page.',
+            frontmatter: {},
+          }, { sourceId: 'fed-51' });
+          await tieEngine.executeRaw("UPDATE pages SET updated_at = '2026-12-10T00:00:00.123456Z' WHERE slug = 'people/mega-tie'");
+          await tieEngine.executeRaw("UPDATE pages SET updated_at = '2026-12-10T00:00:01.000000Z' WHERE slug = 'people/after-mega-tie'");
+
+          const tieCtx: OperationContext = {
+            engine: tieEngine,
+            config: {} as never,
+            logger: noopLogger,
+            dryRun: false,
+            remote: false,
+            sourceId: 'default',
+            localFederatedSourceIds: allSources,
+          };
+          const p1 = await delta.handler(tieCtx, { since: '2026-12-09T00:00:00Z' }) as {
+            pages: Array<{ slug: string; title: string }>;
+            has_more: boolean;
+            next_cursor: { cursor: string };
+          };
+          expect(p1.pages.filter(p => p.slug === 'people/mega-tie').length).toBe(52);
+          expect(p1.has_more).toBe(true);
+
+          const p2 = await delta.handler(tieCtx, { cursor: p1.next_cursor.cursor }) as {
+            pages: Array<{ slug: string; title: string }>;
+            has_more: boolean;
+          };
+          expect(p2.pages.map(p => p.slug)).toEqual(['people/after-mega-tie']);
+          expect(p2.has_more).toBe(false);
+        } finally {
+          await tieEngine.disconnect();
+        }
+      }, 60_000);
     });
   });
 }

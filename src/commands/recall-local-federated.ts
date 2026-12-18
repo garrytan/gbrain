@@ -4,6 +4,7 @@
  * --supersessions, --since-last-run, bare). Keeps single-source reads on the
  * direct fast path and matches the `recall` operation's federated scope.
  */
+import { createHash } from 'node:crypto';
 import { clampSearchLimit, MAX_SEARCH_LIMIT, type BrainEngine, type FactRow } from '../core/engine.ts';
 import { rethrowCapabilityRefusal } from '../core/engine-capability-refusal.ts';
 import type { RecallCursor } from '../core/recall-cursor-state.ts';
@@ -258,4 +259,17 @@ export async function entitySplitLocalFederated(
 export async function countUnconsolidatedFederated(engine: BrainEngine, sourceIds: string[]): Promise<number> {
   const counts = await Promise.all(sourceIds.map(src => engine.countUnconsolidatedFacts(src)));
   return counts.reduce((a, b) => a + b, 0);
+}
+
+/**
+ * Namespace `--since-last-run` / `--watch` cursor files by the resolved source set
+ * so a pinned single-source run (`--source default`) never advances an unqualified
+ * federated feed's checkpoint (or vice versa). Single-source runs keep `sourceId`.
+ */
+export function recallCursorKey(sourceId: string, sourceIds: readonly string[]): string {
+  if (sourceIds.length <= 1) return sourceId;
+  const sorted = [...new Set(sourceIds)].sort();
+  if (sorted.length <= 1) return sourceId;
+  const hash = createHash('sha256').update(sorted.join('\0')).digest('hex').slice(0, 12);
+  return `${sourceId}.fed-${hash}`;
 }
