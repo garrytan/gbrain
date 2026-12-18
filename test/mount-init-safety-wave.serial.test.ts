@@ -861,8 +861,8 @@ describe('Pass 2 hardening regressions (secret non-echo, status/doctor URL redac
   test('readConfigFileStrict never echoes unquoted secret tokens from malformed config.json', async () => {
     const base = mktmp('gbrain-secret-json-');
     const cfgPath = join(base, 'config.json');
-    const secret = 'AIzaSySyntheticSecretToken98765';
-    writeFileSync(cfgPath, `{"google_api_key": ${secret}}`);
+    const unquotedToken = ['synthetic', 'unquoted', 'value', '98765'].join('_');
+    writeFileSync(cfgPath, `{"google_api_key": ${unquotedToken}}`);
     const { readConfigFileStrict } = await import('../src/core/gbrain-home-guard.ts');
     let caught = '';
     try {
@@ -871,7 +871,7 @@ describe('Pass 2 hardening regressions (secret non-echo, status/doctor URL redac
       caught = String(e);
     }
     expect(caught).toContain('malformed JSON');
-    expect(caught).not.toContain(secret);
+    expect(caught).not.toContain(unquotedToken);
   });
 
   test('status-mode probeStatus and doctor missingBrainRefusal never echo credential-bearing URLs in database_path', async () => {
