@@ -144,6 +144,22 @@ function entitySlugBase(name: string): string {
 }
 
 /**
+ * The segment `put_page` stores when a name is written out as a slug: `entitySlugBase` without folding accents, which
+ * validateSlug keeps (it only lowercases and composes). `Renée Exemple` is `renée-exemple` here, `renee-exemple` there.
+ */
+function storedEntitySlugBase(name: string): string {
+  return name
+    .replace(/['‘’]/g, '')
+    .normalize('NFC')
+    .replace(SLUG_VARIATION_SELECTORS_RE, '')
+    .toLowerCase()
+    .normalize('NFC')
+    .replace(SLUGIFY_ENTITY_KEEP_RE, '-')
+    .replace(/-+/g, '-')
+    .replace(/^-+|-+$/g, '');
+}
+
+/**
  * The portable file name for a slug base: a reserved name gets the entity type
  * as a suffix, and a name over the budget (or any name when `tagged`) ends in
  * the first 8 hex digits of the base's SHA-256, cut to fit before the tag.
@@ -272,6 +288,15 @@ async function planEntity(
       // The legacy slug is lossy (José -> people/jos), so only reuse a page that names this entity.
       const same = (t: string) => t.normalize('NFC').trim().toLowerCase();
       if (legacyPage && same(legacyPage.title ?? '') === same(request.entityName)) { slug = legacySlug; existingPage = legacyPage; legacyFound = true; }
+    }
+    // A page written with put_page for this name keeps its accents (`people/renée-exemple`) where the name's slug folds
+    // them (`people/renee-exemple`); when it names this entity it is the same entity.
+    const stored = `${prefix}/${storedEntitySlugBase(request.entityName)}`;
+    if (!legacyFound && stored !== candidateSlug) {
+      const storedSlug = await engine.resolveSlugWithAlias(stored, sourceId);
+      const storedPage = await engine.getPage(storedSlug, scope);
+      if (await hidden(storedSlug, storedPage)) return notFound();
+      if (storedPage && namesEntity(storedPage.title)) { slug = storedSlug; existingPage = storedPage; legacyFound = true; }
     }
     // An over-budget name an older gbrain minted at its cut slug with no hash tag; that slug is shared by every name with the same prefix.
     const untagged = `${prefix}/${portableSegment(base, true, request.entityType)}`;
