@@ -25,8 +25,7 @@ use gbrain_next_index::{
 use gbrain_next_storage::{
     ALIASES, CHUNKS, ChunkWriteInput, CommitReceipt, DEFAULT_MAX_IDEMPOTENCY_KEYS,
     DIRTY_MARKER_FILE_NAME, DurabilityMode, FactBlockKind, FactPurgeInput, FactWithdrawalInput,
-    IndexLogOpKind, IntegritySummary, LINKS, LinkRow, LinkWriteInput, MAX_DECODE_BLOB_BYTES,
-    MAX_DECODE_STRING_BYTES, OpenMode,
+    IndexLogOpKind, IntegritySummary, LINKS, LinkRow, LinkWriteInput, OpenMode,
     PAGE_BODIES, PAGE_ID_TO_SLOT, PAGE_META, POISON_MARKER_FILE_NAME, POLICY_SETS, PageMetaRow,
     PageWriteInput, PolicyKey, STORE_FILE_NAME, Storage, StorageError, StorageHealth,
     StoreUnreadableReason, WRITER_LIVE_LOCK_FILE_NAME, WriteBatch, WriteOp, decode_full_body,
@@ -120,6 +119,7 @@ struct PutCtx<'a> {
     fact_gate: bool,
     preserve_existing_policy: bool,
     skip_existing_active_fact_block: bool,
+    remember_claim: Option<&'a str>,
 }
 
 struct PutVerify<'a> {
@@ -1504,7 +1504,7 @@ impl BrainInner {
                 }
             }
         }
-        if !req_struck_keys.is_empty() {
+        if !ctx.skip_existing_active_fact_block && !req_struck_keys.is_empty() {
             for frow in &parsed_facts {
                 if frow.active {
                     let claim_v2 = fact_fingerprint_v2_hex(&frow.claim);
@@ -1579,7 +1579,15 @@ impl BrainInner {
         } else {
             HashSet::new()
         };
-        // B-privacy: fail closed pre-write (side_effects: none) on active ## Facts rows matching FACT_PURGES or FACT_WITHDRAWALS across ALL visibilities.
+        // B-privacy: fail closed pre-write (side_effects: none) on remember_claim and active ## Facts rows matching FACT_PURGES or FACT_WITHDRAWALS across ALL visibilities.
+        if let Some(claim) = ctx.remember_claim
+            && let Some(hit) = st.check_fact_blocked(&req.source, &req.slug, claim)?
+        {
+            return Err(match hit.kind {
+                FactBlockKind::Purged => Error::fact_purged(None, &hit.fingerprint_prefix),
+                FactBlockKind::Withdrawn => Error::fact_withdrawn(None, &hit.fingerprint_prefix),
+            });
+        }
         for frow in &parsed_facts {
             if frow.active {
                 let claim_v2 = fact_fingerprint_v2_hex(&frow.claim);
@@ -2009,6 +2017,7 @@ impl<T: TrustBoundary> ScopedBrain<T> {
                 fact_gate: opts.fact_gate,
                 preserve_existing_policy: opts.preserve_existing_policy,
                 skip_existing_active_fact_block: opts.skip_existing_active_fact_block,
+                remember_claim: None,
             };
             let mut req = doc_to_put(
                 doc.meta,
@@ -2108,6 +2117,7 @@ impl<T: TrustBoundary> ScopedBrain<T> {
                 fact_gate: false,
                 preserve_existing_policy: false,
                 skip_existing_active_fact_block: false,
+                remember_claim: None,
             };
             self.inner.put_locked(&ctx, req, idem, Vec::new())?
         };
@@ -2726,32 +2736,11 @@ impl<T: TrustBoundary> ScopedBrain<T> {
                     _ => {}
                 }
             }
-            // Pure input size caps BEFORE hidden-slug lookup so oversized remote remember has zero slug-existence oracle.
-            let est_row_bytes = fact
-                .len()
-                .saturating_add(prov.len())
-                .saturating_add(origin.len())
-                .saturating_add(256);
-            if est_row_bytes > MAX_DECODE_BLOB_BYTES
-                || prov.len() > MAX_DECODE_STRING_BYTES
-                || origin.len() > MAX_DECODE_STRING_BYTES
+            // When cur.is_some() (caller already sees the page), check FACT_PURGES/FACT_WITHDRAWALS before any noop shortcut.
+            // When cur.is_none(), delegate pure WriteBatch::validate_pure() -> hidden-slug check -> check_fact_blocked to put_locked (zero oracle!).
+            if cur.is_some()
+                && let Some(hit) = st.check_fact_blocked(src, slug, &fact)?
             {
-                return Err(StorageError::BatchLimitExceeded {
-                    message: format!("remember payload exceeds cap ({est_row_bytes}B)"),
-                }
-                .into());
-            }
-            // Security: reject unauthorized remote remember on hidden private slugs BEFORE check_fact_blocked.
-            if self.trust.is_remote()
-                && cur.is_none()
-                && st
-                    .get_page_meta_by_slug(src, slug, &local_scope(true))
-                    .is_ok()
-            {
-                return Err(Error::permission_denied("access denied"));
-            }
-            // Persistent visibility-free FACT_PURGES + FACT_WITHDRAWALS check (respecting GST-2346).
-            if let Some(hit) = st.check_fact_blocked(src, slug, &fact)? {
                 return Err(match hit.kind {
                     FactBlockKind::Purged => Error::fact_purged(None, &hit.fingerprint_prefix),
                     FactBlockKind::Withdrawn => {
@@ -2807,6 +2796,7 @@ impl<T: TrustBoundary> ScopedBrain<T> {
                 sanitize_fact_cell(prov),
                 sanitize_fact_cell(origin)
             );
+            let cur_was_none = cur.is_none();
             let mut put = if cur_live && let Some(d) = cur {
                 let pol = self.inner.ro(|rx| BrainInner::policy_in_rx(rx, &d.meta))?;
                 let ls = st
@@ -2855,6 +2845,7 @@ impl<T: TrustBoundary> ScopedBrain<T> {
                 fact_gate: true,
                 preserve_existing_policy: cur_live,
                 skip_existing_active_fact_block: false,
+                remember_claim: cur_was_none.then_some(fact.as_str()),
             };
             let r = self.inner.put_locked(&ctx, put, idem, Vec::new())?;
             (mk_rcpt(r.request_id, r.page_id, false, r.epoch), !r.idempotent_replay)

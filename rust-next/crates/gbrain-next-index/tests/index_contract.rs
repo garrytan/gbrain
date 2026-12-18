@@ -4892,8 +4892,26 @@ fn t21_stage1_b1_persistent_overlay_sharded_cache_cancel_drop_and_status() {
         assert_eq!(idx4.current_status().failed_compactions, 1);
         assert!(read_index_status(&dir).unwrap().unwrap().last_error.is_some());
         idx4.compact().unwrap();
-        assert!(idx4.current_status().last_error.is_none());
+        let recovered = idx4.current_status();
+        assert!(recovered.last_error.is_none());
+        assert_eq!(
+            recovered.failed_compactions, 1,
+            "cumulative failed_compactions must remain preserved after recovery"
+        );
         assert!(read_index_status(&dir).unwrap().unwrap().last_error.is_none());
+        // Verify consecutive attempts reset to 0 after recovery: a fresh injected failure starts at attempts=1 while failed_compactions=2!
+        idx4.set_inject_rebuild_failure(true);
+        let _ = idx4.compact();
+        idx4.set_inject_rebuild_failure(false);
+        let after_fail = idx4.current_status();
+        assert_eq!(after_fail.failed_compactions, 2);
+        assert_eq!(
+            after_fail.last_error.as_ref().map(|e| e.attempts),
+            Some(1),
+            "consecutive attempts must reset to 1 after prior recovery"
+        );
+        idx4.compact().unwrap();
+        assert!(idx4.current_status().last_error.is_none());
         drop((idx4, st4));
     }
 

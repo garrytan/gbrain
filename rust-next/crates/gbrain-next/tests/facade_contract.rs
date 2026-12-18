@@ -5314,19 +5314,85 @@ fn stage1_b1_pass1_review_security_atomicity_and_doctor_fixes() {
         assert_eq!(m_abs.reason(), Some("batch_limit_exceeded"));
         assert_eq!(m_hid.to_envelope(true).message, m_abs.to_envelope(true).message);
 
-        // Oversized remember provenance > 256 KiB returns identical batch_limit_exceeded on hidden vs absent!
-        let big_prov = "p".repeat(300_000);
-        let rem_err_hidden = rmt3
-            .remember((&src("notes"), &slug("secret-p2")), "hello", "fact", "user_said", &big_prov, None)
+        // Oversized remember fact (9 MiB -> ~18 MiB body, and ~8.38 MiB -> >16 MiB batch) returns identical error on hidden vs absent (zero oracle, Pass 3 #1)!
+        for big_len in [9_000_000_usize, 8_388_500_usize] {
+            let big_fact = "a".repeat(big_len);
+            let rem_err_hidden = rmt3
+                .remember((&src("notes"), &slug("secret-p2")), &big_fact, "fact", "user_said", "", None)
+                .unwrap_err();
+            let rem_err_absent = rmt3
+                .remember((&src("notes"), &slug("absent-p2")), &big_fact, "fact", "user_said", "", None)
+                .unwrap_err();
+            assert_ne!(
+                rem_err_hidden.code(),
+                "permission_denied",
+                "oversized remember ({big_len}B) must fail pure validation before hidden-slug lookup"
+            );
+            assert_eq!(rem_err_hidden.code(), rem_err_absent.code());
+            assert_eq!(rem_err_hidden.reason(), rem_err_absent.reason());
+            assert_eq!(
+                rem_err_hidden.to_envelope(true).message,
+                rem_err_absent.to_envelope(true).message
+            );
+        }
+
+        // Dot-prefixed slug on remember returns identical invalid_params on hidden vs absent (no permission_denied oracle).
+        let dot_err = rmt3
+            .remember((&src("notes"), &slug("a/.hidden")), "hello", "fact", "user_said", "", None)
             .unwrap_err();
-        let rem_err_absent = rmt3
-            .remember((&src("notes"), &slug("absent-p2")), "hello", "fact", "user_said", &big_prov, None)
-            .unwrap_err();
-        assert_eq!(rem_err_hidden.reason(), Some("batch_limit_exceeded"));
-        assert_eq!(rem_err_absent.reason(), Some("batch_limit_exceeded"));
-        assert_eq!(
-            rem_err_hidden.to_envelope(true).message,
-            rem_err_absent.to_envelope(true).message
-        );
+        assert_eq!(dot_err.code(), "invalid_params");
+
+        // Legacy page with pre-existing struck+active row for claim X plus unrelated active claim Y: forget("Y") MUST succeed without deadlocking (Pass 3 #2)!
+        let legacy_body = "# Legacy\n\n## Facts\n<!-- gbrain:facts:begin -->\n| # | Claim | Kind | Confidence | Visibility | Notability | Valid From | Valid Until | Source | Context |\n|---|---|---|---|---|---|---|---|---|---|\n| 1 | ~~legacy claim alpha~~ | fact | high | public | notable | | | user_said | forgotten: old |\n| 2 | legacy claim alpha | fact | high | public | notable | | | user_said | |\n| 3 | unrelated claim beta | fact | high | public | notable | | | user_said | |\n<!-- gbrain:facts:end -->\n";
+        let legacy_slug = slug("legacy-mixed");
+        let legacy_pid = gbrain_next_domain::PageId::new(90_001).unwrap();
+        let base_chunk_num = 90_001_u64;
+        let legacy_ts = gbrain_next_domain::TimestampUs::new(1_765_000_000_000_000).unwrap();
+        let parsed_leg = gbrain_next_index::parse_document(
+            "legacy.md",
+            legacy_body,
+            &src("notes"),
+            &gbrain_next_storage::PolicyKey::public_world(src("notes")),
+            350,
+            legacy_ts,
+        )
+        .unwrap();
+        let legacy_chunks: Vec<_> = parsed_leg
+            .chunks
+            .into_iter()
+            .enumerate()
+            .map(|(i, (sec, bs, be, dl))| gbrain_next_storage::ChunkWriteInput {
+                chunk_id: gbrain_next_domain::ChunkId::new(base_chunk_num + i as u64).unwrap(),
+                section_id: sec,
+                byte_start: bs,
+                byte_end: be,
+                doc_len: dl,
+            })
+            .collect();
+        loc3.commit_batch(&gbrain_next_storage::WriteBatch {
+            request_id: RequestId::new("seed-legacy-mixed").unwrap(),
+            ops: vec![gbrain_next_storage::WriteOp::UpsertPage(Box::new(
+                gbrain_next_storage::PageWriteInput {
+                    page_id: legacy_pid,
+                    source_id: src("notes"),
+                    member_owner_id: None,
+                    slug: legacy_slug.clone(),
+                    title: SafeText::new("Legacy").unwrap(),
+                    page_type: SafeText::new("note").unwrap(),
+                    policy: gbrain_next_storage::PolicyKey::public_world(src("notes")),
+                    effective_date_us: legacy_ts,
+                    body: legacy_body.to_owned(),
+                    sections: parsed_leg.sections,
+                    chunks: legacy_chunks,
+                    links: Vec::new(),
+                    aliases: Vec::new(),
+                },
+            ))],
+        })
+        .unwrap();
+        let forgot_y = loc3
+            .forget(&src("notes"), &legacy_slug, "unrelated claim beta", "user_asked", None)
+            .unwrap();
+        assert_eq!(forgot_y.withdrawn_count, 1, "forget(Y) on legacy page with pre-existing struck+active X must not deadlock");
     }
 }
