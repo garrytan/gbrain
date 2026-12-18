@@ -48,7 +48,7 @@ import { storedMemberCallerAccess } from '../src/core/persistence/page-visibilit
 import { checkEgress } from '../src/core/ai/decide/egress.ts';
 import { readDecideConfig } from '../src/core/ai/decide/config.ts';
 import { withEngineScope } from '../src/core/engine-scope.ts';
-import { withCallerAccess } from '../src/core/search/private-visibility.ts';
+import { withCallerAccess, withoutCallerAccess } from '../src/core/search/private-visibility.ts';
 import { findCrossEntityDuplicates } from '../src/core/facts/cross-entity-duplicate.ts';
 import { readReplacementTarget as rustReadReplacementTarget } from '../src/core/rust-engine/store-members/facts-remember.ts';
 import type { StoreBrain } from '../src/core/rust-engine/store.ts';
@@ -3655,6 +3655,84 @@ for (const backend of testBackends()) {
           reason: 'cleanup',
           excludePrivate: true,
         })).rejects.toMatchObject({ canonical: 'forget_requires_owner' });
+
+        // 7. Pass 45 regressions:
+        // (a) checkEgress refuses normally forgotten (expired_at set + fact_withdrawals) world fact unless allowWithdrawn=true,
+        //     and an allowWithdrawn=true state item never admits a non-allowWithdrawn question item for the same fact id.
+        const normForgotten = await engine.insertFact({
+          entity_slug: 'people/pub-cons-p40',
+          fact: 'P45_NORMALLY_FORGOTTEN_WORLD',
+          source: 'mcp:remember',
+          visibility: 'world',
+        }, { source_id: sourceId });
+        const normForgottenId = Number(normForgotten.id);
+        await engine.executeRaw(`UPDATE facts SET expired_at = now() WHERE id = $1`, [normForgottenId]);
+        await engine.insertFactWithdrawal(sourceId, 'world', 'P45_NORMALLY_FORGOTTEN_WORLD', 'people/pub-cons-p40', null);
+        const egressFactsCfg = { ...cfg, consent: { ...cfg.consent, facts: true } };
+        const egressDenied = await checkEgress(
+          engine,
+          egressFactsCfg,
+          'typesafe:test',
+          { s1: { class: 'facts', source_id: sourceId, fact_id: normForgottenId, visibility: 'world', text: 'P45_NORMALLY_FORGOTTEN_WORLD' } },
+          [{ id: 'q1', kind: 'choice', options: { duplicate: 'dup' }, instructions: 'judge', inputs: {} }],
+        );
+        expect(egressDenied.stateRefused).toBe('egress_private_denied');
+        const egressMixed = await checkEgress(
+          engine,
+          egressFactsCfg,
+          'typesafe:test',
+          { s1: { class: 'facts', source_id: sourceId, fact_id: normForgottenId, visibility: 'world', allowWithdrawn: true, text: 'P45_NORMALLY_FORGOTTEN_WORLD' } },
+          [{ id: 'q1', kind: 'choice', options: { duplicate: 'dup' }, instructions: 'judge', inputs: { i1: { class: 'facts', source_id: sourceId, fact_id: normForgottenId, visibility: 'world', text: 'P45_NORMALLY_FORGOTTEN_WORLD' } } }],
+        );
+        expect(egressMixed.stateRefused).toBeUndefined();
+        expect(egressMixed.refused.q1).toBe('egress_private_denied');
+
+        // (b) pageReadsToReadersOfSql / factOriginAllowedOnTargetSql blocks covers_derived=true -> covers_derived=false downgrade even with identical readable_by.
+        await engine.ensureAccessPolicyState(sourceId);
+        await engine.applyAccessRuleChanges(sourceId, {
+          remove: [],
+          insert: [
+            { rule_id: 'p45-derived', prefix: 'p45-derived/', readable_by: ['member:alice-example'], covers_derived: true },
+            { rule_id: 'p45-raw', prefix: 'p45-raw/', readable_by: ['member:alice-example'], covers_derived: false },
+          ],
+          pending: [],
+          revision: 101,
+          actor: 'test',
+        });
+        await engine.putPage('p45-derived/origin', { title: 'Derived Origin', type: 'note', compiled_truth: 'Secret.', timeline: '', frontmatter: {} }, { sourceId });
+        await engine.putPage('p45-raw/target', { title: 'Raw Target', type: 'note', compiled_truth: 'Raw.', timeline: '', frontmatter: {} }, { sourceId });
+        const p45DerivFact = await engine.insertFacts([{
+          entity_slug: 'people/pub-cons-p40',
+          source_markdown_slug: 'p45-derived/origin',
+          row_num: 1,
+          fact: 'P45_COVERS_DERIVED_DOWNGRADE',
+          source: 'manual',
+          visibility: 'world',
+        }], { source_id: sourceId });
+        const downgradeCheck = await engine.executeRaw<{ allowed: boolean }>(
+          `SELECT ${withoutCallerAccess(() => withEngineScope(engine, () => factOriginAllowedOnTargetSql('f', 't')))} AS allowed
+           FROM facts f JOIN pages t ON t.source_id = f.source_id AND t.slug = 'p45-raw/target'
+           WHERE f.id = $1`,
+          [Number(p45DerivFact.ids[0])],
+        );
+        expect(downgradeCheck[0]?.allowed).toBe(false);
+
+        // (c) Callerless readReplacementTarget with excludePrivate=true and a visibility:private non-member ownPage refuses the private-page fact.
+        const p45PrivOwn = await engine.insertFacts([{
+          entity_slug: 'people/pub-cons-p40',
+          source_markdown_slug: 'notes/egress-private',
+          row_num: 1,
+          fact: 'P45_NON_MEMBER_PRIVATE_OWN_PAGE',
+          source: 'manual',
+          visibility: 'world',
+        }], { source_id: sourceId });
+        const replPrivOwn = await withoutCallerAccess(() => engine.readReplacementTarget({
+          targetId: Number(p45PrivOwn.ids[0]),
+          sourceId,
+          excludePrivate: true,
+          ownPage: 'notes/egress-private',
+        }));
+        expect(replPrivOwn).toBeNull();
       } finally {
         await close();
       }

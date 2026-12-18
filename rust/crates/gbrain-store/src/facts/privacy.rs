@@ -971,9 +971,9 @@ pub(crate) fn fact_origin_allowed_on_target_full(
         .chain(target_retired_rules.iter())
         .map(|r| format!("{}:{}", r.source_id, r.rule_id))
         .collect();
-    let live_target_readers: Vec<Vec<String>> = target_live_rules
+    let live_target_readers: Vec<(bool, Vec<String>)> = target_live_rules
         .into_iter()
-        .map(|r| r.readable_by)
+        .map(|r| (r.covers_derived, r.readable_by))
         .collect();
     let target_slug = target
         .map(|t| t.slug.as_str())
@@ -1017,9 +1017,9 @@ pub(crate) fn fact_origin_allowed_on_target_full(
         if !p_live_rules.iter().all(|r| {
             let qid = format!("{}:{}", r.source_id, r.rule_id);
             target_rules.contains(&qid)
-                || live_target_readers
-                    .iter()
-                    .any(|tr| tr.iter().all(|m| r.readable_by.contains(m)))
+                || live_target_readers.iter().any(|(tc, tr)| {
+                    (!r.covers_derived || *tc) && tr.iter().all(|m| r.readable_by.contains(m))
+                })
         }) {
             return Ok(false);
         }
@@ -6057,6 +6057,12 @@ mod tests {
                             "readable_by": ["member:alice-example"],
                             "covers_derived": true,
                         },
+                        {
+                            "rule_id": "raw-rule",
+                            "prefix": "raw/",
+                            "readable_by": ["member:alice-example"],
+                            "covers_derived": false,
+                        },
                     ],
                     "pending": [],
                     "revision": 1,
@@ -6089,6 +6095,7 @@ mod tests {
         put_page("live/target");
         put_page("old/origin");
         put_page("old/target");
+        put_page("raw/target");
 
         let inserted = store
             .insert_facts(
@@ -6194,6 +6201,23 @@ mod tests {
                 &*read,
                 &old_fact,
                 Some(&old_target),
+                None,
+                form,
+                false,
+                false,
+                &mut oo,
+            )
+            .unwrap()
+        );
+
+        // (4) Origin under a covers_derived=true folder rule must NOT downgrade onto a
+        //     covers_derived=false target rule even when readable_by is identical.
+        let raw_target = read_page(&*read, "default", "raw/target").unwrap().unwrap();
+        assert!(
+            !fact_origin_allowed_on_target_full(
+                &*read,
+                &live_fact,
+                Some(&raw_target),
                 None,
                 form,
                 false,

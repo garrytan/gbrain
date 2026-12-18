@@ -438,7 +438,7 @@ export function replacementTargetPrivacySql(f: string, ownPage: string | null, o
   }
   if (hasCaller) return { sql: floorBranch, usesOwnParam: false };
   const ownPageUnrestricted = `(own_p.page_readers IS NULL AND NOT (own_p.frontmatter ? 'readable_by') AND own_p.folder_rule_ids IS NULL AND NOT gbrain_access_pending_covers(own_p.source_id, own_p.slug) AND ${ACCESS_TABLES_READABLE_SQL} AND NOT (SELECT gbrain_access_state_unreadable()) AND NOT ${ownerOnlyPageSql('own_p', currentOwnerOnlyForm())})`;
-  const ownBranch = `(${f}.source_markdown_slug = ${ownParamSql} AND EXISTS (SELECT 1 FROM pages own_p WHERE own_p.source_id = ${f}.source_id AND own_p.slug = ${ownParamSql} AND own_p.deleted_at IS NULL AND ${ownPageUnrestricted} AND ${factOriginAllowedOnTargetSql(f, 'own_p')}) AND ${entityFloor})`;
+  const ownBranch = `(${f}.source_markdown_slug = ${ownParamSql} AND EXISTS (SELECT 1 FROM pages own_p WHERE own_p.source_id = ${f}.source_id AND own_p.slug = ${ownParamSql} AND own_p.deleted_at IS NULL AND ${ownPageUnrestricted} AND ${factOriginAllowedOnTargetSql(f, 'own_p', { requireTargetNonPrivate: true })}) AND ${entityFloor})`;
   return { sql: `(${ownBranch} OR ${floorBranch})`, usesOwnParam: true };
 }
 

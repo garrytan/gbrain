@@ -78,13 +78,13 @@ async function visibleItems(
   return withEngineScope(engine, async () => {
     const pagePredicate = withoutCallerAccess(() => privatePagesFilterFragment('p'));
     const factPredicate = withoutCallerAccess(() => `(${remoteProvenanceFloorSql('f')} AND ${remoteEntityFloorSql('f', false)})`);
-    const factOriginActive = `${deletedPageProjectionHiddenSql('facts', 'f')} AND ${quarantinedProjectionHiddenSql('facts', 'f')} AND ${rederiveHiddenSql('facts', 'f')} AND (want.allow_withdrawn = '1' OR ${withdrawnFactHiddenSql('f')})`;
+    const factOriginActive = `${deletedPageProjectionHiddenSql('facts', 'f')} AND ${quarantinedProjectionHiddenSql('facts', 'f')} AND ${rederiveHiddenSql('facts', 'f')} AND (want.allow_withdrawn = '1' OR (f.expired_at IS NULL AND (f.valid_until IS NULL OR f.valid_until > now()) AND ${withdrawnFactHiddenSql('f')}))`;
     const rows = await engine.executeRaw<{ kind: 'p' | 'f'; source_id: string; key: string }>(
       `SELECT 'p'::text AS kind, p.source_id, p.slug AS key FROM pages p
          JOIN unnest($1::text[], $2::text[]) AS want(source_id, slug) ON want.source_id = p.source_id AND want.slug = p.slug
         WHERE p.deleted_at IS NULL AND ${pagePredicate}
        UNION ALL
-       SELECT 'f'::text AS kind, f.source_id, f.id::text AS key FROM facts f
+       SELECT 'f'::text AS kind, f.source_id, f.id::text || ':' || want.allow_withdrawn AS key FROM facts f
          JOIN unnest($3::text[], $4::bigint[], $5::text[]) AS want(source_id, id, allow_withdrawn) ON want.source_id = f.source_id AND want.id = f.id
         WHERE f.visibility = 'world' AND ${factPredicate} AND ${factOriginActive}`,
       [
@@ -99,7 +99,10 @@ async function visibleItems(
     const facts = new Set<string>();
     for (const r of rows) {
       if (r.kind === 'p') pages.add(`${r.source_id}\u0000${r.key}`);
-      else facts.add(`${r.source_id}\u0000${Number(r.key)}`);
+      else {
+        const sep = r.key.lastIndexOf(':');
+        facts.add(`${r.source_id}\u0000${Number(r.key.slice(0, sep))}${r.key.slice(sep)}`);
+      }
     }
     return { pages, facts };
   });
@@ -153,7 +156,7 @@ export async function checkEgress(
       if (item.visibility !== 'world') return 'egress_private_denied';
       if (item.synthetic === true && item.source_id === 'dataset') return undefined;
       if (factCheckFailed) return 'egress_private_denied';
-      return visibleFactSet.has(`${item.source_id ?? 'default'}\u0000${item.fact_id}`) ? undefined : 'egress_private_denied';
+      return visibleFactSet.has(`${item.source_id ?? 'default'}\u0000${item.fact_id}:${item.allowWithdrawn === true ? '1' : '0'}`) ? undefined : 'egress_private_denied';
     }
     if (item.class === 'candidates') {
       if (pageCheckFailed) return 'egress_private_denied';

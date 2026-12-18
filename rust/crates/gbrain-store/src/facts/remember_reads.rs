@@ -580,7 +580,7 @@ impl Store {
                                         Some(&own_p),
                                         None,
                                         policy.owner_only,
-                                        false,
+                                        true,
                                         &mut owner_only,
                                     )?
                                     && !super::privacy::hidden_by_entity_policy_with(
