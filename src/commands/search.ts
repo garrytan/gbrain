@@ -194,13 +194,22 @@ async function runModesSubcommand(engine: BrainEngine, args: string[]): Promise<
 async function runStatsSubcommand(engine: BrainEngine, args: string[]): Promise<void> {
   const json = args.includes('--json');
   const daysIdx = args.indexOf('--days');
-  const days = daysIdx !== -1 ? parseInt(args[daysIdx + 1], 10) : 7;
+  let days = 7;
+  if (daysIdx !== -1) {
+    const raw = args[daysIdx + 1];
+    const parsed = raw !== undefined && /^\d+$/.test(raw) ? Number(raw) : NaN;
+    if (!Number.isSafeInteger(parsed) || parsed < 1) {
+      console.error(`Invalid --days value: ${raw ?? '(missing)'}. Expected a positive integer (>= 1).`);
+      process.exit(1);
+    }
+    days = parsed;
+  }
 
-  const stats = await readSearchStats(engine, { days: Number.isFinite(days) ? days : 7 });
+  const stats = await readSearchStats(engine, { days });
 
   // v0.40.4 — graph_signals section (readGraphSignalsStats now lives in
   // core/search/telemetry.ts, shared with the search_stats op).
-  const gsSection = await readGraphSignalsStats(engine, Number.isFinite(days) ? days : 7);
+  const gsSection = await readGraphSignalsStats(engine, days);
 
   if (json) {
     console.log(JSON.stringify({
