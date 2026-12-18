@@ -1,6 +1,14 @@
 //! `gbrain-next-standalone`: zero-Bun, zero-Node, zero-Tokio standalone Rust
 //! library, native CLI, and stdio JSON-RPC MCP server for Direction B (M0).
 
+/// Embedded git short SHA captured at build time (`"unknown"` when git is unavailable).
+pub const BUILD_GIT_SHA: &str = env!("GBRAIN_NEXT_GIT_SHA");
+
+/// Canonical version string (`CARGO_PKG_VERSION` + build git SHA) for `--version`.
+pub fn build_version_string() -> String {
+    format!("gbrain-next {} ({})", env!("CARGO_PKG_VERSION"), BUILD_GIT_SHA)
+}
+
 pub mod bench;
 pub mod cli;
 pub mod mcp;

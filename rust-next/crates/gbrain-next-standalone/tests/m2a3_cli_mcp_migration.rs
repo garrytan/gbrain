@@ -916,20 +916,30 @@ fn m0_standalone_commands_preserved_unchanged() {
         EXPECTED_SCHEMA_FINGERPRINT_FNV1A
     );
 
-    // doctor without --brain and with clean HOME still routes to M0 standalone ABI doctor
+    // doctor --selftest routes to M0 standalone ABI doctor; bare doctor --json fails closed on missing store
     let fake_home = tempdir().unwrap();
     let out = Command::new(bin())
-        .args(["doctor", "--json"])
+        .args(["doctor", "--selftest", "--json"])
         .env("HOME", fake_home.path())
         .env_remove("GBRAIN_NEXT_DIR")
         .output()
-        .expect("doctor");
+        .expect("doctor --selftest");
     assert!(out.status.success());
     let doc: Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(
         doc["abi"]["schema_fingerprint_fnv1a"],
         EXPECTED_SCHEMA_FINGERPRINT_FNV1A
     );
+    let miss = Command::new(bin())
+        .args(["doctor", "--json"])
+        .env("HOME", fake_home.path())
+        .env_remove("GBRAIN_NEXT_DIR")
+        .output()
+        .expect("doctor missing store");
+    assert_eq!(miss.status.code(), Some(1));
+    let miss_doc: Value = serde_json::from_slice(&miss.stdout).unwrap();
+    assert_eq!(miss_doc["code"], "rust_store_unreadable");
+    assert_eq!(miss_doc["reason"], "store_missing");
 }
 
 #[test]
@@ -3739,17 +3749,24 @@ fn pass17_rpc_err_inert_text_mcp_write_allowlists_nested_pg_version_and_cli_json
 
         let empty_home = tempdir().unwrap();
         let out = std::process::Command::new(env!("CARGO_BIN_EXE_gbrain-next"))
-            .arg("doctor")
+            .args(["doctor", "--selftest"])
             .env("HOME", empty_home.path())
             .env("GBRAIN_NEXT_DIR", "")
             .output()
             .unwrap();
         assert!(
             out.status.success(),
-            "empty GBRAIN_NEXT_DIR doctor failed: stdout={} stderr={}",
+            "empty GBRAIN_NEXT_DIR doctor --selftest failed: stdout={} stderr={}",
             String::from_utf8_lossy(&out.stdout),
             String::from_utf8_lossy(&out.stderr)
         );
+        let miss = std::process::Command::new(env!("CARGO_BIN_EXE_gbrain-next"))
+            .args(["doctor", "--json"])
+            .env("HOME", empty_home.path())
+            .env("GBRAIN_NEXT_DIR", "")
+            .output()
+            .unwrap();
+        assert_eq!(miss.status.code(), Some(1));
     }
 }
 
@@ -4270,5 +4287,320 @@ fn pass20_migrate_iso_date_safety_subsecond_order_unanchored_complete_and_symlin
             drop(o.stdin.take());
             let _ = o.wait();
         }
+    }
+}
+
+#[test]
+fn stage1_b1_cli_mcp_doctor_hardening_version_redaction_compaction_and_degraded() {
+    use gbrain_next::PutPageRequest;
+    use gbrain_next_index::{
+        INDEX_STATUS_FILE, IndexStatusError, read_index_status, write_index_status_atomic,
+    };
+    struct LocalChildGuard(Option<std::process::Child>);
+    impl Drop for LocalChildGuard {
+        fn drop(&mut self) {
+            if let Some(mut c) = self.0.take() {
+                let _ = c.kill();
+                let _ = c.wait();
+            }
+        }
+    }
+
+    // 1. --version prints CARGO_PKG_VERSION + non-empty git SHA, and MCP initialize serverInfo exposes build_sha.
+    {
+        let (code, ver, _) = run_cli(&["--version"]);
+        assert_eq!(code, 0);
+        let ver = ver.trim();
+        assert!(
+            ver.contains(env!("CARGO_PKG_VERSION")) && ver.contains('(') && ver.contains(')'),
+            "expected CARGO_PKG_VERSION + git SHA in --version, got: {ver}"
+        );
+        let dir = tempdir().unwrap();
+        let brain = Brain::open(dir.path(), OpenOptions::default()).unwrap();
+        let init_req = json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {} });
+        let resp =
+            handle_mcp_request(&brain, CallerAccess::fail_closed_remote(), &init_req).unwrap();
+        let sha = resp["result"]["serverInfo"]["build_sha"]
+            .as_str()
+            .expect("serverInfo.build_sha present");
+        assert!(!sha.is_empty(), "build_sha must be non-empty");
+    }
+
+    // 2. doctor --json on missing store fails closed (exit 1, rust_store_unreadable reason=store_missing, fix.command); doctor --selftest --json succeeds!
+    {
+        let fake_home = tempdir().unwrap();
+        let out = Command::new(bin())
+            .args(["doctor", "--json"])
+            .env("HOME", fake_home.path())
+            .env_remove("GBRAIN_NEXT_DIR")
+            .output()
+            .unwrap();
+        assert_eq!(
+            out.status.code(),
+            Some(1),
+            "missing default store doctor must fail closed: stdout={} stderr={}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let err: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(err["code"], "rust_store_unreadable");
+        assert_eq!(err["reason"], "store_missing");
+        let fix_cmd = err["fix"]["command"].as_str().expect("fix.command present");
+        assert!(
+            fix_cmd.contains("gbrain-next init --brain"),
+            "unexpected fix.command: {fix_cmd}"
+        );
+
+        let st_out = Command::new(bin())
+            .args(["doctor", "--selftest", "--json"])
+            .env("HOME", fake_home.path())
+            .env_remove("GBRAIN_NEXT_DIR")
+            .output()
+            .unwrap();
+        assert!(st_out.status.success(), "doctor --selftest must succeed");
+        let st_doc: Value = serde_json::from_slice(&st_out.stdout).unwrap();
+        assert_eq!(st_doc["ok"], true);
+    }
+
+    // 3. --flag=value parsing, unknown flag =secret redaction, subcommand --help, unknown command --json.
+    {
+        let dir = tempdir().unwrap();
+        let b = dir.path().to_str().unwrap();
+        let (code, init_v, stderr) = run_cli_json(&[
+            "init",
+            &format!("--brain={b}"),
+            "--compaction-mode=defer",
+            "--compact-deadline-ms=500",
+            "--json",
+        ]);
+        assert_eq!(code, 0, "init --flag=value failed: {init_v} {stderr}");
+
+        let flag_val = format!("{}-{}", "redacted-value-sentinel", "alpha");
+        let (code, err, stderr) = run_cli_json(&[
+            "list",
+            &format!("--key={flag_val}"),
+            &format!("--brain={b}"),
+            "--json",
+        ]);
+        assert_eq!(code, 2);
+        assert_eq!(err["code"], "invalid_params");
+        let combined = format!("{err} {stderr}");
+        assert!(
+            !combined.contains(&flag_val),
+            "unknown --key=<val> leaked raw value: {combined}"
+        );
+
+        for sub in ["put", "doctor", "index", "serve", "import"] {
+            let (hc, hout, _) = run_cli(&[sub, "--help"]);
+            assert_eq!(hc, 0, "{sub} --help must exit 0");
+            assert!(
+                hout.contains("gbrain-next") && hout.contains(sub),
+                "{sub} --help output missing usage: {hout}"
+            );
+        }
+
+        let (uc, uerr, _) = run_cli_json(&["nonexistent-subcommand", "--json"]);
+        assert_eq!(uc, 2);
+        assert_eq!(uerr["code"], "invalid_params");
+    }
+
+    // 4. import partial failure exits 1 with [gbrain degraded: partial_import], failed_files, and retry_command.
+    {
+        let dir = tempdir().unwrap();
+        let imp = tempdir().unwrap();
+        fs::write(imp.path().join("good.md"), "# Good\n\nValid doc.\n").unwrap();
+        fs::write(imp.path().join("bad-utf8.md"), [0xff_u8, 0xfe, 0x80]).unwrap();
+
+        let (code, iv, stderr) = run_cli_json(&[
+            "import",
+            imp.path().to_str().unwrap(),
+            &format!("--brain={}", dir.path().display()),
+            "--source=notes",
+            "--json",
+        ]);
+        assert_eq!(code, 1, "partial import must exit 1: iv={iv} stderr={stderr}");
+        assert_eq!(iv["extracted_docs"], 1);
+        assert_eq!(iv["failed_docs"], 1);
+        assert_eq!(iv["degraded"], true);
+        assert_eq!(iv["failed_files"].as_array().unwrap().len(), 1);
+        assert!(iv["retry_command"].as_str().unwrap().contains("gbrain-next import"));
+        assert!(
+            stderr.contains("[gbrain degraded: partial_import]"),
+            "stderr missing partial_import banner: {stderr}"
+        );
+    }
+
+    // 5. index status, index compact [--storage] [--full], doctor non-retryable background error.
+    {
+        let dir = tempdir().unwrap();
+        let b = dir.path().to_str().unwrap();
+        let (c0, _, _) = run_cli_json(&[
+            "put",
+            "alpha",
+            &format!("--brain={b}"),
+            "--title=Alpha",
+            "--body=alpha body content",
+            "--compaction-mode=defer",
+            "--json",
+        ]);
+        assert_eq!(c0, 0);
+
+        let (cs, sv, _) = run_cli_json(&["index", "status", &format!("--brain={b}"), "--json"]);
+        assert_eq!(cs, 0, "index status failed: {sv}");
+        assert_eq!(sv["engine_kind"], "rust-next");
+
+        let (cc, cv, _) = run_cli_json(&[
+            "index",
+            "compact",
+            "--storage",
+            &format!("--brain={b}"),
+            "--json",
+        ]);
+        assert_eq!(cc, 0, "index compact --storage failed: {cv}");
+        assert!(cv["latest_epoch"].as_u64().unwrap() >= 1);
+
+        // Corrupt CURRENT and verify index compact --full repairs it locally via Brain::open_for_repair.
+        fs::write(dir.path().join(gbrain_next_index::CURRENT_MANIFEST_FILE), b"corrupt-json").unwrap();
+        let (cf, fv, fse) = run_cli_json(&[
+            "index",
+            "compact",
+            "--full",
+            &format!("--brain={b}"),
+            "--json",
+        ]);
+        assert_eq!(cf, 0, "index compact --full must repair corrupt index: {fv} {fse}");
+
+        // Inject non-retryable failure #1 into .gbrain-index-status.json -> doctor --json exits 1 & degraded=true!
+        let mut st = read_index_status(dir.path()).unwrap().unwrap();
+        st.failed_compactions = 1;
+        st.last_error = Some(IndexStatusError {
+            code: "database_error".into(),
+            message: "EACCES: permission denied".into(),
+            retryable: false,
+            at_us: 1_765_000_000_000_000,
+            attempts: 1,
+            fix: Some("fix directory permissions".into()),
+            trace_path: None,
+        });
+        write_index_status_atomic(dir.path(), &st).unwrap();
+        let (dc, dv, dse) = run_cli_json(&["doctor", &format!("--brain={b}"), "--json"]);
+        assert_eq!(dc, 1, "doctor must exit 1 on non-retryable background error: {dv}");
+        assert_eq!(dv["ok"], false);
+        assert_eq!(dv["degraded"], true);
+        assert!(dse.contains("[gbrain degraded:"), "stderr={dse}");
+    }
+
+    // 6. MCP keyless match:"hybrid" emits result._meta.degraded AND model-visible degraded notice in content!
+    {
+        let dir = tempdir().unwrap();
+        let brain = Brain::open(dir.path(), OpenOptions::default()).unwrap();
+        brain
+            .local()
+            .put_page(PutPageRequest::new(
+                SourceNamespace::new("notes").unwrap(),
+                PageSlug::new("hyb-1").unwrap(),
+                "Hybrid Test",
+                "Quantum lattice benchmark hyb9912.",
+            ))
+            .unwrap();
+        let req = json!({
+            "jsonrpc": "2.0",
+            "id": 42,
+            "method": "tools/call",
+            "params": {
+                "name": "search",
+                "arguments": { "query": "hyb9912", "match": "hybrid" }
+            }
+        });
+        let resp =
+            handle_mcp_request(&brain, CallerAccess::fail_closed_remote(), &req).unwrap();
+        assert_eq!(resp["result"]["isError"], false);
+        assert_eq!(
+            resp["result"]["_meta"]["degraded"],
+            "keyless_hybrid_bm25_fallback"
+        );
+        let content = resp["result"]["content"].as_array().unwrap();
+        assert!(
+            content.iter().any(|c| c["text"]
+                .as_str()
+                .is_some_and(|t| t.contains("[gbrain degraded: keyless_hybrid_bm25_fallback]"))),
+            "MCP hybrid response missing model-visible degraded notice: {resp}"
+        );
+    }
+
+    // 7. gbrain-next serve defaults to Background compaction, records peak_uds_clients, and blocks index compact --full with lock_busy fix!
+    #[cfg(unix)]
+    {
+        let dir = tempdir().unwrap();
+        let b = dir.path().to_str().unwrap();
+        let (ic, _, _) = run_cli_json(&["init", &format!("--brain={b}"), "--json"]);
+        assert_eq!(ic, 0);
+
+        let mut owner = LocalChildGuard(Some(
+            Command::new(bin())
+                .args(["serve", &format!("--brain={b}")])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .expect("spawn serve owner"),
+        ));
+        let sp = dir.path().join(".gbrain-owner.sock");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !sp.exists() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert!(sp.exists(), "owner socket did not appear");
+
+        // While serve holds the lock, index compact --full MUST fail locally with rust_store_locked and stop-serve fix (NEVER forward over UDS!).
+        let (lc, lv, _) = run_cli_json(&[
+            "index",
+            "compact",
+            "--full",
+            &format!("--brain={b}"),
+            "--json",
+        ]);
+        assert_eq!(lc, 1, "index compact --full while serve active must fail: {lv}");
+        assert_eq!(lv["code"], "rust_store_locked");
+        assert!(
+            lv["fix"]["command"]
+                .as_str()
+                .unwrap_or("")
+                .contains("stop gbrain-next serve"),
+            "unexpected lock fix: {lv}"
+        );
+
+        // Connect a UDS client via second serve process -> records peak_uds_clients >= 1 in .gbrain-index-status.json!
+        let mut client = Command::new(bin())
+            .args(["serve", &format!("--brain={b}")])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("spawn serve client");
+        {
+            let cin = client.stdin.as_mut().unwrap();
+            writeln!(cin, "{}", json!({"jsonrpc":"2.0","id":1,"method":"ping"})).unwrap();
+            cin.flush().unwrap();
+        }
+        drop(client.stdin.take());
+        let cout = client.wait_with_output().unwrap();
+        assert!(cout.status.success());
+
+        if let Some(mut o) = owner.0.take() {
+            drop(o.stdin.take());
+            let _ = o.wait();
+        }
+
+        let st = read_index_status(dir.path())
+            .unwrap()
+            .expect(".gbrain-index-status.json written by serve");
+        assert_eq!(st.mode, "background");
+        assert!(
+            st.peak_uds_clients >= 1,
+            "expected peak_uds_clients >= 1, got {}",
+            st.peak_uds_clients
+        );
+        assert!(dir.path().join(INDEX_STATUS_FILE).is_file());
     }
 }

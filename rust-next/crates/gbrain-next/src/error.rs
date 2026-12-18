@@ -40,6 +40,16 @@ pub struct ErrorFix {
     pub verify: Option<String>,
 }
 
+/// Remote-safe descriptor of a withdrawn or purged fact row (never contains claim text).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BlockedFactRef {
+    /// 1-based row index inside `## Facts` when triggered by `put_page`/`edit_page`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub row_index: Option<u32>,
+    /// 16-character lowercase hex prefix of the claim's fingerprint.
+    pub fingerprint_prefix: String,
+}
+
 /// Wire-ready `AGENT_OPERATOR_v1` error envelope emitted by CLI `--json` and MCP `isError: true`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AgentErrorEnvelope {
@@ -76,6 +86,9 @@ pub struct AgentErrorEnvelope {
     /// `degraded`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub degraded: Option<String>,
+    /// Remote-safe blocked fact reference (`fact_withdrawn` / `fact_purged`; zero claim text).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub blocked_fact: Option<BlockedFactRef>,
     /// `fix`.
     pub fix: ErrorFix,
     /// `docs_cmd`.
@@ -136,6 +149,7 @@ pub const ERROR_REGISTRY: &[ErrorRegistryEntry] = entries! {
     "rust_index_rebuilding" Unavailable 1 DEFAULT_REBUILD_MAX_RETRIES false "wait" [] => "Derived BM25 lexical index is rebuilding from store.redb." | "Wait retry_after_ms and retry the same query.";
     "rust_next_index_corrupt" HostOnly 1 0 false "report" [] => "Derived BM25 index failed verification and could not rebuild." | "Run gbrain-next doctor --json and inspect store integrity.";
     "rust_next_kernel_poisoned" HostOnly 1 0 false "report" [] => "Brain handle was poisoned after CommitError, fsync EIO, or panic." | "Close and reopen handle so the d33 recovery barrier runs.";
+    "rust_fact_purged" Caller 1 0 false "report" ["fact_purged"] => "Previously purged claim cannot be saved again." | "Do not retry purged wording; ask before saving new wording.";
     "rust_next_contract_mismatch" Unavailable 1 0 false "tell_user_to_run" ["binary_version_mismatch", "durability_mismatch"] => "Schema digest or UDS owner binary_version/durability mismatched caller." | "Restart the running gbrain-next serve owner process.";
 };
 
@@ -146,6 +160,13 @@ pub fn lookup_error_code(code: &str) -> Option<&'static ErrorRegistryEntry> {
 /// `all_error_codes`.
 pub const fn all_error_codes() -> &'static [ErrorRegistryEntry] {
     ERROR_REGISTRY
+}
+fn sanitize_hex_prefix(raw: &str) -> String {
+    raw.chars()
+        .filter(char::is_ascii_hexdigit)
+        .take(16)
+        .map(|c| c.to_ascii_lowercase())
+        .collect()
 }
 fn clean(raw: &str) -> String {
     let s = inert_text(&redact_secrets_and_urls(raw));
@@ -224,6 +245,7 @@ impl Error {
             correlation_id: None,
             trace_path: None,
             degraded: None,
+            blocked_fact: None,
             fix,
             docs_cmd: vec!["gbrain-next".into(), "errors".into(), e.code.into()],
         };
@@ -312,6 +334,45 @@ impl Error {
         );
         e.0.env.side_effects = SideEffects::Unknown;
         e
+    }
+    /// Constructs a canonical `fact_withdrawn` refusal carrying only remote-safe `{ row_index, fingerprint_prefix }` (zero claim text).
+    pub fn fact_withdrawn(row_index: Option<u32>, fingerprint_prefix: &str) -> Self {
+        let pfx = sanitize_hex_prefix(fingerprint_prefix);
+        let ctx = row_index.map_or_else(
+            || format!("fingerprint_prefix={pfx}"),
+            |r| format!("row_index={r} fingerprint_prefix={pfx}"),
+        );
+        let mut e = Self::reg(
+            "fact_withdrawn",
+            "claim previously withdrawn",
+            None,
+            Some(ctx),
+        );
+        e.0.env.blocked_fact = Some(BlockedFactRef {
+            row_index,
+            fingerprint_prefix: pfx,
+        });
+        e
+    }
+    /// Constructs a canonical `fact_purged` refusal carrying only remote-safe `{ row_index, fingerprint_prefix }` (zero claim text).
+    pub fn fact_purged(row_index: Option<u32>, fingerprint_prefix: &str) -> Self {
+        let pfx = sanitize_hex_prefix(fingerprint_prefix);
+        let ctx = row_index.map_or_else(
+            || format!("fingerprint_prefix={pfx}"),
+            |r| format!("row_index={r} fingerprint_prefix={pfx}"),
+        );
+        let mut e = Self::reg("rust_fact_purged", "claim previously purged", Some("fact_purged"), Some(ctx));
+        e.0.env.blocked_fact = Some(BlockedFactRef {
+            row_index,
+            fingerprint_prefix: pfx,
+        });
+        e
+    }
+    /// Sets `fix.command` on this error.
+    #[must_use]
+    pub fn with_fix_command(mut self, command: impl Into<String>) -> Self {
+        self.0.env.fix.command = Some(clean(&command.into()));
+        self
     }
     /// `poisoned`.
     pub fn poisoned(corr_id: &str, trace_path: Option<PathBuf>, msg: &str) -> Self {
@@ -459,12 +520,14 @@ impl From<IndexError> for Error {
             }
             IndexError::Corrupt { message } => {
                 Self::reg("rust_next_index_corrupt", &message, None, None)
+                    .with_fix_command("gbrain-next index compact --full")
             }
             IndexError::InvalidArgument { field, message } => {
                 Self::invalid_argument(field, message)
             }
             IndexError::Storage(s) => s.into(),
             IndexError::IoFailure { message } => Self::io("index", message),
+            IndexError::Cancelled => Self::reg("cancelled", "compaction cancelled", Some("sigint"), None),
         }
     }
 }

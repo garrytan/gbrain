@@ -10,24 +10,26 @@ use std::sync::{Arc, Mutex};
 
 use gbrain_next_domain::{
     ABI_VERSION, AbiInfo, AccessScope, BackendKind, CallerAccess, ChunkId, DoctorCheck,
-    EXPECTED_SCHEMA_FINGERPRINT_FNV1A, HandleTrustCeiling, KernelError, LocalAuthority,
-    MEMBER_PAGE_PREFIX, MemberId, NativeCounters, PageId, PageReaders, PageSlug as Sl, PolicyCaps,
-    Principal, RemoteExecutionGuard, RequestId, SCHEMA_FORMAT_VERSION, SafeText,
-    SourceNamespace as Ns, TimestampUs, TrustCaller, WireCallerAccess, compare_timestamp_tie_bytes,
-    normalize_alias, normalize_claim_fingerprint, wire_schema_fingerprint,
+    EXPECTED_SCHEMA_FINGERPRINT_FNV1A, HandleTrustCeiling, LocalAuthority, MEMBER_PAGE_PREFIX,
+    MemberId, NativeCounters, PageId, PageReaders, PageSlug as Sl, PolicyCaps, Principal,
+    RemoteExecutionGuard, RequestId, SCHEMA_FORMAT_VERSION, SafeText, SourceNamespace as Ns,
+    TimestampUs, TrustCaller, WireCallerAccess, compare_timestamp_tie_bytes, normalize_alias,
+    normalize_claim_fingerprint, parse_withdrawn_tag, wire_schema_fingerprint,
 };
 use gbrain_next_index::{
     CompactionReceipt, CorruptRecoveryPolicy, DEFAULT_TARGET_CHUNK_WORDS, IndexError, IndexStats,
-    IngestOptions, IngestReport, LexicalIndex, SearchRequest, SearchResponse, extract_wiki_links,
-    ingest_markdown_dir, parse_document, parse_facts_fence,
+    IndexStatusSnapshot, IngestOptions, IngestReport, LexicalIndex, SearchRequest, SearchResponse,
+    extract_wiki_links, ingest_markdown_dir_persisted, parse_document, parse_facts_fence,
+    read_index_status,
 };
 use gbrain_next_storage::{
     ALIASES, CHUNKS, ChunkWriteInput, CommitReceipt, DEFAULT_MAX_IDEMPOTENCY_KEYS,
-    DIRTY_MARKER_FILE_NAME, DurabilityMode, IndexLogOpKind, IntegritySummary, LINKS, LinkRow,
-    LinkWriteInput, OpenMode, PAGE_BODIES, PAGE_ID_TO_SLOT, PAGE_META, POISON_MARKER_FILE_NAME,
-    POLICY_SETS, PageMetaRow, PageWriteInput, PolicyKey, STORE_FILE_NAME, Storage, StorageError,
-    StorageHealth, StoreUnreadableReason, WRITER_LIVE_LOCK_FILE_NAME, WriteBatch, WriteOp,
-    decode_full_body, now_utc_us,
+    DIRTY_MARKER_FILE_NAME, DurabilityMode, FactBlockKind, FactPurgeInput, FactWithdrawalInput,
+    IndexLogOpKind, IntegritySummary, LINKS, LinkRow, LinkWriteInput, MAX_BATCH_OPS, OpenMode,
+    PAGE_BODIES, PAGE_ID_TO_SLOT, PAGE_META, POISON_MARKER_FILE_NAME, POLICY_SETS, PageMetaRow,
+    PageWriteInput, PolicyKey, STORE_FILE_NAME, Storage, StorageError, StorageHealth,
+    StoreUnreadableReason, WRITER_LIVE_LOCK_FILE_NAME, WriteBatch, WriteOp, decode_full_body,
+    fact_fingerprint_v1_hex, fact_fingerprint_v2_hex, legacy_withdrawn_prefix_16, now_utc_us,
 };
 use redb::{
     Builder, ConcurrencyMode, ReadOnlyDatabase, ReadTransaction, ReadableDatabase, ReadableTable,
@@ -40,9 +42,9 @@ use unicode_normalization::UnicodeNormalization as _;
 use crate::error::Error;
 use crate::options::OpenOptions;
 use crate::types::{
-    AliasMatch, BacklinkEntry, BrainDoctorReport, DeleteMode, DeleteReceipt, ExportReport,
-    ForgetReceipt, PageDocument, PageSlice, PutPageReceipt, PutPageRequest, RememberReceipt,
-    ResolvedAlias, WriteRequestReceipt,
+    AliasMatch, BacklinkEntry, BrainDoctorReport, CloseReceipt, DeleteMode, DeleteReceipt,
+    ExportReport, ForgetReceipt, PageDocument, PageSlice, PutPageReceipt, PutPageRequest,
+    RememberReceipt, ResolvedAlias, WriteRequestReceipt,
 };
 
 type Res<T> = Result<T, Error>;
@@ -496,8 +498,16 @@ fn open_ro_db_for(dir: &Path, cache_bytes: usize, st: &Storage) -> Res<ReadOnlyD
 impl Brain {
     /// Opens or creates an embedded brain directory in-process.
     pub fn open(path: impl AsRef<Path>, opts: OpenOptions) -> Res<Self> {
+        opts.validate()?;
         let dir = path.as_ref().to_path_buf();
-        let st = Arc::new(Storage::open(&dir, opts.to_storage_options())?);
+        let st = Arc::new(Storage::open(&dir, opts.to_storage_options()).map_err(|e| {
+            let err: Error = e.into();
+            if err.code() == "rust_store_unreadable" && err.reason() == Some("store_missing") {
+                err.with_fix_command(format!("gbrain-next init --brain {}", dir.display()))
+            } else {
+                err
+            }
+        })?);
         let degraded_ok = |e: &IndexError| {
             opts.mode == OpenMode::ReadOnly
                 && opts.allow_degraded_index
@@ -512,7 +522,7 @@ impl Brain {
             match LexicalIndex::open(&dir, Arc::clone(&st), opts.to_index_options()) {
                 Ok(idx) => {
                     if opts.sync_on_open && !st.is_poisoned() {
-                        match idx.sync_from_storage() {
+                        match idx.sync_from_storage_persisted() {
                             Ok(_) => (Some(idx), None),
                             Err(IndexError::Rebuilding { .. })
                                 if opts.corrupt_recovery
@@ -531,6 +541,12 @@ impl Brain {
                 Err(e) => return Err(e.into()),
             };
         let ro_db = open_ro_db_for(&dir, opts.redb_read_cache_bytes, &st)?;
+        if opts.mode == OpenMode::ReadWrite
+            && !st.is_poisoned()
+            && !st.has_withdrawals_backfill_marker()?
+        {
+            backfill_legacy_withdrawals_once(&ro_db, &st)?;
+        }
         let idem = if opts.mode == OpenMode::ReadWrite {
             IdemStore::load(&dir.join(IDEM_FILE))
         } else {
@@ -552,6 +568,66 @@ impl Brain {
         });
         inner.refresh_watermarks()?;
         Ok(Self { inner })
+    }
+    /// Opens a brain strictly locally for offline repair (`gbrain-next index compact --full`).
+    pub fn open_for_repair(path: impl AsRef<Path>, mut opts: OpenOptions) -> Res<Self> {
+        let dir = path.as_ref().to_path_buf();
+        opts.mode = OpenMode::ReadWrite;
+        opts.create_if_missing = false;
+        opts.corrupt_recovery = CorruptRecoveryPolicy::RebuildSynchronouslyOnOpen;
+        opts.allow_degraded_index = false;
+        Self::open(&dir, opts).map_err(|e| {
+            if e.code() == "rust_store_locked" {
+                e.with_fix_command(format!(
+                    "stop gbrain-next serve, then run gbrain-next index compact --full --brain '{}'",
+                    dir.display()
+                ))
+            } else {
+                e
+            }
+        })
+    }
+    /// Explicitly drains any active background compaction/rebuild before dropping this handle.
+    pub fn close(self) -> CloseReceipt {
+        if let Some(ref idx) = self.inner.idx {
+            let (drained, abandoned_merges) = idx.drain_background();
+            return CloseReceipt {
+                drained,
+                abandoned_merges,
+            };
+        }
+        CloseReceipt {
+            drained: true,
+            abandoned_merges: 0,
+        }
+    }
+    /// Returns the strictly local `.gbrain-index-status.json` telemetry snapshot if available.
+    pub fn index_status(&self) -> Option<IndexStatusSnapshot> {
+        if self.inner.opts.mode == OpenMode::ReadOnly {
+            read_index_status(&self.inner.dir)
+                .ok()
+                .flatten()
+                .or_else(|| self.inner.idx.as_ref().map(LexicalIndex::current_status))
+        } else {
+            self.inner
+                .idx
+                .as_ref()
+                .map(LexicalIndex::current_status)
+                .or_else(|| read_index_status(&self.inner.dir).ok().flatten())
+        }
+    }
+    /// Records live UDS connection telemetry into the local `.gbrain-index-status.json` file.
+    pub fn record_uds_metrics(&self, peak_uds_clients: u64, uds_rejections_total: u64) {
+        if let Some(ref idx) = self.inner.idx {
+            idx.record_uds_metrics(peak_uds_clients, uds_rejections_total);
+        }
+    }
+    /// Returns the last and maximum compaction `publish_lock` hold duration in microseconds.
+    pub fn publish_lock_hold_us(&self) -> (u64, u64) {
+        self.inner
+            .idx
+            .as_ref()
+            .map_or((0, 0), LexicalIndex::publish_lock_hold_us)
     }
     /// `local`.
     pub fn local(&self) -> LocalHandle {
@@ -594,12 +670,18 @@ impl Brain {
     pub fn is_poisoned(&self) -> bool {
         self.inner.st.is_poisoned()
     }
-    /// `compact`.
+    /// Compacts the derived BM25 lexical index AND underlying `redb` storage.
     pub fn compact(&self) -> Res<CompactionReceipt> {
+        self.compact_with_storage(true)
+    }
+    /// Compacts the derived BM25 lexical index, optionally also compacting `redb` (`--storage`).
+    pub fn compact_with_storage(&self, compact_storage: bool) -> Res<CompactionReceipt> {
         let _ = self.inner.check_healthy()?;
         self.inner.require_writable()?;
         let r = self.inner.with_idx(LexicalIndex::compact)?;
-        let _ = self.inner.st.compact()?;
+        if compact_storage {
+            let _ = self.inner.st.compact()?;
+        }
         Ok(r)
     }
     /// `import_dir`.
@@ -613,33 +695,39 @@ impl Brain {
                 "Markdown directory contains .gbrain/access folder rulebooks; keyless M2a cannot enforce folder rulebooks on direct import",
             ));
         }
-        let _g = self.inner.lock();
-        match ingest_markdown_dir(idx, source_dir, opts) {
-            Ok(rep) => {
-                self.inner
-                    .next_p
-                    .fetch_max(rep.next_page_id, Ordering::AcqRel);
-                self.inner
-                    .next_c
-                    .fetch_max(rep.next_chunk_id, Ordering::AcqRel);
-                self.inner.watermarks_stale.store(false, Ordering::Release);
-                let _ = idx.sync_from_storage()?;
-                Ok(rep)
-            }
-            Err(err) => {
-                if let Ok((_, pages)) = self.inner.st.snapshot_page_state()
-                    && let Some(&mp) = pages.keys().max()
-                {
+        let res: Res<IngestReport> = {
+            let _g = self.inner.lock();
+            match ingest_markdown_dir_persisted(idx, source_dir, opts) {
+                Ok(rep) => {
                     self.inner
                         .next_p
-                        .fetch_max(mp.saturating_add(1), Ordering::AcqRel);
+                        .fetch_max(rep.next_page_id, Ordering::AcqRel);
+                    self.inner
+                        .next_c
+                        .fetch_max(rep.next_chunk_id, Ordering::AcqRel);
+                    self.inner.watermarks_stale.store(false, Ordering::Release);
+                    let _ = idx.sync_from_storage_persisted()?;
+                    Ok(rep)
                 }
-                if self.inner.refresh_watermarks().is_err() {
-                    self.inner.watermarks_stale.store(true, Ordering::Release);
+                Err(err) => {
+                    if let Ok((_, pages)) = self.inner.st.snapshot_page_state()
+                        && let Some(&mp) = pages.keys().max()
+                    {
+                        self.inner
+                            .next_p
+                            .fetch_max(mp.saturating_add(1), Ordering::AcqRel);
+                    }
+                    if self.inner.refresh_watermarks().is_err() {
+                        self.inner.watermarks_stale.store(true, Ordering::Release);
+                    }
+                    Err(err.into())
                 }
-                Err(err.into())
             }
-        }
+        };
+        let rep = res?;
+        // Release BrainInner.wlock BEFORE invoking maybe_compact().
+        let _ = self.inner.post_write_compact()?;
+        Ok(rep)
     }
     /// `export_dir`.
     pub fn export_dir(&self, dest_dir: &Path, src: Option<&Ns>) -> Res<ExportReport> {
@@ -1030,11 +1118,23 @@ impl BrainInner {
         }))
     }
 
+    fn post_write_compact(&self) -> Res<bool> {
+        let Some(idx) = self.idx.as_ref() else {
+            return Ok(false);
+        };
+        match idx.maybe_compact() {
+            Ok(compacted) => Ok(compacted),
+            Err(e @ IndexError::Storage(StorageError::KernelPoisoned { .. })) => Err(e.into()),
+            Err(_) => Ok(false),
+        }
+    }
+
     fn put_locked(
         &self,
         ctx: &PutCtx<'_>,
         req: PutPageRequest,
         idem: IdemReq,
+        extra_ops: Vec<WriteOp>,
     ) -> Res<PutPageReceipt> {
         let _ = self.check_healthy()?;
         self.require_writable()?;
@@ -1314,6 +1414,28 @@ impl BrainInner {
         let owner = explicit_owner
             .or_else(|| cur.filter(|_| cur_live).and_then(|m| m.member_owner_id))
             .or(derived_owner);
+        // B-privacy: fail closed pre-write (side_effects: none) on active ## Facts rows matching FACT_PURGES or FACT_WITHDRAWALS across ALL visibilities.
+        let mut ledger_ops = extra_ops;
+        for frow in parse_facts_fence(&req.body, &req.slug) {
+            if frow.active {
+                if let Some(hit) = st.check_fact_blocked(&req.source, &req.slug, &frow.claim)? {
+                    return Err(match hit.kind {
+                        FactBlockKind::Purged => {
+                            Error::fact_purged(Some(frow.row_num), &hit.fingerprint_prefix)
+                        }
+                        FactBlockKind::Withdrawn => {
+                            Error::fact_withdrawn(Some(frow.row_num), &hit.fingerprint_prefix)
+                        }
+                    });
+                }
+            } else if (frow.forgotten || parse_withdrawn_tag(&frow.claim).is_some())
+                && ledger_ops.len() + 1 < MAX_BATCH_OPS
+                && let Some(w_op) =
+                    withdrawn_input_from_struck_row(&req.source, &req.slug, &frow.claim, ts)
+            {
+                ledger_ops.push(WriteOp::RecordFactWithdrawal(w_op));
+            }
+        }
         let up = PageWriteInput {
             page_id: pid,
             source_id: req.source.clone(),
@@ -1329,14 +1451,16 @@ impl BrainInner {
             links,
             aliases,
         };
+        let mut ops = Vec::with_capacity(1 + ledger_ops.len());
+        ops.push(WriteOp::UpsertPage(Box::new(up)));
+        ops.extend(ledger_ops);
         let wb = WriteBatch {
             request_id: rid.clone(),
-            ops: vec![WriteOp::UpsertPage(Box::new(up))],
+            ops,
         };
-        let (r, auto_compacted) = {
+        let r = {
             let idx = self.require_index()?;
-            let b0 = idx.stats().base_epoch;
-            let r = match idx.commit(&wb) {
+            match idx.commit_persisted(&wb) {
                 Ok(r) => r,
                 Err(gbrain_next_index::IndexError::Storage(StorageError::Conflict { message }))
                     if ctx.rmt
@@ -1346,9 +1470,9 @@ impl BrainInner {
                     return Err(Error::permission_denied("access denied"));
                 }
                 Err(e) => return Err(e.into()),
-            };
-            (r, idx.stats().base_epoch > b0)
+            }
         };
+        let auto_compacted = false;
         let vis_lc = if ctx.rmt {
             st.links_from(pid, ctx.sc).map_or(0, |ls| ls.len() as u32)
         } else {
@@ -1519,6 +1643,44 @@ impl BrainInner {
                 "unclean .dirty.marker with no live writer; reopen ReadWrite for recovery",
             ));
         }
+        let (mut index_status, status_err) = match read_index_status(&self.dir) {
+            Ok(Some(st)) => (Some(st), None),
+            Ok(None) => (self.idx.as_ref().map(LexicalIndex::current_status), None),
+            Err(e) => (None, Some(e.to_string())),
+        };
+        let mut bg_error_active = false;
+        let mut bg_non_retryable = false;
+        if let Some(ref err_s) = status_err {
+            bg_error_active = true;
+            bg_non_retryable = true;
+            checks.push(ck(
+                "index_status",
+                false,
+                &format!("unreadable .gbrain-index-status.json: {err_s}"),
+            ));
+        } else if let Some(ref st) = index_status
+            && let Some(ref le) = st.last_error
+        {
+            bg_error_active = true;
+            bg_non_retryable = !le.retryable;
+            checks.push(ck(
+                "background_compaction",
+                false,
+                &format!(
+                    "{} (retryable={}, attempts={}): {}",
+                    le.code, le.retryable, le.attempts, le.message
+                ),
+            ));
+        }
+        if rmt
+            && let Some(ref mut st) = index_status
+            && let Some(ref mut le) = st.last_error
+        {
+            le.trace_path = None;
+            le.fix = None;
+        }
+        let degraded = poisoned || dirty_unclean || !idx_ok || bg_error_active;
+        let ok = fp_ok && !poisoned && !dirty_unclean && idx_ok && !bg_non_retryable && !bg_error_active;
         let tc = if rmt {
             HandleTrustCeiling::RemoteOnly
         } else {
@@ -1536,7 +1698,8 @@ impl BrainInner {
             native_counters: NativeCounters::snapshot(),
         };
         Ok(BrainDoctorReport {
-            ok: fp_ok && !poisoned && !dirty_unclean && idx_ok,
+            ok,
+            degraded,
             mode,
             durability_mode,
             durable,
@@ -1546,6 +1709,7 @@ impl BrainInner {
             poisoned,
             abi,
             index: is,
+            index_status,
             checks,
         })
     }
@@ -1621,7 +1785,7 @@ impl<T: TrustBoundary> ScopedBrain<T> {
                 preserve_existing_policy,
                 skip_if_zero: false,
             },
-            f,
+            |body, aliases, exp, _| f(body, aliases, exp),
         )? {
             UpdateDocOutcome::Committed(r, n) => Ok((r, n)),
             UpdateDocOutcome::Noop { .. } => unreachable!("skip_if_zero is false"),
@@ -1634,76 +1798,84 @@ impl<T: TrustBoundary> ScopedBrain<T> {
         slug: &Sl,
         mut idem: IdemReq,
         opts: UpdateDocOpts,
-        f: impl FnOnce(&mut String, &mut Vec<String>, &mut Vec<LinkWriteInput>) -> Res<u32>,
+        f: impl FnOnce(&mut String, &mut Vec<String>, &mut Vec<LinkWriteInput>, &mut Vec<WriteOp>) -> Res<u32>,
     ) -> Res<UpdateDocOutcome> {
         let st = self.inner.st()?;
         let _ = self.inner.check_healthy()?;
         self.inner.require_writable()?;
-        let _g = self.inner.lock();
-        let sc = self.scope();
-        if let Some((hit, n)) =
-            self.inner
-                .replay_put(&idem, src, slug, &sc, self.trust.is_remote(), None)?
-        {
-            return Ok(UpdateDocOutcome::Committed(hit, n));
-        }
-        let doc = self.inner.get_inner(&sc, src, slug)?;
-        if opts.fact_gate
-            && self.trust.is_remote()
-            && !st.allows_fact_for_page(doc.meta.page_id, &sc)?
-        {
-            return Err(Error::not_found(None));
-        }
-        let pol = self
-            .inner
-            .ro(|rx| BrainInner::policy_in_rx(rx, &doc.meta))?;
-        let op = parse_document(
-            "document.md",
-            &doc.body,
-            &doc.meta.source_id,
-            &pol,
-            DEFAULT_TARGET_CHUNK_WORDS,
-            doc.meta.effective_date_us,
-        )?;
-        let old_w: HashSet<_> = op.links.iter().map(lk_in).collect();
-        let vis: HashSet<_> = doc.links.iter().map(lk_row).collect();
-        let (mut exp, hid): (Vec<_>, Vec<_>) = st
-            .links_from(doc.meta.page_id, &local_scope(true))?
-            .into_iter()
-            .map(to_lin)
-            .filter(|l| !old_w.contains(&lk_in(l)))
-            .partition(|l| vis.contains(&lk_in(l)));
-        let (mut body, mut aliases) = (doc.body, doc.aliases);
-        idem.meta_n = f(&mut body, &mut aliases, &mut exp)?;
-        if opts.skip_if_zero && idem.meta_n == 0 {
-            return Ok(UpdateDocOutcome::Noop {
-                request_id: idem.orig.unwrap_or_else(|| "noop".into()),
-                epoch: self.inner.check_healthy()?.epoch,
-            });
-        }
-        exp.extend(hid);
-        let mn = idem.meta_n;
-        let ck = self.trust.caller_key();
-        let ctx = PutCtx {
-            sc: &sc,
-            rmt: self.trust.is_remote(),
-            caller_key: &ck,
-            replace_explicit_links: true,
-            fact_gate: opts.fact_gate,
-            preserve_existing_policy: opts.preserve_existing_policy,
+        let mut outcome = {
+            let _g = self.inner.lock();
+            let sc = self.scope();
+            if let Some((hit, n)) =
+                self.inner
+                    .replay_put(&idem, src, slug, &sc, self.trust.is_remote(), None)?
+            {
+                return Ok(UpdateDocOutcome::Committed(hit, n));
+            }
+            let doc = self.inner.get_inner(&sc, src, slug)?;
+            if opts.fact_gate
+                && self.trust.is_remote()
+                && !st.allows_fact_for_page(doc.meta.page_id, &sc)?
+            {
+                return Err(Error::not_found(None));
+            }
+            let pol = self
+                .inner
+                .ro(|rx| BrainInner::policy_in_rx(rx, &doc.meta))?;
+            let op = parse_document(
+                "document.md",
+                &doc.body,
+                &doc.meta.source_id,
+                &pol,
+                DEFAULT_TARGET_CHUNK_WORDS,
+                doc.meta.effective_date_us,
+            )?;
+            let old_w: HashSet<_> = op.links.iter().map(lk_in).collect();
+            let vis: HashSet<_> = doc.links.iter().map(lk_row).collect();
+            let (mut exp, hid): (Vec<_>, Vec<_>) = st
+                .links_from(doc.meta.page_id, &local_scope(true))?
+                .into_iter()
+                .map(to_lin)
+                .filter(|l| !old_w.contains(&lk_in(l)))
+                .partition(|l| vis.contains(&lk_in(l)));
+            let (mut body, mut aliases, mut extra_ops) = (doc.body, doc.aliases, Vec::new());
+            idem.meta_n = f(&mut body, &mut aliases, &mut exp, &mut extra_ops)?;
+            if opts.skip_if_zero && idem.meta_n == 0 {
+                return Ok(UpdateDocOutcome::Noop {
+                    request_id: idem.orig.unwrap_or_else(|| "noop".into()),
+                    epoch: self.inner.check_healthy()?.epoch,
+                });
+            }
+            exp.extend(hid);
+            let mn = idem.meta_n;
+            let ck = self.trust.caller_key();
+            let ctx = PutCtx {
+                sc: &sc,
+                rmt: self.trust.is_remote(),
+                caller_key: &ck,
+                replace_explicit_links: true,
+                fact_gate: opts.fact_gate,
+                preserve_existing_policy: opts.preserve_existing_policy,
+            };
+            let mut req = doc_to_put(
+                doc.meta,
+                (!self.trust.is_remote()).then_some(pol),
+                body,
+                aliases,
+                exp,
+            );
+            if self.trust.is_remote() {
+                req.member_owner_id = None;
+            }
+            let r = self.inner.put_locked(&ctx, req, idem, extra_ops)?;
+            UpdateDocOutcome::Committed(r, mn)
         };
-        let mut req = doc_to_put(
-            doc.meta,
-            (!self.trust.is_remote()).then_some(pol),
-            body,
-            aliases,
-            exp,
-        );
-        if self.trust.is_remote() {
-            req.member_owner_id = None;
+        if let UpdateDocOutcome::Committed(ref mut r, _) = outcome
+            && !r.idempotent_replay
+        {
+            r.auto_compacted = self.inner.post_write_compact()?;
         }
-        let r = self.inner.put_locked(&ctx, req, idem)?;
-        Ok(UpdateDocOutcome::Committed(r, mn))
+        Ok(outcome)
     }
 
     fn scan_ordered(
@@ -1771,18 +1943,24 @@ impl<T: TrustBoundary> ScopedBrain<T> {
                 ),
             ])
         })?;
-        let _g = self.inner.lock();
-        let sc = self.scope();
-        let ck = self.trust.caller_key();
-        let ctx = PutCtx {
-            sc: &sc,
-            rmt: self.trust.is_remote(),
-            caller_key: &ck,
-            replace_explicit_links: false,
-            fact_gate: false,
-            preserve_existing_policy: false,
+        let mut receipt = {
+            let _g = self.inner.lock();
+            let sc = self.scope();
+            let ck = self.trust.caller_key();
+            let ctx = PutCtx {
+                sc: &sc,
+                rmt: self.trust.is_remote(),
+                caller_key: &ck,
+                replace_explicit_links: false,
+                fact_gate: false,
+                preserve_existing_policy: false,
+            };
+            self.inner.put_locked(&ctx, req, idem, Vec::new())?
         };
-        self.inner.put_locked(&ctx, req, idem)
+        if !receipt.idempotent_replay {
+            receipt.auto_compacted = self.inner.post_write_compact()?;
+        }
+        Ok(receipt)
     }
 
     /// `edit_page`.
@@ -1863,59 +2041,101 @@ impl<T: TrustBoundary> ScopedBrain<T> {
                 if purged { "1" } else { "0" },
             ])
         })?;
-        let _g = self.inner.lock();
-        if let Some(hit) = self.inner.replay_delete(&idem, src, slug, purged)? {
-            return Ok(hit);
-        }
-        let lk = if purged && !self.trust.is_remote() {
-            local_scope(true)
-        } else {
-            self.scope()
-        };
-        let pid = st.get_page_meta_by_slug(src, slug, &lk)?.page_id;
-        let (orig_id, id) = if let (Some(o), Some(s)) = (idem.orig, idem.scoped) {
-            (o, s)
-        } else {
-            let auto = self.inner.req_id("del")?;
-            let o = auto.as_str().to_owned();
-            let s = if self.trust.is_remote() {
-                scope_remote_rid(&self.trust.caller_key(), &o)?
+        let receipt = {
+            let _g = self.inner.lock();
+            if let Some(hit) = self.inner.replay_delete(&idem, src, slug, purged)? {
+                return Ok(hit);
+            }
+            let lk = if purged && !self.trust.is_remote() {
+                local_scope(true)
             } else {
-                auto
+                self.scope()
             };
-            (o, s)
-        };
-        let op = if purged {
-            WriteOp::PurgePage { page_id: pid }
-        } else {
-            WriteOp::SoftDeletePage {
+            let pid = st.get_page_meta_by_slug(src, slug, &lk)?.page_id;
+            let (orig_id, id) = if let (Some(o), Some(s)) = (idem.orig, idem.scoped) {
+                (o, s)
+            } else {
+                let auto = self.inner.req_id("del")?;
+                let o = auto.as_str().to_owned();
+                let s = if self.trust.is_remote() {
+                    scope_remote_rid(&self.trust.caller_key(), &o)?
+                } else {
+                    auto
+                };
+                (o, s)
+            };
+            let ts = now_ts();
+            let mut ops = Vec::new();
+            let mut overflow_ops = Vec::new();
+            if purged {
+                if let Ok((_, body, _)) = st.read_full_body(pid, &local_scope(true)) {
+                    for frow in parse_facts_fence(&body, slug) {
+                        let extra = if frow.active {
+                            Some(WriteOp::RecordFactPurge(FactPurgeInput::for_claim(
+                                src.clone(),
+                                Some(slug.clone()),
+                                &frow.claim,
+                                ts,
+                            )))
+                        } else if frow.forgotten || parse_withdrawn_tag(&frow.claim).is_some() {
+                            withdrawn_input_from_struck_row(src, slug, &frow.claim, ts)
+                                .map(WriteOp::RecordFactWithdrawal)
+                        } else {
+                            None
+                        };
+                        if let Some(op) = extra {
+                            if ops.len() + 1 < MAX_BATCH_OPS {
+                                ops.push(op);
+                            } else {
+                                overflow_ops.push(op);
+                            }
+                        }
+                    }
+                }
+                ops.push(WriteOp::PurgePage { page_id: pid });
+            } else {
+                ops.push(WriteOp::SoftDeletePage {
+                    page_id: pid,
+                    deleted_at_us: ts,
+                });
+            }
+            let r = self.inner.with_idx(|idx| {
+                idx.commit_persisted(&WriteBatch {
+                    request_id: id.clone(),
+                    ops,
+                })
+            })?;
+            for chunk in overflow_ops.chunks(MAX_BATCH_OPS) {
+                let ov_id = self.inner.req_id("del-fp")?;
+                let _ = self.inner.with_idx(|idx| {
+                    idx.commit_persisted(&WriteBatch {
+                        request_id: ov_id,
+                        ops: chunk.to_vec(),
+                    })
+                })?;
+            }
+            if let Some(h) = idem.hash {
+                self.inner.record_idem(
+                    id.as_str(),
+                    Idem(h, pid.get(), r.epoch, 0, 0, 0),
+                    idem.explicit,
+                );
+            }
+            DeleteReceipt {
+                request_id: orig_id,
                 page_id: pid,
-                deleted_at_us: now_ts(),
+                source: src.as_str().into(),
+                slug: slug.as_str().into(),
+                purged,
+                epoch: r.epoch,
+                idempotent_replay: r.replayed,
+                durable: r.durable,
             }
         };
-        let r = self.inner.with_idx(|idx| {
-            idx.commit(&WriteBatch {
-                request_id: id.clone(),
-                ops: vec![op],
-            })
-        })?;
-        if let Some(h) = idem.hash {
-            self.inner.record_idem(
-                id.as_str(),
-                Idem(h, pid.get(), r.epoch, 0, 0, 0),
-                idem.explicit,
-            );
+        if !receipt.idempotent_replay {
+            let _ = self.inner.post_write_compact()?;
         }
-        Ok(DeleteReceipt {
-            request_id: orig_id,
-            page_id: pid,
-            source: src.as_str().into(),
-            slug: slug.as_str().into(),
-            purged,
-            epoch: r.epoch,
-            idempotent_replay: r.replayed,
-            durable: r.durable,
-        })
+        Ok(receipt)
     }
 
     /// `get_page`.
@@ -2276,10 +2496,10 @@ impl<T: TrustBoundary> ScopedBrain<T> {
             ));
         }
         let fp = normalize_claim_fingerprint(&fact);
-        let wtag = format!(
-            "[withdrawn:{}]",
-            &format!("{:x}", Sha256::digest(fp.as_bytes()))[..16]
-        );
+        let fp_v2 = fact_fingerprint_v2_hex(&fact);
+        let fp_v1 = fact_fingerprint_v1_hex(&fact);
+        let fp_l16 = legacy_withdrawn_prefix_16(&fact);
+        let fp_v2_16 = &fp_v2[..16];
         let idem = self.idem_req(rid, || {
             sha_hex(&[
                 "remember",
@@ -2300,158 +2520,167 @@ impl<T: TrustBoundary> ScopedBrain<T> {
             already_present,
             epoch,
         };
-        let _g = self.inner.lock();
-        let sc = self.scope();
-        if let Some((h, _)) =
-            self.inner
-                .replay_put(&idem, src, slug, &sc, self.trust.is_remote(), None)?
-        {
-            return Ok(mk_rcpt(h.request_id, h.page_id, false, h.epoch));
-        }
-        let lk = if self.trust.is_remote() {
-            sc.clone()
-        } else {
-            local_scope(true)
-        };
-        let cur = match self.inner.get_inner(&lk, src, slug) {
-            Ok(d) => Some(d),
-            Err(e) if e.code() == "not_found" => None,
-            Err(e) => return Err(e),
-        };
-        if self.trust.is_remote() {
-            match &cur {
-                Some(d) if !st.allows_fact_for_page(d.meta.page_id, &sc)? => {
-                    return Err(Error::not_found(None));
-                }
-                None => {
-                    let mut create_pol = PolicyKey::public_world(src.clone());
-                    if let Some(rest) = slug.as_str().strip_prefix(MEMBER_PAGE_PREFIX) {
-                        let seg = rest.split('/').next().unwrap_or(rest);
-                        let mp = MemberId::new(seg).ok().and_then(|id| {
-                            Principal::normalize(&format!("member:{}", id.as_str()))
-                        });
-                        if let Some(mp) = mp.filter(|p| is_sole_member_caller(&sc, p)) {
-                            create_pol.page_readers = PageReaders::AllowList(vec![mp]);
-                        } else {
-                            return Err(Error::permission_denied(
-                                "remote callers can only create their own memory/members/<id> page",
-                            ));
-                        }
-                    }
-                    if !create_pol
-                        .to_chunk_policy_meta(slug.clone(), false)
-                        .allows_fact(&sc)
-                    {
+        let (rcpt, committed_new) = {
+            let _g = self.inner.lock();
+            let sc = self.scope();
+            if let Some((h, _)) =
+                self.inner
+                    .replay_put(&idem, src, slug, &sc, self.trust.is_remote(), None)?
+            {
+                return Ok(mk_rcpt(h.request_id, h.page_id, false, h.epoch));
+            }
+            let lk = if self.trust.is_remote() {
+                sc.clone()
+            } else {
+                local_scope(true)
+            };
+            let cur = match self.inner.get_inner(&lk, src, slug) {
+                Ok(d) => Some(d),
+                Err(e) if e.code() == "not_found" => None,
+                Err(e) => return Err(e),
+            };
+            if self.trust.is_remote() {
+                match &cur {
+                    Some(d) if !st.allows_fact_for_page(d.meta.page_id, &sc)? => {
                         return Err(Error::not_found(None));
                     }
-                }
-                _ => {}
-            }
-        }
-        let cur_live = cur.as_ref().is_some_and(|d| d.meta.deleted_at_us.is_none());
-        let mut next_n = 1_u32;
-        let mut kept_withdrawn = Vec::new();
-        if let Some(d) = &cur {
-            for row in parse_facts_fence(&d.body, slug) {
-                if cur_live {
-                    next_n = next_n.max(row.row_num.saturating_add(1));
-                }
-                let rfp = normalize_claim_fingerprint(&row.claim);
-                if row.forgotten && (rfp == fp || rfp == wtag) {
-                    return Err(KernelError::FactWithdrawn {
-                        message: "claim previously withdrawn".into(),
+                    None => {
+                        let mut create_pol = PolicyKey::public_world(src.clone());
+                        if let Some(rest) = slug.as_str().strip_prefix(MEMBER_PAGE_PREFIX) {
+                            let seg = rest.split('/').next().unwrap_or(rest);
+                            let mp = MemberId::new(seg).ok().and_then(|id| {
+                                Principal::normalize(&format!("member:{}", id.as_str()))
+                            });
+                            if let Some(mp) = mp.filter(|p| is_sole_member_caller(&sc, p)) {
+                                create_pol.page_readers = PageReaders::AllowList(vec![mp]);
+                            } else {
+                                return Err(Error::permission_denied(
+                                    "remote callers can only create their own memory/members/<id> page",
+                                ));
+                            }
+                        }
+                        if !create_pol
+                            .to_chunk_policy_meta(slug.clone(), false)
+                            .allows_fact(&sc)
+                        {
+                            return Err(Error::not_found(None));
+                        }
                     }
-                    .into());
-                }
-                if cur_live && row.active && rfp == fp {
-                    return Ok(mk_rcpt(
-                        idem.orig.unwrap_or_else(|| "noop".into()),
-                        d.meta.page_id,
-                        true,
-                        self.inner.check_healthy()?.epoch,
-                    ));
-                }
-                if !cur_live && row.forgotten {
-                    let tag = if rfp
-                        .strip_prefix("[withdrawn:")
-                        .and_then(|s| s.strip_suffix(']'))
-                        .is_some_and(|hex| {
-                            hex.len() == 16 && hex.bytes().all(|b| b.is_ascii_hexdigit())
-                        }) {
-                        rfp
-                    } else {
-                        format!(
-                            "[withdrawn:{}]",
-                            &format!("{:x}", Sha256::digest(rfp.as_bytes()))[..16]
-                        )
-                    };
-                    let idx = kept_withdrawn.len() + 1;
-                    kept_withdrawn.push(format!(
-                        "| {idx} | ~~{tag}~~ | fact | high | private | notable |  |  |  | forgotten: redacted |"
-                    ));
+                    _ => {}
                 }
             }
-            if !cur_live {
-                next_n = u32::try_from(kept_withdrawn.len())
-                    .unwrap_or(u32::MAX)
-                    .saturating_add(1);
+            // Persistent visibility-free FACT_PURGES + FACT_WITHDRAWALS check (respecting GST-2346).
+            if let Some(hit) = st.check_fact_blocked(src, slug, &fact)? {
+                return Err(match hit.kind {
+                    FactBlockKind::Purged => Error::fact_purged(None, &hit.fingerprint_prefix),
+                    FactBlockKind::Withdrawn => {
+                        Error::fact_withdrawn(None, &hit.fingerprint_prefix)
+                    }
+                });
             }
-        }
-        let row = format!(
-            "| {next_n} | {fact} | {kind} | high | shared | notable |  |  | {} | origin={}; fp={fp} |",
-            sanitize_fact_cell(prov),
-            sanitize_fact_cell(origin)
-        );
-        let mut put = if cur_live && let Some(d) = cur {
-            let pol = self.inner.ro(|rx| BrainInner::policy_in_rx(rx, &d.meta))?;
-            let ls = st
-                .links_from(d.meta.page_id, &local_scope(true))?
-                .into_iter()
-                .map(to_lin)
-                .collect();
-            doc_to_put(
-                d.meta,
-                (!self.trust.is_remote()).then_some(pol),
-                append_fact(&d.body, &row),
-                d.aliases,
-                ls,
-            )
-        } else {
-            let raw_seg = slug.as_str().rsplit('/').next().unwrap_or(slug.as_str());
-            let t_raw = raw_seg.replace('-', " ");
-            let t = if t_raw.trim().is_empty() {
-                raw_seg.to_owned()
-            } else {
-                t_raw
-            };
-            let rows_block = if kept_withdrawn.is_empty() {
-                row
-            } else {
-                format!("{}\n{row}", kept_withdrawn.join("\n"))
-            };
-            let mut p = PutPageRequest::new(
-                src.clone(),
-                slug.clone(),
-                t.clone(),
-                format!("# {t}\n\n## Facts\n\n{F_BEGIN}\n{F_HDR}\n{rows_block}\n{F_END}\n"),
+            let cur_live = cur.as_ref().is_some_and(|d| d.meta.deleted_at_us.is_none());
+            let mut next_n = 1_u32;
+            let mut kept_withdrawn = Vec::new();
+            if let Some(d) = &cur {
+                for row in parse_facts_fence(&d.body, slug) {
+                    if cur_live {
+                        next_n = next_n.max(row.row_num.saturating_add(1));
+                    }
+                    let tag_hex = parse_withdrawn_tag(&row.claim);
+                    let rfp = normalize_claim_fingerprint(&row.claim);
+                    let row_matches_withdrawn = row.forgotten
+                        && (tag_hex.as_deref().is_some_and(|h| {
+                            h == fp_v2 || h == fp_v1 || h == fp_v2_16 || h == fp_l16
+                        }) || (tag_hex.is_none() && rfp == fp));
+                    if row_matches_withdrawn {
+                        return Err(Error::fact_withdrawn(None, fp_v2_16));
+                    }
+                    if cur_live && row.active && rfp == fp {
+                        return Ok(mk_rcpt(
+                            idem.orig.unwrap_or_else(|| "noop".into()),
+                            d.meta.page_id,
+                            true,
+                            self.inner.check_healthy()?.epoch,
+                        ));
+                    }
+                    if !cur_live && row.forgotten {
+                        let tag = if let Some(hex) = tag_hex {
+                            format!("[withdrawn:{hex}]")
+                        } else {
+                            format!("[withdrawn:{}]", &fact_fingerprint_v2_hex(&row.claim)[..16])
+                        };
+                        let idx = kept_withdrawn.len() + 1;
+                        kept_withdrawn.push(format!(
+                            "| {idx} | ~~{tag}~~ | fact | high | private | notable |  |  |  | forgotten: redacted |"
+                        ));
+                    }
+                }
+                if !cur_live {
+                    next_n = u32::try_from(kept_withdrawn.len())
+                        .unwrap_or(u32::MAX)
+                        .saturating_add(1);
+                }
+            }
+            let row = format!(
+                "| {next_n} | {fact} | {kind} | high | shared | notable |  |  | {} | origin={}; fp={fp} |",
+                sanitize_fact_cell(prov),
+                sanitize_fact_cell(origin)
             );
-            p.page_type = "entity".into();
-            p
+            let mut put = if cur_live && let Some(d) = cur {
+                let pol = self.inner.ro(|rx| BrainInner::policy_in_rx(rx, &d.meta))?;
+                let ls = st
+                    .links_from(d.meta.page_id, &local_scope(true))?
+                    .into_iter()
+                    .map(to_lin)
+                    .collect();
+                doc_to_put(
+                    d.meta,
+                    (!self.trust.is_remote()).then_some(pol),
+                    append_fact(&d.body, &row),
+                    d.aliases,
+                    ls,
+                )
+            } else {
+                let raw_seg = slug.as_str().rsplit('/').next().unwrap_or(slug.as_str());
+                let t_raw = raw_seg.replace('-', " ");
+                let t = if t_raw.trim().is_empty() {
+                    raw_seg.to_owned()
+                } else {
+                    t_raw
+                };
+                let rows_block = if kept_withdrawn.is_empty() {
+                    row
+                } else {
+                    format!("{}\n{row}", kept_withdrawn.join("\n"))
+                };
+                let mut p = PutPageRequest::new(
+                    src.clone(),
+                    slug.clone(),
+                    t.clone(),
+                    format!("# {t}\n\n## Facts\n\n{F_BEGIN}\n{F_HDR}\n{rows_block}\n{F_END}\n"),
+                );
+                p.page_type = "entity".into();
+                p
+            };
+            if self.trust.is_remote() {
+                put.member_owner_id = None;
+            }
+            let ck = self.trust.caller_key();
+            let ctx = PutCtx {
+                sc: &sc,
+                rmt: self.trust.is_remote(),
+                caller_key: &ck,
+                replace_explicit_links: cur_live,
+                fact_gate: true,
+                preserve_existing_policy: cur_live,
+            };
+            let r = self.inner.put_locked(&ctx, put, idem, Vec::new())?;
+            (mk_rcpt(r.request_id, r.page_id, false, r.epoch), !r.idempotent_replay)
         };
-        if self.trust.is_remote() {
-            put.member_owner_id = None;
+        if committed_new {
+            let _ = self.inner.post_write_compact()?;
         }
-        let ck = self.trust.caller_key();
-        let ctx = PutCtx {
-            sc: &sc,
-            rmt: self.trust.is_remote(),
-            caller_key: &ck,
-            replace_explicit_links: cur_live,
-            fact_gate: true,
-            preserve_existing_policy: cur_live,
-        };
-        let r = self.inner.put_locked(&ctx, put, idem)?;
-        Ok(mk_rcpt(r.request_id, r.page_id, false, r.epoch))
+        Ok(rcpt)
     }
 
     /// `forget`.
@@ -2481,9 +2710,25 @@ impl<T: TrustBoundary> ScopedBrain<T> {
                 preserve_existing_policy: true,
                 skip_if_zero: true,
             },
-            |body, _, _| {
-                let (nb, n) = strike_facts(body, tgt, reason)?;
+            |body, _, _, extra_ops| {
+                let (nb, n, struck) = strike_facts(body, tgt, reason)?;
                 *body = nb;
+                if let Some(claim_raw) = struck {
+                    let why_txt = if reason.trim().is_empty() {
+                        "user_requested".to_owned()
+                    } else {
+                        sanitize_fact_cell(reason)
+                    };
+                    let reason_safe = SafeText::new(why_txt)
+                        .unwrap_or_else(|_| SafeText::new("user_requested").expect("valid"));
+                    extra_ops.push(WriteOp::RecordFactWithdrawal(FactWithdrawalInput::for_claim(
+                        src.clone(),
+                        Some(slug.clone()),
+                        &claim_raw,
+                        now_ts(),
+                        reason_safe,
+                    )));
+                }
                 Ok(n)
             },
         )? {
@@ -2563,26 +2808,114 @@ impl LocalHandle {
             })?
             .0)
     }
-    /// `commit_batch`.
+    /// Records a durable fact withdrawal fence (subject None means source-wide wildcard, respecting GST-2346).
+    pub fn record_fact_withdrawal(
+        &self,
+        src: &Ns,
+        subject: Option<&Sl>,
+        claim: &str,
+        reason: &str,
+        rid: Rid,
+    ) -> Res<CommitReceipt> {
+        let _ = self.inner.check_healthy()?;
+        self.inner.require_writable()?;
+        let cleaned = sanitize_fact_cell(claim);
+        if cleaned.is_empty() {
+            return Err(Error::invalid_argument("claim", "must not be empty"));
+        }
+        let why_txt = if reason.trim().is_empty() {
+            "user_requested".to_owned()
+        } else {
+            sanitize_fact_cell(reason)
+        };
+        let reason_safe = SafeText::new(why_txt)?;
+        let req_id = match rid {
+            Some(r) => r,
+            None => self.inner.req_id("wdr")?,
+        };
+        let rec = {
+            let _g = self.inner.lock();
+            self.inner.with_idx(|idx| {
+                idx.commit_persisted(&WriteBatch {
+                    request_id: req_id,
+                    ops: vec![WriteOp::RecordFactWithdrawal(FactWithdrawalInput::for_claim(
+                        src.clone(),
+                        subject.cloned(),
+                        &cleaned,
+                        now_ts(),
+                        reason_safe,
+                    ))],
+                })
+            })?
+        };
+        if !rec.replayed {
+            let _ = self.inner.post_write_compact()?;
+        }
+        Ok(rec)
+    }
+    /// Records a durable fact purge tombstone (subject None means source-wide wildcard, respecting GST-2346).
+    pub fn record_fact_purge(
+        &self,
+        src: &Ns,
+        subject: Option<&Sl>,
+        claim: &str,
+        rid: Rid,
+    ) -> Res<CommitReceipt> {
+        let _ = self.inner.check_healthy()?;
+        self.inner.require_writable()?;
+        let cleaned = sanitize_fact_cell(claim);
+        if cleaned.is_empty() {
+            return Err(Error::invalid_argument("claim", "must not be empty"));
+        }
+        let req_id = match rid {
+            Some(r) => r,
+            None => self.inner.req_id("prg")?,
+        };
+        let rec = {
+            let _g = self.inner.lock();
+            self.inner.with_idx(|idx| {
+                idx.commit_persisted(&WriteBatch {
+                    request_id: req_id,
+                    ops: vec![WriteOp::RecordFactPurge(FactPurgeInput::for_claim(
+                        src.clone(),
+                        subject.cloned(),
+                        &cleaned,
+                        now_ts(),
+                    ))],
+                })
+            })?
+        };
+        if !rec.replayed {
+            let _ = self.inner.post_write_compact()?;
+        }
+        Ok(rec)
+    }
+    /// Commits a raw storage `WriteBatch` and runs post-write compaction outside the writer lock.
     pub fn commit_batch(&self, batch: &WriteBatch) -> Res<CommitReceipt> {
         let _ = self.inner.check_healthy()?;
         self.inner.require_writable()?;
-        let _g = self.inner.lock();
-        let rec = self.inner.with_idx(|idx| idx.commit(batch))?;
-        let (mut max_p, mut max_c) = (0_u64, 0_u64);
-        for op in &batch.ops {
-            if let WriteOp::UpsertPage(u) = op {
-                max_p = max_p.max(u.page_id.get().saturating_add(1));
-                for ch in &u.chunks {
-                    max_c = max_c.max(ch.chunk_id.get().saturating_add(1));
+        let rec = {
+            let _g = self.inner.lock();
+            let rec = self.inner.with_idx(|idx| idx.commit_persisted(batch))?;
+            let (mut max_p, mut max_c) = (0_u64, 0_u64);
+            for op in &batch.ops {
+                if let WriteOp::UpsertPage(u) = op {
+                    max_p = max_p.max(u.page_id.get().saturating_add(1));
+                    for ch in &u.chunks {
+                        max_c = max_c.max(ch.chunk_id.get().saturating_add(1));
+                    }
                 }
             }
-        }
-        if max_p > 0 {
-            self.inner.next_p.fetch_max(max_p, Ordering::AcqRel);
-        }
-        if max_c > 0 {
-            self.inner.next_c.fetch_max(max_c, Ordering::AcqRel);
+            if max_p > 0 {
+                self.inner.next_p.fetch_max(max_p, Ordering::AcqRel);
+            }
+            if max_c > 0 {
+                self.inner.next_c.fetch_max(max_c, Ordering::AcqRel);
+            }
+            rec
+        };
+        if !rec.replayed {
+            let _ = self.inner.post_write_compact()?;
         }
         Ok(rec)
     }
@@ -2860,7 +3193,76 @@ fn contains_claim_tokens(haystack: &str, needle: &str) -> bool {
     let n = claim_tokens(needle);
     !n.is_empty() && h.len() >= n.len() && h.windows(n.len()).any(|w| w == n.as_slice())
 }
-fn strike_facts(body: &str, target: &str, reason: &str) -> Res<(String, u32)> {
+fn withdrawn_input_from_struck_row(
+    src: &Ns,
+    slug: &Sl,
+    raw_claim: &str,
+    ts: TimestampUs,
+) -> Option<FactWithdrawalInput> {
+    let reason = SafeText::new("backfill").ok()?;
+    if let Some(hex) = parse_withdrawn_tag(raw_claim) {
+        if hex.len() == 64 {
+            return Some(FactWithdrawalInput {
+                source_id: src.clone(),
+                subject: Some(slug.clone()),
+                fp_v2: Some(hex),
+                fp_v1: None,
+                legacy_prefix_16: None,
+                withdrawn_at_us: ts,
+                reason,
+            });
+        }
+        return Some(FactWithdrawalInput::for_legacy_prefix(
+            src.clone(),
+            Some(slug.clone()),
+            &hex,
+            ts,
+            reason,
+        ));
+    }
+    let cleaned = sanitize_fact_cell(raw_claim);
+    if cleaned.is_empty() {
+        return None;
+    }
+    Some(FactWithdrawalInput::for_claim(
+        src.clone(),
+        Some(slug.clone()),
+        &cleaned,
+        ts,
+        reason,
+    ))
+}
+
+fn backfill_legacy_withdrawals_once(ro_db: &ReadOnlyDatabase, st: &Storage) -> Res<()> {
+    let rx = ro_db.begin_read()?;
+    let meta_tbl = rx.open_table(PAGE_META)?;
+    let bodies_tbl = rx.open_table(PAGE_BODIES)?;
+    let ts = now_ts();
+    let mut rows = Vec::new();
+    for item in meta_tbl.iter()? {
+        let (_, v) = item?;
+        let meta = PageMetaRow::decode(v.value())?;
+        let Some(bg) = bodies_tbl.get(meta.dense_slot)? else {
+            continue;
+        };
+        let Ok((body, _, _)) = decode_full_body(bg.value()) else {
+            continue;
+        };
+        for frow in parse_facts_fence(&body, &meta.slug) {
+            if (frow.forgotten || parse_withdrawn_tag(&frow.claim).is_some())
+                && let Some(w) =
+                    withdrawn_input_from_struck_row(&meta.source_id, &meta.slug, &frow.claim, ts)
+            {
+                rows.push(w);
+            }
+        }
+    }
+    drop((bodies_tbl, meta_tbl, rx));
+    let _ = st.record_withdrawals_backfill(&rows)?;
+    Ok(())
+}
+
+fn strike_facts(body: &str, target: &str, reason: &str) -> Res<(String, u32, Option<String>)> {
     let target = sanitize_fact_cell(target);
     let target = target.as_str();
     let tfp = normalize_claim_fingerprint(target);
@@ -2901,7 +3303,7 @@ fn strike_facts(body: &str, target: &str, reason: &str) -> Res<(String, u32)> {
         exact_hits
     };
     if chosen.is_empty() {
-        return Ok((body.to_owned(), 0));
+        return Ok((body.to_owned(), 0, None));
     }
     if chosen.len() > 1 {
         return Err(Error::invalid_argument(
@@ -2913,10 +3315,8 @@ fn strike_facts(body: &str, target: &str, reason: &str) -> Res<(String, u32)> {
         ));
     }
     let (hit_idx, mut c) = chosen.into_iter().next().expect("checked len == 1");
-    let h = format!(
-        "{:x}",
-        Sha256::digest(normalize_claim_fingerprint(&c[1]).as_bytes())
-    );
+    let raw_struck_claim = c[1].clone();
+    let h = fact_fingerprint_v2_hex(&raw_struck_claim);
     (c[1], c[9]) = (
         format!("~~[withdrawn:{}]~~", &h[..16]),
         format!("forgotten: {why}"),
@@ -2936,7 +3336,7 @@ fn strike_facts(body: &str, target: &str, reason: &str) -> Res<(String, u32)> {
             out.push_str(line);
         }
     }
-    Ok((out, 1))
+    Ok((out, 1, Some(raw_struck_claim)))
 }
 fn strip_multi_open_brackets(s: &str) -> String {
     let mut out = String::with_capacity(s.len());

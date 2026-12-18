@@ -6,23 +6,59 @@ use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use gbrain_next::{Brain, Error, OpenOptions, PutPageRequest, all_error_codes, lookup_error_code};
+use gbrain_next::{
+    Brain, CompactionMode, Error, OpenOptions, PutPageRequest, all_error_codes, lookup_error_code,
+};
 use gbrain_next_domain::{
     EXPECTED_SCHEMA_FINGERPRINT_FNV1A, PageSlug, RequestId, SafeText, SourceNamespace,
 };
 use gbrain_next_index::IngestOptions;
-use gbrain_next_storage::{DurabilityMode, OpenMode, STORE_FILE_NAME};
+use gbrain_next_storage::{DurabilityMode, OpenMode};
 use serde::Serialize;
 use serde_json::{Map, Value, json};
 
 use crate::bench::run_ledger;
-use crate::mcp::{dispatch_scoped, run_serve};
+use crate::mcp::{dispatch_scoped, run_serve_with_options};
 use crate::migrate::migrate_from_pglite;
 use crate::setup::{SetupOptions, run_setup};
 
-const BOOLS: &str = "--json --readonly --stdin --private --purge --confirm-purge --include-deleted --takeover --confirm-takeover --skip-smoke --dry-run";
-const KV_FLAGS: &str = "--brain --durability --source --type --kind --match --old --new --to-source --reason --content-origin --provenance --request-id --limit --section --since --title --body --file --alias --entity --dir --name --config-dir --from-pglite --tier";
+const BOOLS: &str = "--json --readonly --stdin --private --purge --confirm-purge --include-deleted --takeover --confirm-takeover --skip-smoke --dry-run --selftest --full --storage --help -h";
+const KV_FLAGS: &str = "--brain --durability --source --type --kind --match --old --new --to-source --reason --content-origin --provenance --request-id --limit --section --since --title --body --file --alias --entity --dir --name --config-dir --from-pglite --tier --compaction-mode --compact-deadline-ms";
 const STR_MAP: &str = "--source:source --type:page_type --kind:kind --match:match --old:old_text --to-source:to_source --reason:reason --content-origin:content_origin --provenance:provenance --request-id:request_id";
+
+fn subcommand_help(cmd: &str) -> Option<&'static str> {
+    Some(match cmd {
+        "init" => "USAGE: gbrain-next init [--brain <DIR>] [--durability full|barrier] [--json]\nEXAMPLE: gbrain-next init --brain ~/.gbrain-next --json\n",
+        "import" => "USAGE: gbrain-next import <DIR> [--brain <DIR>] [--source <NS>] [--compaction-mode defer|inline|background|manual] [--json]\nEXAMPLE: gbrain-next import ./notes --brain ~/.gbrain-next --source notes --json\n",
+        "put" => "USAGE: gbrain-next put <SLUG> (--body <TEXT> | --file <PATH> | --stdin) [--title <T>] [--type <T>] [--source <NS>] [--private] [--json]\nEXAMPLE: gbrain-next put hello --title Hello --body 'World' --brain ~/.gbrain-next --json\n",
+        "edit" => "USAGE: gbrain-next edit <SLUG> [--old <TEXT>] (--new <TEXT> | --stdin) [--source <NS>] [--json]\nEXAMPLE: gbrain-next edit hello --old World --new Rust --brain ~/.gbrain-next --json\n",
+        "get" => "USAGE: gbrain-next get <SLUG[#line=N-M]> [--source <NS>] [--section <N>] [--json]\nEXAMPLE: gbrain-next get hello --brain ~/.gbrain-next --json\n",
+        "delete" => "USAGE: gbrain-next delete <SLUG> [--source <NS>] [--purge --confirm-purge] [--json]\nEXAMPLE: gbrain-next delete hello --brain ~/.gbrain-next --json\n",
+        "search" => "USAGE: gbrain-next search <QUERY> [--source <NS>] [--type <T>] [--match keyword|hybrid] [--limit <N>] [--json]\nEXAMPLE: gbrain-next search 'rust index' --brain ~/.gbrain-next --json\n",
+        "query" => "USAGE: gbrain-next query <QUERY> [--source <NS>] [--type <T>] [--match keyword|hybrid] [--limit <N>] [--json]\nEXAMPLE: gbrain-next query 'rust index' --brain ~/.gbrain-next --json\n",
+        "list" => "USAGE: gbrain-next list [--source <NS>] [--type <T>] [--include-deleted] [--limit <N>] [--json]\nEXAMPLE: gbrain-next list --brain ~/.gbrain-next --json\n",
+        "find" => "USAGE: gbrain-next find <PATTERN> [--source <NS>] [--type <T>] [--limit <N>] [--json]\nEXAMPLE: gbrain-next find 'hello*' --brain ~/.gbrain-next --json\n",
+        "links" => "USAGE: gbrain-next links <SLUG> [--source <NS>] [--json]\nEXAMPLE: gbrain-next links hello --brain ~/.gbrain-next --json\n",
+        "backlinks" => "USAGE: gbrain-next backlinks <SLUG> [--source <NS>] [--json]\nEXAMPLE: gbrain-next backlinks hello --brain ~/.gbrain-next --json\n",
+        "add-link" => "USAGE: gbrain-next add-link <FROM_SLUG> <TO_SLUG> [--kind <K>] [--source <NS>] [--to-source <NS>] [--json]\nEXAMPLE: gbrain-next add-link a b --kind mentions --brain ~/.gbrain-next --json\n",
+        "remove-link" => "USAGE: gbrain-next remove-link <FROM_SLUG> <TO_SLUG> [--kind <K>] [--source <NS>] [--to-source <NS>] [--json]\nEXAMPLE: gbrain-next remove-link a b --kind mentions --brain ~/.gbrain-next --json\n",
+        "timeline" => "USAGE: gbrain-next timeline [--source <NS>] [--since <EPOCH_US>] [--limit <N>] [--json]\nEXAMPLE: gbrain-next timeline --brain ~/.gbrain-next --json\n",
+        "alias" => "USAGE: gbrain-next alias add <SLUG> <ALIAS> [--source <NS>] [--json]\nEXAMPLE: gbrain-next alias add alice 'Alice Example' --brain ~/.gbrain-next --json\n",
+        "resolve-alias" => "USAGE: gbrain-next resolve-alias <ALIAS> [--source <NS>] [--json]\nEXAMPLE: gbrain-next resolve-alias 'Alice Example' --brain ~/.gbrain-next --json\n",
+        "remember" => "USAGE: gbrain-next remember --entity <SLUG> <FACT> [--kind fact|event|preference|commitment|belief] [--provenance <P>] [--json]\nEXAMPLE: gbrain-next remember --entity alice 'Prefers Rust' --brain ~/.gbrain-next --json\n",
+        "forget" => "USAGE: gbrain-next forget --entity <SLUG> <CLAIM> [--reason <R>] [--json]\nEXAMPLE: gbrain-next forget --entity alice 'Prefers Rust' --reason privacy --brain ~/.gbrain-next --json\n",
+        "index" => "USAGE: gbrain-next index compact [--full] [--storage] [--brain <DIR>] [--json] | gbrain-next index status [--brain <DIR>] [--json]\nEXAMPLE: gbrain-next index compact --brain ~/.gbrain-next --json\n",
+        "write-request" => "USAGE: gbrain-next write-request <REQUEST_ID> [--brain <DIR>] [--json]\nEXAMPLE: gbrain-next write-request req-1 --brain ~/.gbrain-next --json\n",
+        "export" => "USAGE: gbrain-next export --dir <EMPTY_DIR> [--source <NS>] [--brain <DIR>] [--json]\nEXAMPLE: gbrain-next export --dir ./backup-md --brain ~/.gbrain-next --json\n",
+        "doctor" => "USAGE: gbrain-next doctor [--brain <DIR>] [--selftest] [--json]\nEXAMPLE: gbrain-next doctor --brain ~/.gbrain-next --json\n",
+        "errors" => "USAGE: gbrain-next errors [CODE] [--json]\nEXAMPLE: gbrain-next errors fact_withdrawn --json\n",
+        "setup" => "USAGE: gbrain-next setup claude-code|codex [--brain <DIR>] [--name <NAME>] [--takeover --confirm-takeover] [--json]\nEXAMPLE: gbrain-next setup claude-code --brain ~/.gbrain-next --json\n",
+        "migrate" => "USAGE: gbrain-next migrate --from-pglite <EXPORT_DIR> [--brain <DIR>] [--dry-run] [--json]\nEXAMPLE: gbrain-next migrate --from-pglite ./export --brain ~/.gbrain-next --json\n",
+        "serve" => "USAGE: gbrain-next serve [--brain <DIR>] [--durability full|barrier] [--compaction-mode background|inline|defer|manual]\nEXAMPLE: gbrain-next serve --brain ~/.gbrain-next\n",
+        "bench" => "USAGE: gbrain-next bench ledger --tier 1k|10k|200k [--json]\nEXAMPLE: gbrain-next bench ledger --tier 1k --json\n",
+        _ => return None,
+    })
+}
 
 struct Cli {
     pos: Vec<String>,
@@ -52,10 +88,30 @@ impl Cli {
                     .ok_or_else(|| Error::invalid_argument(t, "missing value"))?;
                 kv.entry(t.into()).or_default().push(v.clone());
                 i += 2;
+            } else if !end
+                && let Some((k, v)) = t.split_once('=')
+                && t.starts_with('-')
+            {
+                if KV_FLAGS.split_whitespace().any(|f| f == k) {
+                    kv.entry(k.into()).or_default().push(v.to_owned());
+                    i += 1;
+                } else if BOOLS.split_whitespace().any(|f| f == k) {
+                    return Err(Error::invalid_argument(
+                        k,
+                        "boolean flag does not take a value",
+                    ));
+                } else {
+                    // Strip =value so secrets like --key=<secret> NEVER echo in errors!
+                    return Err(Error::invalid_argument(
+                        "flag",
+                        format!("unknown flag '{k}'"),
+                    ));
+                }
             } else if !end && t.starts_with('-') {
+                let safe_name = t.split_once('=').map_or(t, |(k, _)| k);
                 return Err(Error::invalid_argument(
                     "flag",
-                    format!("unknown flag '{t}'"),
+                    format!("unknown flag '{safe_name}'"),
                 ));
             } else {
                 pos.push(t.into());
@@ -103,15 +159,60 @@ impl Cli {
             )),
         }
     }
+    fn compaction_mode(&self, default: CompactionMode) -> Result<CompactionMode, Error> {
+        let raw = self.get("--compaction-mode").map(str::to_owned).or_else(|| {
+            std::env::var("GBRAIN_NEXT_COMPACTION_MODE")
+                .ok()
+                .filter(|v| !v.trim().is_empty())
+        });
+        match raw.as_deref().map(str::trim) {
+            None => Ok(default),
+            Some("defer") => Ok(CompactionMode::Defer),
+            Some("inline" | "opportunistic_inline" | "opportunistic-inline") => {
+                Ok(CompactionMode::OpportunisticInline)
+            }
+            Some("background") => Ok(CompactionMode::Background),
+            Some("manual") => Ok(CompactionMode::Manual),
+            Some(other) => Err(Error::invalid_argument(
+                "--compaction-mode",
+                format!("expected defer|inline|background|manual, got '{other}'"),
+            )),
+        }
+    }
+    fn compact_deadline_ms(&self) -> Result<Option<u64>, Error> {
+        let raw = self
+            .get("--compact-deadline-ms")
+            .map(str::to_owned)
+            .or_else(|| {
+                std::env::var("GBRAIN_NEXT_INLINE_COMPACT_DEADLINE_MS")
+                    .ok()
+                    .filter(|v| !v.trim().is_empty())
+            });
+        raw.as_deref()
+            .map(|s| {
+                s.trim().parse::<u64>().map_err(|_| {
+                    Error::invalid_argument("--compact-deadline-ms", "expected non-negative integer")
+                })
+            })
+            .transpose()
+    }
     fn open_opts(&self, create: bool) -> Result<OpenOptions, Error> {
         let dur = self.durability()?;
+        let mode = self.compaction_mode(CompactionMode::OpportunisticInline)?;
+        let deadline = self.compact_deadline_ms()?;
         if dur == DurabilityMode::Barrier {
             eprintln!(
                 "[gbrain notice] durability=barrier (durable=false); commits are not power-loss durable"
             );
         }
         let ro = self.has("--readonly");
-        let mut o = OpenOptions::default().with_durability(dur);
+        let mut o = OpenOptions::default()
+            .with_durability(dur)
+            .with_compaction_mode(mode)
+            .with_stderr_progress(true);
+        if let Some(ms) = deadline {
+            o = o.with_inline_compact_deadline_ms(Some(ms));
+        }
         o.mode = if ro {
             OpenMode::ReadOnly
         } else {
@@ -162,7 +263,7 @@ fn has_json_flag(args: &[String]) -> bool {
         if t == "--json" {
             return true;
         }
-        if KV_FLAGS.split_whitespace().any(|f| f == t) {
+        if !t.contains('=') && KV_FLAGS.split_whitespace().any(|f| f == t) {
             i += 2;
         } else {
             i += 1;
@@ -187,6 +288,16 @@ pub fn try_dispatch(args: &[String]) -> Option<ExitCode> {
     };
     let jf = cli.has("--json");
     let cmd = cli.pos.first().map(String::as_str)?;
+    if cli.has("--help") || cli.has("-h") {
+        if let Some(help) = subcommand_help(cmd) {
+            print!("{help}");
+            return Some(ExitCode::SUCCESS);
+        }
+        return Some(emit_error(
+            &Error::invalid_argument("command", format!("unknown command '{cmd}'")),
+            jf,
+        ));
+    }
     for (flag, allowed_cmds, msg) in [
         (
             "--private",
@@ -233,6 +344,21 @@ pub fn try_dispatch(args: &[String]) -> Option<ExitCode> {
             &["put", "edit"][..],
             "--stdin is only supported on 'put' and 'edit'",
         ),
+        (
+            "--selftest",
+            &["doctor"][..],
+            "--selftest is only supported on 'doctor'",
+        ),
+        (
+            "--full",
+            &["index"][..],
+            "--full is only supported on 'index compact'",
+        ),
+        (
+            "--storage",
+            &["index"][..],
+            "--storage is only supported on 'index compact'",
+        ),
     ] {
         if cli.has(flag) && !allowed_cmds.contains(&cmd) {
             return Some(emit_error(&Error::invalid_argument(flag, msg), jf));
@@ -249,6 +375,14 @@ pub fn try_dispatch(args: &[String]) -> Option<ExitCode> {
             Ok(d) => d,
             Err(e) => return Some(emit_error(&e, jf)),
         };
+        let mode = match cli.compaction_mode(CompactionMode::Background) {
+            Ok(m) => m,
+            Err(e) => return Some(emit_error(&e, jf)),
+        };
+        let deadline = match cli.compact_deadline_ms() {
+            Ok(ms) => ms,
+            Err(e) => return Some(emit_error(&e, jf)),
+        };
         if cli.pos.len() > 1 {
             return Some(emit_error(
                 &Error::invalid_argument("serve", format!("unexpected '{}'", cli.pos[1])),
@@ -260,7 +394,7 @@ pub fn try_dispatch(args: &[String]) -> Option<ExitCode> {
         }
         let (si, so) = (io::stdin(), io::stdout());
         return Some(
-            run_serve(&cli.brain_dir(), dur, si.lock(), so.lock())
+            run_serve_with_options(&cli.brain_dir(), dur, mode, deadline, si.lock(), so.lock())
                 .map_or_else(|e| emit_error(&e, jf), |()| ExitCode::SUCCESS),
         );
     }
@@ -269,12 +403,26 @@ pub fn try_dispatch(args: &[String]) -> Option<ExitCode> {
     {
         return Some(emit_error(&e, jf));
     }
-    exec(&cli, cmd).map(|res| match res {
-        Ok(v) => {
+    if cli.get("--compaction-mode").is_some()
+        && let Err(e) = cli.compaction_mode(CompactionMode::OpportunisticInline)
+    {
+        return Some(emit_error(&e, jf));
+    }
+    if cli.get("--compact-deadline-ms").is_some()
+        && let Err(e) = cli.compact_deadline_ms()
+    {
+        return Some(emit_error(&e, jf));
+    }
+    match exec(&cli, cmd) {
+        Some(Ok(v)) => {
             if v.get("degraded").and_then(Value::as_bool) == Some(true) {
-                eprintln!(
-                    "[gbrain degraded: migration completed with fallback or unresolved metadata]"
-                );
+                if let Some(reason) = v.get("degraded_reason").and_then(Value::as_str) {
+                    eprintln!("[gbrain degraded: {reason}]");
+                } else {
+                    eprintln!(
+                        "[gbrain degraded: migration completed with fallback or unresolved metadata]"
+                    );
+                }
             }
             let s = if jf {
                 serde_json::to_string(&v)
@@ -287,13 +435,25 @@ pub fn try_dispatch(args: &[String]) -> Option<ExitCode> {
                 .and_then(Value::as_bool)
                 == Some(false)
             {
-                ExitCode::from(1)
+                Some(ExitCode::from(1))
             } else {
-                ExitCode::SUCCESS
+                Some(ExitCode::SUCCESS)
             }
         }
-        Err(e) => emit_error(&e, jf),
-    })
+        Some(Err(e)) => Some(emit_error(&e, jf)),
+        None => {
+            if cmd == "doctor" && cli.has("--selftest") {
+                None
+            } else if jf {
+                Some(emit_error(
+                    &Error::invalid_argument("command", format!("unknown command '{cmd}'")),
+                    true,
+                ))
+            } else {
+                None
+            }
+        }
+    }
 }
 
 /// Formats and prints an `AGENT_OPERATOR_v1` error and returns its coarse exit code.
@@ -330,34 +490,22 @@ fn exec(a: &Cli, cmd: &str) -> Option<Result<Value, Error>> {
     let rd = |op, ex: &[(&str, Value)]| dispatch_scoped(&ro_storage()?.local(), op, &a.params(ex)?);
     let wr = |c, op, ex: &[(&str, Value)]| dispatch_scoped(&rw(c)?.local(), op, &a.params(ex)?);
     let tail = || a.pos[1..].join(" ");
-    let has_store_or_markers = dir.join(STORE_FILE_NAME).exists()
-        || dir
-            .join(gbrain_next_storage::POISON_MARKER_FILE_NAME)
-            .exists()
-        || dir
-            .join(gbrain_next_storage::DIRTY_MARKER_FILE_NAME)
-            .exists();
     Some(match cmd {
         "init" => rw(true).and_then(|b| {
             let doc = b.doctor()?;
             Ok(json!({ "ok": doc.ok, "brain_dir": dir.display().to_string(), "durable": doc.durable, "durability_mode": doc.durability_mode, "schema_fingerprint_fnv1a": EXPECTED_SCHEMA_FINGERPRINT_FNV1A, "search_mode": "bm25_lexical_keyless" }))
         }),
-        "doctor"
-            if a.get("--brain").is_none()
-                && std::env::var("GBRAIN_NEXT_DIR")
-                    .ok()
-                    .is_none_or(|v| v.trim().is_empty())
-                && !has_store_or_markers =>
-        {
-            return None;
-        }
+        "doctor" if a.has("--selftest") => return None,
         "doctor" => (|| {
             let b = ro_storage()?;
             let doc = b.doctor()?;
             let mut v = to_v(&doc)?;
-            if !doc.poisoned {
-                let ig = b.verify_integrity()?;
-                if let Some(o) = v.as_object_mut() {
+            if let Some(o) = v.as_object_mut() {
+                if doc.degraded {
+                    o.insert("degraded_reason".into(), json!("background_compaction_or_store_degraded"));
+                }
+                if !doc.poisoned {
+                    let ig = b.verify_integrity()?;
                     o.insert(
                         "integrity".into(),
                         json!({ "epoch": ig.epoch, "page_count": ig.page_count, "chunk_count": ig.chunk_count, "policy_count": ig.policy_count }),
@@ -367,10 +515,45 @@ fn exec(a: &Cli, cmd: &str) -> Option<Result<Value, Error>> {
             Ok(v)
         })(),
         "import" => (|| {
+            let src_dir_str = a.arg(0, "dir")?;
             let id = a.get("--request-id").map_or_else(|| format!("imp-{}", gbrain_next_storage::now_utc_us()), str::to_owned);
             let opts = IngestOptions::new(SourceNamespace::new(a.get("--source").unwrap_or("notes"))?, SafeText::new(id)?);
-            let r = rw(true)?.import_dir(Path::new(a.arg(0, "dir")?), &opts)?;
-            Ok(json!({ "source_id": r.source_id.as_str(), "expected_docs": r.expected_docs, "extracted_docs": r.extracted_docs, "failed_docs": r.failed_docs, "total_chunks": r.total_chunks }))
+            let r = rw(true)?.import_dir(Path::new(src_dir_str), &opts)?;
+            if r.expected_docs >= 100 {
+                eprintln!(
+                    "[gbrain progress] imported {}/{} docs ({} chunks, {} failed)",
+                    r.extracted_docs, r.expected_docs, r.total_chunks, r.failed_docs
+                );
+            }
+            if r.failed_docs > 0 {
+                let retry_cmd = format!(
+                    "gbrain-next import '{}' --brain '{}' --source '{}'",
+                    src_dir_str,
+                    dir.display(),
+                    r.source_id.as_str()
+                );
+                Ok(json!({
+                    "ok": false,
+                    "degraded": true,
+                    "degraded_reason": "partial_import",
+                    "source_id": r.source_id.as_str(),
+                    "expected_docs": r.expected_docs,
+                    "extracted_docs": r.extracted_docs,
+                    "failed_docs": r.failed_docs,
+                    "failed_files": r.failed_files,
+                    "retry_command": retry_cmd,
+                    "total_chunks": r.total_chunks
+                }))
+            } else {
+                Ok(json!({
+                    "source_id": r.source_id.as_str(),
+                    "expected_docs": r.expected_docs,
+                    "extracted_docs": r.extracted_docs,
+                    "failed_docs": r.failed_docs,
+                    "failed_files": r.failed_files,
+                    "total_chunks": r.total_chunks
+                }))
+            }
         })(),
         "put" => (|| {
             let sl = a.arg(0, "slug")?;
@@ -406,7 +589,28 @@ fn exec(a: &Cli, cmd: &str) -> Option<Result<Value, Error>> {
         "resolve-alias" => rd("resolve_alias", &[("alias", json!(tail()))]),
         "remember" => a.req("--entity").and_then(|e| wr(true, "remember", &[("entity_slug", json!(e)), ("fact", json!(tail())), ("provenance", json!(a.get("--provenance").unwrap_or("cli")))])),
         "forget" => a.req("--entity").and_then(|e| wr(false, "forget", &[("entity_slug", json!(e)), ("claim", json!(tail()))])),
-        "index" => a.arg(0, "subcommand").and_then(|s| if s == "compact" { to_v(rw(false)?.compact()?) } else { Err(Error::invalid_argument("index", "supported: index compact")) }),
+        "index" => a.arg(0, "subcommand").and_then(|s| match s {
+            "compact" => {
+                let compact_storage = a.has("--storage");
+                let brain = if a.has("--full") {
+                    Brain::open_for_repair(&dir, a.open_opts(false)?)?
+                } else {
+                    rw(false)?
+                };
+                to_v(brain.compact_with_storage(compact_storage)?)
+            }
+            "status" => {
+                let b = ro_storage()?;
+                match b.index_status() {
+                    Some(st) => to_v(st),
+                    None => Err(Error::not_found(Some("index status unavailable".into()))),
+                }
+            }
+            _ => Err(Error::invalid_argument(
+                "index",
+                "supported: index compact [--full] [--storage] | index status",
+            )),
+        }),
         "write-request" => a.arg(0, "request_id").and_then(|id| rd("get_write_request", &[("request_id", json!(id))])),
         "export" => (|| to_v(ro_storage()?.export_dir(Path::new(a.req("--dir")?), a.get("--source").map(SourceNamespace::new).transpose()?.as_ref())?))(),
         "errors" => match a.pos.get(1).map(String::as_str) {

@@ -387,14 +387,32 @@ fn cli_binary_end_to_end_and_exit_codes() {
     );
     assert_eq!(abi_val["trust_ceiling"], json!("local_full"));
 
-    // 2. doctor --json
+    // 2. doctor --selftest --json (M0 in-memory self-check) + bare doctor --json failing closed on missing store
     let doc_out = Command::new(bin)
-        .args(["doctor", "--json"])
+        .args(["doctor", "--selftest", "--json"])
         .output()
         .unwrap();
     assert!(doc_out.status.success());
     let doc_val: Value = serde_json::from_slice(&doc_out.stdout).unwrap();
     assert_eq!(doc_val["ok"], json!(true));
+
+    let empty_home = std::env::temp_dir().join(format!(
+        "gbrain-next-empty-home-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&empty_home);
+    std::fs::create_dir_all(&empty_home).unwrap();
+    let miss_out = Command::new(bin)
+        .args(["doctor", "--json"])
+        .env("HOME", &empty_home)
+        .env_remove("GBRAIN_NEXT_DIR")
+        .output()
+        .unwrap();
+    let _ = std::fs::remove_dir_all(&empty_home);
+    assert_eq!(miss_out.status.code(), Some(1));
+    let miss_val: Value = serde_json::from_slice(&miss_out.stdout).unwrap();
+    assert_eq!(miss_val["code"], json!("rust_store_unreadable"));
+    assert_eq!(miss_val["reason"], json!("store_missing"));
 
     // 3. execute with unknown camelCase field -> exit code 2 (invalid_params).
     let bad_out = Command::new(bin)

@@ -29,12 +29,24 @@ pub use brain::{
     clamp_member_page_readers, has_folder_access_rulebook, split_frontmatter,
 };
 pub use error::{
-    AGENT_OPERATOR_CONTRACT_VERSION, AgentErrorEnvelope, ERROR_REGISTRY, Error, ErrorFix,
-    ErrorRegistryEntry, all_error_codes, lookup_error_code,
+    AGENT_OPERATOR_CONTRACT_VERSION, AgentErrorEnvelope, BlockedFactRef, ERROR_REGISTRY, Error,
+    ErrorFix, ErrorRegistryEntry, all_error_codes, lookup_error_code,
+};
+pub use gbrain_next_index::{
+    CompactionMode, INDEX_STATUS_FILE, IndexStatusError, IndexStatusSnapshot, TierStatus,
+    read_index_status,
 };
 pub use options::OpenOptions;
 pub use types::{
-    AliasMatch, BacklinkEntry, BrainDoctorReport, DeleteMode, DeleteReceipt, ExportReport,
-    ForgetReceipt, PageDocument, PageSlice, PutPageReceipt, PutPageRequest, RememberReceipt,
-    ResolvedAlias, WriteRequestReceipt,
+    AliasMatch, BacklinkEntry, BrainDoctorReport, CloseReceipt, DeleteMode, DeleteReceipt,
+    ExportReport, ForgetReceipt, PageDocument, PageSlice, PutPageReceipt, PutPageRequest,
+    RememberReceipt, ResolvedAlias, WriteRequestReceipt,
 };
+
+/// Ergonomic re-exports for embedded Rust callers.
+pub mod prelude {
+    pub use crate::{Brain, CloseReceipt, DeleteMode, Error, OpenOptions, PutPageRequest};
+    pub use gbrain_next_domain::{CallerAccess, PageSlug, SourceNamespace};
+    pub use gbrain_next_index::{CompactionMode, SearchRequest};
+    pub use gbrain_next_storage::DurabilityMode;
+}

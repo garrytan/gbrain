@@ -12,12 +12,13 @@ const USAGE: &str = concat!(
     "USAGE:\n",
     "  gbrain-next init | import | put | edit | get | delete | search | query\n",
     "  gbrain-next list | find | links | backlinks | add-link | remove-link | timeline\n",
-    "  gbrain-next alias | resolve-alias | remember | forget | index compact\n",
-    "  gbrain-next write-request | export --dir <D> | doctor | errors [CODE]\n",
+    "  gbrain-next alias | resolve-alias | remember | forget | index compact|status\n",
+    "  gbrain-next write-request | export --dir <D> | doctor [--selftest] | errors [CODE]\n",
     "  gbrain-next setup claude-code|codex | migrate --from-pglite <P> | serve | bench ledger\n",
     "  gbrain-next abi-info [--json] | serve-stdio | execute [--remote] (--json <J> | --stdin)\n",
-    "  gbrain-next --version | --help\n",
-    "GLOBAL FLAGS: --brain <DIR> --json --request-id <ID> --durability full|barrier --readonly\n"
+    "  gbrain-next --version | --help | <subcommand> --help\n",
+    "GLOBAL FLAGS: --brain <DIR> --json --request-id <ID> --durability full|barrier --readonly\n",
+    "              --compaction-mode defer|inline|background|manual --compact-deadline-ms <MS>\n"
 );
 
 fn main() -> ExitCode {
@@ -36,7 +37,7 @@ fn main() -> ExitCode {
             ExitCode::SUCCESS
         }
         "--version" | "-V" => {
-            println!("gbrain-next {}", env!("CARGO_PKG_VERSION"));
+            println!("{}", gbrain_next_standalone::build_version_string());
             ExitCode::SUCCESS
         }
         "abi-info" => run_abi_info(&args[1..]),
@@ -93,8 +94,10 @@ fn run_doctor(rest: &[String]) -> ExitCode {
     for flag in rest {
         match flag.as_str() {
             "--json" => json_mode = true,
+            "--selftest" => {}
             other => {
-                eprintln!("invalid_params: unknown flag '{other}' for doctor");
+                let safe = other.split_once('=').map_or(other, |(k, _)| k);
+                eprintln!("invalid_params: unknown flag '{safe}' for doctor");
                 return ExitCode::from(2);
             }
         }

@@ -4550,3 +4550,393 @@ fn pass23_forget_token_boundaries_prevent_partial_word_destruction() {
     assert!(doc2.body.contains("team lead at Acme"));
     assert!(!doc2.body.contains("prefers Rust over Python"));
 }
+
+#[test]
+fn stage1_b1_b_privacy_wlock_nonfreeze_withdrawals_purges_backfill_and_doctor_status() {
+    use gbrain_next::prelude::*;
+    use gbrain_next_index::{
+        INDEX_STATUS_FILE, IndexStatusError, IndexStatusSnapshot, read_index_status,
+        write_index_status_atomic,
+    };
+    use gbrain_next_storage::{META_KEY_WITHDRAWALS_BACKFILL, META_SCHEMA, STORE_FILE_NAME};
+
+    // 1. B-privacy: PG punctuation parity, cross-visibility refusal on put_page/edit_page/remember,
+    //    survival across PurgePage + recreate, GST-2346 member isolation, FACT_PURGES -> fact_purged,
+    //    and remote-safe blocked_fact { row_index, fingerprint_prefix } with ZERO claim text leaked.
+    {
+        let dir = tempdir().unwrap();
+        let brain = Brain::open(dir.path(), OpenOptions::default()).unwrap();
+        let local = brain.local();
+        let remote = brain.remote_anonymous();
+
+        // Remember a fact on a PRIVATE page, then forget it.
+        let mut priv_req = PutPageRequest::new(
+            src("people"),
+            slug("alice-priv"),
+            "Alice Priv",
+            "# Alice Priv\n\n## Facts\n\n<!-- gbrain:facts:begin -->\n\
+| # | Claim | Kind | Confidence | Visibility | Notability | Valid From | Valid Until | Source | Context |\n\
+|---|---|---|---|---|---|---|---|---|---|\n\
+| 1 | Alice works at Acme. | fact | high | private | notable |  |  | chat | ctx |\n\
+<!-- gbrain:facts:end -->\n",
+        );
+        priv_req.mark_private = true;
+        local.put_page(priv_req).unwrap();
+        let fg = local
+            .forget(
+                &src("people"),
+                &slug("alice-priv"),
+                "alice works at acme",
+                "privacy",
+                None,
+            )
+            .unwrap();
+        assert_eq!(fg.withdrawn_count, 1);
+
+        // Permanently purge the private page, then try to resurrect via PUBLIC put_page, edit_page, and remember!
+        local
+            .delete_page(
+                &src("people"),
+                &slug("alice-priv"),
+                DeleteMode::Purge {
+                    confirm_purge: true,
+                },
+                None,
+            )
+            .unwrap();
+
+        let pub_resurrect = PutPageRequest::new(
+            src("people"),
+            slug("alice-priv"),
+            "Alice Public",
+            "# Alice Public\n\n## Facts\n\n<!-- gbrain:facts:begin -->\n\
+| # | Claim | Kind | Confidence | Visibility | Notability | Valid From | Valid Until | Source | Context |\n\
+|---|---|---|---|---|---|---|---|---|---|\n\
+| 1 | ALICE   WORKS\tAT  \"ACME\"!! | fact | high | shared | notable |  |  | web | ctx |\n\
+<!-- gbrain:facts:end -->\n",
+        );
+        let ep_before = brain.doctor().unwrap().epoch;
+        let err = remote.put_page(pub_resurrect).unwrap_err();
+        assert_eq!(err.code(), "fact_withdrawn");
+        assert_eq!(brain.doctor().unwrap().epoch, ep_before, "side_effects must be none");
+        let r_env = err.to_envelope(true);
+        assert!(
+            !r_env.message.to_ascii_lowercase().contains("acme"),
+            "remote error must not leak claim text: {r_env:?}"
+        );
+        let bf = r_env.blocked_fact.as_ref().expect("blocked_fact present");
+        assert_eq!(bf.row_index, Some(1));
+        assert_eq!(bf.fingerprint_prefix, "5be373e2af3711a7");
+
+        // Writing a clean public page succeeds, then edit_page attempting to re-insert the withdrawn claim fails closed!
+        remote
+            .put_page(PutPageRequest::new(
+                src("people"),
+                slug("alice-priv"),
+                "Alice Public",
+                "# Alice Public\n\nClean body.",
+            ))
+            .unwrap();
+        let edit_err = remote
+            .edit_page(
+                &src("people"),
+                &slug("alice-priv"),
+                Some("Clean body."),
+                "## Facts\n\n<!-- gbrain:facts:begin -->\n\
+| # | Claim | Kind | Confidence | Visibility | Notability | Valid From | Valid Until | Source | Context |\n\
+|---|---|---|---|---|---|---|---|---|---|\n\
+| 1 | Alice works at Acme! | fact | high | shared | notable |  |  | web | ctx |\n\
+<!-- gbrain:facts:end -->",
+                None,
+            )
+            .unwrap_err();
+        assert_eq!(edit_err.code(), "fact_withdrawn");
+
+        // Purging a page with an active fact records FACT_PURGES -> recreating that fact refuses with canonical fact_purged!
+        local
+            .remember(
+                (&src("people"), &slug("carol-purge")),
+                "Carol lives in Zurich.",
+                "fact",
+                "user_said",
+                "cli",
+                None,
+            )
+            .unwrap();
+        local
+            .delete_page(
+                &src("people"),
+                &slug("carol-purge"),
+                DeleteMode::Purge {
+                    confirm_purge: true,
+                },
+                None,
+            )
+            .unwrap();
+        let purge_err = local
+            .remember(
+                (&src("people"), &slug("carol-purge")),
+                "carol lives in zurich!",
+                "fact",
+                "user_said",
+                "cli",
+                None,
+            )
+            .unwrap_err();
+        assert_eq!(purge_err.code(), "rust_fact_purged");
+        assert_eq!(purge_err.reason(), Some("fact_purged"));
+        // Also test remember() with embedded newline/tab/punctuation against FACT_WITHDRAWALS.
+        let rem_nl_err = remote
+            .remember(
+                (&src("people"), &slug("alice-priv")),
+                "ALICE   WORKS\tAT\nACME!!",
+                "fact",
+                "user_said",
+                "chat",
+                None,
+            )
+            .unwrap_err();
+        assert_eq!(rem_nl_err.code(), "fact_withdrawn");
+        let p_env = purge_err.to_envelope(true);
+        assert!(!p_env.message.to_ascii_lowercase().contains("zurich"));
+        assert!(p_env.blocked_fact.is_some());
+
+        // GST-2346 member isolation: source-wide withdrawal blocks people/* but NOT memory/members/alice.
+        local
+            .record_fact_withdrawal(
+                &src("people"),
+                None,
+                "Source wide secret.",
+                "policy",
+                None,
+            )
+            .unwrap();
+        assert_eq!(
+            local
+                .remember(
+                    (&src("people"), &slug("bob-wide")),
+                    "source wide secret",
+                    "fact",
+                    "user_said",
+                    "cli",
+                    None,
+                )
+                .unwrap_err()
+                .code(),
+            "fact_withdrawn"
+        );
+        local
+            .remember(
+                (&src("people"), &slug("memory/members/alice")),
+                "Source wide secret.",
+                "fact",
+                "user_said",
+                "cli",
+                None,
+            )
+            .unwrap();
+    }
+
+    // 2. Legacy #12087 one-time backfill marker in META_SCHEMA (runs once, zero re-scan on reopen).
+    {
+        let dir = tempdir().unwrap();
+        let legacy_claim = "Legacy 12087 secret!";
+        let legacy_hex = gbrain_next_storage::legacy_withdrawn_prefix_16(legacy_claim);
+        {
+            let brain = Brain::open(dir.path(), OpenOptions::default()).unwrap();
+            let body = format!(
+                "# Legacy\n\n## Facts\n\n<!-- gbrain:facts:begin -->\n\
+| # | Claim | Kind | Confidence | Visibility | Notability | Valid From | Valid Until | Source | Context |\n\
+|---|---|---|---|---|---|---|---|---|---|\n\
+| 1 | ~~[withdrawn:{legacy_hex}]~~ | fact | high | private | notable |  |  |  | forgotten: old |\n\
+| 2 | ~~Legacy raw struck claim.~~ | fact | high | private | notable |  |  |  | forgotten: old |\n\
+<!-- gbrain:facts:end -->\n"
+            );
+            brain
+                .local()
+                .put_page(PutPageRequest::new(src("people"), slug("leg-1"), "Legacy", body))
+                .unwrap();
+        }
+        // Simulate pre-PR #12087 store by deleting META_KEY_WITHDRAWALS_BACKFILL & clearing FACT_WITHDRAWALS.
+        {
+            let db = redb::Database::open(dir.path().join(STORE_FILE_NAME)).unwrap();
+            let tx = db.begin_write().unwrap();
+            {
+                use redb::ReadableTable;
+                let mut meta = tx.open_table(META_SCHEMA).unwrap();
+                let _ = meta.remove(META_KEY_WITHDRAWALS_BACKFILL).unwrap();
+                let mut fw = tx.open_table(gbrain_next_storage::FACT_WITHDRAWALS).unwrap();
+                let keys: Vec<Vec<u8>> = fw
+                    .iter()
+                    .unwrap()
+                    .map(|r| r.unwrap().0.value().to_vec())
+                    .collect();
+                for k in keys {
+                    let _ = fw.remove(k.as_slice()).unwrap();
+                }
+            }
+            tx.commit().unwrap();
+        }
+        // First RW open runs one-time backfill and persists marker.
+        {
+            let brain = Brain::open(dir.path(), OpenOptions::default()).unwrap();
+            let local = brain.local();
+            // Even if we overwrite the page stripping the struck markdown rows, persistent FACT_WITHDRAWALS blocks resurrection!
+            local
+                .put_page(PutPageRequest::new(
+                    src("people"),
+                    slug("leg-1"),
+                    "Legacy",
+                    "# Legacy\n\nRewritten without facts.",
+                ))
+                .unwrap();
+            assert_eq!(
+                local
+                    .remember(
+                        (&src("people"), &slug("leg-1")),
+                        legacy_claim,
+                        "fact",
+                        "user_said",
+                        "cli",
+                        None,
+                    )
+                    .unwrap_err()
+                    .code(),
+                "fact_withdrawn"
+            );
+            assert_eq!(
+                local
+                    .remember(
+                        (&src("people"), &slug("leg-1")),
+                        "legacy raw struck claim",
+                        "fact",
+                        "user_said",
+                        "cli",
+                        None,
+                    )
+                    .unwrap_err()
+                    .code(),
+                "fact_withdrawn"
+            );
+        }
+    }
+
+    // 3. CompactionMode::Background + Brain::close() + conflicting auto_compact(0,0) guard + doctor non-retryable error failure #1.
+    {
+        let dir = tempdir().unwrap();
+        assert_eq!(
+            Brain::open(
+                dir.path(),
+                OpenOptions::default()
+                    .with_auto_compact(0, 0)
+                    .with_compaction_mode(CompactionMode::Background)
+            )
+            .unwrap_err()
+            .code(),
+            "invalid_params"
+        );
+        let brain = Brain::open(
+            dir.path(),
+            OpenOptions::default()
+                .with_compaction_mode(CompactionMode::Background)
+                .with_auto_compact(4, 1024),
+        )
+        .unwrap();
+        for i in 0..8 {
+            brain
+                .local()
+                .put_page(PutPageRequest::new(
+                    src("notes"),
+                    slug(&format!("bg-{i}")),
+                    format!("BG {i}"),
+                    format!("# BG {i}\nbackground compaction test body {i}"),
+                ))
+                .unwrap();
+        }
+        let closed = brain.close();
+        assert!(closed.drained);
+        assert!(dir.path().join(INDEX_STATUS_FILE).is_file());
+
+        // Inject a failure #1 non-retryable ENOSPC into .gbrain-index-status.json -> doctor MUST return ok=false & degraded=true!
+        let mut st: IndexStatusSnapshot = read_index_status(dir.path()).unwrap().unwrap();
+        st.failed_compactions = 1;
+        st.last_error = Some(IndexStatusError {
+            code: "database_error".into(),
+            message: "ENOSPC: no space left on device".into(),
+            retryable: false,
+            at_us: 1_765_000_000_000_000,
+            attempts: 1,
+            fix: Some("free disk space".into()),
+            trace_path: None,
+        });
+        write_index_status_atomic(dir.path(), &st).unwrap();
+        let ro = Brain::open(dir.path(), OpenOptions::read_only().with_degraded_index(true)).unwrap();
+        let doc = ro.doctor().unwrap();
+        assert!(!doc.ok, "doctor must fail immediately on non-retryable background error");
+        assert!(doc.degraded, "doctor must report degraded=true from failure #1");
+    }
+}
+
+#[test]
+fn stage1_b1_concurrent_writers_and_import_dir_never_freeze_on_wlock() {
+    use gbrain_next::CompactionMode;
+    use gbrain_next_index::IngestOptions;
+    use std::sync::Arc;
+    use std::time::Instant;
+
+    let dir = tempdir().unwrap();
+    let brain = Arc::new(
+        Brain::open(
+            dir.path(),
+            OpenOptions::default()
+                .with_compaction_mode(CompactionMode::Background)
+                .with_auto_compact(8, 2048),
+        )
+        .unwrap(),
+    );
+    // Seed pages to trigger real background compactions while concurrent writers + import_dir run.
+    let imp_dir = tempdir().unwrap();
+    for i in 0..16 {
+        fs::write(
+            imp_dir.path().join(format!("imp-{i}.md")),
+            format!("# Import {i}\n\nToken impbatch{i} concurrent writer check.\n"),
+        )
+        .unwrap();
+    }
+    let b1 = Arc::clone(&brain);
+    let imp_path = imp_dir.path().to_path_buf();
+    let t_imp = std::thread::spawn(move || {
+        let opts = IngestOptions::new(src("notes"), SafeText::new("imp-conc-1").unwrap());
+        b1.import_dir(&imp_path, &opts).unwrap()
+    });
+    let b2 = Arc::clone(&brain);
+    let t_put = std::thread::spawn(move || {
+        let mut max_write_ms = 0_u128;
+        for i in 0..24 {
+            let t0 = Instant::now();
+            b2.local()
+                .put_page(PutPageRequest::new(
+                    src("notes"),
+                    slug(&format!("conc-w-{i}")),
+                    format!("Conc {i}"),
+                    format!("# Conc {i}\n\nConcurrent payload token concw{i}."),
+                ))
+                .unwrap();
+            max_write_ms = max_write_ms.max(t0.elapsed().as_millis());
+        }
+        max_write_ms
+    });
+    let rep = t_imp.join().unwrap();
+    let max_write_ms = t_put.join().unwrap();
+    assert_eq!(rep.extracted_docs, 16);
+    assert!(
+        max_write_ms < 2000,
+        "concurrent write stalled on wlock for {max_write_ms} ms"
+    );
+    let b = Arc::try_unwrap(brain).expect("single owner after join");
+    let closed = b.close();
+    assert!(closed.drained);
+    // Reopen and verify all 40 pages searchable.
+    let ro = Brain::open(dir.path(), OpenOptions::read_only()).unwrap();
+    assert_eq!(ro.doctor().unwrap().page_count, 40);
+}
