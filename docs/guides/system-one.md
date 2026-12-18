@@ -285,7 +285,7 @@ Post-`forget` similar-fact checks and the overnight review lane keep the
 
 ```bash
 gbrain decide sweep --slot conflict [--since <fact id>] [--source <id>] [--json]   # run the sweep now
-gbrain decide proposals list [--status pending|accepted|rejected|stale|undone|all]  # both facts' text, locally
+gbrain decide proposals list [--status pending|accepting|accepted|accepted_no_action|rejected|stale|undone|all]  # both facts' text, locally
 gbrain decide proposals accept <id> | reject <id>           # or --all-from <sweep id>
 gbrain decide proposals undo <id>                           # reverse an accepted proposal
 ```
@@ -339,12 +339,20 @@ gbrain decide proposals accept --all-from <sweep id> --include-withdrawals --yes
 ```
 
 `--all-from` skips withdraw proposals unless `--include-withdrawals` is given.
-Accepting re-checks that the claim is still withdrawn and that the affected
-fact is still active and unchanged; otherwise the proposal goes `stale`. A
-withdraw has no undo: the withdrawal ledger is durable, so to state the claim
-again, remember a corrected wording with new provenance. `gbrain decide
-status` shows each kind's pending count, oldest pending age, and 30-day
-accepted and rejected counts.
+Accepting honors the CLI write wait (`--wait`, `GBRAIN_WRITE_WAIT_MS`, or the
+30 s default) and re-checks that the claim is still withdrawn and that the
+affected fact is still active and unchanged; otherwise the proposal goes
+`stale`. If the underlying withdrawal write is accepted and still committing
+past the wait budget, the CLI reports `pending` with its `request_id` and exits
+`10` (`0` with `--accept-pending`) rather than `write_failed`. Once the write
+commits, re-running `gbrain decide proposals accept r<id>`,
+`gbrain decide proposals accept --all-from <sweep id> --include-withdrawals`,
+or the next review sweep finishes the `accepting` row without submitting a
+second write, and `gbrain doctor` (`decide_health`) warns if any row stays in
+`accepting` past 5 minutes. A withdraw has no undo: the withdrawal ledger is
+durable, so to state the claim again, remember a corrected wording with new
+provenance. `gbrain decide status` shows each kind's pending count, oldest
+pending age, and 30-day accepted and rejected counts.
 
 ## Turning a slot on
 

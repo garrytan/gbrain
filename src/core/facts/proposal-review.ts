@@ -10,23 +10,30 @@
  * durable, so there is no undo. duplicate kinds: accepting runs the handler the
  * owning subsystem registered, or records the owner's verdict when none is.
  * Accept claims the proposal (`pending` -> `accepting`) before acting, so a
- * concurrent reject refuses; an `accepting` proposal (a concurrent or crashed
- * accept) resumes, and only one accept records the outcome.
+ * concurrent reject refuses; an `accepting` proposal (a concurrent, pending, or
+ * crashed accept) resumes, and only one accept records the outcome.
  */
 import { createHash } from 'node:crypto';
 import type { BrainEngine } from '../engine.ts';
-import { loadConfig } from '../config.ts';
+import { loadConfig, type GBrainConfig } from '../config.ts';
 import { withdrawalCoversFactSql } from '../access/member-facts.ts';
+import { cliRenderContext } from '../agent-output.ts';
+import { pinRouting } from '../fix-routing.ts';
+import { currentCliWriteWait, pendingReceiptOf, pollCommand } from '../persistence/write-wait.ts';
+import { shellQuote } from '../shell-quote.ts';
+import type { WriteReceipt } from '../persistence/types.ts';
 import {
-  getReviewProposal, reviewAcceptHandler, transitionReviewProposal, type ReviewProposalRow,
+  getReviewProposal, listReviewProposals, reviewAcceptHandler, transitionReviewProposal, type ReviewProposalRow,
 } from '../ai/decide/review-lane.ts';
 
 export interface ReviewActionResult {
   id: string;
   action: 'accept' | 'reject' | 'undo';
-  status: 'accepted' | 'accepted_no_action' | 'rejected' | 'stale' | 'refused' | 'not_found';
+  status: 'accepted' | 'accepted_no_action' | 'pending' | 'rejected' | 'stale' | 'refused' | 'not_found';
   reason?: string;
   fix?: string;
+  request_id?: string;
+  write_request?: WriteReceipt;
 }
 
 /** Deterministic UUID (v4 layout) for the forget a withdraw proposal performs. */
@@ -53,11 +60,99 @@ async function staleReason(engine: BrainEngine, p: ReviewProposalRow): Promise<s
   return null;
 }
 
-export async function acceptReviewProposal(engine: BrainEngine, id: number): Promise<ReviewActionResult> {
+type WithdrawCommitState = 'accepted' | 'not_expired' | 'in_flight' | 'none';
+
+/** Inspect whether this review proposal's withdrawal already committed or is still in flight, without writing. */
+async function withdrawCommitState(engine: BrainEngine, p: ReviewProposalRow): Promise<WithdrawCommitState> {
+  const [row] = await engine.executeRaw<{ fact_done: boolean; req_state: string | null; req_outcome: Record<string, unknown> | null }>(
+    `SELECT EXISTS (
+        SELECT 1 FROM facts
+         WHERE id = $1 AND source_id = $2 AND expired_at IS NOT NULL
+           AND strpos(COALESCE(context, ''), $3) > 0
+      ) AS fact_done,
+      req.state AS req_state,
+      req.outcome AS req_outcome
+     FROM (SELECT 1) AS _probe
+     LEFT JOIN LATERAL (
+       SELECT state, outcome FROM persistence_requests
+        WHERE request_id = $4::uuid AND operation = 'forget' AND source_id = $2
+          AND principal_kind = 'local_cli'
+          AND COALESCE(outcome->>'id', intent->>'id') = $5
+        ORDER BY sequence DESC LIMIT 1
+     ) req ON TRUE`,
+    [Number(p.b_ref), p.source_id, `(review r${p.id})`, reviewRequestId(p.id), String(p.b_ref)],
+  );
+  if (row?.fact_done) return 'accepted';
+  if (row?.req_state) {
+    if (row.req_state === 'committed') return row.req_outcome?.expired === true ? 'accepted' : 'not_expired';
+    if (row.req_state === 'queued' || row.req_state === 'running' || row.req_state === 'recovering' || row.req_state === 'deferred') return 'in_flight';
+  }
+  return 'none';
+}
+
+export function pendingReviewAcceptResult(id: string, receipt: WriteReceipt, fix?: { argv?: readonly string[] }): ReviewActionResult {
+  const { routing } = cliRenderContext();
+  const poll = pollCommand(receipt.request_id, fix, routing);
+  const resume = pinRouting(['gbrain', 'decide', 'proposals', 'accept', id], routing).map(shellQuote).join(' ');
+  return {
+    id,
+    action: 'accept',
+    status: 'pending',
+    reason: 'write_pending',
+    request_id: receipt.request_id,
+    write_request: receipt,
+    fix: `The withdrawal write is accepted and still committing (request ${receipt.request_id}). Check with ${poll} or re-run ${resume} once it commits.`,
+  };
+}
+
+/**
+ * Reconcile `accepting` withdraw review proposals whose forget already committed
+ * (or whose target became stale while not in flight) without submitting any new
+ * writes. Compare-and-set transitions keep concurrent reconcilers safe.
+ */
+export async function reconcileAcceptingReviewProposals(
+  engine: BrainEngine,
+  opts: { sourceId?: string } = {},
+): Promise<ReviewActionResult[]> {
+  const rows = (await listReviewProposals(engine, { status: 'accepting' }))
+    .filter((r) => r.kind === 'withdraw' && (opts.sourceId === undefined || r.source_id === opts.sourceId));
+  const results: ReviewActionResult[] = [];
+  for (const p of rows) {
+    const ref = `r${p.id}`;
+    const state = await withdrawCommitState(engine, p);
+    if (state === 'accepted') {
+      if (await transitionReviewProposal(engine, p.id, 'accepting', 'accepted')) {
+        results.push({ id: ref, action: 'accept', status: 'accepted' });
+      }
+      continue;
+    }
+    if (state === 'in_flight') continue;
+    const stale = await staleReason(engine, p);
+    if (!stale) continue;
+    const recheck = await withdrawCommitState(engine, p);
+    if (recheck === 'accepted') {
+      if (await transitionReviewProposal(engine, p.id, 'accepting', 'accepted')) {
+        results.push({ id: ref, action: 'accept', status: 'accepted' });
+      }
+      continue;
+    }
+    if (recheck === 'in_flight') continue;
+    if (await transitionReviewProposal(engine, p.id, 'accepting', 'stale')) {
+      results.push({ id: ref, action: 'accept', status: 'stale', reason: stale });
+    }
+  }
+  return results;
+}
+
+export async function acceptReviewProposal(
+  engine: BrainEngine,
+  id: number,
+  opts?: { writeWaitMs?: number },
+): Promise<ReviewActionResult> {
   const ref = `r${id}`;
   let p = await getReviewProposal(engine, id);
   if (!p) return { id: ref, action: 'accept', status: 'not_found' };
-  // Claim first so a concurrent reject loses cleanly; an 'accepting' row (a concurrent or crashed accept) resumes.
+  // Claim first so a concurrent reject loses cleanly; an 'accepting' row (a concurrent, pending, or crashed accept) resumes.
   if (p.status === 'pending' && !(await transitionReviewProposal(engine, id, 'pending', 'accepting'))) p = (await getReviewProposal(engine, id))!;
   else if (p.status === 'pending') p = { ...p, status: 'accepting' };
   if (p.status !== 'accepting') return { id: ref, action: 'accept', status: 'refused', reason: `proposal is ${p.status}` };
@@ -74,19 +169,40 @@ export async function acceptReviewProposal(engine: BrainEngine, id: number): Pro
     const out = await handler(engine, p);
     return finish(out.status, out.detail);
   }
-  // A previous accept that withdrew the fact but stopped before the status change: finish it.
-  const [done] = await engine.executeRaw<{ id: number }>(`SELECT id FROM facts WHERE id = $1 AND source_id = $2 AND expired_at IS NOT NULL
-      AND strpos(COALESCE(context, ''), $3) > 0`, [Number(p.b_ref), p.source_id, `(review r${id})`]);
-  if (done) return finish('accepted');
-  const stale = await staleReason(engine, p);
-  if (stale) return finish('stale', stale);
+  // A previous accept that withdrew the fact but stopped before the status change: finish it without a new write.
+  const beforeState = await withdrawCommitState(engine, p);
+  if (beforeState === 'accepted') return finish('accepted');
+  if (beforeState !== 'in_flight') {
+    const stale = await staleReason(engine, p);
+    if (stale) {
+      const recheck = await withdrawCommitState(engine, p);
+      if (recheck === 'accepted') return finish('accepted');
+      if (recheck !== 'in_flight') return finish('stale', stale);
+    }
+  }
   const { submitForgetMutation } = await import('../persistence/memory-mutations.ts');
   const { runMemoryWrite } = await import('../persistence/verb-errors.ts');
-  await runMemoryWrite(() => submitForgetMutation({
-    engine, config: loadConfig() ?? { engine: 'pglite' }, remote: false, dryRun: false, sourceId: p.source_id,
-    logger: { info: () => {}, warn: () => {}, error: () => {} },
-  } as never, 'forget', { id: p.b_ref, request_id: reviewRequestId(id), semantic_review: false,
-    reason: `paraphrase of withdrawn fact #${p.a_ref} (review r${id})` }));
+  const writeWaitMs = opts?.writeWaitMs ?? currentCliWriteWait().waitMs;
+  const config = loadConfig() ?? ({ engine: engine.kind } as GBrainConfig);
+  let forgetOut: Record<string, unknown>;
+  try {
+    forgetOut = await runMemoryWrite(() => submitForgetMutation({
+      engine, config, remote: false, dryRun: false, sourceId: p.source_id, writeWaitMs,
+      logger: { info: () => {}, warn: () => {}, error: () => {} },
+    } as never, 'forget', { id: p.b_ref, request_id: reviewRequestId(id), semantic_review: false,
+      reason: `paraphrase of withdrawn fact #${p.a_ref} (review r${id})` }));
+  } catch (err) {
+    const receipt = pendingReceiptOf(err);
+    if (receipt) {
+      if (await withdrawCommitState(engine, p) === 'accepted') return finish('accepted');
+      return pendingReviewAcceptResult(ref, receipt, (err as { fix?: { argv?: readonly string[] } }).fix);
+    }
+    throw err;
+  }
+  if (forgetOut?.expired === false && await withdrawCommitState(engine, p) !== 'accepted') {
+    const afterStale = await staleReason(engine, p);
+    if (afterStale) return finish('stale', afterStale);
+  }
   return finish('accepted');
 }
 

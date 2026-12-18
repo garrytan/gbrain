@@ -24,7 +24,7 @@ import { importFromContent } from '../../src/core/import-file.ts';
 import { configureGateway, resetGateway, __setDecideTransportForTests, __setEmbedTransportForTests } from '../../src/core/ai/gateway.ts';
 import { flushDecideWrites, insertCalibration, __resetDecideStoreForTests } from '../../src/core/ai/decide/store.ts';
 import { packShape } from '../../src/core/ai/decide/pack.ts';
-import { runReviewLane, listReviewProposals } from '../../src/core/ai/decide/review-lane.ts';
+import { getReviewProposal, runReviewLane, listReviewProposals } from '../../src/core/ai/decide/review-lane.ts';
 import { runConflictSweep } from '../../src/core/ai/decide/sweep.ts';
 import { setSweepWatermark } from '../../src/core/ai/decide/proposals-store.ts';
 import { acceptReviewProposal, rejectReviewProposal, undoReviewProposal } from '../../src/core/facts/proposal-review.ts';
@@ -259,6 +259,15 @@ describe('owner actions', () => {
     expect(undo).toMatchObject({ status: 'refused', reason: 'withdrawal_is_durable' });
     expect(undo.fix).toContain('remember a corrected wording');
     expect((await rejectReviewProposal(engine, id)).status).toBe('refused');
+  });
+
+  test('rejecting a pending withdraw proposal marks it rejected and leaves the candidate fact active', async () => {
+    const { id, same } = await proposal();
+    const beforeLedger = (await engine.executeRaw('SELECT 1 FROM fact_withdrawals')).length;
+    expect(await rejectReviewProposal(engine, id)).toEqual({ id: `r${id}`, action: 'reject', status: 'rejected' });
+    expect((await getReviewProposal(engine, id))?.status).toBe('rejected');
+    expect(await isActive(same)).toBe(true);
+    expect((await engine.executeRaw('SELECT 1 FROM fact_withdrawals')).length).toBe(beforeLedger);
   });
 });
 
