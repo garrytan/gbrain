@@ -5,7 +5,7 @@
  * still running (it is NOT cancelled; wait again or `gbrain jobs get <id>`), 2 usage. A thin client waits
  * through the wait_job MCP op in chunks of at most WAIT_JOB_MAX_S.
  */
-import { hasFlag, parseFlag, rehydrateJobDates, type JobsCommandContext } from './shared.ts';
+import { hasFlag, parseJobId, rehydrateJobDates, type JobsCommandContext } from './shared.ts';
 import { isThinClient, loadConfig } from '../../core/config.ts';
 import type { MinionJob } from '../../core/minions/types.ts';
 import { callRemoteTool, unpackToolResult } from '../../core/mcp-client.ts';
@@ -16,13 +16,34 @@ import { printJob } from './get.ts';
 export const JOBS_WAIT_EXIT = { completed: 0, unsuccessful: 1, usage: 2, timeout: 124 } as const;
 
 export async function runJobsWait({ args, queue, engine }: JobsCommandContext): Promise<void> {
-  const id = Number(args[1]);
-  if (!Number.isSafeInteger(id) || id <= 0) {
-    console.error('Error: job ID required. Usage: gbrain jobs wait <id> [--timeout 10m] [--json]');
+  const usage = 'Usage: gbrain jobs wait <id> [--timeout 10m] [--json]';
+  const rawId = args[1];
+  const id = parseJobId(rawId);
+  if (id === null) {
+    console.error(rawId === undefined || rawId === ''
+      ? `Error: job ID required. ${usage}`
+      : `Error: "${rawId}" is not a job ID (expected a positive integer). ${usage}`);
+    process.exit(JOBS_WAIT_EXIT.usage);
+  }
+  let rawTimeout: string | undefined;
+  for (let i = 2; i < args.length; i++) {
+    const token = args[i]!;
+    if (token === '--json') continue;
+    if (token === '--timeout') {
+      const next = args[i + 1];
+      if (next === undefined || next.startsWith('--')) {
+        console.error(`Error: --timeout requires a duration value. ${usage}`);
+        process.exit(JOBS_WAIT_EXIT.usage);
+      }
+      rawTimeout = next;
+      i++;
+      continue;
+    }
+    console.error(`Error: unexpected argument "${token}" for gbrain jobs wait. ${usage}`);
     process.exit(JOBS_WAIT_EXIT.usage);
   }
   let timeoutS: number | undefined;
-  try { timeoutS = parseDurationSeconds(parseFlag(args, '--timeout'), '--timeout'); }
+  try { timeoutS = parseDurationSeconds(rawTimeout, '--timeout'); }
   catch (e) { console.error(`Error: ${(e as Error).message}`); process.exit(JOBS_WAIT_EXIT.usage); }
   const json = hasFlag(args, '--json');
   const timeoutMs = (timeoutS ?? 24 * 3600) * 1000;

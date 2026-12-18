@@ -594,6 +594,8 @@ test/ingest-capture-keeps-readers.test.ts
 test/ingest-log-validation-and-read-guard.test.ts
 test/ingest-pages-updated-validation.test.ts
 test/init-cold-home-embedding.test.ts
+test/jobs-cli-arg-safety-wave.test.ts
+test/jobs-cli-arg-safety.serial.test.ts
 test/keyword-statement-timeout-knob-6495.test.ts
 test/keyword-timeout-negative-cache-6495.test.ts
 test/keyword-timeout-rerun-7082.test.ts
