@@ -154,8 +154,9 @@ export const CHUNKER_VERSION = 8;
  * typescript/tsx/javascript/python/ruby 1 (#5001): top-level call statements become `__module__` chunks (code-module-chunks.ts).
  * typescript/tsx/javascript/python/ruby 2 (#5001): so do top-level `if`/`for`/`try` blocks and anonymous definitions holding a call.
  * elixir 1 (#7080): modules and def/defp functions get their own named chunks and call edges (code-elixir.ts).
+ * c_sharp 1: enums, records, record structs and delegates declared in a namespace or a type get their own chunks.
  */
-export const GRAMMAR_REVISIONS: Partial<Record<SupportedCodeLanguage, number>> = { lua: 1, typescript: 2, tsx: 2, javascript: 2, python: 2, ruby: 2, elixir: 1 };
+export const GRAMMAR_REVISIONS: Partial<Record<SupportedCodeLanguage, number>> = { lua: 1, typescript: 2, tsx: 2, javascript: 2, python: 2, ruby: 2, elixir: 1, c_sharp: 1 };
 /** The `sources.chunker_version` gate value: a change forces the next sync to walk every file (hash compare, no re-import of unchanged hashes). */
 export const chunkerStamp = (): string => [String(CHUNKER_VERSION), ...Object.entries(GRAMMAR_REVISIONS).map(([lang, rev]) => `${lang}=${rev}`)].join(';');
 
@@ -438,6 +439,7 @@ const TOP_LEVEL_TYPES: Partial<Record<SupportedCodeLanguage, Set<string>>> = {
     'method_declaration', 'class_declaration', 'interface_declaration',
     'struct_declaration', 'enum_declaration', 'namespace_declaration',
     'file_scoped_namespace_declaration', 'using_directive', 'property_declaration',
+    'record_declaration', 'record_struct_declaration', 'delegate_declaration',
   ]),
   cpp: new Set([
     'function_definition', 'class_specifier', 'struct_specifier',
@@ -546,8 +548,10 @@ const NESTED_EMIT_CONFIG: Partial<Record<SupportedCodeLanguage, NestedEmitConfig
     parentTypes: new Set([
       'namespace_declaration', 'file_scoped_namespace_declaration',
       'class_declaration', 'interface_declaration', 'struct_declaration',
+      'record_declaration', 'record_struct_declaration',
     ]),
-    childTypes: new Set(['method_declaration', 'constructor_declaration', 'property_declaration']),
+    // Enums and delegates are types too: without them here, those declared in a namespace or a class reached no chunk.
+    childTypes: new Set(['method_declaration', 'constructor_declaration', 'property_declaration', 'enum_declaration', 'delegate_declaration']),
   },
   elixir: { parentTypes: new Set(), childTypes: new Set(), definition: elixirDefinition, bodyTypes: new Set(['do_block']) },
 };
