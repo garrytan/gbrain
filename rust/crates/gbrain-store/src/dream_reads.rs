@@ -368,15 +368,7 @@ impl Store {
         let mut withdrawals = crate::trust::withdrawals::LedgerCache::default();
         for fact in facts_of(&*read, ids)? {
             let target_ok = match fact.entity_slug.as_deref() {
-                None => crate::facts::privacy::fact_origin_allowed_on_target_opt(
-                    &*read,
-                    &fact,
-                    None,
-                    None,
-                    crate::owner_only::OwnerOnlyForm::Fn,
-                    false,
-                    &mut owner_only,
-                )?,
+                None => false,
                 Some(slug) => match crate::pages::read_page(&*read, &fact.source_id, slug)?
                     .filter(|p| p.deleted_at_us.is_none())
                 {

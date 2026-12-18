@@ -57,7 +57,8 @@ export function factDerivationInputPageJoinSql(
   opts?: { leftJoin?: boolean },
 ): string {
   const join = opts?.leftJoin ? 'LEFT JOIN' : 'JOIN';
-  return `FROM derivation_inputs ${diAlias} ${join} pages ${pageAlias} ON ${pageAlias}.id = (CASE WHEN ${diAlias}.input_id ~ '^[0-9]{1,18}$' THEN ${diAlias}.input_id::bigint END) WHERE ${diAlias}.derived_table = 'facts' AND ${diAlias}.derived_id = ${factAlias}.id::text AND ${diAlias}.input_table = 'pages'`;
+  const match = `(${pageAlias}.id = (CASE WHEN ${diAlias}.input_id ~ '^[0-9]{1,18}$' THEN ${diAlias}.input_id::bigint END) OR (NOT (${diAlias}.input_id ~ '^[0-9]{1,18}$') AND strpos(${diAlias}.input_id, ':') > 1 AND strpos(${diAlias}.input_id, ':') < length(${diAlias}.input_id) AND ${pageAlias}.source_id = split_part(${diAlias}.input_id, ':', 1) AND ${pageAlias}.slug = substr(${diAlias}.input_id, strpos(${diAlias}.input_id, ':') + 1)))`;
+  return `FROM derivation_inputs ${diAlias} ${join} pages ${pageAlias} ON ${match} WHERE ${diAlias}.derived_table = 'facts' AND ${diAlias}.derived_id = ${factAlias}.id::text AND ${diAlias}.input_table = 'pages'`;
 }
 
 /**

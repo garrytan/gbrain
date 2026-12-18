@@ -1015,7 +1015,7 @@ export function folderRestrictedSql(alias: string): string {
 }
 
 /** GST-3815: page `p` reads to every reader of `t` (for copying text from `p` onto `t`). Fails closed on unknown state. */
-export function pageReadsToReadersOfSql(p: string, t: string, requireLabelledMatch = true, prospective = false): string {
+export function pageReadsToReadersOfSql(p: string, t: string, requireLabelledMatch = true, prospective = false, skipOwnerOnly = false): string {
   const unlabelled = (a: string) => `(${a}.page_readers IS NULL AND NOT ${namesReadersSql(a)} AND ${a}.folder_rule_ids IS NULL)`;
   const readersWithin = `(${p}.page_readers IS NOT NULL AND ${t}.page_readers IS NOT NULL AND ${t}.page_readers <@ ${p}.page_readers)`;
   const rulesWithin = `(${p}.folder_rule_ids IS NOT NULL AND ${t}.folder_rule_ids IS NOT NULL AND ${p}.folder_rule_ids <@ ${t}.folder_rule_ids)`;
@@ -1023,8 +1023,8 @@ export function pageReadsToReadersOfSql(p: string, t: string, requireLabelledMat
   return `(${p}.id = ${t}.id OR (${privacyPartSql(p)} AND ${originAllowedSql(p)}
     AND ((${p}.page_readers IS NULL AND NOT ${namesReadersSql(p)}) OR ${readersWithin})
     AND (${p}.folder_rule_ids IS NULL OR ${rulesWithin})${labelled}
-    AND NOT gbrain_access_pending_covers(${p}.source_id, ${p}.slug) AND NOT (SELECT gbrain_access_state_unreadable())
-    AND ${ownerOnlyWithinSql(ownerOnlyPageSql, p, t, prospective)}))`;
+    AND NOT gbrain_access_pending_covers(${p}.source_id, ${p}.slug) AND NOT (SELECT gbrain_access_state_unreadable())${skipOwnerOnly ? '' : `
+    AND ${ownerOnlyWithinSql(ownerOnlyPageSql, p, t, prospective)}`}))`;
 }
 
 /** GST-3815: row `alias` is owner-only only when page row `t` is; with no schema version the lineage is unknown, so any owner-only data refuses it. */
@@ -1049,9 +1049,9 @@ export function pageAdmitsLabelledOnlySql(t: string): string {
  * reads a fact only through a page labelled for it (labelledOnlyFactSql), so a fact with no holding page never fills such a
  * `t`. The holding page itself is judged by pageReadsToReadersOfSql.
  */
-export function factWithinPageReadersSql(f: string, t: string, requireHeldForLabelled = true, prospective = false): string {
-  return requireHeldForLabelled ? `(${ownerOnlyWithinSql(ownerOnlyFactSql, f, t, prospective)} AND (NOT ${pageAdmitsLabelledOnlySql(t)} OR EXISTS (SELECT 1 FROM pages held_page
-    WHERE held_page.source_id = ${f}.source_id AND held_page.slug = ${f}.source_markdown_slug AND held_page.deleted_at IS NULL)))` : ownerOnlyWithinSql(ownerOnlyFactSql, f, t, prospective);
+export function factWithinPageReadersSql(f: string, t: string, requireHeldForLabelled = true, prospective = false, skipOwnerOnly = false): string {
+  const oo = skipOwnerOnly ? 'TRUE' : ownerOnlyWithinSql(ownerOnlyFactSql, f, t, prospective);
+  return requireHeldForLabelled ? `(${oo} AND (NOT ${pageAdmitsLabelledOnlySql(t)} OR EXISTS (SELECT 1 FROM pages held_page WHERE held_page.source_id = ${f}.source_id AND held_page.slug = ${f}.source_markdown_slug AND held_page.deleted_at IS NULL)))` : oo;
 }
 
 /**

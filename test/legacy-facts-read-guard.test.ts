@@ -3062,6 +3062,82 @@ for (const backend of testBackends()) {
         });
         const afterMissingDiDoc = await countLegacyGuardedFacts(engine, ['default']);
         expect(afterMissingDiDoc.restricted_origin_fanned).toBe(beforeMissingDiDoc.restricted_origin_fanned + 2);
+
+        // (15) Pass 23: source:slug derivation_inputs edges resolve live public pages and fail closed on missing targets;
+        //      readMemberPageWithdrawal with owner:true sees owner-only-lineage withdrawn facts on the owner's member page
+        const liveSlugDiFact = await engine.transaction(tx => withWriteTrust(tx, { tier: 'operator_curated', origin: { channel: 'cli:remember' } }, () =>
+          tx.insertFact({
+            entity_slug: 'people/plain-p10',
+            fact: 'P23_LIVE_SOURCE_SLUG_DI_CLAIM',
+            source: 'manual',
+            visibility: 'world',
+          }, { source_id: 'default' })));
+        const missingSlugDiFact = await engine.transaction(tx => withWriteTrust(tx, { tier: 'operator_curated', origin: { channel: 'cli:remember' } }, () =>
+          tx.insertFact({
+            entity_slug: 'people/plain-p10',
+            fact: 'P23_MISSING_SOURCE_SLUG_DI_CLAIM',
+            source: 'manual',
+            visibility: 'world',
+          }, { source_id: 'default' })));
+        await engine.executeRaw(
+          "INSERT INTO derivation_inputs (derived_table, derived_id, input_table, input_id) VALUES ('facts', $1, 'pages', 'default:people/plain-p10'), ('facts', $2, 'pages', 'default:notes/missing-p23')",
+          [String(Number(liveSlugDiFact.id)), String(Number(missingSlugDiFact.id))],
+        );
+        await withEngineScope(engine, async () => {
+          const slugDiPriv = await engine.executeRaw<{ id: number }>(
+            `SELECT id FROM facts WHERE id = ANY($1::bigint[]) AND ${privateProvenanceFilterUnderPolicy('facts')}`,
+            [[Number(liveSlugDiFact.id), Number(missingSlugDiFact.id)]],
+          );
+          expect(slugDiPriv.map(r => Number(r.id))).toEqual([Number(liveSlugDiFact.id)]);
+        });
+
+        await engine.putPage('memory/members/alice-example', {
+          title: 'Alice Member Page P23',
+          type: 'note',
+          compiled_truth: 'Member body.',
+          timeline: '',
+          frontmatter: { visibility: 'world', readable_by: ['member:alice-example'] },
+        }, { sourceId: 'default' });
+        const ooLineageOwnFact = await engine.transaction(tx => withWriteTrust(tx, { tier: 'operator_curated', origin: { channel: 'cli:remember' } }, () =>
+          tx.insertFact({
+            entity_slug: 'people/plain-p10',
+            fact: 'P23_OWNER_ONLY_LINEAGE_OWN_MEMBER_WD',
+            source: 'manual',
+            visibility: 'private',
+          }, { source_id: 'default' })));
+        await engine.executeRaw(
+          "UPDATE facts SET source_markdown_slug = 'memory/members/alice-example' WHERE id = $1",
+          [Number(ooLineageOwnFact.id)],
+        );
+        await engine.executeRaw(
+          "INSERT INTO owner_only_marks (table_name, row_id) VALUES ('facts', $1) ON CONFLICT DO NOTHING",
+          [Number(ooLineageOwnFact.id)],
+        );
+        await engine.insertFactWithdrawal('default', 'private', 'P23_OWNER_ONLY_LINEAGE_OWN_MEMBER_WD', 'memory/members/alice-example');
+        await withEngineScope(engine, async () => {
+          const ownerWd = await engine.readMemberPageWithdrawal({
+            sourceId: 'default',
+            visibility: 'private',
+            fact: 'P23_OWNER_ONLY_LINEAGE_OWN_MEMBER_WD',
+            entitySlug: 'people/plain-p10',
+            page: 'memory/members/alice-example',
+            owner: true,
+            identity: ['member:alice-example'],
+            satisfied: [],
+          });
+          expect(ownerWd?.subject).toBe('memory/members/alice-example');
+          const memberWd = await engine.readMemberPageWithdrawal({
+            sourceId: 'default',
+            visibility: 'private',
+            fact: 'P23_OWNER_ONLY_LINEAGE_OWN_MEMBER_WD',
+            entitySlug: 'people/plain-p10',
+            page: 'memory/members/alice-example',
+            owner: false,
+            identity: ['member:alice-example'],
+            satisfied: [],
+          });
+          expect(memberWd).toBeNull();
+        });
       } finally {
         await close();
       }

@@ -323,8 +323,9 @@ export function factReadsToReadersOfSql(f: string, t: string): string {
  * target page `t`, while blocking any origin that is private, narrower in `page_readers`/`folder_rule_ids`, pending-covered,
  * owner-only when `t` is not, or purged under a covering member/folder/pending rule.
  */
-export function factOriginAllowedOnTargetSql(f: string, t: string, opts?: { prospective?: boolean; requireTargetNonPrivate?: boolean; requireEntityWithinTarget?: boolean }): string {
+export function factOriginAllowedOnTargetSql(f: string, t: string, opts?: { prospective?: boolean; requireTargetNonPrivate?: boolean; requireEntityWithinTarget?: boolean; skipOwnerOnly?: boolean }): string {
   const prospective = opts?.prospective === true;
+  const skipOwnerOnly = opts?.skipOwnerOnly === true;
   const prov = factProvenanceSlugSql(f);
   const purgedSlugClosed = (slugExpr: string) =>
     `(${slugExpr} IS NOT NULL AND NOT EXISTS (SELECT 1 FROM pages fact_page WHERE fact_page.source_id = ${f}.source_id AND fact_page.slug = ${slugExpr})`
@@ -334,7 +335,7 @@ export function factOriginAllowedOnTargetSql(f: string, t: string, opts?: { pros
   const targetNonPrivate = opts?.requireTargetNonPrivate === true
     ? ` AND (${prospective ? `${t}.id = -1 OR ` : ''}(${privacyPartSql(t)} AND ${originAllowedSql(t)}))`
     : '';
-  const pageOk = (p: string) => pageReadsToReadersOfSql(p, t, false, prospective);
+  const pageOk = (p: string) => pageReadsToReadersOfSql(p, t, false, prospective, skipOwnerOnly);
   const keyedSlugs = `ARRAY[${NAME_KEY_PAGE_DIRS.map(dir => `'${dir}/' || ${f}.entity_slug`).join(', ')}]`;
   const entityWithinTarget = opts?.requireEntityWithinTarget === true
     ? ` AND NOT EXISTS (SELECT 1 FROM pages ep WHERE ep.source_id = ${f}.source_id AND ep.slug = ${f}.entity_slug AND NOT ${pageOk('ep')})`
@@ -346,7 +347,7 @@ export function factOriginAllowedOnTargetSql(f: string, t: string, opts?: { pros
     `SELECT 1 FROM slug_aliases fo_rna WHERE EXISTS (SELECT 1 FROM slug_aliases fo_rna_any LIMIT 1) AND fo_rna.source_id = ${f}.source_id AND fo_rna.alias_slug = ${prov} AND ${purgedSlugClosed('fo_rna.canonical_slug')}`,
     `SELECT 1 FROM slug_rename_history fo_rnh WHERE EXISTS (SELECT 1 FROM slug_rename_history fo_rnh_any LIMIT 1) AND fo_rnh.source_id = ${f}.source_id AND fo_rnh.old_slug = ${prov} AND ${purgedSlugClosed('fo_rnh.new_slug')}`,
   ];
-  return `(NOT (SELECT gbrain_access_state_unreadable())${targetNonPrivate} AND ${factWithinPageReadersSql(f, t, false, prospective)} AND NOT EXISTS (SELECT 1 FROM pages fact_page
+  return `(NOT (SELECT gbrain_access_state_unreadable())${targetNonPrivate} AND ${factWithinPageReadersSql(f, t, false, prospective, skipOwnerOnly)} AND NOT EXISTS (SELECT 1 FROM pages fact_page
     WHERE fact_page.source_id = ${f}.source_id AND fact_page.slug IN (${f}.source_markdown_slug, ${prov})
       AND NOT ${pageOk('fact_page')})`
     + ` AND NOT EXISTS (${[...renamedPageArms, ...renamedPurgedArms].join(' UNION ALL ')})`
@@ -403,7 +404,7 @@ export function memberWithdrawalReadableSql(
   const ownMemberSlug = typeof q.page === 'string' && q.page.startsWith(MEMBER_PAGE_PREFIX) && ACCESS_ID_RE.test(q.page.slice(MEMBER_PAGE_PREFIX.length)) ? q.page : null;
   const ownerOnly = q.owner ? '' : ` AND NOT ${ownerOnlyFactSql(f, currentOwnerOnlyForm())}`;
   const entityOk = memberEntityAllowedSql(f, memberReads);
-  const ownPageOk = `(${f}.source_markdown_slug = ${pageParamSql} AND EXISTS (SELECT 1 FROM pages own_p WHERE own_p.source_id = ${f}.source_id AND own_p.slug = ${pageParamSql} AND own_p.deleted_at IS NULL AND ${memberReads('own_p')} AND ${factOriginAllowedOnTargetSql(f, 'own_p')}) AND ${entityOk}${ownerOnly})`;
+  const ownPageOk = `(${f}.source_markdown_slug = ${pageParamSql} AND EXISTS (SELECT 1 FROM pages own_p WHERE own_p.source_id = ${f}.source_id AND own_p.slug = ${pageParamSql} AND own_p.deleted_at IS NULL AND ${memberReads('own_p')} AND ${factOriginAllowedOnTargetSql(f, 'own_p', { skipOwnerOnly: q.owner })}) AND ${entityOk}${ownerOnly})`;
   const offPageOk = `(${f}.source_markdown_slug IS DISTINCT FROM ${pageParamSql} AND ${q.owner ? 'TRUE' : `${f}.visibility = 'world'`} AND ${factProvenancePagesAllowedSql(f, memberReads('pp'))}${factProvenanceOriginRuledSql(f, { satisfiedArraySql, ownMemberSlug, lineage: true })} AND ${entityOk}${ownerOnly})`;
   return `(${ownPageOk} OR ${offPageOk})`;
 }

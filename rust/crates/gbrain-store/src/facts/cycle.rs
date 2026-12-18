@@ -552,6 +552,7 @@ impl Store {
             return Ok(Vec::new());
         }
         let mut owner_only = super::privacy::OwnerOnlyCache::default();
+        let mut withdrawals = crate::trust::withdrawals::LedgerCache::default();
         let mut counts: BTreeMap<String, u64> = BTreeMap::new();
         for row in super::source_rows(&*read, source_id)? {
             let Some(entity) = &row.entity_slug else {
@@ -566,6 +567,7 @@ impl Store {
                 if !hidden_by_deleted_page(&*read, &row)?
                     && !hidden_by_quarantine(&*read, &row)?
                     && !super::hidden_by_rederive(&*read, &row)?
+                    && !super::hidden_by_withdrawal(&*read, &row, &mut withdrawals)?
                     && super::privacy::fact_origin_allowed_on_target(
                         &*read,
                         &row,
