@@ -17,6 +17,8 @@
  * them for matching against the structured list.
  */
 
+import { OP_PAGE_SLUG_PATTERN } from '../page-slug-grammar.ts';
+
 export interface ParsedCitation {
   page_slug: string;
   row_num: number | null;     // null = page-level citation, set = take citation
@@ -39,15 +41,17 @@ export interface ParsedCitation {
  *   [slug]                             → page citation
  *   [slug/with/path#7]                 → take citation with multi-segment slug
  *
- * Slugs match validatePageSlug's allowlist (lowercase alphanumeric + hyphens
- * + forward-slash separators). Anything outside that pattern won't match —
+ * Slugs match validatePageSlug's grammar (page-slug-grammar.ts): letters and
+ * numbers in any script, `.`, `_` and `-` after a part's first character,
+ * colon-separated parts and forward-slash separators, so `[notes/v1.0.0]`,
+ * `[people/my_file_name]` and `[people/张伟]` are citations like
+ * `[people/alice-example]`. Anything outside that pattern won't match —
  * which is the right answer (random brackets in prose shouldn't promote to
  * citations).
  */
 export function parseInlineCitations(body: string): ParsedCitation[] {
-  // [a-z0-9][a-z0-9\-]*(/[a-z0-9][a-z0-9\-]*)*  — same shape as validatePageSlug.
-  // Optionally followed by #N for take citations.
-  const RX = /\[([a-z0-9][a-z0-9\-]*(?:\/[a-z0-9][a-z0-9\-]*)*)(?:#(\d+))?\]/gi;
+  // The validatePageSlug grammar, optionally followed by #N for take citations.
+  const RX = new RegExp(`\\[(${OP_PAGE_SLUG_PATTERN})(?:#(\\d+))?\\]`, 'giu');
   const out: ParsedCitation[] = [];
   const seen = new Set<string>();
   let match: RegExpExecArray | null;
