@@ -270,7 +270,8 @@ export async function skillPreconditionsCheck(
   const ctx: PreconditionContext = {
     async countPages() {
       try {
-        const rows = await engine.executeRaw<{ n: number }>('SELECT COUNT(*)::int AS n FROM pages');
+        // Live pages only, as listPopulatedSourceIds counts them (#4278): a soft-deleted page is no corpus.
+        const rows = await engine.executeRaw<{ n: number }>('SELECT COUNT(*)::int AS n FROM pages WHERE deleted_at IS NULL');
         return rows[0]?.n ?? 0;
       } catch { return 0; }
     },
@@ -278,7 +279,7 @@ export async function skillPreconditionsCheck(
       const prefix = dir.endsWith('/') ? dir : `${dir}/`;
       try {
         const rows = await engine.executeRaw<{ n: number }>(
-          `SELECT COUNT(*)::int AS n FROM pages WHERE slug LIKE $1 ESCAPE '\\'`,
+          `SELECT COUNT(*)::int AS n FROM pages WHERE slug LIKE $1 ESCAPE '\\' AND deleted_at IS NULL`,
           [`${prefix.replace(/[%_\\]/g, m => `\\${m}`)}%`],
         );
         return rows[0]?.n ?? 0;
@@ -314,7 +315,7 @@ export async function skillPreconditionsCheck(
     async countPagesForSource(id: string) {
       try {
         const rows = await engine.executeRaw<{ n: number }>(
-          'SELECT COUNT(*)::int AS n FROM pages WHERE source_id = $1',
+          'SELECT COUNT(*)::int AS n FROM pages WHERE source_id = $1 AND deleted_at IS NULL',
           [id],
         );
         return rows[0]?.n ?? 0;
