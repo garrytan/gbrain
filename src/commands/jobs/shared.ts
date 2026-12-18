@@ -12,6 +12,7 @@ import type { SelectionSummary } from '../../core/minions/legacy-selection.ts';
 import { setCliExitVerdict } from '../../core/cli-force-exit.ts';
 import { parseNiceValue } from '../../core/minions/niceness.ts';
 import { defaultTimeoutMsFor, defaultLockDurationMsFor } from '../../core/minions/handler-timeouts.ts';
+import { parseJobId } from './job-id.ts';
 
 /** What runJobs hands every subcommand. `engine` is `engineOrNull` narrowed; only the thin-client `list`/`get` and local `supervisor status` paths see null. */
 export interface JobsCommandContext {
@@ -29,6 +30,18 @@ export function parseFlag(args: string[], flag: string): string | undefined {
 
 export function hasFlag(args: string[], flag: string): boolean {
   return args.includes(flag);
+}
+
+/** The id of `gbrain jobs <sub> <id>`. Anything but exactly one job id exits 1, before a row is read or changed. */
+export function requireJobId(args: readonly string[]): number {
+  const usage = `Usage: gbrain jobs ${args[0]} <id>`;
+  const [raw, ...more] = args.slice(1).filter(arg => !arg.startsWith('-'));
+  const id = parseJobId(args[1]);
+  if (id !== null && more.length === 0) return id;
+  if (raw === undefined || raw !== args[1]) console.error(`Error: job ID required. ${usage}`);
+  else if (more.length > 0) console.error(`Error: gbrain jobs ${args[0]} takes one job ID, got: ${[raw, ...more].join(' ')}. ${usage}`);
+  else console.error(`Error: "${raw}" is not a job ID (a positive integer). ${usage}`);
+  process.exit(1);
 }
 
 /** Parse `--max-waiting N` from CLI args. Returns undefined if absent.

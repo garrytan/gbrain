@@ -23,6 +23,7 @@ import { resolveSourceId, isResolverUserError, ALL_SOURCES } from '../core/sourc
 import { fetchSource } from '../core/sources-load.ts';
 import { runAgentLogs } from './agent-logs.ts';
 import { TIMEOUT_EXIT_CODE } from '../core/exit-codes.ts';
+import { parseJobId } from './jobs/job-id.ts';
 
 // ── arg parsing helpers ────────────────────────────────────
 
@@ -511,8 +512,8 @@ async function runAgentLogsCmd(engine: BrainEngine, args: string[]): Promise<voi
     console.error('gbrain agent logs: <job_id> is required');
     process.exit(2);
   }
-  const jobId = parseInt(jobIdStr, 10);
-  if (!Number.isFinite(jobId) || jobId <= 0) {
+  const jobId = parseJobId(jobIdStr);
+  if (jobId === null) {
     console.error(`gbrain agent logs: "${jobIdStr}" is not a valid job id`);
     process.exit(2);
   }
