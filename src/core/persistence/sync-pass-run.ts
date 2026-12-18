@@ -739,16 +739,15 @@ async function creditInFlight(engine: BrainEngine, level: ShadowLevel, inFlight:
  * batch that stops (a deadline, a yield, a block) consumes those of the entries its cursor passed, so the next pass resumes
  * after them instead of re-screening every one again.
  */
-function retryConsumer(engine: BrainEngine, sourceId: string, incarnation: string, retry: readonly string[]): ((paths: Iterable<string>) => Promise<void>) & { consumed: Set<string> } {
+function retryConsumer(engine: BrainEngine, sourceId: string, incarnation: string, retry: readonly string[], persist = true): ((paths: Iterable<string>) => Promise<void>) & { consumed: Set<string> } {
   const open = new Set(retry), consumed = new Set<string>();
   return Object.assign(async (paths: Iterable<string>) => {
-    const unique = [...new Set(paths)];
-    for (const path of unique) consumed.add(path);
     if (!open.size) return;
-    const taken = unique.filter(path => open.has(path));
+    const taken: string[] = [], seen = new Set<string>();
+    for (const path of paths) if (open.has(path) && !seen.has(path)) { seen.add(path); taken.push(path); }
     if (!taken.length) return;
-    await clearGitHoldRetryPaths(engine, sourceId, incarnation, taken);
-    for (const path of taken) open.delete(path);
+    if (persist) await clearGitHoldRetryPaths(engine, sourceId, incarnation, taken);
+    for (const path of taken) { open.delete(path); consumed.add(path); }
   }, { consumed });
 }
 
@@ -896,7 +895,7 @@ export async function runSyncPass(engine: BrainEngine, input: SyncPassInput): Pr
   // The entries this round's batches settled before the round folds its candidates into S: a slice that stops mid-round
   // reports them (yieldSettled); a blocked stop reports S as it replays.
   let roundSettled = 0, yieldSettled = 0, inBatch = 0;
-  const consumeRetry = retryConsumer(engine, sourceId, incarnation, remote ? [] : retry);
+  const consumeRetry = retryConsumer(engine, sourceId, incarnation, retry, !remote);
   const sliceBase = { started: performance.now(), pages: 0, committed: (index: number) => { inBatch = index; beat.tick(() => save('open', null, false, true, true)); } };
   let batchNo = 0, waits = 0, candidatesFirst = 0;
   let lastMismatch: ShadowPath[] = [];

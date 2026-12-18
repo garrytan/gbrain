@@ -396,10 +396,13 @@ type PendingHold = { entry: ShadowPath; code: GitHoldCode; message: string; slug
 const spellingKey = (sourcePath: string) => sourcePath.replaceAll('\\', '/').toLowerCase();
 /** The level's spelling twins by their folded spelling (only built when a round has one). */
 function spellingGroups(level: ShadowLevel): Map<string, string[]> {
+  const keys = new Set<string>();
+  for (const entry of level.paths) if (entry.result.cls === 'spelling') keys.add(spellingKey(passEntryPaths(level, entry.path).sourcePath));
   const groups = new Map<string, string[]>();
-  for (const entry of level.paths) if (entry.result.cls === 'spelling') {
-    const { sourcePath } = passEntryPaths(level, entry.path);
-    groups.set(spellingKey(sourcePath), [...groups.get(spellingKey(sourcePath)) ?? [], sourcePath]);
+  if (!keys.size) return groups;
+  for (const entry of level.paths) {
+    const { sourcePath } = passEntryPaths(level, entry.path), key = spellingKey(sourcePath);
+    if (keys.has(key)) groups.set(key, [...groups.get(key) ?? [], sourcePath]);
   }
   return groups;
 }

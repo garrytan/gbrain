@@ -230,7 +230,7 @@ export async function findUnindexedFiles(engine: BrainEngine, sourceId: string, 
     && !isReservedSkillBundlePath(sourcePath(path)) && eligible(`${path.slice(0, path.lastIndexOf('/') + 1)}gbrain-metafile-probe${path.slice(path.lastIndexOf('.'))}`);
   const retry = new Set(await readGitHoldRetryPaths(engine, sourceId, incarnation));
   const pastDeadline = () => opts.deadlineAt !== undefined && now() >= opts.deadlineAt;
-  let screened = 0;
+  let screened = 0, keptSchedulable = 0, keptBlocked = 0;
   const floor = opts.cursor ? Buffer.from(opts.cursor, 'utf8') : null;
   for await (const batch of treeBatches(gitRoot, scan.target, scope, opts.cursor ?? null, opts.batch ?? BATCH, opts.revisit)) {
     metafileHeads.prime(batch);
@@ -291,13 +291,17 @@ export async function findUnindexedFiles(engine: BrainEngine, sourceId: string, 
         const markerDeleted = (row.legacy ? [row.origin, row.legacy] : [row.origin]).some(origin => {
           try { return isDeletedOriginMarker(deletedMarkers.get(originMarkerFingerprint(sourceId, incarnation, origin)), row.oid); } catch { return false; }
         });
-        const code = codes.get(row.root) ?? 'unscreened', slugTaken = taken.has(resolveSlugForPath(row.origin)), deletedPage = deleted.has(row.origin) || (row.legacy !== null && deleted.has(row.legacy)) || markerDeleted;
+        const code = codes.get(row.root) ?? 'unscreened', deletedPage = deleted.has(row.origin) || (row.legacy !== null && deleted.has(row.legacy)) || markerDeleted;
+        const slugTaken = !deletedPage && taken.has(resolveSlugForPath(row.origin)), blocked = deletedPage || slugTaken;
         scan.unindexed++;
         if (slugTaken) scan.slug_taken++;
         if (deletedPage) scan.deleted_page++;
         scan.by_code[code] = (scan.by_code[code] ?? 0) + 1;
         if (scan.samples.length < UNINDEXED_SAMPLE_LIMIT) scan.samples.push({ path: row.root, code, ...(slugTaken ? { slug_taken: true as const } : {}), ...(deletedPage ? { deleted_page: true as const } : {}) });
-        if (scan.files.length < keep) scan.files.push({ path: row.root, source_path: row.origin, code, slug_taken: slugTaken, deleted_page: deletedPage });
+        if (blocked ? keptBlocked < Math.min(keep, UNINDEXED_SAMPLE_LIMIT) : keptSchedulable < keep) {
+          if (blocked) keptBlocked++; else keptSchedulable++;
+          scan.files.push({ path: row.root, source_path: row.origin, code, slug_taken: slugTaken, deleted_page: deletedPage });
+        }
       }
     }
     if (pastDeadline() || (opts.maxScanned !== undefined && scan.scanned >= opts.maxScanned)) {

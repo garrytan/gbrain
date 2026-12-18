@@ -54,7 +54,7 @@ function referenceAfterHold(s: SyncPathState): SyncClass {
     if (sameBytes) return 'deleted_same';
     const deletedEvidence = state === 'tombstone' || s.marker?.kind === 'deleted';
     if (deletedEvidence && !s.published) return 'deleted_edited';
-    if (s.marker?.kind === 'legacy' && s.marker.deletion && !s.fullObligation && !(s.retried && !s.hold) && s.marker.blobOids.includes(s.level)) return 'legacy_same';
+    if (s.marker?.kind === 'legacy' && s.marker.deletion && !s.fullObligation && s.marker.blobOids.includes(s.level)) return 'legacy_same';
     return dirtyCommitted ? dirtyClass() : 'import';
   }
   if (s.level === null && s.mode === 'committed' && s.present) return 'kept';
@@ -120,7 +120,8 @@ describe('rows (v3.2 §2.3)', () => {
     ['10 a baseline-equal legacy marker without a deletion settles nothing (b1)', { page: null, record: null, marker: { kind: 'legacy', blobOids: ['A'] } }, 'import', false],
     ['10 a legacy-marked path under a full obligation imports (b5)', { page: null, record: null, marker: { kind: 'legacy', blobOids: ['A'], deletion: 'req-1' }, fullObligation: true }, 'import', false],
     ['10 a legacy-marked file that changed imports', { tree: 'B', level: 'B', page: null, record: null, marker: { kind: 'legacy', blobOids: ['A'] } }, 'import', false],
-    ['10 an unheld retried legacy-marked path imports (#12197)', { page: null, record: null, marker: { kind: 'legacy', blobOids: ['A'], deletion: 'req-1' }, retried: true }, 'import', false],
+    ['10 an unheld retried proven legacy deletion stays legacy_same (never silently resurrects deleted page)', { page: null, record: null, marker: { kind: 'legacy', blobOids: ['A'], deletion: 'req-1' }, retried: true }, 'legacy_same', true],
+    ['10 an unheld retried unproven legacy marker imports', { page: null, record: null, marker: { kind: 'legacy', blobOids: ['A'] }, retried: true }, 'import', false],
     ['10 a held retried legacy-marked path still stands as held', { page: null, record: null, marker: { kind: 'legacy', blobOids: ['A'], deletion: 'req-1' }, hold: { atLevel: true, rescreenDue: false, retried: true }, retried: true }, 'held', true],
     ['8 an unheld retried deleted-marked path stays deleted_same (never resurrects purged page)', { page: null, record: null, marker: { kind: 'deleted', blobOids: ['A'] }, retried: true }, 'deleted_same', true],
     ['2 an unheld retried legacy spelling twin refuses so sync holds it (#12197)', { page: null, record: null, spelling: 'legacy', retried: true }, 'spelling', false],
