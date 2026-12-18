@@ -1348,9 +1348,12 @@ export async function unhardenBrainRepo(opts: UnhardenOpts): Promise<DurabilityS
   const steps: DurabilityStep[] = [];
   const cronRemoved = removeDurabilityCron(sourceId);
   steps.push({ step: 'cron', status: cronRemoved ? 'fixed' : 'skipped', detail: cronRemoved ? 'cron removed' : 'no cron' });
-  const hookRemoved = isGitRepo(repoPath) ? uninstallLocalHook(repoPath) : false;
+  // Only an absolute checkout path names this source's repository: an empty one (a source with no local_path) or a
+  // relative one resolves against the process's working directory, whose repository may be another source's.
+  const checkout = isAbsolute(repoPath) && isGitRepo(repoPath);
+  const hookRemoved = checkout ? uninstallLocalHook(repoPath) : false;
   steps.push({ step: 'hook', status: hookRemoved ? 'fixed' : 'skipped', detail: hookRemoved ? 'hook removed' : 'no gbrain hook' });
-  const credRemoved = isGitRepo(repoPath) ? removeCredentialWiring(repoPath) : false;
+  const credRemoved = checkout ? removeCredentialWiring(repoPath) : false;
   steps.push({ step: 'credential', status: credRemoved ? 'fixed' : 'skipped', detail: credRemoved ? 'credential wiring removed' : 'no gbrain credential wiring' });
   opts.logger?.(steps.map(s => `[${s.step}] ${s.status}: ${s.detail}`).join('\n'));
   return steps;
