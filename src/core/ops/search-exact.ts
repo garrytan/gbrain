@@ -139,7 +139,10 @@ const search_exact: Operation = {
     });
     const { stampPageTrust } = await import('../eligibility/stamp.ts');
     const pattern = phrasePattern(params.phrase);
-    const needle = (params.caseSensitive ? params.phrase.trim() : params.phrase.trim().toLowerCase()).replace(/\s+/g, ' ');
+    // Folded as `find` folds the text, one UTF-16 unit at a time: a whole-string toLowerCase() turns a capital sigma
+    // that ends a word into ς, while the text's per-unit fold gives σ, so the phrase was never found in the text.
+    const foldUnits = (s: string) => s.split('').map(ch => ch.toLowerCase()).join('');
+    const needle = (params.caseSensitive ? params.phrase.trim() : foldUnits(params.phrase.trim())).replace(/\s+/g, ' ');
     const find = (text: string): [number, number] | null => {
       let folded = '';
       const at: number[] = [];
