@@ -537,13 +537,20 @@ pub fn legacy_withdrawn_prefix_16(claim: &str) -> String {
     full[..16].to_owned()
 }
 
-/// Builds a visibility-free fact ledger key: `[source_id, 0x00, subject_or_star, 0x00, hash_key]`.
+/// Builds a visibility-free fact ledger key with disjoint control-byte scope tags
+/// (`0x01` wildcard `None` vs `0x02` page-scoped `Some(slug)`), preventing `PageSlug("*")` forgery.
 pub fn make_fact_ledger_key(source_id: &str, subject: Option<&str>, hash_key: &str) -> Vec<u8> {
-    let subj = subject.unwrap_or("*");
-    let mut out = Vec::with_capacity(source_id.len() + subj.len() + hash_key.len() + 2);
+    let subj_len = subject.map_or(0, str::len);
+    let mut out = Vec::with_capacity(source_id.len() + subj_len + hash_key.len() + 3);
     out.extend_from_slice(source_id.as_bytes());
     out.push(0);
-    out.extend_from_slice(subj.as_bytes());
+    match subject {
+        None => out.push(1),
+        Some(subj) => {
+            out.push(2);
+            out.extend_from_slice(subj.as_bytes());
+        }
+    }
     out.push(0);
     out.extend_from_slice(hash_key.as_bytes());
     out

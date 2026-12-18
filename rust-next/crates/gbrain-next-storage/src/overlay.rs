@@ -693,7 +693,13 @@ fn validate_and_hash_withdrawal(w: &FactWithdrawalInput, hasher: &mut Sha256) ->
     // Exclude wall-clock withdrawn_at_us from request_sha256 so idempotent retries replay cleanly.
     hasher.update(w.source_id.as_str().as_bytes());
     hasher.update([0_u8]);
-    hasher.update(w.subject.as_ref().map_or("*", PageSlug::as_str).as_bytes());
+    match &w.subject {
+        None => hasher.update([1_u8]),
+        Some(s) => {
+            hasher.update([2_u8]);
+            hasher.update(s.as_str().as_bytes());
+        }
+    }
     hasher.update([0_u8]);
     let hks = w.hash_keys();
     let mut total = 0_usize;
@@ -710,9 +716,9 @@ fn validate_and_hash_withdrawal(w: &FactWithdrawalInput, hasher: &mut Sha256) ->
         .encode();
         check_row_cap("FactWithdrawalRow", enc.len(), MAX_DECODE_STRING_BYTES)?;
         let key_len = w.source_id.as_str().len()
-            + w.subject.as_ref().map_or(1, |s| s.as_str().len())
+            + w.subject.as_ref().map_or(0, |s| s.as_str().len())
             + hk.len()
-            + 2;
+            + 3;
         total = total.saturating_add(key_len).saturating_add(enc.len());
     }
     hasher.update(w.reason.as_str().as_bytes());
@@ -729,7 +735,13 @@ fn validate_and_hash_purge(p: &FactPurgeInput, hasher: &mut Sha256) -> Res<usize
     // Exclude wall-clock purged_at_us from request_sha256 so idempotent retries replay cleanly.
     hasher.update(p.source_id.as_str().as_bytes());
     hasher.update([0_u8]);
-    hasher.update(p.subject.as_ref().map_or("*", PageSlug::as_str).as_bytes());
+    match &p.subject {
+        None => hasher.update([1_u8]),
+        Some(s) => {
+            hasher.update([2_u8]);
+            hasher.update(s.as_str().as_bytes());
+        }
+    }
     hasher.update([0_u8]);
     let hks = p.hash_keys();
     let mut total = 0_usize;
@@ -745,9 +757,9 @@ fn validate_and_hash_purge(p: &FactPurgeInput, hasher: &mut Sha256) -> Res<usize
         .encode();
         check_row_cap("FactPurgeRow", enc.len(), MAX_DECODE_STRING_BYTES)?;
         let key_len = p.source_id.as_str().len()
-            + p.subject.as_ref().map_or(1, |s| s.as_str().len())
+            + p.subject.as_ref().map_or(0, |s| s.as_str().len())
             + hk.len()
-            + 2;
+            + 3;
         total = total.saturating_add(key_len).saturating_add(enc.len());
     }
     Ok(total.max(64))

@@ -547,9 +547,8 @@ impl LexicalIndex {
                     || cur_acls
                         .iter()
                         .any(|(s, m)| !m.deleted && !raw_cov.contains(s)));
-            let cur_deferred_over = cur_base.is_none()
-                && cur_corrupt.is_none()
-                && cur_ep > 0
+            let cur_deferred_over = cur_corrupt.is_none()
+                && cur_ep > base_ep
                 && !missing_history
                 && (raw_chunks >= options.compact_chunk_threshold
                     || raw_bytes >= options.compact_bytes_threshold);

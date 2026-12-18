@@ -4019,11 +4019,10 @@ fn backfill_legacy_withdrawals_once(ro_db: &ReadOnlyDatabase, st: &Storage) -> R
         let Some(bg) = bodies_tbl.get(meta.dense_slot)? else {
             continue;
         };
-        let Ok((body, _, _)) = decode_full_body(bg.value()) else {
-            continue;
-        };
+        let (body, _, _) = decode_full_body(bg.value())?;
         for frow in parse_facts_fence(&body, &meta.slug) {
-            if (frow.forgotten || parse_withdrawn_tag(&frow.claim).is_some())
+            if !frow.active
+                && (frow.forgotten || parse_withdrawn_tag(&frow.claim).is_some())
                 && let Some(w) =
                     withdrawn_input_from_struck_row(&meta.source_id, &meta.slug, &frow.claim, ts)
             {

@@ -8128,4 +8128,158 @@ fn pass9_remote_put_hidden_tombstoned_link_remember_inpage_and_extra_links_strip
             assert!(reads.load(Ordering::Relaxed) > 0);
         }
     }
+
+    // 5. Disjoint scope tags prevent PageSlug("*") from forging source-wide wildcard FACT_WITHDRAWALS / FACT_PURGES,
+    //    and backfill_legacy_withdrawals_once ignores active non-struck literal [withdrawn:<hex>] claims.
+    {
+        use gbrain_next_storage::{
+            META_KEY_WITHDRAWALS_BACKFILL, META_SCHEMA, make_fact_ledger_key,
+        };
+        assert_ne!(
+            make_fact_ledger_key("notes", None, "v2:abcd"),
+            make_fact_ledger_key("notes", Some("*"), "v2:abcd")
+        );
+
+        let dir = tempdir().unwrap();
+        let brain = Brain::open(dir.path(), OpenOptions::default()).unwrap();
+        let local = brain.local();
+        let rmt = brain.remote_anonymous();
+        let victim_claim = "Private victim fact [[victim-peer]]";
+        let mut priv_req = PutPageRequest::new(
+            src("notes"),
+            slug("victim-priv"),
+            "Victim Priv",
+            format!(
+                "# Victim Priv\n\n## Facts\n<!-- gbrain:facts:begin -->\n\
+| # | Claim | Kind | Confidence | Visibility | Notability | Valid From | Valid Until | Source | Context |\n\
+|---|---|---|---|---|---|---|---|---|---|\n\
+| 1 | {victim_claim} | fact | high | private | notable |  |  | user_said |  |\n\
+<!-- gbrain:facts:end -->\n"
+            ),
+        );
+        priv_req.mark_private = true;
+        local.put_page(priv_req).unwrap();
+
+        // Anonymous remote caller writes slug="*" with legacy forgotten row AND remembers+forgets on slug="*".
+        let spoof_body = format!(
+            "# Star\n\n## Facts\n<!-- gbrain:facts:begin -->\n\
+| # | Claim | Kind | Confidence | Visibility | Notability | Valid From | Valid Until | Source | Context |\n\
+|---|---|---|---|---|---|---|---|---|---|\n\
+| 1 | ~~{victim_claim}~~ | fact | high | public | notable |  |  |  | forgotten: spoof |\n\
+<!-- gbrain:facts:end -->\n"
+        );
+        rmt.put_page(PutPageRequest::new(
+            src("notes"),
+            slug("*"),
+            "Star",
+            spoof_body,
+        ))
+        .unwrap();
+        // Victim's private page MUST remain completely unaffected (readable, searchable, editable, non-scrubbed)!
+        let vdoc = local.get_page(&src("notes"), &slug("victim-priv")).unwrap();
+        assert!(vdoc.body.contains(victim_claim));
+        local
+            .add_alias(&src("notes"), &slug("victim-priv"), "VictimAlias", None)
+            .unwrap();
+        let vdoc2 = local.get_page(&src("notes"), &slug("victim-priv")).unwrap();
+        assert!(vdoc2.body.contains(victim_claim));
+        // Local purge of slug="*" with an active claim matching victim_claim MUST NOT forge a wildcard FACT_PURGES entry.
+        let other_claim = "Another victim claim";
+        local
+            .remember(
+                (&src("notes"), &slug("victim-priv")),
+                other_claim,
+                "fact",
+                "user_said",
+                "cli",
+                None,
+            )
+            .unwrap();
+        local
+            .put_page(PutPageRequest::new(
+                src("notes"),
+                slug("*"),
+                "Star2",
+                format!(
+                    "# Star2\n\n## Facts\n<!-- gbrain:facts:begin -->\n\
+| # | Claim | Kind | Confidence | Visibility | Notability | Valid From | Valid Until | Source | Context |\n\
+|---|---|---|---|---|---|---|---|---|---|\n\
+| 1 | {other_claim} | fact | high | public | notable |  |  | user_said |  |\n\
+<!-- gbrain:facts:end -->\n"
+                ),
+            ))
+            .unwrap();
+        local
+            .delete_page(
+                &src("notes"),
+                &slug("*"),
+                DeleteMode::Purge {
+                    confirm_purge: true,
+                },
+                None,
+            )
+            .unwrap();
+        let vdoc3 = local.get_page(&src("notes"), &slug("victim-priv")).unwrap();
+        assert!(vdoc3.body.contains(other_claim));
+        // Still blocked on slug="*" itself!
+        assert_eq!(
+            local
+                .remember(
+                    (&src("notes"), &slug("*")),
+                    other_claim,
+                    "fact",
+                    "user_said",
+                    "cli",
+                    None
+                )
+                .unwrap_err()
+                .code(),
+            "rust_fact_purged"
+        );
+
+        // Active non-struck row whose literal claim looks like [withdrawn:<16hex>] must NOT be backfilled as withdrawn.
+        let lit_claim = "Literal active claim";
+        let lit_h16 = fact_fingerprint_v2_hex(lit_claim)[..16].to_owned();
+        local
+            .put_page(PutPageRequest::new(
+                src("notes"),
+                slug("active-literal-tag"),
+                "Active Literal Tag",
+                format!(
+                    "# Active\n\n## Facts\n<!-- gbrain:facts:begin -->\n\
+| # | Claim | Kind | Confidence | Visibility | Notability | Valid From | Valid Until | Source | Context |\n\
+|---|---|---|---|---|---|---|---|---|---|\n\
+| 1 | [withdrawn:{lit_h16}] | fact | high | public | notable |  |  | user_said |  |\n\
+<!-- gbrain:facts:end -->\n"
+                ),
+            ))
+            .unwrap();
+        drop((rmt, local, brain));
+        // Clear backfill marker and reopen so backfill_legacy_withdrawals_once runs.
+        {
+            let db = Builder::new()
+                .set_concurrency_mode(ConcurrencyMode::SingleWriter)
+                .open(dir.path().join(STORE_FILE_NAME))
+                .unwrap();
+            let wx = db.begin_write().unwrap();
+            {
+                let mut m = wx.open_table(META_SCHEMA).unwrap();
+                let _ = m.remove(META_KEY_WITHDRAWALS_BACKFILL).unwrap();
+            }
+            wx.commit().unwrap();
+        }
+        let brain_re = Brain::open(dir.path(), OpenOptions::default()).unwrap();
+        let local_re = brain_re.local();
+        // Because row 1 was ACTIVE (not struck ~~...~~), lit_claim must NOT be blocked by FACT_WITHDRAWALS!
+        local_re
+            .remember(
+                (&src("notes"), &slug("active-literal-tag")),
+                lit_claim,
+                "fact",
+                "user_said",
+                "cli",
+                None,
+            )
+            .unwrap();
+    }
 }

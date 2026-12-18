@@ -5447,4 +5447,92 @@ pub const LITERAL_EXAMPLE: &str = \"| 1 | ~~literal code~~ | fact | high | publi
         let _ = fs::remove_dir_all(&nm_dir);
         let _ = fs::remove_dir_all(&nm_src);
     }
+
+    // 4. Non-brand-new brain (cur_base.is_some()) with over-threshold deferred deltas wakes Background compactor
+    //    and compacts synchronously on OpportunisticInline reopen.
+    for reopen_mode in [
+        CompactionMode::OpportunisticInline,
+        CompactionMode::Background,
+    ] {
+        let base_dir = temp_dir(&format!("p12-base-defer-{reopen_mode:?}"));
+        {
+            let (st, idx) = open_pair(&base_dir, IndexOptions::default());
+            commit_ops(
+                &idx,
+                "p12-seed-base",
+                vec![make_page_op(
+                    1,
+                    "notes",
+                    "seed-base",
+                    "Seed Base",
+                    "seed base body text",
+                    pub_policy("notes"),
+                    vec![],
+                    None,
+                )],
+            );
+            idx.compact().unwrap();
+            assert!(idx.stats().base_epoch >= 1);
+            drop((idx, st));
+        }
+        {
+            let (st, idx) = open_pair(
+                &base_dir,
+                IndexOptions {
+                    compaction_mode: CompactionMode::Defer,
+                    compact_chunk_threshold: 2,
+                    ..IndexOptions::default()
+                },
+            );
+            for i in 2..=8_u64 {
+                commit_ops(
+                    &idx,
+                    &format!("p12-def-{i}"),
+                    vec![make_page_op(
+                        i,
+                        "notes",
+                        &format!("def-{i}"),
+                        &format!("Def {i}"),
+                        &format!("deferred post base doc p12tok{i}"),
+                        pub_policy("notes"),
+                        vec![],
+                        None,
+                    )],
+                );
+            }
+            assert!(idx.stats().epoch > idx.stats().base_epoch);
+            drop((idx, st));
+        }
+        {
+            let (st, idx) = open_pair(
+                &base_dir,
+                IndexOptions {
+                    compaction_mode: reopen_mode,
+                    compact_chunk_threshold: 2,
+                    inline_compact_deadline_ms: None,
+                    ..IndexOptions::default()
+                },
+            );
+            if reopen_mode == CompactionMode::Background {
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+                while idx.stats().base_epoch < idx.stats().epoch
+                    && std::time::Instant::now() < deadline
+                {
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
+            }
+            assert_eq!(
+                idx.stats().base_epoch,
+                idx.stats().epoch,
+                "mode={reopen_mode:?} must compact over-threshold deltas even when CURRENT base already exists"
+            );
+            let hits = idx
+                .search(&SearchRequest::new("p12tok5", 5), &local_scope())
+                .unwrap()
+                .hits;
+            assert_eq!(hits.len(), 1);
+            drop((idx, st));
+        }
+        let _ = fs::remove_dir_all(&base_dir);
+    }
 }
