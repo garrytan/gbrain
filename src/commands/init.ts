@@ -1,6 +1,6 @@
 import { execSync } from '../core/spawn.ts';
 import { readdirSync, lstatSync, existsSync, copyFileSync, mkdirSync, readFileSync } from 'fs';
-import { join, dirname } from 'path';
+import { join, dirname, resolve } from 'path';
 import { fileURLToPath } from 'url';
 import { homedir } from 'os';
 
@@ -69,7 +69,7 @@ async function runInitBranches(args: string[]) {
   const keyIndex = args.indexOf('--key');
   const apiKey = keyIndex !== -1 ? args[keyIndex + 1] : null;
   const pathIndex = args.indexOf('--path');
-  const customPath = pathIndex !== -1 ? args[pathIndex + 1] : null;
+  const customPath = pathIndex !== -1 && args[pathIndex + 1] ? resolve(args[pathIndex + 1]) : null; // saved absolute: a relative path would follow each command's cwd
   const contentRootIndex = args.indexOf('--content-root');
   if (args.includes('--git') && args.includes('--no-git')) failInitFlag('Choose --git or --no-git, not both.', jsonOutput);
   if (args.includes('--db-only') && (contentRootIndex !== -1 || args.includes('--git'))) failInitFlag('--db-only cannot be combined with --content-root or --git.', jsonOutput);

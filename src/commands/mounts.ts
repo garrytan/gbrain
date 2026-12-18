@@ -146,7 +146,7 @@ function parseAddArgs(args: string[]): AddArgs {
     throw new GBrainError('pglite mount requires --db-path', '', 'Pass --db-path /path/to/mount/.pglite');
   }
 
-  return { id, path: resolve(path), engine, database_url, database_path, alias };
+  return { id, path: resolve(path), engine, database_url, database_path: database_path && resolve(database_path), alias };
 }
 
 // ── Subcommand: add ─────────────────────────────────────────────────────

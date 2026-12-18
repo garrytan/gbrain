@@ -357,12 +357,12 @@ export async function handleDbPlaneRoutedKeys(key: string, value: string): Promi
     cfg.engine = 'postgres';
     delete cfg.database_path;
   } else {
-    cfg.database_path = value;
+    cfg.database_path = value && (await import('path')).resolve(value); // absolute: a relative path would follow each command's cwd
     cfg.engine = 'pglite';
     delete cfg.database_url;
   }
   saveConfig(cfg);
-  console.log(`Set ${key} = ${redactConfigValue(key, value)} (file plane: ~/.gbrain/config.json; engine inferred: ${cfg.engine})`);
+  console.log(`Set ${key} = ${redactConfigValue(key, String(cfg[key]))} (file plane: ~/.gbrain/config.json; engine inferred: ${cfg.engine})`);
   const { gbrainPath } = await import('../core/config.ts');
   const { inspectGraduationPath } = await import('../core/persistence/graduation-custody.ts');
   const graduated = priorEngine === 'pglite' && key === 'database_url' && inspectGraduationPath(priorPath ?? gbrainPath('brain.pglite')).state === 'graduated';
