@@ -477,12 +477,13 @@ describe('voice_ref identity, zero-inference 4-bucket reconciliation, and episod
                   days: ['2026-06-01'],
                   newest: '2026-06-01T10:01:30Z',
                   async load() {
+                    const s0 = parsedSessions[0]!;
                     return {
                       harness: 'openclaw',
                       sessionId: 'sess-tr-1',
                       conversationKey: ck,
                       channel: { chatType: 'direct' as const, verified: true },
-                      session: parsedSessions[0]!,
+                      session: s0,
                     };
                   },
                 };
