@@ -1,11 +1,14 @@
 /**
- * Durable Level 1 Scoped Grant Store (MR-279104 M1B PR 1/2 / GST-6802).
+ * Durable Level 1 Relay & Handoff Store (MR-279104 M1B / GST-6802).
  *
  * Implements:
  * - Durable SQLite-backed ScopedGrantStore compatible with M1A's 4-tool scoped MCP middleware
  * - Monotonic token revocation floor (relay_l1_revoked_tokens) surviving restarts and rotations
+ * - Bounded Level 1 Ask FSM with P10 invariants, lease reclaim, cross-run isolation, and poison-pill cap
+ * - Atomic expected_epoch-fenced thread state & admin handoff lifecycle
+ * - Strict distinct-peer enforcement (sender_agent_id !== recipient_agent_id, normalized)
  * - Secret-free payload admission via fail-closed containsRelayL1Token + relayV2Sanitize
- * - Sanitized tamper-evident audit receipts on grant issue, revoke, and SECRET_BLOCKED
+ * - Sanitized tamper-evident audit receipts on grant, ask, handoff, and denial events
  */
 import { randomBytes } from 'node:crypto';
 import type { Database } from 'bun:sqlite';
@@ -19,11 +22,21 @@ import {
   encodeRelayCursor,
   normalizePeerAgentId,
   openHardenedRelayL1Db,
+  RELAY_L1_DEFAULT_ASK_DEDUP_TTL_MS,
+  RELAY_L1_DEFAULT_LEASE_MS,
+  RELAY_L1_DEFAULT_MAX_FAIL_COUNT,
+  RELAY_L1_DEFAULT_QUOTA_GLOBAL,
+  RELAY_L1_DEFAULT_QUOTA_NAMESPACE,
+  RELAY_L1_DEFAULT_QUOTA_PRINCIPAL,
   RELAY_L1_DEFAULT_TTL_MS,
+  RELAY_L1_MAX_ASK_TTL_MS,
   RELAY_L1_MAX_GRANT_TTL_MS,
+  RELAY_L1_MAX_LEASE_MS,
   RELAY_L1_MAX_PARTICIPANTS_PER_GRANT,
+  RELAY_L1_MAX_PAYLOAD_BYTES,
   RELAY_L1_MAX_REASON_BYTES,
   RELAY_L1_MAX_SOURCES_PER_GRANT,
+  RELAY_L1_MIN_LEASE_MS,
   RELAY_L1_MIN_TTL_MS,
   RelayStoreError,
   tightenRelayDbPerms,
@@ -50,30 +63,101 @@ import {
   type ScopedGrantStore,
 } from './scope-middleware.ts';
 import {
+  cancelAskOp,
+  createAskOp,
+  getAskOp,
+  leaseAskOp,
+  listAsksOp,
+  reclaimExpiredInTxOp,
+  replyAskOp,
+  type RelayStoreAsksHost,
+} from './relay-store-asks.ts';
+import {
+  completeHandoffOp,
+  createHandoffOp,
+  getHandoffOp,
+  getThreadStateOp,
+  listHandoffsOp,
+  listHandoffsPageOp,
+  putThreadStateOp,
+  revokeHandoffOp,
+  verifyLevel1Participation,
+  type RelayStoreHandoffHost,
+} from './relay-store-handoff.ts';
+import {
   rowToScopedGrant,
   validatePositiveIntInRange,
+  type CreateRelayAskInput,
+  type CreateRelayAskResult,
+  type CreateRelayHandoffInput,
+  type CreateRelayHandoffResult,
   type CreateRelayStoreOptions,
+  type ExpectedLevel1Worker,
   type IssueRelayGrantInput,
   type IssueRelayGrantResult,
+  type LeaseRelayAskInput,
+  type Level1ParticipationVerdict,
+  type ListRelayAsksFilter,
   type ListRelayGrantsFilter,
   type ListRelayGrantsPage,
+  type ListRelayHandoffsFilter,
+  type ListRelayHandoffsPage,
+  type PutRelayThreadStateInput,
+  type RelayA2aEnvelope,
+  type RelayAskRecord,
+  type RelayAskStatus,
   type RelayGrantView,
+  type RelayHandoffRecord,
+  type RelayHandoffStatus,
+  type RelayHandoffSummary,
   type RelayRejectionCounters,
+  type RelayReplyTerminalStatus,
   type RelayStoreStats,
+  type RelayThreadRecord,
+  type ReplyRelayAskInput,
+  type ReplyRelayAskResult,
   type RevokeRelayGrantResult,
+  type RevokeRelayHandoffResult,
+  type VerifyLevel1ParticipationInput,
+  type WorkerParticipationEvidence,
 } from './relay-store-types.ts';
 
 export { RelayStoreError } from './relay-store-schema.ts';
+export { verifyLevel1Participation };
 export type {
+  CreateRelayAskInput,
+  CreateRelayAskResult,
+  CreateRelayHandoffInput,
+  CreateRelayHandoffResult,
   CreateRelayStoreOptions,
+  ExpectedLevel1Worker,
   IssueRelayGrantInput,
   IssueRelayGrantResult,
+  LeaseRelayAskInput,
+  Level1ParticipationVerdict,
+  ListRelayAsksFilter,
   ListRelayGrantsFilter,
   ListRelayGrantsPage,
+  ListRelayHandoffsFilter,
+  ListRelayHandoffsPage,
+  PutRelayThreadStateInput,
+  RelayA2aEnvelope,
+  RelayAskRecord,
+  RelayAskStatus,
   RelayGrantView,
+  RelayHandoffRecord,
+  RelayHandoffStatus,
+  RelayHandoffSummary,
   RelayRejectionCounters,
+  RelayReplyTerminalStatus,
   RelayStoreStats,
+  RelayThreadRecord,
+  ReplyRelayAskInput,
+  ReplyRelayAskResult,
   RevokeRelayGrantResult,
+  RevokeRelayHandoffResult,
+  VerifyLevel1ParticipationInput,
+  WorkerParticipationEvidence,
 };
 
 const SHA256_HEX_RE = /^[0-9a-f]{64}$/;
@@ -146,6 +230,13 @@ export class RelayStore {
   private readonly nowFn: () => number;
   private readonly extraSecretNeedles: readonly string[];
   private readonly adminTokenSha256?: string;
+  private readonly maxPerNamespace: number;
+  private readonly maxPerPrincipal: number;
+  private readonly maxGlobal: number;
+  private readonly maxPayloadBytes: number;
+  private readonly defaultMaxFailCount: number;
+  private readonly defaultLeaseMs: number;
+  private readonly defaultAskDedupTtlMs: number;
   private readonly attachedBudgets = new Set<ScopedAttemptBudget>();
   private readonly waitAborts = new Map<string, Set<AbortController>>();
   private readonly stmtCache = new Map<string, ReturnType<Database['prepare']>>();
@@ -153,8 +244,11 @@ export class RelayStore {
   private closed = false;
   private readonly rejections: RelayRejectionCounters = {
     total_rejected: 0,
+    self_peer_rejected: 0,
     secret_blocked: 0,
+    stale_epoch_rejected: 0,
     idempotency_conflict: 0,
+    capacity_rejected: 0,
   };
 
   constructor(opts: CreateRelayStoreOptions) {
@@ -166,6 +260,18 @@ export class RelayStore {
     this.nowFn = opts.now ?? Date.now;
     this.extraSecretNeedles = opts.extraSecretNeedles ? [...opts.extraSecretNeedles] : [];
     this.adminTokenSha256 = opts.adminTokenSha256?.toLowerCase();
+    const finiteOr = (v: number | undefined, fallback: number): number =>
+      typeof v === 'number' && Number.isFinite(v) ? v : fallback;
+    this.maxPerNamespace = Math.max(1, Math.floor(finiteOr(opts.quotas?.maxPerNamespace, RELAY_L1_DEFAULT_QUOTA_NAMESPACE)));
+    this.maxPerPrincipal = Math.max(1, Math.floor(finiteOr(opts.quotas?.maxPerPrincipal, RELAY_L1_DEFAULT_QUOTA_PRINCIPAL)));
+    this.maxGlobal = Math.max(1, Math.floor(finiteOr(opts.quotas?.maxGlobal, RELAY_L1_DEFAULT_QUOTA_GLOBAL)));
+    this.maxPayloadBytes = Math.min(
+      RELAY_L1_MAX_PAYLOAD_BYTES,
+      Math.max(256, Math.floor(finiteOr(opts.maxPayloadBytes, RELAY_L1_MAX_PAYLOAD_BYTES))),
+    );
+    this.defaultMaxFailCount = Math.max(1, Math.min(10, Math.floor(finiteOr(opts.maxFailCount, RELAY_L1_DEFAULT_MAX_FAIL_COUNT))));
+    this.defaultLeaseMs = Math.max(RELAY_L1_MIN_LEASE_MS, Math.min(RELAY_L1_MAX_LEASE_MS, Math.floor(finiteOr(opts.defaultLeaseMs, RELAY_L1_DEFAULT_LEASE_MS))));
+    this.defaultAskDedupTtlMs = Math.max(RELAY_L1_MIN_TTL_MS, Math.min(RELAY_L1_MAX_ASK_TTL_MS, Math.floor(finiteOr(opts.defaultAskDedupTtlMs, RELAY_L1_DEFAULT_ASK_DEDUP_TTL_MS))));
 
     this.grantStore = {
       budget: this.budget,
@@ -955,6 +1061,178 @@ export class RelayStore {
     };
   }
 
+  recordDistinctPeerViolation(details: {
+    namespace_id: string;
+    sender_agent_id: string;
+    recipient_agent_id: string;
+    grant_id?: string;
+    run_id?: string;
+    assignment_id?: string;
+    question_id?: string;
+    worker_id?: string;
+    thread_id?: string;
+    ask_id?: string;
+    tool: string;
+  }): void {
+    this.rejections.total_rejected++;
+    this.rejections.self_peer_rejected++;
+    const safeNs = this.sanitizeAuditIdentifier(details.namespace_id, 'unknown');
+    const safeSender = this.sanitizeAuditIdentifier(details.sender_agent_id, 'unknown');
+    const safeRecipient = this.sanitizeAuditIdentifier(details.recipient_agent_id, 'unknown');
+    const safeWorker = this.sanitizeAuditIdentifier(details.worker_id ?? details.sender_agent_id, safeSender);
+    const safeGrant = this.sanitizeAuditIdentifier(details.grant_id, 'unknown');
+    const safeRun = this.sanitizeOptionalAuditIdentifier(details.run_id);
+    const safeAssignment = this.sanitizeOptionalAuditIdentifier(details.assignment_id);
+    const safeQuestion = this.sanitizeOptionalAuditIdentifier(details.question_id);
+    const safeThread = this.sanitizeOptionalAuditIdentifier(details.thread_id);
+    const safeAsk = this.sanitizeOptionalAuditIdentifier(details.ask_id);
+    const safeTool = this.sanitizeAuditTool(details.tool);
+    this.emitAudit({
+      namespace_id: safeNs,
+      agent_id: safeSender,
+      worker_id: safeWorker,
+      sender_agent_id: safeSender,
+      recipient_agent_id: safeRecipient,
+      grant_id: safeGrant,
+      token_sha256: '0'.repeat(64),
+      tool: safeTool,
+      outcome: 'deny',
+      status: 403,
+      code: 'SELF_PEER_FORBIDDEN',
+      latency_ms: 0,
+      ...(safeRun ? { run_id: safeRun } : {}),
+      ...(safeAssignment ? { assignment_id: safeAssignment } : {}),
+      ...(safeQuestion ? { question_id: safeQuestion } : {}),
+      ...(safeThread ? { thread_id: safeThread } : {}),
+      ...(safeAsk ? { peer_exchange_id: safeAsk } : {}),
+    });
+  }
+
+  private verifyActiveGrantForPeerInTx(
+    grantId: string,
+    namespaceId: string,
+    peerCanonical: string,
+    nowMs: number,
+  ): ScopedCapabilityGrant {
+    const row = this.prepare('SELECT * FROM relay_l1_grants WHERE grant_id = ? LIMIT 1')
+      .get(grantId) as Record<string, unknown> | null;
+    if (!row || String(row.namespace_id) !== namespaceId) {
+      throw new RelayStoreError('DENIED', 'Grant is invalid for this namespace.');
+    }
+    if (String(row.agent_canonical) !== peerCanonical) {
+      throw new RelayStoreError('DENIED', 'Grant does not belong to the declared peer.');
+    }
+    const grant = rowToScopedGrant(row);
+    const floorRow = this.prepare('SELECT revoked_at_ms FROM relay_l1_revoked_tokens WHERE token_sha256 = ? LIMIT 1')
+      .get(grant.token_sha256) as { revoked_at_ms?: number } | null;
+    const revokedAt = floorRow && typeof floorRow.revoked_at_ms === 'number'
+      ? (grant.revoked_at_ms != null ? Math.min(grant.revoked_at_ms, floorRow.revoked_at_ms) : floorRow.revoked_at_ms)
+      : grant.revoked_at_ms;
+    if ((revokedAt != null && revokedAt <= nowMs) || grant.expires_at_ms <= nowMs) {
+      throw new RelayStoreError('REVOKED', 'Grant is revoked or expired.');
+    }
+    return grant;
+  }
+
+  private asksHost(): RelayStoreAsksHost {
+    return {
+      nowFn: () => this.nowFn(),
+      maxPayloadBytes: this.maxPayloadBytes,
+      defaultMaxFailCount: this.defaultMaxFailCount,
+      defaultLeaseMs: this.defaultLeaseMs,
+      defaultAskDedupTtlMs: this.defaultAskDedupTtlMs,
+      maxPerNamespace: this.maxPerNamespace,
+      maxPerPrincipal: this.maxPerPrincipal,
+      maxGlobal: this.maxGlobal,
+      rejections: this.rejections,
+      prepare: (sql: string) => this.prepare(sql),
+      runInImmediateTx: <T>(fn: () => T) => this.runInImmediateTx(fn),
+      assertCleanPayload: (value, context) => this.assertCleanPayload(value, context),
+      recordDistinctPeerViolation: (details) => this.recordDistinctPeerViolation(details),
+      verifyActiveGrantForPeerInTx: (grantId, ns, peer, nowMs) =>
+        this.verifyActiveGrantForPeerInTx(grantId, ns, peer, nowMs),
+      emitAudit: (entry) => this.emitAudit(entry),
+    };
+  }
+
+  reclaimExpired(nowMs = this.nowFn()): { expired: number; reclaimed: number; pruned: number } {
+    return this.runInImmediateTx(() => reclaimExpiredInTxOp(this.asksHost(), nowMs));
+  }
+
+  createAsk(input: CreateRelayAskInput): CreateRelayAskResult {
+    return createAskOp(this.asksHost(), input);
+  }
+
+  leaseAsk(input: LeaseRelayAskInput): RelayAskRecord | null {
+    return leaseAskOp(this.asksHost(), input);
+  }
+
+  replyAsk(input: ReplyRelayAskInput): ReplyRelayAskResult {
+    return replyAskOp(this.asksHost(), input);
+  }
+
+  cancelAsk(askId: string, namespaceId: string): RelayAskRecord {
+    return cancelAskOp(this.asksHost(), askId, namespaceId);
+  }
+
+  getAsk(askId: string, namespaceId: string): RelayAskRecord | null {
+    return getAskOp(this.asksHost(), askId, namespaceId);
+  }
+
+  listAsks(filter: ListRelayAsksFilter): RelayAskRecord[] {
+    return listAsksOp(this.asksHost(), filter);
+  }
+
+  private handoffHost(): RelayStoreHandoffHost {
+    return {
+      nowFn: () => this.nowFn(),
+      maxPayloadBytes: this.maxPayloadBytes,
+      defaultAskDedupTtlMs: this.defaultAskDedupTtlMs,
+      rejections: this.rejections,
+      prepare: (sql: string) => this.prepare(sql),
+      runInImmediateTx: <T>(fn: () => T) => this.runInImmediateTx(fn),
+      assertCleanPayload: (value, context) => this.assertCleanPayload(value, context),
+      recordDistinctPeerViolation: (details) => this.recordDistinctPeerViolation(details),
+      verifyActiveGrantForPeerInTx: (grantId, ns, peer, nowMs) =>
+        this.verifyActiveGrantForPeerInTx(grantId, ns, peer, nowMs),
+      revokeGrantInTx: (id, nowMs, req) => this.revokeGrantInTx(id, nowMs, req),
+      notifyRevoked: (grantId, tokenSha256) => this.notifyRevoked(grantId, tokenSha256),
+      emitAudit: (entry) => this.emitAudit(entry),
+    };
+  }
+
+  getThreadState(namespaceId: string, threadId: string): RelayThreadRecord | null {
+    return getThreadStateOp(this.handoffHost(), namespaceId, threadId);
+  }
+
+  putThreadState(input: PutRelayThreadStateInput): RelayThreadRecord {
+    return putThreadStateOp(this.handoffHost(), input);
+  }
+
+  createHandoff(input: CreateRelayHandoffInput): CreateRelayHandoffResult {
+    return createHandoffOp(this.handoffHost(), input);
+  }
+
+  getHandoff(handoffId: string): RelayHandoffRecord | null {
+    return getHandoffOp(this.handoffHost(), handoffId);
+  }
+
+  listHandoffsPage(filter: ListRelayHandoffsFilter = {}): ListRelayHandoffsPage {
+    return listHandoffsPageOp(this.handoffHost(), filter);
+  }
+
+  listHandoffs(filter: ListRelayHandoffsFilter = {}): RelayHandoffRecord[] {
+    return listHandoffsOp(this.handoffHost(), filter);
+  }
+
+  revokeHandoff(handoffId: string, opts?: { revokeToGrant?: boolean; reason?: string }): RevokeRelayHandoffResult {
+    return revokeHandoffOp(this.handoffHost(), handoffId, opts);
+  }
+
+  completeHandoff(handoffId: string, opts?: { expectedEpoch?: number }): RelayHandoffRecord {
+    return completeHandoffOp(this.handoffHost(), handoffId, opts);
+  }
+
   stats(): RelayStoreStats {
     this.assertOpen();
     const nowMs = this.nowFn();
@@ -962,9 +1240,13 @@ export class RelayStore {
     const gAct = this.prepare(
       'SELECT COUNT(*) AS c FROM relay_l1_grants WHERE expires_at_ms > ? AND (revoked_at_ms IS NULL OR revoked_at_ms > ?)',
     ).get(nowMs, nowMs) as { c: number };
+    const aTot = this.prepare('SELECT COUNT(*) AS c FROM relay_l1_asks').get() as { c: number };
+    const hTot = this.prepare('SELECT COUNT(*) AS c FROM relay_l1_handoffs').get() as { c: number };
     return {
       grants_total: Number(gTot.c),
       grants_active: Number(gAct.c),
+      asks_total: Number(aTot.c),
+      handoffs_total: Number(hTot.c),
       rejections: { ...this.rejections },
       ...(this.auditSink ? { audit: this.auditSink.stats() } : {}),
     };

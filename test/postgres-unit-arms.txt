@@ -493,6 +493,7 @@ test/facts-subject-infer-10895.test.ts
 test/facts-subject-infer-7405.test.ts
 test/facts-unknown-event-date-10288.test.ts
 test/facts/idf-veto-integration.test.ts
+test/federated-local-reads-12126.test.ts
 test/federation-exposure-private-9068.test.ts
 test/fence-absent-append-keeps-rows.test.ts
 test/fence-fact-append.test.ts
@@ -570,6 +571,7 @@ test/held-row-page-reads-2891.test.ts
 test/held-row-review-2891.test.ts
 test/held-row-writeback-2891.test.ts
 test/hermes-clarify-transcripts-7396.test.ts
+test/history-prune-linear-cte.test.ts
 test/hold-action-chain-6712.test.ts
 test/hold-page-id-bind-in-insert.test.ts
 test/hold-page-id-lifecycle.test.ts

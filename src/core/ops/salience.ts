@@ -10,7 +10,7 @@
 
 import { alsoPrefixes } from './slug-params.ts';
 import type { Operation } from './contract.ts';
-import { readPolicyOpts } from './context.ts';
+import { localFederatedScope, readPolicyOpts } from './context.ts';
 import { capRowList } from '../bounded-listing.ts';
 import {
   GET_RECENT_SALIENCE_DESCRIPTION,
@@ -58,7 +58,7 @@ const get_recent_salience: Operation = {
       slugPrefix: typeof p.slugPrefix === 'string' ? p.slugPrefix : undefined,
       ...(typeof p.slugPrefix === 'string' ? alsoPrefixes('slugPrefixAlso', p.slugPrefix) : {}),
       recency_bias: recencyBias,
-      ...await readPolicyOpts(ctx),
+      ...await readPolicyOpts(ctx, localFederatedScope(ctx)),
     });
     return rows;
   },
@@ -100,7 +100,7 @@ const find_anomalies: Operation = {
       since: typeof p.since === 'string' ? p.since : undefined,
       lookback_days: typeof p.lookback_days === 'number' ? p.lookback_days : undefined,
       sigma: typeof p.sigma === 'number' ? p.sigma : undefined,
-      ...await readPolicyOpts(ctx),
+      ...await readPolicyOpts(ctx, localFederatedScope(ctx)),
     });
 
     // #7246: a fixed per-cohort sample keeps the response bounded (count covers the whole cohort); the local CLI's --all lists every slug.
