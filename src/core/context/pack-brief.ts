@@ -18,7 +18,7 @@ import { assembleBrief, briefView, BRIEF_INTENTS, resolvePullCounterparty } from
 export async function contextPackBrief(
   ctx: OperationContext,
   p: Record<string, unknown>,
-  opts: { sourceId: string; includePrivate: boolean; eligibility: ReadEligibility },
+  opts: { sourceId: string; sources?: readonly string[]; includePrivate: boolean; eligibility: ReadEligibility },
 ): Promise<{ text: string; view: Record<string, unknown> } | null> {
   if (typeof p.counterparty !== 'string' || !p.counterparty.trim()) return null;
   if (p.intent !== undefined && !(BRIEF_INTENTS as readonly unknown[]).includes(p.intent)) {
@@ -34,9 +34,15 @@ export async function contextPackBrief(
     intent: (p.intent as string | undefined) ?? null,
     ...(local ? {} : { withheld_arms: ['loops'] }),
   };
-  const cp = await resolvePullCounterparty(ctx.engine, opts.sourceId, p.counterparty.slice(0, 200), {
-    excludePrivate: !opts.includePrivate, forCaller: !local, eligibility: opts.eligibility,
-  });
+  // The counterparty resolves like the pack's entities: its own source first, then the other sources the caller reads
+  // (#6723); the brief then reads its items in the source it resolved in.
+  let cp: Awaited<ReturnType<typeof resolvePullCounterparty>> = null;
+  for (const source of [opts.sourceId, ...(opts.sources ?? []).filter((s) => s !== opts.sourceId)]) {
+    cp = await resolvePullCounterparty(ctx.engine, source, p.counterparty.slice(0, 200), {
+      excludePrivate: !opts.includePrivate, forCaller: !local, eligibility: opts.eligibility,
+    });
+    if (cp) break;
+  }
   if (!cp) return { text: '', view: { ...label, counterparty: null, items: [], reason: 'counterparty_unresolved' } };
   const now = Date.now();
   const brief = await assembleBrief(ctx.engine, {
