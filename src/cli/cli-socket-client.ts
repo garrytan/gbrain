@@ -24,8 +24,8 @@ import {
 } from '../core/cli-socket/protocol.ts';
 import type { OperationError } from '../core/ops/contract.ts';
 
-export const CLI_SOCKET_COMMANDS: readonly string[] = ['search', 'query', 'get', 'recall'];
-const SOCKET_OPS: Record<string, CliSocketOp> = { search: 'search', query: 'query', get_page: 'get_page' };
+export const CLI_SOCKET_COMMANDS: readonly string[] = ['search', 'query', 'get', 'recall', 'episodes'];
+const SOCKET_OPS: Record<string, CliSocketOp> = { search: 'search', query: 'query', get_page: 'get_page', episode_query: 'episode_query' };
 
 function debug(reason: string): void {
   if (process.env.GBRAIN_DEBUG === '1') process.stderr.write(`[cli-socket] cold path: ${reason}\n`);
@@ -145,11 +145,20 @@ async function replay(frame: { output: OutputChunk[] }): Promise<void> {
 }
 
 async function opRequest(command: string, args: string[]): Promise<{ op: OperationMeta; params: Record<string, unknown> } | string> {
-  const { cliOps } = await import('./op-manifest.ts');
+  const { cliOps, OPERATION_MANIFEST } = await import('./op-manifest.ts');
   const { cliAliases, parseOpArgs } = await import('./main.ts');
-  const op = cliOps.get(command) ?? cliAliases.get(command);
+  let op: OperationMeta | undefined;
+  let opArgs = args;
+  if (command === 'episodes') {
+    if (args[0] !== 'query' || args.includes('--help') || args.includes('-h')) return 'not_a_socket_op';
+    const { rewriteEpisodeQuerySourceFlag } = await import('./commands/episodes.ts');
+    op = OPERATION_MANIFEST.find(o => o.name === 'episode_query');
+    opArgs = rewriteEpisodeQuerySourceFlag(args.slice(1));
+  } else {
+    op = cliOps.get(command) ?? cliAliases.get(command);
+  }
   if (!op || !SOCKET_OPS[op.name]) return 'not_a_socket_op';
-  const params = parseOpArgs(op, args);
+  const params = parseOpArgs(op, opArgs);
   if (op.cliHints?.stdin && !params[op.cliHints.stdin]) return 'stdin_input';
   if (typeof params.image === 'string' && params.image.length > 0) return 'image_query';
   if (Object.entries(op.params).some(([key, def]) => def.required && params[key] === undefined)) return 'missing_param';

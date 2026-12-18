@@ -33,6 +33,8 @@ import { rebindContentReceipts } from '../shared-skills/receipt-root.ts';
 import { sqlContentReceiptStore } from '../engine-sql/writer-admin.ts';
 import { assertLinkedWorktreeIntact } from './worktree-link.ts';
 import { scrubCapturedPages, scrubCapturedSource } from './capture-scrub.ts';
+import { claimSourceCleanup, inspectSourceEpisodeEnrollments, releaseSourceCleanupClaim, verifyAndRenewSourceCleanupClaimInTx } from '../engine-sql/episode-removal.ts';
+import { assertSourceCleanupClaimInTx, episodeCleanupBusyError, episodeEnrolledError, episodeRemedyCommand, type ActiveCleanupClaimRef } from '../episodes/removal-guard.ts';
 
 export interface SourceLifecycleInput {
   operation:'add'|'claim'|'archive'|'restore'|'remove'|'purge'|'rebind'|'reclone';
@@ -163,6 +165,60 @@ function dryRunAddManifestPreview(bindings: ReadonlyArray<{ local_path: string |
   };
 }
 
+async function managedEpisodeRemovalPreview(engine: BrainEngine, operation: SourceLifecycleInput['operation'], sourceId: string): Promise<Record<string, unknown>> {
+  if (operation !== 'remove' && operation !== 'purge') return {};
+  const enrollments = await inspectSourceEpisodeEnrollments(engine, sourceId);
+  return enrollments.length > 0 ? { episode_blocked: true, episode_enrollments: enrollments, episode_remedy: episodeRemedyCommand(sourceId, enrollments) } : {};
+}
+
+async function managedBatchClaimOk(tx: BrainEngine, sourceId: string, claim: ActiveCleanupClaimRef | null): Promise<boolean> {
+  if (!claim) return (await inspectSourceEpisodeEnrollments(tx, sourceId)).length === 0;
+  const res = await verifyAndRenewSourceCleanupClaimInTx(tx, { sourceId, sourceIncarnation: claim.sourceIncarnation, claimId: claim.claimId });
+  return res.status === 'held' || res.status === 'schema_absent';
+}
+
+async function acquireManagedEpisodeCleanupClaim(
+  engine: BrainEngine,
+  input: SourceLifecycleInput,
+  requestId: string,
+  before: SourceState | undefined,
+): Promise<ActiveCleanupClaimRef | null> {
+  const activeRetire = (input.operation === 'remove' || (input.operation === 'purge' && (input.expiredOnly || before?.archived))) && input.confirmDestructive === true;
+  if (!activeRetire || !before) return null;
+  const acquired = await claimSourceCleanup(engine, {
+    sourceId: input.sourceId,
+    claimId: requestId,
+    operation: input.expiredOnly ? 'expired_purge' : input.operation as 'remove' | 'purge',
+    holder: 'managed:source-lifecycle',
+    expectedIncarnation: before.incarnation,
+    expiredArchiveOnly: input.expiredOnly,
+  });
+  if (acquired.status === 'enrolled') throw episodeEnrolledError(input.sourceId, [acquired.enrollment], { operation: input.operation });
+  if (acquired.status === 'busy') throw episodeCleanupBusyError(input.sourceId, acquired.activeClaim);
+  if (acquired.status === 'source_changed') throw opError('source_changed', 'The source was replaced.', `Source '${input.sourceId}' was replaced before ${input.operation} began. Inspect current state with the command in fix.`, { fix: ownerStatusFix(input.sourceId) });
+  if (acquired.status !== 'claimed') return null;
+  return { sourceIncarnation: acquired.claim.sourceIncarnation, claimId: acquired.claim.claimId };
+}
+
+async function runManagedSourceDryRun(
+  engine: BrainEngine,
+  input: SourceLifecycleInput,
+  root: ReturnType<typeof localRoot> | undefined,
+  before: SourceState | undefined,
+  manifestRequired: boolean,
+  duplicateImport: { entries: import('../duplicate-import-check.ts').PriorDirectoryImport[]; truncated_sources: number } | null,
+): Promise<Record<string, unknown>> {
+  let bindings;
+  try { bindings = await inspectTopologyPhysicalRoot(engine, input.sourceId, root?.worktree, { relocation: input.operation === 'rebind', operation: input.operation, requestedPath: root?.source, automaticClaim: input.automaticClaim }); }
+  catch (error) {
+    if (input.automaticClaim && error instanceof OperationError && error.detail === 'foreign_ownership_marker') throw foreignPhysicalRootError();
+    throw error;
+  }
+  const addPreview = input.operation === 'add' && root ? dryRunAddManifestPreview(bindings, root, input.createDirectory) : {};
+  const epPreview = await managedEpisodeRemovalPreview(engine, input.operation, input.sourceId);
+  return { dry_run: true, operation: input.operation, source_id: input.sourceId, source_incarnation: before?.incarnation ?? null, path: root?.source ?? before?.local_path ?? null, manifest_required: manifestRequired, ...addPreview, ...epPreview, ...(duplicateImport ? { duplicate_import: duplicateImport.entries, ...(duplicateImport.truncated_sources ? { duplicate_import_truncated: duplicateImport.truncated_sources } : {}) } : {}) };
+}
+
 /** One source transition; shared-root members are fenced and invalidated together. */
 export async function runManagedSourceLifecycle(engine:BrainEngine,input:SourceLifecycleInput, admission?: {
   before(tx: BrainEngine): Promise<void>;
@@ -222,9 +278,7 @@ export async function runManagedSourceLifecycle(engine:BrainEngine,input:SourceL
   if(input.expectedIncarnation&&input.expectedIncarnation!==before?.incarnation) throw opError('source_changed','The source was replaced.',
     `Source '${input.sourceId}' was removed and re-added after expected_incarnation was read, so nothing was changed. Read its current incarnation with the command in fix and confirm the ${input.operation} still applies before running it again.`,
     {fix:ownerStatusFix(input.sourceId)});
-  if(!input.dryRun&&input.confirmDestructive&&(input.operation==='remove'||input.operation==='purge'&&(input.expiredOnly||before?.archived))
-    &&parseSourceConfig(before?.config).kind==='apple-contacts')
-    await (await import('../apple-contacts/person-facts.ts')).retireAllPersonFacts(engine,input.sourceId);
+
   // #5200 (W14 P1.4): only an operation that compares or records checkout bytes hashes the manifest (add at an existing
   // root, claim, rebind, restore; reclone hashes in topology-clone.ts). Retiring a source (archive, remove, purge) compares
   // nothing, so when every binding already carries a verified digest it skips the walk and refreshes the stored manifest's
@@ -243,17 +297,12 @@ export async function runManagedSourceLifecycle(engine:BrainEngine,input:SourceL
       throw await movedPhysicalRootRefusal(engine,root.worktree,exit,hostIdFor(engine),own.local_path)??missingCheckoutError(input.sourceId,own.local_path);
   }
   const rootOptions = { relocation: input.operation === 'rebind', operation: input.operation, requestedPath: root?.source, automaticClaim: input.automaticClaim };
-  if(input.dryRun) {
-    let bindings;
-    try { bindings = await inspectTopologyPhysicalRoot(engine,input.sourceId,root?.worktree,rootOptions); }
-    catch(error) {
-      if(input.automaticClaim&&error instanceof OperationError&&error.detail==='foreign_ownership_marker') throw foreignPhysicalRootError();
-      throw error;
-    }
-    const addPreview = input.operation === 'add' && root ? dryRunAddManifestPreview(bindings, root, input.createDirectory) : {};
-    return {dry_run:true,operation:input.operation,source_id:input.sourceId,source_incarnation:before?.incarnation??null,path:root?.source??before?.local_path??null,manifest_required:manifestRequired,...addPreview,...(duplicateImport?{duplicate_import:duplicateImport.entries,...(duplicateImport.truncated_sources?{duplicate_import_truncated:duplicateImport.truncated_sources}:{})}:{})};
-  }
-  return withTopologyLocks(engine,input.sourceId,async bindings=>{
+  if(input.dryRun) return runManagedSourceDryRun(engine,input,root,before,manifestRequired,duplicateImport);
+  const cleanupClaim = await acquireManagedEpisodeCleanupClaim(engine, input, requestId, before);
+  try {
+  if(input.confirmDestructive&&(input.operation==='remove'||input.operation==='purge'&&(input.expiredOnly||before?.archived))&&parseSourceConfig(before?.config).kind==='apple-contacts')
+    await (await import('../apple-contacts/person-facts.ts')).retireAllPersonFacts(engine,input.sourceId);
+  return await withTopologyLocks(engine,input.sourceId,async bindings=>{
     // Hash canonical bytes while holding native exclusion, without a database
     // connection checked out. The final transaction rejects new pending mirrors.
     const manifests=new Map<string,WorktreeManifest>();
@@ -285,6 +334,7 @@ export async function runManagedSourceLifecycle(engine:BrainEngine,input:SourceL
     if(input.operation==='rebind'&&root&&currentRoot&&currentRoot!==root.worktree&&manifests.has(currentRoot)&&manifests.has(root.worktree)
       &&storedManifestScope(manifests.get(currentRoot))!==storedManifestScope(manifests.get(root.worktree)))
       manifests.set(root.worktree,worktreeManifest(root.worktree,{progress:humanManifestProgress(),scope:storedManifestScope(manifests.get(currentRoot))}));
+    if (cleanupClaim) await acquireManagedEpisodeCleanupClaim(engine, input, requestId, before);
     // #7702/#8905: a remove or purge first deletes the source's pages in bounded batches, each its own transaction behind
     // the final transaction's preconditions; any precondition that would refuse or replay stops batching and the final
     // transaction reports it. Committed batches are durable, so a retry with the same request_id resumes. A batch
@@ -302,7 +352,7 @@ export async function runManagedSourceLifecycle(engine:BrainEngine,input:SourceL
         const admitted=await priorTopologyChange(tx,principal,requestId,intent);
         if(source?.incarnation!==before!.incarnation||!source.due||input.operation==='purge'&&!input.expiredOnly&&!source.archived
           ||admitted&&!(isRetireAdmission(admitted)&&admitted.source_incarnation===source.incarnation)
-          ||(await tx.executeRaw('SELECT client_id FROM oauth_clients WHERE source_id=$1 LIMIT 1',[input.sourceId])).length) return 0;
+          ||(await tx.executeRaw('SELECT client_id FROM oauth_clients WHERE source_id=$1 LIMIT 1',[input.sourceId])).length||!(await managedBatchClaimOk(tx,input.sourceId,cleanupClaim))) return 0;
         await assertTopologyRequestsSettled(tx,sources,bindings.map(binding=>binding.worktree_id));
         await lockTopologyPrincipal(tx,principal);
         if(!admitted) await admitTopologyRetire(tx,{principal,requestId,intent,operation:input.operation,sourceId:input.sourceId,
@@ -413,6 +463,7 @@ export async function runManagedSourceLifecycle(engine:BrainEngine,input:SourceL
         await tx.executeRaw('UPDATE sources SET local_path=$2 WHERE id=$1',[input.sourceId,root!.source]);
         const id=await installTopologyBinding(tx,input.sourceId,incarnation,root!,bindings);if(!worktrees.includes(id))worktrees.push(id);
       }else{
+        await assertSourceCleanupClaimInTx(tx,input.sourceId,cleanupClaim);
         const refs=await tx.executeRaw<{client_id:string}>('SELECT client_id FROM oauth_clients WHERE source_id=$1 LIMIT 1',[input.sourceId]);
         if(refs.length) throw opError('source_referenced','OAuth clients still reference this source. Revoke and remove those registrations first.',
           `${retiredPages?`Only the ${retiredPages} page(s) this run already deleted were removed.`:'Nothing was removed.'} OAuth client ${refs[0].client_id} (and possibly others) is bound to '${input.sourceId}'; list them with the command in fix and ask the user before revoking any, since revoking disconnects that client.`,
@@ -460,6 +511,7 @@ export async function runManagedSourceLifecycle(engine:BrainEngine,input:SourceL
       throw await foreignPhysicalRootRefusalFor(engine,root.worktree,{sourceId:input.sourceId,operation:input.operation,requestedPath:root.source})??error;
     throw error;
   });
+  } finally { if (cleanupClaim) await releaseSourceCleanupClaim(engine, cleanupClaim).catch(() => {}); }
 }
 
 /** #6099: a rebind's new directory does not match the current checkout; names the first differing paths (Git-tracked paths in git scope). */

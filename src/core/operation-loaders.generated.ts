@@ -19,6 +19,7 @@ const load_connectors = () => import('./ops/connectors.ts') as Promise<Record<st
 const load_correct = () => import('./ops/correct.ts') as Promise<Record<string, unknown>>;
 const load_embedding_migration = () => import('./ops/embedding-migration.ts') as Promise<Record<string, unknown>>;
 const load_entity_identity = () => import('./ops/entity-identity.ts') as Promise<Record<string, unknown>>;
+const load_episodes = () => import('./ops/episodes.ts') as Promise<Record<string, unknown>>;
 const load_extraction = () => import('./ops/extraction.ts') as Promise<Record<string, unknown>>;
 const load_facts = () => import('./ops/facts.ts') as Promise<Record<string, unknown>>;
 const load_feedback = () => import('./ops/feedback.ts') as Promise<Record<string, unknown>>;
@@ -228,6 +229,7 @@ export const OPERATION_LOADERS: Record<string, readonly [() => Promise<Record<st
   "get_recent_salience": [load_salience, "salienceOperations"],
   "find_anomalies": [load_salience, "salienceOperations"],
   "get_recent_transcripts": [load_transcripts, "transcriptsOperations"],
+  "episode_query": [load_episodes, "episodesOperations"],
   "connectors_status": [load_connectors, "connectorsOperations"],
   "connector_sync": [load_connectors, "connectorsOperations"],
   "chronicle_day": [load_chronicle, "chronicleOperations"],
