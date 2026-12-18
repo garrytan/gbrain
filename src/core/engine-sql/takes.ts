@@ -19,7 +19,7 @@ import type { SearchOpts } from '../types.ts';
 import { GBrainError } from '../types.ts';
 import type { BatchAuditSite } from '../retry.ts';
 import { executeRawJsonb } from '../sql-query.ts';
-import { deriveResolutionTuple, finalizeScorecard } from '../takes-resolution.ts';
+import { deriveResolutionTuple, finalizeScorecard, takeWindowBound } from '../takes-resolution.ts';
 import { normalizeWeightForStorage } from '../takes-fence.ts';
 import { buildTakeRows } from '../batch-rows.ts';
 import { staleTakeRowToRow, takeRowToTake, takeHitRowToHit, tryParseEmbedding } from '../utils.ts';
@@ -632,8 +632,8 @@ export async function getScorecard(exec: LegacyUnscopedRead, opts: TakesScorecar
       : opts.domainPrefix
       ? sqlFragment`AND EXISTS (SELECT 1 FROM pages p WHERE p.id = takes.page_id AND p.slug LIKE ${opts.domainPrefix + '%'})`
       : sqlFragment``;
-    const sinceClause = opts.since ? sqlFragment`AND since_date >= ${opts.since}` : sqlFragment``;
-    const untilClause = opts.until ? sqlFragment`AND since_date <= ${opts.until}` : sqlFragment``;
+    const sinceClause = opts.since ? sqlFragment`AND (CASE WHEN length(since_date) = 7 THEN since_date || '-15' ELSE since_date END) >= ${takeWindowBound(opts.since, 'since')}` : sqlFragment``;
+    const untilClause = opts.until ? sqlFragment`AND (CASE WHEN length(since_date) = 7 THEN since_date || '-15' ELSE since_date END) <= ${takeWindowBound(opts.until, 'until')}` : sqlFragment``;
     // v0.36.1.1 T1c: `resolved` deliberately filters to the 3-state subset
     // (correct|incorrect|partial) — NOT `resolved_quality IS NOT NULL` — so
     // historical comparisons against pre-v74 scorecards stay valid.

@@ -23,6 +23,7 @@ import { takeClaimHash } from './belief/keys.ts';
 import { gradeJudgeMeasured } from './cycle/grade-takes-measured.ts';
 import { ownerOnlyTakeAllowedSql, privatePagesFilterForCaller } from './search/private-visibility.ts';
 import { readTakeHorizons, type HorizonBasis } from './takes-horizon.ts';
+import { takeWindowBound } from './takes-resolution.ts';
 
 export type JournalState = 'resolved' | 'overdue' | 'open' | 'undated';
 export interface PredictionTime { at: string | null; basis: 'recorded' | 'since_date' | null; certified: boolean }
@@ -72,10 +73,10 @@ async function readPredictions(engine: BrainEngine, q: JournalQuery): Promise<Ta
         AND ($1::text[] IS NULL OR p.source_id = ANY($1::text[]))
         AND ($2::text[] IS NULL OR t.holder = ANY($2::text[]))
         AND ($3::text IS NULL OR left(p.slug, length($3)) = $3)
-        AND ($4::text IS NULL OR t.since_date >= $4)
-        AND ($5::text IS NULL OR t.since_date <= $5)
+        AND ($4::text IS NULL OR (CASE WHEN length(t.since_date) = 7 THEN t.since_date || '-15' ELSE t.since_date END) >= $4)
+        AND ($5::text IS NULL OR (CASE WHEN length(t.since_date) = 7 THEN t.since_date || '-15' ELSE t.since_date END) <= $5)
       ORDER BY p.source_id, p.slug, t.row_num`,
-    [sources, holders, q.about ?? null, q.since ?? null, q.until ?? null]);
+    [sources, holders, q.about ?? null, q.since ? takeWindowBound(q.since, 'since') : null, q.until ? takeWindowBound(q.until, 'until') : null]);
 }
 
 interface LedgerRow { source_id: string; slug: string; event_type: string; subject_key: string | null; at: string | Date }
