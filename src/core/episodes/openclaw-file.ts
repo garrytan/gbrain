@@ -4,6 +4,7 @@ import {
   isOpenclawCheckpointFile,
   isOpenclawSkippedArtifact,
 } from '../transcripts/openclaw.ts';
+import { extractExplicitVoiceIdentity } from '../voice-ref/identity.ts';
 import { eventBase, opaqueId } from './identity.ts';
 import type { EpisodeEvent, EpisodeRead, EpisodeSlice } from './types.ts';
 import {
@@ -748,6 +749,15 @@ function mapRawOpenClawEntry(entry: Record<string, unknown>, lineNumber: number,
   const candidates = type === 'message'
     ? mapMessageEntry(entry, entryKey, parentEventId, turnId, ctx)
     : mapSessionControlEntry(type, entry, entryKey, parentEventId, turnId, ctx);
+  if (candidates.length > 0) {
+    const voice = extractExplicitVoiceIdentity(entry, asRecord(entry.message));
+    if (voice.status === 'ok') {
+      for (const c of candidates) c.event.voice_ref = voice.value.voiceRef;
+    } else if (voice.status === 'conflict') {
+      addGap(ctx.gaps, 'conflicting_voice_ref');
+      for (const c of candidates) pushUnknown(c.event, 'voice_ref');
+    }
+  }
   return { candidates, entryId: rawEntryId };
 }
 
