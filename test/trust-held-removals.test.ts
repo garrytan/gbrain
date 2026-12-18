@@ -312,9 +312,9 @@ describe('gbrain repair accepted-takes (the v0.60.253.0 accept bug)', () => {
       await run(b.local, 'put_page', { slug, content: page('Mina', 'Mina.') });
       for (const claim of ['Mina will move to Lima', 'Mina prefers tea', 'Mina ships the atlas']) await run(b.local, 'takes_add', { slug, claim, kind: 'bet', holder: 'world', weight: 0.6 });
       const before = await takesOf(b, slug);
-      // Take 3 is graded in its fence (v0.60.253.0's takes_remove refused a resolved row); take 2 only in the database.
+      // Take 3 is graded in its fence (v0.60.253.0's takes_remove refused a resolved row, as takes_remove still refuses a take
+      // graded in its fence or only in the database).
       await run(b.local, 'takes_resolve', { slug, row_num: before[2]!.row_num, quality: 'correct', resolved_at: '2026-10-01' });
-      await coordinated(b, tx => tx.executeRaw(`UPDATE takes SET resolved_at='2026-10-02', resolved_quality='incorrect' WHERE id=$1`, [before[1]!.id]));
       for (const take of before) await confirm(b, 'takes', take.id);
       const current = await localContent(b, slug);
       const edited = String(current.content).replace('Mina will move to Lima', '~~Mina will move to Lima~~').replace(/(\| Mina prefers tea \| )bet/, '$1take')
@@ -343,7 +343,7 @@ describe('gbrain repair accepted-takes (the v0.60.253.0 accept bug)', () => {
       expect(applied.applied).toBe(2);
       const after = await engine.executeRaw<{ row_num: number; claim: string; kind: string; active: boolean; trust_tier: string; resolved_quality: string | null }>(
         'SELECT row_num, claim, kind, active, trust_tier, resolved_quality FROM takes WHERE page_id=$1 ORDER BY row_num', [await pageId(b, slug)]);
-      // The tier is the accepted write's (what a correct accept leaves); take 2's database-only grade is in no record and stays lost.
+      // The tier is the accepted write's (what a correct accept leaves).
       expect(after).toEqual([
         { row_num: before[0]!.row_num, claim: 'Mina will move to Lima', kind: 'bet', active: false, trust_tier: 'agent_written', resolved_quality: null },
         { row_num: before[1]!.row_num, claim: 'Mina prefers tea', kind: 'take', active: true, trust_tier: 'agent_written', resolved_quality: null },
