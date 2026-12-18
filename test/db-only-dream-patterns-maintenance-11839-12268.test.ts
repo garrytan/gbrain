@@ -11,12 +11,13 @@
  */
 import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { runCycle } from '../src/core/cycle.ts';
+import { runLintCore } from '../src/commands/lint.ts';
 import { runPhasePatterns } from '../src/core/cycle/patterns.ts';
 import * as derivedWriteThrough from '../src/core/cycle/derived-write-through.ts';
 import {
@@ -336,6 +337,41 @@ describe('prepared-maintenance DB-only Catch-22 (#11839 / #11842)', () => {
       writeThrough: true,
     });
 
+    // 2b. File-rewriting lint --fix on a managed DB-only source MUST still refuse owner_unavailable
+    // instead of overwriting live DB-only pages from an unverified --dir filesystem tree.
+    await withSourceEnv(async ({ engine, dir, sourceId, enableManaged }) => {
+      const slug = 'people/alice-example';
+      await importFromContent(
+        engine,
+        slug,
+        '---\ntitle: Alice Example\ntype: person\n---\nCanonical database-only content.\n',
+        { noEmbed: true, sourceId },
+      );
+      await enableManaged();
+      const unverifiedDir = join(dir, 'unverified-dir');
+      mkdirSync(join(unverifiedDir, 'people'), { recursive: true });
+      writeFileSync(
+        join(unverifiedDir, 'people/alice-example.md'),
+        '---\ntitle: Alice Example\ntype: person\n---\nOf course! Corrupted local file.\n',
+      );
+      await expect(runLintCore({ target: unverifiedDir, fix: true, engine, sourceId })).rejects.toMatchObject({
+        code: 'owner_unavailable',
+        reason: 'binding_missing',
+      });
+      const stillIntact = await engine.readPageSnapshot(slug, { sourceId });
+      expect(stillIntact?.page.compiled_truth).toContain('Canonical database-only content.');
+      expect(stillIntact?.page.compiled_truth).not.toContain('Corrupted local file');
+    }, { managed: false, localPath: null, writeThrough: true });
+
+    // 2c. File-rewriting lint --fix with sync.write_through=false refuses owner_unavailable on a managed brain.
+    await withSourceEnv(async ({ engine, dir, sourceId }) => {
+      const targetDir = join(dir, 'wt-off-dir');
+      mkdirSync(targetDir, { recursive: true });
+      await expect(runLintCore({ target: targetDir, fix: true, engine, sourceId })).rejects.toMatchObject({
+        code: 'owner_unavailable',
+      });
+    }, { managed: true, localPath: null, writeThrough: false });
+
     // 3. Unbound default source with sync.repo_path configured still refuses owner_unavailable (binding_missing)
     await withSourceEnv(async ({ engine, dir }) => {
       const repoRoot = join(dir, 'default-repo');
@@ -563,6 +599,20 @@ describe('dream patterns with brainDir: null (#12268)', () => {
       localPath: null,
       repoPath: dir => join(dir, 'unmounted-default'),
     });
+
+    // 2b. Empty or whitespace-only brainDir fails cleanly with BRAINDIR_EMPTY
+    await withSourceEnv(async ({ engine, sourceId }) => {
+      for (const badDir of ['', '   ']) {
+        const result = await runPhasePatterns(engine, {
+          brainDir: badDir,
+          sourceId,
+          dryRun: false,
+          once: true,
+        });
+        expect(result.status).toBe('fail');
+        expect(result.error?.code).toBe('BRAINDIR_EMPTY');
+      }
+    }, { managed: false, localPath: null });
 
     // 3. Connector source with local_path (state dir) + brainDir: null + dryRun: false -> NOT skipped no_brain_dir
     await withSourceEnv(async ({ engine, sourceId, enableManaged }) => {

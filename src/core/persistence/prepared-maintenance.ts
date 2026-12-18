@@ -94,7 +94,7 @@ export async function maintenanceCallerPreflight(engine: BrainEngine, sourceId: 
 }
 
 export async function maintenancePreflight(engine: BrainEngine, sourceId: string, root?: string,
-  opts: { deadlineAtMs?: number | null } = {}): Promise<MaintenanceAuthority | null> {
+  opts: { deadlineAtMs?: number | null; requireOwner?: boolean } = {}): Promise<MaintenanceAuthority | null> {
   if (!await managedPersistenceEnabled(engine)) return null;
   assertPersistenceAccepting(engine);
   const job = currentSubmissionAuthority();
@@ -116,13 +116,18 @@ export async function maintenancePreflight(engine: BrainEngine, sourceId: string
   const binding = await getWorktreeBinding(engine, sourceId);
   // An unbound Google or GitHub source publishes database-only, exactly as its own connector sync does
   // (its local_path is the connector's state directory, not a canonical checkout).
-  if (!binding && isConnectorSourceKind(source.kind)) {
+  if (!binding && isConnectorSourceKind(source.kind) && !opts.requireOwner) {
     writer.databaseOnlyReason = 'connector_database';
     return { writer, binding: null, wait: new MaintenanceWriteWait(opts.deadlineAtMs) };
   }
   const writeThrough = !/^(false|0|off|no)$/i.test(await engine.getConfig('sync.write_through') ?? 'true');
   const configuredRoot = source.local_path || (sourceId === 'default' ? await engine.getConfig('sync.repo_path') : null);
-  if (writeThrough && (configuredRoot || binding)) {
+  if (opts.requireOwner && !writeThrough) {
+    throw opError('owner_unavailable', 'Managed file maintenance requires write-through to be enabled.',
+      `sync.write_through is disabled for '${sourceId}', so file-based maintenance did not run. Enable sync.write_through or run without --fix.`,
+      { fix: ownerStatusFix(sourceId) });
+  }
+  if (writeThrough && (opts.requireOwner || configuredRoot || binding)) {
     const hostId = hostIdFor(engine);
     const owner = checkOwner(binding, source.incarnation, hostId);
     if (owner.reason) throw ownerUnavailableError({ sourceId, reason: owner.reason, binding, incarnation: source.incarnation, hostId, remote: false, work: 'maintenance' });
