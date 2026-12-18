@@ -358,6 +358,10 @@ describe('prepared-maintenance DB-only Catch-22 (#11839 / #11842)', () => {
         code: 'owner_unavailable',
         reason: 'binding_missing',
       });
+      await expect(runLintCore({ target: join(unverifiedDir, 'people/alice-example.md'), fix: true, engine, sourceId })).rejects.toMatchObject({
+        code: 'owner_unavailable',
+        reason: 'binding_missing',
+      });
       const stillIntact = await engine.readPageSnapshot(slug, { sourceId });
       expect(stillIntact?.page.compiled_truth).toContain('Canonical database-only content.');
       expect(stillIntact?.page.compiled_truth).not.toContain('Corrupted local file');
@@ -367,7 +371,12 @@ describe('prepared-maintenance DB-only Catch-22 (#11839 / #11842)', () => {
     await withSourceEnv(async ({ engine, dir, sourceId }) => {
       const unverifiedDir = join(dir, 'unverified-connector-dir');
       mkdirSync(unverifiedDir, { recursive: true });
+      writeFileSync(join(unverifiedDir, 'note.md'), '---\ntitle: Note\ntype: note\n---\nOf course!\n');
       await expect(runLintCore({ target: unverifiedDir, fix: true, engine, sourceId })).rejects.toMatchObject({
+        code: 'owner_unavailable',
+        reason: 'binding_missing',
+      });
+      await expect(runLintCore({ target: join(unverifiedDir, 'note.md'), fix: true, engine, sourceId })).rejects.toMatchObject({
         code: 'owner_unavailable',
         reason: 'binding_missing',
       });

@@ -187,7 +187,7 @@ export async function runPhasePatterns(
     if (opts.brainDir === null && !opts.dryRun) {
       const sourceRow = await engine.getSource(sourceId);
       const isConnector = isConnectorSourceKind(parseSourceConfig(sourceRow?.config).kind);
-      if ((!isConnector && sourceRow?.local_path) || (sourceId === 'default' && await engine.getConfig('sync.repo_path'))) {
+      if ((!isConnector && sourceRow?.local_path?.trim()) || (sourceId === 'default' && (await engine.getConfig('sync.repo_path'))?.trim())) {
         return skipped('no_brain_dir', 'the configured brain directory is unavailable; pass --dir <path> to run patterns');
       }
     }
