@@ -1,0 +1,4 @@
+**Importing a ChatGPT export keeps the documents ChatGPT wrote in canvas.**
+
+### Fixed
+- In a ChatGPT export, a document the assistant writes in canvas is a call to the canvas tool, not a reply: the document's name, type and text are JSON in the message's `content.text` (`content_type` `code`; in 2024 exports, JSON in `parts`). `gbrain transcripts ingest` read only the text parts of a message, so documents in recent exports were missing from the conversation page, and in 2024 exports the raw JSON of the call landed on the page as the assistant's words. A document ChatGPT creates now becomes an assistant turn headed `Canvas: <name>`, in a code block when it is code, and so does a rewrite of the whole document (`Canvas: <name> (edited)`). Partial edits and canvas comments are left out, like other tool traffic. Re-importing the export rewrites the pages already imported.
