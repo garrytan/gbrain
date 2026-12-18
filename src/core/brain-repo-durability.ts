@@ -31,7 +31,7 @@ import { assertManagedFilesystemWrite, hasFilesystemPublication, managedFilesyst
 import {
   existsSync, readFileSync, writeFileSync, mkdirSync, chmodSync, rmSync, statSync, renameSync, appendFileSync, realpathSync, readdirSync, openSync, readSync, closeSync,
 } from 'fs';
-import { join, dirname, relative, isAbsolute, sep } from 'path';
+import { join, dirname, relative, resolve, isAbsolute, sep } from 'path';
 import { execFileSync, execSync } from './spawn.ts';
 import { execFileBounded } from './bounded-child-exec.ts';
 import {
@@ -95,6 +95,7 @@ export interface UnhardenOpts {
   repoPath: string;
   sourceId: string;
   dryRun?: boolean;
+  verifyCronOwnership?: boolean;
   logger?: (line: string) => void;
 }
 
@@ -1106,7 +1107,72 @@ function hasCronMarker(line: string, marker: string): boolean {
   return false;
 }
 
-function removeDurabilityCron(sourceId: string, dryRun = false): boolean {
+function parseSingleQuotedShellArg(line: string, flag: string): string | null {
+  const needle = `${flag} '`;
+  const start = line.indexOf(needle);
+  if (start === -1) return null;
+  let i = start + needle.length;
+  let out = '';
+  while (i < line.length) {
+    if (line[i] === "'") {
+      if (line.slice(i, i + 4) === "'\\''") {
+        out += "'";
+        i += 4;
+        continue;
+      }
+      return out;
+    }
+    out += line[i]!;
+    i++;
+  }
+  return null;
+}
+
+export function extractCronWrapperRepoPath(body: string): string | null {
+  for (const line of body.split('\n')) {
+    const trimmed = line.trim();
+    if (!trimmed.startsWith('exec ') || !trimmed.includes(' sources pull ')) continue;
+    return parseSingleQuotedShellArg(trimmed, '--path');
+  }
+  return null;
+}
+
+function canonicalComparePath(p: string): string {
+  try {
+    return realpathSync(p);
+  } catch {
+    // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- comparison-only normalization for operator-configured repo paths (never opens or writes the resolved path)
+    return resolve(p);
+  }
+}
+
+function cronWrapperMatchesRepoPath(sourceId: string, expectedRepoPath: string): boolean {
+  if (!expectedRepoPath || !isHostAbsolutePath(expectedRepoPath)) return false;
+  const wrapper = cronWrapperPath(sourceId);
+  if (!existsSync(wrapper)) return false;
+  let body: string;
+  try {
+    body = readFileSync(wrapper, 'utf-8');
+  } catch {
+    return false;
+  }
+  const captured = extractCronWrapperRepoPath(body);
+  if (!captured || !isHostAbsolutePath(captured)) return false;
+  const capturedCanon = canonicalComparePath(captured);
+  if (capturedCanon === canonicalComparePath(expectedRepoPath)) return true;
+  try {
+    const root = resolveRepoRoot(expectedRepoPath);
+    if (capturedCanon === canonicalComparePath(root)) return true;
+  } catch {
+    // Directory may already be deleted or outside a git repo; direct path match above already ran.
+  }
+  return false;
+}
+
+function removeDurabilityCron(sourceId: string, dryRun = false, expectedRepoPath?: string): boolean {
+  if (expectedRepoPath !== undefined && !cronWrapperMatchesRepoPath(sourceId, expectedRepoPath)) {
+    return false;
+  }
   const runtimeEnv = process.env;
   let removed = false;
   if (process.platform === 'darwin') {
@@ -1184,6 +1250,7 @@ export function acceptPat(opts: { patFile?: string }): AcceptPatResult | null {
 // ── Orchestration ───────────────────────────────────────────────────────────
 
 function isGitRepo(repoPath: string): boolean {
+  // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- repoPath is an operator-configured local checkout validated absolute by isHostAbsolutePath; '.git' is a constant segment
   return !!repoPath && isHostAbsolutePath(repoPath) && existsSync(join(repoPath, '.git'));
 }
 
@@ -1396,7 +1463,7 @@ export async function unhardenBrainRepo(opts: UnhardenOpts): Promise<DurabilityS
       steps.push({ step, status: 'needs_attention', detail: `${step} teardown failed: ${err.message.slice(0, 120)}` });
     }
   };
-  runStep('cron', () => removeDurabilityCron(sourceId, dryRun), 'cron', 'no cron');
+  runStep('cron', () => removeDurabilityCron(sourceId, dryRun, opts.verifyCronOwnership ? repoPath : undefined), 'cron', 'no cron');
   const gitRepo = isGitRepo(repoPath);
   runStep('hook', () => (gitRepo ? (dryRun ? isDurabilityHardened(repoPath) : uninstallLocalHook(repoPath)) : false), 'hook', 'no gbrain hook');
   runStep('credential', () => (gitRepo ? (dryRun ? gitConfigGet(repoPath, CRED_MANAGED_KEY, true) === 'true' : removeCredentialWiring(repoPath)) : false), 'credential wiring', 'no gbrain credential wiring');
@@ -1407,17 +1474,21 @@ export async function unhardenBrainRepo(opts: UnhardenOpts): Promise<DurabilityS
 
 /**
  * Best-effort post-commit durability teardown for a deleted source row.
- * Safe when repoPath is empty or relative (removes only the cron/launchd entry).
+ * Fail-closed on ownership: skips teardown when repoPath is absent/non-absolute,
+ * and verifies the cron wrapper's captured --path matches repoPath before removing
+ * any host crontab/launchd entry so a mounted brain cannot disable another brain's job.
  */
 export async function teardownDeletedSourceDurability(
   sourceId: string,
   repoPath: string | null | undefined,
   logger?: (line: string) => void,
 ): Promise<void> {
+  if (!repoPath || !isHostAbsolutePath(repoPath)) return;
   try {
     await unhardenBrainRepo({
-      repoPath: repoPath && isHostAbsolutePath(repoPath) ? repoPath : '',
+      repoPath,
       sourceId,
+      verifyCronOwnership: true,
       ...(logger ? { logger } : {}),
     });
   } catch (e) {

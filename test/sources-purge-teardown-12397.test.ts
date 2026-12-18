@@ -401,3 +401,46 @@ describe('#12397 crontab write-failure safety', () => {
     },
   );
 });
+
+describe('#12397 cross-brain cron job ownership isolation', () => {
+  test('purging a same-id source from another brain (null or different local_path) preserves the host brain job, while owning purge removes it even after checkout deletion', async () => {
+    const homeDir = join(tmpRoot, 'home-ownership-' + (++seq));
+    mkdirSync(homeDir, { recursive: true });
+    writeFileSync(cronStore, '', 'utf8');
+
+    const { work: hostRepo } = makeHardenedSourceRepo('host-owner');
+    const { work: otherRepo } = makeHardenedSourceRepo('other-brain');
+    const sharedSourceId = 'wiki-shared-' + seq;
+
+    const env = {
+      HOME: homeDir,
+      GBRAIN_HOME: homeDir,
+      PATH: binDir + ':' + (process.env.PATH ?? ''),
+    };
+
+    await withEnv(env, async () => {
+      await hardenBrainRepo({ repoPath: hostRepo, sourceId: sharedSourceId, installCron: true, verify: false });
+      const wrapperPath = join(homeDir, '.gbrain', 'brain-pull-' + sharedSourceId + '.sh');
+      expect(hasScheduledJob(homeDir, sharedSourceId)).toBe(true);
+      expect(existsSync(wrapperPath)).toBe(true);
+
+      // Mounted brain expired source with local_path = NULL must never touch host job
+      await teardownDeletedSourceDurability(sharedSourceId, null);
+      expect(hasScheduledJob(homeDir, sharedSourceId)).toBe(true);
+      expect(existsSync(wrapperPath)).toBe(true);
+      expect(isDurabilityHardened(hostRepo)).toBe(true);
+
+      // Mounted brain expired source with a different local_path must never touch host job
+      await teardownDeletedSourceDurability(sharedSourceId, otherRepo);
+      expect(hasScheduledJob(homeDir, sharedSourceId)).toBe(true);
+      expect(existsSync(wrapperPath)).toBe(true);
+      expect(isDurabilityHardened(hostRepo)).toBe(true);
+
+      // Owning brain purge still removes cron + wrapper even if its checkout directory was already deleted
+      rmSync(hostRepo, { recursive: true, force: true });
+      await teardownDeletedSourceDurability(sharedSourceId, hostRepo);
+      expect(hasScheduledJob(homeDir, sharedSourceId)).toBe(false);
+      expect(existsSync(wrapperPath)).toBe(false);
+    });
+  });
+});
