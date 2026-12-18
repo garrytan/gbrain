@@ -893,6 +893,11 @@ export interface Operation {
   outputRedaction: OutputRedactionPolicy;
   mutating?: boolean;
   /**
+   * A mutating op whose writes are local-CLI only: its handler forces them off for a remote caller (think's `save` and
+   * `take`), so a remote call only reads and `serve --http` cancels it when its client hangs up (client-disconnect.ts).
+   */
+  remoteReadOnly?: boolean;
+  /**
    * What model work this write may do and when (`src/core/ops/write-inference.ts`).
    * Unset resolves through OP_WRITE_INFERENCE, then to `'none'`.
    */

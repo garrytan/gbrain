@@ -47,6 +47,7 @@ import { withGuestAnswer, type GuestStamp } from '../guests/marker.ts';
 import { publishSinglePage, THINK_SYNTHESIS_KIND } from '../generations/adapters/single-page.ts';
 import { maintenancePreflight, publishMaintenancePage } from '../persistence/prepared-maintenance.ts';
 import { serializeMarkdown } from '../markdown.ts';
+import { requestSignal, throwIfRequestAborted } from '../request-signal.ts';
 
 /** Anthropic Messages client interface — same shape used by subagent.ts so test stubs can be shared. */
 export {
@@ -962,13 +963,17 @@ export async function runThink(
       };
     }
     let created: Anthropic.Message | null = null;
+    // A request whose caller has gone (serve --http hang-up, client-disconnect.ts) starts no model call, and the call
+    // runs under its signal, so a hang-up during the call stops it too.
+    throwIfRequestAborted();
+    const callSignal = requestSignal();
     try {
       created = await client.create({
         model: modelUsed,
         max_tokens: maxOutputTokensFor(normalizeModelId(modelUsed)),
         system: systemPrompt,
         messages: [{ role: 'user', content: userMessage }],
-      });
+      }, callSignal ? { signal: callSignal } : undefined);
     } catch (e) {
       // [ENG-10] provider/transport failures (429, timeout, 5xx, network)
       // become a typed llm_error status instead of killing the whole call —
@@ -1348,7 +1353,7 @@ async function tryBuildGatewayClient(
   }
 
   return {
-    create: async (params): Promise<Anthropic.Message> => {
+    create: async (params, callOpts): Promise<Anthropic.Message> => {
       // Build ChatOpts from Anthropic.MessageCreateParamsNonStreaming.
       const messages = params.messages.map(m => ({
         role: m.role,
@@ -1368,6 +1373,7 @@ async function tryBuildGatewayClient(
           system,
           messages,
           maxTokens: params.max_tokens,
+          ...(callOpts?.signal ? { abortSignal: callOpts.signal } : {}),
           // An explicit --model is a hard requirement (#1698), never a hop.
           ...(opts.explicitModel || opts.allowFallback === false ? { allowFallback: false } : {}),
         }));

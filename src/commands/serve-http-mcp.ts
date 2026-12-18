@@ -65,6 +65,7 @@ import { executeRawJsonb } from '../core/sql-query.ts';
 import { withRequestConfigSnapshot } from '../core/config-snapshot.ts';
 import { withBearerScopeHint } from './serve-http-oauth.ts';
 import { mcpForegroundMiddleware } from '../core/foreground-activity.ts';
+import { clientDisconnectSignal, withClientDisconnect } from '../mcp/client-disconnect.ts';
 import type { ServeHttpContext } from './serve-http.ts';
 import { clampScopedBodyBytes, createScopedHttpPreAuthMiddleware, filterToolsForScopedGrant, recordScopedAuditEvent, resolveScopedCap, runScopedWithTimeout, sanitizedScopeError, SCOPED_MAX_HTTP_BODY_BYTES, SCOPED_READ_TIMEOUT_MS, validateScopedGrantPolicy, type ScopedGrantContext, type ScopedGrantStore } from '../mcp/scope-middleware.ts';
 import type { RelayAuditSink } from '../mcp/audit-receipts.ts';
@@ -72,6 +73,8 @@ export type { ScopedGrantStore, RelayAuditSink };
 
 /** Per-request state shared by the tools/list and tools/call handlers of one POST /mcp. */
 interface McpRequestState {
+  /** Aborted if the client hangs up before the response is written (client-disconnect.ts). */
+  disconnected?: AbortSignal;
   authInfo: AuthInfo;
   agentName: string;
   startTime: number;
@@ -254,7 +257,7 @@ export function mountMcp(app: Express, ctx: ServeHttpContext): void {
     const legacyBridgeCatalog = isLegacyBridgeCatalogClient(clientHeader);
     const state: McpRequestState = { authInfo, agentName, startTime, mcpOperations, surface, surfaceCeiling, surfaceAllowedOps, resultRows, thinClient, legacyBridgeCatalog,
       onBehalfOfHeader: req.get(ON_BEHALF_OF_HEADER), roomHeader: req.get(ROOM_HEADER), guestHeader: req.get(GUEST_HEADER), actorHeader: req.get(ACTOR_HEADER), audienceHeader: req.get(QM_AUDIENCE_HEADER),
-      userAgent: req.get('user-agent'), agentLabel: parseAgentLabel(req.get(AGENT_LABEL_HEADER)), ...(scopedGrant ? { scopedGrant } : {}) };
+      userAgent: req.get('user-agent'), agentLabel: parseAgentLabel(req.get(AGENT_LABEL_HEADER)), disconnected: clientDisconnectSignal(res), ...(scopedGrant ? { scopedGrant } : {}) };
     const server = createMcpRequestServer(ctx, state, writeback, writeback?.enabled ? await engine.getConfig(OWNER_MEMBER_KEY).catch(() => null) : null);
     await serveMcpRequest(server, req, res, scopedGrant);
   }
@@ -583,7 +586,7 @@ async function callMcpTool(ctx: ServeHttpContext, state: McpRequestState, reques
   const sessionId = requestMetaSessionId(request.params);
   let toolResult: Awaited<ReturnType<typeof dispatchToolCall>>;
   try {
-    toolResult = await dispatchToolCall(engine, name, params as Record<string, unknown> | undefined, {
+    toolResult = await withClientDisconnect(state.mcpOperations.find(o => o.name === name), state.disconnected, () => dispatchToolCall(engine, name, params as Record<string, unknown> | undefined, {
       remote: true,
       admissionOrigin: 'interactive',
       config: ctx.config,
@@ -629,7 +632,7 @@ async function callMcpTool(ctx: ServeHttpContext, state: McpRequestState, reques
         warn: (msg: string) => console.error(`[WARN] ${msg}`),
         error: (msg: string) => console.error(`[ERROR] ${msg}`),
       },
-    });
+    }));
   } catch (e) {
     // dispatchToolCall absorbs OperationError + Error and returns
     // isError:true; only an unexpected throw lands here. Treat as the

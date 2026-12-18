@@ -6098,6 +6098,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       }
     },
     "mutating": true,
+    "remoteReadOnly": true,
     "cliHints": {
       "name": "think",
       "positional": [

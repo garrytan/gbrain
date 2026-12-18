@@ -345,6 +345,7 @@ const think: Operation = {
   // Local CLI can persist with save/take; remote/MCP callers are forced
   // read-only below before runThink/persistSynthesis sees those flags.
   mutating: true,
+  remoteReadOnly: true,
   handler: async (ctx, p) => {
     const remote = ctx.remote ?? true;
     // Codex P1 #7 + privacy: remote callers cannot persist via MCP.
