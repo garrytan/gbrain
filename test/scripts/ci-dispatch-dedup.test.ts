@@ -1943,6 +1943,7 @@ describe('ci-dispatch-dedup controller (DEDUP-284307 v1 + #284365 + Git remote C
         },
       ];
       stateTestAct.jobsByRun[`${RUN_TEST_EARLY}:1`] = [
+        { name: 'macos-scope', status: 'completed', conclusion: 'success' },
         { name: 'changes', status: 'in_progress', conclusion: null },
       ];
       const rTestEarly = await decideAndDispatch(makeDeps(stateTestAct), {
@@ -1960,6 +1961,8 @@ describe('ci-dispatch-dedup controller (DEDUP-284307 v1 + #284365 + Git remote C
       stateTestAct.jobsByRun[`${RUN_TEST_EARLY}:1`] = [
         { name: 'changes', status: 'completed', conclusion: 'success' },
         { name: 'macos-scope', status: 'completed', conclusion: 'success' },
+        { name: 'security-regressions (ubuntu-latest, 1.4.4)', status: 'in_progress', conclusion: null },
+        { name: 'native-locks / linux-x64-glibc / Bun 1.4.4', status: 'in_progress', conclusion: null },
       ];
       const rTestSkippedMac = await decideAndDispatch(makeDeps(stateTestAct), {
         repo: REPO,
@@ -2023,6 +2026,68 @@ describe('ci-dispatch-dedup controller (DEDUP-284307 v1 + #284365 + Git remote C
       });
       expect(rVetoMono.decision).toBe('rerun');
       expect(rVetoMono.invalidation_reason).toBe('failed_aggregate');
+
+      // 12i. Phase 3 refreshes joinedFinal inside lease2 so attempt-1 success superseded by failed attempt 2 fails closed
+      const RUN_JOIN_ATTEMPT2 = 99_000_000_077;
+      const stateAtt2 = makePositiveRustState();
+      stateAtt2.runsByWorkflow['rust-engine.yml'] = [
+        {
+          id: RUN_JOIN_ATTEMPT2,
+          run_attempt: 1,
+          path: '.github/workflows/rust-engine.yml',
+          event: 'workflow_dispatch',
+          status: 'in_progress',
+          conclusion: null,
+          head_sha: SHADOW_SHA_E358,
+          head_branch: 'gbrain-train/d3-12140-12200-e3587703',
+          head_commit: { tree_id: TREE_E358 },
+          head_repository: { full_name: REPO },
+          created_at: '2026-12-17T22:40:00Z',
+          updated_at: '2026-12-17T22:40:05Z',
+        },
+      ];
+      stateAtt2.jobsByRun[`${RUN_JOIN_ATTEMPT2}:1`] = makeRustEngineJobs('2026-12-17T22:15:00Z');
+      stateAtt2.artifactsByRun[`${RUN_JOIN_ATTEMPT2}:rust-engine-tree`] = {
+        value: makeRustTreeArtifact(RUN_JOIN_ATTEMPT2, SHADOW_SHA_E358, TREE_E358),
+      };
+      let phase2Done = false;
+      stateAtt2.onRunById = async () => {
+        const r = stateAtt2.runsByWorkflow['rust-engine.yml']![0]!;
+        r.status = 'completed';
+        r.conclusion = 'success';
+        phase2Done = true;
+      };
+      const baseAtt2 = makeDeps(stateAtt2);
+      const depsAtt2: DedupDeps = {
+        ...baseAtt2,
+        async recentRuns(wf) {
+          if (phase2Done) {
+            const r = stateAtt2.runsByWorkflow['rust-engine.yml']![0]!;
+            r.run_attempt = 2;
+            r.status = 'completed';
+            r.conclusion = 'failure';
+            r.run_started_at = '2026-12-17T22:46:30Z';
+          }
+          return baseAtt2.recentRuns(wf);
+        },
+      };
+      const rAtt2 = await decideAndDispatch(depsAtt2, {
+        repo: REPO,
+        workflow: 'rust-engine.yml',
+        ref: PR_12200_BRANCH,
+        expectedSha: PR_12200_SHA,
+        expectedBase: MASTER_SHA,
+        mode: 'execute',
+        leaseStore: store,
+        joinPollMs: 5,
+        joinTimeoutMs: 2_000,
+        dispatchVisibilityWaitMs: 0,
+        nowMs: Date.parse('2026-12-17T22:47:35Z'),
+      });
+      expect(rAtt2.decision).toBe('rerun');
+      expect(rAtt2.coordination_outcome).toBe('joined_then_rerun');
+      expect(rAtt2.invalidation_reason).toBe('joined_run_failed_or_cancelled');
+      expect(rAtt2.actual_compute_avoided.jobs).toBe(0);
     });
   });
 });

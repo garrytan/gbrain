@@ -1419,15 +1419,20 @@ async function isActiveRunEligibleToJoin(
   }
   if (profile.requiredJobPatterns.length > 0) {
     // Reject immediately if a required matrix cell already concluded skipped. Only treat
-    // cellMatches.length === 0 as disqualifying once upstream scheduling gates (e.g. macos-scope)
-    // have completed or post-gate jobs have materialized, so a freshly queued run can still be
-    // joined during its first ~30-90s without triggering a duplicate dispatch that cancels it.
-    const matrixSchedulingResolved = activeJobs.some(
-      j => (j.name === 'macos-scope' && j.status === 'completed') || j.name === profile.aggregateJob,
-    );
+    // cellMatches.length === 0 as disqualifying once a non-macOS sibling cell in that matrix
+    // family (or profile.aggregateJob) has materialized, so a newly queued run whose macos-scope
+    // finishes ahead of changes/dynamic-ci is not falsely rejected and cancelled by a duplicate.
     for (const pat of profile.requiredJobPatterns) {
       const cellMatches = activeJobs.filter(j => pat.test(j.name));
-      if (cellMatches.some(j => j.conclusion === 'skipped') || (matrixSchedulingResolved && cellMatches.length === 0)) {
+      const familyPrefix = pat.source.startsWith('^security-regressions')
+        ? /^security-regressions \(/
+        : pat.source.startsWith('^native-locks')
+          ? /^native-locks \/ /
+          : null;
+      const familyScheduled = familyPrefix
+        ? activeJobs.some(j => familyPrefix.test(j.name) || j.name === profile.aggregateJob)
+        : activeJobs.some(j => j.name === profile.aggregateJob);
+      if (cellMatches.some(j => j.conclusion === 'skipped') || (familyScheduled && cellMatches.length === 0)) {
         const detail = `active run ${run.id} skipped or omitted required matrix cell matching ${pat.toString()}`;
         rejected.push({ run_id: run.id, reason: 'skipped_required_job', detail });
         return { eligible: false, veto: false, reason: 'skipped_required_job', detail };
@@ -1839,6 +1844,14 @@ export async function decideAndDispatch(deps: DedupDeps, opts: DedupOptions): Pr
         result.rejected,
       );
 
+      // Refresh joinedFinal from the authoritative post-lease snapshot so a re-run into attempt 2
+      // (failing, cancelled, or in-progress) cannot be masked by a stale pre-lease attempt-1 view.
+      const refreshedJoined = sameTreePost.find(r => r.id === joinedFinal.id);
+      if (refreshedJoined) {
+        joinedFinal = refreshedJoined;
+      } else if (!timedOut) {
+        joinedFinal = await deps.runById(joinedFinal.id);
+      }
       const newerSameTreePost = sameTreePost.filter(r => r.id !== joinedFinal.id && isNewerRun(r, joinedFinal));
       const cachedActiveVerdicts = new Map<number, Awaited<ReturnType<typeof isActiveRunEligibleToJoin>>>();
       const allPostVetoes: DedupRun[] = [
@@ -1943,7 +1956,7 @@ export async function decideAndDispatch(deps: DedupDeps, opts: DedupOptions): Pr
             knownPostIds,
           );
         }
-      } else if (joinedFinal.conclusion !== 'success') {
+      } else if (joinedFinal.status !== 'completed' || joinedFinal.conclusion !== 'success') {
         result.rejected.push({
           run_id: joinedFinal.id,
           reason: 'joined_run_failed_or_cancelled',
