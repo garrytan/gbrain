@@ -703,12 +703,21 @@ export interface ParsedClaudeSession {
    */
   excludedUserLines: number;
   /**
-   * GST-3216: every user turn came from a record whose `entrypoint` is `cli`, the interactive terminal a person types
-   * into. An SDK or `claude -p` run (`sdk-ts`, `sdk-cli`, ...) or a record with no entrypoint is driven by a
-   * program or another agent, so its user turns stay speaker-unknown.
+   * GST-3216: every user turn came from a record whose `entrypoint` is a surface a person types into
+   * (INTERACTIVE_ENTRYPOINTS: the terminal, the VS Code panel, Claude Desktop's Code tab). An SDK or `claude -p` run
+   * (`sdk-ts`, `sdk-cli`, ...) or a record with no entrypoint is driven by a program or another agent, so its user
+   * turns stay speaker-unknown.
    */
   interactive: boolean;
 }
+
+/**
+ * Launch surfaces of a session a person types into, as Claude Code names them in `entrypoint` (its `app.entrypoint`
+ * values, monitoring docs): the terminal (`cli`), the VS Code panel (`claude-vscode`) and Claude Desktop's Code tab
+ * (`claude-desktop`, `claude-desktop-3p` on a third-party deployment). `sdk-cli` (`claude -p`), `sdk-ts`, `sdk-py`,
+ * a Slack-hosted session and cloud sessions are not.
+ */
+const INTERACTIVE_ENTRYPOINTS: ReadonlySet<unknown> = new Set(['cli', 'claude-vscode', 'claude-desktop', 'claude-desktop-3p']);
 
 /**
  * Full-file parse for imports: unlike `parseTranscript`, this NEVER
@@ -768,7 +777,7 @@ export function parseClaudeSessionFile(
     skippedLines,
     turnShapedLines,
     excludedUserLines,
-    interactive: userEntrypoints.size === 1 && userEntrypoints.has('cli'),
+    interactive: userEntrypoints.size > 0 && [...userEntrypoints].every((e) => INTERACTIVE_ENTRYPOINTS.has(e)),
   };
 }
 
