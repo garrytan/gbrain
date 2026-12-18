@@ -3106,14 +3106,14 @@ for (const backend of testBackends()) {
             visibility: 'private',
           }, { source_id: 'default' })));
         await engine.executeRaw(
-          "UPDATE facts SET source_markdown_slug = 'memory/members/alice-example' WHERE id = $1",
+          "UPDATE facts SET source_markdown_slug = 'memory/members/alice-example', expired_at = now() WHERE id = $1",
           [Number(ooLineageOwnFact.id)],
         );
         await engine.executeRaw(
           "INSERT INTO owner_only_marks (row_table, row_id) VALUES ('facts', $1) ON CONFLICT DO NOTHING",
           [String(Number(ooLineageOwnFact.id))],
         );
-        await engine.insertFactWithdrawal('default', 'private', 'P23_OWNER_ONLY_LINEAGE_OWN_MEMBER_WD', 'memory/members/alice-example', new Date().toISOString());
+        await engine.insertFactWithdrawal('default', 'private', 'P23_OWNER_ONLY_LINEAGE_OWN_MEMBER_WD', 'people/plain-p10', new Date().toISOString());
         await withEngineScope(engine, async () => {
           const ownerWd = await engine.readMemberPageWithdrawal({
             sourceId: 'default',
@@ -3125,7 +3125,7 @@ for (const backend of testBackends()) {
             identity: ['member:alice-example'],
             satisfied: [],
           });
-          expect(ownerWd?.subject).toBe('memory/members/alice-example');
+          expect(ownerWd?.subject).toBe('people/plain-p10');
           const memberWd = await engine.readMemberPageWithdrawal({
             sourceId: 'default',
             visibility: 'private',
