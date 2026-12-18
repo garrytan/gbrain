@@ -638,6 +638,17 @@ async function takeStillEligible(engine: BrainEngine, take: Take): Promise<boole
   }
 }
 
+/**
+ * The unmanaged auto-resolve. As in the managed branch, only the judged take: a claim edited in place, a supersede or
+ * a grade recorded while the judge answered leaves the row as it is, and the next run grades it again.
+ */
+async function resolveJudgedTake(engine: BrainEngine, take: Take, resolution: TakeResolution): Promise<void> {
+  await maintenanceTransaction(engine, async tx => {
+    if (!(await takeStillEligible(tx, take))) throw new Error('the judged take moved or changed during grading; it is graded again next run');
+    await tx.resolveTake(take.page_id, take.row_num, resolution);
+  });
+}
+
 async function maybeWriteGstackCoupling(take: Take, verdict: JudgeVerdict, warnings: string[]): Promise<void> {
   if (verdict.verdict !== 'incorrect' && verdict.verdict !== 'partial') return;
   const { writeIncorrectResolution } = await import('../calibration/gstack-coupling.ts');
@@ -1067,7 +1078,7 @@ class GradeTakesPhase extends BaseCyclePhase {
               evidence: resolution.source, resolved_by: resolution.resolvedBy,
               request_id: createHash('sha256').update(`grade_takes:${take.id}:${recordedSig}:${snapshot.revision}`).digest('hex').replace(/^(.{8})(.{4}).(.{3}).(.{3})(.{12}).*/, '$1-$2-4$3-a$4-$5') } });
           } else {
-            await maintenanceTransaction(engine, tx => tx.resolveTake(take.page_id, take.row_num, resolution));
+            await resolveJudgedTake(engine, take, resolution);
           }
           result.auto_applied += 1;
 
@@ -1077,9 +1088,9 @@ class GradeTakesPhase extends BaseCyclePhase {
         } catch (err) {
           const msg = err instanceof Error ? err.message : String(err);
           result.warnings.push(`auto-apply failed on take ${take.id}: ${msg}`);
-          // Managed: drop the cached verdict so the next run grades the take
-          // again instead of skipping it as already applied.
-          if (managed) await engine.executeRaw(`DELETE FROM take_grade_cache
+          // Drop the cached verdict, which was not applied, so the next run grades
+          // the take again instead of skipping it as already applied.
+          await engine.executeRaw(`DELETE FROM take_grade_cache
             WHERE take_id=$1 AND prompt_version=$2 AND judge_model_id=$3 AND evidence_signature=$4`,
           [take.id, promptVersion, recordedJudgeModelId, recordedSig]);
         }
