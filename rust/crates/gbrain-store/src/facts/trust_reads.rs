@@ -208,19 +208,13 @@ impl Store {
             .policy
             .as_ref()
             .map_or(crate::owner_only::OwnerOnlyForm::Fn, |p| p.owner_only);
-        let mut eligible: Vec<&FactRecord> = Vec::new();
         for f in &rows {
             if active(f)
+                && f.visibility == "world"
                 && !hidden_by_deleted_page(&*read, f)?
                 && !hidden_by_quarantine(&*read, f)?
                 && !super::hidden_by_rederive(&*read, f)?
                 && !super::hidden_by_withdrawal(&*read, f, &mut withdrawals)?
-            {
-                eligible.push(f);
-            }
-        }
-        for f in &eligible {
-            if f.visibility == "world"
                 && super::privacy::fact_origin_allowed_on_target_full(
                     &*read,
                     f,
@@ -235,9 +229,9 @@ impl Store {
                 return Ok(Vec::new());
             }
         }
-        let matched: Vec<&FactRecord> = eligible
-            .into_iter()
-            .filter(|f| f.visibility != "world" && f.tier().rank() > writer)
+        let matched: Vec<&FactRecord> = rows
+            .iter()
+            .filter(|f| active(f) && f.visibility != "world" && f.tier().rank() > writer)
             .collect();
         Ok(matched
             .into_iter()

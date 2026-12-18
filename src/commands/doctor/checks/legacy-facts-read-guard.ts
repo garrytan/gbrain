@@ -33,6 +33,7 @@ import {
   factProvenanceSlugSql,
   factRenamedOriginPageArmsSql,
   RENAME_TABLES_READABLE_SQL,
+  tableReadableUnderRlsSql,
 } from '../../../core/facts/provenance-slug-sql.ts';
 import { folderRestrictedSql, privacyAliasSql, privateSnapshotFilterFragment } from '../../../core/search/private-visibility.ts';
 import { isEngineCapabilityRefusal } from '../../../core/engine-capability-refusal.ts';
@@ -129,7 +130,7 @@ export async function countLegacyGuardedFacts(
   const restrictedFannedExpr = `((${originAnyPrivateExpr} AND COALESCE(f.visibility, 'world') <> 'private') OR (${originMemberAccessExpr} AND ${fannedFromOriginExpr}))`;
   const suppressedOriginExpr = `(NOT ${deletedPageProjectionHiddenSql('facts', 'f')} OR NOT ${quarantinedProjectionHiddenSql('facts', 'f')} OR NOT ${rederiveHiddenSql('facts', 'f')})`;
 
-  const readableSql = `(${WITHDRAWALS_READABLE_SQL} AND ${DERIVATION_INPUTS_READABLE_SQL} AND ${REDERIVE_READABLE_SQL} AND ${RENAME_TABLES_READABLE_SQL} AND NOT gbrain_access_state_unreadable())`;
+  const readableSql = `(${tableReadableUnderRlsSql('pages', 'elig_pg')} AND ${WITHDRAWALS_READABLE_SQL} AND ${DERIVATION_INPUTS_READABLE_SQL} AND ${REDERIVE_READABLE_SQL} AND ${RENAME_TABLES_READABLE_SQL} AND NOT gbrain_access_state_unreadable())`;
   const rows = await engine.executeRaw<CountRow>(
     `WITH rls_ok AS (
        SELECT ${readableSql} AS readable

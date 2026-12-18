@@ -5892,5 +5892,77 @@ mod tests {
                 )
                 .unwrap()
         );
+
+        // (3) Pass 30: widening guard keeps protecting private facts even when withdrawn or on a soft-deleted page
+        let p30_slug = "notes/rust-p30-softdel";
+        put_in("default", p30_slug, json!({}));
+        let trust_names =
+            ["gbrain.write_trust_tier", "gbrain.write_trust_promotion"].map(String::from);
+        store
+            .apply_write_trust(
+                &trust_names,
+                &[
+                    "operator_curated".to_string(),
+                    "operator_curated".to_string(),
+                ],
+            )
+            .unwrap();
+        store
+            .insert_facts(
+                &serde_json::from_value(json!({
+                    "sourceId": "default",
+                    "rows": [
+                        {
+                            "entity_slug": "people/plain-p30",
+                            "source_markdown_slug": p30_slug,
+                            "fact": "RUST_P30_SOFTDEL_PRIVATE_WIDEN_GUARD",
+                            "source": "manual",
+                            "visibility": "private",
+                        },
+                    ],
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+        store.soft_delete_page(p30_slug, Some("default")).unwrap();
+        store
+            .insert_fact_withdrawal(
+                "default",
+                "private",
+                "RUST_P30_SOFTDEL_PRIVATE_WIDEN_GUARD",
+                "people/plain-p30",
+                None,
+            )
+            .unwrap();
+        let p30_restated = store
+            .list_restated_private_copies(
+                &serde_json::from_value(json!({
+                    "sourceId": "default",
+                    "claim": "RUST_P30_SOFTDEL_PRIVATE_WIDEN_GUARD",
+                    "entity": "people/plain-p30",
+                    "writer": "agent_written",
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+        assert_eq!(p30_restated.len(), 1);
+        let p30_ctx = crate::facts::FenceContext {
+            writer: Some("agent_written".into()),
+            opened: Vec::new(),
+        };
+        let p30_trusted = store
+            .list_trusted_private_copies(
+                "default",
+                "people/plain-p30",
+                &json!([{
+                    "row_num": 1,
+                    "fact": "RUST_P30_SOFTDEL_PRIVATE_WIDEN_GUARD",
+                    "entity": "people/plain-p30",
+                }])
+                .to_string(),
+                &p30_ctx,
+            )
+            .unwrap();
+        assert_eq!(p30_trusted.len(), 1);
     }
 }

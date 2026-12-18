@@ -143,7 +143,7 @@ export async function guardFenceRows<T extends FenceFact>(tx: BrainEngine, input
     `SELECT DISTINCT ON (r.row_num) r.row_num, f.id, f.visibility, f.trust_tier
       FROM jsonb_to_recordset($3::text::jsonb) AS r(row_num integer, fact text, entity text)
       JOIN facts f ON f.source_id = $1 AND f.expired_at IS NULL AND (f.source_markdown_slug = $2 OR f.entity_slug = r.entity)
-        AND f.fact = r.fact AND f.visibility <> 'world' AND ${projectionEligibleSql('facts', 'f', undefined)} AND ${trustRankSql('f.trust_tier')} > ${WRITER_RANK}
+        AND f.fact = r.fact AND f.visibility <> 'world' AND ${trustRankSql('f.trust_tier')} > ${WRITER_RANK}
       WHERE (f.source_markdown_slug = $2
           AND NOT EXISTS (SELECT 1 FROM facts w WHERE w.source_id = $1 AND w.source_markdown_slug = $2 AND w.expired_at IS NULL AND w.visibility = 'world' AND w.fact = f.fact
             AND ${projectionEligibleSql('facts', 'w', undefined)} AND ${factOriginAllowedOnSlugSql('w', '$2::text', true, { requireTargetNonPrivate: true, requireEntityWithinTarget: true })}))

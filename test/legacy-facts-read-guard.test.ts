@@ -3386,12 +3386,23 @@ for (const backend of testBackends()) {
             fact: 'P29_PENDING_HELD_FACT',
             entitySlug: 'pending-p29/uncreated',
             page: 'memory/members/alice-example',
+            owner: false,
+            identity: ['member:alice-example'],
+            satisfied: [],
+          })).toBeNull();
+          expect(await engine.readMemberPageWithdrawal({
+            sourceId: 'default',
+            visibility: 'world',
+            fact: 'P29_PENDING_HELD_FACT',
+            entitySlug: 'pending-p29/uncreated',
+            page: 'memory/members/alice-example',
             owner: true,
             identity: ['member:alice-example'],
             satisfied: [],
           })).toBeNull();
 
-          // Pass 30 regression: readCandidateFacts excludes cli:extract-conversation-facts rows with source_markdown_slug IS NULL
+          // Pass 30 regressions:
+          // (1) readCandidateFacts excludes cli:extract-conversation-facts rows with source_markdown_slug IS NULL
           const { readCandidateFacts } = await import('../src/core/people/candidates.ts');
           const p30NullConv = await engine.insertFact({
             entity_slug: null,
@@ -3401,6 +3412,82 @@ for (const backend of testBackends()) {
           }, { source_id: 'default' });
           await engine.executeRaw(`UPDATE facts SET source_markdown_slug = NULL WHERE id = $1`, [Number(p30NullConv.id)]);
           expect(await readCandidateFacts(engine, 'default', [Number(p30NullConv.id)])).toEqual([]);
+
+          // (2) Widening guard keeps protecting private facts even when their holding/source page is soft-deleted or
+          // quarantined or the private fact itself is withdrawn (a lower-trust writer cannot launder it into world)
+          await engine.putPage('notes/p30-softdel', {
+            title: 'P30 SoftDel',
+            type: 'note',
+            compiled_truth: 'Soft-deleted private holding page.',
+            timeline: '',
+          }, { sourceId: 'default' });
+          await engine.transaction(tx => withWriteTrust(tx, { tier: 'operator_curated', origin: { channel: 'cli:remember' } }, async () => {
+            const p30Priv = await tx.insertFact({
+              entity_slug: 'people/plain-p10',
+              fact: 'P30_SOFTDEL_PRIVATE_WIDEN_GUARD',
+              source: 'manual',
+              visibility: 'private',
+            }, { source_id: 'default' });
+            await tx.executeRaw(`UPDATE facts SET source_markdown_slug = 'notes/p30-softdel' WHERE id = $1`, [Number(p30Priv.id)]);
+          }));
+          await engine.executeRaw(`UPDATE pages SET deleted_at = now() WHERE source_id = 'default' AND slug = 'notes/p30-softdel'`);
+          await engine.insertFactWithdrawal('default', 'private', 'P30_SOFTDEL_PRIVATE_WIDEN_GUARD', 'people/plain-p10', null);
+          expect(await engine.listRestatedPrivateCopies({
+            sourceId: 'default',
+            claim: 'P30_SOFTDEL_PRIVATE_WIDEN_GUARD',
+            entity: 'people/plain-p10',
+            writer: 'agent_written',
+          })).toHaveLength(1);
+          const p30Trusted = await engine.transaction(tx => withWriteTrust(tx, { tier: 'agent_written', origin: { channel: 'mcp:put_page' } }, () =>
+            tx.listTrustedPrivateCopies('default', 'people/plain-p10', [{
+              row_num: 1,
+              fact: 'P30_SOFTDEL_PRIVATE_WIDEN_GUARD',
+              entity: 'people/plain-p10',
+            }])));
+          expect(p30Trusted).toHaveLength(1);
+          const p30Guarded = await engine.transaction(tx => withWriteTrust(tx, { tier: 'agent_written', origin: { channel: 'mcp:put_page' } }, () =>
+            guardFenceRows(tx, {
+              sourceId: 'default',
+              slug: 'people/plain-p10',
+              incoming: JSON.stringify([{ row_num: 1, fact: 'P30_SOFTDEL_PRIVATE_WIDEN_GUARD', visibility: 'world' }]),
+              rows: [{ row_num: 1, fact: 'P30_SOFTDEL_PRIVATE_WIDEN_GUARD', entity_slug: 'people/plain-p10', visibility: 'world', source: 'manual' }],
+              cfg: async () => DEFAULT_WRITE_GATE_CONFIG,
+            }, async () => {})));
+          expect(p30Guarded.rows[0]?.visibility).toBe('private');
+
+          // (3) Doctor restricted_origin_fanned honors explicit visibility: 'world' over privacy aliases,
+          // and counts omitted-visibility privacy-alias origins
+          await engine.putPage('notes/p30-world-alias', {
+            title: 'P30 World Alias',
+            type: 'note',
+            compiled_truth: 'Explicit world with legacy privacy alias.',
+            timeline: '',
+            frontmatter: { visibility: 'world', access: 'private' },
+          }, { sourceId: 'default' });
+          await engine.putPage('notes/p30-unset-alias', {
+            title: 'P30 Unset Alias',
+            type: 'note',
+            compiled_truth: 'Omitted visibility with privacy alias.',
+            timeline: '',
+            frontmatter: { access: 'private' },
+          }, { sourceId: 'default' });
+          const p30BeforeDoc = await countLegacyGuardedFacts(engine, ['default']);
+          await engine.insertFact({
+            entity_slug: 'people/plain-p10',
+            fact: 'P30_WORLD_ALIAS_OVERRIDE_FACT',
+            source: 'mcp:put_page',
+            source_session: 'put_page:notes/p30-world-alias',
+            visibility: 'world',
+          }, { source_id: 'default' });
+          expect((await countLegacyGuardedFacts(engine, ['default'])).restricted_origin_fanned).toBe(p30BeforeDoc.restricted_origin_fanned);
+          await engine.insertFact({
+            entity_slug: 'people/plain-p10',
+            fact: 'P30_UNSET_ALIAS_GUARDED_FACT',
+            source: 'mcp:put_page',
+            source_session: 'put_page:notes/p30-unset-alias',
+            visibility: 'world',
+          }, { source_id: 'default' });
+          expect((await countLegacyGuardedFacts(engine, ['default'])).restricted_origin_fanned).toBe(p30BeforeDoc.restricted_origin_fanned + 1);
         });
       } finally {
         await close();

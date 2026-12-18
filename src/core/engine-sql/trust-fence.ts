@@ -54,7 +54,6 @@ export async function listTrustedPrivateCopies(raw: Pick<BrainEngine, 'executeRa
       FROM jsonb_to_recordset(${payload}::text::jsonb) AS r(row_num integer, fact text, entity text)
       CROSS JOIN (SELECT ${slug}::text AS target_slug) tgt
       JOIN facts f ON f.source_id = ${sourceId} AND f.expired_at IS NULL AND (f.source_markdown_slug = tgt.target_slug OR f.entity_slug = r.entity)
-        AND ${trustedSql(projectionEligibleSql('facts', 'f', undefined))}
         AND f.fact = r.fact AND f.visibility <> 'world' AND ${trustedSql(trustRankSql('f.trust_tier'))} > ${trustedSql(WRITER_RANK_SQL)}
       WHERE (f.source_markdown_slug = tgt.target_slug
           AND NOT EXISTS (SELECT 1 FROM facts w WHERE w.source_id = ${sourceId} AND w.source_markdown_slug = tgt.target_slug AND w.expired_at IS NULL AND w.visibility = 'world' AND w.fact = f.fact AND ${trustedSql(projectionEligibleSql('facts', 'w', undefined))} AND ${trustedSql(factOriginAllowedOnSlugSql('w', 'tgt.target_slug', true, { requireTargetNonPrivate: true, requireEntityWithinTarget: true }))}))

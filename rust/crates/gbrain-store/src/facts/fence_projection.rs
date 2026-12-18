@@ -550,10 +550,6 @@ impl Store {
                     || f.fact != *fact
                     || f.visibility == "world"
                     || f.tier().rank() <= writer
-                    || hidden_by_deleted_page(&*read, f)?
-                    || hidden_by_quarantine(&*read, f)?
-                    || super::hidden_by_rederive(&*read, f)?
-                    || super::hidden_by_withdrawal(&*read, f, &mut withdrawals)?
                 {
                     continue;
                 }
