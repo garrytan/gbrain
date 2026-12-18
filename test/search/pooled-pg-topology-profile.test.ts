@@ -14,9 +14,13 @@
 import { describe, expect, test } from 'bun:test';
 import {
   DEFAULT_E2E_TOPOLOGY_PROFILE,
+  assertDistinctPgBouncerEndpoints,
+  buildIsolatedBenchE2eEnv,
+  buildIsolatedBenchWorkerEnv,
   evaluateDualDenominatorReduction,
   evaluateKeywordProjectionStatus,
   evaluateWorkaroundRetirementGates,
+  normalizePgEndpoint,
   parsePgDeadlockLog,
   resolveTopologyProfile,
   topologyProfileFromEnv,
@@ -371,5 +375,72 @@ describe('pooled-pg-topology-lib', () => {
       'pooled_routing_active',
       'kill_switch_reversible',
     ]);
+  });
+
+  test('assertDistinctPgBouncerEndpoints rejects missing URLs and implicit-vs-explicit default port collisions', () => {
+    expect(normalizePgEndpoint('postgres://u@127.0.0.1/db')).toBe('127.0.0.1:5432');
+    expect(normalizePgEndpoint('postgres://u@LOCALHOST:55433/db')).toBe('127.0.0.1:55433');
+    expect(normalizePgEndpoint('postgres://u@[::1]:5432/db')).toBe('127.0.0.1:5432');
+    expect(normalizePgEndpoint('postgres:///db?host=/var/run/pgbouncer')).toBe('/var/run/pgbouncer:5432');
+    expect(() => assertDistinctPgBouncerEndpoints(undefined, 'postgres://u@127.0.0.1:5432/db')).toThrow(/configured CI PgBouncer fixture/);
+    expect(() => assertDistinctPgBouncerEndpoints('postgres://u@127.0.0.1:55433/db', undefined)).toThrow(/configured CI PgBouncer fixture/);
+    expect(() => assertDistinctPgBouncerEndpoints('postgres://u@127.0.0.1/db', 'postgres://u@127.0.0.1:5432/db')).toThrow(/distinct pooled and direct endpoints/);
+    expect(() => assertDistinctPgBouncerEndpoints('postgres://u@localhost:5432/db', 'postgres://u@127.0.0.1:5432/db')).toThrow(/distinct pooled and direct endpoints/);
+    expect(() => assertDistinctPgBouncerEndpoints('postgres://u@[::1]:5432/db', 'postgres://u@127.0.0.1:5432/db')).toThrow(/distinct pooled and direct endpoints/);
+    expect(() => assertDistinctPgBouncerEndpoints('postgres:///db?host=/var/run/pgbouncer', 'postgres:///db?host=/var/run/postgresql')).not.toThrow();
+    expect(() => assertDistinctPgBouncerEndpoints('postgres://u@127.0.0.1:55433/db', 'postgres://u@127.0.0.1:5432/db')).not.toThrow();
+  });
+
+  test('buildIsolatedBenchE2eEnv and buildIsolatedBenchWorkerEnv scrub ambient home and database overrides', () => {
+    const ambient: NodeJS.ProcessEnv = {
+      PATH: '/usr/bin',
+      GBRAIN_HOME: '/operator/real-home',
+      DATABASE_URL: 'postgres://ambient/prod',
+      GBRAIN_DATABASE_URL: 'postgres://ambient/prod',
+      GBRAIN_DIRECT_DATABASE_URL: 'postgres://ambient/prod-direct',
+      GBRAIN_DISABLE_DIRECT_POOL: '1',
+      GBRAIN_PREPARE: '1',
+      PGMAX_PIPELINE: '4',
+      GBRAIN_AUDIT_DIR: '/operator/audit',
+      GBRAIN_SYNC_FAILURES_DIR: '/operator/failures',
+    };
+
+    const e2eEnv = buildIsolatedBenchE2eEnv(
+      ambient,
+      'postgres://gbrain_test@127.0.0.1:5432/gbrain_test',
+      'postgres://gbrain_test@127.0.0.1:55433/gbrain_test',
+    );
+    expect(e2eEnv.GBRAIN_HOME).toBeUndefined();
+    expect(e2eEnv.GBRAIN_DATABASE_URL).toBeUndefined();
+    expect(e2eEnv.GBRAIN_DIRECT_DATABASE_URL).toBeUndefined();
+    expect(e2eEnv.GBRAIN_DISABLE_DIRECT_POOL).toBeUndefined();
+    expect(e2eEnv.GBRAIN_PREPARE).toBeUndefined();
+    expect(e2eEnv.PGMAX_PIPELINE).toBeUndefined();
+    expect(e2eEnv.GBRAIN_AUDIT_DIR).toBeUndefined();
+    expect(e2eEnv.GBRAIN_SYNC_FAILURES_DIR).toBeUndefined();
+    expect(e2eEnv.DATABASE_URL).toBe('postgres://gbrain_test@127.0.0.1:5432/gbrain_test');
+    expect(e2eEnv.GBRAIN_PGBOUNCER_URL).toBe('postgres://gbrain_test@127.0.0.1:55433/gbrain_test');
+    expect(e2eEnv.GBRAIN_PGBOUNCER_DIRECT_URL).toBe('postgres://gbrain_test@127.0.0.1:5432/gbrain_test');
+    expect(e2eEnv.GBRAIN_CI_REQUIRE_PGBOUNCER).toBe('1');
+    expect(e2eEnv.GBRAIN_TEST_ALLOW_DATABASE_URL).toBe('1');
+
+    const workerEnv = buildIsolatedBenchWorkerEnv(
+      ambient,
+      '/tmp/isolated-bench',
+      'postgres://gbrain_test@127.0.0.1:55433/bench_db?prepare=false',
+      'postgres://gbrain_test@127.0.0.1:5432/bench_db',
+      3,
+    );
+    expect(workerEnv.GBRAIN_HOME).toBe('/tmp/isolated-bench');
+    expect(workerEnv.DATABASE_URL).toBeUndefined();
+    expect(workerEnv.GBRAIN_DATABASE_URL).toBeUndefined();
+    expect(workerEnv.GBRAIN_DISABLE_DIRECT_POOL).toBeUndefined();
+    expect(workerEnv.GBRAIN_PREPARE).toBeUndefined();
+    expect(workerEnv.PGMAX_PIPELINE).toBeUndefined();
+    expect(workerEnv.GBRAIN_AUDIT_DIR).toBeUndefined();
+    expect(workerEnv.GBRAIN_SYNC_FAILURES_DIR).toBeUndefined();
+    expect(workerEnv.GBRAIN_BENCH_WORKER_DB_URL).toBe('postgres://gbrain_test@127.0.0.1:55433/bench_db?prepare=false');
+    expect(workerEnv.GBRAIN_DIRECT_DATABASE_URL).toBe('postgres://gbrain_test@127.0.0.1:5432/bench_db');
+    expect(workerEnv.GBRAIN_DIRECT_POOL_SIZE).toBe('3');
   });
 });

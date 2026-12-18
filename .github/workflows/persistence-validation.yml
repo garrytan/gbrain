@@ -208,24 +208,28 @@ jobs:
           bun --no-env-file test --timeout=180000 test/persistence-sync-origin-native.test.ts
           bun --no-env-file test --timeout=180000 test/persistence-sync-options.serial.test.ts
           bun --no-env-file test --timeout=180000 test/persistence-sync-company.serial.test.ts
-      - name: Require canonical reconciliation through direct and pooled PostgreSQL
-        timeout-minutes: 5
+      - name: Require canonical reconciliation and pooled-PG topology through direct and pooled PostgreSQL
+        timeout-minutes: 8
         env:
           DATABASE_URL: postgres://gbrain_test:gbrain_test@127.0.0.1:5432/gbrain_test
           GBRAIN_TEST_ALLOW_DATABASE_URL: '1'
           GBRAIN_PGBOUNCER_URL: postgres://gbrain_test:gbrain_test@127.0.0.1:55433/gbrain_test
           GBRAIN_PGBOUNCER_DIRECT_URL: postgres://gbrain_test:gbrain_test@127.0.0.1:5432/gbrain_test
           GBRAIN_CI_REQUIRE_PGBOUNCER: '1'
-        run: >-
-          bun --no-env-file test --timeout=120000
-          test/persistence-reconcile.test.ts
-          test/persistence-reconcile-additive-5974.test.ts
-          test/e2e/reconcile-pgbouncer.test.ts
-          test/e2e/publication-deadline-pgbouncer.test.ts
-          test/e2e/transaction-cancel-held-lock.test.ts
-          test/e2e/pgbouncer-pipelined-read-pool.test.ts
-          test/e2e/pgbouncer-transaction-pipeline-6930.test.ts
-          test/e2e/extract-atoms-page-state.test.ts
+          GBRAIN_TEST_RECEIPT_DIR: ${{ runner.temp }}/pooled-pg-topology-receipts
+        run: |
+          bun --no-env-file test --timeout=120000 \
+            test/persistence-reconcile.test.ts \
+            test/persistence-reconcile-additive-5974.test.ts \
+            test/e2e/reconcile-pgbouncer.test.ts \
+            test/e2e/publication-deadline-pgbouncer.test.ts \
+            test/e2e/transaction-cancel-held-lock.test.ts \
+            test/e2e/pgbouncer-pipelined-read-pool.test.ts \
+            test/e2e/pgbouncer-transaction-pipeline-6930.test.ts \
+            test/e2e/extract-atoms-page-state.test.ts
+          bash scripts/run-with-receipt.sh pooled-pg-topology pgbouncer -- \
+            bun --no-env-file test --timeout=180000 test/e2e/pooled-pg-topology-regression.test.ts
+          bun scripts/require-executed-tests.ts "${GBRAIN_TEST_RECEIPT_DIR}" pooled-pg-topology
       - if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
