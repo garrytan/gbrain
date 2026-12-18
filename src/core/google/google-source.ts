@@ -30,7 +30,7 @@ import { connectorDryRunResult } from '../connectors/api-source.ts';
  * sources.config, which stores only the account pointer.
  */
 
-import { chmodSync, existsSync, readFileSync, renameSync, rmSync } from 'node:fs';
+import { rmSync } from 'node:fs';
 import { join, relative } from 'node:path';
 
 import type { BrainEngine } from '../engine.ts';
@@ -42,11 +42,10 @@ import { credentialId, openVault, type CredentialEntry, type CredentialVault } f
 import { createProgress, startHeartbeat } from '../progress.ts';
 import { getCliOptions, cliOptsToProgressOptions } from '../cli-options.ts';
 import { isWriteTargetContained } from '../path-confine.ts';
-import { atomicWriteFileSync, mkdirPrivate } from '../atomic-write.ts';
-import { importRendered, isUsageLimit, markPartial, myAddressSet, type ActivePack, type GoogleSyncDeps, type GoogleSyncSummary } from './sweep-shared.ts';
+import { emptyGoogleState as emptyState, googleStateFile, importRendered, isUsageLimit, loadPrivateSenders, markPartial, myAddressSet, readGoogleState, writeGoogleState, type ActivePack, type GoogleSyncDeps, type GoogleSyncSummary } from './sweep-shared.ts';
 import { ownerAddressSet } from './loops-owner-addresses.ts';
 import { sourceSpeakerOwnerStamp } from '../identity/speaker-owner.ts';
-export { myAddressSet } from './sweep-shared.ts';
+export { googleStateFile, loadPrivateSenders, myAddressSet, readGoogleState } from './sweep-shared.ts';
 import { sweepCalendar, sweepContacts } from './people-calendar-sweep.ts';
 import { applyLoopDetection, enqueueLoopsExtraction, resolveSweepExclusion } from './loops-enqueue.ts';
 import { NO_EXCLUSION } from './loops-exclusion.ts';
@@ -59,7 +58,7 @@ import {
   type GmailReader,
 } from './google-clients.ts';
 import { GbrainioGmailReader } from './gbrainio-gmail.ts';
-import { applyTierFrontmatter, classifyThreadTier, entryHash, isPrivateThread, parsePrivateSenders, type IngestTier, type PrivateSenders } from './ingest-tiers.ts';
+import { applyTierFrontmatter, classifyThreadTier, entryHash, isPrivateThread, type IngestTier, type PrivateSenders } from './ingest-tiers.ts';
 import { renderThreadPage, threadRelPath, withPrivateVisibility } from './google-render.ts';
 import { isPrivatePage } from '../search/private-visibility.ts';
 import { gmailRedactionOn, redactThreadBodies } from './gmail-redact.ts';
@@ -88,83 +87,6 @@ const G_KIND = 'google';
 
 export function isGoogleSourceConfig(config: Record<string, unknown>): boolean {
   return config.kind === G_KIND;
-}
-
-// ── State ────────────────────────────────────────────────────────────────────
-
-export function googleStateFile(dir: string): string {
-  return join(dir, '.google-source.json');
-}
-
-function emptyState(): GoogleSourceState {
-  return {
-    gmail_history_id: null,
-    gmail_backfill_floor_ms: null,
-    gmail_backfill_done: false,
-    gmail_newest_ms: null,
-    calendar_sync_token: null,
-    calendar_id: null,
-    calendar_horizon_ms: null,
-    contacts_sync_token: null,
-    last_full_at: null,
-  };
-}
-
-export function readGoogleState(dir: string): GoogleSourceState {
-  const file = googleStateFile(dir);
-  if (!existsSync(file)) return emptyState();
-  try {
-    const parsed = JSON.parse(readFileSync(file, 'utf-8')) as Partial<GoogleSourceState>;
-    return { ...emptyState(), ...parsed };
-  } catch (e) {
-    // A CORRUPT existing state file is not a fresh install: silently
-    // returning emptyState() would re-run the entire backfill with zero
-    // diagnostic. Quarantine for forensics and say so loudly.
-    const quarantine = `${file}.corrupt`;
-    let failure: { step: 'chmod' | 'rename'; path: string; error: unknown } | null = null;
-    try {
-      chmodSync(file, 0o600);
-    } catch (error) {
-      failure = { step: 'chmod', path: file, error };
-    }
-    try {
-      renameSync(file, quarantine);
-      if (failure) failure.path = quarantine;
-    } catch (error) {
-      failure ??= { step: 'rename', path: file, error };
-    }
-    process.stderr.write(
-      `[google] state file ${file} was corrupt (${e instanceof Error ? e.message : String(e)}); ` +
-        `quarantined to .corrupt — cursors reset, the next sync re-anchors and resumes.\n`,
-    );
-    if (failure) {
-      process.stderr.write(
-        `[google] could not secure the quarantined state file ${failure.path}: ${failure.step} failed ` +
-          `(${failure.error instanceof Error ? failure.error.message : String(failure.error)}). ` +
-          `It may be readable by other local users; run chmod 600 ${failure.path} or delete it.\n`,
-      );
-    }
-    return emptyState();
-  }
-}
-
-function writeGoogleState(dir: string, state: GoogleSourceState): void {
-  mkdirPrivate(dir);
-  // Atomic (tmp+fsync+rename): this file is written once per backfill batch;
-  // a torn write would silently reset every cursor (full re-backfill).
-  // 0600 is reasserted on every write, so a legacy 0644 file tightens.
-  atomicWriteFileSync(googleStateFile(dir), JSON.stringify(state, null, 2), { mode: 0o600 });
-}
-
-/** Reads a source's private-senders file; a missing or unreadable file throws private_senders_unreadable rather than run without it. */
-export function loadPrivateSenders(path: string): PrivateSenders {
-  let text: string;
-  try {
-    text = readFileSync(path, 'utf-8');
-  } catch (e) {
-    throw new CredentialError('private_senders_unreadable', ' (' + String((e as { code?: unknown } | null)?.code ?? 'read failed') + ')');
-  }
-  return parsePrivateSenders(text);
 }
 
 // ── Sync runner ──────────────────────────────────────────────────────────────
