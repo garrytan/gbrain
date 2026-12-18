@@ -416,12 +416,16 @@ describe('#12321 CLI flag registry, boolean arg edge cases, and sources harden -
     expect(validateCommandFlags('files', ['upload-raw', '/tmp', '--preview'])).toBeNull();
     expect(validateCommandFlags('sources', ['harden', 'demo', '--preview'])).toBeNull();
 
-    expect(hasExplicitDryRunOrPreviewFlag(['--dry-run', 'false'])).toBe(false);
-    expect(hasExplicitDryRunOrPreviewFlag(['--dry-run', '0'])).toBe(false);
+    expect(hasExplicitDryRunOrPreviewFlag(['--dry-run'])).toBe(true);
+    expect(hasExplicitDryRunOrPreviewFlag(['--dry-run', '0'])).toBe(true);
+    expect(hasExplicitDryRunOrPreviewFlag(['--dry-run', 'false'])).toBe(true);
+    expect(hasExplicitDryRunOrPreviewFlag(['__dry_run'])).toBe(false);
     expect(hasExplicitDryRunOrPreviewFlag(['--', '--dry-run'])).toBe(false);
     expect(hasExplicitDryRunOrPreviewFlag(['--preview'])).toBe(true);
-    expect(firstPositionalArg(['--dry-run', '0', 'my-src'])).toBe('my-src');
+    expect(firstPositionalArg(['--dry-run', 'my-src'])).toBe('my-src');
     expect(firstPositionalArg(['--preview', 'my-src'])).toBe('my-src');
+    expect(firstPositionalArg(['--request-id', '00000000-0000-4000-8000-000000000001', 'default'], new Set(['--request-id', '--expected-incarnation', '--brain']))).toBe('default');
+    expect(firstPositionalArg(['--brain', 'default', 'my-src'], new Set(['--request-id', '--expected-incarnation', '--brain']))).toBe('my-src');
 
     const managed = parseSourceLifecycleArgs(['remove', 'notes', '--preview']);
     expect(managed.params.dry_run).toBe(true);

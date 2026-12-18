@@ -363,8 +363,10 @@ describe('#12397 crontab write-failure safety', () => {
 
       writeFileSync(failStore, '', 'utf8');
       await withEnv({ HOME: homeDir, GBRAIN_HOME: homeDir, PATH: binDir + ':' + (process.env.PATH ?? '') }, async () => {
-        await hardenBrainRepo({ repoPath: work, sourceId, installCron: true, verify: false });
+        await hardenBrainRepo({ repoPath: work, sourceId, pat: 'synthetic-pat-fixture-value', installCron: true, verify: false });
       });
+      expect(isDurabilityHardened(work)).toBe(true);
+      expect(hasCredentialManaged(work)).toBe(true);
 
       writeFileSync(failStore, readCronTable(), 'utf8');
       const failingCrontab = join(failBin, 'crontab');
@@ -392,7 +394,9 @@ describe('#12397 crontab write-failure safety', () => {
         errSpy.mockRestore();
       }
       expect(errs.some((w) => w.includes('durability teardown failed'))).toBe(true);
-      expect(existsSync(join(homeDir, '.gbrain', 'brain-pull-' + sourceId + '.sh'))).toBe(true);
+      expect(existsSync(join(homeDir, '.gbrain', 'brain-pull-' + sourceId + '.sh'))).toBe(false);
+      expect(isDurabilityHardened(work)).toBe(false);
+      expect(hasCredentialManaged(work)).toBe(false);
       expect(readFileSync(failStore, 'utf8')).toContain(marker);
     },
   );

@@ -1130,7 +1130,13 @@ function removeDurabilityCron(sourceId: string, dryRun = false): boolean {
       if (!dryRun) {
         const kept = lines.filter(l => l && !hasCronMarker(l, marker));
         const next = kept.length > 0 ? kept.join('\n') + '\n' : '';
-        execFileSync('crontab', ['-'], { input: next, stdio: ['pipe', 'ignore', 'ignore'], env: runtimeEnv });
+        try {
+          execFileSync('crontab', ['-'], { input: next, stdio: ['pipe', 'ignore', 'ignore'], env: runtimeEnv });
+        } catch (err) {
+          const wrapper = cronWrapperPath(sourceId);
+          if (existsSync(wrapper)) rmSync(wrapper);
+          throw err;
+        }
       }
       removed = true;
     }
@@ -1373,28 +1379,48 @@ export async function unhardenBrainRepo(opts: UnhardenOpts): Promise<DurabilityS
   const { repoPath, sourceId } = opts;
   const dryRun = opts.dryRun === true;
   const steps: DurabilityStep[] = [];
-  const cronRemoved = removeDurabilityCron(sourceId, dryRun);
-  steps.push({
-    step: 'cron',
-    status: cronRemoved ? 'fixed' : 'skipped',
-    detail: cronRemoved ? (dryRun ? 'would remove cron (dry-run)' : 'cron removed') : 'no cron',
-  });
+  const failures: Error[] = [];
+  try {
+    const cronRemoved = removeDurabilityCron(sourceId, dryRun);
+    steps.push({
+      step: 'cron',
+      status: cronRemoved ? 'fixed' : 'skipped',
+      detail: cronRemoved ? (dryRun ? 'would remove cron (dry-run)' : 'cron removed') : 'no cron',
+    });
+  } catch (e) {
+    const err = e instanceof Error ? e : new Error(String(e));
+    failures.push(err);
+    steps.push({ step: 'cron', status: 'needs_attention', detail: `cron teardown failed: ${err.message.slice(0, 120)}` });
+  }
   const gitRepo = isGitRepo(repoPath);
-  const hookRemoved = gitRepo ? (dryRun ? isDurabilityHardened(repoPath) : uninstallLocalHook(repoPath)) : false;
-  steps.push({
-    step: 'hook',
-    status: hookRemoved ? 'fixed' : 'skipped',
-    detail: hookRemoved ? (dryRun ? 'would remove hook (dry-run)' : 'hook removed') : 'no gbrain hook',
-  });
-  const credRemoved = gitRepo
-    ? (dryRun ? gitConfigGet(repoPath, CRED_MANAGED_KEY, true) === 'true' : removeCredentialWiring(repoPath))
-    : false;
-  steps.push({
-    step: 'credential',
-    status: credRemoved ? 'fixed' : 'skipped',
-    detail: credRemoved ? (dryRun ? 'would remove credential wiring (dry-run)' : 'credential wiring removed') : 'no gbrain credential wiring',
-  });
+  try {
+    const hookRemoved = gitRepo ? (dryRun ? isDurabilityHardened(repoPath) : uninstallLocalHook(repoPath)) : false;
+    steps.push({
+      step: 'hook',
+      status: hookRemoved ? 'fixed' : 'skipped',
+      detail: hookRemoved ? (dryRun ? 'would remove hook (dry-run)' : 'hook removed') : 'no gbrain hook',
+    });
+  } catch (e) {
+    const err = e instanceof Error ? e : new Error(String(e));
+    failures.push(err);
+    steps.push({ step: 'hook', status: 'needs_attention', detail: `hook teardown failed: ${err.message.slice(0, 120)}` });
+  }
+  try {
+    const credRemoved = gitRepo
+      ? (dryRun ? gitConfigGet(repoPath, CRED_MANAGED_KEY, true) === 'true' : removeCredentialWiring(repoPath))
+      : false;
+    steps.push({
+      step: 'credential',
+      status: credRemoved ? 'fixed' : 'skipped',
+      detail: credRemoved ? (dryRun ? 'would remove credential wiring (dry-run)' : 'credential wiring removed') : 'no gbrain credential wiring',
+    });
+  } catch (e) {
+    const err = e instanceof Error ? e : new Error(String(e));
+    failures.push(err);
+    steps.push({ step: 'credential', status: 'needs_attention', detail: `credential teardown failed: ${err.message.slice(0, 120)}` });
+  }
   opts.logger?.(steps.map(s => `[${s.step}] ${s.status}: ${s.detail}`).join('\n'));
+  if (failures.length > 0) throw new Error(failures.map(f => f.message).join('; '));
   return steps;
 }
 

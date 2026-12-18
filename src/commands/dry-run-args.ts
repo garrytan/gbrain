@@ -2,8 +2,9 @@
  * Shared CLI dry-run / preview flag and positional-arg parsing for `sources` and `files`.
  *
  * Kept separate from `src/core/cli-read-only.ts` so the flag-registry walker does not
- * transitively pull unrelated command flags into `files` or `sources`, and reads exact
- * tokens (the CLI `flag-equals` gate handles `=` forms before dispatch).
+ * transitively pull unrelated command flags into `files` or `sources`, and treats
+ * `--dry-run` / `--preview` strictly as bare boolean switches (matching `flag-equals.ts`
+ * and `sources-lifecycle-args.ts`).
  */
 
 function argsBeforeSeparator(args: readonly string[]): readonly string[] {
@@ -13,23 +14,17 @@ function argsBeforeSeparator(args: readonly string[]): readonly string[] {
 
 function isDryRunOrPreviewToken(arg: string, normalizedPrimary: string): boolean {
   const low = arg.toLowerCase();
-  return low === normalizedPrimary || low === '--dry-run' || low === '--preview' || low.replace(/_/g, '-') === '--dry-run';
+  return low === normalizedPrimary || low === '--dry-run' || low === '--preview';
 }
 
 /** True when CLI args explicitly request dry-run or preview mode. */
 export function hasExplicitDryRunOrPreviewFlag(args: readonly string[], primaryFlag = '--dry-run'): boolean {
   const scoped = argsBeforeSeparator(args);
   const normalizedPrimary = primaryFlag.toLowerCase();
-  for (let i = 0; i < scoped.length; i++) {
-    const arg = scoped[i]!;
-    if (!isDryRunOrPreviewToken(arg, normalizedPrimary)) continue;
-    const next = scoped[i + 1]?.toLowerCase();
-    if (next !== 'false' && next !== '0') return true;
-  }
-  return false;
+  return scoped.some((arg) => isDryRunOrPreviewToken(arg, normalizedPrimary));
 }
 
-/** Return the first positional CLI argument, skipping flags and their values. */
+/** Return the first positional CLI argument, skipping flags and their declared values. */
 export function firstPositionalArg(
   args: readonly string[],
   valuedFlags: ReadonlySet<string> = new Set(),
@@ -38,16 +33,7 @@ export function firstPositionalArg(
     const arg = args[i]!;
     if (arg === '--') return args[i + 1];
     if (!arg.startsWith('-')) return arg;
-    if (valuedFlags.has(arg)) {
-      i++;
-      continue;
-    }
-    if (isDryRunOrPreviewToken(arg, '--dry-run')) {
-      const next = args[i + 1]?.toLowerCase();
-      if (next === 'true' || next === 'false' || next === '0' || next === '1') {
-        i++;
-      }
-    }
+    if (valuedFlags.has(arg)) i++;
   }
   return undefined;
 }

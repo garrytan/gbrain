@@ -103,7 +103,8 @@ export async function runDeferredPersistenceCommand(
   // A3: refusing to remove or archive the default source is invalid input (exit 2), as on
   // the unmanaged lane; the write lane's verdict would be 1.
   const { firstPositionalArg } = await import('./dry-run-args.ts');
-  if (command === 'sources' && ['remove', 'archive', 'purge'].includes(args[0] ?? '') && firstPositionalArg(args.slice(1)) === 'default') {
+  const lifecycleValued = new Set(['--request-id', '--expected-incarnation', '--brain']);
+  if (command === 'sources' && ['remove', 'archive', 'purge'].includes(args[0] ?? '') && firstPositionalArg(args.slice(1), lifecycleValued) === 'default') {
     const { exitCliError, usageError } = await import('../cli/cli-error.ts');
     exitCliError(usageError('The default source cannot be removed or archived.',
       'The default source holds the brain\'s primary pages and always stays registered; remove or archive a named source instead.',
