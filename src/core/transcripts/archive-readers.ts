@@ -11,7 +11,7 @@
 import { existsSync, lstatSync } from 'node:fs';
 import { classifyItemFailure } from '../item-failure.ts';
 import { detectAdapter, harnessRoots, type HarnessRoot } from './detect.ts';
-import { discoverTranscriptFiles } from './discover.ts';
+import { codexArchivedSibling, discoverTranscriptFiles } from './discover.ts';
 import { openclawGatewayReader } from './openclaw-gateway.ts';
 import { archiveMessageId, type ArchiveConversation, type ArchiveReader } from './archive.ts';
 import { addScanOnlyTurn, scanOnlyTurns, setScanOnlyTurns, type ScanOnlyTurns } from './render.ts';
@@ -22,7 +22,8 @@ import type { ParsedSession, ParseSessionsOpts, TranscriptFormat, TranscriptMess
 const NO_SESSIONS = (harness: string) => 'no readable sessions for ' + harness + '; use gbrain connectors or an export with gbrain transcripts ingest';
 
 export function fileReader(root: HarnessRoot): ArchiveReader {
-  const present = existsSync(root.root);
+  const archived = root.format === 'codex' ? codexArchivedSibling(root.root) : null;
+  const present = existsSync(root.root) || (archived !== null && existsSync(archived));
   return {
     harness: root.format,
     name: root.format + '-files',

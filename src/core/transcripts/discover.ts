@@ -17,7 +17,7 @@
  */
 
 import { lstatSync, readdirSync } from 'node:fs';
-import { join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import type { BrainEngine } from '../engine.ts';
 import type { TranscriptFormat } from './types.ts';
 import { harnessRoots, type HarnessRoot } from './detect.ts';
@@ -76,6 +76,15 @@ function walk(dir: string, out: string[], depth = 0): void {
   }
 }
 
+/**
+ * Codex moves an archived thread's rollouts (`codex archive`, `/archive`, the desktop app's Archive) out of
+ * `<codex home>/sessions/YYYY/MM/DD/` into the flat `<codex home>/archived_sessions/` (codex-rs ARCHIVED_SESSIONS_SUBDIR),
+ * and back on unarchive. The rollout is the same session either way, so the Codex store is read from both folders.
+ */
+export function codexArchivedSibling(root: string): string | null {
+  return basename(root) === 'sessions' ? join(dirname(root), 'archived_sessions') : null;
+}
+
 export function discoverTranscriptFiles(roots?: HarnessRoot[], opts: DiscoverOpts = {}): DiscoveredFile[] {
   const out: DiscoveredFile[] = [];
   for (const { format, root, extension, extensions } of harnessRoots(roots)) {
@@ -100,6 +109,8 @@ export function discoverTranscriptFiles(roots?: HarnessRoot[], opts: DiscoverOpt
     const exts = extensions && extensions.length > 0 ? extensions : [extension];
     const files: string[] = [];
     walk(root, files);
+    const archived = format === 'codex' ? codexArchivedSibling(root) : null;
+    if (archived) walk(archived, files);
     for (const p of files) {
       if (!exts.some((ext) => p.endsWith(ext)) && !(opts.includeArchived && format === 'openclaw' && isOpenclawArchivedFile(p))) continue;
       if (isOpenclawCheckpointFile(p) || (format === 'openclaw' && isOpenclawSkippedArtifact(p))) continue;
