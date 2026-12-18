@@ -72,6 +72,7 @@ import { setCliExitVerdict } from '../core/cli-force-exit.ts';
 
 import { ALL_GOOGLE_SERVICES, type GoogleApiProblem, type GoogleService } from '../core/google/types.ts';
 import { sourceCalendarReadability, type CalendarProbe, type CalendarReadability } from './google-calendar-status.ts';
+import { findLinkedGoogleSources, removeSourceCommand, retainedDataLines } from '../core/google/linked-sources.ts';
 
 export const GOOGLE_SERVICES = ALL_GOOGLE_SERVICES;
 export type { GoogleService };
@@ -1077,8 +1078,13 @@ export async function runGoogleDisconnect(args: string[]): Promise<void> {
   }
   const ok = disconnected || purgedClient;
   const status = disconnected ? 'disconnected' : purgedClient ? 'client_purged' : 'not_found';
+  // Tokens are gone, but the account's synced pages are not: name the sources
+  // that still hold them and the command that removes each one.
+  const linked = disconnected ? await findLinkedGoogleSources(email) : { checked: false, ids: [] };
+  const retainedLines = retainedDataLines(email, linked.ids);
   const userMessage = disconnected
     ? `Disconnected ${email}. To also revoke gbrain's access on Google's side: https://myaccount.google.com/permissions`
+      + (retainedLines.length ? `\n${retainedLines.join('\n')}` : '')
     : purgedClient
       ? `No active connection for ${email}; removed its saved OAuth client.`
       : `No connection found for ${email}.`;
@@ -1087,7 +1093,11 @@ export async function runGoogleDisconnect(args: string[]): Promise<void> {
     {
       ok,
       status,
-      next_action: { user_message: userMessage },
+      ...(linked.checked ? { linked_sources: linked.ids, synced_data_retained: linked.ids.length > 0 } : {}),
+      next_action: {
+        user_message: userMessage,
+        ...(linked.ids.length ? { commands: linked.ids.map(removeSourceCommand) } : {}),
+      },
     },
     [
       disconnected
@@ -1095,6 +1105,7 @@ export async function runGoogleDisconnect(args: string[]): Promise<void> {
         : purgedClient
           ? `No active connection for ${email}; removed its saved OAuth client.`
           : `No connection found for ${email}.`,
+      ...retainedLines,
     ],
   );
   if (!ok) setCliExitVerdict(1);
@@ -1137,7 +1148,8 @@ Subcommands:
   calendars    list every calendar the account can read (ids for --calendar-id)
                [--account <email>] [--json]
   disconnect   remove an account's tokens  <email> [--purge-client]
-               (--purge-client also removes that account's own Personal-mode client)
+               (--purge-client also removes that account's own Personal-mode client;
+               synced pages stay, and disconnect names the sources that hold them)
   mint serve   run the local Google token socket in the foreground (for a supervisor)
   mint status  the socket path, allowed peers and whether the write broker is on  [--json]
   approvals    list prompts held for the owner; answer one at a terminal:

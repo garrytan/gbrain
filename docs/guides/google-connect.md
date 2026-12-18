@@ -797,7 +797,17 @@ upstream failure rather than triggering a re-list.
   older page versions keep theirs. Unlabelled numbers and ordinary links are
   left alone, so a code with no label next to it is not caught.
 - Disconnect: `gbrain google disconnect <email>` removes local tokens; revoke
-  Google-side at <https://myaccount.google.com/permissions>.
+  Google-side at <https://myaccount.google.com/permissions>. It does not delete
+  what the account already synced: the mail, calendar and contact pages, their
+  embeddings and the facts drawn from them stay in the brain. Disconnect names
+  each source that still holds them (`linked_sources` and
+  `next_action.commands` in `--json`) and the command that removes one,
+  `gbrain sources remove <id> --confirm-destructive`. Google's Workspace AI
+  Tools Addendum (<https://workspace.google.com/terms/ai-tools/>) asks tools
+  not to keep Workspace data once access is disconnected, so run it when you
+  disconnect for good.
+
+  **Say to your agent:** *"Disconnect alice-example@example.com from my brain and delete what it synced."*
 - Upgrade/transfer: `gbrain creds export` produces a passphrase-encrypted
   bundle (a loud per-credential warning when a Testing-mode consent screen
   would travel with it — those tokens die within 7 days on the target).
