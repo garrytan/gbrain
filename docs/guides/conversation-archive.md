@@ -114,7 +114,7 @@ Every command takes `--json` and `--source <id>` (the archive source, `conversat
 - `conversations/days/<YYYY-MM-DD>`: an index of every conversation archived for that day.
 
 Frontmatter carries `transcript_archive` (harness, day, timezone, message count, first and last timestamp, whether
-the day is complete) beside the usual `transcript_import` block. Archived transcript pages do not populate `wanted_links`, and Codex `guardian_review` approval rollouts are skipped by default across `archive run`, `archive backfill`, and setup history import unless you pass `--include-guardian` or set `transcripts.codex.include_guardian true`.
+the day is complete) beside the usual `transcript_import` block. Archived transcript pages do not populate `wanted_links`, and Codex `guardian_review` approval rollouts are skipped by default across `archive run`, `archive backfill`, and setup history import unless you pass `--include-guardian` on `archive run` / `archive backfill` or set `transcripts.codex.include_guardian true`.
 
 Running the archive again on the same input changes nothing. A day still in progress is rewritten in place as it
 grows, and closes once its last message is older than `transcripts.archive.quiet_minutes` (default 180; set to `0` or pass `--quiet-minutes 0` to release open-day holds immediately, or pass `--embed` on `run` to release open-day holds and embed touched pages right away while keeping backfill approval unchanged).
