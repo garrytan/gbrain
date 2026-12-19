@@ -357,6 +357,7 @@ export async function privacyLabelIgnoredCheck(
     // honorAliases. Budget exhaustion here preserves any main-scan warning instead of turning it into check_errored.
     let restrictedScanned = 0;
     let restrictedCapped = false;
+    let restrictedGroups = 0;
     const restrictedBuckets: ParsedLabel[][] = [];
     const restrictedWarned: ParsedLabel[] = [];
     const restrictedArms: Array<{ ids: string[] | undefined; armHonorAliases: boolean }> = [];
@@ -388,6 +389,7 @@ export async function privacyLabelIgnoredCheck(
         const armCapped = (rRows[0]?.scanned ?? 0) > scanCap;
         restrictedScanned += armScanned;
         restrictedCapped = restrictedCapped || armCapped;
+        restrictedGroups = Math.max(restrictedGroups, rRows[0]?.groups ?? 0);
         const armLabels = rRows.map(r => toLabel(r, true));
         restrictedBuckets.push(armLabels);
         const armWarned = armLabels.filter(l => l.plainly_private);
@@ -424,7 +426,8 @@ export async function privacyLabelIgnoredCheck(
     const allWarned = mergeLabels([warned, restrictedWarned]).filter(l => l.plainly_private);
     const totalScanned = scanned + restrictedScanned;
     const anyCapped = capped || restrictedCapped;
-    const totalGroups = Math.max(rows[0]?.groups ?? 0, allLabels.length);
+    // #11979: each query returns at most classifyRows values; its window count (groups) is how many it found.
+    const totalGroups = Math.max(rows[0]?.groups ?? 0, restrictedGroups, allLabels.length);
 
     const details = {
       pages: totalScanned,
