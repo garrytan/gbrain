@@ -1210,7 +1210,6 @@ for (const backend of testBackends()) {
             attribution: 'gbrain correct',
             receipt: 'rcpt-team-1',
           },
-          visibility: 'world',
         }, { sourceId: standingSrc }),
       );
       const teamSnap = await engine.readPageSnapshot(teamSlug, { sourceId: standingSrc });
@@ -1248,7 +1247,6 @@ for (const backend of testBackends()) {
             receipt: 'rcpt-me-1',
             visibility: 'private',
           },
-          visibility: 'private',
         }, { sourceId: standingSrc }),
       );
       const meSnap = await engine.readPageSnapshot(meSlug, { sourceId: standingSrc });
