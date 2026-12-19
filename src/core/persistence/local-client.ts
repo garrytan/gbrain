@@ -80,7 +80,7 @@ export function readPersistenceCliRegistration(brainId: string): PersistenceIpcR
 
 /**
  * `room`: the owner's marks for the room the request named (GBRA-498); absent when the owner predates room marks.
- * `meta`: a read's degraded stamp and rendered notices (G8); absent when the owner predates them.
+ * `meta`: the call's degraded stamp and rendered notices (G8), for reads and writes; absent when the owner predates them.
  */
 export type LocalDelegationResult = { handled: false }
   | { handled: true; result: unknown; room?: { meta: unknown; notices: unknown[] }; meta?: Record<string, unknown> };
@@ -258,9 +258,12 @@ export async function maybeDelegateLocalOperation(
   const request = { version: 1 as const, kind: 'operation' as const, brain_id: capability.brain_id,
     operation, params: wireParams, registration, routing: { source, cwd }, ...(roomSent ? { room: options.room } : {}),
     ...(marker && capability.agent_marker ? { agent_marker: marker } : {}) };
+  // G8: the answer comes back with the call's degraded stamp and notices, so a delegated read or write prints what the
+  // same command prints with no owner (a write's notices: a quarantined page, a page-less remember entity, ...).
+  const metaSent = !roomSent && capability.meta === true;
+  const sent = metaSent ? { ...request, with_meta: true as const } : request;
   if (!isPersistenceIpcMutation(operation)) {
-    const metaSent = !roomSent && capability.meta === true;
-    return delegatedResult(await requestPersistenceOperation(socketPath, metaSent ? { ...request, with_meta: true as const } : request, options.timeoutMs), roomSent, metaSent);
+    return delegatedResult(await requestPersistenceOperation(socketPath, sent, options.timeoutMs), roomSent, metaSent);
   }
   // #5232: the owner waits the caller's wait within one transport deadline; an
   // owner without `write_wait` waits its own bound and the replay keeps the rest.
@@ -269,7 +272,7 @@ export async function maybeDelegateLocalOperation(
   const result = await replayWhilePending(() => {
     const budget = writeExchangeBudget(Math.max(0, deadline - Date.now()), options.timeoutMs);
     return requestPersistenceOperation(socketPath,
-      capability.write_wait ? { ...request, write_wait_ms: budget.waitMs } : request, budget.timeoutMs);
+      capability.write_wait ? { ...sent, write_wait_ms: budget.waitMs } : sent, budget.timeoutMs);
   }, waitMs);
-  return delegatedResult(result, roomSent);
+  return delegatedResult(result, roomSent, metaSent);
 }
