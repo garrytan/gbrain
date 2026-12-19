@@ -51,7 +51,12 @@ const run_onboard: Operation = {
   mutating: true,
   scope: 'admin',
   handler: async (ctx, p) => {
-    const mode = (typeof p.mode === 'string' ? p.mode : 'check') as 'check' | 'auto' | 'auto-with-prompt';
+    const MODES = ['check', 'auto', 'auto-with-prompt'] as const;
+    const rawMode = typeof p.mode === 'string' ? p.mode : 'check';
+    const mode = MODES.find((m) => m === rawMode);
+    if (mode === undefined) {
+      throw invalidParam(ctx, 'run_onboard', 'mode', `run_onboard: mode must be one of: ${MODES.join(', ')}`, { choices: MODES });
+    }
     const targetScore = typeof p.target_score === 'number' ? p.target_score : 90;
     const maxUsd = typeof p.max_usd === 'number' ? p.max_usd : undefined;
 
