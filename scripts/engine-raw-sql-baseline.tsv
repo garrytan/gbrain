@@ -641,7 +641,7 @@ src/core/minions/handlers/subagent-persistence.ts	execute_raw	10
 src/core/minions/handlers/subagent.ts	execute_raw	6
 src/core/minions/handlers/sync-job-drain.ts	execute_raw	1
 src/core/minions/handlers/sync.ts	execute_raw	3
-src/core/minions/idempotency-coalesce.ts	execute_raw	1
+src/core/minions/idempotency-coalesce.ts	execute_raw	2	+1 releaseCompletedIdempotencyKey: one UPDATE that frees a completed minion_jobs row's idempotency key before a --background command or an enrich fan-out queues the same work again (the dead/cancelled release inside admitJob is engine-sql/jobs.ts's); stays raw until minions moves behind engine methods
 src/core/minions/job-context.ts	execute_raw	2
 src/core/minions/job-insight.ts	execute_raw	8
 src/core/minions/job-list-page.ts	execute_raw	1

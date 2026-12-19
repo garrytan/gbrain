@@ -1,0 +1,4 @@
+**Running `gbrain embed --background`, `gbrain enrich --background` or `gbrain extract-conversation-facts --background` again, after the first job finished, queues the work again.**
+
+### Fixed
+- On a Postgres brain these commands queue their job under a key made from their arguments, so an identical command while the job waits returns that job instead of queueing a second. A completed job kept the key for good, because the queue frees a key only from a dead or cancelled job, so every later identical command, by hand or from cron, printed the old `job_id` and queued nothing (the stale pages were never embedded, the new thin pages never enriched). The key of a completed job is now freed when the command runs again, as `doctor --remediate` already does for its steps (#3626). A waiting or running job still takes the duplicate; a failed one still holds its key, replayed by `doctor --remediate`.
