@@ -1347,8 +1347,8 @@ export const CODES = {
     docs: 'docs/guides/write-refusals.md#sync_drain_lease_held',
     suggestion: 'Rerun next.command after next.retry_after_ms (safe_to_loop), or let the holder finish; Ctrl-C while following leaves the holder running.' },
   sync_in_progress: { class: 'retryable', summary: "A sync is running on this source, or a write in flight or the sync's frozen manifest still names the file a repair would write.",
-    why: "A repair that changed a file the running sync admits later would make that entry refuse on its raw hash, and a file a write in flight names would be written twice; so the one candidate waits while the rest of the source is repaired. `candidate_in_flight`: the file is named; `busy_set_unreadable`: the busy set could not be read, so every candidate waited.",
-    reasons: ['candidate_in_flight', 'busy_set_unreadable'],
+    why: "A repair that changed a file the running sync admits later would make that entry refuse on its raw hash, and a file a write in flight names would be written twice; so the one candidate waits while the rest of the source is repaired. `candidate_in_flight`: the file is named; `busy_set_unreadable`: the busy set could not be read, so every candidate waited. `sync_lock_held`: another sync or connector run holds the source's sync lock; retry after retry_after_ms.",
+    reasons: ['candidate_in_flight', 'busy_set_unreadable', 'sync_lock_held'],
     suggestion: 'Nothing to do for the repair: the next run reads the file again. To finish the sync now: gbrain sync --source <id> --no-pull.' },
   // wave 18b #4960: doctor sync_freshness separates sync outcome from freshness for a source with no successful sync.
   content_receipt_stale: { class: 'unavailable', summary: "A gbrain-owned content source's shared-skills content receipt names another root than the source and its owner binding, so doctor sync_freshness cannot exempt it and sync does not apply.",

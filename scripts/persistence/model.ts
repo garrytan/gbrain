@@ -46,10 +46,7 @@ const EXTERNAL_RESULT_CODES = new Set(['blocked_by_failures', 'dry_run']);
  * Findings outside the safety classes, filed in TODOS.md with a skipped test,
  * stay visible in the manifest (`deferred`) without failing the gate.
  */
-export const KNOWN_DEFERRALS: { class: ViolationClass; match: RegExp; todo: string }[] = [
-  { class: 'untyped_error', match: /\(internal_error\)[\s\S]*(LockUnavailableError|SyncLockBusyError)/,
-    todo: 'TODOS.md "A held sync lock reaches agents as internal_error"' },
-];
+export const KNOWN_DEFERRALS: { class: ViolationClass; match: RegExp; todo: string }[] = [];
 
 export type ViolationClass = 'lost_write' | 'duplicate_apply' | 'untrue_receipt' | 'wedge' | 'withdrawal_permanence'
   | 'source_isolation' | 'authorization' | 'caller_bound_replay' | 'projection_drift' | 'missing_attribution' | 'orphan_rows' | 'effects_not_terminal'

@@ -196,7 +196,7 @@ async function routeSync(engine: BrainEngine, opts: SyncOpts): Promise<SyncResul
         if (result?.status === 'partial') return finish(result);
         if (!entered) return finish(await interruptedBeforeWork());
       }
-      if (err instanceof LockUnavailableError) throw new SyncLockBusyError(await formatLockBusyMessage(engine, err.lockId), err.lockId);
+      if (err instanceof LockUnavailableError) throw new SyncLockBusyError(await formatLockBusyMessage(engine, err.lockId), err.lockId, err.holder);
       throw err;
     }
   }
@@ -217,7 +217,7 @@ async function routeSync(engine: BrainEngine, opts: SyncOpts): Promise<SyncResul
     })), true);
   } catch (err) {
     if (err instanceof LockUnavailableError && err.lockId === lockKey) {
-      throw new SyncLockBusyError(await formatLockBusyMessage(engine, lockKey), lockKey);
+      throw new SyncLockBusyError(await formatLockBusyMessage(engine, lockKey), lockKey, err.holder);
     }
     throw err;
   }
@@ -240,7 +240,7 @@ async function performManagedPlainDirectorySync(engine: BrainEngine, opts: SyncO
     }, signal => performPlainDirectorySync(engine, signal ? { ...opts, signal: opts.signal ? AbortSignal.any([opts.signal, signal]) : signal } : opts, root, true, opts.noExtract ? undefined : deferredSlugs));
   } catch (err) {
     const lockKey = syncLockId(sourceId);
-    if (err instanceof LockUnavailableError && err.lockId === lockKey) throw new SyncLockBusyError(await formatLockBusyMessage(engine, lockKey), lockKey);
+    if (err instanceof LockUnavailableError && err.lockId === lockKey) throw new SyncLockBusyError(await formatLockBusyMessage(engine, lockKey), lockKey, err.holder);
     throw err;
   }
   const remainingMs = opts.deadlineAtMs === undefined ? undefined : opts.deadlineAtMs - Date.now();
@@ -346,7 +346,7 @@ async function performManagedBranch(engine: BrainEngine, outer: SyncOpts): Promi
     const healed = skips.has('slug_heal') ? tailed : await healAfterManagedSync(engine, outer, tailed);
     return skips.has('origin_heal') ? healed : await healOriginTwinsAfterManagedSync(engine, outer, healed);
   } catch (err) {
-    if (err instanceof LockUnavailableError && err.lockId === lockKey) throw new SyncLockBusyError(await formatLockBusyMessage(engine, lockKey), lockKey);
+    if (err instanceof LockUnavailableError && err.lockId === lockKey) throw new SyncLockBusyError(await formatLockBusyMessage(engine, lockKey), lockKey, err.holder);
     throw err;
   }
 }
