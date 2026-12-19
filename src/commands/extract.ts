@@ -44,7 +44,7 @@ import { setCliExitVerdict } from '../core/cli-force-exit.ts';
 import { ATTENDANCE_REPAIR_HELP, isAttendanceRepairRequest } from './extract-attendance-repair.ts';
 import { join, relative, dirname } from 'path';
 import type { BrainEngine, LinkBatchInput, TimelineBatchInput } from '../core/engine.ts';
-import { isMissingSchemaObject } from '../core/utils.ts';
+import { isMissingSchemaObject, normalizeSlug } from '../core/utils.ts';
 import type { PageType } from '../core/types.ts';
 import { parseMarkdown } from '../core/markdown.ts';
 import { resolveCandidateSources, resolveLinkFallbackDefault, loadLinkPageMetadata, capturedLinkEndpoints, fileLinkOwnership, replaceFileLinks, replacePageFileLinks, isLinkPageMetadataAttendanceOrigin, isSelfSupersedesLinkRow, exactSupersedesCandidates, RESOLVER_EXACT_SUPERSEDES, type LinkPageMetadata } from '../core/link-reconciliation.ts';
@@ -368,9 +368,8 @@ export function resolveSlug(fileDir: string, relTarget: string, allSlugs: Set<st
   // but allSlugs holds sync-slugified slugs (`llm-wiki/entities/ai-3.0`). Try the
   // raw candidate first (back-compat), then the sync-consistent slugified form.
   const hit = (candidate: string): string | null => {
-    if (allSlugs.has(candidate)) return candidate;
-    const slugified = slugifyPath(candidate);
-    if (slugified !== candidate && allSlugs.has(slugified)) return slugified;
+    // As written, as stored (lowercase NFC, accents kept: `[[notes/Crème]]` is `notes/crème`), then as sync mints it.
+    for (const form of [candidate, normalizeSlug(candidate), slugifyPath(candidate)]) if (allSlugs.has(form)) return form;
     return null;
   };
 

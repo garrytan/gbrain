@@ -946,16 +946,22 @@ export async function extractBodyLinks(slug: string, content: string, pageType: 
       // when no such page exists, exactly as they do for 2b candidates.
       // Pre-fix these refs were silently dropped (flag off) or demoted to
       // untyped wikilink_basename edges (flag on).
-      if (slashIdx !== -1 && ref.slug !== slug) {
+      // The literal is also tried as stored: validateSlug keeps every slug lowercase and NFC, so `[[notes/Crème]]` or a
+      // decomposed `[[notes/crème]]` names `notes/crème`, which slugifyPath (`notes/creme`) does not. That form comes first, so
+      // a reference nothing resolves is wanted under the slug its page will be written as.
+      const literals = slashIdx === -1 ? [] : [...new Set([normalizeSlug(ref.slug), ref.slug])].filter(target => target !== slug);
+      if (literals.length > 0) {
         const litIdx = ref.index ?? content.indexOf(ref.slug);
         const litContext = litIdx >= 0 ? excerpt(content, litIdx, 240) : ref.name;
-        candidates.push({
-          targetSlug: ref.slug,
-          ...typeFor(litContext, ref.slug, litIdx),
-          context: litContext,
-          linkSource: 'markdown',
-          authoredRef: { key: `ref:${litIdx + shift}`, kind: 'slug', target: ref.slug },
-        }, litIdx);
+        for (const target of literals) {
+          candidates.push({
+            targetSlug: target,
+            ...typeFor(litContext, target, litIdx),
+            context: litContext,
+            linkSource: 'markdown',
+            authoredRef: { key: `ref:${litIdx + shift}`, kind: 'slug', target },
+          }, litIdx);
+        }
       }
       // #4062: a bare `[[name]]` (no slash) gets a direct verb-typed
       // candidate for its root-exact slugified form, emitted regardless of
@@ -992,7 +998,7 @@ export async function extractBodyLinks(slug: string, content: string, pageType: 
       // The EXACT raw literal is excluded — the direct typed candidate
       // above already covers it (#2576), so keeping it would double-emit.
       const matches = lookup ? (await basenameMatches()).filter(m => m !== slug &&
-        (lookup.filter ? m !== ref.slug && lookup.filter(m) : !bareDirect.has(m))) : [];
+        (lookup.filter ? !literals.includes(m) && m !== ref.slug && lookup.filter(m) : !bareDirect.has(m))) : [];
       const idx = ref.index ?? content.indexOf(ref.slug);
       const context = idx >= 0 ? excerpt(content, idx, 240) : ref.name;
       const targets = [...new Set([...bareDirect, ...matches])];
