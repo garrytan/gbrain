@@ -153,7 +153,8 @@ function countingEngine() {
 }
 
 describe('getResidentSkillDetail — slug shape gate (pre-FS, pre-engine)', () => {
-  // The gate is /^[a-z0-9][a-z0-9-]{0,63}$/ at brain-resident-locate.ts — it
+  // The gate (at most 64 chars, no `..`, no leading `/`, backslash or control
+  // character) is at brain-resident-locate.ts — it
   // fires before sourceScopeOpts, loadAllSources, and every fs call, so a
   // traversal-shaped slug never even enumerates sources.
   for (const bad of ['../x', 'a/../b', '']) {

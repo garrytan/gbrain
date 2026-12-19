@@ -194,9 +194,13 @@ export async function getResidentSkillDetail(
   sourceId: string,
   name: string,
 ): Promise<ResidentSkillDetail> {
-  if (!/^[a-z0-9][a-z0-9-]{0,63}$/.test(name)) {
+  // A listed name is a manifest `skills` entry without its `skills/` prefix
+  // (any case, `_`, a nested folder, a trailing `/`); the manifest refuses `..`
+  // there. The exact manifest lookup below decides. This gate refuses a
+  // traversal or an over-long name before any engine or filesystem access.
+  if (!name || name.length > 64 || name.startsWith('/') || name.includes('..') || /[\\\u0000-\u001f\u007f]/.test(name)) {
     throw opError('invalid_params', `Invalid skill name: ${JSON.stringify(name)}`,
-      'Pass the skill name exactly as list_brain_skillpack returns it: lowercase letters, digits, and hyphens, at most 64 characters.',
+      'Pass the skill name exactly as list_brain_skillpack returns it.',
       { fix: listPacksFix('Lists every brain-resident pack with its source id and skill names.') });
   }
   // Respect source scoping: a scoped caller can only reach its own sources.
