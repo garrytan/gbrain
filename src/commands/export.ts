@@ -1,4 +1,5 @@
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync, unlinkSync } from 'node:fs';
+import { join, relative, resolve, sep } from 'node:path';
 import type { BrainEngine } from '../core/engine.ts';
 import { scannerSlugRootMode } from '../core/write-through.ts';
 import { createProgress } from '../core/progress.ts';
@@ -7,7 +8,7 @@ import { DERIVE_PHASE_DB_ONLY_DEFAULTS, loadStorageConfig, isDbOnly, isNeverFile
 import { resolveSourceId } from '../core/source-resolver.ts';
 import { ALL_SOURCES, assertValidSourceId } from '../core/source-id.ts';
 import { resolveRestoreTarget, restoreFilePath } from '../core/restore-target.ts';
-import { ExportPathCollision, ExportStage, EXPORT_PAYLOAD_LIMIT, EXPORT_SNAPSHOT_MS, EXPORT_STREAM_BYTES_PER_MS, exportPagePath, exportPayloadLimit } from '../core/export-stage.ts';
+import { EXPORT_MARKER, ExportPathCollision, ExportStage, EXPORT_PAYLOAD_LIMIT, EXPORT_SNAPSHOT_MS, EXPORT_STREAM_BYTES_PER_MS, exportPagePath, exportPayloadLimit } from '../core/export-stage.ts';
 import { slugPortabilityProblem } from '../core/portable-slug.ts';
 import { publishExport } from '../core/export-publish.ts';
 import { nativeFileTarget } from '../core/persistence/native-file-target.ts';
@@ -69,18 +70,24 @@ function printEscaped(escaped: EscapedExportPage[]): void {
   }
 }
 
+/** Removes `dir`'s `.gbrain-export-status` when its last line is COMPLETE: the marker of a finished export or restore. An incomplete one stays. */
+function dropCompletedExportMarker(dir: string): void {
+  const marker = join(dir, EXPORT_MARKER);
+  if (existsSync(marker) && readFileSync(marker, 'utf8').split('\n').map(line => line.trim()).filter(Boolean).at(-1) === 'COMPLETE') unlinkSync(marker);
+}
+
 export async function runExport(engine: BrainEngine, args: string[]): Promise<ExportReport | undefined> {
   if (args.includes('--help') || args.includes('-h')) {
     console.log(`Usage: gbrain export [--dir <path>] [--source <id>] [--type <type>] [--slug-prefix <prefix>]
        gbrain export --restore-only [--source <id>] [--repo <path>] [--dir <path>] [--slug-prefix <prefix>]
 
 Export a coherent point-in-time Markdown snapshot; this is not a database backup.
-  --dir <path>           Output directory (default: ./export).
+  --dir <path>           Output directory (default: ./export; with --restore-only, the source's repository).
   --source <id>          Select one active source; omitted includes all sources.
   --type <type>          Select one page type.
   --slug-prefix <prefix> Select stored slugs beginning with this literal prefix.
   --restore-only        Export missing db_only files for one source.
-  --repo <path>          Restore source's repository and storage config; output still goes to --dir.
+  --repo <path>          Restore source's repository and storage config; the missing files go back into it unless --dir names another directory.
 
 Colliding planned paths and occupied output paths refuse (every collision is
 listed); nothing is overwritten. A page whose slug is not a portable file name
@@ -97,7 +104,8 @@ a fresh directory. See docs/storage-tiering.md#safe-export.`);
   }
   let stage: ExportStage | undefined;
   try {
-    const outDir = option(args, '--dir') ?? './export';
+    let outDir = option(args, '--dir') ?? './export';
+    let restoreRepo: string | undefined;
     const requested = option(args, '--source');
     const type = option(args, '--type');
     const prefix = option(args, '--slug-prefix');
@@ -120,6 +128,8 @@ a fresh directory. See docs/storage-tiering.md#safe-export.`);
       let source = requested ? await resolveSourceId(tx, requested) : undefined;
       let repo = explicitRepo;
       if (restoreOnly) ({ source, repo } = await resolveRestoreTarget(tx, source, repo));
+      // --restore-only repopulates the repository's missing db_only files (docs/storage-tiering.md), unless --dir names another directory.
+      if (restoreOnly && repo) { restoreRepo = repo; if (option(args, '--dir') === undefined) outDir = repo; }
       const storage = restoreOnly && repo ? loadStorageConfig(repo) : null;
       if (restoreOnly && !storage) throw new Error('--restore-only requires a storage tiering config (gbrain.yml with a storage section).');
       const segmentedLimit = exportPayloadLimit(segmentedPageCeiling(tx.kind));
@@ -162,11 +172,14 @@ a fresh directory. See docs/storage-tiering.md#safe-export.`);
           for (const key of sourceKeys) {
             checkDeadline();
             assertValidSourceId(key.source_id);
-            const target = exportPagePath(key.slug, Number(key.raw_count) > 0);
+            let target = exportPagePath(key.slug, Number(key.raw_count) > 0);
             if (restoreOnly && storage && repo) {
               if (!isDbOnly(key.slug, storage)) continue;
               if (neverFiledDerivedIds.has(key.id)) continue;
-              if (existsSync(nativeFileTarget(repo, restoreFilePath(repo, key.slug, key.source_path, Number(key.source_path_bytes), await scannerSlugRootMode(tx, batchSource, repo))))) continue;
+              const recorded = restoreFilePath(repo, key.slug, key.source_path, Number(key.source_path_bytes), await scannerSlugRootMode(tx, batchSource, repo));
+              if (existsSync(nativeFileTarget(repo, recorded))) continue;
+              // Into the repository, the file goes back where the page records it: the path this check reads next time.
+              if (resolve(outDir) === resolve(repo)) target = { ...target, path: relative(repo, recorded).split(sep).join('/') };
             }
             if (Number(key.bytes) > (key.segmented ? segmentedLimit : EXPORT_PAYLOAD_LIMIT)) throw new Error('Export page payload limit exceeded. No destination output was published.');
             const read = await readExportPage(tx, key, withdrawals);
@@ -212,7 +225,11 @@ a fresh directory. See docs/storage-tiering.md#safe-export.`);
     console.log(`${restoreOnly ? 'Restoring' : 'Exporting'} ${stage.pages}${restoreOnly ? ' db_only' : ''} pages to ${outDir}/`);
     const progress = createProgress(cliOptsToProgressOptions(getCliOptions()));
     progress.start('export.pages', stage.pages);
+    // An in-place restore leaves no status file in the repository: a completed one would make every later restore refuse its occupied path.
+    const inPlace = restoreRepo !== undefined && resolve(outDir) === resolve(restoreRepo);
+    if (inPlace) dropCompletedExportMarker(outDir);
     await publishExport(stage, outDir, path => { if (path.endsWith('.md')) progress.tick(); });
+    if (inPlace) dropCompletedExportMarker(outDir);
     progress.finish();
     console.log(`${restoreOnly ? 'Restored' : 'Exported'} ${stage.pages} pages to ${outDir}/`);
     printEscaped(escaped);
