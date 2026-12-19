@@ -110,7 +110,7 @@ function resolveAiTimeoutMs(envVar: string, fallback: number): number {
   const n = Number(raw);
   return Number.isFinite(n) && n > 0 ? n : fallback;
 }
-/** chat / expansion / OCR — generous; only catches true hangs (non-streaming generateText). Also sizes the auto-drain job deadline. */
+/** chat / OCR — generous; only catches true hangs (non-streaming generateText). Also sizes the auto-drain job deadline. Query expansion has its own short deadline (GBRAIN_AI_EXPANSION_TIMEOUT_MS). */
 export const AI_CHAT_TIMEOUT_MS = resolveAiTimeoutMs('GBRAIN_AI_CHAT_TIMEOUT_MS', 300_000);
 /** embed sub-batch (per SDK call, NOT per whole import). */
 const AI_EMBED_TIMEOUT_MS = resolveAiTimeoutMs('GBRAIN_AI_EMBED_TIMEOUT_MS', 60_000);
@@ -2522,6 +2522,9 @@ export async function expand(query: string): Promise<string[]> {
   const estimatedPromptTokens = estimateChatInputTokens({
     messages: [{ content: expansionPrompt }],
   });
+  // One short deadline for the whole expansion, the structured attempt and its text fallback alike: a search waits for it,
+  // so a provider that does not answer degrades the query to its original text instead of holding it to the chat backstop.
+  const deadline = AbortSignal.timeout(resolveAiTimeoutMs('GBRAIN_AI_EXPANSION_TIMEOUT_MS', 10_000));
 
   try {
     await discoverBeforeOpenAICall(gw().config?.expansion_model);
@@ -2554,7 +2557,7 @@ export async function expand(query: string): Promise<string[]> {
       try {
         textResult = await guardedExpansion(modelLabel, _generateTextTransport, {
           model,
-          abortSignal: withDefaultTimeout(undefined, AI_CHAT_TIMEOUT_MS),
+          abortSignal: deadline,
           prompt: expansionPrompt,
         });
       } catch (err) {
@@ -2611,7 +2614,7 @@ export async function expand(query: string): Promise<string[]> {
           // guard.
           schemaName: 'query_expansions',
           schemaDescription: 'The rewritten search queries used to retrieve relevant documents.',
-          abortSignal: withDefaultTimeout(undefined, AI_CHAT_TIMEOUT_MS),
+          abortSignal: deadline,
           prompt: expansionPrompt,
         });
       } catch (err) {
@@ -2636,7 +2639,7 @@ export async function expand(query: string): Promise<string[]> {
           // (the z.ai/GLM failure mode), and naming costs nothing elsewhere.
           schemaName: 'query_expansions',
           schemaDescription: 'The rewritten search queries used to retrieve relevant documents.',
-          abortSignal: withDefaultTimeout(undefined, AI_CHAT_TIMEOUT_MS),
+          abortSignal: deadline,
           prompt: expansionPrompt,
         });
         recordExpansionUsage(result.usage, true);
@@ -2647,6 +2650,7 @@ export async function expand(query: string): Promise<string[]> {
         // The rejected structured attempt billed real tokens — record it
         // before the fallback bills its own call (two records, both true).
         recordExpansionFailure(err, true);
+        if (deadline.aborted) throw err; // the deadline, not the capability: no fallback call, nothing to remember
         // Adversarial F5: don't re-pay this attempt on every call — the
         // capability mis-declaration is stable for the process lifetime.
         gw().structuredOutputRejected.add(recipe.id);
