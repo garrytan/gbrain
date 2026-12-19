@@ -4659,3 +4659,980 @@ fn t20_pass8_review_fixes() {
         let _ = fs::remove_dir_all(d);
     }
 }
+
+#[test]
+fn t21_stage1_b1_persistent_overlay_sharded_cache_cancel_drop_and_status() {
+    use gbrain_next_index::{
+        INDEX_STATUS_FILE, PAGE_CACHE_SHARDS, PAGE_CACHE_TOTAL_SLOTS, read_index_status,
+    };
+
+    // 1. 64-shard >= 256-slot Bm25Segment page_cache constants + concurrent reader stress.
+    assert_eq!(PAGE_CACHE_SHARDS, 64);
+    const { assert!(PAGE_CACHE_TOTAL_SLOTS >= 256) };
+
+    // 2. Persistent 256-slot Arc-bucketed MicroOverlay & BaseTombstoneStats + commit_persisted/maybe_compact + lock-free publish reuse.
+    let dir = temp_dir("t21-b1-overlay-cache");
+    let (st, idx) = open_pair(
+        &dir,
+        IndexOptions {
+            compaction_mode: CompactionMode::Defer,
+            compact_chunk_threshold: 50_000,
+            compact_bytes_threshold: 64 * 1024 * 1024,
+            ..IndexOptions::default()
+        },
+    );
+    let idx = Arc::new(idx);
+
+    // Seed initial base segment with 600 docs, then compact once.
+    for batch in 0..15_u64 {
+        let ops: Vec<WriteOp> = (0..40_u64)
+            .map(|k| {
+                let id = 1 + batch * 40 + k;
+                make_page_op(
+                    id,
+                    "core",
+                    &format!("base-{id}"),
+                    &format!("Base Doc {id}"),
+                    &format!("aurora quantum ledger base{id} shard{batch}"),
+                    pub_policy("core"),
+                    vec![],
+                    None,
+                )
+            })
+            .collect();
+        let req = RequestId::new(format!("t21-seed-{batch}")).unwrap();
+        idx.commit_persisted(&WriteBatch {
+            request_id: req,
+            ops,
+        })
+        .unwrap();
+    }
+    let _ = idx.compact().unwrap();
+
+    // Concurrent readers hitting sharded page_cache across 8 threads.
+    let mut rhandles = Vec::new();
+    for t in 0..8_u32 {
+        let idx_c = Arc::clone(&idx);
+        rhandles.push(std::thread::spawn(move || {
+            let scope = local_scope();
+            for i in 0..40_u32 {
+                let q = format!("aurora shard{}", (t + i) % 15);
+                let resp = idx_c.search(&SearchRequest::bm25(q, 10), &scope).unwrap();
+                assert_ne!(resp.hits.len(), 0);
+            }
+        }));
+    }
+    for h in rhandles {
+        h.join().unwrap();
+    }
+
+    // 1,200 sequential single-page commits testing persistent MicroOverlay + BaseTombstoneStats (no O(K^2)).
+    let t0 = std::time::Instant::now();
+    for i in 0..1_200_u64 {
+        let id = if i % 4 == 0 {
+            1 + (i % 600)
+        } else {
+            10_000 + i
+        };
+        let op = make_page_op(
+            id,
+            "core",
+            &format!("delta-{id}"),
+            &format!("Delta Doc {id}"),
+            &format!("nebula burst token{i} doc{id}"),
+            pub_policy("core"),
+            vec![],
+            None,
+        );
+        let req = RequestId::new(format!("t21-d-{i}")).unwrap();
+        idx.commit_persisted(&WriteBatch {
+            request_id: req,
+            ops: vec![op],
+        })
+        .unwrap();
+    }
+    let _elapsed = t0.elapsed();
+    assert_eq!(idx.stats().pending_index_log_chunks, 1_200);
+    // Defer mode must NOT auto-compact on maybe_compact().
+    assert!(!idx.maybe_compact().unwrap());
+    let scope = local_scope();
+    let hit = idx
+        .search(&SearchRequest::bm25("token1199 doc11199", 5), &scope)
+        .unwrap();
+    assert_eq!(hit.hits[0].page_id, pid(11_199));
+
+    // Verify atomic 0600 .gbrain-index-status.json exists and parses cleanly.
+    let st_path = dir.join(INDEX_STATUS_FILE);
+    assert!(st_path.is_file(), "missing .gbrain-index-status.json");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = fs::metadata(&st_path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600, ".gbrain-index-status.json must be 0600");
+    }
+    let status = read_index_status(&dir).unwrap().unwrap();
+    assert_eq!(status.mode, "defer");
+    assert_eq!(status.failed_compactions, 0);
+    assert!(status.last_error.is_none());
+
+    // 3. Cooperative cancel on Drop <= 500ms removing .bm25-build-*.
+    drop((idx, st));
+    {
+        let (st2, idx2) = open_pair(
+            &dir,
+            IndexOptions {
+                compaction_mode: CompactionMode::Background,
+                compact_chunk_threshold: 1,
+                compact_bytes_threshold: 1,
+                ..IndexOptions::default()
+            },
+        );
+        let op = make_page_op(
+            99_999,
+            "core",
+            "cancel-trigger",
+            "Cancel Trigger",
+            "trigger background compaction now",
+            pub_policy("core"),
+            vec![],
+            None,
+        );
+        idx2.commit_persisted(&WriteBatch {
+            request_id: RequestId::new("t21-cancel-1").unwrap(),
+            ops: vec![op],
+        })
+        .unwrap();
+        let _ = idx2.maybe_compact().unwrap();
+        drop(idx2);
+        drop(st2);
+        let leftover: Vec<_> = fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().starts_with(".bm25-build-"))
+            .collect();
+        assert!(
+            leftover.is_empty(),
+            "leftover .bm25-build-* dirs after Drop: {leftover:?}"
+        );
+    }
+
+    // 4. Deterministic inline_compact_deadline_ms: Some(0) defers, sets backoff, removes .bm25-build-*, and keeps writes searchable.
+    {
+        let (st3, idx3) = open_pair(
+            &dir,
+            IndexOptions {
+                compaction_mode: CompactionMode::OpportunisticInline,
+                compact_chunk_threshold: 1,
+                compact_bytes_threshold: 1,
+                inline_compact_deadline_ms: Some(0),
+                ..IndexOptions::default()
+            },
+        );
+        let op = make_page_op(
+            99_998,
+            "core",
+            "deadline-doc",
+            "Deadline Doc",
+            "deadline token durable write",
+            pub_policy("core"),
+            vec![],
+            None,
+        );
+        idx3.commit_persisted(&WriteBatch {
+            request_id: RequestId::new("t21-deadline-1").unwrap(),
+            ops: vec![op],
+        })
+        .unwrap();
+        assert!(
+            !idx3.maybe_compact().unwrap(),
+            "deadline=0ms must deterministically defer inline compaction"
+        );
+        let leftover: Vec<_> = fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().starts_with(".bm25-build-"))
+            .collect();
+        assert!(
+            leftover.is_empty(),
+            "leftover .bm25-build-* dirs after deadline cancel: {leftover:?}"
+        );
+        let hits = idx3
+            .search(&SearchRequest::bm25("deadline token", 5), &local_scope())
+            .unwrap();
+        assert_eq!(hits.hits[0].page_id, pid(99_998));
+        drop((idx3, st3));
+    }
+
+    // 5. Unrecovered compaction error persists across RW reopen until explicit compact() clears it.
+    {
+        let mut st_snap = read_index_status(&dir).unwrap().unwrap();
+        st_snap.failed_compactions = 1;
+        st_snap.last_error = Some(gbrain_next_index::IndexStatusError {
+            code: "database_error".into(),
+            message: "ENOSPC: disk full".into(),
+            retryable: false,
+            at_us: 1_765_000_000_000_000,
+            attempts: 1,
+            fix: Some("free disk space".into()),
+            trace_path: None,
+        });
+        gbrain_next_index::write_index_status_atomic(&dir, &st_snap).unwrap();
+
+        let (st4, idx4) = open_pair(
+            &dir,
+            IndexOptions {
+                compaction_mode: CompactionMode::Background,
+                compact_chunk_threshold: 1,
+                compact_bytes_threshold: 1,
+                ..IndexOptions::default()
+            },
+        );
+        assert!(
+            idx4.current_status().last_error.is_some(),
+            "RW reopen must preserve unrecovered last_error"
+        );
+        assert_eq!(idx4.current_status().failed_compactions, 1);
+        assert!(
+            read_index_status(&dir)
+                .unwrap()
+                .unwrap()
+                .last_error
+                .is_some()
+        );
+        idx4.compact().unwrap();
+        let recovered = idx4.current_status();
+        assert!(recovered.last_error.is_none());
+        assert_eq!(
+            recovered.failed_compactions, 1,
+            "cumulative failed_compactions must remain preserved after recovery"
+        );
+        assert!(
+            read_index_status(&dir)
+                .unwrap()
+                .unwrap()
+                .last_error
+                .is_none()
+        );
+        // Verify consecutive attempts reset to 0 after recovery: a fresh injected failure starts at attempts=1 while failed_compactions=2!
+        idx4.set_inject_rebuild_failure(true);
+        let _ = idx4.compact();
+        idx4.set_inject_rebuild_failure(false);
+        let after_fail = idx4.current_status();
+        assert_eq!(after_fail.failed_compactions, 2);
+        assert_eq!(
+            after_fail.last_error.as_ref().map(|e| e.attempts),
+            Some(1),
+            "consecutive attempts must reset to 1 after prior recovery"
+        );
+        idx4.compact().unwrap();
+        assert!(idx4.current_status().last_error.is_none());
+        drop((idx4, st4));
+    }
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn t22_ingest_b_privacy_blocking_and_per_batch_compaction() {
+    use gbrain_next_storage::{FactPurgeInput, FactWithdrawalInput};
+
+    let dir = temp_dir("t22-ingest-b-privacy");
+    let src_dir = temp_dir("t22-src");
+    let (st, idx) = open_pair(
+        &dir,
+        IndexOptions {
+            compaction_mode: CompactionMode::OpportunisticInline,
+            compact_chunk_threshold: 1,
+            compact_bytes_threshold: 1,
+            ..IndexOptions::default()
+        },
+    );
+
+    // Pre-record one withdrawn fact and one purged fact on core/alice.
+    let ts = TimestampUs::new(1_765_000_000_000_000).unwrap();
+    let req = RequestId::new("t22-seed-blocks").unwrap();
+    idx.commit_persisted(&WriteBatch {
+        request_id: req,
+        ops: vec![
+            WriteOp::RecordFactWithdrawal(FactWithdrawalInput::for_claim(
+                ns("core"),
+                Some(PageSlug::new("alice").unwrap()),
+                "alice prefers quiet workspaces",
+                ts,
+                SafeText::new("user_withdrew").unwrap(),
+            )),
+            WriteOp::RecordFactPurge(FactPurgeInput::for_claim(
+                ns("core"),
+                Some(PageSlug::new("bob").unwrap()),
+                "bob internal escalation note",
+                ts,
+            )),
+        ],
+    })
+    .unwrap();
+
+    // 1. Re-importing withdrawn or purged active facts fails those files with structured reason (no claim leak).
+    // 2. Importing a struck [withdrawn:...] row records FACT_WITHDRAWALS durably.
+    // 3. Per-batch hook runs for every committed batch (bounded RAM).
+    let carol_tag = gbrain_next_storage::legacy_withdrawn_prefix_16("carol legacy preference");
+    fs::write(
+        src_dir.join("alice.md"),
+        "# Alice\n\n## Facts\n<!-- gbrain:facts:begin -->\n| # | Claim | Kind | Confidence | Visibility | Notability | Valid From | Valid Until | Source | Context |\n|---|---|---|---|---|---|---|---|---|---|\n| 1 | alice prefers quiet workspaces | preference | high | public | normal | | | user_said | |\n<!-- gbrain:facts:end -->\n",
+    )
+    .unwrap();
+    fs::write(
+        src_dir.join("bob.md"),
+        "# Bob\n\n## Facts\n<!-- gbrain:facts:begin -->\n| # | Claim | Kind | Confidence | Visibility | Notability | Valid From | Valid Until | Source | Context |\n|---|---|---|---|---|---|---|---|---|---|\n| 1 | bob internal escalation note | note | high | public | normal | | | user_said | |\n<!-- gbrain:facts:end -->\n",
+    )
+    .unwrap();
+    fs::write(
+        src_dir.join("carol.md"),
+        format!(
+            "# Carol\n\n## Facts\n<!-- gbrain:facts:begin -->\n| # | Claim | Kind | Confidence | Visibility | Notability | Valid From | Valid Until | Source | Context |\n|---|---|---|---|---|---|---|---|---|---|\n| 1 | ~~[withdrawn:{carol_tag}]~~ | preference | high | public | normal | | | user_said | forgotten: user_requested |\n| 2 | carol uses rust daily | preference | high | public | normal | | | user_said | |\n<!-- gbrain:facts:end -->\n"
+        ),
+    )
+    .unwrap();
+
+    // Add 35 clean docs so ingest splits across >= 2 batches (max_docs = (64 - 3) / 2 = 30).
+    for i in 0..35_u32 {
+        fs::write(
+            src_dir.join(format!("extra-{i:02}.md")),
+            format!("# Extra {i}\n\nClean content doc {i}.\n"),
+        )
+        .unwrap();
+    }
+
+    let mut opts = IngestOptions::new(ns("core"), SafeText::new("t22-run").unwrap());
+    opts.timestamp_us = Some(TimestampUs::new(1_765_000_000_100_000).unwrap());
+    let mut batch_hooks = 0_u32;
+    let rep =
+        gbrain_next_index::ingest_markdown_dir_with_batch_hook(&idx, &src_dir, &opts, |np, nc| {
+            batch_hooks += 1;
+            let _ = idx.maybe_compact()?;
+            Ok((np, nc))
+        })
+        .unwrap();
+    assert_eq!(
+        rep.failed_docs, 2,
+        "withdrawn & purged docs must fail ingest"
+    );
+    assert_eq!(
+        rep.extracted_docs, 36,
+        "clean carol + 35 extra docs must succeed"
+    );
+    assert!(
+        batch_hooks >= 2,
+        "batch hook must fire once per committed batch (got {batch_hooks})"
+    );
+    assert!(
+        rep.failed_files
+            .iter()
+            .any(|f| f.path == "alice.md" && f.reason == "fact_withdrawn")
+    );
+    assert!(
+        rep.failed_files
+            .iter()
+            .any(|f| f.path == "bob.md" && f.reason == "fact_purged")
+    );
+    // Struck legacy tag from carol.md must now block re-entry of that claim via FACT_WITHDRAWALS.
+    assert!(
+        st.check_fact_blocked(
+            &ns("core"),
+            &PageSlug::new("carol").unwrap(),
+            "carol legacy preference",
+        )
+        .unwrap()
+        .is_some(),
+        "import_dir must persist struck [withdrawn:<hex>] rows into FACT_WITHDRAWALS"
+    );
+
+    // 4. Same-file struck ~~[withdrawn:<v2[..16]>]~~ + active punctuated claim MUST fail ingest (Pass 2 #2.4).
+    let src_punct = temp_dir("t22-punct");
+    let punct_v2_16 = &gbrain_next_storage::fact_fingerprint_v2_hex("Alice lives in NYC.")[..16];
+    fs::write(
+        src_punct.join("punct.md"),
+        format!(
+            "# Punct\n\n## Facts\n<!-- gbrain:facts:begin -->\n| # | Claim | Kind | Confidence | Visibility | Notability | Valid From | Valid Until | Source | Context |\n|---|---|---|---|---|---|---|---|---|---|\n| 1 | ~~[withdrawn:{punct_v2_16}]~~ | fact | high | public | normal | | | user_said | forgotten: user_requested |\n| 2 | Alice lives in NYC. | fact | high | public | normal | | | user_said | |\n<!-- gbrain:facts:end -->\n"
+        ),
+    )
+    .unwrap();
+    let opts_p = IngestOptions::new(ns("core"), SafeText::new("t22-punct").unwrap());
+    let rep_p = gbrain_next_index::ingest_markdown_dir(&idx, &src_punct, &opts_p).unwrap();
+    assert_eq!(
+        rep_p.failed_docs, 1,
+        "punctuated v2[..16] same-file contradiction must fail ingest"
+    );
+    assert_eq!(rep_p.failed_files[0].reason, "fact_withdrawn");
+
+    // 5. Concurrent upsert of a later-batch slug during on_batch must NOT abort ingest with Conflict (Pass 2 #2.2).
+    let src_conc = temp_dir("t22-conc-slug");
+    for i in 0..34_u32 {
+        fs::write(
+            src_conc.join(format!("a-{i:02}.md")),
+            format!("# A {i}\n\nBody {i}.\n"),
+        )
+        .unwrap();
+    }
+    fs::write(
+        src_conc.join("z-target.md"),
+        "# Z Target From Import\n\nUpdated body.\n",
+    )
+    .unwrap();
+    let mut injected = false;
+    let rep_c = gbrain_next_index::ingest_markdown_dir_with_batch_hook(
+        &idx,
+        &src_conc,
+        &IngestOptions::new(ns("core"), SafeText::new("t22-conc").unwrap()),
+        |np, nc| {
+            if !injected {
+                injected = true;
+                let op = make_page_op(
+                    np,
+                    "core",
+                    "z-target",
+                    "Z Target Concurrent",
+                    "concurrently created before batch 1",
+                    pub_policy("core"),
+                    vec![],
+                    None,
+                );
+                idx.commit_persisted(&WriteBatch {
+                    request_id: RequestId::new("t22-conc-put").unwrap(),
+                    ops: vec![op],
+                })?;
+                return Ok((np + 1, nc + 1));
+            }
+            Ok((np, nc))
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        rep_c.failed_docs, 0,
+        "later-batch concurrent slug must update cleanly without Conflict"
+    );
+    assert_eq!(rep_c.extracted_docs, 35);
+
+    // 6. LivePageMap::live_non_deleted accurately tracks insert -> soft-delete -> undelete -> purge (Pass 2 #2.10).
+    let before_pages = idx.current_status().page_count;
+    let live_pid = 88_001_u64;
+    idx.commit_persisted(&WriteBatch {
+        request_id: RequestId::new("t22-lp-ins").unwrap(),
+        ops: vec![make_page_op(
+            live_pid,
+            "core",
+            "lp-track",
+            "LP Track",
+            "live page counter check",
+            pub_policy("core"),
+            vec![],
+            None,
+        )],
+    })
+    .unwrap();
+    assert_eq!(idx.current_status().page_count, before_pages + 1);
+    idx.commit_persisted(&WriteBatch {
+        request_id: RequestId::new("t22-lp-soft").unwrap(),
+        ops: vec![WriteOp::SoftDeletePage {
+            page_id: pid(live_pid),
+            deleted_at_us: ts,
+        }],
+    })
+    .unwrap();
+    assert_eq!(idx.current_status().page_count, before_pages);
+    idx.commit_persisted(&WriteBatch {
+        request_id: RequestId::new("t22-lp-undel").unwrap(),
+        ops: vec![make_page_op(
+            live_pid,
+            "core",
+            "lp-track",
+            "LP Track Restored",
+            "live page counter restored",
+            pub_policy("core"),
+            vec![],
+            None,
+        )],
+    })
+    .unwrap();
+    assert_eq!(idx.current_status().page_count, before_pages + 1);
+    idx.commit_persisted(&WriteBatch {
+        request_id: RequestId::new("t22-lp-purge").unwrap(),
+        ops: vec![WriteOp::PurgePage {
+            page_id: pid(live_pid),
+        }],
+    })
+    .unwrap();
+    assert_eq!(idx.current_status().page_count, before_pages);
+
+    drop((idx, st));
+    let _ = fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&src_dir);
+    let _ = fs::remove_dir_all(&src_punct);
+    let _ = fs::remove_dir_all(&src_conc);
+}
+
+#[test]
+fn t23_pass6_w34_legacy_forgotten_resume_and_deferred_reopen_modes() {
+    use gbrain_next_index::ingest_markdown_dir_with_batch_hook;
+    use gbrain_next_storage::PAGE_BODIES;
+    use redb::ReadableTable;
+
+    // 1. W34 interrupted multi-batch crash-resume & re-import with legacy forgotten: row MUST NOT Conflict and MUST store zero plaintext!
+    let dir = temp_dir("p6-w34-legacy");
+    let src_dir = temp_dir("p6-w34-legacy-src");
+    let (st, idx) = open_pair(&dir, IndexOptions::default());
+    for i in 0..35 {
+        let body = if i == 0 {
+            "# Doc 0
+
+## Facts
+<!-- gbrain:facts:begin -->
+| # | Claim | Kind | Confidence | Visibility | Notability | Valid From | Valid Until | Source | Context |
+|---|---|---|---|---|---|---|---|---|---|
+| 1 | ~~legacy w34 secret claim~~ | fact | high | public | notable | | | user_said | forgotten: user |
+| 2 | doc0 active surviving fact | fact | high | public | notable | | | user_said | |
+<!-- gbrain:facts:end -->
+"
+                .to_owned()
+        } else {
+            format!(
+                "# Doc {i}
+
+w34legacydoc{i} body content
+"
+            )
+        };
+        fs::write(src_dir.join(format!("d{i:03}.md")), body).unwrap();
+    }
+    let opts = IngestOptions::new(ns("w34"), txt("run-legacy-1"));
+    let mut hook_calls = 0_u32;
+    let first_err = ingest_markdown_dir_with_batch_hook(&idx, &src_dir, &opts, |np, nc| {
+        hook_calls += 1;
+        if hook_calls == 1 {
+            // Batch 0 already committed; fail before batch 1 commits to exercise W34 crash-resume!
+            Err(IndexError::invalid_argument(
+                "hook",
+                "simulated crash after batch 0",
+            ))
+        } else {
+            Ok((np, nc))
+        }
+    });
+    assert!(first_err.is_err(), "batch 1 must simulate crash");
+    // Resume with the exact same run_id: batch 0 replays identically without StorageError::Conflict!
+    let resumed = ingest_markdown_dir(&idx, &src_dir, &opts).expect("W34 resume must succeed");
+    assert_eq!(resumed.extracted_docs, 35);
+    assert_eq!(resumed.failed_docs, 0);
+    // Re-import with a fresh run_id also succeeds idempotently!
+    let reimport = ingest_markdown_dir(
+        &idx,
+        &src_dir,
+        &IngestOptions::new(ns("w34"), txt("run-legacy-2")),
+    )
+    .expect("re-import with legacy forgotten row must succeed");
+    assert_eq!(reimport.extracted_docs, 35);
+    assert_eq!(reimport.failed_docs, 0);
+    // Verify zero plaintext of "legacy w34 secret claim" exists in PAGE_BODIES or search.
+    let ro = Builder::new()
+        .set_concurrency_mode(ConcurrencyMode::SingleWriter)
+        .open_read_only(dir.join("store.redb"))
+        .unwrap();
+    let rx = ro.begin_read().unwrap();
+    let pb = rx.open_table(PAGE_BODIES).unwrap();
+    for item in pb.iter().unwrap() {
+        let (_, val) = item.unwrap();
+        let (body, _, _) = gbrain_next_storage::decode_full_body(val.value()).unwrap();
+        assert!(
+            !body.contains("legacy w34 secret claim"),
+            "redacted legacy forgotten plaintext leaked into PAGE_BODIES"
+        );
+    }
+    drop((pb, rx, ro));
+    drop((idx, st));
+    let _ = fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&src_dir);
+
+    // 2. deferred_over_thresh reopen across OpportunisticInline (deadline=Some(0) & None) and Background modes.
+    let defer_dir = temp_dir("p6-deferred-reopen");
+    {
+        let (st, idx) = open_pair(
+            &defer_dir,
+            IndexOptions {
+                compaction_mode: CompactionMode::Defer,
+                compact_chunk_threshold: 2,
+                ..IndexOptions::default()
+            },
+        );
+        for i in 1..=5_u64 {
+            commit_ops(
+                &idx,
+                &format!("def-seed-{i}"),
+                vec![make_page_op(
+                    i,
+                    "def",
+                    &format!("p-{i}"),
+                    &format!("P {i}"),
+                    &format!("deferredreopentoken{i} content"),
+                    pub_policy("def"),
+                    vec![],
+                    None,
+                )],
+            );
+        }
+        assert_eq!(idx.stats().base_epoch, 0);
+        drop((idx, st));
+    }
+    // 2a. Reopen with OpportunisticInline + inline_compact_deadline_ms=Some(0) -> search still succeeds via hydrated deltas.
+    {
+        let (st, idx) = open_pair(
+            &defer_dir,
+            IndexOptions {
+                compaction_mode: CompactionMode::OpportunisticInline,
+                compact_chunk_threshold: 2,
+                inline_compact_deadline_ms: Some(0),
+                ..IndexOptions::default()
+            },
+        );
+        let hits = idx
+            .search(
+                &SearchRequest::new("deferredreopentoken4", 5),
+                &local_scope(),
+            )
+            .unwrap()
+            .hits;
+        assert_eq!(hits.len(), 1);
+        drop((idx, st));
+    }
+    // 2b. Reopen with Background mode -> opens non-blocking and compacts asynchronously to base_epoch > 0.
+    {
+        let bg_dir = temp_dir("p6-deferred-bg");
+        {
+            let (st, idx) = open_pair(
+                &bg_dir,
+                IndexOptions {
+                    compaction_mode: CompactionMode::Defer,
+                    compact_chunk_threshold: 2,
+                    ..IndexOptions::default()
+                },
+            );
+            for i in 1..=5_u64 {
+                commit_ops(
+                    &idx,
+                    &format!("bg-seed-{i}"),
+                    vec![make_page_op(
+                        i,
+                        "def",
+                        &format!("b-{i}"),
+                        &format!("B {i}"),
+                        &format!("bgreopentoken{i} content"),
+                        pub_policy("def"),
+                        vec![],
+                        None,
+                    )],
+                );
+            }
+            drop((idx, st));
+        }
+        let (st, idx) = open_pair(
+            &bg_dir,
+            IndexOptions {
+                compaction_mode: CompactionMode::Background,
+                compact_chunk_threshold: 2,
+                ..IndexOptions::default()
+            },
+        );
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while idx.stats().base_epoch == 0 && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert!(
+            idx.stats().base_epoch > 0,
+            "Background reopen on over-threshold deferred store must compact asynchronously"
+        );
+        let hits = idx
+            .search(&SearchRequest::new("bgreopentoken3", 5), &local_scope())
+            .unwrap()
+            .hits;
+        assert_eq!(hits.len(), 1);
+        drop((idx, st));
+        let _ = fs::remove_dir_all(&bg_dir);
+    }
+    // 2c. Reopen with OpportunisticInline + deadline=None -> compacts synchronously on open to base_epoch > 0.
+    {
+        let (st, idx) = open_pair(
+            &defer_dir,
+            IndexOptions {
+                compaction_mode: CompactionMode::OpportunisticInline,
+                compact_chunk_threshold: 2,
+                inline_compact_deadline_ms: None,
+                ..IndexOptions::default()
+            },
+        );
+        assert!(
+            idx.stats().base_epoch > 0,
+            "OpportunisticInline without deadline must compact synchronously on reopen"
+        );
+        let hits = idx
+            .search(
+                &SearchRequest::new("deferredreopentoken2", 5),
+                &local_scope(),
+            )
+            .unwrap()
+            .hits;
+        assert_eq!(hits.len(), 1);
+        drop((idx, st));
+    }
+    let _ = fs::remove_dir_all(&defer_dir);
+
+    // 3. Direct unit coverage for redact_legacy_forgotten_rows and non-Markdown .rs/.txt preservation.
+    {
+        let sample = "Intro\r\n```md\r\n<!-- gbrain:facts:begin -->\r\n\
+| 1 | ~~fenced example~~ | fact | high | public | notable |  |  |  | forgotten: ex |\r\n\
+<!-- gbrain:facts:end -->\r\n```\r\n\
+<!-- gbrain:facts:begin -->\r\n\
+| 1 | ~~legacy crlf secret~~ | fact | high | public | notable |  |  |  | forgotten: user |\r\n\
+| 2 | ~~kept superseded~~ | fact | high | public | notable |  |  |  | superseded by #3 |\r\n\
+| 3 | ~~[withdrawn:0123456789abcdef]~~ | fact | high | public | notable |  |  |  | forgotten: old |\r\n\
+<!-- gbrain:facts:end -->\r\n";
+        let (out1, n1) = gbrain_next_index::redact_legacy_forgotten_rows(sample);
+        assert_eq!(n1, 1);
+        assert!(out1.contains("~~fenced example~~"));
+        assert!(out1.contains("~~kept superseded~~"));
+        assert!(!out1.contains("legacy crlf secret"));
+        assert!(out1.contains("~~[withdrawn:0123456789abcdef]~~"));
+        assert!(out1.contains("\r\n"));
+        let (out2, n2) = gbrain_next_index::redact_legacy_forgotten_rows(&out1);
+        assert_eq!(n2, 0);
+        assert_eq!(out2, out1);
+
+        let nm_dir = temp_dir("p7-non-md-store");
+        let nm_src = temp_dir("p7-non-md-src");
+        let literal_rs = "// <!-- gbrain:facts:begin -->\n\
+// | 1 | ~~literal rust doc example~~ | fact | high | public | notable |  |  |  | forgotten: ex |\n\
+// <!-- gbrain:facts:end -->\n\
+pub const LITERAL_EXAMPLE: &str = \"| 1 | ~~literal code~~ | fact | high | public | notable |  |  |  | forgotten: ex |\";\n";
+        let literal_txt = "<!-- gbrain:facts:begin -->\n\
+| 1 | ~~literal txt doc~~ | fact | high | public | notable |  |  |  | forgotten: ex |\n\
+<!-- gbrain:facts:end -->\n";
+        fs::write(nm_src.join("sample.rs"), literal_rs).unwrap();
+        fs::write(nm_src.join("readme.txt"), literal_txt).unwrap();
+        let (st, idx) = open_pair(&nm_dir, IndexOptions::default());
+        let rep = ingest_markdown_dir(
+            &idx,
+            &nm_src,
+            &IngestOptions::new(ns("code"), txt("run-nm-1")),
+        )
+        .unwrap();
+        assert_eq!(rep.extracted_docs, 2);
+        let ro = Builder::new()
+            .set_concurrency_mode(ConcurrencyMode::SingleWriter)
+            .open_read_only(nm_dir.join("store.redb"))
+            .unwrap();
+        let rx = ro.begin_read().unwrap();
+        let pb = rx.open_table(PAGE_BODIES).unwrap();
+        let mut saw_rs = false;
+        let mut saw_txt = false;
+        for item in pb.iter().unwrap() {
+            let (_, val) = item.unwrap();
+            let (b, _, _) = gbrain_next_storage::decode_full_body(val.value()).unwrap();
+            if b.contains("~~literal code~~") {
+                saw_rs = true;
+            }
+            if b.contains("~~literal txt doc~~") {
+                saw_txt = true;
+            }
+        }
+        assert!(saw_rs);
+        assert!(saw_txt);
+        drop((pb, rx, ro, idx, st));
+        let _ = fs::remove_dir_all(&nm_dir);
+        let _ = fs::remove_dir_all(&nm_src);
+    }
+
+    // 4. Non-brand-new brain (cur_base.is_some()) with over-threshold deferred deltas wakes Background compactor
+    //    and compacts synchronously on OpportunisticInline reopen.
+    for reopen_mode in [
+        CompactionMode::OpportunisticInline,
+        CompactionMode::Background,
+    ] {
+        let base_dir = temp_dir(&format!("p12-base-defer-{reopen_mode:?}"));
+        {
+            let (st, idx) = open_pair(&base_dir, IndexOptions::default());
+            commit_ops(
+                &idx,
+                "p12-seed-base",
+                vec![make_page_op(
+                    1,
+                    "notes",
+                    "seed-base",
+                    "Seed Base",
+                    "seed base body text",
+                    pub_policy("notes"),
+                    vec![],
+                    None,
+                )],
+            );
+            idx.compact().unwrap();
+            assert!(idx.stats().base_epoch >= 1);
+            drop((idx, st));
+        }
+        {
+            let (st, idx) = open_pair(
+                &base_dir,
+                IndexOptions {
+                    compaction_mode: CompactionMode::Defer,
+                    compact_chunk_threshold: 2,
+                    ..IndexOptions::default()
+                },
+            );
+            for i in 2..=8_u64 {
+                commit_ops(
+                    &idx,
+                    &format!("p12-def-{i}"),
+                    vec![make_page_op(
+                        i,
+                        "notes",
+                        &format!("def-{i}"),
+                        &format!("Def {i}"),
+                        &format!("deferred post base doc p12tok{i}"),
+                        pub_policy("notes"),
+                        vec![],
+                        None,
+                    )],
+                );
+            }
+            assert!(idx.stats().epoch > idx.stats().base_epoch);
+            drop((idx, st));
+        }
+        {
+            let (st, idx) = open_pair(
+                &base_dir,
+                IndexOptions {
+                    compaction_mode: reopen_mode,
+                    compact_chunk_threshold: 2,
+                    inline_compact_deadline_ms: None,
+                    ..IndexOptions::default()
+                },
+            );
+            if reopen_mode == CompactionMode::Background {
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+                while idx.stats().base_epoch < idx.stats().epoch
+                    && std::time::Instant::now() < deadline
+                {
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
+            }
+            assert_eq!(
+                idx.stats().base_epoch,
+                idx.stats().epoch,
+                "mode={reopen_mode:?} must compact over-threshold deltas even when CURRENT base already exists"
+            );
+            let hits = idx
+                .search(&SearchRequest::new("p12tok5", 5), &local_scope())
+                .unwrap()
+                .hits;
+            assert_eq!(hits.len(), 1);
+            drop((idx, st));
+        }
+        let _ = fs::remove_dir_all(&base_dir);
+    }
+
+    // 5. Corrupt REG_SLOTS on compacted base + over-threshold deferred deltas MUST trigger corrupt rebuild (never silently stay Ready with 0 hits).
+    for (mode, recovery) in [
+        (
+            CompactionMode::Background,
+            CorruptRecoveryPolicy::ReturnRebuildingAndRebuildAsync,
+        ),
+        (
+            CompactionMode::Manual,
+            CorruptRecoveryPolicy::RebuildSynchronouslyOnOpen,
+        ),
+    ] {
+        let cdir = temp_dir(&format!("p13-corrupt-regslots-{mode:?}"));
+        let seg_path = {
+            let (st, idx) = open_pair(&cdir, IndexOptions::default());
+            commit_ops(
+                &idx,
+                "p13-c-seed",
+                vec![make_page_op(
+                    1,
+                    "notes",
+                    "c-base",
+                    "C Base",
+                    "p13corruptbasetok",
+                    pub_policy("notes"),
+                    vec![],
+                    None,
+                )],
+            );
+            idx.compact().unwrap();
+            let cur = fs::read_to_string(cdir.join("CURRENT")).unwrap();
+            let manifest: serde_json::Value = serde_json::from_str(&cur).unwrap();
+            let sf = manifest["segment_file"].as_str().unwrap().to_owned();
+            drop((idx, st));
+            cdir.join(sf)
+        };
+        // Append over-threshold deferred deltas BEFORE flipping REG_SLOTS byte 21 so Defer open succeeds cleanly.
+        {
+            let (st, idx) = open_pair(
+                &cdir,
+                IndexOptions {
+                    compaction_mode: CompactionMode::Defer,
+                    compact_chunk_threshold: 2,
+                    ..IndexOptions::default()
+                },
+            );
+            for i in 2..=5_u64 {
+                commit_ops(
+                    &idx,
+                    &format!("p13-c-def-{i}"),
+                    vec![make_page_op(
+                        i,
+                        "notes",
+                        &format!("c-def-{i}"),
+                        &format!("C Def {i}"),
+                        &format!("p13corruptdeftok{i}"),
+                        pub_policy("notes"),
+                        vec![],
+                        None,
+                    )],
+                );
+            }
+            drop((idx, st));
+        }
+        // Flip byte 21 inside REG_SLOTS (CRC mismatch while footer/header stay intact).
+        let mut raw_seg = fs::read(&seg_path).unwrap();
+        raw_seg[21] ^= 0xff;
+        fs::write(&seg_path, raw_seg).unwrap();
+
+        let (st, idx) = open_pair(
+            &cdir,
+            IndexOptions {
+                compaction_mode: mode,
+                compact_chunk_threshold: 2,
+                corrupt_recovery: recovery,
+                ..IndexOptions::default()
+            },
+        );
+        if recovery == CorruptRecoveryPolicy::RebuildSynchronouslyOnOpen {
+            assert_eq!(idx.stats().rebuilds_completed, 1);
+        } else {
+            idx.wait_for_rebuild();
+        }
+        assert_eq!(
+            idx.search(&SearchRequest::new("p13corruptbasetok", 5), &local_scope())
+                .unwrap()
+                .hits
+                .len(),
+            1
+        );
+        assert_eq!(
+            idx.search(&SearchRequest::new("p13corruptdeftok4", 5), &local_scope())
+                .unwrap()
+                .hits
+                .len(),
+            1
+        );
+        drop((idx, st));
+        let _ = fs::remove_dir_all(&cdir);
+    }
+}

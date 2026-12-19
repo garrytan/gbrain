@@ -405,7 +405,6 @@ src/commands/init-first-run.ts#firstRunBundle	promise_catch_empty	1
 src/commands/init-mode-picker.ts#resolveModePickerInputs	catch_empty	5
 src/commands/init-mode-picker.ts#resolveModePickerInputs>safeGet	catch_empty	1
 src/commands/init-mode-picker.ts#runModePicker	catch_empty	1
-src/commands/init-prefer-postgres.ts#classifyDbContent	capability_refusal_swallowed	1	seen once the rule counts executeRawDirect, bare executeRawJsonb and awaited callbacks (PR review); fix by rethrowCapabilityRefusal(err)
 src/commands/init-prefer-postgres.ts#runPreferPostgresLadder	capability_refusal_swallowed	1	seen once the rule counts executeRawDirect, bare executeRawJsonb and awaited callbacks (PR review); fix by rethrowCapabilityRefusal(err)
 src/commands/init.ts#countMarkdownFiles	catch_empty	1
 src/commands/init.ts#reportModStatus	catch_empty	1
@@ -854,8 +853,6 @@ src/core/context/resolve-ipc.ts#readIpcSecret	catch_empty	1
 src/core/context/resolve-ipc.ts#readIpcSecretForConfig	catch_empty	1
 src/core/context/resolve-ipc.ts#startResolveIpcServer<anon@2><anon@1><anon@1>	catch_empty	1
 src/core/context/resolve-ipc.ts#startResolveIpcServer<anon@2><anon@1><anon@2>	catch_empty	1
-src/core/context/retrieval-reflex.ts#resolveEntitiesToPointers	catch_empty	4
-src/core/context/retrieval-reflex.ts#weakTitleHits	catch_empty	1
 src/core/context/seat.ts#readSeatSidecar	catch_empty	1
 src/core/context/session-speaker.ts#readSpeakerSidecar	catch_empty	1
 src/core/context/session-speaker.ts#sessionHasCorpusFiles	catch_empty	1

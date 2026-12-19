@@ -104,12 +104,16 @@ function defaultRebindDelayMs(): number {
  * leads the text. Off, this is the legacy assembly exactly. Always assembles
  * against the serve's OWN registered source [CX2-10].
  */
-export function turnContextWithBrief(engine: BrainEngine, sourceId: string, req: TurnContextRequest, clock: BriefClock = turnBriefClock(), turnBudgetMs?: number): Promise<TurnContextResult> {
-  return withEngineScope(engine, () => assembleScopedTurn(engine, sourceId, req, clock, turnBudgetMs));
+export function turnContextWithBrief(engine: BrainEngine, sourceId: string, req: TurnContextRequest, clock: BriefClock = turnBriefClock(), turnBudgetMs?: number, startedAtMs?: number): Promise<TurnContextResult> {
+  const reqStartedAt = startedAtMs ?? Date.now();
+  return withEngineScope(engine, () => assembleScopedTurn(engine, sourceId, req, clock, turnBudgetMs, reqStartedAt));
 }
 
-async function assembleScopedTurn(engine: BrainEngine, sourceId: string, req: TurnContextRequest, clock: BriefClock, turnBudgetMs?: number): Promise<TurnContextResult> {
+async function assembleScopedTurn(engine: BrainEngine, sourceId: string, req: TurnContextRequest, clock: BriefClock, turnBudgetMs?: number, reqStartedAt: number = Date.now()): Promise<TurnContextResult> {
   const briefOn = await briefEnabled(engine);
+  const innerDeadlineAt = typeof turnBudgetMs === 'number' && turnBudgetMs > 0
+    ? reqStartedAt + Math.max(50, turnBudgetMs - 100)
+    : undefined;
   const base = await assembleTurnContext(engine, {
     sourceId,
     window: req.window ?? [],
@@ -120,7 +124,11 @@ async function assembleScopedTurn(engine: BrainEngine, sourceId: string, req: Tu
     // lexical-arms switch reverts a false-fire regression on the NEXT turn
     // (adversarial F3).
     lexicalArms: lexicalArmsEnabled(loadConfig()),
-    ...(typeof turnBudgetMs === 'number' && turnBudgetMs > 0 ? { deadlineAt: Date.now() + turnBudgetMs } : {}),
+    ...(() => {
+      const proj = (req as unknown as { project?: unknown }).project;
+      return typeof proj === 'string' && proj.trim() ? { project: proj.trim() } : {};
+    })(),
+    ...(innerDeadlineAt !== undefined ? { deadlineAt: innerDeadlineAt } : {}),
   });
   if (base.bounded_memory?.outcome === 'opaque_unknown') return base;
   const last = req.window?.at(-1);
@@ -316,17 +324,21 @@ export async function bindResolveIpcForServe(
       // [CX2-10] Always assembles against the server's OWN registered
       // source — cross-source requests are rejected in the IPC layer via
       // boundSourceId below, and the handler never honors a caller source.
-      turn_context: (req) =>
-        withRequestConfigSnapshot(engine, async () => {
+      turn_context: (req) => {
+        const reqStartedAt = Date.now();
+        return withRequestConfigSnapshot(engine, async () => {
           const rememberCallable = typeof opts.rememberCallable === 'function' ? opts.rememberCallable() : opts.rememberCallable ?? true;
-          const [context, pressure] = await Promise.all([
-            turnContextWithBrief(engine, defaultSource, req, turnBriefClock(), turnContextBudgetMs),
-            // Context-pressure gate for the harness hook (pressure.ts); a surface without remember never warns.
-            readPressureGate(engine, rememberCallable),
-          ]);
-          if (context.bounded_memory?.outcome === 'opaque_unknown') return context;
+          const pressurePromise = readPressureGate(engine, rememberCallable);
+          const context = await turnContextWithBrief(engine, defaultSource, req, turnBriefClock(), turnContextBudgetMs, reqStartedAt);
+          if (context.bounded_memory?.outcome === 'opaque_unknown') {
+            // silent-read-ok: discard in-flight pressure probe after opaque_unknown short-circuit
+            pressurePromise.catch(() => undefined);
+            return context;
+          }
+          const pressure = await pressurePromise;
           return { ...context, pressure };
-        }),
+        });
+      },
       // v0.45.7 ambient recall: boundary context pack. Extracted to
       // context-pack-handler.ts (directly testable against a real engine);
       // the runtime owns entity merge, banking, the since-cursor, and the

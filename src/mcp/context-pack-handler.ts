@@ -267,6 +267,10 @@ export function makeContextPackIpcHandler(
       deadlineAt,
       // #8377 (decision A): injected into a model's context, so hot and entity facts below the owner's tier are quoted.
       untrusted: true,
+      ...(() => {
+        const proj = (req as unknown as { project?: unknown }).project;
+        return typeof proj === 'string' && proj.trim() ? { project: proj.trim() } : {};
+      })(),
       // includePrivate NEVER set on the push path (D2=A).
       // Cathedral 5: banked checkpoint links ride the assembled pack so the
       // post-compaction SessionStart renders them (fail-open []; links that
