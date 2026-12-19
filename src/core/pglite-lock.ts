@@ -129,14 +129,17 @@ function canonicalPath(path: string): string {
 }
 /** Stable sibling survives datastore replacement. Never unlink this file. */
 export function getPgliteKernelLockPath(dataDir: string | undefined): string | undefined {
-  return typeof dataDir === 'string' && dataDir.length > 0 ? `${canonicalPath(dataDir)}.gbrain-owner.lock` : undefined;
+  if (typeof dataDir !== 'string' || inspectPgliteDatabasePath(dataDir) !== null) return undefined;
+  return `${canonicalPath(dataDir.trim())}.gbrain-owner.lock`;
 }
 /** Orchestration lock for `gbrain apply-migrations`; separate from the datastore lock above. */
 export function getPgliteMigrationLockPath(dataDir: string): string {
   return `${canonicalPath(dataDir)}.gbrain-migrations.lock`;
 }
 function getLockDir(dataDir: string | undefined): string {
-  return typeof dataDir === 'string' && dataDir.length > 0 ? join(dataDir, '.gbrain-lock') : '';
+  if (typeof dataDir !== 'string' || inspectPgliteDatabasePath(dataDir) !== null) return '';
+  // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- dataDir passed inspectPgliteDatabasePath validation above and '.gbrain-lock' is a fixed lock subdir name
+  return join(dataDir.trim(), '.gbrain-lock');
 }
 
 /** PID is used for diagnostics and legacy migration, never kernel takeover. */
@@ -250,12 +253,10 @@ function isKernelLockHeldSync(dataDir: string | undefined, metadata: LockMetadat
 }
 
 function inspectHolderMetadata(dataDir: string | undefined): { holder: LockHolderInfo; metadata: LockMetadata | null } {
-  if (typeof dataDir !== 'string' || inspectPgliteDatabasePath(dataDir) !== null) return { holder: { held: false }, metadata: null };
-  const trimmed = dataDir.trim();
-  const lockDir = getLockDir(trimmed);
+  const lockDir = getLockDir(dataDir);
   if (!lockDir || !existsSync(lockDir)) return { holder: { held: false }, metadata: null };
   const metadata = readMetadata(lockDir);
-  const kernelHeld = isKernelLockHeldSync(trimmed, metadata);
+  const kernelHeld = isKernelLockHeldSync(dataDir, metadata);
   const pid = typeof metadata?.pid === 'number' ? metadata.pid : undefined;
   if (kernelHeld === false) return { holder: { held: false, ...(pid !== undefined ? { pid } : {}) }, metadata };
   if (!metadata) return { holder: { held: true }, metadata };

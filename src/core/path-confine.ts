@@ -227,12 +227,14 @@ export async function realpathOrResolveAsync(p: string): Promise<string> {
  * beneath a not-yet-created GBRAIN_HOME).
  */
 export function canonicalizePathWithAncestors(target: string): string {
+  // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- canonicalizes candidate path before containment comparison; performs no file read or write
   let current = resolvePath(target);
   const tail: string[] = [];
   let hops = 0;
   for (let i = 0; i < 4096; i++) {
     if (existsSync(current)) {
       const base = realpathOrResolve(current);
+      // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- reattaches uncreated basename tail segments onto realpath'd ancestor for containment comparison
       return tail.length ? join(base, ...tail) : base;
     }
     let linkTarget: string | null = null;
@@ -259,6 +261,7 @@ export function canonicalizePathWithAncestors(target: string): string {
     current = parent;
   }
   const base = realpathOrResolve(current);
+  // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- reattaches uncreated basename tail segments onto realpath'd ancestor for containment comparison
   return tail.length ? join(base, ...tail) : base;
 }
 

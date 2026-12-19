@@ -566,6 +566,7 @@ export function workspaceRootHash(root: string): string {
 }
 
 export function pushStatusPathForRoot(root: string): string {
+  // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- resolveGbrainHome() is the validated GBRAIN_HOME directory and workspaceRootHash(root) is a 12-char sha256 hex digest
   return join(resolveGbrainHome(), 'bootstrap', `push-status-${workspaceRootHash(root)}.json`);
 }
 

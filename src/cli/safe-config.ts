@@ -13,3 +13,9 @@ export function tryLoadConfig(): GBrainConfig | null {
     return null;
   }
 }
+
+export function overlayMountConfig(mountConfig: GBrainConfig, callerConfig: GBrainConfig | null): GBrainConfig {
+  if (!callerConfig) return mountConfig;
+  const { database_url: _du, database_path: _dp, remote_mcp: _rm, ...callerSettings } = callerConfig;
+  return { ...callerSettings, ...mountConfig };
+}

@@ -65,10 +65,9 @@ function parseArgs(args: string[]): MigrateOpts {
 
   const urlIdx = args.indexOf('--url');
   const pathIdx = args.indexOf('--path');
-  const pathEq = args.find((a) => a.startsWith('--path='));
-  const hasPath = pathEq !== undefined || pathIdx !== -1;
-  const rawPath = pathEq !== undefined ? pathEq.slice('--path='.length) : (pathIdx !== -1 ? args[pathIdx + 1] : undefined);
-  if (hasPath && (rawPath === undefined || rawPath.trim() === '' || (pathEq === undefined && rawPath.startsWith('-')))) {
+  const hasPath = pathIdx !== -1;
+  const rawPath = hasPath ? args[pathIdx + 1] : undefined;
+  if (hasPath && (rawPath === undefined || rawPath.trim() === '' || rawPath.startsWith('-'))) {
     throw opError('invalid_params', '--path requires a non-empty PGLite database directory path.', 'Usage: gbrain migrate --to pglite --path <dir>', { reason: 'invalid_path' });
   }
   const targetPath = hasPath ? rawPath : undefined;
