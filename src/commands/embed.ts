@@ -2051,9 +2051,10 @@ async function embedAllStale(
       afterPageId = last.page_id;
       afterChunkIndex = last.chunk_index;
       if (orderBy === 'updated_desc') {
-        // engine returns `updated_at` as Date or ISO string; normalize to ISO.
-        const lastRow = last as unknown as { updated_at?: string | Date | null };
-        const u = lastRow.updated_at;
+        // `updated_at_iso` carries the column's microseconds; a Date has milliseconds, and a cursor cut to
+        // milliseconds skips every remaining chunk stamped inside the last row's millisecond.
+        const lastRow = last as unknown as { updated_at?: string | Date | null; updated_at_iso?: string };
+        const u = lastRow.updated_at_iso ?? lastRow.updated_at;
         afterUpdatedAt = u instanceof Date ? u.toISOString()
           : typeof u === 'string' ? u
           : null;
