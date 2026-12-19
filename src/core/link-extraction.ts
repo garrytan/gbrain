@@ -22,7 +22,7 @@ import { statedRelationTypes } from './line-grammar.ts';
 import { isValidSourceId } from './source-id.ts';
 import { resolveQualifiedSlug } from './qualified-link-target.ts';
 import { attachResolverBatch, bodyLookup, createLinkTargetMetadataLoader, frontmatterTargets, getResolverBatch,
-  hintedSlugCandidates, preloadBodyTargets, preloadFrontmatterTargets, rethrowInterruptedLinkRead } from './link-target-metadata.ts';
+  hintedSlugCandidates, nearestExisting, pageRelativeWikilinkSlugs, preloadBodyTargets, preloadFrontmatterTargets, rethrowInterruptedLinkRead } from './link-target-metadata.ts';
 import { isDatedTimelineLine, parseInlineCitationTimelineEntries, TIMELINE_LINE_RE, TIMELINE_LINE_RE_CN } from './timeline-citations.ts';
 import { isMaterializedMarkerLine } from './timeline-marker.ts';
 import { slugifyPath, slugifySegment } from './sync.ts';
@@ -896,7 +896,8 @@ export async function extractBodyLinks(slug: string, content: string, pageType: 
   const lookupFor = (ref: EntityRef, refPass: number) => {
     if (!resolver.resolveBasenameMatches) return;
     const href = refPass === 0 ? markdownHrefAt(content, ref.index ?? content.indexOf(ref.name)) : null;
-    return bodyLookup(ref, !!opts.globalBasename, href ? pageRelativeMarkdownSlugs(slug, href) : []);
+    return bodyLookup(ref, !!opts.globalBasename, href ? pageRelativeMarkdownSlugs(slug, href)
+      : ref.needsResolution && !ref.slug.includes('/') ? pageRelativeWikilinkSlugs(slug, ref.slug, normalizeBasename) : []);
   };
   const lookups = batch && await preloadBodyTargets(batch, passRefs, inWindow, lookupFor);
   for (const [refPass, refs] of passRefs.entries()) for (const ref of refs) {
@@ -971,7 +972,9 @@ export async function extractBodyLinks(slug: string, content: string, pageType: 
       // — so `[[Đức Example]]` reaches whichever root page exists with the
       // flag off. Exact slugs only; downstream existence checks drop the miss.
       const bareDirect = new Set<string>();
-      if (slashIdx === -1) {
+      // Flag off: the nearest other page of that name in this page's directory or an ancestor wins, as in the FS walker.
+      const nearest = lookup?.pageRelative ? nearestExisting(lookup.pageRelative.filter(s => s !== slug), await basenameMatches()) : undefined;
+      if (nearest !== undefined) bareDirect.add(nearest); else if (slashIdx === -1) {
         for (const form of [slugifyPath(ref.slug), normalizeBasename(ref.slug)]) {
           if (form && form !== slug) bareDirect.add(form);
         }
@@ -991,7 +994,7 @@ export async function extractBodyLinks(slug: string, content: string, pageType: 
       // wikilinks still require the global_basename flag.
       // The EXACT raw literal is excluded — the direct typed candidate
       // above already covers it (#2576), so keeping it would double-emit.
-      const matches = lookup ? (await basenameMatches()).filter(m => m !== slug &&
+      const matches = lookup && !lookup.pageRelative ? (await basenameMatches()).filter(m => m !== slug &&
         (lookup.filter ? m !== ref.slug && lookup.filter(m) : !bareDirect.has(m))) : [];
       const idx = ref.index ?? content.indexOf(ref.slug);
       const context = idx >= 0 ? excerpt(content, idx, 240) : ref.name;

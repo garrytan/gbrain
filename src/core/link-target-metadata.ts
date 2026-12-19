@@ -245,6 +245,25 @@ interface BodyLookup {
   pageRelative?: string[];
 }
 
+/**
+ * Page-relative slugs for a bare `[[name]]` (no `/`), in the FS walker's resolveSlug order: the linking page's
+ * directory, then each ancestor, stopping before the root, each in both slug grammars (#4855). The first one that is a
+ * page wins (`nearestExisting`); the root-exact forms (#4062) stay the fallback. Empty for a root-level page.
+ */
+export function pageRelativeWikilinkSlugs(pageSlug: string, name: string, normalizeBasename: (s: string) => string): string[] {
+  const forms = [...new Set([slugifyPath(name), normalizeBasename(name)])].filter(Boolean);
+  const dirs = pageSlug.split('/').slice(0, -1);
+  const slugs: string[] = [];
+  for (let keep = dirs.length; keep > 0; keep--) for (const form of forms) slugs.push(`${dirs.slice(0, keep).join('/')}/${form}`);
+  return [...new Set(slugs)];
+}
+
+/** The first of `candidates` that is among `existing`, in candidate order. */
+export function nearestExisting(candidates: readonly string[], existing: readonly string[]): string | undefined {
+  const pages = new Set(existing);
+  return candidates.find(slug => pages.has(slug));
+}
+
 export function bodyLookup(ref: EntityRef, globalBasename: boolean, pageRelative: string[]): BodyLookup | undefined {
   if (ref.needsResolution) {
     const path = ref.slug.includes('/') ? slugifyPath(ref.slug) : '';
@@ -252,6 +271,10 @@ export function bodyLookup(ref: EntityRef, globalBasename: boolean, pageRelative
       return { name: path.slice(path.lastIndexOf('/') + 1), filter: s => s === path || s.endsWith(`/${path}`) };
     }
     if (globalBasename) return { name: ref.slug };
+    if (pageRelative.length) {
+      const allowed = new Set(pageRelative);
+      return { name: ref.slug, pageRelative, filter: s => allowed.has(s) };
+    }
   } else if (pageRelative.length) {
     const name = ref.slug.slice(ref.slug.lastIndexOf('/') + 1);
     if (name.trim() !== name || name !== normalizeSlug(name)) return { name, pageRelative };
