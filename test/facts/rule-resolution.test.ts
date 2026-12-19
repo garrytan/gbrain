@@ -1078,17 +1078,12 @@ for (const backend of testBackends()) {
       await engine.setConfig(RULE_RESOLUTION_ENABLED_KEY, 'true');
 
       // 1. process.env GBRAIN_MEMORY_MOMENT_RULE_RESOLUTION=0 kills resolution even when opts.env is omitted
-      const prevEnv = process.env.GBRAIN_MEMORY_MOMENT_RULE_RESOLUTION;
-      process.env.GBRAIN_MEMORY_MOMENT_RULE_RESOLUTION = '0';
-      try {
+      await withEnv({ [RULE_RESOLUTION_ENABLED_ENV]: '0' }, async () => {
         expect(await isRuleResolutionEnabled(engine)).toBe(false);
         const disabled = await resolveCurrentRules(engine, { source_id: sourceId, remote: false });
         expect(disabled.enabled).toBe(false);
         expect(disabled.status).toBe('disabled');
-      } finally {
-        if (prevEnv === undefined) delete process.env.GBRAIN_MEMORY_MOMENT_RULE_RESOLUTION;
-        else process.env.GBRAIN_MEMORY_MOMENT_RULE_RESOLUTION = prevEnv;
-      }
+      });
 
       // 2. saveScopedCorrection with content_origin: 'inferred' lowers trust tier to agent_written (non-owner)
       const inferredRule = await saveScopedCorrection(engine, {
