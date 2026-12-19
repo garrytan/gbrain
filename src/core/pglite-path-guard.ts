@@ -11,7 +11,7 @@
  */
 import { lstatSync, readdirSync, realpathSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { opError } from './ops/contract.ts';
 import { GBrainError } from './types.ts';
 import { redactDisplayDatabasePath } from './url-redact.ts';
@@ -173,7 +173,8 @@ function resolveInspectablePgliteDir(dbPath: string): string | null {
  * when the leaf itself is a symlink (preserving Emscripten NODEFS's explicit
  * errno 20 refusal on leaf symlinks).
  */
-export function resolveLockedPgliteOpenDir(dbPath: string, lockedDir: string): string {
+export function resolveLockedPgliteOpenDir(dbPath: string, lockDir?: string): string {
+  const lockedDir = lockDir ? dirname(lockDir) : dbPath;
   const targetPath = resolve(dbPath);
   let lst: ReturnType<typeof lstatSync>;
   let realTarget: string;
