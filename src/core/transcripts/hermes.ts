@@ -118,6 +118,8 @@ const HERMES_MODEL_SWITCH_RE = /^\[System: The active model for this chat has ch
 const HERMES_INTERNAL_REASONING_RE = /^\[System: Your previous response contained only internal reasoning\b/;
 const HERMES_SESSION_HANDOFF_RE = /^\[Session was just handed off from\s+\S[^\n]*?\bto\b/;
 const HERMES_HEARTBEAT_RE = /^\[Heartbeat\s*(?:—|--|-)\s*recurring instruction(?:,\s*fires\s+every\s+[^\n\]]+)?\]/;
+/** A cron job's report delivered into a chat session; Hermes stores it as a user row with no display_kind (#11844). */
+const HERMES_CRON_DELIVERY_RE = /^\[Cron delivery:\s+[^\]\n]+\]/;
 const HERMES_COMPACTION_PREFIX_RE = /^\[(?:CONTEXT COMPACTION(?:\s*(?:—|--|-|:)\s*[^\n\]]*|\s+SUMMARY(?:\s*(?:—|--|-|:)\s*[^\n\]]*)?)?|CONTEXT SUMMARY)\]/;
 const HERMES_MERGED_PRIOR_CONTEXT_RE = /^\[PRIOR CONTEXT — for reference only; not a new message\]/;
 const HERMES_MERGED_SUMMARY_DELIMITER_RE = /^\[END OF PRIOR CONTEXT — COMPACTION SUMMARY BELOW\][ \t]*\r?$/m;
@@ -158,7 +160,8 @@ function isLegacyHermesNotice(out: string, displayKind: unknown): boolean {
       HERMES_MODEL_SWITCH_RE.test(out) ||
       HERMES_INTERNAL_REASONING_RE.test(out) ||
       HERMES_SESSION_HANDOFF_RE.test(out) ||
-      HERMES_HEARTBEAT_RE.test(out))
+      HERMES_HEARTBEAT_RE.test(out) ||
+      HERMES_CRON_DELIVERY_RE.test(out))
   );
 }
 
