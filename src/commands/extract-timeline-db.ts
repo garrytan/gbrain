@@ -121,7 +121,7 @@ export async function extractTimelineFromDB(engine: BrainEngine, opts: TimelineD
   const codes = new Set<string>();
   const progress = createProgress(cliOptsToProgressOptions(getCliOptions()));
   progress.start('extract.timeline_db', refs.length);
-  const managed = !opts.dryRun && await managedPersistenceEnabled(engine);
+  const managed = await managedPersistenceEnabled(engine);
   const dryRunSeen = opts.dryRun ? new Set<string>() : null;
   const batch: TimelineBatchInput[] = [];
   // PGLite has no autovacuum: a walk that grows timeline_entries from empty
@@ -160,9 +160,9 @@ export async function extractTimelineFromDB(engine: BrainEngine, opts: TimelineD
       await maybeRefreshPlannerStats(engine, 'extract', { throttle: false }).catch(() => undefined);
     }
     walked++;
-    if (index >= readBatch.start + readBatch.covered) readBatch = await readTimelineBatch(engine, refs, index, managed);
+    if (index >= readBatch.start + readBatch.covered) readBatch = await readTimelineBatch(engine, refs, index, managed || opts.dryRun);
     const snapshot = readBatch.snapshots.get(pageSnapshotKey(source_id, slug)) ?? null;
-    if (managed) {
+    if (managed && !opts.dryRun) {
       try {
         const outcome = await publishPageTimeline(engine, await authorityFor(source_id), slug, source_id, opts,
           { snapshot, stored: !snapshot ? [] : isSegmentedPage(snapshot.page) ? undefined : readBatch.stored.get(Number(snapshot.page.id)) ?? [] });
@@ -182,22 +182,39 @@ export async function extractTimelineFromDB(engine: BrainEngine, opts: TimelineD
     const page = snapshot?.page ?? null;
     if (!page || isQuarantined(page.frontmatter)) continue;
     if (opts.typeFilter && page.type !== opts.typeFilter) continue;
-    // A segmented body is read block by block (segmentedTimelineText), never as one string.
-    const segmented = isSegmentedPage(page) ? await segmentedTimelineText(engine, page) : null;
-    const fullContent = segmented ?? page.compiled_truth + '\n' + page.timeline;
-    if (!opts.dryRun) await retractRemovedTimelineEntries(engine, slug, source_id, fullContent, snapshot ? { expectedRevision: snapshot.revision } : {});
-    let entries = segmented ? segmented.entries : parseTimelineEntries(page.compiled_truth + '\n' + page.timeline);
-    // --infer-dates: pages with no in-body timeline line but a trustworthy
-    // content date (frontmatter / filename) get one anchor entry at that date.
-    if (entries.length === 0 && opts.inferDates) {
-      const anchor = anchorFor(page, slug);
-      if (anchor) entries = [anchor];
+    const stored = isSegmentedPage(page) ? undefined : readBatch.stored.get(Number(page.id)) ?? [];
+    let entries: Array<{ date: string; source?: string; summary: string; detail?: string }>;
+    if (managed) {
+      // A preview uses the read-only plan without acquiring a writer.
+      entries = (await plannedTimeline(engine, page, slug, source_id, opts.inferDates === true, stored)).entries;
+    } else {
+      // A segmented body is read block by block (segmentedTimelineText), never as one string.
+      const segmented = isSegmentedPage(page) ? await segmentedTimelineText(engine, page) : null;
+      const fullContent = segmented ?? page.compiled_truth + '\n' + page.timeline;
+      if (!opts.dryRun) await retractRemovedTimelineEntries(engine, slug, source_id, fullContent, snapshot ? { expectedRevision: snapshot.revision } : {});
+      entries = segmented ? segmented.entries : parseTimelineEntries(page.compiled_truth + '\n' + page.timeline);
+      // --infer-dates: pages with no in-body timeline line but a trustworthy
+      // content date (frontmatter / filename) get one anchor entry at that date.
+      if (entries.length === 0 && opts.inferDates) {
+        const anchor = anchorFor(page, slug);
+        if (anchor) entries = [anchor];
+      }
+      if (dryRunSeen && entries.length) {
+        // A real batch ignores conflicts, so a preview omits rows already stored.
+        const recorded = new Set<string>();
+        const remember = (row: { date: string; source?: string | null; summary: string }) => {
+          recorded.add(JSON.stringify([row.date, row.source ?? '', row.summary]));
+        };
+        if (stored) stored.forEach(row => remember({ ...row, date: row.date_text }));
+        else await eachStoredTimelineRow(engine, Number(page.id), row => remember({ ...row, date: row.date_text }));
+        entries = entries.filter(row => !recorded.has(JSON.stringify([row.date, row.source ?? '', row.summary])));
+      }
     }
     const completion = extractCompletionKey(source_id, slug, snapshot!.revision);
     if (!opts.dryRun) { if (entries.length) unflushed.add(completion); else opts.completed?.add(completion); }
     for (const [n, entry] of entries.entries()) {
       if (dryRunSeen) {
-        const key = `${source_id}::${slug}::${entry.date}::${entry.summary}`;
+        const key = JSON.stringify([source_id, slug, entry.date, entry.source ?? '', entry.summary]);
         if (dryRunSeen.has(key)) continue;
         dryRunSeen.add(key);
         if (opts.jsonMode) {
