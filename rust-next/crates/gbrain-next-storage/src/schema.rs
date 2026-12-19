@@ -2,10 +2,12 @@
 
 use gbrain_next_domain::{
     AclRef, ChunkId, ChunkPolicyMeta, MemberId, PageId, PageReaders, PageSlug, Principal,
-    QualifiedRuleId, SafeText, SourceNamespace, TimestampUs,
+    QualifiedRuleId, SafeText, SourceNamespace, TimestampUs, legacy_claim_fingerprint_v0,
+    pg_fact_normalize, pg_fact_normalize_v1,
 };
 use redb::TableDefinition;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
 use crate::codec::{
     Decoder, Encoder, MAX_DECODE_BLOB_BYTES, MAX_DECODE_STRING_BYTES, decode_json_row,
@@ -20,6 +22,8 @@ pub const STORE_FORMAT_MAGIC: &[u8] = b"GBRAIN-NEXT-STORE-V1";
 /// Format metadata key in `META_SCHEMA`.
 pub const META_KEY_FORMAT: &str = "format";
 pub(crate) const META_KEY_COUNTERS: &str = "counters";
+/// Additive one-time backfill completion marker in `META_SCHEMA` (preserves `STORE_FORMAT_VERSION = 1`).
+pub const META_KEY_WITHDRAWALS_BACKFILL: &str = "fact_withdrawals_backfill_v1";
 
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
 pub(crate) struct StoreCounters {
@@ -70,6 +74,11 @@ pub const SOURCE_MANIFEST: TableDefinition<&str, &[u8]> = TableDefinition::new("
 /// Per-document Axis-2 extraction ledger.
 pub const EXTRACTION_LEDGER: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("extraction_ledger");
+/// Durable fact withdrawal fence keyed without visibility: `[source_id, 0x00, subject_or_star, 0x00, hash_key]`.
+pub const FACT_WITHDRAWALS: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("fact_withdrawals");
+/// Durable fact purge tombstones keyed without visibility: `[source_id, 0x00, subject_or_star, 0x00, hash_key]`.
+pub const FACT_PURGES: TableDefinition<&[u8], &[u8]> = TableDefinition::new("fact_purges");
 
 /// Authoritative v1 format fence stored in `META_SCHEMA["format"]`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -265,6 +274,8 @@ json_row_codec!(
     IndexCoverageRow => MAX_DECODE_STRING_BYTES,
     SourceManifestRow => MAX_DECODE_STRING_BYTES,
     ExtractionLedgerRow => MAX_DECODE_STRING_BYTES,
+    FactWithdrawalRow => MAX_DECODE_STRING_BYTES,
+    FactPurgeRow => MAX_DECODE_STRING_BYTES,
 );
 
 /// Zero-duplication chunk pointer row stored in `CHUNKS` (fixed 18 bytes).
@@ -498,4 +509,98 @@ pub struct ExtractionLedgerRow {
     pub updated_at_us: TimestampUs,
     /// Optional redacted diagnostic note.
     pub detail: Option<SafeText>,
+}
+
+fn sha256_lower_hex(bytes: &[u8]) -> String {
+    let digest = Sha256::digest(bytes);
+    let mut out = String::with_capacity(64);
+    for b in digest {
+        use std::fmt::Write as _;
+        let _ = write!(out, "{b:02x}");
+    }
+    out
+}
+
+/// Computes the exact PostgreSQL `gbrain_fact_fingerprint` v2 SHA-256 hex digest (64 chars).
+pub fn fact_fingerprint_v2_hex(claim: &str) -> String {
+    sha256_lower_hex(pg_fact_normalize(claim).as_bytes())
+}
+
+/// Computes the exact PostgreSQL `gbrain_fact_fingerprint_v1` SHA-256 hex digest (64 chars).
+pub fn fact_fingerprint_v1_hex(claim: &str) -> String {
+    sha256_lower_hex(pg_fact_normalize_v1(claim).as_bytes())
+}
+
+/// Computes the legacy `#12087` 16-hex truncated struck prefix for one-time backfill matching.
+pub fn legacy_withdrawn_prefix_16(claim: &str) -> String {
+    let full = sha256_lower_hex(legacy_claim_fingerprint_v0(claim).as_bytes());
+    full[..16].to_owned()
+}
+
+/// Builds a visibility-free fact ledger key with disjoint control-byte scope tags
+/// (`0x01` wildcard `None` vs `0x02` page-scoped `Some(slug)`), preventing `PageSlug("*")` forgery.
+pub fn make_fact_ledger_key(source_id: &str, subject: Option<&str>, hash_key: &str) -> Vec<u8> {
+    let subj_len = subject.map_or(0, str::len);
+    let mut out = Vec::with_capacity(source_id.len() + subj_len + hash_key.len() + 3);
+    out.extend_from_slice(source_id.as_bytes());
+    out.push(0);
+    match subject {
+        None => out.push(1),
+        Some(subj) => {
+            out.push(2);
+            out.extend_from_slice(subj.as_bytes());
+        }
+    }
+    out.push(0);
+    out.extend_from_slice(hash_key.as_bytes());
+    out
+}
+
+/// Persistent withdrawal fence row stored in `FACT_WITHDRAWALS` (hashes only; zero claim text).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FactWithdrawalRow {
+    /// Owning source namespace.
+    pub source_id: SourceNamespace,
+    /// Entity slug when scoped, or `None` for source-wide `"*"` reach.
+    pub subject: Option<PageSlug>,
+    /// Prefixed hash digest (`v2:<64-hex>`, `v1:<64-hex>`, or `l16:<16-hex>`).
+    pub fact_hash: String,
+    /// UTC withdrawal microsecond timestamp.
+    pub withdrawn_at_us: TimestampUs,
+    /// Short reason tag (never claim text).
+    pub reason: SafeText,
+}
+
+/// Persistent purge tombstone row stored in `FACT_PURGES` (hashes only; zero claim text).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FactPurgeRow {
+    /// Owning source namespace.
+    pub source_id: SourceNamespace,
+    /// Entity slug when scoped, or `None` for source-wide `"*"` reach.
+    pub subject: Option<PageSlug>,
+    /// Prefixed hash digest (`v2:<64-hex>`, `v1:<64-hex>`, or `l16:<16-hex>`).
+    pub fact_hash: String,
+    /// UTC purge microsecond timestamp.
+    pub purged_at_us: TimestampUs,
+}
+
+/// Whether a claim matched `FACT_WITHDRAWALS` or `FACT_PURGES`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FactBlockKind {
+    /// Claim was explicitly withdrawn (`fact_withdrawn`).
+    Withdrawn,
+    /// Claim was permanently purged (`fact_purged`).
+    Purged,
+}
+
+/// Remote-safe blocked-claim descriptor (zero claim text leaked).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FactBlockMatch {
+    /// Whether withdrawal or purge blocked the claim.
+    pub kind: FactBlockKind,
+    /// 16-char lowercase hex prefix of the claim's v2 fingerprint.
+    pub fingerprint_prefix: String,
 }

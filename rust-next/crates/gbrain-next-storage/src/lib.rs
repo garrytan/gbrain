@@ -23,17 +23,22 @@ pub use durability::{
 pub use error::{PoisonRecord, StorageError, StoreUnreadableReason};
 pub use overlay::{
     ChunkWriteInput, DEFAULT_IDEMPOTENCY_MIN_RETENTION_US, DEFAULT_MAX_IDEMPOTENCY_KEYS,
-    LinkWriteInput, MAX_BATCH_BYTES, MAX_BATCH_OPS, PageWriteInput, WriteBatch, WriteOp,
+    FactPurgeInput, FactWithdrawalInput, LinkWriteInput, MAX_BATCH_BYTES, MAX_BATCH_OPS,
+    PageWriteInput, WriteBatch, WriteOp,
 };
 pub use schema::{
     ALIASES, BACKLINKS, BATCH_RECEIPTS, BatchReceipt, BatchReceiptStatus, CHUNKS, ChunkRow,
-    EXTRACTION_LEDGER, ExtractionLedgerRow, ExtractionStatus, IDEMPOTENCY_KEYS, INDEX_COVERAGE,
-    INDEX_LOG, IdempotencyRecord, IndexCoverageRow, IndexLogEntry, IndexLogMutation,
-    IndexLogOpKind, LINKS, LinkRow, META_KEY_FORMAT, META_SCHEMA, PAGE_BODIES, PAGE_ID_TO_SLOT,
-    PAGE_META, POLICY_SETS, PageMetaRow, PolicyKey, SLUG_INDEX, SOURCE_MANIFEST,
-    STORE_FORMAT_MAGIC, STORE_FORMAT_VERSION, SourceManifestRow, StoreFormatMeta,
+    EXTRACTION_LEDGER, ExtractionLedgerRow, ExtractionStatus, FACT_PURGES, FACT_WITHDRAWALS,
+    FactBlockKind, FactBlockMatch, FactPurgeRow, FactWithdrawalRow, IDEMPOTENCY_KEYS,
+    INDEX_COVERAGE, INDEX_LOG, IdempotencyRecord, IndexCoverageRow, IndexLogEntry,
+    IndexLogMutation, IndexLogOpKind, LINKS, LinkRow, META_KEY_FORMAT,
+    META_KEY_WITHDRAWALS_BACKFILL, META_SCHEMA, PAGE_BODIES, PAGE_ID_TO_SLOT, PAGE_META,
+    POLICY_SETS, PageMetaRow, PolicyKey, SLUG_INDEX, SOURCE_MANIFEST, STORE_FORMAT_MAGIC,
+    STORE_FORMAT_VERSION, SourceManifestRow, StoreFormatMeta, fact_fingerprint_v1_hex,
+    fact_fingerprint_v2_hex, legacy_withdrawn_prefix_16, make_fact_ledger_key,
 };
 pub use storage::{
     AliasLookup, CommitReceipt, DEFAULT_CACHE_SIZE_BYTES, IntegritySummary, OpenOptions,
-    PageStateSnapshot, Storage, StorageHealth, StorageIoStats,
+    PageStateSnapshot, Storage, StorageHealth, StorageIoStats, check_fact_blocked_tx,
+    has_any_fact_tombstones,
 };

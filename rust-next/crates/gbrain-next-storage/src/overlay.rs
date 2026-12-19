@@ -16,6 +16,7 @@ use crate::codec::{
 use crate::error::StorageError;
 use crate::schema::{
     BatchReceipt, ExtractionLedgerRow, LinkRow, PageMetaRow, PolicyKey, SourceManifestRow,
+    fact_fingerprint_v1_hex, fact_fingerprint_v2_hex, legacy_withdrawn_prefix_16,
 };
 
 type Res<T> = Result<T, StorageError>;
@@ -111,6 +112,134 @@ pub enum WriteOp {
     UpdateSourceManifest(SourceManifestRow),
     /// Record one Axis-2 `EXTRACTION_LEDGER` row.
     RecordExtractionStatus(ExtractionLedgerRow),
+    /// Record persistent `FACT_WITHDRAWALS` hashes (v2, v1, and/or legacy 16-hex prefix; zero claim text).
+    RecordFactWithdrawal(FactWithdrawalInput),
+    /// Atomically record many `FACT_WITHDRAWALS` entries inside one `WriteOp` (bounded by `MAX_BATCH_BYTES`).
+    RecordFactWithdrawals(Vec<FactWithdrawalInput>),
+    /// Record persistent `FACT_PURGES` hashes (zero claim text).
+    RecordFactPurge(FactPurgeInput),
+    /// Atomically record many `FACT_PURGES` entries inside one `WriteOp` (bounded by `MAX_BATCH_BYTES`).
+    RecordFactPurges(Vec<FactPurgeInput>),
+}
+
+/// Atomic `FACT_WITHDRAWALS` write input (stores hashes only; zero claim text on disk).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FactWithdrawalInput {
+    /// Owning source namespace.
+    pub source_id: SourceNamespace,
+    /// Entity slug when scoped, or `None` for source-wide `"*"` reach.
+    pub subject: Option<PageSlug>,
+    /// Optional 64-hex PostgreSQL v2 fingerprint.
+    pub fp_v2: Option<String>,
+    /// Optional 64-hex PostgreSQL v1 fingerprint.
+    pub fp_v1: Option<String>,
+    /// Optional 16-hex legacy `#12087` struck prefix.
+    pub legacy_prefix_16: Option<String>,
+    /// UTC withdrawal timestamp.
+    pub withdrawn_at_us: TimestampUs,
+    /// Short reason tag.
+    pub reason: SafeText,
+}
+
+impl FactWithdrawalInput {
+    /// Constructs a withdrawal entry covering PG v2, PG v1, and legacy `#12087` 16-hex hashes.
+    pub fn for_claim(
+        source_id: SourceNamespace,
+        subject: Option<PageSlug>,
+        claim: &str,
+        withdrawn_at_us: TimestampUs,
+        reason: SafeText,
+    ) -> Self {
+        Self {
+            source_id,
+            subject,
+            fp_v2: Some(fact_fingerprint_v2_hex(claim)),
+            fp_v1: Some(fact_fingerprint_v1_hex(claim)),
+            legacy_prefix_16: Some(legacy_withdrawn_prefix_16(claim)),
+            withdrawn_at_us,
+            reason,
+        }
+    }
+    /// Constructs a withdrawal entry for a backfilled legacy `#12087` 16-hex struck tag.
+    pub fn for_legacy_prefix(
+        source_id: SourceNamespace,
+        subject: Option<PageSlug>,
+        prefix_16: &str,
+        withdrawn_at_us: TimestampUs,
+        reason: SafeText,
+    ) -> Self {
+        Self {
+            source_id,
+            subject,
+            fp_v2: None,
+            fp_v1: None,
+            legacy_prefix_16: Some(prefix_16.to_ascii_lowercase()),
+            withdrawn_at_us,
+            reason,
+        }
+    }
+    pub(crate) fn hash_keys(&self) -> Vec<String> {
+        let mut out = Vec::with_capacity(3);
+        if let Some(ref v2) = self.fp_v2 {
+            out.push(format!("v2:{}", v2.to_ascii_lowercase()));
+        }
+        if let Some(ref v1) = self.fp_v1 {
+            out.push(format!("v1:{}", v1.to_ascii_lowercase()));
+        }
+        if let Some(ref l16) = self.legacy_prefix_16 {
+            out.push(format!("l16:{}", l16.to_ascii_lowercase()));
+        }
+        out
+    }
+}
+
+/// Atomic `FACT_PURGES` write input (stores hashes only; zero claim text on disk).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FactPurgeInput {
+    /// Owning source namespace.
+    pub source_id: SourceNamespace,
+    /// Entity slug when scoped, or `None` for source-wide `"*"` reach.
+    pub subject: Option<PageSlug>,
+    /// Optional 64-hex PostgreSQL v2 fingerprint.
+    pub fp_v2: Option<String>,
+    /// Optional 64-hex PostgreSQL v1 fingerprint.
+    pub fp_v1: Option<String>,
+    /// Optional 16-hex legacy `#12087` prefix.
+    pub legacy_prefix_16: Option<String>,
+    /// UTC purge timestamp.
+    pub purged_at_us: TimestampUs,
+}
+
+impl FactPurgeInput {
+    /// Constructs a purge tombstone covering PG v2, PG v1, and legacy 16-hex hashes.
+    pub fn for_claim(
+        source_id: SourceNamespace,
+        subject: Option<PageSlug>,
+        claim: &str,
+        purged_at_us: TimestampUs,
+    ) -> Self {
+        Self {
+            source_id,
+            subject,
+            fp_v2: Some(fact_fingerprint_v2_hex(claim)),
+            fp_v1: Some(fact_fingerprint_v1_hex(claim)),
+            legacy_prefix_16: Some(legacy_withdrawn_prefix_16(claim)),
+            purged_at_us,
+        }
+    }
+    pub(crate) fn hash_keys(&self) -> Vec<String> {
+        let mut out = Vec::with_capacity(3);
+        if let Some(ref v2) = self.fp_v2 {
+            out.push(format!("v2:{}", v2.to_ascii_lowercase()));
+        }
+        if let Some(ref v1) = self.fp_v1 {
+            out.push(format!("v1:{}", v1.to_ascii_lowercase()));
+        }
+        if let Some(ref l16) = self.legacy_prefix_16 {
+            out.push(format!("l16:{}", l16.to_ascii_lowercase()));
+        }
+        out
+    }
 }
 
 /// Bounded atomic batch request validated before opening `redb::WriteTransaction`.
@@ -135,6 +264,21 @@ impl WriteBatch {
     pub fn push(mut self, op: WriteOp) -> Self {
         self.ops.push(op);
         self
+    }
+
+    /// Validates all structural, encoding, and byte-cap invariants on this batch purely in memory (zero DB access).
+    pub fn validate_pure(&self) -> Res<()> {
+        let _ = self.validate()?;
+        Ok(())
+    }
+
+    /// Validates a single op purely in memory and returns its conservative batch byte budget
+    /// (`max(raw_bytes, encoded_bytes)`) for O(N) batch packing without quadratic re-encoding.
+    pub fn validated_op_budget(op: &WriteOp) -> Res<usize> {
+        let raw = precheck_raw_op_bytes(op)?;
+        let mut hasher = Sha256::new();
+        let (_, enc) = validate_single_op(op, &mut hasher)?;
+        Ok(raw.max(enc))
     }
 
     pub(crate) fn validate(&self) -> Res<ValidatedBatch<'_>> {
@@ -194,6 +338,10 @@ pub(crate) enum StagedOp<'a> {
     RecordBatchReceipt(&'a BatchReceipt),
     UpdateSourceManifest(&'a SourceManifestRow),
     RecordExtractionStatus(&'a ExtractionLedgerRow),
+    RecordFactWithdrawal(&'a FactWithdrawalInput),
+    RecordFactWithdrawals(&'a [FactWithdrawalInput]),
+    RecordFactPurge(&'a FactPurgeInput),
+    RecordFactPurges(&'a [FactPurgeInput]),
 }
 
 pub(crate) struct StagedUpsert<'a> {
@@ -293,6 +441,24 @@ fn precheck_raw_op_bytes(op: &WriteOp) -> Res<usize> {
             let row_raw = sat_sum(&[e.source_id.as_str().len(), dl, det]);
             check_row_cap("ExtractionLedgerRow", row_raw, MAX_DECODE_STRING_BYTES)?;
             Ok(64_usize.saturating_add(row_raw))
+        }
+        WriteOp::RecordFactWithdrawal(w) => precheck_withdrawal_bytes(w),
+        WriteOp::RecordFactWithdrawals(ws) => {
+            let mut total = 16_usize;
+            for w in ws {
+                total = total.saturating_add(precheck_withdrawal_bytes(w)?);
+                check_row_cap("MAX_BATCH_BYTES", total, MAX_BATCH_BYTES)?;
+            }
+            Ok(total)
+        }
+        WriteOp::RecordFactPurge(p) => Ok(precheck_purge_bytes(p)),
+        WriteOp::RecordFactPurges(ps) => {
+            let mut total = 16_usize;
+            for p in ps {
+                total = total.saturating_add(precheck_purge_bytes(p));
+                check_row_cap("MAX_BATCH_BYTES", total, MAX_BATCH_BYTES)?;
+            }
+            Ok(total)
         }
     }
 }
@@ -469,7 +635,173 @@ fn validate_single_op<'a>(op: &'a WriteOp, hasher: &mut Sha256) -> Res<(StagedOp
             hasher.update(&enc);
             Ok((StagedOp::RecordExtractionStatus(e), 64 + enc.len()))
         }
+        WriteOp::RecordFactWithdrawal(w) => {
+            hasher.update([7_u8]);
+            let bytes = validate_and_hash_withdrawal(w, hasher)?;
+            Ok((StagedOp::RecordFactWithdrawal(w), bytes))
+        }
+        WriteOp::RecordFactWithdrawals(ws) => {
+            hasher.update([9_u8]);
+            hasher.update((ws.len() as u32).to_le_bytes());
+            let mut bytes = 16_usize;
+            for w in ws {
+                bytes = bytes.saturating_add(validate_and_hash_withdrawal(w, hasher)?);
+                check_row_cap("MAX_BATCH_BYTES", bytes, MAX_BATCH_BYTES)?;
+            }
+            Ok((StagedOp::RecordFactWithdrawals(ws.as_slice()), bytes))
+        }
+        WriteOp::RecordFactPurge(p) => {
+            hasher.update([8_u8]);
+            let bytes = validate_and_hash_purge(p, hasher)?;
+            Ok((StagedOp::RecordFactPurge(p), bytes))
+        }
+        WriteOp::RecordFactPurges(ps) => {
+            hasher.update([10_u8]);
+            hasher.update((ps.len() as u32).to_le_bytes());
+            let mut bytes = 16_usize;
+            for p in ps {
+                bytes = bytes.saturating_add(validate_and_hash_purge(p, hasher)?);
+                check_row_cap("MAX_BATCH_BYTES", bytes, MAX_BATCH_BYTES)?;
+            }
+            Ok((StagedOp::RecordFactPurges(ps.as_slice()), bytes))
+        }
     }
+}
+
+fn precheck_withdrawal_bytes(w: &FactWithdrawalInput) -> Res<usize> {
+    check_row_cap("reason", w.reason.as_str().len(), MAX_DECODE_STRING_BYTES)?;
+    Ok(160_usize
+        .saturating_add(w.source_id.as_str().len())
+        .saturating_add(w.subject.as_ref().map_or(1, |s| s.as_str().len()))
+        .saturating_add(w.reason.as_str().len())
+        .saturating_mul(3))
+}
+
+fn precheck_purge_bytes(p: &FactPurgeInput) -> usize {
+    160_usize
+        .saturating_add(p.source_id.as_str().len())
+        .saturating_add(p.subject.as_ref().map_or(1, |s| s.as_str().len()))
+        .saturating_mul(3)
+}
+
+fn validate_and_hash_withdrawal(w: &FactWithdrawalInput, hasher: &mut Sha256) -> Res<usize> {
+    validate_fact_hashes(
+        w.fp_v2.as_deref(),
+        w.fp_v1.as_deref(),
+        w.legacy_prefix_16.as_deref(),
+    )?;
+    // Exclude wall-clock withdrawn_at_us from request_sha256 so idempotent retries replay cleanly.
+    hasher.update(w.source_id.as_str().as_bytes());
+    hasher.update([0_u8]);
+    match &w.subject {
+        None => hasher.update([1_u8]),
+        Some(s) => {
+            hasher.update([2_u8]);
+            hasher.update(s.as_str().as_bytes());
+        }
+    }
+    hasher.update([0_u8]);
+    let hks = w.hash_keys();
+    let mut total = 0_usize;
+    for hk in &hks {
+        hasher.update(hk.as_bytes());
+        hasher.update([0_u8]);
+        let enc = crate::schema::FactWithdrawalRow {
+            source_id: w.source_id.clone(),
+            subject: w.subject.clone(),
+            fact_hash: hk.clone(),
+            withdrawn_at_us: w.withdrawn_at_us,
+            reason: w.reason.clone(),
+        }
+        .encode();
+        check_row_cap("FactWithdrawalRow", enc.len(), MAX_DECODE_STRING_BYTES)?;
+        let key_len = w.source_id.as_str().len()
+            + w.subject.as_ref().map_or(0, |s| s.as_str().len())
+            + hk.len()
+            + 3;
+        total = total.saturating_add(key_len).saturating_add(enc.len());
+    }
+    hasher.update(w.reason.as_str().as_bytes());
+    hasher.update([0_u8]);
+    Ok(total.max(64))
+}
+
+fn validate_and_hash_purge(p: &FactPurgeInput, hasher: &mut Sha256) -> Res<usize> {
+    validate_fact_hashes(
+        p.fp_v2.as_deref(),
+        p.fp_v1.as_deref(),
+        p.legacy_prefix_16.as_deref(),
+    )?;
+    // Exclude wall-clock purged_at_us from request_sha256 so idempotent retries replay cleanly.
+    hasher.update(p.source_id.as_str().as_bytes());
+    hasher.update([0_u8]);
+    match &p.subject {
+        None => hasher.update([1_u8]),
+        Some(s) => {
+            hasher.update([2_u8]);
+            hasher.update(s.as_str().as_bytes());
+        }
+    }
+    hasher.update([0_u8]);
+    let hks = p.hash_keys();
+    let mut total = 0_usize;
+    for hk in &hks {
+        hasher.update(hk.as_bytes());
+        hasher.update([0_u8]);
+        let enc = crate::schema::FactPurgeRow {
+            source_id: p.source_id.clone(),
+            subject: p.subject.clone(),
+            fact_hash: hk.clone(),
+            purged_at_us: p.purged_at_us,
+        }
+        .encode();
+        check_row_cap("FactPurgeRow", enc.len(), MAX_DECODE_STRING_BYTES)?;
+        let key_len = p.source_id.as_str().len()
+            + p.subject.as_ref().map_or(0, |s| s.as_str().len())
+            + hk.len()
+            + 3;
+        total = total.saturating_add(key_len).saturating_add(enc.len());
+    }
+    Ok(total.max(64))
+}
+
+pub(crate) fn validate_fact_hashes(
+    fp_v2: Option<&str>,
+    fp_v1: Option<&str>,
+    legacy_16: Option<&str>,
+) -> Res<()> {
+    if fp_v2.is_none() && fp_v1.is_none() && legacy_16.is_none() {
+        return Err(StorageError::invalid_argument(
+            "fact_hash",
+            "at least one fingerprint hash or legacy prefix is required",
+        ));
+    }
+    let is_hex = |s: &str, len: usize| s.len() == len && s.bytes().all(|b| b.is_ascii_hexdigit());
+    if let Some(h) = fp_v2
+        && !is_hex(h, 64)
+    {
+        return Err(StorageError::invalid_argument(
+            "fp_v2",
+            "expected 64-char hex SHA-256",
+        ));
+    }
+    if let Some(h) = fp_v1
+        && !is_hex(h, 64)
+    {
+        return Err(StorageError::invalid_argument(
+            "fp_v1",
+            "expected 64-char hex SHA-256",
+        ));
+    }
+    if let Some(h) = legacy_16
+        && !is_hex(h, 16)
+    {
+        return Err(StorageError::invalid_argument(
+            "legacy_prefix_16",
+            "expected 16-char hex prefix",
+        ));
+    }
+    Ok(())
 }
 
 fn resolve_member_owner(slug: &PageSlug, explicit: Option<&MemberId>) -> Res<Option<MemberId>> {
@@ -565,6 +897,85 @@ mod tests {
         };
         assert!(matches!(
             precheck_raw_op_bytes(&WriteOp::RecordBatchReceipt(rec)),
+            Err(StorageError::BatchLimitExceeded { .. })
+        ));
+    }
+
+    #[test]
+    fn validated_op_budget_dominates_raw_and_encoded_and_rejects_invalid_ops() {
+        let valid = WriteOp::UpsertPage(Box::new(PageWriteInput {
+            page_id: PageId::new(1).unwrap(),
+            source_id: SourceNamespace::new("notes").unwrap(),
+            slug: PageSlug::new("budget-ok").unwrap(),
+            title: SafeText::new("Budget OK").unwrap(),
+            member_owner_id: None,
+            page_type: SafeText::new("note").unwrap(),
+            policy: PolicyKey::public_world(SourceNamespace::new("notes").unwrap()),
+            effective_date_us: TimestampUs::new(1).unwrap(),
+            body: "hello budget world".into(),
+            sections: vec![SectionSpan {
+                section_id: 0,
+                byte_start: 0,
+                byte_end: 18,
+            }],
+            chunks: vec![ChunkWriteInput {
+                chunk_id: ChunkId::new(1).unwrap(),
+                section_id: 0,
+                byte_start: 0,
+                byte_end: 18,
+                doc_len: 3,
+            }],
+            links: vec![],
+            aliases: vec![SafeText::new("Budget Alias").unwrap()],
+        }));
+        let budget = WriteBatch::validated_op_budget(&valid).unwrap();
+        let raw = precheck_raw_op_bytes(&valid).unwrap();
+        let mut hasher = Sha256::new();
+        let (_, enc) = validate_single_op(&valid, &mut hasher).unwrap();
+        assert!(budget >= raw && budget >= enc);
+
+        let bad_utf8 = WriteOp::UpsertPage(Box::new(PageWriteInput {
+            page_id: PageId::new(2).unwrap(),
+            source_id: SourceNamespace::new("notes").unwrap(),
+            slug: PageSlug::new("budget-bad-utf8").unwrap(),
+            title: SafeText::new("Bad UTF-8").unwrap(),
+            member_owner_id: None,
+            page_type: SafeText::new("note").unwrap(),
+            policy: PolicyKey::public_world(SourceNamespace::new("notes").unwrap()),
+            effective_date_us: TimestampUs::new(1).unwrap(),
+            body: "é".into(),
+            sections: vec![SectionSpan {
+                section_id: 0,
+                byte_start: 0,
+                byte_end: 2,
+            }],
+            chunks: vec![ChunkWriteInput {
+                chunk_id: ChunkId::new(2).unwrap(),
+                section_id: 0,
+                byte_start: 0,
+                byte_end: 1,
+                doc_len: 1,
+            }],
+            links: vec![],
+            aliases: vec![],
+        }));
+        assert!(matches!(
+            WriteBatch::validated_op_budget(&bad_utf8),
+            Err(StorageError::InvalidArgument { .. })
+        ));
+
+        let huge = SafeText::new("x".repeat(MAX_DECODE_STRING_BYTES + 1)).unwrap();
+        let bad_huge = WriteOp::RecordBatchReceipt(BatchReceipt {
+            source_id: SourceNamespace::new("notes").unwrap(),
+            run_id: huge,
+            batch_index: 0,
+            expected_batches: 1,
+            item_count: 1,
+            status: BatchReceiptStatus::Committed,
+            recorded_at_us: TimestampUs::new(1).unwrap(),
+        });
+        assert!(matches!(
+            WriteBatch::validated_op_budget(&bad_huge),
             Err(StorageError::BatchLimitExceeded { .. })
         ));
     }

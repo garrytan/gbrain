@@ -856,9 +856,9 @@ export async function printSearchModeUpgradeBanner(engine: BrainEngine, opts: { 
  */
 async function applySelfUpgradeSetup(noAutopilotInstall: boolean): Promise<void> {
   try {
-    const { loadConfig, saveConfig } = await import('../core/config.ts');
-    const cfg = loadConfig();
-    if (cfg) {
+    const { loadConfigFileOnly, saveConfig } = await import('../core/config.ts');
+    const cfg = loadConfigFileOnly();
+    if (cfg && !Object.keys(cfg).every((k) => k === 'skills' || k === 'secrets')) {
       const su = cfg.self_upgrade ?? {};
       let changed = false;
       if (su.mode === undefined) {
@@ -972,9 +972,9 @@ export async function runPostUpgrade(args: string[] = []): Promise<void> {
     // pass, banners, prompts and recovery checks below still run.
     if (exitCode !== undefined && exitCode !== 0) process.exit(finishPostUpgrade(json, report, exitCode, failure));
   } catch (e) {
+    const { isForeignDatabaseError } = await import('../core/foreign-database-guard.ts');
+    if (isForeignDatabaseError(e)) { if (!json) console.error(e.message + (e.suggestion ? '\n' + e.suggestion : '')); process.exit(finishPostUpgrade(json, report, 1, e)); }
     // Surface the error but don't throw — post-upgrade is best-effort.
-    // Users can re-run `gbrain apply-migrations` manually if they want
-    // to retry.
     const msg = e instanceof Error ? e.message : String(e);
     console.error(`\napply-migrations failed: ${msg}`);
     console.error(isThinClient(loadConfig())
@@ -987,8 +987,9 @@ export async function runPostUpgrade(args: string[] = []): Promise<void> {
   // without replaying DDL a second time when apply-migrations already brought
   // the schema to head.
   try {
-    const { loadConfig: lcSchema, toEngineConfig: toCfgSchema, isThinClient: isThinSchema } = await import('../core/config.ts');
+    const { loadConfig: lcSchema, toEngineConfig: toCfgSchema, isThinClient: isThinSchema, getDbUrlSource } = await import('../core/config.ts');
     const { createEngine } = await import('../core/engine-factory.ts');
+    const { assertNotForeignDatabase } = await import('../core/foreign-database-guard.ts');
     const cfgSchema = lcSchema();
     if (cfgSchema && isThinSchema(cfgSchema)) {
       report.schema = 'skipped_thin_client';
@@ -996,6 +997,7 @@ export async function runPostUpgrade(args: string[] = []): Promise<void> {
       const engine = await createEngine(toCfgSchema(cfgSchema));
       try {
         await engine.connect(toCfgSchema(cfgSchema));
+        await assertNotForeignDatabase(engine, { source: getDbUrlSource() });
         await engine.initSchema({ ifNeeded: true });
         console.log('  Schema up to date.');
         report.schema = 'up_to_date';
@@ -1144,9 +1146,9 @@ export async function runPostUpgrade(args: string[] = []): Promise<void> {
       }
     }
   } catch (e) {
-    // Non-fatal: connection or DDL failure here falls back to the existing
-    // user-facing WARN. apply-migrations.ts:296-302 already surfaces the
-    // hint to run `gbrain init --migrate-only`.
+    const { isForeignDatabaseError } = await import('../core/foreign-database-guard.ts');
+    if (isForeignDatabaseError(e)) { if (!json) console.error(e.message + (e.suggestion ? '\n' + e.suggestion : '')); process.exit(finishPostUpgrade(json, report, 1, e)); }
+    // Non-fatal: connection or DDL failure here falls back to the existing WARN.
     const msg = e instanceof Error ? e.message : String(e);
     console.warn(`\nSchema auto-apply skipped: ${msg}`);
     report.schema = 'skipped';
