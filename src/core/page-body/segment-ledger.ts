@@ -14,16 +14,20 @@ import type { GlobalPurgeMarker, PageWithdrawal } from '../page-state/types.ts';
 import { readEntryState } from './entry-state.ts';
 import { projectionStaleError } from './segment-projection.ts';
 
-/** The withdrawal ledger of a page (readPageSnapshot's `withdrawals` and `globalPurges`). */
-export interface BodyLedger { withdrawals: PageWithdrawal[]; globalPurges?: GlobalPurgeMarker }
+/** The withdrawal ledger of a page (readPageSnapshot's `withdrawals`, `globalPurges` and `globalWithdrawals`). */
+export interface BodyLedger { withdrawals: PageWithdrawal[]; globalPurges?: GlobalPurgeMarker; globalWithdrawals?: GlobalPurgeMarker }
 
 export async function readBodyLedger(engine: Pick<BrainEngine, 'readPageSnapshot'>, sourceId: string, slug: string): Promise<BodyLedger> {
   const snapshot = await engine.readPageSnapshot(slug, { sourceId, includeDeleted: true });
-  return { withdrawals: snapshot?.withdrawals ?? [], ...(snapshot?.globalPurges ? { globalPurges: snapshot.globalPurges } : {}) };
+  return {
+    withdrawals: snapshot?.withdrawals ?? [],
+    ...(snapshot?.globalPurges ? { globalPurges: snapshot.globalPurges } : {}),
+    ...(snapshot?.globalWithdrawals ? { globalWithdrawals: snapshot.globalWithdrawals } : {}),
+  };
 }
 
 export function ledgerApplies(ledger: BodyLedger): boolean {
-  return ledger.withdrawals.length > 0 || (ledger.globalPurges?.count ?? 0) > 0;
+  return ledger.withdrawals.length > 0 || (ledger.globalPurges?.count ?? 0) > 0 || (ledger.globalWithdrawals?.count ?? 0) > 0;
 }
 
 /**
@@ -38,7 +42,7 @@ export async function overlaySegmentText(engine: Pick<BrainEngine, 'executeRaw'>
   if (!ledgerApplies(ledger)) return raw;
   const query = <T>(sql: string, params?: unknown[]) => engine.executeRaw<T>(sql, params);
   const text = raw.includes('gbrain:facts:begin')
-    ? (await overlayCanonicalBodies(query, raw, '', ledger.withdrawals, { sourceId: segment.sourceId, marker: ledger.globalPurges })).compiled_truth
+    ? (await overlayCanonicalBodies(query, raw, '', ledger.withdrawals, { sourceId: segment.sourceId, marker: ledger.globalPurges, withdrawalMarker: ledger.globalWithdrawals })).compiled_truth
     : raw;
   const entryOpen = readEntryState(segment.entryState)?.withdrawal.open === true;
   if (!entryOpen && !text.includes('gbrain:facts:')) return text;

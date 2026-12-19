@@ -148,7 +148,8 @@ export async function recordHeld(tx: BrainEngine, key: GenerationKey, config: Ge
   const [existing] = await tx.executeRaw<{ id: number; hold_id: string }>(
     `SELECT id, hold_id FROM derived_generations WHERE source_id=$1 AND kind=$2 AND owner_key=$3 AND state='held'`, [key.sourceId, key.kind, key.ownerKey]);
   if (existing?.hold_id === holdId) {
-    await tx.executeRaw('UPDATE derived_generations SET attempts=attempts+1, updated_at=now() WHERE id=$1', [existing.id]);
+    await tx.executeRaw('UPDATE derived_generations SET attempts=attempts+1, held_context=$2::text::jsonb, updated_at=now() WHERE id=$1',
+      [existing.id, JSON.stringify({ ...context, partial: request.partial === true })]);
     return { state: 'held', reason, holdId, context };
   }
   if (existing) await tx.executeRaw('DELETE FROM derived_generations WHERE id=$1', [existing.id]);
