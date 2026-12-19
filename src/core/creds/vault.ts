@@ -24,7 +24,7 @@
  */
 
 import { createHash, randomBytes } from 'node:crypto';
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, statSync, writeSync } from 'node:fs';
+import { closeSync, existsSync, mkdirSync, openSync, promises as fsPromises, readFileSync, rmSync, statSync, writeSync } from 'node:fs';
 import { dirname } from 'node:path';
 
 import { atomicWriteFileSync } from '../atomic-write.ts';
@@ -84,6 +84,12 @@ export interface CredentialMetaFields {
   mutating?: boolean;
   /** Explicit opt-in indicating the credential is eligible for offline-capable use. */
   offline_capable?: boolean;
+  /** Whether the stored secret passed a live probe ('verified') or was saved without probing ('unverified'). */
+  verification_status?: 'verified' | 'unverified';
+  /** ISO 8601 timestamp of the last successful live probe. */
+  last_verified_at?: string;
+  /** ISO 8601 timestamp of the last observed use. */
+  last_used_at?: string;
 }
 
 export interface CredentialEntry {
@@ -116,6 +122,9 @@ export interface CredentialMeta {
   offline_capable?: boolean;
   /** True for OAuth2 grants that carry a stored refresh capability (never exposes secret bytes). */
   refreshable?: boolean;
+  verification_status?: 'verified' | 'unverified';
+  last_verified_at?: string;
+  last_used_at?: string;
 }
 
 /**
@@ -191,6 +200,9 @@ export function redactEntry(e: CredentialEntry): CredentialMeta {
     ...(e.meta.label !== undefined ? { label: e.meta.label } : {}),
     ...(e.meta.mutating !== undefined ? { mutating: e.meta.mutating } : {}),
     ...(e.meta.offline_capable !== undefined ? { offline_capable: e.meta.offline_capable } : {}),
+    ...(e.meta.verification_status !== undefined ? { verification_status: e.meta.verification_status } : {}),
+    ...(e.meta.last_verified_at !== undefined ? { last_verified_at: e.meta.last_verified_at } : {}),
+    ...(e.meta.last_used_at !== undefined ? { last_used_at: e.meta.last_used_at } : {}),
     ...(refreshable ? { refreshable: true } : {}),
   };
 }
@@ -452,6 +464,100 @@ export function withVaultLock<T>(vaultPath: string, fn: () => T, waitMs: number 
   }
 }
 
+async function readLockOwnerAsync(lockPath: string): Promise<LockOwner | null> {
+  try {
+    const raw = await fsPromises.readFile(lockPath, 'utf-8');
+    const o = JSON.parse(raw) as Partial<LockOwner>;
+    return typeof o.pid === 'number' && typeof o.nonce === 'string' && typeof o.at === 'number' ? (o as LockOwner) : null;
+  } catch { // silent-read-ok: a lock file that is gone or half-written has no owner to judge; the caller retries or judges it by age
+    return null;
+  }
+}
+
+async function stealStaleLockAsync(lockPath: string, judged: LockOwner | null, mtimeMs: number): Promise<boolean> {
+  const guard = `${lockPath}.steal`;
+  let guardHandle: Awaited<ReturnType<typeof fsPromises.open>> | null = null;
+  try {
+    guardHandle = await fsPromises.open(guard, 'wx', 0o600);
+    await guardHandle.close();
+    guardHandle = null;
+  } catch {
+    try {
+      const st = await fsPromises.stat(guard);
+      if (Date.now() - st.mtimeMs > STEAL_GUARD_STALE_MS) await fsPromises.rm(guard, { force: true });
+    } catch { /* silent-read-ok: the guard was released while we looked; the caller retries */ }
+    return false;
+  }
+  try {
+    const got = await readLockOwnerAsync(lockPath);
+    let same = false;
+    if (judged) same = got?.nonce === judged.nonce;
+    else {
+      try {
+        const st = await fsPromises.stat(lockPath);
+        same = got === null && Math.abs(st.mtimeMs - mtimeMs) < 1;
+      } catch { /* silent-read-ok: the lock is already gone; nothing to remove */ }
+    }
+    if (same) await fsPromises.rm(lockPath, { force: true });
+    return true;
+  } finally {
+    await fsPromises.rm(guard, { force: true }).catch(() => {});
+  }
+}
+
+/**
+ * Non-blocking cross-process async mutation lock sharing the exact same
+ * `<path>.lock` and `.steal` protocol as `withVaultLock`, so CLI and HTTP
+ * admin writers serialize safely across and within processes without blocking
+ * the event loop. Fails closed with `vault_lock_busy`.
+ */
+export async function withVaultLockAsync<T>(
+  vaultPath: string,
+  fn: () => Promise<T> | T,
+  waitMs: number = LOCK_WAIT_MS,
+): Promise<T> {
+  const lockPath = `${vaultPath}.lock`;
+  await fsPromises.mkdir(dirname(vaultPath), { recursive: true });
+  const me: LockOwner = { pid: process.pid, nonce: randomBytes(8).toString('hex'), at: Date.now() };
+  const deadline = Date.now() + waitMs;
+  for (;;) {
+    let handle: Awaited<ReturnType<typeof fsPromises.open>> | null = null;
+    try {
+      handle = await fsPromises.open(lockPath, 'wx', 0o600);
+    } catch (e) {
+      const code = (e as NodeJS.ErrnoException).code;
+      if (code !== 'EEXIST') throw new CredentialError('vault_lock_busy', ` (${lockPath}: ${code ?? 'unknown error'})`, e);
+      let mtimeMs: number | null = null;
+      try { mtimeMs = (await fsPromises.stat(lockPath)).mtimeMs; } catch { continue; }
+      const owner = await readLockOwnerAsync(lockPath);
+      const ownerHere = owner !== null && owner.pid !== process.pid;
+      if ((ownerHere && !pidAlive(owner.pid)) || Date.now() - mtimeMs > LOCK_STALE_MS) {
+        if (await stealStaleLockAsync(lockPath, owner, mtimeMs)) continue;
+      }
+      if (Date.now() > deadline) {
+        throw new CredentialError('vault_lock_busy', ` (${lockPath} held${owner ? ` by pid ${owner.pid}` : ''})`);
+      }
+      const jitterMs = 5 + (randomBytes(1)[0]! % 16);
+      const remainingMs = Math.max(1, deadline - Date.now());
+      await new Promise((r) => setTimeout(r, Math.min(jitterMs, remainingMs)));
+      continue;
+    }
+    try {
+      await handle.writeFile(JSON.stringify(me), 'utf-8');
+    } finally {
+      await handle.close();
+    }
+    break;
+  }
+  try {
+    return await fn();
+  } finally {
+    if ((await readLockOwnerAsync(lockPath))?.nonce === me.nonce) {
+      await fsPromises.rm(lockPath, { force: true }).catch(() => {});
+    }
+  }
+}
+
 const LEASE_WAIT_MS = 30_000;
 const LEASE_STALE_MS = 120_000;
 
@@ -523,19 +629,15 @@ export class FileVaultBackend implements GrantVault {
   }
 
   /**
-   * 0600 discipline: atomicWriteFileSync preserves an EXISTING target's mode
-   * but creates new files at 0644 — so a missing vault is pre-created empty
-   * at 0600 first, and the atomic write inherits that mode. No window where
-   * secrets sit group/world-readable.
+   * 0600 discipline: atomicWriteFileSync opens a unique random UUID staging
+   * sibling with O_EXCL, fchmod-s the descriptor to 0600 before writing bytes,
+   * fsyncs, and atomically renames over this.path — no empty-file window and
+   * no world/group-readable window.
    */
   private write(shape: VaultFileShape): void {
-    const dir = gbrainPath();
-    mkdirSync(dir, { recursive: true });
-    if (!existsSync(this.path)) {
-      closeSync(openSync(this.path, 'w', 0o600));
-    }
+    mkdirSync(dirname(this.path), { recursive: true });
     const out: VaultFileShape = { ...shape, version: vaultVersionFor(shape) };
-    atomicWriteFileSync(this.path, JSON.stringify(out, null, 2) + '\n');
+    atomicWriteFileSync(this.path, JSON.stringify(out, null, 2) + '\n', { mode: 0o600 });
   }
 
   async get(id: string): Promise<CredentialEntry | null> {
@@ -543,7 +645,7 @@ export class FileVaultBackend implements GrantVault {
   }
 
   async put(entry: CredentialEntry): Promise<void> {
-    withVaultLock(this.path, () => {
+    await withVaultLockAsync(this.path, () => {
       const shape = this.read();
       shape.credentials[entry.id] = entry;
       this.write(shape);
@@ -567,7 +669,7 @@ export class FileVaultBackend implements GrantVault {
 
   /** Deletes the entry; its generation stays recorded so a late refresh can't write a reconnect's slot. */
   async delete(id: string): Promise<boolean> {
-    return withVaultLock(this.path, () => {
+    return withVaultLockAsync(this.path, () => {
       const shape = this.read();
       const existing = shape.credentials[id];
       if (!existing) return false;
@@ -595,7 +697,7 @@ export class FileVaultBackend implements GrantVault {
 
   /** Stores `rec` without dropping provider-wide clients still referenced by existing credentials or other accounts' clients. */
   async putClient(rec: ProviderClientRecord): Promise<void> {
-    withVaultLock(this.path, () => {
+    await withVaultLockAsync(this.path, () => {
       const shape = this.read();
       upsertClientRecord(shape, rec);
       this.write(shape);
@@ -604,7 +706,7 @@ export class FileVaultBackend implements GrantVault {
 
   /** Deletes the provider-wide client; per-account records go with their account (deleteAccountClient). */
   async deleteClient(provider: string): Promise<boolean> {
-    return withVaultLock(this.path, () => {
+    return withVaultLockAsync(this.path, () => {
       const shape = this.read();
       const before = shape.clients.length;
       shape.clients = shape.clients.filter((c) => !(c.provider === provider && !c.account));
@@ -616,7 +718,7 @@ export class FileVaultBackend implements GrantVault {
 
   async deleteAccountClient(provider: string, account: string): Promise<boolean> {
     const acct = account.trim().toLowerCase();
-    return withVaultLock(this.path, () => {
+    return withVaultLockAsync(this.path, () => {
       const shape = this.read();
       const before = shape.clients.length;
       shape.clients = shape.clients.filter((c) => !(c.provider === provider && c.account === acct));
@@ -638,7 +740,7 @@ export class FileVaultBackend implements GrantVault {
     purgeClient: boolean,
   ): Promise<{ disconnected: boolean; purgedClient: boolean }> {
     const acct = account.trim().toLowerCase();
-    return withVaultLock(this.path, () => {
+    return withVaultLockAsync(this.path, () => {
       const shape = this.read();
       const removed = shape.credentials[id];
       if (!removed && !purgeClient) return { disconnected: false, purgedClient: false };
@@ -684,7 +786,7 @@ export class FileVaultBackend implements GrantVault {
   }
 
   async commitGrant(input: { entry: CredentialEntry; client?: ProviderClientRecord; expectedGeneration: number | null }): Promise<CredentialEntry> {
-    return withVaultLock(this.path, () => {
+    return withVaultLockAsync(this.path, () => {
       const shape = this.read();
       const current = shape.credentials[input.entry.id] ?? null;
       const currentGen = grantGeneration(current);
@@ -703,8 +805,59 @@ export class FileVaultBackend implements GrantVault {
     });
   }
 
+  /**
+   * Atomically writes `entry` under the async vault lock, bumping its
+   * `grant_generation` monotonically. When `expectedGeneration` is provided,
+   * enforces compare-and-swap identically to `commitGrant`.
+   */
+  async upsertGrant(input: { entry: CredentialEntry; expectedGeneration?: number | null }): Promise<CredentialEntry> {
+    return withVaultLockAsync(this.path, () => {
+      const shape = this.read();
+      const current = shape.credentials[input.entry.id] ?? null;
+      const currentGen = grantGeneration(current);
+      if (input.expectedGeneration !== undefined && currentGen !== input.expectedGeneration) {
+        throw new CredentialError(
+          'vault_generation_changed',
+          ` for ${input.entry.id} (read ${String(input.expectedGeneration)}, now ${String(currentGen)})`,
+        );
+      }
+      const next = Math.max(currentGen ?? 0, shape.grant_generations?.[input.entry.id] ?? 0) + 1;
+      const entry: CredentialEntry = { ...input.entry, meta: { ...input.entry.meta, grant_generation: next } };
+      shape.credentials[entry.id] = entry;
+      shape.grant_generations = { ...(shape.grant_generations ?? {}), [entry.id]: next };
+      this.write(shape);
+      return entry;
+    });
+  }
+
+  /**
+   * Atomically deletes `id` under the async vault lock, optionally checking
+   * `expectedGeneration` before removing.
+   */
+  async deleteCas(id: string, expectedGeneration?: number | null): Promise<boolean> {
+    return withVaultLockAsync(this.path, () => {
+      const shape = this.read();
+      const existing = shape.credentials[id] ?? null;
+      const currentGen = grantGeneration(existing);
+      if (expectedGeneration !== undefined && currentGen !== expectedGeneration) {
+        throw new CredentialError(
+          'vault_generation_changed',
+          ` for ${id} (read ${String(expectedGeneration)}, now ${String(currentGen)})`,
+        );
+      }
+      if (!existing) return false;
+      shape.grant_generations = {
+        ...(shape.grant_generations ?? {}),
+        [id]: Math.max(existing.meta.grant_generation ?? 0, shape.grant_generations?.[id] ?? 0),
+      };
+      delete shape.credentials[id];
+      this.write(shape);
+      return true;
+    });
+  }
+
   async casUpdateTokens(id: string, expectedGeneration: number, patch: { secret: Partial<CredentialSecret>; meta: Partial<CredentialMetaFields> }): Promise<CredentialEntry> {
-    return withVaultLock(this.path, () => {
+    return withVaultLockAsync(this.path, () => {
       const shape = this.read();
       const current = shape.credentials[id];
       if (!current) throw new CredentialError('not_connected', ` for ${id} (removed mid-refresh)`);

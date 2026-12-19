@@ -18,13 +18,14 @@ import {
   chmodSync,
   mkdirSync,
   readFileSync,
-  renameSync,
   rmSync,
   statSync,
-  writeFileSync,
 } from 'node:fs';
 import { join } from 'node:path';
+import { atomicWriteFileSync } from '../atomic-write.ts';
 import { gbrainPath } from '../config.ts';
+import { CredentialError } from '../creds/errors.ts';
+import { withVaultLock, withVaultLockAsync } from '../creds/vault.ts';
 import type {
   ConnectorCredential,
   CredentialProviderName,
@@ -34,18 +35,18 @@ import type {
 } from './types.ts';
 
 /** `~/.gbrain/connectors` (GBRAIN_HOME honored via `gbrainPath`). */
-export function connectorsDir(): string {
-  return gbrainPath('connectors');
+export function connectorsDir(gbrainHome?: string): string {
+  return gbrainHome ? join(gbrainHome, '.gbrain', 'connectors') : gbrainPath('connectors');
 }
 
-export function credentialPath(provider: CredentialProviderName): string {
-  return join(connectorsDir(), `${provider}.json`);
+export function credentialPath(provider: CredentialProviderName, gbrainHome?: string): string {
+  return join(connectorsDir(gbrainHome), `${provider}.json`);
 }
 
 /** Ensure the connectors dir exists at 0700 (owner-only). */
-function ensureDir(): void {
-  const dir = connectorsDir();
-  mkdirSync(dir, { recursive: true });
+function ensureDir(gbrainHome?: string): void {
+  const dir = connectorsDir(gbrainHome);
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
   try {
     chmodSync(dir, 0o700);
   } catch {
@@ -53,24 +54,71 @@ function ensureDir(): void {
   }
 }
 
-/** Atomic 0600 write (tmp + rename + chmod backstop), the `saveConfig` shape. */
-export function saveCredential(cred: ConnectorCredential): void {
-  ensureDir();
-  const target = credentialPath(cred.provider);
-  const tmp = `${target}.tmp-${process.pid}`;
-  writeFileSync(tmp, JSON.stringify(cred, null, 2) + '\n', { mode: 0o600 });
-  renameSync(tmp, target);
-  try {
-    chmodSync(target, 0o600);
-  } catch {
-    // best-effort
-  }
+function writeCredentialAtomic(target: string, cred: ConnectorCredential, gbrainHome?: string): void {
+  ensureDir(gbrainHome);
+  atomicWriteFileSync(target, JSON.stringify(cred, null, 2) + '\n', { mode: 0o600 });
+}
+
+/** Cross-process locked atomic 0600 write with unique random staging suffix. */
+export function saveCredential(cred: ConnectorCredential, gbrainHome?: string): void {
+  ensureDir(gbrainHome);
+  const target = credentialPath(cred.provider, gbrainHome);
+  withVaultLock(target, () => {
+    writeCredentialAtomic(target, cred, gbrainHome);
+  });
+}
+
+/** Non-blocking async cross-process locked atomic 0600 write for HTTP/async callers. */
+export async function saveCredentialAsync(
+  cred: ConnectorCredential,
+  opts?: { gbrainHome?: string; waitMs?: number },
+): Promise<void> {
+  ensureDir(opts?.gbrainHome);
+  const target = credentialPath(cred.provider, opts?.gbrainHome);
+  await withVaultLockAsync(
+    target,
+    () => {
+      writeCredentialAtomic(target, cred, opts?.gbrainHome);
+    },
+    opts?.waitMs,
+  );
+}
+
+/**
+ * Non-blocking async cross-process locked compare-and-swap write for connector
+ * credentials. Checks `expectedGeneration` when provided, bumps
+ * `grantGeneration` monotonically, and writes atomically at 0600.
+ */
+export async function commitConnectorCredentialAsync(
+  cred: ConnectorCredential,
+  opts?: { gbrainHome?: string; expectedGeneration?: number | null; waitMs?: number },
+): Promise<ConnectorCredential> {
+  ensureDir(opts?.gbrainHome);
+  const target = credentialPath(cred.provider, opts?.gbrainHome);
+  return withVaultLockAsync(
+    target,
+    () => {
+      const existing = loadCredential(cred.provider, opts?.gbrainHome);
+      const currentGen = existing ? (existing.grantGeneration ?? 0) : null;
+      if (opts?.expectedGeneration !== undefined && currentGen !== opts.expectedGeneration) {
+        throw new CredentialError(
+          'vault_generation_changed',
+          ` for ${cred.provider}:default (read ${String(opts.expectedGeneration)}, now ${String(currentGen)})`,
+        );
+      }
+      const nextGen = (currentGen ?? 0) + 1;
+      const saved: ConnectorCredential = { ...cred, grantGeneration: nextGen };
+      writeCredentialAtomic(target, saved, opts?.gbrainHome);
+      return saved;
+    },
+    opts?.waitMs,
+  );
 }
 
 /** Read the on-disk credential, or null if absent/corrupt (never throws). */
-export function loadCredential(provider: CredentialProviderName): ConnectorCredential | null {
+export function loadCredential(provider: CredentialProviderName, gbrainHome?: string): ConnectorCredential | null {
   try {
-    const raw = readFileSync(credentialPath(provider), 'utf8');
+    const raw = readFileSync(credentialPath(provider, gbrainHome), 'utf8');
     const parsed = JSON.parse(raw) as ConnectorCredential;
     if (parsed && typeof parsed === 'object' && parsed.provider === provider) return parsed;
     return null;
@@ -80,18 +128,58 @@ export function loadCredential(provider: CredentialProviderName): ConnectorCrede
   }
 }
 
-/** Remove a saved credential. Returns true if a file was deleted. */
-export function deleteCredential(provider: CredentialProviderName): boolean {
-  try {
-    rmSync(credentialPath(provider));
-    return true;
-  } catch {
-    return false;
-  }
+/** Remove a saved credential under cross-process lock. Returns true if a file was deleted. */
+export function deleteCredential(provider: CredentialProviderName, gbrainHome?: string): boolean {
+  ensureDir(gbrainHome);
+  const target = credentialPath(provider, gbrainHome);
+  return withVaultLock(target, () => {
+    try {
+      rmSync(target);
+      return true;
+    } catch {
+      return false;
+    }
+  });
+}
+
+/** Non-blocking async cross-process locked delete with optional CAS generation check. */
+export async function deleteCredentialAsync(
+  provider: CredentialProviderName,
+  opts?: { gbrainHome?: string; expectedGeneration?: number | null; waitMs?: number },
+): Promise<boolean> {
+  ensureDir(opts?.gbrainHome);
+  const target = credentialPath(provider, opts?.gbrainHome);
+  return withVaultLockAsync(
+    target,
+    () => {
+      if (opts?.expectedGeneration !== undefined) {
+        const existing = loadCredential(provider, opts.gbrainHome);
+        const currentGen = existing ? (existing.grantGeneration ?? 0) : null;
+        if (currentGen !== opts.expectedGeneration) {
+          throw new CredentialError(
+            'vault_generation_changed',
+            ` for ${provider}:default (read ${String(opts.expectedGeneration)}, now ${String(currentGen)})`,
+          );
+        }
+      }
+      try {
+        rmSync(target);
+        return true;
+      } catch {
+        return false;
+      }
+    },
+    opts?.waitMs,
+  );
 }
 
 const ENV_COOKIE = (p: CredentialProviderName) => `GBRAIN_CONNECTOR_${p.toUpperCase()}_COOKIE`;
 const ENV_TOKEN = (p: CredentialProviderName) => `GBRAIN_CONNECTOR_${p.toUpperCase()}_TOKEN`;
+
+/** Pure helper returning the canonical environment override names for a connector provider. */
+export function connectorEnvVarNames(provider: CredentialProviderName): { cookieEnv: string; tokenEnv: string } {
+  return { cookieEnv: ENV_COOKIE(provider), tokenEnv: ENV_TOKEN(provider) };
+}
 
 /**
  * Resolve a credential with provenance: env cookie/token ABOVE the file.

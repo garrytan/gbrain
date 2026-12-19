@@ -1,0 +1,282 @@
+/**
+ * Cross-process & in-process concurrency stress tests for:
+ *  - src/core/creds/vault.ts (withVaultLockAsync + atomic 0600 writes)
+ *  - src/core/connectors/credentials.ts (cross-process locked atomic 0600 writes
+ *    with random staging suffixes and CAS grant generations)
+ */
+import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import {
+  commitConnectorCredentialAsync,
+  connectorsDir,
+  credentialPath,
+  deleteCredentialAsync,
+  loadCredential,
+  saveCredentialAsync,
+} from '../src/core/connectors/credentials.ts';
+import { CredentialError } from '../src/core/creds/errors.ts';
+import {
+  FileVaultBackend,
+  withVaultLockAsync,
+  type CredentialEntry,
+} from '../src/core/creds/vault.ts';
+
+const REPO = join(import.meta.dir, '..');
+const joinDash = (...parts: string[]) => parts.join('-');
+let dir = '';
+const children: Array<{ kill: () => void }> = [];
+
+beforeEach(() => {
+  dir = mkdtempSync(join(tmpdir(), 'gbrain-creds-lock-'));
+});
+
+afterEach(() => {
+  for (const c of children.splice(0)) {
+    try { c.kill(); } catch { /* already exited */ }
+  }
+  if (dir) rmSync(dir, { recursive: true, force: true });
+});
+
+function makeVaultEntry(provider: string, account: string, token: string): CredentialEntry {
+  return {
+    id: `${provider}:${account}`,
+    provider,
+    kind: 'api_key',
+    client_ref: 'byo',
+    secret: { token },
+    meta: {
+      account,
+      connected_at: '2026-12-19T00:00:00.000Z',
+    },
+  };
+}
+
+describe('FileVaultBackend non-blocking async file lock', () => {
+  test('event loop stays responsive while waiting for a held vault lock', async () => {
+    const vaultPath = join(dir, 'credentials.json');
+    const holder = Bun.spawn(['sleep', '10']);
+    children.push(holder);
+    writeFileSync(`${vaultPath}.lock`, JSON.stringify({ pid: holder.pid, nonce: 'held-by-peer', at: Date.now() }));
+
+    let ticks = 0;
+    const interval = setInterval(() => { ticks++; }, 20);
+    setTimeout(() => {
+      holder.kill();
+      rmSync(`${vaultPath}.lock`, { force: true });
+    }, 220);
+
+    try {
+      const vault = new FileVaultBackend(vaultPath);
+      await vault.put(makeVaultEntry('exa', 'default', 'fixture-async-key-0001'));
+      expect(ticks).toBeGreaterThanOrEqual(4);
+      expect((await vault.get('exa:default'))?.secret.token).toBe('fixture-async-key-0001');
+      expect(statSync(vaultPath).mode & 0o777).toBe(0o600);
+    } finally {
+      clearInterval(interval);
+    }
+  });
+
+  test('concurrent in-process FileVaultBackend writes lose zero entries and leave zero stray files', async () => {
+    const vaultPath = join(dir, 'credentials.json');
+    const vault = new FileVaultBackend(vaultPath);
+
+    const writes = Array.from({ length: 16 }, (_, i) =>
+      vault.upsertGrant({
+        entry: makeVaultEntry('exa', `acct-${i}`, `fixture-token-value-${String(i).padStart(4, '0')}`),
+      }),
+    );
+    const results = await Promise.all(writes);
+    expect(results).toHaveLength(16);
+
+    const listed = await vault.list({ provider: 'exa' });
+    expect(listed).toHaveLength(16);
+    for (let i = 0; i < 16; i++) {
+      const got = await vault.get(`exa:acct-${i}`);
+      expect(got?.secret.token).toBe(`fixture-token-value-${String(i).padStart(4, '0')}`);
+      expect(got?.meta.grant_generation).toBe(1);
+    }
+
+    expect(statSync(vaultPath).mode & 0o777).toBe(0o600);
+    const files = readdirSync(dir);
+    expect(files).toEqual(['credentials.json']);
+  });
+
+  test('cross-process CLI sync writers and parent async writers serialize without lost updates', async () => {
+    const vaultPath = join(dir, 'credentials.json');
+    const workerScript = join(dir, 'vault-worker.ts');
+    writeFileSync(
+      workerScript,
+      `import { FileVaultBackend } from ${JSON.stringify(join(REPO, 'src/core/creds/vault.ts'))};
+const [vaultPath, workerId, countStr] = process.argv.slice(2);
+const count = Number(countStr);
+const vault = new FileVaultBackend(vaultPath);
+for (let i = 0; i < count; i++) {
+  await vault.upsertGrant({
+    entry: {
+      id: \`exa:proc-\${workerId}-\${i}\`,
+      provider: 'exa',
+      kind: 'api_key',
+      client_ref: 'byo',
+      secret: { token: \`fixture-proc-\${workerId}-\${i}-secret\` },
+      meta: { account: \`proc-\${workerId}-\${i}\`, connected_at: '2026-12-19T00:00:00.000Z' },
+    },
+  });
+}
+`,
+    );
+
+    const vault = new FileVaultBackend(vaultPath);
+    const procs = Array.from({ length: 3 }, (_, w) =>
+      Bun.spawn(['bun', workerScript, vaultPath, String(w), '4'], { stderr: 'pipe' }),
+    );
+    children.push(...procs);
+
+    const parentWrites = Promise.all(
+      Array.from({ length: 4 }, (_, i) =>
+        vault.upsertGrant({
+          entry: makeVaultEntry('exa', `parent-${i}`, `fixture-parent-${i}-secret`),
+        }),
+      ),
+    );
+
+    const [exitCodes] = await Promise.all([
+      Promise.all(procs.map((p) => p.exited)),
+      parentWrites,
+    ]);
+    expect(exitCodes).toEqual([0, 0, 0]);
+
+    const listed = await vault.list({ provider: 'exa' });
+    expect(listed).toHaveLength(16);
+    expect(statSync(vaultPath).mode & 0o777).toBe(0o600);
+    expect(existsSync(`${vaultPath}.lock`)).toBe(false);
+  }, 30_000);
+
+  test('withVaultLockAsync steals a dead-PID lock and stale lock cleanly', async () => {
+    const vaultPath = join(dir, 'credentials.json');
+    const gone = Bun.spawnSync(['true']);
+    writeFileSync(`${vaultPath}.lock`, JSON.stringify({ pid: gone.pid, nonce: 'dead-holder', at: Date.now() }));
+    const res = await withVaultLockAsync(vaultPath, async () => 'acquired', 500);
+    expect(res).toBe('acquired');
+    expect(existsSync(`${vaultPath}.lock`)).toBe(false);
+
+    // Also test stale mtime lock (> 60s old)
+    const alive = Bun.spawn(['sleep', '10']);
+    children.push(alive);
+    writeFileSync(`${vaultPath}.lock`, JSON.stringify({ pid: alive.pid, nonce: 'stale-holder', at: Date.now() - 120_000 }));
+    const old = new Date(Date.now() - 120_000);
+    utimesSync(`${vaultPath}.lock`, old, old);
+    const res2 = await withVaultLockAsync(vaultPath, async () => 'stolen-stale', 500);
+    expect(res2).toBe('stolen-stale');
+    expect(existsSync(`${vaultPath}.lock`)).toBe(false);
+  });
+});
+
+describe('connector credentials cross-process locking and atomic staging', () => {
+  test('concurrent in-process saveCredentialAsync writes never collide on temp file and keep 0600/0700', async () => {
+    const writes = Array.from({ length: 16 }, (_, i) =>
+      commitConnectorCredentialAsync(
+        {
+          provider: 'slack',
+          strategy: 'api-token',
+          accessToken: joinDash('xoxb', 'fixture', String(i).padStart(4, '0')),
+          savedAt: new Date(1_700_000_000_000 + i * 1000).toISOString(),
+        },
+        { gbrainHome: dir },
+      ),
+    );
+    const saved = await Promise.all(writes);
+    const generations = saved.map((s) => s.grantGeneration).sort((a, b) => (a ?? 0) - (b ?? 0));
+    expect(generations).toEqual(Array.from({ length: 16 }, (_, i) => i + 1));
+
+    const loaded = loadCredential('slack', dir);
+    expect(loaded).not.toBeNull();
+    expect(loaded!.grantGeneration).toBe(16);
+    expect(statSync(credentialPath('slack', dir)).mode & 0o777).toBe(0o600);
+    expect(statSync(connectorsDir(dir)).mode & 0o777).toBe(0o700);
+    expect(readdirSync(connectorsDir(dir))).toEqual(['slack.json']);
+  });
+
+  test('commitConnectorCredentialAsync enforces CAS expectedGeneration and fails closed on stale writes', async () => {
+    const first = await commitConnectorCredentialAsync(
+      {
+        provider: 'fireflies',
+        strategy: 'api-token',
+        accessToken: joinDash('fixture', 'ff', '0001'),
+        savedAt: '2026-12-19T00:00:00.000Z',
+      },
+      { gbrainHome: dir, expectedGeneration: null },
+    );
+    expect(first.grantGeneration).toBe(1);
+
+    let caught: unknown;
+    try {
+      await commitConnectorCredentialAsync(
+        {
+          provider: 'fireflies',
+          strategy: 'api-token',
+          accessToken: joinDash('fixture', 'ff', 'stale'),
+          savedAt: '2026-12-19T00:01:00.000Z',
+        },
+        { gbrainHome: dir, expectedGeneration: null },
+      );
+    } catch (e) {
+      caught = e;
+    }
+    expect(caught).toBeInstanceOf(CredentialError);
+    expect((caught as CredentialError).code).toBe('vault_generation_changed');
+    expect(loadCredential('fireflies', dir)?.accessToken).toBe(joinDash('fixture', 'ff', '0001'));
+
+    expect(await deleteCredentialAsync('fireflies', { gbrainHome: dir, expectedGeneration: 1 })).toBe(true);
+    expect(loadCredential('fireflies', dir)).toBeNull();
+  });
+
+  test('cross-process sync saveCredential and async saveCredentialAsync serialize cleanly', async () => {
+    const workerScript = join(dir, 'conn-worker.ts');
+    writeFileSync(
+      workerScript,
+      `import { saveCredential } from ${JSON.stringify(join(REPO, 'src/core/connectors/credentials.ts'))};
+const [home, id] = process.argv.slice(2);
+for (let i = 0; i < 6; i++) {
+  saveCredential({
+    provider: 'fireflies',
+    strategy: 'api-token',
+    accessToken: ['fixture', 'cli', id, i].join('-'),
+    savedAt: new Date().toISOString(),
+  }, home);
+}
+`,
+    );
+
+    const procs = [
+      Bun.spawn(['bun', workerScript, dir, 'a'], { stderr: 'pipe' }),
+      Bun.spawn(['bun', workerScript, dir, 'b'], { stderr: 'pipe' }),
+    ];
+    children.push(...procs);
+
+    const asyncWrites = Promise.all(
+      Array.from({ length: 6 }, (_, i) =>
+        saveCredentialAsync(
+          {
+            provider: 'fireflies',
+            strategy: 'api-token',
+            accessToken: joinDash('fixture', 'web', String(i)),
+            savedAt: new Date().toISOString(),
+          },
+          { gbrainHome: dir },
+        ),
+      ),
+    );
+
+    const [exitCodes] = await Promise.all([
+      Promise.all(procs.map((p) => p.exited)),
+      asyncWrites,
+    ]);
+    expect(exitCodes).toEqual([0, 0]);
+    const finalCred = loadCredential('fireflies', dir);
+    expect(finalCred).not.toBeNull();
+    expect(finalCred!.provider).toBe('fireflies');
+    expect(readdirSync(connectorsDir(dir))).toEqual(['fireflies.json']);
+  }, 30_000);
+});
