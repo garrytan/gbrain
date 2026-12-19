@@ -1314,5 +1314,102 @@ describe('Slice 1: Parser backward compatibility, redaction, adversarial strippi
     expect(spoofMap.get('s2')).toBe('other_mcp');
     expect(spoofMap.get('s3')).toBe('local_gbrain');
     expect(spoofMap.get('s4')).toBe('remote_gbrain');
+
+    // Pronoun-only e followed by signalled concrete-target e+1 refusal or committed withdrawal -> target_match_ambiguous
+    const pPronounRefusal = join(workDir, 'pronoun-e-followup-refusal.jsonl');
+    writeFileSync(
+      pPronounRefusal,
+      [
+        JSON.stringify({ type: 'user', timestamp: '2026-12-18T10:00:00Z', message: { role: 'user', content: 'Please remember that.' } }),
+        JSON.stringify({ type: 'assistant', timestamp: '2026-12-18T10:00:01Z', message: { role: 'assistant', content: "Got it, I'll remember that." } }),
+        JSON.stringify({ type: 'user', timestamp: '2026-12-18T10:01:00Z', message: { role: 'user', content: 'Actually acme-example uses quarterly billing.' } }),
+        JSON.stringify({
+          type: 'assistant',
+          timestamp: '2026-12-18T10:01:01Z',
+          message: {
+            role: 'assistant',
+            content: [
+              { type: 'text', text: "Got it, I'll remember acme-example uses quarterly billing." },
+              { type: 'tool_use', id: 'tu-pr', name: 'mcp__gbrain__remember', input: { entity: 'companies/acme-example', fact: 'acme-example quarterly billing' } },
+            ],
+          },
+        }),
+        JSON.stringify({
+          type: 'user',
+          timestamp: '2026-12-18T10:01:02Z',
+          message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'tu-pr', is_error: true, content: [{ type: 'text', text: JSON.stringify({ code: 'secret_in_write' }) }] }] },
+        }),
+      ].join('\n') + '\n',
+      'utf8',
+    );
+    const sPronounRefusal = classifyTranscriptWritePromises(parseTranscript(pPronounRefusal, { collectWriteResultMeta: true }), { transcriptPath: pPronounRefusal });
+    expect(sPronounRefusal.findings).toHaveLength(2);
+    expect(sPronounRefusal.findings[0]!.execution_state).toBe('incomplete_evidence');
+    expect(sPronounRefusal.findings[0]!.sub_code).toBe('target_match_ambiguous');
+
+    const pPronounWithdraw = join(workDir, 'pronoun-e-followup-withdraw.jsonl');
+    writeFileSync(
+      pPronounWithdraw,
+      [
+        JSON.stringify({ type: 'user', timestamp: '2026-12-18T10:00:00Z', message: { role: 'user', content: 'Scratch that.' } }),
+        JSON.stringify({ type: 'assistant', timestamp: '2026-12-18T10:00:01Z', message: { role: 'assistant', content: "Got it, I'll remember that." } }),
+        JSON.stringify({ type: 'user', timestamp: '2026-12-18T10:01:00Z', message: { role: 'user', content: 'Actually forget the old acme-example billing.' } }),
+        JSON.stringify({
+          type: 'assistant',
+          timestamp: '2026-12-18T10:01:01Z',
+          message: {
+            role: 'assistant',
+            content: [
+              { type: 'text', text: "Got it, I'll remember acme-example no longer uses legacy billing." },
+              { type: 'tool_use', id: 'tu-pw', name: 'mcp__gbrain__forget', input: { entity: 'companies/acme-example', fact: 'old acme-example billing' } },
+            ],
+          },
+        }),
+        JSON.stringify({
+          type: 'user',
+          timestamp: '2026-12-18T10:01:02Z',
+          message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'tu-pw', is_error: false, content: [{ type: 'text', text: JSON.stringify({ ok: true, withdrawn: 1 }) }] }] },
+        }),
+      ].join('\n') + '\n',
+      'utf8',
+    );
+    const sPronounWithdraw = classifyTranscriptWritePromises(parseTranscript(pPronounWithdraw, { collectWriteResultMeta: true }), { transcriptPath: pPronounWithdraw });
+    expect(sPronounWithdraw.findings).toHaveLength(2);
+    expect(sPronounWithdraw.findings[0]!.execution_state).toBe('incomplete_evidence');
+    expect(sPronounWithdraw.findings[0]!.sub_code).toBe('target_match_ambiguous');
+
+    // memory_propose awaiting_owner preserves UUID request_id for --check-db resolution
+    const propUuid = '22222222-2222-4222-8222-222222222222';
+    const pPropDb = join(workDir, 'memory-propose-uuid-db.jsonl');
+    writeFileSync(
+      pPropDb,
+      [
+        JSON.stringify({ type: 'user', timestamp: '2026-12-18T10:00:00Z', message: { role: 'user', content: 'Actually acme-example uses quarterly billing.' } }),
+        JSON.stringify({
+          type: 'assistant',
+          timestamp: '2026-12-18T10:00:01Z',
+          message: {
+            role: 'assistant',
+            content: [
+              { type: 'text', text: "Got it, I'll remember acme-example uses quarterly billing." },
+              { type: 'tool_use', id: 'tu-mp', name: 'mcp__gbrain__memory_propose', input: { slug: 'companies/acme-example', summary: 'acme-example quarterly billing' } },
+            ],
+          },
+        }),
+        JSON.stringify({
+          type: 'user',
+          timestamp: '2026-12-18T10:00:02Z',
+          message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'tu-mp', is_error: false, content: [{ type: 'text', text: JSON.stringify({ status: 'awaiting_owner', request_id: propUuid }) }] }] },
+        }),
+      ].join('\n') + '\n',
+      'utf8',
+    );
+    const parsedPropDb = parseTranscript(pPropDb, { collectWriteResultMeta: true });
+    expect(extractPendingRequestIdsFromTranscript(parsedPropDb)).toEqual([propUuid]);
+    const sPropDb = classifyTranscriptWritePromises(parsedPropDb, {
+      transcriptPath: pPropDb,
+      db: { pendingRequests: new Map([[propUuid, { status: 'committed' }]]), sessionFacts: [] },
+    });
+    expect(sPropDb.findings[0]!.execution_state).toBe('successful_durable_write');
   });
 });

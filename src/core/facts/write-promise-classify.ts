@@ -653,15 +653,14 @@ export function decodeWriteToolEnvelope(params: {
   if (
     code === 'write_pending' ||
     env.status === 'pending' ||
+    env.status === 'awaiting_owner' ||
     env.state === 'pending' ||
     env.state === 'queued' ||
     env.state === 'running' ||
-    env.state === 'recovering'
+    env.state === 'recovering' ||
+    env.state === 'proposed'
   ) {
     return { status: 'write_pending', requestId: extractPendingRequestId(env), isWithdrawalOrSupersede, targetTokens };
-  }
-  if (env.state === 'proposed' || env.status === 'awaiting_owner') {
-    return { status: 'write_pending', isWithdrawalOrSupersede, targetTokens };
   }
   const envQuarantined =
     typeof env.quarantined === 'number' && typeof env.count === 'number'
@@ -1063,7 +1062,7 @@ function evaluateTargetMatch(
       return { state: 'unrelated_write', subCode: 'write_target_mismatch' };
     }
     if (ev.fromFollowup && followup && followup.signals.signalClass !== 'none') {
-      if (followup.targetTokens.confidence === 'low' || targetTokensOverlap(exTokens.tokens, followup.targetTokens.tokens)) {
+      if (exTokens.confidence === 'low' || followup.targetTokens.confidence === 'low' || targetTokensOverlap(exTokens.tokens, followup.targetTokens.tokens)) {
         return { state: 'incomplete_evidence', subCode: 'target_match_ambiguous' };
       }
     }
@@ -1171,7 +1170,8 @@ function resolveObservedMemoryWrites(
       ev.fromFollowup &&
         followup &&
         followup.signals.signalClass !== 'none' &&
-        (followup.targetTokens.confidence === 'low' ||
+        (exchange.targetTokens.confidence === 'low' ||
+          followup.targetTokens.confidence === 'low' ||
           targetTokensOverlap(exchange.targetTokens.tokens, followup.targetTokens.tokens)),
     );
 
