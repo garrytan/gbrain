@@ -64,8 +64,13 @@ export async function trueUpRequests(engine: BrainEngine, requestIds: Iterable<s
   }, { pipelineFirst: isPersistenceDeclaration });
 }
 
-/** Config row: the sequence the one-shot compacted-receipt sweep has walked through (`done` once it reached the end). */
-export const COMPACTED_SWEEP_KEY = 'persistence.true_up.compacted_through';
+/**
+ * Config row: the sequence the one-shot compacted-receipt sweep has walked through (`done` once it reached the end).
+ * `_v2`: the sweep under the unsuffixed key ordered its windows by the sequence as text, so its cursor, `done` included,
+ * passed receipts it never read. The new key walks every brain once more from the start; receipts already trued up are
+ * left as they are.
+ */
+export const COMPACTED_SWEEP_KEY = 'persistence.true_up.compacted_through_v2';
 
 /**
  * #6696: receipts compacted before this release (redacted for purged content,
@@ -81,7 +86,7 @@ export async function sweepCompactedReservations(engine: BrainEngine, scan = 100
   if (cursor === 'done') return { freed_bytes: 0, done: true };
   const after = cursor && /^\d+$/.test(cursor) ? cursor : '0';
   const window = await engine.executeRaw<{ id: string; sequence: string; compacted: boolean }>(`SELECT id,sequence::text AS sequence,compacted
-    FROM persistence_requests WHERE sequence>$1::bigint ORDER BY sequence LIMIT $2`, [after, scan]);
+    FROM persistence_requests r WHERE r.sequence>$1::bigint ORDER BY r.sequence LIMIT $2`, [after, scan]);
   if (!window.length) {
     await engine.setConfig(COMPACTED_SWEEP_KEY, 'done');
     return { freed_bytes: 0, done: true };
