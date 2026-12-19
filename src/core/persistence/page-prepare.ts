@@ -297,7 +297,7 @@ export async function fileSnapshotDifference(engine: BrainEngine, slug: string, 
     const type = importedFileType(parsed, snapshot.page, inferred);
     // Withdrawal overlays intentionally precede physical mirroring.
     const actual = canonical({ ...parsed, frontmatter: withoutSafetyAssessments(parsed.frontmatter), type, ...await overlayCanonicalBodies(engine.executeRaw.bind(engine),
-      stripMirroredRows(parsed.compiled_truth, strippedRows), stripMirroredRows(parsed.timeline ?? '', strippedRows), snapshot.withdrawals, { sourceId: snapshot.page.source_id, marker: snapshot.globalPurges }) }, parsed.tags);
+      stripMirroredRows(parsed.compiled_truth, strippedRows), stripMirroredRows(parsed.timeline ?? '', strippedRows), snapshot.withdrawals, { sourceId: snapshot.page.source_id, marker: snapshot.globalPurges, withdrawalMarker: snapshot.globalWithdrawals }) }, parsed.tags);
     return expected.map(page => canonicalDifference(actual, page)).reduce((closer, keys) => keys.length < closer.length ? keys : closer);
   };
   const raw = await difference(bytes, false);
@@ -332,7 +332,7 @@ export async function frontmatterDriftWrite(engine: BrainEngine, slug: string, f
   const file = parseMarkdown(fileText, slug, { activePack });
   const type = importedFileType(file, snapshot.page, false);
   const bodies = await overlayCanonicalBodies(engine.executeRaw.bind(engine), file.compiled_truth, file.timeline ?? '', snapshot.withdrawals,
-    { sourceId: snapshot.page.source_id, marker: snapshot.globalPurges });
+    { sourceId: snapshot.page.source_id, marker: snapshot.globalPurges, withdrawalMarker: snapshot.globalWithdrawals });
   const bare = (page: Parameters<typeof canonical>[0], tags: string[]) => digest(canonical({ ...page, frontmatter: {} }, tags));
   if (!storedReadings(snapshot.page).some(page => bare({ ...file, type, ...bodies }, file.tags) === bare(page, snapshot.tags))) return null;
   const fileFrontmatter = comparableFrontmatter(withoutSafetyAssessments(file.frontmatter));
@@ -425,7 +425,11 @@ function importedFileType(parsed: ParsedMarkdown, page: Pick<Page, 'type' | 'fro
 }
 /** The withdrawal ledger readPageSnapshot overlaid the snapshot's body with, for a segmented body read under it. */
 export function snapshotLedger(snapshot: PageSnapshot): BodyLedger {
-  return { withdrawals: snapshot.withdrawals, ...(snapshot.globalPurges ? { globalPurges: snapshot.globalPurges } : {}) };
+  return {
+    withdrawals: snapshot.withdrawals,
+    ...(snapshot.globalPurges ? { globalPurges: snapshot.globalPurges } : {}),
+    ...(snapshot.globalWithdrawals ? { globalWithdrawals: snapshot.globalWithdrawals } : {}),
+  };
 }
 /**
  * Wave B: `fileMatchesSnapshot` for a segmented page whose body was not read back (over the single-string ceiling).
@@ -462,7 +466,7 @@ export async function segmentedFileMatches(engine: BrainEngine, slug: string, by
     const fileDigests = await overlaidFileBodyDigests(bytes, reading, file.regions, async text => {
       const stripped = stripMirroredRows(text, strippedRows);
       return ledgerApplies(ledger) ? (await overlayCanonicalBodies(engine.executeRaw.bind(engine), stripped, '',
-        ledger.withdrawals, { sourceId: snapshot.page.source_id, marker: ledger.globalPurges })).compiled_truth : stripped;
+        ledger.withdrawals, { sourceId: snapshot.page.source_id, marker: ledger.globalPurges, withdrawalMarker: ledger.globalWithdrawals })).compiled_truth : stripped;
     }, fence => fenceTooLargeError(slug, snapshot.page.source_id, fence), between);
     stored ??= await storedBodyDigests(engine, Number(snapshot.page.id), ledger, between);
     return same(fileDigests, stored);

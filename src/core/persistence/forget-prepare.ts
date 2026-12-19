@@ -162,7 +162,7 @@ export async function prepareForgetMutation(engine: BrainEngine, row: WriteReque
     const page = await materializedPage(engine, snapshot.page);
     const query = <T,>(sql: string, params?: unknown[]) => engine.executeRaw<T & Record<string, unknown>>(sql, params) as Promise<T[]>;
     const bodies = await overlayCanonicalBodies(query, page.compiled_truth, page.timeline ?? '', [...snapshot.withdrawals, withdrawal],
-      { sourceId, marker: snapshot.globalPurges });
+      { sourceId, marker: snapshot.globalPurges, withdrawalMarker: snapshot.globalWithdrawals });
     if (bodies.compiled_truth === page.compiled_truth && bodies.timeline === (page.timeline ?? '')) return undefined;
     const file = await prepareFileTarget(engine, target, snapshot, serializePageToMarkdown({ ...page, ...bodies }, snapshot.tags), undefined, { allowMissing: true, remote, multiPageTargets });
     // A removal (a strict page turning private, git-declared.ts) is that transition's own write, never a withdrawal's.
