@@ -8639,7 +8639,7 @@
         "kind": "function",
         "name": "importCodeFile",
         "signature": [
-          "(engine: BrainEngine, relativePath: string, content: string, opts?: { noEmbed?: boolean; force?: boolean; sourceId?: string; history?: VersionHistory; prepare?: (prepared: PreparedContentImport) => Promise<ImportResult>; }) => Promise<ImportResult>"
+          "(engine: BrainEngine, relativePath: string, content: string, opts?: { noEmbed?: boolean; force?: boolean; sourceId?: string; history?: VersionHistory; prepare?: (prepared: PreparedContentImport) => Promise<ImportResult>; sourcePath?: string; }) => Promise<ImportResult>"
         ]
       },
       {
