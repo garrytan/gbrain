@@ -29,6 +29,7 @@ import { slugifyPath, slugifySegment } from './sync.ts';
 import { exactSlugCandidates, RESOLVER_EXACT_SUPERSEDES, resolveExactSupersedesTarget, type ExactSupersedesFn } from './exact-slug-candidates.ts';
 export { EXACT_SLUG_SHAPE_RE, exactSlugCandidates } from './exact-slug-candidates.ts';
 import { SLUG_WORD_CHARS, SLUG_VARIATION_SELECTORS_RE } from './cjk.ts';
+import { isOpPageSlug } from './page-slug-grammar.ts';
 import { foldNonDecomposingLatin } from './latin-fold.ts';
 import { normalizeSlug } from './utils.ts';
 import { isIdentityEntity, isRetiredPageFrontmatter, sameEntityName } from './entities/resolve.ts';
@@ -230,14 +231,13 @@ const ANY_DIR_SEGMENT = '[a-z0-9][a-z0-9_-]*';
  * The regex permits an optional `../` prefix (any number) and an optional
  * `.md` suffix so the same function works for both filesystem and DB content.
  *
- * #2576 (bug 2): the first segment is ANY_DIR_SEGMENT, not the DIR_PATTERN
- * whitelist — `[Pointer](../ops/services/pointer-agent.md)` must produce a
- * candidate for a brain that has an `ops/` directory. Nonexistent targets
- * are dropped by the callers' existence checks, exactly as before.
+ * #2576 (bug 2): the first segment is any folder name, not the DIR_PATTERN whitelist — `[Pointer](../ops/services/pointer-agent.md)`
+ * must produce a candidate for a brain that has an `ops/` directory — and, unlike a bare path in prose (ANY_DIR_SEGMENT), it is
+ * named as on disk: `People/`, `Café/`, `日本/`. Nonexistent targets are dropped by the callers' existence checks, as before.
  */
 const ENTITY_REF_RE = new RegExp(
-  `\\[([^\\]]+)\\]\\((?:/|(?:\\.\\.\\/)*)(${ANY_DIR_SEGMENT}\\/[^)\\s#]+?)(?:\\.md)?(?:#[^)]*)?\\)`,
-  'g',
+  `\\[([^\\]]+)\\]\\((?:/|(?:\\.\\.\\/)*)([\\p{L}\\p{N}][\\p{L}\\p{N}\\p{M}_%-]*\\/[^)\\s#]+?)(?:\\.md)?(?:#[^)]*)?\\)`,
+  'gu',
 );
 
 /**
@@ -617,28 +617,31 @@ function resolveSameDirSlug(pageSlug: string, ref: EntityRef): string {
 }
 
 /**
- * #6983: page-relative slugs for a `.md` markdown link with a directory
- * segment and no `/`, `./` or `../` prefix (`[x](notes/a.md)`), in the FS
- * walker's resolveSlug order: the linking page's directory, then each
- * ancestor, stopping before the root. The first one that is a page wins; the
- * root-relative slug resolveMarkdownLinkSlug returns is the fallback, so
- * wiki-root-relative authoring keeps resolving. Engine-slug links (no `.md`)
- * stay root-relative. Empty for a root-level page or any other link shape.
+ * #6983: candidate slugs for a `.md` markdown link with a directory segment (`[x](notes/a.md)`), in the FS walker's
+ * resolveSlug order: the linking page's directory, then each ancestor, stopping before the root (none for a `/`, `./`
+ * or `../` link). A `.md` link names a file, so each path is tried as a stored slug, then as the slug sync makes of
+ * the file (resolveSlug's hit(): `notes/My%20Note.md` is `notes/my-note`), and the root-relative pair closes the list
+ * when it differs. The first one that is a page wins; the root-relative slug resolveMarkdownLinkSlug returns is the
+ * fallback, so wiki-root-relative authoring keeps resolving. Engine-slug links (no `.md`) stay root-relative.
  */
 export function pageRelativeMarkdownSlugs(pageSlug: string, href: string): string[] {
   const target = href.trim().replace(/#.*$/, '');
-  if (!/\.md$/i.test(target) || /^[./]/.test(target)) return [];
+  if (!/\.md$/i.test(target)) return [];
   const ref = extractEntityRefs(`[link](${href.trim()})`)[0];
-  if (!ref || ref.sameDir || ref.upLevels) return [];
-  const dirs = pageSlug.split('/').slice(0, -1);
+  if (!ref || ref.sameDir) return [];
+  const dirs = /^[./]/.test(target) ? [] : pageSlug.split('/').slice(0, -1);
   const slugs: string[] = [];
-  for (let keep = dirs.length; keep > 0; keep--) slugs.push(normalizeSlug(`${dirs.slice(0, keep).join('/')}/${ref.slug}`));
-  return slugs;
+  for (let keep = dirs.length; keep > 0; keep--) slugs.push(...fileSlugForms(`${dirs.slice(0, keep).join('/')}/${ref.slug}`));
+  const root = fileSlugForms(resolveRelativeSlug(pageSlug, ref));
+  return root.size > 1 ? [...slugs, ...root] : slugs;
 }
+
+/** A linked path as a stored slug, then as the slug sync makes of that file (slugifyPath), when that keeps every segment. */
+const fileSlugForms = (path: string) => new Set([normalizeSlug(path), slugifyPath(path)].filter(s => s.split('/').length === path.split('/').length));
 
 /** The raw href of the pass-1 markdown link starting at `index` in `content`. */
 function markdownHrefAt(content: string, index: number): string | null {
-  const re = new RegExp(ENTITY_REF_RE.source, 'y');
+  const re = new RegExp(ENTITY_REF_RE.source, 'yu');
   re.lastIndex = index;
   const match = re.exec(content);
   return match ? match[0].slice(match[0].indexOf('](') + 2, -1) : null;
@@ -896,7 +899,9 @@ export async function extractBodyLinks(slug: string, content: string, pageType: 
   const lookupFor = (ref: EntityRef, refPass: number) => {
     if (!resolver.resolveBasenameMatches) return;
     const href = refPass === 0 ? markdownHrefAt(content, ref.index ?? content.indexOf(ref.name)) : null;
-    return bodyLookup(ref, !!opts.globalBasename, href ? pageRelativeMarkdownSlugs(slug, href) : []);
+    // A DIR_PATTERN wikilink names a file too: `[[people/Alice Example]]` is `people/alice-example`, as #1964 has it elsewhere.
+    const forms = refPass === 3 ? [...fileSlugForms(ref.slug)] : [];
+    return bodyLookup(ref, !!opts.globalBasename, href ? pageRelativeMarkdownSlugs(slug, href) : forms.length > 1 ? forms : []);
   };
   const lookups = batch && await preloadBodyTargets(batch, passRefs, inWindow, lookupFor);
   for (const [refPass, refs] of passRefs.entries()) for (const ref of refs) {
@@ -1036,11 +1041,12 @@ export async function extractBodyLinks(slug: string, content: string, pageType: 
     // decomposed (macOS) candidate could never resolve. NOT slugifyPath: it strips
     // characters validateSlug permits and would mangle a legit put_page slug.
     let targetSlug = normalizeSlug(resolveRelativeSlug(slug, ref));
-    // #6983: a `.md` dir link resolves against this page's directory first,
-    // like the FS walker; the root-relative slug stays the fallback.
+    // #6983: a `.md` dir link resolves against this page's directory first, like the FS walker; the root-relative slug
+    // stays the fallback, spelled as sync names the file when the stored spelling is no slug (`notes/new idea`).
     if (lookup?.pageRelative) {
       const existing = new Set(await basenameMatches());
-      targetSlug = lookup.pageRelative.find(s => existing.has(s)) ?? targetSlug;
+      const synced = slugifyPath(resolveRelativeSlug(slug, ref)); // the root-relative path as sync names the file
+      targetSlug = lookup.pageRelative.find(s => existing.has(s)) ?? (!isOpPageSlug(targetSlug) && lookup.pageRelative.includes(synced) ? synced : targetSlug);
     }
     candidates.push({
       targetSlug,
