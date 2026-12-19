@@ -8,7 +8,9 @@
  *
  * A row records the sha256 of the claim it was set for. When the claim is
  * edited the row stays as written but reads as not current, so a horizon
- * never silently carries over to a different proposition. Rows go with
+ * never silently carries over to a different proposition. A `stated_relative`
+ * row also reads as not current once the take's since_date no longer gives
+ * its date (the owner corrected the date the claim was made). Rows go with
  * their take (ON DELETE CASCADE). Nothing is written on upgrade: the stated
  * horizons come from an explicit, preview-first scan.
  *
@@ -106,16 +108,21 @@ export async function clearTakeHorizon(engine: BrainEngine, takeId: number): Pro
   return rows.length > 0;
 }
 
-/** Horizons by take id (all, or only the given takes); `current` is false when the claim changed since the horizon was set. */
+/**
+ * Horizons by take id (all, or only the given takes); `current` is false when the claim changed since the horizon was
+ * set, and, for a `stated_relative` horizon, when the take's since_date no longer gives its date.
+ */
 export async function readTakeHorizons(engine: BrainEngine, takeIds?: readonly number[]): Promise<Map<number, TakeHorizon>> {
-  const rows = await engine.executeRaw<{ take_id: number | string; horizon_date: string; basis: HorizonBasis; set_at: string | Date; claim_sha256: string; claim: string }>(
-    `SELECT h.take_id, h.horizon_date::text AS horizon_date, h.basis, h.set_at, h.claim_sha256, t.claim
+  const rows = await engine.executeRaw<{ take_id: number | string; horizon_date: string; basis: HorizonBasis; set_at: string | Date; claim_sha256: string; claim: string; since_date: string | null }>(
+    `SELECT h.take_id, h.horizon_date::text AS horizon_date, h.basis, h.set_at, h.claim_sha256, t.claim, t.since_date
        FROM take_horizons h JOIN takes t ON t.id = h.take_id
       WHERE ($1::bigint[] IS NULL OR h.take_id = ANY($1::bigint[]))`,
     [takeIds ? takeIds.map(Number) : null]);
   return new Map(rows.map(r => [Number(r.take_id), {
     take_id: Number(r.take_id), horizon_date: r.horizon_date, basis: r.basis,
-    set_at: r.set_at instanceof Date ? r.set_at.toISOString() : String(r.set_at), current: claimSha(r.claim) === r.claim_sha256,
+    set_at: r.set_at instanceof Date ? r.set_at.toISOString() : String(r.set_at),
+    current: claimSha(r.claim) === r.claim_sha256
+      && (r.basis !== 'stated_relative' || parseStatedHorizon(r.claim, r.since_date)?.date === r.horizon_date),
   }]));
 }
 
