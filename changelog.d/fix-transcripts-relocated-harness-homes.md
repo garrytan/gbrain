@@ -1,0 +1,4 @@
+**Transcript discovery and the conversation archive now find Claude Code and Codex sessions kept outside the home folder (`CLAUDE_CONFIG_DIR`, `CODEX_HOME`).**
+
+### Fixed
+- Claude Code keeps its sessions in `$CLAUDE_CONFIG_DIR/projects` when `CLAUDE_CONFIG_DIR` is set, and Codex keeps its rollouts in `$CODEX_HOME/sessions` when `CODEX_HOME` is set. gbrain already followed both for the hooks and for the history import at setup, but `gbrain transcripts status`, `gbrain transcripts ingest` without paths and the conversation archive's maintenance passes read only `~/.claude/projects` and `~/.codex/sessions`: with either variable set, they found no session, and the archive stopped at what the setup import had written. They now read the same folders as the hooks. On a machine with either variable set, the first `gbrain transcripts ingest --all --since last` after the upgrade starts a fresh scope, since the folders it reads changed.
