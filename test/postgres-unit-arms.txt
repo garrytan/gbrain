@@ -164,6 +164,7 @@ test/dry-run-sources-files-12321.test.ts
 test/duplicate-import-and-search-source-gst4957.test.ts
 test/edge-whitespace-twins.test.ts
 test/effect-commit-moved-head.test.ts
+test/egress-withdrawals-deleted-facts-12833.test.ts
 test/embed-once-per-content-version.serial.test.ts
 test/embed-spend-hardening-12058.test.ts
 test/embed-stale-images-managed-6529.test.ts

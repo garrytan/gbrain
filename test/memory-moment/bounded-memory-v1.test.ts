@@ -9,9 +9,10 @@ import { assembleTurn, type AssembleTurnParams, type MemoizedTurnBundle } from '
 import {
   finalizePackOpWithBoundedMemory,
   resolveAuthorizedPackSources,
+  withStrictWorldAccess,
 } from '../../src/core/context/context-pack-bounded.ts';
 import { NO_SOURCES } from '../../src/core/source-id.ts';
-import { withCallerAccess } from '../../src/core/search/private-visibility.ts';
+import { currentCallerAccess, ownerWidened, withCallerAccess } from '../../src/core/search/private-visibility.ts';
 import { __resetProjectionReadinessCacheForTests } from '../../src/core/search/projection-readiness.ts';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import { TurnMemory, TurnTailCoordinator } from '../../src/core/context/turn-tail.ts';
@@ -2313,6 +2314,20 @@ describe('RIGHT-MEMORY-285825 PR #2 — bounded-memory-v1 (PGLite + Contract)', 
       await engine.executeRaw("DELETE FROM pages WHERE slug IN ('finance/acme-budget-p4', 'legal/outer-pointer-p4')");
       __resetProjectionReadinessCacheForTests();
     }
+  });
+
+  test('GST-3058 regression: withStrictWorldAccess clears outer ownerReads/ownerWidened via fresh identity reset', () => {
+    withCallerAccess({ identity: ['member:owner-example'], owner: true, ownerReads: true }, () => {
+      expect(ownerWidened()).toBe(true);
+      expect(currentCallerAccess().ownerReads).toBe(true);
+      withStrictWorldAccess(() => {
+        expect(currentCallerAccess().owner).toBe(false);
+        expect(currentCallerAccess().ownerReads).toBe(false);
+        expect(ownerWidened()).toBe(false);
+        expect(currentCallerAccess().hidePrivate).toBe(true);
+        expect(currentCallerAccess().strictScopedPrivacy).toBe(true);
+      });
+    });
   });
 
   test('GBRA-1606 store-boundary invariant: zero raw SQL or PG-only driver calls inside src/core/memory-moment/*', async () => {

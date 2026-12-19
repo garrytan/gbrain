@@ -392,7 +392,8 @@ export async function importFromContent(
     });
 
     // Content-sanity (#1699) and write-gate (#5575) disposition before the hash (import-screen.ts).
-    const disposition = await settleContentDisposition(engine, parsed, { slug, sourceId, stripped: opts.preserveGateMarkers !== true, ...(opts.writeGate ? { writeGate: opts.writeGate } : {}) });
+    const effectiveTags = opts.writeGate?.replaceTags ? [...opts.writeGate.replaceTags] : (opts.writeGate?.existingTags ?? opts.existingSnapshot?.tags)?.length ? [...new Set([...(opts.writeGate?.existingTags ?? opts.existingSnapshot?.tags ?? []), ...parsed.tags])].sort() : parsed.tags;
+    const disposition = await settleContentDisposition(engine, parsed, { slug, sourceId, stripped: opts.preserveGateMarkers !== true, effectiveTags, ...(opts.writeGate ? { writeGate: opts.writeGate } : {}) });
     const { quarantined: pageQuarantined, flagged: pageFlagged, flagReason: pageFlagReason } = disposition;
 
     // v0.39.3.0 CV8 — DB content_hash excludes timestamp-bearing frontmatter

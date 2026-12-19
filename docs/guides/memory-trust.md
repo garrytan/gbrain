@@ -53,9 +53,18 @@ revision at your own terminal; it never raises any page's or fact's trust tier.
   a write-gate receipt and carries the flag "unconfirmed, agent-written" or
   its external label wherever it is read. External content is flagged too
   (`write_gate.external_mode` is `flag`; `write_gate.agent_mode` is `flag`).
-  `gbrain trust review` lists flagged items; confirming one clears its flag.
+  `gbrain trust review` lists flagged items; confirming one promotes it to
+  `user_confirmed` and clears its flag, while `gbrain trust acknowledge <ref>`
+  (interactive TTY only) dismisses a flagged page or unconfirmed standing
+  preference at its current revision without promoting `trust_tier` or changing
+  activation eligibility (any material content edit re-surfaces it). Imported
+  transcript warnings are grouped by source and provider by default so
+  actionable items stay at the top; pass `--expand-transcripts`, `--limit`,
+  `--offset`, `--all`, or `--include-acknowledged` to inspect every row.
 - **Flagged items still reach proactive context, labeled**
-  (`trust.agent_activation` is `allow`).
+  (`trust.agent_activation` is `allow`). Write-gate replies and `gbrain trust
+  review` reflect the active policy (`allow` vs `suppress`, matching
+  `loadTrustReadConfig` / proactive read enforcement in every state).
 - **A restated private fact stays private.** When a remote `remember`, or
   a `## Facts` row of a page write, repeats the exact claim of a
   private fact that a more trusted writer saved about the same entity (on
