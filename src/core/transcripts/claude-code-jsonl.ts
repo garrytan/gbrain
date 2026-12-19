@@ -487,8 +487,14 @@ function isSkippedTurnEntry(e: Record<string, unknown>): boolean {
   return e.isSidechain === true || e.isMeta === true || e.isCompactSummary === true;
 }
 
-/** Claude Code's lead-in on a message another Claude session sent (#9768): an agent wrote it, not the owner. */
-const RELAYED_SESSION_MESSAGE_RE = /^\s*Another Claude session sent a message(?: while you were working)?:\s*<cross-session-message[\s>]/;
+/**
+ * A message another Claude session wrote, as Claude Code delivers it: its lead-in ("Another Claude session sent a
+ * message:", or "... while you were working:") and a <cross-session-message> envelope (#9768); or, from an agent-team
+ * teammate, a <teammate-message> or <agent-message> envelope, the lead-in optional, recorded with no origin by
+ * Claude Code 2.1.303 to 2.1.306. An agent wrote it, not the owner.
+ */
+const RELAYED_SESSION_MESSAGE_RE =
+  /^\s*(?:Another Claude session sent a message(?: while you were working)?:\s*<cross-session-message[\s>]|(?:Another Claude session sent a message(?: while you were working)?:\s*)?<(?:teammate-message|agent-message)[\s>])/;
 
 function isRelayedSessionMessage(e: Record<string, unknown>): boolean {
   const content = typeof e.message === 'object' && e.message !== null ? (e.message as Record<string, unknown>).content : undefined;
@@ -498,15 +504,18 @@ function isRelayedSessionMessage(e: Record<string, unknown>): boolean {
   return typeof first === 'string' && RELAYED_SESSION_MESSAGE_RE.test(first);
 }
 
-function hasNonHumanOrigin(e: Record<string, unknown>): boolean {
-  if (isRelayedSessionMessage(e)) return true;
+function hasNonHumanOrigin(e: Record<string, unknown>, countRelayed = true): boolean {
+  if (countRelayed && isRelayedSessionMessage(e)) return true;
   if (typeof e.origin !== 'object' || e.origin === null) return false;
   const kind = (e.origin as Record<string, unknown>).kind;
   return typeof kind === 'string' && kind.length > 0 && kind !== 'human';
 }
 
-/** One transcript line → a turn plus its structural human-prompt origin. */
-function entryToTurn(entry: unknown): { turn: WindowTurn; genuineUser: boolean } | null {
+/**
+ * One transcript line → a turn plus its structural human-prompt origin. `keepRelayed` reads a relayed session message's
+ * text as a reader without that rule did (the import reader's record of what it set aside).
+ */
+function entryToTurn(entry: unknown, keepRelayed = false): { turn: WindowTurn; genuineUser: boolean } | null {
   if (typeof entry !== 'object' || entry === null) return null;
   const e = entry as Record<string, unknown>;
   if (isSkippedTurnEntry(e)) return null;
@@ -517,7 +526,7 @@ function entryToTurn(entry: unknown): { turn: WindowTurn; genuineUser: boolean }
   const m = msg as Record<string, unknown>;
   const role: WindowTurn['role'] =
     m.role === 'assistant' || m.role === 'user' ? m.role : (type as WindowTurn['role']);
-  const acceptText = role !== 'user' || !hasNonHumanOrigin(e);
+  const acceptText = role !== 'user' || !hasNonHumanOrigin(e, !keepRelayed);
 
   const content = m.content;
   let text = '';
@@ -686,6 +695,8 @@ export interface ParsedClaudeSession {
   /** ISO of the first turn's timestamp ('' when absent). */
   startedAt: string;
   turns: TimedTurn[];
+  /** User turns of messages relayed from another Claude session (isRelayedSessionMessage), as a reader without that rule took them; left out of `turns`. */
+  relayedTurns: TimedTurn[];
   bytesRead: number;
   skippedLines: number;
   /**
@@ -727,6 +738,7 @@ export function parseClaudeSessionFile(
   }
   const raw = readFileSync(path, 'utf8');
   const turns: TimedTurn[] = [];
+  const relayedTurns: TimedTurn[] = [];
   let sessionId = '';
   let cwd: string | undefined;
   let skippedLines = 0;
@@ -754,6 +766,10 @@ export function parseClaudeSessionFile(
       turnShapedLines++;
     }
     if (e.type === 'user' && (isSkippedTurnEntry(e) || hasNonHumanOrigin(e))) excludedUserLines++;
+    if (e.type === 'user' && !isSkippedTurnEntry(e) && isRelayedSessionMessage(e)) {
+      const asRead = entryToTurn(entry, true);
+      if (asRead) relayedTurns.push({ role: asRead.turn.role, text: asRead.turn.text, timestamp: typeof e.timestamp === 'string' ? e.timestamp : '' });
+    }
     if (!turn) continue;
     if (turn.turn.role === 'user') userEntrypoints.add(e.entrypoint);
     const timestamp = typeof e.timestamp === 'string' ? e.timestamp : '';
@@ -764,6 +780,7 @@ export function parseClaudeSessionFile(
     cwd,
     startedAt: turns.find((t) => t.timestamp)?.timestamp ?? '',
     turns,
+    relayedTurns,
     bytesRead: size,
     skippedLines,
     turnShapedLines,
