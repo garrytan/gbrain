@@ -10,6 +10,29 @@ credits are retained; no result has been reassigned to another provider. Origina
 identifiers and attribution are available in the pre-removal Git revision
 `6040075c6cb95be5881cc2e1b76ef7d71f4e5d29` (retained on 2026-09-23).
 
+## [0.60.863.0] - 2026-12-19
+
+**Dry-run commands in `sources` and `files` now preview without mutating disk or database state, dry-run previews skip per-page locks on read-only engines, and all classic source deletion paths tear down durability hooks and scheduled pulls.**
+
+**Restore-time fact-purge replay now rebuilds affected page chunks, redacts matching request intents, sweeps secondary stores, and fails closed on incomplete sweeps or rebuilds (#12501).**
+
+### Fixed
+- **Zero-mutation `--dry-run` / `--preview` across `sources` and `files` (#12321)** — `sources purge`, `sources archive`, `sources remove`, `sources attach`, `sources detach`, `sources unharden`, `sources pull`, `files clean`, `files unmirror`, `files restore`, `files sync`, `files upload`, and `files upload-raw` now honor `--dry-run` and `--preview` (including flag-before-positional forms and `sources purge --dry-run` without a source id) without modifying files or failing against the read-only engine. Contributed by @DaCal90.
+- **Dry-run cost previews on read-only engines (#12396)** — `extract-conversation-facts --dry-run` and `enrich --dry-run` now skip per-page advisory DB locks so read-only dry-run connections produce accurate previews instead of failing every page on `acquireCycleLock`. Contributed by @DaCal90.
+- **Durability teardown across all classic source deletion paths (#12397)** — `sources purge <id>`, `purgeExpiredSources`, and `removeSource` (`sources_remove`) now run best-effort post-commit durability teardown (`unhardenBrainRepo`) alongside `sources remove`, with exact cron marker matching and absolute-path confinement so deleted sources tear down local host pull crons, post-commit hooks, and credential wiring without affecting remote MCP callers. Contributed by @DaCal90.
+
+- **Fact-purge replay chunk rebuilds and request-journal redaction (#12501)** — Restoring a backup after a fact purge now deletes and rebuilds `content_chunks` for affected inline and segmented (>1 MiB) pages, inserts holding-page tombstones, deletes consolidated takes, sweeps `query_cache`, `persistence_effects`, `derived_generations`, `decide_review_queue`, `decide_review_proposals`, `decide_proposals`, `trust_proposals`, `open_loops`, `write_gate_holds`, `write_gate_receipts`, `take_proposals`, `core_edit_notices`, and version carriers, redacts matching terminal `persistence_requests` intents, and fails closed with `purge_blocked_pending_recovery` when a pending or recovering request still carries the purged claim on both PGLite `backup restore` and Postgres `beliefs replay-purges --apply`.
+- **Fail-closed purge replay verification (#12501)** — Post-commit projection rebuilds and segment derivation sweeps now run before `coverage.restored` is stamped `complete`, verify that every affected live inline and segmented page is sealed with zero stale chunks and completed sweeps, and resume interrupted or stalled rebuilds on retry without overwriting `partial` with `none`. Contributed by @DaCal90.
+
+## [0.60.862.0] - 2026-12-18
+
+**Mounted brains now keep local conversation archiving off by default, unsafe home or config-directory mounts fail closed with non-destructive recovery, and scheduled host upkeep pins `--brain host`.**
+
+### Fixed
+- **Default conversation archiving and audience stamping on mounted brains** — `resolveArchiveEnabled` now keeps local harness conversation archiving off by default on mounted brains even when `brain.audience` is set to `personal`, while still honoring an explicit per-brain `transcripts.archive.enabled` override and running audience reconciliation during maintenance. Fresh `gbrain init` no longer auto-stamps `brain.audience=personal` for company-brain schema packs or mounted targets.
+- **Mount-path boundary protection and safe recovery** — `gbrain mounts add` and `gbrain mounts enable` refuse paths pointing at `$HOME`, `~/.gbrain`, the filesystem root, or an ancestor of either. Pre-existing unsafe `mounts.json` entries and home-level `.gbrain-mount` dotfiles fail closed during ambient directory routing without moving or deleting any files or databases, while `gbrain mounts list`, `gbrain mounts remove`, and the new P0 `mount_path_boundary` doctor check remain available for recovery.
+- **Scheduled host upkeep routing** — `gbrain maintain --schedule` now writes `--brain host` into generated cron, launchd, systemd, and Windows task invocations so background host maintenance stays pinned to the personal host brain.
+
 ## [0.60.861.0] - 2026-12-18
 
 **Add opaque `voice_ref` linkage for engineering episodes and archived transcripts without a schema migration.**

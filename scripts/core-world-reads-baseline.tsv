@@ -1054,7 +1054,6 @@ src/core/secret-store/spool.ts	fs_import	1	W7: filesystem boundary moves to the 
 src/core/self-upgrade-recovery.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/self-upgrade-recovery.ts	load_config	1	W6: settings plane out of the core
 src/core/self-upgrade-swap.ts	fs_import	1	W7: filesystem boundary moves to the local app
-src/core/self-upgrade-swap.ts	load_config	4	W6: settings plane out of the core
 src/core/self-upgrade-swap.ts	process_env	1	W6: settings plane out of the core
 src/core/self-upgrade-swap.ts	spawn_import	1	W7: process-wide effects move to src/cli
 src/core/self-upgrade.ts	fs_import	1	W7: filesystem boundary moves to the local app

@@ -1235,13 +1235,9 @@ export async function runExtractConversationFactsCore(
         state.cpMap.delete(cpMapKey(sourceId, page.slug));
       }
 
-      try {
-        await withRefreshingLock(
-          engine,
-          lockId,
-          async () => {
-            // Re-fetch under the advisory lock. Batch enumeration is only a
-            // candidate list; it must never become the snapshot we certify.
+      const runLockedBody = async () => {
+        // Re-fetch under the advisory lock. Batch enumeration is only a
+        // candidate list; it must never become the snapshot we certify.
             const currentSnap = opts.lockPageGuard ? await engine.readPageSnapshot(page.slug, { sourceId }) : null;
             const currentPage = opts.lockPageGuard ? (currentSnap?.page ?? null) : await engine.getPage(page.slug, { sourceId });
             if (!currentPage || currentPage.deleted_at) { state.result.pages_skipped_disappeared++; return { newEndIso: null }; }
@@ -1268,11 +1264,12 @@ export async function runExtractConversationFactsCore(
               if (newestEnd) state.cpMap.set(cpMapKey(sourceId, currentPage.slug), newestEnd);
               return { newEndIso: newestEnd };
             }
-            const snapshot = await preparePageSnapshot(engine, currentPage, { allowSidecar: !state.disableSidecarRead });
-            return processPage(state, snapshot, opts.sinceIso);
-          },
-          { ttlMinutes: PER_PAGE_LOCK_TTL_MINUTES },
-        ).then(() => undefined);
+        const snapshot = await preparePageSnapshot(engine, currentPage, { allowSidecar: !state.disableSidecarRead });
+        return processPage(state, snapshot, opts.sinceIso);
+      };
+      if (dryRun) { await runLockedBody(); return; }
+      try {
+        await withRefreshingLock(engine, lockId, runLockedBody, { ttlMinutes: PER_PAGE_LOCK_TTL_MINUTES }).then(() => undefined);
       } catch (err) {
         if (err instanceof LockUnavailableError) {
           // D6: skip-and-continue. Page stays in backlog; next

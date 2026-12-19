@@ -317,6 +317,7 @@ const sources_remove: Operation = {
       confirmDestructive: (p.confirm_destructive as boolean) === true,
       dryRun: (p.dry_run as boolean) === true || ctx.dryRun,
       keepStorage: (p.keep_storage as boolean) === true,
+      remote: ctx.remote,
     });
   },
   cliHints: { name: 'sources_remove', hidden: true },
