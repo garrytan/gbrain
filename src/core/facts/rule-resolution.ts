@@ -6,7 +6,7 @@
  * Reuses existing GBrain primitives without duplicating storage or engines:
  *   - 6-tier trust ladder & write origins (src/core/trust/tier.ts)
  *   - Speaker attribution (src/core/facts/attribution.ts)
- *   - Fact supersession intervals & atomic CAS expiry (facts/supersede-interval.ts, engine.expireFact)
+ *   - Fact supersession intervals & atomic CAS expiry (expireFactsByIds + linkSupersededFact)
  *   - Standing rule pages & confirmations (src/core/rules/section.ts)
  *   - Durable fact withdrawal (src/core/facts/withdrawal.ts)
  *   - Zero raw SQL (uses BrainEngine typed methods only -> full PGLite + Postgres + Rust parity)
@@ -643,18 +643,15 @@ export async function saveScopedCorrection(
       : await doInsert();
 
     if (replacesId !== null) {
-      const expired = await tx.expireFact(replacesId, {
-        supersededBy: inserted.id,
-        at: validFrom,
-        successorFrom: validFrom,
-      });
-      if (!expired) {
+      const expiredRows = await tx.expireFactsByIds(sourceId, [replacesId]);
+      if (expiredRows.length === 0) {
         throw opError(
           'invalid_params',
           `target_superseded: fact #${replacesId} was concurrently replaced before commit.`,
           'Reload the current rule and retry against the active rule id.',
         );
       }
+      await tx.linkSupersededFact(replacesId, inserted.id);
     }
 
     return {
