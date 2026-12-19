@@ -1,6 +1,6 @@
 /**
  * #7008 (GBRA-133): a remote put_page whose body mentions a target that is not
- * a valid slug (`[[../outside-example]]`, an encoded separator) queued a
+ * a valid slug (`[[notes/../outside-example]]`, an encoded separator) queued a
  * `links` effect that threw in validateSlug inside lockPageKeys on every
  * attempt. On its own the page lost every mention edge (the effect was counted
  * to PARK_AFTER_FAILURES and skipped as effect_unavailable, valid targets
@@ -28,7 +28,7 @@ import { expectUnitNotAborted, managedBrain, pathologicalArms, runScopedErrors }
 const TARGET = 'notes/target-example';
 const PAGES = Array.from({ length: 6 }, (_, i) => `notes/m-${i + 1}`);
 const BAD = 'notes/m-3';
-const INVALID = ['../outside-example', 'notes/a%2fb-example'];
+const INVALID = ['notes/../outside-example', 'notes/a%2fb-example'];
 const note = (slug: string, body: string) => `---\ntype: note\ntitle: ${slug}\n---\n\n${body}\n`;
 const withInvalid = `See [[${TARGET}]], [[${INVALID[0]}]] and [[${INVALID[1]}]].`;
 
