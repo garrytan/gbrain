@@ -130,9 +130,22 @@ export async function reconcileDreamWriteDeferrals(engine: BrainEngine, phase: s
         'SELECT id::text AS id, state, error_code, error_message FROM persistence_requests WHERE id = ANY($1::uuid[])', [ids]) : [];
       const byId = new Map(rows.map(r => [r.id, r]));
       const receipt = entry.receipt_id ? byId.get(entry.receipt_id) : undefined;
-      const anyPending = (receipt && !isTerminalState(receipt.state))
-        || companions.some(c => { const r = c.receipt_id ? byId.get(c.receipt_id) : undefined; return Boolean(r && !isTerminalState(r.state)); });
-      if (anyPending) {
+      const pendingCompanion = companions.find(c => {
+        const r = c.receipt_id ? byId.get(c.receipt_id) : undefined;
+        return Boolean(r && !isTerminalState(r.state));
+      });
+      const primaryPending = Boolean(receipt && !isTerminalState(receipt.state));
+      if (primaryPending || pendingCompanion) {
+        // If the pinned tail already committed while a companion is still pending, promote the still-pending
+        // companion to primary so audit rows, doctor checks, and operator hints point at the active blocker.
+        if (!primaryPending && pendingCompanion && (!receipt || receipt.state === 'committed')) {
+          const rest = companions.filter(c => c !== pendingCompanion);
+          entry.subject = pendingCompanion.subject;
+          entry.request_id = pendingCompanion.request_id;
+          entry.receipt_id = pendingCompanion.receipt_id;
+          if (rest.length) entry.companions = rest;
+          else delete entry.companions;
+        }
         if (entry.replays < DREAM_WRITE_DEFERRAL_MAX_REPLAYS) {
           entry.replays += 1;
           audit.push(auditRow(entry, entry.replays >= DREAM_WRITE_DEFERRAL_MAX_REPLAYS ? 'escalated' : 'replayed'));

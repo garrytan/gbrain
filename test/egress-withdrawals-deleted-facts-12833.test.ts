@@ -30,7 +30,8 @@ import { readPageSnapshot } from '../src/core/page-state/snapshot.ts';
 import { importManagedFile } from '../src/core/persistence/import-mutations.ts';
 import { fileMatchesSnapshot } from '../src/core/persistence/page-prepare.ts';
 import { recordOwedPurge } from '../src/core/persistence/derived-origin-hold.ts';
-import { DREAM_WRITE_DEFERRED_CODE, readDreamWriteDeferrals } from '../src/core/cycle/dream-write-deferral.ts';
+import { DREAM_WRITE_DEFERRED_CODE, readDreamWriteDeferrals, reconcileDreamWriteDeferrals } from '../src/core/cycle/dream-write-deferral.ts';
+import { runMaintenanceSweep } from '../src/core/sweep.ts';
 import { submitPageMutation } from '../src/core/persistence/page-mutations.ts';
 import { acquireWorktree, getWorktreeBinding } from '../src/core/persistence/ownership.ts';
 import { __setMaintenanceWriteWaitForTests } from '../src/core/persistence/maintenance-wait.ts';
@@ -656,15 +657,21 @@ describe('#12833 egress, deleted-page convergence, and concept prefetch', () => 
         expect(deferrals).toHaveLength(1);
         expect(deferrals[0]!.subject).toBe(`${sourceId}/notes/wave-c`);
         expect(deferrals[0]!.companions?.map(c => c.subject)).toEqual([`${sourceId}/notes/wave-a`]);
-        // Simulate wave-a (companion) failing terminally while wave-c (tail) commits: next run must surface wave-a's failure!
-        await engine.executeRaw(
-          `UPDATE persistence_requests SET state='failed', error_code='storage_error', error_message='companion late failure', completed_at=now()
-             WHERE source_id=$1 AND operation='delete_page' AND slug='notes/wave-a'`,
-          [sourceId],
-        );
+        // First: mark wave-c (tail) committed while wave-a (companion) is still queued -> reconcile must stay HELD and promote wave-a!
         await engine.executeRaw(
           `UPDATE persistence_requests SET state='committed', completed_at=now()
              WHERE source_id=$1 AND operation='delete_page' AND slug='notes/wave-c'`,
+          [sourceId],
+        );
+        const midRec = await reconcileDreamWriteDeferrals(engine, 'purge');
+        expect(midRec.held).toHaveLength(1);
+        expect(midRec.committed).toHaveLength(0);
+        expect(midRec.held[0]!.subject).toBe(`${sourceId}/notes/wave-a`);
+        expect(midRec.held[0]!.replays).toBe(1);
+        // Next: wave-a fails terminally -> next purge run must reconcile and surface wave-a's failure!
+        await engine.executeRaw(
+          `UPDATE persistence_requests SET state='failed', error_code='storage_error', error_message='companion late failure', completed_at=now()
+             WHERE source_id=$1 AND operation='delete_page' AND slug='notes/wave-a'`,
           [sourceId],
         );
         clearInterval(timer);
@@ -727,6 +734,17 @@ describe('#12833 egress, deleted-page convergence, and concept prefetch', () => 
       await engine.softDeletePage('people/deleted-empty-slugs', { sourceId });
       const rEmpty = await runExtractFacts(engine, { sourceId, slugs: [] });
       expect(rEmpty.factsExpiredForDeletedPages).toBe(1);
+
+      // 4) runMaintenanceSweep Pass 1 passes positive ms deletedPageBudgetMs (not [0,1] fraction) so deleted-page facts expire.
+      await importFromContent(engine, 'people/sweep-deleted-target', PERSON('Sweep Deleted', FACTS_FENCE(ROW(1, 'Sweep deleted claim'))), { noEmbed: true, sourceId });
+      await runExtractFacts(engine, { sourceId, slugs: ['people/sweep-deleted-target'] });
+      await engine.softDeletePage('people/sweep-deleted-target', { sourceId });
+      await runMaintenanceSweep(engine, { sourceId, budgetMs: 10_000, corpus: false });
+      const activeSweepDel = await engine.executeRaw<{ count: number }>(
+        `SELECT count(*)::int AS count FROM facts WHERE source_id=$1 AND source_markdown_slug='people/sweep-deleted-target' AND expired_at IS NULL`,
+        [sourceId],
+      );
+      expect(Number(activeSweepDel[0]?.count ?? 0)).toBe(0);
     }
   }), 120_000);
 
