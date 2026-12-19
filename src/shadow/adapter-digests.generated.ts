@@ -141,9 +141,9 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/facts-purge.ts", "92e071b876ec3b2141d18523b37ff9c2a943ff9f3b11c8c3cd7bed00591947a5"],
 
-  ["store-members/facts-remember.ts", "15d99d6a27ea6f78500e77ca5c95b64bf814a58de375359cfc59c31b7aee3753"],
+  ["store-members/facts-remember.ts", "deea51295f1c936c9aa622f5f12bf7749e7de5aa5b8d08477817c74820273ab8"],
 
-  ["store-members/facts-trust-reads.ts", "437c3d6975bd5e75bcacf923ceb33e3c3db107bea13d6588b453576752f14010"],
+  ["store-members/facts-trust-reads.ts", "7d36f2006edee542d207c1365aded14a245ed92d70542b7b8d0d3ada3676a305"],
 
   ["store-members/facts-trust.ts", "a6769ab3a30dc3a4e5b57b1c06c99313ca3f32a8be7ae562d2b0ede8433192d6"],
 
@@ -283,7 +283,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/purge-receipt.ts", "b80f6d117b335d95279b58194d5ba669ca5e92ac6920935b1126a3f2bb234606"],
 
-  ["store-members/quoted-takes.ts", "05449ab5a09b28d367e3c0f725cd25ada75eb3897eebe6d74a303899f2c4e117"],
+  ["store-members/quoted-takes.ts", "e81c669120704c0ec8f9cdc3eacd6523e153ccc1ad0692692f0244ba1d0d29b3"],
 
   ["store-members/raw-files.ts", "05d7dbee44cffed92cf8bfe5ef4b7be2cd3ef71cb5bafdcf99e104e98809361b"],
 

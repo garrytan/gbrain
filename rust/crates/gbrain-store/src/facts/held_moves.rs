@@ -15,7 +15,10 @@
 
 use super::privacy::holding_slug;
 use super::purge::fence_columns;
-use super::{FactRecord, PrivacyPolicy, page_hidden, source_rows};
+use super::{
+    FactRecord, PrivacyPolicy, hidden_by_deleted_page, hidden_by_quarantine, page_hidden,
+    source_rows,
+};
 use crate::Store;
 use crate::access_rules::{folder_rules, has_exact_prefix, pending_covers};
 use crate::env::{is_uuid, iso};
@@ -180,9 +183,16 @@ impl Store {
     pub fn list_held_move_rows(&self, source_id: &str) -> Result<Vec<Value>> {
         no_nul("listHeldMoveRows", &[("sourceId", source_id)])?;
         let read = self.read()?;
+        let mut withdrawals = crate::trust::withdrawals::LedgerCache::default();
         let mut rows = Vec::new();
         for r in source_rows(&*read, source_id)? {
-            if r.expired_at_us.is_none() && on_holding(&*read, &r)? {
+            if r.expired_at_us.is_none()
+                && on_holding(&*read, &r)?
+                && !hidden_by_deleted_page(&*read, &r)?
+                && !hidden_by_quarantine(&*read, &r)?
+                && !super::hidden_by_rederive(&*read, &r)?
+                && !super::hidden_by_withdrawal(&*read, &r, &mut withdrawals)?
+            {
                 rows.push(r);
             }
         }

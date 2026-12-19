@@ -234,6 +234,9 @@ impl VisibilityLedger {
         read: &dyn KvRead,
         claim: &str,
     ) -> Result<Vec<(String, i64)>> {
+        if self.by_hash.is_empty() {
+            return Ok(Vec::new());
+        }
         let hashes = WithdrawalMatcher::load(read)?.hashes(claim);
         let mut found: Vec<(usize, &str, &str)> = hashes
             .iter()

@@ -7,21 +7,24 @@ import type { LegacyUnscopedRead } from './brands.ts';
 import type { TimedRawRead } from './entity-reads.ts';
 import { edgeTrimSql } from '../edge-whitespace.ts';
 import { renderFragment, sqlFragment, trustedSql } from './fragment.ts';
+const ACCESS_TABLES_READABLE_SQL = "NOT EXISTS (SELECT 1 FROM pg_catalog.unnest(ARRAY['access_rules','access_pending_coverage','access_policy_state']::text[]) AS elig_act(rel) WHERE pg_catalog.row_security_active(elig_act.rel) AND NOT COALESCE((SELECT bool_and(elig_acp.polpermissive) FROM pg_catalog.pg_policy elig_acp WHERE elig_acp.polrelid = elig_act.rel::pg_catalog.regclass AND elig_acp.polcmd::text IN ('*', 'r') AND EXISTS (SELECT 1 FROM pg_catalog.unnest(elig_acp.polroles) AS elig_acr(id) WHERE CASE WHEN elig_acr.id = 0::oid THEN true ELSE pg_catalog.pg_has_role(elig_acr.id, 'USAGE') END)), false))";
 
 /**
  * Whether a page known by its slug sits under an applied folder rule, under a pending or invalid folder prefix, or
  * this database role cannot read the folder access tables. Judged against the applied rules, not a page row's stamp.
  */
-const FOLDER_RESTRICTED_SQL =
-  'SELECT (gbrain_access_folder_rules($1, $2) IS NOT NULL OR gbrain_access_pending_covers($1, $2) OR gbrain_access_state_unreadable()) AS restricted';
+const folderRestrictedStatement = (sourceId: string, slug: string) =>
+  renderFragment(sqlFragment`SELECT (gbrain_access_folder_rules(${sourceId}, ${slug}) IS NOT NULL OR gbrain_access_pending_covers(${sourceId}, ${slug}) OR gbrain_access_state_unreadable() OR NOT ${trustedSql(ACCESS_TABLES_READABLE_SQL)}) AS restricted`);
 
 export async function isFolderRestricted(exec: LegacyUnscopedRead, sourceId: string, slug: string): Promise<boolean> {
-  const [row] = await exec.executeRaw<{ restricted: boolean }>(FOLDER_RESTRICTED_SQL, [sourceId, slug]);
+  const { text, params } = folderRestrictedStatement(sourceId, slug);
+  const [row] = await exec.executeRaw<{ restricted: boolean }>(text, params);
   return row?.restricted === true;
 }
 
 export async function isFolderRestrictedTimed(exec: TimedRawRead, sourceId: string, slug: string, timeoutMs: number): Promise<boolean> {
-  const [row] = await exec.executeRaw<{ restricted: boolean }>(FOLDER_RESTRICTED_SQL, [sourceId, slug], { timeoutMs });
+  const { text, params } = folderRestrictedStatement(sourceId, slug);
+  const [row] = await exec.executeRaw<{ restricted: boolean }>(text, params, { timeoutMs });
   return row?.restricted === true;
 }
 
@@ -118,8 +121,8 @@ export const FOLDER_RULES_READABLE_BY_SQL = 'SELECT source_id, rule_id, readable
  * The statement access/caller.ts folderAccessForAll ran for the folder coverage; a database role that cannot read the
  * folder access tables adds `!unreadable` (covers everything). Pinned byte for byte.
  */
-export const FOLDER_COVERAGE_SQL = `SELECT * FROM (SELECT DISTINCT source_id, prefix FROM access_pending_coverage
-      UNION ALL SELECT '!unreadable', '' WHERE gbrain_access_state_unreadable()) c ORDER BY source_id COLLATE "C", prefix COLLATE "C"`;
+export const FOLDER_COVERAGE_SQL = renderFragment(sqlFragment`SELECT * FROM (SELECT DISTINCT source_id, prefix FROM access_pending_coverage
+      UNION ALL SELECT '!unreadable', '' WHERE gbrain_access_state_unreadable() OR NOT ${trustedSql(ACCESS_TABLES_READABLE_SQL)}) c ORDER BY source_id COLLATE "C", prefix COLLATE "C"`).text;
 
 /**
  * The folder access rows a caller's record is built from (access/caller.ts folderAccessForAll): the applied rules any
