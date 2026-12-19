@@ -1,6 +1,7 @@
 /**
  * `extract-conversation-facts` Minion job handler (built-in; registered by registerBuiltinHandlers in src/commands/jobs.ts).
  */
+import { rethrowIfAborted } from '../../abort-check.ts';
 import type { BrainEngine } from '../../engine.ts';
 import type { MinionHandler } from '../types.ts';
 // Leaf module (no flag surface of its own) — see that file for why this
@@ -17,6 +18,7 @@ import { ALLOWED_TYPES, type AllowedType } from '../../facts/conversation-types.
  */
 export function makeExtractConversationFactsHandler(engine: BrainEngine): MinionHandler {
   return async (job) => {
+    rethrowIfAborted(job.signal, 'extract-conversation-facts aborted');
     const { runExtractConversationFactsCore } = await import('../../../commands/extract-conversation-facts.ts');
     const sourceId = typeof job.data.sourceId === 'string' ? job.data.sourceId : undefined;
     if (!sourceId) {
@@ -50,7 +52,8 @@ export function makeExtractConversationFactsHandler(engine: BrainEngine): Minion
       // `gbrain extract-conversation-facts --background --workers 20`
       // works end-to-end.
       workers: typeof job.data.workers === 'number' ? job.data.workers : undefined,
-    });
+    }, job.signal);
+    rethrowIfAborted(job.signal, 'extract-conversation-facts aborted');
     return result;
   };
 }

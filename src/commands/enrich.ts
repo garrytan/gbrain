@@ -43,6 +43,7 @@ import { noPricingSteps } from '../core/budget/no-pricing.ts';
 import { CapFlagError, mergeCapFlag, parseCapFlag, type CapFlag } from '../core/budget/cap-flag.ts';
 import { ERROR_CATALOGUE } from '../core/error-catalogue.ts';
 import { hybridSearch } from '../core/search/hybrid.ts';
+import { rethrowIfAborted } from '../core/abort-check.ts';
 import { LITERAL_QUERY_OPERATORS } from '../core/search/query-operators.ts';
 import { INTERNAL_BREADTH_SEARCH_OPTS } from '../core/search/internal-breadth.ts';
 import { pageAdmitsLabelledOnlySql, pageReadsToReadersOfSql } from '../core/search/private-visibility.ts';
@@ -513,7 +514,9 @@ async function enrichOneLocked(ctx: EnrichOneCtx, candidate: EnrichCandidate): P
   // cap. That is the documented best-effort posture (overshoot ~1 call/worker
   // under --workers > 1; pin --workers 1 for a hard ceiling). A true in-flight
   // cancel would require a shared runSlidingPool API change (used by embed/eval).
+  if (ctx.signal?.aborted) return;
   const raw = await ctx.synthesizeFn({ system, user, model: ctx.model, abortSignal: ctx.signal });
+  if (ctx.signal?.aborted) return;
   const parsed = parseSynthesis(raw);
   if (parsed.skip || !parsed.body.trim()) {
     ctx.result.pages_skipped_insufficient++;
@@ -561,6 +564,7 @@ async function enrichOneLocked(ctx: EnrichOneCtx, candidate: EnrichCandidate): P
     ctx.result.pages_skipped_evidence_narrowed = (ctx.result.pages_skipped_evidence_narrowed ?? 0) + 1;
     return;
   }
+  if (ctx.signal?.aborted) return;
 
   if (ctx.maintenance) {
     await publishMaintenancePage(engine, ctx.maintenance, slug, content, { expectedRevision: snapshot.revision });
@@ -721,6 +725,7 @@ export async function runEnrichCore(
         signal,
         failureLabel: (c) => c.slug,
         onError: (err, c) => {
+          if (signal?.aborted) return 'abort';
           failed++;
           firstFailure ??= { label: c.slug, error: err };
           if (err instanceof OperationError && err.writeRequest) writeRequests.push(err.writeRequest);
@@ -729,7 +734,7 @@ export async function runEnrichCore(
         onItem: async (c) => {
           await enrichOne(oneCtx, c);
           // Periodic checkpoint flush so a crash mid-run doesn't lose progress.
-          if (!dryRun && done.size - lastFlush >= CHECKPOINT_FLUSH_EVERY) {
+          if (!dryRun && !signal?.aborted && done.size - lastFlush >= CHECKPOINT_FLUSH_EVERY) {
             lastFlush = done.size;
             await recordCompleted(engine, cpKey, [...done]);
           }
@@ -740,7 +745,7 @@ export async function runEnrichCore(
       // pages completed since the last 25-item flush BEFORE it bubbles to
       // runEnrichCore's catch, else resume re-charges them (and SKIP pages stay
       // thin). `done` is in scope here; it isn't in the outer catch.
-      if ((err instanceof BudgetExhausted || isMustAbortError(err)) && !dryRun) {
+      if ((err instanceof BudgetExhausted || isMustAbortError(err)) && !dryRun && !signal?.aborted) {
         await recordCompleted(engine, cpKey, [...done]);
       }
       throw err;
@@ -748,6 +753,7 @@ export async function runEnrichCore(
       flushFailures();
     }
 
+    rethrowIfAborted(signal, 'enrich aborted');
     if (!dryRun) {
       // #3629: the checkpoint is NOT cleared on a clean run any more. The old
       // clear made SKIP keys vanish the moment a run completed, so a page

@@ -44,11 +44,13 @@ export interface SchemaPending {
 
 /** Connect the configured brain and read its schema version. The caller disconnects; a failed read disconnects here. */
 export async function connectAtSchemaVersion(cfg: GBrainConfig): Promise<{ engine: BrainEngine; version: number }> {
-  const { toEngineConfig } = await import('../core/config.ts');
+  const { toEngineConfig, getDbUrlSource } = await import('../core/config.ts');
   const { createEngine } = await import('../core/engine-factory.ts');
+  const { assertNotForeignDatabase } = await import('../core/foreign-database-guard.ts');
   const engine = await createEngine(toEngineConfig(cfg));
   try {
     await engine.connect(toEngineConfig(cfg));
+    await assertNotForeignDatabase(engine, { source: getDbUrlSource() });
     return { engine, version: parseInt(await engine.getConfig('version') || '1', 10) };
   } catch (err) {
     await engine.disconnect().catch(() => {});

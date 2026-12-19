@@ -75,6 +75,7 @@ import { withCoordinatedWrite } from '../persistence/context.ts';
 import { maintenanceAttribution } from '../persistence/attribution.ts';
 import { managedPersistenceEnabled } from '../persistence/ownership.ts';
 
+import { rethrowIfAborted } from '../abort-check.ts';
 import { ALIAS_DERIVATION_VERSION, MENTION_EXTRACTOR_VERSION } from './versions.ts';
 
 export { ALIAS_DERIVATION_VERSION, MENTION_EXTRACTOR_VERSION };
@@ -727,7 +728,7 @@ async function reconcileSource(engine: BrainEngine, sourceId: string, gazetteer:
   const generations = await readGenerations(engine, genSources, false);
   let after = 0;
   for (;;) {
-    opts.signal?.throwIfAborted();
+    rethrowIfAborted(opts.signal, 'mention pass aborted');
     if (Date.now() > deadline) return;
     const remainingBudget = opts.maxPages === undefined ? RECONCILE_BATCH : Math.max(0, opts.maxPages - (result.pages + result.skipped + (result.failed ?? 0)));
     if (remainingBudget <= 0) return;

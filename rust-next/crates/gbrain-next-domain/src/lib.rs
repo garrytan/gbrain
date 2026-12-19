@@ -28,11 +28,13 @@ pub use errors::{
     AgentErrorMapping, ErrorClass, KernelError, OwnerUnavailableReason, SideEffects, TimeoutReason,
 };
 pub use memory::{
-    AliasResolution, AliasTable, FactRecord, FactWithdrawal, MICROS_PER_DAY, RecencyDecayConfig,
-    check_withdrawal_fence, compare_timestamp_tie_bytes, compute_recency_component,
-    compute_salience_score, default_recency_decay_map, is_valid_at, normalize_alias,
-    normalize_claim_fingerprint, resolve_active_facts, resolve_active_facts_with_chain,
-    should_exclude_briefing, validate_supersession_dag,
+    AliasResolution, AliasTable, FINGERPRINT_PUNCTUATION, FactRecord, FactWithdrawal,
+    MICROS_PER_DAY, RecencyDecayConfig, check_withdrawal_fence, compare_timestamp_tie_bytes,
+    compute_recency_component, compute_salience_score, default_recency_decay_map, is_valid_at,
+    legacy_claim_fingerprint_v0, normalize_alias, normalize_claim_fingerprint,
+    normalize_lowered_claim, parse_withdrawn_tag, pg_fact_normalize, pg_fact_normalize_v1,
+    resolve_active_facts, resolve_active_facts_with_chain, should_exclude_briefing,
+    validate_supersession_dag,
 };
 pub use primitives::{
     ChunkId, ChunkTag, FactId, FactTag, LinkId, LinkTag, MAX_SAFE_I64, MAX_SAFE_INT, MIN_SAFE_I64,

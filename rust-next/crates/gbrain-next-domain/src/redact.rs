@@ -535,12 +535,52 @@ fn redact_kv_passwords(input: &str) -> Cow<'_, str> {
         b"id_token",
         b"idtoken",
         b"token",
+        b"secret-key",
+        b"access-key",
         b"private_key",
+        b"private-key",
         b"privatekey",
         b"signing_key",
+        b"signing-key",
         b"signingkey",
         b"encryption_key",
+        b"encryption-key",
         b"encryptionkey",
+        b"auth_key",
+        b"auth-key",
+        b"authkey",
+        b"service_key",
+        b"service-key",
+        b"servicekey",
+        b"service_role_key",
+        b"service-role-key",
+        b"role_key",
+        b"role-key",
+        b"hmac_key",
+        b"hmac-key",
+        b"hmackey",
+        b"client_key",
+        b"client-key",
+        b"clientkey",
+        b"session_key",
+        b"session-key",
+        b"sessionkey",
+        b"jwt_key",
+        b"jwt-key",
+        b"ssh_key",
+        b"ssh-key",
+        b"gbrain_backup_key",
+        b"gbrain-backup-key",
+        b"gbrainbackupkey",
+        b"backup_key",
+        b"backup-key",
+        b"backupkey",
+        b"aead_key",
+        b"aead-key",
+        b"aeadkey",
+        b"master_key",
+        b"master-key",
+        b"masterkey",
         b"bearer",
     ];
     let bytes = input.as_bytes();
@@ -589,7 +629,30 @@ fn redact_kv_passwords(input: &str) -> Cow<'_, str> {
                     || (bytes[key_start - 1].is_ascii_lowercase()
                         && bytes[key_start].is_ascii_uppercase());
                 boundary_ok && bytes[key_start..key_end].eq_ignore_ascii_case(key)
-            });
+            })
+            || (key_end >= scan_pos + 3
+                && bytes[key_end - 3..key_end].eq_ignore_ascii_case(b"key")
+                && (key_end == 3
+                    || matches!(
+                        bytes[key_end - 4],
+                        b' ' | b'\t'
+                            | b'\n'
+                            | b'\r'
+                            | b'"'
+                            | b'\''
+                            | b'`'
+                            | b'{'
+                            | b','
+                            | b';'
+                            | b'?'
+                            | b'&'
+                            | b'('
+                            | b'['
+                            | b'.'
+                            | b'#'
+                            | b'/'
+                    )
+                    || (matches!(bytes[key_end - 4], b'-' | b'_') && bytes[sep_idx] == b'=')));
 
         if !matched_key {
             scan_pos = sep_idx + 1;

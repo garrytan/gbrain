@@ -75,6 +75,9 @@ export async function runMigrateOnlyCore(opts?: { timeoutMs?: number; ifNeeded?:
   const timeoutMs = opts?.timeoutMs ?? MIGRATE_ONLY_TIMEOUT_MS;
   const { engine, close } = await connectMigrationEngine(config);
   try {
+    const { getDbUrlSource } = await import('../../core/config.ts');
+    const { assertNotForeignDatabase } = await import('../../core/foreign-database-guard.ts');
+    await assertNotForeignDatabase(engine, { source: getDbUrlSource() });
     const { runInitSchemaWithRetry } = await import('../../core/init-schema-retry.ts');
     await withTimeout(
       runInitSchemaWithRetry(engine, { ifNeeded: opts?.ifNeeded, forceReplay: opts?.forceReplay }).then(() => undefined),
