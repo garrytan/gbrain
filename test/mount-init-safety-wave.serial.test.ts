@@ -29,7 +29,9 @@ import { homedir, tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { resolveBrainId } from '../src/core/brain-resolver.ts';
 import { loadMounts, loadRegistry } from '../src/core/brain-registry.ts';
+import { inspectMountsFileBoundary } from '../src/core/mount-boundary-guard.ts';
 import { redactDisplayDatabasePath } from '../src/core/url-redact.ts';
+import { inspectPgliteDatabasePath } from '../src/core/pglite-path-guard.ts';
 import { HOST_BRAIN_ID } from '../src/core/brain-registry.ts';
 import { loadConfig } from '../src/core/config.ts';
 import { noBrainError } from '../src/core/engine-connect.ts';
@@ -1620,6 +1622,81 @@ describe('Pass 5 hardening (symmetric canonicalization + dangling symlink, self-
     const urlReport = JSON.parse(probeUrl.stdout) as { probe?: { ok?: boolean; refusal?: { reason?: string } } };
     expect(urlReport.probe?.ok).toBe(false);
     expect(urlReport.probe?.refusal?.reason).toBe('path_is_url');
+  });
+
+  test('Pass 3 (409) hardening: #/?/space passwords, tilde-URL non-echo, database_path null non-crash, empty database_path probeStatus/CLI refusal, mounted --probe, inspectMountsFileBoundary', async () => {
+    // 1. redactDisplayDatabasePath handles #, ?, @, spaces, no-@ user:pass, and direct-URL libpq password=
+    expect(redactDisplayDatabasePath('postgresql://alice:s3cr3t#123@db.example.com/prod?k=v')).toBe('postgresql://db.example.com/prod');
+    expect(redactDisplayDatabasePath('postgresql://alice:p@ss#1?2@db.example.com/prod')).toBe('postgresql://db.example.com/prod');
+    expect(redactDisplayDatabasePath('~/postgresql://alice:my secret#1@db.example.com/prod?token=abc def')).toBe('~/postgresql://db.example.com/prod');
+    expect(redactDisplayDatabasePath('postgresql://alice:unterminated_secret')).not.toContain('unterminated_secret');
+    expect(redactDisplayDatabasePath('postgresql://db.example.com/prod password=LIBPQ_DIRECT_SECRET')).not.toContain('LIBPQ_DIRECT_SECRET');
+
+    // 2. inspectPgliteDatabasePath & engine status --probe never echo tilde-prefixed URL credentials
+    const tildeUrl = '~/postgresql://alice:TILDE_SECRET_P3@db.example.com:5432/prod?apikey=QSEC_P3';
+    const tildeIssue = inspectPgliteDatabasePath(tildeUrl);
+    expect(tildeIssue?.reason).toBe('path_unexpanded_home');
+    expect(`${tildeIssue?.message ?? ''} ${tildeIssue?.suggestion ?? ''}`).not.toContain('TILDE_SECRET_P3');
+    expect(`${tildeIssue?.message ?? ''} ${tildeIssue?.suggestion ?? ''}`).not.toContain('QSEC_P3');
+
+    const root = mktmp('p3-409-fixes-');
+    const home = join(root, 'home');
+    const teamDir = join(root, 'team');
+    mkdirSync(join(home, '.gbrain'), { recursive: true });
+    mkdirSync(teamDir, { recursive: true });
+
+    writeFileSync(join(home, '.gbrain', 'config.json'), JSON.stringify({ engine: 'pglite', database_path: tildeUrl }), 'utf-8');
+    const tildeProbe = await runCli(['engine', 'status', '--probe', '--json'], { home, cwd: home });
+    expect(tildeProbe.exitCode).toBe(1);
+    expect(tildeProbe.stdout + tildeProbe.stderr).not.toContain('TILDE_SECRET_P3');
+    expect(tildeProbe.stdout + tildeProbe.stderr).not.toContain('QSEC_P3');
+
+    // 3. database_path: null does not crash gbrain engine status
+    writeFileSync(join(home, '.gbrain', 'config.json'), JSON.stringify({ engine: 'pglite', database_path: null }), 'utf-8');
+    const nullPathStatus = await runCli(['engine', 'status', '--json'], { home, cwd: home });
+    expect(nullPathStatus.exitCode).toBe(0);
+    expect((JSON.parse(nullPathStatus.stdout) as { database_path: string | null }).database_path).toBeNull();
+
+    // 4. database_path: '' refuses in probeStatus and CLI connect (never boots in-memory WASM)
+    writeFileSync(join(home, '.gbrain', 'config.json'), JSON.stringify({ engine: 'pglite', database_path: '' }), 'utf-8');
+    const emptyStats = await runCli(['stats', '--json'], { home, cwd: home });
+    expect(emptyStats.exitCode).not.toBe(0);
+    expect(emptyStats.stdout + emptyStats.stderr).toMatch(/path_empty|database_path/i);
+
+    const prevGbrainHome = process.env.GBRAIN_HOME;
+    const prevHome = process.env.HOME;
+    const prevMountsPath = process.env.GBRAIN_MOUNTS_PATH;
+    try {
+      delete process.env.GBRAIN_MOUNTS_PATH;
+      process.env.HOME = home;
+      process.env.GBRAIN_HOME = home;
+      expect(probeStatus()?.reason).toBe('config_unreadable');
+
+      // 5. inspectMountsFileBoundary() with no args fails closed into parseError under invalid GBRAIN_HOME
+      writeFileSync(join(home, '.gbrain', 'config.json'), JSON.stringify({ engine: 'pglite', database_path: join(home, '.gbrain', 'brain.pglite') }), 'utf-8');
+      process.env.GBRAIN_HOME = join(home, '.gbrain');
+      const boundary = inspectMountsFileBoundary();
+      expect(boundary.parseError ?? '').toMatch(/GBRAIN_HOME/i);
+    } finally {
+      if (prevGbrainHome === undefined) delete process.env.GBRAIN_HOME; else process.env.GBRAIN_HOME = prevGbrainHome;
+      if (prevHome === undefined) delete process.env.HOME; else process.env.HOME = prevHome;
+      if (prevMountsPath === undefined) delete process.env.GBRAIN_MOUNTS_PATH; else process.env.GBRAIN_MOUNTS_PATH = prevMountsPath;
+    }
+
+    // 6. Mounted --probe short-circuits on invalid URL database_path without credential echo
+    writeFileSync(
+      join(home, '.gbrain', 'mounts.json'),
+      JSON.stringify({ version: 1, mounts: [{ id: 'team-bad-probe', path: teamDir, engine: 'pglite', database_path: 'postgresql://alice:S3CR3T_MNT_PROBE@db.example.com:5432/prod' }] }),
+      'utf-8',
+    );
+    const mntProbe = await runCli(['engine', 'status', '--brain', 'team-bad-probe', '--probe', '--json'], { home, cwd: home });
+    expect(mntProbe.exitCode).toBe(1);
+    expect(mntProbe.stdout + mntProbe.stderr).not.toContain('S3CR3T_MNT_PROBE');
+    const mntReport = JSON.parse(mntProbe.stdout) as { brain_id?: string; database_path?: string | null; probe?: { ok?: boolean; refusal?: { reason?: string } } };
+    expect(mntReport.brain_id).toBe('team-bad-probe');
+    expect(mntReport.database_path).toBe('postgresql://db.example.com:5432/prod');
+    expect(mntReport.probe?.ok).toBe(false);
+    expect(mntReport.probe?.refusal?.reason).toBe('path_is_url');
   });
 });
 

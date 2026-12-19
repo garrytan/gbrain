@@ -24,6 +24,7 @@ import { openRequestConfigSnapshot, type RequestConfigSnapshot } from './config-
 import { recordSchemaVersionIfKnown } from './migrate-pending.ts';
 import { withPgliteClosingWaitCap } from './pglite-lifecycle.ts';
 import { assertNotForeignDatabase } from './foreign-database-guard.ts';
+import { assertValidPgliteDatabasePath } from './pglite-path-guard.ts';
 
 /** The CLI-owned pieces the connect records into (cli.ts passes its dispatch context). */
 export interface EngineConnectHooks {
@@ -693,6 +694,18 @@ export async function connectEngineForServe(hooks: EngineConnectHooks, opts: Eng
   configureGateway(buildGatewayConfig(config));
   const readOnly = opts.readOnly === true;
   const probeOnly = opts.probeOnly === true || readOnly;
+  switch (config.engine) {
+    case 'pglite':
+      if (typeof config.database_path === 'string') assertValidPgliteDatabasePath(config.database_path);
+      break;
+    case 'postgres':
+    case 'rust':
+      break;
+    default: {
+      const unreachable: never = config.engine;
+      void unreachable;
+    }
+  }
   const engineConfig = !opts.oneShotRead ? toEngineConfig(config)
     : config.engine === 'pglite' ? { ...toEngineConfig(config), pglite_shared_buffers: ONE_SHOT_READ_SHARED_BUFFERS }
     : { ...toEngineConfig(config), ...(process.env.GBRAIN_POOL_SIZE ? {} : { pool_max: ONE_SHOT_READ_POOL_MAX }) };

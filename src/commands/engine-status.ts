@@ -328,7 +328,7 @@ export async function runEngineStatus(args: string[]): Promise<number> {
         brainId,
       };
     } else if (opts.probe && mount.engine) {
-      const mountPathIssue = isPgliteKind(mount.engine) && mount.database_path !== undefined
+      const mountPathIssue = isPgliteKind(mount.engine) && typeof mount.database_path === 'string'
         ? inspectPgliteDatabasePath(mount.database_path)
         : null;
       if (mountPathIssue) {
@@ -355,7 +355,7 @@ export async function runEngineStatus(args: string[]): Promise<number> {
     const source = getDbUrlSource() as PgDbUrlSource;
     const thin = isThinClient(cfg);
     const url = cfg?.database_url ?? null;
-    const pglitePathIssue = isPgliteKind(cfg?.engine) && cfg?.database_path !== undefined
+    const pglitePathIssue = isPgliteKind(cfg?.engine) && typeof cfg?.database_path === 'string'
       ? inspectPgliteDatabasePath(cfg.database_path)
       : null;
     const dataDir = pglitePathIssue ? null : (cfg?.database_path ?? (cfg?.engine === 'pglite' ? gbrainPath('brain.pglite') : null));
@@ -466,13 +466,14 @@ function isPgliteKind(kind: 'postgres' | 'pglite' | 'rust' | undefined): boolean
     case 'rust': return false;
     default: {
       const unreachable: never = kind;
-      return unreachable;
+      void unreachable;
+      return false;
     }
   }
 }
 
-function sanitizeDisplayDatabasePath(p: string | null | undefined): string | null {
-  if (p == null) return null;
+function sanitizeDisplayDatabasePath(p: unknown): string | null {
+  if (typeof p !== 'string') return null;
   return p === '' ? '' : redactDisplayDatabasePath(p);
 }
 

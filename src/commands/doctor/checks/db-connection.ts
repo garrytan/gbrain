@@ -54,7 +54,7 @@ async function runPgliteDataDir(ctx: DoctorContext): Promise<Check[]> {
     try { cfgForProbe = loadConfig(); } catch { /* no config — nothing to diagnose */ }
     const pgliteInitFailed = !engine && !fastMode && cfgForProbe?.engine === 'pglite';
 
-    const pathIssue = cfgForProbe?.database_path
+    const pathIssue = typeof cfgForProbe?.database_path === 'string'
       ? inspectPgliteDatabasePath(cfgForProbe.database_path)
       : null;
     let dirVerdict: import('../../../core/pglite-repair.ts').PgliteDirDiagnosis['verdict'] | undefined;

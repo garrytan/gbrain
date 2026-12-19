@@ -15,6 +15,7 @@ import { join, resolve } from 'node:path';
 import { opError } from './ops/contract.ts';
 import type { RegistryCode } from './error-registry.ts';
 import { GBrainError } from './types.ts';
+import { redactDisplayDatabasePath } from './url-redact.ts';
 
 /** Matches RFC 3986 scheme:// authority URLs (does not match Windows drive paths or colon-in-name dirs). */
 export const URL_SCHEME_RE = /^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//;
@@ -69,6 +70,14 @@ function isCurrentUserTilde(value: string): boolean {
  * so URL schemes and leading '~' are never rewritten into cwd-relative paths.
  */
 export function inspectPgliteDatabasePath(raw: string): PglitePathIssue | null {
+  if (typeof raw !== 'string') {
+    return {
+      reason: 'path_empty',
+      code: 'invalid_params',
+      message: 'database_path must be a non-empty local directory path.',
+      suggestion: 'Pass a local folder path for the PGLite brain (for example /path/to/brain.pglite).',
+    };
+  }
   const trimmed = raw.trim();
   if (!trimmed) {
     return {
@@ -87,13 +96,17 @@ export function inspectPgliteDatabasePath(raw: string): PglitePathIssue | null {
     };
   }
   if (trimmed.startsWith('~')) {
-    const suggestion = isCurrentUserTilde(trimmed)
-      ? `Write the full path instead, for example ${trimmed.length > 2 ? join(homedir(), trimmed.slice(2)) : homedir()}.`
-      : 'Write the full absolute path to the brain folder instead (gbrain does not expand ~user paths).';
+    const safeDisplay = redactDisplayDatabasePath(trimmed);
+    const containsEmbeddedSecretOrUrl = safeDisplay !== trimmed || /[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(trimmed);
+    const suggestion = containsEmbeddedSecretOrUrl
+      ? 'Write the full absolute local folder path for the PGLite brain (never a connection URL or credential string).'
+      : isCurrentUserTilde(trimmed)
+        ? `Write the full path instead, for example ${trimmed.length > 2 ? join(homedir(), trimmed.slice(2)) : homedir()}.`
+        : 'Write the full absolute path to the brain folder instead (gbrain does not expand ~user paths).';
     return {
       reason: 'path_unexpanded_home',
       code: 'config_error',
-      message: `database_path ${trimmed} starts with ~, which gbrain does not expand: it would create a folder named ~ under the current directory, so gbrain did not create a brain there.`,
+      message: `database_path ${safeDisplay} starts with ~, which gbrain does not expand: it would create a folder named ~ under the current directory, so gbrain did not create a brain there.`,
       suggestion,
     };
   }
@@ -139,7 +152,7 @@ export function expandHomePrefixForPath(raw: string, flagLabel = '--path'): stri
       return rest ? join(homedir(), rest) : homedir();
     }
     throw new GBrainError(
-      `${flagLabel} starts with an unexpanded ~user prefix (${trimmed})`,
+      `${flagLabel} starts with an unexpanded ~user prefix (${redactDisplayDatabasePath(trimmed)})`,
       'gbrain only expands ~/ for the current user home directory',
       'Pass the full absolute path to the directory instead',
     );
