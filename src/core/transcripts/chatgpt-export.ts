@@ -43,7 +43,9 @@ export const CHATGPT_SPEC_TARGET: HostSpecTarget = {
     'parent, children, message}}. message: {author:{role}, create_time, ' +
     "content:{content_type, parts:[...]}}. Kept: role user/assistant with " +
     'non-empty STRING parts (multimodal dict parts skipped). system/tool ' +
-    'roles skipped. Canonical path = current_node parent walk; fallback = ' +
+    'roles skipped. Canvas: an assistant message to recipient canmore.create_textdoc carries ' +
+    '{name, type, content} as JSON in parts (content_type text, 2024) or content.text (content_type ' +
+    'code); canmore.update_textdoc a list of regex updates. Canonical path = current_node parent walk; fallback = ' +
     'latest-create_time leaf. Monolithic JSON: over-cap files are REJECTED, ' +
     'never truncated (a partial parse is invalid JSON).',
 };
@@ -59,16 +61,75 @@ interface MappingNode {
   message?: {
     author?: { role?: string };
     create_time?: number | null;
-    content?: { content_type?: string; parts?: unknown[] };
+    recipient?: string;
+    content?: { content_type?: string; parts?: unknown[]; text?: unknown };
   } | null;
 }
 
+/** The canvas document the conversation last created on this path (a whole-document rewrite keeps its name and type). */
+interface CanvasState { name: string; type: string }
+
+/** A fence longer than any backtick run in the text, so the document cannot close it early. */
+function fenced(text: string, language: string): string {
+  const longest = Math.max(2, ...[...text.matchAll(/`+/g)].map((m) => m[0].length));
+  const fence = '`'.repeat(longest + 1);
+  return `${fence}${language}\n${text}\n${fence}`;
+}
+
+/**
+ * ChatGPT canvas. The assistant writes a document by addressing the canmore tool, not the person: an assistant message
+ * with `recipient: 'canmore.create_textdoc'` whose payload `{name, type, content}` is JSON in `content.parts` (2024
+ * exports, content_type `text`) or in `content.text` (later exports, content_type `code`). A rewrite of the whole
+ * document is `canmore.update_textdoc` with a single update whose pattern is `.*`. The document is what the person reads
+ * in the conversation, so it becomes the assistant's turn: `Canvas: <name>` and the text, fenced when its type is
+ * `code/<language>`. Partial edits and comments (other update patterns, `canmore.comment_textdoc`) cannot be shown
+ * without replaying every version, and are left out like other tool traffic.
+ * Returns null for a message that is not a canvas call, '' for a canvas call that adds no turn.
+ */
+function canvasText(msg: NonNullable<MappingNode['message']>, state: { last?: CanvasState }): string | null {
+  const recipient = msg.recipient;
+  if (typeof recipient !== 'string' || !recipient.startsWith('canmore.')) return null;
+  const content = msg.content;
+  const raw = content?.content_type === 'code'
+    ? (typeof content.text === 'string' ? content.text : '')
+    : (Array.isArray(content?.parts) ? content.parts.filter((p): p is string => typeof p === 'string').join('') : '');
+  let body: Record<string, unknown>;
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return '';
+    body = parsed as Record<string, unknown>;
+  } catch {
+    return '';
+  }
+  let doc: CanvasState;
+  let text: string;
+  let label: string;
+  if (recipient === 'canmore.create_textdoc' && typeof body.content === 'string') {
+    doc = { name: typeof body.name === 'string' ? body.name.trim() : '', type: typeof body.type === 'string' ? body.type : '' };
+    state.last = doc;
+    text = body.content;
+    label = doc.name ? `Canvas: ${doc.name}` : 'Canvas';
+  } else {
+    const updates = recipient === 'canmore.update_textdoc' && Array.isArray(body.updates) ? body.updates : [];
+    const only = updates.length === 1 && typeof updates[0] === 'object' && updates[0] !== null ? updates[0] as Record<string, unknown> : null;
+    if (!only || only.pattern !== '.*' || typeof only.replacement !== 'string') return '';
+    doc = state.last ?? { name: '', type: '' };
+    text = only.replacement;
+    label = doc.name ? `Canvas: ${doc.name} (edited)` : 'Canvas (edited)';
+  }
+  if (!text.trim()) return '';
+  const code = /^code\/(.+)$/.exec(doc.type);
+  return `${label}\n\n${code ? fenced(text, code[1]!.trim()) : text.trim()}`;
+}
+
 /** Text of a node's message when it is a keepable user/assistant turn. */
-function nodeToMessage(node: MappingNode): TranscriptMessage | null {
+function nodeToMessage(node: MappingNode, canvas: { last?: CanvasState } = {}): TranscriptMessage | null {
   const msg = node.message;
   if (!msg || typeof msg !== 'object') return null;
   const role = msg.author?.role;
   if (role !== 'user' && role !== 'assistant') return null;
+  const document = role === 'assistant' ? canvasText(msg, canvas) : null;
+  if (document !== null) return document ? { role, timestamp: epochToIso(msg.create_time), text: document } : null;
   const parts = msg.content?.parts;
   if (!Array.isArray(parts)) return null;
   const text = parts
@@ -81,18 +142,24 @@ function nodeToMessage(node: MappingNode): TranscriptMessage | null {
 
 /** Walk parent pointers from a leaf to the root; missing parents terminate. */
 function walkFrom(mapping: Record<string, MappingNode>, leafId: string): TranscriptMessage[] {
-  const out: TranscriptMessage[] = [];
+  const path: MappingNode[] = [];
   const seen = new Set<string>();
   let cur: string | undefined = leafId;
   while (cur && !seen.has(cur)) {
     seen.add(cur);
     const node: MappingNode | undefined = mapping[cur];
     if (!node) break; // orphaned pointer — stop quietly
-    const m = nodeToMessage(node);
-    if (m) out.push(m);
+    path.push(node);
     cur = typeof node.parent === 'string' ? node.parent : undefined;
   }
-  return out.reverse();
+  // Root first, so a canvas rewrite knows the document it rewrites.
+  const canvas: { last?: CanvasState } = {};
+  const out: TranscriptMessage[] = [];
+  for (const node of path.reverse()) {
+    const m = nodeToMessage(node, canvas);
+    if (m) out.push(m);
+  }
+  return out;
 }
 
 /** Fallback when current_node is absent: leaf with the newest create_time. */
