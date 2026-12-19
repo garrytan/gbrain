@@ -776,7 +776,7 @@ export async function runExtractCore(engine: BrainEngine, opts: ExtractOpts): Pr
   // #5904: a timeline-only pass on a managed brain publishes each page's canonical timeline through the coordinator.
   if (!dryRun && opts.mode === 'timeline' && opts.slugs?.length !== 0 && await managedPersistenceEnabled(engine)) {
     const { extractTimelineFromDB } = await import('./extract-timeline-db.ts');
-    const r = await extractTimelineFromDB(engine, { dryRun, jsonMode, quiet: quiet || jsonMode, sourceIdFilter: opts.sourceId, slugs: opts.slugs });
+    const r = await extractTimelineFromDB(engine, { dryRun, jsonMode, quiet: quiet || jsonMode, sourceIdFilter: opts.sourceId, slugs: opts.slugs, signal: opts.signal });
     return { links_created: 0, timeline_entries_created: r.created, pages_processed: r.pages, ...(r.refused + r.pending ? { timeline_refused: r.refused + r.pending } : {}) };
   }
 
@@ -814,7 +814,7 @@ export async function runExtractCore(engine: BrainEngine, opts: ExtractOpts): Pr
     const processed = new Set(r.processed);
     stampRefs = stampRefs.filter(ref => processed.has(ref.slug));
   }
-  if (opts.mode === 'timeline' || opts.mode === 'all') {
+  if ((opts.mode === 'timeline' || opts.mode === 'all') && !opts.signal?.aborted) {
     const r = await extractTimelineFromDir(engine, opts.dir, dryRun, jsonMode, workers, opts.signal, opts.sourceId, quiet, lost);
     result.timeline_entries_created = r.created;
     result.pages_processed = Math.max(result.pages_processed, r.pages);
@@ -2351,7 +2351,7 @@ export async function extractStaleFromDB(
       if (attempted >= maxPages) { limitHit = true; break; }
     }
   }
-  while (!budgetHit && !limitHit && attempted < maxPages) {
+  while (!budgetHit && !limitHit && attempted < maxPages && !opts.signal?.aborted) {
     await plannerTick(pagesProcessed);
     const rows = await engine.listStalePagesForExtraction({ batchSize: STALE_BATCH_SIZE, afterPageId, sourceId: sourceIdFilter, versionTs, wantedProducers });
     if (rows.length === 0) break;
@@ -2369,7 +2369,7 @@ export async function extractStaleFromDB(
   progress.finish();
   if (packUnavailable) throw new Error('Cannot extract links: active schema pack is unavailable.');
   const mentionBudget = opts.maxPages !== undefined && !opts.slugs?.length ? Math.max(0, opts.maxPages - attempted) : undefined;
-  const mentions: MentionPassResult = opts.mentions === false ? { pages: 0, created: 0, removed: 0, skipped: 0, aliasPages: 0, remaining: 0, state: 'disabled' } : await runMentionPass(engine, { sourceId: sourceIdFilter, ...(mentionBudget === undefined ? {} : { maxPages: mentionBudget }), ...(catchUp ? {} : { deadline: opts.signal?.aborted ? 0 : startMs + timeBudgetMs }) });
+  const mentions: MentionPassResult = opts.mentions === false || opts.signal?.aborted ? { pages: 0, created: 0, removed: 0, skipped: 0, aliasPages: 0, remaining: 0, state: opts.mentions === false ? 'disabled' : 'pending' } : await runMentionPass(engine, { sourceId: sourceIdFilter, signal: opts.signal, ...(mentionBudget === undefined ? {} : { maxPages: mentionBudget }), ...(catchUp ? {} : { deadline: startMs + timeBudgetMs }) });
   const staleRemaining = await engine.countStalePagesForExtraction({ sourceId: sourceIdFilter, versionTs, wantedProducers }) + mentions.remaining;
   const counts = opts.quiet ? null : await staleExtractionCounts(engine, sourceIdFilter);
 
