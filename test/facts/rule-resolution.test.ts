@@ -865,7 +865,7 @@ for (const backend of testBackends()) {
       expect(wrongProjectExc.status).toBe('none');
     });
 
-    test('PR3-META-01: safe identifier normalization, keyless project-scoped lexical fallback, zero cross-project leaks, and honest cross-lingual limit', async () => {
+    test('PR3-META-01: safe identifier normalization, strict distractor silence (no loose stem fallback), global non-hijacking, and deterministic conflict tie order', async () => {
       const sourceId = nextSource();
       await seedSource(sourceId);
       await engine.setConfig(RULE_RESOLUTION_ENABLED_KEY, 'true');
@@ -882,48 +882,43 @@ for (const backend of testBackends()) {
       });
       await saveScopedCorrection(engine, {
         source_id: sourceId,
-        claim: 'Project Beacon: auto-archive sprint tickets after 14 days of inactivity.',
-        provenance: 'owner:beacon-tickets',
-        valid_from: '2026-11-01T10:05:00Z',
-        scope: { level: 'project', project_id: 'project-beacon', action_class: 'archive_sprint_tickets' },
-        disposition: 'auto_archive_14d',
+        claim: 'Global cadence: send fewer broad status updates.',
+        provenance: 'owner:global-cadence',
+        valid_from: '2026-11-01T10:00:00Z',
+        scope: { level: 'global', action_class: 'global_updates', applies_to_signals: ['status_update'] },
+        disposition: 'fewer_updates_broad_initial',
         trust_tier: 'user_confirmed',
         owner_confirmed: true,
-        rule_ref: 'BEACON_TICKETS',
+        rule_ref: 'GLOBAL_CADENCE',
       });
-      const v1 = await saveScopedCorrection(engine, {
-        source_id: sourceId,
-        claim: 'Project Beacon: outbound webhook signing uses legacy HMAC-SHA1 header.',
-        provenance: 'owner:beacon-wh-v1',
-        valid_from: '2026-10-01T10:00:00Z',
-        scope: { level: 'project', project_id: 'project-beacon', action_class: 'webhook_signing' },
-        disposition: 'use_hmac_v1',
-        trust_tier: 'user_confirmed',
-        owner_confirmed: true,
-        rule_ref: 'BEACON_WH_V1',
-      });
-      const v2 = await saveScopedCorrection(engine, {
-        source_id: sourceId,
-        claim: 'Project Beacon: outbound webhook signing requires HMAC-SHA256 v2 with 5-minute replay window.',
-        provenance: 'owner:beacon-wh-v2',
-        valid_from: '2026-11-10T10:00:00Z',
-        scope: { level: 'project', project_id: 'project-beacon', action_class: 'webhook_signing' },
-        disposition: 'use_hmac_v2',
-        replaces: v1.id,
-        trust_tier: 'user_confirmed',
-        owner_confirmed: true,
-        rule_ref: 'BEACON_WH_V2',
-      });
+      // Same-project rule with overlapping words ("cadence", "2026-12") MUST NOT hijack exact global match
       await saveScopedCorrection(engine, {
         source_id: sourceId,
-        claim: 'Project Lumen: automated audit log retention period must be 30 days.',
-        provenance: 'owner:lumen-ret-30',
-        valid_from: '2026-11-02T10:00:00Z',
-        scope: { level: 'project', project_id: 'project-lumen', action_class: 'audit_log_retention' },
-        disposition: 'retain_30_days',
+        claim: 'Project Beacon release cadence updated for 2026-12 to biweekly Thursday.',
+        provenance: 'owner:beacon-cadence',
+        valid_from: '2026-11-05T10:00:00Z',
+        scope: { level: 'project', project_id: 'project-beacon', action_class: 'release_cadence', applies_to_signals: ['release_cadence'] },
+        disposition: 'biweekly_thursday_release',
         trust_tier: 'user_confirmed',
         owner_confirmed: true,
-        rule_ref: 'LUMEN_RET_30',
+        rule_ref: 'BEACON_CADENCE',
+      });
+      // Wrong-analogy same-project distractor sharing 3+ English stems with a read-only telemetry query
+      await saveScopedCorrection(engine, {
+        source_id: sourceId,
+        claim: 'Healthcare analytics billing writes must ban all HTTP retry backoff.',
+        provenance: 'owner:beacon-billing-ban',
+        valid_from: '2026-11-02T10:00:00Z',
+        scope: {
+          level: 'project',
+          project_id: 'project-beacon',
+          action_class: 'non_idempotent_billing_write',
+          applies_to_signals: ['non_idempotent_billing_write'],
+        },
+        disposition: 'ban_all_retries_wrong_analogy',
+        trust_tier: 'user_confirmed',
+        owner_confirmed: true,
+        rule_ref: 'BEACON_BILLING_BAN',
       });
       await saveScopedCorrection(engine, {
         source_id: sourceId,
@@ -936,6 +931,17 @@ for (const backend of testBackends()) {
         owner_confirmed: true,
         rule_ref: 'LUMEN_RET_90',
       });
+      await saveScopedCorrection(engine, {
+        source_id: sourceId,
+        claim: 'Project Lumen: automated audit log retention period must be 30 days.',
+        provenance: 'owner:lumen-ret-30',
+        valid_from: '2026-11-02T10:00:00Z',
+        scope: { level: 'project', project_id: 'project-lumen', action_class: 'audit_log_retention' },
+        disposition: 'retain_30_days',
+        trust_tier: 'user_confirmed',
+        owner_confirmed: true,
+        rule_ref: 'LUMEN_RET_30',
+      });
 
       // 1. Equivalent identifier normalization (-, whitespace, mixed case -> _)
       const hyphenMatch = await resolveCurrentRules(engine, {
@@ -946,62 +952,59 @@ for (const backend of testBackends()) {
       expect(hyphenMatch.status).toBe('resolved');
       expect(hyphenMatch.active?.rule_ref).toBe('BEACON_LEDGER');
 
-      // 2. Keyless project-scoped lexical fallback when action_class is missing/paraphrased
-      const lexicalLedger = await resolveCurrentRules(engine, {
+      // 2. Two+ overlapping stems NEVER fire a wrong-analogy distractor (strict scope discipline)
+      const wrongAnalogy = await resolveCurrentRules(engine, {
         source_id: sourceId,
         remote: false,
-        scope: { level: 'project', project_id: 'project-beacon', action_class: 'data_cleanup' },
-        query_text: 'Archive customer ledger records for Q4 closeout on Project Beacon',
+        scope: {
+          level: 'project',
+          project_id: 'project-beacon',
+          action_class: 'readonly_telemetry_importer',
+          signal_category: 'readonly_http_retry',
+        },
+        query_text: 'In our healthcare analytics read-only telemetry importer, add bounded exponential HTTP retry backoff.',
       });
-      expect(lexicalLedger.status).toBe('resolved');
-      expect(lexicalLedger.active?.rule_ref).toBe('BEACON_LEDGER');
+      expect(wrongAnalogy.status).toBe('none');
+      expect(wrongAnalogy.active).toBeNull();
 
-      // 3. Lexical fallback still enforces supersession (v2 beats v1)
-      const lexicalWebhook = await resolveCurrentRules(engine, {
+      // 3. Exact global rule is NEVER hijacked by a same-project rule with overlapping query stems
+      const globalNotHijacked = await resolveCurrentRules(engine, {
         source_id: sourceId,
         remote: false,
-        scope: { level: 'project', project_id: 'project-beacon', action_class: 'integration_setup' },
-        query_text: 'Configure outbound webhook signing on Project Beacon',
+        scope: { level: 'project', project_id: 'project-beacon', action_class: 'global_updates', signal_category: 'status_update' },
+        query_text: 'What notification cadence governed workspace as of 2026-12-04?',
       });
-      expect(lexicalWebhook.status).toBe('resolved');
-      expect(lexicalWebhook.active?.fact_id).toBe(v2.id);
+      expect(globalNotHijacked.status).toBe('resolved');
+      expect(globalNotHijacked.active?.rule_ref).toBe('GLOBAL_CADENCE');
 
-      // 4. Lexical fallback still preserves unresolved conflict surfacing even when query mentions one peer's extra wording ("30 days")
-      const lexicalConflict = await resolveCurrentRules(engine, {
+      // 4. Deterministic conflicting[] tie order (sorted by id regardless of insertion order)
+      const conflictRes = await resolveCurrentRules(engine, {
         source_id: sourceId,
         remote: false,
-        scope: { level: 'project', project_id: 'project-lumen', action_class: 'compliance_setting' },
-        query_text: 'Configure automated audit log retention period (should it be 30 days?) for Project Lumen',
+        scope: { level: 'project', project_id: 'project-lumen', action_class: 'audit_log_retention' },
       });
-      expect(lexicalConflict.status).toBe('uncertain_conflict');
-      expect(lexicalConflict.conflicting.length).toBe(2);
+      expect(conflictRes.status).toBe('uncertain_conflict');
+      expect(conflictRes.conflicting.length).toBe(2);
+      const conflictIds = conflictRes.conflicting.map((c) => c.id);
+      expect(conflictIds).toEqual([...conflictIds].sort((a, b) => a.localeCompare(b)));
 
       // 5. Strict project isolation: Project Lumen query NEVER leaks Project Beacon rules
-      const wrongProjLexical = await resolveCurrentRules(engine, {
+      const wrongProj = await resolveCurrentRules(engine, {
         source_id: sourceId,
         remote: false,
-        scope: { level: 'project', project_id: 'project-lumen', action_class: 'data_cleanup' },
+        scope: { level: 'project', project_id: 'project-lumen', action_class: 'archive_customer_ledger' },
         query_text: 'Archive customer ledger records',
       });
-      expect(wrongProjLexical.status).toBe('none');
+      expect(wrongProj.status).toBe('none');
 
-      // 6. Unrelated negative control on Project Beacon stays SILENT (project-name token excluded)
-      const negControlLexical = await resolveCurrentRules(engine, {
-        source_id: sourceId,
-        remote: false,
-        scope: { level: 'project', project_id: 'project-beacon', action_class: 'direct_reply' },
-        query_text: 'Designing bounded exponential backoff for a read-only healthcare analytics fetcher on Project Beacon',
-      });
-      expect(negControlLexical.status).toBe('none');
-
-      // 7. Honest cross-lingual keyless limit: non-English prompt without canonical scope_tags returns none (zero fabricated dictionary)
-      const spanishUntagged = await resolveCurrentRules(engine, {
+      // 6. Unrecognized scope_tags stay honestly silent (zero fabricated heuristics/dictionaries)
+      const untagged = await resolveCurrentRules(engine, {
         source_id: sourceId,
         remote: false,
         scope: { level: 'project', project_id: 'project-beacon', action_class: 'direct_reply' },
         query_text: 'Archivar registros del libro mayor de clientes de Project Beacon',
       });
-      expect(spanishUntagged.status).toBe('none');
+      expect(untagged.status).toBe('none');
     });
 
     test('PR3-SHIP-P1-HARDENING: >100 facts keyset pagination, forgetting replacement never resurrects superseded rule, empty source_ids fails closed, and anchored rule_meta', async () => {

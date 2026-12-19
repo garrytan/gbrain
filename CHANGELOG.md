@@ -10,6 +10,32 @@ credits are retained; no result has been reassigned to another provider. Origina
 identifiers and attribution are available in the pre-removal Git revision
 `6040075c6cb95be5881cc2e1b76ef7d71f4e5d29` (retained on 2026-09-23).
 
+## [0.60.865.0] - 2026-12-19
+
+**Read-time protection now hides legacy active facts covered by withdrawals or sourced from restricted, soft-deleted, quarantined, or rederive-pending pages across every fact read, search, recall, entity, count, and timeline surface, paired with a strictly dry-run doctor diagnostic.**
+
+<!-- behavior-change: legacy_facts_read_guard_restricted_role_grants -->
+
+**Background sync, watch, import, doctor, and upgrade now fail clearly with actionable guidance when macOS Removable Volumes TCC blocks a `/Volumes/...` source path (#12680).**
+
+**Added an independent stateful reference model and multi-engine parity suite for page revisions and soft-delete lifecycles.**
+
+### Security
+- Extended read-time SQL and Rust store eligibility and private-visibility guards across `src/core/eligibility/sql.ts`, `src/core/search/private-visibility.ts`, `src/core/facts/provenance-slug-sql.ts`, `src/core/access/member-facts.ts`, `src/core/engine-sql/facts.ts`, `src/core/engine-sql/facts-purge.ts`, `src/core/engine-sql/facts-cycle.ts`, `src/core/facts/similar-active.ts`, `src/core/ai/decide/proposals-store.ts`, `src/core/trust/review.ts`, `src/core/postgres-engine.ts`, `src/core/pglite-engine.ts`, `src/core/review-lists.ts`, `src/core/engine-sql/cli-reads-ops.ts`, `src/core/facts/claim-conflicts.ts`, and `rust/crates/gbrain-store/` so pre-fix active facts matching `fact_withdrawals` or derived from restricted, private, renamed, purged, soft-deleted, quarantined, or rederive-pending origin pages (by holding slug, provenance slug, alias or rename history, or `derivation_inputs`) are never returned or exposed through counts, ontology views, timelines, trust reviews, conflict sweeps, or search.
+- Preserved raw history reads when `activeOnly` is false without an explicit eligibility policy, preserved expired historical facts under `--include-expired`, and preserved untouched normal active facts across every surface.
+- Documented Postgres restricted-role `SELECT` grants and RLS policies for `fact_withdrawals`, `derivation_inputs`, `slug_aliases`, `slug_rename_history` (source-scoped) and `access_policy_state`, `access_rules`, `access_pending_coverage` (`USING (true)`) in `docs/reference/engines-internals.md`.
+
+### Added
+- Added the strictly dry-run, read-only `legacy_facts_read_guard` check in `gbrain doctor` (classified under `brain` / `hygiene`) that reports counts of legacy active facts hidden at read time without mutating the database or echoing fact text, slugs, or row IDs, and fails closed with unknown health when RLS hides any guard table.
+
+- **Independent page-history parity checker** — Added a zero-import deterministic reference model (`test/engine-parity/page-history-model.ts`) and 10-case parity test file (`test/engine-parity/page-history.test.ts`, running 21 tests across engine arms) exercising `putPage`, `readPageSnapshot`, `getPage`, `listPages`, `softDeletePage`, `restorePage`, and `deletePage` across PGLite, Postgres, and the Rust addon. Registered the suite in `test/postgres-unit-arms.txt` and updated `test/engine-parity/coverage.tsv` to verify symbolic revision change and stale `revision_conflict` stability, soft-delete and restore visibility, and planted-fault detection.
+
+### Fixed
+- Added a two-step candidate prefilter and `jitOff` execution path across fence-overlay held-row reads (`src/core/engine-sql/cli-reads-ops.ts`, `src/core/eligibility/fence-overlay.ts`), restated private-copy checks (`src/core/engine-sql/facts-trust.ts`), and trust-fence / purge / member-fact origin-guard queries (`src/core/engine-sql/trust-fence.ts`, `src/core/engine-sql/facts-purge.ts`, `src/core/access/member-facts.ts`, `src/core/postgres-engine.ts`) to prevent PostgreSQL 16 LLVM JIT stalls on complex origin-guard predicates.
+
+- **Actionable macOS removable-volume TCC failure reporting (#12680)** — Background sync, import, plain-directory sync, `sync --all --missing-path skip`, managed sync, and the `gbrain serve` commit notifier now detect `EPERM` and `EACCES` failures on macOS removable volumes (`/Volumes/<name>/...`, excluding boot and APFS system volumes) and surface a structured `source_root_unreadable` error or `operator_blocked` state naming the path, OS error, ad-hoc `cdhash` invalidation cause, and scoped Removable Volumes recovery steps instead of silently returning zero files or skipping the source. Reported by @Kkkkkuro.
+- **Doctor and upgrade preflight warnings for macOS LaunchAgents on removable volumes (#12680)** — `gbrain doctor` (`default_source_local_path` and `self_upgrade_health`) and `gbrain upgrade` (`--dry-run`, `--restart-only --dry-run`, pre-swap, and post-upgrade) now detect active removable-volume TCC blocks and warn when upgrading a standalone ad-hoc-signed binary under a macOS LaunchAgent serving `/Volumes/...` sources, paired with operator runbooks in `docs/guides/upgrades-auto-update.md` and `docs/guides/troubleshooting.md`.
+
 ## [0.60.864.0] - 2026-12-19
 
 **Refuse bare DATABASE_URL on foreign Postgres databases and require positive migration proof before offering PGLite leftover deletion.**
