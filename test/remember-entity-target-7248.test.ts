@@ -72,6 +72,26 @@ describe('remember: a folder-less entity names exactly one page (#7248)', () => 
     expect(await factRows('Alex Example closed the round')).toEqual([]);
   });
 
+  test('a one-word name that is a page basename resolves to that page, also beside a longer page it begins', async () => {
+    await putEntity('companies/zenith', 'Zenith', 'company');
+    await putEntity('companies/quill', 'Quill', 'company');
+    await putEntity('projects/quill-launch', 'Quill Launch', 'project');
+    await putEntity('concepts/tidepool', 'Tidepool', 'concept');
+    expect(await remember({ fact: 'Zenith makes bicycles', entity: 'Zenith' })).toMatchObject({ status: 'inserted', entity_slug: 'companies/zenith' });
+    expect(await remember({ fact: 'Zenith opened a store', entity: 'zenith' })).toMatchObject({ status: 'inserted', entity_slug: 'companies/zenith' });
+    expect(await remember({ fact: 'Quill hired a CFO', entity: 'Quill' })).toMatchObject({ status: 'inserted', entity_slug: 'companies/quill' });
+    expect(await remember({ fact: 'Tidepool needs a diagram', entity: 'Tidepool' })).toMatchObject({ status: 'inserted', entity_slug: 'concepts/tidepool' });
+  });
+
+  test('a one-word basename two pages share is refused with both, and nothing is saved', async () => {
+    await putEntity('people/robin', 'Robin', 'person');
+    await putEntity('companies/robin', 'Robin', 'company');
+    const e = await refusal({ fact: 'Robin closed the round', entity: 'Robin' });
+    expect(e.reason).toBe('entity_ambiguous');
+    expect(e.detail).toBe('candidates: companies/robin, people/robin');
+    expect(await factRows('Robin closed the round')).toEqual([]);
+  });
+
   test('a first name that only begins a page is refused with that page, not guessed', async () => {
     const e = await refusal({ fact: 'Alice prefers window seats', entity: 'alice' });
     expect(e.reason).toBe('entity_unverified');
