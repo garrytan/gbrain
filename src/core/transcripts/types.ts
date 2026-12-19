@@ -93,6 +93,13 @@ export interface TranscriptSessionMeta {
   harness: TranscriptFormat;
   /** Source-native session/conversation id (uniqueness suffix for the slug). */
   sessionId: string;
+  /**
+   * Set when a harness writes one session across several files and this file is a later one (a resumed Codex
+   * thread's next rollout, a resumed Claude Code transcript that starts with records of the session it continues):
+   * the file's own id. A per-session page is keyed by it, so each file keeps its own page; the conversation archive
+   * merges the files of one sessionId.
+   */
+  segmentId?: string;
   title?: string;
   cwd?: string;
   model?: string;

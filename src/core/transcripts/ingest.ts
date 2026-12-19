@@ -313,6 +313,9 @@ export async function runTranscriptsIngest(
           break;
         }
         const session = step.value;
+        // A later file of a session written across several files has its own
+        // page: keyed by the session id, the files would overwrite each other's text.
+        if (session.meta.segmentId) session.meta = { ...session.meta, sessionId: session.meta.segmentId };
         result.sessionsSeen++;
         opts.onSession?.(session.meta.sessionId);
         const lastTs = lastMessageTs(session.messages);
