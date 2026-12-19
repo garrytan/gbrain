@@ -32,6 +32,7 @@ import {
   _resetCliExitVerdictForTests,
 } from '../src/core/cli-force-exit.ts';
 import { withEnv } from './helpers/with-env.ts';
+import * as linkedSources from '../src/core/google/linked-sources.ts';
 
 const CLIENT_ID = '123456-abcdef.apps.googleusercontent.com';
 const CLIENT_SECRET = 'GOCSPX-test-secret-0000';
@@ -1086,5 +1087,41 @@ describe('multi-account BYO Google OAuth clients (#9201)', () => {
       const third = await captured(() => runGoogleDisconnect(['alice@example.com', '--purge-client', '--json']));
       expect(JSON.parse(third.out)).toMatchObject({ ok: false, status: 'not_found' });
     });
+  });
+
+  test('google disconnect names the sources that still hold the account\'s synced pages and how to remove them', async () => {
+    const home = freshHome();
+    const alice = makeByoEntry('alice@example.com', {
+      meta: { ...makeByoEntry('alice@example.com').meta, client_id: CLIENT_B.client_id },
+    });
+    const lookup = spyOn(linkedSources, 'findLinkedGoogleSources')
+      .mockResolvedValue({ checked: true, ids: ['gmail-alice'] });
+    try {
+      await withEnv({ GBRAIN_HOME: home }, async () => {
+        const vault = new FileVaultBackend();
+        await vault.commitGrant({ entry: alice, client: CLIENT_B, expectedGeneration: null });
+
+        const res = await captured(() => runGoogleDisconnect(['alice@example.com', '--json']));
+        const body = JSON.parse(res.out);
+        expect(body).toMatchObject({
+          ok: true,
+          status: 'disconnected',
+          linked_sources: ['gmail-alice'],
+          synced_data_retained: true,
+          next_action: { commands: ['gbrain sources remove gmail-alice --confirm-destructive'] },
+        });
+        expect(body.next_action.user_message).toContain('does not delete them');
+        expect(lookup).toHaveBeenCalledWith('alice@example.com');
+
+        // A second disconnect finds no grant, so it does not look up or report sources.
+        lookup.mockClear();
+        const again = await captured(() => runGoogleDisconnect(['alice@example.com', '--json']));
+        expect(JSON.parse(again.out)).toMatchObject({ ok: false, status: 'not_found' });
+        expect(JSON.parse(again.out).linked_sources).toBeUndefined();
+        expect(lookup).not.toHaveBeenCalled();
+      });
+    } finally {
+      lookup.mockRestore();
+    }
   });
 });
