@@ -144,11 +144,12 @@ export interface AuditWriter<T extends { ts: string }> {
    */
   log(event: Omit<T, 'ts'> & { ts?: string }): void;
   /**
-   * Read back events from current + previous ISO week, filtered by
-   * `days` window (default 7). Missing files / corrupt rows skipped
-   * silently. Returns oldest-first within each file, current-week
-   * file appended after previous-week file (callers that need strict
-   * chronological ordering should sort by ts).
+   * Read back events from the current and previous ISO week, and from
+   * every older week a longer `days` window (default 7) reaches,
+   * filtered by that window. Missing files / corrupt rows skipped
+   * silently. Returns oldest-first within each file, newer week files
+   * before older ones (callers that need strict chronological ordering
+   * should sort by ts).
    */
   readRecent(days?: number, now?: Date): T[];
   /**
@@ -255,10 +256,14 @@ export function createAuditWriter<T extends { ts: string }>(
     }
     const cutoff = now.getTime() - days * 86400000;
     const out: T[] = [];
-    const filenames = [
-      computeFilename(now),
-      computeFilename(new Date(now.getTime() - 7 * 86400000)),
-    ];
+    // This week's file and the one before, and for a window longer than a week every older week file back to the
+    // cutoff: events are filed by the ISO week of their own ts (at most a year of files).
+    const weeks = Number.isFinite(days) ? Math.min(53, Math.max(1, Math.ceil(days / 7))) : 53;
+    const filenames: string[] = [];
+    for (let week = 0; week <= weeks; week++) {
+      const filename = computeFilename(new Date(now.getTime() - week * 7 * 86400000));
+      if (!filenames.includes(filename)) filenames.push(filename);
+    }
     for (const filename of filenames) {
       const file = path.join(dir, filename);
       let content: string;
