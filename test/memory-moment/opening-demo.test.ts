@@ -16,6 +16,15 @@ import type { BrainEngine } from '../../src/core/engine.ts';
 import { PGLiteEngine } from '../../src/core/pglite-engine.ts';
 import { assembleContextPack, assembleTurnContext } from '../../src/core/context/turn-context.ts';
 import { TURN_CONTEXT_ENVELOPE } from '../../src/core/context/turn-context-envelope.ts';
+import {
+  __clearMemoryMomentHooksForTests,
+  __resetBoundedMemoryFlagCacheForTests,
+  BOUNDED_MEMORY_FLAG_KEY,
+  PRE_ACTION_CHECK_FLAG_KEY,
+  registerPreActionCheckHook,
+  type PreActionCheckHook as LaneBPreActionCheckHook,
+} from '../../src/core/memory-moment/contract.ts';
+import { buildBoundedMemoryResponse } from '../../src/core/memory-moment/bounded-response.ts';
 import { evaluatePolicy } from '../../src/core/policy/evaluate.ts';
 import { recordFactWithdrawal } from '../../src/core/facts/withdrawal.ts';
 import {
@@ -307,6 +316,9 @@ for (const backend of testBackends()) {
     });
 
     beforeEach(async () => {
+      __clearMemoryMomentHooksForTests();
+      __resetBoundedMemoryFlagCacheForTests();
+      await engine.unsetConfig(BOUNDED_MEMORY_FLAG_KEY).catch(() => {});
       await engine.unsetConfig(RULE_RESOLUTION_ENABLED_KEY).catch(() => {});
       await engine.unsetConfig(PRE_ACTION_CHECK_ENABLED_KEY).catch(() => {});
     });
@@ -1128,6 +1140,69 @@ for (const backend of testBackends()) {
       expect(preActionCheck.evidence_disposition).toBe('defer_to_daily_digest');
       expect(preActionCheck.items[0]!.claim).toContain('daily digest');
       expect(preActionCheck.items[0]!.evidence_quality.conflict_state).toBe('superseded_with_exception');
+    });
+
+    test('PR4-PR2-WIRED-01: live PR #2 -> PR #3 -> PR #4 hook integration via registerPreActionCheckHook and buildBoundedMemoryResponse', async () => {
+      const sourceId = nextSource();
+      await seedSource(sourceId);
+      await seedOpeningDemoRules(sourceId);
+
+      // Compile-time structural parity check against Lane B PR #2's canonical PreActionCheckHook
+      const wiredHook: LaneBPreActionCheckHook = createPreActionCheckHook(engine);
+      expect(PRE_ACTION_CHECK_ENABLED_KEY).toBe(PRE_ACTION_CHECK_FLAG_KEY);
+
+      await engine.setConfig(BOUNDED_MEMORY_FLAG_KEY, 'true');
+      await engine.setConfig(RULE_RESOLUTION_ENABLED_KEY, 'true');
+      await engine.setConfig(PRE_ACTION_CHECK_FLAG_KEY, 'true');
+      __resetBoundedMemoryFlagCacheForTests();
+
+      registerPreActionCheckHook(wiredHook);
+      try {
+        const res = await buildBoundedMemoryResponse({
+          surface: 'turn_context_ipc',
+          sourceId,
+          allowedSources: [sourceId],
+          visibilityCeiling: 'world',
+          sessionId: 'sess-wired-pr2-pr3-pr4',
+          asOf: '2026-11-05T14:22:05Z',
+          preActionCheckEnabled: true,
+          proposedAction: {
+            kind: 'notification',
+            summary: 'Shard-7 test suite succeeded on automatic retry #2 after a transient socket reset.',
+          },
+        });
+
+        expect(res.schema_version).toBe(BOUNDED_MEMORY_SCHEMA_VERSION);
+        expect(res.outcome).toBe('items');
+        expect(res.access.world_only_push_preserved).toBe(true);
+        expect(res.items.length).toBeGreaterThanOrEqual(1);
+        expect(res.items[0]!.kind).toBe('correction');
+        expect(res.items[0]!.claim).toContain('daily digest');
+        expect(res.text_block).toContain(TURN_CONTEXT_ENVELOPE);
+        expect(res.text_block).toContain('daily digest');
+
+        // Unrelated local code edit through the exact same wired PR #2 -> PR #3 -> PR #4 pipeline stays silent
+        const silentRes = await buildBoundedMemoryResponse({
+          surface: 'turn_context_ipc',
+          sourceId,
+          allowedSources: [sourceId],
+          visibilityCeiling: 'world',
+          sessionId: 'sess-wired-pr2-pr3-pr4',
+          asOf: '2026-11-05T14:22:05Z',
+          preActionCheckEnabled: true,
+          proposedAction: {
+            kind: 'tool_call',
+            tool_name: 'edit_file',
+            summary: 'Rename helper variable in local parser module.',
+            scope_tags: ['local_code_edit'],
+          },
+        });
+        expect(silentRes.outcome).toBe('silent');
+        expect(silentRes.items).toEqual([]);
+        expect(silentRes.text_block).toBe('');
+      } finally {
+        __clearMemoryMomentHooksForTests();
+      }
     });
   });
 }
