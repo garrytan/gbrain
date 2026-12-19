@@ -635,7 +635,19 @@ async function verifyFiles(engine: BrainEngine) {
       continue;
     }
     if (storage) {
-      const present = await storage.exists(storagePath).catch(() => false);
+      // A backend that fails the check (credentials refused, an endpoint that does not answer) says nothing about the
+      // object: stop and say so, as file_verify does (store_unavailable), instead of reporting every object missing.
+      let present: boolean;
+      try {
+        present = await storage.exists(storagePath);
+      } catch (error) {
+        // An S3 SDK error keeps the HTTP status beside an often generic message ("UnknownError" for a refused HEAD).
+        const status = (error as { $metadata?: { httpStatusCode?: number } } | null)?.$metadata?.httpStatusCode;
+        const why = (error instanceof Error ? error.message || error.name : String(error)) + (status ? ` (HTTP ${status})` : '');
+        console.error(`files verify: the storage backend failed while checking ${storagePath}: ${why}`);
+        console.error('  No file was reported missing. Check the storage settings, credentials and network, then run it again.');
+        process.exit(1);
+      }
       if (!present) {
         missing++;
         console.error(`  MISSING: ${row.storage_path} (not in storage backend)`);
