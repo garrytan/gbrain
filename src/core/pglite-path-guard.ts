@@ -9,7 +9,7 @@
  *   3. Reject empty/whitespace paths, normalize relative paths against cwd (#12597),
  *      and refuse non-empty non-brain directories before initdb writes Postgres files (#12589).
  */
-import { readdirSync, statSync } from 'node:fs';
+import { lstatSync, readdirSync, realpathSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { opError } from './ops/contract.ts';
@@ -105,23 +105,52 @@ export function expandHomePrefixForPath(raw: string, flagLabel = '--path'): stri
   return trimmed;
 }
 
-/**
- * Refuse targeting a non-empty non-brain directory as a PGLite datastore (#12589).
- * Accepts: nonexistent dirs, empty dirs, existing brains (PG_VERSION present),
- * or dirs containing only PGLite initdb entries, .gbrain-* markers, or OS litter.
- */
-export function assertSafePgliteDir(dbPath: string, opts: { command?: 'init' | 'mounts' | 'config' | 'pglite'; flag?: string } = {}): void {
-  let st: ReturnType<typeof statSync>;
+/** Allow an ext4/XFS mount root's `lost+found` directory (matching Postgres initdb), never a file or symlink. */
+function isAllowedMountLostAndFound(dirPath: string, entryName: string): boolean {
+  if (entryName !== 'lost+found') return false;
   try {
-    st = statSync(dbPath);
+    return lstatSync(join(dirPath, entryName)).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+/** Resolve an existing PGLite target path once via lstat/realpath, rejecting dangling symlinks and non-directories. */
+function resolveInspectablePgliteDir(dbPath: string): string | null {
+  let lst: ReturnType<typeof lstatSync>;
+  try {
+    lst = lstatSync(dbPath);
   } catch (err) {
-    if ((err as NodeJS.ErrnoException | null)?.code === 'ENOENT') return;
+    if ((err as NodeJS.ErrnoException | null)?.code === 'ENOENT') return null;
     throw opError(
       'invalid_params',
       `PGLite database path ${dbPath} could not be inspected (${err instanceof Error ? err.message : String(err)}).`,
       'Pass a writable, empty directory path (or an existing gbrain PGLite directory containing PG_VERSION).',
       { reason: 'invalid_path' },
     );
+  }
+  let inspectPath = dbPath;
+  let st = lst;
+  if (lst.isSymbolicLink()) {
+    try {
+      inspectPath = realpathSync(dbPath);
+      st = statSync(inspectPath);
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException | null)?.code === 'ENOENT') {
+        throw opError(
+          'invalid_params',
+          `PGLite database path ${dbPath} is a dangling symlink whose target does not exist.`,
+          'Pass a real directory path (new, empty, or an existing gbrain PGLite directory containing PG_VERSION).',
+          { reason: 'invalid_path' },
+        );
+      }
+      throw opError(
+        'invalid_params',
+        `PGLite database path ${dbPath} could not be inspected (${err instanceof Error ? err.message : String(err)}).`,
+        'Pass a writable, empty directory path (or an existing gbrain PGLite directory containing PG_VERSION).',
+        { reason: 'invalid_path' },
+      );
+    }
   }
   if (!st.isDirectory()) {
     throw opError(
@@ -131,9 +160,21 @@ export function assertSafePgliteDir(dbPath: string, opts: { command?: 'init' | '
       { reason: 'invalid_path' },
     );
   }
+  return inspectPath;
+}
+
+/**
+ * Refuse targeting a non-empty non-brain directory as a PGLite datastore (#12589).
+ * Accepts: nonexistent dirs, empty dirs, existing brains (PG_VERSION present),
+ * or dirs containing only PGLite initdb entries, .gbrain-* markers, OS litter,
+ * or a filesystem mount root's `lost+found` directory.
+ */
+export function assertSafePgliteDir(dbPath: string, opts: { command?: 'init' | 'mounts' | 'config' | 'pglite'; flag?: string } = {}): void {
+  const inspectPath = resolveInspectablePgliteDir(dbPath);
+  if (inspectPath === null) return;
   let entries: string[];
   try {
-    entries = readdirSync(dbPath);
+    entries = readdirSync(inspectPath);
   } catch (err) {
     throw opError(
       'invalid_params',
@@ -145,7 +186,7 @@ export function assertSafePgliteDir(dbPath: string, opts: { command?: 'init' | '
   if (entries.length === 0 || entries.includes('PG_VERSION')) return;
 
   const unexpected = entries
-    .filter((name) => !PGLITE_DATA_DIR_ENTRIES.has(name) && !name.startsWith('.gbrain-') && !OS_LITTER_ENTRIES.has(name))
+    .filter((name) => !PGLITE_DATA_DIR_ENTRIES.has(name) && !name.startsWith('.gbrain-') && !OS_LITTER_ENTRIES.has(name) && !isAllowedMountLostAndFound(inspectPath, name))
     .sort();
   if (unexpected.length === 0) return;
 

@@ -1067,7 +1067,7 @@ export class PGLiteEngine implements BrainEngine {
     if (!this._lock.acquired) throw new Error('Could not acquire PGLite lock. Another gbrain process is using the database.');
     registerPgliteClosingMarker(this, () => markPgliteClosing(this._lock));
     if (dataDir && this._lock !== this._adoptedLock) {
-      try { assertPgliteGraduationOpenable(dataDir, 'locked'); }
+      try { assertPgliteGraduationOpenable(dataDir, 'locked'); assertSafePgliteDir(dataDir, { command: 'pglite' }); }
       catch (error) { await releaseLock(this._lock); this._lock = null; throw error; }
     }
     // Tier 3: optional snapshot fast-restore. Only applies to in-memory

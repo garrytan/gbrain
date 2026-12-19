@@ -1,0 +1,192 @@
+/**
+ * PGLite directory safety guard tests covering:
+ *   - ext4/XFS mount root lost+found directory allowance (while refusing files/symlinks named lost+found)
+ *   - symlink canonicalization and dangling symlink refusal in assertSafePgliteDir()
+ *   - post-lock TOCTOU re-check in PGLiteEngine._connectInternal() preventing initdb into
+ *     a folder populated between pre-lock inspection and lock acquisition.
+ */
+import { afterAll, afterEach, beforeAll, describe, expect, test } from 'bun:test';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { PGLiteEngine } from '../src/core/pglite-engine.ts';
+import { acquireKernelLockOnly, pgliteLockDirFor, releaseLock } from '../src/core/pglite-lock.ts';
+import { assertSafePgliteDir } from '../src/core/pglite-path-guard.ts';
+
+const tmpDirs: string[] = [];
+function mktmp(prefix: string): string {
+  const dir = mkdtempSync(join(tmpdir(), prefix));
+  tmpDirs.push(dir);
+  return dir;
+}
+
+let lostFoundEngine: PGLiteEngine;
+let ancestorEngine: PGLiteEngine;
+let raceEngine: PGLiteEngine;
+
+beforeAll(() => {
+  lostFoundEngine = new PGLiteEngine();
+  ancestorEngine = new PGLiteEngine();
+  raceEngine = new PGLiteEngine();
+});
+
+afterAll(async () => {
+  await lostFoundEngine?.disconnect().catch(() => {});
+  await ancestorEngine?.disconnect().catch(() => {});
+  await raceEngine?.disconnect().catch(() => {});
+});
+
+afterEach(() => {
+  while (tmpDirs.length > 0) {
+    rmSync(tmpDirs.pop()!, { recursive: true, force: true });
+  }
+});
+
+describe('assertSafePgliteDir lost+found mount root handling', () => {
+  test('accepts a mounted volume directory containing only an empty lost+found/ directory (and OS litter) and opens PGLite cleanly', async () => {
+    const mountRoot = mktmp('gbrain-lost-found-ok-');
+    mkdirSync(join(mountRoot, 'lost+found'));
+    writeFileSync(join(mountRoot, '.DS_Store'), '');
+
+    expect(() => assertSafePgliteDir(mountRoot, { command: 'pglite' })).not.toThrow();
+
+    try {
+      await lostFoundEngine.connect({ engine: 'pglite', database_path: mountRoot });
+      expect(existsSync(join(mountRoot, 'PG_VERSION'))).toBe(true);
+    } finally {
+      await lostFoundEngine.disconnect();
+    }
+  }, 60_000);
+
+  test('refuses a regular file or symlink named lost+found with path_not_empty', () => {
+    const fileDir = mktmp('gbrain-lost-found-file-');
+    writeFileSync(join(fileDir, 'lost+found'), 'not a mount dir');
+    let fileErr: { reason?: string; message?: string } | undefined;
+    try { assertSafePgliteDir(fileDir, { command: 'pglite' }); } catch (e) { fileErr = e as { reason?: string; message?: string }; }
+    expect(fileErr?.reason).toBe('path_not_empty');
+    expect(fileErr?.message).toContain('lost+found');
+
+    const linkDir = mktmp('gbrain-lost-found-link-');
+    const targetDir = mktmp('gbrain-lost-found-target-');
+    symlinkSync(targetDir, join(linkDir, 'lost+found'));
+    let linkErr: { reason?: string; message?: string } | undefined;
+    try { assertSafePgliteDir(linkDir, { command: 'pglite' }); } catch (e) { linkErr = e as { reason?: string; message?: string }; }
+    expect(linkErr?.reason).toBe('path_not_empty');
+    expect(linkErr?.message).toContain('lost+found');
+  });
+
+  test('refuses a directory with lost+found/ plus user files and reports only the foreign entries', () => {
+    const mixedDir = mktmp('gbrain-lost-found-mixed-');
+    mkdirSync(join(mixedDir, 'lost+found'));
+    writeFileSync(join(mixedDir, 'notes.md'), '# Notes');
+
+    let err: { reason?: string; message?: string } | undefined;
+    try { assertSafePgliteDir(mixedDir, { command: 'pglite' }); } catch (e) { err = e as { reason?: string; message?: string }; }
+    expect(err?.reason).toBe('path_not_empty');
+    expect(err?.message).toContain('notes.md');
+    expect(err?.message).not.toContain('lost+found');
+  });
+});
+
+describe('assertSafePgliteDir symlink & realpathSync handling', () => {
+  test('refuses a dangling symlink instead of treating it as a nonexistent path', () => {
+    const root = mktmp('gbrain-dangling-link-');
+    const dangling = join(root, 'broken-brain.pglite');
+    symlinkSync(join(root, 'does-not-exist'), dangling);
+
+    let err: { reason?: string; message?: string } | undefined;
+    try { assertSafePgliteDir(dangling, { command: 'pglite' }); } catch (e) { err = e as { reason?: string; message?: string }; }
+    expect(err?.reason).toBe('invalid_path');
+    expect(err?.message).toMatch(/dangling symlink/i);
+  });
+
+  test('refuses a symlink to a non-empty foreign directory and leaves target untouched', () => {
+    const root = mktmp('gbrain-symlink-foreign-');
+    const notes = join(root, 'notes');
+    mkdirSync(notes);
+    writeFileSync(join(notes, 'journal.md'), '# Keep me');
+    const link = join(root, 'db-link');
+    symlinkSync(notes, link);
+
+    let err: { reason?: string; message?: string } | undefined;
+    try { assertSafePgliteDir(link, { command: 'pglite' }); } catch (e) { err = e as { reason?: string; message?: string }; }
+    expect(err?.reason).toBe('path_not_empty');
+    expect(err?.message).toContain('journal.md');
+    expect(readdirSync(notes)).toEqual(['journal.md']);
+  });
+
+  test('refuses a symlink pointing to a regular file', () => {
+    const root = mktmp('gbrain-symlink-file-');
+    const file = join(root, 'plain.txt');
+    writeFileSync(file, 'hello');
+    const link = join(root, 'file-link');
+    symlinkSync(file, link);
+
+    let err: { reason?: string; message?: string } | undefined;
+    try { assertSafePgliteDir(link, { command: 'pglite' }); } catch (e) { err = e as { reason?: string; message?: string }; }
+    expect(err?.reason).toBe('invalid_path');
+  });
+
+  test('accepts an empty directory reached through a symlinked ancestor directory', async () => {
+    const root = mktmp('gbrain-ancestor-symlink-');
+    const realParent = join(root, 'real-parent');
+    mkdirSync(join(realParent, 'brain.pglite'), { recursive: true });
+    const linkParent = join(root, 'link-parent');
+    symlinkSync(realParent, linkParent);
+    const dbPath = join(linkParent, 'brain.pglite');
+
+    expect(() => assertSafePgliteDir(dbPath, { command: 'pglite' })).not.toThrow();
+    try {
+      await ancestorEngine.connect({ engine: 'pglite', database_path: dbPath });
+      expect(existsSync(join(realParent, 'brain.pglite', 'PG_VERSION'))).toBe(true);
+    } finally {
+      await ancestorEngine.disconnect();
+    }
+  }, 60_000);
+});
+
+describe('PGLiteEngine post-lock TOCTOU directory safety re-check', () => {
+  test('refuses open and releases lock if foreign files appear between pre-lock check and lock acquisition', async () => {
+    const root = mktmp('gbrain-toctou-race-');
+    const dataDir = join(root, 'race-dir');
+    mkdirSync(dataDir);
+
+    // Hold the sibling kernel lock without creating any files inside dataDir.
+    const heldLock = await acquireKernelLockOnly(dataDir, { lockDir: pgliteLockDirFor(dataDir) });
+    let connectPromise: Promise<void> | null = null;
+    try {
+      // Pre-lock assertSafePgliteDir sees an empty directory and passes, then connect() blocks on acquireLock().
+      connectPromise = raceEngine.connect({ engine: 'pglite', database_path: dataDir });
+      // Attach a noop rejection handler immediately so Bun never reports an unhandled rejection while we release the lock.
+      connectPromise.catch(() => {});
+
+      await new Promise((r) => setTimeout(r, 75));
+
+      // Populate dataDir with foreign user files while acquireLock() is waiting.
+      writeFileSync(join(dataDir, 'user-notes.md'), '# Do not overwrite with initdb\n');
+      await releaseLock(heldLock);
+
+      let err: { reason?: string; message?: string } | undefined;
+      try {
+        await connectPromise;
+        throw new Error('connect unexpectedly succeeded on a folder populated during lock wait');
+      } catch (e) {
+        err = e as { reason?: string; message?: string };
+      }
+
+      expect(err?.reason).toBe('path_not_empty');
+      expect(err?.message).toContain('user-notes.md');
+      // Lock cleanup removed .gbrain-lock/ and PGlite.create() never ran initdb.
+      expect(existsSync(join(dataDir, 'PG_VERSION'))).toBe(false);
+      expect(existsSync(join(dataDir, '.gbrain-lock'))).toBe(false);
+      expect(readdirSync(dataDir)).toEqual(['user-notes.md']);
+
+      // Confirm kernel lock was cleanly released so a subsequent holder can acquire it immediately.
+      const reacquired = await acquireKernelLockOnly(dataDir, { lockDir: pgliteLockDirFor(dataDir), timeoutMs: 500 });
+      await releaseLock(reacquired);
+    } finally {
+      if (heldLock.acquired) await releaseLock(heldLock);
+      await raceEngine.disconnect().catch(() => {});
+    }
+  }, 30_000);
+});
