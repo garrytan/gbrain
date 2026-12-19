@@ -6,7 +6,7 @@
  *     a folder populated between pre-lock inspection and lock acquisition.
  */
 import { afterAll, afterEach, beforeAll, describe, expect, test } from 'bun:test';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
@@ -257,4 +257,74 @@ describe('PGLiteEngine post-lock TOCTOU directory safety re-check', () => {
       await raceEngine.disconnect().catch(() => {});
     }
   }, 30_000);
+
+  test('refuses open and releases lock if ancestor symlink becomes dangling during acquireLock wait', async () => {
+    const root = mktmp('gbrain-symlink-dangle-race-');
+    const parentA = join(root, 'parent-a');
+    const brainA = join(parentA, 'brain');
+    mkdirSync(brainA, { recursive: true });
+
+    const parentLink = join(root, 'parent-link');
+    symlinkSync(parentA, parentLink);
+    const dbPath = join(parentLink, 'brain');
+
+    const heldLock = await acquireKernelLockOnly(brainA, { lockDir: pgliteLockDirFor(brainA) });
+    let connectPromise: Promise<void> | null = null;
+    try {
+      connectPromise = raceEngine.connect({ engine: 'pglite', database_path: dbPath });
+      connectPromise.catch(() => {});
+
+      await new Promise((r) => setTimeout(r, 75));
+
+      unlinkSync(parentLink);
+      symlinkSync(join(root, 'now-missing-parent'), parentLink);
+      await releaseLock(heldLock);
+
+      let err: { reason?: string; message?: string } | undefined;
+      try {
+        await connectPromise;
+        throw new Error('connect unexpectedly succeeded on a dangling ancestor symlink');
+      } catch (e) {
+        err = e as { reason?: string; message?: string };
+      }
+
+      expect(err?.reason).toBe('invalid_path');
+      expect(err?.message).toMatch(/changed while waiting for its lock/i);
+      const reacquired = await acquireKernelLockOnly(brainA, { lockDir: pgliteLockDirFor(brainA), timeoutMs: 500 });
+      await releaseLock(reacquired);
+    } finally {
+      if (heldLock.acquired) await releaseLock(heldLock);
+      await raceEngine.disconnect().catch(() => {});
+    }
+  }, 30_000);
+
+  test('reconnect keeps PGLite pinned to the locked canonical directory when opened via an ancestor symlink', async () => {
+    const root = mktmp('gbrain-reconnect-pin-');
+    const parentA = join(root, 'parent-a');
+    const parentB = join(root, 'parent-b');
+    const brainA = join(parentA, 'brain');
+    const brainB = join(parentB, 'brain');
+    mkdirSync(brainA, { recursive: true });
+    mkdirSync(brainB, { recursive: true });
+
+    const parentLink = join(root, 'parent-link');
+    symlinkSync(parentA, parentLink);
+    const dbPath = join(parentLink, 'brain');
+    const realBrainA = realpathSync(brainA);
+
+    try {
+      await ancestorEngine.connect({ engine: 'pglite', database_path: dbPath });
+      expect((ancestorEngine as unknown as { _db: { dataDir?: string } })._db.dataDir).toBe(realBrainA);
+
+      // Repoint parentLink to parentB after initial open, then reconnect() using the held lock.
+      unlinkSync(parentLink);
+      symlinkSync(parentB, parentLink);
+
+      await ancestorEngine.reconnect();
+      expect((ancestorEngine as unknown as { _db: { dataDir?: string } })._db.dataDir).toBe(realBrainA);
+      expect(existsSync(join(brainB, 'PG_VERSION'))).toBe(false);
+    } finally {
+      await ancestorEngine.disconnect().catch(() => {});
+    }
+  }, 60_000);
 });

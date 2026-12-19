@@ -1067,9 +1067,9 @@ export class PGLiteEngine implements BrainEngine {
     if (!this._lock.acquired) throw new Error('Could not acquire PGLite lock. Another gbrain process is using the database.');
     registerPgliteClosingMarker(this, () => markPgliteClosing(this._lock));
     let openDir = dataDir;
-    if (dataDir && this._lock !== this._adoptedLock) {
-      try { openDir = resolveLockedPgliteOpenDir(dataDir, this._lock.lockDir); assertPgliteGraduationOpenable(openDir, 'locked'); assertSafePgliteDir(openDir, { command: 'pglite' }); }
-      catch (error) { await releaseLock(this._lock); this._lock = null; throw error; }
+    if (dataDir) {
+      try { openDir = resolveLockedPgliteOpenDir(dataDir, this._lock.lockDir); if (this._lock !== this._adoptedLock) assertPgliteGraduationOpenable(openDir, 'locked'); assertSafePgliteDir(openDir, { command: 'pglite' }); this._savedConfig = { ...config, database_path: openDir }; }
+      catch (error) { if (this._lock !== this._adoptedLock) await releaseLock(this._lock); this._lock = null; throw error; }
     }
     // Tier 3: optional snapshot fast-restore. Only applies to in-memory
     // engines (no persistent dataDir). The snapshot was built from a fresh
@@ -1184,7 +1184,7 @@ export class PGLiteEngine implements BrainEngine {
       }
       const wrapped = new Error(buildPgliteInitErrorMessage(verdict, original, process.platform, ctx) +
         (retryError === undefined ? '' : `\n  Cold retry error: ${retryError}`));
-      const repairFailed = dataDir ? recordFailedAutoRepair(dataDir, ctx.repair, ctx.backupPath, original) : null;
+      const repairFailed = openDir ? recordFailedAutoRepair(openDir, ctx.repair, ctx.backupPath, original) : null;
       if (this._db) {
         try { await this._closeInternal({ retainLock: this._lock !== null && this._lock === this._adoptedLock }); }
         catch (closeError) {
@@ -1196,7 +1196,7 @@ export class PGLiteEngine implements BrainEngine {
         if (this._lock !== this._adoptedLock) await releaseLock(this._lock);
         this._lock = null;
       }
-      if (dataDir && repairFailed) throw (await import('./pglite-repair-consent.ts')).repairFailedRefusal(dataDir, repairFailed, original, wrapped.message); // engine-dynamic-import-ok: refusal path only
+      if (openDir && repairFailed) throw (await import('./pglite-repair-consent.ts')).repairFailedRefusal(openDir, repairFailed, original, wrapped.message); // engine-dynamic-import-ok: refusal path only
       throw wrapped;
     }
   }
