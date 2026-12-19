@@ -28,6 +28,7 @@ import type { BrainEngine } from '../engine.ts';
 import type { PhaseResult } from '../cycle.ts';
 import { hasCapability } from '../engine-capabilities.ts';
 import { AUDIT_ROW_SOURCES, CONVERSATION_FACTS_SOURCE_PREFIX } from '../facts/audit-sources.ts';
+import { CAPTURE_LANES } from '../facts/capture-dedup.ts';
 import { FENCE_SOURCE_DEFAULT } from '../facts/extract-from-fence.ts';
 import { ENRICHED_BY } from '../../commands/enrich.ts';
 import { CLAIM_CONFLICT_SWEEP_SQL, CONFLICT_BACKLOG_SQL, KEYLESS_THIN_CONTACTS_KEY, LEARNING_KINDS, learningTablePresent, notRecordedSql, type LearningKind } from './kinds.ts';
@@ -43,7 +44,9 @@ export const LEARNING_EXPIRY_MS = 7 * 86_400_000;
 
 const list = (values: readonly string[]) => values.map(v => `'${v}'`).join(', ');
 /** Fact sources the machine extractors write: extract_facts (the facts drain writes through it) and the conversation-facts backfill. */
-const MACHINE_FACT_SQL = `(f.source = 'mcp:extract_facts' OR (f.source LIKE '${CONVERSATION_FACTS_SOURCE_PREFIX}%' AND f.source NOT IN (${list(AUDIT_ROW_SOURCES)})))`;
+/** The capture lanes write hundreds of facts a night, so only their high-notability facts reach the note. */
+const CAPTURE_LANE_HIGH_SQL = `(f.source IN (${list(CAPTURE_LANES)}) AND f.notability = 'high')`;
+const MACHINE_FACT_SQL = `(f.source = 'mcp:extract_facts' OR (f.source LIKE '${CONVERSATION_FACTS_SOURCE_PREFIX}%' AND f.source NOT IN (${list(AUDIT_ROW_SOURCES)})) OR ${CAPTURE_LANE_HIGH_SQL})`;
 const FENCE_FACT_SQL = `f.source = '${FENCE_SOURCE_DEFAULT}'`;
 const ENRICHED_AT = `p.frontmatter->>'enriched_at'`;
 const ENRICHED_AT_SQL = `CASE WHEN ${ENRICHED_AT} ~ '^[1-9][0-9]{3}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]([.][0-9]+)?Z$'
