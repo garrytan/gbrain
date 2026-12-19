@@ -186,8 +186,9 @@ const get_write_attribution: Operation = {
     let created: StoredAttribution;
     let last: StoredAttribution;
     let trust: StoredTrust = { trust_tier: live?.trust_tier ?? null, write_origin: live?.write_origin ?? null };
-    if (ctx.remote !== false && schemaVersionSeen(ctx.engine) === undefined) await recordSchemaVersionIfKnown(ctx.engine);
-    const row = ctx.remote !== false
+    const remoteRead = appliesRemoteReadPolicy(ctx.remote);
+    if (remoteRead && schemaVersionSeen(ctx.engine) === undefined) await recordSchemaVersionIfKnown(ctx.engine);
+    const row = remoteRead
       ? withEngineScope(ctx.engine, () => rowTarget(ctx, page.id, page.slug, sourceId, { fact, take, timeline }, policy.excludePrivate === true))
       : rowTarget(ctx, page.id, page.slug, sourceId, { fact, take, timeline }, policy.excludePrivate === true);
     if (row) {
@@ -232,7 +233,7 @@ function rowTarget(ctx: OperationContext, pageId: number, slug: string, sourceId
   const cols = `write_request_id::text AS w_req, write_principal_kind AS w_kind, write_principal_id AS w_id, created_at,
     last_write_request_id::text AS l_req, last_write_principal_kind AS l_kind, last_write_principal_id AS l_id, last_written_at,
     trust_tier, write_origin`;
-  const remote = ctx.remote !== false;
+  const remote = appliesRemoteReadPolicy(ctx.remote);
   if (ids.fact !== undefined) {
     return { kind: 'fact', label: `fact #${ids.fact}`, list: { tool: 'recall', arguments: { entity: slug } },
       sql: `SELECT id, ${cols} FROM facts WHERE id = $1 AND source_id = $2 AND (entity_slug = $3 OR source_markdown_slug = $3)

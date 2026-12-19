@@ -444,7 +444,7 @@ const think: Operation = {
       result.warnings.push(`MODEL_OVERRIDE_IGNORED:${thinkModel.ignored}`);
       ctx.emitNotice?.(modelOverrideIgnoredNotice(thinkModel.ignored));
     }
-    if (remote && (Boolean(p.save) || Boolean(p.take))) ctx.emitNotice?.(thinkNotSavedNotice());
+    if (remoteRead && (Boolean(p.save) || Boolean(p.take))) ctx.emitNotice?.(thinkNotSavedNotice());
     const { recordThinkAnswer, feedbackMetaFields } = await import('../feedback/record.ts');
     const feedbackMeta = feedbackMetaFields(await recordThinkAnswer(ctx, 'think', result));
     const evidence = result.taint_refs && [...result.taint_refs, ...(result.room_extra ?? [])];
@@ -459,7 +459,7 @@ const think: Operation = {
       saved_slug: savedSlug || null,
       evidence_inserted: evidenceInserted,
       take_row: takeRow,
-      remote_persisted_blocked: remote && (Boolean(p.save) || Boolean(p.take)),
+      remote_persisted_blocked: remoteRead && (Boolean(p.save) || Boolean(p.take)),
     }, evidence);
   },
   // hidden: 'think' is in CLI_ONLY (src/cli.ts) — the richer runThinkCli

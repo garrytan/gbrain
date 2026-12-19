@@ -10,7 +10,7 @@
  * marks, never drops it.
  */
 import type { OperationContext } from '../ops/contract.ts';
-import { currentCallerAccess } from '../search/private-visibility.ts';
+import { appliesRemoteReadPolicy, currentCallerAccess } from '../search/private-visibility.ts';
 import { exemptGuestWriter } from '../search/output-redaction.ts';
 import { collectPageItems, refKey, type PageRef, type Ref } from '../access/page-items.ts';
 import { loadPageTrust } from '../eligibility/stamp.ts';
@@ -20,7 +20,7 @@ import { readableGuestRefs } from './stamp-readable.ts';
 
 /** An owner caller sees the guest note's writer: the trusted local CLI, or a credential bound to the owner speaking for no one else. */
 export function guestViewerIsOwner(ctx: Pick<OperationContext, 'remote'>): boolean {
-  if (ctx.remote === false) return true;
+  if (!appliesRemoteReadPolicy(ctx.remote)) return true;
   const access = currentCallerAccess();
   return access.owner && !access.audience?.length;
 }

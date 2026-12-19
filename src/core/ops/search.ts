@@ -813,7 +813,7 @@ const search: Operation = {
       if (page && names) {
         if (!paging.cursor) page.meta.match_names = names;
         for (const row of page.rows) {
-          const text = (row.chunk_text ?? '').toLowerCase();
+          const text = `${row.title ?? ''} ${row.chunk_text ?? ''}`.toLowerCase();
           const hit = names.slice(1).find(n => text.includes(n.toLowerCase()));
           if (hit && !text.includes(names[0]!.toLowerCase())) row.matched_alias = hit;
         }

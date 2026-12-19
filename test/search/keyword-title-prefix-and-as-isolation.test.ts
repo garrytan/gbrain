@@ -26,6 +26,7 @@ import { MAX_TITLE_PREFIXES, titlePrefixes } from '../../src/core/search/keyword
 import { entitySavedFacts } from '../../src/core/search/entity-facts.ts';
 import { __resetPrivateVisibilityCacheForTests, appliesRemoteReadPolicy, worldOnlyFacts } from '../../src/core/search/private-visibility.ts';
 import type { SearchOpts } from '../../src/core/types.ts';
+import { guestViewerIsOwner } from '../../src/core/guests/stamp.ts';
 import { sourceScopeOpts } from '../../src/core/ops/context.ts';
 import { openAsPreview } from '../../src/cli/as-preview.ts';
 import { dispatchToolCall, type ToolResult } from '../../src/mcp/dispatch.ts';
@@ -623,12 +624,21 @@ for (const kind of testBackends()) {
       // memory_recall on a named scope under --as non-owner preserves remote read policy
       await engine.executeRaw(`INSERT INTO sources (id, name, archived) VALUES ('team-scope', 'Team Scope', false), ('alice-personal', 'Alice Personal', false) ON CONFLICT (id) DO NOTHING`);
       await importFromContent(engine, 'notes/team-fact-host', serializeMarkdown({}, 'Team scope note.', '', { type: 'note', title: 'Team Scope Note', tags: [] }), { noEmbed: true, forceRechunk: true, sourceId: 'team-scope' });
+      const SENTINEL_TEAM_PRIV = 'SYNTH_TEAM_PRIVATE_FACT_7204';
+      await engine.executeRaw(
+        `INSERT INTO facts (source_id, entity_slug, fact, kind, visibility, source, trust_tier, notability, confidence, valid_from) VALUES ('team-scope', 'notes/team-fact-host', $1, 'fact', 'private', 'remember', 'operator_curated', 'high', 1.0, CURRENT_DATE)`,
+        [`Saffron team secret ${SENTINEL_TEAM_PRIV}`],
+      );
+      const localNamedRecall = await withEnv({ GBRAIN_BACKUP_CHECK: '0' }, () =>
+        dispatchToolCall(engine, 'memory_recall', { query: 'Saffron team secret', source_id: 'team-scope' }, { remote: false, sourceId: 'team-scope' }),
+      );
+      expect(allTextOf(localNamedRecall)).toContain(SENTINEL_TEAM_PRIV);
       const bobNamedRecall = await asBob.run(() =>
         withEnv({ GBRAIN_BACKUP_CHECK: '0' }, () =>
-          dispatchToolCall(engine, 'memory_recall', { query: 'Saffron', source_id: 'team-scope' }, asBob.context({ remote: false, sourceId: 'default', localFederatedSourceIds: ['default', 'team-scope'] }))),
+          dispatchToolCall(engine, 'memory_recall', { query: 'Saffron team secret', source_id: 'team-scope' }, asBob.context({ remote: false, sourceId: 'default', localFederatedSourceIds: ['default', 'team-scope'] }))),
       );
       expect(bobNamedRecall.isError).not.toBe(true);
-      expect(allTextOf(bobNamedRecall)).not.toContain(SENTINEL_REMEMBER);
+      expect(allTextOf(bobNamedRecall)).not.toContain(SENTINEL_TEAM_PRIV);
 
       // Personal source bound to alice-example: verify --as bob-example isolation vs plain-local across guarded ops
       await bindMemberSource(engine, 'alice-example', 'alice-personal');
@@ -835,12 +845,18 @@ for (const kind of testBackends()) {
       );
       expect(bobKnownPartial.isError).toBe(true);
       expect(allTextOf(bobKnownPartial)).toContain('source_bound');
+      const localFindRunbooks = await withEnv({ GBRAIN_BACKUP_CHECK: '0' }, () =>
+        dispatchToolCall(engine, 'find_pages', { pattern: 'runbooks/*' }, { remote: false, sourceId: 'default' }),
+      );
+      expect(allTextOf(localFindRunbooks)).toContain('runbooks/cobalt-relay-private');
       const bobFindViaAls = await asBobScoped.run(() =>
         withEnv({ GBRAIN_BACKUP_CHECK: '0' }, () =>
-          dispatchToolCall(engine, 'find_pages', { pattern: 'notes/*' }, { remote: false, sourceId: 'default' })),
+          dispatchToolCall(engine, 'find_pages', { pattern: 'runbooks/*' }, { remote: false, sourceId: 'default' })),
       );
       expect(bobFindViaAls.isError).not.toBe(true);
-      expect(allTextOf(bobFindViaAls)).not.toContain('notes/private-harbor-secret');
+      expect(allTextOf(bobFindViaAls)).not.toContain('runbooks/cobalt-relay-private');
+      expect(guestViewerIsOwner({ remote: false })).toBe(true);
+      expect(await asBobScoped.run(async () => guestViewerIsOwner({ remote: false }))).toBe(false);
     });
   });
 }
