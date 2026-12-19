@@ -1325,6 +1325,12 @@ setSkillSurfaceProvider(cliSurface);
 
 const SELECTED_CONFIG_BY_ENGINE = new WeakMap<BrainEngine, GBrainConfig>();
 
+function overlayMountConfig(mountConfig: GBrainConfig, callerConfig: GBrainConfig | null): GBrainConfig {
+  if (!callerConfig) return mountConfig;
+  const { database_url: _du, database_path: _dp, remote_mcp: _rm, ...callerSettings } = callerConfig;
+  return { ...callerSettings, ...mountConfig };
+}
+
 /**
  * Adversarial-review fixup (PR #4186): which BrainEngine instances came from
  * connectMountEngine. Keyed on the engine object itself — same engine-keyed
@@ -1441,7 +1447,9 @@ export async function makeContext(engine: BrainEngine, params: Record<string, un
   // back to the file plane keeps the command usable, but swallowing it without
   // a word would turn "the DB plane silently did nothing" back into a mystery —
   // which is the whole shape of #1475. Warn and continue.
-  const fileConfig = (MOUNT_ENGINES.has(engine) ? SELECTED_CONFIG_BY_ENGINE.get(engine) : null) ?? tryLoadConfig() ?? { engine: 'postgres' as const };
+  const callerConfig = tryLoadConfig();
+  const mountConfig = MOUNT_ENGINES.has(engine) ? SELECTED_CONFIG_BY_ENGINE.get(engine) : null;
+  const fileConfig = mountConfig ? overlayMountConfig(mountConfig, callerConfig) : callerConfig ?? { engine: 'postgres' as const };
   let mergedConfig = MERGED_CONFIG_BY_ENGINE.get(engine) ?? fileConfig;
   if (!MERGED_CONFIG_BY_ENGINE.has(engine) && !MOUNT_ENGINES.has(engine)) {
     try {
@@ -2711,7 +2719,7 @@ async function connectMountEngine(brainId: string, opts?: EngineConnectOptions):
   // makeContext's DB-plane fallback (see MOUNT_ENGINES above) never re-merges
   // a mount's config into the caller's context, regardless of what other
   // engine — host or another mount — this process may also be holding.
-  MOUNT_ENGINES.add(handle.engine); SELECTED_CONFIG_BY_ENGINE.set(handle.engine, handle.config);
+  MOUNT_ENGINES.add(handle.engine); SELECTED_CONFIG_BY_ENGINE.set(handle.engine, overlayMountConfig(handle.config, config));
   return handle.engine;
 }
 

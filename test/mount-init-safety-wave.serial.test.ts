@@ -2380,4 +2380,73 @@ describe('Pass 3 leaf guards (pglite-lock, resolve-ipc, resident-owner, skill-re
     });
     expect(existsSync(join(splitHookDot, '.gbrain'))).toBe(false);
   });
+
+  test('mounted queries preserve caller eval.capture=false opt-out under GBRAIN_CONTRIBUTOR_MODE=1 and fail open on malformed host config', async () => {
+    const base = mktmp('gbrain-mount-eval-optout-');
+    const hostHome = join(base, 'host-home');
+    const hostDb = join(base, 'host-db');
+    const teamHome = join(base, 'team-home');
+    const teamDb = join(base, 'team-db');
+    const teamPath = join(base, 'team-repo');
+    mkdirSync(hostHome, { recursive: true });
+    mkdirSync(teamHome, { recursive: true });
+    mkdirSync(teamPath, { recursive: true });
+
+    expect((await runCli(['init', '--pglite', '--no-embedding', '--path', hostDb], { home: hostHome, cwd: base })).exitCode).toBe(0);
+    expect((await runCli(['init', '--pglite', '--no-embedding', '--path', teamDb], { home: teamHome, cwd: teamPath })).exitCode).toBe(0);
+    expect((await runCli(['mounts', 'add', 'team', '--path', teamPath, '--db-path', teamDb], { home: hostHome, cwd: base })).exitCode).toBe(0);
+
+    // Explicit caller opt-out in valid host config.json must survive mounted queries even when GBRAIN_CONTRIBUTOR_MODE=1.
+    const cfgPath = join(hostHome, '.gbrain', 'config.json');
+    const hostCfg = JSON.parse(readFileSync(cfgPath, 'utf-8')) as Record<string, unknown>;
+    writeFileSync(cfgPath, JSON.stringify({ ...hostCfg, eval: { capture: false } }, null, 2), 'utf-8');
+
+    const optedOutSearch = await runCli(['--brain', 'team', 'search', 'mounted-optout-probe', '--json'], {
+      home: hostHome,
+      cwd: base,
+      env: { GBRAIN_CONTRIBUTOR_MODE: '1' },
+    });
+    expect(optedOutSearch.exitCode).toBe(0);
+    const exportedAfterOptOut = await runCli(['--brain', 'team', 'eval', 'export', '--json'], { home: hostHome, cwd: base });
+    expect(exportedAfterOptOut.exitCode).toBe(0);
+    const optOutLines = exportedAfterOptOut.stdout.trim().split('\n').filter(Boolean);
+    expect(optOutLines).toHaveLength(0);
+
+    // Positive control: removing the opt-out allows GBRAIN_CONTRIBUTOR_MODE=1 capture on the mounted brain.
+    writeFileSync(cfgPath, JSON.stringify(hostCfg, null, 2), 'utf-8');
+    const capturedSearch = await runCli(['--brain', 'team', 'search', 'mounted-optin-probe', '--json'], {
+      home: hostHome,
+      cwd: base,
+      env: { GBRAIN_CONTRIBUTOR_MODE: '1' },
+    });
+    expect(capturedSearch.exitCode).toBe(0);
+    const exportedAfterOptIn = await runCli(['--brain', 'team', 'eval', 'export', '--json'], { home: hostHome, cwd: base });
+    expect(exportedAfterOptIn.exitCode).toBe(0);
+    const optInLines = exportedAfterOptIn.stdout.trim().split('\n').filter(Boolean);
+    expect(optInLines.length).toBeGreaterThan(0);
+
+    // Postgres host config with eval.capture=false must never leak host database_url into a PGLite mount while still honoring opt-out.
+    const pgHostSecret = 'SYNTHETIC_HOST_PASS_7711';
+    const pgHostUrl = ['postgresql://u:', pgHostSecret, '@db.example.invalid:5432/host'].join('');
+    writeFileSync(cfgPath, JSON.stringify({ engine: 'postgres', database_url: pgHostUrl, eval: { capture: false } }, null, 2), 'utf-8');
+    const crossEngineOptOut = await runCli(['--brain', 'team', 'search', 'mounted-cross-engine-optout', '--json'], {
+      home: hostHome,
+      cwd: base,
+      env: { GBRAIN_CONTRIBUTOR_MODE: '1' },
+    });
+    expect(crossEngineOptOut.exitCode).toBe(0);
+    expect(crossEngineOptOut.stdout + crossEngineOptOut.stderr).not.toContain(pgHostSecret);
+    const exportedAfterCrossEngine = await runCli(['--brain', 'team', 'eval', 'export', '--json'], { home: hostHome, cwd: base });
+    expect(exportedAfterCrossEngine.exitCode).toBe(0);
+    const crossEngineLines = exportedAfterCrossEngine.stdout.trim().split('\n').filter(Boolean);
+    expect(crossEngineLines).toHaveLength(optInLines.length);
+
+    // Malformed host config.json still fails open on mounted commands (mount datastore identity wins).
+    writeFileSync(cfgPath, '{ broken-json', 'utf-8');
+    const malformedHostSearch = await runCli(['--brain', 'team', 'search', 'mounted-malformed-host-probe', '--json'], {
+      home: hostHome,
+      cwd: base,
+    });
+    expect(malformedHostSearch.exitCode).toBe(0);
+  }, 60_000);
 });
