@@ -109,6 +109,12 @@ export function dedupResults(
     regions?: ReadonlyMap<number, number>;
     /** XMEMORY-283180 opt-in: collapse cross-page repeated-template echoes guarded by claimsDivergeWithVeto. */
     collapseTemplateEchoes?: boolean;
+    /**
+     * The rows the caller shows from the result (offset + limit). Layer 3 never
+     * leaves fewer candidates than this: past the rows shown, a type-capped row
+     * makes room for no other type and its drop only shortens the page.
+     */
+    window?: number;
   },
 ): SearchResult[] {
   const threshold = opts?.cosineThreshold ?? COSINE_DEDUP_THRESHOLD;
@@ -133,8 +139,8 @@ export function dedupResults(
     deduped = collapseRepeatedTemplateEchoes(deduped);
   }
 
-  // Layer 3: Type diversity (no page type exceeds 60%)
-  deduped = enforceTypeDiversity(deduped, maxRatio);
+  // Layer 3: Type diversity (no page type exceeds 60%, never below the caller's window)
+  deduped = enforceTypeDiversity(deduped, maxRatio, opts?.window);
 
   // Layer 4: Cap chunks per page (per region of a segmented page, MAX_PER_SEGMENTED_PAGE per page)
   deduped = capPerPage(deduped, maxPerPage, regionKey);
@@ -228,8 +234,15 @@ function dedupByTextSimilarity(results: SearchResult[], threshold: number): Sear
 
 /**
  * Layer 3: No page type exceeds maxRatio of total results.
+ *
+ * Every row of the other types is already kept, so a dropped row can only let
+ * a lower-scored row of another type into the rows the caller shows. With
+ * `window` (those rows), at most `results.length - window` rows are dropped,
+ * the lowest-scored over-cap rows first: the cap still mixes types inside the
+ * window, and a pool that fits in it keeps every match (11 matching pages, 10
+ * of one type, used to come back as 8 at limit 20, the other 3 on no page).
  */
-function enforceTypeDiversity(results: SearchResult[], maxRatio: number): SearchResult[] {
+function enforceTypeDiversity(results: SearchResult[], maxRatio: number, window?: number): SearchResult[] {
   // A diversity cap cannot improve a homogeneous candidate set. Applying
   // the ratio anyway only drops relevant results (for 3 notes, the default
   // 60% cap returns 2) without adding another type in their place.
@@ -238,16 +251,22 @@ function enforceTypeDiversity(results: SearchResult[], maxRatio: number): Search
   const maxPerType = Math.max(1, Math.ceil(results.length * maxRatio));
   const typeCounts = new Map<string, number>();
   const kept: SearchResult[] = [];
+  const overCap: SearchResult[] = [];
 
   for (const r of results) {
     const count = typeCounts.get(r.type) || 0;
     if (count < maxPerType) {
       kept.push(r);
       typeCounts.set(r.type, count + 1);
+    } else {
+      overCap.push(r);
     }
   }
 
-  return kept;
+  const droppable = window === undefined ? overCap.length : Math.max(0, results.length - Math.max(0, window));
+  if (droppable >= overCap.length) return kept;
+  const dropped = new Set(overCap.slice(overCap.length - droppable));
+  return results.filter(r => !dropped.has(r));
 }
 
 /**

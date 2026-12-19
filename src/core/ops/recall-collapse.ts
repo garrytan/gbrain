@@ -806,11 +806,11 @@ export async function recallKeylessKeywordRows(
   };
   const primary = await runKeyword(lexicalQuery, kwOpts);
   if (primary.timedOut) return [];
-  let rows = filterExcludedRows(dedupResults(primary.rows), operators ?? { hasExclusions: false, excludeTerms: [], excludePhrases: [] } as unknown as ParsedQueryOperators);
+  let rows = filterExcludedRows(dedupResults(primary.rows, { window: limit }), operators ?? { hasExclusions: false, excludeTerms: [], excludePhrases: [] } as unknown as ParsedQueryOperators);
   if (rows.length === 0 && operators?.hasExclusions && operators.compiledOrFallbackQuery) {
     const fallback = await runKeyword(operators.compiledOrFallbackQuery, { ...kwOpts, orFallback: false });
     if (fallback.timedOut) return [];
-    rows = filterExcludedRows(dedupResults(fallback.rows), operators).map(r => ({ ...r, keyword_relaxed: true as const }));
+    rows = filterExcludedRows(dedupResults(fallback.rows, { window: limit }), operators).map(r => ({ ...r, keyword_relaxed: true as const }));
   }
   if (rows.length > limit) rows = rows.slice(0, limit);
   if (rows.length > 1 && hasCrossSourceDuplicateSlug(rows)) {

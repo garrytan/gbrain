@@ -1187,7 +1187,7 @@ async function runHybridSearch(engine: BrainEngine, query: string, opts: HybridS
   // aliasing in the postFusionOpts resolver near line ~256.
 
   // Dedup
-  const deduped = await timer.stage('post_fusion', async () => collapsePool(req, capSessionPool(req, dedupResults(fused, { ...dedupOpts, regions: await segmentRegions(req.engine, fused), collapseTemplateEchoes: resolvedMode.supersession_promote }))));
+  const deduped = await timer.stage('post_fusion', async () => collapsePool(req, capSessionPool(req, dedupResults(fused, { ...dedupOpts, regions: await segmentRegions(req.engine, fused), collapseTemplateEchoes: resolvedMode.supersession_promote, window: req.offset + req.limit }))));
   opts?.explainTarget?.observe('deduped', deduped);
 
   // Auto-escalate: if detail=low returned 0, retry with high. The inner

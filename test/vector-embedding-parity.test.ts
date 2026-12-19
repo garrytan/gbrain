@@ -199,7 +199,13 @@ const HYBRID_PLAIN = [
   'r-target 0.8477 collapsed=[{"slug":"r-stub","source_id":"default","reason":"redirect"}] status="verified"',
   's-new 0.8654',
   'zorbit 0.8393',
+  'f-srcb 0.5826',
+  'i-private 0.5748',
   'e-person 0.5536',
+  'b-tie1 0.5401',
+  'c-tie2 0.5329',
+  's-old 0.4282 superseded_by="s-new"',
+  'k-opposite 0.2385',
 ];
 /**
  * A query that names the zorbit entity, run under hybrid's default scope (excludePrivate resolves to true): the entity
@@ -217,7 +223,13 @@ const HYBRID_NAMED = [
   'r-target 0.4649 collapsed=[{"slug":"r-stub","source_id":"default","reason":"redirect"}] status="verified"',
   's-new 0.4715',
   'z-gen 0.2471 provenance="generated" generated_demotion=0.5',
+  's-old 0.2422 superseded_by="s-new" backlink_count=1',
+  'f-srcb 0.2104',
+  'i-private 0.2076',
   'e-person 0.1913',
+  'b-tie1 0.1825',
+  'c-tie2 0.1800',
+  'k-opposite -0.1100',
 ];
 /**
  * The same query as HYBRID_NAMED_PRIVATE with salience, recency and graph signals on: the effective-date, salience, backlink,
@@ -234,10 +246,16 @@ const HYBRID_NAMED_PRIVATE_ALL_STAGES = [
   't-flagged 0.6229 recency_boost=1.3 content_flag={"reason":"spam","detail":"x"}',
   'r-target 0.6044 collapsed=[{"slug":"r-stub","source_id":"default","reason":"redirect"}] recency_boost=1.3 status="verified"',
   's-new 0.6130 recency_boost=1.3',
+  'z-gen 0.3212 provenance="generated" generated_demotion=0.5 recency_boost=1.3',
+  's-old 0.3149 superseded_by="s-new" backlink_count=1 recency_boost=1.3',
+  'f-srcb 0.2735 recency_boost=1.3',
   'e-person 0.2521 recency_boost=1.3',
+  'b-tie1 0.2407 recency_boost=1.3',
+  'c-tie2 0.2373 recency_boost=1.3',
+  'k-opposite -0.1397 recency_boost=1.3',
 ];
 
-/** The same query with excludePrivate: true: PGLite hides the generated page and the rest of the order holds (11 rows). */
+/** The same query with excludePrivate: true: the private page drops out and the rest of the order holds (17 rows). */
 const HYBRID_NAMED_PRIVATE = [
   'zorbit 1.3600 backlink_count=1',
   'a-exact 0.5471',
@@ -249,7 +267,13 @@ const HYBRID_NAMED_PRIVATE = [
   't-flagged 0.4792 content_flag={\"reason\":\"spam\",\"detail\":\"x\"}',
   'r-target 0.4649 collapsed=[{\"slug\":\"r-stub\",\"source_id\":\"default\",\"reason\":\"redirect\"}] status=\"verified\"',
   's-new 0.4715',
+  'z-gen 0.2471 provenance="generated" generated_demotion=0.5',
+  's-old 0.2422 superseded_by="s-new" backlink_count=1',
+  'f-srcb 0.2104',
   'e-person 0.1939',
+  'b-tie1 0.1851',
+  'c-tie2 0.1825',
+  'k-opposite -0.1075',
 ];
 const STAGES_WITHOUT_DATED = [
   'a-exact 1.3000 recency_boost=1.3',
@@ -642,10 +666,10 @@ for (const kind of arms) {
       };
       __setEmbedTransportForTests(null);
       resetGateway();
-      // With no keyword hit the fused order is the vector order (the pipeline drops the tied twin and the opposite vector).
-      expect(cases.vectorOnly).toEqual({ ok: ['a-exact', 'd-multi', 'n-timeline', 'f-srcb', 'i-private', 'e-person', 'b-tie1'] });
-      expect(cases.withKeyword).toEqual({ ok: ['e-person', 'a-exact', 'd-multi', 'n-timeline', 'f-srcb', 'i-private', 'b-tie1'] });
-      expect(cases.bothArms).toEqual({ ok: ['a-exact', 'd-multi', 'n-timeline', 'f-srcb', 'i-private', 'b-tie1', 'e-person', 'c-tie2', 'd-multi', 'n-timeline'] });
+      // With no keyword hit the fused order is the vector order; all nine pages fit in the limit of 10, so the type cap drops none.
+      expect(cases.vectorOnly).toEqual({ ok: ['a-exact', 'd-multi', 'n-timeline', 'f-srcb', 'i-private', 'e-person', 'b-tie1', 'c-tie2', 'k-opposite'] });
+      expect(cases.withKeyword).toEqual({ ok: ['e-person', 'a-exact', 'd-multi', 'n-timeline', 'f-srcb', 'i-private', 'b-tie1', 'c-tie2', 'k-opposite'] });
+      expect(cases.bothArms).toEqual({ ok: ['a-exact', 'd-multi', 'n-timeline', 'f-srcb', 'i-private', 'b-tie1', 'e-person', 'c-tie2', 'd-multi', 'k-opposite'] });
       expect(cases.limit3).toEqual({ ok: ['a-exact', 'd-multi', 'n-timeline'] });
       record(kind, 'hybrid', cases);
     }, 60_000);
