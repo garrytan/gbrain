@@ -1,0 +1,4 @@
+**The entity card, `context_pack` and `entity { names }` open the live page a retired page (`superseded_by`, `merged_into`) hands over to, as `remember` and `recall` already do.**
+
+### Fixed
+- Since #6898 `remember` and `recall` resolve a retired page's name to the live page it names, but the card's precision arms (alias, exact slug, exact title, slug suffix) kept the retired page itself: for `people/alice-old` merged into `people/alice-example`, `entity { name: "Alice Old" }` showed the old page with no facts and no pointer to the live one, and `context_pack` missed the fact `recall` returns. The card now follows the winning hit's retirement with `followRetirement`, builds the card for the live page and lists the retired page in `suggestions`; a redirect that cannot be followed (no target, a missing, unreadable or quarantined page, a cycle) keeps the retired page, as before.

@@ -10,7 +10,9 @@
  * same-name candidate. These tests replay that trace: the resolver must reach
  * the canonical page through the alias, never pick a retired page from a
  * guessing arm, follow `superseded_by` on an exact hit (bounded, cycle-safe,
- * visible targets only) and refuse when the redirect cannot be followed.
+ * visible targets only) and refuse when the redirect cannot be followed. The
+ * entity card (and context_pack, which builds the same card) opens the page a
+ * retired hit hands over to, and keeps the retired page when it cannot.
  *
  * Real PGLite; the Postgres twin is
  * test/e2e/entity-resolve-retired-alias-6898-postgres.test.ts. Placeholder
@@ -22,6 +24,7 @@ import { seedRetiredAliasBrain, retiredAliasCases } from './helpers/retired-alia
 import { runFactsBackstop } from '../src/core/facts/backstop.ts';
 import { __setChatTransportForTests, resetGateway, type ChatResult } from '../src/core/ai/gateway.ts';
 import { __resetFactsQueueForTests } from '../src/core/facts/queue.ts';
+import { buildEntityCard } from '../src/core/verbs/entity-card.ts';
 
 let engine: PGLiteEngine;
 
@@ -43,6 +46,22 @@ afterEach(() => {
 });
 
 retiredAliasCases(() => engine);
+
+describe('#6898 the entity card opens the page a retired hit hands over to', () => {
+  const card = async (name: string, remote = false) => (await buildEntityCard(engine, 'default', name, { remote })).card?.entity.slug ?? null;
+  test('a retired page named by slug or title opens its live page, through a chain too', async () => {
+    expect(await card('root/people/alice-example')).toBe('people/aliceexample');
+    expect(await card('concepts/chain-one-example')).toBe('concepts/chain-three-example');
+    expect(await card('Chain Two Example')).toBe('concepts/chain-three-example');
+    const res = await buildEntityCard(engine, 'default', 'root/people/alice-example', { remote: false });
+    expect(res.suggestions?.map(s => s.slug)).toEqual(['root/people/alice-example']);
+  });
+  test('a redirect that cannot be followed keeps the retired page; a remote caller never reaches a private target', async () => {
+    for (const slug of ['concepts/old-widget-example', 'concepts/gone-widget-example', 'concepts/loop-a-example']) expect(await card(slug)).toBe(slug);
+    expect(await card('concepts/public-alias-example')).toBe('concepts/private-target-example');
+    expect(await card('concepts/public-alias-example', true)).toBe('concepts/public-alias-example');
+  });
+});
 
 describe('#6898 facts backstop lands extracted facts on the canonical page', () => {
   test('entity_slug people/alice-example and Alice Example both attribute to the canonical page', async () => {
