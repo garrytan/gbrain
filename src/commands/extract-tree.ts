@@ -7,7 +7,7 @@ import { readFileSync, readdirSync, lstatSync } from 'fs';
 import { join, relative } from 'path';
 import { parseMarkdown } from '../core/markdown.ts';
 import type { LinkExtractionPack } from '../core/link-extraction.ts';
-import { pathToSlug, pruneDir, isSyncable, DEFAULT_METAFILE_PAGES_MODE, type MetafilePagesMode } from '../core/sync.ts';
+import { pathToSlug, pruneDir, isSyncable, isMarkdownFilePath, DEFAULT_METAFILE_PAGES_MODE, type MetafilePagesMode } from '../core/sync.ts';
 import { diskMetafileHeads, metafilePagePredicate } from '../core/sync-metafile-pages.ts';
 
 /** The walk behind `walkMarkdownFiles`, in its order; yields after each directory it finishes. */
@@ -24,7 +24,7 @@ export function* markdownWalk(dir: string, d: string, emit: (file: { path: strin
         // submodule pointers (`.git` as a file inside the candidate).
         if (!pruneDir(entry, d)) continue;
         yield* markdownWalk(dir, full, emit, metafilePages, metafilePage);
-      } else if (entry.endsWith('.md') && !entry.startsWith('_')) {
+      } else if (isMarkdownFilePath(entry) && !entry.startsWith('_')) {
         const rel = relative(dir, full);
         if (!isSyncable(rel, { strategy: 'markdown', metafilePage })) continue;
         emit({ path: full, relPath: rel });
