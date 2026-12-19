@@ -57,7 +57,7 @@ export function censusWindow(source: Pick<GitGapCensus, 'complete' | 'pages' | '
   if (source.pages >= source.live_pages - hidden) {
     return hidden > 0 ? `${source.live_pages} live page(s) (${source.pages} compared, ${hidden} waiting for re-derivation)` : `${source.live_pages} live page(s)`;
   }
-  return `checked the ${source.pages} most recently changed of ${source.live_pages} live page(s), back to ${source.newest_since}${hiddenNote}`;
+  return `checked the ${source.pages} most recently changed of ${source.live_pages - hidden}${hidden > 0 ? ' eligible' : ''} live page(s), back to ${source.newest_since}${hiddenNote}`;
 }
 
 const nonzero = (record: Record<string, number>) => Object.entries(record).filter(([, n]) => n > 0).map(([k, n]) => `${n} ${k}`).join(', ') || 'no pages';
