@@ -22,6 +22,8 @@ import type { BrainEngine } from '../engine.ts';
 import { factWithdrawalSubjectSql, memberFactAdmitSql, onOwnedMemoryPageSql, withdrawalCoversFactSql } from '../access/member-facts.ts';
 import type { ReadEligibility } from '../eligibility/policy.ts';
 import { projectionEligibleSql } from '../eligibility/sql.ts';
+import { withEngineScope } from '../engine-scope.ts';
+import { recordSchemaVersionIfKnown, schemaVersionSeen } from '../migrate-pending.ts';
 import { normalizeSlugPrefix, slugUnderBoundPrefixes } from '../ops/context.ts';
 import { boundedReads } from '../persistence/bounded-reads.ts';
 import type { ClaimPhaseClock } from '../persistence/claim-phase.ts';
@@ -172,6 +174,8 @@ export async function findCrossEntityDuplicates(
     const excludePrivate = !opts.remote ? false : engine === sourceEngine
       ? await privacy()
       : await withReadDeadline(clock?.deadlineAt, privacy, clock?.signal);
+    if (schemaVersionSeen(sourceEngine) === undefined) await recordSchemaVersionIfKnown(sourceEngine);
+    return await withEngineScope(sourceEngine, async () => {
     const memberPageSlug = opts.memberPageSlug ?? null;
     const visExact = buildVisibilityClause({
       remote: opts.remote,
@@ -332,6 +336,7 @@ export async function findCrossEntityDuplicates(
     } catch { // capability-refusal-ok: degrade to exact matches on any engine
       return matches;
     }
+    });
   // silent-read-ok: advisory cross-entity duplicate notice is non-blocking; a lookup failure must never fail an already-committed remember
   } catch { // capability-refusal-ok: advisory notice degrades cleanly to omitted notice on any engine
     return [];

@@ -194,9 +194,10 @@ fn admitted(store: &Store, op: &str, args: &PoolArgs) -> Result<Vec<FactRecord>>
     let pool = Pool::new(op, args, store.env.now_micros())?;
     let mut out = Vec::new();
     let mut owner_only = OwnerOnlyCache::default();
+    let mut withdrawals = crate::trust::withdrawals::LedgerCache::default();
     for source in &pool.sources {
         for row in source_rows(&*read, source)? {
-            if pool.admits(&*read, &row, &mut owner_only)? {
+            if pool.admits(&*read, &row, &mut owner_only, &mut withdrawals)? {
                 out.push(row);
             }
         }
@@ -410,9 +411,10 @@ impl Store {
         let pool = Pool::new(OP, &args.pool, self.env.now_micros())?;
         let mut out = Vec::new();
         let mut owner_only = OwnerOnlyCache::default();
+        let mut withdrawals = crate::trust::withdrawals::LedgerCache::default();
         for id in ids {
             if let Some(row) = read_fact(&*read, id)?
-                && pool.admits(&*read, &row, &mut owner_only)?
+                && pool.admits(&*read, &row, &mut owner_only, &mut withdrawals)?
             {
                 out.push(row.to_json(None, false));
             }
@@ -495,6 +497,7 @@ impl Store {
             private_fact_sources: Vec::new(),
         };
         let read = self.read()?;
+        let mut withdrawals = crate::trust::withdrawals::LedgerCache::default();
         let mut out = Vec::new();
         for id in wanted {
             let Some(fact) = super::read_fact(&*read, id)? else {
@@ -503,6 +506,10 @@ impl Store {
             if fact.source_id == a.source_id
                 && fact.visibility == "private"
                 && widening.member_admits(&*read, &fact)?
+                && !super::hidden_by_deleted_page(&*read, &fact)?
+                && !super::hidden_by_quarantine(&*read, &fact)?
+                && !super::hidden_by_rederive(&*read, &fact)?
+                && !super::hidden_by_withdrawal(&*read, &fact, &mut withdrawals)?
             {
                 out.push(json!({ "id": fact.id }));
             }

@@ -61,7 +61,13 @@ import type { Page } from '../types.ts';
 import type { GBrainConfig } from '../config.ts';
 import type { PreparedMutation } from '../persistence/coordinator.ts';
 import { isTerminal, type WriteRequest } from '../persistence/model.ts';
+import { factOriginAllowedOnSlugSql, factOriginAllowedOnTargetSql } from '../access/member-facts.ts';
+import { projectionEligibleSql } from '../eligibility/sql.ts';
+import { withEngineScope } from '../engine-scope.ts';
+import { recordSchemaVersionIfKnown, schemaVersionSeen } from '../migrate-pending.ts';
+import { withoutCallerAccess } from '../search/private-visibility.ts';
 import { maintenanceTransaction } from '../persistence/attribution.ts';
+import { managedPersistenceEnabled } from '../persistence/ownership.ts';
 import { withWriteTrust } from '../persistence/context.ts';
 import { deriveTrust, recordTaintEdges } from '../trust/taint.ts';
 import { REDERIVE_READABLE_SQL } from '../eligibility/sql.ts';
@@ -407,7 +413,8 @@ async function listExistingFactsForPage(
   slug: string,
   sourceId: string,
 ): Promise<ExistingPageFact[]> {
-  return engine.executeRaw<ExistingPageFact>(
+  if (schemaVersionSeen(engine) === undefined) await recordSchemaVersionIfKnown(engine);
+  return withoutCallerAccess(() => withEngineScope(engine, () => engine.executeRaw<ExistingPageFact>(
     `SELECT id, fact, source, row_num, superseded_by, expired_at, kind, visibility, notability, context,
             valid_from, valid_until, confidence, claim_metric, claim_value, claim_unit, claim_period,
             embedding IS NOT NULL AS has_embedding,
@@ -417,9 +424,10 @@ async function listExistingFactsForPage(
         AND source_markdown_slug = $2
         AND COALESCE(source, '') NOT LIKE 'cli:%'
         AND NOT (row_num IS NULL AND expired_at IS NOT NULL)
+        AND NOT (row_num IS NULL AND NOT (${projectionEligibleSql('facts', 'facts', undefined)} AND CASE WHEN EXISTS (SELECT 1 FROM pages target_p WHERE target_p.source_id = facts.source_id AND target_p.slug = facts.source_markdown_slug) THEN EXISTS (SELECT 1 FROM pages target_p WHERE target_p.source_id = facts.source_id AND target_p.slug = facts.source_markdown_slug AND target_p.deleted_at IS NULL AND ${factOriginAllowedOnTargetSql('facts', 'target_p')}) ELSE ${factOriginAllowedOnSlugSql('facts', 'facts.source_markdown_slug')} END))
       ORDER BY row_num ASC, id ASC`,
     [sourceId, slug],
-  );
+  )));
 }
 
 /**
@@ -1012,20 +1020,22 @@ export interface ExtractFactsResult {
  * never gate.
  */
 async function pendingLegacyRows(engine: BrainEngine, sourceId: string): Promise<Map<string, number>> {
-  const legacy = await engine.executeRaw<{ entity_slug: string; n: string }>(
+  if (schemaVersionSeen(engine) === undefined) await recordSchemaVersionIfKnown(engine);
+  const managed = await managedPersistenceEnabled(engine);
+  const legacy = await withoutCallerAccess(() => withEngineScope(engine, () => engine.executeRaw<{ entity_slug: string; n: string }>(
     `SELECT f.entity_slug, COUNT(*) AS n
        FROM facts f
+       JOIN pages p
+         ON p.source_id = f.source_id
+        AND p.slug = f.entity_slug
+        AND p.deleted_at IS NULL
       WHERE f.source_id = $1
         AND f.row_num IS NULL
         AND f.dimension IS NULL
         AND f.entity_slug IS NOT NULL
         AND f.expired_at IS NULL
-        AND EXISTS (
-          SELECT 1 FROM pages p
-           WHERE p.source_id = f.source_id
-             AND p.slug = f.entity_slug
-             AND p.deleted_at IS NULL
-        )
+        AND ${projectionEligibleSql('facts', 'f', undefined, managed ? { includeWithdrawn: true } : undefined)}
+        AND ${factOriginAllowedOnTargetSql('f', 'p')}
         AND EXISTS (
           SELECT 1 FROM sources s
            WHERE s.id = f.source_id
@@ -1033,7 +1043,7 @@ async function pendingLegacyRows(engine: BrainEngine, sourceId: string): Promise
         )
       GROUP BY f.entity_slug`,
     [sourceId],
-  );
+  )));
   return new Map(legacy.map(row => [row.entity_slug, parseInt(row.n ?? '0', 10)]));
 }
 

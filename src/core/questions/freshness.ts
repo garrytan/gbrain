@@ -10,7 +10,7 @@ import type { BrainEngine } from '../engine.ts';
 import type { AnswerSentence, PinRow } from './store.ts';
 import { quarantinedProvenanceFilterFragment } from '../quarantine.ts';
 import { privateFactFilterForReader, privatePagesFilterForCaller, privateTimelineEventFilterForCaller } from '../search/private-visibility.ts';
-import { projectionEligibleSql } from '../eligibility/sql.ts';
+import { deletedPageProjectionHiddenSql, projectionEligibleSql, rederiveHiddenSql, withdrawnFactHiddenSql } from '../eligibility/sql.ts';
 import { pageParagraphs } from '../paragraphs.ts';
 import { claimKeySql, findContradictions, type CitedItem, type ConflictCitation } from './contradictions.ts';
 
@@ -79,6 +79,8 @@ interface EvidenceJoinRow {
   f_superseded: string | number | null;
   f_hash: string | null;
   f_source_quarantined: boolean | null;
+  f_withdrawn?: boolean | null;
+  f_origin_suppressed?: boolean | null;
   t_id: number | null;
   t_hash: string | null;
   k_id: string | number | null;
@@ -141,11 +143,12 @@ export function evidenceReasons(r: EvidenceJoinRow): StaleReason[] {
     }
     case 'fact': {
       if (r.f_id === null) return ['fact_missing'];
-      if (r.f_expired !== null && r.f_expired !== undefined) return ['fact_withdrawn'];
+      if ((r.f_expired !== null && r.f_expired !== undefined) || r.f_withdrawn) return ['fact_withdrawn'];
       if (r.f_superseded !== null && r.f_superseded !== undefined) return ['fact_superseded'];
       if (r.f_valid_until_passed) return ['fact_expired'];
       if (r.f_hash !== r.content_hash) return ['fact_changed'];
       if (r.f_source_quarantined) return ['fact_source_quarantined'];
+      if (r.f_origin_suppressed) return ['page_deleted'];
       return [];
     }
     case 'timeline': {
@@ -223,6 +226,8 @@ export async function evaluateAnswer(
        f.id AS f_id, f.expired_at AS f_expired, (f.valid_until IS NOT NULL AND f.valid_until <= now()) AS f_valid_until_passed,
        f.superseded_by AS f_superseded, ${FACT_HASH_SQL('f')} AS f_hash,
        (f.id IS NOT NULL AND NOT ${quarantinedProvenanceFilterFragment('f')}) AS f_source_quarantined,
+       (f.id IS NOT NULL AND NOT ${withdrawnFactHiddenSql('f')}) AS f_withdrawn,
+       (f.id IS NOT NULL AND NOT (${deletedPageProjectionHiddenSql('facts', 'f')} AND ${rederiveHiddenSql('facts', 'f')})) AS f_origin_suppressed,
        t.id AS t_id, ${TIMELINE_HASH_SQL('t')} AS t_hash,
        k.id AS k_id, k.active AS k_active, k.superseded_by AS k_superseded, ${TAKE_HASH_SQL('k')} AS k_hash,
        f.fact AS f_text, f.entity_slug AS f_entity, f.dimension AS f_dimension, f.value AS f_value, ${claimKeySql('f')} AS f_claim_key, f.claim_value AS f_claim_value,

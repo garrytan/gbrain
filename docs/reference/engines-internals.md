@@ -208,6 +208,28 @@ CREATE POLICY needs_rederive_scope_filter ON needs_rederive
   USING (current_setting('app.scopes', true) = '*'
          OR source_id IS NULL
          OR source_id = ANY(string_to_array(current_setting('app.scopes', true), ',')));
+-- Fact reads check fact_withdrawals, derivation_inputs, slug_aliases, and
+-- slug_rename_history to keep withdrawn facts and facts sourced from
+-- restricted or suppressed pages hidden.
+CREATE POLICY fact_withdrawals_scope_filter ON fact_withdrawals
+  USING (current_setting('app.scopes', true) = '*'
+         OR source_id = ANY(string_to_array(current_setting('app.scopes', true), ',')));
+CREATE POLICY derivation_inputs_scope_filter ON derivation_inputs
+  USING (current_setting('app.scopes', true) = '*'
+         OR source_id IS NULL
+         OR source_id = ANY(string_to_array(current_setting('app.scopes', true), ',')));
+CREATE POLICY slug_aliases_scope_filter ON slug_aliases
+  USING (current_setting('app.scopes', true) = '*'
+         OR source_id = ANY(string_to_array(current_setting('app.scopes', true), ',')));
+CREATE POLICY slug_rename_history_scope_filter ON slug_rename_history
+  USING (current_setting('app.scopes', true) = '*'
+         OR source_id = ANY(string_to_array(current_setting('app.scopes', true), ',')));
+-- Fact reads also evaluate folder/lineage access rules and pending coverage;
+-- keep USING (true) so a scoped role never hides rules and reveals covered pages.
+CREATE POLICY access_policy_state_scope_filter ON access_policy_state FOR SELECT USING (true);
+CREATE POLICY access_policy_state_stamp_lock_scope ON access_policy_state FOR UPDATE USING (true) WITH CHECK (false);
+CREATE POLICY access_rules_scope_filter ON access_rules FOR SELECT USING (true);
+CREATE POLICY access_pending_coverage_scope_filter ON access_pending_coverage FOR SELECT USING (true);
 -- No source_id of their own: visible exactly when their staging or page is
 -- (the pages policy filters the subquery). content_chunks holds every page's
 -- chunk text, segmented or not.
@@ -241,7 +263,9 @@ CREATE POLICY page_segment_derivation_purge_pages_scope_filter ON page_segment_d
 -- A read role that searches and reads pages. The other tables it reads
 -- (config, timeline_entries, facts, ...) need policies of their own.
 GRANT SELECT ON pages, content_chunks, chunk_fts, page_body_manifest, page_segment_texts,
-  page_view_digests, sources, needs_rederive TO <reader-role>;
+  page_view_digests, sources, needs_rederive, fact_withdrawals, derivation_inputs,
+  slug_aliases, slug_rename_history, access_policy_state, access_rules,
+  access_pending_coverage TO <reader-role>;
 
 -- If the runtime role OWNS these tables, as for pages:
 ALTER TABLE page_segment_texts FORCE ROW LEVEL SECURITY;
@@ -257,6 +281,10 @@ ALTER TABLE page_segment_derivation_purge_pages FORCE ROW LEVEL SECURITY;
 ALTER TABLE content_chunks FORCE ROW LEVEL SECURITY;
 ALTER TABLE chunk_fts FORCE ROW LEVEL SECURITY;
 ALTER TABLE needs_rederive FORCE ROW LEVEL SECURITY;
+ALTER TABLE fact_withdrawals FORCE ROW LEVEL SECURITY;
+ALTER TABLE derivation_inputs FORCE ROW LEVEL SECURITY;
+ALTER TABLE slug_aliases FORCE ROW LEVEL SECURITY;
+ALTER TABLE slug_rename_history FORCE ROW LEVEL SECURITY;
 ```
 <!-- gbrain:segmented-rls-recipe:end -->
 
@@ -341,7 +369,7 @@ reads it closed, never open and never an error: every row with a recorded deriva
 every synthesized concept or question, every row in an owner-only source and every page or
 fact whose source row the login cannot read counts as owner-only for it. So the scoped writer above, whose `pages` and `sources` policies read
 `app.scopes`, sees every derived row as owner-only. A login that cannot read `derivation_inputs`
-in full (the reader role above has no grant on it) sees every row as owner-only, also after the
+in full (the reader role above has only a source-scoped `derivation_inputs_scope_filter` policy, not a full `USING (true)` policy) sees every row as owner-only, also after the
 last owner-only source is removed.
 
 **Who must act.** Nobody has to: such a login reads closed, so owner-only data stays hidden
@@ -547,7 +575,7 @@ under a pending prefix, so nothing is shown. The owner (without `FORCE ROW LEVEL
 bypasses RLS are not affected, and `gbrain access` rule commands refuse such a role with `permission_denied`. A scoped
 role that writes or serves pages needs these policies; they let it read the rules and lock a source's policy row while
 stamping, but not change either. Row-level security does not cover TRUNCATE or triggers, so the recipe also revokes
-those. A policy that filters these rows hides rules from the role and so reveals the pages under them: keep `USING (true)`. The folder-rule lineage test also reads `slug_rename_history` (every slug a renamed page has had), which renames write; a role that cannot read it reads every page as covered, so a scoped role needs a `USING (true)` policy there like the other tables it writes. The recipe for the three access tables:
+those. A policy that filters these rows hides rules from the role and so reveals the pages under them: keep `USING (true)`. The folder-rule lineage test also reads `slug_rename_history` (every slug a renamed page has had), which renames write; a role that cannot read it reads every page as covered, so a scoped reader needs at least the source-scoped `SELECT` policy from `Segmented page tables` above and a scoped writer needs a `USING (true)` policy there like the other tables it writes. The recipe for the three access tables:
 
 <!-- gbrain:access-rls-recipe:begin (applied verbatim by test/access-folder-scoped-role.test.ts) -->
 ```sql

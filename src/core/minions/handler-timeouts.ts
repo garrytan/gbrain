@@ -46,6 +46,7 @@
  */
 
 const THIRTY_MIN_MS = 30 * 60 * 1000;
+const THIRTY_FIVE_MIN_MS = 35 * 60 * 1000;
 const SIXTY_MIN_MS = 60 * 60 * 1000;
 const TEN_MIN_MS = 10 * 60 * 1000;
 
@@ -56,15 +57,22 @@ const TEN_MIN_MS = 10 * 60 * 1000;
 export const HANDLER_DEFAULT_TIMEOUT_MS: Readonly<Record<string, number>> = {
   subagent: THIRTY_MIN_MS,
   subagent_aggregator: THIRTY_MIN_MS,
+  embed: SIXTY_MIN_MS,
+  'embed-catch-up': SIXTY_MIN_MS,
   'embed-backfill': THIRTY_MIN_MS,
+  enrich: THIRTY_MIN_MS,
+  'extract-conversation-facts': THIRTY_MIN_MS,
+  'extract-takes-from-pages': THIRTY_MIN_MS,
   'connector-sync': THIRTY_MIN_MS,
   'autopilot-cycle': THIRTY_MIN_MS,
   // #2194 fix #3: brain-wide maintenance (embed-all/orphans/purge/…) can run
   // longer than a single source cycle; give it the same 30-min budget.
   'autopilot-global-maintenance': THIRTY_MIN_MS,
-  // #5761: a brain-wide `extract --stale` pass (the remediation plan submits it
-  // without --timeout-ms) walks every stale page; same 30-min budget.
-  extract: THIRTY_MIN_MS,
+  // #5761 / #12521: a brain-wide `extract --stale` pass (the remediation plan submits it
+  // without --timeout-ms) runs against STALE_TIME_BUDGET_MS (30 min); add the same
+  // 5-min headroom used by continuation jobs so the internal budget fires and chains
+  // a continuation before the worker timeout aborts job.signal.
+  extract: THIRTY_FIVE_MIN_MS,
   // v0.42.x (#2390) — Life Chronicle: one page = one LLM extraction call + a
   // few writes. Generous 10-min budget (vs the tight null-default) covers a
   // slow gateway without the 30-min loop budget.
@@ -74,6 +82,8 @@ export const HANDLER_DEFAULT_TIMEOUT_MS: Readonly<Record<string, number>> = {
   // null-default and got dead-lettered mid-generation on slow chat providers
   // (facts silently lost) — exactly the failure this file exists to prevent.
   'facts-absorb': TEN_MIN_MS,
+  // Same single-page LLM judge shape as chronicle_extract / facts-absorb.
+  loops_extract: TEN_MIN_MS,
   // Per-page contextual reindex jobs process chunks sequentially with one
   // rate-leased LLM synopsis call per chunk; large transcript pages need more
   // than the standard 30-min long-job budget.
@@ -102,7 +112,13 @@ const TWO_MIN_MS = 2 * 60 * 1000;
 export const HANDLER_DEFAULT_LOCK_DURATION_MS: Readonly<Record<string, number>> = {
   subagent: FIVE_MIN_MS,
   subagent_aggregator: FIVE_MIN_MS,
+  embed: FIVE_MIN_MS,
+  'embed-catch-up': FIVE_MIN_MS,
   'embed-backfill': FIVE_MIN_MS,
+  enrich: FIVE_MIN_MS,
+  'extract-conversation-facts': FIVE_MIN_MS,
+  'extract-takes-from-pages': FIVE_MIN_MS,
+  extract: FIVE_MIN_MS,
   'connector-sync': FIVE_MIN_MS,
   'autopilot-cycle': FIVE_MIN_MS,
   'autopilot-global-maintenance': FIVE_MIN_MS,
@@ -113,6 +129,7 @@ export const HANDLER_DEFAULT_LOCK_DURATION_MS: Readonly<Record<string, number>> 
   contextual_reindex_per_chunk: FIVE_MIN_MS,
   chronicle_extract: TWO_MIN_MS,
   'facts-absorb': TWO_MIN_MS,
+  loops_extract: TWO_MIN_MS,
 };
 
 export function defaultLockDurationMsFor(jobName: string): number | null {

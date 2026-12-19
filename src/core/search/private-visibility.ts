@@ -34,7 +34,8 @@ import { ruleCoversSql, validPrefix, validQualifiedRuleId } from '../access/fold
 import { holdingSlugSql } from '../facts-fence.ts';
 import { NAME_KEY_PAGE_DIRS } from '../entities/basename-dirs.ts';
 import { atomMovedOriginPrivateSql, atomOriginSlugsSql } from '../persistence/atom-origin.ts';
-import { ownerOnlyFactSql, ownerOnlyForm, ownerOnlyPageSql, ownerOnlySourcesPresent, ownerOnlyTakeSql, ownerOnlyTimelineSql, type OwnerOnlyForm } from '../access/owner-only.ts';
+import { OWNER_ONLY_READ_MODE_FN, ownerOnlyFactSql, ownerOnlyForm, ownerOnlyPageSql, ownerOnlySourceSql, ownerOnlySourcesPresent, ownerOnlyTakeSql, ownerOnlyTimelineSql, type OwnerOnlyForm } from '../access/owner-only.ts';
+import { ACCESS_TABLES_READABLE_SQL, factProvenanceOriginRuledSql, factProvenancePagesAllowedSql, factProvenanceSlugSql } from '../facts/provenance-slug-sql.ts';
 import { readConfigRows, type ConfigReader } from '../config-values.ts';
 
 export const REMOTE_PRIVATE_PAGES_KEY = 'search.remote_private_pages';
@@ -159,12 +160,12 @@ export function folderRulesAllowedSql(alias: string, satisfied: readonly string[
  * a database role that row-level security keeps from reading them reads every page as covered.
  */
 function coverageSql(alias: string): string {
-  if (!callerAccessStore.getStore()) return ` AND NOT EXISTS (SELECT 1 FROM access_pending_coverage pc WHERE pc.source_id = ${alias}.source_id AND ${ruleCoversSql(`${alias}.slug`, 'pc.prefix')}) AND NOT (SELECT gbrain_access_state_unreadable())`;
+  if (!callerAccessStore.getStore()) return ` AND NOT EXISTS (SELECT 1 FROM access_pending_coverage pc WHERE pc.source_id = ${alias}.source_id AND ${ruleCoversSql(`${alias}.slug`, 'pc.prefix')}) AND NOT (SELECT gbrain_access_state_unreadable()) AND ${ACCESS_TABLES_READABLE_SQL}`;
   const coverage = currentCallerAccess().folderCoverage;
-  if (!coverage.length) return '';
-  return coverage.map(c => !isValidSourceId(c.source_id) || (c.prefix !== '' && !validPrefix(c.prefix)) ? ' AND FALSE'
+  if (!coverage.length) return ` AND ${ACCESS_TABLES_READABLE_SQL}`;
+  return `${coverage.map(c => !isValidSourceId(c.source_id) || (c.prefix !== '' && !validPrefix(c.prefix)) ? ' AND FALSE'
     : c.prefix === '' ? ` AND ${alias}.source_id <> '${c.source_id}'`
-    : ` AND NOT (${alias}.source_id = '${c.source_id}' AND ${ruleCoversSql(`${alias}.slug`, `'${c.prefix}'`)})`).join('');
+    : ` AND NOT (${alias}.source_id = '${c.source_id}' AND ${ruleCoversSql(`${alias}.slug`, `'${c.prefix}'`)})`).join('')} AND ${ACCESS_TABLES_READABLE_SQL}`;
 }
 
 /** The satisfied rule ids for `identity`: the current record's set when it is the record's identity, else none. */
@@ -192,7 +193,7 @@ export function readersAllowedSql(alias: string, identity: readonly string[], ro
 }
 
 /** A page names readers (valid or not); SQL twin of hasReaders. */
-function namesReadersSql(alias: string): string {
+export function namesReadersSql(alias: string): string {
   return `(${alias}.frontmatter ? 'readable_by')`;
 }
 
@@ -209,7 +210,7 @@ function namesReadersSql(alias: string): string {
  * parts lead with column tests (page_readers IS NULL, type) so the planner's
  * row estimate follows column statistics instead of a default guess.
  */
-function originAllowedSql(p: string): string {
+export function originAllowedSql(p: string): string {
   return `((${p}.type NOT IN ('atom', 'question', 'concept', 'event') AND NOT (${p}.frontmatter ? 'derived_from'))
     OR NOT gbrain_access_origin_restricted(${p}.id, ${p}.source_id, ${p}.type, ${p}.frontmatter))`;
 }
@@ -1010,35 +1011,33 @@ export function derivationPrivateSql(alias: string): string {
  * this database role cannot read the folder access tables.
  */
 export function folderRestrictedSql(alias: string): string {
-  return `(${alias}.folder_rule_ids IS NOT NULL OR gbrain_access_pending_covers(${alias}.source_id, ${alias}.slug) OR (SELECT gbrain_access_state_unreadable()))`;
+  return `(${alias}.folder_rule_ids IS NOT NULL OR gbrain_access_pending_covers(${alias}.source_id, ${alias}.slug) OR (SELECT gbrain_access_state_unreadable()) OR NOT ${ACCESS_TABLES_READABLE_SQL})`;
 }
 
-/**
- * GST-3815: page row `p` reads to everyone who reads page row `t`, as SQL, for a derivation that copies text from `p`
- * onto `t` (enrich filling a page from other pages' facts, links and chunks). `p` is `t` itself, or: no privacy rule
- * hides it (privacyPartSql: visibility, aliases, pinned questions, lineage), no origin of it names readers, every reader
- * `t` names is one of its readers, every folder rule over it also covers `t`, no pending folder prefix covers it, and
- * it is owner-only only when `t` is. A `t` that names readers or sits under a folder rule admits labelled-only members,
- * who read only pages labelled for them (labelledOnlySql), so `p` must then name readers too, or sit under a rule of
- * `t`'s. Anything it cannot tell (readers not yet derived, unreadable access tables, owner-only lineage on a read with
- * no schema version) fails closed.
- */
-export function pageReadsToReadersOfSql(p: string, t: string): string {
+/** GST-3815: page `p` reads to every reader of `t` (for copying text from `p` onto `t`). Fails closed on unknown state. */
+export function pageReadsToReadersOfSql(p: string, t: string, requireLabelledMatch = true, prospective = false, skipOwnerOnly = false): string {
   const unlabelled = (a: string) => `(${a}.page_readers IS NULL AND NOT ${namesReadersSql(a)} AND ${a}.folder_rule_ids IS NULL)`;
   const readersWithin = `(${p}.page_readers IS NOT NULL AND ${t}.page_readers IS NOT NULL AND ${t}.page_readers <@ ${p}.page_readers)`;
-  const rulesWithin = `(${p}.folder_rule_ids IS NOT NULL AND ${t}.folder_rule_ids IS NOT NULL AND ${p}.folder_rule_ids <@ ${t}.folder_rule_ids)`;
+  const rulesWithin = requireLabelledMatch
+    ? `(${p}.folder_rule_ids IS NOT NULL AND ${t}.folder_rule_ids IS NOT NULL AND ${p}.folder_rule_ids <@ ${t}.folder_rule_ids)`
+    : `(${p}.folder_rule_ids IS NOT NULL AND ${t}.folder_rule_ids IS NOT NULL AND (${p}.folder_rule_ids <@ ${t}.folder_rule_ids OR NOT EXISTS (SELECT 1 FROM unnest(${p}.folder_rule_ids) AS pr_rid(id) WHERE NOT (pr_rid.id = ANY(${t}.folder_rule_ids)) AND NOT EXISTS (SELECT 1 FROM access_rules pr_rp JOIN access_rules pr_rt ON pr_rt.source_id = ${t}.source_id AND (${t}.source_id || ':' || pr_rt.rule_id) = ANY(${t}.folder_rule_ids) WHERE pr_rp.source_id = ${p}.source_id AND (${p}.source_id || ':' || pr_rp.rule_id) = pr_rid.id AND (NOT pr_rp.covers_derived OR pr_rt.covers_derived) AND pr_rt.readable_by <@ pr_rp.readable_by))))`;
+  const labelled = requireLabelledMatch ? ` AND (${unlabelled(t)} OR (${t}.page_readers IS NOT NULL AND ${readersWithin}) OR (${t}.page_readers IS NULL AND NOT ${namesReadersSql(t)} AND ${rulesWithin}))` : '';
   return `(${p}.id = ${t}.id OR (${privacyPartSql(p)} AND ${originAllowedSql(p)}
     AND ((${p}.page_readers IS NULL AND NOT ${namesReadersSql(p)}) OR ${readersWithin})
-    AND (${p}.folder_rule_ids IS NULL OR ${rulesWithin})
-    AND (${unlabelled(t)} OR (${t}.page_readers IS NOT NULL AND ${readersWithin}) OR (${t}.page_readers IS NULL AND NOT ${namesReadersSql(t)} AND ${rulesWithin}))
-    AND NOT gbrain_access_pending_covers(${p}.source_id, ${p}.slug) AND NOT (SELECT gbrain_access_state_unreadable())
-    AND ${ownerOnlyWithinSql(ownerOnlyPageSql, p, t)}))`;
+    AND (${p}.folder_rule_ids IS NULL OR ${rulesWithin})${labelled}
+    AND NOT gbrain_access_pending_covers(${p}.source_id, ${p}.slug) AND NOT (SELECT gbrain_access_state_unreadable()) AND ${ACCESS_TABLES_READABLE_SQL}${skipOwnerOnly ? '' : `
+    AND ${ownerOnlyWithinSql(ownerOnlyPageSql, p, t, prospective)}`}))`;
 }
 
 /** GST-3815: row `alias` is owner-only only when page row `t` is; with no schema version the lineage is unknown, so any owner-only data refuses it. */
-function ownerOnlyWithinSql(rowSql: (alias: string, form: OwnerOnlyForm) => string, alias: string, t: string): string {
+function ownerOnlyWithinSql(rowSql: (alias: string, form: OwnerOnlyForm) => string, alias: string, t: string, prospective = false): string {
   const form = ownerOnlyForm(readSchemaVersion());
-  return form === 'closed' ? `NOT ${rowSql(alias, form)}` : `(NOT ${rowSql(alias, form)} OR ${ownerOnlyPageSql(t, form)})`;
+  if (form === 'closed') return `NOT ${rowSql(alias, form)}`;
+  const liveGuard = prospective ? `${t}.id <> -1 AND ` : '';
+  const targetOwnerOnly = form === 'mode'
+    ? `(${ownerOnlySourceSql(`${t}.source_id`)} OR (${liveGuard}(SELECT ${OWNER_ONLY_READ_MODE_FN}()) = 'exact' AND gbrain_owner_only_lineage_strict('pages', ${t}.id)))`
+    : ownerOnlySourceSql(`${t}.source_id`);
+  return `(NOT ${rowSql(alias, form)} OR ${targetOwnerOnly})`;
 }
 
 /** GST-3815: page row `t` names readers or sits under a folder rule, so labelled-only members may read it, as SQL. */
@@ -1052,9 +1051,9 @@ export function pageAdmitsLabelledOnlySql(t: string): string {
  * reads a fact only through a page labelled for it (labelledOnlyFactSql), so a fact with no holding page never fills such a
  * `t`. The holding page itself is judged by pageReadsToReadersOfSql.
  */
-export function factWithinPageReadersSql(f: string, t: string): string {
-  return `(${ownerOnlyWithinSql(ownerOnlyFactSql, f, t)} AND (NOT ${pageAdmitsLabelledOnlySql(t)} OR EXISTS (SELECT 1 FROM pages held_page
-    WHERE held_page.source_id = ${f}.source_id AND held_page.slug = ${f}.source_markdown_slug AND held_page.deleted_at IS NULL)))`;
+export function factWithinPageReadersSql(f: string, t: string, requireHeldForLabelled = true, prospective = false, skipOwnerOnly = false): string {
+  const oo = skipOwnerOnly ? 'TRUE' : ownerOnlyWithinSql(ownerOnlyFactSql, f, t, prospective);
+  return requireHeldForLabelled ? `(${oo} AND (NOT ${pageAdmitsLabelledOnlySql(t)} OR EXISTS (SELECT 1 FROM pages held_page WHERE held_page.source_id = ${f}.source_id AND held_page.slug = ${f}.source_markdown_slug AND held_page.deleted_at IS NULL)))` : oo;
 }
 
 /**
@@ -1140,15 +1139,6 @@ export function ownerOnlyTakeAllowedSql(takeAlias: string): string {
 }
 
 /**
- * Fact-row twin for ontology provenance: hide an observation whose provenance
- * page (`source_markdown_slug`, looked up in the fact's own source) is
- * private. Non-page provenance (e.g. `manual`) has no page row and passes;
- * deleted page rows still count (fail-closed). Keys on (facts.source_id, slug),
- * so a provenance page living in a DIFFERENT source than the fact is not
- * consulted — fail-open for cross-source provenance, acceptable under source
- * isolation because ontology_propose stamps the fact with ctx.sourceId.
- */
-/**
  * GBRA-218: privateProvenanceFilterFragment for the fact reads a caller gates on `excludePrivate`. The readers part
  * always applies (a world fact held in or extracted from a page that names readers stays hidden from every remote
  * caller, as with the plain fragment); the privacy part is dropped when an operator relaxed privacy for this remote
@@ -1172,7 +1162,14 @@ export function privateProvenanceFilterUnderPolicy(factAlias: string, perCandida
   const policy = member && ACCESS_ID_RE.test(member)
     ? `CASE WHEN pp.slug = '${MEMBER_PAGE_PREFIX}${member}' THEN ${readPolicyFragment('pp', access.identity, hide, access.satisfiedRuleIds, true)} ELSE ${otherwise} END`
     : otherwise;
-  return `(NOT EXISTS (SELECT 1 FROM pages pp WHERE pp.source_id = ${factAlias}.source_id AND pp.slug = ${factAlias}.source_markdown_slug AND NOT (${policy})) AND ${privateEntityFilterForCaller(factAlias, perCandidate)}${labelledOnlyFactSql(factAlias)}${ownerOnlyFactAllowedSql(factAlias)})`;
+  return `(${factProvenancePagesAllowedSql(factAlias, policy)}${provenanceOriginRuledSql(factAlias, true)} AND ${privateEntityFilterForCaller(factAlias, perCandidate)}${labelledOnlyFactSql(factAlias)}${ownerOnlyFactAllowedSql(factAlias)})`;
+}
+
+function provenanceOriginRuledSql(factAlias: string, honorCaller: boolean): string {
+  const access = currentCallerAccess(); const member = honorCaller ? (access.actor?.member ?? (access.audienceIdentities.length ? null : access.identity.find(p => p.startsWith('member:'))?.slice('member:'.length))) : null;
+  const ids = honorCaller && access.satisfiedRuleIds.length && access.satisfiedRuleIds.every(validQualifiedRuleId) ? [...new Set(access.satisfiedRuleIds)].sort() : [];
+  const recFor = callerAccessStore.getStore() ? (slugExpr: string) => access.folderCoverage.map(c => !isValidSourceId(c.source_id) || (c.prefix !== '' && !validPrefix(c.prefix)) ? 'TRUE' : c.prefix === '' ? `${factAlias}.source_id = '${c.source_id}'` : `(${factAlias}.source_id = '${c.source_id}' AND ${ruleCoversSql(slugExpr, `'${c.prefix}'`)})`).join(' OR ') : null;
+  return factProvenanceOriginRuledSql(factAlias, { satisfiedArraySql: ids.length ? `ARRAY[${ids.map(id => `'${id}'`).join(', ')}]::text[]` : 'ARRAY[]::text[]', ownMemberSlug: member && ACCESS_ID_RE.test(member) ? `${MEMBER_PAGE_PREFIX}${member}` : null, audienceSlugs: honorCaller ? audiencePages(access) : [], lineage: honorCaller && Boolean(lineageReadPage(access)), ownerReadsRestricted: honorCaller && access.ownerReadsRestricted, recordCoverageForSlug: recFor });
 }
 
 /**
@@ -1205,9 +1202,9 @@ function sharedHeldRuledSql(factAlias: string): string {
   const satisfied = access.restricted ? access.satisfiedRuleIds : [];
   const ids = satisfied.length && satisfied.every(validQualifiedRuleId) ? [...new Set(satisfied)].sort() : [];
   const array = ids.length ? `ARRAY[${ids.map(id => `'${id}'`).join(', ')}]::text[]` : 'ARRAY[]::text[]';
-  return ` AND NOT (${factAlias}.entity_slug IS NOT NULL AND ${holdingSlugSql(`${factAlias}.source_markdown_slug`)}`
+  return ` AND NOT (${factAlias}.entity_slug IS NOT NULL AND COALESCE(${holdingSlugSql(`${factAlias}.source_markdown_slug`)}, false)`
     + ` AND (NOT COALESCE(gbrain_access_folder_rules(${factAlias}.source_id, ${factAlias}.entity_slug) <@ ${array}, true)`
-    + ` OR gbrain_access_pending_covers(${factAlias}.source_id, ${factAlias}.entity_slug)))`;
+    + ` OR gbrain_access_pending_covers(${factAlias}.source_id, ${factAlias}.entity_slug) OR NOT ${ACCESS_TABLES_READABLE_SQL}))`;
 }
 
 /**
@@ -1234,8 +1231,7 @@ export function callerRelaxesPrivacy(): boolean {
 }
 
 export function privateProvenanceFilterFragment(factAlias: string): string {
-  return `(NOT EXISTS (SELECT 1 FROM pages pp WHERE pp.source_id = ${factAlias}.source_id ` +
-    `AND pp.slug = ${factAlias}.source_markdown_slug AND NOT (${privatePagesFilterFragment('pp', true)}))${ownerOnlyFactAllowedSql(factAlias)})`;
+  return `(${factProvenancePagesAllowedSql(factAlias, privatePagesFilterFragment('pp', true))}${provenanceOriginRuledSql(factAlias, false)}${ownerOnlyFactAllowedSql(factAlias)})`;
 }
 
 /** A fact held in or derived from an owner-only source (access/owner-only.ts) passes only for an owner read; empty for the owner. */

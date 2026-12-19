@@ -37,6 +37,7 @@ import {
   homeDirInWorktreeEntry,
   defaultSourcePathEntry,
 } from './checks/local-audits.ts';
+import { mountPathBoundaryEntry } from './checks/mount-path-boundary.ts';
 import {
   pgliteDataDirEntry,
   offlineConnectionEntry,
@@ -150,6 +151,7 @@ import { unlinkedFactsEntry } from './checks/unlinked-facts.ts';
 import { edgeValidityEntry } from './checks/edge-validity.ts';
 import { coreMemoryEntry } from './checks/core-memory.ts';
 import { compiledContextWithdrawalEntry } from './checks/compiled-context-withdrawal.ts';
+import { legacyFactsReadGuardEntry } from './checks/legacy-facts-read-guard.ts';
 import { dedupeAutoLinksEntry, entityDuplicatesEntry, personTitleDuplicatesEntry } from './checks/entity-duplicates.ts';
 import { plannerStatsEntry } from './checks/planner-stats.ts';
 import { revisionBackfillEntry } from './checks/revision-backfill.ts';
@@ -250,6 +252,7 @@ export const DOCTOR_CHECK_REGISTRY: readonly DoctorEntry[] = [
   stubGuardEntry,
   extractionBacklogsEntry,
   homeDirInWorktreeEntry,
+  mountPathBoundaryEntry,
   defaultSourcePathEntry,
   embeddingKeySourceEntry,
   providerConsentEntry,
@@ -393,6 +396,7 @@ export const DOCTOR_CHECK_REGISTRY: readonly DoctorEntry[] = [
   writeGateHoldsStrandedEntry,
   coreMemoryEntry,
   compiledContextWithdrawalEntry,
+  legacyFactsReadGuardEntry,
   persistenceConsumersEntry,
   // GBRA-133: this role's session connections across every process, against the pooler's limit (read-only).
   sessionLaneBudgetEntry,

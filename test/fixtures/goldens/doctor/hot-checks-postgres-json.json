@@ -4505,6 +4505,22 @@
             "status": "ok"
           },
           {
+            "category": "brain",
+            "details": {
+              "dry_run_only": true,
+              "mutation_performed": false,
+              "restricted_origin_fanned": 0,
+              "suppressed_origin_active": 0,
+              "total_guarded": 0,
+              "withdrawn_still_active": 0
+            },
+            "elapsed_ms": "<volatile>",
+            "message": "No active legacy fact rows are hidden by read-time withdrawal, restricted-origin, or suppressed-origin guards (dry-run count only; no database changes).",
+            "name": "legacy_facts_read_guard",
+            "priority": "hygiene",
+            "status": "ok"
+          },
+          {
             "category": "ops",
             "details": {
               "consumers": [],
@@ -10663,6 +10679,22 @@
             "elapsed_ms": "<volatile>",
             "message": "No compiled summary hygiene issues.",
             "name": "compiled_context_withdrawal_hygiene",
+            "priority": "hygiene",
+            "status": "ok"
+          },
+          {
+            "category": "brain",
+            "details": {
+              "dry_run_only": true,
+              "mutation_performed": false,
+              "restricted_origin_fanned": 0,
+              "suppressed_origin_active": 0,
+              "total_guarded": 0,
+              "withdrawn_still_active": 0
+            },
+            "elapsed_ms": "<volatile>",
+            "message": "No active legacy fact rows are hidden by read-time withdrawal, restricted-origin, or suppressed-origin guards (dry-run count only; no database changes).",
+            "name": "legacy_facts_read_guard",
             "priority": "hygiene",
             "status": "ok"
           },

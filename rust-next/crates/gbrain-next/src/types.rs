@@ -3,7 +3,7 @@
 use gbrain_next_domain::{
     AbiInfo, DoctorCheck, PageId, PageSlug, RequestId, SourceNamespace, TimestampUs,
 };
-use gbrain_next_index::IndexStats;
+use gbrain_next_index::{IndexStats, IndexStatusSnapshot};
 use gbrain_next_storage::{
     DurabilityMode, LinkRow, LinkWriteInput, OpenMode, PageMetaRow, PolicyKey,
 };
@@ -221,11 +221,23 @@ pub struct ExportReport {
     pub bytes_written: u64,
 }
 
+/// Receipt returned by explicit `Brain::close`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CloseReceipt {
+    /// True iff background compaction workers drained cleanly before closing.
+    pub drained: bool,
+    /// Number of abandoned in-flight merges, if any.
+    pub abandoned_merges: u64,
+}
+
 /// Diagnostic report returned by `doctor`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BrainDoctorReport {
     /// `ok`.
     pub ok: bool,
+    /// True whenever index health is degraded (including background compaction failure #1).
+    #[serde(default)]
+    pub degraded: bool,
     /// `mode`.
     pub mode: OpenMode,
     /// `durability_mode`.
@@ -244,6 +256,9 @@ pub struct BrainDoctorReport {
     pub abi: AbiInfo,
     /// `index`.
     pub index: IndexStats,
+    /// Strictly local `.gbrain-index-status.json` telemetry snapshot when present.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub index_status: Option<IndexStatusSnapshot>,
     /// `checks`.
     pub checks: Vec<DoctorCheck>,
 }

@@ -1894,6 +1894,14 @@
       "countUnconsolidatedFacts": {
         "default": [
           {
+            "paramCount": 1,
+            "unsafeOptions": {
+              "prepare": false,
+              "simple": false
+            },
+            "via": "unsafe"
+          },
+          {
             "paramCount": 2,
             "unsafeOptions": {
               "cancelFence": false,
@@ -2073,6 +2081,14 @@
       },
       "getFactsHealth": {
         "default": [
+          {
+            "paramCount": 1,
+            "unsafeOptions": {
+              "prepare": false,
+              "simple": false
+            },
+            "via": "unsafe"
+          },
           {
             "paramCount": 1,
             "unsafeOptions": {

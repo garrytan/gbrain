@@ -530,7 +530,7 @@ export async function submitForgetMutation(ctx: OperationContext, operation: 'fo
     "SELECT incarnation,archived,local_path,config->>'kind' AS kind,config->>'role' AS role FROM sources WHERE id=$1", [sourceId]);
   if (!source || source.archived) throw sourceInactive(sourceId);
   assertStorageSourceWriter(ctx, sourceId, source.role, {});
-  const fact = await readForgetTarget(ctx.engine, id, sourceId, worldOnly, targetHidden, false, ownPage);
+  const fact = await readForgetTarget(ctx.engine, id, sourceId, worldOnly, targetHidden, false, ownPage, remote);
   if (!fact) throw missing();
   if (remote && supersessionGuarded('agent_written', fact.trust_tier)) {
     // guardRemoteForget reads shared facts only: a more trusted private fact the owner reaches asks the owner the same way.

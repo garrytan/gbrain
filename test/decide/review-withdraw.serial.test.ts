@@ -287,4 +287,49 @@ describe('a later paraphrase', () => {
     await runConflictSweep(engine, { now: () => Date.now() + 120_000 });
     expect(await queue()).toEqual([{ kind: 'withdraw', a_ref: String(anchor) }]);
   });
+
+  test('skips private-origin world anchor under egressPrivate=deny and excludes private/suppressed neighbours', async () => {
+    await setConfig({ ...BASE, 'decide.egress.private': 'deny' });
+    await engine.putPage('notes/private-origin', {
+      title: 'Private Origin',
+      type: 'note',
+      compiled_truth: 'Secret note.',
+      timeline: '',
+      frontmatter: { visibility: 'private' },
+    }, { sourceId: 'default' });
+    await engine.putPage('notes/quarantined-origin', {
+      title: 'Quarantined Origin',
+      type: 'note',
+      compiled_truth: 'Quarantined note.',
+      timeline: '',
+      frontmatter: { visibility: 'world', quarantine: true },
+    }, { sourceId: 'default' });
+    transport(() => ({ duplicate: 0.9, supersede: 0.05, independent: 0.05 }));
+
+    // (a) Withdrawn legacy world anchor whose provenance is a private page is skipped with zero provider calls
+    const privAnchor = await remember('[g12] Alice Example secret private-origin anchor.');
+    await engine.executeRaw(`UPDATE facts SET source_session = 'put_page:notes/private-origin' WHERE id = $1`, [privAnchor]);
+    await remember('[g12][v1] Alice Example clean neighbour. [same]');
+    await forget(privAnchor);
+    bodies = [];
+    await runReviewLane(engine, { kind: 'withdraw' });
+    expect(bodies.length).toBe(0);
+
+    // (b) Public withdrawn anchor excludes private-origin and quarantined-origin neighbours when egressPrivate=deny
+    const pubAnchor = await remember('[g13] Alice Example public anchor.');
+    const privNeigh = await remember('[g13][v1] Alice Example private-origin neighbour. [same]');
+    const quarNeigh = await remember('[g13][v2] Alice Example quarantined-origin neighbour. [same]');
+    const cleanNeigh = await remember('[g13][v3] Alice Example clean public neighbour. [same]');
+    await engine.executeRaw(`UPDATE facts SET source_session = 'put_page:notes/private-origin' WHERE id = $1`, [privNeigh]);
+    await engine.executeRaw(`UPDATE facts SET source_session = 'put_page:notes/quarantined-origin' WHERE id = $1`, [quarNeigh]);
+    await forget(pubAnchor);
+    bodies = [];
+    await runReviewLane(engine, { kind: 'withdraw' });
+    expect(bodies.length).toBe(1);
+    const sent = JSON.stringify(bodies[0]);
+    expect(sent).toContain('clean public neighbour');
+    expect(sent).not.toContain('private-origin neighbour');
+    expect(sent).not.toContain('quarantined-origin neighbour');
+    expect(cleanNeigh).toBeGreaterThan(0);
+  });
 });

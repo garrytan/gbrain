@@ -112,6 +112,7 @@
 | [An outdated build (brainstorm `judge_failed`, lost tags, Windows `ENOTFOUND`)](#outdated-build) | `gbrain upgrade`, then the steps in [recover after upgrading](repair.md#recover-after-upgrading-to-this-release) | agent, after the user agrees | `persistent_install` when it rewrites services | `gbrain --version`, then `gbrain doctor --json` |
 | [Pages wait for fact extraction (`facts_drain_deferred`, reason `no_key`)](facts-drain.md#deferrals) | relay the fix's `user_message`; the user adds a chat provider key (`gbrain providers list`); queued pages run on the next drain | user | `credentials`, `paid` | `gbrain doctor --only facts_drain --json` |
 | [Fact extraction stopped at a spend cap (`facts_drain_deferred`, reason `budget_exhausted`, `daily_budget_exhausted` or `job_over_budget`)](facts-drain.md#deferrals) | nothing (the jobs wait for the next run or day), or `gbrain config set facts.drain_budget_usd <usd>` / `facts.drain_daily_budget_usd <usd>` | agent, after the user agrees to raise a cap | `paid` | `gbrain doctor --only facts_drain --json` |
+| [macOS LaunchAgent cannot read a source on `/Volumes/...` (`source_root_unreadable`, `EPERM`/`EACCES`)](#macos-removable-volume-tcc) | re-authorize the upgraded executable for **Removable Volumes** in System Settings -> Privacy & Security -> Files & Folders (do not grant broad Full Disk Access), or switch to a Bun package install (`bun install -g github:garrytan/gbrain#stable`) to avoid per-release `cdhash` churn | user (macOS host) | none | `gbrain doctor --only default_source_local_path --json` and `gbrain doctor --only commit_notifier --json` |
 | [Writes to the same pages keep refusing `source_changed` (`file_database_drift`), the conflict receipts pile up, or doctor `maintenance_write_drift` warns](#maintenance-write-drift) | `gbrain sources reconcile <id> --brain host --audit --conflicts` lists the pages; `gbrain repair file-drift --source <id> --all-drifted --prefer file` (or `--slug <slug>`, `--prefer database`) previews the resolution and prints the apply command ([file drift](repair.md#file-drift)) | agent; the apply after the user agrees | none to preview | `gbrain doctor --only maintenance_write_drift --json` is ok |
 | [A write refuses `source_changed` "The canonical file was removed outside coordinated publication." (`canonical_file_missing`), or doctor `ghost_pages` warns](#ghost-pages) | `gbrain pages ghosts --source <id>` lists the ghost pages; keep one by restoring its file at the recorded path and syncing, or preview `gbrain repair ghost-pages --source <id>` and apply the printed `--apply --expect <hash> --yes` ([ghost pages](repair.md#ghost-pages)) | agent; the apply after the user agrees | `destructive` (soft-deletes the previewed pages; purged after 72 h) | `gbrain doctor --only ghost_pages --json` is ok |
 | [Hooks report `no_serve` on Windows while `gbrain serve` runs, the serve log says `ipc_path_too_long`, or doctor warns `ipc_socket_path`](#ipc-path-too-long) | a PGLite data dir too deep for the Windows socket limit already moves its sockets to `%USERPROFILE%\.gbrain\run`; this code means even that path is too long: stop serve, move the data directory nearer the drive root, `gbrain config set database_path <new path>`, restart serve | user | none | `gbrain doctor --only ipc_socket_path --json` reports nothing |
@@ -1236,3 +1237,52 @@ names any function whose pinned path still lacks it.
   the body, so the next boot's `CREATE OR REPLACE` still succeeds.
 
 Verify with `gbrain doctor --only function_search_path --json`.
+
+## Unsafe mount path boundary
+
+<a id="mount-path-boundary"></a>
+
+A mount registered in `~/.gbrain/mounts.json` captures every command run inside its `path` or below it. If a mount points at `$HOME`, `~/.gbrain` (or `$GBRAIN_HOME/.gbrain`), the filesystem root `/`, or an ancestor of `$HOME`, GBrain refuses new registrations (`gbrain mounts add`) and blocks ambient directory routing for any pre-existing entry so personal commands and conversation archiving cannot route into a mounted brain.
+
+Recovery never moves or deletes files, pages, or databases automatically:
+
+1. Inspect your registered mounts (affected entries show an unsafe-path warning): `gbrain mounts list`
+2. Check doctor status without opening a database: `gbrain doctor --only mount_path_boundary --json`
+3. Remove the unsafe registration (leaves all databases and files on disk untouched): `gbrain mounts remove <id>`
+4. If `gbrain doctor` also flags a home-level `.gbrain-mount` file, remove it (`rm ~/.gbrain-mount`).
+5. Re-add the mount pointing at a dedicated project or team repository directory (for example `~/work/<id>`): `gbrain mounts add <id> --path ~/work/<id> --engine ...`
+6. If you previously installed scheduled host upkeep, refresh the wrapper so it pins `--brain host`: `gbrain maintain --schedule --yes`
+
+While recovering, explicit `--brain host` or `--brain <id>` flags continue to work. Verify with `gbrain doctor --only mount_path_boundary --json`.
+
+## macOS removable volume blocked by TCC (EPERM / EACCES)
+
+<a id="macos-removable-volume-tcc"></a>
+
+When `gbrain serve --http` (or `gbrain sync` / `gbrain import` / `gbrain autopilot`) runs under a macOS user LaunchAgent and a configured source or brain directory lives on an external SSD or other removable volume (`/Volumes/<name>/...`, excluding the root/Data boot volume), macOS Transparency, Consent, and Control (TCC) can reject directory reads with `EPERM` (`Operation not permitted`) or `EACCES` (`Permission denied`).
+
+**Why this happens after an upgrade:** official standalone `gbrain-darwin-arm64` release binaries currently carry Bun's ad-hoc Mach-O signature. macOS ties `Removable Volumes` TCC grants for ad-hoc binaries to the binary's `cdhash`, so replacing the standalone binary in place invalidates the grant until the new binary is authorized again. *(Apple Developer ID signing with a stable designated requirement is evaluated separately.)*
+
+GBrain fails loudly instead of silently treating a blocked volume as an empty directory:
+- `gbrain sync`, `gbrain import`, and managed sync refuse with `source_root_unreadable` (`permission_denied`), naming the exact path and OS error.
+- The background commit notifier under `gbrain serve` / `gbrain serve --http` logs the error immediately and marks the source `operator_blocked` (`macos_removable_volume_tcc`) instead of silently skipping it.
+- `gbrain sync --all --missing-path skip` never silently skips a TCC-blocked removable volume as absent.
+
+**How to diagnose and recover without granting broad filesystem access:**
+
+1. Confirm which source path(s) are blocked (note that macOS grants Removable Volumes TCC per calling principal, so an interactive Terminal can pass `default_source_local_path` while the `launchd` LaunchAgent stays `operator_blocked` — check `commit_notifier` and `sync status --source <id>` for the LaunchAgent's durable view):
+   ```bash
+   gbrain doctor --only commit_notifier --json
+   gbrain sync status --source <id> --json
+   gbrain doctor --only default_source_local_path --json
+   ```
+2. Re-authorize **only** scoped **Removable Volumes** access (avoid granting broad **Full Disk Access** when Removable Volumes suffices):
+   - Open **System Settings -> Privacy & Security -> Files & Folders** on the macOS host and enable **Removable Volumes** for the upgraded executable (or trigger the scoped prompt once from an interactive session running the upgraded binary against the volume, then restart the LaunchAgent).
+3. To avoid per-release `cdhash` churn on future upgrades, prefer the Bun package install (`bun install -g github:garrytan/gbrain#stable`) under either GBrain's built-in `com.gbrain.serve` LaunchAgent or a declared external LaunchAgent (`gbrain config set self_upgrade.serve_launcher external`). See [macOS LaunchAgent with sources on a removable volume](upgrades-auto-update.md#macos-launchagent-removable-volumes).
+4. Verify background LaunchAgent access recovered:
+   ```bash
+   gbrain doctor --only commit_notifier --json
+   gbrain sync status --source <id> --json
+   gbrain doctor --only default_source_local_path --json
+   gbrain sources writer movement
+   ```

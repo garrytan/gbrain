@@ -28,7 +28,10 @@ use serde_json::{Value, json};
 
 use super::doctor::CoverageQuery;
 use super::withdrawal_guard::preserve_withdrawal;
-use super::{PrivacyPolicy, bigint, page_hidden, page_rows, read_fact, source_rows, write_fact};
+use super::{
+    PrivacyPolicy, bigint, hidden_by_deleted_page, hidden_by_quarantine, page_hidden, page_rows,
+    read_fact, source_rows, write_fact,
+};
 use crate::Store;
 use crate::aliases::page_alias_rows;
 use crate::cli_reads::reads::retired;
@@ -229,23 +232,29 @@ impl Store {
         let read = self.read()?;
         let matcher = WithdrawalMatcher::load(&*read)?;
         let print = matcher.current(&a.fact);
-        let mut rows: Vec<_> = source_rows(&*read, &a.source_id)?
-            .into_iter()
-            .filter(|r| {
-                a.visibilities.contains(&r.visibility)
-                    && r.expired_at_us.is_none()
-                    && r.valid_until_us.is_none_or(|until| until > now)
-                    && a.attributed_to
-                        .as_ref()
-                        .is_none_or(|who| r.attributed_to.as_ref().is_none_or(|said| said == who))
-                    && a.replacing_page.as_ref().is_none_or(|page| {
-                        r.source_markdown_slug.as_ref() != Some(page)
-                            || !r.source.starts_with(CONVERSATION_SOURCE_PREFIX)
-                    })
-                    && !r.on_owned_memory_page()
-            })
-            .filter(|r| matcher.current(&r.fact) == print)
-            .collect();
+        let mut withdrawals = crate::trust::withdrawals::LedgerCache::default();
+        let mut rows = Vec::new();
+        for r in source_rows(&*read, &a.source_id)? {
+            if a.visibilities.contains(&r.visibility)
+                && r.expired_at_us.is_none()
+                && r.valid_until_us.is_none_or(|until| until > now)
+                && a.attributed_to
+                    .as_ref()
+                    .is_none_or(|who| r.attributed_to.as_ref().is_none_or(|said| said == who))
+                && a.replacing_page.as_ref().is_none_or(|page| {
+                    r.source_markdown_slug.as_ref() != Some(page)
+                        || !r.source.starts_with(CONVERSATION_SOURCE_PREFIX)
+                })
+                && !r.on_owned_memory_page()
+                && matcher.current(&r.fact) == print
+                && !hidden_by_deleted_page(&*read, &r)?
+                && !hidden_by_quarantine(&*read, &r)?
+                && !super::hidden_by_rederive(&*read, &r)?
+                && !super::hidden_by_withdrawal(&*read, &r, &mut withdrawals)?
+            {
+                rows.push(r);
+            }
+        }
         rows.sort_by_key(|x| std::cmp::Reverse((x.created_at_us, x.id)));
         rows.truncate(usize::try_from(limit).unwrap_or(usize::MAX));
         Ok(rows

@@ -2578,7 +2578,8 @@ async function connectCliOnlyEngine(command: string, args: string[]): Promise<Br
     if (command === 'serve' &&
       process.env.GBRAIN_SERVE_DEGRADED !== '0' &&
       process.env.GBRAIN_SERVE_DEGRADED !== 'false' &&
-      resolvedEngineKind === 'postgres') {
+      resolvedEngineKind === 'postgres' &&
+      !(await import('../core/foreign-database-guard.ts')).isForeignDatabaseError(serveConnectError)) {
       try {
         const d = classifyDbAccessError(serveConnectError, { url: loadConfig()?.database_url ?? null, brainId: dbMarkerBrainId() });
         console.error(`${formatDbMarker(d)}\n${d.message}\n${d.remediation} Run: gbrain db-repair`);
@@ -2754,15 +2755,11 @@ async function connectEngine(opts?: EngineConnectOptions): Promise<BrainEngine> 
 /** Startup after the probe-only connect: migrations, retired-marker cleanup, DB-plane config merge. Mounts: none. */
 async function completeEngineStartup(engine: BrainEngine, opts: EngineConnectOptions = {}): Promise<void> {
   const config = SELECTED_CONFIG_BY_ENGINE.get(engine); if (!config || MOUNT_ENGINES.has(engine)) return;
+  // #12629: refuse bare DATABASE_URL pointing at a foreign app schema BEFORE readOnly return and notice-swallowing try/catch.
+  if (!opts.probeOnly || opts.readOnly || isReadOnlyEngine(engine)) await (await import('../core/foreign-database-guard.ts')).assertNotForeignDatabase(engine, { source: getDbUrlSource() });
   if (opts.probeOnly || opts.readOnly || isReadOnlyEngine(engine)) { await (await import('./db-plane-config.ts')).mergeDbPlaneConfig(engine, config, MERGED_CONFIG_BY_ENGINE, { allowInvalidModels: dispatchedCommand === 'config' || dispatchedCommand === 'models' || dispatchedCommand === 'doctor' }); return; }
-
-  // v0.41.6.0 D4: race-tolerant CLI-side migration runner. Replaces the
-  // pre-v0.41.6.0 `try { hasPendingMigrations && initSchema() } catch warn`
-  // block that fired the alarming "Schema probe/migrate failed: deadlock
-  // detected" warning on EVERY sync when two CLIs raced on schema probe.
-  // The retry+poll loop quiets the warning when the race resolves
-  // itself (the common case); the revised wording fires only when
-  // migrations are genuinely stuck.
+  // v0.41.6.0 D4: race-tolerant CLI-side migration runner; retry+poll quiets
+  // concurrent deadlock races and warns only when migrations stay stuck.
   try {
     // migrate.ts loads every migration module; only a brain that is behind needs it.
     const { hasPendingMigrations } = await import('../core/migrate-pending.ts');

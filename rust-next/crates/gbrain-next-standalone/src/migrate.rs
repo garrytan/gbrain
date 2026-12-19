@@ -10,12 +10,18 @@ use gbrain_next::{
 };
 use gbrain_next_domain::{
     AclRef, MEMBER_PAGE_PREFIX, MIN_SAFE_I64, MemberId, PageId, PageReaders, PageSlug, Principal,
-    QualifiedRuleId, SafeText, SourceNamespace, TimestampUs, normalize_alias,
+    QualifiedRuleId, RequestId, SafeText, SourceNamespace, TimestampUs, normalize_alias,
+    parse_withdrawn_tag,
 };
-use gbrain_next_index::{DEFAULT_TARGET_CHUNK_WORDS, extract_wiki_links, parse_document};
+use gbrain_next_index::{
+    DEFAULT_TARGET_CHUNK_WORDS, extract_wiki_links, parse_document, parse_facts_fence,
+    redact_legacy_forgotten_rows,
+};
 use gbrain_next_storage::{
-    DurabilityMode, LinkRow, LinkWriteInput, MAX_BATCH_BYTES, MAX_DECODE_STRING_BYTES, PageMetaRow,
-    PolicyKey, STORE_FILE_NAME, encode_body_blob, normalize_sections, now_utc_us,
+    DurabilityMode, FactWithdrawalInput, LinkRow, LinkWriteInput, MAX_BATCH_BYTES,
+    MAX_DECODE_STRING_BYTES, PageMetaRow, PolicyKey, STORE_FILE_NAME, WriteBatch, WriteOp,
+    encode_body_blob, fact_fingerprint_v1_hex, fact_fingerprint_v2_hex, legacy_withdrawn_prefix_16,
+    normalize_sections, now_utc_us,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -407,6 +413,7 @@ pub fn migrate_from_pglite(
         now_utc_us().max(1)
     };
     let mut prepared = Vec::with_capacity(raw_pages.len());
+    let mut migrated_withdrawals: Vec<FactWithdrawalInput> = Vec::new();
     let mut links_source = 0_u64;
     for p in &raw_pages {
         let source = SourceNamespace::new(opt_str(p, "source")?.unwrap_or("migrated"))?;
@@ -435,7 +442,7 @@ pub fn migrate_from_pglite(
             raw_pt.to_owned()
         };
         let _ = SafeText::new(page_type.clone())?;
-        let body = opt_str(p, "body")?.unwrap_or("").to_owned();
+        let mut body = opt_str(p, "body")?.unwrap_or("").to_owned();
         if body.len() > MAX_BATCH_BYTES {
             return Err(Error::invalid_argument(
                 "body",
@@ -510,7 +517,88 @@ pub fn migrate_from_pglite(
         if let Some(ex) = by_page.get(&(source.as_str().into(), slug.as_str().into())) {
             raw_links.extend(ex.iter().cloned());
         }
-        let links = parse_links(&source, &raw_links)?;
+        let mut links = parse_links(&source, &raw_links)?;
+        let page_facts = parse_facts_fence(&body, &slug);
+        let mut page_struck_keys: HashSet<String> = HashSet::new();
+        for frow in &page_facts {
+            if !frow.active && (frow.forgotten || parse_withdrawn_tag(&frow.claim).is_some()) {
+                if let Some(hex) = parse_withdrawn_tag(&frow.claim) {
+                    if hex.len() == 64 {
+                        page_struck_keys.insert(format!("v2:{hex}"));
+                        page_struck_keys.insert(format!("v1:{hex}"));
+                    } else {
+                        page_struck_keys.insert(format!("l16:{hex}"));
+                    }
+                } else if !frow.claim.trim().is_empty() {
+                    let v2 = fact_fingerprint_v2_hex(&frow.claim);
+                    let v1 = fact_fingerprint_v1_hex(&frow.claim);
+                    let l16 = legacy_withdrawn_prefix_16(&frow.claim);
+                    page_struck_keys.insert(format!("v2:{v2}"));
+                    page_struck_keys.insert(format!("v1:{v1}"));
+                    page_struck_keys.insert(format!("l16:{l16}"));
+                    page_struck_keys.insert(format!("l16:{}", &v2[..16]));
+                    if frow.forgotten {
+                        migrated_withdrawals.push(FactWithdrawalInput::for_claim(
+                            source.clone(),
+                            Some(slug.clone()),
+                            &frow.claim,
+                            effective_date_us,
+                            SafeText::new("legacy_migrated")?,
+                        ));
+                    }
+                }
+            }
+        }
+        if !page_struck_keys.is_empty() {
+            for frow in &page_facts {
+                if frow.active || (!frow.forgotten && parse_withdrawn_tag(&frow.claim).is_none()) {
+                    let v2 = fact_fingerprint_v2_hex(&frow.claim);
+                    let v1 = fact_fingerprint_v1_hex(&frow.claim);
+                    let l16 = legacy_withdrawn_prefix_16(&frow.claim);
+                    if page_struck_keys.contains(&format!("v2:{v2}"))
+                        || page_struck_keys.contains(&format!("v1:{v1}"))
+                        || page_struck_keys.contains(&format!("l16:{l16}"))
+                        || page_struck_keys.contains(&format!("l16:{}", &v2[..16]))
+                    {
+                        return Err(Error::fact_withdrawn(Some(frow.row_num), &v2[..16]));
+                    }
+                }
+            }
+        }
+        let (redacted_body, n_redacted) = redact_legacy_forgotten_rows(&body);
+        if n_redacted > 0 {
+            let old_w: HashSet<(String, String)> =
+                extract_wiki_links(&body, &source, effective_date_us)
+                    .into_iter()
+                    .map(|l| {
+                        (
+                            l.to_source.as_str().to_owned(),
+                            l.to_slug.as_str().to_owned(),
+                        )
+                    })
+                    .collect();
+            let new_w: HashSet<(String, String)> =
+                extract_wiki_links(&redacted_body, &source, effective_date_us)
+                    .into_iter()
+                    .map(|l| {
+                        (
+                            l.to_source.as_str().to_owned(),
+                            l.to_slug.as_str().to_owned(),
+                        )
+                    })
+                    .collect();
+            links.retain(|l| {
+                if l.link_type.as_str() != "wiki_link" {
+                    return true;
+                }
+                let key = (
+                    l.to_source.as_str().to_owned(),
+                    l.to_slug.as_str().to_owned(),
+                );
+                !old_w.contains(&key) || new_w.contains(&key)
+            });
+            body = redacted_body;
+        }
         links_source += links.len() as u64;
         let parsed_doc = parse_document(
             "document.md",
@@ -723,6 +811,12 @@ pub fn migrate_from_pglite(
         ));
     }
     let local = brain.local();
+    for (ci, chunk) in migrated_withdrawals.chunks(256).enumerate() {
+        local.commit_batch(&WriteBatch {
+            request_id: RequestId::new(format!("migrate-fw-{ci}"))?,
+            ops: vec![WriteOp::RecordFactWithdrawals(chunk.to_vec())],
+        })?;
+    }
     for pg in &prepared {
         let mut req = PutPageRequest::new(
             pg.source.clone(),

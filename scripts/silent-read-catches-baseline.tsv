@@ -405,7 +405,6 @@ src/commands/init-first-run.ts#firstRunBundle	promise_catch_empty	1
 src/commands/init-mode-picker.ts#resolveModePickerInputs	catch_empty	5
 src/commands/init-mode-picker.ts#resolveModePickerInputs>safeGet	catch_empty	1
 src/commands/init-mode-picker.ts#runModePicker	catch_empty	1
-src/commands/init-prefer-postgres.ts#classifyDbContent	capability_refusal_swallowed	1	seen once the rule counts executeRawDirect, bare executeRawJsonb and awaited callbacks (PR review); fix by rethrowCapabilityRefusal(err)
 src/commands/init-prefer-postgres.ts#runPreferPostgresLadder	capability_refusal_swallowed	1	seen once the rule counts executeRawDirect, bare executeRawJsonb and awaited callbacks (PR review); fix by rethrowCapabilityRefusal(err)
 src/commands/init.ts#countMarkdownFiles	catch_empty	1
 src/commands/init.ts#reportModStatus	catch_empty	1
@@ -939,7 +938,7 @@ src/core/cycle/phantom-redirect.ts#fenceDbDrift	catch_empty	1
 src/core/cycle/phantom-redirect.ts#tryRedirectPhantom	catch_empty	1
 src/core/cycle/phase-config-values.ts#readPhaseConfigNumber	catch_empty	1
 src/core/cycle/phases/consolidate.ts#disabledSkip	promise_catch_empty	1
-src/core/cycle/phases/consolidate.ts#runPhaseConsolidate	capability_refusal_swallowed	2
+src/core/cycle/phases/consolidate.ts#runPhaseConsolidate	capability_refusal_swallowed	1
 src/core/cycle/propose-takes.ts#ProposeTakesPhase.process	catch_empty	2
 src/core/cycle/propose-takes.ts#proposeTakesTypes	promise_catch_empty	1
 src/core/cycle/propose-takes.ts#takesPromptFlags	promise_catch_empty	1

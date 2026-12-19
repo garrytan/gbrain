@@ -13,6 +13,7 @@ import { verifySchema } from './schema-verify.ts';
 import { POOL_END_TIMEOUT_SECONDS } from './pool-end-timeout.ts';
 import { isConnectTimeoutError, isRetryableConnError } from './retry-matcher.ts';
 import { classifyPgAccessError } from './pg-access-classify.ts';
+import { isMissingSchemaObject } from './utils.ts';
 import { loadSharedParameterTypes, sharedArrayTypes, sharedParameterTypes, type SharedArrayTypes, type SharedParameterTypes } from './pg-type-cache.ts';
 
 let sql: ReturnType<typeof postgres> | null = null;
@@ -221,7 +222,14 @@ export async function checkPoolAndLoadSharedTypes(pool: ReturnType<typeof postgr
     rows = await pool.unsafe(`SELECT current_setting('server_version_num') AS server, (SELECT value FROM config WHERE key='version') AS schema,
       current_database() || '@' || coalesce(host(inet_server_addr()), '') || ':' || coalesce(inet_server_port()::text, '') || '?' || current_user AS database,${CHUNK_FTS_STARTUP_CATALOG_COLUMNS_SQL}`) as unknown as typeof rows;
   } catch (err) {
-    if ((err as { code?: string }).code !== '42P01') throw err;
+    // Missing config table (42P01) or foreign config table lacking key/value or with incompatible types/keys:
+    // verify the connection with SELECT 1 so startup guards (e.g. foreign-database refusal) can report the real cause.
+    const code = (err as { code?: string }).code;
+    if (
+      code !== '42P01' &&
+      !isMissingSchemaObject(err, 'column', ['key', 'value']) &&
+      code !== '42883' && code !== '22P02' && code !== '21000'
+    ) throw err;
     await pool`SELECT 1`;
     return;
   }

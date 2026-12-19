@@ -118,15 +118,81 @@ describe('egress gate', () => {
   });
 
   test('facts default private, conversation needs private=allow, provenance is required, consent is per class', async () => {
+    const worldFact = await engine.insertFact({
+      entity_slug: 'notes/world',
+      fact: 'Public world fact for egress check',
+      source: 'mcp:put_page',
+      source_session: ['put_page', 'notes/world'].join(':'),
+      visibility: 'world',
+    }, { source_id: 'default' });
+    const privateOriginWorldFact = await engine.insertFact({
+      entity_slug: 'notes/world',
+      fact: 'Legacy world fact fanned from private origin',
+      source: 'mcp:put_page',
+      source_session: ['put_page', 'notes/private-origin'].join(':'),
+      visibility: 'world',
+    }, { source_id: 'default' });
     const cfg = readDecideConfig(CONSENT);
-    const fact = (visibility?: 'world' | 'private'): EvidenceItem => ({ text: 'fact', class: 'facts', fact_id: 1, source_id: 'default', ...(visibility ? { visibility } : {}) });
+    const fact = (visibility?: 'world' | 'private', factId = Number(worldFact.id)): EvidenceItem => ({
+      text: 'fact', class: 'facts', fact_id: factId, source_id: 'default', ...(visibility ? { visibility } : {}),
+    });
     const v = await checkEgress(engine, cfg, 'typesafe:jev-1.13.0', STATE, [
-      q('f1', fact()), q('f2', fact('world')), q('c', { text: 'turn', class: 'conversation', transcript_ref: 't1' }),
+      q('f1', fact()), q('f2', fact('world')), q('f3', fact('world', Number(privateOriginWorldFact.id))),
+      q('c', { text: 'turn', class: 'conversation', transcript_ref: 't1' }),
       q('m', { text: 'no slug', class: 'candidates' }),
     ]);
-    expect(v.refused).toEqual({ f1: 'egress_private_denied', c: 'egress_private_denied', m: 'missing_provenance' });
+    expect(v.refused).toEqual({
+      f1: 'egress_private_denied',
+      f3: 'egress_private_denied',
+      c: 'egress_private_denied',
+      m: 'missing_provenance',
+    });
     const noConsent = await checkEgress(engine, readDecideConfig({ 'decide.provider': 'typesafe:jev-1.13.0' }), 'typesafe:jev-1.13.0', STATE, [q('w', cand('notes/world'))]);
     expect(noConsent.stateRefused).toBe('egress_class_denied');
+
+    // Pass 6: world fact attached to a private entity page or with suppressed origin is refused, and null/error engine fails closed
+    const privateEntityFact = await engine.insertFact({
+      entity_slug: 'notes/private',
+      fact: 'World fact about a private entity page',
+      source: 'mcp:remember',
+      visibility: 'world',
+    }, { source_id: 'default' });
+    await engine.putPage('notes/quarantined-origin', {
+      title: 'Quarantined Origin',
+      type: 'note',
+      compiled_truth: 'body of notes/quarantined-origin',
+      timeline: '',
+      frontmatter: { visibility: 'world', quarantine: { reason: 'junk_pattern', detail: 'test', assessed_at: '2026-01-01T00:00:00Z' } },
+    }, { sourceId: 'default' });
+    await page('notes/deleted-origin', 'note', { visibility: 'world' });
+    await engine.softDeletePage('notes/deleted-origin', { sourceId: 'default' });
+    const quarantinedOriginFact = await engine.insertFact({
+      entity_slug: 'notes/world',
+      fact: 'World fact from quarantined origin',
+      source: 'mcp:put_page',
+      source_session: ['put_page', 'notes/quarantined-origin'].join(':'),
+      visibility: 'world',
+    }, { source_id: 'default' });
+    const deletedOriginFact = await engine.insertFact({
+      entity_slug: 'notes/world',
+      fact: 'World fact from soft-deleted origin',
+      source: 'mcp:put_page',
+      source_session: ['put_page', 'notes/deleted-origin'].join(':'),
+      visibility: 'world',
+    }, { source_id: 'default' });
+    const vPrivEnt = await checkEgress(engine, cfg, 'typesafe:jev-1.13.0', STATE, [
+      q('pe', fact('world', Number(privateEntityFact.id))),
+      q('qo', fact('world', Number(quarantinedOriginFact.id))),
+      q('do', fact('world', Number(deletedOriginFact.id))),
+    ]);
+    expect(vPrivEnt.refused).toEqual({
+      pe: 'egress_private_denied',
+      qo: 'egress_private_denied',
+      do: 'egress_private_denied',
+    });
+    expect((await checkEgress(null, cfg, 'typesafe:jev-1.13.0', STATE, [q('f2', fact('world'))])).refused).toEqual({ f2: 'egress_private_denied' });
+    const brokenEngine = { executeRaw: async () => { throw new Error('db down'); }, getConfig: async () => '351' } as unknown as BrainEngine;
+    expect((await checkEgress(brokenEngine, cfg, 'typesafe:jev-1.13.0', STATE, [q('f2', fact('world'))])).refused).toEqual({ f2: 'egress_private_denied' });
   });
 
   test('llm: provider follows chat egress rules (private content allowed there)', async () => {
