@@ -73,6 +73,8 @@ export interface SyncPlan {
   readonly syncOpts: { strategy: SyncOpts['strategy']; includeHidden: SyncOpts['includeHidden']; metafilePage: (path: string) => boolean };
   /** GBRA-150: the run's `sync.metafile_pages`, recorded with the bookmark so a mode the source has not applied backfills once. */
   readonly metafilePages: MetafilePagesMode;
+  /** The paths this run leaves at uncommitted working-tree state, recorded with the bookmark (working-tree-paths.ts); absent on a company source. */
+  readonly workingTreePaths?: readonly string[];
   /** Manifest path -> the mode's canonical page path (slug/source_path base). */
   readonly modePath: (p: string) => string;
   /** #5988: the run's content holds (null for company-brain sources); its re-screen paths join the import drain. */
