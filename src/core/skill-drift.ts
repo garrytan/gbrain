@@ -230,7 +230,7 @@ export function analyzeSkillDrift(file: string, markdown: string, surface: CliSu
 
 /** Size of a skill's frontmatter `description:` value in bytes (0 when absent). */
 export function descriptionBytes(markdown: string): number {
-  const fm = /^---\r?\n([\s\S]*?)\r?\n---/.exec(markdown)?.[1];
+  const fm = /^\uFEFF?---\r?\n([\s\S]*?)\r?\n---/.exec(markdown)?.[1];
   if (!fm) return 0;
   const m = /^description:([\s\S]*?)(?=^[A-Za-z_][\w-]*:|(?![\s\S]))/m.exec(fm);
   return m ? Buffer.byteLength(m[1]!.trim()) : 0;

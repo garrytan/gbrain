@@ -52,7 +52,8 @@ export interface ManifestLoadResult {
  */
 function parseSkillName(skillMdPath: string): string | null {
   try {
-    const content = readFileSync(skillMdPath, 'utf-8');
+    // Same fence as parseSkillFrontmatter: a leading BOM and CRLF line endings are an editor's, not the skill's.
+    const content = readFileSync(skillMdPath, 'utf-8').replace(/^\uFEFF/, '').replace(/\r\n/g, '\n');
     const fmMatch = content.match(/^---\n([\s\S]*?)\n---/);
     if (!fmMatch) return null;
     const fm = fmMatch[1];

@@ -109,7 +109,7 @@ function markdownFiles(dir: string): string[] {
 }
 
 function hasTriggers(markdown: string): boolean {
-  const fm = /^---\r?\n([\s\S]*?)\r?\n---/.exec(markdown)?.[1];
+  const fm = /^\uFEFF?---\r?\n([\s\S]*?)\r?\n---/.exec(markdown)?.[1];
   if (!fm) return false;
   const m = /^triggers:[ \t]*(.*)$/m.exec(fm);
   if (!m) return false;
