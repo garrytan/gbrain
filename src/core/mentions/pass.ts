@@ -381,7 +381,7 @@ async function refreshAliases(engine: BrainEngine, managed: boolean, sourceId: s
     if (Date.now() > deadline) break;
     const pages = await engine.executeRaw<DuePage>(
       `SELECT p.id, p.slug, p.source_id, p.knowledge_revision::text AS revision, p.title, p.type, p.compiled_truth, p.timeline, NULL AS mention_ignore, p.frontmatter
-         FROM pages p LEFT JOIN page_mention_state s ON s.page_id = p.id
+         FROM pages p LEFT JOIN page_mention_state s ON s.page_id = p.id AND s.page_id > $3
         WHERE p.source_id = $1 AND p.deleted_at IS NULL AND p.body_storage = 'inline' AND p.type = ANY($2::text[]) AND p.id > $3
           AND (s.page_id IS NULL OR s.alias_revision IS DISTINCT FROM p.knowledge_revision OR s.alias_version IS DISTINCT FROM $4)
         ORDER BY p.id LIMIT $5`, [sourceId, types, after, ALIAS_DERIVATION_VERSION, ALIAS_BATCH]);
@@ -735,7 +735,7 @@ async function reconcileSource(engine: BrainEngine, sourceId: string, gazetteer:
     const pages = await engine.executeRaw<DuePage>(
       `SELECT p.id, p.slug, p.source_id, p.knowledge_revision::text AS revision, p.title, p.type, p.compiled_truth, p.timeline,
               p.frontmatter->'mention_ignore' AS mention_ignore, p.body_storage
-         FROM pages p LEFT JOIN page_mention_state s ON s.page_id = p.id
+         FROM pages p LEFT JOIN page_mention_state s ON s.page_id = p.id AND s.page_id > $3
         WHERE p.source_id = $1 AND p.deleted_at IS NULL AND p.id > $3 AND ${DUE_PREDICATE}
         ORDER BY p.id LIMIT $4`, [sourceId, MENTION_EXTRACTOR_VERSION, after, Math.min(RECONCILE_BATCH, remainingBudget)]);
     if (!pages.length) return;
