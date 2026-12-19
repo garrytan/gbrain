@@ -81,6 +81,8 @@ const DELEGATED_MODULES: Record<string, string[]> = {
   // post-upgrade shares upgrade.ts and never takes it. A plain `upgrade --dry-run`
   // is the channel preview, parsed by runUpgradeDryRun in upgrade-channel.ts.
   upgrade: ['src/commands/upgrade-restart.ts', 'src/commands/upgrade-channel.ts'],
+  // `transcripts audit-unwritten` parses its own flags in transcripts-audit-unwritten.ts (Stage-1 pre-connect).
+  transcripts: ['src/commands/transcripts-audit-unwritten.ts'],
 };
 
 /**
@@ -107,7 +109,7 @@ const DELEGATED_MODULES: Record<string, string[]> = {
  * upgrade-binary-hints.ts prints scripts/install.sh recovery commands (`--no-init`,
  * `--prefix`, `--version`) for another executable, not flags parsed by upgrade or post-upgrade.
  */
-const EXCLUDED_MODULES = ['thin-client-routing.ts', 'persistence-delegate.ts', 'job-isolation.ts', 'strict-args.ts', 'direct-pool-profile.ts', 'flag-equals.ts', 'shared-exposure.ts', 'replay-spawn.ts', 'upgrade-binary-hints.ts'];
+const EXCLUDED_MODULES = ['thin-client-routing.ts', 'persistence-delegate.ts', 'job-isolation.ts', 'strict-args.ts', 'direct-pool-profile.ts', 'flag-equals.ts', 'shared-exposure.ts', 'replay-spawn.ts', 'upgrade-binary-hints.ts', 'transcripts-audit-unwritten.ts'];
 
 function isExcludedModule(p: string): boolean {
   // Basename comparison is path-separator agnostic: on Windows p ends in
