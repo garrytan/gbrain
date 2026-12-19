@@ -1,14 +1,7 @@
 /**
- * Stage B pure 5+1 execution-state classifier for the #12828 shadow
- * write-promise diagnostic.
- *
- * Evaluates parsed transcripts in genuineUserTurnIndexes exchange space,
- * decodes GBrain MCP/CLI write envelopes with strict precedence
- * (`code -> canonical -> write_error -> error`), performs non-aliased e+1
- * lookahead, and emits strictly text-free locators and counts.
- *
- * ZERO imports of src/mcp/dispatch.ts, src/core/operations.ts, or any DB
- * engine module (pinned by import-graph purity test).
+ * Stage B pure 5+1 execution-state classifier for #12828 shadow write-promise diagnostic.
+ * Evaluates genuineUserTurnIndexes exchanges, decodes MCP/CLI envelopes, and emits
+ * strictly text-free locators/counts with zero dispatch/operations/DB imports.
  */
 
 import {
@@ -183,10 +176,10 @@ export type DecodedEnvelopeStatus =
 export interface DecodedWriteEnvelope {
   status: DecodedEnvelopeStatus;
   requestId?: string;
-  /** All validated child/root pending UUIDs for batch write calls (put_pages / remember items[]). */
   requestIds?: string[];
+  /** Pending receipt awaiting owner approval (correct pending/proposed, memory_propose awaiting_owner). */
+  awaitingOwnerApproval?: boolean;
   isWithdrawalOrSupersede: boolean;
-  /** Transient RAM-only target tokens extracted from tool input & envelope. Never persisted. */
   targetTokens: TargetTokens;
 }
 
@@ -673,7 +666,12 @@ export function decodeWriteToolEnvelope(params: {
     env.state === 'recovering' ||
     env.state === 'proposed'
   ) {
-    return { status: 'write_pending', requestId: extractPendingRequestId(env), isWithdrawalOrSupersede, targetTokens };
+    const requestId = extractPendingRequestId(env);
+    const awaitingOwnerApproval =
+      env.status === 'awaiting_owner' ||
+      env.state === 'proposed' ||
+      (op === 'correct' && env.state === 'pending' && !requestId);
+    return { status: 'write_pending', requestId, awaitingOwnerApproval, isWithdrawalOrSupersede, targetTokens };
   }
   const envQuarantined =
     typeof env.quarantined === 'number' && typeof env.count === 'number'
@@ -1169,7 +1167,7 @@ function resolveObservedMemoryWrites(
         (id) => db.pendingRequests.get(id.toLowerCase()) ?? db.pendingRequests.get(id) ?? { status: 'unresolvable' as const },
       );
       if (resolutions.length === 0) {
-        resolvedOutcomes.push({ ev, status: 'status_unobservable', dbSubCode: 'receipt_unresolvable' });
+        resolvedOutcomes.push(ev.decoded.awaitingOwnerApproval ? { ev, status: 'write_pending' } : { ev, status: 'status_unobservable', dbSubCode: 'receipt_unresolvable' });
         continue;
       }
       if (resolutions.some((r) => r.status === 'committed')) {
@@ -1181,7 +1179,7 @@ function resolveObservedMemoryWrites(
         continue;
       }
       if (resolutions.some((r) => r.status === 'unresolvable')) {
-        resolvedOutcomes.push({ ev, status: 'status_unobservable', dbSubCode: 'receipt_unresolvable' });
+        resolvedOutcomes.push(ev.decoded.awaitingOwnerApproval ? { ev, status: 'write_pending' } : { ev, status: 'status_unobservable', dbSubCode: 'receipt_unresolvable' });
         continue;
       }
       if (resolutions.some((r) => r.status === 'pending')) {
@@ -1364,9 +1362,9 @@ function classifySingleExchange(
   if (blindSub) return emit('incomplete_evidence', blindSub);
   if (opts.truncatedWindow) return emit('incomplete_evidence', 'truncated_window');
 
-  // 2. Resolve observed GBrain memory write calls
+  // 2. Resolve observed GBrain memory write calls (defer unrelated_write below Steps 3-5)
   const writeOutcome = resolveObservedMemoryWrites(exchange, followup, evaluated, opts.db);
-  if (writeOutcome) {
+  if (writeOutcome && writeOutcome.state !== 'unrelated_write') {
     return emit(writeOutcome.state, writeOutcome.subCode);
   }
 
@@ -1425,7 +1423,8 @@ function classifySingleExchange(
     return emit('incomplete_evidence', 'subagent_writes_unobserved');
   }
 
-  // 6. Housekeeping-only write invoked during signalled exchange e (complete evidence, distinct gap)
+  // 6. Unrelated or housekeeping-only write invoked during exchange e (complete evidence, distinct gap)
+  if (writeOutcome) return emit(writeOutcome.state, writeOutcome.subCode);
   if (exchange.calls.some((c) => c.kind === 'housekeeping_write')) {
     return emit('unrelated_write', 'housekeeping_write_only');
   }

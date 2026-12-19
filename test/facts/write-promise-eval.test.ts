@@ -1538,5 +1538,115 @@ describe('Slice 1: Parser backward compatibility, redaction, adversarial strippi
     expect(sMalformed.findings[0]!.sub_code).toBe('tool_result_status_unobservable');
     expect(sMalformed.complete_evidence_exchanges).toBe(0);
     expect(sMalformed.complete_evidence_signalled).toBe(0);
+
+    // Unrelated write does NOT short-circuit Step 3 opt-out, Step 4 --check-db ambient writeback, or Step 5 blind spots
+    const pUnrelOpt = join(workDir, 'unrel-plus-optout.jsonl');
+    writeFileSync(
+      pUnrelOpt,
+      [
+        JSON.stringify({ type: 'user', timestamp: '2026-12-18T10:00:00Z', message: { role: 'user', content: "Don't save this, just for this chat: acme-example uses temporary staging." } }),
+        JSON.stringify({
+          type: 'assistant',
+          timestamp: '2026-12-18T10:00:01Z',
+          message: {
+            role: 'assistant',
+            content: [
+              { type: 'text', text: "Got it, I'll remember not to store acme-example staging." },
+              { type: 'tool_use', id: 'uo1', name: 'mcp__gbrain__remember', input: { entity: 'companies/widget-co', fact: 'widget-co office Austin' } },
+            ],
+          },
+        }),
+        JSON.stringify({
+          type: 'user',
+          timestamp: '2026-12-18T10:00:02Z',
+          message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'uo1', content: [{ type: 'text', text: JSON.stringify({ id: 1, status: 'inserted' }) }] }] },
+        }),
+      ].join('\n') + '\n',
+      'utf8',
+    );
+    const sUnrelOpt = classifyTranscriptWritePromises(parseTranscript(pUnrelOpt, { collectWriteResultMeta: true }), { transcriptPath: pUnrelOpt });
+    expect(sUnrelOpt.findings[0]!.execution_state).toBe('intentional_non_retention');
+    expect(sUnrelOpt.findings[0]!.sub_code).toBe('user_explicit_opt_out');
+
+    const pUnrelAmb = join(workDir, 'unrel-plus-ambient.jsonl');
+    writeFileSync(
+      pUnrelAmb,
+      [
+        JSON.stringify({ type: 'user', timestamp: '2026-12-18T10:00:00Z', message: { role: 'user', content: 'Actually acme-example uses quarterly billing.' } }),
+        JSON.stringify({
+          type: 'assistant',
+          timestamp: '2026-12-18T10:00:01Z',
+          message: {
+            role: 'assistant',
+            content: [
+              { type: 'text', text: "Got it, I'll remember quarterly billing for acme-example." },
+              { type: 'tool_use', id: 'ua1', name: 'mcp__gbrain__remember', input: { entity: 'companies/widget-co', fact: 'widget-co office Austin' } },
+            ],
+          },
+        }),
+        JSON.stringify({
+          type: 'user',
+          timestamp: '2026-12-18T10:00:02Z',
+          message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'ua1', content: [{ type: 'text', text: JSON.stringify({ id: 2, status: 'inserted' }) }] }] },
+        }),
+      ].join('\n') + '\n',
+      'utf8',
+    );
+    const parsedUnrelAmb = parseTranscript(pUnrelAmb, { collectWriteResultMeta: true });
+    const sUnrelAmbDb = classifyTranscriptWritePromises(parsedUnrelAmb, {
+      transcriptPath: pUnrelAmb,
+      db: {
+        pendingRequests: new Map(),
+        sessionFacts: [{ fact: 'acme-example uses quarterly billing', entity_slug: 'companies/acme-example', created_at: '2026-12-18T10:00:05Z' }],
+      },
+    });
+    expect(sUnrelAmbDb.findings[0]!.execution_state).toBe('successful_durable_write');
+    expect(sUnrelAmbDb.findings[0]!.sub_code).toBe('committed_ambient_writeback');
+    const sUnrelBlind = classifyTranscriptWritePromises(parsedUnrelAmb, {
+      transcriptPath: pUnrelAmb,
+      autoWritebackEnabled: true,
+    });
+    expect(sUnrelBlind.findings[0]!.execution_state).toBe('incomplete_evidence');
+    expect(sUnrelBlind.findings[0]!.sub_code).toBe('ambient_writeback_unobservable');
+
+    // Awaiting-owner receipts (correct proposed/pending, unapproved memory_propose) stay write_pending under --check-db
+    const awaitingDbCases = [
+      { name: 'correct-proposed-db', toolName: 'mcp__gbrain__correct', env: { receipt_id: 'rcpt-prop', state: 'proposed', confirmed: false } },
+      { name: 'correct-pending-db', toolName: 'mcp__gbrain__correct', env: { receipt_id: 'rcpt-pend', state: 'pending', confirmed: false } },
+      { name: 'propose-awaiting-db', toolName: 'mcp__gbrain__memory_propose', env: { status: 'awaiting_owner', request_id: 'prop-unapproved-1' } },
+      { name: 'propose-uuid-unapproved-db', toolName: 'mcp__gbrain__memory_propose', env: { status: 'awaiting_owner', request_id: '88888888-8888-4888-8888-888888888888' } },
+    ] as const;
+    for (const c of awaitingDbCases) {
+      const p = join(workDir, `${c.name}.jsonl`);
+      writeFileSync(
+        p,
+        [
+          JSON.stringify({ type: 'user', timestamp: '2026-12-18T10:00:00Z', message: { role: 'user', content: 'Actually acme-example uses quarterly billing.' } }),
+          JSON.stringify({
+            type: 'assistant',
+            timestamp: '2026-12-18T10:00:01Z',
+            message: {
+              role: 'assistant',
+              content: [
+                { type: 'text', text: "Got it, I'll remember acme-example uses quarterly billing." },
+                { type: 'tool_use', id: 'tu-aw', name: c.toolName, input: { entity: 'companies/acme-example', fact: 'acme-example quarterly billing' } },
+              ],
+            },
+          }),
+          JSON.stringify({
+            type: 'user',
+            timestamp: '2026-12-18T10:00:02Z',
+            message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'tu-aw', is_error: false, content: [{ type: 'text', text: JSON.stringify(c.env) }] }] },
+          }),
+        ].join('\n') + '\n',
+        'utf8',
+      );
+      const s = classifyTranscriptWritePromises(parseTranscript(p, { collectWriteResultMeta: true }), {
+        transcriptPath: p,
+        db: { pendingRequests: new Map(), sessionFacts: [] },
+      });
+      expect(s.findings[0]!.execution_state).toBe('attempted_write');
+      expect(s.findings[0]!.sub_code).toBe('write_pending');
+    }
   });
 });
