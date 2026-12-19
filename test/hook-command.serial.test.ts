@@ -5,7 +5,8 @@
  * a separate task). Fail-open everywhere, heartbeat schema allowlist, digest
  * section allowlist + cap, corpus redaction/dedup/retention, parser drift.
  */
-import { describe, test, expect, beforeEach, afterEach } from 'bun:test';
+import { describe, test, expect, beforeEach, afterEach, spyOn } from 'bun:test';
+import * as nodeFs from 'node:fs';
 import {
   copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync,
   rmSync, statSync, utimesSync, writeFileSync,
@@ -27,7 +28,7 @@ import {
   HOOK_EVENTS,
   type HookHeartbeatEntry,
 } from '../src/commands/hook.ts';
-import { writeHeartbeat } from '../src/core/context/hook-heartbeat.ts';
+import { writeHeartbeat, HEARTBEAT_MAX_BYTES, HEARTBEAT_TARGET_BYTES } from '../src/core/context/hook-heartbeat.ts';
 import { pushStatusPathForRoot } from '../src/core/workspace-push.ts';
 import {
   ensureIpcSecret,
@@ -1138,10 +1139,43 @@ describe('heartbeat', () => {
     expect(JSON.parse(lines[lines.length - 1]).event).toBe('stop');
   });
 
-  test('file compacted to HEARTBEAT_MAX_LINES once it exceeds 2x the cap', async () => {
+  // A real entry: full ISO timestamp and a reason code, ~95 bytes like the
+  // lines a live brain writes (measured 90 to 112 bytes on hook heartbeats).
+  const realSeed = JSON.stringify({ ts: '2026-12-19T10:00:00.000Z', event: 'stop', outcome: 'ok', reason: 'wb_banked', duration_ms: 12 });
+
+  test('a full-size log (past the old 400KB trigger, under the byte ceiling) is appended without being read back', async () => {
     const p = await heartbeatPath();
-    const seed = JSON.stringify({ ts: 't', event: 'stop', outcome: 'ok', duration_ms: 1 });
-    writeFileSync(p, Array.from({ length: 2 * HEARTBEAT_MAX_LINES + 100 }, () => seed).join('\n') + '\n');
+    writeFileSync(p, Array.from({ length: HEARTBEAT_MAX_LINES + 1000 }, () => realSeed).join('\n') + '\n');
+    expect(statSync(p).size).toBeGreaterThan(400_000);
+    expect(statSync(p).size).toBeLessThan(HEARTBEAT_MAX_BYTES);
+    const reads = spyOn(nodeFs, 'readFileSync');
+    try {
+      await writeHeartbeat({ ts: new Date().toISOString(), event: 'stop', outcome: 'ok', duration_ms: 1 });
+      expect(reads.mock.calls.filter((c) => String(c[0]) === p).length).toBe(0);
+    } finally {
+      reads.mockRestore();
+    }
+    const lines = readFileSync(p, 'utf8').split('\n').filter((l) => l.trim());
+    expect(lines.length).toBe(HEARTBEAT_MAX_LINES + 1001);
+  });
+
+  test('a log of few but long lines is compacted by bytes once it passes the ceiling', async () => {
+    const p = await heartbeatPath();
+    const long = JSON.stringify({ ts: '2026-12-19T10:00:00.000Z', event: 'stop', outcome: 'degraded', reason: 'x', hint: 'h'.repeat(400), duration_ms: 1 });
+    const n = Math.ceil(HEARTBEAT_MAX_BYTES / long.length) + 50;
+    expect(n).toBeLessThan(2 * HEARTBEAT_MAX_LINES);
+    writeFileSync(p, Array.from({ length: n }, () => long).join('\n') + '\n');
+    await writeHeartbeat({ ts: new Date().toISOString(), event: 'session-end', outcome: 'ok', duration_ms: 1 });
+    expect(statSync(p).size).toBeLessThanOrEqual(HEARTBEAT_TARGET_BYTES);
+    const lines = readFileSync(p, 'utf8').split('\n').filter((l) => l.trim());
+    expect(JSON.parse(lines[lines.length - 1]).event).toBe('session-end');
+  });
+
+  test('file compacted to HEARTBEAT_MAX_LINES once it exceeds the byte ceiling', async () => {
+    const p = await heartbeatPath();
+    const seed = realSeed;
+    const n = Math.ceil(HEARTBEAT_MAX_BYTES / seed.length) + 100;
+    writeFileSync(p, Array.from({ length: n }, () => seed).join('\n') + '\n');
     await runHook(['stop'], { stdin: JSON.stringify({ session_id: 'cap' }) });
     const lines = readFileSync(p, 'utf8').split('\n').filter((l) => l.trim());
     expect(lines.length).toBe(HEARTBEAT_MAX_LINES);
