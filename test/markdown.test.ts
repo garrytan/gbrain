@@ -402,6 +402,43 @@ describe('issue #1939 — non-string frontmatter coercion', () => {
   });
 });
 
+// The filename fallback title capitalized with ASCII `\b\w`, so an accented first
+// letter stayed lowercase and the letter after it was upcased ("üBer Cool"), and
+// it stripped only `.md`, so a synced `.mdx` page kept "Bar.Mdx" in its title.
+describe('filename fallback title (no frontmatter title, no H1)', () => {
+  const titleOf = (path: string) => parseMarkdown('body text\n', path).title;
+
+  test('an accented first letter is capitalized, not the letter after it', () => {
+    expect(titleOf('notes/über-cool.md')).toBe('Über Cool');
+    expect(titleOf('people/élodie-example.md')).toBe('Élodie Example');
+    expect(titleOf('ça-marche.md')).toBe('Ça Marche');
+  });
+
+  test('a .mdx extension is stripped like .md', () => {
+    expect(titleOf('wiki/foo-bar.mdx')).toBe('Foo Bar');
+    expect(titleOf('wiki/foo-bar.MDX')).toBe('Foo Bar');
+    expect(titleOf('wiki/foo-bar.MD')).toBe('Foo Bar');
+  });
+
+  test('plain ASCII names are titled exactly as before', () => {
+    expect(titleOf('people/alice-example.md')).toBe('Alice Example');
+    expect(titleOf("o'brien-example.md")).toBe("O'Brien Example");
+    expect(titleOf('foo.bar.md')).toBe('Foo.Bar');
+    expect(titleOf('2024-notes_draft.md')).toBe('2024 Notes Draft');
+    expect(titleOf('acme-example.txt')).toBe('Acme Example.Txt');
+  });
+
+  test('scripts without case and inner letters are left alone', () => {
+    expect(titleOf('日本語-メモ.md')).toBe('日本語 メモ');
+    expect(titleOf('McDonald-example.md')).toBe('McDonald Example');
+  });
+
+  test('a frontmatter title or a body H1 still wins over the filename', () => {
+    expect(parseMarkdown('---\ntitle: kept as is\n---\nbody\n', 'über-cool.mdx').title).toBe('kept as is');
+    expect(parseMarkdown('# from the heading\n', 'über-cool.mdx').title).toBe('from the heading');
+  });
+});
+
 // issue #2446 — when frontmatter has no `title:`, prefer the body's first H1
 // over the slug/filename-humanized fallback. Slug-based imports (contacts,
 // calendar) carry a correct `# Heading` but no frontmatter title; humanizing
