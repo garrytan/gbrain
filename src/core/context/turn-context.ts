@@ -464,7 +464,7 @@ export async function assembleTurnContext(
           onWithheld,
           onDegraded: (stage, err) => armFailures.push(mapErrorToCoverageFailure(err, stage)),
         }));
-        pointers = block?.pointers.slice(0, DEFAULT_MAX_POINTERS) ?? [];
+        pointers = (block?.pointers.slice(0, DEFAULT_MAX_POINTERS) ?? []).map((p) => tagRecordVisibility(p, 'world'));
       }
     } catch (err) { // silent-read-ok: reflex pointer failure degrades arm without aborting turn assembly
       armFailures.push(mapErrorToCoverageFailure(err, 'reflex_pointers'));
@@ -480,7 +480,7 @@ export async function assembleTurnContext(
           maxPages: MAX_VOLUNTEERED_PAGES,
           excludeSlugs,
           windowSize: window.length,
-        });
+        }).map((v) => tagRecordVisibility(v, 'world'));
       }
     } catch (err) { // silent-read-ok: volunteer gate failure degrades arm without aborting turn assembly
       armFailures.push(mapErrorToCoverageFailure(err, 'volunteer_gate'));
@@ -563,7 +563,12 @@ export async function assembleTurnContext(
       startedAt, prompt: window.at(-1)?.text ?? '', priorContextText: opts.priorContextText, pointers: budget.pointers, volunteered: budget.volunteered,
     }))).catch(() => null);
   if (s6?.window) {
-    budget = renderWithinBudget(s6.window.pointers, s6.window.volunteered, rawFacts, maxBytes);
+    budget = renderWithinBudget(
+      s6.window.pointers.map((p) => tagRecordVisibility(p, 'world')),
+      s6.window.volunteered.map((v) => tagRecordVisibility(v, 'world')),
+      rawFacts,
+      maxBytes,
+    );
   }
 
   const baseResult: TurnContextResult = {

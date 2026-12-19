@@ -329,6 +329,8 @@ export function classifyRuleAuthority(input: {
     channel.includes('transcript') ||
     channel.includes('quote');
 
+  // Strict monotonic lowering (lowest rank -> highest rank) so lower-authority signals
+  // can never be elevated by higher-authority channel/source prefixes.
   if (isQuoted || tier === 'external_untrusted' || contentOrigin === 'tool_output' || attributedTo === 'other') {
     return {
       rank: 5,
@@ -342,10 +344,10 @@ export function classifyRuleAuthority(input: {
     };
   }
 
-  if (tier === 'tool_observed' || channel.startsWith('connector:') || channel.startsWith('import:') || source.startsWith('import:')) {
+  if (tier === 'unknown') {
     return {
-      rank: 30,
-      authority_class: 'tool_observed_import',
+      rank: 10,
+      authority_class: 'unknown_origin',
       origin_type: 'inferred',
       is_owner_authority: false,
       trust_tier: tier,
@@ -368,12 +370,38 @@ export function classifyRuleAuthority(input: {
     };
   }
 
-  if (tier === 'user_confirmed') {
+  if (tier === 'agent_written') {
+    if (contentOrigin === 'user_said') {
+      // Honor src/core/trust/tier.ts invariant: OWNER_TIER_FLOOR = operator_curated and tool_observed > agent_written.
+      return {
+        rank: 25,
+        authority_class: 'owner_relayed_user_said',
+        origin_type: 'explicit',
+        is_owner_authority: false,
+        trust_tier: tier,
+        attributed_to: attributedTo,
+        content_origin: contentOrigin,
+        quoted: false,
+      };
+    }
     return {
-      rank: 60,
-      authority_class: 'owner_confirmed_correction',
-      origin_type: 'explicit',
-      is_owner_authority: true,
+      rank: 20,
+      authority_class: 'agent_guess_inferred',
+      origin_type: 'inferred',
+      is_owner_authority: false,
+      trust_tier: tier,
+      attributed_to: attributedTo,
+      content_origin: contentOrigin,
+      quoted: false,
+    };
+  }
+
+  if (tier === 'tool_observed' || channel.startsWith('connector:') || channel.startsWith('import:') || source.startsWith('import:')) {
+    return {
+      rank: 30,
+      authority_class: 'tool_observed_import',
+      origin_type: 'inferred',
+      is_owner_authority: false,
       trust_tier: tier,
       attributed_to: attributedTo,
       content_origin: contentOrigin,
@@ -394,38 +422,11 @@ export function classifyRuleAuthority(input: {
     };
   }
 
-  if (tier === 'agent_written' && contentOrigin === 'user_said') {
-    // Honor src/core/trust/tier.ts invariant: OWNER_TIER_FLOOR = operator_curated and tool_observed > agent_written.
-    return {
-      rank: 25,
-      authority_class: 'owner_relayed_user_said',
-      origin_type: 'explicit',
-      is_owner_authority: false,
-      trust_tier: tier,
-      attributed_to: attributedTo,
-      content_origin: contentOrigin,
-      quoted: false,
-    };
-  }
-
-  if (tier === 'agent_written') {
-    return {
-      rank: 20,
-      authority_class: 'agent_guess_inferred',
-      origin_type: 'inferred',
-      is_owner_authority: false,
-      trust_tier: tier,
-      attributed_to: attributedTo,
-      content_origin: contentOrigin,
-      quoted: false,
-    };
-  }
-
   return {
-    rank: 10,
-    authority_class: 'unknown_origin',
-    origin_type: 'inferred',
-    is_owner_authority: false,
+    rank: 60,
+    authority_class: 'owner_confirmed_correction',
+    origin_type: 'explicit',
+    is_owner_authority: true,
     trust_tier: tier,
     attributed_to: attributedTo,
     content_origin: contentOrigin,
