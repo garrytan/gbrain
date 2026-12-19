@@ -79,6 +79,7 @@ function createHarness(
     module: mod,
     exports: mod.exports,
     require: (id: string) => modules[id],
+    React: react,
     AbortController,
     Map,
     Date,
