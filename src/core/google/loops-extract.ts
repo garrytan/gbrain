@@ -33,6 +33,7 @@ import { hasBulkCategory } from './gmail-categories.ts';
 import { isExcludedByLabels, loadLoopsExclusionPolicy, NO_EXCLUSION, pageLabelIds, type LoopsExclusionPolicy } from './loops-exclusion.ts';
 import { bareAddress, hasExcludedGmailPageLabel, isExcludedGmailMessage, isUnsentGmailDraft, type GmailMessageMeta, type GmailThreadData } from './types.ts';
 import { resolveCounterparty, type ResolvedCounterparty } from './counterparty.ts';
+import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { maintenanceTransaction } from '../persistence/attribution.ts';
 import { deriveTrust } from '../trust/taint.ts';
 import { applyGateDecision, derivedGateConfig, derivedGateInput } from '../trust/derived-gate.ts';
@@ -191,7 +192,7 @@ A pending decision is an explicit question/choice in the thread that nobody has 
 
 Rules:
 - Output STRICT JSON, nothing else:
-  {"commitments":[{"direction":"owed_by_me"|"owed_to_me","text":"...","counterparty_name":"...","counterparty_email":"...","due_iso":"YYYY-MM-DD"|null,"quote":"..."}],"decisions_pending":[{"text":"...","quote":"..."}]}
+  {"commitments":[{"direction":"owed_by_me"|"owed_to_me","text":"...","counterparty_name":"...","counterparty_email":"...","due_iso":"YYYY-MM-DD"|null,"quote":"..."}],"decisions_pending":[{"text":"...","counterparty_name":"...","counterparty_email":"...","quote":"..."}]}
 - "quote" is a VERBATIM sentence from the thread (max 200 chars) proving the item. Never paraphrase the quote.
 - "due_iso" only when a date is explicit or clearly derivable ("by Friday" relative to the message date); otherwise null.
 - Only real, unresolved items. A promise already fulfilled in a later message is NOT an open loop.
@@ -209,6 +210,8 @@ export interface ExtractedCommitment {
 
 export interface ExtractedDecision {
   text: string;
+  counterparty_name: string;
+  counterparty_email: string;
   quote: string;
 }
 
@@ -248,6 +251,16 @@ function isDecision(d: unknown): d is ExtractedDecision {
   return typeof o.text === 'string' && o.text.trim().length > 0 && typeof o.quote === 'string';
 }
 
+function normalizeCounterpartyEmail(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  const trimmed = raw.trim();
+  const lt = trimmed.indexOf('<');
+  const gt = lt === -1 ? -1 : trimmed.indexOf('>', lt + 1);
+  const inner = gt !== -1 ? trimmed.slice(lt + 1, gt).trim() : '';
+  const addr = inner.includes('@') && !/\s/.test(inner) ? inner : trimmed;
+  return addr.toLowerCase().slice(0, 254);
+}
+
 /**
  * ALL-or-nothing parse barrier (chronicle pattern): the whole response must
  * validate or NOTHING is written. Returns null on any malformed element.
@@ -278,6 +291,8 @@ export function parseLoopsJson(text: string): LoopsExtraction | null {
     })),
     decisions_pending: (o.decisions_pending as ExtractedDecision[]).map((d) => ({
       text: d.text.trim().slice(0, 500),
+      counterparty_name: typeof d.counterparty_name === 'string' ? d.counterparty_name.trim().slice(0, 200) : '',
+      counterparty_email: normalizeCounterpartyEmail(d.counterparty_email),
       quote: d.quote.slice(0, 200),
     })),
   };
@@ -349,6 +364,7 @@ interface ExistingThreadLoop {
   dedup_key: string;
   quote: string | null;
   last_activity_at: string | Date | null;
+  counterparty_email: string | null;
 }
 
 function toEpochMs(value: string | Date | null | undefined): number {
@@ -358,7 +374,7 @@ function toEpochMs(value: string | Date | null | undefined): number {
 
 async function loadThreadLlmLoops(engine: BrainEngine, sourceId: string, threadId: string, forUpdate = false): Promise<ExistingThreadLoop[]> {
   const rows = await engine.executeRaw<ExistingThreadLoop>(
-    `SELECT id, loop_type, status, dedup_key, evidence->0->>'quote' AS quote, last_activity_at FROM open_loops
+    `SELECT id, loop_type, status, dedup_key, evidence->0->>'quote' AS quote, last_activity_at, counterparty_email FROM open_loops
       WHERE source_id = $1 AND thread_id = $2 AND detector = 'llm_extract'
         AND loop_type IN ('commitment_owed_by_me', 'commitment_owed_to_me', 'decision_pending')
       ORDER BY (status = 'open') DESC, id${forUpdate ? ' FOR UPDATE' : ''}`,
@@ -457,6 +473,27 @@ async function projectCommitmentFact(
   }
 }
 
+async function resolveCounterpartyBestEffort(
+  engine: BrainEngine,
+  sourceId: string,
+  slug: string,
+  ref: { name: string; email: string },
+): Promise<ResolvedCounterparty | null> {
+  if (!ref.name && !ref.email) return null;
+  try {
+    return await resolveCounterparty(engine, sourceId, ref);
+  } catch (err) {
+    rethrowCapabilityRefusal(err);
+    const code = (err as { code?: unknown })?.code;
+    console.warn(
+      `[loops_extract] counterparty resolution failed slug=${slug} source=${sourceId}` +
+        ` (${typeof code === 'string' ? code : err instanceof Error ? err.name : 'error'}): ` +
+        `${(err instanceof Error ? err.message : String(err)).slice(0, 200)}`,
+    );
+    return null;
+  }
+}
+
 async function writePendingLoopLinks(
   engine: BrainEngine,
   sourceId: string,
@@ -510,6 +547,7 @@ async function commitThreadLoopRevision(
     const liveLoops = await loadThreadLlmLoops(tx, opts.sourceId, opts.threadId, true);
     const liveById = new Map(liveLoops.map((row) => [row.id, row]));
     const freshLoopIds = new Set<number>();
+    const writtenDecisionKeys = new Set<string>();
 
     for (const item of opts.pendingUpserts) {
       const dedupKey = resolveLoopDedupKey(liveLoops, opts.threadId, item.loopType, item.direction, item.summary, item.quote);
@@ -519,7 +557,19 @@ async function commitThreadLoopRevision(
         freshLoopIds.add(existingRow.id);
         continue;
       }
-      const { id } = await upsertOpenLoop(tx, { ...item.upsert, dedupKey });
+      const upsert =
+        item.loopType === 'decision_pending' && existingRow !== undefined
+          ? {
+              ...item.upsert,
+              counterpartySlug: null,
+              counterpartySourceId: null,
+              counterpartyEmail: existingRow.counterparty_email ?? null,
+            }
+          : item.loopType === 'decision_pending' && writtenDecisionKeys.has(dedupKey)
+            ? { ...item.upsert, counterpartySlug: null, counterpartySourceId: null, counterpartyEmail: null }
+            : item.upsert;
+      const { id } = await upsertOpenLoop(tx, { ...upsert, dedupKey });
+      if (item.loopType === 'decision_pending') writtenDecisionKeys.add(dedupKey);
       loopIds.push(id);
       freshLoopIds.add(id);
     }
@@ -740,14 +790,10 @@ export async function runLoopsExtract(
     // The facts layer's slugify holding fallback is fine for facts, but a
     // phantom slug on the loop row would group `gbrain waiting` under a
     // person that doesn't exist and miss every entity-card lookup.
-    let counterparty: ResolvedCounterparty | null = null;
-    if (counterpartyRef) {
-      try {
-        counterparty = await resolveCounterparty(engine, payload.sourceId, { name: c.counterparty_name, email: c.counterparty_email });
-      } catch {
-        /* resolution is best-effort */
-      }
-    }
+    const counterparty = await resolveCounterpartyBestEffort(engine, payload.sourceId, payload.slug, {
+      name: c.counterparty_name,
+      email: c.counterparty_email,
+    });
 
     pendingUpserts.push({
       loopType,
@@ -781,6 +827,10 @@ export async function runLoopsExtract(
   }
 
   for (const d of extraction.decisions_pending) {
+    const counterparty = await resolveCounterpartyBestEffort(engine, payload.sourceId, payload.slug, {
+      name: d.counterparty_name,
+      email: d.counterparty_email,
+    });
     pendingUpserts.push({
       loopType: 'decision_pending',
       direction: 'decision',
@@ -789,6 +839,9 @@ export async function runLoopsExtract(
       upsert: {
         sourceId: payload.sourceId,
         loopType: 'decision_pending',
+        counterpartySlug: counterparty?.slug ?? null,
+        counterpartySourceId: counterparty?.sourceId ?? null,
+        counterpartyEmail: d.counterparty_email || null,
         summary: d.text,
         evidence: [{ page_slug: payload.slug, ...(d.quote ? { quote: d.quote } : {}) }],
         threadId,

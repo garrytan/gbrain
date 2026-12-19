@@ -110,6 +110,24 @@ describe('entity card open-loop-backed open_threads', () => {
     }
   });
 
+  test('decision_pending open loop surfaces on entity card with direction omitted (never their_turn)', async () => {
+    const { id } = await upsertOpenLoop(
+      engine,
+      loop({
+        dedupKey: 'commit:eeeeeeee',
+        loopType: 'decision_pending',
+        detector: 'llm_extract',
+        summary: 'Decide whether to renew vendor contract',
+      }),
+    );
+    const c = await card();
+    const t = c.open_threads.find((x) => x.loop_id === id);
+    expect(t).toBeDefined();
+    expect(t!.direction).toBeUndefined();
+    expect('direction' in t!).toBe(false);
+    expect(t!.counterparty).toBe('people/alice-example');
+  });
+
   test('due_at rides through on the thread', async () => {
     const due = new Date(Date.now() + 3 * 86_400_000).toISOString();
     await upsertOpenLoop(
