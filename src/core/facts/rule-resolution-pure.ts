@@ -702,7 +702,13 @@ export function resolveRuleCandidatesPure(
     else remaining.push(c);
   }
 
-  superseded.sort((a, b) => a.id.localeCompare(b.id));
+  const compareRuleStable = (a: ResolvedRuleCandidate, b: ResolvedRuleCandidate): number =>
+    (a.rule_ref ?? '').localeCompare(b.rule_ref ?? '') ||
+    a.provenance.localeCompare(b.provenance) ||
+    a.effective_disposition.localeCompare(b.effective_disposition) ||
+    a.claim.localeCompare(b.claim) ||
+    a.id.localeCompare(b.id);
+  superseded.sort(compareRuleStable);
 
   // 2. Strict normalized scope match & specificity scoring (no permissive stem-overlap fallback).
   const matched: ResolvedRuleCandidate[] = [];
@@ -753,16 +759,16 @@ export function resolveRuleCandidatesPure(
     else topAuthority.push(c);
   }
 
-  rejectedLowerAuthority.sort((a, b) => a.id.localeCompare(b.id));
+  rejectedLowerAuthority.sort(compareRuleStable);
 
   // 4. Select highest specificity tier among top-authority candidates; keep broader rule as fallback_parent.
   const maxSpecificity = Math.max(...topAuthority.map((c) => c.specificity_score));
   const winners = topAuthority
     .filter((c) => c.specificity_score === maxSpecificity)
-    .sort((a, b) => a.id.localeCompare(b.id) || a.claim.localeCompare(b.claim));
+    .sort(compareRuleStable);
   const broader = topAuthority
     .filter((c) => c.specificity_score < maxSpecificity)
-    .sort((a, b) => (b.specificity_score - a.specificity_score) || a.id.localeCompare(b.id));
+    .sort((a, b) => (b.specificity_score - a.specificity_score) || compareRuleStable(a, b));
   const fallbackParent = broader[0] ?? null;
 
   // 5. Deduplicate identical claims/dispositions; detect unresolved comparable-authority conflicts.
@@ -771,9 +777,7 @@ export function resolveRuleCandidatesPure(
     const sig = `${w.effective_disposition}::${w.claim.trim().toLowerCase()}`;
     if (!distinctSignatures.has(sig)) distinctSignatures.set(sig, w);
   }
-  const uniqueWinners = [...distinctSignatures.values()].sort(
-    (a, b) => a.id.localeCompare(b.id) || a.claim.localeCompare(b.claim),
-  );
+  const uniqueWinners = [...distinctSignatures.values()].sort(compareRuleStable);
 
   if (uniqueWinners.length > 1) {
     const conflictingIds = uniqueWinners.map((w) => w.id);
