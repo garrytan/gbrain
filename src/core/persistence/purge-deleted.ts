@@ -11,7 +11,7 @@ import { isWriteCapacityWait } from './admission-retry.ts';
 import { readBackgroundPauseShare, resolveAdmissionOrigin } from './admission-origin.ts';
 import { withBeliefBatch } from '../belief/ledger.ts';
 import { markBeliefCommits } from '../belief/append.ts';
-import { linkStreamSlugs, redactExpiredPageJournal } from './page-purge.ts';
+import { backendBlobsOfPage, deleteFilesOfPurgedPages, deletePurgedPageBlobs, linkStreamSlugs, redactExpiredPageJournal } from './page-purge.ts';
 import { derivedRowsFrom, hideDerivedRows, type DerivationRef, type DerivedRow } from '../facts/derivation-inputs.ts';
 import { filterSameSourceDerivedFactRows, listDerivedFactTargetSlugs, listDerivedFactTargetSlugsFromRows, mirrorScrubbedDerivedPagesToDisk, readReferencedPageDerivationInputs, rebuildScrubbedDerivedPages, scrubDerivedPageFacts, type RewrittenDerivedPage, type ScrubbedFactMarker } from '../facts/derived-page-purge.ts';
 import { identityDowngradePurgeHold } from '../engine-sql/identity-downgrade-purge-hold.ts';
@@ -304,7 +304,8 @@ interface RecordedExpiry { slugs: string[]; exclude: number[]; blocked: DeletedP
  * delete (`exclude`). A content failure counts toward the shared purge park (purge-parks.ts), so after
  * PURGE_PARK_LIMIT failures it is parked and skipped, like the managed purge's; a transient one is retried next run.
  */
-async function expireRecordedTombstones(engine: BrainEngine, olderThanHours: number, retryParked: boolean, held: ReadonlySet<number>, only?: PurgeFilter, breakerAllowed?: ReadonlySet<string>): Promise<RecordedExpiry> {
+async function expireRecordedTombstones(engine: BrainEngine, olderThanHours: number, retryParked: boolean, held: ReadonlySet<number>, only?: PurgeFilter, breakerAllowed?: ReadonlySet<string>,
+  config: OperationContext['config'] = { engine: engine.kind }): Promise<RecordedExpiry> {
   assertPurgeAge(olderThanHours);
   const hours = String(Math.floor(olderThanHours));
   const { parkUncarriedInPurge } = await import('../repair/origin-carry.ts');
@@ -325,7 +326,9 @@ async function expireRecordedTombstones(engine: BrainEngine, olderThanHours: num
     try {
       const publicationId = randomUUID(), report = { appended: 0 };
       const rebuiltTargets: { slugs: string[]; unsealed: string[]; pages: RewrittenDerivedPage[]; scrubbedBySlug: Record<string, ScrubbedFactMarker[]> } = { slugs: [], unsealed: [], pages: [], scrubbedBySlug: {} };
+      const blobs: string[] = [];
       const deleted = await maintenanceTransaction(engine, async tx => {
+        blobs.length = 0;
         await declarePersistenceProtocol(tx);
         const preRefInputs = await readReferencedPageDerivationInputs(tx, row.source_id, row.slug, row.id, { includeUnfencedAbout: true });
         const preInputs: DerivationRef[] = [{ table: 'pages', id: row.id }, ...preRefInputs.inputs];
@@ -382,6 +385,7 @@ async function expireRecordedTombstones(engine: BrainEngine, olderThanHours: num
               [row.id, hours, only ? row.deleted_us : null]);
             await expireGonePageFacts(tx, gone);
             if (gone.length > 0) {
+              blobs.push(...await deleteFilesOfPurgedPages(tx, gone));
               await scrubPurgedSlugs(tx, row.source_id, [row.slug]);
               await scrubPurgedNameStores(tx, row.source_id, [row.slug]);
               await scrubPurgedSlugHolds(tx, row.source_id, [{ slug: row.slug, id: row.id, deletedAt: gone[0].deleted_at }]); // before the slug stores: their scrub removes the rename record the hold sweep reads
@@ -392,6 +396,7 @@ async function expireRecordedTombstones(engine: BrainEngine, olderThanHours: num
           });
       });
       run.succeed();
+      await deletePurgedPageBlobs({ engine, config }, blobs);
       if (rebuiltTargets.slugs.length || rebuiltTargets.unsealed.length) {
         await rebuildScrubbedDerivedPages(engine, row.source_id, [...new Set(rebuiltTargets.slugs)], [...new Set(rebuiltTargets.unsealed)]);
       }
@@ -699,13 +704,18 @@ async function purgeOwedPages(engine: BrainEngine, config: OperationContext['con
       const snapshot = await engine.readPageSnapshot(row.slug, { sourceId: row.source_id, includeDeleted: true });
       if (!snapshot?.page.deleted_at) continue;
       if (only && !only({ source_id: row.source_id, slug: row.slug, deleted_at: snapshot.page.deleted_at })) continue;
+      const backend = await backendBlobsOfPage(engine, row.source_id, row.slug, Number(row.id));
       const purged = await submitPageMutation(ctx, { operation: 'delete_page', waitMs: maintenancePublishWaitMs(), params: { slug: row.slug, source_id: row.source_id,
         purge: true, expected_revision: snapshot.revision, request_id: randomUUID() } });
       if ((purged.purge_held as { code?: unknown } | undefined)?.code === DERIVED_ORIGIN_PARKED_CODE) {
         out.reparked.push(...(await readDerivedOriginParks(engine)).filter(park => park.page_id === Number(row.id)));
         continue;
       }
-      if (purged.status === 'purged') out.slugs.push(row.slug);
+      if (purged.status === 'purged') {
+        // The purge removed the page's files rows; the objects of its backend-lane attachments go now.
+        await deletePurgedPageBlobs(ctx, (((purged.purge ?? {}) as { blobs?: string[] }).blobs ?? []).filter(path => backend.has(path)));
+        out.slugs.push(row.slug);
+      }
     } catch (error) {
       const pending = pendingRequestId(error);
       if (pending) {
@@ -734,14 +744,16 @@ async function purgeExpired(engine: BrainEngine, olderThanHours: number, opts: {
     // GST-2766: a page an owner purge is owed for is left out of both expiries and purged as that purge, tombstones included.
     const owed = [...opts.owed ?? []].filter(id => !kept.some(row => row.id === id));
     const rederive = opts.automatic ? await readRederiveHeldConcepts(engine) : [];
-    const recorded = await expireRecordedTombstones(engine, olderThanHours, opts.retryParked === true, new Set([...kept.map(row => row.id), ...owed, ...rederive]), opts.only, opts.breakerAllowed);
+    const recorded = await expireRecordedTombstones(engine, olderThanHours, opts.retryParked === true, new Set([...kept.map(row => row.id), ...owed, ...rederive]), opts.only, opts.breakerAllowed, config);
     const exclude = [...recorded.exclude, ...kept.map(row => row.id), ...owed, ...rederive];
     const reparked = [...recorded.reparked];
     const rebuiltBySource = new Map<string, { slugs: Set<string>; unsealed: Set<string>; pages: Map<string, RewrittenDerivedPage>; scrubbedBySlug: Record<string, ScrubbedFactMarker[]> }>();
     const deferredWalk: DeletedPagePurge['blocked'] = [];
     let deferredConflicts = 0;
     let deferredFailed = 0;
+    const blobs: string[] = [];
     const result = await maintenanceTransaction(engine, async tx => {
+      blobs.length = 0;
       await declarePersistenceProtocol(tx);
       const hoursStr = String(Math.max(0, Math.floor(olderThanHours)));
       // #12022: pre-discover doomed pages and their derived target slugs and lock all page keys in sorted order
@@ -893,11 +905,14 @@ async function purgeExpired(engine: BrainEngine, olderThanHours: number, opts: {
       const purged = eligibleIds.length
         ? await tx.purgeDeletedPages(olderThanHours, { onlyIds: eligibleIds })
         : { slugs: [], count: 0, pages: [] };
+      blobs.push(...await deleteFilesOfPurgedPages(tx, purged.pages ?? []));
       const bySource = new Map<string, string[]>();
       for (const page of purged.pages ?? []) bySource.set(page.source_id, [...bySource.get(page.source_id) ?? [], page.slug]);
       for (const [sourceId, slugs] of bySource) await redactExpiredPageJournal(tx, sourceId, slugs);
       return purged;
     });
+    // After commit, as a page purge deletes its blobs: the stored objects of the attachments removed above.
+    await deletePurgedPageBlobs({ engine, config }, blobs);
     for (const [sourceId, entry] of rebuiltBySource) {
       await rebuildScrubbedDerivedPages(engine, sourceId, [...entry.slugs], [...entry.unsealed]);
       if (entry.pages.size) {
@@ -962,12 +977,15 @@ async function purgeExpired(engine: BrainEngine, olderThanHours: number, opts: {
       // Restored and deleted again since the scan: its recovery window restarted.
       if (new Date(snapshot.page.deleted_at).getTime() >= new Date(row.cutoff).getTime()) { deferred++; continue; }
       if (deleteOnly && !deleteOnly({ source_id: row.source_id, slug: row.slug, deleted_at: snapshot.page.deleted_at })) continue;
+      const backend = await backendBlobsOfPage(engine, row.source_id, row.slug, Number(snapshot.page.id));
       const purged = await submitPageMutation(ctx, { operation: 'delete_page', waitMs: maintenancePublishWaitMs(), params: { slug: row.slug, source_id: row.source_id,
         purge: true, ...(opts.owed?.has(Number(snapshot.page.id)) ? {} : { retention: true }), expected_revision: snapshot.revision, request_id: randomUUID() } });
       if ((purged.purge_held as { code?: unknown } | undefined)?.code === DERIVED_ORIGIN_PARKED_CODE) {
         reparked.push(...await readDerivedOriginParks(engine).then(parks => parks.filter(park => park.page_id === Number(snapshot.page.id))));
         continue;
       }
+      // The purge removed the page's files rows; the objects of its backend-lane attachments go now.
+      if (purged.status === 'purged') await deletePurgedPageBlobs(ctx, (((purged.purge ?? {}) as { blobs?: string[] }).blobs ?? []).filter(path => backend.has(path)));
       slugs.push(row.slug);
       if (row.park) await clearPurgePark(engine, row.key);
     } catch (error) {
