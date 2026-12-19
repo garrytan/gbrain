@@ -688,20 +688,27 @@ export function resolveRuleCandidatesPure(
       hops += 1;
     }
     if (hops >= MAX_SUPERSESSION_HOPS && !chainTruncated) {
-      failures.push({
-        code: 'supersede_chain_truncated',
-        observable: true,
-        affects_completeness: true,
-        reason: `Supersession chain for ${c.id} exceeded ${MAX_SUPERSESSION_HOPS} hops.`,
-      });
+      if (matchAndScoreScope(c.scope, c.exceptions, queryScope).matches) {
+        failures.push({
+          code: 'supersede_chain_truncated',
+          observable: true,
+          affects_completeness: true,
+          reason: `Supersession chain for ${c.id} exceeded ${MAX_SUPERSESSION_HOPS} hops.`,
+        });
+      }
     }
   }
 
   const superseded: ResolvedRuleCandidate[] = [];
   const remaining: ResolvedRuleCandidate[] = [];
   for (const c of candidates) {
-    if (supersededIds.has(c.id)) superseded.push(c);
-    else remaining.push(c);
+    if (supersededIds.has(c.id)) {
+      if (matchAndScoreScope(c.scope, c.exceptions, queryScope).matches) {
+        superseded.push(c);
+      }
+    } else {
+      remaining.push(c);
+    }
   }
 
   const cmpStr = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);

@@ -173,6 +173,29 @@ for (const kind of testBackends()) {
       });
       expect(secretR2.id).toBeGreaterThan(0);
 
+      // Also withdraw a standalone rule in proj-secret -> MUST NOT poison proj-alpha's internal_silence_reason or resolved.superseded!
+      const secretStandalone = await saveScopedCorrection(engine, {
+        source_id: sourceId,
+        claim: 'Withdrawn secret rule.',
+        disposition: 'draft_only',
+        scope: { level: 'project', project_id: 'proj-secret', action_class: 'weekly_update' },
+        visibility: 'world',
+        provenance: '2026-12-16 · owner DM',
+        owner_confirmed: true,
+      });
+      expect((await recordFactWithdrawal(engine, secretStandalone.id, sourceId, false)).withdrawn).toBe(true);
+
+      const resolvedAlphaBefore = await resolveCurrentRules(engine, {
+        source_id: sourceId,
+        scope: { level: 'project', project_id: 'proj-alpha', action_class: 'weekly_update' },
+        visibility_ceiling: 'world',
+        remote: false,
+        flag_override: true,
+      });
+      expect(resolvedAlphaBefore.status).toBe('none');
+      expect(resolvedAlphaBefore.superseded).toEqual([]);
+      expect(resolvedAlphaBefore.removed_or_revoked).toBeUndefined();
+
       const wrongProjRes = await preActionCheckAdapter(engine, {
         source_id: sourceId,
         project: 'proj-alpha',

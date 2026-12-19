@@ -627,6 +627,36 @@ export async function resolveCurrentRules(
   const withdrawalCache = new Map<string, boolean>();
   let inScopeRemovedOrRevoked = false;
 
+  // Pre-compute in-scope row IDs and any successor IDs reachable from in-scope rows so
+  // out-of-scope rows never execute sequential isFactWithdrawn DB queries or poison diagnostics.
+  const inScopeRowIds = new Set<number>();
+  const neededForChainIds = new Set<number>();
+  for (const row of allRows) {
+    if (flaggedIds.has(row.id)) continue;
+    const meta = parseRuleContext(row.context);
+    if (!meta && row.kind !== 'preference') continue;
+    const rowScope: RuleScopeDescriptor = meta
+      ? meta.scope
+      : normalizeScope({
+          level: row.entity_slug ? 'entity' : 'global',
+          entity_slug: row.entity_slug,
+        });
+    if (matchAndScoreScope(rowScope, meta?.exceptions ?? [], query.scope).matches) {
+      inScopeRowIds.add(row.id);
+      let nextId = row.superseded_by;
+      const seen = new Set<number>([row.id]);
+      let hops = 0;
+      while (nextId !== null && !seen.has(nextId) && hops < 20) {
+        seen.add(nextId);
+        neededForChainIds.add(nextId);
+        const target = allById.get(nextId);
+        if (!target) break;
+        nextId = target.superseded_by;
+        hops += 1;
+      }
+    }
+  }
+
   for (const row of allRows) {
     if (deadlineExceeded || (deadlineAtMs !== null && Date.now() >= deadlineAtMs)) {
       markDeadlineExceeded();
@@ -637,6 +667,9 @@ export async function resolveCurrentRules(
     // Only consider explicit rule/preference facts or rows carrying anchored rule_meta.
     if (!meta && row.kind !== 'preference') continue;
 
+    const isInScope = inScopeRowIds.has(row.id);
+    if (!isInScope && !neededForChainIds.has(row.id)) continue;
+
     const scope: RuleScopeDescriptor = meta
       ? meta.scope
       : normalizeScope({
@@ -644,8 +677,7 @@ export async function resolveCurrentRules(
           entity_slug: row.entity_slug,
         });
     const exceptions = meta?.exceptions ?? [];
-    const rowInScope = () =>
-      query.scope !== undefined && matchAndScoreScope(scope, exceptions, query.scope).matches;
+    const rowInScope = () => isInScope;
 
     if (!isRowEffectiveAt(row, asOfMs, isHistorical, allById)) {
       // Standalone withdrawn rules are expired with superseded_by === null; check withdrawal
@@ -742,7 +774,7 @@ export async function resolveCurrentRules(
           quoted: succMeta?.quoted === true,
         });
         if (succAuth.rank >= authority.rank) {
-          preSuperseded.push(candidate);
+          if (rowInScope()) preSuperseded.push(candidate);
           continue;
         }
       }
