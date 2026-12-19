@@ -230,17 +230,12 @@ export async function getLastSeen(exec: LegacyUnscopedRead, entitySlug: string, 
     // a late-evening event never outranks a plain row dated the next day.
     const seenThrough = opts?.asof ? sqlFragment`${opts.asof}::date` : sqlFragment`current_date`;
     const likeSlug = entitySlug.replace(/[\\%_]/g, (c) => '\\' + c);
-    const rows = (await exec.run(sqlFragment`
-      SELECT te.date::text AS last_date, ep.slug AS last_event_slug
-      FROM timeline_entries te
-      JOIN pages p ON p.id = te.page_id AND p.deleted_at IS NULL
-      LEFT JOIN pages ep ON ep.id = te.event_page_id ${chronicleSourceCond(opts, true)}
-      WHERE (te.event_page_id IS NULL OR ep.deleted_at IS NULL)
-        AND ${trustedSql(rederiveHiddenSql('timeline_entries', 'te'))}
-        AND te.date <= ${seenThrough}
-        AND (
-          p.slug = ${entitySlug}
-          OR (ep.id IS NOT NULL AND EXISTS (
+    // Two branches, each newest-first, instead of one OR across the entity's page and the event's `who`: the OR spans
+    // two joined tables, so no index serves it, and the planner walked every timeline row newest first until one
+    // matched (1.3 s per call at 200,000 pages). The first branch reads only the rows of the entity's own page(s)
+    // (LATERAL, so the date index is never walked for them); the second starts from event pages (`frontmatter ?
+    // 'event'`, implied by a `who` array). The newest of the two is the newest row the OR matched.
+    const named = sqlFragment`EXISTS (
             SELECT 1 FROM jsonb_array_elements_text(
               CASE WHEN jsonb_typeof(ep.frontmatter->'event'->'who') = 'array'
                    THEN ep.frontmatter->'event'->'who' ELSE '[]'::jsonb END
@@ -248,10 +243,36 @@ export async function getLastSeen(exec: LegacyUnscopedRead, entitySlug: string, 
             WHERE w.name = ${entitySlug}
                OR w.name LIKE ${'%[[' + likeSlug + ']]%'} ESCAPE '\\'
                OR w.name LIKE ${'%[[' + likeSlug + '|%'} ESCAPE '\\'
-          ))
-        )
-        ${chronicleSourceCond(opts)}
-      ORDER BY te.date DESC, COALESCE(ep.effective_date, te.date::timestamptz) DESC, te.id DESC
+          )`;
+    const newestFirst = sqlFragment`ORDER BY te.date DESC, COALESCE(ep.effective_date, te.date::timestamptz) DESC, te.id DESC`;
+    const sightingCols = sqlFragment`te.date, te.date::text AS last_date, ep.slug AS last_event_slug,
+             COALESCE(ep.effective_date, te.date::timestamptz) AS within, te.id`;
+    const eligible = sqlFragment`(te.event_page_id IS NULL OR ep.deleted_at IS NULL)
+        AND ${trustedSql(rederiveHiddenSql('timeline_entries', 'te'))}
+        AND te.date <= ${seenThrough}`;
+    const rows = (await exec.run(sqlFragment`
+      SELECT last_date, last_event_slug FROM (
+        (SELECT s.* FROM pages p
+         CROSS JOIN LATERAL (
+           SELECT ${sightingCols}
+           FROM timeline_entries te
+           LEFT JOIN pages ep ON ep.id = te.event_page_id ${chronicleSourceCond(opts, true)}
+           WHERE te.page_id = p.id AND ${eligible}
+             ${chronicleSourceCond(opts)}
+           ${newestFirst}
+           LIMIT 1) s
+         WHERE p.slug = ${entitySlug} AND p.deleted_at IS NULL)
+        UNION ALL
+        (SELECT ${sightingCols}
+         FROM timeline_entries te
+         JOIN pages p ON p.id = te.page_id AND p.deleted_at IS NULL
+         JOIN pages ep ON ep.id = te.event_page_id ${chronicleSourceCond(opts, true)}
+         WHERE ep.frontmatter ? 'event' AND ${named} AND ${eligible}
+           ${chronicleSourceCond(opts)}
+         ${newestFirst}
+         LIMIT 1)
+      ) seen
+      ORDER BY date DESC, within DESC, id DESC
       LIMIT 1`)).rows;
     const row = rows[0] as { last_date?: string; last_event_slug?: string } | undefined;
     return finalizeLastSeen(entitySlug, row?.last_date ?? null, row?.last_event_slug ?? null, opts?.asof);
