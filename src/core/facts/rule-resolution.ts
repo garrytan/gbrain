@@ -830,10 +830,11 @@ function matchProjectLexicalFallback(
   const queryStems = extractContentStems(queryText, projectTokens);
   if (queryStems.size < 2) return [];
 
-  const matched: ResolvedRuleCandidate[] = [];
-  for (const c of remaining) {
-    // Strictly project-scoped: never match global rules or rules from any other project.
-    if (c.scope.project_id !== qProject) continue;
+  const scopeGroupMaxSpec = new Map<string, number>();
+  const directMatches = new Map<string, number>();
+  const projectRemaining = remaining.filter((c) => c.scope.project_id === qProject);
+
+  for (const c of projectRemaining) {
     const candParts = [
       c.claim,
       c.scope.action_class?.replace(/_/g, ' ') ?? '',
@@ -848,9 +849,25 @@ function matchProjectLexicalFallback(
     }
     // Precision floor: require at least 2 distinct non-stopword, non-project-name content stems.
     if (overlap < 2) continue;
+    const spec = 40 + overlap * 10;
+    directMatches.set(c.id, spec);
+    if (c.scope.action_class) {
+      const groupKey = `${c.scope.project_id}::${c.scope.action_class}`;
+      scopeGroupMaxSpec.set(groupKey, Math.max(scopeGroupMaxSpec.get(groupKey) ?? 0, spec));
+    }
+  }
+
+  // Preserve unresolved conflicts across peers sharing the exact same (project_id, action_class)
+  // so 1 extra lexical overlap word never silently breaks a comparable-authority conflict.
+  const matched: ResolvedRuleCandidate[] = [];
+  for (const c of projectRemaining) {
+    const groupKey = c.scope.action_class ? `${c.scope.project_id}::${c.scope.action_class}` : null;
+    const groupSpec = groupKey ? scopeGroupMaxSpec.get(groupKey) : undefined;
+    const spec = groupSpec ?? directMatches.get(c.id);
+    if (spec === undefined) continue;
     matched.push({
       ...c,
-      specificity_score: 40 + overlap * 10,
+      specificity_score: spec,
       matched_exception: null,
       effective_disposition: c.disposition,
     });
@@ -1029,8 +1046,16 @@ export function resolveRuleCandidatesPure(
       effective_disposition: scored.matchedException ? scored.matchedException.disposition : c.disposition,
     });
   }
-  if (matched.length === 0 && queryText) {
-    matched = matchProjectLexicalFallback(remaining, queryScope, queryText);
+  const qProjectNorm = normalizeToken(queryScope?.project_id);
+  const hasExactProjectMatch = qProjectNorm !== null && matched.some((c) => c.scope.project_id === qProjectNorm);
+  if (queryText && qProjectNorm !== null && !hasExactProjectMatch) {
+    const lexicalProjectMatches = matchProjectLexicalFallback(remaining, queryScope, queryText);
+    if (lexicalProjectMatches.length > 0) {
+      const seenIds = new Set(matched.map((c) => c.id));
+      for (const lm of lexicalProjectMatches) {
+        if (!seenIds.has(lm.id)) matched.push(lm);
+      }
+    }
   }
 
   const digestHash = createHash('sha256')
