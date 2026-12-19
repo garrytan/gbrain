@@ -10,28 +10,36 @@
  * durable, so there is no undo. duplicate kinds: accepting runs the handler the
  * owning subsystem registered, or records the owner's verdict when none is.
  * Accept claims the proposal (`pending` -> `accepting`) before acting, so a
- * concurrent reject refuses; an `accepting` proposal (a concurrent or crashed
- * accept) resumes, and only one accept records the outcome.
+ * concurrent reject refuses; an `accepting` proposal (a concurrent, pending, or
+ * crashed accept) resumes, and only one accept records the outcome.
  */
 import { createHash } from 'node:crypto';
 import type { BrainEngine } from '../engine.ts';
-import { loadConfig } from '../config.ts';
+import { loadConfig, type GBrainConfig } from '../config.ts';
 import { withdrawalCoversFactSql } from '../access/member-facts.ts';
+import { cliRenderContext } from '../agent-output.ts';
+import { pinRouting } from '../fix-routing.ts';
+import { currentCliWriteWait, pendingReceiptOf, pollCommand } from '../persistence/write-wait.ts';
+import { shellQuote } from '../shell-quote.ts';
+import type { WriteReceipt } from '../persistence/types.ts';
 import {
-  getReviewProposal, reviewAcceptHandler, transitionReviewProposal, type ReviewProposalRow,
+  getReviewProposal, listReviewProposals, reviewAcceptHandler, transitionReviewProposal, type ReviewProposalRow,
 } from '../ai/decide/review-lane.ts';
 
 export interface ReviewActionResult {
   id: string;
   action: 'accept' | 'reject' | 'undo';
-  status: 'accepted' | 'accepted_no_action' | 'rejected' | 'stale' | 'refused' | 'not_found';
+  status: 'accepted' | 'accepted_no_action' | 'pending' | 'rejected' | 'stale' | 'refused' | 'not_found';
   reason?: string;
   fix?: string;
+  request_id?: string;
+  write_request?: WriteReceipt;
 }
 
-/** Deterministic UUID (v4 layout) for the forget a withdraw proposal performs. */
-export function reviewRequestId(id: number): string {
-  const h = createHash('sha256').update(`decide-review:${id}`).digest('hex');
+/** Deterministic UUID (v4 layout) for the forget a withdraw proposal performs (attempt 0 is the canonical id; retries after confirmed terminal failures advance attempt). */
+export function reviewRequestId(id: number, attempt = 0): string {
+  const seed = attempt > 0 ? `decide-review:${id}:attempt:${attempt}` : `decide-review:${id}`;
+  const h = createHash('sha256').update(seed).digest('hex');
   return `${h.slice(0, 8)}-${h.slice(8, 12)}-4${h.slice(13, 16)}-${((parseInt(h[16]!, 16) & 0x3) | 0x8).toString(16)}${h.slice(17, 20)}-${h.slice(20, 32)}`;
 }
 
@@ -53,11 +61,151 @@ async function staleReason(engine: BrainEngine, p: ReviewProposalRow): Promise<s
   return null;
 }
 
-export async function acceptReviewProposal(engine: BrainEngine, id: number): Promise<ReviewActionResult> {
+type WithdrawCommitState = 'accepted' | 'in_flight' | 'failed' | 'none';
+
+const ATTEMPT_BATCH = 16;
+const MAX_ATTEMPTS = 1024;
+
+/** Inspect whether this review proposal's withdrawal already committed, is in flight, or failed terminally across deterministic local_cli forget request_id batches. */
+async function withdrawCommitState(
+  engine: BrainEngine,
+  p: ReviewProposalRow,
+): Promise<{ state: WithdrawCommitState; attempt: number; inFlightRowId?: string }> {
+  const spentSlots = new Set<number>();
+  let inFlightAttempt: number | null = null;
+  let inFlightRowId: string | undefined;
+  for (let base = 0; base < MAX_ATTEMPTS; base += ATTEMPT_BATCH) {
+    const batchIds = Array.from({ length: ATTEMPT_BATCH }, (_, i) => reviewRequestId(p.id, base + i));
+    const slotById = new Map(batchIds.map((rid, i) => [rid, base + i]));
+    const rows = await engine.executeRaw<{
+      fact_done: boolean;
+      row_id: string | null;
+      req_id: string | null;
+      req_state: string | null;
+      req_expired: boolean | null;
+    }>(
+      `SELECT EXISTS (
+          SELECT 1 FROM facts
+           WHERE id = $1 AND source_id = $2 AND expired_at IS NOT NULL
+             AND strpos(COALESCE(context, ''), $3) > 0
+        ) AS fact_done,
+        req.id::text AS row_id,
+        req.request_id::text AS req_id,
+        req.state AS req_state,
+        req.expired AS req_expired
+       FROM (SELECT 1) AS _probe
+       LEFT JOIN LATERAL (
+         SELECT id, request_id, state, (outcome->>'expired') = 'true' AS expired
+           FROM persistence_requests
+          WHERE source_id = $2 AND request_id = ANY($4::uuid[])
+            AND operation = 'forget' AND principal_kind = 'local_cli'
+            AND ((intent IS NULL AND outcome->>'id' IS NULL AND compacted = true)
+                 OR COALESCE(outcome->>'id', intent->>'id') = $5)
+          ORDER BY sequence DESC
+       ) req ON TRUE`,
+      [Number(p.b_ref), p.source_id, `(review r${p.id})`, batchIds, String(p.b_ref)],
+    );
+    if (rows.some((r) => r.fact_done)) return { state: 'accepted', attempt: 0 };
+    for (const r of rows) {
+      if (!r.req_id || !r.req_state) continue;
+      const slot = slotById.get(r.req_id);
+      if (slot === undefined) continue;
+      if (r.req_state === 'committed') {
+        if (r.req_expired) return { state: 'accepted', attempt: slot };
+        spentSlots.add(slot);
+      } else if (r.req_state === 'queued' || r.req_state === 'running' || r.req_state === 'recovering' || r.req_state === 'deferred') {
+        if (inFlightAttempt === null) {
+          inFlightAttempt = slot;
+          inFlightRowId = r.row_id ?? undefined;
+        }
+      } else if (r.req_state === 'failed' || r.req_state === 'conflict' || r.req_state === 'cancelled') {
+        spentSlots.add(slot);
+      }
+    }
+    if (inFlightAttempt !== null) return { state: 'in_flight', attempt: inFlightAttempt, inFlightRowId };
+    for (let i = base; i < base + ATTEMPT_BATCH; i++) {
+      if (!spentSlots.has(i)) return { state: spentSlots.size > 0 ? 'failed' : 'none', attempt: i };
+    }
+  }
+  return { state: 'failed', attempt: MAX_ATTEMPTS };
+}
+
+export function pendingReviewAcceptResult(
+  id: string,
+  receipt: WriteReceipt,
+  fix?: { argv?: readonly string[] },
+  opts?: { crossPrincipal?: boolean },
+): ReviewActionResult {
+  const { routing } = cliRenderContext();
+  const resume = pinRouting(['gbrain', 'decide', 'proposals', 'accept', id], routing).map(shellQuote).join(' ');
+  const guidance = opts?.crossPrincipal
+    ? `The withdrawal write is accepted and still committing under another CLI registration (request ${receipt.request_id}). Re-run ${resume} once it commits.`
+    : `The withdrawal write is accepted and still committing (request ${receipt.request_id}). Check with ${pollCommand(receipt.request_id, fix, routing)} or re-run ${resume} once it commits.`;
+  return {
+    id,
+    action: 'accept',
+    status: 'pending',
+    reason: 'write_pending',
+    request_id: receipt.request_id,
+    write_request: receipt,
+    fix: guidance,
+  };
+}
+
+/**
+ * Reconcile `accepting` withdraw review proposals whose forget already committed
+ * (or whose target became stale while not in flight) without submitting any new
+ * writes. Compare-and-set transitions keep concurrent reconcilers safe.
+ */
+export async function reconcileAcceptingReviewProposals(
+  engine: BrainEngine,
+  opts: { sourceId?: string } = {},
+): Promise<ReviewActionResult[]> {
+  const rows = (await listReviewProposals(engine, { status: 'accepting' }))
+    .filter((r) => r.kind === 'withdraw' && (opts.sourceId === undefined || r.source_id === opts.sourceId));
+  const results: ReviewActionResult[] = [];
+  for (const p of rows) {
+    try {
+      const ref = `r${p.id}`;
+      const { state } = await withdrawCommitState(engine, p);
+      if (state === 'accepted') {
+        if (await transitionReviewProposal(engine, p.id, 'accepting', 'accepted')) {
+          results.push({ id: ref, action: 'accept', status: 'accepted' });
+        }
+        continue;
+      }
+      if (state === 'in_flight') continue;
+      const stale = await staleReason(engine, p);
+      if (!stale) continue;
+      const { state: recheck } = await withdrawCommitState(engine, p);
+      if (recheck === 'accepted') {
+        if (await transitionReviewProposal(engine, p.id, 'accepting', 'accepted')) {
+          results.push({ id: ref, action: 'accept', status: 'accepted' });
+        }
+        continue;
+      }
+      if (recheck === 'in_flight') continue;
+      if (await transitionReviewProposal(engine, p.id, 'accepting', 'stale')) {
+        results.push({ id: ref, action: 'accept', status: 'stale', reason: stale });
+      }
+    } catch {
+      continue;
+    }
+  }
+  return results;
+}
+
+export async function acceptReviewProposal(
+  engine: BrainEngine,
+  id: number,
+  opts?: { writeWaitMs?: number },
+): Promise<ReviewActionResult> {
   const ref = `r${id}`;
   let p = await getReviewProposal(engine, id);
   if (!p) return { id: ref, action: 'accept', status: 'not_found' };
-  // Claim first so a concurrent reject loses cleanly; an 'accepting' row (a concurrent or crashed accept) resumes.
+  // Resolve and validate writeWaitMs before mutating proposal status so invalid CLI/env wait settings fail cleanly.
+  const writeWaitMs = p.kind === 'withdraw' ? (opts?.writeWaitMs ?? currentCliWriteWait().waitMs) : undefined;
+  // Claim first so a concurrent reject loses cleanly; an 'accepting' row (a concurrent, pending, or crashed accept) resumes.
   if (p.status === 'pending' && !(await transitionReviewProposal(engine, id, 'pending', 'accepting'))) p = (await getReviewProposal(engine, id))!;
   else if (p.status === 'pending') p = { ...p, status: 'accepting' };
   if (p.status !== 'accepting') return { id: ref, action: 'accept', status: 'refused', reason: `proposal is ${p.status}` };
@@ -74,19 +222,70 @@ export async function acceptReviewProposal(engine: BrainEngine, id: number): Pro
     const out = await handler(engine, p);
     return finish(out.status, out.detail);
   }
-  // A previous accept that withdrew the fact but stopped before the status change: finish it.
-  const [done] = await engine.executeRaw<{ id: number }>(`SELECT id FROM facts WHERE id = $1 AND source_id = $2 AND expired_at IS NOT NULL
-      AND strpos(COALESCE(context, ''), $3) > 0`, [Number(p.b_ref), p.source_id, `(review r${id})`]);
-  if (done) return finish('accepted');
-  const stale = await staleReason(engine, p);
-  if (stale) return finish('stale', stale);
-  const { submitForgetMutation } = await import('../persistence/memory-mutations.ts');
+  // A previous accept that withdrew the fact but stopped before the status change: finish it without a new write.
+  let commitState = await withdrawCommitState(engine, p);
+  if (commitState.state === 'accepted') return finish('accepted');
+  if (commitState.state !== 'in_flight') {
+    const stale = await staleReason(engine, p);
+    if (stale) {
+      commitState = await withdrawCommitState(engine, p);
+      if (commitState.state === 'accepted') return finish('accepted');
+      if (commitState.state !== 'in_flight') return finish('stale', stale);
+    }
+  }
   const { runMemoryWrite } = await import('../persistence/verb-errors.ts');
-  await runMemoryWrite(() => submitForgetMutation({
-    engine, config: loadConfig() ?? { engine: 'pglite' }, remote: false, dryRun: false, sourceId: p.source_id,
+  const config = loadConfig() ?? ({ engine: engine.kind } as GBrainConfig);
+  const opCtx = {
+    engine, config, remote: false, dryRun: false, sourceId: p.source_id, writeWaitMs,
     logger: { info: () => {}, warn: () => {}, error: () => {} },
-  } as never, 'forget', { id: p.b_ref, request_id: reviewRequestId(id), semantic_review: false,
-    reason: `paraphrase of withdrawn fact #${p.a_ref} (review r${id})` }));
+  } as never;
+  let forgetOut: Record<string, unknown> | undefined;
+  let attachedCrossPrincipal = false;
+  try {
+    if (commitState.state === 'in_flight' && commitState.inFlightRowId) {
+      const { getWriteRequestById } = await import('../persistence/journal.ts');
+      const { waitForWrite, writeResponse } = await import('../persistence/service.ts');
+      const { requestPrincipalForContext } = await import('../persistence/page-mutations.ts');
+      let existing = await getWriteRequestById(engine, commitState.inFlightRowId);
+      if (!existing) {
+        commitState = await withdrawCommitState(engine, p);
+        if (commitState.state === 'accepted') return finish('accepted');
+        if (commitState.state === 'in_flight' && commitState.inFlightRowId) {
+          existing = await getWriteRequestById(engine, commitState.inFlightRowId);
+          if (!existing) return { id: ref, action: 'accept', status: 'refused', reason: 'withdrawal request disappeared while in flight' };
+        } else {
+          const stale = await staleReason(engine, p);
+          if (stale) return finish('stale', stale);
+        }
+      }
+      if (existing) {
+        const localPrincipal = await requestPrincipalForContext(opCtx).catch(() => null);
+        attachedCrossPrincipal = localPrincipal === null || existing.principal_id !== localPrincipal.id;
+        forgetOut = await runMemoryWrite(async () => writeResponse(await waitForWrite(engine, existing, config, writeWaitMs)));
+      }
+    }
+    if (forgetOut === undefined) {
+      if (commitState.attempt >= MAX_ATTEMPTS) {
+        return { id: ref, action: 'accept', status: 'refused', reason: 'exceeded maximum withdrawal retry attempts' };
+      }
+      const { submitForgetMutation } = await import('../persistence/memory-mutations.ts');
+      forgetOut = await runMemoryWrite(() => submitForgetMutation(
+        opCtx, 'forget', { id: p.b_ref, request_id: reviewRequestId(id, commitState.attempt), semantic_review: false,
+          reason: `paraphrase of withdrawn fact #${p.a_ref} (review r${id})` },
+      ));
+    }
+  } catch (err) {
+    const receipt = pendingReceiptOf(err);
+    if (receipt) {
+      if ((await withdrawCommitState(engine, p)).state === 'accepted') return finish('accepted');
+      return pendingReviewAcceptResult(ref, receipt, (err as { fix?: { argv?: readonly string[] } }).fix, { crossPrincipal: attachedCrossPrincipal });
+    }
+    throw err;
+  }
+  if (forgetOut?.expired === false && (await withdrawCommitState(engine, p)).state !== 'accepted') {
+    const afterStale = await staleReason(engine, p);
+    if (afterStale) return finish('stale', afterStale);
+  }
   return finish('accepted');
 }
 

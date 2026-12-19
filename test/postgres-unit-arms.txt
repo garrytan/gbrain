@@ -129,9 +129,11 @@ test/db-lock-release-retry.test.ts
 test/db-only-labels-gst2519.test.ts
 test/db-only-reimport-takes-fence-11182.test.ts
 test/db-wins-unimported-gst2579.test.ts
+test/decide-proposals-accept-wait-recovery.test.ts
 test/decide-sql-move-parity.test.ts
 test/decide/conflict-conversation-facts.test.ts
 test/decide/conflict-proposals-managed.test.ts
+test/decide/proposal-accept-pending-12216.serial.test.ts
 test/declared-lineage-visibility.test.ts
 test/dedupe-collapse.test.ts
 test/degraded-engine-recovered-surface-9224.test.ts

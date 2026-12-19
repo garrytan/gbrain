@@ -861,8 +861,8 @@ impl Store {
         })
     }
 
-    /// `listDecideReviewProposalIds(sweepId, includeWithdrawals)`: the pending proposals of one
-    /// sweep, by id; `withdraw` ones only when asked.
+    /// `listDecideReviewProposalIds(sweepId, includeWithdrawals)`: the pending or accepting
+    /// proposals of one sweep, by id; `withdraw` ones only when asked.
     pub fn list_decide_review_proposal_ids(
         &self,
         sweep_id: &str,
@@ -874,7 +874,7 @@ impl Store {
             .iter()
             .filter(|r| {
                 r.sweep_id == sweep_id
-                    && r.status == "pending"
+                    && (r.status == "pending" || r.status == "accepting")
                     && (include_withdrawals || r.kind != "withdraw")
             })
             .map(|r| r.id)
