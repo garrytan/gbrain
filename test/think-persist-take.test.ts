@@ -43,16 +43,17 @@ afterAll(async () => {
 
 describe('#2556 claimFromAnswer (pure)', () => {
   test('takes the first substantive line and strips markdown markers', () => {
+    // A heading labels the answer; the first line under it is the claim.
     expect(claimFromAnswer('## Verdict\n\n- Alice is the strongest founder in the batch.\nMore detail.'))
-      .toBe('Verdict');
+      .toBe('Alice is the strongest founder in the batch.');
     expect(claimFromAnswer('\n\n- Alice is the strongest founder in the batch.\nMore.'))
       .toBe('Alice is the strongest founder in the batch.');
   });
 
   test('strips the Gaps section before extracting', () => {
     const answer = '## Gaps\n- missing data\n\n## Answer\nThe real claim.';
-    // stripGapsSection removes ONLY the gaps block; the next line wins.
-    expect(claimFromAnswer(answer)).toBe('Answer');
+    // stripGapsSection removes ONLY the gaps block; the Answer heading is skipped and its first line wins.
+    expect(claimFromAnswer(answer)).toBe('The real claim.');
   });
 
   test('sanitizes fence-hostile content to a single safe cell', () => {
