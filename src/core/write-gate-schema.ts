@@ -66,6 +66,17 @@ DO $rls$ BEGIN
 END $rls$;
 `;
 
+/**
+ * #11935: revision-bound, strictly non-promoting owner acknowledgments on
+ * write_gate_receipts. Never changes trust_tier or activation eligibility.
+ */
+export const WRITE_GATE_RECEIPT_ACKS_SQL = `
+ALTER TABLE write_gate_receipts
+  ADD COLUMN IF NOT EXISTS acknowledged_at TIMESTAMPTZ,
+  ADD COLUMN IF NOT EXISTS acknowledged_by TEXT,
+  ADD COLUMN IF NOT EXISTS acknowledged_revision TEXT;
+`;
+
 export const WRITE_GATE_SCHEMA_SQL = `
 CREATE TABLE IF NOT EXISTS write_gate_receipts (
   id               BIGSERIAL PRIMARY KEY,
@@ -81,7 +92,10 @@ CREATE TABLE IF NOT EXISTS write_gate_receipts (
   detector_error   BOOLEAN NOT NULL DEFAULT false,
   request_id       TEXT,
   created_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
-  last_seen_at     TIMESTAMPTZ NOT NULL DEFAULT now()
+  last_seen_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
+  acknowledged_at  TIMESTAMPTZ,
+  acknowledged_by  TEXT,
+  acknowledged_revision TEXT
 );
 CREATE UNIQUE INDEX IF NOT EXISTS write_gate_receipts_target_idx ON write_gate_receipts (target_table, target_id, content_hash, detector_version);
 CREATE INDEX IF NOT EXISTS write_gate_receipts_seen_idx ON write_gate_receipts (last_seen_at);
