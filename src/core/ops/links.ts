@@ -2,6 +2,7 @@ import { managedPersistenceEnabled } from '../persistence/ownership.ts';
 import { requestPrincipalForContext, submitPageMutation } from '../persistence/page-mutations.ts';
 import { refuseGuestSourceWrite } from '../guests/admission.ts';
 import { remoteTargetHidden } from '../persistence/page-visibility.ts';
+import { appliesRemoteReadPolicy } from '../search/private-visibility.ts';
 import { WRITE_REQUEST_PARAM } from '../persistence/params.ts';
 import { MANAGED_LINK_SOURCES } from '../links-fence.ts';
 import { backlinkTypeFilter, parseBacklinkType, readBacklinkPage, withLinkPageStatus } from './backlinks-paged.ts';
@@ -335,7 +336,7 @@ async function readLinkEdges(
   // itself runs in SQL (and a second read counts what it hid).
   const annotate = temporal.disabled ? undefined : { ...temporal, status: 'all' as const, during: undefined };
   const filtering = !temporal.disabled && relationshipFilterSql('l', temporal) !== 'TRUE';
-  const scopes: PageReadPolicy[] = ctx.remote === false && policy.sourceIds
+  const scopes: PageReadPolicy[] = !appliesRemoteReadPolicy(ctx.remote) && policy.sourceIds
     ? policy.sourceIds.map((sourceId) => ({ ...policy, sourceIds: undefined, sourceId }))
     : [policy];
   const read = async (page: LinkReadPage) => {
@@ -407,7 +408,7 @@ async function hintScopedLinkMiss(
   policy: PageReadPolicy,
   direction: 'out' | 'in',
 ): Promise<void> {
-  if (ctx.remote !== false || requested !== undefined || p.json === true) return;
+  if (appliesRemoteReadPolicy(ctx.remote) || requested !== undefined || p.json === true) return;
   const readSources = policy.sourceIds ?? (policy.sourceId !== undefined ? [policy.sourceId] : undefined);
   if (readSources === undefined) return;
   const slug = p.slug as string;
@@ -586,7 +587,7 @@ async function traverseChain(ctx: OperationContext, p: Record<string, unknown>, 
   const anchors = await resolveChainAnchors(ctx.engine, slug, policy);
   const plan: ChainPlan = { hops: parsed.hops, excludeAnchor: false };
   const { rows, diagnostics } = await runRelationalChain(ctx.engine, anchors, plan, temporal.disabled ? policy : { ...policy, temporal });
-  const remote = ctx.remote !== false;
+  const remote = appliesRemoteReadPolicy(ctx.remote);
   const edge = (e: ChainEvidenceEdge) => ({ ...e, context: presentEdgeContext(e.context, remote) });
   const answers = rows.filter(r => r.role === 'answer');
   const contexts = (await worldLinkContexts(ctx.engine, ctx.remote,

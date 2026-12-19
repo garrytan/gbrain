@@ -19,6 +19,7 @@ import { normalizeAlias } from '../../search/alias-normalize.ts';
 import { getFtsLanguage } from '../../fts-language.ts';
 import { searchLimitCap } from '../../search/eval-pool-depth.ts';
 import { slugHandles } from '../../search/keyword-handles.ts';
+import { titlePrefixes } from '../../search/keyword-title-prefix.ts';
 import { holdsIdentifiers, identifierTokens, keywordArmRows } from '../../search/keyword-identifier-probe.ts';
 import {
   RARE_TERM_CHUNK_CAP, RARITY_MAX_TERMS, rankOrFallbackByRarity, type RareTermPages,
@@ -84,6 +85,7 @@ async function keywordOptions(brain: StoreBrain, member: Member, query: string, 
     if (value === undefined || value === false || NOT_READ.has(key) || SHARED.has(key)) continue;
     if (key === 'limit' || key === 'offset') continue;
     if (key === 'timeoutMs' && member === 'countKeywordPages') continue;
+    if (key === 'titlePrefix' && (member === 'searchKeywordPages' || member === 'countKeywordPages')) continue;
     if (pageGrain && (key === 'keywordPhrase' || (PAGE_FILTERS as readonly string[]).includes(key))) continue;
     if (!pageGrain && (PAGE_FILTERS as readonly string[]).includes(key)) {
       // PGLite ignores these on searchKeywordChunks and Postgres applies them: refuse rather than pick one.
@@ -126,6 +128,10 @@ async function keywordOptions(brain: StoreBrain, member: Member, query: string, 
     if (o.where) out.where = whereFields(member, o.where);
     if ((o.exclude_slugs as string[] | undefined)?.length) out.excludeSlugs = (o.exclude_slugs as string[]).map(String);
     if (o.keywordPhrase === true) out.phrase = true;
+    if (o.titlePrefix === true && (member === 'searchKeywordPages' || member === 'countKeywordPages') && !o.language && !o.symbolKind) {
+      const prefixes = titlePrefixes(query);
+      if (prefixes) out.titlePrefixes = prefixes.map(p => p.toLowerCase());
+    }
   }
   return out;
 }

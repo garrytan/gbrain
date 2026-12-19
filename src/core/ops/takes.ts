@@ -13,6 +13,7 @@ import { MERGE_PRECONDITION_PARAMS, WRITE_REQUEST_PARAM } from '../persistence/p
 import { opError, type Operation, type OperationContext } from './contract.ts';
 import { MIN_TRUST_PARAM, resolveReadEligibility } from '../eligibility/policy.ts';
 import { stampRowTrust } from '../eligibility/stamp.ts';
+import { appliesRemoteReadPolicy } from '../search/private-visibility.ts';
 import { fenceTranscriptText, quotesTier, unquoteTranscriptText } from '../search/transcript-quote.ts';
 import { opTransport, paramUse } from './op-fix.ts';
 import {
@@ -65,7 +66,7 @@ export async function takesHiddenFromResult(ctx: OperationContext, op: string, r
 
 /** GST-687: a remote reader gets a claim below the owner's tier (an agent's take, an ingested one) quoted as its page's, with its free-text sources. */
 function quoteTakes<T extends { claim: string; page_slug: string; trust_tier: string; source?: string | null; resolved_source?: string | null }>(ctx: OperationContext, rows: T[]): Array<T | (T & { quoted: 'transcript' })> {
-  if (ctx.remote === false) return rows;
+  if (!appliesRemoteReadPolicy(ctx.remote)) return rows;
   return rows.map(r => {
     if (!quotesTier(r.trust_tier)) return r;
     const fence = (text: string) => fenceTranscriptText(text, r.page_slug);
@@ -348,9 +349,10 @@ const think: Operation = {
   mutating: true,
   handler: async (ctx, p) => {
     const remote = ctx.remote ?? true;
-    // Codex P1 #7 + privacy: remote callers cannot persist via MCP.
-    const safeSave = remote ? false : Boolean(p.save);
-    const safeTake = remote ? false : Boolean(p.take);
+    const remoteRead = appliesRemoteReadPolicy(ctx.remote);
+    // Codex P1 #7 + privacy: remote and --as preview callers cannot persist.
+    const safeSave = remoteRead ? false : Boolean(p.save);
+    const safeTake = remoteRead ? false : Boolean(p.take);
     // v0.40.2.0: thread source-scope scalars + remote flag for trajectory
     // injection. `sourceScopeOpts(ctx)` returns the federated array (when
     // present) OR the scalar; we pass both through to runThink which
@@ -365,7 +367,7 @@ const think: Operation = {
       // #3734: MCP think must populate the question vector for takes retrieval.
       embedQuestion: (q) => embedQueryWithPrefix(ctx.engine, q),
       anchor: p.anchor ? String(p.anchor) : undefined,
-      rounds: remote ? 1 : typeof p.rounds === 'number' ? (p.rounds as number) : undefined,
+      rounds: remoteRead ? 1 : typeof p.rounds === 'number' ? (p.rounds as number) : undefined,
       save: safeSave,
       take: safeTake,
       model: thinkModel.model,
@@ -378,7 +380,7 @@ const think: Operation = {
       takesHoldersAllowList: readHolders(ctx),
       ...thinkScope,
       excludePrivate: (await readPolicyOpts(ctx)).excludePrivate,
-      remote: ctx.remote !== false, // fail-closed: anything not strictly false is untrusted (CLAUDE.md invariant)
+      remote: remoteRead, // fail-closed: anything not strictly trusted local is untrusted (CLAUDE.md invariant)
     }).catch((e: unknown) => { throw thinkModelError(ctx, e); });
     result.answer = result.answer.replace(' or pass `client`', ' on the brain host');
     // A6: the fallback cause is a provider error line, host posture an HTTP caller is never told.
@@ -442,7 +444,7 @@ const think: Operation = {
       result.warnings.push(`MODEL_OVERRIDE_IGNORED:${thinkModel.ignored}`);
       ctx.emitNotice?.(modelOverrideIgnoredNotice(thinkModel.ignored));
     }
-    if (remote && (Boolean(p.save) || Boolean(p.take))) ctx.emitNotice?.(thinkNotSavedNotice());
+    if (remoteRead && (Boolean(p.save) || Boolean(p.take))) ctx.emitNotice?.(thinkNotSavedNotice());
     const { recordThinkAnswer, feedbackMetaFields } = await import('../feedback/record.ts');
     const feedbackMeta = feedbackMetaFields(await recordThinkAnswer(ctx, 'think', result));
     const evidence = result.taint_refs && [...result.taint_refs, ...(result.room_extra ?? [])];
@@ -457,7 +459,7 @@ const think: Operation = {
       saved_slug: savedSlug || null,
       evidence_inserted: evidenceInserted,
       take_row: takeRow,
-      remote_persisted_blocked: remote && (Boolean(p.save) || Boolean(p.take)),
+      remote_persisted_blocked: remoteRead && (Boolean(p.save) || Boolean(p.take)),
     }, evidence);
   },
   // hidden: 'think' is in CLI_ONLY (src/cli.ts) — the richer runThinkCli
