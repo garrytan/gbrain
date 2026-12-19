@@ -1228,13 +1228,15 @@ async function evaluatePreActionCore(
     revision_digest: resolution.revision_digest,
   });
   const failures: BoundedMemoryCoverageFailure[] = [
-    ...resolution.coverage.failures.map((f) => ({
-      code: f.code,
-      stage: 'rule_resolution',
-      ...(f.reason ? { reason: f.reason } : {}),
-      observable: true,
-      affects_completeness: f.affects_completeness,
-    })),
+    ...resolution.coverage.failures.map(
+      (f): BoundedMemoryCoverageFailure => ({
+        code: f.code,
+        stage: 'rule_resolution',
+        ...(f.reason ? { reason: f.reason } : {}),
+        observable: true,
+        affects_completeness: f.affects_completeness,
+      }),
+    ),
     ...fallbackFailures,
   ];
   if (behavior.contradictory_metadata) {
