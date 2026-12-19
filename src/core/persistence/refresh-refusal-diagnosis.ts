@@ -118,8 +118,7 @@ export async function enrichWorktreeRefreshingError(engine: BrainEngine, error: 
       argv: statusArgv, consent: [], actor: 'provider', requires_exclusive: false,
       why: `Refresh ${ctx.refreshId} of source ${ctx.sourceId}'s checkout has unknown liveness from this host; this write was not recorded and age alone does not prove abandonment. Inspect on the owner host with this read-only command, then repeat the same call${ctx.requestId ? ` with request_id ${ctx.requestId}` : ''} after about ${waitSec} s (retry_after_ms=${ctx.retryAfterMs}).`,
     };
-  } catch (diagError) {
+  } catch (diagError) { // silent-read-ok: best-effort refusal enrichment must never replace retryable worktree_refreshing
     rethrowCapabilityRefusal(diagError);
-    // silent-read-ok: best-effort refusal message enrichment must never replace the retryable worktree_refreshing refusal
   }
 }

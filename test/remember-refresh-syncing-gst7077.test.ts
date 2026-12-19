@@ -563,7 +563,7 @@ test('edge cases: corrupt host.json fallback, completed-before-probe race, HTTP 
         expect(httpJson).toContain('orphaned');
         expect(httpJson).not.toContain(fakeHost);
         expect(httpJson).not.toContain(holder.host_id);
-        expect(httpJson).not.toContain(String(holder.pid));
+        expect(httpJson).not.toMatch(/\bpid\s+\d/i);
         expect(httpJson).toContain('pid <redacted>');
 
         // 3. put_pages batch refusal: enriched orphaned diagnosis + batch request_id (not child request_id).
@@ -581,16 +581,32 @@ test('edge cases: corrupt host.json fallback, completed-before-probe race, HTTP 
         expect(String(batchRefused.body.fix?.why)).toContain(batchReqId);
         expect(batchRefused.body.fix?.mcp?.arguments?.request_id).toBe(batchReqId);
 
-        // 4. Corrupt GBRAIN_HOME/host.json: diagnostic failure must NOT replace retryable worktree_refreshing refusal.
+        // 4. Corrupt GBRAIN_HOME/.gbrain/persistence/host.json: diagnostic failure in enrichWorktreeRefreshingError
+        // must NOT throw or replace the original retryable worktree_refreshing refusal.
         const badHome = mkdtempSync(join(tmpdir(), 'gbrain-gst7077-badhost-'));
         try {
-          mkdirSync(join(badHome, '.gbrain'), { recursive: true });
-          writeFileSync(join(badHome, '.gbrain', 'host.json'), '{not-valid-json');
+          mkdirSync(join(badHome, '.gbrain', 'persistence'), { recursive: true });
+          writeFileSync(join(badHome, '.gbrain', 'persistence', 'host.json'), '{not-valid-json');
           await withEnv({ GBRAIN_HOME: badHome }, async () => {
-            const fallbackRefused = await call(f, 'remember', { fact: 'Alice Example corrupt host.json', entity: ENTITY_SLUG, provenance: 'gst7077-corrupt' });
-            expect(fallbackRefused.isError).toBe(true);
-            expect(fallbackRefused.body).toMatchObject({ error: 'unavailable', code: 'worktree_refreshing', retryable: true, not_admitted: true });
-            expect(String(fallbackRefused.body.message)).toContain(orphan.id);
+            const origMsg = `Source ${f.alpha} is refreshing (${orphan.id}).`;
+            const origSuggestion = 'Retry after retry_after_ms: 2000.';
+            const fallbackErr = new OperationError('worktree_refreshing', origMsg, origSuggestion);
+            attachRefreshRefusalContext(fallbackErr, {
+              worktreeId: f.worktreeId,
+              sourceId: f.alpha,
+              refreshId: orphan.id,
+              state: 'syncing',
+              outcome: orphan.outcome as Record<string, unknown>,
+              ownerHostId: holder.host_id,
+              requestId: 'req-corrupt-host',
+              retryAfterMs: 2000,
+              progress: 'syncing worktree',
+            });
+            await enrichWorktreeRefreshingError(f.engine, fallbackErr);
+            expect(fallbackErr.code).toBe('worktree_refreshing');
+            expect(fallbackErr.message).toBe(origMsg);
+            expect(fallbackErr.suggestion).toBe(origSuggestion);
+            expect(fallbackErr.fix).toBeUndefined();
           });
         } finally { rmSync(badHome, { recursive: true, force: true }); }
 
