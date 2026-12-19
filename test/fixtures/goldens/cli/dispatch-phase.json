@@ -2265,10 +2265,21 @@
             "terminates": true,
             "thinClientCheck": false,
             "unconditionalFor": []
+          },
+          {
+            "condition": "command === 'transcripts' && args[0] === 'audit-unwritten'",
+            "connectsEngine": true,
+            "refusesThinClient": false,
+            "routesThinClient": false,
+            "terminates": true,
+            "thinClientCheck": false,
+            "unconditionalFor": []
           }
         ],
-        "thinClient": "refuse",
-        "thinClientRoutedSubcommands": []
+        "thinClient": "route-then-refuse",
+        "thinClientRoutedSubcommands": [
+          "audit-unwritten"
+        ]
       },
       "trust": {
         "hasSwitchCase": true,
@@ -2647,6 +2658,9 @@
         "update",
         "resolve",
         "supersede"
+      ],
+      "transcripts": [
+        "audit-unwritten"
       ],
       "wakeshift": [
         "watch",

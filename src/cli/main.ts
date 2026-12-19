@@ -1963,6 +1963,7 @@ async function routeCliOnlyBeforeTable(command: string, args: string[]): Promise
   // `transcripts recent` reads through a live PGLite serve that owns the brain.
   if (command === 'transcripts' && args[0] === 'recent' && !hasHelpFlag(args)
     && await (await import('../commands/transcripts.ts')).runDelegatedTranscriptsRecent(args.slice(1))) return true;
+  if (command === 'transcripts' && args[0] === 'audit-unwritten') { await (await import('../commands/transcripts-audit-unwritten.ts')).runTranscriptsAuditUnwritten(args.slice(1), { connectEngine }); return true; }
 
   // cathedral-6: `agent register` guards run PRE-connectEngine. A thin client
   // would otherwise build a scratch PGLite and mint dead credentials into it;

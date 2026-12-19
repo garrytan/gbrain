@@ -277,6 +277,7 @@ src/commands/sync/rename-reconcile.ts	execute_raw	1
 src/commands/sync/renames.ts	execute_raw	1
 src/commands/sync/run.ts	execute_raw	3
 src/commands/takes.ts	execute_raw	2
+src/commands/transcripts-audit-unwritten.ts	execute_raw	1	#12828 read-only --check-db batched persistence_requests.request_id lookup across principals (no typed BrainEngine method exists yet)
 src/commands/trust.ts	execute_raw	1
 src/commands/upgrade.ts	execute_raw	2
 src/commands/wakeshift.ts	execute_raw	6
