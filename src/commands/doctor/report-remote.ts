@@ -462,7 +462,7 @@ export async function doctorReportRemote(
 
   // 13. v0.42 self_upgrade_health: mode, whether behind, recent failures.
   // File-plane only (no engine) — works on thin clients too. Then #5836 unlinked_facts inside the caller's grant.
-  checks.push(checkSelfUpgradeHealth(), await remoteUnlinkedFactsCheck(engine, opts));
+  checks.push(checkSelfUpgradeHealth(undefined, { remote: opts.remote !== false }), await remoteUnlinkedFactsCheck(engine, opts));
 
   // 14. Wave checks as sanitized host-action lines (doctor/wave-checks.ts):
   // stable check id, a count-free impact summary and the on-host preview

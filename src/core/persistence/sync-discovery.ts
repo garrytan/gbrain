@@ -1,5 +1,5 @@
 import { execFile, execFileSync } from 'node:child_process';
-import { lstatSync, readFileSync, realpathSync, statSync, type Stats } from 'node:fs';
+import { lstatSync, readdirSync, readFileSync, readlinkSync, realpathSync, statSync, type Stats } from 'node:fs';
 import { join, relative, resolve, sep } from 'node:path';
 import { promisify } from 'node:util';
 import type { BrainEngine } from '../engine.ts';
@@ -11,6 +11,7 @@ import type { Action } from '../agent-output.ts';
 import type { RegistryCode } from '../error-registry.ts';
 import { buildDetachedWorkingTreeManifestWithUncheckable, computeSyncDelta } from '../sync-delta.ts';
 import { formatUncheckableWarning, isPrunedUnreadableDir, isSubtreeExcludedDir } from '../../commands/sync/uncheckable.ts';
+import { assertRemovableVolumeReadable, classifyRemovableVolumeTccFailure, removableVolumeTccOpError } from '../macos-removable-volume.ts';
 import { serr } from '../console-prefix.ts';
 import { confirmedSyncDelta, confirmRenameIdentities, explicitIdVeto, frontmatterIdentity, identityHeadDigest } from '../sync-rename-identity.ts';
 import { isSyncable, isSyncMetafile, isCodeFilePath, isImageFilePath, matchesAnyGlob, readMetafilePagesMode, resolveSlugForPath, slugifyPath, type DowngradedRename, type SyncManifest } from '../sync.ts';
@@ -327,7 +328,15 @@ export async function resolveManagedSyncContext(engine: BrainEngine, opts: SyncO
         why: 'Shows the owning host, binding state and incarnation of the source.' } });
   }
   const registeredRoot = resolve(binding.local_path, binding.relative_path);
-  const root = realpathSync(registeredRoot);
+  assertRemovableVolumeReadable(registeredRoot, { sourceId, operation: 'managed sync', probe: { statSync, readdirSync: (p) => readdirSync(p), lstatSync, readlinkSync } });
+  let root: string;
+  try {
+    root = realpathSync(registeredRoot);
+  } catch (err) {
+    const tcc = classifyRemovableVolumeTccFailure(registeredRoot, err, { lstatSync, readlinkSync });
+    if (tcc) throw removableVolumeTccOpError(tcc, { sourceId, operation: 'managed sync' });
+    throw err;
+  }
   if (root !== registeredRoot) throw opError('source_changed', 'The registered source root identity changed.',
     `The registered root of ${sourceId} now resolves somewhere else (a symlink or a moved directory), so nothing was synced. Restore the directory on the owner, then run gbrain sync --no-pull --source ${sourceId}.`,
     { fix: { argv: ['gbrain', 'sources', 'writer', 'status', '--source', sourceId, '--json'], consent: [], actor: 'agent', requires_exclusive: false,
@@ -498,7 +507,7 @@ function loadManagedWorkingTreeManifest(
     return eligible(u.path);
   });
   if (inScope.length === 0) return manifest;
-  const warning = formatUncheckableWarning(inScope, 'working-tree sync');
+  const warning = formatUncheckableWarning(inScope, 'working-tree sync', gitRoot);
   serr(warning);
   throw opError(
     'file_unreadable',
