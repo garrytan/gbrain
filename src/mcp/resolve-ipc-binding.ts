@@ -196,7 +196,7 @@ export async function bindResolveIpcForServe(
     const cfg = tryLoadConfig();
     // The owner socket follows the brain the engine opened, which may be a mount (#5237).
     const owner = residentPersistenceConfig(cfg);
-    const socketCfg = owner ?? cfg;
+    const socketCfg = cfg ?? owner;
     // #5042: this serve's own source-keyed socket, plus the legacy URL-only
     // socket when it is free (older hooks and hooks naming no source).
     // #7612: a lean serve on Postgres binds its read socket alone, so it can
