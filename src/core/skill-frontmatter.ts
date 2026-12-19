@@ -106,11 +106,13 @@ export function parseSkillFrontmatter(content: string): ParsedFrontmatter | null
   if (nameMatch) out.name = nameMatch[1].trim();
 
   // --- writes_pages / mutating (booleans) ---
-  const wpMatch = raw.match(/^writes_pages:\s*(true|false)\s*$/m);
-  if (wpMatch) out.writes_pages = wpMatch[1] === 'true';
+  // Every YAML spelling of the boolean counts, quoted or not, with or without a
+  // trailing comment (as `deprecated` is read).
+  const wpMatch = raw.match(/^writes_pages:\s*(["']?)(true|True|TRUE|false|False|FALSE)\1\s*(?:#.*)?$/m);
+  if (wpMatch) out.writes_pages = wpMatch[2].toLowerCase() === 'true';
 
-  const mutMatch = raw.match(/^mutating:\s*(true|false)\s*$/m);
-  if (mutMatch) out.mutating = mutMatch[1] === 'true';
+  const mutMatch = raw.match(/^mutating:\s*(["']?)(true|True|TRUE|false|False|FALSE)\1\s*(?:#.*)?$/m);
+  if (mutMatch) out.mutating = mutMatch[2].toLowerCase() === 'true';
 
   if (/^\s*["']?deprecated["']?\s*:/m.test(raw)) out.deprecated = isDeprecated(yamlFields(raw), raw);
 
