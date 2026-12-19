@@ -19,7 +19,7 @@
 
 import { createHash } from 'node:crypto';
 import type { BrainEngine } from '../engine.ts';
-import { brainServes } from '../access/serves.ts';
+import { brainServes, brainShared } from '../access/serves.ts';
 import type { ReadEligibility } from '../eligibility/policy.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { TURN_CONTEXT_ENVELOPE } from '../context/turn-context-envelope.ts';
@@ -1130,8 +1130,14 @@ async function evaluatePreActionCore(
     input.audience_scope === 'owner_direct'
   ) {
     try {
-      const serves = await brainServes(engine);
-      brainIsSingleUserPersonal = serves.serves === 'one';
+      const [serves, shared, declaredAudience] = await Promise.all([
+        brainServes(engine),
+        brainShared(engine),
+        engine.getConfig('brain.audience'),
+      ]);
+      const audNorm = declaredAudience?.trim().toLowerCase() ?? '';
+      brainIsSingleUserPersonal =
+        serves.serves === 'one' && !shared && audNorm !== 'shared' && audNorm !== 'company';
     } catch (err) {
       rethrowCapabilityRefusal(err);
       brainIsSingleUserPersonal = false;
@@ -1151,6 +1157,9 @@ async function evaluatePreActionCore(
     const fp = computePreActionFingerprint({
       source_ids: [],
       project: input.project ?? null,
+      entity_slug: input.entity_slug ?? null,
+      audience_scope: input.audience_scope ?? null,
+      room_key: input.room_key ?? null,
       visibility_ceiling: effectiveCeiling,
       action_class: 'none',
       signal_category: null,
@@ -1179,6 +1188,9 @@ async function evaluatePreActionCore(
     const fp = computePreActionFingerprint({
       source_ids: sources,
       project: input.project ?? null,
+      entity_slug: input.entity_slug ?? null,
+      audience_scope: input.audience_scope ?? null,
+      room_key: input.room_key ?? null,
       visibility_ceiling: effectiveCeiling,
       action_class: 'none',
       signal_category: null,
@@ -1229,6 +1241,9 @@ async function evaluatePreActionCore(
     const fp = computePreActionFingerprint({
       source_ids: sources,
       project: input.project ?? null,
+      entity_slug: input.entity_slug ?? null,
+      audience_scope: input.audience_scope ?? null,
+      room_key: input.room_key ?? null,
       visibility_ceiling: effectiveCeiling,
       action_class: behavior.action_class,
       signal_category: behavior.signal_category,

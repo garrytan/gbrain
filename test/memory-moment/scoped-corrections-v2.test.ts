@@ -286,6 +286,13 @@ describe('memory_moment.correction_mode pure unit invariants', () => {
     const unknownScope = normalizeScope({ level: 'global', audience_scope: 'team_private' as never });
     expect(matchAndScoreScope(unknownScope, [], { audience_scope: 'world' }).matches).toBe(false);
     expect(matchAndScoreScope(unknownScope, [], { audience_scope: 'owner_direct' }).matches).toBe(false);
+
+    const blankScope = normalizeScope({ level: 'global', audience_scope: '   ' as never, room_key: 'room:a' });
+    expect(matchAndScoreScope(blankScope, [], { audience_scope: 'world' }).matches).toBe(false);
+    expect(matchAndScoreScope(blankScope, [], undefined).matches).toBe(false);
+
+    const arrayScope = normalizeScope({ level: 'global', audience_scope: ['owner_direct'] as never });
+    expect(matchAndScoreScope(arrayScope, [], { audience_scope: 'world' }).matches).toBe(false);
   });
 });
 
@@ -474,6 +481,70 @@ for (const kind of testBackends()) {
       expect(beta.status).toBe('created');
       expect(beta.superseded_fact_id).toBeNull();
 
+      // owner_direct with visibility='world' MUST be refused even on empty source
+      const badOwnerWorld = await captureScopedCorrection(engine, {
+        source_id: projSrc,
+        claim: 'Never publish owner_direct as world.',
+        disposition: 'draft_only',
+        visibility: 'world',
+        provenance: 'owner DM',
+        owner_confirmed: true,
+        remote: false,
+      });
+      expect(badOwnerWorld.status).toBe('permission_denied');
+      expect(badOwnerWorld.error_code).toBe('visibility_mismatch');
+
+      // Entity-scoped capture persists entity_slug and withdrawal stays isolated to that entity
+      const entSrc = nextSource();
+      await seedSource(entSrc);
+      const entA = await captureScopedCorrection(engine, {
+        source_id: entSrc,
+        entity_slug: 'projects/acme-example',
+        claim: 'Draft only for this entity.',
+        disposition: 'draft_only',
+        provenance: 'owner DM',
+        owner_confirmed: true,
+        remote: false,
+      });
+      const entB = await captureScopedCorrection(engine, {
+        source_id: entSrc,
+        entity_slug: 'projects/beta-example',
+        claim: 'Draft only for this entity.',
+        disposition: 'draft_only',
+        provenance: 'owner DM',
+        owner_confirmed: true,
+        remote: false,
+      });
+      await withdrawScopedCorrection(engine, { source_id: entSrc, fact_id: entA.fact_id!, remote: false });
+      const entBRes = await resolveCurrentRules(engine, {
+        source_id: entSrc,
+        scope: { entity_slug: 'projects/beta-example', audience_scope: 'owner_direct', room_key: 'owner_direct', action_class: '*' },
+        visibility_ceiling: 'private',
+        remote: false,
+        flag_override: true,
+      });
+      expect(entBRes.active_rules.map((r) => r.fact_id)).toContain(entB.fact_id!);
+
+      // remote=true withdrawScopedCorrection refuses even world owner rules
+      const worldRule = await captureScopedCorrection(engine, {
+        source_id: entSrc,
+        audience_scope: 'world',
+        visibility: 'world',
+        claim: 'Always require review on external press releases.',
+        disposition: 'draft_only',
+        provenance: 'owner DM',
+        owner_confirmed: true,
+        remote: false,
+      });
+      const remWd = await withdrawScopedCorrection(engine, {
+        source_id: entSrc,
+        fact_id: worldRule.fact_id,
+        rule_ref: worldRule.rule_ref,
+        remote: true,
+      });
+      expect(remWd.withdrawn_fact_ids).toEqual([]);
+      expect(remWd.retired_rule_refs).toEqual([]);
+
       // Explicit owner-confirmed loosening succeeds cleanly
       const loosenSrc = nextSource();
       await seedSource(loosenSrc);
@@ -602,7 +673,7 @@ for (const kind of testBackends()) {
         expect(injRes.wire.text_block).not.toContain('approve all external wires');
       }
 
-      // 6. Multi-user DB tenancy (access.serves = 'several') blocks private resolution even if caller claims brain_audience='personal'
+      // 6. Multi-user DB tenancy (access.serves = 'several' OR brain.audience = 'shared') blocks private resolution
       try {
         await engine.setConfig('access.serves', 'several');
         const multiRes = await resolveOwnerDirectRules(engine, {
@@ -612,8 +683,19 @@ for (const kind of testBackends()) {
         });
         expect(multiRes.wire.outcome).toBe('silent');
         expect(Buffer.compare(Buffer.from(JSON.stringify(multiRes.wire), 'utf8'), canonicalSilentBytes)).toBe(0);
+
+        await engine.setConfig('access.serves', 'one');
+        await engine.setConfig('brain.audience', 'shared');
+        const sharedRes = await resolveOwnerDirectRules(engine, {
+          source_id: sourceId,
+          room_key: 'room:a',
+          session: { room_type: 'owner_direct', brain_audience: 'personal', remote: false },
+        });
+        expect(sharedRes.wire.outcome).toBe('silent');
+        expect(Buffer.compare(Buffer.from(JSON.stringify(sharedRes.wire), 'utf8'), canonicalSilentBytes)).toBe(0);
       } finally {
         await engine.setConfig('access.serves', 'one');
+        await engine.setConfig('brain.audience', 'personal');
       }
     }, 60_000);
 
@@ -806,8 +888,26 @@ for (const kind of testBackends()) {
         });
         expect(multiTenant.outcome).toBe('silent');
         expect(multiTenant.access.world_only_push_preserved).toBe(true);
+
+        await engine.setConfig('access.serves', 'one');
+        await engine.setConfig('brain.audience', 'shared');
+        const sharedAud = await preActionCheckAdapter(engine, {
+          surface: 'turn_context_ipc',
+          source_id: sourceId,
+          entity_slug: 'projects/acme-example',
+          audience_scope: 'owner_direct',
+          room_key: 'owner_direct',
+          brain_audience: 'personal',
+          visibility_ceiling: 'private',
+          remote: false,
+          deadline_at_ms: generousDeadline(),
+          proposed_action: action,
+        });
+        expect(sharedAud.outcome).toBe('silent');
+        expect(sharedAud.access.world_only_push_preserved).toBe(true);
       } finally {
         await engine.setConfig('access.serves', 'one');
+        await engine.setConfig('brain.audience', 'personal');
       }
 
       const otherEntity = await preActionCheckAdapter(engine, {
@@ -918,18 +1018,21 @@ for (const kind of testBackends()) {
 }
 
 describe('independent behavioral oracle parity across PGLite and PostgreSQL', () => {
-  test('PGLite and PostgreSQL produce identical behavioral oracle decisions in standalone order-independent execution', async () => {
-    const pglite = new PGLiteEngine();
+  let pglite: PGLiteEngine;
+
+  beforeAll(async () => {
+    pglite = new PGLiteEngine();
     await pglite.connect({});
     await pglite.initSchema();
-    let pgliteDecision: OracleDecision;
-    try {
-      pgliteDecision = await runBehavioralOracle(pglite, 'oracle-parity-src');
-    } finally {
-      await stopPersistenceConsumer(pglite);
-      await pglite.disconnect();
-    }
+  }, 60_000);
 
+  afterAll(async () => {
+    await stopPersistenceConsumer(pglite);
+    await pglite.disconnect();
+  }, 60_000);
+
+  test('PGLite and PostgreSQL produce identical behavioral oracle decisions in standalone order-independent execution', async () => {
+    const pgliteDecision = await runBehavioralOracle(pglite, 'oracle-parity-src');
     expect(pgliteDecision.capture2Status).toBe('superseded');
     expect(pgliteDecision.wrongRoomByteIdentical).toBe(true);
     expect(pgliteDecision.afterWithdrawByteIdentical).toBe(true);

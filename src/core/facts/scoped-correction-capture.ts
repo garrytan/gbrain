@@ -3,7 +3,7 @@
  * fail-closed bounded active-rule resolution for memory_moment.correction_mode.
  */
 import type { BrainEngine, FactRow, FactVisibility } from '../engine.ts';
-import { brainServes } from '../access/serves.ts';
+import { brainServes, brainShared } from '../access/serves.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { classifySessionOwnerScope } from '../context/session-scope.ts';
 import { TURN_CONTEXT_ENVELOPE } from '../context/turn-context-envelope.ts';
@@ -25,7 +25,6 @@ import {
 } from './rule-resolution-pure.ts';
 import { isFactWithdrawn, recordFactWithdrawal } from './withdrawal.ts';
 
-export const MAX_ACTIVE_RULES_SCAN = 50;
 export const MAX_INJECTED_RULES = 12;
 const SCAN_PAGE_SIZE = 100;
 const MAX_SCAN_PAGES = 100;
@@ -129,7 +128,7 @@ export interface ScopedRulesWireResult {
   active_rule_count: number;
 }
 
-export function tokenizeStem(text: string): Set<string> {
+function tokenizeStem(text: string): Set<string> {
   const tokens = text
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, ' ')
@@ -148,7 +147,7 @@ export function tokenizeStem(text: string): Set<string> {
   return out;
 }
 
-export function isOwnerDirectSession(session: ScopedSessionContext): { allowed: boolean; diagnostic: string | null } {
+function isOwnerDirectSession(session: ScopedSessionContext): { allowed: boolean; diagnostic: string | null } {
   if (session.unauthorized) {
     return { allowed: false, diagnostic: 'unauthorized' };
   }
@@ -209,15 +208,16 @@ async function scanActivePreferenceFacts(
   return { rows, truncated };
 }
 
-export async function filterWithdrawnBounded<
+async function filterWithdrawnBounded<
   T extends { fact: string; visibility: FactVisibility; entity_slug: string | null },
 >(
   engine: BrainEngine,
   sourceId: string,
   rows: T[],
-): Promise<{ active: T[]; withdrawnCount: number }> {
+): Promise<{ active: T[]; withdrawnCount: number; checkFailed: boolean }> {
   const active: T[] = [];
   let withdrawnCount = 0;
+  let checkFailed = false;
   const cache = new Map<string, boolean>();
   for (let i = 0; i < rows.length; i += WITHDRAW_BATCH_SIZE) {
     const batch = rows.slice(i, i + WITHDRAW_BATCH_SIZE);
@@ -232,6 +232,7 @@ export async function filterWithdrawnBounded<
           return w;
         } catch (err) {
           rethrowCapabilityRefusal(err);
+          checkFailed = true;
           return true;
         }
       }),
@@ -241,7 +242,7 @@ export async function filterWithdrawnBounded<
       else active.push(batch[j]!);
     }
   }
-  return { active, withdrawnCount };
+  return { active, withdrawnCount, checkFailed };
 }
 
 function claimsOverlapForSupersession(
@@ -476,6 +477,19 @@ export async function captureScopedCorrection(
   const normEntity = normalizeOptionalToken(input.entity_slug);
   const normAction = normalizeScopeIdentifier(input.action_class) ?? '*';
 
+  // owner_direct rules MUST stay private so remote/world search/recall/hot-memory never expose them.
+  if (audienceScope === 'owner_direct' && requestedVis !== 'private') {
+    return {
+      status: 'permission_denied',
+      error_code: 'visibility_mismatch',
+      message: 'owner_direct scoped corrections require visibility "private".',
+      fix: {
+        next: 'ask_user',
+        why: 'Use visibility "private" for owner_direct corrections, or choose audience_scope "world" for shared rules.',
+      },
+    };
+  }
+
   const { rows: rawRows, truncated } = await scanActivePreferenceFacts(engine, sourceId);
   if (truncated) {
     return {
@@ -515,7 +529,22 @@ export async function captureScopedCorrection(
     };
   }
 
-  const { active: activeRows } = await filterWithdrawnBounded(engine, sourceId, trustedRows);
+  const { active: activeRows, checkFailed: withdrawCheckFailed } = await filterWithdrawnBounded(
+    engine,
+    sourceId,
+    trustedRows,
+  );
+  if (withdrawCheckFailed) {
+    return {
+      status: 'permission_denied',
+      error_code: 'withdrawal_check_failed',
+      message: 'Could not verify withdrawal status of active rules; failing closed.',
+      fix: {
+        next: 'report',
+        why: 'Retry after verifying database health with gbrain doctor --json.',
+      },
+    };
+  }
   const { targetRow, refusal: targetRefusal } = resolveSupersessionTarget(input, activeRows);
   if (targetRefusal) return targetRefusal;
 
@@ -551,6 +580,7 @@ export async function captureScopedCorrection(
       claim: input.claim,
       disposition: input.disposition,
       scope,
+      entity_slug: normEntity || null,
       visibility: requestedVis,
       provenance: input.provenance,
       valid_from: input.valid_from,
@@ -601,26 +631,46 @@ export async function withdrawScopedCorrection(
     source_id?: string;
     fact_id?: number;
     rule_ref?: string;
-    /** Fail-closed: MUST be explicitly false for trusted local private withdrawals. */
+    /** Fail-closed: MUST be explicitly false (trusted local owner session) to withdraw scoped rules. */
     remote?: boolean;
   },
 ): Promise<{ withdrawn_fact_ids: number[]; retired_rule_refs: string[] }> {
+  if (input.remote !== false) {
+    return { withdrawn_fact_ids: [], retired_rule_refs: [] };
+  }
   const sourceId = input.source_id ?? 'default';
-  const remote = input.remote !== false;
   const withdrawnIds: number[] = [];
   const retiredRefs = new Set<string>();
 
   if (input.fact_id !== undefined) {
-    const res = await recordFactWithdrawal(engine, input.fact_id, sourceId, remote);
+    const res = await recordFactWithdrawal(engine, input.fact_id, sourceId, false);
     if (res.withdrawn) withdrawnIds.push(input.fact_id);
   }
 
   if (input.rule_ref) {
-    const matching = await withdrawScopedFactsByRuleRef(engine, input.rule_ref, sourceId, remote);
+    const matching = await withdrawScopedFactsByRuleRef(engine, input.rule_ref, sourceId, false);
     for (const id of matching) {
       if (!withdrawnIds.includes(id)) withdrawnIds.push(id);
     }
-    retiredRefs.add(input.rule_ref);
+    if (matching.length > 0) {
+      retiredRefs.add(input.rule_ref);
+    }
+    // If rule_ref names a standing rule id (me/<name> or team/<name>), retire its standing rule page
+    // too so appendStandingRuleCandidates cannot resurrect it.
+    const trimmedRef = input.rule_ref.trim();
+    if (/^(?:rules\/)?(?:me|team)\/[a-z0-9._-]+$/i.test(trimmedRef)) {
+      const ruleId = trimmedRef.replace(/^rules\//i, '');
+      const { retireRule } = await import('../rules/correct.ts');
+      try {
+        await retireRule(engine, ruleId, { sourceId });
+        retiredRefs.add(ruleId);
+      } catch (err) {
+        const code = (err as { code?: string })?.code;
+        if (code !== 'page_not_found' && code !== 'not_found') {
+          throw err;
+        }
+      }
+    }
   }
 
   return {
@@ -635,6 +685,7 @@ export async function withdrawScopedFactsByRuleRef(
   sourceId = 'default',
   remote = true,
 ): Promise<number[]> {
+  if (remote !== false) return [];
   const normRef = ruleRef.trim();
   if (!normRef) return [];
   const { rows } = await scanActivePreferenceFacts(engine, sourceId, { unbounded: true });
@@ -643,7 +694,7 @@ export async function withdrawScopedFactsByRuleRef(
     const parsed = parseRuleContext(row.context);
     if (!parsed) continue;
     if (parsed.rule_ref === normRef) {
-      const res = await recordFactWithdrawal(engine, row.id, sourceId, remote);
+      const res = await recordFactWithdrawal(engine, row.id, sourceId, false);
       if (res.withdrawn) withdrawnIds.push(row.id);
     }
   }
@@ -668,10 +719,15 @@ export async function resolveOwnerDirectRules(
     };
   }
 
-  // Verify DB-backed single-user tenancy via brainServes (never trust caller hint alone).
+  // Verify DB-backed single-user personal tenancy (brainServes, brainShared, and brain.audience).
   try {
-    const serves = await brainServes(engine);
-    if (serves.serves !== 'one') {
+    const [serves, shared, declaredAudience] = await Promise.all([
+      brainServes(engine),
+      brainShared(engine),
+      engine.getConfig('brain.audience'),
+    ]);
+    const audNorm = declaredAudience?.trim().toLowerCase() ?? '';
+    if (serves.serves !== 'one' || shared || audNorm === 'shared' || audNorm === 'company') {
       return {
         wire: CONSTANT_SILENT_WIRE_ENVELOPE,
         internal_diagnostic: 'non_personal_brain_private_ceiling_blocked',
@@ -712,7 +768,18 @@ export async function resolveOwnerDirectRules(
     };
   }
 
-  const { active: activeRows, withdrawnCount } = await filterWithdrawnBounded(engine, sourceId, trusted);
+  const { active: activeRows, withdrawnCount, checkFailed: withdrawCheckFailed } = await filterWithdrawnBounded(
+    engine,
+    sourceId,
+    trusted,
+  );
+  if (withdrawCheckFailed) {
+    return {
+      wire: CONSTANT_SILENT_WIRE_ENVELOPE,
+      internal_diagnostic: 'withdrawal_check_failed',
+      active_rule_count: 0,
+    };
+  }
   if (activeRows.length === 0) {
     return {
       wire: CONSTANT_SILENT_WIRE_ENVELOPE,
@@ -732,6 +799,7 @@ export async function resolveOwnerDirectRules(
     const safeRep = parsed.replaces_claim ? sanitizeRuleText(parsed.replaces_claim).text : null;
     const safeRawProv = sanitizeRuleText(r.source || 'owner').text;
     const safeDisplay = sanitizeRuleText(formatCitationDisplay(validFrom, safeRawProv, r.id, safeClaim)).text;
+    const safeDisposition = sanitizeRuleText(parsed.disposition).text;
     const aud = parsed.scope.audience_scope as RuleAudienceScope;
     const rk = parsed.scope.room_key ?? aud;
     return {
@@ -739,7 +807,7 @@ export async function resolveOwnerDirectRules(
       fact_id: r.id,
       claim: safeClaim,
       replaces_claim: safeRep,
-      disposition: parsed.disposition,
+      disposition: safeDisposition,
       audience_scope: aud,
       room_key: rk,
       provenance_display: safeDisplay,

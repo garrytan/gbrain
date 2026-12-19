@@ -239,11 +239,12 @@ export function normalizeScope(scope: Partial<RuleScopeDescriptor> | null | unde
   const normSignal = normalizeScopeIdentifier(scope?.signal_category);
   const normProject = normalizeToken(scope?.project_id);
   const normEntity = normalizeToken(scope?.entity_slug);
+  const hasRawAudience = scope?.audience_scope !== undefined && scope?.audience_scope !== null;
   const rawAudience = typeof scope?.audience_scope === 'string' ? scope.audience_scope.trim().toLowerCase() : '';
   const normAudience: RuleAudienceScope | typeof INVALID_AUDIENCE_SCOPE | null =
     rawAudience === 'owner_direct' || rawAudience === 'project_shared' || rawAudience === 'world'
       ? rawAudience
-      : rawAudience.length > 0
+      : hasRawAudience
         ? INVALID_AUDIENCE_SCOPE
         : null;
   const normRoom = normalizeToken(scope?.room_key);
