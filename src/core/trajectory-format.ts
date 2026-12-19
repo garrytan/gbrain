@@ -33,6 +33,7 @@
 import type { TrajectoryPoint } from './engine.ts';
 import { INJECTION_PATTERNS } from './think/sanitize.ts';
 import { comparablePairs } from './trajectory.ts';
+import { formatBrainDay } from './effective-date.ts';
 
 export type TrajectoryIntent = 'temporal' | 'knowledge_update' | 'other';
 
@@ -43,6 +44,11 @@ export interface FormatTrajectoryOpts {
   perMetricCap?: number;
   /** Hard cap across all groups. Default 100. */
   totalCap?: number;
+  /**
+   * `brain.timezone`: each `as of` day renders by the rule think's page dates use (formatBrainDay): a day-only date as
+   * written, a timestamp on its day in this zone. Unset: the UTC day.
+   */
+  timeZone?: string;
 }
 
 export interface FormattedTrajectoryBlock {
@@ -90,11 +96,12 @@ function groupKey(p: TrajectoryPoint): string | null {
 }
 
 /**
- * Format ISO date as YYYY-MM-DD for prompt economy. The engine already
- * sets `valid_from` to a Date instance.
+ * Format a date as YYYY-MM-DD for prompt economy. The engine already
+ * sets `valid_from` to a Date instance. With a time zone, the day there
+ * (formatBrainDay); without one, the UTC day.
  */
-function fmtDate(d: Date): string {
-  return d.toISOString().slice(0, 10);
+function fmtDate(d: Date, timeZone?: string): string {
+  return (timeZone ? formatBrainDay(d, timeZone) : null) ?? d.toISOString().slice(0, 10);
 }
 
 /**
@@ -119,7 +126,7 @@ function formatGroup(
   entitySlug: string,
   groupKeyValue: string,
   points: TrajectoryPoint[],
-  opts: { intent?: TrajectoryIntent },
+  opts: { intent?: TrajectoryIntent; timeZone?: string },
 ): { block: string; sanitizedCount: number } {
   const isMetric = points[0]?.metric !== null;
   const attr = isMetric ? `metric="${groupKeyValue}"` : `event_type="${groupKeyValue}"`;
@@ -133,7 +140,7 @@ function formatGroup(
   for (const p of points) {
     const { text, matched } = sanitizeRowText(p.text);
     if (matched) sanitizedCount++;
-    const date = fmtDate(p.valid_from);
+    const date = fmtDate(p.valid_from, opts.timeZone);
     const valueStr = fmtValue(p);
     const provenance = p.source_session ?? p.source_markdown_slug ?? null;
     const provSuffix = provenance ? ` (source: ${provenance})` : '';
