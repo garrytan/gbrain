@@ -18,6 +18,8 @@ import { dirname, join } from 'node:path';
 
 import type { BrainEngine } from '../core/engine.ts';
 import { bigintToStringReplacer } from '../core/utils.ts';
+import { engineSchemaInput } from '../core/schema-pack/engine-resolution.ts';
+import { resolveActivePackNameOnly } from '../core/schema-pack/load-active.ts';
 import { loadActivePackBestEffort } from '../core/schema-pack/best-effort.ts';
 import { getExtractableSpec, extractableSpecsFromPack } from '../core/schema-pack/extractable.ts';
 import { locateMutablePackFile } from '../core/schema-pack/mutate.ts';
@@ -40,25 +42,32 @@ export async function runExtractExplain(
     process.exit(2);
   }
 
-  // Active pack (best-effort; null when no pack configured).
+  // Active pack (best-effort; null also covers a configured pack that failed to load).
   const pack = await loadActivePackBestEffort({
     engine,
     remote: false,
   } as unknown as Parameters<typeof loadActivePackBestEffort>[0]);
 
   if (!pack) {
+    const selection = await engineSchemaInput(engine, { remote: false })
+      .then(resolveActivePackNameOnly).catch(() => null);
+    const message = selection
+      ? `Could not load schema pack ${selection.pack_name} (${selection.source}).`
+      : 'Could not resolve the active schema pack.';
+    const suggestion = 'Run gbrain schema active to check the effective selection, then install the pack or correct that setting.';
     if (json) {
       console.log(JSON.stringify({
         schema_version: 1,
         kind: kindArg,
         status: 'no_active_pack',
-        message: 'No active schema pack configured.',
+        message,
+        suggestion,
       }, null, 2));
     } else {
       console.log(`Kind: ${kindArg}`);
-      console.log('Status: no active pack configured');
+      console.log(message);
       console.log('');
-      console.log('Configure a pack with: gbrain schema use <pack-name>');
+      console.log(suggestion);
     }
     return;
   }
