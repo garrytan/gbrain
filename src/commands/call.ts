@@ -78,8 +78,8 @@ export async function runCall(
     process.exit(1);
   }
 
-  const params = jsonStr ? JSON.parse(jsonStr) : {};
-  if (!params || typeof params !== 'object' || Array.isArray(params)) throw new Error('Tool parameters must be a JSON object.');
+  const params = parseCallParams(tool, jsonStr);
+  if (params instanceof OperationError) return failCall(tool, params, out);
   if (isSkillBundleWriter(tool) && params.dry_run) return failCall(tool, skillBundlePreviewError(tool), out);
   // Parse and submit before acquiring PGLite. Keep the generated request ID
   // on the direct path as well, and never reconnect after ambiguous delivery.
@@ -138,6 +138,22 @@ export async function runCall(
     if (writePathFailure(error) && await reportPersistenceCliError(error, true, out)) return usageVerdict(error);
     await failCall(tool, error, out);
   }
+}
+
+/**
+ * The tool parameters: one JSON object. Anything else is the caller's mistake (invalid_params, exit 2, envelope on
+ * stdout), not an internal error: text that does not parse, an array, a string, a number or null.
+ */
+function parseCallParams(tool: string, jsonStr: string | undefined): Record<string, unknown> | OperationError {
+  const fix = `Pass the parameters as one JSON object, e.g. gbrain call ${tool} '{"key": "value"}'; gbrain --tools-json lists each tool's parameters.`;
+  let parsed: unknown;
+  try {
+    parsed = jsonStr ? JSON.parse(jsonStr) : {};
+  } catch (e) {
+    return opError('invalid_params', `The parameters for ${tool} are not valid JSON (${e instanceof Error ? e.message : String(e)}).`, fix);
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return opError('invalid_params', 'Tool parameters must be a JSON object.', fix);
+  return parsed as Record<string, unknown>;
 }
 
 /**
