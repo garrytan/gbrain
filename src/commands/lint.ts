@@ -1,3 +1,4 @@
+import { isPathGone } from '../core/path-gone.ts';
 import { readSourceFileSync, writeSourceFileSync, hasSourceFilesystemLock, withSourceFilesystemLock, assertSourceFilesystemActive } from '../core/minions/source-filesystem.ts';
 /**
  * gbrain lint — Deterministic brain page quality checker.
@@ -554,10 +555,24 @@ function collectPages(dir: string, extraExcludes: string[] = []): string[] {
   const extra = new Set(extraExcludes);
   const pages: string[] = [];
   function walk(d: string) {
-    for (const entry of readdirSync(d)) {
+    let entries: string[];
+    try {
+      entries = readdirSync(d);
+    } catch (e) {
+      if (d !== dir && isPathGone(e)) return;
+      throw e;
+    }
+    for (const entry of entries) {
       if (entry.startsWith('.') || entry.startsWith('_')) continue;
       const full = join(d, entry);
-      if (lstatSync(full).isDirectory()) {
+      let isDirectory: boolean;
+      try {
+        isDirectory = lstatSync(full).isDirectory();
+      } catch (e) {
+        if (isPathGone(e)) continue; // deleted since `d` was listed
+        throw e;
+      }
+      if (isDirectory) {
         if (DEFAULT_LINT_EXCLUDE_DIRS.has(entry) || extra.has(entry)) continue;
         walk(full);
       } else if (entry.endsWith('.md')) {

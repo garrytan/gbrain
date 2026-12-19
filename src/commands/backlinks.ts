@@ -19,6 +19,7 @@ import { parseMarkdown, frontmatterBodyOffset, findTimelineSplitIndex, validator
 import { atomicWriteFileSync } from '../core/atomic-write.ts';
 import { withPageLock } from '../core/page-lock.ts';
 import { callerCwd, resolveCallerPath } from '../core/caller-path.ts';
+import { isPathGone } from '../core/path-gone.ts';
 
 export interface BacklinkGap {
   /** The page that mentions the entity */
@@ -94,13 +95,28 @@ export function buildBacklinkEntry(sourceTitle: string, sourcePath: string): str
 /**
  * Pages the walker visits: every `.md` under `brainDir`, skipping dot
  * entries and `_`-prefixed files, in readdir order (the order the gap list
- * follows). Symlinks are not followed as directories (lstat).
+ * follows). Symlinks are not followed as directories (lstat). An entry gone
+ * since its folder was listed is skipped; a missing `brainDir` still throws.
  */
 function* walkMarkdownFiles(brainDir: string, dir = brainDir): Generator<{ full: string; relPath: string }> {
-  for (const entry of readdirSync(dir)) {
+  let entries: string[];
+  try {
+    entries = readdirSync(dir);
+  } catch (e) {
+    if (dir !== brainDir && isPathGone(e)) return;
+    throw e;
+  }
+  for (const entry of entries) {
     if (entry.startsWith('.')) continue;
     const full = join(dir, entry);
-    if (lstatSync(full).isDirectory()) yield* walkMarkdownFiles(brainDir, full);
+    let isDirectory: boolean;
+    try {
+      isDirectory = lstatSync(full).isDirectory();
+    } catch (e) {
+      if (isPathGone(e)) continue;
+      throw e;
+    }
+    if (isDirectory) yield* walkMarkdownFiles(brainDir, full);
     else if (entry.endsWith('.md') && !entry.startsWith('_')) yield { full, relPath: relative(brainDir, full) };
   }
 }
