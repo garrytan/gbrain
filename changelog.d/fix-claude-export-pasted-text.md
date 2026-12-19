@@ -1,0 +1,4 @@
+**Importing a Claude.ai export keeps the text you pasted, and no longer drops a message that was only a paste.**
+
+### Fixed
+- In a Claude.ai export, text you paste (or upload as a text file) is not part of the message's text: the export stores it as an attachment (`paste.txt`) with the text in `extracted_content`. `gbrain transcripts ingest` read only the message text, so the paste was missing from the conversation page, and a message that was only a paste was skipped as empty, leaving the assistant answering nothing. The import now adds each attachment's text after what you typed, in the same paste block Claude Code pastes keep on their pages, so it stays marked as pasted material. Files the export holds no text for, such as images and PDFs, add nothing. Re-importing the export rewrites the pages already imported.
