@@ -7,7 +7,7 @@
  * so doctor and serve agree on what "missing" means.
  */
 import { existsSync, statSync } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { getMountsPath, loadMounts } from '../../core/brain-registry.ts';
 import { configPath, gbrainPath, loadConfig } from '../../core/config.ts';
 import { opError, OperationError } from '../../core/ops/contract.ts';
@@ -67,6 +67,23 @@ export function missingBrainRefusal(brainId = 'host'): OperationError | null {
   return found ? refusalFor(found) : null;
 }
 
+/**
+ * The connect of every other command (`connectEngine`, src/cli/main.ts): the host brain's configured PGLite folder is gone
+ * in a way a first use never looks like. Its parent folder is gone too (a moved folder, an unmounted drive), or the owner
+ * marker of a brain opened there before (`<path>.gbrain-owner.json`) is still beside it. Connecting would build a new
+ * empty brain there, which this and every later command (doctor included) would then take for the brain, so the command
+ * is refused the way doctor refuses it. A path that never held a brain is still created on first use; a mount point left
+ * empty by an unmounted drive that also held the marker looks like one.
+ */
+export function movedBrainRefusal(command: string): OperationError | null {
+  const cfg = loadConfig();
+  const dir = cfg ? localFolder(cfg.engine, cfg.database_path, gbrainPath('brain.pglite')) : undefined;
+  if (!dir || existsSync(dir)) return null;
+  const path = resolve(dir);
+  if (existsSync(dirname(path)) && !existsSync(`${path}.gbrain-owner.json`)) return null;
+  return refusalFor({ config_path: configPath(), brain_path: dir }, command);
+}
+
 /** True for the refusal this module builds (`brain_missing`), however it reached the caller. */
 export function isMissingBrainRefusal(e: unknown): e is OperationError {
   return e instanceof OperationError && e.code === 'brain_missing';
@@ -89,7 +106,7 @@ export function guardMissingBrainAtLock(brainId = 'host'): () => void {
   });
 }
 
-function refusalFor(found: MissingState): OperationError {
+function refusalFor(found: MissingState, command = 'doctor'): OperationError {
   const state = { reason: 'missing_brain' as const, config_path: found.config_path, brain_path: found.brain_path, checked_at: Date.now() };
   const where = state.brain_path ?? 'its configured path';
   const { fix } = statusFix({ ...state, recovered: false }, 'http');
@@ -99,7 +116,7 @@ function refusalFor(found: MissingState): OperationError {
     : `Creating a new empty brain is \`gbrain init --pglite --no-embedding --path ${where}\`, which is your decision (the old notes would not be in it).`;
   const subject = found.mount ? `The datastore of mount \`${found.mount}\`` : 'The brain';
   return opError('brain_missing',
-    `${subject} configured in ${state.config_path} is not at ${where} (an unmounted drive or a moved folder?), so doctor did not check it. Nothing was created there.`,
+    `${subject} configured in ${state.config_path} is not at ${where} (an unmounted drive or a moved folder?), so ${command === 'doctor' ? 'doctor did not check it' : `\`gbrain ${command}\` did not run`}. Nothing was created there.`,
     `Mount or move the brain back, or point \`database_path\` in ${state.config_path} at where it lives now. ${recreate}`,
     {
       reason: 'missing_brain',
@@ -107,7 +124,7 @@ function refusalFor(found: MissingState): OperationError {
         ...fix,
         // Only the user can bring the brain back; an agent must stop and ask, not rerun doctor.
         ask_user: true,
-        why: `Mount or reconnect the drive that holds ${where}, or point \`database_path\` in ${state.config_path} at where the brain lives now; then run the verify command. Doctor created nothing, and a new empty datastore is only ever created on the user's say-so.`,
+        why: `Mount or reconnect the drive that holds ${where}, or point \`database_path\` in ${state.config_path} at where the brain lives now; then run the verify command. ${command === 'doctor' ? 'Doctor' : `\`gbrain ${command}\``} created nothing, and a new empty datastore is only ever created on the user's say-so.`,
       },
     });
 }
