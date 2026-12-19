@@ -431,6 +431,21 @@ function dateLiteral(date: string): string {
 }
 
 /**
+ * The join of a `link_relationships` alias to a `links` alias on the edge's pages and type, a primary-key probe.
+ *
+ * `to_page_id` is compared as a one-value range on purpose. As a plain equality the probe also matches
+ * `link_relationships_to_idx` (to_page_id, link_type, scope), which the planner prefers as the smaller index and which
+ * cannot seek on `from_page_id`: every edge into a page then re-reads all of that page's relationships of the type
+ * (3,220 backlinks: 406k of the read's 429k buffers). The range keeps `to_page_id` a bound on the primary key and makes
+ * the reverse index look as wide as it is.
+ */
+export function relationshipKeySql(relAlias: string, linkAlias: string): string {
+  return `${relAlias}.from_page_id = ${linkAlias}.from_page_id
+      AND ${relAlias}.to_page_id BETWEEN ${linkAlias}.to_page_id AND ${linkAlias}.to_page_id
+      AND ${relAlias}.link_type = ${linkAlias}.link_type`;
+}
+
+/**
  * WHERE-clause fragment for a `links` row alias. Returns `TRUE` when no
  * filtering applies. Dates are validated and inlined as literals so the
  * fragment composes into statements with any parameter numbering.
@@ -438,24 +453,29 @@ function dateLiteral(date: string): string {
  * A row passes when its relationship has no state row (reference type, or not
  * yet refreshed), its type is liveness-exempt (outside `ended` reads), or its
  * state row matches the requested status.
+ *
+ * With `excludePrivate` each EXISTS ends in OFFSET 0, so it stays a per-row subquery with its own plan. Pulled up into
+ * the join tree, its index is chosen against the whole statement's cost, and next to a remote read's privacy terms the
+ * reverse index is inside the planner's 1% cost tie. Other reads keep the pull-up, which can read a page's state rows
+ * once for all of its links.
  */
 export function relationshipFilterSql(linkAlias: string, opts: EdgeTemporalOpts = {}): string {
   const status = opts.status ?? 'live';
   if (opts.disabled || (status === 'all' && !opts.during)) return 'TRUE';
   const scope = opts.excludePrivate ? 'world' : 'all';
   const day = opts.asOf ? dateLiteral(opts.asOf) : `(now() AT TIME ZONE 'UTC')::date`;
-  const probe = `lr.from_page_id = ${linkAlias}.from_page_id AND lr.to_page_id = ${linkAlias}.to_page_id
-      AND lr.link_type = ${linkAlias}.link_type AND lr.scope = '${scope}'`;
+  const probe = `${relationshipKeySql('lr', linkAlias)} AND lr.scope = '${scope}'`;
+  const fence = opts.excludePrivate ? ' OFFSET 0' : '';
   if (opts.during) {
     const range = `daterange(${dateLiteral(opts.during.from)}, ${dateLiteral(opts.during.until)})`;
-    return `NOT EXISTS (SELECT 1 FROM link_relationships lr WHERE ${probe} AND ${livenessExemptSql} AND NOT (lr.valid_ranges && ${range}))`;
+    return `NOT EXISTS (SELECT 1 FROM link_relationships lr WHERE ${probe} AND ${livenessExemptSql} AND NOT (lr.valid_ranges && ${range})${fence})`;
   }
   if (status === 'ended') {
     return `EXISTS (SELECT 1 FROM link_relationships lr WHERE ${probe} AND lr.semantics = 'state'
-      AND NOT (lr.valid_ranges @> ${day}) AND (lr.first_start IS NULL OR lr.first_start <= ${day}))`;
+      AND NOT (lr.valid_ranges @> ${day}) AND (lr.first_start IS NULL OR lr.first_start <= ${day})${fence})`;
   }
   const disputedClause = opts.asOf ? ' OR lr.disputed' : '';
-  return `NOT EXISTS (SELECT 1 FROM link_relationships lr WHERE ${probe} AND ${livenessExemptSql} AND (NOT (lr.valid_ranges @> ${day})${disputedClause}))`;
+  return `NOT EXISTS (SELECT 1 FROM link_relationships lr WHERE ${probe} AND ${livenessExemptSql} AND (NOT (lr.valid_ranges @> ${day})${disputedClause})${fence})`;
 }
 
 export interface CutoffRelationshipFilterOpts extends EdgeTemporalOpts {
@@ -737,8 +757,7 @@ export interface TemporalAnnotation {
 
 /** LEFT JOIN of a links alias onto its relationship state row for the read scope. */
 export function temporalLinkJoinSql(linkAlias: string, excludePrivate?: boolean): string {
-  return `LEFT JOIN link_relationships lr_t ON lr_t.from_page_id = ${linkAlias}.from_page_id
-      AND lr_t.to_page_id = ${linkAlias}.to_page_id AND lr_t.link_type = ${linkAlias}.link_type
+  return `LEFT JOIN link_relationships lr_t ON ${relationshipKeySql('lr_t', linkAlias)}
       AND lr_t.scope = '${excludePrivate ? 'world' : 'all'}'`;
 }
 
