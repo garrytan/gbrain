@@ -985,7 +985,7 @@ src/core/persistence/topology-recovery.ts	execute_raw	17
 src/core/persistence/topology-transaction.ts	execute_raw	1
 src/core/persistence/transfer-administration.ts	execute_raw	1
 src/core/persistence/transient-retry.ts	execute_raw	1
-src/core/persistence/twin-merge.ts	execute_raw	16
+src/core/persistence/twin-merge.ts	execute_raw	17	twinMergeConflicts also reads the twin's takes that the survivor does not hold the same, beside its four other evidence checks
 src/core/persistence/unbound-source.ts	execute_raw	3
 src/core/persistence/uncommitted-precheck.ts	execute_raw	1	GST-5715: consumer fallback probe marks uncommitted_probe_attempted inside release transaction (guarded by !lacksRawSql)
 src/core/persistence/unimported-file.ts	execute_raw	2	GST-5715: gbrainWroteHeldBytes checks committed receipt outcomes for prior gbrain-written file hashes (guarded by !lacksRawSql)
