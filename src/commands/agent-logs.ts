@@ -41,16 +41,18 @@ export async function runAgentLogs(
   let sinceIso: string | undefined;
   try { sinceIso = parseSince(opts.since); } catch (e) { throw usageError((e as Error).message, 'Pass --since 7d, 24h or 2026-10-01.'); }
 
-  // Seeded render: dump everything we have right now.
+  // Seeded render: dump everything we have right now. The job's events sit in the weekly audit files of the weeks it
+  // ran, so the read starts at the job's creation, not two weeks back.
+  const fromIso = (await readJob(engine, jobId)).createdAt;
   let lastTs: string | undefined = sinceIso;
-  lastTs = await dumpSince(engine, jobId, lastTs, write);
+  lastTs = await dumpSince(engine, jobId, lastTs, write, fromIso);
 
   if (!opts.follow) return;
 
   const pollMs = opts.pollMs ?? 1000;
   while (!opts.signal?.aborted) {
     await sleep(pollMs, opts.signal);
-    lastTs = await dumpSince(engine, jobId, lastTs, write);
+    lastTs = await dumpSince(engine, jobId, lastTs, write, fromIso);
     // Break on terminal job status so --follow exits once the run is done.
     const status = await readJobStatus(engine, jobId);
     if (status && TERMINAL_STATUSES.has(status)) {
@@ -70,8 +72,9 @@ async function dumpSince(
   jobId: number,
   sinceIso: string | undefined,
   write: (s: string) => void,
+  fromIso?: string,
 ): Promise<string | undefined> {
-  const audit = readSubagentAuditForJob(jobId, sinceIso ? { sinceIso } : {});
+  const audit = readSubagentAuditForJob(jobId, { ...(sinceIso ? { sinceIso } : {}), ...(fromIso ? { fromIso } : {}) });
   const { messages, tools } = await loadTranscriptRows(engine, jobId);
 
   // Merge audit events + message rows into one timeline ordered by ts.
@@ -142,12 +145,18 @@ function formatMessage(m: SubagentMessageRow): string {
   return `[message #${m.message_idx} ${m.role}] blocks=${blockTypes || '(empty)'}`;
 }
 
-async function readJobStatus(engine: BrainEngine, jobId: number): Promise<string | null> {
-  const rows = await engine.executeRaw<{ status: string }>(
-    `SELECT status FROM minion_jobs WHERE id = $1`,
+/** The job's status and creation time (ISO); null and undefined when its row is gone. */
+async function readJob(engine: BrainEngine, jobId: number): Promise<{ status: string | null; createdAt: string | undefined }> {
+  const rows = await engine.executeRaw<{ status: string; created_at: Date | string | null }>(
+    `SELECT status, created_at FROM minion_jobs WHERE id = $1`,
     [jobId],
   );
-  return rows[0]?.status ?? null;
+  const at = rows[0]?.created_at;
+  return { status: rows[0]?.status ?? null, createdAt: at ? new Date(at).toISOString() : undefined };
+}
+
+async function readJobStatus(engine: BrainEngine, jobId: number): Promise<string | null> {
+  return (await readJob(engine, jobId)).status;
 }
 
 /** Parse `--since`. Accepts ISO-8601 or relative ("5m", "1h", "2d"); the shared parser (#6712 PR 2). */
