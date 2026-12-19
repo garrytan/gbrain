@@ -95,4 +95,67 @@ describe('#5828 timeline component grades entity/temporal pages only', () => {
     const fallback = await env(() => loadTimelineGradedPredicate(engine));
     expect(fallback('note')).toBe(true);
   });
+
+  test('#11674 same type name in two sources grades each page by its source pack', async () => {
+    const { mkdirSync, writeFileSync } = await import('node:fs');
+    const writePack = (name: string, primitive: string) => {
+      const dir = join(home, '.gbrain', 'schema-packs', name);
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(
+        join(dir, 'pack.yaml'),
+        [
+          'api_version: gbrain-schema-pack-v1',
+          `name: ${name}`,
+          'version: 1.0.0',
+          'description: ""',
+          'gbrain_min_version: 0.38.0',
+          'extends: null',
+          'borrow_from: []',
+          'page_types:',
+          '  - name: orchard',
+          `    primitive: ${primitive}`,
+          '    path_prefixes: ["orchards/"]',
+          '    aliases: []',
+          'link_types: []',
+          'frontmatter_links: []',
+          'takes_kinds:',
+          '  - fact',
+          'enrichable_types: []',
+          'filing_rules: []',
+          '',
+        ].join('\n'),
+        'utf-8',
+      );
+    };
+    writePack('orchard-entity-11674', 'entity');
+    writePack('orchard-concept-11674', 'concept');
+
+    await engine.executeRaw(
+      `INSERT INTO sources (id, name) VALUES ('src_entity', 'src_entity'), ('src_concept', 'src_concept') ON CONFLICT (id) DO NOTHING`,
+    );
+    await engine.setConfig('schema_pack.source.src_entity', 'orchard-entity-11674');
+    await engine.setConfig('schema_pack.source.src_concept', 'orchard-concept-11674');
+    _resetPackCacheForTests();
+
+    await engine.putPage(
+      'orchards/honeycrisp',
+      { type: 'orchard' as never, title: 'Honeycrisp Orchard', compiled_truth: 'Entity orchard.', frontmatter: {} },
+      { sourceId: 'src_entity' },
+    );
+    await engine.addTimelineEntry(
+      'orchards/honeycrisp',
+      { date: '2026-01-10', source: 'orchard', summary: 'Planted' },
+      { sourceId: 'src_entity' },
+    );
+
+    await engine.putPage(
+      'orchards/pruning-guide',
+      { type: 'orchard' as never, title: 'Pruning Guide', compiled_truth: 'Concept doc.', frontmatter: {} },
+      { sourceId: 'src_concept' },
+    );
+
+    const h = await env(() => engine.getHealth());
+    expect(h.entity_page_count).toBe(1);
+    expect(h.timeline_coverage_score).toBe(15);
+  });
 });
