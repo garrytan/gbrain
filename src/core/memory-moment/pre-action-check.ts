@@ -338,10 +338,34 @@ const LOCAL_EDIT_TOOLS = new Set(['edit_file', 'write_file', 'read_file', 'patch
  * Classifies a proposed action into canonical behavioral scope descriptors
  * without relying on original user names, project names, or authoring wording.
  */
+const BUILTIN_SCOPE_TAGS = new Set([
+  'proactive_status_update',
+  'direct_reply',
+  'direct_user_request',
+  'build_status_query',
+  'local_code_edit',
+  'unrelated_refactor',
+  'new_user_failure',
+  'product_discovery',
+  'passing_retry',
+  'routine_ci_pass',
+]);
+
 export function classifyProposedBehavior(action: ProposedActionDescriptor): ClassifiedBehavior {
-  const tags = new Set((action.scope_tags ?? []).map((t) => t.trim().toLowerCase()).filter(Boolean));
+  const orderedTags = (action.scope_tags ?? []).map((t) => t.trim().toLowerCase()).filter(Boolean);
+  const tags = new Set(orderedTags);
   const summary = action.summary ?? '';
   const toolName = (action.tool_name ?? '').trim().toLowerCase();
+
+  // Explicit custom domain scope_tags (e.g. ['release_digest', 'world_digest']) take precedence over generic kind fallbacks
+  if (orderedTags.length > 0 && !BUILTIN_SCOPE_TAGS.has(orderedTags[0]!)) {
+    return {
+      action_class: orderedTags[0]!,
+      signal_category: orderedTags[1] ?? null,
+      solicited: action.solicited ?? (action.kind === 'reply'),
+      matched_cue: orderedTags[1] ? `${orderedTags[0]}:${orderedTags[1]}` : orderedTags[0]!,
+    };
+  }
 
   // Direct reply / solicited user question
   if (action.kind === 'reply' || action.solicited === true || tags.has('direct_reply') || tags.has('direct_user_request')) {
