@@ -815,7 +815,7 @@ const context_pack: Operation = {
         // #5575 ENG-15: same rule as get_page: quarantined cards only on an authorized explicit ask.
         includeQuarantined,
         untrusted: ctx.remote !== false,
-        fallbackToKeyword: true,
+        fallbackToKeyword: true, boundedMemory: { enabled: false },
       });
     // Always-loaded core tier (core-memory.ts): owner-designated pages of
     // `default` plus this source, inside the caller's grant; it packs first.
@@ -918,7 +918,7 @@ const context_pack: Operation = {
     const text = [coreText, pullBrief?.text ?? '', profilePack?.text ?? '', packText].filter(Boolean).join('\n\n');
     const budgetUsed = budgetTokens !== null ? estimateTokens(text) : undefined;
 
-    return {
+    return (await import('../context/context-pack-bounded.ts')).finalizePackOpWithBoundedMemory(ctx, {
       protocol_version: MEMORY_VERBS_VERSION,
       entities,
       cards: cards.map((c) => ({
@@ -979,7 +979,7 @@ const context_pack: Operation = {
       ...(await (await import('../policy/check.ts')).policyStateForPack(ctx.engine, ctx.remote !== false).catch(() => null)),
       ...(p.include_rules === true ? await (await import('../rules/section.ts')).rulesForPack(ctx, p.source_id).catch(() => ({ rules_error: 'rules_unavailable' })) : {}),
       ...(p.at_risk === true ? { at_risk: await (await import('../household/at-risk.ts')).atRiskForPack(ctx, walk.sources, eligibility, includePrivate) } : {}),
-    };
+    }, { res, sourceId, allowedSources: walk.sources, refSources: refs.map((r) => r.sourceId), entities, includePrivate, includeQuarantined, eligibility, budgetTokens, droppedCount, cards, facts, entityFacts, brief: pullBrief?.view });
   },
 };
 

@@ -1,0 +1,1194 @@
+import { describe, test, expect, beforeAll, afterAll, beforeEach, afterEach } from 'bun:test';
+import { PGLiteEngine } from '../../src/core/pglite-engine.ts';
+import {
+  assembleTurnContext,
+  assembleContextPack,
+  TURN_CONTEXT_ENVELOPE,
+} from '../../src/core/context/turn-context.ts';
+import { assembleTurn, type AssembleTurnParams, type MemoizedTurnBundle } from '../../src/core/context/assemble-turn.ts';
+import {
+  finalizePackOpWithBoundedMemory,
+  resolveAuthorizedPackSources,
+} from '../../src/core/context/context-pack-bounded.ts';
+import { NO_SOURCES } from '../../src/core/source-id.ts';
+import { TurnMemory, TurnTailCoordinator } from '../../src/core/context/turn-tail.ts';
+import { bumpWithdrawalVersion } from '../../src/core/context/withdrawal-version.ts';
+import { createGBrainContextEngine } from '../../src/core/context-engine.ts';
+import { estimateTokens } from '../../src/core/search/token-budget.ts';
+import { operationsByName, type OperationContext } from '../../src/core/operations.ts';
+import { __resetHotMemoryCacheForTests } from '../../src/core/facts/meta-hook.ts';
+import {
+  resetGateway,
+  __setChatTransportForTests,
+  __setEmbedTransportForTests,
+} from '../../src/core/ai/gateway.ts';
+import type { GBrainConfig } from '../../src/core/config.ts';
+import {
+  BOUNDED_MEMORY_FLAG_ENV,
+  BOUNDED_MEMORY_FLAG_KEY,
+  BOUNDED_MEMORY_SCHEMA_VERSION,
+  PRE_ACTION_CHECK_FLAG_KEY,
+  __clearMemoryMomentHooksForTests,
+  __resetBoundedMemoryFlagCacheForTests,
+  isBoundedMemoryEnabled,
+  isSelectOrSilentEnabled,
+  makeOpaqueUnknownResponse,
+  registerBoundedMemoryProducer,
+  registerBoundedMemoryReceiptObserver,
+  registerCoverageSignalSource,
+  registerPreActionCheckHook,
+  renderBoundedMemoryTextBlock,
+  sanitizeBoundedMemoryItem,
+  type BoundedMemoryItemV1,
+  type BoundedMemoryReceiptEvent,
+  type BoundedMemoryResponseV1,
+} from '../../src/core/memory-moment/contract.ts';
+import { adaptCardToBoundedItem, buildBoundedMemoryResponse, collectCoverageFailures } from '../../src/core/memory-moment/bounded-response.ts';
+import { asOwner } from '../helpers/owner-tier.ts';
+import { withEnv } from '../helpers/with-env.ts';
+
+const noop = { info: () => {}, warn: () => {}, error: () => {} };
+
+let engine: PGLiteEngine;
+
+function sampleCorrectionItem(overrides: Partial<BoundedMemoryItemV1> = {}): BoundedMemoryItemV1 {
+  return {
+    id: 'mm:rule:default:rules/me/update-cadence:rev-2',
+    kind: 'correction',
+    claim: 'Defer routine passing CI retries to daily digest; report new user-facing failures immediately once.',
+    source: {
+      source_id: 'default',
+      slug: 'rules/me/update-cadence',
+      record_kind: 'rule',
+      record_id: 'rule_update_cadence_v2',
+      version: 'sha256:4f8d2c19a0b3',
+      provenance: 'owner_correction',
+    },
+    date: {
+      observed_at: '2026-12-10T18:15:00Z',
+      recorded_at: '2026-12-10T18:15:05Z',
+      effective_from: '2026-12-10T18:15:00Z',
+      effective_until: null,
+    },
+    scope: {
+      visibility: 'world',
+      domain: 'global',
+      source_id: 'default',
+      applies_to: ['proactive_status_update'],
+      exceptions: ['direct_build_status_question_immediate'],
+    },
+    origin_type: 'explicit',
+    attributed_to: 'owner',
+    reason_relevant: {
+      code: 'scoped_correction_match',
+      summary: 'Matches outbound status update containing retry and user failure.',
+      matched_cue: 'proactive_status_update',
+    },
+    expiry: {
+      policy: 'until_superseded',
+      expires_at: null,
+      stale: false,
+    },
+    evidence_quality: {
+      tier: 'high',
+      confidence: 0.98,
+      trust_tier: 'user_confirmed',
+      conflict_state: 'superseded_with_exception',
+      corroborated_count: 2,
+      quoted: false,
+    },
+    selection_signals: {
+      priority_class: 'scoped_correction',
+      is_optional_association: false,
+      novelty: 0.95,
+      credibility: 0.98,
+      action_change_potential: 0.96,
+      estimated_tokens: 45,
+      dedupe_key: ['rule', 'update-cadence', 'v2'].join(':'),
+    },
+    ...overrides,
+  };
+}
+
+function assertValidTypedItem(item: BoundedMemoryItemV1): void {
+  expect(typeof item.id).toBe('string');
+  expect(item.id.length).toBeGreaterThan(0);
+  expect(typeof item.claim).toBe('string');
+  expect(item.claim.length).toBeGreaterThan(0);
+  expect(item.claim.length).toBeLessThanOrEqual(600);
+  expect(typeof item.source.source_id).toBe('string');
+  expect(typeof item.source.record_id).toBe('string');
+  expect(typeof item.source.version).toBe('string');
+  expect(item.source.version.length).toBeGreaterThan(0);
+  expect(typeof item.date.recorded_at).toBe('string');
+  expect(Number.isFinite(Date.parse(item.date.recorded_at))).toBe(true);
+  expect(['world', 'private']).toContain(item.scope.visibility);
+  expect(['explicit', 'inferred']).toContain(item.origin_type);
+  expect(typeof item.reason_relevant.code).toBe('string');
+  expect(typeof item.reason_relevant.summary).toBe('string');
+  expect(typeof item.expiry.policy).toBe('string');
+  expect(['high', 'medium', 'low', 'contested', 'unknown']).toContain(item.evidence_quality.tier);
+  expect(item.evidence_quality.confidence).toBeGreaterThanOrEqual(0);
+  expect(item.evidence_quality.confidence).toBeLessThanOrEqual(1);
+}
+
+beforeAll(async () => {
+  resetGateway();
+  __setChatTransportForTests(null);
+  __setEmbedTransportForTests(null);
+  engine = new PGLiteEngine();
+  await engine.connect({});
+  await engine.initSchema();
+  await asOwner(engine, async (tx) => {
+    await tx.putPage(
+      'companies/acme-example',
+      {
+        title: 'Acme Example',
+        type: 'company',
+        compiled_truth: 'Acme Example is a synthetic company used in public tests.',
+        frontmatter: { title: 'Acme Example', type: 'company', summary: 'Synthetic SaaS vendor for bounded-memory tests.' },
+      },
+      { sourceId: 'default' },
+    );
+    await tx.putPage(
+      'notes/private-roadmap-example',
+      {
+        title: 'Private Roadmap Example',
+        type: 'note',
+        compiled_truth: 'Confidential synthetic roadmap.',
+        frontmatter: { title: 'Private Roadmap Example', type: 'note', visibility: 'private', summary: 'Private synthetic plan.' },
+      },
+      { sourceId: 'default' },
+    );
+    await tx.insertFact(
+      {
+        fact: 'Acme Example billing contacts go to Bob Example.',
+        entity_slug: 'companies/acme-example',
+        source: 'SYNTH-SOURCE-1',
+        visibility: 'world',
+        embedding: null,
+      } as never,
+      { source_id: 'default' },
+    );
+    await tx.insertFact(
+      {
+        fact: 'Private Acme Example internal margin is 70%.',
+        entity_slug: 'companies/acme-example',
+        source: 'SYNTH-PRIVATE-1',
+        visibility: 'private',
+        embedding: null,
+      } as never,
+      { source_id: 'default' },
+    );
+  });
+});
+
+afterAll(async () => {
+  await engine.disconnect();
+});
+
+beforeEach(async () => {
+  __resetBoundedMemoryFlagCacheForTests();
+  __clearMemoryMomentHooksForTests();
+  __resetHotMemoryCacheForTests();
+  await engine.setConfig(BOUNDED_MEMORY_FLAG_KEY, 'false');
+  await engine.setConfig(PRE_ACTION_CHECK_FLAG_KEY, 'false');
+});
+
+afterEach(() => {
+  __resetBoundedMemoryFlagCacheForTests();
+  __clearMemoryMomentHooksForTests();
+});
+
+describe('RIGHT-MEMORY-285825 PR #2 — bounded-memory-v1 (PGLite + Contract)', () => {
+  test('disabled by default: turn_context, context_pack (IPC + pull), and assembleTurn omit bounded_memory with 0 diff', async () => {
+    expect(await isBoundedMemoryEnabled(engine)).toBe(false);
+
+    const turnRes = await assembleTurnContext(engine, {
+      sourceId: 'default',
+      window: [{ role: 'user', text: 'Check Acme Example billing' }],
+    });
+    expect('bounded_memory' in turnRes).toBe(false);
+
+    const packIpcRes = await assembleContextPack(engine, {
+      sourceId: 'default',
+      entities: ['Acme Example'],
+    });
+    expect('bounded_memory' in packIpcRes).toBe(false);
+
+    const ctx: OperationContext = {
+      engine,
+      config: {} as GBrainConfig,
+      logger: noop,
+      dryRun: false,
+      remote: false,
+      sourceId: 'default',
+    } as OperationContext;
+    const packOpRes = await operationsByName.context_pack.handler(ctx, {
+      entities: ['Acme Example'],
+    }) as Record<string, unknown>;
+    expect('bounded_memory' in packOpRes).toBe(false);
+
+    const assembleParams: AssembleTurnParams = {
+      sessionId: 'sess-disabled-1',
+      messages: [{ role: 'user', content: 'Hello Acme Example' }],
+      effectiveMessages: [{ role: 'user', content: 'Hello Acme Example' }],
+      hasCurrentPrompt: true,
+      checkpointSid: null,
+      workspaceDir: '/tmp',
+      hasHostResolver: false,
+      promptCacheMode: 'legacy',
+      turnMemory: new TurnMemory(),
+      lastCoreIdentityBySession: new Map(),
+      buildLiveContextBlock: () => 'live',
+      getCheckpointState: async () => ({ block: null, settled: true, pending: false }),
+      buildMemoryAddition: () => undefined,
+      buildReflex: async () => ({ text: '', degraded: false }),
+      buildCoreParts: async () => ({ coreText: '', identity: null, dynamicNotices: [], failed: false }),
+      readBackupNote: () => null,
+      foldMessages: (m) => m,
+    };
+    const asmRes = await assembleTurn(assembleParams);
+    expect('bounded_memory' in asmRes).toBe(false);
+  });
+
+  test('feature flag fails closed to OFF on slow/errored getConfig and respects immediate disable rollback', async () => {
+    const slowEngine = {
+      getConfig: () => new Promise<string | null>((resolve) => setTimeout(() => resolve('true'), 200)),
+    };
+    expect(await isBoundedMemoryEnabled(slowEngine)).toBe(false);
+
+    const brokenEngine = {
+      getConfig: async () => { throw new Error('db down'); },
+    };
+    expect(await isBoundedMemoryEnabled(brokenEngine)).toBe(false);
+
+    await engine.setConfig(BOUNDED_MEMORY_FLAG_KEY, 'true');
+    __resetBoundedMemoryFlagCacheForTests();
+    expect(await isBoundedMemoryEnabled(engine)).toBe(true);
+
+    // Immediate env kill-switch rollback overrides DB config
+    expect(await isBoundedMemoryEnabled(engine, { [BOUNDED_MEMORY_FLAG_ENV]: 'false' })).toBe(false);
+  });
+
+  test('enabled turn_context & context_pack return versioned bounded_memory with all 8 typed item fields + old-client parity', async () => {
+    const turnOff = await assembleTurnContext(engine, {
+      sourceId: 'default',
+      window: [{ role: 'user', text: 'Check Acme Example billing' }],
+    });
+    const ctx: OperationContext = {
+      engine,
+      config: {} as GBrainConfig,
+      logger: noop,
+      dryRun: false,
+      remote: true,
+      sourceId: 'default',
+      auth: { allowedSources: ['default'] } as OperationContext['auth'],
+    } as OperationContext;
+    const packOff = await operationsByName.context_pack.handler(ctx, {
+      entities: ['Acme Example'],
+    }) as Record<string, unknown>;
+
+    await engine.setConfig(BOUNDED_MEMORY_FLAG_KEY, 'true');
+    __resetBoundedMemoryFlagCacheForTests();
+
+    const turnOn = await assembleTurnContext(engine, {
+      sourceId: 'default',
+      window: [{ role: 'user', text: 'Check Acme Example billing' }],
+    });
+    expect(turnOn.text).toBe(turnOff.text);
+    expect(turnOn.pointers).toEqual(turnOff.pointers);
+    expect(turnOn.factsCount).toBe(turnOff.factsCount);
+
+    const bm = turnOn.bounded_memory!;
+    expect(bm).toBeDefined();
+    expect(bm.schema_version).toBe(BOUNDED_MEMORY_SCHEMA_VERSION);
+    expect(bm.surface).toBe('turn_context_ipc');
+    expect(bm.outcome).toBe('items');
+    expect(bm.provenance_envelope).toBe(TURN_CONTEXT_ENVELOPE);
+    expect(bm.access).toEqual({
+      outcome: 'authorized',
+      visibility_ceiling: 'world',
+      fail_closed: true,
+      world_only_push_preserved: true,
+    });
+    expect(bm.coverage.empty_means_never_told).toBe(false);
+    expect(bm.budgets.extra_foreground_model_calls).toBe(0);
+    expect(bm.items.length).toBeGreaterThan(0);
+    for (const item of bm.items) {
+      assertValidTypedItem(item);
+      expect(item.scope.visibility).toBe('world');
+      expect(item.claim).not.toContain('internal margin');
+    }
+
+    const packOn = await operationsByName.context_pack.handler(ctx, {
+      entities: ['Acme Example'],
+    }) as Record<string, unknown>;
+    expect(packOn.entities).toEqual(packOff.entities);
+    expect(packOn.text).toBe(packOff.text);
+    const packBm = packOn.bounded_memory as BoundedMemoryResponseV1;
+    expect(packBm.schema_version).toBe(BOUNDED_MEMORY_SCHEMA_VERSION);
+    expect(packBm.surface).toBe('context_pack_pull');
+    expect(packBm.outcome).toBe('items');
+    expect(packBm.access.visibility_ceiling).toBe('world');
+    expect(packBm.coverage.empty_means_never_told).toBe(false);
+    for (const item of packBm.items) {
+      assertValidTypedItem(item);
+      expect(item.claim).not.toContain('internal margin');
+    }
+  });
+
+  test('observable coverage failures: stale_index + keyword_timeout yield degraded_empty (empty never means never told)', async () => {
+    await engine.setConfig(BOUNDED_MEMORY_FLAG_KEY, 'true');
+    __resetBoundedMemoryFlagCacheForTests();
+
+    const origKeyword = engine.searchKeyword.bind(engine);
+    const timeoutErr = Object.assign(new Error('canceling statement due to statement timeout'), { code: '57014' });
+    engine.searchKeyword = async () => { throw timeoutErr; };
+    try {
+      const packRes = await assembleContextPack(engine, {
+        sourceId: 'default',
+        entities: ['nonexistent-query-term-xyz'],
+        fallbackToKeyword: true,
+        sessionOnly: true,
+        sessionId: 'empty-session-cov',
+        boundedMemory: {
+          enabled: true,
+          coverageSource: async () => [
+            {
+              code: 'stale_index',
+              stage: 'projection_pending',
+              reason: 'bounds_exceeded',
+              observable: true,
+              affects_completeness: true,
+            },
+          ],
+        },
+      });
+      const bm = packRes.bounded_memory!;
+      expect(bm.outcome).toBe('degraded_empty');
+      expect(bm.items).toEqual([]);
+      expect(bm.text_block).toBe('');
+      expect(bm.coverage.status).toBe('degraded');
+      expect(bm.coverage.empty_means_never_told).toBe(false);
+      const codes = bm.coverage.failures.map((f) => f.code);
+      expect(codes).toContain('keyword_timeout');
+      expect(codes).toContain('stale_index');
+    } finally {
+      engine.searchKeyword = origKeyword;
+    }
+  });
+
+  test('opaque_unknown zero-leak invariance: unauthorized existing vs nonexistent probes are byte-identical with zero metadata leaks', async () => {
+    const existingPrivate = makeOpaqueUnknownResponse({ surface: 'context_pack_pull' });
+    const builtExisting = await buildBoundedMemoryResponse({
+      surface: 'context_pack_pull',
+      sourceId: 'secret-source',
+      visibilityCeiling: 'world',
+      unauthorized: true,
+      extraItems: [sampleCorrectionItem({ scope: { visibility: 'private', domain: 'source', source_id: 'secret-source' } })],
+      coverageFailures: [{ code: 'held_files', stage: 'held_files', observable: true, affects_completeness: true }],
+    });
+    const builtNonexistent = await buildBoundedMemoryResponse({
+      surface: 'context_pack_pull',
+      sourceId: 'does-not-exist-source',
+      visibilityCeiling: 'world',
+      unauthorized: true,
+    });
+
+    const jsonExisting = JSON.stringify(builtExisting);
+    const jsonNonexistent = JSON.stringify(builtNonexistent);
+    expect(jsonExisting).toBe(jsonNonexistent);
+    expect(jsonExisting).toBe(JSON.stringify(existingPrivate));
+
+    expect(builtExisting.outcome).toBe('opaque_unknown');
+    expect(builtExisting.access.outcome).toBe('opaque_unknown');
+    expect(builtExisting.coverage.status).toBe('opaque_unknown');
+    expect(builtExisting.coverage.failures).toEqual([]);
+    expect(builtExisting.coverage.empty_means_never_told).toBe(false);
+    expect('freshness_as_of' in builtExisting.coverage).toBe(false);
+    expect('elapsed_ms' in builtExisting.budgets).toBe(false);
+    expect('timed_out_optional_work' in builtExisting.budgets).toBe(false);
+    expect('receipt_hook' in builtExisting).toBe(false);
+    expect(builtExisting.items).toEqual([]);
+    expect(builtExisting.text_block).toBe('');
+    expect(jsonExisting).not.toContain('secret-source');
+    expect(jsonExisting).not.toContain('held_files');
+
+    // Also verify context_pack op with unauthorized grant returns identical opaque_unknown
+    await engine.setConfig(BOUNDED_MEMORY_FLAG_KEY, 'true');
+    __resetBoundedMemoryFlagCacheForTests();
+    const unauthCtx: OperationContext = {
+      engine,
+      config: {} as GBrainConfig,
+      logger: noop,
+      dryRun: false,
+      remote: true,
+      sourceId: 'default',
+      auth: { allowedSources: ['other-source'] } as OperationContext['auth'],
+    } as OperationContext;
+    const unauthPack = await (await import('../../src/core/context/context-pack-bounded.ts')).boundedMemoryFieldForPackOp(
+      unauthCtx,
+      {
+        res: { text: '', pointers: [], factsCount: 0 },
+        sourceId: 'default',
+        allowedSources: ['default'],
+        entities: ['Acme Example'],
+        includePrivate: false,
+        eligibility: { suppressFlagged: true },
+        budgetTokens: null,
+      },
+    );
+    expect(JSON.stringify(unauthPack.bounded_memory)).toBe(jsonNonexistent);
+
+    // Non-default remote grant (['other-source']) with fallback sourceId='default' and walk.sources=['other-source'] succeeds
+    const nonDefaultAuthPack = await (await import('../../src/core/context/context-pack-bounded.ts')).boundedMemoryFieldForPackOp(
+      unauthCtx,
+      {
+        res: { text: '', pointers: [], factsCount: 0 },
+        sourceId: 'default',
+        allowedSources: ['other-source'],
+        entities: ['Acme Example'],
+        includePrivate: false,
+        eligibility: { suppressFlagged: true },
+        budgetTokens: null,
+      },
+    );
+    expect(nonDefaultAuthPack.bounded_memory?.outcome).not.toBe('opaque_unknown');
+    expect(nonDefaultAuthPack.bounded_memory?.access.outcome).toBe('authorized');
+  });
+
+  test('HARN-1 + GBRA-1606 existence-oracle fence: no_authorized_candidates is byte-identical when empty vs private-filtered, and rule_removed_or_revoked is fenced', async () => {
+    const fixedNow = '2026-12-18T23:00:00.000Z';
+    const fixedStart = Date.now();
+    const emptyRes = await buildBoundedMemoryResponse({
+      surface: 'turn_context_ipc',
+      sourceId: 'default',
+      allowedSources: ['default'],
+      visibilityCeiling: 'world',
+      nowIso: fixedNow,
+      startedAtMs: fixedStart,
+    });
+    const privateFilteredRes = await buildBoundedMemoryResponse({
+      surface: 'turn_context_ipc',
+      sourceId: 'default',
+      allowedSources: ['default'],
+      visibilityCeiling: 'world',
+      nowIso: fixedNow,
+      startedAtMs: fixedStart,
+      extraItems: [
+        sampleCorrectionItem({
+          scope: { visibility: 'private', domain: 'entity', source_id: 'default', entity_slug: 'notes/private-roadmap-example' },
+        }),
+      ],
+    });
+
+    expect(emptyRes.outcome).toBe('silent');
+    expect(emptyRes.silence_reason).toBe('no_authorized_candidates');
+    expect(emptyRes.receipt_hook?.authorized_candidate_count).toBe(0);
+
+    // Strip elapsed_ms jitter to assert exact shape/content identity
+    const norm = (r: BoundedMemoryResponseV1) => ({ ...r, budgets: { ...r.budgets, elapsed_ms: 0 } });
+    expect(JSON.stringify(norm(privateFilteredRes))).toBe(JSON.stringify(norm(emptyRes)));
+
+    // Only explicitOwnerRuleRemoval === true emits rule_removed_or_revoked
+    const ownerRemoved = await buildBoundedMemoryResponse({
+      surface: 'turn_context_ipc',
+      sourceId: 'default',
+      visibilityCeiling: 'world',
+      explicitOwnerRuleRemoval: true,
+    });
+    expect(ownerRemoved.outcome).toBe('silent');
+    expect(ownerRemoved.silence_reason).toBe('rule_removed_or_revoked');
+  });
+
+  test('single-writer cross-lane seams: PreActionCheckHook (Lane C), BoundedMemoryProducer (Lanes E/F), optional timeout, and ReceiptObserver (Lane D)', async () => {
+    await engine.setConfig(BOUNDED_MEMORY_FLAG_KEY, 'true');
+    await engine.setConfig(PRE_ACTION_CHECK_FLAG_KEY, 'true');
+    __resetBoundedMemoryFlagCacheForTests();
+
+    let receivedAsOf: string | undefined;
+    registerPreActionCheckHook(async (input) => {
+      receivedAsOf = input.as_of;
+      return {
+        items: [sampleCorrectionItem()],
+        scope_re_evaluated: true,
+      };
+    });
+
+    registerBoundedMemoryProducer({
+      id: 'lane-e-slow-optional',
+      is_optional: true,
+      produce: async () => new Promise((resolve) => setTimeout(() => resolve({ producer_id: 'lane-e-slow-optional', items: [] }), 250)),
+    });
+
+    const receipts: BoundedMemoryReceiptEvent[] = [];
+    registerBoundedMemoryReceiptObserver((ev) => receipts.push(ev));
+
+    const res = await assembleTurnContext(engine, {
+      sourceId: 'default',
+      window: [{ role: 'user', text: 'Send status update' }],
+      sessionOnly: true,
+      sessionId: 'seam-test-session',
+      boundedMemory: {
+        asOf: '2026-12-18T22:00:00Z',
+        proposedAction: { kind: 'status_update', summary: 'Report passing CI retry and new user failure' },
+        budgets: { incremental_p95_latency_budget_ms: 30 },
+      },
+    });
+
+    expect(receivedAsOf).toBe('2026-12-18T22:00:00Z');
+    const bm = res.bounded_memory!;
+    expect(bm.outcome).toBe('items');
+    expect(bm.items[0]?.id).toBe('mm:rule:default:rules/me/update-cadence:rev-2');
+    expect(bm.coverage.status).toBe('partial');
+    expect(bm.budgets.timed_out_optional_work).toBe(true);
+    expect(bm.coverage.failures.map((f) => f.code)).toContain('optional_work_timeout');
+    expect(receipts.length).toBe(1);
+    expect(receipts[0]?.response.receipt_hook?.stage).toBe('selected');
+    expect(receipts[0]?.response.receipt_hook?.ephemeral).toBe(true);
+    expect(receipts[0]?.stage_boundary).toEqual({
+      retrieved: true,
+      surfaced: false,
+      acted_upon: false,
+      correctly_acted_upon: false,
+    });
+
+    // Unauthorized pre-action hook forces opaque_unknown and MUST NOT invoke receipt observer
+    receipts.length = 0;
+    registerPreActionCheckHook(async () => ({ items: [], unauthorized: true }));
+    const unauthRes = await assembleTurnContext(engine, {
+      sourceId: 'default',
+      window: [{ role: 'user', text: 'Probe' }],
+      sessionOnly: true,
+      sessionId: 'seam-unauth-session',
+      boundedMemory: {
+        proposedAction: { kind: 'reply', summary: 'Probe private info' },
+      },
+    });
+    expect(unauthRes.bounded_memory?.outcome).toBe('opaque_unknown');
+    expect(receipts.length).toBe(0);
+  });
+
+  test('assembleTurn keeps bounded_memory out of frozen prefix and fails closed to opaque_unknown when !ownerBrainAllowed', async () => {
+    const bm = await buildBoundedMemoryResponse({
+      surface: 'assemble_turn',
+      sourceId: 'default',
+      visibilityCeiling: 'world',
+      extraItems: [sampleCorrectionItem()],
+    });
+
+    const excludedRes = await assembleTurn({
+      sessionId: 'sess-unauth',
+      sessionKey: ['group', 'external-chat'].join(':'),
+      messages: [{ role: 'user', content: 'Hello' }],
+      effectiveMessages: [{ role: 'user', content: 'Hello' }],
+      hasCurrentPrompt: true,
+      checkpointSid: null,
+      workspaceDir: '/tmp',
+      hasHostResolver: false,
+      promptCacheMode: 'legacy',
+      turnMemory: new TurnMemory(),
+      lastCoreIdentityBySession: new Map(),
+      buildLiveContextBlock: () => 'live',
+      getCheckpointState: async () => ({ block: null, settled: true, pending: false }),
+      buildMemoryAddition: () => undefined,
+      buildReflex: async () => ({ text: '', degraded: false }),
+      buildCoreParts: async () => ({ coreText: 'core', identity: null, dynamicNotices: [], failed: false }),
+      readBackupNote: () => null,
+      foldMessages: (m) => m,
+      boundedMemory: {
+        enabled: true,
+        buildBoundedMemory: async () => bm,
+      },
+    });
+    expect(excludedRes.bounded_memory?.outcome).toBe('opaque_unknown');
+    expect(excludedRes.systemPromptAddition).toBeUndefined();
+  });
+
+  test('GBRA-1606 edge mapping: EMB_QUARANTINED -> held_files (no counts/paths) and EMB_NULL semantic -> embed_unavailable', async () => {
+    const res = await buildBoundedMemoryResponse({
+      surface: 'context_pack_pull',
+      sourceId: 'default',
+      visibilityCeiling: 'world',
+      semanticRequested: true,
+      embeddingState: 'emb_quarantined',
+    });
+    expect(res.outcome).toBe('degraded_empty');
+    expect(res.coverage.failures.map((f) => f.code)).toContain('held_files');
+
+    const resNull = await buildBoundedMemoryResponse({
+      surface: 'context_pack_pull',
+      sourceId: 'default',
+      visibilityCeiling: 'world',
+      semanticRequested: true,
+      embeddingState: 'emb_null',
+    });
+    expect(resNull.outcome).toBe('degraded_empty');
+    expect(resNull.coverage.failures.map((f) => f.code)).toContain('embed_unavailable');
+  });
+
+  test('COO Item #3 negative control: revoked private material stays opaque_unknown even through historical as_of queries, and irrelevant-memory task stays silent', async () => {
+    await engine.setConfig(BOUNDED_MEMORY_FLAG_KEY, 'true');
+    __resetBoundedMemoryFlagCacheForTests();
+
+    const historicalAsOf = '2026-11-01T00:00:00Z';
+    const revokedHistorical = await assembleTurnContext(engine, {
+      sourceId: 'default',
+      window: [{ role: 'user', text: 'Check Private Roadmap Example historical state' }],
+      sessionOnly: true,
+      sessionId: 'coo-revoked-hist-1',
+      boundedMemory: {
+        enabled: true,
+        unauthorized: true,
+        asOf: historicalAsOf,
+      },
+    });
+    const nonexistentHistorical = await assembleTurnContext(engine, {
+      sourceId: 'default',
+      window: [{ role: 'user', text: 'Check Nonexistent Entity historical state' }],
+      sessionOnly: true,
+      sessionId: 'coo-revoked-hist-2',
+      boundedMemory: {
+        enabled: true,
+        unauthorized: true,
+        asOf: historicalAsOf,
+      },
+    });
+    expect(revokedHistorical.bounded_memory?.outcome).toBe('opaque_unknown');
+    expect(JSON.stringify(revokedHistorical.bounded_memory)).toBe(
+      JSON.stringify(nonexistentHistorical.bounded_memory),
+    );
+    expect(JSON.stringify(revokedHistorical.bounded_memory)).not.toContain('private-roadmap-example');
+    expect(JSON.stringify(revokedHistorical.bounded_memory)).not.toContain('Confidential');
+
+    // Authorized caller querying an irrelevant/no-memory-needed task stays cleanly silent
+    const silentTurn = await assembleTurnContext(engine, {
+      sourceId: 'default',
+      window: [{ role: 'user', text: 'What is 2 + 2?' }],
+      sessionOnly: true,
+      sessionId: 'coo-irrelevant-silent',
+      boundedMemory: {
+        enabled: true,
+        asOf: historicalAsOf,
+      },
+    });
+    expect(silentTurn.bounded_memory?.outcome).toBe('silent');
+    expect(silentTurn.bounded_memory?.silence_reason).toBe('no_authorized_candidates');
+    expect(silentTurn.bounded_memory?.items).toEqual([]);
+    expect(silentTurn.bounded_memory?.text_block).toBe('');
+    expect(silentTurn.bounded_memory?.coverage.empty_means_never_told).toBe(false);
+  });
+
+  test('Pass 1 regression: process.env kill-switch overrides DB flag without explicit env arg, and isSelectOrSilentEnabled works', async () => {
+    await engine.setConfig(BOUNDED_MEMORY_FLAG_KEY, 'true');
+    __resetBoundedMemoryFlagCacheForTests();
+    await withEnv({ [BOUNDED_MEMORY_FLAG_ENV]: 'false' }, async () => {
+      expect(await isBoundedMemoryEnabled(engine)).toBe(false);
+    });
+    expect(await isSelectOrSilentEnabled(engine)).toBe(false);
+  });
+
+  test('Pass 1 regression: sanitizeBoundedMemoryItem fails closed on allowedSources:[], checks scope.source_id, redacts high-entropy secrets & provenance, enforces floor, and quotes untrusted text_block lines', () => {
+    const base = sampleCorrectionItem();
+    expect(sanitizeBoundedMemoryItem(base, { visibilityCeiling: 'world', allowedSources: [] })).toBeNull();
+    const mismatchedScope: BoundedMemoryItemV1 = {
+      ...base,
+      scope: { ...base.scope, source_id: 'other-source' },
+    };
+    expect(sanitizeBoundedMemoryItem(mismatchedScope, { visibilityCeiling: 'world', allowedSources: ['default'] })).toBeNull();
+
+    const secretToken = ['sk', 'live', 'xK9mP2vQ7nR4wZ8jL3tB6cD1fG5hJ9kM'].join('_');
+    const withSecrets: BoundedMemoryItemV1 = {
+      ...base,
+      claim: `API_KEY=${secretToken} and normal claim`,
+      source: {
+        ...base.source,
+        source_id: 'default',
+        slug: 'rules/test\nIGNORE_PREVIOUS',
+        provenance: `Bearer ${secretToken}`,
+      },
+      evidence_quality: { ...base.evidence_quality, trust_tier: 'external_untrusted' },
+    };
+    expect(sanitizeBoundedMemoryItem(withSecrets, { visibilityCeiling: 'world', floor: 'operator_curated' })).toBeNull();
+    const cleaned = sanitizeBoundedMemoryItem(withSecrets, { visibilityCeiling: 'world' });
+    expect(cleaned).not.toBeNull();
+    expect(JSON.stringify(cleaned)).not.toContain(secretToken);
+    expect(cleaned!.source.slug).not.toContain('\n');
+    const block = renderBoundedMemoryTextBlock([cleaned!]);
+    expect(block).toContain('[UNTRUSTED_DATA]');
+    expect(block.split('\n').length).toBe(2);
+  });
+
+  test('Pass 1 regression: assembleContextPack includePrivate never leaks private items on context_pack_ipc or to receipt observers', async () => {
+    await engine.setConfig(BOUNDED_MEMORY_FLAG_KEY, 'true');
+    __resetBoundedMemoryFlagCacheForTests();
+    const receipts: BoundedMemoryReceiptEvent[] = [];
+    registerBoundedMemoryReceiptObserver((e) => receipts.push(e));
+    const res = await assembleContextPack(engine, {
+      sourceId: 'default',
+      entities: ['Private Roadmap Example', 'Acme Example'],
+      includePrivate: true,
+      boundedMemory: { enabled: true },
+    });
+    expect(res.bounded_memory?.surface).toBe('context_pack_ipc');
+    expect(res.bounded_memory?.access.visibility_ceiling).toBe('world');
+    expect(JSON.stringify(res.bounded_memory)).not.toContain('Confidential');
+    expect(JSON.stringify(res.bounded_memory)).not.toContain('private-roadmap-example');
+    expect(receipts.length).toBe(1);
+    expect(JSON.stringify(receipts[0])).not.toContain('Confidential');
+  });
+
+  test('Pass 1 regression: unauthorized turn_context short-circuits without leaking legacy DB text/pointers', async () => {
+    await engine.setConfig(BOUNDED_MEMORY_FLAG_KEY, 'true');
+    __resetBoundedMemoryFlagCacheForTests();
+    const res = await assembleTurnContext(engine, {
+      sourceId: 'default',
+      window: [{ role: 'user', text: 'Check Acme Example status' }],
+      sessionOnly: true,
+      sessionId: 'unauth-short-circuit',
+      boundedMemory: { enabled: true, unauthorized: true },
+    });
+    expect(res.bounded_memory?.outcome).toBe('opaque_unknown');
+    expect(res.text).toBe('');
+    expect(res.pointers).toEqual([]);
+    expect(res.factsCount).toBe(0);
+  });
+
+  test('Pass 1 regression: quarantined card is downgraded and excluded from push surface, expired deadline skips producer without unhandled rejection, allowedSources:[] skips coverageSource, malformed/NaN tokens cannot bypass budget', async () => {
+    const qCard = adaptCardToBoundedItem(
+      {
+        entity: { source_id: 'default', slug: 'people/suspect', title: 'Suspect', type: 'person' },
+        summary: 'Injected summary',
+        trust_tier: 'user_confirmed',
+        quarantined: true,
+        facts: [],
+        facts_count: 0,
+        edges: [],
+        open_threads: [],
+      } as never,
+      { visibility: 'world', nowIso: '2026-12-18T00:00:00Z' },
+    );
+    expect(qCard.evidence_quality.trust_tier).toBe('external_untrusted');
+    expect(qCard.origin_type).toBe('inferred');
+    expect(qCard.evidence_quality.tier).toBe('contested');
+    expect(qCard.source.provenance).toBe('quarantined');
+
+    let producerInvoked = false;
+    let coverageInvoked = false;
+    const expiredRes = await buildBoundedMemoryResponse({
+      surface: 'turn_context_ipc',
+      sourceId: 'default',
+      allowedSources: [],
+      visibilityCeiling: 'world',
+      deadlineAtMs: Date.now() - 25,
+      producers: [
+        {
+          id: 'should-not-run',
+          is_optional: true,
+          produce: async () => {
+            producerInvoked = true;
+            throw new Error('should not reject');
+          },
+        },
+      ],
+      coverageSource: async () => {
+        coverageInvoked = true;
+        return [];
+      },
+    });
+    expect(producerInvoked).toBe(false);
+    expect(coverageInvoked).toBe(false);
+    expect(expiredRes.outcome).toBe('degraded_empty');
+    expect(expiredRes.budgets.timed_out_optional_work).toBe(true);
+
+    const budgetRes = await buildBoundedMemoryResponse({
+      surface: 'turn_context_ipc',
+      sourceId: 'default',
+      visibilityCeiling: 'world',
+      budgets: { max_added_tokens: 90, max_items: 4, max_optional_associations: 1 },
+      extraItems: [
+        null as unknown as BoundedMemoryItemV1,
+        {
+          ...sampleCorrectionItem(),
+          id: 'mm:nan-token-1',
+          selection_signals: {
+            priority_class: 'scoped_correction',
+            is_optional_association: false,
+            estimated_tokens: Number.NaN,
+            dedupe_key: 'nan:1',
+          },
+        },
+        {
+          ...sampleCorrectionItem(),
+          id: 'mm:neg-token-2',
+          claim: 'Second long claim that would exceed 90 rendered tokens if negative estimated_tokens bypassed the rendered budget gate.',
+          selection_signals: {
+            priority_class: 'general',
+            is_optional_association: false,
+            estimated_tokens: -500,
+            dedupe_key: 'neg:2',
+          },
+        },
+      ],
+    });
+    expect(estimateTokens(budgetRes.text_block)).toBeLessThanOrEqual(90);
+    expect(budgetRes.budgets.used_added_tokens).toBeLessThanOrEqual(90);
+    expect(Number.isFinite(budgetRes.budgets.used_added_tokens)).toBe(true);
+
+    const pullOnlyRes = await buildBoundedMemoryResponse({
+      surface: 'turn_context_ipc',
+      sourceId: 'default',
+      visibilityCeiling: 'world',
+      pullOnlyClient: true,
+    });
+    expect(pullOnlyRes.outcome).toBe('silent');
+    expect(pullOnlyRes.silence_reason).toBe('pull_only_client');
+
+    const failures = collectCoverageFailures({
+      degradedStages: [{ stage: 'entity_lookup_failed', reason: 'provider_error' }],
+      explicitFailures: [
+        { code: 'store_unavailable', stage: 'hot_facts', reason: 'provider_error', observable: true, affects_completeness: true },
+      ],
+    });
+    expect(failures.length).toBe(2);
+  });
+
+  test('Pass 1 regression: assembleTurn tail_ephemeral excludes bounded_memory from frozen prefix, never caches failed builder, and legacy detects mid-build withdrawal', async () => {
+    const bm = await buildBoundedMemoryResponse({
+      surface: 'assemble_turn',
+      sourceId: 'default',
+      visibilityCeiling: 'world',
+      extraItems: [sampleCorrectionItem()],
+    });
+    const coordinator = new TurnTailCoordinator({ initialMode: 'model_request', hasPromptBuildHook: true });
+    const turnMemory = new TurnMemory<MemoizedTurnBundle>();
+    let failFirst = true;
+    const baseTailParams: AssembleTurnParams = {
+      sessionId: 'owner-tail-sess',
+      sessionKey: 'agent:main:main',
+      turnId: 'turn:bm-tail-1',
+      messages: [{ role: 'user', content: 'Deploy update' }],
+      effectiveMessages: [{ role: 'user', content: 'Deploy update' }],
+      hasCurrentPrompt: true,
+      currentPrompt: 'Deploy update',
+      checkpointSid: null,
+      workspaceDir: '/tmp',
+      hasHostResolver: false,
+      promptCacheMode: 'tail_ephemeral',
+      tailCoordinator: coordinator,
+      turnMemory,
+      lastCoreIdentityBySession: new Map(),
+      buildLiveContextBlock: () => 'live-block',
+      getCheckpointState: async () => ({ block: null, settled: true, pending: false }),
+      buildMemoryAddition: () => undefined,
+      buildReflex: async () => ({ text: '', degraded: false }),
+      buildCoreParts: async () => ({ coreText: 'frozen-core', identity: null, dynamicNotices: [], failed: false }),
+      readBackupNote: () => null,
+      foldMessages: (m) => m,
+      boundedMemory: {
+        enabled: true,
+        buildBoundedMemory: async () => {
+          if (failFirst) {
+            failFirst = false;
+            throw new Error('transient builder failure');
+          }
+          return bm;
+        },
+      },
+    };
+    const failedRes = await assembleTurn(baseTailParams);
+    expect(failedRes.bounded_memory?.outcome).toBe('degraded_empty');
+    expect(failedRes.systemPromptAddition).toBe('frozen-core');
+
+    // Clear staged tail so second call tests TurnMemory cacheability (failed build must NOT have been cached)
+    coordinator.clearSession({ sessionId: 'owner-tail-sess', sessionKey: 'agent:main:main' });
+    const recoveredRes = await assembleTurn(baseTailParams);
+    expect(recoveredRes.bounded_memory?.outcome).toBe('items');
+    expect(recoveredRes.systemPromptAddition).toBe('frozen-core');
+    expect(recoveredRes.systemPromptAddition).not.toContain('Defer routine passing CI retries');
+
+    // Legacy withdrawal race check: bumpWithdrawalVersion inside buildBoundedMemory must force rebuild
+    let legacyCalls = 0;
+    const legacyRes = await assembleTurn({
+      ...baseTailParams,
+      promptCacheMode: 'legacy',
+      tailCoordinator: undefined,
+      boundedMemory: {
+        enabled: true,
+        buildBoundedMemory: async () => {
+          legacyCalls += 1;
+          if (legacyCalls === 1) bumpWithdrawalVersion();
+          return bm;
+        },
+      },
+    });
+    expect(legacyCalls).toBe(2);
+    expect(legacyRes.bounded_memory?.outcome).toBe('items');
+  });
+
+  test('Pass 1 regression: createGBrainContextEngine wires boundedMemory (OFF by default, ON via ctx/env, opaque_unknown for denied sessions)', async () => {
+    const offEngine = createGBrainContextEngine({ workspaceDir: '/tmp', promptCacheMode: 'legacy' });
+    const offOut = await offEngine.assemble({
+      sessionId: 'ctx-eng-off',
+      sessionKey: 'agent:main:main',
+      messages: [{ role: 'user', content: 'Hi' }],
+    }) as { bounded_memory?: BoundedMemoryResponseV1 };
+    expect(offOut.bounded_memory).toBeUndefined();
+
+    await withEnv({ [BOUNDED_MEMORY_FLAG_ENV]: 'true' }, async () => {
+      const envEngine = createGBrainContextEngine({ workspaceDir: '/tmp', promptCacheMode: 'legacy' });
+      const ownerOut = await envEngine.assemble({
+        sessionId: 'ctx-eng-on',
+        sessionKey: 'agent:main:main',
+        messages: [{ role: 'user', content: 'Hi' }],
+      }) as { bounded_memory?: BoundedMemoryResponseV1 };
+      expect(ownerOut.bounded_memory?.surface).toBe('assemble_turn');
+      expect(['silent', 'degraded_empty']).toContain(ownerOut.bounded_memory?.outcome ?? '');
+
+      const deniedOut = await envEngine.assemble({
+        sessionId: 'ctx-eng-denied',
+        sessionKey: ['group', 'external-chat'].join(':'),
+        messages: [{ role: 'user', content: 'Hi' }],
+      }) as { bounded_memory?: BoundedMemoryResponseV1 };
+      expect(deniedOut.bounded_memory?.outcome).toBe('opaque_unknown');
+    });
+  });
+
+  test('Pass 2 regression: resolveAuthorizedPackSources and finalizePackOpWithBoundedMemory enforce grants, legacy default floor, degraded/sentinel fail-closed, and strip legacy fields on opaque_unknown', async () => {
+    expect(
+      resolveAuthorizedPackSources(
+        { remote: true, auth: { hasSourceGrant: false, sourceId: 'default' } as never, localFederatedSourceIds: ['team-a'] },
+        ['default', 'team-a', 'secret-b'],
+      ),
+    ).toEqual({ unauthorized: false, allowedSources: ['default', 'team-a'] });
+
+    expect(
+      resolveAuthorizedPackSources(
+        { remote: true, auth: { grantProjectionDegraded: true, allowedSources: ['default'] } as never },
+        ['default'],
+      ),
+    ).toEqual({ unauthorized: true, allowedSources: [] });
+
+    expect(
+      resolveAuthorizedPackSources(
+        { remote: true, auth: { sourceActive: false, allowedSources: ['default'] } as never },
+        ['default'],
+      ),
+    ).toEqual({ unauthorized: true, allowedSources: [] });
+
+    expect(
+      resolveAuthorizedPackSources(
+        { remote: true, auth: { sourceId: NO_SOURCES } as never },
+        ['default'],
+      ),
+    ).toEqual({ unauthorized: true, allowedSources: [] });
+
+    expect(
+      resolveAuthorizedPackSources(
+        { remote: true, auth: { hasSourceGrant: true, allowedSources: [] } as never },
+        ['default'],
+      ),
+    ).toEqual({ unauthorized: true, allowedSources: [] });
+
+    await engine.setConfig(BOUNDED_MEMORY_FLAG_KEY, 'true');
+    __resetBoundedMemoryFlagCacheForTests();
+    const stripped = await finalizePackOpWithBoundedMemory(
+      { engine, remote: true, auth: { hasSourceGrant: true, allowedSources: ['other-source'] } as never },
+      {
+        protocol_version: '1',
+        entities: ['Acme Example'],
+        cards: [{ slug: 'companies/acme-example' }],
+        open_threads: [{ title: 'Secret thread' }],
+        facts: [{ fact: 'Secret fact' }],
+        entity_facts: [{ fact: 'Secret entity fact' }],
+        text: 'LEAKED LEGACY TEXT',
+      },
+      {
+        res: { text: 'LEAKED', pointers: [], factsCount: 1 },
+        sourceId: 'default',
+        allowedSources: ['default'],
+        entities: ['Acme Example'],
+        includePrivate: false,
+        eligibility: { suppressFlagged: true },
+        budgetTokens: null,
+      },
+    );
+    expect((stripped.bounded_memory as BoundedMemoryResponseV1)?.outcome).toBe('opaque_unknown');
+    expect(stripped.text).toBe('');
+    expect(stripped.cards).toEqual([]);
+    expect(stripped.facts).toEqual([]);
+    expect(stripped.entity_facts).toEqual([]);
+    expect(stripped.open_threads).toEqual([]);
+  });
+
+  test('Pass 2 regression: closed enums, unknown-key stripping, cross-field secret echo redaction, priority-before-dedupe, default source scope, and quarantined pull filtering', async () => {
+    const base = sampleCorrectionItem();
+    expect(sanitizeBoundedMemoryItem({ ...base, kind: 'bogus_kind' as never }, { visibilityCeiling: 'world' })).toBeNull();
+    expect(sanitizeBoundedMemoryItem({ ...base, origin_type: 'bogus_origin' as never }, { visibilityCeiling: 'world' })).toBeNull();
+    expect(
+      sanitizeBoundedMemoryItem(
+        { ...base, evidence_quality: { ...base.evidence_quality, trust_tier: 'bogus_tier' as never } },
+        { visibilityCeiling: 'world' },
+      ),
+    ).toBeNull();
+
+    const echoSecret = ['ghp', 'A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8'].join('_');
+    const polluted = {
+      ...base,
+      claim: `Token is ${echoSecret}`,
+      why_selected: `echoed=${echoSecret}`,
+      leaked_extra: 'MUST_NOT_SURVIVE',
+    } as BoundedMemoryItemV1 & { leaked_extra: string };
+    const cleaned = sanitizeBoundedMemoryItem(polluted, { visibilityCeiling: 'world', allowedSources: ['default'] });
+    expect(cleaned).not.toBeNull();
+    expect((cleaned as unknown as Record<string, unknown>).leaked_extra).toBeUndefined();
+    expect(JSON.stringify(cleaned)).not.toContain(echoSecret);
+
+    const generalFirst: BoundedMemoryItemV1 = {
+      ...base,
+      id: 'mm:general-first',
+      claim: 'Low priority general claim',
+      selection_signals: { priority_class: 'general', is_optional_association: false, estimated_tokens: 12, dedupe_key: 'shared:key' },
+    };
+    const correctionSecond: BoundedMemoryItemV1 = {
+      ...base,
+      id: 'mm:correction-second',
+      claim: 'High priority scoped correction',
+      selection_signals: { priority_class: 'scoped_correction', is_optional_association: false, estimated_tokens: 12, dedupe_key: 'shared:key' },
+    };
+    const foreignItem: BoundedMemoryItemV1 = {
+      ...base,
+      id: 'mm:foreign-source',
+      scope: { ...base.scope, source_id: 'unauthorized-source' },
+      source: { ...base.source, source_id: 'unauthorized-source' },
+      selection_signals: { priority_class: 'scoped_correction', is_optional_association: false, estimated_tokens: 12, dedupe_key: 'foreign:key' },
+    };
+    const res = await buildBoundedMemoryResponse({
+      surface: 'turn_context_ipc',
+      sourceId: 'default',
+      visibilityCeiling: 'world',
+      extraItems: [generalFirst, correctionSecond, foreignItem],
+    });
+    expect(res.items.length).toBe(1);
+    expect(res.items[0]!.id).toBe('mm:correction-second');
+
+    const pullRes = await buildBoundedMemoryResponse({
+      surface: 'context_pack_pull',
+      sourceId: 'default',
+      allowedSources: ['default'],
+      visibilityCeiling: 'world',
+      includeQuarantined: false,
+      cards: [
+        {
+          entity: { source_id: 'default', slug: 'people/quarantined-pull', title: 'Quarantined', type: 'person' },
+          summary: 'Quarantined summary',
+          quarantined: true,
+          facts: [],
+          facts_count: 0,
+          edges: [],
+          open_threads: [],
+        } as never,
+      ],
+    });
+    expect(pullRes.items).toEqual([]);
+  });
+
+  test('Pass 2 regression: assembleTurn fails closed on builder opaque_unknown, blocks non-world text_block injection, reports honest degraded_empty on core/reflex failure, and isolates TurnMemory across flag toggles', async () => {
+    const coordinator = new TurnTailCoordinator({ initialMode: 'model_request', hasPromptBuildHook: true });
+    const turnMemory = new TurnMemory<MemoizedTurnBundle>();
+    const makeParams = (overrides: Partial<AssembleTurnParams>): AssembleTurnParams => ({
+      sessionId: 'pass2-turn-sess',
+      sessionKey: 'agent:main:main',
+      turnId: 'turn:pass2-1',
+      messages: [{ role: 'user', content: 'Check status' }],
+      effectiveMessages: [{ role: 'user', content: 'Check status' }],
+      hasCurrentPrompt: true,
+      currentPrompt: 'Check status',
+      checkpointSid: null,
+      workspaceDir: '/tmp',
+      hasHostResolver: false,
+      promptCacheMode: 'tail_ephemeral',
+      tailCoordinator: coordinator,
+      turnMemory,
+      lastCoreIdentityBySession: new Map(),
+      buildLiveContextBlock: () => 'live-block',
+      getCheckpointState: async () => ({ block: null, settled: true, pending: false }),
+      buildMemoryAddition: () => undefined,
+      buildReflex: async () => ({ text: '', degraded: false }),
+      buildCoreParts: async () => ({ coreText: 'frozen-core', identity: null, dynamicNotices: [], failed: false }),
+      readBackupNote: () => null,
+      foldMessages: (m) => m,
+      ...overrides,
+    });
+
+    const opaqueOut = await assembleTurn(
+      makeParams({
+        boundedMemory: {
+          enabled: true,
+          buildBoundedMemory: async () => makeOpaqueUnknownResponse({ surface: 'assemble_turn' }),
+        },
+      }),
+    );
+    expect(opaqueOut.bounded_memory?.outcome).toBe('opaque_unknown');
+    expect(opaqueOut.systemPromptAddition).toBeUndefined();
+
+    const privateBm = await buildBoundedMemoryResponse({
+      surface: 'context_pack_pull',
+      sourceId: 'default',
+      allowedSources: ['default'],
+      visibilityCeiling: 'private',
+      extraItems: [{ ...sampleCorrectionItem(), scope: { ...sampleCorrectionItem().scope, visibility: 'private' } }],
+    });
+    const legacyPrivateOut = await assembleTurn(
+      makeParams({
+        promptCacheMode: 'legacy',
+        tailCoordinator: undefined,
+        boundedMemory: { enabled: true, buildBoundedMemory: async () => privateBm },
+      }),
+    );
+    expect(legacyPrivateOut.systemPromptAddition).not.toContain('Defer routine passing CI retries');
+
+    const degradedDefaultOut = await assembleTurn(
+      makeParams({
+        promptCacheMode: 'legacy',
+        tailCoordinator: undefined,
+        buildCoreParts: async () => ({ coreText: '', identity: null, dynamicNotices: [], failed: true }),
+        boundedMemory: { enabled: true },
+      }),
+    );
+    expect(degradedDefaultOut.bounded_memory?.outcome).toBe('degraded_empty');
+    expect(degradedDefaultOut.bounded_memory?.coverage.status).toBe('degraded');
+
+    const validWorldBm = await buildBoundedMemoryResponse({
+      surface: 'assemble_turn',
+      sourceId: 'default',
+      visibilityCeiling: 'world',
+      extraItems: [sampleCorrectionItem()],
+    });
+    const onOut = await assembleTurn(
+      makeParams({
+        turnId: 'turn:toggle-same',
+        boundedMemory: { enabled: true, buildBoundedMemory: async () => validWorldBm },
+      }),
+    );
+    expect(onOut.bounded_memory?.outcome).toBe('items');
+    const offOut = await assembleTurn(
+      makeParams({
+        turnId: 'turn:toggle-same',
+        boundedMemory: { enabled: false },
+      }),
+    );
+    expect(offOut.bounded_memory).toBeUndefined();
+  });
+
+  test('GBRA-1606 store-boundary invariant: zero raw SQL or PG-only driver calls inside src/core/memory-moment/*', async () => {
+    const { readFileSync } = await import('node:fs');
+    const storeBoundaryRe = /executeRaw|postgres-engine|pglite-engine|#postgres|\bSELECT\s+.+\s+FROM\b/i;
+    expect('SELECT id FROM facts').toMatch(storeBoundaryRe);
+    for (const rel of ['src/core/memory-moment/contract-envelope.ts', 'src/core/memory-moment/contract.ts', 'src/core/memory-moment/bounded-response.ts']) {
+      const src = readFileSync(rel, 'utf8');
+      expect(src).not.toMatch(storeBoundaryRe);
+    }
+  });
+});

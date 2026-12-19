@@ -69,6 +69,19 @@ import {
 } from './pack-headings.ts';
 import { neutralizeForPrompt } from '../think/sanitize.ts';
 import { quoteFacts, quotesTier, unquoteFactText } from '../search/transcript-quote.ts';
+import type { DegradedStageEntry } from '../types.ts';
+import type {
+  BoundedMemoryBudgetsInput,
+  BoundedMemoryCoverageFailure,
+  BoundedMemoryProducer,
+  BoundedMemoryResponseV1,
+  BoundedMemorySurface,
+  CoverageSignalSource,
+  PreActionCheckHook,
+  PreActionCheckInput,
+} from '../memory-moment/contract.ts';
+import { mapErrorToCoverageFailure } from '../memory-moment/bounded-response.ts';
+import { attachPackBoundedMemory, attachTurnBoundedMemory, shortCircuitUnauthorizedTurn } from './context-pack-bounded.ts';
 
 /**
  * v0.45.7 ambient recall (issue #1). The per-turn assembler is extended into the
@@ -252,6 +265,26 @@ export interface TurnContextResult {
    * fired. The IPC delivery point logs and ledgers these items.
    */
   brief?: import('./proactive-brief.ts').BriefView;
+  bounded_memory?: BoundedMemoryResponseV1;
+  /** Internal arm failures collected during assembly for pull-op bounded_memory coverage. */
+  armFailures?: BoundedMemoryCoverageFailure[];
+  /** Internal degraded stage entries collected during assembly for pull-op bounded_memory coverage. */
+  degradedStages?: DegradedStageEntry[];
+}
+
+export interface TurnContextBoundedMemoryOpts {
+  enabled?: boolean;
+  surface?: BoundedMemorySurface;
+  unauthorized?: boolean;
+  pullOnlyClient?: boolean;
+  explicitOwnerRuleRemoval?: boolean;
+  asOf?: string;
+  proposedAction?: PreActionCheckInput['proposed_action'];
+  preActionCheck?: PreActionCheckHook;
+  producers?: readonly BoundedMemoryProducer[];
+  coverageSource?: CoverageSignalSource;
+  coverageFailures?: readonly BoundedMemoryCoverageFailure[];
+  budgets?: BoundedMemoryBudgetsInput;
 }
 
 export interface AssembleTurnContextOpts {
@@ -341,6 +374,7 @@ export interface AssembleTurnContextOpts {
   eligibility?: ReadEligibility;
   /** #5575 ENG-15: an authorized caller asked for quarantined pages' cards (otherwise they are left out). */
   includeQuarantined?: boolean;
+  boundedMemory?: TurnContextBoundedMemoryOpts;
 }
 
 /** Default entity-card fan-out cap for pack mode. */
@@ -363,6 +397,10 @@ export async function assembleTurnContext(
   if (mode === 'pack') return assemblePack(engine, opts);
   if (mode === 'delta') return assembleDelta(engine, opts);
 
+  if (opts.boundedMemory?.unauthorized === true) {
+    return shortCircuitUnauthorizedTurn(engine, opts, 'turn');
+  }
+
   const maxBytes =
     typeof opts.maxBytes === 'number' && Number.isFinite(opts.maxBytes) && opts.maxBytes > 0
       ? Math.floor(opts.maxBytes)
@@ -378,6 +416,7 @@ export async function assembleTurnContext(
   // Pages withheld by both the pointer and the volunteer arm count once.
   const withheldPages = new Set<string>();
   let withheldFacts = 0;
+  const armFailures: BoundedMemoryCoverageFailure[] = [];
   const onWithheld = (keys: string[]) => { for (const k of keys) withheldPages.add(k); };
   const s6Module = import('./recall-needed.ts');
   const recall = s6Module.then((m) => m.startRecallNeeded(engine, { sourceId: opts.sourceId, window, sessionId: opts.sessionId, startedAt }));
@@ -414,7 +453,8 @@ export async function assembleTurnContext(
         });
         pointers = block?.pointers.slice(0, DEFAULT_MAX_POINTERS) ?? [];
       }
-    } catch {
+    } catch (err) { // silent-read-ok: reflex pointer failure degrades arm without aborting turn assembly
+      armFailures.push(mapErrorToCoverageFailure(err, 'reflex_pointers'));
       pointers = [];
     }
 
@@ -429,7 +469,8 @@ export async function assembleTurnContext(
           windowSize: window.length,
         });
       }
-    } catch {
+    } catch (err) { // silent-read-ok: volunteer gate failure degrades arm without aborting turn assembly
+      armFailures.push(mapErrorToCoverageFailure(err, 'volunteer_gate'));
       volunteered = [];
     }
     await appendRelationshipNotes(engine, [...pointers, ...volunteered]);
@@ -470,7 +511,8 @@ export async function assembleTurnContext(
       withheldFacts += hot?.suppressed?.withheld ?? 0;
       const all = Array.isArray(hot?.facts) ? [...hot.facts] : [];
       return matchesPrior ? all.filter((f) => !matchesPrior(f)) : all;
-    } catch {
+    } catch (err) { // silent-read-ok: hot facts failure degrades arm without aborting turn assembly (including Rust engine hot-memory refusal)
+      armFailures.push(mapErrorToCoverageFailure(err, 'hot_facts'));
       return [];
     }
   })();
@@ -485,7 +527,7 @@ export async function assembleTurnContext(
     budget = renderWithinBudget(s6.window.pointers, s6.window.volunteered, rawFacts, maxBytes);
   }
 
-  return {
+  const baseResult: TurnContextResult = {
     text: budget.text,
     pointers: budget.pointers,
     // Post-trim survivors: exactly the set present in `text` — never the
@@ -496,6 +538,14 @@ export async function assembleTurnContext(
     ...(s6 ? { decide: { recall_needed: s6.meta } } : {}),
     ...(withheldPages.size + withheldFacts ? { suppressed: suppressionSummary(withheldPages.size + withheldFacts) } : {}),
   };
+  return attachTurnBoundedMemory(engine, opts, baseResult, {
+    policy,
+    startedAt,
+    deadlineAt: opts.deadlineAt ?? (opts.deadlineMs ? startedAt + opts.deadlineMs : undefined),
+    prompt: window.at(-1)?.text,
+    facts: budget.facts,
+    armFailures,
+  });
 }
 
 /**
@@ -679,7 +729,7 @@ async function fetchHotFacts(
   opts: AssembleTurnContextOpts,
   remote: boolean,
   floor?: TrustTier,
-): Promise<{ facts: TurnContextFact[]; withheld: number }> {
+): Promise<{ facts: TurnContextFact[]; withheld: number; failure?: BoundedMemoryCoverageFailure }> {
   try {
     const metaCtx: OperationContext = {
       engine,
@@ -701,8 +751,9 @@ async function fetchHotFacts(
     const hot = meta?.brain_hot_memory as { facts?: TurnContextFact[]; suppressed?: SuppressionSummary } | undefined;
     const facts = Array.isArray(hot?.facts) ? hot.facts.filter(f => !floor || admitsTrust(f.trust_tier ?? 'unknown', floor)) : [];
     return { facts, withheld: hot?.suppressed?.withheld ?? 0 };
-  } catch {
-    return { facts: [], withheld: 0 };
+  } catch (err) { // silent-read-ok: pack hot-facts error empties arm and surfaces coverage failure
+    rethrowCapabilityRefusal(err);
+    return { facts: [], withheld: 0, failure: mapErrorToCoverageFailure(err, 'hot_facts') };
   }
 }
 
@@ -716,6 +767,9 @@ async function assemblePack(
   engine: BrainEngine,
   opts: AssembleTurnContextOpts,
 ): Promise<TurnContextResult> {
+  if (opts.boundedMemory?.unauthorized === true) {
+    return shortCircuitUnauthorizedTurn(engine, opts, 'pack');
+  }
   const remote = opts.includePrivate !== true; // fail-closed: only explicit true widens
   const maxEntities = clampPositive(opts.maxEntities, PACK_DEFAULT_MAX_ENTITIES);
   const sources = opts.sources?.length ? opts.sources : [opts.sourceId];
@@ -725,6 +779,9 @@ async function assemblePack(
   ].slice(0, maxEntities);
 
   // Cards and their newer mentions are keyed by (source_id, slug): two pages sharing a slug in two sources are two entities.
+  const packStartedAt = Date.now();
+  const packArmFailures: BoundedMemoryCoverageFailure[] = [];
+  const packDegradedStages: DegradedStageEntry[] = [];
   const acc: { cards: EntityCard[]; facts: TurnContextFact[]; entityFacts: EntityFact[]; withheld: number; mentions: Map<string, NewerMentions> } = { cards: [], facts: [], entityFacts: [], withheld: 0, mentions: new Map() };
   const keyOf = (c: EntityCard) => pageKey({ source_id: c.entity.source_id, slug: c.entity.slug });
   const deadlineAt =
@@ -758,6 +815,7 @@ async function assemblePack(
       if (deadlineAt !== null && Date.now() >= deadlineAt) { cooperativeCutoff = true; return; }
       try {
         const res = await buildEntityCard(engine, nameSources[0]!, name, { remote, readerRemote: opts.untrusted === true, eligibility: policy, omitQuarantined: opts.includeQuarantined !== true, sources: nameSources });
+        if (res.degraded?.length) packDegradedStages.push(...res.degraded);
         if (res.found && res.card) {
           await admitCard(res);
         } else if (!isRef && !res.withheld && !res.degraded?.length && opts.fallbackToKeyword === true) {
@@ -765,6 +823,7 @@ async function assemblePack(
         }
       } catch (err) { // silent-read-ok: skip a single failing entity lookup unless an engine capability refusal fires
         rethrowCapabilityRefusal(err);
+        packArmFailures.push(mapErrorToCoverageFailure(err, 'entity_card_lookup'));
       }
     }
     // GST-6367: explicit context_pack calls naming repos/projects/topics on a code/PR/conversation brain
@@ -841,6 +900,7 @@ async function assemblePack(
             }
           } catch (err) { // silent-read-ok: best-effort context_pack title fallback skips a failing search arm
             rethrowCapabilityRefusal(err);
+            packArmFailures.push(mapErrorToCoverageFailure(err, 'title_arm_failed'));
           }
           if (deadlineAt !== null && Date.now() >= deadlineAt) { cooperativeCutoff = true; return; }
           try {
@@ -851,6 +911,7 @@ async function assemblePack(
             }
           } catch (err) { // silent-read-ok: best-effort context_pack keyword fallback skips a failing search arm
             rethrowCapabilityRefusal(err);
+            packArmFailures.push(mapErrorToCoverageFailure(err, 'keyword_arm_failed'));
           }
         }
         if (!candidates.some((c) => c.rank < 2)) {
@@ -874,6 +935,7 @@ async function assemblePack(
               }
             } catch (err) { // silent-read-ok: best-effort context_pack source listing skips one failing source
               rethrowCapabilityRefusal(err);
+              packArmFailures.push(mapErrorToCoverageFailure(err, 'fallback_list_pages'));
             }
           }
         }
@@ -887,9 +949,11 @@ async function assemblePack(
               remote, readerRemote: opts.untrusted === true, eligibility: policy,
               omitQuarantined: opts.includeQuarantined !== true, sources: [cand.source_id],
             });
+            if (res.degraded?.length) packDegradedStages.push(...res.degraded);
             if (await admitCard(res)) added++;
           } catch (err) { // silent-read-ok: best-effort context_pack fallback skips one unreadable candidate card
             rethrowCapabilityRefusal(err);
+            packArmFailures.push(mapErrorToCoverageFailure(err, 'fallback_entity_card'));
           }
         }
       }
@@ -899,6 +963,7 @@ async function assemblePack(
     const hot = await fetchHotFacts(engine, opts, remote, policy.floor);
     acc.facts = hot.facts;
     acc.withheld += hot.withheld;
+    if (hot.failure) packArmFailures.push(hot.failure);
     // Newer mentions read last: a deadline drops them before a card or a fact.
     if (!acc.cards.length || !(await isNewerMentionsEnabled(engine))) return;
     const { resolveExcludePrivatePages } = await import('../search/private-visibility.ts');
@@ -929,7 +994,12 @@ async function assemblePack(
   // counted in `suppressed` as recall counts its own (#8377).
   let unquotable = 0;
   const entityFacts = opts.untrusted === true
-    ? await quoteFacts(engine, [...acc.entityFacts], true).catch(() => { unquotable = acc.entityFacts.length; return []; })
+    ? await quoteFacts(engine, [...acc.entityFacts], true).catch((err) => {
+        rethrowCapabilityRefusal(err);
+        packArmFailures.push(mapErrorToCoverageFailure(err, 'quote_facts'));
+        unquotable = acc.entityFacts.length;
+        return [];
+      })
     : [...acc.entityFacts];
   const withheld = acc.withheld + unquotable;
   // `since` filter (adversarial review: was documented but dead) — open-thread
@@ -939,7 +1009,7 @@ async function assemblePack(
     .flatMap((c) => c.open_threads ?? [])
     .filter((t) => !since || (t.date !== null && isAfter(t.date, since)));
   const text = renderPack(cards, openThreads, facts, opts.checkpointLinks, sources[0], entityFacts, opts.untrusted === true);
-  return {
+  const packResult: TurnContextResult = {
     text,
     pointers: [],
     factsCount: facts.length,
@@ -951,7 +1021,23 @@ async function assemblePack(
     ...(opts.checkpointLinks?.length ? { checkpointLinks: opts.checkpointLinks } : {}),
     ...(degradedReason ? { degradedReason } : {}),
     ...(withheld ? { suppressed: suppressionSummary(withheld) } : {}),
+    ...(packArmFailures.length ? { armFailures: [...packArmFailures] } : {}),
+    ...(packDegradedStages.length ? { degradedStages: [...packDegradedStages] } : {}),
   };
+  return attachPackBoundedMemory(engine, opts, packResult, {
+    remote,
+    sources,
+    entities: entities.map((e) => e.name),
+    policy,
+    startedAt: packStartedAt,
+    deadlineAt,
+    cards,
+    facts,
+    entityFacts,
+    degradedReason,
+    degradedStages: packDegradedStages,
+    armFailures: packArmFailures,
+  });
 }
 
 /**

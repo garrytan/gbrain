@@ -273,6 +273,10 @@ export function makeContextPackIpcHandler(
       // missed this pack surface on the next boundary — at-least-once).
       ...(checkpointLinks !== undefined ? { checkpointLinks } : {}),
     });
+    if (result.bounded_memory?.outcome === 'opaque_unknown') {
+      if (progress && !progress.timedOut) progress.assembled = result;
+      return result;
+    }
     if (first) {
       result.sections = firstSections;
       result.firstSession = first.state;

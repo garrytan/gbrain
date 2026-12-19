@@ -871,8 +871,6 @@ src/core/context/session-state.ts#readDeltaSessionState	capability_refusal_swall
 src/core/context/session-state.ts#upsertSessionContextState	capability_refusal_swallowed	1
 src/core/context/title-matches.ts#preferEntityTitleMatches	promise_catch_empty	1
 src/core/context/turn-context.ts#assembleDelta	promise_catch_empty	1
-src/core/context/turn-context.ts#assembleTurnContext<anon@4>	catch_empty	1
-src/core/context/turn-context.ts#assembleTurnContext<anon@5>	catch_empty	1
 src/core/context/volunteer-events.ts#purgeStaleVolunteerEvents	capability_refusal_swallowed	1
 src/core/context/volunteer-events.ts#purgeStaleVolunteerEvents	catch_empty	1
 src/core/context/volunteer.ts#volunteerUsageStats	capability_refusal_swallowed	1

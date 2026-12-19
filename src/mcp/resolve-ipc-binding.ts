@@ -104,11 +104,11 @@ function defaultRebindDelayMs(): number {
  * leads the text. Off, this is the legacy assembly exactly. Always assembles
  * against the serve's OWN registered source [CX2-10].
  */
-export function turnContextWithBrief(engine: BrainEngine, sourceId: string, req: TurnContextRequest, clock: BriefClock = turnBriefClock()): Promise<TurnContextResult> {
-  return withEngineScope(engine, () => assembleScopedTurn(engine, sourceId, req, clock));
+export function turnContextWithBrief(engine: BrainEngine, sourceId: string, req: TurnContextRequest, clock: BriefClock = turnBriefClock(), turnBudgetMs?: number): Promise<TurnContextResult> {
+  return withEngineScope(engine, () => assembleScopedTurn(engine, sourceId, req, clock, turnBudgetMs));
 }
 
-async function assembleScopedTurn(engine: BrainEngine, sourceId: string, req: TurnContextRequest, clock: BriefClock): Promise<TurnContextResult> {
+async function assembleScopedTurn(engine: BrainEngine, sourceId: string, req: TurnContextRequest, clock: BriefClock, turnBudgetMs?: number): Promise<TurnContextResult> {
   const briefOn = await briefEnabled(engine);
   const base = await assembleTurnContext(engine, {
     sourceId,
@@ -120,7 +120,9 @@ async function assembleScopedTurn(engine: BrainEngine, sourceId: string, req: Tu
     // lexical-arms switch reverts a false-fire regression on the NEXT turn
     // (adversarial F3).
     lexicalArms: lexicalArmsEnabled(loadConfig()),
+    ...(typeof turnBudgetMs === 'number' && turnBudgetMs > 0 ? { deadlineAt: Date.now() + turnBudgetMs } : {}),
   });
+  if (base.bounded_memory?.outcome === 'opaque_unknown') return base;
   const last = req.window?.at(-1);
   const prompt = last?.role === 'user' ? last.text : '';
   if (!briefOn || !prompt.trim()) return base;
@@ -318,10 +320,11 @@ export async function bindResolveIpcForServe(
         withRequestConfigSnapshot(engine, async () => {
           const rememberCallable = typeof opts.rememberCallable === 'function' ? opts.rememberCallable() : opts.rememberCallable ?? true;
           const [context, pressure] = await Promise.all([
-            turnContextWithBrief(engine, defaultSource, req),
+            turnContextWithBrief(engine, defaultSource, req, turnBriefClock(), turnContextBudgetMs),
             // Context-pressure gate for the harness hook (pressure.ts); a surface without remember never warns.
             readPressureGate(engine, rememberCallable),
           ]);
+          if (context.bounded_memory?.outcome === 'opaque_unknown') return context;
           return { ...context, pressure };
         }),
       // v0.45.7 ambient recall: boundary context pack. Extracted to
