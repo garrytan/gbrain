@@ -16,6 +16,7 @@ import { isOwnedFolderKind, OWNED_FOLDER_ROOT, ownedFolderRel } from './paths.ts
 import { adoptRedactions, commitOwnedBatch, OWNER_FILE, readOwnedState, README_FILE, writeOwnedState, type OwnedFolderState } from './writer.ts';
 import type { SourceCleanupOperation } from '../engine-sql/episode-removal.ts';
 import { withSourceCleanupClaim, type ActiveCleanupClaimRef } from '../episodes/removal-guard.ts';
+import { deleteSourceObjectsAfter } from '../source-delete.ts';
 
 type Exec = Pick<BrainEngine, 'executeRaw'> & Partial<Pick<BrainEngine, 'getConfig'>>;
 
@@ -61,7 +62,7 @@ export async function removeOwnedFolderThen<T>(
       const work = async () => {
         await (await import('../apple-contacts/person-facts.ts')).retirePersonFactsBeforeRemove(engine, sourceId);
         await removeOwnedFolder(engine, sourceId, opts);
-        return deleteRow(claim);
+        return deleteSourceObjectsAfter(engine, sourceId, () => deleteRow(claim), opts);
       };
       if (!(await ownedSource(engine, sourceId))) return work();
       const { syncLockId, tryAcquireDbLock } = await import('../db-lock.ts');

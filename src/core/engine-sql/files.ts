@@ -9,7 +9,7 @@
  * master (EO4 inventory): `LegacyUnscopedRead`.
  */
 import type { FileRow, FileSpec, ListFilesOptions } from '../engine.ts';
-import { jsonbParam, type SqlExecutor } from './executor.ts';
+import { jsonbParam, type RawQuery, type SqlExecutor } from './executor.ts';
 import type { LegacyUnscopedRead } from './brands.ts';
 import { sqlFragment } from './fragment.ts';
 import { compileRowNormalizer } from './normalize.ts';
@@ -78,3 +78,25 @@ export async function listFilesForPage(exec: LegacyUnscopedRead, pageId: number)
     `);
     return rows.map(row => fileRow(row));
   }
+
+/**
+ * The storage paths of a source's backend-lane rows: read before a source delete, whose cascade takes the rows. A
+ * backend-lane row's metadata names a storage backend (stamped since #4910). A git-lane row (`upload-raw`'s small-file
+ * lane), an image import and an unstamped legacy row name a file in a checkout, and the backend object under that key
+ * can be the file's copy from `gbrain files mirror`, so it is not theirs.
+ */
+export async function readSourceBackendObjects(exec: RawQuery, sourceId: string): Promise<string[]> {
+  const rows = await exec.executeRaw<{ storage_path: string }>(
+    `SELECT storage_path FROM files WHERE source_id = $1
+       AND jsonb_typeof(metadata) = 'object' AND COALESCE(metadata->>'storage', 'git') <> 'git'
+     ORDER BY storage_path`, [sourceId]);
+  return rows.map(row => row.storage_path);
+}
+
+/** The paths of `paths` that a files row of any source still names. */
+export async function readNamedStoragePaths(exec: RawQuery, paths: readonly string[]): Promise<Set<string>> {
+  if (!paths.length) return new Set();
+  const rows = await exec.executeRaw<{ storage_path: string }>(
+    'SELECT storage_path FROM files WHERE storage_path = ANY($1::text[])', [[...paths]]);
+  return new Set(rows.map(row => row.storage_path));
+}

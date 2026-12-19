@@ -23,7 +23,7 @@ import { isPathContained } from './path-confine.ts';
 import { defaultCloneDir } from './sources-ops.ts';
 import { gbrainPath } from './config.ts';
 import { isMissingSchemaObject } from './utils.ts';
-import { deleteSourceRow, EXPIRED_ARCHIVE_SQL, UNVERIFIED_ARCHIVE_SQL, unverifiedArchiveReason } from './source-delete.ts';
+import { deleteSourceObjectsAfter, deleteSourceRow, EXPIRED_ARCHIVE_SQL, UNVERIFIED_ARCHIVE_SQL, unverifiedArchiveReason } from './source-delete.ts';
 import { ItemRun } from './item-failure.ts';
 import { OperationError } from './ops/contract.ts';
 import { cliRenderContext, renderAction, type RenderedAction } from './agent-output.ts';
@@ -495,7 +495,7 @@ export async function purgeExpiredSources(
     const result:PurgeExpiredResult={purged:[],blocked:await unverifiedArchives(engine)};
     if (opts?.dryRun) return { purged: candidates.map(c => c.id), blocked: result.blocked };
     for(const source of candidates){
-      try{const receipt=await runManagedSourceLifecycle(engine,{operation:'purge',sourceId:source.id,expectedIncarnation:source.incarnation,confirmDestructive:true,expiredOnly:true});if(!receipt.noop)result.purged.push(source.id);}
+      try{const receipt=await deleteSourceObjectsAfter(engine,source.id,()=>runManagedSourceLifecycle(engine,{operation:'purge',sourceId:source.id,expectedIncarnation:source.incarnation,confirmDestructive:true,expiredOnly:true}));if(!receipt.noop)result.purged.push(source.id);}
       catch(error){
         const opErr = error instanceof OperationError && ['source_pages_remain', 'source_referenced', 'episodes_busy', 'migrations_pending'].includes(error.code) ? error : null;
         result.blocked.push({

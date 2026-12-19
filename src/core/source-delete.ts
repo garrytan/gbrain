@@ -11,6 +11,7 @@ import {
   isEpisodeEnrollmentFkViolation,
   type ActiveCleanupClaimRef,
 } from './episodes/removal-guard.ts';
+import { readNamedStoragePaths, readSourceBackendObjects } from './engine-sql/files.ts';
 
 /**
  * An archived source is purge-eligible only when both archive timestamps are real
@@ -118,6 +119,45 @@ export function removedSourceScrubCtes(gate: string): string {
   return [...deletes, ...holds, `scrub_eval_candidates AS (UPDATE eval_candidates c
       SET retrieved_slugs = ARRAY(SELECT u.s FROM unnest(c.retrieved_slugs) WITH ORDINALITY AS u(s, n) WHERE ${elsewhere('u.s')} ORDER BY u.n)
       WHERE $1 = ANY(c.source_ids) AND EXISTS (SELECT 1 FROM unnest(c.retrieved_slugs) AS r(s) WHERE NOT ${elsewhere('r.s')}) AND ${gate})`].join(',\n       ');
+}
+
+/**
+ * A source delete takes the source's files rows with it (the files -> sources cascade), and after it nothing names the
+ * stored objects of its attachments: `gbrain files list` and `files verify` read rows, and so does `file_url`. `run`
+ * deletes the source (on a managed brain, its lifecycle); this reads the source's backend-lane objects before it and
+ * deletes them once it has returned, as a page purge deletes its page's (finishPagePurge). A path a files row names
+ * again by then is kept: the row survived (the delete was a no-op) or a new upload took the path. Best effort after
+ * the delete, which stands: an object that cannot be deleted is named on stderr, never thrown. `keep` (--keep-storage)
+ * leaves them.
+ */
+export async function deleteSourceObjectsAfter<T>(engine: BrainEngine, sourceId: string, run: () => Promise<T>, opts: { keep?: boolean } = {}): Promise<T> {
+  if (opts.keep) return run();
+  const paths = await readSourceBackendObjects(engine, sourceId);
+  const result = await run();
+  if (paths.length) {
+    const left = await deleteUnnamedObjects(engine, paths).catch((error: Error) => ({ paths, reason: error.message }));
+    if (left.paths.length) console.error(`[gbrain] source "${sourceId}" is deleted, but ${left.paths.length} stored attachment object(s) `
+      + `were not deleted (${left.reason}): ${left.paths.join(', ')}`);
+  }
+  return result;
+}
+
+/** Deletes each object of `paths` that no files row names; returns the ones left and why. */
+async function deleteUnnamedObjects(engine: BrainEngine, paths: string[]): Promise<{ paths: string[]; reason: string }> {
+  const named = await readNamedStoragePaths(engine, paths);
+  const gone = paths.filter(path => !named.has(path));
+  if (!gone.length) return { paths: gone, reason: '' };
+  const { createStorage, settingsStorage } = await import('./storage.ts');
+  const embedded = (await import('./embedded-engine.ts')).isEmbeddedEngine(engine);
+  const config = embedded ? undefined : (await import('./config.ts')).loadConfig()?.storage;
+  const storage = embedded ? await settingsStorage(engine) : config ? await createStorage(config as never) : undefined;
+  if (!storage) return { paths: gone, reason: 'no storage backend is configured' };
+  const left: string[] = [];
+  let reason = '';
+  for (const path of gone) {
+    try { await storage.delete(path); } catch (error) { left.push(path); reason ||= (error as Error).message; }
+  }
+  return { paths: left, reason };
 }
 
 function sourcePagesRemain(id: string, n: number) {

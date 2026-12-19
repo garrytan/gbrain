@@ -115,6 +115,8 @@ export function parseSourceLifecycleArgs(args: string[], generatedId = randomUUI
   if (verb === 'remove' || verb === 'purge') {
     // --yes must never bypass the populated-source destructive confirmation.
     params.confirm_destructive = flags.has('confirm-destructive');
+    // The source's attachment objects in the storage backend stay with --keep-storage (deleteSourceObjectsAfter).
+    if (flags.has('keep-storage')) params.keep_storage = true;
   }
   if (verb !== 'add') return { operation: 'source_lifecycle', params, brain: values.get('brain'), legacyOnly: false, json: flags.has('json') };
 
