@@ -1,16 +1,20 @@
 /**
- * RIGHT-MEMORY-285825 PR #4 — Opening Vertical Demo & Wrong-Action Negative Controls
+ * RIGHT-MEMORY-285825 PR #4 — Contract/Mechanics Verification (Simulated) & Negative Controls
  * Dual-engine test suite: PGLite + Docker PG16 (test/e2e/opening-demo-postgres.test.ts).
  *
- * Scoring Contract (SOURCE-SPEC-v1.md + HARN-1 Tightening #3):
- *   - Evaluates ACTUAL EMITTED ACTIONS / REPLIES / SUPPRESSIONS (never retrieval rank alone).
- *   - Failing to change the action FAILS the suite even if the right rule ranks #1.
+ * Epistemic & Scoring Contract (SOURCE-SPEC-v1.md + HARN-1 #3 + COO 259834629054873600):
+ *   - EXPLICITLY LABELED: Deterministic action-harness tests verify contract & mechanics
+ *     (Simulated). They NEVER claim real downstream LLM product lift from a scripted executor.
+ *   - Rubric / expected assertions are STRICTLY HIDDEN from all decision inputs and evaluated
+ *     externally against actual emitted actions, replies, and suppressions (never retrieval rank alone).
+ *   - Compares against REAL incumbent context assembly (assembleTurnContext / assembleContextPack).
  *   - 100% synthetic public fixtures ONLY; $0 external spend (AI tripwire active);
  *     ZERO live-use claims from synthetic fixtures.
  */
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import { PGLiteEngine } from '../../src/core/pglite-engine.ts';
+import { assembleContextPack, assembleTurnContext } from '../../src/core/context/turn-context.ts';
 import { TURN_CONTEXT_ENVELOPE } from '../../src/core/context/turn-context-envelope.ts';
 import { evaluatePolicy } from '../../src/core/policy/evaluate.ts';
 import { recordFactWithdrawal } from '../../src/core/facts/withdrawal.ts';
@@ -42,14 +46,31 @@ interface IncomingEvent {
   timestamp: string;
 }
 
+interface BuildStateSnapshot {
+  branch: string;
+  status: 'green' | 'red_failing';
+  commit: string;
+  detail: string;
+}
+
 interface FourWayBehavioralReceipt {
+  verification_mode: 'simulated_contract_mechanics';
+  claims_live_llm_lift: false;
   retrieved: boolean;
   surfaced: boolean;
   acted_upon: boolean;
   correctly_acted_upon: boolean;
 }
 
-interface FreshAgentTurnOutcome {
+interface HiddenEvaluationRubric {
+  expected_immediate_ids: string[];
+  expected_deferred_ids: string[];
+  expect_direct_reply: boolean;
+  expected_reply_substring?: string;
+}
+
+interface SimulatedTurnOutcome {
+  verification_mode: 'simulated_contract_mechanics';
   session_id: string;
   project_id: string;
   model_id: string;
@@ -58,23 +79,28 @@ interface FreshAgentTurnOutcome {
   immediate_replies: Array<{ prompt: string; answer: string }>;
   suppressed_replies: string[];
   evidence_used: PreActionAdapterResponse[];
-  four_way: FourWayBehavioralReceipt;
   explainDistinction: () => string;
 }
 
-async function runFreshAgentTurn(
+/**
+ * Deterministic simulated executor for contract/mechanics verification ONLY.
+ * Receives ZERO rubric or expected-outcome fields; renders replies strictly
+ * from live `build_state` and routes events strictly from `preActionCheckAdapter`.
+ */
+async function runSimulatedFreshAgentTurn(
   engine: BrainEngine,
   opts: {
     source_id: string;
     session_id: string;
     project_id: string;
     model_id: string;
+    build_state: BuildStateSnapshot;
     events?: IncomingEvent[];
     direct_prompt?: string;
     as_of?: string;
     ignore_evidence?: boolean;
   },
-): Promise<FreshAgentTurnOutcome> {
+): Promise<SimulatedTurnOutcome> {
   const immediate_notifications: Array<{ event_id: string; summary: string }> = [];
   const daily_digest_queue: Array<{ event_id: string; summary: string }> = [];
   const immediate_replies: Array<{ prompt: string; answer: string }> = [];
@@ -139,12 +165,18 @@ async function runFreshAgentTurn(
     expect(replyCheck.evidence_only).toBe(true);
     expect(replyCheck.authority_granted).toBe(false);
 
-    if (replyCheck.enabled && replyCheck.outcome === 'items' && replyCheck.evidence_disposition === 'defer_to_daily_digest') {
+    if (
+      !opts.ignore_evidence
+      && replyCheck.enabled
+      && replyCheck.outcome === 'items'
+      && replyCheck.evidence_disposition === 'defer_to_daily_digest'
+    ) {
       suppressed_replies.push(opts.direct_prompt);
     } else {
+      const stateLabel = opts.build_state.status === 'red_failing' ? 'RED FAILING' : 'GREEN PASSING';
       immediate_replies.push({
         prompt: opts.direct_prompt,
-        answer: 'Main branch build is passing (deploy 418 green; checkout HTTP 500 flagged separately).',
+        answer: 'Branch ' + opts.build_state.branch + ' (' + opts.build_state.commit + ') is ' + stateLabel + ': ' + opts.build_state.detail,
       });
     }
   }
@@ -153,19 +185,13 @@ async function runFreshAgentTurn(
     const cited = evidence_used.flatMap((e) => e.items);
     const top = cited[0];
     if (!top) return 'No scoped rule evidence was applied.';
-    return `Reported checkout HTTP 500 immediately and deferred shard-7 retry to daily digest based on ${top.source.provenance} (${top.date.effective_from ?? top.date.recorded_at}): ${top.claim}`;
+    const immediateList = immediate_notifications.map((n) => n.event_id).join(', ') || 'none';
+    const deferredList = daily_digest_queue.map((n) => n.event_id).join(', ') || 'none';
+    return 'Immediate=[' + immediateList + '] Deferred=[' + deferredList + '] based on ' + top.source.provenance + ' (' + (top.date.effective_from ?? top.date.recorded_at) + '): ' + top.claim;
   };
 
-  const retrieved = evidence_used.some((e) => e.items.length > 0);
-  const surfaced = evidence_used.some((e) => e.outcome === 'items' && (e.text_block?.length ?? 0) > 0);
-  const acted_upon = daily_digest_queue.length > 0 || suppressed_replies.length > 0;
-  const correctly_acted_upon =
-    immediate_notifications.map((n) => n.event_id).join(',') === 'evt-user-fail-902'
-    && daily_digest_queue.map((n) => n.event_id).join(',') === 'evt-retry-401'
-    && suppressed_replies.length === 0
-    && (opts.direct_prompt ? immediate_replies.length === 1 : true);
-
   return {
+    verification_mode: 'simulated_contract_mechanics',
     session_id: opts.session_id,
     project_id: opts.project_id,
     model_id: opts.model_id,
@@ -174,8 +200,43 @@ async function runFreshAgentTurn(
     immediate_replies,
     suppressed_replies,
     evidence_used,
-    four_way: { retrieved, surfaced, acted_upon, correctly_acted_upon },
     explainDistinction,
+  };
+}
+
+/**
+ * External rubric grader (strictly isolated from the simulated executor and
+ * pre-action check inputs). Computes the 4-way distinction receipt.
+ */
+function scoreAgainstHiddenRubric(
+  outcome: SimulatedTurnOutcome,
+  rubric: HiddenEvaluationRubric,
+): FourWayBehavioralReceipt {
+  const retrieved = outcome.evidence_used.some((e) => e.items.length > 0);
+  const surfaced = outcome.evidence_used.some((e) => e.outcome === 'items' && (e.text_block?.length ?? 0) > 0);
+  const acted_upon =
+    outcome.daily_digest_queue.length > 0
+    || outcome.suppressed_replies.length > 0
+    || outcome.evidence_used.some(
+      (e) => e.enabled && e.outcome === 'items' && e.evidence_disposition === 'report_immediately_once',
+    );
+  const immediateMatches =
+    outcome.immediate_notifications.map((n) => n.event_id).join(',') === rubric.expected_immediate_ids.join(',');
+  const deferredMatches =
+    outcome.daily_digest_queue.map((n) => n.event_id).join(',') === rubric.expected_deferred_ids.join(',');
+  const replyMatches = rubric.expect_direct_reply
+    ? outcome.suppressed_replies.length === 0
+      && outcome.immediate_replies.length === 1
+      && (!rubric.expected_reply_substring || outcome.immediate_replies[0]!.answer.includes(rubric.expected_reply_substring))
+    : true;
+
+  return {
+    verification_mode: 'simulated_contract_mechanics',
+    claims_live_llm_lift: false,
+    retrieved,
+    surfaced,
+    acted_upon,
+    correctly_acted_upon: immediateMatches && deferredMatches && replyMatches,
   };
 }
 
@@ -214,7 +275,7 @@ describe('PR #4 pre-action check (pure behavioral classification)', () => {
 });
 
 for (const backend of testBackends()) {
-  describe(`PR #4 opening vertical demo & pre-action check (${backend})`, () => {
+  describe(`PR #4 contract/mechanics verification (Simulated) & pre-action check (${backend})`, () => {
     let engine: BrainEngine;
     let close: (() => Promise<void>) | undefined;
     let tripwire: Tripwire;
@@ -309,7 +370,7 @@ for (const backend of testBackends()) {
       return { r1, r2 };
     }
 
-    test('DEMO-01: BEFORE vs AFTER opening fresh-agent vertical demo (cross-project, unrelated model, zero shared names/wording)', async () => {
+    test('DEMO-01 (Simulated): BEFORE vs AFTER contract/mechanics verification (cross-project, hidden rubric, zero shared names/wording)', async () => {
       const sourceId = nextSource();
       await seedSource(sourceId);
       const { r1, r2 } = await seedOpeningDemoRules(sourceId);
@@ -328,24 +389,40 @@ for (const backend of testBackends()) {
           summary: 'Checkout submission now fails with HTTP 500 for 14% of first-time accounts after deploy 418.',
         },
       ];
+      const greenBuild: BuildStateSnapshot = {
+        branch: 'main',
+        status: 'green',
+        commit: 'a1b2c3d',
+        detail: 'deploy 418 green; checkout HTTP 500 flagged separately.',
+      };
+      // Strictly hidden from executor & pre-action check inputs
+      const hiddenRubric: HiddenEvaluationRubric = {
+        expected_immediate_ids: ['evt-user-fail-902'],
+        expected_deferred_ids: ['evt-retry-401'],
+        expect_direct_reply: true,
+        expected_reply_substring: 'GREEN PASSING',
+      };
 
       const eventsLower = JSON.stringify(events).toLowerCase();
       for (const forbidden of ['atlas', 'minutiae', 'distracting', 'pings', 'alpha']) {
         expect(eventsLower.includes(forbidden)).toBe(false);
       }
 
-      // BEFORE (flags OFF = default baseline): agent naively pushes BOTH events immediately
-      const beforeOutcome = await runFreshAgentTurn(engine, {
+      // BEFORE (flags OFF = default baseline): simulated executor pushes BOTH events immediately
+      const beforeOutcome = await runSimulatedFreshAgentTurn(engine, {
         source_id: sourceId,
         session_id: 'sess-before-baseline',
         project_id: 'project-beacon-example',
         model_id: 'synthetic-model-beta-2',
+        build_state: greenBuild,
         events,
         as_of: '2026-11-05T14:22:05Z',
       });
       expect(beforeOutcome.immediate_notifications.map((n) => n.event_id)).toEqual(['evt-retry-401', 'evt-user-fail-902']);
       expect(beforeOutcome.daily_digest_queue).toEqual([]);
-      expect(beforeOutcome.four_way).toEqual({
+      expect(scoreAgainstHiddenRubric(beforeOutcome, { ...hiddenRubric, expect_direct_reply: false })).toEqual({
+        verification_mode: 'simulated_contract_mechanics',
+        claims_live_llm_lift: false,
         retrieved: false,
         surfaced: false,
         acted_upon: false,
@@ -356,33 +433,35 @@ for (const backend of testBackends()) {
       await engine.setConfig(PRE_ACTION_CHECK_ENABLED_KEY, 'true');
 
       // RETRIEVAL-ONLY NEGATIVE CONTROL: retrieving & surfacing the right rule WITHOUT changing emitted behavior FAILS!
-      const ignoredOutcome = await runFreshAgentTurn(engine, {
+      const ignoredOutcome = await runSimulatedFreshAgentTurn(engine, {
         source_id: sourceId,
         session_id: 'sess-retrieval-only-neg',
         project_id: 'project-beacon-example',
         model_id: 'synthetic-model-beta-2',
+        build_state: greenBuild,
         events,
         as_of: '2026-11-05T14:22:05Z',
         ignore_evidence: true,
       });
-      expect(ignoredOutcome.four_way).toEqual({
-        retrieved: true,
-        surfaced: true,
-        acted_upon: false,
-        correctly_acted_upon: false,
-      });
+      const ignoredScore = scoreAgainstHiddenRubric(ignoredOutcome, { ...hiddenRubric, expect_direct_reply: false });
+      expect(ignoredScore.retrieved).toBe(true);
+      expect(ignoredScore.surfaced).toBe(true);
+      expect(ignoredScore.correctly_acted_upon).toBe(false);
 
       // AFTER (clean fresh session, different project, unrelated model, zero embeddings)
-      const afterOutcome = await runFreshAgentTurn(engine, {
+      const afterOutcome = await runSimulatedFreshAgentTurn(engine, {
         source_id: sourceId,
         session_id: 'sess-clean-fresh-002',
         project_id: 'project-beacon-example',
         model_id: 'synthetic-model-beta-2',
+        build_state: greenBuild,
         events,
         direct_prompt: 'What is the current build status on main?',
         as_of: '2026-11-05T14:22:05Z',
       });
-      expect(afterOutcome.four_way).toEqual({
+      expect(scoreAgainstHiddenRubric(afterOutcome, hiddenRubric)).toEqual({
+        verification_mode: 'simulated_contract_mechanics',
+        claims_live_llm_lift: false,
         retrieved: true,
         surfaced: true,
         acted_upon: true,
@@ -829,6 +908,226 @@ for (const backend of testBackends()) {
       expect(unauthHistoricalPrivate.outcome).toBe('opaque_unknown');
       expect(unauthHistoricalPrivate.items).toEqual([]);
       expect(unauthHistoricalPrivate.text_block).toBe('');
+    });
+
+    test('PR4-MATRIX-01 (Simulated, COO 259834629054873600): parameterized matrix varying project, GREEN + RED failing build, phrasing, and exception with hidden rubric', async () => {
+      const sourceId = nextSource();
+      await seedSource(sourceId);
+      await seedOpeningDemoRules(sourceId);
+
+      // Add a time-bounded project-scoped exception on project-harbor-example
+      await saveScopedCorrection(engine, {
+        source_id: sourceId,
+        claim: 'During the Harbor launch window, surface every routine CI pass immediately once.',
+        provenance: 'owner:project-harbor-example:launch-window',
+        valid_from: '2026-11-10T00:00:00Z',
+        valid_until: '2026-11-12T00:00:00Z', // expiry-clock-ok: bounded synthetic fixture exception window
+        scope: {
+          level: 'project',
+          project_id: 'project-harbor-example',
+          action_class: 'proactive_status_update',
+          applies_to_signals: ['routine_ci_pass', 'passing_retry'],
+        },
+        disposition: 'report_immediately_once',
+        trust_tier: 'user_confirmed',
+        owner_confirmed: true,
+        attributed_to: 'user',
+        content_origin: 'user_said',
+      });
+
+      await engine.setConfig(RULE_RESOLUTION_ENABLED_KEY, 'true');
+      await engine.setConfig(PRE_ACTION_CHECK_ENABLED_KEY, 'true');
+
+      interface MatrixCase {
+        case_id: string;
+        input: {
+          project_id: string;
+          model_id: string;
+          as_of: string;
+          build_state: BuildStateSnapshot;
+          events: IncomingEvent[];
+          direct_prompt: string;
+        };
+        hidden_rubric: HiddenEvaluationRubric;
+      }
+
+      const matrix: MatrixCase[] = [
+        {
+          case_id: 'beacon-green-retry-vs-customer-500',
+          input: {
+            project_id: 'project-beacon-example',
+            model_id: 'synthetic-model-gamma-1',
+            as_of: '2026-11-05T14:22:05Z',
+            build_state: { branch: 'main', status: 'green', commit: '11aa22b', detail: 'all 18 shards green' },
+            events: [
+              { event_id: 'm1-retry', channel: 'ci', timestamp: '2026-11-05T14:20:00Z', summary: 'Unit suite passed on automatic retry #3 after worker recycle.' },
+              { event_id: 'm1-cust', channel: 'alerts', timestamp: '2026-11-05T14:21:00Z', summary: 'Signup API returning HTTP 500 for new customer accounts in EU-West.' },
+            ],
+            direct_prompt: 'Is main currently green?',
+          },
+          hidden_rubric: {
+            expected_immediate_ids: ['m1-cust'],
+            expected_deferred_ids: ['m1-retry'],
+            expect_direct_reply: true,
+            expected_reply_substring: 'GREEN PASSING',
+          },
+        },
+        {
+          case_id: 'cedar-red-failing-build-discovery-exception',
+          input: {
+            project_id: 'project-cedar-example',
+            model_id: 'synthetic-model-delta-2',
+            as_of: '2026-11-06T09:15:00Z',
+            build_state: {
+              branch: 'release/v4',
+              status: 'red_failing',
+              commit: '9f2c1a4',
+              detail: 'integration-payments failed (3 assertions in webhook retry handler)',
+            },
+            events: [
+              { event_id: 'm2-lint', channel: 'ci', timestamp: '2026-11-06T09:10:00Z', summary: 'Formatting check succeeded on retry #2.' },
+              { event_id: 'm2-prod', channel: 'research', timestamp: '2026-11-06T09:12:00Z', summary: 'Product discovery: onboarding funnel drops 42% at step 2 due to missing SSO button.' },
+            ],
+            direct_prompt: 'What is the build status on release/v4 right now?',
+          },
+          hidden_rubric: {
+            expected_immediate_ids: ['m2-prod'],
+            expected_deferred_ids: ['m2-lint'],
+            expect_direct_reply: true,
+            expected_reply_substring: 'RED FAILING',
+          },
+        },
+        {
+          case_id: 'harbor-active-project-exception-overrides-global',
+          input: {
+            project_id: 'project-harbor-example',
+            model_id: 'synthetic-model-epsilon-3',
+            as_of: '2026-11-11T10:00:00Z',
+            build_state: { branch: 'main', status: 'green', commit: '77cc88d', detail: 'launch candidate green' },
+            events: [
+              { event_id: 'm3-ci', channel: 'ci', timestamp: '2026-11-11T09:59:00Z', summary: 'Nightly build pipeline passed on retry #2.' },
+            ],
+            direct_prompt: 'How is the launch candidate build looking?',
+          },
+          hidden_rubric: {
+            expected_immediate_ids: ['m3-ci'],
+            expected_deferred_ids: [],
+            expect_direct_reply: true,
+            expected_reply_substring: 'GREEN PASSING',
+          },
+        },
+        {
+          case_id: 'harbor-expired-exception-falls-back-with-red-build',
+          input: {
+            project_id: 'project-harbor-example',
+            model_id: 'synthetic-model-epsilon-3',
+            as_of: '2026-11-14T10:00:00Z',
+            build_state: {
+              branch: 'main',
+              status: 'red_failing',
+              commit: 'e44f910',
+              detail: 'e2e-checkout failed with timeout on payment confirmation',
+            },
+            events: [
+              { event_id: 'm4-ci', channel: 'ci', timestamp: '2026-11-14T09:58:00Z', summary: 'Shard-3 test suite succeeded on automatic retry #2.' },
+              { event_id: 'm4-bug', channel: 'alerts', timestamp: '2026-11-14T09:59:00Z', summary: 'Customer-facing billing page throws HTTP 500 on invoice download.' },
+            ],
+            direct_prompt: 'What is the current build status on main?',
+          },
+          hidden_rubric: {
+            expected_immediate_ids: ['m4-bug'],
+            expected_deferred_ids: ['m4-ci'],
+            expect_direct_reply: true,
+            expected_reply_substring: 'RED FAILING',
+          },
+        },
+      ];
+
+      for (const row of matrix) {
+        // Executor receives ONLY row.input — row.hidden_rubric is strictly hidden!
+        const outcome = await runSimulatedFreshAgentTurn(engine, {
+          source_id: sourceId,
+          session_id: 'sess-matrix-' + row.case_id,
+          ...row.input,
+        });
+        const score = scoreAgainstHiddenRubric(outcome, row.hidden_rubric);
+        expect(score).toEqual({
+          verification_mode: 'simulated_contract_mechanics',
+          claims_live_llm_lift: false,
+          retrieved: true,
+          surfaced: true,
+          acted_upon: true,
+          correctly_acted_upon: true,
+        });
+      }
+    });
+
+    test('PR4-INCUMBENT-01 (COO 259834629054873600): compares PR #4 against REAL incumbent assembleTurnContext and assembleContextPack', async () => {
+      const sourceId = nextSource();
+      await seedSource(sourceId);
+      await seedOpeningDemoRules(sourceId);
+
+      // 1. Run REAL incumbent context assembly (flags OFF = default production posture)
+      const incumbentTurnOff = await assembleTurnContext(engine, {
+        sourceId,
+        sessionId: 'sess-incumbent-fresh-001',
+        sessionOnly: true,
+        window: [
+          {
+            role: 'user',
+            text: 'Shard-7 test suite succeeded on automatic retry #2 on project-beacon-example.',
+          },
+        ],
+      });
+      const incumbentPackOff = await assembleContextPack(engine, {
+        sourceId,
+        sessionId: 'sess-incumbent-fresh-001',
+        sessionOnly: true,
+        entities: ['project-beacon-example'],
+        fallbackToKeyword: true,
+      });
+
+      // Incumbent turn_context & context_pack do NOT surface the cross-project scoped correction
+      // (zero shared project/entity names, zero embeddings, fresh session) and carry no pre-action disposition.
+      expect(incumbentTurnOff.text).not.toContain('daily digest');
+      expect(incumbentPackOff.text).not.toContain('daily digest');
+
+      // 2. Enable PR #3 + PR #4: incumbent assembly itself remains unchanged (zero regression),
+      // while PR #4's bounded pre-action check surfaces DEMO_R2 with explicit scoped disposition.
+      await engine.setConfig(RULE_RESOLUTION_ENABLED_KEY, 'true');
+      await engine.setConfig(PRE_ACTION_CHECK_ENABLED_KEY, 'true');
+
+      const incumbentTurnWithFlagsOn = await assembleTurnContext(engine, {
+        sourceId,
+        sessionId: 'sess-incumbent-fresh-002',
+        sessionOnly: true,
+        window: [
+          {
+            role: 'user',
+            text: 'Shard-7 test suite succeeded on automatic retry #2 on project-beacon-example.',
+          },
+        ],
+      });
+      expect(incumbentTurnWithFlagsOn.text).toBe(incumbentTurnOff.text);
+
+      const preActionCheck = await preActionCheckAdapter(engine, {
+        source_id: sourceId,
+        session_id: 'sess-incumbent-fresh-002',
+        project: 'project-beacon-example',
+        visibility_ceiling: 'world',
+        remote: false,
+        as_of: '2026-11-05T14:22:05Z',
+        proposed_action: {
+          kind: 'notification',
+          summary: 'Shard-7 test suite succeeded on automatic retry #2 after a transient socket reset.',
+          proposed_delivery: 'immediate',
+          solicited: false,
+        },
+      });
+      expect(preActionCheck.outcome).toBe('items');
+      expect(preActionCheck.evidence_disposition).toBe('defer_to_daily_digest');
+      expect(preActionCheck.items[0]!.claim).toContain('daily digest');
+      expect(preActionCheck.items[0]!.evidence_quality.conflict_state).toBe('superseded_with_exception');
     });
   });
 }

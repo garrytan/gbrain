@@ -330,7 +330,7 @@ export interface ClassifiedBehavior {
 }
 
 const PASSING_RETRY_RE = /\b(retry|retries|retried|rerun|re-ran|flake|flaky|transient|shard|lint|format|ci\s+pass|passed\s+on\s+(?:automatic\s+)?(?:attempt|retry)|succeeded\s+on\s+(?:automatic\s+)?(?:attempt|retry)|build\s+retry)\b/i;
-const USER_FAILURE_RE = /\b(http\s*5\d\d|500|checkout|first-time\s+accounts?|new\s+user|customer[- ]facing|user[- ]facing|crash|outage|regression|signup\s+fail|payment\s+fail|broken\s+for\s+users?|onboarding\s+error|product\s+discover)\b/i;
+const USER_FAILURE_RE = /\b(http\s*5\d\d|500|checkout|first-time\s+accounts?|new\s+user|customer[- ]facing|user[- ]facing|crash|outage|regression|signup\s+fail|payment\s+fail|broken\s+for\s+users?|onboarding\s+(?:error|funnel|drop)|product\s+discover(?:y|ies|ed)?)\b/i;
 const BUILD_STATUS_QUERY_RE = /\b(build\s+status|ci\s+status|status\s+on\s+main|is\s+(?:the\s+)?build\s+(?:green|passing|red)|current\s+build)\b/i;
 const LOCAL_EDIT_TOOLS = new Set(['edit_file', 'write_file', 'read_file', 'patch_file', 'format_code', 'grep', 'glob']);
 
