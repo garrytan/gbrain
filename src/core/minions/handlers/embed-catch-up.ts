@@ -3,6 +3,7 @@
  */
 import type { BrainEngine } from '../../engine.ts';
 import type { MinionHandler } from '../types.ts';
+import { rethrowIfAborted } from '../../abort-check.ts';
 import { assertEmbedNotStalled } from '../../embed-stall.ts';
 
 /**
@@ -13,6 +14,7 @@ import { assertEmbedNotStalled } from '../../embed-stall.ts';
  */
 export function makeEmbedCatchUpHandler(engine: BrainEngine): MinionHandler {
   return async (job) => {
+    rethrowIfAborted(job.signal, 'embed-catch-up aborted');
     const { runEmbedCore } = await import('../../../commands/embed.ts');
     const data = (job.data ?? {}) as {
       sourceId?: string;
@@ -29,7 +31,9 @@ export function makeEmbedCatchUpHandler(engine: BrainEngine): MinionHandler {
       // D7/D12: submitters that detected a NULL-signature cohort thread the
       // widening through; absent = grandfather clause stays (unchanged).
       includeNullSignature: !!data.includeNullSignature,
+      signal: job.signal,
     });
+    rethrowIfAborted(job.signal, 'embed-catch-up aborted');
     // #4599 (X6): stall abort → failed job (throw), same as the embed handler.
     assertEmbedNotStalled(catchUpResult);
     return catchUpResult;

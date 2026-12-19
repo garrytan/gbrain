@@ -1,4 +1,5 @@
 import * as SegmentedWritesSql from './engine-sql/segmented-writes.ts';
+import { clearLegacyMigrationReceipt } from './pglite-leftovers-check.ts';
 import * as segmentedWritesImpl from './engine-sql/segmented-writes.ts';
 import * as catalogIdentityImpl from './engine-sql/shared-catalog-identity.ts';
 import * as originHoldDeleteImpl from './engine-sql/origin-hold-delete.ts';
@@ -983,6 +984,7 @@ export class PGLiteEngine implements BrainEngine {
     const opening = this._connectInternal(config, keepRepairEpisode).then(async () => {
       try {
         await configurePgliteCodecs(this.db);
+        if (registerRoots && config.database_path) clearLegacyMigrationReceipt(config.database_path);
         if (registerRoots) await registerManagedFilesystemEngine(this, config.database_path);
         await preservingProcessExitCode(() => snapshotPglitePreOpenLocks(this, config.database_path, () => cycleLocksImpl.hasCycleLocksTable(unscopedExecutor(this.cycleLockSql, 'cycle locks: table existence probe before pre-open snapshot')))); notifyPgliteOpened(this, config.database_path);
       }

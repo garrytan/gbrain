@@ -10,6 +10,45 @@ credits are retained; no result has been reassigned to another provider. Origina
 identifiers and attribution are available in the pre-removal Git revision
 `6040075c6cb95be5881cc2e1b76ef7d71f4e5d29` (retained on 2026-09-23).
 
+## [0.60.864.0] - 2026-12-19
+
+**Refuse bare DATABASE_URL on foreign Postgres databases and require positive migration proof before offering PGLite leftover deletion.**
+
+**Paid embedding and LLM Minion job handlers now honor `job.signal` cancellation and carry long-job timeout and lease defaults.**
+
+**Keep local writes fast under compaction, preserve withdrawn and purged facts across restarts and imports, and fail closed when the store is missing.**
+
+### Fixed
+- Stop `gbrain doctor` from offering `rm -rf` on a bare `brain.pglite` store when `config.json` points at Postgres without proof that the pages were migrated (#12630). Deletion advice now requires either a graduation retained copy backed by a matching regular-file tombstone or a fresh, non-symlink legacy migration receipt written after PGLite disconnects, and reopening a PGLite store clears stale receipts automatically.
+- Refuse silent schema creation or extension installation when a bare `DATABASE_URL` environment variable points at a Postgres database containing non-gbrain user tables (#12629). Applies across CLI connect, `serve`, `db-repair`, `apply-migrations`, `init`, `init --prefer-postgres`, `post-upgrade`, `migrate`, and the skills bridge while leaving empty schemas, existing gbrain databases, `GBRAIN_DATABASE_URL`, `config.json`, and `gbrain init --url` unaffected.
+
+- **Paid Minion job cancellation and 5-minute wall-clock dead-lettering (#12521)** — Propagated `job.signal` and abort rethrow through the `embed`, `embed-catch-up`, `enrich`, `extract-conversation-facts`, `extract`, `extract-takes-from-pages`, `loops_extract`, and `chronicle_extract` handlers (plus their core loops and provider calls) so cancelled, paused, timed-out, or lock-lost jobs stop making provider calls promptly without completing half-done or queuing `extract` continuations. Added explicit `HANDLER_DEFAULT_TIMEOUT_MS` and `HANDLER_DEFAULT_LOCK_DURATION_MS` entries for `embed` (60m / 5m), `embed-catch-up` (60m / 5m), `enrich` (30m / 5m), `extract-conversation-facts` (30m / 5m), `extract-takes-from-pages` (30m / 5m), `loops_extract` (10m / 2m), and `extract` (35m / 5m, giving `extract --stale` 5m headroom over its 30m internal budget for continuation chaining), preventing healthy background and remediation runs from dead-lettering at the 5-minute null-default wall clock. Reported by @DaCal90.
+
+- **Missing-store doctor check:** `gbrain-next doctor` now reports a clear failure when the requested store is missing instead of passing against an uninitialized path, while `gbrain-next doctor --selftest` continues to validate the local binary.
+- **Credential redaction and CLI flag handling:** Redacted key, backup-key, and encryption-key secrets in error envelopes and unknown-flag diagnostics without corrupting field-name error messages, and rejected invalid flag combinations on read-only and index commands.
+
+### Added
+- **Local compaction controls and status tracking:** Added `--compaction-mode` (`defer`, `inline`, `background`, `manual`), `--compact-deadline-ms`, `gbrain-next index compact [--full] [--storage]`, and `gbrain-next index status` with atomic status persistence and cooperative shutdown draining.
+- **Persistent fact withdrawal and purge enforcement:** Stored withdrawn and purged fact fingerprints across restarts, soft-deletes, permanent purges, and directory imports so forgotten or purged facts cannot quietly reappear.
+- **Keyless fallback notice and build visibility:** Added a visible degraded notice on both CLI and MCP when running hybrid search in keyless mode, and embedded the build commit hash in `gbrain-next --version` and MCP server metadata.
+
+### Changed
+- **Non-blocking local writes and sharded segment caching:** Moved index compaction off the main writer lock, replaced full-overlay copying with a bucketed persistent overlay, sharded the segment page cache across 64 buckets, and compacted directory imports per batch to keep memory flat on large folders.
+
+## [0.60.863.0] - 2026-12-19
+
+**Dry-run commands in `sources` and `files` now preview without mutating disk or database state, dry-run previews skip per-page locks on read-only engines, and all classic source deletion paths tear down durability hooks and scheduled pulls.**
+
+**Restore-time fact-purge replay now rebuilds affected page chunks, redacts matching request intents, sweeps secondary stores, and fails closed on incomplete sweeps or rebuilds (#12501).**
+
+### Fixed
+- **Zero-mutation `--dry-run` / `--preview` across `sources` and `files` (#12321)** — `sources purge`, `sources archive`, `sources remove`, `sources attach`, `sources detach`, `sources unharden`, `sources pull`, `files clean`, `files unmirror`, `files restore`, `files sync`, `files upload`, and `files upload-raw` now honor `--dry-run` and `--preview` (including flag-before-positional forms and `sources purge --dry-run` without a source id) without modifying files or failing against the read-only engine. Contributed by @DaCal90.
+- **Dry-run cost previews on read-only engines (#12396)** — `extract-conversation-facts --dry-run` and `enrich --dry-run` now skip per-page advisory DB locks so read-only dry-run connections produce accurate previews instead of failing every page on `acquireCycleLock`. Contributed by @DaCal90.
+- **Durability teardown across all classic source deletion paths (#12397)** — `sources purge <id>`, `purgeExpiredSources`, and `removeSource` (`sources_remove`) now run best-effort post-commit durability teardown (`unhardenBrainRepo`) alongside `sources remove`, with exact cron marker matching and absolute-path confinement so deleted sources tear down local host pull crons, post-commit hooks, and credential wiring without affecting remote MCP callers. Contributed by @DaCal90.
+
+- **Fact-purge replay chunk rebuilds and request-journal redaction (#12501)** — Restoring a backup after a fact purge now deletes and rebuilds `content_chunks` for affected inline and segmented (>1 MiB) pages, inserts holding-page tombstones, deletes consolidated takes, sweeps `query_cache`, `persistence_effects`, `derived_generations`, `decide_review_queue`, `decide_review_proposals`, `decide_proposals`, `trust_proposals`, `open_loops`, `write_gate_holds`, `write_gate_receipts`, `take_proposals`, `core_edit_notices`, and version carriers, redacts matching terminal `persistence_requests` intents, and fails closed with `purge_blocked_pending_recovery` when a pending or recovering request still carries the purged claim on both PGLite `backup restore` and Postgres `beliefs replay-purges --apply`.
+- **Fail-closed purge replay verification (#12501)** — Post-commit projection rebuilds and segment derivation sweeps now run before `coverage.restored` is stamped `complete`, verify that every affected live inline and segmented page is sealed with zero stale chunks and completed sweeps, and resume interrupted or stalled rebuilds on retry without overwriting `partial` with `none`. Contributed by @DaCal90.
+
 ## [0.60.862.0] - 2026-12-18
 
 **Mounted brains now keep local conversation archiving off by default, unsafe home or config-directory mounts fail closed with non-destructive recovery, and scheduled host upkeep pins `--brain host`.**

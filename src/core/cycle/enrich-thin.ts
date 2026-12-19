@@ -407,6 +407,7 @@ export async function runPhaseEnrichThin(
       // on so a cheap source isn't starved by an expensive earlier one.
       if (totalSpent >= cfg.maxTotalCostUsd) break;
     } catch (err) {
+      if (opts.signal?.aborted) throw err;
       if (err instanceof BudgetExhausted) {
         // Defensive: runEnrichCore returns partial on budget rather than throwing.
         continue;

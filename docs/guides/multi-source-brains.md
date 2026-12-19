@@ -488,22 +488,27 @@ gbrain sources add <id> --url <git-url> [--pat-file <p>] [--clone-dir <path>] [-
                                Clone + register a remote repo in one step; auto-hardens
                                for durability when a PAT is provided (see "Durability" below).
 gbrain sources list [--json]   List all sources with page counts + federation state.
-gbrain sources archive <id>    Soft-delete: hide from search and from every read
+gbrain sources archive <id> [--dry-run|--preview] [--json]
+                               Soft-delete: hide from search and from every read
                                (API tokens included), keep data for a TTL
                                grace window. Prefer this over `remove`.
 gbrain sources restore <id>    Un-archive. `gbrain sources archived` lists expiries;
-                               `gbrain sources purge` permanently deletes expired archives —
+                               `gbrain sources purge [<id>] [--dry-run|--preview] [--confirm-destructive] [--json]`
+                               permanently deletes a specific archived source or all expired archives
+                               (and tears down local durability hooks/cron) —
                                except sources still referenced by a registered OAuth client
                                (reported as `Blocked:`, sweep continues); revoke or rescope
                                the client (`gbrain auth revoke-client <id>`) and re-run.
-gbrain sources remove <id> [--confirm-destructive] [--dry-run]
+gbrain sources remove <id> [--confirm-destructive] [--dry-run|--preview]
                                Permanently cascade-delete a source (pages, chunks,
                                timeline). Shows an impact preview first.
 gbrain sources rename <id> <new-name>
                                Change display name only; id is immutable.
 gbrain sources default <id>    Set the brain-level default.
-gbrain sources attach <id>     Write .gbrain-source in CWD (like kubectl context).
-gbrain sources detach          Remove .gbrain-source from CWD.
+gbrain sources attach <id> [--dry-run|--preview] [--json]
+                               Write .gbrain-source in CWD (like kubectl context).
+gbrain sources detach [--dry-run|--preview] [--json]
+                               Remove .gbrain-source from CWD.
 gbrain sources federate <id>
 gbrain sources unfederate <id>
 gbrain sources mirror-readonly <id>
@@ -814,7 +819,7 @@ gbrain sources harden wiki --pat-file ~/.secrets/wiki-pat
 # Pull on demand (the cron calls the --path form, which never opens the DB):
 gbrain sources pull wiki
 
-# Remove the durability scaffolding (also runs automatically on `sources remove`):
+# Remove the durability scaffolding (also runs automatically on `sources remove` and `sources purge`):
 gbrain sources unharden wiki
 ```
 
@@ -857,8 +862,10 @@ What hardening guarantees:
   PGLite single-writer lock.
 
 Flags: `--no-cron` skips the scheduled pull, `--no-verify` skips the push
-probe, `--dry-run` reports what would change, `--json` emits a machine
-report, `--all` hardens every source with a remote (same-account only).
+probe, `--dry-run` (or `--preview`, also supported on `sources pull` and
+`sources unharden`) reports what would change without mutating disk, hooks, or
+cron, `--json` emits a machine report, `--all` hardens every source with a
+remote (same-account only).
 `--no-harden` on `sources add` opts out of auto-harden.
 
 After upgrading GBrain, run `gbrain sources harden <source-id>` on each machine

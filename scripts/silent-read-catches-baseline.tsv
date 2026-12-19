@@ -405,7 +405,6 @@ src/commands/init-first-run.ts#firstRunBundle	promise_catch_empty	1
 src/commands/init-mode-picker.ts#resolveModePickerInputs	catch_empty	5
 src/commands/init-mode-picker.ts#resolveModePickerInputs>safeGet	catch_empty	1
 src/commands/init-mode-picker.ts#runModePicker	catch_empty	1
-src/commands/init-prefer-postgres.ts#classifyDbContent	capability_refusal_swallowed	1	seen once the rule counts executeRawDirect, bare executeRawJsonb and awaited callbacks (PR review); fix by rethrowCapabilityRefusal(err)
 src/commands/init-prefer-postgres.ts#runPreferPostgresLadder	capability_refusal_swallowed	1	seen once the rule counts executeRawDirect, bare executeRawJsonb and awaited callbacks (PR review); fix by rethrowCapabilityRefusal(err)
 src/commands/init.ts#countMarkdownFiles	catch_empty	1
 src/commands/init.ts#reportModStatus	catch_empty	1

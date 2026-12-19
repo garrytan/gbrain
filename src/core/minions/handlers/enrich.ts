@@ -1,6 +1,7 @@
 /**
  * `enrich` Minion job handler (built-in; registered by registerBuiltinHandlers in src/commands/jobs.ts).
  */
+import { rethrowIfAborted } from '../../abort-check.ts';
 import type { BrainEngine } from '../../engine.ts';
 import type { MinionHandler } from '../types.ts';
 
@@ -16,6 +17,7 @@ import type { MinionHandler } from '../types.ts';
  */
 export function makeEnrichHandler(engine: BrainEngine): MinionHandler {
   return async (job) => {
+    rethrowIfAborted(job.signal, 'enrich aborted');
     const { runEnrichCore } = await import('../../../commands/enrich.ts');
     const sourceId = typeof job.data.sourceId === 'string' ? job.data.sourceId : undefined;
     if (!sourceId) {
@@ -39,7 +41,8 @@ export function makeEnrichHandler(engine: BrainEngine): MinionHandler {
       reenrichAfterMs: typeof job.data.reenrichAfterMs === 'number' ? job.data.reenrichAfterMs : undefined,
       dryRun: !!job.data.dryRun,
       force: !!job.data.force,
-    });
+    }, job.signal);
+    rethrowIfAborted(job.signal, 'enrich aborted');
     if (job.spend && result.budget_exhausted) {
       const { spendRefusal } = await import('../spend-authorization.ts');
       throw await spendRefusal(engine, job, job.spend.record, result.budget_exhausted_reason === 'no_pricing' && result.budget_exhausted_model
