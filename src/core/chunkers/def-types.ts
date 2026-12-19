@@ -35,6 +35,7 @@ export const DEF_TYPES = [
   // Solidity contracts — the bare 'contract'/'trait'/'struct' entries above
   // are never produced by normalizeSymbolType, only these fallthrough forms).
   'property declaration', 'record declaration',            // C#/Kotlin, Java
+  'annotation type declaration',                           // Java @interface
   'struct declaration', 'object declaration',              // C#/Swift, Kotlin
   'namespace declaration', 'file scoped namespace declaration', // C#
   'trait declaration',                                     // PHP

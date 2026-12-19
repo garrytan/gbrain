@@ -154,8 +154,9 @@ export const CHUNKER_VERSION = 8;
  * typescript/tsx/javascript/python/ruby 1 (#5001): top-level call statements become `__module__` chunks (code-module-chunks.ts).
  * typescript/tsx/javascript/python/ruby 2 (#5001): so do top-level `if`/`for`/`try` blocks and anonymous definitions holding a call.
  * elixir 1 (#7080): modules and def/defp functions get their own named chunks and call edges (code-elixir.ts).
+ * java 1: annotation types (`@interface`) get their own chunks.
  */
-export const GRAMMAR_REVISIONS: Partial<Record<SupportedCodeLanguage, number>> = { lua: 1, typescript: 2, tsx: 2, javascript: 2, python: 2, ruby: 2, elixir: 1 };
+export const GRAMMAR_REVISIONS: Partial<Record<SupportedCodeLanguage, number>> = { lua: 1, typescript: 2, tsx: 2, javascript: 2, python: 2, ruby: 2, elixir: 1, java: 1 };
 /** The `sources.chunker_version` gate value: a change forces the next sync to walk every file (hash compare, no re-import of unchanged hashes). */
 export const chunkerStamp = (): string => [String(CHUNKER_VERSION), ...Object.entries(GRAMMAR_REVISIONS).map(([lang, rev]) => `${lang}=${rev}`)].join(';');
 
@@ -432,7 +433,7 @@ const TOP_LEVEL_TYPES: Partial<Record<SupportedCodeLanguage, Set<string>>> = {
   java: new Set([
     'method_declaration', 'class_declaration', 'interface_declaration',
     'enum_declaration', 'record_declaration', 'import_declaration',
-    'package_declaration',
+    'package_declaration', 'annotation_type_declaration',
   ]),
   c_sharp: new Set([
     'method_declaration', 'class_declaration', 'interface_declaration',
@@ -536,7 +537,7 @@ const NESTED_EMIT_CONFIG: Partial<Record<SupportedCodeLanguage, NestedEmitConfig
   },
   java: {
     parentTypes: new Set(['class_declaration', 'interface_declaration', 'record_declaration']),
-    childTypes: new Set(['method_declaration', 'constructor_declaration']),
+    childTypes: new Set(['method_declaration', 'constructor_declaration', 'annotation_type_declaration']),
   },
   // #3602: C# nesting. Namespaces (block-scoped AND file-scoped, cf. #3601)
   // are parents so `namespace Demo { class C { ... } }` recurses Demo → C →
