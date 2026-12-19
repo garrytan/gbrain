@@ -142,6 +142,7 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
     queue: queues.closed,
     idleTimer,
     inflightSince: 0,
+    behind: () => sent.length,
     inflightCap: 0,
     connect(query) {
       initial = query
