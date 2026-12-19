@@ -183,7 +183,7 @@ describe('Admin UI error handling and cleanup guards (MOCK)', () => {
     expect(h.states[1]).toBe('1:beta');
   });
 
-  test('DashboardPage surfaces healthError, drops stale stats/health responses, and aborts on unmount', async () => {
+  test('DashboardPage skips overlapping polls while slow metrics are in flight, surfaces healthError, and aborts on unmount', async () => {
     const statsCalls: Array<{ resolve: (v: unknown) => void; reject: (e: unknown) => void; signal?: AbortSignal }> = [];
     const healthCalls: Array<{ resolve: (v: unknown) => void; reject: (e: unknown) => void; signal?: AbortSignal }> = [];
     const h = createHarness('admin/src/pages/Dashboard.tsx', 'DashboardPage', {}, {
@@ -194,27 +194,29 @@ describe('Admin UI error handling and cleanup guards (MOCK)', () => {
     expect(statsCalls.length).toBe(1);
     expect(healthCalls.length).toBe(1);
 
-    // Trigger a second refresh via refreshRef (ref index 3).
+    // Overlapping poll tick while slow queries are still pending must not abort or duplicate them.
     (h.refs[3].current as () => void)();
-    expect(statsCalls.length).toBe(2);
-    expect(statsCalls[0].signal?.aborted).toBe(true);
-    expect(healthCalls[0].signal?.aborted).toBe(true);
+    expect(statsCalls.length).toBe(1);
+    expect(healthCalls.length).toBe(1);
+    expect(statsCalls[0].signal?.aborted).toBe(false);
+    expect(healthCalls[0].signal?.aborted).toBe(false);
 
-    // Newer stats succeeds, newer health fails; then older slow responses settle late.
-    statsCalls[1].resolve({ connected_agents: 2, requests_today: 77, active_tokens: 4 });
-    healthCalls[1].reject(new Error('health backend down'));
-    await flushMicrotasks();
-
-    statsCalls[0].resolve({ connected_agents: 99, requests_today: 999, active_tokens: 99 });
-    healthCalls[0].resolve({ expiring_soon: 0, error_rate: '0%' });
+    // Slow stats succeeds and health fails; both clear in-flight flags so the next refresh runs.
+    statsCalls[0].resolve({ connected_agents: 2, requests_today: 77, active_tokens: 4 });
+    healthCalls[0].reject(new Error('health backend down'));
     await flushMicrotasks();
 
     expect((h.states[0] as { requests_today: number }).requests_today).toBe(77);
     expect(h.states[2]).toBeNull();
     expect(h.states[3]).toBe('health backend down');
 
+    // Subsequent refresh issues fresh requests, and unmount aborts them cleanly.
+    (h.refs[3].current as () => void)();
+    expect(statsCalls.length).toBe(2);
+    expect(healthCalls.length).toBe(2);
     h.unmount();
     expect(statsCalls[1].signal?.aborted).toBe(true);
+    expect(healthCalls[1].signal?.aborted).toBe(true);
   });
 
   test('CalibrationPage ignores late resolutions after unmount and handles empty Error fallback', async () => {

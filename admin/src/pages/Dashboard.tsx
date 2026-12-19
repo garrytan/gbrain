@@ -25,34 +25,43 @@ export function DashboardPage() {
 
   useEffect(() => {
     let alive = true;
-    let activeController: AbortController | null = null;
+    let statsInFlight = false;
+    let healthInFlight = false;
+    const unmountController = typeof AbortController === 'function' ? new AbortController() : null;
+    const reqOpts = unmountController ? { signal: unmountController.signal } : undefined;
     const refresh = () => {
-      activeController?.abort();
-      const controller = typeof AbortController === 'function' ? new AbortController() : null;
-      activeController = controller;
-      const reqOpts = controller ? { signal: controller.signal } : undefined;
-      const statsSeq = ++statsSeqRef.current;
-      api.stats(reqOpts)
-        .then(next => {
-          if (!alive || statsSeq !== statsSeqRef.current || controller?.signal.aborted) return;
-          setStats(next);
-          setStatsError(null);
-        })
-        .catch((cause: unknown) => {
-          if (!alive || statsSeq !== statsSeqRef.current || controller?.signal.aborted) return;
-          setStatsError(cause instanceof Error && cause.message ? cause.message : 'Failed to load dashboard stats.');
-        });
-      const healthSeq = ++healthSeqRef.current;
-      api.health(reqOpts)
-        .then(next => {
-          if (!alive || healthSeq !== healthSeqRef.current || controller?.signal.aborted) return;
-          setHealth(next);
-          setHealthError(null);
-        })
-        .catch((cause: unknown) => {
-          if (!alive || healthSeq !== healthSeqRef.current || controller?.signal.aborted) return;
-          setHealthError(cause instanceof Error && cause.message ? cause.message : 'Failed to load token health.');
-        });
+      if (!statsInFlight) {
+        statsInFlight = true;
+        const statsSeq = ++statsSeqRef.current;
+        api.stats(reqOpts)
+          .then(next => {
+            statsInFlight = false;
+            if (!alive || statsSeq !== statsSeqRef.current || unmountController?.signal.aborted) return;
+            setStats(next);
+            setStatsError(null);
+          })
+          .catch((cause: unknown) => {
+            statsInFlight = false;
+            if (!alive || statsSeq !== statsSeqRef.current || unmountController?.signal.aborted) return;
+            setStatsError(cause instanceof Error && cause.message ? cause.message : 'Failed to load dashboard stats.');
+          });
+      }
+      if (!healthInFlight) {
+        healthInFlight = true;
+        const healthSeq = ++healthSeqRef.current;
+        api.health(reqOpts)
+          .then(next => {
+            healthInFlight = false;
+            if (!alive || healthSeq !== healthSeqRef.current || unmountController?.signal.aborted) return;
+            setHealth(next);
+            setHealthError(null);
+          })
+          .catch((cause: unknown) => {
+            healthInFlight = false;
+            if (!alive || healthSeq !== healthSeqRef.current || unmountController?.signal.aborted) return;
+            setHealthError(cause instanceof Error && cause.message ? cause.message : 'Failed to load token health.');
+          });
+      }
     };
     refreshRef.current = refresh;
     refresh();
@@ -72,7 +81,7 @@ export function DashboardPage() {
     // #5061: both calls are full-table aggregates on Postgres; a background tab stops polling.
     const stopPoll = startVisibilityPoll(refresh, 30000, document);
 
-    return () => { alive = false; activeController?.abort(); refreshRef.current = null; es.close(); stopPoll(); };
+    return () => { alive = false; unmountController?.abort(); refreshRef.current = null; es.close(); stopPoll(); };
   }, []);
 
   const timeAgo = (ts: string) => {
