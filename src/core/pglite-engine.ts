@@ -188,7 +188,7 @@ import { PageMissingError } from './engine-errors.ts';
 import { SAFE_FENCE_CHUNKER_VERSION, bodyWriteChunkVersion, currentTextProjectionFilter, requiresSafeChunks, safeChunksFilter } from './search/safe-chunks.ts';
 import { acquireLock, pgliteLockDirFor, releaseLock, type LockHandle } from './pglite-lock.ts';
 import { assertPgliteGraduationOpenable } from './persistence/graduation-custody.ts';
-import { assertLockedLeafSymlinkUnchanged, assertSafePgliteDir, assertValidPgliteDatabasePath, resolveLockedPgliteOpenDir, samePgliteDatastorePath } from './pglite-path-guard.ts';
+import { assertSafePgliteDir, assertValidPgliteDatabasePath, resolveLockedPgliteOpenDir, samePgliteDatastorePath } from './pglite-path-guard.ts';
 // Engine-live path (#3596): static import, never a lazy `import()` in the
 // connect() catch. No cycle: pglite-repair.ts imports nothing from this file.
 import { attemptWalRepairAndRetry, closeRepairEpisodeIfOpen, readRepairFailedMarker, recordFailedAutoRepair, type WalRepairReceipt } from './pglite-repair.ts';
@@ -1067,9 +1067,9 @@ export class PGLiteEngine implements BrainEngine {
     this._lock = this._adoptedLock ?? await acquireLock(dataDir, withPgliteClosingWaitCap({}, getPgliteClosingWaitCapMs(this)));
     if (!this._lock.acquired) throw new Error('Could not acquire PGLite lock. Another gbrain process is using the database.');
     registerPgliteClosingMarker(this, () => markPgliteClosing(this._lock));
-    let openDir = dataDir; let canonicalDir = dataDir; let lockedFailed: ReturnType<typeof readRepairFailedMarker> = null;
+    let canonicalDir = dataDir; let isLeafSymlink = false; let lockedFailed: ReturnType<typeof readRepairFailedMarker> = null;
     if (dataDir) {
-      try { ({ openDir, canonicalDir } = resolveLockedPgliteOpenDir(dataDir, this._lock.lockDir)); lockedFailed = readRepairFailedMarker(canonicalDir); if (!lockedFailed) { if (this._lock !== this._adoptedLock) assertPgliteGraduationOpenable(canonicalDir, 'locked'); assertSafePgliteDir(canonicalDir, { command: 'pglite' }); this._savedConfig = { ...config, database_path: canonicalDir }; } }
+      try { ({ canonicalDir, isLeafSymlink } = resolveLockedPgliteOpenDir(dataDir, this._lock.lockDir)); lockedFailed = readRepairFailedMarker(canonicalDir); if (!lockedFailed) { if (this._lock !== this._adoptedLock) assertPgliteGraduationOpenable(canonicalDir, 'locked'); assertSafePgliteDir(canonicalDir, { command: 'pglite' }); this._savedConfig = { ...config, database_path: canonicalDir }; } }
       catch (error) { if (this._lock !== this._adoptedLock) await releaseLock(this._lock); this._lock = null; throw error; }
       if (lockedFailed) { if (this._lock !== this._adoptedLock) await releaseLock(this._lock); this._lock = null; throw (await import('./pglite-repair-consent.ts')).repairFailedRefusal(canonicalDir!, lockedFailed); } // engine-dynamic-import-ok: refusal path only, keeps the consent graph off every open
     }
@@ -1097,9 +1097,9 @@ export class PGLiteEngine implements BrainEngine {
     // here so both the initial create and the WAL-repair retry below share the
     // same compiled modules. Its `extensions` replaces the stock vector/pg_trgm.
     const embedded = withSharedBuffers(await getEmbeddedPgliteOptions(), config.pglite_shared_buffers);
-    if (openDir && canonicalDir && openDir !== canonicalDir) { try { assertLockedLeafSymlinkUnchanged(openDir, canonicalDir); } catch (error) { if (this._lock !== this._adoptedLock) await releaseLock(this._lock); this._lock = null; throw error; } }
     try {
-      this._db = this._attachDatabase(await preservingProcessExitCode(() => PGlite.create({ dataDir: openDir, loadDataDir, ...embedded })));
+      if (isLeafSymlink) throw { name: 'ErrnoError', errno: 20 }; // Emscripten NODEFS rejects leaf symlinks (ENOTDIR); fail closed before PGlite.create() with no async swap window
+      this._db = this._attachDatabase(await preservingProcessExitCode(() => PGlite.create({ dataDir: canonicalDir, loadDataDir, ...embedded })));
       // Snapshot parity: dumpDataDir bakes the build TimeZone, seeded sources'
       // created_at, and persistence_brain.brain_id into the tar. Re-pin the
       // runtime zone, stamp created_at = now(), and roll a fresh brain_id so

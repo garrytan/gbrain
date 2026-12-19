@@ -14,7 +14,7 @@ import { openedPgliteDatastore, registerPgliteReopen } from '../src/core/pglite-
 import { clearRepairFailedMarker, readRepairFailedMarker, writeRepairFailedMarker } from '../src/core/pglite-repair.ts';
 import { repairFailedRefusal } from '../src/core/pglite-repair-consent.ts';
 import { acquireKernelLockOnly, pgliteLockDirFor, releaseLock } from '../src/core/pglite-lock.ts';
-import { assertLockedLeafSymlinkUnchanged, assertSafePgliteDir, samePgliteDatastorePath } from '../src/core/pglite-path-guard.ts';
+import { assertSafePgliteDir, samePgliteDatastorePath } from '../src/core/pglite-path-guard.ts';
 
 const tmpDirs: string[] = [];
 function mktmp(prefix: string): string {
@@ -389,7 +389,7 @@ describe('PGLiteEngine post-lock TOCTOU directory safety re-check', () => {
     }
   }, 30_000);
 
-  test('samePgliteDatastorePath matches nonexistent datastores across symlinked ancestors and assertLockedLeafSymlinkUnchanged rejects leaf swaps', () => {
+  test('samePgliteDatastorePath matches nonexistent datastores across symlinked ancestors and leaf symlink connect fails closed without opening PGLite', async () => {
     const root = mktmp('gbrain-path-helpers-');
     const realParent = join(root, 'real');
     mkdirSync(realParent);
@@ -403,13 +403,14 @@ describe('PGLiteEngine post-lock TOCTOU directory safety re-check', () => {
     mkdirSync(lockedTarget);
     const leaf = join(root, 'leaf-brain');
     symlinkSync(lockedTarget, leaf);
-    expect(() => assertLockedLeafSymlinkUnchanged(leaf, realpathSync(lockedTarget))).not.toThrow();
 
-    // Swapping leaf symlink to a real directory must fail closed with invalid_path.
-    unlinkSync(leaf);
-    mkdirSync(leaf);
-    let err: { reason?: string } | undefined;
-    try { assertLockedLeafSymlinkUnchanged(leaf, realpathSync(lockedTarget)); } catch (e) { err = e as { reason?: string }; }
-    expect(err?.reason).toBe('invalid_path');
-  });
+    try {
+      await expect(raceEngine.connect({ engine: 'pglite', database_path: leaf })).rejects.toThrow('ErrnoError (errno 20)');
+      expect(existsSync(join(lockedTarget, 'PG_VERSION'))).toBe(false);
+      const reacquired = await acquireKernelLockOnly(lockedTarget, { lockDir: pgliteLockDirFor(lockedTarget), timeoutMs: 500 });
+      await releaseLock(reacquired);
+    } finally {
+      await raceEngine.disconnect().catch(() => {});
+    }
+  }, 30_000);
 });
