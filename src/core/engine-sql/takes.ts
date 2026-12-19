@@ -27,7 +27,8 @@ import { ownerOnlyTakeAllowedSql, privatePagesFilterForCaller } from '../search/
 import { takeEffectiveTimestampSql } from '../search/read-policy-sql.ts';
 import { jsonbParam, type SqlExecutor } from './executor.ts';
 import type { LegacyUnscopedRead } from './brands.ts';
-import { sqlFragment, trustedSql } from './fragment.ts';
+import { joinFragments, sqlFragment, trustedSql } from './fragment.ts';
+import { cjkMatchGroups, escapeLikePattern, hasCJK } from '../cjk.ts';
 import { projectionEligibleSql, rederiveHiddenSql } from '../eligibility/sql.ts';
 import type { ReadEligibility } from '../eligibility/policy.ts';
 
@@ -356,8 +357,20 @@ function takeDateBoundsFilter(opts: Pick<SearchOpts, 'afterDate' | 'afterDateInc
   return sqlFragment`${afterFrag}${beforeFrag}`;
 }
 
+/**
+ * CJK writes no spaces between words, so pg_trgm reads a CJK claim as one long word and `<%` finds a CJK term only at
+ * the start of a claim or right after punctuation. A CJK query also matches a claim that contains every term of one of
+ * its alternatives, the substring rule the page keyword search uses for CJK (cjkMatchGroups); null otherwise.
+ */
+function cjkClaimMatch(query: string) {
+  const groups = hasCJK(query) ? cjkMatchGroups(query) : [];
+  if (!groups.length) return null;
+  return joinFragments(groups.map(terms => sqlFragment`t.claim ILIKE ALL(${terms.map(term => `%${escapeLikePattern(term)}%`)}::text[])`), ' OR ');
+}
+
 export async function searchTakes(exec: LegacyUnscopedRead, query: string, opts: SearchOpts & { takesHoldersAllowList?: string[]; sourceId?: string; sourceIds?: string[]; eligibility?: ReadEligibility } = {}): Promise<TakeHit[]> {
     const limit = clampSearchLimit(opts.limit, 30, 100);
+    const cjk = cjkClaimMatch(query);
     const sourceFilter = opts.sourceIds && opts.sourceIds.length > 0
       ? sqlFragment`AND p.source_id = ANY(${opts.sourceIds}::text[])`
       : opts.sourceId
@@ -371,7 +384,7 @@ export async function searchTakes(exec: LegacyUnscopedRead, query: string, opts:
       FROM takes t
       JOIN pages p ON p.id = t.page_id
       WHERE ${takeActiveFilter(opts)}
-        AND ${query} <% t.claim
+        AND ${cjk ? sqlFragment`(${query} <% t.claim OR ${cjk})` : sqlFragment`${query} <% t.claim`}
         ${opts.excludePrivate ? trustedSql(`AND ${privatePagesFilterForCaller('p')}${ownerOnlyTakeAllowedSql('t')}`) : sqlFragment``}
         AND (
           ${opts.takesHoldersAllowList ?? null}::text[] IS NULL
