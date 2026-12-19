@@ -1,0 +1,4 @@
+**Claude Code sessions from the VS Code panel and Claude Desktop's Code tab are now marked as yours, like terminal sessions.**
+
+### Fixed
+- `gbrain transcripts ingest` and the conversation archive mark a Claude Code session's user turns as the owner's (`speaker_owner`) when a person typed them, and read that from the session's `entrypoint`, accepting only `cli`, the terminal. Claude Code records `claude-vscode` for the VS Code panel and `claude-desktop` for Claude Desktop's Code tab (`claude-desktop-3p` on a third-party deployment), so those sessions stayed speaker-unknown, while a Codex session from the IDE counts as yours. They now count as yours too. Sessions run by `claude -p`, the Agent SDK, a Slack-hosted session or a record with no entrypoint stay speaker-unknown, as does a session that mixes them with a surface you type into. Re-importing a session file stamps its page.
