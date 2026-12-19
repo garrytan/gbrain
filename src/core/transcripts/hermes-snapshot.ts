@@ -48,12 +48,24 @@ export interface HermesMessagesSchema {
   compressedSummaryExpr: string;
 }
 
+export interface HermesSessionSeenSets {
+  uidKeys: Set<string>;
+  exactKeys: Set<string>;
+}
+
+export interface HermesSessionDedupCache {
+  readonly ownBySession: Map<string, HermesSessionSeenSets>;
+  readonly checkpoints: Map<string, HermesSessionSeenSets>;
+  readonly failedSessions: Map<string, string>;
+}
+
 export interface HermesSnapshotHandle {
   readonly db: Database;
   readonly mainSize: number;
   readonly totalBytes: number;
   getSessionsSchema(): HermesSessionsSchema;
   getMessagesSchema(): HermesMessagesSchema;
+  getSessionDedupCache(): HermesSessionDedupCache;
   close(): void;
 }
 
@@ -180,6 +192,7 @@ export function openHermesSnapshot(path: string, opts: OpenHermesSnapshotOpts): 
   let closed = false;
   let sessionsSchemaCache: HermesSessionsSchema | null = null;
   let messagesSchemaCache: HermesMessagesSchema | null = null;
+  let sessionDedupCache: HermesSessionDedupCache | null = null;
   const openDb = db;
   return {
     db: openDb,
@@ -212,9 +225,23 @@ export function openHermesSnapshot(path: string, opts: OpenHermesSnapshotOpts): 
       }
       return messagesSchemaCache;
     },
+    getSessionDedupCache(): HermesSessionDedupCache {
+      if (!sessionDedupCache) {
+        sessionDedupCache = {
+          ownBySession: new Map(),
+          checkpoints: new Map(),
+          failedSessions: new Map(),
+        };
+      }
+      return sessionDedupCache;
+    },
     close(): void {
       if (closed) return;
       closed = true;
+      sessionDedupCache?.ownBySession.clear();
+      sessionDedupCache?.checkpoints.clear();
+      sessionDedupCache?.failedSessions.clear();
+      sessionDedupCache = null;
       try {
         openDb.close();
       } finally {

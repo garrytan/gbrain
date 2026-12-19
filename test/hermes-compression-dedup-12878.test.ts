@@ -13,6 +13,8 @@ import {
 import { archiveMessageId } from '../src/core/transcripts/archive-message-id.ts';
 import { fileReader, loadSession } from '../src/core/transcripts/archive-readers.ts';
 import { hermesAdapter } from '../src/core/transcripts/hermes.ts';
+import { createHermesSnapshotPool } from '../src/core/transcripts/hermes-snapshot.ts';
+import { redactSession } from '../src/core/transcripts/render.ts';
 import type { FileDiagnostics, ParsedSession } from '../src/core/transcripts/types.ts';
 import { resetPgliteState } from './helpers/reset-pglite.ts';
 import { archivedPages, conversation, staticReader, type Turn } from './helpers/transcript-archive.ts';
@@ -140,11 +142,21 @@ describe('Hermes compression deduplication and rotated continuation sessions (#1
     ins.run('s-summary-uid', 'assistant', 'Staging metrics look green for acme-example.', baseTs + 3, 0, 'uid-shared-2');
     ins.run('s-summary-uid', 'assistant', 'Summary of assistant replies so far.', baseTs + 4, 1, 'uid-shared-2');
 
-    // 3. Merged _compressed_summary=1 row carrying a real trailing user turn after the end-of-summary marker (no legacy bracket prefix)
+    // 3. Assistant _compressed_summary=1 quoting the end marker + trailing text must be dropped unconditionally
+    const assistantQuotingEndMarker =
+      'Summary quoting footer:\n\n--- END OF CONTEXT SUMMARY — respond to the message below, not the summary above ---\n\nTrailing summary notes that must not leak.';
+    ins.run('s-summary-uid', 'assistant', assistantQuotingEndMarker, baseTs + 4.5, 1, 'uid-asst-end-quote');
+
+    // 4. Merged _compressed_summary=1 row carrying a real trailing user turn after the end-of-summary marker (no legacy bracket prefix)
     const mergedNewTurn =
       'Compacted context summary without legacy heading.\n\n--- END OF CONTEXT SUMMARY — respond to the message below, not the summary above ---\n\nRun the widget-co release checklist.';
     ins.run('s-summary-uid', 'user', mergedNewTurn, baseTs + 5, 1, 'uid-merged-new');
     ins.run('s-summary-uid', 'assistant', 'Running the widget-co release checklist now.', baseTs + 6, 0, 'uid-a-after-merged');
+
+    // 5. Merged prior-context _compressed_summary=1 row carrying a trailing user turn after delimiter + end marker
+    const mergedPriorContext =
+      '[PRIOR CONTEXT — for reference only; not a new message]\nEarlier ask\n\n[END OF PRIOR CONTEXT — COMPACTION SUMMARY BELOW]\n\nSummary.\n\n--- END OF CONTEXT SUMMARY — respond to the message below, not the summary above ---\n\nConfirm final rollout window.';
+    ins.run('s-summary-uid', 'user', mergedPriorContext, baseTs + 7, 1, 'uid-merged-prior');
     db.close();
 
     const { sessions } = await drainHermes(dbPath);
@@ -155,6 +167,7 @@ describe('Hermes compression deduplication and rotated continuation sessions (#1
       ['assistant', 'Staging metrics look green for acme-example.'],
       ['user', 'Run the widget-co release checklist.'],
       ['assistant', 'Running the widget-co release checklist now.'],
+      ['user', 'Confirm final rollout window.'],
     ]);
 
     const filtered = new Set(session.filteredMessageIds ?? []);
@@ -379,9 +392,13 @@ describe('Hermes compression deduplication and rotated continuation sessions (#1
     insMsg.run('s-self', 'user', 'Self turn.', baseTs + 2101, 0, 'self-1');
     insSess.run('s-cyc-a', 'cli', 'Cycle A', 's-cyc-b', baseTs + 2200);
     insSess.run('s-cyc-b', 'cli', 'Cycle B', 's-cyc-a', baseTs + 2210);
+    insSess.run('s-cyc-tail', 'cli', 'Cycle Tail', 's-cyc-b', baseTs + 2220);
     insMsg.run('s-cyc-a', 'user', 'Cycle A turn.', baseTs + 2201, 0, 'cyc-a-1');
     insMsg.run('s-cyc-b', 'user', 'Cycle A turn.', baseTs + 2211, 0, 'cyc-a-1');
     insMsg.run('s-cyc-b', 'assistant', 'Cycle B unique.', baseTs + 2212, 0, 'cyc-b-1');
+    insMsg.run('s-cyc-tail', 'user', 'Cycle A turn.', baseTs + 2221, 0, 'cyc-a-1');
+    insMsg.run('s-cyc-tail', 'assistant', 'Cycle B unique.', baseTs + 2222, 0, 'cyc-b-1');
+    insMsg.run('s-cyc-tail', 'user', 'Cycle Tail unique.', baseTs + 2223, 0, 'cyc-tail-1');
     db.close();
 
     const { sessions, diag } = await drainHermes(dbPath);
@@ -403,7 +420,7 @@ describe('Hermes compression deduplication and rotated continuation sessions (#1
     expect(new Set(rotAll).size).toBe(24);
 
     // Targeted loadSession (opts.sessionId path used by archive-readers.ts) must match full scan identically!
-    for (const sid of ['s-rot-1', 's-rot-2', 's-rot-3', 's-rot-4', 's-fork-a', 's-fork-b', 's-cyc-a', 's-cyc-b']) {
+    for (const sid of ['s-rot-1', 's-rot-2', 's-rot-3', 's-rot-4', 's-fork-a', 's-fork-b', 's-cyc-a', 's-cyc-b', 's-cyc-tail']) {
       const loaded = await loadSession('hermes', sid, [dbPath]);
       expect(loaded).not.toBeNull();
       expect(loaded!.session.messages).toEqual(byId.get(sid)!.messages);
@@ -419,6 +436,7 @@ describe('Hermes compression deduplication and rotated continuation sessions (#1
     expect(byId.get('s-self')!.messages.map(m => m.text)).toEqual(['Self turn.']);
     expect(byId.get('s-cyc-a')!.messages.map(m => m.text)).toEqual(['Cycle A turn.']);
     expect(byId.get('s-cyc-b')!.messages.map(m => m.text)).toEqual(['Cycle B unique.']);
+    expect(byId.get('s-cyc-tail')!.messages.map(m => m.text)).toEqual(['Cycle Tail unique.']);
   });
 
   test('(d2) legacy rotated chain with parent_session_id but no message_uid deduplicates exact parent clones while keeping distinct-timestamp repeats', async () => {
@@ -676,4 +694,184 @@ describe('Hermes compression deduplication and rotated continuation sessions (#1
     expect(combinedAfter).toContain('Send final memo to alice-example.');
     expect(combinedAfter.split('Draft the fund-a memo.').length - 1).toBe(1);
   }, 60_000);
+
+  test('(f) dropped carried turns and carried clarify rows preserve ScanOnlyTurns secret redaction (bare-echo + dangling-label)', async () => {
+    const dbPath = join(dir, 'rotated-redaction.db');
+    const db = createModernHermesDb(dbPath);
+    const baseTs = Math.floor(Date.parse('2026-12-10T16:00:00.000Z') / 1000);
+
+    db.prepare('INSERT INTO sessions (id, source, parent_session_id, started_at) VALUES (?, ?, ?, ?)').run('s-sec-1', 'cli', null, baseTs);
+    db.prepare('INSERT INTO sessions (id, source, parent_session_id, started_at) VALUES (?, ?, ?, ?)').run('s-sec-2', 'cli', 's-sec-1', baseTs + 60);
+    const ins = db.prepare(
+      'INSERT INTO messages (session_id, role, content, tool_call_id, tool_name, timestamp, _compressed_summary, message_uid) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+    );
+    const secretVal = 'widget-secret-9911-xyz';
+    const clarifySecret = 'clarify-secret-7744-abc';
+    const clarifyPayload = JSON.stringify({
+      outcome: 'submitted',
+      responses: [{ question: 'Deploy token?', status: 'answered', user_response: 'Deploy token: ' + clarifySecret }],
+    });
+
+    // Parent contains labeled secret + clarify secret
+    ins.run('s-sec-1', 'user', 'Staging password: ' + secretVal, null, null, baseTs + 1, 0, 'sec-u1');
+    ins.run('s-sec-1', 'tool', clarifyPayload, 'call-sec-1', 'clarify', baseTs + 2, 0, 'sec-c1');
+    ins.run('s-sec-1', 'assistant', 'Stored staging settings.', null, null, baseTs + 3, 0, 'sec-a1');
+
+    // Rotated child carries both turns, then echoes both secrets bare without labels
+    ins.run('s-sec-2', 'user', 'Staging password: ' + secretVal, null, null, baseTs + 61, 0, 'sec-u1');
+    ins.run('s-sec-2', 'tool', clarifyPayload, 'call-sec-1', 'clarify', baseTs + 62, 0, 'sec-c1');
+    ins.run('s-sec-2', 'assistant', 'Received ' + secretVal + ' and ' + clarifySecret + ' successfully.', null, null, baseTs + 63, 0, 'sec-a2');
+    db.close();
+
+    const loaded = await loadSession('hermes', 's-sec-2', [dbPath]);
+    expect(loaded).not.toBeNull();
+    expect(loaded!.session.messages).toHaveLength(1);
+    const redacted = redactSession(loaded!.session);
+    expect(redacted.session.messages[0]!.text).not.toContain(secretVal);
+    expect(redacted.session.messages[0]!.text).not.toContain(clarifySecret);
+    expect(redacted.session.messages[0]!.text).toContain('<REDACTED:');
+  });
+
+  test('(g) legacy rotated clarify clone without message_uid and carry-only child expectedEmpty work cleanly', async () => {
+    const dbPath = join(dir, 'legacy-clarify-and-carry-only.db');
+    const db = new Database(dbPath);
+    const baseTs = Math.floor(Date.parse('2026-12-10T17:00:00.000Z') / 1000);
+    db.exec(`
+      CREATE TABLE sessions (
+        id TEXT PRIMARY KEY, source TEXT NOT NULL, display_name TEXT, model TEXT,
+        parent_session_id TEXT, started_at REAL NOT NULL, ended_at REAL, cwd TEXT, title TEXT
+      );
+      CREATE TABLE messages (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL,
+        role TEXT NOT NULL, content TEXT, tool_call_id TEXT, tool_name TEXT, timestamp REAL NOT NULL
+      );
+    `);
+    db.prepare('INSERT INTO sessions (id, source, parent_session_id, started_at) VALUES (?, ?, ?, ?)').run('lc-p', 'cli', null, baseTs);
+    db.prepare('INSERT INTO sessions (id, source, parent_session_id, started_at) VALUES (?, ?, ?, ?)').run('lc-c', 'cli', 'lc-p', baseTs + 60);
+    const ins = db.prepare('INSERT INTO messages (session_id, role, content, tool_call_id, tool_name, timestamp) VALUES (?, ?, ?, ?, ?, ?)');
+    const clarifyJson = JSON.stringify({
+      outcome: 'submitted',
+      responses: [{ question: 'Region?', status: 'answered', user_response: 'east' }],
+    });
+    ins.run('lc-p', 'tool', clarifyJson, 'call-lc-1', 'clarify', baseTs + 5);
+    // Exact cloned clarify row in child with NO message_uid column and NO new unique turns
+    ins.run('lc-c', 'tool', clarifyJson, 'call-lc-1', 'clarify', baseTs + 5);
+    db.close();
+
+    const childOnly = await drainHermes(dbPath, 'lc-c');
+    expect(childOnly.sessions).toHaveLength(0);
+    expect(childOnly.diag.expectedEmpty).toBe(true);
+  });
+
+  test('(h) pooled snapshot reuses cached ancestor seen-sets across deep rotated chain (>32 stride) without re-querying ancestors', async () => {
+    const dbPath = join(dir, 'deep-pooled-chain.db');
+    const db = createModernHermesDb(dbPath);
+    const baseTs = Math.floor(Date.parse('2026-12-10T18:00:00.000Z') / 1000);
+    const depth = 40;
+    const insSess = db.prepare('INSERT INTO sessions (id, source, parent_session_id, started_at) VALUES (?, ?, ?, ?)');
+    const insMsg = db.prepare(
+      'INSERT INTO messages (session_id, role, content, timestamp, _compressed_summary, message_uid) VALUES (?, ?, ?, ?, ?, ?)',
+    );
+    for (let d = 0; d < depth; d++) {
+      const sid = 'chain-' + d;
+      const pid = d === 0 ? null : 'chain-' + (d - 1);
+      insSess.run(sid, 'cli', pid, baseTs + d * 100);
+      // Carry previous 3 messages from ancestors plus 1 unique message
+      for (let carry = Math.max(0, d - 3); carry < d; carry++) {
+        insMsg.run(sid, 'user', 'Unique turn ' + carry, baseTs + d * 100 + carry, 0, 'chain-uid-' + carry);
+      }
+      insMsg.run(sid, 'user', 'Unique turn ' + d, baseTs + d * 100 + 50, 0, 'chain-uid-' + d);
+    }
+    db.close();
+
+    const pool = createHermesSnapshotPool();
+    try {
+      const { handle } = pool.acquire(dbPath, { cap: 64 * 1024 * 1024 });
+      const origQuery = handle.db.query.bind(handle.db);
+      const wrappedStmts = new WeakSet<object>();
+      const queriedMessageSessions: string[] = [];
+      (handle.db as unknown as { query: typeof origQuery }).query = ((sql: string) => {
+        const stmt = origQuery(sql);
+        if (sql.includes('FROM messages WHERE session_id = ?') && !wrappedStmts.has(stmt)) {
+          wrappedStmts.add(stmt);
+          const origAll = stmt.all.bind(stmt);
+          stmt.all = ((...args: unknown[]) => {
+            queriedMessageSessions.push(String(args[0]));
+            return origAll(...(args as []));
+          }) as typeof stmt.all;
+        }
+        return stmt;
+      }) as typeof origQuery;
+
+      // Load every session via loadSession on the shared pool (including past stride-32 checkpoint)
+      const collected: string[] = [];
+      for (let d = 0; d < depth; d++) {
+        const loaded = await loadSession('hermes', 'chain-' + d, [dbPath], { snapshotPool: pool });
+        expect(loaded).not.toBeNull();
+        expect(loaded!.session.messages.map(m => m.text)).toEqual(['Unique turn ' + d]);
+        collected.push(loaded!.session.messages[0]!.text);
+      }
+      expect(collected).toHaveLength(depth);
+      // Each session's messages query executed AT MOST ONCE across all 40 targeted loads (40, not 820!)
+      expect(queriedMessageSessions).toHaveLength(depth);
+      expect(handle.getSessionDedupCache().checkpoints.has('chain-32')).toBe(true);
+    } finally {
+      pool.close();
+    }
+  });
+
+  test('(i) ancestor SQLITE_CORRUPT read failure surfaces partialError on targeted load and suppresses un-deduped child emission', async () => {
+    const dbPath = join(dir, 'corrupt-ancestor.db');
+    const db = createModernHermesDb(dbPath);
+    const baseTs = Math.floor(Date.parse('2026-12-10T19:00:00.000Z') / 1000);
+    db.prepare('INSERT INTO sessions (id, source, parent_session_id, started_at) VALUES (?, ?, ?, ?)').run('corrupt-p', 'cli', null, baseTs);
+    db.prepare('INSERT INTO sessions (id, source, parent_session_id, started_at) VALUES (?, ?, ?, ?)').run('corrupt-c', 'cli', 'corrupt-p', baseTs + 60);
+    const ins = db.prepare('INSERT INTO messages (session_id, role, content, timestamp, _compressed_summary, message_uid) VALUES (?, ?, ?, ?, ?, ?)');
+    ins.run('corrupt-p', 'user', 'Original parent turn.', baseTs + 1, 0, 'corrupt-u1');
+    ins.run('corrupt-c', 'user', 'Original parent turn.', baseTs + 61, 0, 'corrupt-u1');
+    ins.run('corrupt-c', 'assistant', 'Child unique turn.', baseTs + 62, 0, 'corrupt-a1');
+    db.close();
+
+    const runWithCorruptParent = async (sessionId?: string) => {
+      const pool = createHermesSnapshotPool();
+      try {
+        const { handle } = pool.acquire(dbPath, { cap: 64 * 1024 * 1024 });
+        const origQuery = handle.db.query.bind(handle.db);
+        (handle.db as unknown as { query: typeof origQuery }).query = ((sql: string) => {
+          const stmt = origQuery(sql);
+          if (sql.includes('FROM messages WHERE session_id = ?')) {
+            const origAll = stmt.all.bind(stmt);
+            stmt.all = ((...args: unknown[]) => {
+              if (args[0] === 'corrupt-p') {
+                const err = Object.assign(new Error('database disk image is malformed'), { code: 'SQLITE_CORRUPT' });
+                throw err;
+              }
+              return origAll(...(args as []));
+            }) as typeof stmt.all;
+          }
+          return stmt;
+        }) as typeof origQuery;
+
+        const gen = hermesAdapter.parse(dbPath, { snapshotPool: pool, ...(sessionId ? { sessionId } : {}) });
+        const sessions: ParsedSession[] = [];
+        for (;;) {
+          const step = await gen.next();
+          if (step.done) return { sessions, diag: step.value };
+          sessions.push(step.value);
+        }
+      } finally {
+        pool.close();
+      }
+    };
+
+    const fullScan = await runWithCorruptParent();
+    expect(fullScan.sessions).toHaveLength(0);
+    expect(fullScan.diag.partialError).toContain('corrupt-p');
+    expect(fullScan.diag.skippedLines).toBeGreaterThanOrEqual(1);
+
+    const targeted = await runWithCorruptParent('corrupt-c');
+    expect(targeted.sessions).toHaveLength(0);
+    expect(targeted.diag.partialError).toContain('corrupt-p');
+    expect(targeted.diag.skippedLines).toBeGreaterThanOrEqual(1);
+  });
 });
