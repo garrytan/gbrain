@@ -21,6 +21,7 @@ import { agentFix, doctorVerify } from '../check-fix.ts';
 import {
   MACOS_REMOVABLE_VOLUME_TROUBLESHOOT_DOCS,
   MACOS_REMOVABLE_VOLUME_UPGRADE_DOCS,
+  removableVolumeTccAction,
   type ConfiguredLocalPath,
   type MacOsVolumeProbeOpts,
 } from '../../../core/macos-removable-volume.ts';
@@ -92,7 +93,7 @@ function heldAutoUpgrade(recent: SelfUpgradeAuditEvent[], runningVersion: string
  */
 export function checkSelfUpgradeHealth(
   restart?: RestartPlan | null,
-  opts?: { sourcePaths?: ReadonlyArray<ConfiguredLocalPath>; macOsVolumeProbe?: MacOsVolumeProbeOpts },
+  opts?: { sourcePaths?: ReadonlyArray<ConfiguredLocalPath>; macOsVolumeProbe?: MacOsVolumeProbeOpts; remote?: boolean },
 ): Check {
   try {
     const { loadConfig } = require('../../../core/config.ts');
@@ -213,41 +214,38 @@ export function checkSelfUpgradeHealth(
           : agentFix(['gbrain', 'upgrade', '--restart-only', '--dry-run', '--json'], 'Read-only: lists every gbrain process on this host with the restart each one needs and the steps the upgrade cannot take.', 'self_upgrade_health', { docs: 'docs/guides/upgrades-auto-update.md#restart' }),
       };
     }
-    const cfgPaths: ConfiguredLocalPath[] = [...(opts?.sourcePaths ?? [])];
-    const cfgRecord = cfg as Record<string, unknown> | null;
-    const syncRepoPath = (cfgRecord?.sync as { repo_path?: unknown } | undefined)?.repo_path;
-    if (typeof syncRepoPath === 'string' && !cfgPaths.some((p) => p.path === syncRepoPath)) cfgPaths.push({ path: syncRepoPath });
-    if (typeof cfgRecord?.pglite_data_dir === 'string' && !cfgPaths.some((p) => p.path === cfgRecord.pglite_data_dir)) {
-      cfgPaths.push({ path: cfgRecord.pglite_data_dir });
-    }
-    const volumeRisk = assessHostMacOsLaunchAgentUpgradeRisk({ sourcePaths: cfgPaths, probe: opts?.macOsVolumeProbe });
-    if (volumeRisk) {
-      return {
-        name: 'self_upgrade_health',
-        status: volumeRisk.kind === 'blocked' ? 'fail' : 'warn',
-        message: `${volumeRisk.message} (${parts.join('; ')})`,
-        details: {
-          macos_removable_volume: {
-            kind: volumeRisk.kind,
-            install_method: volumeRisk.installMethod,
-            launch_agent_mode: volumeRisk.launchAgentMode,
-            paths: volumeRisk.removablePaths,
+    if (!opts?.remote) {
+      const cfgPaths: ConfiguredLocalPath[] = [...(opts?.sourcePaths ?? [])];
+      const cfgRecord = cfg as Record<string, unknown> | null;
+      const syncRepoPath = (cfgRecord?.sync as { repo_path?: unknown } | undefined)?.repo_path;
+      if (typeof syncRepoPath === 'string' && !cfgPaths.some((p) => p.path === syncRepoPath)) cfgPaths.push({ path: syncRepoPath });
+      if (typeof cfgRecord?.pglite_data_dir === 'string' && !cfgPaths.some((p) => p.path === cfgRecord.pglite_data_dir)) {
+        cfgPaths.push({ path: cfgRecord.pglite_data_dir });
+      }
+      const volumeRisk = assessHostMacOsLaunchAgentUpgradeRisk({ sourcePaths: cfgPaths, probe: opts?.macOsVolumeProbe });
+      if (volumeRisk) {
+        return {
+          name: 'self_upgrade_health',
+          status: volumeRisk.kind === 'blocked' ? 'fail' : 'warn',
+          message: `${volumeRisk.message} (${parts.join('; ')})`,
+          details: {
+            macos_removable_volume: {
+              kind: volumeRisk.kind,
+              install_method: volumeRisk.installMethod,
+              launch_agent_mode: volumeRisk.launchAgentMode,
+              paths: volumeRisk.removablePaths,
+            },
           },
-        },
-        fix: volumeRisk.kind === 'blocked'
-          ? agentFix(
-            ['gbrain', 'doctor', '--only', 'default_source_local_path', '--json'],
-            'Read-only: verifies whether macOS Removable Volumes TCC still blocks the listed source path(s).',
-            'default_source_local_path',
-            { docs: MACOS_REMOVABLE_VOLUME_TROUBLESHOOT_DOCS },
-          )
-          : agentFix(
-            ['gbrain', 'upgrade', '--restart-only', '--dry-run', '--json'],
-            'Read-only: previews the host restart plan and macOS removable-volume notes before upgrading.',
-            'self_upgrade_health',
-            { docs: MACOS_REMOVABLE_VOLUME_UPGRADE_DOCS },
-          ),
-      };
+          fix: volumeRisk.kind === 'blocked'
+            ? removableVolumeTccAction({ docs: MACOS_REMOVABLE_VOLUME_TROUBLESHOOT_DOCS, verifyCheck: 'default_source_local_path' })
+            : agentFix(
+              ['gbrain', 'upgrade', '--restart-only', '--dry-run', '--json'],
+              'Read-only: previews the host restart plan and macOS removable-volume notes before upgrading.',
+              'self_upgrade_health',
+              { docs: MACOS_REMOVABLE_VOLUME_UPGRADE_DOCS },
+            ),
+        };
+      }
     }
     return { name: 'self_upgrade_health', status: 'ok', message: parts.join('; ') };
   } catch (e) {

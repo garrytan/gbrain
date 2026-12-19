@@ -29,6 +29,7 @@ import { otherSourceOwning } from '../../../core/write-through.ts';
 import {
   formatRemovableVolumeTccMessage,
   MACOS_REMOVABLE_VOLUME_TROUBLESHOOT_DOCS,
+  removableVolumeTccAction,
   type MacOsVolumeProbeOpts,
 } from '../../../core/macos-removable-volume.ts';
 import { collectConfiguredLocalPaths, findHostRemovableVolumeTccFailures } from '../../macos-removable-volume-host.ts';
@@ -83,12 +84,7 @@ export async function defaultSourceLocalPathCheck(
           subreason: failure.subreason,
         })),
       },
-      fix: agentFix(
-        ['gbrain', 'doctor', '--only', 'default_source_local_path', '--json'],
-        'Read-only: checks whether macOS Removable Volumes TCC still blocks the listed source path(s) after re-authorizing the executable.',
-        'default_source_local_path',
-        { docs: MACOS_REMOVABLE_VOLUME_TROUBLESHOOT_DOCS },
-      ),
+      fix: removableVolumeTccAction({ docs: MACOS_REMOVABLE_VOLUME_TROUBLESHOOT_DOCS, verifyCheck: 'default_source_local_path' }),
     };
   }
   const [defaultSource] = await engine.executeRaw<{ local_path: string | null }>(

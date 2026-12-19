@@ -13,7 +13,8 @@
  * reads): every host probe is passed in by callers or supplied by
  * `src/commands/macos-removable-volume-host.ts`.
  */
-import { resolve } from 'node:path';
+import { posix, resolve } from 'node:path';
+import type { Action } from './agent-output.ts';
 import { INSTALL_PIN } from './install-ref.ts';
 import { opError, type OperationError } from './ops/contract.ts';
 
@@ -108,8 +109,10 @@ export function resolveMacOsVolumeProbe(opts?: MacOsVolumeProbeOpts): MacOsVolum
 
 /** Extract `<name>` from `/Volumes/<name>` or `/Volumes/<name>/...`, or null otherwise. */
 export function extractMacOsVolumeName(targetPath: string): string | null {
-  if (!targetPath || !targetPath.startsWith('/Volumes/')) return null;
-  const rest = targetPath.slice('/Volumes/'.length);
+  if (!targetPath) return null;
+  const normalized = posix.normalize(targetPath);
+  if (!normalized.startsWith('/Volumes/')) return null;
+  const rest = normalized.slice('/Volumes/'.length);
   if (!rest) return null;
   const slash = rest.indexOf('/');
   const name = slash === -1 ? rest : rest.slice(0, slash);
@@ -262,6 +265,35 @@ export function formatRemovableVolumeTccMessage(
   );
 }
 
+/**
+ * Build an AGENT_OPERATOR v1 Action for a macOS removable-volume TCC block.
+ * Omits `argv` so agents render `next: "report"` with `user_message` instead of
+ * self-referentially re-running `gbrain doctor`, while keeping the read-only
+ * doctor check in `verify`.
+ */
+export function removableVolumeTccAction(opts: {
+  docs?: string;
+  verifyCheck?: string;
+  why?: string;
+  userMessage?: string;
+} = {}): Action {
+  const verifyCheck = opts.verifyCheck ?? 'default_source_local_path';
+  return {
+    consent: [],
+    actor: 'user',
+    requires_exclusive: false,
+    docs: opts.docs ?? MACOS_REMOVABLE_VOLUME_TROUBLESHOOT_DOCS,
+    why: opts.why ?? 'macOS binds Removable Volumes TCC grants for ad-hoc-signed binaries to their cdhash; re-authorizing Removable Volumes in System Settings (or switching to a Bun install or external launcher) requires the host user.',
+    user_message: opts.userMessage ?? (
+      'Re-authorize the upgraded gbrain executable for Removable Volumes in macOS System Settings -> Privacy & Security -> Files & Folders ' +
+      '(scoped to Removable Volumes; do not grant broad Full Disk Access when scoped access suffices), ' +
+      'or switch to a Bun package install (`bun install -g ' + INSTALL_PIN + '`) or a declared external launcher (`gbrain config set self_upgrade.serve_launcher external`), ' +
+      'then verify with `gbrain doctor --only ' + verifyCheck + ' --json`.'
+    ),
+    verify: { argv: ['gbrain', 'doctor', '--only', verifyCheck, '--json'] },
+  };
+}
+
 /** Build a contract-compliant AGENT_OPERATOR v1 OperationError for a removable-volume TCC failure. */
 export function removableVolumeTccOpError(
   failure: RemovableVolumeTccFailure,
@@ -278,15 +310,7 @@ export function removableVolumeTccOpError(
     docs: MACOS_REMOVABLE_VOLUME_TROUBLESHOOT_DOCS,
     retryable: false,
     why: 'macOS binds Removable Volumes TCC grants for ad-hoc-signed binaries to their cdhash, so replacing a standalone binary under a LaunchAgent revokes volume access until re-authorized.',
-    fix: {
-      argv: ['gbrain', 'doctor', '--only', 'default_source_local_path', '--json'],
-      consent: [],
-      actor: 'user',
-      requires_exclusive: false,
-      docs: MACOS_REMOVABLE_VOLUME_UPGRADE_DOCS,
-      why: 'Verifies source path readability on this host and confirms whether macOS Removable Volumes TCC is still blocking access; read-only.',
-      verify: { argv: ['gbrain', 'doctor', '--only', 'default_source_local_path', '--json'] },
-    },
+    fix: removableVolumeTccAction({ docs: MACOS_REMOVABLE_VOLUME_UPGRADE_DOCS }),
   });
 }
 

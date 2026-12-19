@@ -33,7 +33,7 @@
  */
 import { randomUUID } from 'node:crypto';
 import type { DetectionMode, MarkerIntent, NotifierSourceRow, NotifierState, StatePatch, WantedMarker } from './notifier/store.ts';
-import { classifyRemovableVolumeTccFailure, formatRemovableVolumeTccMessage, type RemovableVolumeTccFailure } from './macos-removable-volume.ts';
+import { classifyRemovableVolumeTccFailure, formatRemovableVolumeTccMessage, type MacOsVolumeProbeOpts, type RemovableVolumeTccFailure } from './macos-removable-volume.ts';
 
 export type ResidentKind = 'serve' | 'serve-http' | 'jobs-worker' | 'autopilot';
 
@@ -120,6 +120,7 @@ export interface CommitNotifierOptions {
   jobStatus: (jobId: string) => JobStatus | null;
   watch?: (source: NotifierSource, onChange: () => void) => (() => void) | null;
   trace?: (sourceId: string, event: Record<string, unknown>) => string | null;
+  volumeProbe?: MacOsVolumeProbeOpts;
 }
 
 export interface NotifierSourceSnapshot {
@@ -157,6 +158,7 @@ interface Rt extends NotifierSource {
   attempts: number;
   nextRetryAt: number;
   blockedKey: string | null;
+  blockedReason: string | null;
   markers: WantedMarker[];
   started: boolean;
 }
@@ -199,11 +201,12 @@ async function probeHeadWithTcc(
   root: string,
   revParse: (root: string) => Promise<string>,
   logOnce: (key: string, line: string) => void,
+  volumeProbe?: MacOsVolumeProbeOpts,
 ): Promise<ObservedHead> {
   try {
     return { head: await revParse(root), tcc: null };
   } catch (error) {
-    const tcc = classifyRemovableVolumeTccFailure(root, error);
+    const tcc = classifyRemovableVolumeTccFailure(root, error, volumeProbe);
     if (!tcc) {
       const message = error instanceof Error ? error.message : String(error);
       logOnce(`reading HEAD in ${root}\u0000${message}`, `reading HEAD in ${root} failed: ${message} (logged once; the notifier keeps polling)`);
@@ -216,18 +219,30 @@ async function reportSkippedSources(
   skipped: ReadonlyArray<SkippedSource>,
   owner: boolean,
   store: NotifierStore,
+  skippedBlockedKeys: Map<string, string>,
+  coverage: { hostId: string; resident: ResidentKind; pid: number },
   logOnce: (key: string, line: string) => void,
   guard: <T>(what: string, fn: () => Promise<T>, fallback: T) => Promise<T>,
 ): Promise<void> {
+  const activeBlocked = new Set<string>();
   for (const s of skipped) {
     logOnce(`skip\u0000${s.sourceId}\u0000${s.reason}`, s.blocked ? `${s.sourceId}: ${s.blocked.code}: ${s.blocked.message}` : `${s.sourceId}: not watched here: ${s.reason}`);
     if (owner && s.blocked) {
-      await guard(`recording blocked notifier state of ${s.sourceId}`, () => store.writeState(s.sourceId, {
-        state: 'operator_blocked', reason: s.blocked!.reason, firstDue: 'keep',
-        error: { code: s.blocked!.code, message: s.blocked!.message, tracePath: null },
-      }), undefined);
+      activeBlocked.add(s.sourceId);
+      const key = `${s.blocked.code}\u0000${s.blocked.reason}\u0000${s.blocked.message}`;
+      if (skippedBlockedKeys.get(s.sourceId) !== key) {
+        skippedBlockedKeys.set(s.sourceId, key);
+        await guard(`recording blocked notifier state of ${s.sourceId}`, () => store.writeState(s.sourceId, {
+          state: 'operator_blocked', reason: s.blocked!.reason, firstDue: 'keep',
+          error: { code: s.blocked!.code, message: s.blocked!.message, tracePath: null },
+        }), undefined);
+        await guard(`recording blocked notifier coverage of ${s.sourceId}`, () => store.writeCoverage(s.sourceId, {
+          head: null, mode: 'poll', ownerHostId: coverage.hostId, ownerKind: coverage.resident, ownerPid: coverage.pid,
+        }), undefined);
+      }
     }
   }
+  for (const id of [...skippedBlockedKeys.keys()]) if (!activeBlocked.has(id)) skippedBlockedKeys.delete(id);
 }
 
 async function recordObservedTccBlock(
@@ -241,11 +256,46 @@ async function recordObservedTccBlock(
 ): Promise<void> {
   const msg = formatRemovableVolumeTccMessage(tcc, { sourceId: rt.sourceId, operation: 'background watch' });
   logOnce(`tcc\u0000${rt.sourceId}\u0000${tcc.errno}`, msg);
-  if (owner && rt.state !== 'operator_blocked') {
+  rt.blockedKey = markerKey(rt);
+  if (owner && (rt.state !== 'operator_blocked' || rt.blockedReason !== tcc.subreason)) {
     await transition(rt, { state: 'operator_blocked', reason: tcc.subreason, firstDue: 'keep',
       error: { code: tcc.code, message: msg, tracePath: trace(rt, { event: 'tcc_blocked', code: tcc.code, errno: tcc.errno, path: tcc.path }) } });
     decide(rt.sourceId, 'operator_blocked', { detail: tcc.subreason });
   }
+}
+
+async function ensureWatches(
+  sources: Map<string, Rt>,
+  isStopped: () => boolean,
+  forcePoll: boolean,
+  watch: CommitNotifierOptions['watch'],
+  nudge: () => void,
+  guard: <T>(what: string, fn: () => Promise<T>, fallback: T) => Promise<T>,
+): Promise<void> {
+  for (const rt of sources.values()) {
+    if (isStopped()) return;
+    if (!rt.watched || forcePoll || !watch) { if (!rt.watched) closeWatch(rt); continue; }
+    if (rt.watchClose) continue;
+    const close = await guard(`watching ${rt.root}`, async () => watch(rt, nudge), null);
+    if (close && isStopped()) { try { close(); } catch { /* best effort */ } return; }
+    rt.watchClose = close;
+  }
+}
+
+async function clearRecoveredTccBlock(
+  rt: Rt,
+  owner: boolean,
+  transition: (rt: Rt, patch: StatePatch) => Promise<void>,
+  decide: (source: string, decision: string, extra?: { waitMs?: number; detail?: string }) => void,
+): Promise<void> {
+  if (!owner || rt.state !== 'operator_blocked' || rt.blockedReason !== 'macos_removable_volume_tcc') return;
+  rt.blockedKey = null;
+  if (due(rt)) {
+    await transition(rt, { state: 'due', reason: null, firstDue: 'keep', attempts: 0, error: null });
+  } else {
+    await transition(rt, { state: 'idle', reason: null, firstDue: 'clear', attempts: 0, error: null });
+  }
+  decide(rt.sourceId, 'tcc_recovered');
 }
 
 /** The notifier's settings and its logging and decision helpers, resolved once from its options. */
@@ -304,7 +354,7 @@ function mergeListed(sources: Map<string, Rt>, rows: NotifierSource[]): Rt[] {
     if (prior && prior.root === s.root) { prior.gitDir = s.gitDir; prior.commonDir = s.commonDir ?? null; prior.lastCommit = s.lastCommit; prior.kind = s.kind; prior.syncDisabled = s.syncDisabled; continue; }
     if (prior) closeWatch(prior);
     const rt: Rt = { ...s, head: null, watched: false, watchClose: null, coverageKey: null, lastStartAt: -Infinity, forwarded: null,
-      state: 'idle', attempts: 0, nextRetryAt: 0, blockedKey: null, markers: [], started: false };
+      state: 'idle', attempts: 0, nextRetryAt: 0, blockedKey: null, blockedReason: null, markers: [], started: false };
     sources.set(s.sourceId, rt);
     fresh.push(rt);
   }
@@ -327,6 +377,7 @@ function restoreStates(sources: Map<string, Rt>, states: NotifierSourceRow[], no
     const rt = sources.get(row.source_id);
     if (!rt) continue;
     rt.state = row.state === 'running' ? 'due' : row.state;
+    rt.blockedReason = row.state === 'operator_blocked' ? (row.reason ?? null) : null;
     rt.attempts = row.attempts;
     rt.nextRetryAt = row.next_retry_at ? Date.parse(row.next_retry_at) - Date.now() + nowMs : 0;
   }
@@ -378,6 +429,7 @@ export function startCommitNotifier(opts: CommitNotifierOptions): CommitNotifier
   let nudged = false;
   let firstPass = true;
   const sources = new Map<string, Rt>();
+  const skippedBlockedKeys = new Map<string, string>();
   let skipped: SkippedSource[] = [];
   const running = new Map<string, RunningJob>();
   let fireTimer: unknown = null;
@@ -404,6 +456,7 @@ export function startCommitNotifier(opts: CommitNotifierOptions): CommitNotifier
 
   const transition = async (rt: Rt, patch: StatePatch) => {
     rt.state = patch.state;
+    rt.blockedReason = patch.state === 'operator_blocked' ? (patch.reason ?? null) : null;
     if (patch.attempts !== undefined) rt.attempts = patch.attempts;
     rt.nextRetryAt = patch.nextRetryInMs ? now() + patch.nextRetryInMs : 0;
     await guard(`recording the notifier state of ${rt.sourceId}`, () => opts.store.writeState(rt.sourceId, patch), undefined);
@@ -418,22 +471,14 @@ export function startCommitNotifier(opts: CommitNotifierOptions): CommitNotifier
     if (!listed || stopped) return;
     const rows = Array.isArray(listed) ? listed : listed.sources;
     skipped = Array.isArray(listed) ? [] : listed.skipped;
-    await reportSkippedSources(skipped, owner, opts.store, logOnce, guard);
+    await reportSkippedSources(skipped, owner, opts.store, skippedBlockedKeys, { hostId: opts.hostId, resident: opts.resident, pid }, logOnce, guard);
     const fresh = mergeListed(sources, rows);
     if (fresh.length) {
-      // Restart: the durable state (attempts, next retry, a blocked run) survives the resident.
       const states = await guard('reading the notifier states', () => opts.store.readStates(fresh.map(r => r.sourceId)), [] as NotifierSourceRow[]);
       restoreStates(sources, states, now());
+      for (const rt of fresh) { rt.watched = enabled && !excluded.has(rt.sourceId) && !rt.syncDisabled; await clearRecoveredTccBlock(rt, owner, transition, decide); }
     }
-    for (const rt of fresh) rt.watched = enabled && !excluded.has(rt.sourceId) && !rt.syncDisabled;
-    for (const rt of sources.values()) {
-      if (stopped) return;
-      if (!rt.watched || forcePoll || !opts.watch) { if (!rt.watched) closeWatch(rt); continue; }
-      if (rt.watchClose) continue;
-      const close = await guard(`watching ${rt.root}`, async () => opts.watch!(rt, nudge), null);
-      if (close && stopped) { try { close(); } catch { /* best effort */ } return; }
-      rt.watchClose = close;
-    }
+    await ensureWatches(sources, () => stopped, forcePoll, opts.watch, nudge, guard);
   };
 
   const ownership = async () => {
@@ -452,9 +497,10 @@ export function startCommitNotifier(opts: CommitNotifierOptions): CommitNotifier
   };
 
   const observe = async (rt: Rt, heads: Map<string, ObservedHead>) => {
-    const { head, tcc } = heads.get(rt.root) ?? (heads.set(rt.root, await probeHeadWithTcc(rt.root, opts.revParse, logOnce)).get(rt.root)!);
+    const { head, tcc } = heads.get(rt.root) ?? (heads.set(rt.root, await probeHeadWithTcc(rt.root, opts.revParse, logOnce, opts.volumeProbe)).get(rt.root)!);
     if (tcc) await recordObservedTccBlock(rt, tcc, owner, logOnce, transition, trace, decide);
     if (head && head !== rt.head) { rt.head = head; decide(rt.sourceId, 'head_moved', { detail: short(head) }); }
+    if (!tcc && head !== null) await clearRecoveredTccBlock(rt, owner, transition, decide);
     if (!owner) return;
     const key = `${rt.head}|${mode(rt)}|${opts.hostId}|${opts.resident}|${pid}`;
     if (key !== rt.coverageKey) {
@@ -525,7 +571,7 @@ export function startCommitNotifier(opts: CommitNotifierOptions): CommitNotifier
       if (stopped || !owner) return;
       if (rt.state === 'idle') await transition(rt, { state: 'due', firstDue: 'keep' });
       if (rt.state === 'operator_blocked') {
-        if (rt.blockedKey === markerKey(rt)) continue;
+        if (rt.blockedKey === markerKey(rt) || rt.blockedReason === 'macos_removable_volume_tcc') continue;
         rt.blockedKey = null;
         await transition(rt, { state: 'due', firstDue: 'keep', attempts: 0 });
       }

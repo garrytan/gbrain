@@ -11,6 +11,7 @@ import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { relativeEscapesRoot } from '../../core/path-confine.ts';
 import { isPathPruned, sanitizePathForDisplay, type SyncManifest } from '../../core/sync.ts';
 import { removableVolumeUncheckableHint } from '../../core/macos-removable-volume.ts';
+import { hostMacOsVolumeProbe } from '../macos-removable-volume-host.ts';
 
 export interface UncheckablePath {
   /** Path relative to the caller's root (forward-slash normalized). */
@@ -285,7 +286,7 @@ export function formatUncheckableWarning(
     .map(u => `${u.code}: ${sanitizePathForDisplay(u.path)}`)
     .join(', ');
   const more = uncheckable.length > 20 ? `, ... (+${uncheckable.length - 20} more)` : '';
-  const macHint = removableVolumeUncheckableHint(rootPath, uncheckable);
+  const macHint = removableVolumeUncheckableHint(rootPath, uncheckable, hostMacOsVolumeProbe());
   return (
     `\n  WARNING: kept ${uncheckable.length} live page(s) during ${mode} because their files could not be checked on disk (${sample}${more}). ` +
     `Only ENOENT/ENOTDIR proves a file was removed. No pages were deleted for them; restore directory/file permissions or disk access and sync again.${macHint}`

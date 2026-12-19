@@ -333,7 +333,7 @@ export async function resolveManagedSyncContext(engine: BrainEngine, opts: SyncO
   try {
     root = realpathSync(registeredRoot);
   } catch (err) {
-    const tcc = classifyRemovableVolumeTccFailure(registeredRoot, err);
+    const tcc = classifyRemovableVolumeTccFailure(registeredRoot, err, { lstatSync, readlinkSync });
     if (tcc) throw removableVolumeTccOpError(tcc, { sourceId, operation: 'managed sync' });
     throw err;
   }

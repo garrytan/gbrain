@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, writeFileSync, renameSync, unlinkSync, realpathSync } from 'fs';
+import { existsSync, lstatSync, readFileSync, readlinkSync, writeFileSync, renameSync, unlinkSync, realpathSync } from 'fs';
 import { relative, isAbsolute, resolve } from 'path';
 import { classifyRemovableVolumeTccFailure, removableVolumeTccOpError } from './macos-removable-volume.ts';
 
@@ -65,7 +65,7 @@ export function resolveImportTargetDir(dir: string): string {
   try {
     return realpathSync(abs);
   } catch (err) {
-    const tcc = classifyRemovableVolumeTccFailure(abs, err);
+    const tcc = classifyRemovableVolumeTccFailure(abs, err, { lstatSync, readlinkSync });
     if (tcc) throw removableVolumeTccOpError(tcc, { operation: 'import' });
     throw err;
   }

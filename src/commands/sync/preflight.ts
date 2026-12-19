@@ -24,6 +24,7 @@ import type { SlugRootMode } from '../../core/sync-anchor.ts';
 import { buildLosslessWorkingTreeManifest, computeLosslessSyncDelta, mergeSyncManifests, type LosslessDelta } from '../../core/sync-delta.ts';
 import { formatUncheckableWarning, isPrunedUnreadableDir, isSubtreeExcludedDir, type UncheckablePath } from './uncheckable.ts';
 import { classifyRemovableVolumeTccFailure, removableVolumeTccOpError } from '../../core/macos-removable-volume.ts';
+import { hostMacOsVolumeProbe } from '../macos-removable-volume-host.ts';
 import { assertHostRemovableVolumeReadable } from '../macos-removable-volume-host.ts';
 import { confirmRenameIdentities, redecideHeldRename, type ConfirmedManifest } from '../../core/sync-rename-identity.ts';
 import {
@@ -532,7 +533,7 @@ async function discoverSyncGitRoot(
   try {
     gitContextRoot = realpathSync(await discoverGitRootAsync(repoPath));
   } catch (err) {
-    const tcc = classifyRemovableVolumeTccFailure(repoPath, err);
+    const tcc = classifyRemovableVolumeTccFailure(repoPath, err, hostMacOsVolumeProbe());
     if (tcc) throw removableVolumeTccOpError(tcc, { sourceId: opts.sourceId, operation: 'sync' });
     if (company) throw err;
     if (

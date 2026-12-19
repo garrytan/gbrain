@@ -5,16 +5,19 @@
  */
 import { existsSync, lstatSync, readdirSync, readlinkSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
+import { join } from 'node:path';
 import type { BrainEngine } from '../core/engine.ts';
 import { loadConfig } from '../core/config.ts';
 import { rethrowCapabilityRefusal } from '../core/engine-capability-refusal.ts';
+import { getWorktreeBinding, readManagedMode } from '../core/persistence/ownership.ts';
 import { launchdPlistPath } from '../core/serve-service.ts';
 import {
   assessMacOsLaunchAgentUpgradeRisk,
   assertRemovableVolumeReadable,
+  classifyRemovableVolumeTccFailure,
   findRemovableVolumeTccFailures,
-  formatRemovableVolumeTccMessage,
   probeDirectoryReadAccess,
+  removableVolumeTccOpError,
   resolveMacOsVolumeProbe,
   type ConfiguredLocalPath,
   type DirectoryReadProbeResult,
@@ -66,15 +69,71 @@ export function assertHostRemovableVolumeReadable(
   });
 }
 
-/** Collect configured local paths from config.json and (optionally) a connected engine's sources table via typed engine methods. */
+/** Throw a structured removable-volume TCC OperationError when `err` is an EPERM/EACCES failure on a macOS removable volume. */
+export function throwIfHostRemovableVolumeTcc(
+  targetPath: string,
+  err: unknown,
+  opts: { sourceId?: string; operation?: string; probe?: MacOsVolumeProbeOpts } = {},
+): void {
+  if (!err) return;
+  const tcc = classifyRemovableVolumeTccFailure(targetPath, err, hostMacOsVolumeProbe(opts.probe));
+  if (tcc) throw removableVolumeTccOpError(tcc, { sourceId: opts.sourceId, operation: opts.operation });
+}
+
+/**
+ * Collect configured local paths from a connected engine's sources (including
+ * managed persistence host worktree bindings) and config.json, preserving
+ * sourceId attribution whenever a source matches a bare config path.
+ */
 export async function collectConfiguredLocalPaths(engine?: BrainEngine | null): Promise<ConfiguredLocalPath[]> {
-  const paths: ConfiguredLocalPath[] = [];
-  const seen = new Set<string>();
+  const byPath = new Map<string, ConfiguredLocalPath>();
   const add = (path: string | null | undefined, sourceId?: string) => {
-    if (!path || typeof path !== 'string' || seen.has(path)) return;
-    seen.add(path);
-    paths.push(sourceId ? { sourceId, path } : { path });
+    if (!path || typeof path !== 'string') return;
+    const trimmed = path.trim();
+    if (!trimmed) return;
+    const existing = byPath.get(trimmed);
+    if (existing) {
+      if (!existing.sourceId && sourceId) existing.sourceId = sourceId;
+      return;
+    }
+    byPath.set(trimmed, sourceId ? { sourceId, path: trimmed } : { path: trimmed });
   };
+  if (engine) {
+    try {
+      const rows = await engine.listAllSources();
+      for (const row of rows) add(row.local_path, row.id);
+      let managed = false;
+      try {
+        managed = await readManagedMode(engine);
+      } catch (err) { // silent-read-ok: pre-migration or unmanaged engine without persistence_mode config
+        rethrowCapabilityRefusal(err);
+      }
+      if (managed) {
+        for (const row of rows) {
+          let binding = null;
+          try {
+            binding = await getWorktreeBinding(engine, row.id);
+          } catch (err) { // silent-read-ok: source without a host worktree binding or pre-migration persistence tables
+            rethrowCapabilityRefusal(err);
+          }
+          if (binding?.local_path) {
+            const boundPath = binding.relative_path && binding.relative_path !== '.'
+              ? join(binding.local_path, binding.relative_path)
+              : binding.local_path;
+            add(boundPath, row.id);
+          }
+        }
+      }
+    } catch (err) { // silent-read-ok: pre-migration or disconnected engine may not expose sources table during advisory upgrade checks
+      rethrowCapabilityRefusal(err);
+    }
+    try {
+      const syncRepo = await engine.getConfig('sync.repo_path');
+      if (syncRepo) add(syncRepo);
+    } catch (err) { // silent-read-ok: pre-migration or disconnected engine may not expose config table during advisory upgrade checks
+      rethrowCapabilityRefusal(err);
+    }
+  }
   try {
     const cfg = loadConfig() as Record<string, unknown> | null;
     if (cfg) {
@@ -85,21 +144,7 @@ export async function collectConfiguredLocalPaths(engine?: BrainEngine | null): 
     }
   } catch { // silent-read-ok: missing/malformed config.json still allows DB sources to be probed
   }
-  if (engine) {
-    try {
-      const syncRepo = await engine.getConfig('sync.repo_path');
-      if (syncRepo) add(syncRepo);
-    } catch (err) { // silent-read-ok: pre-migration or disconnected engine may not expose config table during advisory upgrade checks
-      rethrowCapabilityRefusal(err);
-    }
-    try {
-      const rows = await engine.listAllSources({ localPathOnly: true });
-      for (const row of rows) add(row.local_path, row.id);
-    } catch (err) { // silent-read-ok: pre-migration or disconnected engine may not expose sources table during advisory upgrade checks
-      rethrowCapabilityRefusal(err);
-    }
-  }
-  return paths;
+  return [...byPath.values()];
 }
 
 export function findHostRemovableVolumeTccFailures(
@@ -117,26 +162,6 @@ export function assessHostMacOsLaunchAgentUpgradeRisk(input: {
     sourcePaths: input.sourcePaths,
     probe: hostMacOsVolumeProbe(input.probe),
   });
-}
-
-/**
- * Resident startup check (`gbrain serve`, `gbrain serve --http`, `gbrain jobs work`,
- * `gbrain autopilot`): immediately log actionable TCC errors for any configured source
- * on a macOS removable volume blocked with EPERM/EACCES.
- */
-export async function logStartupRemovableVolumeIssues(
-  engine: BrainEngine,
-  log: (line: string) => void,
-  overrides?: MacOsVolumeProbeOpts,
-): Promise<RemovableVolumeTccFailure[]> {
-  const probe = hostMacOsVolumeProbe(overrides);
-  if ((probe.platform ?? process.platform) !== 'darwin') return [];
-  const paths = await collectConfiguredLocalPaths(engine);
-  const failures = findRemovableVolumeTccFailures(paths, probe);
-  for (const item of failures) {
-    log(`[gbrain error] ${formatRemovableVolumeTccMessage(item.failure, { sourceId: item.sourceId, operation: 'background ingestion' })}`);
-  }
-  return failures.map((f) => f.failure);
 }
 
 /**

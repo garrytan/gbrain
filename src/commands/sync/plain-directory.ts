@@ -22,6 +22,7 @@ import { buildPartialResult } from '../../core/sync-lock.ts';
 import type { SyncOpts, SyncResult } from '../sync.ts';
 import { belongsToGitCheckout, enclosingRepoHasCommit, hasOwnGitFile } from '../../core/persistence/root-registry.ts';
 import { classifyRemovableVolumeTccFailure, removableVolumeTccOpError } from '../../core/macos-removable-volume.ts';
+import { hostMacOsVolumeProbe } from '../macos-removable-volume-host.ts';
 import { assertHostRemovableVolumeReadable } from '../macos-removable-volume-host.ts';
 
 
@@ -45,7 +46,7 @@ export async function plainDirectorySyncRoot(engine: BrainEngine, opts: SyncOpts
     if (!statSync(root).isDirectory()) return null;
     if (opts.repoPath && realpathSync(opts.repoPath) !== root) return null;
   } catch (err) {
-    const tcc = classifyRemovableVolumeTccFailure(registered, err);
+    const tcc = classifyRemovableVolumeTccFailure(registered, err, hostMacOsVolumeProbe());
     if (tcc) throw removableVolumeTccOpError(tcc, { sourceId, operation: 'sync' });
     return null;
   }

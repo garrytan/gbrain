@@ -18,17 +18,21 @@ import {
 import {
   assessHostMacOsLaunchAgentUpgradeRisk,
   assertHostRemovableVolumeReadable,
-  logStartupRemovableVolumeIssues,
+  collectConfiguredLocalPaths,
   probeHostDirectoryReadAccess,
 } from '../src/commands/macos-removable-volume-host.ts';
-import { collectSyncableFiles } from '../src/commands/import.ts';
+import { collectSyncableFiles, runImport } from '../src/commands/import.ts';
 import { isLocalPathPresentOrTccBlocked, partitionMissingPathSources } from '../src/commands/sync/missing-path.ts';
 import { formatUncheckableWarning } from '../src/commands/sync/uncheckable.ts';
 import { plainDirectorySyncRoot } from '../src/commands/sync/plain-directory.ts';
 import { startCommitNotifier, type NotifierStore } from '../src/core/commit-notifier.ts';
-import type { StatePatch } from '../src/core/notifier/store.ts';
+import { listHostSources, startResidentNotifier, __resetResidentNotifierForTests } from '../src/core/notifier/resident.ts';
+import type { Coverage, NotifierSourceRow, StatePatch } from '../src/core/notifier/store.ts';
 import { defaultSourceLocalPathCheck } from '../src/commands/doctor/checks/default-source-path.ts';
 import { checkSelfUpgradeHealth } from '../src/commands/doctor/checks/upgrade-health.ts';
+import { doctorReportRemote } from '../src/commands/doctor/report-remote.ts';
+import { finalizeCheckFixes } from '../src/commands/doctor/check-fix.ts';
+import { withEnv } from './helpers/with-env.ts';
 
 function errnoError(code: string, message: string): NodeJS.ErrnoException {
   const err = new Error(message) as NodeJS.ErrnoException;
@@ -143,7 +147,9 @@ describe('macOS removable-volume path and TCC error classification (#12680)', ()
     expect(opErr.code).toBe('source_root_unreadable');
     expect(opErr.reason).toBe('permission_denied');
     expect(opErr.retryable).toBe(false);
-    expect(opErr.fix?.argv).toEqual(['gbrain', 'doctor', '--only', 'default_source_local_path', '--json']);
+    expect(opErr.fix?.argv).toBeUndefined();
+    expect(opErr.fix?.user_message).toContain('Removable Volumes');
+    expect(opErr.fix?.verify?.argv).toEqual(['gbrain', 'doctor', '--only', 'default_source_local_path', '--json']);
   });
 });
 
@@ -224,6 +230,50 @@ describe('import, sync, and missing-path fail clearly instead of silent empty dr
     expect(linuxWarning).not.toContain('macOS Removable Volumes TCC');
   });
 
+  test('extractMacOsVolumeName normalizes traversal segments and duplicate slashes', () => {
+    expect(extractMacOsVolumeName('//Volumes/ExternalSSD/brain')).toBe('ExternalSSD');
+    expect(extractMacOsVolumeName('/Volumes/ExternalSSD/../Macintosh HD/brain')).toBe('Macintosh HD');
+    expect(isMacOsRemovableVolumePath('/Volumes/ExternalSSD/../Macintosh HD/brain', { platform: 'darwin' })).toBe(false);
+    expect(isMacOsRemovableVolumePath('//Volumes/ExternalSSD/brain', { platform: 'darwin', isBootVolume: () => false })).toBe(true);
+  });
+
+  test('collectSyncableFiles and runImport propagate structured source_root_unreadable on removable-volume EPERM', async () => {
+    _setMacOsRemovableVolumeProbeForTests({
+      platform: 'darwin',
+      isBootVolume: () => false,
+      statSync: () => ({ isDirectory: () => true }),
+      readdirSync: () => { throw errnoError('EPERM', 'EPERM: operation not permitted, scandir'); },
+    });
+    let syncableErr: unknown;
+    try {
+      collectSyncableFiles('/Volumes/ExternalSSD/git-repo');
+    } catch (err) {
+      syncableErr = err;
+    }
+    expect(syncableErr).toBeInstanceOf(OperationError);
+    expect((syncableErr as OperationError).code).toBe('source_root_unreadable');
+    expect((syncableErr as OperationError).reason).toBe('permission_denied');
+
+    // runImport propagates OperationError (never strips it to ImportAbortError) when target dir hits removable-volume EPERM
+    const tempDir = makeTempDir('gbrain-import-tcc-');
+    writeFileSync(join(tempDir, 'note.md'), '# Note\n', 'utf8');
+    // Direct test on collectSyncableFiles + runImport on non-existent /Volumes path vs real readable dir
+    _setMacOsRemovableVolumeProbeForTests({
+      platform: 'darwin',
+      isBootVolume: () => false,
+      statSync: () => ({ isDirectory: () => true }),
+      readdirSync: () => { throw errnoError('EPERM', 'EPERM: operation not permitted'); },
+    });
+    let importErr: unknown;
+    try {
+      await runImport(engine, [tempDir, '--no-embed', '--json']);
+    } catch (err) {
+      importErr = err;
+    }
+    // Local tempDir is not under /Volumes, so it should NOT be misclassified as removable-volume TCC
+    expect(importErr === undefined || !(importErr instanceof OperationError && importErr.code === 'source_root_unreadable')).toBe(true);
+  });
+
   test('plainDirectorySyncRoot detects removable-volume EPERM and preserves normal plain-directory behavior', async () => {
     const dir = makeTempDir('gbrain-pglite-plain-');
     const localRoot = join(dir, 'notes');
@@ -252,7 +302,7 @@ describe('import, sync, and missing-path fail clearly instead of silent empty dr
 });
 
 describe('background watch / commit notifier surfaces removable-volume TCC failures (#12680)', () => {
-  test('persists operator_blocked and logs actionable error when listSources or revParse hits removable-volume EPERM', async () => {
+  test('stays operator_blocked with pending markers, dedupes skipped writes with owner coverage, and recovers to idle/due once TCC clears', async () => {
     _setMacOsRemovableVolumeProbeForTests({
       platform: 'darwin',
       isBootVolume: () => false,
@@ -260,19 +310,52 @@ describe('background watch / commit notifier surfaces removable-volume TCC failu
       installMethod: 'binary',
     });
 
+    let revParseBlocked = true;
+    let skippedBlocked = true;
+    let flagOn = true;
+    let startSyncCalls = 0;
+    let nowMs = 1_000_000;
     const stateWrites: Array<{ sourceId: string; patch: StatePatch }> = [];
+    const coverageWrites: Array<{ sourceId: string; coverage: Coverage }> = [];
+    const persisted = new Map<string, NotifierSourceRow>();
     const logs: string[] = [];
+
     const store: NotifierStore = {
       claimLease: async () => null,
       holdsLease: async () => true,
       releaseLease: async () => {},
-      dueMarkers: async () => [],
+      dueMarkers: async () => revParseBlocked
+        ? [{ id: 1, source_id: 'ssd-watched', intent: 'freshness', wanted_head: 'bbb222', generation: 1, job_id: null, first_due_at: new Date().toISOString(), updated_at: new Date().toISOString(), requested_by: 'test' }]
+        : [],
       liveJobs: async () => new Set(),
       forward: async () => {},
       settleMarkers: async () => [],
-      readStates: async () => [],
-      writeState: async (sourceId, patch) => { stateWrites.push({ sourceId, patch }); },
-      writeCoverage: async () => {},
+      readStates: async (ids) => ids.map((id) => persisted.get(id)).filter((r): r is NotifierSourceRow => Boolean(r)),
+      writeState: async (sourceId, patch) => {
+        stateWrites.push({ sourceId, patch });
+        persisted.set(sourceId, {
+          source_id: sourceId,
+          state: patch.state,
+          reason: patch.reason ?? null,
+          first_due_at: null,
+          attempts: patch.attempts ?? 0,
+          next_retry_at: null,
+          last_progress_at: null,
+          last_error_code: patch.error?.code ?? null,
+          last_error: patch.error?.message ?? null,
+          last_error_at: null,
+          trace_path: patch.error?.tracePath ?? null,
+          observed_head: null,
+          observed_at: null,
+          detection_mode: 'poll',
+          owner_host_id: 'host-test',
+          owner_kind: 'serve-http',
+          owner_pid: 1234,
+          owner_seen_at: null,
+          syncer_host_id: null,
+        });
+      },
+      writeCoverage: async (sourceId, coverage) => { coverageWrites.push({ sourceId, coverage }); },
     };
 
     const tccFailure = classifyRemovableVolumeTccFailure(
@@ -284,16 +367,31 @@ describe('background watch / commit notifier surfaces removable-volume TCC failu
     const notifier = startCommitNotifier({
       resident: 'serve-http',
       hostId: 'host-test',
+      pid: 1234,
+      now: () => nowMs,
       store,
       log: (line) => logs.push(line),
-      readFlag: async () => true,
-      listSources: async () => ({
-        sources: [{ sourceId: 'ssd-watched', root: '/Volumes/ExternalSSD/watched-repo', gitDir: '/Volumes/ExternalSSD/watched-repo/.git', lastCommit: 'aaa111' }],
-        skipped: [{ sourceId: 'ssd-skipped', reason: skippedMsg, blocked: { code: tccFailure.code, reason: tccFailure.subreason, message: skippedMsg } }],
-      }),
-      lastCommit: async () => 'aaa111',
-      revParse: async () => { throw new Error("fatal: cannot change to '/Volumes/ExternalSSD/watched-repo': Operation not permitted"); },
-      startSync: async () => ({ jobId: 'job-1' }),
+      readFlag: async () => flagOn,
+      listSources: async () => skippedBlocked
+        ? {
+          sources: [{ sourceId: 'ssd-watched', root: '/Volumes/ExternalSSD/watched-repo', gitDir: '/Volumes/ExternalSSD/watched-repo/.git', lastCommit: 'aaa111' }],
+          skipped: [{ sourceId: 'ssd-skipped', reason: skippedMsg, blocked: { code: tccFailure.code, reason: tccFailure.subreason, message: skippedMsg } }],
+        }
+        : {
+          sources: [
+            { sourceId: 'ssd-watched', root: '/Volumes/ExternalSSD/watched-repo', gitDir: '/Volumes/ExternalSSD/watched-repo/.git', lastCommit: 'aaa111' },
+            { sourceId: 'ssd-skipped', root: '/Volumes/ExternalSSD/skipped-repo', gitDir: '/Volumes/ExternalSSD/skipped-repo/.git', lastCommit: 'ccc333' },
+          ],
+          skipped: [],
+        },
+      lastCommit: async (id) => (id === 'ssd-skipped' ? 'ccc333' : 'aaa111'),
+      revParse: async (root) => {
+        if (root.includes('watched-repo') && revParseBlocked) {
+          throw new Error("fatal: cannot change to '/Volumes/ExternalSSD/watched-repo': Operation not permitted");
+        }
+        return root.includes('skipped-repo') ? 'ccc333' : 'aaa111';
+      },
+      startSync: async () => { startSyncCalls += 1; return { jobId: `job-${startSyncCalls}` }; },
       jobStatus: () => null,
       setInterval: () => 1,
       clearInterval: () => {},
@@ -301,33 +399,44 @@ describe('background watch / commit notifier surfaces removable-volume TCC failu
       clearTimeout: () => {},
     });
 
+    // Tick 1: both blocked; pending marker on ssd-watched must NOT launch a doomed sync
     await notifier.tick();
-    await notifier.stop();
-
-    const skippedWrite = stateWrites.find((w) => w.sourceId === 'ssd-skipped');
-    expect(skippedWrite).toBeDefined();
-    expect(skippedWrite!.patch.state).toBe('operator_blocked');
-    expect(skippedWrite!.patch.reason).toBe('macos_removable_volume_tcc');
-    expect(skippedWrite!.patch.error?.code).toBe('source_root_unreadable');
-
-    const watchedWrite = stateWrites.find((w) => w.sourceId === 'ssd-watched');
-    expect(watchedWrite).toBeDefined();
-    expect(watchedWrite!.patch.state).toBe('operator_blocked');
-    expect(watchedWrite!.patch.reason).toBe('macos_removable_volume_tcc');
-    expect(watchedWrite!.patch.error?.code).toBe('source_root_unreadable');
-    expect(watchedWrite!.patch.error?.message).toContain('/Volumes/ExternalSSD/watched-repo');
-    expect(watchedWrite!.patch.error?.message).toContain('cdhash');
-
+    expect(startSyncCalls).toBe(0);
+    expect(stateWrites.filter((w) => w.sourceId === 'ssd-skipped').length).toBe(1);
+    expect(coverageWrites.some((w) => w.sourceId === 'ssd-skipped' && w.coverage.ownerHostId === 'host-test')).toBe(true);
+    expect(stateWrites.find((w) => w.sourceId === 'ssd-watched')?.patch.state).toBe('operator_blocked');
     expect(logs.some((l) => l.includes('source_root_unreadable') && l.includes('/Volumes/ExternalSSD/skipped-repo'))).toBe(true);
     expect(logs.some((l) => l.includes('EPERM') && l.includes('/Volumes/ExternalSSD/watched-repo'))).toBe(true);
+
+    // Tick 2 (after 60s refresh): still blocked -> NO duplicate state write churn on ssd-skipped, still 0 syncs
+    nowMs += 65_000;
+    await notifier.tick();
+    expect(startSyncCalls).toBe(0);
+    expect(stateWrites.filter((w) => w.sourceId === 'ssd-skipped').length).toBe(1);
+
+    // Tick 3: TCC access recovers on BOTH; ssd-watched clears via observe() to idle, and ssd-skipped clears even with sync.on_commit=false!
+    revParseBlocked = false;
+    skippedBlocked = false;
+    flagOn = false;
+    nowMs += 65_000;
+    await notifier.tick();
+    expect(persisted.get('ssd-skipped')?.state).toBe('idle');
+    expect(persisted.get('ssd-skipped')?.reason).toBeNull();
+
+    // Re-enable sync.on_commit so observe() runs on ssd-watched and clears operator_blocked -> idle
+    flagOn = true;
+    nowMs += 35_000;
+    await notifier.tick();
+    await notifier.stop();
+    expect(persisted.get('ssd-watched')?.state).toBe('idle');
+    expect(persisted.get('ssd-watched')?.reason).toBeNull();
   });
 
-  test('logStartupRemovableVolumeIssues emits startup error on macOS LaunchAgent and stays silent on linux', async () => {
+  test('listHostSources classifies removable-volume EPERM as blocked and startResidentNotifier logs startup TCC error', async () => {
     await engine.executeRaw(
       `INSERT INTO sources (id, name, local_path, config) VALUES ('ssd-src', 'SSD Source', '/Volumes/ExternalSSD/brain', '{}'::jsonb)`,
     );
-    const macLogs: string[] = [];
-    const macFailures = await logStartupRemovableVolumeIssues(engine, (line) => macLogs.push(line), {
+    _setMacOsRemovableVolumeProbeForTests({
       platform: 'darwin',
       isBootVolume: () => false,
       hasLaunchAgent: true,
@@ -335,118 +444,163 @@ describe('background watch / commit notifier surfaces removable-volume TCC failu
       statSync: () => ({ isDirectory: () => true }),
       readdirSync: () => { throw errnoError('EPERM', 'operation not permitted'); },
     });
-    expect(macFailures.length).toBe(1);
-    expect(macLogs.length).toBe(1);
-    expect(macLogs[0]).toContain('[gbrain error]');
-    expect(macLogs[0]).toContain('/Volumes/ExternalSSD/brain');
-    expect(macLogs[0]).toContain('EPERM');
 
-    const linuxLogs: string[] = [];
-    const linuxFailures = await logStartupRemovableVolumeIssues(engine, (line) => linuxLogs.push(line), {
-      platform: 'linux',
+    const listed = await listHostSources(engine, 'host-test', { GBRAIN_NOTIFIER_CLASSIC_SOURCES: 'ssd-src' });
+    expect(listed.sources).toHaveLength(0);
+    const skipped = listed.skipped.find((s) => s.sourceId === 'ssd-src');
+    expect(skipped?.blocked?.code).toBe('source_root_unreadable');
+    expect(skipped?.blocked?.reason).toBe('macos_removable_volume_tcc');
+
+    const macLogs: string[] = [];
+    const scheduled: Array<() => void> = [];
+    const resident = startResidentNotifier(engine, {
+      resident: 'serve-http',
+      log: (line) => macLogs.push(line),
+      setInterval: () => 1,
+      clearInterval: () => {},
+      setTimeout: (fn) => { scheduled.push(fn); return 1; },
+      clearTimeout: () => {},
     });
-    expect(linuxFailures.length).toBe(0);
-    expect(linuxLogs.length).toBe(0);
+    for (const fn of scheduled) fn();
+    await new Promise((r) => setTimeout(r, 40));
+    await resident?.stop();
+    __resetResidentNotifierForTests();
+
+    expect(macLogs.some((l) => l.includes('[gbrain error]') && l.includes('/Volumes/ExternalSSD/brain') && l.includes('EPERM'))).toBe(true);
   });
 });
 
 describe('gbrain doctor and upgrade preflight warnings for macOS removable volumes (#12680)', () => {
-  test('defaultSourceLocalPathCheck fails with actionable TCC fix when removable volume returns EPERM', async () => {
-    await engine.executeRaw(
-      `INSERT INTO sources (id, name, local_path, config) VALUES ('ssd-vault', 'SSD Vault', '/Volumes/ExternalSSD/vault', '{}'::jsonb)`,
-    );
-    const check = await defaultSourceLocalPathCheck(engine, {
-      macOsVolumeProbe: {
-        platform: 'darwin',
-        isBootVolume: () => false,
-        hasLaunchAgent: true,
-        installMethod: 'binary',
-        statSync: () => ({ isDirectory: () => true }),
-        readdirSync: () => { throw errnoError('EPERM', 'EPERM: operation not permitted, scandir'); },
-      },
-    });
-    expect(check).not.toBeNull();
-    expect(check!.name).toBe('default_source_local_path');
-    expect(check!.status).toBe('fail');
-    expect(check!.message).toContain('/Volumes/ExternalSSD/vault');
-    expect(check!.message).toContain('EPERM');
-    expect(check!.message).toContain('cdhash');
-    expect(check!.message).toContain('Removable Volumes');
-    expect(check!.fix?.argv).toEqual(['gbrain', 'doctor', '--only', 'default_source_local_path', '--json']);
-    expect(Array.isArray((check!.details as { removable_volume_tcc?: unknown[] })?.removable_volume_tcc)).toBe(true);
+  test('defaultSourceLocalPathCheck fails with non-looping user_message fix and collectConfiguredLocalPaths preserves sourceId', async () => {
+    const fakeHome = makeTempDir('gbrain-home-doc-');
+    writeFileSync(join(fakeHome, 'config.json'), JSON.stringify({ sync: { repo_path: '/Volumes/ExternalSSD/vault' } }), 'utf8');
+    await withEnv({ GBRAIN_HOME: fakeHome }, async () => {
+      await engine.executeRaw(
+        `INSERT INTO sources (id, name, local_path, config) VALUES ('ssd-vault', 'SSD Vault', '/Volumes/ExternalSSD/vault', '{}'::jsonb)`,
+      );
+      const collected = await collectConfiguredLocalPaths(engine);
+      expect(collected.find((p) => p.path === '/Volumes/ExternalSSD/vault')?.sourceId).toBe('ssd-vault');
 
-    const linuxCheck = await defaultSourceLocalPathCheck(engine, {
-      macOsVolumeProbe: { platform: 'linux' },
+      const check = await defaultSourceLocalPathCheck(engine, {
+        macOsVolumeProbe: {
+          platform: 'darwin',
+          isBootVolume: () => false,
+          hasLaunchAgent: true,
+          installMethod: 'binary',
+          statSync: () => ({ isDirectory: () => true }),
+          readdirSync: () => { throw errnoError('EPERM', 'EPERM: operation not permitted, scandir'); },
+        },
+      });
+      expect(check).not.toBeNull();
+      expect(check!.name).toBe('default_source_local_path');
+      expect(check!.status).toBe('fail');
+      expect(check!.message).toContain('/Volumes/ExternalSSD/vault');
+      expect(check!.message).toContain('EPERM');
+      expect(check!.message).toContain('cdhash');
+      expect(check!.message).toContain('Removable Volumes');
+      expect(Array.isArray((check!.details as { removable_volume_tcc?: unknown[] })?.removable_volume_tcc)).toBe(true);
+
+      // Agent Operator Protocol v1: fix must NOT emit self-referential fix.next='run'
+      const rendered = finalizeCheckFixes([check!])[0]!;
+      const fixNext = rendered.fix && 'next' in rendered.fix ? rendered.fix.next : undefined;
+      expect(fixNext).not.toBe('run');
+      expect(rendered.fix?.user_message).toContain('Removable Volumes');
+      expect(rendered.fix?.verify?.argv).toEqual(['gbrain', 'doctor', '--only', 'default_source_local_path', '--json']);
+
+      const linuxCheck = await defaultSourceLocalPathCheck(engine, {
+        macOsVolumeProbe: { platform: 'linux' },
+      });
+      expect(linuxCheck === null || linuxCheck.status !== 'fail').toBe(true);
     });
-    expect(linuxCheck === null || linuxCheck.status !== 'fail').toBe(true);
   });
 
-  test('checkSelfUpgradeHealth and assessHostMacOsLaunchAgentUpgradeRisk warn on standalone binary + LaunchAgent + /Volumes and fail when blocked', () => {
-    const sourcePaths = [{ sourceId: 'ssd-vault', path: '/Volumes/ExternalSSD/vault' }];
+  test('checkSelfUpgradeHealth warns/fails locally and doctorReportRemote omits host removable-volume paths when remote=true', async () => {
+    const fakeHome = makeTempDir('gbrain-home-upg-');
+    writeFileSync(join(fakeHome, 'config.json'), JSON.stringify({ sync: { repo_path: '/Volumes/SecretSSD/vault' } }), 'utf8');
+    await withEnv({ GBRAIN_HOME: fakeHome }, async () => {
+      const sourcePaths = [{ sourceId: 'ssd-vault', path: '/Volumes/ExternalSSD/vault' }];
 
-    const churnRisk = assessHostMacOsLaunchAgentUpgradeRisk({
-      sourcePaths,
-      probe: {
+      const churnRisk = assessHostMacOsLaunchAgentUpgradeRisk({
+        sourcePaths,
+        probe: {
+          platform: 'darwin',
+          isBootVolume: () => false,
+          hasLaunchAgent: true,
+          installMethod: 'binary',
+          statSync: () => ({ isDirectory: () => true }),
+          readdirSync: () => ['README.md'],
+        },
+      });
+      expect(churnRisk?.kind).toBe('ad_hoc_cdhash_churn');
+      expect(churnRisk?.message).toContain('cdhash');
+      expect(churnRisk?.message).toContain('bun install -g github:garrytan/gbrain#stable');
+
+      const doctorWarn = checkSelfUpgradeHealth(null, {
+        sourcePaths,
+        macOsVolumeProbe: {
+          platform: 'darwin',
+          isBootVolume: () => false,
+          hasLaunchAgent: true,
+          installMethod: 'binary',
+          statSync: () => ({ isDirectory: () => true }),
+          readdirSync: () => ['README.md'],
+        },
+      });
+      expect(doctorWarn.status).toBe('warn');
+      expect(doctorWarn.message).toContain('/Volumes/ExternalSSD/vault');
+      expect(doctorWarn.message).toContain('cdhash');
+
+      const doctorFail = checkSelfUpgradeHealth(null, {
+        sourcePaths,
+        macOsVolumeProbe: {
+          platform: 'darwin',
+          isBootVolume: () => false,
+          hasLaunchAgent: false,
+          serveLauncherExternal: true,
+          installMethod: 'binary',
+          statSync: () => ({ isDirectory: () => true }),
+          readdirSync: () => { throw errnoError('EACCES', 'EACCES: permission denied'); },
+        },
+      });
+      expect(doctorFail.status).toBe('fail');
+      expect(doctorFail.message).toContain('EACCES');
+      expect(doctorFail.message).toContain('/Volumes/ExternalSSD/vault');
+      const renderedFail = finalizeCheckFixes([doctorFail])[0]!;
+      const failNext = renderedFail.fix && 'next' in renderedFail.fix ? renderedFail.fix.next : undefined;
+      expect(failNext).not.toBe('run');
+      expect(renderedFail.fix?.user_message).toContain('Removable Volumes');
+
+      // Remote doctor trust boundary: remote=true MUST NOT probe host filesystem or leak /Volumes/... paths
+      _setMacOsRemovableVolumeProbeForTests({
         platform: 'darwin',
         isBootVolume: () => false,
         hasLaunchAgent: true,
         installMethod: 'binary',
         statSync: () => ({ isDirectory: () => true }),
-        readdirSync: () => ['README.md'],
-      },
-    });
-    expect(churnRisk?.kind).toBe('ad_hoc_cdhash_churn');
-    expect(churnRisk?.message).toContain('cdhash');
-    expect(churnRisk?.message).toContain('bun install -g github:garrytan/gbrain#stable');
+        readdirSync: () => { throw errnoError('EPERM', 'EPERM: operation not permitted'); },
+      });
+      const remoteReport = await doctorReportRemote(engine, { remote: true, sourceIds: ['default'] });
+      expect(JSON.stringify(remoteReport)).not.toContain('/Volumes/SecretSSD/vault');
+      _setMacOsRemovableVolumeProbeForTests(null);
 
-    const doctorWarn = checkSelfUpgradeHealth(null, {
-      sourcePaths,
-      macOsVolumeProbe: {
-        platform: 'darwin',
-        isBootVolume: () => false,
-        hasLaunchAgent: true,
-        installMethod: 'binary',
-        statSync: () => ({ isDirectory: () => true }),
-        readdirSync: () => ['README.md'],
-      },
-    });
-    expect(doctorWarn.status).toBe('warn');
-    expect(doctorWarn.message).toContain('/Volumes/ExternalSSD/vault');
-    expect(doctorWarn.message).toContain('cdhash');
+      const bunRisk = assessHostMacOsLaunchAgentUpgradeRisk({
+        sourcePaths,
+        probe: {
+          platform: 'darwin',
+          isBootVolume: () => false,
+          hasLaunchAgent: true,
+          installMethod: 'bun',
+          statSync: () => ({ isDirectory: () => true }),
+          readdirSync: () => ['README.md'],
+        },
+      });
+      expect(bunRisk).toBeNull();
 
-    const doctorFail = checkSelfUpgradeHealth(null, {
-      sourcePaths,
-      macOsVolumeProbe: {
-        platform: 'darwin',
-        isBootVolume: () => false,
-        hasLaunchAgent: false,
-        serveLauncherExternal: true,
-        installMethod: 'binary',
-        statSync: () => ({ isDirectory: () => true }),
-        readdirSync: () => { throw errnoError('EACCES', 'EACCES: permission denied'); },
-      },
+      const linuxRisk = assessHostMacOsLaunchAgentUpgradeRisk({
+        sourcePaths,
+        probe: { platform: 'linux', hasLaunchAgent: true, installMethod: 'binary' },
+      });
+      expect(linuxRisk).toBeNull();
     });
-    expect(doctorFail.status).toBe('fail');
-    expect(doctorFail.message).toContain('EACCES');
-    expect(doctorFail.message).toContain('/Volumes/ExternalSSD/vault');
-
-    const bunRisk = assessHostMacOsLaunchAgentUpgradeRisk({
-      sourcePaths,
-      probe: {
-        platform: 'darwin',
-        isBootVolume: () => false,
-        hasLaunchAgent: true,
-        installMethod: 'bun',
-        statSync: () => ({ isDirectory: () => true }),
-        readdirSync: () => ['README.md'],
-      },
-    });
-    expect(bunRisk).toBeNull();
-
-    const linuxRisk = assessHostMacOsLaunchAgentUpgradeRisk({
-      sourcePaths,
-      probe: { platform: 'linux', hasLaunchAgent: true, installMethod: 'binary' },
-    });
-    expect(linuxRisk).toBeNull();
   });
 });

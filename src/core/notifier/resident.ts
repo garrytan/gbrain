@@ -107,7 +107,7 @@ export async function listHostSources(engine: BrainEngine, hostId: string, env: 
     const d = resolved?.dirs ?? null;
     if (!d) {
       const err = resolved && !resolved.dirs ? resolved.error : null;
-      let tcc = classifyRemovableVolumeTccFailure(root, err);
+      let tcc = classifyRemovableVolumeTccFailure(root, err, { lstatSync, readlinkSync });
       if (!tcc) {
         const probed = probeDirectoryReadAccess(root, { statSync, readdirSync: (p) => readdirSync(p), lstatSync, readlinkSync });
         if (!probed.ok && probed.kind === 'permission_denied' && probed.tcc) tcc = probed.tcc;
@@ -194,6 +194,7 @@ export function residentNotifierOptions(engine: BrainEngine, opts: ResidentNotif
     quiet: (s) => gitQuiet(s.gitDir),
     watch: (s, onChange) => s.gitDir ? watchGitDirs(watchTargets(s.gitDir, s.commonDir ?? null), onChange) : null,
     trace: appendTrace,
+    volumeProbe: { lstatSync, readlinkSync },
     ...runnerStart(engine),
   };
   return { ...defaults, ...Object.fromEntries(Object.entries(opts).filter(([, v]) => v !== undefined)), hostId } as CommitNotifierOptions;

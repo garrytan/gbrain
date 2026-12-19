@@ -61,6 +61,7 @@ import { extractImportLinks, importLinksJsonFields, importLinksResultFields, imp
 import { wrapShadowSibling } from '../shadow/state.ts';
 import { errnoCodeOf, errorMessageOf, isConfirmedMissingError, parseGitUnreadableDirs, type UncheckablePath } from './sync/uncheckable.ts';
 import { formatRemovableVolumeTccMessage, handleRemovableVolumeWalkError } from '../core/macos-removable-volume.ts';
+import { assertHostRemovableVolumeReadable, hostMacOsVolumeProbe, throwIfHostRemovableVolumeTcc } from './macos-removable-volume-host.ts';
 
 /** Return a refusal when an import target lies outside every admitted root. */
 export function configuredRootImportError(dir: string, configuredRoots: string[]): string | null {
@@ -524,8 +525,8 @@ export async function runImport(
   try {
     dir = resolveImportTargetDir(dirArg);
   } catch (e) {
-    console.error(`Import target is not readable: ${dirArg} (${e instanceof Error ? e.message : String(e)})`);
-    throw new ImportAbortError(`import target not readable: ${dirArg}`);
+    if (e instanceof OperationError) throw e;
+    console.error(`Import target is not readable: ${dirArg} (${e instanceof Error ? e.message : String(e)})`); throw new ImportAbortError(`import target not readable: ${dirArg}`);
   }
   const ownedRefusal = (await import('./import-source-refusal.ts')).ownedFolderImportRefusal(dir); if (ownedRefusal) throw new ImportAbortError(ownedRefusal.message, 1, undefined, ownedRefusal);
   if (!args.includes('--allow-noncanonical-root') && !opts.managedBookmark) { const dup = await (await import('./import-source-refusal.ts')).duplicateOriginImportRefusal(engine, lstatSync(dir).isFile() ? dirname(dir) : dir); if (dup) throw new ImportAbortError(dup.message, 1, undefined, dup); }
@@ -1372,7 +1373,7 @@ function gitListSyncableFiles(
   if (listing === null) return null; // not a git work tree, or git not on PATH → FS-walk fallback
   const { stdout, stderr } = listing;
   if (stdout === '' && gitIgnoresDir(dir)) return null;
-  if (onUnreadable && stderr) { const { toplevel, prefix } = gitWorktreeRootAndPrefix(dir); for (const d of parseGitUnreadableDirs(toplevel, stderr, prefix)) onUnreadable(d); }
+  if (stderr) { throwIfHostRemovableVolumeTcc(dir, stderr, { operation: 'import' }); if (onUnreadable) { const { toplevel, prefix } = gitWorktreeRootAndPrefix(dir); for (const d of parseGitUnreadableDirs(toplevel, stderr, prefix)) onUnreadable(d); } }
   const files: string[] = [];
   const throughSymlink = createSymlinkAncestorGuard(dir, onUnreadable);
   for (const rel of stdout.split('\0')) {
@@ -1383,7 +1384,7 @@ function gitListSyncableFiles(
     const full = join(dir, rel);
     let st;
     try { st = lstatSync(full); } catch (err) {
-      if (!isConfirmedMissingError(err)) onUnreadable?.({ path: rel, code: errnoCodeOf(err), message: errorMessageOf(err) });
+      if (!isConfirmedMissingError(err)) { throwIfHostRemovableVolumeTcc(full, err, { operation: 'import' }); onUnreadable?.({ path: rel, code: errnoCodeOf(err), message: errorMessageOf(err) }); }
       continue;
     }
     if (st.isSymbolicLink() || !st.isFile()) continue;
@@ -1410,6 +1411,7 @@ function gitListSyncableFiles(
  *    files on resume.
  */
 export function collectSyncableFiles(dir: string, opts: CollectOpts = {}): string[] {
+  assertHostRemovableVolumeReadable(dir, { operation: 'import' });
   const strategy: SyncStrategy = opts.strategy ?? 'markdown';
   const multimodalOn = process.env.GBRAIN_EMBEDDING_MULTIMODAL === 'true';
   const metafilePage = metafilePagePredicate(opts.metafilePages ?? DEFAULT_METAFILE_PAGES_MODE, diskMetafileHeads(dir));
@@ -1442,7 +1444,7 @@ export function collectSyncableFiles(dir: string, opts: CollectOpts = {}): strin
       if (!isConfirmedMissingError(err)) {
         const code = errnoCodeOf(err);
         opts.onUnreadable?.({ path: relative(dir, d).split(sep).join('/'), code, message: errorMessageOf(err), isDir: true });
-        const tcc = handleRemovableVolumeWalkError(dir, d, err);
+        const tcc = handleRemovableVolumeWalkError(dir, d, err, hostMacOsVolumeProbe());
         console.warn(tcc ? `[gbrain import] ${formatRemovableVolumeTccMessage(tcc, { operation: 'import' })}` : `[gbrain import] Skipping unreadable directory (${code}): ${d}`);
       }
       return;
