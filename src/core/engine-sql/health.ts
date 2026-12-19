@@ -12,7 +12,8 @@
  *      keeps, rendered in SQL by `orphanExclusionSql`) grouped by page type,
  *      with islanded and with-timeline counts per type. The brain_score
  *      timeline component's pack-aware grading (#5828) applies per type here;
- *   3. `most_connected`: live, in-scope link endpoints grouped per entity page.
+ *   3. `most_connected`: live, in-scope link endpoints counted per page in one
+ *      pass over links, then the five entity pages with the most.
  * Statement 2 is separate because, folded into statement 1, the combined
  * plan cost crosses Postgres's JIT thresholds on a 20k-page brain and JIT
  * compilation alone costs more than the query.
@@ -21,7 +22,7 @@
  * before its first ANALYZE. Without statistics the planner underestimates
  * every filtered relation and picks nested loops that re-scan a subquery or
  * materialized set per outer row. The per-page and per-link checks that
- * were exposed to that (linkable flags, entity link coverage, endpoint scope
+ * were exposed to that (linkable flags, entity link coverage, the entity lookup
  * in `most_connected`, the chunk-to-page lookup) are written as primary-key
  * lookups the planner cannot reorder: scalar subqueries, or a LATERAL
  * subquery fenced with OFFSET 0. They stay linear with or without statistics.
@@ -190,25 +191,49 @@ export async function getHealth(
      ORDER BY type
   `);
 
+  // Degree = links out to a live in-scope page + links in from one (a self-link counts once). It is counted per page id
+  // in one pass over links that joins the other endpoint, instead of a primary-key probe of the other endpoint per
+  // link row (3.6-4.0 s on 160k pages with 1.6M links). Linear with or without statistics: each counted page is
+  // looked up by primary key through a fenced LATERAL, and entities without a counted link are read only when fewer
+  // than five pages have one.
   const { rows: connected } = await exec.run<{ slug: string; link_count: number }>(sqlFragment`
-    WITH entity_pages AS (
-      SELECT p.id, p.slug FROM pages p
-      WHERE ${isEntity} AND p.deleted_at IS NULL
-        AND ${trustedSql(QUARANTINE_FILTER_FRAGMENT)}
-        ${inScope.p}
+    WITH degree AS (
+      SELECT ends.id, count(*)::int AS n
+        FROM (
+          SELECT l.from_page_id AS id FROM links l
+            JOIN pages tgt ON tgt.id = l.to_page_id AND tgt.deleted_at IS NULL ${inScope.tgt}
+          UNION ALL
+          SELECT l.to_page_id FROM links l
+            JOIN pages src ON src.id = l.from_page_id AND src.deleted_at IS NULL ${inScope.src}
+           WHERE l.from_page_id <> l.to_page_id
+        ) ends
+       GROUP BY ends.id
     ),
-    endpoints AS (
-      SELECT e.id, e.slug, 0 AS hit FROM entity_pages e
-      UNION ALL
-      SELECT e.id, e.slug, 1 AS hit FROM entity_pages e
-        JOIN links l ON l.from_page_id = e.id AND ${liveTgt}
-      UNION ALL
-      SELECT e.id, e.slug, 1 AS hit FROM entity_pages e
-        JOIN links l ON l.to_page_id = e.id AND l.from_page_id <> l.to_page_id AND ${liveSrc}
+    linked AS (
+      SELECT e.id, e.slug, d.n AS link_count
+        FROM degree d
+        CROSS JOIN LATERAL (
+          SELECT p.id, p.slug FROM pages p
+           WHERE p.id = d.id AND ${isEntity} AND p.deleted_at IS NULL
+             AND ${trustedSql(QUARANTINE_FILTER_FRAGMENT)}
+             ${inScope.p}
+          OFFSET 0
+        ) e
+       ORDER BY link_count DESC, e.slug COLLATE "C", e.id
+       LIMIT 5
+    ),
+    unlinked AS (
+      SELECT p.id, p.slug, 0 AS link_count FROM pages p
+       WHERE (SELECT count(*) FROM linked) < 5
+         AND ${isEntity} AND p.deleted_at IS NULL
+         AND ${trustedSql(QUARANTINE_FILTER_FRAGMENT)}
+         ${inScope.p}
+         AND NOT EXISTS (SELECT 1 FROM links l WHERE l.from_page_id = p.id AND ${liveTgt})
+         AND NOT EXISTS (SELECT 1 FROM links l WHERE l.to_page_id = p.id AND l.from_page_id <> l.to_page_id AND ${liveSrc})
+       ORDER BY p.slug COLLATE "C", p.id
+       LIMIT 5
     )
-    SELECT slug, sum(hit)::int AS link_count
-      FROM endpoints
-     GROUP BY id, slug
+    SELECT slug, link_count FROM (SELECT * FROM linked UNION ALL SELECT * FROM unlinked) top
      ORDER BY link_count DESC, slug COLLATE "C", id
      LIMIT 5
   `);
