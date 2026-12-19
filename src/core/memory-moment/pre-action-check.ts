@@ -936,22 +936,66 @@ function selectBoundedEvidenceItems(
 
   const kept: BoundedMemoryItemV1[] = [];
   let usedTokens = 0;
+  let itemEstSum = 0;
+  let trimmed = false;
   for (const it of items) {
-    const tok = it.selection_signals?.estimated_tokens ?? estimateTokens(it.claim);
-    if (kept.length >= DEFAULT_MAX_ITEMS || (kept.length > 0 && usedTokens + tok > DEFAULT_MAX_ADDED_TOKENS)) {
-      failures.push({
-        code: 'budget_trimmed',
-        stage: 'pre_action_check',
-        observable: true,
-        affects_completeness: false,
-      });
+    if (kept.length >= DEFAULT_MAX_ITEMS) {
+      trimmed = true;
       break;
     }
+    const rawEst = it.selection_signals?.estimated_tokens;
+    const claimFloor = Math.max(1, estimateTokens(it.claim));
+    const itemTok =
+      typeof rawEst === 'number' && Number.isFinite(rawEst) && rawEst > 0
+        ? Math.max(claimFloor, Math.ceil(rawEst))
+        : claimFloor;
+    const nextKept = [...kept, it];
+    const nextBlockTokens = estimateTokens(renderEvidenceTextBlock(nextKept));
+    const candidateTotalTokens = Math.max(nextBlockTokens, itemEstSum + itemTok);
+    if (candidateTotalTokens > DEFAULT_MAX_ADDED_TOKENS) {
+      trimmed = true;
+      continue;
+    }
     kept.push(it);
-    usedTokens += tok;
+    usedTokens = nextBlockTokens;
+    itemEstSum += itemTok;
+  }
+  if (trimmed) {
+    failures.push({
+      code: 'budget_trimmed',
+      stage: 'pre_action_check',
+      observable: true,
+      affects_completeness: true,
+    });
   }
 
   return { kept, usedTokens, evidenceDisposition, neutralizedAny };
+}
+
+async function raceWithDeadline<T>(
+  fn: () => Promise<T>,
+  deadlineAtMs: number,
+): Promise<{ timedOut: false; value: T } | { timedOut: true }> {
+  const remainingMs = deadlineAtMs - Date.now();
+  if (remainingMs <= 0) return { timedOut: true };
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<{ timedOut: true }>((resolve) => {
+    timer = setTimeout(() => resolve({ timedOut: true }), remainingMs);
+    timer.unref?.();
+  });
+  const promise = Promise.resolve().then(fn);
+  try {
+    const result = await Promise.race([
+      promise.then((value) => ({ timedOut: false as const, value })),
+      timeout,
+    ]);
+    if (result.timedOut) {
+      promise.catch(() => {}); // silent-read-ok: avoid unhandled rejection after deadline timeout wins race
+    }
+    return result;
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
 }
 
 async function evaluatePreActionCore(
@@ -1072,7 +1116,12 @@ async function evaluatePreActionCore(
     ...(b.signal_category ? { signal_category: b.signal_category } : {}),
   });
 
-  if (input.deadline_at_ms !== undefined && Date.now() >= input.deadline_at_ms) {
+  const effectiveDeadlineAtMs =
+    typeof input.deadline_at_ms === 'number' && Number.isFinite(input.deadline_at_ms)
+      ? input.deadline_at_ms
+      : startedAt + DEFAULT_P95_BUDGET_MS;
+
+  const makeDeadlineBundle = (): PreActionBundle => {
     const failure: BoundedMemoryCoverageFailure = {
       code: 'deadline_exceeded',
       stage: 'pre_action_check',
@@ -1105,33 +1154,67 @@ async function evaluatePreActionCore(
       neutralizedAny: false,
       resolution: null,
     });
+  };
+
+  if (Date.now() >= effectiveDeadlineAtMs) {
+    return makeDeadlineBundle();
   }
 
   const resolveFor = (b: ClassifiedBehavior) =>
-    resolveCurrentRules(engine, {
-      source_ids: sources,
-      scope: buildQueryScope(b),
-      query_text: queryText || null,
-      as_of: input.as_of ?? null,
-      remote: input.remote !== false,
-      visibility_ceiling: effectiveCeiling,
-      eligibility: input.eligibility,
-      env: input.env,
-      ...(input.deadline_at_ms !== undefined ? { deadline_at_ms: input.deadline_at_ms } : {}),
-      ...(opts.ruleFlagOverride !== undefined ? { flag_override: opts.ruleFlagOverride } : {}),
-    });
+    raceWithDeadline(
+      () =>
+        resolveCurrentRules(engine, {
+          source_ids: sources,
+          scope: buildQueryScope(b),
+          query_text: queryText || null,
+          as_of: input.as_of ?? null,
+          remote: input.remote !== false,
+          visibility_ceiling: effectiveCeiling,
+          eligibility: input.eligibility,
+          env: input.env,
+          deadline_at_ms: effectiveDeadlineAtMs,
+          ...(opts.ruleFlagOverride !== undefined ? { flag_override: opts.ruleFlagOverride } : {}),
+        }),
+      effectiveDeadlineAtMs,
+    );
 
-  let resolution = await resolveFor(behavior);
+  const primaryRaced = await resolveFor(behavior);
+  if (primaryRaced.timedOut) {
+    return makeDeadlineBundle();
+  }
+  let resolution = primaryRaced.value;
+  const fallbackFailures: BoundedMemoryCoverageFailure[] = [];
 
   // Non-shadowing fallback: if an unrecognized/paraphrased custom scope_tag returned no match,
   // re-evaluate using grounded built-in behavioral cues so custom tags never shadow real signals.
   if (resolution.status === 'none' && behavior.used_custom_tag) {
     const builtIn = classifyBuiltInBehavior(input.proposed_action, new Set());
     if (builtIn.action_class !== behavior.action_class || builtIn.signal_category !== behavior.signal_category) {
-      const fallbackResolution = await resolveFor(builtIn);
-      if (fallbackResolution.status === 'resolved' || fallbackResolution.status === 'uncertain_conflict') {
-        behavior = builtIn;
-        resolution = fallbackResolution;
+      const fallbackRaced = await resolveFor(builtIn);
+      if (fallbackRaced.timedOut) {
+        fallbackFailures.push({
+          code: 'deadline_exceeded',
+          stage: 'pre_action_check',
+          reason: 'pre_action_deadline_exceeded',
+          observable: true,
+          affects_completeness: true,
+        });
+      } else {
+        const fallbackResolution = fallbackRaced.value;
+        if (fallbackResolution.status === 'resolved' || fallbackResolution.status === 'uncertain_conflict') {
+          behavior = builtIn;
+          resolution = fallbackResolution;
+        } else if (fallbackResolution.coverage.failures.length > 0) {
+          for (const f of fallbackResolution.coverage.failures) {
+            fallbackFailures.push({
+              code: f.code,
+              stage: 'rule_resolution',
+              ...(f.reason ? { reason: f.reason } : {}),
+              observable: true,
+              affects_completeness: f.affects_completeness,
+            });
+          }
+        }
       }
     }
   }
@@ -1144,13 +1227,16 @@ async function evaluatePreActionCore(
     signal_category: behavior.signal_category,
     revision_digest: resolution.revision_digest,
   });
-  const failures: BoundedMemoryCoverageFailure[] = resolution.coverage.failures.map((f) => ({
-    code: f.code,
-    stage: 'rule_resolution',
-    ...(f.reason ? { reason: f.reason } : {}),
-    observable: true,
-    affects_completeness: f.affects_completeness,
-  }));
+  const failures: BoundedMemoryCoverageFailure[] = [
+    ...resolution.coverage.failures.map((f) => ({
+      code: f.code,
+      stage: 'rule_resolution',
+      ...(f.reason ? { reason: f.reason } : {}),
+      observable: true,
+      affects_completeness: f.affects_completeness,
+    })),
+    ...fallbackFailures,
+  ];
   if (behavior.contradictory_metadata) {
     failures.push({
       code: 'conflict_unresolved',

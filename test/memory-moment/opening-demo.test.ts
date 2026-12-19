@@ -1882,6 +1882,64 @@ for (const backend of testBackends()) {
       expect(innerClaim).not.toContain('UNTRUSTED_DATA');
       expect(untrustedRes.items[0]!.reason_relevant.summary).toContain('untrusted/quoted candidate');
       expect(untrustedRes.items[0]!.reason_relevant.summary).not.toContain('scoped owner rule');
+
+      // 4. Standalone adapter races stalled DB reads against effective deadline_at_ms and returns degraded_empty
+      const stalledEngine = Object.create(engine) as BrainEngine;
+      stalledEngine.listFactsSince = () => new Promise(() => {});
+      const stalledRes = await preActionCheckAdapter(stalledEngine, {
+        source_id: sourceId,
+        visibility_ceiling: 'world',
+        remote: false,
+        deadline_at_ms: Date.now() + 25,
+        proposed_action: { kind: 'notification', summary: 'Shard-7 passed on automatic retry #2.' },
+      });
+      expect(stalledRes.outcome).toBe('degraded_empty');
+      expect(stalledRes.coverage.failures.some((f) => f.code === 'deadline_exceeded')).toBe(true);
+
+      // 5. Standalone evidence enforces the 250-token cap against the full rendered block, including the first item
+      const oversizedSrc = nextSource();
+      await seedSource(oversizedSrc);
+      await saveScopedCorrection(engine, {
+        source_id: oversizedSrc,
+        claim: `Oversized rule payload: ${'policy-detail '.repeat(140)}`,
+        provenance: 'owner:oversized',
+        scope: { level: 'global', action_class: 'proactive_status_update', signal_category: 'passing_retry' },
+        disposition: 'defer_to_daily_digest',
+        trust_tier: 'user_confirmed',
+        owner_confirmed: true,
+      });
+      const oversizedRes = await preActionCheckAdapter(engine, {
+        source_id: oversizedSrc,
+        visibility_ceiling: 'world',
+        remote: false,
+        proposed_action: { kind: 'notification', summary: 'Shard-7 passed on automatic retry #2.' },
+      });
+      expect(oversizedRes.items).toEqual([]);
+      expect(oversizedRes.outcome).toBe('degraded_empty');
+      expect(oversizedRes.coverage.failures.some((f) => f.code === 'budget_trimmed')).toBe(true);
+      expect(oversizedRes.budgets.used_added_tokens).toBeLessThanOrEqual(250);
+
+      // 6. Custom-tag fallback lookup failure propagates degraded_empty (never collapses to silent/complete)
+      const fallbackFailEngine = Object.create(engine) as BrainEngine;
+      let fallbackCalls = 0;
+      fallbackFailEngine.listFactsSince = async (...args) => {
+        fallbackCalls += 1;
+        if (fallbackCalls === 1) return [];
+        throw new Error('simulated fallback store outage');
+      };
+      const fbFailRes = await preActionCheckAdapter(fallbackFailEngine, {
+        source_id: sourceId,
+        visibility_ceiling: 'world',
+        remote: false,
+        proposed_action: {
+          kind: 'notification',
+          summary: 'Shard-7 passed on automatic retry #2.',
+          scope_tags: ['ci_update_notice'],
+        },
+      });
+      expect(fbFailRes.outcome).toBe('degraded_empty');
+      expect(fbFailRes.silence_reason).toBeNull();
+      expect(fbFailRes.coverage.failures.some((f) => f.code === 'store_unavailable')).toBe(true);
     });
   });
 }
