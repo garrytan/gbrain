@@ -252,7 +252,13 @@ enum Token {
     Space,
 }
 
-/// The phrase ARE `w1[[:space:]]+w2...`, each word a literal.
+/// A character of the gap between two phrase words: `[[:space:]]` and the no-break spaces U+00A0,
+/// U+2007 and U+202F, as `PHRASE_GAP` in `src/core/search/exact-scan.ts`.
+fn is_phrase_gap(c: char) -> bool {
+    is_pg_space(c) || matches!(c, '\u{a0}' | '\u{2007}' | '\u{202f}')
+}
+
+/// The phrase ARE `w1[[:space:]\u00a0\u2007\u202f]+w2...`, each word a literal.
 struct Phrase {
     tokens: Vec<Token>,
     case_sensitive: bool,
@@ -287,7 +293,7 @@ impl Phrase {
                     }
                     Token::Space => {
                         let mut q = p;
-                        while q < text.len() && is_pg_space(text[q]) {
+                        while q < text.len() && is_phrase_gap(text[q]) {
                             q += 1;
                             next.insert(q);
                         }
@@ -1033,7 +1039,10 @@ mod tests {
             p.snippet("a THE \n\t needle b").as_deref(),
             Some("a THE \n\t needle b")
         );
-        assert!(p.snippet("the\u{A0}needle").is_none());
+        assert!(p.snippet("the\u{A0}needle").is_some());
+        assert!(p.snippet("the\u{2007}needle").is_some());
+        assert!(p.snippet("the\u{202F}needle").is_some());
+        assert!(p.snippet("the\u{200B}needle").is_none());
         assert!(p.snippet("the\u{85}needle").is_some());
         assert!(
             phrase(&["the", "Needle"], true)
