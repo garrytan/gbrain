@@ -1069,7 +1069,7 @@ export class PGLiteEngine implements BrainEngine {
     registerPgliteClosingMarker(this, () => markPgliteClosing(this._lock));
     let canonicalDir = dataDir; let isLeafSymlink = false; let lockedFailed: ReturnType<typeof readRepairFailedMarker> = null;
     if (dataDir) {
-      try { ({ canonicalDir, isLeafSymlink } = resolveLockedPgliteOpenDir(dataDir, this._lock.lockDir)); lockedFailed = readRepairFailedMarker(canonicalDir); if (!lockedFailed) { if (this._lock !== this._adoptedLock) assertPgliteGraduationOpenable(canonicalDir, 'locked'); assertSafePgliteDir(canonicalDir, { command: 'pglite' }); this._savedConfig = { ...config, database_path: canonicalDir }; } }
+      try { ({ canonicalDir, isLeafSymlink } = resolveLockedPgliteOpenDir(dataDir, this._lock.lockDir)); lockedFailed = readRepairFailedMarker(canonicalDir); if (!lockedFailed) { if (this._lock !== this._adoptedLock) assertPgliteGraduationOpenable(canonicalDir, 'locked'); assertSafePgliteDir(canonicalDir, { command: 'pglite' }); } }
       catch (error) { if (this._lock !== this._adoptedLock) await releaseLock(this._lock); this._lock = null; throw error; }
       if (lockedFailed) { if (this._lock !== this._adoptedLock) await releaseLock(this._lock); this._lock = null; throw (await import('./pglite-repair-consent.ts')).repairFailedRefusal(canonicalDir!, lockedFailed); } // engine-dynamic-import-ok: refusal path only, keeps the consent graph off every open
     }
@@ -1100,6 +1100,7 @@ export class PGLiteEngine implements BrainEngine {
     try {
       if (isLeafSymlink) throw { name: 'ErrnoError', errno: 20 }; // Emscripten NODEFS rejects leaf symlinks (ENOTDIR); fail closed before PGlite.create() with no async swap window
       this._db = this._attachDatabase(await preservingProcessExitCode(() => PGlite.create({ dataDir: canonicalDir, loadDataDir, ...embedded })));
+      if (canonicalDir) this._savedConfig = { ...config, database_path: canonicalDir };
       // Snapshot parity: dumpDataDir bakes the build TimeZone, seeded sources'
       // created_at, and persistence_brain.brain_id into the tar. Re-pin the
       // runtime zone, stamp created_at = now(), and roll a fresh brain_id so
@@ -1156,6 +1157,7 @@ export class PGLiteEngine implements BrainEngine {
           );
           if (attempt.status === 'repaired') {
             this._db = this._attachDatabase(attempt.db);
+            if (canonicalDir) this._savedConfig = { ...config, database_path: canonicalDir };
             this.walRepairReceipt = attempt.receipt;
             console.warn(buildWalRepairNotice(attempt.receipt));
             return; // success: lock stays held, normal connect contract

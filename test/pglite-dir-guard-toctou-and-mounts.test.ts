@@ -406,6 +406,8 @@ describe('PGLiteEngine post-lock TOCTOU directory safety re-check', () => {
 
     try {
       await expect(raceEngine.connect({ engine: 'pglite', database_path: leaf })).rejects.toThrow('ErrnoError (errno 20)');
+      // Subsequent reconnect() must keep failing closed on the leaf symlink rather than opening canonicalDir.
+      await expect(raceEngine.reconnect()).rejects.toThrow('ErrnoError (errno 20)');
       expect(existsSync(join(lockedTarget, 'PG_VERSION'))).toBe(false);
       const reacquired = await acquireKernelLockOnly(lockedTarget, { lockDir: pgliteLockDirFor(lockedTarget), timeoutMs: 500 });
       await releaseLock(reacquired);
