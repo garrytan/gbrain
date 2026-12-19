@@ -482,6 +482,60 @@ async function scanPreferenceRuleRows(
   return { allRows, deadlineExceeded };
 }
 
+function collectInScopeAndChainRowIds(
+  allRows: FactRow[],
+  allById: Map<number, FactRow>,
+  flaggedIds: Set<number>,
+  queryScope: RuleResolutionQuery['scope'],
+): { inScopeRowIds: Set<number>; neededForChainIds: Set<number> } {
+  const inScopeRowIds = new Set<number>();
+  const neededForChainIds = new Set<number>();
+  for (const row of allRows) {
+    if (flaggedIds.has(row.id)) continue;
+    const meta = parseRuleContext(row.context);
+    if (!meta && row.kind !== 'preference') continue;
+    const rowScope: RuleScopeDescriptor = meta
+      ? meta.scope
+      : normalizeScope({
+          level: row.entity_slug ? 'entity' : 'global',
+          entity_slug: row.entity_slug,
+        });
+    if (matchAndScoreScope(rowScope, meta?.exceptions ?? [], queryScope).matches) {
+      inScopeRowIds.add(row.id);
+      let nextId = row.superseded_by;
+      const seen = new Set<number>([row.id]);
+      let hops = 0;
+      while (nextId !== null && !seen.has(nextId) && hops < 20) {
+        seen.add(nextId);
+        neededForChainIds.add(nextId);
+        const target = allById.get(nextId);
+        if (!target) break;
+        nextId = target.superseded_by;
+        hops += 1;
+      }
+    }
+  }
+  return { inScopeRowIds, neededForChainIds };
+}
+
+async function lookupRowWithdrawnCached(
+  engine: BrainEngine,
+  row: FactRow,
+  cache: Map<string, boolean>,
+): Promise<{ ok: true; withdrawn: boolean } | { ok: false }> {
+  const key = `${row.source_id}::${row.visibility}::${row.entity_slug ?? ''}::${row.fact}`;
+  const cached = cache.get(key);
+  if (cached !== undefined) return { ok: true, withdrawn: cached };
+  try {
+    const withdrawn = await isFactWithdrawn(engine, row.source_id, row.visibility, row.fact, row.entity_slug);
+    cache.set(key, withdrawn);
+    return { ok: true, withdrawn };
+  } catch (err) {
+    rethrowCapabilityRefusal(err);
+    return { ok: false };
+  }
+}
+
 export async function resolveCurrentRules(
   engine: BrainEngine,
   query: RuleResolutionQuery = {},
@@ -629,33 +683,12 @@ export async function resolveCurrentRules(
 
   // Pre-compute in-scope row IDs and any successor IDs reachable from in-scope rows so
   // out-of-scope rows never execute sequential isFactWithdrawn DB queries or poison diagnostics.
-  const inScopeRowIds = new Set<number>();
-  const neededForChainIds = new Set<number>();
-  for (const row of allRows) {
-    if (flaggedIds.has(row.id)) continue;
-    const meta = parseRuleContext(row.context);
-    if (!meta && row.kind !== 'preference') continue;
-    const rowScope: RuleScopeDescriptor = meta
-      ? meta.scope
-      : normalizeScope({
-          level: row.entity_slug ? 'entity' : 'global',
-          entity_slug: row.entity_slug,
-        });
-    if (matchAndScoreScope(rowScope, meta?.exceptions ?? [], query.scope).matches) {
-      inScopeRowIds.add(row.id);
-      let nextId = row.superseded_by;
-      const seen = new Set<number>([row.id]);
-      let hops = 0;
-      while (nextId !== null && !seen.has(nextId) && hops < 20) {
-        seen.add(nextId);
-        neededForChainIds.add(nextId);
-        const target = allById.get(nextId);
-        if (!target) break;
-        nextId = target.superseded_by;
-        hops += 1;
-      }
-    }
-  }
+  const { inScopeRowIds, neededForChainIds } = collectInScopeAndChainRowIds(
+    allRows,
+    allById,
+    flaggedIds,
+    query.scope,
+  );
 
   for (const row of allRows) {
     if (deadlineExceeded || (deadlineAtMs !== null && Date.now() >= deadlineAtMs)) {
@@ -664,7 +697,6 @@ export async function resolveCurrentRules(
     }
     if (flaggedIds.has(row.id)) continue;
     const meta = parseRuleContext(row.context);
-    // Only consider explicit rule/preference facts or rows carrying anchored rule_meta.
     if (!meta && row.kind !== 'preference') continue;
 
     const isInScope = inScopeRowIds.has(row.id);
@@ -680,21 +712,9 @@ export async function resolveCurrentRules(
     const rowInScope = () => isInScope;
 
     if (!isRowEffectiveAt(row, asOfMs, isHistorical, allById)) {
-      // Standalone withdrawn rules are expired with superseded_by === null; check withdrawal
-      // ONLY if the row matches query.scope so out-of-scope rules never poison internal diagnostics.
       if (!inScopeRemovedOrRevoked && row.expired_at !== null && row.superseded_by === null && rowInScope()) {
-        const wKey = `${row.source_id}::${row.visibility}::${row.entity_slug ?? ''}::${row.fact}`;
-        let withdrawn = withdrawalCache.get(wKey);
-        if (withdrawn === undefined) {
-          try {
-            withdrawn = await isFactWithdrawn(engine, row.source_id, row.visibility, row.fact, row.entity_slug);
-            withdrawalCache.set(wKey, withdrawn);
-          } catch (err) {
-            rethrowCapabilityRefusal(err);
-            withdrawn = false;
-          }
-        }
-        if (withdrawn) inScopeRemovedOrRevoked = true;
+        const check = await lookupRowWithdrawnCached(engine, row, withdrawalCache);
+        if (check.ok && check.withdrawn) inScopeRemovedOrRevoked = true;
       }
       continue;
     }
@@ -706,29 +726,19 @@ export async function resolveCurrentRules(
       source: row.source,
       quoted: meta?.quoted === true,
     });
-    // Fail-closed: if trust-flag enrichment failed, admit only owner-floor tiers (immune to write-gate flagging).
     if (trustEnrichmentFailed && !authority.is_owner_authority) continue;
 
-    // Durable withdrawal check (FAIL-CLOSED for BOTH current and historical as_of queries):
-    // an explicitly revoked/forgotten claim MUST NEVER resurface even when querying an earlier as_of date.
-    const wKey = `${row.source_id}::${row.visibility}::${row.entity_slug ?? ''}::${row.fact}`;
-    let withdrawn = withdrawalCache.get(wKey);
-    if (withdrawn === undefined) {
-      try {
-        withdrawn = await isFactWithdrawn(engine, row.source_id, row.visibility, row.fact, row.entity_slug);
-        withdrawalCache.set(wKey, withdrawn);
-      } catch (err) {
-        rethrowCapabilityRefusal(err);
-        extraFailures.push({
-          code: 'store_unavailable',
-          observable: true,
-          affects_completeness: true,
-          reason: 'withdrawal_check_unavailable',
-        });
-        continue;
-      }
+    const withdrawalCheck = await lookupRowWithdrawnCached(engine, row, withdrawalCache);
+    if (!withdrawalCheck.ok) {
+      extraFailures.push({
+        code: 'store_unavailable',
+        observable: true,
+        affects_completeness: true,
+        reason: 'withdrawal_check_unavailable',
+      });
+      continue;
     }
-    if (withdrawn) {
+    if (withdrawalCheck.withdrawn) {
       if (!inScopeRemovedOrRevoked && rowInScope()) inScopeRemovedOrRevoked = true;
       continue;
     }
