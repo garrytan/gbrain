@@ -92,6 +92,8 @@ import {
   shellQuote,
   stripBootstrapLines,
   systemdUnitPath,
+  unitExecArg,
+  unitSpecifierEscape,
   unitWrapperPath,
 } from './autopilot/jobs.ts';
 import { autopilotInstallConsent, renderInstallDryRun } from './autopilot/install-consent.ts';
@@ -1100,8 +1102,9 @@ function installLaunchd(wrapperPath: string, home: string, repoPath: string, job
  * rewrite existing `on-failure` units in place.
  */
 export function generateSystemdUnit(wrapperPath: string, job?: AutopilotJob): string {
-  const logPath = job && job.kind !== 'default' ? job.logPath : '%h/.gbrain/autopilot.log';
-  const errPath = job && job.kind !== 'default' ? job.errPath : '%h/.gbrain/autopilot.err';
+  // systemd splits ExecStart= on whitespace and expands `%` specifiers and `$` variables: escape as serve's unit does.
+  const logPath = job && job.kind !== 'default' ? unitSpecifierEscape(job.logPath) : '%h/.gbrain/autopilot.log';
+  const errPath = job && job.kind !== 'default' ? unitSpecifierEscape(job.errPath) : '%h/.gbrain/autopilot.err';
   return `[Unit]
 Description=GBrain Autopilot
 After=network-online.target
@@ -1110,7 +1113,7 @@ StartLimitBurst=10
 
 [Service]
 Type=simple
-ExecStart=${wrapperPath}
+ExecStart=${unitExecArg(wrapperPath)}
 Restart=always
 RestartSec=30
 StandardOutput=append:${logPath}
