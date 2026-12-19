@@ -56,6 +56,8 @@ import { boundedBodyPrefixSql, overlaidBoundedRows } from '../page-window/bounde
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 
 const EDGE_CAP = 10;
+/** Inbound edges read in the first page; a hub's full inbound list is read only when this page cannot settle the cap. */
+const INBOUND_FIRST_PAGE = 50;
 const OPEN_THREADS_CAP = 3;
 const OPEN_THREAD_TIMELINE_WINDOW_DAYS = 90;
 const SUGGESTION_CAP = 3;
@@ -647,23 +649,15 @@ async function assembleCard(
   // links.context sentence, or a count. An edge whose origin page is deleted
   // (or, for an untrusted caller, in another source) is left out the same way.
   let endedFacts = 0;
-  const [aka, outLinks, inEdges, backlinkCount, timeline, facts, activeFactCount] = await Promise.all([
+  // Live relationships first so ended ones never push a current edge past the cap.
+  const rank = ({ status, link_type }: { link_type: string } & Partial<TemporalAnnotation>) => (status === 'live' || status === 'disputed' ? 0
+    : status === 'event' || status === 'reference' || !status || LIVENESS_EXEMPT_LINK_TYPES.includes(link_type) ? 1 : 2);
+  const byRank = <T extends { link_type: string } & Partial<TemporalAnnotation>>(rows: T[]): T[] => [...rows].sort((a, b) => rank(a) - rank(b));
+  // The card shows EDGE_CAP edges, outbound first, each side by rank and then in stored order.
+  const outShownOf = (links: Link[]) => byRank((links as Array<Link & Partial<TemporalAnnotation>>).filter(l => l.link_source !== 'mentions')).slice(0, EDGE_CAP);
+  const [aka, outLinks, backlinkCount, timeline, facts, activeFactCount] = await Promise.all([
     readAka(engine, sourceId, pageSlug),
     engine.getLinks(pageSlug, { ...(remote ? { sourceIds: [sourceId] } : { sourceId }), excludePrivate, temporal: { status: 'all' } }).catch(() => []),
-    engine
-      .executeRaw<{ from_slug: string; link_type: string; context: string | null }>(
-        `SELECT f.slug AS from_slug, l.link_type, l.context${TEMPORAL_LINK_SELECT_SQL}
-           FROM links l
-           JOIN pages f ON f.id = l.from_page_id
-           JOIN pages t ON t.id = l.to_page_id
-           ${temporalLinkJoinSql('l', excludePrivate)}
-          WHERE t.slug = $1 AND t.source_id = $2 AND f.source_id = $2 AND f.deleted_at IS NULL
-            AND COALESCE(l.link_source, '') <> 'mentions'${inboundPrivacy}
-          ORDER BY l.id`,
-        [pageSlug, sourceId],
-      )
-      .then(rs => rs.map(r => annotateTemporalRow(r)))
-      .catch(() => [] as Array<{ from_slug: string; link_type: string; context: string | null } & TemporalAnnotation>),
     engine
       .executeRaw<{ n: string | number }>(
         `SELECT COUNT(*) AS n
@@ -711,9 +705,6 @@ async function assembleCard(
       .catch(() => null),
   ]);
 
-  // Live relationships first so ended ones never push a current edge past the cap.
-  const rank = ({ status, type }: EntityCardEdge) => (status === 'live' || status === 'disputed' ? 0
-    : status === 'event' || status === 'reference' || !status || LIVENESS_EXEMPT_LINK_TYPES.includes(type) ? 1 : 2);
   const edgeOf = (l: { link_type: string; context?: string | null } & Partial<TemporalAnnotation>, direction: 'out' | 'in', slug: string): EntityCardEdge => {
     const last = l.stints?.[l.stints.length - 1];
     return {
@@ -722,15 +713,41 @@ async function assembleCard(
       ...(last ? { since: last.from, until: last.until } : {}),
     };
   };
-  const outCandidates = (await worldLinkContexts(engine, readerRemote, (outLinks as Array<Link & Partial<TemporalAnnotation>>)
-    .filter(l => l.link_source !== 'mentions'), storedEdge))
-    .map(l => edgeOf(l, 'out', l.to_slug));
-  const inCandidates = (await worldLinkContexts(engine, readerRemote, inEdges, l => ({ from: { sourceId, slug: l.from_slug }, to: { sourceId, slug: pageSlug }, linkType: l.link_type })))
-    .map(l => edgeOf(l as typeof l & Partial<TemporalAnnotation>, 'in', l.from_slug));
+  const outShown = outShownOf(outLinks);
+  const need = EDGE_CAP - outShown.length;
+  // Inbound edges in link order: a first page of INBOUND_FIRST_PAGE, and the rest only when that page holds fewer live
+  // edges than the card still needs (a live edge outranks the page's others). The page's id is read first, so its links
+  // are read by `to_page_id` alone. A failed read leaves the card without inbound edges, as before.
+  type InboundEdge = { link_id: number | string; from_slug: string; link_type: string; context: string | null } & TemporalAnnotation;
+  let inbound: InboundEdge[] = [];
+  for (let after: number | null = null; need > 0;) {
+    const page: InboundEdge[] | null = await engine
+      .executeRaw<{ link_id: number | string; from_slug: string; link_type: string; context: string | null }>(
+        `SELECT l.id AS link_id, f.slug AS from_slug, l.link_type, l.context${TEMPORAL_LINK_SELECT_SQL}
+           FROM links l
+           JOIN pages f ON f.id = l.from_page_id
+           ${temporalLinkJoinSql('l', excludePrivate)}
+          WHERE l.to_page_id = (SELECT t.id FROM pages t WHERE t.slug = $1 AND t.source_id = $2) AND f.source_id = $2 AND f.deleted_at IS NULL
+            AND COALESCE(l.link_source, '') <> 'mentions'${inboundPrivacy}
+            AND ($3::bigint IS NULL OR l.id > $3::bigint)
+          ORDER BY l.id
+          LIMIT $4`,
+        [pageSlug, sourceId, after, after === null ? INBOUND_FIRST_PAGE : null],
+      )
+      .then(rs => rs.map(r => annotateTemporalRow(r)))
+      .catch(() => null);
+    if (!page) { inbound = []; break; }
+    inbound.push(...page);
+    if (after !== null || page.length < INBOUND_FIRST_PAGE || page.filter(l => rank(l) === 0).length >= need) break;
+    after = Number(page[page.length - 1]!.link_id);
+  }
+  // Which edges show never depends on their contexts, so the remote context check (worldLinkContexts) reads the shown edges only.
+  const inShown = byRank(inbound).slice(0, need);
   const edges: EntityCardEdge[] = [
-    ...[...outCandidates].sort((a, b) => rank(a) - rank(b)),
-    ...[...inCandidates].sort((a, b) => rank(a) - rank(b)),
-  ].slice(0, EDGE_CAP);
+    ...(await worldLinkContexts(engine, readerRemote, outShown, storedEdge)).map(l => edgeOf(l, 'out', l.to_slug)),
+    ...(await worldLinkContexts(engine, readerRemote, inShown, l => ({ from: { sourceId, slug: l.from_slug }, to: { sourceId, slug: pageSlug }, linkType: l.link_type })))
+      .map(l => edgeOf(l, 'in', l.from_slug)),
+  ];
   const summary = safeSynopsis(row, { keepVisibility: remote ? ['world'] : ['private', 'world'] });
   const relationshipNote = await loadRelationshipNotes(engine, [{ slug: pageSlug, source_id: sourceId, summary }], { excludePrivate })
     .then(m => m.get(relationshipNoteKey(sourceId, pageSlug))).catch(() => undefined);
