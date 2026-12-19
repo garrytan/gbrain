@@ -10,6 +10,20 @@ recipes. Pair this doc with `docs/architecture/brains-and-sources.md` (which
 covers the in-brain organization axes) — that doc is about WHICH database;
 this doc is about WHERE that database lives.
 
+> **Engine direction (GBrain v1 today vs. GBrain v2 target):** Today all three
+> topologies run on GBrain v1's supported SQL engines — PGLite locally by
+> default and PostgreSQL + `pgvector` for large, shared, or hosted setups
+> (zero live behavior change, `0` components authorized for deletion today).
+> **GBrain v2** targets **one native Rust engine everywhere** (`local`,
+> `server`, and `hosted` — one local executable and owner-controlled
+> directory for local users), retiring **both** PostgreSQL and PGLite once all
+> seven independent evidence bars pass (including **hosted replication and
+> high availability**, which remain open prerequisites before retiring
+> PostgreSQL on server/hosted topologies). During transition, PostgreSQL and
+> PGLite remain supported strictly for comparison, migration, and rollback
+> with explicit exit conditions; permanent three-engine parity is not the
+> destination. See [Rust Engine Roadmap](./rust-roadmap.md).
+
 ## Quick decision tree
 
 ```
@@ -1091,6 +1105,10 @@ with live-owner dream delegation.
 Status: planned (GBRA-248). None of this runs yet, and nothing reads the
 setting below. Today one process serves one brain; to serve several, run one
 process per brain ([running gbrain on servers today](../guides/servers-today.md)).
+This section describes the transitional v1 TypeScript/SQL embedded-host seam;
+GBrain v2's long-term target is one native Rust engine across `local`,
+`server`, and `hosted` once hosted replication/HA and all independent
+retirement evidence bars are satisfied ([Rust Engine Roadmap](./rust-roadmap.md)).
 
 The embedded core lets a host such as a hosted service run many customers'
 brains in one server process. Each brain is opened from a settings object, and
@@ -1180,6 +1198,7 @@ content-directory and no-root shapes.
 
 ## See also
 
+- [`docs/architecture/rust-roadmap.md`](./rust-roadmap.md) — GBrain v2 single native Rust engine north star, transitional exit conditions, and reconciled retirement inventory
 - `docs/guides/bootstrap.md` — `gbrain bootstrap`, the paved-road paste-in
   install for Topology 1 with a desktop coding agent (interview, hooks,
   MCP registration, verify).
