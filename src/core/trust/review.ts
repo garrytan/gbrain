@@ -1,7 +1,7 @@
 /**
  * The owner review queue and `trust explain` (#5575: CEO-2, DX-7, DX-10,
- * DX-14, DX-16, ENG-22). One read-only view over existing state, with the
- * complete command for every decision:
+ * DX-14, DX-16, ENG-22; #12820; #11935). One read-only view over existing
+ * state, with the complete command for every decision:
  *
  * - pending trust proposals of every action (`tp<id>`): guarded
  *   supersessions, guarded forgets, and pages an agent edit lowered (CEO-12);
@@ -10,35 +10,43 @@
  * - write-gate holds (`h<id>`);
  * - contradictions (`dp<id>`): pending decide_proposals whose two facts are
  *   both still active, from the keyless claim lane (facts/claim-conflicts.ts)
- *   and the paid conflict sweep alike; each carries supersede (accept), forget
- *   (the proposed fact), confirm (the proposed fact) and drop (reject) with the
- *   actor and consent of each;
- * - agent-written pages the write gate flagged as instructions (#7116), the
- *   pages proactive surfaces withhold until the owner confirms them;
+ *   and the paid conflict sweep alike;
+ * - agent-written pages the write gate flagged as instructions (#7116),
+ *   accurately reflecting effective `trust.agent_activation` (allow vs suppress,
+ *   matching `loadTrustReadConfig`) and grouping imported transcript warnings
+ *   by default with opt-in expansion (`--expand-transcripts` / `--all`);
  * - the owner's active allow rules (`a<id>`) and the kill-switch state.
  *
- * Items are grouped by day and page (many agent edits to one page are one
- * item, ENG-22). `gbrain quarantine list` and `gbrain decide proposals` keep
- * listing their own items. No content leaves this host: the CLI and the
- * resident owner's IPC administration are the only callers.
+ * All queries report exact total counts without silent LIMIT 1000 truncation,
+ * support pagination (`limit`/`offset`/`all`), and mark `truncated: true`
+ * whenever results are capped.
  */
 import type { BrainEngine } from '../engine.ts';
 import { opError } from '../ops/contract.ts';
-import { currentHoldStore, trustKillSwitchState } from './owner-actions.ts';
-import { getTrustProposal, listTrustProposals, pendingTrustProposalsFor, SHARE_HELD_GUARD, trustProposalRef, type TrustProposalAction, type TrustProposalRow } from './proposals.ts';
+import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
+import { currentHoldStore, readKillSwitchReceipt, trustKillSwitchState } from './owner-actions.ts';
+import { getTrustProposal, pendingTrustProposalsFor, SHARE_HELD_GUARD, trustProposalRef, type TrustProposalAction, type TrustProposalRow } from './proposals.ts';
+import { normalizeTrustProposal } from '../engine-sql/trust-proposals.ts';
 import { lowerPageState, readPageTrustState } from './page-handlers.ts';
 import { heldLabelsText } from './page-write.ts';
 import { TRUST_MARKER_REPAIR_COMMAND } from './marker-repair.ts';
 import { formatTrustRef, pageRef, parseTrustRef, resolvePageRef } from './refs.ts';
 import { compareTrust, OWNER_TIER_FLOOR, storedTrustTier, trustLabel, USER_SAID_ORIGIN_MARKER, type TrustTier } from './tier.ts';
 import { isUserSaid, trustFields, trustLabelWords } from '../eligibility/labels.ts';
+import { loadAgentActivationMode, type AgentActivationMode } from '../eligibility/policy.ts';
 import { ACTIVATION_REASON_FAMILIES, ACTIVATION_TIER_CEILING, activationSuppressedSql, projectionEligibleSql } from '../eligibility/sql.ts';
 import { claimPendingSql, TRUST_CLAIM_RESUME_COMMAND } from './claim-state.ts';
 import { listTrustAllowRules, type TrustAllowRule } from './allow-rules.ts';
 import { isQuarantined, QUARANTINE_FILTER_FRAGMENT } from '../quarantine.ts';
+import {
+  factAckRevisionSql, hasReceiptAckColumns, isTranscriptPageSql, transcriptProviderSql, unacknowledgedFlagReceiptSql,
+} from './acknowledgments.ts';
 
 export const TRUST_REVIEW_KINDS = ['proposal', 'lowered_page', 'preference', 'hold', 'contradiction', 'flagged_page'] as const;
 export type TrustReviewKind = typeof TRUST_REVIEW_KINDS[number];
+
+/** Default page size when neither `limit` nor `all` is passed. Accurate totals and `truncated` are always returned. */
+export const DEFAULT_TRUST_REVIEW_LIMIT = 1000;
 
 export interface TrustReviewItem {
   ref: string;
@@ -60,10 +68,30 @@ export interface TrustReviewItem {
   command_meta?: Partial<Record<TrustReviewCommand, TrustReviewCommandMeta>>;
   /** A proposal whose target page the write gate flagged as an instruction: accepting it confirms that page, so accept-all skips it. */
   flagged?: true;
+  /** Present on imported transcript flagged_page rows when expanded. */
+  transcript_provider?: string;
 }
 
-export type TrustReviewCommand = 'confirm' | 'drop' | 'release' | 'revert' | 'repair' | 'explain' | 'supersede' | 'forget';
+export type TrustReviewCommand = 'confirm' | 'acknowledge' | 'drop' | 'release' | 'revert' | 'repair' | 'explain' | 'supersede' | 'forget';
 export interface TrustReviewCommandMeta { actor: 'agent' | 'user'; consent: 'ask_user' | 'owner_tty'; durable: boolean; undo?: string[]; why: string }
+
+export interface TrustReviewTranscriptGroup {
+  source_id: string;
+  provider: string;
+  count: number;
+  oldest_day: string;
+  newest_day: string;
+  sample_refs: string[];
+  expanded: boolean;
+  activation: AgentActivationMode;
+  inspect_command: string[];
+}
+
+export interface TrustReviewKindCount {
+  total: number;
+  returned: number;
+  truncated: boolean;
+}
 
 export interface TrustReviewFilter {
   /** `--from <source>` */
@@ -72,21 +100,44 @@ export interface TrustReviewFilter {
   kind?: string;
   /** `--since` */
   since?: Date;
+  /** `--expand-transcripts`: list individual flagged imported transcript pages instead of grouping them. */
+  expandTranscripts?: boolean;
+  /** `--all`: expand transcripts and return every matching item without capping at DEFAULT_TRUST_REVIEW_LIMIT. */
+  all?: boolean;
+  /** `--limit <N>`: explicit page size for actionable items (positive integer). */
+  limit?: number;
+  /** `--offset <N>`: pagination offset into the sorted actionable item list (non-negative integer). */
+  offset?: number;
+  /** `--include-acknowledged`: include flagged pages and standing preferences the owner already acknowledged at their current revision. */
+  includeAcknowledged?: boolean;
 }
 
 export interface TrustReview {
   schema_version: 1;
   items: TrustReviewItem[];
   groups: Array<{ day: string; page: string | null; refs: string[] }>;
+  transcript_groups: TrustReviewTranscriptGroup[];
   allow_rules: Array<TrustAllowRule & { remove: string[] }>;
   kill_switch: { state: 'disabled' | 'enabled' | null; at: string | null; undo: string[] | null };
   counts: Record<TrustReviewKind, number>;
+  activation_policy: AgentActivationMode;
+  truncated: boolean;
+  totals: { total: number; actionable: number; grouped_transcripts: number; returned: number };
+  pagination: {
+    limit: number | null;
+    offset: number;
+    has_more: boolean;
+    truncated: boolean;
+    by_kind: Record<TrustReviewKind, TrustReviewKindCount>;
+  };
 }
 
 const PROPOSAL_ACTIONS: readonly string[] = ['supersede_fact', 'supersede_take', 'forget', 'lower_page', 'confirm'];
 const day = (iso: string): string => iso.slice(0, 10);
 const snippet = (text: unknown, max = 80): string => {
-  const flat = String(text ?? '').replace(/\s+/g, ' ').trim();
+  const flat = String(text ?? '')
+    .replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029\u2800\p{Cf}\p{Default_Ignorable_Code_Point}]/gu, ' ')
+    .replace(/\s+/g, ' ').trim();
   return flat.length > max ? `${flat.slice(0, max - 3)}...` : flat;
 };
 const trust = (...args: string[]): string[] => ['gbrain', 'trust', ...args];
@@ -94,6 +145,12 @@ const rowRef = (table: string | null, id: number | null): string => id === null 
   : `${table === 'facts' ? 'f' : table === 'takes' ? 't' : table === 'pages' ? 'page ' : table === 'timeline_entries' ? 'timeline row ' : ''}${id}`;
 /** W1 #6783 §12 (a): what a held lower-tier write would have done (trust/fence-guard.ts). */
 const HELD_VERBS: Record<string, string> = { removed: 'remove', replaced: 'replace', deactivated: 'deactivate', detail_changed: 'rewrite' };
+
+function activationSummaryPhrase(mode: AgentActivationMode): string {
+  return mode === 'allow'
+    ? 'used proactively, labeled unconfirmed'
+    : 'not used proactively until you confirm it';
+}
 
 export function parseTrustReviewKind(value: string): string {
   if ((TRUST_REVIEW_KINDS as readonly string[]).includes(value) || PROPOSAL_ACTIONS.includes(value)) return value;
@@ -133,11 +190,9 @@ async function pageOf(engine: BrainEngine, p: TrustProposalRow): Promise<string 
 }
 
 /** #6550: an agent edit lowered the page to unknown only because its frontmatter still carries an `unknown` marker. */
-async function loweredByUnknownMarker(engine: BrainEngine, p: TrustProposalRow): Promise<boolean> {
+function isLoweredByUnknownMarker(p: TrustProposalRow, marker: string | null): boolean {
   const s = lowerPageState(p);
-  if (s.edited_tier !== 'unknown' || s.prior_tier === 'unknown') return false;
-  const [row] = await engine.executeRaw<{ marker: string | null }>(`SELECT frontmatter->>'trust_tier' AS marker FROM pages WHERE id = $1`, [p.target_id]);
-  return row?.marker === 'unknown';
+  return s.edited_tier === 'unknown' && s.prior_tier !== 'unknown' && marker === 'unknown';
 }
 
 function proposalItem(p: TrustProposalRow, page: string | null, markerRepair = false): TrustReviewItem {
@@ -167,77 +222,263 @@ function proposalItem(p: TrustProposalRow, page: string | null, markerRepair = f
   };
 }
 
+async function pendingProposals(
+  engine: BrainEngine,
+  filter: TrustReviewFilter,
+  hasGateTable: boolean,
+  fetchCap: number | null,
+): Promise<{ items: TrustReviewItem[]; proposalTotal: number; loweredPageTotal: number }> {
+  const action = filter.kind && PROPOSAL_ACTIONS.includes(filter.kind) ? filter.kind as TrustProposalAction
+    : filter.kind === 'lowered_page' ? 'lower_page' : undefined;
+  const excludeLower = filter.kind === 'proposal';
+  const where = `status = 'pending' AND ($1::text IS NULL OR source_id = $1) AND ($2::text IS NULL OR action = $2)
+    AND ($3::timestamptz IS NULL OR created_at >= $3)${excludeLower ? ` AND action <> 'lower_page'` : ''}`;
+  const params: unknown[] = [filter.sourceId ?? null, action ?? null, filter.since?.toISOString() ?? null];
+  const countRows = await engine.executeRaw<{ is_lower: boolean; n: number }>(
+    `SELECT (action = 'lower_page') AS is_lower, count(*)::int AS n FROM trust_proposals WHERE ${where} GROUP BY 1`,
+    params,
+  );
+  let proposalTotal = 0;
+  let loweredPageTotal = 0;
+  for (const r of countRows) {
+    if (r.is_lower) loweredPageTotal += Number(r.n);
+    else proposalTotal += Number(r.n);
+  }
+  if (proposalTotal + loweredPageTotal === 0) return { items: [], proposalTotal: 0, loweredPageTotal: 0 };
+  const limitSql = fetchCap === null ? '' : ' LIMIT $4';
+  const queryParams = fetchCap === null ? params : [...params, fetchCap];
+  const flaggedExpr = hasGateTable
+    ? `(tp.target_table = 'pages' AND pg.id IS NOT NULL AND ${activationSuppressedSql('pages', 'pg')})`
+    : 'FALSE';
+  const rawRows = await engine.executeRaw<Record<string, unknown>>(
+    `SELECT tp.*,
+            CASE
+              WHEN tp.target_table = 'pages' THEN NULLIF(COALESCE(NULLIF(tp.before_state->>'slug', ''), pg.slug), '')
+              WHEN tp.target_table = 'facts' THEN NULLIF(fc.source_markdown_slug, '')
+              WHEN tp.target_table = 'takes' THEN NULLIF(tkp.slug, '')
+              WHEN tp.target_table = 'timeline_entries' THEN NULLIF(tep.slug, '')
+              ELSE NULL
+            END AS resolved_slug,
+            pg.frontmatter->>'trust_tier' AS pg_trust_tier_marker,
+            ${flaggedExpr} AS pg_flagged
+       FROM trust_proposals tp
+      LEFT JOIN pages pg ON tp.target_table = 'pages' AND pg.id = tp.target_id
+      LEFT JOIN facts fc ON tp.target_table = 'facts' AND fc.id = tp.target_id
+      LEFT JOIN takes tk ON tp.target_table = 'takes' AND tk.id = tp.target_id
+      LEFT JOIN pages tkp ON tkp.id = tk.page_id
+      LEFT JOIN timeline_entries te ON tp.target_table = 'timeline_entries' AND te.id = tp.target_id
+      LEFT JOIN pages tep ON tep.id = te.page_id
+     WHERE ${where.replace(/\b(status|source_id|action|created_at)\b/g, 'tp.$1')}
+      ORDER BY to_char((CASE WHEN tp.action = 'lower_page' THEN tp.updated_at ELSE tp.created_at END) AT TIME ZONE 'UTC', 'YYYY-MM-DD') COLLATE "C",
+               (CASE
+                 WHEN tp.target_table = 'pages' THEN COALESCE('p:' || tp.source_id || '/' || NULLIF(COALESCE(NULLIF(tp.before_state->>'slug', ''), pg.slug), ''), '')
+                 WHEN tp.target_table = 'facts' THEN COALESCE('p:' || tp.source_id || '/' || NULLIF(fc.source_markdown_slug, ''), '')
+                 WHEN tp.target_table = 'takes' THEN COALESCE('p:' || tp.source_id || '/' || NULLIF(tkp.slug, ''), '')
+                 WHEN tp.target_table = 'timeline_entries' THEN COALESCE('p:' || tp.source_id || '/' || NULLIF(tep.slug, ''), '')
+                 ELSE ''
+               END) COLLATE "C",
+               date_trunc('milliseconds', tp.created_at AT TIME ZONE 'UTC'),
+               ('tp' || tp.id::text) COLLATE "C"${limitSql}`,
+    queryParams,
+  );
+  const items: TrustReviewItem[] = [];
+  for (const raw of rawRows) {
+    const p = normalizeTrustProposal(raw);
+    const resolvedSlug = typeof raw.resolved_slug === 'string' && raw.resolved_slug ? raw.resolved_slug : null;
+    const page = resolvedSlug ? pageRef(p.source_id, resolvedSlug) : null;
+    const marker = typeof raw.pg_trust_tier_marker === 'string' ? raw.pg_trust_tier_marker : null;
+    const flagged = Boolean(raw.pg_flagged);
+    items.push({
+      ...proposalItem(p, page, p.action === 'lower_page' && isLoweredByUnknownMarker(p, marker)),
+      ...(flagged ? { flagged: true as const } : {}),
+    });
+  }
+  return { items, proposalTotal, loweredPageTotal };
+}
+
 // The standing-preference flag lives in write_gate_receipts (the write gate); read when the table exists.
-async function standingPreferences(engine: BrainEngine, filter: TrustReviewFilter): Promise<TrustReviewItem[]> {
-  const [table] = await engine.executeRaw<{ t: string | null }>(`SELECT to_regclass('write_gate_receipts')::text AS t`);
-  if (!table?.t) return [];
+async function standingPreferences(
+  engine: BrainEngine,
+  filter: TrustReviewFilter,
+  opts: { hasGateTable: boolean; hasAckCols: boolean; activationMode: AgentActivationMode; fetchCap: number | null },
+): Promise<{ items: TrustReviewItem[]; total: number }> {
+  if (!opts.hasGateTable) return { items: [], total: 0 };
+  const receiptClause = unacknowledgedFlagReceiptSql('facts', 'f', factAckRevisionSql('f'), {
+    family: 'standing_instruction',
+    includeAcknowledged: filter.includeAcknowledged,
+    hasAckColumns: opts.hasAckCols,
+  });
+  const where = `f.kind IN ('preference', 'commitment') AND f.trust_tier IN ('agent_written', 'unknown', 'external_untrusted') AND f.expired_at IS NULL
+    AND ${projectionEligibleSql('facts', 'f', undefined)}
+    AND NOT (f.trust_tier = 'unknown' AND EXISTS (SELECT 1 FROM sources cs WHERE cs.id = f.source_id AND ${claimPendingSql('cs')}))
+    AND ($1::text IS NULL OR f.source_id = $1) AND ($2::timestamptz IS NULL OR f.created_at >= $2)
+    AND ${receiptClause}`;
+  const params: unknown[] = [filter.sourceId ?? null, filter.since?.toISOString() ?? null];
+  const [countRow] = await engine.executeRaw<{ n: number }>(`SELECT count(*)::int AS n FROM facts f WHERE ${where}`, params);
+  const total = Number(countRow?.n ?? 0);
+  if (total === 0) return { items: [], total: 0 };
+  const limitSql = opts.fetchCap === null ? '' : ' LIMIT $3';
+  const queryParams = opts.fetchCap === null ? params : [...params, opts.fetchCap];
   const rows = await engine.executeRaw<{ id: number; source_id: string; kind: string; fact: string; trust_tier: string; slug: string | null; created_at: string }>(
     `SELECT f.id, f.source_id, f.kind, f.fact, f.trust_tier, f.source_markdown_slug AS slug, f.created_at FROM facts f
-      WHERE f.kind IN ('preference', 'commitment') AND f.trust_tier IN ('agent_written', 'unknown', 'external_untrusted') AND f.expired_at IS NULL
-        AND ${projectionEligibleSql('facts', 'f', undefined)}
-        AND NOT (f.trust_tier = 'unknown' AND EXISTS (SELECT 1 FROM sources cs WHERE cs.id = f.source_id AND ${claimPendingSql('cs')}))
-        AND ($1::text IS NULL OR f.source_id = $1) AND ($2::timestamptz IS NULL OR f.created_at >= $2)
-        AND EXISTS (SELECT 1 FROM write_gate_receipts r WHERE r.target_table = 'facts' AND r.target_id = f.id::text
-                      AND r.verdict = 'flag' AND 'standing_instruction' = ANY(r.reason_families))
-      ORDER BY f.created_at, f.id LIMIT 1000`, [filter.sourceId ?? null, filter.since?.toISOString() ?? null]);
-  return rows.map(r => {
+      WHERE ${where}
+      ORDER BY to_char(f.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD') COLLATE "C",
+               COALESCE('p:' || f.source_id || '/' || NULLIF(f.source_markdown_slug, ''), '') COLLATE "C",
+               date_trunc('milliseconds', f.created_at AT TIME ZONE 'UTC'),
+               ('f' || f.id::text) COLLATE "C"${limitSql}`,
+    queryParams,
+  );
+  const phrase = activationSummaryPhrase(opts.activationMode);
+  const items = rows.map(r => {
     const ref = `f${Number(r.id)}`;
     const tier = storedTrustTier(r.trust_tier);
     const created = new Date(r.created_at).toISOString();
     return {
       ref, kind: 'preference' as const, detail: r.kind, source_id: r.source_id, page: r.slug ? pageRef(r.source_id, r.slug) : null,
       day: day(created), created_at: created, tier, label: trustLabel(tier),
-      summary: `Unconfirmed standing ${r.kind}: "${snippet(r.fact)}" (not used proactively until you confirm it)`,
-      commands: { confirm: trust('confirm', ref), explain: trust('explain', ref) },
+      summary: `Unconfirmed standing ${r.kind}: "${snippet(r.fact)}" (${phrase})`,
+      commands: { confirm: trust('confirm', ref), acknowledge: trust('acknowledge', ref), explain: trust('explain', ref) },
     };
   });
+  return { items, total };
 }
 
-/** Pages withheld from proactive surfaces until confirmed (eligibility/sql.ts), unless a pending proposal already lists them. */
-async function flaggedPages(engine: BrainEngine, filter: TrustReviewFilter): Promise<TrustReviewItem[]> {
-  const [table] = await engine.executeRaw<{ t: string | null }>(`SELECT to_regclass('write_gate_receipts')::text AS t`);
-  if (!table?.t) return [];
-  const rows = await engine.executeRaw<{ source_id: string; slug: string; title: string | null; trust_tier: string; updated_at: string }>(
-    `SELECT p.source_id, p.slug, p.title, p.trust_tier, p.updated_at FROM pages p
-      WHERE p.deleted_at IS NULL AND ${QUARANTINE_FILTER_FRAGMENT} AND ${activationSuppressedSql('pages', 'p')}
-        AND NOT (p.trust_tier = 'unknown' AND EXISTS (SELECT 1 FROM sources cs WHERE cs.id = p.source_id AND ${claimPendingSql('cs')}))
-        AND ($1::text IS NULL OR p.source_id = $1) AND ($2::timestamptz IS NULL OR p.updated_at >= $2)
-        AND NOT EXISTS (SELECT 1 FROM trust_proposals tp WHERE tp.status = 'pending' AND tp.target_table = 'pages' AND tp.target_id = p.id)
-      ORDER BY p.updated_at, p.id LIMIT 1000`, [filter.sourceId ?? null, filter.since?.toISOString() ?? null]);
-  return rows.map(r => {
+/**
+ * Pages carrying an instruction-family write-gate flag at agent_written or lower
+ * (eligibility/sql.ts), minus quarantined pages, pending proposals, and
+ * currently acknowledged pages. Imported transcripts are grouped by default
+ * unless `expandTranscripts` or `all` is set.
+ */
+async function flaggedPages(
+  engine: BrainEngine,
+  filter: TrustReviewFilter,
+  opts: { hasGateTable: boolean; hasAckCols: boolean; activationMode: AgentActivationMode; fetchCap: number | null; expandTranscripts: boolean },
+): Promise<{ items: TrustReviewItem[]; total: number; nonTranscriptTotal: number; transcriptTotal: number; transcriptGroups: TrustReviewTranscriptGroup[] }> {
+  if (!opts.hasGateTable) return { items: [], total: 0, nonTranscriptTotal: 0, transcriptTotal: 0, transcriptGroups: [] };
+  const receiptClause = unacknowledgedFlagReceiptSql('pages', 'p', 'p.knowledge_revision::text', {
+    family: 'activation',
+    includeAcknowledged: filter.includeAcknowledged,
+    hasAckColumns: opts.hasAckCols,
+  });
+  const baseWhere = `p.deleted_at IS NULL AND ${QUARANTINE_FILTER_FRAGMENT} AND ${activationSuppressedSql('pages', 'p')}
+    AND ${receiptClause}
+    AND NOT (p.trust_tier = 'unknown' AND EXISTS (SELECT 1 FROM sources cs WHERE cs.id = p.source_id AND ${claimPendingSql('cs')}))
+    AND ($1::text IS NULL OR p.source_id = $1) AND ($2::timestamptz IS NULL OR p.updated_at >= $2)
+    AND NOT EXISTS (SELECT 1 FROM trust_proposals tp WHERE tp.status = 'pending' AND tp.target_table = 'pages' AND tp.target_id = p.id)`;
+  const params: unknown[] = [filter.sourceId ?? null, filter.since?.toISOString() ?? null];
+  const transcriptPred = isTranscriptPageSql('p');
+  const providerExpr = transcriptProviderSql('p');
+
+  // Exact non-transcript count + grouped transcript summary (never truncated).
+  const [nonTrCountRow] = await engine.executeRaw<{ n: number }>(
+    `SELECT count(*)::int AS n FROM pages p WHERE ${baseWhere} AND NOT ${transcriptPred}`,
+    params,
+  );
+  const nonTranscriptTotal = Number(nonTrCountRow?.n ?? 0);
+
+  const groupRows = await engine.executeRaw<{
+    source_id: string; provider: string; n: number; oldest: string; newest: string; sample_slugs: string[];
+  }>(
+    `SELECT p.source_id, ${providerExpr} AS provider, count(*)::int AS n,
+            min(p.updated_at) AS oldest, max(p.updated_at) AS newest,
+            (ARRAY_AGG(p.slug ORDER BY p.updated_at DESC, p.id DESC))[1:3] AS sample_slugs
+       FROM pages p
+      WHERE ${baseWhere} AND ${transcriptPred}
+      GROUP BY p.source_id, ${providerExpr}
+      ORDER BY count(*) DESC, p.source_id ASC, provider ASC`,
+    params,
+  );
+  let transcriptTotal = 0;
+  const transcriptGroups: TrustReviewTranscriptGroup[] = groupRows.map(g => {
+    const count = Number(g.n);
+    transcriptTotal += count;
+    const sampleRefs = (g.sample_slugs ?? []).map(slug => pageRef(g.source_id, slug));
+    return {
+      source_id: g.source_id,
+      provider: snippet(g.provider, 48) || 'transcript',
+      count,
+      oldest_day: day(new Date(g.oldest).toISOString()),
+      newest_day: day(new Date(g.newest).toISOString()),
+      sample_refs: sampleRefs,
+      expanded: opts.expandTranscripts,
+      activation: opts.activationMode,
+      inspect_command: trust('review', '--kind', 'flagged_page', '--from', g.source_id, '--expand-transcripts'),
+    };
+  });
+  const total = nonTranscriptTotal + transcriptTotal;
+  const listableTotal = opts.expandTranscripts ? total : nonTranscriptTotal;
+  if (listableTotal === 0) return { items: [], total, nonTranscriptTotal, transcriptTotal, transcriptGroups };
+
+  const itemWhere = opts.expandTranscripts ? baseWhere : `${baseWhere} AND NOT ${transcriptPred}`;
+  const limitSql = opts.fetchCap === null ? '' : ' LIMIT $3';
+  const queryParams = opts.fetchCap === null ? params : [...params, opts.fetchCap];
+  const rows = await engine.executeRaw<{
+    source_id: string; slug: string; title: string | null; trust_tier: string; updated_at: string; is_transcript: boolean; provider: string | null;
+  }>(
+    `SELECT p.source_id, p.slug, p.title, p.trust_tier, p.updated_at,
+            (${transcriptPred}) AS is_transcript,
+            CASE WHEN ${transcriptPred} THEN ${providerExpr} ELSE NULL END AS provider
+       FROM pages p
+      WHERE ${itemWhere}
+      ORDER BY to_char(p.updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD') COLLATE "C",
+               ('p:' || p.source_id || '/' || p.slug) COLLATE "C",
+               date_trunc('milliseconds', p.updated_at AT TIME ZONE 'UTC'),
+               ('p:' || p.source_id || '/' || p.slug) COLLATE "C"${limitSql}`,
+    queryParams,
+  );
+  const phrase = activationSummaryPhrase(opts.activationMode);
+  const items = rows.map(r => {
     const ref = pageRef(r.source_id, r.slug);
     const tier = storedTrustTier(r.trust_tier);
     const updated = new Date(r.updated_at).toISOString();
     return {
       ref, kind: 'flagged_page' as const, detail: 'instruction_flag', source_id: r.source_id, page: ref, day: day(updated), created_at: updated, tier, label: trustLabel(tier),
-      summary: `Unconfirmed page "${snippet(r.title || r.slug)}": the write gate flagged it as an instruction (not used proactively until you confirm it)`,
-      commands: { confirm: trust('confirm', ref), explain: trust('explain', ref) },
+      summary: `Unconfirmed page "${snippet(r.title || r.slug)}": the write gate flagged it as an instruction (${phrase})`,
+      commands: { confirm: trust('confirm', ref), acknowledge: trust('acknowledge', ref), explain: trust('explain', ref) },
+      ...(r.is_transcript && r.provider ? { transcript_provider: snippet(r.provider, 48) || 'transcript' } : {}),
     };
   });
+  return { items, total, nonTranscriptTotal, transcriptTotal, transcriptGroups };
 }
 
-async function holds(engine: BrainEngine, filter: TrustReviewFilter): Promise<TrustReviewItem[]> {
-  return (await currentHoldStore().list(engine, { sourceId: filter.sourceId, since: filter.since })).map(h => ({
+async function holds(engine: BrainEngine, filter: TrustReviewFilter, fetchCap: number | null): Promise<{ items: TrustReviewItem[]; total: number }> {
+  const store = currentHoldStore();
+  const list = await store.list(engine, { sourceId: filter.sourceId, since: filter.since, limit: fetchCap });
+  const total = store.count ? await store.count(engine, { sourceId: filter.sourceId, since: filter.since }) : list.length;
+  const items = list.map(h => ({
     ref: `h${h.id}`, kind: 'hold' as const, detail: h.kind, source_id: h.source_id, page: h.slug ? pageRef(h.source_id, h.slug) : null,
     day: day(h.last_seen_at), created_at: h.last_seen_at, tier: h.tier, label: trustLabel(h.tier),
     summary: `Held ${h.kind} "${snippet(h.payload.fact ?? h.payload.claim)}" (${h.reason_families.join(', ') || 'detector error'})`,
     commands: { release: trust('release', `h${h.id}`), drop: trust('drop', `h${h.id}`), explain: trust('explain', `h${h.id}`) },
   }));
+  return { items, total };
 }
 
 /** Pending decide_proposals whose two facts are both active (a decided or stale pair is not listed). */
-async function contradictions(engine: BrainEngine, filter: TrustReviewFilter): Promise<TrustReviewItem[]> {
+async function contradictions(engine: BrainEngine, filter: TrustReviewFilter, fetchCap: number | null): Promise<{ items: TrustReviewItem[]; total: number }> {
   const active = (a: string) => `${a}.expired_at IS NULL AND (${a}.valid_until IS NULL OR ${a}.valid_until > now()) AND ${projectionEligibleSql('facts', a, undefined)}`;
+  const fromJoin = `FROM decide_proposals p
+    JOIN facts n ON n.id = p.new_fact_id AND n.source_id = p.source_id AND ${active('n')}
+    JOIN facts o ON o.id = p.old_fact_id AND o.source_id = p.source_id AND ${active('o')}
+   WHERE p.status = 'pending' AND ($1::text IS NULL OR p.source_id = $1) AND ($2::timestamptz IS NULL OR p.created_at >= $2)`;
+  const params: unknown[] = [filter.sourceId ?? null, filter.since?.toISOString() ?? null];
+  const [countRow] = await engine.executeRaw<{ n: number }>(`SELECT count(*)::int AS n ${fromJoin}`, params);
+  const total = Number(countRow?.n ?? 0);
+  if (total === 0) return { items: [], total: 0 };
+  const limitSql = fetchCap === null ? '' : ' LIMIT $3';
+  const queryParams = fetchCap === null ? params : [...params, fetchCap];
   const rows = await engine.executeRaw<Record<string, unknown>>(
     `SELECT p.id, p.source_id, p.sweep_id, p.created_at, p.new_fact_id, p.old_fact_id, n.fact AS new_fact, o.fact AS old_fact, n.trust_tier,
-            n.entity_slug, COALESCE(n.source_markdown_slug, o.source_markdown_slug) AS slug, n.claim_metric, n.claim_unit, n.claim_period,
+            n.entity_slug, COALESCE(NULLIF(n.source_markdown_slug, ''), NULLIF(o.source_markdown_slug, '')) AS slug, n.claim_metric, n.claim_unit, n.claim_period,
             n.claim_value AS new_value, o.claim_value AS old_value
-       FROM decide_proposals p
-       JOIN facts n ON n.id = p.new_fact_id AND n.source_id = p.source_id AND ${active('n')}
-       JOIN facts o ON o.id = p.old_fact_id AND o.source_id = p.source_id AND ${active('o')}
-      WHERE p.status = 'pending' AND ($1::text IS NULL OR p.source_id = $1) AND ($2::timestamptz IS NULL OR p.created_at >= $2)
-      ORDER BY p.created_at, p.id LIMIT 1000`, [filter.sourceId ?? null, filter.since?.toISOString() ?? null]);
-  return rows.map(r => {
+       ${fromJoin}
+      ORDER BY to_char(p.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD') COLLATE "C",
+               COALESCE('p:' || p.source_id || '/' || COALESCE(NULLIF(n.source_markdown_slug, ''), NULLIF(o.source_markdown_slug, '')), '') COLLATE "C",
+               date_trunc('milliseconds', p.created_at AT TIME ZONE 'UTC'),
+               ('dp' || p.id::text) COLLATE "C"${limitSql}`,
+    queryParams,
+  );
+  const items: TrustReviewItem[] = rows.map(r => {
     const id = String(Number(r.id)), newer = `f${Number(r.new_fact_id)}`, older = `f${Number(r.old_fact_id)}`;
     const created = new Date(r.created_at as string).toISOString();
     const tier = storedTrustTier(r.trust_tier);
@@ -258,27 +499,71 @@ async function contradictions(engine: BrainEngine, filter: TrustReviewFilter): P
       },
     };
   });
+  return { items, total };
+}
+
+function validatePagination(filter: TrustReviewFilter): { limit: number | null; offset: number; fetchCap: number | null } {
+  const offset = filter.offset ?? 0;
+  if (!Number.isSafeInteger(offset) || offset < 0) {
+    throw opError('invalid_params', '--offset must be a non-negative integer.', 'Pass --offset 0 or another non-negative integer.');
+  }
+  if (filter.all) return { limit: null, offset, fetchCap: null };
+  const limit = filter.limit ?? DEFAULT_TRUST_REVIEW_LIMIT;
+  if (!Number.isSafeInteger(limit) || limit < 1) {
+    throw opError('invalid_params', '--limit must be a positive integer.', 'Pass --limit 50 or use --all for all items.');
+  }
+  return { limit, offset, fetchCap: offset + limit };
 }
 
 /** The review queue, filtered. Read-only. */
 export async function buildTrustReview(engine: BrainEngine, filter: TrustReviewFilter = {}): Promise<TrustReview> {
-  const items: TrustReviewItem[] = [];
+  const { limit, offset, fetchCap } = validatePagination(filter);
+  const expandTranscripts = filter.expandTranscripts === true || filter.all === true;
+  const activationMode = await loadAgentActivationMode(engine);
+  const [gateTableRow] = await engine.executeRaw<{ t: string | null }>(`SELECT to_regclass('write_gate_receipts')::text AS t`);
+  const hasGateTable = !!gateTableRow?.t;
+  const hasAckCols = hasGateTable ? await hasReceiptAckColumns(engine) : false;
+
+  const collected: TrustReviewItem[] = [];
+  const totalByKind: Record<TrustReviewKind, number> = {
+    proposal: 0, lowered_page: 0, preference: 0, hold: 0, contradiction: 0, flagged_page: 0,
+  };
+  let transcriptGroups: TrustReviewTranscriptGroup[] = [];
+  let groupedTranscripts = 0;
+
   if (wants(filter, 'proposal') || wants(filter, 'lowered_page') || (filter.kind && PROPOSAL_ACTIONS.includes(filter.kind))) {
-    const action = filter.kind && PROPOSAL_ACTIONS.includes(filter.kind) ? filter.kind as TrustProposalAction
-      : filter.kind === 'lowered_page' ? 'lower_page' : undefined;
-    const [gate] = await engine.executeRaw<{ t: string | null }>(`SELECT to_regclass('write_gate_receipts')::text AS t`);
-    for (const p of await listTrustProposals(engine, { status: 'pending', sourceId: filter.sourceId, action, since: filter.since, limit: 1000 })) {
-      if (filter.kind === 'proposal' && p.action === 'lower_page') continue;
-      const flagged = !!gate?.t && p.target_table === 'pages'
-        && (await engine.executeRaw(`SELECT 1 FROM pages p WHERE p.id = $1 AND ${activationSuppressedSql('pages', 'p')}`, [p.target_id])).length > 0;
-      items.push({ ...proposalItem(p, await pageOf(engine, p), p.action === 'lower_page' && await loweredByUnknownMarker(engine, p)), ...(flagged ? { flagged: true as const } : {}) });
-    }
+    const res = await pendingProposals(engine, filter, hasGateTable, fetchCap);
+    collected.push(...res.items);
+    totalByKind.proposal = res.proposalTotal;
+    totalByKind.lowered_page = res.loweredPageTotal;
   }
-  if (wants(filter, 'preference')) items.push(...await standingPreferences(engine, filter));
-  if (wants(filter, 'hold')) items.push(...await holds(engine, filter));
-  if (wants(filter, 'contradiction')) items.push(...await contradictions(engine, filter));
-  if (wants(filter, 'flagged_page')) items.push(...await flaggedPages(engine, filter));
-  items.sort((a, b) => a.day.localeCompare(b.day) || (a.page ?? '').localeCompare(b.page ?? '') || a.created_at.localeCompare(b.created_at) || a.ref.localeCompare(b.ref));
+  if (wants(filter, 'preference')) {
+    const res = await standingPreferences(engine, filter, { hasGateTable, hasAckCols, activationMode, fetchCap });
+    collected.push(...res.items);
+    totalByKind.preference = res.total;
+  }
+  if (wants(filter, 'hold')) {
+    const res = await holds(engine, filter, fetchCap);
+    collected.push(...res.items);
+    totalByKind.hold = res.total;
+  }
+  if (wants(filter, 'contradiction')) {
+    const res = await contradictions(engine, filter, fetchCap);
+    collected.push(...res.items);
+    totalByKind.contradiction = res.total;
+  }
+  if (wants(filter, 'flagged_page')) {
+    const res = await flaggedPages(engine, filter, { hasGateTable, hasAckCols, activationMode, fetchCap, expandTranscripts });
+    collected.push(...res.items);
+    totalByKind.flagged_page = res.total;
+    transcriptGroups = res.transcriptGroups;
+    groupedTranscripts = expandTranscripts ? 0 : res.transcriptTotal;
+  }
+
+  const cmp = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
+  collected.sort((a, b) => cmp(a.day, b.day) || cmp(a.page ?? '', b.page ?? '') || cmp(a.created_at, b.created_at) || cmp(a.ref, b.ref));
+  const items = limit === null ? collected.slice(offset) : collected.slice(offset, offset + limit);
+
   const groups: TrustReview['groups'] = [];
   for (const item of items) {
     const last = groups[groups.length - 1];
@@ -286,10 +571,41 @@ export async function buildTrustReview(engine: BrainEngine, filter: TrustReviewF
     else groups.push({ day: item.day, page: item.page, refs: [item.ref] });
   }
   const rules = await listTrustAllowRules(engine, filter.sourceId ? { sourceIds: [filter.sourceId] } : {});
-  const killSwitch = (await trustKillSwitchState(engine)).receipt;
-  const counts = Object.fromEntries(TRUST_REVIEW_KINDS.map(kind => [kind, items.filter(i => i.kind === kind).length])) as Record<TrustReviewKind, number>;
+  // silent-read-ok: config lookup outage degrades kill-switch banner to null so owner review still renders
+  const killSwitch = await readKillSwitchReceipt(engine).catch((err) => { rethrowCapabilityRefusal(err); return null; });
+
+  const grandTotal = TRUST_REVIEW_KINDS.reduce((sum, kind) => sum + totalByKind[kind], 0);
+  const listableTotal = grandTotal - groupedTranscripts;
+  const hasMore = limit !== null && offset + items.length < listableTotal;
+  const truncated = items.length < listableTotal;
+
+  const byKind = Object.fromEntries(TRUST_REVIEW_KINDS.map(kind => {
+    const returned = items.filter(i => i.kind === kind).length;
+    const listableKindTotal = kind === 'flagged_page' ? totalByKind.flagged_page - groupedTranscripts : totalByKind[kind];
+    return [kind, { total: totalByKind[kind], returned, truncated: returned < listableKindTotal }];
+  })) as Record<TrustReviewKind, TrustReviewKindCount>;
+
   return {
-    schema_version: 1, items, groups, counts,
+    schema_version: 1,
+    items,
+    groups,
+    transcript_groups: transcriptGroups,
+    counts: totalByKind,
+    activation_policy: activationMode,
+    truncated,
+    totals: {
+      total: grandTotal,
+      actionable: listableTotal,
+      grouped_transcripts: groupedTranscripts,
+      returned: items.length,
+    },
+    pagination: {
+      limit,
+      offset,
+      has_more: hasMore,
+      truncated,
+      by_kind: byKind,
+    },
     allow_rules: rules.map(rule => ({ ...rule, remove: trust('allow', '--remove', rule.ref) })),
     kill_switch: { state: killSwitch?.state ?? null, at: killSwitch?.at ?? null, undo: killSwitch?.state === 'disabled' ? trust('disable', '--all', '--undo') : null },
   };
@@ -304,7 +620,14 @@ export function renderTrustReview(review: TrustReview): string {
   if (review.kill_switch.state === 'disabled') {
     lines.push(`Memory trust protections are OFF (gbrain trust disable --all, ${review.kill_switch.at}). Turn them back on: ${renderArgv(review.kill_switch.undo!)}`, '');
   }
-  if (review.items.length === 0) lines.push('Nothing is waiting for your review.');
+  const collapsedGroups = (review.transcript_groups ?? []).filter(g => !g.expanded);
+  const groupedTotal = review.totals?.grouped_transcripts ?? collapsedGroups.reduce((n, g) => n + g.count, 0);
+  const totalCount = review.totals?.total ?? review.items.length;
+  const actionableTotal = review.totals?.actionable ?? review.items.length;
+  if (totalCount === 0 && review.items.length === 0 && collapsedGroups.length === 0) lines.push('Nothing is waiting for your review.');
+  else if (review.items.length === 0 && actionableTotal > 0 && collapsedGroups.length === 0) {
+    lines.push(`No actionable items at offset ${review.pagination?.offset ?? 0} (${actionableTotal} total actionable item(s) exist).`);
+  }
   const byRef = new Map(review.items.map(item => [item.ref, item]));
   for (const group of review.groups) {
     lines.push(`${group.day}  ${group.page ?? '(no page)'}`);
@@ -312,6 +635,19 @@ export function renderTrustReview(review: TrustReview): string {
       const item = byRef.get(ref)!;
       lines.push(`  ${item.ref.padEnd(6)} ${item.summary} [${item.label}]`);
       for (const [name, argv] of Object.entries(item.commands)) if (name !== 'explain') lines.push(`         ${name.padEnd(7)} ${renderArgv(argv!)}`);
+    }
+  }
+  if (collapsedGroups.length > 0) {
+    const policy = review.activation_policy ?? 'suppress';
+    const policyNote = policy === 'allow'
+      ? 'used proactively, labeled unconfirmed'
+      : 'withheld from proactive surfaces until confirmed';
+    if (review.items.length > 0) lines.push('');
+    lines.push(`Grouped imported transcript warnings (still flagged by the write gate, not trusted or exempt; ${policyNote}):`);
+    for (const g of collapsedGroups) {
+      const range = g.oldest_day === g.newest_day ? g.oldest_day : `${g.oldest_day}..${g.newest_day}`;
+      lines.push(`  source ${g.source_id} (${snippet(g.provider, 48) || 'transcript'}): ${g.count} flagged transcript page(s) (${range})`);
+      lines.push(`         inspect ${renderArgv(g.inspect_command)}`);
     }
   }
   if (review.allow_rules.length) {
@@ -322,9 +658,22 @@ export function renderTrustReview(review: TrustReview): string {
     }
   }
   const c = review.counts;
-  if (review.items.length) {
-    lines.push('', `${review.items.length} item(s): ${c.proposal} proposal(s), ${c.lowered_page} lowered page(s), ${c.preference} unconfirmed preference(s), ${c.hold} held write(s)${c.contradiction ? `, ${c.contradiction} contradiction(s)` : ''}, ${c.flagged_page} flagged page(s).`,
-      'Confirming or releasing raises trust: run the command yourself in a terminal and type the token it asks for. Explain any item: gbrain trust explain <ref>.');
+  if (review.truncated) {
+    const nextOffset = (review.pagination?.offset ?? 0) + review.items.length;
+    const hint = review.pagination?.has_more
+      ? `pass --offset ${nextOffset}${review.pagination.limit ? ` --limit ${review.pagination.limit}` : ''} or --all to view every item`
+      : 'pass --all to view every item';
+    lines.push('', `WARNING: Review output is truncated (showing ${review.items.length} of ${actionableTotal} actionable item(s); ${hint}).`);
+  }
+  if (review.items.length || groupedTotal > 0 || totalCount > 0) {
+    const countLead = groupedTotal > 0
+      ? `${actionableTotal} actionable item(s) + ${groupedTotal} grouped transcript warning(s) (${totalCount} total)`
+      : `${totalCount} item(s)`;
+    lines.push('', `${countLead}: ${c.proposal} proposal(s), ${c.lowered_page} lowered page(s), ${c.preference} unconfirmed preference(s), ${c.hold} held write(s)${c.contradiction ? `, ${c.contradiction} contradiction(s)` : ''}, ${c.flagged_page} flagged page(s).`);
+    if (groupedTotal > 0) {
+      lines.push('Grouped transcript pages remain flagged by the write gate. Pass --expand-transcripts (or --all) to inspect every transcript row individually.');
+    }
+    lines.push('Confirming or releasing raises trust: run the command yourself in a terminal and type the token it asks for. Explain any item: gbrain trust explain <ref>.');
   }
   return lines.join('\n');
 }
@@ -332,6 +681,18 @@ export function renderTrustReview(review: TrustReview): string {
 // ---------------------------------------------------------------------------
 // explain (DX-10)
 // ---------------------------------------------------------------------------
+
+export interface TrustExplanationReceipt {
+  id: number;
+  verdict: string;
+  reason_families: string[];
+  detector_version: number;
+  last_seen_at: string;
+  acknowledged_at?: string | null;
+  acknowledged_by?: string | null;
+  acknowledged_revision?: string | null;
+  acknowledged_current?: boolean;
+}
 
 export interface TrustExplanation {
   ref: string;
@@ -341,7 +702,7 @@ export interface TrustExplanation {
   label: string;
   write_origin: Record<string, unknown> | null;
   /** Receipts from write_gate_receipts (the write gate), when the table exists. */
-  gate: { verdict: 'flag' | 'quarantine' | 'none' | 'unavailable'; receipts: Array<{ id: number; verdict: string; reason_families: string[]; detector_version: number; last_seen_at: string }> };
+  gate: { verdict: 'flag' | 'quarantine' | 'none' | 'unavailable'; receipts: TrustExplanationReceipt[] };
   quarantined?: boolean;
   pending_proposals: Array<{ ref: string; action: string; commands: string[][] }>;
   activation: string;
@@ -370,24 +731,47 @@ async function claimView(engine: BrainEngine, sourceId: string, tier: TrustTier,
 }
 
 // The write gate receipts for one row (write_gate_receipts), newest first.
-async function gateReceipts(engine: BrainEngine, table: string, id: number): Promise<TrustExplanation['gate']> {
+async function gateReceipts(engine: BrainEngine, table: string, id: number, currentRevision?: string | null): Promise<TrustExplanation['gate']> {
   const [exists] = await engine.executeRaw<{ t: string | null }>(`SELECT to_regclass('write_gate_receipts')::text AS t`);
   if (!exists?.t) return { verdict: 'unavailable', receipts: [] };
-  const rows = await engine.executeRaw<{ id: number; verdict: string; reason_families: string[]; detector_version: number; last_seen_at: string }>(
-    `SELECT id, verdict, reason_families, detector_version, last_seen_at FROM write_gate_receipts WHERE target_table = $1 AND target_id = $2 ORDER BY last_seen_at DESC LIMIT 5`,
+  const ackCols = await hasReceiptAckColumns(engine);
+  const selectCols = ackCols
+    ? 'id, verdict, reason_families, detector_version, last_seen_at, acknowledged_at, acknowledged_by, acknowledged_revision'
+    : 'id, verdict, reason_families, detector_version, last_seen_at';
+  const rows = await engine.executeRaw<{
+    id: number; verdict: string; reason_families: string[]; detector_version: number; last_seen_at: string;
+    acknowledged_at?: string | Date | null; acknowledged_by?: string | null; acknowledged_revision?: string | null;
+  }>(
+    `SELECT ${selectCols} FROM write_gate_receipts WHERE target_table = $1 AND target_id = $2 ORDER BY last_seen_at DESC LIMIT 5`,
     [table, String(id)]);
-  const receipts = rows.map(r => ({ id: Number(r.id), verdict: r.verdict, reason_families: r.reason_families ?? [], detector_version: Number(r.detector_version), last_seen_at: new Date(r.last_seen_at).toISOString() }));
+  const receipts: TrustExplanationReceipt[] = rows.map(r => {
+    const ackAt = r.acknowledged_at ? new Date(r.acknowledged_at as string).toISOString() : null;
+    const ackRev = r.acknowledged_revision ?? null;
+    return {
+      id: Number(r.id),
+      verdict: r.verdict,
+      reason_families: r.reason_families ?? [],
+      detector_version: Number(r.detector_version),
+      last_seen_at: new Date(r.last_seen_at).toISOString(),
+      ...(ackAt ? {
+        acknowledged_at: ackAt,
+        acknowledged_by: r.acknowledged_by ?? null,
+        acknowledged_revision: ackRev,
+        ...(currentRevision ? { acknowledged_current: ackRev === currentRevision } : {}),
+      } : {}),
+    };
+  });
   return { verdict: (receipts[0]?.verdict as 'flag' | 'quarantine' | undefined) ?? 'none', receipts };
 }
 
 const ACTIVATION_FAMILIES: readonly string[] = ACTIVATION_REASON_FAMILIES;
 
-/** CEO-20, per surface: where this row is used. */
+/** CEO-20, per surface: where this row is used, matching `loadTrustReadConfig`. */
 async function activationNote(engine: BrainEngine, tier: TrustTier, gate: TrustExplanation['gate'], quarantined: boolean, label: string): Promise<string> {
   if (quarantined) return 'Quarantined: hidden from search, recall and every proactive surface until released.';
   const flagged = gate.receipts.some(r => r.verdict === 'flag' && r.reason_families.some(f => ACTIVATION_FAMILIES.includes(f)));
   const lowTier = !['user_confirmed', 'operator_curated', 'tool_observed'].includes(tier);
-  const mode = await engine.getConfig('trust.agent_activation') ?? 'allow';
+  const mode = await loadAgentActivationMode(engine);
   if (lowTier && flagged && mode !== 'allow') {
     return `Withheld from proactive surfaces (hook user-prompt context, context engine, context_pack, volunteer) until you confirm it; returned on explicit query, search, recall and get_page labeled "${label}".`;
   }
@@ -413,13 +797,13 @@ export async function explainTrust(engine: BrainEngine, refOrQuery: string, opts
     case 'fact':
     case 'take': {
       const sql = ref.kind === 'fact'
-        ? 'SELECT id, source_id, trust_tier, write_origin, fact AS text FROM facts WHERE id = $1'
-        : 'SELECT t.id, p.source_id, t.trust_tier, t.write_origin, t.claim AS text FROM takes t JOIN pages p ON p.id = t.page_id WHERE t.id = $1';
-      const [row] = await engine.executeRaw<{ source_id: string; trust_tier: string; write_origin: unknown; text: string }>(sql, [ref.id]);
+        ? `SELECT id, source_id, trust_tier, write_origin, fact AS text, ${factAckRevisionSql('facts')} AS rev FROM facts WHERE id = $1`
+        : 'SELECT t.id, p.source_id, t.trust_tier, t.write_origin, t.claim AS text, NULL::text AS rev FROM takes t JOIN pages p ON p.id = t.page_id WHERE t.id = $1';
+      const [row] = await engine.executeRaw<{ source_id: string; trust_tier: string; write_origin: unknown; text: string; rev: string | null }>(sql, [ref.id]);
       if (!row) throw opError('not_found', `No ${ref.kind} ${formatTrustRef(ref)}.`, 'Check the ref; gbrain trust review lists items.');
       const tier = storedTrustTier(row.trust_tier);
       const table = ref.kind === 'fact' ? 'facts' : 'takes';
-      const gate = await gateReceipts(engine, table, ref.id);
+      const gate = await gateReceipts(engine, table, ref.id, row.rev);
       const view = await claimView(engine, row.source_id, tier, row.write_origin, gate);
       return [{ ref: formatTrustRef(ref), kind: ref.kind, source_id: row.source_id, tier, label: view.label, write_origin: originOf(row.write_origin),
         gate, pending_proposals: await proposalsFor(engine, table, ref.id), activation: await activationNote(engine, view.tier, gate, false, view.label), text: snippet(row.text, 200),
@@ -433,7 +817,7 @@ export async function explainTrust(engine: BrainEngine, refOrQuery: string, opts
       const state = await readPageTrustState(engine, sourceId, slug);
       if (!state) throw opError('page_not_found', `No live page ${pageRef(sourceId, slug)}.`, 'Check the slug and --source.');
       const [row] = await engine.executeRaw<{ write_origin: unknown }>('SELECT write_origin FROM pages WHERE id = $1', [state.pageId]);
-      const gate = await gateReceipts(engine, 'pages', state.pageId);
+      const gate = await gateReceipts(engine, 'pages', state.pageId, state.revision);
       const quarantined = isQuarantined(state.snapshot.page.frontmatter);
       const view = await claimView(engine, sourceId, state.tier, row?.write_origin, gate);
       return [{ ref: pageRef(sourceId, slug), kind: 'page', source_id: sourceId, tier: state.tier, label: view.label, write_origin: originOf(row?.write_origin),
@@ -485,7 +869,7 @@ export function renderTrustExplanation(items: readonly TrustExplanation[]): stri
       const decision = o.owner_decision as Record<string, unknown> | undefined;
       if (decision) lines.push(`  owner decision: ${String(decision.action ?? 'set')} to ${String(decision.tier)} at ${String(decision.at)} (${String(decision.via ?? '')})`);
     } else lines.push('  origin: not recorded (written before trust tiers, or by a writer that declares none)');
-    lines.push(`  write gate: ${e.gate.verdict === 'unavailable' ? 'no receipts on this brain' : e.gate.verdict}${e.gate.receipts.length ? ` (${e.gate.receipts.map(r => `receipt ${r.id}: ${r.verdict} ${r.reason_families.join(',')}`).join('; ')})` : ''}`);
+    lines.push(`  write gate: ${e.gate.verdict === 'unavailable' ? 'no receipts on this brain' : e.gate.verdict}${e.gate.receipts.length ? ` (${e.gate.receipts.map(r => `receipt ${r.id}: ${r.verdict} ${r.reason_families.join(',')}${r.acknowledged_at ? ` [acknowledged ${r.acknowledged_current === false ? 'stale' : 'current'} by ${r.acknowledged_by ?? 'owner'}]` : ''}`).join('; ')})` : ''}`);
     for (const p of e.pending_proposals) lines.push(`  pending ${p.ref} (${p.action}): ${p.commands.map(renderArgv).join(' | ')}`);
     lines.push(`  activation: ${e.activation}`);
     if (e.confirm) lines.push(`  confirm: ${renderArgv(e.confirm)}`);

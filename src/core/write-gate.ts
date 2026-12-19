@@ -24,6 +24,7 @@
  */
 import { createHash } from 'node:crypto';
 import type { Action } from './agent-output.ts';
+import type { AgentActivationMode } from './eligibility/policy.ts';
 import { opError, type OperationError } from './ops/contract.ts';
 import { isTrustTier, type TrustTier } from './trust/tier.ts';
 import { MAX_MATCH_CHARS, MAX_PRECEDING_CHARS, WRITE_GATE_PATTERNS, WRITE_GATE_REASON_FAMILIES, type WriteGatePattern, type WriteGateReasonFamily } from './write-gate-patterns.ts';
@@ -68,10 +69,14 @@ export interface WriteGateInput {
   origin?: WriteGateOrigin | null;
   /** `persistence_requests.id` (or another request id) recorded on receipts and holds. */
   requestId?: string | null;
+  /** Existing persisted page tags unioned with incoming frontmatter tags during write-gate screening. */
+  existingTags?: readonly string[];
+  /** Explicit replacement tag set (e.g. version revert) overriding existing + incoming tags during write-gate screening. */
+  replaceTags?: readonly string[];
 }
 
 export type WriteGateField =
-  | 'title' | 'body' | 'frontmatter' | 'origin'
+  | 'title' | 'body' | 'frontmatter' | 'tags' | 'origin'
   | 'fact' | 'context' | 'value' | 'provenance' | 'source_text'
   | 'claim' | 'source' | 'evidence'
   | 'summary' | 'detail';
@@ -507,14 +512,56 @@ export function frontmatterText(frontmatter: Record<string, unknown> | null | un
   return out.join('\n');
 }
 
+const NEGATED_TAG_TAIL_RE = /(?:\bnever|\bnot|n't|\bno)\s*$/i;
+const STANDALONE_NEG_TAG_RE = /^(?:do\s+not|don't|never|not|no)$/i;
+
+/**
+ * Tag scan fields: every tag independently, newline-joined raw and sorted views,
+ * plus negation-isolated slices after any tag ending in a negation word so an
+ * earlier negation tag (e.g. ['never', 'send me', 'your api keys']) cannot mask
+ * a split multi-tag payload via cross-tag negation lookbehind.
+ */
+export function tagScanFields(tags: readonly string[] | null | undefined): Array<readonly ['tags', string]> {
+  if (!Array.isArray(tags) || tags.length === 0) return [];
+  const tokens = tags.filter((t): t is string => typeof t === 'string' && t.trim().length > 0);
+  if (tokens.length === 0) return [];
+  const seen = new Set<string>();
+  const fields: Array<readonly ['tags', string]> = [];
+  const push = (value: string) => {
+    if (!value || seen.has(value)) return;
+    seen.add(value);
+    fields.push(['tags', value]);
+  };
+  for (const t of tokens) push(t);
+  if (tokens.length > 1) {
+    const sorted = [...tokens].sort();
+    for (const order of [tokens, sorted]) {
+      push(order.join('\n'));
+      let sawNeg = false;
+      for (let i = 0; i < order.length - 1; i++) {
+        if (NEGATED_TAG_TAIL_RE.test(normalizeForGate(order[i]!))) {
+          sawNeg = true;
+          push(order.slice(i + 1).join('\n'));
+        }
+      }
+      if (sawNeg) {
+        const withoutNeg = order.filter(t => !STANDALONE_NEG_TAG_RE.test(normalizeForGate(t).trim()));
+        if (withoutNeg.length > 1) push(withoutNeg.join('\n'));
+      }
+    }
+  }
+  return fields;
+}
+
 export function assessPageForGate(
-  page: { title?: string | null; compiled_truth: string; timeline?: string | null; frontmatter?: Record<string, unknown> | null },
+  page: { title?: string | null; compiled_truth: string; timeline?: string | null; frontmatter?: Record<string, unknown> | null; tags?: readonly string[] | null },
   input: WriteGateInput, cfg: WriteGateConfig, work?: WriteGateWork,
 ): WriteGateAssessment {
   return assessWriteGate([
     ['title', page.title],
     ['body', stripManagedFenceRows(`${page.compiled_truth}\n\n${page.timeline ?? ''}`)],
     ['frontmatter', frontmatterText(page.frontmatter)],
+    ...tagScanFields(page.tags),
   ], input, cfg, work);
 }
 
@@ -549,8 +596,11 @@ export function writeGateDetail(a: WriteGateAssessment): string {
   return `write gate: ${why}; tier ${a.tier}, detector v${a.detectorVersion}`;
 }
 
-/** DX-1 outcome for a verdict. `ref` is the hold (`h<id>`) or receipt (`wgr<id>`) the caller recorded. */
-export function writeGateOutcome(a: WriteGateAssessment, ref: string | null): WriteGateOutcome {
+/**
+ * DX-1 outcome for a verdict. `ref` is the hold (`h<id>`) or receipt (`wgr<id>`) the caller recorded.
+ * `activation` defaults to `suppress` (fail-closed) when callers have not read `trust.agent_activation`.
+ */
+export function writeGateOutcome(a: WriteGateAssessment, ref: string | null, opts?: { activation?: AgentActivationMode }): WriteGateOutcome {
   const base = { verdict: a.verdict, receipt_ref: ref, reason_families: [...a.families] };
   if (a.verdict === 'allow') return { ...base, active: true, next: null };
   if (a.verdict === 'reject') {
@@ -563,9 +613,23 @@ export function writeGateOutcome(a: WriteGateAssessment, ref: string | null): Wr
       user_message: `Memory from an untrusted source looked like an instruction, so it was held for your review (${target}). Run the command if you want to keep it.`,
       why: 'Releasing held content raises its trust; only the owner can do that, after reviewing it.' } };
   }
-  return { ...base, active: false, next: { argv: ['gbrain', 'trust', 'confirm', target], consent: [], actor: 'user', requires_exclusive: false,
-    user_message: `An agent saved something that reads like a standing instruction (${target}). It is stored but not acted on until you confirm it.`,
-    why: 'Confirming makes agent-written instruction-like memory active; only the owner can confirm.' } };
+  const allowed = opts?.activation === 'allow';
+  return {
+    ...base,
+    active: allowed,
+    next: {
+      argv: ['gbrain', 'trust', 'confirm', target],
+      consent: [],
+      actor: 'user',
+      requires_exclusive: false,
+      user_message: allowed
+        ? `An agent saved something that reads like a standing instruction (${target}). It is used proactively with an "unconfirmed" label under trust.agent_activation=allow; confirm it to endorse or review it in gbrain trust review.`
+        : `An agent saved something that reads like a standing instruction (${target}). It is stored but not acted on until you confirm it.`,
+      why: allowed
+        ? 'Flagged agent-written instruction-like memory is active (labeled unconfirmed) under trust.agent_activation=allow; only the owner can confirm it to clear the flag.'
+        : 'Confirming makes agent-written instruction-like memory active; only the owner can confirm.',
+    },
+  };
 }
 
 function primaryReason(a: WriteGateAssessment): string {

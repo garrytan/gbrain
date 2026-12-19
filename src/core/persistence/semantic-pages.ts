@@ -1,5 +1,5 @@
 import { requestChannelTrust } from '../trust/channel.ts';
-import { gateField, gateInput, loadWriteGateConfig } from '../trust/gate-outcomes.ts';
+import { gateField, gateInput, loadAgentActivationMode, loadWriteGateConfig } from '../trust/gate-outcomes.ts';
 import { recordWriteGateReceipt } from '../write-gate-store.ts';
 import { assessTimelineForGate, writeGateRejectedError } from '../write-gate.ts';
 import type { BrainEngine } from '../engine.ts';
@@ -101,7 +101,7 @@ export async function prepareSemanticPageMutation(engine: BrainEngine, row: Writ
     const inserted = await tx.addTimelineEntry(row.slug, { ...rendered.canonical, detail: rendered.detail }, { sourceId: row.source_id });
     const [stored] = gate.verdict === 'flag' ? await tx.executeRaw<{ id: number }>(`SELECT t.id FROM timeline_entries t JOIN pages p ON p.id = t.page_id
       WHERE p.source_id = $1 AND p.slug = $2 AND t.date = $3::date AND t.summary = $4 ORDER BY t.id DESC LIMIT 1`, [row.source_id, row.slug, rendered.canonical.date, rendered.canonical.summary]) : [];
-    const flagged = stored ? gateField(gate, `p:${row.source_id}/${row.slug}`, await recordWriteGateReceipt(tx, { targetTable: 'timeline_entries', targetId: Number(stored.id), sourceId: row.source_id, assessment: gate, requestId: row.id })) : undefined;
+    const flagged = stored ? gateField(gate, `p:${row.source_id}/${row.slug}`, await recordWriteGateReceipt(tx, { targetTable: 'timeline_entries', targetId: Number(stored.id), sourceId: row.source_id, assessment: gate, requestId: row.id }), await loadAgentActivationMode(tx)) : undefined;
     // #5970: the rendered bullet is the exact line to edit (edit_page) when the entry needs a correction.
     return { ...outcome, status: exact && !inserted ? 'skipped' : 'ok', ...(exact && !inserted ? { reason: 'duplicate' } : {}), entry: rendered.canonical, bullet: rendered.block, ...(flagged ? { gate: flagged } : {}) };
   } };
