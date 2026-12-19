@@ -695,7 +695,7 @@ describe('Hermes compression deduplication and rotated continuation sessions (#1
     expect(combinedAfter.split('Draft the fund-a memo.').length - 1).toBe(1);
   }, 60_000);
 
-  test('(f) dropped carried turns and carried clarify rows preserve ScanOnlyTurns secret redaction (bare-echo + dangling-label)', async () => {
+  test('(f) dropped carried turns, carried clarify rows, and dropped summaries preserve ScanOnlyTurns secret redaction (bare-echo + dangling-label)', async () => {
     const dbPath = join(dir, 'rotated-redaction.db');
     const db = createModernHermesDb(dbPath);
     const baseTs = Math.floor(Date.parse('2026-12-10T16:00:00.000Z') / 1000);
@@ -706,30 +706,49 @@ describe('Hermes compression deduplication and rotated continuation sessions (#1
       'INSERT INTO messages (session_id, role, content, tool_call_id, tool_name, timestamp, _compressed_summary, message_uid) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
     );
     const secretVal = 'widget-secret-9911-xyz';
-    const clarifySecret = 'clarify-secret-7744-abc';
+    const clarifyBareSecret = 'clarify-bare-7744-abc';
+    const danglingNextSecret = 'dangling-next-5522-qrs';
+    const summarySecret = 'summary-only-3311-mno';
     const clarifyPayload = JSON.stringify({
       outcome: 'submitted',
-      responses: [{ question: 'Deploy token?', status: 'answered', user_response: 'Deploy token: ' + clarifySecret }],
+      responses: [{ question: 'Deploy token:', status: 'answered', user_response: clarifyBareSecret }],
     });
 
-    // Parent contains labeled secret + clarify secret
+    // Parent contains inline-labeled secret, clarify with dangling-label question -> bare answer, and a dangling-label turn
     ins.run('s-sec-1', 'user', 'Staging password: ' + secretVal, null, null, baseTs + 1, 0, 'sec-u1');
     ins.run('s-sec-1', 'tool', clarifyPayload, 'call-sec-1', 'clarify', baseTs + 2, 0, 'sec-c1');
-    ins.run('s-sec-1', 'assistant', 'Stored staging settings.', null, null, baseTs + 3, 0, 'sec-a1');
+    ins.run('s-sec-1', 'assistant', 'Staging password:', null, null, baseTs + 3, 0, 'sec-a-dangling');
 
-    // Rotated child carries both turns, then echoes both secrets bare without labels
+    // Rotated child has a dropped _compressed_summary holding a labeled secret, carried inline secret, carried clarify (dangling question -> bare secret),
+    // and carried dangling-label turn immediately before a kept bare secret turn, plus an echo of all three secrets
+    ins.run('s-sec-2', 'assistant', '## Summary\nCache api_key: ' + summarySecret, null, null, baseTs + 60, 1, 'sec-sum');
     ins.run('s-sec-2', 'user', 'Staging password: ' + secretVal, null, null, baseTs + 61, 0, 'sec-u1');
     ins.run('s-sec-2', 'tool', clarifyPayload, 'call-sec-1', 'clarify', baseTs + 62, 0, 'sec-c1');
-    ins.run('s-sec-2', 'assistant', 'Received ' + secretVal + ' and ' + clarifySecret + ' successfully.', null, null, baseTs + 63, 0, 'sec-a2');
+    ins.run('s-sec-2', 'assistant', 'Staging password:', null, null, baseTs + 63, 0, 'sec-a-dangling');
+    ins.run('s-sec-2', 'user', danglingNextSecret, null, null, baseTs + 64, 0, 'sec-u-bare-next');
+    ins.run(
+      's-sec-2',
+      'assistant',
+      'Received ' + secretVal + ', ' + clarifyBareSecret + ', and ' + summarySecret + ' successfully.',
+      null,
+      null,
+      baseTs + 65,
+      0,
+      'sec-a2',
+    );
     db.close();
 
     const loaded = await loadSession('hermes', 's-sec-2', [dbPath]);
     expect(loaded).not.toBeNull();
-    expect(loaded!.session.messages).toHaveLength(1);
-    const redacted = redactSession(loaded!.session);
-    expect(redacted.session.messages[0]!.text).not.toContain(secretVal);
-    expect(redacted.session.messages[0]!.text).not.toContain(clarifySecret);
+    expect(loaded!.session.messages).toHaveLength(2);
+    const redacted = redactSession(loaded!.session, { patterns: [] });
+    const allRedactedText = redacted.session.messages.map(m => m.text).join('\n');
+    expect(allRedactedText).not.toContain(secretVal);
+    expect(allRedactedText).not.toContain(clarifyBareSecret);
+    expect(allRedactedText).not.toContain(danglingNextSecret);
+    expect(allRedactedText).not.toContain(summarySecret);
     expect(redacted.session.messages[0]!.text).toContain('<REDACTED:');
+    expect(redacted.session.messages[1]!.text).toContain('<REDACTED:');
   });
 
   test('(g) legacy rotated clarify clone without message_uid and carry-only child expectedEmpty work cleanly', async () => {
@@ -763,11 +782,11 @@ describe('Hermes compression deduplication and rotated continuation sessions (#1
     expect(childOnly.diag.expectedEmpty).toBe(true);
   });
 
-  test('(h) pooled snapshot reuses cached ancestor seen-sets across deep rotated chain (>32 stride) without re-querying ancestors', async () => {
+  test('(h) pooled snapshot reuses hashed ancestor seen-sets across multi-stride chains (>=66), skips leaf caching, and covers legacy exact-key checkpoints and cycle exclusion', async () => {
     const dbPath = join(dir, 'deep-pooled-chain.db');
     const db = createModernHermesDb(dbPath);
     const baseTs = Math.floor(Date.parse('2026-12-10T18:00:00.000Z') / 1000);
-    const depth = 40;
+    const depth = 66;
     const insSess = db.prepare('INSERT INTO sessions (id, source, parent_session_id, started_at) VALUES (?, ?, ?, ?)');
     const insMsg = db.prepare(
       'INSERT INTO messages (session_id, role, content, timestamp, _compressed_summary, message_uid) VALUES (?, ?, ?, ?, ?, ?)',
@@ -776,11 +795,25 @@ describe('Hermes compression deduplication and rotated continuation sessions (#1
       const sid = 'chain-' + d;
       const pid = d === 0 ? null : 'chain-' + (d - 1);
       insSess.run(sid, 'cli', pid, baseTs + d * 100);
-      // Carry previous 3 messages from ancestors plus 1 unique message
-      for (let carry = Math.max(0, d - 3); carry < d; carry++) {
+      for (let carry = Math.max(0, d - 2); carry < d; carry++) {
         insMsg.run(sid, 'user', 'Unique turn ' + carry, baseTs + d * 100 + carry, 0, 'chain-uid-' + carry);
       }
+      // Also carry chain-0 into chain-65 to exercise multi-checkpoint chaining (chain-64 -> chain-32 -> chain-0)
+      if (d === depth - 1) {
+        insMsg.run(sid, 'user', 'Unique turn 0', baseTs + d * 100 + 25, 0, 'chain-uid-0');
+      }
       insMsg.run(sid, 'user', 'Unique turn ' + d, baseTs + d * 100 + 50, 0, 'chain-uid-' + d);
+    }
+
+    // 2-node cycle + 33-node tail: recordAncestorCheckpoint must NOT record any checkpoint for cycle descendants
+    insSess.run('ct-cyc-a', 'cli', 'ct-cyc-b', baseTs + 90_000);
+    insSess.run('ct-cyc-b', 'cli', 'ct-cyc-a', baseTs + 90_010);
+    insMsg.run('ct-cyc-a', 'user', 'Cycle root turn', baseTs + 90_001, 0, 'ct-u-root');
+    for (let i = 0; i < 33; i++) {
+      const sid = 'ct-tail-' + i;
+      const pid = i === 0 ? 'ct-cyc-b' : 'ct-tail-' + (i - 1);
+      insSess.run(sid, 'cli', pid, baseTs + 91_000 + i * 10);
+      insMsg.run(sid, 'user', 'Cycle tail turn ' + i, baseTs + 91_001 + i * 10, 0, 'ct-u-' + i);
     }
     db.close();
 
@@ -803,75 +836,127 @@ describe('Hermes compression deduplication and rotated continuation sessions (#1
         return stmt;
       }) as typeof origQuery;
 
-      // Load every session via loadSession on the shared pool (including past stride-32 checkpoint)
-      const collected: string[] = [];
       for (let d = 0; d < depth; d++) {
         const loaded = await loadSession('hermes', 'chain-' + d, [dbPath], { snapshotPool: pool });
         expect(loaded).not.toBeNull();
         expect(loaded!.session.messages.map(m => m.text)).toEqual(['Unique turn ' + d]);
-        collected.push(loaded!.session.messages[0]!.text);
       }
-      expect(collected).toHaveLength(depth);
-      // Each session's messages query executed AT MOST ONCE across all 40 targeted loads (40, not 820!)
       expect(queriedMessageSessions).toHaveLength(depth);
-      expect(handle.getSessionDedupCache().checkpoints.has('chain-32')).toBe(true);
+      const cache = handle.getSessionDedupCache();
+      expect(cache.checkpoints.has('chain-32')).toBe(true);
+      expect(cache.checkpoints.has('chain-64')).toBe(true);
+      // Leaf session chain-65 has no child, so it must NOT be pinned in ownBySession
+      expect(cache.ownBySession.has('chain-65')).toBe(false);
+      // Stored keys are fixed-length 32-hex SHA-256 digests, never raw message bodies
+      const c0Keys = [...cache.ownBySession.get('chain-0')!.uidKeys];
+      expect(c0Keys).toHaveLength(1);
+      expect(c0Keys[0]).toMatch(/^[0-9a-f]{32}$/);
+
+      // Cycle-tail load must not record any checkpoint for cycle descendants
+      const tailLoaded = await loadSession('hermes', 'ct-tail-32', [dbPath], { snapshotPool: pool });
+      expect(tailLoaded!.session.messages.map(m => m.text)).toEqual(['Cycle tail turn 32']);
+      for (const cpKey of cache.checkpoints.keys()) {
+        expect(cpKey.startsWith('ct-')).toBe(false);
+      }
     } finally {
       pool.close();
     }
+
+    // Legacy no-message_uid rotated chain past depth 32 exercises hasAncestorExactKey checkpoint lookup
+    const legPath = join(dir, 'legacy-deep-exact.db');
+    const ldb = new Database(legPath);
+    ldb.exec(`
+      CREATE TABLE sessions (
+        id TEXT PRIMARY KEY, source TEXT NOT NULL, display_name TEXT, model TEXT,
+        parent_session_id TEXT, started_at REAL NOT NULL, ended_at REAL, cwd TEXT, title TEXT
+      );
+      CREATE TABLE messages (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL,
+        role TEXT NOT NULL, content TEXT, timestamp REAL NOT NULL
+      );
+    `);
+    const insLS = ldb.prepare('INSERT INTO sessions (id, source, parent_session_id, started_at) VALUES (?, ?, ?, ?)');
+    const insLM = ldb.prepare('INSERT INTO messages (session_id, role, content, timestamp) VALUES (?, ?, ?, ?)');
+    for (let d = 0; d < 35; d++) {
+      insLS.run('ld-' + d, 'cli', d === 0 ? null : 'ld-' + (d - 1), baseTs + d * 10);
+      insLM.run('ld-' + d, 'user', 'Legacy turn ' + d, baseTs + d * 10 + 1);
+      if (d === 34) {
+        // Exact clone of ld-0 turn carried past stride-32 checkpoint
+        insLM.run('ld-34', 'user', 'Legacy turn 0', baseTs + 1);
+      }
+    }
+    ldb.close();
+    const legLoaded = await loadSession('hermes', 'ld-34', [legPath]);
+    expect(legLoaded!.session.messages.map(m => m.text)).toEqual(['Legacy turn 34']);
   });
 
-  test('(i) ancestor SQLITE_CORRUPT read failure surfaces partialError on targeted load and suppresses un-deduped child emission', async () => {
+  test('(i) ancestor SQLITE_CORRUPT read failure caches failedSessions on shared pool, rejects strict loadSession, and keeps unrelated healthy sessions working', async () => {
     const dbPath = join(dir, 'corrupt-ancestor.db');
     const db = createModernHermesDb(dbPath);
     const baseTs = Math.floor(Date.parse('2026-12-10T19:00:00.000Z') / 1000);
-    db.prepare('INSERT INTO sessions (id, source, parent_session_id, started_at) VALUES (?, ?, ?, ?)').run('corrupt-p', 'cli', null, baseTs);
-    db.prepare('INSERT INTO sessions (id, source, parent_session_id, started_at) VALUES (?, ?, ?, ?)').run('corrupt-c', 'cli', 'corrupt-p', baseTs + 60);
+    const insSess = db.prepare('INSERT INTO sessions (id, source, parent_session_id, started_at) VALUES (?, ?, ?, ?)');
+    insSess.run('corrupt-p', 'cli', null, baseTs);
+    insSess.run('corrupt-c', 'cli', 'corrupt-p', baseTs + 60);
+    insSess.run('corrupt-c2', 'cli', 'corrupt-p', baseTs + 120);
+    insSess.run('healthy-s', 'cli', null, baseTs + 180);
     const ins = db.prepare('INSERT INTO messages (session_id, role, content, timestamp, _compressed_summary, message_uid) VALUES (?, ?, ?, ?, ?, ?)');
     ins.run('corrupt-p', 'user', 'Original parent turn.', baseTs + 1, 0, 'corrupt-u1');
     ins.run('corrupt-c', 'user', 'Original parent turn.', baseTs + 61, 0, 'corrupt-u1');
     ins.run('corrupt-c', 'assistant', 'Child unique turn.', baseTs + 62, 0, 'corrupt-a1');
+    ins.run('corrupt-c2', 'user', 'Sibling unique turn.', baseTs + 121, 0, 'corrupt-u2');
+    ins.run('healthy-s', 'user', 'Unrelated healthy turn.', baseTs + 181, 0, 'healthy-u1');
     db.close();
 
-    const runWithCorruptParent = async (sessionId?: string) => {
-      const pool = createHermesSnapshotPool();
-      try {
-        const { handle } = pool.acquire(dbPath, { cap: 64 * 1024 * 1024 });
-        const origQuery = handle.db.query.bind(handle.db);
-        (handle.db as unknown as { query: typeof origQuery }).query = ((sql: string) => {
-          const stmt = origQuery(sql);
-          if (sql.includes('FROM messages WHERE session_id = ?')) {
-            const origAll = stmt.all.bind(stmt);
-            stmt.all = ((...args: unknown[]) => {
-              if (args[0] === 'corrupt-p') {
-                const err = Object.assign(new Error('database disk image is malformed'), { code: 'SQLITE_CORRUPT' });
-                throw err;
-              }
-              return origAll(...(args as []));
-            }) as typeof stmt.all;
-          }
-          return stmt;
-        }) as typeof origQuery;
-
-        const gen = hermesAdapter.parse(dbPath, { snapshotPool: pool, ...(sessionId ? { sessionId } : {}) });
-        const sessions: ParsedSession[] = [];
-        for (;;) {
-          const step = await gen.next();
-          if (step.done) return { sessions, diag: step.value };
-          sessions.push(step.value);
+    const pool = createHermesSnapshotPool();
+    try {
+      const { handle } = pool.acquire(dbPath, { cap: 64 * 1024 * 1024 });
+      const origQuery = handle.db.query.bind(handle.db);
+      const wrappedStmts = new WeakSet<object>();
+      let corruptParentQueries = 0;
+      (handle.db as unknown as { query: typeof origQuery }).query = ((sql: string) => {
+        const stmt = origQuery(sql);
+        if (sql.includes('FROM messages WHERE session_id = ?') && !wrappedStmts.has(stmt)) {
+          wrappedStmts.add(stmt);
+          const origAll = stmt.all.bind(stmt);
+          stmt.all = ((...args: unknown[]) => {
+            if (args[0] === 'corrupt-p') {
+              corruptParentQueries++;
+              throw Object.assign(new Error('database disk image is malformed'), { code: 'SQLITE_CORRUPT' });
+            }
+            return origAll(...(args as []));
+          }) as typeof stmt.all;
         }
-      } finally {
-        pool.close();
+        return stmt;
+      }) as typeof origQuery;
+
+      // 1. First targeted loadSession on corrupt-c throws strict error
+      await expect(loadSession('hermes', 'corrupt-c', [dbPath], { snapshotPool: pool })).rejects.toThrow('corrupt-p');
+      expect(corruptParentQueries).toBe(1);
+
+      // 2. Repeated loadSession on corrupt-c and sibling corrupt-c2 hit cached failedSessions without re-querying corrupt-p
+      await expect(loadSession('hermes', 'corrupt-c', [dbPath], { snapshotPool: pool })).rejects.toThrow('corrupt-p');
+      await expect(loadSession('hermes', 'corrupt-c2', [dbPath], { snapshotPool: pool })).rejects.toThrow('corrupt-p');
+      expect(corruptParentQueries).toBe(1);
+
+      // 3. Unrelated healthy session on the exact same pool loads cleanly
+      const healthy = await loadSession('hermes', 'healthy-s', [dbPath], { snapshotPool: pool });
+      expect(healthy).not.toBeNull();
+      expect(healthy!.session.messages.map(m => m.text)).toEqual(['Unrelated healthy turn.']);
+
+      // 4. Full scan also suppresses corrupt-p descendants and yields only healthy-s while surfacing partialError
+      const gen = hermesAdapter.parse(dbPath, { snapshotPool: pool });
+      const sessions: ParsedSession[] = [];
+      let diag!: FileDiagnostics;
+      for (;;) {
+        const step = await gen.next();
+        if (step.done) { diag = step.value; break; }
+        sessions.push(step.value);
       }
-    };
-
-    const fullScan = await runWithCorruptParent();
-    expect(fullScan.sessions).toHaveLength(0);
-    expect(fullScan.diag.partialError).toContain('corrupt-p');
-    expect(fullScan.diag.skippedLines).toBeGreaterThanOrEqual(1);
-
-    const targeted = await runWithCorruptParent('corrupt-c');
-    expect(targeted.sessions).toHaveLength(0);
-    expect(targeted.diag.partialError).toContain('corrupt-p');
-    expect(targeted.diag.skippedLines).toBeGreaterThanOrEqual(1);
+      expect(sessions.map(s => s.meta.sessionId)).toEqual(['healthy-s']);
+      expect(diag.partialError).toContain('corrupt-p');
+      expect(corruptParentQueries).toBe(1);
+    } finally {
+      pool.close();
+    }
   });
 });
