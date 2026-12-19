@@ -977,7 +977,7 @@ for (const backend of testBackends()) {
       expect(globalNotHijacked.status).toBe('resolved');
       expect(globalNotHijacked.active?.rule_ref).toBe('GLOBAL_CADENCE');
 
-      // 4. Deterministic conflicting[] tie order (sorted by id regardless of insertion order)
+      // 4. Deterministic conflicting[] tie order (sorted by content-addressed keys regardless of DB insertion order)
       const conflictRes = await resolveCurrentRules(engine, {
         source_id: sourceId,
         remote: false,
@@ -985,8 +985,8 @@ for (const backend of testBackends()) {
       });
       expect(conflictRes.status).toBe('uncertain_conflict');
       expect(conflictRes.conflicting.length).toBe(2);
-      const conflictIds = conflictRes.conflicting.map((c) => c.id);
-      expect(conflictIds).toEqual([...conflictIds].sort((a, b) => a.localeCompare(b)));
+      // Even though LUMEN_RET_90 was inserted BEFORE LUMEN_RET_30, LUMEN_RET_30 always sorts first deterministically
+      expect(conflictRes.conflicting.map((c) => c.rule_ref)).toEqual(['LUMEN_RET_30', 'LUMEN_RET_90']);
 
       // 5. Strict project isolation: Project Lumen query NEVER leaks Project Beacon rules
       const wrongProj = await resolveCurrentRules(engine, {
