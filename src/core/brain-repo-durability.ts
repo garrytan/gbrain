@@ -1084,7 +1084,7 @@ export function installDurabilityCron(
   // Linux: crontab line, deduped on the label marker.
   const minutes = Math.max(1, Math.round(intervalSec / 60));
   const marker = `# ${cronLabel(sourceId)}`;
-  const cronLine = `*/${minutes} * * * * ${wrapper} ${marker}`;
+  const cronLine = `*/${minutes} * * * * ${shq(wrapper)} ${marker}`; // cron runs it with sh -c: quote, as the autopilot line does
   if (dryRun) return { status: 'fixed', detail: `would install crontab (every ${minutes}m) (dry-run)` };
   // env: runtimeEnv on both calls — Bun otherwise resolves `crontab` against
   // the STARTUP env snapshot, making runtime PATH changes (and PATH-shimmed
