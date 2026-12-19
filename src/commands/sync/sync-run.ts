@@ -69,6 +69,8 @@ export interface SyncPlan {
   readonly totalChanges: number;
   readonly uncommittedDrift: { added: number; modified: number; deleted: number } | undefined;
   readonly inScope: (p: string) => boolean;
+  /** `--exclude` and `sync.exclude` (scope-relative globs), on a Git-root path; a company source's selection. */
+  readonly excluded: (p: string) => boolean;
   readonly isSelectedForRun: (path: string, options?: SyncOptionsForFilter) => boolean;
   readonly syncOpts: { strategy: SyncOpts['strategy']; includeHidden: SyncOpts['includeHidden']; metafilePage: (path: string) => boolean };
   /** GBRA-150: the run's `sync.metafile_pages`, recorded with the bookmark so a mode the source has not applied backfills once. */

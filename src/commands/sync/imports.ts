@@ -34,11 +34,13 @@ import { clearLegacyHold, holdClassicFile, holdRefusedImport, noteScreenedImport
 import { classifyClassicFile } from '../../core/classic-file-holds.ts';
 import { partial, markCompleted, noteTypeWarning, maybeYield } from './sync-run.ts';
 import { fileHistory } from './reasons.ts';
+import { collisionHeirs } from './collision-heirs.ts';
 import type { SyncPlan, SyncProgress, SyncRun } from './sync-run.ts';
 import { noteCommittedProgress } from '../../core/forward-progress.ts';
 import { wrapShadowSibling } from '../../shadow/state.ts';
 
-type ImportPlan = Pick<SyncPlan, 'opts' | 'filtered' | 'lastCommit' | 'pin' | 'company' | 'gitContextRoot' | 'syncImportRoot' | 'syncActivePack' | 'holds' | 'reasons'>;
+type ImportPlan = Pick<SyncPlan, 'opts' | 'filtered' | 'lastCommit' | 'pin' | 'company' | 'gitContextRoot' | 'syncImportRoot' | 'syncActivePack' | 'holds' | 'reasons'
+  | 'inScope' | 'excluded' | 'isSelectedForRun' | 'syncOpts' | 'modePath'>;
 
 type ImportContext = {
   opts: SyncOpts;
@@ -85,6 +87,8 @@ export async function runImportsPhase(
   const addsAndMods = [...filtered.added, ...filtered.modified];
   // #5988: held files due for a re-screen join the drain though Git did not touch them.
   addsAndMods.push(...(holds?.rescreen ?? []));
+  // A file an earlier run skipped as a slug collision joins once this run frees its slug.
+  addsAndMods.push(...collisionHeirs(plan).filter(path => !addsAndMods.includes(path)));
 
   // Sort newest-first so date-prefixed brain paths get embedded before older
   // ones. See src/core/sort-newest-first.ts for the policy.
