@@ -954,6 +954,9 @@ export async function runTranscriptsAuditUnwritten(
         maxBytes: parsedArgs.maxBytes,
       });
       if (pt.writeMeta?.truncatedHead) degradedReasons.add('truncated_head');
+      if ((pt.writeMeta?.malformedLineCount ?? 0) > 0 || (!pt.writeMeta?.truncatedHead && pt.skippedLines > 0)) {
+        degradedReasons.add('malformed_jsonl_rows');
+      }
       mcpServers =
         deps.mcpServers ??
         resolveLocalGbrainMcpServers({

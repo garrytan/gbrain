@@ -712,4 +712,44 @@ describe('Slice 2: Real PGLite --check-db zero-write enrichment, request_id join
     expect(report.findings[0]!.execution_state).toBe('intentional_non_retention');
     expect(report.findings[0]!.sub_code).toBe('policy_or_scope_refused');
   });
+
+  test('malformed JSONL row degrades report with malformed_jsonl_rows and avoids counting gap as complete evidence', async () => {
+    const fMal = join(workDir, 'cli-malformed-row.jsonl');
+    writeFileSync(
+      fMal,
+      [
+        JSON.stringify({ type: 'user', timestamp: '2026-12-18T15:00:00Z', message: { role: 'user', content: 'Actually acme-example switched to quarterly billing.' } }),
+        '{"type":"assistant","truncated_json',
+        JSON.stringify({ type: 'assistant', timestamp: '2026-12-18T15:00:01Z', message: { role: 'assistant', content: "Got it, I'll remember acme-example uses quarterly billing." } }),
+        JSON.stringify({ type: 'user', timestamp: '2026-12-18T15:01:00Z', message: { role: 'user', content: 'Actually widget-co moved to Austin.' } }),
+        JSON.stringify({
+          type: 'assistant',
+          timestamp: '2026-12-18T15:01:01Z',
+          message: {
+            role: 'assistant',
+            content: [
+              { type: 'text', text: "Got it, I'll remember widget-co moved to Austin." },
+              { type: 'tool_use', id: 'tu-m1', name: 'mcp__gbrain__remember', input: { entity: 'companies/widget-co', fact: 'widget-co moved to Austin' } },
+            ],
+          },
+        }),
+        JSON.stringify({
+          type: 'user',
+          timestamp: '2026-12-18T15:01:02Z',
+          message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'tu-m1', is_error: false, content: [{ type: 'text', text: JSON.stringify({ id: 7, status: 'inserted' }) }] }] },
+        }),
+      ].join('\n') + '\n',
+      'utf8',
+    );
+    const stderrLines: string[] = [];
+    const report = (await runTranscriptsAuditUnwritten([fMal, '--json'], {
+      writeStdout: () => {},
+      writeStderr: (s) => stderrLines.push(s),
+    })) as AuditUnwrittenReport;
+    expect(report.degraded).toBe(true);
+    expect(report.degraded_reasons).toContain('malformed_jsonl_rows');
+    expect(report.findings[0]!.execution_state).toBe('incomplete_evidence');
+    expect(report.findings[1]!.execution_state).toBe('successful_durable_write');
+    expect(stderrLines.join('')).toContain('malformed_jsonl_rows');
+  });
 });

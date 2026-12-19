@@ -729,6 +729,39 @@ export function decodeWriteToolEnvelope(params: {
     return { status: 'tool_error', isWithdrawalOrSupersede, targetTokens };
   }
 
+  // 5b. extract_facts skipped / zero-commit producer envelopes (src/core/ops/facts.ts)
+  if (typeof env.skipped === 'string' && env.skipped.trim().length > 0) {
+    const skippedReason = env.skipped.trim();
+    if (skippedReason === 'extraction_disabled' || skippedReason === 'dream_generated') {
+      return { status: 'policy_or_scope_refused', isWithdrawalOrSupersede, targetTokens };
+    }
+    return { status: 'tool_error', isWithdrawalOrSupersede, targetTokens };
+  }
+  if (
+    env.inserted === 0 &&
+    (env.duplicate === undefined || env.duplicate === 0) &&
+    (env.superseded === undefined || env.superseded === 0)
+  ) {
+    if (Array.isArray(env.write_requests) && env.write_requests.length > 0) {
+      const childIds = extractBatchChildPendingRequestIds(env.write_requests);
+      return {
+        status: 'write_pending',
+        requestId: childIds[0],
+        ...(childIds.length > 0 ? { requestIds: childIds } : {}),
+        isWithdrawalOrSupersede,
+        targetTokens,
+      };
+    }
+    if (Array.isArray(env.refused) && env.refused.length > 0) {
+      const firstRefused = env.refused.find((r) => isRecord(r));
+      const refCode = firstRefused ? extractEnvelopeCode(firstRefused) : null;
+      return { status: classifyErrorCodeStatus(refCode, firstRefused ?? env), isWithdrawalOrSupersede, targetTokens };
+    }
+    if (env.skipped === true) {
+      return { status: 'tool_error', isWithdrawalOrSupersede, targetTokens };
+    }
+  }
+
   return { status: 'committed', requestId: extractPendingRequestId(env), isWithdrawalOrSupersede, targetTokens };
 }
 
@@ -1361,6 +1394,13 @@ function classifySingleExchange(
   if (opts.autoWritebackEnabled && !opts.db) {
     return emit('incomplete_evidence', 'ambient_writeback_unobservable');
   }
+  const hasMalformedRows =
+    typeof parsed.writeMeta?.malformedLineCount === 'number'
+      ? parsed.writeMeta.malformedLineCount > 0
+      : parsed.skippedLines > (parsed.writeMeta?.truncatedHead ? 1 : 0);
+  if (hasMalformedRows) {
+    return emit('incomplete_evidence', 'tool_result_status_unobservable');
+  }
   const hasSidechains = (parsed.writeMeta?.sidechainCount ?? 0) > 0;
   const hasSubagentSpawn = exchange.calls.some((c) => c.kind === 'subagent_spawn');
   if (hasSidechains || hasSubagentSpawn) {
@@ -1411,10 +1451,17 @@ export function classifyTranscriptWritePromises(
 
   const blindHarness = harnessBlindSubCode(harness) !== null;
   const step1Blind = blindHarness || Boolean(opts.truncatedWindow);
-  const ambientOrSidechainBlind = (Boolean(opts.autoWritebackEnabled) && !opts.db) || (parsed.writeMeta?.sidechainCount ?? 0) > 0;
+  const hasMalformedRows =
+    typeof parsed.writeMeta?.malformedLineCount === 'number'
+      ? parsed.writeMeta.malformedLineCount > 0
+      : parsed.skippedLines > (parsed.writeMeta?.truncatedHead ? 1 : 0);
+  const fileWideBlind =
+    (Boolean(opts.autoWritebackEnabled) && !opts.db) ||
+    (parsed.writeMeta?.sidechainCount ?? 0) > 0 ||
+    hasMalformedRows;
   const completeEvidenceExchanges = step1Blind
     ? 0
-    : ambientOrSidechainBlind
+    : fileWideBlind
       ? completeEvidenceSignalled
       : Math.max(completeEvidenceSignalled, exchanges.length - incompleteInExchanges);
 

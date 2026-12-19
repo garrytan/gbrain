@@ -325,6 +325,8 @@ export interface TranscriptWriteMeta {
   truncatedHead: boolean;
   /** Count of skipped `isSidechain === true` entries observed in the read window. */
   sidechainCount: number;
+  /** Count of malformed JSONL rows excluding the expected partial first line of a tail read. */
+  malformedLineCount?: number;
   /** Bounded result metadata for matched write-verb / Bash gbrain-write tool_use calls only. */
   writeResults: WriteToolResultMeta[];
 }
@@ -396,6 +398,7 @@ export function parseTranscript(
   let sessionId = '';
   let cwd: string | undefined;
   let sidechainCount = 0;
+  let malformedLineCount = 0;
   const turnLineNumbers: number[] = [];
   const turnTimestamps: string[] = [];
   const candidateWriteCalls: Array<{ callIndex: number; toolUseId: string | undefined; toolName: string; lineNumber: number }> = [];
@@ -412,6 +415,7 @@ export function parseTranscript(
       // Includes a tail-read's partial first line (truncatedHead) — counted
       // as skipped so the caller's telemetry sees it.
       skippedLines++;
+      if (collectWriteResultMeta && (size <= maxBytes || lineIdx > 0)) malformedLineCount++;
       continue;
     }
     parsedLines++;
@@ -481,6 +485,7 @@ export function parseTranscript(
         turnTimestamps,
         truncatedHead: size > maxBytes,
         sidechainCount,
+        ...(malformedLineCount > 0 ? { malformedLineCount } : {}),
         writeResults: candidateWriteCalls.map((c) => {
           const payload = c.toolUseId !== undefined ? writeResultPayloads.get(c.toolUseId) : undefined;
           if (!payload) {

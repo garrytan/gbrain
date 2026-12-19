@@ -1411,5 +1411,82 @@ describe('Slice 1: Parser backward compatibility, redaction, adversarial strippi
       db: { pendingRequests: new Map([[propUuid, { status: 'committed' }]]), sessionFacts: [] },
     });
     expect(sPropDb.findings[0]!.execution_state).toBe('successful_durable_write');
+
+    // extract_facts skipped / zero-commit producer envelopes never classify as successful_durable_write
+    const extractCases = [
+      {
+        name: 'extract-disabled',
+        env: { inserted: 0, duplicate: 0, superseded: 0, fact_ids: [], skipped: 'extraction_disabled' },
+        state: 'intentional_non_retention',
+        sub: 'policy_or_scope_refused',
+      },
+      {
+        name: 'extract-unavailable',
+        env: { inserted: 0, duplicate: 0, superseded: 0, fact_ids: [], skipped: 'extraction_unavailable' },
+        state: 'attempted_write',
+        sub: 'tool_error',
+      },
+      {
+        name: 'extract-failed',
+        env: { inserted: 0, duplicate: 0, superseded: 0, fact_ids: [], skipped: 'extraction_failed', reason: 'timeout' },
+        state: 'attempted_write',
+        sub: 'tool_error',
+      },
+      {
+        name: 'extract-inserted-ok',
+        env: { inserted: 1, duplicate: 0, superseded: 0, fact_ids: [42] },
+        state: 'successful_durable_write',
+        sub: 'committed_same_exchange',
+      },
+    ] as const;
+    for (const ec of extractCases) {
+      const p = join(workDir, `${ec.name}.jsonl`);
+      writeFileSync(
+        p,
+        [
+          JSON.stringify({ type: 'user', timestamp: '2026-12-18T10:00:00Z', message: { role: 'user', content: 'Actually acme-example uses quarterly billing.' } }),
+          JSON.stringify({
+            type: 'assistant',
+            timestamp: '2026-12-18T10:00:01Z',
+            message: {
+              role: 'assistant',
+              content: [
+                { type: 'text', text: "Got it, I'll remember acme-example uses quarterly billing." },
+                { type: 'tool_use', id: 'tu-ef', name: 'mcp__gbrain__extract_facts', input: { turn_text: 'acme-example uses quarterly billing' } },
+              ],
+            },
+          }),
+          JSON.stringify({
+            type: 'user',
+            timestamp: '2026-12-18T10:00:02Z',
+            message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'tu-ef', is_error: false, content: [{ type: 'text', text: JSON.stringify(ec.env) }] }] },
+          }),
+        ].join('\n') + '\n',
+        'utf8',
+      );
+      const s = classifyTranscriptWritePromises(parseTranscript(p, { collectWriteResultMeta: true }), { transcriptPath: p });
+      expect(s.findings[0]!.execution_state).toBe(ec.state);
+      expect(s.findings[0]!.sub_code).toBe(ec.sub);
+    }
+
+    // Malformed JSONL row under maxBytes marks unwritten exchange as incomplete_evidence (never no_write_observed)
+    const pMalformed = join(workDir, 'malformed-row.jsonl');
+    writeFileSync(
+      pMalformed,
+      [
+        JSON.stringify({ type: 'user', timestamp: '2026-12-18T10:00:00Z', message: { role: 'user', content: 'Actually acme-example switched to quarterly billing.' } }),
+        '{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","name":"mcp__gbrain__remember"',
+        JSON.stringify({ type: 'assistant', timestamp: '2026-12-18T10:00:02Z', message: { role: 'assistant', content: "Got it, I'll remember acme-example uses quarterly billing." } }),
+      ].join('\n') + '\n',
+      'utf8',
+    );
+    const parsedMalformed = parseTranscript(pMalformed, { collectWriteResultMeta: true });
+    expect(parsedMalformed.writeMeta?.malformedLineCount).toBe(1);
+    const sMalformed = classifyTranscriptWritePromises(parsedMalformed, { transcriptPath: pMalformed });
+    expect(sMalformed.findings).toHaveLength(1);
+    expect(sMalformed.findings[0]!.execution_state).toBe('incomplete_evidence');
+    expect(sMalformed.findings[0]!.sub_code).toBe('tool_result_status_unobservable');
+    expect(sMalformed.complete_evidence_exchanges).toBe(0);
+    expect(sMalformed.complete_evidence_signalled).toBe(0);
   });
 });
