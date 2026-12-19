@@ -1,4 +1,5 @@
 import type { BrainEngine } from '../engine.ts';
+import { engineKey } from '../engine-key.ts';
 import { isMissingSchemaObject } from '../utils.ts';
 import type { ParsedPage } from '../import-file.ts';
 import { buildBasenameIndex, extractPageLinks, isGlobalBasenameEnabled, makeResolver, type ExtractPageLinksOptions,
@@ -38,7 +39,7 @@ async function liveSlugAliases(engine: BrainEngine, sourceId: string, targets: s
 }
 
 interface SourceSlugIndex { count: number; hash: bigint; maxId: number; index: Map<string, string[]> }
-const sourceSlugIndexes = new WeakMap<BrainEngine, Map<string, Promise<SourceSlugIndex | null>>>();
+const sourceSlugIndexes = new WeakMap<object, Map<string, Promise<SourceSlugIndex | null>>>();
 const SLUG_FINGERPRINT = 'count(*)::int AS n, coalesce(sum(hashtextextended(slug, 0)), 0)::text AS h, coalesce(max(id), 0)::int AS m';
 
 async function refreshSourceSlugIndex(engine: BrainEngine, sourceId: string, state: SourceSlugIndex | null): Promise<SourceSlugIndex> {
@@ -65,8 +66,10 @@ async function refreshSourceSlugIndex(engine: BrainEngine, sourceId: string, sta
  * write from any process is seen exactly as the per-page slug read saw it.
  */
 export async function sourceBasenameIndex(engine: BrainEngine, sourceId: string): Promise<Map<string, string[]>> {
-  const bySource = sourceSlugIndexes.get(engine) ?? new Map<string, Promise<SourceSlugIndex | null>>();
-  sourceSlugIndexes.set(engine, bySource);
+  // Keyed on the engine behind the view: on Postgres every write preparation reads through its own boundedReads proxy.
+  const key = engineKey(engine);
+  const bySource = sourceSlugIndexes.get(key) ?? new Map<string, Promise<SourceSlugIndex | null>>();
+  sourceSlugIndexes.set(key, bySource);
   const next = (bySource.get(sourceId) ?? Promise.resolve(null)).then(state => refreshSourceSlugIndex(engine, sourceId, state));
   bySource.set(sourceId, next.catch(() => null));
   return (await next).index;
