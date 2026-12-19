@@ -42,7 +42,9 @@ export const CHATGPT_SPEC_TARGET: HostSpecTarget = {
     'conversation_id|id, current_node, mapping}. mapping: {node_id: {id, ' +
     'parent, children, message}}. message: {author:{role}, create_time, ' +
     "content:{content_type, parts:[...]}}. Kept: role user/assistant with " +
-    'non-empty STRING parts (multimodal dict parts skipped). system/tool ' +
+    'non-empty STRING parts, and the text of a voice-mode turn ' +
+    "({content_type:'audio_transcription', text} parts of a multimodal_text " +
+    'message); other dict parts (image and audio asset pointers) skipped. system/tool ' +
     'roles skipped. Canonical path = current_node parent walk; fallback = ' +
     'latest-create_time leaf. Monolithic JSON: over-cap files are REJECTED, ' +
     'never truncated (a partial parse is invalid JSON).',
@@ -63,6 +65,17 @@ interface MappingNode {
   } | null;
 }
 
+/**
+ * A part's text: a string part, or what was said in a voice-mode turn, which the export records as
+ * `{content_type: 'audio_transcription', text}` beside pointers to the audio. Asset pointers carry no text.
+ */
+function partText(part: unknown): string {
+  if (typeof part === 'string') return part;
+  if (typeof part !== 'object' || part === null) return '';
+  const p = part as Record<string, unknown>;
+  return p.content_type === 'audio_transcription' && typeof p.text === 'string' ? p.text : '';
+}
+
 /** Text of a node's message when it is a keepable user/assistant turn. */
 function nodeToMessage(node: MappingNode): TranscriptMessage | null {
   const msg = node.message;
@@ -72,7 +85,8 @@ function nodeToMessage(node: MappingNode): TranscriptMessage | null {
   const parts = msg.content?.parts;
   if (!Array.isArray(parts)) return null;
   const text = parts
-    .filter((p): p is string => typeof p === 'string' && p.trim().length > 0)
+    .map(partText)
+    .filter((t) => t.trim().length > 0)
     .join('\n')
     .trim();
   if (!text) return null;
