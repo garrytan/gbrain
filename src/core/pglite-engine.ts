@@ -3239,13 +3239,12 @@ export class PGLiteEngine implements BrainEngine {
       ? (this._checkpointGuard ??= new PgliteCheckpointGuard())
         .runStatement(q => this.db.query(q), () => this.db.query(sql, params)).then((r) => r.rows as T[])
       : withStatementSignal(opts?.signal, () => this.db.query(sql, params)).then((r) => r.rows as T[]); // held for a nested transaction: not sent once aborted
-    if (!opts?.signal) return queryPromise;
-    const abortPromise = new Promise<T[]>((_resolve, reject) => {
-      opts.signal!.addEventListener('abort', () => {
-        reject(new DOMException('aborted', 'AbortError'));
-      }, { once: true });
-    });
-    return Promise.race([queryPromise, abortPromise]);
+    const signal = opts?.signal; if (!signal) return queryPromise;
+    const aborted = Promise.withResolvers<T[]>();
+    const onAbort = () => aborted.reject(new DOMException('aborted', 'AbortError'));
+    signal.addEventListener('abort', onAbort, { once: true });
+    // Detached once the query settles: a long-lived signal would otherwise keep the listener, and through it the rows.
+    return Promise.race([queryPromise, aborted.promise]).finally(() => signal.removeEventListener('abort', onAbort));
   }
 
   /** No statement timeout on PGLite (BrainEngine.keywordBoundedRead): `read` runs on the engine itself. */
