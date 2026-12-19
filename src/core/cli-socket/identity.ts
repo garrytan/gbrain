@@ -211,10 +211,16 @@ export function cliSocketIdentityMismatch(serve: CliSocketIdentity, cli: CliSock
   return behaviorEnvMismatch(serve.env, cli.env);
 }
 
-/** Null when two read-behavior environments answer a read alike; otherwise the first variable or provider key that differs, named without its value. */
-export function behaviorEnvMismatch(serve: BehaviorEnv, cli: BehaviorEnv): string | null {
-  const names = [...new Set([...Object.keys(serve.values), ...Object.keys(cli.values)])].sort();
+/**
+ * Null when two read-behavior environments answer a read alike; otherwise the first variable or provider key that
+ * differs, named without its value. `providers: false` is for a read that calls no model or embedding provider: only
+ * the read settings (READ_BEHAVIOR_ENV) are compared, never provider keys or endpoints.
+ */
+export function behaviorEnvMismatch(serve: BehaviorEnv, cli: BehaviorEnv, opts: { providers?: boolean } = {}): string | null {
+  const settingsOnly = opts.providers === false;
+  const names = [...new Set([...Object.keys(serve.values), ...Object.keys(cli.values)])].filter(name => !settingsOnly || READ_BEHAVIOR_ENV.includes(name)).sort();
   for (const name of names) if (serve.values[name] !== cli.values[name]) return `env ${name}`;
+  if (settingsOnly) return null;
   const keys = [...new Set([...serve.credentials, ...cli.credentials])].sort();
   for (const name of keys) if (serve.credentials.includes(name) !== cli.credentials.includes(name)) return `provider key ${name}`;
   return null;
