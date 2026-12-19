@@ -159,6 +159,7 @@ const VETTED_BUILDERS: Record<string, string> = {
   withdrawalCoversFactSql: 'src/core/access/member-facts.ts: constant withdrawal-covers-fact predicate over caller withdrawal and fact aliases; no values',
   contextHeadSql: 'src/core/facts/gone-page-facts.ts: constant head-of-context expression over a caller facts alias; no values',
   factsFtsDocument: 'src/core/fts-language.ts: constant facts full-text document expression over a caller alias; the language passes VALID_CONFIG_NAME or falls back to the default',
+  factsFtsDocumentRow: 'src/core/fts-language.ts: the same document as a fenced per-row subquery over caller aliases; the language passes VALID_CONFIG_NAME or falls back to the default',
   getFtsLanguage: 'src/core/fts-language.ts: the brain full-text config name; passes VALID_CONFIG_NAME ([a-z][a-z0-9_]*) or falls back to the default',
   grantedPrivateFactSql: 'src/core/access/member-facts.ts: private-facts grant predicate over a caller alias; granted source ids passed isValidSourceId, so they embed as literals',
   privateFactFilterForReader: 'src/core/search/private-visibility.ts: constant private-provenance predicate over a caller facts alias; the caller record picks among constant fragments and binds no value',
