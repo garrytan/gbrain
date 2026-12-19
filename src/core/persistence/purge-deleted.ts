@@ -887,6 +887,8 @@ async function runCoordinatedPurgeWaves(
             if (heldTrailing) {
               acc.blocked.push({ source_id: p.row.source_id, slug: p.row.slug, code: DREAM_WRITE_DEFERRED_CODE,
                 reason: `Accepted and still pending behind an earlier purge in source ${p.row.source_id} (request_id ${p.admitted.row.request_id}); the next run reconciles it first (${writeStatusCommand(heldTrailing.request_id)}).` });
+            } else if (opts.automatic) {
+              await recordTerminalFailure(p.row, 'write_pending', pendingPurgeReason(p.admitted.row.request_id));
             } else {
               acc.deferred++;
               acc.blocked.push({ source_id: p.row.source_id, slug: p.row.slug, code: 'write_pending', reason: pendingPurgeReason(p.admitted.row.request_id) });

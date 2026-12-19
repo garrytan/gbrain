@@ -180,7 +180,11 @@ async function submitMaintenance(engine: BrainEngine, authority: MaintenanceAuth
 
 function awaitMaintenance(engine: BrainEngine, authority: MaintenanceAuthority, row: WriteRequest, signal?: AbortSignal): Promise<Record<string, unknown>> {
   const wait = authority.wait ??= new MaintenanceWriteWait();
-  return waitForWrite(engine, row, loadConfig() ?? { engine: engine.kind }, wait.ms(), signal).then(done => writeResponse(wait.observe(done)));
+  return waitForWrite(engine, row, loadConfig() ?? { engine: engine.kind }, wait.ms(), signal).then(done => {
+    // A caller-budget abort returning a non-terminal row is not evidence of a stalled writer; do not poison authority.wait.
+    const observed = signal?.aborted && !isTerminal(done) ? done : wait.observe(done);
+    return writeResponse(observed);
+  });
 }
 
 /** Every check a maintenance request passes before it is journaled: the authorized prior request with its id (a replay), or the admission to submit. */

@@ -71,6 +71,7 @@ import { authorizeWrite } from '../persistence/authority.ts';
 import { digest } from '../persistence/digest.ts';
 import { getWriteRequest } from '../persistence/journal.ts';
 import { maintenanceCallerPreflight, maintenancePreflight, submitDatabaseMaintenanceIntent, type MaintenanceAuthority } from '../persistence/prepared-maintenance.ts';
+import { MaintenanceWriteWait } from '../persistence/maintenance-wait.ts';
 import { resolveManagedFactsEmbedding } from '../persistence/facts-maintenance.ts';
 import { isSegmentedPage } from '../page-body/page-shape.ts';
 import { REVISION_BACKFILL_PENDING } from '../page-state/types.ts';
@@ -1444,6 +1445,8 @@ async function expireDeletedPagesManaged(engine: BrainEngine, sourceId: string,
   const { signal: passSignal, cleanup } = linkedDeadlineSignal(signal, deadlineMs);
   const expired: Array<{ id: number }> = [];
   const run = new ItemRun('extract_facts.expire_deleted');
+  // Isolate deleted-page waits from the shared authority.wait used by live-page reconciles.
+  const deletedWait = new MaintenanceWriteWait();
   try {
     if (isAborted(passSignal)) return expired;
     const candidates = await deletedPagesWithActiveFacts(engine, sourceId);
@@ -1451,7 +1454,8 @@ async function expireDeletedPagesManaged(engine: BrainEngine, sourceId: string,
       if (i > 0 && i % FACTS_WALK_YIELD_EVERY === 0) await new Promise(r => setTimeout(r, 0));
       if (isAborted(passSignal) || (deadlineMs !== undefined && Date.now() > deadlineMs)) break;
       const { slug, liveGenId } = candidates[i]!;
-      const authority = (await managedAuthority())!;
+      const baseAuthority = (await managedAuthority())!;
+      const authority: MaintenanceAuthority = { ...baseAuthority, wait: deletedWait };
       try {
         expired.push(...(await expireDeletedPageFactsManaged(engine, authority, slug, passSignal, liveGenId)).map(id => ({ id })));
         run.succeed();

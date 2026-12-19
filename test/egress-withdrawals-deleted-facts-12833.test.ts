@@ -633,7 +633,7 @@ describe('#12833 egress, deleted-page convergence, and concept prefetch', () => 
 
       // Hold the source worktree lock so admitted wave requests stay queued, and mark wave-b terminally failed before wave-a times out.
       __setMaintenanceWriteWaitForTests(350);
-      const lock = (await acquireWorktree((await getWorktreeBinding(engine, sourceId))!, 1000))!;
+      const lock = (await acquireWorktree((await getWorktreeBinding(engine, sourceId))!, 10_000))!;
       const timer = setInterval(() => {
         void engine.executeRaw(
           `UPDATE persistence_requests SET state='failed', error_code='storage_error', error_message='injected trailing failure', completed_at=now()
@@ -708,31 +708,32 @@ describe('#12833 egress, deleted-page convergence, and concept prefetch', () => 
     }
   }), 120_000);
 
-  test('Addendum #2: AbortSignal and deletedPageBudgetMs propagate into waitForWrite and wake stalled managed expiry promptly', async () => {
+  test('Addendum #2: AbortSignal and deletedPageBudgetMs propagate into waitForWrite and wake stalled managed expiry promptly without poisoning live waits', async () => {
     await managedSource(undefined, async ({ engine, sourceId, put }) => {
       await put('people/stalled-del', PERSON('Stalled Del', FACTS_FENCE(ROW(1, 'Stalled claim'))));
-      await runExtractFacts(engine, { sourceId, slugs: ['people/stalled-del'] });
+      await put('people/stalled-del-2', PERSON('Stalled Del 2', FACTS_FENCE(ROW(1, 'Stalled claim 2'))));
+      await put('people/live-after-abort', PERSON('Live After Abort', FACTS_FENCE(ROW(1, 'Live claim survives deleted budget abort'))));
+      await runExtractFacts(engine, { sourceId, slugs: ['people/stalled-del', 'people/stalled-del-2'] });
       await engine.softDeletePage('people/stalled-del', { sourceId });
+      await engine.softDeletePage('people/stalled-del-2', { sourceId });
+      // Ensure people/live-after-abort needs a real managed publishFenceReconcile write in the same full walk.
+      await engine.executeRaw(`DELETE FROM facts WHERE source_id = $1 AND source_markdown_slug = 'people/live-after-abort'`, [sourceId]);
     }, async ({ engine, sourceId }) => {
-      // Occupy the slug's persistence lane with an active running request so a new managed expiry stays queued in waitForWrite.
+      const insertBlocker = async (id: string) => {
+        await engine.executeRaw(
+          `INSERT INTO persistence_requests
+             (principal_kind, principal_id, request_id, operation, source_id, source_incarnation, slug, digest, intent, authority, intent_bytes, terminal_reservation, state, claim_expires_at)
+           SELECT 'local_cli', 'test-lane-blocker', $1::uuid, 'put_page', $2, s.incarnation, 'people/stalled-del', 'blocker-digest', '{}'::jsonb, '{}'::jsonb, 2, 0,
+                  'running', now() + interval '5 minutes'
+           FROM sources s WHERE s.id = $2`,
+          [id, sourceId],
+        );
+      };
       const blockerId = randomUUID();
-      await engine.executeRaw(
-        `INSERT INTO persistence_requests
-           (principal_kind, principal_id, request_id, operation, source_id, source_incarnation, slug, digest, intent, authority, intent_bytes, terminal_reservation, state, claim_expires_at)
-         SELECT 'local_cli', 'test-lane-blocker', $1::uuid, 'put_page', $2, s.incarnation, 'people/stalled-del', 'blocker-digest', '{}'::jsonb, '{}'::jsonb, 2, 0,
-                'running', now() + interval '5 minutes'
-         FROM sources s WHERE s.id = $2`,
-        [blockerId, sourceId],
-      );
+      await insertBlocker(blockerId);
       __setMaintenanceWriteWaitForTests(15_000);
       try {
-        // (a) deletedPageBudgetMs aborts the inner waitForWrite promptly (well under the 15s wait).
-        const startedBudget = Date.now();
-        const rBudget = await runExtractFacts(engine, { sourceId, deletedPageBudgetMs: 250 });
-        expect(rBudget.factsExpiredForDeletedPages).toBe(0);
-        expect(Date.now() - startedBudget).toBeLessThan(4_000);
-
-        // (b) Direct caller AbortSignal aborts the inner waitForWrite promptly too.
+        // (a) Direct caller AbortSignal wakes the inner waitForWrite promptly (well under the 15s wait).
         const ac = new AbortController();
         const timer = setTimeout(() => ac.abort(), 200);
         const startedSignal = Date.now();
@@ -742,6 +743,28 @@ describe('#12833 egress, deleted-page convergence, and concept prefetch', () => 
           expect(Date.now() - startedSignal).toBeLessThan(4_000);
         } finally {
           clearTimeout(timer);
+        }
+
+        // (b) deletedPageBudgetMs wakes the inner waitForWrite promptly AND does NOT poison authority.wait
+        // for subsequent live-page reconciles in the same full walk.
+        // Release the synthetic blocker once live-page reconciliation starts (outside any tx on engine).
+        let cleared = false;
+        const origGetPage = engine.getPage;
+        engine.getPage = async function (this: BrainEngine, slug: string, opts?: Parameters<BrainEngine['getPage']>[1]) {
+          if (!cleared && this === engine && slug === 'people/live-after-abort') {
+            cleared = true;
+            await engine.executeRaw(`DELETE FROM persistence_requests WHERE request_id = $1::uuid`, [blockerId]);
+          }
+          return origGetPage.call(this, slug, opts);
+        } as BrainEngine['getPage'];
+        const startedBudget = Date.now();
+        try {
+          const rBudget = await runExtractFacts(engine, { sourceId, deletedPageBudgetMs: 250 });
+          expect(rBudget.factsExpiredForDeletedPages).toBe(0);
+          expect(rBudget.factsInserted).toBe(1);
+          expect(Date.now() - startedBudget).toBeLessThan(5_000);
+        } finally {
+          engine.getPage = origGetPage;
         }
       } finally {
         __setMaintenanceWriteWaitForTests(null);
