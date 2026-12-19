@@ -60,6 +60,7 @@ import {
   findUnknownParams,
   narrowingUnknownParams,
   resolveStrictParamsMode,
+  unreadableDateArgument,
 } from './validate-params.ts';
 import { backupCheckDisabled, backupNagGate, backupNoticeText, loadBackupStatus } from '../core/backup/status-file.ts';
 import { maybeRefreshBackupStatusInProcess } from '../core/backup/coverage.ts';
@@ -1502,7 +1503,7 @@ async function dispatchResolvedCall(
     return out;
   } catch (thrown: unknown) {
     // A transient failure of the member-identity lookup at submission is the retryable access_identity_unavailable.
-    const e = identityLookupUnavailable(thrown) ?? thrown;
+    const e = identityLookupUnavailable(thrown) ?? unreadableDateArgument(op, safeParams, thrown, opts) ?? thrown;
     logVerb(false);
     if (op.mutating && !ctx.dryRun && !isReadOnlyEngine(engine)) invalidateHotMemoryForEngine(engine); // a failed write may have committed part of its work
     // Agent contract v1 (A1): every failure — OperationError, classified DB

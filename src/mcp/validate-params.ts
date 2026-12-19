@@ -20,6 +20,7 @@ import { engineKey } from '../core/engine-key.ts';
 import type { OperationError } from '../core/ops/contract.ts';
 import { invalidParam } from '../core/ops/op-fix.ts';
 import type { Action } from '../core/agent-output.ts';
+import { isDatetimeInputError } from '../core/utils.ts';
 
 /** One validation failure: the message (never echoes the caller's value) and the param it names. */
 export interface ParamValidationFailure { message: string; param: string }
@@ -88,6 +89,22 @@ export function findInvalidParam(op: Operation, params: Record<string, unknown>)
 /** Validate required params exist and have the expected type. Returns null on success, error message on failure. */
 export function validateParams(op: Operation, params: Record<string, unknown>): string | null {
   return findInvalidParam(op, params)?.message ?? null;
+}
+
+/** Argument names that carry a date: only used to name the culprit after a date error, never to refuse a call. */
+const DATE_PARAM = /(^|_)(date|since|until|asof|as_of|from|to)$/;
+
+/**
+ * A date error traced to one of the caller's arguments is their input, never a server fault. PGLite reports SQLSTATE
+ * 22007 / 22008 (isDatetimeInputError); postgres.js fails earlier, making a Date of the argument. Else undefined.
+ */
+export function unreadableDateArgument(op: Operation, params: Record<string, unknown>, err: unknown, ctx: { remote?: boolean; transport?: 'stdio' | 'http' }): OperationError | undefined {
+  const message = err instanceof Error ? err.message : '';
+  if (!isDatetimeInputError(err) && !message.startsWith('THINK_INVALID_WINDOW') && !(err instanceof RangeError && message === 'Invalid Date')) return undefined;
+  const dates = Object.keys(op.params).filter(key => DATE_PARAM.test(key) && typeof params[key] === 'string');
+  const param = dates.find(key => message.includes(`"${params[key]}"`)) ?? dates.find(key => Number.isNaN(Date.parse(params[key] as string)));
+  return param ? invalidParam({ remote: ctx.remote ?? true, transport: ctx.transport }, op.name, param, `${op.name}: ${param} is not a date the database can read.`,
+    { def: op.params[param], example: '2026-03-01' }) : undefined;
 }
 
 /**
