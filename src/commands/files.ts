@@ -153,11 +153,13 @@ export async function runFiles(engine: BrainEngine, args: string[]) {
 
 async function listFiles(engine: BrainEngine, slug?: string) {
   const sql = sqlQueryForEngine(engine);
+  // The listing stops at 100 rows; the 101st row read only says that more are stored, so the header never presents a
+  // cut listing as the number of files stored.
   let rows;
   if (slug) {
-    rows = await sql`SELECT * FROM files WHERE page_slug = ${slug} ORDER BY filename LIMIT 100`;
+    rows = await sql`SELECT * FROM files WHERE page_slug = ${slug} ORDER BY filename LIMIT 101`;
   } else {
-    rows = await sql`SELECT * FROM files ORDER BY page_slug, filename LIMIT 100`;
+    rows = await sql`SELECT * FROM files ORDER BY page_slug, filename LIMIT 101`;
   }
 
   if (rows.length === 0) {
@@ -165,7 +167,9 @@ async function listFiles(engine: BrainEngine, slug?: string) {
     return;
   }
 
-  console.log(`${rows.length} file(s):`);
+  const more = rows.length > 100;
+  if (more) rows = rows.slice(0, 100);
+  console.log(more ? '100 file(s) shown; more are stored:' : `${rows.length} file(s):`);
   for (const row of rows) {
     const size = formatFileSizeKb(row.size_bytes as FileRecord['size_bytes']);
     console.log(`  ${row.page_slug || '(unlinked)'} / ${row.filename}  [${size}, ${row.mime_type || '?'}]`);
