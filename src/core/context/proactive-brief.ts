@@ -451,7 +451,7 @@ async function changeItem(engine: BrainEngine, cp: BriefCounterparty, skipFactId
     activeOnly: true,
     limit: 5,
     ...(opts.includePrivate ? {} : { visibility: ['world'], excludePrivate: true }),
-    ...(opts.eligibility ? { eligibility: opts.eligibility } : {}),
+    eligibility: opts.eligibility ?? {},
   });
   const row = rows.find((r) => !skipFactIds.has(Number(r.id)));
   if (!row) return null;

@@ -675,37 +675,9 @@ impl Store {
     }
 }
 
-/// The sources whose facts name their page in `context` (`factProvenanceSlugSql`).
-const PAGE_SOURCES: [&str; 6] = [
-    "mcp:put_page",
-    "sync:import",
-    "file_upload",
-    "code_import",
-    "hook:writeback",
-    "mcp:extract_facts",
-];
-
-/// `factProvenanceSlugSql('f')`: the page a fact was extracted from. A `put_page:` or `sync:`
-/// session names it (an empty remainder is still a name, not a fall-through); otherwise a page
-/// source names it as the first space-separated word of `context`. One trailing `.md` goes.
+/// Delegates to the single canonical implementation of `factProvenanceSlugSql`.
 pub(crate) fn provenance_slug(row: &FactRecord) -> Option<String> {
-    let named = row
-        .source_session
-        .as_deref()
-        .and_then(|s| {
-            s.strip_prefix("put_page:")
-                .or_else(|| s.strip_prefix("sync:"))
-        })
-        .map(str::to_string);
-    let slug = named.or_else(|| {
-        if !PAGE_SOURCES.contains(&row.source.as_str()) {
-            return None;
-        }
-        let context = row.context.as_deref().unwrap_or("").trim_matches(' ');
-        let first = context.split(' ').next().unwrap_or("");
-        (!first.is_empty()).then(|| first.to_string())
-    })?;
-    Some(slug.strip_suffix(".md").map(str::to_string).unwrap_or(slug))
+    super::privacy::fact_provenance_slug(row)
 }
 
 /// `frontmatter ->> key`.

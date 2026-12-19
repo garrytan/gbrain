@@ -52,7 +52,9 @@
     "countStalePagesForExtraction#default": {},
     "countStalePagesForExtraction#versionTs+sourceId": {},
     "countStaleTakes#default": {},
-    "countUnconsolidatedFacts#default": {},
+    "countUnconsolidatedFacts#default": {
+      "tx": 1
+    },
     "createVersion#default": {
       "raw": 5,
       "tx": 1
@@ -153,7 +155,9 @@
     "getEdgesByChunk#out": {},
     "getEmbeddingsByChunkIds#column": {},
     "getEmbeddingsByChunkIds#default": {},
-    "getFactsHealth#default": {},
+    "getFactsHealth#default": {
+      "tx": 1
+    },
     "getFile#default": {},
     "getLastSeen#asof+sourceId": {},
     "getLastSeen#default": {},
