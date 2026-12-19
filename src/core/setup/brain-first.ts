@@ -32,6 +32,7 @@ import { probeBlock, removeBlock, spliceBlock, type BlockMarkers } from '../mana
 import { ensureGitExcluded } from '../context/compiled-core.ts';
 import type { McpSurface } from '../../mcp/surface.ts';
 import { relativeEscapesRoot } from '../path-confine.ts';
+import { resolveHermesHome } from './hermes-home.ts';
 
 export const BRAIN_FIRST_VERSION = 2;
 export const BRAIN_FIRST_BEGIN = '<!-- gbrain:brain-first:begin -->';
@@ -335,7 +336,7 @@ export function brainFirstTarget(harness: BrainFirstHarness, opts: { scope?: 'us
       return { harness, path: join(ws.path, 'AGENTS.md'), role: 'OpenClaw workspace operating instructions', project: false };
     }
     case 'hermes': {
-      const hermesHome = process.env.HERMES_HOME?.trim() ? expandHome(process.env.HERMES_HOME.trim()) : join(home(), '.hermes');
+      const hermesHome = resolveHermesHome();
       return { harness, path: join(hermesHome, 'SOUL.md'), role: 'Hermes system prompt (SOUL.md, slot 1; the identity text above the block is left as it is)', project: false };
     }
     case 'cursor':

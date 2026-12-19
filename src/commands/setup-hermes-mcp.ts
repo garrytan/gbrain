@@ -26,9 +26,10 @@ import { loadBoundedYaml } from '../core/data-frontmatter.ts';
 import { registeredAdvertise, registeredSurface, stdioServeArgv, type RegistrationProfile } from '../core/mcp-registration.ts';
 import type { McpSurface } from '../mcp/surface.ts';
 import { bunSpawnSync } from '../core/spawn.ts';
-import { ensureHookLauncher, HOOK_LAUNCHER_NAME, hookLauncherPath } from '../core/setup/hook-launcher.ts';
+import { ensureHookLauncher, HOOK_LAUNCHER_NAME, hookLauncherPath, isHookLauncherPath, launcherStdioCommand } from '../core/setup/hook-launcher.ts';
 import { withHermesHookBlockSetAside } from '../core/setup/hermes-turn-hook.ts';
 import { STDIO_MEMBER_FLAG } from '../core/stdio-member-flag.ts';
+import { absoluteGbrainBin } from '../core/gbrain-bin.ts';
 
 export type HermesRun = (argv: string[], input: string) => { ok: boolean; output: string };
 
@@ -40,6 +41,8 @@ export interface HermesMcpOptions {
   name: string;
   /** The command Hermes starts: the hook launcher, which execs gbrain from a directory that holds only itself. */
   command: string;
+  /** Server argv placed between the command and gbrain's own (Windows: Git Bash plus the launcher's /c/... path). */
+  commandArgs?: string[];
   /** The absolute gbrain binary the launcher execs. */
   gbrainBin: string;
   surface: McpSurface | null;
@@ -65,7 +68,9 @@ export function findHermesBin(hermesHome: string): string | null {
     if (found) return found;
   } catch { /* fall through */ }
   const home = process.env.HOME?.trim() || homedir();
-  return [join(hermesHome, 'hermes-agent', 'venv', 'bin', 'hermes'), join(home, '.local', 'bin', 'hermes')].find(executable) ?? null;
+  const win = process.platform === 'win32';
+  const venv = win ? ['.venv', 'Scripts', 'hermes.exe'] : ['venv', 'bin', 'hermes'];
+  return [join(hermesHome, 'hermes-agent', ...venv), join(home, '.local', 'bin', 'hermes')].find(executable) ?? null;
 }
 
 const quote = (w: string) => (/^[A-Za-z0-9_./:=@+-]+$/.test(w) ? w : `'${w.replace(/'/g, `'\\''`)}'`);
@@ -77,9 +82,13 @@ function readEntry(path: string, name: string): Record<string, unknown> | null {
   return entry && typeof entry === 'object' ? entry as Record<string, unknown> : null;
 }
 
-/** An entry gbrain wrote: its command is gbrain or gbrain's launcher. A URL or another command is the user's. */
+/** An entry gbrain wrote: its command is gbrain (any .exe suffix), gbrain's launcher, or on Windows Git Bash running the launcher as the first server argument. A URL or another command is the user's. */
 function ours(entry: Record<string, unknown>): boolean {
-  return typeof entry.command === 'string' && (basename(entry.command) === 'gbrain' || basename(entry.command) === HOOK_LAUNCHER_NAME);
+  if (typeof entry.command !== 'string') return false;
+  const base = basename(entry.command).replace(/\.exe$/i, '');
+  if (base === 'gbrain' || base === HOOK_LAUNCHER_NAME) return true;
+  const args = Array.isArray(entry.args) ? entry.args.map(String) : [];
+  return args.length > 0 && isHookLauncherPath(args[0], process.platform);
 }
 
 const MANAGED_KEYS = new Set(['command', 'args', 'env', 'enabled', 'connect_timeout']);
@@ -117,14 +126,15 @@ export function syncHermesMcp(o: HermesMcpOptions): HermesMcpOutcome {
     const timeout = String(parseConnectTimeout(entry?.connect_timeout) ?? 60);
     const priorArgs = Array.isArray(entry?.args) ? (entry.args as unknown[]).map(String) : [];
     const member = priorArgs.includes(STDIO_MEMBER_FLAG) ? priorArgs[priorArgs.indexOf(STDIO_MEMBER_FLAG) + 1] : undefined;
-    const wanted = { command: o.command, args: stdioServeArgv(o.gbrainBin, o.surface, o.advertise, member), env };
+    const wanted = { command: o.command, args: [...(o.commandArgs ?? []), ...stdioServeArgv(o.gbrainBin, o.surface, o.advertise, member)], env };
     const matches = (e: Record<string, unknown> | null) => !!e && e.enabled !== false && e.command === wanted.command && canon(e.args) === canon(wanted.args) && canon(e.env) === canon(env);
     const addArgv = (withTimeout: boolean) => [
       bin ?? 'hermes', 'mcp', 'add', o.name, '--env', `GBRAIN_HOME=${gbrainHome}`,
       ...(withTimeout ? ['--connect-timeout', timeout] : []), '--command', o.command, '--args', ...wanted.args,
     ];
     const argv = addArgv(true);
-    command = `printf 'y\\ny\\n' | ${argv.map(quote).join(' ')}`;
+    const echoYes = process.platform === 'win32' ? `'y','y' | ` : `printf 'y\\ny\\n' | `;
+    command = `${echoYes}${argv.map(quote).join(' ')}`;
     if (matches(entry)) return { action: 'keep', path, detail: `MCP server ${o.name} in ${path}` };
     const extra = entry ? unmanaged(entry) : [];
     if (extra.length) return { action: 'skip', path, detail: `gbrain's MCP server ${o.name} in ${path} has settings setup would drop (${extra.join(', ')}), so setup left it; edit it with hermes mcp, or remove it and run setup again` };
@@ -145,8 +155,8 @@ export function syncHermesMcp(o: HermesMcpOptions): HermesMcpOutcome {
       const bare = addArgv(false);
       const timeoutArgv = [bin, 'config', 'set', `mcp_servers.${o.name}.connect_timeout`, timeout];
       command = o.name.includes('.')
-        ? `printf 'y\\ny\\n' | ${bare.map(quote).join(' ')}`
-        : `printf 'y\\ny\\n' | ${bare.map(quote).join(' ')} && ${timeoutArgv.map(quote).join(' ')}`;
+        ? `${echoYes}${bare.map(quote).join(' ')}`
+        : `${echoYes}${bare.map(quote).join(' ')} && ${timeoutArgv.map(quote).join(' ')}`;
       const retry = run(bare, 'y\ny\n');
       if (!matches(readEntry(path, o.name))) return { add: retry, timeoutSet: null, timeoutSkippedDot: false };
       if (o.name.includes('.')) return { add: retry, timeoutSet: null, timeoutSkippedDot: true };
@@ -179,9 +189,19 @@ export function syncHermesMcp(o: HermesMcpOptions): HermesMcpOutcome {
 export function hermesMcpStep(o: { hermesHome: string; name: string; surface?: McpSurface; defaults: RegistrationProfile; gbrainBin: string | null; remove: boolean; dryRun: boolean }): HermesMcpOutcome {
   if (o.remove) return removeHermesMcp(o);
   const path = join(o.hermesHome, 'config.yaml');
-  if (!o.gbrainBin?.startsWith('/')) return { action: 'print', path, detail: 'cannot resolve an absolute gbrain path for the MCP server, so it was not registered; run setup by its full path (~/.local/bin/gbrain setup hermes) or pass --gbrain-bin <absolute path>' };
+  const gbrainBin = o.gbrainBin ? absoluteGbrainBin(o.gbrainBin) : null;
+  if (!gbrainBin) return { action: 'print', path, detail: 'cannot resolve an absolute gbrain path for the MCP server, so it was not registered; run setup by its full path (~/.local/bin/gbrain setup hermes) or pass --gbrain-bin <absolute path>' };
   let command: string;
-  try { command = o.dryRun ? hookLauncherPath() : ensureHookLauncher(hookLauncherPath()); } catch (e) {
+  let commandArgs: string[] = [];
+  try {
+    const launcher = o.dryRun ? hookLauncherPath() : ensureHookLauncher(hookLauncherPath());
+    // Windows cannot start a #!/bin/sh script as a process: Git Bash runs the
+    // launcher by its /c/... path (the same shape Claude Code's Windows hooks
+    // use), and the launcher execs gbrain from its own directory.
+    const wrapped = launcherStdioCommand(launcher);
+    command = wrapped.command;
+    commandArgs = wrapped.args;
+  } catch (e) {
     return { action: 'error', path, detail: `the MCP server was not registered (${(e as Error).message})` };
   }
   let profile: RegistrationProfile = o.surface ? { surface: o.surface, advertise: null } : o.defaults;
@@ -193,8 +213,8 @@ export function hermesMcpStep(o: { hermesHome: string; name: string; surface?: M
       if (surface) profile = { surface, advertise: registeredAdvertise(text) };
     } catch { /* silent-read-ok: syncHermesMcp reads the same file inside its own handler and reports the error */ }
   }
-  const outcome = syncHermesMcp({ hermesHome: o.hermesHome, name: o.name, command, gbrainBin: o.gbrainBin, surface: profile.surface,
-    advertise: profile.advertise, gbrainHome: process.env.GBRAIN_HOME?.trim() || null, dryRun: o.dryRun });
+  const outcome = syncHermesMcp({ hermesHome: o.hermesHome, name: o.name, command, gbrainBin, surface: profile.surface,
+    advertise: profile.advertise, gbrainHome: process.env.GBRAIN_HOME?.trim() || null, commandArgs, dryRun: o.dryRun });
   return outcome.action === 'write' || outcome.action === 'keep' ? { ...outcome, surface: profile.surface } : outcome;
 }
 

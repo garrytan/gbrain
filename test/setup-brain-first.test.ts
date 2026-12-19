@@ -50,7 +50,9 @@ function box(): Box {
   chmodSync(bin, 0o755);
   return { root, home, project, bin, env: {
     HOME: home, GBRAIN_HOME: home, CLAUDE_CONFIG_DIR: undefined, CODEX_HOME: undefined, XDG_CONFIG_HOME: undefined,
-    OPENCLAW_STATE_DIR: undefined, OPENCLAW_WORKSPACE_DIR: undefined, OPENCLAW_PROFILE: undefined, HERMES_HOME: undefined,
+    // Explicit, so the hermes lane stays inside the temp home on every platform:
+    // win32 resolves %LOCALAPPDATA%\hermes when HERMES_HOME is unset (POSIX resolves ~/.hermes).
+    OPENCLAW_STATE_DIR: undefined, OPENCLAW_WORKSPACE_DIR: undefined, OPENCLAW_PROFILE: undefined, HERMES_HOME: join(home, '.hermes'),
     GBRAIN_AGENT_INSTRUCTIONS: undefined, GBRAIN_SURFACE: undefined, GBRAIN_SOURCE: undefined, GBRAIN_HOOKS: undefined,
   } };
 }
@@ -62,25 +64,35 @@ async function setup(b: Box, args: string[], env: Record<string, string | undefi
   return { ...r, doc };
 }
 
+/**
+ * The hermes spawns need a hermetic PATH: where Hermes is installed, the real
+ * `hermes` on PATH makes setup run the real `hermes mcp add`/`mcp test`, which
+ * starts a real MCP server (tens of seconds per run and an orphaned serve left
+ * behind). A machine without Hermes behaves the same under the fake PATH —
+ * setup prints the one command to run — so this only changes what the test
+ * measures, not what it should assert.
+ */
+const setupHermes = (b: Box, extra: string[] = []) => setup(b, ['hermes', ...extra], { PATH: '/usr/bin:/bin' });
+
 const read = (p: string) => readFileSync(p, 'utf8');
 const blocks = (text: string) => text.split('\n').filter((l) => l === BRAIN_FIRST_BEGIN).length;
 const ledger = (b: Box) => JSON.parse(read(join(b.home, '.gbrain', 'agent-instructions.json'))).entries as any[];
 
 /** refusesCreate: a missing file is never created (Hermes uses a non-empty SOUL.md instead of its default identity). */
-interface Lane { harness: string; file: (b: Box) => string; args?: string[]; prepare?: (b: Box) => void; existing: string; refusesCreate?: boolean }
+interface Lane { harness: string; file: (b: Box) => string; args?: string[]; prepare?: (b: Box) => void; existing: string; refusesCreate?: boolean; env?: Record<string, string | undefined> }
 
 const LANES: Lane[] = [
   { harness: 'claude-code', file: (b) => join(b.home, '.claude', 'CLAUDE.md'), args: ['--instructions-only'], existing: '# My rules\n\nAlways answer in French.\n' },
   { harness: 'codex', file: (b) => join(b.home, '.codex', 'AGENTS.md'), args: ['--instructions-only'], existing: '# Codex house rules\n- run the tests\n' },
   { harness: 'opencode', file: (b) => join(b.home, '.config', 'opencode', 'AGENTS.md'), existing: 'Prefer small diffs.\n' },
   { harness: 'openclaw', file: (b) => join(b.home, '.openclaw', 'workspace', 'AGENTS.md'), existing: '# AGENTS.md\n\n## Tools\nUse the calendar skill.\n' },
-  { harness: 'hermes', file: (b) => join(b.home, '.hermes', 'SOUL.md'), existing: 'You are Hermes, a careful assistant named alice-example.\n', refusesCreate: true },
+  { harness: 'hermes', file: (b) => join(b.home, '.hermes', 'SOUL.md'), existing: 'You are Hermes, a careful assistant named alice-example.\n', refusesCreate: true, env: { PATH: '/usr/bin:/bin' } },
   { harness: 'cursor', file: (b) => join(b.project, '.cursor', 'rules', 'gbrain-brain-first.mdc'), existing: '---\ndescription: team rule\nalwaysApply: true\n---\nUse tabs.\n' },
 ];
 
 for (const lane of LANES) {
   describe(`brain-first block: ${lane.harness}`, () => {
-    const run = (b: Box, extra: string[] = [], env: Record<string, string | undefined> = {}) => setup(b, [lane.harness, ...(lane.args ?? []), ...extra], env);
+    const run = (b: Box, extra: string[] = [], env: Record<string, string | undefined> = {}) => setup(b, [lane.harness, ...(lane.args ?? []), ...extra], { ...(lane.env ?? {}), ...env });
 
     test('default install appends the block after the existing text, which stays byte-identical; a re-run keeps the file', async () => {
       const b = box();
@@ -230,7 +242,7 @@ describe('brain-first block: placement rules', () => {
     mkdirSync(join(b.home, '.hermes'), { recursive: true });
     const soul = 'You are Hermes.\nTone: dry.\n';
     writeFileSync(join(b.home, '.hermes', 'SOUL.md'), soul);
-    await setup(b, ['hermes']);
+    await setupHermes(b);
     expect(read(join(b.home, '.hermes', 'SOUL.md')).startsWith(soul)).toBe(true);
   });
 
@@ -240,18 +252,28 @@ describe('brain-first block: placement rules', () => {
     writeFileSync(join(b.home, '.hermes', 'SOUL.md'), 'You are Hermes.\n');
     writeFileSync(join(b.home, '.hermes', 'config.yaml'), 'model:\n  default: x\n');
     const config = () => read(join(b.home, '.hermes', 'config.yaml'));
-    const first = await setup(b, ['hermes', '--gbrain-bin', b.bin]);
+    const first = await setupHermes(b, ['--gbrain-bin', b.bin]);
+    if (process.platform === 'win32') {
+      // Windows: the hook lane is skipped on purpose — Hermes runs hook commands
+      // without a shell and /bin/echo has no counterpart there — so the SOUL.md
+      // block carries the rule and config.yaml is left alone.
+      expect(first.doc.turn_hook).toMatchObject({ action: 'print' });
+      expect(first.doc.turn_hook.detail).toContain('skipped on Windows');
+      expect(config()).toBe('model:\n  default: x\n');
+      expect(read(join(b.home, '.hermes', 'SOUL.md'))).toContain(BRAIN_FIRST_BEGIN);
+      return;
+    }
     expect(first.doc.turn_hook).toMatchObject({ action: 'write', path: join(b.home, '.hermes', 'config.yaml') });
     const hook = (load(config()) as any).hooks.pre_llm_call[0];
     expect(hook.command.startsWith("/bin/echo '")).toBe(true);
     expect(JSON.parse(hook.command.slice("/bin/echo '".length, -1)).context).toContain('check GBrain first');
     expect(read(join(b.home, '.hermes', 'SOUL.md'))).toContain(BRAIN_FIRST_BEGIN);
-    const declined = await setup(b, ['hermes', '--no-instructions']);
+    const declined = await setupHermes(b, ['--no-instructions']);
     expect(declined.doc.turn_hook.action).toBe('remove');
     expect(config()).toBe('model:\n  default: x\n');
-    await setup(b, ['hermes', '--instructions', '--gbrain-bin', b.bin]);
+    await setupHermes(b, ['--instructions', '--gbrain-bin', b.bin]);
     expect(config()).toContain('pre_llm_call');
-    expect((await setup(b, ['hermes', '--remove'])).doc.turn_hook.action).toBe('remove');
+    expect((await setupHermes(b, ['--remove'])).doc.turn_hook.action).toBe('remove');
     expect(config()).toBe('model:\n  default: x\n');
   });
 

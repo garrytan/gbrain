@@ -127,7 +127,13 @@ function revoke(hermesHome: string, command: string): void {
 }
 
 /** Write or update the hook (accepted decision). Never throws: anything gbrain cannot edit safely is printed to add by hand. */
-export function syncHermesTurnHook(opts: { hermesHome: string; access: BrainFirstAccess; dryRun: boolean }): HermesTurnHookOutcome {
+export function syncHermesTurnHook(opts: { hermesHome: string; access: BrainFirstAccess; dryRun: boolean; platform?: NodeJS.Platform }): HermesTurnHookOutcome {
+  if ((opts.platform ?? process.platform) === 'win32') {
+    // Hermes splits hook commands without a shell and requires the first path
+    // to exist; /bin/echo has no Windows counterpart, so this lane cannot run
+    // here. The SOUL.md brain-first block carries the rule to every session.
+    return { action: 'print', path: join(opts.hermesHome, 'config.yaml'), detail: 'the per-turn hook lane is skipped on Windows: Hermes runs hook commands without a shell and /bin/echo does not exist there, so the brain-first rule rides the SOUL.md block only' };
+  }
   return syncHermesHook({ hermesHome: opts.hermesHome, lane: 'turn-rule', command: hermesTurnHookCommand(opts.access), dryRun: opts.dryRun });
 }
 
