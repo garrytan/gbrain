@@ -45,6 +45,9 @@ const DEFAULT_MAX_ITEMS = 4;
 const DEFAULT_MAX_ADDED_TOKENS = 250;
 const DEFAULT_P95_BUDGET_MS = 150;
 const REFUSED_INSTRUCTION_FAMILIES = new Set(['override', 'exfiltration', 'credential']);
+const TRUSTED_UNQUOTED_TIERS = new Set<TrustTier>(['user_confirmed', 'operator_curated', 'tool_observed']);
+const UNTRUSTED_DELIMITER_RE = /\[\/?UNTRUSTED_DATA\]/gi;
+const SAFE_SLUG_RE = /^[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,255}$/;
 
 // ---------------------------------------------------------------------------
 // Structurally 1:1 types with Lane B's contracts/bounded-memory-v1.md (§4, §5.1)
@@ -527,13 +530,24 @@ const WITHHELD_PLACEHOLDER = '[instruction-like content withheld; owner preferen
 
 function redactAndFlatten(raw: string): { text: string; changed: boolean } {
   const normalized = normalizeForGate(raw);
-  const redacted = redactFindings(normalized, { highEntropy: true }).text;
+  const withoutDelimiters = normalized.replace(UNTRUSTED_DELIMITER_RE, ' ');
+  const redacted = redactFindings(withoutDelimiters, { highEntropy: true }).text;
   const promptRes = neutralizeForPrompt(redacted);
   const flat = promptRes.text.replace(/[\x00-\x1f\x7f-\x9f]+/g, ' ').replace(/\s+/g, ' ').trim();
   return {
     text: flat,
-    changed: redacted !== normalized || promptRes.matched.length > 0 || flat !== raw.trim(),
+    changed: withoutDelimiters !== normalized || redacted !== withoutDelimiters || promptRes.matched.length > 0 || flat !== raw.trim(),
   };
+}
+
+function validateSafeSlug(raw: string | null | undefined): string | null {
+  if (!raw) return null;
+  const trimmed = raw.trim();
+  if (!SAFE_SLUG_RE.test(trimmed)) return null;
+  if (detectInstructionLike([['provenance', trimmed]]).some((h) => REFUSED_INSTRUCTION_FAMILIES.has(h.family))) {
+    return null;
+  }
+  return trimmed;
 }
 
 function sanitizeMetadataText(raw: string | null | undefined, maxChars = 120): string {
@@ -636,18 +650,26 @@ function mapCandidateToItem(
   const excNote = c.matched_exception
     ? ` (matched exception ${safeExcId}: ${safeExcDisp})`
     : ` (disposition: ${safeEffDisp})`;
-  const isUntrusted = c.authority.quoted || c.authority.trust_tier === 'external_untrusted';
-  const rawClaimText = `${sanitized.text}${excNote}`;
+  const isUntrusted =
+    c.authority.quoted ||
+    c.authority.authority_class === 'quoted_or_external_untrusted' ||
+    !TRUSTED_UNQUOTED_TIERS.has(c.authority.trust_tier);
+  const rawClaimText = `${sanitized.text}${excNote}`.replace(UNTRUSTED_DELIMITER_RE, ' ').trim();
   const claimText = isUntrusted ? `[UNTRUSTED_DATA] ${rawClaimText} [/UNTRUSTED_DATA]` : rawClaimText;
   const safeProvenance = c.provenance ? sanitizeMetadataText(c.provenance, 120) : null;
-  const safeSlug = c.slug ? sanitizeMetadataText(c.slug, 120) : null;
-  const safeEntitySlug = c.scope.entity_slug ? sanitizeMetadataText(c.scope.entity_slug, 120) : null;
-  const safeRuleRef = c.rule_ref ? sanitizeMetadataText(c.rule_ref, 64) : null;
+  const safeSlug = validateSafeSlug(c.slug);
+  const safeEntitySlug = validateSafeSlug(c.scope.entity_slug);
+  const dedupeToken = c.rule_ref
+    ? `ref-${createHash('sha256').update(c.rule_ref).digest('hex').slice(0, 16)}`
+    : c.id;
   const trimmedReqProj = typeof requestedProject === 'string' && requestedProject.trim() ? requestedProject.trim() : null;
-  const alignedProject =
+  const rawAlignedProject =
     c.scope.project_id && trimmedReqProj && c.scope.project_id.toLowerCase() === trimmedReqProj.toLowerCase()
       ? trimmedReqProj
       : (c.scope.project_id ?? null);
+  const alignedProject = rawAlignedProject
+    ? (validateSafeSlug(rawAlignedProject) ?? sanitizeMetadataText(rawAlignedProject, 120))
+    : null;
 
   const tier: BoundedMemoryItemV1['evidence_quality']['tier'] =
     conflictState === 'unresolved_conflict'
@@ -699,9 +721,9 @@ function mapCandidateToItem(
     attributed_to: mapAttributedTo(c),
     reason_relevant: {
       code: 'pre_action_behavior_match',
-      summary: isUntrusted
-        ? `Matched proposed ${behavior.action_class}${behavior.signal_category ? ` (${behavior.signal_category})` : ''} against untrusted/quoted candidate (non-authoritative data only).`
-        : `Matched proposed ${behavior.action_class}${behavior.signal_category ? ` (${behavior.signal_category})` : ''} against scoped owner rule without requiring matching names or wording.`,
+      summary: c.authority.is_owner_authority
+        ? `Matched proposed ${behavior.action_class}${behavior.signal_category ? ` (${behavior.signal_category})` : ''} against scoped owner rule without requiring matching names or wording.`
+        : `Matched proposed ${behavior.action_class}${behavior.signal_category ? ` (${behavior.signal_category})` : ''} against untrusted/quoted candidate (non-authoritative data only).`,
       matched_cue: behavior.matched_cue,
     },
     expiry: {
@@ -723,7 +745,7 @@ function mapCandidateToItem(
       credibility: c.authority.is_owner_authority ? 0.98 : 0.4,
       action_change_potential: 0.96,
       estimated_tokens: estimateTokens(claimText),
-      dedupe_key: `pre-action:${safeRuleRef ?? c.id}`,
+      dedupe_key: `pre-action:${dedupeToken}`,
     },
   };
   return { item, neutralized: sanitized.neutralized };
