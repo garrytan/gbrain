@@ -146,10 +146,10 @@ export function findUnknownOpFlag(op: OperationMeta, args: string[]): string | n
     }
     if (rawKey.startsWith('no-')) {
       const positive = rawKey.slice(3).replace(/-/g, '_');
-      if (op.params[positive]?.type === 'boolean') continue;
+      if (Object.hasOwn(op.params, positive) && op.params[positive]?.type === 'boolean') continue;
     }
     const key = rawKey.replace(/-/g, '_');
-    const paramDef = op.params[key];
+    const paramDef = Object.hasOwn(op.params, key) ? op.params[key] : undefined;
     if (paramDef) {
       // Non-boolean flags consume the next token as their value unless
       // provided inline via `=` — exactly like parseOpArgs. Boolean flags
