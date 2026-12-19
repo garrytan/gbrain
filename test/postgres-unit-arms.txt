@@ -501,6 +501,7 @@ test/facts-unknown-event-date-10288.test.ts
 test/facts/idf-veto-integration.test.ts
 test/federated-local-reads-12126.test.ts
 test/federation-exposure-private-9068.test.ts
+test/feedback-weights-prune.test.ts
 test/fence-absent-append-keeps-rows.test.ts
 test/fence-fact-append.test.ts
 test/fence-first-generation-8819.test.ts

@@ -283,19 +283,25 @@ export async function pruneRetrievalFeedback(engine: BrainEngine, retentionDays:
      SELECT count(*)::int AS n FROM d`,
     [retentionDays],
   );
+  // One DELETE per kind: joined by OR, neither NOT EXISTS can be an anti-join, and the edge check becomes a join over
+  // every link for each weight whenever a hash of the links does not fit in work_mem.
   const weights = await engine.executeRaw<{ n: number | string }>(
-    `WITH d AS (
+    `WITH pages_gone AS (
        DELETE FROM retrieval_weights w
-        WHERE (w.element_kind = 'page' AND NOT EXISTS (
-                 SELECT 1 FROM pages p WHERE p.source_id = w.source_id AND p.slug = w.element_key))
-           OR (w.element_kind = 'link' AND NOT EXISTS (
-                 SELECT 1 FROM links l
-                   JOIN pages fp ON fp.id = l.from_page_id
-                   JOIN pages tp ON tp.id = l.to_page_id
-                  WHERE fp.source_id = w.source_id
-                    AND fp.slug || '|' || l.link_type || '|' || tp.slug = w.element_key))
-       RETURNING 1)
-     SELECT count(*)::int AS n FROM d`,
+        WHERE w.element_kind = 'page' AND NOT EXISTS (
+                SELECT 1 FROM pages p WHERE p.source_id = w.source_id AND p.slug = w.element_key)
+       RETURNING 1
+     ), links_gone AS (
+       DELETE FROM retrieval_weights w
+        WHERE w.element_kind = 'link' AND NOT EXISTS (
+                SELECT 1 FROM links l
+                  JOIN pages fp ON fp.id = l.from_page_id
+                  JOIN pages tp ON tp.id = l.to_page_id
+                 WHERE fp.source_id = w.source_id
+                   AND fp.slug || '|' || l.link_type || '|' || tp.slug = w.element_key)
+       RETURNING 1
+     )
+     SELECT ((SELECT count(*) FROM pages_gone) + (SELECT count(*) FROM links_gone))::int AS n`,
   );
   return { events: Number(events[0]?.n ?? 0), weights: Number(weights[0]?.n ?? 0) };
 }
