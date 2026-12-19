@@ -22,6 +22,7 @@ import type { BrainEngine } from '../../core/engine.ts';
 import { loadConfig } from '../../core/config.ts';
 import { VERSION } from '../../version.ts';
 import { recordScaffoldBases } from '../../core/skillpack/safe-update.ts';
+import { registerScaffoldedSkills } from '../../core/skill-manifest.ts';
 import { autoDetectSkillsDir } from '../../core/repo-root.ts';
 import {
   claudeProjectSkillsDir,
@@ -419,6 +420,8 @@ export async function cmdScaffoldHarness(args: string[]): Promise<void> {
       });
       // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- the operator's own workspace root, where runScaffold just wrote.
       if (!a.dryRun) await recordScaffoldBases(join(targetWorkspace, 'skills'), result.files);
+      // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- the same workspace root.
+      const registered = a.dryRun ? [] : registerScaffoldedSkills(join(targetWorkspace, 'skills'), result.files);
       for (const notice of movedSkillNotices(deliverable)) console.error(notice);
       if (a.json) {
         console.log(
@@ -430,6 +433,7 @@ export async function cmdScaffoldHarness(args: string[]): Promise<void> {
               dryRun: result.dryRun,
               summary: result.summary,
               openclaw_skipped: laneOnly,
+              ...(registered.length ? { registered } : {}),
             },
             null,
             2,
@@ -445,6 +449,7 @@ export async function cmdScaffoldHarness(args: string[]): Promise<void> {
             `skipped (plugin-lane additions, not in the openclaw bundle): ${laneOnly.join(', ')}`,
           );
         }
+        if (registered.length) console.log(`Registered ${registered.length} skill(s) in skills/manifest.json.`);
         console.log('These skills are a fallback: OpenClaw agents seldom open a listed skill on their own. The primary route is the per-turn rule from `gbrain setup openclaw`.');
       }
       process.exit(0);

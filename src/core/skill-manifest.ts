@@ -26,7 +26,7 @@
  */
 
 import { existsSync, readFileSync, readdirSync, statSync } from 'fs';
-import { dirname, join } from 'path';
+import { dirname, join, relative, sep } from 'path';
 import { atomicWriteFileSync } from './atomic-write.ts';
 import { findAllResolverFiles } from './resolver-filenames.ts';
 import { SKILLS_MANIFEST_FILENAME } from './skills-integrity.ts';
@@ -192,4 +192,20 @@ export function registerManifestEntries(skillsDir: string, slugs: readonly strin
   if (!added.length) return [];
   atomicWriteFileSync(manifestPath, JSON.stringify({ ...content, skills: [...content.skills, ...added] }, null, 2) + '\n');
   return added.map(entry => entry.name);
+}
+
+/**
+ * Register in an existing, valid `skillsDir/manifest.json` every skill whose
+ * SKILL.md a scaffold just wrote (its `wrote_new` file results). The skill
+ * catalog (`list_skills` / `get_skill`) serves manifest.json verbatim, so a
+ * scaffolded skill it does not list is installed but never served. Same rules
+ * as registerManifestEntries. Returns the names added.
+ */
+export function registerScaffoldedSkills(skillsDir: string, files: readonly { target: string; outcome: string }[]): string[] {
+  const slugs = files.flatMap(f => {
+    if (f.outcome !== 'wrote_new') return [];
+    const rel = relative(skillsDir, f.target).split(sep);
+    return rel.length === 2 && rel[1] === 'SKILL.md' && rel[0] && rel[0] !== '..' ? [rel[0]] : [];
+  });
+  return registerManifestEntries(skillsDir, slugs);
 }
