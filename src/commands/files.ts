@@ -473,6 +473,13 @@ async function signedUrl(args: string[]) {
 
   const { createStorage } = await import('../core/storage.ts');
   const storage = await createStorage(config.storage as any);
+  // As file_url does (#4302): sign only an object the backend holds. A URL to nothing exits 0 here and answers 404 to
+  // whoever opens it later.
+  if (!(await storage.exists(storagePath))) {
+    console.error(`files signed-url: the storage backend has no object at ${storagePath}, so no URL was made.`);
+    console.error('  gbrain files list shows the stored paths; gbrain files verify lists rows whose object is missing.');
+    process.exit(1);
+  }
   const url = await storage.getUrl(storagePath);
   console.log(url);
 }
