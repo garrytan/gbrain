@@ -25,6 +25,7 @@ import { checkError, doctorVerify, withSkippedSegmented } from '../check-fix.ts'
 import { boundUnknownDetails } from '../bounded-unknown.ts';
 import { pricingSetArgv } from '../../../core/budget/no-pricing.ts';
 import { isMissingSchemaObject } from '../../../core/utils.ts';
+import { takeEffectiveTimestampSql } from '../../../core/search/read-policy-sql.ts';
 
 // --- v0.36.1.0 calibration doctor checks (T12) ---
 
@@ -380,8 +381,7 @@ export async function checkAbandonedThreads(engine: BrainEngine, opts: { sourceI
            AND superseded_by IS NULL
            AND weight >= 0.7
            AND since_date IS NOT NULL
-           AND (since_date || CASE WHEN length(since_date) = 7 THEN '-01' ELSE '' END)::date
-               < (now() - INTERVAL '12 months')` +
+           AND ${takeEffectiveTimestampSql('takes', 'NULL')} < (now() - INTERVAL '12 months')` +
         (opts.sourceIds ? `\n           AND page_id IN (SELECT id FROM pages WHERE source_id = ANY($1::text[]))` : ''),
       opts.sourceIds ? [opts.sourceIds] : undefined,
     );

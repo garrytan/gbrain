@@ -11,6 +11,7 @@ import { ownerOnlyTakeAllowedSql, privatePagesFilterForCaller } from '../search/
 import { storedTrustTier, type TrustTier } from '../trust/tier.ts';
 import { renderFragment, sqlFragment, trustedSql } from './fragment.ts';
 import { QUARANTINE_KEY } from '../quarantine.ts';
+import { takeEffectiveTimestampSql } from '../search/read-policy-sql.ts';
 
 type Raw = Pick<BrainEngine, 'executeRaw'>;
 
@@ -383,8 +384,7 @@ export const ABANDONED_TAKES_SQL = `SELECT t.id, p.slug AS page_slug, t.claim, t
              FROM takes t JOIN pages p ON p.id = t.page_id
              WHERE t.active = true AND t.resolved_at IS NULL AND t.superseded_by IS NULL
                AND t.weight >= 0.7
-               AND (t.since_date || CASE WHEN length(t.since_date) = 7 THEN '-01' ELSE '' END)::date
-                   < (now() - INTERVAL '12 months')
+               AND ${takeEffectiveTimestampSql('t', 'NULL')} < (now() - INTERVAL '12 months')
              ORDER BY t.since_date ASC, t.id
              LIMIT 5`;
 

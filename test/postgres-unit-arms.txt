@@ -141,6 +141,7 @@ test/derived-origin-carry-managed.test.ts
 test/derived-origin-carry-private.test.ts
 test/derived-origin-recheck-plan.test.ts
 test/direct-pool-profile.test.ts
+test/doctor-abandoned-threads-unreadable-since.test.ts
 test/doctor-access-pages-read-by-nobody.test.ts
 test/doctor-access-reach.test.ts
 test/doctor-attest-read-shared-scope.test.ts
