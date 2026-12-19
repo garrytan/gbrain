@@ -740,6 +740,7 @@ const list_jobs: Operation = {
       const { listFinishedSince, TerminalCursorError } = await import('../minions/terminal-events.ts');
       try {
         const page = await listFinishedSince(ctx.engine, String(p.finished_since), {
+          status: p.status as string | undefined,
           queue: p.queue as string | undefined, name: p.name as string | undefined, limit: (p.limit as number) || 50,
           ...(owner !== null ? { owner } : {}),
         });
