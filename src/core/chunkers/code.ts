@@ -452,7 +452,7 @@ const TOP_LEVEL_TYPES: Partial<Record<SupportedCodeLanguage, Set<string>>> = {
     'function_declaration', 'class_declaration', 'struct_declaration',
     'protocol_declaration', 'enum_declaration', 'import_declaration',
   ]),
-  kotlin: new Set(['function_declaration', 'class_declaration', 'property_declaration', 'object_declaration']),
+  kotlin: new Set(['function_declaration', 'class_declaration', 'property_declaration', 'object_declaration', 'type_alias']),
   scala: new Set(['function_definition', 'class_definition', 'object_definition', 'trait_definition']),
   lua: new Set(['function_declaration', 'function_definition', 'local_declaration']),
   elixir: new Set(['call']),
