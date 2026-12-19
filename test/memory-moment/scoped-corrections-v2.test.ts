@@ -293,6 +293,11 @@ describe('memory_moment.correction_mode pure unit invariants', () => {
 
     const arrayScope = normalizeScope({ level: 'global', audience_scope: ['owner_direct'] as never });
     expect(matchAndScoreScope(arrayScope, [], { audience_scope: 'world' }).matches).toBe(false);
+
+    const worldWithRoom = normalizeScope({ level: 'global', audience_scope: 'world', room_key: 'room:a', action_class: '*' });
+    expect(matchAndScoreScope(worldWithRoom, [], undefined).matches).toBe(false);
+    expect(matchAndScoreScope(worldWithRoom, [], { audience_scope: 'world', room_key: 'room:b' }).matches).toBe(false);
+    expect(matchAndScoreScope(worldWithRoom, [], { audience_scope: 'world', room_key: 'room:a' }).matches).toBe(true);
   });
 });
 
@@ -494,6 +499,78 @@ for (const kind of testBackends()) {
       expect(badOwnerWorld.status).toBe('permission_denied');
       expect(badOwnerWorld.error_code).toBe('visibility_mismatch');
 
+      // Unnormalized audience_scope ('OWNER_DIRECT') and invalid disposition MUST normalize & enforce guards
+      const upperOwnerWorld = await captureScopedCorrection(engine, {
+        source_id: projSrc,
+        claim: 'Never publish uppercase OWNER_DIRECT as world.',
+        disposition: 'draft_only',
+        audience_scope: 'OWNER_DIRECT' as never,
+        visibility: 'world',
+        provenance: 'owner DM',
+        owner_confirmed: true,
+        remote: false,
+      });
+      expect(upperOwnerWorld.status).toBe('permission_denied');
+      expect(upperOwnerWorld.error_code).toBe('visibility_mismatch');
+
+      const badDisp = await captureScopedCorrection(engine, {
+        source_id: projSrc,
+        claim: 'Invalid disposition rejected.',
+        disposition: 'auto_send' as never,
+        provenance: 'owner DM',
+        owner_confirmed: true,
+        remote: false,
+      });
+      expect(badDisp.status).toBe('permission_denied');
+      expect(badDisp.error_code).toBe('invalid_params');
+
+      // Boundary-straddling secret around char 240 in replaced rule MUST be redacted before 240-char replaces_claim slice
+      const secretSrc = nextSource();
+      await seedSource(secretSrc);
+      const boundaryTok = ['sk', 'live', 'BOUNDARYSECRETTOKEN9876543210ABCDE'].join('_');
+      const paddedClaim = 'Send weekly partner digest note carefully. '.repeat(5) + 'token=' + boundaryTok;
+      const secOld = await captureScopedCorrection(engine, {
+        source_id: secretSrc,
+        claim: paddedClaim,
+        disposition: 'allow',
+        provenance: 'owner DM',
+        owner_confirmed: true,
+        remote: false,
+      });
+      const secNew = await captureScopedCorrection(engine, {
+        source_id: secretSrc,
+        claim: 'Draft weekly partner digest note on Thursdays only.',
+        disposition: 'draft_only',
+        replaces: secOld.fact_id,
+        provenance: 'owner DM',
+        owner_confirmed: true,
+        remote: false,
+      });
+      expect(secNew.status).toBe('superseded');
+      const secWire = await resolveOwnerDirectRules(engine, {
+        source_id: secretSrc,
+        session: { room_type: 'owner_direct', brain_audience: 'personal', remote: false },
+      });
+      expect(JSON.stringify(secWire.wire)).not.toContain('BOUNDARYSECRETTOKEN');
+
+      // Non-slug rule_ref ('me/weekly_update') does NOT throw in withdrawScopedCorrection
+      const nonSlugCap = await captureScopedCorrection(engine, {
+        source_id: secretSrc,
+        claim: 'Hold Friday roadmap digest as draft only.',
+        disposition: 'draft_only',
+        rule_ref: 'me/weekly_update',
+        provenance: 'owner DM',
+        owner_confirmed: true,
+        remote: false,
+      });
+      const nonSlugWd = await withdrawScopedCorrection(engine, {
+        source_id: secretSrc,
+        fact_id: nonSlugCap.fact_id,
+        rule_ref: 'me/weekly_update',
+        remote: false,
+      });
+      expect(nonSlugWd.withdrawn_fact_ids).toContain(nonSlugCap.fact_id!);
+
       // Entity-scoped capture persists entity_slug and withdrawal stays isolated to that entity
       const entSrc = nextSource();
       await seedSource(entSrc);
@@ -693,6 +770,15 @@ for (const kind of testBackends()) {
         });
         expect(sharedRes.wire.outcome).toBe('silent');
         expect(Buffer.compare(Buffer.from(JSON.stringify(sharedRes.wire), 'utf8'), canonicalSilentBytes)).toBe(0);
+
+        await engine.setConfig('brain.audience', 'team');
+        const teamRes = await resolveOwnerDirectRules(engine, {
+          source_id: sourceId,
+          room_key: 'room:a',
+          session: { room_type: 'owner_direct', brain_audience: 'personal', remote: false },
+        });
+        expect(teamRes.wire.outcome).toBe('silent');
+        expect(Buffer.compare(Buffer.from(JSON.stringify(teamRes.wire), 'utf8'), canonicalSilentBytes)).toBe(0);
       } finally {
         await engine.setConfig('access.serves', 'one');
         await engine.setConfig('brain.audience', 'personal');

@@ -586,7 +586,6 @@ export function matchAndScoreScope(
       return { matches: false, specificity: 0, matchedException: null };
     }
     const qAudience = typeof queryScope?.audience_scope === 'string' ? queryScope.audience_scope.trim().toLowerCase() : null;
-    const qRoom = normalizeToken(queryScope?.room_key);
     if (!qAudience) {
       return { matches: false, specificity: 0, matchedException: null };
     }
@@ -596,9 +595,9 @@ export function matchAndScoreScope(
     if (ruleScope.audience_scope === 'project_shared' && qAudience !== 'project_shared' && qAudience !== 'owner_direct') {
       return { matches: false, specificity: 0, matchedException: null };
     }
-    if (ruleScope.room_key && ruleScope.room_key !== qRoom) {
-      return { matches: false, specificity: 0, matchedException: null };
-    }
+  }
+  if (ruleScope.room_key && ruleScope.room_key !== normalizeToken(queryScope?.room_key)) {
+    return { matches: false, specificity: 0, matchedException: null };
   }
 
   if (!queryScope) {

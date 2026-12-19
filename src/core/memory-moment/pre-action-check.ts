@@ -20,6 +20,7 @@
 import { createHash } from 'node:crypto';
 import type { BrainEngine } from '../engine.ts';
 import { brainServes, brainShared } from '../access/serves.ts';
+import { classifyBrainAudience } from '../facts/writeback-audience.ts';
 import type { ReadEligibility } from '../eligibility/policy.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { TURN_CONTEXT_ENVELOPE } from '../context/turn-context-envelope.ts';
@@ -1130,15 +1131,20 @@ async function evaluatePreActionCore(
     input.audience_scope === 'owner_direct'
   ) {
     try {
-      const [serves, shared, declaredAudience] = await Promise.all([
+      const [serves, shared, declaredAudience, classified] = await Promise.all([
         brainServes(engine),
         brainShared(engine),
         engine.getConfig('brain.audience'),
+        classifyBrainAudience(engine),
       ]);
       const audNorm = declaredAudience?.trim().toLowerCase() ?? '';
       brainIsSingleUserPersonal =
-        serves.serves === 'one' && !shared && audNorm !== 'shared' && audNorm !== 'company';
-    } catch (err) {
+        serves.serves === 'one' &&
+        !shared &&
+        (audNorm === '' || audNorm === 'personal') &&
+        classified.audience === 'personal' &&
+        !classified.unproven;
+    } catch (err) { // silent-read-ok: fail closed to world visibility ceiling when personal tenancy lookup errors
       rethrowCapabilityRefusal(err);
       brainIsSingleUserPersonal = false;
     }

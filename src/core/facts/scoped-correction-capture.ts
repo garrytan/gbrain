@@ -4,6 +4,8 @@
  */
 import type { BrainEngine, FactRow, FactVisibility } from '../engine.ts';
 import { brainServes, brainShared } from '../access/serves.ts';
+import { ruleSlugOf } from '../rules/record.ts';
+import { classifyBrainAudience } from './writeback-audience.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { classifySessionOwnerScope } from '../context/session-scope.ts';
 import { TURN_CONTEXT_ENVELOPE } from '../context/turn-context-envelope.ts';
@@ -470,9 +472,32 @@ export async function captureScopedCorrection(
   }
 
   const sourceId = input.source_id ?? 'default';
-  const audienceScope: RuleAudienceScope = input.audience_scope ?? 'owner_direct';
-  const roomKey = (input.room_key ?? audienceScope).trim().toLowerCase();
-  const requestedVis: FactVisibility = input.visibility ?? (audienceScope === 'world' ? 'world' : 'private');
+  const rawAudience = input.audience_scope === undefined ? 'owner_direct' : String(input.audience_scope).trim().toLowerCase();
+  if (rawAudience !== 'owner_direct' && rawAudience !== 'project_shared' && rawAudience !== 'world') {
+    return {
+      status: 'permission_denied',
+      error_code: 'invalid_params',
+      message: `Invalid audience_scope "${rawAudience}". Expected owner_direct, project_shared, or world.`,
+      fix: { next: 'ask_user', why: 'Pass a valid audience_scope (owner_direct, project_shared, or world).' },
+    };
+  }
+  const audienceScope: RuleAudienceScope = rawAudience;
+  const rawDisp = String(input.disposition ?? '').trim().toLowerCase();
+  if (rawDisp !== 'allow' && rawDisp !== 'draft_only' && rawDisp !== 'deny' && rawDisp !== 'ask') {
+    return {
+      status: 'permission_denied',
+      error_code: 'invalid_params',
+      message: `Invalid disposition "${rawDisp}". Expected allow, draft_only, deny, or ask.`,
+      fix: { next: 'ask_user', why: 'Pass a valid disposition (allow, draft_only, deny, or ask).' },
+    };
+  }
+  const normalizedInput: NaturalCaptureInput = {
+    ...input,
+    audience_scope: audienceScope,
+    disposition: rawDisp,
+  };
+  const roomKey = (normalizedInput.room_key ?? audienceScope).trim().toLowerCase();
+  const requestedVis: FactVisibility = normalizedInput.visibility ?? (audienceScope === 'world' ? 'world' : 'private');
   const normProject = normalizeOptionalToken(input.project_id);
   const normEntity = normalizeOptionalToken(input.entity_slug);
   const normAction = normalizeScopeIdentifier(input.action_class) ?? '*';
@@ -545,10 +570,10 @@ export async function captureScopedCorrection(
       },
     };
   }
-  const { targetRow, refusal: targetRefusal } = resolveSupersessionTarget(input, activeRows);
+  const { targetRow, refusal: targetRefusal } = resolveSupersessionTarget(normalizedInput, activeRows);
   if (targetRefusal) return targetRefusal;
 
-  const looseningRefusal = checkLooseningGuard(input, targetRow);
+  const looseningRefusal = checkLooseningGuard(normalizedInput, targetRow);
   if (looseningRefusal) return looseningRefusal;
 
   if (targetRow && targetRow.visibility !== requestedVis) {
@@ -575,19 +600,22 @@ export async function captureScopedCorrection(
   };
 
   try {
+    const safeReplacesClaim = targetRow
+      ? redactFindings(targetRow.fact, { highEntropy: true }).text
+      : undefined;
     const saved = await saveScopedCorrection(engine, {
       source_id: sourceId,
-      claim: input.claim,
-      disposition: input.disposition,
+      claim: normalizedInput.claim,
+      disposition: normalizedInput.disposition,
       scope,
       entity_slug: normEntity || null,
       visibility: requestedVis,
-      provenance: input.provenance,
-      valid_from: input.valid_from,
+      provenance: normalizedInput.provenance,
+      valid_from: normalizedInput.valid_from,
       owner_confirmed: true,
       replaces: targetRow ? targetRow.id : undefined,
       rule_ref: ruleRef,
-      ...(targetRow ? { replaces_claim: targetRow.fact } : {}),
+      ...(safeReplacesClaim ? { replaces_claim: safeReplacesClaim } : {}),
     });
 
     return {
@@ -642,24 +670,30 @@ export async function withdrawScopedCorrection(
   const withdrawnIds: number[] = [];
   const retiredRefs = new Set<string>();
 
+  let resolvedRuleRef = input.rule_ref?.trim() || null;
   if (input.fact_id !== undefined) {
+    if (!resolvedRuleRef) {
+      const { rows: preRows } = await scanActivePreferenceFacts(engine, sourceId, { unbounded: true });
+      const target = preRows.find((r) => r.id === input.fact_id);
+      const parsedRef = target ? parseRuleContext(target.context)?.rule_ref : null;
+      if (parsedRef) resolvedRuleRef = parsedRef.trim();
+    }
     const res = await recordFactWithdrawal(engine, input.fact_id, sourceId, false);
     if (res.withdrawn) withdrawnIds.push(input.fact_id);
   }
 
-  if (input.rule_ref) {
-    const matching = await withdrawScopedFactsByRuleRef(engine, input.rule_ref, sourceId, false);
+  if (resolvedRuleRef) {
+    const matching = await withdrawScopedFactsByRuleRef(engine, resolvedRuleRef, sourceId, false);
     for (const id of matching) {
       if (!withdrawnIds.includes(id)) withdrawnIds.push(id);
     }
     if (matching.length > 0) {
-      retiredRefs.add(input.rule_ref);
+      retiredRefs.add(resolvedRuleRef);
     }
-    // If rule_ref names a standing rule id (me/<name> or team/<name>), retire its standing rule page
-    // too so appendStandingRuleCandidates cannot resurrect it.
-    const trimmedRef = input.rule_ref.trim();
-    if (/^(?:rules\/)?(?:me|team)\/[a-z0-9._-]+$/i.test(trimmedRef)) {
-      const ruleId = trimmedRef.replace(/^rules\//i, '');
+    // If resolvedRuleRef is a valid standing rule id/slug (checked via ruleSlugOf), retire its
+    // standing rule page too so appendStandingRuleCandidates cannot resurrect it.
+    const ruleId = resolvedRuleRef.replace(/^rules\//i, '');
+    if (ruleSlugOf(ruleId)) {
       const { retireRule } = await import('../rules/correct.ts');
       try {
         await retireRule(engine, ruleId, { sourceId });
@@ -719,22 +753,29 @@ export async function resolveOwnerDirectRules(
     };
   }
 
-  // Verify DB-backed single-user personal tenancy (brainServes, brainShared, and brain.audience).
+  // Verify DB-backed single-user personal tenancy (brainServes, brainShared, allowlisted brain.audience, and classifyBrainAudience).
   try {
-    const [serves, shared, declaredAudience] = await Promise.all([
+    const [serves, shared, declaredAudience, classified] = await Promise.all([
       brainServes(engine),
       brainShared(engine),
       engine.getConfig('brain.audience'),
+      classifyBrainAudience(engine),
     ]);
     const audNorm = declaredAudience?.trim().toLowerCase() ?? '';
-    if (serves.serves !== 'one' || shared || audNorm === 'shared' || audNorm === 'company') {
+    const isPersonal =
+      serves.serves === 'one' &&
+      !shared &&
+      (audNorm === '' || audNorm === 'personal') &&
+      classified.audience === 'personal' &&
+      !classified.unproven;
+    if (!isPersonal) {
       return {
         wire: CONSTANT_SILENT_WIRE_ENVELOPE,
         internal_diagnostic: 'non_personal_brain_private_ceiling_blocked',
         active_rule_count: 0,
       };
     }
-  } catch (err) {
+  } catch (err) { // silent-read-ok: fail closed to CONSTANT_SILENT_WIRE_ENVELOPE when personal tenancy lookup errors
     rethrowCapabilityRefusal(err);
     return {
       wire: CONSTANT_SILENT_WIRE_ENVELOPE,
