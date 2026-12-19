@@ -19,6 +19,7 @@
 
 import { createHash } from 'node:crypto';
 import type { BrainEngine } from '../engine.ts';
+import { brainServes } from '../access/serves.ts';
 import type { ReadEligibility } from '../eligibility/policy.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { TURN_CONTEXT_ENVELOPE } from '../context/turn-context-envelope.ts';
@@ -28,6 +29,7 @@ import {
   resolveCurrentRules,
   type ResolvedRuleCandidate,
   type RuleResolutionResult,
+  type RuleAudienceScope,
   type RuleScopeDescriptor,
 } from '../facts/rule-resolution.ts';
 import { estimateTokens } from '../search/token-budget.ts';
@@ -249,6 +251,10 @@ export interface PreActionCheckInput {
   eligibility?: ReadEligibility;
   session_id?: string;
   project?: string | null;
+  entity_slug?: string | null;
+  audience_scope?: RuleAudienceScope | null;
+  room_key?: string | null;
+  brain_audience?: 'personal' | 'company';
   as_of?: string;
   proposed_action?: ProposedActionDescriptor;
   prior_context_text?: string;
@@ -682,22 +688,27 @@ export function sanitizeEvidenceClaim(raw: string): { text: string; neutralized:
 export function computePreActionFingerprint(parts: {
   source_ids: readonly string[];
   project: string | null;
+  entity_slug?: string | null;
+  audience_scope?: string | null;
+  room_key?: string | null;
   visibility_ceiling: 'world' | 'private';
   action_class: string;
   signal_category: string | null;
   revision_digest: string;
 }): string {
+  const tuple: unknown[] = [
+    [...parts.source_ids].sort(),
+    parts.project ?? '',
+    parts.visibility_ceiling,
+    parts.action_class,
+    parts.signal_category ?? '',
+    parts.revision_digest,
+  ];
+  if (parts.entity_slug || parts.audience_scope || parts.room_key) {
+    tuple.push(parts.entity_slug ?? '', parts.audience_scope ?? '', parts.room_key ?? '');
+  }
   return createHash('sha256')
-    .update(
-      JSON.stringify([
-        [...parts.source_ids].sort(),
-        parts.project ?? '',
-        parts.visibility_ceiling,
-        parts.action_class,
-        parts.signal_category ?? '',
-        parts.revision_digest,
-      ]),
-    )
+    .update(JSON.stringify(tuple))
     .digest('hex')
     .slice(0, 20);
 }
@@ -937,7 +948,7 @@ function buildPreActionBundle(params: {
         outcome: 'authorized',
         visibility_ceiling: visibilityCeiling,
         fail_closed: true,
-        ...(isPushSurface && !disabled ? { world_only_push_preserved: true } : {}),
+        ...(isPushSurface && !disabled ? { world_only_push_preserved: visibilityCeiling === 'world' } : {}),
       },
       coverage: {
         status: coverageStatus,
@@ -1112,7 +1123,27 @@ async function evaluatePreActionCore(
     };
   }
 
-  const effectiveCeiling: 'world' | 'private' = isPushSurface || input.remote !== false ? 'world' : input.visibility_ceiling;
+  let brainIsSingleUserPersonal = false;
+  if (
+    input.remote === false &&
+    input.brain_audience === 'personal' &&
+    input.audience_scope === 'owner_direct'
+  ) {
+    try {
+      const serves = await brainServes(engine);
+      brainIsSingleUserPersonal = serves.serves === 'one';
+    } catch (err) {
+      rethrowCapabilityRefusal(err);
+      brainIsSingleUserPersonal = false;
+    }
+  }
+  const allowPersonalLocalPrivate = brainIsSingleUserPersonal;
+  const effectiveCeiling: 'world' | 'private' =
+    input.remote !== false
+      ? 'world'
+      : isPushSurface && !allowPersonalLocalPrivate
+        ? 'world'
+        : input.visibility_ceiling;
   const sources = Array.isArray(input.allowed_sources) ? [...input.allowed_sources] : [input.source_id];
 
   // Fail closed when caller explicitly passes an empty authorized source list (allowed_sources: []).
@@ -1175,6 +1206,9 @@ async function evaluatePreActionCore(
   const behavior = classifyProposedBehavior(input.proposed_action);
   const buildQueryScope = (b: ClassifiedBehavior): Partial<RuleScopeDescriptor> => ({
     ...(input.project ? { project_id: input.project } : {}),
+    ...(input.entity_slug ? { entity_slug: input.entity_slug } : {}),
+    ...(input.audience_scope ? { audience_scope: input.audience_scope } : {}),
+    ...(input.room_key ? { room_key: input.room_key } : {}),
     action_class: b.action_class,
     ...(b.signal_category ? { signal_category: b.signal_category } : {}),
   });
@@ -1249,6 +1283,9 @@ async function evaluatePreActionCore(
   const fp = computePreActionFingerprint({
     source_ids: sources,
     project: input.project ?? null,
+    entity_slug: input.entity_slug ?? null,
+    audience_scope: input.audience_scope ?? null,
+    room_key: input.room_key ?? null,
     visibility_ceiling: effectiveCeiling,
     action_class: behavior.action_class,
     signal_category: behavior.signal_category,

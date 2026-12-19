@@ -33,6 +33,7 @@ import { withEngineScope } from '../engine-scope.ts';
 import { recordSchemaVersionIfKnown, schemaVersionSeen } from '../migrate-pending.ts';
 import { resolveReadEligibility } from '../eligibility/policy.ts';
 import { ownerReachesFact, readForgetTarget } from '../persistence/forget-prepare.ts';
+import { withdrawScopedFactsByRuleRef } from '../facts/scoped-correction-capture.ts';
 import { getWriteRequest } from '../persistence/journal.ts';
 import { writeResponse } from '../persistence/service.ts';
 import { throwIfHeld } from '../trust/gate-outcomes.ts';
@@ -886,6 +887,10 @@ async function retireHeld(engine: BrainEngine, slug: string, sourceId: string): 
   if (!rule) throw opError('page_not_found', `No standing rule ${ruleIdOf(slug)}.`, 'gbrain rules list shows each rule\'s id.');
   if (rule.status === 'retired') {
     await settleRetired(engine, rule.receipt, slug);
+    await withdrawScopedFactsByRuleRef(engine, rule.id, sourceId, false);
+    if (rule.id !== slug) {
+      await withdrawScopedFactsByRuleRef(engine, slug, sourceId, false);
+    }
     return { retired: true, rule_id: rule.id, unchanged: true };
   }
   const fm = snap!.page.frontmatter ?? {};
@@ -895,6 +900,10 @@ async function retireHeld(engine: BrainEngine, slug: string, sourceId: string): 
   await initializeLocalPersistence(ctx);
   await withRuleWriter(() => submitPageMutation(ctx, { operation: 'put_page', params: { slug, source_id: sourceId, content: page, expected_revision: String(snap!.revision) } }));
   await settleRetired(engine, rule.receipt, slug);
+  await withdrawScopedFactsByRuleRef(engine, rule.id, sourceId, false);
+  if (rule.id !== slug) {
+    await withdrawScopedFactsByRuleRef(engine, slug, sourceId, false);
+  }
   return { retired: true, rule_id: rule.id };
 }
 

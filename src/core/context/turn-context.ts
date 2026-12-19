@@ -43,6 +43,8 @@ import {
   type VolunteeredPage,
 } from './volunteer.ts';
 import { getBrainHotMemoryMeta, type HotMemoryLane } from '../facts/meta-hook.ts';
+import { parseRuleContext } from '../facts/rule-resolution-pure.ts';
+import { getCorrectionMode, isHotMemoryRuleSuppressionActive } from '../memory-moment/correction-mode.ts';
 import { collapseHotFacts } from '../facts/capture-dedup.ts';
 import { toMicroIso, type ArmStatus, type RawFactRef } from './delta-cursor.ts';
 import { buildEntityCard, RECENT_FACTS_CAP, type EntityCard, type EntityOpenThread } from '../verbs/entity-card.ts';
@@ -514,17 +516,24 @@ export async function assembleTurnContext(
       // whether priorContextText is empty, unrelated, or matches prior facts.
       const prior = opts.priorContextText;
       const matchesPrior = prior ? (f: TurnContextFact) => factDedupeKeys(f).some((k) => prior.includes(k)) : undefined;
+      const correctionMode = await getCorrectionMode(engine);
+      const suppressRuleMeta = isHotMemoryRuleSuppressionActive(correctionMode);
+      const isExcluded = matchesPrior || suppressRuleMeta
+        ? (f: TurnContextFact) =>
+            (matchesPrior ? matchesPrior(f) : false) ||
+            (suppressRuleMeta && parseRuleContext((f as { context?: string | null }).context) !== null)
+        : undefined;
       const meta = await withStrictWorldAccess(() => getBrainHotMemoryMeta('turn_context', metaCtx, {
         sessionOnly: opts.sessionOnly,
         untrusted: true,
         allowWidenedFallback: true,
         forceExcludePrivate: true,
-        ...(matchesPrior ? { excludeFact: (f) => matchesPrior(f as TurnContextFact) } : {}),
+        ...(isExcluded ? { excludeFact: (f) => isExcluded(f as TurnContextFact) } : {}),
       }));
       const hot = meta?.brain_hot_memory as { facts?: TurnContextFact[]; suppressed?: SuppressionSummary } | undefined;
       withheldFacts += hot?.suppressed?.withheld ?? 0;
       const all = Array.isArray(hot?.facts) ? [...hot.facts] : [];
-      return matchesPrior ? all.filter((f) => !matchesPrior(f)) : all;
+      return isExcluded ? all.filter((f) => !isExcluded(f)) : all;
     } catch (err) { // silent-read-ok: hot facts failure degrades arm without aborting turn assembly (including Rust engine hot-memory refusal)
       armFailures.push(mapErrorToCoverageFailure(err, 'hot_facts'));
       return [];
