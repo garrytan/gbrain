@@ -7,6 +7,7 @@ import { requireConsent, type ConsentRequest } from '../consent.ts';
 import { managedPersistenceEnabled } from './ownership.ts';
 import { admitPageMutation, awaitPageMutation, requestPrincipalForContext, submitPageMutation, type AdmittedPageMutation, type PageMutationInput } from './page-mutations.ts';
 import { getWriteRequest, readOutstandingRoom } from './journal.ts';
+import { isTerminal, type WriteRequest } from './model.ts';
 import { isWriteCapacityWait } from './admission-retry.ts';
 import { readBackgroundPauseShare, resolveAdmissionOrigin } from './admission-origin.ts';
 import { withBeliefBatch } from '../belief/ledger.ts';
@@ -421,7 +422,7 @@ async function expireRecordedTombstones(engine: BrainEngine, olderThanHours: num
 }
 
 /** One expired tombstone a managed purge submits, in scan order; `park` is its live failure record, if any. */
-export interface PurgeCandidate { source_id: string; slug: string; cutoff: string; deleted_us: string; key: string; park?: PurgePark; sync_unreviewed?: true }
+export interface PurgeCandidate { id?: number; source_id: string; slug: string; cutoff: string; deleted_us: string; key: string; park?: PurgePark; sync_unreviewed?: true }
 
 /**
  * #6741 C: what a purge with these options would do, read-only. The one eligibility selector behind the
@@ -543,7 +544,7 @@ export async function selectPurgeCandidates(engine: BrainEngine, olderThanHours:
     }
     if (syncUnreviewed) selection.sync_unreviewed++;
     if (release.includes(Number(id))) selection.released_origins.push({ source_id: row.source_id, slug: row.slug });
-    selection.candidates.push({ ...row, key, ...(park ? { park } : {}), ...(syncUnreviewed ? { sync_unreviewed: true as const } : {}) });
+    selection.candidates.push({ id: Number(id), ...row, key, ...(park ? { park } : {}), ...(syncUnreviewed ? { sync_unreviewed: true as const } : {}) });
   }
   selection.count = selection.candidates.length;
   selection.slugs = selection.candidates.map(candidate => candidate.slug);
@@ -755,9 +756,17 @@ async function runCoordinatedPurgeWaves(
     acc.blocked.push({ source_id: row.source_id, slug: row.slug, code, reason });
     return 'other';
   };
-  // #12835: pre-enqueue bounded waves (up to min(PURGE_SWEEP_BATCH_MEMBERS, outstanding room)) of same-source
-  // candidates before awaiting so #6884's shared journal sweep sees sibling queued purges instead of scanning solo,
-  // while giving each member its own publish wait window after the prior member settles.
+  // #12835: retention purges skip the cross-page claim sweep and run in O(1) via the slug index, so they submit
+  // one at a time (preserving DreamWriteDeferralPass's single-entry-per-source contract). Owed (owner-initiated) purges
+  // still run the full claim-substring sweep and pipeline bounded waves up to min(PURGE_SWEEP_BATCH_MEMBERS, room.room)
+  // so #6884's shared journal sweep scans the journal once per wave instead of once per page.
+  const isOwedCandidate = (row: PurgeSelection['candidates'][number]): boolean =>
+    row.id !== undefined && Boolean(opts.owed?.has(row.id));
+  const recordTerminalFailure = async (row: PurgeSelection['candidates'][number], code: string | null, reason: string) => {
+    if (code && DEFERRAL_CODES.has(code)) acc.deferred++;
+    else { acc.failed++; await recordPurgeFailure(engine, { source_id: row.source_id, slug: row.slug, deleted_us: row.deleted_us, code, reason }); }
+    acc.blocked.push({ source_id: row.source_id, slug: row.slug, code, reason });
+  };
   for (let index = 0; index < selection.candidates.length; ) {
     const first = selection.candidates[index]!;
     const held = deferral?.hold(first.source_id);
@@ -770,6 +779,7 @@ async function runCoordinatedPurgeWaves(
     if (reconciledFailures.has(`${first.source_id}/${first.slug}`)) { index++; continue; }
     if (opts.deleteOnly && !opts.deleteOnly(first)) { index++; continue; }
     const waveSourceId = first.source_id;
+    const waveOwed = isOwedCandidate(first);
     const waveCtx: OperationContext = { engine, config, remote: false, sourceId: waveSourceId, dryRun: false,
       logger: { info() {}, warn() {}, error() {} } };
     let waveLimit: number;
@@ -780,7 +790,7 @@ async function runCoordinatedPurgeWaves(
         deferFrom(index, `Not submitted: ${room.used} ${room.scope} outstanding write requests are in use, and this run submits only below ${room.limit}${share < 1 ? ` (a background run stops at ${Math.round(share * 100)}% of the cap, persistence.capacity.background_pause_pct)` : ''}; the next run submits it.`);
         break;
       }
-      waveLimit = Math.min(PURGE_SWEEP_BATCH_MEMBERS, room.room);
+      waveLimit = waveOwed ? Math.min(PURGE_SWEEP_BATCH_MEMBERS, room.room) : 1;
     } catch (error) {
       if (isWriteCapacityWait(error)) { deferFrom(index, `Not submitted: ${error.message}; the next run submits it.`); break; }
       await handleItemError(first, error);
@@ -791,7 +801,7 @@ async function runCoordinatedPurgeWaves(
     let capacityStoppedAt: { index: number; reason: string } | null = null;
     while (index < selection.candidates.length && wave.length < waveLimit) {
       const row = selection.candidates[index]!;
-      if (row.source_id !== waveSourceId) break;
+      if (row.source_id !== waveSourceId || isOwedCandidate(row) !== waveOwed) break;
       if (reconciledFailures.has(`${row.source_id}/${row.slug}`) || (opts.deleteOnly && !opts.deleteOnly(row))) { index++; continue; }
       try {
         const snapshot = await engine.readPageSnapshot(row.slug, { sourceId: row.source_id, includeDeleted: true });
@@ -812,31 +822,13 @@ async function runCoordinatedPurgeWaves(
         index++;
       } catch (error) {
         if (isWriteCapacityWait(error)) { capacityStoppedAt = { index, reason: `Not submitted: ${error.message}; the next run submits it.` }; break; }
-        await handleItemError(row, error);
+        const kind = await handleItemError(row, error);
         index++;
+        if (kind === 'deferred') break;
       }
     }
-    let sourceDeferred = false;
-    for (const item of wave) {
-      if (sourceDeferred) {
-        const current = principal ? await getWriteRequest(engine, principal, item.admitted.row.request_id) : null;
-        if (current?.state === 'committed') {
-          const outcome = current.outcome as { purge_held?: { code?: unknown } } | null;
-          if (outcome?.purge_held?.code === DERIVED_ORIGIN_PARKED_CODE) {
-            acc.reparked.push(...await readDerivedOriginParks(engine).then(parks => parks.filter(park => park.page_id === item.pageId)));
-          } else {
-            acc.slugs.push(item.row.slug);
-            if (item.row.park) await clearPurgePark(engine, item.row.key);
-          }
-        } else if (opts.automatic) {
-          acc.blocked.push({ source_id: item.row.source_id, slug: item.row.slug, code: DREAM_WRITE_DEFERRED_CODE,
-            reason: `Accepted and still pending behind an earlier purge in source ${item.row.source_id} (request_id ${item.admitted.row.request_id}); the next run reconciles it first (${writeStatusCommand(item.admitted.row.request_id)}).` });
-        } else {
-          acc.deferred++;
-          acc.blocked.push({ source_id: item.row.source_id, slug: item.row.slug, code: 'write_pending', reason: pendingPurgeReason(item.admitted.row.request_id) });
-        }
-        continue;
-      }
+    for (let wi = 0; wi < wave.length; wi++) {
+      const item = wave[wi]!;
       try {
         const purged = await awaitPageMutation(item.ctx, item.input, item.admitted, maintenancePublishWaitMs());
         if ((purged.purge_held as { code?: unknown } | undefined)?.code === DERIVED_ORIGIN_PARKED_CODE) {
@@ -846,8 +838,61 @@ async function runCoordinatedPurgeWaves(
         acc.slugs.push(item.row.slug);
         if (item.row.park) await clearPurgePark(engine, item.row.key);
       } catch (error) {
-        const kind = await handleItemError(item.row, error);
-        if (kind === 'deferred') sourceDeferred = true;
+        const trailing = wave.slice(wi + 1);
+        const pendingId = pendingRequestId(error);
+        if (!pendingId || trailing.length === 0) {
+          await handleItemError(item.row, error);
+          if (pendingId) break;
+          continue;
+        }
+        // Multi-item owed wave timed out: inspect trailing members first so terminal failures are recorded accurately
+        // and DreamWriteDeferralPass pins the source hold to the FIFO tail pending member of the wave.
+        const stillPending: Array<{ item: (typeof wave)[number]; state: WriteRequest['state'] }> = [];
+        for (const t of trailing) {
+          const current = principal ? await getWriteRequest(engine, principal, t.admitted.row.request_id) : null;
+          if (current?.state === 'committed') {
+            const outcome = current.outcome as { purge_held?: { code?: unknown } } | null;
+            if (outcome?.purge_held?.code === DERIVED_ORIGIN_PARKED_CODE) {
+              acc.reparked.push(...await readDerivedOriginParks(engine).then(parks => parks.filter(park => park.page_id === t.pageId)));
+            } else {
+              acc.slugs.push(t.row.slug);
+              if (t.row.park) await clearPurgePark(engine, t.row.key);
+            }
+          } else if (current && isTerminal(current)) {
+            const code = current.error_code ?? (current.state === 'cancelled' ? 'cancelled' : current.state === 'conflict' ? 'revision_conflict' : 'storage_error');
+            const reason = current.error_message ?? `Purge request ${t.admitted.row.request_id} ended ${current.state}.`;
+            await recordTerminalFailure(t.row, code, reason);
+          } else {
+            stillPending.push({ item: t, state: current?.state ?? t.admitted.row.state });
+          }
+        }
+        const tail = stillPending.at(-1);
+        if (tail && deferral && principal) {
+          const tailErr = new OperationError('write_pending', `Purge request ${tail.item.admitted.row.request_id} is still pending.`);
+          tailErr.writeRequest = { request_id: tail.item.admitted.row.request_id, state: tail.state as 'queued' | 'claimed' | 'preparing' | 'applying' | 'committing', retry_after_ms: 1000 };
+          const entry = await deferral.defer(tailErr, { sourceId: tail.item.row.source_id, subject: `${tail.item.row.source_id}/${tail.item.row.slug}`, principal });
+          const heldFirst = deferral.hold(item.row.source_id);
+          acc.blocked.push({ source_id: item.row.source_id, slug: item.row.slug, code: DREAM_WRITE_DEFERRED_CODE,
+            reason: `Accepted and still pending after the publish wait (request_id ${item.admitted.row.request_id}); the next run reconciles wave tail ${(entry ?? heldFirst)!.request_id} first (${writeStatusCommand((entry ?? heldFirst)!.request_id)}).` });
+          for (const { item: p } of stillPending) {
+            if (p !== tail.item) deferral.hold(p.row.source_id);
+            acc.blocked.push({ source_id: p.row.source_id, slug: p.row.slug, code: DREAM_WRITE_DEFERRED_CODE,
+              reason: `Accepted and still pending after the publish wait (request_id ${p.admitted.row.request_id}); the next run reconciles it first (${writeStatusCommand(p.admitted.row.request_id)}).` });
+          }
+        } else {
+          await handleItemError(item.row, error);
+          for (const { item: p } of stillPending) {
+            const heldTrailing = deferral?.hold(p.row.source_id);
+            if (heldTrailing) {
+              acc.blocked.push({ source_id: p.row.source_id, slug: p.row.slug, code: DREAM_WRITE_DEFERRED_CODE,
+                reason: `Accepted and still pending behind an earlier purge in source ${p.row.source_id} (request_id ${p.admitted.row.request_id}); the next run reconciles it first (${writeStatusCommand(heldTrailing.request_id)}).` });
+            } else {
+              acc.deferred++;
+              acc.blocked.push({ source_id: p.row.source_id, slug: p.row.slug, code: 'write_pending', reason: pendingPurgeReason(p.admitted.row.request_id) });
+            }
+          }
+        }
+        break;
       }
     }
     if (capacityStoppedAt) {

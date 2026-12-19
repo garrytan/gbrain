@@ -75,6 +75,7 @@ import { resolveManagedFactsEmbedding } from '../persistence/facts-maintenance.t
 import { isSegmentedPage } from '../page-body/page-shape.ts';
 import { REVISION_BACKFILL_PENDING } from '../page-state/types.ts';
 import { opError, OperationError } from '../ops/contract.ts';
+import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { ItemRun } from '../item-failure.ts';
 import {
   supersessionChainOf,
@@ -779,20 +780,28 @@ export async function prepareFenceFactsReconcile(engine: BrainEngine, row: Write
  * soft-deleted, never restores it, and the apply rechecks the deletion under
  * the page key, so a concurrent restore wins. Returns the expired ids.
  */
-async function expireDeletedPageFactsManaged(engine: BrainEngine, authority: MaintenanceAuthority, slug: string, signal?: AbortSignal): Promise<number[]> {
+async function expireDeletedPageFactsManaged(engine: BrainEngine, authority: MaintenanceAuthority, slug: string, signal?: AbortSignal, liveGenId = '0'): Promise<number[]> {
   if (isAborted(signal)) return [];
   const sourceId = authority.writer.sourceId;
   const snapshot = await engine.readPageSnapshot(slug, { sourceId, includeDeleted: true });
   if (!snapshot?.page.deleted_at || isAborted(signal)) return [];
   const requestTag = snapshot.page.body_storage === 'segmented' ? 'extract-facts-deleted-page-v2' : 'extract-facts-deleted-page-v1';
+  const genKey = liveGenId && liveGenId !== '0' ? [`gen=${liveGenId}`] : [];
+  let stillHeld: boolean | undefined;
   for (let attempt = 0; ; attempt++) {
     if (isAborted(signal)) return [];
-    const requestId = maintenanceRequestIdFor([requestTag, authority.writer.sourceIncarnation, sourceId, slug, snapshot.revision, attempt]);
+    const requestId = maintenanceRequestIdFor([requestTag, authority.writer.sourceIncarnation, sourceId, slug, snapshot.revision, ...genKey, attempt]);
     const prior = await getWriteRequest(engine, authority.writer.principal, requestId);
     if (prior && isTerminal(prior)) {
       if (prior.state === 'committed') {
         const outcome = prior.outcome as { expired?: unknown } | null;
-        return Array.isArray(outcome?.expired) ? outcome.expired.map(Number) : [];
+        const expired = Array.isArray(outcome?.expired) ? outcome.expired.map(Number) : [];
+        if (expired.length > 0) return expired;
+        if (stillHeld === undefined) {
+          const holds = await listFenceHolds(engine, [sourceId], slug);
+          stillHeld = holds.some(h => h.kind === FACT_FENCE_KIND && h.reason === 'no_proof' && h.writer === 'deleted_page');
+        }
+        if (stillHeld) return [];
       }
       continue;
     }
@@ -838,8 +847,13 @@ async function expireDeletedPageFacts(tx: BrainEngine, sourceId: string, slug: s
     try {
       const seg = await segmentedFactsFence(tx, { id: stored.id, slug, source_id: sourceId });
       read = Object.values(seg.view.repeated).some(Boolean) ? { state: 'unread' } : fenceReadOf(seg.blocks);
-    } catch {
-      read = { state: 'unread' };
+    } catch (err) {
+      rethrowCapabilityRefusal(err);
+      if (err instanceof OperationError && (err.code === 'page_body_segmented' || err.code === 'withdrawal_capacity')) {
+        read = { state: 'unread' };
+      } else {
+        throw err;
+      }
     }
   }
   const generation = await publishFenceGeneration(tx, { kind: FACT_FENCE_KIND, sourceId, slug, read, items: [], originGone: true,
@@ -1132,7 +1146,7 @@ export async function runExtractFacts(
       for (let i = 0; i < candidates.length; i++) {
         if (i > 0 && i % FACTS_WALK_YIELD_EVERY === 0) await new Promise(r => setTimeout(r, 0));
         if (isAborted(opts.signal) || (expireDeadline !== undefined && Date.now() > expireDeadline)) break;
-        const slug = candidates[i]!;
+        const { slug } = candidates[i]!;
         expired.push(...(await maintenanceTransaction(engine, async tx => {
           await tx.lockPageKeys([{ sourceId, slug }]);
           return expireDeletedPageFacts(tx, sourceId, slug, null);
@@ -1378,9 +1392,13 @@ export async function runExtractFacts(
  * FACTS_EXPIRE_FAILED warning retried by the next run; a page the refusal breaker holds back is skipped.
  */
 /** The soft-deleted pages of `sourceId` that still have active fence rows and are not already held `no_proof` for this deletion. */
-async function deletedPagesWithActiveFacts(engine: BrainEngine, sourceId: string): Promise<string[]> {
-  return (await engine.executeRaw<{ slug: string }>(
-    `SELECT DISTINCT f.source_markdown_slug AS slug FROM facts f
+async function deletedPagesWithActiveFacts(engine: BrainEngine, sourceId: string): Promise<Array<{ slug: string; liveGenId: string }>> {
+  return (await engine.executeRaw<{ slug: string; live_gen_id: string }>(
+    `SELECT DISTINCT f.source_markdown_slug AS slug,
+        COALESCE((SELECT MAX(lg.id)::text FROM derived_generations lg
+          WHERE lg.source_id = f.source_id AND lg.kind = 'fact_fence'
+            AND lg.owner_key = 'page:' || f.source_markdown_slug AND lg.state = 'live'), '0') AS live_gen_id
+      FROM facts f
       WHERE f.source_id = $1 AND f.row_num IS NOT NULL AND f.expired_at IS NULL
         AND EXISTS (
           SELECT 1 FROM pages p
@@ -1411,7 +1429,7 @@ async function deletedPagesWithActiveFacts(engine: BrainEngine, sourceId: string
         )
       ORDER BY 1`,
     [sourceId],
-  )).map(row => row.slug);
+  )).map(row => ({ slug: row.slug, liveGenId: String(row.live_gen_id ?? '0') }));
 }
 
 async function expireDeletedPagesManaged(engine: BrainEngine, sourceId: string,
@@ -1423,10 +1441,10 @@ async function expireDeletedPagesManaged(engine: BrainEngine, sourceId: string,
   for (let i = 0; i < candidates.length; i++) {
     if (i > 0 && i % FACTS_WALK_YIELD_EVERY === 0) await new Promise(r => setTimeout(r, 0));
     if (isAborted(signal) || (deadlineMs !== undefined && Date.now() > deadlineMs)) break;
-    const slug = candidates[i]!;
+    const { slug, liveGenId } = candidates[i]!;
     const authority = (await managedAuthority())!;
     try {
-      expired.push(...(await expireDeletedPageFactsManaged(engine, authority, slug, signal)).map(id => ({ id })));
+      expired.push(...(await expireDeletedPageFactsManaged(engine, authority, slug, signal, liveGenId)).map(id => ({ id })));
       run.succeed();
     } catch (error) {
       if (error instanceof OperationError && error.detail === 'refusal_breaker') {

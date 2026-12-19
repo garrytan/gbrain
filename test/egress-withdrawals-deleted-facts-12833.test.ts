@@ -30,6 +30,10 @@ import { readPageSnapshot } from '../src/core/page-state/snapshot.ts';
 import { importManagedFile } from '../src/core/persistence/import-mutations.ts';
 import { fileMatchesSnapshot } from '../src/core/persistence/page-prepare.ts';
 import { recordOwedPurge } from '../src/core/persistence/derived-origin-hold.ts';
+import { DREAM_WRITE_DEFERRED_CODE, readDreamWriteDeferrals } from '../src/core/cycle/dream-write-deferral.ts';
+import { submitPageMutation } from '../src/core/persistence/page-mutations.ts';
+import { acquireWorktree, getWorktreeBinding } from '../src/core/persistence/ownership.ts';
+import { __setMaintenanceWriteWaitForTests } from '../src/core/persistence/maintenance-wait.ts';
 import { purgeDeletedPagesCoordinated } from '../src/core/persistence/purge-deleted.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
 import type { ReadQuery } from '../src/core/search/read-enrichment.ts';
@@ -474,4 +478,188 @@ describe('#12833 egress, deleted-page convergence, and concept prefetch', () => 
       });
     }
   }, 240_000);
+
+  test('unmanaged expireDeleted honors opts.signal and opts.drain.budgetMs, and managed honors drain.budgetMs', async () => withEnv(env, async () => {
+    for (const { engine } of arms) {
+      const sourceId = `unmanaged-abort-${randomUUID().slice(0, 8)}`;
+      await engine.executeRaw('INSERT INTO sources(id,name) VALUES($1,$1)', [sourceId]);
+      const slugs = ['people/unmanaged-del-1', 'people/unmanaged-del-2', 'people/unmanaged-del-3'];
+      for (const slug of slugs) {
+        await importFromContent(engine, slug, PERSON(slug, FACTS_FENCE(ROW(1, `Claim for ${slug}`))), { noEmbed: true, sourceId });
+      }
+      await runExtractFacts(engine, { sourceId });
+      for (const slug of slugs) await engine.softDeletePage(slug, { sourceId });
+
+      // 1) Pre-aborted signal expires 0 facts in unmanaged mode.
+      const preAborted = new AbortController();
+      preAborted.abort();
+      const r1 = await runExtractFacts(engine, { sourceId, signal: preAborted.signal });
+      expect(r1.factsExpiredForDeletedPages).toBe(0);
+
+      // 2) Exhausted drain budget expires 0 facts in unmanaged mode.
+      const r2 = await runExtractFacts(engine, { sourceId, drain: { budgetMs: -1, maxPages: 10 } });
+      expect(r2.factsExpiredForDeletedPages).toBe(0);
+
+      // 3) Mid-loop abort stops after the first deleted page expires.
+      const midAbort = new AbortController();
+      const origExpire = engine.expireFactsByIds;
+      engine.expireFactsByIds = async function (this: BrainEngine, sid: string, ids: number[]) {
+        const res = await origExpire.call(this, sid, ids);
+        midAbort.abort();
+        return res;
+      } as BrainEngine['expireFactsByIds'];
+      try {
+        const r3 = await runExtractFacts(engine, { sourceId, signal: midAbort.signal });
+        expect(r3.factsExpiredForDeletedPages).toBe(1);
+      } finally {
+        engine.expireFactsByIds = origExpire;
+      }
+      const remaining = await engine.executeRaw<{ count: number }>(
+        `SELECT count(*)::int AS count FROM facts WHERE source_id=$1 AND row_num IS NOT NULL AND expired_at IS NULL`,
+        [sourceId],
+      );
+      expect(Number(remaining[0]?.count ?? 0)).toBe(2);
+    }
+  }), 120_000);
+
+  test('restore+re-delete clears page_revision no_proof hold, pre-fix segmented no_proof hold upgrades and converges, and live generation restore expires without revision bump', async () => {
+    await managedSource(undefined, async ({ engine, sourceId, put }) => {
+      await put('people/restore-del-example', PERSON('Restore Del', 'No facts fence initially.\n'));
+      await engine.executeRaw(
+        `INSERT INTO facts (source_id, entity_slug, source_markdown_slug, row_num, fact, kind, visibility, notability, confidence, source)
+         VALUES ($1, 'people/restore-del-example', 'people/restore-del-example', 1, 'Legacy unfenced claim', 'fact', 'world', 'medium', 0.9, 'test')`,
+        [sourceId],
+      );
+      await engine.softDeletePage('people/restore-del-example', { sourceId });
+
+      // Fenceless segmented deleted page with a pre-fix no_proof hold (held_context.read = 'segmented').
+      const bigProse = 'segmented prose line without any facts fence\n'.repeat(60_000);
+      await put('notes/seg-fenceless-example', PERSON('Seg Fenceless', bigProse));
+      await engine.executeRaw(
+        `INSERT INTO facts (source_id, entity_slug, source_markdown_slug, row_num, fact, kind, visibility, notability, confidence, source)
+         VALUES ($1, 'notes/seg-fenceless-example', 'notes/seg-fenceless-example', 1, 'Legacy segmented unfenced claim', 'fact', 'world', 'medium', 0.9, 'test')`,
+        [sourceId],
+      );
+      await engine.softDeletePage('notes/seg-fenceless-example', { sourceId });
+      const [segRow] = await engine.executeRaw<{ rev: string }>(
+        `SELECT knowledge_revision::text AS rev FROM pages WHERE source_id=$1 AND slug='notes/seg-fenceless-example'`,
+        [sourceId],
+      );
+      await engine.executeRaw(
+        `INSERT INTO derived_generations (source_id, kind, owner_key, generation, state, operation_id, item_set_hash, held_reason, held_context)
+         VALUES ($1, 'fact_fence', 'page:notes/seg-fenceless-example', 1, 'held', 'test-seg-hold', 'test-hash', 'no_proof',
+                 jsonb_build_object('writer', 'deleted_page', 'read', 'segmented', 'rows', 1, 'page_revision', $2::text))`,
+        [sourceId, segRow!.rev],
+      );
+
+      // Page whose live fact_fence generation is restored without bumping knowledge_revision.
+      await put('people/gen-restore-example', PERSON('Gen Restore', 'No facts fence.\n'));
+      await engine.executeRaw(
+        `INSERT INTO facts (source_id, entity_slug, source_markdown_slug, row_num, fact, kind, visibility, notability, confidence, source)
+         VALUES ($1, 'people/gen-restore-example', 'people/gen-restore-example', 1, 'Gen-restored claim', 'fact', 'world', 'medium', 0.9, 'test')`,
+        [sourceId],
+      );
+      await engine.softDeletePage('people/gen-restore-example', { sourceId });
+    }, async ({ engine, sourceId }) => {
+      // Pass 1:
+      // - people/restore-del-example records no_proof hold with page_revision.
+      // - notes/seg-fenceless-example retries once (pre-fix read='segmented') and updates held_context.read -> 'absent'.
+      // - people/gen-restore-example records no_proof hold and commits expired: [].
+      await runExtractFacts(engine, { sourceId });
+
+      const [segHold] = await engine.executeRaw<{ read: string }>(
+        `SELECT held_context->>'read' AS read FROM derived_generations
+           WHERE source_id=$1 AND kind='fact_fence' AND owner_key='page:notes/seg-fenceless-example' AND state='held'`,
+        [sourceId],
+      );
+      expect(segHold?.read).toBe('absent');
+
+      // Pass 2: all three held pages skip with 0 deleted snapshot reads.
+      const readSlugs2: string[] = [];
+      const origSnap = engine.readPageSnapshot;
+      engine.readPageSnapshot = async function (this: BrainEngine, slug: string, opts?: Parameters<BrainEngine['readPageSnapshot']>[1]) {
+        if (opts?.includeDeleted) readSlugs2.push(slug);
+        return origSnap.call(this, slug, opts);
+      } as BrainEngine['readPageSnapshot'];
+      try {
+        await runExtractFacts(engine, { sourceId });
+      } finally {
+        engine.readPageSnapshot = origSnap;
+      }
+      expect(readSlugs2).toEqual([]);
+
+      // (a) Restore people/restore-del-example through the coordinator, add a facts fence (bumping knowledge_revision), and soft-delete again -> expires cleanly.
+      const mCtx = { engine, config: { engine: engine.kind, embedding_disabled: true } as never, remote: false, sourceId, dryRun: false, logger: { info() {}, warn() {}, error() {} } };
+      const delSnap = (await engine.readPageSnapshot('people/restore-del-example', { sourceId, includeDeleted: true }))!;
+      await submitPageMutation(mCtx, { operation: 'restore_page', params: { slug: 'people/restore-del-example', source_id: sourceId, expected_revision: delSnap.revision, request_id: randomUUID() } });
+      const liveSnap = (await engine.readPageSnapshot('people/restore-del-example', { sourceId }))!;
+      await submitPageMutation(mCtx, { operation: 'put_page', params: { slug: 'people/restore-del-example', source_id: sourceId, content: PERSON('Restore Del', FACTS_FENCE(ROW(1, 'Legacy unfenced claim'))), expected_revision: liveSnap.revision, request_id: randomUUID() } });
+      const fencedSnap = (await engine.readPageSnapshot('people/restore-del-example', { sourceId }))!;
+      await submitPageMutation(mCtx, { operation: 'delete_page', params: { slug: 'people/restore-del-example', source_id: sourceId, expected_revision: fencedSnap.revision, request_id: randomUUID() } });
+
+      // (b) Insert a live fact_fence generation for people/gen-restore-example WITHOUT bumping knowledge_revision -> expires cleanly!
+      await engine.executeRaw(
+        `INSERT INTO derived_generations (source_id, kind, owner_key, generation, state, operation_id, item_set_hash)
+         VALUES ($1, 'fact_fence', 'page:people/gen-restore-example', 2, 'live', 'test-live-restore', 'test-hash')`,
+        [sourceId],
+      );
+
+      const pass3 = await runExtractFacts(engine, { sourceId });
+      expect(pass3.factsExpiredForDeletedPages).toBe(2);
+      const stillActive = await engine.executeRaw<{ slug: string }>(
+        `SELECT source_markdown_slug AS slug FROM facts
+           WHERE source_id=$1 AND source_markdown_slug IN ('people/restore-del-example', 'people/gen-restore-example') AND expired_at IS NULL`,
+        [sourceId],
+      );
+      expect(stillActive).toEqual([]);
+    });
+  }, 120_000);
+
+  test('#12835 mid-wave owed deferral: terminal failure on a trailing wave member is reported as failed and deferral pins the wave tail', async () => {
+    await managedSource(undefined, async ({ engine, sourceId, put }) => {
+      for (let i = 0; i < 8; i++) await put(`notes/live-defer-${i}`, PERSON(`Live ${i}`, 'Live page.\n'));
+      for (const s of ['notes/wave-a', 'notes/wave-b', 'notes/wave-c']) {
+        await put(s, PERSON(s, FACTS_FENCE(ROW(1, `Claim for ${s}`))));
+        await engine.softDeletePage(s, { sourceId });
+      }
+      await engine.executeRaw(`UPDATE pages SET deleted_at = now() - interval '100 hours' WHERE source_id=$1 AND deleted_at IS NOT NULL`, [sourceId]);
+    }, async ({ engine, sourceId }) => {
+      const owedPages = await engine.executeRaw<{ id: number; slug: string }>(
+        `SELECT id, slug FROM pages WHERE source_id=$1 AND slug LIKE 'notes/wave-%' ORDER BY slug`,
+        [sourceId],
+      );
+      expect(owedPages).toHaveLength(3);
+      for (const p of owedPages) await recordOwedPurge(engine, Number(p.id), randomUUID());
+
+      // Hold the source worktree lock so admitted wave requests stay queued, and mark wave-b terminally failed before wave-a times out.
+      __setMaintenanceWriteWaitForTests(350);
+      const lock = (await acquireWorktree((await getWorktreeBinding(engine, sourceId))!, 1000))!;
+      const timer = setInterval(() => {
+        void engine.executeRaw(
+          `UPDATE persistence_requests SET state='failed', error_code='storage_error', error_message='injected trailing failure', completed_at=now()
+             WHERE source_id=$1 AND operation='delete_page' AND slug='notes/wave-b' AND state IN ('queued', 'claimed')`,
+          [sourceId],
+        ).catch(() => {});
+      }, 25);
+      try {
+        const res = await purgeDeletedPagesCoordinated(engine, 72, {
+          allowBulkPurge: true,
+          only: page => page.slug.startsWith('notes/wave-'),
+        });
+        expect(res.failed).toBe(1);
+        expect(res.error?.code).toBe('managed_purge_failed');
+        expect(res.write_deferred).toBe(2);
+        expect(res.blocked.some(b => b.slug === 'notes/wave-b' && b.code === 'storage_error')).toBe(true);
+        expect(res.blocked.some(b => b.slug === 'notes/wave-a' && b.code === DREAM_WRITE_DEFERRED_CODE)).toBe(true);
+        expect(res.blocked.some(b => b.slug === 'notes/wave-c' && b.code === DREAM_WRITE_DEFERRED_CODE)).toBe(true);
+        const deferrals = await readDreamWriteDeferrals(engine);
+        expect(deferrals).toHaveLength(1);
+        expect(deferrals[0]!.subject).toBe(`${sourceId}/notes/wave-c`);
+      } finally {
+        clearInterval(timer);
+        __setMaintenanceWriteWaitForTests(null);
+        await lock.release();
+      }
+    });
+  }, 120_000);
 });
