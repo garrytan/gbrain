@@ -583,6 +583,7 @@ function stampCitationSources(citations: ParsedCitation[], pages: SearchResult[]
 }
 
 async function renderThinkPages(engine: BrainEngine, opts: RunThinkOpts, pages: SearchResult[], timeZone: string, warnings: string[]): Promise<{ pagesBlock: string; evidenceTruncated: boolean; evidenceDelivery?: DeliveryMeta }> {
+  pages = await withStoredEffectiveDates(engine, pages);
   const [plan, budget, titles, operatorMeetings] = await Promise.all([
     resolveEvidencePlan(engine, {
       remote: opts.remote, returnUnit: undefined, returnWindow: undefined, budget: undefined,
@@ -610,6 +611,21 @@ async function renderThinkPages(engine: BrainEngine, opts: RunThinkOpts, pages: 
       { verbatim: r => r.delivered?.reason !== 'not_conversation' && r.delivered?.reason !== 'conversation_over_budget', verbatimLen: EVIDENCE_BLOCK_CHAR_CAP, timeZone, titles, operatorMeetings })
     : renderPagesBlockDetailed(results, EVIDENCE_BLOCK_CHAR_CAP, opts.question, { verbatim: true, timeZone, titles, operatorMeetings });
   return { pagesBlock: rendered.text, evidenceTruncated: rendered.truncated, evidenceDelivery: delivered.delivery };
+}
+
+/**
+ * The pages with each dated one's stored effective date (the instant). A search row carries only the UTC day of that
+ * date (`applyEffectiveDate`), so without this a timestamped content date could not render in brain.timezone
+ * (`pageContentDate`).
+ */
+async function withStoredEffectiveDates(engine: BrainEngine, pages: SearchResult[]): Promise<SearchResult[]> {
+  const dated = pages.filter(p => p.effective_date);
+  if (dated.length === 0) return pages;
+  const at = await engine.getEffectiveDates(dated.map(p => ({ slug: p.slug, source_id: p.source_id ?? 'default' })));
+  return pages.map(p => {
+    const d = p.effective_date ? at.get(`${p.source_id ?? 'default'}::${p.slug}`) : undefined;
+    return d && Number.isFinite(d.getTime()) ? { ...p, effective_date: d.toISOString() } : p;
+  });
 }
 
 /**
