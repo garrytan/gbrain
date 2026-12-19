@@ -67,6 +67,14 @@ export interface EntityIdentityMember {
   canonical: boolean;
 }
 
+/** No live page at (source_id, slug), so nothing was linked or unlinked; the MCP ops answer it as page_not_found. */
+export class IdentityPageNotFoundError extends Error {
+  constructor(readonly slug: string, readonly sourceId: string) {
+    super(`page not found: ${slug} (source ${sourceId}) — the identity key is (source_id, slug)`);
+    this.name = 'IdentityPageNotFoundError';
+  }
+}
+
 async function resolvePageId(
   engine: BrainEngine,
   slug: string,
@@ -76,9 +84,7 @@ async function resolvePageId(
     `SELECT id FROM pages WHERE slug = $1 AND source_id = $2 AND deleted_at IS NULL`,
     [slug, sourceId],
   );
-  if (rows.length === 0) {
-    throw new Error(`page not found: ${slug} (source ${sourceId}) — the identity key is (source_id, slug)`);
-  }
+  if (rows.length === 0) throw new IdentityPageNotFoundError(slug, sourceId);
   return Number(rows[0]!.id);
 }
 

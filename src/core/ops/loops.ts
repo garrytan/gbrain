@@ -23,7 +23,7 @@ import { opError, type Operation, type OperationContext, type OperationError } f
 import type { Action, Notice } from '../agent-output.ts';
 import { hostFix, invalidParam, opTransport, paramUse, readFix } from './op-fix.ts';
 import { resolveRequestedScope, sourceScopeOpts } from './context.ts';
-import { validateSourceId } from '../utils.ts';
+import { isValidSourceId } from '../source-id.ts';
 import { isGmailHoldKey } from '../google/types.ts';
 import { closedLoopWithActiveFact, retireLoopFact } from '../persistence/loop-fact-retirement.ts';
 import { readsButWritesOnly } from '../persistence/write-grant.ts';
@@ -727,6 +727,13 @@ function noGoogleContent(ctx: OperationContext, message: string): OperationError
     { fix: sourcesFix('Lists sources with their kind, so you can pick the google one.') });
 }
 
+/** A malformed source_id is the caller's mistake: refused before anything is read or written (it answered internal_error). */
+function loopSourceId(ctx: OperationContext, op: string, sourceId: string): string {
+  if (isValidSourceId(sourceId)) return sourceId;
+  throw invalidParam(ctx, op, 'source_id', `${op}: source_id is not a source id (1-32 lowercase letters, digits or inner hyphens); nothing changed.`,
+    { example: 'default' });
+}
+
 const loops_close: Operation = {
   name: 'loops_close',
   idempotent: true,
@@ -750,7 +757,7 @@ const loops_close: Operation = {
   scope: 'write',
   handler: async (ctx, p) => {
     const requested = p.source_id as string | undefined;
-    if (requested) validateSourceId(requested);
+    if (requested) loopSourceId(ctx, 'loops_close', requested);
     // Remote callers stay inside their bound write source; trusted local
     // closes across sources (null = unscoped).
     let sourceId: string | null = null;
@@ -827,8 +834,7 @@ const loops_mute: Operation = {
   mutating: true,
   scope: 'write',
   handler: async (ctx, p) => {
-    const sourceId = (p.source_id as string | undefined) ?? ctx.sourceId ?? 'default';
-    validateSourceId(sourceId);
+    const sourceId = loopSourceId(ctx, 'loops_mute', (p.source_id as string | undefined) ?? ctx.sourceId ?? 'default');
     // Remote callers stay strictly inside their bound write source (mirrors
     // loops_close): the federated allowedSources array is a READ grant and
     // never authorizes the write. Trusting it (or p.source_id alone) for a
@@ -880,8 +886,7 @@ const loops_unmute: Operation = {
   mutating: true,
   scope: 'write',
   handler: async (ctx, p) => {
-    const sourceId = (p.source_id as string | undefined) ?? ctx.sourceId ?? 'default';
-    validateSourceId(sourceId);
+    const sourceId = loopSourceId(ctx, 'loops_unmute', (p.source_id as string | undefined) ?? ctx.sourceId ?? 'default');
     // Same write-source check as loops_mute — an unmute is equally a targeted
     // write, and a federated read grant does not confer it: letting a remote
     // caller lift another source's suppression would re-open the very noise

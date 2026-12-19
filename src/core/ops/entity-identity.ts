@@ -23,12 +23,15 @@
 import type { Operation } from './contract.ts';
 import { sourceScopeOpts, readPolicyOpts } from './context.ts';
 import {
+  IdentityPageNotFoundError,
+  isEntityId,
   linkEntityIdentity,
   unlinkEntityIdentity,
   listEntityIdentities,
 } from '../entity-identity.ts';
-import { validateSourceId } from '../utils.ts';
-import { opError } from './contract.ts';
+import { isValidSourceId } from '../source-id.ts';
+import { opError, type OperationError } from './contract.ts';
+import { invalidParam } from './op-fix.ts';
 
 /**
  * Duplicate people PR 2 (review round 2, d5): a member that gbrain dedupe confirm linked is the projection of a recorded
@@ -62,10 +65,28 @@ function identityReadScope(ctx: Parameters<Operation['handler']>[0]): string[] |
   return undefined;
 }
 
-function resolveWriteSourceId(ctx: Parameters<Operation['handler']>[0], p: Record<string, unknown>): string {
+// A malformed entity_id or source_id, and a slug with no live page in the source, are the caller's mistakes: they are
+// refused before anything changes. They used to escape as plain Errors, which every caller read as internal_error.
+function resolveWriteSourceId(ctx: Parameters<Operation['handler']>[0], p: Record<string, unknown>, op: string): string {
   const sourceId = (p.source_id as string | undefined) ?? ctx.sourceId ?? 'default';
-  validateSourceId(sourceId);
+  if (!isValidSourceId(sourceId)) {
+    throw invalidParam(ctx, op, 'source_id', `${op}: source_id is not a source id (1-32 lowercase letters, digits or inner hyphens); nothing changed.`,
+      { example: 'default' });
+  }
   return sourceId;
+}
+
+function entityIdParam(ctx: Parameters<Operation['handler']>[0], value: unknown, op: string): string {
+  if (typeof value === 'string' && isEntityId(value)) return value.trim();
+  throw invalidParam(ctx, op, 'entity_id', `${op}: entity_id is not an identity handle (lowercase letters, digits and . _ / -, starting with a letter or digit, at most 128 characters); nothing changed.`,
+    { example: 'alice-example' });
+}
+
+function identityPageMissing(error: unknown, op: string): unknown {
+  if (!(error instanceof IdentityPageNotFoundError)) return error;
+  const missing: OperationError = opError('page_not_found', `${op}: no page ${error.slug} in source ${error.sourceId}; nothing changed.`,
+    'The identity key is (source_id, slug): pass the slug of an existing page (resolve_slugs finds it) and, when the page is not in the default source, its source_id.');
+  return missing;
 }
 
 const entity_identity_link: Operation = {
@@ -88,19 +109,20 @@ const entity_identity_link: Operation = {
   localOnly: true,
   cliHints: { name: 'entity-identity-link', positional: ['entity_id', 'slug'] },
   handler: async (ctx, p) => {
-    const sourceId = resolveWriteSourceId(ctx, p);
+    const sourceId = resolveWriteSourceId(ctx, p, 'entity_identity_link');
+    const entityId = entityIdParam(ctx, p.entity_id, 'entity_identity_link');
     if (ctx.dryRun) {
       return { dry_run: true, action: 'entity_identity_link', entity_id: p.entity_id, slug: p.slug, source_id: sourceId };
     }
     await refuseDedupeMember(ctx, p.slug as string, sourceId, 'entity_identity_link');
     const member = await linkEntityIdentity(ctx.engine, {
-      entityId: p.entity_id as string,
+      entityId,
       slug: p.slug as string,
       sourceId,
       confidence: p.confidence as number | undefined,
       canonical: p.canonical as boolean | undefined,
       establishedBy: 'manual',
-    });
+    }).catch(error => { throw identityPageMissing(error, 'entity_identity_link'); });
     return { linked: true, member };
   },
 };
@@ -120,13 +142,14 @@ const entity_identity_unlink: Operation = {
   localOnly: true,
   cliHints: { name: 'entity-identity-unlink', positional: ['entity_id', 'slug'] },
   handler: async (ctx, p) => {
-    const sourceId = resolveWriteSourceId(ctx, p);
+    const sourceId = resolveWriteSourceId(ctx, p, 'entity_identity_unlink');
+    const entityId = entityIdParam(ctx, p.entity_id, 'entity_identity_unlink');
     if (ctx.dryRun) {
       return { dry_run: true, action: 'entity_identity_unlink', entity_id: p.entity_id, slug: p.slug, source_id: sourceId };
     }
     await refuseDedupeMember(ctx, p.slug as string, sourceId, 'entity_identity_unlink');
     const removed = await unlinkEntityIdentity(ctx.engine, {
-      entityId: p.entity_id as string,
+      entityId,
       slug: p.slug as string,
       sourceId,
     });
@@ -150,7 +173,7 @@ const entity_identity_list: Operation = {
   cliHints: { name: 'entity-identity-list' },
   handler: async (ctx, p) => {
     const members = await listEntityIdentities(ctx.engine, {
-      entityId: p.entity_id as string | undefined,
+      entityId: p.entity_id === undefined || p.entity_id === '' ? undefined : entityIdParam(ctx, p.entity_id, 'entity_identity_list'),
       slug: p.slug as string | undefined,
       allowedSources: identityReadScope(ctx),
       excludePrivate: (await readPolicyOpts(ctx)).excludePrivate,
