@@ -55,7 +55,10 @@ export async function statsBy(
   const groupTypes = by.includes('type') && !by.includes('source')
     ? (types: string[]) => { const collapse = collapseFor(types); return types.map((type) => collapse?.get(type)?.group ?? type); }
     : undefined;
-  const counts = await ctx.engine.countPagesBy({ ...scope, since, untrusted: await countReadPolicy(ctx, scope) }, groupTypes);
+  // A bare date would be cast in the database session's time zone: count from its UTC midnight, as search does
+  // (resolveSearchDateBounds). The answer still echoes the date given.
+  const sinceInstant = since !== undefined && /^\d{4}-\d{2}-\d{2}$/.test(since) ? `${since}T00:00:00.000Z` : since;
+  const counts = await ctx.engine.countPagesBy({ ...scope, since: sinceInstant, untrusted: await countReadPolicy(ctx, scope) }, groupTypes);
   const collapse = collapseFor([...new Set(counts.bySourceType.map((row) => row.type))]);
   return groupPageCounts(counts, { by, since: since ?? null, collapse });
 }
