@@ -72,7 +72,8 @@ async function runMarkerRepair(engine: BrainEngine, rest: string[], args: string
     await refuse(args, '--source needs a source id.', 'Run gbrain trust backfill --repair-unknown-markers --source <id>, or omit --source to preview every source.');
     return;
   }
-  if ((slugs.length > 0) !== (expect !== undefined) || (expect !== undefined && (!expect || expect.startsWith('--')))) {
+  const missingValue = rest.some((arg, i) => (arg === '--slug' || arg === '--expect') && (!rest[i + 1] || rest[i + 1]!.startsWith('--')));
+  if (missingValue || (slugs.length > 0) !== (expect !== undefined)) {
     await refuse(args, 'Applying the marker repair needs both the pages (--slug, repeatable) and the preview hash (--expect).',
       'Run gbrain trust backfill --repair-unknown-markers to preview, then run the command it prints after "Apply with:", naming only the pages you judge accidental.');
     return;
