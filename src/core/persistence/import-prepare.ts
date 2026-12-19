@@ -1,4 +1,4 @@
-import { closeSync, createReadStream, existsSync, lstatSync, openSync, readFileSync, readSync, realpathSync } from 'node:fs';
+import { closeSync, createReadStream, existsSync, lstatSync, openSync, readFileSync, readSync, realpathSync, statSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { lstat } from 'node:fs/promises';
 import { basename, isAbsolute, join, relative, resolve, sep } from 'node:path';
@@ -271,6 +271,8 @@ export async function prepareManagedImportMutation(engine: BrainEngine, row: Wri
   const image = isImageFilePath(p.sourcePath);
   const dbOnly = !code && !image && isSourceDbOnlySlug(root, row.slug, 'not_db_only');
   const imageBytes = image ? Buffer.from(content, 'base64') : undefined;
+  // A new undated page takes its file's earliest time as its date, as the unmanaged import gives it (effective-date.ts).
+  const input = existsSync(p.inputPath) ? statSync(p.inputPath) : null;
   const externalOriginUri = realpathOrResolve(p.inputPath) !== realpathOrResolve(path)
     && (!snapshot?.page.source_uri || snapshot.page.source_uri.startsWith('file:'))
     ? pathToFileURL(realpathOrResolve(p.inputPath)).href
@@ -281,6 +283,7 @@ export async function prepareManagedImportMutation(engine: BrainEngine, row: Wri
     ? await importCodeFile(engine, p.sourcePath, content, tagImportOriginUri({ ...source, noEmbed: true, prepare }, externalOriginUri))
     : await importFromContent(engine, row.slug, content, { ...source, noEmbed: true, remote: false, preserveGateMarkers: true, preserveDbOnlyFences: dbOnly, prepare, fences: 'coordinated', boundedChunkWrites: true, writeGate: await ownerGateInput(engine, row, parseMarkdown(content, row.slug).frontmatter, p.sourcePath),
       coordinated: true, existingSnapshot: snapshot, activePack: p.activePack, sourcePath: p.sourcePath, filename: basename(p.sourcePath, '.md'), allowEmptyOverwrite: true,
+      ...(input ? { fileTimes: { birthtime: input.birthtime, mtime: input.mtime } } : {}),
       ...(externalOriginUri ? { source_uri: externalOriginUri } : {}),
       segmentedOwner: { kind: 'import', principalKind: row.principal_kind, principalId: row.principal_id, baseRevision: snapshot?.revision ?? null } });
   if (!prepared && result.refusal?.code === 'invalid_fence') throw managedImportRefusal(result.refusal, p.sourcePath);
