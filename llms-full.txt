@@ -2546,7 +2546,13 @@ Two production engines ship today, plus a third experimental engine that stays o
 | Multi-user / team access, RLS, concurrent writes | `PostgresEngine` |
 | Testing experimental Rust parity (opt-in) | `RustEngine` via [shadow mode](reference/engines-internals.md#rust-engine-shadow-mode) |
 
-Move between production engines with `gbrain migrate --to postgres` ([walkthrough](guides/move-to-postgres.md)) or `gbrain migrate --to pglite` (history-free brains only).
+Move between v1 production engines with `gbrain migrate --to postgres` ([walkthrough](guides/move-to-postgres.md)) or `gbrain migrate --to pglite` (history-free brains only).
+
+### GBrain v2 direction and transitional status
+
+PGLite (local default) and PostgreSQL + `pgvector` remain GBrain v1's live, supported production engines today with zero behavior or default changes. Looking ahead, **GBrain v2 targets one native Rust engine everywhere** (`local`, `server`, and `hosted` — one local executable and owner-controlled directory for local users) with a single transactional authority and strictly disposable, rebuildable indexes, retiring **both** PostgreSQL and PGLite once independent evidence bars are satisfied.
+
+During the transition, PostgreSQL and PGLite stay supported strictly for **comparison, migration, and rollback** with explicit exit conditions — permanent three-engine parity is not the destination. **Zero (`0`) components are authorized for deletion today.** Every migration review must explicitly answer **"What existing complexity does this allow us to permanently delete?"**, counting complexity removed only when operational burden is demonstrably eliminated without being recreated elsewhere (`0` deletion credit for database responsibilities transferred into Rust: WAL/crash recovery, transactional locking/concurrency, backup/restore `fsync` hygiene, and hosted replication/HA — hosted replication and HA remain open prerequisites before retiring PostgreSQL). See the [Rust Engine Roadmap](architecture/rust-roadmap.md#reconciled-transitional-retirement-inventory) for the full reconciled transitional retirement inventory and the seven independent evidence bars required before retirement.
 
 ## Capability matrix
 

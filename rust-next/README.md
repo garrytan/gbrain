@@ -1,8 +1,14 @@
-# gbrain-next — Standalone Pure-Rust Engine (In Development)
+# gbrain-next — Native Rust Engine Foundation for GBrain v2 (In Development)
 
-> **Status:** Active standalone Rust development inside an isolated Cargo workspace (`rust-next/`). **PostgreSQL and PGLite remain GBrain's supported production engines today** (see [README.md](../README.md)). For full milestone status (merged vs. in review), why the PostgreSQL Rust accelerator was shelved, reproducible benchmark scopes, and how `rust-next/` differs from the legacy experimental [`rust/`](../rust/README.md) Node-API addon, read the **[Rust Engine Roadmap](../docs/architecture/rust-roadmap.md)**.
+> **Status:** Active native Rust development inside an isolated Cargo workspace (`rust-next/`). **PostgreSQL and PGLite remain GBrain v1's supported production engines today** with zero live behavior or default changes, and **`0` existing components are authorized for deletion today** (see [README.md](../README.md)). For the GBrain v2 architectural north star, reconciled transitional retirement inventory, mandatory complexity-deletion review gate, why the PostgreSQL Rust accelerator was shelved, reproducible benchmark scopes, and how `rust-next/` differs from the legacy experimental [`rust/`](../rust/README.md) Node-API addon, read the **[Rust Engine Roadmap](../docs/architecture/rust-roadmap.md)**.
 
-`gbrain-next` is a clean-room, pure-Rust embedded memory engine and single native executable. The goal is local keyword search and embeddable memory without a database server, JavaScript runtime (Bun/Node.js), or API key.
+`gbrain-next` is the clean-room, pure-Rust foundation for **GBrain v2: one native Rust engine everywhere** (`local`, `server`, and `hosted` — starting today as an embeddable library and single local executable over an owner-controlled directory with no database server, JavaScript runtime, or API key). Once independent evidence bars are satisfied across fault injection, concurrent/crash recovery, backup/restore, privacy, write-preserving rollback, hosted replication/HA, and real-task evaluations, GBrain v2 targets retiring **both PostgreSQL and PGLite** — permanent three-engine parity is **not** the destination, and PostgreSQL/PGLite stay supported during transition strictly for comparison, migration, and rollback with explicit exit conditions.
+
+Design pillars enforced here (see the [reconciled transitional retirement inventory](../docs/architecture/rust-roadmap.md#reconciled-transitional-retirement-inventory)):
+
+- **Single transactional authority (no blind port of dual authority):** Stable entity IDs across merges/renames, preserved explicit deletion and withdrawal intent, independently retryable facts applied exactly once, portable/editable Markdown and Git via controlled imports and tested complete restore, and strictly disposable, rebuildable indexes.
+- **Mandatory complexity-deletion gate:** Every migration review must explicitly answer **"What existing complexity does this allow us to permanently delete?"**, counting complexity removed only when old operational burden is demonstrably eliminated without being recreated elsewhere (`0` deletion credit for transferred database responsibilities: WAL/crash recovery, transactional locking/concurrency, backup/restore `fsync` hygiene, and hosted replication/HA — hosted replication and HA remain open prerequisites before retiring PostgreSQL).
+- **Retained verification oracle:** Retiring transitional three-engine comparison shims never deletes behavioral coverage — the independent behavioral oracle and regression cases (including ACL/demotion and crash-recovery regressions) stay permanently against the sole native Rust engine.
 
 All crates live in this isolated workspace with zero changes to the production TypeScript runtime, PostgreSQL/PGLite engines, or the legacy `rust/` Node-API addon. Release binary size, compile time, cold startup, and memory footprint depend on target platform, Rust toolchain, and feature scope; reproduce local measurements on your machine using the commands below rather than extrapolating local harness timings to full production workloads.
 
@@ -121,7 +127,8 @@ Notices & runtime flags:
 
 ## Related Documents
 
-- [Rust Engine Roadmap](../docs/architecture/rust-roadmap.md) — current milestone status, shelved PostgreSQL accelerator rationale, and remaining work
-- [README.md](../README.md) — supported PGLite and PostgreSQL quickstart
+- [Rust Engine Roadmap](../docs/architecture/rust-roadmap.md) — GBrain v2 single native Rust engine north star, complexity-deletion gate, reconciled transitional retirement inventory, and remaining evidence bars
+- [Pluggable Engine Architecture](../docs/ENGINES.md) — live v1 PGLite and PostgreSQL configuration, migration, and transitional status
+- [README.md](../README.md) — supported v1 PGLite and PostgreSQL quickstart
 - [rust/README.md](../rust/README.md) — legacy experimental Node-API addon (off by default)
 - [CONTRIBUTING.md](../CONTRIBUTING.md) — how to file issues and contribute

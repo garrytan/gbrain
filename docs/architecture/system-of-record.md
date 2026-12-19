@@ -4,10 +4,12 @@
 knowledge. Their database indexes can be rebuilt from those files. DB-only
 knowledge and operational state still need a separate backup.**
 
-This document is the canonical reference for that contract. Every code
-path that writes user-knowledge state should match the pattern
-described here. The CI gate at `scripts/check-system-of-record.sh`
-enforces it programmatically.
+This document is the canonical reference for GBrain v1's active contract on
+PGLite and PostgreSQL. Every v1 code path that writes user-knowledge state
+should match the pattern described here; the CI gate at
+`scripts/check-system-of-record.sh` enforces it programmatically. For GBrain
+v2's target single transactional authority model (native Rust engine, zero
+live behavior change today), see [GBrain v2 target: single transactional authority](#gbrain-v2-target-single-transactional-authority) below.
 
 ## Why this matters
 
@@ -459,8 +461,42 @@ The CI gate at `scripts/check-system-of-record.sh` fails any PR that
 adds a new direct call to a derived-table writer outside the
 reconciler / migration layer without the explicit allow-list comment.
 
+## GBrain v2 target: single transactional authority
+
+Everything above remains the live GBrain v1 contract on PGLite and PostgreSQL
+today (zero live behavior change, and `0` components authorized for deletion
+today). For **GBrain v2**, GBrain targets **one native Rust engine
+everywhere** (`local`, `server`, and `hosted` — one local executable and
+owner-controlled directory for local users) built around a **single
+transactional authority** rather than a blind port of v1's dual-authority
+Markdown-versus-SQL reconciliation loops:
+
+- **Stable entity IDs** preserved across merges and renames.
+- **Preserved explicit deletion and withdrawal intent** that survives stale
+  imports and replays.
+- **Independently retryable facts applied exactly once** without duplicate
+  application or drift.
+- **Portable, editable Markdown and Git** via controlled imports and tested
+  complete restore, preserving human-readable ownership without split-brain
+  dual authority.
+- **Strictly disposable, rebuildable indexes** (keyword, vector, and graph
+  indexes derived cleanly from the authoritative transactional store).
+
+PostgreSQL and PGLite remain supported during transition strictly for
+**comparison, migration, and rollback** with explicit exit conditions;
+permanent three-engine parity is not the destination. Every migration review
+must explicitly answer **"What existing complexity does this allow us to
+permanently delete?"**, crediting deletion only when old operational burden is
+demonstrably eliminated without being recreated elsewhere (`0` deletion credit
+for WAL/crash recovery, transactional locking/concurrency, backup/restore
+`fsync` hygiene, and hosted replication/HA transferred into Rust; hosted
+replication and HA remain open prerequisites before retiring PostgreSQL). See
+the [Rust Engine Roadmap](./rust-roadmap.md) for the reconciled transitional
+retirement inventory and seven independent evidence bars.
+
 ## Related
 
+- [Rust Engine Roadmap](./rust-roadmap.md) — GBrain v2 native Rust architecture, complexity-deletion gate, and reconciled retirement inventory
 - `skills/migrations/v0.32.2.md` — the agent-facing migration guide
 - `CHANGELOG.md` — release history
 - `scripts/check-system-of-record.sh` — the CI gate that enforces
