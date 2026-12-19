@@ -170,11 +170,16 @@ export interface EmbeddedPgliteOptions {
  * 2 GB at 250k 1024-dim chunks, past the 1 GB default's 539 MB trigger. 8 GB
  * puts the trigger at 4.3 GB, above the largest index the heap can build
  * (vector-index.ts PGLITE_HNSW_GRAPH_BUDGET_BYTES); the guard still
- * checkpoints at 256 MB between statements.
+ * checkpoints at 256 MB between statements. A checkpoint recycles WAL segments
+ * it no longer needs as future ones, sized from recent checkpoint distances and
+ * capped only by max_wal_size, so a brain kept 400 MB of pg_wal after a
+ * 40,000-chunk HNSW build. With wal_recycle=off every checkpoint deletes them;
+ * PGLite has no replica or archive to keep them for.
  */
 export const PGLITE_START_PARAM_OVERRIDES = [
   '-c', 'max_parallel_maintenance_workers=0',
   '-c', 'max_wal_size=8GB',
+  '-c', 'wal_recycle=off',
 ];
 
 let cached: Promise<EmbeddedPgliteOptions> | null = null;
