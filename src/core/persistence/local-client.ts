@@ -100,6 +100,8 @@ function delegatedResult(result: unknown, roomSent: boolean, metaSent = false): 
 
 /** How long a caller waits for a serve that already holds the datastore to bind its owner socket. */
 export const OWNER_STARTUP_WAIT_MS = 3_000;
+/** How long a caller waits for an owner that took its capabilities request and has not answered yet (busy, not gone). */
+export const OWNER_BUSY_WAIT_MS = 60_000;
 
 /**
  * The resident owner's capabilities. A `gbrain serve` takes the datastore lock before it binds its persistence
@@ -107,13 +109,25 @@ export const OWNER_STARTUP_WAIT_MS = 3_000;
  * socket. That is an owner starting, not an owner gone: the probe is repeated for a bounded wait while the same
  * serve still holds the lock; a holder that is not a serve, a released lock or any answer other than "no socket"
  * ends the wait at once. Never falls through to the engine path.
+ *
+ * An owner that took the probe and has not answered within its 2 s bound is busy: PGLite runs each statement on the
+ * owner's only thread, so a long one (another client's doctor, a search on a large brain) holds every answer back.
+ * The probe changes nothing, so it is sent once more with the rest of `busyWaitMs` while the same process still holds
+ * the lock.
  */
 async function residentOwnerCapabilities(socketPath: string, reinspect: () => LockHolderInfo | Promise<LockHolderInfo>, holder: LockHolderInfo,
-  startupWaitMs = OWNER_STARTUP_WAIT_MS): Promise<PersistenceIpcCapabilities> {
+  startupWaitMs = OWNER_STARTUP_WAIT_MS, busyWaitMs = OWNER_BUSY_WAIT_MS): Promise<PersistenceIpcCapabilities> {
   const deadline = Date.now() + startupWaitMs;
+  let busyUntil: number | undefined;
   for (;;) {
-    try { return await requestPersistenceCapabilities(socketPath); }
+    try { return await (busyUntil === undefined ? requestPersistenceCapabilities(socketPath) : requestPersistenceCapabilities(socketPath, Math.max(1, busyUntil - Date.now()))); }
     catch (error) {
+      if (error instanceof PersistenceIpcTransportError && error.sent && busyUntil === undefined && busyWaitMs > 0) {
+        const again = await reinspect();
+        if (!again.held || again.pid === undefined || again.pid !== holder.pid) throw error;
+        busyUntil = Date.now() + busyWaitMs;
+        continue;
+      }
       const starting = error instanceof PersistenceIpcTransportError && !error.sent && holder.serve === true && Date.now() < deadline;
       if (!starting) throw error;
       await new Promise(resolve => setTimeout(resolve, 100));
@@ -122,6 +136,9 @@ async function residentOwnerCapabilities(socketPath: string, reinspect: () => Lo
     }
   }
 }
+
+/** The busy wait for a call's capabilities probe: OWNER_BUSY_WAIT_MS, or the call's own deadline when shorter. */
+const busyWait = (timeoutMs: number | undefined): number => Math.min(OWNER_BUSY_WAIT_MS, timeoutMs ?? OWNER_BUSY_WAIT_MS);
 
 /** Administration uses a separate CLI-only envelope and never manufactures a new credential. */
 export async function maybeDelegateLocalAdministration(
@@ -134,7 +151,7 @@ export async function maybeDelegateLocalAdministration(
   if (!owner) return { handled: false };
   const { holder, socketPath } = owner;
   if (!socketPath) throw noDiscoveryPath('The PGLite owner has no persistence discovery path.', holder);
-  const capability = await residentOwnerCapabilities(socketPath, owner.inspect, holder, options.startupWaitMs);
+  const capability = await residentOwnerCapabilities(socketPath, owner.inspect, holder, options.startupWaitMs, busyWait(options.timeoutMs));
   if (!ownerAdministers(capability, operation)) throw new OperationError('owner_unavailable',
     'The running owner does not support this local administration command.', 'Upgrade and restart the owner before administering this brain.');
   const registration = readPersistenceCliRegistration(capability.brain_id);
@@ -212,7 +229,7 @@ export async function maybeDelegateLocalOperation(
   if (sourceInParams) delete wireParams.source;
   delete wireParams.json;
   let capability: PersistenceIpcCapabilities;
-  try { capability = await residentOwnerCapabilities(socketPath, () => inspectLockHolder(config.database_path), holder, options.startupWaitMs); }
+  try { capability = await residentOwnerCapabilities(socketPath, () => inspectLockHolder(config.database_path), holder, options.startupWaitMs, busyWait(options.timeoutMs)); }
   catch (error) {
     // A holder that is not a serve and answers no owner socket is another
     // command (concurrent CLI call) or an unverifiable pre-kernel legacy lock:
