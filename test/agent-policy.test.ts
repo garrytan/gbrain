@@ -328,6 +328,28 @@ describe('capabilities (d7)', () => {
     expect(grant).toMatchObject({ op: 'policy_check', callable: false, reason: 'blocked_grant' });
     expect(missing).toMatchObject({ op: 'no_such_op_example', served: false, reason: 'unsupported_build' });
   });
+
+  test('#11849: 50 requested ops return all 50 rows; 51+ refuse with invalid_params instead of silently omitting names', async () => {
+    const fifty = Array.from({ length: 50 }, (_, i) => `fixture_operation_${i + 1}`);
+    const out = await run({ toolAccess: { connection: () => conn(() => true) } }, fifty);
+    expect(rows(out).map(r => r.op)).toEqual(fifty);
+
+    const fiftyOne = [...fifty, 'fixture_operation_51'];
+    const err = await caught(() => run({ toolAccess: { connection: () => conn(() => true) } }, fiftyOne)) as {
+      code?: string; message?: string; suggestion?: string;
+    };
+    expect(err?.code).toBe('invalid_params');
+    expect(err?.message).toContain('50');
+    expect(err?.message).toContain('51');
+    expect(err?.suggestion).toContain('ops');
+
+    // CLI transport formats the refusal suggestion with --ops.
+    const cliErr = await caught(() => run({ remote: false, transport: undefined }, fiftyOne)) as {
+      code?: string; suggestion?: string;
+    };
+    expect(cliErr?.code).toBe('invalid_params');
+    expect(cliErr?.suggestion).toContain('--ops');
+  });
 });
 
 describe('reserved config key authority fallback', () => {
