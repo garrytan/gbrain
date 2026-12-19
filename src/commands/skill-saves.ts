@@ -126,12 +126,15 @@ export async function runSaves(args: string[]): Promise<void> {
   const harness = one(p, '--harness');
   if (harness !== undefined && !p.bools.has('--refresh')) usage('--harness goes with --refresh.', 'Add --refresh, or drop --harness.');
   if (harness !== undefined && !(OBSERVE_HARNESSES as readonly string[]).includes(harness)) usage(`--harness takes ${OBSERVE_HARNESSES.join(' or ')}; got "${harness}".`, 'Pass --harness claude-code or --harness codex.');
+  const after = one(p, '--after');
+  // Validate the cursor before observation can record a pending edit.
+  try { parseSavesCursor(after); } catch (e) { exitCliError(e, CMD, { json }); }
   let refresh: ObserveResult | undefined;
   if (p.bools.has('--refresh')) {
     try { refresh = observeSkills({ ...(harness ? { harnesses: [harness as ObserveHarness] } : {}) }); } catch (e) { exitCliError(e, CMD, { json }); }
   }
   let r;
-  try { r = readSaves({ after: one(p, '--after'), limit: rawLimit === undefined ? 100 : Number(rawLimit) }); } catch (e) { exitCliError(e, CMD, { json }); }
+  try { r = readSaves({ after, limit: rawLimit === undefined ? 100 : Number(rawLimit) }); } catch (e) { exitCliError(e, CMD, { json }); }
   const { retained_dirs, ...doc } = r!;
   let next: { action: 'rescan'; dirs: string[] } | null = null;
   if (doc.gap) {
