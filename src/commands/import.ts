@@ -41,6 +41,7 @@ import {
   resolveImportTargetDir,
   resumeFilter,
 } from '../core/import-checkpoint.ts';
+import { withEmbedRunBreaker } from '../core/embed-retry.ts';
 import { realpathOrResolve } from '../core/path-confine.ts';
 import { slog } from '../core/console-prefix.ts';
 import { refreshProjectionStatistics } from '../core/search/projection-statistics.ts';
@@ -276,7 +277,12 @@ async function reportFileResult(onFileResult: ImportFileResultCallback | undefin
   }
 }
 
-export async function runImport(
+/** One breaker for the run's embeds: a provider that let a request run out its deadline is not called again in the run. */
+export function runImport(...args: Parameters<typeof runImportOnce>): Promise<RunImportResult> {
+  return withEmbedRunBreaker(() => runImportOnce(...args));
+}
+
+async function runImportOnce(
   engine: BrainEngine,
   args: string[],
   opts: {

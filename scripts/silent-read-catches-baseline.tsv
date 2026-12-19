@@ -397,8 +397,8 @@ src/commands/hook.ts#stopPushIfDue	catch_empty	2
 src/commands/import-calls.ts#callScopeStdio	catch_empty	1
 src/commands/import-calls.ts#listCallFiles>walk	catch_empty	1
 src/commands/import.ts#resealEmbeddingUsd	catch_empty	1
-src/commands/import.ts#runImport	catch_empty	4
-src/commands/import.ts#runImport	promise_catch_empty	1
+src/commands/import.ts#runImportOnce	catch_empty	4
+src/commands/import.ts#runImportOnce	promise_catch_empty	1
 src/commands/init-embedding-plane.ts#keptEmbeddingIdentity	promise_catch_empty	3
 src/commands/init-embedding-plane.ts#keptEmbeddingNotice	catch_empty	1
 src/commands/init-first-run.ts#firstRunBundle	promise_catch_empty	1
