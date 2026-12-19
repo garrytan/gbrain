@@ -24,6 +24,7 @@ import type { SearchResult } from '../types.ts';
 import { runGather, renderPagesBlockDetailed, pagesBlockExcerptLen, takesHitToTakeForPrompt, selectRelevantExcerpt } from './gather.ts';
 import { readThinkPagesBudget } from './pages-budget.ts';
 import { dropHeldFenceRows, stampPageTrust, stampRowTrust } from '../eligibility/stamp.ts';
+import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { fenceTranscriptText, loadOperatorMeetings, neutralizeToolCalls, quoteLabel, type OperatorMeetingSet } from '../search/transcript-quote.ts';
 import { renderTakesBlock } from './sanitize.ts';
 import { buildThinkSystemPrompt, buildThinkUserMessage } from './prompt.ts';
@@ -672,6 +673,20 @@ async function loadThinkCalibrationBlock(
 }
 
 /**
+ * The anchor's current slug: a renamed page keeps its old slug as an alias (#6281) that `get_page` resolves, so the
+ * anchor resolves the same way, in the think's scope and visibility. The slug as given when no page answers it.
+ */
+async function currentAnchorSlug(engine: BrainEngine, anchor: string, opts: RunThinkOpts, excludePrivate: boolean): Promise<string> {
+  const scope = opts.allowedSources?.length ? { sourceIds: opts.allowedSources } : opts.sourceId !== undefined ? { sourceId: opts.sourceId } : {};
+  try {
+    return (await engine.readPageSnapshot(anchor, { ...scope, excludePrivate, resolveAlias: true }))?.page.slug ?? anchor;
+  } catch (e) { // silent-read-ok: an unreadable alias keeps the given slug; the anchor read below reports a missing page
+    rethrowCapabilityRefusal(e);
+    return anchor;
+  }
+}
+
+/**
  * Run the think pipeline. Returns a ThinkResult — caller decides whether
  * to print, persist as synthesis page, or surface as MCP response.
  */
@@ -719,17 +734,19 @@ export async function runThink(
   const questionEmbedding = await embedThinkQuestion(engine, opts, warnings);
 
   const thinkDecide = await startThinkDecide(engine, opts, classifyIntent(opts.question)).catch(() => undefined); // System One S2/S4; undefined when both are off
+  const excludePrivatePages = opts.excludePrivate ?? await resolveExcludePrivatePages(engine, opts.remote);
+  const anchor = opts.anchor === undefined ? undefined : await currentAnchorSlug(engine, opts.anchor, opts, excludePrivatePages);
   // GATHER
   const gather = await runGather(engine, {
     question: opts.question,
-    anchor: opts.anchor,
+    anchor,
     questionEmbedding,
     ...(window ? { window } : {}),
     ...(resolvedWindow?.source ? { windowSource: resolvedWindow.source } : {}),
     ...(opts.since !== undefined ? { since: opts.since } : {}),
     ...(opts.until !== undefined ? { until: opts.until } : {}),
     takesHoldersAllowList: opts.remote === false ? opts.takesHoldersAllowList : opts.takesHoldersAllowList ?? (ownerWidened() ? undefined : ['world']),
-    excludePrivate: opts.excludePrivate ?? await resolveExcludePrivatePages(engine, opts.remote),
+    excludePrivate: excludePrivatePages,
     remote: opts.remote,
     ...(opts.sourceId !== undefined ? { sourceId: opts.sourceId } : {}),
     ...(opts.allowedSources !== undefined ? { sourceIds: opts.allowedSources } : {}),
@@ -755,7 +772,7 @@ export async function runThink(
     warnings.push(`SANITIZED_${sanitizedCount}_TAKE_CLAIMS`);
   }
   const graphBlock = gather.graphSlugs.length > 0
-    ? `<anchor>${opts.anchor}</anchor>\nReachable: ${gather.graphSlugs.slice(0, 30).join(', ')}`
+    ? `<anchor>${anchor}</anchor>\nReachable: ${gather.graphSlugs.slice(0, 30).join(', ')}`
     : undefined;
 
   // v0.36.1.0 (E1) — optional calibration profile retrieval. When enabled
@@ -864,10 +881,10 @@ export async function runThink(
   if (abstention) return thinkAbstainResult(opts.question, gather, modelUsed, warnings, abstention);
 
   // SYNTHESIZE
-  const intent = inferIntent(opts.question, opts.anchor);
+  const intent = inferIntent(opts.question, anchor);
   const systemPrompt = buildThinkSystemPrompt({
     currentDate: true, intent, willSave: opts.save, withCalibration: !!calibrationBlockOpts,
-    ...(opts.anchor !== undefined ? { anchor: opts.anchor } : {}),
+    ...(anchor !== undefined ? { anchor } : {}),
     ...(resolvedWindow?.since !== undefined ? { since: resolvedWindow.since } : {}),
     ...(resolvedWindow?.until !== undefined ? { until: resolvedWindow.until } : {}),
   });

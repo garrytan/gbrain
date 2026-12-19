@@ -40,6 +40,7 @@ import { declareDerivation, deriveTrust, derivedMaintenanceTransaction } from '.
 import { maintenancePreflight, submitMaintenanceIntent, THINK_TAKE_INTENT } from '../persistence/prepared-maintenance.ts';
 import { acceptedPendingReceipt } from '../persistence/accepted-pending.ts';
 import { throwIfHeld } from '../trust/gate-outcomes.ts';
+import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { derivedFileTarget } from '../cycle/derived-write-through.ts';
 import { fileDatabaseDriftToken, mirroredBody, readStoredBody } from '../facts/file-body-guard.ts';
 import { stripTakesFence, TAKES_FENCE_BEGIN } from '../takes-fence.ts';
@@ -125,17 +126,24 @@ export async function persistTakeFromSynthesis(
   // #5575 I2: the take restates the synthesis, so it carries the tier of everything in the synthesis prompt.
   const derivation = await deriveTrust(engine, result.taint_refs ?? [], { channel: 'derive:think' });
   const sourceId = opts.sourceId ?? 'default';
+  // The anchor may be a renamed page's old slug (#6281): the take goes to the page think anchored on, as get_page reads it.
+  let anchor = opts.anchor;
+  try {
+    anchor = (await engine.readPageSnapshot(opts.anchor, { sourceId, resolveAlias: true }))?.page.slug ?? opts.anchor;
+  } catch (e) { // silent-read-ok: an unreadable alias keeps the given slug; the write below reports a missing page
+    rethrowCapabilityRefusal(e);
+  }
 
   // GST-3612: a managed brain appends the row through the coordinator (a receipted, revision-bound request the owner
   // publishes to the page's file and database together); a request still publishing throws write_pending with its receipt.
   try {
     const maintenance = await maintenancePreflight(engine, sourceId);
     if (maintenance) {
-      const snapshot = await engine.readPageSnapshot(opts.anchor, { sourceId });
-      if (!snapshot) throw new TakesWriteError('page_not_found', `Page ${opts.anchor} not found in source ${sourceId}.`);
-      const receipt = throwIfHeld(await submitMaintenanceIntent(engine, maintenance, opts.anchor, { kind: THINK_TAKE_INTENT, expected_revision: snapshot.revision,
+      const snapshot = await engine.readPageSnapshot(anchor, { sourceId });
+      if (!snapshot) throw new TakesWriteError('page_not_found', `Page ${anchor} not found in source ${sourceId}.`);
+      const receipt = throwIfHeld(await submitMaintenanceIntent(engine, maintenance, anchor, { kind: THINK_TAKE_INTENT, expected_revision: snapshot.revision,
         claim, holder, source: 'think', derivation: declareDerivation(derivation.trust, derivation.inputs) }), false);
-      const file = await derivedFileTarget(engine, opts.anchor, sourceId);
+      const file = await derivedFileTarget(engine, anchor, sourceId);
       return { take_row: Number(receipt.row_num), ...(file.ok ? { path: file.target.filePath } : {}), warnings };
     }
   } catch (e) {
@@ -154,11 +162,11 @@ export async function persistTakeFromSynthesis(
   }
 
   try {
-    await assertTakeFileCanonical(engine, opts.anchor, opts.sourceId ?? 'default');
+    await assertTakeFileCanonical(engine, anchor, opts.sourceId ?? 'default');
     const { rowNum, mirror } = await addTakeToPage(
       {
         engine,
-        slug: opts.anchor,
+        slug: anchor,
         brainDir,
         sourceId: opts.sourceId,
         trust: derivation.trust,
@@ -172,7 +180,7 @@ export async function persistTakeFromSynthesis(
       try {
         await derivedMaintenanceTransaction(engine, derivation, async tx => ({ result: undefined, rows: (await tx.executeRaw<{ id: number }>(
           'SELECT k.id FROM takes k JOIN pages p ON p.id=k.page_id WHERE p.source_id=$1 AND p.slug=$2 AND k.row_num=$3',
-          [opts.sourceId ?? 'default', opts.anchor, rowNum])).map(take => ({ table: 'takes' as const, id: Number(take.id), sourceId: opts.sourceId ?? 'default' })) }));
+          [opts.sourceId ?? 'default', anchor, rowNum])).map(take => ({ table: 'takes' as const, id: Number(take.id), sourceId: opts.sourceId ?? 'default' })) }));
       } catch (e) {
         warnings.push(`TAKE_LINEAGE_WARNING: the take was written at its derived trust tier but its input edges were not recorded: ${e instanceof Error ? e.message : String(e)}`);
       }
