@@ -276,3 +276,29 @@ describe('buildHomeDirInWorktreeCheck path normalization (trailing-slash $HOME)'
     expect(check.status).toBe('ok');
   });
 });
+
+describe('buildHomeDirInWorktreeCheck .gitignore * rule verification (#11779)', () => {
+  test('without .gitignore or without a * rule, warns and asks operator to check for a * rule', () => {
+    const home = join(scratch, 'home');
+    const repo = join(home, 'no-ignore-repo');
+    const gbrainHome = join(repo, '.gbrain');
+    mkValidGitDir(repo);
+    mkdirSync(gbrainHome, { recursive: true });
+
+    const missing = buildHomeDirInWorktreeCheck(gbrainHome, home, false);
+    expect(missing.status).toBe('warn');
+    expect(missing.message).toContain('check for a `*` rule');
+    expect(missing.message).not.toContain('A retroactive ~/.gbrain/.gitignore');
+
+    writeFileSync(join(gbrainHome, '.gitignore'), '# empty\n*.log\n');
+    const partial = buildHomeDirInWorktreeCheck(gbrainHome, home, false);
+    expect(partial.status).toBe('warn');
+    expect(partial.message).toContain('check for a `*` rule');
+
+    writeFileSync(join(gbrainHome, '.gitignore'), '*\n');
+    const covered = buildHomeDirInWorktreeCheck(gbrainHome, home, false);
+    expect(covered.status).toBe('warn');
+    expect(covered.message).toContain('blocks casual `git add`');
+    expect(covered.message).not.toContain('check for a `*` rule');
+  });
+});

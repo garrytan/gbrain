@@ -21,7 +21,7 @@
  * naming a directory git doesn't consider a repository. Invalid candidates
  * continue the walk instead of breaking — a valid repo higher up still warns.
  */
-import { dirname, join, resolve } from 'path';
+import { dirname, join, resolve, sep } from 'path';
 import { existsSync, readFileSync, statSync } from 'fs';
 import type { Check } from '../../doctor.ts';
 
@@ -44,6 +44,19 @@ export function isValidGitMarker(gitPath: string): boolean {
   return false;
 }
 
+export function hasWildcardGitignore(gbrainHome: string): boolean {
+  try {
+    // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- gbrainHome is the operator's resolved $GBRAIN_HOME; read-only .gitignore check
+    const raw = readFileSync(join(gbrainHome, '.gitignore'), 'utf-8');
+    return raw
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .some((line) => line === '*' || line === '/*');
+  } catch {
+    return false;
+  }
+}
+
 export function buildHomeDirInWorktreeCheck(
   rawGbrainHome: string,
   rawHome: string,
@@ -59,7 +72,8 @@ export function buildHomeDirInWorktreeCheck(
   // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- $HOME from the operator's own environment; same normalization
   const home = rawHome ? resolve(rawHome) : rawHome;
   let worktreeRoot: string | null = null;
-  if (gbrainHome && home && gbrainHome.startsWith(home + '/')) {
+  const homePrefix = home ? (home.endsWith(sep) ? home : home + sep) : '';
+  if (gbrainHome && homePrefix && gbrainHome.startsWith(homePrefix)) {
     // Walk up from gbrainHome's parent toward $HOME, stopping at $HOME.
     // We don't check gbrainHome itself: a `.git` directly inside ~/.gbrain
     // isn't a containing-worktree, it would be a brain repo cloned there.
@@ -80,14 +94,19 @@ export function buildHomeDirInWorktreeCheck(
     const homeEnvHint = gbrainHomeEnvSet
       ? `# Or move \`~/.gbrain\` outside the worktree by setting GBRAIN_HOME elsewhere.`
       : `# Fix: \`export GBRAIN_HOME=/some/path/outside/the/worktree\` (gbrain appends \`.gbrain\`).`;
+    const ignoreNote = hasWildcardGitignore(gbrainHome)
+      ? `A retroactive ~/.gbrain/.gitignore (\`*\`) blocks casual \`git add\`, but does NOT cover ` +
+        `already-tracked files, screenshots, backups, or \`git add -f\`.`
+      : `No \`*\` ignore rule found in ~/.gbrain/.gitignore — check for a \`*\` rule in ` +
+        `~/.gbrain/.gitignore to block casual \`git add\` (note: \`.gitignore\` still does NOT cover ` +
+        `already-tracked files, screenshots, backups, or \`git add -f\`).`;
     return {
       name: 'home_dir_in_worktree',
       status: 'warn',
       message:
         `~/.gbrain lives inside git worktree at ${worktreeRoot}. ` +
         `Config + brain DB could be committed by accident. ` +
-        `A retroactive ~/.gbrain/.gitignore blocks casual \`git add\`, but does NOT cover ` +
-        `already-tracked files, screenshots, backups, or \`git add -f\`. ${homeEnvHint}`,
+        `${ignoreNote} ${homeEnvHint}`,
     };
   }
   return {
