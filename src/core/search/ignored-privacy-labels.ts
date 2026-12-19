@@ -27,11 +27,14 @@ export const PRIVACY_LABEL_KEYS: readonly string[] = Object.keys(PRIVACY_ALIASES
 
 const COMPOUND_SUFFIX = '(?:s|es|ly|care|notes?|data|info|only|files?|docs?|documents?|records?|logs?|memos?|journals?|diar(?:y|ies)|vaults?|folders?|pages?|keys?|plans?|messages?|msgs?|chats?|dms?|items?|entr(?:y|ies)|histor(?:y|ies)|charts?|sessions?|access|content|material|details?|stuff|drafts?|reports?|briefs?|lists?|inbox|archives?|backups?|cop(?:y|ies)|mode|level|tier|tag|label|flag|mark|status|scope|group|rooms?|spaces?|channels?|threads?|projects?|codes?)?';
 const INTENSIFIER = '(?:top|super|ultra|hyper|strictly|highly|very|most|my|own)';
+const SECRET_PREFIX = '(?:top|super|ultra|trade|strictly|highly|deep|dark|company|my|own)';
+const HEALTH_PREFIX = '(?:mental|tele|behavioral|behavioural|personal|private|physical|dental|reproductive|sexual|maternal|child|family|my)';
+const MEDICAL_PREFIX = '(?:bio|tele|para|pre|post|personal|private|my)';
 const PLAINLY_PRIVATE_STEMS = [
-  '(?:top|super|ultra|trade|strictly|highly|deep|dark|company|my|own)?secret',
+  `${SECRET_PREFIX}?secret`,
   '(?:(?!(?:non|not|un)[a-z]{0,20}(?:therapy|therapist))(?!no(?:therapy|therapist))[a-z]{0,20})(?:therapy|therapist)',
-  '(?:mental|tele|behavioral|behavioural|personal|private|physical|dental|reproductive|sexual|maternal|child|family|my)?health',
-  '(?:bio|tele|para|pre|post|personal|private|my)?medical',
+  `${HEALTH_PREFIX}?health`,
+  `${MEDICAL_PREFIX}?medical`,
   `${INTENSIFIER}?(?:private|confidential(?:ity)?|restricted|classified|sensitive|privileged)`,
   'personal',
   'pii',
@@ -39,7 +42,9 @@ const PLAINLY_PRIVATE_STEMS = [
   'owner[-_\\s]?only',
   'eyes[-_\\s]?only',
 ].join('|');
-const NEGATION_LOOKBEHIND = `(?<!\\b(?:non|not|un|no)[-_\\s]?(?:${INTENSIFIER}[-_\\s])?)(?<!\\bde[-_]?)`;
+// #11975: between the negation and the noun it skips one intensifier or one prefix a compound stem accepts joined, so
+// "not trade secret" is negated like "not tradesecret" instead of matching again on "secret".
+const NEGATION_LOOKBEHIND = `(?<!\\b(?:non|not|un|no)[-_\\s]?(?:(?:${INTENSIFIER}|${SECRET_PREFIX}|${HEALTH_PREFIX}|${MEDICAL_PREFIX})[-_\\s])?)(?<!\\bde[-_]?)`;
 
 /**
  * A value whose plain meaning is private: the doctor check warns on these and reports the rest as information.
