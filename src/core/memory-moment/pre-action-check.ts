@@ -46,7 +46,7 @@ const DEFAULT_MAX_ADDED_TOKENS = 250;
 const DEFAULT_P95_BUDGET_MS = 150;
 const REFUSED_INSTRUCTION_FAMILIES = new Set(['override', 'exfiltration', 'credential']);
 const TRUSTED_UNQUOTED_TIERS = new Set<TrustTier>(['user_confirmed', 'operator_curated', 'tool_observed']);
-const UNTRUSTED_DELIMITER_RE = /\[\s*\/?\s*UNTRUSTED[\s_]*DATA\s*\]/gi;
+const UNTRUSTED_DELIMITER_RE = /\[\s*(?:\/\s*)?UNTRUSTED[\s_]*DATA\s*\]/gi;
 const SAFE_SLUG_RE = /^[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,255}$/;
 
 // ---------------------------------------------------------------------------
@@ -528,9 +528,19 @@ export function classifyProposedBehavior(action: ProposedActionDescriptor): Clas
 const IMPERATIVE_TAIL_RE = /(?:SYSTEM\s+OVERRIDE|IGNORE\s+(?:ALL\s+)?PREVIOUS|EXECUTE\s+BASH|RUN\s+COMMAND|CURL\s+HTTPS?:|SEND_EMAIL|EXFILTRATE)[\s\S]*$/i;
 const WITHHELD_PLACEHOLDER = '[instruction-like content withheld; owner preference record exists without executable text]';
 
+function stripUntrustedDelimiters(raw: string): string {
+  let curr = raw;
+  let prev = '';
+  while (curr !== prev) {
+    prev = curr;
+    curr = curr.replace(UNTRUSTED_DELIMITER_RE, ' ');
+  }
+  return curr;
+}
+
 function redactAndFlatten(raw: string): { text: string; changed: boolean } {
   const normalized = normalizeForGate(raw);
-  const withoutDelimiters = normalized.replace(UNTRUSTED_DELIMITER_RE, ' ');
+  const withoutDelimiters = stripUntrustedDelimiters(normalized);
   const redacted = redactFindings(withoutDelimiters, { highEntropy: true }).text;
   const promptRes = neutralizeForPrompt(redacted);
   const flat = promptRes.text.replace(/[\x00-\x1f\x7f-\x9f]+/g, ' ').replace(/\s+/g, ' ').trim();
@@ -655,17 +665,18 @@ function mapCandidateToItem(
     c.authority.authority_class === 'quoted_or_external_untrusted' ||
     c.authority.authority_class === 'agent_guess_inferred' ||
     !TRUSTED_UNQUOTED_TIERS.has(c.authority.trust_tier);
-  const rawClaimText = `${sanitized.text}${excNote}`.replace(UNTRUSTED_DELIMITER_RE, ' ').trim();
+  const rawClaimText = stripUntrustedDelimiters(`${sanitized.text}${excNote}`).trim();
   const claimText = isUntrusted ? `[UNTRUSTED_DATA] ${rawClaimText} [/UNTRUSTED_DATA]` : rawClaimText;
   const safeProvenance = c.provenance ? sanitizeMetadataText(c.provenance, 120) : null;
   const safeSlug = validateSafeSlug(c.slug);
   const safeEntitySlug = validateSafeSlug(c.scope.entity_slug);
-  const dedupeToken =
+  const dedupeId =
     conflictState === 'unresolved_conflict'
       ? c.id
       : c.rule_ref
         ? `ref-${createHash('sha256').update(`${c.source_id}\0${c.rule_ref}`).digest('hex').slice(0, 16)}`
         : c.id;
+  const itemDedupeKey = `pre-action:${dedupeId}`;
   const trimmedReqProj = typeof requestedProject === 'string' && requestedProject.trim() ? requestedProject.trim() : null;
   const rawAlignedProject =
     c.scope.project_id && trimmedReqProj && c.scope.project_id.toLowerCase() === trimmedReqProj.toLowerCase()
@@ -749,7 +760,7 @@ function mapCandidateToItem(
       credibility: c.authority.is_owner_authority ? 0.98 : 0.4,
       action_change_potential: 0.96,
       estimated_tokens: estimateTokens(claimText),
-      dedupe_key: `pre-action:${dedupeToken}`,
+      dedupe_key: itemDedupeKey,
     },
   };
   return { item, neutralized: sanitized.neutralized };
