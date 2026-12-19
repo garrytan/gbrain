@@ -37,6 +37,7 @@ export const DEF_TYPES = [
   'property declaration', 'record declaration',            // C#/Kotlin, Java
   'struct declaration', 'object declaration',              // C#/Swift, Kotlin
   'namespace declaration', 'file scoped namespace declaration', // C#
+  'record struct declaration', 'delegate declaration',     // C#
   'trait declaration',                                     // PHP
   'trait definition', 'object definition',                 // Scala
   'contract declaration', 'modifier definition', 'event definition', // Solidity
