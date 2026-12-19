@@ -961,12 +961,12 @@ for (const backend of testBackends()) {
       expect(lexicalWebhook.status).toBe('resolved');
       expect(lexicalWebhook.active?.fact_id).toBe(v2.id);
 
-      // 4. Lexical fallback still preserves unresolved conflict surfacing (30d vs 90d on Project Lumen)
+      // 4. Lexical fallback still preserves unresolved conflict surfacing even when query mentions one peer's extra wording ("30 days")
       const lexicalConflict = await resolveCurrentRules(engine, {
         source_id: sourceId,
         remote: false,
         scope: { level: 'project', project_id: 'project-lumen', action_class: 'compliance_setting' },
-        query_text: 'Configure automated audit log retention period for Project Lumen',
+        query_text: 'Configure automated audit log retention period (should it be 30 days?) for Project Lumen',
       });
       expect(lexicalConflict.status).toBe('uncertain_conflict');
       expect(lexicalConflict.conflicting.length).toBe(2);
