@@ -25,9 +25,13 @@ import { readDirSources, type SkillRecord } from './resolver/sources.ts';
 import { resolverHome } from './resolver/paths.ts';
 import type { KnownPerson } from '../ops/known-names.ts';
 import { scanKnownNames, type NameHit } from './sync-bundle.ts';
+import { parseSkillBudgets } from '../skill-health.ts';
+import skillBudgetsTsv from '../../../skills/skill-budgets.tsv' with { type: 'text' };
 
 export const CHECK_SCHEMA_VERSION = 1 as const;
 export const SKILL_MD_MAX_BYTES = 16 * 1024;
+/** The bundled skills allowed past that cap: skills/skill-budgets.tsv (embedded), the ceilings skill health and CI apply to the same names. */
+const BUNDLED_SKILL_MD_CEILINGS = parseSkillBudgets(skillBudgetsTsv).rows;
 export const DESCRIPTION_MAX_BYTES = 1024;
 export const INVENTORY_MAX_FILES = 64;
 export const INVENTORY_MAX_BYTES = 1024 * 1024;
@@ -119,7 +123,8 @@ function lintSkill(dir: string, files: readonly InventoryFile[], contents: Map<s
   const lint: LintFinding[] = [];
   if (!files.some(f => f.path === 'SKILL.md')) return { lint: [{ code: 'skill_md_missing', level: 'error', message: 'No SKILL.md in ' + dir + '.' }], name: null, triggers: [], text: '' };
   const text = contents.get('SKILL.md')!.toString('utf8');
-  if (Buffer.byteLength(text) > SKILL_MD_MAX_BYTES) lint.push({ code: 'skill_md_too_large', level: 'error', message: 'SKILL.md is ' + Buffer.byteLength(text) + ' bytes; the limit is ' + SKILL_MD_MAX_BYTES + '.' });
+  const ceiling = BUNDLED_SKILL_MD_CEILINGS.get(basename(dir))?.max ?? SKILL_MD_MAX_BYTES;
+  if (Buffer.byteLength(text) > ceiling) lint.push({ code: 'skill_md_too_large', level: 'error', message: 'SKILL.md is ' + Buffer.byteLength(text) + ' bytes; the limit is ' + ceiling + '.' });
   const m = /^---\r?\n([\s\S]*?)\r?\n---/.exec(text.replace(/^\uFEFF/, ''));
   const fm = m ? yamlFields(m[1]!) : null;
   if (!fm) return { lint: [...lint, { code: 'skill_frontmatter_missing', level: 'error', message: 'SKILL.md has no YAML frontmatter.' }], name: null, triggers: [], text };
