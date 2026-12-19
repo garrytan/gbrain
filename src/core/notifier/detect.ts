@@ -26,13 +26,23 @@ export async function revParseHead(root: string): Promise<string> {
   return git(root, ['rev-parse', '--verify', '-q', 'HEAD']);
 }
 
-export async function resolveGitDirs(root: string): Promise<{ gitDir: string; commonDir: string } | null> {
-  const out = await git(root, ['rev-parse', '--absolute-git-dir', '--git-common-dir']).catch(() => null);
-  if (!out) return null;
+export async function resolveGitDirsWithFailure(root: string): Promise<{ dirs: { gitDir: string; commonDir: string } } | { dirs: null; error: unknown }> {
+  let out: string;
+  try {
+    out = await git(root, ['rev-parse', '--absolute-git-dir', '--git-common-dir']);
+  } catch (error) {
+    return { dirs: null, error };
+  }
+  if (!out) return { dirs: null, error: null };
   const [gitDir, common] = out.split('\n').map(line => line.trim());
-  if (!gitDir) return null;
+  if (!gitDir) return { dirs: null, error: null };
   const commonDir = !common ? gitDir : isAbsolute(common) ? common : resolve(root, common);
-  return { gitDir, commonDir };
+  return { dirs: { gitDir, commonDir } };
+}
+
+export async function resolveGitDirs(root: string): Promise<{ gitDir: string; commonDir: string } | null> {
+  const resolved = await resolveGitDirsWithFailure(root);
+  return resolved.dirs;
 }
 
 /** The directories a commit, checkout, reset or ref update touches, deduplicated, existing ones only. */

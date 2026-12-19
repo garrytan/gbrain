@@ -28,7 +28,7 @@ import { implyManagedNoPull, refuseManagedForbiddenFlags } from './managed-no-pu
 import { legacyLedgerRows } from '../../core/persistence/legacy-sync-failures.ts';
 import type { SyncFlags, SyncFanoutFlags } from './args.ts';
 import { manageGitignoreAtGitRoot } from './gitignore.ts';
-import { partitionMissingPathSources } from './missing-path.ts';
+import { isLocalPathPresentOrTccBlocked, partitionMissingPathSources } from './missing-path.ts';
 import { performSync } from './perform.ts';
 import {
   maybeExtractionNudge,
@@ -501,7 +501,7 @@ async function runSyncAll(
   let skippedMissingPath: typeof activeSources = [];
   let runnableSources = activeSources;
   if (missingPathMode === 'skip') {
-    const parts = partitionMissingPathSources(activeSources, existsSync);
+    const parts = partitionMissingPathSources(activeSources, isLocalPathPresentOrTccBlocked);
     runnableSources = parts.runnable;
     skippedMissingPath = parts.missing;
     for (const src of skippedMissingPath) {
