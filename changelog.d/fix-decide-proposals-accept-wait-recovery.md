@@ -1,6 +1,0 @@
-**Accepting withdraw review proposals now honors the CLI write wait, reports pending writes cleanly with exit 10 instead of `write_failed`, and recovers stuck `accepting` rows automatically.**
-
-### Fixed
-- **CLI write wait on proposal accepts (#12216)** — `gbrain decide proposals accept r<id>` (and managed supersession accepts) now pass `currentCliWriteWait().waitMs` (honoring `--wait`, `GBRAIN_WRITE_WAIT_MS`, and the 30 s CLI default) instead of falling back to the 5 s default.
-- **Honest `write_pending` status and exit code** — When a proposal accept write is admitted and still committing past the wait budget, the CLI reports `pending` (`write_pending`) with its `request_id` and follow-up commands and exits `10` (`0` with `--accept-pending`) instead of reporting `refused (write_failed)`.
-- **Stuck `accepting` recovery and visibility** — `decide proposals list --status accepting` now lists in-flight rows, `accept --all-from <sweep>` includes `accepting` rows (while `reject --all-from` skips them), review-lane sweeps reconcile already-committed or sibling-stale `accepting` rows without double-writing, and `gbrain doctor` (`decide_health`) warns when rows remain in `accepting` past 5 minutes.
