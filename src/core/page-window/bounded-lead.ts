@@ -87,7 +87,7 @@ export async function overlaidBoundedRows<T extends { slug: string; source_id: s
           // Overlay only the already-authorized t0 lead prefix (never copy an unchecked t1 snapshot body).
           try {
             overlaid.set(key, boundedRawPrefix((await overlayCanonicalBodies(query, leads.get(key)!, '', snapshot.withdrawals,
-              { sourceId: snapshot.page.source_id, marker: snapshot.globalPurges })).compiled_truth));
+              { sourceId: snapshot.page.source_id, marker: snapshot.globalPurges, withdrawalMarker: snapshot.globalWithdrawals })).compiled_truth));
           } catch { /* left out of `overlaid`, so this lead is blank */ }
           continue;
         }
