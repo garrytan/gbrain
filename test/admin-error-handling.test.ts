@@ -3,9 +3,9 @@
  *
  * The admin SPA uses a separate Vite/React build without a DOM harness in the
  * Bun unit lane, so this executes the real transpiled React effects of
- * RequestLogPage, CalibrationPage, and HarnessGuides (ClientGrant.tsx) against
- * deterministic mocks, matching test/admin-dashboard-stream-reconnect.test.ts.
- * Full browser coverage lives in admin/e2e/request-log.pw.ts.
+ * RequestLogPage, DashboardPage, CalibrationPage, and HarnessGuides
+ * (ClientGrant.tsx) against deterministic mocks, matching
+ * test/admin-dashboard-stream-reconnect.test.ts.
  */
 import { describe, expect, test } from 'bun:test';
 import { readFileSync } from 'fs';
@@ -14,10 +14,23 @@ import ts from 'typescript';
 
 interface HookHarness {
   states: unknown[];
+  setters: Array<(next: unknown) => void>;
   refs: Array<{ current: unknown }>;
   cleanups: Array<() => void>;
   run: () => void;
   unmount: () => void;
+}
+
+class FakeEventSource {
+  static readonly CONNECTING = 0;
+  static readonly OPEN = 1;
+  static readonly CLOSED = 2;
+  readyState = FakeEventSource.CONNECTING;
+  closeCalls = 0;
+  onopen: (() => void) | null = null;
+  onerror: (() => void) | null = null;
+  onmessage: ((e: { data: string }) => void) | null = null;
+  close(): void { this.closeCalls++; this.readyState = FakeEventSource.CLOSED; }
 }
 
 function createHarness(
@@ -27,6 +40,7 @@ function createHarness(
   apiMock: Record<string, unknown>,
 ): HookHarness {
   const states: unknown[] = [];
+  const setters: Array<(next: unknown) => void> = [];
   const refs: Array<{ current: unknown }> = [];
   const cleanups: Array<() => void> = [];
   let stateCursor = 0;
@@ -40,11 +54,11 @@ function createHarness(
       const idx = stateCursor++;
       if (!renderedOnce) {
         states[idx] = typeof initial === 'function' ? (initial as () => unknown)() : initial;
+        setters[idx] = (next: unknown) => {
+          states[idx] = typeof next === 'function' ? (next as (prev: unknown) => unknown)(states[idx]) : next;
+        };
       }
-      const setter = (next: unknown) => {
-        states[idx] = typeof next === 'function' ? (next as (prev: unknown) => unknown)(states[idx]) : next;
-      };
-      return [states[idx], setter];
+      return [states[idx], setters[idx]];
     },
     useRef: (initial: unknown) => {
       const idx = refCursor++;
@@ -59,7 +73,7 @@ function createHarness(
     },
   };
 
-  // test-reads-source-ok[structural]: the admin app has no component harness in unit lanes, so real component effects are transpiled and run against mocks (browser E2E in admin/e2e/request-log.pw.ts).
+  // test-reads-source-ok[structural]: the admin app has no component harness in unit lanes, so real component effects are transpiled and run against mocks (browser E2E in admin/e2e/admin.pw.ts).
   const source = readFileSync(filePath, 'utf8');
   const js = ts.transpileModule(source, {
     compilerOptions: {
@@ -73,6 +87,7 @@ function createHarness(
   const modules: Record<string, unknown> = {
     react: { ...react, default: react },
     '../api': { api: apiMock, ApiError: Error, mutationOutcomeUnknown: () => false },
+    '../lib/visibility-poll': { startVisibilityPoll: () => () => {} },
   };
   const mod = { exports: {} as Record<string, (p?: Record<string, unknown>) => unknown> };
   runInNewContext(js, {
@@ -80,6 +95,8 @@ function createHarness(
     exports: mod.exports,
     require: (id: string) => modules[id],
     React: react,
+    EventSource: FakeEventSource,
+    document: {},
     AbortController,
     Map,
     Date,
@@ -103,7 +120,7 @@ function createHarness(
     for (const fn of cleanups.splice(0)) fn();
   };
 
-  return { states, refs, cleanups, run, unmount };
+  return { states, setters, refs, cleanups, run, unmount };
 }
 
 const flushMicrotasks = async () => {
@@ -113,23 +130,94 @@ const flushMicrotasks = async () => {
 };
 
 describe('Admin UI error handling and cleanup guards (MOCK)', () => {
-  test('RequestLogPage surfaces request failures into loadError and aborts in-flight requests on unmount', async () => {
-    let capturedSignal: AbortSignal | undefined;
-    const h = createHarness('admin/src/pages/RequestLog.tsx', 'RequestLogPage', {}, {
+  test('RequestLogPage surfaces request failures (including empty Error) and suppresses post-abort rejections', async () => {
+    let rejectFirst!: (err: unknown) => void;
+    let firstSignal: AbortSignal | undefined;
+    const hAbort = createHarness('admin/src/pages/RequestLog.tsx', 'RequestLogPage', {}, {
       requests: (_p: number, _qs: string, opts?: { signal?: AbortSignal }) => {
-        capturedSignal = opts?.signal;
-        return Promise.reject(new Error('database timeout'));
+        firstSignal = opts?.signal;
+        return new Promise((_resolve, reject) => { rejectFirst = reject; });
       },
     });
-    h.run();
+    hAbort.run();
+    expect(firstSignal?.aborted).toBe(false);
+    hAbort.unmount();
+    expect(firstSignal?.aborted).toBe(true);
+    rejectFirst(new Error('aborted'));
     await flushMicrotasks();
-    expect(h.states).toContain('database timeout');
-    expect(capturedSignal?.aborted).toBe(false);
-    h.unmount();
-    expect(capturedSignal?.aborted).toBe(true);
+    // loadError stays null after abort/unmount.
+    expect(hAbort.states[6]).toBeNull();
+
+    const hEmpty = createHarness('admin/src/pages/RequestLog.tsx', 'RequestLogPage', {}, {
+      requests: () => Promise.reject(new Error('')),
+    });
+    hEmpty.run();
+    await flushMicrotasks();
+    expect(hEmpty.states[6]).toEqual({ key: '1:all', message: 'Failed to load request log.' });
   });
 
-  test('CalibrationPage ignores late profile resolutions after unmount and records errors when mounted', async () => {
+  test('RequestLogPage drops an older slow response when a newer filter request supersedes it', async () => {
+    const pending: Array<{ qs: string; resolve: (v: unknown) => void; signal?: AbortSignal }> = [];
+    const h = createHarness('admin/src/pages/RequestLog.tsx', 'RequestLogPage', {}, {
+      requests: (_p: number, qs: string, opts?: { signal?: AbortSignal }) =>
+        new Promise(resolve => { pending.push({ qs, resolve, signal: opts?.signal }); }),
+    });
+    h.run();
+    expect(pending.length).toBe(1);
+
+    // Switch agentFilter (state index 3) to beta and re-render.
+    h.setters[3]('beta');
+    h.run();
+    expect(pending.length).toBe(2);
+    expect(pending[1].qs).toBe('&agent=beta');
+
+    // Newer beta request settles first.
+    pending[1].resolve({ rows: [{ id: 20, token_name: 'beta', agent_name: 'Beta', operation: 'fresh_beta_op' }], total: 1, page: 1, pages: 1 });
+    await flushMicrotasks();
+    expect((h.states[0] as { rows: Array<{ operation: string }> }).rows[0]?.operation).toBe('fresh_beta_op');
+
+    // Older slow request settles late even without checking abort -> must be dropped by seq guard.
+    pending[0].resolve({ rows: [{ id: 10, token_name: 'alpha', agent_name: 'Alpha', operation: 'stale_alpha_op' }], total: 1, page: 1, pages: 1 });
+    await flushMicrotasks();
+    expect((h.states[0] as { rows: Array<{ operation: string }> }).rows[0]?.operation).toBe('fresh_beta_op');
+    expect(h.states[1]).toBe('1:beta');
+  });
+
+  test('DashboardPage surfaces healthError, drops stale stats/health responses, and aborts on unmount', async () => {
+    const statsCalls: Array<{ resolve: (v: unknown) => void; reject: (e: unknown) => void; signal?: AbortSignal }> = [];
+    const healthCalls: Array<{ resolve: (v: unknown) => void; reject: (e: unknown) => void; signal?: AbortSignal }> = [];
+    const h = createHarness('admin/src/pages/Dashboard.tsx', 'DashboardPage', {}, {
+      stats: (opts?: { signal?: AbortSignal }) => new Promise((resolve, reject) => { statsCalls.push({ resolve, reject, signal: opts?.signal }); }),
+      health: (opts?: { signal?: AbortSignal }) => new Promise((resolve, reject) => { healthCalls.push({ resolve, reject, signal: opts?.signal }); }),
+    });
+    h.run();
+    expect(statsCalls.length).toBe(1);
+    expect(healthCalls.length).toBe(1);
+
+    // Trigger a second refresh via refreshRef (ref index 3).
+    (h.refs[3].current as () => void)();
+    expect(statsCalls.length).toBe(2);
+    expect(statsCalls[0].signal?.aborted).toBe(true);
+    expect(healthCalls[0].signal?.aborted).toBe(true);
+
+    // Newer stats succeeds, newer health fails; then older slow responses settle late.
+    statsCalls[1].resolve({ connected_agents: 2, requests_today: 77, active_tokens: 4 });
+    healthCalls[1].reject(new Error('health backend down'));
+    await flushMicrotasks();
+
+    statsCalls[0].resolve({ connected_agents: 99, requests_today: 999, active_tokens: 99 });
+    healthCalls[0].resolve({ expiring_soon: 0, error_rate: '0%' });
+    await flushMicrotasks();
+
+    expect((h.states[0] as { requests_today: number }).requests_today).toBe(77);
+    expect(h.states[2]).toBeNull();
+    expect(h.states[3]).toBe('health backend down');
+
+    h.unmount();
+    expect(statsCalls[1].signal?.aborted).toBe(true);
+  });
+
+  test('CalibrationPage ignores late resolutions after unmount and handles empty Error fallback', async () => {
     let resolveProfile!: (v: unknown) => void;
     const hUnmount = createHarness('admin/src/pages/Calibration.tsx', 'CalibrationPage', {}, {
       calibrationProfile: () => new Promise(resolve => { resolveProfile = resolve; }),
@@ -140,24 +228,24 @@ describe('Admin UI error handling and cleanup guards (MOCK)', () => {
     await flushMicrotasks();
     expect(hUnmount.states[0]).toBeNull();
 
-    const hError = createHarness('admin/src/pages/Calibration.tsx', 'CalibrationPage', {}, {
-      calibrationProfile: () => Promise.reject(new Error('calibration unavailable')),
+    const hEmpty = createHarness('admin/src/pages/Calibration.tsx', 'CalibrationPage', {}, {
+      calibrationProfile: () => Promise.reject(new Error('')),
     });
-    hError.run();
+    hEmpty.run();
     await flushMicrotasks();
-    expect(hError.states).toContain('calibration unavailable');
+    expect(hEmpty.states).toContain('fetch failed');
   });
 
-  test('ClientGrant HarnessGuides surfaces grantCatalog errors instead of dropping them silently', async () => {
-    const h = createHarness(
+  test('ClientGrant HarnessGuides surfaces grantCatalog errors (including empty Error) and guards unmount', async () => {
+    const hEmpty = createHarness(
       'admin/src/components/ClientGrant.tsx',
       'HarnessGuides',
       { serverUrl: 'http://127.0.0.1:8787', clientId: 'client-example' },
-      { grantCatalog: () => Promise.reject(new Error('catalog offline')) },
+      { grantCatalog: () => Promise.reject(new Error('')) },
     );
-    h.run();
+    hEmpty.run();
     await flushMicrotasks();
-    expect(h.states).toContain('catalog offline');
+    expect(hEmpty.states).toContain('Harness guides unavailable.');
 
     let resolveLate!: (v: unknown) => void;
     const hUnmount = createHarness(
@@ -171,12 +259,5 @@ describe('Admin UI error handling and cleanup guards (MOCK)', () => {
     resolveLate({ profiles: [], delegatedTools: [], operations: [], harnesses: [{ id: 'x', label: 'X', documentation: 'https://example.com' }] });
     await flushMicrotasks();
     expect(hUnmount.states[0]).toBeUndefined();
-  });
-
-  test('Playwright MOCK regression suite exists at admin/e2e/request-log.pw.ts', () => {
-    // test-reads-source-ok[structural]: links the browser Playwright spec to the Bun unit lane.
-    const spec = readFileSync('admin/e2e/request-log.pw.ts', 'utf8');
-    expect(spec).toContain('failed load displays an actionable error and retry distinct from an empty log');
-    expect(spec).toContain('an older slow response never overwrites a newer filter selection');
   });
 });

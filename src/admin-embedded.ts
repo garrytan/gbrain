@@ -9,7 +9,7 @@
 // @ts-ignore — type: 'file' is Bun ESM, not in lib.d.ts
 import A_0_assets_index_BB8hJoAN_css from '../admin/dist/assets/index-BB8hJoAN.css' with { type: 'file' };
 // @ts-ignore — type: 'file' is Bun ESM, not in lib.d.ts
-import A_1_assets_index_sQ8Ky_Ll_js from '../admin/dist/assets/index-sQ8Ky_Ll.js' with { type: 'file' };
+import A_1_assets_index_DybniGzF_js from '../admin/dist/assets/index-DybniGzF.js' with { type: 'file' };
 // @ts-ignore — type: 'file' is Bun ESM, not in lib.d.ts
 import A_2_index_html from '../admin/dist/index.html' with { type: 'file' };
 
@@ -20,7 +20,7 @@ export interface AdminAsset {
 
 export const ADMIN_ASSETS: Record<string, AdminAsset> = {
   "/admin/assets/index-BB8hJoAN.css": { path: A_0_assets_index_BB8hJoAN_css as unknown as string, mime: "text/css; charset=utf-8" },
-  "/admin/assets/index-sQ8Ky_Ll.js": { path: A_1_assets_index_sQ8Ky_Ll_js as unknown as string, mime: "application/javascript; charset=utf-8" },
+  "/admin/assets/index-DybniGzF.js": { path: A_1_assets_index_DybniGzF_js as unknown as string, mime: "application/javascript; charset=utf-8" },
   "/admin/index.html": { path: A_2_index_html as unknown as string, mime: "text/html; charset=utf-8" },
 };
 

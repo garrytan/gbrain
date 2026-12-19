@@ -200,7 +200,7 @@ export function HarnessGuides({ serverUrl, clientId, credentialFile = true }: { 
     setCatalogError('');
     void api.grantCatalog()
       .then(next => { if (active) setCatalog(next); })
-      .catch(cause => { if (active) setCatalogError(cause instanceof Error ? cause.message : 'Harness guides unavailable.'); });
+      .catch(cause => { if (active) setCatalogError(cause instanceof Error && cause.message ? cause.message : 'Harness guides unavailable.'); });
     return () => { active = false; };
   }, [retryNonce]);
   return <section><div className="section-title">Connect this agent</div>

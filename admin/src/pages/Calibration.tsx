@@ -98,7 +98,7 @@ export function CalibrationPage() {
       })
       .catch(err => {
         if (cancelled) return;
-        setError(err instanceof Error ? err.message : 'fetch failed');
+        setError(err instanceof Error && err.message ? err.message : 'fetch failed');
         setLoading(false);
       });
     return () => {

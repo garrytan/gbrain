@@ -25,27 +25,32 @@ export function DashboardPage() {
 
   useEffect(() => {
     let alive = true;
+    let activeController: AbortController | null = null;
     const refresh = () => {
+      activeController?.abort();
+      const controller = typeof AbortController === 'function' ? new AbortController() : null;
+      activeController = controller;
+      const reqOpts = controller ? { signal: controller.signal } : undefined;
       const statsSeq = ++statsSeqRef.current;
-      api.stats()
+      api.stats(reqOpts)
         .then(next => {
-          if (!alive || statsSeq !== statsSeqRef.current) return;
+          if (!alive || statsSeq !== statsSeqRef.current || controller?.signal.aborted) return;
           setStats(next);
           setStatsError(null);
         })
         .catch((cause: unknown) => {
-          if (!alive || statsSeq !== statsSeqRef.current) return;
+          if (!alive || statsSeq !== statsSeqRef.current || controller?.signal.aborted) return;
           setStatsError(cause instanceof Error && cause.message ? cause.message : 'Failed to load dashboard stats.');
         });
       const healthSeq = ++healthSeqRef.current;
-      api.health()
+      api.health(reqOpts)
         .then(next => {
-          if (!alive || healthSeq !== healthSeqRef.current) return;
+          if (!alive || healthSeq !== healthSeqRef.current || controller?.signal.aborted) return;
           setHealth(next);
           setHealthError(null);
         })
         .catch((cause: unknown) => {
-          if (!alive || healthSeq !== healthSeqRef.current) return;
+          if (!alive || healthSeq !== healthSeqRef.current || controller?.signal.aborted) return;
           setHealthError(cause instanceof Error && cause.message ? cause.message : 'Failed to load token health.');
         });
     };
@@ -67,7 +72,7 @@ export function DashboardPage() {
     // #5061: both calls are full-table aggregates on Postgres; a background tab stops polling.
     const stopPoll = startVisibilityPoll(refresh, 30000, document);
 
-    return () => { alive = false; refreshRef.current = null; es.close(); stopPoll(); };
+    return () => { alive = false; activeController?.abort(); refreshRef.current = null; es.close(); stopPoll(); };
   }, []);
 
   const timeAgo = (ts: string) => {

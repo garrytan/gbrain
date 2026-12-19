@@ -31,8 +31,7 @@ export function RequestLogPage() {
   const [agentFilter, setAgentFilter] = useState('all');
   const [knownAgents, setKnownAgents] = useState<Map<string, string>>(() => new Map());
   const [expandedRow, setExpandedRow] = useState<number | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [loadError, setLoadError] = useState<string | null>(null);
+  const [loadError, setLoadError] = useState<{ key: string; message: string } | null>(null);
   const [retryNonce, setRetryNonce] = useState(0);
   const requestSeqRef = useRef(0);
 
@@ -43,7 +42,6 @@ export function RequestLogPage() {
     const controller = new AbortController();
     const qs = agentFilter !== 'all' ? `&agent=${encodeURIComponent(agentFilter)}` : '';
 
-    setLoading(true);
     setLoadError(null);
     setExpandedRow(null);
 
@@ -65,12 +63,11 @@ export function RequestLogPage() {
           }
           return changed ? merged : prev;
         });
-        setLoading(false);
       })
       .catch((cause: unknown) => {
         if (seq !== requestSeqRef.current || controller.signal.aborted) return;
-        setLoadError(cause instanceof Error && cause.message ? cause.message : 'Failed to load request log.');
-        setLoading(false);
+        const message = cause instanceof Error && cause.message ? cause.message : 'Failed to load request log.';
+        setLoadError({ key: currentKey, message });
       });
 
     return () => {
@@ -104,6 +101,7 @@ export function RequestLogPage() {
   }
 
   const hasCurrentData = loadedKey === currentKey;
+  const activeError = loadError?.key === currentKey ? loadError.message : null;
 
   return (
     <>
@@ -116,12 +114,12 @@ export function RequestLogPage() {
         </select>
       </div>
 
-      {loadError ? (
+      {activeError ? (
         <div role="alert" style={{ padding: 24, border: '1px solid var(--error, #ff6b6b)', borderRadius: 8, background: 'var(--bg-secondary)', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 16 }}>
-          <span style={{ color: 'var(--error, #ff6b6b)' }}>Could not load request log: {loadError}</span>
+          <span style={{ color: 'var(--error, #ff6b6b)' }}>Could not load request log: {activeError}</span>
           <button type="button" className="btn btn-secondary" onClick={() => setRetryNonce(n => n + 1)}>Retry</button>
         </div>
-      ) : loading && !hasCurrentData ? (
+      ) : !hasCurrentData ? (
         <div role="status" style={{ textAlign: 'center', padding: 48, color: 'var(--text-muted)' }}>
           Loading requests…
         </div>
