@@ -785,6 +785,11 @@ export async function runThink(
           const { resolveEntitySlugWithSource } = await import('../entities/resolve.ts');
           const { formatTrajectoryBlock } = await import('../trajectory-format.ts');
           const sourceIdScalar = opts.sourceId ?? 'default';
+          // A candidate taken from a gathered page, or from a page the window dropped, resolves in the source that page
+          // came from: a federated gather spans sources, and the page may not exist in the scalar one.
+          const sourceOfRetrieved = new Map<string, string>();
+          for (const pg of gather.pages) if (!sourceOfRetrieved.has(pg.slug)) sourceOfRetrieved.set(pg.slug, pg.source_id ?? sourceIdScalar);
+          for (const ref of gather.outsideWindowRefs ?? []) if (!sourceOfRetrieved.has(ref.slug)) sourceOfRetrieved.set(ref.slug, ref.sourceId);
           const excludePrivate = opts.excludePrivate ?? await resolveExcludePrivatePages(engine, opts.remote);
           // Per-candidate trajectory fetch. Concurrency cap = 3; each call
           // has its own 5s timeout via Promise.race. allSettled prevents
@@ -798,7 +803,8 @@ export async function runThink(
             const batch = candidateQueue.splice(0, 3);
             const settled = await Promise.allSettled(
               batch.map(async (cand) => {
-                const resolved = await resolveEntitySlugWithSource(engine, sourceIdScalar, cand.raw, {
+                const candSource = cand.origin === 'retrieved' ? sourceOfRetrieved.get(cand.raw) ?? sourceIdScalar : sourceIdScalar;
+                const resolved = await resolveEntitySlugWithSource(engine, candSource, cand.raw, {
                   ...(opts.until !== undefined ? { until: opts.until, liveReadPolicy: true } : {}),
                   excludePrivate,
                 });
