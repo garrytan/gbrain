@@ -2448,5 +2448,5 @@ describe('Pass 3 leaf guards (pglite-lock, resolve-ipc, resident-owner, skill-re
       cwd: base,
     });
     expect(malformedHostSearch.exitCode).toBe(0);
-  }, 60_000);
+  });
 });
