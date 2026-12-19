@@ -51,6 +51,7 @@ import { PINNED_QUESTION_MARKER, QUESTION_PAGE_TYPE } from '../questions/identit
 import { isQuarantined } from '../quarantine.ts';
 import { resolveHardExcludes } from '../search/source-boost.ts';
 import { sanitizeLiteralWebsearchQuery } from '../search/query-operators.ts';
+import { getTaggedRecordVisibility, isBoundedMemoryEnabled, tagRecordVisibility } from '../memory-moment/contract.ts';
 import type { FactRow } from '../engine.ts';
 import { isNewerMentionsEnabled, readNewerMentions, renderNewerMentionRow, NEWER_MENTIONS_HEADER, NEWER_MENTIONS_PACK_CHARS, type NewerMentions } from '../mentions/newer-mentions.ts';
 import { estimateTokens } from '../search/token-budget.ts';
@@ -81,7 +82,7 @@ import type {
   PreActionCheckInput,
 } from '../memory-moment/contract.ts';
 import { mapErrorToCoverageFailure } from '../memory-moment/bounded-response.ts';
-import { attachPackBoundedMemory, attachTurnBoundedMemory, shortCircuitUnauthorizedTurn } from './context-pack-bounded.ts';
+import { attachPackBoundedMemory, attachTurnBoundedMemory, copyRecordVisibility, shortCircuitUnauthorizedTurn, withStrictWorldAccess } from './context-pack-bounded.ts';
 
 /**
  * v0.45.7 ambient recall (issue #1). The per-turn assembler is extended into the
@@ -149,14 +150,20 @@ export interface EntityFact extends TurnContextFact {
 }
 
 /** Up to RECENT_FACTS_CAP of a card's fact rows (newest first) as entity facts. */
-function entityFactsOf(card: EntityCard, rows: FactRow[]): EntityFact[] {
+function entityFactsOf(card: EntityCard, rows: FactRow[], strictWorldOnly = false): EntityFact[] {
   const iso = (v: Date | string | null | undefined) => (v == null ? undefined : v instanceof Date ? v.toISOString() : String(v));
-  return rows.slice(0, RECENT_FACTS_CAP).map((f) => ({
-    id: Number(f.id), fact: f.fact, kind: f.kind, notability: f.notability ?? null, entity_slug: f.entity_slug,
-    valid_from: iso(f.valid_from), created_at: iso(f.created_at), context: f.context ?? null, attributed_to: f.attributed_to ?? null,
-    confidence: Number(f.confidence), ...trustFields(f.trust_tier, f.write_origin),
-    source_id: card.entity.source_id, slug: card.entity.slug, provenance: f.source ?? null,
-  }));
+  const cardVis = getTaggedRecordVisibility(card);
+  return rows.slice(0, RECENT_FACTS_CAP).map((f) => {
+    const ef: EntityFact = {
+      id: Number(f.id), fact: f.fact, kind: f.kind, notability: f.notability ?? null, entity_slug: f.entity_slug,
+      valid_from: iso(f.valid_from), created_at: iso(f.created_at), context: f.context ?? null, attributed_to: f.attributed_to ?? null,
+      confidence: Number(f.confidence), ...trustFields(f.trust_tier, f.write_origin),
+      source_id: card.entity.source_id, slug: card.entity.slug, provenance: f.source ?? null,
+    };
+    if (f.visibility === 'private' || cardVis === 'private') return tagRecordVisibility(ef, 'private');
+    if (cardVis === 'world' && strictWorldOnly) return tagRecordVisibility(ef, 'world');
+    return ef;
+  });
 }
 
 /** One page in a `delta` result (updated after the cursor). */
@@ -278,6 +285,7 @@ export interface TurnContextBoundedMemoryOpts {
   unauthorized?: boolean;
   pullOnlyClient?: boolean;
   explicitOwnerRuleRemoval?: boolean;
+  project?: string | null;
   asOf?: string;
   proposedAction?: PreActionCheckInput['proposed_action'];
   preActionCheck?: PreActionCheckHook;
@@ -374,6 +382,8 @@ export interface AssembleTurnContextOpts {
   eligibility?: ReadEligibility;
   /** #5575 ENG-15: an authorized caller asked for quarantined pages' cards (otherwise they are left out). */
   includeQuarantined?: boolean;
+  /** Optional authorized project scope carried through to bounded_memory hooks/producers. */
+  project?: string | null;
   boundedMemory?: TurnContextBoundedMemoryOpts;
 }
 
@@ -411,6 +421,8 @@ export async function assembleTurnContext(
   // unless S6 finishes in time and acts (src/core/context/recall-needed.ts,
   // loaded lazily so pack/delta and envelope importers stay light).
   const startedAt = Date.now();
+  const bmFlagPromise = opts.boundedMemory?.enabled !== undefined ? undefined : isBoundedMemoryEnabled(engine);
+  bmFlagPromise?.catch(() => {});
   // #5575 (CEO-20, DX-10): one proactive policy for every arm of this turn.
   const policy: ReadEligibility = opts.eligibility ?? await proactiveEligibility({ engine }, 'hook.user_prompt').catch(() => ({ suppressFlagged: true }));
   // Pages withheld by both the pointer and the volunteer arm count once.
@@ -450,6 +462,7 @@ export async function assembleTurnContext(
           excludePrivate: true,
           eligibility: policy,
           onWithheld,
+          onDegraded: (stage, err) => armFailures.push(mapErrorToCoverageFailure(err, stage)),
         });
         pointers = block?.pointers.slice(0, DEFAULT_MAX_POINTERS) ?? [];
       }
@@ -501,12 +514,13 @@ export async function assembleTurnContext(
       // whether priorContextText is empty, unrelated, or matches prior facts.
       const prior = opts.priorContextText;
       const matchesPrior = prior ? (f: TurnContextFact) => factDedupeKeys(f).some((k) => prior.includes(k)) : undefined;
-      const meta = await getBrainHotMemoryMeta('turn_context', metaCtx, {
+      const meta = await withStrictWorldAccess(() => getBrainHotMemoryMeta('turn_context', metaCtx, {
         sessionOnly: opts.sessionOnly,
         untrusted: true,
         allowWidenedFallback: true,
+        forceExcludePrivate: true,
         ...(matchesPrior ? { excludeFact: (f) => matchesPrior(f as TurnContextFact) } : {}),
-      });
+      }));
       const hot = meta?.brain_hot_memory as { facts?: TurnContextFact[]; suppressed?: SuppressionSummary } | undefined;
       withheldFacts += hot?.suppressed?.withheld ?? 0;
       const all = Array.isArray(hot?.facts) ? [...hot.facts] : [];
@@ -517,12 +531,37 @@ export async function assembleTurnContext(
     }
   })();
 
-  const [reflex, rawFacts] = await Promise.all([pointersVolunteerArm, factsArm]);
+  const turnDeadlineAt = opts.deadlineAt ?? (opts.deadlineMs ? startedAt + opts.deadlineMs : undefined);
+  let reflex: { pointers: ReflexPointer[]; volunteered: VolunteeredPage[] } = { pointers: [], volunteered: [] };
+  let rawFacts: TurnContextFact[] = [];
+  if (turnDeadlineAt !== undefined) {
+    const remainingMs = Math.max(1, turnDeadlineAt - Date.now());
+    const timed = await raceDeadline(
+      Promise.all([
+        pointersVolunteerArm.then((r) => { reflex = r; }),
+        factsArm.then((f) => { rawFacts = f; }),
+      ]).then(() => {}),
+      remainingMs,
+    );
+    if (timed === 'deadline') {
+      armFailures.push({
+        code: 'deadline_exceeded',
+        stage: 'turn_context_arms',
+        reason: 'timeout',
+        observable: true,
+        affects_completeness: true,
+      });
+    }
+  } else {
+    [reflex, rawFacts] = await Promise.all([pointersVolunteerArm, factsArm]);
+  }
   let budget = renderWithinBudget(reflex.pointers, reflex.volunteered, rawFacts, maxBytes);
 
-  const s6 = await s6Module.then((m) => m.applyRecallNeeded(engine, recall, {
-    startedAt, prompt: window.at(-1)?.text ?? '', priorContextText: opts.priorContextText, pointers: budget.pointers, volunteered: budget.volunteered,
-  })).catch(() => null);
+  const s6 = turnDeadlineAt !== undefined && Date.now() >= turnDeadlineAt
+    ? null
+    : await s6Module.then((m) => m.applyRecallNeeded(engine, recall, {
+      startedAt, prompt: window.at(-1)?.text ?? '', priorContextText: opts.priorContextText, pointers: budget.pointers, volunteered: budget.volunteered,
+    })).catch(() => null);
   if (s6?.window) {
     budget = renderWithinBudget(s6.window.pointers, s6.window.volunteered, rawFacts, maxBytes);
   }
@@ -541,10 +580,11 @@ export async function assembleTurnContext(
   return attachTurnBoundedMemory(engine, opts, baseResult, {
     policy,
     startedAt,
-    deadlineAt: opts.deadlineAt ?? (opts.deadlineMs ? startedAt + opts.deadlineMs : undefined),
+    deadlineAt: turnDeadlineAt,
     prompt: window.at(-1)?.text,
     facts: budget.facts,
     armFailures,
+    bmFlagPromise,
   });
 }
 
@@ -729,6 +769,7 @@ async function fetchHotFacts(
   opts: AssembleTurnContextOpts,
   remote: boolean,
   floor?: TrustTier,
+  strictPush = false,
 ): Promise<{ facts: TurnContextFact[]; withheld: number; failure?: BoundedMemoryCoverageFailure }> {
   try {
     const metaCtx: OperationContext = {
@@ -743,11 +784,13 @@ async function fetchHotFacts(
       // #5575 CEO-18: the calling connection's floor keys and filters hot memory too.
       ...(floor ? { auth: { minTrust: floor } as OperationContext['auth'] } : {}),
     };
-    const meta = await getBrainHotMemoryMeta('turn_context', metaCtx, {
+    const runHot = () => getBrainHotMemoryMeta('turn_context', metaCtx, {
       sessionOnly: opts.sessionOnly,
       untrusted: opts.untrusted === true,
       allowWidenedFallback: true,
+      ...(strictPush ? { forceExcludePrivate: true } : {}),
     });
+    const meta = strictPush ? await withStrictWorldAccess(runHot) : await runHot();
     const hot = meta?.brain_hot_memory as { facts?: TurnContextFact[]; suppressed?: SuppressionSummary } | undefined;
     const facts = Array.isArray(hot?.facts) ? hot.facts.filter(f => !floor || admitsTrust(f.trust_tier ?? 'unknown', floor)) : [];
     return { facts, withheld: hot?.suppressed?.withheld ?? 0 };
@@ -780,6 +823,9 @@ async function assemblePack(
 
   // Cards and their newer mentions are keyed by (source_id, slug): two pages sharing a slug in two sources are two entities.
   const packStartedAt = Date.now();
+  const packBmFlagPromise = opts.boundedMemory?.enabled !== undefined ? undefined : isBoundedMemoryEnabled(engine);
+  packBmFlagPromise?.catch(() => {});
+  const isStrictPushPack = remote && opts.boundedMemory?.surface !== 'context_pack_pull' && opts.boundedMemory?.enabled !== false;
   const packArmFailures: BoundedMemoryCoverageFailure[] = [];
   const packDegradedStages: DegradedStageEntry[] = [];
   const acc: { cards: EntityCard[]; facts: TurnContextFact[]; entityFacts: EntityFact[]; withheld: number; mentions: Map<string, NewerMentions> } = { cards: [], facts: [], entityFacts: [], withheld: 0, mentions: new Map() };
@@ -799,8 +845,8 @@ async function assemblePack(
     if (verdict?.suppressed) { acc.withheld++; return false; }
     // Under trust.agent_activation=allow (the default) a flagged entity page stays, labeled unconfirmed.
     if (verdict && !verdict.belowFloor) {
-      acc.cards.push(verdict.unconfirmed ? { ...res.card, unconfirmed: true as const } : res.card);
-      acc.entityFacts.push(...entityFactsOf(res.card, res.factRows ?? []).filter((f) => !acc.entityFacts.some((e) => e.id === f.id)));
+      acc.cards.push(verdict.unconfirmed ? copyRecordVisibility(res.card, { ...res.card, unconfirmed: true as const }) : res.card);
+      acc.entityFacts.push(...entityFactsOf(res.card, res.factRows ?? [], isStrictPushPack).filter((f) => !acc.entityFacts.some((e) => e.id === f.id)));
       return true;
     }
     return false;
@@ -814,7 +860,8 @@ async function assemblePack(
     for (const { name, sources: nameSources, isRef } of entities) {
       if (deadlineAt !== null && Date.now() >= deadlineAt) { cooperativeCutoff = true; return; }
       try {
-        const res = await buildEntityCard(engine, nameSources[0]!, name, { remote, readerRemote: opts.untrusted === true, eligibility: policy, omitQuarantined: opts.includeQuarantined !== true, sources: nameSources });
+        const readCard = () => buildEntityCard(engine, nameSources[0]!, name, { remote, readerRemote: opts.untrusted === true, eligibility: policy, omitQuarantined: opts.includeQuarantined !== true, sources: nameSources, ...(isStrictPushPack ? { forceExcludePrivate: true } : {}) });
+        const res = isStrictPushPack ? await withStrictWorldAccess(readCard) : await readCard();
         if (res.degraded?.length) packDegradedStages.push(...res.degraded);
         if (res.found && res.card) {
           await admitCard(res);
@@ -838,7 +885,7 @@ async function assemblePack(
           import('../search/private-visibility.ts'),
           import('../entities/resolve.ts'),
         ]);
-        excludePrivate = await resolveExcludePrivatePages(engine, remote ? undefined : false);
+        excludePrivate = isStrictPushPack ? true : await resolveExcludePrivatePages(engine, remote ? undefined : false);
         slugifyFn = slugify;
       } catch (err) { // silent-read-ok: best-effort context_pack fallback setup skips fallback without dropping hot facts
         rethrowCapabilityRefusal(err);
@@ -945,10 +992,12 @@ async function assemblePack(
           if (added >= perEntityCap || acc.cards.length >= maxEntities) break;
           if (deadlineAt !== null && Date.now() >= deadlineAt) { cooperativeCutoff = true; return; }
           try {
-            const res = await buildEntityCard(engine, cand.source_id, cand.slug, {
+            const readFbCard = () => buildEntityCard(engine, cand.source_id, cand.slug, {
               remote, readerRemote: opts.untrusted === true, eligibility: policy,
               omitQuarantined: opts.includeQuarantined !== true, sources: [cand.source_id],
+              ...(isStrictPushPack ? { forceExcludePrivate: true } : {}),
             });
+            const res = isStrictPushPack ? await withStrictWorldAccess(readFbCard) : await readFbCard();
             if (res.degraded?.length) packDegradedStages.push(...res.degraded);
             if (await admitCard(res)) added++;
           } catch (err) { // silent-read-ok: best-effort context_pack fallback skips one unreadable candidate card
@@ -960,20 +1009,21 @@ async function assemblePack(
       }
     }
     if (deadlineAt !== null && Date.now() >= deadlineAt) { cooperativeCutoff = true; return; }
-    const hot = await fetchHotFacts(engine, opts, remote, policy.floor);
+    const hot = await fetchHotFacts(engine, opts, remote, policy.floor, isStrictPushPack);
     acc.facts = hot.facts;
     acc.withheld += hot.withheld;
     if (hot.failure) packArmFailures.push(hot.failure);
     // Newer mentions read last: a deadline drops them before a card or a fact.
     if (!acc.cards.length || !(await isNewerMentionsEnabled(engine))) return;
     const { resolveExcludePrivatePages } = await import('../search/private-visibility.ts');
-    const excludePrivate = await resolveExcludePrivatePages(engine, remote ? undefined : false);
+    const excludePrivate = isStrictPushPack ? true : await resolveExcludePrivatePages(engine, remote ? undefined : false);
     let left = NEWER_MENTIONS_PACK_CHARS;
     for (const card of acc.cards) {
       if (left <= 0) return;
       if (deadlineAt !== null && Date.now() >= deadlineAt) { cooperativeCutoff = true; return; }
-      const m = await readNewerMentions(engine, card.entity.source_id, card.entity.slug,
+      const readMentions = () => readNewerMentions(engine, card.entity.source_id, card.entity.slug,
         { excludePrivate, keepVisibility: remote ? ['world'] : ['private', 'world'], charBudget: left, eligibility: policy, includeQuarantined: opts.includeQuarantined === true });
+      const m = isStrictPushPack ? await withStrictWorldAccess(readMentions) : await readMentions();
       if (!m) continue;
       acc.mentions.set(keyOf(card), m);
       left -= renderNewerMentionLines({ ...card, newer_mentions: m }, sources[0], opts.untrusted === true).join('\n').length + 1;
@@ -988,17 +1038,21 @@ async function assemblePack(
   // response could diverge from the rendered text after the first await
   // downstream. Copies freeze the delivered view.
   const mentions = new Map(acc.mentions);
-  const cards = acc.cards.map((c) => (mentions.has(keyOf(c)) ? { ...c, newer_mentions: mentions.get(keyOf(c)) } : c));
+  const cards = acc.cards.map((c) => (mentions.has(keyOf(c)) ? copyRecordVisibility(c, { ...c, newer_mentions: mentions.get(keyOf(c)) }) : c));
   const facts = [...acc.facts];
   // GST-687: an entity fact reaches an untrusted reader as hot memory does (quoteFacts); a failed lookup withholds them,
   // counted in `suppressed` as recall counts its own (#8377).
   let unquotable = 0;
+  const efVisById = new Map(acc.entityFacts.map((ef) => [ef.id, ef] as const));
   const entityFacts = opts.untrusted === true
-    ? await quoteFacts(engine, [...acc.entityFacts], true).catch((err) => {
+    ? (await quoteFacts(engine, [...acc.entityFacts], true).catch((err) => {
         rethrowCapabilityRefusal(err);
         packArmFailures.push(mapErrorToCoverageFailure(err, 'quote_facts'));
         unquotable = acc.entityFacts.length;
         return [];
+      })).map((q) => {
+        const orig = efVisById.get(q.id);
+        return orig ? copyRecordVisibility(orig, q) : q;
       })
     : [...acc.entityFacts];
   const withheld = acc.withheld + unquotable;
@@ -1037,6 +1091,7 @@ async function assemblePack(
     degradedReason,
     degradedStages: packDegradedStages,
     armFailures: packArmFailures,
+    bmFlagPromise: packBmFlagPromise,
   });
 }
 

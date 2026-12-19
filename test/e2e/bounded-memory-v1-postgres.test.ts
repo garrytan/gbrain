@@ -66,6 +66,7 @@ beforeAll(async () => {
       } as never,
       { source_id: 'default' },
     );
+    await tx.executeRaw('UPDATE pages SET text_projection_revision = knowledge_revision');
   });
 });
 

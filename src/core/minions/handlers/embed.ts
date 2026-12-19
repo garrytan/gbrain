@@ -3,11 +3,13 @@
  */
 import type { BrainEngine } from '../../engine.ts';
 import type { MinionHandler } from '../types.ts';
+import { rethrowIfAborted } from '../../abort-check.ts';
 import { assertEmbedNotStalled } from '../../embed-stall.ts';
 import type { PaceKeyOverrides } from '../../pace-mode.ts';
 
 export function makeEmbedHandler(engine: BrainEngine): MinionHandler {
   return async (job) => {
+    rethrowIfAborted(job.signal, 'embed aborted');
     const { runEmbedCore } = await import('../../../commands/embed.ts');
     // Primary Minion progress channel is job.updateProgress (DB-backed,
     // readable via `gbrain jobs get <id>`). Stderr from the worker daemon
@@ -44,12 +46,14 @@ export function makeEmbedHandler(engine: BrainEngine): MinionHandler {
             paceFromBackground: true,
           }
         : {}),
+      signal: job.signal,
       onProgress: (done, total, embedded) => {
         // Fire-and-forget: progress updates are best-effort and must not
         // block the worker loop.
         job.updateProgress({ done, total, embedded, phase: 'embed.pages' }).catch(() => {});
       },
     });
+    rethrowIfAborted(job.signal, 'embed aborted');
     // #4599 (X6): a stall-watchdog abort is an error RESULT from core; the
     // handler layer converts it to a FAILED JOB (throw) — never process.exit.
     assertEmbedNotStalled(embedResult);

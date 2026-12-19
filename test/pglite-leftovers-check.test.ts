@@ -14,6 +14,7 @@ import {
   isMigrationLeftoverName,
   MIGRATE_MANIFEST_NAME,
   SIZE_WALK_MAX_ENTRIES,
+  writeLegacyMigrationReceipt,
 } from '../src/core/pglite-leftovers-check.ts';
 
 let root: string;
@@ -118,9 +119,10 @@ describe('assessPgliteLeftovers', () => {
     expect(assessPgliteLeftovers('postgres', home).status).toBe('ok');
   });
 
-  test('warns on a postgres brain with the abandoned store — siblings stay unclaimed', () => {
+  test('warns with deletion advice on a postgres brain with a legacy migration receipt — siblings stay unclaimed', () => {
     const home = makeHome('migrated');
     const live = makeStore(home, 'brain.pglite', [4096, 2048]);
+    expect(writeLegacyMigrationReceipt(live)).toBe(true);
     // A pre-migrate-named sibling (no gbrain version creates one — unknown
     // provenance, e.g. an operator script) must never enter the warn.
     const pre = makeStore(home, 'brain.pglite.pre-migrate-20260524', [4096]);
@@ -130,9 +132,10 @@ describe('assessPgliteLeftovers', () => {
 
     const a = assessPgliteLeftovers('postgres', home);
     expect(a.status).toBe('warn');
+    expect(a.migration_proven).toBe(true);
     expect(a.leftovers).toHaveLength(1);
     expect(a.leftovers[0]?.path).toBe(live);
-    expect(a.leftovers[0]?.approx_bytes).toBe(4096 + 2048);
+    expect(a.leftovers[0]?.approx_bytes).toBeGreaterThanOrEqual(4096 + 2048);
     expect(a.leftovers[0]?.size_incomplete).toBe(false);
     // The message carries the receipts: path, size, an honestly-labeled
     // dir mtime (contents can change without touching it), manual remediation.
@@ -145,6 +148,24 @@ describe('assessPgliteLeftovers', () => {
     expect(a.message).toContain('backup');
     // #3697 guard: the remediation must not invent a CLI surface.
     expect(a.message).not.toMatch(/gbrain (cleanup|migrate cleanup|prune)/);
+  });
+
+  test('#12630: bare ungraduated brain.pglite without a receipt warns truthfully with migration_proven=false and NO rm -rf', () => {
+    const home = makeHome('unmigrated-bare');
+    const live = makeStore(home, 'brain.pglite', [4096, 2048]);
+    const frozen = new Date('2026-05-24T02:38:42Z');
+    utimesSync(live, frozen, frozen);
+
+    const a = assessPgliteLeftovers('postgres', home);
+    expect(a.status).toBe('warn');
+    expect(a.migration_proven).toBe(false);
+    expect(a.leftovers).toHaveLength(1);
+    expect(a.leftovers[0]?.approx_bytes).toBe(4096 + 2048);
+    expect(a.message).toContain(live);
+    expect(a.message).toContain('dir mtime 2026-05-24');
+    expect(a.message).not.toContain('rm -rf');
+    expect(a.message).not.toContain('safe to delete by hand');
+    expect(a.message).not.toContain('Your live data is in the postgres engine');
   });
 
   test('ok for a pre-migrate-named sibling alone — never claimed (unknown provenance)', () => {

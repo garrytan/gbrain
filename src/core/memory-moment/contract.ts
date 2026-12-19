@@ -78,17 +78,41 @@ function getEngineFlagCache(
   return cache;
 }
 
+const RECORD_VISIBILITY_SYM = Symbol.for('gbrain.memory_moment.record_visibility');
+
+/** Attach non-enumerable symbol visibility provenance so adapters never guess visibility on widened reads. */
+export function tagRecordVisibility<T extends object>(record: T, visibility: 'world' | 'private'): T {
+  try {
+    Object.defineProperty(record, RECORD_VISIBILITY_SYM, {
+      value: visibility,
+      enumerable: false,
+      configurable: true,
+      writable: true,
+    });
+  } catch {
+    // Frozen objects keep their original structure; adapters fall back to widenedPrivateRead.
+  }
+  return record;
+}
+
+export function getTaggedRecordVisibility(record: unknown): 'world' | 'private' | undefined {
+  if (!record || typeof record !== 'object') return undefined;
+  const v = (record as Record<symbol, unknown>)[RECORD_VISIBILITY_SYM];
+  return v === 'world' || v === 'private' ? v : undefined;
+}
+
 /** Synchronous env/cache peek for expired-deadline IPC paths (zero DB I/O). */
 export function peekBoundedMemoryEnabled(
   engine?: Pick<BrainEngine, 'getConfig'> | null,
   env?: Readonly<Record<string, string | undefined>>,
+  opts?: { allowStale?: boolean },
 ): boolean | null {
   const envVal = parseEnvFlag(BOUNDED_MEMORY_FLAG_ENV, env);
   if (envVal !== null) return envVal;
   const cache = getEngineFlagCache(engine);
   if (!cache) return false;
   const hit = cache.entries[BOUNDED_MEMORY_FLAG_KEY];
-  if (hit && Date.now() - hit.at < FLAG_CACHE_TTL_MS) return hit.on;
+  if (hit && (opts?.allowStale === true || Date.now() - hit.at < FLAG_CACHE_TTL_MS)) return hit.on;
   return null;
 }
 
@@ -109,6 +133,7 @@ async function readFeatureFlag(
   if (pending) return pending;
 
   const myGen = cache.generation;
+  const startedAt = Date.now();
   let task!: Promise<boolean>;
   task = (async () => {
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -122,8 +147,9 @@ async function readFeatureFlag(
       if (raw === FLAG_READ_TIMED_OUT) {
         rawPromise.then(
           (lateRaw) => {
-            if (cache.generation === myGen) {
-              cache.entries[configKey] = { at: Date.now(), on: isConfigTruthy(lateRaw) };
+            const existing = cache.entries[configKey];
+            if (cache.generation === myGen && (!existing || existing.at < startedAt)) {
+              cache.entries[configKey] = { at: startedAt, on: isConfigTruthy(lateRaw) };
             }
           },
           () => {},
@@ -271,6 +297,20 @@ function cleanOptionalList(
     .filter(Boolean);
 }
 
+const VALID_RECORD_KINDS = new Set(['fact', 'rule', 'page', 'timeline', 'open_loop', 'decision', 'principle', 'learning_item', 'pointer']);
+const VALID_SCOPE_DOMAINS = new Set(['global', 'source', 'project', 'entity', 'task', 'session']);
+const VALID_ATTRIBUTED_TO = new Set(['owner', 'user', 'agent', 'quote', 'import', 'tool', 'other']);
+const VALID_REASON_CODES = new Set(['scoped_correction_match', 'pre_action_behavior_match', 'project_resume_state', 'situation_structural_match', 'entity_salience_match', 'decision_assumption_match', 'verified_discovery_match', 'counterparty_brief_match']);
+const VALID_EXPIRY_POLICIES = new Set(['none', 'ttl', 'session', 'until_superseded', 'until_evidence_changes', 'event_date']);
+const VALID_QUALITY_TIERS = new Set(['high', 'medium', 'low', 'contested', 'unknown']);
+const VALID_CONFLICT_STATES = new Set(['none', 'unresolved_conflict', 'superseded_with_exception', 'invalidated_rationale']);
+const VALID_PRIORITY_CLASSES = new Set(['scoped_correction', 'pre_action_check', 'project_resume', 'decision_record', 'situation_analogy', 'discovery', 'general']);
+
+function clampUnitScore(raw: unknown): number | undefined {
+  if (typeof raw !== 'number' || !Number.isFinite(raw)) return undefined;
+  return Math.min(1, Math.max(0, raw));
+}
+
 function isValidItemStructure(item: unknown): item is BoundedMemoryItemV1 {
   if (!item || typeof item !== 'object') return false;
   const x = item as Record<string, unknown>;
@@ -281,17 +321,25 @@ function isValidItemStructure(item: unknown): item is BoundedMemoryItemV1 {
   if (!x.source || typeof x.source !== 'object') return false;
   const src = x.source as Record<string, unknown>;
   if (typeof src.source_id !== 'string' || typeof src.record_id !== 'string' || typeof src.version !== 'string') return false;
+  if (typeof src.record_kind !== 'string' || !VALID_RECORD_KINDS.has(src.record_kind)) return false;
   if (!x.scope || typeof x.scope !== 'object') return false;
   const scope = x.scope as Record<string, unknown>;
   if (scope.visibility !== 'world' && scope.visibility !== 'private') return false;
   if (typeof scope.source_id !== 'string') return false;
+  if (typeof scope.domain !== 'string' || !VALID_SCOPE_DOMAINS.has(scope.domain)) return false;
   if (!x.date || typeof x.date !== 'object') return false;
   if (!x.reason_relevant || typeof x.reason_relevant !== 'object') return false;
   const rr = x.reason_relevant as Record<string, unknown>;
   if (typeof rr.summary !== 'string') return false;
+  if (typeof rr.code !== 'string' || !VALID_REASON_CODES.has(rr.code)) return false;
+  if (!x.expiry || typeof x.expiry !== 'object') return false;
+  const exp = x.expiry as Record<string, unknown>;
+  if (typeof exp.policy !== 'string' || !VALID_EXPIRY_POLICIES.has(exp.policy)) return false;
   if (!x.evidence_quality || typeof x.evidence_quality !== 'object') return false;
   const eq = x.evidence_quality as Record<string, unknown>;
   if (!isTrustTier(eq.trust_tier)) return false;
+  if (typeof eq.tier !== 'string' || !VALID_QUALITY_TIERS.has(eq.tier)) return false;
+  if (typeof eq.conflict_state !== 'string' || !VALID_CONFLICT_STATES.has(eq.conflict_state)) return false;
   return true;
 }
 
@@ -302,6 +350,7 @@ export function sanitizeBoundedMemoryItem(
     allowedSources?: readonly string[];
     floor?: TrustTier;
     includeQuarantined?: boolean;
+    project?: string | null;
   },
 ): BoundedMemoryItemV1 | null {
   if (!isValidItemStructure(item)) return null;
@@ -314,6 +363,11 @@ export function sanitizeBoundedMemoryItem(
     }
   }
   if (opts.floor && !admitsTrust(item.evidence_quality.trust_tier, opts.floor)) return null;
+  const itemProject = typeof item.scope.project === 'string' && item.scope.project.trim() ? item.scope.project.trim() : null;
+  if (item.scope.domain === 'project' || itemProject !== null) {
+    const reqProject = typeof opts.project === 'string' && opts.project.trim() ? opts.project.trim() : null;
+    if (!reqProject || !itemProject || itemProject !== reqProject) return null;
+  }
 
   const allStrings: string[] = [
     item.id,
@@ -386,7 +440,9 @@ export function sanitizeBoundedMemoryItem(
       ...(exceptions !== undefined ? { exceptions } : {}),
     },
     origin_type: item.origin_type,
-    ...(item.attributed_to !== undefined ? { attributed_to: item.attributed_to } : {}),
+    ...(typeof item.attributed_to === 'string' && VALID_ATTRIBUTED_TO.has(item.attributed_to)
+      ? { attributed_to: item.attributed_to }
+      : {}),
     reason_relevant: {
       code: item.reason_relevant.code,
       summary,
@@ -407,15 +463,32 @@ export function sanitizeBoundedMemoryItem(
         : {}),
       ...(item.evidence_quality.quoted !== undefined ? { quoted: Boolean(item.evidence_quality.quoted) } : {}),
     },
-    ...(item.selection_signals
-      ? {
-          selection_signals: {
-            priority_class: item.selection_signals.priority_class,
-            is_optional_association: Boolean(item.selection_signals.is_optional_association),
-            estimated_tokens: item.selection_signals.estimated_tokens,
-            ...(dedupeKey ? { dedupe_key: dedupeKey } : {}),
-          },
-        }
+    ...(item.selection_signals && typeof item.selection_signals === 'object'
+      ? (() => {
+          const sig = item.selection_signals;
+          const priority =
+            typeof sig.priority_class === 'string' && VALID_PRIORITY_CLASSES.has(sig.priority_class)
+              ? sig.priority_class
+              : 'general';
+          const estTokens =
+            typeof sig.estimated_tokens === 'number' && Number.isFinite(sig.estimated_tokens) && sig.estimated_tokens > 0
+              ? Math.min(4096, Math.ceil(sig.estimated_tokens))
+              : Math.max(1, Math.ceil(claim.length / 4));
+          const novelty = clampUnitScore(sig.novelty);
+          const credibility = clampUnitScore(sig.credibility);
+          const actionChange = clampUnitScore(sig.action_change_potential);
+          return {
+            selection_signals: {
+              priority_class: priority,
+              is_optional_association: Boolean(sig.is_optional_association),
+              estimated_tokens: estTokens,
+              ...(novelty !== undefined ? { novelty } : {}),
+              ...(credibility !== undefined ? { credibility } : {}),
+              ...(actionChange !== undefined ? { action_change_potential: actionChange } : {}),
+              ...(dedupeKey ? { dedupe_key: dedupeKey } : {}),
+            },
+          };
+        })()
       : {}),
   };
 }

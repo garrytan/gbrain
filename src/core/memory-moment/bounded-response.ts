@@ -12,12 +12,14 @@ import type { VolunteeredPage } from '../context/volunteer.ts';
 import type { TurnContextFact, EntityFact } from '../context/turn-context.ts';
 import type { EntityCard } from '../verbs/entity-card.ts';
 import type { BriefView } from '../context/proactive-brief.ts';
+import { createHash } from 'node:crypto';
 import {
   BOUNDED_MEMORY_SCHEMA_VERSION,
   getRegisteredBoundedMemoryProducers,
   getRegisteredBoundedMemoryReceiptObservers,
   getRegisteredCoverageSignalSource,
   getRegisteredPreActionCheckHook,
+  getTaggedRecordVisibility,
   isPushSurface,
   makeOpaqueUnknownResponse,
   renderBoundedMemoryTextBlock,
@@ -46,6 +48,7 @@ export interface BuildBoundedMemoryInput {
   includeQuarantined?: boolean;
   eligibility?: ReadEligibility;
   sessionId?: string;
+  project?: string | null;
   asOf?: string;
   nowIso?: string;
   startedAtMs?: number;
@@ -109,10 +112,19 @@ function qualityTierOf(trustTier: TrustTier, confidence: number): 'high' | 'medi
   return confidence >= 0.7 ? 'medium' : 'low';
 }
 
+function shortVersionDigest(parts: readonly (string | null | undefined)[]): string {
+  return createHash('sha256')
+    .update(parts.map((p) => p ?? '').join(String.fromCharCode(0)))
+    .digest('hex')
+    .slice(0, 12);
+}
+
 function resolveRecordVisibility(
   record: unknown,
   widenedPrivateRead: boolean,
 ): 'world' | 'private' {
+  const tagged = getTaggedRecordVisibility(record);
+  if (tagged) return tagged;
   if (record && typeof record === 'object') {
     const rec = record as Record<string, unknown>;
     if (rec.visibility === 'private' || rec.is_private === true || rec.private === true) return 'private';
@@ -223,7 +235,7 @@ export function adaptPointerToBoundedItem(
       slug: pointer.slug,
       record_kind: 'pointer',
       record_id: `${sourceId}:${pointer.slug}`,
-      version: `arm:${pointer.arm}`,
+      version: `arm:${pointer.arm}:${shortVersionDigest([pointer.slug, pointer.display, pointer.synopsis])}`,
       provenance: pointer.origin ?? pointer.arm,
     },
     date: {
@@ -288,12 +300,12 @@ export function adaptCardToBoundedItem(
       slug,
       record_kind: 'page',
       record_id: `${sourceId}:${slug}`,
-      version: `card:${slug}`,
+      version: `card:${shortVersionDigest([slug, card.entity.title, card.summary, card.last_touched?.updated_at ?? null])}`,
       provenance: isQuarantined ? 'quarantined' : (card.origin ?? null),
     },
     date: {
-      observed_at: null,
-      recorded_at: opts.nowIso,
+      observed_at: isoOrNull(card.last_touched?.last_timeline_date ?? null),
+      recorded_at: isoOrNull(card.last_touched?.updated_at ?? null) ?? opts.nowIso,
     },
     scope: {
       visibility: opts.visibility,
@@ -440,8 +452,15 @@ export function collectCoverageFailures(input: {
   }
 
   for (const s of input.degradedStages ?? []) {
-    if (s.stage === 'keyword_arm_failed' && (s.reason === 'timeout' || s.reason === 'skipped_after_timeout')) {
-      add({ code: 'keyword_timeout', stage: s.stage, reason: s.reason, observable: true, affects_completeness: true });
+    if (s.stage === 'keyword_arm_failed') {
+      const isTimeout = s.reason === 'timeout' || s.reason === 'skipped_after_timeout';
+      add({
+        code: isTimeout ? 'keyword_timeout' : 'store_unavailable',
+        stage: s.stage,
+        reason: s.reason ?? 'provider_error',
+        observable: true,
+        affects_completeness: true,
+      });
     } else if (s.stage === 'projection_pending') {
       add({ code: 'stale_index', stage: s.stage, reason: s.reason ?? 'bounds_exceeded', observable: true, affects_completeness: true });
       add({ code: 'projection_pending', stage: s.stage, reason: s.reason ?? 'bounds_exceeded', observable: true, affects_completeness: true });
@@ -551,6 +570,7 @@ async function runSingleProducer(
           visibility_ceiling: visibilityCeiling,
           eligibility: input.eligibility ?? { suppressFlagged: true },
           session_id: input.sessionId,
+          ...(typeof input.project === 'string' && input.project.trim() ? { project: input.project.trim() } : {}),
           as_of: input.asOf,
           entities: input.entities,
           prompt: input.prompt,
@@ -637,6 +657,7 @@ async function collectHookAndProducerCandidates(
             visibility_ceiling: visibilityCeiling,
             eligibility: input.eligibility ?? { suppressFlagged: true },
             session_id: input.sessionId,
+            ...(typeof input.project === 'string' && input.project.trim() ? { project: input.project.trim() } : {}),
             as_of: input.asOf,
             proposed_action: input.proposedAction!,
             prior_context_text: input.priorContextText,
@@ -773,19 +794,19 @@ function notifyReceiptObservers(
   const observers = getRegisteredBoundedMemoryReceiptObservers();
   if (observers.length === 0) return;
   for (const observer of observers) {
-    const event = {
-      surface: input.surface,
-      session_id: input.sessionId,
-      response: structuredClone(response),
-      authorized_candidate_ids: [...authorizedCandidateIds],
-      stage_boundary: {
-        retrieved: true as const,
-        surfaced: false as const,
-        acted_upon: false as const,
-        correctly_acted_upon: false as const,
-      },
-    };
     try {
+      const event = {
+        surface: input.surface,
+        session_id: input.sessionId,
+        response: structuredClone(response),
+        authorized_candidate_ids: [...authorizedCandidateIds],
+        stage_boundary: {
+          retrieved: true as const,
+          surfaced: false as const,
+          acted_upon: false as const,
+          correctly_acted_upon: false as const,
+        },
+      };
       const maybePromise = observer(event) as unknown;
       if (maybePromise && typeof (maybePromise as Promise<unknown>).catch === 'function') {
         (maybePromise as Promise<unknown>).catch(() => {
@@ -903,6 +924,7 @@ export async function buildBoundedMemoryResponse(
         allowedSources: effectiveAllowedSources,
         floor: input.eligibility?.floor,
         includeQuarantined: input.includeQuarantined === true,
+        project: typeof input.project === 'string' && input.project.trim() ? input.project.trim() : null,
       });
     } catch {
       droppedMalformed = true;
