@@ -605,7 +605,7 @@ function resolveRelativeSlug(pageSlug: string, ref: EntityRef): string {
  * sync grammar. A run that would climb above the root is a dangling link
  * there too, so it resolves to '' (no candidate).
  */
-function resolveSameDirSlug(pageSlug: string, ref: EntityRef): string {
+function resolveSameDirSlug(pageSlug: string, ref: EntityRef, stored = false): string {
   const segs = pageSlug.includes('/') ? pageSlug.split('/').slice(0, -1) : [];
   for (const seg of ('../'.repeat(ref.upLevels ?? 0) + ref.slug).split('/')) {
     if (seg === '' || seg === '.') continue;
@@ -613,7 +613,7 @@ function resolveSameDirSlug(pageSlug: string, ref: EntityRef): string {
     if (segs.length === 0) return '';
     segs.pop();
   }
-  return slugifyPath(segs.join('/'));
+  return stored ? normalizeSlug(segs.join('/')) : slugifyPath(segs.join('/'));
 }
 
 /**
@@ -896,19 +896,28 @@ export async function extractBodyLinks(slug: string, content: string, pageType: 
   const lookupFor = (ref: EntityRef, refPass: number) => {
     if (!resolver.resolveBasenameMatches) return;
     const href = refPass === 0 ? markdownHrefAt(content, ref.index ?? content.indexOf(ref.name)) : null;
-    return bodyLookup(ref, !!opts.globalBasename, href ? pageRelativeMarkdownSlugs(slug, href) : []);
+    const sameDir = ref.sameDir ? [...new Set([resolveSameDirSlug(slug, ref, true), resolveSameDirSlug(slug, ref)])] : []; // stored, then synced
+    return bodyLookup(ref, !!opts.globalBasename, href ? pageRelativeMarkdownSlugs(slug, href) : sameDir.length > 1 ? sameDir : []);
   };
   const lookups = batch && await preloadBodyTargets(batch, passRefs, inWindow, lookupFor);
   for (const [refPass, refs] of passRefs.entries()) for (const ref of refs) {
     pass = refPass;
     if (!inWindow(ref.index!)) continue;
+    const lookup = lookups ? lookups.get(ref) : lookupFor(ref, refPass);
+    const basenameMatches = async () => {
+      if (!lookup) return [];
+      return batch && lookup.filter ? batch.resolveBasenameMatchesFiltered(lookup.name, lookup.filter)
+        : resolver.resolveBasenameMatches!(lookup.name);
+    };
     // #3190: same-directory markdown link — resolve against THIS page's
     // directory (the FS path's resolveSlug does exactly this via
     // join(fileDir, target)). Slugified through the sync grammar so
-    // `[Alice](Alice%20Chen.md)` reaches `people/alice-chen`. Downstream
-    // existence checks drop targets that aren't pages.
+    // `[Alice](Alice%20Chen.md)` reaches `people/alice-chen`; a page stored
+    // under the path as written (`notes/crème`, put_page) is tried first, as
+    // the FS walker does. Downstream existence checks drop targets that aren't pages.
     if (ref.sameDir) {
-      const target = resolveSameDirSlug(slug, ref);
+      let target = resolveSameDirSlug(slug, ref);
+      if (lookup?.pageRelative) { const existing = new Set(await basenameMatches()); target = lookup.pageRelative.find(s => existing.has(s)) ?? target; }
       if (target && target !== slug) {
         const idx = ref.index ?? content.indexOf(ref.name);
         const context = idx >= 0 ? excerpt(content, idx, 240) : ref.name;
@@ -922,12 +931,6 @@ export async function extractBodyLinks(slug: string, content: string, pageType: 
       }
       continue;
     }
-    const lookup = lookups ? lookups.get(ref) : lookupFor(ref, refPass);
-    const basenameMatches = async () => {
-      if (!lookup) return [];
-      return batch && lookup.filter ? batch.resolveBasenameMatchesFiltered(lookup.name, lookup.filter)
-        : resolver.resolveBasenameMatches!(lookup.name);
-    };
     // Issue #972: refs from the generic `[[bare-name]]` pass carry the
     // literal wikilink text, not a real page slug. When global_basename
     // mode is on AND the resolver implements basename lookup, resolve

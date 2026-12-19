@@ -265,7 +265,7 @@ export async function preloadBodyTargets(batch: ResolverBatchHooks, passes: Enti
   const lookups = new Map<EntityRef, BodyLookup>();
   const slugs = new Set<string>();
   for (const [pass, refs] of passes.entries()) for (const ref of refs) {
-    if (!inWindow(ref.index!) || ref.sameDir) continue;
+    if (!inWindow(ref.index!)) continue;
     const lookup = lookupFor(ref, pass);
     if (!lookup) continue;
     lookups.set(ref, lookup);
