@@ -296,7 +296,7 @@ async function renderSegmentedDoc(engine: BrainEngine, slug: string, audience: V
   const snapshot = (await engine.readPageSnapshot(slug, { sourceId }))!;
   const body = await openSegmentedBody(engine, {
     pageId: snapshot.page.id,
-    ledger: { withdrawals: snapshot.withdrawals, ...(snapshot.globalPurges ? { globalPurges: snapshot.globalPurges } : {}) },
+    ledger: { withdrawals: snapshot.withdrawals, ...(snapshot.globalPurges ? { globalPurges: snapshot.globalPurges } : {}), ...(snapshot.globalWithdrawals ? { globalWithdrawals: snapshot.globalWithdrawals } : {}) },
     pin: { revision: snapshot.revision, generation: snapshot.bodyGeneration },
   });
   const doc = await segmentedMarkdownDocument(engine, body, markdownHead(snapshot.page, snapshot.tags), audience);

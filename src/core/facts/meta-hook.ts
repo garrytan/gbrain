@@ -45,7 +45,8 @@ import { partitionForActivation, suppressionSummary, type ActivationPartition, t
 import { trustFields } from '../eligibility/labels.ts';
 import { factsFromQuotedPages, fenceTranscriptText, isQuotedFactSource, quoteFacts } from '../search/transcript-quote.ts';
 import { eligibilityCacheField, readTrustGeneration } from '../eligibility/generation.ts';
-import { appliesRemoteReadPolicy, callerRelaxesPrivacy, currentOwnerOnlyForm, privateFactSources, resolveExcludePrivatePages, worldOnlyFacts } from '../search/private-visibility.ts';
+import { appliesRemoteReadPolicy, callerIsOwner, callerRelaxesPrivacy, currentCallerAccess, currentOwnerOnlyForm, privateFactSources, privateReadableSources, resolveExcludePrivatePages, worldOnlyFacts } from '../search/private-visibility.ts';
+import { withStrictWorldAccess } from '../context/context-pack-bounded.ts';
 import { isConfigTruthy } from '../config.ts';
 import { callerIdentityKey, ownedPageWithdrawalSubject } from '../access/member-facts.ts';
 import { applySlotEnds } from '../search/slot-ends.ts';
@@ -211,6 +212,8 @@ export interface GetBrainHotMemoryOpts {
   tailScoring?: HotMemoryTailScoring;
   /** Internal deterministic clock for tests/evals; bypasses wall-clock TTL cache when supplied. */
   now?: Date;
+  /** Strictly enforce world-only facts and private-page exclusion even when remote privacy is relaxed (push surfaces). */
+  forceExcludePrivate?: boolean;
 }
 
 type AdmittedFact = ActivationPartition<FactRow>['kept'][number];
@@ -560,15 +563,16 @@ export async function getBrainHotMemoryMeta(
   // cross-tier leak through the cache, not through the query.
   // The operator opt-out (search.remote_private_pages) changes what a world
   // read returns, so it is part of the tier too.
-  const excludePrivate = await resolveExcludePrivatePages(ctx.engine, ctx.remote);
+  const forceExcludePrivate = opts.forceExcludePrivate === true;
+  const excludePrivate = forceExcludePrivate ? true : await resolveExcludePrivatePages(ctx.engine, ctx.remote);
   // GBRA-218: on a brain with member restrictions a relaxed read still applies the readers part, so it has its own tier.
   // GST-2089: the brain owner reads private facts too, so its remote tier is marked apart from every world-only tier.
-  const worldOnly = worldOnlyFacts(ctx.remote);
-  const pageTier = !excludePrivate ? 'world+private-pages' : callerRelaxesPrivacy() ? 'world+private-pages-readers' : 'world';
+  const worldOnly = forceExcludePrivate ? true : worldOnlyFacts(ctx.remote);
+  const pageTier = forceExcludePrivate ? 'world-strict' : !excludePrivate ? 'world+private-pages' : callerRelaxesPrivacy() ? 'world+private-pages-readers' : 'world';
   // GBRA-575: a world-only read under a private-facts grant admits private facts in the granted sources, so it has its own tier.
-  const granted = worldOnly ? [...privateFactSources()].sort().join(',') : '';
+  const granted = forceExcludePrivate ? '' : worldOnly ? [...privateFactSources()].sort().join(',') : '';
   const remotePolicy = appliesRemoteReadPolicy(ctx.remote);
-  const applyPolicy = remotePolicy || excludePrivate;
+  const applyPolicy = forceExcludePrivate || remotePolicy || excludePrivate;
   const tier = !applyPolicy ? 'all' : !worldOnly ? `private-facts+${pageTier}` : granted ? `${pageTier}+xpf=${granted}` : pageTier;
   // encodeCacheField (F5): source_id / session_id are caller-controlled and
   // may contain the '::' delimiter; percent-encode ':' so bumpHotMemoryCache's
@@ -676,11 +680,22 @@ export async function getBrainHotMemoryMeta(
   const eligibility = { ...policy, suppressFlagged: false };
   const now = opts.now ?? new Date();
 
+  const strictWorldTag =
+    forceExcludePrivate ||
+    (excludePrivate &&
+      !callerIsOwner() &&
+      !callerRelaxesPrivacy() &&
+      privateReadableSources().length === 0 &&
+      currentCallerAccess().hidePrivate);
+
   if (ranking !== 'recent') {
-    const { rows: rankedRows, suppressed, alreadyQuoted, degradedBackfill } = await selectRankedHotFacts(ctx, {
+    const runRanked = () => selectRankedHotFacts(ctx, {
       sourceId, sessionId, sessionOnly, allowWidenedFallback, untrusted, topK,
       visibility, excludePrivate, worldOnly, policy, eligibility, excludeFact: opts.excludeFact, tailScoring, now,
     });
+    const { rows: rankedRows, suppressed, alreadyQuoted, degradedBackfill } = forceExcludePrivate
+      ? await withStrictWorldAccess(runRanked)
+      : await runRanked();
     if (rankedRows.length === 0 && !suppressed) {
       if (!degradedBackfill) store({ expiresAt: Date.now() + ttl, payload: undefined });
       return undefined;
@@ -691,24 +706,31 @@ export async function getBrainHotMemoryMeta(
         source_id: sourceId,
         session_id: sessionId,
         ...(suppressed ? { suppressed } : {}),
-        facts: quotedRows.map((r) => ({
-          id: r.id,
-          fact: r.fact,
-          kind: r.kind,
-          notability: r.notability,
-          entity_slug: r.entity_slug,
-          ...(r.entity_slugs ? { entity_slugs: r.entity_slugs } : {}),
-          valid_from: r.valid_from?.toISOString() ?? null,
-          created_at: r.created_at.toISOString(),
-          context: r.context ?? null,
-          confidence: Number(effectiveConfidence(r, now).toFixed(3)),
-          ...(r.attributed_to ? { attributed_to: r.attributed_to } : {}),
-          ...trustFields(r.trust_tier, r.write_origin),
-          ...(r._unconfirmed ? { unconfirmed: true as const } : {}),
-          ...(r.quoted ? { quoted: r.quoted } : {}),
-          lane: r._lane,
-          ...(r._reinforcedDays > 0 ? { reinforced_days: r._reinforcedDays } : {}),
-        })),
+        facts: await (async () => {
+          const { tagRecordVisibility } = await import('../memory-moment/contract.ts');
+          return quotedRows.map((r) => {
+            const obj = {
+              id: r.id,
+              fact: r.fact,
+              kind: r.kind,
+              notability: r.notability,
+              entity_slug: r.entity_slug,
+              ...(r.entity_slugs ? { entity_slugs: r.entity_slugs } : {}),
+              valid_from: r.valid_from?.toISOString() ?? null,
+              created_at: r.created_at.toISOString(),
+              context: r.context ?? null,
+              confidence: Number(effectiveConfidence(r, now).toFixed(3)),
+              ...(r.attributed_to ? { attributed_to: r.attributed_to } : {}),
+              ...trustFields(r.trust_tier, r.write_origin),
+              ...(r._unconfirmed ? { unconfirmed: true as const } : {}),
+              ...(r.quoted ? { quoted: r.quoted } : {}),
+              lane: r._lane,
+              ...(r._reinforcedDays > 0 ? { reinforced_days: r._reinforcedDays } : {}),
+            };
+            if (r.visibility === 'private') return tagRecordVisibility(obj, 'private');
+            return strictWorldTag ? tagRecordVisibility(obj, 'world') : obj;
+          });
+        })(),
       },
     };
     let expiresAt = Date.now() + ttl;
@@ -722,21 +744,21 @@ export async function getBrainHotMemoryMeta(
 
   // Legacy 'recent' mode (explicit opt-out via context.hot_memory.ranking = 'recent'): 24h-only fallback, no lane/reinforced_days.
   // #5888 V2: over-fetch so collapsing duplicates still fills topK.
-  let fetched: FactRow[] = [];
-  if (sessionId) {
-    fetched = await ctx.engine.listFactsBySession(sourceId, sessionId, {
-      activeOnly: true, limit: topK * 3, visibility, excludePrivate, fingerprint: true, eligibility,
-    });
-  }
-  // If no session-scoped rows, fall back to recent across the source, unless
-  // the caller asked for this session's facts only.
-  if (fetched.length === 0 && !sessionOnly) {
-    fetched = await ctx.engine.listFactsSince(sourceId, new Date(now.getTime() - 24 * 60 * 60 * 1000), {
-      activeOnly: true, limit: topK * 3, visibility, excludePrivate, fingerprint: true, eligibility,
-    });
-  }
-  // GST-3170: a slot value a later one ended at read time is no longer current (slot-ends.ts).
-  fetched = await applySlotEnds(ctx.engine, { sourceId, worldOnly, excludePrivate, minTrust: policy.floor, suppressFlagged: policy.suppressFlagged }, fetched, { activeOnly: true });
+  const runLegacyFetch = async (): Promise<FactRow[]> => {
+    let out: FactRow[] = [];
+    if (sessionId) {
+      out = await ctx.engine.listFactsBySession(sourceId, sessionId, {
+        activeOnly: true, limit: topK * 3, visibility, excludePrivate, fingerprint: true, eligibility,
+      });
+    }
+    if (out.length === 0 && !sessionOnly) {
+      out = await ctx.engine.listFactsSince(sourceId, new Date(now.getTime() - 24 * 60 * 60 * 1000), {
+        activeOnly: true, limit: topK * 3, visibility, excludePrivate, fingerprint: true, eligibility,
+      });
+    }
+    return applySlotEnds(ctx.engine, { sourceId, worldOnly, excludePrivate, minTrust: policy.floor, suppressFlagged: policy.suppressFlagged }, out, { activeOnly: true });
+  };
+  const fetched = forceExcludePrivate ? await withStrictWorldAccess(runLegacyFetch) : await runLegacyFetch();
   if (fetched.length === 0) {
     store({ expiresAt: Date.now() + ttl, payload: undefined });
     return undefined;
@@ -762,29 +784,29 @@ export async function getBrainHotMemoryMeta(
       session_id: sessionId,
       ...(suppressed ? { suppressed } : {}),
       // #8042: a fact saved from a chat page rides the ambient channel quoted; GST-687: for an untrusted reader, so does a fact below the owner's tier.
-      facts: (await quoteFacts(ctx.engine, rows, untrusted)).map(r => ({
-        id: r.id,
-        fact: r.fact,
-        kind: r.kind,
-        // v0.31.2: surface notability so connected agents can filter or
-        // weight HIGH-tier facts in their context budget.
-        notability: r.notability,
-        entity_slug: r.entity_slug,
-        ...(r.entity_slugs ? { entity_slugs: r.entity_slugs } : {}),
-        valid_from: r.valid_from?.toISOString() ?? null,
-        // v0.45.7 ambient recall: recording time, so delta's "new facts since my
-        // last wake" filters on WHEN the fact was learned, not its semantic
-        // validity date (a fact recorded today about last month is NEW).
-        created_at: r.created_at.toISOString(),
-        // #4206: provenance context (e.g. the source_slug extract_facts threaded
-        // in) rides the pack/delta projections instead of being recall-only.
-        context: r.context ?? null,
-        confidence: Number(effectiveConfidence(r, now).toFixed(3)),
-        ...(r.attributed_to ? { attributed_to: r.attributed_to } : {}),
-        ...trustFields(r.trust_tier, r.write_origin),
-        ...(unconfirmed.has(r.id) ? { unconfirmed: true as const } : {}),
-        ...(r.quoted ? { quoted: r.quoted } : {}),
-      })),
+      facts: await (async () => {
+        const { tagRecordVisibility } = await import('../memory-moment/contract.ts');
+        return (await quoteFacts(ctx.engine, rows, untrusted)).map(r => {
+          const obj = {
+            id: r.id,
+            fact: r.fact,
+            kind: r.kind,
+            notability: r.notability,
+            entity_slug: r.entity_slug,
+            ...(r.entity_slugs ? { entity_slugs: r.entity_slugs } : {}),
+            valid_from: r.valid_from?.toISOString() ?? null,
+            created_at: r.created_at.toISOString(),
+            context: r.context ?? null,
+            confidence: Number(effectiveConfidence(r, now).toFixed(3)),
+            ...(r.attributed_to ? { attributed_to: r.attributed_to } : {}),
+            ...trustFields(r.trust_tier, r.write_origin),
+            ...(unconfirmed.has(r.id) ? { unconfirmed: true as const } : {}),
+            ...(r.quoted ? { quoted: r.quoted } : {}),
+          };
+          if (r.visibility === 'private') return tagRecordVisibility(obj, 'private');
+          return strictWorldTag ? tagRecordVisibility(obj, 'world') : obj;
+        });
+      })(),
     },
   };
   // Read-time TTL honesty (adversarial review, this wave): a row whose

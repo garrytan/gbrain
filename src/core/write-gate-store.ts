@@ -37,14 +37,44 @@ const RECORDED: ReadonlySet<string> = new Set(['flag', 'quarantine']);
 const recorded = (a: WriteGateAssessment): a is WriteGateAssessment & { contentHash: string } => RECORDED.has(a.verdict) && a.contentHash !== null;
 
 function reasonList(a: WriteGateAssessment): string[] {
-  return a.hits.map(h => `${h.field}:${h.pattern}`);
+  return [...new Set(a.hits.map(h => `${h.field}:${h.pattern}`))];
 }
 
 const RECEIPT_COLUMNS = 'target_table, target_id, source_id, content_hash, tier, detector_version, verdict, reason_families, reasons, detector_error, request_id';
-const RECEIPT_UPSERT = `ON CONFLICT (target_table, target_id, content_hash, detector_version) DO UPDATE
+const RECEIPT_UPSERT_BASE = `ON CONFLICT (target_table, target_id, content_hash, detector_version) DO UPDATE
   SET last_seen_at = now(), verdict = EXCLUDED.verdict, tier = EXCLUDED.tier, reason_families = EXCLUDED.reason_families,
-      reasons = EXCLUDED.reasons, detector_error = EXCLUDED.detector_error, request_id = COALESCE(EXCLUDED.request_id, write_gate_receipts.request_id)
+      reasons = EXCLUDED.reasons, detector_error = EXCLUDED.detector_error, request_id = COALESCE(EXCLUDED.request_id, write_gate_receipts.request_id)`;
+const RECEIPT_UPSERT_LEGACY = `${RECEIPT_UPSERT_BASE}
   RETURNING id::text AS id`;
+const RECEIPT_UPSERT = `${RECEIPT_UPSERT_BASE},
+      acknowledged_at = CASE WHEN write_gate_receipts.verdict IS DISTINCT FROM EXCLUDED.verdict
+        OR write_gate_receipts.reason_families IS DISTINCT FROM EXCLUDED.reason_families
+        OR write_gate_receipts.tier IS DISTINCT FROM EXCLUDED.tier
+        OR write_gate_receipts.detector_error IS DISTINCT FROM EXCLUDED.detector_error THEN NULL ELSE write_gate_receipts.acknowledged_at END,
+      acknowledged_by = CASE WHEN write_gate_receipts.verdict IS DISTINCT FROM EXCLUDED.verdict
+        OR write_gate_receipts.reason_families IS DISTINCT FROM EXCLUDED.reason_families
+        OR write_gate_receipts.tier IS DISTINCT FROM EXCLUDED.tier
+        OR write_gate_receipts.detector_error IS DISTINCT FROM EXCLUDED.detector_error THEN NULL ELSE write_gate_receipts.acknowledged_by END,
+      acknowledged_revision = CASE WHEN write_gate_receipts.verdict IS DISTINCT FROM EXCLUDED.verdict
+        OR write_gate_receipts.reason_families IS DISTINCT FROM EXCLUDED.reason_families
+        OR write_gate_receipts.tier IS DISTINCT FROM EXCLUDED.tier
+        OR write_gate_receipts.detector_error IS DISTINCT FROM EXCLUDED.detector_error THEN NULL ELSE write_gate_receipts.acknowledged_revision END
+  RETURNING id::text AS id`;
+
+/** Probe whether write_gate_receipts carries the v356 acknowledgment columns along the active search_path. */
+export async function hasReceiptAckColumns(engine: Exec): Promise<boolean> {
+  const rows = await engine.executeRaw<{ n: number }>(
+    `SELECT count(*)::int AS n FROM pg_catalog.pg_attribute
+      WHERE attrelid = pg_catalog.to_regclass('write_gate_receipts')
+        AND attname IN ('acknowledged_at', 'acknowledged_by', 'acknowledged_revision')
+        AND NOT attisdropped`,
+  );
+  return Number(rows[0]?.n ?? 0) === 3;
+}
+
+async function receiptUpsertSql(tx: Exec): Promise<string> {
+  return (await hasReceiptAckColumns(tx)) ? RECEIPT_UPSERT : RECEIPT_UPSERT_LEGACY;
+}
 
 function receiptParams(a: WriteGateAssessment, requestId: string | null | undefined): unknown[] {
   return [a.contentHash, a.tier, a.detectorVersion, a.verdict, a.families, reasonList(a), a.detectorError, requestId ?? null];
@@ -55,9 +85,10 @@ export async function recordWriteGateReceipt(tx: Exec, input: {
   targetTable: WriteGateTargetTable; targetId: string | number; sourceId?: string | null; assessment: WriteGateAssessment; requestId?: string | null;
 }): Promise<number | null> {
   if (!recorded(input.assessment)) return null;
+  const upsert = await receiptUpsertSql(tx);
   const rows = await tx.executeRaw<{ id: string }>(
     `INSERT INTO write_gate_receipts (${RECEIPT_COLUMNS})
-     VALUES ($9, $10, $11, $1, $2, $3, $4, $5::text[], $6::text[], $7, $8) ${RECEIPT_UPSERT}`,
+     VALUES ($9, $10, $11, $1, $2, $3, $4, $5::text[], $6::text[], $7, $8) ${upsert}`,
     [...receiptParams(input.assessment, input.requestId), input.targetTable, String(input.targetId), input.sourceId ?? null]);
   return rows[0] ? Number(rows[0].id) : null;
 }
@@ -67,11 +98,12 @@ export async function recordPageGateReceipt(tx: Exec, input: {
   slug: string; sourceId: string; assessment: WriteGateAssessment; requestId?: string | null;
 }): Promise<number | null> {
   if (!recorded(input.assessment)) return null;
+  const upsert = await receiptUpsertSql(tx);
   const rows = await tx.executeRaw<{ id: string }>(
     `INSERT INTO write_gate_receipts (${RECEIPT_COLUMNS})
      SELECT 'pages', p.id::text, p.source_id, $1, $2, $3, $4, $5::text[], $6::text[], $7, $8
        FROM pages p WHERE p.source_id = $9 AND p.slug = $10 AND p.deleted_at IS NULL
-     ${RECEIPT_UPSERT}`,
+     ${upsert}`,
     [...receiptParams(input.assessment, input.requestId), input.sourceId, input.slug]);
   return rows[0] ? Number(rows[0].id) : null;
 }
@@ -261,14 +293,51 @@ export function dropWriteGateHold(tx: Exec, id: number, decidedBy: string): Prom
   return decideHold(tx, id, 'dropped', decidedBy);
 }
 
-/** Delete receipts not seen for `olderThanDays` (default 365). Holds keep their receipts while held. */
-export async function pruneWriteGateReceipts(engine: Exec, olderThanDays = WRITE_GATE_RECEIPT_RETENTION_DAYS): Promise<number> {
-  const rows = await engine.executeRaw<{ id: string }>(
-    `DELETE FROM write_gate_receipts r
-      WHERE r.last_seen_at < now() - make_interval(days => $1)
-        AND NOT (r.target_table = 'write_gate_holds' AND EXISTS (SELECT 1 FROM write_gate_holds h WHERE h.id::text = r.target_id AND h.status = 'held'))
-      RETURNING r.id::text AS id`, [olderThanDays]);
-  return rows.length;
+/**
+ * Delete receipts not seen for `olderThanDays` (default 365).
+ * Never deletes receipts still needed for:
+ *  - pending holds (`write_gate_holds.status = 'held'`),
+ *  - live low-tier pages, facts, takes, or timeline entries (which need their
+ *    receipt for active review items, proactive suppression under `suppress`,
+ *    and revision-bound acknowledgment verification).
+ */
+const RECEIPT_PRUNE_EVIDENCE = ['write_gate_receipts', 'write_gate_holds', 'pages', 'facts', 'takes', 'timeline_entries'] as const;
+
+export async function pruneWriteGateReceipts(
+  engine: Exec & Partial<Pick<BrainEngine, 'transaction'>>,
+  olderThanDays = WRITE_GATE_RECEIPT_RETENTION_DAYS,
+): Promise<number> {
+  // Mirror write-gate-recheck.ts: never prune when row-level security could hide surviving low-tier rows or holds.
+  const hidden = await engine.executeRaw<{ rel: string }>(
+    `SELECT t.rel FROM unnest($1::text[]) WITH ORDINALITY AS t(rel, n)
+      WHERE pg_catalog.to_regclass(t.rel) IS NOT NULL AND pg_catalog.row_security_active(pg_catalog.to_regclass(t.rel))
+      ORDER BY t.n`,
+    [[...RECEIPT_PRUNE_EVIDENCE]],
+  );
+  if (hidden.length > 0) return 0;
+  const lowTiers = "'agent_written','unknown','external_untrusted'";
+  const targetBigint = "CASE WHEN r.target_id ~ '^[0-9]{1,18}$' THEN r.target_id::bigint END";
+  const deleteSql = `WITH deleted AS (
+       DELETE FROM write_gate_receipts r
+        WHERE r.last_seen_at < now() - make_interval(days => $1)
+          AND NOT (r.target_table = 'write_gate_holds' AND EXISTS (SELECT 1 FROM write_gate_holds h WHERE h.id = ${targetBigint} AND h.status = 'held'))
+          AND NOT (r.target_table = 'pages' AND EXISTS (SELECT 1 FROM pages p WHERE p.id = ${targetBigint} AND p.trust_tier IN (${lowTiers})))
+          AND NOT (r.target_table = 'facts' AND EXISTS (SELECT 1 FROM facts f WHERE f.id = ${targetBigint} AND f.trust_tier IN (${lowTiers})))
+          AND NOT (r.target_table = 'takes' AND EXISTS (SELECT 1 FROM takes t WHERE t.id = ${targetBigint} AND t.trust_tier IN (${lowTiers})))
+          AND NOT (r.target_table = 'timeline_entries' AND EXISTS (SELECT 1 FROM timeline_entries te JOIN pages p ON p.id = te.page_id WHERE te.id = ${targetBigint} AND te.trust_tier IN (${lowTiers})))
+        RETURNING 1
+     ) SELECT count(*)::int AS n FROM deleted`;
+  const runDelete = async (exec: Exec): Promise<number> => {
+    const [row] = await exec.executeRaw<{ n: number }>(deleteSql, [olderThanDays]);
+    return Number(row?.n ?? 0);
+  };
+  if (typeof engine.transaction === 'function') {
+    return engine.transaction(async tx => {
+      await tx.executeRaw('SET LOCAL row_security = off');
+      return runDelete(tx);
+    });
+  }
+  return runDelete(engine);
 }
 
 /**

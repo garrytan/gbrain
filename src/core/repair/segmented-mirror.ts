@@ -72,7 +72,11 @@ function remirrorRequestId(hash: string, stale: Pick<StaleMirror, 'source_id' | 
   return `${h.slice(0, 8)}-${h.slice(8, 12)}-4${h.slice(13, 16)}-a${h.slice(17, 20)}-${h.slice(20, 32)}`;
 }
 
-const ledgerOf = (snapshot: PageSnapshot): BodyLedger => ({ withdrawals: snapshot.withdrawals, ...(snapshot.globalPurges ? { globalPurges: snapshot.globalPurges } : {}) });
+const ledgerOf = (snapshot: PageSnapshot): BodyLedger => ({
+  withdrawals: snapshot.withdrawals,
+  ...(snapshot.globalPurges ? { globalPurges: snapshot.globalPurges } : {}),
+  ...(snapshot.globalWithdrawals ? { globalWithdrawals: snapshot.globalWithdrawals } : {}),
+});
 
 /**
  * Whether the withdrawal ledger changes the file: the digest of each body region as the file holds it against the same
@@ -84,7 +88,7 @@ async function fileHoldsWithdrawnRows(engine: BrainEngine, snapshot: PageSnapsho
   if (file.kind !== 'ok' || !file.factsFence) return false;
   const ledger = ledgerOf(snapshot);
   const overlaid = await overlaidFileBodyDigests(bytes, reading, file.regions, async text => (await overlayCanonicalBodies(engine.executeRaw.bind(engine), text, '',
-    ledger.withdrawals, { sourceId: snapshot.page.source_id, marker: ledger.globalPurges })).compiled_truth,
+    ledger.withdrawals, { sourceId: snapshot.page.source_id, marker: ledger.globalPurges, withdrawalMarker: ledger.globalWithdrawals })).compiled_truth,
   fence => fenceTooLargeError(snapshot.page.slug, snapshot.page.source_id, fence));
   return overlaid.truth !== file.digests.truth || overlaid.timeline !== file.digests.timeline;
 }

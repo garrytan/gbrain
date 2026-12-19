@@ -40,7 +40,7 @@ import { loadActivePackForEngine } from '../schema-pack/engine-resolution.ts';
 import { contentRefusalError, loadImportSanityConfig } from '../import-screen.ts';
 import { assessWriteGate, DEFAULT_WRITE_GATE_CONFIG, frontmatterText, stripManagedFenceRows, writeGateApplies, writeGateDetail } from '../write-gate.ts';
 import { applyTrustAllowRules } from '../trust/allow-rules.ts';
-import { gateField, gateInput } from '../trust/gate-outcomes.ts';
+import { gateField, gateInput, loadAgentActivationMode } from '../trust/gate-outcomes.ts';
 import { recordPageGateReceipt } from '../write-gate-store.ts';
 import { assertNotLoweringTrust, pageGateTrust, pageWriteTrust, recordAgentPageLowering, stampPageTrustMarker, storedPageTier } from '../trust/page-write.ts';
 import { readPageBodyPolicy } from '../page-body/limits.ts';
@@ -394,7 +394,7 @@ export async function prepareSegmentedSpliceMutation(engine: BrainEngine, row: W
         const lowered = storedTier ? await recordAgentPageLowering(tx, row, { tier: storedTier, revision: stored.revision }) : null;
         if (applied.complete) await sealSegmentedPage(tx, pageId);
         if (gate) await recordPageGateReceipt(tx, { slug: row.slug, sourceId: row.source_id, assessment: gate, requestId: row.id });
-        const gateOutcome = gateField(gate, `p:${row.source_id}/${row.slug}`, null);
+        const gateOutcome = gate && gate.verdict !== 'allow' ? gateField(gate, `p:${row.source_id}/${row.slug}`, null, await loadAgentActivationMode(tx)) : undefined;
         const [after] = await tx.executeRaw<{ body_bytes: string }>('SELECT body_bytes::text AS body_bytes FROM pages WHERE id=$1', [pageId]);
         return { ...remoteLinkHint(row), status: 'created_or_updated', slug: row.slug, source_id: row.source_id, chunks: prepared.rows.chunks, noop: false,
           searchable: quarantined ? false : applied.complete ? true : 'pending', ...(applied.complete ? {} : { projection: 'pending' }),
