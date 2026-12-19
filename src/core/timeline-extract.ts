@@ -509,6 +509,8 @@ async function retractStoredPage(engine: BrainEngine, page: { id: number; slug: 
 }
 
 export interface TimelineOrphanPruneResult {
+  /** The `limit` stopped the scan while another eligible page remained. */
+  hasMore?: boolean;
   pagesScanned: number;
   orphans: number;
   removed: number;
@@ -547,7 +549,9 @@ export async function pruneTimelineOrphans(
   for (;;) {
     const pageSize = Math.min(200, (opts.limit ?? Infinity) - result.pagesScanned);
     if (pageSize <= 0) break;
-    const params: unknown[] = [afterId, pageSize];
+    // One lookahead row tells a bounded run that stopped at an exact fit from one that left pages unseen.
+    const lookAhead = opts.limit !== undefined && result.pagesScanned + pageSize === opts.limit;
+    const params: unknown[] = [afterId, lookAhead ? pageSize + 1 : pageSize];
     if (opts.sourceId) params.push(opts.sourceId);
     const pages = await engine.executeRaw<{ id: number; slug: string; source_id: string; compiled_truth: string; timeline: string | null; body_storage: string; revision: string }>(
       `SELECT p.id, p.slug, p.source_id, p.compiled_truth, p.timeline, p.body_storage, p.knowledge_revision::text AS revision FROM pages p
@@ -555,6 +559,10 @@ export async function pruneTimelineOrphans(
           AND EXISTS (SELECT 1 FROM timeline_entries t WHERE t.page_id = p.id AND t.event_page_id IS NULL)
         ORDER BY p.id LIMIT $2`, params);
     if (!pages.length) break;
+    if (lookAhead && pages.length > pageSize) {
+      pages.pop();
+      result.hasMore = true;
+    }
     for (const page of pages) {
       const orphans = opts.coordinated && !opts.dryRun
         ? await retractCoordinated(engine, page.id, page.slug, page.source_id)
