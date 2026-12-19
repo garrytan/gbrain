@@ -8,7 +8,7 @@ import { withUnmanagedBeliefs } from './belief/projection-point.ts';
 import { maintenanceTransaction, ownerSourceGateInput, suppliedTrustMarkerView, trustMarkerChanged, writeTrustOfGate } from './persistence/attribution.ts';
 import { assertImportBase, sameCanonicalImport, sameContentAnyKeyOrder } from './page-state/import-guard.ts';
 import { stabilizeSafetyAssessments } from './persistence/reconcile-safety.ts';
-import { decideImportIdentity, collidingSlugOwner, fileOriginUri } from './import-identity.ts';
+import { decideImportIdentity, fileOriginUri, slugCollisionSkip } from './import-identity.ts';
 import { readSourceFileSync } from './minions/source-filesystem.ts';
 import { readFileSync, statSync, lstatSync } from 'fs';
 import { basename, extname, resolve } from 'path';
@@ -431,14 +431,8 @@ export async function importFromContent(
     if (existing) stabilizeSafetyAssessments(parsed.frontmatter, existing.frontmatter);
     if (opts.preserveDbOnlyFences === true && existing && !existing.deleted_at) carryStoredDbOnlyLabels(parsed.frontmatter, existing.frontmatter);
 
-    const collisionOwner = collidingSlugOwner(existing, slug, opts.sourceRoot, opts.sourcePath);
-    if (collisionOwner) {
-      process.stderr.write(
-        `[import] slug collision: ${opts.sourcePath} and ${collisionOwner} both map to ${slug} ` +
-        `in source ${sourceId ?? 'default'}; keeping ${collisionOwner}. Rename one file to import both.\n`
-      );
-      return { slug, status: 'skipped', chunks: 0, skip_reason: 'slug_collision' };
-    }
+    const collision = slugCollisionSkip(existing, slug, opts.sourceRoot, opts.sourcePath, sourceId ?? 'default');
+    if (collision) return collision;
 
     // #2044 / #4548: remote get_page/fetch intentionally strip non-'world'
     // facts rows before an untrusted caller ever sees them. A documented
@@ -1066,6 +1060,7 @@ export async function importFromFile(
     return importCodeFile(engine, relativePath, content, tagImportOriginUri({
       noEmbed: opts.noEmbed,
       sourceId: opts.sourceId, history: opts.history,
+      sourceRoot: resolve(filePath, ...relativePath.split(/[\\/]/).map(() => '..')),
     }, pathToFileURL(realpathOrResolve(filePath)).href));
   }
 
@@ -1224,7 +1219,8 @@ export async function importCodeFile(
   relativePath: string,
   content: string,
   opts: { noEmbed?: boolean; force?: boolean; sourceId?: string; history?: import('./page-state/versions.ts').VersionHistory;
-    prepare?: (prepared: import('./persistence/prepared-import.ts').PreparedContentImport) => Promise<ImportResult> } = {},
+    prepare?: (prepared: import('./persistence/prepared-import.ts').PreparedContentImport) => Promise<ImportResult>;
+    /** A file import's root: another live file there that owns the slug keeps it. */ sourceRoot?: string } = {},
 ): Promise<ImportResult> {
   if (needsEngineScope(engine)) return withEngineScope(engine, () => importCodeFile(engine, relativePath, content, opts));
   const originUri = getImportOriginUri(opts);
@@ -1276,6 +1272,9 @@ export async function importCodeFile(
   // mirrors that default instead of matching the slug in ANY source (the
   // unscoped-check/scoped-write bug class).
   const existing = await engine.getPage(slug, { sourceId: sourceId ?? 'default', includeDeleted: true });
+  // slugifyCodePath flattens a path (`src/jobs-watch.ts`, `src/jobs/watch.ts`, `src/jobs.watch.ts`): the live owner keeps the slug.
+  const collision = slugCollisionSkip(existing, slug, opts.sourceRoot, relativePath, sourceId ?? 'default');
+  if (collision) return collision;
   const parsedPage: ParsedPage = { type: 'code', title, compiled_truth: storageContent, timeline: '',
     frontmatter: { ...existing?.frontmatter, language: lang, file: relativePath }, tags: ['code', lang] };
   if (!opts.force && existing?.content_hash === hash && !existing.deleted_at && existing.text_projection_revision === existing.knowledge_revision) {

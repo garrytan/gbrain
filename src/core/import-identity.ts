@@ -7,7 +7,7 @@ import { existsSync, realpathSync } from 'fs';
 import { basename, resolve, sep } from 'path';
 import type { BrainEngine } from './engine.ts';
 import type { Page } from './types.ts';
-import { slugifyPath } from './sync.ts';
+import { resolveSlugForPath } from './sync.ts';
 
 export interface ImportIdentityInput {
   sourceId: string;
@@ -151,7 +151,7 @@ export function collidingSlugOwner(existing: Pick<Page, 'source_path' | 'deleted
   sourceRoot: string | undefined, sourcePath: string | undefined): string | null {
   const owner = existing?.source_path;
   if (!owner || existing?.deleted_at || sourceRoot === undefined || sourcePath === undefined) return null;
-  if (owner === sourcePath || sourcePath === `${slug}.md` || slugifyPath(owner) !== slug) return null;
+  if (owner === sourcePath || sourcePath === `${slug}.md` || resolveSlugForPath(owner) !== slug) return null;
   const ownerFile = pathUnderRoot(sourceRoot, owner);
   const candidateFile = pathUnderRoot(sourceRoot, sourcePath);
   if (ownerFile === null || candidateFile === null) return null;
@@ -160,6 +160,18 @@ export function collidingSlugOwner(existing: Pick<Page, 'source_path' | 'deleted
   } catch {
     return null;
   }
+}
+
+/**
+ * The import result for a file whose slug another live file owns (`collidingSlugOwner`), after a warning naming both
+ * paths; null when there is no such owner. Markdown and code imports skip the same way.
+ */
+export function slugCollisionSkip(existing: Pick<Page, 'source_path' | 'deleted_at'> | null, slug: string,
+  sourceRoot: string | undefined, sourcePath: string | undefined, sourceId: string): { slug: string; status: 'skipped'; chunks: 0; skip_reason: 'slug_collision' } | null {
+  const owner = collidingSlugOwner(existing, slug, sourceRoot, sourcePath);
+  if (!owner) return null;
+  process.stderr.write(`[import] slug collision: ${sourcePath} and ${owner} both map to ${slug} in source ${sourceId}; keeping ${owner}. Rename one file to import both.\n`);
+  return { slug, status: 'skipped', chunks: 0, skip_reason: 'slug_collision' };
 }
 
 /**
