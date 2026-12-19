@@ -15,7 +15,7 @@
  * (identity hash including the password), a password echoed into fix argv,
  * or DDL issued through a route that was never proven to be the same database.
  * Not covered elsewhere: no other suite fills a real Postgres disk.
- * The ENOSPC case starts its own pgvector/pgvector:pg16 container with a
+ * The ENOSPC case starts its own pgvector/pgvector:pg16-bookworm container with a
  * 64 MiB tmpfs tablespace and needs Docker; it is skipped visibly without it.
  */
 import { afterAll, describe, expect } from 'bun:test';
@@ -44,7 +44,7 @@ const dockerAvailable = !!Bun.which('docker') && docker('info', '--format', '{{.
 async function tmpfsTarget(): Promise<TargetDb & { container: string; fill(leaveKb: number): void; drain(): void }> {
   const container = `gbrain-graduation-enospc-${randomUUID().slice(0, 8)}`;
   const started = docker('run', '-d', '--name', container, '--tmpfs', '/small:rw,size=64m,mode=1777', '-e', 'POSTGRES_PASSWORD=postgres',
-    '-e', 'POSTGRES_DB=gbrain_test', '-p', '127.0.0.1::5432', 'pgvector/pgvector:pg16');
+    '-e', 'POSTGRES_DB=gbrain_test', '-p', '127.0.0.1::5432', 'pgvector/pgvector:pg16-bookworm');
   if (started.code !== 0) throw new Error(`docker run: ${started.err}`);
   cleanups.push(async () => { docker('rm', '-f', container); });
   const port = docker('port', container, '5432/tcp').out.split(':').pop();

@@ -8,7 +8,7 @@ history lives in `CHANGELOG.md`, per-file detail in the tests and
 ## Quick start
 
 Prerequisites: Bun 1.4.4 or newer (CI pins 1.4.4), Git, and bash. E2E needs
-Docker for a `pgvector/pgvector:pg16` container and Python 3 on `PATH` (the E2E
+Docker for a `pgvector/pgvector:pg16-bookworm` container and Python 3 on `PATH` (the E2E
 runner validates Bun's JUnit reports with the standard-library XML parser).
 
 ```bash
@@ -1607,7 +1607,7 @@ skipping with "DATABASE_URL unset" is a silent regression, not caution.
    docker run -d --name gbrain-test-pg \
      -e POSTGRES_USER=postgres -e POSTGRES_PASSWORD=postgres \
      -e POSTGRES_DB=gbrain_test \
-     -p 127.0.0.1:PORT:5432 pgvector/pgvector:pg16
+     -p 127.0.0.1:PORT:5432 pgvector/pgvector:pg16-bookworm
    ```
    Ready check: `docker exec gbrain-test-pg pg_isready -U postgres`
 4. **Bootstrap the schema** (required — fresh containers have no `oauth_clients`,

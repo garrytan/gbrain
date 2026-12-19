@@ -6,6 +6,8 @@
  * image must never fork into two drifting literals).
  */
 
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { describe, expect, it } from 'bun:test';
 
 import {
@@ -46,8 +48,25 @@ describe('isGbrainDockerUrl', () => {
 describe('constants pinned (the DRY seam between the init rung and the repair arm)', () => {
   it('container name, image, and host port are the published contract', () => {
     expect(GBRAIN_PG_CONTAINER).toBe('gbrain-postgres');
-    expect(GBRAIN_PG_IMAGE).toBe('pgvector/pgvector:pg16');
+    expect(GBRAIN_PG_IMAGE).toBe('pgvector/pgvector:pg16-bookworm');
     // The port backs isGbrainDockerUrl's match — pin it so a drift is loud.
     expect(GBRAIN_PG_HOST_PORT).toBe(5434);
+  });
+});
+
+describe('the pgvector image names its Debian release (#11866)', () => {
+  // The bare `pgvector/pgvector:pg16` tag moved to Debian 13 (glibc 2.41), whose en_US.utf8 lowercases 27 code points
+  // the shadow seed's en-us-v1 fold leaves alone, so `gbrain engine shadow seed` refused every brain the init rung made
+  // there and the shadow E2E files failed on a local test database while CI's pinned image passed.
+  const ROOT = join(import.meta.dir, '..');
+  const files = ['docker-compose.test.yml', 'CONTRIBUTING.md', 'docs/TESTING.md', 'test/e2e/graduation-faults.test.ts'];
+
+  it('the init rung, the local test database and the docs that start one use the same release-named image', () => {
+    expect(GBRAIN_PG_IMAGE).toMatch(/^pgvector\/pgvector:pg\d+-bookworm$/);
+    for (const file of files) {
+      const refs = readFileSync(join(ROOT, file), 'utf8').match(/pgvector\/pgvector:pg\d+[\w.@:-]*/g) ?? [];
+      expect(refs.length).toBeGreaterThan(0);
+      expect({ file, other: refs.filter(ref => ref !== GBRAIN_PG_IMAGE) }).toEqual({ file, other: [] });
+    }
   });
 });

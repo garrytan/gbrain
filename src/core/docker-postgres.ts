@@ -15,7 +15,12 @@
 import { spawnSync } from './spawn.ts';
 
 export const GBRAIN_PG_CONTAINER = 'gbrain-postgres';
-export const GBRAIN_PG_IMAGE = 'pgvector/pgvector:pg16';
+/**
+ * The Debian 12 build, named by its release: the bare `pg16` tag moved to Debian 13, whose glibc 2.41 `en_US.utf8`
+ * lowercases 27 code points the shadow seed's `en-us-v1` fold leaves alone, so `gbrain engine shadow seed` refuses
+ * a brain created on it (src/shadow/seed-fingerprint-context.ts). The CI image is the same build (docker-compose.ci.yml).
+ */
+export const GBRAIN_PG_IMAGE = 'pgvector/pgvector:pg16-bookworm';
 export const GBRAIN_PG_HOST_PORT = 5434;
 
 function docker(
