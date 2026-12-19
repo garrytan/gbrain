@@ -312,6 +312,9 @@ export interface MinionJobContext {
   isActive(): Promise<boolean>;
   /** Read unread inbox messages (marks as read). */
   readInbox(): Promise<InboxMessage[]>;
+  /** Every child_done message posted to this job, oldest first, read or not; marks nothing read, so a parent that
+   *  runs again (a retry, a stall requeue, a shutdown hand-back) reads what its earlier run read. */
+  readChildCompletions?(): Promise<ChildDoneMessage[]>;
 }
 
 export type MinionHandler = (job: MinionJobContext) => Promise<unknown>;

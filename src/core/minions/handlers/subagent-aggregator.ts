@@ -54,12 +54,17 @@ export async function subagentAggregatorHandler(ctx: MinionJobContext): Promise<
 
   // Read every child_done inbox message addressed to this job. By the time
   // we're claimed, the queue layer has posted one per child terminal
-  // transition. The `readInbox` method marks messages as read so future
-  // claims don't re-process them.
-  const messages = await ctx.readInbox();
+  // transition. They are read without being consumed: an aggregator that runs
+  // again (its first attempt failed after the read, a stall requeue, a worker
+  // restart, `jobs retry`) must see the same messages, or every child reads as
+  // failed. `readInbox` (which marks them read) is the fallback for a context
+  // without the non-consuming read.
+  const payloads = ctx.readChildCompletions
+    ? await ctx.readChildCompletions()
+    : (await ctx.readInbox()).map(m => m.payload);
   const childDoneByChildId = new Map<number, ChildDoneMessage>();
-  for (const m of messages) {
-    const payload = parseChildDone(m.payload);
+  for (const p of payloads) {
+    const payload = parseChildDone(p);
     if (!payload) continue;
     childDoneByChildId.set(payload.child_id, payload);
   }
