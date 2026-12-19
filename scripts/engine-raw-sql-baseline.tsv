@@ -225,7 +225,7 @@ src/commands/reindex-code.ts	execute_raw	2
 src/commands/reindex-multimodal.ts	sql_template	5
 src/commands/reindex-search-vector.ts	execute_raw	3
 src/commands/reindex-synopsis.ts	execute_raw	2
-src/commands/reindex-vectors.ts	execute_raw	2
+src/commands/reindex-vectors.ts	execute_raw	5	#11911: a rebuild runs on a reserved Postgres connection with statement_timeout lifted (SET, REINDEX/DROP CONCURRENTLY, RESET), as embedding-ann-build.ts does; the listing reads indisvalid to drop interrupted copies
 src/commands/reindex.ts	execute_raw	4
 src/commands/repair-jsonb.ts	driver_call	4
 src/commands/repair-propose.ts	execute_raw	1
