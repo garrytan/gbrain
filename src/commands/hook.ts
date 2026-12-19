@@ -86,7 +86,7 @@ import { captureSpecFor } from '../core/transcripts/capture-spec.ts';
 import {
   heartbeatPath,
   hookStatusPath,
-  readHeartbeatTail,
+  readHeartbeatTail, readHookFailureWindow,
   writeHeartbeat as writeHeartbeatShared,
   type HookHeartbeatEntry,
 } from '../core/context/hook-heartbeat.ts';
@@ -735,7 +735,7 @@ async function pushStatusNote(): Promise<string | null> {
  * notice is for broken, not for absent.
  */
 async function hookFailureNotice(): Promise<string | null> {
-  const tail = await readHeartbeatTail(HEARTBEAT_FAILURE_WINDOW);
+  const tail = await readHookFailureWindow(HEARTBEAT_FAILURE_WINDOW);
   if (tail.length === 0) return null;
   const failures = tail.filter((e) => e.outcome === 'error').length;
   if (failures / tail.length > HEARTBEAT_FAILURE_RATE_THRESHOLD) {

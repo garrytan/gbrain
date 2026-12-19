@@ -581,8 +581,9 @@ export async function statusReport(ws: string, opts: StatusReportOpts = {}): Pro
   try {
     // Lazy import (core→commands, the sweep.ts precedent) — hook.ts is
     // engine-free, and a partially-built tree must not break status.
-    const { readHeartbeatTail, HEARTBEAT_FAILURE_WINDOW } = await import('../../commands/hook.ts');
-    const tail = await readHeartbeatTail(HEARTBEAT_FAILURE_WINDOW);
+    const { HEARTBEAT_FAILURE_WINDOW } = await import('../../commands/hook.ts');
+    const { readHookFailureWindow } = await import('../context/hook-heartbeat.ts');
+    const tail = await readHookFailureWindow(HEARTBEAT_FAILURE_WINDOW);
     if (tail.length > 0) {
       hookFailureRate = tail.filter((e) => e.outcome === 'error').length / tail.length;
     }
