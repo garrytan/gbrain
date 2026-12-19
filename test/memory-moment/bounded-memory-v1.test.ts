@@ -1473,13 +1473,15 @@ describe('RIGHT-MEMORY-285825 PR #2 — bounded-memory-v1 (PGLite + Contract)', 
         const strictPushTurn = await withCallerAccess(widenedCaller, () =>
           assembleTurnContext(engine, {
             sourceId: 'default',
-            window: [{ role: 'user', text: 'Check Private Roadmap Example' }],
-            sessionOnly: false,
+            window: [{ role: 'user', text: 'Tell me about Acme Example and Private Roadmap Example' }],
+            sessionOnly: true,
             sessionId: 'strict-push-turn-priv',
             boundedMemory: { enabled: true },
           }),
         );
         expect(strictPushTurn.bounded_memory?.items.some((i) => i.claim.includes('alpha-999') || i.claim.includes('Confidential'))).toBe(false);
+        expect(strictPushTurn.bounded_memory?.outcome).toBe('items');
+        expect(strictPushTurn.bounded_memory?.items.some((i) => i.source.slug === 'companies/acme-example')).toBe(true);
 
         // Widened remote context_pack pull under visibility_ceiling:'world' must NOT leak private-card entityFacts or derived-private cards
         const widenedPull = (await withCallerAccess(widenedCaller, () =>
