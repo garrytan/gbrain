@@ -25,6 +25,7 @@ import { diskMetafileHeads, firstMetafileHead, gitMetafileHeads, metafilePagePre
 import { resolveSourceLocalFilePath } from '../markdown.ts';
 import { resolvePageWriteTarget, scannerSlugRootMode } from '../write-through.ts';
 import { managedPersistenceEnabled } from './ownership.ts';
+import { listEverCommittedPaths } from '../sync-reconcile.ts';
 import type { PageSnapshot } from '../page-state/types.ts';
 import type { SqlEngine, WriteRequest } from './model.ts';
 
@@ -111,7 +112,9 @@ let scanLimit = MISSING_FILES_SCAN_LIMIT;
 /** Tests only: a smaller per-source scan limit (null restores the default). */
 export function __setMissingFilesScanLimitForTests(limit: number | null): void { scanLimit = limit ?? MISSING_FILES_SCAN_LIMIT; }
 
-export interface MissingRecordedFiles { source_id: string; pages: Array<{ slug: string; source_path: string }>; inspected: number; truncated: boolean; limit: number }
+export interface MissingRecordedFiles { source_id: string; pages: Array<{ slug: string; source_path: string }>;
+  /** #8816: absent files Git never held; a full sync keeps these pages (sync/full.ts), so they are not in `pages`. */
+  kept: Array<{ slug: string; source_path: string }>; inspected: number; truncated: boolean; limit: number }
 
 /**
  * GBRA-150: whether a recorded nested metafile is a page the way `sync --full` judges it: its file under `root`, else its
@@ -151,12 +154,16 @@ export async function scanMissingRecordedFiles(engine: BrainEngine, sourceId: st
   const scopeRel = (path: string) => files.get(path) ?? path;
   const metafilePage = recordedMetafilePage(metafilePages, root, source.last_commit, scopeRel);
   const inspected = rows.slice(0, scanLimit).filter(row => isSyncable(row.source_path, { strategy, metafilePage, scopeRel }));
-  const result: MissingRecordedFiles = { source_id: sourceId, pages: [], inspected: inspected.length, truncated, limit: scanLimit };
+  const result: MissingRecordedFiles = { source_id: sourceId, pages: [], kept: [], inspected: inspected.length, truncated, limit: scanLimit };
   if (!inspected.length) return result;
   const { collectSyncableFiles } = await import('../../commands/import.ts');
   const present = new Set(collectSyncableFiles(root, { strategy, metafilePages }).map(file => resolve(file)));
-  for (const row of inspected) {
-    if (!present.has(resolve(fileOf(row)))) result.pages.push({ slug: row.slug, source_path: row.source_path });
+  const absent = inspected.filter(row => !present.has(resolve(fileOf(row))));
+  // The full sync's own rule: it deletes only paths history shows were once committed. No readable history: unchanged.
+  const committed = absent.length ? listEverCommittedPaths(root) : null;
+  for (const row of absent) {
+    const never = committed !== null && !committed.has(row.source_path.replace(/\\/g, '/'));
+    (never ? result.kept : result.pages).push({ slug: row.slug, source_path: row.source_path });
   }
   return result;
 }
