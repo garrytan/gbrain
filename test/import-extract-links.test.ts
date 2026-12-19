@@ -358,8 +358,13 @@ describe('gbrain import extracts wikilink and frontmatter graph edges by default
 
       // Pin updated_at to a timestamp with both non-zero milliseconds (.876) and microseconds (543)
       // above LINK_EXTRACTOR_VERSION_TS, then extract via opts.slugs (no pre-populated stamp).
+      const versionTs = await effectiveLinkExtractorWatermark(managed);
+      const pinnedIso = new Date(Math.floor(Date.parse(versionTs) / 1000) * 1000 + (51 * 3600 + 51 * 60 + 35) * 1000 + 876)
+        .toISOString()
+        .replace(/Z$/, '543Z');
       await managed.executeRaw(
-        "UPDATE pages SET updated_at = '2026-12-03T03:51:35.876543Z'::timestamptz, links_extracted_at = NULL WHERE slug = 'people/alice-example'",
+        "UPDATE pages SET updated_at = $1::timestamptz, links_extracted_at = NULL WHERE slug = 'people/alice-example'",
+        [pinnedIso],
       );
       const res = await extractManagedStaleLinks(managed, {
         sourceId: 'default',
@@ -375,15 +380,14 @@ describe('gbrain import extracts wikilink and frontmatter graph edges by default
           to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS updated_iso
          FROM pages WHERE slug = 'people/alice-example'`,
       );
-      expect(row?.updated_iso).toBe('2026-12-03T03:51:35.876543Z');
-      expect(row?.extracted_iso).toBe('2026-12-03T03:51:35.876543Z');
+      expect(row?.updated_iso).toBe(pinnedIso);
+      expect(row?.extracted_iso).toBe(pinnedIso);
       expect(row?.equal).toBe(true);
 
       // A subsequent edit 100 microseconds later must immediately show up as stale (no +1ms/Date.now overshoot).
       await managed.executeRaw(
         "UPDATE pages SET updated_at = updated_at + interval '100 microseconds' WHERE slug = 'people/alice-example'",
       );
-      const versionTs = await effectiveLinkExtractorWatermark(managed);
       const staleAfterEdit = await managed.executeRaw<{ stale: boolean }>(
         "SELECT (links_extracted_at IS NULL OR links_extracted_at < GREATEST(updated_at, $1::timestamptz)) AS stale FROM pages WHERE slug = 'people/alice-example'",
         [versionTs],

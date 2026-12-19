@@ -149,6 +149,12 @@ export interface FileDiagnostics {
    * and does not hold the watermark.
    */
   subagentRollout?: boolean;
+  /**
+   * #12830: a Codex guardian_review approval rollout skipped by default (not
+   * drift; does not hold the watermark). Opt in via --include-guardian or
+   * transcripts.codex.include_guardian.
+   */
+  guardianReviewSkipped?: boolean;
 }
 
 export interface ParseSessionsOpts {
@@ -166,6 +172,8 @@ export interface ParseSessionsOpts {
   statfs?: import('./hermes-snapshot.ts').StatfsFn;
   /** Optional snapshot temp root override (defaults to os.tmpdir()). */
   tmpRoot?: string;
+  /** #12830: opt in to importing Codex guardian_review approval rollouts (skipped by default). */
+  includeGuardian?: boolean;
 }
 
 export interface TranscriptAdapter {
