@@ -175,8 +175,10 @@ export function withGlobalLlmHaltCooldown(
 
     try {
       const result = await handler(job);
-      // Success clears the cooldown AND the shared rate-limit streak.
-      cooldowns.delete(key);
+      // Success clears the cooldown AND the shared rate-limit streak. #12276: only the entry this call was admitted
+      // under, or a streak-only one; a cooldown armed while it ran (its probe perhaps still out) stays.
+      const current = cooldowns.get(key);
+      if (current === state || current?.until === 0) cooldowns.delete(key);
       return result;
     } catch (err) {
       // Deferrals thrown by a nested wrapper must pass through untouched.
@@ -184,13 +186,11 @@ export function withGlobalLlmHaltCooldown(
         // But a PROBE that deferred never settled the outage question: release
         // the probe slot (and the lapsed gate) or probeInFlight stays latched
         // forever and every later job — including the requeued probe itself —
-        // defers on the 15s cadence until worker restart.
-        if (isProbe) {
-          const s = cooldowns.get(key);
-          if (s) {
-            s.probeInFlight = false;
-            s.until = 0;
-          }
+        // defers on the 15s cadence until worker restart. #12276: its own entry
+        // only; a cooldown re-armed while it ran stays.
+        if (isProbe && state && cooldowns.get(key) === state) {
+          state.probeInFlight = false;
+          state.until = 0;
         }
         throw err;
       }
@@ -204,14 +204,12 @@ export function withGlobalLlmHaltCooldown(
       const cls = isWriteRefusal ? null : haltedClassOf(trackerFor(key).observe(observeErr));
       if (cls) {
         armCooldown(key, cls, now(), isProbe);
-      } else if (isProbe) {
+      } else if (isProbe && state && cooldowns.get(key) === state) {
         // Non-halt failure settles the probe without re-arming — the outage
         // condition is gone even though this item failed on its own merits.
-        const s = cooldowns.get(key);
-        if (s) {
-          s.probeInFlight = false;
-          s.until = 0;
-        }
+        // #12276: unless a cooldown was re-armed while it ran; that one stays.
+        state.probeInFlight = false;
+        state.until = 0;
       }
       throw err; // the failing job stays a VISIBLE failure (normal retry path)
     }
