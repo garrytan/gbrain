@@ -61,7 +61,7 @@ import { extractImportLinks, importLinksJsonFields, importLinksResultFields, imp
 import { wrapShadowSibling } from '../shadow/state.ts';
 import { errnoCodeOf, errorMessageOf, isConfirmedMissingError, parseGitUnreadableDirs, type UncheckablePath } from './sync/uncheckable.ts';
 import { formatRemovableVolumeTccMessage, handleRemovableVolumeWalkError } from '../core/macos-removable-volume.ts';
-import { assertHostRemovableVolumeReadable, hostMacOsVolumeProbe } from './macos-removable-volume-host.ts';
+import { assertHostRemovableVolumeReadable, hostMacOsVolumeProbe, rethrowHostRemovableVolumeTcc } from './macos-removable-volume-host.ts';
 
 /** Return a refusal when an import target lies outside every admitted root. */
 export function configuredRootImportError(dir: string, configuredRoots: string[]): string | null {
@@ -525,7 +525,7 @@ export async function runImport(
   try {
     dir = resolveImportTargetDir(dirArg);
   } catch (e) {
-    if (e instanceof OperationError) throw e;
+    rethrowHostRemovableVolumeTcc(dirArg, e, 'import');
     console.error(`Import target is not readable: ${dirArg} (${e instanceof Error ? e.message : String(e)})`); throw new ImportAbortError(`import target not readable: ${dirArg}`);
   }
   const ownedRefusal = (await import('./import-source-refusal.ts')).ownedFolderImportRefusal(dir); if (ownedRefusal) throw new ImportAbortError(ownedRefusal.message, 1, undefined, ownedRefusal);

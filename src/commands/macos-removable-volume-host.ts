@@ -11,14 +11,18 @@ import { gbrainPath, isThinClient, loadConfig, toEngineConfig } from '../core/co
 import { rethrowCapabilityRefusal } from '../core/engine-capability-refusal.ts';
 import { hostIdFor } from '../core/persistence/identity.ts';
 import { getWorktreeBinding, readManagedMode } from '../core/persistence/ownership.ts';
+import { OperationError } from '../core/ops/contract.ts';
+import { heldLockFor } from '../core/pglite-lock.ts';
 import { launchdPlistPath } from '../core/serve-service.ts';
 import { probeStatus } from '../mcp/status-mode.ts';
 import { guardMissingBrainAtLock, missingBrainRefusal } from './doctor/missing-brain.ts';
 import {
   assessMacOsLaunchAgentUpgradeRisk,
   assertRemovableVolumeReadable,
+  classifyRemovableVolumeTccFailure,
   findRemovableVolumeTccFailures,
   probeDirectoryReadAccess,
+  removableVolumeTccOpError,
   resolveMacOsVolumeProbe,
   type ConfiguredLocalPath,
   type DirectoryReadProbeResult,
@@ -80,6 +84,22 @@ export function assertHostRemovableVolumeReadable(
     operation: opts.operation,
     probe: hostMacOsVolumeProbe(opts.probe),
   });
+}
+
+/**
+ * Re-throw an already-structured OperationError or a classified macOS removable-volume
+ * TCC failure for a raw operator path (normalizing relative paths without calling path.resolve).
+ */
+export function rethrowHostRemovableVolumeTcc(
+  rawPath: string,
+  err: unknown,
+  operation: 'import' | 'sync' | 'watch' | 'serve' | 'doctor',
+  opts?: MacOsVolumeProbeOpts,
+): void {
+  if (err instanceof OperationError) throw err;
+  const candidatePath = rawPath.startsWith('/') ? rawPath : `${process.cwd()}/${rawPath}`;
+  const tcc = classifyRemovableVolumeTccFailure(candidatePath, err, hostMacOsVolumeProbe(opts));
+  if (tcc) throw removableVolumeTccOpError(tcc, { operation });
 }
 
 /**
@@ -189,9 +209,11 @@ export async function checkUpgradeMacOsRemovableVolumeRisk(
     try {
       const cfg = loadConfig();
       const status = cfg && !isThinClient(cfg) ? probeStatus() : null;
-      const localDbDir = cfg && !cfg.database_url ? (cfg.database_path ?? gbrainPath('brain.pglite')) : null;
+      const pgliteDir = cfg ? (cfg.database_path ?? gbrainPath('brain.pglite')) : null;
+      const localDbDir = cfg && !cfg.database_url ? pgliteDir : null;
       const localMissingOrBusy = Boolean(
-        missingBrainRefusal()
+        (pgliteDir && heldLockFor(pgliteDir))
+        || missingBrainRefusal()
         || status !== null
         || (localDbDir && !existsSync(join(localDbDir, 'PG_VERSION'))),
       );

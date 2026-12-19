@@ -239,7 +239,10 @@ async function hostSources(withHeartbeats = true): Promise<{ sources: ProcessSou
       notes.push(`The consumer heartbeat rows could not be read (${(error as Error).message}); builds come from the PID file, the worker registry and process start times.`);
     }
   } else {
-    const macRisk = await checkUpgradeMacOsRemovableVolumeRisk(detectRuntimeInstallMethod()).catch(() => null);
+    const macRisk = await checkUpgradeMacOsRemovableVolumeRisk(
+      detectRuntimeInstallMethod(),
+      withHeartbeats ? undefined : { engine: null },
+    ).catch(() => null);
     if (macRisk) notes.push(macRisk.message);
   }
   const { resolveExistingSupervisorPidFile } = await import('../core/minions/supervisor.ts');

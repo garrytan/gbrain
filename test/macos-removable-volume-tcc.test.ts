@@ -21,7 +21,9 @@ import {
   checkUpgradeMacOsRemovableVolumeRisk,
   collectConfiguredLocalPaths,
   probeHostDirectoryReadAccess,
+  rethrowHostRemovableVolumeTcc,
 } from '../src/commands/macos-removable-volume-host.ts';
+import { heldLockFor } from '../src/core/pglite-lock.ts';
 import { collectSyncableFiles, runImport } from '../src/commands/import.ts';
 import { isLocalPathPresentOrTccBlocked, partitionMissingPathSources } from '../src/commands/sync/missing-path.ts';
 import { formatUncheckableWarning } from '../src/commands/sync/uncheckable.ts';
@@ -721,6 +723,38 @@ describe('gbrain doctor and upgrade preflight warnings for macOS removable volum
       expect(doctorAdvisory.message).toContain('/Volumes/ExternalSSD/vault');
       expect(doctorAdvisory.message).toContain('cdhash');
       expect((doctorAdvisory.details as { macos_removable_volume?: { kind?: string } })?.macos_removable_volume?.kind).toBe('ad_hoc_cdhash_churn');
+
+      // rethrowHostRemovableVolumeTcc turns removable-volume EPERM on raw import paths into OperationError
+      expect(() => rethrowHostRemovableVolumeTcc('/Volumes/ExternalSSD/notes', errnoError('EPERM', 'EPERM: operation not permitted'), 'import', {
+        platform: 'darwin',
+        isBootVolume: () => false,
+      })).toThrow(/macOS Removable Volumes/);
+
+      // checkUpgradeMacOsRemovableVolumeRisk skips opening when THIS process already holds the PGLite lock (no 30s self-deadlock)
+      const heldHome = makeTempDir('gbrain-home-heldlock-');
+      const heldDbDir = join(heldHome, '.gbrain', 'brain.pglite');
+      mkdirSync(join(heldHome, '.gbrain'), { recursive: true });
+      writeFileSync(join(heldHome, '.gbrain', 'config.json'), JSON.stringify({ engine: 'pglite', database_path: heldDbDir, sync: { repo_path: '/Volumes/ExternalSSD/held-notes' } }), 'utf8');
+      const heldEngine = new PGLiteEngine();
+      await heldEngine.connect({ engine: 'pglite', database_path: heldDbDir });
+      try {
+        expect(heldLockFor(heldDbDir)).not.toBeNull();
+        await withEnv({ GBRAIN_HOME: heldHome }, async () => {
+          const risk = await checkUpgradeMacOsRemovableVolumeRisk('binary', {
+            probe: {
+              platform: 'darwin',
+              isBootVolume: () => false,
+              hasLaunchAgent: true,
+              statSync: () => ({ isDirectory: () => true }),
+              readdirSync: () => ['README.md'],
+            },
+          });
+          expect(risk?.kind).toBe('ad_hoc_cdhash_churn');
+          expect(risk?.removablePaths.some((p) => p.path === '/Volumes/ExternalSSD/held-notes')).toBe(true);
+        });
+      } finally {
+        await heldEngine.disconnect();
+      }
 
       // checkUpgradeMacOsRemovableVolumeRisk reads config.json database_path AND never creates a missing PGLite brain on disk
       const dbHome = makeTempDir('gbrain-home-dbpath-');
