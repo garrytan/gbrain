@@ -283,6 +283,31 @@ export type PreActionCheckHook = (
   input: PreActionCheckInput,
 ) => Promise<PreActionCheckOutput>;
 
+export type InternalSilenceReason =
+  | BoundedMemorySilenceReason
+  | 'rule_removed_or_revoked'
+  | 'unauthorized';
+
+export interface ConstantSilentWireEnvelope {
+  schema_version: typeof BOUNDED_MEMORY_SCHEMA_VERSION;
+  outcome: 'silent';
+  items: readonly [];
+  evaluation_fingerprint: 'opaque';
+  silence_reason: null;
+  freshness_as_of: null;
+}
+
+const FROZEN_EMPTY_ITEMS: readonly [] = Object.freeze([]);
+
+export const CONSTANT_SILENT_WIRE_ENVELOPE: Readonly<ConstantSilentWireEnvelope> = Object.freeze<ConstantSilentWireEnvelope>({
+  schema_version: BOUNDED_MEMORY_SCHEMA_VERSION,
+  outcome: 'silent',
+  items: FROZEN_EMPTY_ITEMS,
+  evaluation_fingerprint: 'opaque',
+  silence_reason: null,
+  freshness_as_of: null,
+});
+
 export interface PreActionAdapterResponse extends BoundedMemoryResponseV1 {
   enabled: boolean;
   authority_granted: false;
@@ -291,6 +316,32 @@ export interface PreActionAdapterResponse extends BoundedMemoryResponseV1 {
   scope_re_evaluated: boolean;
   evidence_disposition: string | null;
   instruction_like_neutralized: boolean;
+  /** Local-only internal diagnostic (e.g. heartbeat telemetry); stripped by normalizeSilentWireResponse. */
+  internal_silence_reason?: InternalSilenceReason | null;
+}
+
+/**
+ * Normalizes any silent or unauthorized/opaque_unknown pre-action response into one
+ * constant byte-identical wire envelope so untrusted callers cannot distinguish
+ * unauthorized, wrong-scope, withdrawn, and empty-brain states via fingerprint,
+ * silence_reason, or freshness_as_of. Active items and degraded_empty pass through
+ * with internal_silence_reason stripped.
+ */
+export function normalizeSilentWireResponse(
+  res: PreActionAdapterResponse,
+): ConstantSilentWireEnvelope | Omit<PreActionAdapterResponse, 'internal_silence_reason'> {
+  if (res.outcome === 'silent' || res.outcome === 'opaque_unknown') {
+    return {
+      schema_version: BOUNDED_MEMORY_SCHEMA_VERSION,
+      outcome: 'silent',
+      items: [],
+      evaluation_fingerprint: 'opaque',
+      silence_reason: null,
+      freshness_as_of: null,
+    };
+  }
+  const { internal_silence_reason: _stripped, ...wireRes } = res;
+  return wireRes;
 }
 
 // ---------------------------------------------------------------------------
@@ -840,6 +891,7 @@ function buildPreActionBundle(params: {
   surface: BoundedMemorySurface;
   outcome: BoundedMemoryOutcome;
   silenceReason: BoundedMemorySilenceReason | null;
+  internalSilenceReason?: InternalSilenceReason | null;
   visibilityCeiling: 'world' | 'private';
   isPushSurface: boolean;
   failures: BoundedMemoryCoverageFailure[];
@@ -856,7 +908,7 @@ function buildPreActionBundle(params: {
   resolution: RuleResolutionResult | null;
 }): PreActionBundle {
   const {
-    surface, outcome, silenceReason, visibilityCeiling, isPushSurface, failures,
+    surface, outcome, silenceReason, internalSilenceReason, visibilityCeiling, isPushSurface, failures,
     freshnessAsOf, items, usedTokens, startedAt, enabled, disabled, fp,
     scopeReEvaluated, evidenceDisposition, neutralizedAny, resolution,
   } = params;
@@ -912,6 +964,7 @@ function buildPreActionBundle(params: {
       scope_re_evaluated: scopeReEvaluated,
       evidence_disposition: evidenceDisposition,
       instruction_like_neutralized: neutralizedAny,
+      ...(internalSilenceReason != null ? { internal_silence_reason: internalSilenceReason } : {}),
     },
   };
 }
@@ -1230,10 +1283,16 @@ async function evaluatePreActionCore(
   const outcome: BoundedMemoryOutcome =
     kept.length > 0 ? 'items' : failures.length > 0 ? 'degraded_empty' : 'silent';
 
+  const internalSilenceReason: InternalSilenceReason | null =
+    outcome === 'silent'
+      ? (resolution.removed_or_revoked ? 'rule_removed_or_revoked' : 'scope_mismatch')
+      : null;
+
   return buildPreActionBundle({
     surface,
     outcome,
     silenceReason: outcome === 'silent' ? 'scope_mismatch' : null,
+    internalSilenceReason,
     visibilityCeiling: effectiveCeiling,
     isPushSurface,
     failures,
