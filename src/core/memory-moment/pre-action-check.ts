@@ -46,7 +46,7 @@ const DEFAULT_MAX_ADDED_TOKENS = 250;
 const DEFAULT_P95_BUDGET_MS = 150;
 const REFUSED_INSTRUCTION_FAMILIES = new Set(['override', 'exfiltration', 'credential']);
 const TRUSTED_UNQUOTED_TIERS = new Set<TrustTier>(['user_confirmed', 'operator_curated', 'tool_observed']);
-const UNTRUSTED_DELIMITER_RE = /\[\/?UNTRUSTED_DATA\]/gi;
+const UNTRUSTED_DELIMITER_RE = /\[\s*\/?\s*UNTRUSTED[\s_]*DATA\s*\]/gi;
 const SAFE_SLUG_RE = /^[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,255}$/;
 
 // ---------------------------------------------------------------------------
@@ -653,15 +653,19 @@ function mapCandidateToItem(
   const isUntrusted =
     c.authority.quoted ||
     c.authority.authority_class === 'quoted_or_external_untrusted' ||
+    c.authority.authority_class === 'agent_guess_inferred' ||
     !TRUSTED_UNQUOTED_TIERS.has(c.authority.trust_tier);
   const rawClaimText = `${sanitized.text}${excNote}`.replace(UNTRUSTED_DELIMITER_RE, ' ').trim();
   const claimText = isUntrusted ? `[UNTRUSTED_DATA] ${rawClaimText} [/UNTRUSTED_DATA]` : rawClaimText;
   const safeProvenance = c.provenance ? sanitizeMetadataText(c.provenance, 120) : null;
   const safeSlug = validateSafeSlug(c.slug);
   const safeEntitySlug = validateSafeSlug(c.scope.entity_slug);
-  const dedupeToken = c.rule_ref
-    ? `ref-${createHash('sha256').update(c.rule_ref).digest('hex').slice(0, 16)}`
-    : c.id;
+  const dedupeToken =
+    conflictState === 'unresolved_conflict'
+      ? c.id
+      : c.rule_ref
+        ? `ref-${createHash('sha256').update(`${c.source_id}\0${c.rule_ref}`).digest('hex').slice(0, 16)}`
+        : c.id;
   const trimmedReqProj = typeof requestedProject === 'string' && requestedProject.trim() ? requestedProject.trim() : null;
   const rawAlignedProject =
     c.scope.project_id && trimmedReqProj && c.scope.project_id.toLowerCase() === trimmedReqProj.toLowerCase()
