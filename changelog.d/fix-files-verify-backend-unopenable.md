@@ -1,0 +1,4 @@
+**`gbrain files verify` names a configured storage backend it cannot open, instead of calling the rows phantoms and suggesting to delete them.**
+
+### Fixed
+- **`files verify` with storage settings that cannot be opened** — When the configured backend could not be opened (a missing or misspelled credential, an unknown backend name), `gbrain files verify` reported every cloud row as `UNVERIFIABLE (no storage backend configured)` and called the rows "almost certainly phantoms left by a backend-less upload/sync. Configure storage, or delete the rows.", advice that deletes the records of files that are stored. It now marks those rows `UNVERIFIABLE (the storage backend could not be opened)` and prints the backend's error with a hint to fix the storage settings; files kept in the brain repo are still checked, and the report with no storage settings at all is unchanged.
