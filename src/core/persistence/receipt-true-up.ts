@@ -65,7 +65,8 @@ export async function trueUpRequests(engine: BrainEngine, requestIds: Iterable<s
 }
 
 /** Config row: the sequence the one-shot compacted-receipt sweep has walked through (`done` once it reached the end). */
-export const COMPACTED_SWEEP_KEY = 'persistence.true_up.compacted_through';
+// Restart the old text-ordered walk once; its legacy cursor can sit past receipts it never visited.
+export const COMPACTED_SWEEP_KEY = 'persistence.true_up.compacted_through.numeric';
 
 /**
  * #6696: receipts compacted before this release (redacted for purged content,
@@ -81,7 +82,7 @@ export async function sweepCompactedReservations(engine: BrainEngine, scan = 100
   if (cursor === 'done') return { freed_bytes: 0, done: true };
   const after = cursor && /^\d+$/.test(cursor) ? cursor : '0';
   const window = await engine.executeRaw<{ id: string; sequence: string; compacted: boolean }>(`SELECT id,sequence::text AS sequence,compacted
-    FROM persistence_requests WHERE sequence>$1::bigint ORDER BY sequence LIMIT $2`, [after, scan]);
+    FROM persistence_requests WHERE sequence>$1::bigint ORDER BY persistence_requests.sequence LIMIT $2`, [after, scan]);
   if (!window.length) {
     await engine.setConfig(COMPACTED_SWEEP_KEY, 'done');
     return { freed_bytes: 0, done: true };

@@ -184,6 +184,92 @@ for (const kind of testBackends()) {
       expect(await engine.getConfig(COMPACTED_SWEEP_KEY)).toBe('done');
     });
 
+    // The window selects `sequence::text AS sequence`; ordering by that output name sorts as text ('1','10','11','2',...),
+    // so a cursor past '10' skipped 2..9 for good. The sweep must walk the bigint sequence.
+    check('the one-shot sweep walks every request in numeric sequence order and its cursor never skips one', async engine => {
+      const requests = await requestFixture(engine);
+      const ids: string[] = [];
+      for (let i = 1; i <= 11; i++) ids.push((await requests.admit(`sweep-${i}`)).id);
+      const sequences = (await engine.executeRaw<{ sequence: string }>('SELECT sequence::text AS sequence FROM persistence_requests WHERE id=ANY($1::uuid[]) ORDER BY persistence_requests.sequence', [ids])).map(r => r.sequence);
+      expect(sequences).toEqual(['1', '2', '3', '4', '5', '6', '7', '8', '9', '10', '11']);
+      const cursors: (string | null)[] = [];
+      for (let pass = 0; pass < 8; pass++) {
+        const step = await sweepCompactedReservations(engine, 2);
+        cursors.push(await engine.getConfig(COMPACTED_SWEEP_KEY));
+        if (step.done) break;
+      }
+      expect(cursors).toEqual(['2', '4', '6', '8', '10', '11', 'done']);
+    });
+
+    /** Reproduce the old text-order walk with a two-row window: it visits 1 and 10, but not compacted receipt 2. */
+    async function skippedReceipt(engine: BrainEngine) {
+      const requests = await requestFixture(engine);
+      const ids: string[] = [];
+      for (let i = 1; i <= 11; i++) ids.push((await requests.admit(`upgrade-${i}`)).id);
+      const claimed = (await claimNextWrite(engine, localHostId()))!;
+      await engine.transaction(tx => completeWrite(tx, claimed, 'failed', {}, { code: 'storage_error', message: 'generic failure' }));
+      // Receipt 2 was compacted by the older release, which retained its admission charge.
+      const skipped = ids[1]!;
+      await engine.transaction(async tx => {
+        await declarePersistenceProtocol(tx);
+        await tx.executeRaw("UPDATE persistence_requests SET state='failed',intent=NULL,compacted=true,error_message=NULL WHERE id=$1::uuid", [skipped]);
+      });
+      const before = await counters(engine);
+      const oldWindow = await engine.executeRaw<{ sequence: string }>(`SELECT sequence::text AS sequence FROM persistence_requests ORDER BY sequence LIMIT 2`);
+      expect(oldWindow.map(r => r.sequence)).toEqual(['1', '10']);
+      expect(Number((await row(engine, skipped)).terminal_reservation)).toBe(RECEIPT_RESERVATION_FLOOR);
+      return { skipped, before };
+    }
+
+    for (const legacyCursor of ['done', '10']) {
+      check(`an old text-order checkpoint ${legacyCursor} reruns the sweep and frees a skipped receipt`, async engine => {
+        const { skipped, before } = await skippedReceipt(engine);
+        const legacyKey = 'persistence.true_up.compacted_through';
+        await engine.setConfig(legacyKey, legacyCursor);
+        let freed = 0;
+        for (let pass = 0; pass < 8; pass++) {
+          const step = await sweepCompactedReservations(engine, 2);
+          freed += step.freed_bytes;
+          if (step.done) break;
+        }
+        const kept = retainedReceiptBytes(await row(engine, skipped), { stage: 'compacted' });
+        expect(freed).toBe(RECEIPT_RESERVATION_FLOOR - kept);
+        expect(freed).toBeGreaterThan(0);
+        expect(Number((await row(engine, skipped)).terminal_reservation)).toBe(kept);
+        for (const [key, value] of Object.entries(await counters(engine))) expect(value).toBe(before[key]! - freed);
+        expect(await engine.getConfig(legacyKey)).toBe(legacyCursor);
+        expect(await engine.getConfig(COMPACTED_SWEEP_KEY)).toBe('done');
+      });
+    }
+
+    check('a clean new sweep frees zero on later passes without decrementing counters again', async engine => {
+      const { skipped, before } = await skippedReceipt(engine);
+      let freed = 0;
+      for (let pass = 0; pass < 8; pass++) {
+        const step = await sweepCompactedReservations(engine, 2);
+        freed += step.freed_bytes;
+        if (step.done) break;
+      }
+      const kept = retainedReceiptBytes(await row(engine, skipped), { stage: 'compacted' });
+      expect(freed).toBe(RECEIPT_RESERVATION_FLOOR - kept);
+      expect(freed).toBeGreaterThan(0);
+      const clean = await counters(engine);
+      for (const [key, value] of Object.entries(clean)) expect(value).toBe(before[key]! - freed);
+      expect(await reservations(engine)).toBe(clean.brain!);
+      expect(await sweepCompactedReservations(engine, 2)).toEqual({ freed_bytes: 0, done: true });
+      expect(await counters(engine)).toEqual(clean);
+      // Even a full replay is harmless: trueUpRequests only shrinks an unchanged reservation.
+      await engine.setConfig(COMPACTED_SWEEP_KEY, '0');
+      for (let pass = 0; pass < 8; pass++) {
+        const step = await sweepCompactedReservations(engine, 2);
+        expect(step.freed_bytes).toBe(0);
+        if (step.done) break;
+      }
+      expect(await engine.getConfig(COMPACTED_SWEEP_KEY)).toBe('done');
+      expect(await counters(engine)).toEqual(clean);
+      expect(await reservations(engine)).toBe(clean.brain!);
+    });
+
     check('a lifecycle change recorded committed is charged its retained bytes, not 16 KiB', async engine => {
       const requests = await requestFixture(engine);
       const [writer] = await engine.executeRaw<{ id: string }>('SELECT id FROM persistence_local_writers LIMIT 1');

@@ -119,3 +119,6 @@ cfc4f7ed90206bf42de5596afcf1574624c874ba:test/search/term-evidence.test.ts:gener
 # read as generic-api-key; the tree now builds them via repeat(). These history-only fingerprints are not secrets.
 1e7503738dbef8baef4628aa36f621e2401eb6ac:test/converters/document-converter-hardening.test.ts:generic-api-key:983
 1e7503738dbef8baef4628aa36f621e2401eb6ac:test/converters/document-converter-hardening.test.ts:generic-api-key:1129
+# PR 11589: the first checkpoint name 'persistence.true_up.compacted_through.v2' read as generic-api-key; the tree now uses a digit-free name. History-only fingerprints, not secrets.
+c8ea8d694df58c3403a0ee645d28f4e05404857b:src/core/persistence/receipt-true-up.ts:generic-api-key:69
+c3f504523e265c0b3126b1c6bafedfc981778ff5:test/helpers/config-reader-registry.ts:generic-api-key:81
