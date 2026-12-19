@@ -179,7 +179,10 @@ async function prepare(engine: BrainEngine, row: WriteRequest, config: GBrainCon
     const number=Number(p.row_num);
     const target=edit.findFenceRow(parsed.takes,number,holders,row.slug);
     requiredHolders.add(target.holder);
-    if (target.resolvedAt) throw new TakesWriteError('already_resolved','Resolved takes are immutable.');
+    // A grade stored only in the database (unmanaged grade_takes, engine.resolveTake) resolves the take too: publication
+    // keeps it while the claim is unchanged (canonical-projections.ts), so the take is as immutable as a fenced grade.
+    const [graded]=await engine.executeRaw<{claim:string}>('SELECT claim FROM takes WHERE page_id=$1 AND row_num=$2 AND resolved_at IS NOT NULL',[snapshot.page.id,number]);
+    if (target.resolvedAt || graded?.claim===target.claim) throw new TakesWriteError('already_resolved','Resolved takes are immutable.');
     if (row.operation==='takes_remove') {
       const citing=parsed.takes.find(t=>t.rowNum!==number && Number(t.source?.match(/superseded by #(\d+)/)?.[1])===number);
       if (citing) throw takesRefusal('invalid_params',`Row #${number} replaces row #${citing.rowNum}.`,row,
