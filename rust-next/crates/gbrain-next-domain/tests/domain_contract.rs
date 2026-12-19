@@ -2379,3 +2379,122 @@ fn adv1_backtick_angle_pipe_delimiters_and_base64_eyj_slash() {
         "closing pipe swallowed trailing context: {empty_pipe:?}"
     );
 }
+
+#[test]
+fn stage1_b1_key_backup_aead_redaction() {
+    let cases = [
+        (
+            "unknown flag '--key=supersecret_key_01'",
+            "supersecret_key_01",
+        ),
+        ("backup_key=backup_secret_02 next", "backup_secret_02"),
+        ("aead_key=aead_secret_03 next", "aead_secret_03"),
+        ("GBRAIN_BACKUP_KEY=gb_backup_04", "gb_backup_04"),
+        (r#"{"key":"json_key_secret_05"}"#, "json_key_secret_05"),
+        ("--backup-key=dash_backup_06", "dash_backup_06"),
+        ("--aead-key=dash_aead_07", "dash_aead_07"),
+        ("X-Secret-Key: hdr_sec_08", "hdr_sec_08"),
+        ("X-Access-Key: hdr_acc_09", "hdr_acc_09"),
+        ("X-Private-Key: hdr_prv_10", "hdr_prv_10"),
+        ("X-Signing-Key: hdr_sgn_11", "hdr_sgn_11"),
+        ("X-Encryption-Key: hdr_enc_12", "hdr_enc_12"),
+        ("X-Auth-Key: hdr_auth_13", "hdr_auth_13"),
+        ("SUPABASE_SERVICE_ROLE_KEY=supa_srv_14", "supa_srv_14"),
+        ("auth_key=auth_eq_15", "auth_eq_15"),
+        ("hmacKey: hmac_camel_16", "hmac_camel_16"),
+        ("`key`: backtick_key_17", "backtick_key_17"),
+        ("CUSTOM_DEPLOY_KEY=custom_env_18", "custom_env_18"),
+    ];
+    for (raw, leaked) in cases {
+        let out = inert_text(&redact_secrets_and_urls(raw));
+        assert!(
+            !out.contains(leaked),
+            "key redaction leaked {leaked:?} in: {out:?}"
+        );
+    }
+}
+
+#[test]
+fn stage1_b_privacy_pg_fact_normalize_24_golden_vectors() {
+    // 24 exact PostgreSQL golden vectors from test/fact-fingerprint-search-path.test.ts.
+    let golden: [(&str, &str); 24] = [
+        ("Alice works at Acme.", "alice works at acme"),
+        ("alice works at acme", "alice works at acme"),
+        ("ALICE   WORKS\tAT\nACME!!", "alice works at acme"),
+        ("  leading and trailing  ", "leading and trailing"),
+        ("Uses C++ and C#, not C.", "uses c++ and c# not c"),
+        ("Prefers F# over F.", "prefers f# over f"),
+        ("Ships .NET 8 and Node.js 22", "ships .net 8 and node.js 22"),
+        ("Version 3.5 shipped...", "version 3.5 shipped"),
+        ("Ends with dots...", "ends with dots"),
+        (
+            "Wait\u{2014}what? \u{201c}Quoted\u{201d} \u{2018}single\u{2019} \u{00ab}guillemets\u{00bb} \u{2039}one\u{203a}",
+            "wait what quoted single guillemets one",
+        ),
+        (
+            "Tabs\tand\u{00a0}nbsp\u{2003}em space",
+            "tabs and\u{00a0}nbsp em space",
+        ),
+        (
+            "Ellipsis\u{2026} and bullet \u{2022} and middot \u{00b7}",
+            "ellipsis and bullet and middot",
+        ),
+        (
+            "\u{00a1}Hola! \u{00bf}Qu\u{00e9} tal?",
+            "hola qu\u{00e9} tal",
+        ),
+        (
+            "\u{00dc}n\u{00ef}c\u{00f6}d\u{00e9} Stra\u{00df}e \u{00c6}\u{00d8}\u{00c5}",
+            "\u{00fc}n\u{00ef}c\u{00f6}d\u{00e9} stra\u{00df}e \u{00e6}\u{00f8}\u{00e5}",
+        ),
+        ("Mixed CASE \u{0130}stanbul", "mixed case istanbul"),
+        ("a.b.c. d", "a.b.c d"),
+        ("trailing dot.", "trailing dot"),
+        ("x", "x"),
+        ("Under_score and back\\slash", "under score and back slash"),
+        (
+            "Apostrophe's and \"double\" quotes",
+            "apostrophe s and double quotes",
+        ),
+        ("line one\r\nline two", "line one line two"),
+        ("multi   spaces    inside", "multi spaces inside"),
+        ("emoji \u{1f389} party", "emoji \u{1f389} party"),
+        ("", ""),
+    ];
+    for (claim, expected_norm) in golden {
+        assert_eq!(
+            normalize_claim_fingerprint(claim),
+            expected_norm,
+            "PG normalize mismatch for {claim:?}"
+        );
+    }
+    // Non-secret diagnostic text mentioning *_key: must NOT be mangled.
+    let diag = "invalid argument 'policy_key': not allowed";
+    assert_eq!(redact_secrets_and_urls(diag), diag);
+    assert_eq!(
+        redact_secrets_and_urls("invalid argument 'api_route_key': missing"),
+        "invalid argument 'api_route_key': missing"
+    );
+    // parse_withdrawn_tag boundaries (16-hex, 64-hex, uppercase, invalid).
+    assert_eq!(
+        gbrain_next_domain::parse_withdrawn_tag("[WITHDRAWN:5BE373E2AF3711A7]"),
+        Some("5be373e2af3711a7".to_owned())
+    );
+    let h64 = "a".repeat(64);
+    assert_eq!(
+        gbrain_next_domain::parse_withdrawn_tag(&format!("[withdrawn:{h64}]")),
+        Some(h64)
+    );
+    assert_eq!(
+        gbrain_next_domain::parse_withdrawn_tag("[withdrawn:1234]"),
+        None
+    );
+    assert_eq!(
+        gbrain_next_domain::parse_withdrawn_tag("[withdrawn:zzzzzzzzzzzzzzzz]"),
+        None
+    );
+    assert_eq!(
+        gbrain_next_domain::normalize_lowered_claim("  a.b,  c! "),
+        "a.b c"
+    );
+}
