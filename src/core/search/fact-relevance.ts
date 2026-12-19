@@ -46,7 +46,7 @@ import { escapeLikePattern } from '../cjk.ts';
 import { supportsHnswIterativeScan } from '../vector-index.ts';
 import { VECTOR_EXTENSION_VERSION_SQL } from './vector-statement.ts';
 import { withVectorSettings } from './vector-settings.ts';
-import type { HnswIterativeScanMode } from './hnsw-iterative-scan.ts';
+import { hnswIterativeScanFor, type HnswIterativeScanMode } from './hnsw-iterative-scan.ts';
 import { RETRACTION } from './retraction-cues.ts';
 import { SCOPED_SLOT_BASES, type SlotRow, type UnslottedTransitionRow } from '../facts/slots.ts';
 
@@ -135,7 +135,7 @@ export interface FactPoolOpts {
   filters?: FactPoolFilters;
   /** Score every candidate's cosine, whichever arm found it (recall and the reserve); the facts arm keeps cosine-arm-only similarity. */
   cosineForAll?: boolean;
-  /** Set for filtered recall pools: hnsw.ef_search sized to the depth plus pgvector's iterative scan when supported. */
+  /** The cosine arm's `hnsw.iterative_scan` mode, used when pgvector supports it; unset reads the brain's `search.hnsw_iterative_scan`. */
   hnswIterativeScan?: HnswIterativeScanMode;
   /** Search a question over MAX_QUERY_TERMS content terms on its last SEARCH_TERMS and score it on those its candidates hold (recall). */
   distinctiveTerms?: boolean;
@@ -363,12 +363,13 @@ export async function collectFactCandidates(engine: BrainEngine, question: strin
     const sql = `SELECT ${COLS}, ${simSql} FROM facts f WHERE ${where} AND f.embedding IS NOT NULL AND f.embedding_model = $${n + 2}${column!.dims > 0 ? '' : ` AND vector_dims(f.embedding) = $${n + 3}`}
        ORDER BY f.embedding <=> $${n + 1}${vec.cast} LIMIT $${p.length + 1}`;
     const bound = [...p, opts.depth.cosine];
-    if (!opts.hnswIterativeScan) return engine.executeRaw<Row>(sql, bound, { jitOff: true });
+    // pgvector returns at most hnsw.ef_search rows (40 by default) before the WHERE clause runs.
+    const mode = opts.hnswIterativeScan ?? hnswIterativeScanFor(engine);
     return engine.transaction(async tx => {
-      const iterative = opts.hnswIterativeScan !== 'off'
+      const iterative = mode !== 'off'
         && supportsHnswIterativeScan((await tx.executeRaw<{ extversion: string }>(VECTOR_EXTENSION_VERSION_SQL))[0]?.extversion);
       return withVectorSettings((s, v) => tx.executeRaw(s, v), iterative, opts.depth.cosine, 20_000,
-        () => tx.executeRaw<Row>(sql, bound, { jitOff: true }), undefined, opts.hnswIterativeScan);
+        () => tx.executeRaw<Row>(sql, bound, { jitOff: true }), undefined, mode);
     });
   };
   const entityFacts = async (): Promise<Row[]> => {

@@ -29,6 +29,10 @@
  * Tested in test/query-cache.test.ts.
  */
 
+import { HNSW_EF_SEARCH_DEFAULT, supportsHnswIterativeScan } from '../vector-index.ts';
+import { hnswIterativeScanFor } from './hnsw-iterative-scan.ts';
+import { VECTOR_EXTENSION_VERSION_SQL } from './vector-statement.ts';
+import { withVectorSettings } from './vector-settings.ts';
 import { createHash } from 'node:crypto';
 
 /** Stored semantic responses are unavailable until all response dependencies can be revalidated. */
@@ -168,6 +172,8 @@ export function cacheTextGuard(a: string, b: string): boolean {
   return bigramDice(na, nb) >= CACHE_TEXT_GUARD_DICE_THRESHOLD;
 }
 
+type CacheCandidate = { id: string; query_text: string; distance: number; age_seconds: number };
+
 export class SemanticQueryCache {
   private similarityThreshold: number;
   private ttlSeconds: number;
@@ -238,13 +244,7 @@ export class SemanticQueryCache {
       // distance/age only). Shipping five full results+meta JSONB payloads
       // per lookup just to keep one was pure transfer overhead; the winner's
       // payload is fetched by id in the second query below.
-      const rows = await this.engine.executeRaw<{
-        id: string;
-        query_text: string;
-        distance: number;
-        age_seconds: number;
-      }>(
-        `SELECT qc.id, qc.query_text,
+      const sql = `SELECT qc.id, qc.query_text,
                 qc.embedding <=> $1::vector AS distance,
                 EXTRACT(EPOCH FROM (now() - qc.created_at))::int AS age_seconds
          FROM query_cache qc
@@ -255,9 +255,12 @@ export class SemanticQueryCache {
            AND qc.created_at + (qc.ttl_seconds || ' seconds')::interval > now()
            AND ${CACHE_GATE_WHERE_CLAUSE}
          ORDER BY qc.embedding <=> $1::vector
-         LIMIT 5`,
-        [vec, sourceId, distanceThreshold, knobsHash],
-      );
+         LIMIT 5`;
+      const params = [vec, sourceId, distanceThreshold, knobsHash];
+      let rows = await this.engine.executeRaw<CacheCandidate>(sql, params);
+      if (rows.length === 0 && await this.nearestAllWithin(vec, distanceThreshold)) {
+        rows = await this.scanOn(sql, params);
+      }
 
       if (rows.length === 0) return { hit: false };
 
@@ -300,6 +303,35 @@ export class SemanticQueryCache {
       // Table missing, vector column missing, or any other failure: miss.
       return { hit: false };
     }
+  }
+
+  /**
+   * pgvector returns its `hnsw.ef_search` nearest rows before the lookup's WHERE clause runs, so an
+   * empty lookup proves a miss only when those rows reach past the threshold. When they are all
+   * inside it (closer rows of other sources or knobs), a servable row may sit behind them. A lookup
+   * with nothing nearby never scans on: that would cost every miss a full iterative scan.
+   */
+  private async nearestAllWithin(vec: string, distanceThreshold: number): Promise<boolean> {
+    const [row] = await this.engine.executeRaw<{ n: number }>(
+      `SELECT count(*)::int AS n FROM (
+         SELECT embedding <=> $1::vector AS distance FROM query_cache
+         WHERE embedding IS NOT NULL
+         ORDER BY embedding <=> $1::vector
+         LIMIT $3) nearest
+       WHERE distance < $2`,
+      [vec, distanceThreshold, HNSW_EF_SEARCH_DEFAULT],
+    );
+    return Number(row?.n ?? 0) >= HNSW_EF_SEARCH_DEFAULT;
+  }
+
+  private scanOn(sql: string, params: unknown[]): Promise<CacheCandidate[]> {
+    const mode = hnswIterativeScanFor(this.engine);
+    return this.engine.transaction(async tx => {
+      const iterative = mode !== 'off'
+        && supportsHnswIterativeScan((await tx.executeRaw<{ extversion: string }>(VECTOR_EXTENSION_VERSION_SQL))[0]?.extversion);
+      return withVectorSettings((s, v) => tx.executeRaw(s, v), iterative, HNSW_EF_SEARCH_DEFAULT, 20_000,
+        () => tx.executeRaw<CacheCandidate>(sql, params), undefined, mode);
+    });
   }
 
   /**

@@ -212,7 +212,8 @@ async function cmdSearch(engine: BrainEngine, args: string[]): Promise<void> {
     const { validateEmbeddingCreds } = await import('../core/embed-preflight.ts');
     validateEmbeddingCreds();
     const queryEmbedding = await embedQueryWithPrefix(engine, query);
-    hits = await engine.searchTakesVector(queryEmbedding, { limit, eligibility: {} });
+    const { resolveHnswIterativeScan } = await import('../core/search/hnsw-iterative-scan.ts');
+    hits = await engine.searchTakesVector(queryEmbedding, { limit, eligibility: {}, hnswIterativeScan: resolveHnswIterativeScan(engine, loadConfig()) });
   } else {
     hits = await engine.searchTakes(query, { limit, eligibility: {} });
   }

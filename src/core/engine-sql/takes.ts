@@ -27,7 +27,10 @@ import { ownerOnlyTakeAllowedSql, privatePagesFilterForCaller } from '../search/
 import { takeEffectiveTimestampSql } from '../search/read-policy-sql.ts';
 import { jsonbParam, type SqlExecutor } from './executor.ts';
 import type { LegacyUnscopedRead } from './brands.ts';
-import { sqlFragment, trustedSql } from './fragment.ts';
+import { renderFragment, sqlFragment, trustedSql } from './fragment.ts';
+import { VECTOR_EXTENSION_VERSION_SQL } from '../search/vector-statement.ts';
+import { withVectorSettings } from '../search/vector-settings.ts';
+import { supportsHnswIterativeScan } from '../vector-index.ts';
 import { projectionEligibleSql, rederiveHiddenSql } from '../eligibility/sql.ts';
 import type { ReadEligibility } from '../eligibility/policy.ts';
 
@@ -387,6 +390,12 @@ export async function searchTakes(exec: LegacyUnscopedRead, query: string, opts:
     return rows.map((r) => takeHitRowToHit(r as Record<string, unknown>));
   }
 
+/**
+ * Takes read past `limit` when the cut falls inside a run of takes at one distance, so the run can be
+ * put in id order before it is cut: first enough for a short run, then for a long one.
+ */
+const TAKE_TIE_WINDOWS = [32, 256];
+
 export async function searchTakesVector(
   exec: LegacyUnscopedRead,
     embedding: Float32Array,
@@ -399,10 +408,18 @@ export async function searchTakesVector(
       : opts.sourceId
         ? sqlFragment`AND p.source_id = ${opts.sourceId}`
         : sqlFragment``;
-    const rows = (await exec.run(sqlFragment`
+    // The inner query orders by distance alone so the HNSW index serves it; its rows are numbered as the scan
+    // emits them, then sorted by distance and id. A relaxed iterative scan can emit a closer take after farther
+    // ones, and `+ 0` keeps the planner from trusting the scan's order.
+    const statement = (rowLimit: number) => renderFragment(sqlFragment`
+      SELECT take_id, page_id, page_slug, row_num, claim, kind, holder, weight, since_date, until_date, source, score, distance, emitted
+      FROM (
+      SELECT scanned.*, row_number() OVER () AS emitted
+      FROM (
       SELECT t.id AS take_id, t.page_id, p.slug AS page_slug, t.row_num,
              t.claim, t.kind, t.holder, t.weight, t.since_date, t.until_date, t.source,
-             (1 - (t.embedding <=> ${vec}::vector))::real AS score
+             (1 - (t.embedding <=> ${vec}::vector))::real AS score,
+             t.embedding <=> ${vec}::vector AS distance
       FROM takes t
       JOIN pages p ON p.id = t.page_id
       WHERE ${takeActiveFilter(opts)}
@@ -414,8 +431,35 @@ export async function searchTakesVector(
         )
         ${sourceFilter}${takeEligibility(opts.eligibility)}${takeDateBoundsFilter(opts)}
       ORDER BY t.embedding <=> ${vec}::vector
-      LIMIT ${limit}
-    `)).rows;
+      LIMIT ${rowLimit}
+      ) scanned
+      ) nearest
+      ORDER BY distance + 0, take_id
+    `);
+    // pgvector returns at most hnsw.ef_search rows (40 by default) before the WHERE clause runs: size it to
+    // the rows wanted, and let the scan continue when filters leave fewer.
+    const mode = opts.hnswIterativeScan;
+    const rows = await exec.transaction(async tx => {
+      const iterative = mode !== 'off'
+        && supportsHnswIterativeScan((await tx.executeRaw<{ extversion: string }>(VECTOR_EXTENSION_VERSION_SQL))[0]?.extversion);
+      const nearest = (rowLimit: number, candidates: number) => {
+        const { text, params } = statement(rowLimit);
+        return withVectorSettings((sql, values) => tx.executeRaw(sql, values), iterative, candidates, 20_000,
+          async () => (await tx.query(text, params)).rows, undefined, mode);
+      };
+      // One take past the limit tells whether the cut falls inside a tie; only then is the wider read paid for.
+      const first = await nearest(limit + 1, iterative ? limit : limit + 1);
+      const probe = first.findIndex(row => Number(row.emitted) === limit + 1);
+      if (probe < 0) return first;
+      const [past] = first.splice(probe, 1);
+      if (!Object.is(past!.distance, first[limit - 1]!.distance)) return first;
+      let wide = first;
+      for (const window of TAKE_TIE_WINDOWS) {
+        wide = await nearest(limit + window, limit + window);
+        if (wide.length < limit + window || !Object.is(wide[wide.length - 1]!.distance, wide[limit - 1]!.distance)) break;
+      }
+      return wide.slice(0, limit);
+    });
     // #2450-class: int8 columns arrive as native BigInt from the pg driver;
     // coerce per-row (takeRowToTake precedent) so MCP/CLI JSON.stringify
     // doesn't crash the moment a search actually matches.
