@@ -82,7 +82,7 @@ export function buildChunkFtsKeywordQuery(input: ChunkFtsKeywordQueryInput): {
   rawQuery: string;
   preferIndex: boolean;
 } {
-  const visibilityClause = buildVisibilityClause('p', 's', { ...input.opts, chunkAlias: 'cf' });
+  const visibilityClause = buildVisibilityClause('p', 's', { ...input.opts, chunkAlias: 'cf', pageProbe: true });
   const cfPushdown = buildCfPushdownSql(input.detailLow, input.pushdown);
   const hasCodeFilter = Boolean(input.languageClause || input.symbolKindClause);
   // chunk-visibility-ok: joined by primary key to cf.chunk_id and filtered by visibilityClause (chunkAlias: 'cf')
@@ -135,7 +135,7 @@ export function buildChunkFtsKeywordQuery(input: ChunkFtsKeywordQueryInput): {
         ) cf
         CROSS JOIN LATERAL (
           SELECT p.id, p.slug, p.frontmatter
-          FROM pages p JOIN sources s ON s.id = p.source_id
+          FROM pages p
           WHERE p.id = cf.page_id
             ${authoritativePageFilters}
           LIMIT 1

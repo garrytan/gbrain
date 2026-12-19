@@ -126,11 +126,13 @@ export function buildKeywordChunkMatch(ftsLang: string, excludePrivate: boolean 
  * `idx_chunks_page` while ignoring `idx_chunks_search_vector`.
  */
 export function keywordCandidatesSql(ftsLang: string, c: {
-  excludePrivate?: boolean; pageFiltered: boolean; score: string; pageJoin: string; chunkFilters: string; pageFilters: string;
+  excludePrivate?: boolean; pageFiltered: boolean; score: string; pageJoin: string; chunkFilters: string;
+  /** The page filters for the LATERAL probe, with `pageProbe` visibility: the probe joins no `sources` row. */
+  probeFilters: string;
   scope: { idx: number; many: boolean } | null;
 }): string {
   if (c.pageFiltered) return c.pageJoin;
-  // chunk-visibility-ok: pageFilters carries buildVisibilityClause(..., { chunkAlias: 'cc' }), applied to every candidate in the page probe
+  // chunk-visibility-ok: probeFilters carries buildVisibilityClause(..., { chunkAlias: 'cc' }), applied to every candidate in the page probe
   const chunkDriven = `SELECT p.id AS page_id, cc.id AS chunk_id, ${c.score} AS score
         FROM (
           SELECT cc.id, cc.page_id, cc.search_vector, cc.body_generation
@@ -140,8 +142,8 @@ export function keywordCandidatesSql(ftsLang: string, c: {
         ) cc
         CROSS JOIN LATERAL (
           SELECT p.id, p.slug, p.frontmatter
-          FROM pages p JOIN sources s ON s.id = p.source_id
-          WHERE p.id = cc.page_id ${c.pageFilters}
+          FROM pages p
+          WHERE p.id = cc.page_id ${c.probeFilters}
           LIMIT 1
         ) p`;
   if (!c.scope) return chunkDriven;

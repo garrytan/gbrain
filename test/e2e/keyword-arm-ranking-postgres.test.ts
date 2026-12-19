@@ -79,8 +79,8 @@ describe('keyword arm plan (postgres)', () => {
   const TYPED = ['note'];
   for (const query of ['acme', 'globex weekly', 'acme or globex']) {
     test(`\`${query}\` with no page filter reads candidates from the chunk match and probes each one's page (both remote and owner scope)`, async () => {
-      const cfDriven = /FROM \(\s*SELECT cf\.chunk_id, cf\.page_id, cf\.search_vector, cf\.body_generation\s+FROM chunk_fts cf\s+WHERE cf\.search_vector @@ websearch_to_tsquery\('[a-z_]+', \$1\)\s+AND cf\.modality = 'text'[\s\S]*?OFFSET 0\s*\) cf\s+CROSS JOIN LATERAL \(\s*SELECT p\.id, p\.slug, p\.frontmatter\s+FROM pages p JOIN sources s ON s\.id = p\.source_id\s+WHERE p\.id = cf\.page_id[\s\S]*?LIMIT 1\s*\) p/;
-      const chunkDriven = /FROM \(\s*SELECT cc\.id, cc\.page_id, cc\.search_vector, cc\.body_generation\s+FROM content_chunks cc\s+WHERE cc\.search_vector @@ websearch_to_tsquery\('[a-z_]+', \$1\) AND cc\.modality = 'text'[^)]*OFFSET 0\s*\) cc\s+CROSS JOIN LATERAL \(\s*SELECT p\.id, p\.slug, p\.frontmatter\s+FROM pages p JOIN sources s ON s\.id = p\.source_id\s+WHERE p\.id = cc\.page_id[\s\S]*?LIMIT 1\s*\) p/;
+      const cfDriven = /FROM \(\s*SELECT cf\.chunk_id, cf\.page_id, cf\.search_vector, cf\.body_generation\s+FROM chunk_fts cf\s+WHERE cf\.search_vector @@ websearch_to_tsquery\('[a-z_]+', \$1\)\s+AND cf\.modality = 'text'[\s\S]*?OFFSET 0\s*\) cf\s+CROSS JOIN LATERAL \(\s*SELECT p\.id, p\.slug, p\.frontmatter\s+FROM pages p\s+WHERE p\.id = cf\.page_id[\s\S]*?LIMIT 1\s*\) p/;
+      const chunkDriven = /FROM \(\s*SELECT cc\.id, cc\.page_id, cc\.search_vector, cc\.body_generation\s+FROM content_chunks cc\s+WHERE cc\.search_vector @@ websearch_to_tsquery\('[a-z_]+', \$1\) AND cc\.modality = 'text'[^)]*OFFSET 0\s*\) cc\s+CROSS JOIN LATERAL \(\s*SELECT p\.id, p\.slug, p\.frontmatter\s+FROM pages p\s+WHERE p\.id = cc\.page_id[\s\S]*?LIMIT 1\s*\) p/;
       // Active chunk_fts projection path (btree_gin default)
       for (const excludePrivate of [true, false]) {
         const unscoped = await capturedKeywordStatement(query, { excludePrivate });

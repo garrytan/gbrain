@@ -1645,7 +1645,7 @@ export class PostgresEngine implements BrainEngine {
           ${hardExcludeClause}
           ${visibilityClause}
           ${chunk.modality}`;
-    const candidates = keywordCandidatesSql(ftsLang, { excludePrivate: opts?.excludePrivate, pageFiltered: !!(typeClause || typesClause || afterDateClause || beforeDateClause), score, pageJoin, chunkFilters, pageFilters: `${excludeSlugsClause} ${sourceClause} ${hardExcludeClause} ${visibilityClause}`, scope });
+    const candidates = keywordCandidatesSql(ftsLang, { excludePrivate: opts?.excludePrivate, pageFiltered: !!(typeClause || typesClause || afterDateClause || beforeDateClause), score, pageJoin, chunkFilters, probeFilters: `${excludeSlugsClause} ${sourceClause} ${hardExcludeClause} ${buildVisibilityClause('p', 's', { ...opts, chunkAlias: 'cc', pageProbe: true })}`, scope });
     const rawQuery = `
       WITH ranked_chunks AS (
         SELECT page_id, chunk_id, score, bounded_rows FROM (SELECT *, count(*) OVER () AS bounded_rows, row_number() OVER (PARTITION BY page_id ORDER BY score DESC, chunk_id ASC) AS page_rank FROM (${candidates}
