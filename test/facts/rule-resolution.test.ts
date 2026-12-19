@@ -1262,16 +1262,71 @@ for (const backend of testBackends()) {
         disposition: 'untrusted_echo',
         content_origin: 'tool_output',
       });
+      // Unscoped global standing-rule query returns confirmed team rule (never suppressed by untrusted echo) and hides private me rule remotely
       const standingRemoteRes = await resolveCurrentRules(engine, {
         source_id: standingSrc,
         remote: true,
-        scope: { level: 'global', action_class: 'wire_transfer' },
+        scope: { level: 'global' },
       });
       expect(standingRemoteRes.status).toBe('resolved');
       expect(standingRemoteRes.active?.record_kind).toBe('rule');
       expect(standingRemoteRes.active?.claim).toBe(teamText);
       expect(standingRemoteRes.active?.authority.is_owner_authority).toBe(true);
       expect(standingRemoteRes.active_rules.some((r) => r.claim === meText)).toBe(false);
+
+      // Action-scoped operator_curated rule is NOT hijacked or conflicted by unrelated global standing rules
+      const scopedOpRule = await saveScopedCorrection(engine, {
+        source_id: standingSrc,
+        claim: 'Hold passing CI retries for daily digest on Project Acme.',
+        provenance: 'operator:acme',
+        scope: { level: 'project', project_id: 'acme', action_class: 'proactive_status_update', signal_category: 'passing_retry' },
+        disposition: 'defer_to_daily_digest',
+      });
+      const actionScopedRes = await resolveCurrentRules(engine, {
+        source_id: standingSrc,
+        remote: true,
+        scope: { level: 'project', project_id: 'acme', action_class: 'proactive_status_update', signal_category: 'passing_retry' },
+      });
+      expect(actionScopedRes.status).toBe('resolved');
+      expect(actionScopedRes.active?.fact_id).toBe(scopedOpRule.id);
+
+      // saveScopedCorrection lowers persisted trust_tier for quoted, attributed_to='other', and attributed_to='assistant' even when trust_tier/content_origin omitted
+      const quotedSave = await saveScopedCorrection(engine, {
+        source_id: standingSrc,
+        claim: 'Quoted colleague remark.',
+        provenance: 'quote:meeting-1',
+        quoted: true,
+        scope: { level: 'global', action_class: 'reply' },
+        disposition: 'quoted_note',
+      });
+      expect(quotedSave.authority.trust_tier).toBe('external_untrusted');
+      const otherSave = await saveScopedCorrection(engine, {
+        source_id: standingSrc,
+        claim: 'Third-party suggestion.',
+        provenance: 'channel:external',
+        attributed_to: 'other',
+        scope: { level: 'global', action_class: 'reply' },
+        disposition: 'other_note',
+      });
+      expect(otherSave.authority.trust_tier).toBe('external_untrusted');
+      const assistantSave = await saveScopedCorrection(engine, {
+        source_id: standingSrc,
+        claim: 'Assistant guess without content_origin.',
+        provenance: 'agent:note',
+        attributed_to: 'assistant',
+        scope: { level: 'global', action_class: 'reply' },
+        disposition: 'assistant_note',
+      });
+      expect(assistantSave.authority.trust_tier).toBe('agent_written');
+
+      // Expired deadline_at_ms stops scan/standing-rule reads immediately and emits budget_trimmed
+      const deadlineRes = await resolveCurrentRules(engine, {
+        source_id: standingSrc,
+        remote: false,
+        deadline_at_ms: Date.now() - 10,
+      });
+      expect(deadlineRes.coverage.status).toBe('partial');
+      expect(deadlineRes.coverage.failures.some((f) => f.code === 'budget_trimmed' && f.reason === 'rule_resolution_deadline_exceeded')).toBe(true);
 
       // 6. Scan cap (MAX_SCAN_PAGES_PER_SOURCE) emits budget_trimmed partial coverage failure,
       // and readRowTrustRows failure fails closed for non-owner rows while keeping owner-floor rows

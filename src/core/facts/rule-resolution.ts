@@ -141,14 +141,20 @@ export async function saveScopedCorrection(
   const visibility: FactVisibility = input.visibility ?? 'world';
   const trustTier: TrustTier = input.trust_tier ?? (input.owner_confirmed ? 'user_confirmed' : 'operator_curated');
   const channel = input.write_channel ?? (trustTier === 'user_confirmed' ? 'cli:correct' : 'mcp:remember');
-  const originLowerTo = input.content_origin === 'tool_output'
-    ? (['external_untrusted' as const])
-    : input.content_origin === 'inferred'
-      ? (['agent_written' as const])
-      : undefined;
+  const lowerTo: TrustTier[] = [];
+  if (
+    input.content_origin === 'tool_output' ||
+    input.quoted === true ||
+    input.attributed_to === 'other' ||
+    /^(?:quote|transcript):/i.test(input.provenance.trim())
+  ) {
+    lowerTo.push('external_untrusted');
+  } else if (input.content_origin === 'inferred' || input.attributed_to === 'assistant') {
+    lowerTo.push('agent_written');
+  }
   const writeTrust = effectiveWriteTrust({
     channel: trustTier,
-    ...(originLowerTo ? { lowerTo: originLowerTo } : {}),
+    ...(lowerTo.length > 0 ? { lowerTo } : {}),
     origin: {
       channel,
       ...(input.content_origin ? { content_origin: input.content_origin } : {}),
@@ -350,7 +356,6 @@ async function appendStandingRuleCandidates(
         scope: normalizeScope({
           level: entry.corrects ? 'entity' : 'global',
           entity_slug: entry.corrects,
-          action_class: '*',
         }),
         exceptions: [],
         matched_exception: null,
@@ -556,7 +561,7 @@ export async function resolveCurrentRules(
   // Enrich with trust/activation flags via typed readRowTrustRows (fail-closed for non-owner tiers on error).
   const flaggedIds = new Set<number>();
   let trustEnrichmentFailed = false;
-  if (allRows.length > 0) {
+  if (allRows.length > 0 && !deadlineExceeded && (deadlineAtMs === null || Date.now() < deadlineAtMs)) {
     try {
       const trustRows = await engine.readRowTrustRows({
         table: 'facts',
@@ -692,14 +697,26 @@ export async function resolveCurrentRules(
   }
 
   if (query.include_standing_rules !== false && !isHistorical) {
-    await appendStandingRuleCandidates(engine, {
-      sources,
-      remote,
-      visibilityCeiling,
-      asOfMs,
-      candidates,
-      extraFailures,
-    });
+    if (deadlineExceeded || (deadlineAtMs !== null && Date.now() >= deadlineAtMs)) {
+      if (!deadlineExceeded) {
+        deadlineExceeded = true;
+        extraFailures.push({
+          code: 'budget_trimmed',
+          observable: true,
+          affects_completeness: true,
+          reason: 'rule_resolution_deadline_exceeded',
+        });
+      }
+    } else {
+      await appendStandingRuleCandidates(engine, {
+        sources,
+        remote,
+        visibilityCeiling,
+        asOfMs,
+        candidates,
+        extraFailures,
+      });
+    }
   }
 
   const resolved = resolveRuleCandidatesPure(candidates, query.scope, asOfIso, false, query.query_text);

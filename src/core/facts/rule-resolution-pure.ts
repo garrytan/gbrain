@@ -4,7 +4,7 @@
  */
 
 import { createHash } from 'node:crypto';
-import type { FactAttribution, FactKind, FactRow, FactVisibility } from '../engine.ts';
+import type { FactAttribution, FactRow, FactVisibility } from '../engine.ts';
 import type { ReadEligibility } from '../eligibility/policy.ts';
 import { opError } from '../ops/contract.ts';
 import { storedTrustTier, type ContentOrigin, type TrustTier, type WriteOrigin } from '../trust/tier.ts';
@@ -150,7 +150,6 @@ export interface SaveScopedCorrectionInput {
   disposition: string;
   exceptions?: RuleException[];
   replaces?: number | null;
-  kind?: FactKind;
   entity_slug?: string | null;
   visibility?: FactVisibility;
   confidence?: number;
