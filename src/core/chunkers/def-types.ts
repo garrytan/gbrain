@@ -36,6 +36,7 @@ export const DEF_TYPES = [
   // are never produced by normalizeSymbolType, only these fallthrough forms).
   'property declaration', 'record declaration',            // C#/Kotlin, Java
   'struct declaration', 'object declaration',              // C#/Swift, Kotlin
+  'typealias declaration',                                 // Swift
   'namespace declaration', 'file scoped namespace declaration', // C#
   'trait declaration',                                     // PHP
   'trait definition', 'object definition',                 // Scala
