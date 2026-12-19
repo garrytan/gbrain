@@ -10145,6 +10145,7 @@
           "private releaseClaimForPause",
           "private running",
           "private shutdownAbort",
+          "private slotWaiter",
           "private suspectOverdue",
           "private suspectProbeDueAt",
           "private wakeDrain",
