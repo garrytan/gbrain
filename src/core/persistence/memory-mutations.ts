@@ -32,6 +32,7 @@ import type { WriteAuthority, WriteRequest } from './model.ts';
 import { activeUnlinkedCopy, prepareMemoryMutation } from './memory-prepare.ts';
 import { requestChannelTrust } from '../trust/channel.ts';
 import type { FactCandidate, SingleFactIntent } from '../facts/single-prepare.ts';
+import { storedClaim } from '../facts/typed-claim.ts';
 import { ownerReachesFact, readForgetTarget, refuseForgetReachingOtherCopies } from './forget-prepare.ts';
 import { callerIsOwner, currentCallerAccess, privateProvenanceFilterUnderPolicy, resolveExcludePrivatePages, withFolderRestricted, worldOnlyFacts } from '../search/private-visibility.ts';
 import { projectionEligibleSql } from '../eligibility/sql.ts';
@@ -244,20 +245,27 @@ async function resolveRememberCompanionBinding(
     sourceId: string; source: RememberSource; slug: string; entitySlug: string | null; memberPage: string | null;
     p: Record<string, unknown>; factIntent: SingleFactIntent; authority: WriteAuthority; excludePrivate: boolean;
     heldFor: string | null; replacedCandidate: FactCandidate | null; sandbox: boolean; writeThrough: boolean;
-    binding: WorktreeBinding | null;
+    binding: WorktreeBinding | null; inferred: boolean;
   },
 ): Promise<WorktreeBinding | null> {
-  const { sourceId, source, slug, entitySlug, memberPage, p, factIntent, authority, excludePrivate, heldFor, sandbox, writeThrough } = input;
-  let { binding } = input;
+  const { sourceId, source, slug, entitySlug, memberPage, p, factIntent, authority, excludePrivate, heldFor, sandbox, writeThrough, inferred } = input;
+  const { binding } = input;
   if (heldFor) return binding;
+  const claim = storedClaim(p);
+  const retires = (d: { status: string; candidate: FactCandidate | null } | null) =>
+    d && (d.status === 'superseded' || (claim !== null && d.status === 'duplicate' && !storedClaim(d.candidate))) ? d.candidate : null;
   let candidate = input.replacedCandidate;
   if (!candidate && p.replaces == null && entitySlug !== null && !memberPage) {
+    const { decideReplacement, decideSingleFact } = await import('../facts/single-prepare.ts');
     const unlinked = await activeUnlinkedCopy(ctx.engine, sourceId, factIntent, excludePrivate);
     if (unlinked !== null) {
-      const { decideReplacement } = await import('../facts/single-prepare.ts');
       const linked = await decideReplacement(ctx.engine, sourceId, factIntent, unlinked,
         { pageSlug: slug, remote: ctx.remote !== false, excludePrivate, slugPrefixes: authority.slugPrefixes }).catch(() => null);
-      if (linked?.status === 'superseded') candidate = linked.candidate;
+      candidate = retires(linked);
+    }
+    if (!candidate && claim !== null) {
+      const exact = await decideSingleFact(ctx.engine, sourceId, factIntent, null, null, undefined, { excludePrivate });
+      candidate = retires(exact);
     }
   }
   if (!candidate || !isHoldingSlug(candidate.source_markdown_slug) || slug === candidate.source_markdown_slug || candidate.row_num == null) return binding;
@@ -279,6 +287,7 @@ async function resolveRememberCompanionBinding(
   if (binding) return binding;
   const target = await resolveFactWriteTarget(ctx.engine, sourceId, source, { sandbox: false, fileBacked: true, remote: ctx.remote !== false });
   if (target.kind === 'unbound') {
+    if (inferred) throw new InferredTargetRejected('ENTITY_LINK_FAILED');
     return claimWorktree(ctx.engine, sourceId, target.root, undefined, undefined, { automatic: true });
   }
   if (!target.binding && target.databaseOnlyReason) authority.databaseOnlyReason = target.databaseOnlyReason;
@@ -329,7 +338,7 @@ export async function submitRememberMutation(ctx: OperationContext, params: Reco
   let { slug, authority, snapshot, fence, binding, writeThrough } = linked?.target ?? await planRememberTarget(ctx, sourceId, source, entitySlug, null, call, memberPage);
   const { assertFactNotWithdrawn, decideReplacement, replacementVisibility } = await import('../facts/single-prepare.ts');
   const defaultedVisibility = await rememberVisibility(ctx, call, snapshot?.page);
-  const visibility = call.visibilityDefaulted && p.replaces !== undefined && p.replaces !== null
+  let visibility = call.visibilityDefaulted && p.replaces !== undefined && p.replaces !== null
     ? await replacementVisibility(ctx.engine, sourceId, Number(p.replaces), defaultedVisibility, { remote: ctx.remote !== false })
     : defaultedVisibility;
   // D1: a default save the page or the brain's default keeps private goes to the owner's own member page, as a member's does.
@@ -350,18 +359,32 @@ export async function submitRememberMutation(ctx: OperationContext, params: Reco
   const factIntent = { fact: String(p.fact).trim(), kind: (p.kind ?? 'fact') as never, visibility, entity_slug: entitySlug, ...(memberPage ? { page_slug: memberPage } : {}) };
   const excludePrivate = await resolveExcludePrivatePages(ctx.engine, ctx.remote);
   let replacedCandidate: FactCandidate | null = null;
+  const claim = storedClaim(p);
   // Fail fast on an invalid target or a withdrawn claim; the coordinator re-checks both under its locks before publishing.
   if (p.replaces !== undefined && p.replaces !== null) {
     // Fail fast on an invalid target; the coordinator re-checks it under the row lock before publishing.
     const replaced = await decideReplacement(ctx.engine, sourceId, factIntent, Number(p.replaces),
       { pageSlug: slug, remote: ctx.remote !== false, excludePrivate, slugPrefixes: authority.slugPrefixes });
-    if (replaced.status === 'superseded') replacedCandidate = replaced.candidate;
+    if (replaced.status === 'superseded' || (claim !== null && replaced.status === 'duplicate' && !storedClaim(replaced.candidate))) {
+      replacedCandidate = replaced.candidate;
+    }
   }
   await assertFactNotWithdrawn(ctx.engine, sourceId, factIntent, { excludePrivate, remote: ctx.remote !== false });
   const sandbox = ctx.viaSubagent === true && !(ctx.allowedSlugPrefixes?.length);
-  binding = await resolveRememberCompanionBinding(ctx, {
-    sourceId, source, slug, entitySlug, memberPage, p, factIntent, authority, excludePrivate, heldFor, replacedCandidate, sandbox, writeThrough, binding,
-  });
+  try {
+    binding = await resolveRememberCompanionBinding(ctx, {
+      sourceId, source, slug, entitySlug, memberPage, p, factIntent, authority, excludePrivate, heldFor, replacedCandidate, sandbox, writeThrough, binding, inferred: linked !== null,
+    });
+  } catch (error) {
+    if (linked === null || !(error instanceof InferredTargetRejected || error instanceof OperationError)) throw error;
+    inference = { warning: 'ENTITY_LINK_FAILED' }; linked = null; entitySlug = null;
+    ({ slug, authority, snapshot, fence, binding, writeThrough } = await planRememberTarget(ctx, sourceId, source, null, null, call, memberPage));
+    const fallbackDefault = await rememberVisibility(ctx, call, snapshot?.page);
+    visibility = call.visibilityDefaulted && p.replaces !== undefined && p.replaces !== null
+      ? await replacementVisibility(ctx.engine, sourceId, Number(p.replaces), fallbackDefault, { remote: ctx.remote !== false })
+      : fallbackDefault;
+    await assertFactNotWithdrawn(ctx.engine, sourceId, { ...factIntent, entity_slug: null, visibility }, { excludePrivate, remote: ctx.remote !== false });
+  }
   if (writeThrough && binding && snapshot && fence) {
     const { precheckUncommittedLocalEdit } = await import('./uncommitted-precheck.ts');
     await precheckUncommittedLocalEdit(ctx.engine, {

@@ -28,7 +28,9 @@ import { submissionAuthority } from '../src/core/persistence/authority.ts';
 import { initializeLocalPersistence, requestPrincipalForContext } from '../src/core/persistence/page-mutations.ts';
 import { prepareMemoryMutation } from '../src/core/persistence/memory-prepare.ts';
 import { publishMutation, type CompanionPage, type PreparedMutation } from '../src/core/persistence/coordinator.ts';
+import { retireConnectorFacts } from '../src/core/persistence/connector-fact-retirement.ts';
 import { hostIdFor } from '../src/core/persistence/identity.ts';
+import { getWorktreeBinding } from '../src/core/persistence/ownership.ts';
 import { durableGitRepo, git } from './helpers/git-publication.ts';
 import { managedBrain, settleManagedGitEffects, type ManagedBrain } from './helpers/managed-brain.ts';
 import { requirePostgresTestDatabase, testBackends } from './helpers/test-backends.ts';
@@ -378,5 +380,237 @@ for (const backend of testBackends()) describe(`[${backend}] remember companion 
     const linkedConnector = await call(ctx, 'remember', { fact: claimUnbound, kind: 'fact', entity: PAGELESS, provenance: 'repro-test', visibility: 'world' });
     expect(linkedConnector).toMatchObject({ state: 'committed', status: 'superseded', superseded_fact_id: String(unlinkedUnbound.id) });
     expect(readFileSync(join(root, HOLD_FILE), 'utf8')).toBe(unboundDiskBefore);
+  }, { databaseUrl, setup: gitRepo }), 180_000);
+
+  test('forget on DB-only entity fact succeeds under sync.write_through=off and subagent_sandbox when plan.slugs includes a file-backed lock-only page', () => managedBrain(async ({ engine, ctx }) => {
+    const provenancePage = 'wiki/agents/12/garden-log';
+    const created = await call(ctx, 'put_page', {
+      slug: provenancePage,
+      title: 'Garden Log',
+      type: 'note',
+      content: ['---', 'title: Garden Log', 'type: note', '---', '', 'Mentions garden shed.'].join('\n'),
+    });
+    expect(created.state).toBe('committed');
+
+    // Insert DB-only facts for PAGELESS whose source_markdown_slug points at the file-backed provenance page
+    // (plan.subject is PAGELESS, not provenancePage, so provenancePage is a lock-only non-struck companion in forget).
+    const [factA, factB] = await engine.transaction(async tx => {
+      await tx.executeRaw("SELECT set_config('gbrain.write_sources', '[\"default\"]', true)");
+      const [a] = await tx.executeRaw<{ id: number }>(
+        `INSERT INTO facts (source_id, entity_slug, source_markdown_slug, fact, kind, visibility, confidence, source)
+         VALUES ('default', $1, $2, 'Shed roof is cedar.', 'fact', 'world', 1, 'repro-test') RETURNING id`,
+        [PAGELESS, provenancePage],
+      );
+      const [b] = await tx.executeRaw<{ id: number }>(
+        `INSERT INTO facts (source_id, entity_slug, source_markdown_slug, fact, kind, visibility, confidence, source)
+         VALUES ('default', $1, $2, 'Shed door is pine.', 'fact', 'world', 1, 'repro-test') RETURNING id`,
+        ['wiki/agents/12/garden-shed', provenancePage],
+      );
+      return [a, b] as const;
+    });
+
+    await engine.setConfig('sync.write_through', 'false');
+    const forgottenOff = await call(ctx, 'forget', { id: String(factA!.id), reason: 'outdated' });
+    expect(forgottenOff.state).toBe('committed');
+
+    await engine.setConfig('sync.write_through', 'true');
+    const sandboxCtx = { ...ctx, viaSubagent: true, subagentId: 12 } as OperationContext;
+    const forgottenSandbox = await call(sandboxCtx, 'forget', { id: String(factB!.id), reason: 'outdated' });
+    expect(forgottenSandbox.state).toBe('committed');
+  }, { databaseUrl, setup: gitRepo }), 180_000);
+
+  test('no-repo source with historical source_path on memory/unattributed links cleanly without worktree_required loop', () => managedBrain(async ({ engine, ctx, root }) => {
+    const claim = 'Cloud copy claim with historical source_path.';
+    const unlinked = await call(ctx, 'remember', { fact: claim, kind: 'fact', provenance: 'repro-test', visibility: 'world', infer_entity: false });
+    expect(unlinked.state).toBe('committed');
+
+    // Simulate a hosted/cloud DB copy whose local_path and sync.repo_path were unset and worktree unbound.
+    await unbind(engine);
+    await engine.transaction(async tx => {
+      await tx.executeRaw("SELECT set_config('gbrain.topology_change', 'on', true)");
+      await tx.executeRaw(`UPDATE sources SET local_path=NULL WHERE id='default'`);
+      await tx.executeRaw(`DELETE FROM config WHERE key='sync.repo_path'`);
+    });
+    const beforeDisk = readFileSync(join(root, HOLD_FILE), 'utf8');
+
+    const linked = await call(ctx, 'remember', { fact: claim, kind: 'fact', entity: PAGELESS, provenance: 'repro-test', visibility: 'world' });
+    expect(linked).toMatchObject({ state: 'committed', status: 'superseded', superseded_fact_id: String(unlinked.id), write_through: { written: false, skipped: 'no_repo_configured' } });
+    expect(readFileSync(join(root, HOLD_FILE), 'utf8')).toBe(beforeDisk);
+  }, { databaseUrl, setup: gitRepo }), 180_000);
+
+  test('retireConnectorFacts on file-backed entity page still succeeds DB-only under sync.write_through=off', () => managedBrain(async ({ engine, ctx, root }) => {
+    const personSlug = 'people/alice-example';
+    await call(ctx, 'put_page', {
+      slug: personSlug,
+      title: 'Alice Example',
+      type: 'person',
+      content: ['---', 'title: Alice Example', 'type: person', '---', '', 'Bio.'].join('\n'),
+    });
+    const remembered = await call(ctx, 'remember', {
+      fact: 'Alice Example works at Acme Example.',
+      kind: 'fact',
+      entity: personSlug,
+      provenance: 'apple-contacts:test-src',
+      visibility: 'world',
+    });
+    expect(remembered.state).toBe('committed');
+    const diskBefore = readFileSync(join(root, 'people/alice-example.md'), 'utf8');
+
+    await engine.setConfig('sync.write_through', 'false');
+    const retired = await retireConnectorFacts(engine, 'default', personSlug, {
+      factSource: 'apple-contacts:test-src',
+      factIds: [Number(remembered.id)],
+      note: 'contact removed',
+    });
+    expect(retired.facts_retired).toBe(1);
+    expect(readFileSync(join(root, 'people/alice-example.md'), 'utf8')).toBe(diskBefore);
+    const [row] = await engine.executeRaw<{ expired: boolean }>('SELECT expired_at IS NOT NULL AS expired FROM facts WHERE id=$1', [Number(remembered.id)]);
+    expect(row!.expired).toBe(true);
+  }, { databaseUrl, setup: gitRepo }), 180_000);
+
+  test('inferred entity linking an existing file-backed holding claim falls back to unattributed under sync.write_through=off and subagent_sandbox', () => managedBrain(async ({ engine, ctx, root }) => {
+    const personSlug = 'people/alice-example';
+    await call(ctx, 'put_page', {
+      slug: personSlug,
+      title: 'Alice Example',
+      type: 'person',
+      content: ['---', 'title: Alice Example', 'type: person', '---', '', 'Bio.'].join('\n'),
+    });
+    const claim = 'Alice Example prefers oat milk.';
+    const unlinked = await call(ctx, 'remember', { fact: claim, kind: 'fact', provenance: 'repro-test', visibility: 'world', infer_entity: false });
+    expect(unlinked.state).toBe('committed');
+    const beforeDisk = readFileSync(join(root, HOLD_FILE), 'utf8');
+
+    // Under sync.write_through=off, inferred entity must fall back to unattributed save (dedup) rather than refusing.
+    await engine.setConfig('sync.write_through', 'false');
+    const offRes = await call(ctx, 'remember', { fact: claim, kind: 'fact', provenance: 'repro-test', visibility: 'world' });
+    expect(offRes.state).toBe('committed');
+    expect(offRes.status).toBe('duplicate');
+    expect(readFileSync(join(root, HOLD_FILE), 'utf8')).toBe(beforeDisk);
+
+    // Under subagent_sandbox with an inferred entity inside the subagent prefix, resolveRememberCompanionBinding's
+    // subagent_sandbox refusal must trigger the #5836 fallback to unattributed (refused by slug fence, never subagent_sandbox).
+    await engine.setConfig('sync.write_through', 'true');
+    await call(ctx, 'put_page', {
+      slug: 'wiki/agents/15/bob-example',
+      title: 'Bob Example',
+      type: 'person',
+      content: ['---', 'title: Bob Example', 'type: person', '---', '', 'Bio.'].join('\n'),
+    });
+    const claimBob = 'Bob Example prefers green tea.';
+    await call(ctx, 'remember', { fact: claimBob, kind: 'fact', provenance: 'repro-test', visibility: 'world', infer_entity: false });
+    const bobDiskBefore = readFileSync(join(root, HOLD_FILE), 'utf8');
+    const sandboxCtx = { ...ctx, viaSubagent: true, subagentId: 15 } as OperationContext;
+    const sandboxErr = await call(sandboxCtx, 'remember', { fact: claimBob, kind: 'fact', provenance: 'repro-test', visibility: 'world' })
+      .catch((error: { code?: string; detail?: string; message?: string }) => error);
+    expect(sandboxErr.code).toBe('scope_denied');
+    expect(sandboxErr.detail).not.toBe('subagent_sandbox');
+    expect(readFileSync(join(root, HOLD_FILE), 'utf8')).toBe(bobDiskBefore);
+  }, { databaseUrl, setup: gitRepo }), 180_000);
+
+  test('remote=true companion linking, unbound_source host-path non-disclosure, mirror TOCTOU flip, and trust-guarded early return', () => managedBrain(async ({ engine, ctx, root }) => {
+    const remoteCtx: OperationContext = { ...ctx, remote: true };
+    const claimRemote = 'Remote caller linked claim.';
+    const unlinked = await call(remoteCtx, 'remember', { fact: claimRemote, kind: 'fact', provenance: 'repro-test', visibility: 'world', infer_entity: false });
+    expect(unlinked.state).toBe('committed');
+
+    // 1. Bound remote=true companion link strikes disk cleanly.
+    const linked = await call(remoteCtx, 'remember', { fact: claimRemote, kind: 'fact', entity: PAGELESS, provenance: 'repro-test', visibility: 'world' });
+    expect(linked).toMatchObject({ state: 'committed', status: 'superseded', superseded_fact_id: String(unlinked.id) });
+    expect(readFileSync(join(root, HOLD_FILE), 'utf8')).toContain(`~~${claimRemote}~~`);
+
+    // 2. Trust-guarded early return: inferred write over user_said unlinked row does NOT supersede, so sync.write_through=off succeeds without refusing.
+    const userClaim = 'User stated shed width is 12 feet.';
+    const userRow = await call(ctx, 'remember', { fact: userClaim, kind: 'fact', provenance: 'repro-test', visibility: 'world', infer_entity: false, content_origin: 'user_said' });
+    expect(userRow.state).toBe('committed');
+    await engine.setConfig('sync.write_through', 'false');
+    const guarded = await call(ctx, 'remember', { fact: userClaim, kind: 'fact', entity: PAGELESS, provenance: 'repro-test', visibility: 'world', content_origin: 'inferred' });
+    expect(guarded.state).toBe('committed');
+    expect(guarded.status).toBe('inserted');
+    const [userRowStillActive] = await engine.executeRaw<{ active: boolean }>('SELECT expired_at IS NULL AS active FROM facts WHERE id=$1', [Number(userRow.id)]);
+    expect(userRowStillActive!.active).toBe(true);
+    await engine.setConfig('sync.write_through', 'true');
+
+    // 3. Companion-only mirror_read_only TOCTOU flip between prepare and publish refuses without modifying disk.
+    const mirrorClaim = 'Companion mirror TOCTOU claim.';
+    const mirrorRow = await call(ctx, 'remember', { fact: mirrorClaim, kind: 'fact', provenance: 'repro-test', visibility: 'world', infer_entity: false });
+    const mirrorDiskBefore = readFileSync(join(root, HOLD_FILE), 'utf8');
+    await disposePersistenceConsumer(engine);
+    const [src] = await engine.executeRaw<{ incarnation: string }>("SELECT incarnation FROM sources WHERE id='default'");
+    const wt = await getWorktreeBinding(engine, 'default');
+    const principal = await requestPrincipalForContext(ctx);
+    const auth = await submissionAuthority(ctx, 'remember', 'default', src!.incarnation, PAGELESS);
+    auth.databaseOnlyReason = 'entity_page_missing';
+    const reqId = randomUUID();
+    const intent = { fact: mirrorClaim, kind: 'fact', entity: PAGELESS, entity_slug: PAGELESS, provenance: 'repro-test', visibility: 'world', fence: false, valid_from: null, valid_until: null, session_id: null };
+    await admitWrite(engine, {
+      principal, operation: 'remember', sourceId: 'default', sourceIncarnation: src!.incarnation, slug: PAGELESS, pageId: null,
+      requestId: reqId, callerIntent: intent, intent, authority: auth, worktreeId: wt!.worktree_id, topologyGeneration: wt!.topology_generation,
+    });
+    const claimed = await claimNextWrite(engine, hostIdFor(engine));
+    const prepared = await prepareMemoryMutation(engine, claimed!, ctx.config);
+    expect(prepared.target).not.toBe('skill_bundle');
+    expect(prepared.file).toBeUndefined();
+    const companions = prepared.target === 'skill_bundle' ? [] : prepared.companions ?? [];
+    expect(companions.length).toBe(1);
+    expect(companions[0]!.file).toBeDefined();
+    await engine.executeRaw(`UPDATE sources SET config = config || '{"mirror_read_only":"true"}'::jsonb WHERE id='default'`);
+    const pubMirror = await publishMutation(engine, claimed!, prepared);
+    expect(pubMirror.state).toBe('conflict');
+    expect(pubMirror.error_code).toBe('source_changed');
+    expect(pubMirror.error_message).toContain('read-only mirror');
+    expect(readFileSync(join(root, HOLD_FILE), 'utf8')).toBe(mirrorDiskBefore);
+    await engine.executeRaw(`UPDATE sources SET config = config - 'mirror_read_only' WHERE id='default'`);
+
+    // 4. Remote=true unbound_source refusal must NOT leak host local_path.
+    await unbind(engine);
+    await engine.setConfig('persistence.unbound_write', 'database_only');
+    const refusedRemote = await call(remoteCtx, 'remember', { fact: mirrorClaim, kind: 'fact', entity: PAGELESS, provenance: 'repro-test', visibility: 'world' })
+      .catch((error: { code?: string; detail?: string; message?: string; suggestion?: string }) => error);
+    expect({ code: refusedRemote.code, detail: refusedRemote.detail }).toEqual({ code: 'unavailable', detail: 'unbound_source' });
+    expect(`${refusedRemote.message ?? ''} ${refusedRemote.suggestion ?? ''}`).not.toContain(root);
+  }, { databaseUrl, setup: gitRepo }), 180_000);
+
+  test('typed-claim (claim_metric) upgrade on file-backed held row attaches worktree and enforces sync.write_through=off', () => managedBrain(async ({ engine, ctx, root }) => {
+    // Seed strict held rows (entity_slug = PAGELESS/PAGELESS_REPLACE, source_markdown_slug = memory/unattributed), then drop canonical=git so target is DB-only.
+    await setStrict(engine);
+    const claimImplicit = 'Garden shed area is 120 sqft.';
+    const claimExplicit = 'Tool bench width is 6 feet.';
+    const heldImplicit = await call(ctx, 'remember', { fact: claimImplicit, kind: 'fact', entity: PAGELESS, provenance: 'repro-test', visibility: 'world' });
+    const heldExplicit = await call(ctx, 'remember', { fact: claimExplicit, kind: 'fact', entity: PAGELESS_REPLACE, provenance: 'repro-test', visibility: 'world' });
+    expect(heldImplicit.state).toBe('committed');
+    expect(heldExplicit.state).toBe('committed');
+    await settleManagedGitEffects(engine);
+    await engine.executeRaw(`UPDATE sources SET config = config - 'canonical' WHERE id='default'`);
+
+    // Under sync.write_through=off, typed-claim upgrade on file-backed held row must refuse at admission.
+    await engine.setConfig('sync.write_through', 'false');
+    const refusedImplicit = await call(ctx, 'remember', {
+      fact: claimImplicit, kind: 'fact', entity: PAGELESS, provenance: 'repro-test', visibility: 'world',
+      claim_metric: 'area', claim_value: 120, claim_unit: 'sqft',
+    }).catch((error: { code?: string; detail?: string }) => error);
+    expect({ code: refusedImplicit.code, detail: refusedImplicit.detail }).toEqual({ code: 'unavailable', detail: 'sync_write_through_off' });
+
+    const refusedExplicit = await call(ctx, 'remember', {
+      fact: claimExplicit, kind: 'fact', entity: PAGELESS_REPLACE, replaces: String(heldExplicit.id), provenance: 'repro-test', visibility: 'world',
+      claim_metric: 'width', claim_value: 6, claim_unit: 'feet',
+    }).catch((error: { code?: string; detail?: string }) => error);
+    expect({ code: refusedExplicit.code, detail: refusedExplicit.detail }).toEqual({ code: 'unavailable', detail: 'sync_write_through_off' });
+
+    // With write-through on, both implicit and explicit typed-claim upgrades attach worktree and strike disk cleanly.
+    await engine.setConfig('sync.write_through', 'true');
+    const upgradedImplicit = await call(ctx, 'remember', {
+      fact: claimImplicit, kind: 'fact', entity: PAGELESS, provenance: 'repro-test', visibility: 'world',
+      claim_metric: 'area', claim_value: 120, claim_unit: 'sqft',
+    });
+    expect(upgradedImplicit).toMatchObject({ state: 'committed', status: 'superseded', superseded_fact_id: String(heldImplicit.id) });
+    expect(readFileSync(join(root, HOLD_FILE), 'utf8')).toContain(`~~${claimImplicit}~~`);
+
+    const upgradedExplicit = await call(ctx, 'remember', {
+      fact: claimExplicit, kind: 'fact', entity: PAGELESS_REPLACE, replaces: String(heldExplicit.id), provenance: 'repro-test', visibility: 'world',
+      claim_metric: 'width', claim_value: 6, claim_unit: 'feet',
+    });
+    expect(upgradedExplicit).toMatchObject({ state: 'committed', status: 'superseded', superseded_fact_id: String(heldExplicit.id) });
+    expect(readFileSync(join(root, HOLD_FILE), 'utf8')).toContain(`~~${claimExplicit}~~`);
   }, { databaseUrl, setup: gitRepo }), 180_000);
 });

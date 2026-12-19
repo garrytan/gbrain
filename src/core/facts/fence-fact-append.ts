@@ -297,11 +297,14 @@ export async function assertFileBackedRetirementWorktree(
 ): Promise<void> {
   if (!sourcePath?.trim() || row.worktree_id) return;
   const reason = row.authority?.databaseOnlyReason;
+  const strictRetirement = row.operation === 'remember' || row.operation === 'forget' || row.operation === 'forget_fact';
   if (reason === 'subagent_sandbox') {
+    if (!strictRetirement) return;
     throw verbError('scope_denied', 'A sandboxed subagent cannot retire a claim in a file-backed page.',
       'Run this write from the main session instead; nothing was saved.', 'subagent_sandbox');
   }
   if (reason === 'disabled_by_config') {
+    if (!strictRetirement) return;
     throw verbError('unavailable', 'This brain has sync.write_through off, so this write cannot retire a claim in a file-backed page.',
       'Turn write-through back on (gbrain config set sync.write_through true), then submit the write again with a new request_id; nothing was saved.', 'sync_write_through_off');
   }
@@ -316,7 +319,7 @@ export async function assertFileBackedRetirementWorktree(
     error.detail = 'unbound_source';
     throw error;
   }
-  if ((reason === 'no_repo_configured' || reason === 'relative_root') && !binding) {
+  if ((!reason || reason === 'no_repo_configured' || reason === 'relative_root') && !binding) {
     const root = await engine.readSourceLocalPath(row.source_id)
       || (row.source_id === 'default' ? await engine.getConfig('sync.repo_path') : null);
     if (!root || !isHostAbsolutePath(root)) return;

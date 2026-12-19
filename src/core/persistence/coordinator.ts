@@ -139,6 +139,7 @@ export interface CompanionPage {
   slug: string;
   pageId: number | null;
   observedRevision: string | null;
+  lockOnly?: boolean;
   file?: PageMutationFile;
   validate?(tx: BrainEngine): Promise<void>;
   apply(tx: BrainEngine, preimage: PageSnapshot | null): Promise<unknown>;
@@ -555,8 +556,10 @@ async function loadCompanionSnapshots(tx: BrainEngine, row: WriteRequest, compan
     const current = await tx.readPageSnapshot(companion.slug, { sourceId: row.source_id, includeDeleted: true });
     if ((current?.page.id ?? null) !== companion.pageId) throw pageIdentityError(current != null || companion.pageId === null, 'A page this write also changes was deleted or recreated.');
     if ((current?.revision ?? null) !== companion.observedRevision) throw new OperationError('revision_conflict', 'A page this write also changes changed during preparation.', 'Read its current revision and submit the updated intent with a new request_id.');
-    await assertUnboundPublication(tx, row, current?.page.source_path);
-    if (!noop && current && !current.page.deleted_at) await assertFileBackedRetirementWorktree(tx, row, companion.slug, current.page.source_path);
+    if (!companion.lockOnly) {
+      await assertUnboundPublication(tx, row, current?.page.source_path);
+      if (!noop && current && !current.page.deleted_at) await assertFileBackedRetirementWorktree(tx, row, companion.slug, current.page.source_path);
+    }
     snapshots.set(companion.slug, current);
   }
   return snapshots;
