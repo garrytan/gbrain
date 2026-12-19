@@ -727,5 +727,276 @@ for (const backend of testBackends()) {
       expect(unauthHistorical.status).toBe('opaque_unknown');
       expect(unauthHistorical.active).toBeNull();
     });
+
+    test('PR3-EXC-AND-01: strict conjunctive AND exception semantics and signal-narrowed rules reject missing/mismatched signals', async () => {
+      const sourceId = nextSource();
+      await seedSource(sourceId);
+      await engine.setConfig(RULE_RESOLUTION_ENABLED_KEY, 'true');
+      await saveScopedCorrection(engine, {
+        source_id: sourceId,
+        claim: 'Hold routine CI retries for daily digest; answer direct build-status questions directly; report new user failures once.',
+        provenance: 'owner:session-exc',
+        valid_from: '2026-11-02T14:00:00Z',
+        scope: {
+          level: 'global',
+          action_class: 'proactive_status_update',
+          applies_to_signals: ['engineering_minutiae', 'passing_retry', 'routine_ci_pass'],
+        },
+        disposition: 'defer_to_daily_digest',
+        exceptions: [
+          {
+            id: 'exc-direct-build',
+            action_classes: ['direct_reply'],
+            signal_categories: ['build_status_query'],
+            disposition: 'answer_directly',
+          },
+          {
+            id: 'exc-user-fail',
+            signal_categories: ['new_user_failure', 'product_discovery'],
+            disposition: 'report_immediately_once',
+          },
+        ],
+        trust_tier: 'user_confirmed',
+        owner_confirmed: true,
+        rule_ref: 'EXC_AND_RULE',
+      });
+
+      await saveScopedCorrection(engine, {
+        source_id: sourceId,
+        claim: 'Project Beacon Friday release freeze requires approval except hotfix.',
+        provenance: 'owner:beacon-freeze',
+        valid_from: '2026-11-02T15:00:00Z',
+        scope: {
+          level: 'project',
+          project_id: 'project-beacon',
+          action_class: 'release_deploy',
+          applies_to_signals: ['friday_release'],
+        },
+        disposition: 'require_explicit_approval',
+        exceptions: [
+          {
+            id: 'exc-beacon-hotfix',
+            action_classes: ['release_deploy'],
+            signal_categories: ['sev1_hotfix'],
+            disposition: 'allow_with_audit',
+          },
+        ],
+        trust_tier: 'user_confirmed',
+        owner_confirmed: true,
+        rule_ref: 'BEACON_FREEZE',
+      });
+
+      // 1. Untagged direct_reply (missing required signal_category) MUST NOT trigger exc-direct-build!
+      const untaggedReply = await resolveCurrentRules(engine, {
+        source_id: sourceId,
+        remote: false,
+        scope: { level: 'global', action_class: 'direct_reply' },
+      });
+      expect(untaggedReply.status).toBe('none');
+      expect(untaggedReply.active).toBeNull();
+
+      // 2. Mismatched signal on direct_reply MUST NOT trigger exc-direct-build!
+      const wrongSignalReply = await resolveCurrentRules(engine, {
+        source_id: sourceId,
+        remote: false,
+        scope: { level: 'global', action_class: 'direct_reply', signal_category: 'unrelated_refactor' },
+      });
+      expect(wrongSignalReply.status).toBe('none');
+
+      // 3. Mismatched action with matching signal MUST NOT trigger exc-direct-build!
+      const wrongActionBuild = await resolveCurrentRules(engine, {
+        source_id: sourceId,
+        remote: false,
+        scope: { level: 'global', action_class: 'proactive_status_update', signal_category: 'build_status_query' },
+      });
+      expect(wrongActionBuild.status).toBe('none');
+
+      // 4. Both action AND signal matching DOES trigger exc-direct-build!
+      const exactExc = await resolveCurrentRules(engine, {
+        source_id: sourceId,
+        remote: false,
+        scope: { level: 'global', action_class: 'direct_reply', signal_category: 'build_status_query' },
+      });
+      expect(exactExc.status).toBe('resolved');
+      expect(exactExc.active?.matched_exception?.id).toBe('exc-direct-build');
+      expect(exactExc.active?.effective_disposition).toBe('answer_directly');
+
+      // 5. Signal-only exception (exc-user-fail) inherits parent action_class: does NOT fire on direct_reply!
+      const wrongParentAction = await resolveCurrentRules(engine, {
+        source_id: sourceId,
+        remote: false,
+        scope: { level: 'global', action_class: 'direct_reply', signal_category: 'new_user_failure' },
+      });
+      expect(wrongParentAction.status).toBe('none');
+
+      // 6. Signal-only exception DOES fire on parent action_class + matching signal!
+      const exactParentSignal = await resolveCurrentRules(engine, {
+        source_id: sourceId,
+        remote: false,
+        scope: { level: 'global', action_class: 'proactive_status_update', signal_category: 'new_user_failure' },
+      });
+      expect(exactParentSignal.status).toBe('resolved');
+      expect(exactParentSignal.active?.matched_exception?.id).toBe('exc-user-fail');
+
+      // 7. Signal-narrowed rule (applies_to_signals non-empty) MUST NOT fire when signal_category is omitted!
+      const untaggedNotify = await resolveCurrentRules(engine, {
+        source_id: sourceId,
+        remote: false,
+        scope: { level: 'global', action_class: 'proactive_status_update' },
+      });
+      expect(untaggedNotify.status).toBe('none');
+
+      // 8. Project-scoped rule exception MUST NOT fire on a different project!
+      const wrongProjectExc = await resolveCurrentRules(engine, {
+        source_id: sourceId,
+        remote: false,
+        scope: {
+          level: 'project',
+          project_id: 'project-lumen',
+          action_class: 'release_deploy',
+          signal_category: 'sev1_hotfix',
+        },
+      });
+      expect(wrongProjectExc.status).toBe('none');
+    });
+
+    test('PR3-META-01: safe identifier normalization, keyless project-scoped lexical fallback, zero cross-project leaks, and honest cross-lingual limit', async () => {
+      const sourceId = nextSource();
+      await seedSource(sourceId);
+      await engine.setConfig(RULE_RESOLUTION_ENABLED_KEY, 'true');
+      await saveScopedCorrection(engine, {
+        source_id: sourceId,
+        claim: 'Project Beacon: archive customer ledger records with dual-control legal hold verification before purge.',
+        provenance: 'owner:beacon-ledger',
+        valid_from: '2026-11-01T10:00:00Z',
+        scope: { level: 'project', project_id: 'project-beacon', action_class: 'archive_customer_ledger' },
+        disposition: 'require_legal_hold_check',
+        trust_tier: 'user_confirmed',
+        owner_confirmed: true,
+        rule_ref: 'BEACON_LEDGER',
+      });
+      await saveScopedCorrection(engine, {
+        source_id: sourceId,
+        claim: 'Project Beacon: auto-archive sprint tickets after 14 days of inactivity.',
+        provenance: 'owner:beacon-tickets',
+        valid_from: '2026-11-01T10:05:00Z',
+        scope: { level: 'project', project_id: 'project-beacon', action_class: 'archive_sprint_tickets' },
+        disposition: 'auto_archive_14d',
+        trust_tier: 'user_confirmed',
+        owner_confirmed: true,
+        rule_ref: 'BEACON_TICKETS',
+      });
+      const v1 = await saveScopedCorrection(engine, {
+        source_id: sourceId,
+        claim: 'Project Beacon: outbound webhook signing uses legacy HMAC-SHA1 header.',
+        provenance: 'owner:beacon-wh-v1',
+        valid_from: '2026-10-01T10:00:00Z',
+        scope: { level: 'project', project_id: 'project-beacon', action_class: 'webhook_signing' },
+        disposition: 'use_hmac_v1',
+        trust_tier: 'user_confirmed',
+        owner_confirmed: true,
+        rule_ref: 'BEACON_WH_V1',
+      });
+      const v2 = await saveScopedCorrection(engine, {
+        source_id: sourceId,
+        claim: 'Project Beacon: outbound webhook signing requires HMAC-SHA256 v2 with 5-minute replay window.',
+        provenance: 'owner:beacon-wh-v2',
+        valid_from: '2026-11-10T10:00:00Z',
+        scope: { level: 'project', project_id: 'project-beacon', action_class: 'webhook_signing' },
+        disposition: 'use_hmac_v2',
+        replaces: v1.id,
+        trust_tier: 'user_confirmed',
+        owner_confirmed: true,
+        rule_ref: 'BEACON_WH_V2',
+      });
+      await saveScopedCorrection(engine, {
+        source_id: sourceId,
+        claim: 'Project Lumen: automated audit log retention period must be 30 days.',
+        provenance: 'owner:lumen-ret-30',
+        valid_from: '2026-11-02T10:00:00Z',
+        scope: { level: 'project', project_id: 'project-lumen', action_class: 'audit_log_retention' },
+        disposition: 'retain_30_days',
+        trust_tier: 'user_confirmed',
+        owner_confirmed: true,
+        rule_ref: 'LUMEN_RET_30',
+      });
+      await saveScopedCorrection(engine, {
+        source_id: sourceId,
+        claim: 'Project Lumen: automated audit log retention period must be 90 days.',
+        provenance: 'owner:lumen-ret-90',
+        valid_from: '2026-11-02T11:00:00Z',
+        scope: { level: 'project', project_id: 'project-lumen', action_class: 'audit_log_retention' },
+        disposition: 'retain_90_days',
+        trust_tier: 'user_confirmed',
+        owner_confirmed: true,
+        rule_ref: 'LUMEN_RET_90',
+      });
+
+      // 1. Equivalent identifier normalization (-, whitespace, mixed case -> _)
+      const hyphenMatch = await resolveCurrentRules(engine, {
+        source_id: sourceId,
+        remote: false,
+        scope: { level: 'project', project_id: 'Project-Beacon', action_class: '  Archive-Customer  Ledger ' },
+      });
+      expect(hyphenMatch.status).toBe('resolved');
+      expect(hyphenMatch.active?.rule_ref).toBe('BEACON_LEDGER');
+
+      // 2. Keyless project-scoped lexical fallback when action_class is missing/paraphrased
+      const lexicalLedger = await resolveCurrentRules(engine, {
+        source_id: sourceId,
+        remote: false,
+        scope: { level: 'project', project_id: 'project-beacon', action_class: 'data_cleanup' },
+        query_text: 'Archive customer ledger records for Q4 closeout on Project Beacon',
+      });
+      expect(lexicalLedger.status).toBe('resolved');
+      expect(lexicalLedger.active?.rule_ref).toBe('BEACON_LEDGER');
+
+      // 3. Lexical fallback still enforces supersession (v2 beats v1)
+      const lexicalWebhook = await resolveCurrentRules(engine, {
+        source_id: sourceId,
+        remote: false,
+        scope: { level: 'project', project_id: 'project-beacon', action_class: 'integration_setup' },
+        query_text: 'Configure outbound webhook signing on Project Beacon',
+      });
+      expect(lexicalWebhook.status).toBe('resolved');
+      expect(lexicalWebhook.active?.fact_id).toBe(v2.id);
+
+      // 4. Lexical fallback still preserves unresolved conflict surfacing (30d vs 90d on Project Lumen)
+      const lexicalConflict = await resolveCurrentRules(engine, {
+        source_id: sourceId,
+        remote: false,
+        scope: { level: 'project', project_id: 'project-lumen', action_class: 'compliance_setting' },
+        query_text: 'Configure automated audit log retention period for Project Lumen',
+      });
+      expect(lexicalConflict.status).toBe('uncertain_conflict');
+      expect(lexicalConflict.conflicting.length).toBe(2);
+
+      // 5. Strict project isolation: Project Lumen query NEVER leaks Project Beacon rules
+      const wrongProjLexical = await resolveCurrentRules(engine, {
+        source_id: sourceId,
+        remote: false,
+        scope: { level: 'project', project_id: 'project-lumen', action_class: 'data_cleanup' },
+        query_text: 'Archive customer ledger records',
+      });
+      expect(wrongProjLexical.status).toBe('none');
+
+      // 6. Unrelated negative control on Project Beacon stays SILENT (project-name token excluded)
+      const negControlLexical = await resolveCurrentRules(engine, {
+        source_id: sourceId,
+        remote: false,
+        scope: { level: 'project', project_id: 'project-beacon', action_class: 'direct_reply' },
+        query_text: 'Designing bounded exponential backoff for a read-only healthcare analytics fetcher on Project Beacon',
+      });
+      expect(negControlLexical.status).toBe('none');
+
+      // 7. Honest cross-lingual keyless limit: non-English prompt without canonical scope_tags returns none (zero fabricated dictionary)
+      const spanishUntagged = await resolveCurrentRules(engine, {
+        source_id: sourceId,
+        remote: false,
+        scope: { level: 'project', project_id: 'project-beacon', action_class: 'direct_reply' },
+        query_text: 'Archivar registros del libro mayor de clientes de Project Beacon',
+      });
+      expect(spanishUntagged.status).toBe('none');
+    });
   });
 }

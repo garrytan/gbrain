@@ -162,6 +162,8 @@ export interface RuleResolutionQuery {
   unauthorized?: boolean;
   /** Include confirmed active standing rule pages alongside facts (default true). */
   include_standing_rules?: boolean;
+  /** Optional natural-language action/prompt text used ONLY for strictly project-scoped keyless lexical fallback when exact scope lookup returns none. */
+  query_text?: string | null;
   /** Optional environment map supplied by caller for immediate env-override rollback (core never reads process.env directly). */
   env?: Record<string, string | undefined>;
   /** Bypass flag read only when caller already verified flag (never bypasses default-off when omitted). */
@@ -278,6 +280,24 @@ function normalizeToken(value: string | null | undefined): string | null {
   return trimmed.length > 0 ? trimmed : null;
 }
 
+/**
+ * Normalizes structured action/signal identifiers across equivalent casing and
+ * separator variants (hyphen, whitespace, repeated underscore -> single underscore).
+ * Preserves explicit '*' wildcards and rejects punctuation-only malformed tokens.
+ */
+export function normalizeScopeIdentifier(value: string | null | undefined): string | null {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim().toLowerCase();
+  if (!trimmed) return null;
+  if (trimmed === '*') return '*';
+  const collapsed = trimmed
+    .replace(/[\s-]+/g, '_')
+    .replace(/[^a-z0-9_]/g, '')
+    .replace(/_+/g, '_')
+    .replace(/^_+|_+$/g, '');
+  return /[a-z0-9]/.test(collapsed) ? collapsed : null;
+}
+
 function normalizeScope(scope: Partial<RuleScopeDescriptor> | null | undefined): RuleScopeDescriptor {
   const rawLevel = scope?.level;
   const validLevels: readonly RuleScopeLevel[] = ['global', 'source', 'project', 'entity', 'task', 'session'];
@@ -289,14 +309,18 @@ function normalizeScope(scope: Partial<RuleScopeDescriptor> | null | undefined):
         ? 'entity'
         : 'global';
   const applies = Array.isArray(scope?.applies_to_signals)
-    ? [...new Set(scope.applies_to_signals.map((s) => normalizeToken(s)).filter((s): s is string => s !== null))]
+    ? [...new Set(scope.applies_to_signals.map((s) => normalizeScopeIdentifier(s)).filter((s): s is string => s !== null))]
     : undefined;
+  const normAction = normalizeScopeIdentifier(scope?.action_class);
+  const normSignal = normalizeScopeIdentifier(scope?.signal_category);
+  const normProject = normalizeToken(scope?.project_id);
+  const normEntity = normalizeToken(scope?.entity_slug);
   return {
     level,
-    ...(scope?.project_id ? { project_id: normalizeToken(scope.project_id) } : {}),
-    ...(scope?.entity_slug ? { entity_slug: normalizeToken(scope.entity_slug) } : {}),
-    ...(scope?.action_class ? { action_class: normalizeToken(scope.action_class) } : {}),
-    ...(scope?.signal_category ? { signal_category: normalizeToken(scope.signal_category) } : {}),
+    ...(normProject ? { project_id: normProject } : {}),
+    ...(normEntity ? { entity_slug: normEntity } : {}),
+    ...(normAction ? { action_class: normAction } : {}),
+    ...(normSignal ? { signal_category: normSignal } : {}),
     ...(applies && applies.length > 0 ? { applies_to_signals: applies } : {}),
   };
 }
@@ -305,17 +329,21 @@ function normalizeExceptions(exceptions: readonly RuleException[] | undefined): 
   if (!Array.isArray(exceptions)) return [];
   return exceptions
     .filter((e): e is RuleException => Boolean(e && typeof e.id === 'string' && typeof e.disposition === 'string'))
-    .map((e) => ({
-      id: e.id.trim(),
-      ...(Array.isArray(e.action_classes) && e.action_classes.length > 0
-        ? { action_classes: e.action_classes.map((x) => x.trim().toLowerCase()).filter(Boolean) }
-        : {}),
-      ...(Array.isArray(e.signal_categories) && e.signal_categories.length > 0
-        ? { signal_categories: e.signal_categories.map((x) => x.trim().toLowerCase()).filter(Boolean) }
-        : {}),
-      disposition: e.disposition.trim().toLowerCase(),
-      ...(typeof e.claim === 'string' && e.claim.trim() ? { claim: e.claim.trim() } : {}),
-    }));
+    .map((e) => {
+      const normActions = Array.isArray(e.action_classes)
+        ? [...new Set(e.action_classes.map((x) => normalizeScopeIdentifier(x)).filter((x): x is string => x !== null))]
+        : [];
+      const normSignals = Array.isArray(e.signal_categories)
+        ? [...new Set(e.signal_categories.map((x) => normalizeScopeIdentifier(x)).filter((x): x is string => x !== null))]
+        : [];
+      return {
+        id: e.id.trim(),
+        ...(normActions.length > 0 ? { action_classes: normActions } : {}),
+        ...(normSignals.length > 0 ? { signal_categories: normSignals } : {}),
+        disposition: e.disposition.trim().toLowerCase(),
+        ...(typeof e.claim === 'string' && e.claim.trim() ? { claim: e.claim.trim() } : {}),
+      };
+    });
 }
 
 export function encodeRuleContext(meta: RuleMetaEnvelope, extraContext?: string | null): string {
@@ -714,23 +742,120 @@ function isRowEffectiveAt(
 }
 
 function findMatchedException(
+  ruleScope: RuleScopeDescriptor,
   exceptions: readonly RuleException[],
   queryScope: Partial<RuleScopeDescriptor> | undefined,
 ): RuleException | null {
   if (!exceptions.length || !queryScope) return null;
-  const qAction = normalizeToken(queryScope.action_class);
-  const qSignal = normalizeToken(queryScope.signal_category);
+  const qAction = normalizeScopeIdentifier(queryScope.action_class);
+  const qSignal = normalizeScopeIdentifier(queryScope.signal_category);
+  const parentAction = normalizeScopeIdentifier(ruleScope.action_class);
 
   for (const exc of exceptions) {
-    const actionMatch = Boolean(qAction && exc.action_classes?.includes(qAction));
-    const signalMatch = Boolean(qSignal && exc.signal_categories?.includes(qSignal));
-    if (actionMatch && signalMatch) return exc;
-  }
-  for (const exc of exceptions) {
-    if (qSignal && exc.signal_categories?.includes(qSignal)) return exc;
-    if (qAction && exc.action_classes?.includes(qAction)) return exc;
+    const hasActionConstraint = Boolean(exc.action_classes && exc.action_classes.length > 0);
+    const hasSignalConstraint = Boolean(exc.signal_categories && exc.signal_categories.length > 0);
+    if (!hasActionConstraint && !hasSignalConstraint) continue;
+
+    // Strict conjunctive AND: every specified constraint on the exception MUST match.
+    // A missing required query signal or action NEVER qualifies as a match.
+    if (hasActionConstraint) {
+      if (!qAction || !exc.action_classes!.includes(qAction)) continue;
+    } else if (parentAction && parentAction !== '*') {
+      // Exceptions omitting action_classes remain bound to their parent rule's action_class.
+      if (qAction !== parentAction) continue;
+    }
+
+    if (hasSignalConstraint) {
+      if (!qSignal || !exc.signal_categories!.includes(qSignal)) continue;
+    }
+
+    return exc;
   }
   return null;
+}
+
+const LEXICAL_STOPWORDS = new Set([
+  'the', 'and', 'for', 'with', 'this', 'that', 'from', 'into', 'have', 'will',
+  'are', 'was', 'were', 'been', 'being', 'has', 'had', 'does', 'did', 'not',
+  'but', 'can', 'could', 'would', 'should', 'may', 'might', 'must', 'shall',
+  'what', 'when', 'where', 'which', 'who', 'how', 'why', 'all', 'any', 'both',
+  'each', 'few', 'more', 'most', 'other', 'some', 'such', 'only', 'own', 'same',
+  'than', 'too', 'very', 'just', 'also', 'now', 'then', 'here', 'there', 'about',
+  'after', 'before', 'during', 'under', 'over', 'between', 'through', 'without',
+  'within', 'while', 'until', 'unless', 'new', 'old', 'current', 'project', 'rule',
+  'policy', 'use', 'run', 'set', 'get', 'check', 'make', 'per', 'via', 'off',
+  'out', 'our', 'your', 'their', 'its', 'please', 'agent', 'owner', 'team', 'user',
+  'users', 'require', 'requires', 'required', 'always', 'never', 'using', 'based',
+  'ensure', 'confirm', 'update', 'updates',
+]);
+
+function stemLexicalToken(raw: string): string {
+  if (raw.length >= 6 && raw.endsWith('ies')) return raw.slice(0, -3) + 'y';
+  if (raw.length >= 6 && raw.endsWith('ing')) return raw.slice(0, -3);
+  if (raw.length >= 5 && raw.endsWith('ed')) return raw.slice(0, -2);
+  if (raw.length >= 5 && raw.endsWith('es')) return raw.slice(0, -2);
+  if (raw.length >= 5 && raw.endsWith('s') && !raw.endsWith('ss')) return raw.slice(0, -1);
+  return raw;
+}
+
+function extractContentStems(text: string, excludeTokens: ReadonlySet<string>): Set<string> {
+  const out = new Set<string>();
+  const matches = text.toLowerCase().match(/[a-z0-9]+/g) ?? [];
+  for (const tok of matches) {
+    if (tok.length < 3) continue;
+    if (LEXICAL_STOPWORDS.has(tok) || excludeTokens.has(tok)) continue;
+    const stemmed = stemLexicalToken(tok);
+    if (stemmed.length < 3 || LEXICAL_STOPWORDS.has(stemmed) || excludeTokens.has(stemmed)) continue;
+    out.add(stemmed);
+  }
+  return out;
+}
+
+function matchProjectLexicalFallback(
+  remaining: readonly ResolvedRuleCandidate[],
+  queryScope: Partial<RuleScopeDescriptor> | undefined,
+  queryText: string | null | undefined,
+): ResolvedRuleCandidate[] {
+  const qProject = normalizeToken(queryScope?.project_id);
+  const qAction = normalizeScopeIdentifier(queryScope?.action_class);
+  if (!qProject || !queryText || !queryText.trim()) return [];
+  if (qAction === 'local_code_edit') return [];
+
+  const projectTokens = new Set(
+    qProject
+      .split(/[-_\s/]+/)
+      .map((t) => t.trim().toLowerCase())
+      .filter((t) => t.length >= 2),
+  );
+  const queryStems = extractContentStems(queryText, projectTokens);
+  if (queryStems.size < 2) return [];
+
+  const matched: ResolvedRuleCandidate[] = [];
+  for (const c of remaining) {
+    // Strictly project-scoped: never match global rules or rules from any other project.
+    if (c.scope.project_id !== qProject) continue;
+    const candParts = [
+      c.claim,
+      c.scope.action_class?.replace(/_/g, ' ') ?? '',
+      c.scope.signal_category?.replace(/_/g, ' ') ?? '',
+      ...(c.scope.applies_to_signals ?? []).map((s) => s.replace(/_/g, ' ')),
+      ...c.exceptions.map((e) => e.claim ?? ''),
+    ];
+    const candStems = extractContentStems(candParts.join(' '), projectTokens);
+    let overlap = 0;
+    for (const s of queryStems) {
+      if (candStems.has(s)) overlap += 1;
+    }
+    // Precision floor: require at least 2 distinct non-stopword, non-project-name content stems.
+    if (overlap < 2) continue;
+    matched.push({
+      ...c,
+      specificity_score: 40 + overlap * 10,
+      matched_exception: null,
+      effective_disposition: c.disposition,
+    });
+  }
+  return matched;
 }
 
 function matchAndScoreScope(
@@ -744,8 +869,8 @@ function matchAndScoreScope(
 
   const qProject = normalizeToken(queryScope.project_id);
   const qEntity = normalizeToken(queryScope.entity_slug);
-  const qAction = normalizeToken(queryScope.action_class);
-  const qSignal = normalizeToken(queryScope.signal_category);
+  const qAction = normalizeScopeIdentifier(queryScope.action_class);
+  const qSignal = normalizeScopeIdentifier(queryScope.signal_category);
 
   // Project/entity boundaries are strict: a project-scoped rule never leaks into another project.
   if (ruleScope.project_id && ruleScope.project_id !== qProject) {
@@ -755,21 +880,22 @@ function matchAndScoreScope(
     return { matches: false, specificity: 0, matchedException: null };
   }
 
-  const matchedException = findMatchedException(exceptions, queryScope);
+  const matchedException = findMatchedException(ruleScope, exceptions, queryScope);
 
-  // Only explicit wildcard '*' or exact action_class matches when the caller narrows to a specific qAction.
-  // Legacy untagged standing rules (action_class == null) match unscoped queries (qAction == null), never unrelated local_code_edit/domain actions.
-  let actionMatches = qAction === null
+  // Only explicit wildcard '*' or exact normalized action_class matches when caller narrows to a specific qAction.
+  const actionMatches = qAction === null
     ? true
     : (ruleScope.action_class === '*' || ruleScope.action_class === qAction);
-  let signalMatches =
-    (!ruleScope.signal_category && (!ruleScope.applies_to_signals || ruleScope.applies_to_signals.length === 0)) ||
-    (qSignal !== null && ruleScope.signal_category === qSignal) ||
-    (qSignal !== null && Boolean(ruleScope.applies_to_signals?.includes(qSignal)));
-
-  // If the query omits signal_category (e.g., asking for the general rule on action_class), match the parent rule.
-  if (qSignal === null) signalMatches = true;
-  if (qAction === null) actionMatches = true;
+  const ruleHasSignalConstraint = Boolean(
+    ruleScope.signal_category || (ruleScope.applies_to_signals && ruleScope.applies_to_signals.length > 0),
+  );
+  // Signal-narrowed rules require an explicit matching signal whenever qAction is specified;
+  // only unscoped project/global listing queries (qAction === null && qSignal === null) or broad rules match without a signal.
+  const signalMatches = !ruleHasSignalConstraint
+    ? true
+    : qSignal !== null
+      ? (ruleScope.signal_category === qSignal || Boolean(ruleScope.applies_to_signals?.includes(qSignal)))
+      : qAction === null;
 
   if (!matchedException && (!actionMatches || !signalMatches)) {
     return { matches: false, specificity: 0, matchedException: null };
@@ -838,6 +964,7 @@ export function resolveRuleCandidatesPure(
   queryScope: Partial<RuleScopeDescriptor> | undefined,
   asOfIso: string,
   chainTruncated = false,
+  queryText?: string | null,
 ): RuleResolutionResult {
   const failures: RuleCoverageFailure[] = [];
   if (chainTruncated) {
@@ -890,8 +1017,8 @@ export function resolveRuleCandidatesPure(
     else remaining.push(c);
   }
 
-  // 2. Scope match & specificity scoring.
-  const matched: ResolvedRuleCandidate[] = [];
+  // 2. Scope match & specificity scoring (with strictly project-scoped keyless lexical fallback when exact lookup returns none).
+  let matched: ResolvedRuleCandidate[] = [];
   for (const c of remaining) {
     const scored = matchAndScoreScope(c.scope, c.exceptions, queryScope);
     if (!scored.matches) continue;
@@ -901,6 +1028,9 @@ export function resolveRuleCandidatesPure(
       matched_exception: scored.matchedException,
       effective_disposition: scored.matchedException ? scored.matchedException.disposition : c.disposition,
     });
+  }
+  if (matched.length === 0 && queryText) {
+    matched = matchProjectLexicalFallback(remaining, queryScope, queryText);
   }
 
   const digestHash = createHash('sha256')
@@ -1251,7 +1381,7 @@ export async function resolveCurrentRules(
     }
   }
 
-  const resolved = resolveRuleCandidatesPure(candidates, query.scope, asOfIso);
+  const resolved = resolveRuleCandidatesPure(candidates, query.scope, asOfIso, false, query.query_text);
   if (extraFailures.length > 0) {
     resolved.coverage.failures.push(...extraFailures);
     if (resolved.coverage.status === 'complete') resolved.coverage.status = 'partial';
