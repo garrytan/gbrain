@@ -852,16 +852,19 @@ function matchProjectLexicalFallback(
     const spec = 40 + overlap * 10;
     directMatches.set(c.id, spec);
     if (c.scope.action_class) {
-      const groupKey = `${c.scope.project_id}::${c.scope.action_class}`;
+      const sigKey = [...(c.scope.applies_to_signals ?? []), ...(c.scope.signal_category ? [c.scope.signal_category] : [])].sort().join(',');
+      const groupKey = `${c.scope.project_id}::${c.scope.action_class}::${sigKey}`;
       scopeGroupMaxSpec.set(groupKey, Math.max(scopeGroupMaxSpec.get(groupKey) ?? 0, spec));
     }
   }
 
-  // Preserve unresolved conflicts across peers sharing the exact same (project_id, action_class)
-  // so 1 extra lexical overlap word never silently breaks a comparable-authority conflict.
+  // Preserve unresolved conflicts across peers sharing the exact same (project_id, action_class, signals)
+  // so 1 extra lexical overlap word never silently breaks a comparable-authority conflict,
+  // while keeping sibling rules scoped to distinct signals separate.
   const matched: ResolvedRuleCandidate[] = [];
   for (const c of projectRemaining) {
-    const groupKey = c.scope.action_class ? `${c.scope.project_id}::${c.scope.action_class}` : null;
+    const sigKey = [...(c.scope.applies_to_signals ?? []), ...(c.scope.signal_category ? [c.scope.signal_category] : [])].sort().join(',');
+    const groupKey = c.scope.action_class ? `${c.scope.project_id}::${c.scope.action_class}::${sigKey}` : null;
     const groupSpec = groupKey ? scopeGroupMaxSpec.get(groupKey) : undefined;
     const spec = groupSpec ?? directMatches.get(c.id);
     if (spec === undefined) continue;
