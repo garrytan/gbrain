@@ -258,12 +258,28 @@ export async function startPersistenceIpcServer(
 
   const sockets = new Set<Socket>();
   let active = 0;
+  // Connections still sending their request frame: the slots a slow or incomplete frame can hold until the read
+  // deadline. A connection whose frame arrived counts in `active` instead, which refuses with a typed queue_capacity, so
+  // requests waiting on their own work (a write waiting for its commit) never close another caller's connection unread.
+  let reading = 0;
   let closing = false;
   const server = net.createServer(socket => {
     socket.on('error', () => { /* transport loss never cancels durable work */ });
-    if (closing || sockets.size >= PERSISTENCE_IPC_MAX_CONNECTIONS) { socket.destroy(); return; }
+    if (closing) { socket.destroy(); return; }
+    if (reading >= PERSISTENCE_IPC_MAX_CONNECTIONS) {
+      // A burst of callers (or slow frames) holds every read slot: refuse typed and unread, so the caller sends again
+      // instead of reading a bare close as a lost owner. The frame is drained, never parsed or dispatched.
+      socket.on('data', () => {});
+      socket.end(responseFrame({ version: 1, ok: false, error: opError('queue_capacity', 'The persistence listener is at capacity; retry shortly.',
+        `All ${PERSISTENCE_IPC_MAX_CONNECTIONS} local persistence connection slots are still reading requests, so this one was not read or admitted. Send it again in a moment with the same arguments and the same request_id.`,
+        { detail: LISTENER_CAPACITY_DETAIL }).toJSON() }));
+      return;
+    }
     sockets.add(socket);
-    socket.once('close', () => sockets.delete(socket));
+    reading++;
+    let read = false;
+    const frameRead = () => { if (!read) { read = true; reading--; } };
+    socket.once('close', () => { sockets.delete(socket); frameRead(); });
     let chunks: Buffer[] = [];
     let bytes = 0;
     let handled = false;
@@ -279,6 +295,7 @@ export async function startPersistenceIpcServer(
       chunks.push(newline === -1 ? chunk : chunk.subarray(0, newline));
       if (newline === -1) return;
       handled = true; // latch before async dispatch, even if another frame arrives
+      frameRead();
       clearTimeout(readTimeout);
       const payload = Buffer.concat(chunks).toString('utf8');
       chunks = [];
@@ -306,7 +323,7 @@ export async function startPersistenceIpcServer(
               'The running persistence owner predates projection status reporting, so the status could not be read; nothing changed. Restart the owner on this gbrain release, or read the owner state with the command in fix instead.',
               { fix: ownerVersionsFix() });
             if (active >= PERSISTENCE_IPC_MAX_CONNECTIONS) throw opError('queue_capacity', 'The persistence listener is at capacity; retry shortly.',
-              `All ${PERSISTENCE_IPC_MAX_CONNECTIONS} local persistence connections are busy. This status read changed nothing, so read it again in a few seconds.`);
+              `All ${PERSISTENCE_IPC_MAX_CONNECTIONS} local persistence connections are busy. This status read changed nothing, so read it again in a few seconds.`, { detail: LISTENER_CAPACITY_DETAIL });
             active++;
             admitted = true;
             const status = await provider.projectionStatus();
@@ -320,7 +337,7 @@ export async function startPersistenceIpcServer(
             `This socket's owner serves brain ${provider.brainId}, not the brain ${request.brain_id} the request was built for, so nothing was admitted. Check which brain the command targets (its brain selection) against the owner in fix, then submit the request again.`,
             { fix: writerStatusFix('Shows the brain this host\'s owner serves and its sources, read-only.') });
           if (active >= PERSISTENCE_IPC_MAX_CONNECTIONS) throw opError('queue_capacity', 'The persistence listener is at capacity; retry this request ID.',
-            `All ${PERSISTENCE_IPC_MAX_CONNECTIONS} local persistence connections are busy, so this request was not admitted. Submit it again in a few seconds with the same arguments and the same request_id${typeof request.params.request_id === 'string' ? ` (${request.params.request_id})` : ''}; never allocate a replacement ID.`);
+            `All ${PERSISTENCE_IPC_MAX_CONNECTIONS} local persistence connections are busy, so this request was not admitted. Submit it again in a few seconds with the same arguments and the same request_id${typeof request.params.request_id === 'string' ? ` (${request.params.request_id})` : ''}; never allocate a replacement ID.`, { detail: LISTENER_CAPACITY_DETAIL });
           active++;
           admitted = true;
           if (request.kind === 'administration' && !provider.administer) throw opError('unavailable', 'This owner does not support local administration.',
@@ -535,8 +552,32 @@ function count(value: unknown): value is number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
 }
 
+/** `detail` of the listener's own capacity refusal: it is given before admission, so the caller sends the same request again. */
+export const LISTENER_CAPACITY_DETAIL = 'listener_capacity';
+
+/** The listener's own capacity refusal (not one from the operation): nothing was admitted, so the frame may be sent again. */
+function isListenerCapacityRefusal(error: unknown): boolean {
+  return error instanceof OperationError && error.code === 'queue_capacity' && error.detail === LISTENER_CAPACITY_DETAIL;
+}
+
+/**
+ * One exchange, sent again (same frame, short backoff) while the listener refuses it for capacity, until `timeoutMs`
+ * from the first try. The refusal comes before admission, so a write repeated with its request_id is still one write.
+ */
+async function exchangeWithinCapacity(socketPath: string, request: unknown, timeoutMs: number, requestId?: string): Promise<unknown> {
+  const deadline = Date.now() + timeoutMs;
+  for (let attempt = 0; ; attempt++) {
+    try { return await exchange(socketPath, request, Math.max(1, deadline - Date.now()), requestId); }
+    catch (error) {
+      const delay = Math.min(500, 20 * 2 ** attempt) + Math.floor(Math.random() * 20);
+      if (!isListenerCapacityRefusal(error) || Date.now() + delay >= deadline) throw error;
+      await new Promise(resolve => setTimeout(resolve, delay));
+    }
+  }
+}
+
 export async function requestPersistenceProjectionStatus(socketPath: string, timeoutMs = 2_000): Promise<PersistenceProjectionStatus> {
-  const value = await exchange(socketPath, { version: 1, kind: 'projection_status' }, timeoutMs);
+  const value = await exchangeWithinCapacity(socketPath, { version: 1, kind: 'projection_status' }, timeoutMs);
   if (!record(value) || !count(value.pending) || !count(value.failed)
     || !(value.oldest_age_seconds === null || count(value.oldest_age_seconds))) throw new PersistenceIpcTransportError(false);
   const classes = Object.fromEntries(PROJECTION_CLASS_KEYS.flatMap(key => count(value[key]) ? [[key, value[key]]] : []));
@@ -546,12 +587,12 @@ export async function requestPersistenceProjectionStatus(socketPath: string, tim
 
 export async function requestPersistenceOperation(socketPath: string, request: PersistenceIpcRequest, timeoutMs = 30_000): Promise<unknown> {
   if (!operationRequest(request)) throw clientBug('Invalid persistence request envelope.');
-  return exchange(socketPath, request, timeoutMs,
+  return exchangeWithinCapacity(socketPath, request, timeoutMs,
     typeof request.params.request_id === 'string' ? request.params.request_id : undefined);
 }
 
 export async function requestPersistenceAdministration(socketPath: string, request: PersistenceIpcAdminRequest, timeoutMs = 30_000): Promise<unknown> {
   if (!administrationRequest(request)) throw clientBug('Invalid local administration envelope.');
-  return exchange(socketPath, request, timeoutMs,
+  return exchangeWithinCapacity(socketPath, request, timeoutMs,
     typeof request.params.request_id === 'string' ? request.params.request_id : undefined);
 }
