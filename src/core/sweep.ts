@@ -244,6 +244,7 @@ export async function runMaintenanceSweep(
             slugs: rows.map(row => row.slug),
             sourceId,
             signal: budgetController.signal,
+            deletedPageBudgetMs: Math.min(2_000, Math.floor(Math.max(0, deadline - now()) / 4)),
           });
           report.factsReconciled = r.factsInserted;
           // The reconcile's refusals (FACTS_PAGE_CACHE_STALE, LOCK_TIMEOUT, …)
