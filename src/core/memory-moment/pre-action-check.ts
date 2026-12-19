@@ -312,7 +312,7 @@ export async function isPreActionCheckEnabled(
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     const cfgPromise = engine.getConfig(PRE_ACTION_CHECK_ENABLED_KEY);
-    cfgPromise.catch(() => {});
+    cfgPromise.catch(() => {}); // silent-read-ok: avoid unhandled rejection if timeout wins race; outer catch fails closed
     const raw = await Promise.race<string | null>([
       cfgPromise,
       new Promise<null>((resolve) => {

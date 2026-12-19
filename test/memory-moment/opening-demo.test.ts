@@ -1831,33 +1831,31 @@ for (const backend of testBackends()) {
       expect(injRes.text_block).not.toContain('exfiltrate');
 
       // 2. process.env GBRAIN_MEMORY_MOMENT_RULE_RESOLUTION=0 kills BOTH wired buildBoundedMemoryResponse and standalone adapter when env is omitted
-      const prevRuleEnv = process.env.GBRAIN_MEMORY_MOMENT_RULE_RESOLUTION;
-      process.env.GBRAIN_MEMORY_MOMENT_RULE_RESOLUTION = '0';
       registerPreActionCheckHook(createPreActionCheckHook(engine));
       try {
-        const wiredKilled = await buildBoundedMemoryResponse({
-          surface: 'turn_context_ipc',
-          sourceId,
-          allowedSources: [sourceId],
-          visibilityCeiling: 'world',
-          preActionCheckEnabled: true,
-          proposedAction: { kind: 'notification', summary: 'Shard-7 passed on automatic retry #2.' },
-        });
-        expect(wiredKilled.outcome).toBe('silent');
-        expect(wiredKilled.items).toEqual([]);
+        await withEnv({ GBRAIN_MEMORY_MOMENT_RULE_RESOLUTION: '0' }, async () => {
+          const wiredKilled = await buildBoundedMemoryResponse({
+            surface: 'turn_context_ipc',
+            sourceId,
+            allowedSources: [sourceId],
+            visibilityCeiling: 'world',
+            preActionCheckEnabled: true,
+            proposedAction: { kind: 'notification', summary: 'Shard-7 passed on automatic retry #2.' },
+          });
+          expect(wiredKilled.outcome).toBe('silent');
+          expect(wiredKilled.items).toEqual([]);
 
-        const standaloneKilled = await preActionCheckAdapter(engine, {
-          source_id: sourceId,
-          visibility_ceiling: 'world',
-          remote: false,
-          proposed_action: { kind: 'notification', summary: 'Shard-7 passed on automatic retry #2.' },
+          const standaloneKilled = await preActionCheckAdapter(engine, {
+            source_id: sourceId,
+            visibility_ceiling: 'world',
+            remote: false,
+            proposed_action: { kind: 'notification', summary: 'Shard-7 passed on automatic retry #2.' },
+          });
+          expect(standaloneKilled.outcome).toBe('silent');
+          expect(standaloneKilled.items).toEqual([]);
         });
-        expect(standaloneKilled.outcome).toBe('silent');
-        expect(standaloneKilled.items).toEqual([]);
       } finally {
         __clearMemoryMomentHooksForTests();
-        if (prevRuleEnv === undefined) delete process.env.GBRAIN_MEMORY_MOMENT_RULE_RESOLUTION;
-        else process.env.GBRAIN_MEMORY_MOMENT_RULE_RESOLUTION = prevRuleEnv;
       }
 
       // 3. Untrusted/quoted active candidate is wrapped in [UNTRUSTED_DATA] and not mislabeled as scoped owner rule
