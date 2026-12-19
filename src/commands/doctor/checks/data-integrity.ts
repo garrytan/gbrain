@@ -211,14 +211,17 @@ async function runCrossModal(ctx: DoctorContext): Promise<Check[]> {
           `Fix: \`gbrain backfill modality\``,
       });
     }
-  } catch {
-    // Engine probably doesn't have the modality column (pre-v0.27.1 brain) —
-    // skip silently. Auto-migration will land it on next upgrade.
-    checks.push({
-      name: 'cross_modal_modality_backfill',
-      status: 'ok',
-      message: 'modality column not present (pre-v0.27.1 brain); skipped',
-    });
+  } catch (error) {
+    // A pre-v0.27.1 brain lacks these columns: skip, auto-migration lands them on
+    // the next upgrade. Any other failure (a cancelled or refused read) measured
+    // nothing, so its health is unknown, not a clean skip (#11676).
+    checks.push(isMissingSchemaObject(error, 'column', ['modality', 'embedding_image', 'chunk_source'])
+      ? {
+        name: 'cross_modal_modality_backfill',
+        status: 'ok',
+        message: 'modality column not present (pre-v0.27.1 brain); skipped',
+      }
+      : checkError('cross_modal_modality_backfill', 'check image-asset modality', error, { details: { health: 'unknown' } }));
   }
 
   // v0.36 Phase 3 — unified_multimodal coverage (D21 source-aware).
@@ -289,13 +292,15 @@ async function runCrossModal(ctx: DoctorContext): Promise<Check[]> {
         });
       }
     }
-  } catch {
-    // Column probably not present (pre-v0.36 brain pre-migration); skip silently.
-    checks.push({
-      name: 'unified_multimodal_coverage',
-      status: 'ok',
-      message: 'embedding_multimodal column not present yet; skipped',
-    });
+  } catch (error) {
+    // Pre-v0.36 brain before its migration: skip. Any other failure is unknown health (#11676).
+    checks.push(isMissingSchemaObject(error, 'column', 'embedding_multimodal')
+      ? {
+        name: 'unified_multimodal_coverage',
+        status: 'ok',
+        message: 'embedding_multimodal column not present yet; skipped',
+      }
+      : checkError('unified_multimodal_coverage', 'check unified multimodal coverage', error, { details: { health: 'unknown' } }));
   }
   return checks;
 }

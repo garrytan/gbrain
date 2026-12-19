@@ -120,7 +120,6 @@ src/commands/doctor/checks/core-memory.ts#coreMemoryCheck	catch_empty	1
 src/commands/doctor/checks/core-memory.ts#coreMemoryCheck	promise_catch_empty	2
 src/commands/doctor/checks/cron-gbrain-home.ts#readScript	catch_empty	1
 src/commands/doctor/checks/data-integrity.ts#runCrossModal	capability_refusal_swallowed	2
-src/commands/doctor/checks/data-integrity.ts#runCrossModal	catch_empty	2
 src/commands/doctor/checks/data-integrity.ts#runCrossModal	promise_catch_empty	2
 src/commands/doctor/checks/data-integrity.ts#runMarkdownBody	capability_refusal_swallowed	2
 src/commands/doctor/checks/data-integrity.ts#runMarkdownBody	promise_catch_empty	1
