@@ -223,7 +223,7 @@ export async function readSection(page: SliceTarget, stream: AsyncIterable<Buffe
   return (await readSectionWithSpan(page, stream, heading, budget, wrap)).fields;
 }
 
-interface Paragraph { line_start: number; line_end: number; text: string; match: boolean }
+interface Paragraph { line_start: number; line_end: number; text: string; match: boolean; clipped?: boolean }
 interface Block { line_start: number; line_end: number; match_starts: number[]; parts: string[] }
 
 /**
@@ -261,6 +261,8 @@ export async function readGrep(stream: AsyncIterable<Buffer>, term: string, cont
       const room = budget - chars - sep.length;
       if (room <= 0) return false;
       piece = sep + head(p.text, room);
+    } else if (p.clipped) {
+      full = clipped = true;
     }
     b.parts.push(piece);
     chars += piece.length;
@@ -325,7 +327,13 @@ export async function readGrep(stream: AsyncIterable<Buffer>, term: string, cont
       paraIsRow = row;
     }
     const sep = para.text && !l.continued ? '\n' : '';
-    if (para.text.length <= budget) para.text += sep + head(l.text, budget + 1 - para.text.length);
+    if (para.text.length <= budget) {
+      const slice = head(l.text, budget + 1 - para.text.length);
+      if (slice.length < l.text.length) para.clipped = true;
+      para.text += sep + slice;
+    } else {
+      para.clipped = true;
+    }
     para.line_end = l.line;
     if (!para.match) {
       const low = previousTail + l.text.toLowerCase();
