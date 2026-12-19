@@ -1464,6 +1464,25 @@ describe('Slice 1: Parser backward compatibility, redaction, adversarial strippi
         sub: 'write_pending',
       },
       {
+        name: 'extract-withdrawn-skipped',
+        env: {
+          inserted: 0,
+          duplicate: 0,
+          superseded: 0,
+          fact_ids: [],
+          write_requests: [{ request_id: '44444444-4444-4444-8444-444444444444', state: 'committed', retry_after_ms: null }],
+          withdrawn_skipped: 1,
+        },
+        state: 'intentional_non_retention',
+        sub: 'policy_or_scope_refused',
+      },
+      {
+        name: 'extract-withdrawn-skipped-zero',
+        env: { inserted: 0, duplicate: 0, superseded: 0, fact_ids: [], withdrawn_skipped: 0 },
+        state: 'attempted_write',
+        sub: 'tool_error',
+      },
+      {
         name: 'extract-inserted-ok',
         env: { inserted: 1, duplicate: 0, superseded: 0, fact_ids: [42] },
         state: 'successful_durable_write',

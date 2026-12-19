@@ -467,70 +467,14 @@ function isRecognizedGbrainJsonEnvelope(env: Record<string, unknown>): boolean {
 }
 
 /** Decode one observed GBrain write tool call + its bounded WriteToolResultMeta. */
-export function decodeWriteToolEnvelope(params: {
-  op: string;
-  input: unknown;
-  meta?: WriteToolResultMeta;
-  bashInfo?: BashGbrainWriteInfo | null;
-}): DecodedWriteEnvelope {
-  const { op, input, meta, bashInfo } = params;
-  const isWithdrawalOrSupersede = hasExplicitSupersedeOrWithdrawal(op, input);
-  const inputDryRun = (isRecord(input) && input.dry_run === true) || bashInfo?.hasDryRun === true;
-
-  if (!meta || !meta.joined) {
-    return { status: 'unjoined', isWithdrawalOrSupersede, targetTokens: extractTargetTokens(collectInputAndEnvelopeTargetText(input, null, bashInfo)) };
-  }
-  if (meta.oversize) {
-    return { status: 'oversize', isWithdrawalOrSupersede, targetTokens: extractTargetTokens(collectInputAndEnvelopeTargetText(input, null, bashInfo)) };
-  }
-
-  // Bash gbrain <write-subcmd> requires --json + decodable GBrain envelope; otherwise unobservable.
-  if (bashInfo && !bashInfo.hasJsonFlag) {
-    if (inputDryRun) {
-      return { status: 'dry_run_only', isWithdrawalOrSupersede, targetTokens: extractTargetTokens(collectInputAndEnvelopeTargetText(input, null, bashInfo)) };
-    }
-    return { status: 'status_unobservable', isWithdrawalOrSupersede, targetTokens: extractTargetTokens(collectInputAndEnvelopeTargetText(input, null, bashInfo)) };
-  }
-
-  const rawText = meta.resultText?.trim() ?? '';
-  let env: Record<string, unknown> | null = null;
-  if (rawText.startsWith('{')) {
-    try {
-      const parsed = JSON.parse(rawText);
-      if (isRecord(parsed)) env = parsed;
-    } catch {
-      env = null;
-    }
-  }
-
-  const targetTokens = extractTargetTokens(collectInputAndEnvelopeTargetText(input, env, bashInfo));
-
-  if (!env) {
-    if (bashInfo) return { status: 'status_unobservable', isWithdrawalOrSupersede, targetTokens };
-    if (meta.isError === true) return { status: 'tool_error', isWithdrawalOrSupersede, targetTokens };
-    return { status: 'status_unobservable', isWithdrawalOrSupersede, targetTokens };
-  }
-  if (bashInfo && !isRecognizedGbrainJsonEnvelope(env)) {
-    return { status: 'status_unobservable', isWithdrawalOrSupersede, targetTokens };
-  }
-
-  // 1. Admitted pending receipt on is_error:true envelope (src/core/persistence/types.ts)
-  const admitted = admittedPendingReceipt(env);
-  if (admitted) {
-    return { status: 'write_pending', requestId: admitted.request_id, isWithdrawalOrSupersede, targetTokens };
-  }
-
-  // 2. Deferred write result on is_error:false envelope (`status: 'pending'` + receipt/request_id)
-  if (
-    env.status === 'pending' &&
-    (isWriteReceipt(env.receipt) || isWriteReceipt(env.write_request) || isWriteRequestId(env.request_id))
-  ) {
-    const receipt = isWriteReceipt(env.receipt) ? env.receipt : isWriteReceipt(env.write_request) ? env.write_request : null;
-    if (!receipt || !isTerminalWriteState(receipt.state)) {
-      return { status: 'write_pending', requestId: extractPendingRequestId(env), isWithdrawalOrSupersede, targetTokens };
-    }
-  }
-
+function decodeBatchWriteEnvelope(
+  op: string,
+  input: unknown,
+  env: Record<string, unknown>,
+  inputDryRun: boolean,
+  isWithdrawalOrSupersede: boolean,
+  targetTokens: TargetTokens,
+): DecodedWriteEnvelope | null {
   // 2b. put_pages batch envelope ({ batch_request_id, state, counts: { committed, pending, failed }, pages[] })
   if ((typeof env.batch_request_id === 'string' || op === 'put_pages') && Array.isArray(env.pages) && isRecord(env.counts)) {
     const inputPages = isRecord(input) && Array.isArray(input.pages) ? input.pages : undefined;
@@ -646,6 +590,75 @@ export function decodeWriteToolEnvelope(params: {
     }
     return { status: 'tool_error', isWithdrawalOrSupersede, targetTokens };
   }
+  return null;
+}
+
+export function decodeWriteToolEnvelope(params: {
+  op: string;
+  input: unknown;
+  meta?: WriteToolResultMeta;
+  bashInfo?: BashGbrainWriteInfo | null;
+}): DecodedWriteEnvelope {
+  const { op, input, meta, bashInfo } = params;
+  const isWithdrawalOrSupersede = hasExplicitSupersedeOrWithdrawal(op, input);
+  const inputDryRun = (isRecord(input) && input.dry_run === true) || bashInfo?.hasDryRun === true;
+
+  if (!meta || !meta.joined) {
+    return { status: 'unjoined', isWithdrawalOrSupersede, targetTokens: extractTargetTokens(collectInputAndEnvelopeTargetText(input, null, bashInfo)) };
+  }
+  if (meta.oversize) {
+    return { status: 'oversize', isWithdrawalOrSupersede, targetTokens: extractTargetTokens(collectInputAndEnvelopeTargetText(input, null, bashInfo)) };
+  }
+
+  // Bash gbrain <write-subcmd> requires --json + decodable GBrain envelope; otherwise unobservable.
+  if (bashInfo && !bashInfo.hasJsonFlag) {
+    if (inputDryRun) {
+      return { status: 'dry_run_only', isWithdrawalOrSupersede, targetTokens: extractTargetTokens(collectInputAndEnvelopeTargetText(input, null, bashInfo)) };
+    }
+    return { status: 'status_unobservable', isWithdrawalOrSupersede, targetTokens: extractTargetTokens(collectInputAndEnvelopeTargetText(input, null, bashInfo)) };
+  }
+
+  const rawText = meta.resultText?.trim() ?? '';
+  let env: Record<string, unknown> | null = null;
+  if (rawText.startsWith('{')) {
+    try {
+      const parsed = JSON.parse(rawText);
+      if (isRecord(parsed)) env = parsed;
+    } catch {
+      env = null;
+    }
+  }
+
+  const targetTokens = extractTargetTokens(collectInputAndEnvelopeTargetText(input, env, bashInfo));
+
+  if (!env) {
+    if (bashInfo) return { status: 'status_unobservable', isWithdrawalOrSupersede, targetTokens };
+    if (meta.isError === true) return { status: 'tool_error', isWithdrawalOrSupersede, targetTokens };
+    return { status: 'status_unobservable', isWithdrawalOrSupersede, targetTokens };
+  }
+  if (bashInfo && !isRecognizedGbrainJsonEnvelope(env)) {
+    return { status: 'status_unobservable', isWithdrawalOrSupersede, targetTokens };
+  }
+
+  // 1. Admitted pending receipt on is_error:true envelope (src/core/persistence/types.ts)
+  const admitted = admittedPendingReceipt(env);
+  if (admitted) {
+    return { status: 'write_pending', requestId: admitted.request_id, isWithdrawalOrSupersede, targetTokens };
+  }
+
+  // 2. Deferred write result on is_error:false envelope (`status: 'pending'` + receipt/request_id)
+  if (
+    env.status === 'pending' &&
+    (isWriteReceipt(env.receipt) || isWriteReceipt(env.write_request) || isWriteRequestId(env.request_id))
+  ) {
+    const receipt = isWriteReceipt(env.receipt) ? env.receipt : isWriteReceipt(env.write_request) ? env.write_request : null;
+    if (!receipt || !isTerminalWriteState(receipt.state)) {
+      return { status: 'write_pending', requestId: extractPendingRequestId(env), isWithdrawalOrSupersede, targetTokens };
+    }
+  }
+
+  const batchDecoded = decodeBatchWriteEnvelope(op, input, env, inputDryRun, isWithdrawalOrSupersede, targetTokens);
+  if (batchDecoded) return batchDecoded;
 
   // 3. Strict precedence: canonical -> code -> write_error -> error
   const code = extractEnvelopeCode(env);
