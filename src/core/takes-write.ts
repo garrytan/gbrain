@@ -458,6 +458,17 @@ export interface AddTakeInput {
 }
 
 /**
+ * The row number the durable takes_add allocates (persistence/takes-prepare.ts): past every fence row of `body` and every
+ * take and fact row stored for the page (W9F item 4). A number taken from the fence alone can be the number of a take
+ * stored only in the database (an unmanaged consolidate take, a held row), which the mirror upsert then overwrites.
+ */
+async function nextStoredRowNum(engine: BrainEngine, sourceId: string, slug: string, pageId: number, body: string): Promise<number> {
+  const { storedFenceRows } = await import('./fence-repair/import-step.ts');
+  const { nextFreeRowNum } = await import('./fence-repair/normalize.ts');
+  return nextFreeRowNum({ compiled_truth: body, timeline: '' }, await storedFenceRows(engine, sourceId, slug, pageId));
+}
+
+/**
  * Carry take resolutions recorded only in the database into the page's takes
  * fence, so a republication of the page keeps them: the canonical projection
  * writes every resolution column from the fence. A resolution the fence
@@ -561,8 +572,8 @@ export async function withStoredTakesFence(engine: BrainEngine, pageId: number, 
   return next;
 }
 
-/** Compose the same append sequence used by the legacy md-first writer. */
-export function appendTakesToPageBody(body: string, rows: ReadonlyArray<AddTakeInput>): { body: string; rowNums: number[] } {
+/** Compose the same append sequence used by the legacy md-first writer; `firstRowNum` numbers the first appended row. */
+export function appendTakesToPageBody(body: string, rows: ReadonlyArray<AddTakeInput>, firstRowNum?: number): { body: string; rowNums: number[] } {
   for (const row of rows) {
     assertHolderAllowed(row.holder, null);
     assertSafeCellText('claim', row.claim);
@@ -584,6 +595,7 @@ export function appendTakesToPageBody(body: string, rows: ReadonlyArray<AddTakeI
       source: row.source,
       sinceDate: row.sinceDate,
       active: true,
+      ...(firstRowNum !== undefined && rowNums.length === 0 ? { rowNum: firstRowNum } : {}),
     });
     nextBody = result.body;
     rowNums.push(result.rowNum);
@@ -628,6 +640,7 @@ export async function addTakeToPage(
       source: input.source,
       sinceDate: input.sinceDate,
       active: true,
+      rowNum: await nextStoredRowNum(target.engine, target.sourceId ?? 'default', target.slug, pageId, body),
     });
     writePageBody(path, nextBody, writeRoot, target.slug);
     let mirrorWarning: string | undefined;
@@ -689,7 +702,8 @@ export async function appendTakesToPageMdFirst(
     // Unlike addTakeToPage, a missing file REFUSES (readPageBody's
     // mirror_unavailable) — see the contract note above.
     const body = await withStoredTakesFence(target.engine, pageId, readPageBody(path));
-    const { body: nextBody, rowNums } = appendTakesToPageBody(body, rows);
+    const { body: nextBody, rowNums } = appendTakesToPageBody(body, rows,
+      await nextStoredRowNum(target.engine, target.sourceId ?? 'default', target.slug, pageId, body));
     writePageBody(path, nextBody, writeRoot, target.slug);
     // Mirror md→DB with the reconcile primitive, exactly as the fence now
     // states the appended rows.
