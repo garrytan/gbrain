@@ -19,6 +19,7 @@ import { createHash } from 'node:crypto';
 import type { BrainEngine, FactAttribution, FactKind, FactRow, FactVisibility, NewFact } from '../engine.ts';
 import type { ReadEligibility } from '../eligibility/policy.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
+import { readMemoryMomentEnvRaw } from '../memory-moment/contract-envelope.ts';
 import { opError } from '../ops/contract.ts';
 import { withTrustPromotion, withWriteTrust } from '../persistence/context.ts';
 import { loadStandingRules } from '../rules/section.ts';
@@ -124,7 +125,7 @@ export interface RuleUncertainty {
 }
 
 export interface RuleCoverageFailure {
-  code: 'conflict_unresolved' | 'supersede_chain_truncated' | 'store_unavailable';
+  code: 'conflict_unresolved' | 'supersede_chain_truncated' | 'store_unavailable' | 'budget_trimmed';
   observable: true;
   affects_completeness: boolean;
   reason?: string;
@@ -165,8 +166,10 @@ export interface RuleResolutionQuery {
   include_standing_rules?: boolean;
   /** Optional natural-language action/prompt text used ONLY for strictly project-scoped keyless lexical fallback when exact scope lookup returns none. */
   query_text?: string | null;
-  /** Optional environment map supplied by caller for immediate env-override rollback (core never reads process.env directly). */
+  /** Optional environment map supplied by caller for immediate env-override rollback; falls back to process.env via contract-envelope helper. */
   env?: Record<string, string | undefined>;
+  /** Optional wall-clock deadline (ms since epoch) so callers can bound scan + withdrawal checks. */
+  deadline_at_ms?: number;
   /** Bypass flag read only when caller already verified flag (never bypasses default-off when omitted). */
   flag_override?: boolean;
 }
@@ -235,7 +238,7 @@ export async function isRuleResolutionEnabled(
   engine: Pick<BrainEngine, 'getConfig'>,
   opts: { env?: Record<string, string | undefined> } = {},
 ): Promise<boolean> {
-  const envVal = opts.env ? parseBooleanFlag(opts.env[RULE_RESOLUTION_ENABLED_ENV]) : null;
+  const envVal = parseBooleanFlag(readMemoryMomentEnvRaw(RULE_RESOLUTION_ENABLED_ENV, opts.env));
   if (envVal !== null) return envVal;
 
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -561,9 +564,14 @@ export async function saveScopedCorrection(
   const visibility: FactVisibility = input.visibility ?? 'world';
   const trustTier: TrustTier = input.trust_tier ?? (input.owner_confirmed ? 'user_confirmed' : 'operator_curated');
   const channel = input.write_channel ?? (trustTier === 'user_confirmed' ? 'cli:correct' : 'mcp:remember');
+  const originLowerTo = input.content_origin === 'tool_output'
+    ? (['external_untrusted' as const])
+    : input.content_origin === 'inferred'
+      ? (['agent_written' as const])
+      : undefined;
   const writeTrust = effectiveWriteTrust({
     channel: trustTier,
-    ...(input.content_origin === 'tool_output' ? { lowerTo: ['external_untrusted' as const] } : {}),
+    ...(originLowerTo ? { lowerTo: originLowerTo } : {}),
     origin: {
       channel,
       ...(input.content_origin ? { content_origin: input.content_origin } : {}),
@@ -651,7 +659,7 @@ export async function saveScopedCorrection(
 
     const newFact: NewFact = {
       fact: claim,
-      kind: input.kind ?? 'preference',
+      kind: 'preference',
       entity_slug: input.entity_slug ?? null,
       visibility,
       context: encodedContext,
@@ -951,9 +959,9 @@ function matchAndScoreScope(
   }
 
   let specificity = 1;
-  if (matchedException) specificity += 100;
-  if (ruleScope.project_id && ruleScope.project_id === qProject) specificity += 40;
-  if (ruleScope.entity_slug && ruleScope.entity_slug === qEntity) specificity += 30;
+  if (ruleScope.project_id && ruleScope.project_id === qProject) specificity += 100;
+  if (ruleScope.entity_slug && ruleScope.entity_slug === qEntity) specificity += 60;
+  if (matchedException) specificity += 50;
   if (ruleScope.action_class && ruleScope.action_class === qAction) specificity += 20;
   if (qSignal && (ruleScope.signal_category === qSignal || ruleScope.applies_to_signals?.includes(qSignal))) {
     specificity += 15;
@@ -1079,7 +1087,8 @@ export function resolveRuleCandidatesPure(
     });
   }
   const qProjectNorm = normalizeToken(queryScope?.project_id);
-  const hasExactProjectMatch = qProjectNorm !== null && matched.some((c) => c.scope.project_id === qProjectNorm);
+  const hasExactProjectMatch =
+    qProjectNorm !== null && matched.some((c) => c.scope.project_id === qProjectNorm && c.authority.is_owner_authority);
   if (queryText && qProjectNorm !== null && !hasExactProjectMatch) {
     const lexicalProjectMatches = matchProjectLexicalFallback(remaining, queryScope, queryText);
     if (lexicalProjectMatches.length > 0) {
@@ -1213,8 +1222,14 @@ async function appendStandingRuleCandidates(
   },
 ): Promise<void> {
   const { sources, remote, visibilityCeiling, asOfMs, candidates, extraFailures } = opts;
-  const existingFactClaims = new Set(candidates.map((c) => c.claim.trim().toLowerCase()));
-  const existingFactProvs = new Set(candidates.map((c) => (c.provenance ?? '').trim().toLowerCase()).filter(Boolean));
+  const ownerFactRefs = new Set<string>();
+  const ownerFactClaimKeys = new Set<string>();
+  for (const c of candidates) {
+    if (!c.authority.is_owner_authority) continue;
+    if (c.rule_ref) ownerFactRefs.add(`${c.source_id}::${c.rule_ref}`);
+    const ent = c.scope.entity_slug ? c.scope.entity_slug.trim().toLowerCase() : '';
+    ownerFactClaimKeys.add(`${c.source_id}::${ent}::${c.claim.trim().toLowerCase()}`);
+  }
   for (const src of sources) {
     let rules: Awaited<ReturnType<typeof loadStandingRules>> = [];
     try {
@@ -1238,8 +1253,13 @@ async function appendStandingRuleCandidates(
       const confirmedAt = entry.confirmed_at || new Date(0).toISOString();
       if (Date.parse(confirmedAt) > asOfMs) continue;
       const normText = entry.text.trim().toLowerCase();
-      const normProv = (entry.attribution || '').trim().toLowerCase();
-      if (existingFactClaims.has(normText) || (normProv && existingFactProvs.has(normProv))) continue;
+      const normEnt = entry.corrects ? entry.corrects.trim().toLowerCase() : '';
+      if (
+        ownerFactRefs.has(`${src}::${entry.id}`) ||
+        ownerFactClaimKeys.has(`${src}::${normEnt}::${normText}`)
+      ) {
+        continue;
+      }
       candidates.push({
         id: `rule:${src}:${entry.id}`,
         fact_id: null,
@@ -1252,6 +1272,7 @@ async function appendStandingRuleCandidates(
         scope: normalizeScope({
           level: entry.corrects ? 'entity' : 'global',
           entity_slug: entry.corrects,
+          action_class: '*',
         }),
         exceptions: [],
         matched_exception: null,
@@ -1279,6 +1300,82 @@ async function appendStandingRuleCandidates(
       });
     }
   }
+}
+
+async function scanPreferenceRuleRows(
+  engine: BrainEngine,
+  opts: {
+    sources: readonly string[];
+    visibilityCeiling: 'world' | 'private';
+    visibilityFilter: FactVisibility[];
+    remote: boolean;
+    eligibility?: ReadEligibility;
+    deadlineAtMs: number | null;
+    extraFailures: RuleCoverageFailure[];
+  },
+): Promise<{ allRows: FactRow[]; deadlineExceeded: boolean }> {
+  const { sources, visibilityCeiling, visibilityFilter, remote, eligibility, deadlineAtMs, extraFailures } = opts;
+  const auditSources = new Set<string>(AUDIT_ROW_SOURCES);
+  const allRows: FactRow[] = [];
+  const seenRowIds = new Set<number>();
+  let deadlineExceeded = false;
+
+  // Enforce privateProvenanceFilterUnderPolicy (member-page isolation, readable_by, folder rules) even for remote owners.
+  const excludePrivate = visibilityCeiling === 'world'
+    ? true
+    : await resolveExcludePrivatePages(engine, remote);
+
+  for (const src of sources) {
+    if (deadlineAtMs !== null && Date.now() >= deadlineAtMs) {
+      deadlineExceeded = true;
+      break;
+    }
+    let hitCap = false;
+    for (let page = 0; page < MAX_SCAN_PAGES_PER_SOURCE; page += 1) {
+      if (deadlineAtMs !== null && Date.now() >= deadlineAtMs) {
+        deadlineExceeded = true;
+        break;
+      }
+      // Newest-first preference scan filtered in SQL before LIMIT so >2,000 non-rule facts
+      // never crowd out newly saved or active scoped rules.
+      const rows = await engine.listFactsSince(src, new Date(0), {
+        kinds: ['preference'],
+        activeOnly: false,
+        limit: SCAN_PAGE_SIZE,
+        offset: page * SCAN_PAGE_SIZE,
+        visibility: visibilityFilter,
+        excludePrivate,
+        excludeAuditRows: true,
+        eligibility,
+      });
+      for (const r of rows) {
+        if (seenRowIds.has(r.id)) continue;
+        if (auditSources.has(r.source)) continue;
+        if (visibilityCeiling === 'world' && r.visibility !== 'world') continue;
+        seenRowIds.add(r.id);
+        allRows.push(r);
+      }
+      if (rows.length < SCAN_PAGE_SIZE) break;
+      if (page === MAX_SCAN_PAGES_PER_SOURCE - 1) hitCap = true;
+    }
+    if (hitCap) {
+      extraFailures.push({
+        code: 'budget_trimmed',
+        observable: true,
+        affects_completeness: true,
+        reason: `rule_scan_cap_reached:${src}`,
+      });
+    }
+  }
+  if (deadlineExceeded) {
+    extraFailures.push({
+      code: 'budget_trimmed',
+      observable: true,
+      affects_completeness: true,
+      reason: 'rule_resolution_deadline_exceeded',
+    });
+  }
+  return { allRows, deadlineExceeded };
 }
 
 export async function resolveCurrentRules(
@@ -1331,46 +1428,24 @@ export async function resolveCurrentRules(
   }
 
   const extraFailures: RuleCoverageFailure[] = [];
-  const auditSources = new Set<string>(AUDIT_ROW_SOURCES);
-  const allRows: FactRow[] = [];
+  const deadlineAtMs = typeof query.deadline_at_ms === 'number' && Number.isFinite(query.deadline_at_ms)
+    ? query.deadline_at_ms
+    : null;
+  let allRows: FactRow[] = [];
+  let deadlineExceeded = false;
 
   try {
-    // Enforce privateProvenanceFilterUnderPolicy (member-page isolation, readable_by, folder rules) even for remote owners.
-    const excludePrivate = visibilityCeiling === 'world'
-      ? true
-      : await resolveExcludePrivatePages(engine, remote);
-
-    for (const src of sources) {
-      let cursor: { createdAt: string; id: number | null } | null = null;
-      let hitCap = false;
-      for (let page = 0; page < MAX_SCAN_PAGES_PER_SOURCE; page += 1) {
-        const rows = await engine.listFactsKeyset(src, cursor, {
-          activeOnly: false,
-          limit: SCAN_PAGE_SIZE,
-          visibility: visibilityFilter,
-          excludePrivate,
-          excludeAuditRows: true,
-          eligibility: query.eligibility,
-        });
-        for (const r of rows) {
-          if (auditSources.has(r.source)) continue;
-          if (visibilityCeiling === 'world' && r.visibility !== 'world') continue;
-          allRows.push(r);
-        }
-        if (rows.length < SCAN_PAGE_SIZE) break;
-        const last = rows[rows.length - 1]!;
-        cursor = { createdAt: last.created_at_iso ?? last.created_at.toISOString(), id: last.id };
-        if (page === MAX_SCAN_PAGES_PER_SOURCE - 1) hitCap = true;
-      }
-      if (hitCap) {
-        extraFailures.push({
-          code: 'budget_trimmed',
-          observable: true,
-          affects_completeness: true,
-          reason: `rule_scan_cap_reached:${src}`,
-        });
-      }
-    }
+    const scanned = await scanPreferenceRuleRows(engine, {
+      sources,
+      visibilityCeiling,
+      visibilityFilter,
+      remote,
+      eligibility: query.eligibility,
+      deadlineAtMs,
+      extraFailures,
+    });
+    allRows = scanned.allRows;
+    deadlineExceeded = scanned.deadlineExceeded;
   } catch (err) {
     rethrowCapabilityRefusal(err);
     return {
@@ -1393,7 +1468,7 @@ export async function resolveCurrentRules(
             code: 'store_unavailable',
             observable: true,
             affects_completeness: true,
-            reason: err instanceof Error ? err.message.slice(0, 160) : 'facts read failed',
+            reason: 'store_read_error',
           },
         ],
       },
@@ -1428,8 +1503,21 @@ export async function resolveCurrentRules(
   const asOfMs = asOfDate.getTime();
   const candidates: ResolvedRuleCandidate[] = [];
   const preSuperseded: ResolvedRuleCandidate[] = [];
+  const withdrawalCache = new Map<string, boolean>();
 
   for (const row of allRows) {
+    if (deadlineAtMs !== null && Date.now() >= deadlineAtMs) {
+      if (!deadlineExceeded) {
+        deadlineExceeded = true;
+        extraFailures.push({
+          code: 'budget_trimmed',
+          observable: true,
+          affects_completeness: true,
+          reason: 'rule_resolution_deadline_exceeded',
+        });
+      }
+      break;
+    }
     if (flaggedIds.has(row.id)) continue;
     const meta = parseRuleContext(row.context);
     // Only consider explicit rule/preference facts or rows carrying anchored rule_meta.
@@ -1448,18 +1536,22 @@ export async function resolveCurrentRules(
 
     // Durable withdrawal check (FAIL-CLOSED for BOTH current and historical as_of queries):
     // an explicitly revoked/forgotten claim MUST NEVER resurface even when querying an earlier as_of date.
-    let withdrawn = false;
-    try {
-      withdrawn = await isFactWithdrawn(engine, row.source_id, row.visibility, row.fact, row.entity_slug);
-    } catch (err) {
-      rethrowCapabilityRefusal(err);
-      extraFailures.push({
-        code: 'store_unavailable',
-        observable: true,
-        affects_completeness: true,
-        reason: 'withdrawal_check_unavailable',
-      });
-      continue;
+    const wKey = `${row.source_id}::${row.visibility}::${row.entity_slug ?? ''}::${row.fact}`;
+    let withdrawn = withdrawalCache.get(wKey);
+    if (withdrawn === undefined) {
+      try {
+        withdrawn = await isFactWithdrawn(engine, row.source_id, row.visibility, row.fact, row.entity_slug);
+        withdrawalCache.set(wKey, withdrawn);
+      } catch (err) {
+        rethrowCapabilityRefusal(err);
+        extraFailures.push({
+          code: 'store_unavailable',
+          observable: true,
+          affects_completeness: true,
+          reason: 'withdrawal_check_unavailable',
+        });
+        continue;
+      }
     }
     if (withdrawn) continue;
 
