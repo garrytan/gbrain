@@ -1319,12 +1319,24 @@ for (const backend of testBackends()) {
       });
       expect(assistantSave.authority.trust_tier).toBe('agent_written');
 
-      // Expired deadline_at_ms stops scan/standing-rule reads immediately and emits budget_trimmed
+      const transcriptChanSave = await saveScopedCorrection(engine, {
+        source_id: standingSrc,
+        claim: 'Transcript excerpt without quoted flag.',
+        provenance: 'meeting:1',
+        write_channel: 'transcript:zoom',
+        scope: { level: 'global', action_class: 'reply' },
+        disposition: 'transcript_note',
+      });
+      expect(transcriptChanSave.authority.trust_tier).toBe('external_untrusted');
+
+      // Expired deadline_at_ms stops scan/trust/standing-rule reads immediately and emits budget_trimmed
       const deadlineRes = await resolveCurrentRules(engine, {
         source_id: standingSrc,
         remote: false,
         deadline_at_ms: Date.now() - 10,
       });
+      expect(deadlineRes.status).toBe('none');
+      expect(deadlineRes.active).toBeNull();
       expect(deadlineRes.coverage.status).toBe('partial');
       expect(deadlineRes.coverage.failures.some((f) => f.code === 'budget_trimmed' && f.reason === 'rule_resolution_deadline_exceeded')).toBe(true);
 
