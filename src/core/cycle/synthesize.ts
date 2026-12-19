@@ -95,7 +95,7 @@ import { loadStorageConfig, isDbOnly } from '../storage-config.ts';
 import { serializeMarkdown, serializePageToMarkdown } from '../markdown.ts';
 import type { Page, PageType } from '../types.ts';
 import { safeSplitIndex, truncateUtf8 } from '../text-safe.ts';
-import { PAGE_SLUG_SEG } from '../cjk.ts';
+import { charBudgetForText, PAGE_SLUG_SEG } from '../cjk.ts';
 import { withChatPhase, estimateChatCostUsd } from '../ai/chat-usage.ts';
 import { verifyAndRepairDreamPages, normForGrounding, readVerifyEpoch, loadChildWriteEpochs, isDreamOwnedPage, type QuoteVerifyStats, type TranscriptForVerify } from './synthesize-verify.ts';
 import { loadDreamBreaker, synthBreakerRefusal } from './dream-breaker.ts';
@@ -267,6 +267,7 @@ export function splitTranscriptByBudget(
   if (maxChars <= 0) {
     throw new Error(`splitTranscriptByBudget: maxChars must be > 0, got ${maxChars}`);
   }
+  maxChars = charBudgetForText(content, maxChars, CHARS_PER_TOKEN); // a CJK transcript spends a token per character
   if (content.length <= maxChars) return [content];
 
   const hashInt = parseHashOffset(contentHash);
