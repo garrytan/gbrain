@@ -991,10 +991,12 @@ export function timelineHasGenuineFactsFenceMarker(timeline: string): boolean {
         const cells = candidate.split('|').map(c => c.trim().toLowerCase());
         return cells.includes('claim') && cells.includes('kind');
       };
-      const after = line.slice(inlineIdx + FACTS_FENCE_BEGIN.length).trim();
-      if (isFactsHeader(after)) return true;
+      const start = inlineIdx + FACTS_FENCE_BEGIN.length;
+      const closedAt = indexOfOutsideCode(line, FACTS_FENCE_END, start);
+      if (isFactsHeader(line.slice(start, closedAt === -1 ? undefined : closedAt).trim())) return true;
       let checked = 0;
-      for (let next = i + 1; next < lines.length && checked < 16; next++) {
+      // A closer on the opener's own line makes it a closed example, not an opener of a later table.
+      for (let next = i + 1; closedAt === -1 && next < lines.length && checked < 16; next++) {
         const candidate = lines[next]!.trim();
         if (!candidate) continue;
         if (candidate === FACTS_FENCE_END) break;
