@@ -506,6 +506,17 @@ for (const backend of testBackends()) describe(`[${backend}] remember companion 
     expect(sandboxErr.code).toBe('scope_denied');
     expect(sandboxErr.detail).not.toBe('subagent_sandbox');
     expect(readFileSync(join(root, HOLD_FILE), 'utf8')).toBe(bobDiskBefore);
+
+    // D1 privacy guard on inferred fallback: when memory/unattributed is restricted/private and fallback triggers under
+    // sync.write_through=off, share: true must still be refused with share_target_restricted rather than bypassed.
+    await engine.setConfig('sync.write_through', 'false');
+    await engine.transaction(async tx => {
+      await tx.executeRaw("SELECT set_config('gbrain.write_sources', '[\"default\"]', true)");
+      await tx.executeRaw(`UPDATE pages SET frontmatter = COALESCE(frontmatter, '{}'::jsonb) || '{"visibility":"private"}'::jsonb WHERE source_id='default' AND slug=$1`, [HOLD]);
+    });
+    const shareRefused = await call(ctx, 'remember', { fact: claim, kind: 'fact', provenance: 'repro-test', share: true })
+      .catch((error: { code?: string; reason?: string }) => error);
+    expect({ code: shareRefused.code, reason: shareRefused.reason }).toEqual({ code: 'invalid_params', reason: 'share_target_restricted' });
   }, { databaseUrl, setup: gitRepo }), 180_000);
 
   test('remote=true companion linking, unbound_source host-path non-disclosure, mirror TOCTOU flip, and trust-guarded early return', () => managedBrain(async ({ engine, ctx, root }) => {

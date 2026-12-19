@@ -333,58 +333,59 @@ export async function submitRememberMutation(ctx: OperationContext, params: Reco
   let inference = entity === null && !memberPage ? await inferRememberTarget(ctx, sourceId, source, call) : null;
   let linked = inference && 'target' in inference ? inference : null;
   let entitySlug = linked?.target.slug ?? resolved?.slug ?? null;
-  // A source-scoped absent identity serializes subjectless facts. Bound writers
-  // cannot use it to escape their namespace grant.
-  let { slug, authority, snapshot, fence, binding, writeThrough } = linked?.target ?? await planRememberTarget(ctx, sourceId, source, entitySlug, null, call, memberPage);
   const { assertFactNotWithdrawn, decideReplacement, replacementVisibility } = await import('../facts/single-prepare.ts');
-  const defaultedVisibility = await rememberVisibility(ctx, call, snapshot?.page);
-  let visibility = call.visibilityDefaulted && p.replaces !== undefined && p.replaces !== null
-    ? await replacementVisibility(ctx.engine, sourceId, Number(p.replaces), defaultedVisibility, { remote: ctx.remote !== false })
-    : defaultedVisibility;
-  // D1: a default save the page or the brain's default keeps private goes to the owner's own member page, as a member's does.
-  if (ownerShares && visibility === 'private') {
-    memberPage = ownPage; call = { p: { ...p, visibility: 'private', infer_entity: false }, visibilityDefaulted: false };
-    inference = null; linked = null; entitySlug = resolved?.slug ?? null;
-    ({ slug, authority, snapshot, fence, binding, writeThrough } = await planRememberTarget(ctx, sourceId, source, entitySlug, null, call, memberPage));
-  }
-  // D1: the owner's explicit visibility "world" onto a page whose facts are kept private is refused like share: true.
-  const ownerWorldRestricted = ownerShares && !call.visibilityDefaulted && snapshot !== null && isDerivationPrivate(await withFolderRestricted(ctx.engine, { ...withoutBody(snapshot.page), source_id: sourceId, slug }));
-  if (p.share === true && visibility !== 'world' || ownerWorldRestricted) {
-    throw Object.assign(verbError('invalid_params', `remember: ${p.share === true ? 'share: true' : 'visibility "world"'} cannot share a fact on ${slug}, whose facts are kept private (restricted page or the brain's private fact default); nothing was saved.`,
-      p.share === true ? 'Share it on a page every reader of this source can read, or drop share to keep the fact on your own page.'
-        : 'Share it on a page every reader of this source can read, or pass visibility "private" to keep the fact on your own page.'), { reason: 'share_target_restricted' });
-  }
-  // GST-2897 B: a member's share about another enabled member is stored private until the brain owner confirms it.
-  const heldFor = p.share === true && ownPage !== null && !ownerSpeaksForItself(ctx) ? await otherMemberSubject(ctx.engine, entitySlug) : null;
-  const factIntent = { fact: String(p.fact).trim(), kind: (p.kind ?? 'fact') as never, visibility, entity_slug: entitySlug, ...(memberPage ? { page_slug: memberPage } : {}) };
   const excludePrivate = await resolveExcludePrivatePages(ctx.engine, ctx.remote);
-  let replacedCandidate: FactCandidate | null = null;
   const claim = storedClaim(p);
-  // Fail fast on an invalid target or a withdrawn claim; the coordinator re-checks both under its locks before publishing.
-  if (p.replaces !== undefined && p.replaces !== null) {
-    // Fail fast on an invalid target; the coordinator re-checks it under the row lock before publishing.
-    const replaced = await decideReplacement(ctx.engine, sourceId, factIntent, Number(p.replaces),
-      { pageSlug: slug, remote: ctx.remote !== false, excludePrivate, slugPrefixes: authority.slugPrefixes });
-    if (replaced.status === 'superseded' || (claim !== null && replaced.status === 'duplicate' && !storedClaim(replaced.candidate))) {
-      replacedCandidate = replaced.candidate;
+  const sandbox = ctx.viaSubagent === true && !(ctx.allowedSlugPrefixes?.length);
+  let plan!: Awaited<ReturnType<typeof planRememberTarget>>;
+  let visibility!: 'world' | 'private';
+  let heldFor: string | null = null;
+  // A source-scoped absent identity serializes subjectless facts. Bound writers cannot use it to escape their namespace grant.
+  for (;;) {
+    plan = linked?.target ?? await planRememberTarget(ctx, sourceId, source, entitySlug, null, call, memberPage);
+    const defaultedVisibility = await rememberVisibility(ctx, call, plan.snapshot?.page);
+    visibility = call.visibilityDefaulted && p.replaces !== undefined && p.replaces !== null
+      ? await replacementVisibility(ctx.engine, sourceId, Number(p.replaces), defaultedVisibility, { remote: ctx.remote !== false })
+      : defaultedVisibility;
+    // D1: a default save the page or the brain's default keeps private goes to the owner's own member page, as a member's does.
+    if (ownerShares && visibility === 'private') {
+      memberPage = ownPage; call = { p: { ...p, visibility: 'private', infer_entity: false }, visibilityDefaulted: false };
+      inference = null; linked = null; entitySlug = resolved?.slug ?? null;
+      plan = await planRememberTarget(ctx, sourceId, source, entitySlug, null, call, memberPage);
+    }
+    // D1: the owner's explicit visibility "world" onto a page whose facts are kept private is refused like share: true.
+    const ownerWorldRestricted = ownerShares && !call.visibilityDefaulted && plan.snapshot !== null
+      && isDerivationPrivate(await withFolderRestricted(ctx.engine, { ...withoutBody(plan.snapshot.page), source_id: sourceId, slug: plan.slug }));
+    if (p.share === true && visibility !== 'world' || ownerWorldRestricted) {
+      throw Object.assign(verbError('invalid_params', `remember: ${p.share === true ? 'share: true' : 'visibility "world"'} cannot share a fact on ${plan.slug}, whose facts are kept private (restricted page or the brain's private fact default); nothing was saved.`,
+        p.share === true ? 'Share it on a page every reader of this source can read, or drop share to keep the fact on your own page.'
+          : 'Share it on a page every reader of this source can read, or pass visibility "private" to keep the fact on your own page.'), { reason: 'share_target_restricted' });
+    }
+    // GST-2897 B: a member's share about another enabled member is stored private until the brain owner confirms it.
+    heldFor = p.share === true && ownPage !== null && !ownerSpeaksForItself(ctx) ? await otherMemberSubject(ctx.engine, entitySlug) : null;
+    const factIntent = { fact: String(p.fact).trim(), kind: (p.kind ?? 'fact') as never, visibility, entity_slug: entitySlug, ...(memberPage ? { page_slug: memberPage } : {}) };
+    let replacedCandidate: FactCandidate | null = null;
+    // Fail fast on an invalid target or a withdrawn claim; the coordinator re-checks both under its locks before publishing.
+    if (p.replaces !== undefined && p.replaces !== null) {
+      const replaced = await decideReplacement(ctx.engine, sourceId, factIntent, Number(p.replaces),
+        { pageSlug: plan.slug, remote: ctx.remote !== false, excludePrivate, slugPrefixes: plan.authority.slugPrefixes });
+      if (replaced.status === 'superseded' || (claim !== null && replaced.status === 'duplicate' && !storedClaim(replaced.candidate))) {
+        replacedCandidate = replaced.candidate;
+      }
+    }
+    await assertFactNotWithdrawn(ctx.engine, sourceId, factIntent, { excludePrivate, remote: ctx.remote !== false });
+    try {
+      plan.binding = await resolveRememberCompanionBinding(ctx, {
+        sourceId, source, slug: plan.slug, entitySlug, memberPage, p, factIntent, authority: plan.authority,
+        excludePrivate, heldFor, replacedCandidate, sandbox, writeThrough: plan.writeThrough, binding: plan.binding, inferred: linked !== null,
+      });
+      break;
+    } catch (error) {
+      if (linked === null || !(error instanceof InferredTargetRejected || error instanceof OperationError)) throw error;
+      inference = { warning: 'ENTITY_LINK_FAILED' }; linked = null; entitySlug = null;
     }
   }
-  await assertFactNotWithdrawn(ctx.engine, sourceId, factIntent, { excludePrivate, remote: ctx.remote !== false });
-  const sandbox = ctx.viaSubagent === true && !(ctx.allowedSlugPrefixes?.length);
-  try {
-    binding = await resolveRememberCompanionBinding(ctx, {
-      sourceId, source, slug, entitySlug, memberPage, p, factIntent, authority, excludePrivate, heldFor, replacedCandidate, sandbox, writeThrough, binding, inferred: linked !== null,
-    });
-  } catch (error) {
-    if (linked === null || !(error instanceof InferredTargetRejected || error instanceof OperationError)) throw error;
-    inference = { warning: 'ENTITY_LINK_FAILED' }; linked = null; entitySlug = null;
-    ({ slug, authority, snapshot, fence, binding, writeThrough } = await planRememberTarget(ctx, sourceId, source, null, null, call, memberPage));
-    const fallbackDefault = await rememberVisibility(ctx, call, snapshot?.page);
-    visibility = call.visibilityDefaulted && p.replaces !== undefined && p.replaces !== null
-      ? await replacementVisibility(ctx.engine, sourceId, Number(p.replaces), fallbackDefault, { remote: ctx.remote !== false })
-      : fallbackDefault;
-    await assertFactNotWithdrawn(ctx.engine, sourceId, { ...factIntent, entity_slug: null, visibility }, { excludePrivate, remote: ctx.remote !== false });
-  }
+  const { slug, authority, snapshot, fence, binding, writeThrough } = plan;
   if (writeThrough && binding && snapshot && fence) {
     const { precheckUncommittedLocalEdit } = await import('./uncommitted-precheck.ts');
     await precheckUncommittedLocalEdit(ctx.engine, {
