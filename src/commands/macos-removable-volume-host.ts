@@ -12,10 +12,7 @@ import { rethrowCapabilityRefusal } from '../core/engine-capability-refusal.ts';
 import { hostIdFor } from '../core/persistence/identity.ts';
 import { getWorktreeBinding, readManagedMode } from '../core/persistence/ownership.ts';
 import { OperationError } from '../core/ops/contract.ts';
-import { heldLockFor } from '../core/pglite-lock.ts';
 import { launchdPlistPath } from '../core/serve-service.ts';
-import { probeStatus } from '../mcp/status-mode.ts';
-import { guardMissingBrainAtLock, missingBrainRefusal } from './doctor/missing-brain.ts';
 import {
   assessMacOsLaunchAgentUpgradeRisk,
   assertRemovableVolumeReadable,
@@ -208,26 +205,33 @@ export async function checkUpgradeMacOsRemovableVolumeRisk(
   if (opts?.engine === undefined) {
     try {
       const cfg = loadConfig();
-      const status = cfg && !isThinClient(cfg) ? probeStatus() : null;
-      const pgliteDir = cfg ? (cfg.database_path ?? gbrainPath('brain.pglite')) : null;
-      const localDbDir = cfg && !cfg.database_url ? pgliteDir : null;
-      const localMissingOrBusy = Boolean(
-        (pgliteDir && heldLockFor(pgliteDir))
-        || missingBrainRefusal()
-        || status !== null
-        || (localDbDir && !existsSync(join(localDbDir, 'PG_VERSION'))),
-      );
-      if (cfg && !isThinClient(cfg) && !localMissingOrBusy && (cfg.database_url || localDbDir)) {
-        const releaseGuard = guardMissingBrainAtLock();
-        try {
-          const { createEngine } = await import('../core/engine-factory.ts');
-          const engineCfg = toEngineConfig(cfg);
-          const candidate = await createEngine(engineCfg);
-          await candidate.connect(engineCfg);
-          opened = candidate;
-          engine = candidate;
-        } finally {
-          releaseGuard();
+      if (cfg && !isThinClient(cfg)) {
+        const [{ heldLockFor }, { probeStatus }, { guardMissingBrainAtLock, missingBrainRefusal }] = await Promise.all([
+          import('../core/pglite-lock.ts'),
+          import('../mcp/status-mode.ts'),
+          import('./doctor/missing-brain.ts'),
+        ]);
+        const status = probeStatus();
+        const pgliteDir = cfg.database_path ?? gbrainPath('brain.pglite');
+        const localDbDir = !cfg.database_url ? pgliteDir : null;
+        const localMissingOrBusy = Boolean(
+          heldLockFor(pgliteDir)
+          || missingBrainRefusal()
+          || status !== null
+          || (localDbDir && !existsSync(join(localDbDir, 'PG_VERSION'))),
+        );
+        if (!localMissingOrBusy && (cfg.database_url || localDbDir)) {
+          const releaseGuard = guardMissingBrainAtLock();
+          try {
+            const { createEngine } = await import('../core/engine-factory.ts');
+            const engineCfg = toEngineConfig(cfg);
+            const candidate = await createEngine(engineCfg);
+            await candidate.connect(engineCfg);
+            opened = candidate;
+            engine = candidate;
+          } finally {
+            releaseGuard();
+          }
         }
       }
     } catch { // silent-read-ok: best-effort DB discovery during upgrade preflight; locked/missing/unreachable DB falls back to config.json paths without creating a datastore
