@@ -1051,6 +1051,21 @@ export async function extractBodyLinks(slug: string, content: string, pageType: 
       linkSource: 'markdown',
       ...(authoredRef ? { authoredRef } : {}),
     }, idx);
+    // `../people/Alice%20Smith.md` or `[[people/Zoé Durand]]` names a file import stored under its slugified path
+    // (`people/alice-smith`): offer that form as an alternative resolution of the same reference, after the written one.
+    // Only for a target with whitespace, which no imported slug has: an accented slug (`people/zoë-example`) is a page's
+    // own spelling, and every existing candidate becomes an edge.
+    const slugified = /\s/.test(targetSlug) ? slugifyPath(targetSlug) : '';
+    if (slugified && slugified !== targetSlug) {
+      candidates.push({
+        targetSlug: slugified,
+        targetSourceId: ref.sourceId ?? undefined,
+        ...typeFor(context, slugified, idx, ref.sourceId ?? undefined),
+        context,
+        linkSource: 'markdown',
+        authoredRef: { key: `ref:${idx + shift}`, kind: 'slug', target: targetSlug, ...(ref.sourceId ? { targetSourceId: ref.sourceId } : {}) },
+      }, idx);
+    }
   }
 
   // 2. Bare slug references (e.g. "see people/alice-chen for context").
