@@ -354,7 +354,7 @@ export async function submitRememberMutation(ctx: OperationContext, params: Reco
       plan = await planRememberTarget(ctx, sourceId, source, entitySlug, null, call, memberPage);
     }
     // D1: the owner's explicit visibility "world" onto a page whose facts are kept private is refused like share: true.
-    const ownerWorldRestricted = ownerShares && !call.visibilityDefaulted && plan.snapshot !== null
+    const ownerWorldRestricted = ownerShares && visibility === 'world' && !call.visibilityDefaulted && plan.snapshot !== null
       && isDerivationPrivate(await withFolderRestricted(ctx.engine, { ...withoutBody(plan.snapshot.page), source_id: sourceId, slug: plan.slug }));
     if (p.share === true && visibility !== 'world' || ownerWorldRestricted) {
       throw Object.assign(verbError('invalid_params', `remember: ${p.share === true ? 'share: true' : 'visibility "world"'} cannot share a fact on ${plan.slug}, whose facts are kept private (restricted page or the brain's private fact default); nothing was saved.`,

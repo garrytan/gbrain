@@ -29,6 +29,13 @@ import { initializeLocalPersistence, requestPrincipalForContext } from '../src/c
 import { prepareMemoryMutation } from '../src/core/persistence/memory-prepare.ts';
 import { publishMutation, type CompanionPage, type PreparedMutation } from '../src/core/persistence/coordinator.ts';
 import { retireConnectorFacts } from '../src/core/persistence/connector-fact-retirement.ts';
+import { addMember, bindCredential } from '../src/core/access/members.ts';
+import { setOwner } from '../src/core/access/owner.ts';
+import { proposeRevision } from '../src/core/access/policy.ts';
+import { mintLegacyToken } from '../src/core/token-mint.ts';
+import { GBrainOAuthProvider } from '../src/core/oauth-provider.ts';
+import { sqlQueryForEngine } from '../src/core/sql-query.ts';
+import { dispatchToolCall } from '../src/mcp/dispatch.ts';
 import { hostIdFor } from '../src/core/persistence/identity.ts';
 import { getWorktreeBinding } from '../src/core/persistence/ownership.ts';
 import { durableGitRepo, git } from './helpers/git-publication.ts';
@@ -517,6 +524,45 @@ for (const backend of testBackends()) describe(`[${backend}] remember companion 
     const shareRefused = await call(ctx, 'remember', { fact: claim, kind: 'fact', provenance: 'repro-test', share: true })
       .catch((error: { code?: string; reason?: string }) => error);
     expect({ code: shareRefused.code, reason: shareRefused.reason }).toEqual({ code: 'invalid_params', reason: 'share_target_restricted' });
+
+    // Owner default-visibility inferred fallback onto restricted memory/unattributed reroutes privately to existing ownPage
+    // without falsely firing ownerWorldRestricted (share_target_restricted), while explicit visibility "world" is still refused.
+    await engine.setConfig('sync.write_through', 'true');
+    await engine.transaction(async tx => {
+      await tx.executeRaw("SELECT set_config('gbrain.write_sources', '[\"default\"]', true)");
+      await tx.executeRaw(`UPDATE pages SET frontmatter = COALESCE(frontmatter, '{}'::jsonb) - 'visibility' WHERE source_id='default' AND slug=$1`, [HOLD]);
+    });
+    await addMember(engine, 'owner-example');
+    await setOwner(engine, 'owner-example');
+    await call(ctx, 'put_page', {
+      slug: 'memory/members/owner-example',
+      title: 'Owner Example',
+      type: 'note',
+      content: ['---', 'title: Owner Example', 'type: note', 'readable_by: [owner-example]', '---', '', 'Private owner notes.'].join('\n'),
+    });
+    const minted = await mintLegacyToken(engine, { name: 'owner-tok', scopes: ['read', 'write', 'admin'], takesHolders: ['world'] });
+    await bindCredential(engine, { kind: 'token', id: minted.id }, { member: 'owner-example' });
+    const provider = new GBrainOAuthProvider({ sql: sqlQueryForEngine(engine), transaction: fn => engine.transaction(tx => fn(sqlQueryForEngine(tx))) });
+    const ownerAuth = await provider.verifyAccessToken(minted.token) as unknown as OperationContext['auth'];
+
+    const ownerClaim = 'Alice Example drinks matcha.';
+    const remoteUnlinked = await call({ ...ctx, remote: true }, 'remember', { fact: ownerClaim, kind: 'fact', provenance: 'repro-test', visibility: 'world', infer_entity: false });
+    expect(remoteUnlinked.state).toBe('committed');
+    await proposeRevision(engine, 'default', [{ id: 'mem-owner', prefix: HOLD, readable_by: ['member:owner-example'], covers_derived: false }], { origin: 'test' } as never);
+    await engine.setConfig('sync.write_through', 'false');
+
+    const rerouted = await dispatchToolCall(engine, 'remember', { fact: ownerClaim, kind: 'fact', provenance: 'repro-test', request_id: randomUUID() },
+      { remote: true, transport: 'http', auth: ownerAuth, sourceId: 'default', takesHoldersAllowList: ['world'] });
+    expect(rerouted.isError).not.toBe(true);
+    const reroutedBody = JSON.parse(rerouted.content[0]!.text) as Record<string, unknown>;
+    expect(reroutedBody).toMatchObject({ page: 'memory/members/owner-example', visibility: 'private' });
+
+    const explicitWorld = await dispatchToolCall(engine, 'remember', { fact: ownerClaim, kind: 'fact', provenance: 'repro-test', visibility: 'world', request_id: randomUUID() },
+      { remote: true, transport: 'http', auth: ownerAuth, sourceId: 'default', takesHoldersAllowList: ['world'] });
+    expect(explicitWorld.isError).toBe(true);
+    const explicitWorldBody = JSON.parse(explicitWorld.content[0]!.text) as Record<string, unknown>;
+    expect(explicitWorldBody.code).toBe('invalid_params');
+    expect(String(explicitWorldBody.message)).toContain('cannot share a fact on memory/unattributed');
   }, { databaseUrl, setup: gitRepo }), 180_000);
 
   test('remote=true companion linking, unbound_source host-path non-disclosure, mirror TOCTOU flip, and trust-guarded early return', () => managedBrain(async ({ engine, ctx, root }) => {
