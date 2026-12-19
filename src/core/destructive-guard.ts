@@ -528,6 +528,8 @@ export async function purgeExpiredSources(
       );
       if (deleted) {
         purged.push(id);
+        const { teardownDeletedSourceDurability } = await import('./brain-repo-durability.ts');
+        await teardownDeletedSourceDurability(id, candidate.local_path);
         // github-kind mirrors are gbrain-owned only when created at the
         // default clone location. Never recursively delete an altered or
         // symlinked path outside the managed clone root.
