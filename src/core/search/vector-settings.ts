@@ -20,13 +20,13 @@ import { HNSW_ORDERED_POOL_SETTINGS, INDEX_WALK_SETTINGS, JOINED_STATEMENT_SETTI
  * `dateFilterMaterialOff`. Scope scans and the exact fallback add neither.
  */
 export function vectorAttemptFlags(
-  shape: Pick<VectorSearchStatement, 'indexWalkSql' | 'scopeScanSql' | 'dateFilterMaterialOff'>,
+  shape: Pick<VectorSearchStatement, 'indexWalkSql' | 'scopeScanSql' | 'dateFilterMaterialOff' | 'typeFilterMaterialOff'>,
   { exact, indexWalk, scopeScan }: Pick<VectorPoolAttempt, 'exact' | 'indexWalk' | 'scopeScan'>,
 ): { walk: boolean; joined: boolean; materialOff: boolean } {
   const walk = !!indexWalk && !!shape.indexWalkSql;
   const joinedAnn = !walk && !(scopeScan && shape.scopeScanSql) && !exact;
   const joined = joinedAnn && !!shape.indexWalkSql;
-  return { walk, joined, materialOff: joined || (joinedAnn && shape.dateFilterMaterialOff) };
+  return { walk, joined, materialOff: joined || (joinedAnn && (shape.dateFilterMaterialOff || shape.typeFilterMaterialOff)) };
 }
 
 /** What each scan setting reads as when nothing set it (pgvector's defaults; NULL before the extension loads). */
