@@ -2009,17 +2009,16 @@ describe('RIGHT-MEMORY-285825 PR #2 — bounded-memory-v1 (PGLite + Contract)', 
       const makeCapabilityRefusal = () => Object.assign(new Error('readProjectionReadiness unsupported'), { code: 'engine_capability_missing' });
       const slowRefuseEngine = Object.assign(Object.create(Object.getPrototypeOf(engine)), engine, {
         readProjectionReadiness: () =>
-          new Promise((_, rej) => setTimeout(() => rej(makeCapabilityRefusal()), 140)),
+          new Promise((_, rej) => setTimeout(() => rej(makeCapabilityRefusal()), 240)),
       }) as BrainEngine;
       __resetProjectionReadinessCacheForTests();
       const timedOutTurn = await assembleTurnContext(slowRefuseEngine, {
         sourceId: 'default',
         window: [{ role: 'user', text: 'Tell me about Acme Example' }],
-        deadlineAt: Date.now() + 75,
         sessionId: 'sess-ready-timeout-late-refuse',
         boundedMemory: { enabled: true },
       });
-      await new Promise((r) => setTimeout(r, 175));
+      await new Promise((r) => setTimeout(r, 280));
       expect(timedOutTurn.bounded_memory?.coverage.failures.some((f) => f.code === 'deadline_exceeded' && f.stage === 'projection_readiness')).toBe(true);
       expect(unhandledCount).toBe(0);
 
@@ -2199,6 +2198,14 @@ describe('RIGHT-MEMORY-285825 PR #2 — bounded-memory-v1 (PGLite + Contract)', 
     expect(formInsideStrict).toBe('mode');
     const provSqlInsideStrict = withStrictWorldAccess(() => privateProvenanceFilterFragment('f'));
     expect(provSqlInsideStrict).toContain('gbrain_access_pending_covers');
+    const { storePrivacyPolicy } = await import('../../src/core/rust-engine/store-members/private-provenance.ts');
+    const { privateProvenanceFilterUnderPolicy } = await import('../../src/core/search/private-visibility.ts');
+    const rustPolicy = withSchemaVersion(355, () =>
+      withStrictWorldAccess(() =>
+        storePrivacyPolicy(null, 'listFacts', true, () => privateProvenanceFilterUnderPolicy('facts'), { callerReaders: true, nativeStore: true }),
+      ),
+    );
+    expect(rustPolicy).toBeDefined();
 
     await engine.putPage(
       'finance/acme-budget-p4',

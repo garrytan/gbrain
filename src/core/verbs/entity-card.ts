@@ -331,11 +331,11 @@ export async function selectEntityCandidates(
   scope: EntityLookupScope,
   opts: { omitQuarantined?: boolean; suggest?: boolean; variants?: boolean; degraded?: DegradedStageEntry[] } = {},
 ): Promise<EntityCandidates> {
-  const { privatePagesFilterForCaller, privatePagesFilterFragment } = await import('../search/private-visibility.ts');
+  const { privatePagesFilterForCaller, remoteReadFloorSql } = await import('../search/private-visibility.ts');
   // Predicate text lives ONCE (private-visibility.ts) — both card queries
   // below select `FROM pages` unaliased, so qualify with the table name.
   const privatePredicate = scope.strictWorldOnly
-    ? ` AND ${privatePagesFilterFragment('pages')}`
+    ? ` AND ${remoteReadFloorSql('pages')}`
     : scope.excludePrivate ? ` AND ${privatePagesFilterForCaller('pages')}` : '';
 
   const norm = normalizeAlias(trimmed);
@@ -628,7 +628,7 @@ async function assembleCard(
   const pageSlug = row.slug;
   const {
     privatePagesFilterForCaller,
-    privatePagesFilterFragment,
+    remoteReadFloorSql,
     privateLinkOriginFilterForCaller,
     privateLinkOriginFilterFragment,
     privateFactFilterForReader,
@@ -645,7 +645,7 @@ async function assembleCard(
   // Facts saved about this entity may sit under a sibling page or the bare subject slug (siblings.ts).
   const factSlugs = await factEntitySlugs(engine, sourceId, pageSlug, { excludePrivate }).catch(() => [pageSlug]);
   const inboundPrivacy = (strictWorldOnly
-    ? ` AND ${privatePagesFilterFragment('f')} AND ${privateLinkOriginFilterFragment('l')}`
+    ? ` AND ${remoteReadFloorSql('f')} AND ${privateLinkOriginFilterFragment('l')}`
     : excludePrivate
       ? ` AND ${privatePagesFilterForCaller('f')} AND ${privateLinkOriginFilterForCaller('l')}`
       : '') + ` AND (l.origin_page_id IS NULL OR EXISTS (SELECT 1 FROM pages lo WHERE lo.id = l.origin_page_id AND lo.deleted_at IS NULL${remote ? ' AND lo.source_id = $2' : ''}))`;

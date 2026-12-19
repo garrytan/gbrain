@@ -1169,7 +1169,7 @@ function provenanceOriginRuledSql(factAlias: string, honorCaller: boolean): stri
   const access = currentCallerAccess(); const member = honorCaller ? (access.actor?.member ?? (access.audienceIdentities.length ? null : access.identity.find(p => p.startsWith('member:'))?.slice('member:'.length))) : null;
   const ids = honorCaller && access.satisfiedRuleIds.length && access.satisfiedRuleIds.every(validQualifiedRuleId) ? [...new Set(access.satisfiedRuleIds)].sort() : [];
   const store = callerAccessStore.getStore();
-  const recFor = store ? (slugExpr: string) => [
+  const recFor = store && (!store.liveFolderCoverage || access.folderCoverage.length > 0) ? (slugExpr: string) => [
     store.liveFolderCoverage ? `(EXISTS (SELECT 1 FROM access_pending_coverage LIMIT 1) AND gbrain_access_pending_covers(${factAlias}.source_id, ${slugExpr}))` : '',
     access.folderCoverage.map(c => !isValidSourceId(c.source_id) || (c.prefix !== '' && !validPrefix(c.prefix)) ? 'TRUE' : c.prefix === '' ? `${factAlias}.source_id = '${c.source_id}'` : `(${factAlias}.source_id = '${c.source_id}' AND ${ruleCoversSql(slugExpr, `'${c.prefix}'`)})`).join(' OR '),
   ].filter(Boolean).join(' OR ') : null;
