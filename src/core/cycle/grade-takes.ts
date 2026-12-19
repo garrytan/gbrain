@@ -606,13 +606,15 @@ export async function defaultJudge(input: {
  * The phase's work window: eligible unresolved active takes (excluding
  * soft-deleted, quarantined, and needs_rederive pages/takes, #10923),
  * oldest-first. Ungraded takes come before cached ones so graded takes leave
- * room for the ones behind them.
+ * room for the ones behind them. `fact` takes are left out: they are not
+ * forecasts, and the scorecard, the calibration curve and the forecast journal
+ * read only the other kinds.
  */
 function listGradeWindow(engine: BrainEngine, opts: { minAgeMonths: number; promptVersion: string; judgeModelId: string; limit: number; offset?: number; now: Date }): Promise<Take[]> {
   const cutoff = new Date(opts.now);
   cutoff.setMonth(cutoff.getMonth() - opts.minAgeMonths);
   return engine.listTakes({
-    resolved: false, active: true, sortBy: 'since_date', oldestFirst: true, sinceOnOrBefore: utcDate(cutoff),
+    resolved: false, active: true, excludeFacts: true, sortBy: 'since_date', oldestFirst: true, sinceOnOrBefore: utcDate(cutoff),
     ungradedFirst: { promptVersion: opts.promptVersion, judgeModelId: opts.judgeModelId }, limit: opts.limit,
     ...(opts.offset ? { offset: opts.offset } : {}),
     eligibility: {},
