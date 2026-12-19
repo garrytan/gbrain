@@ -1,4 +1,7 @@
 /** `sync --all --missing-path`: classify sources whose checkout is absent here. */
+import { existsSync } from 'node:fs';
+import { isMacOsRemovableVolumePath } from '../../core/macos-removable-volume.ts';
+import { probeHostDirectoryReadAccess } from '../macos-removable-volume-host.ts';
 
 /** Mode for `sync --all --missing-path`: what to do when a source's
  * local_path does not exist on this machine. */
@@ -38,17 +41,6 @@ export function parseMissingPathMode(args: string[]): MissingPathMode {
 }
 
 /**
- * Partition `--all` sources by whether their local_path exists on THIS
- * machine. Classification is driven only by the injected predicate so tests
- * never touch the filesystem. A null local_path passes through as runnable —
- * pure-DB sources are already excluded from `--all` by the
- * `local_path IS NOT NULL` SELECT; this is defensive, not load-bearing.
- */
-import { existsSync } from 'node:fs';
-import { isMacOsRemovableVolumePath } from '../../core/macos-removable-volume.ts';
-import { probeHostDirectoryReadAccess } from '../macos-removable-volume-host.ts';
-
-/**
  * Check whether a source path is present on this host without silently treating
  * a macOS removable-volume TCC permission failure (EPERM/EACCES) as absent.
  */
@@ -61,6 +53,13 @@ export function isLocalPathPresentOrTccBlocked(targetPath: string): boolean {
   return existsSync(targetPath);
 }
 
+/**
+ * Partition `--all` sources by whether their local_path exists on THIS
+ * machine. Classification is driven only by the injected predicate so tests
+ * never touch the filesystem. A null local_path passes through as runnable —
+ * pure-DB sources are already excluded from `--all` by the
+ * `local_path IS NOT NULL` SELECT; this is defensive, not load-bearing.
+ */
 export function partitionMissingPathSources<T extends { local_path: string | null }>(
   sources: T[],
   pathExists: (p: string) => boolean,

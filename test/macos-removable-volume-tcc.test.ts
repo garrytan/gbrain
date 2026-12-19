@@ -18,6 +18,7 @@ import {
 import {
   assessHostMacOsLaunchAgentUpgradeRisk,
   assertHostRemovableVolumeReadable,
+  checkUpgradeMacOsRemovableVolumeRisk,
   collectConfiguredLocalPaths,
   probeHostDirectoryReadAccess,
 } from '../src/commands/macos-removable-volume-host.ts';
@@ -27,6 +28,7 @@ import { formatUncheckableWarning } from '../src/commands/sync/uncheckable.ts';
 import { plainDirectorySyncRoot } from '../src/commands/sync/plain-directory.ts';
 import { startCommitNotifier, type NotifierStore } from '../src/core/commit-notifier.ts';
 import { listHostSources, startResidentNotifier, __resetResidentNotifierForTests } from '../src/core/notifier/resident.ts';
+import { formatNotifierBlock, readNotifierBlock } from '../src/core/notifier/status.ts';
 import { hostIdFor } from '../src/core/persistence/identity.ts';
 import type { Coverage, NotifierSourceRow, StatePatch } from '../src/core/notifier/store.ts';
 import { defaultSourceLocalPathCheck } from '../src/commands/doctor/checks/default-source-path.ts';
@@ -150,7 +152,7 @@ describe('macOS removable-volume path and TCC error classification (#12680)', ()
     expect(opErr.retryable).toBe(false);
     expect(opErr.fix?.argv).toBeUndefined();
     expect(opErr.fix?.user_message).toContain('Removable Volumes');
-    expect(opErr.fix?.verify?.argv).toEqual(['gbrain', 'doctor', '--only', 'default_source_local_path', '--json']);
+    expect(opErr.fix?.verify?.argv).toEqual(['gbrain', 'doctor', '--only', 'commit_notifier', '--json']);
   });
 });
 
@@ -601,7 +603,8 @@ describe('background watch / commit notifier surfaces removable-volume TCC failu
 describe('gbrain doctor and upgrade preflight warnings for macOS removable volumes (#12680)', () => {
   test('defaultSourceLocalPathCheck fails with non-looping user_message fix and collectConfiguredLocalPaths preserves sourceId', async () => {
     const fakeHome = makeTempDir('gbrain-home-doc-');
-    writeFileSync(join(fakeHome, 'config.json'), JSON.stringify({ sync: { repo_path: '/Volumes/ExternalSSD/vault' } }), 'utf8');
+    mkdirSync(join(fakeHome, '.gbrain'), { recursive: true });
+    writeFileSync(join(fakeHome, '.gbrain', 'config.json'), JSON.stringify({ sync: { repo_path: '/Volumes/ExternalSSD/vault' } }), 'utf8');
     await withEnv({ GBRAIN_HOME: fakeHome }, async () => {
       await engine.executeRaw(
         `INSERT INTO sources (id, name, local_path, config) VALUES ('ssd-vault', 'SSD Vault', '/Volumes/ExternalSSD/vault', '{}'::jsonb)`,
@@ -681,7 +684,8 @@ describe('gbrain doctor and upgrade preflight warnings for macOS removable volum
 
   test('checkSelfUpgradeHealth warns/fails locally and doctorReportRemote omits host removable-volume paths when remote=true', async () => {
     const fakeHome = makeTempDir('gbrain-home-upg-');
-    writeFileSync(join(fakeHome, 'config.json'), JSON.stringify({ sync: { repo_path: '/Volumes/SecretSSD/vault' } }), 'utf8');
+    mkdirSync(join(fakeHome, '.gbrain'), { recursive: true });
+    writeFileSync(join(fakeHome, '.gbrain', 'config.json'), JSON.stringify({ engine: 'pglite', database_path: '/Volumes/SecretSSD/pglite-data', sync: { repo_path: '/Volumes/SecretSSD/vault' } }), 'utf8');
     await withEnv({ GBRAIN_HOME: fakeHome }, async () => {
       const sourcePaths = [{ sourceId: 'ssd-vault', path: '/Volumes/ExternalSSD/vault' }];
 
@@ -700,7 +704,7 @@ describe('gbrain doctor and upgrade preflight warnings for macOS removable volum
       expect(churnRisk?.message).toContain('cdhash');
       expect(churnRisk?.message).toContain('bun install -g github:garrytan/gbrain#stable');
 
-      const doctorWarn = checkSelfUpgradeHealth(null, {
+      const doctorAdvisory = checkSelfUpgradeHealth(null, {
         sourcePaths,
         macOsVolumeProbe: {
           platform: 'darwin',
@@ -711,9 +715,67 @@ describe('gbrain doctor and upgrade preflight warnings for macOS removable volum
           readdirSync: () => ['README.md'],
         },
       });
-      expect(doctorWarn.status).toBe('warn');
-      expect(doctorWarn.message).toContain('/Volumes/ExternalSSD/vault');
-      expect(doctorWarn.message).toContain('cdhash');
+      // Healthy today: keep status='ok' (no permanent un-clearable warn or looping fix) while carrying the advisory note
+      expect(doctorAdvisory.status).toBe('ok');
+      expect(doctorAdvisory.fix).toBeUndefined();
+      expect(doctorAdvisory.message).toContain('/Volumes/ExternalSSD/vault');
+      expect(doctorAdvisory.message).toContain('cdhash');
+      expect((doctorAdvisory.details as { macos_removable_volume?: { kind?: string } })?.macos_removable_volume?.kind).toBe('ad_hoc_cdhash_churn');
+
+      // checkUpgradeMacOsRemovableVolumeRisk reads config.json database_path (not nonexistent pglite_data_dir)
+      const dbHome = makeTempDir('gbrain-home-dbpath-');
+      mkdirSync(join(dbHome, '.gbrain'), { recursive: true });
+      writeFileSync(join(dbHome, '.gbrain', 'config.json'), JSON.stringify({ engine: 'pglite', database_path: '/Volumes/ExternalSSD/pglite-data' }), 'utf8');
+      await withEnv({ GBRAIN_HOME: dbHome }, async () => {
+        const risk = await checkUpgradeMacOsRemovableVolumeRisk('binary', {
+          engine: null,
+          probe: {
+            platform: 'darwin',
+            isBootVolume: () => false,
+            hasLaunchAgent: true,
+            statSync: () => ({ isDirectory: () => true }),
+            readdirSync: () => ['PG_VERSION'],
+          },
+        });
+        expect(risk?.kind).toBe('ad_hoc_cdhash_churn');
+        expect(risk?.removablePaths.some((p) => p.path === '/Volumes/ExternalSSD/pglite-data')).toBe(true);
+      });
+
+      // readNotifierBlock & formatNotifierBlock emit removableVolumeTccAction (verify=commit_notifier, never syncNowFix / Fix: undefined)
+      await engine.executeRaw(
+        `INSERT INTO sources (id, name, local_path, config) VALUES ('ssd-status', 'SSD Status', '/Volumes/ExternalSSD/status-repo', '{}'::jsonb)
+         ON CONFLICT (id) DO UPDATE SET local_path = EXCLUDED.local_path`,
+      );
+      const thisHost = hostIdFor(engine);
+      await engine.executeRaw(
+        `INSERT INTO sync_notifier_sources (source_id, source_incarnation, state, reason, last_error_code, last_error, owner_host_id, owner_kind, owner_pid, owner_seen_at)
+         SELECT id, incarnation::text, 'operator_blocked', 'macos_removable_volume_tcc', 'source_root_unreadable', 'blocked by TCC', $1, 'serve-http', $2, now()
+         FROM sources WHERE id = 'ssd-status'
+         ON CONFLICT (source_id) DO UPDATE SET state = 'operator_blocked', reason = 'macos_removable_volume_tcc', owner_host_id = $1, owner_pid = $2`,
+        [thisHost, process.pid],
+      );
+      const liveResident = startResidentNotifier(engine, {
+        resident: 'serve-http',
+        log: () => {},
+        setInterval: () => 1,
+        clearInterval: () => {},
+        setTimeout: () => 1,
+        clearTimeout: () => {},
+      });
+      try {
+        const block = await readNotifierBlock(engine, 'ssd-status');
+        expect(block?.state).toBe('operator_blocked');
+        expect(block?.reason).toBe('macos_removable_volume_tcc');
+        expect(block?.fix?.argv).toBeUndefined();
+        expect(block?.fix?.user_message).toContain('Removable Volumes');
+        expect(block?.fix?.verify?.argv).toEqual(['gbrain', 'doctor', '--only', 'commit_notifier', '--json']);
+        const line = formatNotifierBlock('ssd-status', block!);
+        expect(line).not.toContain('Fix: undefined');
+        expect(line).toContain('Removable Volumes');
+      } finally {
+        await liveResident?.stop();
+        __resetResidentNotifierForTests();
+      }
 
       const doctorFail = checkSelfUpgradeHealth(null, {
         sourcePaths,

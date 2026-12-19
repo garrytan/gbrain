@@ -1445,7 +1445,7 @@ export function collectSyncableFiles(dir: string, opts: CollectOpts = {}): strin
         const code = errnoCodeOf(err);
         opts.onUnreadable?.({ path: relative(dir, d).split(sep).join('/'), code, message: errorMessageOf(err), isDir: true });
         const tcc = handleRemovableVolumeWalkError(dir, d, err, hostMacOsVolumeProbe());
-        console.warn(tcc ? `[gbrain import] ${formatRemovableVolumeTccMessage(tcc, { operation: 'import' })}` : `[gbrain import] Skipping unreadable directory (${code}): ${d}`);
+        console.warn(tcc ? `[gbrain import] ${formatRemovableVolumeTccMessage(tcc, { operation: 'directory read' })}` : `[gbrain import] Skipping unreadable directory (${code}): ${d}`);
       }
       return;
     }

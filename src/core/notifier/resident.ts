@@ -26,7 +26,7 @@ import {
   claimLease, holdsLease, readDueMarkers, readNotifierSources, releaseLease, settleMarkers, upsertMarker, writeCoverage, writeState, pruneSatisfiedMarkers,
 } from './store.ts';
 import { gitQuiet, resolveGitDirsWithFailure, revParseHead, watchGitDirs, watchTargets } from './detect.ts';
-import { classifyRemovableVolumeTccFailure, findRemovableVolumeTccFailures, formatRemovableVolumeTccMessage, isMacOsVolumeCheckActive, probeDirectoryReadAccess } from '../macos-removable-volume.ts';
+import { classifyRemovableVolumeTccFailure, findRemovableVolumeTccFailures, formatRemovableVolumeTccMessage, isMacOsRemovableVolumePath, isMacOsVolumeCheckActive, probeDirectoryReadAccess } from '../macos-removable-volume.ts';
 
 /** Per-source opt-out: source ids whose HEAD the notifier does not watch (markers still drain). */
 export const SYNC_ON_COMMIT_SOURCES_KEY = 'sync.on_commit.sources';
@@ -108,7 +108,7 @@ export async function listHostSources(engine: BrainEngine, hostId: string, env: 
     if (!d) {
       const err = resolved && !resolved.dirs ? resolved.error : null;
       let tcc = classifyRemovableVolumeTccFailure(root, err, { lstatSync, readlinkSync });
-      if (!tcc) {
+      if (!tcc && isMacOsRemovableVolumePath(root, { lstatSync, readlinkSync })) {
         const probed = probeDirectoryReadAccess(root, { statSync, readdirSync: (p) => readdirSync(p), lstatSync, readlinkSync });
         if (!probed.ok && probed.kind === 'permission_denied' && probed.tcc) tcc = probed.tcc;
       }
@@ -229,7 +229,7 @@ export function startResidentNotifier(engine: BrainEngine, opts: ResidentNotifie
     if (isMacOsVolumeCheckActive()) {
       void engine.listAllSources({ localPathOnly: true }).then((rows) => {
         const failures = findRemovableVolumeTccFailures(
-          rows.filter((r) => Boolean(r.local_path)).map((r) => ({ sourceId: r.id, path: r.local_path! })),
+          rows.filter((r) => Boolean(r.local_path) && !isSyncDisabledConfig(r.config)).map((r) => ({ sourceId: r.id, path: r.local_path! })),
           { statSync, readdirSync: (p) => readdirSync(p), lstatSync, readlinkSync },
         );
         for (const item of failures) opts.log(`[gbrain error] ${formatRemovableVolumeTccMessage(item.failure, { sourceId: item.sourceId, operation: 'background ingestion' })}`);

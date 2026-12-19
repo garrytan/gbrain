@@ -257,17 +257,18 @@ export function formatRemovableVolumeTccMessage(
     : failure.path;
   const opPrefix = opts.operation ? `${opts.operation} blocked: ` : '';
   return (
-    `${opPrefix}cannot read ${subject} (${failure.errno}): macOS Removable Volumes privacy control (TCC) denied access to volume "${failure.volumeName}". ` +
+    `${opPrefix}cannot read ${subject} (${failure.errno}): macOS Removable Volumes / Files & Folders privacy controls (TCC) or volume permissions denied access to volume "${failure.volumeName}". ` +
     'Under a macOS LaunchAgent, upgrading an ad-hoc-signed standalone gbrain-darwin-arm64 binary changes its code signature hash (cdhash) and revokes prior Removable Volumes authorization. ' +
     'Next steps: re-authorize the upgraded executable for Removable Volumes in System Settings -> Privacy & Security -> Files & Folders (do not grant broad Full Disk Access when scoped Removable Volumes access suffices), ' +
-    'or use a Bun package install (`bun install -g ' + INSTALL_PIN + '`) or a declared external launcher (`gbrain config set self_upgrade.serve_launcher external`), then verify with `gbrain doctor --only default_source_local_path --json`. ' +
+    'or use a Bun package install (`bun install -g ' + INSTALL_PIN + '`) or a declared external launcher (`gbrain config set self_upgrade.serve_launcher external`), ' +
+    'then verify background access with `gbrain doctor --only commit_notifier --json` (or `gbrain doctor --only default_source_local_path --json` for the current shell). ' +
     'See ' + MACOS_REMOVABLE_VOLUME_TROUBLESHOOT_DOCS + '.'
   );
 }
 
 /**
  * Build an AGENT_OPERATOR v1 Action for a macOS removable-volume TCC block.
- * Omits `argv` so agents render `next: "report"` with `user_message` instead of
+ * Omits `argv` so agents relay `user_message` to the user instead of
  * self-referentially re-running `gbrain doctor`, while keeping the read-only
  * doctor check in `verify`.
  */
@@ -277,7 +278,7 @@ export function removableVolumeTccAction(opts: {
   why?: string;
   userMessage?: string;
 } = {}): Action {
-  const verifyCheck = opts.verifyCheck ?? 'default_source_local_path';
+  const verifyCheck = opts.verifyCheck ?? 'commit_notifier';
   return {
     consent: [],
     actor: 'user',

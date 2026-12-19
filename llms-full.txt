@@ -4610,19 +4610,20 @@ GBrain fails loudly instead of silently treating a blocked volume as an empty di
 
 **How to diagnose and recover without granting broad filesystem access:**
 
-1. Confirm which source path(s) are blocked:
+1. Confirm which source path(s) are blocked (note that macOS grants Removable Volumes TCC per calling principal, so an interactive Terminal can pass `default_source_local_path` while the `launchd` LaunchAgent stays `operator_blocked` — check `commit_notifier` and `sync status --source <id>` for the LaunchAgent's durable view):
    ```bash
-   gbrain doctor --only default_source_local_path --json
    gbrain doctor --only commit_notifier --json
-   gbrain sync status --json
+   gbrain sync status --source <id> --json
+   gbrain doctor --only default_source_local_path --json
    ```
 2. Re-authorize **only** scoped **Removable Volumes** access (avoid granting broad **Full Disk Access** when Removable Volumes suffices):
    - Open **System Settings -> Privacy & Security -> Files & Folders** on the macOS host and enable **Removable Volumes** for the upgraded executable (or trigger the scoped prompt once from an interactive session running the upgraded binary against the volume, then restart the LaunchAgent).
 3. To avoid per-release `cdhash` churn on future upgrades, prefer the Bun package install (`bun install -g github:garrytan/gbrain#stable`) under either GBrain's built-in `com.gbrain.serve` LaunchAgent or a declared external LaunchAgent (`gbrain config set self_upgrade.serve_launcher external`). See [macOS LaunchAgent with sources on a removable volume](upgrades-auto-update.md#macos-launchagent-removable-volumes).
-4. Verify background access recovered:
+4. Verify background LaunchAgent access recovered:
    ```bash
-   gbrain doctor --only default_source_local_path --json
    gbrain doctor --only commit_notifier --json
+   gbrain sync status --source <id> --json
+   gbrain doctor --only default_source_local_path --json
    gbrain sources writer movement
    ```
 

@@ -7,7 +7,7 @@ import { existsSync, lstatSync, readdirSync, readlinkSync, statSync } from 'node
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import type { BrainEngine } from '../core/engine.ts';
-import { loadConfig } from '../core/config.ts';
+import { isThinClient, loadConfig, toEngineConfig } from '../core/config.ts';
 import { rethrowCapabilityRefusal } from '../core/engine-capability-refusal.ts';
 import { hostIdFor } from '../core/persistence/identity.ts';
 import { getWorktreeBinding, readManagedMode } from '../core/persistence/ownership.ts';
@@ -40,6 +40,18 @@ export function hostMacOsVolumeProbe(
 ): MacOsVolumeProbeOpts & { statSync: NonNullable<MacOsVolumeProbeOpts['statSync']>; readdirSync: NonNullable<MacOsVolumeProbeOpts['readdirSync']> } {
   const merged = resolveMacOsVolumeProbe(overrides);
   const platform = merged.platform ?? process.platform;
+  if (platform !== 'darwin') {
+    return {
+      ...merged,
+      platform,
+      lstatSync: merged.lstatSync ?? lstatSync,
+      readlinkSync: merged.readlinkSync ?? readlinkSync,
+      statSync: merged.statSync ?? statSync,
+      readdirSync: merged.readdirSync ?? ((p: string) => readdirSync(p)),
+      hasLaunchAgent: merged.hasLaunchAgent ?? false,
+      serveLauncherExternal: merged.serveLauncherExternal ?? false,
+    };
+  }
   const home = merged.home ?? process.env.HOME ?? homedir();
   return {
     ...merged,
@@ -48,7 +60,7 @@ export function hostMacOsVolumeProbe(
     readlinkSync: merged.readlinkSync ?? readlinkSync,
     statSync: merged.statSync ?? statSync,
     readdirSync: merged.readdirSync ?? ((p: string) => readdirSync(p)),
-    hasLaunchAgent: merged.hasLaunchAgent ?? (platform === 'darwin' && existsSync(launchdPlistPath(home))),
+    hasLaunchAgent: merged.hasLaunchAgent ?? existsSync(launchdPlistPath(home)),
     serveLauncherExternal: merged.serveLauncherExternal ?? readServeLauncherExternal(),
   };
 }
@@ -132,7 +144,7 @@ export async function collectConfiguredLocalPaths(engine?: BrainEngine | null): 
       const syncCfg = cfg.sync as { repo_path?: unknown } | undefined;
       if (typeof syncCfg?.repo_path === 'string') add(syncCfg.repo_path);
       if (typeof cfg.repo_path === 'string') add(cfg.repo_path);
-      if (typeof cfg.pglite_data_dir === 'string') add(cfg.pglite_data_dir);
+      if (typeof cfg.database_path === 'string') add(cfg.database_path);
     }
   } catch { // silent-read-ok: missing/malformed config.json still allows DB sources to be probed
   }
@@ -158,7 +170,10 @@ export function assessHostMacOsLaunchAgentUpgradeRisk(input: {
 
 /**
  * Best-effort macOS removable-volume warning helper for `gbrain upgrade` preflight
- * and post-upgrade summary (never throws or aborts an upgrade).
+ * and post-upgrade summary (never throws or aborts an upgrade). When `engine` is
+ * omitted on macOS, opens a short-lived read connection to discover DB-registered
+ * `sources.local_path` and managed worktree bindings (falling back to file-plane
+ * `config.json` `database_path` / `repo_path` when the DB is unavailable or locked).
  */
 export async function checkUpgradeMacOsRemovableVolumeRisk(
   installMethod: InstallMethodKind,
@@ -166,6 +181,28 @@ export async function checkUpgradeMacOsRemovableVolumeRisk(
 ): Promise<MacOsRemovableVolumeUpgradeRisk | null> {
   const probe = hostMacOsVolumeProbe({ ...(opts?.probe ?? {}), installMethod });
   if ((probe.platform ?? process.platform) !== 'darwin') return null;
-  const paths = await collectConfiguredLocalPaths(opts?.engine ?? null);
-  return assessMacOsLaunchAgentUpgradeRisk({ sourcePaths: paths, probe });
+  let engine: BrainEngine | null = opts?.engine ?? null;
+  let opened: BrainEngine | null = null;
+  if (opts?.engine === undefined) {
+    try {
+      const cfg = loadConfig();
+      if (cfg && !isThinClient(cfg) && (cfg.database_url || cfg.database_path)) {
+        const { createEngine } = await import('../core/engine-factory.ts');
+        const candidate = await createEngine(toEngineConfig(cfg));
+        await candidate.connect(toEngineConfig(cfg));
+        opened = candidate;
+        engine = candidate;
+      }
+    } catch { // silent-read-ok: best-effort DB discovery during upgrade preflight; locked PGLite or unreachable Postgres falls back to config.json paths
+    }
+  }
+  try {
+    const paths = await collectConfiguredLocalPaths(engine);
+    return assessMacOsLaunchAgentUpgradeRisk({ sourcePaths: paths, probe });
+  } finally {
+    if (opened) {
+      try { await opened.disconnect(); } catch { // silent-read-ok: best-effort teardown of short-lived upgrade preflight engine
+      }
+    }
+  }
 }

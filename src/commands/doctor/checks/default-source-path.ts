@@ -28,6 +28,7 @@ import { persistenceEnabledForHealth } from '../../../core/persistence/ownership
 import { otherSourceOwning } from '../../../core/write-through.ts';
 import {
   formatRemovableVolumeTccMessage,
+  isMacOsVolumeCheckActive,
   MACOS_REMOVABLE_VOLUME_TROUBLESHOOT_DOCS,
   removableVolumeTccAction,
   type MacOsVolumeProbeOpts,
@@ -63,8 +64,12 @@ export async function defaultSourceLocalPathCheck(
   engine: BrainEngine,
   opts?: { macOsVolumeProbe?: MacOsVolumeProbeOpts },
 ): Promise<Check | null> {
-  const configuredPaths = await collectConfiguredLocalPaths(engine);
-  const tccFailures = findHostRemovableVolumeTccFailures(configuredPaths, opts?.macOsVolumeProbe);
+  const shouldProbeMacOs = opts?.macOsVolumeProbe?.platform
+    ? opts.macOsVolumeProbe.platform === 'darwin'
+    : isMacOsVolumeCheckActive();
+  const tccFailures = shouldProbeMacOs
+    ? findHostRemovableVolumeTccFailures(await collectConfiguredLocalPaths(engine), opts?.macOsVolumeProbe)
+    : [];
   if (tccFailures.length > 0) {
     const messages = tccFailures.map(({ sourceId, failure }) =>
       formatRemovableVolumeTccMessage(failure, { sourceId, operation: 'source access' }),
