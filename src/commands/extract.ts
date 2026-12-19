@@ -2224,21 +2224,30 @@ export async function extractStaleFromDB(
   // #4611: mirrors extractLinksFromDB — configured default, resolved once.
   const linkDefaultSourceId = await resolveLinkFallbackDefault(engine);
   const hasWork = totalStale > 0 || Boolean(opts.slugs?.length && sourceIdFilter);
-  const [readAt, allRefs] = [await wantedReadAt(engine), hasWork ? await engine.listAllPageRefs() : []];
+  const readAt = await wantedReadAt(engine);
   const allSlugs = new Set<string>();
   const slugToSources = new Map<string, string[]>();
-  for (const ref of allRefs) {
-    allSlugs.add(ref.slug);
-    const list = slugToSources.get(ref.slug) ?? [];
-    list.push(ref.source_id);
-    slugToSources.set(ref.slug, list);
-  }
+  const targetMetadata = new Map<string, Awaited<ReturnType<typeof loadLinkPageMetadata>>[number]>();
+  // The census is loaded before the first page is extracted, also when the pre-flight count said 0: a page that
+  // turns stale between the count and the listing would otherwise resolve against an empty census and lose its links.
+  let censusLoaded = false;
+  const loadCensus = async () => {
+    if (censusLoaded) return;
+    censusLoaded = true;
+    for (const ref of await engine.listAllPageRefs()) {
+      allSlugs.add(ref.slug);
+      const list = slugToSources.get(ref.slug) ?? [];
+      list.push(ref.source_id);
+      slugToSources.set(ref.slug, list);
+    }
+    for (const meta of await loadLinkPageMetadata(engine)) targetMetadata.set(`${meta.source_id}\0${meta.slug}`, meta);
+  };
+  if (hasWork) await loadCensus();
   // #3478: mirrors extractLinksFromDB — only federated sources keep the
   // cross-source 'default' fallback; absent/archived rows fail closed.
   const allSourcesStale = await loadAllSources(engine);
   const federatedSourceIds = new Set(allSourcesStale.filter(s => isSourceFederated(s.config)).map(s => s.id));
   const publishedWorksSourceIdsStale = new Set(allSourcesStale.filter(s => parseSourceConfig(s.config).kind === 'published-works').map(s => s.id));
-  const targetMetadata = new Map((hasWork ? await loadLinkPageMetadata(engine) : []).map(p => [`${p.source_id}\0${p.slug}`, p]));
 
   const progress = createProgress(cliOptsToProgressOptions(getCliOptions()));
   progress.start('extract.stale', totalStale);
@@ -2265,6 +2274,7 @@ export async function extractStaleFromDB(
   const wantedEnabled = await isWantedPagesEnabled(engine), maxPages = opts.maxPages ?? Infinity, done = new Set<string>();
   let attempted = 0; const plannerTick = await plannerStatsForLinkDrain(engine, async () => totalStale);
   const processBatch = async (batch: Array<{ slug: string; source_id: string; stampIso: string }>) => {
+    await loadCensus();
     await loadSourceLinkPacks(engine, batch.map(page => page.source_id), packs);
     const timelineRows: TimelineBatchInput[] = [];
     const processedRefs: Array<{ slug: string; source_id: string; extractedAt: string }> = [];
