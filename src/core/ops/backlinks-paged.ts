@@ -32,7 +32,13 @@ export interface BacklinkPage {
 }
 
 export function parseBacklinkType(ctx: OperationContext, value: unknown): string | undefined {
-  if (typeof value !== 'string') return undefined;
+  if (value === undefined || value === null) return undefined;
+  // #12090: a supplied selector that is not a string is malformed, never "omitted".
+  if (typeof value !== 'string') {
+    throw invalidParam(ctx, 'get_backlinks', 'type', 'get_backlinks: type must be one page type, as a string; omit it for unrestricted selection.', {
+      example: 'untyped',
+    });
+  }
   if (value.trim() === '') {
     throw invalidParam(ctx, 'get_backlinks', 'type', 'get_backlinks: omit type for unrestricted selection or pass a non-empty value.', {
       example: 'untyped',
