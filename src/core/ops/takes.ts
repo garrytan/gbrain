@@ -352,10 +352,10 @@ const think: Operation = {
     const safeSave = remote ? false : Boolean(p.save);
     const safeTake = remote ? false : Boolean(p.take);
     // v0.40.2.0: thread source-scope scalars + remote flag for trajectory
-    // injection. `sourceScopeOpts(ctx)` returns the federated array (when
-    // present) OR the scalar; we pass both through to runThink which
-    // forwards to findTrajectory. CLI callers don't go through this op
-    // and get default scope + remote=false from runThink's CLI path.
+    // injection. `thinkSourceScopeOpts(ctx)` returns the federated array (a
+    // grant, or the transport's federated set) and/or the scalar; we pass
+    // them through to runThink, which forwards them to the gather and
+    // findTrajectory. The CLI resolves the same scope itself (#4652).
     const thinkScope = thinkSourceScopeOpts(ctx);
     const requestedModel = p.model ? String(p.model) : undefined;
     const thinkModel = remote ? await remoteThinkModel(ctx.engine, requestedModel) : { model: requestedModel };

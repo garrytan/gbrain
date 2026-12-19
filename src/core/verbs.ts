@@ -382,7 +382,7 @@ const synthesize: Operation = {
   verb: true,
   annotations: { title: 'synthesize (slow, costly — LLM-backed)', readOnlyHint: true },
   handler: async (ctx, p) => {
-    const [{ verbError }, { sourceScopeOpts, readHolders }] = await Promise.all([import('./ops/contract.ts'), import('./ops/context.ts')]);
+    const [{ verbError }, { thinkSourceScopeOpts, readHolders }] = await Promise.all([import('./ops/contract.ts'), import('./ops/context.ts')]);
     const question = typeof p.question === 'string' ? p.question.trim() : '';
     if (!question) {
       throw verbError(
@@ -391,7 +391,7 @@ const synthesize: Operation = {
         'Pass the question to synthesize an answer for, e.g. question: "what is our payments strategy?".',
       );
     }
-    const scope = sourceScopeOpts(ctx);
+    const scope = thinkSourceScopeOpts(ctx);
     const { runThink } = await import('./think/index.ts');
     const { embedQueryWithPrefix } = await import('./search/query-prefix.ts');
     // Remote-safe delegation: save/take are NEVER offered through this verb,
@@ -401,8 +401,7 @@ const synthesize: Operation = {
       since: p.since ? String(p.since) : undefined,
       until: p.until ? String(p.until) : undefined,
       takesHoldersAllowList: readHolders(ctx),
-      ...(scope.sourceId !== undefined ? { sourceId: scope.sourceId } : {}),
-      ...(scope.sourceIds !== undefined ? { allowedSources: scope.sourceIds } : {}),
+      ...scope,
       // Fail-closed: only a context that explicitly says local gets local.
       remote: ctx.remote !== false,
       // #3734: activate takes' vector retrieval arm for the synthesize verb.
