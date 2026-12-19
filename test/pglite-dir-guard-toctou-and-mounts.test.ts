@@ -129,6 +129,25 @@ describe('assertSafePgliteDir symlink & realpathSync handling', () => {
     expect(err?.reason).toBe('invalid_path');
   });
 
+  test('refuses a circular symlink loop with invalid_path and accepts a direct leaf symlink to an empty directory', () => {
+    const root = mktmp('gbrain-symlink-edges-');
+    const a = join(root, 'loop-a');
+    const b = join(root, 'loop-b');
+    symlinkSync(b, a);
+    symlinkSync(a, b);
+
+    let err: { reason?: string; message?: string } | undefined;
+    try { assertSafePgliteDir(a, { command: 'pglite' }); } catch (e) { err = e as { reason?: string; message?: string }; }
+    expect(err?.reason).toBe('invalid_path');
+    expect(err?.message).toMatch(/could not be inspected/i);
+
+    const emptyTarget = join(root, 'empty-real');
+    mkdirSync(emptyTarget);
+    const leafLink = join(root, 'leaf-link');
+    symlinkSync(emptyTarget, leafLink);
+    expect(() => assertSafePgliteDir(leafLink, { command: 'pglite' })).not.toThrow();
+  });
+
   test('accepts an empty directory reached through a symlinked ancestor directory', async () => {
     const root = mktmp('gbrain-ancestor-symlink-');
     const realParent = join(root, 'real-parent');
