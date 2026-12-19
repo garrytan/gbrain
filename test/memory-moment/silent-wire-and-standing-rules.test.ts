@@ -457,5 +457,65 @@ for (const kind of testBackends()) {
       const searchHits = (await searchOp.handler(ctx, { query: 'PgBouncer pool size', limit: 5 })) as Array<{ slug?: string }>;
       expect(Array.isArray(searchHits) && searchHits.some((h) => h.slug === 'notes/postgres-pooling')).toBe(true);
     }, 60_000);
+
+    test('expired non-withdrawn in-scope history runs post-selection only and never starves an active rule', async () => {
+      const sourceId = nextSource();
+      await seedSource(sourceId);
+      const action = {
+        kind: 'tool_call' as const,
+        tool_name: 'send_update',
+        summary: 'Weekly update dispatch check',
+        scope_tags: ['weekly_update'],
+      };
+
+      const activeRule = await saveScopedCorrection(engine, {
+        source_id: sourceId,
+        claim: 'Draft weekly investor updates on Thursdays only.',
+        disposition: 'draft_only',
+        scope: { level: 'project', project_id: 'proj-alpha', action_class: 'weekly_update' },
+        visibility: 'private',
+        provenance: '2026-12-16 · owner DM',
+        owner_confirmed: true,
+      });
+
+      // Seed 12 newer expired (non-withdrawn) in-scope rows without withdrawal tombstones.
+      for (let i = 0; i < 12; i += 1) {
+        const expRow = await saveScopedCorrection(engine, {
+          source_id: sourceId,
+          claim: `Old expired non-withdrawn rule #${i}.`,
+          disposition: 'draft_only',
+          scope: { level: 'project', project_id: 'proj-alpha', action_class: 'weekly_update' },
+          visibility: 'private',
+          provenance: '2026-12-10 · owner DM',
+          owner_confirmed: true,
+        });
+        await engine.expireFact(expRow.id, { at: new Date('2026-12-12T00:00:00Z') });
+      }
+
+      // Spy on withdrawal-table queries: active rule selection must NOT query fact_withdrawals for the 12 expired rows!
+      let withdrawalQueries = 0;
+      const origExec = engine.executeRaw.bind(engine);
+      (engine as any).executeRaw = async (sql: string, params?: unknown[]) => {
+        if (/fact_withdrawals/i.test(sql)) withdrawalQueries += 1;
+        return origExec(sql, params);
+      };
+      try {
+        const res = await preActionCheckAdapter(engine, {
+          source_id: sourceId,
+          project: 'proj-alpha',
+          visibility_ceiling: 'private',
+          remote: false,
+          deadline_at_ms: generousDeadline(),
+          proposed_action: action,
+        });
+        expect(res.outcome).toBe('items');
+        expect(res.items.length).toBe(1);
+        expect(res.items[0]!.source.record_id).toBe(String(activeRule.id));
+        // Exactly 1 withdrawal lookup for the single active rule — 0 for the 12 newer expired non-withdrawn rows.
+        expect(withdrawalQueries).toBe(1);
+      } finally {
+        (engine as any).executeRaw = origExec;
+      }
+    }, 60_000);
   });
 }

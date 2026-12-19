@@ -536,6 +536,25 @@ async function lookupRowWithdrawnCached(
   }
 }
 
+const EXPIRED_DIAGNOSTIC_BATCH = 8;
+const EXPIRED_DIAGNOSTIC_MAX_ROWS = 32;
+
+async function detectExpiredInScopeWithdrawal(
+  engine: BrainEngine,
+  rows: FactRow[],
+  cache: Map<string, boolean>,
+  deadlineAtMs: number | null,
+): Promise<boolean> {
+  const capped = rows.slice(0, EXPIRED_DIAGNOSTIC_MAX_ROWS);
+  for (let i = 0; i < capped.length; i += EXPIRED_DIAGNOSTIC_BATCH) {
+    if (deadlineAtMs !== null && Date.now() >= deadlineAtMs) return false;
+    const batch = capped.slice(i, i + EXPIRED_DIAGNOSTIC_BATCH);
+    const results = await Promise.all(batch.map((r) => lookupRowWithdrawnCached(engine, r, cache)));
+    if (results.some((r) => r.ok && r.withdrawn)) return true;
+  }
+  return false;
+}
+
 export async function resolveCurrentRules(
   engine: BrainEngine,
   query: RuleResolutionQuery = {},
@@ -678,6 +697,7 @@ export async function resolveCurrentRules(
   const asOfMs = asOfDate.getTime();
   const candidates: ResolvedRuleCandidate[] = [];
   const preSuperseded: ResolvedRuleCandidate[] = [];
+  const expiredInScopeCandidates: FactRow[] = [];
   const withdrawalCache = new Map<string, boolean>();
   let inScopeRemovedOrRevoked = false;
 
@@ -712,9 +732,8 @@ export async function resolveCurrentRules(
     const rowInScope = () => isInScope;
 
     if (!isRowEffectiveAt(row, asOfMs, isHistorical, allById)) {
-      if (!inScopeRemovedOrRevoked && row.expired_at !== null && row.superseded_by === null && rowInScope()) {
-        const check = await lookupRowWithdrawnCached(engine, row, withdrawalCache);
-        if (check.ok && check.withdrawn) inScopeRemovedOrRevoked = true;
+      if (row.expired_at !== null && row.superseded_by === null && rowInScope()) {
+        expiredInScopeCandidates.push(row);
       }
       continue;
     }
@@ -815,8 +834,18 @@ export async function resolveCurrentRules(
       if (!seenSup.has(ps.id)) resolved.superseded.push(ps);
     }
   }
-  if (resolved.status === 'none' && inScopeRemovedOrRevoked) {
-    resolved.removed_or_revoked = true;
+  if (resolved.status === 'none') {
+    if (!inScopeRemovedOrRevoked && expiredInScopeCandidates.length > 0 && !deadlineExceeded) {
+      inScopeRemovedOrRevoked = await detectExpiredInScopeWithdrawal(
+        engine,
+        expiredInScopeCandidates,
+        withdrawalCache,
+        deadlineAtMs,
+      );
+    }
+    if (inScopeRemovedOrRevoked) {
+      resolved.removed_or_revoked = true;
+    }
   }
   if (extraFailures.length > 0) {
     resolved.coverage.failures.push(...extraFailures);
