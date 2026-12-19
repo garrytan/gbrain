@@ -1010,9 +1010,9 @@ async function evaluatePreActionCore(
   }));
   if (behavior.contradictory_metadata) {
     failures.push({
-      code: 'metadata_contradiction',
+      code: 'conflict_unresolved',
       stage: 'pre_action_check',
-      ...(behavior.contradiction_reason ? { reason: behavior.contradiction_reason } : {}),
+      reason: `metadata_contradiction: ${behavior.contradiction_reason ?? 'conflicting_scope_tags'}`,
       observable: true,
       affects_completeness: true,
     });

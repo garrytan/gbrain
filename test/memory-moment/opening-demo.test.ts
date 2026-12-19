@@ -1447,7 +1447,7 @@ for (const backend of testBackends()) {
       });
       expect(conflictingSignals.outcome).toBe('items');
       expect(conflictingSignals.evidence_disposition).toBe('report_immediately_once');
-      expect(conflictingSignals.coverage.failures.some((f) => f.code === 'metadata_contradiction')).toBe(true);
+      expect(conflictingSignals.coverage.failures.some((f) => f.code === 'conflict_unresolved' && f.reason?.startsWith('metadata_contradiction:'))).toBe(true);
 
       // (2) Contradictory action tags: local edit tool tagged as proactive_status_update/passing_retry
       // MUST NOT fire proactive_status_update rule on a local file edit; emits observable contradiction notice
@@ -1463,7 +1463,7 @@ for (const backend of testBackends()) {
         },
       });
       expect(conflictingEdit.items).toEqual([]);
-      expect(conflictingEdit.coverage.failures.some((f) => f.code === 'metadata_contradiction')).toBe(true);
+      expect(conflictingEdit.coverage.failures.some((f) => f.code === 'conflict_unresolved' && f.reason?.startsWith('metadata_contradiction:'))).toBe(true);
     });
   });
 }
