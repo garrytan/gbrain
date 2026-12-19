@@ -823,7 +823,8 @@ const context_pack: Operation = {
     const allowed = named ? [sourceId] : ctx.auth?.allowedSources?.length ? ctx.auth.allowedSources : null;
     const core = await loadCoreBlock(ctx.engine, { sessionSourceId: sourceId, allowedSources: allowed, excludePrivate: !includePrivate, forCaller: true, eligibility, remote: ctx.remote })
       .catch(() => null);
-    const coreText = core?.text ?? '';
+    // budget_tokens bounds the core block in `text` too; the `core` field keeps the whole block.
+    const coreText = budgetTokens !== null && core?.text ? (await import('../context/core-budget.ts')).coreTextWithinBudget(core.text, core.pages, budgetTokens - packHeaderCost()) : core?.text ?? '';
     const coreTokens = estimateTokens(coreText);
     const withheld = (res.suppressed?.withheld ?? 0) + (core?.activation_withheld ?? 0);
     const suppressionNotice = activationSuppressionNotice(withheld, 'this context pack');
