@@ -150,6 +150,25 @@ export function readAutopilotProcessingStatus(deps: AutopilotLockProbeDeps = {})
   return holder === 'alive-foreign' || holder === 'dead' ? null : readOwnerProcessingStatus('autopilot', 'default', lockPid);
 }
 
+/** Short poll while a worker is starting, so readiness is seen quickly. */
+export const NOT_READY_POLL_MIN_MS = 250;
+/** Longest wait while not ready: a terminal block or a far retry still refreshes the lock and heartbeat this often. */
+export const NOT_READY_POLL_MAX_MS = 5_000;
+
+/**
+ * How long an owner loop should wait before re-checking a not-ready worker.
+ * configuration_blocked is terminal until a restart, so polling it every
+ * 250 ms only rewrote the lock mtime and heartbeat file ~14,400 times an
+ * hour; a retry backoff already knows its retry_at. Only a startup in
+ * progress keeps the short poll.
+ */
+export function notReadyPollMs(snapshot: OwnerProcessingStatus, nowMs: number = Date.now()): number {
+  if (snapshot.processing_state === 'configuration_blocked') return NOT_READY_POLL_MAX_MS;
+  const retryAt = snapshot.retry_at === null ? NaN : Date.parse(snapshot.retry_at);
+  if (!Number.isFinite(retryAt)) return NOT_READY_POLL_MIN_MS;
+  return Math.min(NOT_READY_POLL_MAX_MS, Math.max(NOT_READY_POLL_MIN_MS, retryAt - nowMs));
+}
+
 export class OwnerProcessingState {
   private readonly path: string;
   private childPath: string | null = null;
