@@ -7,7 +7,7 @@
 import { existsSync, realpathSync, statSync } from 'node:fs';
 import { dirname, isAbsolute, join, relative } from 'node:path';
 import type { BrainEngine } from '../../core/engine.ts';
-import { loadConfig } from '../../core/config.ts';
+import { tryLoadConfig } from '../../cli/safe-config.ts';
 import { serr, slog } from '../../core/console-prefix.ts';
 import { matchesAnyGlob, readMetafilePagesMode } from '../../core/sync.ts';
 import { isAnchorOwnedSyncPath } from '../../core/sync-anchor.ts';
@@ -76,7 +76,7 @@ export async function performPlainDirectorySync(engine: BrainEngine, opts: SyncO
     return { ...empty, status: 'dry_run', added: files.length };
   }
   const firstSync = (await engine.getSource(sourceId))?.last_sync_at == null;
-  const keyless = loadConfig()?.embedding_disabled === true || (await engine.getConfig('embedding_disabled')) === 'true';
+  const keyless = tryLoadConfig()?.embedding_disabled === true || (await engine.getConfig('embedding_disabled')) === 'true';
   let result: Awaited<ReturnType<typeof runImport>>;
   try {
     result = await runImport(engine, [root, ...(opts.noEmbed || keyless ? ['--no-embed'] : [])],

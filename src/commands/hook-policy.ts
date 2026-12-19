@@ -11,6 +11,7 @@
  * tool input.
  */
 import { isThinClient, loadConfig, type GBrainConfig } from '../core/config.ts';
+import { tryLoadConfig } from '../cli/safe-config.ts';
 import { hookResolveSocketForConfig, IPC_UNAVAILABLE, readIpcSecretForConfig, requestPolicyHook } from '../core/context/resolve-ipc.ts';
 import { boundHookInput } from '../core/context/policy-hook-ipc.ts';
 import { writeHeartbeat } from '../core/context/hook-heartbeat.ts';
@@ -49,7 +50,7 @@ async function readStdin(io: PolicyHookIo, ms: number): Promise<Record<string, u
   } catch { return null; }
 }
 
-const configOf = (io: PolicyHookIo): GBrainConfig | null => io.configOverride !== undefined ? io.configOverride : loadConfig();
+const configOf = (io: PolicyHookIo): GBrainConfig | null => io.configOverride !== undefined ? io.configOverride : tryLoadConfig();
 
 /** Serve's answer, or null when serve cannot give one (not running, older, refused). The input goes bounded (boundHookInput). */
 async function askServe(cfg: GBrainConfig | null, phase: 'pre' | 'post', call: ToolCall): Promise<HookAnswer | null> {
@@ -80,7 +81,13 @@ export async function decidePolicyHook(io: PolicyHookIo, phase: 'pre' | 'post', 
 
 /** gbrain hook policy-fetch: a thin client refreshes served.json from its brain host (hosted.ts); elsewhere a no-op. */
 async function runPolicyFetch(io: PolicyHookIo): Promise<number> {
-  const cfg = configOf(io);
+  let cfg: GBrainConfig | null;
+  try {
+    cfg = io.configOverride !== undefined ? io.configOverride : loadConfig();
+  } catch (e) {
+    process.stderr.write(`config_unreadable: ${e instanceof Error ? e.message : String(e)}\n`);
+    return 1;
+  }
   if (!cfg || !isThinClient(cfg)) return 0;
   const fetched = await fetchHostedPolicy(cfg, io.home ? { home: io.home } : {});
   if (!fetched.ok) process.stderr.write(`${fetched.code}: ${fetched.message}\n`);

@@ -13,7 +13,6 @@ src/cli/enforced-member.ts#enforcedAccess	catch_empty	1
 src/cli/enforced-member.ts#ownEnforcedReceipt	catch_empty	1
 src/cli/enforced-member.ts#recordEnforcedReceipts	catch_empty	1
 src/cli/fix-routing-provider.ts#cliRoutingProvider<anon@1>	catch_empty	2
-src/cli/main.ts#connectCliOnlyEngine	catch_empty	1
 src/cli/main.ts#connectCliOnlyEngine<anon@2>	catch_empty	1
 src/cli/main.ts#connectEngine	catch_empty	1
 src/cli/main.ts#dbMarkerBrainId	catch_empty	1
@@ -788,7 +787,6 @@ src/core/config-db-merge.ts#readDbPlaneMergeValues	promise_catch_empty	1
 src/core/config-snapshot.ts#loadConfigSnapshot	catch_empty	1
 src/core/config.ts#ensureGitignore	catch_empty	1
 src/core/config.ts#getDbUrlSource	catch_empty	1
-src/core/config.ts#loadConfig	catch_empty	1
 src/core/config.ts#loadConfigFileOnly	catch_empty	1
 src/core/config.ts#loadConfigWithEngine>dbPrefixMap	catch_empty	1
 src/core/config.ts#saveConfig	catch_empty	1
@@ -2016,7 +2014,6 @@ src/eval/shared/embed-cache.ts#EmbeddingCache.flush<anon@1>	catch_empty	1
 src/mcp/context-pack-handler.ts#coreForSession	catch_empty	1
 src/mcp/context-pack-handler.ts#makeContextPackIpcHandler<anon@1>	promise_catch_empty	2
 src/mcp/dispatch.ts#brainIdForClassify	catch_empty	1
-src/mcp/dispatch.ts#configuredDbUrlForClassify	catch_empty	1
 src/mcp/dispatch.ts#maybeBackupNotice	catch_empty	1
 src/mcp/dispatch.ts#servedBrainId	catch_empty	1
 src/mcp/http-transport.ts#startHttpTransport>fetch	promise_catch_empty	1

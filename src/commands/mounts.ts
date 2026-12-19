@@ -37,6 +37,9 @@ import { findRepoRoot } from '../core/repo-root.ts';
 import { writeMountsCache, clearMountsCache } from '../core/mounts-cache.ts';
 import { checkMountPathBoundary, unsafeMountAddError } from '../core/mount-boundary-guard.ts';
 import { GBrainError } from '../core/types.ts';
+import { assertSafeMountPath } from './mount-path-guard.ts';
+import { assertValidGbrainHomeForWrite } from '../core/gbrain-home-guard.ts';
+import { assertSafePgliteDir, expandHomePrefixForPath, resolvePgliteDatabasePath } from '../core/pglite-path-guard.ts';
 
 function getMountsDir(): string { return configDir(); }
 // v0.40.3.0: GBRAIN_MOUNTS_PATH override exists for tests (libuv caches
@@ -68,6 +71,7 @@ function readMountsFile(path: string = getMountsPath()): MountsFile {
  *  write lost-update is a separate concern that a true file lock would
  *  address, deferred to PR 1 under `gbrain mounts sync --lock`). */
 function writeMountsFile(file: MountsFile, path: string = getMountsPath()): void {
+  assertValidGbrainHomeForWrite();
   mkdirSync(getMountsDir(), { recursive: true });
   const tmpPath = `${path}.tmp.${process.pid}.${Math.random().toString(36).slice(2, 10)}`;
   writeFileSync(tmpPath, JSON.stringify(file, null, 2) + '\n', { mode: 0o600 });
@@ -127,10 +131,12 @@ function parseAddArgs(args: string[]): AddArgs {
     throw new GBrainError('Missing --path', 'Every mount needs a local clone path (for skills + handlers)', 'Add --path /absolute/path/to/mount');
   }
 
+  const trimmedDbUrl = database_url !== undefined ? database_url.trim() : undefined;
+
   // Engine inference: if user supplied db-url → postgres, if db-path → pglite.
   if (!engine) {
-    if (database_url) engine = 'postgres';
-    else if (database_path) engine = 'pglite';
+    if (trimmedDbUrl !== undefined) engine = 'postgres';
+    else if (database_path !== undefined) engine = 'pglite';
     else {
       throw new GBrainError(
         'Missing --engine',
@@ -140,14 +146,53 @@ function parseAddArgs(args: string[]): AddArgs {
     }
   }
 
-  if (engine === 'postgres' && !database_url) {
-    throw new GBrainError('postgres mount requires --db-url', '', 'Pass --db-url postgresql://...');
-  }
-  if (engine === 'pglite' && !database_path && !database_url) {
-    throw new GBrainError('pglite mount requires --db-path', '', 'Pass --db-path /path/to/mount/.pglite');
+  switch (engine) {
+    case 'postgres':
+      if (database_path !== undefined) {
+        throw new GBrainError(
+          'postgres mount does not accept --db-path',
+          'Postgres mounts connect via --db-url, not a local --db-path directory.',
+          'Pass --engine postgres --db-url postgresql://... (or use --engine pglite --db-path <path>).',
+        );
+      }
+      if (!trimmedDbUrl) {
+        throw new GBrainError(
+          'postgres mount requires --db-url',
+          'database_url must be a non-empty postgres:// or postgresql:// URL',
+          'Pass --db-url postgresql://...',
+        );
+      }
+      if (!/^postgres(?:ql)?:\/\//i.test(trimmedDbUrl)) {
+        throw new GBrainError(
+          'postgres mount requires a postgres:// or postgresql:// --db-url',
+          'Expected a postgres:// or postgresql:// connection URL',
+          'Pass --db-url postgresql://...',
+        );
+      }
+      database_url = trimmedDbUrl;
+      break;
+    case 'pglite':
+      if (database_url !== undefined) {
+        throw new GBrainError(
+          'pglite mount does not accept --db-url',
+          'PGLite mounts store data in a local directory (--db-path), not a database URL.',
+          'Pass --engine pglite --db-path /path/to/mount/.pglite (or use --engine postgres --db-url <url>).',
+        );
+      }
+      if (!database_path) {
+        throw new GBrainError('pglite mount requires --db-path', '', 'Pass --db-path /path/to/mount/.pglite');
+      }
+      break;
+    default: {
+      const unreachable: never = engine;
+      void unreachable;
+    }
   }
 
-  return { id, path: resolve(path), engine, database_url, database_path, alias };
+  const resolvedMountPath = resolve(expandHomePrefixForPath(path, '--path'));
+  const resolvedDbPath = database_path !== undefined ? resolvePgliteDatabasePath(database_path) : undefined;
+
+  return { id, path: resolvedMountPath, engine, database_url, database_path: resolvedDbPath, alias };
 }
 
 // ── Subcommand: add ─────────────────────────────────────────────────────
@@ -155,14 +200,19 @@ function parseAddArgs(args: string[]): AddArgs {
 async function runAdd(args: string[]): Promise<void> {
   const parsed = parseAddArgs(args);
 
-  // Mount path must exist on disk — otherwise skill/handler loading will
-  // fail later with a less-actionable error.
-  if (!existsSync(parsed.path)) {
-    throw new GBrainError(
-      `Mount path does not exist: ${parsed.path}`,
-      'The local clone directory must exist before registering a mount',
-      `Clone the repo first (git clone <repo> ${parsed.path}) then re-run`,
-    );
+  // Guard mount path (exists, isDirectory, not root/home/configDir/GBRAIN_HOME)
+  // and PGLite db-path (not a non-empty non-brain folder) before touching mounts.json.
+  assertSafeMountPath(parsed.path, parsed.id);
+  switch (parsed.engine) {
+    case 'pglite':
+      if (parsed.database_path) assertSafePgliteDir(parsed.database_path, { command: 'mounts' });
+      break;
+    case 'postgres':
+      break;
+    default: {
+      const unreachable: never = parsed.engine;
+      void unreachable;
+    }
   }
 
   const boundary = checkMountPathBoundary(parsed.path, { home: process.env.HOME });

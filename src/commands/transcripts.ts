@@ -698,7 +698,7 @@ function renderRecentTranscripts(rows: RecentTranscript[], json: boolean): strin
 export async function runDelegatedTranscriptsRecent(args: string[]): Promise<boolean> {
   const parsed = parseRecentArgs(args);
   if ('help' in parsed) return false;
-  const { loadConfig } = await import('../core/config.ts');
+  const { tryLoadConfig } = await import('../cli/safe-config.ts');
   const { getCliOptions } = await import('../core/cli-options.ts');
   const { runDelegatedCliOperation } = await import('./persistence-delegate.ts');
   const params: Record<string, unknown> = {
@@ -707,6 +707,6 @@ export async function runDelegatedTranscriptsRecent(args: string[]): Promise<boo
     summary: !parsed.full,
     ...(parsed.json ? { json: true } : {}),
   };
-  return runDelegatedCliOperation('get_recent_transcripts', params, loadConfig(), { brain: getCliOptions().brain },
+  return runDelegatedCliOperation('get_recent_transcripts', params, tryLoadConfig(), { brain: getCliOptions().brain },
     (_op, result) => `${renderRecentTranscripts(Array.isArray(result) ? result as RecentTranscript[] : [], parsed.json === true)}\n`);
 }

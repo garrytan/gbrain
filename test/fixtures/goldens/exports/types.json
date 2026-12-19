@@ -1732,11 +1732,12 @@
           "message: string",
           "name: string",
           "problem: string",
+          "reason?: string | undefined",
           "stack?: string | undefined"
         ],
         "name": "GBrainError",
         "signature": [
-          "new (problem: string, cause_description: string, fix: string, docs_url?: string | undefined) => GBrainError"
+          "new (problem: string, cause_description: string, fix: string, docs_url?: string, reason?: string) => GBrainError"
         ],
         "statics": [
           "captureStackTrace: { (targetObject: object, constructorOpt?: Function): void; (targetObject: object, constructorOpt?: Function): void; (targetObject: object, constructorOpt?: Function): void; }",
@@ -14550,11 +14551,12 @@
           "message: string",
           "name: string",
           "problem: string",
+          "reason?: string | undefined",
           "stack?: string | undefined"
         ],
         "name": "GBrainError",
         "signature": [
-          "new (problem: string, cause_description: string, fix: string, docs_url?: string | undefined) => GBrainError"
+          "new (problem: string, cause_description: string, fix: string, docs_url?: string, reason?: string) => GBrainError"
         ],
         "statics": [
           "captureStackTrace: { (targetObject: object, constructorOpt?: Function): void; (targetObject: object, constructorOpt?: Function): void; (targetObject: object, constructorOpt?: Function): void; }",

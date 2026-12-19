@@ -25,14 +25,35 @@ export function statusModeEligible(args: readonly string[], hostBrain: boolean):
 }
 
 /**
+ * Resolve the brain id for `gbrain serve`: invalid GBRAIN_HOME enters F4 status-only mode
+ * (config_unreadable) unless --fail-fast is set; malformed mounts.json or --fail-fast
+ * routes through C10 writeServeFailFastEnvelope (or fails closed without falling back to host).
+ */
+export async function resolveServeStartupBrain(args: readonly string[], resolveBrain: (brain?: string | null) => string, brain?: string | null): Promise<boolean> {
+  try {
+    return resolveBrain(brain) === 'host';
+  } catch (err) {
+    const reason = (err as { reason?: unknown } | null)?.reason;
+    if (reason === 'gbrain_home' && !serveFailFast(args)) return true;
+    if (serveFailFast(args)) {
+      const { writeServeFailFastEnvelope } = await import('../core/serve-fail-fast.ts');
+      process.exit(writeServeFailFastEnvelope(err));
+    }
+    throw err;
+  }
+}
+
+/**
  * Before any connect (file reads only): no config, a configured PGLite brain
  * whose data dir is missing (never created empty here), or a brain whose
  * automatic repair failed. Lock contention is left to the connect error.
  */
 export function preConnectStatusReason(): StatusReason | null {
-  if (!loadConfig()) return 'no_brain';
+  let cfg: ReturnType<typeof loadConfig>;
+  try { cfg = loadConfig(); } catch { return 'config_unreadable'; }
+  if (!cfg) return 'no_brain';
   const probed = probeStatus();
-  return probed && (probed.reason === 'missing_brain' || probed.reason === 'repair_failed' || probed.reason === 'engine_graduated') ? probed.reason : null;
+  return probed && (probed.reason === 'missing_brain' || probed.reason === 'repair_failed' || probed.reason === 'engine_graduated' || probed.reason === 'config_unreadable') ? probed.reason : null;
 }
 
 /** Map a connect failure to a status reason; null when status mode does not apply. */
@@ -75,7 +96,7 @@ export async function runStatusModeServe(
     return runHttpStatusServe(state, args, probeAgain);
   }
   const { createDegradedEngine } = await import('../core/degraded-engine.ts');
-  const kind = loadConfig()?.engine === 'postgres' ? 'postgres' : 'pglite';
+  const kind = (() => { try { return loadConfig()?.engine === 'postgres' ? 'postgres' as const : 'pglite' as const; } catch { return 'pglite' as const; } })();
   const engine = markStatusModeEngine(createDegradedEngine({
     initialError: initialError ?? new Error(statusHeadline(state)),
     reconnect: () => statusReconnect(state, probeAgain),

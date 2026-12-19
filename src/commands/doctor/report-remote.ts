@@ -109,7 +109,11 @@ export async function doctorReportRemote(
     // config refusal classifies 'unknown' and gets the hedged message.
     if (engine.kind === 'pglite') {
       let realStorePath: string | undefined;
-      try { realStorePath = loadConfig()?.database_path; } catch { /* no config */ }
+      try {
+        const rawStorePath = loadConfig()?.database_path;
+        const { inspectPgliteDatabasePath } = await import('../../core/pglite-path-guard.ts');
+        realStorePath = rawStorePath && !inspectPgliteDatabasePath(rawStorePath) ? rawStorePath : undefined;
+      } catch { /* no config */ }
       let storeDamageEvidence = false;
       try {
         const { classifyPgliteInitError, stringifyPgliteInitError } = await import('../../core/pglite-engine.ts');
