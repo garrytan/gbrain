@@ -18,6 +18,7 @@
  */
 
 import type Anthropic from '@anthropic-ai/sdk';
+import { createHash } from 'node:crypto';
 import { OperationTimeoutError, withTimeout } from '../timeout.ts';
 import type { BrainEngine, SynthesisEvidenceInput } from '../engine.ts';
 import type { SearchResult } from '../types.ts';
@@ -1164,10 +1165,19 @@ export function stripGapsSection(answer: string): string {
   return kept.replace(/\s+$/, '');
 }
 
-/** The synthesis page of a question on a day: `synthesis/<slugified-question>-<date>`. */
+/**
+ * The synthesis page of a question on a day: `synthesis/<slugified-question>-<date>`. The slug keeps ASCII letters,
+ * digits and spaces and 60 characters, so it cannot tell apart questions that differ in other letters (every Japanese
+ * or Russian question is `untitled`) or after the 60th character: such a slug carries a short hash of the question's
+ * words, so a second question saved that day gets its own page instead of replacing the first one.
+ */
 function synthesisSlug(question: string, today: string): string {
-  const slugSafe = question.toLowerCase().replace(/[^a-z0-9\s]+/g, '').trim().replace(/\s+/g, '-').slice(0, 60) || 'untitled';
-  return `synthesis/${slugSafe}-${today}`;
+  const words = question.normalize('NFC').toLowerCase().replace(/[^\p{L}\p{N}\s]+/gu, '').trim().replace(/\s+/g, ' ');
+  const ascii = question.toLowerCase().replace(/[^a-z0-9\s]+/g, '').trim().replace(/\s+/g, '-');
+  const slugSafe = ascii.slice(0, 60) || 'untitled';
+  const lossy = ascii.length > 60 || words !== ascii.replace(/-/g, ' ');
+  const tag = lossy ? `-${createHash('sha256').update(words).digest('hex').slice(0, 8)}` : '';
+  return `synthesis/${slugSafe}${tag}-${today}`;
 }
 
 /**
