@@ -33,6 +33,7 @@ import {
   isRowEffectiveAt,
   makeDisabledResult,
   makeOpaqueUnknownResult,
+  matchAndScoreScope,
   normalizeScope,
   parseAsOfDate,
   parseRuleContext,
@@ -353,7 +354,8 @@ async function appendStandingRuleCandidates(
       const confirmedAt = entry.confirmed_at || new Date(0).toISOString();
       if (Date.parse(confirmedAt) > asOfMs) continue;
       const normText = entry.text.trim().toLowerCase();
-      const normEnt = entry.corrects ? entry.corrects.trim().toLowerCase() : '';
+      const trimmedEntity = entry.corrects ? entry.corrects.trim() : '';
+      const normEnt = trimmedEntity.toLowerCase();
       if (
         ownerFactRefs.has(`${src}::${entry.id}`) ||
         ownerFactClaimKeys.has(`${src}::${normEnt}::${normText}`)
@@ -370,11 +372,11 @@ async function appendStandingRuleCandidates(
         claim: entry.text,
         disposition: 'standing_rule',
         scope: normalizeScope({
-          level: entry.corrects ? 'entity' : 'global',
-          entity_slug: entry.corrects,
+          level: trimmedEntity ? 'entity' : 'global',
+          entity_slug: trimmedEntity || null,
           // Entity-scoped standing rules apply across action classes for their target entity;
-          // global standing rules without an entity keep action_class unset so they never hijack unrelated turns.
-          ...(entry.corrects ? { action_class: '*' } : {}),
+          // global or blank-corrects standing rules keep action_class unset so they never hijack unrelated turns.
+          ...(trimmedEntity ? { action_class: '*' } : {}),
         }),
         exceptions: [],
         matched_exception: null,
@@ -623,7 +625,7 @@ export async function resolveCurrentRules(
   const candidates: ResolvedRuleCandidate[] = [];
   const preSuperseded: ResolvedRuleCandidate[] = [];
   const withdrawalCache = new Map<string, boolean>();
-  let withdrawnCount = 0;
+  let inScopeRemovedOrRevoked = false;
 
   for (const row of allRows) {
     if (deadlineExceeded || (deadlineAtMs !== null && Date.now() >= deadlineAtMs)) {
@@ -634,7 +636,36 @@ export async function resolveCurrentRules(
     const meta = parseRuleContext(row.context);
     // Only consider explicit rule/preference facts or rows carrying anchored rule_meta.
     if (!meta && row.kind !== 'preference') continue;
-    if (!isRowEffectiveAt(row, asOfMs, isHistorical, allById)) continue;
+
+    const scope: RuleScopeDescriptor = meta
+      ? meta.scope
+      : normalizeScope({
+          level: row.entity_slug ? 'entity' : 'global',
+          entity_slug: row.entity_slug,
+        });
+    const exceptions = meta?.exceptions ?? [];
+    const rowInScope = () =>
+      query.scope !== undefined && matchAndScoreScope(scope, exceptions, query.scope).matches;
+
+    if (!isRowEffectiveAt(row, asOfMs, isHistorical, allById)) {
+      // Standalone withdrawn rules are expired with superseded_by === null; check withdrawal
+      // ONLY if the row matches query.scope so out-of-scope rules never poison internal diagnostics.
+      if (!inScopeRemovedOrRevoked && row.expired_at !== null && row.superseded_by === null && rowInScope()) {
+        const wKey = `${row.source_id}::${row.visibility}::${row.entity_slug ?? ''}::${row.fact}`;
+        let withdrawn = withdrawalCache.get(wKey);
+        if (withdrawn === undefined) {
+          try {
+            withdrawn = await isFactWithdrawn(engine, row.source_id, row.visibility, row.fact, row.entity_slug);
+            withdrawalCache.set(wKey, withdrawn);
+          } catch (err) {
+            rethrowCapabilityRefusal(err);
+            withdrawn = false;
+          }
+        }
+        if (withdrawn) inScopeRemovedOrRevoked = true;
+      }
+      continue;
+    }
 
     const authority = classifyRuleAuthority({
       trust_tier: row.trust_tier,
@@ -666,17 +697,9 @@ export async function resolveCurrentRules(
       }
     }
     if (withdrawn) {
-      withdrawnCount += 1;
+      if (!inScopeRemovedOrRevoked && rowInScope()) inScopeRemovedOrRevoked = true;
       continue;
     }
-
-    const scope: RuleScopeDescriptor = meta
-      ? meta.scope
-      : normalizeScope({
-          level: row.entity_slug ? 'entity' : 'global',
-          entity_slug: row.entity_slug,
-        });
-    const exceptions = meta?.exceptions ?? [];
     const disposition = meta?.disposition ?? 'apply_preference';
     const candidate: ResolvedRuleCandidate = {
       id: `fact:${row.source_id}:${row.id}`,
@@ -750,7 +773,7 @@ export async function resolveCurrentRules(
       if (!seenSup.has(ps.id)) resolved.superseded.push(ps);
     }
   }
-  if (withdrawnCount > 0 || preSuperseded.length > 0) {
+  if (resolved.status === 'none' && inScopeRemovedOrRevoked) {
     resolved.removed_or_revoked = true;
   }
   if (extraFailures.length > 0) {

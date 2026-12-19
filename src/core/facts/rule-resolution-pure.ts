@@ -545,7 +545,7 @@ function findMatchedException(
   return null;
 }
 
-function matchAndScoreScope(
+export function matchAndScoreScope(
   ruleScope: RuleScopeDescriptor,
   exceptions: readonly RuleException[],
   queryScope: Partial<RuleScopeDescriptor> | undefined,

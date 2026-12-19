@@ -2,11 +2,12 @@
  * Dual-engine PGLite + PostgreSQL 16 + remote=true regression tests for:
  * 1. Zero cross-scope revision_digest / evaluation_fingerprint existence oracle.
  * 2. Constant byte-identical silent wire normalizer (Buffer.compare === 0 across
- *    empty-brain, unauthorized, remote=true private, wrong-project, and withdrawn states)
- *    while keeping rule_removed_or_revoked strictly off-wire as an internal diagnostic.
- * 3. Entity-scoped standing-rule matching on action_class queries without global
- *    standing rules hijacking unrelated turns.
- * 4. Withdrawal non-resurrection and preservation of unrelated memories/pages.
+ *    empty-brain, unauthorized, remote=true private, wrong-project, standalone withdrawn,
+ *    and superseded-then-withdrawn states) while keeping rule_removed_or_revoked strictly
+ *    off-wire and scope-isolated (never poisoned by out-of-scope rules or active replacements).
+ * 3. normalizeSilentWireResponse passthrough on items & degraded_empty with internal_silence_reason stripped.
+ * 4. Entity-scoped standing-rule matching on action_class queries without global, whitespace-only,
+ *    wrong-entity, or remote-private standing rules leaking into unrelated turns.
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import type { BrainEngine } from '../../src/core/engine.ts';
@@ -23,6 +24,7 @@ import { recordFactWithdrawal } from '../../src/core/facts/withdrawal.ts';
 import {
   preActionCheckAdapter,
   normalizeSilentWireResponse,
+  CONSTANT_SILENT_WIRE_ENVELOPE,
   PRE_ACTION_CHECK_ENABLED_KEY,
 } from '../../src/core/memory-moment/pre-action-check.ts';
 import { withRuleWriter } from '../../src/core/rules/admission.ts';
@@ -37,6 +39,7 @@ for (const kind of testBackends()) {
     let close: () => Promise<void>;
     let seq = 0;
     const nextSource = () => `silent-wire-${kind}-${++seq}`;
+    const generousDeadline = () => Date.now() + 10_000;
 
     const seedSource = async (sourceId: string) => {
       await engine.executeRaw('INSERT INTO sources (id, name) VALUES ($1, $1) ON CONFLICT (id) DO NOTHING', [sourceId]);
@@ -76,7 +79,6 @@ for (const kind of testBackends()) {
       const emptyRes = await resolveCurrentRules(engine, queryAlpha);
       expect(emptyRes.status).toBe('none');
 
-      // Insert a world rule in a DIFFERENT project AND a private rule in proj-alpha
       await saveScopedCorrection(engine, {
         source_id: sourceId,
         claim: 'Thursday draft only for secret project.',
@@ -96,12 +98,10 @@ for (const kind of testBackends()) {
         owner_confirmed: true,
       });
 
-      // Out-of-scope rule in proj-secret MUST NOT mutate proj-alpha's silent revision_digest
       const afterSecret = await resolveCurrentRules(engine, queryAlpha);
       expect(afterSecret.status).toBe('none');
       expect(afterSecret.revision_digest).toBe(emptyRes.revision_digest);
 
-      // Remote caller querying proj-alpha MUST NOT see private rule or observe a digest change
       const remoteRes = await resolveCurrentRules(engine, {
         ...queryAlpha,
         remote: true,
@@ -111,9 +111,11 @@ for (const kind of testBackends()) {
       expect(remoteRes.revision_digest).toBe(emptyRes.revision_digest);
     }, 60_000);
 
-    test('normalizeSilentWireResponse emits byte-identical JSON (Buffer.compare === 0) across empty, unauthorized, wrong-project, remote=true, and withdrawn states while keeping rule_removed_or_revoked off-wire', async () => {
+    test('normalizeSilentWireResponse emits byte-identical JSON (Buffer.compare === 0) across empty, unauthorized, wrong-project, remote=true, standalone withdrawn, and superseded-withdrawn states while isolating internal_silence_reason', async () => {
       const sourceId = nextSource();
       await seedSource(sourceId);
+      expect(Object.isFrozen(CONSTANT_SILENT_WIRE_ENVELOPE)).toBe(true);
+      expect(Object.isFrozen(CONSTANT_SILENT_WIRE_ENVELOPE.items)).toBe(true);
 
       const action = {
         kind: 'tool_call' as const,
@@ -128,8 +130,11 @@ for (const kind of testBackends()) {
         project: 'proj-alpha',
         visibility_ceiling: 'world',
         remote: false,
+        deadline_at_ms: generousDeadline(),
         proposed_action: action,
       });
+      expect(emptyRes.outcome).toBe('silent');
+      expect(emptyRes.internal_silence_reason).toBe('scope_mismatch');
       const emptyWire = Buffer.from(JSON.stringify(normalizeSilentWireResponse(emptyRes)), 'utf8');
 
       // 2. Unauthorized caller (opaque_unknown)
@@ -139,13 +144,24 @@ for (const kind of testBackends()) {
         visibility_ceiling: 'world',
         remote: true,
         unauthorized: true,
+        deadline_at_ms: generousDeadline(),
         proposed_action: action,
       });
+      expect(unauthRes.outcome).toBe('opaque_unknown');
       const unauthWire = Buffer.from(JSON.stringify(normalizeSilentWireResponse(unauthRes)), 'utf8');
       expect(Buffer.compare(emptyWire, unauthWire)).toBe(0);
 
-      // 3. Wrong-project rule exists -> still byte-identical on proj-alpha
-      const secretRule = await saveScopedCorrection(engine, {
+      // 3. Active replacement in ANOTHER project (proj-secret) MUST NOT poison proj-alpha's internal_silence_reason
+      const secretR1 = await saveScopedCorrection(engine, {
+        source_id: sourceId,
+        claim: 'Wednesday send for proj-secret.',
+        disposition: 'allow',
+        scope: { level: 'project', project_id: 'proj-secret', action_class: 'weekly_update' },
+        visibility: 'world',
+        provenance: '2026-12-09 · owner DM',
+        owner_confirmed: true,
+      });
+      const secretR2 = await saveScopedCorrection(engine, {
         source_id: sourceId,
         claim: 'Thursday draft only for proj-secret.',
         disposition: 'draft_only',
@@ -153,20 +169,50 @@ for (const kind of testBackends()) {
         visibility: 'world',
         provenance: '2026-12-16 · owner DM',
         owner_confirmed: true,
+        replaces: secretR1.id,
       });
-      expect(secretRule.id).toBeGreaterThan(0);
+      expect(secretR2.id).toBeGreaterThan(0);
 
       const wrongProjRes = await preActionCheckAdapter(engine, {
         source_id: sourceId,
         project: 'proj-alpha',
         visibility_ceiling: 'world',
         remote: false,
+        deadline_at_ms: generousDeadline(),
         proposed_action: action,
       });
+      expect(wrongProjRes.outcome).toBe('silent');
+      expect(wrongProjRes.internal_silence_reason).toBe('scope_mismatch');
       const wrongProjWire = Buffer.from(JSON.stringify(normalizeSilentWireResponse(wrongProjRes)), 'utf8');
       expect(Buffer.compare(emptyWire, wrongProjWire)).toBe(0);
 
-      // 4. Owner-private rule on proj-alpha queried with remote=true -> still byte-identical
+      // 4. Standalone withdrawn rule on proj-alpha -> sets internal_silence_reason = 'rule_removed_or_revoked' AND byte-identical wire
+      const standalone = await saveScopedCorrection(engine, {
+        source_id: sourceId,
+        claim: 'Standalone draft rule.',
+        disposition: 'draft_only',
+        scope: { level: 'project', project_id: 'proj-alpha', action_class: 'weekly_update' },
+        visibility: 'private',
+        provenance: '2026-12-15 · owner DM',
+        owner_confirmed: true,
+      });
+      const standaloneCommit = await recordFactWithdrawal(engine, standalone.id, sourceId, false);
+      expect(standaloneCommit.withdrawn).toBe(true);
+
+      const standaloneWdRes = await preActionCheckAdapter(engine, {
+        source_id: sourceId,
+        project: 'proj-alpha',
+        visibility_ceiling: 'private',
+        remote: false,
+        deadline_at_ms: generousDeadline(),
+        proposed_action: action,
+      });
+      expect(standaloneWdRes.outcome).toBe('silent');
+      expect(standaloneWdRes.internal_silence_reason).toBe('rule_removed_or_revoked');
+      expect(Buffer.compare(emptyWire, Buffer.from(JSON.stringify(normalizeSilentWireResponse(standaloneWdRes)), 'utf8'))).toBe(0);
+
+      // 5. Superseded rule pair on proj-alpha: active replacement passes through normalizeSilentWireResponse with internal_silence_reason stripped,
+      //    remote=true stays byte-identical silent, and withdrawing replacement never resurrects Wednesday!
       const wedRule = await saveScopedCorrection(engine, {
         source_id: sourceId,
         claim: 'Send weekly update every Wednesday.',
@@ -187,18 +233,45 @@ for (const kind of testBackends()) {
         replaces: wedRule.id,
       });
 
+      const activeRes = await preActionCheckAdapter(engine, {
+        source_id: sourceId,
+        project: 'proj-alpha',
+        visibility_ceiling: 'private',
+        remote: false,
+        deadline_at_ms: generousDeadline(),
+        proposed_action: action,
+      });
+      expect(activeRes.outcome).toBe('items');
+      const activeWire = normalizeSilentWireResponse(activeRes);
+      expect(activeWire.outcome).toBe('items');
+      expect('internal_silence_reason' in activeWire).toBe(false);
+
+      // degraded_empty passthrough keeps outcome='degraded_empty' with internal_silence_reason stripped
+      const degradedRes = await preActionCheckAdapter(engine, {
+        source_id: sourceId,
+        project: 'proj-alpha',
+        visibility_ceiling: 'private',
+        remote: false,
+        deadline_at_ms: Date.now() - 1,
+        proposed_action: action,
+      });
+      expect(degradedRes.outcome).toBe('degraded_empty');
+      const degradedWire = normalizeSilentWireResponse(degradedRes);
+      expect(degradedWire.outcome).toBe('degraded_empty');
+      expect('internal_silence_reason' in degradedWire).toBe(false);
+
       const remotePrivateRes = await preActionCheckAdapter(engine, {
         source_id: sourceId,
         project: 'proj-alpha',
         visibility_ceiling: 'private',
         remote: true,
+        deadline_at_ms: generousDeadline(),
         proposed_action: action,
       });
+      expect(remotePrivateRes.outcome).toBe('silent');
       const remotePrivateWire = Buffer.from(JSON.stringify(normalizeSilentWireResponse(remotePrivateRes)), 'utf8');
       expect(Buffer.compare(emptyWire, remotePrivateWire)).toBe(0);
 
-      // 5. Withdraw Thursday replacement -> NEVER resurrects Wednesday, wire is byte-identical,
-      //    and internal_silence_reason records 'rule_removed_or_revoked' strictly off-wire!
       const commit = await recordFactWithdrawal(engine, thuRule.id, sourceId, false);
       expect(commit.withdrawn).toBe(true);
 
@@ -207,6 +280,7 @@ for (const kind of testBackends()) {
         project: 'proj-alpha',
         visibility_ceiling: 'private',
         remote: false,
+        deadline_at_ms: generousDeadline(),
         proposed_action: action,
       });
       expect(withdrawnRes.outcome).toBe('silent');
@@ -226,7 +300,7 @@ for (const kind of testBackends()) {
       });
     }, 60_000);
 
-    test('entity-scoped standing rules resolve on action_class queries while global standing rules stay silent on unrelated actions and unrelated memories remain intact', async () => {
+    test('entity-scoped standing rules resolve on action_class queries while global, whitespace-only, wrong-entity, and remote-private standing rules stay isolated and unrelated memories remain intact', async () => {
       const sourceId = nextSource();
       await seedSource(sourceId);
 
@@ -248,33 +322,40 @@ for (const kind of testBackends()) {
         content: '# PostgreSQL Connection Pooling\nUse transaction-mode PgBouncer with pool size 25.',
       });
 
-      const seedConfirmedRule = async (slug: string, text: string, corrects: string | null) => {
+      const seedConfirmedRule = async (
+        slug: string,
+        text: string,
+        corrects: string | null,
+        scope: 'team' | 'me' = 'team',
+      ) => {
         const content = renderRulePage({
-          scope: 'team',
+          scope,
           status: 'active',
           text,
           corrects,
           attribution: 'gbrain correct',
           receipt: `rcpt-${slug}`,
           checks: [],
+          ...(scope === 'me' ? { visibility: 'private' as const } : {}),
         });
         const page = await withRuleWriter(() =>
           engine.putPage(slug, {
             type: RULE_TYPE as never,
             title: text,
             compiled_truth: content,
+            ...(scope === 'me' ? { visibility: 'private' as const } : {}),
             frontmatter: {
-              scope: 'team',
+              scope,
               status: 'active',
               rule: text,
-              ...(corrects ? { corrects } : {}),
+              ...(corrects !== null ? { corrects } : {}),
               attribution: 'gbrain correct',
               receipt: `rcpt-${slug}`,
             },
           }, { sourceId }),
         );
         const snap = await engine.readPageSnapshot(slug, { sourceId });
-        const digest = ruleDigest({ slug, scope: 'team', text, checks: [], corrects });
+        const digest = ruleDigest({ slug, scope, text, checks: [], corrects });
         await saveConfirmation(engine, {
           source_id: sourceId,
           slug,
@@ -294,8 +375,19 @@ for (const kind of testBackends()) {
         'Use concise bullet points in memos.',
         null,
       );
+      await seedConfirmedRule(
+        'rules/team/blank-corrects-rule',
+        'Blank corrects must not turn into a global wildcard.',
+        '   ',
+      );
+      await seedConfirmedRule(
+        'rules/me/private-entity-rule',
+        'Private owner-only entity rule must stay invisible remotely.',
+        'projects/private-entity',
+        'me',
+      );
 
-      // Entity-scoped standing rule resolves when querying that entity with an action_class
+      // 1. Entity-scoped standing rule resolves when querying that entity with an action_class
       const entityMatched = await resolveCurrentRules(engine, {
         source_id: sourceId,
         scope: { entity_slug: 'projects/weekly-update', action_class: 'proactive_status_update' },
@@ -307,7 +399,17 @@ for (const kind of testBackends()) {
       expect(entityMatched.active?.record_kind).toBe('rule');
       expect(entityMatched.active?.claim).toContain('Thursday draft only');
 
-      // Global standing rule without entity_slug MUST NOT hijack an unrelated action_class query
+      // 2. Different entity does NOT match projects/weekly-update rule
+      const wrongEntity = await resolveCurrentRules(engine, {
+        source_id: sourceId,
+        scope: { entity_slug: 'projects/other-entity', action_class: 'proactive_status_update' },
+        visibility_ceiling: 'world',
+        remote: false,
+        flag_override: true,
+      });
+      expect(wrongEntity.status).toBe('none');
+
+      // 3. Global AND whitespace-only corrects standing rules MUST NOT hijack an unrelated action_class query
       const unrelatedAction = await resolveCurrentRules(engine, {
         source_id: sourceId,
         scope: { project_id: 'proj-db', action_class: 'local_code_edit' },
@@ -318,7 +420,17 @@ for (const kind of testBackends()) {
       expect(unrelatedAction.status).toBe('none');
       expect(unrelatedAction.active).toBeNull();
 
-      // Unrelated page remains 100% intact and searchable
+      // 4. Private scope:'me' entity standing rule stays hidden from remote callers
+      const remotePrivateStanding = await resolveCurrentRules(engine, {
+        source_id: sourceId,
+        scope: { entity_slug: 'projects/private-entity', action_class: 'proactive_status_update' },
+        visibility_ceiling: 'private',
+        remote: true,
+        flag_override: true,
+      });
+      expect(remotePrivateStanding.status).toBe('none');
+
+      // 5. Unrelated page remains 100% intact and searchable
       const searchHits = (await searchOp.handler(ctx, { query: 'PgBouncer pool size', limit: 5 })) as Array<{ slug?: string }>;
       expect(Array.isArray(searchHits) && searchHits.some((h) => h.slug === 'notes/postgres-pooling')).toBe(true);
     }, 60_000);

@@ -291,16 +291,18 @@ export type InternalSilenceReason =
 export interface ConstantSilentWireEnvelope {
   schema_version: typeof BOUNDED_MEMORY_SCHEMA_VERSION;
   outcome: 'silent';
-  items: [];
+  items: readonly [];
   evaluation_fingerprint: 'opaque';
   silence_reason: null;
   freshness_as_of: null;
 }
 
+const FROZEN_EMPTY_ITEMS: readonly [] = Object.freeze([]);
+
 export const CONSTANT_SILENT_WIRE_ENVELOPE: Readonly<ConstantSilentWireEnvelope> = Object.freeze<ConstantSilentWireEnvelope>({
   schema_version: BOUNDED_MEMORY_SCHEMA_VERSION,
   outcome: 'silent',
-  items: [],
+  items: FROZEN_EMPTY_ITEMS,
   evaluation_fingerprint: 'opaque',
   silence_reason: null,
   freshness_as_of: null,
@@ -322,11 +324,12 @@ export interface PreActionAdapterResponse extends BoundedMemoryResponseV1 {
  * Normalizes any silent or unauthorized/opaque_unknown pre-action response into one
  * constant byte-identical wire envelope so untrusted callers cannot distinguish
  * unauthorized, wrong-scope, withdrawn, and empty-brain states via fingerprint,
- * silence_reason, or freshness_as_of. Active items and degraded_empty pass through unchanged.
+ * silence_reason, or freshness_as_of. Active items and degraded_empty pass through
+ * with internal_silence_reason stripped.
  */
 export function normalizeSilentWireResponse(
   res: PreActionAdapterResponse,
-): ConstantSilentWireEnvelope | PreActionAdapterResponse {
+): ConstantSilentWireEnvelope | Omit<PreActionAdapterResponse, 'internal_silence_reason'> {
   if (res.outcome === 'silent' || res.outcome === 'opaque_unknown') {
     return {
       schema_version: BOUNDED_MEMORY_SCHEMA_VERSION,
@@ -337,7 +340,8 @@ export function normalizeSilentWireResponse(
       freshness_as_of: null,
     };
   }
-  return res;
+  const { internal_silence_reason: _stripped, ...wireRes } = res;
+  return wireRes;
 }
 
 // ---------------------------------------------------------------------------
@@ -960,7 +964,7 @@ function buildPreActionBundle(params: {
       scope_re_evaluated: scopeReEvaluated,
       evidence_disposition: evidenceDisposition,
       instruction_like_neutralized: neutralizedAny,
-      ...(internalSilenceReason !== undefined ? { internal_silence_reason: internalSilenceReason } : {}),
+      ...(internalSilenceReason != null ? { internal_silence_reason: internalSilenceReason } : {}),
     },
   };
 }
