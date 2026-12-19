@@ -27,6 +27,7 @@
  */
 
 import { noteForwardProgress } from './forward-progress.ts';
+import { runExitCleanupPass } from './process-cleanup.ts';
 
 export type ProgressMode = 'auto' | 'human' | 'json' | 'quiet';
 
@@ -56,8 +57,9 @@ export interface ProgressReporter {
 //
 // We never call process.exit() — we just emit abort events for live phases.
 // Installing a SIGINT listener suppresses the runtime's default terminate
-// behavior, so when no command-level handler remains we re-raise SIGINT after
-// the abort event has had a tick to flush.
+// behavior, so when no command-level handler remains we run process-cleanup's
+// pass (the releases SIGTERM runs) and re-raise SIGINT after the abort event
+// has had a tick to flush.
 
 interface LivePhase {
   reporter: PhaseState;
@@ -87,8 +89,10 @@ function installSignalHandler(): void {
       }
     }
     if (reason === 'SIGINT' && !hadSigintHandlersAtInstall && process.listenerCount('SIGINT') === 0) {
+      // Nothing else owns Ctrl-C, so the process ends here: run the exit path's cleanup pass first (the DB locks it
+      // holds), as SIGTERM does, then re-raise so the shell still sees a death by SIGINT. A second Ctrl-C ends it at once.
       setTimeout(() => {
-        process.kill(process.pid, 'SIGINT');
+        void runExitCleanupPass().finally(() => process.kill(process.pid, 'SIGINT'));
       }, 0);
     }
   };

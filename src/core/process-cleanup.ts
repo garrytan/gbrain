@@ -161,6 +161,11 @@ export async function triggerCleanupAndExit(code: number): Promise<void> {
   process.exit(code);
 }
 
+/** The same cleanup pass without the exit, for a caller that ends the process itself (an unowned Ctrl-C re-raises SIGINT). */
+export function runExitCleanupPass(): Promise<void> {
+  return runCleanupPass();
+}
+
 /**
  * Run every registered cleanup callback (DB lock release, checkpoint flush, child
  * abort) bounded by CLEANUP_DEADLINE_MS without exiting. Used by signal owners
