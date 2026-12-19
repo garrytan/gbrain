@@ -21,8 +21,8 @@ import type { ReadEligibility } from '../eligibility/policy.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { opError } from '../ops/contract.ts';
 import { withTrustPromotion, withWriteTrust } from '../persistence/context.ts';
-import { listRulePages } from '../rules/section.ts';
-import { callerIsOwner } from '../search/private-visibility.ts';
+import { loadStandingRules } from '../rules/section.ts';
+import { resolveExcludePrivatePages } from '../search/private-visibility.ts';
 import {
   effectiveWriteTrust,
   storedTrustTier,
@@ -39,7 +39,8 @@ export const RULE_RESOLUTION_DERIVED_PREFIX = 'memory_moment.rule_resolution.der
 
 const RULE_META_PREFIX = 'rule_meta:';
 const ENABLED_READ_TIMEOUT_MS = 50;
-const MAX_SCAN_FACTS_PER_SOURCE = 500;
+const SCAN_PAGE_SIZE = 100;
+const MAX_SCAN_PAGES_PER_SOURCE = 20;
 const MAX_SUPERSESSION_HOPS = 16;
 
 export type RuleScopeLevel = 'global' | 'source' | 'project' | 'entity' | 'task' | 'session';
@@ -237,15 +238,22 @@ export async function isRuleResolutionEnabled(
   const envVal = opts.env ? parseBooleanFlag(opts.env[RULE_RESOLUTION_ENABLED_ENV]) : null;
   if (envVal !== null) return envVal;
 
+  let timer: ReturnType<typeof setTimeout> | undefined;
   try {
+    const cfgPromise = engine.getConfig(RULE_RESOLUTION_ENABLED_KEY);
+    cfgPromise.catch(() => {});
     const raw = await Promise.race<string | null>([
-      engine.getConfig(RULE_RESOLUTION_ENABLED_KEY),
-      new Promise<null>((resolve) => setTimeout(() => resolve(null), ENABLED_READ_TIMEOUT_MS)),
+      cfgPromise,
+      new Promise<null>((resolve) => {
+        timer = setTimeout(() => resolve(null), ENABLED_READ_TIMEOUT_MS);
+      }),
     ]);
     return parseBooleanFlag(raw) === true;
   } catch (err) { // silent-read-ok: feature switch must fail closed (OFF) on unreadable config
     rethrowCapabilityRefusal(err);
     return false;
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
   }
 }
 
@@ -361,9 +369,10 @@ export function encodeRuleContext(meta: RuleMetaEnvelope, extraContext?: string 
 }
 
 export function parseRuleContext(context: string | null | undefined): RuleMetaEnvelope | null {
-  if (typeof context !== 'string' || !context.includes(RULE_META_PREFIX)) return null;
-  const idx = context.indexOf(RULE_META_PREFIX);
-  const after = context.slice(idx + RULE_META_PREFIX.length);
+  if (typeof context !== 'string') return null;
+  const trimmedStart = context.trimStart();
+  if (!trimmedStart.startsWith(RULE_META_PREFIX)) return null;
+  const after = trimmedStart.slice(RULE_META_PREFIX.length);
   const firstLine = after.split('\n')[0]?.trim() ?? '';
   if (!firstLine.startsWith('{')) return null;
   try {
@@ -481,11 +490,12 @@ export function classifyRuleAuthority(input: {
   }
 
   if (tier === 'agent_written' && contentOrigin === 'user_said') {
+    // Honor src/core/trust/tier.ts invariant: OWNER_TIER_FLOOR = operator_curated and tool_observed > agent_written.
     return {
-      rank: 40,
+      rank: 25,
       authority_class: 'owner_relayed_user_said',
       origin_type: 'explicit',
-      is_owner_authority: true,
+      is_owner_authority: false,
       trust_tier: tier,
       attributed_to: attributedTo,
       content_origin: contentOrigin,
@@ -522,10 +532,13 @@ export function classifyRuleAuthority(input: {
 // Write seam: immediate read-your-write without embeddings + atomic CAS replace
 // ---------------------------------------------------------------------------
 
-function toDateOrNull(v: Date | string | null | undefined): Date | null {
+function toDateOrNull(v: Date | string | null | undefined, fieldName: string): Date | null {
   if (v == null) return null;
   const d = v instanceof Date ? v : new Date(v);
-  return Number.isNaN(d.getTime()) ? null : d;
+  if (Number.isNaN(d.getTime())) {
+    throw opError('invalid_params', `Invalid ${fieldName} timestamp: ${String(v)}`, `Pass a valid ISO 8601 timestamp or Date for ${fieldName}.`);
+  }
+  return d;
 }
 
 /**
@@ -543,8 +556,8 @@ export async function saveScopedCorrection(
     throw opError('invalid_params', 'Scoped correction claim must be non-empty.', 'Pass a non-empty claim string.');
   }
 
-  const validFrom = toDateOrNull(input.valid_from) ?? new Date();
-  const validUntil = toDateOrNull(input.valid_until);
+  const validFrom = toDateOrNull(input.valid_from, 'valid_from') ?? new Date();
+  const validUntil = toDateOrNull(input.valid_until, 'valid_until');
   const visibility: FactVisibility = input.visibility ?? 'world';
   const trustTier: TrustTier = input.trust_tier ?? (input.owner_confirmed ? 'user_confirmed' : 'operator_curated');
   const channel = input.write_channel ?? (trustTier === 'user_confirmed' ? 'cli:correct' : 'mcp:remember');
@@ -580,6 +593,14 @@ export async function saveScopedCorrection(
   const replacesId = input.replaces ?? null;
 
   const result = await engine.transaction(async (tx) => {
+    const claimWithdrawn = await isFactWithdrawn(tx, sourceId, visibility, claim, input.entity_slug ?? null);
+    if (claimWithdrawn) {
+      throw opError(
+        'invalid_params',
+        'claim_withdrawn: this rule claim was previously withdrawn/forgotten and cannot be re-saved as active.',
+        'Save a distinct replacement claim or clear the withdrawal explicitly.',
+      );
+    }
     if (replacesId !== null) {
       const target = await tx.readReplacementTarget({
         targetId: replacesId,
@@ -590,6 +611,13 @@ export async function saveScopedCorrection(
       });
       if (!target) {
         throw opError('not_found', `No fact with id "${replacesId}" to replace.`, 'Pass an existing active fact id.');
+      }
+      if (target.visibility !== visibility) {
+        throw opError(
+          'invalid_params',
+          `replaces_visibility_mismatch: cannot replace a ${target.visibility} rule with a ${visibility} rule.`,
+          'Match the target rule visibility when replacing.',
+        );
       }
       if (target.withdrawn) {
         throw opError('invalid_params', `target_withdrawn: fact #${replacesId} was forgotten and cannot be replaced.`, 'Save a new rule without replaces.');
@@ -814,6 +842,7 @@ function matchProjectLexicalFallback(
   queryText: string | null | undefined,
 ): ResolvedRuleCandidate[] {
   const qProject = normalizeToken(queryScope?.project_id);
+  const qEntity = normalizeToken(queryScope?.entity_slug);
   const qAction = normalizeScopeIdentifier(queryScope?.action_class);
   if (!qProject || !queryText || !queryText.trim()) return [];
   if (qAction === 'local_code_edit') return [];
@@ -829,7 +858,9 @@ function matchProjectLexicalFallback(
 
   const scopeGroupMaxSpec = new Map<string, number>();
   const directMatches = new Map<string, number>();
-  const projectRemaining = remaining.filter((c) => c.scope.project_id === qProject);
+  const projectRemaining = remaining.filter(
+    (c) => c.scope.project_id === qProject && (!c.scope.entity_slug || c.scope.entity_slug === qEntity),
+  );
 
   for (const c of projectRemaining) {
     const candParts = [
@@ -865,11 +896,12 @@ function matchProjectLexicalFallback(
     const groupSpec = groupKey ? scopeGroupMaxSpec.get(groupKey) : undefined;
     const spec = groupSpec ?? directMatches.get(c.id);
     if (spec === undefined) continue;
+    const matchedExc = findMatchedException(c.scope, c.exceptions, queryScope);
     matched.push({
       ...c,
-      specificity_score: spec,
-      matched_exception: null,
-      effective_disposition: c.disposition,
+      specificity_score: matchedExc ? spec + 100 : spec,
+      matched_exception: matchedExc,
+      effective_disposition: matchedExc ? matchedExc.disposition : c.disposition,
     });
   }
   return matched;
@@ -1169,6 +1201,86 @@ export function resolveRuleCandidatesPure(
  * confirmed standing rules using typed BrainEngine reads only (zero embeddings,
  * zero LLM calls, full PGLite + Postgres parity).
  */
+async function appendStandingRuleCandidates(
+  engine: BrainEngine,
+  opts: {
+    sources: readonly string[];
+    remote: boolean;
+    visibilityCeiling: 'world' | 'private';
+    asOfMs: number;
+    candidates: ResolvedRuleCandidate[];
+    extraFailures: RuleCoverageFailure[];
+  },
+): Promise<void> {
+  const { sources, remote, visibilityCeiling, asOfMs, candidates, extraFailures } = opts;
+  const existingFactClaims = new Set(candidates.map((c) => c.claim.trim().toLowerCase()));
+  const existingFactProvs = new Set(candidates.map((c) => (c.provenance ?? '').trim().toLowerCase()).filter(Boolean));
+  for (const src of sources) {
+    let rules: Awaited<ReturnType<typeof loadStandingRules>> = [];
+    try {
+      rules = await loadStandingRules(engine, {
+        remote: remote || visibilityCeiling === 'world',
+        sourceId: src,
+      });
+    } catch (err) {
+      rethrowCapabilityRefusal(err);
+      extraFailures.push({
+        code: 'store_unavailable',
+        observable: true,
+        affects_completeness: true,
+        reason: 'standing_rules_read_unavailable',
+      });
+      continue;
+    }
+    for (const entry of rules) {
+      const ruleVis: FactVisibility = entry.scope === 'me' ? 'private' : 'world';
+      if (visibilityCeiling === 'world' && ruleVis !== 'world') continue;
+      const confirmedAt = entry.confirmed_at || new Date(0).toISOString();
+      if (Date.parse(confirmedAt) > asOfMs) continue;
+      const normText = entry.text.trim().toLowerCase();
+      const normProv = (entry.attribution || '').trim().toLowerCase();
+      if (existingFactClaims.has(normText) || (normProv && existingFactProvs.has(normProv))) continue;
+      candidates.push({
+        id: `rule:${src}:${entry.id}`,
+        fact_id: null,
+        record_kind: 'rule',
+        source_id: src,
+        slug: entry.slug,
+        version: entry.revision || '1',
+        claim: entry.text,
+        disposition: 'standing_rule',
+        scope: normalizeScope({
+          level: entry.corrects ? 'entity' : 'global',
+          entity_slug: entry.corrects,
+        }),
+        exceptions: [],
+        matched_exception: null,
+        effective_disposition: 'standing_rule',
+        authority: {
+          rank: 60,
+          authority_class: 'owner_confirmed_correction',
+          origin_type: 'explicit',
+          is_owner_authority: true,
+          trust_tier: 'user_confirmed',
+          attributed_to: 'user',
+          content_origin: 'user_said',
+          quoted: false,
+        },
+        visibility: ruleVis,
+        confidence: 1.0,
+        valid_from: confirmedAt,
+        valid_until: null,
+        expired_at: null,
+        created_at: confirmedAt,
+        superseded_by: null,
+        provenance: entry.attribution || 'gbrain correct',
+        rule_ref: entry.id,
+        specificity_score: 0,
+      });
+    }
+  }
+}
+
 export async function resolveCurrentRules(
   engine: BrainEngine,
   query: RuleResolutionQuery = {},
@@ -1192,28 +1304,75 @@ export async function resolveCurrentRules(
     : (query.visibility_ceiling ?? 'private');
   const visibilityFilter: FactVisibility[] = visibilityCeiling === 'world' ? ['world'] : ['world', 'private'];
 
-  const sources = query.source_ids?.length
+  // Fail closed when caller explicitly passes an empty authorized source set (source_ids: []).
+  const sources = Array.isArray(query.source_ids)
     ? [...new Set(query.source_ids)]
     : [query.source_id ?? 'default'];
 
+  if (sources.length === 0) {
+    return {
+      enabled: true,
+      status: 'none',
+      as_of: asOfIso,
+      revision_digest: 'empty',
+      active: null,
+      active_rules: [],
+      fallback_parent: null,
+      superseded: [],
+      rejected_lower_authority: [],
+      conflicting: [],
+      uncertainty: null,
+      coverage: {
+        status: 'complete',
+        empty_means_never_told: false,
+        failures: [],
+      },
+    };
+  }
+
+  const extraFailures: RuleCoverageFailure[] = [];
   const auditSources = new Set<string>(AUDIT_ROW_SOURCES);
   const allRows: FactRow[] = [];
 
   try {
+    // Enforce privateProvenanceFilterUnderPolicy (member-page isolation, readable_by, folder rules) even for remote owners.
+    const excludePrivate = visibilityCeiling === 'world'
+      ? true
+      : await resolveExcludePrivatePages(engine, remote);
+
     for (const src of sources) {
-      const rows = await engine.listFactsSince(src, new Date(0), {
-        activeOnly: false,
-        limit: MAX_SCAN_FACTS_PER_SOURCE,
-        visibility: visibilityFilter,
-        excludePrivate: remote && !callerIsOwner(),
-        eligibility: query.eligibility,
-      });
-      for (const r of rows) {
-        if (auditSources.has(r.source)) continue;
-        allRows.push(r);
+      let cursor: { createdAt: string; id: number | null } | null = null;
+      let hitCap = false;
+      for (let page = 0; page < MAX_SCAN_PAGES_PER_SOURCE; page += 1) {
+        const rows = await engine.listFactsKeyset(src, cursor, {
+          activeOnly: false,
+          limit: SCAN_PAGE_SIZE,
+          visibility: visibilityFilter,
+          excludePrivate,
+          excludeAuditRows: true,
+          eligibility: query.eligibility,
+        });
+        for (const r of rows) {
+          if (auditSources.has(r.source)) continue;
+          if (visibilityCeiling === 'world' && r.visibility !== 'world') continue;
+          allRows.push(r);
+        }
+        if (rows.length < SCAN_PAGE_SIZE) break;
+        const last = rows[rows.length - 1]!;
+        cursor = { createdAt: last.created_at_iso ?? last.created_at.toISOString(), id: last.id };
+        if (page === MAX_SCAN_PAGES_PER_SOURCE - 1) hitCap = true;
+      }
+      if (hitCap) {
+        extraFailures.push({
+          code: 'budget_trimmed',
+          observable: true,
+          affects_completeness: true,
+          reason: `rule_scan_cap_reached:${src}`,
+        });
       }
     }
   } catch (err) {
+    rethrowCapabilityRefusal(err);
     return {
       enabled: true,
       status: 'none',
@@ -1241,10 +1400,9 @@ export async function resolveCurrentRules(
     };
   }
 
-  const extraFailures: RuleCoverageFailure[] = [];
-
-  // Enrich with trust/activation flags via typed readRowTrustRows (drop flagged rows fail-closed).
+  // Enrich with trust/activation flags via typed readRowTrustRows (fail-closed for non-owner tiers on error).
   const flaggedIds = new Set<number>();
+  let trustEnrichmentFailed = false;
   if (allRows.length > 0) {
     try {
       const trustRows = await engine.readRowTrustRows({
@@ -1256,6 +1414,7 @@ export async function resolveCurrentRules(
       }
     } catch (err) {
       rethrowCapabilityRefusal(err);
+      trustEnrichmentFailed = true;
       extraFailures.push({
         code: 'store_unavailable',
         observable: true,
@@ -1268,10 +1427,24 @@ export async function resolveCurrentRules(
   const allById = new Map<number, FactRow>(allRows.map((r) => [r.id, r]));
   const asOfMs = asOfDate.getTime();
   const candidates: ResolvedRuleCandidate[] = [];
+  const preSuperseded: ResolvedRuleCandidate[] = [];
 
   for (const row of allRows) {
     if (flaggedIds.has(row.id)) continue;
+    const meta = parseRuleContext(row.context);
+    // Only consider explicit rule/preference facts or rows carrying anchored rule_meta.
+    if (!meta && row.kind !== 'preference') continue;
     if (!isRowEffectiveAt(row, asOfMs, isHistorical, allById)) continue;
+
+    const authority = classifyRuleAuthority({
+      trust_tier: row.trust_tier,
+      write_origin: row.write_origin ?? null,
+      attributed_to: row.attributed_to ?? null,
+      source: row.source,
+      quoted: meta?.quoted === true,
+    });
+    // Fail-closed: if trust-flag enrichment failed, admit only owner-floor tiers (immune to write-gate flagging).
+    if (trustEnrichmentFailed && !authority.is_owner_authority) continue;
 
     // Durable withdrawal check (FAIL-CLOSED for BOTH current and historical as_of queries):
     // an explicitly revoked/forgotten claim MUST NEVER resurface even when querying an earlier as_of date.
@@ -1290,29 +1463,15 @@ export async function resolveCurrentRules(
     }
     if (withdrawn) continue;
 
-    const meta = parseRuleContext(row.context);
-    // Only consider explicit rule/preference facts or rows carrying rule_meta.
-    if (!meta && row.kind !== 'preference') continue;
-
     const scope: RuleScopeDescriptor = meta
       ? meta.scope
       : normalizeScope({
           level: row.entity_slug ? 'entity' : 'global',
           entity_slug: row.entity_slug,
         });
-
-    const authority = classifyRuleAuthority({
-      trust_tier: row.trust_tier,
-      write_origin: row.write_origin ?? null,
-      attributed_to: row.attributed_to ?? null,
-      source: row.source,
-      quoted: meta?.quoted === true,
-    });
-
     const exceptions = meta?.exceptions ?? [];
     const disposition = meta?.disposition ?? 'apply_preference';
-
-    candidates.push({
+    const candidate: ResolvedRuleCandidate = {
       id: `fact:${row.source_id}:${row.id}`,
       fact_id: row.id,
       record_kind: 'fact',
@@ -1336,77 +1495,50 @@ export async function resolveCurrentRules(
       provenance: row.source,
       rule_ref: meta?.rule_ref ?? null,
       specificity_score: 0,
+    };
+
+    // Prevent superseded-rule resurrection when successor was later withdrawn, TTL-expired, or flagged:
+    // if the successor exists in allById, was effective at asOfMs, and has >= authority rank, keep this row
+    // in preSuperseded lineage ONLY and never admit it as an active candidate.
+    if (row.superseded_by !== null) {
+      const succRow = allById.get(row.superseded_by);
+      if (succRow && effectiveFromMs(succRow) <= asOfMs) {
+        const succMeta = parseRuleContext(succRow.context);
+        const succAuth = classifyRuleAuthority({
+          trust_tier: succRow.trust_tier,
+          write_origin: succRow.write_origin ?? null,
+          attributed_to: succRow.attributed_to ?? null,
+          source: succRow.source,
+          quoted: succMeta?.quoted === true,
+        });
+        if (succAuth.rank >= authority.rank) {
+          preSuperseded.push(candidate);
+          continue;
+        }
+      }
+    }
+
+    candidates.push(candidate);
+  }
+
+  if (query.include_standing_rules !== false && !isHistorical) {
+    await appendStandingRuleCandidates(engine, {
+      sources,
+      remote,
+      visibilityCeiling,
+      asOfMs,
+      candidates,
+      extraFailures,
     });
   }
 
-  // Optionally fold confirmed active standing rules from src/core/rules/section.ts.
-  if (query.include_standing_rules !== false && !isHistorical) {
-    const existingFactClaims = new Set(candidates.map((c) => c.claim.trim().toLowerCase()));
-    const existingFactProvs = new Set(candidates.map((c) => (c.provenance ?? '').trim().toLowerCase()).filter(Boolean));
-    for (const src of sources) {
-      let pages: Awaited<ReturnType<typeof listRulePages>> = [];
-      try {
-        pages = await listRulePages(engine, src);
-      } catch (err) {
-        rethrowCapabilityRefusal(err);
-        extraFailures.push({
-          code: 'store_unavailable',
-          observable: true,
-          affects_completeness: true,
-          reason: 'standing_rules_read_unavailable',
-        });
-        continue;
-      }
-      for (const entry of pages) {
-        if (entry.rule.status !== 'active' || !entry.confirmed) continue;
-        if (remote && entry.rule.scope === 'me' && !callerIsOwner()) continue;
-        const confirmedAt = entry.confirmation?.proof.at ?? new Date(0).toISOString();
-        if (Date.parse(confirmedAt) > asOfMs) continue;
-        const normText = entry.rule.text.trim().toLowerCase();
-        const normProv = (entry.rule.attribution || '').trim().toLowerCase();
-        if (existingFactClaims.has(normText) || (normProv && existingFactProvs.has(normProv))) continue;
-        candidates.push({
-          id: `rule:${src}:${entry.rule.id}`,
-          fact_id: null,
-          record_kind: 'rule',
-          source_id: src,
-          slug: entry.rule.slug,
-          version: entry.revision || '1',
-          claim: entry.rule.text,
-          disposition: 'standing_rule',
-          scope: normalizeScope({
-            level: entry.rule.corrects ? 'entity' : 'global',
-            entity_slug: entry.rule.corrects,
-          }),
-          exceptions: [],
-          matched_exception: null,
-          effective_disposition: 'standing_rule',
-          authority: {
-            rank: 60,
-            authority_class: 'owner_confirmed_correction',
-            origin_type: 'explicit',
-            is_owner_authority: true,
-            trust_tier: 'user_confirmed',
-            attributed_to: 'user',
-            content_origin: 'user_said',
-            quoted: false,
-          },
-          visibility: 'world',
-          confidence: 1.0,
-          valid_from: confirmedAt,
-          valid_until: null,
-          expired_at: null,
-          created_at: confirmedAt,
-          superseded_by: null,
-          provenance: entry.rule.attribution || 'gbrain correct',
-          rule_ref: entry.rule.id,
-          specificity_score: 0,
-        });
-      }
+  const resolved = resolveRuleCandidatesPure(candidates, query.scope, asOfIso, false, query.query_text);
+  if (preSuperseded.length > 0) {
+    const seenSup = new Set(resolved.superseded.map((s) => s.id));
+    for (const ps of preSuperseded) {
+      if (!seenSup.has(ps.id)) resolved.superseded.push(ps);
     }
   }
-
-  const resolved = resolveRuleCandidatesPure(candidates, query.scope, asOfIso, false, query.query_text);
   if (extraFailures.length > 0) {
     resolved.coverage.failures.push(...extraFailures);
     if (resolved.coverage.status === 'complete') resolved.coverage.status = 'partial';
