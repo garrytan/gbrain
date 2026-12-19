@@ -61,7 +61,7 @@ import { extractImportLinks, importLinksJsonFields, importLinksResultFields, imp
 import { wrapShadowSibling } from '../shadow/state.ts';
 import { errnoCodeOf, errorMessageOf, isConfirmedMissingError, parseGitUnreadableDirs, type UncheckablePath } from './sync/uncheckable.ts';
 import { formatRemovableVolumeTccMessage, handleRemovableVolumeWalkError } from '../core/macos-removable-volume.ts';
-import { assertHostRemovableVolumeReadable, hostMacOsVolumeProbe, throwIfHostRemovableVolumeTcc } from './macos-removable-volume-host.ts';
+import { assertHostRemovableVolumeReadable, hostMacOsVolumeProbe } from './macos-removable-volume-host.ts';
 
 /** Return a refusal when an import target lies outside every admitted root. */
 export function configuredRootImportError(dir: string, configuredRoots: string[]): string | null {
@@ -1373,7 +1373,7 @@ function gitListSyncableFiles(
   if (listing === null) return null; // not a git work tree, or git not on PATH → FS-walk fallback
   const { stdout, stderr } = listing;
   if (stdout === '' && gitIgnoresDir(dir)) return null;
-  if (stderr) { throwIfHostRemovableVolumeTcc(dir, stderr, { operation: 'import' }); if (onUnreadable) { const { toplevel, prefix } = gitWorktreeRootAndPrefix(dir); for (const d of parseGitUnreadableDirs(toplevel, stderr, prefix)) onUnreadable(d); } }
+  if (onUnreadable && stderr) { const { toplevel, prefix } = gitWorktreeRootAndPrefix(dir); for (const d of parseGitUnreadableDirs(toplevel, stderr, prefix)) onUnreadable(d); }
   const files: string[] = [];
   const throughSymlink = createSymlinkAncestorGuard(dir, onUnreadable);
   for (const rel of stdout.split('\0')) {
@@ -1384,7 +1384,7 @@ function gitListSyncableFiles(
     const full = join(dir, rel);
     let st;
     try { st = lstatSync(full); } catch (err) {
-      if (!isConfirmedMissingError(err)) { throwIfHostRemovableVolumeTcc(full, err, { operation: 'import' }); onUnreadable?.({ path: rel, code: errnoCodeOf(err), message: errorMessageOf(err) }); }
+      if (!isConfirmedMissingError(err)) onUnreadable?.({ path: rel, code: errnoCodeOf(err), message: errorMessageOf(err) });
       continue;
     }
     if (st.isSymbolicLink() || !st.isFile()) continue;

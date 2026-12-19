@@ -231,14 +231,20 @@ async function reportSkippedSources(
       activeBlocked.add(s.sourceId);
       const key = `${s.blocked.code}\u0000${s.blocked.reason}\u0000${s.blocked.message}`;
       if (skippedBlockedKeys.get(s.sourceId) !== key) {
-        skippedBlockedKeys.set(s.sourceId, key);
-        await guard(`recording blocked notifier state of ${s.sourceId}`, () => store.writeState(s.sourceId, {
-          state: 'operator_blocked', reason: s.blocked!.reason, firstDue: 'keep',
-          error: { code: s.blocked!.code, message: s.blocked!.message, tracePath: null },
-        }), undefined);
-        await guard(`recording blocked notifier coverage of ${s.sourceId}`, () => store.writeCoverage(s.sourceId, {
-          head: null, mode: 'poll', ownerHostId: coverage.hostId, ownerKind: coverage.resident, ownerPid: coverage.pid,
-        }), undefined);
+        const stateOk = await guard(`recording blocked notifier state of ${s.sourceId}`, async () => {
+          await store.writeState(s.sourceId, {
+            state: 'operator_blocked', reason: s.blocked!.reason, firstDue: 'keep',
+            error: { code: s.blocked!.code, message: s.blocked!.message, tracePath: null },
+          });
+          return true;
+        }, false);
+        const covOk = await guard(`recording blocked notifier coverage of ${s.sourceId}`, async () => {
+          await store.writeCoverage(s.sourceId, {
+            head: null, mode: 'poll', ownerHostId: coverage.hostId, ownerKind: coverage.resident, ownerPid: coverage.pid,
+          });
+          return true;
+        }, false);
+        if (stateOk && covOk) skippedBlockedKeys.set(s.sourceId, key);
       }
     }
   }
@@ -296,6 +302,32 @@ async function clearRecoveredTccBlock(
     await transition(rt, { state: 'idle', reason: null, firstDue: 'clear', attempts: 0, error: null });
   }
   decide(rt.sourceId, 'tcc_recovered');
+}
+
+async function reconcileRecoveredTccBlocks(
+  sources: Map<string, Rt>,
+  refreshed: boolean,
+  heads: Map<string, ObservedHead>,
+  owner: boolean,
+  revParse: (root: string) => Promise<string>,
+  volumeProbe: MacOsVolumeProbeOpts | undefined,
+  logOnce: (key: string, line: string) => void,
+  transition: (rt: Rt, patch: StatePatch) => Promise<void>,
+  decide: (source: string, decision: string, extra?: { waitMs?: number; detail?: string }) => void,
+): Promise<void> {
+  if (!owner) return;
+  for (const rt of sources.values()) {
+    if (rt.state !== 'operator_blocked' || rt.blockedReason !== 'macos_removable_volume_tcc') continue;
+    let obs = heads.get(rt.root);
+    if (!obs && (refreshed || rt.markers.length > 0)) {
+      obs = await probeHeadWithTcc(rt.root, revParse, logOnce, volumeProbe);
+      heads.set(rt.root, obs);
+      if (obs.head && obs.head !== rt.head) rt.head = obs.head;
+    }
+    if (obs && !obs.tcc && obs.head !== null) {
+      await clearRecoveredTccBlock(rt, owner, transition, decide);
+    }
+  }
 }
 
 /** The notifier's settings and its logging and decision helpers, resolved once from its options. */
@@ -476,7 +508,7 @@ export function startCommitNotifier(opts: CommitNotifierOptions): CommitNotifier
     if (fresh.length) {
       const states = await guard('reading the notifier states', () => opts.store.readStates(fresh.map(r => r.sourceId)), [] as NotifierSourceRow[]);
       restoreStates(sources, states, now());
-      for (const rt of fresh) { rt.watched = enabled && !excluded.has(rt.sourceId) && !rt.syncDisabled; await clearRecoveredTccBlock(rt, owner, transition, decide); }
+      for (const rt of fresh) rt.watched = enabled && !excluded.has(rt.sourceId) && !rt.syncDisabled;
     }
     await ensureWatches(sources, () => stopped, forcePoll, opts.watch, nudge, guard);
   };
@@ -500,7 +532,6 @@ export function startCommitNotifier(opts: CommitNotifierOptions): CommitNotifier
     const { head, tcc } = heads.get(rt.root) ?? (heads.set(rt.root, await probeHeadWithTcc(rt.root, opts.revParse, logOnce, opts.volumeProbe)).get(rt.root)!);
     if (tcc) await recordObservedTccBlock(rt, tcc, owner, logOnce, transition, trace, decide);
     if (head && head !== rt.head) { rt.head = head; decide(rt.sourceId, 'head_moved', { detail: short(head) }); }
-    if (!tcc && head !== null) await clearRecoveredTccBlock(rt, owner, transition, decide);
     if (!owner) return;
     const key = `${rt.head}|${mode(rt)}|${opts.hostId}|${opts.resident}|${pid}`;
     if (key !== rt.coverageKey) {
@@ -629,7 +660,8 @@ export function startCommitNotifier(opts: CommitNotifierOptions): CommitNotifier
     }
     if (stopped) return;
     if (t - leaseAt >= heartbeatMs) { leaseAt = t; const was = owner; await ownership(); if (owner && !was && sources.size) restoreStates(sources, await guard('reading the notifier states', () => opts.store.readStates([...sources.keys()]), []), now()); }
-    if (t - listedAt >= LIST_EVERY_MS) { listedAt = t; await refreshSources(); }
+    const refreshed = t - listedAt >= LIST_EVERY_MS;
+    if (refreshed) { listedAt = t; await refreshSources(); }
     if (stopped) return;
     for (const rt of sources.values()) {
       const w = enabled && !excluded.has(rt.sourceId) && !rt.syncDisabled; if (w !== rt.watched) { rt.watched = w; if (w) listedAt = -Infinity; else closeWatch(rt); } else if (!rt.syncDisabled) continue; if (!w && (rt.state === 'retry' || rt.state === 'due') && !rt.markers.length) await transition(rt, { state: 'idle', reason: null, firstDue: 'clear', attempts: 0, error: null });
@@ -660,6 +692,7 @@ export function startCommitNotifier(opts: CommitNotifierOptions): CommitNotifier
       firstPass = false;
       await readOwedMarkers(opts, guard, sources);
     }
+    await reconcileRecoveredTccBlocks(sources, refreshed, heads, owner, opts.revParse, opts.volumeProbe, logOnce, transition, decide);
     for (const job of [...running.values()]) {
       const st = opts.jobStatus(job.id);
       if (st && st.state !== 'done' && st.state !== 'error') continue;

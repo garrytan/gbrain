@@ -9,15 +9,14 @@ import { join } from 'node:path';
 import type { BrainEngine } from '../core/engine.ts';
 import { loadConfig } from '../core/config.ts';
 import { rethrowCapabilityRefusal } from '../core/engine-capability-refusal.ts';
+import { hostIdFor } from '../core/persistence/identity.ts';
 import { getWorktreeBinding, readManagedMode } from '../core/persistence/ownership.ts';
 import { launchdPlistPath } from '../core/serve-service.ts';
 import {
   assessMacOsLaunchAgentUpgradeRisk,
   assertRemovableVolumeReadable,
-  classifyRemovableVolumeTccFailure,
   findRemovableVolumeTccFailures,
   probeDirectoryReadAccess,
-  removableVolumeTccOpError,
   resolveMacOsVolumeProbe,
   type ConfiguredLocalPath,
   type DirectoryReadProbeResult,
@@ -69,21 +68,10 @@ export function assertHostRemovableVolumeReadable(
   });
 }
 
-/** Throw a structured removable-volume TCC OperationError when `err` is an EPERM/EACCES failure on a macOS removable volume. */
-export function throwIfHostRemovableVolumeTcc(
-  targetPath: string,
-  err: unknown,
-  opts: { sourceId?: string; operation?: string; probe?: MacOsVolumeProbeOpts } = {},
-): void {
-  if (!err) return;
-  const tcc = classifyRemovableVolumeTccFailure(targetPath, err, hostMacOsVolumeProbe(opts.probe));
-  if (tcc) throw removableVolumeTccOpError(tcc, { sourceId: opts.sourceId, operation: opts.operation });
-}
-
 /**
- * Collect configured local paths from a connected engine's sources (including
- * managed persistence host worktree bindings) and config.json, preserving
- * sourceId attribution whenever a source matches a bare config path.
+ * Collect configured local paths owned by this host from a connected engine's
+ * sources (respecting managed persistence host ownership) and config.json,
+ * preserving sourceId attribution whenever a source matches a bare config path.
  */
 export async function collectConfiguredLocalPaths(engine?: BrainEngine | null): Promise<ConfiguredLocalPath[]> {
   const byPath = new Map<string, ConfiguredLocalPath>();
@@ -101,28 +89,32 @@ export async function collectConfiguredLocalPaths(engine?: BrainEngine | null): 
   if (engine) {
     try {
       const rows = await engine.listAllSources();
-      for (const row of rows) add(row.local_path, row.id);
       let managed = false;
       try {
         managed = await readManagedMode(engine);
       } catch (err) { // silent-read-ok: pre-migration or unmanaged engine without persistence_mode config
         rethrowCapabilityRefusal(err);
       }
-      if (managed) {
-        for (const row of rows) {
+      const thisHostId = managed ? hostIdFor(engine) : null;
+      for (const row of rows) {
+        if (managed) {
           let binding = null;
           try {
-            binding = await getWorktreeBinding(engine, row.id);
+            binding = await getWorktreeBinding(engine, row.id, thisHostId);
           } catch (err) { // silent-read-ok: source without a host worktree binding or pre-migration persistence tables
             rethrowCapabilityRefusal(err);
           }
-          if (binding?.local_path) {
-            const boundPath = binding.relative_path && binding.relative_path !== '.'
-              ? join(binding.local_path, binding.relative_path)
-              : binding.local_path;
-            add(boundPath, row.id);
+          if (binding) {
+            if (binding.owner_host_id === thisHostId && binding.state === 'active' && binding.local_path) {
+              const boundPath = binding.relative_path && binding.relative_path !== '.'
+                ? join(binding.local_path, binding.relative_path)
+                : binding.local_path;
+              add(boundPath, row.id);
+            }
+            continue;
           }
         }
+        add(row.local_path, row.id);
       }
     } catch (err) { // silent-read-ok: pre-migration or disconnected engine may not expose sources table during advisory upgrade checks
       rethrowCapabilityRefusal(err);

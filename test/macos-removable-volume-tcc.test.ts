@@ -27,6 +27,7 @@ import { formatUncheckableWarning } from '../src/commands/sync/uncheckable.ts';
 import { plainDirectorySyncRoot } from '../src/commands/sync/plain-directory.ts';
 import { startCommitNotifier, type NotifierStore } from '../src/core/commit-notifier.ts';
 import { listHostSources, startResidentNotifier, __resetResidentNotifierForTests } from '../src/core/notifier/resident.ts';
+import { hostIdFor } from '../src/core/persistence/identity.ts';
 import type { Coverage, NotifierSourceRow, StatePatch } from '../src/core/notifier/store.ts';
 import { defaultSourceLocalPathCheck } from '../src/commands/doctor/checks/default-source-path.ts';
 import { checkSelfUpgradeHealth } from '../src/commands/doctor/checks/upgrade-health.ts';
@@ -453,20 +454,147 @@ describe('background watch / commit notifier surfaces removable-volume TCC failu
 
     const macLogs: string[] = [];
     const scheduled: Array<() => void> = [];
+    let resolveLogged!: () => void;
+    const loggedPromise = new Promise<void>((resolve) => { resolveLogged = resolve; });
     const resident = startResidentNotifier(engine, {
       resident: 'serve-http',
-      log: (line) => macLogs.push(line),
+      log: (line) => {
+        macLogs.push(line);
+        if (line.includes('[gbrain error]') && line.includes('/Volumes/ExternalSSD/brain')) resolveLogged();
+      },
       setInterval: () => 1,
       clearInterval: () => {},
       setTimeout: (fn) => { scheduled.push(fn); return 1; },
       clearTimeout: () => {},
     });
-    for (const fn of scheduled) fn();
-    await new Promise((r) => setTimeout(r, 40));
-    await resident?.stop();
-    __resetResidentNotifierForTests();
+    try {
+      for (const fn of scheduled) fn();
+      await Promise.race([
+        loggedPromise,
+        new Promise<void>((_, reject) => setTimeout(() => reject(new Error('timed out waiting for startup TCC log')), 5_000)),
+      ]);
+    } finally {
+      await resident?.stop();
+      __resetResidentNotifierForTests();
+    }
 
     expect(macLogs.some((l) => l.includes('[gbrain error]') && l.includes('/Volumes/ExternalSSD/brain') && l.includes('EPERM'))).toBe(true);
+  });
+
+  test('recovered TCC block with owed marker preserves firstDue=keep, clears unwatched deadlock, and retries failed skipped writes', async () => {
+    _setMacOsRemovableVolumeProbeForTests({
+      platform: 'darwin',
+      isBootVolume: () => false,
+      hasLaunchAgent: true,
+      installMethod: 'binary',
+    });
+
+    let revParseBlocked = true;
+    let failFirstSkippedWrite = true;
+    let flagOn = true;
+    let startSyncCalls = 0;
+    let nowMs = 2_000_000;
+    const stateWrites: Array<{ sourceId: string; patch: StatePatch }> = [];
+    const persisted = new Map<string, NotifierSourceRow>();
+
+    const store: NotifierStore = {
+      claimLease: async () => null,
+      holdsLease: async () => true,
+      releaseLease: async () => {},
+      dueMarkers: async () => [
+        { id: 7, source_id: 'ssd-unwatched', intent: 'freshness', wanted_head: 'ddd444', generation: 1, job_id: null, first_due_at: new Date(nowMs).toISOString(), updated_at: new Date(nowMs).toISOString(), requested_by: 'test' },
+      ],
+      liveJobs: async () => new Set(),
+      forward: async () => {},
+      settleMarkers: async () => [],
+      readStates: async (ids) => ids.map((id) => persisted.get(id)).filter((r): r is NotifierSourceRow => Boolean(r)),
+      writeState: async (sourceId, patch) => {
+        if (sourceId === 'ssd-skipped' && failFirstSkippedWrite) {
+          failFirstSkippedWrite = false;
+          throw new Error('transient db write error');
+        }
+        stateWrites.push({ sourceId, patch });
+        persisted.set(sourceId, {
+          source_id: sourceId,
+          state: patch.state,
+          reason: patch.reason ?? null,
+          first_due_at: patch.firstDue === 'clear' ? null : new Date(nowMs).toISOString(),
+          attempts: patch.attempts ?? 0,
+          next_retry_at: null,
+          last_progress_at: null,
+          last_error_code: patch.error?.code ?? null,
+          last_error: patch.error?.message ?? null,
+          last_error_at: null,
+          trace_path: patch.error?.tracePath ?? null,
+          observed_head: null,
+          observed_at: null,
+          detection_mode: 'poll',
+          owner_host_id: 'host-test',
+          owner_kind: 'serve-http',
+          owner_pid: 4321,
+          owner_seen_at: null,
+          syncer_host_id: null,
+        });
+      },
+      writeCoverage: async () => {},
+    };
+
+    const tccFailure = classifyRemovableVolumeTccFailure(
+      '/Volumes/ExternalSSD/skipped-retry',
+      errnoError('EPERM', 'Operation not permitted'),
+    )!;
+    const skippedMsg = formatRemovableVolumeTccMessage(tccFailure, { sourceId: 'ssd-skipped', operation: 'background watch' });
+
+    const notifier = startCommitNotifier({
+      resident: 'serve-http',
+      hostId: 'host-test',
+      pid: 4321,
+      now: () => nowMs,
+      store,
+      log: () => {},
+      readFlag: async () => flagOn,
+      listSources: async () => ({
+        sources: [{ sourceId: 'ssd-unwatched', root: '/Volumes/ExternalSSD/unwatched-repo', gitDir: '/Volumes/ExternalSSD/unwatched-repo/.git', lastCommit: 'aaa111' }],
+        skipped: [{ sourceId: 'ssd-skipped', reason: skippedMsg, blocked: { code: tccFailure.code, reason: tccFailure.subreason, message: skippedMsg } }],
+      }),
+      lastCommit: async () => 'aaa111',
+      revParse: async () => {
+        if (revParseBlocked) throw new Error("fatal: cannot change to '/Volumes/ExternalSSD/unwatched-repo': Operation not permitted");
+        return 'ddd444';
+      },
+      startSync: async () => { startSyncCalls += 1; return { jobId: `job-${startSyncCalls}` }; },
+      jobStatus: () => null,
+      setInterval: () => 1,
+      clearInterval: () => {},
+      setTimeout: () => 1,
+      clearTimeout: () => {},
+    });
+
+    // Tick 1: skipped write fails transiently; ssd-unwatched hits revParse EPERM -> operator_blocked (0 syncs)
+    await notifier.tick();
+    expect(startSyncCalls).toBe(0);
+    expect(persisted.get('ssd-skipped')).toBeUndefined();
+    expect(persisted.get('ssd-unwatched')?.state).toBe('operator_blocked');
+
+    // Tick 2 (after 65s): skipped write retries and succeeds; toggle flagOn=false while still blocked
+    flagOn = false;
+    nowMs += 65_000;
+    await notifier.tick();
+    expect(persisted.get('ssd-skipped')?.state).toBe('operator_blocked');
+    expect(startSyncCalls).toBe(0);
+
+    // Tick 3 (after 10s, NO refreshSources): TCC recovers while unwatched (flagOn=false) with owed marker!
+    // Must probe, clear operator_blocked -> due (preserving firstDue='keep', never wiping to idle), and start sync!
+    revParseBlocked = false;
+    nowMs += 10_000;
+    await notifier.tick();
+    await notifier.stop();
+
+    const unwatchedWrites = stateWrites.filter((w) => w.sourceId === 'ssd-unwatched');
+    const dueWrite = unwatchedWrites.find((w) => w.patch.state === 'due');
+    expect(dueWrite?.patch.firstDue).toBe('keep');
+    expect(unwatchedWrites.some((w) => w.patch.state === 'idle')).toBe(false);
+    expect(startSyncCalls).toBe(1);
   });
 });
 
@@ -480,6 +608,43 @@ describe('gbrain doctor and upgrade preflight warnings for macOS removable volum
       );
       const collected = await collectConfiguredLocalPaths(engine);
       expect(collected.find((p) => p.path === '/Volumes/ExternalSSD/vault')?.sourceId).toBe('ssd-vault');
+
+      // Managed mode: include only active worktree bindings owned by this host (with relative_path), skip other hosts
+      await engine.executeRaw(
+        `INSERT INTO sources (id, name, local_path, config) VALUES
+          ('managed-local', 'Managed Local', '/Volumes/WrongLegacy/local', '{}'::jsonb),
+          ('managed-remote', 'Managed Remote', '/Volumes/OtherHostSSD/remote', '{}'::jsonb)`,
+      );
+      await engine.executeRaw(`INSERT INTO persistence_brain (singleton, enabled) VALUES (1, true) ON CONFLICT (singleton) DO UPDATE SET enabled = true`);
+      const thisHost = hostIdFor(engine);
+      const otherHost = '00000000-0000-0000-0000-000000009999';
+      const [{ id: wtLocal }] = await engine.executeRaw<{ id: string }>(
+        `INSERT INTO persistence_worktrees (owner_host_id, owner_epoch, state)
+         VALUES ($1::uuid, 1, 'active') RETURNING id`,
+        [thisHost],
+      );
+      const [{ id: wtRemote }] = await engine.executeRaw<{ id: string }>(
+        `INSERT INTO persistence_worktrees (owner_host_id, owner_epoch, state)
+         VALUES ($1::uuid, 1, 'active') RETURNING id`,
+        [otherHost],
+      );
+      const [{ inc: incLocal }] = await engine.executeRaw<{ inc: string }>(`SELECT incarnation::text AS inc FROM sources WHERE id = 'managed-local'`);
+      const [{ inc: incRemote }] = await engine.executeRaw<{ inc: string }>(`SELECT incarnation::text AS inc FROM sources WHERE id = 'managed-remote'`);
+      await engine.executeRaw(
+        `INSERT INTO persistence_source_bindings (source_id, source_incarnation, worktree_id, relative_path)
+         VALUES ('managed-local', $1::uuid, $2::uuid, 'notes'), ('managed-remote', $3::uuid, $4::uuid, '.')`,
+        [incLocal, wtLocal, incRemote, wtRemote],
+      );
+      await engine.executeRaw(
+        `INSERT INTO persistence_host_bindings (worktree_id, host_id, local_path, coordination_path)
+         VALUES ($1::uuid, $2::uuid, '/Volumes/ManagedLocalSSD/repo', '/tmp/coord-local'), ($3::uuid, $4::uuid, '/Volumes/OtherHostSSD/repo', '/tmp/coord-remote')`,
+        [wtLocal, thisHost, wtRemote, otherHost],
+      );
+      const managedCollected = await collectConfiguredLocalPaths(engine);
+      expect(managedCollected.find((p) => p.sourceId === 'managed-local')?.path).toBe('/Volumes/ManagedLocalSSD/repo/notes');
+      expect(managedCollected.some((p) => p.sourceId === 'managed-remote')).toBe(false);
+      expect(managedCollected.some((p) => p.path.includes('OtherHostSSD'))).toBe(false);
+      await engine.executeRaw(`UPDATE persistence_brain SET enabled = false WHERE singleton = 1`);
 
       const check = await defaultSourceLocalPathCheck(engine, {
         macOsVolumeProbe: {
