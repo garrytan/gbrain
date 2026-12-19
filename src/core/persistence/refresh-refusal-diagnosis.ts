@@ -46,13 +46,16 @@ const DEFAULT_REFRESH_SYNC_BUDGET_MS = 300_000;
 
 /** Configured `sources.refresh_sync_budget_ms` (default 5 min), falling back safely on invalid config. */
 export async function readRefreshSyncBudgetMs(engine: Pick<BrainEngine, 'getConfig'>, envOverride?: string): Promise<number> {
-  const raw = envOverride !== undefined && envOverride !== ''
-    ? Number(envOverride)
-    : await engine.getConfig('sources.refresh_sync_budget_ms').then(v => (v == null ? undefined : Number(v)), error => {
+  if (envOverride !== undefined && envOverride !== '') {
+    const parsed = Number(envOverride);
+    return Number.isFinite(parsed) && parsed >= 0 ? Math.floor(parsed) : DEFAULT_REFRESH_SYNC_BUDGET_MS;
+  }
+  const { configuredMs } = await import('./worktree-refresh.ts');
+  return configuredMs(engine as BrainEngine, undefined, 'GBRAIN_REFRESH_SYNC_BUDGET_MS', 'sources.refresh_sync_budget_ms', DEFAULT_REFRESH_SYNC_BUDGET_MS)
+    .catch(error => { // silent-read-ok: unreadable or invalid optional sync budget falls back to 5 min default
       rethrowCapabilityRefusal(error);
-      return undefined; // silent-read-ok: unreadable optional config falls back to default 5 min sync budget
+      return DEFAULT_REFRESH_SYNC_BUDGET_MS;
     });
-  return raw !== undefined && Number.isFinite(raw) && raw >= 0 ? Math.floor(raw) : DEFAULT_REFRESH_SYNC_BUDGET_MS;
 }
 
 export function attachRefreshRefusalContext(error: OperationError, ctx: RefreshRefusalContext): void {
@@ -84,7 +87,7 @@ export async function enrichWorktreeRefreshingError(engine: BrainEngine, error: 
     const statusArgv = ['gbrain', 'sources', 'writer', 'status', '--source', ctx.sourceId, '--json'];
     if (liveness === 'live') {
       error.message = `This write was not saved: refresh ${ctx.refreshId} is actively fast-forwarding source ${ctx.sourceId}'s checkout (${ctx.progress}, live pid ${holder.pid}). ${retryWith} in about ${waitSec} s.${waitedSuffix}`;
-      error.suggestion = `${retryWith} after retry_after_ms: ${ctx.retryAfterMs}. Refresh ${ctx.refreshId} is actively held by a live process (pid ${holder.pid}); wait for it to finish and inspect progress with gbrain sources writer status --source ${ctx.sourceId} --json.`;
+      error.suggestion = `${retryWith} after retry_after_ms: ${ctx.retryAfterMs}. Refresh ${ctx.refreshId} is actively held by a live process (pid ${holder.pid}); wait for it to finish and inspect progress with gbrain sources writer status ${ctx.sourceId}.`;
       error.fix = {
         argv: statusArgv, consent: [], actor: 'provider', requires_exclusive: false,
         why: `Refresh ${ctx.refreshId} of source ${ctx.sourceId}'s checkout is actively running (live pid ${holder.pid}); this write was not recorded. Wait for it to finish and repeat the same call${ctx.requestId ? ` with request_id ${ctx.requestId}` : ''} after about ${waitSec} s (retry_after_ms=${ctx.retryAfterMs}); this read-only command shows progress.`,
@@ -105,7 +108,7 @@ export async function enrichWorktreeRefreshingError(engine: BrainEngine, error: 
         return;
       }
       error.message = `This write was not saved: refresh ${ctx.refreshId} on source ${ctx.sourceId}'s checkout (${ctx.progress}) is orphaned — no live process holds its lock (recorded pid ${holder.pid}). On the owner host, inspect with gbrain sources writer status --source ${ctx.sourceId} --json, recover with gbrain sources refresh ${ctx.sourceId} --resume (or wait for owner reclaim), then ${retryWithLower} in about ${waitSec} s.${waitedSuffix}`;
-      error.suggestion = `No live process holds refresh ${ctx.refreshId}'s lock (orphaned). On the owner host, check liveness with gbrain sources writer status --source ${ctx.sourceId} --json, run gbrain sources refresh ${ctx.sourceId} --resume to recover safely, then ${retryWithLower} (after retry_after_ms: ${ctx.retryAfterMs}).`;
+      error.suggestion = `No live process holds refresh ${ctx.refreshId}'s lock (orphaned). On the owner host, check liveness with gbrain sources writer status ${ctx.sourceId}, run gbrain sources refresh ${ctx.sourceId} --resume to recover safely, then ${retryWithLower} (after retry_after_ms: ${ctx.retryAfterMs}).`;
       error.fix = {
         argv: statusArgv, consent: [], actor: 'provider', requires_exclusive: false,
         why: `Refresh ${ctx.refreshId} of source ${ctx.sourceId}'s checkout is orphaned (no live process holds its lock; recorded pid ${holder.pid}); this write was not recorded. This read-only command confirms liveness on the owner host and names gbrain sources refresh ${ctx.sourceId} --resume to recover safely, then repeat the same call${ctx.requestId ? ` with request_id ${ctx.requestId}` : ''} after about ${waitSec} s (retry_after_ms=${ctx.retryAfterMs}).`,
@@ -113,7 +116,7 @@ export async function enrichWorktreeRefreshingError(engine: BrainEngine, error: 
       return;
     }
     error.message = `This write was not saved: refresh ${ctx.refreshId} is fencing source ${ctx.sourceId}'s checkout (${ctx.progress}); liveness is unknown on this host (do not assume abandoned from age alone). Check on the owner host with gbrain sources writer status --source ${ctx.sourceId} --json, then ${retryWithLower} in about ${waitSec} s.${waitedSuffix}`;
-    error.suggestion = `Liveness of refresh ${ctx.refreshId} is unknown from this host; do not assume abandonment from age alone. Check gbrain sources writer status --source ${ctx.sourceId} --json on the owner host, then ${retryWithLower} after retry_after_ms: ${ctx.retryAfterMs}.`;
+    error.suggestion = `Liveness of refresh ${ctx.refreshId} is unknown from this host; do not assume abandonment from age alone. Check gbrain sources writer status ${ctx.sourceId} on the owner host, then ${retryWithLower} after retry_after_ms: ${ctx.retryAfterMs}.`;
     error.fix = {
       argv: statusArgv, consent: [], actor: 'provider', requires_exclusive: false,
       why: `Refresh ${ctx.refreshId} of source ${ctx.sourceId}'s checkout has unknown liveness from this host; this write was not recorded and age alone does not prove abandonment. Inspect on the owner host with this read-only command, then repeat the same call${ctx.requestId ? ` with request_id ${ctx.requestId}` : ''} after about ${waitSec} s (retry_after_ms=${ctx.retryAfterMs}).`,
