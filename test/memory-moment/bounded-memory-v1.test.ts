@@ -1483,6 +1483,53 @@ describe('RIGHT-MEMORY-285825 PR #2 — bounded-memory-v1 (PGLite + Contract)', 
         expect(strictPushTurn.bounded_memory?.outcome).toBe('items');
         expect(strictPushTurn.bounded_memory?.items.some((i) => i.source.slug === 'companies/acme-example')).toBe(true);
 
+        // Concurrent t0->t1 visibility flip during overlaidBoundedRows must never admit unchecked private t1 body into strict-world pointers
+        await engine.putPage(
+          'companies/toctou-fence-example',
+          {
+            title: 'Toctou Fence Example',
+            type: 'company',
+            compiled_truth: 'World lead before fence.\n<!-- gbrain:facts:begin -->\n- public fact\n<!-- gbrain:facts:end -->',
+            frontmatter: { title: 'Toctou Fence Example', type: 'company' },
+          },
+          { sourceId: 'default' },
+        );
+        await engine.executeRaw("UPDATE pages SET text_projection_revision = knowledge_revision WHERE slug = 'companies/toctou-fence-example'");
+        const toctouEngine = Object.assign(Object.create(Object.getPrototypeOf(engine)), engine, {
+          readPageSnapshotsBatch: async (refs: ReadonlyArray<{ slug: string; sourceId: string }>) => {
+            const real = await engine.readPageSnapshotsBatch(refs);
+            for (const [k, snap] of real.snapshots) {
+              if (snap.page.slug === 'companies/toctou-fence-example') {
+                real.snapshots.set(k, {
+                  ...snap,
+                  page: {
+                    ...snap.page,
+                    compiled_truth: 'TOP_SECRET_T1_PRIVATE_BODY_DO_NOT_LEAK',
+                    frontmatter: { ...(snap.page.frontmatter ?? {}), visibility: 'private' },
+                  },
+                });
+              }
+            }
+            return real;
+          },
+        }) as BrainEngine;
+        try {
+          const toctouTurn = await withCallerAccess(widenedCaller, () =>
+            assembleTurnContext(toctouEngine, {
+              sourceId: 'default',
+              window: [{ role: 'user', text: 'Tell me about Toctou Fence Example' }],
+              sessionOnly: true,
+              sessionId: 'strict-push-turn-toctou',
+              boundedMemory: { enabled: true },
+            }),
+          );
+          expect(toctouTurn.text).not.toContain('TOP_SECRET_T1_PRIVATE_BODY_DO_NOT_LEAK');
+          expect(toctouTurn.bounded_memory?.text_block ?? '').not.toContain('TOP_SECRET_T1_PRIVATE_BODY_DO_NOT_LEAK');
+          expect(toctouTurn.bounded_memory?.items.some((i) => i.claim.includes('TOP_SECRET_T1_PRIVATE_BODY_DO_NOT_LEAK'))).toBe(false);
+        } finally {
+          await engine.executeRaw("DELETE FROM pages WHERE slug = 'companies/toctou-fence-example'");
+        }
+
         // Widened remote context_pack pull under visibility_ceiling:'world' must NOT leak private-card entityFacts or derived-private cards
         const widenedPull = (await withCallerAccess(widenedCaller, () =>
           operationsByName.context_pack.handler(
