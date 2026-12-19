@@ -51,7 +51,11 @@ export async function run(args: string[], ctx: CliDispatchContext): Promise<void
     let brainId = dbMarkerBrainId();
     if (!brainId) {
       const { resolveBrainId } = await import('../../core/brain-resolver.ts');
-      try { brainId = resolveBrainId(null); } catch { brainId = undefined; }
+      try {
+        brainId = resolveBrainId(null);
+      } catch { // silent-read-ok: malformed mounts.json leaves brainId undefined so doctor never assumes host; strict connect reports the mounts error
+        brainId = undefined;
+      }
     }
     if (brainId) {
       const refusal = missingBrainRefusal(brainId);
