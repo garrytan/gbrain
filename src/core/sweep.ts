@@ -1,5 +1,5 @@
 import { lookupRefsForSlugs } from './link-reconciliation.ts';
-import { collectWantedLinks, isWantedPagesEnabled, type WantedLinkInput } from './wanted-links.ts';
+import { collectWantedLinks, isTranscriptOriginForWantedLinks, isWantedPagesEnabled, type WantedLinkInput } from './wanted-links.ts';
 import { readLineGrammarSettings } from './line-grammar.ts';
 import { resolveNoiseScrubberConfig } from './facts/noise-scrubber-config.ts';
 /**
@@ -552,7 +552,7 @@ async function runLinksTimelinePass(
           skip('attendance_resolution_incomplete');
           continue;
         }
-        if (wantedEnabled) {
+        if (wantedEnabled && !isTranscriptOriginForWantedLinks(snapshots.get(slug)!.page)) {
           wantedBySlug.set(slug, collectWantedLinks({ candidates, originSourceId: sourceId,
             crossSourceAllowed: allowCrossSource || crossSource, resolve: c => resolveCandidateSources(c, slug, sourceId,
               allSlugs, slugToSources, allowCrossSource, { crossSource, defaultSourceId: linkDefaultSourceId }) }));
@@ -627,7 +627,7 @@ async function runLinksTimelinePass(
           const result = await engine.replaceDerivedLinks({ slug: ref.slug, sourceId,
             expectedRevision: snapshot.revision, sourceIncarnation: snapshot.sourceIncarnation }, desired,
           { includeFrontmatter: false, preserveExisting: true, lineGrammar: grammar,
-            wanted: { producers: ['body'], rows: wantedBySlug.get(ref.slug) ?? [], readAt }, temporalBody: temporalBodies.get(ref.slug), expectedEndpoints: [...new Set(desired.flatMap(row =>
+            wanted: { producers: isTranscriptOriginForWantedLinks(snapshot.page) ? ['body', 'frontmatter'] : ['body'], rows: isTranscriptOriginForWantedLinks(snapshot.page) ? [] : (wantedBySlug.get(ref.slug) ?? []), readAt }, temporalBody: temporalBodies.get(ref.slug), expectedEndpoints: [...new Set(desired.flatMap(row =>
             [`${row.from_source_id}\0${row.from_slug}`, `${row.to_source_id}\0${row.to_slug}`]))].map(key => {
             const endpoint = endpointMetadata.get(key)!;
             return { slug: endpoint.slug, sourceId: endpoint.source_id, revision: endpoint.knowledge_revision };

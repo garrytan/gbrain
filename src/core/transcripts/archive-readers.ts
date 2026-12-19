@@ -27,11 +27,11 @@ export function fileReader(root: HarnessRoot): ArchiveReader {
     harness: root.format,
     name: root.format + '-files',
     ...(present ? {} : { unavailable: NO_SESSIONS(root.format) }),
-    async *scan({ sinceMs, minMtimeMs, dayOf, maxBytes, snapshotPool }) {
+    async *scan({ sinceMs, minMtimeMs, dayOf, maxBytes, snapshotPool, includeGuardian }) {
       const floor = minMtimeMs ?? sinceMs;
       const found = new Map<string, { harness: TranscriptFormat; sessionId: string; dayIds: Map<string, Set<string>>; newest?: string; paths: string[] }>();
       let readerErr: unknown;
-      for (const file of discoverTranscriptFiles([root], { includeArchived: true })) {
+      for (const file of discoverTranscriptFiles([root], { includeArchived: true, ...(includeGuardian ? { includeGuardian: true } : {}) })) {
         if (floor !== undefined) {
           try { if (lstatSync(file.path).mtimeMs < floor) continue; } catch { continue; }
         }
@@ -40,6 +40,7 @@ export function fileReader(root: HarnessRoot): ArchiveReader {
             strict: root.format === 'hermes',
             ...(maxBytes !== undefined ? { maxBytes } : {}),
             ...(snapshotPool ? { snapshotPool } : {}),
+            ...(includeGuardian ? { includeGuardian: true } : {}),
           })) {
             const key = session.meta.harness + '\u0000' + session.meta.sessionId;
             const seen = found.get(key) ?? { harness: session.meta.harness, sessionId: session.meta.sessionId, dayIds: new Map<string, Set<string>>(), paths: [] };
@@ -65,6 +66,7 @@ export function fileReader(root: HarnessRoot): ArchiveReader {
           load: () => loadSession(s.harness, s.sessionId, s.paths, {
             ...(maxBytes !== undefined ? { maxBytes } : {}),
             ...(snapshotPool ? { snapshotPool } : {}),
+            ...(includeGuardian ? { includeGuardian: true } : {}),
           }),
         };
       }
@@ -76,16 +78,17 @@ export function fileReader(root: HarnessRoot): ArchiveReader {
 export async function* parseFile(
   path: string,
   format: TranscriptFormat,
-  opts: { strict?: boolean; maxBytes?: number; sessionId?: string; snapshotPool?: HermesSnapshotPool } = {},
+  opts: { strict?: boolean; maxBytes?: number; sessionId?: string; snapshotPool?: HermesSnapshotPool; includeGuardian?: boolean } = {},
 ): AsyncGenerator<ParsedSession> {
   const detected = detectAdapter(path, { explicitFormat: format });
   if (!detected.ok) return;
   const effectiveMaxBytes = effectiveArchiveMaxBytes(format, opts.maxBytes);
   const sqlite = isSqliteTranscriptFormat(format);
   const parseOpts: ParseSessionsOpts | undefined =
-    effectiveMaxBytes !== undefined || (sqlite && (opts.sessionId !== undefined || opts.snapshotPool !== undefined))
+    effectiveMaxBytes !== undefined || opts.includeGuardian || (sqlite && (opts.sessionId !== undefined || opts.snapshotPool !== undefined))
       ? {
           ...(effectiveMaxBytes !== undefined ? { maxBytes: effectiveMaxBytes } : {}),
+          ...(opts.includeGuardian ? { includeGuardian: true } : {}),
           ...(sqlite && opts.sessionId !== undefined ? { sessionId: opts.sessionId } : {}),
           ...(sqlite && opts.snapshotPool !== undefined ? { snapshotPool: opts.snapshotPool } : {}),
         }
@@ -112,7 +115,7 @@ export async function loadSession(
   harness: TranscriptFormat,
   sessionId: string,
   paths: string[],
-  opts: { maxBytes?: number; snapshotPool?: HermesSnapshotPool } = {},
+  opts: { maxBytes?: number; snapshotPool?: HermesSnapshotPool; includeGuardian?: boolean } = {},
 ): Promise<ArchiveConversation | null> {
   let meta: ParsedSession['meta'] | undefined;
   let metaNewest = '';
@@ -130,6 +133,7 @@ export async function loadSession(
       ...(opts.maxBytes !== undefined ? { maxBytes: opts.maxBytes } : {}),
       ...(harness === 'hermes' ? { sessionId } : {}),
       ...(opts.snapshotPool ? { snapshotPool: opts.snapshotPool } : {}),
+      ...(opts.includeGuardian ? { includeGuardian: true } : {}),
     })) {
       if (session.meta.harness !== harness || session.meta.sessionId !== sessionId) continue;
       matchedPath = true;
