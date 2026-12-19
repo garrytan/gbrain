@@ -193,9 +193,19 @@ function ClientSpend({ clientId, revision }: { clientId: string; revision: numbe
 
 export function HarnessGuides({ serverUrl, clientId, credentialFile = true }: { serverUrl: string; clientId: string; credentialFile?: boolean }) {
   const [catalog, setCatalog] = useState<GrantCatalog>();
-  useEffect(() => { void api.grantCatalog().then(setCatalog).catch(() => {}); }, []);
+  const [catalogError, setCatalogError] = useState('');
+  const [retryNonce, setRetryNonce] = useState(0);
+  useEffect(() => {
+    let active = true;
+    setCatalogError('');
+    void api.grantCatalog()
+      .then(next => { if (active) setCatalog(next); })
+      .catch(cause => { if (active) setCatalogError(cause instanceof Error ? cause.message : 'Harness guides unavailable.'); });
+    return () => { active = false; };
+  }, [retryNonce]);
   return <section><div className="section-title">Connect this agent</div>
     <p>Follow your harness guide for the supported connection and reload steps. Grok Bot and Muse can use GBrain inside their own computer when its prerequisites pass.</p>
+    {catalogError && <p role="alert" style={{ color: 'var(--error)' }}>{catalogError} <button type="button" className="btn btn-secondary" onClick={() => setRetryNonce(n => n + 1)}>Retry guides</button></p>}
     <div style={{ display: 'flex', flexWrap: 'wrap', gap: 12 }}>{catalog?.harnesses.map(harness => <a key={harness.id} href={harness.documentation} target="_blank" rel="noreferrer">{harness.label}</a>)}</div>
     {credentialFile ? <><p className="grant-help">Use the credential file saved at registration in the target environment. Restrict its file permissions to the owner before connecting.</p>
       <div className="code-block"><pre style={{ whiteSpace: 'pre-wrap' }}>{`gbrain connect ${serverUrl}/mcp --credentials-file /absolute/private/credentials.json --harness YOUR_HARNESS --install`}</pre></div></>

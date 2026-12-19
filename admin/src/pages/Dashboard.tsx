@@ -14,15 +14,42 @@ interface FeedEvent {
 export function DashboardPage() {
   const [stats, setStats] = useState({ connected_agents: 0, requests_today: 0, active_tokens: 0 });
   const [health, setHealth] = useState({ expiring_soon: 0, error_rate: '0%' });
+  const [statsError, setStatsError] = useState<string | null>(null);
+  const [healthError, setHealthError] = useState<string | null>(null);
   const [events, setEvents] = useState<FeedEvent[]>([]);
   const [sseStatus, setSseStatus] = useState<'connecting' | 'connected' | 'disconnected'>('connecting');
   const eventSourceRef = useRef<EventSource | null>(null);
+  const statsSeqRef = useRef(0);
+  const healthSeqRef = useRef(0);
+  const refreshRef = useRef<(() => void) | null>(null);
 
   useEffect(() => {
+    let alive = true;
     const refresh = () => {
-      api.stats().then(setStats).catch(() => {});
-      api.health().then(setHealth).catch(() => {});
+      const statsSeq = ++statsSeqRef.current;
+      api.stats()
+        .then(next => {
+          if (!alive || statsSeq !== statsSeqRef.current) return;
+          setStats(next);
+          setStatsError(null);
+        })
+        .catch((cause: unknown) => {
+          if (!alive || statsSeq !== statsSeqRef.current) return;
+          setStatsError(cause instanceof Error && cause.message ? cause.message : 'Failed to load dashboard stats.');
+        });
+      const healthSeq = ++healthSeqRef.current;
+      api.health()
+        .then(next => {
+          if (!alive || healthSeq !== healthSeqRef.current) return;
+          setHealth(next);
+          setHealthError(null);
+        })
+        .catch((cause: unknown) => {
+          if (!alive || healthSeq !== healthSeqRef.current) return;
+          setHealthError(cause instanceof Error && cause.message ? cause.message : 'Failed to load token health.');
+        });
     };
+    refreshRef.current = refresh;
     refresh();
 
     const es = new EventSource('/admin/events', { withCredentials: true });
@@ -40,7 +67,7 @@ export function DashboardPage() {
     // #5061: both calls are full-table aggregates on Postgres; a background tab stops polling.
     const stopPoll = startVisibilityPoll(refresh, 30000, document);
 
-    return () => { es.close(); stopPoll(); };
+    return () => { alive = false; refreshRef.current = null; es.close(); stopPoll(); };
   }, []);
 
   const timeAgo = (ts: string) => {
@@ -50,9 +77,21 @@ export function DashboardPage() {
     return `${Math.floor(diff / 3600000)}h ago`;
   };
 
+  const loadErrors = [
+    statsError ? `Stats: ${statsError}` : null,
+    healthError ? `Token health: ${healthError}` : null,
+  ].filter(Boolean);
+
   return (
     <>
       <h1 className="page-title">Dashboard</h1>
+
+      {loadErrors.length > 0 && (
+        <div role="alert" style={{ marginBottom: 16, padding: '12px 16px', border: '1px solid var(--error, #ff6b6b)', borderRadius: 8, background: 'var(--bg-secondary)', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12 }}>
+          <span style={{ color: 'var(--error, #ff6b6b)' }}>Could not refresh dashboard metrics ({loadErrors.join('; ')}).</span>
+          <button type="button" className="btn btn-secondary" onClick={() => refreshRef.current?.()}>Retry</button>
+        </div>
+      )}
 
       <div style={{ display: 'flex', gap: 24 }}>
         <div style={{ flex: 1 }}>

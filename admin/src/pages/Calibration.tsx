@@ -83,27 +83,37 @@ export function CalibrationPage() {
   const [profile, setProfile] = useState<CalibrationProfileSummary | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string>('');
+  const [retryNonce, setRetryNonce] = useState(0);
 
   useEffect(() => {
+    let cancelled = false;
+    setLoading(true);
+    setError('');
     api
       .calibrationProfile()
       .then(p => {
+        if (cancelled) return;
         setProfile(p);
         setLoading(false);
       })
       .catch(err => {
-        setError(err.message ?? 'fetch failed');
+        if (cancelled) return;
+        setError(err instanceof Error ? err.message : 'fetch failed');
         setLoading(false);
       });
-  }, []);
+    return () => {
+      cancelled = true;
+    };
+  }, [retryNonce]);
 
   if (loading) {
     return <div style={{ padding: 24, color: 'var(--text-secondary)' }}>Loading calibration profile…</div>;
   }
   if (error) {
     return (
-      <div style={{ padding: 24, color: 'var(--error)' }} role="alert">
-        Could not load calibration profile: {error}
+      <div style={{ padding: 24, color: 'var(--error)', display: 'flex', alignItems: 'center', gap: 12 }} role="alert">
+        <span>Could not load calibration profile: {error}</span>
+        <button type="button" className="btn btn-secondary" onClick={() => setRetryNonce(n => n + 1)}>Retry</button>
       </div>
     );
   }
