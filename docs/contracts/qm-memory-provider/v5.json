@@ -342,10 +342,6 @@
             "prefer_source_id": {
               "type": "string",
               "description": "Source to try first (thin clients send .gbrain-source here); never narrows."
-            },
-            "project": {
-              "type": "string",
-              "description": "Authorized project scope for project-scoped bounded memory items."
             }
           },
           "required": []

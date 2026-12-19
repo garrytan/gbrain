@@ -1,7 +1,7 @@
 import type { BrainEngine } from '../engine.ts';
 import type { PageReadScope } from '../types.ts';
 import { isEngineCapabilityRefusal } from '../engine-capability-refusal.ts';
-import { callerAccessRecord, currentCallerAccess } from './private-visibility.ts';
+import { callerAccessRecord, currentCallerAccess, currentOwnerOnlyForm } from './private-visibility.ts';
 import {
   readProjectionReadinessViaRaw,
   readProjectionReadinessGenerationViaRaw,
@@ -60,8 +60,8 @@ function scopeKey(scope: ProjectionReadinessScope): string {
     access.restricted, access.lineage, access.ownerReadsRestricted, access.labelledOnly,
     access.liveFolderCoverage === true, access.applyRemoteReadPolicy,
     access.remotePolicy?.privacyRelaxed ?? null, access.remotePolicy?.restricted ?? null,
-    access.identity, access.audienceIdentities, access.satisfiedRuleIds, access.privateReadableSources,
-    access.folderCoverage,
+    access.identity, access.audienceIdentities, access.audienceKindMembers, access.satisfiedRuleIds,
+    access.privateReadableSources, access.folderCoverage, currentOwnerOnlyForm(),
   ]);
 }
 
@@ -70,7 +70,7 @@ function scopeKey(scope: ProjectionReadinessScope): string {
  * generation holds; an unknown result is never cached. A typed capability refusal is not an unknown result.
  */
 export async function probeProjectionReadiness(engine: ReadinessEngine, scope: ProjectionReadinessScope = {}): Promise<ProjectionReadiness> {
-  if (process.env[PROJECTION_READINESS_CACHE_ENV] === '0') return probeUncached(engine, scope);
+  if (process.env[PROJECTION_READINESS_CACHE_ENV] === '0' || callerAccessRecord()?.liveFolderCoverage === true) return probeUncached(engine, scope);
   // Fail-soft, as the generation read always was: a missing member or a failed read
   // falls back to an uncached probe (the typed member replaces the raw statement).
   let generation: string | null;

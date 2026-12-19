@@ -1168,7 +1168,11 @@ export function privateProvenanceFilterUnderPolicy(factAlias: string, perCandida
 function provenanceOriginRuledSql(factAlias: string, honorCaller: boolean): string {
   const access = currentCallerAccess(); const member = honorCaller ? (access.actor?.member ?? (access.audienceIdentities.length ? null : access.identity.find(p => p.startsWith('member:'))?.slice('member:'.length))) : null;
   const ids = honorCaller && access.satisfiedRuleIds.length && access.satisfiedRuleIds.every(validQualifiedRuleId) ? [...new Set(access.satisfiedRuleIds)].sort() : [];
-  const recFor = callerAccessStore.getStore() ? (slugExpr: string) => access.folderCoverage.map(c => !isValidSourceId(c.source_id) || (c.prefix !== '' && !validPrefix(c.prefix)) ? 'TRUE' : c.prefix === '' ? `${factAlias}.source_id = '${c.source_id}'` : `(${factAlias}.source_id = '${c.source_id}' AND ${ruleCoversSql(slugExpr, `'${c.prefix}'`)})`).join(' OR ') : null;
+  const store = callerAccessStore.getStore();
+  const recFor = store ? (slugExpr: string) => [
+    store.liveFolderCoverage ? `(EXISTS (SELECT 1 FROM access_pending_coverage LIMIT 1) AND gbrain_access_pending_covers(${factAlias}.source_id, ${slugExpr}))` : '',
+    access.folderCoverage.map(c => !isValidSourceId(c.source_id) || (c.prefix !== '' && !validPrefix(c.prefix)) ? 'TRUE' : c.prefix === '' ? `${factAlias}.source_id = '${c.source_id}'` : `(${factAlias}.source_id = '${c.source_id}' AND ${ruleCoversSql(slugExpr, `'${c.prefix}'`)})`).join(' OR '),
+  ].filter(Boolean).join(' OR ') : null;
   return factProvenanceOriginRuledSql(factAlias, { satisfiedArraySql: ids.length ? `ARRAY[${ids.map(id => `'${id}'`).join(', ')}]::text[]` : 'ARRAY[]::text[]', ownMemberSlug: member && ACCESS_ID_RE.test(member) ? `${MEMBER_PAGE_PREFIX}${member}` : null, audienceSlugs: honorCaller ? audiencePages(access) : [], lineage: honorCaller && Boolean(lineageReadPage(access)), ownerReadsRestricted: honorCaller && access.ownerReadsRestricted, recordCoverageForSlug: recFor });
 }
 

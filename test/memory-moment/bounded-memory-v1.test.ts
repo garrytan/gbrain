@@ -2187,6 +2187,76 @@ describe('RIGHT-MEMORY-285825 PR #2 — bounded-memory-v1 (PGLite + Contract)', 
     // 6. context_pack operation schema explicitly declares optional project parameter
     expect(operationsByName.context_pack.params.project).toBeDefined();
     expect(operationsByName.context_pack.params.project.type).toBe('string');
+
+    // 7. Pass 4 regressions: withStrictWorldAccess preserves scopedSchemaVersion, provenanceOriginRuledSql honors liveFolderCoverage, resolveEntitiesToPointers hides pending/outer-covered pages, and readiness probe bypasses cache under liveFolderCoverage
+    const {
+      currentOwnerOnlyForm,
+      privateProvenanceFilterFragment,
+      withSchemaVersion,
+    } = await import('../../src/core/search/private-visibility.ts');
+    const { withStrictWorldAccess } = await import('../../src/core/context/context-pack-bounded.ts');
+    const formInsideStrict = withSchemaVersion(355, () => withStrictWorldAccess(() => currentOwnerOnlyForm()));
+    expect(formInsideStrict).toBe('mode');
+    const provSqlInsideStrict = withStrictWorldAccess(() => privateProvenanceFilterFragment('f'));
+    expect(provSqlInsideStrict).toContain('gbrain_access_pending_covers');
+
+    await engine.putPage(
+      'finance/acme-budget-p4',
+      {
+        title: 'Acme Budget P4 Example',
+        type: 'company',
+        compiled_truth: 'Pending coverage budget page.',
+        frontmatter: { title: 'Acme Budget P4 Example', type: 'company' },
+      },
+      { sourceId: 'default' },
+    );
+    await engine.putPage(
+      'legal/outer-pointer-p4',
+      {
+        title: 'Outer Pointer P4 Example',
+        type: 'company',
+        compiled_truth: 'Outer covered pointer page.',
+        frontmatter: { title: 'Outer Pointer P4 Example', type: 'company' },
+      },
+      { sourceId: 'default' },
+    );
+    await engine.executeRaw("UPDATE pages SET text_projection_revision = NULL WHERE slug = 'finance/acme-budget-p4'");
+    await engine.executeRaw("UPDATE pages SET text_projection_revision = knowledge_revision WHERE slug = 'legal/outer-pointer-p4'");
+    await engine.executeRaw("INSERT INTO access_policy_state (source_id) VALUES ('default') ON CONFLICT DO NOTHING");
+    try {
+      // Readiness under withStrictWorldAccess sees pending page first, then immediately reflects live access_pending_coverage addition without stale cache
+      const { probeProjectionReadiness } = await import('../../src/core/search/projection-readiness.ts');
+      __resetProjectionReadinessCacheForTests();
+      const beforeCov = await withStrictWorldAccess(() => probeProjectionReadiness(engine, { sourceIds: ['default'], excludePrivate: true }));
+      expect(beforeCov.status).toBe('projection_pending');
+      await engine.executeRaw("INSERT INTO access_pending_coverage (source_id, prefix, reason, revision) VALUES ('default', 'finance/', 'pending', 1) ON CONFLICT DO NOTHING");
+      const afterCov = await withStrictWorldAccess(() => probeProjectionReadiness(engine, { sourceIds: ['default'], excludePrivate: true }));
+      expect(afterCov.status).toBe('ready');
+
+      // resolveEntitiesToPointers inside assembleTurnContext must hide both finance/ (live pending) and legal/ (outer folderCoverage) even under restricted:false, owner:true
+      const turnPtrs = await withCallerAccess(
+        {
+          owner: true,
+          restricted: false,
+          hidePrivate: false,
+          folderCoverage: [{ source_id: 'default', prefix: 'legal/' }],
+        },
+        () =>
+          assembleTurnContext(engine, {
+            sourceId: 'default',
+            window: [{ role: 'user', text: 'Check Acme Budget P4 Example and Outer Pointer P4 Example' }],
+            sessionId: 'sess-p4-ptr-cov',
+            boundedMemory: { enabled: true },
+          }),
+      );
+      const leakedSlugs = [...turnPtrs.pointers.map((p) => p.slug), ...(turnPtrs.volunteered ?? []).map((v) => v.slug)];
+      expect(leakedSlugs).not.toContain('finance/acme-budget-p4');
+      expect(leakedSlugs).not.toContain('legal/outer-pointer-p4');
+    } finally {
+      await engine.executeRaw("DELETE FROM access_pending_coverage WHERE source_id = 'default' AND prefix = 'finance/'");
+      await engine.executeRaw("DELETE FROM pages WHERE slug IN ('finance/acme-budget-p4', 'legal/outer-pointer-p4')");
+      __resetProjectionReadinessCacheForTests();
+    }
   });
 
   test('GBRA-1606 store-boundary invariant: zero raw SQL or PG-only driver calls inside src/core/memory-moment/*', async () => {

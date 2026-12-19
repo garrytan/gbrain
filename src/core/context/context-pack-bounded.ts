@@ -14,6 +14,7 @@ import {
   privateFactSources,
   privateReadableSources,
   remotePrivacyRelaxed,
+  scopedSchemaVersion,
   withCallerAccess,
 } from '../search/private-visibility.ts';
 import { isEngineCapabilityRefusal } from '../engine-capability-refusal.ts';
@@ -38,7 +39,7 @@ const SENTINEL_SOURCES = new Set<string>([NO_SOURCES, '__none__', '__denied__', 
  * search.remote_private_pages=visible, and caller owner/private grants never bleed in.
  */
 export function withStrictWorldAccess<T>(fn: () => T): T {
-  const basePolicy = callerAccessRecord()?.remotePolicy;
+  const schemaVersion = callerAccessRecord()?.remotePolicy?.schemaVersion ?? scopedSchemaVersion();
   return withCallerAccess(
     {
       identity: [],
@@ -65,7 +66,7 @@ export function withStrictWorldAccess<T>(fn: () => T): T {
         ownerMember: null,
         ownerReadsRestricted: false,
         membersReadLineage: false,
-        ...(basePolicy?.schemaVersion !== undefined ? { schemaVersion: basePolicy.schemaVersion } : {}),
+        ...(schemaVersion !== undefined ? { schemaVersion } : {}),
       },
     },
     fn,
