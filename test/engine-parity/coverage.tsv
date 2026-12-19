@@ -1117,7 +1117,7 @@ upsertFile	raw_files	yes	7	no	yes	yes	serves
 getFile	raw_files	yes	5	no	yes	yes	serves
 listFilesForPage	raw_files	yes	3	no	yes	yes	serves
 listFiles	raw_files	no	0	no	-	-	-
-addTakesBatch	takes	yes	32	yes	yes	yes	serves
+addTakesBatch	takes	yes	36	yes	yes	yes	serves
 updateTakeEmbeddings	takes	yes	4	no	yes	yes	serves
 listTakes	takes	yes	17	no	yes	yes	serves
 searchTakes	takes	yes	2	no	yes	yes	serves
@@ -1231,7 +1231,7 @@ renewPageEmbeddingLease	cycle_locks	no	0	no	-	-	-
 releasePageEmbeddingLease	cycle_locks	no	0	no	-	-	-
 listCatalogForeignKeys	catalog	yes	1	no	yes	yes	refuses:raw_sql
 runMigration	raw_sql	yes	1	no	yes	yes	refuses:raw_sql
-executeRaw	raw_sql	yes	8	yes	yes	yes	refuses:raw_sql
+executeRaw	raw_sql	yes	12	yes	yes	yes	refuses:raw_sql
 executeRawDirect	raw_sql	yes	1	no	yes	yes	refuses:raw_sql
 keywordBoundedRead	raw_sql	yes	1	no	yes	yes	refuses:raw_sql
 addCodeEdges	code_edges	yes	3	yes	yes	yes	serves

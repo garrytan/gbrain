@@ -279,6 +279,7 @@ test/engine-parity/journal-receipt-reads-direct.test.ts
 test/engine-parity/known-names.test.ts
 test/engine-parity/lane-claim-direct.test.ts
 test/engine-parity/large-page.test.ts
+test/engine-parity/latest-grade-ties.test.ts
 test/engine-parity/ledger-reads.test.ts
 test/engine-parity/ledger-source-direct.test.ts
 test/engine-parity/lexical-reads-direct.test.ts
