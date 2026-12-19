@@ -185,6 +185,81 @@ describe('#5869 loops_close retires the commitment fact through the coordinator'
   }), 180_000);
 });
 
+describe('a commitment superseded by re-extraction retires its fact', () => {
+  /** Reads the same thread again; the model now answers `commitments`. */
+  const reextract = async (engine: BrainEngine, sourceId: string, commitments: Array<{ text: string; quote: string }>) => {
+    __setChatTransportForTests(async (): Promise<ChatResult> => ({ text: JSON.stringify({ commitments: commitments.map((c) => ({ ...c, direction: 'owed_by_me',
+      counterparty_name: 'people/alice-example', counterparty_email: '', due_iso: null })), decisions_pending: [] }),
+    blocks: [], stopReason: 'end', usage, model: 'anthropic:claude-sonnet-4-6', providerId: 'anthropic' }));
+    expect(await runLoopsExtract(engine, { slug: 'emails/example', sourceId })).toMatchObject({ status: 'extracted', commitments: commitments.length });
+  };
+  const loopState = async (engine: BrainEngine, loopId: number) =>
+    (await engine.executeRaw<{ status: string; closed_by: string | null }>('SELECT status, closed_by FROM open_loops WHERE id=$1', [loopId]))[0];
+
+  for (const managed of [true, false]) {
+    test(`${managed ? 'managed' : 'unmanaged'}: the dropped loop's fact is expired and its fence row struck`, async () => withEnv(env, async () => {
+      for (const engine of engines) {
+        const { sourceId, loopId, factId } = await seedCommitment(engine, managed);
+        expect(await factState(engine, sourceId, factId)).toMatchObject({ expired: false, fenced: true, rowActive: true });
+        await reextract(engine, sourceId, []);
+        expect(await loopState(engine, loopId)).toEqual({ status: 'dropped', closed_by: 'superseded' });
+        expect(await factState(engine, sourceId, factId)).toMatchObject({ expired: true, fenced: true, rowActive: false });
+        expect(await loopFactsDriftCheck(engine, [sourceId])).toMatchObject({ status: 'ok', details: { drifted: 0 } });
+        await restore(engine);
+      }
+    }), 180_000);
+  }
+
+  test('a fact the replacement loop reuses stays active', async () => withEnv(env, async () => {
+    for (const engine of engines) {
+      const { sourceId, loopId, factId } = await seedCommitment(engine, true);
+      await reextract(engine, sourceId, [{ text: 'Send the deck by Friday', quote: 'send the deck by Friday.' }]);
+      expect(await loopState(engine, loopId)).toEqual({ status: 'dropped', closed_by: 'superseded' });
+      expect(await engine.executeRaw("SELECT fact_id::int AS fact_id FROM open_loops WHERE source_id=$1 AND status='open'", [sourceId])).toEqual([{ fact_id: factId }]);
+      expect(await factState(engine, sourceId, factId)).toMatchObject({ expired: false, rowActive: true });
+      await restore(engine);
+    }
+  }), 180_000);
+
+  test('a refused retirement keeps the finished extraction, is logged without the promise, and stays repairable', async () => withEnv(env, async () => {
+    for (const engine of engines) {
+      const { sourceId, loopId, factId } = await seedCommitment(engine, true);
+      for (const sql of BLOCK_EXPIRY) await engine.executeRaw(sql);
+      const warnings: string[] = [];
+      const original = console.warn;
+      console.warn = (...parts: unknown[]) => { warnings.push(parts.map(String).join(' ')); };
+      try {
+        await reextract(engine, sourceId, []);
+      } finally {
+        console.warn = original;
+        await engine.executeRaw('DROP TRIGGER IF EXISTS test_block_fact_expiry ON facts');
+      }
+      expect(await loopState(engine, loopId)).toEqual({ status: 'dropped', closed_by: 'superseded' });
+      const logged = warnings.filter((line) => line.includes(`loop=${loopId}`));
+      expect(logged).toHaveLength(1);
+      expect(logged[0]).toContain('gbrain repair loop-facts');
+      expect(logged[0]).not.toContain('Send the deck');
+      expect(await factState(engine, sourceId, factId)).toMatchObject({ expired: false, rowActive: true });
+      expect(await loopFactsDriftCheck(engine, [sourceId])).toMatchObject({ status: 'warn', details: { drifted: 1 } });
+      // The next extraction of the thread makes the missed retirement up.
+      await reextract(engine, sourceId, []);
+      expect(await factState(engine, sourceId, factId)).toMatchObject({ expired: true, rowActive: false });
+      await restore(engine);
+    }
+  }), 180_000);
+
+  test('an equal fact recorded outside this thread is not expired by the model leaving the commitment out', async () => withEnv(env, async () => {
+    for (const engine of engines) {
+      const { sourceId, loopId, factId } = await seedCommitment(engine, false);
+      await engine.executeRaw("UPDATE facts SET source='confirmed in a meeting (emails/example)' WHERE id=$1", [factId]);
+      await reextract(engine, sourceId, []);
+      expect(await loopState(engine, loopId)).toEqual({ status: 'dropped', closed_by: 'superseded' });
+      expect(await factState(engine, sourceId, factId)).toMatchObject({ expired: false, rowActive: true });
+      await restore(engine);
+    }
+  }), 180_000);
+});
+
 describe('#5869 gbrain repair loop-facts and doctor loop_facts_drift', () => {
   async function repair(engine: BrainEngine, args: string[]) {
     const lines: string[] = [];

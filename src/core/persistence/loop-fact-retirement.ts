@@ -182,15 +182,21 @@ export async function retireLoopFact(ctx: OperationContext, loopId: number): Pro
  * Closed loops whose commitment fact is still active and retirable under the
  * shared rule (same source, no other open loop references it): what
  * `loop_facts_drift` counts and `repair loop-facts` retires, in id order.
+ * `superseded` narrows it to what a thread's re-extraction may retire without
+ * asking: loops it closed as `superseded`, whose fact this thread's extraction
+ * wrote. A loop can be linked to an equal fact recorded elsewhere, and the
+ * model leaving the commitment out must not expire that one.
  */
-export async function loopFactDrift(db: BrainEngine, sourceIds: string[], loopId?: number): Promise<Array<{ loop_id: number; source_id: string; fact_id: number; status: string; slug: string | null }>> {
+export async function loopFactDrift(db: BrainEngine, sourceIds: string[], loopId?: number, superseded?: { threadId: string; pageSlug: string }): Promise<Array<{ loop_id: number; source_id: string; fact_id: number; status: string; slug: string | null }>> {
   const rows = await db.executeRaw<{ loop_id: number; source_id: string; fact_id: number; status: string; slug: string | null }>(
     `SELECT l.id AS loop_id, l.source_id, l.fact_id, l.status, f.source_markdown_slug AS slug
        FROM open_loops l JOIN facts f ON f.id=l.fact_id AND f.source_id=l.source_id
       WHERE l.source_id=ANY($1::text[]) AND l.status IN ('done','dropped') AND f.expired_at IS NULL
         AND ($2::bigint IS NULL OR l.id=$2::bigint)
         AND NOT EXISTS (SELECT 1 FROM open_loops o WHERE o.fact_id=l.fact_id AND o.status='open')
-      ORDER BY l.id`, [sourceIds, loopId ?? null]);
+        AND ($3::text IS NULL OR (l.thread_id=$3::text AND l.detector='llm_extract' AND l.status='dropped' AND l.closed_by='superseded'
+          AND starts_with(f.source, 'email thread "') AND right(f.source, length($4::text))=$4::text))
+      ORDER BY l.id`, [sourceIds, loopId ?? null, superseded?.threadId ?? null, superseded ? `" (${superseded.pageSlug})` : null]);
   return rows.map(r => ({ ...r, loop_id: Number(r.loop_id), fact_id: Number(r.fact_id) }));
 }
 

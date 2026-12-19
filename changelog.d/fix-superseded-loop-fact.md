@@ -1,0 +1,4 @@
+**A promise replaced when Gmail re-reads its thread no longer stays active on entity cards and in recall.**
+
+### Fixed
+- When a Gmail thread is extracted again and an earlier commitment loop is closed as `superseded`, its commitment fact is now retired the way `gbrain loops done` retires it: the fact expires and its row in the entity page's `## Facts` fence is struck in one coordinated write. Before, the loop closed and the fact stayed active, so `gbrain doctor` reported new `loop_facts_drift` after ordinary syncs. A fact the replacement loop still uses, or an equal fact recorded outside the thread, stays active. If a retirement is refused, the extraction keeps its result, logs the loop id and the repair command, and the thread's next extraction tries again. For loops already affected, preview `gbrain repair loop-facts`.
