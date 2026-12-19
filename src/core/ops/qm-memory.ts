@@ -71,7 +71,7 @@ export function plainFactText(text: string): string {
   return text
     .replace(/[\r\v\f\u0085\u2028\u2029]/g, '\n')
     .replace(/^[ \t]{0,3}#{1,6}(?=\s|$)/gm, '')
-    .replace(/^[ \t]*(?:-{3,}|\*{3,}|_{3,}|={3,})[ \t]*$/gm, '')
+    .replace(/^[ \t]*(?:-(?:[ \t]*-){2,}|\*(?:[ \t]*\*){2,}|_(?:[ \t]*_){2,}|={3,})[ \t]*$/gm, '')
     .replace(/`{3,}|~{3,}/g, '')
     .replace(/[\u0000-\u001f\u007f-\u009f]/g, ' ')
     .replace(/\s+/g, ' ')
