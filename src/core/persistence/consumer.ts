@@ -711,6 +711,9 @@ ${this.effectsPaused ? '' : `      OR EXISTS (SELECT 1 FROM persistence_effects 
       this.maintenanceWorker = runCompactionPass(this.engine, { hostId: this.hostId, notice: this.opts.drainNotice })
         .then(yieldToEventLoop).then(() => sweepSegmentStorage(this.engine).catch(error => this.report(error)))
         .then(yieldToEventLoop).then(() => runMemoryProposalUpkeep(this.engine).catch(error => this.report(error)))
+        // F4b: PGLite has no autovacuum, and a stream of writes never leaves this consumer idle, so the planner
+        // statistics refresh runs here too; otherwise each published page plans against the brain the stream began with.
+        .then(yieldToEventLoop).then(() => maybeRefreshPlannerStats(this.engine, 'upkeep').catch(error => this.report(error)))
         .then(yieldToEventLoop).then(() => vacuumPersistenceQueues(this.engine))
         .then(rows => { this.maintenanceVolume = 50 + Math.ceil(rows * 0.2); }).catch(error => this.report(error))
         .finally(() => { this.maintenanceWorker = undefined; });
