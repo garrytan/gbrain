@@ -970,6 +970,7 @@ test/persistence-receipt-git-state.test.ts
 test/persistence-receipt-true-up.test.ts
 test/persistence-reconcile-git-dirty-6138.test.ts
 test/persistence-recovery-scan-payload-10083.test.ts
+test/persistence-single-write-connection-loss.test.ts
 test/persistence-skill-bundles.serial.test.ts
 test/persistence-skill-crash.slow.test.ts
 test/persistence-skip-cost.test.ts

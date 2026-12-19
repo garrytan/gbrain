@@ -1300,11 +1300,12 @@ ${this.effectsPaused ? '' : `      OR EXISTS (SELECT 1 FROM persistence_effects 
       if (await claimedHeadOrder(this.engine, row, lane !== null) === 'wait') { await releaseUnpublishedClaim(this.statements, row, 'group_member_waiting'); return false; }
       const group = publicationGroupKey(row);
       // A managed import batch also groups on PGLite: its members share one transaction's guards there too.
-      if (!group || this.engine.kind !== 'postgres' && !group.startsWith('import:')) return this.execute(row, root);
+      // Awaited: a connection loss the single path cannot settle itself must reach the catch below and its release.
+      if (!group || this.engine.kind !== 'postgres' && !group.startsWith('import:')) return await this.execute(row, root);
       // #6007: a put_pages or import batch publishes in groups of at most PAGE_BATCH_GROUP_MAX pages.
       const charged = (row.transient_interruptions ?? 0) > 0;
       const followers = charged ? [] : await claimGroupFollowers(this.engine, row, group, syncGroup(group) ? 63 : PAGE_BATCH_GROUP_MAX - 1);
-      if (!followers.length && !lane && !charged) return this.execute(row, root);
+      if (!followers.length && !lane && !charged) return await this.execute(row, root);
       claimed.push(...followers);
       const rows = [row, ...followers];
       for (const member of rows) this.executing.add(member.id);
