@@ -166,9 +166,10 @@ export function shutdown() { return app.close(); }
 });
 
 describe('#5001 the five languages whose inventory grows re-chunk on their own, like the Lua grammar swap', () => {
-  test('CHUNKER_VERSION is unchanged; typescript, tsx, javascript, python and ruby carry revision 2', () => {
+  test('CHUNKER_VERSION is unchanged; typescript, tsx, javascript and python carry revision 2, ruby 3 (`class << self`)', () => {
     expect(CHUNKER_VERSION).toBe(8);
-    for (const language of ['typescript', 'tsx', 'javascript', 'python', 'ruby'] as const) expect(GRAMMAR_REVISIONS[language]).toBe(2);
+    for (const language of ['typescript', 'tsx', 'javascript', 'python'] as const) expect(GRAMMAR_REVISIONS[language]).toBe(2);
+    expect(GRAMMAR_REVISIONS.ruby).toBe(3);
     expect(grammarOnlyDrift('8;lua=1;elixir=1', chunkerStamp())).toEqual(new Set(['typescript', 'tsx', 'javascript', 'python', 'ruby']));
   });
 });
