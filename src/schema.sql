@@ -3638,7 +3638,10 @@ CREATE TABLE IF NOT EXISTS write_gate_receipts (
   detector_error   BOOLEAN NOT NULL DEFAULT false,
   request_id       TEXT,
   created_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
-  last_seen_at     TIMESTAMPTZ NOT NULL DEFAULT now()
+  last_seen_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
+  acknowledged_at  TIMESTAMPTZ,
+  acknowledged_by  TEXT,
+  acknowledged_revision TEXT
 );
 CREATE UNIQUE INDEX IF NOT EXISTS write_gate_receipts_target_idx ON write_gate_receipts (target_table, target_id, content_hash, detector_version);
 CREATE INDEX IF NOT EXISTS write_gate_receipts_seen_idx ON write_gate_receipts (last_seen_at);
