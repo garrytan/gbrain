@@ -146,11 +146,16 @@ export async function saveScopedCorrection(
     input.content_origin === 'tool_output' ||
     input.quoted === true ||
     input.attributed_to === 'other' ||
-    /^(?:quote|transcript):/i.test(input.provenance.trim())
+    /^(?:quote|transcript):/i.test(input.provenance.trim()) ||
+    /(?:quote|transcript)/i.test(channel)
   ) {
     lowerTo.push('external_untrusted');
-  } else if (input.content_origin === 'inferred' || input.attributed_to === 'assistant') {
+  }
+  if (input.content_origin === 'inferred' || input.attributed_to === 'assistant') {
     lowerTo.push('agent_written');
+  }
+  if (/^(?:connector|import):/i.test(channel.trim()) || /^import:/i.test(input.provenance.trim())) {
+    lowerTo.push('tool_observed');
   }
   const writeTrust = effectiveWriteTrust({
     channel: trustTier,
@@ -561,24 +566,29 @@ export async function resolveCurrentRules(
   // Enrich with trust/activation flags via typed readRowTrustRows (fail-closed for non-owner tiers on error).
   const flaggedIds = new Set<number>();
   let trustEnrichmentFailed = false;
-  if (allRows.length > 0 && !deadlineExceeded && (deadlineAtMs === null || Date.now() < deadlineAtMs)) {
-    try {
-      const trustRows = await engine.readRowTrustRows({
-        table: 'facts',
-        ids: allRows.map((r) => r.id),
-      });
-      for (const tr of trustRows) {
-        if (tr.flagged) flaggedIds.add(tr.id);
-      }
-    } catch (err) {
-      rethrowCapabilityRefusal(err);
+  if (allRows.length > 0) {
+    if (deadlineExceeded || (deadlineAtMs !== null && Date.now() >= deadlineAtMs)) {
+      deadlineExceeded = true;
       trustEnrichmentFailed = true;
-      extraFailures.push({
-        code: 'store_unavailable',
-        observable: true,
-        affects_completeness: true,
-        reason: 'trust_row_enrichment_unavailable',
-      });
+    } else {
+      try {
+        const trustRows = await engine.readRowTrustRows({
+          table: 'facts',
+          ids: allRows.map((r) => r.id),
+        });
+        for (const tr of trustRows) {
+          if (tr.flagged) flaggedIds.add(tr.id);
+        }
+      } catch (err) {
+        rethrowCapabilityRefusal(err);
+        trustEnrichmentFailed = true;
+        extraFailures.push({
+          code: 'store_unavailable',
+          observable: true,
+          affects_completeness: true,
+          reason: 'trust_row_enrichment_unavailable',
+        });
+      }
     }
   }
 
@@ -589,7 +599,7 @@ export async function resolveCurrentRules(
   const withdrawalCache = new Map<string, boolean>();
 
   for (const row of allRows) {
-    if (deadlineAtMs !== null && Date.now() >= deadlineAtMs) {
+    if (deadlineExceeded || (deadlineAtMs !== null && Date.now() >= deadlineAtMs)) {
       if (!deadlineExceeded) {
         deadlineExceeded = true;
         extraFailures.push({

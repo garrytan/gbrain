@@ -315,8 +315,8 @@ export function classifyRuleAuthority(input: {
     origin?.content_origin === 'user_said' || origin?.content_origin === 'tool_output' || origin?.content_origin === 'inferred'
       ? origin.content_origin
       : null;
-  const channel = typeof origin?.channel === 'string' ? origin.channel.toLowerCase() : '';
-  const source = typeof input.source === 'string' ? input.source.toLowerCase() : '';
+  const channel = typeof origin?.channel === 'string' ? origin.channel.trim().toLowerCase() : '';
+  const source = typeof input.source === 'string' ? input.source.trim().toLowerCase() : '';
   const attributedTo: FactAttribution | null =
     input.attributed_to === 'user' || input.attributed_to === 'assistant' || input.attributed_to === 'other'
       ? input.attributed_to
