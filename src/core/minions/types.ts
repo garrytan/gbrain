@@ -489,7 +489,7 @@ export function rowToMinionJob(row: Record<string, unknown>): MinionJob {
     max_children: (row.max_children as number) ?? null,
     timeout_ms: (row.timeout_ms as number) ?? null,
     lock_duration_ms: (row.lock_duration_ms as number) ?? null,
-    timeout_at: row.timeout_at ? new Date(row.timeout_at as string) : null,
+    timeout_at: deadlineOnLocalClock(row.timeout_at, row.db_now),
     remove_on_complete: row.remove_on_complete === true,
     remove_on_fail: row.remove_on_fail === true,
     idempotency_key: (row.idempotency_key as string) || null,
@@ -507,6 +507,18 @@ export function rowToMinionJob(row: Record<string, unknown>): MinionJob {
     finished_at: row.finished_at ? new Date(row.finished_at as string) : null,
     updated_at: new Date(row.updated_at as string),
   };
+}
+
+/**
+ * A job deadline on this process's clock. `timeout_at` is stamped by the database, while the worker's timer and the
+ * handler's `deadlineAtMs` are measured with `Date.now()`: compared directly, a worker whose clock runs ahead of the
+ * database by more than the timeout aborts every job at once. `dbNow` is the database clock read with the row; without
+ * it the stamp is returned as stored.
+ */
+export function deadlineOnLocalClock(timeoutAt: unknown, dbNow: unknown): Date | null {
+  if (!timeoutAt) return null;
+  const at = new Date(timeoutAt as string);
+  return dbNow ? new Date(Date.now() + at.getTime() - new Date(dbNow as string).getTime()) : at;
 }
 
 // ---------------------------------------------------------------------------

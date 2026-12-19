@@ -34,7 +34,8 @@ export interface JobInsertValues {
   backoff_type: string;
   backoff_delay: number;
   backoff_jitter: number;
-  delay_until: string | null;
+  /** Milliseconds until the job may run. Added to the database clock, which is what `promoteDelayed` compares `delay_until` with. */
+  delay_ms: number | null;
   parent_job_id: number | null;
   on_child_fail: string;
   max_children: number | null;
@@ -136,7 +137,7 @@ const INSERT_COLUMNS = `name, queue, status, priority, data, max_attempts, backo
 
 function insertStatement(v: JobInsertValues, depth: number): { text: string; params: unknown[] } {
   const stalled = v.max_stalled !== null;
-  const values = sqlFragment`${v.name}, ${v.queue}, ${v.status}, ${v.priority}, ${v.data}::jsonb, ${v.max_attempts}, ${v.backoff_type}, ${v.backoff_delay}, ${v.backoff_jitter}, ${v.delay_until}, ${v.parent_job_id}, ${v.on_child_fail}, ${depth}, ${v.max_children}, ${v.timeout_ms}, ${v.lock_duration_ms}, ${v.remove_on_complete}, ${v.remove_on_fail}, ${v.idempotency_key}, ${v.quiet_hours}::jsonb, ${v.stagger_key}, ${v.private_queue_owner_job_id}, ${v.private_queue_owner_token}, ${v.private_queue_lease_until}, ${v.submission_authority}::jsonb, ${v.spend_authorization}::text::jsonb`;
+  const values = sqlFragment`${v.name}, ${v.queue}, ${v.status}, ${v.priority}, ${v.data}::jsonb, ${v.max_attempts}, ${v.backoff_type}, ${v.backoff_delay}, ${v.backoff_jitter}, now() + ${v.delay_ms}::double precision * interval '1 millisecond', ${v.parent_job_id}, ${v.on_child_fail}, ${depth}, ${v.max_children}, ${v.timeout_ms}, ${v.lock_duration_ms}, ${v.remove_on_complete}, ${v.remove_on_fail}, ${v.idempotency_key}, ${v.quiet_hours}::jsonb, ${v.stagger_key}, ${v.private_queue_owner_job_id}, ${v.private_queue_owner_token}, ${v.private_queue_lease_until}, ${v.submission_authority}::jsonb, ${v.spend_authorization}::text::jsonb`;
   const conflict = v.idempotency_key ? sqlFragment`
            ON CONFLICT (idempotency_key) WHERE idempotency_key IS NOT NULL DO NOTHING` : sqlFragment``;
   return renderFragment(sqlFragment`INSERT INTO minion_jobs (${trustedSql(INSERT_COLUMNS)}${stalled ? trustedSql(', max_stalled') : trustedSql('')})
