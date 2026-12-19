@@ -23,6 +23,7 @@ import type { Database } from 'bun:sqlite';
 import { classifyItemFailure } from '../item-failure.ts';
 import {
   openHermesSnapshot,
+  type HermesCachedSessionRow,
   type HermesSessionDedupCache,
   type HermesSessionSeenSets,
 } from './hermes-snapshot.ts';
@@ -202,15 +203,27 @@ function isCompressedSummaryRow(flag: unknown): boolean {
   return false;
 }
 
-function extractHermesCompressedSummaryTrailingText(text: string): string | null {
+function splitHermesCompressedSummary(text: string): { summaryPrefix: string; trailing: string } {
+  let rawTrailing = '';
   if (HERMES_MERGED_PRIOR_CONTEXT_RE.test(text)) {
     const delimMatch = HERMES_MERGED_SUMMARY_DELIMITER_RE.exec(text);
-    if (!delimMatch || delimMatch.index === undefined) return null;
-    const trailing = extractAfterCompactionEndMarker(text.slice(delimMatch.index + delimMatch[0].length));
-    return trailing || null;
+    if (!delimMatch || delimMatch.index === undefined) return { summaryPrefix: text, trailing: '' };
+    rawTrailing = extractAfterCompactionEndMarker(text.slice(delimMatch.index + delimMatch[0].length));
+  } else {
+    rawTrailing = extractAfterCompactionEndMarker(text);
   }
-  const trailing = extractAfterCompactionEndMarker(text);
-  return trailing || null;
+  if (!rawTrailing) return { summaryPrefix: text, trailing: '' };
+  const unwrapped = stripHermesCompactionWrapper(rawTrailing);
+  if (!unwrapped) return { summaryPrefix: text, trailing: '' };
+  const trimmedEnd = text.trimEnd();
+  const summaryPrefix = trimmedEnd.endsWith(unwrapped)
+    ? trimmedEnd.slice(0, trimmedEnd.length - unwrapped.length).trim()
+    : '';
+  return { summaryPrefix, trailing: unwrapped };
+}
+
+function isolateScanOnlySummary(text: string): string {
+  return '---\n' + text + '\n---';
 }
 
 function recordFilteredHermesMessage(
@@ -226,16 +239,7 @@ function recordFilteredHermesMessage(
   }
 }
 
-interface SessionRow {
-  id: string;
-  title: string | null;
-  display_name: string | null;
-  started_at: number | null;
-  cwd: string | null;
-  model: string | null;
-  source: string | null;
-  parent_session_id: string | null;
-}
+type SessionRow = HermesCachedSessionRow;
 
 interface MessageRow {
   role: string;
@@ -341,22 +345,50 @@ function orderHermesSessionsTopologically(rows: SessionRow[]): {
   return { ordered, ancestorsById, cycleIds, referencedParentIds };
 }
 
+function getHermesReferencedParentIds(
+  db: Database,
+  hasParentSessionId: boolean,
+  dedupCache: HermesSessionDedupCache,
+): Set<string> {
+  if (dedupCache.referencedParentIds !== null) return dedupCache.referencedParentIds;
+  const set = new Set<string>();
+  if (hasParentSessionId) {
+    const refParentsSql = 'SELECT id, parent_session_id FROM sessions WHERE parent_session_id IS NOT NULL';
+    for (const r of db.query<{ id: string; parent_session_id: string | null }, []>(refParentsSql).all()) {
+      const pid = normalizeParentSessionId(r.parent_session_id, r.id);
+      if (pid) set.add(pid);
+    }
+  }
+  dedupCache.referencedParentIds = set;
+  return set;
+}
+
 function loadHermesTargetChain(
   db: Database,
   parentSessionIdExpr: string,
   targetSessionId: string,
-): { chain: SessionRow[]; ancestorsById: Map<string, string[]>; cycleIds: Set<string> } | null {
-  const sessionByIdSql =
-    'SELECT id, title, display_name, started_at, cwd, model, source, ' + parentSessionIdExpr + ' FROM sessions WHERE id = ?';
-  const byIdQuery = db.query<SessionRow, [string]>(sessionByIdSql);
-  const target = byIdQuery.get(targetSessionId);
-  if (!target || typeof target.id !== 'string' || !target.id) return null;
+  dedupCache: HermesSessionDedupCache,
+): { chain: SessionRow[]; cycleIds: Set<string> } | null {
+  let byIdQuery: ReturnType<Database['query']> | null = null;
+  const getSessionRow = (id: string): SessionRow | null => {
+    if (dedupCache.sessionsById.has(id)) return dedupCache.sessionsById.get(id) ?? null;
+    if (!byIdQuery) {
+      const sessionByIdSql =
+        'SELECT id, title, display_name, started_at, cwd, model, source, ' + parentSessionIdExpr + ' FROM sessions WHERE id = ?';
+      byIdQuery = db.query<SessionRow, [string]>(sessionByIdSql);
+    }
+    const found = (byIdQuery.get(id) as SessionRow | null | undefined) ?? null;
+    dedupCache.sessionsById.set(id, found && typeof found.id === 'string' && found.id ? found : null);
+    return dedupCache.sessionsById.get(id) ?? null;
+  };
+  const target = getSessionRow(targetSessionId);
+  if (!target) return null;
 
   const walked: SessionRow[] = [];
   const walkedIdx = new Map<string, number>();
-  let cur: SessionRow | null | undefined = target;
+  let cur: SessionRow | null = target;
   let cycleIdx = -1;
-  while (cur && typeof cur.id === 'string' && cur.id) {
+  while (cur) {
     const existing = walkedIdx.get(cur.id);
     if (existing !== undefined) {
       cycleIdx = existing;
@@ -365,7 +397,7 @@ function loadHermesTargetChain(
     walkedIdx.set(cur.id, walked.length);
     walked.push(cur);
     const parentId = normalizeParentSessionId(cur.parent_session_id, cur.id);
-    cur = parentId ? byIdQuery.get(parentId) : null;
+    cur = parentId ? getSessionRow(parentId) : null;
   }
 
   const cycleIds = new Set<string>();
@@ -383,14 +415,7 @@ function loadHermesTargetChain(
   } else {
     chain = walked.slice().reverse();
   }
-
-  const ancestorsById = new Map<string, string[]>();
-  const priorIds: string[] = [];
-  for (const row of chain) {
-    ancestorsById.set(row.id, priorIds.slice().reverse());
-    priorIds.push(row.id);
-  }
-  return { chain, ancestorsById, cycleIds };
+  return { chain, cycleIds };
 }
 
 function recordAncestorCheckpoint(
@@ -538,14 +563,16 @@ function parseHermesSession(
 
     let afterCompaction: string;
     if (compressedSummary) {
-      afterCompaction = role === 'user' ? (extractHermesCompressedSummaryTrailingText(text) ?? '') : '';
+      const split = role === 'user' ? splitHermesCompressedSummary(text) : { summaryPrefix: text, trailing: '' };
+      afterCompaction = split.trailing;
       if (!afterCompaction) {
         filteredSyntheticRows++;
         recordFilteredHermesMessage(filteredMessageIds, role, ts, text);
-        if (!HERMES_COMPACTION_PREFIX_RE.test(text) && !HERMES_MERGED_PRIOR_CONTEXT_RE.test(text)) {
-          notices.push({ before: Number.POSITIVE_INFINITY, text });
-        }
+        notices.push({ before: Number.POSITIVE_INFINITY, text: isolateScanOnlySummary(text) });
         continue;
+      }
+      if (split.summaryPrefix) {
+        notices.push({ before: Number.POSITIVE_INFINITY, text: isolateScanOnlySummary(split.summaryPrefix) });
       }
     } else if (role === 'user') {
       afterCompaction = stripHermesCompactionWrapper(text) ?? '';
@@ -671,27 +698,21 @@ export const hermesAdapter: TranscriptAdapter = {
     let unexplainedEmptyRows = 0;
     let partialError: string | undefined;
     try {
+      const dedupCache = handle.getSessionDedupCache();
       let orderedSessions: SessionRow[];
-      let ancestorsById: Map<string, string[]>;
+      let ancestorsById: Map<string, string[]> | null = null;
       let cycleIds: Set<string>;
       let referencedParentIds: Set<string>;
+      const targetedMode = opts.sessionId !== undefined;
       try {
         const { hasParentSessionId, parentSessionIdExpr } = handle.getSessionsSchema();
-        if (opts.sessionId !== undefined) {
-          const loaded = loadHermesTargetChain(db, parentSessionIdExpr, opts.sessionId);
+        if (targetedMode) {
+          const loaded = loadHermesTargetChain(db, parentSessionIdExpr, opts.sessionId!, dedupCache);
           orderedSessions = loaded ? loaded.chain : [];
-          ancestorsById = loaded ? loaded.ancestorsById : new Map();
           cycleIds = loaded ? loaded.cycleIds : new Set();
-          referencedParentIds = new Set<string>();
-          for (const s of orderedSessions) {
-            if (s.id !== opts.sessionId) referencedParentIds.add(s.id);
-          }
-          if (hasParentSessionId && orderedSessions.length > 0) {
-            const hasChildSql = 'SELECT 1 AS hit FROM sessions WHERE parent_session_id = ? LIMIT 1';
-            if (db.query<{ hit: number }, [string]>(hasChildSql).get(opts.sessionId)) {
-              referencedParentIds.add(opts.sessionId);
-            }
-          }
+          referencedParentIds = orderedSessions.length > 0
+            ? getHermesReferencedParentIds(db, hasParentSessionId, dedupCache)
+            : new Set<string>();
         } else {
           const allSessionsSql =
             'SELECT id, title, display_name, started_at, cwd, model, source, ' +
@@ -703,6 +724,8 @@ export const hermesAdapter: TranscriptAdapter = {
           ancestorsById = topo.ancestorsById;
           cycleIds = topo.cycleIds;
           referencedParentIds = topo.referencedParentIds;
+          dedupCache.referencedParentIds = topo.referencedParentIds;
+          for (const s of orderedSessions) dedupCache.sessionsById.set(s.id, s);
         }
       } catch (err) {
         // Missing/renamed tables = host schema drift, not a crash.
@@ -718,35 +741,55 @@ export const hermesAdapter: TranscriptAdapter = {
       if (orderedSessions.length > 0) {
         // Older stores may lack tool columns, display_kind, message_uid, or _compressed_summary; select them only when present.
         const { toolColumns, displayKindExpr, messageUidExpr, compressedSummaryExpr } = handle.getMessagesSchema();
-        const msgQuery = db.query<MessageRow, [string]>(
-          toolColumns
-            ? 'SELECT role, content, timestamp, tool_call_id, ' + displayKindExpr + ', ' + messageUidExpr + ', ' + compressedSummaryExpr + ' FROM messages WHERE session_id = ? ' +
-              "AND (role IN ('user','assistant') OR (role = 'tool' AND tool_name = 'clarify')) ORDER BY timestamp, id"
-            : 'SELECT role, content, timestamp, NULL AS tool_call_id, ' + displayKindExpr + ', ' + messageUidExpr + ', ' + compressedSummaryExpr + ' FROM messages WHERE session_id = ? ' +
-              "AND role IN ('user','assistant') ORDER BY timestamp, id",
-        );
-        const dedupCache = handle.getSessionDedupCache();
-        for (const row of orderedSessions) {
-          const isTarget = opts.sessionId === undefined || row.id === opts.sessionId;
-          const ancestorIds = ancestorsById.get(row.id) ?? [];
+        const orderByTs =
+          "ORDER BY CASE WHEN typeof(timestamp) IN ('integer', 'real') AND timestamp > 0 THEN 0 ELSE 1 END, timestamp, id";
+        const msgSql = toolColumns
+          ? 'SELECT role, content, timestamp, tool_call_id, ' + displayKindExpr + ', ' + messageUidExpr + ', ' + compressedSummaryExpr + ' FROM messages WHERE session_id = ? ' +
+            "AND (role IN ('user','assistant') OR (role = 'tool' AND tool_name = 'clarify')) " + orderByTs
+          : 'SELECT role, content, timestamp, NULL AS tool_call_id, ' + displayKindExpr + ', ' + messageUidExpr + ', ' + compressedSummaryExpr + ' FROM messages WHERE session_id = ? ' +
+            "AND role IN ('user','assistant') " + orderByTs;
+        const msgQuery = db.query<MessageRow, [string]>(msgSql);
+        let chainFailedReason: string | undefined;
+        for (let idx = 0; idx < orderedSessions.length; idx++) {
+          const row = orderedSessions[idx]!;
+          const isTarget = !targetedMode || row.id === opts.sessionId;
           const cachedFailure = dedupCache.failedSessions.get(row.id);
           if (cachedFailure !== undefined) {
+            if (targetedMode && !chainFailedReason) chainFailedReason = cachedFailure;
             skippedLines++;
             if (!partialError) partialError = cachedFailure;
             continue;
           }
-          const failedAncestor = ancestorIds.find((id) => dedupCache.failedSessions.has(id));
-          if (failedAncestor !== undefined) {
-            const reason = dedupCache.failedSessions.get(failedAncestor)!;
-            dedupCache.failedSessions.set(row.id, reason);
+          if (targetedMode && chainFailedReason !== undefined) {
+            dedupCache.failedSessions.set(row.id, chainFailedReason);
             skippedLines++;
-            if (!partialError) partialError = reason;
+            if (!partialError) partialError = chainFailedReason;
             continue;
           }
           if (!isTarget) {
             const cachedOwn = dedupCache.ownBySession.get(row.id);
             if (cachedOwn) {
-              recordAncestorCheckpoint(dedupCache, row.id, cachedOwn, ancestorIds, cycleIds);
+              const needsCheckpoint =
+                idx > 0 &&
+                idx % HERMES_ANCESTOR_CHECKPOINT_STRIDE === 0 &&
+                !dedupCache.checkpoints.has(row.id);
+              if (needsCheckpoint) {
+                const cpAncestors = orderedSessions.slice(0, idx).map((s) => s.id).reverse();
+                recordAncestorCheckpoint(dedupCache, row.id, cachedOwn, cpAncestors, cycleIds);
+              }
+              continue;
+            }
+          }
+          const ancestorIds = targetedMode
+            ? orderedSessions.slice(0, idx).map((s) => s.id).reverse()
+            : (ancestorsById!.get(row.id) ?? []);
+          if (!targetedMode) {
+            const failedAncestor = ancestorIds.find((id) => dedupCache.failedSessions.has(id));
+            if (failedAncestor !== undefined) {
+              const reason = dedupCache.failedSessions.get(failedAncestor)!;
+              dedupCache.failedSessions.set(row.id, reason);
+              skippedLines++;
+              if (!partialError) partialError = reason;
               continue;
             }
           }
@@ -767,6 +810,7 @@ export const hermesAdapter: TranscriptAdapter = {
             if (classifyItemFailure(err).scope === 'run') throw err;
             const errMsg = 'malformed hermes session ' + row.id + ': ' + (err instanceof Error ? err.message : String(err));
             dedupCache.failedSessions.set(row.id, errMsg);
+            if (targetedMode && !chainFailedReason) chainFailedReason = errMsg;
             skippedLines++;
             if (!partialError) partialError = errMsg;
           }
@@ -796,7 +840,11 @@ export const hermesAdapter: TranscriptAdapter = {
       zeroSessionsReason:
         sessions === 0
           ? expectedEmpty
-            ? 'all user turns in store were filtered synthetic notices'
+            ? dedupedCarriedRows > 0 && filteredSyntheticRows === 0
+              ? 'all turns in store were deduplicated carried copies'
+              : dedupedCarriedRows > 0
+                ? 'all turns in store were filtered synthetic notices or deduplicated carried copies'
+                : 'all user turns in store were filtered synthetic notices'
             : 'no sessions with user/assistant text messages in store'
           : undefined,
     };

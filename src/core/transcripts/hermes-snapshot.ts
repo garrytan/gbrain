@@ -53,10 +53,23 @@ export interface HermesSessionSeenSets {
   exactKeys: Set<string>;
 }
 
+export interface HermesCachedSessionRow {
+  id: string;
+  title: string | null;
+  display_name: string | null;
+  started_at: number | null;
+  cwd: string | null;
+  model: string | null;
+  source: string | null;
+  parent_session_id: string | null;
+}
+
 export interface HermesSessionDedupCache {
   readonly ownBySession: Map<string, HermesSessionSeenSets>;
   readonly checkpoints: Map<string, HermesSessionSeenSets>;
   readonly failedSessions: Map<string, string>;
+  readonly sessionsById: Map<string, HermesCachedSessionRow | null>;
+  referencedParentIds: Set<string> | null;
 }
 
 export interface HermesSnapshotHandle {
@@ -231,6 +244,8 @@ export function openHermesSnapshot(path: string, opts: OpenHermesSnapshotOpts): 
           ownBySession: new Map(),
           checkpoints: new Map(),
           failedSessions: new Map(),
+          sessionsById: new Map(),
+          referencedParentIds: null,
         };
       }
       return sessionDedupCache;
@@ -241,6 +256,8 @@ export function openHermesSnapshot(path: string, opts: OpenHermesSnapshotOpts): 
       sessionDedupCache?.ownBySession.clear();
       sessionDedupCache?.checkpoints.clear();
       sessionDedupCache?.failedSessions.clear();
+      sessionDedupCache?.sessionsById.clear();
+      if (sessionDedupCache) sessionDedupCache.referencedParentIds = null;
       sessionDedupCache = null;
       try {
         openDb.close();

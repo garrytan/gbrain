@@ -959,4 +959,255 @@ describe('Hermes compression deduplication and rotated continuation sessions (#1
       pool.close();
     }
   });
+
+  // ── (j) _compressed_summary=1 bare-echo redaction across standard, merged, assistant summaries + dangling-label isolation ──
+  const baseTs = Math.floor(Date.parse('2026-12-16T09:00:00Z') / 1000);
+  test('(j) _compressed_summary=1 standard, merged, and assistant summaries seed bare-echo redaction without dangling-label bleed', async () => {
+    const dbPath = join(dir, 'compressed-summary-echo.db');
+    const db = createModernHermesDb(dbPath);
+    const insSess = db.prepare('INSERT INTO sessions (id, source, parent_session_id, started_at) VALUES (?, ?, ?, ?)');
+    insSess.run('s-summary-echo', 'cli', null, baseTs);
+    insSess.run('s-dangling-iso', 'cli', null, baseTs + 100);
+    const ins = db.prepare(
+      'INSERT INTO messages (session_id, role, content, timestamp, _compressed_summary, message_uid) VALUES (?, ?, ?, ?, ?, ?)',
+    );
+
+    const stdSecret = ['acme', 'std', 'summary', '7711'].join('-');
+    const mergedSecret = ['acme', 'merged', 'summary', '8822'].join('-');
+    const assistantSecret = ['acme', 'asst', 'summary', '9933'].join('-');
+
+    ins.run(
+      's-summary-echo',
+      'user',
+      '[CONTEXT COMPACTION — REFERENCE ONLY] Summary.\napi_key: ' + stdSecret,
+      baseTs + 1,
+      1,
+      null,
+    );
+    ins.run(
+      's-summary-echo',
+      'user',
+      'Compacted summary.\npassword: ' +
+        mergedSecret +
+        '\n\n--- END OF CONTEXT SUMMARY — respond to the message below, not the summary above ---\n\nRun the release checklist.',
+      baseTs + 2,
+      1,
+      'uid-merged-turn',
+    );
+    ins.run(
+      's-summary-echo',
+      'assistant',
+      '[CONTEXT SUMMARY] Assistant notes.\naccess_token: ' + assistantSecret,
+      baseTs + 3,
+      1,
+      null,
+    );
+    ins.run(
+      's-summary-echo',
+      'assistant',
+      'Checked ' + stdSecret + ' and ' + mergedSecret + ' and ' + assistantSecret + ' cleanly.',
+      baseTs + 4,
+      0,
+      'uid-echo-reply',
+    );
+
+    const benignFirstLine = 'buildtoken4499xyz';
+    ins.run('s-dangling-iso', 'user', benignFirstLine + '\nSummary body without secrets.', baseTs + 101, 1, null);
+    ins.run('s-dangling-iso', 'user', 'We mentioned ' + benignFirstLine + ' earlier.', baseTs + 102, 0, 'iso-1');
+    ins.run('s-dangling-iso', 'user', 'Please rotate the API key:', baseTs + 103, 0, 'iso-2');
+    db.close();
+
+    const loadedEcho = await loadSession('hermes', 's-summary-echo', [dbPath]);
+    expect(loadedEcho).not.toBeNull();
+    expect(loadedEcho!.session.messages.map((m) => m.text)).toEqual([
+      'Run the release checklist.',
+      'Checked ' + stdSecret + ' and ' + mergedSecret + ' and ' + assistantSecret + ' cleanly.',
+    ]);
+    const redactedEcho = redactSession(loadedEcho!.session, { patterns: [] });
+    const echoJoined = redactedEcho.session.messages.map((m) => m.text).join('\n');
+    expect(echoJoined).not.toContain(stdSecret);
+    expect(echoJoined).not.toContain(mergedSecret);
+    expect(echoJoined).not.toContain(assistantSecret);
+    expect(redactedEcho.session.messages[0]!.text).toBe('Run the release checklist.');
+
+    const loadedIso = await loadSession('hermes', 's-dangling-iso', [dbPath]);
+    expect(loadedIso).not.toBeNull();
+    const redactedIso = redactSession(loadedIso!.session, { patterns: [] });
+    expect(redactedIso.session.messages[0]!.text).toBe('We mentioned ' + benignFirstLine + ' earlier.');
+  });
+
+  // ── (k) NULL / non-positive timestamp duplicates must not suppress valid-timestamp turns ──
+  test('(k) NULL and non-positive timestamp duplicates sort after valid timestamps and preserve real turns', async () => {
+    const dbPath = join(dir, 'null-ts-order.db');
+    const db = new Database(dbPath);
+    db.exec(`
+      CREATE TABLE sessions (
+        id TEXT PRIMARY KEY, source TEXT NOT NULL, display_name TEXT, model TEXT,
+        started_at REAL NOT NULL, ended_at REAL, cwd TEXT, title TEXT, parent_session_id TEXT
+      );
+      CREATE TABLE messages (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL,
+        role TEXT NOT NULL, content TEXT, timestamp REAL,
+        tool_call_id TEXT, tool_name TEXT, display_kind TEXT,
+        message_uid TEXT, _compressed_summary INTEGER DEFAULT 0
+      );
+    `);
+    db.prepare('INSERT INTO sessions (id, source, started_at) VALUES (?, ?, ?)').run('s-null-ts', 'cli', baseTs);
+    const ins = db.prepare(
+      'INSERT INTO messages (session_id, role, content, timestamp, message_uid) VALUES (?, ?, ?, ?, ?)',
+    );
+    ins.run('s-null-ts', 'user', 'Keep this real turn.', null, 'uid-real-1');
+    ins.run('s-null-ts', 'assistant', 'Keep this real reply.', 0, 'uid-real-2');
+    ins.run('s-null-ts', 'user', 'Keep this real turn.', baseTs + 10, 'uid-real-1');
+    ins.run('s-null-ts', 'assistant', 'Keep this real reply.', baseTs + 20, 'uid-real-2');
+    db.close();
+
+    const loaded = await loadSession('hermes', 's-null-ts', [dbPath]);
+    expect(loaded).not.toBeNull();
+    expect(loaded!.session.messages).toHaveLength(2);
+    expect(loaded!.session.messages[0]).toMatchObject({
+      role: 'user',
+      timestamp: iso(baseTs + 10),
+      text: 'Keep this real turn.',
+    });
+    expect(loaded!.session.messages[1]).toMatchObject({
+      role: 'assistant',
+      timestamp: iso(baseTs + 20),
+      text: 'Keep this real reply.',
+    });
+    const keptId1 = archiveMessageId({ role: 'user', timestamp: iso(baseTs + 10), text: 'Keep this real turn.' });
+    const keptId2 = archiveMessageId({ role: 'assistant', timestamp: iso(baseTs + 20), text: 'Keep this real reply.' });
+    expect(loaded!.session.filteredMessageIds ?? []).not.toContain(keptId1);
+    expect(loaded!.session.filteredMessageIds ?? []).not.toContain(keptId2);
+  });
+
+  // ── (l) Nested compaction wrappers and negative PRIOR CONTEXT guards on _compressed_summary=1 ──
+  test('(l) unwraps nested compaction wrappers inside _compressed_summary=1 and drops malformed PRIOR CONTEXT rows', async () => {
+    const dbPath = join(dir, 'nested-and-guards.db');
+    const db = createModernHermesDb(dbPath);
+    db.prepare('INSERT INTO sessions (id, source, started_at) VALUES (?, ?, ?)').run('s-nested', 'cli', baseTs);
+    const ins = db.prepare(
+      'INSERT INTO messages (session_id, role, content, timestamp, _compressed_summary, message_uid) VALUES (?, ?, ?, ?, ?, ?)',
+    );
+    ins.run('s-nested', 'user', 'Deploy widget-api to staging.', baseTs + 1, 0, 'uid-deploy');
+    ins.run(
+      's-nested',
+      'user',
+      '[PRIOR CONTEXT — previous turn]\nEarlier notes.\n\n[END OF PRIOR CONTEXT]\n\nSummary block.\n\n--- END OF CONTEXT SUMMARY — respond to the message below, not the summary above ---\n\n[CONTEXT COMPACTION — REFERENCE ONLY] Inner summary.\n\n--- END OF CONTEXT SUMMARY — respond to the message below, not the summary above ---\n\nDeploy widget-api to staging.',
+      baseTs + 2,
+      1,
+      'uid-deploy',
+    );
+    ins.run(
+      's-nested',
+      'user',
+      '[PRIOR CONTEXT — previous turn]\nEarlier notes.\n\n[END OF PRIOR CONTEXT]\n\nSummary block.\n\n--- END OF CONTEXT SUMMARY — respond to the message below, not the summary above ---\n\n[CONTEXT COMPACTION — REFERENCE ONLY] Inner summary.\n\n--- END OF CONTEXT SUMMARY — respond to the message below, not the summary above ---\n\nVerify smoke metrics.',
+      baseTs + 3,
+      1,
+      'uid-smoke',
+    );
+    ins.run(
+      's-nested',
+      'user',
+      '[PRIOR CONTEXT — previous turn]\nQuoted --- END OF CONTEXT SUMMARY — respond to the message below, not the summary above ---\nShould not leak.',
+      baseTs + 4,
+      1,
+      null,
+    );
+    ins.run(
+      's-nested',
+      'user',
+      '[PRIOR CONTEXT — previous turn]\nQuoted --- END OF CONTEXT SUMMARY — respond to the message below, not the summary above ---\n[END OF PRIOR CONTEXT]\nPure summary with no trailing turn.',
+      baseTs + 5,
+      1,
+      null,
+    );
+    db.close();
+
+    const { sessions } = await drainHermes(dbPath);
+    expect(sessions).toHaveLength(1);
+    expect(sessions[0]!.messages.map((m) => m.text)).toEqual([
+      'Deploy widget-api to staging.',
+      'Verify smoke metrics.',
+    ]);
+  });
+
+  // ── (m) Checkpoint eviction past HERMES_MAX_ANCESTOR_CHECKPOINTS (16) + cached referencedParentIds ──
+  test('(m) evicts oldest checkpoint past 16 while preserving dedup via ownBySession and caches session graph', async () => {
+    const dbPath = join(dir, 'checkpoint-eviction.db');
+    const db = createModernHermesDb(dbPath);
+    const insSess = db.prepare('INSERT INTO sessions (id, source, parent_session_id, started_at) VALUES (?, ?, ?, ?)');
+    const insMsg = db.prepare(
+      'INSERT INTO messages (session_id, role, content, timestamp, message_uid) VALUES (?, ?, ?, ?, ?)',
+    );
+    for (let c = 0; c < 17; c++) {
+      const chainBase = baseTs + c * 1000;
+      for (let d = 0; d < 34; d++) {
+        const sid = `ev-c${c}-d${d}`;
+        const rawPid = d === 0 ? null : c === 0 && d === 33 ? `  ev-c${c}-d${d - 1}  ` : `ev-c${c}-d${d - 1}`;
+        insSess.run(sid, 'cli', rawPid, chainBase + d * 10);
+        if (d === 0) {
+          insMsg.run(sid, 'user', `Root turn for chain ${c}`, chainBase + 1, `ev-uid-${c}-root`);
+        } else if (d === 33) {
+          insMsg.run(sid, 'user', `Root turn for chain ${c}`, chainBase + 1, `ev-uid-${c}-root`);
+          insMsg.run(sid, 'user', `Leaf turn for chain ${c}`, chainBase + d * 10 + 1, `ev-uid-${c}-leaf`);
+        } else {
+          insMsg.run(sid, 'user', `Mid turn ${c}-${d}`, chainBase + d * 10 + 1, `ev-uid-${c}-${d}`);
+        }
+      }
+    }
+    insSess.run('ev-c0-extra-leaf', 'cli', 'ev-c0-d32', baseTs + 20000);
+    insMsg.run('ev-c0-extra-leaf', 'user', 'Root turn for chain 0', baseTs + 1, 'ev-uid-0-root');
+    insMsg.run('ev-c0-extra-leaf', 'user', 'Extra leaf turn after eviction', baseTs + 20001, 'ev-uid-0-extra');
+    db.close();
+
+    const pool = createHermesSnapshotPool();
+    try {
+      const { handle } = pool.acquire(dbPath, { cap: 64 * 1024 * 1024 });
+      for (let c = 0; c < 17; c++) {
+        const leaf = await loadSession('hermes', `ev-c${c}-d33`, [dbPath], { snapshotPool: pool });
+        expect(leaf).not.toBeNull();
+        expect(leaf!.session.messages.map((m) => m.text)).toEqual([`Leaf turn for chain ${c}`]);
+      }
+      const cache = handle.getSessionDedupCache();
+      expect(cache.checkpoints.size).toBe(16);
+      expect(cache.checkpoints.has('ev-c0-d32')).toBe(false);
+      expect(cache.checkpoints.has('ev-c16-d32')).toBe(true);
+      expect(cache.referencedParentIds?.has('ev-c0-d32')).toBe(true);
+      expect(cache.ownBySession.has('ev-c0-d33')).toBe(false);
+
+      const extraLeaf = await loadSession('hermes', 'ev-c0-extra-leaf', [dbPath], { snapshotPool: pool });
+      expect(extraLeaf).not.toBeNull();
+      expect(extraLeaf!.session.messages.map((m) => m.text)).toEqual(['Extra leaf turn after eviction']);
+    } finally {
+      pool.close();
+    }
+  });
+
+  // ── (n) Carried-only empty session reports accurate zeroSessionsReason ──
+  test('(n) reports carried-copy zeroSessionsReason when a targeted child has only deduplicated carried rows', async () => {
+    const dbPath = join(dir, 'carried-only-empty.db');
+    const db = createModernHermesDb(dbPath);
+    const insSess = db.prepare('INSERT INTO sessions (id, source, parent_session_id, started_at) VALUES (?, ?, ?, ?)');
+    insSess.run('co-parent', 'cli', null, baseTs);
+    insSess.run('co-child', 'cli', 'co-parent', baseTs + 60);
+    const ins = db.prepare(
+      'INSERT INTO messages (session_id, role, content, timestamp, message_uid) VALUES (?, ?, ?, ?, ?)',
+    );
+    ins.run('co-parent', 'user', 'Parent only turn.', baseTs + 1, 'co-uid-1');
+    ins.run('co-child', 'user', 'Parent only turn.', baseTs + 1, 'co-uid-1');
+    db.close();
+
+    const gen = hermesAdapter.parse(dbPath, { sessionId: 'co-child' });
+    const sessions: ParsedSession[] = [];
+    let diag!: FileDiagnostics;
+    for (;;) {
+      const step = await gen.next();
+      if (step.done) { diag = step.value; break; }
+      sessions.push(step.value);
+    }
+    expect(sessions).toHaveLength(0);
+    expect(diag.expectedEmpty).toBe(true);
+    expect(diag.zeroSessionsReason).toBe('all turns in store were deduplicated carried copies');
+  });
 });
