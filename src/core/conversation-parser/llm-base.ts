@@ -52,9 +52,17 @@ export type CallShape = 'polish' | 'fallback';
  *   `${shape}:${model}:${sha256(content)}`
  *
  * Module-scope: lives across calls within ONE process. Cleared via
- * `_resetLlmCacheForTests` in tests.
+ * `_resetLlmCacheForTests` in tests. A resident worker parses every chat
+ * page its cycles reach, so only the most recently used results stay here
+ * (Map order is the LRU order); the table cache below is the durable layer.
  */
+const LLM_CACHE_MAX_ENTRIES = 256;
 const llmCache: Map<string, unknown> = new Map();
+function cacheLlmResult(key: string, value: unknown): void {
+  llmCache.delete(key);
+  llmCache.set(key, value);
+  if (llmCache.size > LLM_CACHE_MAX_ENTRIES) llmCache.delete(llmCache.keys().next().value!);
+}
 let cacheHits = 0;
 let cacheMisses = 0;
 
@@ -177,7 +185,9 @@ export async function runLlmCall<TOutput>(
   // Layer 1: in-process cache.
   if (llmCache.has(key)) {
     cacheHits++;
-    return llmCache.get(key) as TOutput;
+    const hit = llmCache.get(key) as TOutput;
+    cacheLlmResult(key, hit);
+    return hit;
   }
 
   // Layer 2: DB cache.
@@ -186,7 +196,7 @@ export async function runLlmCall<TOutput>(
       const dbHit = await readDbCache<TOutput>(opts.engine, key);
       if (dbHit !== null) {
         cacheHits++;
-        llmCache.set(key, dbHit);
+        cacheLlmResult(key, dbHit);
         return dbHit;
       }
     } catch {
@@ -231,7 +241,7 @@ export async function runLlmCall<TOutput>(
   if (parsed === null) return null;
 
   // Cache success in both layers.
-  llmCache.set(key, parsed);
+  cacheLlmResult(key, parsed);
   if (opts.engine) {
     try {
       await writeDbCache(opts.engine, key, opts.shape, modelStr, parsed);
