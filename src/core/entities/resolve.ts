@@ -822,10 +822,11 @@ export async function resolveStrictEntityReference(
     try {
       const params: unknown[] = [source_id, trimmed.toLowerCase(), token];
       const policy = resolvePagePolicySql('p', ctx, params);
+      // `title %`, not `lower(title) %`: pg_trgm folds case itself, and idx_pages_trgm indexes `title`, so the OR stays indexed.
       const rows = await engine.executeRaw<{ slug: string; title: string; type: string | null }>(
         `SELECT p.slug, p.title, p.type FROM pages p
           WHERE p.source_id = $1 AND p.deleted_at IS NULL${policy} AND NOT ${retiredPageSql('p')}
-            AND (lower(p.title) = $2 OR lower(p.title) % $2 OR p.slug ILIKE '%' || $3 || '%')
+            AND (lower(p.title) = $2 OR p.title % $2 OR p.slug ILIKE '%' || $3 || '%')
           ORDER BY GREATEST(similarity(lower(p.title), $2), similarity(p.slug, $3)) DESC, p.slug ASC
           LIMIT 5`,
         params,
@@ -875,10 +876,11 @@ export async function entityReferenceCandidates(
   if (named.length) return named.map(r => r.slug);
   const nearParams: unknown[] = [source_id, trimmed.toLowerCase(), token];
   const nearPolicy = resolvePagePolicySql('p', ctx, nearParams);
+  // `title %`, not `lower(title) %`: pg_trgm folds case itself, and idx_pages_trgm indexes `title`, so the OR stays indexed.
   const near = await engine.executeRaw<{ slug: string; title: string; type: string | null }>(
     `SELECT p.slug, p.title, p.type FROM pages p
       WHERE p.source_id = $1 AND p.deleted_at IS NULL AND NOT ${retiredPageSql('p')}${nearPolicy}
-        AND (lower(p.title) = $2 OR lower(p.title) % $2 OR p.slug ILIKE '%' || $3 || '%')
+        AND (lower(p.title) = $2 OR p.title % $2 OR p.slug ILIKE '%' || $3 || '%')
       ORDER BY GREATEST(similarity(lower(p.title), $2), similarity(p.slug, $3)) DESC, p.slug ASC
       LIMIT 20`,
     nearParams,
@@ -1218,6 +1220,7 @@ async function tryFuzzyMatch(
   try {
     const params: unknown[] = [source_id, lc, fragment];
     const policy = resolvePagePolicySql('pages', ctx, params);
+    // `title %`, not `lower(title) %`: pg_trgm folds case itself, and idx_pages_trgm indexes `title`, so the OR stays indexed.
     const rows = await engine.executeRaw<{ slug: string; title: string; type: string | null; score: number }>(
       `SELECT slug, title, type,
          GREATEST(
@@ -1230,7 +1233,7 @@ async function tryFuzzyMatch(
          AND NOT ${retiredPageSql('pages')}${policy}
          AND (
            lower(title) = $2
-           OR lower(title) % $2
+           OR title % $2
            OR slug ILIKE '%' || $3 || '%'
          )
        ORDER BY score DESC, slug ASC

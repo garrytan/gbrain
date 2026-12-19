@@ -213,8 +213,9 @@ export async function duplicateCheck(engine: BrainEngine, c: Pick<PeopleCandidat
     const list = [...pages].sort();
     if (list.length === 1) return { status: 'merge_suggestion', pages: list };
     if (list.length > 1) return { status: 'ambiguous', pages: list };
+    // `title %` (pg_trgm's default 0.3 threshold, as in findByTitleFuzzy) is the indexed prefilter of the 0.6 similarity.
     const [near] = await engine.executeRaw<{ slug: string }>(`SELECT p.slug FROM pages p WHERE p.source_id = $1 AND p.deleted_at IS NULL AND p.type = 'person'
-        AND similarity(lower(p.title), lower($2)) > 0.6 ORDER BY similarity(lower(p.title), lower($2)) DESC, p.slug LIMIT 1`, [c.source_id, c.name]).catch((err: unknown) => { rethrowCapabilityRefusal(err); return []; }); // silent-read-ok: the near-name hint is optional (pg_trgm may be missing)
+        AND p.title % $2 AND similarity(lower(p.title), lower($2)) > 0.6 ORDER BY similarity(lower(p.title), lower($2)) DESC, p.slug LIMIT 1`, [c.source_id, c.name]).catch((err: unknown) => { rethrowCapabilityRefusal(err); return []; }); // silent-read-ok: the near-name hint is optional (pg_trgm may be missing)
     return { status: 'new', pages: [], ...(near ? { near: near.slug } : {}) };
   } catch (err) {
     rethrowCapabilityRefusal(err);

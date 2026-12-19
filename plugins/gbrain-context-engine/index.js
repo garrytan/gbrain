@@ -1028,7 +1028,7 @@ $fn$;`,Woe=`${el}[A-Za-z0-9]|[A-Za-z0-9]${el}`});async function bT(e,t,n){if(n.l
               AND ( lower(p.title) = ANY(${[...t.titlesLc]}::text[])
                  OR p.slug = ANY(${[...t.exactSlugs]}::text[])
                  OR p.slug LIKE ANY(${[...t.slugSuffixes]}::text[])
-                 OR (lower(p.title) LIKE ANY(${[...o]}::text[]) AND p.type = 'person') ) ORDER BY p.id`:Ae`SELECT p.slug, p.source_id, p.title, p.type, p.frontmatter, ${r} AS compiled_truth
+                 OR (p.title ILIKE ANY(${[...o]}::text[]) AND p.type = 'person') ) ORDER BY p.id`:Ae`SELECT p.slug, p.source_id, p.title, p.type, p.frontmatter, ${r} AS compiled_truth
              FROM pages p
             WHERE ${n}
               AND p.source_id = ANY(${i}::text[])
