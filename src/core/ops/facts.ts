@@ -13,6 +13,7 @@ import { contentChunkDate } from '../search/chunk-header.ts';
 import { fenceTranscriptText, quoteFacts, quoteSearchRows } from '../search/transcript-quote.ts';
 import { randomUUID } from 'node:crypto';
 import { readHolders } from './context.ts';
+import { parseJsonStringArray } from '../op-flag-tokens.ts';
 /**
  * Hot-memory (facts) operation cluster — pure move from operations.ts
  * (v0.46.x tranche 3): extract_facts, the extended `recall` verb, the
@@ -704,9 +705,14 @@ const AMBIGUOUS_ENTITY_SUGGESTION = 'These are different entities in different s
 const ENTITIES_ANY_OF: ParamDef[] = [{ type: 'array', items: { type: 'string' } }, { type: 'string' }];
 function parseEntityList(v: unknown, op = 'context_pack'): string[] {
   if (v === undefined || v === null) return [];
-  if (typeof v === 'string') return v.split(',').map((s) => s.trim()).filter(Boolean);
-  if (Array.isArray(v) && v.every((x) => typeof x === 'string')) return v.map((x) => x.trim()).filter(Boolean);
-  throw verbError('invalid_params', `${op}: entities must be an array of strings or a comma-separated string.`, 'Pass entities as a string array or comma-separated string.');
+  if (typeof v === 'string') {
+    const json = parseJsonStringArray(v);
+    if (json.kind === 'array') return json.items.map((s) => s.trim()).filter(Boolean);
+    if (json.kind === 'not_json_array') return v.split(',').map((s) => s.trim()).filter(Boolean);
+  } else if (Array.isArray(v) && v.every((x) => typeof x === 'string')) {
+    return v.map((x) => x.trim()).filter(Boolean);
+  }
+  throw verbError('invalid_params', `${op}: entities must be a string array, JSON array of strings, or comma-separated string.`, 'Pass entities as a native string array (["people/alice-example", "companies/acme-example"]), JSON string array, or comma-separated string.');
 }
 
 // #4761: price the RENDERED line (+ newline), never raw fields; packToBudget treats <= 0 as uncapped, so drop explicitly.
