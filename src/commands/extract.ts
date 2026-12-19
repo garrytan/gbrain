@@ -926,10 +926,10 @@ async function extractFromDB(engine: BrainEngine, result: ExtractResult, subcomm
       const r = await (await import('./extract-timeline-db.ts')).extractTimelineFromDB(engine, { ...o, completed: completed?.timeline });
       Object.assign(result, { timeline_entries_created: r.created, pages_processed: Math.max(result.pages_processed, r.pages) }, r.refused + r.pending ? { timeline_refused: r.refused + r.pending } : {});
     }
-    if (completed) await clearExtractDbLinksCheckpoint(engine);
   } finally {
     if (completed) await stampCompletedIntersection(engine, completed.links, completed.timeline);
   }
+  if (completed) await clearExtractDbLinksCheckpoint(engine); // #11967: only after the stamp, so a failed stamp leaves the run resumable
 }
 
 
