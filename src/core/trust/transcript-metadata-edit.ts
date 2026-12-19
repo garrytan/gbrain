@@ -26,7 +26,7 @@ import type { PageSnapshot } from '../page-state/types.ts';
 import type { WriteRequest } from '../persistence/model.ts';
 import { ACTIVATION_REASON_FAMILIES } from '../eligibility/sql.ts';
 import { verifiedContentAuthor } from '../persistence/content-author-schema.ts';
-import { hasReceiptAckColumns, isImportedTranscriptPage } from './acknowledgments.ts';
+import { hasReceiptAckColumns, isImportedTranscriptPage, pageAckRevision } from './acknowledgments.ts';
 import { frontmatterTrustCaps } from './channel.ts';
 import { gateField, loadAgentActivationMode } from './gate-outcomes.ts';
 
@@ -204,11 +204,12 @@ export async function readPriorAcknowledgedTranscriptReceipt(
   const pageTier = storedTrustTier(rows[0]!.page_trust_tier);
   const requiredTier = expectedTier ?? pageTier;
   if (pageTier !== requiredTier) return null;
-  // Fail closed: EVERY existing active flag receipt on this page must already be acknowledged at priorRevision and matching tier.
+  const priorAckRevision = pageAckRevision(input.priorRevision, pageTier);
+  // Fail closed: EVERY existing active flag receipt on this page must already be acknowledged at priorAckRevision and matching tier.
   if (!rows.every(r =>
     r.acknowledged_at !== null
     && r.acknowledged_by
-    && r.acknowledged_revision === input.priorRevision
+    && r.acknowledged_revision === priorAckRevision
     && r.tier === requiredTier
   )) return null;
   const matchingVersion = rows.filter(r => Number(r.detector_version) === expectedDetectorVersion);
@@ -223,7 +224,7 @@ export async function readPriorAcknowledgedTranscriptReceipt(
   return {
     acknowledged_at: new Date(latest.acknowledged_at as string).toISOString(),
     acknowledged_by: latest.acknowledged_by!,
-    priorRevision: input.priorRevision,
+    priorRevision: priorAckRevision,
   };
 }
 
@@ -298,11 +299,12 @@ export async function reapplyPreservedTranscriptAck(
   tx: Pick<BrainEngine, 'executeRaw'>,
   input: { pageId: number; contentHash: string; detectorVersion: number; priorAck: PriorAcknowledgedReceipt },
 ): Promise<boolean> {
-  const [page] = await tx.executeRaw<{ rev: string }>(
-    'SELECT knowledge_revision::text AS rev FROM pages WHERE id = $1 AND deleted_at IS NULL',
+  const [page] = await tx.executeRaw<{ rev: string; trust_tier: string | null }>(
+    'SELECT knowledge_revision::text AS rev, trust_tier FROM pages WHERE id = $1 AND deleted_at IS NULL',
     [input.pageId],
   );
   if (!page?.rev) return false;
+  const nextAckRevision = pageAckRevision(page.rev, storedTrustTier(page.trust_tier));
   const updated = await tx.executeRaw<{ id: string }>(
     `UPDATE write_gate_receipts
         SET acknowledged_at = $4::timestamptz, acknowledged_by = $5, acknowledged_revision = $6
@@ -310,7 +312,7 @@ export async function reapplyPreservedTranscriptAck(
         AND ((content_hash = $2 AND detector_version = $3)
              OR (acknowledged_at IS NOT NULL AND acknowledged_revision = $7))
       RETURNING id::text AS id`,
-    [String(input.pageId), input.contentHash, input.detectorVersion, input.priorAck.acknowledged_at, input.priorAck.acknowledged_by, page.rev, input.priorAck.priorRevision],
+    [String(input.pageId), input.contentHash, input.detectorVersion, input.priorAck.acknowledged_at, input.priorAck.acknowledged_by, nextAckRevision, input.priorAck.priorRevision],
   );
   return updated.length > 0;
 }

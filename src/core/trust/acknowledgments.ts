@@ -21,10 +21,26 @@ import { CONNECTOR_AUTHOR_PREFIX, LEGACY_AUTHOR_PREFIX, TRUSTED_IMPORTER_VIAS } 
 import { principalLabel } from './allow-rules.ts';
 import { readPageTrustState } from './page-handlers.ts';
 import { formatTrustRef, pageRef, resolvePageRef, type TrustRef } from './refs.ts';
-import { compareTrust, storedTrustTier, trustLabel, type TrustTier } from './tier.ts';
+import { compareTrust, storedTrustTier, TRUST_TIERS, trustLabel, type TrustTier } from './tier.ts';
 import type { OwnerActionPreview, OwnerActionResult } from './owner-actions.ts';
 
 const ACTIVATION_FAMILIES_SQL = ACTIVATION_REASON_FAMILIES.map(f => `'${f}'`).join(',');
+const VALID_TRUST_TIERS_SQL = TRUST_TIERS.map(t => `'${t}'`).join(', ');
+
+/**
+ * Canonical page acknowledgment token binding `pages.knowledge_revision` and
+ * normalized `pages.trust_tier` so tier-only downgrades (e.g. `propagateTierLowering`)
+ * invalidate prior acknowledgments immediately even when `knowledge_revision`
+ * does not advance.
+ */
+export function pageAckRevision(knowledgeRevision: string, tier: TrustTier): string {
+  return `${knowledgeRevision}@${tier}`;
+}
+
+/** SQL mirror of `pageAckRevision` matching `storedTrustTier`. */
+export function pageAckRevisionSql(alias: string): string {
+  return `(${alias}.knowledge_revision::text || '@' || CASE WHEN ${alias}.trust_tier IN (${VALID_TRUST_TIERS_SQL}) THEN ${alias}.trust_tier ELSE 'unknown' END)`;
+}
 
 /**
  * Deterministic SQL digest of a fact's material content columns (TRUST_CONTENT_COLUMNS.facts
@@ -241,17 +257,18 @@ async function loadAckTarget(engine: BrainEngine, ref: TrustRef, source?: string
     if (receipts.length === 0) {
       throw opError('invalid_params', `${label} has no active write-gate warning to acknowledge.`, 'gbrain trust review lists items with active warnings.');
     }
-    const alreadyCurrent = receipts.every(r => r.acknowledged_at !== null && r.acknowledged_revision === state.revision);
+    const ackRevision = pageAckRevision(state.revision, state.tier);
+    const alreadyCurrent = receipts.every(r => r.acknowledged_at !== null && r.acknowledged_revision === ackRevision);
     return {
       table: 'pages',
       targetId: state.pageId,
       ref: label,
       tier: state.tier,
-      revision: state.revision,
+      revision: ackRevision,
       receipts,
       alreadyCurrent,
-      confirmCode: `ack-${hash8(`${label}@${state.revision}`)}`,
-      binding: bindingOf({ kind: 'ack_page', pageId: state.pageId, tier: state.tier, revision: state.revision, receipts: receipts.map(r => [r.id, r.content_hash, r.detector_version, r.reason_families]) }),
+      confirmCode: `ack-${hash8(`${label}@${ackRevision}`)}`,
+      binding: bindingOf({ kind: 'ack_page', pageId: state.pageId, tier: state.tier, revision: ackRevision, receipts: receipts.map(r => [r.id, r.content_hash, r.detector_version, r.reason_families]) }),
       summary: `Acknowledge warning on page ${label} at revision ${state.revision.slice(0, 8)}; clears it from default trust review without raising its trust tier ("${trustLabel(state.tier)}") or changing activation policy`,
     };
   }
@@ -308,7 +325,8 @@ export async function applyAcknowledgeTarget(
         'SELECT knowledge_revision::text AS revision, trust_tier, deleted_at FROM pages WHERE id = $1 FOR SHARE',
         [target.targetId],
       );
-      if (!locked || locked.deleted_at || locked.revision !== target.revision || storedTrustTier(locked.trust_tier) !== target.tier) {
+      const lockedTier = storedTrustTier(locked?.trust_tier);
+      if (!locked || locked.deleted_at || lockedTier !== target.tier || pageAckRevision(locked.revision, lockedTier) !== target.revision) {
         throw opError('preview_changed', `${target.ref} changed after you approved it; nothing was changed.`, 'Run the command again.');
       }
     } else {

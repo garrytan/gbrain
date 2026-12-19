@@ -58,6 +58,7 @@ import {
   captureBenignSegmentedTagAck, isBenignTranscriptMetadataEdit, readPriorAcknowledgedTranscriptReceipt, tagsHaveInstructionHit,
 } from '../src/core/trust/transcript-metadata-edit.ts';
 import { insertTrustProposal } from '../src/core/trust/proposals.ts';
+import { propagateTierLowering } from '../src/core/trust/propagation.ts';
 import { LEGACY_EMBEDDING_CONFIG } from './helpers/legacy-embedding-config.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 import { testBackends } from './helpers/test-backends.ts';
@@ -100,8 +101,17 @@ async function expectOpError(promise: Promise<unknown>): Promise<OperationError>
   throw new Error('Expected OperationError to be thrown');
 }
 
-const run = (ctx: OperationContext, op: string, params: Record<string, unknown>) =>
-  operationsByName[op].handler(ctx, { request_id: randomUUID(), ...params }) as Promise<Record<string, any>>;
+const run = async (ctx: OperationContext, op: string, params: Record<string, unknown>): Promise<Record<string, any>> => {
+  const request = { request_id: randomUUID(), ...params };
+  for (let replay = 0; ; replay++) {
+    try {
+      return await operationsByName[op].handler(ctx, request) as Record<string, any>;
+    } catch (err) {
+      if (!(err instanceof OperationError) || err.code !== 'write_pending' || replay >= 20) throw err;
+      await Bun.sleep(500);
+    }
+  }
+};
 
 const notePage = (title: string, body: string, extraFm = '') =>
   `---\ntype: note\ntitle: ${title}\n${extraFm}---\n${body}\n`;
@@ -1119,7 +1129,7 @@ for (const kind of testBackends()) {
       const b = await newBrain();
       const ackRef = async (ref: string) => {
         const prev = await previewOwnerAction(engine, { action: 'acknowledge', ref });
-        await applyOwnerAction(engine, { action: 'acknowledge', ref }, { binding: prev.binding, confirmation: { via: 'tty' } });
+        return applyOwnerAction(engine, { action: 'acknowledge', ref }, { binding: prev.binding, confirmation: { via: 'tty' } });
       };
       const unmanaged = async <T>(fn: () => Promise<T>): Promise<T> => {
         await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
@@ -1280,6 +1290,48 @@ for (const kind of testBackends()) {
       }
       expect(logs.some(l => l.includes('collapsed imported transcript warning'))).toBe(true);
       expect(logs.some(l => l.includes('Truncated:'))).toBe(true);
+
+      // 6. Tier-only downgrade via propagateTierLowering (without advancing knowledge_revision) invalidates page acknowledgment
+      const propSlug = 'notes/propagated-tier-downgrade';
+      await run(b.agent, 'put_page', { slug: propSlug, content: notePage('Derived Page', POISON) });
+      const propRef = `p:${b.sourceId}/${propSlug}`;
+      const [propPageBefore] = await engine.executeRaw<{ id: number; knowledge_revision: string; trust_tier: string }>(
+        `SELECT id, knowledge_revision::text AS knowledge_revision, trust_tier FROM pages WHERE source_id = $1 AND slug = $2`,
+        [b.sourceId, propSlug],
+      );
+      expect(propPageBefore!.trust_tier).toBe('agent_written');
+      await ackRef(propRef);
+      expect((await buildTrustReview(engine, { sourceId: b.sourceId })).items.some(i => i.ref === propRef)).toBe(false);
+      const explainBefore = await explainTrust(engine, propRef);
+      expect(explainBefore[0]!.gate.receipts.some(r => r.acknowledged_current === true)).toBe(true);
+      const previewBefore = await previewOwnerAction(engine, { action: 'acknowledge', ref: propRef });
+      expect(previewBefore.requires_owner_confirmation).toBe(false);
+
+      // Seed an external_untrusted input fact + derivation_inputs edge and run real propagateTierLowering
+      const inputFact = await run(b.agent, 'remember', { fact: 'Untrusted upstream input.', kind: 'fact', provenance: 'chat', content_origin: 'tool_output' });
+      await unmanaged(() => engine.executeRaw(
+        `INSERT INTO derivation_inputs (derived_table, derived_id, input_table, input_id) VALUES ('pages', $1, 'facts', $2)`,
+        [String(propPageBefore!.id), String(inputFact.id)],
+      ));
+      const lowered = await unmanaged(() => engine.transaction(tx => propagateTierLowering(tx, [{ table: 'facts', id: Number(inputFact.id) }])));
+      expect(lowered.some(r => r.table === 'pages' && r.id === Number(propPageBefore!.id) && r.from === 'agent_written' && r.to === 'external_untrusted')).toBe(true);
+      const [propPageAfter] = await engine.executeRaw<{ knowledge_revision: string; trust_tier: string }>(
+        `SELECT knowledge_revision::text AS knowledge_revision, trust_tier FROM pages WHERE id = $1`,
+        [propPageBefore!.id],
+      );
+      expect(propPageAfter!.trust_tier).toBe('external_untrusted');
+      expect(propPageAfter!.knowledge_revision).toBe(propPageBefore!.knowledge_revision);
+
+      // Warning MUST re-surface in default trust review, explain must mark ack stale, and re-ack must require confirmation
+      const revAfterProp = await buildTrustReview(engine, { sourceId: b.sourceId });
+      expect(revAfterProp.items.some(i => i.ref === propRef)).toBe(true);
+      const explainAfter = await explainTrust(engine, propRef);
+      expect(explainAfter[0]!.gate.receipts.every(r => r.acknowledged_current === false)).toBe(true);
+      const previewAfter = await previewOwnerAction(engine, { action: 'acknowledge', ref: propRef });
+      expect(previewAfter.requires_owner_confirmation).toBe(true);
+      const reAck = await ackRef(propRef);
+      expect(reAck).toMatchObject({ status: 'acknowledged', tier: 'external_untrusted', prior_tier: 'external_untrusted', detail: { trust_promoted: false } });
+      expect((await buildTrustReview(engine, { sourceId: b.sourceId })).items.some(i => i.ref === propRef)).toBe(false);
     }), 120_000);
   });
 }

@@ -39,7 +39,7 @@ import { claimPendingSql, TRUST_CLAIM_RESUME_COMMAND } from './claim-state.ts';
 import { listTrustAllowRules, type TrustAllowRule } from './allow-rules.ts';
 import { isQuarantined, QUARANTINE_FILTER_FRAGMENT } from '../quarantine.ts';
 import {
-  factAckRevisionSql, hasReceiptAckColumns, isTranscriptPageSql, transcriptProviderSql, unacknowledgedFlagReceiptSql,
+  factAckRevisionSql, hasReceiptAckColumns, isTranscriptPageSql, pageAckRevision, pageAckRevisionSql, transcriptProviderSql, unacknowledgedFlagReceiptSql,
 } from './acknowledgments.ts';
 
 export const TRUST_REVIEW_KINDS = ['proposal', 'lowered_page', 'preference', 'hold', 'contradiction', 'flagged_page'] as const;
@@ -355,7 +355,7 @@ async function flaggedPages(
   opts: { hasGateTable: boolean; hasAckCols: boolean; activationMode: AgentActivationMode; fetchCap: number | null; expandTranscripts: boolean },
 ): Promise<{ items: TrustReviewItem[]; total: number; nonTranscriptTotal: number; transcriptTotal: number; transcriptGroups: TrustReviewTranscriptGroup[] }> {
   if (!opts.hasGateTable) return { items: [], total: 0, nonTranscriptTotal: 0, transcriptTotal: 0, transcriptGroups: [] };
-  const receiptClause = unacknowledgedFlagReceiptSql('pages', 'p', 'p.knowledge_revision::text', {
+  const receiptClause = unacknowledgedFlagReceiptSql('pages', 'p', pageAckRevisionSql('p'), {
     family: 'activation',
     includeAcknowledged: filter.includeAcknowledged,
     hasAckColumns: opts.hasAckCols,
@@ -817,7 +817,7 @@ export async function explainTrust(engine: BrainEngine, refOrQuery: string, opts
       const state = await readPageTrustState(engine, sourceId, slug);
       if (!state) throw opError('page_not_found', `No live page ${pageRef(sourceId, slug)}.`, 'Check the slug and --source.');
       const [row] = await engine.executeRaw<{ write_origin: unknown }>('SELECT write_origin FROM pages WHERE id = $1', [state.pageId]);
-      const gate = await gateReceipts(engine, 'pages', state.pageId, state.revision);
+      const gate = await gateReceipts(engine, 'pages', state.pageId, pageAckRevision(state.revision, state.tier));
       const quarantined = isQuarantined(state.snapshot.page.frontmatter);
       const view = await claimView(engine, sourceId, state.tier, row?.write_origin, gate);
       return [{ ref: pageRef(sourceId, slug), kind: 'page', source_id: sourceId, tier: state.tier, label: view.label, write_origin: originOf(row?.write_origin),
