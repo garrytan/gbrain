@@ -14,9 +14,9 @@ import { configureGateway, resetGateway, __setDecideTransportForTests } from '..
 import { insertCalibration, __resetDecideStoreForTests } from '../../src/core/ai/decide/store.ts';
 import { packShape } from '../../src/core/ai/decide/pack.ts';
 import {
-  enqueueReviewCandidate, listReviewProposals, registerReviewAcceptHandler, reviewProposalIdsFromSweep, runReviewLane,
+  enqueueReviewCandidate, getReviewProposal, listReviewProposals, registerReviewAcceptHandler, reviewProposalIdsFromSweep, runReviewLane,
 } from '../../src/core/ai/decide/review-lane.ts';
-import { acceptReviewProposal } from '../../src/core/facts/proposal-review.ts';
+import { acceptReviewProposal, rejectReviewProposal, undoReviewProposal } from '../../src/core/facts/proposal-review.ts';
 
 let engine: PGLiteEngine;
 let calls = 0;
@@ -78,6 +78,9 @@ describe('duplicate_page review', () => {
     const r = await runReviewLane(engine, { kind: 'duplicate_page' });
     const [p] = await listReviewProposals(engine);
     expect((await acceptReviewProposal(engine, p!.id)).status).toBe('accepted_no_action');
+    expect((await getReviewProposal(engine, p!.id))?.status).toBe('accepted_no_action');
+    expect(await engine.getPage('companies/acme-example', { sourceId: 'default' })).not.toBeNull();
+    expect(await engine.getPage('companies/acme-example-inc', { sourceId: 'default' })).not.toBeNull();
     expect(await reviewProposalIdsFromSweep(engine, r.sweep_id, { includeWithdrawals: false })).toEqual([]);
 
     await resetPgliteState(engine);
@@ -87,6 +90,7 @@ describe('duplicate_page review', () => {
     await engine.executeRaw(`INSERT INTO decide_review_proposals (kind, source_id, sweep_id, a_ref, b_ref, p_action) VALUES ('duplicate_page','default','s1','a','b',0.97)`);
     const [q] = await listReviewProposals(engine);
     expect((await acceptReviewProposal(engine, q!.id)).status).toBe('accepted');
+    expect((await getReviewProposal(engine, q!.id))?.status).toBe('accepted');
     expect(seen).toEqual(['a=b']);
   });
 
@@ -96,5 +100,28 @@ describe('duplicate_page review', () => {
     const r = await runReviewLane(engine, { kind: 'duplicate_page' });
     expect(r).toMatchObject({ effective: 'off', inactive: 'review_kind_off' });
     expect(calls).toBe(0);
+  });
+
+  test('duplicate_page and duplicate_entity cover accept, reject, and undo refusals cleanly', async () => {
+    for (const kind of ['duplicate_page', 'duplicate_entity'] as const) {
+      const id = (await engine.insertDecideReviewProposal({
+        kind, source_id: 'default', sweep_id: `s-${kind}-rej`, a_ref: 'companies/acme-example', b_ref: 'companies/acme-example-inc',
+        subject: '*', visibility: null, p_action: 0.96, threshold: 0.9, model_resolved: 'jev-1.13.0', question_version: '1', receipt: null,
+      }))!;
+      expect(await undoReviewProposal(engine, id)).toMatchObject({ id: `r${id}`, action: 'undo', status: 'refused', reason: 'undo_unsupported' });
+      expect((await getReviewProposal(engine, id))?.status).toBe('pending');
+      expect(await rejectReviewProposal(engine, id)).toEqual({ id: `r${id}`, action: 'reject', status: 'rejected' });
+      expect((await getReviewProposal(engine, id))?.status).toBe('rejected');
+      expect(await engine.getPage('companies/acme-example', { sourceId: 'default' })).not.toBeNull();
+      expect(await engine.getPage('companies/acme-example-inc', { sourceId: 'default' })).not.toBeNull();
+    }
+    const entId = (await engine.insertDecideReviewProposal({
+      kind: 'duplicate_entity', source_id: 'default', sweep_id: 's-entity-acc', a_ref: 'companies/acme-example', b_ref: 'companies/widget-example',
+      subject: '*', visibility: null, p_action: 0.96, threshold: 0.9, model_resolved: 'jev-1.13.0', question_version: '1', receipt: null,
+    }))!;
+    expect((await acceptReviewProposal(engine, entId)).status).toBe('accepted_no_action');
+    expect((await getReviewProposal(engine, entId))?.status).toBe('accepted_no_action');
+    expect(await engine.getPage('companies/acme-example', { sourceId: 'default' })).not.toBeNull();
+    expect(await engine.getPage('companies/widget-example', { sourceId: 'default' })).not.toBeNull();
   });
 });
