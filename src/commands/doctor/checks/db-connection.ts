@@ -12,6 +12,11 @@
  */
 
 import { loadConfig, gbrainPath, configPath, getDbUrlSource, type DbUrlSource } from '../../../core/config.ts';
+import { tryLoadConfig } from '../../../cli/safe-config.ts';
+import { inspectPgliteDatabasePath } from '../../../core/pglite-path-guard.ts';
+import { diagnoseInvalidGbrainHome, readConfigFileStrict } from '../../../core/gbrain-home-guard.ts';
+import { redactUrlsInText } from '../../../core/url-redact.ts';
+import { redactConnectionInfo } from '../../../core/audit/redact-connection-info.ts';
 import type { Action } from '../../../core/agent-output.ts';
 import { agentFix, doctorVerify } from '../check-fix.ts';
 import { exclusiveFix, liveServeOwner } from '../../../core/exclusive-fix.ts';
@@ -50,24 +55,36 @@ async function runPgliteDataDir(ctx: DoctorContext): Promise<Check[]> {
     try { cfgForProbe = loadConfig(); } catch { /* no config — nothing to diagnose */ }
     const pgliteInitFailed = !engine && !fastMode && cfgForProbe?.engine === 'pglite';
 
+    const pathIssue = typeof cfgForProbe?.database_path === 'string'
+      ? inspectPgliteDatabasePath(cfgForProbe.database_path)
+      : null;
     let dirVerdict: import('../../../core/pglite-repair.ts').PgliteDirDiagnosis['verdict'] | undefined;
     if (pgliteInitFailed) {
-      try {
-        const { inspectPgliteDataDir } = await import('../../../core/pglite-repair.ts');
-        const { resolve } = await import('node:path');
-        // Absolutize: a RELATIVE database_path would make the sidecar/backup
-        // lookups resolve against doctor's cwd instead of the engine's.
-        const pgliteDataDir = resolve(cfgForProbe!.database_path || gbrainPath('brain.pglite'));
-        const diagnosis = inspectPgliteDataDir(pgliteDataDir);
-        dirVerdict = diagnosis.verdict;
-        checks.push(computePgliteDataDirCheck(pgliteDataDir, diagnosis));
-      } catch {
-        // Best-effort: an unreadable config or fs failure must not stop doctor.
+      if (pathIssue) {
+        checks.push({
+          name: 'pglite_data_dir',
+          status: 'fail',
+          message: `${pathIssue.message} ${pathIssue.suggestion}`.trim(),
+          details: { code: pathIssue.code, reason: pathIssue.reason },
+        });
+      } else {
+        try {
+          const { inspectPgliteDataDir } = await import('../../../core/pglite-repair.ts');
+          const { resolve } = await import('node:path');
+          // Absolutize: a RELATIVE database_path would make the sidecar/backup
+          // lookups resolve against doctor's cwd instead of the engine's.
+          const pgliteDataDir = resolve(cfgForProbe!.database_path || gbrainPath('brain.pglite'));
+          const diagnosis = inspectPgliteDataDir(pgliteDataDir);
+          dirVerdict = diagnosis.verdict;
+          checks.push(computePgliteDataDirCheck(pgliteDataDir, diagnosis));
+        } catch {
+          // Best-effort: an unreadable config or fs failure must not stop doctor.
+        }
       }
     }
 
     // #6649: a healthy PGLite brain nearing the backup-archive cap is warned before `gbrain backup create` refuses.
-    if (engine && !fastMode && cfgForProbe?.engine === 'pglite' && cfgForProbe.database_path) {
+    if (engine && !fastMode && cfgForProbe?.engine === 'pglite' && cfgForProbe.database_path && !pathIssue) {
       try {
         const { resolve } = await import('node:path');
         const sizeCheck = backupSizeCheck(resolve(cfgForProbe.database_path));
@@ -77,7 +94,7 @@ async function runPgliteDataDir(ctx: DoctorContext): Promise<Check[]> {
       }
     }
 
-    const dirExplainsFailure = dirVerdict === 'locked' || dirVerdict === 'missing';
+    const dirExplainsFailure = pathIssue !== null || dirVerdict === 'locked' || dirVerdict === 'missing';
     if (probeRequested || (pgliteInitFailed && !dirExplainsFailure)) {
       progress.start('doctor.pglite_probe');
       const stopHb = startHeartbeat(progress, 'pglite scratch-store probe (cold start, can take 5–20s)…');
@@ -90,7 +107,7 @@ async function runPgliteDataDir(ctx: DoctorContext): Promise<Check[]> {
             realInitFailed: pgliteInitFailed && !dirExplainsFailure,
             storeDamageEvidence:
               dirVerdict === 'wal-corruption-likely' || dirVerdict === 'unsupported-layout',
-            realStorePath: cfgForProbe?.database_path,
+            realStorePath: pathIssue ? undefined : cfgForProbe?.database_path,
           }),
         );
       } finally {
@@ -136,7 +153,7 @@ export const pgliteDataDirEntry: DoctorEntry = {
 async function pgbouncerPrepareCheck(): Promise<Check | null> {
   try {
     const { resolvePrepare } = await import('../../../core/db.ts');
-    const config = loadConfig();
+    const config = tryLoadConfig();
     const url = config?.database_url || '';
     if (!url) return null;
     const prepare = resolvePrepare(url);
@@ -191,7 +208,7 @@ function classifiedConnectionCheck(e: unknown, dbSource?: DbUrlSource): Check {
     return { name: 'connection', status: 'fail', readiness_state: 'unknown', message: `${String(legacy.message)} The database checks did not run.`,
       details: { reason: 'legacy_owner_unverified' }, fix: legacy.fix };
   }
-  const d = classifyPgAccessError(e, { url: loadConfig()?.database_url ?? null });
+  const d = classifyPgAccessError(e, { url: (() => { try { return loadConfig()?.database_url ?? null; } catch { /* silent-read-ok: doctor reports unreadable config separately */ return null; } })() });
   const source = describeUrlSource(dbSource ?? getDbUrlSource());
   return {
     name: 'connection',
@@ -207,17 +224,75 @@ function classifiedConnectionCheck(e: unknown, dbSource?: DbUrlSource): Check {
  * E10: where the database URL came from, in words an agent can act on: the
  * environment variable, or the key in the config file under GBRAIN_HOME.
  */
+function safeDoctorConfigPath(): string {
+  try { return configPath(); } catch { /* silent-read-ok: invalid GBRAIN_HOME diagnosed separately */ return process.env.GBRAIN_HOME ?? '~/.gbrain/config.json'; }
+}
+
 export function describeUrlSource(source: DbUrlSource | undefined): string | null {
   if (source === 'env:GBRAIN_DATABASE_URL') return 'the GBRAIN_DATABASE_URL environment variable';
   if (source === 'env:DATABASE_URL') return 'the DATABASE_URL environment variable';
-  if (source === 'config-file') return `database_url in ${configPath()}`;
-  if (source === 'config-file-path') return `database_path in ${configPath()}`;
+  if (source === 'config-file') return `database_url in ${safeDoctorConfigPath()}`;
+  if (source === 'config-file-path') return `database_path in ${safeDoctorConfigPath()}`;
   return null;
 }
 
 function dbRepairFix(why: string): Action {
   return agentFix(['gbrain', 'db-repair'], `${why} \`gbrain db-repair\` diagnoses the database URL and access without changing anything (it prints the --yes command for a safe fix).`, 'connection',
     { docs: 'docs/ENGINES.md#engine-detection-and-access-repair' });
+}
+
+function isOfflineConfigFailure(e: unknown): boolean {
+  if (!e || typeof e !== 'object') return false;
+  const rec = e as { code?: unknown; reason?: unknown };
+  return (
+    rec.code === 'config_error' ||
+    rec.reason === 'config_unreadable' ||
+    rec.reason === 'gbrain_home' ||
+    rec.reason === 'path_is_url' ||
+    rec.reason === 'path_unexpanded_home' ||
+    rec.reason === 'path_not_empty' ||
+    rec.reason === 'path_empty' ||
+    rec.reason === 'invalid_path' ||
+    rec.reason === 'unknown_brain' ||
+    rec.reason === 'unsafe_mount_boundary'
+  );
+}
+
+function offlineConfigFailureCheck(e: unknown): Check {
+  const err = e as { message?: unknown; why?: unknown; suggestion?: unknown; reason?: unknown; code?: unknown; fix?: unknown };
+  const rawDetail = typeof err.suggestion === 'string' && err.suggestion
+    ? err.suggestion
+    : typeof err.why === 'string' && err.why
+      ? err.why
+      : '';
+  const detail = rawDetail ? redactConnectionInfo(redactUrlsInText(rawDetail)) : '';
+  const rawMsg = typeof err.message === 'string' ? err.message : String(e);
+  const message = redactConnectionInfo(redactUrlsInText([rawMsg, rawDetail].filter(Boolean).join(' ')));
+  const reason = typeof err.reason === 'string' ? err.reason : 'config_unreadable';
+  const validFix = err.fix && typeof err.fix === 'object' && typeof (err.fix as { why?: unknown }).why === 'string'
+    ? (err.fix as Action)
+    : undefined;
+  return {
+    name: 'connection',
+    status: 'fail',
+    message,
+    readiness_state: 'unknown',
+    details: {
+      reason,
+      ...(typeof err.code === 'string' ? { code: err.code } : {}),
+      ...(detail ? { fix_hint: detail } : {}),
+    },
+    ...(validFix ? { fix: validFix } : {}),
+  };
+}
+
+function probeFastModeConfigError(): unknown {
+  try {
+    readConfigFileStrict(configPath);
+    return null;
+  } catch (err) {
+    return isOfflineConfigFailure(err) ? err : null;
+  }
 }
 
 async function runOfflineConnection(ctx: DoctorContext): Promise<Check[]> {
@@ -233,6 +308,19 @@ async function runOfflineConnection(ctx: DoctorContext): Promise<Check[]> {
     if (connectError instanceof DoctorBudgetError) {
       // #6696 B1: the connect was still pending at the run's deadline: unknown, not an outage.
       checks.push(budgetUnknownCheck('connection', connectError.elapsedMs, ctx.deadline?.budgetMs ?? connectError.elapsedMs));
+    } else if (!fastMode && isOfflineConfigFailure(connectError)) {
+      checks.push(offlineConfigFailureCheck(connectError));
+    } else if (fastMode && diagnoseInvalidGbrainHome()) {
+      const badHome = diagnoseInvalidGbrainHome()!;
+      checks.push({
+        name: 'connection',
+        status: 'fail',
+        message: `${badHome.message} ${badHome.suggestion}`.trim(),
+        readiness_state: 'unknown',
+        details: { reason: badHome.reason, code: 'config_error', fix_hint: badHome.suggestion },
+      });
+    } else if (fastMode && probeFastModeConfigError()) {
+      checks.push(offlineConfigFailureCheck(probeFastModeConfigError()));
     } else if (!fastMode && dbSource && connectError !== undefined) {
       // 2c-bis: a REAL connect failure — synthesize the classified check so
       // `checks[name=="connection"]` exists in every failure shape.
@@ -244,7 +332,7 @@ async function runOfflineConnection(ctx: DoctorContext): Promise<Check[]> {
       } else if (!fastMode && dbSource) {
         msg = `Could not connect to configured DB (URL from ${dbSource}: ${describeUrlSource(dbSource)}); filesystem checks only`;
       } else {
-        msg = `No database configured (filesystem checks only; no URL in the environment or in ${configPath()}). Set GBRAIN_DATABASE_URL or run \`gbrain init\`.`;
+        msg = `No database configured (filesystem checks only; no URL in the environment or in ${safeDoctorConfigPath()}). Set GBRAIN_DATABASE_URL or run \`gbrain init\`.`;
       }
       checks.push({
         name: 'connection', status: 'warn', message: msg, readiness_state: 'unknown',

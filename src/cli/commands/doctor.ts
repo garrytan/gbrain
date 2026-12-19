@@ -5,6 +5,7 @@
  */
 import { finishCliTeardown, setCliExitVerdict } from '../../core/cli-force-exit.ts';
 import { getDbUrlSource, isThinClient, loadConfig } from '../../core/config.ts';
+import { tryLoadConfig } from '../safe-config.ts';
 import {
   classifyPgAccessError as classifyDbAccessError,
   formatDbAccessMarker as formatDbMarker,
@@ -22,7 +23,7 @@ export async function run(args: string[], ctx: CliDispatchContext): Promise<void
   // has remote_mcp set, every DB-bound check is irrelevant. Route to the
   // outbound-HTTP probe set in `src/core/doctor-remote.ts` and return
   // before any local-engine work.
-  const cfgForDoctor = loadConfig();
+  const cfgForDoctor = tryLoadConfig();
   if (isThinClient(cfgForDoctor)) {
     // #6696 B2: --tier, or --only naming brain checks, asks the serve (run_doctor / get_brain_health) or hands off; never the full report.
     const { parseOnlyChecks, doctorCheckNames } = await import('../../commands/doctor/registry.ts');
@@ -139,7 +140,7 @@ async function runLocalDoctor(args: string[], ctx: CliDispatchContext): Promise<
       // db-availability loop: doctor is what agents run when things break —
       // the marker here feeds the skills/db-repair trigger. Best-effort.
       try {
-        const d = classifyDbAccessError(e, { url: loadConfig()?.database_url ?? null, brainId: dbMarkerBrainId() });
+        const d = classifyDbAccessError(e, { url: tryLoadConfig()?.database_url ?? null, brainId: dbMarkerBrainId() });
         if (d.reason !== 'unknown' && shouldEmitDbAccessMarker()) {
           console.error(`${formatDbMarker(d)}\n${d.remediation} Run: gbrain db-repair`);
         }

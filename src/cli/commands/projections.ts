@@ -45,14 +45,14 @@ export async function run(args: string[], ctx: CliDispatchContext): Promise<void
     return;
   }
 
-  const { loadConfig } = await import('../../core/config.ts');
   const { getCliOptions } = await import('../../core/cli-options.ts');
   const { resolveBrainId } = await import('../../core/brain-resolver.ts');
   const { loadMounts } = await import('../../core/brain-registry.ts');
+  const { loadConfig } = await import('../../core/config.ts');
   const { persistenceConfigForBrain } = await import('../../core/persistence/local-client.ts');
   const { inspectLockHolder } = await import('../../core/pglite-lock.ts');
   const brainId = resolveBrainId(getCliOptions().brain, process.cwd());
-  const config = persistenceConfigForBrain(loadConfig(), brainId, brainId === 'host' ? [] : loadMounts());
+  const config = persistenceConfigForBrain(brainId === 'host' ? loadConfig() : null, brainId, brainId === 'host' ? [] : loadMounts());
   if (config?.engine === 'pglite' && config.database_path && !config.database_url) {
     const holder = inspectLockHolder(config.database_path);
     if (holder.held) {

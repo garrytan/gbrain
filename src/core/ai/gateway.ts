@@ -182,7 +182,12 @@ export function authToHeaders(auth: { apiKey?: string; headers?: Record<string, 
  */
 export function configureGatewayIfUninitialized(): void {
   if (processState.config || gw() !== processState) return;
-  const config = loadConfig();
+  let config: ReturnType<typeof loadConfig> = null;
+  try {
+    config = loadConfig();
+  } catch { // silent-read-ok: mounted-brain commands run when host config.json is unreadable
+    return;
+  }
   if (config) configureGateway(buildGatewayConfig(config));
 }
 

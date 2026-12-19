@@ -5,6 +5,8 @@
  */
 import { finishCliTeardown } from '../../core/cli-force-exit.ts';
 import { loadConfig } from '../../core/config.ts';
+import { resolveBrainId } from '../../core/brain-resolver.ts';
+import { getCliOptions } from '../../core/cli-options.ts';
 import type { BrainEngine } from '../../core/engine.ts';
 import { withEngineScope } from '../../core/engine-scope.ts';
 import type { CliDispatchContext } from '../command-table.ts';
@@ -21,7 +23,13 @@ export async function run(args: string[], ctx: CliDispatchContext): Promise<void
   try {
     eng = await connectEngine();
   } catch (err) {
-    databaseUnreachable = loadConfig() != null;
+    let selectedNonHost = false;
+    try { selectedNonHost = resolveBrainId(getCliOptions().brain) !== 'host'; } catch { selectedNonHost = Boolean(getCliOptions().brain); }
+    if (selectedNonHost) {
+      databaseUnreachable = true;
+    } else {
+      try { databaseUnreachable = loadConfig() != null; } catch { databaseUnreachable = true; }
+    }
     const msg = err instanceof Error ? err.message : String(err);
     process.stderr.write(
       `[dream] WARNING: could not connect to DB (${msg}). ` +

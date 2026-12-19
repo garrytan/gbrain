@@ -21,6 +21,7 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { renderCliError } from '../agent-output.ts';
 import { gbrainPath, loadConfig, type GBrainConfig } from '../config.ts';
+function tryLoadConfig(): GBrainConfig | null { try { return loadConfig(); } catch { /* silent-read-ok: graduation guard tolerates unreadable config so status-only serve can start */ return null; } }
 import type { OperationError } from '../ops/contract.ts';
 import { engineGraduatedFor, inspectGraduationPath } from './graduation-custody.ts';
 import { inProgressError } from './graduation-errors.ts';
@@ -29,7 +30,7 @@ import type { GraduationManifest, GraduationPathState, ManifestState } from './e
 export const GRADUATION_SERVE_EXIT = 75;
 
 /** The host brain's PGLite data dir, or null (Postgres, thin client, no config). */
-export function hostPgliteDataDir(cfg: GBrainConfig | null = loadConfig()): string | null {
+export function hostPgliteDataDir(cfg: GBrainConfig | null = tryLoadConfig()): string | null {
   if (!cfg || cfg.database_url || (cfg.engine ?? 'pglite') !== 'pglite' || cfg.remote_mcp) return null;
   return cfg.database_path ?? gbrainPath('brain.pglite');
 }
@@ -40,14 +41,14 @@ function pathState(cfg: GBrainConfig | null): GraduationPathState | null {
 }
 
 /** `graduation_in_progress` when another process is graduating the host brain; null otherwise. */
-export function serveGraduationStartRefusal(cfg: GBrainConfig | null = loadConfig()): OperationError | null {
+export function serveGraduationStartRefusal(cfg: GBrainConfig | null = tryLoadConfig()): OperationError | null {
   const st = pathState(cfg);
   if (st?.state !== 'in_progress' || st.marker?.pid === process.pid) return null;
   return inProgressError({ runId: st.marker?.runId, state: st.marker?.state, pid: st.marker?.pid, dataDir: st.dataDir });
 }
 
 /** The status-only reason for a graduated (tombstoned) host path, with its refusal. */
-export function graduationStatusReason(cfg: GBrainConfig | null = loadConfig()): { reason: 'engine_graduated'; error: OperationError; dataDir: string } | null {
+export function graduationStatusReason(cfg: GBrainConfig | null = tryLoadConfig()): { reason: 'engine_graduated'; error: OperationError; dataDir: string } | null {
   const st = pathState(cfg);
   if (st?.state !== 'graduated') return null;
   return { reason: 'engine_graduated', dataDir: st.dataDir, error: engineGraduatedFor(st, 'stdio') };
@@ -56,7 +57,7 @@ export function graduationStatusReason(cfg: GBrainConfig | null = loadConfig()):
 export { engineGraduatedFor };
 
 /** The engine a config routes to, hashed (the URL may carry a password; only its hash is kept); null without a config. */
-export function engineIdentity(cfg: GBrainConfig | null = loadConfig()): string | null {
+export function engineIdentity(cfg: GBrainConfig | null = tryLoadConfig()): string | null {
   if (!cfg) return null;
   const route = [cfg.engine ?? 'pglite', cfg.database_url ?? '', cfg.database_url ? '' : (cfg.database_path ?? gbrainPath('brain.pglite'))];
   return createHash('sha256').update(JSON.stringify(route)).digest('hex');
@@ -77,7 +78,7 @@ export function writeServeGraduationEnvelope(e: OperationError, write: (s: strin
 export function exitOnEngineIdentityChange(startIdentity: string | null, opts: { exit?: (code: number) => void; log?: (s: string) => void; startedGraduated?: boolean } = {}): void {
   const exit = opts.exit ?? ((code: number) => { process.exit(code); });
   const log = opts.log ?? ((s: string) => { process.stderr.write(s); });
-  const cfg = loadConfig();
+  const cfg = tryLoadConfig();
   const running = serveGraduationStartRefusal(cfg);
   if (running) { exit(writeServeGraduationEnvelope(running, log)); return; }
   // No config at start (status-only no_brain) or now: F4 recovers in place; only a config that names another engine relaunches.
@@ -106,7 +107,7 @@ export function engineIdentityGate(): () => void {
 }
 
 /** A resident PGLite serve should hand the brain over: a live graduation run (not this process) wrote its marker. */
-export function graduationHandoffRequested(cfg: GBrainConfig | null = loadConfig()): OperationError | null {
+export function graduationHandoffRequested(cfg: GBrainConfig | null = tryLoadConfig()): OperationError | null {
   return serveGraduationStartRefusal(cfg);
 }
 

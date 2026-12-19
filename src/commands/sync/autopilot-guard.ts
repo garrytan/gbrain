@@ -25,7 +25,8 @@ import {
   readProcessCommand,
   type AutopilotLockProbeDeps,
 } from '../../core/autopilot-lock.ts';
-import { configDir, loadConfig, loadConfigFileOnly, type GBrainConfig } from '../../core/config.ts';
+import { configDir, loadConfigFileOnly, type GBrainConfig } from '../../core/config.ts';
+import { tryLoadConfig } from '../../cli/safe-config.ts';
 import { readGbrainEnvFileValues } from '../../core/gbrain-env-file.ts';
 import { databaseUrlFingerprint } from '../../core/autopilot-heartbeat.ts';
 import { resolveBrainId } from '../../core/brain-resolver.ts';
@@ -266,7 +267,7 @@ function localHostScopeMatchesEngine(
     ? deps.isInMemoryEngine(engine)
     : isSingleOwnerKind(engine.kind) && !managedFilesystemDatastorePath(engine);
   if (isInMemory) return { ok: false, cfg: null };
-  const cfg = deps.hostConfig !== undefined ? deps.hostConfig : loadConfig();
+  const cfg = deps.hostConfig !== undefined ? deps.hostConfig : tryLoadConfig();
   if (cfg?.engine && cfg.engine !== engine.kind) return { ok: false, cfg };
   return { ok: true, cfg };
 }
@@ -382,7 +383,7 @@ async function resolveLocalAutopilotForEngine(
     const localResult = deps.probeLocal();
     if (isPostgresKind(engine.kind)) {
       if (localResult.live && (localResult.engine || localResult.db_url_sha256 || localResult.brain_id)) {
-        const cfg = deps.hostConfig !== undefined ? deps.hostConfig : loadConfig();
+        const cfg = deps.hostConfig !== undefined ? deps.hostConfig : tryLoadConfig();
         const matched = await localAutopilotMatchesPostgresEngine(engine, localResult, cfg, deps);
         if (!matched) return { applicable: false, localResult: null };
       } else if (localResult.live && deps.hostConfig !== undefined && deps.hostFileConfig !== undefined) {

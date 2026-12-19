@@ -15,7 +15,7 @@ import { adaptiveReturnFromConfig, resolveAdaptiveReturn } from '../return-polic
 import { classifyQuery, loadEngineIntentPatterns } from '../query-intent.ts';
 import { enforceTokenBudget } from '../token-budget.ts';
 import { isCacheSafe, resolveEmbeddingColumn } from '../embedding-column.ts';
-import { loadConfigWithEngine } from '../../config.ts';
+import { type GBrainConfig, loadConfigWithEngine } from '../../config.ts';
 import { normalizeExpansionVariantBudget } from '../fusion-lists.ts';
 import { normalizeKeywordArmConfidenceFloor } from '../arm-confidence.ts';
 import { normalizeMetadataBoostGate } from '../metadata-boost-gate.ts';
@@ -110,8 +110,15 @@ export async function prepareSemanticCache(
   knobsHash: typeof KnobsHashFn,
   queryPrefix = '',
 ): Promise<SemanticCacheHandle> {
-  const mergedCfgCached = await loadConfigWithEngine(engine).catch(() => null);
-  const cfgCached = mergedCfgCached ?? ((await import('../../config.ts')).loadConfig()) ?? { engine: 'pglite' as const };
+  const { loadConfig } = await import('../../config.ts');
+  let safeFileCfgCached: GBrainConfig | null = null;
+  try {
+    safeFileCfgCached = loadConfig();
+  } catch { // silent-read-ok: mounted brain cache key resolution must not crash when host config.json is unreadable
+    safeFileCfgCached = null;
+  }
+  const mergedCfgCached = await loadConfigWithEngine(engine, safeFileCfgCached ?? ({ engine: engine.kind } as GBrainConfig)).catch(() => null);
+  const cfgCached = mergedCfgCached ?? safeFileCfgCached ?? ({ engine: engine.kind } as GBrainConfig);
   const resolvedColCached = resolveEmbeddingColumn(opts, cfgCached);
   const isNonDefaultColumn = !isCacheSafe(resolvedColCached, cfgCached);
 

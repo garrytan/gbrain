@@ -6,14 +6,12 @@
 # Generated from the tree at its own commit (`bun scripts/check-silent-read-catches.ts --print`); the note column names the audit
 # finding (docs/research/gbrain-behavior-audit.md "The silent-failure class") that the fix for the row deletes.
 # Counts only fall; a raise edits the row in the same PR with a note saying why. --prune lowers stale rows.
-src/cli/commands/doctor.ts#runLocalDoctor	catch_empty	1
 src/cli/commands/notability-eval.ts#run	catch_empty	1
 src/cli/enforced-member.ts#enforcedAccess	capability_refusal_swallowed	1
 src/cli/enforced-member.ts#enforcedAccess	catch_empty	1
 src/cli/enforced-member.ts#ownEnforcedReceipt	catch_empty	1
 src/cli/enforced-member.ts#recordEnforcedReceipts	catch_empty	1
 src/cli/fix-routing-provider.ts#cliRoutingProvider<anon@1>	catch_empty	2
-src/cli/main.ts#connectCliOnlyEngine	catch_empty	1
 src/cli/main.ts#connectCliOnlyEngine<anon@2>	catch_empty	1
 src/cli/main.ts#connectEngine	catch_empty	1
 src/cli/main.ts#dbMarkerBrainId	catch_empty	1
@@ -73,9 +71,7 @@ src/commands/db-repair.ts#repairHost	catch_empty	1
 src/commands/db-repair.ts#runDbRepair<anon@1>	catch_empty	1
 src/commands/diag.ts#readPool	capability_refusal_swallowed	1
 src/commands/diag.ts#readSources	promise_catch_empty	1
-src/commands/doctor/alert.ts#brainKey	catch_empty	1
 src/commands/doctor/bootstrap-checks.ts#bootstrapDoctorChecks	catch_empty	7
-src/commands/doctor/check-fix.ts#keylessEnablementFix	catch_empty	1
 src/commands/doctor/checks/access-lineage.ts#audienceMembers	capability_refusal_swallowed	1
 src/commands/doctor/checks/access-lineage.ts#rawOnlyRules	capability_refusal_swallowed	1
 src/commands/doctor/checks/access-pages-read-by-nobody.ts#verdict	capability_refusal_swallowed	1
@@ -288,7 +284,6 @@ src/commands/doctor/checks/shared-skills.ts#checkSharedSkillsSources	capability_
 src/commands/doctor/checks/slug-collisions.ts#slugCollisionsCheck	capability_refusal_swallowed	1
 src/commands/doctor/checks/slug-path-mismatch.ts#runSlugPathMismatch	capability_refusal_swallowed	1
 src/commands/doctor/checks/stale-embedding-effects.ts#staleEmbeddingEffectsCheck	capability_refusal_swallowed	1
-src/commands/doctor/checks/stale-embedding-effects.ts#staleEmbeddingEffectsCheck	promise_catch_empty	1
 src/commands/doctor/checks/storage-manifest.ts#storageManifestCheck	capability_refusal_swallowed	1
 src/commands/doctor/checks/strict-facts-outside-git.ts#runStrictFactsOutsideGit	capability_refusal_swallowed	1
 src/commands/doctor/checks/supersession-calibration.ts#runSupersessionCalibration	catch_empty	2
@@ -322,7 +317,7 @@ src/commands/doctor/registry.ts#readEntryBudget	promise_catch_empty	1
 src/commands/doctor/remediate.ts#pendingMigrationsNotice	catch_empty	1
 src/commands/doctor/remediate.ts#pendingMigrationsNotice	promise_catch_empty	1
 src/commands/doctor/report-remote.ts#doctorReportRemote	capability_refusal_swallowed	1
-src/commands/doctor/report-remote.ts#doctorReportRemote	catch_empty	3
+src/commands/doctor/report-remote.ts#doctorReportRemote	catch_empty	2
 src/commands/doctor/schema-pack-checks.ts#checkSchemaPackActive	catch_empty	1
 src/commands/doctor/schema-pack-checks.ts#checkSchemaPackConsistency	capability_refusal_swallowed	1
 src/commands/doctor/schema-pack-checks.ts#checkSchemaPackSourceDrift	capability_refusal_swallowed	1
@@ -344,7 +339,6 @@ src/commands/embed.ts#embedAllStale	catch_empty	2
 src/commands/embed.ts#embedAllStale>embedOneKey	capability_refusal_swallowed	1	seen once the rule counts executeRawDirect, bare executeRawJsonb and awaited callbacks (PR review); fix by rethrowCapabilityRefusal(err)
 src/commands/embed.ts#preflightDimMismatch	catch_empty	2
 src/commands/embed.ts#runEmbedCore	catch_empty	1
-src/commands/engine-status.ts#mountFor	catch_empty	1
 src/commands/enrich.ts#retrieveEvidence	capability_refusal_swallowed	1
 src/commands/enrich.ts#retrieveEvidence	catch_empty	1
 src/commands/eval-cross-modal.ts#runBatchMode	catch_empty	1
@@ -788,7 +782,6 @@ src/core/config-db-merge.ts#readDbPlaneMergeValues	promise_catch_empty	1
 src/core/config-snapshot.ts#loadConfigSnapshot	catch_empty	1
 src/core/config.ts#ensureGitignore	catch_empty	1
 src/core/config.ts#getDbUrlSource	catch_empty	1
-src/core/config.ts#loadConfig	catch_empty	1
 src/core/config.ts#loadConfigFileOnly	catch_empty	1
 src/core/config.ts#loadConfigWithEngine>dbPrefixMap	catch_empty	1
 src/core/config.ts#saveConfig	catch_empty	1
@@ -2016,7 +2009,6 @@ src/eval/shared/embed-cache.ts#EmbeddingCache.flush<anon@1>	catch_empty	1
 src/mcp/context-pack-handler.ts#coreForSession	catch_empty	1
 src/mcp/context-pack-handler.ts#makeContextPackIpcHandler<anon@1>	promise_catch_empty	2
 src/mcp/dispatch.ts#brainIdForClassify	catch_empty	1
-src/mcp/dispatch.ts#configuredDbUrlForClassify	catch_empty	1
 src/mcp/dispatch.ts#maybeBackupNotice	catch_empty	1
 src/mcp/dispatch.ts#servedBrainId	catch_empty	1
 src/mcp/http-transport.ts#startHttpTransport>fetch	promise_catch_empty	1

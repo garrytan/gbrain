@@ -70,8 +70,8 @@ async function runEmbeddingProvider(ctx: DoctorContext): Promise<Check[]> {
     // The bug-reporter's `rm -rf ~/.gbrain` recovery is never the right answer.
     let surfacedUnconfiguredDrift = false;
     try {
-      const { loadConfig } = await import('../../../core/config.ts');
-      const cfg = loadConfig();
+      const { tryLoadConfig } = await import('../../../cli/safe-config.ts');
+      const cfg = tryLoadConfig();
       const fileEmbeddingSet = !!cfg?.embedding_model;
       const deferredSetup = cfg?.embedding_disabled === true;
       if (!fileEmbeddingSet && !deferredSetup) {
@@ -311,9 +311,9 @@ async function runEmbeddingColumnRegistry(ctx: DoctorContext): Promise<Check[]> 
   try {
     const { getEmbeddingColumnRegistry, resolveEmbeddingColumn, quoteIdentifier } =
       await import('../../../core/search/embedding-column.ts');
-    const { loadConfig: _loadConfig } = await import('../../../core/config.ts');
-    const fileCfg = _loadConfig();
-    const mergedCfg = fileCfg ? await (await import('../../../core/config.ts')).loadConfigWithEngine(engine, fileCfg).catch(() => fileCfg) : null;
+    const { tryLoadConfig: _tryLoadConfig } = await import('../../../cli/safe-config.ts');
+    const fileCfg = _tryLoadConfig();
+    const mergedCfg = await (await import('../../../core/config.ts')).loadConfigWithEngine(engine, fileCfg).catch(() => fileCfg);
     if (!mergedCfg) {
       checks.push({
         name: 'embedding_column_registry',

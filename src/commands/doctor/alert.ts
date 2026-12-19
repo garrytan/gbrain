@@ -23,7 +23,8 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { atomicWriteFileSync } from '../../core/atomic-write.ts';
 import { cliRenderContext, redactForTransport, renderAction, type RenderContext, type RenderedAction } from '../../core/agent-output.ts';
-import { gbrainPath, loadConfig } from '../../core/config.ts';
+import { gbrainPath } from '../../core/config.ts';
+import { tryLoadConfig } from '../../cli/safe-config.ts';
 import { PAGE_CHECK_LEVELS, PAGE_CHECK_NAMES } from '../../core/doctor-categories.ts';
 import { DOCTOR_ALERT_ACT_EXIT_CODE, DOCTOR_ALERT_UNKNOWN_EXIT_CODE } from '../../core/exit-codes.ts';
 import type { Check, DoctorReport } from '../doctor.ts';
@@ -184,7 +185,7 @@ function unknownItem(name: string, reason: AlertUnknownReason, c: Check | null, 
 function brainKey(): string {
   let id = 'default';
   try {
-    const cfg = loadConfig();
+    const cfg = tryLoadConfig();
     id = cfg?.database_url ?? cfg?.database_path ?? 'default';
   } catch { /* unreadable config: one shared key */ }
   return createHash('sha256').update(id).digest('hex').slice(0, 16);

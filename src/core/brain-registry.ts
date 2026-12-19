@@ -44,6 +44,7 @@ function isSingleWriterEngineKind(kind: EngineKind | undefined): boolean {
 }
 import { withPgliteClosingWaitCap } from './pglite-lifecycle.ts';
 import { loadConfig, type GBrainConfig, gbrainPath } from './config.ts';
+import { diagnoseInvalidGbrainHome } from './gbrain-home-guard.ts';
 
 /** Host brain id. Reserved — users cannot create a mount with this id. */
 export const HOST_BRAIN_ID = 'host';
@@ -58,8 +59,12 @@ const BRAIN_ID_RE = /^[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?$/;
  * cached at startup by libuv on some platforms, so withFakeHome's HOME
  * mutation isn't always picked up). Production callers don't set this.
  */
+function mountsPathOverride(): string | undefined {
+  return process.env.GBRAIN_MOUNTS_PATH || undefined;
+}
+
 export function getMountsPath(): string {
-  const override = process.env.GBRAIN_MOUNTS_PATH;
+  const override = mountsPathOverride();
   if (override) return override;
   return gbrainPath('mounts.json');
 }
@@ -126,6 +131,8 @@ export class DuplicateMountPathError extends GBrainError {
       `Mount "${existingId}" already uses this path. Cannot register "${attemptedId}" at the same location.`,
       'Use a different local clone path, or remove the existing mount first: ' +
         `gbrain mounts remove ${existingId}`,
+      undefined,
+      'config_unreadable',
     );
   }
 }
@@ -138,6 +145,8 @@ export class UnknownBrainError extends GBrainError {
       `Unknown brain: "${id}"`,
       `No enabled mount with id "${id}" found. Available brain ids: ${list}`,
       `Run 'gbrain mounts list' to see registered mounts. Add a new mount with 'gbrain mounts add ${id} --path <path> --db-url <url>'.`,
+      undefined,
+      'unknown_brain',
     );
   }
 }
@@ -149,6 +158,8 @@ export function validateMountId(id: unknown, fieldLabel = 'mount id'): string {
       `Invalid ${fieldLabel}`,
       `${fieldLabel} must be a non-empty string`,
       'Use a kebab-case id like "yc-media" or "garrys-list"',
+      undefined,
+      'config_unreadable',
     );
   }
   if (id === HOST_BRAIN_ID) {
@@ -156,6 +167,8 @@ export function validateMountId(id: unknown, fieldLabel = 'mount id'): string {
       `Reserved ${fieldLabel}: "${HOST_BRAIN_ID}"`,
       `"${HOST_BRAIN_ID}" is the host brain id and cannot be used for a mount`,
       'Choose a different id',
+      undefined,
+      'config_unreadable',
     );
   }
   if (!BRAIN_ID_RE.test(id)) {
@@ -163,6 +176,8 @@ export function validateMountId(id: unknown, fieldLabel = 'mount id'): string {
       `Invalid ${fieldLabel}: "${id}"`,
       `${fieldLabel} must match [a-z0-9-]{1,32}, start+end alphanumeric, interior dashes allowed`,
       'Use a kebab-case id like "yc-media"',
+      undefined,
+      'config_unreadable',
     );
   }
   return id;
@@ -172,28 +187,39 @@ export function validateMountId(id: unknown, fieldLabel = 'mount id'): string {
  * Parse + validate mounts.json. Returns an empty list if the file is absent.
  * Throws a structured error on any malformed entry (never a silent skip).
  */
-export function loadMounts(mountsPath: string = getMountsPath()): MountEntry[] {
-  if (!existsSync(mountsPath)) return [];
+export function loadMounts(mountsPath?: string): MountEntry[] {
+  if (mountsPath === undefined && !mountsPathOverride()) {
+    const badHome = diagnoseInvalidGbrainHome();
+    if (badHome) {
+      throw new GBrainError(badHome.message, 'Invalid GBRAIN_HOME configuration', badHome.suggestion, undefined, badHome.reason);
+    }
+  }
+  const resolvedMountsPath = mountsPath ?? getMountsPath();
+  if (!existsSync(resolvedMountsPath)) return [];
 
   let raw: string;
   try {
-    raw = readFileSync(mountsPath, 'utf-8');
+    raw = readFileSync(resolvedMountsPath, 'utf-8');
   } catch (e) {
     throw new GBrainError(
-      `Cannot read ${mountsPath}`,
+      `Cannot read ${resolvedMountsPath}`,
       e instanceof Error ? e.message : String(e),
       `Check file permissions (expected 0600) and re-run`,
+      undefined,
+      'config_unreadable',
     );
   }
 
   let parsed: unknown;
   try {
     parsed = JSON.parse(raw);
-  } catch (e) {
+  } catch {
     throw new GBrainError(
       `Malformed mounts.json`,
-      e instanceof Error ? e.message : String(e),
-      `Fix the JSON syntax at ${mountsPath} or remove it and re-add mounts via 'gbrain mounts add'`,
+      'Malformed gbrain mounts.json',
+      `Fix the JSON syntax at ${resolvedMountsPath} or remove it and re-add mounts via 'gbrain mounts add'`,
+      undefined,
+      'config_unreadable',
     );
   }
 
@@ -202,6 +228,8 @@ export function loadMounts(mountsPath: string = getMountsPath()): MountEntry[] {
       `mounts.json must be a JSON object`,
       `Got: ${Array.isArray(parsed) ? 'array' : typeof parsed}`,
       `Expected { version: 1, mounts: [...] }`,
+      undefined,
+      'config_unreadable',
     );
   }
 
@@ -211,6 +239,8 @@ export function loadMounts(mountsPath: string = getMountsPath()): MountEntry[] {
       `Unsupported mounts.json version: ${file.version}`,
       `This gbrain binary supports version 1`,
       `Upgrade gbrain or regenerate mounts.json`,
+      undefined,
+      'config_unreadable',
     );
   }
 
@@ -219,6 +249,8 @@ export function loadMounts(mountsPath: string = getMountsPath()): MountEntry[] {
       `mounts.json: "mounts" must be an array`,
       `Got: ${typeof file.mounts}`,
       `Expected { version: 1, mounts: [...] }`,
+      undefined,
+      'config_unreadable',
     );
   }
 
@@ -233,6 +265,8 @@ export function loadMounts(mountsPath: string = getMountsPath()): MountEntry[] {
         `mounts.json: entry ${i} must be an object`,
         `Got: ${typeof entry}`,
         `Each entry shape: { id, path, engine, db_url|database_path, enabled? }`,
+        undefined,
+        'config_unreadable',
       );
     }
     const id = validateMountId(entry.id, `mounts[${i}].id`);
@@ -241,6 +275,8 @@ export function loadMounts(mountsPath: string = getMountsPath()): MountEntry[] {
         `mounts.json: duplicate id "${id}"`,
         `Two mounts share the id "${id}" (only one entry permitted per id)`,
         `Remove one of the entries or rename it`,
+        undefined,
+        'config_unreadable',
       );
     }
     seenIds.add(id);
@@ -250,6 +286,8 @@ export function loadMounts(mountsPath: string = getMountsPath()): MountEntry[] {
         `mounts[${i}] "${id}": path is required`,
         `path must be a non-empty absolute filesystem path`,
         `Add "path": "/absolute/path/to/${id}" to this mount entry`,
+        undefined,
+        'config_unreadable',
       );
     }
     const resolvedPath = resolve(entry.path);
@@ -264,22 +302,36 @@ export function loadMounts(mountsPath: string = getMountsPath()): MountEntry[] {
         `mounts[${i}] "${id}": engine must be "postgres" or "pglite"`,
         `Got: ${JSON.stringify(entry.engine)}`,
         `Set "engine": "pglite" for a local embedded DB or "postgres" for Supabase/self-hosted`,
+        undefined,
+        'config_unreadable',
       );
     }
 
-    if (entry.engine === 'postgres' && !entry.database_url) {
-      throw new GBrainError(
-        `mounts[${i}] "${id}": postgres mount requires database_url`,
-        `database_url is missing`,
-        `Add "database_url": "postgresql://..." or use engine: "pglite"`,
-      );
+    let normalizedDbUrl: string | undefined;
+    let normalizedDbPath: string | undefined;
+    if (entry.engine === 'postgres') {
+      if (typeof entry.database_url !== 'string' || entry.database_url.trim().length === 0) {
+        throw new GBrainError(
+          `mounts[${i}] "${id}": postgres mount requires database_url`,
+          `database_url must be a non-empty string`,
+          `Add "database_url": "postgresql://..." (and remove any "database_path") or use engine: "pglite"`,
+          undefined,
+          'config_unreadable',
+        );
+      }
+      normalizedDbUrl = entry.database_url;
     }
-    if (entry.engine === 'pglite' && !entry.database_path && !entry.database_url) {
-      throw new GBrainError(
-        `mounts[${i}] "${id}": pglite mount requires database_path (or database_url)`,
-        `Both database_path and database_url are missing`,
-        `Add "database_path": "/path/to/${id}/.pglite"`,
-      );
+    if (entry.engine === 'pglite') {
+      if (typeof entry.database_path !== 'string' || entry.database_path.trim().length === 0) {
+        throw new GBrainError(
+          `mounts[${i}] "${id}": pglite mount requires database_path`,
+          `database_path must be a non-empty string`,
+          `Add "database_path": "/path/to/${id}/.pglite" (and remove any "database_url")`,
+          undefined,
+          'config_unreadable',
+        );
+      }
+      normalizedDbPath = entry.database_path;
     }
     if (entry.alias !== undefined) {
       validateMountId(entry.alias, `mounts[${i}].alias`);
@@ -290,8 +342,8 @@ export function loadMounts(mountsPath: string = getMountsPath()): MountEntry[] {
       alias: entry.alias,
       path: resolvedPath,
       engine: entry.engine,
-      database_url: entry.database_url,
-      database_path: entry.database_path,
+      database_url: normalizedDbUrl,
+      database_path: normalizedDbPath,
       enabled: entry.enabled ?? true,
       expected_sha: entry.expected_sha,
       last_synced_at: entry.last_synced_at,
@@ -524,7 +576,7 @@ export class BrainRegistry {
 }
 
 /** Convenience: build a registry from the default mounts.json location. */
-export function loadRegistry(mountsPath: string = getMountsPath()): BrainRegistry {
+export function loadRegistry(mountsPath?: string): BrainRegistry {
   return new BrainRegistry(loadMounts(mountsPath));
 }
 

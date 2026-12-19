@@ -6,7 +6,8 @@
  */
 import { join } from 'path';
 import { existsSync, readFileSync } from 'fs';
-import { gbrainPath, loadConfig } from '../../../core/config.ts';
+import { gbrainPath } from '../../../core/config.ts';
+import { tryLoadConfig } from '../../../cli/safe-config.ts';
 import { reflexEnabled } from '../../../core/context/reflex.ts';
 import { resolveSocketPath } from '../../../core/context/resolve-ipc.ts';
 import type { Check } from '../../doctor.ts';
@@ -72,7 +73,7 @@ export async function buildMemoryVerbsCheck(): Promise<Check> {
  * wired, not a fault. Info, with the harness-wiring fix (which is what starts
  * a serve) when one applies.
  */
-function noServeInfo(cfg: ReturnType<typeof loadConfig>): Pick<Check, 'severity' | 'readiness_state' | 'fix'> {
+function noServeInfo(cfg: ReturnType<typeof tryLoadConfig>): Pick<Check, 'severity' | 'readiness_state' | 'fix'> {
   const wiring = cfg ? configReadiness(cfg, { transport: 'cli' }).entries.find((e) => e.capability === 'harness_wiring') : undefined;
   return { severity: 'info', readiness_state: 'not_applicable', ...(wiring?.fix ? { fix: wiring.fix } : {}) };
 }
@@ -80,7 +81,7 @@ function noServeInfo(cfg: ReturnType<typeof loadConfig>): Pick<Check, 'severity'
 export function buildRetrievalReflexCheck(skillsDir: string | null): Check {
   const name = 'retrieval_reflex_health';
   try {
-    const cfg = loadConfig();
+    const cfg = tryLoadConfig();
     const enabled = reflexEnabled(cfg);
     const engineKind = cfg?.engine ?? 'unknown';
     const skillInstalled = !!skillsDir && existsSync(join(skillsDir, 'retrieval-reflex', 'SKILL.md'));

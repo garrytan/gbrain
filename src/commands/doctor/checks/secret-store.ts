@@ -63,8 +63,8 @@ async function inspectSecretStore(ctx: DoctorContext): Promise<Check> {
   const escrowed = escrowExported();
   const needsEscrow = keyring.origin === 'keyring' && keyring.current !== null && entries > 0 && inUse.some(k => k.key_id === keyring.current) && !escrowed.has(keyring.current);
   const backup = readBackupStatus();
-  const { loadConfig } = await import('../../../core/config.ts');
-  const storage = loadConfig()?.storage as Parameters<typeof storageIdentity>[0] | undefined;
+  const { tryLoadConfig } = await import('../../../cli/safe-config.ts');
+  const storage = tryLoadConfig()?.storage as Parameters<typeof storageIdentity>[0] | undefined;
   const backend = Boolean(storage);
   const backedUpHere = Boolean(storage && backup.last_success?.backend === storageIdentity(storage));
   const backupKeyless = backend && entries > 0 && keyring.current === null;
