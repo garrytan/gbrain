@@ -32,6 +32,7 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { resolveAuditDir } from './minions/handlers/shell-audit.ts';
+import { diagnoseInvalidGbrainHome } from './gbrain-home-guard.ts';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -171,6 +172,7 @@ export function diffAgainstSnapshot(
  * Write failures log to stderr but never throw — audit is best-effort.
  */
 export function writeSnapshotAtomically(violators: Set<string>, now: Date = new Date()): void {
+  if (diagnoseInvalidGbrainHome()) return;
   const dir = resolveAuditDir();
   const finalPath = path.join(dir, SNAPSHOT_FILENAME);
   const tmpSuffix = `${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
@@ -213,6 +215,7 @@ export function logBrainFirstEvent(
     code: 'SKILL_BRAIN_FIRST',
     ...partial,
   };
+  if (diagnoseInvalidGbrainHome()) return;
   const dir = resolveAuditDir();
   const file = path.join(dir, computeBrainFirstAuditFilename(now));
   try {

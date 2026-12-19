@@ -61,7 +61,7 @@ import { createHash, randomBytes } from 'crypto';
 import { execFileSync, spawn } from './spawn.ts';
 import { GIT_ENV, GIT_ENV_AUTH, GIT_SSRF_SUBCOMMAND_FLAGS, detectDefaultBranch, divergenceSafePull, type PullStrategy } from './git-remote.ts';
 import { loadConfigFileOnly } from './config.ts';
-import { ensureGbrainHome } from './gbrain-home.ts';
+import { ensureGbrainHome, resolveGbrainHome } from './gbrain-home.ts';
 import { invalidateBackupStatus, loadBackupStatus } from './backup/status-file.ts';
 import {
   githubOwnerRepoString,
@@ -554,7 +554,7 @@ export function configAllowsUnverifiedRemote(): boolean {
 /** Legacy single-file location (pre-per-root). Read-only compatibility: the
  * reader consults it only when NO per-root files exist yet (fresh upgrade). */
 export function pushStatusPath(): string {
-  return join(ensureGbrainHome(), 'bootstrap', 'push-status.json');
+  return join(resolveGbrainHome(), 'bootstrap', 'push-status.json');
 }
 
 /** Stable short key for per-root state files [D3/D13]: one gbrain home serves
@@ -615,7 +615,7 @@ function pushStatusRootState(root: unknown): 'present' | 'gone' | 'unreadable' {
  * record of a workspace that no longer exists, or unreadable. Per-root files
  * win; the legacy global file is consulted only when none exist. */
 function classifyPushStatusFiles(): Array<PushStatusEntry | 'gone' | 'unreadable'> {
-  const dir = join(ensureGbrainHome(), 'bootstrap');
+  const dir = join(resolveGbrainHome(), 'bootstrap');
   let names: string[] = [];
   try {
     names = readdirSync(dir).filter((n) => PUSH_STATUS_FILE_RE.test(n));
@@ -665,7 +665,7 @@ export function pushStatusRecordCounts(): { gone: number; unreadable: number } {
  * reader skips corrupt files silently; doctor pairs this with an empty read
  * to say "status present but unreadable" instead of saying nothing. */
 export function pushStatusFilesExist(): boolean {
-  const dir = join(ensureGbrainHome(), 'bootstrap');
+  const dir = join(resolveGbrainHome(), 'bootstrap');
   try {
     if (readdirSync(dir).some((n) => PUSH_STATUS_FILE_RE.test(n))) return true;
   } catch {

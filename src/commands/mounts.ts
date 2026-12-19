@@ -411,16 +411,36 @@ function refreshMountsCache(): void {
 
 // ── Helpers ─────────────────────────────────────────────────────────────
 
-/** Strip password from a postgres:// url for safe display. */
+const SAFE_DISPLAY_PG_PARAMS = new Set([
+  'sslmode', 'connect_timeout', 'application_name', 'schema', 'search_path',
+  'pgbouncer', 'pool_timeout', 'connection_limit', 'statement_timeout', 'channel_binding',
+]);
+
+/** Strip password, fragments, and non-allowlisted query params from a URL for safe display. */
 function redactUrl(url: string): string {
-  try {
-    const u = new URL(url.replace(/^postgres(ql)?:\/\//, 'http://'));
-    if (u.password) u.password = '***';
-    return u.toString().replace(/^http:\/\//, 'postgres://');
-  } catch {
-    // Opaque URL (e.g. file:// for pglite). Return as-is.
-    return url;
+  if (/^postgres(?:ql)?:\/\//i.test(url)) {
+    const rest = url.replace(/^postgres(?:ql)?:\/\//i, '');
+    const qIdx = rest.search(/[?#]/);
+    const atIdx = rest.lastIndexOf('@');
+    if (qIdx >= 0 && qIdx < atIdx) {
+      return redactDisplayDatabasePath(url);
+    }
+    try {
+      const u = new URL(`http://${rest}`);
+      if (u.password) u.password = '***';
+      for (const [key, val] of [...u.searchParams.entries()]) {
+        if (!SAFE_DISPLAY_PG_PARAMS.has(key.toLowerCase())) {
+          if (val === '') u.searchParams.delete(key);
+          else u.searchParams.set(key, 'REDACTED');
+        }
+      }
+      if (u.hash) u.hash = '';
+      return u.toString().replace(/^http:\/\//, 'postgres://');
+    } catch {
+      return redactDisplayDatabasePath(url);
+    }
   }
+  return redactDisplayDatabasePath(url);
 }
 
 // ── Dispatcher ──────────────────────────────────────────────────────────

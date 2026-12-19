@@ -48,10 +48,12 @@ export async function run(args: string[], ctx: CliDispatchContext): Promise<void
   let releaseGuard = (): void => {};
   if (await doctorWillConnect(args)) {
     const { missingBrainRefusal, refuseMissingBrain, guardMissingBrainAtLock } = await import('../../commands/doctor/missing-brain.ts');
-    const brainId = dbMarkerBrainId() ?? 'host';
-    const refusal = missingBrainRefusal(brainId);
-    if (refusal) { await refuseMissingBrain(args, refusal); return; }
-    releaseGuard = guardMissingBrainAtLock(brainId);
+    const brainId = dbMarkerBrainId();
+    if (brainId) {
+      const refusal = missingBrainRefusal(brainId);
+      if (refusal) { await refuseMissingBrain(args, refusal); return; }
+      releaseGuard = guardMissingBrainAtLock(brainId);
+    }
   }
   try {
     await runLocalDoctor(args, ctx);

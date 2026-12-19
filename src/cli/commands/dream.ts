@@ -24,7 +24,7 @@ export async function run(args: string[], ctx: CliDispatchContext): Promise<void
     eng = await connectEngine();
   } catch (err) {
     let selectedNonHost = false;
-    try { selectedNonHost = resolveBrainId(getCliOptions().brain) !== 'host'; } catch { selectedNonHost = Boolean(getCliOptions().brain); }
+    try { selectedNonHost = resolveBrainId(getCliOptions().brain) !== 'host'; } catch { selectedNonHost = true; }
     if (selectedNonHost) {
       databaseUnreachable = true;
     } else {

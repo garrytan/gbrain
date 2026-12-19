@@ -55,7 +55,7 @@ import { createEngine } from '../core/engine-factory.ts';
 import { deriveSessionPoolerUrl } from '../core/connection-manager.ts';
 import { isPublicCaCloudPgHost, isSupabasePgHost, pgConnectHosts, resolvePgTlsForHost } from '../core/pg-tls.ts';
 import { isProcessAlive } from '../core/pglite-lock.ts';
-import { redactPgUrl } from '../core/url-redact.ts';
+import { redactDisplayDatabasePath, redactPgUrl } from '../core/url-redact.ts';
 import {
   classifyPgAccessError,
   diagnoseDbConfig,
@@ -460,7 +460,7 @@ export async function runDbRepair(args: string[], deps: DbRepairDeps = defaultDe
     const mount = (() => { try { return loadMounts().find((m) => m.id === brainId) ?? null; } catch { return null; } })();
     return refuse(opts.json, 1,
       `db-repair targets the host brain, but this context resolves to mount '${brainId}'` +
-      (mount ? ` (engine ${mount.engine}, ${mount.database_url ? 'url: ' + redactPgUrl(mount.database_url) : 'path: ' + (mount.database_path ?? '?')})` : '') +
+      (mount ? ` (engine ${mount.engine}, ${mount.database_url ? 'url: ' + redactPgUrl(mount.database_url) : 'path: ' + (mount.database_path ? redactDisplayDatabasePath(mount.database_path) : '?')})` : '') +
       `.\nMount-targeted repair is not supported yet — fix that brain on its host, or pass --brain host to repair the host brain.`,
       'config_error', 'Run db-repair on the mounted brain\'s host, or pass --brain host (or unset GBRAIN_BRAIN_ID / remove .gbrain-mount) to repair the host brain.');
   }

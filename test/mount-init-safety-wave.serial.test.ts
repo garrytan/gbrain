@@ -1821,6 +1821,65 @@ describe('Pass 5 hardening (symmetric canonicalization + dangling symlink, self-
     const projHostCorrupt = await runCli(['--brain', 'host', 'projections', 'drain', '--json'], { home, cwd: home });
     expect(projHostCorrupt.exitCode).not.toBe(0);
     expect(projHostCorrupt.stdout + projHostCorrupt.stderr).toMatch(/config|JSON|malformed/i);
+
+    // 5. mounts add/list redactUrl never leaks #/? passwords or sslpassword= query params; db-repair redacts mount database_path
+    const cleanRoot = mktmp('clean-p1-rt-');
+    const cleanHome = join(cleanRoot, 'home');
+    const pgMountDir = join(cleanRoot, 'pgmount');
+    mkdirSync(join(cleanHome, '.gbrain'), { recursive: true });
+    mkdirSync(pgMountDir, { recursive: true });
+    const hashPwUrl = synthUrl('postgresql://', 'dave', 'DAVE#SECRET_666', 'db.example.com:5432/pgdb');
+    const addPgHash = await runCli(['mounts', 'add', 'pghash', '--path', pgMountDir, '--engine', 'postgres', '--db-url', hashPwUrl], { home: cleanHome, cwd: cleanHome });
+    expect(addPgHash.exitCode).toBe(0);
+    expect(addPgHash.stdout + addPgHash.stderr).not.toContain('DAVE#SECRET_666');
+    const listPgHash = await runCli(['mounts', 'list', '--json'], { home: cleanHome, cwd: cleanHome });
+    expect(listPgHash.exitCode).toBe(0);
+    expect(listPgHash.stdout).not.toContain('DAVE#SECRET_666');
+
+    const sslQueryDir = join(cleanRoot, 'pgssl');
+    mkdirSync(sslQueryDir, { recursive: true });
+    const sslQueryUrl = [synthUrl('postgresql://', 'dave', 'PW_999', 'db.example.com:5432/pgdb'), '?sslpassword=QUERY_SECRET_777&sslmode=require'].join('');
+    const addSslQ = await runCli(['mounts', 'add', 'pgssl', '--path', sslQueryDir, '--engine', 'postgres', '--db-url', sslQueryUrl], { home: cleanHome, cwd: cleanHome });
+    expect(addSslQ.exitCode).toBe(0);
+    expect(addSslQ.stdout + addSslQ.stderr).not.toContain('QUERY_SECRET_777');
+    expect(addSslQ.stdout + addSslQ.stderr).not.toContain('PW_999');
+
+    const urlDbPathDir = join(cleanRoot, 'url-pglite');
+    mkdirSync(urlDbPathDir, { recursive: true });
+    writeFileSync(
+      join(cleanHome, '.gbrain', 'mounts.json'),
+      JSON.stringify({
+        version: 1,
+        mounts: [
+          { id: 'team-url-db', path: urlDbPathDir, engine: 'pglite', database_path: synthUrl('postgresql://', 'alice', 'TOP_SECRET_999', 'db.example.com:5432/teamdb') },
+        ],
+      }),
+      'utf-8',
+    );
+    const dbRepairRes = await runCli(['db-repair', '--brain', 'team-url-db', '--json'], { home: cleanHome, cwd: cleanHome });
+    expect(dbRepairRes.exitCode).not.toBe(0);
+    expect(dbRepairRes.stdout + dbRepairRes.stderr).not.toContain('TOP_SECRET_999');
+
+    // 6. GBRAIN_HOME pointing at existing .gbrain creates zero nested .gbrain/.gbrain/audit or agent-contract directories on doctor --fast
+    const splitRoot = mktmp('clean-p1-split-');
+    const splitDot = join(splitRoot, '.gbrain');
+    mkdirSync(splitDot, { recursive: true });
+    writeFileSync(join(splitDot, 'config.json'), JSON.stringify({ engine: 'pglite', database_path: join(splitDot, 'brain.pglite') }), 'utf-8');
+    const splitDoc = await runCli(['doctor', '--fast', '--json'], { home: splitRoot, gbrainHome: splitDot, cwd: splitRoot });
+    expect(splitDoc.exitCode).not.toBe(0);
+    expect(existsSync(join(splitDot, '.gbrain'))).toBe(false);
+
+    // 7. Malformed mounts.json with missing host brain dir reports malformed mounts.json (not host brain_missing) in doctor and fails closed in dream
+    const mOnlyRoot = mktmp('clean-p1-monly-');
+    const mOnlyHome = join(mOnlyRoot, 'home');
+    mkdirSync(join(mOnlyHome, '.gbrain'), { recursive: true });
+    writeFileSync(join(mOnlyHome, '.gbrain', 'config.json'), JSON.stringify({ engine: 'pglite', database_path: join(mOnlyRoot, 'missing-host-db') }), 'utf-8');
+    writeFileSync(join(mOnlyHome, '.gbrain', 'mounts.json'), '{ malformed mounts', 'utf-8');
+    const mOnlyDoc = await runCli(['doctor', '--json'], { home: mOnlyHome, cwd: mOnlyHome });
+    expect(mOnlyDoc.stdout + mOnlyDoc.stderr).not.toContain('"code": "brain_missing"');
+    rmSync(join(mOnlyHome, '.gbrain', 'config.json'));
+    const mOnlyDream = await runCli(['dream', '--json'], { home: mOnlyHome, cwd: mOnlyHome });
+    expect(mOnlyDream.exitCode).not.toBe(0);
   });
 });
 
