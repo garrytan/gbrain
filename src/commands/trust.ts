@@ -215,8 +215,11 @@ async function acceptAll(backend: TrustBackend, args: string[], json: boolean): 
   if (inputs.length === 0 && flagged.length === 0) {
     const allSkipped = [...contradictions, ...transcriptSkipped];
     if (json) await writeStdoutFinal(`${JSON.stringify({ accepted: [], skipped: allSkipped, ...truncFields }, null, 2)}\n`);
-    else if (allSkipped.length) skipLines();
-    else console.log('Nothing matches those filters.');
+    else {
+      if (allSkipped.length) skipLines();
+      else if (!review.truncated) console.log('Nothing matches those filters.');
+      if (review.truncated) console.log(`Truncated: ${remainingActionable} more actionable item(s) remain; re-run with --offset or --all to inspect.`);
+    }
     if (groupedTranscriptCount > 0) setCliExitVerdict(1);
     return;
   }

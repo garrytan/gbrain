@@ -19,7 +19,8 @@
  *   receipt in place so `trust.agent_activation=suppress` still holds.
  */
 import type { BrainEngine } from '../engine.ts';
-import { detectInstructionLike, frontmatterText, tagScanFields, type WriteGateAssessment, type WriteGateOutcome } from '../write-gate.ts';
+import { detectInstructionLike, frontmatterText, tagScanFields, WRITE_GATE_DETECTOR_VERSION, type WriteGateAssessment, type WriteGateOutcome, type WriteGateTier } from '../write-gate.ts';
+import { storedTrustTier } from './tier.ts';
 import { GATE_OWNED_FRONTMATTER_KEYS } from '../import-screen.ts';
 import type { PageSnapshot } from '../page-state/types.ts';
 import type { WriteRequest } from '../persistence/model.ts';
@@ -169,41 +170,56 @@ const ACTIVATION_FAMILIES_SQL = ACTIVATION_REASON_FAMILIES.map(f => `'${f}'`).jo
  */
 export async function readPriorAcknowledgedTranscriptReceipt(
   tx: Pick<BrainEngine, 'executeRaw'>,
-  input: { pageId: number; priorRevision: string; assessment?: WriteGateAssessment | null },
+  input: {
+    pageId: number;
+    priorRevision: string;
+    priorTier?: WriteGateTier;
+    expectedTier?: WriteGateTier;
+    expectedDetectorVersion?: number;
+    assessment?: WriteGateAssessment | null;
+  },
 ): Promise<PriorAcknowledgedReceipt | null> {
   if (!(await hasReceiptAckColumns(tx))) return null;
+  const expectedTier = input.expectedTier ?? input.assessment?.tier;
+  if (expectedTier && input.priorTier && input.priorTier !== expectedTier) return null;
+  const expectedDetectorVersion = input.expectedDetectorVersion ?? input.assessment?.detectorVersion ?? WRITE_GATE_DETECTOR_VERSION;
   const rows = await tx.executeRaw<{
+    page_trust_tier: string | null;
+    tier: string;
     detector_version: number;
     acknowledged_at: string | Date | null;
     acknowledged_by: string | null;
     acknowledged_revision: string | null;
     reason_families: string[];
   }>(
-    `SELECT detector_version, acknowledged_at, acknowledged_by, acknowledged_revision, reason_families
-       FROM write_gate_receipts
-      WHERE target_table = 'pages' AND target_id = $1 AND verdict = 'flag'
-        AND reason_families && ARRAY[${ACTIVATION_FAMILIES_SQL}]::text[]
-      ORDER BY acknowledged_at DESC NULLS FIRST, id DESC`,
-    [String(input.pageId)],
+    `SELECT p.trust_tier AS page_trust_tier, r.tier, r.detector_version, r.acknowledged_at, r.acknowledged_by, r.acknowledged_revision, r.reason_families
+       FROM write_gate_receipts r
+       JOIN pages p ON p.id = $2::bigint AND p.deleted_at IS NULL
+      WHERE r.target_table = 'pages' AND r.target_id = $1 AND r.verdict = 'flag'
+        AND r.reason_families && ARRAY[${ACTIVATION_FAMILIES_SQL}]::text[]
+      ORDER BY r.acknowledged_at DESC NULLS FIRST, r.id DESC`,
+    [String(input.pageId), input.pageId],
   );
   if (rows.length === 0) return null;
-  // Fail closed: EVERY existing active flag receipt on this page must already be acknowledged at priorRevision.
-  if (!rows.every(r => r.acknowledged_at !== null && r.acknowledged_by && r.acknowledged_revision === input.priorRevision)) return null;
+  const pageTier = storedTrustTier(rows[0]!.page_trust_tier);
+  const requiredTier = expectedTier ?? pageTier;
+  if (pageTier !== requiredTier) return null;
+  // Fail closed: EVERY existing active flag receipt on this page must already be acknowledged at priorRevision and matching tier.
+  if (!rows.every(r =>
+    r.acknowledged_at !== null
+    && r.acknowledged_by
+    && r.acknowledged_revision === input.priorRevision
+    && r.tier === requiredTier
+  )) return null;
+  const matchingVersion = rows.filter(r => Number(r.detector_version) === expectedDetectorVersion);
+  if (matchingVersion.length === 0) return null;
   if (input.assessment) {
-    const matchingVersion = rows.filter(r => Number(r.detector_version) === input.assessment!.detectorVersion);
-    if (matchingVersion.length === 0) return null;
     const coveredFamilies = new Set(matchingVersion.flatMap(r => r.reason_families ?? []));
     for (const family of input.assessment.families) {
       if (!coveredFamilies.has(family)) return null;
     }
-    const latest = matchingVersion[0]!;
-    return {
-      acknowledged_at: new Date(latest.acknowledged_at as string).toISOString(),
-      acknowledged_by: latest.acknowledged_by!,
-      priorRevision: input.priorRevision,
-    };
   }
-  const latest = rows[0]!;
+  const latest = matchingVersion[0]!;
   return {
     acknowledged_at: new Date(latest.acknowledged_at as string).toISOString(),
     acknowledged_by: latest.acknowledged_by!,
@@ -243,6 +259,7 @@ export async function captureBenignTranscriptAck(
   return readPriorAcknowledgedTranscriptReceipt(tx, {
     pageId: Number(snapshot.page.id),
     priorRevision: snapshot.revision,
+    expectedTier: assessment!.tier,
     assessment: assessment!,
   });
 }
@@ -266,6 +283,7 @@ export async function captureBenignSegmentedTagAck(
   return readPriorAcknowledgedTranscriptReceipt(tx, {
     pageId: Number(snapshot.page.id),
     priorRevision: snapshot.revision,
+    expectedDetectorVersion: WRITE_GATE_DETECTOR_VERSION,
   });
 }
 
