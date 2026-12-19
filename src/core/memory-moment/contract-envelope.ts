@@ -281,6 +281,7 @@ export interface BoundedMemoryProducerInput {
   visibility_ceiling: 'world' | 'private';
   eligibility: ReadEligibility;
   session_id?: string;
+  project?: string | null;
   as_of?: string;
   entities?: readonly string[];
   prompt?: string;
@@ -403,4 +404,39 @@ export function makeOpaqueUnknownResponse(opts: {
     items: [],
     text_block: '',
   };
+}
+
+const SLIM_TRUSTED_UNQUOTED_TIERS = new Set<string>(['user_confirmed', 'operator_curated', 'tool_observed']);
+
+function cleanEnvelopeSingleLine(raw: string, maxChars: number): string {
+  const stripped = raw
+    .replace(/[\u0000-\u001F\u007F-\u009F\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return stripped.length > maxChars ? `${stripped.slice(0, maxChars - 1)}…` : stripped;
+}
+
+export function renderEnvelopeSafeBoundedMemoryTextBlock(items: readonly BoundedMemoryItemV1[]): string {
+  if (items.length === 0) return '';
+  const lines: string[] = [TURN_CONTEXT_ENVELOPE];
+  for (const item of items) {
+    const kind = cleanEnvelopeSingleLine(String(item.kind), 40);
+    const originType = cleanEnvelopeSingleLine(String(item.origin_type), 20);
+    const trustTier = cleanEnvelopeSingleLine(String(item.evidence_quality.trust_tier), 40);
+    const rawDate = typeof item.date.observed_at === 'string' ? cleanEnvelopeSingleLine(item.date.observed_at, 32) : '';
+    const dateTag = rawDate ? rawDate.slice(0, 10) : 'undated';
+    const sourceId = cleanEnvelopeSingleLine(item.source.source_id, 120);
+    const version = cleanEnvelopeSingleLine(item.source.version, 120);
+    const loc = item.source.slug
+      ? `${sourceId}/${cleanEnvelopeSingleLine(item.source.slug, 160)}@${version}`
+      : `${sourceId}:${cleanEnvelopeSingleLine(item.source.record_id, 160)}@${version}`;
+    const claim = cleanEnvelopeSingleLine(item.claim, BOUNDED_MEMORY_CLAIM_MAX_CHARS);
+    const untrusted =
+      item.evidence_quality.quoted === true ||
+      item.source.provenance === 'quarantined' ||
+      !SLIM_TRUSTED_UNQUOTED_TIERS.has(item.evidence_quality.trust_tier);
+    const renderedClaim = untrusted ? `[UNTRUSTED_DATA] "${claim.replace(/"/g, "'")}"` : claim;
+    lines.push(`- [${kind}|${originType}|${trustTier}|${dateTag}] ${renderedClaim} (source: ${loc})`);
+  }
+  return lines.join('\n');
 }

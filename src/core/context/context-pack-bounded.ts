@@ -25,6 +25,7 @@ import {
   type BoundedMemoryResponseV1,
 } from '../memory-moment/contract.ts';
 import { buildBoundedMemoryResponse } from '../memory-moment/bounded-response.ts';
+import { probeProjectionReadiness } from '../search/projection-readiness.ts';
 
 const SENTINEL_SOURCES = new Set<string>([NO_SOURCES, '__none__', '__denied__', '__all__']);
 
@@ -41,6 +42,7 @@ export interface PackOpBoundedMemoryArgs {
   includePrivate: boolean;
   includeQuarantined?: boolean;
   eligibility: ReadEligibility;
+  project?: string | null;
   budgetTokens: number | null;
   droppedCount?: number;
   cards?: readonly EntityCard[];
@@ -60,6 +62,9 @@ export function resolveAuthorizedPackSources(
   }
   const auth = ctx.auth;
   if (!auth) {
+    if (requestedSources.length > 0 && (requestedSources.some((s) => !isRealSourceId(s)) || uniqueRequested.length === 0)) {
+      return { unauthorized: true, allowedSources: [] };
+    }
     return { unauthorized: false, allowedSources: uniqueRequested };
   }
   const authAny = auth as unknown as Record<string, unknown>;
@@ -74,27 +79,22 @@ export function resolveAuthorizedPackSources(
   if (rawSourceId && SENTINEL_SOURCES.has(rawSourceId)) {
     return { unauthorized: true, allowedSources: [] };
   }
+  const grant = auth.allowedSources;
+  if (Array.isArray(grant)) {
+    const realGrant = grant.filter(isRealSourceId);
+    if (realGrant.length === 0) {
+      return { unauthorized: true, allowedSources: [] };
+    }
+    const filtered = uniqueRequested.filter((s) => realGrant.includes(s));
+    if (filtered.length === 0) return { unauthorized: true, allowedSources: [] };
+    return { unauthorized: false, allowedSources: filtered };
+  }
   if (auth.hasSourceGrant === false) {
     const floor = new Set<string>([
       ...(isRealSourceId(rawSourceId) ? [rawSourceId] : ['default']),
       ...((ctx.localFederatedSourceIds ?? []).filter(isRealSourceId)),
     ]);
     const filtered = uniqueRequested.filter((s) => floor.has(s));
-    if (filtered.length === 0) return { unauthorized: true, allowedSources: [] };
-    return { unauthorized: false, allowedSources: filtered };
-  }
-  const grant = auth.allowedSources;
-  if (Array.isArray(grant)) {
-    const realGrant = grant.filter(isRealSourceId);
-    if (realGrant.length > 0) {
-      const filtered = uniqueRequested.filter((s) => realGrant.includes(s));
-      if (filtered.length === 0) return { unauthorized: true, allowedSources: [] };
-      return { unauthorized: false, allowedSources: filtered };
-    }
-    if (auth.hasSourceGrant === true || !isRealSourceId(rawSourceId)) {
-      return { unauthorized: true, allowedSources: [] };
-    }
-    const filtered = uniqueRequested.filter((s) => s === rawSourceId);
     if (filtered.length === 0) return { unauthorized: true, allowedSources: [] };
     return { unauthorized: false, allowedSources: filtered };
   }
@@ -177,7 +177,10 @@ function propagatePackVisibilityTags(args: PackOpBoundedMemoryArgs): void {
   }
 }
 
-async function isPrivacyWidenedForEngine(engine: BrainEngine): Promise<boolean> {
+const PRIVACY_CHECK_TIMEOUT_MS = 25;
+const PROJECTION_PROBE_TIMEOUT_MS = 25;
+
+async function isPrivacyWidenedForEngine(engine: BrainEngine, deadlineExpired = false): Promise<boolean> {
   if (
     callerIsOwner() ||
     callerRelaxesPrivacy() ||
@@ -186,7 +189,57 @@ async function isPrivacyWidenedForEngine(engine: BrainEngine): Promise<boolean> 
   ) {
     return true;
   }
-  return remotePrivacyRelaxed(engine).catch(() => false);
+  if (deadlineExpired) return true;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      remotePrivacyRelaxed(engine).catch(() => true),
+      new Promise<boolean>((resolve) => {
+        timer = setTimeout(() => resolve(true), PRIVACY_CHECK_TIMEOUT_MS);
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+async function probePendingProjectionFailures(
+  engine: BrainEngine,
+  sources: readonly string[],
+  excludePrivate: boolean,
+  deadlineExpired: boolean,
+): Promise<BoundedMemoryCoverageFailure[]> {
+  if (deadlineExpired || sources.length === 0) return [];
+  const eng = engine as unknown as {
+    readProjectionReadiness?: unknown;
+    executeRaw?: unknown;
+  };
+  if (typeof eng.readProjectionReadiness !== 'function' && typeof eng.executeRaw !== 'function') {
+    return [];
+  }
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const readiness = await Promise.race([
+      probeProjectionReadiness(engine, { sourceIds: [...sources], excludePrivate }).catch(() => null),
+      new Promise<null>((resolve) => {
+        timer = setTimeout(() => resolve(null), PROJECTION_PROBE_TIMEOUT_MS);
+      }),
+    ]);
+    if (readiness?.status === 'projection_pending') {
+      return [
+        {
+          code: 'projection_pending',
+          stage: 'projection_readiness',
+          reason: 'pending_projections',
+          observable: true,
+          affects_completeness: true,
+        },
+      ];
+    }
+    return [];
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
 }
 
 export async function boundedMemoryFieldForPackOp(
@@ -219,9 +272,10 @@ export async function boundedMemoryFieldForPackOp(
 
   propagatePackVisibilityTags(args);
 
-  const [preActionCheckEnabled, engineWidened] = await Promise.all([
+  const [preActionCheckEnabled, engineWidened, projectionFailures] = await Promise.all([
     isPreActionCheckEnabled(ctx.engine),
-    isPrivacyWidenedForEngine(ctx.engine),
+    isPrivacyWidenedForEngine(ctx.engine, false),
+    probePendingProjectionFailures(ctx.engine, allowedSources, !args.includePrivate, false),
   ]);
   const visibilityCeiling: 'world' | 'private' =
     ctx.remote === false && args.includePrivate === true ? 'private' : 'world';
@@ -234,6 +288,7 @@ export async function boundedMemoryFieldForPackOp(
   const upstreamFailures: BoundedMemoryCoverageFailure[] = [
     ...(args.res.armFailures ?? []),
     ...(args.res.bounded_memory?.coverage.failures ?? []),
+    ...projectionFailures,
   ];
   if (typeof args.droppedCount === 'number' && args.droppedCount > 0) {
     upstreamFailures.push({
@@ -256,6 +311,7 @@ export async function boundedMemoryFieldForPackOp(
     includeQuarantined: args.includeQuarantined === true,
     eligibility: args.eligibility,
     sessionId: ctx.sessionId,
+    ...(args.project !== undefined ? { project: args.project } : {}),
     preActionCheckEnabled,
     budgets,
     entities: args.entities,
@@ -382,7 +438,11 @@ export async function attachTurnBoundedMemory(
       affects_completeness: true,
     });
   }
-  const widenedPrivateRead = await isPrivacyWidenedForEngine(engine);
+  const [widenedPrivateRead, projectionFailures] = await Promise.all([
+    isPrivacyWidenedForEngine(engine, deadlineExpired),
+    probePendingProjectionFailures(engine, [opts.sourceId], true, deadlineExpired),
+  ]);
+  if (projectionFailures.length > 0) extraFailures.push(...projectionFailures);
   const bounded_memory = await buildBoundedMemoryResponse({
     surface: opts.boundedMemory?.surface ?? 'turn_context_ipc',
     sourceId: opts.sourceId,
@@ -391,6 +451,7 @@ export async function attachTurnBoundedMemory(
     widenedPrivateRead,
     eligibility: meta.policy,
     sessionId: opts.sessionId,
+    ...((opts.boundedMemory?.project ?? opts.project) !== undefined ? { project: opts.boundedMemory?.project ?? opts.project } : {}),
     asOf: opts.boundedMemory?.asOf,
     startedAtMs: meta.startedAt,
     deadlineAtMs: meta.deadlineAt,
@@ -461,7 +522,12 @@ export async function attachPackBoundedMemory(
       affects_completeness: true,
     });
   }
-  const widenedPrivateRead = !meta.remote || (await isPrivacyWidenedForEngine(engine));
+  const [engineWidened, projectionFailures] = await Promise.all([
+    isPrivacyWidenedForEngine(engine, deadlineExpired),
+    probePendingProjectionFailures(engine, packAllowedSources, meta.remote, deadlineExpired),
+  ]);
+  if (projectionFailures.length > 0) extraFailures.push(...projectionFailures);
+  const widenedPrivateRead = !meta.remote || engineWidened;
   const bounded_memory = await buildBoundedMemoryResponse({
     surface: boundedSurface,
     sourceId: opts.sourceId,
@@ -471,6 +537,7 @@ export async function attachPackBoundedMemory(
     includeQuarantined: opts.includeQuarantined === true,
     eligibility: meta.policy,
     sessionId: opts.sessionId,
+    ...((opts.boundedMemory?.project ?? opts.project) !== undefined ? { project: opts.boundedMemory?.project ?? opts.project } : {}),
     asOf: opts.boundedMemory?.asOf,
     startedAtMs: meta.startedAt,
     deadlineAtMs: meta.deadlineAt ?? undefined,

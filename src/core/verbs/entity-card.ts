@@ -297,6 +297,7 @@ const ARM_SUFFIX = 2;
  */
 export interface EntityLookupScope {
   excludePrivate: boolean;
+  strictWorldOnly?: boolean;
   entityTypes: ReadonlySet<string>;
   policy: MentionPolicy | undefined;
   pack: PackTypes | null;
@@ -304,10 +305,11 @@ export interface EntityLookupScope {
 
 export async function entityLookupScope(engine: BrainEngine, sourceId: string, remote: boolean, forceExcludePrivate?: boolean): Promise<EntityLookupScope> {
   const { resolveExcludePrivatePages } = await import('../search/private-visibility.ts');
-  const excludePrivate = forceExcludePrivate === true ? true : await resolveExcludePrivatePages(engine, remote ? undefined : false);
+  const strictWorldOnly = forceExcludePrivate === true;
+  const excludePrivate = strictWorldOnly ? true : await resolveExcludePrivatePages(engine, remote ? undefined : false);
   const policy = await readMentionPolicy(engine).catch(() => undefined);
   const pack = await loadSourcePack(engine, sourceId);
-  return { excludePrivate, entityTypes: new Set(policy ? linkableTypesFor(pack, policy) : []), policy, pack };
+  return { excludePrivate, ...(strictWorldOnly ? { strictWorldOnly: true } : {}), entityTypes: new Set(policy ? linkableTypesFor(pack, policy) : []), policy, pack };
 }
 
 /**
@@ -329,10 +331,12 @@ export async function selectEntityCandidates(
   scope: EntityLookupScope,
   opts: { omitQuarantined?: boolean; suggest?: boolean; variants?: boolean; degraded?: DegradedStageEntry[] } = {},
 ): Promise<EntityCandidates> {
-  const { privatePagesFilterForCaller } = await import('../search/private-visibility.ts');
+  const { privatePagesFilterForCaller, privatePagesFilterFragment } = await import('../search/private-visibility.ts');
   // Predicate text lives ONCE (private-visibility.ts) — both card queries
   // below select `FROM pages` unaliased, so qualify with the table name.
-  const privatePredicate = scope.excludePrivate ? ` AND ${privatePagesFilterForCaller('pages')}` : '';
+  const privatePredicate = scope.strictWorldOnly
+    ? ` AND ${privatePagesFilterFragment('pages')}`
+    : scope.excludePrivate ? ` AND ${privatePagesFilterForCaller('pages')}` : '';
 
   const norm = normalizeAlias(trimmed);
   const titleLc = trimmed.toLowerCase();
@@ -434,7 +438,7 @@ export async function selectEntityCandidates(
     const variants = opts.variants && await nameVariantsEnabled(engine)
       ? await resolveNameVariant<CardPageRow>(engine, sourceId, trimmed, {
         selectColumns: CARD_ROW_COLUMNS, privatePredicate, entityTypes: scope.entityTypes, omitQuarantined: opts.omitQuarantined,
-        retirementPrivacy: scope.excludePrivate ? 'caller' : 'none', degraded: opts.degraded })
+        retirementPrivacy: scope.strictWorldOnly ? 'floor' : scope.excludePrivate ? 'caller' : 'none', degraded: opts.degraded })
       : { matches: [] };
     const variantSuggestions = (matches: typeof variants.matches): EntitySuggestion[] => matches.map(m => ({
       slug: m.row.slug, title: m.row.title ?? m.row.slug, create_safety: 'exists', source_id: sourceId }));
@@ -538,7 +542,7 @@ export async function buildEntityCard(
   }
 
   const { row, runnersUp, match } = selected;
-  const { card, facts: factRows } = await assembleCard(engine, hitSource, row, opts.remote, scope.excludePrivate, opts.eligibility ?? {}, opts.readerRemote ?? opts.remote);
+  const { card, facts: factRows } = await assembleCard(engine, hitSource, row, opts.remote, scope.excludePrivate, opts.eligibility ?? {}, opts.readerRemote ?? opts.remote, scope.strictWorldOnly === true);
   if (match) card.match = match;
   if (opts.includeReferences) {
     Object.assign(card, await cardReferences(engine, hitSource, row, opts, scope.excludePrivate, scope.entityTypes),
@@ -619,16 +623,32 @@ async function assembleCard(
   excludePrivate: boolean,
   eligibility: ReadEligibility,
   readerRemote: boolean,
+  strictWorldOnly = false,
 ): Promise<{ card: EntityCard; facts: FactRow[] }> {
   const pageSlug = row.slug;
-  const { privatePagesFilterForCaller, privateLinkOriginFilterForCaller, privateFactFilterForReader, worldOnlyFacts } = await import('../search/private-visibility.ts');
-  const worldOnly = worldOnlyFacts(remote);
+  const {
+    privatePagesFilterForCaller,
+    privatePagesFilterFragment,
+    privateLinkOriginFilterForCaller,
+    privateLinkOriginFilterFragment,
+    privateFactFilterForReader,
+    worldOnlyFacts,
+    callerIsOwner,
+    callerRelaxesPrivacy,
+    privateReadableSources,
+    isPrivatePage,
+    isDerivationPrivate,
+    withoutCallerAccess,
+  } = await import('../search/private-visibility.ts');
+  const worldOnly = strictWorldOnly ? true : worldOnlyFacts(remote);
   const visibility = worldOnly ? (['world'] as ('private' | 'world')[]) : undefined;
   // Facts saved about this entity may sit under a sibling page or the bare subject slug (siblings.ts).
   const factSlugs = await factEntitySlugs(engine, sourceId, pageSlug, { excludePrivate }).catch(() => [pageSlug]);
-  const inboundPrivacy = (excludePrivate
-    ? ` AND ${privatePagesFilterForCaller('f')} AND ${privateLinkOriginFilterForCaller('l')}`
-    : '') + ` AND (l.origin_page_id IS NULL OR EXISTS (SELECT 1 FROM pages lo WHERE lo.id = l.origin_page_id AND lo.deleted_at IS NULL${remote ? ' AND lo.source_id = $2' : ''}))`;
+  const inboundPrivacy = (strictWorldOnly
+    ? ` AND ${privatePagesFilterFragment('f')} AND ${privateLinkOriginFilterFragment('l')}`
+    : excludePrivate
+      ? ` AND ${privatePagesFilterForCaller('f')} AND ${privateLinkOriginFilterForCaller('l')}`
+      : '') + ` AND (l.origin_page_id IS NULL OR EXISTS (SELECT 1 FROM pages lo WHERE lo.id = l.origin_page_id AND lo.deleted_at IS NULL${remote ? ' AND lo.source_id = $2' : ''}))`;
 
   // Parallel depth-1 reads — every arm individually fail-soft so a partial
   // brain (no aliases, no timeline) still returns a card.
@@ -833,7 +853,6 @@ async function assembleCard(
       if (openThreads.length >= OPEN_THREADS_CAP) break;
     }
   }
-  const { isPrivatePage } = await import('../search/private-visibility.ts');
   const { tagRecordVisibility } = await import('../memory-moment/contract.ts');
   const card: EntityCard = {
     entity: { slug: pageSlug, title: row.title ?? pageSlug, type: row.type ?? null, source_id: sourceId },
@@ -858,7 +877,21 @@ async function assembleCard(
       ...(f.entity_slug && f.entity_slug !== pageSlug ? { entity_slug: f.entity_slug } : {}),
     })) } : {}),
   };
-  tagRecordVisibility(card, isPrivatePage({ type: row.type, frontmatter: row.frontmatter }) ? 'private' : 'world');
+  const pageExplicitPrivate =
+    isPrivatePage({ type: row.type, frontmatter: row.frontmatter }) ||
+    isDerivationPrivate({ type: row.type, frontmatter: row.frontmatter });
+  if (pageExplicitPrivate) {
+    tagRecordVisibility(card, 'private');
+  } else if (strictWorldOnly || (excludePrivate && !callerIsOwner() && !callerRelaxesPrivacy() && privateReadableSources().length === 0)) {
+    tagRecordVisibility(card, 'world');
+  } else if (typeof engine.getPage === 'function') {
+    try {
+      const worldPage = await withoutCallerAccess(() => engine.getPage(pageSlug, { sourceId, excludePrivate: true }));
+      tagRecordVisibility(card, worldPage ? 'world' : 'private');
+    } catch (err) { // silent-read-ok: world-visibility tag verification fails closed (leaves record untagged) on read error
+      rethrowCapabilityRefusal(err);
+    }
+  }
   return { facts, card };
 }
 

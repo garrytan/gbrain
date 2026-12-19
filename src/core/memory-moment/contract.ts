@@ -350,6 +350,7 @@ export function sanitizeBoundedMemoryItem(
     allowedSources?: readonly string[];
     floor?: TrustTier;
     includeQuarantined?: boolean;
+    project?: string | null;
   },
 ): BoundedMemoryItemV1 | null {
   if (!isValidItemStructure(item)) return null;
@@ -362,6 +363,11 @@ export function sanitizeBoundedMemoryItem(
     }
   }
   if (opts.floor && !admitsTrust(item.evidence_quality.trust_tier, opts.floor)) return null;
+  const itemProject = typeof item.scope.project === 'string' && item.scope.project.trim() ? item.scope.project.trim() : null;
+  if (item.scope.domain === 'project' || itemProject !== null) {
+    const reqProject = typeof opts.project === 'string' && opts.project.trim() ? opts.project.trim() : null;
+    if (!reqProject || !itemProject || itemProject !== reqProject) return null;
+  }
 
   const allStrings: string[] = [
     item.id,

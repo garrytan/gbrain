@@ -15,6 +15,7 @@ import {
   BOUNDED_MEMORY_SCHEMA_VERSION,
   makeOpaqueUnknownResponse,
   readMemoryMomentEnvRaw,
+  renderEnvelopeSafeBoundedMemoryTextBlock,
   resolveBudgets,
   type BoundedMemoryResponseV1,
 } from '../memory-moment/contract-envelope.ts';
@@ -86,7 +87,8 @@ export interface AssembleTurnParams {
   foldMessages: (messages: AssembleAgentMessage[], tokenBudget?: number) => AssembleAgentMessage[];
   boundedMemory?: {
     enabled?: boolean;
-    buildBoundedMemory?: () => Promise<BoundedMemoryResponseV1 | null>;
+    project?: string | null;
+    buildBoundedMemory?: (ctx?: { project?: string | null }) => Promise<BoundedMemoryResponseV1 | null>;
   };
 }
 
@@ -216,46 +218,77 @@ function makeDefaultAssembleBoundedMemory(signals: {
   };
 }
 
+function itemAllowedForAssembleProject(item: BoundedMemoryResponseV1['items'][number], project?: string | null): boolean {
+  const itemProject = typeof item.scope.project === 'string' && item.scope.project.trim() ? item.scope.project.trim() : null;
+  if (item.scope.domain !== 'project' && itemProject === null) return true;
+  const reqProject = typeof project === 'string' && project.trim() ? project.trim() : null;
+  return Boolean(reqProject && itemProject && itemProject === reqProject);
+}
+
 function enforceWorldOnlyAssembleBoundedMemory(
   res: BoundedMemoryResponseV1,
+  project?: string | null,
 ): { response: BoundedMemoryResponseV1; strippedPrivate: boolean } {
   if (res.outcome === 'opaque_unknown') {
     return { response: makeOpaqueUnknownResponse({ surface: 'assemble_turn' }), strippedPrivate: false };
   }
-  const hasPrivateItem = res.items.some((item) => item.scope.visibility !== 'world');
+  const hasDisallowedItem = res.items.some(
+    (item) => item.scope.visibility !== 'world' || !itemAllowedForAssembleProject(item, project),
+  );
   const ceilingViolated =
     res.access.visibility_ceiling !== 'world' || res.access.world_only_push_preserved === false;
-  if (!hasPrivateItem && !ceilingViolated) {
+  if (!hasDisallowedItem && !ceilingViolated) {
     return { response: res, strippedPrivate: false };
   }
-  const worldItems = res.items.filter((item) => item.scope.visibility === 'world');
+  const worldItems = res.items.filter(
+    (item) => item.scope.visibility === 'world' && itemAllowedForAssembleProject(item, project),
+  );
+  const safeReceiptHook = res.receipt_hook
+    ? {
+        ephemeral: res.receipt_hook.ephemeral,
+        stage: 'selected' as const,
+        ...(res.receipt_hook.turn_receipt_id !== undefined ? { turn_receipt_id: res.receipt_hook.turn_receipt_id } : {}),
+        selected_item_ids: worldItems.map((item) => item.id),
+        authorized_candidate_count: worldItems.length,
+      }
+    : undefined;
   if (worldItems.length === 0) {
+    const hasFailures = Array.isArray(res.coverage?.failures) && res.coverage.failures.length > 0;
     return {
       strippedPrivate: true,
       response: {
-        ...res,
+        schema_version: res.schema_version,
         surface: 'assemble_turn',
-        outcome: 'silent',
-        silence_reason: 'no_authorized_candidates',
+        outcome: hasFailures ? 'degraded_empty' : 'silent',
+        provenance_envelope: res.provenance_envelope,
+        silence_reason: hasFailures ? null : 'no_authorized_candidates',
         access: {
           outcome: 'authorized',
           visibility_ceiling: 'world',
           fail_closed: true,
           world_only_push_preserved: true,
         },
+        coverage: hasFailures ? { ...res.coverage, status: 'degraded' } : res.coverage,
+        budgets: {
+          ...res.budgets,
+          used_added_tokens: 0,
+          used_optional_associations: 0,
+        },
         items: [],
         text_block: '',
+        ...(safeReceiptHook ? { receipt_hook: safeReceiptHook } : {}),
       },
     };
   }
-  const renderedLines = worldItems.map((item) => `- [${item.kind}] ${item.claim}`);
-  const safeTextBlock = `${TURN_CONTEXT_ENVELOPE}\n${renderedLines.join('\n')}`;
+  const safeTextBlock = renderEnvelopeSafeBoundedMemoryTextBlock(worldItems);
+  const usedOptional = worldItems.filter((item) => item.selection_signals?.is_optional_association === true).length;
   return {
     strippedPrivate: true,
     response: {
-      ...res,
+      schema_version: res.schema_version,
       surface: 'assemble_turn',
       outcome: 'items',
+      provenance_envelope: res.provenance_envelope,
       silence_reason: null,
       access: {
         outcome: 'authorized',
@@ -263,8 +296,15 @@ function enforceWorldOnlyAssembleBoundedMemory(
         fail_closed: true,
         world_only_push_preserved: true,
       },
+      coverage: res.coverage,
+      budgets: {
+        ...res.budgets,
+        used_added_tokens: Math.ceil(safeTextBlock.length / 4),
+        used_optional_associations: usedOptional,
+      },
       items: worldItems,
       text_block: safeTextBlock,
+      ...(safeReceiptHook ? { receipt_hook: safeReceiptHook } : {}),
     },
   };
 }
@@ -305,9 +345,10 @@ async function resolveAssembleBoundedMemory(
     return { response: res, failed: res.outcome === 'degraded_empty' };
   }
   try {
-    const raw = await opts.buildBoundedMemory();
+    const normalizedProject = typeof opts.project === 'string' && opts.project.trim() ? opts.project.trim() : null;
+    const raw = await opts.buildBoundedMemory({ project: normalizedProject });
     if (!raw) return { response: null, failed: false };
-    const { response, strippedPrivate } = enforceWorldOnlyAssembleBoundedMemory(raw);
+    const { response, strippedPrivate } = enforceWorldOnlyAssembleBoundedMemory(raw, normalizedProject);
     return { response, failed: strippedPrivate };
   } catch (err) { // silent-read-ok: assemble_turn surfaces bounded_memory failure as observable degraded_empty
     rethrowCapabilityRefusal(err);
@@ -396,7 +437,8 @@ function buildPreBuildPartition(
     coreIdentity: knownCoreId,
     config: fileConfig,
   });
-  const bmFlagTag = params.boundedMemory?.enabled === true ? ':bm1' : ':bm0';
+  const bmProjTag = typeof params.boundedMemory?.project === 'string' && params.boundedMemory.project.trim() ? `:p=${encodeURIComponent(params.boundedMemory.project.trim())}` : '';
+  const bmFlagTag = params.boundedMemory?.enabled === true ? `:bm1${bmProjTag}` : ':bm0';
   const partition: TurnMemoryPartition = {
     brainId: brainPartition.brainId,
     sourceIncarnation: brainPartition.sourceIncarnation,

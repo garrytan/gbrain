@@ -211,6 +211,8 @@ export interface GetBrainHotMemoryOpts {
   tailScoring?: HotMemoryTailScoring;
   /** Internal deterministic clock for tests/evals; bypasses wall-clock TTL cache when supplied. */
   now?: Date;
+  /** Strictly enforce world-only facts and private-page exclusion even when remote privacy is relaxed (push surfaces). */
+  forceExcludePrivate?: boolean;
 }
 
 type AdmittedFact = ActivationPartition<FactRow>['kept'][number];
@@ -560,14 +562,15 @@ export async function getBrainHotMemoryMeta(
   // cross-tier leak through the cache, not through the query.
   // The operator opt-out (search.remote_private_pages) changes what a world
   // read returns, so it is part of the tier too.
-  const excludePrivate = await resolveExcludePrivatePages(ctx.engine, ctx.remote);
+  const forceExcludePrivate = opts.forceExcludePrivate === true;
+  const excludePrivate = forceExcludePrivate ? true : await resolveExcludePrivatePages(ctx.engine, ctx.remote);
   // GBRA-218: on a brain with member restrictions a relaxed read still applies the readers part, so it has its own tier.
   // GST-2089: the brain owner reads private facts too, so its remote tier is marked apart from every world-only tier.
-  const worldOnly = worldOnlyFacts(ctx.remote);
-  const pageTier = !excludePrivate ? 'world+private-pages' : callerRelaxesPrivacy() ? 'world+private-pages-readers' : 'world';
+  const worldOnly = forceExcludePrivate ? true : worldOnlyFacts(ctx.remote);
+  const pageTier = forceExcludePrivate ? 'world-strict' : !excludePrivate ? 'world+private-pages' : callerRelaxesPrivacy() ? 'world+private-pages-readers' : 'world';
   // GBRA-575: a world-only read under a private-facts grant admits private facts in the granted sources, so it has its own tier.
-  const granted = worldOnly ? [...privateFactSources()].sort().join(',') : '';
-  const applyPolicy = ctx.remote !== false || excludePrivate;
+  const granted = forceExcludePrivate ? '' : worldOnly ? [...privateFactSources()].sort().join(',') : '';
+  const applyPolicy = forceExcludePrivate || ctx.remote !== false || excludePrivate;
   const tier = !applyPolicy ? 'all' : !worldOnly ? `private-facts+${pageTier}` : granted ? `${pageTier}+xpf=${granted}` : pageTier;
   // encodeCacheField (F5): source_id / session_id are caller-controlled and
   // may contain the '::' delimiter; percent-encode ':' so bumpHotMemoryCache's
@@ -692,24 +695,28 @@ export async function getBrainHotMemoryMeta(
         ...(suppressed ? { suppressed } : {}),
         facts: await (async () => {
           const { tagRecordVisibility } = await import('../memory-moment/contract.ts');
-          return quotedRows.map((r) => tagRecordVisibility({
-            id: r.id,
-            fact: r.fact,
-            kind: r.kind,
-            notability: r.notability,
-            entity_slug: r.entity_slug,
-            ...(r.entity_slugs ? { entity_slugs: r.entity_slugs } : {}),
-            valid_from: r.valid_from?.toISOString() ?? null,
-            created_at: r.created_at.toISOString(),
-            context: r.context ?? null,
-            confidence: Number(effectiveConfidence(r, now).toFixed(3)),
-            ...(r.attributed_to ? { attributed_to: r.attributed_to } : {}),
-            ...trustFields(r.trust_tier, r.write_origin),
-            ...(r._unconfirmed ? { unconfirmed: true as const } : {}),
-            ...(r.quoted ? { quoted: r.quoted } : {}),
-            lane: r._lane,
-            ...(r._reinforcedDays > 0 ? { reinforced_days: r._reinforcedDays } : {}),
-          }, r.visibility === 'private' ? 'private' : 'world'));
+          return quotedRows.map((r) => {
+            const obj = {
+              id: r.id,
+              fact: r.fact,
+              kind: r.kind,
+              notability: r.notability,
+              entity_slug: r.entity_slug,
+              ...(r.entity_slugs ? { entity_slugs: r.entity_slugs } : {}),
+              valid_from: r.valid_from?.toISOString() ?? null,
+              created_at: r.created_at.toISOString(),
+              context: r.context ?? null,
+              confidence: Number(effectiveConfidence(r, now).toFixed(3)),
+              ...(r.attributed_to ? { attributed_to: r.attributed_to } : {}),
+              ...trustFields(r.trust_tier, r.write_origin),
+              ...(r._unconfirmed ? { unconfirmed: true as const } : {}),
+              ...(r.quoted ? { quoted: r.quoted } : {}),
+              lane: r._lane,
+              ...(r._reinforcedDays > 0 ? { reinforced_days: r._reinforcedDays } : {}),
+            };
+            if (r.visibility === 'private') return tagRecordVisibility(obj, 'private');
+            return excludePrivate ? tagRecordVisibility(obj, 'world') : obj;
+          });
         })(),
       },
     };
@@ -766,22 +773,26 @@ export async function getBrainHotMemoryMeta(
       // #8042: a fact saved from a chat page rides the ambient channel quoted; GST-687: for an untrusted reader, so does a fact below the owner's tier.
       facts: await (async () => {
         const { tagRecordVisibility } = await import('../memory-moment/contract.ts');
-        return (await quoteFacts(ctx.engine, rows, untrusted)).map(r => tagRecordVisibility({
-          id: r.id,
-          fact: r.fact,
-          kind: r.kind,
-          notability: r.notability,
-          entity_slug: r.entity_slug,
-          ...(r.entity_slugs ? { entity_slugs: r.entity_slugs } : {}),
-          valid_from: r.valid_from?.toISOString() ?? null,
-          created_at: r.created_at.toISOString(),
-          context: r.context ?? null,
-          confidence: Number(effectiveConfidence(r, now).toFixed(3)),
-          ...(r.attributed_to ? { attributed_to: r.attributed_to } : {}),
-          ...trustFields(r.trust_tier, r.write_origin),
-          ...(unconfirmed.has(r.id) ? { unconfirmed: true as const } : {}),
-          ...(r.quoted ? { quoted: r.quoted } : {}),
-        }, r.visibility === 'private' ? 'private' : 'world'));
+        return (await quoteFacts(ctx.engine, rows, untrusted)).map(r => {
+          const obj = {
+            id: r.id,
+            fact: r.fact,
+            kind: r.kind,
+            notability: r.notability,
+            entity_slug: r.entity_slug,
+            ...(r.entity_slugs ? { entity_slugs: r.entity_slugs } : {}),
+            valid_from: r.valid_from?.toISOString() ?? null,
+            created_at: r.created_at.toISOString(),
+            context: r.context ?? null,
+            confidence: Number(effectiveConfidence(r, now).toFixed(3)),
+            ...(r.attributed_to ? { attributed_to: r.attributed_to } : {}),
+            ...trustFields(r.trust_tier, r.write_origin),
+            ...(unconfirmed.has(r.id) ? { unconfirmed: true as const } : {}),
+            ...(r.quoted ? { quoted: r.quoted } : {}),
+          };
+          if (r.visibility === 'private') return tagRecordVisibility(obj, 'private');
+          return excludePrivate ? tagRecordVisibility(obj, 'world') : obj;
+        });
       })(),
     },
   };

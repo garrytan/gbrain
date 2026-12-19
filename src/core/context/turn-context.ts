@@ -280,6 +280,7 @@ export interface TurnContextBoundedMemoryOpts {
   unauthorized?: boolean;
   pullOnlyClient?: boolean;
   explicitOwnerRuleRemoval?: boolean;
+  project?: string | null;
   asOf?: string;
   proposedAction?: PreActionCheckInput['proposed_action'];
   preActionCheck?: PreActionCheckHook;
@@ -376,6 +377,8 @@ export interface AssembleTurnContextOpts {
   eligibility?: ReadEligibility;
   /** #5575 ENG-15: an authorized caller asked for quarantined pages' cards (otherwise they are left out). */
   includeQuarantined?: boolean;
+  /** Optional authorized project scope carried through to bounded_memory hooks/producers. */
+  project?: string | null;
   boundedMemory?: TurnContextBoundedMemoryOpts;
 }
 
@@ -510,6 +513,7 @@ export async function assembleTurnContext(
         sessionOnly: opts.sessionOnly,
         untrusted: true,
         allowWidenedFallback: true,
+        forceExcludePrivate: true,
         ...(matchesPrior ? { excludeFact: (f) => matchesPrior(f as TurnContextFact) } : {}),
       }));
       const hot = meta?.brain_hot_memory as { facts?: TurnContextFact[]; suppressed?: SuppressionSummary } | undefined;
@@ -522,12 +526,37 @@ export async function assembleTurnContext(
     }
   })();
 
-  const [reflex, rawFacts] = await Promise.all([pointersVolunteerArm, factsArm]);
+  const turnDeadlineAt = opts.deadlineAt ?? (opts.deadlineMs ? startedAt + opts.deadlineMs : undefined);
+  let reflex: { pointers: ReflexPointer[]; volunteered: VolunteeredPage[] } = { pointers: [], volunteered: [] };
+  let rawFacts: TurnContextFact[] = [];
+  if (turnDeadlineAt !== undefined) {
+    const remainingMs = Math.max(1, turnDeadlineAt - Date.now());
+    const timed = await raceDeadline(
+      Promise.all([
+        pointersVolunteerArm.then((r) => { reflex = r; }),
+        factsArm.then((f) => { rawFacts = f; }),
+      ]).then(() => {}),
+      remainingMs,
+    );
+    if (timed === 'deadline') {
+      armFailures.push({
+        code: 'deadline_exceeded',
+        stage: 'turn_context_arms',
+        reason: 'timeout',
+        observable: true,
+        affects_completeness: true,
+      });
+    }
+  } else {
+    [reflex, rawFacts] = await Promise.all([pointersVolunteerArm, factsArm]);
+  }
   let budget = renderWithinBudget(reflex.pointers, reflex.volunteered, rawFacts, maxBytes);
 
-  const s6 = await s6Module.then((m) => m.applyRecallNeeded(engine, recall, {
-    startedAt, prompt: window.at(-1)?.text ?? '', priorContextText: opts.priorContextText, pointers: budget.pointers, volunteered: budget.volunteered,
-  })).catch(() => null);
+  const s6 = turnDeadlineAt !== undefined && Date.now() >= turnDeadlineAt
+    ? null
+    : await s6Module.then((m) => m.applyRecallNeeded(engine, recall, {
+      startedAt, prompt: window.at(-1)?.text ?? '', priorContextText: opts.priorContextText, pointers: budget.pointers, volunteered: budget.volunteered,
+    })).catch(() => null);
   if (s6?.window) {
     budget = renderWithinBudget(s6.window.pointers, s6.window.volunteered, rawFacts, maxBytes);
   }
@@ -546,7 +575,7 @@ export async function assembleTurnContext(
   return attachTurnBoundedMemory(engine, opts, baseResult, {
     policy,
     startedAt,
-    deadlineAt: opts.deadlineAt ?? (opts.deadlineMs ? startedAt + opts.deadlineMs : undefined),
+    deadlineAt: turnDeadlineAt,
     prompt: window.at(-1)?.text,
     facts: budget.facts,
     armFailures,
@@ -735,6 +764,7 @@ async function fetchHotFacts(
   opts: AssembleTurnContextOpts,
   remote: boolean,
   floor?: TrustTier,
+  strictPush = false,
 ): Promise<{ facts: TurnContextFact[]; withheld: number; failure?: BoundedMemoryCoverageFailure }> {
   try {
     const metaCtx: OperationContext = {
@@ -753,10 +783,9 @@ async function fetchHotFacts(
       sessionOnly: opts.sessionOnly,
       untrusted: opts.untrusted === true,
       allowWidenedFallback: true,
+      ...(strictPush ? { forceExcludePrivate: true } : {}),
     });
-    const meta = remote && opts.boundedMemory?.surface !== 'context_pack_pull'
-      ? await withoutCallerAccess(runHot)
-      : await runHot();
+    const meta = strictPush ? await withoutCallerAccess(runHot) : await runHot();
     const hot = meta?.brain_hot_memory as { facts?: TurnContextFact[]; suppressed?: SuppressionSummary } | undefined;
     const facts = Array.isArray(hot?.facts) ? hot.facts.filter(f => !floor || admitsTrust(f.trust_tier ?? 'unknown', floor)) : [];
     return { facts, withheld: hot?.suppressed?.withheld ?? 0 };
@@ -851,7 +880,7 @@ async function assemblePack(
           import('../search/private-visibility.ts'),
           import('../entities/resolve.ts'),
         ]);
-        excludePrivate = await resolveExcludePrivatePages(engine, remote ? undefined : false);
+        excludePrivate = isStrictPushPack ? true : await resolveExcludePrivatePages(engine, remote ? undefined : false);
         slugifyFn = slugify;
       } catch (err) { // silent-read-ok: best-effort context_pack fallback setup skips fallback without dropping hot facts
         rethrowCapabilityRefusal(err);
@@ -975,20 +1004,21 @@ async function assemblePack(
       }
     }
     if (deadlineAt !== null && Date.now() >= deadlineAt) { cooperativeCutoff = true; return; }
-    const hot = await fetchHotFacts(engine, opts, remote, policy.floor);
+    const hot = await fetchHotFacts(engine, opts, remote, policy.floor, isStrictPushPack);
     acc.facts = hot.facts;
     acc.withheld += hot.withheld;
     if (hot.failure) packArmFailures.push(hot.failure);
     // Newer mentions read last: a deadline drops them before a card or a fact.
     if (!acc.cards.length || !(await isNewerMentionsEnabled(engine))) return;
     const { resolveExcludePrivatePages } = await import('../search/private-visibility.ts');
-    const excludePrivate = await resolveExcludePrivatePages(engine, remote ? undefined : false);
+    const excludePrivate = isStrictPushPack ? true : await resolveExcludePrivatePages(engine, remote ? undefined : false);
     let left = NEWER_MENTIONS_PACK_CHARS;
     for (const card of acc.cards) {
       if (left <= 0) return;
       if (deadlineAt !== null && Date.now() >= deadlineAt) { cooperativeCutoff = true; return; }
-      const m = await readNewerMentions(engine, card.entity.source_id, card.entity.slug,
+      const readMentions = () => readNewerMentions(engine, card.entity.source_id, card.entity.slug,
         { excludePrivate, keepVisibility: remote ? ['world'] : ['private', 'world'], charBudget: left, eligibility: policy, includeQuarantined: opts.includeQuarantined === true });
+      const m = isStrictPushPack ? await withoutCallerAccess(readMentions) : await readMentions();
       if (!m) continue;
       acc.mentions.set(keyOf(card), m);
       left -= renderNewerMentionLines({ ...card, newer_mentions: m }, sources[0], opts.untrusted === true).join('\n').length + 1;

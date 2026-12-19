@@ -48,6 +48,7 @@ export interface BuildBoundedMemoryInput {
   includeQuarantined?: boolean;
   eligibility?: ReadEligibility;
   sessionId?: string;
+  project?: string | null;
   asOf?: string;
   nowIso?: string;
   startedAtMs?: number;
@@ -569,6 +570,7 @@ async function runSingleProducer(
           visibility_ceiling: visibilityCeiling,
           eligibility: input.eligibility ?? { suppressFlagged: true },
           session_id: input.sessionId,
+          ...(typeof input.project === 'string' && input.project.trim() ? { project: input.project.trim() } : {}),
           as_of: input.asOf,
           entities: input.entities,
           prompt: input.prompt,
@@ -655,6 +657,7 @@ async function collectHookAndProducerCandidates(
             visibility_ceiling: visibilityCeiling,
             eligibility: input.eligibility ?? { suppressFlagged: true },
             session_id: input.sessionId,
+            ...(typeof input.project === 'string' && input.project.trim() ? { project: input.project.trim() } : {}),
             as_of: input.asOf,
             proposed_action: input.proposedAction!,
             prior_context_text: input.priorContextText,
@@ -921,6 +924,7 @@ export async function buildBoundedMemoryResponse(
         allowedSources: effectiveAllowedSources,
         floor: input.eligibility?.floor,
         includeQuarantined: input.includeQuarantined === true,
+        project: typeof input.project === 'string' && input.project.trim() ? input.project.trim() : null,
       });
     } catch {
       droppedMalformed = true;
