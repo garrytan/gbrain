@@ -164,7 +164,13 @@ const RULES: Rule[] = [
     if (m[3]) return { ...monthRange(+m[3], mo), kind: 'absolute' };
     const lead = m[1].toLowerCase();
     if (lead === 'this') return { ...monthRange(parseDay(ref).getUTCFullYear(), mo), kind: 'relative', qualified: true };
-    const { year } = pickYearForMonth(mo, ref, lead === 'last' ? 'past' : dir);
+    // "last <Month>" is the most recent one strictly before the reference month, as "last <weekday>" is strictly
+    // before the reference day: in December, "last December" is a year ago, not the month in progress.
+    if (lead === 'last') {
+      const r = parseDay(ref);
+      return { ...monthRange(mo < r.getUTCMonth() ? r.getUTCFullYear() : r.getUTCFullYear() - 1, mo), kind: 'relative', qualified: true };
+    }
+    const { year } = pickYearForMonth(mo, ref, dir);
     return { ...monthRange(year, mo), kind: 'relative', qualified: true };
   } },
   // Month YYYY (no preposition)
