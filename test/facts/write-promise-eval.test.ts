@@ -1104,14 +1104,7 @@ describe('Slice 1: Parser backward compatibility, redaction, adversarial strippi
   });
 
   test('non-committed correct/memory_propose receipts and structured object env.error envelopes never classify as committed', () => {
-    const cases: Array<{
-      name: string;
-      toolName: string;
-      input: Record<string, unknown>;
-      resultEnv: Record<string, unknown>;
-      expectedState: string;
-      expectedSubCode: string;
-    }> = [
+    const cases = [
       {
         name: 'correct-partial-obj-error',
         toolName: 'mcp__gbrain__correct',
@@ -1190,7 +1183,7 @@ describe('Slice 1: Parser backward compatibility, redaction, adversarial strippi
         expectedState: 'successful_durable_write',
         expectedSubCode: 'committed_withdrawal_or_supersede',
       },
-    ];
+    ] as const;
 
     for (const c of cases) {
       const p = join(workDir, `${c.name}.jsonl`);
