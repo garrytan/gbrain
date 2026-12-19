@@ -197,6 +197,7 @@ interface MessageRow {
   timestamp: number | null;
   tool_call_id: string | null;
   display_kind: string | null;
+  message_uid: string | null;
 }
 
 /**
@@ -271,12 +272,12 @@ export const hermesAdapter: TranscriptAdapter = {
 
       if (sessionRows.length > 0) {
         // Older stores may lack tool columns or display_kind; select them only when present.
-        const { toolColumns, displayKindExpr } = handle.getMessagesSchema();
+        const { toolColumns, displayKindExpr, messageUidExpr } = handle.getMessagesSchema();
         const msgQuery = db.query<MessageRow, [string]>(
           toolColumns
-            ? `SELECT role, content, timestamp, tool_call_id, ${displayKindExpr} FROM messages WHERE session_id = ? ` +
+            ? `SELECT role, content, timestamp, tool_call_id, ${displayKindExpr}, ${messageUidExpr} FROM messages WHERE session_id = ? ` +
               "AND (role IN ('user','assistant') OR (role = 'tool' AND tool_name = 'clarify')) ORDER BY timestamp, id"
-            : `SELECT role, content, timestamp, NULL AS tool_call_id, ${displayKindExpr} FROM messages WHERE session_id = ? ` +
+            : `SELECT role, content, timestamp, NULL AS tool_call_id, ${displayKindExpr}, ${messageUidExpr} FROM messages WHERE session_id = ? ` +
               "AND role IN ('user','assistant') ORDER BY timestamp, id",
         );
         for (const row of sessionRows) {
@@ -293,6 +294,8 @@ export const hermesAdapter: TranscriptAdapter = {
               source_path: path,
             };
             let clarified = 0;
+            // In-place compression re-inserts carried rows with the same message_uid and new timestamps.
+            const seenUidCopies = new Set<string>();
             for (const m of msgQuery.all(row.id)) {
               if (m.role === 'tool') {
                 if (typeof m.content !== 'string') continue;
@@ -318,6 +321,11 @@ export const hermesAdapter: TranscriptAdapter = {
                 if (m.content instanceof Uint8Array && m.content.byteLength === 0) continue;
                 unexplainedEmptyRows++;
                 continue;
+              }
+              if (typeof m.message_uid === 'string' && m.message_uid) {
+                const copyKey = `${role}\u0000${m.message_uid}\u0000${text}`;
+                if (seenUidCopies.has(copyKey)) continue;
+                seenUidCopies.add(copyKey);
               }
               let outText = text;
               if (role === 'user') {

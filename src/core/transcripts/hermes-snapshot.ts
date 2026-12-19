@@ -39,6 +39,7 @@ export type StatfsFn = (path: string) => StatfsResult;
 export interface HermesMessagesSchema {
   toolColumns: boolean;
   displayKindExpr: string;
+  messageUidExpr: string;
 }
 
 export interface HermesSnapshotHandle {
@@ -184,6 +185,7 @@ export function openHermesSnapshot(path: string, opts: OpenHermesSnapshotOpts): 
         schemaCache = {
           toolColumns: columns.has('tool_name') && columns.has('tool_call_id'),
           displayKindExpr: columns.has('display_kind') ? 'display_kind' : 'NULL AS display_kind',
+          messageUidExpr: columns.has('message_uid') ? 'message_uid' : 'NULL AS message_uid',
         };
       }
       return schemaCache;
