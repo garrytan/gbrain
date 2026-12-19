@@ -18,7 +18,7 @@ import { chargePreparationAttempt, clearResolvedRecovery, completeWrite, getWrit
 import type { ClaimPhaseClock, WaitingOn } from './claim-phase.ts';
 import { PREPARATION_BUDGET_KEYS, preparationKind } from './preparation-budget.ts';
 import { chargeTransientInterruption, chargedInterruptionDetail, connectionCapFailure, transientDatabaseFailure, transientInterruption, type TransientInterruption } from './transient-retry.ts';
-export { connectionCapFailure, transientDatabaseFailure } from './transient-retry.ts';
+export { connectionCapFailure, transientDatabaseFailure, withPaidInstallRetry } from './transient-retry.ts';
 import { readWriteSwitchSnapshot } from './switches.ts';
 import { isSharedReadFailure } from './bounded-reads.ts';
 import { isBundleRecovery, isTerminal, PAGES_RECOVERY_MAX_FILES, principalKey, requestPrincipal, recoveryFiles, type FileRecoveryRecord, type RecoveryRecord, type WriteRequest } from './model.ts';

@@ -32,7 +32,7 @@ import { quoteIdentifier } from '../search/embedding-column.ts';
 import type { ResolvedColumn } from '../types.ts';
 import { acquireWorktree, acquireWorktreeWaiting, getWorktreeBinding, type WorktreeBinding } from './ownership.ts';
 import { clearWaiting } from './worktree-lease.ts';
-import { persistenceFileHash, transientDatabaseFailure } from './coordinator.ts';
+import { persistenceFileHash, transientDatabaseFailure, withPaidInstallRetry } from './coordinator.ts';
 import { sha256 } from './digest.ts';
 import { prepareFileTarget, unreadPageFile } from './page-prepare.ts';
 import { isStreamedContent, type StreamedFileContent } from './large-file.ts';
@@ -740,7 +740,7 @@ async function embedPage(engine: BrainEngine, config: GBrainConfig, effect: Pers
         `No vectors were installed for ${snapshot.page.slug} in source ${effect.source_id}; the effect worker tries again with backoff up to its attempt limit. If it keeps failing, check the embedding provider.`,
         { fix: embeddingsFix() });
     }
-    const installed = await engine.transaction(async tx => {
+    const installed = await withPaidInstallRetry(() => engine.transaction(async tx => {
       await guardEffectSource(tx, effect, opts.hostId);
       const claim = await tx.lockEffectClaimRow(effect.id);
       if (claim?.state !== 'running' || claim.execution_token !== effect.execution_token) throw opError('write_claim_lost', 'The embedding claim changed.',
@@ -767,7 +767,7 @@ async function embedPage(engine: BrainEngine, config: GBrainConfig, effect: Pers
       signal.throwIfAborted();
       if (installed && !refused) await finishPage(tx, effect, snapshot);
       return installed;
-    });
+    }), signal);
     if (installed && refused) {
       // Terminal, never retried: the same input would return the same vector. A scan moves on to its next
       // page; the page keeps no signature, so `gbrain embed --stale` finds it.
