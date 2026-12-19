@@ -143,8 +143,8 @@ export async function checkWorktreeRefreshStuck(engine: BrainEngine): Promise<Ch
     }
     const budgetMs = await readRefreshSyncBudgetMs(engine, process.env.GBRAIN_REFRESH_SYNC_BUDGET_MS);
     const slowThresholdMs = Math.max(1_000, Math.min(budgetMs, STUCK_MS));
-    const classified = active.map(row => classifyRefresh(row, slowThresholdMs));
-    const refreshes = classified.map(item => ({
+    const sorted = active.map(row => classifyRefresh(row, slowThresholdMs)).sort((a, b) => a.priority - b.priority);
+    const refreshes = sorted.map(item => ({
       id: item.row.refresh_id,
       refresh_id: item.row.refresh_id,
       state: item.row.state,
@@ -162,16 +162,15 @@ export async function checkWorktreeRefreshStuck(engine: BrainEngine): Promise<Ch
       next: item.row.next,
       ...(item.row.deferred ? { deferred: item.row.deferred } : {}),
     }));
-    const sorted = [...classified].sort((a, b) => a.priority - b.priority);
     const primary = sorted[0]!;
-    const attention = classified.filter(item => item.attention);
+    const attention = sorted.filter(item => item.attention);
     if (attention.length) {
       return {
         name: 'worktree_refresh_stuck',
         status: 'warn',
         details: { refreshes, slow_threshold_ms: slowThresholdMs },
         fix: primary.fix,
-        message: `${attention.length} worktree refresh(es) blocking writes need attention: ${classified.map(summarizeItem).join(' | ')}.`,
+        message: `${attention.length} of ${sorted.length} active worktree refresh(es) need attention: ${sorted.map(summarizeItem).join(' | ')}.`,
       };
     }
     return {
@@ -181,7 +180,7 @@ export async function checkWorktreeRefreshStuck(engine: BrainEngine): Promise<Ch
       readiness_state: 'ok',
       details: { refreshes, slow_threshold_ms: slowThresholdMs },
       fix: primary.fix,
-      message: `${classified.length} worktree refresh(es) currently active; writes wait or are refused until completion: ${classified.map(summarizeItem).join(' | ')}.`,
+      message: `${sorted.length} worktree refresh(es) currently active; writes wait or are refused until completion: ${sorted.map(summarizeItem).join(' | ')}.`,
     };
   } catch (error) {
     rethrowCapabilityRefusal(error);

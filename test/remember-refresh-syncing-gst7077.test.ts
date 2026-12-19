@@ -30,6 +30,8 @@ import { disposePersistenceConsumer, waitForWrite } from '../src/core/persistenc
 import { resetWriteSwitches } from '../src/core/persistence/switches.ts';
 import { performManagedSync } from '../src/core/persistence/sync-run.ts';
 import { replayImportedRemembers } from '../src/core/repair/failed-writes.ts';
+import { OperationError } from '../src/core/ops/contract.ts';
+import { attachRefreshRefusalContext, enrichWorktreeRefreshingError, readRefreshSyncBudgetMs } from '../src/core/persistence/refresh-refusal-diagnosis.ts';
 import { refreshWorktree, resumeWorktreeRefreshes } from '../src/core/persistence/worktree-refresh.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 import { testBackends } from './helpers/test-backends.ts';
@@ -65,9 +67,9 @@ type Row = { id: string; state: string; outcome: Record<string, any> };
 const ENTITY_SLUG = 'people/alice-example';
 const entityPage = (extra = '') => `---\ntitle: Alice Example\ntype: person\n---\nAlice Example works at Acme Example.\n${extra}`;
 
-const call = async (f: RefreshFixture, tool: string, args: Record<string, unknown>, sourceId = f.alpha) => {
+const call = async (f: RefreshFixture, tool: string, args: Record<string, unknown>, sourceId = f.alpha, transport: 'stdio' | 'http' = 'stdio') => {
   const result = await dispatchToolCall(f.engine, tool, args, {
-    remote: true, transport: 'stdio', sourceId, admissionOrigin: 'interactive',
+    remote: true, transport, sourceId, admissionOrigin: 'interactive',
   });
   return { isError: result.isError === true, body: JSON.parse(result.content[0]!.text) as Record<string, any> };
 };
@@ -446,14 +448,27 @@ test('doctor classifies recovery_required (< 15 min) and foreign-host refreshes 
         expect(String(remoteRefused.body.message)).toContain('do not assume abandoned from age alone');
         expect(String(remoteRefused.body.message)).not.toContain('--resume');
 
-        // 2. recovery_required (< 1 min) -> immediate warn with recovery_required classification.
+        // 2a. recovery_required on foreign host (< 1 min) -> immediate warn with host_admin inspection fix (GST-1477: never guesses --resume/--abandon off-host).
+        const originalHostId = ((orphan.outcome as Record<string, any>).holder as { host_id: string }).host_id;
         await f.engine.executeRaw(`UPDATE persistence_worktree_refreshes SET state='recovery_required',created_at=now(),updated_at=now() WHERE id=$1::uuid`, [orphan.id]);
-        const recCheck = await checkWorktreeRefreshStuck(f.engine);
-        expect(recCheck.status).toBe('warn');
-        expect((recCheck.details?.refreshes as Array<Record<string, any>>)[0]).toMatchObject({
+        const remoteRecCheck = await checkWorktreeRefreshStuck(f.engine);
+        const remoteRecRendered = computeDoctorReport([remoteRecCheck]).checks[0]!;
+        expect(remoteRecRendered.status).toBe('warn');
+        expect((remoteRecRendered.details?.refreshes as Array<Record<string, any>>)[0]).toMatchObject({
           id: orphan.id, state: 'recovery_required', classification: 'recovery_required',
         });
-        expect(recCheck.fix).toBeDefined();
+        expect(remoteRecRendered.fix).toMatchObject({ actor: 'host_admin' });
+        expect(String((remoteRecRendered.fix as Record<string, any>).command)).toContain('sources writer status');
+
+        // 2b. recovery_required on owner host (< 1 min) -> immediate warn with concrete --resume recovery fix.
+        await f.engine.executeRaw(`UPDATE persistence_worktree_refreshes SET outcome=jsonb_set(outcome,'{holder,host_id}',to_jsonb($2::text)) WHERE id=$1::uuid`, [orphan.id, originalHostId]);
+        const localRecCheck = await checkWorktreeRefreshStuck(f.engine);
+        const localRecRendered = computeDoctorReport([localRecCheck]).checks[0]!;
+        expect(localRecRendered.status).toBe('warn');
+        expect((localRecRendered.details?.refreshes as Array<Record<string, any>>)[0]).toMatchObject({
+          id: orphan.id, state: 'recovery_required', classification: 'recovery_required',
+        });
+        expect(String((localRecRendered.fix as Record<string, any>).command)).toContain(`gbrain sources refresh ${f.alpha} --resume`);
       },
     );
   }
@@ -518,3 +533,114 @@ test('CLI: gbrain remember refusal and gbrain doctor --json surface actionable d
     });
   } finally { rmSync(cliDir, { recursive: true, force: true }); }
 }, 240_000);
+
+test('edge cases: corrupt host.json fallback, completed-before-probe race, HTTP redaction, put_pages batch refusal, multi-refresh priority, and invalid sync budget config', async () => {
+  // 1. Invalid sources.refresh_sync_budget_ms values fall back safely to 300_000 ms.
+  for (const bad of ['not-a-number', '-5', 'Infinity', 'NaN']) {
+    expect(await readRefreshSyncBudgetMs({ getConfig: async () => bad })).toBe(300_000);
+  }
+  expect(await readRefreshSyncBudgetMs({ getConfig: async () => { throw new Error('boom'); } })).toBe(300_000);
+  expect(await readRefreshSyncBudgetMs({ getConfig: async () => '120000' })).toBe(120_000);
+
+  for (const item of cases) {
+    await withKilledSyncingRefresh(
+      item,
+      f => f.push('alpha/upstream-edge.md', page('Upstream edge', 'Testing refusal edge cases.')),
+      async ({ f, orphan }) => {
+        _setRefreshFenceWaitForTests(0);
+        const holder = (orphan.outcome as Record<string, any>).holder as { pid: number; hostname: string; host_id: string };
+        const fakeHost = 'secret-internal-host.example.local';
+        await f.engine.executeRaw(
+          `UPDATE persistence_worktree_refreshes SET outcome=jsonb_set(outcome,'{holder,hostname}',to_jsonb($2::text)) WHERE id=$1::uuid`,
+          [orphan.id, fakeHost],
+        );
+
+        // 2. HTTP transport redaction: never exposes internal hostname, host_id, or raw PID digits.
+        const httpRefused = await call(f, 'remember', { fact: 'Alice Example HTTP check', entity: ENTITY_SLUG, provenance: 'gst7077-http' }, f.alpha, 'http');
+        expect(httpRefused.isError).toBe(true);
+        expect(httpRefused.body).toMatchObject({ error: 'unavailable', code: 'worktree_refreshing', retryable: true, not_admitted: true });
+        const httpJson = JSON.stringify(httpRefused.body);
+        expect(httpJson).toContain('orphaned');
+        expect(httpJson).not.toContain(fakeHost);
+        expect(httpJson).not.toContain(holder.host_id);
+        expect(httpJson).not.toContain(String(holder.pid));
+        expect(httpJson).toContain('pid <redacted>');
+
+        // 3. put_pages batch refusal: enriched orphaned diagnosis + batch request_id (not child request_id).
+        const batchReqId = `gst7077-batch-${randomUUID().slice(0, 8)}`;
+        const batchRefused = await call(f, 'put_pages', {
+          request_id: batchReqId,
+          source_id: f.alpha,
+          pages: [{ slug: 'notes/batch-edge', content: page('Batch edge', 'Should be refused cleanly.') }],
+        });
+        expect(batchRefused.isError).toBe(true);
+        expect(batchRefused.body).toMatchObject({ error: 'worktree_refreshing', code: 'worktree_refreshing', retryable: true, not_admitted: true });
+        expect(String(batchRefused.body.message)).toContain('orphaned');
+        expect(String(batchRefused.body.message)).toContain(batchReqId);
+        expect(String(batchRefused.body.suggestion)).toContain(batchReqId);
+        expect(String(batchRefused.body.fix?.why)).toContain(batchReqId);
+        expect(batchRefused.body.fix?.mcp?.arguments?.request_id).toBe(batchReqId);
+
+        // 4. Corrupt GBRAIN_HOME/host.json: diagnostic failure must NOT replace retryable worktree_refreshing refusal.
+        const badHome = mkdtempSync(join(tmpdir(), 'gbrain-gst7077-badhost-'));
+        try {
+          mkdirSync(join(badHome, '.gbrain'), { recursive: true });
+          writeFileSync(join(badHome, '.gbrain', 'host.json'), '{not-valid-json');
+          await withEnv({ GBRAIN_HOME: badHome }, async () => {
+            const fallbackRefused = await call(f, 'remember', { fact: 'Alice Example corrupt host.json', entity: ENTITY_SLUG, provenance: 'gst7077-corrupt' });
+            expect(fallbackRefused.isError).toBe(true);
+            expect(fallbackRefused.body).toMatchObject({ error: 'unavailable', code: 'worktree_refreshing', retryable: true, not_admitted: true });
+            expect(String(fallbackRefused.body.message)).toContain(orphan.id);
+          });
+        } finally { rmSync(badHome, { recursive: true, force: true }); }
+
+        // 5. Multiple active refreshes: doctor sorts details.refreshes by priority (recovery_required/abandoned before healthy/remote).
+        const secondWorktreeId = randomUUID();
+        const secondRefreshId = randomUUID();
+        await f.engine.executeRaw(
+          `INSERT INTO persistence_worktrees (id,owner_host_id,owner_epoch,state)
+           VALUES ($1::uuid,$2::uuid,1,'active')`,
+          [secondWorktreeId, randomUUID()],
+        );
+        await f.engine.executeRaw(
+          `INSERT INTO persistence_worktree_refreshes (id,worktree_id,source_ids,principal_id,owner_epoch,topology_generation,state,old_head,target_head,upstream_ref,outcome,created_at,updated_at)
+           VALUES ($1::uuid,$2::uuid,ARRAY['beta-src'],$3::uuid,1,1,'syncing','aaa','bbb','refs/remotes/origin/main',$4::jsonb,now(),now())`,
+          [secondRefreshId, secondWorktreeId, randomUUID(), JSON.stringify({ holder: { pid: 999999, host_id: randomUUID(), hostname: 'other-host', started_at: new Date().toISOString() } })],
+        );
+        try {
+          const multi = await checkWorktreeRefreshStuck(f.engine);
+          expect(multi.status).toBe('warn');
+          const list = multi.details?.refreshes as Array<Record<string, any>>;
+          expect(list).toHaveLength(2);
+          // Abandoned (priority 1) sorts strictly ahead of active_remote (priority 5) and drives primary fix.
+          expect(list[0]).toMatchObject({ id: orphan.id, classification: 'abandoned' });
+          expect(list[1]).toMatchObject({ id: secondRefreshId, classification: 'active_remote' });
+          expect(multi.message).toContain('1 of 2 active worktree refresh(es) need attention');
+        } finally {
+          await f.engine.executeRaw('DELETE FROM persistence_worktree_refreshes WHERE id=$1::uuid', [secondRefreshId]);
+          await f.engine.executeRaw('DELETE FROM persistence_worktrees WHERE id=$1::uuid', [secondWorktreeId]);
+        }
+
+        // 6. Completed-before-lock-probe race: after refresh transitions to completed, enrichWorktreeRefreshingError
+        // must NOT misclassify the free lock as orphaned or suggest --resume.
+        expect((await refreshWorktree(f.engine, f.alpha, { resume: true })).status).toBe('completed');
+        const raceErr = new OperationError('worktree_refreshing', `Source ${f.alpha} is refreshing.`, 'Retry later.');
+        attachRefreshRefusalContext(raceErr, {
+          worktreeId: f.worktreeId,
+          sourceId: f.alpha,
+          refreshId: orphan.id,
+          state: 'syncing',
+          outcome: orphan.outcome as Record<string, unknown>,
+          ownerHostId: holder.host_id,
+          requestId: 'req-race-1',
+          retryAfterMs: 2000,
+          progress: 'syncing worktree',
+        });
+        await enrichWorktreeRefreshingError(f.engine, raceErr);
+        expect(raceErr.message).toContain('finished while this write was being checked');
+        expect(raceErr.message).not.toContain('orphaned');
+        expect(raceErr.message).not.toContain('--resume');
+      },
+    );
+  }
+}, 300_000);
