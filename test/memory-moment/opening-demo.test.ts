@@ -1526,7 +1526,7 @@ for (const backend of testBackends()) {
         // (1) Disabled-by-default parity: zero bounded_memory emission on assembleTurnContext
         __resetBoundedMemoryFlagCacheForTests();
         const offTurn = await assembleTurnContext(engine, {
-          window: 'Archive customer ledger records for Project Beacon',
+          window: [{ role: 'user', text: 'Archive customer ledger records for Project Beacon' }],
           sourceId,
           project: 'project-beacon',
           boundedMemory: {
@@ -1645,7 +1645,7 @@ for (const backend of testBackends()) {
             proposedAction: tc.action,
           });
           const wiredTurn = await assembleTurnContext(engine, {
-            window: tc.action.summary,
+            window: [{ role: 'user', text: tc.action.summary }],
             sourceId,
             project: tc.project,
             boundedMemory: {
