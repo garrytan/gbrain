@@ -1,6 +1,7 @@
 import { existsSync } from 'node:fs';
 import type { BrainEngine } from '../core/engine.ts';
 import { scannerSlugRootMode } from '../core/write-through.ts';
+import { isNestedSkipMetafile, unsyncableReason } from '../core/sync.ts';
 import { createProgress } from '../core/progress.ts';
 import { getCliOptions, cliOptsToProgressOptions } from '../core/cli-options.ts';
 import { DERIVE_PHASE_DB_ONLY_DEFAULTS, loadStorageConfig, isDbOnly, isNeverFiledDerivedPage } from '../core/storage-config.ts';
@@ -40,7 +41,23 @@ export interface EscapedExportPage {
   fix: { argv: string[] } | null;
 }
 
-export interface ExportReport { pages: number; escaped: EscapedExportPage[]; signed_links_replaced: number }
+/** A page whose exported file `gbrain import` and `gbrain sync` do not read: a root scaffolding name, or a path under a generated-tree directory. */
+export interface UnreadableExportPage { source_id: string; slug: string; path: string; reason: 'metafile' | 'pruned-dir' }
+
+function unreadableReason(path: string): UnreadableExportPage['reason'] | null {
+  const reason = unsyncableReason(path);
+  if (reason === 'pruned-dir') return reason;
+  // A nested index.md, log.md, … is a page: the exported file carries type and title.
+  return reason === 'metafile' && !isNestedSkipMetafile(path) ? reason : null;
+}
+
+function printUnreadable(pages: UnreadableExportPage[]): void {
+  if (!pages.length) return;
+  console.log(`${pages.length} page(s) were exported under paths that gbrain import and gbrain sync skip; a re-import will not contain them. Move each to another slug first:`);
+  for (const page of pages) console.log(`  - ${page.source_id}:${page.slug} -> ${page.path} (${page.reason === 'metafile' ? 'reserved file name at the root' : 'directory treated as generated files'})`);
+}
+
+export interface ExportReport { pages: number; escaped: EscapedExportPage[]; unreadable: UnreadableExportPage[]; signed_links_replaced: number }
 
 interface ExportCollision { key: string; path: string; prior: string; source_id: string; slug: string }
 
@@ -106,6 +123,7 @@ a fresh directory. See docs/storage-tiering.md#safe-export.`);
     stage = new ExportStage();
     const staged = stage;
     const escaped: EscapedExportPage[] = [];
+    const unreadable: UnreadableExportPage[] = [];
     const signedLinks: StableRefCount = { replaced: 0 };
     const collisions: ExportCollision[] = [];
     const owners = new Map<string, { source_id: string; label: string }>();
@@ -195,6 +213,8 @@ a fresh directory. See docs/storage-tiering.md#safe-export.`);
               collisions.push({ key: label, path: error.path, prior: error.prior, source_id: page.source_id, slug: page.slug });
               continue;
             }
+            const skipped = unreadableReason(target.path);
+            if (skipped) unreadable.push({ source_id: page.source_id, slug: page.slug, path: target.path, reason: skipped });
             if (target.escaped) {
               const suggestion = target.restorable ? null : slugPortabilityProblem(page.slug)?.suggestion ?? null;
               escaped.push({ source_id: page.source_id, slug: page.slug, path: target.path, reason: target.restorable ? 'unportable_slug' : 'segment_too_long',
@@ -216,8 +236,9 @@ a fresh directory. See docs/storage-tiering.md#safe-export.`);
     progress.finish();
     console.log(`${restoreOnly ? 'Restored' : 'Exported'} ${stage.pages} pages to ${outDir}/`);
     printEscaped(escaped);
+    printUnreadable(unreadable);
     if (signedLinks.replaced) console.log(`${signedLinks.replaced} signed storage link(s) were written without their expiring credentials, as stable references (supabase://, s3:// or gs://), as the link without its query, or with REDACTED in place of each credential; gbrain files signed-url <path> makes a fresh link.`);
-    return { pages: stage.pages, escaped, signed_links_replaced: signedLinks.replaced };
+    return { pages: stage.pages, escaped, unreadable, signed_links_replaced: signedLinks.replaced };
   } catch (error) {
     console.error(`Error: Export failed: ${(error as Error).message}\nNo complete export was produced. If ${'.gbrain-export-status'} exists without a final COMPLETE line, the destination is incomplete. Preserve its files and retry into a fresh directory. See docs/storage-tiering.md#safe-export.`);
     if (stage) { stage.close(); stage = undefined; }
