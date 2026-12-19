@@ -20,6 +20,7 @@ import type { ReadEligibility } from '../eligibility/policy.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { readMemoryMomentEnvRaw } from '../memory-moment/contract-envelope.ts';
 import { opError } from '../ops/contract.ts';
+import { maintenanceTransaction } from '../persistence/attribution.ts';
 import { currentWriteTrust, withTrustPromotion, withWriteTrust } from '../persistence/context.ts';
 import { loadStandingRules } from '../rules/section.ts';
 import { resolveExcludePrivatePages } from '../search/private-visibility.ts';
@@ -178,7 +179,7 @@ export async function saveScopedCorrection(
 
   const replacesId = input.replaces ?? null;
 
-  const result = await engine.transaction(async (tx) => {
+  const result = await maintenanceTransaction(engine, async (tx) => {
     // Respect any enclosing transaction's write-trust ceiling (withWriteTrust nests via min)
     // before checking replacement authority or returning the saved authority.
     const enclosingTrust = await currentWriteTrust(tx);
