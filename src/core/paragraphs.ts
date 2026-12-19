@@ -234,7 +234,7 @@ const words = (s: string): string[] => [...s.matchAll(TOKEN)].map(m => normalize
 export function entityNames(slug: string, title?: string | null, aliases: unknown = []): string[] {
   const tail = slug.split('/').pop() ?? slug;
   const extra = Array.isArray(aliases) ? aliases.filter((a): a is string => typeof a === 'string') : [];
-  return [...new Set([title ?? '', tail, tail.replace(/[-_]+/g, ' '), ...extra].map(n => n.trim()).filter(n => n.length >= 3))];
+  return [...new Set([title ?? '', tail, tail.replace(/[-_]+/g, ' '), ...extra].map(n => n.trim()).filter(n => [...n].length >= 2))];
 }
 
 function textNamesEntity(text: string, nameSeqs: readonly (readonly string[])[]): boolean {
