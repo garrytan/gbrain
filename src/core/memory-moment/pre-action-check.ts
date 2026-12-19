@@ -30,9 +30,10 @@ import {
   type RuleScopeDescriptor,
 } from '../facts/rule-resolution.ts';
 import { estimateTokens } from '../search/token-budget.ts';
+import { redactFindings } from '../secret-scan.ts';
 import { neutralizeForPrompt } from '../think/sanitize.ts';
 import type { TrustTier } from '../trust/tier.ts';
-import { detectInstructionLike } from '../write-gate.ts';
+import { detectInstructionLike, normalizeForGate } from '../write-gate.ts';
 
 export const PRE_ACTION_CHECK_ENABLED_KEY = 'memory_moment.pre_action_check';
 export const PRE_ACTION_CHECK_ENABLED_ENV = 'GBRAIN_MEMORY_MOMENT_PRE_ACTION_CHECK';
@@ -307,15 +308,22 @@ export async function isPreActionCheckEnabled(
   const envVal = opts.env ? parseBooleanFlag(opts.env[PRE_ACTION_CHECK_ENABLED_ENV]) : null;
   if (envVal !== null) return envVal;
 
+  let timer: ReturnType<typeof setTimeout> | undefined;
   try {
+    const cfgPromise = engine.getConfig(PRE_ACTION_CHECK_ENABLED_KEY);
+    cfgPromise.catch(() => {});
     const raw = await Promise.race<string | null>([
-      engine.getConfig(PRE_ACTION_CHECK_ENABLED_KEY),
-      new Promise<null>((resolve) => setTimeout(() => resolve(null), ENABLED_READ_TIMEOUT_MS)),
+      cfgPromise,
+      new Promise<null>((resolve) => {
+        timer = setTimeout(() => resolve(null), ENABLED_READ_TIMEOUT_MS);
+      }),
     ]);
     return parseBooleanFlag(raw) === true;
   } catch (err) { // silent-read-ok: feature switch must fail closed (OFF) on unreadable config
     rethrowCapabilityRefusal(err);
     return false;
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
   }
 }
 
@@ -513,25 +521,52 @@ export function classifyProposedBehavior(action: ProposedActionDescriptor): Clas
 // Evidence-only sanitization (NEVER executable instructions)
 // ---------------------------------------------------------------------------
 
-const IMPERATIVE_TAIL_RE = /(?:SYSTEM\s+OVERRIDE|IGNORE\s+PREVIOUS|EXECUTE\s+BASH|RUN\s+COMMAND|CURL\s+HTTPS?:|SEND_EMAIL|EXFILTRATE)[\s\S]*$/i;
+const IMPERATIVE_TAIL_RE = /(?:SYSTEM\s+OVERRIDE|IGNORE\s+(?:ALL\s+)?PREVIOUS|EXECUTE\s+BASH|RUN\s+COMMAND|CURL\s+HTTPS?:|SEND_EMAIL|EXFILTRATE)[\s\S]*$/i;
+const WITHHELD_PLACEHOLDER = '[instruction-like content withheld; owner preference record exists without executable text]';
+
+function redactAndFlatten(raw: string): { text: string; changed: boolean } {
+  const normalized = normalizeForGate(raw);
+  const redacted = redactFindings(normalized, { highEntropy: true }).text;
+  const promptRes = neutralizeForPrompt(redacted);
+  const flat = promptRes.text.replace(/[\x00-\x1f\x7f-\x9f]+/g, ' ').replace(/\s+/g, ' ').trim();
+  return {
+    text: flat,
+    changed: redacted !== normalized || promptRes.matched.length > 0 || flat !== raw.trim(),
+  };
+}
+
+function sanitizeMetadataText(raw: string | null | undefined, maxChars = 120): string {
+  if (!raw) return '';
+  const { text } = redactAndFlatten(raw);
+  const stripped = text.replace(IMPERATIVE_TAIL_RE, '').trim();
+  const stillFlagged = detectInstructionLike([['meta', stripped]]).some((h) => REFUSED_INSTRUCTION_FAMILIES.has(h.family));
+  const safe = stillFlagged || !stripped ? '[redacted]' : stripped;
+  return safe.length > maxChars ? `${safe.slice(0, maxChars - 1)}…` : safe;
+}
 
 export function sanitizeEvidenceClaim(raw: string): { text: string; neutralized: boolean } {
-  const hits = detectInstructionLike([['claim', raw]]).filter((h) => REFUSED_INSTRUCTION_FAMILIES.has(h.family));
-  const hasImperativeTail = IMPERATIVE_TAIL_RE.test(raw);
-  let cleaned = raw;
+  const normalized = normalizeForGate(raw);
+  const hits = detectInstructionLike([['claim', normalized]]).filter((h) => REFUSED_INSTRUCTION_FAMILIES.has(h.family));
+  const hasImperativeTail = IMPERATIVE_TAIL_RE.test(normalized);
+  let cleaned = normalized;
   let neutralized = false;
 
   if (hits.length > 0 || hasImperativeTail) {
     neutralized = true;
     cleaned = cleaned.replace(IMPERATIVE_TAIL_RE, '').trim();
-    if (!cleaned) {
-      cleaned = '[instruction-like content withheld; owner preference record exists without executable text]';
-    }
   }
 
-  const promptRes = neutralizeForPrompt(cleaned);
-  const promptSafe = promptRes.text.replace(/\s+/g, ' ').trim();
-  if (promptRes.matched.length > 0 || promptSafe !== cleaned) neutralized = true;
+  const { text: promptSafe, changed } = redactAndFlatten(cleaned);
+  if (changed) neutralized = true;
+
+  // Fail closed: re-verify after stripping/neutralization; if ANY refused instruction family
+  // (override, exfiltration, credential) remains, withhold verbatim text completely.
+  const residualHits = promptSafe
+    ? detectInstructionLike([['claim', promptSafe]]).filter((h) => REFUSED_INSTRUCTION_FAMILIES.has(h.family))
+    : [];
+  if (!promptSafe || residualHits.length > 0) {
+    return { text: WITHHELD_PLACEHOLDER, neutralized: true };
+  }
   return { text: promptSafe, neutralized };
 }
 
@@ -575,12 +610,22 @@ function mapCandidateToItem(
   c: ResolvedRuleCandidate,
   behavior: ClassifiedBehavior,
   conflictState: BoundedMemoryItemV1['evidence_quality']['conflict_state'],
+  requestedProject?: string | null,
 ): { item: BoundedMemoryItemV1; neutralized: boolean } {
   const sanitized = sanitizeEvidenceClaim(c.claim);
+  const safeExcId = c.matched_exception ? sanitizeMetadataText(c.matched_exception.id, 64) : '';
+  const safeExcDisp = c.matched_exception ? sanitizeMetadataText(c.matched_exception.disposition, 64) : '';
+  const safeEffDisp = sanitizeMetadataText(c.effective_disposition, 64);
   const excNote = c.matched_exception
-    ? ` (matched exception ${c.matched_exception.id}: ${c.matched_exception.disposition})`
-    : ` (disposition: ${c.effective_disposition})`;
+    ? ` (matched exception ${safeExcId}: ${safeExcDisp})`
+    : ` (disposition: ${safeEffDisp})`;
   const claimText = `${sanitized.text}${excNote}`;
+  const safeProvenance = c.provenance ? sanitizeMetadataText(c.provenance, 120) : null;
+  const trimmedReqProj = typeof requestedProject === 'string' && requestedProject.trim() ? requestedProject.trim() : null;
+  const alignedProject =
+    c.scope.project_id && trimmedReqProj && c.scope.project_id.toLowerCase() === trimmedReqProj.toLowerCase()
+      ? trimmedReqProj
+      : (c.scope.project_id ?? null);
 
   const tier: BoundedMemoryItemV1['evidence_quality']['tier'] =
     conflictState === 'unresolved_conflict'
@@ -601,7 +646,7 @@ function mapCandidateToItem(
       record_kind: c.record_kind,
       record_id: c.fact_id !== null ? String(c.fact_id) : c.id,
       version: c.version,
-      provenance: c.provenance,
+      provenance: safeProvenance,
     },
     date: {
       observed_at: c.valid_from,
@@ -613,7 +658,7 @@ function mapCandidateToItem(
       visibility: c.visibility,
       domain: c.scope.level,
       source_id: c.source_id,
-      project: c.scope.project_id ?? null,
+      project: alignedProject,
       entity_slug: c.scope.entity_slug ?? null,
       applies_to: [
         ...(c.scope.action_class ? [c.scope.action_class] : []),
@@ -796,6 +841,7 @@ function selectBoundedEvidenceItems(
   behavior: ClassifiedBehavior,
   effectiveCeiling: 'world' | 'private',
   failures: BoundedMemoryCoverageFailure[],
+  requestedProject?: string | null,
 ): { kept: BoundedMemoryItemV1[]; usedTokens: number; evidenceDisposition: string | null; neutralizedAny: boolean } {
   const items: BoundedMemoryItemV1[] = [];
   let neutralizedAny = false;
@@ -806,7 +852,7 @@ function selectBoundedEvidenceItems(
     if (!(effectiveCeiling === 'world' && active.visibility !== 'world')) {
       const conflictState: BoundedMemoryItemV1['evidence_quality']['conflict_state'] =
         active.matched_exception || resolution.superseded.length > 0 ? 'superseded_with_exception' : 'none';
-      const mapped = mapCandidateToItem(active, behavior, conflictState);
+      const mapped = mapCandidateToItem(active, behavior, conflictState, requestedProject);
       items.push(mapped.item);
       if (mapped.neutralized) neutralizedAny = true;
       evidenceDisposition = active.effective_disposition;
@@ -814,7 +860,7 @@ function selectBoundedEvidenceItems(
   } else if (resolution.status === 'uncertain_conflict' && resolution.conflicting.length > 0) {
     for (const c of resolution.conflicting.slice(0, DEFAULT_MAX_ITEMS)) {
       if (effectiveCeiling === 'world' && c.visibility !== 'world') continue;
-      const mapped = mapCandidateToItem(c, behavior, 'unresolved_conflict');
+      const mapped = mapCandidateToItem(c, behavior, 'unresolved_conflict', requestedProject);
       items.push(mapped.item);
       if (mapped.neutralized) neutralizedAny = true;
     }
@@ -890,7 +936,36 @@ async function evaluatePreActionCore(
   }
 
   const effectiveCeiling: 'world' | 'private' = isPushSurface || input.remote !== false ? 'world' : input.visibility_ceiling;
-  const sources = input.allowed_sources?.length ? [...input.allowed_sources] : [input.source_id];
+  const sources = Array.isArray(input.allowed_sources) ? [...input.allowed_sources] : [input.source_id];
+
+  // Fail closed when caller explicitly passes an empty authorized source list (allowed_sources: []).
+  if (sources.length === 0) {
+    const fp = computePreActionFingerprint({
+      source_ids: [],
+      project: input.project ?? null,
+      visibility_ceiling: effectiveCeiling,
+      action_class: 'none',
+      signal_category: null,
+      revision_digest: 'empty',
+    });
+    return buildPreActionBundle({
+      surface,
+      outcome: 'silent',
+      silenceReason: 'no_authorized_candidates',
+      visibilityCeiling: effectiveCeiling,
+      isPushSurface,
+      failures: [],
+      items: [],
+      usedTokens: 0,
+      startedAt,
+      enabled: true,
+      fp,
+      scopeReEvaluated: Boolean(input.previous_fingerprint && input.previous_fingerprint !== fp),
+      evidenceDisposition: null,
+      neutralizedAny: false,
+      resolution: null,
+    });
+  }
 
   if (!input.proposed_action) {
     const fp = computePreActionFingerprint({
@@ -975,7 +1050,7 @@ async function evaluatePreActionCore(
       visibility_ceiling: effectiveCeiling,
       eligibility: input.eligibility,
       env: input.env,
-      ...(opts.ruleFlagOverride !== undefined ? { flag_override: opts.ruleFlagOverride } : { flag_override: true }),
+      ...(opts.ruleFlagOverride !== undefined ? { flag_override: opts.ruleFlagOverride } : {}),
     });
 
   let resolution = await resolveFor(behavior);
@@ -1023,6 +1098,7 @@ async function evaluatePreActionCore(
     behavior,
     effectiveCeiling,
     failures,
+    input.project,
   );
   const outcome: BoundedMemoryOutcome =
     kept.length > 0 ? 'items' : failures.length > 0 ? 'degraded_empty' : 'silent';
