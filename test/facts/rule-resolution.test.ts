@@ -1377,7 +1377,7 @@ for (const backend of testBackends()) {
           claim: 'Invalid reversed validity window.',
           provenance: 'owner:bad-window',
           valid_from: '2026-12-10T00:00:00Z',
-          valid_until: '2026-12-09T00:00:00Z',
+          valid_until: '2026-12-09T00:00:00Z', // expiry-clock-ok: static valid_until <= valid_from boundary validation (clock-independent)
           replaces: scopedOpRule.id,
           scope: { level: 'project', project_id: 'acme', action_class: 'proactive_status_update', signal_category: 'passing_retry' },
           disposition: 'broken_window',
