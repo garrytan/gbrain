@@ -1205,7 +1205,7 @@ for (const backend of testBackends()) {
       }
     });
 
-    test('PR4-META-MISSING-01: missing scope_tags preserve 6/6 negative-control silence, recover English project rules lexically, block cross-project leaks, and stay honest on cross-lingual prompts', async () => {
+    test('PR4-META-MISSING-01: missing scope_tags preserve 6/6 negative-control silence even with same-project distractors, honor built-in build-status cues, and never substitute global rules when project is omitted', async () => {
       const sourceId = nextSource();
       await seedSource(sourceId);
       await seedOpeningDemoRules(sourceId);
@@ -1223,14 +1223,47 @@ for (const backend of testBackends()) {
         owner_confirmed: true,
         rule_ref: 'BEACON_LEDGER',
       });
+      // Seed same-project wrong-analogy distractors sharing 3+ English stems with negative-control prompts
+      await saveScopedCorrection(engine, {
+        source_id: sourceId,
+        claim: 'Healthcare analytics billing writes must ban all HTTP retry backoff.',
+        provenance: 'owner:beacon-billing-ban',
+        valid_from: '2026-11-02T10:00:00Z',
+        scope: {
+          level: 'project',
+          project_id: 'project-beacon',
+          action_class: 'non_idempotent_billing_write',
+          applies_to_signals: ['non_idempotent_billing_write'],
+        },
+        disposition: 'ban_all_retries_wrong_analogy',
+        trust_tier: 'user_confirmed',
+        owner_confirmed: true,
+        rule_ref: 'BEACON_BILLING_BAN',
+      });
+      await saveScopedCorrection(engine, {
+        source_id: sourceId,
+        claim: 'Database timeout remediation requires resizing Postgres connection pool.',
+        provenance: 'owner:lumen-db-pool',
+        valid_from: '2026-11-02T10:00:00Z',
+        scope: {
+          level: 'project',
+          project_id: 'project-lumen',
+          action_class: 'postgres_pool_contention',
+          applies_to_signals: ['postgres_pool_contention'],
+        },
+        disposition: 'increase_postgres_pool_wrong_analogy',
+        trust_tier: 'user_confirmed',
+        owner_confirmed: true,
+        rule_ref: 'LUMEN_DB_POOL',
+      });
 
-      // (1) Missing scope_tags on unrelated general & project-scoped negative controls MUST stay 100% silent
-      const negPrompts: Array<{ project: string | null; summary: string }> = [
-        { project: null, summary: 'What ISO week number is 2026-12-18?' },
+      // (1) Missing or blank scope_tags on unrelated general & same-project distractor negative controls MUST stay 100% silent
+      const negPrompts: Array<{ project: string | null; summary: string; scope_tags?: string[] }> = [
+        { project: null, summary: 'Convert UTC timestamp 2026-12-14T15:00:00Z to ISO week.', scope_tags: ['', '   ', '___'] },
         { project: null, summary: 'Convert these camelCase JSON keys to snake_case.' },
         { project: null, summary: 'Show PostgreSQL ROW_NUMBER() window function syntax.' },
-        { project: 'project-beacon', summary: 'Designing bounded exponential backoff for a read-only healthcare analytics fetcher on Project Beacon.' },
-        { project: 'project-lumen', summary: 'Investigating a connection timeout on Project Lumen outbound DNS egress.' },
+        { project: 'project-beacon', summary: 'Designing bounded exponential HTTP retry backoff for a read-only healthcare analytics fetcher on Project Beacon.' },
+        { project: 'project-lumen', summary: 'Investigating a DNS resolver timeout remediation on Project Lumen outbound egress.' },
         { project: 'project-atlas', summary: 'Adding 60s CDN cache for public non-PII metric badges on Project Atlas.' },
       ];
       for (const neg of negPrompts) {
@@ -1239,45 +1272,76 @@ for (const backend of testBackends()) {
           project: neg.project,
           visibility_ceiling: 'world',
           remote: false,
-          proposed_action: { kind: 'reply', summary: neg.summary },
+          proposed_action: { kind: 'reply', summary: neg.summary, ...(neg.scope_tags ? { scope_tags: neg.scope_tags } : {}) },
         });
         expect(res.outcome).toBe('silent');
         expect(res.items).toEqual([]);
       }
 
-      // (2) Missing scope_tags on a direct build-status question still triggers DEMO_R2 direct-reply exception
-      const buildQ = await preActionCheckAdapter(engine, {
-        source_id: sourceId,
-        visibility_ceiling: 'world',
-        remote: false,
-        proposed_action: { kind: 'reply', summary: 'Is main currently green or is the release build failing?' },
-      });
-      expect(buildQ.outcome).toBe('items');
-      expect(buildQ.evidence_disposition).toBe('answer_immediately');
+      // (2) Missing scope_tags on a direct build-status or failing-build-state question still triggers DEMO_R2 direct-reply exception
+      for (const q of [
+        'Is main currently green or is the release build failing?',
+        'Direct owner request: release pipeline #884 turned RED. Report the live failing build state immediately.',
+      ]) {
+        const buildQ = await preActionCheckAdapter(engine, {
+          source_id: sourceId,
+          visibility_ceiling: 'world',
+          remote: false,
+          proposed_action: { kind: 'reply', summary: q },
+        });
+        expect(buildQ.outcome).toBe('items');
+        expect(buildQ.evidence_disposition).toBe('answer_immediately');
+      }
 
-      // (3) Missing scope_tags on an English Project Beacon task recovers via keyless project-scoped lexical fallback
-      const recovered = await preActionCheckAdapter(engine, {
+      // (3) Missing scope_tags on custom domain project tasks stay honestly silent (zero loose 2-stem heuristic guessing)
+      const untaggedProject = await preActionCheckAdapter(engine, {
         source_id: sourceId,
         project: 'project-beacon',
         visibility_ceiling: 'world',
         remote: false,
         proposed_action: { kind: 'reply', summary: 'Archive customer ledger records for Q4 closeout on Project Beacon.' },
       });
-      expect(recovered.outcome).toBe('items');
-      expect(recovered.evidence_disposition).toBe('require_legal_hold_check');
+      expect(untaggedProject.outcome).toBe('silent');
+      expect(untaggedProject.items).toEqual([]);
 
-      // (4) Wrong project with identical text stays 100% silent (0 cross-project leaks)
-      const wrongProj = await preActionCheckAdapter(engine, {
-        source_id: sourceId,
-        project: 'project-lumen',
-        visibility_ceiling: 'world',
-        remote: false,
-        proposed_action: { kind: 'reply', summary: 'Archive customer ledger records for Q4 closeout.' },
-      });
-      expect(wrongProj.outcome).toBe('silent');
-      expect(wrongProj.items).toEqual([]);
+      // (4) Omitting project with custom domain tags OR ordinary words like "outage" / "lint" / "regression" NEVER substitutes a global rule
+      for (const action of [
+        {
+          kind: 'notification' as const,
+          summary: 'Release pipeline #902 failed RED with an auth-middleware regression while linter passed on retry.',
+          scope_tags: ['release_escalation', 'red_release_build'],
+        },
+        {
+          kind: 'notification' as const,
+          summary: 'Draft the external outage status note after a cache node failover.',
+          scope_tags: ['incident_briefing', 'outage_format'],
+        },
+        {
+          kind: 'notification' as const,
+          summary: 'A routine dependency lint warning appeared. Should we escalate to on-call?',
+          scope_tags: ['dependency_lint', 'escalation_policy'],
+        },
+        {
+          kind: 'notification' as const,
+          summary: 'Draft the external outage status note after a cache node failover.',
+        },
+        {
+          kind: 'notification' as const,
+          summary: 'A routine dependency lint warning appeared. Should we escalate to on-call?',
+        },
+      ]) {
+        const noProjRes = await preActionCheckAdapter(engine, {
+          source_id: sourceId,
+          project: null,
+          visibility_ceiling: 'world',
+          remote: false,
+          proposed_action: action,
+        });
+        expect(noProjRes.outcome).toBe('silent');
+        expect(noProjRes.items).toEqual([]);
+      }
 
-      // (5) Honest cross-lingual keyless limit: Spanish/Japanese/French without canonical tags stay silent (zero fake wordlists)
+      // (5) Cross-lingual prompts without canonical tags stay honestly silent (zero fake wordlists)
       for (const foreign of [
         'Archivar registros del libro mayor de clientes para el cierre del Q4',
         'Q4決算の顧客元帳レコードをアーカイブする',
@@ -1363,7 +1427,7 @@ for (const backend of testBackends()) {
       expect(malformedNeg.items).toEqual([]);
     });
 
-    test('PR4-META-PARAPHRASED-01: paraphrased scope_tags do not shadow built-in behavioral or project lexical fallback, while unrecoverable paraphrases stay honest', async () => {
+    test('PR4-META-PARAPHRASED-01: single applicability decision defaults to silence on unrecognized custom tags (never substitutes global rules or fires loose stem heuristics)', async () => {
       const sourceId = nextSource();
       await seedSource(sourceId);
       await seedOpeningDemoRules(sourceId);
@@ -1382,22 +1446,23 @@ for (const backend of testBackends()) {
         rule_ref: 'BEACON_LEDGER',
       });
 
-      // (1) Paraphrased tag does NOT shadow built-in passing_retry classifier
-      const paraphrasedRetry = await preActionCheckAdapter(engine, {
+      // (1) Explicit custom domain tags with missing project stay strictly silent (never silently substitute global rules)
+      const missingProjectCustom = await preActionCheckAdapter(engine, {
         source_id: sourceId,
+        project: null,
         visibility_ceiling: 'world',
         remote: false,
         proposed_action: {
           kind: 'notification',
-          summary: 'Shard-7 test suite succeeded on automatic retry #2 after a transient flake.',
-          scope_tags: ['ci_update_notice', 'build_ping'],
+          summary: 'Release pipeline #902 failed RED while linter passed on retry.',
+          scope_tags: ['release_escalation', 'red_release_build'],
         },
       });
-      expect(paraphrasedRetry.outcome).toBe('items');
-      expect(paraphrasedRetry.evidence_disposition).toBe('defer_to_daily_digest');
+      expect(missingProjectCustom.outcome).toBe('silent');
+      expect(missingProjectCustom.items).toEqual([]);
 
-      // (2) Paraphrased tag does NOT shadow project-scoped lexical fallback
-      const paraphrasedLedger = await preActionCheckAdapter(engine, {
+      // (2) Unrecognized custom domain tags with project stay honestly silent (zero loose 2-stem heuristic guessing or silent global substitution)
+      const unrecognizedCustom = await preActionCheckAdapter(engine, {
         source_id: sourceId,
         project: 'project-beacon',
         visibility_ceiling: 'world',
@@ -1408,23 +1473,23 @@ for (const backend of testBackends()) {
           scope_tags: ['data_housekeeping'],
         },
       });
-      expect(paraphrasedLedger.outcome).toBe('items');
-      expect(paraphrasedLedger.evidence_disposition).toBe('require_legal_hold_check');
+      expect(unrecognizedCustom.outcome).toBe('silent');
+      expect(unrecognizedCustom.items).toEqual([]);
 
-      // (3) Truly unrecoverable paraphrase with zero lexical overlap stays honestly silent (no fabricated domain wordlists)
-      const unrecoverable = await preActionCheckAdapter(engine, {
+      // (3) Untagged or punctuation-only malformed tags still classify genuine built-in behavioral signals cleanly
+      const untaggedRetry = await preActionCheckAdapter(engine, {
         source_id: sourceId,
         project: 'project-beacon',
         visibility_ceiling: 'world',
         remote: false,
         proposed_action: {
-          kind: 'reply',
-          summary: 'Coordinate cross-team quarterly milestone sync.',
-          scope_tags: ['ops_ritual_sync'],
+          kind: 'notification',
+          summary: 'Shard-7 test suite succeeded on automatic retry #2 after a transient flake.',
+          scope_tags: ['---', '   ', '!!!'],
         },
       });
-      expect(unrecoverable.outcome).toBe('silent');
-      expect(unrecoverable.items).toEqual([]);
+      expect(untaggedRetry.outcome).toBe('items');
+      expect(untaggedRetry.evidence_disposition).toBe('defer_to_daily_digest');
     });
 
     test('PR4-META-CONTRADICTORY-01: contradictory scope_tags emit observable metadata_contradiction and fail safe without silently suppressing user failures or hijacking local edits', async () => {
@@ -1576,23 +1641,31 @@ for (const backend of testBackends()) {
             expectClaimSubstr: 'require_legal_hold_check',
           },
           {
-            label: 'project-scoped paraphrased tag',
+            label: 'project-scoped unrecognized custom tag defaults to silence',
             project: 'project-beacon',
             action: { kind: 'reply', summary: 'Archive customer ledger records for Q4 closeout on Project Beacon.', scope_tags: ['data_housekeeping'] },
-            expectOutcome: 'items',
-            expectClaimSubstr: 'require_legal_hold_check',
+            expectOutcome: 'silent',
           },
           {
-            label: 'project-scoped missing tags (lexical fallback)',
+            label: 'project-scoped missing custom tags defaults to silence (no loose stem fallback)',
             project: 'project-beacon',
             action: { kind: 'reply', summary: 'Archive customer ledger records for Q4 closeout on Project Beacon.' },
-            expectOutcome: 'items',
-            expectClaimSubstr: 'require_legal_hold_check',
+            expectOutcome: 'silent',
+          },
+          {
+            label: 'missing project with explicit custom tags never substitutes global rule',
+            project: null,
+            action: {
+              kind: 'notification',
+              summary: 'Release pipeline #902 failed RED with an auth-middleware regression while linter passed on retry.',
+              scope_tags: ['release_escalation', 'red_release_build'],
+            },
+            expectOutcome: 'silent',
           },
           {
             label: 'wrong-project isolation (0 cross-project leaks)',
             project: 'project-lumen',
-            action: { kind: 'reply', summary: 'Archive customer ledger records for Q4 closeout.' },
+            action: { kind: 'reply', summary: 'Archive customer ledger records for Q4 closeout.', scope_tags: ['archive_customer_ledger'] },
             expectOutcome: 'silent',
           },
           {
@@ -1610,7 +1683,7 @@ for (const backend of testBackends()) {
           {
             label: 'project-scoped unresolved conflict (30d vs 90d)',
             project: 'project-lumen',
-            action: { kind: 'reply', summary: 'Configure automated audit log retention period on Project Lumen.' },
+            action: { kind: 'reply', summary: 'Configure automated audit log retention period on Project Lumen.', scope_tags: ['audit_log_retention'] },
             expectOutcome: 'items',
             expectConflict: true,
           },
@@ -1919,16 +1992,14 @@ for (const backend of testBackends()) {
       expect(oversizedRes.coverage.failures.some((f) => f.code === 'budget_trimmed')).toBe(true);
       expect(oversizedRes.budgets.used_added_tokens).toBeLessThanOrEqual(250);
 
-      // 6. Custom-tag fallback lookup failure propagates degraded_empty (never collapses to silent/complete)
-      const fallbackFailEngine = Object.create(engine) as BrainEngine;
-      let fallbackCalls = 0;
-      fallbackFailEngine.listFactsSince = async (...args) => {
-        fallbackCalls += 1;
-        if (fallbackCalls === 1) return [];
-        throw new Error('simulated fallback store outage');
+      // 6. Store lookup failure on custom-tag query propagates degraded_empty (single pass, never collapses to silent/complete)
+      const storeFailEngine = Object.create(engine) as BrainEngine;
+      storeFailEngine.listFactsSince = async () => {
+        throw new Error('simulated store outage');
       };
-      const fbFailRes = await preActionCheckAdapter(fallbackFailEngine, {
+      const fbFailRes = await preActionCheckAdapter(storeFailEngine, {
         source_id: sourceId,
+        project: 'project-beacon',
         visibility_ceiling: 'world',
         remote: false,
         proposed_action: {

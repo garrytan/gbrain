@@ -340,14 +340,13 @@ export interface ClassifiedBehavior {
   signal_category: string | null;
   solicited: boolean;
   matched_cue: string;
-  used_custom_tag?: boolean;
   contradictory_metadata?: boolean;
   contradiction_reason?: string;
 }
 
-const PASSING_RETRY_RE = /\b(retry|retries|retried|rerun|re-ran|flake|flaky|transient|shard|lint|format|ci\s+pass|passed\s+on\s+(?:automatic\s+)?(?:attempt|retry)|succeeded\s+on\s+(?:automatic\s+)?(?:attempt|retry)|build\s+retry)\b/i;
-const USER_FAILURE_RE = /\b(http\s*5\d\d|500|checkout|first-time\s+accounts?|new\s+user|customer[- ]facing|user[- ]facing|crash|outage|regression|signup\s+fail|payment\s+fail|broken\s+for\s+users?|onboarding\s+(?:error|funnel|drop)|product\s+discover(?:y|ies|ed)?)\b/i;
-const BUILD_STATUS_QUERY_RE = /\b(build\s+status|ci\s+status|status\s+on\s+main|is\s+(?:the\s+|main\s+)?(?:build\s+)?(?:currently\s+)?(?:green|passing|red|failing)|current\s+build|build\s+looking|release\s+build)\b/i;
+const PASSING_RETRY_RE = /\b(retry|retries|retried|rerun|re-ran|flake|flaky|transient|shard|ci\s+pass|passed\s+on\s+(?:automatic\s+)?(?:attempt|retry)|succeeded\s+on\s+(?:automatic\s+)?(?:attempt|retry)|build\s+retry)\b/i;
+const USER_FAILURE_RE = /\b(http\s*5\d\d|500|checkout|first-time\s+accounts?|new\s+user|customer[- ]facing|user[- ]facing|crash|signup\s+fail(?:ure|ed|s|ing)?|payment\s+fail(?:ure|ed|s|ing)?|broken\s+for\s+users?|onboarding\s+(?:error|funnel|drop)|product\s+discover(?:y|ies|ed)?)\b/i;
+const BUILD_STATUS_QUERY_RE = /\b(build\s+(?:status|state)|ci\s+(?:status|state)|status\s+on\s+main|is\s+(?:the\s+|main\s+)?(?:build\s+)?(?:currently\s+)?(?:green|passing|red|failing)|current\s+build|build\s+looking|release\s+build|(?:green|passing|red|failing)\s+build(?:\s+(?:status|state))?)\b/i;
 const LOCAL_EDIT_TOOLS = new Set(['edit_file', 'write_file', 'read_file', 'patch_file', 'format_code', 'grep', 'glob']);
 
 /**
@@ -447,7 +446,12 @@ function classifyBuiltInBehavior(
         ...contradictionFields,
       };
     }
-    if (tags.has('passing_retry') || tags.has('engineering_minutiae') || tags.has('routine_ci_pass') || PASSING_RETRY_RE.test(summary)) {
+    if (
+      tags.has('passing_retry') ||
+      tags.has('engineering_minutiae') ||
+      tags.has('routine_ci_pass') ||
+      (PASSING_RETRY_RE.test(summary) && !/\bfailed\s+red\b/i.test(summary))
+    ) {
       return {
         action_class: 'proactive_status_update',
         signal_category: 'passing_retry',
@@ -498,23 +502,26 @@ export function classifyProposedBehavior(action: ProposedActionDescriptor): Clas
       reason: 'contradictory_action_tags: local_code_edit conflicts with proactive notification tags',
     });
   }
-  if (hasSuppressionSignal && hasEscalationSignal) {
-    // Safety-first: never silently suppress when escalation & suppression tags contradict each other
+  const summaryText = action.summary ?? '';
+  if (hasSuppressionSignal && (hasEscalationSignal || USER_FAILURE_RE.test(summaryText) || /\bfailed\s+red\b/i.test(summaryText))) {
+    // Safety-first: never silently suppress when suppression tags contradict escalation tags or an active failure summary
     const safeTags = new Set(orderedTags.filter((t) => !SUPPRESSION_SIGNAL_TAGS.has(t)));
     return classifyBuiltInBehavior(action, safeTags, {
-      reason: 'contradictory_signal_tags: passing_retry conflicts with new_user_failure',
+      reason: hasEscalationSignal
+        ? 'contradictory_signal_tags: passing_retry conflicts with new_user_failure'
+        : 'contradictory_signal_tags: passing_retry conflicts with active failure summary',
     });
   }
 
-  // Normalized custom domain scope_tags (e.g. ['release_deploy', 'friday_release']) are tried first,
-  // with non-shadowing fallback to built-in behavioral cues if exact resolution returns none.
+  // Single applicability decision: explicit normalized custom domain scope_tags resolve strictly
+  // on their declared scope and default to silence when unmatched (never silently substituting an
+  // unrelated global rule).
   if (orderedTags.length > 0 && !BUILTIN_SCOPE_TAGS.has(orderedTags[0]!)) {
     return {
       action_class: orderedTags[0]!,
       signal_category: orderedTags[1] ?? null,
       solicited: action.solicited ?? (action.kind === 'reply'),
       matched_cue: orderedTags[1] ? `${orderedTags[0]}:${orderedTags[1]}` : orderedTags[0]!,
-      used_custom_tag: true,
     };
   }
 
@@ -1182,42 +1189,7 @@ async function evaluatePreActionCore(
   if (primaryRaced.timedOut) {
     return makeDeadlineBundle();
   }
-  let resolution = primaryRaced.value;
-  const fallbackFailures: BoundedMemoryCoverageFailure[] = [];
-
-  // Non-shadowing fallback: if an unrecognized/paraphrased custom scope_tag returned no match,
-  // re-evaluate using grounded built-in behavioral cues so custom tags never shadow real signals.
-  if (resolution.status === 'none' && behavior.used_custom_tag) {
-    const builtIn = classifyBuiltInBehavior(input.proposed_action, new Set());
-    if (builtIn.action_class !== behavior.action_class || builtIn.signal_category !== behavior.signal_category) {
-      const fallbackRaced = await resolveFor(builtIn);
-      if (fallbackRaced.timedOut) {
-        fallbackFailures.push({
-          code: 'deadline_exceeded',
-          stage: 'pre_action_check',
-          reason: 'pre_action_deadline_exceeded',
-          observable: true,
-          affects_completeness: true,
-        });
-      } else {
-        const fallbackResolution = fallbackRaced.value;
-        if (fallbackResolution.status === 'resolved' || fallbackResolution.status === 'uncertain_conflict') {
-          behavior = builtIn;
-          resolution = fallbackResolution;
-        } else if (fallbackResolution.coverage.failures.length > 0) {
-          for (const f of fallbackResolution.coverage.failures) {
-            fallbackFailures.push({
-              code: f.code,
-              stage: 'rule_resolution',
-              ...(f.reason ? { reason: f.reason } : {}),
-              observable: true,
-              affects_completeness: f.affects_completeness,
-            });
-          }
-        }
-      }
-    }
-  }
+  const resolution = primaryRaced.value;
 
   const fp = computePreActionFingerprint({
     source_ids: sources,
@@ -1227,18 +1199,15 @@ async function evaluatePreActionCore(
     signal_category: behavior.signal_category,
     revision_digest: resolution.revision_digest,
   });
-  const failures: BoundedMemoryCoverageFailure[] = [
-    ...resolution.coverage.failures.map(
-      (f): BoundedMemoryCoverageFailure => ({
-        code: f.code,
-        stage: 'rule_resolution',
-        ...(f.reason ? { reason: f.reason } : {}),
-        observable: true,
-        affects_completeness: f.affects_completeness,
-      }),
-    ),
-    ...fallbackFailures,
-  ];
+  const failures: BoundedMemoryCoverageFailure[] = resolution.coverage.failures.map(
+    (f): BoundedMemoryCoverageFailure => ({
+      code: f.code,
+      stage: 'rule_resolution',
+      ...(f.reason ? { reason: f.reason } : {}),
+      observable: true,
+      affects_completeness: f.affects_completeness,
+    }),
+  );
   if (behavior.contradictory_metadata) {
     failures.push({
       code: 'conflict_unresolved',
