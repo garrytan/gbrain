@@ -136,10 +136,14 @@ export async function reconcileDreamWriteDeferrals(engine: BrainEngine, phase: s
       });
       const primaryPending = Boolean(receipt && !isTerminalState(receipt.state));
       if (primaryPending || pendingCompanion) {
-        // If the pinned tail already committed while a companion is still pending, promote the still-pending
-        // companion to primary so audit rows, doctor checks, and operator hints point at the active blocker.
-        if (!primaryPending && pendingCompanion && (!receipt || receipt.state === 'committed')) {
+        // If the pinned tail already settled while a companion is still pending, promote the still-pending
+        // companion to primary so audit rows, doctor checks, and operator hints point at the active blocker;
+        // preserve a terminally failed prior primary in companions so its failure is still reported once all settle.
+        if (!primaryPending && pendingCompanion) {
           const rest = companions.filter(c => c !== pendingCompanion);
+          if (receipt && ['failed', 'conflict', 'cancelled'].includes(receipt.state)) {
+            rest.push({ subject: entry.subject, request_id: entry.request_id, receipt_id: entry.receipt_id });
+          }
           entry.subject = pendingCompanion.subject;
           entry.request_id = pendingCompanion.request_id;
           entry.receipt_id = pendingCompanion.receipt_id;

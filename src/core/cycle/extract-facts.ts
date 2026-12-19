@@ -1478,6 +1478,8 @@ async function expireDeletedPagesManaged(engine: BrainEngine, sourceId: string,
         expired.push(...(await expireDeletedPageFactsManaged(engine, authority, slug, passSignal, liveGenId)).map(id => ({ id })));
         run.succeed();
       } catch (error) {
+        if (isAborted(signal)) throw error;
+        rethrowCapabilityRefusal(error);
         if (error instanceof OperationError && error.detail === 'refusal_breaker') {
           warnings.push(`FACTS_EXPIRE_SKIPPED: ${slug}: ${error.code}: the same expiry was refused repeatedly; it is tried again once the page changes or the oldest refusal is 24 hours old`);
           continue;

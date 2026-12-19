@@ -32,6 +32,7 @@ import { fileMatchesSnapshot } from '../src/core/persistence/page-prepare.ts';
 import { recordOwedPurge } from '../src/core/persistence/derived-origin-hold.ts';
 import { DREAM_WRITE_DEFERRED_CODE, readDreamWriteDeferrals, reconcileDreamWriteDeferrals } from '../src/core/cycle/dream-write-deferral.ts';
 import { runMaintenanceSweep } from '../src/core/sweep.ts';
+import { materializedSnapshot as openclawMaterializedSnapshot } from '../scripts/lib/openclaw-slim-segmented.ts';
 import { submitPageMutation } from '../src/core/persistence/page-mutations.ts';
 import { acquireWorktree, getWorktreeBinding } from '../src/core/persistence/ownership.ts';
 import { __setMaintenanceWriteWaitForTests } from '../src/core/persistence/maintenance-wait.ts';
@@ -745,6 +746,20 @@ describe('#12833 egress, deleted-page convergence, and concept prefetch', () => 
         [sourceId],
       );
       expect(Number(activeSweepDel[0]?.count ?? 0)).toBe(0);
+
+      // 5) OpenClaw slim segmented materializer redacts subject='*' withdrawn claims carried on snapshot.globalWithdrawals.
+      const bigText = 'openclaw segmented prose filler line\n'.repeat(60_000);
+      const secretClaim = 'OpenClaw slim segmented globally withdrawn claim';
+      await importFromContent(engine, 'notes/openclaw-seg-withdraw', PERSON('OpenClaw Seg', bigText + '\n' + FACTS_FENCE(ROW(1, secretClaim))), { noEmbed: true, sourceId });
+      await engine.executeRaw(
+        `INSERT INTO fact_withdrawals (source_id, visibility, subject, fact_hash, withdrawn_at) VALUES ($1, 'world', '*', $2, now())`,
+        [sourceId, claimHash(secretClaim.toLowerCase())],
+      );
+      const rawSegSnap = (await readPageSnapshot(engine.executeRaw.bind(engine), 'notes/openclaw-seg-withdraw', { sourceId }))!;
+      expect(rawSegSnap.page.body_storage).toBe('segmented');
+      expect(rawSegSnap.globalWithdrawals?.count).toBe(1);
+      const mat = await openclawMaterializedSnapshot(engine, rawSegSnap);
+      expect(mat?.page.compiled_truth ?? '').toContain(`~~${secretClaim}~~`);
     }
   }), 120_000);
 
