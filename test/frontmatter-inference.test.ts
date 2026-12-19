@@ -225,6 +225,32 @@ describe('inferFrontmatter', () => {
   });
 });
 
+// On Windows `gbrain import` passes the path.relative() result, written with `\`.
+// The rules match with startsWith('people/'), so people\alice-example.md fell to
+// the catch-all and every first import on Windows typed its pages `note`.
+describe('inferFrontmatter reads a backslash path like a slash path', () => {
+  const strip = (r: ReturnType<typeof inferFrontmatter>) => ({ type: r.type, title: r.title, date: r.date, source: r.source, tags: r.tags });
+
+  test('people\\alice-example.md is a person, companies\\ a company', () => {
+    expect(inferFrontmatter('people\\alice-example.md', 'Alice.\n').type).toBe('person');
+    expect(inferFrontmatter('companies\\acme-example.md', 'Acme.\n').type).toBe('company');
+    expect(strip(inferFrontmatter('people\\alice-example.md', 'Alice.\n'))).toEqual(strip(inferFrontmatter('people/alice-example.md', 'Alice.\n')));
+  });
+
+  test('nested rules, dates and the Apple Notes subfolder tag match too', () => {
+    const win = 'Apple Notes\\YC\\2010-04-13 Apr 13 founders mtg.md';
+    const posix = 'Apple Notes/YC/2010-04-13 Apr 13 founders mtg.md';
+    expect(strip(inferFrontmatter(win, 'x'))).toEqual(strip(inferFrontmatter(posix, 'x')));
+    expect(inferFrontmatter(win, 'x').tags).toContain('yc');
+    expect(inferFrontmatter('docs\\runbooks\\deploy-example.md', 'x').type).toBe('guide');
+  });
+
+  test('an unmatched path still gets the catch-all, and existing frontmatter is still skipped', () => {
+    expect(inferFrontmatter('scratch\\misc-example.md', 'x').type).toBe('note');
+    expect(inferFrontmatter('people\\alice-example.md', '---\ntitle: Alice\n---\n').skipped).toBe(true);
+  });
+});
+
 // ── Serialization ────────────────────────────────────────────────────
 
 describe('serializeFrontmatter', () => {
