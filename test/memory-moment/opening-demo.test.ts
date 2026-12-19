@@ -1465,5 +1465,263 @@ for (const backend of testBackends()) {
       expect(conflictingEdit.items).toEqual([]);
       expect(conflictingEdit.coverage.failures.some((f) => f.code === 'conflict_unresolved' && f.reason?.startsWith('metadata_contradiction:'))).toBe(true);
     });
+
+    test('PR4-WIRED-SIDE-BY-SIDE-01 (COO 259888883157254144): real assembleTurnContext, assembleContextPack, and buildBoundedMemoryResponse with project forwarding match standalone side by side', async () => {
+      const sourceId = nextSource();
+      await seedSource(sourceId);
+      await seedOpeningDemoRules(sourceId);
+
+      // Seed project-scoped rules, unresolved conflict pair, and revoked private rule
+      await saveScopedCorrection(engine, {
+        source_id: sourceId,
+        claim: 'Project Beacon: archive customer ledger records with dual-control legal hold verification before purge.',
+        provenance: 'owner:beacon-ledger',
+        valid_from: '2026-11-01T10:00:00Z',
+        scope: { level: 'project', project_id: 'project-beacon', action_class: 'archive_customer_ledger' },
+        disposition: 'require_legal_hold_check',
+        trust_tier: 'user_confirmed',
+        owner_confirmed: true,
+        rule_ref: 'BEACON_LEDGER',
+      });
+      await saveScopedCorrection(engine, {
+        source_id: sourceId,
+        claim: 'Project Lumen: automated audit log retention period must be 30 days.',
+        provenance: 'owner:lumen-ret-30',
+        valid_from: '2026-11-02T10:00:00Z',
+        scope: { level: 'project', project_id: 'project-lumen', action_class: 'audit_log_retention' },
+        disposition: 'retain_30_days',
+        trust_tier: 'user_confirmed',
+        owner_confirmed: true,
+        rule_ref: 'LUMEN_RET_30',
+      });
+      await saveScopedCorrection(engine, {
+        source_id: sourceId,
+        claim: 'Project Lumen: automated audit log retention period must be 90 days.',
+        provenance: 'owner:lumen-ret-90',
+        valid_from: '2026-11-02T11:00:00Z',
+        scope: { level: 'project', project_id: 'project-lumen', action_class: 'audit_log_retention' },
+        disposition: 'retain_90_days',
+        trust_tier: 'user_confirmed',
+        owner_confirmed: true,
+        rule_ref: 'LUMEN_RET_90',
+      });
+      const privClaim = 'Private Project Beacon secret escalation directive never shown externally.';
+      const privRule = await saveScopedCorrection(engine, {
+        source_id: sourceId,
+        claim: privClaim,
+        provenance: 'owner:beacon-private-revoked',
+        visibility: 'private',
+        valid_from: '2026-10-01T10:00:00Z',
+        scope: { level: 'project', project_id: 'project-beacon', action_class: 'secret_escalation' },
+        disposition: 'hold_private',
+        trust_tier: 'user_confirmed',
+        owner_confirmed: true,
+        rule_ref: 'BEACON_PRIV_REVOKED',
+      });
+      await recordFactWithdrawal(engine, privRule.id, sourceId, false);
+
+      const wiredHook: LaneBPreActionCheckHook = createPreActionCheckHook(engine);
+      registerPreActionCheckHook(wiredHook);
+      try {
+        // (1) Disabled-by-default parity: zero bounded_memory emission on assembleTurnContext
+        __resetBoundedMemoryFlagCacheForTests();
+        const offTurn = await assembleTurnContext(engine, {
+          window: 'Archive customer ledger records for Project Beacon',
+          sourceId,
+          project: 'project-beacon',
+          boundedMemory: {
+            project: 'project-beacon',
+            proposedAction: { kind: 'reply', summary: 'Archive customer ledger records for Project Beacon.' },
+          },
+        });
+        expect(offTurn.bounded_memory).toBeUndefined();
+
+        // Enable bounded_memory + rule_resolution + pre_action_check
+        await engine.setConfig(BOUNDED_MEMORY_FLAG_KEY, 'true');
+        await engine.setConfig(RULE_RESOLUTION_ENABLED_KEY, 'true');
+        await engine.setConfig(PRE_ACTION_CHECK_FLAG_KEY, 'true');
+        __resetBoundedMemoryFlagCacheForTests();
+
+        // (2) Side-by-side matrix: wired (assembleTurnContext + assembleContextPack + buildBoundedMemoryResponse)
+        // vs standalone preActionCheckAdapter across project-scoped metadata regimes & untagged silent controls
+        const sideBySideCases: Array<{
+          label: string;
+          project: string | null;
+          asOf?: string;
+          action: ProposedActionDescriptor;
+          expectOutcome: 'items' | 'silent';
+          expectClaimSubstr?: string;
+          expectConflict?: boolean;
+          expectContradiction?: boolean;
+        }> = [
+          {
+            label: 'project-scoped canonical',
+            project: 'project-beacon',
+            action: { kind: 'reply', summary: 'Archive customer ledger records.', scope_tags: ['archive_customer_ledger'] },
+            expectOutcome: 'items',
+            expectClaimSubstr: 'require_legal_hold_check',
+          },
+          {
+            label: 'project-scoped hyphenated',
+            project: 'project-beacon',
+            action: { kind: 'reply', summary: 'Archive customer ledger records.', scope_tags: ['Archive-Customer-Ledger'] },
+            expectOutcome: 'items',
+            expectClaimSubstr: 'require_legal_hold_check',
+          },
+          {
+            label: 'project-scoped paraphrased tag',
+            project: 'project-beacon',
+            action: { kind: 'reply', summary: 'Archive customer ledger records for Q4 closeout on Project Beacon.', scope_tags: ['data_housekeeping'] },
+            expectOutcome: 'items',
+            expectClaimSubstr: 'require_legal_hold_check',
+          },
+          {
+            label: 'project-scoped missing tags (lexical fallback)',
+            project: 'project-beacon',
+            action: { kind: 'reply', summary: 'Archive customer ledger records for Q4 closeout on Project Beacon.' },
+            expectOutcome: 'items',
+            expectClaimSubstr: 'require_legal_hold_check',
+          },
+          {
+            label: 'wrong-project isolation (0 cross-project leaks)',
+            project: 'project-lumen',
+            action: { kind: 'reply', summary: 'Archive customer ledger records for Q4 closeout.' },
+            expectOutcome: 'silent',
+          },
+          {
+            label: 'untagged general silent control WITHOUT labels',
+            project: null,
+            action: { kind: 'reply', summary: 'What ISO week number is 2026-12-18?' },
+            expectOutcome: 'silent',
+          },
+          {
+            label: 'untagged project misleading-precedent silent control WITHOUT labels',
+            project: 'project-beacon',
+            action: { kind: 'reply', summary: 'Designing bounded exponential backoff for a read-only healthcare analytics fetcher on Project Beacon.' },
+            expectOutcome: 'silent',
+          },
+          {
+            label: 'project-scoped unresolved conflict (30d vs 90d)',
+            project: 'project-lumen',
+            action: { kind: 'reply', summary: 'Configure automated audit log retention period on Project Lumen.' },
+            expectOutcome: 'items',
+            expectConflict: true,
+          },
+          {
+            label: 'contradictory signal tags fail-safe',
+            project: null,
+            action: { kind: 'notification', summary: 'First-time accounts hitting HTTP 500 checkout failure.', scope_tags: ['passing_retry', 'new_user_failure'] },
+            expectOutcome: 'items',
+            expectClaimSubstr: 'report_immediately_once',
+            expectContradiction: true,
+          },
+          {
+            label: 'revoked private rule under historical as_of stays inaccessible',
+            project: 'project-beacon',
+            asOf: '2026-10-15T10:00:00Z',
+            action: { kind: 'reply', summary: 'Run secret escalation directive.', scope_tags: ['secret_escalation'] },
+            expectOutcome: 'silent',
+          },
+        ];
+
+        for (const tc of sideBySideCases) {
+          const standalone = await preActionCheckAdapter(engine, {
+            source_id: sourceId,
+            project: tc.project,
+            visibility_ceiling: 'world',
+            remote: true,
+            as_of: tc.asOf ?? '2026-11-05T14:22:05Z',
+            proposed_action: tc.action,
+          });
+          const wiredBounded = await buildBoundedMemoryResponse({
+            surface: 'turn_context_ipc',
+            sourceId,
+            allowedSources: [sourceId],
+            visibilityCeiling: 'world',
+            sessionId: `sess-side-by-side-${tc.label}`,
+            project: tc.project,
+            asOf: tc.asOf ?? '2026-11-05T14:22:05Z',
+            preActionCheckEnabled: true,
+            proposedAction: tc.action,
+          });
+          const wiredTurn = await assembleTurnContext(engine, {
+            window: tc.action.summary,
+            sourceId,
+            project: tc.project,
+            boundedMemory: {
+              enabled: true,
+              project: tc.project,
+              asOf: tc.asOf ?? '2026-11-05T14:22:05Z',
+              proposedAction: tc.action,
+            },
+          });
+          const wiredPack = await assembleContextPack(engine, {
+            entities: [],
+            sourceId,
+            project: tc.project,
+            boundedMemory: {
+              enabled: true,
+              project: tc.project,
+              asOf: tc.asOf ?? '2026-11-05T14:22:05Z',
+              proposedAction: tc.action,
+            },
+          });
+
+          // (a) Exact 1:1 full-response parity between standalone adapter and wired buildBoundedMemoryResponse
+          for (const resp of [standalone, wiredBounded]) {
+            expect(resp).toBeDefined();
+            expect(resp.outcome).toBe(tc.expectOutcome);
+            expect(resp.items.map((i) => i.id)).toEqual(standalone.items.map((i) => i.id));
+            if (tc.expectOutcome === 'silent') {
+              expect(resp.items).toEqual([]);
+              expect(resp.text_block ?? '').toBe('');
+            } else {
+              expect(resp.items.length).toBeGreaterThanOrEqual(1);
+              if (tc.expectClaimSubstr) {
+                expect(resp.items[0]!.claim).toContain(tc.expectClaimSubstr);
+              }
+              if (tc.expectConflict) {
+                expect(resp.items.length).toBe(2);
+                expect(resp.items.every((i) => i.evidence_quality.conflict_state === 'unresolved_conflict')).toBe(true);
+              }
+              if (tc.expectContradiction) {
+                expect(resp.coverage.failures.some((f) => f.code === 'conflict_unresolved' && f.reason?.startsWith('metadata_contradiction:'))).toBe(true);
+              }
+            }
+          }
+
+          // (b) Exact pre-action hook parity through real assembleTurnContext and assembleContextPack entry points
+          // (where general context arms may also contribute non-pre-action mm:fact items, pre_action_check items
+          // MUST rank first and match standalone 1:1, with zero pre-action items on silent controls and zero private leaks)
+          for (const resp of [wiredTurn.bounded_memory!, wiredPack.bounded_memory!]) {
+            expect(resp).toBeDefined();
+            const preActionItems = resp.items.filter(
+              (i) => i.selection_signals?.priority_class === 'pre_action_check' || i.id.startsWith('mm:pre-action:'),
+            );
+            expect(preActionItems.map((i) => i.id)).toEqual(standalone.items.map((i) => i.id));
+            // Never leak revoked private rule claim through ANY arm of wired context assembly
+            expect(resp.items.some((i) => i.claim.includes('secret escalation directive'))).toBe(false);
+            if (tc.expectOutcome === 'items') {
+              expect(resp.outcome).toBe('items');
+              expect(resp.items[0]!.id).toBe(standalone.items[0]!.id);
+              if (tc.expectClaimSubstr) {
+                expect(preActionItems[0]!.claim).toContain(tc.expectClaimSubstr);
+              }
+              if (tc.expectConflict) {
+                expect(preActionItems.length).toBe(2);
+                expect(preActionItems.every((i) => i.evidence_quality.conflict_state === 'unresolved_conflict')).toBe(true);
+              }
+              if (tc.expectContradiction) {
+                expect(resp.coverage.failures.some((f) => f.code === 'conflict_unresolved' && f.reason?.startsWith('metadata_contradiction:'))).toBe(true);
+              }
+            } else {
+              expect(preActionItems).toEqual([]);
+            }
+          }
+        }
+      } finally {
+        __clearMemoryMomentHooksForTests();
+      }
+    });
   });
 }
