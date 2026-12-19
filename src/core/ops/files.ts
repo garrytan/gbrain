@@ -184,10 +184,14 @@ const file_upload: Operation = {
         [embedded?.metadata ?? { storage: (ctx.config.storage as { backend: string }).backend }],
       );
     } catch (dbErr) {
-      // Rollback: clean up storage if DB write failed
-      try {
-        await storage.delete(storagePath);
-      } catch { /* best effort cleanup */ }
+      // Rollback: clean up storage if DB write failed, but only an object this upload created. When a row already named
+      // storagePath, the upload replaced that attachment's bytes in place: deleting them would leave the row pointing at
+      // nothing, so the new bytes stay for the next upload to record.
+      if (!owner) {
+        try {
+          await storage.delete(storagePath);
+        } catch { /* best effort cleanup */ }
+      }
       throw dbErr;
     }
 
