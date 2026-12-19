@@ -6,7 +6,7 @@
  *     a folder populated between pre-lock inspection and lock acquisition.
  */
 import { afterAll, afterEach, beforeAll, describe, expect, test } from 'bun:test';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
@@ -204,6 +204,53 @@ describe('PGLiteEngine post-lock TOCTOU directory safety re-check', () => {
 
       // Confirm kernel lock was cleanly released so a subsequent holder can acquire it immediately.
       const reacquired = await acquireKernelLockOnly(dataDir, { lockDir: pgliteLockDirFor(dataDir), timeoutMs: 500 });
+      await releaseLock(reacquired);
+    } finally {
+      if (heldLock.acquired) await releaseLock(heldLock);
+      await raceEngine.disconnect().catch(() => {});
+    }
+  }, 30_000);
+
+  test('refuses open and releases lock if an ancestor symlink is repointed during acquireLock wait', async () => {
+    const root = mktmp('gbrain-symlink-swap-race-');
+    const parentA = join(root, 'parent-a');
+    const parentB = join(root, 'parent-b');
+    const brainA = join(parentA, 'brain');
+    const brainB = join(parentB, 'brain');
+    mkdirSync(brainA, { recursive: true });
+    mkdirSync(brainB, { recursive: true });
+
+    const parentLink = join(root, 'parent-link');
+    symlinkSync(parentA, parentLink);
+    const dbPath = join(parentLink, 'brain');
+
+    const heldLock = await acquireKernelLockOnly(brainA, { lockDir: pgliteLockDirFor(brainA) });
+    let connectPromise: Promise<void> | null = null;
+    try {
+      connectPromise = raceEngine.connect({ engine: 'pglite', database_path: dbPath });
+      connectPromise.catch(() => {});
+
+      await new Promise((r) => setTimeout(r, 75));
+
+      // Repoint parentLink from parentA to parentB while acquireLock() waits on brainA's lock.
+      unlinkSync(parentLink);
+      symlinkSync(parentB, parentLink);
+      await releaseLock(heldLock);
+
+      let err: { reason?: string; message?: string } | undefined;
+      try {
+        await connectPromise;
+        throw new Error('connect unexpectedly succeeded on a repointed ancestor symlink target');
+      } catch (e) {
+        err = e as { reason?: string; message?: string };
+      }
+
+      expect(err?.reason).toBe('invalid_path');
+      expect(err?.message).toMatch(/changed while waiting for its lock/i);
+      // Neither brainA nor brainB was initialized, and brainA's kernel lock was cleanly released.
+      expect(existsSync(join(brainA, 'PG_VERSION'))).toBe(false);
+      expect(existsSync(join(brainB, 'PG_VERSION'))).toBe(false);
+      const reacquired = await acquireKernelLockOnly(brainA, { lockDir: pgliteLockDirFor(brainA), timeoutMs: 500 });
       await releaseLock(reacquired);
     } finally {
       if (heldLock.acquired) await releaseLock(heldLock);

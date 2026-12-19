@@ -121,7 +121,7 @@ import type { Transaction } from '@electric-sql/pglite';
 // engine-dynamic-import guard forbids lazy `import()` here.
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join as joinPath, resolve as resolvePath, sep as pathSep } from 'node:path';
+import { dirname as dirnamePath, join as joinPath, resolve as resolvePath, sep as pathSep } from 'node:path';
 // Engine-live path: static top-level import (no lazy `import()`). Supplies
 // PGLite's WASM/fsBundle/extension assets embedded via `with { type: 'file' }`
 // so a `bun build --compile` binary can serve a PGLite brain (Bun vfs #1340).
@@ -188,7 +188,7 @@ import { PageMissingError } from './engine-errors.ts';
 import { SAFE_FENCE_CHUNKER_VERSION, bodyWriteChunkVersion, currentTextProjectionFilter, requiresSafeChunks, safeChunksFilter } from './search/safe-chunks.ts';
 import { acquireLock, pgliteLockDirFor, releaseLock, type LockHandle } from './pglite-lock.ts';
 import { assertPgliteGraduationOpenable } from './persistence/graduation-custody.ts';
-import { assertSafePgliteDir, assertValidPgliteDatabasePath } from './pglite-path-guard.ts';
+import { assertSafePgliteDir, assertValidPgliteDatabasePath, resolveLockedPgliteOpenDir } from './pglite-path-guard.ts';
 // Engine-live path (#3596): static import, never a lazy `import()` in the
 // connect() catch. No cycle: pglite-repair.ts imports nothing from this file.
 import { attemptWalRepairAndRetry, closeRepairEpisodeIfOpen, readRepairFailedMarker, recordFailedAutoRepair, type WalRepairReceipt } from './pglite-repair.ts';
@@ -1066,9 +1066,18 @@ export class PGLiteEngine implements BrainEngine {
     this._lock = this._adoptedLock ?? await acquireLock(dataDir, withPgliteClosingWaitCap({}, getPgliteClosingWaitCapMs(this)));
     if (!this._lock.acquired) throw new Error('Could not acquire PGLite lock. Another gbrain process is using the database.');
     registerPgliteClosingMarker(this, () => markPgliteClosing(this._lock));
+    let openDir = dataDir;
     if (dataDir && this._lock !== this._adoptedLock) {
-      try { assertPgliteGraduationOpenable(dataDir, 'locked'); assertSafePgliteDir(dataDir, { command: 'pglite' }); }
-      catch (error) { await releaseLock(this._lock); this._lock = null; throw error; }
+      try {
+        const lockedDir = this._lock.lockDir ? dirnamePath(this._lock.lockDir) : dataDir;
+        openDir = resolveLockedPgliteOpenDir(dataDir, lockedDir);
+        assertPgliteGraduationOpenable(openDir, 'locked');
+        assertSafePgliteDir(openDir, { command: 'pglite' });
+      } catch (error) {
+        await releaseLock(this._lock);
+        this._lock = null;
+        throw error;
+      }
     }
     // Tier 3: optional snapshot fast-restore. Only applies to in-memory
     // engines (no persistent dataDir). The snapshot was built from a fresh
@@ -1097,7 +1106,7 @@ export class PGLiteEngine implements BrainEngine {
     try {
       this._db = this._attachDatabase(await preservingProcessExitCode(() =>
         PGlite.create({
-          dataDir,
+          dataDir: openDir,
           loadDataDir,
           ...embedded,
         }),
@@ -1116,7 +1125,7 @@ export class PGLiteEngine implements BrainEngine {
       // attempt (red-team: episodes otherwise stayed open forever — doctor
       // kept reporting corruption-likely and a weeks-stale episode backup
       // could be reused over much newer data). Cheap no-op without a sidecar.
-      if (dataDir && !keepRepairEpisode) closeRepairEpisodeIfOpen(dataDir);
+      if (openDir && !keepRepairEpisode) closeRepairEpisodeIfOpen(openDir);
     } catch (err) {
       // v0.13.1: any PGLite.create() failure becomes actionable. v0.41.8.0
       // (#1340): the previous error hint hardcoded the macOS 26.3 link, but
@@ -1151,13 +1160,14 @@ export class PGLiteEngine implements BrainEngine {
         if (!dataDir) {
           ctx = { repair: 'in-memory' };
         } else {
+          const repairDir = openDir ?? dataDir;
           const attempt = await attemptWalRepairAndRetry(
-            dataDir,
+            repairDir,
             () => preservingProcessExitCode(() =>
               // No loadDataDir on the retry: the snapshot path is
               // in-memory-only (see above), and dataDir is persistent here.
               PGlite.create({
-                dataDir,
+                dataDir: repairDir,
                 ...embedded,
               }),
             ),

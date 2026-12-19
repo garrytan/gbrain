@@ -165,6 +165,43 @@ function resolveInspectablePgliteDir(dbPath: string): string | null {
 }
 
 /**
+ * After acquireLock() holds the kernel lock on `lockedDir`, verify that `dbPath`
+ * still resolves to `lockedDir` (preventing an ancestor- or leaf-symlink swap
+ * during lock wait from opening an unlocked datastore) and return the path to
+ * pass to `PGlite.create()`: `realLocked` for normal and ancestor-symlink paths
+ * so a subsequent parent-symlink swap cannot redirect open/initdb, or `dbPath`
+ * when the leaf itself is a symlink (preserving Emscripten NODEFS's explicit
+ * errno 20 refusal on leaf symlinks).
+ */
+export function resolveLockedPgliteOpenDir(dbPath: string, lockedDir: string): string {
+  const targetPath = resolve(dbPath);
+  let lst: ReturnType<typeof lstatSync>;
+  let realTarget: string;
+  let realLocked: string;
+  try {
+    lst = lstatSync(targetPath);
+    realTarget = realpathSync(targetPath);
+    realLocked = realpathSync(lockedDir);
+  } catch (err) {
+    throw opError(
+      'invalid_params',
+      `PGLite database path ${dbPath} changed while waiting for its lock (${err instanceof Error ? err.message : String(err)}).`,
+      'Ensure no symlink along the database path is modified while opening PGLite, then retry.',
+      { reason: 'invalid_path' },
+    );
+  }
+  if (realTarget !== realLocked) {
+    throw opError(
+      'invalid_params',
+      `PGLite database path ${dbPath} changed while waiting for its lock (resolved to ${realTarget} instead of locked directory ${realLocked}).`,
+      'Ensure no symlink along the database path is modified while opening PGLite, then retry.',
+      { reason: 'invalid_path' },
+    );
+  }
+  return lst.isSymbolicLink() ? dbPath : realLocked;
+}
+
+/**
  * Refuse targeting a non-empty non-brain directory as a PGLite datastore (#12589).
  * Accepts: nonexistent dirs, empty dirs, existing brains (PG_VERSION present),
  * or dirs containing only PGLite initdb entries, .gbrain-* markers, OS litter,
