@@ -159,6 +159,8 @@ test/doctor-strict-facts-outside-git.test.ts
 test/doctor-sync-freshness-skill-pack-6076.test.ts
 test/doctor-typed-reads-deadline.test.ts
 test/doctor-write-gate-holds-stranded.test.ts
+test/dry-run-locks-12396.test.ts
+test/dry-run-sources-files-12321.test.ts
 test/duplicate-import-and-search-source-gst4957.test.ts
 test/edge-whitespace-twins.test.ts
 test/effect-commit-moved-head.test.ts
@@ -512,6 +514,7 @@ test/first-session-suggestion.test.ts
 test/folder-holding-coverage-gst2497.test.ts
 test/folder-holding-page-gst2492.test.ts
 test/forecast-journal.test.ts
+test/foreign-database-refusal-12629.test.ts
 test/forget-door-landed-gst2517.test.ts
 test/forget-one-id-9738.test.ts
 test/frontmatter-reserved-keys-6454.test.ts
@@ -981,6 +984,7 @@ test/persistence-uncommitted-precheck.test.ts
 test/persistence-write-interrupted.test.ts
 test/persistence-write-stall.test.ts
 test/persistence-writer-fences.test.ts
+test/pglite-leftover-proof-12630.test.ts
 test/physical-root-birth-tolerance-6501.test.ts
 test/physical-root-container-copy.test.ts
 test/physical-root-copied-brain-fix-7671.test.ts
@@ -1005,6 +1009,7 @@ test/purge-derived-facts-resurrection-12022.test.ts
 test/purge-expires-page-facts.test.ts
 test/purge-fact.test.ts
 test/purge-global-marker.test.ts
+test/purge-mirror-fact-replay-12501.test.ts
 test/purge-missing-cache-6911.test.ts
 test/purge-name-stores-9068.test.ts
 test/purge-pending-not-failed-9742.test.ts
@@ -1153,6 +1158,7 @@ test/source-retire-missing-checkout.test.ts
 test/source-row-diagnostics.test.ts
 test/sources-add-owner-marker-a7.test.ts
 test/sources-git-reconcile.test.ts
+test/sources-purge-teardown-12397.test.ts
 test/sources-resolve-path.test.ts
 test/speaker-owner-connectors.test.ts
 test/speaker-owner-transcripts.test.ts

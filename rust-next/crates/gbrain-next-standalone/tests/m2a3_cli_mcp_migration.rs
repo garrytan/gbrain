@@ -916,20 +916,30 @@ fn m0_standalone_commands_preserved_unchanged() {
         EXPECTED_SCHEMA_FINGERPRINT_FNV1A
     );
 
-    // doctor without --brain and with clean HOME still routes to M0 standalone ABI doctor
+    // doctor --selftest routes to M0 standalone ABI doctor; bare doctor --json fails closed on missing store
     let fake_home = tempdir().unwrap();
     let out = Command::new(bin())
-        .args(["doctor", "--json"])
+        .args(["doctor", "--selftest", "--json"])
         .env("HOME", fake_home.path())
         .env_remove("GBRAIN_NEXT_DIR")
         .output()
-        .expect("doctor");
+        .expect("doctor --selftest");
     assert!(out.status.success());
     let doc: Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(
         doc["abi"]["schema_fingerprint_fnv1a"],
         EXPECTED_SCHEMA_FINGERPRINT_FNV1A
     );
+    let miss = Command::new(bin())
+        .args(["doctor", "--json"])
+        .env("HOME", fake_home.path())
+        .env_remove("GBRAIN_NEXT_DIR")
+        .output()
+        .expect("doctor missing store");
+    assert_eq!(miss.status.code(), Some(1));
+    let miss_doc: Value = serde_json::from_slice(&miss.stdout).unwrap();
+    assert_eq!(miss_doc["code"], "rust_store_unreadable");
+    assert_eq!(miss_doc["reason"], "store_missing");
 }
 
 #[test]
@@ -3739,17 +3749,24 @@ fn pass17_rpc_err_inert_text_mcp_write_allowlists_nested_pg_version_and_cli_json
 
         let empty_home = tempdir().unwrap();
         let out = std::process::Command::new(env!("CARGO_BIN_EXE_gbrain-next"))
-            .arg("doctor")
+            .args(["doctor", "--selftest"])
             .env("HOME", empty_home.path())
             .env("GBRAIN_NEXT_DIR", "")
             .output()
             .unwrap();
         assert!(
             out.status.success(),
-            "empty GBRAIN_NEXT_DIR doctor failed: stdout={} stderr={}",
+            "empty GBRAIN_NEXT_DIR doctor --selftest failed: stdout={} stderr={}",
             String::from_utf8_lossy(&out.stdout),
             String::from_utf8_lossy(&out.stderr)
         );
+        let miss = std::process::Command::new(env!("CARGO_BIN_EXE_gbrain-next"))
+            .args(["doctor", "--json"])
+            .env("HOME", empty_home.path())
+            .env("GBRAIN_NEXT_DIR", "")
+            .output()
+            .unwrap();
+        assert_eq!(miss.status.code(), Some(1));
     }
 }
 
@@ -4270,5 +4287,641 @@ fn pass20_migrate_iso_date_safety_subsecond_order_unanchored_complete_and_symlin
             drop(o.stdin.take());
             let _ = o.wait();
         }
+    }
+}
+
+#[test]
+fn stage1_b1_cli_mcp_doctor_hardening_version_redaction_compaction_and_degraded() {
+    use gbrain_next::PutPageRequest;
+    use gbrain_next_index::{
+        INDEX_STATUS_FILE, IndexStatusError, read_index_status, write_index_status_atomic,
+    };
+    struct LocalChildGuard(Option<std::process::Child>);
+    impl Drop for LocalChildGuard {
+        fn drop(&mut self) {
+            if let Some(mut c) = self.0.take() {
+                let _ = c.kill();
+                let _ = c.wait();
+            }
+        }
+    }
+
+    // 1. --version prints CARGO_PKG_VERSION + non-empty git SHA, and MCP initialize serverInfo exposes build_sha.
+    {
+        let (code, ver, _) = run_cli(&["--version"]);
+        assert_eq!(code, 0);
+        let ver = ver.trim();
+        assert!(
+            ver.contains(env!("CARGO_PKG_VERSION")) && ver.contains('(') && ver.contains(')'),
+            "expected CARGO_PKG_VERSION + git SHA in --version, got: {ver}"
+        );
+        let dir = tempdir().unwrap();
+        let brain = Brain::open(dir.path(), OpenOptions::default()).unwrap();
+        let init_req = json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {} });
+        let resp =
+            handle_mcp_request(&brain, CallerAccess::fail_closed_remote(), &init_req).unwrap();
+        let sha = resp["result"]["serverInfo"]["build_sha"]
+            .as_str()
+            .expect("serverInfo.build_sha present");
+        assert!(!sha.is_empty(), "build_sha must be non-empty");
+    }
+
+    // 2. doctor --json on missing store fails closed (exit 1, rust_store_unreadable reason=store_missing, fix.command); doctor --selftest --json succeeds!
+    {
+        let fake_home = tempdir().unwrap();
+        let out = Command::new(bin())
+            .args(["doctor", "--json"])
+            .env("HOME", fake_home.path())
+            .env_remove("GBRAIN_NEXT_DIR")
+            .output()
+            .unwrap();
+        assert_eq!(
+            out.status.code(),
+            Some(1),
+            "missing default store doctor must fail closed: stdout={} stderr={}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let err: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(err["code"], "rust_store_unreadable");
+        assert_eq!(err["reason"], "store_missing");
+        let fix_cmd = err["fix"]["command"].as_str().expect("fix.command present");
+        assert!(
+            fix_cmd.contains("gbrain-next init --brain"),
+            "unexpected fix.command: {fix_cmd}"
+        );
+
+        let st_out = Command::new(bin())
+            .args(["doctor", "--selftest", "--json"])
+            .env("HOME", fake_home.path())
+            .env_remove("GBRAIN_NEXT_DIR")
+            .output()
+            .unwrap();
+        assert!(st_out.status.success(), "doctor --selftest must succeed");
+        let st_doc: Value = serde_json::from_slice(&st_out.stdout).unwrap();
+        assert_eq!(st_doc["ok"], true);
+    }
+
+    // 3. --flag=value parsing, unknown flag =secret redaction, subcommand --help, unknown command --json.
+    {
+        let dir = tempdir().unwrap();
+        let b = dir.path().to_str().unwrap();
+        let (code, init_v, stderr) = run_cli_json(&[
+            "init",
+            &format!("--brain={b}"),
+            "--compaction-mode=defer",
+            "--compact-deadline-ms=500",
+            "--json",
+        ]);
+        assert_eq!(code, 0, "init --flag=value failed: {init_v} {stderr}");
+
+        let flag_val = format!("{}-{}", "redacted-value-sentinel", "alpha");
+        let (code, err, stderr) = run_cli_json(&[
+            "list",
+            &format!("--key={flag_val}"),
+            &format!("--brain={b}"),
+            "--json",
+        ]);
+        assert_eq!(code, 2);
+        assert_eq!(err["code"], "invalid_params");
+        let combined = format!("{err} {stderr}");
+        assert!(
+            !combined.contains(&flag_val),
+            "unknown --key=<val> leaked raw value: {combined}"
+        );
+
+        for sub in ["put", "doctor", "index", "serve", "import"] {
+            let (hc, hout, _) = run_cli(&[sub, "--help"]);
+            assert_eq!(hc, 0, "{sub} --help must exit 0");
+            assert!(
+                hout.contains("gbrain-next") && hout.contains(sub),
+                "{sub} --help output missing usage: {hout}"
+            );
+        }
+
+        let (uc, uerr, _) = run_cli_json(&["nonexistent-subcommand", "--json"]);
+        assert_eq!(uc, 2);
+        assert_eq!(uerr["code"], "invalid_params");
+    }
+
+    // 4. import partial failure exits 1 with [gbrain degraded: partial_import], failed_files, and retry_command.
+    {
+        let dir = tempdir().unwrap();
+        let imp = tempdir().unwrap();
+        fs::write(imp.path().join("good.md"), "# Good\n\nValid doc.\n").unwrap();
+        fs::write(imp.path().join("bad-utf8.md"), [0xff_u8, 0xfe, 0x80]).unwrap();
+
+        let (code, iv, stderr) = run_cli_json(&[
+            "import",
+            imp.path().to_str().unwrap(),
+            &format!("--brain={}", dir.path().display()),
+            "--source=notes",
+            "--json",
+        ]);
+        assert_eq!(
+            code, 1,
+            "partial import must exit 1: iv={iv} stderr={stderr}"
+        );
+        assert_eq!(iv["extracted_docs"], 1);
+        assert_eq!(iv["failed_docs"], 1);
+        assert_eq!(iv["degraded"], true);
+        assert_eq!(iv["failed_files"].as_array().unwrap().len(), 1);
+        assert!(
+            iv["retry_command"]
+                .as_str()
+                .unwrap()
+                .contains("gbrain-next import")
+        );
+        assert!(
+            stderr.contains("[gbrain degraded: partial_import]"),
+            "stderr missing partial_import banner: {stderr}"
+        );
+    }
+
+    // 5. index status, index compact [--storage] [--full], doctor non-retryable background error.
+    {
+        let dir = tempdir().unwrap();
+        let b = dir.path().to_str().unwrap();
+        let (c0, _, _) = run_cli_json(&[
+            "put",
+            "alpha",
+            &format!("--brain={b}"),
+            "--title=Alpha",
+            "--body=alpha body content",
+            "--compaction-mode=defer",
+            "--json",
+        ]);
+        assert_eq!(c0, 0);
+
+        let (cs, sv, _) = run_cli_json(&["index", "status", &format!("--brain={b}"), "--json"]);
+        assert_eq!(cs, 0, "index status failed: {sv}");
+        assert_eq!(sv["engine_kind"], "rust-next");
+
+        let (cc, cv, _) = run_cli_json(&[
+            "index",
+            "compact",
+            "--storage",
+            &format!("--brain={b}"),
+            "--json",
+        ]);
+        assert_eq!(cc, 0, "index compact --storage failed: {cv}");
+        assert!(cv["latest_epoch"].as_u64().unwrap() >= 1);
+
+        // Corrupt CURRENT and verify index compact --full repairs it locally via Brain::open_for_repair.
+        fs::write(
+            dir.path().join(gbrain_next_index::CURRENT_MANIFEST_FILE),
+            b"corrupt-json",
+        )
+        .unwrap();
+        let (cf, fv, fse) = run_cli_json(&[
+            "index",
+            "compact",
+            "--full",
+            &format!("--brain={b}"),
+            "--json",
+        ]);
+        assert_eq!(
+            cf, 0,
+            "index compact --full must repair corrupt index: {fv} {fse}"
+        );
+
+        // Inject non-retryable failure #1 into .gbrain-index-status.json -> doctor --json exits 1 & degraded=true!
+        let mut st = read_index_status(dir.path()).unwrap().unwrap();
+        st.failed_compactions = 1;
+        st.last_error = Some(IndexStatusError {
+            code: "database_error".into(),
+            message: "EACCES: permission denied".into(),
+            retryable: false,
+            at_us: 1_765_000_000_000_000,
+            attempts: 1,
+            fix: Some("fix directory permissions".into()),
+            trace_path: None,
+        });
+        write_index_status_atomic(dir.path(), &st).unwrap();
+        let (dc, dv, dse) = run_cli_json(&["doctor", &format!("--brain={b}"), "--json"]);
+        assert_eq!(
+            dc, 1,
+            "doctor must exit 1 on non-retryable background error: {dv}"
+        );
+        assert_eq!(dv["ok"], false);
+        assert_eq!(dv["degraded"], true);
+        assert!(dse.contains("[gbrain degraded:"), "stderr={dse}");
+    }
+
+    // 6. MCP keyless match:"hybrid" emits result._meta.degraded AND model-visible degraded notice in content!
+    {
+        let dir = tempdir().unwrap();
+        let brain = Brain::open(dir.path(), OpenOptions::default()).unwrap();
+        brain
+            .local()
+            .put_page(PutPageRequest::new(
+                SourceNamespace::new("notes").unwrap(),
+                PageSlug::new("hyb-1").unwrap(),
+                "Hybrid Test",
+                "Quantum lattice benchmark hyb9912.",
+            ))
+            .unwrap();
+        let req = json!({
+            "jsonrpc": "2.0",
+            "id": 42,
+            "method": "tools/call",
+            "params": {
+                "name": "search",
+                "arguments": { "query": "hyb9912", "match": "hybrid" }
+            }
+        });
+        let resp = handle_mcp_request(&brain, CallerAccess::fail_closed_remote(), &req).unwrap();
+        assert_eq!(resp["result"]["isError"], false);
+        assert_eq!(
+            resp["result"]["_meta"]["degraded"],
+            "keyless_hybrid_bm25_fallback"
+        );
+        let content = resp["result"]["content"].as_array().unwrap();
+        assert!(
+            content.iter().any(|c| c["text"]
+                .as_str()
+                .is_some_and(|t| t.contains("[gbrain degraded: keyless_hybrid_bm25_fallback]"))),
+            "MCP hybrid response missing model-visible degraded notice: {resp}"
+        );
+    }
+
+    // 7. gbrain-next serve defaults to Background compaction, records peak_uds_clients, and blocks index compact --full with lock_busy fix!
+    #[cfg(unix)]
+    {
+        let dir = tempdir().unwrap();
+        let b = dir.path().to_str().unwrap();
+        let (ic, _, _) = run_cli_json(&["init", &format!("--brain={b}"), "--json"]);
+        assert_eq!(ic, 0);
+
+        let mut owner = LocalChildGuard(Some(
+            Command::new(bin())
+                .args(["serve", &format!("--brain={b}")])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .expect("spawn serve owner"),
+        ));
+        let sp = dir.path().join(".gbrain-owner.sock");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !sp.exists() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert!(sp.exists(), "owner socket did not appear");
+
+        // While serve holds the lock, index compact --full MUST fail locally with rust_store_locked and stop-serve fix (NEVER forward over UDS!).
+        let (lc, lv, _) = run_cli_json(&[
+            "index",
+            "compact",
+            "--full",
+            &format!("--brain={b}"),
+            "--json",
+        ]);
+        assert_eq!(
+            lc, 1,
+            "index compact --full while serve active must fail: {lv}"
+        );
+        assert_eq!(lv["code"], "rust_store_locked");
+        assert!(
+            lv["fix"]["command"]
+                .as_str()
+                .unwrap_or("")
+                .contains("stop gbrain-next serve"),
+            "unexpected lock fix: {lv}"
+        );
+
+        // Connect a UDS client via second serve process -> records peak_uds_clients >= 1 in .gbrain-index-status.json!
+        let mut client = Command::new(bin())
+            .args(["serve", &format!("--brain={b}")])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("spawn serve client");
+        {
+            let cin = client.stdin.as_mut().unwrap();
+            writeln!(cin, "{}", json!({"jsonrpc":"2.0","id":1,"method":"ping"})).unwrap();
+            cin.flush().unwrap();
+        }
+        drop(client.stdin.take());
+        let cout = client.wait_with_output().unwrap();
+        assert!(cout.status.success());
+
+        if let Some(mut o) = owner.0.take() {
+            drop(o.stdin.take());
+            let _ = o.wait();
+        }
+
+        let st = read_index_status(dir.path())
+            .unwrap()
+            .expect(".gbrain-index-status.json written by serve");
+        assert_eq!(st.mode, "background");
+        assert!(
+            st.peak_uds_clients >= 1,
+            "expected peak_uds_clients >= 1, got {}",
+            st.peak_uds_clients
+        );
+        assert!(dir.path().join(INDEX_STATUS_FILE).is_file());
+    }
+
+    // 8. Pass 1 hardening: index compact --readonly/--full refusal, negative flags, CLI hybrid degraded banner, unknown --flag=secret redaction.
+    {
+        let dir = tempdir().unwrap();
+        let b = dir.path().to_str().unwrap();
+        let (ic, _, _) = run_cli_json(&["init", &format!("--brain={b}"), "--json"]);
+        assert_eq!(ic, 0);
+        let (pc, _, _) = run_cli_json(&[
+            "put",
+            "hdoc",
+            "--title",
+            "Hybrid Doc",
+            "--body",
+            "# Hybrid Doc\n\nkeyless hybrid banner probe",
+            &format!("--brain={b}"),
+            "--json",
+        ]);
+        assert_eq!(pc, 0);
+
+        // CLI search --match hybrid emits [gbrain degraded: keyless_hybrid_bm25_fallback] on stderr!
+        let (hc, hv, hse) = run_cli_json(&[
+            "search",
+            "hybrid",
+            "--match",
+            "hybrid",
+            &format!("--brain={b}"),
+            "--json",
+        ]);
+        assert_eq!(hc, 0, "hybrid search failed: {hv}");
+        assert_eq!(hv["degraded"], "keyless_hybrid_bm25_fallback");
+        assert!(
+            hse.contains("[gbrain degraded: keyless_hybrid_bm25_fallback]"),
+            "CLI hybrid search stderr must include degraded notice: {hse}"
+        );
+
+        // index compact --readonly and --full --readonly refused!
+        let bflag = format!("--brain={b}");
+        for extra in [vec!["--readonly"], vec!["--full", "--readonly"]] {
+            let mut argv = vec!["index", "compact", bflag.as_str(), "--json"];
+            argv.extend(extra);
+            let (rc, rv, _) = run_cli_json(&argv);
+            assert_eq!(rc, 2, "expected exit 2 for readonly compact: {rv}");
+            assert_eq!(rv["code"], "invalid_params");
+        }
+        // index status --full / --storage refused!
+        for bad in ["--full", "--storage"] {
+            let (sc, sv, _) =
+                run_cli_json(&["index", "status", bad, &format!("--brain={b}"), "--json"]);
+            assert_eq!(sc, 2, "expected exit 2 for index status {bad}: {sv}");
+            assert_eq!(sv["code"], "invalid_params");
+        }
+        // Negative flag validation: invalid compaction-mode, invalid compact-deadline-ms, --selftest on search.
+        for bad_args in [
+            vec![
+                "search",
+                "x",
+                "--compaction-mode=bogus",
+                bflag.as_str(),
+                "--json",
+            ],
+            vec![
+                "search",
+                "x",
+                "--compact-deadline-ms=abc",
+                bflag.as_str(),
+                "--json",
+            ],
+            vec!["search", "x", "--selftest", bflag.as_str(), "--json"],
+        ] {
+            let (bc, bv, _) = run_cli_json(&bad_args);
+            assert_eq!(bc, 2, "expected exit 2 for {bad_args:?}: {bv}");
+            assert_eq!(bv["code"], "invalid_params");
+        }
+        // Boolean flag with =value rejected with exit 2 and invalid_params.
+        let jv_out = Command::new(bin())
+            .args(["search", "x", "--json=true", bflag.as_str()])
+            .output()
+            .expect("run --json=true");
+        assert_eq!(jv_out.status.code(), Some(2));
+        assert!(String::from_utf8_lossy(&jv_out.stderr).contains("invalid_params"));
+        // Unknown --flag=secret in abi-info and execute strips =secret!
+        for sub in ["abi-info", "execute"] {
+            let out = Command::new(bin())
+                .args([sub, "--unknown-flag=topsecretval"])
+                .output()
+                .expect("run bin");
+            assert_eq!(out.status.code(), Some(2));
+            let se = String::from_utf8_lossy(&out.stderr);
+            assert!(
+                !se.contains("topsecretval"),
+                "{sub} leaked flag value in stderr: {se}"
+            );
+            assert!(se.contains("--unknown-flag"));
+        }
+    }
+}
+
+#[test]
+fn pass6_migrate_legacy_forgotten_row_preserves_parity_and_blocks_resurrection() {
+    let src_dir = tempdir().unwrap();
+    let dst_dir = tempdir().unwrap();
+    let bundle = json!({
+        "pages": [
+            {
+                "source": "work",
+                "slug": "legacy-page",
+                "page_type": "note",
+                "title": "Legacy Page",
+                "body": "# Legacy Page
+
+Prose linking [[public-target]].
+
+## Facts
+<!-- gbrain:facts:begin -->
+| # | Claim | Kind | Confidence | Visibility | Notability | Valid From | Valid Until | Source | Context |
+|---|---|---|---|---|---|---|---|---|---|
+| 1 | ~~legacy migrated secret [[secret-target]]~~ | fact | high | private | notable |  |  |  | forgotten: old |
+| 2 | Active migrated fact | fact | high | public | notable |  |  |  |  |
+<!-- gbrain:facts:end -->
+",
+                "effective_date_us": 1_700_000_002 * 1_000_000_i64,
+                "aliases": ["Legacy P"],
+                "links": [
+                    {"to_slug": "secret-target", "link_type": "wiki_link"},
+                    {"to_slug": "public-target", "link_type": "mentions"}
+                ]
+            },
+            {
+                "source": "work",
+                "slug": "public-target",
+                "page_type": "note",
+                "title": "Public Target",
+                "body": "# Public Target
+
+Clean target.",
+                "effective_date_us": 1_700_000_001 * 1_000_000_i64,
+                "aliases": [],
+                "links": []
+            }
+        ]
+    });
+    fs::write(
+        src_dir.path().join("export.json"),
+        serde_json::to_vec_pretty(&bundle).unwrap(),
+    )
+    .unwrap();
+    let (code, out, err) = run_cli_json(&[
+        "migrate",
+        "--from-pglite",
+        src_dir.path().to_str().unwrap(),
+        "--brain",
+        dst_dir.path().to_str().unwrap(),
+        "--json",
+    ]);
+    assert_eq!(
+        code, 0,
+        "migrate must succeed with parity=100%: {err} / {out}"
+    );
+    assert_eq!(out["parity_100_percent"], true);
+    assert_eq!(out["ok"], true);
+
+    let brain = Brain::open(dst_dir.path(), OpenOptions::default()).unwrap();
+    let local = brain.local();
+    let doc = local
+        .get_page(
+            &SourceNamespace::new("work").unwrap(),
+            &PageSlug::new("legacy-page").unwrap(),
+        )
+        .unwrap();
+    assert!(!doc.body.contains("legacy migrated secret"));
+    assert!(doc.body.contains("[withdrawn:"));
+    assert!(doc.body.contains("Active migrated fact"));
+    assert!(
+        !doc.links
+            .iter()
+            .any(|l| l.to_slug.as_str() == "secret-target")
+    );
+    assert!(
+        doc.links
+            .iter()
+            .any(|l| l.to_slug.as_str() == "public-target")
+    );
+    let err = local
+        .remember(
+            (
+                &SourceNamespace::new("work").unwrap(),
+                &PageSlug::new("legacy-page").unwrap(),
+            ),
+            "legacy migrated secret [[secret-target]]",
+            "fact",
+            "user_said",
+            "cli",
+            None,
+        )
+        .unwrap_err();
+    assert_eq!(err.code(), "fact_withdrawn");
+
+    // Preflight MUST reject same-page legacy forgotten + active contradiction in BOTH --dry-run and live migrate without creating target/store.redb.
+    let bad_src = tempdir().unwrap();
+    let bad_dst = tempdir().unwrap();
+    let bad_bundle = json!({
+        "pages": [
+            {
+                "source": "work",
+                "slug": "contra-page",
+                "page_type": "note",
+                "title": "Contra Page",
+                "body": "# Contra\n\n## Facts\n<!-- gbrain:facts:begin -->\n| # | Claim | Kind | Confidence | Visibility | Notability | Valid From | Valid Until | Source | Context |\n|---|---|---|---|---|---|---|---|---|---|\n| 1 | ~~dup secret claim~~ | fact | high | private | notable |  |  |  | forgotten: old |\n| 2 | dup secret claim | fact | high | public | notable |  |  |  |  |\n<!-- gbrain:facts:end -->\n",
+                "effective_date_us": 1_700_000_002 * 1_000_000_i64,
+                "aliases": [],
+                "links": []
+            }
+        ]
+    });
+    fs::write(
+        bad_src.path().join("export.json"),
+        serde_json::to_vec_pretty(&bad_bundle).unwrap(),
+    )
+    .unwrap();
+    let (dc, dv, _) = run_cli_json(&[
+        "migrate",
+        "--from-pglite",
+        bad_src.path().to_str().unwrap(),
+        "--brain",
+        bad_dst.path().to_str().unwrap(),
+        "--dry-run",
+        "--json",
+    ]);
+    assert_ne!(dc, 0);
+    assert_eq!(dv["code"], "fact_withdrawn");
+    assert!(!bad_dst.path().join("store.redb").exists());
+    let (lc, lv, _) = run_cli_json(&[
+        "migrate",
+        "--from-pglite",
+        bad_src.path().to_str().unwrap(),
+        "--brain",
+        bad_dst.path().to_str().unwrap(),
+        "--json",
+    ]);
+    assert_ne!(lc, 0);
+    assert_eq!(lv["code"], "fact_withdrawn");
+    assert!(!bad_dst.path().join("store.redb").exists());
+
+    // Also test ~~[withdrawn:<16hex>]~~ + active row AND legacy forgotten: + struck superseded plaintext row.
+    let h16_tag = gbrain_next_storage::fact_fingerprint_v2_hex("tag secret claim")[..16].to_owned();
+    for (case_name, body_case) in [
+        (
+            "tag16-vs-active",
+            format!(
+                "# TagContra\n\n## Facts\n<!-- gbrain:facts:begin -->\n| # | Claim | Kind | Confidence | Visibility | Notability | Valid From | Valid Until | Source | Context |\n|---|---|---|---|---|---|---|---|---|---|\n| 1 | ~~[withdrawn:{h16_tag}]~~ | fact | high | private | notable |  |  |  |  |\n| 2 | tag secret claim | fact | high | public | notable |  |  |  |  |\n<!-- gbrain:facts:end -->\n"
+            ),
+        ),
+        (
+            "forgotten-vs-superseded",
+            "# SupContra\n\n## Facts\n<!-- gbrain:facts:begin -->\n| # | Claim | Kind | Confidence | Visibility | Notability | Valid From | Valid Until | Source | Context |\n|---|---|---|---|---|---|---|---|---|---|\n| 1 | ~~sup secret claim~~ | fact | high | private | notable |  |  |  | forgotten: old |\n| 2 | ~~sup secret claim~~ | fact | high | public | notable |  |  |  | superseded by #3 |\n<!-- gbrain:facts:end -->\n"
+                .to_owned(),
+        ),
+    ] {
+        let c_src = tempdir().unwrap();
+        let c_dst = tempdir().unwrap();
+        let c_bundle = json!({
+            "pages": [{
+                "source": "work",
+                "slug": case_name,
+                "page_type": "note",
+                "title": case_name,
+                "body": body_case,
+                "effective_date_us": 1_700_000_003 * 1_000_000_i64,
+                "aliases": [],
+                "links": []
+            }]
+        });
+        fs::write(
+            c_src.path().join("export.json"),
+            serde_json::to_vec_pretty(&c_bundle).unwrap(),
+        )
+        .unwrap();
+        let (dc2, dv2, _) = run_cli_json(&[
+            "migrate",
+            "--from-pglite",
+            c_src.path().to_str().unwrap(),
+            "--brain",
+            c_dst.path().to_str().unwrap(),
+            "--dry-run",
+            "--json",
+        ]);
+        assert_ne!(dc2, 0, "{case_name} dry-run");
+        assert_eq!(dv2["code"], "fact_withdrawn", "{case_name} dry-run");
+        assert!(!c_dst.path().join("store.redb").exists());
+        let (lc2, lv2, _) = run_cli_json(&[
+            "migrate",
+            "--from-pglite",
+            c_src.path().to_str().unwrap(),
+            "--brain",
+            c_dst.path().to_str().unwrap(),
+            "--json",
+        ]);
+        assert_ne!(lc2, 0, "{case_name} live");
+        assert_eq!(lv2["code"], "fact_withdrawn", "{case_name} live");
+        assert!(!c_dst.path().join("store.redb").exists());
     }
 }

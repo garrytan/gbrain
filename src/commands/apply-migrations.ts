@@ -757,6 +757,11 @@ async function applyParsed(cli: ApplyMigrationsArgs, args: string[]): Promise<{ 
       report.failure = opError('migrations_running', error.message,
         'Wait for the other apply-migrations run to finish, then run `gbrain apply-migrations` again (it resumes where that run stopped).');
       exitCode = MIGRATIONS_RUNNING_EXIT_CODE;
+    } else if ((await import('../core/foreign-database-guard.ts')).isForeignDatabaseError(error)) {
+      console.error(`apply-migrations refused: ${error.message}`);
+      report.doc.status = 'refused';
+      report.failure = error;
+      exitCode = 1;
     } else {
       throw error;
     }
@@ -845,7 +850,8 @@ async function runLockedMigrations(
       await eng.disconnect();
     } catch (err) {
       console.error(`--force-schema failed: ${(err as Error).message}`);
-      fail('failed', err instanceof OperationError && err.code === 'foreign_table' ? err : opError('migration_failed', `--force-schema failed: ${(err as Error).message}`,
+      const { isForeignDatabaseError } = await import('../core/foreign-database-guard.ts');
+      fail('failed', err instanceof OperationError && (err.code === 'foreign_table' || isForeignDatabaseError(err)) ? err : opError('migration_failed', `--force-schema failed: ${(err as Error).message}`,
         'Fix the database error above, then run `gbrain apply-migrations --force-schema` again.', { reason: 'schema_failed' }));
       return 1;
     }
@@ -1089,10 +1095,13 @@ interface SchemaRefusal { foreignTable?: OperationError }
  * `foreign_table` refusal (#9190) is kept for the run's failure.
  */
 async function migrateSchemaThroughInit(eng: BrainEngine, from: number, refusal: SchemaRefusal, opts: { ifNeeded?: boolean; forceReplay?: boolean } = {}): Promise<{ applied: number; current: number }> {
+  const { assertNotForeignDatabase, isForeignDatabaseError } = await import('../core/foreign-database-guard.ts');
+  const { getDbUrlSource } = await import('../core/config.ts');
   try {
+    await assertNotForeignDatabase(eng, { source: getDbUrlSource() });
     await eng.initSchema(opts);
   } catch (err) {
-    if (err instanceof OperationError && err.code === 'foreign_table') refusal.foreignTable = err;
+    if (err instanceof OperationError && (err.code === 'foreign_table' || isForeignDatabaseError(err))) refusal.foreignTable = err;
     throw err;
   }
   const current = parseInt(await eng.getConfig('version') || String(from), 10);
@@ -1149,6 +1158,8 @@ async function preflightSchema(
       }
     }
   } catch (err) {
+    const { isForeignDatabaseError } = await import('../core/foreign-database-guard.ts');
+    if (isForeignDatabaseError(err)) throw err;
     // Non-fatal by default: if DB is unreachable, orchestrator migrations can
     // still run their filesystem-only phases. #4364: keep the (redacted)
     // reason so --list/--dry-run say UNREACHABLE and --require-db fails hard —

@@ -15,8 +15,7 @@ import { quarantineRestoredExecution, rebaseRestorePath, relativeBackupPath, typ
 import { quarantineSharedSkillRestore, validateSharedSkillRestoreMode, type SharedSkillRestore, type SharedSkillRestoreOptions } from '../shared-skills/restore.ts';
 import { isPhysicalRootMetadata } from '../persistence/physical-root-record.ts';
 import { protectNewBackupPath } from './private-path.ts';
-import { PURGE_MIRROR_FILE, readPurgeMirror, replayPurgesInRestore, type PurgeReplayResult } from '../belief/purge-mirror.ts';
-import { rebuildScrubbedDerivedPages } from '../facts/derived-page-purge.ts';
+import { finalizeReplayedPurgeRestore, PURGE_MIRROR_FILE, readPurgeMirror, replayPurgesInRestore, type DeferredCoverageRestored, type PurgeReplayResult, type ReplayedPurgeSourceRebuild } from '../belief/purge-mirror.ts';
 import { pgliteBackupPreflight, postgresBackupRefusal } from './preflight.ts';
 
 interface SourceInventory { id: string; local_path: string | null; managed_relative_path: string | null }
@@ -280,7 +279,8 @@ export async function restorePgliteBackup(options: { archive: string; into: stri
     let execution: RestoreQuarantine;
     let sharedSkills: SharedSkillRestore | null = null;
     let purgeReplay: PurgeReplayResult = { state: 'none', replays: [] };
-    let rebuiltDerived: Map<string, { slugs: Set<string>; unsealed: Set<string> }> | undefined;
+    let rebuiltDerived: Map<string, ReplayedPurgeSourceRebuild> | undefined;
+    let deferredCoverage: DeferredCoverageRestored | undefined;
     await engine.transaction(async tx => {
       sharedSkills = await quarantineSharedSkillRestore(tx, restoreId, options);
       await tx.executeRaw("SELECT set_config('gbrain.topology_change','on',true)");
@@ -292,13 +292,13 @@ export async function restorePgliteBackup(options: { archive: string; into: stri
         lines: readPurgeMirror(options.purgeMirror ?? join(metadata.original_root, '.gbrain', PURGE_MIRROR_FILE)),
         archivedAt: metadata.created_at,
         restoreId,
+        deferCoverageRestored: true,
         onRebuilt: map => { rebuiltDerived = map; },
+        onDeferredCoverage: deferred => { deferredCoverage = deferred; },
       });
     });
-    if (rebuiltDerived) {
-      for (const [sourceId, entry] of rebuiltDerived) {
-        await rebuildScrubbedDerivedPages(engine, sourceId, [...entry.slugs], [...entry.unsealed]);
-      }
+    if (rebuiltDerived?.size || deferredCoverage) {
+      await finalizeReplayedPurgeRestore(engine, rebuiltDerived ?? new Map(), deferredCoverage);
     }
     // #6696 (A1): the restore failed every pending effect; their requests give back their unused reservations.
     await trueUpRequests(engine, (await engine.executeRaw<{ request_id: string }>(

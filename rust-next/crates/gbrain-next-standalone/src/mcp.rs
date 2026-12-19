@@ -2,13 +2,14 @@
 
 use std::io::{BufRead, BufReader, Write};
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
 use gbrain_next::{
-    Brain, DeleteMode, Error, OpenOptions, PutPageRequest, ScopedBrain, TrustBoundary,
+    Brain, CompactionMode, DeleteMode, Error, OpenOptions, PutPageRequest, ScopedBrain,
+    TrustBoundary,
 };
 use gbrain_next_domain::{
     CallerAccess, EXPECTED_SCHEMA_FINGERPRINT_FNV1A, PageSlug, RequestId, SafeText,
@@ -76,18 +77,44 @@ pub fn pinned_mcp_tools() -> Vec<Value> {
     }
 }
 
-/// Runs `gbrain-next serve` over `stdin`/`stdout`, owning or forwarding via `.gbrain-owner.sock`.
+fn serve_open_opts(
+    dur: DurabilityMode,
+    mode: CompactionMode,
+    deadline_ms: Option<u64>,
+) -> OpenOptions {
+    let mut opts = OpenOptions::default()
+        .with_durability(dur)
+        .with_compaction_mode(mode);
+    if let Some(ms) = deadline_ms {
+        opts = opts.with_inline_compact_deadline_ms(Some(ms));
+    }
+    opts
+}
+
+/// Runs `gbrain-next serve` over `stdin`/`stdout`, defaulting to `CompactionMode::Background`.
 pub fn run_serve<R: BufRead, W: Write>(
     dir: &Path,
     dur: DurabilityMode,
+    r: R,
+    w: W,
+) -> Result<(), Error> {
+    run_serve_with_options(dir, dur, CompactionMode::Background, None, r, w)
+}
+
+/// Runs `gbrain-next serve` with explicit compaction mode and optional inline deadline.
+pub fn run_serve_with_options<R: BufRead, W: Write>(
+    dir: &Path,
+    dur: DurabilityMode,
+    mode: CompactionMode,
+    deadline_ms: Option<u64>,
     mut r: R,
     mut w: W,
 ) -> Result<(), Error> {
-    match Brain::open(dir, OpenOptions::default().with_durability(dur)) {
+    match Brain::open(dir, serve_open_opts(dur, mode, deadline_ms)) {
         Ok(brain) => serve_as_owner(brain, &mut r, &mut w),
         #[cfg(unix)]
         Err(err) if err.code() == "rust_store_locked" => {
-            serve_as_uds_client(dir, dur, &mut r, &mut w)
+            serve_as_uds_client(dir, dur, mode, deadline_ms, &mut r, &mut w)
         }
         Err(err) => Err(err),
     }
@@ -99,23 +126,38 @@ fn serve_as_owner<R: BufRead, W: Write>(
     writer: &mut W,
 ) -> Result<(), Error> {
     let brain = Arc::new(brain);
-    #[cfg(unix)]
-    let _uds = spawn_uds_listener(Arc::clone(&brain), Arc::new(AtomicBool::new(false)))?;
-    feed_lines_recover(reader, MAX_STDIO_LINE_BYTES, writer, |line, w| {
-        let resp = serde_json::from_str::<Value>(line).map_or_else(
-            |e| Some(rpc_err(&Value::Null, -32700, &format!("parse error: {e}"))),
-            |r| handle_mcp_request(&brain, CallerAccess::fail_closed_remote(), &r),
-        );
-        if let Some(v) = resp {
-            write_json(w, &v)?;
-        }
-        Ok(true)
-    })
+    let res = {
+        #[cfg(unix)]
+        let _uds = spawn_uds_listener(Arc::clone(&brain), Arc::new(AtomicBool::new(false)))?;
+        feed_lines_recover(reader, MAX_STDIO_LINE_BYTES, writer, |line, w| {
+            let resp = serde_json::from_str::<Value>(line).map_or_else(
+                |e| Some(rpc_err(&Value::Null, -32700, &format!("parse error: {e}"))),
+                |r| handle_mcp_request(&brain, CallerAccess::fail_closed_remote(), &r),
+            );
+            if let Some(v) = resp {
+                write_json(w, &v)?;
+            }
+            Ok(true)
+        })
+    };
+    if let Ok(b) = Arc::try_unwrap(brain) {
+        let _ = b.close();
+    }
+    res
 }
 
 fn mcp_res(id: &Value, err: bool, p: &Value) -> Value {
     let txt = serde_json::to_string(p).unwrap_or_default();
-    json!({ "jsonrpc": "2.0", "id": id, "result": { "isError": err, "content": [{ "type": "text", "text": txt }], "structuredContent": p } })
+    let mut content = vec![json!({ "type": "text", "text": txt })];
+    let mut result = json!({ "isError": err, "content": content, "structuredContent": p });
+    if !err && let Some(deg) = p.get("degraded").and_then(Value::as_str) {
+        if let Some(notice) = p.get("degraded_notice").and_then(Value::as_str) {
+            content.push(json!({ "type": "text", "text": notice }));
+            result["content"] = Value::Array(content);
+        }
+        result["_meta"] = json!({ "degraded": deg });
+    }
+    json!({ "jsonrpc": "2.0", "id": id, "result": result })
 }
 fn mcp_err(id: &Value, err: &Error) -> Value {
     mcp_res(
@@ -199,7 +241,7 @@ pub fn handle_mcp_request(brain: &Brain, caller: CallerAccess, req: &Value) -> O
     let id_v = id.unwrap_or(Value::Null);
     let out = match m {
         "initialize" => {
-            json!({ "jsonrpc": "2.0", "id": id_v, "result": { "protocolVersion": MCP_SPEC_VERSION, "protocol_version": MCP_PROTOCOL_VERSION, "capabilities": { "tools": {} }, "serverInfo": { "name": "gbrain-next", "version": env!("CARGO_PKG_VERSION"), "engine": "redb_keyless", "ceiling": "remote", "schema_fingerprint_fnv1a": EXPECTED_SCHEMA_FINGERPRINT_FNV1A } } })
+            json!({ "jsonrpc": "2.0", "id": id_v, "result": { "protocolVersion": MCP_SPEC_VERSION, "protocol_version": MCP_PROTOCOL_VERSION, "capabilities": { "tools": {} }, "serverInfo": { "name": "gbrain-next", "version": env!("CARGO_PKG_VERSION"), "build_sha": crate::BUILD_GIT_SHA, "engine": "redb_keyless", "ceiling": "remote", "schema_fingerprint_fnv1a": EXPECTED_SCHEMA_FINGERPRINT_FNV1A } } })
         }
         "ping" => json!({ "jsonrpc": "2.0", "id": id_v, "result": {} }),
         "tools/list" => {
@@ -411,7 +453,8 @@ pub fn dispatch_scoped<T: TrustBoundary>(
             }
         }
         "search" | "query" | "recall" => {
-            if opt_s(a, "match")? == Some("vector") || fl("vector_only")? {
+            let match_mode = opt_s(a, "match")?;
+            if match_mode == Some("vector") || fl("vector_only")? {
                 return Err(Error::capability_unsupported(
                     "dense_vectors_m2b",
                     "Dense vector search ships in M2b.",
@@ -420,7 +463,17 @@ pub fn dispatch_scoped<T: TrustBoundary>(
             let mut q = SearchRequest::new(req_s(a, "query")?, lim(10)?.clamp(1, 200));
             q.source_filter = opt_ns()?;
             q.type_filter = pt()?.map(SafeText::new).transpose()?;
-            Ok(json!({ "search_mode": "bm25_lexical_keyless", "response": h.search(&q)? }))
+            let resp = h.search(&q)?;
+            if match_mode == Some("hybrid") {
+                Ok(json!({
+                    "search_mode": "bm25_lexical_keyless",
+                    "degraded": "keyless_hybrid_bm25_fallback",
+                    "degraded_notice": "[gbrain degraded: keyless_hybrid_bm25_fallback] keyless mode active; serving BM25 lexical search",
+                    "response": resp
+                }))
+            } else {
+                Ok(json!({ "search_mode": "bm25_lexical_keyless", "response": resp }))
+            }
         }
         "list_pages" => to_v(h.list_pages(
             opt_ns()?.as_ref(),
@@ -822,6 +875,8 @@ fn spawn_uds_listener(
         return Err(e.into());
     }
     let (sh, active) = (Arc::clone(&shutdown), Arc::new(AtomicUsize::new(0)));
+    let peak_clients = Arc::new(AtomicU64::new(0));
+    let rejections_total = Arc::new(AtomicU64::new(0));
     let workers: Arc<Mutex<Vec<JoinHandle<()>>>> = Arc::new(Mutex::new(Vec::new()));
     let workers_guard = Arc::clone(&workers);
     let handle =
@@ -842,8 +897,18 @@ fn spawn_uds_listener(
                             let prev = active.fetch_add(1, Ordering::AcqRel);
                             if prev >= MAX_UDS_WORKERS {
                                 active.fetch_sub(1, Ordering::AcqRel);
+                                let rej = rejections_total.fetch_add(1, Ordering::AcqRel) + 1;
+                                brain.record_uds_metrics(peak_clients.load(Ordering::Acquire), rej);
                                 reply_busy(st, "owner worker pool saturated");
                                 continue;
+                            }
+                            let now_active = (prev + 1) as u64;
+                            let prev_peak = peak_clients.fetch_max(now_active, Ordering::AcqRel);
+                            if now_active > prev_peak {
+                                brain.record_uds_metrics(
+                                    now_active,
+                                    rejections_total.load(Ordering::Acquire),
+                                );
                             }
                             let st_busy = st.try_clone().ok();
                             let (b, sh_w, act_w) =
@@ -1020,8 +1085,8 @@ fn handle_uds_frame(brain: &Brain, fwd: &UdsForwardRequest) -> Option<Value> {
 }
 #[cfg(unix)]
 struct PromotedOwner {
-    // Field order guarantees _uds drains workers and unlinks .gbrain-owner.sock before brain drops .gbrain-owner.lock.
-    _uds: UdsOwnerGuard,
+    // Field order guarantees uds drains workers and unlinks .gbrain-owner.sock before brain drops .gbrain-owner.lock.
+    uds: UdsOwnerGuard,
     brain: Arc<Brain>,
 }
 #[cfg(unix)]
@@ -1037,13 +1102,18 @@ enum StartupOwner {
     Unavailable,
 }
 #[cfg(unix)]
-fn promote_owner(dir: &Path, dur: DurabilityMode) -> Result<Option<PromotedOwner>, Error> {
-    match Brain::open(dir, OpenOptions::default().with_durability(dur)) {
+fn promote_owner(
+    dir: &Path,
+    dur: DurabilityMode,
+    mode: CompactionMode,
+    deadline_ms: Option<u64>,
+) -> Result<Option<PromotedOwner>, Error> {
+    match Brain::open(dir, serve_open_opts(dur, mode, deadline_ms)) {
         Ok(brain) => {
             let b = Arc::new(brain);
             let guard = spawn_uds_listener(Arc::clone(&b), Arc::new(AtomicBool::new(false)))?;
             Ok(Some(PromotedOwner {
-                _uds: guard,
+                uds: guard,
                 brain: b,
             }))
         }
@@ -1055,6 +1125,8 @@ fn promote_owner(dir: &Path, dur: DurabilityMode) -> Result<Option<PromotedOwner
 fn wait_owner_or_promote(
     dir: &Path,
     dur: DurabilityMode,
+    mode: CompactionMode,
+    deadline_ms: Option<u64>,
     sp: &Path,
 ) -> Result<StartupOwner, Error> {
     use std::os::unix::fs::FileTypeExt as _;
@@ -1065,7 +1137,7 @@ fn wait_owner_or_promote(
         {
             return Ok(StartupOwner::SocketPresent);
         }
-        if let Some(p) = promote_owner(dir, dur)? {
+        if let Some(p) = promote_owner(dir, dur, mode, deadline_ms)? {
             return Ok(StartupOwner::Promoted(p));
         }
         std::thread::sleep(Duration::from_millis(50));
@@ -1076,6 +1148,8 @@ fn wait_owner_or_promote(
 fn connect_or_promote(
     dir: &Path,
     dur: DurabilityMode,
+    mode: CompactionMode,
+    deadline_ms: Option<u64>,
     sp: &Path,
 ) -> Result<ConnectOrPromote, Error> {
     use std::os::unix::net::UnixStream;
@@ -1084,7 +1158,7 @@ fn connect_or_promote(
         if let Ok(s) = UnixStream::connect(sp) {
             return Ok(ConnectOrPromote::Stream(s));
         }
-        if let Some(p) = promote_owner(dir, dur)? {
+        if let Some(p) = promote_owner(dir, dur, mode, deadline_ms)? {
             return Ok(ConnectOrPromote::Promoted(p));
         }
         std::thread::sleep(Duration::from_millis(50));
@@ -1095,13 +1169,15 @@ fn connect_or_promote(
 fn serve_as_uds_client<R: BufRead, W: Write>(
     dir: &Path,
     dur: DurabilityMode,
+    mode: CompactionMode,
+    deadline_ms: Option<u64>,
     reader: &mut R,
     writer: &mut W,
 ) -> Result<(), Error> {
     let sp = dir.join(OWNER_SOCK_FILE);
     check_sock(&sp)?;
     let mut promoted: Option<PromotedOwner> = None;
-    match wait_owner_or_promote(dir, dur, &sp)? {
+    match wait_owner_or_promote(dir, dur, mode, deadline_ms, &sp)? {
         StartupOwner::SocketPresent => {}
         StartupOwner::Promoted(p) => promoted = Some(p),
         StartupOwner::Unavailable => {
@@ -1111,7 +1187,7 @@ fn serve_as_uds_client<R: BufRead, W: Write>(
             ));
         }
     }
-    feed_lines_recover(reader, MAX_STDIO_LINE_BYTES, writer, |line, wr| {
+    let res = feed_lines_recover(reader, MAX_STDIO_LINE_BYTES, writer, |line, wr| {
         let Ok(rpc) = serde_json::from_str::<Value>(line) else {
             write_json(wr, &rpc_err(&Value::Null, -32700, "invalid JSON-RPC"))?;
             return Ok(true);
@@ -1140,15 +1216,16 @@ fn serve_as_uds_client<R: BufRead, W: Write>(
             }
             return Ok(true);
         }
-        let mut sw = match connect_or_promote(dir, dur, &sp)? {
+        let mut sw = match connect_or_promote(dir, dur, mode, deadline_ms, &sp)? {
             ConnectOrPromote::Stream(s) => s,
             ConnectOrPromote::Promoted(p) => {
-                if let Some(v) =
-                    handle_mcp_request(&p.brain, CallerAccess::fail_closed_remote(), &rpc)
+                promoted = Some(p);
+                if let Some(p_ref) = &promoted
+                    && let Some(v) =
+                        handle_mcp_request(&p_ref.brain, CallerAccess::fail_closed_remote(), &rpc)
                 {
                     write_json(wr, &v)?;
                 }
-                promoted = Some(p);
                 return Ok(true);
             }
             ConnectOrPromote::Unavailable => {
@@ -1217,7 +1294,14 @@ fn serve_as_uds_client<R: BufRead, W: Write>(
                 ),
             ),
         }
-    })
+    });
+    if let Some(p) = promoted.take() {
+        drop(p.uds);
+        if let Ok(b) = Arc::try_unwrap(p.brain) {
+            let _ = b.close();
+        }
+    }
+    res
 }
 
 #[cfg(all(test, unix))]

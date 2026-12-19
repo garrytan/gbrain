@@ -290,8 +290,106 @@ pub fn resolve_active_facts_with_chain(
     active
 }
 
-/// Normalizes claim text to a deterministic NFC lowercase whitespace-collapsed fingerprint.
-pub fn normalize_claim_fingerprint(claim: &str) -> String {
+/// Exact punctuation folded to space by PostgreSQL `gbrain_fact_normalize`
+/// (`src/core/facts/withdrawal-schema.ts`). Keeps `+`, `#`, and interior `.`.
+pub const FINGERPRINT_PUNCTUATION: &str = "!\"$%&'()*,-/:;<=>?@[\\]^_`{|}~\u{2018}\u{2019}\u{201a}\u{201c}\u{201d}\u{201e}\u{00ab}\u{00bb}\u{2039}\u{203a}\u{2013}\u{2014}\u{2015}\u{2026}\u{00b7}\u{2022}\u{00a1}\u{00bf}";
+
+#[inline]
+fn is_pg_space(ch: char) -> bool {
+    matches!(
+        ch,
+        '\u{0009}'..='\u{000D}'
+            | ' '
+            | '\u{1680}'
+            | '\u{2000}'..='\u{2006}'
+            | '\u{2008}'..='\u{200A}'
+            | '\u{2028}'
+            | '\u{2029}'
+            | '\u{205F}'
+            | '\u{3000}'
+    )
+}
+
+fn pg_lower(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        if ch == '\u{0130}' {
+            out.push('i');
+        } else {
+            out.extend(ch.to_lowercase());
+        }
+    }
+    out
+}
+
+fn collapse_spaces_matching(s: &str, pred: impl Fn(char) -> bool) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut in_space = false;
+    for ch in s.chars() {
+        if pred(ch) {
+            if !in_space {
+                out.push(' ');
+                in_space = true;
+            }
+        } else {
+            out.push(ch);
+            in_space = false;
+        }
+    }
+    out
+}
+
+fn fold_trailing_dots_and_trim(s: &str) -> String {
+    let mut folded = String::with_capacity(s.len());
+    let mut chars = s.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '.' && matches!(chars.peek(), None | Some('.' | ' ')) {
+            folded.push(' ');
+        } else {
+            folded.push(ch);
+        }
+    }
+    let collapsed = collapse_spaces_matching(&folded, |c| c == ' ');
+    collapsed.trim_matches(' ').to_owned()
+}
+
+/// Rust twin of TypeScript `normalizeLoweredClaim` for already-lowered text.
+pub fn normalize_lowered_claim(claim: &str) -> String {
+    let mut translated = String::with_capacity(claim.len());
+    for ch in claim.chars() {
+        if FINGERPRINT_PUNCTUATION.contains(ch) {
+            translated.push(' ');
+        } else {
+            translated.push(ch);
+        }
+    }
+    let collapsed = collapse_spaces_matching(&translated, |c| c == ' ');
+    fold_trailing_dots_and_trim(&collapsed)
+}
+
+/// Exact PostgreSQL `gbrain_fact_normalize` parity (v2 claim fingerprint input, NFC-normalized).
+pub fn pg_fact_normalize(claim: &str) -> String {
+    let lowered: String = pg_lower(claim).nfc().collect();
+    let mut translated = String::with_capacity(lowered.len());
+    for ch in lowered.chars() {
+        if FINGERPRINT_PUNCTUATION.contains(ch) {
+            translated.push(' ');
+        } else {
+            translated.push(ch);
+        }
+    }
+    let collapsed = collapse_spaces_matching(&translated, is_pg_space);
+    fold_trailing_dots_and_trim(&collapsed)
+}
+
+/// Exact PostgreSQL `gbrain_fact_fingerprint_v1` pre-hash input (`btrim` + `lower` + `[[:space:]]+`).
+pub fn pg_fact_normalize_v1(claim: &str) -> String {
+    let lowered = pg_lower(claim.trim_matches(' '));
+    collapse_spaces_matching(&lowered, is_pg_space)
+}
+
+/// Legacy `#12087` NFC lowercase whitespace-collapsed claim normalizer for 16-hex tombstone backfill.
+pub fn legacy_claim_fingerprint_v0(claim: &str) -> String {
     let nfc: String = claim.nfc().collect();
     let mut out = String::with_capacity(nfc.len());
     let mut prev_space = true;
@@ -310,6 +408,26 @@ pub fn normalize_claim_fingerprint(claim: &str) -> String {
         out.pop();
     }
     out
+}
+
+/// Parses a `[withdrawn:<16-or-64-hex>]` tombstone marker (case-insensitive) into lowercase hex.
+pub fn parse_withdrawn_tag(raw: &str) -> Option<String> {
+    let t = raw.trim();
+    let inner = t.strip_prefix('[').and_then(|s| s.strip_suffix(']'))?;
+    let (tag, hex) = inner.split_once(':')?;
+    if tag.eq_ignore_ascii_case("withdrawn")
+        && (hex.len() == 16 || hex.len() == 64)
+        && hex.bytes().all(|b| b.is_ascii_hexdigit())
+    {
+        Some(hex.to_ascii_lowercase())
+    } else {
+        None
+    }
+}
+
+/// Normalizes claim text to the canonical PostgreSQL v2 fingerprint text (`pg_fact_normalize`).
+pub fn normalize_claim_fingerprint(claim: &str) -> String {
+    pg_fact_normalize(claim)
 }
 
 /// Enforces the withdrawal-resurrection fence (`fact_withdrawn`).

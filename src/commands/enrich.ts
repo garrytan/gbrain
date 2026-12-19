@@ -444,6 +444,10 @@ interface EnrichOneCtx {
 async function enrichOne(ctx: EnrichOneCtx, candidate: EnrichCandidate): Promise<void> {
   const { engine, sourceId } = ctx;
   const slug = candidate.slug;
+  if (ctx.dryRun) {
+    await withEngineScope(engine, () => enrichOneLocked(ctx, candidate));
+    return;
+  }
   const lockId = `enrich:${sourceId}:${slug}`;
 
   try {

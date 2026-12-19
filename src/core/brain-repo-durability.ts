@@ -31,7 +31,7 @@ import { assertManagedFilesystemWrite, hasFilesystemPublication, managedFilesyst
 import {
   existsSync, readFileSync, writeFileSync, mkdirSync, chmodSync, rmSync, statSync, renameSync, appendFileSync, realpathSync, readdirSync, openSync, readSync, closeSync,
 } from 'fs';
-import { join, dirname, relative, isAbsolute, sep } from 'path';
+import { join, dirname, relative, resolve, isAbsolute, sep } from 'path';
 import { execFileSync, execSync } from './spawn.ts';
 import { execFileBounded } from './bounded-child-exec.ts';
 import {
@@ -51,7 +51,7 @@ import { readFix } from './ops/op-fix.ts';
 import filingRulesDoc from '../../skills/_brain-filing-rules.json';
 import { GIT_PATHSPEC_ENV_VARS, gitChildEnv } from './git-env.ts';
 import { commitAndPush, commitPathsLocked, readCredentialRefusal, readIntegrateConflict, SOURCE_ROOT_CONFIG } from './git/commit-push.ts';
-import { relativeEscapesRoot } from './path-confine.ts';
+import { isHostAbsolutePath, relativeEscapesRoot } from './path-confine.ts';
 
 export { execFileBounded, type BoundedExecOptions } from './bounded-child-exec.ts';
 
@@ -94,6 +94,8 @@ export interface HardenOpts {
 export interface UnhardenOpts {
   repoPath: string;
   sourceId: string;
+  dryRun?: boolean;
+  verifyCronOwnership?: boolean;
   logger?: (line: string) => void;
 }
 
@@ -982,11 +984,12 @@ export function durabilityJobStatus(
   } else if (binaryOnPath('crontab')) {
     try {
       const tab = execSync('crontab -l 2>/dev/null', { encoding: 'utf-8', env: process.env });
-      if (tab.includes(cronLabel(sourceId))) {
+      if (tab.split('\n').some(l => l && hasCronMarker(l, `# ${cronLabel(sourceId)}`))) {
         kind = 'crontab';
         live = true; // the line exists; cron itself is the OS's liveness domain
       }
-    } catch { /* no crontab for this user */ }
+    } catch { // silent-read-ok: crontab -l exits non-zero when no user crontab exists
+    }
   }
   let logFresh: boolean | undefined;
   try {
@@ -1027,20 +1030,24 @@ function writeCronWrapper(sourceId: string, repoPath: string, branch: string): s
   return wrapper;
 }
 
+const xmlEsc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+
 export function generateBrainPullPlist(label: string, wrapperPath: string, gbrainDir: string, intervalSec: number): string {
-  const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
   return `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-  <key>Label</key><string>${esc(label)}</string>
-  <key>ProgramArguments</key><array><string>${esc(wrapperPath)}</string></array>
+  <key>Label</key><string>${xmlEsc(label)}</string>
+  <key>ProgramArguments</key><array><string>${xmlEsc(wrapperPath)}</string></array>
   <key>StartInterval</key><integer>${intervalSec}</integer>
-  <key>StandardOutPath</key><string>${esc(gbrainDir)}/brain-pull.log</string>
-  <key>StandardErrorPath</key><string>${esc(gbrainDir)}/brain-pull.err</string>
+  <key>StandardOutPath</key><string>${xmlEsc(gbrainDir)}/brain-pull.log</string>
+  <key>StandardErrorPath</key><string>${xmlEsc(gbrainDir)}/brain-pull.err</string>
 </dict>
 </plist>`;
 }
+
+export const plistMatchesWrapper = (plistBody: string, wrapperPath: string): boolean =>
+  plistBody.includes(`<string>${xmlEsc(wrapperPath)}</string>`);
 
 export function installDurabilityCron(
   sourceId: string,
@@ -1064,13 +1071,14 @@ export function installDurabilityCron(
     };
   }
   const wrapper = dryRun ? cronWrapperPath(sourceId) : writeCronWrapper(sourceId, repoPath, branch);
+  const runtimeEnv = process.env;
   if (platform === 'darwin') {
     const plistPath = launchdPlistPath(sourceId);
     if (dryRun) return { status: 'fixed', detail: `would install launchd ${cronLabel(sourceId)} every ${intervalSec}s (dry-run)` };
     mkdirSync(dirname(plistPath), { recursive: true });
     writeFileSync(plistPath, generateBrainPullPlist(cronLabel(sourceId), wrapper, gbrainHome(), intervalSec));
-    try { execSync(`launchctl unload "${plistPath}" 2>/dev/null`, { stdio: 'ignore' }); } catch { /* */ }
-    try { execSync(`launchctl load "${plistPath}"`, { stdio: 'ignore' }); } catch { /* loaded best-effort */ }
+    try { execFileSync('launchctl', ['unload', plistPath], { stdio: 'ignore', env: runtimeEnv }); } catch { /* */ }
+    try { execFileSync('launchctl', ['load', plistPath], { stdio: 'ignore', env: runtimeEnv }); } catch { /* loaded best-effort */ }
     return { status: 'fixed', detail: `launchd ${cronLabel(sourceId)} every ${intervalSec}s` };
   }
   // Linux: crontab line, deduped on the label marker.
@@ -1078,42 +1086,136 @@ export function installDurabilityCron(
   const marker = `# ${cronLabel(sourceId)}`;
   const cronLine = `*/${minutes} * * * * ${wrapper} ${marker}`;
   if (dryRun) return { status: 'fixed', detail: `would install crontab (every ${minutes}m) (dry-run)` };
-  // env: process.env on both calls — Bun otherwise resolves `crontab` against
+  // env: runtimeEnv on both calls — Bun otherwise resolves `crontab` against
   // the STARTUP env snapshot, making runtime PATH changes (and PATH-shimmed
   // test fakes) invisible (the workspace-push.ts / status.ts precedent).
   let existingCron = '';
-  try { existingCron = execSync('crontab -l 2>/dev/null', { encoding: 'utf-8', env: process.env }); } catch { /* none */ }
-  const kept = existingCron.split('\n').filter(l => l && !l.includes(marker));
+  try { existingCron = execFileSync('crontab', ['-l'], { encoding: 'utf-8', stdio: ['ignore', 'pipe', 'ignore'], env: runtimeEnv }); } catch { /* none */ }
+  const kept = existingCron.split('\n').filter(l => l && !hasCronMarker(l, marker));
   const next = [...kept, cronLine, ''].join('\n');
   try {
-    execSync('crontab -', { input: next, stdio: ['pipe', 'ignore', 'ignore'], env: process.env });
+    execFileSync('crontab', ['-'], { input: next, stdio: ['pipe', 'ignore', 'ignore'], env: runtimeEnv });
     return { status: 'fixed', detail: `crontab every ${minutes}m` };
   } catch (e) {
     return { status: 'needs_attention', detail: `crontab install failed: ${(e as Error).message.slice(0, 120)}` };
   }
 }
 
-function removeDurabilityCron(sourceId: string): boolean {
+function hasCronMarker(line: string, marker: string): boolean {
+  let idx = line.indexOf(marker);
+  while (idx !== -1) {
+    const end = idx + marker.length;
+    if (end === line.length || /\s/.test(line[end]!)) return true;
+    idx = line.indexOf(marker, end);
+  }
+  return false;
+}
+
+function parseSingleQuotedShellArg(line: string, flag: string): string | null {
+  const needle = `${flag} '`;
+  const start = line.indexOf(needle);
+  if (start === -1) return null;
+  let i = start + needle.length;
+  let out = '';
+  while (i < line.length) {
+    if (line[i] === "'") {
+      if (line.slice(i, i + 4) === "'\\''") {
+        out += "'";
+        i += 4;
+        continue;
+      }
+      return out;
+    }
+    out += line[i]!;
+    i++;
+  }
+  return null;
+}
+
+export function extractCronWrapperRepoPath(body: string): string | null {
+  for (const line of body.split('\n')) {
+    const trimmed = line.trim();
+    if (!trimmed.startsWith('exec ') || !trimmed.includes(' sources pull ')) continue;
+    return parseSingleQuotedShellArg(trimmed, '--path');
+  }
+  return null;
+}
+
+function canonicalComparePath(p: string): string {
+  try {
+    return realpathSync(p);
+  } catch {
+    // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- comparison-only normalization for operator-configured repo paths (never opens or writes the resolved path)
+    return resolve(p);
+  }
+}
+
+function cronWrapperMatchesRepoPath(sourceId: string, expectedRepoPath: string): boolean {
+  if (!expectedRepoPath || !isHostAbsolutePath(expectedRepoPath)) return false;
+  const wrapper = cronWrapperPath(sourceId);
+  if (!existsSync(wrapper)) return false;
+  let body: string;
+  try { body = readFileSync(wrapper, 'utf-8'); } catch { // silent-read-ok: unreadable wrapper fails closed (cannot prove ownership)
+    return false;
+  }
+  const captured = extractCronWrapperRepoPath(body);
+  if (!captured || !isHostAbsolutePath(captured)) return false;
+  const capturedCanon = canonicalComparePath(captured);
+  if (capturedCanon === canonicalComparePath(expectedRepoPath)) return true;
+  try {
+    if (capturedCanon === canonicalComparePath(resolveRepoRoot(expectedRepoPath))) return true;
+  } catch { // silent-read-ok: checkout may already be deleted or outside a git repo; direct match above already ran
+  }
+  return false;
+}
+
+export function removeDurabilityCron(sourceId: string, dryRun = false, expectedRepoPath?: string, platform: NodeJS.Platform = process.platform): boolean {
+  if (expectedRepoPath !== undefined && !cronWrapperMatchesRepoPath(sourceId, expectedRepoPath)) return false;
+  const runtimeEnv = process.env;
+  const wrapper = cronWrapperPath(sourceId);
+  const defangWrapper = () => {
+    try { if (existsSync(wrapper)) rmSync(wrapper); } catch { // silent-read-ok: best-effort wrapper defang; preserve primary plist/crontab error
+    }
+  };
   let removed = false;
-  if (process.platform === 'darwin') {
+  if (platform === 'darwin') {
     const plistPath = launchdPlistPath(sourceId);
     if (existsSync(plistPath)) {
-      try { execSync(`launchctl unload "${plistPath}" 2>/dev/null`, { stdio: 'ignore' }); } catch { /* */ }
-      rmSync(plistPath); removed = true;
+      let owned = expectedRepoPath === undefined;
+      if (!owned) {
+        try { owned = plistMatchesWrapper(readFileSync(plistPath, 'utf-8'), wrapper); } catch { // silent-read-ok: unreadable plist fails closed (cannot prove ownership)
+          owned = false;
+        }
+      }
+      if (owned) {
+        if (!dryRun) {
+          try { execFileSync('launchctl', ['unload', plistPath], { stdio: 'ignore', env: runtimeEnv }); } catch { // silent-read-ok: launchd job may already be unloaded
+          }
+          try { rmSync(plistPath); } catch (err) { defangWrapper(); throw err; }
+        }
+        removed = true;
+      }
     }
   } else {
     const marker = `# ${cronLabel(sourceId)}`;
-    try {
-      const cur = execSync('crontab -l 2>/dev/null', { encoding: 'utf-8' });
-      if (cur.includes(marker)) {
-        const next = cur.split('\n').filter(l => l && !l.includes(marker)).join('\n') + '\n';
-        execSync('crontab -', { input: next, stdio: ['pipe', 'ignore', 'ignore'] });
-        removed = true;
+    let cur = '';
+    try { cur = execFileSync('crontab', ['-l'], { encoding: 'utf-8', stdio: ['ignore', 'pipe', 'ignore'], env: runtimeEnv }); } catch { // silent-read-ok: crontab -l exits non-zero when no user crontab exists
+    }
+    const matchesCronLine = (l: string) => hasCronMarker(l, marker) && (expectedRepoPath === undefined || l.includes(wrapper));
+    const lines = cur.split('\n');
+    if (lines.some(l => l && matchesCronLine(l))) {
+      if (!dryRun) {
+        const kept = lines.filter(l => l && !matchesCronLine(l));
+        const next = kept.length > 0 ? kept.join('\n') + '\n' : '';
+        try { execFileSync('crontab', ['-'], { input: next, stdio: ['pipe', 'ignore', 'ignore'], env: runtimeEnv }); } catch (err) { defangWrapper(); throw err; }
       }
-    } catch { /* none */ }
+      removed = true;
+    }
   }
-  const wrapper = cronWrapperPath(sourceId);
-  if (existsSync(wrapper)) { rmSync(wrapper); removed = true; }
+  if (existsSync(wrapper)) {
+    if (!dryRun) rmSync(wrapper);
+    removed = true;
+  }
   return removed;
 }
 
@@ -1146,7 +1248,8 @@ export function acceptPat(opts: { patFile?: string }): AcceptPatResult | null {
 // ── Orchestration ───────────────────────────────────────────────────────────
 
 function isGitRepo(repoPath: string): boolean {
-  return existsSync(join(repoPath, '.git'));
+  // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- repoPath is an operator-configured local checkout validated absolute by isHostAbsolutePath; '.git' is a constant segment
+  return !!repoPath && isHostAbsolutePath(repoPath) && existsSync(join(repoPath, '.git'));
 }
 
 /**
@@ -1345,13 +1448,51 @@ function headMatchesOrigin(repoPath: string, branch: string): boolean {
  *  committed content (helper, resolver block) intact. Idempotent. */
 export async function unhardenBrainRepo(opts: UnhardenOpts): Promise<DurabilityStep[]> {
   const { repoPath, sourceId } = opts;
+  const dryRun = opts.dryRun === true;
   const steps: DurabilityStep[] = [];
-  const cronRemoved = removeDurabilityCron(sourceId);
-  steps.push({ step: 'cron', status: cronRemoved ? 'fixed' : 'skipped', detail: cronRemoved ? 'cron removed' : 'no cron' });
-  const hookRemoved = isGitRepo(repoPath) ? uninstallLocalHook(repoPath) : false;
-  steps.push({ step: 'hook', status: hookRemoved ? 'fixed' : 'skipped', detail: hookRemoved ? 'hook removed' : 'no gbrain hook' });
-  const credRemoved = isGitRepo(repoPath) ? removeCredentialWiring(repoPath) : false;
-  steps.push({ step: 'credential', status: credRemoved ? 'fixed' : 'skipped', detail: credRemoved ? 'credential wiring removed' : 'no gbrain credential wiring' });
+  const failures: Error[] = [];
+  const runStep = (step: StepName, fn: () => boolean, okMsg: string, skipMsg: string) => {
+    try {
+      const done = fn();
+      steps.push({ step, status: done ? 'fixed' : 'skipped', detail: done ? (dryRun ? `would remove ${okMsg} (dry-run)` : `${okMsg} removed`) : skipMsg });
+    } catch (e) {
+      const err = e instanceof Error ? e : new Error(String(e));
+      failures.push(err);
+      steps.push({ step, status: 'needs_attention', detail: `${step} teardown failed: ${err.message.slice(0, 120)}` });
+    }
+  };
+  runStep('cron', () => removeDurabilityCron(sourceId, dryRun, opts.verifyCronOwnership ? repoPath : undefined), 'cron', 'no cron');
+  const gitRepo = isGitRepo(repoPath);
+  runStep('hook', () => (gitRepo ? (dryRun ? isDurabilityHardened(repoPath) : uninstallLocalHook(repoPath)) : false), 'hook', 'no gbrain hook');
+  runStep('credential', () => (gitRepo ? (dryRun ? gitConfigGet(repoPath, CRED_MANAGED_KEY, true) === 'true' : removeCredentialWiring(repoPath)) : false), 'credential wiring', 'no gbrain credential wiring');
   opts.logger?.(steps.map(s => `[${s.step}] ${s.status}: ${s.detail}`).join('\n'));
+  if (failures.length > 0) throw new Error(failures.map(f => f.message).join('; '));
   return steps;
+}
+
+/**
+ * Best-effort post-commit durability teardown for a deleted source row.
+ * Fail-closed on ownership: skips teardown when repoPath is absent/non-absolute,
+ * and verifies the cron wrapper's captured --path matches repoPath before removing
+ * any host crontab/launchd entry so a mounted brain cannot disable another brain's job.
+ */
+export async function teardownDeletedSourceDurability(
+  sourceId: string,
+  repoPath: string | null | undefined,
+  logger?: (line: string) => void,
+): Promise<void> {
+  if (!repoPath || !isHostAbsolutePath(repoPath)) return;
+  try {
+    await unhardenBrainRepo({
+      repoPath,
+      sourceId,
+      verifyCronOwnership: true,
+      ...(logger ? { logger } : {}),
+    });
+  } catch (e) {
+    console.error(
+      `[gbrain] source row "${sourceId}" is deleted, but durability teardown failed (non-fatal): ${(e as Error).message}. ` +
+      `Residue may remain${repoPath ? ` at ${repoPath}` : ''} (git hardening / cron entry / stored credential) — \`gbrain doctor\` surfaces it.`,
+    );
+  }
 }

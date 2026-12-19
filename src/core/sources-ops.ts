@@ -254,6 +254,8 @@ export interface RemoveSourceOpts {
   keepStorage?: boolean;
   requestId?: string;
   expectedIncarnation?: string;
+  /** Trust boundary (fail-closed when unset): host durability teardown runs only when strictly false. */
+  remote?: boolean;
 }
 
 // ── Helpers ─────────────────────────────────────────────────────────────────
@@ -1102,6 +1104,11 @@ export async function removeSource(
     (claim) => import('./owned-folder/remove.ts').then(({ removeOwnedFolderThen }) =>
       removeOwnedFolderThen(engine, opts.id, { keep: opts.keepStorage, existingClaim: claim }, (activeClaim) => deleteSourceRow(engine, opts.id, { claim: activeClaim }))),
   );
+
+  if (deleted && opts.remote === false) {
+    const { teardownDeletedSourceDurability } = await import('./brain-repo-durability.ts');
+    await teardownDeletedSourceDurability(opts.id, src.local_path);
+  }
 
   if (cloneSkippedReason === 'relative_path' && src.local_path) {
     const cloneDir = defaultCloneDir(opts.id);

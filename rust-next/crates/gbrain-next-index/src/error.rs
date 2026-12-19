@@ -74,6 +74,8 @@ pub enum IndexError {
         /// Redacted diagnostic message.
         message: String,
     },
+    /// Compaction or rebuild was cancelled cooperatively on shutdown or inline deadline.
+    Cancelled,
 }
 
 impl IndexError {
@@ -112,6 +114,7 @@ impl IndexError {
             Self::InvalidArgument { .. } => "invalid_params",
             Self::Storage(e) => e.code(),
             Self::IoFailure { .. } => "database_error",
+            Self::Cancelled => "cancelled",
         }
     }
     /// Optional closed-vocabulary reason string.
@@ -119,6 +122,7 @@ impl IndexError {
         match self {
             Self::Rebuilding { .. } => Some("index_rebuilding"),
             Self::Corrupt { .. } => Some("rebuild_failed"),
+            Self::Cancelled => Some("compaction_cancelled"),
             Self::Storage(e) => e.reason(),
             _ => None,
         }
@@ -138,6 +142,7 @@ impl IndexError {
             ),
             Self::Corrupt { .. } => (ErrorClass::HostOnly, false, SideEffects::None, 0, 1),
             Self::InvalidArgument { .. } => (ErrorClass::Caller, false, SideEffects::None, 0, 2),
+            Self::Cancelled => (ErrorClass::Caller, false, SideEffects::None, 0, 130),
             Self::IoFailure { .. } | Self::Storage(_) => {
                 (ErrorClass::Server, false, SideEffects::Unknown, 0, 1)
             }
@@ -197,6 +202,9 @@ impl IndexError {
             Self::IoFailure { message: m } => KernelError::IoFailure {
                 message: sanitize(m),
             },
+            Self::Cancelled => KernelError::IoFailure {
+                message: "compaction cancelled".into(),
+            },
         }
     }
 }
@@ -230,6 +238,7 @@ impl fmt::Display for IndexError {
             }
             Self::Storage(e) => fmt::Display::fmt(e, f),
             Self::IoFailure { message } => write!(f, "database_error: {message}"),
+            Self::Cancelled => write!(f, "cancelled: compaction cancelled"),
         }
     }
 }
