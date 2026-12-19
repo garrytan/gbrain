@@ -2381,7 +2381,7 @@ export class PostgresEngine implements BrainEngine {
   }
 
   async relationalChainHop(frontierPageIds: number[], opts: import('./types.ts').ChainHopOpts): Promise<import('./types.ts').ChainHopEdge[]> {
-    return readChainHop(this.executeRaw.bind(this), frontierPageIds, opts, await chunkManifestReads(this));
+    return readChainHop((sql, params) => this.executeRaw(sql, params, { prepare: false }), frontierPageIds, opts, await chunkManifestReads(this));
   }
 
   async getBacklinkCounts(pageIds: number[], opts?: PageReadScope): Promise<Map<number, number>> {
@@ -2391,7 +2391,7 @@ export class PostgresEngine implements BrainEngine {
   }
 
   async getAdjacencyBoosts(pageIds: number[], opts?: PageReadScope): Promise<Map<number, import('./types.ts').AdjacencyRow>> {
-    return readAdjacencyBoosts(this.executeRaw.bind(this), pageIds, opts);
+    return readAdjacencyBoosts((sql, params) => this.executeRaw(sql, params, { prepare: false }), pageIds, opts);
   }
 
   async getContentFlagsByPageIds(pageIds: number[], opts?: PageReadScope): Promise<Map<number, { reason: string; detail: string }>> {

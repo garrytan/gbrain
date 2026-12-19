@@ -122,7 +122,7 @@ export async function readRelationalFanout(query: ReadQuery, seeds: string[], op
  */
 export const CHAIN_DEGREE_SATURATION = 300;
 
-/** Integer ids inlined into SQL (never bound): see readAdjacencyBoosts for the generic-plan reason. */
+/** Integer ids inlined into SQL (never bound): see readAdjacencyBoosts for the generic-plan reason. Postgres must run such a statement unprepared, or each new id set stays cached on the connection. */
 function inlineIds(ids: number[], label: string): string {
   return `ARRAY[${ids.map(id => {
     if (!Number.isSafeInteger(id)) throw new TypeError(`${label}: page id ${String(id)} is not an integer`);
