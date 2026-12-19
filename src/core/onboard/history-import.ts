@@ -23,6 +23,7 @@ import type { Action } from '../agent-output.ts';
 import { opError, type OperationContext } from '../ops/contract.ts';
 import { HOST_BRAIN_ID } from '../brain-registry.ts';
 import { readServesPolicy } from '../search/private-visibility.ts';
+import { isCodexGuardianIncluded } from '../transcripts/codex.ts';
 import { discoverTranscriptFiles } from '../transcripts/discover.ts';
 import { loadSession, parseFile } from '../transcripts/archive-readers.ts';
 import {
@@ -87,14 +88,15 @@ interface Discovered { harness: HistoryHarness; path: string; bytes: number; mti
 export interface Discovery { admitted: Discovered[]; bytes: number; oversized: number; capped: number; per: Array<{ harness: HistoryHarness; root: string; sessions: number; bytes: number; oversized: number }> }
 
 /** Every session file in the window under the roots, newest first, with the admission bounds applied. */
-export function discover(roots: Array<{ harness: HistoryHarness; root: string }>, fromDay: string, deadlineAtMs: number): Discovery {
+export function discover(roots: Array<{ harness: HistoryHarness; root: string }>, fromDay: string, deadlineAtMs: number, opts: { includeGuardian?: boolean } = {}): Discovery {
   const floor = Date.parse(fromDay + 'T00:00:00.000Z') - 2 * 86_400_000;
   const all: Discovered[] = [];
   let oversized = 0;
   const per = new Map(roots.map(r => [r.harness, { harness: r.harness, root: r.root, sessions: 0, bytes: 0, oversized: 0 }]));
+  const discoverOpts = opts.includeGuardian ? { includeGuardian: true } : {};
   for (const { harness, root } of roots) {
     if (Date.now() >= deadlineAtMs) break;
-    for (const f of discoverTranscriptFiles([{ format: harness, root, extension: '.jsonl' }])) {
+    for (const f of discoverTranscriptFiles([{ format: harness, root, extension: '.jsonl' }], discoverOpts)) {
       let mtimeMs: number;
       try { mtimeMs = lstatSync(f.path).mtimeMs; } catch { continue; }
       if (mtimeMs < floor) continue;
@@ -126,11 +128,12 @@ function boundedReaders(files: HistoryFileRef[], deadlineAtMs: number, seen: See
   for (const f of files) byHarness.set(f.harness, [...(byHarness.get(f.harness) ?? []), f.path]);
   return [...byHarness].map(([harness, paths]) => ({
     harness: harness as TranscriptFormat, name: harness + '-setup-history',
-    async *scan({ dayOf }): AsyncGenerator<ArchiveScanEntry> {
+    async *scan({ dayOf, includeGuardian }): AsyncGenerator<ArchiveScanEntry> {
+      const parseOpts = includeGuardian ? { includeGuardian: true } : undefined;
       const found = new Map<string, { sessionId: string; dayIds: Map<string, Set<string>>; newest?: string; paths: string[] }>();
       for (const path of paths) {
         if (seen.stopped || Date.now() >= deadlineAtMs || seen.messages >= HISTORY_BOUNDS.messages) { seen.stopped = true; break; }
-        for await (const session of parseFile(path, harness as TranscriptFormat)) {
+        for await (const session of parseFile(path, harness as TranscriptFormat, parseOpts)) {
           if (seen.messages > 0 && seen.messages + session.messages.length > HISTORY_BOUNDS.messages) { seen.stopped = true; break; }
           seen.messages += session.messages.length;
           const s = found.get(session.meta.sessionId) ?? { sessionId: session.meta.sessionId, dayIds: new Map<string, Set<string>>(), paths: [] };
@@ -151,7 +154,7 @@ function boundedReaders(files: HistoryFileRef[], deadlineAtMs: number, seen: See
         yield {
           harness: harness as TranscriptFormat, conversationKey: s.sessionId, sessionId: s.sessionId, via: 'file',
           days: [...s.dayIds.keys()], dayIds: Object.fromEntries([...s.dayIds].map(([d, ids]) => [d, [...ids]])), ...(s.newest ? { newest: s.newest } : {}),
-          load: () => loadSession(harness as TranscriptFormat, s.sessionId, s.paths),
+          load: () => loadSession(harness as TranscriptFormat, s.sessionId, s.paths, parseOpts),
         };
       }
     },
@@ -335,7 +338,8 @@ export async function previewOnboardImport(engine: BrainEngine, opts: { days: nu
   await requireOnboardImport(engine, opts.brainId);
   const days = clampDays(opts.days);
   const { sourceId, from, to } = await windowDays(engine, days, opts.now ?? new Date());
-  const found = discover(historyRoots(opts), from, opts.deadlineAtMs);
+  const includeGuardian = await isCodexGuardianIncluded(engine);
+  const found = discover(historyRoots(opts), from, opts.deadlineAtMs, { includeGuardian });
   const files = found.admitted.map(f => ({ harness: f.harness, path: f.path }));
   return {
     days, from, to, source_id: sourceId, preview_id: sha(JSON.stringify(['onboard', sourceId, from, to, files.map(f => f.harness + SEP + f.path)])).slice(0, 16),

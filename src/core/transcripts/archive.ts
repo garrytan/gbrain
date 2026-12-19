@@ -61,6 +61,7 @@ import { SPEAKER_OWNER_KEY, sourceSpeakerOwnerStamp } from '../identity/speaker-
 import { holdPageEmbedding } from '../page-embedding-budget.ts';
 import { PAGE_MAX_BYTES } from '../page-size-policy.ts';
 import { parseTranscriptMaxBytes, validateTranscriptMaxBytes } from './byte-cap.ts';
+import { isCodexGuardianIncluded } from './codex.ts';
 import { createHermesSnapshotPool, type HermesSnapshotPool } from './hermes-snapshot.ts';
 import { mergeMessageVoiceMetadata, transcriptFullId, type ParsedSession, type TranscriptFormat, type TranscriptMessage } from './types.ts';
 import { archiveMessageId } from './archive-message-id.ts';
@@ -138,6 +139,8 @@ export interface ArchiveScanOpts {
   maxBytes?: number;
   /** Run-scoped Hermes snapshot pool closed by archiveSource() in finally. */
   snapshotPool?: HermesSnapshotPool;
+  /** #12830: opt in to archiving Codex guardian_review approval rollouts (skipped by default). */
+  includeGuardian?: boolean;
 }
 
 export interface ArchiveReader {
@@ -264,6 +267,8 @@ export interface ArchiveRunOpts {
   quietMinutes?: number;
   /** Override transcripts.archive.max_bytes for this run (SQLite store cap up to 16 GiB; JSONL stays bounded at 50 MiB). */
   maxBytes?: number;
+  /** #12830: opt in to archiving Codex guardian_review approval rollouts (default false, or transcripts.codex.include_guardian). */
+  includeGuardian?: boolean;
   /** Test seam: custom Hermes snapshot pool (closed by the archive run in finally). */
   snapshotPool?: HermesSnapshotPool;
   /** Opt-in live-session archive embedding for mode='run' (releases archive_open_day holds and embeds touched pages). */
@@ -830,6 +835,7 @@ async function archiveSource(engine: BrainEngine, opts: ArchiveRunOpts, ctx: { e
   }
 
   const maxBytes = await resolveArchiveMaxBytes(engine, opts.maxBytes);
+  const includeGuardian = opts.includeGuardian ?? await isCodexGuardianIncluded(engine);
   const readers = opts.readers ?? await defaultArchiveReaders();
   const sinceMs = opts.mode === 'run' ? Date.parse(from + 'T00:00:00.000Z') - 2 * 86_400_000 : undefined;
   const minMtimeMs = opts.mode === 'backfill' ? Date.parse(from + 'T00:00:00.000Z') - 2 * 86_400_000 : sinceMs;
@@ -861,7 +867,7 @@ async function archiveSource(engine: BrainEngine, opts: ArchiveRunOpts, ctx: { e
     batchBytes = 0;
   };
   try {
-  const entries = await readReaders(engine, readers, { sinceMs, minMtimeMs, dayOf, ...(maxBytes !== undefined ? { maxBytes } : {}), snapshotPool }, { sourceId, mode: opts.mode, dryRun, at: now.toISOString(), result, pastDeadline });
+  const entries = await readReaders(engine, readers, { sinceMs, minMtimeMs, dayOf, ...(maxBytes !== undefined ? { maxBytes } : {}), ...(includeGuardian ? { includeGuardian: true } : {}), snapshotPool }, { sourceId, mode: opts.mode, dryRun, at: now.toISOString(), result, pastDeadline });
   // A Gateway conversation and the session files of the same session id are one conversation: a reset in place leaves
   // the earlier messages only in the .jsonl.reset.* file, so the file messages merge in, each message once.
   const filesBySession = new Map<string, ArchiveScanEntry[]>();
