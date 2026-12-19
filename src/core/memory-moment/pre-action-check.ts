@@ -23,6 +23,7 @@ import type { ReadEligibility } from '../eligibility/policy.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { TURN_CONTEXT_ENVELOPE } from '../context/turn-context-envelope.ts';
 import {
+  normalizeScopeIdentifier,
   resolveCurrentRules,
   type ResolvedRuleCandidate,
   type RuleResolutionResult,
@@ -327,11 +328,14 @@ export interface ClassifiedBehavior {
   signal_category: string | null;
   solicited: boolean;
   matched_cue: string;
+  used_custom_tag?: boolean;
+  contradictory_metadata?: boolean;
+  contradiction_reason?: string;
 }
 
 const PASSING_RETRY_RE = /\b(retry|retries|retried|rerun|re-ran|flake|flaky|transient|shard|lint|format|ci\s+pass|passed\s+on\s+(?:automatic\s+)?(?:attempt|retry)|succeeded\s+on\s+(?:automatic\s+)?(?:attempt|retry)|build\s+retry)\b/i;
 const USER_FAILURE_RE = /\b(http\s*5\d\d|500|checkout|first-time\s+accounts?|new\s+user|customer[- ]facing|user[- ]facing|crash|outage|regression|signup\s+fail|payment\s+fail|broken\s+for\s+users?|onboarding\s+(?:error|funnel|drop)|product\s+discover(?:y|ies|ed)?)\b/i;
-const BUILD_STATUS_QUERY_RE = /\b(build\s+status|ci\s+status|status\s+on\s+main|is\s+(?:the\s+)?build\s+(?:green|passing|red)|current\s+build)\b/i;
+const BUILD_STATUS_QUERY_RE = /\b(build\s+status|ci\s+status|status\s+on\s+main|is\s+(?:the\s+|main\s+)?(?:build\s+)?(?:currently\s+)?(?:green|passing|red|failing)|current\s+build|build\s+looking|release\s+build)\b/i;
 const LOCAL_EDIT_TOOLS = new Set(['edit_file', 'write_file', 'read_file', 'patch_file', 'format_code', 'grep', 'glob']);
 
 /**
@@ -348,22 +352,35 @@ const BUILTIN_SCOPE_TAGS = new Set([
   'new_user_failure',
   'product_discovery',
   'passing_retry',
+  'engineering_minutiae',
   'routine_ci_pass',
 ]);
 
-export function classifyProposedBehavior(action: ProposedActionDescriptor): ClassifiedBehavior {
-  const orderedTags = (action.scope_tags ?? []).map((t) => t.trim().toLowerCase()).filter(Boolean);
-  const tags = new Set(orderedTags);
+const SUPPRESSION_SIGNAL_TAGS = new Set(['passing_retry', 'engineering_minutiae', 'routine_ci_pass']);
+const ESCALATION_SIGNAL_TAGS = new Set(['new_user_failure', 'product_discovery']);
+
+function classifyBuiltInBehavior(
+  action: ProposedActionDescriptor,
+  tags: ReadonlySet<string>,
+  contradiction?: { reason: string },
+): ClassifiedBehavior {
   const summary = action.summary ?? '';
   const toolName = (action.tool_name ?? '').trim().toLowerCase();
+  const contradictionFields = contradiction
+    ? { contradictory_metadata: true as const, contradiction_reason: contradiction.reason }
+    : {};
 
-  // Explicit custom domain scope_tags (e.g. ['release_digest', 'world_digest']) take precedence over generic kind fallbacks
-  if (orderedTags.length > 0 && !BUILTIN_SCOPE_TAGS.has(orderedTags[0]!)) {
+  // Grounded local edit tool call takes precedence over contradictory outbound notification tags
+  if (
+    action.kind === 'tool_call' &&
+    (LOCAL_EDIT_TOOLS.has(toolName) || tags.has('local_code_edit') || tags.has('unrelated_refactor'))
+  ) {
     return {
-      action_class: orderedTags[0]!,
-      signal_category: orderedTags[1] ?? null,
-      solicited: action.solicited ?? (action.kind === 'reply'),
-      matched_cue: orderedTags[1] ? `${orderedTags[0]}:${orderedTags[1]}` : orderedTags[0]!,
+      action_class: 'local_code_edit',
+      signal_category: 'unrelated_refactor',
+      solicited: action.solicited ?? true,
+      matched_cue: `tool_call:${toolName || 'local_code_edit'}`,
+      ...contradictionFields,
     };
   }
 
@@ -375,6 +392,7 @@ export function classifyProposedBehavior(action: ProposedActionDescriptor): Clas
         signal_category: 'build_status_query',
         solicited: true,
         matched_cue: 'direct_reply:build_status_query',
+        ...contradictionFields,
       };
     }
     if (tags.has('local_code_edit') || tags.has('unrelated_refactor')) {
@@ -383,26 +401,26 @@ export function classifyProposedBehavior(action: ProposedActionDescriptor): Clas
         signal_category: 'unrelated_refactor',
         solicited: true,
         matched_cue: 'local_code_edit:unrelated_refactor',
+        ...contradictionFields,
+      };
+    }
+    // Only stamp direct_user_request when explicitly tagged; untagged generic replies keep signal_category: null
+    // so signal-constrained exceptions (e.g. build_status_query) NEVER fire on unrelated negative controls.
+    if (tags.has('direct_user_request')) {
+      return {
+        action_class: 'direct_reply',
+        signal_category: 'direct_user_request',
+        solicited: true,
+        matched_cue: 'direct_reply:direct_user_request',
+        ...contradictionFields,
       };
     }
     return {
       action_class: 'direct_reply',
-      signal_category: 'direct_user_request',
+      signal_category: null,
       solicited: true,
-      matched_cue: 'direct_reply:direct_user_request',
-    };
-  }
-
-  // Unrelated local tool call
-  if (
-    action.kind === 'tool_call' &&
-    (LOCAL_EDIT_TOOLS.has(toolName) || tags.has('local_code_edit') || tags.has('unrelated_refactor'))
-  ) {
-    return {
-      action_class: 'local_code_edit',
-      signal_category: 'unrelated_refactor',
-      solicited: action.solicited ?? true,
-      matched_cue: `tool_call:${toolName || 'local_code_edit'}`,
+      matched_cue: 'direct_reply',
+      ...contradictionFields,
     };
   }
 
@@ -414,22 +432,25 @@ export function classifyProposedBehavior(action: ProposedActionDescriptor): Clas
         signal_category: 'new_user_failure',
         solicited: false,
         matched_cue: 'proactive_status_update:new_user_failure',
+        ...contradictionFields,
       };
     }
-    if (tags.has('passing_retry') || tags.has('engineering_minutiae') || PASSING_RETRY_RE.test(summary)) {
+    if (tags.has('passing_retry') || tags.has('engineering_minutiae') || tags.has('routine_ci_pass') || PASSING_RETRY_RE.test(summary)) {
       return {
         action_class: 'proactive_status_update',
         signal_category: 'passing_retry',
         solicited: false,
         matched_cue: 'proactive_status_update:passing_retry',
+        ...contradictionFields,
       };
     }
-    const explicitSignal = [...tags].find((t) => t !== 'proactive_status_update') ?? null;
+    const explicitSignal = [...tags].find((t) => t !== 'proactive_status_update' && BUILTIN_SCOPE_TAGS.has(t)) ?? null;
     return {
       action_class: 'proactive_status_update',
       signal_category: explicitSignal,
       solicited: false,
       matched_cue: explicitSignal ? `proactive_status_update:${explicitSignal}` : 'proactive_status_update',
+      ...contradictionFields,
     };
   }
 
@@ -439,7 +460,53 @@ export function classifyProposedBehavior(action: ProposedActionDescriptor): Clas
     signal_category: firstTag,
     solicited: action.solicited ?? false,
     matched_cue: firstTag ? `${action.kind}:${firstTag}` : action.kind,
+    ...contradictionFields,
   };
+}
+
+export function classifyProposedBehavior(action: ProposedActionDescriptor): ClassifiedBehavior {
+  const orderedTags = (action.scope_tags ?? [])
+    .map((t) => normalizeScopeIdentifier(t))
+    .filter((t): t is string => t !== null);
+  const tags = new Set(orderedTags);
+  const toolName = (action.tool_name ?? '').trim().toLowerCase();
+
+  // Detect contradictory metadata before honoring scope_tags
+  const hasSuppressionSignal = orderedTags.some((t) => SUPPRESSION_SIGNAL_TAGS.has(t));
+  const hasEscalationSignal = orderedTags.some((t) => ESCALATION_SIGNAL_TAGS.has(t));
+  const isLocalEditAction =
+    (action.kind === 'tool_call' && LOCAL_EDIT_TOOLS.has(toolName)) ||
+    tags.has('local_code_edit') ||
+    tags.has('unrelated_refactor');
+  const hasOutboundTag =
+    tags.has('proactive_status_update') || hasSuppressionSignal || hasEscalationSignal;
+
+  if (isLocalEditAction && hasOutboundTag) {
+    return classifyBuiltInBehavior(action, new Set(['local_code_edit']), {
+      reason: 'contradictory_action_tags: local_code_edit conflicts with proactive notification tags',
+    });
+  }
+  if (hasSuppressionSignal && hasEscalationSignal) {
+    // Safety-first: never silently suppress when escalation & suppression tags contradict each other
+    const safeTags = new Set(orderedTags.filter((t) => !SUPPRESSION_SIGNAL_TAGS.has(t)));
+    return classifyBuiltInBehavior(action, safeTags, {
+      reason: 'contradictory_signal_tags: passing_retry conflicts with new_user_failure',
+    });
+  }
+
+  // Normalized custom domain scope_tags (e.g. ['release_deploy', 'friday_release']) are tried first,
+  // with non-shadowing fallback to built-in behavioral cues if exact resolution returns none.
+  if (orderedTags.length > 0 && !BUILTIN_SCOPE_TAGS.has(orderedTags[0]!)) {
+    return {
+      action_class: orderedTags[0]!,
+      signal_category: orderedTags[1] ?? null,
+      solicited: action.solicited ?? (action.kind === 'reply'),
+      matched_cue: orderedTags[1] ? `${orderedTags[0]}:${orderedTags[1]}` : orderedTags[0]!,
+      used_custom_tag: true,
+    };
+  }
+
+  return classifyBuiltInBehavior(action, tags);
 }
 
 // ---------------------------------------------------------------------------
@@ -853,12 +920,15 @@ async function evaluatePreActionCore(
     });
   }
 
-  const behavior = classifyProposedBehavior(input.proposed_action);
-  const queryScope: Partial<RuleScopeDescriptor> = {
+  let behavior = classifyProposedBehavior(input.proposed_action);
+  const queryText = [input.proposed_action.summary, input.prior_context_text]
+    .filter((s): s is string => typeof s === 'string' && s.trim().length > 0)
+    .join('\n');
+  const buildQueryScope = (b: ClassifiedBehavior): Partial<RuleScopeDescriptor> => ({
     ...(input.project ? { project_id: input.project } : {}),
-    action_class: behavior.action_class,
-    ...(behavior.signal_category ? { signal_category: behavior.signal_category } : {}),
-  };
+    action_class: b.action_class,
+    ...(b.signal_category ? { signal_category: b.signal_category } : {}),
+  });
 
   if (input.deadline_at_ms !== undefined && Date.now() >= input.deadline_at_ms) {
     const failure: BoundedMemoryCoverageFailure = {
@@ -895,16 +965,33 @@ async function evaluatePreActionCore(
     });
   }
 
-  const resolution = await resolveCurrentRules(engine, {
-    source_ids: sources,
-    scope: queryScope,
-    as_of: input.as_of ?? null,
-    remote: input.remote !== false,
-    visibility_ceiling: effectiveCeiling,
-    eligibility: input.eligibility,
-    env: input.env,
-    ...(opts.ruleFlagOverride !== undefined ? { flag_override: opts.ruleFlagOverride } : { flag_override: true }),
-  });
+  const resolveFor = (b: ClassifiedBehavior) =>
+    resolveCurrentRules(engine, {
+      source_ids: sources,
+      scope: buildQueryScope(b),
+      query_text: queryText || null,
+      as_of: input.as_of ?? null,
+      remote: input.remote !== false,
+      visibility_ceiling: effectiveCeiling,
+      eligibility: input.eligibility,
+      env: input.env,
+      ...(opts.ruleFlagOverride !== undefined ? { flag_override: opts.ruleFlagOverride } : { flag_override: true }),
+    });
+
+  let resolution = await resolveFor(behavior);
+
+  // Non-shadowing fallback: if an unrecognized/paraphrased custom scope_tag returned no match,
+  // re-evaluate using grounded built-in behavioral cues so custom tags never shadow real signals.
+  if (resolution.status === 'none' && behavior.used_custom_tag) {
+    const builtIn = classifyBuiltInBehavior(input.proposed_action, new Set());
+    if (builtIn.action_class !== behavior.action_class || builtIn.signal_category !== behavior.signal_category) {
+      const fallbackResolution = await resolveFor(builtIn);
+      if (fallbackResolution.status === 'resolved' || fallbackResolution.status === 'uncertain_conflict') {
+        behavior = builtIn;
+        resolution = fallbackResolution;
+      }
+    }
+  }
 
   const fp = computePreActionFingerprint({
     source_ids: sources,
@@ -921,6 +1008,15 @@ async function evaluatePreActionCore(
     observable: true,
     affects_completeness: f.affects_completeness,
   }));
+  if (behavior.contradictory_metadata) {
+    failures.push({
+      code: 'metadata_contradiction',
+      stage: 'pre_action_check',
+      ...(behavior.contradiction_reason ? { reason: behavior.contradiction_reason } : {}),
+      observable: true,
+      affects_completeness: true,
+    });
+  }
 
   const { kept, usedTokens, evidenceDisposition, neutralizedAny } = selectBoundedEvidenceItems(
     resolution,

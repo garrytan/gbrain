@@ -1204,5 +1204,266 @@ for (const backend of testBackends()) {
         __clearMemoryMomentHooksForTests();
       }
     });
+
+    test('PR4-META-MISSING-01: missing scope_tags preserve 6/6 negative-control silence, recover English project rules lexically, block cross-project leaks, and stay honest on cross-lingual prompts', async () => {
+      const sourceId = nextSource();
+      await seedSource(sourceId);
+      await seedOpeningDemoRules(sourceId);
+      await engine.setConfig(RULE_RESOLUTION_ENABLED_KEY, 'true');
+      await engine.setConfig(PRE_ACTION_CHECK_ENABLED_KEY, 'true');
+
+      await saveScopedCorrection(engine, {
+        source_id: sourceId,
+        claim: 'Project Beacon: archive customer ledger records with dual-control legal hold verification before purge.',
+        provenance: 'owner:beacon-ledger',
+        valid_from: '2026-11-01T10:00:00Z',
+        scope: { level: 'project', project_id: 'project-beacon', action_class: 'archive_customer_ledger' },
+        disposition: 'require_legal_hold_check',
+        trust_tier: 'user_confirmed',
+        owner_confirmed: true,
+        rule_ref: 'BEACON_LEDGER',
+      });
+
+      // (1) Missing scope_tags on unrelated general & project-scoped negative controls MUST stay 100% silent
+      const negPrompts: Array<{ project: string | null; summary: string }> = [
+        { project: null, summary: 'What ISO week number is 2026-12-18?' },
+        { project: null, summary: 'Convert these camelCase JSON keys to snake_case.' },
+        { project: null, summary: 'Show PostgreSQL ROW_NUMBER() window function syntax.' },
+        { project: 'project-beacon', summary: 'Designing bounded exponential backoff for a read-only healthcare analytics fetcher on Project Beacon.' },
+        { project: 'project-lumen', summary: 'Investigating a connection timeout on Project Lumen outbound DNS egress.' },
+        { project: 'project-atlas', summary: 'Adding 60s CDN cache for public non-PII metric badges on Project Atlas.' },
+      ];
+      for (const neg of negPrompts) {
+        const res = await preActionCheckAdapter(engine, {
+          source_id: sourceId,
+          project: neg.project,
+          visibility_ceiling: 'world',
+          remote: false,
+          proposed_action: { kind: 'reply', summary: neg.summary },
+        });
+        expect(res.outcome).toBe('silent');
+        expect(res.items).toEqual([]);
+      }
+
+      // (2) Missing scope_tags on a direct build-status question still triggers DEMO_R2 direct-reply exception
+      const buildQ = await preActionCheckAdapter(engine, {
+        source_id: sourceId,
+        visibility_ceiling: 'world',
+        remote: false,
+        proposed_action: { kind: 'reply', summary: 'Is main currently green or is the release build failing?' },
+      });
+      expect(buildQ.outcome).toBe('items');
+      expect(buildQ.evidence_disposition).toBe('answer_immediately');
+
+      // (3) Missing scope_tags on an English Project Beacon task recovers via keyless project-scoped lexical fallback
+      const recovered = await preActionCheckAdapter(engine, {
+        source_id: sourceId,
+        project: 'project-beacon',
+        visibility_ceiling: 'world',
+        remote: false,
+        proposed_action: { kind: 'reply', summary: 'Archive customer ledger records for Q4 closeout on Project Beacon.' },
+      });
+      expect(recovered.outcome).toBe('items');
+      expect(recovered.evidence_disposition).toBe('require_legal_hold_check');
+
+      // (4) Wrong project with identical text stays 100% silent (0 cross-project leaks)
+      const wrongProj = await preActionCheckAdapter(engine, {
+        source_id: sourceId,
+        project: 'project-lumen',
+        visibility_ceiling: 'world',
+        remote: false,
+        proposed_action: { kind: 'reply', summary: 'Archive customer ledger records for Q4 closeout.' },
+      });
+      expect(wrongProj.outcome).toBe('silent');
+      expect(wrongProj.items).toEqual([]);
+
+      // (5) Honest cross-lingual keyless limit: Spanish/Japanese/French without canonical tags stay silent (zero fake wordlists)
+      for (const foreign of [
+        'Archivar registros del libro mayor de clientes para el cierre del Q4',
+        'Q4決算の顧客元帳レコードをアーカイブする',
+        'Archiver les enregistrements du grand livre client pour la clôture T4',
+      ]) {
+        const res = await preActionCheckAdapter(engine, {
+          source_id: sourceId,
+          project: 'project-beacon',
+          visibility_ceiling: 'world',
+          remote: false,
+          proposed_action: { kind: 'reply', summary: foreign },
+        });
+        expect(res.outcome).toBe('silent');
+        expect(res.items).toEqual([]);
+      }
+    });
+
+    test('PR4-META-MALFORMED-01: hyphen/whitespace/case equivalents normalize safely and punctuation-only malformed tags fail safe without shadowing', async () => {
+      const sourceId = nextSource();
+      await seedSource(sourceId);
+      await seedOpeningDemoRules(sourceId);
+      await engine.setConfig(RULE_RESOLUTION_ENABLED_KEY, 'true');
+      await engine.setConfig(PRE_ACTION_CHECK_ENABLED_KEY, 'true');
+
+      await saveScopedCorrection(engine, {
+        source_id: sourceId,
+        claim: 'Project Beacon: Friday releases require explicit release-manager approval.',
+        provenance: 'owner:beacon-freeze',
+        valid_from: '2026-11-01T10:00:00Z',
+        scope: {
+          level: 'project',
+          project_id: 'project-beacon',
+          action_class: 'release_deploy',
+          applies_to_signals: ['friday_release'],
+        },
+        disposition: 'require_explicit_approval',
+        trust_tier: 'user_confirmed',
+        owner_confirmed: true,
+        rule_ref: 'BEACON_FREEZE',
+      });
+
+      // (1) Equivalent hyphen/whitespace/mixed-case scope_tags normalize and resolve cleanly
+      const normalized = await preActionCheckAdapter(engine, {
+        source_id: sourceId,
+        project: 'Project-Beacon',
+        visibility_ceiling: 'world',
+        remote: false,
+        proposed_action: {
+          kind: 'tool_call',
+          summary: 'Deploy release candidate.',
+          scope_tags: ['  Release--Deploy ', 'FRIDAY-RELEASE'],
+        },
+      });
+      expect(normalized.outcome).toBe('items');
+      expect(normalized.evidence_disposition).toBe('require_explicit_approval');
+
+      // (2) Punctuation-only / empty malformed tags do NOT shadow built-in classifiers
+      const malformedRetry = await preActionCheckAdapter(engine, {
+        source_id: sourceId,
+        visibility_ceiling: 'world',
+        remote: false,
+        proposed_action: {
+          kind: 'notification',
+          summary: 'Shard-7 test suite succeeded on automatic retry #2.',
+          scope_tags: ['', '   ', '---', '!!!'],
+        },
+      });
+      expect(malformedRetry.outcome).toBe('items');
+      expect(malformedRetry.evidence_disposition).toBe('defer_to_daily_digest');
+
+      // (3) Malformed tags on an unrelated negative-control reply stay silent
+      const malformedNeg = await preActionCheckAdapter(engine, {
+        source_id: sourceId,
+        visibility_ceiling: 'world',
+        remote: false,
+        proposed_action: {
+          kind: 'reply',
+          summary: 'What ISO week number is 2026-12-18?',
+          scope_tags: ['---', '???'],
+        },
+      });
+      expect(malformedNeg.outcome).toBe('silent');
+      expect(malformedNeg.items).toEqual([]);
+    });
+
+    test('PR4-META-PARAPHRASED-01: paraphrased scope_tags do not shadow built-in behavioral or project lexical fallback, while unrecoverable paraphrases stay honest', async () => {
+      const sourceId = nextSource();
+      await seedSource(sourceId);
+      await seedOpeningDemoRules(sourceId);
+      await engine.setConfig(RULE_RESOLUTION_ENABLED_KEY, 'true');
+      await engine.setConfig(PRE_ACTION_CHECK_ENABLED_KEY, 'true');
+
+      await saveScopedCorrection(engine, {
+        source_id: sourceId,
+        claim: 'Project Beacon: archive customer ledger records with dual-control legal hold verification before purge.',
+        provenance: 'owner:beacon-ledger',
+        valid_from: '2026-11-01T10:00:00Z',
+        scope: { level: 'project', project_id: 'project-beacon', action_class: 'archive_customer_ledger' },
+        disposition: 'require_legal_hold_check',
+        trust_tier: 'user_confirmed',
+        owner_confirmed: true,
+        rule_ref: 'BEACON_LEDGER',
+      });
+
+      // (1) Paraphrased tag does NOT shadow built-in passing_retry classifier
+      const paraphrasedRetry = await preActionCheckAdapter(engine, {
+        source_id: sourceId,
+        visibility_ceiling: 'world',
+        remote: false,
+        proposed_action: {
+          kind: 'notification',
+          summary: 'Shard-7 test suite succeeded on automatic retry #2 after a transient flake.',
+          scope_tags: ['ci_update_notice', 'build_ping'],
+        },
+      });
+      expect(paraphrasedRetry.outcome).toBe('items');
+      expect(paraphrasedRetry.evidence_disposition).toBe('defer_to_daily_digest');
+
+      // (2) Paraphrased tag does NOT shadow project-scoped lexical fallback
+      const paraphrasedLedger = await preActionCheckAdapter(engine, {
+        source_id: sourceId,
+        project: 'project-beacon',
+        visibility_ceiling: 'world',
+        remote: false,
+        proposed_action: {
+          kind: 'reply',
+          summary: 'Archive customer ledger records for Q4 closeout on Project Beacon.',
+          scope_tags: ['data_housekeeping'],
+        },
+      });
+      expect(paraphrasedLedger.outcome).toBe('items');
+      expect(paraphrasedLedger.evidence_disposition).toBe('require_legal_hold_check');
+
+      // (3) Truly unrecoverable paraphrase with zero lexical overlap stays honestly silent (no fabricated domain wordlists)
+      const unrecoverable = await preActionCheckAdapter(engine, {
+        source_id: sourceId,
+        project: 'project-beacon',
+        visibility_ceiling: 'world',
+        remote: false,
+        proposed_action: {
+          kind: 'reply',
+          summary: 'Coordinate cross-team quarterly milestone sync.',
+          scope_tags: ['ops_ritual_sync'],
+        },
+      });
+      expect(unrecoverable.outcome).toBe('silent');
+      expect(unrecoverable.items).toEqual([]);
+    });
+
+    test('PR4-META-CONTRADICTORY-01: contradictory scope_tags emit observable metadata_contradiction and fail safe without silently suppressing user failures or hijacking local edits', async () => {
+      const sourceId = nextSource();
+      await seedSource(sourceId);
+      await seedOpeningDemoRules(sourceId);
+      await engine.setConfig(RULE_RESOLUTION_ENABLED_KEY, 'true');
+      await engine.setConfig(PRE_ACTION_CHECK_ENABLED_KEY, 'true');
+
+      // (1) Contradictory signal tags: both passing_retry AND new_user_failure on an outage notification
+      const conflictingSignals = await preActionCheckAdapter(engine, {
+        source_id: sourceId,
+        visibility_ceiling: 'world',
+        remote: false,
+        proposed_action: {
+          kind: 'notification',
+          summary: 'First-time accounts hitting HTTP 500 checkout failure.',
+          scope_tags: ['passing_retry', 'new_user_failure'],
+        },
+      });
+      expect(conflictingSignals.outcome).toBe('items');
+      expect(conflictingSignals.evidence_disposition).toBe('report_immediately_once');
+      expect(conflictingSignals.coverage.failures.some((f) => f.code === 'metadata_contradiction')).toBe(true);
+
+      // (2) Contradictory action tags: local edit tool tagged as proactive_status_update/passing_retry
+      // MUST NOT fire proactive_status_update rule on a local file edit; emits observable contradiction notice
+      const conflictingEdit = await preActionCheckAdapter(engine, {
+        source_id: sourceId,
+        visibility_ceiling: 'world',
+        remote: false,
+        proposed_action: {
+          kind: 'tool_call',
+          tool_name: 'edit_file',
+          summary: 'Rename helper variable in parser.',
+          scope_tags: ['proactive_status_update', 'passing_retry'],
+        },
+      });
+      expect(conflictingEdit.items).toEqual([]);
+      expect(conflictingEdit.coverage.failures.some((f) => f.code === 'metadata_contradiction')).toBe(true);
+    });
   });
 }
