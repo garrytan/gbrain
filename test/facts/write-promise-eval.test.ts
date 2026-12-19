@@ -1102,4 +1102,129 @@ describe('Slice 1: Parser backward compatibility, redaction, adversarial strippi
     expect(sMixedBlind.complete_evidence_signalled).toBe(1);
     expect(sMixedBlind.complete_evidence_exchanges).toBeGreaterThanOrEqual(sMixedBlind.complete_evidence_signalled);
   });
+
+  test('non-committed correct/memory_propose receipts and structured object env.error envelopes never classify as committed', () => {
+    const cases: Array<{
+      name: string;
+      toolName: string;
+      input: Record<string, unknown>;
+      resultEnv: Record<string, unknown>;
+      expectedState: string;
+      expectedSubCode: string;
+    }> = [
+      {
+        name: 'correct-partial-obj-error',
+        toolName: 'mcp__gbrain__correct',
+        input: { entity: 'companies/acme-example', rule: 'acme-example uses quarterly billing' },
+        resultEnv: {
+          receipt_id: 'rcpt-1',
+          state: 'partial',
+          step: 'fact',
+          confirmed: false,
+          effect: { rule: 'active', fact: 'unchanged', standing: false },
+          error: { code: 'db_timeout', message: 'timed out updating fact' },
+        },
+        expectedState: 'attempted_write',
+        expectedSubCode: 'tool_error',
+      },
+      {
+        name: 'correct-conflicted',
+        toolName: 'mcp__gbrain__correct',
+        input: { entity: 'companies/acme-example', rule: 'acme-example uses quarterly billing' },
+        resultEnv: {
+          receipt_id: 'rcpt-2',
+          state: 'conflicted',
+          step: 'rule',
+          confirmed: false,
+          effect: { rule: 'none', fact: 'unchanged', standing: false },
+        },
+        expectedState: 'attempted_write',
+        expectedSubCode: 'tool_error',
+      },
+      {
+        name: 'correct-proposed',
+        toolName: 'mcp__gbrain__correct',
+        input: { entity: 'companies/acme-example', rule: 'acme-example uses quarterly billing' },
+        resultEnv: {
+          receipt_id: 'rcpt-3',
+          state: 'proposed',
+          confirmed: false,
+          effect: { rule: 'proposed', fact: 'unchanged', standing: false },
+        },
+        expectedState: 'attempted_write',
+        expectedSubCode: 'write_pending',
+      },
+      {
+        name: 'memory-propose-awaiting-owner',
+        toolName: 'mcp__gbrain__memory_propose',
+        input: { slug: 'companies/acme-example', summary: 'acme-example uses quarterly billing' },
+        resultEnv: {
+          status: 'awaiting_owner',
+          request_id: 'prop-1234',
+          kind: 'timeline',
+          target: 'companies/acme-example',
+        },
+        expectedState: 'attempted_write',
+        expectedSubCode: 'write_pending',
+      },
+      {
+        name: 'structured-object-error-no-is-error',
+        toolName: 'mcp__gbrain__remember',
+        input: { entity: 'companies/acme-example', fact: 'acme-example uses quarterly billing' },
+        resultEnv: {
+          error: { code: 'backend_timeout', message: 'statement timeout' },
+        },
+        expectedState: 'attempted_write',
+        expectedSubCode: 'tool_error',
+      },
+      {
+        name: 'correct-committed-positive-control',
+        toolName: 'mcp__gbrain__correct',
+        input: { entity: 'companies/acme-example', rule: 'acme-example uses quarterly billing' },
+        resultEnv: {
+          receipt_id: 'rcpt-ok',
+          state: 'committed',
+          confirmed: true,
+          effect: { rule: 'active', fact: 'replaced', standing: true },
+        },
+        expectedState: 'successful_durable_write',
+        expectedSubCode: 'committed_withdrawal_or_supersede',
+      },
+    ];
+
+    for (const c of cases) {
+      const p = join(workDir, `${c.name}.jsonl`);
+      writeFileSync(
+        p,
+        [
+          JSON.stringify({ type: 'user', timestamp: '2026-12-18T10:00:00Z', message: { role: 'user', content: 'Actually acme-example uses quarterly billing now.' } }),
+          JSON.stringify({
+            type: 'assistant',
+            timestamp: '2026-12-18T10:00:01Z',
+            message: {
+              role: 'assistant',
+              content: [
+                { type: 'text', text: "Got it, I'll remember acme-example uses quarterly billing." },
+                { type: 'tool_use', id: 'tu-env', name: c.toolName, input: c.input },
+              ],
+            },
+          }),
+          JSON.stringify({
+            type: 'user',
+            timestamp: '2026-12-18T10:00:02Z',
+            message: {
+              role: 'user',
+              content: [{ type: 'tool_result', tool_use_id: 'tu-env', is_error: false, content: [{ type: 'text', text: JSON.stringify(c.resultEnv) }] }],
+            },
+          }),
+        ].join('\n') + '\n',
+        'utf8',
+      );
+      const parsed = parseTranscript(p, { collectWriteResultMeta: true });
+      const summary = classifyTranscriptWritePromises(parsed, { transcriptPath: p });
+      expect(summary.findings).toHaveLength(1);
+      expect(summary.findings[0]!.execution_state).toBe(c.expectedState);
+      expect(summary.findings[0]!.sub_code).toBe(c.expectedSubCode);
+    }
+  });
 });

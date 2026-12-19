@@ -653,6 +653,9 @@ export function decodeWriteToolEnvelope(params: {
   if (code === 'write_pending') {
     return { status: 'write_pending', requestId: extractPendingRequestId(env), isWithdrawalOrSupersede, targetTokens };
   }
+  if (env.state === 'proposed' || env.status === 'awaiting_owner') {
+    return { status: 'write_pending', isWithdrawalOrSupersede, targetTokens };
+  }
   const envQuarantined =
     typeof env.quarantined === 'number' && typeof env.count === 'number'
       ? env.quarantined > 0 && env.quarantined >= env.count
@@ -695,8 +698,25 @@ export function decodeWriteToolEnvelope(params: {
     return { status: 'write_gate_flagged_inactive', isWithdrawalOrSupersede, targetTokens };
   }
 
-  // 5. Remaining errors
-  if (meta.isError === true || env.ok === false || (code !== null && env.ok !== true && typeof env.error === 'string')) {
+  // 5. Remaining non-committed / error envelopes
+  const hasStructuredError =
+    (typeof env.error === 'string' && env.error.trim().length > 0) ||
+    (isRecord(env.error) && Object.keys(env.error).length > 0) ||
+    env.error === true;
+  const hasNonCommittedState =
+    env.state === 'partial' ||
+    env.state === 'conflicted' ||
+    env.state === 'failed' ||
+    env.state === 'error' ||
+    env.status === 'error' ||
+    env.status === 'failed';
+  if (
+    meta.isError === true ||
+    env.ok === false ||
+    hasStructuredError ||
+    hasNonCommittedState ||
+    (code !== null && env.ok !== true)
+  ) {
     return { status: 'tool_error', isWithdrawalOrSupersede, targetTokens };
   }
 
