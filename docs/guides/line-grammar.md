@@ -148,7 +148,9 @@ pages link to it, most-referenced first. A bare-name link like
 `[[Dave Example]]` whose name matches an existing page in another directory
 shows that page in `existing_matches`, so the link can be rewritten by slug.
 Remote callers never see targets that only private pages reference. Writes from remote agents record their missing
-mention targets too (`wanted_pages.remote`, on by default).
+authored mention targets too (`wanted_pages.remote`, on by default).
+
+Imported transcript pages (`source_kind` `transcript:*` or `transcript_import` frontmatter) do not populate wanted pages. Wikilinks that look like bash/shell expressions or non-note asset filenames (images, PDFs, audio/video, archives, fonts, build artifacts) are also ignored as wanted targets, while handwritten note titles, entity slugs, and dotted domains (such as `companies/acme.io`) stay intact. On existing brains, running `gbrain extract --stale` (or `gbrain extract --stale --catch-up` on large brains) prunes stale transcript-origin `wanted_links` rows without modifying or deleting transcript pages.
 
 **Say to your agent:** *"Which people and companies do my notes link to that don't have pages yet?"*
 

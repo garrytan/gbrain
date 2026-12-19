@@ -16,8 +16,8 @@ import type { CliDispatchContext } from '../cli/command-table.ts';
 import { setCliExitVerdict } from '../core/cli-force-exit.ts';
 
 const HELP = `Usage:
-  gbrain transcripts archive run [--dry-run] [--embed] [--quiet-minutes N] [--max-bytes N] [--source S] [--json]
-  gbrain transcripts archive backfill --from YYYY-MM-DD [--to YYYY-MM-DD] [--dry-run] [--max-bytes N] [--source S] [--json]
+  gbrain transcripts archive run [--dry-run] [--embed] [--include-guardian] [--quiet-minutes N] [--max-bytes N] [--source S] [--json]
+  gbrain transcripts archive backfill --from YYYY-MM-DD [--to YYYY-MM-DD] [--dry-run] [--include-guardian] [--max-bytes N] [--source S] [--json]
   gbrain transcripts archive status [--source S] [--json]
   gbrain transcripts archive adopt-legacy --dir <folder> [--dry-run | --apply] [--source S] [--json]
   gbrain transcripts archive on | off [--json]
@@ -139,9 +139,11 @@ export async function runTranscriptsArchive(engine: BrainEngine, args: string[],
     maxBytes = parsed.bytes;
   }
   const makeContext = dispatch.makeContext;
+  const includeGuardian = rest.includes('--include-guardian');
   const result = await archive.runTranscriptArchive(engine, {
     mode: sub, dryRun, sourceId,
     ...(embed ? { embed: true } : {}),
+    ...(includeGuardian ? { includeGuardian: true } : {}),
     ...(quietMinutes !== undefined ? { quietMinutes } : {}),
     ...(maxBytes !== undefined ? { maxBytes } : {}),
     ...(makeContext ? { makeContext: (source: string) => makeContext(engine, { source }) } : {}),
