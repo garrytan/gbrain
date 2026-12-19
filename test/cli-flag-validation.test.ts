@@ -420,3 +420,33 @@ describe('#5700 subprocess smoke — the reported invocation fails loud', () => 
     expect(r.stdout).toMatch(/--content .*\(required: --content needs a value; omit --content, or put it last, to read stdin\)/);
   });
 });
+
+describe('#11521 unknown long flags with underscores', () => {
+  test('CLI_ONLY and op lanes reject underscore typos while keeping legal flags and passthrough intact', () => {
+    for (const command of ['doctor', 'search']) {
+      expect(validateCommandFlags(command, ['--json'])).toBeNull();
+      expect(validateCommandFlags(command, ['--', '--js_on'])).toBeNull();
+      expect(validateCommandFlags(command, ['---'])).toBeNull();
+      expect(validateCommandFlags(command, ['--js_on'])).toBe('--js_on');
+      expect(validateCommandFlags(command, ['--js_on=true'])).toBe('--js_on');
+      expect(validateCommandFlags(command, ['--_json'])).toBe('--_json');
+    }
+    // CLI_ONLY command rejects --source_id; op command with declared source_id accepts it and consumes its value.
+    expect(validateCommandFlags('doctor', ['--source_id', 'default'])).toBe('--source_id');
+    expect(validateCommandFlags('search', ['--source_id', 'default'])).toBeNull();
+    expect(validateCommandFlags('search', ['--source_id', '--weird-value'])).toBeNull();
+    expect(validateCommandFlags('search', ['--source_id', 'default', '--js_on'])).toBe('--js_on');
+    // --dry_run mirrors parseOpArgs on op commands (CLI-local boolean), while --edits_file stays refused (edit-file-args only reads hyphenated).
+    expect(validateCommandFlags('delete', ['notes/a', '--dry_run'])).toBeNull();
+    expect(validateCommandFlags('delete', ['notes/a', '--dry_run', 'false'])).toBeNull();
+    expect(validateCommandFlags('edit', ['notes/a', '--edits_file', 'e.json'])).toBe('--edits_file');
+    // Prototype-chain keys must never pass op.params lookup.
+    expect(validateCommandFlags('search', ['--__proto__'])).toBe('--__proto__');
+    expect(validateCommandFlags('search', ['--constructor'])).toBe('--constructor');
+    expect(validateCommandFlags('search', ['--no-constructor'])).toBe('--no-constructor');
+    // engine shadow redacts unknown underscore flags without echoing secrets.
+    const shadow = validateCommandFlags('engine', ['shadow', 'status', '--js_on=secret-val']);
+    expect(shadow).toContain('not shown');
+    expect(shadow).not.toContain('secret-val');
+  });
+});

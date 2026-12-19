@@ -332,4 +332,25 @@ describe('textClaims', () => {
     expect(performance.now() - t0).toBeLessThan(100);
     expect(craftedClaims.some(c => c.attribute === 'based in' && c.value === 'berlin')).toBe(false);
   });
+
+  test('#11542: heading-scoped pronoun and telegraphic clauses preserve numeric unit claims while rejecting bare numbers and expletive-It noise', () => {
+    const cobalt = ['Cobalt'];
+    const explicit = textClaims('Cobalt has 36 employees.', cobalt, { headingEntity: true });
+    const pronoun = textClaims('It has 36 employees.', cobalt, { headingEntity: true });
+    expect(explicit).toMatchObject([{ attribute: '@ has _ employees', value: '36', display: '36' }]);
+    expect(pronoun.map(c => [c.attribute, c.value])).toEqual(explicit.map(c => [c.attribute, c.value]));
+    expect(textClaims('They have 40 staff.', cobalt, { headingEntity: true }).map(c => [c.attribute, c.value])).toEqual([['@ have _ staff', '40']]);
+    expect(textClaims('The company has 50 people.', cobalt, { headingEntity: true }).map(c => [c.attribute, c.value])).toEqual([['@ has _ people', '50']]);
+    expect(textClaims('Has 36 employees.', cobalt, { headingEntity: true }).map(c => [c.attribute, c.value])).toEqual([['@ has _ employees', '36']]);
+    expect(textClaims('It has $12M ARR.', cobalt, { headingEntity: true }).map(c => [c.attribute, c.value])).toEqual([['@ has _ arr', '12m']]);
+    // Rejection controls: bare numbers, unscoped pronouns, expletive-It clauses, and competing subjects stay rejected.
+    expect(textClaims('It has 36.', cobalt, { headingEntity: true })).toEqual([]);
+    expect(textClaims('It is 36.', cobalt, { headingEntity: true })).toEqual([]);
+    expect(textClaims('It has 36 employees.', cobalt, { headingEntity: false })).toEqual([]);
+    expect(textClaims('It was 3 days ago.', cobalt, { headingEntity: true })).toEqual([]);
+    expect(textClaims('It has been 3 days.', cobalt, { headingEntity: true })).toEqual([]);
+    expect(textClaims('It had been 2 weeks.', cobalt, { headingEntity: true })).toEqual([]);
+    expect(textClaims('It is 100% clear.', cobalt, { headingEntity: true })).toEqual([]);
+    expect(textClaims('Beta Corp has 36 employees.', cobalt, { headingEntity: true })).toEqual([]);
+  });
 });

@@ -226,7 +226,7 @@ export async function splitFlagEquals(command: string, args: readonly string[]):
 export function findUnknownFlag(args: string[], legal: ReadonlySet<string>): string | null {
   for (const a of args) {
     if (a === '--') break;
-    const m = /^--([a-z0-9][a-z0-9-]*)(?:=[\s\S]*)?$/i.exec(a);
+    const m = /^--([a-z0-9_][a-z0-9_-]*)(?:=[\s\S]*)?$/i.exec(a);
     if (!m) continue;
     // Casing typo = unknown flag: every handler in the repo is
     // case-sensitive-lowercase, so `--MIGRATE-ONLY` passing validation would
