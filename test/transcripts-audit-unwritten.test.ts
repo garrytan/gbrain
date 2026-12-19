@@ -640,6 +640,11 @@ describe('Slice 2: Real PGLite --check-db zero-write enrichment, request_id join
       ).join('\n') + '\n',
       'utf8',
     );
+    // Seed a dedicated matching fact for companies/fund-a inside this test so it never relies on prior test state
+    await engine.executeRaw(
+      `INSERT INTO facts (source_id, entity_slug, fact, kind, visibility, source, source_session, created_at)
+       VALUES ('default', 'companies/fund-a', 'fund-a prefers developer tools seed rounds', 'fact', 'world', 'explicit', 'sess-undated', '2026-12-18T14:00:00Z')`,
+    );
     const fUndated = join(workDir, 'db-undated-failclosed.jsonl');
     writeFileSync(
       fUndated,

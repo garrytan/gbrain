@@ -188,15 +188,26 @@ function classifyMcpServerEntry(label: string, entry: unknown): McpServerKind {
   const e = entry as Record<string, unknown>;
   const url = typeof e.url === 'string' ? e.url : typeof e.serverUrl === 'string' ? e.serverUrl : '';
   if (url) {
-    const lower = url.toLowerCase();
+    let parsedUrl: URL | null = null;
+    try {
+      parsedUrl = new URL(url);
+    } catch {
+      return 'other_mcp';
+    }
+    if (parsedUrl.protocol !== 'http:' && parsedUrl.protocol !== 'https:') {
+      return 'other_mcp';
+    }
+    const host = parsedUrl.hostname.toLowerCase();
+    const pathname = parsedUrl.pathname.toLowerCase();
     // Check loopback BEFORE remote URL matching so local HTTP GBrain servers stay local_gbrain.
-    if (lower.includes('127.0.0.1') || lower.includes('localhost') || lower.includes('[::1]')) {
-      return isDefaultGbrainLabel(label) || lower.includes('gbrain') ? 'local_gbrain' : 'other_mcp';
+    if (host === '127.0.0.1' || host === 'localhost' || host === '::1' || host === '[::1]') {
+      return isDefaultGbrainLabel(label) || pathname.includes('gbrain') ? 'local_gbrain' : 'other_mcp';
     }
     if (
-      lower.includes('gbrain.io') ||
-      (/\/mcp(?:\b|\/|\?|$)/.test(lower) && (lower.includes('gbrain') || isDefaultGbrainLabel(label))) ||
-      (isDefaultGbrainLabel(label) && /^https?:\/\//.test(lower))
+      host === 'gbrain.io' ||
+      host.endsWith('.gbrain.io') ||
+      (/\/mcp(?:\b|\/|$)/.test(pathname) && (host.includes('gbrain') || isDefaultGbrainLabel(label))) ||
+      isDefaultGbrainLabel(label)
     ) {
       return 'remote_gbrain';
     }

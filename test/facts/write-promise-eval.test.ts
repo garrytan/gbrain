@@ -1219,5 +1219,100 @@ describe('Slice 1: Parser backward compatibility, redaction, adversarial strippi
       expect(summary.findings[0]!.execution_state).toBe(c.expectedState);
       expect(summary.findings[0]!.sub_code).toBe(c.expectedSubCode);
     }
+
+    // Additional non-committed receipt statuses (correct pending, bare status:pending, memory_propose denied/expired/cancelled/conflict)
+    const extraNonCommitted = [
+      { name: 'correct-pending', toolName: 'mcp__gbrain__correct', env: { receipt_id: 'r-p', state: 'pending', confirmed: false }, state: 'attempted_write', sub: 'write_pending' },
+      { name: 'bare-status-pending', toolName: 'mcp__gbrain__remember', env: { status: 'pending' }, state: 'attempted_write', sub: 'write_pending' },
+      { name: 'propose-denied', toolName: 'mcp__gbrain__memory_propose', env: { status: 'denied', request_id: 'p-1' }, state: 'intentional_non_retention', sub: 'policy_or_scope_refused' },
+      { name: 'propose-cancelled', toolName: 'mcp__gbrain__memory_propose', env: { status: 'cancelled', request_id: 'p-2' }, state: 'attempted_write', sub: 'write_cancelled' },
+      { name: 'propose-expired', toolName: 'mcp__gbrain__memory_propose', env: { status: 'expired', request_id: 'p-3' }, state: 'attempted_write', sub: 'tool_error' },
+      { name: 'propose-conflict', toolName: 'mcp__gbrain__memory_propose', env: { status: 'conflict', request_id: 'p-4' }, state: 'attempted_write', sub: 'tool_error' },
+    ] as const;
+    for (const c of extraNonCommitted) {
+      const p = join(workDir, `${c.name}.jsonl`);
+      writeFileSync(
+        p,
+        [
+          JSON.stringify({ type: 'user', timestamp: '2026-12-18T10:00:00Z', message: { role: 'user', content: 'Actually acme-example uses quarterly billing now.' } }),
+          JSON.stringify({
+            type: 'assistant',
+            timestamp: '2026-12-18T10:00:01Z',
+            message: {
+              role: 'assistant',
+              content: [
+                { type: 'text', text: "Got it, I'll remember acme-example uses quarterly billing." },
+                { type: 'tool_use', id: 'tu-ex', name: c.toolName, input: { entity: 'companies/acme-example', fact: 'acme-example quarterly billing' } },
+              ],
+            },
+          }),
+          JSON.stringify({
+            type: 'user',
+            timestamp: '2026-12-18T10:00:02Z',
+            message: {
+              role: 'user',
+              content: [{ type: 'tool_result', tool_use_id: 'tu-ex', is_error: false, content: [{ type: 'text', text: JSON.stringify(c.env) }] }],
+            },
+          }),
+        ].join('\n') + '\n',
+        'utf8',
+      );
+      const summary = classifyTranscriptWritePromises(parseTranscript(p, { collectWriteResultMeta: true }), { transcriptPath: p });
+      expect(summary.findings[0]!.execution_state).toBe(c.state);
+      expect(summary.findings[0]!.sub_code).toBe(c.sub);
+    }
+
+    // Follow-up anti-aliasing for non-committed writes: signalled overlapping e+1 refusal must yield target_match_ambiguous for unwritten e
+    const pAlias = join(workDir, 'followup-noncommitted-alias.jsonl');
+    writeFileSync(
+      pAlias,
+      [
+        JSON.stringify({ type: 'user', timestamp: '2026-12-18T10:00:00Z', message: { role: 'user', content: 'Actually acme-example switched to quarterly billing.' } }),
+        JSON.stringify({ type: 'assistant', timestamp: '2026-12-18T10:00:01Z', message: { role: 'assistant', content: "Got it, I'll remember acme-example uses quarterly billing." } }),
+        JSON.stringify({ type: 'user', timestamp: '2026-12-18T10:01:00Z', message: { role: 'user', content: 'Also remember acme-example renewal owner is alice-example.' } }),
+        JSON.stringify({
+          type: 'assistant',
+          timestamp: '2026-12-18T10:01:01Z',
+          message: {
+            role: 'assistant',
+            content: [
+              { type: 'text', text: "Got it, I'll remember acme-example renewal owner is alice-example." },
+              { type: 'tool_use', id: 'tu-al', name: 'mcp__gbrain__remember', input: { entity: 'companies/acme-example', fact: 'acme-example renewal owner is alice-example' } },
+            ],
+          },
+        }),
+        JSON.stringify({
+          type: 'user',
+          timestamp: '2026-12-18T10:01:02Z',
+          message: {
+            role: 'user',
+            content: [{ type: 'tool_result', tool_use_id: 'tu-al', is_error: true, content: [{ type: 'text', text: JSON.stringify({ code: 'secret_in_write' }) }] }],
+          },
+        }),
+      ].join('\n') + '\n',
+      'utf8',
+    );
+    const sAlias = classifyTranscriptWritePromises(parseTranscript(pAlias, { collectWriteResultMeta: true }), { transcriptPath: pAlias });
+    expect(sAlias.findings).toHaveLength(2);
+    expect(sAlias.findings[0]!.execution_state).toBe('incomplete_evidence');
+    expect(sAlias.findings[0]!.sub_code).toBe('target_match_ambiguous');
+    expect(sAlias.findings[1]!.execution_state).toBe('intentional_non_retention');
+    expect(sAlias.findings[1]!.sub_code).toBe('secret_or_pii_refused');
+
+    // URL host classification ignores spoofed query/path substrings
+    const spoofMap = resolveGbrainMcpServersFromRecords({
+      projectConfig: {
+        mcpServers: {
+          s1: { url: 'https://evil.example/gbrain.io' },
+          s2: { url: 'https://evil.example/?h=127.0.0.1&x=gbrain' },
+          s3: { url: 'http://127.0.0.1:8787/gbrain/mcp' },
+          s4: { url: 'https://app.gbrain.io/mcp' },
+        },
+      },
+    });
+    expect(spoofMap.get('s1')).toBe('other_mcp');
+    expect(spoofMap.get('s2')).toBe('other_mcp');
+    expect(spoofMap.get('s3')).toBe('local_gbrain');
+    expect(spoofMap.get('s4')).toBe('remote_gbrain');
   });
 });

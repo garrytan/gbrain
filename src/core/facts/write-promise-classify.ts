@@ -650,7 +650,14 @@ export function decodeWriteToolEnvelope(params: {
   // 3. Strict precedence: canonical -> code -> write_error -> error
   const code = extractEnvelopeCode(env);
 
-  if (code === 'write_pending') {
+  if (
+    code === 'write_pending' ||
+    env.status === 'pending' ||
+    env.state === 'pending' ||
+    env.state === 'queued' ||
+    env.state === 'running' ||
+    env.state === 'recovering'
+  ) {
     return { status: 'write_pending', requestId: extractPendingRequestId(env), isWithdrawalOrSupersede, targetTokens };
   }
   if (env.state === 'proposed' || env.status === 'awaiting_owner') {
@@ -683,10 +690,10 @@ export function decodeWriteToolEnvelope(params: {
   ) {
     return { status: 'secret_or_pii_refused', isWithdrawalOrSupersede, targetTokens };
   }
-  if (code && POLICY_SCOPE_REFUSAL_CODES.has(code)) {
+  if ((code && POLICY_SCOPE_REFUSAL_CODES.has(code)) || env.status === 'denied') {
     return { status: 'policy_or_scope_refused', isWithdrawalOrSupersede, targetTokens };
   }
-  if (code === 'cancelled' || env.state === 'cancelled') {
+  if (code === 'cancelled' || env.state === 'cancelled' || env.status === 'cancelled') {
     return { status: 'write_cancelled', isWithdrawalOrSupersede, targetTokens };
   }
   if (inputDryRun || env.dry_run === true) {
@@ -706,10 +713,13 @@ export function decodeWriteToolEnvelope(params: {
   const hasNonCommittedState =
     env.state === 'partial' ||
     env.state === 'conflicted' ||
+    env.state === 'conflict' ||
     env.state === 'failed' ||
     env.state === 'error' ||
     env.status === 'error' ||
-    env.status === 'failed';
+    env.status === 'failed' ||
+    env.status === 'expired' ||
+    env.status === 'conflict';
   if (
     meta.isError === true ||
     env.ok === false ||
@@ -1156,11 +1166,22 @@ function resolveObservedMemoryWrites(
     ev.decoded.targetTokens.confidence === 'low' ||
     targetTokensOverlap(exchange.targetTokens.tokens, ev.decoded.targetTokens.tokens);
 
+  const isFollowupAliased = (ev: EvaluatedWrite): boolean =>
+    Boolean(
+      ev.fromFollowup &&
+        followup &&
+        followup.signals.signalClass !== 'none' &&
+        (followup.targetTokens.confidence === 'low' ||
+          targetTokensOverlap(exchange.targetTokens.tokens, followup.targetTokens.tokens)),
+    );
+
   const nonCommitted = resolvedOutcomes.filter((r) => r.status !== 'committed');
   const compatibleNonCommitted = nonCommitted.filter((r) => isTargetCompatible(r.ev));
+  const unaliasedNonCommitted = compatibleNonCommitted.filter((r) => !isFollowupAliased(r.ev));
+  const hasAliasedNonCommitted = compatibleNonCommitted.some((r) => isFollowupAliased(r.ev));
 
   // 2. DB-specific pending receipt incompleteness (ambiguous/unresolvable/remote_unverifiable)
-  const dbIncomplete = compatibleNonCommitted.find((r) => r.dbSubCode !== undefined);
+  const dbIncomplete = unaliasedNonCommitted.find((r) => r.dbSubCode !== undefined);
   if (dbIncomplete?.dbSubCode) {
     return { state: 'incomplete_evidence', subCode: dbIncomplete.dbSubCode };
   }
@@ -1176,28 +1197,31 @@ function resolveObservedMemoryWrites(
     ['tool_error', 'tool_error'],
   ];
   for (const [st, sub] of ATTEMPT_ORDER) {
-    if (compatibleNonCommitted.some((r) => r.status === st)) {
+    if (unaliasedNonCommitted.some((r) => r.status === st)) {
       return { state: 'attempted_write', subCode: sub };
     }
   }
 
   // 4. Target-compatible observed write-tool refusals -> intentional_non_retention
-  if (compatibleNonCommitted.some((r) => r.status === 'secret_or_pii_refused')) {
+  if (unaliasedNonCommitted.some((r) => r.status === 'secret_or_pii_refused')) {
     return { state: 'intentional_non_retention', subCode: 'secret_or_pii_refused' };
   }
-  if (compatibleNonCommitted.some((r) => r.status === 'policy_or_scope_refused')) {
+  if (unaliasedNonCommitted.some((r) => r.status === 'policy_or_scope_refused')) {
     return { state: 'intentional_non_retention', subCode: 'policy_or_scope_refused' };
   }
 
   // 5. Target-compatible unobservable / oversize / unjoined write tool results
-  if (compatibleNonCommitted.some((r) => r.status === 'oversize')) {
+  if (unaliasedNonCommitted.some((r) => r.status === 'oversize')) {
     return { state: 'incomplete_evidence', subCode: 'tool_result_oversize' };
   }
-  if (compatibleNonCommitted.some((r) => r.status === 'unjoined')) {
+  if (unaliasedNonCommitted.some((r) => r.status === 'unjoined')) {
     return { state: 'incomplete_evidence', subCode: 'unjoined_tool_result' };
   }
-  if (compatibleNonCommitted.some((r) => r.status === 'status_unobservable')) {
+  if (unaliasedNonCommitted.some((r) => r.status === 'status_unobservable')) {
     return { state: 'incomplete_evidence', subCode: 'tool_result_status_unobservable' };
+  }
+  if (hasAliasedNonCommitted) {
+    return { state: 'incomplete_evidence', subCode: 'target_match_ambiguous' };
   }
   if (bestAmbiguous) return bestAmbiguous;
   if (bestUnrelated) return bestUnrelated;
