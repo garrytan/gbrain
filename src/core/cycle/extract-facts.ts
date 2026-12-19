@@ -801,7 +801,10 @@ async function expireDeletedPageFactsManaged(engine: BrainEngine, authority: Mai
         if (expired.length > 0) return expired;
         if (stillHeld === undefined) {
           const holds = await listFenceHolds(engine, [sourceId], slug);
-          stillHeld = holds.some(h => h.kind === FACT_FENCE_KIND && h.reason === 'no_proof' && h.writer === 'deleted_page');
+          const deletedAtMs = new Date(snapshot.page.deleted_at).getTime();
+          stillHeld = holds.some(h => h.kind === FACT_FENCE_KIND && h.reason === 'no_proof' && h.writer === 'deleted_page'
+            && !(snapshot.page.body_storage === 'segmented' && h.read === 'segmented')
+            && new Date(h.since).getTime() >= deletedAtMs);
         }
         if (stillHeld) return [];
       }
@@ -1147,7 +1150,7 @@ export async function runExtractFacts(
     const expireDeadline = expireBudgetMs !== undefined ? Date.now() + expireBudgetMs : undefined;
     const expired = managed
       ? await expireDeletedPagesManaged(engine, sourceId, managedAuthority, result.warnings, opts.signal, expireDeadline)
-      : await expireDeletedPagesUnmanaged(engine, sourceId, opts.signal, expireDeadline);
+      : await expireDeletedPagesUnmanaged(engine, sourceId, result.warnings, opts.signal, expireDeadline);
     result.factsExpiredForDeletedPages = expired.length;
   };
   const deferDeletedExpiry = Boolean(opts.slugs && opts.slugs.length > 0);
@@ -1424,17 +1427,23 @@ async function deletedPagesWithActiveFacts(engine: BrainEngine, sourceId: string
 }
 
 async function expireDeletedPagesUnmanaged(engine: BrainEngine, sourceId: string,
-  signal?: AbortSignal, deadlineMs?: number): Promise<Array<{ id: number }>> {
+  warnings: string[], signal?: AbortSignal, deadlineMs?: number): Promise<Array<{ id: number }>> {
   const expired: Array<{ id: number }> = [];
   const candidates = await deletedPagesWithActiveFacts(engine, sourceId);
   for (let i = 0; i < candidates.length; i++) {
     if (i > 0 && i % FACTS_WALK_YIELD_EVERY === 0) await new Promise(r => setTimeout(r, 0));
     if (isAborted(signal) || (deadlineMs !== undefined && Date.now() > deadlineMs)) break;
     const { slug } = candidates[i]!;
-    expired.push(...(await maintenanceTransaction(engine, async tx => {
-      await tx.lockPageKeys([{ sourceId, slug }]);
-      return expireDeletedPageFacts(tx, sourceId, slug, null);
-    })).map(id => ({ id })));
+    try {
+      expired.push(...(await maintenanceTransaction(engine, async tx => {
+        await tx.lockPageKeys([{ sourceId, slug }]);
+        return expireDeletedPageFacts(tx, sourceId, slug, null);
+      })).map(id => ({ id })));
+    } catch (error) {
+      if (isAborted(signal)) throw error;
+      rethrowCapabilityRefusal(error);
+      warnings.push(`FACTS_EXPIRE_FAILED: ${slug}: ${(error instanceof Error ? error.message : String(error)).slice(0, 200)}`);
+    }
   }
   return expired;
 }

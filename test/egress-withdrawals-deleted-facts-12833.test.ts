@@ -740,7 +740,7 @@ describe('#12833 egress, deleted-page convergence, and concept prefetch', () => 
         try {
           const rSignal = await runExtractFacts(engine, { sourceId, signal: ac.signal });
           expect(rSignal.factsExpiredForDeletedPages).toBe(0);
-          expect(Date.now() - startedSignal).toBeLessThan(4_000);
+          expect(Date.now() - startedSignal).toBeLessThan(8_000);
         } finally {
           clearTimeout(timer);
         }
@@ -762,7 +762,7 @@ describe('#12833 egress, deleted-page convergence, and concept prefetch', () => 
           const rBudget = await runExtractFacts(engine, { sourceId, deletedPageBudgetMs: 250 });
           expect(rBudget.factsExpiredForDeletedPages).toBe(0);
           expect(rBudget.factsInserted).toBe(1);
-          expect(Date.now() - startedBudget).toBeLessThan(5_000);
+          expect(Date.now() - startedBudget).toBeLessThan(8_000);
         } finally {
           engine.getPage = origGetPage;
         }

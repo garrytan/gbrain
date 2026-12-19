@@ -790,7 +790,9 @@ async function runCoordinatedPurgeWaves(
         deferFrom(index, `Not submitted: ${room.used} ${room.scope} outstanding write requests are in use, and this run submits only below ${room.limit}${share < 1 ? ` (a background run stops at ${Math.round(share * 100)}% of the cap, persistence.capacity.background_pause_pct)` : ''}; the next run submits it.`);
         break;
       }
-      waveLimit = waveOwed ? Math.min(PURGE_SWEEP_BATCH_MEMBERS, room.room) : 1;
+      // Pipeline multi-item owed waves only when deferral is active or on manual runs; automatic runs with
+      // write deferral disabled stay serial so un-waited queued trailing members never accumulate failure parks.
+      waveLimit = waveOwed && (deferral !== null || !opts.automatic) ? Math.min(PURGE_SWEEP_BATCH_MEMBERS, room.room) : 1;
     } catch (error) {
       if (isWriteCapacityWait(error)) { deferFrom(index, `Not submitted: ${error.message}; the next run submits it.`); break; }
       await handleItemError(first, error);
@@ -818,8 +820,10 @@ async function runCoordinatedPurgeWaves(
           },
         };
         const admitted = await admitPageMutation(waveCtx, input);
+        const mixedQueue = wave.length > 0 && (admitted.row.worktree_id ?? null) !== (wave[0]!.admitted.row.worktree_id ?? null);
         wave.push({ row, pageId: Number(snapshot.page.id), ctx: waveCtx, input, admitted });
         index++;
+        if (mixedQueue) break;
       } catch (error) {
         if (isWriteCapacityWait(error)) { capacityStoppedAt = { index, reason: `Not submitted: ${error.message}; the next run submits it.` }; break; }
         const kind = await handleItemError(row, error);
@@ -866,19 +870,25 @@ async function runCoordinatedPurgeWaves(
             stillPending.push({ item: t, state: current?.state ?? t.admitted.row.state });
           }
         }
-        const tail = stillPending.at(-1);
+        // Pin deferral only to a pending tail on the SAME FIFO worktree_id queue as item so a separate queue
+        // (e.g., DB-only vs file-backed) can never commit early and release the hold while item is still running.
+        const itemWorktree = item.admitted.row.worktree_id ?? null;
+        const tail = stillPending.filter(p => (p.item.admitted.row.worktree_id ?? null) === itemWorktree).at(-1);
         if (tail && deferral && principal) {
           const tailErr = new OperationError('write_pending', `Purge request ${tail.item.admitted.row.request_id} is still pending.`,
             `The wave tail purge request is still pending after the publish wait; inspect it with ${writeStatusCommand(tail.item.admitted.row.request_id)} and let the next run reconcile it.`);
           tailErr.writeRequest = { request_id: tail.item.admitted.row.request_id, state: tail.state === 'queued' ? 'queued' : 'running', retry_after_ms: 1000 };
           const entry = await deferral.defer(tailErr, { sourceId: tail.item.row.source_id, subject: `${tail.item.row.source_id}/${tail.item.row.slug}`, principal });
           const heldFirst = deferral.hold(item.row.source_id);
+          const pinnedId = (entry ?? heldFirst)!.request_id;
           acc.blocked.push({ source_id: item.row.source_id, slug: item.row.slug, code: DREAM_WRITE_DEFERRED_CODE,
-            reason: `Accepted and still pending after the publish wait (request_id ${item.admitted.row.request_id}); the next run reconciles wave tail ${(entry ?? heldFirst)!.request_id} first (${writeStatusCommand((entry ?? heldFirst)!.request_id)}).` });
+            reason: `Accepted and still pending after the publish wait (request_id ${item.admitted.row.request_id}); the next run reconciles wave tail ${pinnedId} first (${writeStatusCommand(pinnedId)}).` });
           for (const { item: p } of stillPending) {
             if (p !== tail.item) deferral.hold(p.row.source_id);
             acc.blocked.push({ source_id: p.row.source_id, slug: p.row.slug, code: DREAM_WRITE_DEFERRED_CODE,
-              reason: `Accepted and still pending after the publish wait (request_id ${p.admitted.row.request_id}); the next run reconciles it first (${writeStatusCommand(p.admitted.row.request_id)}).` });
+              reason: p === tail.item
+                ? `Accepted and still pending after the publish wait (request_id ${p.admitted.row.request_id}); the next run reconciles it first (${writeStatusCommand(p.admitted.row.request_id)}).`
+                : `Accepted and still pending after the publish wait (request_id ${p.admitted.row.request_id}); the next run reconciles wave tail ${pinnedId} first (${writeStatusCommand(pinnedId)}).` });
           }
         } else {
           await handleItemError(item.row, error);
@@ -886,9 +896,7 @@ async function runCoordinatedPurgeWaves(
             const heldTrailing = deferral?.hold(p.row.source_id);
             if (heldTrailing) {
               acc.blocked.push({ source_id: p.row.source_id, slug: p.row.slug, code: DREAM_WRITE_DEFERRED_CODE,
-                reason: `Accepted and still pending behind an earlier purge in source ${p.row.source_id} (request_id ${p.admitted.row.request_id}); the next run reconciles it first (${writeStatusCommand(heldTrailing.request_id)}).` });
-            } else if (opts.automatic) {
-              await recordTerminalFailure(p.row, 'write_pending', pendingPurgeReason(p.admitted.row.request_id));
+                reason: `Accepted and still pending behind an earlier purge in source ${p.row.source_id} (request_id ${p.admitted.row.request_id}); the next run reconciles ${heldTrailing.request_id} first (${writeStatusCommand(heldTrailing.request_id)}).` });
             } else {
               acc.deferred++;
               acc.blocked.push({ source_id: p.row.source_id, slug: p.row.slug, code: 'write_pending', reason: pendingPurgeReason(p.admitted.row.request_id) });
