@@ -239,7 +239,7 @@ export async function performFullSync(
     if (err instanceof UnreadablePathsAbort) {
       const rr = reconcileResult ?? { deleted: 0, reexportFailures: [] as ReexportFailure[], uncheckable: [] as UncheckablePath[] };
       if (rr.deleted > 0) await sweepOrphanedRenameSentinels(engine, fullSourceId, fullFailureSet);
-      if (rr.uncheckable.length === 0) serr(formatUncheckableWarning(importUnreadable, 'full sync'));
+      if (rr.uncheckable.length === 0) serr(formatUncheckableWarning(importUnreadable, 'full sync', syncScopeRoot));
       serr(
         `[sync] full sync encountered unreadable path(s) — reporting partial; ` +
         `sync anchor unchanged at ${previousCommit ? previousCommit.slice(0, 8) : '<initial>'}.`,
@@ -569,7 +569,7 @@ async function reconcileFullSyncDeletes(
         if (bad) uncheckable.push(bad);
         else confirmed.push(slug);
       }
-      if (uncheckable.length > 0) serr(formatUncheckableWarning(uncheckable, 'full sync'));
+      if (uncheckable.length > 0) serr(formatUncheckableWarning(uncheckable, 'full sync', rowRoot));
       staleSlugs = confirmed;
     }
     const plan = {

@@ -1,6 +1,11 @@
 import type {BrainEngine} from '../engine.ts';
 import {renderFragment} from './fragment.ts';
+import {projectionEligibleSql} from '../eligibility/sql.ts';
+import {withEngineScope} from '../engine-scope.ts';
+import {recordSchemaVersionIfKnown,schemaVersionSeen} from '../migrate-pending.ts';
 import {openedFactRowSql} from '../persistence/context.ts';
+import {factOriginAllowedOnSlugSql} from '../access/member-facts.ts';
+import {withoutCallerAccess} from '../search/private-visibility.ts';
 import {trustRankSql} from '../trust/tier.ts';
 import type {LegacyUnscopedRead} from './brands.ts';
 import {sqlFragment,trustedSql} from './fragment.ts';
@@ -43,18 +48,34 @@ export async function listOccupiedFenceRowNums(raw: Pick<BrainEngine, 'executeRa
 }
 
 export async function listTrustedPrivateCopies(raw: Pick<BrainEngine, 'executeRaw'>, sourceId: string, slug: string, restated: readonly FenceRestatement[]): Promise<TrustedPrivateCopy[]> {
-  const { text, params } = renderFragment(sqlFragment`${trustedSql(`SELECT DISTINCT ON (r.row_num) r.row_num, f.id, f.visibility, f.trust_tier
-      FROM jsonb_to_recordset($3::text::jsonb) AS r(row_num integer, fact text, entity text)
-      JOIN facts f ON f.source_id = $1 AND f.expired_at IS NULL AND (f.source_markdown_slug = $2 OR f.entity_slug = r.entity)
-        AND f.fact = r.fact AND f.visibility <> 'world' AND `)}${trustedSql(trustRankSql('f.trust_tier'))}${trustedSql(' > ')}${trustedSql(WRITER_RANK_SQL)}${trustedSql(`
-      WHERE (f.source_markdown_slug = $2
-          AND NOT EXISTS (SELECT 1 FROM facts w WHERE w.source_id = $1 AND w.source_markdown_slug = $2 AND w.expired_at IS NULL AND w.visibility = 'world' AND w.fact = f.fact))
-        OR (f.entity_slug = r.entity AND f.source_markdown_slug IS DISTINCT FROM $2 AND (f.valid_until IS NULL OR f.valid_until > now())
-          AND NOT EXISTS (SELECT 1 FROM facts w WHERE w.source_id = $1 AND w.entity_slug = r.entity AND w.expired_at IS NULL AND w.visibility = 'world'
-            AND w.fact = f.fact AND (w.valid_until IS NULL OR w.valid_until > now())))
-      ORDER BY r.row_num, COALESCE(f.source_markdown_slug = $2, false) DESC, f.id`)}`);
-  if (params.length) throw new Error('listTrustedPrivateCopies: the statement must bind no fragment values');
-  return raw.executeRaw<TrustedPrivateCopy>(text, [sourceId, slug, JSON.stringify(restated.map(r => ({ row_num: r.row_num, fact: r.fact, entity: r.entity ?? null })))]);
+  if (!restated.length) return [];
+  const payload = JSON.stringify(restated.map(r => ({ row_num: r.row_num, fact: r.fact, entity: r.entity ?? null })));
+  const candFrag = renderFragment(sqlFragment`SELECT r.row_num, f.id, f.visibility, f.trust_tier, f.fact, f.entity_slug,
+        (f.source_markdown_slug = ${slug}::text) AS same_page
+      FROM jsonb_to_recordset(${payload}::text::jsonb) AS r(row_num integer, fact text, entity text)
+      JOIN facts f ON f.source_id = ${sourceId} AND f.expired_at IS NULL AND (f.source_markdown_slug = ${slug}::text OR f.entity_slug = r.entity)
+        AND f.fact = r.fact AND f.visibility <> 'world' AND ${trustedSql(trustRankSql('f.trust_tier'))} > ${trustedSql(WRITER_RANK_SQL)}
+      WHERE f.source_markdown_slug = ${slug}::text
+         OR (f.entity_slug = r.entity AND f.source_markdown_slug IS DISTINCT FROM ${slug}::text AND (f.valid_until IS NULL OR f.valid_until > now()))
+      ORDER BY r.row_num, COALESCE(f.source_markdown_slug = ${slug}::text, false) DESC, f.id`);
+  const candidates = await raw.executeRaw<{ row_num: number; id: number; visibility: string; trust_tier: string; fact: string; entity_slug: string | null; same_page: boolean }>(candFrag.text, candFrag.params);
+  if (!candidates.length) return [];
+  if ('kind' in raw && schemaVersionSeen(raw as BrainEngine) === undefined) await recordSchemaVersionIfKnown(raw as BrainEngine);
+  const candPayload = JSON.stringify(candidates.map(c => ({ row_num: Number(c.row_num), id: Number(c.id), visibility: c.visibility, trust_tier: c.trust_tier, fact: c.fact, entity_slug: c.entity_slug ?? null, same_page: Boolean(c.same_page) })));
+  const build = () => withoutCallerAccess(() => renderFragment(sqlFragment`SELECT DISTINCT ON (c.row_num) c.row_num, c.id, c.visibility, c.trust_tier
+      FROM jsonb_to_recordset(${candPayload}::text::jsonb) AS c(row_num integer, id bigint, visibility text, trust_tier text, fact text, entity_slug text, same_page boolean)
+      CROSS JOIN (SELECT ${slug}::text AS target_slug) tgt
+      WHERE NOT EXISTS (
+        SELECT 1 FROM facts w
+        WHERE w.source_id = ${sourceId} AND w.expired_at IS NULL AND w.visibility = 'world' AND w.fact = c.fact
+          AND ((c.same_page AND w.source_markdown_slug = tgt.target_slug)
+            OR (NOT c.same_page AND w.entity_slug = c.entity_slug AND (w.valid_until IS NULL OR w.valid_until > now())))
+          AND ${trustedSql(projectionEligibleSql('facts', 'w', undefined))}
+          AND ${trustedSql(factOriginAllowedOnSlugSql('w', 'tgt.target_slug', true, { requireTargetNonPrivate: true, requireEntityWithinTarget: true }))}
+      )
+      ORDER BY c.row_num, c.same_page DESC, c.id`));
+  const { text, params } = 'kind' in raw ? withEngineScope(raw as BrainEngine, build) : build();
+  return raw.executeRaw<TrustedPrivateCopy>(text, params);
 }
 
 export async function readLiveFenceFactAt(raw: Pick<BrainEngine, 'executeRaw'>, sourceId: string, slug: string, rowNum: number): Promise<{ id: number; trust_tier: string } | null> {

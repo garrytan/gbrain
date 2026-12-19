@@ -13,11 +13,10 @@
 //! purge marked in `needs_rederive` (`generations/needs_rederive.rs`). The facts store keeps no `page_readers` column
 //! (`privacy.rs`): a page names readers here only through a `readable_by` key, and sits under a folder through the store's folder rules. rust/docs/store/facts.md, "Group 5", lists what each member answers.
 
-use super::repair::folder_restricted;
 use super::{
     FactRecord, OwnerOnlyCache, PrivacyPolicy, ROW, any_entity_slug, bigint, count_arg,
-    fact_by_number, hidden_by_deleted_page, hidden_by_policy, hidden_by_quarantine, page_rows,
-    real,
+    fact_by_number, hidden_by_deleted_page, hidden_by_policy, hidden_by_quarantine,
+    is_readers_sourced_fact, page_rows, real,
 };
 use crate::Store;
 use crate::alias_fanout_reads::alias_row_exists;
@@ -305,10 +304,18 @@ impl Store {
         let limit = count_arg(OP, "limit", q.limit)?;
         let read = self.read()?;
         let now = self.env.now_micros();
-        let mut rows: Vec<FactRecord> = super::entity_rows(&*read, &q.source_id, &q.entity_slug)?
-            .into_iter()
-            .filter(|r| r.active(now))
-            .collect();
+        let mut withdrawals = crate::trust::withdrawals::LedgerCache::default();
+        let mut rows: Vec<FactRecord> = Vec::new();
+        for r in super::entity_rows(&*read, &q.source_id, &q.entity_slug)? {
+            if r.active(now)
+                && !super::hidden_by_deleted_page(&*read, &r)?
+                && !super::hidden_by_quarantine(&*read, &r)?
+                && !super::hidden_by_rederive(&*read, &r)?
+                && !super::hidden_by_withdrawal(&*read, &r, &mut withdrawals)?
+            {
+                rows.push(r);
+            }
+        }
         rows.sort_by(|a, b| b.confidence.total_cmp(&a.confidence).then(b.id.cmp(&a.id)));
         Ok(rows
             .iter()
@@ -485,12 +492,41 @@ impl Store {
             &[("sourceId", &q.source_id), ("slug", &q.slug)],
         )?;
         let read = self.read()?;
-        let mut rows: Vec<FactRecord> = page_rows(&*read, &q.source_id, &q.slug)?
-            .into_iter()
-            .filter(|r| {
-                !r.source.starts_with("cli:") && !(r.row_num.is_none() && r.expired_at_us.is_some())
-            })
-            .collect();
+        let target_page = read_page(&*read, &q.source_id, &q.slug)?;
+        let mut owner_only = super::privacy::OwnerOnlyCache::default();
+        let mut withdrawals = crate::trust::withdrawals::LedgerCache::default();
+        let mut rows: Vec<FactRecord> = Vec::new();
+        for r in page_rows(&*read, &q.source_id, &q.slug)? {
+            if r.source.starts_with("cli:") || (r.row_num.is_none() && r.expired_at_us.is_some()) {
+                continue;
+            }
+            if r.row_num.is_none() {
+                let target_ok = match target_page.as_ref() {
+                    Some(tp) if tp.deleted_at_us.is_some() => false,
+                    Some(tp) => super::privacy::fact_origin_allowed_on_target(
+                        &*read,
+                        &r,
+                        tp,
+                        false,
+                        &mut owner_only,
+                    )?,
+                    None => super::privacy::fact_origin_allowed_on_absent_slug(
+                        &*read,
+                        &r,
+                        &mut owner_only,
+                    )?,
+                };
+                if !target_ok
+                    || hidden_by_deleted_page(&*read, &r)?
+                    || hidden_by_quarantine(&*read, &r)?
+                    || super::hidden_by_rederive(&*read, &r)?
+                    || super::hidden_by_withdrawal(&*read, &r, &mut withdrawals)?
+                {
+                    continue;
+                }
+            }
+            rows.push(r);
+        }
         rows.sort_by_key(|r| (r.row_num.is_none(), r.row_num, r.id));
         let time = |us: Option<i64>| us.map(iso);
         Ok(rows
@@ -519,22 +555,39 @@ impl Store {
         if !read_source(&*read, source_id)?.is_some_and(|s| s.local_path.is_some()) {
             return Ok(Vec::new());
         }
+        let mut owner_only = super::privacy::OwnerOnlyCache::default();
+        let mut withdrawals = crate::trust::withdrawals::LedgerCache::default();
         let mut counts: BTreeMap<String, u64> = BTreeMap::new();
         for row in super::source_rows(&*read, source_id)? {
             let Some(entity) = &row.entity_slug else {
                 continue;
             };
             if row.row_num.is_none() && row.dimension.is_none() && row.expired_at_us.is_none() {
-                *counts.entry(entity.clone()).or_default() += 1;
+                let Some(target) =
+                    read_page(&*read, source_id, entity)?.filter(|p| p.deleted_at_us.is_none())
+                else {
+                    continue;
+                };
+                if !hidden_by_deleted_page(&*read, &row)?
+                    && !hidden_by_quarantine(&*read, &row)?
+                    && !super::hidden_by_rederive(&*read, &row)?
+                    && !super::hidden_by_withdrawal(&*read, &row, &mut withdrawals)?
+                    && super::privacy::fact_origin_allowed_on_target(
+                        &*read,
+                        &row,
+                        &target,
+                        false,
+                        &mut owner_only,
+                    )?
+                {
+                    *counts.entry(entity.clone()).or_default() += 1;
+                }
             }
         }
-        let mut out = Vec::new();
-        for (entity, n) in counts {
-            if read_page(&*read, source_id, &entity)?.is_some_and(|p| p.deleted_at_us.is_none()) {
-                out.push(json!({ "entity_slug": entity, "n": n }));
-            }
-        }
-        Ok(out)
+        Ok(counts
+            .into_iter()
+            .map(|(entity, n)| json!({ "entity_slug": entity, "n": n }))
+            .collect())
     }
 
     /// `countUnconsolidatedFactsBySource` (src/core/cycle/phases/consolidate.ts): per `(source_id, entity_slug)` the
@@ -556,25 +609,41 @@ impl Store {
                 && q.source_id.as_deref().is_none_or(|s| s == r.source_id)
         })?;
         let mut buckets: BTreeMap<(&str, &str), i64> = BTreeMap::new();
+        let mut owner_only = super::privacy::OwnerOnlyCache::default();
+        let mut withdrawals = crate::trust::withdrawals::LedgerCache::default();
         for row in &rows {
             let entity = row.entity_slug.as_deref().unwrap_or_default();
-            if !read_page(&*read, &row.source_id, entity)?
-                .is_some_and(|p| p.deleted_at_us.is_none())
-            {
+            let Some(entity_page) =
+                read_page(&*read, &row.source_id, entity)?.filter(|p| p.deleted_at_us.is_none())
+            else {
                 continue;
-            }
-            // `readersSourcedFactSql`: the row's own page (deleted or not) names readers or sits
-            // under a folder rule or a pending prefix.
-            let readers = match &row.source_markdown_slug {
-                Some(slug) => match read_page(&*read, &row.source_id, slug)? {
-                    Some(p) => {
-                        p.frontmatter.contains_key("readable_by") || folder_restricted(&*read, &p)?
-                    }
-                    None => false,
-                },
-                None => false,
             };
-            if !readers {
+            // `projectionEligibleSql` + `readersSourcedFactSql` + `factOriginAllowedOnTargetSql`:
+            // exclude withdrawn, suppressed-origin, reader-restricted, or disallowed-origin facts so
+            // they never consolidate into takes wider than their origin while preserving same-source
+            // owner-only consolidation.
+            let target_unlabelled = super::access_readers(&entity_page.frontmatter).is_none()
+                && !entity_page.frontmatter.contains_key("readable_by")
+                && super::privacy::stamped_rules(&*read, &entity_page)?.is_empty()
+                && !crate::access_rules::pending_covers(
+                    &*read,
+                    &entity_page.source_id,
+                    &entity_page.slug,
+                )?;
+            if target_unlabelled
+                && !hidden_by_deleted_page(&*read, row)?
+                && !hidden_by_quarantine(&*read, row)?
+                && !super::hidden_by_rederive(&*read, row)?
+                && !super::hidden_by_withdrawal(&*read, row, &mut withdrawals)?
+                && !is_readers_sourced_fact(&*read, row)?
+                && super::privacy::fact_origin_allowed_on_target(
+                    &*read,
+                    row,
+                    &entity_page,
+                    true,
+                    &mut owner_only,
+                )?
+            {
                 *buckets.entry((&row.source_id, entity)).or_default() += 1;
             }
         }
@@ -747,6 +816,7 @@ impl Store {
         let read = self.read()?;
         let mut count = 0;
         let mut owner_only = OwnerOnlyCache::default();
+        let mut withdrawals = crate::trust::withdrawals::LedgerCache::default();
         for slug in slugs {
             for row in super::entity_rows(&*read, &q.source_id, slug)? {
                 if row.expired_at_us.is_none()
@@ -755,6 +825,7 @@ impl Store {
                     && !hidden_by_deleted_page(&*read, &row)?
                     && !hidden_by_quarantine(&*read, &row)?
                     && !super::hidden_by_rederive(&*read, &row)?
+                    && !super::hidden_by_withdrawal(&*read, &row, &mut withdrawals)?
                     && trust.admits(&*read, "facts", row.id, row.tier())?
                 {
                     count += 1;

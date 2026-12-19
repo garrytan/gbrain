@@ -154,6 +154,17 @@ fn reason_of(
         return Ok(Some(reason));
     }
     if let Some(prov) = &provenance
+        && let Some(page) = read_page(read, &f.source_id, prov)?
+        && derivation_private(read, &page, false)?
+    {
+        return Ok(Some("provenance_private"));
+    }
+    if super::privacy::derivation_inputs_keep_private(read, f.id)?
+        || super::privacy::renamed_origin_keeps_private(read, f)?
+    {
+        return Ok(Some("provenance_private"));
+    }
+    if let Some(prov) = &provenance
         && let Some(reason) = page_reason(
             read,
             &f.source_id,

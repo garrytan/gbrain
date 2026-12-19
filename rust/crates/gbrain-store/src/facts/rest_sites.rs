@@ -119,20 +119,31 @@ fn conflict_pairs(
     now: i64,
 ) -> Result<Vec<Value>> {
     let rows = source_rows(read, source_id)?;
-    let claims: Vec<Claim> = rows
-        .iter()
-        .filter(|r| r.active(now) && !audits.contains(&r.source))
-        .filter_map(|r| {
-            let value = r.claim_value?;
-            r.entity_slug.as_ref()?;
-            r.claim_metric.as_ref()?;
-            Some(Claim {
-                row: r,
-                value,
-                bucket: claim_bucket(r.claim_period.as_deref(), r.at_us()),
-            })
-        })
-        .collect();
+    let mut withdrawals = crate::trust::withdrawals::LedgerCache::default();
+    let mut claims: Vec<Claim> = Vec::new();
+    for r in &rows {
+        if !r.active(now) || audits.contains(&r.source) {
+            continue;
+        }
+        let Some(value) = r.claim_value else {
+            continue;
+        };
+        if r.entity_slug.is_none() || r.claim_metric.is_none() {
+            continue;
+        }
+        if super::hidden_by_deleted_page(read, r)?
+            || super::hidden_by_quarantine(read, r)?
+            || super::hidden_by_rederive(read, r)?
+            || super::hidden_by_withdrawal(read, r, &mut withdrawals)?
+        {
+            continue;
+        }
+        claims.push(Claim {
+            row: r,
+            value,
+            bucket: claim_bucket(r.claim_period.as_deref(), r.at_us()),
+        });
+    }
     let proposed: HashSet<(i64, i64)> = all_proposals(read)?
         .into_iter()
         .filter(|p| p.source_id == source_id)
@@ -353,6 +364,7 @@ impl Store {
         let now = self.env.now_micros();
         let read = self.read()?;
         let mut owner_only = OwnerOnlyCache::default();
+        let mut withdrawals = crate::trust::withdrawals::LedgerCache::default();
         let mut readable = |row: &FactRecord| -> Result<bool> {
             Ok(row.active(now)
                 && (!q.remote || row.visibility == "world")
@@ -360,6 +372,7 @@ impl Store {
                 && !hidden_by_deleted_page(&*read, row)?
                 && !hidden_by_quarantine(&*read, row)?
                 && !super::hidden_by_rederive(&*read, row)?
+                && !super::hidden_by_withdrawal(&*read, row, &mut withdrawals)?
                 && trust.admits(&*read, "facts", row.id, row.tier())?)
         };
         let mut out = Vec::new();
