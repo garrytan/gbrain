@@ -543,145 +543,6 @@ function findMatchedException(
   return null;
 }
 
-const LEXICAL_STOPWORDS = new Set([
-  'the', 'and', 'for', 'with', 'this', 'that', 'from', 'into', 'have', 'will',
-  'are', 'was', 'were', 'been', 'being', 'has', 'had', 'does', 'did', 'not',
-  'but', 'can', 'could', 'would', 'should', 'may', 'might', 'must', 'shall',
-  'what', 'when', 'where', 'which', 'who', 'how', 'why', 'all', 'any', 'both',
-  'each', 'few', 'more', 'most', 'other', 'some', 'such', 'only', 'own', 'same',
-  'than', 'too', 'very', 'just', 'also', 'now', 'then', 'here', 'there', 'about',
-  'after', 'before', 'during', 'under', 'over', 'between', 'through', 'without',
-  'within', 'while', 'until', 'unless', 'new', 'old', 'current', 'project', 'rule',
-  'policy', 'use', 'run', 'set', 'get', 'check', 'make', 'per', 'via', 'off',
-  'out', 'our', 'your', 'their', 'its', 'please', 'agent', 'owner', 'team', 'user',
-  'users', 'require', 'requires', 'required', 'always', 'never', 'using', 'based',
-  'ensure', 'confirm', 'update', 'updates',
-]);
-
-function stemLexicalToken(raw: string): string {
-  if (raw.length >= 6 && raw.endsWith('ies')) return raw.slice(0, -3) + 'y';
-  if (raw.length >= 6 && raw.endsWith('ing')) return raw.slice(0, -3);
-  if (raw.length >= 5 && raw.endsWith('ed')) return raw.slice(0, -2);
-  if (raw.length >= 5 && raw.endsWith('es')) return raw.slice(0, -2);
-  if (raw.length >= 5 && raw.endsWith('s') && !raw.endsWith('ss')) return raw.slice(0, -1);
-  return raw;
-}
-
-function extractContentStems(text: string, excludeTokens: ReadonlySet<string>): Set<string> {
-  const out = new Set<string>();
-  const matches = text.toLowerCase().match(/[a-z0-9]+/g) ?? [];
-  for (const tok of matches) {
-    if (tok.length < 3) continue;
-    if (LEXICAL_STOPWORDS.has(tok) || excludeTokens.has(tok)) continue;
-    const stemmed = stemLexicalToken(tok);
-    if (stemmed.length < 3 || LEXICAL_STOPWORDS.has(stemmed) || excludeTokens.has(stemmed)) continue;
-    out.add(stemmed);
-  }
-  return out;
-}
-
-function matchProjectLexicalFallback(
-  remaining: readonly ResolvedRuleCandidate[],
-  queryScope: Partial<RuleScopeDescriptor> | undefined,
-  queryText: string | null | undefined,
-): ResolvedRuleCandidate[] {
-  const qProject = normalizeToken(queryScope?.project_id);
-  const qEntity = normalizeToken(queryScope?.entity_slug);
-  const qAction = normalizeScopeIdentifier(queryScope?.action_class);
-  if (!qProject || !queryText || !queryText.trim()) return [];
-  if (qAction === 'local_code_edit') return [];
-
-  const projectTokens = new Set(
-    qProject
-      .split(/[-_\s/]+/)
-      .map((t) => t.trim().toLowerCase())
-      .filter((t) => t.length >= 2),
-  );
-  const queryStems = extractContentStems(queryText, projectTokens);
-  if (queryStems.size < 2) return [];
-
-  const scopeGroupMaxSpec = new Map<string, number>();
-  const directMatches = new Map<string, number>();
-  const BUILT_IN_BEHAVIORAL_SIGNALS = new Set([
-    'passing_retry',
-    'new_user_failure',
-    'user_asked_directly',
-    'urgent_escalation',
-    'production_deploy',
-    'destructive_command',
-    'data_export',
-    'security_change',
-    'high_value_send',
-    'normal_operation',
-  ]);
-  const qSignal = normalizeScopeIdentifier(queryScope?.signal_category);
-  const projectRemaining = remaining.filter((c) => {
-    if (c.scope.project_id !== qProject) return false;
-    if (c.scope.entity_slug && c.scope.entity_slug !== qEntity) return false;
-    if (findMatchedException(c.scope, c.exceptions, queryScope)) return true;
-    const ruleSignals = [
-      ...(c.scope.signal_category ? [c.scope.signal_category] : []),
-      ...(c.scope.applies_to_signals ?? []),
-    ];
-    if (ruleSignals.length === 0) return true;
-    const requiresBuiltInSignal = ruleSignals.some((s) => BUILT_IN_BEHAVIORAL_SIGNALS.has(s));
-    const queryHasBuiltInSignal = qSignal !== null && BUILT_IN_BEHAVIORAL_SIGNALS.has(qSignal);
-    // Built-in behavioral signals are always classified without tags, so missing/mismatched
-    // signals must never bypass a built-in signal constraint (e.g. passing_retry vs direct_reply).
-    if (requiresBuiltInSignal || queryHasBuiltInSignal) {
-      if (qSignal !== null) return ruleSignals.includes(qSignal);
-      return qAction === null;
-    }
-    // Custom project signal identifiers are absent when tags are stripped/paraphrased,
-    // so allow strictly project-scoped content-stem fallback when no built-in signal conflicts.
-    return true;
-  });
-
-  for (const c of projectRemaining) {
-    const candParts = [
-      c.claim,
-      c.scope.action_class?.replace(/_/g, ' ') ?? '',
-      c.scope.signal_category?.replace(/_/g, ' ') ?? '',
-      ...(c.scope.applies_to_signals ?? []).map((s) => s.replace(/_/g, ' ')),
-      ...c.exceptions.map((e) => e.claim ?? ''),
-    ];
-    const candStems = extractContentStems(candParts.join(' '), projectTokens);
-    let overlap = 0;
-    for (const s of queryStems) {
-      if (candStems.has(s)) overlap += 1;
-    }
-    // Precision floor: require at least 2 distinct non-stopword, non-project-name content stems.
-    if (overlap < 2) continue;
-    const spec = 40 + overlap * 10;
-    directMatches.set(c.id, spec);
-    if (c.scope.action_class) {
-      const sigKey = [...(c.scope.applies_to_signals ?? []), ...(c.scope.signal_category ? [c.scope.signal_category] : [])].sort().join(',');
-      const groupKey = `${c.scope.project_id}::${c.scope.action_class}::${sigKey}`;
-      scopeGroupMaxSpec.set(groupKey, Math.max(scopeGroupMaxSpec.get(groupKey) ?? 0, spec));
-    }
-  }
-
-  // Preserve unresolved conflicts across peers sharing the exact same (project_id, action_class, signals)
-  // so 1 extra lexical overlap word never silently breaks a comparable-authority conflict,
-  // while keeping sibling rules scoped to distinct signals separate.
-  const matched: ResolvedRuleCandidate[] = [];
-  for (const c of projectRemaining) {
-    const sigKey = [...(c.scope.applies_to_signals ?? []), ...(c.scope.signal_category ? [c.scope.signal_category] : [])].sort().join(',');
-    const groupKey = c.scope.action_class ? `${c.scope.project_id}::${c.scope.action_class}::${sigKey}` : null;
-    const groupSpec = groupKey ? scopeGroupMaxSpec.get(groupKey) : undefined;
-    const spec = groupSpec ?? directMatches.get(c.id);
-    if (spec === undefined) continue;
-    const matchedExc = findMatchedException(c.scope, c.exceptions, queryScope);
-    matched.push({
-      ...c,
-      specificity_score: matchedExc ? spec + 100 : spec,
-      matched_exception: matchedExc,
-      effective_disposition: matchedExc ? matchedExc.disposition : c.disposition,
-    });
-  }
-  return matched;
-}
-
 function matchAndScoreScope(
   ruleScope: RuleScopeDescriptor,
   exceptions: readonly RuleException[],
@@ -788,7 +649,7 @@ export function resolveRuleCandidatesPure(
   queryScope: Partial<RuleScopeDescriptor> | undefined,
   asOfIso: string,
   chainTruncated = false,
-  queryText?: string | null,
+  _queryText?: string | null,
 ): RuleResolutionResult {
   const failures: RuleCoverageFailure[] = [];
   if (chainTruncated) {
@@ -841,8 +702,10 @@ export function resolveRuleCandidatesPure(
     else remaining.push(c);
   }
 
-  // 2. Scope match & specificity scoring (with strictly project-scoped keyless lexical fallback when exact lookup returns none).
-  let matched: ResolvedRuleCandidate[] = [];
+  superseded.sort((a, b) => a.id.localeCompare(b.id));
+
+  // 2. Strict normalized scope match & specificity scoring (no permissive stem-overlap fallback).
+  const matched: ResolvedRuleCandidate[] = [];
   for (const c of remaining) {
     const scored = matchAndScoreScope(c.scope, c.exceptions, queryScope);
     if (!scored.matches) continue;
@@ -852,18 +715,6 @@ export function resolveRuleCandidatesPure(
       matched_exception: scored.matchedException,
       effective_disposition: scored.matchedException ? scored.matchedException.disposition : c.disposition,
     });
-  }
-  const qProjectNorm = normalizeToken(queryScope?.project_id);
-  const hasExactProjectMatch =
-    qProjectNorm !== null && matched.some((c) => c.scope.project_id === qProjectNorm && c.authority.is_owner_authority);
-  if (queryText && qProjectNorm !== null && !hasExactProjectMatch) {
-    const lexicalProjectMatches = matchProjectLexicalFallback(remaining, queryScope, queryText);
-    if (lexicalProjectMatches.length > 0) {
-      const seenIds = new Set(matched.map((c) => c.id));
-      for (const lm of lexicalProjectMatches) {
-        if (!seenIds.has(lm.id)) matched.push(lm);
-      }
-    }
   }
 
   const digestHash = createHash('sha256')
@@ -902,12 +753,16 @@ export function resolveRuleCandidatesPure(
     else topAuthority.push(c);
   }
 
+  rejectedLowerAuthority.sort((a, b) => a.id.localeCompare(b.id));
+
   // 4. Select highest specificity tier among top-authority candidates; keep broader rule as fallback_parent.
   const maxSpecificity = Math.max(...topAuthority.map((c) => c.specificity_score));
-  const winners = topAuthority.filter((c) => c.specificity_score === maxSpecificity);
+  const winners = topAuthority
+    .filter((c) => c.specificity_score === maxSpecificity)
+    .sort((a, b) => a.id.localeCompare(b.id) || a.claim.localeCompare(b.claim));
   const broader = topAuthority
     .filter((c) => c.specificity_score < maxSpecificity)
-    .sort((a, b) => b.specificity_score - a.specificity_score);
+    .sort((a, b) => (b.specificity_score - a.specificity_score) || a.id.localeCompare(b.id));
   const fallbackParent = broader[0] ?? null;
 
   // 5. Deduplicate identical claims/dispositions; detect unresolved comparable-authority conflicts.
@@ -916,7 +771,9 @@ export function resolveRuleCandidatesPure(
     const sig = `${w.effective_disposition}::${w.claim.trim().toLowerCase()}`;
     if (!distinctSignatures.has(sig)) distinctSignatures.set(sig, w);
   }
-  const uniqueWinners = [...distinctSignatures.values()];
+  const uniqueWinners = [...distinctSignatures.values()].sort(
+    (a, b) => a.id.localeCompare(b.id) || a.claim.localeCompare(b.claim),
+  );
 
   if (uniqueWinners.length > 1) {
     const conflictingIds = uniqueWinners.map((w) => w.id);
