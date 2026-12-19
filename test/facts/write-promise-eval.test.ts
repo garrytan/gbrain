@@ -1433,6 +1433,37 @@ describe('Slice 1: Parser backward compatibility, redaction, adversarial strippi
         sub: 'tool_error',
       },
       {
+        name: 'extract-zero-facts',
+        env: { inserted: 0, duplicate: 0, superseded: 0, fact_ids: [] },
+        state: 'attempted_write',
+        sub: 'tool_error',
+      },
+      {
+        name: 'extract-terminal-wr-plus-refused',
+        env: {
+          inserted: 0,
+          duplicate: 0,
+          superseded: 0,
+          fact_ids: [],
+          write_requests: [{ request_id: '11111111-1111-4111-8111-111111111111', state: 'failed', retry_after_ms: null }],
+          refused: [{ slug: 'companies/acme-example', code: 'secret_in_write', request_id: '11111111-1111-4111-8111-111111111111' }],
+        },
+        state: 'intentional_non_retention',
+        sub: 'secret_or_pii_refused',
+      },
+      {
+        name: 'extract-pending-wr',
+        env: {
+          inserted: 0,
+          duplicate: 0,
+          superseded: 0,
+          fact_ids: [],
+          write_requests: [{ request_id: '33333333-3333-4333-8333-333333333333', state: 'queued', retry_after_ms: 500 }],
+        },
+        state: 'attempted_write',
+        sub: 'write_pending',
+      },
+      {
         name: 'extract-inserted-ok',
         env: { inserted: 1, duplicate: 0, superseded: 0, fact_ids: [42] },
         state: 'successful_durable_write',

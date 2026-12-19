@@ -744,20 +744,25 @@ export function decodeWriteToolEnvelope(params: {
   ) {
     if (Array.isArray(env.write_requests) && env.write_requests.length > 0) {
       const childIds = extractBatchChildPendingRequestIds(env.write_requests);
-      return {
-        status: 'write_pending',
-        requestId: childIds[0],
-        ...(childIds.length > 0 ? { requestIds: childIds } : {}),
-        isWithdrawalOrSupersede,
-        targetTokens,
-      };
+      if (childIds.length > 0) {
+        return {
+          status: 'write_pending',
+          requestId: childIds[0],
+          requestIds: childIds,
+          isWithdrawalOrSupersede,
+          targetTokens,
+        };
+      }
     }
     if (Array.isArray(env.refused) && env.refused.length > 0) {
       const firstRefused = env.refused.find((r) => isRecord(r));
       const refCode = firstRefused ? extractEnvelopeCode(firstRefused) : null;
       return { status: classifyErrorCodeStatus(refCode, firstRefused ?? env), isWithdrawalOrSupersede, targetTokens };
     }
-    if (env.skipped === true) {
+    if (typeof env.withdrawn_skipped === 'number' && env.withdrawn_skipped > 0) {
+      return { status: 'policy_or_scope_refused', isWithdrawalOrSupersede, targetTokens };
+    }
+    if (op === 'extract_facts' || Array.isArray(env.fact_ids) || env.skipped === true) {
       return { status: 'tool_error', isWithdrawalOrSupersede, targetTokens };
     }
   }
