@@ -130,8 +130,11 @@ function positiveInt(ctx: OperationContext, value: unknown, param: 'fact' | 'tak
   return n;
 }
 
-function attributionCall(slug: string, row: { fact?: number; take?: number; timeline?: number }) {
-  const [key, id] = Object.entries(row).find(([, v]) => v !== undefined) as ['fact' | 'take' | 'timeline', number];
+function attributionCall(slug: string, supplied: Record<string, unknown>, row: { fact?: number; take?: number; timeline?: number }) {
+  // The first selector the caller named, in their order (not a fixed fact/take/timeline order).
+  const key = (Object.keys(supplied).find(k => (k === 'fact' || k === 'take' || k === 'timeline') && row[k] !== undefined)
+    ?? 'fact') as 'fact' | 'take' | 'timeline';
+  const id = row[key] as number;
   return readFix(`Attributes the ${key} you named on its own.`, {
     argv: ['gbrain', 'attribution', slug, `--${key}`, String(id)],
     mcp: { tool: 'get_write_attribution', arguments: { slug, [key]: id } },
@@ -167,7 +170,7 @@ const get_write_attribution: Operation = {
     if ([fact, take, timeline].filter(v => v !== undefined).length > 1) {
       throw opError('invalid_params', `Pass at most one of ${paramName(ctx, 'fact')}, ${paramName(ctx, 'take')} or ${paramName(ctx, 'timeline')}.`,
         'Make one call per row; fix attributes the first row you named.',
-        { docs: DOCS, ...(SLUG.test(slug) ? { fix: attributionCall(slug, { fact, take, timeline }) } : {}) });
+        { docs: DOCS, ...(SLUG.test(slug) ? { fix: attributionCall(slug, p, { fact, take, timeline }) } : {}) });
     }
     const policy = await readPolicyOpts(ctx);
     const page = await ctx.engine.getPage(slug, policy);
