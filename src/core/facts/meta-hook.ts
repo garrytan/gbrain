@@ -45,7 +45,8 @@ import { partitionForActivation, suppressionSummary, type ActivationPartition, t
 import { trustFields } from '../eligibility/labels.ts';
 import { factsFromQuotedPages, fenceTranscriptText, isQuotedFactSource, quoteFacts } from '../search/transcript-quote.ts';
 import { eligibilityCacheField, readTrustGeneration } from '../eligibility/generation.ts';
-import { callerRelaxesPrivacy, currentOwnerOnlyForm, privateFactSources, resolveExcludePrivatePages, worldOnlyFacts } from '../search/private-visibility.ts';
+import { callerIsOwner, callerRelaxesPrivacy, currentCallerAccess, currentOwnerOnlyForm, privateFactSources, privateReadableSources, resolveExcludePrivatePages, worldOnlyFacts } from '../search/private-visibility.ts';
+import { withStrictWorldAccess } from '../context/context-pack-bounded.ts';
 import { isConfigTruthy } from '../config.ts';
 import { callerIdentityKey, ownedPageWithdrawalSubject } from '../access/member-facts.ts';
 import { applySlotEnds } from '../search/slot-ends.ts';
@@ -678,11 +679,22 @@ export async function getBrainHotMemoryMeta(
   const eligibility = { ...policy, suppressFlagged: false };
   const now = opts.now ?? new Date();
 
+  const strictWorldTag =
+    forceExcludePrivate ||
+    (excludePrivate &&
+      !callerIsOwner() &&
+      !callerRelaxesPrivacy() &&
+      privateReadableSources().length === 0 &&
+      currentCallerAccess().hidePrivate);
+
   if (ranking !== 'recent') {
-    const { rows: rankedRows, suppressed, alreadyQuoted, degradedBackfill } = await selectRankedHotFacts(ctx, {
+    const runRanked = () => selectRankedHotFacts(ctx, {
       sourceId, sessionId, sessionOnly, allowWidenedFallback, untrusted, topK,
       visibility, excludePrivate, worldOnly, policy, eligibility, excludeFact: opts.excludeFact, tailScoring, now,
     });
+    const { rows: rankedRows, suppressed, alreadyQuoted, degradedBackfill } = forceExcludePrivate
+      ? await withStrictWorldAccess(runRanked)
+      : await runRanked();
     if (rankedRows.length === 0 && !suppressed) {
       if (!degradedBackfill) store({ expiresAt: Date.now() + ttl, payload: undefined });
       return undefined;
@@ -715,7 +727,7 @@ export async function getBrainHotMemoryMeta(
               ...(r._reinforcedDays > 0 ? { reinforced_days: r._reinforcedDays } : {}),
             };
             if (r.visibility === 'private') return tagRecordVisibility(obj, 'private');
-            return excludePrivate ? tagRecordVisibility(obj, 'world') : obj;
+            return strictWorldTag ? tagRecordVisibility(obj, 'world') : obj;
           });
         })(),
       },
@@ -731,21 +743,21 @@ export async function getBrainHotMemoryMeta(
 
   // Legacy 'recent' mode (explicit opt-out via context.hot_memory.ranking = 'recent'): 24h-only fallback, no lane/reinforced_days.
   // #5888 V2: over-fetch so collapsing duplicates still fills topK.
-  let fetched: FactRow[] = [];
-  if (sessionId) {
-    fetched = await ctx.engine.listFactsBySession(sourceId, sessionId, {
-      activeOnly: true, limit: topK * 3, visibility, excludePrivate, fingerprint: true, eligibility,
-    });
-  }
-  // If no session-scoped rows, fall back to recent across the source, unless
-  // the caller asked for this session's facts only.
-  if (fetched.length === 0 && !sessionOnly) {
-    fetched = await ctx.engine.listFactsSince(sourceId, new Date(now.getTime() - 24 * 60 * 60 * 1000), {
-      activeOnly: true, limit: topK * 3, visibility, excludePrivate, fingerprint: true, eligibility,
-    });
-  }
-  // GST-3170: a slot value a later one ended at read time is no longer current (slot-ends.ts).
-  fetched = await applySlotEnds(ctx.engine, { sourceId, worldOnly, excludePrivate, minTrust: policy.floor, suppressFlagged: policy.suppressFlagged }, fetched, { activeOnly: true });
+  const runLegacyFetch = async (): Promise<FactRow[]> => {
+    let out: FactRow[] = [];
+    if (sessionId) {
+      out = await ctx.engine.listFactsBySession(sourceId, sessionId, {
+        activeOnly: true, limit: topK * 3, visibility, excludePrivate, fingerprint: true, eligibility,
+      });
+    }
+    if (out.length === 0 && !sessionOnly) {
+      out = await ctx.engine.listFactsSince(sourceId, new Date(now.getTime() - 24 * 60 * 60 * 1000), {
+        activeOnly: true, limit: topK * 3, visibility, excludePrivate, fingerprint: true, eligibility,
+      });
+    }
+    return applySlotEnds(ctx.engine, { sourceId, worldOnly, excludePrivate, minTrust: policy.floor, suppressFlagged: policy.suppressFlagged }, out, { activeOnly: true });
+  };
+  const fetched = forceExcludePrivate ? await withStrictWorldAccess(runLegacyFetch) : await runLegacyFetch();
   if (fetched.length === 0) {
     store({ expiresAt: Date.now() + ttl, payload: undefined });
     return undefined;
@@ -791,7 +803,7 @@ export async function getBrainHotMemoryMeta(
             ...(r.quoted ? { quoted: r.quoted } : {}),
           };
           if (r.visibility === 'private') return tagRecordVisibility(obj, 'private');
-          return excludePrivate ? tagRecordVisibility(obj, 'world') : obj;
+          return strictWorldTag ? tagRecordVisibility(obj, 'world') : obj;
         });
       })(),
     },

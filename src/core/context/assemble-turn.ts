@@ -225,10 +225,26 @@ function itemAllowedForAssembleProject(item: BoundedMemoryResponseV1['items'][nu
   return Boolean(reqProject && itemProject && itemProject === reqProject);
 }
 
-function enforceWorldOnlyAssembleBoundedMemory(
+async function sanitizeAssembleText(raw: string): Promise<string> {
+  try {
+    const [{ redactFindings }, { neutralizeForPrompt }] = await Promise.all([
+      import('../secret-scan.ts'),
+      import('../think/sanitize.ts'),
+    ]);
+    const redacted = redactFindings(raw, { highEntropy: true }).text;
+    return neutralizeForPrompt(redacted).text.replace(/\s+/g, ' ').trim();
+  } catch {
+    return raw
+      .replace(/[\u0000-\u001F\u007F-\u009F\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+  }
+}
+
+async function enforceWorldOnlyAssembleBoundedMemory(
   res: BoundedMemoryResponseV1,
   project?: string | null,
-): { response: BoundedMemoryResponseV1; strippedPrivate: boolean } {
+): Promise<{ response: BoundedMemoryResponseV1; strippedPrivate: boolean }> {
   if (res.outcome === 'opaque_unknown') {
     return { response: makeOpaqueUnknownResponse({ surface: 'assemble_turn' }), strippedPrivate: false };
   }
@@ -237,12 +253,46 @@ function enforceWorldOnlyAssembleBoundedMemory(
   );
   const ceilingViolated =
     res.access.visibility_ceiling !== 'world' || res.access.world_only_push_preserved === false;
-  if (!hasDisallowedItem && !ceilingViolated) {
-    return { response: res, strippedPrivate: false };
-  }
-  const worldItems = res.items.filter(
+  const rawWorldItems = res.items.filter(
     (item) => item.scope.visibility === 'world' && itemAllowedForAssembleProject(item, project),
   );
+  const worldItems = await Promise.all(
+    rawWorldItems.map(async (item) => ({
+      ...item,
+      claim: await sanitizeAssembleText(item.claim),
+      source: {
+        ...item.source,
+        ...(typeof item.source.provenance === 'string'
+          ? { provenance: await sanitizeAssembleText(item.source.provenance) }
+          : {}),
+      },
+      reason_relevant: {
+        ...item.reason_relevant,
+        summary: await sanitizeAssembleText(item.reason_relevant.summary),
+        ...(typeof item.reason_relevant.matched_cue === 'string'
+          ? { matched_cue: await sanitizeAssembleText(item.reason_relevant.matched_cue) }
+          : {}),
+      },
+    })),
+  );
+  if (!hasDisallowedItem && !ceilingViolated) {
+    if (res.outcome !== 'items' || worldItems.length === 0) {
+      return { response: res, strippedPrivate: false };
+    }
+    const safeTextBlock = renderEnvelopeSafeBoundedMemoryTextBlock(worldItems);
+    return {
+      strippedPrivate: false,
+      response: {
+        ...res,
+        items: worldItems,
+        text_block: safeTextBlock,
+        budgets: {
+          ...res.budgets,
+          used_added_tokens: Math.ceil(safeTextBlock.length / 4),
+        },
+      },
+    };
+  }
   const safeReceiptHook = res.receipt_hook
     ? {
         ephemeral: res.receipt_hook.ephemeral,
@@ -348,7 +398,7 @@ async function resolveAssembleBoundedMemory(
     const normalizedProject = typeof opts.project === 'string' && opts.project.trim() ? opts.project.trim() : null;
     const raw = await opts.buildBoundedMemory({ project: normalizedProject });
     if (!raw) return { response: null, failed: false };
-    const { response, strippedPrivate } = enforceWorldOnlyAssembleBoundedMemory(raw, normalizedProject);
+    const { response, strippedPrivate } = await enforceWorldOnlyAssembleBoundedMemory(raw, normalizedProject);
     return { response, failed: strippedPrivate };
   } catch (err) { // silent-read-ok: assemble_turn surfaces bounded_memory failure as observable degraded_empty
     rethrowCapabilityRefusal(err);

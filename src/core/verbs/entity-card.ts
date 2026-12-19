@@ -635,10 +635,10 @@ async function assembleCard(
     worldOnlyFacts,
     callerIsOwner,
     callerRelaxesPrivacy,
+    currentCallerAccess,
     privateReadableSources,
     isPrivatePage,
     isDerivationPrivate,
-    withoutCallerAccess,
   } = await import('../search/private-visibility.ts');
   const worldOnly = strictWorldOnly ? true : worldOnlyFacts(remote);
   const visibility = worldOnly ? (['world'] as ('private' | 'world')[]) : undefined;
@@ -882,11 +882,12 @@ async function assembleCard(
     isDerivationPrivate({ type: row.type, frontmatter: row.frontmatter });
   if (pageExplicitPrivate) {
     tagRecordVisibility(card, 'private');
-  } else if (strictWorldOnly || (excludePrivate && !callerIsOwner() && !callerRelaxesPrivacy() && privateReadableSources().length === 0)) {
+  } else if (strictWorldOnly || (excludePrivate && !callerIsOwner() && !callerRelaxesPrivacy() && privateReadableSources().length === 0 && currentCallerAccess().hidePrivate)) {
     tagRecordVisibility(card, 'world');
   } else if (typeof engine.getPage === 'function') {
     try {
-      const worldPage = await withoutCallerAccess(() => engine.getPage(pageSlug, { sourceId, excludePrivate: true }));
+      const { withStrictWorldAccess } = await import('../context/context-pack-bounded.ts');
+      const worldPage = await withStrictWorldAccess(() => engine.getPage(pageSlug, { sourceId, excludePrivate: true }));
       tagRecordVisibility(card, worldPage ? 'world' : 'private');
     } catch (err) { // silent-read-ok: world-visibility tag verification fails closed (leaves record untagged) on read error
       rethrowCapabilityRefusal(err);

@@ -1416,25 +1416,153 @@ describe('RIGHT-MEMORY-285825 PR #2 — bounded-memory-v1 (PGLite + Contract)', 
     expect(degradedPrivateOnly.bounded_memory?.receipt_hook?.authorized_candidate_count).toBe(0);
     expect(degradedPrivateOnly.bounded_memory?.budgets.used_added_tokens).toBe(0);
 
-    // 3. Strict push (turn_context + context_pack_ipc) enforces world-only even when search.remote_private_pages=visible AND owner caller access is active
+    // 3. Strict push (turn_context + context_pack_ipc) AND widened pull exclude Private Roadmap Example, its world-column facts, and lineage-private pages even under GBRAIN_REMOTE_PRIVATE_PAGES=1 + search.remote_private_pages=visible + owner/privateReadableSources
+    await engine.insertFact(
+      {
+        fact: 'Private Roadmap secret milestone alpha-999.',
+        entity_slug: 'notes/private-roadmap-example',
+        source: 'SYNTH-PRIV-WORLD-COL',
+        visibility: 'world',
+        embedding: null,
+      } as never,
+      { source_id: 'default' },
+    );
+    await engine.putPage(
+      'companies/derived-from-private-example',
+      {
+        title: 'Derived From Private Example',
+        type: 'company',
+        compiled_truth: 'Summary derived from private roadmap.',
+        frontmatter: {
+          title: 'Derived From Private Example',
+          type: 'company',
+          derived_from: ['notes/private-roadmap-example'],
+        },
+      },
+      { sourceId: 'default' },
+    );
+    await engine.executeRaw("UPDATE pages SET text_projection_revision = knowledge_revision WHERE slug = 'companies/derived-from-private-example'");
     await engine.setConfig('search.remote_private_pages', 'visible');
     await engine.setConfig(BOUNDED_MEMORY_FLAG_KEY, 'true');
+    const prevEnvRelax = process.env.GBRAIN_REMOTE_PRIVATE_PAGES;
+    process.env.GBRAIN_REMOTE_PRIVATE_PAGES = '1';
     __resetBoundedMemoryFlagCacheForTests();
     invalidateHotMemoryForEngine(engine);
     try {
-      const strictPushPack = await withCallerAccess({ owner: true, restricted: false, identity: [], satisfied: [], privatePages: ['default'], privateFacts: ['default'] } as never, () =>
+      const widenedCaller = {
+        owner: true,
+        restricted: false,
+        identity: ['member:owner-example'],
+        satisfiedRuleIds: [],
+        privateReadableSources: ['default'],
+        privateFactSources: ['default'],
+        hidePrivate: false,
+      };
+      const strictPushPack = await withCallerAccess(widenedCaller, () =>
         assembleContextPack(engine, {
           sourceId: 'default',
-          entities: ['Private Vault Example'],
+          entities: ['Private Roadmap Example', 'Derived From Private Example'],
           includePrivate: false,
           boundedMemory: { enabled: true, surface: 'context_pack_ipc' },
         }),
       );
       expect(strictPushPack.cards ?? []).toEqual([]);
-      expect(strictPushPack.bounded_memory?.items.some((i) => i.claim.includes('Confidential'))).toBe(false);
+      expect(strictPushPack.bounded_memory?.items.some((i) => i.claim.includes('Confidential') || i.claim.includes('alpha-999') || i.claim.includes('derived from private'))).toBe(false);
+
+      const strictPushTurn = await withCallerAccess(widenedCaller, () =>
+        assembleTurnContext(engine, {
+          sourceId: 'default',
+          window: [{ role: 'user', text: 'Check Private Roadmap Example' }],
+          sessionOnly: false,
+          sessionId: 'strict-push-turn-priv',
+          boundedMemory: { enabled: true },
+        }),
+      );
+      expect(strictPushTurn.bounded_memory?.items.some((i) => i.claim.includes('alpha-999') || i.claim.includes('Confidential'))).toBe(false);
+
+      // Widened remote context_pack pull under visibility_ceiling:'world' must NOT leak private-card entityFacts or derived-private cards
+      const widenedPull = (await withCallerAccess(widenedCaller, () =>
+        operationsByName.context_pack.handler(
+          {
+            engine,
+            config: {} as never,
+            logger: { debug() {}, info() {}, warn() {}, error() {} },
+            dryRun: false,
+            remote: true,
+            sourceId: 'default',
+            auth: { clientId: 'owner-1', scopes: ['read'], sourceId: 'default', allowedSources: ['default'], hasSourceGrant: true } as never,
+          } as OperationContext,
+          { entities: ['Private Roadmap Example', 'Derived From Private Example'] },
+        ),
+      )) as { bounded_memory?: BoundedMemoryResponseV1 };
+      expect(widenedPull.bounded_memory?.items.some((i) => i.claim.includes('alpha-999') || i.claim.includes('Confidential') || i.claim.includes('derived from private'))).toBe(false);
     } finally {
+      if (prevEnvRelax === undefined) delete process.env.GBRAIN_REMOTE_PRIVATE_PAGES;
+      else process.env.GBRAIN_REMOTE_PRIVATE_PAGES = prevEnvRelax;
       await engine.setConfig('search.remote_private_pages', 'hidden');
+      await engine.executeRaw("DELETE FROM facts WHERE source = 'SYNTH-PRIV-WORLD-COL'");
+      await engine.executeRaw("DELETE FROM pages WHERE slug = 'companies/derived-from-private-example'");
       invalidateHotMemoryForEngine(engine);
+    }
+
+    // 3b. assembleTurn redacts secrets and neutralizes prompt injection in buildBoundedMemory even when no private items are stripped
+    const synthSecret = ['sk', 'live', '9999888877776666555544443333'].join('_');
+    const secretWorldRes = await assembleTurn({
+      ...baseAssembleP1,
+      sessionId: 'sess-p2-secret-redact',
+      turnMemory: new TurnMemory<MemoizedTurnBundle>(),
+      boundedMemory: {
+        enabled: true,
+        buildBoundedMemory: async () => ({
+          schema_version: BOUNDED_MEMORY_SCHEMA_VERSION,
+          surface: 'assemble_turn',
+          outcome: 'items',
+          provenance_envelope: TURN_CONTEXT_ENVELOPE,
+          silence_reason: null,
+          access: { outcome: 'authorized', visibility_ceiling: 'world', fail_closed: true, world_only_push_preserved: true },
+          coverage: { status: 'complete', empty_means_never_told: false, failures: [] },
+          budgets: {
+            max_items: 4, max_optional_associations: 1, max_added_tokens: 250,
+            incremental_p95_latency_budget_ms: 150, extra_foreground_model_calls: 0,
+            used_added_tokens: 40, used_optional_associations: 0,
+          },
+          items: [
+            {
+              ...sampleCorrectionItem(),
+              id: 'world-secret-1',
+              claim: `Use key ${synthSecret} for billing`,
+            },
+          ],
+          text_block: `RAW LEAK ${synthSecret}`,
+        }),
+      },
+    });
+    expect(secretWorldRes.bounded_memory?.items[0]?.claim).not.toContain(synthSecret);
+    expect(secretWorldRes.bounded_memory?.text_block).not.toContain(synthSecret);
+    expect(secretWorldRes.systemPromptAddition ?? '').not.toContain(synthSecret);
+
+    // 3c. probePendingProjectionFailures surfaces stale_index on readiness error/unknown (not silent complete)
+    const origReadinessErr = engine.readProjectionReadiness?.bind(engine);
+    const { __resetProjectionReadinessCacheForTests: resetProjCache2 } = await import('../../src/core/search/projection-readiness.ts');
+    (engine as unknown as { readProjectionReadiness: () => Promise<never> }).readProjectionReadiness = async () => {
+      throw new Error('simulated readiness read failure');
+    };
+    resetProjCache2();
+    try {
+      const errTurn = await assembleTurnContext(engine, {
+        sourceId: 'default',
+        window: [{ role: 'user', text: 'Check Acme Example status' }],
+        sessionOnly: true,
+        sessionId: 'readiness-err-sess',
+        boundedMemory: { enabled: true },
+      });
+      expect(errTurn.bounded_memory?.coverage.status).not.toBe('complete');
+      expect(errTurn.bounded_memory?.coverage.failures.some((f) => f.code === 'stale_index')).toBe(true);
+    } finally {
+      if (origReadinessErr) {
+        (engine as unknown as { readProjectionReadiness: typeof origReadinessErr }).readProjectionReadiness = origReadinessErr;
+      }
+      resetProjCache2();
     }
 
     // 4. assembleTurnContext deadline race returns deadline_exceeded instead of hanging on slow arm

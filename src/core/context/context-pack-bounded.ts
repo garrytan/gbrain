@@ -13,7 +13,9 @@ import {
   privateFactSources,
   privateReadableSources,
   remotePrivacyRelaxed,
+  withCallerAccess,
 } from '../search/private-visibility.ts';
+import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import {
   getTaggedRecordVisibility,
   isBoundedMemoryEnabled,
@@ -28,6 +30,44 @@ import { buildBoundedMemoryResponse } from '../memory-moment/bounded-response.ts
 import { probeProjectionReadiness } from '../search/projection-readiness.ts';
 
 const SENTINEL_SOURCES = new Set<string>([NO_SOURCES, '__none__', '__denied__', '__all__']);
+
+/**
+ * Run a strict world-only push read with explicit CallerAccess isolation so
+ * hidePrivate stays true even under GBRAIN_REMOTE_PRIVATE_PAGES=1 or
+ * search.remote_private_pages=visible, and caller owner/private grants never bleed in.
+ */
+export function withStrictWorldAccess<T>(fn: () => T): T {
+  return withCallerAccess(
+    {
+      identity: [],
+      audience: null,
+      audienceIdentities: [],
+      actor: null,
+      satisfiedRuleIds: [],
+      folderCoverage: [],
+      privateReadableSources: [],
+      privateFactSources: [],
+      hidePrivate: true,
+      owner: false,
+      ownerReads: false,
+      strictScopedPrivacy: true,
+      lineage: false,
+      ownerReadsRestricted: false,
+      audienceKindMembers: [],
+      labelledOnly: false,
+      applyRemoteReadPolicy: true,
+      restricted: true,
+      remotePolicy: null,
+    },
+    fn,
+  );
+}
+
+/** Preserve non-enumerable RECORD_VISIBILITY_SYM across object spreads. */
+export function copyRecordVisibility<T extends object>(from: object, to: T): T {
+  const v = getTaggedRecordVisibility(from);
+  return v ? tagRecordVisibility(to, v) : to;
+}
 
 function isRealSourceId(s: unknown): s is string {
   return typeof s === 'string' && s.trim().length > 0 && !SENTINEL_SOURCES.has(s.trim());
@@ -178,7 +218,8 @@ function propagatePackVisibilityTags(args: PackOpBoundedMemoryArgs): void {
 }
 
 const PRIVACY_CHECK_TIMEOUT_MS = 25;
-const PROJECTION_PROBE_TIMEOUT_MS = 25;
+const PROJECTION_PROBE_TIMEOUT_MS = 150;
+const PROJECTION_PROBE_TIMEOUT = Symbol('projection_probe_timeout');
 
 async function isPrivacyWidenedForEngine(engine: BrainEngine, deadlineExpired = false): Promise<boolean> {
   if (
@@ -208,6 +249,7 @@ async function probePendingProjectionFailures(
   sources: readonly string[],
   excludePrivate: boolean,
   deadlineExpired: boolean,
+  deadlineAtMs?: number | null,
 ): Promise<BoundedMemoryCoverageFailure[]> {
   if (deadlineExpired || sources.length === 0) return [];
   const eng = engine as unknown as {
@@ -217,15 +259,30 @@ async function probePendingProjectionFailures(
   if (typeof eng.readProjectionReadiness !== 'function' && typeof eng.executeRaw !== 'function') {
     return [];
   }
+  const timeoutMs =
+    typeof deadlineAtMs === 'number' && deadlineAtMs > 0
+      ? Math.max(5, Math.min(PROJECTION_PROBE_TIMEOUT_MS, deadlineAtMs - Date.now()))
+      : PROJECTION_PROBE_TIMEOUT_MS;
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
-    const readiness = await Promise.race([
-      probeProjectionReadiness(engine, { sourceIds: [...sources], excludePrivate }).catch(() => null),
-      new Promise<null>((resolve) => {
-        timer = setTimeout(() => resolve(null), PROJECTION_PROBE_TIMEOUT_MS);
+    const raced = await Promise.race([
+      probeProjectionReadiness(engine, { sourceIds: [...sources], excludePrivate }),
+      new Promise<typeof PROJECTION_PROBE_TIMEOUT>((resolve) => {
+        timer = setTimeout(() => resolve(PROJECTION_PROBE_TIMEOUT), timeoutMs);
       }),
     ]);
-    if (readiness?.status === 'projection_pending') {
+    if (raced === PROJECTION_PROBE_TIMEOUT) {
+      return [
+        {
+          code: 'deadline_exceeded',
+          stage: 'projection_readiness',
+          reason: 'timeout',
+          observable: true,
+          affects_completeness: true,
+        },
+      ];
+    }
+    if (raced.status === 'projection_pending') {
       return [
         {
           code: 'projection_pending',
@@ -236,7 +293,29 @@ async function probePendingProjectionFailures(
         },
       ];
     }
+    if (raced.status === 'unknown') {
+      return [
+        {
+          code: 'stale_index',
+          stage: 'projection_readiness',
+          reason: 'readiness_unknown',
+          observable: true,
+          affects_completeness: true,
+        },
+      ];
+    }
     return [];
+  } catch (err) { // silent-read-ok: projection readiness errors surface an observable stale_index failure (except capability refusals)
+    rethrowCapabilityRefusal(err);
+    return [
+      {
+        code: 'stale_index',
+        stage: 'projection_readiness',
+        reason: 'readiness_error',
+        observable: true,
+        affects_completeness: true,
+      },
+    ];
   } finally {
     if (timer) clearTimeout(timer);
   }
@@ -440,7 +519,7 @@ export async function attachTurnBoundedMemory(
   }
   const [widenedPrivateRead, projectionFailures] = await Promise.all([
     isPrivacyWidenedForEngine(engine, deadlineExpired),
-    probePendingProjectionFailures(engine, [opts.sourceId], true, deadlineExpired),
+    probePendingProjectionFailures(engine, [opts.sourceId], true, deadlineExpired, meta.deadlineAt),
   ]);
   if (projectionFailures.length > 0) extraFailures.push(...projectionFailures);
   const bounded_memory = await buildBoundedMemoryResponse({
@@ -524,7 +603,7 @@ export async function attachPackBoundedMemory(
   }
   const [engineWidened, projectionFailures] = await Promise.all([
     isPrivacyWidenedForEngine(engine, deadlineExpired),
-    probePendingProjectionFailures(engine, packAllowedSources, meta.remote, deadlineExpired),
+    probePendingProjectionFailures(engine, packAllowedSources, meta.remote, deadlineExpired, meta.deadlineAt),
   ]);
   if (projectionFailures.length > 0) extraFailures.push(...projectionFailures);
   const widenedPrivateRead = !meta.remote || engineWidened;
