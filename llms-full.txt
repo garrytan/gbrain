@@ -4176,6 +4176,15 @@ A brain an older release stopped at v210 recovers with the same steps after
 for it. Tell the user, so the other application's owner can check: a role that does
 not own the table sees no rows while row-level security is on and no policy admits it.
 
+## Per-source cycle timeouts
+
+**`autopilot-cycle` jobs die with `aborted: timeout` on a large source?** Each
+job gets 30 minutes by default (or twice the autopilot interval, if longer). Give
+it more time with `gbrain config set autopilot.cycle_timeout_ms 7200000`, or set
+`GBRAIN_AUTOPILOT_CYCLE_TIMEOUT_MS` in the autopilot service environment (the
+variable wins over the config key; values below 60000 are ignored). Unset both
+to return to the default. The brain-wide job has its own setting, below.
+
 ## Global maintenance timeouts
 
 **Doctor warns `global_maintenance_timeouts`, or late maintenance phases
