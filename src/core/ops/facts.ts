@@ -13,6 +13,7 @@ import { contentChunkDate } from '../search/chunk-header.ts';
 import { fenceTranscriptText, quoteFacts, quoteSearchRows } from '../search/transcript-quote.ts';
 import { randomUUID } from 'node:crypto';
 import { readHolders } from './context.ts';
+import { appliesRemoteReadPolicy, currentCallerAccess } from '../search/private-visibility.ts';
 /**
  * Hot-memory (facts) operation cluster — pure move from operations.ts
  * (v0.46.x tranche 3): extract_facts, the extended `recall` verb, the
@@ -235,7 +236,7 @@ function packingArm<T>(candidates: T[], kept: T[], cost: (item: T) => number) {
  */
 async function quoteRecall<F extends { id: number; fact: string; source?: string | null }>(ctx: OperationContext, facts: F[],
   redacted: ReadonlyArray<Partial<F>>, results: SearchResult[], delivery: DeliveryMeta | undefined) {
-  if (ctx.remote === false) return { facts, withheld: false, results };
+  if (!appliesRemoteReadPolicy(ctx.remote)) return { facts, withheld: false, results };
   const recount = delivery ? { count: (text: string) => countEvidenceTokens(text, delivery.tokenizer), delivery } : undefined;
   const quoted = await quoteFacts(ctx.engine, facts.map((f, i) => ({ ...f, ...redacted[i] })), true).catch(() => null);
   return { facts: quoted ?? [], withheld: quoted === null && facts.length > 0, results: await quoteSearchRows(ctx.engine, results, { header: delivery?.date_header === true, recount, untrusted: true }) };
@@ -565,7 +566,7 @@ const recall: Operation = {
       bumpLastRetrievedAt(ctx.engine, searchResults.map(r => r.page_id));
       const applied = recallDeliveryPlan(effectivePlan(evidencePlan, searchResults), p.budget_policy, queryText, budgetTokens, rows);
       if (applied) {
-        ({ results: searchResults, delivery } = await deliverEvidence(ctx.engine, searchResults, applied, { ...searchScope, excludePrivate, requireSafeChunks: ctx.remote !== false }, { query: pageCleanQuery }));
+        ({ results: searchResults, delivery } = await deliverEvidence(ctx.engine, searchResults, applied, { ...searchScope, excludePrivate, requireSafeChunks: appliesRemoteReadPolicy(ctx.remote) }, { query: pageCleanQuery }));
         if (queryOps?.hasExclusions) searchResults = filterExcludedRows(searchResults, queryOps);
       }
       searchResults = await stampPageTrust(ctx.engine, searchResults, eligibility.floor, undefined, worldOnlyFacts(ctx.remote));
@@ -644,7 +645,7 @@ const recall: Operation = {
         provenance: r.source, ...(r.attributed_to ? { attributed_to: r.attributed_to } : {}), ...(r.quoted ? { quoted: r.quoted } : {}), ...recallClaimColumns(r),
         ...(r.entity_slugs ? { entity_slugs: r.entity_slugs } : {}), ...(r.collapsed_count ? { collapsed_count: r.collapsed_count } : {}),
         ...(ranking ? { relevance: ranking.relevance.get(r.id), ...(ranking.weighting ? { rank_score: ranking.weighting.rank.get(r.id), confidence_factor: ranking.weighting.factor.get(r.id) } : {}) } : {}),
-      })), f => f.id), { excludePrivate, minTrust: eligibility.floor, suppressFlagged: eligibility.suppressFlagged }, () => { observedUnavailable = true; }), { remote: ctx.remote !== false, excludePrivate, eligibility }, contested),
+      })), f => f.id), { excludePrivate, minTrust: eligibility.floor, suppressFlagged: eligibility.suppressFlagged }, () => { observedUnavailable = true; }), { remote: worldOnlyFacts(ctx.remote), excludePrivate, eligibility }, contested),
       total: packedFacts.length,
       facts_order: ranking ? 'relevance' : 'newest',
       ...(quoted.withheld ? { facts_degraded: { reason: 'saved_facts_withheld' } } : ranking?.degraded || contested.degraded || observedUnavailable
@@ -694,7 +695,7 @@ const recall: Operation = {
 async function readEntityFacts<R extends { valid_from?: Date | string | null; created_at?: Date | string | null }>(ctx: OperationContext, src: string,
   slug: string | undefined, limit: number, read: (slug: string | undefined) => Promise<R[]>): Promise<R[]> {
   const { factEntitySlugs } = await import('../mentions/siblings.ts');
-  const slugs = slug ? await factEntitySlugs(ctx.engine, src, slug, { excludePrivate: ctx.remote !== false }).catch(() => [slug]) : [undefined];
+  const slugs = slug ? await factEntitySlugs(ctx.engine, src, slug, { excludePrivate: appliesRemoteReadPolicy(ctx.remote) }).catch(() => [slug]) : [undefined];
   const time = (r: R) => { const v = r.valid_from ?? r.created_at; return (v instanceof Date ? v.getTime() : v ? Date.parse(String(v)) : 0) || 0; };
   return (await Promise.all(slugs.map(read))).flat().sort((a, b) => time(b) - time(a)).slice(0, limit);
 }
@@ -787,8 +788,8 @@ const context_pack: Operation = {
     const refs = (await entityRefs(ctx, p.entity_refs, PACK_DEFAULT_MAX_ENTITIES)).slice(0, PACK_DEFAULT_MAX_ENTITIES - names.length);
     const entities = [...names, ...refs.map((r) => r.name)];
     // Fail-closed: private only when EXPLICITLY requested AND the caller is
-    // trusted-local (ctx.remote === false). A remote caller never widens.
-    const includePrivate = p.include_private === true && ctx.remote === false;
+    // trusted-local without a remote read policy preview.
+    const includePrivate = p.include_private === true && !appliesRemoteReadPolicy(ctx.remote);
     const budgetTokens =
       typeof p.budget_tokens === 'number' && Number.isFinite(p.budget_tokens) && p.budget_tokens > 0
         ? Math.floor(p.budget_tokens)
@@ -798,7 +799,7 @@ const context_pack: Operation = {
     if (preAuthOpaque) return preAuthOpaque;
     const packNotices: Notice[] = [];
     const eligibility = await proactiveEligibility(ctx, 'context_pack', { minTrust: p.min_trust });
-    const includeQuarantined = p.include_quarantined === true && (ctx.remote === false || hasScope(ctx.auth?.scopes ?? [], 'admin') || hasScope(ctx.auth?.scopes ?? [], MEMORY_CONFIRM_SCOPE));
+    const includeQuarantined = p.include_quarantined === true && (!appliesRemoteReadPolicy(ctx.remote) || hasScope(ctx.auth?.scopes ?? [], 'admin') || hasScope(ctx.auth?.scopes ?? [], MEMORY_CONFIRM_SCOPE));
     // Wave 5 D5 pull brief: only when the caller names a counterparty (the
     // push switch is not read; nothing changes for a caller that does not
     // pass it). Open loops are trusted-local only; the change arm is
@@ -818,14 +819,14 @@ const context_pack: Operation = {
         eligibility,
         // #5575 ENG-15: same rule as get_page: quarantined cards only on an authorized explicit ask.
         includeQuarantined,
-        untrusted: ctx.remote !== false,
+        untrusted: appliesRemoteReadPolicy(ctx.remote),
         fallbackToKeyword: true, boundedMemory: { enabled: false, surface: 'context_pack_pull' },
       });
     // Always-loaded core tier (core-memory.ts): owner-designated pages of
     // `default` plus this source, inside the caller's grant; it packs first.
     const { loadCoreBlock } = await import('../core-memory.ts');
-    const allowed = named ? [sourceId] : ctx.auth?.allowedSources?.length ? ctx.auth.allowedSources : null;
-    const core = await loadCoreBlock(ctx.engine, { sessionSourceId: sourceId, allowedSources: allowed, excludePrivate: !includePrivate, forCaller: true, eligibility, remote: ctx.remote })
+    const allowed = named ? [sourceId] : ctx.auth?.allowedSources?.length ? ctx.auth.allowedSources : ctx.remote === false && appliesRemoteReadPolicy(ctx.remote) ? (ctx.localFederatedSourceIds ?? [sourceId]) : null;
+    const core = await loadCoreBlock(ctx.engine, { sessionSourceId: sourceId, allowedSources: allowed, excludePrivate: !includePrivate, forCaller: true, eligibility, remote: appliesRemoteReadPolicy(ctx.remote) })
       .catch(() => null);
     const coreText = core?.text ?? '';
     const coreTokens = estimateTokens(coreText);
@@ -875,7 +876,7 @@ const context_pack: Operation = {
       // rendered line plus its rendered (since-filtered) thread lines.
       const itemBudget = budgetTokens - packHeaderCost() - coreTokens - (pullBrief?.text ? estimateTokens(pullBrief.text) : 0) - (profilePack?.used ?? 0);
       const cardCost = (c: (typeof cards)[number]) =>
-        lineCost(renderCardLine(c, walk.home, ctx.remote !== false)) + threadsOf(c).reduce((n, t) => n + lineCost(renderThreadLine(t)), 0);
+        lineCost(renderCardLine(c, walk.home, appliesRemoteReadPolicy(ctx.remote))) + threadsOf(c).reduce((n, t) => n + lineCost(renderThreadLine(t)), 0);
       const cardPack = itemBudget > 0 ? packToBudget(cards, cardCost, itemBudget) : dropAll(cards);
       cards = cardPack.items;
       // #6724: a dropped card's facts go with it; entity facts pack before hot memory, and a fact in both is priced once.
@@ -892,7 +893,7 @@ const context_pack: Operation = {
       const mentionBudget = remaining - factPack.meta.used - lineCost('') - lineCost(NEWER_MENTIONS_HEADER);
       const withMentions = cards.filter((c) => c.newer_mentions);
       const mentionPack = mentionBudget > 0
-        ? packToBudget(withMentions, (c) => renderNewerMentionLines(c, walk.home, ctx.remote !== false).reduce((n, l) => n + lineCost(l), 0), mentionBudget)
+        ? packToBudget(withMentions, (c) => renderNewerMentionLines(c, walk.home, appliesRemoteReadPolicy(ctx.remote)).reduce((n, l) => n + lineCost(l), 0), mentionBudget)
         : dropAll(withMentions);
       const keptMentions = new Set(mentionPack.items);
       cards = cards.map((c) => (c.newer_mentions && !keptMentions.has(c) ? { ...c, newer_mentions: undefined } : c));
@@ -912,7 +913,7 @@ const context_pack: Operation = {
     // structured arrays report — the assembler's pre-budget rendering would
     // overrun the declared budget_tokens. budget_used reports that text.
     const recordLines = cards.flatMap(renderRecordLines);
-    const basePack = entities.length === 0 ? '' : budgetTokens !== null ? renderPack(cards, open_threads, facts, undefined, walk.home, entityFacts, ctx.remote !== false) : res.text;
+    const basePack = entities.length === 0 ? '' : budgetTokens !== null ? renderPack(cards, open_threads, facts, undefined, walk.home, entityFacts, appliesRemoteReadPolicy(ctx.remote)) : res.text;
     const packText = recordLines.length ? [basePack, ['', RECORDS_HEADER, ...recordLines].join('\n')].filter(Boolean).join('\n') : basePack;
     const text = [coreText, pullBrief?.text ?? '', profilePack?.text ?? '', packText].filter(Boolean).join('\n\n');
     const budgetUsed = budgetTokens !== null ? estimateTokens(text) : undefined;
@@ -941,7 +942,7 @@ const context_pack: Operation = {
         ...(c.references_unavailable ? { references_unavailable: c.references_unavailable } : {}),
       })),
       open_threads,
-      facts: (ctx.remote === false ? (() => { const byId = new Map(rawFacts.map((r) => [r.id, r])); return facts.map((f) => byId.get(f.id) ?? f); })() : facts).map((f) => ({
+      facts: (!appliesRemoteReadPolicy(ctx.remote) ? (() => { const byId = new Map(rawFacts.map((r) => [r.id, r])); return facts.map((f) => byId.get(f.id) ?? f); })() : facts).map((f) => ({
         fact: f.fact,
         kind: f.kind,
         entity_slug: f.entity_slug,
@@ -975,7 +976,7 @@ const context_pack: Operation = {
       // C4: optional pinned answers (fresh sentences) and the withheld count (src/core/questions/service.ts).
       ...(await (await import('../questions/service.ts')).pinnedAnswersForPack(ctx, (res.cards ?? []).map((c) => ({ source_id: c.entity.source_id, slug: c.entity.slug })))
         .catch(() => null)),
-      ...(await (await import('../policy/check.ts')).policyStateForPack(ctx.engine, ctx.remote !== false).catch(() => null)),
+      ...(await (await import('../policy/check.ts')).policyStateForPack(ctx.engine, appliesRemoteReadPolicy(ctx.remote)).catch(() => null)),
       ...(p.include_rules === true ? await (await import('../rules/section.ts')).rulesForPack(ctx, p.source_id).catch(() => ({ rules_error: 'rules_unavailable' })) : {}),
       ...(p.at_risk === true ? { at_risk: await (await import('../household/at-risk.ts')).atRiskForPack(ctx, walk.sources, eligibility, includePrivate) } : {}),
     }, { res, sourceId, allowedSources: walk.sources, refSources: refs.map((r) => r.sourceId), entities, includePrivate, includeQuarantined, eligibility, project: typeof p.project === 'string' && p.project.trim() ? p.project.trim() : undefined, budgetTokens, droppedCount, cards, facts, entityFacts, brief: pullBrief?.view, bufferedNotices: packNotices });
@@ -1054,8 +1055,8 @@ const delta: Operation = {
     // anything else (true, undefined via cast bypass) is remote. Remote callers
     // use their auth client id; an auth-LESS or blank-id remote (stdio MCP)
     // gets the shared 'remote' sentinel — never collapsed into 'local'. GST-359: plus the person an attested or audience call serves.
-    const clientId = ctx.remote === false ? null : callerSessionKey(ctx.auth?.clientId?.trim() || 'remote');
-    const includePrivate = p.include_private === true && ctx.remote === false;
+    const clientId = !appliesRemoteReadPolicy(ctx.remote) ? null : callerSessionKey(ctx.remote === false ? `as_preview:${[...currentCallerAccess().identity].sort().join(',') || 'anonymous'}` : ctx.auth?.clientId?.trim() || 'remote');
+    const includePrivate = p.include_private === true && !appliesRemoteReadPolicy(ctx.remote);
     const budgetTokens = typeof p.budget_tokens === 'number' && Number.isFinite(p.budget_tokens) && p.budget_tokens > 0 ? Math.floor(p.budget_tokens) : null;
     const explicitSlug = typeof p.since_slug === 'string' ? p.since_slug : undefined;
     const read = sessionId ? await readDeltaSessionState(ctx.engine, sourceId, clientId, sessionId) : null;
@@ -1130,7 +1131,7 @@ const delta: Operation = {
       includePrivate,
       maxEntities: PACK_DEFAULT_MAX_ENTITIES,
       eligibility: await resolveReadEligibility(ctx, { minTrust: p.min_trust }),
-      untrusted: ctx.remote !== false,
+      untrusted: appliesRemoteReadPolicy(ctx.remote),
     });
 
     // Pages arrive OLDEST first by (updated_at, slug), facts OLDEST first by
@@ -1266,7 +1267,7 @@ const delta: Operation = {
       protocol_version: MEMORY_VERBS_VERSION,
       since: effectiveSince,
       pages,
-      facts: (ctx.remote === false ? rawFacts.slice(0, facts.length) : facts).map((f) => ({
+      facts: (!appliesRemoteReadPolicy(ctx.remote) ? rawFacts.slice(0, facts.length) : facts).map((f) => ({
         id: f.id,
         fact: f.fact,
         kind: f.kind,
@@ -1485,7 +1486,7 @@ async function recallPageRows(
   let rows = searched
     ? await hybridSearchCached(ctx.engine, queryText, {
       ...(operators ? {} : LITERAL_QUERY_OPERATORS),
-      limit, expansion: false, excludePrivate, requireSafeChunks: ctx.remote !== false,
+      limit, expansion: false, excludePrivate, requireSafeChunks: appliesRemoteReadPolicy(ctx.remote),
       takesHoldersAllowList, ...searchScope, ...rankCutOpts,
       onMeta: m => { stages.push(...(m.degraded ?? [])); if (m.cache?.status === 'hit') markSearchOutcomeCacheHit(); },
     })

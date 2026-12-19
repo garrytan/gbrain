@@ -1,4 +1,5 @@
 import type { OperationContext } from './contract.ts';
+import { appliesRemoteReadPolicy } from '../search/private-visibility.ts';
 import { hasUnambiguousTranscriptLine, isOperatorMeetingRef } from '../search/operator-meetings.ts';
 import { pageQuoteInfoById, quotePageText, quotesStored } from '../search/transcript-quote.ts';
 
@@ -10,7 +11,7 @@ import { pageQuoteInfoById, quotePageText, quotesStored } from '../search/transc
 export async function quoteTimelineRows<T extends { page_id: number; summary: string; detail?: string | null; source?: string | null; trust_tier: string | null }>(
   ctx: Pick<OperationContext, 'engine' | 'remote'>, slug: string | ((row: T) => string), rows: T[],
 ): Promise<Array<T | (T & { quoted: 'transcript' })>> {
-  if (ctx.remote === false || rows.length === 0) return rows;
+  if (!appliesRemoteReadPolicy(ctx.remote) || rows.length === 0) return rows;
   const { types, operatorMeetings } = await pageQuoteInfoById(ctx.engine, rows.map(e => e.page_id));
   return rows.map(e => {
     const type = types.get(e.page_id);

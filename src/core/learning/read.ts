@@ -10,7 +10,7 @@ import type { BrainEngine } from '../engine.ts';
 import type { OperationContext } from '../ops/contract.ts';
 import { projectionEligibleSql } from '../eligibility/sql.ts';
 import { ownerMemberId } from '../access/owner.ts';
-import { callerIsOwner, currentCallerAccess, privatePagesFilterForCaller, privateProvenanceFilterUnderPolicy, resolveExcludePrivatePages, worldOnlyFacts } from '../search/private-visibility.ts';
+import { appliesRemoteReadPolicy, callerIsOwner, currentCallerAccess, privatePagesFilterForCaller, privateProvenanceFilterUnderPolicy, resolveExcludePrivatePages, worldOnlyFacts } from '../search/private-visibility.ts';
 import { remoteReadPolicySql } from '../persistence/page-visibility.ts';
 import { quoteFacts } from '../search/transcript-quote.ts';
 import { CHANGE_KINDS, CONFLICT_BACKLOG_SQL, KEYLESS_THIN_CONTACTS_KEY, QUESTION_KINDS, type LearningKind } from './kinds.ts';
@@ -49,9 +49,10 @@ export interface LearnedItem {
 export interface CallerFilters { worldOnly: boolean; excludePrivate: boolean; pages: { p: string; lp: string }; full: boolean }
 
 export async function callerFilters(engine: BrainEngine, ctx: OperationContext): Promise<CallerFilters> {
+  const remoteRead = appliesRemoteReadPolicy(ctx.remote);
   const excludePrivate = await resolveExcludePrivatePages(engine, ctx.remote);
-  const policy = async (alias: string) => ctx.remote !== false ? await remoteReadPolicySql(engine, alias) : excludePrivate ? privatePagesFilterForCaller(alias) : 'TRUE';
-  return { worldOnly: worldOnlyFacts(ctx.remote), excludePrivate, pages: { p: await policy('p'), lp: await policy('lp') }, full: ctx.remote === false || callerIsOwner() };
+  const policy = async (alias: string) => remoteRead ? await remoteReadPolicySql(engine, alias) : excludePrivate ? privatePagesFilterForCaller(alias) : 'TRUE';
+  return { worldOnly: worldOnlyFacts(ctx.remote), excludePrivate, pages: { p: await policy('p'), lp: await policy('lp') }, full: !remoteRead || callerIsOwner() };
 }
 
 const iso = (col: string) => `to_char(${col} AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')`;
@@ -157,12 +158,13 @@ const read = (slug: unknown) => (typeof slug === 'string' && slug ? ['gbrain', '
 export async function liveItems(engine: BrainEngine, ctx: OperationContext, f: CallerFilters,
   window: { sourceIds: string[] | null; since: Date; unseenOnly: boolean; limit: number; ids?: number[] }): Promise<LearnedItem[]> {
   const params = [window.sourceIds, window.since.toISOString(), window.unseenOnly, window.limit, window.ids ?? null];
-  const rows = await withLiveDuplicates(engine, f, window.sourceIds, ctx.remote !== false, (await Promise.all(queries(f).map(q => engine.executeRaw<Row>(q.sql, params)))).flat());
+  const remoteRead = appliesRemoteReadPolicy(ctx.remote);
+  const rows = await withLiveDuplicates(engine, f, window.sourceIds, remoteRead, (await Promise.all(queries(f).map(q => engine.executeRaw<Row>(q.sql, params)))).flat());
   const facts = rows.filter(r => r.kind === 'fact_added' || r.kind === 'you_wrote').map(r => ({ id: Number(r.fact_id), fact: String(r.fact), source: r.source as string | null }));
   const conflictFacts = rows.filter(r => r.kind === 'conflict_found').flatMap(r => [
     { id: Number(r.new_id), fact: String(r.new_fact), source: r.new_source as string | null },
     { id: Number(r.old_id), fact: String(r.old_fact), source: r.old_source as string | null }]);
-  const quoted = new Map((await quoteFacts(engine, [...facts, ...conflictFacts], ctx.remote !== false)).map(q => [q.id, q]));
+  const quoted = new Map((await quoteFacts(engine, [...facts, ...conflictFacts], remoteRead)).map(q => [q.id, q]));
   const items = rows.map((r): Omit<LearnedItem, 'n'> => {
     const base = { id: String(r.id), kind: r.kind, family: familyOf(r.kind), state: r.state, created_at: r.created_at, shown_at: r.shown_at, source_id: r.source_id };
     if (r.kind === 'conflict_found') {
@@ -175,7 +177,7 @@ export async function liveItems(engine: BrainEngine, ctx: OperationContext, f: C
     if (r.kind === 'promise_found') {
       return { ...base, subject: (r.counterparty_slug as string | null) ?? null, text: String(r.summary),
         evidence: [{ source_id: r.source_id, loop_id: String(r.loop_id), ...(r.page_slug ? { slug: String(r.page_slug), read: read(r.page_slug) } : {}),
-          ...(r.thread_id && ctx.remote === false ? { thread_id: String(r.thread_id) } : {}) }] };
+          ...(r.thread_id && !remoteRead ? { thread_id: String(r.thread_id) } : {}) }] };
     }
     if (r.kind === 'duplicate_to_confirm') {
       const live = r.duplicate as LiveDuplicate;

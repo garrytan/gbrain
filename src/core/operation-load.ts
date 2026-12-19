@@ -11,6 +11,7 @@
  */
 import type { Operation } from './ops/contract.ts';
 import { withOutputRedaction } from './search/output-redaction.ts';
+import { appliesRemoteReadPolicy } from './search/private-visibility.ts';
 import { withEngineScope } from './engine-scope.ts';
 import { isRemoteCaller, withRemoteCaller } from './remote-caller.ts';
 import { withGuestMarks } from './guests/marker.ts';
@@ -156,7 +157,7 @@ function withPrivacyHoldReplies(op: Operation, handler: Operation['handler']): O
   if (op.mutating !== true && !RECEIPT_READS.has(op.name)) return handler;
   return async (ctx, params) => {
     const result = await handler(ctx, params);
-    if (ctx.remote === false || typeof ctx.engine?.executeRaw !== 'function') return result;
+    if (!appliesRemoteReadPolicy(ctx.remote) || typeof ctx.engine?.executeRaw !== 'function') return result;
     const grant = op.mutating === true ? ctx.auth?.privateFacts?.sources : undefined;
     return (await import('./trust/privacy-hold-reply.ts')).hidePrivacyHoldRefs(ctx.engine, ctx.remote, result, grant);
   };

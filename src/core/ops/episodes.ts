@@ -6,7 +6,7 @@ import { OperationError, type OpErrorOpts, type Operation, type OperationContext
 import { hostFix, invalidParam, opTransport, readFix } from './op-fix.ts';
 import { requestSourceScope } from './search-source-scope.ts';
 import { ALL_SOURCES, isValidSourceId } from '../source-id.ts';
-import { currentCallerAccess } from '../search/private-visibility.ts';
+import { appliesRemoteReadPolicy, currentCallerAccess } from '../search/private-visibility.ts';
 import { currentReadMode } from '../access/scope-read.ts';
 import {
   EPISODE_QUERY_OP_NAME,
@@ -286,7 +286,7 @@ export function normalizeEpisodeServiceError(
       },
     );
   }
-  if (ctx.remote !== false) {
+  if (appliesRemoteReadPolicy(ctx.remote)) {
     return episodeOpError(
       'episodes_failed',
       'The engineering episodes query failed on the brain host.',
@@ -640,10 +640,10 @@ const episode_query: Operation = {
   },
   cliHints: { name: 'episode-query', hidden: true },
   handler: async (ctx, p) => {
-    const isLocalCli = ctx.remote === false;
+    const isLocalCli = !appliesRemoteReadPolicy(ctx.remote);
     if (!isLocalCli) {
       const { readPublishGate } = await import('../../mcp/publish-gates.ts');
-      const published = await readPublishGate(ctx.engine, ctx.config, EPISODES_PUBLISH_GATE_KEY, ctx.transport);
+      const published = await readPublishGate(ctx.engine, ctx.config, EPISODES_PUBLISH_GATE_KEY, ctx.remote === false ? 'http' : ctx.transport);
       if (!published) throw episodeDisabledError(ctx, { gateOff: true });
     }
 

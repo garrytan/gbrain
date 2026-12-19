@@ -346,7 +346,7 @@ export function privatePagesFilterFragmentFast(pageAlias: string): string {
  * state, so caller-aware fragments still fail closed on restricted pages.
  */
 export interface CallerAccess {
-  identity: readonly string[];
+  identity: readonly string[]; hiddenSources?: readonly string[];
   /**
    * GBRA-231 (shared agents): the normalized audience a request asserted (member:<id>, group:<g>, guest), or null.
    * Reported in _meta.access and whoami, carried by queued writes and agent jobs. With one entry, `identity` is that
@@ -437,6 +437,7 @@ export function withCallerAccess<T>(access: Partial<CallerAccess>, fn: () => T):
     liveFolderCoverage: access.liveFolderCoverage ?? (base.liveFolderCoverage === true),
     privateReadableSources: sources.length && sources.every(isValidSourceId) ? Object.freeze([...new Set(sources)]) : Object.freeze([]),
     privateFactSources: factSources.length && factSources.every(isValidSourceId) ? Object.freeze([...new Set(factSources)]) : Object.freeze([]),
+    ...(access.hiddenSources ?? (fresh ? undefined : base.hiddenSources) ? { hiddenSources: Object.freeze([...new Set(access.hiddenSources ?? base.hiddenSources ?? [])].filter(isValidSourceId)) } : {}),
     hidePrivate: access.hidePrivate ?? (fresh ? true : base.hidePrivate),
     owner: access.owner ?? (fresh ? false : base.owner),
     ...lineageReads(access.owner ?? (fresh ? false : base.owner), audienceIdentities.length <= 1,
@@ -516,16 +517,16 @@ export function ownerFenceView(holders: readonly string[] | undefined): { keepTa
   return storedFactsShown(holders, false) ? { keepTakes: holders === undefined } : undefined;
 }
 
+/** True when remote read policy applies (untrusted caller or local `--as <member>` preview). */
+export const appliesRemoteReadPolicy = (remote: boolean | undefined): boolean =>
+  remote !== false || (callerAccessStore.getStore()?.applyRemoteReadPolicy === true);
+
 /**
- * GST-2089: whether a fact read stays world-only (visibility = 'world'). Only the trusted local CLI (remote strictly
- * false) and the brain owner (CallerAccess.owner, the page rule) read private facts; provenance, source grants and
- * member access still apply to both. Fact arms decide their visibility list here and nowhere else.
- * GBRA-575: a world-only read is not always world-only row by row. Its caller's private-facts grant
- * (privateFactSources) still admits private facts in the sources that grant names: the visibility list stays
- * ['world'] and factVisibilitySql widens it per row, because a whole-read boolean cannot see which source a row is in.
+ * GST-2089/GBRA-575: whether fact reads stay world-only (visibility = 'world', widened per row by privateFactSources).
+ * Only plain trusted local CLI (remote === false without --as) and the brain owner (CallerAccess.owner) read private facts.
  */
 export function worldOnlyFacts(remote: boolean | undefined): boolean {
-  return remote !== false && !callerIsOwner();
+  return appliesRemoteReadPolicy(remote) && !callerIsOwner();
 }
 
 /**

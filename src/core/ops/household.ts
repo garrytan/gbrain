@@ -17,7 +17,7 @@ import type { Action, Notice } from '../agent-output.ts';
 import { invalidParam, readFix, rejectDryRun } from './op-fix.ts';
 import { parseSourceIdParam, validatePageSlug } from './context.ts';
 import { requestSourceScope } from './search-source-scope.ts';
-import { callerIdentities, callerIsOwner, currentCallerAccess, resolveExcludePrivatePages } from '../search/private-visibility.ts';
+import { appliesRemoteReadPolicy, callerIdentities, callerIsOwner, currentCallerAccess, resolveExcludePrivatePages } from '../search/private-visibility.ts';
 import { assertRemoteReadersValid, pageNotVisibleError, remoteTargetHidden } from '../persistence/page-visibility.ts';
 import { initializeLocalPersistence, pageMutationSource, requestPrincipalForContext, submitPageMutation } from '../persistence/page-mutations.ts';
 import { admitChangeReason } from '../persistence/change-reason.ts';
@@ -83,8 +83,8 @@ function timezoneNotice(configured: string | null): Notice {
 
 /** Remote callers read only inside their grant, and only with a resolved scope (the open_loops fences). */
 function assertRemoteScope(ctx: OperationContext, requested: string | undefined, scope: { sourceId?: string; sourceIds?: string[] }): void {
-  if (ctx.remote === false) return;
-  const allowed = ctx.auth?.allowedSources;
+  if (!appliesRemoteReadPolicy(ctx.remote)) return;
+  const allowed = ctx.auth?.allowedSources ?? (ctx.remote === false ? ctx.localFederatedSourceIds : undefined);
   const granted = allowed && allowed.length > 0 ? [...allowed] : ctx.sourceId ? [ctx.sourceId] : [];
   const sourcesFix = readFix('Lists the sources this connection can read.', { argv: ['gbrain', 'sources', 'list', '--json'], mcp: { tool: 'sources_list', arguments: {} } });
   if (requested !== undefined && requested !== '__all__' && !granted.includes(requested)) {
@@ -230,7 +230,7 @@ async function scanAndAssess(ctx: OperationContext, tool: string, p: Record<stri
     if (!keep(read.record)) continue;
     records.push(read.record);
   }
-  const stale = ctx.remote === false ? [] : await stalePlacements(ctx.engine, records, new Map(rows.map(r => [`${r.source_id}:${r.slug}`, r.frontmatter])));
+  const stale = !appliesRemoteReadPolicy(ctx.remote) ? [] : await stalePlacements(ctx.engine, records, new Map(rows.map(r => [`${r.source_id}:${r.slug}`, r.frontmatter])));
   const assessed: HouseholdAssessment[] = [];
   for (const r of records) {
     if (stale.includes(`${r.source_id}:${r.slug}`)) continue;

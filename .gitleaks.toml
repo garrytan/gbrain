@@ -199,3 +199,11 @@ condition = "AND"
 paths = ['''^test/e2e/pooled-pg-topology-regression\.test\.ts$''']
 regexTarget = "secret"
 regexes = ['''^synth_private_canary_7711$''']
+
+[[allowlists]]
+description = "Prose comment language list following 'keyless limit:' in opening-demo.test.ts (not a credential)"
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = ['''^test/memory-moment/opening-demo\.test\.ts$''']
+regexTarget = "secret"
+regexes = ['''^Spanish/Japanese/French$''']

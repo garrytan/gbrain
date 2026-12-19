@@ -142,6 +142,34 @@ pub(crate) fn trigram_bytes(text: &str) -> Vec<[u8; 3]> {
     trigram_set(text)
 }
 
+/// The sorted, unique raw trigrams guaranteed to appear in any title starting with `prefix`
+/// (case-insensitive). Completed words keep their trailing space; a trailing word reaching the
+/// end of `prefix` omits its trailing space so it matches titles where that word continues.
+pub(crate) fn prefix_trigram_bytes(prefix: &str) -> Vec<[u8; 3]> {
+    let mut set = Vec::new();
+    let mut word = Vec::new();
+    for c in prefix.chars() {
+        if is_alnum_char(c) {
+            word.push(lower(c));
+        } else if !word.is_empty() {
+            let mut padded = Vec::with_capacity(word.len() + 3);
+            padded.extend([' ', ' ']);
+            padded.append(&mut word);
+            padded.push(' ');
+            set.extend(padded.windows(3).map(compact));
+        }
+    }
+    if !word.is_empty() {
+        let mut padded = Vec::with_capacity(word.len() + 2);
+        padded.extend([' ', ' ']);
+        padded.extend(word);
+        set.extend(padded.windows(3).map(compact));
+    }
+    set.sort_by(cmp_trgm);
+    set.dedup();
+    set
+}
+
 /// `show_trgm(text)`: the sorted, unique trigrams, printed as text when every byte is an ASCII
 /// alphanumeric or a space, else as `0x` and six hex digits.
 pub(crate) fn trigrams(text: &str) -> Vec<String> {
