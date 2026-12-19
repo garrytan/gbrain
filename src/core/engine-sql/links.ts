@@ -20,12 +20,12 @@ import { TRAVERSE_PATH_ROW_CAP, TRAVERSE_WALK_ROW_CAP } from '../engine-constant
 import { PageMissingError } from '../engine-errors.ts';
 import { rederiveHiddenSql } from '../eligibility/sql.ts';
 import { QUARANTINE_FILTER_FRAGMENT } from '../quarantine.ts';
-import type { SqlExecutor } from './executor.ts';
+import type { QueryOpts, SqlExecutor } from './executor.ts';
 import type { LegacyUnscopedRead, ScopedRead } from './brands.ts';
 import { sqlFragment, trustedSql, type SqlFragment } from './fragment.ts';
 import { refreshRelationships, type RelationshipKey } from '../link-relationships.ts';
 import { isTemporalLinkType, relationshipFilterSql, temporalLinkJoinSql, TEMPORAL_LINK_SELECT_SQL, annotateTemporalRow } from '../link-validity.ts';
-import type { LinkReadScope } from '../link-validity.ts';
+import type { EdgeTemporalOpts, LinkReadScope } from '../link-validity.ts';
 import { refreshRelationshipsSql } from './link-temporal.ts';
 
 /** Bounded link reads annotate rows with relationship status (never filter) when a temporal read is requested. */
@@ -34,10 +34,20 @@ function finishTemporal(rows: unknown[], opts?: LinkReadScope): Link[] {
   return (t ? rows.map(r => annotateTemporalRow(r as Link, t.asOf)) : rows) as Link[];
 }
 
+/**
+ * A temporal policy that names a day (as_of, during) reaches the SQL as a date literal (link-validity.ts
+ * `relationshipFilterSql`), so the statement text changes with the day. Run such a read unprepared: Postgres otherwise
+ * keeps one prepared statement per day, on every connection, for the life of the pool.
+ */
+function datedReadOpts(policy: EdgeTemporalOpts | undefined): QueryOpts | undefined {
+  return policy && !policy.disabled && (policy.asOf !== undefined || policy.during !== undefined) ? { prepare: false } : undefined;
+}
+
 /** Run one link read; a counting page (#7075) runs it as count(*) and returns one row carrying `link_total`. */
 async function runLinkRead(exec: ScopedRead, opts: LinkReadScope | undefined, statement: SqlFragment): Promise<unknown[]> {
-  if (!opts?.page?.count) return (await exec.run(statement)).rows;
-  return (await exec.run(sqlFragment`SELECT count(*)::int AS link_total FROM (${statement}) counted`)).rows;
+  const run = datedReadOpts(opts?.page?.relationship?.policy);
+  if (!opts?.page?.count) return (await exec.run(statement, run)).rows;
+  return (await exec.run(sqlFragment`SELECT count(*)::int AS link_total FROM (${statement}) counted`, run)).rows;
 }
 
 /** WHERE fragment that keeps only edges matching the caller's temporal policy (walks and fanout). */
@@ -703,7 +713,7 @@ export async function traverseGraph(
             FROM walk w JOIN pages p ON p.id = w.id
             WHERE w.pos <= ${TRAVERSE_WALK_ROW_CAP}::int) g
       ORDER BY g.depth, g.slug, g.source_id
-    `)).rows;
+    `, datedReadOpts(opts?.temporal))).rows;
 
     return rows.map((r: Record<string, unknown>) => ({
       slug: r.slug as string,
@@ -793,7 +803,7 @@ export async function traversePathsDetailed(
       SELECT ${walkTruncated}, ${edges}
       ORDER BY depth, from_slug, to_slug, from_source_id, to_source_id
       LIMIT ${TRAVERSE_PATH_ROW_CAP + 1}
-    `)).rows;
+    `, datedReadOpts(opts?.temporal))).rows;
 
     // Row cap: the LIMIT above fetched CAP + 1 rows; the probe row only tells
     // us the walk overflowed and is dropped with everything past the cap.

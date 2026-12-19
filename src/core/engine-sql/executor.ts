@@ -50,6 +50,11 @@ export interface ExecResult<R = Row> {
 
 export interface QueryOpts {
   signal?: AbortSignal;
+  /**
+   * `false`: run without a named prepared statement. For a statement whose text changes per call (an inlined vector
+   * literal): Postgres otherwise keeps one prepared statement per text, on every connection, for the life of the pool.
+   */
+  prepare?: false;
 }
 
 export interface RawQueryOpts extends QueryOpts {
