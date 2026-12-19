@@ -168,6 +168,16 @@ function parseScopes(hook: string): string[] {
     .map((l) => l.slice(SCOPE_MARKER.length));
 }
 
+/** Scopes (root-relative `dir/`) of the installed gbrain hook; empty when whole-repo or absent. */
+export function installedHookScopes(root: string): string[] {
+  try {
+    const hookPath = hookPaths(root).hookPath;
+    return existsSync(hookPath) ? parseScopes(readFileSync(hookPath, 'utf8')) : [];
+  } catch { // silent-read-ok: unreadable hook means no scope; whole-repo classification is the safe default
+    return [];
+  }
+}
+
 interface SourceRow {
   id: string;
   local_path: string | null;

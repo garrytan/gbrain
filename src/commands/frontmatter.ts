@@ -32,6 +32,7 @@ import { MAX_FILE_SIZE, screenImportContent, type ContentRefusal } from '../core
 import { readStdinBounded } from '../core/interaction.ts';
 import { OperationError, opError } from '../core/ops/contract.ts';
 import { shellQuote } from '../core/shell-quote.ts';
+import { isSyncMetafile, metafileIsPage } from '../core/sync.ts';
 import {
   autoFixFrontmatter,
   repairRecoverableFrontmatter,
@@ -401,7 +402,14 @@ async function runValidate(rest: string[], io: FrontmatterIo): Promise<void> {
       return;
     }
     targetLabel = staged.root;
+    const { installedHookScopes } = await import('./frontmatter-install-hook.ts');
+    const scopes = installedHookScopes(staged.root);
     for (const file of staged.files) {
+      // Files sync skips as scaffolding (root AGENTS.md, README.md, ...) are not pages: nothing to validate.
+      // Classify relative to the source root: a scoped hook means the source lives in a subdirectory.
+      const scope = scopes.find(s => file.rel.startsWith(s));
+      const srcRel = scope ? file.rel.slice(scope.length) : file.rel;
+      if (file.content !== null && isSyncMetafile(srcRel) && !metafileIsPage(srcRel, file.content, 'typed')) continue;
       scanned++;
       if (file.content === null) {
         results.push({ path: file.rel, errors: [], failed: true, note: `No staged version of ${file.rel}. Stage it first: git add ${file.rel}` });
