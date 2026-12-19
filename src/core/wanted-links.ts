@@ -17,9 +17,11 @@ import type { LinkCandidate, UnresolvedFrontmatterRef } from './link-extraction.
 import { normalizeBasename, unwrapWikilink } from './link-extraction.ts';
 import { isValidSourceId } from './source-id.ts';
 import type { WantedLinkInput } from './wanted-links-store.ts';
+import { isNonNoteAssetTarget, isShellExpressionTarget } from './wanted-links-filter.ts';
 
 export type { WantedLinkInput, WantedLinksReplacement, WantedProducer } from './wanted-links-store.ts';
 export { possibleWantedRows, replaceWantedLinks, wantedReadAt } from './wanted-links-store.ts';
+export { isAllowedWantedTarget, isNonNoteAssetTarget, isShellExpressionTarget, isTranscriptOriginForWantedLinks } from './wanted-links-filter.ts';
 
 type Resolution = { ok: true } | { ok: false; reason: string };
 
@@ -63,6 +65,7 @@ export function collectWantedLinks(input: {
   }
   for (const unresolved of input.frontmatterUnresolved ?? []) {
     if (unresolved.reason) continue;
+    if (/^\s*\[\[[^\]|]*\|\|/.test(unresolved.name)) continue;
     let target = unwrapWikilink(unresolved.name);
     let targetSourceId = input.originSourceId;
     const colon = target.indexOf(':');
@@ -71,6 +74,7 @@ export function collectWantedLinks(input: {
       target = target.slice(colon + 1);
       if (targetSourceId !== input.originSourceId && !input.crossSourceAllowed) continue;
     }
+    if (isShellExpressionTarget(target) || isNonNoteAssetTarget(target)) continue;
     const slugShaped = /^[a-z0-9][a-z0-9_-]*(\/[a-z0-9][a-z0-9._-]*)+$/.test(target);
     const ref = slugShaped ? target : normalizeBasename(target);
     if (!ref) continue;

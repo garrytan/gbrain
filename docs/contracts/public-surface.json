@@ -2919,6 +2919,7 @@
     "transcripts.archive.source",
     "transcripts.archive.stale_days",
     "transcripts.archive.timezone",
+    "transcripts.codex.include_guardian",
     "trust.agent_activation",
     "trust.read_policy",
     "value.hourly_usd",
