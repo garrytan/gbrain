@@ -929,7 +929,7 @@ export class PGLiteEngine implements BrainEngine {
     return () => { this._beforeDisconnect.delete(stop); };
   }
   private _attachDatabase(database: PGLiteDB): PGLiteDB {
-    this._statements = new PgliteStatementCache(database);
+    this._statements = new PgliteStatementCache(database, undefined, this);
     this._dbWork = trackPgliteDatabase(this._statements.attach(database, false));
     this._checkpointGuard = undefined;
     return this._dbWork.database;

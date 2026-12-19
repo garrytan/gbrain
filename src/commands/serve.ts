@@ -9,6 +9,7 @@ import { isEngineDegraded as isEngineDegradedForServe } from '../core/degraded-m
 import { startMcpServer, stdioRpcsInFlightCount, resolveMcpStdioSourceScope, type StdioMcpLifecycle } from '../mcp/server.ts';
 import { exitAfterStdoutDrains, installStdioShutdownTriggers, probeWatchdogAvailable, readLiveParentPid, resolveEofDrainMs, type StdioLifecycleDeps } from '../mcp/stdio-lifecycle.ts';
 import { markPgliteClosing } from '../core/pglite-lifecycle.ts';
+import { sharePgliteEventLoop } from '../core/pglite-event-loop.ts';
 import { drainRegisteredCleanups, registerSignalOwner } from '../core/process-cleanup.ts';
 import { PROCESS_LAUNCH_PPID } from '../core/serve-invocation.ts';
 // The parent-liveness readers moved to the engine-free stdio lifecycle the thin-client bridge shares.
@@ -288,6 +289,7 @@ export async function finishHttpServe(
 
 /** gbrain serve (stdio and --http) runs in a local scope, so its own AI calls use the process gateway (engine-scope.ts). */
 export function runServe(engine: BrainEngine, args: string[] = [], opts: ServeOptions = {}) {
+  sharePgliteEventLoop(engine); // several clients share this process: a long run of PGLite statements must not hold them all
   return withLocalScope(() => serveBrain(engine, args, opts));
 }
 

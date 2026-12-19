@@ -1,0 +1,4 @@
+**On PGLite, `gbrain serve` keeps answering other clients and `/health` while one client runs a call made of many statements.**
+
+### Fixed
+- PGlite runs each statement on the main thread and settles it in a microtask, so a run of awaited statements never handed control back to the event loop: while one MCP client ran `run_doctor`, `gbrain serve` answered no other client and no `/health` request until the call returned. `gbrain serve` (stdio and `--http`) now gives the event loop a turn between PGLite statements once the loop has been held for 25 ms. The turn is taken while holding PGlite's transaction mutex, so queued statements keep their order, and never while a transaction is open, so another client's statement cannot run inside a transaction opened with `BEGIN`. A single long statement still blocks for its own duration. Other commands and the Postgres engine are unchanged.
