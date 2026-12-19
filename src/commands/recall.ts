@@ -38,7 +38,8 @@ import type { DegradedStamp } from '../core/degraded-stamp.ts';
 import { clampSearchLimit, MAX_SEARCH_LIMIT } from '../core/engine.ts';
 import { effectiveConfidence } from '../core/facts/decay.ts';
 import { resolveEntitySlug } from '../core/entities/resolve.ts';
-import { loadConfig, isThinClient } from '../core/config.ts';
+import { isThinClient } from '../core/config.ts';
+import { tryLoadConfig } from '../cli/safe-config.ts';
 import { RemoteMcpError } from '../core/remote-mcp-error.ts';
 import { activeRemoteConnectionKey, writeCursor, writePagedCursor, type RecallCursor } from '../core/recall-cursor-state.ts';
 import { resolveSourceId, resolveSourceIdEngineFree, SourceTargetError } from '../core/source-resolver.ts';
@@ -360,7 +361,7 @@ export async function runRecall(engine: BrainEngine, args: string[], opts?: { ti
   }
 
   validateAndNormalizeFlags(flags);
-  const cfg = loadConfig();
+  const cfg = tryLoadConfig();
   const thinClient = isThinClient(cfg);
 
   if (flags.watchSeconds !== null && thinClient && flags.watchSeconds < WATCH_THIN_CLIENT_WARN_THRESHOLD) {
@@ -424,7 +425,7 @@ export async function oneShotRecallResult(engine: BrainEngine, flags: ParsedFlag
     throw verbError('invalid_params', 'recall requires a concrete source id matching [a-z0-9-]{1,32}.',
       'Choose a registered source id, or omit the source selector to use your existing scope.', 'source_id');
   }
-  const thinClient = isThinClient(loadConfig());
+  const thinClient = isThinClient(tryLoadConfig());
   const sourceId = resolveSourceIdEngineFree(flags.sourceExplicit ? flags.source : null, routing.cwd, { env: routing.env })
     ?? (thinClient ? undefined : await resolveSourceId(engine, null, routing.cwd, { env: routing.env }));
   return recallVerbResult(engine, flags, sourceId, routing);
@@ -490,7 +491,7 @@ async function recallVerbResult(engine: BrainEngine, flags: ParsedFlags, sourceI
   // GBRA-200: the stamp reads the op's retrieval stages and degraded notices.
   let retrieval: Record<string, unknown> | null = null;
   const notices: Notice[] = [];
-  const cfg = loadConfig() || { engine: 'pglite' as const };
+  const cfg = tryLoadConfig() || { engine: 'pglite' as const };
   const thinClient = isThinClient(cfg);
   if (thinClient && flags.sourceExplicit) {
     const selector = flags.source ?? '';
@@ -667,7 +668,7 @@ async function keylessQuestionFallback(engine: BrainEngine, flags: ParsedFlags, 
   const question = flags.entity?.trim() ?? '';
   if (!/\s/.test(question) || !entityTextFallbackApplies(flags, 0) || flags.since || flags.sinceLastRun || flags.today || flags.asContext || flags.rollup) return false;
   const { factRecallIsKeywordOnly } = await import('../core/facts/keyword-only.ts');
-  if (!await factRecallIsKeywordOnly(engine, loadConfig())) {
+  if (!await factRecallIsKeywordOnly(engine, tryLoadConfig())) {
     process.stderr.write(`[recall] no entity or fact text matched '${question}'. To rank facts against it as a question: gbrain recall --question ${JSON.stringify(question)}\n`);
     return false;
   }
@@ -775,7 +776,7 @@ async function runRecallOnce(
   const ambiguous: { candidates: EntityCandidate[] | null } = { candidates: null };
 
   if (thinClient || enforced) {
-    const cfg = loadConfig();
+    const cfg = tryLoadConfig();
     const { callRemoteTool, unpackToolResult } = await import('../core/mcp-client.ts');
     const { enforcedRead } = await import('../cli/enforced-member.ts');
     const fetchRecall = <T>(params: Record<string, unknown>): Promise<T> => askWithoutUndatedOnRefusal(params, async p => (enforced
@@ -1220,7 +1221,7 @@ export async function runForget(engine: BrainEngine | (() => Promise<BrainEngine
   // thin-client install would call the local fence helper against the empty
   // local PGLite and report "No fact" while the real fact lives on the
   // remote brain.
-  const cfg = loadConfig();
+  const cfg = tryLoadConfig();
   if (isThinClient(cfg)) {
     const { callRemoteTool, unpackToolResult } = await import('../core/mcp-client.ts');
     try {

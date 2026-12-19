@@ -5,11 +5,12 @@
  * src/cli/command-table.ts.
  */
 import type { BrainEngine } from '../../core/engine.ts';
+import { tryLoadConfig } from '../safe-config.ts';
 
 export async function run(engine: BrainEngine, args: string[]): Promise<void> {
   const { runLoops } = await import('../../commands/loops.ts');
-  const { isThinClient, loadConfig } = await import('../../core/config.ts');
-  const cfg = loadConfig();
+  const { isThinClient } = await import('../../core/config.ts');
+  const cfg = tryLoadConfig();
   if (isThinClient(cfg)) {
     const { getCliOptions } = await import('../../core/cli-options.ts');
     const { DEFAULT_READ_WALLCLOCK_MS } = await import('../../core/cli-socket/protocol.ts');

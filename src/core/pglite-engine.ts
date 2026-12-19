@@ -188,6 +188,7 @@ import { PageMissingError } from './engine-errors.ts';
 import { SAFE_FENCE_CHUNKER_VERSION, bodyWriteChunkVersion, currentTextProjectionFilter, requiresSafeChunks, safeChunksFilter } from './search/safe-chunks.ts';
 import { acquireLock, pgliteLockDirFor, releaseLock, type LockHandle } from './pglite-lock.ts';
 import { assertPgliteGraduationOpenable } from './persistence/graduation-custody.ts';
+import { assertSafePgliteDir, assertValidPgliteDatabasePath } from './pglite-path-guard.ts';
 // Engine-live path (#3596): static import, never a lazy `import()` in the
 // connect() catch. No cycle: pglite-repair.ts imports nothing from this file.
 import { attemptWalRepairAndRetry, closeRepairEpisodeIfOpen, readRepairFailedMarker, recordFailedAutoRepair, type WalRepairReceipt } from './pglite-repair.ts';
@@ -974,19 +975,21 @@ export class PGLiteEngine implements BrainEngine {
   }
   private async _connectWithRootRegistration(config: EngineConfig, registerRoots: boolean, keepRepairEpisode = false): Promise<void> {
     if (this._disconnectRequested || this._closingWork || this._closePoison) throw this._closePoison ?? new PgliteClosingError();
+    const normalizedPath = config.database_path || (config.database_path !== undefined && typeof config.database_path !== 'string') ? assertValidPgliteDatabasePath(config.database_path as string) : undefined;
+    const normalizedConfig = normalizedPath !== undefined ? { ...config, database_path: normalizedPath } : config;
     if (this._db || this._connectPromise) {
-      if ((this._savedConfig?.database_path || undefined) !== (config.database_path || undefined)) {
+      if ((this._savedConfig?.database_path || undefined) !== normalizedPath) {
         throw new Error('PGLite engine is already connected or connecting to another datastore');
       }
       return this._connectPromise ?? undefined;
     }
     this.vectorIterativeScan = undefined;
-    const opening = this._connectInternal(config, keepRepairEpisode).then(async () => {
+    const opening = this._connectInternal(normalizedConfig, keepRepairEpisode).then(async () => {
       try {
         await configurePgliteCodecs(this.db);
-        if (registerRoots && config.database_path) clearLegacyMigrationReceipt(config.database_path);
-        if (registerRoots) await registerManagedFilesystemEngine(this, config.database_path);
-        await preservingProcessExitCode(() => snapshotPglitePreOpenLocks(this, config.database_path, () => cycleLocksImpl.hasCycleLocksTable(unscopedExecutor(this.cycleLockSql, 'cycle locks: table existence probe before pre-open snapshot')))); notifyPgliteOpened(this, config.database_path);
+        if (registerRoots && normalizedPath) clearLegacyMigrationReceipt(normalizedPath);
+        if (registerRoots) await registerManagedFilesystemEngine(this, normalizedPath);
+        await preservingProcessExitCode(() => snapshotPglitePreOpenLocks(this, normalizedPath, () => cycleLocksImpl.hasCycleLocksTable(unscopedExecutor(this.cycleLockSql, 'cycle locks: table existence probe before pre-open snapshot')))); notifyPgliteOpened(this, normalizedPath);
       }
       catch (error) {
         try { await this._closeInternal({ retainLock: this._lock !== null && this._lock === this._adoptedLock }); }
@@ -1051,14 +1054,14 @@ export class PGLiteEngine implements BrainEngine {
   }
   private async _connectInternal(config: EngineConfig, keepRepairEpisode = false): Promise<void> {
     this._snapshotLoaded = false;
-    this._savedConfig = config; // #2034: remember for reconnect()
     this.walRepairReceipt = null; // per-connect: stale receipts must not survive reconnect()
-    const dataDir = config.database_path || undefined; // undefined = in-memory
+    const dataDir = config.database_path || (config.database_path !== undefined && typeof config.database_path !== 'string') ? assertValidPgliteDatabasePath(config.database_path as string) : undefined; // undefined = in-memory
+    this._savedConfig = dataDir !== undefined ? { ...config, database_path: dataDir } : config; // #2034: remember for reconnect()
     // Automatic repair failed earlier: never open (lock + create write the data dir); refuse with the consented repair.
     const failedRepair = dataDir ? readRepairFailedMarker(dataDir) : null;
     if (dataDir && failedRepair) throw (await import('./pglite-repair-consent.ts')).repairFailedRefusal(dataDir, failedRepair); // engine-dynamic-import-ok: refusal path only, keeps the consent graph off every open
     // Engine graduation: a tombstone, a stray datastore or a live run stops the open before the lock.
-    if (dataDir) assertPgliteGraduationOpenable(dataDir, 'pre_lock');
+    if (dataDir) { assertPgliteGraduationOpenable(dataDir, 'pre_lock'); assertSafePgliteDir(dataDir, { command: 'pglite' }); }
     // Acquire file lock to prevent concurrent PGLite access (crashes with Aborted())
     this._lock = this._adoptedLock ?? await acquireLock(dataDir, withPgliteClosingWaitCap({}, getPgliteClosingWaitCapMs(this)));
     if (!this._lock.acquired) throw new Error('Could not acquire PGLite lock. Another gbrain process is using the database.');

@@ -10,7 +10,8 @@
  * before any work.
  */
 import type { BrainEngine } from '../core/engine.ts';
-import { isThinClient, loadConfig } from '../core/config.ts';
+import { isThinClient } from '../core/config.ts';
+import { tryLoadConfig } from './safe-config.ts';
 import { finishCliTeardown } from '../core/cli-force-exit.ts';
 import { exitCliError, usageError } from './cli-error.ts';
 import { ALL_SOURCES, NO_SOURCES } from '../core/source-id.ts';
@@ -24,7 +25,7 @@ export function refuseAsOutsideOperations(command: string, subArgs: string[], is
     exitCliError(usageError(`--as previews member reads for operation commands only; 'gbrain ${command}' does not take it.`,
       'Use --as with an operation such as search, query, get or list, or check a credential with gbrain access check --token <name>.'), command);
   }
-  if (isThinClient(loadConfig())) {
+  if (isThinClient(tryLoadConfig())) {
     exitCliError(usageError('--as previews member reads on a local brain; a thin client reads as its own credential.', 'Run the command on the brain host, or check the credential with gbrain access check there.'), command);
   }
 }

@@ -284,15 +284,16 @@ function buildOpenClawCoreLane(opts: OpenClawCoreLaneOptions): InternalOpenClawC
         const cfg = loadConfig();
         if (cfg?.engine === 'pglite' && cfg.database_path) {
           const ipc = await loadContextModule('src/core/context/resolve-ipc.ts', () => import('./resolve-ipc.ts'));
-          const secret = ipc.readIpcSecret(cfg.database_path);
-          if (!secret || timedOut) return null;
+          const secret = ipc.readIpcSecretForConfig(cfg);
+          const sock = ipc.resolveSocketPathForConfig(cfg);
+          if (!secret || !sock || timedOut) return null;
           // bankOnly rides along for version skew: an older serve without the
           // coreOnly arm takes the no-op banking arm instead of assembling.
           // Give the IPC socket slightly more than opts.timeoutMs so the lane's
           // own deadline wins and emits the rate-limited timeout warning while
           // still cleaning up stalled sockets shortly after.
           const res = await ipc.requestContextPack(
-            ipc.resolveSocketPath(cfg.database_path),
+            sock,
             {
               secret, coreOnly: true, bankOnly: true, ...(wantAtRisk ? { atRisk: true } : {}),
               ...(memoIdentity ? { coreIdentity: memoIdentity } : {}),

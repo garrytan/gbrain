@@ -21,6 +21,7 @@
  */
 import { copyFileSync, existsSync, fstatSync, ftruncateSync, readlinkSync, renameSync, statSync, writeSync } from 'node:fs';
 import { formatWithOptions } from 'node:util';
+import { diagnoseInvalidGbrainHome } from './gbrain-home-guard.ts';
 import { serveErrPath, serveLogPath } from './serve-service.ts';
 
 export interface ServeLogPolicy {
@@ -157,7 +158,7 @@ function regularFilePath(fd: number): { file: boolean; path: string | null } {
   if (!stat.isFile()) return { file: false, path: null };
   const candidates: string[] = [];
   try { candidates.push(readlinkSync(`/proc/self/fd/${fd}`)); } catch { /* not Linux */ }
-  candidates.push(serveLogPath(), serveErrPath());
+  if (!diagnoseInvalidGbrainHome()) candidates.push(serveLogPath(), serveErrPath());
   for (const candidate of candidates) {
     try {
       const s = statSync(candidate);

@@ -23,7 +23,7 @@ import type { Server } from 'node:net';
 import type { BrainEngine } from '../core/engine.ts';
 import { withRequestConfigSnapshot } from '../core/config-snapshot.ts';
 import { withEngineScope } from '../core/engine-scope.ts';
-import { loadConfig } from '../core/config.ts';
+import { tryLoadConfig } from '../cli/safe-config.ts';
 import {
   CONTEXT_PACK_SERVER_BUDGET_MS,
   REMOTE_CONTEXT_PACK_SERVER_BUDGET_MS,
@@ -123,7 +123,7 @@ async function assembleScopedTurn(engine: BrainEngine, sourceId: string, req: Tu
     // Per-request config read: `gbrain serve` is long-running, and the
     // lexical-arms switch reverts a false-fire regression on the NEXT turn
     // (adversarial F3).
-    lexicalArms: lexicalArmsEnabled(loadConfig()),
+    lexicalArms: lexicalArmsEnabled(tryLoadConfig()),
     ...(typeof req.project === 'string' && req.project.trim() ? { project: req.project.trim() } : {}),
     ...(innerDeadlineAt !== undefined ? { deadlineAt: innerDeadlineAt } : {}),
   });
@@ -193,14 +193,17 @@ export async function bindResolveIpcForServe(
 ): Promise<ResolveIpcBinding> {
   let persistence: PersistenceIpcBinding | null = null;
   try {
-    const cfg = loadConfig();
+    const cfg = tryLoadConfig();
+    // The owner socket follows the brain the engine opened, which may be a mount (#5237).
+    const owner = residentPersistenceConfig(cfg);
+    const socketCfg = owner ?? cfg;
     // #5042: this serve's own source-keyed socket, plus the legacy URL-only
     // socket when it is free (older hooks and hooks naming no source).
     // #7612: a lean serve on Postgres binds its read socket alone, so it can
     // never hold either delegation-capable socket ahead of a read-write serve.
-    const readSocket = opts.lean ? resolveSocketPathForConfig(cfg, 'read', defaultSource) : null;
-    const resolveSocket = readSocket ?? resolveSocketPathForConfig(cfg, 'resolve', defaultSource);
-    const legacySocket = readSocket ?? resolveSocketPathForConfig(cfg);
+    const readSocket = opts.lean ? resolveSocketPathForConfig(socketCfg, 'read', defaultSource) : null;
+    const resolveSocket = readSocket ?? resolveSocketPathForConfig(socketCfg, 'resolve', defaultSource);
+    const legacySocket = readSocket ?? resolveSocketPathForConfig(socketCfg);
     if (!resolveSocket || !legacySocket) return NULL_BINDING;
 
     // #6573: a socket path the OS cannot bind (even after the per-user
@@ -210,9 +213,6 @@ export async function bindResolveIpcForServe(
       if (problem) process.stderr.write(`[resolve-ipc] ${ipcPathTooLongMessage(problem)}\n`);
       return problem !== null;
     };
-
-    // The owner socket follows the brain the engine opened, which may be a mount (#5237).
-    const owner = residentPersistenceConfig(cfg);
     // A Rust brain's serve owner publishes the same socket in its store directory (rust-engine/owner-ipc/), but only
     // once its engine reports persistence_journal: the provider runs SQL, which the Rust engine does not have yet.
     const rustOwner = (owner?.engine as string | undefined) === 'rust' && rustOwnerServesPersistence(engine.capabilities);
@@ -232,7 +232,7 @@ export async function bindResolveIpcForServe(
     // the secret-free resolve kind keeps working.
     let ipcSecret: string | undefined;
     try {
-      ipcSecret = ensureIpcSecretForConfig(cfg) ?? undefined;
+      ipcSecret = ensureIpcSecretForConfig(socketCfg) ?? undefined;
     } catch { /* turn_context disabled; resolve unaffected */ }
 
     // Serve-delegated sync kinds — built in their OWN try/catch so a
@@ -285,7 +285,7 @@ export async function bindResolveIpcForServe(
       }
     }
 
-    const { turnContextBudgetMs, contextPackBudgetMs } = resolveServeIpcBudgets(engine, cfg);
+    const { turnContextBudgetMs, contextPackBudgetMs } = resolveServeIpcBudgets(engine, socketCfg);
 
     const handlers: IpcHandlers = {
       // [CX2-10] Bound-source posture for BOTH kinds: the IPC layer
@@ -312,7 +312,7 @@ export async function bindResolveIpcForServe(
                 // config edit — a startup snapshot would freeze it until a
                 // serve restart. loadConfig is a file read (~1ms) inside the
                 // 400ms IPC budget.
-                lexicalArms: req.lexicalArms === false ? false : lexicalArmsEnabled(loadConfig()),
+                lexicalArms: req.lexicalArms === false ? false : lexicalArmsEnabled(tryLoadConfig()),
               },
             ),
           ),

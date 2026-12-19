@@ -25,7 +25,7 @@ import { isAbsolute, join } from 'node:path';
 import type { BrainEngine } from '../../../core/engine.ts';
 import type { Check } from '../../doctor.ts';
 import type { Effect } from '../../../core/agent-output.ts';
-import { loadConfig } from '../../../core/config.ts';
+import { tryLoadConfig } from '../../../cli/safe-config.ts';
 import { resolveGbrainHome } from '../../../core/gbrain-home.ts';
 import {
   captureLaneStates,
@@ -114,7 +114,7 @@ const DAY_MS = 24 * 60 * 60 * 1000;
  * past plain retention it is on its way to deletion, so the check says so.
  * Records `details.corpus_backlog`; returns the warning text or null.
  */
-async function sessionCorpusDir(engine: BrainEngine, fileCfg: ReturnType<typeof loadConfig>): Promise<string> {
+async function sessionCorpusDir(engine: BrainEngine, fileCfg: ReturnType<typeof tryLoadConfig>): Promise<string> {
   const synth = fileCfg?.dream?.synthesize as Record<string, unknown> | undefined;
   const configured = (await engine.getConfig('dream.synthesize.session_corpus_dir').catch(() => null)) ?? synth?.session_corpus_dir;
   return typeof configured === 'string' && isAbsolute(configured) ? configured : join(resolveGbrainHome(), 'transcripts', 'corpus');
@@ -133,7 +133,7 @@ async function brainSourceIdSet(engine: BrainEngine): Promise<ReadonlySet<string
   return new Set(rows.map((r) => r.id));
 }
 
-async function corpusSourceHoldProblem(engine: BrainEngine, fileCfg: ReturnType<typeof loadConfig>, details: Record<string, unknown>, sourceIds: () => Promise<ReadonlySet<string>>): Promise<string | null> {
+async function corpusSourceHoldProblem(engine: BrainEngine, fileCfg: ReturnType<typeof tryLoadConfig>, details: Record<string, unknown>, sourceIds: () => Promise<ReadonlySet<string>>): Promise<string | null> {
   const sources = await sourceIds();
   const holds = listCorpusSourceHolds(await sessionCorpusDir(engine, fileCfg), sources.size === 1, { includeIngested: true });
   details.corpus_source_holds = { legacy_unstamped: holds.legacy_unstamped, unresolved: holds.unresolved, sessions: holds.sessions.length };
@@ -259,7 +259,7 @@ function filteredCorpusBacklog(
   return backlog;
 }
 
-async function corpusBacklogProblem(engine: BrainEngine, fileCfg: ReturnType<typeof loadConfig>, details: Record<string, unknown>, sourceIds: () => Promise<ReadonlySet<string>>): Promise<string | null> {
+async function corpusBacklogProblem(engine: BrainEngine, fileCfg: ReturnType<typeof tryLoadConfig>, details: Record<string, unknown>, sourceIds: () => Promise<ReadonlySet<string>>): Promise<string | null> {
   const synth = fileCfg?.dream?.synthesize as Record<string, unknown> | undefined;
   const dir = await sessionCorpusDir(engine, fileCfg);
   const days = typeof synth?.corpus_retention_days === 'number' && synth.corpus_retention_days > 0 ? synth.corpus_retention_days : 30;
@@ -301,7 +301,7 @@ const CORPUS_RETRY_COMMAND = 'gbrain sweep --retry-failed --apply';
  * them until the operator does (paid), so the check names the retry as its
  * fix. Records `details.corpus_failed_windows`.
  */
-async function corpusFailureProblem(engine: BrainEngine, fileCfg: ReturnType<typeof loadConfig>, details: Record<string, unknown>): Promise<string | null> {
+async function corpusFailureProblem(engine: BrainEngine, fileCfg: ReturnType<typeof tryLoadConfig>, details: Record<string, unknown>): Promise<string | null> {
   const dir = await sessionCorpusDir(engine, fileCfg);
   const failed = [...listCorpusFailures(corpusSpoolDir(dir)), ...listCorpusFailures(dir)];
   const stopped = failed.filter((f) => f.record.count >= CORPUS_WINDOW_FAILURE_CAP);
@@ -327,7 +327,7 @@ const CORPUS_RETRY_FIX = {
 
 export async function buildMemoryWritebackCheck(engine: BrainEngine | null): Promise<Check> {
   try {
-    const fileCfg = loadConfig();
+    const fileCfg = tryLoadConfig();
     if (!engine) {
       // Engine-free doctor run: report the file-plane mirror honestly and
       // stop — the DB plane (the authoritative gate), audience, and counters

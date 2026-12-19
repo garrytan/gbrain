@@ -150,7 +150,7 @@ export async function runCompanyBrainConnect(args: string[], connectEngine: () =
   const emit = async (value: unknown) => writeStdoutFinal(`${JSON.stringify(value, (_key, item) => typeof item === 'bigint' ? item.toString() : item)}\n`);
   try {
     options = parseCompanyBrainConnectArgs(args, getCliOptions().brain);
-    const config = persistenceConfigForBrain(loadConfig(), options.brainId, options.brainId === 'host' ? [] : loadMounts());
+    const config = persistenceConfigForBrain(options.brainId === 'host' ? loadConfig() : null, options.brainId, options.brainId === 'host' ? [] : loadMounts());
     if (!config) {
       throw opError('destination_not_ready', 'The destination must already be initialized. Set up a separate company brain first.',
         `Brain ${options.brainId} is not initialized on this machine. Check the mounted brains; creating a company brain is a separate step the user approves, and connect never initializes one.`,

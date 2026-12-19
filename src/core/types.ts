@@ -2422,7 +2422,7 @@ export class GBrainError extends Error {
     public problem: string,
     public cause_description: string,
     public fix: string,
-    public docs_url?: string,
+    public docs_url?: string, public reason?: string,
   ) {
     super(`${problem}: ${cause_description}. Fix: ${fix}`);
     this.name = 'GBrainError';

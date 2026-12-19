@@ -13,6 +13,7 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { uptime } from 'node:os';
 import { gbrainPath } from './config.ts';
+import { diagnoseInvalidGbrainHome } from './gbrain-home-guard.ts';
 
 export interface HttpStatusMarker {
   pid: number;
@@ -34,6 +35,7 @@ export function statusMarkerPath(port: number): string {
 }
 
 export function writeStatusMarker(m: HttpStatusMarker): void {
+  if (diagnoseInvalidGbrainHome()) return;
   const path = statusMarkerPath(m.port);
   mkdirSync(gbrainPath(), { recursive: true });
   const tmp = `${path}.${process.pid}.tmp`;
@@ -53,6 +55,7 @@ function parseMarker(path: string): HttpStatusMarker | null {
 
 /** Remove this instance's marker; another instance's marker on the same port is left alone. */
 export function removeStatusMarker(port: number, nonce: string): void {
+  if (diagnoseInvalidGbrainHome()) return;
   const path = statusMarkerPath(port);
   if (parseMarker(path)?.instance_nonce !== nonce) return;
   try { rmSync(path, { force: true }); } catch { /* already gone */ }
@@ -60,6 +63,7 @@ export function removeStatusMarker(port: number, nonce: string): void {
 
 /** Every marker file under GBRAIN_HOME, live or not. */
 export function readStatusMarkers(): HttpStatusMarker[] {
+  if (diagnoseInvalidGbrainHome()) return [];
   const dir = gbrainPath();
   if (!existsSync(dir)) return [];
   let names: string[];
@@ -83,6 +87,7 @@ export function liveStatusMarkers(): HttpStatusMarker[] {
 
 /** The marker for one port when it is live (`gbrain mcp expose` reads its own port). */
 export function liveStatusMarkerFor(port: number): HttpStatusMarker | null {
+  if (diagnoseInvalidGbrainHome()) return null;
   const m = parseMarker(statusMarkerPath(port));
   return m && statusMarkerLive(m) ? m : null;
 }
