@@ -111,6 +111,8 @@ export interface RuleResolutionResult {
   rejected_lower_authority: ResolvedRuleCandidate[];
   conflicting: ResolvedRuleCandidate[];
   uncertainty: RuleUncertainty | null;
+  /** Internal diagnostic flag indicating one or more withdrawn/superseded rows existed (never exposed on normalized silent wire). */
+  removed_or_revoked?: boolean;
   coverage: {
     status: 'complete' | 'partial' | 'degraded' | 'opaque_unknown';
     empty_means_never_told: false;
@@ -543,7 +545,7 @@ function findMatchedException(
   return null;
 }
 
-function matchAndScoreScope(
+export function matchAndScoreScope(
   ruleScope: RuleScopeDescriptor,
   exceptions: readonly RuleException[],
   queryScope: Partial<RuleScopeDescriptor> | undefined,
@@ -686,20 +688,27 @@ export function resolveRuleCandidatesPure(
       hops += 1;
     }
     if (hops >= MAX_SUPERSESSION_HOPS && !chainTruncated) {
-      failures.push({
-        code: 'supersede_chain_truncated',
-        observable: true,
-        affects_completeness: true,
-        reason: `Supersession chain for ${c.id} exceeded ${MAX_SUPERSESSION_HOPS} hops.`,
-      });
+      if (matchAndScoreScope(c.scope, c.exceptions, queryScope).matches) {
+        failures.push({
+          code: 'supersede_chain_truncated',
+          observable: true,
+          affects_completeness: true,
+          reason: `Supersession chain for ${c.id} exceeded ${MAX_SUPERSESSION_HOPS} hops.`,
+        });
+      }
     }
   }
 
   const superseded: ResolvedRuleCandidate[] = [];
   const remaining: ResolvedRuleCandidate[] = [];
   for (const c of candidates) {
-    if (supersededIds.has(c.id)) superseded.push(c);
-    else remaining.push(c);
+    if (supersededIds.has(c.id)) {
+      if (matchAndScoreScope(c.scope, c.exceptions, queryScope).matches) {
+        superseded.push(c);
+      }
+    } else {
+      remaining.push(c);
+    }
   }
 
   const cmpStr = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
@@ -724,10 +733,15 @@ export function resolveRuleCandidatesPure(
     });
   }
 
-  const digestHash = createHash('sha256')
-    .update(JSON.stringify(candidates.map((c) => [c.id, c.version, c.superseded_by, c.expired_at]).sort()))
-    .digest('hex')
-    .slice(0, 16);
+  // Hash ONLY in-scope matched candidates (never out-of-scope rules from other
+  // projects, entities, or rooms) so silent/none results never leak existence of
+  // out-of-scope rules via revision_digest or evaluation_fingerprint.
+  const digestHash = matched.length === 0
+    ? 'none'
+    : createHash('sha256')
+        .update(JSON.stringify(matched.map((c) => [c.id, c.version, c.superseded_by, c.expired_at]).sort()))
+        .digest('hex')
+        .slice(0, 16);
 
   if (matched.length === 0) {
     return {
