@@ -107,7 +107,7 @@ export async function materializedSnapshot(engine: BrainEngine, snapshot: PageSn
   });
   if (page === snapshot.page) return snapshot;
   Object.assign(page, await overlayCanonicalBodies(engine.executeRaw.bind(engine), page.compiled_truth, page.timeline ?? '', snapshot.withdrawals,
-    { sourceId: page.source_id, marker: snapshot.globalPurges }));
+    { sourceId: page.source_id, marker: snapshot.globalPurges, withdrawalMarker: snapshot.globalWithdrawals }));
   return { ...snapshot, page };
 }
 

@@ -153,7 +153,8 @@ async function sweepForPurge(engine: BrainEngine, row: WriteRequest, claims: str
   const groups = [{ key: row.id, claims }], memberForms = new Map<string, Set<string>>();
   enterClaimStep(clock, 'purge_batch', undefined, 'db');
   const queued = forms.length ? await engine.executeRaw<{ id: string; slug: string }>(`SELECT id::text AS id,slug FROM persistence_requests
-    WHERE state='queued' AND source_id=$1 AND sequence>$2::bigint AND operation='delete_page' AND intent->>'purge'='true' ORDER BY sequence LIMIT $3`,
+    WHERE state='queued' AND source_id=$1 AND sequence>$2::bigint AND operation='delete_page' AND intent->>'purge'='true'
+      AND COALESCE(intent->>'retention','false')<>'true' ORDER BY sequence LIMIT $3`,
   [row.source_id, String(row.sequence), PURGE_SWEEP_BATCH_MEMBERS - 1]) : [];
   let budget = forms.length;
   for (const member of queued) {
@@ -238,8 +239,16 @@ export async function preparePagePurge(engine: BrainEngine, row: WriteRequest, s
   const derivedClaims = await readDerivedPurgeClaims(engine, row.source_id, purgeInputs, new Set([snapshot.page.slug]));
   const needles = [...new Set([...directNeedles, ...derivedClaims.claims])];
   const [slugIndex] = await readRequestIndexStates(engine, [PERSISTENCE_REQUEST_SLUG_INTENT_INDEX]);
-  const sweep = await sweepForPurge(engine, row, needles, clock);
   const retention = row.intent?.retention === true;
+  // #12835: retention expiry (`retention: true`, host-only 72h soft-delete cleanup) is not a privacy erasure:
+  // it already skips content/fact/take tombstones, belief-ledger redaction, and derived page_versions redaction,
+  // and unmanaged retention expiry calls slug-indexed `redactExpiredPageJournal` only. Skip the unindexed
+  // O(persistence_requests) cross-page claim-substring sweep on `retention: true` while keeping slug-indexed
+  // redaction of the page's own requests in `sweepPurgedPage`. Explicit `--purge` and owed purges keep the
+  // full cross-page journal sweep intact.
+  const sweep: JournalSweep = retention
+    ? { targets: [], pendingAtScan: [], ceiling: null, scanned: 0, complete: true, watermark: null, batch: 1 }
+    : await sweepForPurge(engine, row, needles, clock);
   const ledger = await sourceHasBeliefEvents(engine, row.source_id);
   const derivedLocated = !retention ? await derivedStreamRows(engine, derivedWalk.rows) : [];
   const ledgerBySource = new Map<string, boolean>([[row.source_id, ledger]]);
@@ -619,7 +628,9 @@ export async function purgePageInTransaction(tx: BrainEngine, row: WriteRequest,
     derivedTombstonedHashes: derivedScrub.tombstonedHashes,
     derivedNeedlesTruncated,
     // #6511 [R2]: the preparation sweep's targets, plus the tail past its ceiling and the rows pending at scan time, re-tested here.
+    // #12835: retention expiry redacts the page's own slug-indexed requests (matching unmanaged redactExpiredPageJournal) without a cross-page claim scan.
     census: async () => {
+      if (retention) return { targets: [], complete: true };
       recheck = await lookup('tail_recheck', () => recheckRequestsCarrying(tx, sourceId, needles, prepared.sweep,
         { exclude: row.id, beforePending: () => faultPoint('purge:pending_recheck', { requestId: row.request_id, sourceId, operation: row.operation }) }));
       const lateTargets: IntentRedactionTarget[] = [];
