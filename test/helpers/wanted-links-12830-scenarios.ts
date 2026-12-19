@@ -189,6 +189,7 @@ export async function writer2EffectLinksEnforcesAuthoredRefAndTranscriptSuppress
         '---',
         '',
         'Met [[people/alice-example]] and [[people/ghost-remote]].',
+        'Basenames: [[secret-codename]] and [[absent-codename]].',
         'Bare prose path: see docs/guides/missing-guide and ops/unauthored/path for details.',
         'Shell: [[ "$VAR" == "foo" ]] and [[ $X =~ ^bar$ ]] and [[ -f "$F" && -r "$F" ]].',
         'Asset: [Mockup](mockups/settings.png) and [[files/q4-deck.pdf]].',
@@ -202,12 +203,16 @@ export async function writer2EffectLinksEnforcesAuthoredRefAndTranscriptSuppress
     ]);
 
     expect(await wantedRows(engine)).toEqual([
+      { slug: 'notes/remote-handwritten', target_ref: 'absent-codename', ref_kind: 'slug', producer: 'body' },
       { slug: 'notes/remote-handwritten', target_ref: 'people/ghost-remote', ref_kind: 'slug', producer: 'body' },
+      { slug: 'notes/remote-handwritten', target_ref: 'secret-codename', ref_kind: 'slug', producer: 'body' },
     ]);
   }, {
     databaseUrl,
     setup: async ({ engine }) => {
+      await engine.setConfig('link_resolution.global_basename', 'true');
       await engine.putPage('people/alice-example', { type: 'person', title: 'Alice', compiled_truth: 'Alice.', timeline: '' }, { sourceId });
+      await engine.putPage('private/secret-codename', { type: 'note', title: 'Secret Codename', compiled_truth: 'Private.', timeline: '', frontmatter: { visibility: 'private' } }, { sourceId });
       await engine.putPage('conversations/sessions/2026-10-01-remote-sk', {
         type: 'conversation',
         title: 'Remote Transcript SK',

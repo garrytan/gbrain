@@ -138,11 +138,11 @@ export async function runLinksEffect(engine: BrainEngine, effect: PersistenceEff
     // Wanted pages: a missing authored mention target is recorded so the edge appears once that page is written (core/wanted-links.ts).
     if (await isRemoteWantedPagesEnabled(tx)) {
       const isTranscript = isTranscriptOriginForWantedLinks(live.page);
-      const missingUnresolved = new Set(skipped.filter(target => target.reason === 'missing' && !hidden.has(target.slug)).map(target => target.slug));
+      const unresolvedForWriter = new Set(skipped.filter(target => target.reason === 'missing' || target.reason === 'not_visible').map(target => target.slug));
       const wantedAuthored = new Set<string>();
       if (!isTranscript) {
         for (const group of authoredGroups.values()) {
-          if ([...group].every(slug => missingUnresolved.has(slug))) {
+          if ([...group].every(slug => unresolvedForWriter.has(slug))) {
             for (const slug of group) wantedAuthored.add(slug);
           }
         }
