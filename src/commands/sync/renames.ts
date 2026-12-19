@@ -9,6 +9,7 @@ import { softDeleteSyncPages } from '../../core/company-brain/profile.ts';
 import { serr } from '../../core/console-prefix.ts';
 import { DELETE_BATCH_SIZE } from '../../core/engine-constants.ts';
 import { importFile, isImageFilePath as isImageImportPath, importImageFile } from '../../core/import-file.ts';
+import { readPageBodyPolicy, type PageBodyPolicy } from '../../core/page-body/limits.ts';
 import { maintenanceTransaction } from '../../core/persistence/attribution.ts';
 import type { BrainEngine } from '../../core/engine.ts';
 import { movePageIdReferences, moveSlugBindings, recordRenameAlias } from '../../core/page-state/rename-alias.ts';
@@ -49,6 +50,7 @@ type RenameContext = {
   fromSlugByPath: Map<string, string>;
   renameSentinelAlreadyOpen: (to: string) => boolean;
   noEmbed: boolean;
+  bodyPolicy: PageBodyPolicy;
 };
 
 /** The rename drain. Returns a partial result when the run aborts mid-drain. */
@@ -192,7 +194,8 @@ export async function runRenamesPhase(
       openRenameSentinels.has(renameSentinelPath(to));
 
 
-    const ctx: RenameContext = { renameOpts, slugLiveness, renameOldSlugs, fromSlugByPath, renameSentinelAlreadyOpen, noEmbed };
+    const bodyPolicy = await readPageBodyPolicy(engine);
+    const ctx: RenameContext = { renameOpts, slugLiveness, renameOldSlugs, fromSlugByPath, renameSentinelAlreadyOpen, noEmbed, bodyPolicy };
     for (const { from, to, identityHead } of renamesToDo) {
       const aborted = await applyRename(run, plan, ctx, progress, from, to, identityHead);
       if (aborted) return aborted;
@@ -214,7 +217,7 @@ async function applyRename(
 ): Promise<SyncResult | undefined> {
   const { engine, failedFiles, succeededPaths, pagesAffected, deletedSlugs } = run;
   const { opts, gitContextRoot, syncImportRoot, syncActivePack, holds, reasons } = plan;
-  const { renameOpts, fromSlugByPath, noEmbed } = ctx;
+  const { renameOpts, fromSlugByPath, noEmbed, bodyPolicy } = ctx;
   // v0.41.13.0 (T2 / D-V4-2): per-iteration abort check. Renames call
   // importFile() at line 1173-style sites which can be slow on big files;
   // refactor commits with 200+ renames must respect --timeout.
@@ -251,7 +254,7 @@ async function applyRename(
   }
   // #5988 (E13): a destination the import would refuse is screened before the
   // old page's slug or origin moves; it is held and the old page stays whole.
-  if (isPathSafe(filePath, gitContextRoot) && await holdRenameDestination(engine, holds, { from, to, filePath, oldSlug, activePack: syncActivePack })) {
+  if (isPathSafe(filePath, gitContextRoot) && await holdRenameDestination(engine, holds, { from, to, filePath, oldSlug, activePack: syncActivePack, bodyPolicy })) {
     await markCompleted(run, to);
     progress.tick(1, newSlug);
     return undefined;
@@ -305,7 +308,7 @@ async function applyRename(
       // through importFile threw UTF-8 errors). Same gate as import.ts.
       const result = isImageImportPath(to) && process.env.GBRAIN_EMBEDDING_MULTIMODAL === 'true'
         ? await importImageFile(engine, filePath, to, { noEmbed, sourceId: opts.sourceId })
-        : await importFile(engine, filePath, to, { noEmbed, sourceId: opts.sourceId, activePack: syncActivePack, history: fileHistory(reasons, filePath) });
+        : await importFile(engine, filePath, to, { noEmbed, sourceId: opts.sourceId, activePack: syncActivePack, history: fileHistory(reasons, filePath), bodyPolicy });
       importResult = result;
       noteTypeWarning(run, result.type_warning);
       noteScreenedImport(holds, to, result);

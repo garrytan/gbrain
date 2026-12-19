@@ -13,6 +13,7 @@ import { createNoopPacer, createDbPacer, observed } from '../../core/db-pacer.ts
 import type { DbPacer } from '../../core/db-pacer.ts';
 import type { BrainEngine } from '../../core/engine.ts';
 import { isImageFilePath as isImageImportPath, importImageFile, importFile } from '../../core/import-file.ts';
+import { readPageBodyPolicy, type PageBodyPolicy } from '../../core/page-body/limits.ts';
 import { resumeFilter } from '../../core/op-checkpoint.ts';
 import { loadPaceModeConfig, readPaceEnv, resolvePaceMode } from '../../core/pace-mode.ts';
 import { sortNewestFirst } from '../../core/sort-newest-first.ts';
@@ -52,6 +53,8 @@ type ImportContext = {
   progress: SyncProgress;
   holds: LegacyHolds | null;
   reasons: SyncPlan['reasons'];
+  /** The page-body policy `gbrain import` and a full sync pass: with segmented storage on, a Markdown file over 24 MiB streams in. */
+  bodyPolicy: PageBodyPolicy;
 };
 
 /** The add/modify drain. Returns a partial result when the run aborts. */
@@ -120,7 +123,8 @@ export async function runImportsPhase(
     opts = watchdog.opts;
     const { stallTimer, progressAt } = watchdog;
 
-    const ctx: ImportContext = { opts, company, gitContextRoot, syncRepoPath, syncActivePack, noEmbed, pacer, progressAt, progress, holds, reasons };
+    const bodyPolicy = await readPageBodyPolicy(engine);
+    const ctx: ImportContext = { opts, company, gitContextRoot, syncRepoPath, syncActivePack, noEmbed, pacer, progressAt, progress, holds, reasons, bodyPolicy };
     const aborted = await drainImports(run, plan, ctx, importsToDo, effectiveConcurrency, runParallel, stallTimer);
     if (aborted) return aborted;
 
@@ -270,7 +274,7 @@ export function poolLine(engine: unknown): string {
 /** Core import logic shared by the serial and parallel paths. */
 async function importOnePath(run: SyncRun, ctx: ImportContext, eng: BrainEngine, path: string): Promise<void> {
   const { failedFiles, succeededPaths, pagesAffected, deletedSlugs } = run;
-  const { opts, company, gitContextRoot, syncRepoPath, syncActivePack, noEmbed, pacer, progressAt, progress, holds, reasons } = ctx;
+  const { opts, company, gitContextRoot, syncRepoPath, syncActivePack, noEmbed, pacer, progressAt, progress, holds, reasons, bodyPolicy } = ctx;
   // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- `path` is a git-diff path from the synced repo (repo content can be hostile), but the joined path is checked by isPathSafe(filePath, gitContextRoot) realpath containment below before any read
   const filePath = join(syncRepoPath, path);
   // #5032: Windows cannot store ':' in a file name (it names an alternate data
@@ -356,7 +360,7 @@ async function importOnePath(run: SyncRun, ctx: ImportContext, eng: BrainEngine,
     const result = await observed(pacer, () =>
       isImageImportPath(path) && process.env.GBRAIN_EMBEDDING_MULTIMODAL === 'true'
         ? importImageFile(eng, filePath, path, { noEmbed, sourceId: opts.sourceId })
-        : company ? importCompanyBrainFile(eng, filePath, opts.sourceId!) : importFile(eng, filePath, path, { noEmbed, sourceId: opts.sourceId, activePack: syncActivePack, history: fileHistory(reasons, filePath) }));
+        : company ? importCompanyBrainFile(eng, filePath, opts.sourceId!) : importFile(eng, filePath, path, { noEmbed, sourceId: opts.sourceId, activePack: syncActivePack, history: fileHistory(reasons, filePath), bodyPolicy }));
     noteTypeWarning(run, result.type_warning);
     noteScreenedImport(holds, path, result);
     if (await holdRefusedImport(eng, holds, path, filePath, result)) {
