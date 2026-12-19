@@ -243,13 +243,18 @@ interface BodyLookup {
   name: string;
   filter?: SlugFilter;
   pageRelative?: string[];
+  /** #1964: a slash wikilink's slugs in the FS walker's resolveSlug order: under the linking page's folder, each ancestor, then the root; as written, then slugified. */
+  walk?: string[];
 }
 
-export function bodyLookup(ref: EntityRef, globalBasename: boolean, pageRelative: string[]): BodyLookup | undefined {
+export function bodyLookup(ref: EntityRef, globalBasename: boolean, pageRelative: string[], pageSlug = ''): BodyLookup | undefined {
   if (ref.needsResolution) {
     const path = ref.slug.includes('/') ? slugifyPath(ref.slug) : '';
     if (path.includes('/')) {
-      return { name: path.slice(path.lastIndexOf('/') + 1), filter: s => s === path || s.endsWith(`/${path}`) };
+      const dirs = pageSlug.split('/').slice(0, -1);
+      const walk = [...new Set([...dirs.map((_, i) => `${dirs.slice(0, dirs.length - i).join('/')}/`), ''].flatMap(dir => [dir + ref.slug, dir + path]))];
+      const onWalk = new Set(walk);
+      return { name: path.slice(path.lastIndexOf('/') + 1), walk, filter: s => s === path || s.endsWith(`/${path}`) || onWalk.has(s) };
     }
     if (globalBasename) return { name: ref.slug };
   } else if (pageRelative.length) {
