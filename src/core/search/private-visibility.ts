@@ -154,18 +154,16 @@ export function folderRulesAllowedSql(alias: string, satisfied: readonly string[
   return `(${alias}.folder_rule_ids IS NULL${listed}${lineage})${coverageSql(alias)}`;
 }
 
-/**
- * The pending or invalid prefixes of the current record as a conjunct (empty when none); an ill-formed entry hides
- * everything. Outside any caller record the prefixes are read live, so a page under a pending prefix stays hidden;
- * a database role that row-level security keeps from reading them reads every page as covered.
- */
+/** Pending/invalid prefixes of the current record (live when outside a record or liveFolderCoverage is set). */
 function coverageSql(alias: string): string {
-  if (!callerAccessStore.getStore()) return ` AND NOT EXISTS (SELECT 1 FROM access_pending_coverage pc WHERE pc.source_id = ${alias}.source_id AND ${ruleCoversSql(`${alias}.slug`, 'pc.prefix')}) AND NOT (SELECT gbrain_access_state_unreadable()) AND ${ACCESS_TABLES_READABLE_SQL}`;
-  const coverage = currentCallerAccess().folderCoverage;
-  if (!coverage.length) return ` AND ${ACCESS_TABLES_READABLE_SQL}`;
-  return `${coverage.map(c => !isValidSourceId(c.source_id) || (c.prefix !== '' && !validPrefix(c.prefix)) ? ' AND FALSE'
+  const live = ` AND NOT EXISTS (SELECT 1 FROM access_pending_coverage pc WHERE pc.source_id = ${alias}.source_id AND ${ruleCoversSql(`${alias}.slug`, 'pc.prefix')}) AND NOT (SELECT gbrain_access_state_unreadable())`;
+  const store = callerAccessStore.getStore();
+  if (!store) return `${live} AND ${ACCESS_TABLES_READABLE_SQL}`;
+  const coverage = store.folderCoverage;
+  const fixed = !coverage.length ? '' : coverage.map(c => !isValidSourceId(c.source_id) || (c.prefix !== '' && !validPrefix(c.prefix)) ? ' AND FALSE'
     : c.prefix === '' ? ` AND ${alias}.source_id <> '${c.source_id}'`
-    : ` AND NOT (${alias}.source_id = '${c.source_id}' AND ${ruleCoversSql(`${alias}.slug`, `'${c.prefix}'`)})`).join('')} AND ${ACCESS_TABLES_READABLE_SQL}`;
+    : ` AND NOT (${alias}.source_id = '${c.source_id}' AND ${ruleCoversSql(`${alias}.slug`, `'${c.prefix}'`)})`).join('');
+  return `${store.liveFolderCoverage ? `${live}${fixed}` : fixed} AND ${ACCESS_TABLES_READABLE_SQL}`;
 }
 
 /** The satisfied rule ids for `identity`: the current record's set when it is the record's identity, else none. */
@@ -364,8 +362,9 @@ export interface CallerAccess {
   actor?: Readonly<{ system: string; external_id: string; member: string }> | null;
   /** GBRA-218 (A2): the source-qualified folder-rule ids (`<source>:<rule>`) the identity satisfies, from the applied rulebook. */
   satisfiedRuleIds: readonly string[];
-  /** GBRA-218 (A2): prefixes that read as nobody (a narrowing being stamped, an invalid policy file); prefix '' is the whole source. */
+  /** GBRA-218 (A2): prefixes that read as nobody; liveFolderCoverage also keeps live pending/unreadable SQL checks. */
   folderCoverage: readonly FolderCoverage[];
+  liveFolderCoverage?: boolean;
   privateReadableSources: readonly string[];
   privateFactSources: readonly string[];
   hidePrivate: boolean;
@@ -435,6 +434,7 @@ export function withCallerAccess<T>(access: Partial<CallerAccess>, fn: () => T):
     actor: actor ? Object.freeze({ system: actor.system, external_id: actor.external_id, member: actor.member }) : null,
     satisfiedRuleIds: satisfied.length && satisfied.every(validQualifiedRuleId) ? Object.freeze([...new Set(satisfied)].sort()) : Object.freeze([]),
     folderCoverage: Object.freeze([...(access.folderCoverage ?? base.folderCoverage)].map(c => Object.freeze({ source_id: c.source_id, prefix: c.prefix }))),
+    liveFolderCoverage: access.liveFolderCoverage ?? (base.liveFolderCoverage === true),
     privateReadableSources: sources.length && sources.every(isValidSourceId) ? Object.freeze([...new Set(sources)]) : Object.freeze([]),
     privateFactSources: factSources.length && factSources.every(isValidSourceId) ? Object.freeze([...new Set(factSources)]) : Object.freeze([]),
     hidePrivate: access.hidePrivate ?? (fresh ? true : base.hidePrivate),
@@ -1168,7 +1168,11 @@ export function privateProvenanceFilterUnderPolicy(factAlias: string, perCandida
 function provenanceOriginRuledSql(factAlias: string, honorCaller: boolean): string {
   const access = currentCallerAccess(); const member = honorCaller ? (access.actor?.member ?? (access.audienceIdentities.length ? null : access.identity.find(p => p.startsWith('member:'))?.slice('member:'.length))) : null;
   const ids = honorCaller && access.satisfiedRuleIds.length && access.satisfiedRuleIds.every(validQualifiedRuleId) ? [...new Set(access.satisfiedRuleIds)].sort() : [];
-  const recFor = callerAccessStore.getStore() ? (slugExpr: string) => access.folderCoverage.map(c => !isValidSourceId(c.source_id) || (c.prefix !== '' && !validPrefix(c.prefix)) ? 'TRUE' : c.prefix === '' ? `${factAlias}.source_id = '${c.source_id}'` : `(${factAlias}.source_id = '${c.source_id}' AND ${ruleCoversSql(slugExpr, `'${c.prefix}'`)})`).join(' OR ') : null;
+  const store = callerAccessStore.getStore();
+  const recFor = store && (!store.liveFolderCoverage || access.folderCoverage.length > 0) ? (slugExpr: string) => [
+    store.liveFolderCoverage ? `(EXISTS (SELECT 1 FROM access_pending_coverage LIMIT 1) AND gbrain_access_pending_covers(${factAlias}.source_id, ${slugExpr}))` : '',
+    access.folderCoverage.map(c => !isValidSourceId(c.source_id) || (c.prefix !== '' && !validPrefix(c.prefix)) ? 'TRUE' : c.prefix === '' ? `${factAlias}.source_id = '${c.source_id}'` : `(${factAlias}.source_id = '${c.source_id}' AND ${ruleCoversSql(slugExpr, `'${c.prefix}'`)})`).join(' OR '),
+  ].filter(Boolean).join(' OR ') : null;
   return factProvenanceOriginRuledSql(factAlias, { satisfiedArraySql: ids.length ? `ARRAY[${ids.map(id => `'${id}'`).join(', ')}]::text[]` : 'ARRAY[]::text[]', ownMemberSlug: member && ACCESS_ID_RE.test(member) ? `${MEMBER_PAGE_PREFIX}${member}` : null, audienceSlugs: honorCaller ? audiencePages(access) : [], lineage: honorCaller && Boolean(lineageReadPage(access)), ownerReadsRestricted: honorCaller && access.ownerReadsRestricted, recordCoverageForSlug: recFor });
 }
 

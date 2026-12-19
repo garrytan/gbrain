@@ -182,6 +182,8 @@ export interface TurnContextRequest {
   sessionId?: string;
   /** Optional source claim — the server REJECTS any value other than its bound source [CX2-10]. */
   sourceId?: string;
+  /** Authorized project scope for project-scoped bounded memory items (GBEV-333). */
+  project?: string;
   maxBytes?: number;
   /**
    * Event-attribution channel for the delivery-point feedback loop (harness
@@ -214,6 +216,8 @@ export interface ContextPackRequest {
   secret: string;
   sessionId?: string;
   sourceId?: string;
+  /** Authorized project scope for project-scoped bounded memory items (GBEV-333). */
+  project?: string;
   /** Explicit standing entities (names/slugs); merged with the session row's banked set. */
   entities?: string[];
   /** Recent turns for entity extraction (compact banking / cold-start fallback). */

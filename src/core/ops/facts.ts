@@ -755,6 +755,7 @@ const context_pack: Operation = {
     profile: { type: 'boolean', description: 'true: add your own profile (facets, constraints, relationships, preferences).', fullSurfaceOnly: true },
     include_rules: { type: 'boolean', description: 'true: add your confirmed standing rules (rules field).', fullSurfaceOnly: true, actsWhenTrue: true },
     at_risk: { type: 'boolean', description: 'true: add what needs you this week at home and on your teams (at_risk field).', fullSurfaceOnly: true, actsWhenTrue: true },
+    project: { type: 'string', description: 'Authorized project scope for project-scoped bounded memory items.', fullSurfaceOnly: true },
   },
   scope: 'read',
   verb: true,
@@ -792,7 +793,10 @@ const context_pack: Operation = {
       typeof p.budget_tokens === 'number' && Number.isFinite(p.budget_tokens) && p.budget_tokens > 0
         ? Math.floor(p.budget_tokens)
         : null;
-    // #5575 (CEO-20, CEO-18): a proactive surface under the connection's floor.
+    const boundedMod = await import('../context/context-pack-bounded.ts');
+    const preAuthOpaque = await boundedMod.precheckPackBoundedAuth(ctx, { protocolVersion: MEMORY_VERBS_VERSION, requestedSources: [...walk.sources, ...refs.map((r) => r.sourceId)], entities, budgetTokens });
+    if (preAuthOpaque) return preAuthOpaque;
+    const packNotices: Notice[] = [];
     const eligibility = await proactiveEligibility(ctx, 'context_pack', { minTrust: p.min_trust });
     const includeQuarantined = p.include_quarantined === true && (ctx.remote === false || hasScope(ctx.auth?.scopes ?? [], 'admin') || hasScope(ctx.auth?.scopes ?? [], MEMORY_CONFIRM_SCOPE));
     // Wave 5 D5 pull brief: only when the caller names a counterparty (the
@@ -815,7 +819,7 @@ const context_pack: Operation = {
         // #5575 ENG-15: same rule as get_page: quarantined cards only on an authorized explicit ask.
         includeQuarantined,
         untrusted: ctx.remote !== false,
-        fallbackToKeyword: true,
+        fallbackToKeyword: true, boundedMemory: { enabled: false, surface: 'context_pack_pull' },
       });
     // Always-loaded core tier (core-memory.ts): owner-designated pages of
     // `default` plus this source, inside the caller's grant; it packs first.
@@ -827,21 +831,16 @@ const context_pack: Operation = {
     const coreTokens = estimateTokens(coreText);
     const withheld = (res.suppressed?.withheld ?? 0) + (core?.activation_withheld ?? 0);
     const suppressionNotice = activationSuppressionNotice(withheld, 'this context pack');
-    if (suppressionNotice) ctx.emitNotice?.(suppressionNotice);
-
-    // Pack, price and render the redacted presentation sets (one echo
-    // dictionary); local callers get the delivered facts back raw below.
+    if (suppressionNotice) packNotices.push(suppressionNotice);
     const rawFacts = await withProvenance(ctx.engine, sourceId, res.facts ?? []);
-    // F1 records (pull verb only; the ambient push path never reads them): the count and enrolled-type records of each card.
     const { readPackReferences, renderRecordLines, RECORDS_HEADER } = await import('../verbs/entity-references.ts');
     type PackRefs = Awaited<ReturnType<typeof readPackReferences>>;
     const packRefs: PackRefs = await readPackReferences(ctx.engine, sourceId, res.cards ?? [], { remote: !includePrivate, eligibility, surfaceCeiling: ctx.surfaceCeiling,
-      emitNotice: (n) => ctx.emitNotice?.(n) })
-      .catch((): PackRefs => ({ bySlug: new Map(), notice: null }));
-    if (packRefs.notice) ctx.emitNotice?.(packRefs.notice);
+      emitNotice: (n) => packNotices.push(n) }).catch((): PackRefs => ({ bySlug: new Map(), notice: null }));
+    if (packRefs.notice) packNotices.push(packRefs.notice);
     const ambientNotice = ambientMissNotice('context_pack', walk, (res.cards ?? []).filter((c) => c.entity.source_id !== walk.ambient?.sourceId && !refs.some((r) => r.sourceId === c.entity.source_id && r.name === c.entity.slug))
       .map((c) => ({ name: c.entity.title, foundIn: c.entity.source_id })));
-    if (ambientNotice) ctx.emitNotice?.(ambientNotice);
+    if (ambientNotice) packNotices.push(ambientNotice);
     // F3 (`entity.row_page_status`, default on): each card and newer-mentions row carries its page's frontmatter `status` (pull verb only).
     const { readRowPageStatus } = await import('../entity-references-config.ts');
     const { readPageStatusByRef } = await import('../mentions/referrers.ts');
@@ -918,7 +917,7 @@ const context_pack: Operation = {
     const text = [coreText, pullBrief?.text ?? '', profilePack?.text ?? '', packText].filter(Boolean).join('\n\n');
     const budgetUsed = budgetTokens !== null ? estimateTokens(text) : undefined;
 
-    return {
+    return boundedMod.finalizePackOpWithBoundedMemory(ctx, {
       protocol_version: MEMORY_VERBS_VERSION,
       entities,
       cards: cards.map((c) => ({
@@ -979,7 +978,7 @@ const context_pack: Operation = {
       ...(await (await import('../policy/check.ts')).policyStateForPack(ctx.engine, ctx.remote !== false).catch(() => null)),
       ...(p.include_rules === true ? await (await import('../rules/section.ts')).rulesForPack(ctx, p.source_id).catch(() => ({ rules_error: 'rules_unavailable' })) : {}),
       ...(p.at_risk === true ? { at_risk: await (await import('../household/at-risk.ts')).atRiskForPack(ctx, walk.sources, eligibility, includePrivate) } : {}),
-    };
+    }, { res, sourceId, allowedSources: walk.sources, refSources: refs.map((r) => r.sourceId), entities, includePrivate, includeQuarantined, eligibility, project: typeof p.project === 'string' && p.project.trim() ? p.project.trim() : undefined, budgetTokens, droppedCount, cards, facts, entityFacts, brief: pullBrief?.view, bufferedNotices: packNotices });
   },
 };
 
