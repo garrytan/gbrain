@@ -111,6 +111,8 @@ export interface RuleResolutionResult {
   rejected_lower_authority: ResolvedRuleCandidate[];
   conflicting: ResolvedRuleCandidate[];
   uncertainty: RuleUncertainty | null;
+  /** Internal diagnostic flag indicating one or more withdrawn/superseded rows existed (never exposed on normalized silent wire). */
+  removed_or_revoked?: boolean;
   coverage: {
     status: 'complete' | 'partial' | 'degraded' | 'opaque_unknown';
     empty_means_never_told: false;
@@ -724,10 +726,15 @@ export function resolveRuleCandidatesPure(
     });
   }
 
-  const digestHash = createHash('sha256')
-    .update(JSON.stringify(candidates.map((c) => [c.id, c.version, c.superseded_by, c.expired_at]).sort()))
-    .digest('hex')
-    .slice(0, 16);
+  // Hash ONLY in-scope matched candidates (never out-of-scope rules from other
+  // projects, entities, or rooms) so silent/none results never leak existence of
+  // out-of-scope rules via revision_digest or evaluation_fingerprint.
+  const digestHash = matched.length === 0
+    ? 'none'
+    : createHash('sha256')
+        .update(JSON.stringify(matched.map((c) => [c.id, c.version, c.superseded_by, c.expired_at]).sort()))
+        .digest('hex')
+        .slice(0, 16);
 
   if (matched.length === 0) {
     return {

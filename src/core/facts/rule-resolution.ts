@@ -372,6 +372,9 @@ async function appendStandingRuleCandidates(
         scope: normalizeScope({
           level: entry.corrects ? 'entity' : 'global',
           entity_slug: entry.corrects,
+          // Entity-scoped standing rules apply across action classes for their target entity;
+          // global standing rules without an entity keep action_class unset so they never hijack unrelated turns.
+          ...(entry.corrects ? { action_class: '*' } : {}),
         }),
         exceptions: [],
         matched_exception: null,
@@ -620,6 +623,7 @@ export async function resolveCurrentRules(
   const candidates: ResolvedRuleCandidate[] = [];
   const preSuperseded: ResolvedRuleCandidate[] = [];
   const withdrawalCache = new Map<string, boolean>();
+  let withdrawnCount = 0;
 
   for (const row of allRows) {
     if (deadlineExceeded || (deadlineAtMs !== null && Date.now() >= deadlineAtMs)) {
@@ -661,7 +665,10 @@ export async function resolveCurrentRules(
         continue;
       }
     }
-    if (withdrawn) continue;
+    if (withdrawn) {
+      withdrawnCount += 1;
+      continue;
+    }
 
     const scope: RuleScopeDescriptor = meta
       ? meta.scope
@@ -742,6 +749,9 @@ export async function resolveCurrentRules(
     for (const ps of preSuperseded) {
       if (!seenSup.has(ps.id)) resolved.superseded.push(ps);
     }
+  }
+  if (withdrawnCount > 0 || preSuperseded.length > 0) {
+    resolved.removed_or_revoked = true;
   }
   if (extraFailures.length > 0) {
     resolved.coverage.failures.push(...extraFailures);
