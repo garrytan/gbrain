@@ -55,6 +55,7 @@ import { unchangedPutPage } from '../persistence/put-page-screen.ts';
 import { SPEAKER_OWNER_KEY, sourceSpeakerOwnerStamp, type SpeakerOwnerStamp } from '../identity/speaker-owner.ts';
 import { canonicalJson } from '../remediation-step.ts';
 import { TRANSCRIPT_PROVIDER_ERROR, TRANSCRIPT_PROVIDER_RE, type FileDiagnostics, type ParsedSession, type TranscriptAdapter, type TranscriptFormat } from './types.ts';
+import { isCodexGuardianIncluded } from './codex.ts';
 import { detectAdapter, type DetectResult } from './detect.ts';
 import {
   loadImportRedactionPatterns,
@@ -112,6 +113,8 @@ export interface TranscriptsIngestOpts {
    * direct importer is refused there. Without it the direct importer runs.
    */
   context?: OperationContext;
+  /** #12830: opt in to importing Codex guardian_review approval rollouts (skipped by default). */
+  includeGuardian?: boolean;
   /** Test seam for the redaction user-pattern file. */
   userPatternsPath?: string;
   /** Adapter registry override (tests). */
@@ -153,6 +156,8 @@ export interface IngestFileOutcome {
   userTurnsMissing?: boolean;
   /** #6741: a Codex sub-agent rollout with no user turn by design (counted in subagentRollouts, not drift). */
   subagentRollout?: boolean;
+  /** #12830: a Codex guardian_review approval rollout skipped by default (not drift; watermark advances cleanly). */
+  guardianReviewSkipped?: boolean;
   /** Adapter degraded to a bounded read (e.g. codex head+tail) — part of the file was never scanned. */
   truncated: boolean;
   error?: string;
@@ -188,6 +193,8 @@ export interface TranscriptsIngestResult {
   driftFiles: number;
   /** #6741: Codex sub-agent rollouts with no user turns by design; understood, so they keep the scan clean. */
   subagentRollouts: number;
+  /** #12830: Codex guardian_review approval rollouts skipped by default (cleanScan stays true). */
+  guardianReviewSkipped?: number;
   /** Files whose adapter reported a truncated (partially-unscanned) read. */
   truncatedFiles: number;
   erroredFiles: number;
@@ -240,6 +247,7 @@ export async function runTranscriptsIngest(
     partsDeleted: 0,
     driftFiles: 0,
     subagentRollouts: 0,
+    guardianReviewSkipped: 0,
     truncatedFiles: 0,
     erroredFiles: 0,
     slugsTouched: [],
@@ -259,6 +267,7 @@ export async function runTranscriptsIngest(
   let pageCeiling: number | undefined;
   let ownerStamp: SpeakerOwnerStamp | null | undefined;
 
+  const includeGuardian = opts.includeGuardian ?? await isCodexGuardianIncluded(engine);
   const total = opts.paths.length;
   let done = 0;
   let newWorkSessions = 0;
@@ -289,11 +298,12 @@ export async function runTranscriptsIngest(
     }
     fileOutcome.format = detected.adapter.format;
 
-    // gbrain#4149: thread the explicit cap override; omit the opts object
-    // entirely when unset so adapters keep their native defaults.
-    const gen = opts.maxBytes != null
-      ? detected.adapter.parse(path, { maxBytes: opts.maxBytes })
-      : detected.adapter.parse(path);
+    // gbrain#4149 / #12830: thread explicit parse overrides; omit opts when unset
+    // so adapters keep their native defaults.
+    const parseOpts = opts.maxBytes != null || includeGuardian
+      ? { ...(opts.maxBytes != null ? { maxBytes: opts.maxBytes } : {}), ...(includeGuardian ? { includeGuardian: true } : {}) }
+      : undefined;
+    const gen = parseOpts ? detected.adapter.parse(path, parseOpts) : detected.adapter.parse(path);
     try {
       let step = await gen.next();
       while (!step.done) {
@@ -757,6 +767,10 @@ function applyFileDiagnostics(diag: FileDiagnostics, fileOutcome: IngestFileOutc
   if (diag.subagentRollout) {
     fileOutcome.subagentRollout = true;
     result.subagentRollouts++;
+  }
+  if (diag.guardianReviewSkipped) {
+    fileOutcome.guardianReviewSkipped = true;
+    result.guardianReviewSkipped = (result.guardianReviewSkipped ?? 0) + 1;
   }
   if (diag.skippedLines > 0) {
     // Malformed lines can be DROPPED RECORDS (an actively-appended

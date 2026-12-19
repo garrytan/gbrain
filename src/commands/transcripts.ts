@@ -90,6 +90,8 @@ interface IngestCliOpts {
   quiet?: boolean;
   /** #4472: include gbrain's own claude-cli subprocess sessions in discovery. */
   includeSelf?: boolean;
+  /** #12830: opt in to importing Codex guardian_review approval rollouts (skipped by default). */
+  includeGuardian?: boolean;
 }
 
 /**
@@ -104,19 +106,20 @@ export function ingestCheckpointFingerprintInput(args: {
   provider?: string;
   version: string | number;
   maxBytes?: number;
-}): Record<string, string | number | string[]> {
+  includeGuardian?: boolean;
+}): Record<string, string | number | boolean | string[]> {
   return {
     sourceId: args.sourceId,
     pathspec: args.pathspec,
     format: args.format,
     ...(args.provider !== undefined ? { provider: args.provider } : {}),
     version: args.version,
-    // Key present ONLY for an explicit cap (review finding, multi-specialist
-    // confirmed): an unconditional `maxBytes: 'auto'` would re-hash EVERY
-    // pre-existing watermark at upgrade and silently force a one-time full
-    // rescan. Omitting the key keeps the default path on the legacy
-    // fingerprint; every explicit cap still gets its own scope.
+    // Key present ONLY for an explicit cap / opt-in: an unconditional key
+    // would re-hash EVERY pre-existing watermark at upgrade and silently force
+    // a one-time full rescan. Omitting it keeps the default path on the legacy
+    // fingerprint; every explicit cap or guardian opt-in gets its own scope.
     ...(args.maxBytes != null ? { maxBytes: args.maxBytes } : {}),
+    ...(args.includeGuardian ? { includeGuardian: true } : {}),
   };
 }
 
@@ -132,6 +135,7 @@ export function parseIngestArgs(args: string[]): IngestCliOpts | { help: true } 
     if (a === '--facts') { opts.facts = true; continue; }
     if (a === '--all') { opts.all = true; continue; }
     if (a === '--include-self') { opts.includeSelf = true; continue; }
+    if (a === '--include-guardian') { opts.includeGuardian = true; continue; }
     if (a === '--format') {
       const v = args[++i] as TranscriptFormat | undefined;
       if (!v || !FORMATS.includes(v)) {
@@ -219,6 +223,8 @@ skip). Embedding is OFF by default; run the embed backfill later or opt in.
   --include-self    Also discover gbrain's OWN claude-cli subprocess sessions
                     (recorded by Claude Code for the provider's scratch cwds;
                     excluded by default to avoid a self-ingestion loop)
+  --include-guardian Also import Codex guardian_review approval rollouts
+                    (skipped by default; or set transcripts.codex.include_guardian true)
   --format F        claude-code | codex | openclaw | hermes | grok |
                     gemini-cli | chatgpt | claude-export (auto-detected when omitted)
   --provider SLUG   Label the origin of a converted transcript, without
@@ -352,6 +358,7 @@ export function fmtSummary(r: TranscriptsIngestResult): string {
   if (r.redactions > 0) lines.push(`redactions: ${r.redactions} secrets/patterns redacted before write`);
   if (r.imperatives > 0) lines.push(`flagged: ${r.imperatives} agent-directed imperative(s) noted in frontmatter`);
   if (r.subagentRollouts > 0) lines.push(`${r.subagentRollouts} sub-agent rollouts (no user turns by design)`);
+  if ((r.guardianReviewSkipped ?? 0) > 0) lines.push(`${r.guardianReviewSkipped} Codex guardian_review rollout(s) skipped by default (pass --include-guardian to import)`);
   if (r.driftFiles > 0) {
     const userless = r.files.filter((f) => f.userTurnsMissing).length;
     const zero = r.driftFiles - userless;
@@ -409,15 +416,19 @@ async function runIngest(engine: BrainEngine, args: string[], dispatch: Pick<Cli
       ? ['--all-discovery', hostname(), ...harnessRoots().map((r) => r.root).sort()]
       : [...parsed.paths].map((p) => resolve(p)).sort();
 
+  const { isCodexGuardianIncluded } = await import('../core/transcripts/codex.ts');
+  const includeGuardian = parsed.includeGuardian === true || await isCodexGuardianIncluded(engine);
+
   // No paths: discovery. Without the all flag, show what WOULD be imported
   // and stop (a safe default for a command that can touch five harness
   // histories); with it, import the discovered set.
   let discoveredFormats: Map<string, TranscriptFormat> | undefined;
   if (parsed.paths.length === 0) {
     const { discoverTranscriptFiles } = await import('../core/transcripts/discover.ts');
-    // #4472: discovery excludes gbrain's own claude-cli subprocess sessions
-    // (self-ingestion loop) unless --include-self is passed.
-    const discovered = discoverTranscriptFiles(undefined, { includeSelf: parsed.includeSelf });
+    // #4472 / #12830: discovery excludes gbrain's own claude-cli subprocess
+    // sessions unless --include-self is passed, and Codex guardian_review
+    // rollouts unless --include-guardian or transcripts.codex.include_guardian is set.
+    const discovered = discoverTranscriptFiles(undefined, { includeSelf: parsed.includeSelf, includeGuardian });
     if (discovered.length === 0) {
       console.log('discovery: no session logs found under the harness roots');
       return;
@@ -477,20 +488,21 @@ async function runIngest(engine: BrainEngine, args: string[], dispatch: Pick<Cli
   // different root never inherits this watermark.
   const { fingerprint, loadOpCheckpoint, recordCompleted } = await import('../core/op-checkpoint.ts');
   const { TRANSCRIPT_IMPORT_VERSION } = await import('../core/transcripts/render.ts');
+  const checkpointFormat = parsed.format ?? 'auto';
   const checkpointKey = {
     op: 'transcripts-ingest',
-    // gbrain#4149: the effective cap is part of scan coverage — a checkpoint
-    // written under a different cap (or the auto defaults) must not be
-    // silently reused, or a capped run's skipped tail reads as
-    // already-imported. The input builder distinguishes 'auto' from every
-    // explicit value.
+    // gbrain#4149 / #12830: effective cap and (for codex/auto scans) guardian
+    // opt-in are part of scan coverage — a checkpoint written under a different
+    // cap or guardian setting must not be silently reused, while toggling
+    // transcripts.codex.include_guardian leaves other formats' watermarks intact.
     fingerprint: fingerprint(ingestCheckpointFingerprintInput({
       sourceId,
       pathspec: checkpointSpec,
-      format: parsed.format ?? 'auto',
+      format: checkpointFormat,
       provider: parsed.provider,
       version: TRANSCRIPT_IMPORT_VERSION,
       maxBytes: parsed.maxBytes,
+      includeGuardian: includeGuardian && (checkpointFormat === 'codex' || checkpointFormat === 'auto'),
     })),
   };
   let sinceIso = parsed.since;
@@ -526,6 +538,7 @@ async function runIngest(engine: BrainEngine, args: string[], dispatch: Pick<Cli
       sinceIso,
       sourceId,
       maxBytes: parsed.maxBytes,
+      includeGuardian,
       embed: parsed.embed,
       activePack,
       context,
@@ -607,7 +620,12 @@ async function runStatus(engine: BrainEngine, args: string[]): Promise<void> {
   const { buildStatusRows, discoverTranscriptFiles, indexImportedSessions } = await import(
     '../core/transcripts/discover.ts'
   );
-  const rows = buildStatusRows(discoverTranscriptFiles(), await indexImportedSessions(engine, sourceId));
+  const { isCodexGuardianIncluded } = await import('../core/transcripts/codex.ts');
+  const includeGuardian = args.includes('--include-guardian') || await isCodexGuardianIncluded(engine);
+  const rows = buildStatusRows(
+    discoverTranscriptFiles(undefined, { includeGuardian }),
+    await indexImportedSessions(engine, sourceId),
+  );
   if (json) {
     console.log(JSON.stringify({ source_id: sourceId, rows }, null, 2));
     return;

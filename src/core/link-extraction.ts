@@ -61,6 +61,7 @@ export type LinkExtractionPack = Pick<SchemaPackManifest, 'link_types' | 'frontm
 
 export { stripCodeBlocks } from './markdown-code.ts';
 import { maskRanges } from './mask-ranges.ts';
+import { isNonNoteAssetTarget, isShellExpressionTarget } from './wanted-links-filter.ts';
 export { parseInlineCitationTimelineEntries, type InlineCitationTimelineCandidate } from './timeline-citations.ts';
 
 /**
@@ -118,9 +119,9 @@ export { parseInlineCitationTimelineEntries, type InlineCitationTimelineCandidat
 // 2026-10-02: hyphen-run basenames resolve (#5623); 2026-10-05: temporal edges derive dated evidence on extraction.
 // 2026-10-05T03: typed relation lines (core/line-grammar.ts) state their link's type; a per-edge verb that
 // belongs to another link in the window no longer types this one; "joined [X] as <role>" reads as works_at.
-// 2026-10-08: held-out-confirmed Q2 units U1, U3, U4 (core/link-typing-units.ts). Re-extract so pages pick these up.
+// 2026-12-18: #12830 — exclude transcript pages from wanted_links and filter shell/non-note-asset wanted targets.
 // A bump needs its entry in EXTRACTOR_BUMP_NOTES (link-extraction-watermark.ts), copied into the CHANGELOG at ship.
-export const LINK_EXTRACTOR_VERSION_TS = '2026-10-08T00:00:00Z';
+export const LINK_EXTRACTOR_VERSION_TS = '2026-12-18T00:00:00Z';
 
 // ─── Entity references ──────────────────────────────────────────
 
@@ -500,8 +501,7 @@ export function entityRefPasses(content: string): EntityRef[][] {
   while ((match = qualPattern.exec(stripped)) !== null) {
     const sourceId = match[1];
     let slug = stripEscapedPipeTail(match[2].trim());
-    if (!slug) continue;
-    if (slug.includes('://')) continue;
+    if (!slug || slug.includes('://')) continue;
     if (slug.endsWith('.md')) slug = slug.slice(0, -3);
     const displayName = (match[3] || slug).trim();
     const dir = slug.split('/')[0];
@@ -517,8 +517,7 @@ export function entityRefPasses(content: string): EntityRef[][] {
   refs = passes[3];
   while ((match = wikiPattern.exec(unmasked)) !== null) {
     let slug = stripEscapedPipeTail(match[1].trim());
-    if (!slug) continue;
-    if (slug.includes('://')) continue;
+    if (!slug || slug.includes('://')) continue;
     if (slug.endsWith('.md')) slug = slug.slice(0, -3);
     const displayName = (match[2] || slug).trim();
     const dir = slug.split('/')[0];
@@ -549,9 +548,7 @@ export function entityRefPasses(content: string): EntityRef[][] {
   refs = passes[4];
   while ((match = genericPattern.exec(genericMasked)) !== null) {
     let slug = stripEscapedPipeTail(match[1].trim());
-    if (!slug) continue;
-    if (slug.includes('://')) continue;
-    if (slug.includes(':')) continue; // qualified-syntax token; 2a owns these
+    if (!slug || slug.includes('://') || slug.includes(':')) continue;
     if (slug.endsWith('.md')) slug = slug.slice(0, -3);
     const displayName = (match[2] || slug).trim();
     const dir = slug.includes('/') ? slug.split('/')[0] : '';
@@ -723,6 +720,7 @@ export interface ExtractPageLinksOptions {
 
 /** The authored reference of a wikilink at `idx`: a slug path, or a bare name keyed by its basename. */
 function wikilinkAuthoredRef(target: string, idx: number): AuthoredRef | undefined {
+  if (isShellExpressionTarget(target) || isNonNoteAssetTarget(target)) return undefined;
   if (target.includes('/')) return { key: `ref:${idx}`, kind: 'slug', target };
   const name = normalizeBasename(target);
   return name ? { key: `ref:${idx}`, kind: 'name', target: name } : undefined;
@@ -949,12 +947,13 @@ export async function extractBodyLinks(slug: string, content: string, pageType: 
       if (slashIdx !== -1 && ref.slug !== slug) {
         const litIdx = ref.index ?? content.indexOf(ref.slug);
         const litContext = litIdx >= 0 ? excerpt(content, litIdx, 240) : ref.name;
+        const litAuthored = !ref.name.startsWith('|') && !isShellExpressionTarget(ref.slug) && !isNonNoteAssetTarget(ref.slug) ? { key: `ref:${litIdx + shift}`, kind: 'slug' as const, target: ref.slug } : undefined;
         candidates.push({
           targetSlug: ref.slug,
           ...typeFor(litContext, ref.slug, litIdx),
           context: litContext,
           linkSource: 'markdown',
-          authoredRef: { key: `ref:${litIdx + shift}`, kind: 'slug', target: ref.slug },
+          ...(litAuthored ? { authoredRef: litAuthored } : {}),
         }, litIdx);
       }
       // #4062: a bare `[[name]]` (no slash) gets a direct verb-typed
@@ -1001,7 +1000,7 @@ export async function extractBodyLinks(slug: string, content: string, pageType: 
       const uniquePerson = personTargets.length === 1;
       if (isAttendancePage && opts.targetType && !uniquePerson
         && targets.filter(target => opts.targetType!(target) !== undefined).length > 1) attendanceAmbiguous.add(idx);
-      const authoredRef = wikilinkAuthoredRef(ref.slug, idx + shift);
+      const authoredRef = ref.name.startsWith('|') ? undefined : wikilinkAuthoredRef(ref.slug, idx + shift);
       for (const target of bareDirect) {
         const inferred = typeFor(context, target, idx);
         candidates.push({ targetSlug: target,
@@ -1042,13 +1041,15 @@ export async function extractBodyLinks(slug: string, content: string, pageType: 
       const existing = new Set(await basenameMatches());
       targetSlug = lookup.pageRelative.find(s => existing.has(s)) ?? targetSlug;
     }
+    const authoredRef = !ref.name.startsWith('|') && !isShellExpressionTarget(ref.slug) && !isShellExpressionTarget(targetSlug) && !isNonNoteAssetTarget(ref.slug) && !isNonNoteAssetTarget(targetSlug)
+      ? { key: `ref:${idx + shift}`, kind: 'slug' as const, target: targetSlug, ...(ref.sourceId ? { targetSourceId: ref.sourceId } : {}) } : undefined;
     candidates.push({
       targetSlug,
       targetSourceId: ref.sourceId ?? undefined,
       ...typeFor(context, targetSlug, idx, ref.sourceId ?? undefined),
       context,
       linkSource: 'markdown',
-      authoredRef: { key: `ref:${idx + shift}`, kind: 'slug', target: targetSlug, ...(ref.sourceId ? { targetSourceId: ref.sourceId } : {}) },
+      ...(authoredRef ? { authoredRef } : {}),
     }, idx);
   }
 

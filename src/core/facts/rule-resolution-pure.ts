@@ -132,7 +132,7 @@ export interface RuleResolutionQuery {
   unauthorized?: boolean;
   /** Include confirmed active standing rule pages alongside facts (default true). */
   include_standing_rules?: boolean;
-  /** Optional natural-language action/prompt text used ONLY for strictly project-scoped keyless lexical fallback when exact scope lookup returns none. */
+  /** Reserved optional free-text summary (kept for API compatibility; resolution uses strict normalized scope matching). */
   query_text?: string | null;
   /** Optional environment map supplied by caller for immediate env-override rollback; falls back to process.env via contract-envelope helper. */
   env?: Record<string, string | undefined>;
@@ -702,12 +702,13 @@ export function resolveRuleCandidatesPure(
     else remaining.push(c);
   }
 
+  const cmpStr = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
   const compareRuleStable = (a: ResolvedRuleCandidate, b: ResolvedRuleCandidate): number =>
-    (a.rule_ref ?? '').localeCompare(b.rule_ref ?? '') ||
-    a.provenance.localeCompare(b.provenance) ||
-    a.effective_disposition.localeCompare(b.effective_disposition) ||
-    a.claim.localeCompare(b.claim) ||
-    a.id.localeCompare(b.id);
+    cmpStr(a.rule_ref ?? '', b.rule_ref ?? '') ||
+    cmpStr(a.provenance, b.provenance) ||
+    cmpStr(a.effective_disposition, b.effective_disposition) ||
+    cmpStr(a.claim, b.claim) ||
+    cmpStr(a.id, b.id);
   superseded.sort(compareRuleStable);
 
   // 2. Strict normalized scope match & specificity scoring (no permissive stem-overlap fallback).
