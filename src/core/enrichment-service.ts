@@ -225,7 +225,10 @@ async function planEntity(
   const prefix = request.entityType === 'person' ? 'people' : 'companies';
   const candidateSlug = `${prefix}/${entitySegment(base, request.entityType, false)}`;
   const sourceId = opts?.sourceId ?? 'default';
-  let slug = await engine.resolveSlugWithAlias(candidateSlug, sourceId);
+  // A rename's `old -> new` alias names the moved page only while no live page has the old slug: a page created there
+  // later is this name's page, as get_page and links have it (the exact slug wins), and a deleted target is no page.
+  const named = async (at: string) => (await engine.readPageSnapshot(at, { sourceId, resolveAlias: true }))?.page.slug ?? at;
+  let slug = await named(candidateSlug);
   // Fail-closed: only an explicit `trusted: true` writes authoritative pages.
   const trusted = opts?.trusted === true;
   const scope = opts?.sourceId ? { sourceId: opts.sourceId } : undefined;
@@ -266,7 +269,7 @@ async function planEntity(
     const legacy = legacyAsciiEntitySlug(request.entityName, request.entityType);
     let legacyFound = false;
     if (legacy !== candidateSlug && !/^(people|companies)\/$/.test(legacy)) {
-      const legacySlug = await engine.resolveSlugWithAlias(legacy, sourceId);
+      const legacySlug = await named(legacy);
       const legacyPage = await engine.getPage(legacySlug, { sourceId });
       if (await hidden(legacySlug, legacyPage)) return notFound();
       // The legacy slug is lossy (José -> people/jos), so only reuse a page that names this entity.
@@ -276,7 +279,7 @@ async function planEntity(
     // An over-budget name an older gbrain minted at its cut slug with no hash tag; that slug is shared by every name with the same prefix.
     const untagged = `${prefix}/${portableSegment(base, true, request.entityType)}`;
     if (!legacyFound && !existingPage && untagged !== candidateSlug) {
-      const untaggedSlug = await engine.resolveSlugWithAlias(untagged, sourceId);
+      const untaggedSlug = await named(untagged);
       const untaggedPage = await engine.getPage(untaggedSlug, scope);
       if (await hidden(untaggedSlug, untaggedPage)) return notFound();
       if (untaggedPage && namesEntity(untaggedPage.title)) { slug = untaggedSlug; existingPage = untaggedPage; legacyFound = true; }
@@ -289,7 +292,7 @@ async function planEntity(
       (candidateSlug !== `${prefix}/${base}` || slugifyEntity(existingPage.title ?? '', request.entityType) === candidateSlug);
     if (heldByOther) {
       const tagged = `${prefix}/${entitySegment(base, request.entityType, true)}`;
-      const taggedSlug = tagged === candidateSlug ? null : await engine.resolveSlugWithAlias(tagged, sourceId);
+      const taggedSlug = tagged === candidateSlug ? null : await named(tagged);
       const taggedPage = taggedSlug === null ? null : await engine.getPage(taggedSlug, scope);
       if (taggedSlug !== null && await hidden(taggedSlug, taggedPage)) return notFound();
       if (taggedSlug === null || (taggedPage && !namesEntity(taggedPage.title))) {
