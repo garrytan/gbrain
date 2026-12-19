@@ -6,7 +6,8 @@
  * (cycle).
  */
 
-import type { Operation } from './contract.ts';
+import type { Operation, OperationContext } from './contract.ts';
+import type { IngestLogEntry } from '../types.ts';
 import { clampSearchLimit } from '../engine.ts';
 import { linkReadScopeOpts } from './context.ts';
 import { remotePageAccess } from '../persistence/page-visibility.ts';
@@ -32,6 +33,32 @@ function remoteSourceRef(sourceType: string, ref: string): string {
   if (sourceType === 'git_sync') return ref.replace(/^.*?( @ [0-9a-f]+)?$/s, (_m, commit: string | undefined) => `<local path>${commit ?? ''}`);
   if (sourceType === 'directory') return '<local path>';
   return ref.replace(HOST_PATH_RE, '$1<local path>');
+}
+
+/** Newest rows a remote get_ingest_log reads at most to fill its page past rows the reader may not see. */
+const REMOTE_SCAN_ROWS = 1000;
+
+/**
+ * GBRA-431: a remote reader sees a row only when every page it names is a live page the reader can read (its summary
+ * may describe any of them), with no host filesystem path (a sync row's source_ref names the checkout). A row that
+ * names its page in source_ref alone is checked on that page; one whose ref names a page the reader cannot read is
+ * dropped too.
+ */
+async function remoteVisibleRows(ctx: OperationContext, rows: IngestLogEntry[]): Promise<IngestLogEntry[]> {
+  const checkable = rows.filter(
+    r => typeof r.source_id === 'string' && typeof r.source_ref === 'string' && isValidPagesUpdated(r.pages_updated),
+  );
+  if (checkable.length === 0) return [];
+  const { known, readable } = await remotePageAccess(
+    ctx.engine,
+    checkable.flatMap(r => [...r.pages_updated, r.source_ref].map(slug => ({ source_id: r.source_id, slug }))),
+  );
+  const key = (r: { source_id: string }, slug: string) => `${r.source_id}\u0000${slug}`;
+  return checkable.filter(r => {
+    if (!r.pages_updated.every(slug => readable.has(key(r, slug)))) return false;
+    if (PAGE_REF_TYPES.has(r.source_type)) return readable.has(key(r, r.source_ref));
+    return !known.has(key(r, r.source_ref)) || readable.has(key(r, r.source_ref));
+  }).map(r => ({ ...r, source_ref: remoteSourceRef(r.source_type, r.source_ref) }));
 }
 
 // --- Ingest Log ---
@@ -92,29 +119,20 @@ const get_ingest_log: Operation = {
     // can carry another source's private context, so an unscoped remote read
     // is a cross-source leak.
     const scope = ctx.remote !== false ? linkReadScopeOpts(ctx) : {};
-    const rows = await ctx.engine.getIngestLog({
-      limit: clampSearchLimit(p.limit as number | undefined, 20, 50),
+    const limit = clampSearchLimit(p.limit as number | undefined, 20, 50);
+    const read = (window: number) => ctx.engine.getIngestLog({
+      limit: window,
       ...(scope.sourceIds ? { sourceIds: scope.sourceIds } : scope.sourceId ? { sourceIds: [scope.sourceId] } : {}),
     });
-    if (ctx.remote === false) return rows;
-    // GBRA-431: a remote reader sees a row only when every page it names is a live page the reader can read (its
-    // summary may describe any of them), with no host filesystem path (a sync row's source_ref names the checkout).
-    // A row that names its page in source_ref alone is checked on that page; one whose ref names a page the reader
-    // cannot read is dropped too.
-    const checkable = rows.filter(
-      r => typeof r.source_id === 'string' && typeof r.source_ref === 'string' && isValidPagesUpdated(r.pages_updated),
-    );
-    if (checkable.length === 0) return [];
-    const { known, readable } = await remotePageAccess(
-      ctx.engine,
-      checkable.flatMap(r => [...r.pages_updated, r.source_ref].map(slug => ({ source_id: r.source_id, slug }))),
-    );
-    const key = (r: { source_id: string }, slug: string) => `${r.source_id}\u0000${slug}`;
-    return checkable.filter(r => {
-      if (!r.pages_updated.every(slug => readable.has(key(r, slug)))) return false;
-      if (PAGE_REF_TYPES.has(r.source_type)) return readable.has(key(r, r.source_ref));
-      return !known.has(key(r, r.source_ref)) || readable.has(key(r, r.source_ref));
-    }).map(r => ({ ...r, source_ref: remoteSourceRef(r.source_type, r.source_ref) }));
+    if (ctx.remote === false) return read(limit);
+    // The reader's filter runs on the rows the LIMIT kept, so rows it may not see left the page short, or empty while
+    // older rows it may see were in the log. Widen the window until the page is full, the log ends, or
+    // REMOTE_SCAN_ROWS rows were read.
+    for (let window = limit; ; window = Math.min(window * 4, REMOTE_SCAN_ROWS)) {
+      const rows = await read(window);
+      const visible = await remoteVisibleRows(ctx, rows);
+      if (visible.length >= limit || rows.length < window || window >= REMOTE_SCAN_ROWS) return visible.slice(0, limit);
+    }
   },
   scope: 'read',
 };
