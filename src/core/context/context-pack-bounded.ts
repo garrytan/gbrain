@@ -52,7 +52,6 @@ export function withStrictWorldAccess<T>(fn: () => T): T {
       privateFactSources: [],
       hidePrivate: true,
       owner: false,
-      ownerReads: false,
       strictScopedPrivacy: true,
       lineage: false,
       ownerReadsRestricted: false,
