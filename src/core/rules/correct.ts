@@ -411,7 +411,9 @@ async function advance(ctx: OperationContext, r: CorrectReceipt, owner: boolean,
         if (own && !['committed', 'conflict', 'failed', 'cancelled'].includes(own.state)) {
           throw new OperationError('write_pending', 'The write is accepted and is still pending.', 'Read the receipt again with correct {receipt_id}; it finishes the step once the write commits.');
         }
-        const gone = tried && r.fact.action === 'withdraw' && own?.state !== 'committed' && !!(await readForgetTarget(engine, Number(r.fact.id), r.source_id, false, false))?.expired_at;
+        const gone = own?.state !== 'committed' && (r.fact.action === 'withdraw'
+          ? tried && !!(await readForgetTarget(engine, Number(r.fact.id), r.source_id, false, false))?.expired_at
+          : r.fact.action === 'replace' && (await engine.readReplacementTarget({ targetId: Number(r.fact.id), sourceId: r.source_id, ownPage: null }))?.superseded_by != null);
         if (gone) r.steps.fact!.already = true;
         if (own?.state === 'committed') {
           const done = throwIfHeld(writeResponse(own));
