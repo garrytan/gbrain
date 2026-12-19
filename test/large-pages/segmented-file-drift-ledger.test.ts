@@ -142,7 +142,7 @@ test('a fenced file under withdrawals is overlaid block by block to the stored d
     await withdraw(engine, f.sourceId, 'Door code is 5512');
     await withdraw(engine, f.sourceId, 'Vault code is 8841');
     const ledger = await readBodyLedger(engine, f.sourceId, slug);
-    expect(ledger.withdrawals.length).toBeGreaterThanOrEqual(2);
+    expect(ledger.globalWithdrawals?.count ?? 0).toBeGreaterThanOrEqual(2);
     const bytes = Buffer.from(content, 'utf8');
     // The timeline fence straddles the file side's first 1 MiB read boundary in its region.
     const timeline = Buffer.from(parseMarkdown(content, `${slug}.md`).timeline, 'utf8');
@@ -155,7 +155,7 @@ test('a fenced file under withdrawals is overlaid block by block to the stored d
     const overlays: string[] = [];
     const overlaid = await overlaidFileBodyDigests(bytes, reading, file.regions, async text => {
       overlays.push(text);
-      return (await overlayCanonicalBodies(engine.executeRaw.bind(engine), text, '', ledger.withdrawals, { sourceId: f.sourceId, marker: ledger.globalPurges })).compiled_truth;
+      return (await overlayCanonicalBodies(engine.executeRaw.bind(engine), text, '', ledger.withdrawals, { sourceId: f.sourceId, marker: ledger.globalPurges, withdrawalMarker: ledger.globalWithdrawals })).compiled_truth;
     }, () => new Error('refused'));
     // Without the ledger the file is the stored body byte for byte; with it, both sides strike the same rows.
     expect(file.digests).toEqual(await storedBodyDigests(engine, Number(page!.id), { withdrawals: [] }));
