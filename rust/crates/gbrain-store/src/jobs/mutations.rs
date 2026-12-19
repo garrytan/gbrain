@@ -107,6 +107,7 @@ impl Store {
                     r.status = "waiting".into();
                     r.lock_token = None;
                     r.lock_until = None;
+                    r.started_at = None;
                     r.updated_at = now;
                 },
             )?;
