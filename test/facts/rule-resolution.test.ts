@@ -13,6 +13,9 @@ import type { GBrainConfig } from '../../src/core/config.ts';
 import { PGLiteEngine } from '../../src/core/pglite-engine.ts';
 import { operationsByName, type OperationContext } from '../../src/core/operations.ts';
 import { recordFactWithdrawal } from '../../src/core/facts/withdrawal.ts';
+import { withRuleWriter } from '../../src/core/rules/admission.ts';
+import { approvalDigest, saveConfirmation } from '../../src/core/rules/confirm.ts';
+import { renderRulePage, RULE_TYPE, ruleDigest } from '../../src/core/rules/record.ts';
 import {
   classifyRuleAuthority,
   encodeRuleContext,
@@ -1067,6 +1070,264 @@ for (const backend of testBackends()) {
       expect(afterForgetB.status).toBe('none');
       expect(afterForgetB.active).toBeNull();
       expect(afterForgetB.superseded.some((s) => s.fact_id === ruleA.id)).toBe(true);
+    });
+
+    test('PR3-SHIP-P2-HARDENING: process.env kill switch, scan-cap budget_trimmed, standing-rule non-suppression, inferred origin lowering, trust fail-closed, and narrower project beats global exception', async () => {
+      const sourceId = nextSource();
+      await seedSource(sourceId);
+      await engine.setConfig(RULE_RESOLUTION_ENABLED_KEY, 'true');
+
+      // 1. process.env GBRAIN_MEMORY_MOMENT_RULE_RESOLUTION=0 kills resolution even when opts.env is omitted
+      const prevEnv = process.env.GBRAIN_MEMORY_MOMENT_RULE_RESOLUTION;
+      process.env.GBRAIN_MEMORY_MOMENT_RULE_RESOLUTION = '0';
+      try {
+        expect(await isRuleResolutionEnabled(engine)).toBe(false);
+        const disabled = await resolveCurrentRules(engine, { source_id: sourceId, remote: false });
+        expect(disabled.enabled).toBe(false);
+        expect(disabled.status).toBe('disabled');
+      } finally {
+        if (prevEnv === undefined) delete process.env.GBRAIN_MEMORY_MOMENT_RULE_RESOLUTION;
+        else process.env.GBRAIN_MEMORY_MOMENT_RULE_RESOLUTION = prevEnv;
+      }
+
+      // 2. saveScopedCorrection with content_origin: 'inferred' lowers trust tier to agent_written (non-owner)
+      const inferredRule = await saveScopedCorrection(engine, {
+        source_id: sourceId,
+        claim: 'Inferred agent guess about alerts.',
+        provenance: 'agent:guess',
+        scope: { level: 'global', action_class: 'proactive_status_update', signal_category: 'passing_retry' },
+        disposition: 'inferred_guess',
+        content_origin: 'inferred',
+      });
+      expect(inferredRule.authority.trust_tier).toBe('agent_written');
+      expect(inferredRule.authority.is_owner_authority).toBe(false);
+
+      // 3. saveScopedCorrection guard rejections: replaces_visibility_mismatch, target_withdrawn, claim_withdrawn
+      const privRule = await saveScopedCorrection(engine, {
+        source_id: sourceId,
+        claim: 'Private owner preference for escalations.',
+        provenance: 'owner:priv',
+        visibility: 'private',
+        scope: { level: 'project', project_id: 'guard_proj', action_class: 'reply' },
+        disposition: 'private_only',
+        trust_tier: 'user_confirmed',
+        owner_confirmed: true,
+      });
+      await expect(
+        saveScopedCorrection(engine, {
+          source_id: sourceId,
+          claim: 'Attempted cross-visibility replacement.',
+          provenance: 'owner:priv',
+          visibility: 'world',
+          replaces: privRule.id,
+          scope: { level: 'project', project_id: 'guard_proj', action_class: 'reply' },
+          disposition: 'world_override',
+          trust_tier: 'user_confirmed',
+          owner_confirmed: true,
+        }),
+      ).rejects.toThrow(/replaces_visibility_mismatch/);
+
+      await recordFactWithdrawal(engine, privRule.id, sourceId, false);
+      await expect(
+        saveScopedCorrection(engine, {
+          source_id: sourceId,
+          claim: 'Private owner preference for escalations.',
+          provenance: 'owner:priv',
+          visibility: 'private',
+          scope: { level: 'project', project_id: 'guard_proj', action_class: 'reply' },
+          disposition: 're_save_withdrawn',
+          trust_tier: 'user_confirmed',
+          owner_confirmed: true,
+        }),
+      ).rejects.toThrow(/claim_withdrawn/);
+      await expect(
+        saveScopedCorrection(engine, {
+          source_id: sourceId,
+          claim: 'Distinct replacement targeting withdrawn rule.',
+          provenance: 'owner:priv',
+          visibility: 'private',
+          replaces: privRule.id,
+          scope: { level: 'project', project_id: 'guard_proj', action_class: 'reply' },
+          disposition: 'replace_withdrawn',
+          trust_tier: 'user_confirmed',
+          owner_confirmed: true,
+        }),
+      ).rejects.toThrow(/target_withdrawn/);
+
+      // 4. Global rule exception MUST NOT outrank narrower project-specific owner rule
+      const globalWithExc = await saveScopedCorrection(engine, {
+        source_id: sourceId,
+        claim: 'Global Friday pause with urgent escalation exception.',
+        provenance: 'owner:global',
+        scope: { level: 'global', action_class: 'proactive_status_update' },
+        disposition: 'hold_global',
+        exceptions: [{ id: 'exc_global_urgent', action_classes: ['proactive_status_update'], signal_categories: ['urgent_escalation'], disposition: 'global_escalate' }],
+        trust_tier: 'user_confirmed',
+        owner_confirmed: true,
+      });
+      const projSpecific = await saveScopedCorrection(engine, {
+        source_id: sourceId,
+        claim: 'Project Beacon routes urgent escalations to pager-beacon.',
+        provenance: 'owner:beacon',
+        scope: { level: 'project', project_id: 'beacon', action_class: 'proactive_status_update', signal_category: 'urgent_escalation' },
+        disposition: 'route_pager_beacon',
+        trust_tier: 'user_confirmed',
+        owner_confirmed: true,
+      });
+      const scopeRes = await resolveCurrentRules(engine, {
+        source_id: sourceId,
+        remote: false,
+        scope: { level: 'project', project_id: 'beacon', action_class: 'proactive_status_update', signal_category: 'urgent_escalation' },
+      });
+      expect(scopeRes.status).toBe('resolved');
+      expect(scopeRes.active?.fact_id).toBe(projSpecific.id);
+      expect(scopeRes.fallback_parent?.fact_id).toBe(globalWithExc.id);
+
+      // 5. Untrusted/same-attribution preference fact CANNOT suppress an owner-confirmed standing rule,
+      // and remote world callers NEVER see a private scope:'me' standing rule.
+      const standingSrc = nextSource();
+      await seedSource(standingSrc);
+      const teamSlug = 'rules/team/verify-wire-callback';
+      const teamText = 'Always verify wire recipients by voice callback';
+      const teamContent = renderRulePage({
+        scope: 'team',
+        status: 'active',
+        text: teamText,
+        corrects: null,
+        attribution: 'gbrain correct',
+        receipt: 'rcpt-team-1',
+        checks: [],
+      });
+      const teamPage = await withRuleWriter(() =>
+        engine.putPage(teamSlug, {
+          slug: teamSlug,
+          type: RULE_TYPE as never,
+          title: teamText,
+          compiled_truth: teamContent,
+          frontmatter: {
+            scope: 'team',
+            status: 'active',
+            rule: teamText,
+            attribution: 'gbrain correct',
+            receipt: 'rcpt-team-1',
+          },
+          visibility: 'world',
+        }, { sourceId: standingSrc }),
+      );
+      const teamSnap = await engine.readPageSnapshot(teamSlug, { sourceId: standingSrc });
+      const teamDigest = ruleDigest({ slug: teamSlug, scope: 'team', text: teamText, checks: [], corrects: null });
+      await saveConfirmation(engine, {
+        source_id: standingSrc,
+        slug: teamSlug,
+        revision: String(teamSnap?.revision ?? (teamPage as { knowledge_revision?: unknown }).knowledge_revision ?? '1'),
+        digest: teamDigest,
+        proof: { method: 'owner_session', at: '2026-10-01T00:00:00Z', digest: approvalDigest(teamDigest, null) },
+      });
+
+      const meSlug = 'rules/me/private-personal-note';
+      const meText = 'Private personal standing rule never shown remotely';
+      const meContent = renderRulePage({
+        scope: 'me',
+        status: 'active',
+        text: meText,
+        corrects: null,
+        attribution: 'gbrain correct',
+        receipt: 'rcpt-me-1',
+        checks: [],
+        visibility: 'private',
+      });
+      const mePage = await withRuleWriter(() =>
+        engine.putPage(meSlug, {
+          slug: meSlug,
+          type: RULE_TYPE as never,
+          title: meText,
+          compiled_truth: meContent,
+          frontmatter: {
+            scope: 'me',
+            status: 'active',
+            rule: meText,
+            attribution: 'gbrain correct',
+            receipt: 'rcpt-me-1',
+            visibility: 'private',
+          },
+          visibility: 'private',
+        }, { sourceId: standingSrc }),
+      );
+      const meSnap = await engine.readPageSnapshot(meSlug, { sourceId: standingSrc });
+      const meDigest = ruleDigest({ slug: meSlug, scope: 'me', text: meText, checks: [], corrects: null });
+      await saveConfirmation(engine, {
+        source_id: standingSrc,
+        slug: meSlug,
+        revision: String(meSnap?.revision ?? (mePage as { knowledge_revision?: unknown }).knowledge_revision ?? '1'),
+        digest: meDigest,
+        proof: { method: 'owner_session', at: '2026-10-01T00:00:00Z', digest: approvalDigest(meDigest, null) },
+      });
+
+      await saveScopedCorrection(engine, {
+        source_id: standingSrc,
+        claim: teamText,
+        provenance: 'gbrain correct',
+        scope: { level: 'global', action_class: '*' },
+        disposition: 'untrusted_echo',
+        content_origin: 'tool_output',
+      });
+      const standingRemoteRes = await resolveCurrentRules(engine, {
+        source_id: standingSrc,
+        remote: true,
+        scope: { level: 'global', action_class: 'wire_transfer' },
+      });
+      expect(standingRemoteRes.status).toBe('resolved');
+      expect(standingRemoteRes.active?.record_kind).toBe('rule');
+      expect(standingRemoteRes.active?.claim).toBe(teamText);
+      expect(standingRemoteRes.active?.authority.is_owner_authority).toBe(true);
+      expect(standingRemoteRes.active_rules.some((r) => r.claim === meText)).toBe(false);
+
+      // 6. Scan cap (MAX_SCAN_PAGES_PER_SOURCE) emits budget_trimmed partial coverage failure,
+      // and readRowTrustRows failure fails closed for non-owner rows while keeping owner-floor rows
+      const cappedEngine = Object.create(engine) as BrainEngine;
+      let pageCalls = 0;
+      cappedEngine.listFactsSince = async () => {
+        pageCalls += 1;
+        return Array.from({ length: 100 }, (_, i) => ({
+          id: pageCalls * 1000 + i + 1,
+          source_id: sourceId,
+          entity_slug: null,
+          fact: `Synthetic pref ${pageCalls}-${i}`,
+          kind: 'preference' as const,
+          visibility: 'world' as const,
+          notability: 'high' as const,
+          context: null,
+          valid_from: new Date('2026-11-01T00:00:00Z'),
+          valid_until: null,
+          expired_at: null,
+          superseded_by: null,
+          consolidated_at: null,
+          consolidated_into: null,
+          source: 'cli:remember',
+          source_session: null,
+          confidence: 1,
+          embedding_model: null,
+          embedded_text_hash: null,
+          embedded_at: null,
+          created_at: new Date('2026-11-01T00:00:00Z'),
+          attributed_to: 'user' as const,
+          trust_tier: 'agent_written' as const,
+          write_origin: { channel: 'mcp:remember', content_origin: 'inferred' as const },
+        }));
+      };
+      cappedEngine.readRowTrustRows = async () => {
+        throw new Error('simulated trust table read failure');
+      };
+      const capRes = await resolveCurrentRules(cappedEngine, {
+        source_id: sourceId,
+        remote: false,
+        flag_override: true,
+        include_standing_rules: false,
+      });
+      expect(capRes.coverage.status).toBe('partial');
+      expect(capRes.coverage.failures.some((f) => f.code === 'budget_trimmed')).toBe(true);
+      expect(capRes.coverage.failures.some((f) => f.code === 'store_unavailable' && f.reason === 'trust_row_enrichment_unavailable')).toBe(true);
+      expect(capRes.active).toBeNull();
     });
   });
 }
