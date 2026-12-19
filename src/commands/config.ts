@@ -336,10 +336,10 @@ export async function handleDbPlaneRoutedKeys(key: string, value: string): Promi
     process.exit(1);
   }
   if (key !== 'database_url' && key !== 'database_path') return false;
-  if (key === 'database_url' && !/^postgres(ql)?:\/\//.test(value)) {
-    console.error('[config] database_url must be a postgres:// or postgresql:// connection string.');
-    process.exit(1);
-  }
+  const invalid = key === 'database_url'
+    ? (/^postgres(ql)?:\/\//.test(value) ? null : '[config] database_url must be a postgres:// or postgresql:// connection string.')
+    : (await import('../core/pglite-datastore-path.ts')).databasePathSetError(value);
+  if (invalid) { console.error(invalid); process.exit(1); }
   const { isThinClient, loadConfigFileOnly, saveConfig } = await import('../core/config.ts');
   const cfg = (loadConfigFileOnly() ?? {}) as Parameters<typeof saveConfig>[0] & Record<string, unknown>;
   // Thin-client guard (same bar as db-repair and init's re-run refusal):
