@@ -597,6 +597,7 @@ test/import-revision-concurrency.test.ts
 test/import-write-barrier.test.ts
 test/importer-trust-spoof-gst4056.test.ts
 test/ingest-capture-keeps-readers.test.ts
+test/ingest-log-remote-page-cap.test.ts
 test/ingest-log-validation-and-read-guard.test.ts
 test/ingest-pages-updated-validation.test.ts
 test/init-cold-home-embedding.test.ts
