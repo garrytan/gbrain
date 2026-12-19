@@ -7,7 +7,8 @@
  * caller's source scope. Nothing here mutates.
  */
 import type { OperationContext } from '../../core/ops/contract.ts';
-import { sourceScopeOpts } from '../../core/ops/context.ts';
+import { localFederatedScope, sourceScopeOpts } from '../../core/ops/context.ts';
+import { appliesRemoteReadPolicy } from '../../core/search/private-visibility.ts';
 import { invalidParam } from '../../core/ops/op-fix.ts';
 import { computeDoctorReport, doctorReportRemote, buildChecks, type DoctorReport } from '../doctor.ts';
 import { doctorCheckNames, opsCheckNames } from './registry.ts';
@@ -31,15 +32,16 @@ export async function runRemoteDoctorTier(ctx: OperationContext, p: Record<strin
     throw invalidParam(ctx, 'run_doctor', 'only', `run_doctor: ${hostOnly.join(', ')} runs only on the brain host, because it reads every member's keys. Ask the brain host's operator to run ${hostOnly.map((n) => `gbrain doctor --only ${n}`).join(' and ')}.`, { example: ['persistence_capacity'] });
   }
 
-  const scope = sourceScopeOpts(ctx);
+  const remoteRead = appliesRemoteReadPolicy(ctx.remote);
+  const scope = remoteRead && ctx.remote === false ? localFederatedScope(ctx) : sourceScopeOpts(ctx);
   const sourceIds = scope.sourceIds ?? (scope.sourceId ? [scope.sourceId] : undefined);
-  const transport = ctx.remote === false ? 'cli' : ctx.transport ?? 'http';
+  const transport = !remoteRead ? 'cli' : ctx.transport ?? 'http';
   const render = { transport, isCallable: (op: string) => op === 'run_doctor' || op === 'get_brain_health', preapproved: () => false } as const;
   const ops = opsCheckNames();
   if (p.tier === 'ops' || (only && only.every((n) => ops.has(n)))) {
     const args = ['--json', '--tier', 'ops', ...(only ? ['--only', only.join(',')] : [])];
     const deadline = startDoctorDeadline(args);
-    const checks = await buildChecks(ctx.engine, args, undefined, undefined, deadline, { sourceIds, remote: ctx.remote !== false });
+    const checks = await buildChecks(ctx.engine, args, undefined, undefined, deadline, { sourceIds, remote: remoteRead });
     return computeDoctorReport(checks, { engine: ctx.engine.kind, render, run: { tier: 'ops', startedAt: deadline.startedAt, budgetMs: deadline.budgetMs } });
   }
   // W4: `only` naming page-class checks runs them on the serving host (the alert tier), so a harness whose serve holds
@@ -47,11 +49,11 @@ export async function runRemoteDoctorTier(ctx: OperationContext, p: Record<strin
   if (only && only.every((n) => PAGE_CHECK_NAMES.has(n))) {
     const args = ['--json', '--only', only.join(','), '--budget-ms', String(ALERT_BUDGET_MS_DEFAULT), '--scope=brain'];
     const deadline = startDoctorDeadline(args);
-    const raw = await buildChecks(ctx.engine, args, undefined, undefined, deadline, { sourceIds, remote: ctx.remote !== false });
+    const raw = await buildChecks(ctx.engine, args, undefined, undefined, deadline, { sourceIds, remote: remoteRead });
     const checks = transport === 'cli' ? raw : redactForTransport(raw, 'http');
     return computeDoctorReport(checks, { engine: ctx.engine.kind, render, alertRan: alertRanChecks(checks, 'standard', new Set(only)) });
   }
-  const report = await doctorReportRemote(ctx.engine, { sourceIds, remote: ctx.remote, render });
+  const report = await doctorReportRemote(ctx.engine, { sourceIds, remote: remoteRead, render });
   const kept = report.checks.filter((c) => only!.includes(c.name));
   return computeDoctorReport(kept, { engine: report.engine, render });
 }

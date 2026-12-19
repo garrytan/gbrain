@@ -467,6 +467,8 @@ describe('#7619 split rules', () => {
       'src/relay-session/handoff-stage.ts': 'git child argv',
       'src/commands/upgrade.ts': 'bun child argv (--backend=copyfile)',
       'src/cli/edit-file-args.ts': 'op command preprocessor for edit_page (--edits-file=/--section-file= parsed before parseOpArgs)',
+      'src/core/facts/write-promise-ops.ts': 'parses Bash gbrain write commands from transcript tool_use payloads, not CLI argv',
+      'src/commands/transcripts-audit-unwritten.ts': 'own = parser (OWN_EQUALS_PARSERS: transcripts audit-unwritten)',
     };
     const READER = [/['"`]--[a-z0-9-]+=/, /(?:startsWith|indexOf|===)\(?\s*`\$\{\w+\}=`/, /startsWith\(\w+ \+ '='\)/];
     const found = [...new Glob('src/**/*.ts').scanSync('.')].filter(p => !p.endsWith('.generated.ts') && READER.some(r => r.test(readFileSync(p, 'utf8'))));
@@ -725,7 +727,7 @@ describe('#7619 refusals that keep consent, scope and targets right', () => {
       'src/commands/repair.ts': 'repair', 'src/commands/schema-add-type.ts': 'schema add-type', 'src/commands/skillpack/harness.ts': 'skillpack remove',
       'src/commands/source-reconcile.ts': 'sources reconcile', 'src/commands/sources-reset-upstream.ts': 'sources reset-upstream',
       'src/commands/sources-writer-movement-cli.ts': 'sources writer', 'src/commands/takes-mutation.ts': 'takes add', 'src/commands/google-attachments.ts': 'google attachments',
-      'src/commands/usage.ts': 'usage',
+      'src/commands/transcripts-audit-unwritten.ts': 'transcripts audit-unwritten', 'src/commands/usage.ts': 'usage',
       // normalizeReindexArgs splits its own value flags; the entry refuses other = forms before it runs.
       'src/commands/reindex.ts': null,
       // Governs managed brains only: an unmanaged brain falls back to runSources, which reads exact tokens, so the entry rule applies.
@@ -739,7 +741,7 @@ describe('#7619 refusals that keep consent, scope and targets right', () => {
       'sources reconcile': 'src/commands/source-reconcile.ts', 'sources reset-upstream': 'src/commands/sources-reset-upstream.ts',
       'sources writer': 'src/commands/sources-writer-movement-cli.ts', 'takes add': 'src/commands/takes-mutation.ts', 'takes remove': 'src/commands/takes-mutation.ts',
       'takes resolve': 'src/commands/takes-mutation.ts', 'takes supersede': 'src/commands/takes-mutation.ts', 'takes update': 'src/commands/takes-mutation.ts',
-      usage: 'src/commands/usage.ts',
+      'transcripts audit-unwritten': 'src/commands/transcripts-audit-unwritten.ts', usage: 'src/commands/usage.ts',
     };
     const found = [...new Glob('src/commands/**/*.ts').scanSync('.')].filter(p => /\b(?:eq|equal|equals) = \w+\.indexOf\('='\)|\.split\(\/=\(\.\*\)\/s\)/.test(readFileSync(p, 'utf8'))).sort();
     expect(found).toEqual(Object.keys(OWNERS).sort());

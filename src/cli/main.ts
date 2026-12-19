@@ -724,7 +724,7 @@ async function runSharedOperation(command: string, subArgs: string[], cliOpts: C
       try {
         rawResult = await withTimeout(
           configSnapshot!.run(() => withRequestIdentityMemo(() => asPreview.run(() => op.handler(ctx, params)))).catch(async (e: unknown) => { // large pages: a segmented page streams to stdout
-            if (op.name !== 'get_page') throw e;
+            if (op.name !== 'get_page' || cliOpts.as !== undefined) throw e;
             const { streamSegmentedGet, SEGMENTED_STREAMED } = await import('./page-render.ts');
             if (await streamSegmentedGet(engine, params, e, writeStdoutFinal)) return SEGMENTED_STREAMED;
             throw e;
@@ -755,7 +755,7 @@ async function runSharedOperation(command: string, subArgs: string[], cliOpts: C
       process.stderr.write(enforced.WITHHELD_LINE(command));
       return;
     }
-    const paged = op.name === 'get_page' && await (await import('./page-render.ts')).finishAsOfRead(async p => normalizeLocalResult(enforcedReadOf ? await enforcedReadOf(p) : await op.handler(ctx, p)) as Record<string, any>, result as Record<string, any>, params, writeStdoutFinal); // GBRA-217
+    const paged = op.name === 'get_page' && await (await import('./page-render.ts')).finishAsOfRead(async p => normalizeLocalResult(enforcedReadOf ? await enforcedReadOf(p) : await configSnapshot!.run(() => withRequestIdentityMemo(() => asPreview.run(() => op.handler(ctx, p))))) as Record<string, any>, result as Record<string, any>, params, writeStdoutFinal); // GBRA-217
     const output = paged ? '' : require('./guest-lines.ts').withGuestLines(op.name, result, params, formatResult(op.name, result, params));
     // Awaited delivery (#3423): queued stdout writes past 64KiB lose their
     // tail to a slow pipe reader when the exit grace lapses — see
@@ -1961,6 +1961,7 @@ async function routeCliOnlyBeforeTable(command: string, args: string[]): Promise
   // `transcripts recent` reads through a live PGLite serve that owns the brain.
   if (command === 'transcripts' && args[0] === 'recent' && !hasHelpFlag(args)
     && await (await import('../commands/transcripts.ts')).runDelegatedTranscriptsRecent(args.slice(1))) return true;
+  if (command === 'transcripts' && args[0] === 'audit-unwritten') { await (await import('../commands/transcripts-audit-unwritten.ts')).runTranscriptsAuditUnwritten(args.slice(1), { connectEngine }); return true; }
 
   // cathedral-6: `agent register` guards run PRE-connectEngine. A thin client
   // would otherwise build a scratch PGLite and mint dead credentials into it;

@@ -12,7 +12,7 @@
 
 import type { BrainEngine } from './engine.ts';
 import type { OperationContext } from './ops/contract.ts';
-import { privateProvenanceFilterUnderPolicy, resolveExcludePrivatePages, worldOnlyFacts } from './search/private-visibility.ts';
+import { appliesRemoteReadPolicy, privateProvenanceFilterUnderPolicy, resolveExcludePrivatePages, worldOnlyFacts } from './search/private-visibility.ts';
 import { deletedPageProjectionHiddenSql, quarantinedProjectionHiddenSql, rederiveHiddenSql, withdrawnFactHiddenSql } from './eligibility/sql.ts';
 import { resolveReadEligibility } from './eligibility/policy.ts';
 import { buildNearNameIndex, loadEntityNames, normalizeEntityName, queryNearNames, shardCountFor, type NearNameKind } from './entities/near-name.ts';
@@ -27,7 +27,7 @@ export const REVIEW_LIST_MAX_LIMIT = 500;
 
 export async function listUnattributedFacts(engine: BrainEngine, ctx: OperationContext, sourceIds: string[], opts: { limit: number; offset: number }):
   Promise<{ count: number; rows: UnattributedRow[]; next_offset: number | null; complete: boolean }> {
-  const untrusted = ctx.remote !== false;
+  const untrusted = appliesRemoteReadPolicy(ctx.remote);
   const provenance = await resolveExcludePrivatePages(engine, ctx.remote) ? ` AND ${privateProvenanceFilterUnderPolicy('facts')}` : '';
   const rows = await engine.executeRaw<{ id: number | string; fact: string; kind: string | null; visibility: string; source_id: string; created_at: string; source: string | null }>(
     `SELECT id, fact, kind, visibility, source_id, created_at::text AS created_at, source FROM facts
@@ -99,7 +99,7 @@ export async function listPossibleDuplicates(engine: BrainEngine, ctx: Operation
       .sort((a, b) => Date.parse(b[1]) - Date.parse(a[1]) || a[0].localeCompare(b[0]));
     const index = buildNearNameIndex(loaded.names, shard, shards);
     const window = recent.slice(cursor.offset, cursor.offset + opts.limit);
-    const local = ctx.remote === false;
+    const local = !appliesRemoteReadPolicy(ctx.remote);
     const rows: DuplicateRow[] = [];
     for (const [slug, createdAt] of window) {
       const own = loaded.names.filter(n => n.slug === slug);

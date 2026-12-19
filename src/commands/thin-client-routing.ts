@@ -111,6 +111,12 @@ export async function routeThinClientCommand(
     return true;
   }
 
+  if (command === 'transcripts' && sub === 'audit-unwritten') {
+    const { runTranscriptsAuditUnwritten } = await import('./transcripts-audit-unwritten.ts');
+    await runTranscriptsAuditUnwritten(rest, { isThinClient: true });
+    return true;
+  }
+
   if (command === 'config') {
     const { tryRunConfigThinClient } = await import('./config.ts');
     return tryRunConfigThinClient(args);

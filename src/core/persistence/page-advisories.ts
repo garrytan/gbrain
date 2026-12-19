@@ -30,7 +30,7 @@ import {
   isPrivatePageForCaller,
   ownerFenceView,
   requestRemotePolicy,
-  resolveExcludePrivatePages,
+  appliesRemoteReadPolicy, resolveExcludePrivatePages,
   withCallerAccess,
   type CallerAccess,
 } from '../search/private-visibility.ts';
@@ -227,7 +227,7 @@ async function resolveAdvisoryReadContext(
   ctx: OperationContext,
   access: CallerAccess,
 ): Promise<{ readCtx: OperationContext; readAccess: CallerAccess } | null> {
-  if (ctx.remote === false && !ctx.applyRemoteReadPolicy) return { readCtx: ctx, readAccess: access };
+  if (!appliesRemoteReadPolicy(ctx.remote)) return { readCtx: ctx, readAccess: access };
   if (ctx.remote !== false && ctx.auth) {
     if (!hasScope(ctx.auth.scopes ?? [], 'read')) return null;
     if (ctx.auth.allowedOperations?.length && !ctx.auth.allowedOperations.includes('get_page')) return null;
@@ -939,8 +939,8 @@ async function scanDanglingLinksForCommittedWrite(
       if (!isSourceReadableByCaller(readCtx, row.source_id)) return { status: 'skipped' };
 
       return await withCallerAccess(readAccess, async (): Promise<DanglingScanResult> => {
-        const trustedLocal = ctx.remote === false && !ctx.applyRemoteReadPolicy;
-        const excludePrivate = (await resolveExcludePrivatePages(ctx.engine, ctx.remote)) || ctx.applyRemoteReadPolicy === true;
+        const trustedLocal = !appliesRemoteReadPolicy(ctx.remote);
+        const excludePrivate = await resolveExcludePrivatePages(ctx.engine, ctx.remote);
         const scopes = ctx.auth?.scopes ?? [];
         const canReadQuarantined = trustedLocal || hasScope(scopes, 'admin') || hasScope(scopes, MEMORY_CONFIRM_SCOPE);
         const eligibility = await resolveReadEligibility(readCtx);
@@ -954,7 +954,7 @@ async function scanDanglingLinksForCommittedWrite(
         const committedPage = await ctx.engine.getPage(row.slug, { sourceId: row.source_id, excludePrivate });
         if (!committedPage || (excludePrivate && isPrivatePageForCaller(committedPage))) return { status: 'skipped' };
         // Remote receipts never auto-scan quarantined origin bodies (get_page requires explicit include_quarantined + audit).
-        if ((ctx.remote !== false || !canReadQuarantined) && isQuarantined(committedPage.frontmatter)) return { status: 'skipped' };
+        if ((appliesRemoteReadPolicy(ctx.remote) || !canReadQuarantined) && isQuarantined(committedPage.frontmatter)) return { status: 'skipped' };
         if (committedPage.knowledge_revision !== committedRevision) return { status: 'skipped' };
         if (opts.receiptOnly && !mayContainInternalLink(committedPage.compiled_truth) && !mayContainInternalLink(committedPage.timeline ?? '') && !hasProjectionSensitiveText(committedPage.compiled_truth) && !hasProjectionSensitiveText(committedPage.timeline ?? '')) {
           return { status: 'clean' };
@@ -973,7 +973,7 @@ async function scanDanglingLinksForCommittedWrite(
         // takes/private-facts fences + heldRowsForCaller omitRows) before scanning links.
         let visibleTruth = committedPage.compiled_truth;
         let visibleTimeline = committedPage.timeline ?? '';
-        if (ctx.remote !== false) {
+        if (appliesRemoteReadPolicy(ctx.remote)) {
           const fenceOwner = ownerFenceView(readHolders(ctx));
           const omitRows = await heldRowsForCaller(ctx.engine, ctx.remote, {
             sourceId: committedPage.source_id,

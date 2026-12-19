@@ -10,6 +10,59 @@ credits are retained; no result has been reassigned to another provider. Origina
 identifiers and attribution are available in the pre-removal Git revision
 `6040075c6cb95be5881cc2e1b76ef7d71f4e5d29` (retained on 2026-09-23).
 
+## [0.60.867.0] - 2026-12-19
+
+**Added disabled-by-default bounded pre-action behavioral check hook and standalone pre-action adapter for scoped rules (GST-7076).**
+
+**Keyword search matches page titles by prefix, honors absent type filters, and keeps local member previews world-only for facts.**
+
+### Added
+- **Bounded pre-action check hook and standalone adapter (GST-7076)** — Added `src/core/memory-moment/pre-action-check.ts` behind `memory_moment.pre_action_check` (default off), exposing Lane B's `PreActionCheckHook` seam and standalone `preActionCheckAdapter` with cross-vocabulary behavioral matching, fail-closed prompt-injection and secret sanitization, `[UNTRUSTED_DATA]` framing for non-owner candidates, observable metadata-contradiction handling, and zero send authority.
+
+### For contributors
+- Added synthetic contract and mechanics verification suites across PGLite and Postgres 16 covering wired vs standalone parity, five metadata degradation regimes, silent negative controls, and historical withdrawal enforcement.
+
+### Fixed
+- `gbrain search --match keyword` and keyword-mode MCP `search` now include a bounded page title-prefix candidate arm backed by `idx_pages_trgm`, recovering pages whose identifying phrase appears only in `pages.title` and recurring-title targets without increasing global candidate cutoffs while enforcing source, type, date, visibility, reader, quarantine, deletion, archive, trust, and safe-chunk predicates inside SQL.
+- Keyword-mode `search` no longer drops an explicit `types` filter when zero visible pages match the requested type, returning empty results alongside the available-types notice.
+- Local CLI `--as <member>` previews now apply world-only fact visibility, held-fence redaction, and safe-chunk enforcement consistently with remote member reads across stdout and stderr, preserving owner and plain local CLI behavior.
+
+## [0.60.866.0] - 2026-12-19
+
+**Added the optional, disabled-by-default `bounded-memory-v1` typed response contract on `turn_context`, `context_pack`, and `assemble-turn` (GST-7076).**
+
+**Added disabled-by-default scoped rule resolution with speaker-authority precedence, preserved exceptions, historical as-of queries, and embedding-free read-your-write (GST-7076).**
+
+<!-- behavior-change: transcript_wanted_links_and_codex_guardian_12830 -->
+**Stop imported transcript pages from polluting wanted_links, reject shell expressions and non-note assets as wanted targets, and skip Codex guardian_review approval rollouts by default.**
+
+**Stop 9x Postgres egress blowups after fact withdrawals, end infinite deleted-page corpus drain starvation, and eliminate retention purge stalls.**
+
+**Trust review and write-gate warnings now reflect the active agent-activation policy, support non-promoting owner acknowledgments, group imported transcript warnings by default, paginate without silent 1000-row truncation, prune orphaned write-gate receipts during bookkeeping GC, and avoid spuriously re-flagging acknowledged transcripts on benign tag edits (#12820, #11935).**
+
+### Added
+- **Bounded memory contract and single-writer hook seams (GST-7076)** — Added `src/core/memory-moment/contract.ts` and `src/core/memory-moment/bounded-response.ts` defining the versioned `bounded-memory-v1` response schema gated off by default behind `memory_moment.bounded_response`, with typed memory items carrying claim, opaque source/version tokens, date, scope, explicit-versus-inferred origin, relevance reason, expiry, and evidence quality, plus cross-lane seams for pre-action checks, candidate producers, coverage probes, and ephemeral receipt observers.
+- **Observable coverage failures and fail-closed opaque unknown (GST-7076)** — Extended `turn_context`, `context_pack`, and `assemble-turn` to surface observable coverage gaps including `stale_index` and `keyword_timeout` with `empty_means_never_told` locked to `false`, enforce world-only push ceilings, and return byte-identical `opaque_unknown` responses to unauthorized callers with zero existence, count, path, or timing leaks across both PGLite and Postgres 16.
+<!-- public-surface: no-behavior-change: additive optional project parameter on context_pack for disabled-by-default bounded-memory-v1 -->
+
+- **Scoped corrections and deterministic rule resolution (GST-7076)** — Added `src/core/facts/rule-resolution.ts` and `src/core/facts/rule-resolution-pure.ts` behind `memory_moment.rule_resolution` (default off), resolving active scoped rules and confirmed standing rules across PGLite and Postgres 16 with atomic compare-and-set supersession, conjunctive exception evaluation, comparable-authority conflict uncertainty, durable withdrawal enforcement, and zero extra model or embedding calls.
+<!-- public-surface: no-behavior-change: additive disabled-by-default memory_moment.rule_resolution runtime config key -->
+
+### Fixed
+- **Exclude transcript pages from wanted_links across all five writers (#12830)** — Suppressed wanted_links generation for transcript-origin pages (checking both DB source_kind transcript:* and frontmatter transcript_import) across links-preparation, effect-links (also passing page frontmatter and requiring authoredRef), extract (DB and stale sweeps), maintenance sweep, and link reconciliation. Bumped LINK_EXTRACTOR_VERSION_TS and SEGMENT_PIPELINE_VERSIONS.links so existing brains prune stale transcript-origin wanted_links rows on gbrain extract --stale (or gbrain extract --stale --catch-up) without modifying or deleting transcript pages. Reported by @PiXeL16, contributed by @Masashi-Ono0611.
+- **Filter shell expressions and non-note assets from wanted targets (#12830)** — Rejected bash/shell expressions and non-note asset extensions during wikilink extraction and wanted-row validation while preserving legitimate handwritten wikilinks, entity names, nested paths, dotted domains, and punctuation. Reported by @PiXeL16, contributed by @Masashi-Ono0611.
+- **Skip Codex guardian_review rollouts by default with explicit opt-in (#12830)** — Skipped positively identified Codex guardian_review approval rollouts during transcripts ingest and archive without tripping format-drift checks or stalling --since last watermarks, while preserving non-guardian Codex subagent imports, assistant-only drift detection, and existing imported transcripts. Added --include-guardian and transcripts.codex.include_guardian to opt in. Reported by @PiXeL16, contributed by @Masashi-Ono0611.
+
+- Carry source-wide `fact_withdrawals` (`subject = '*'`) on `PageSnapshot` as a compact `globalWithdrawals` marker and skip body and timeline fingerprint hashing when no facts fence marker is present, keeping full withdrawal redaction across SQL snapshots, segmented bodies, OpenClaw direct-Postgres reads, and exports (#12833).
+- Converge soft-deleted pages without prior `derived_generations` in one pass during `extract_facts` by reading segmented deleted fences and recording revision-keyed `no_proof` holds for fenceless pages, prioritize explicit target slugs ahead of a millisecond-bounded deleted-page expiry pass in maintenance sweeps, and propagate `AbortSignal` through `submitDatabaseMaintenanceIntent` into `waitForWrite` without poisoning live-page publish waits (#12833, #12840).
+- Batch-prefetch lightweight concept page metadata in `synthesize_concepts` before calling `readPageSnapshot` so unchanged and human-owned concepts skip full snapshot reads while still restoring missing provenance links (#12833).
+- Skip the cross-page `persistence_requests` claim scan during 72-hour retention purges while still redacting the page's own slug-indexed journal entries (matching unmanaged retention expiry, while explicit `--purge` keeps full cross-page claim redaction), and pipeline consented and owed purge waves up to 32 pages with companion receipt reconciliation in `DreamWriteDeferralPass` so the shared journal sweep fires (#12835).
+
+- **Activation-policy wording and gate status (#12820)** — `gbrain trust review`, `writeGateOutcome`, `gateField`, persistence write handlers, and `docs/architecture/key-files/security.md` now read effective `trust.agent_activation` via `loadTrustReadConfig` so default `allow` reports `gate.active = true` and proactive-use wording instead of claiming content is withheld, while explicit `suppress` reports withheld wording and `gate.active = false`. Reported by @thebergerking91 and @cyburke.
+- **Non-promoting revision-bound acknowledgments (#11935)** — Added owner-only CLI `gbrain trust acknowledge <ref>` backed by migration v356 (`write_gate_receipts.acknowledged_at`, `acknowledged_by`, `acknowledged_revision`) for flagged pages and unconfirmed standing preferences/commitments. Acknowledgment requires an interactive TTY confirmation token, never promotes `trust_tier` or alters activation eligibility, and automatically invalidates on any material content change. Contributed by @Masashi-Ono0611.
+- **Default grouping of imported transcript warnings (#11935)** — `gbrain trust review` now surfaces actionable non-transcript items first and groups imported transcript `flagged_page` warnings by source and provider with exact aggregate counts, date ranges, and `--expand-transcripts` / `--all` expansion.
+- **Exact totals, pagination, safe receipt GC, and benign transcript metadata edits (#11935)** — Removed silent `LIMIT 1000` truncation from `gbrain trust review` (adding `--limit`, `--offset`, `--all`, `--include-acknowledged`, exact SQL counts, and truncation warnings), wired RLS-safe `pruneWriteGateReceipts` into `bookkeeping_gc` while preserving receipts for pending holds and surviving low-tier rows, and prevented benign non-instructional tag-only `edit_page` / `add_tag` / `remove_tag` calls on already-acknowledged verified-importer transcript pages from spuriously re-flagging while preserving GST-4056 `content_author` provenance and failing closed on new triggers, non-tag frontmatter edits, or body changes.
+
 ## [0.60.865.0] - 2026-12-19
 
 **Read-time protection now hides legacy active facts covered by withdrawals or sourced from restricted, soft-deleted, quarantined, or rederive-pending pages across every fact read, search, recall, entity, count, and timeline surface, paired with a strictly dry-run doctor diagnostic.**
