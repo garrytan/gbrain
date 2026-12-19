@@ -20,7 +20,7 @@ import { isSegmentedPage } from '../page-body/page-shape.ts';
 import { extractSegmentedPageLinks } from '../page-body/segment-links.ts';
 import { inlineRegions } from '../page-body/tail-digest.ts';
 import { validateSlug } from '../utils.ts';
-import { isRemoteWantedPagesEnabled, replaceWantedLinks } from '../wanted-links.ts';
+import { isRemoteWantedPagesEnabled, isTranscriptOriginForWantedLinks, replaceWantedLinks } from '../wanted-links.ts';
 import { isGuestWrite, skipsGuestNote } from '../guests/derived.ts';
 import { writerReadPolicy } from './page-visibility.ts';
 
@@ -63,6 +63,7 @@ const mentionOptions = async (engine: BrainEngine) => ({ skipFrontmatter: true, 
 /** The plain mention targets among extracted candidates (no frontmatter edge, never the page itself), each with its first context. */
 function mentionCandidates(candidates: PageLinksResult['candidates'], pageSlug: string, sourceId: string) {
   const targets = new Map<string, string>();
+  const authoredGroups = new Map<string, Set<string>>();
   const skipped: SkippedLinkTarget[] = [];
   for (const candidate of candidates) {
     if (candidate.fromSlug || candidate.targetSlug === pageSlug) continue;
@@ -70,9 +71,16 @@ function mentionCandidates(candidates: PageLinksResult['candidates'], pageSlug: 
       const slug = candidate.targetSlug.replace(/[\x00-\x1f\x7f-\x9f]/g, c => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`);
       if (!skipped.some(target => target.slug === slug)) skipped.push({ slug, reason: 'invalid_slug' });
     } else if (candidate.targetSourceId && candidate.targetSourceId !== sourceId) skipped.push({ slug: candidate.targetSlug, reason: 'cross_source' });
-    else if (!targets.has(candidate.targetSlug)) targets.set(candidate.targetSlug, candidate.context);
+    else {
+      if (!targets.has(candidate.targetSlug)) targets.set(candidate.targetSlug, candidate.context);
+      if (candidate.authoredRef && (!candidate.authoredRef.targetSourceId || candidate.authoredRef.targetSourceId === sourceId)) {
+        let group = authoredGroups.get(candidate.authoredRef.key);
+        if (!group) { group = new Set(); authoredGroups.set(candidate.authoredRef.key, group); }
+        group.add(candidate.targetSlug);
+      }
+    }
   }
-  return { targets, skipped };
+  return { targets, skipped, authoredGroups };
 }
 
 function validSlug(slug: string): boolean {
@@ -113,7 +121,7 @@ export async function runLinksEffect(engine: BrainEngine, effect: PersistenceEff
   const snapshot = await engine.readPageSnapshot(effect.data.slug, { sourceId });
   if (!snapshot || snapshot.page.id !== effect.data.page_id || snapshot.revision !== effect.revision) return skip(engine, 'superseded');
   if (!await isAutoLinkEnabled(engine) || !await isRemoteAutoLinksEnabled(engine)) return skip(engine, 'disabled');
-  const { targets, skipped } = await mentionTargets(engine, snapshot, sourceId);
+  const { targets, skipped, authoredGroups } = await mentionTargets(engine, snapshot, sourceId);
   const beliefs = unmanagedBeliefPoint(sourceId, [snapshot.page.slug], 'remote_auto_links');
   await engine.transaction(async tx => {
     const live = await lockedPage(tx, effect, row, snapshot, targets, hostId);
@@ -127,10 +135,20 @@ export async function runLinksEffect(engine: BrainEngine, effect: PersistenceEff
       if (obsolete.length) await tx.deleteOwnedLinks(live.page.id, REMOTE_MENTION_LINK_SOURCE, obsolete);
       return additions.length ? await tx.addLinksBatch(additions, { auditSite: 'addLinksBatch' }) : 0;
     });
-    // Wanted pages: a missing mention target is recorded so the edge appears once that page is written (core/wanted-links.ts).
+    // Wanted pages: a missing authored mention target is recorded so the edge appears once that page is written (core/wanted-links.ts).
     if (await isRemoteWantedPagesEnabled(tx)) {
-      await replaceWantedLinks(tx, { pageId: Number(live.page.id), sourceId }, { producers: ['body'], rows: skipped
-        .filter(target => target.reason === 'missing' && !hidden.has(target.slug))
+      const isTranscript = isTranscriptOriginForWantedLinks(live.page);
+      const unresolvedForWriter = new Set(skipped.filter(target => target.reason === 'missing' || target.reason === 'not_visible').map(target => target.slug));
+      const wantedAuthored = new Set<string>();
+      if (!isTranscript) {
+        for (const group of authoredGroups.values()) {
+          if ([...group].every(slug => unresolvedForWriter.has(slug))) {
+            for (const slug of group) wantedAuthored.add(slug);
+          }
+        }
+      }
+      await replaceWantedLinks(tx, { pageId: Number(live.page.id), sourceId }, { producers: isTranscript ? ['body', 'frontmatter'] : ['body'], rows: skipped
+        .filter(target => target.reason === 'missing' && !hidden.has(target.slug) && wantedAuthored.has(target.slug))
         .map(target => ({ producer: 'body', ref_kind: 'slug', target_source_id: sourceId, target_ref: target.slug,
           link_type: 'mentions', context: (targets.get(target.slug) ?? '').slice(0, 240) })) });
     }

@@ -2,6 +2,8 @@
 
 Deep architecture, Postgres RLS recipes, embedded-host API, pool diagnostics, and experimental Rust engine details split out of the [Pluggable Engine Architecture](../ENGINES.md) user guide.
 
+> **Transitional v1 internals vs. GBrain v2 direction:** Everything below documents GBrain v1's active PGLite, PostgreSQL, and legacy experimental `rust/` addon internals (zero live behavior change today, `0` components authorized for deletion). **GBrain v2** targets **one native Rust engine everywhere** (`local`, `server`, and `hosted`), retiring both PostgreSQL and PGLite once all seven independent evidence bars are satisfied; permanent three-engine parity is not the destination. See the [Rust Engine Roadmap](../architecture/rust-roadmap.md) for the reconciled retirement inventory and complexity-deletion review gate.
+
 ## Storage domains and engine-sql
 
 Both engines speak the same SQL dialect, so a storage domain's SQL is written
@@ -675,6 +677,8 @@ process's persistence home.
 
 ## Canonical schema sources
 
+> **Transitional v1 schema chain:** This SQL DDL pipeline (`src/schema.sql` plus sequential migrations and runner/registry modules) remains active for GBrain v1 PGLite and PostgreSQL deployments today (`0` components authorized for deletion). Under GBrain v2, the SQL migration chain is scheduled for retirement once both SQL engines exit and strictly disposable, rebuildable Rust indexes are independently verified ([reconciled retirement inventory](../architecture/rust-roadmap.md#reconciled-transitional-retirement-inventory)).
+
 Schema DDL text has one hand-edited copy. `bun run build:schema`
 (`scripts/build-schema.ts`) generates everything else in a fixed order:
 
@@ -1151,6 +1155,8 @@ The real backstop is `test/e2e/op-checkpoint-jsonb-parity.test.ts` +
 and assert `jsonb_typeof` — the assertion PGLite cannot make.
 
 ## The Rust engine shell
+
+> **Legacy Node-API addon vs. GBrain v2 native Rust engine:** This section documents the legacy experimental `rust/` Node-API addon shell (off by default, used for v1 parity and shadow-mode comparisons). GBrain v2's active native Rust foundation lives in [`rust-next/`](../../rust-next/README.md) and targets one native Rust engine everywhere (`local`, `server`, and `hosted`) with single transactional authority, retiring both PostgreSQL and PGLite after independent proof ([Rust Engine Roadmap](../architecture/rust-roadmap.md)).
 
 The opt-in Rust engine (`docs/designs/RUST_ENGINE.md`) is under construction. PGLite and Postgres behave exactly
 as before, and an install needs no Rust toolchain and no addon. `openRustEngine({ addon, databasePath })`
@@ -2101,6 +2107,8 @@ steps (`stop --delete`, `seed`, `start --plan`, `start --yes --expect`), and it 
 [Shadow capture](../guides/shadow-capture.md) records engine calls for a later replay.
 
 ## Adding a new engine
+
+> **Transitional status and complexity-deletion gate:** Permanent three-engine parity is **not** the destination. PostgreSQL and PGLite remain supported during transition strictly for comparison, migration, and rollback with explicit exit conditions, and GBrain v2 aims to converge on one native Rust engine everywhere rather than adding new permanent storage backends. Every migration review must explicitly answer **"What existing complexity does this allow us to permanently delete?"**, counting complexity removed only when old operational burden is demonstrably eliminated without being recreated elsewhere (`0` deletion credit for database responsibilities transferred into Rust: WAL/crash recovery, transactional locking/concurrency, backup/restore `fsync` hygiene, and hosted replication/HA). See the [reconciled transitional retirement inventory](../architecture/rust-roadmap.md#reconciled-transitional-retirement-inventory) (`0` components authorized for deletion today).
 
 1. Create `src/core/<name>-engine.ts` implementing `BrainEngine`
 2. Add a case to `constructEngine` in `src/core/engine-construct.ts`, which `createEngine` and `openEngine`

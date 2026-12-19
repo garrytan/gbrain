@@ -35,6 +35,7 @@ export const RUNTIME_READER_CONFIG_KEYS: readonly string[] = [
   'context.hot_memory.session_only', // facts/meta-hook.ts, read by the turn_context and context_pack IPC handlers: hot memory never falls back to other sessions' facts, default off
   'context.hot_memory.ranking', // facts/reinforcement.ts (GST-5461, GST-5786): hot-memory ranking mode recency_head (default) | recent | reinforced
   'context.prompt_cache_mode', // context/turn-tail.ts (GST-5467, GST-6257): OpenClaw prompt-cache mode tail_ephemeral (default) | legacy (file plane)
+  'memory_moment.bounded_response', 'memory_moment.pre_action_check', 'memory_moment.select_or_silent', // memory-moment/contract.ts (RIGHT-MEMORY-285825, GST-7076): off-by-default switches for bounded-memory-v1 response, pre-action check hook, and select-or-silent gate
   'search.use_chunk_fts', 'search.chunk_fts_candidate_cap', // search/chunk-fts-config.ts (OREGON-281393 PR D1, GST-7032): Postgres chunk_fts projection routing switch (on|off, default on) and opt-in btree_gin candidate cap (50000..500000, default 50000)
   'serve.cli_socket', // config.ts loadConfigWithEngine (snapshot only) → serve.ts: a Postgres serve answers CLI reads over a private Unix socket, default off
   'sources.refresh_fetch_timeout_ms', 'sources.refresh_drain_wait_ms', // persistence/worktree-refresh.ts: refresh fetch bound (default 120 s) and drain wait (default 60 s), in ms
@@ -55,6 +56,7 @@ export const RUNTIME_READER_CONFIG_KEYS: readonly string[] = [
   'transcripts.archive.enabled', 'transcripts.archive.source', 'transcripts.archive.timezone', // transcripts/archive.ts (GST-2768): the conversation archive switch (gbrain transcripts archive on|off), its source (default conversations) and the timezone its days are cut in (pinned per source on the first run)
   'transcripts.archive.backfill_days_per_run', 'transcripts.archive.run_window_days', 'transcripts.archive.quiet_minutes', 'transcripts.archive.max_bytes', // transcripts/archive.ts: days one backfill run writes, days a run re-reads, minutes of quiet before an open day embeds, and SQLite store byte cap override (up to 16gb; JSONL stays bounded at 50mb)
   'transcripts.archive.maintenance_floor_min', 'transcripts.archive.stale_days', // transcripts/archive-maintenance.ts (GST-2768 PR 3): minutes between maintenance-pass archive runs (360) and days behind before doctor transcript_archive_freshness warns (2)
+  'transcripts.codex.include_guardian', // transcripts/codex.ts (#12830): opt in to importing/archiving Codex guardian_review approval rollouts (default false)
   'proposals.retention_days', 'proposals.max_payload_chars', 'proposals.max_reason_chars', // persistence/memory-proposals.ts: closed-row retention (30 d), payload (1,000) and deny-reason (500) character caps
   'ledger.owner_only', // ledger/store.ts (GST-4183): true or on labels every owner ledger entry for the owner member only, default off
   'value.hourly_usd', 'propose.signals.off', // onboard/propose-estimate.ts: the owner's own hourly rate in USD (0 < rate <= 10000; no default, so no dollars) and signals gbrain propose skips (comma list)

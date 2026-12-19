@@ -456,7 +456,7 @@ export async function sealSegmentedPage(exec: SqlExecutor, pageId: number, timel
   const query = <T>(text: string, params?: unknown[]) => exec.executeRaw<T>(text, params);
   const ledger = await readPageSnapshot(query, page.slug, { sourceId: page.source_id, includeDeleted: true });
   const { timeline } = await overlayCanonicalBodies(query, '', timelineLead ?? page.timeline_lead ?? '', ledger?.withdrawals ?? [],
-    { sourceId: page.source_id, marker: ledger?.globalPurges });
+    { sourceId: page.source_id, marker: ledger?.globalPurges, withdrawalMarker: ledger?.globalWithdrawals });
   await exec.run(sqlFragment`UPDATE pages SET text_projection_revision = knowledge_revision,
     chunker_version = ${older ? stamped : SEGMENTED_CHUNKER_VERSION}::smallint,
     search_vector = ${trustedSql(pageSearchVectorSql('pages.title', 'seal.lead'))}

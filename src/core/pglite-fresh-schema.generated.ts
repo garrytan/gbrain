@@ -1,5 +1,5 @@
 // Generated from full legacy PGLite replays. Regenerate with bun run build:pglite-fresh-schema.
-export const PGLITE_FRESH_SCHEMA_VERSION = 355;
+export const PGLITE_FRESH_SCHEMA_VERSION = 356;
 export const PGLITE_FRESH_SCHEMA_TEMPLATE = `SET LOCAL check_function_bodies = off;
 
 CREATE EXTENSION IF NOT EXISTS vector WITH SCHEMA public;
@@ -5239,7 +5239,10 @@ CREATE TABLE public."write_gate_receipts" (
   detector_error boolean DEFAULT false NOT NULL,
   request_id text,
   created_at timestamp with time zone DEFAULT now() NOT NULL,
-  last_seen_at timestamp with time zone DEFAULT now() NOT NULL
+  last_seen_at timestamp with time zone DEFAULT now() NOT NULL,
+  acknowledged_at timestamp with time zone,
+  acknowledged_by text,
+  acknowledged_revision text
 );
 
 ALTER TABLE public."write_gate_receipts" ENABLE ROW LEVEL SECURITY;
@@ -5417,7 +5420,7 @@ INSERT INTO public.config (key, value) VALUES ('engine', 'pglite');
 
 INSERT INTO public.config (key, value) VALUES ('trust.backfill_completed_at', to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'));
 
-INSERT INTO public.config (key, value) VALUES ('version', '355');
+INSERT INTO public.config (key, value) VALUES ('version', '356');
 
 INSERT INTO public.config (key, value) VALUES ('write_gate.scan_baseline', jsonb_set('{"until":{"facts":0,"pages":0,"takes":0,"timeline_entries":0}}'::jsonb, '{detector_version}', to_jsonb(__WRITE_GATE_DETECTOR_VERSION__))::text);
 

@@ -7,6 +7,7 @@ import type { BrainEngine } from './engine.ts';
 import { executeRawJsonb } from './sql-query.ts';
 import { sanitizeForJsonb } from './batch-rows.ts';
 import { validateSlug } from './utils.ts';
+import { isAllowedWantedTarget } from './wanted-links-filter.ts';
 
 export type WantedProducer = 'body' | 'frontmatter';
 
@@ -61,7 +62,7 @@ async function registeredForeignSources(
 export async function possibleWantedRows<T extends Pick<WantedLinkInput, 'ref_kind' | 'target_source_id' | 'target_ref'>>(
   tx: Pick<BrainEngine, 'executeRaw'>, originSourceId: string, rows: readonly T[],
 ): Promise<T[]> {
-  const shaped = rows.filter(row => row.ref_kind !== 'slug' || pageSlugShaped(row.target_ref));
+  const shaped = rows.filter(isPossibleWantedRow);
   const foreign = [...new Set(shaped.map(row => row.target_source_id).filter(id => id !== originSourceId))];
   if (!foreign.length) return shaped;
   const registered = await registeredForeignSources(tx, foreign);
@@ -80,7 +81,7 @@ export async function resolveWantedRowsBatch(
   const shapedByItem = items.map(({ wanted }) => {
     if (!wanted?.producers.length) return undefined;
     return wanted.rows.filter(
-      row => wanted.producers.includes(row.producer) && (row.ref_kind !== 'slug' || pageSlugShaped(row.target_ref)),
+      row => wanted.producers.includes(row.producer) && isPossibleWantedRow(row),
     );
   });
   const foreignSet = new Set<string>();
@@ -98,6 +99,11 @@ export async function resolveWantedRowsBatch(
     const originSourceId = items[i]!.originSourceId;
     return shaped.filter(row => row.target_source_id === originSourceId || registered.has(row.target_source_id));
   });
+}
+
+function isPossibleWantedRow(row: Pick<WantedLinkInput, 'ref_kind' | 'target_ref'>): boolean {
+  if (!isAllowedWantedTarget(row.ref_kind, row.target_ref)) return false;
+  return row.ref_kind !== 'slug' || pageSlugShaped(row.target_ref);
 }
 
 function pageSlugShaped(target: string): boolean {

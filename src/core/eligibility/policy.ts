@@ -72,6 +72,17 @@ export async function loadTrustReadConfig(engine: Pick<BrainEngine, 'getConfig'>
   };
 }
 
+/**
+ * Canonical reader of `trust.agent_activation` (#12820), delegating to
+ * `loadTrustReadConfig` so write-gate/owner reporting surfaces (`gateField`,
+ * `buildTrustReview`, `explainTrust`) always match proactive read enforcement
+ * (`resolveReadEligibility`) exactly — including on unset, unrecognized, or
+ * unreadable config.
+ */
+export async function loadAgentActivationMode(engine: Pick<BrainEngine, 'getConfig'>): Promise<AgentActivationMode> {
+  return (await loadTrustReadConfig(engine)).activation;
+}
+
 /** `min_trust` as a caller passed it: absent is no floor; anything that names no tier is `invalid_params`. */
 export function parseMinTrustParam(value: unknown): TrustTier | undefined {
   if (value === undefined || value === null || value === '') return undefined;

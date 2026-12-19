@@ -421,7 +421,7 @@ src/core/cycle/propose-takes-failures.ts	execute_raw	5
 src/core/cycle/propose-takes.ts	execute_raw	5
 src/core/cycle/source-window.ts	execute_raw	4
 src/core/cycle/synthesize-completion.ts	execute_raw	5	+1 #11044: managed re-attach batched exact-key lookup moved here from synthesize.ts (synthesize.ts lowered by one)
-src/core/cycle/synthesize-concepts.ts	execute_raw	1
+src/core/cycle/synthesize-concepts.ts	execute_raw	2	#12833: lightweight concept metadata prefetch skips full readPageSnapshot egress for unchanged/human-owned concepts until synthesize-concepts moves behind typed engine methods
 src/core/cycle/synthesize-generations.ts	execute_raw	1
 src/core/cycle/synthesize-postprocess.ts	execute_raw	3
 src/core/cycle/synthesize-source-routing.ts	execute_raw	1	+1 #8669: the global synthesize rotation lists live sources with a checkout (until sources get a typed engine member)
@@ -1221,6 +1221,7 @@ src/core/transcripts/fence-acceptance.ts	execute_raw	5	#9427: the outside-fences
 src/core/transcripts/ingest.ts	execute_raw	3
 src/core/transcripts/recover.ts	execute_raw	1
 src/core/transcripts/secret-audit.ts	execute_raw	1
+src/core/trust/acknowledgments.ts	execute_raw	6	#11935 non-promoting revision-bound owner acknowledgments on write_gate_receipts (v356, including FOR UPDATE binding recheck); no new BrainEngine method added, converts with trust domain
 src/core/trust/allow-rules.ts	execute_raw	6
 src/core/trust/backfill.ts	execute_raw	15
 src/core/trust/channel.ts	execute_raw	1
@@ -1234,7 +1235,7 @@ src/core/trust/hold-page.ts	execute_raw	1	reads the page a bound hold belongs to
 src/core/trust/label-lowerings.ts	execute_raw	1
 src/core/trust/marker-repair.ts	execute_raw	4
 src/core/trust/min-trust.ts	execute_raw	3
-src/core/trust/owner-actions.ts	execute_raw	7
+src/core/trust/owner-actions.ts	execute_raw	8	7 to 8: #11935 countHolds adapter for exact review totals without adding a new BrainEngine method; converts with trust domain
 src/core/trust/page-handlers.ts	execute_raw	6
 src/core/trust/page-write.ts	execute_raw	7
 src/core/trust/privacy-hold-reply.ts	execute_raw	1	came from master #9627 (held private facts, database-only untrack), which landed after this ratchet was cut
@@ -1243,10 +1244,11 @@ src/core/trust/proposals.ts	execute_raw	4
 src/core/trust/provenance-drift.ts	execute_raw	3
 src/core/trust/refs.ts	execute_raw	1
 src/core/trust/release-publish.ts	execute_raw	2
-src/core/trust/review.ts	execute_raw	18
+src/core/trust/review.ts	execute_raw	20	18 to 19: #11935 exact SQL total counts and default transcript grouping queries (inlined pendingProposals projections, eliminating per-row queries); converts with trust domain
 src/core/trust/supersede-handlers.ts	execute_raw	12	GST-2897 B (#9670, opened before this ratchet): the held-share accept reads the fact's visibility and widens it; no typed engine method exists yet
 src/core/trust/taint.ts	execute_raw	5
 src/core/trust/timeline-projection.ts	execute_raw	2
+src/core/trust/transcript-metadata-edit.ts	execute_raw	3	#11935 Part d.3 benign metadata-only edit_page ack preservation for already-acknowledged imported transcripts; no new BrainEngine method added, converts with trust domain
 src/core/uncommitted-deletions.ts	execute_raw	1
 src/core/url-clone.ts	execute_raw	2
 src/core/url-source-origin.ts	execute_raw	4
@@ -1268,7 +1270,7 @@ src/core/wanted-links-store.ts	execute_raw	6
 src/core/write-gate-binding.ts	execute_raw	6	the identity carry of holds (merge identical twins, move, mark differing twins, repoint candidates) and the purge's removal of a purged page from candidate-marked holds (update, then delete the emptied ones), one statement each; the held-write page binding (v333): the holds follow their page by id; no typed engine member is added (no new BrainEngine member in this change), the Rust engine's own hold store and rename paths take the contract in the PR description
 src/core/write-gate-recheck.ts	execute_raw	10	the maintenance sweep of held writes a purge kept for another page: the notes-table and row-security preflights, one bounded read of notes, and per held write the row_security=off setting, a locked read, the reached-slugs read, a page-and-rename lookup and the deletes of the hold, its receipts and its notes; raw SQL like the other hold sweeps (write-gate-binding.ts, purge-slug-stores.ts) until holds have a typed engine method (on the Rust engine it reports skipped, engine_capability_missing)
 src/core/write-gate-scan.ts	execute_raw	2
-src/core/write-gate-store.ts	execute_raw	9	the hold writer now runs up to three statements (bind by the producer's page id, bind by the page at the slug, unbound); the held-write page binding (v333): the holds follow their page by id; no typed engine member is added (no new BrainEngine member in this change), the Rust engine's own hold store and rename paths take the contract in the PR description
+src/core/write-gate-store.ts	execute_raw	12	9 to 12: pruneWriteGateReceipts checks row_security_active + SET LOCAL row_security = off, and hasReceiptAckColumns checks v356 columns (kept in write-gate-store to avoid pulling server imports into slim OpenClaw bundle); no typed engine member is added
 src/core/write-through.ts	execute_raw	1
 src/eval/brainbench/adapters/codex.ts	execute_raw	1
 src/eval/brainbench/metrics/continuity.ts	execute_raw	1

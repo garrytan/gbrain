@@ -18,7 +18,7 @@ import { nextFreeRowNum } from '../fence-repair/normalize.ts';
 import { scanCanonicalFences, targetFenceRefusal } from '../fence-repair/refusal.ts';
 import { pageFencesNormalized } from '../fence-repair/report.ts';
 import { requestChannelTrust } from '../trust/channel.ts';
-import { gateField, gateInput, heldOutcome, loadWriteGateConfig } from '../trust/gate-outcomes.ts';
+import { gateField, gateInput, heldOutcome, loadAgentActivationMode, loadWriteGateConfig } from '../trust/gate-outcomes.ts';
 import { finishOwnerAcceptedTake, ownerAcceptedTake, recordContestedTake, supersessionGuarded } from '../trust/supersede-handlers.ts';
 import { storedTrustTier, type TrustTier, type WriteTrust } from '../trust/tier.ts';
 import { contestHeldRows } from '../trust/fence-guard.ts';
@@ -288,7 +288,7 @@ async function prepare(engine: BrainEngine, row: WriteRequest, config: GBrainCon
         newId:Number(written.id),newTier:storedTrustTier(written.trust_tier),guard:'takes_supersede'});
       if (acceptedProposal) await finishOwnerAcceptedTake(tx,acceptedProposal);
       if (recreated && readFenceBlocks({compiled_truth:next},'takes').state==='parsed') await clearFenceHold(tx,{kind:TAKE_FENCE_KIND,sourceId:row.source_id,ownerKey:fenceOwnerKey(row.slug)});
-      const flagged=written && gate ? gateField(gate.assessment,`t${written.id}`,await recordFlaggedRow(tx,gate,{table:'takes',id:Number(written.id),sourceId:row.source_id})) : undefined;
+      const flagged=written && gate && gate.assessment.verdict!=='allow' ? gateField(gate.assessment,`t${written.id}`,await recordFlaggedRow(tx,gate,{table:'takes',id:Number(written.id),sourceId:row.source_id}),await loadAgentActivationMode(tx)) : undefined;
       if (flagged) result.gate=flagged;
     }
     return {...outcome,...result,mirror_written:!!prepared.file,...(target?.fixes.length?{fences_normalized:pageFencesNormalized({sourceId:row.source_id,slug:row.slug,

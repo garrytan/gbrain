@@ -27,6 +27,8 @@ import { pageSnapshotKey } from '../page-snapshot-batch.ts';
 import { overlayCanonicalBodies } from '../page-state/snapshot.ts';
 import { safeSplitIndex } from '../text-safe.ts';
 import { BOUNDED_PREFIX_BYTES, boundedProjectedPrefix } from './document.ts';
+import { isDerivationPrivate, isPrivatePage } from '../search/private-visibility.ts';
+import { hasReaders } from '../access/principals.ts';
 
 /**
  * SQL for the bounded raw prefix of a page's compiled truth that a fan-out
@@ -65,6 +67,7 @@ export function prefixNeedsOverlay(prefix: string | null | undefined): boolean {
 export async function overlaidBoundedRows<T extends { slug: string; source_id: string; compiled_truth: string | null }>(
   engine: Pick<BrainEngine, 'readPageSnapshotsBatch' | 'executeRaw'>,
   rows: readonly T[],
+  opts?: { excludePrivate?: boolean },
 ): Promise<T[]> {
   const bounded = rows.map(row => ({ ...row, compiled_truth: row.compiled_truth == null ? null : boundedRawPrefix(row.compiled_truth) }));
   const leads = new Map(bounded.filter(row => prefixNeedsOverlay(row.compiled_truth)).map(row => [pageSnapshotKey(row.source_id, row.slug), row.compiled_truth!]));
@@ -77,11 +80,22 @@ export async function overlaidBoundedRows<T extends { slug: string; source_id: s
     for (let rest = pending; rest.length > 0;) {
       const batch = await engine.readPageSnapshotsBatch(rest);
       for (const [key, snapshot] of batch.snapshots) {
+        if (opts?.excludePrivate) {
+          if (isPrivatePage(snapshot.page) || isDerivationPrivate(snapshot.page) || hasReaders(snapshot.page.frontmatter)) {
+            continue;
+          }
+          // Overlay only the already-authorized t0 lead prefix (never copy an unchecked t1 snapshot body).
+          try {
+            overlaid.set(key, boundedRawPrefix((await overlayCanonicalBodies(query, leads.get(key)!, '', snapshot.withdrawals,
+              { sourceId: snapshot.page.source_id, marker: snapshot.globalPurges, withdrawalMarker: snapshot.globalWithdrawals })).compiled_truth));
+          } catch { /* left out of `overlaid`, so this lead is blank */ }
+          continue;
+        }
         if (!isSegmentedPage(snapshot.page)) { overlaid.set(key, boundedRawPrefix(snapshot.page.compiled_truth)); continue; }
         // A failed overlay blanks only this page's lead (fail closed), never the other leads read with it.
         try {
           overlaid.set(key, boundedRawPrefix((await overlayCanonicalBodies(query, leads.get(key)!, '', snapshot.withdrawals,
-            { sourceId: snapshot.page.source_id, marker: snapshot.globalPurges })).compiled_truth));
+            { sourceId: snapshot.page.source_id, marker: snapshot.globalPurges, withdrawalMarker: snapshot.globalWithdrawals })).compiled_truth));
         } catch { /* left out of `overlaid`, so this lead is blank */ }
       }
       rest = rest.slice(Math.max(1, batch.covered));

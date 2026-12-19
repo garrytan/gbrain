@@ -853,8 +853,6 @@ src/core/context/resolve-ipc.ts#readIpcSecret	catch_empty	1
 src/core/context/resolve-ipc.ts#readIpcSecretForConfig	catch_empty	1
 src/core/context/resolve-ipc.ts#startResolveIpcServer<anon@2><anon@1><anon@1>	catch_empty	1
 src/core/context/resolve-ipc.ts#startResolveIpcServer<anon@2><anon@1><anon@2>	catch_empty	1
-src/core/context/retrieval-reflex.ts#resolveEntitiesToPointers	catch_empty	4
-src/core/context/retrieval-reflex.ts#weakTitleHits	catch_empty	1
 src/core/context/seat.ts#readSeatSidecar	catch_empty	1
 src/core/context/session-speaker.ts#readSpeakerSidecar	catch_empty	1
 src/core/context/session-speaker.ts#sessionHasCorpusFiles	catch_empty	1
@@ -870,8 +868,6 @@ src/core/context/session-state.ts#readDeltaSessionState	capability_refusal_swall
 src/core/context/session-state.ts#upsertSessionContextState	capability_refusal_swallowed	1
 src/core/context/title-matches.ts#preferEntityTitleMatches	promise_catch_empty	1
 src/core/context/turn-context.ts#assembleDelta	promise_catch_empty	1
-src/core/context/turn-context.ts#assembleTurnContext<anon@4>	catch_empty	1
-src/core/context/turn-context.ts#assembleTurnContext<anon@5>	catch_empty	1
 src/core/context/volunteer-events.ts#purgeStaleVolunteerEvents	capability_refusal_swallowed	1
 src/core/context/volunteer-events.ts#purgeStaleVolunteerEvents	catch_empty	1
 src/core/context/volunteer.ts#volunteerUsageStats	capability_refusal_swallowed	1

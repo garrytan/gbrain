@@ -122,6 +122,8 @@ export interface ContentDispositionContext {
   bodyBytes?: number;
   /** Wave B: the bytes_block a streamed page is judged against while `content_sanity.bytes_block` is unset (its page ceiling). */
   defaultBytesBlock?: number;
+  /** Full post-write tag set when the caller unions existing page tags or replaces tags outside the parsed Markdown. */
+  effectiveTags?: readonly string[];
 }
 
 export interface ContentDisposition {
@@ -267,7 +269,7 @@ export async function settleContentDisposition(engine: BrainEngine, parsed: Pars
       `[gbrain] content-sanity warn: ${slug} (${sanityResult.bytes} bytes) — exceeds warn threshold; stored and searchable, no action needed\n`,
     );
   }
-  const gate = ctx.writeGate ? await applyTrustAllowRules(engine, assessPageForGate(parsed, ctx.writeGate, sanityCfg.writeGate ?? DEFAULT_WRITE_GATE_CONFIG),
+  const gate = ctx.writeGate ? await applyTrustAllowRules(engine, assessPageForGate({ ...parsed, tags: ctx.effectiveTags ?? parsed.tags }, ctx.writeGate, sanityCfg.writeGate ?? DEFAULT_WRITE_GATE_CONFIG),
     { sourceId: sourceId ?? 'default', sourceUri: ctx.writeGate.origin?.source_uri ?? null }) : null;
   if (gate) {
     if (gate.verdict === 'reject') throw writeGateRejectedError(gate);

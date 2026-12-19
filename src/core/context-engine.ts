@@ -38,7 +38,7 @@ import {
 import { assembleMessagesWithFolding, getSharedFoldStore, planCompactWithFolding, resolveContextFoldingConfig, unfoldWithConfig, type ContextFoldingOptions, type ContextFoldStore, type UnfoldResult } from './context/folding.ts';
 import { classifyCompactOwnerScope, type SessionScopePolicy } from './context/session-scope.ts';
 import { TurnMemory, type PromptCacheMode, type TurnTailCoordinator } from './context/turn-tail.ts';
-import { assembleTurn, type CheckpointState, type MemoizedTurnBundle } from './context/assemble-turn.ts';
+import { assembleTurn, resolveContextEngineBoundedMemory, type AssembleTurnParams, type CheckpointState, type MemoizedTurnBundle } from './context/assemble-turn.ts';
 import { TURN_CONTEXT_ENVELOPE } from './context/turn-context-envelope.ts';
 import { loadContextModule } from './context/load-warning.ts';
 import { extractMessageText as messageText, getPriorContextText } from './context/prior-context.ts';
@@ -996,6 +996,7 @@ export function createGBrainContextEngine(ctx: {
   tailCoordinator?: TurnTailCoordinator;
   coreLane?: OpenClawCoreLane;
   turnMemory?: TurnMemory<MemoizedTurnBundle>;
+  boundedMemory?: AssembleTurnParams['boundedMemory'];
   logger?: OpenClawCoreLogger;
 }): ContextEngine {
   const workspaceDir = ctx.workspaceDir ?? hookSessionCwd();
@@ -1385,6 +1386,7 @@ export function createGBrainContextEngine(ctx: {
       const checkpointSid = sanitizeEngineSessionId(sessionId ?? sessionKey ?? null);
       const normalizedTools = normalizeAvailableTools(availableTools);
       const activeFoldingCfg = resolveContextFoldingConfig(ctx.contextFolding);
+      const effectiveBoundedMemory = resolveContextEngineBoundedMemory(ctx.boundedMemory);
       return assembleTurn({
         sessionId, sessionKey, turnId, tokenBudget, availableTools: normalizedTools, checkpointSid, workspaceDir,
         messages: msgs, effectiveMessages, hasCurrentPrompt, includesCurrentPrompt, currentPrompt: hasCurrentPrompt ? prompt : undefined, scopeParams,
@@ -1394,6 +1396,7 @@ export function createGBrainContextEngine(ctx: {
         defaultAgentId: ctx.defaultAgentId, defaultSessionKey: ctx.defaultSessionKey,
         tailCoordinator: ctx.tailCoordinator,
         turnMemory,
+        ...(effectiveBoundedMemory ? { boundedMemory: effectiveBoundedMemory } : {}),
         lastCoreIdentityBySession,
         buildLiveContextBlock: () => formatContextBlock(generateLiveContext(workspaceDir)),
         getCheckpointState,
