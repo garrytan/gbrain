@@ -2335,6 +2335,8 @@ export async function extractStaleFromDB(
     await flushBatch();
     pagesProcessed += processedRefs.length;
     progress.tick(processedRefs.length);
+    // GBRA-438 class: PGLite statements resolve on a microtask chain; one macrotask turn per batch lets a timer, Ctrl-C or SIGTERM stop the drain.
+    await new Promise<void>(resolve => setTimeout(resolve, 0));
   };
   if (opts.slugs?.length && sourceIdFilter) {
     const refs = [...new Set(opts.slugs)].map(slug => ({ slug, source_id: sourceIdFilter }));
