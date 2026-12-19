@@ -36,15 +36,23 @@ export interface StatfsResult {
 
 export type StatfsFn = (path: string) => StatfsResult;
 
+export interface HermesSessionsSchema {
+  hasParentSessionId: boolean;
+  parentSessionIdExpr: string;
+}
+
 export interface HermesMessagesSchema {
   toolColumns: boolean;
   displayKindExpr: string;
+  messageUidExpr: string;
+  compressedSummaryExpr: string;
 }
 
 export interface HermesSnapshotHandle {
   readonly db: Database;
   readonly mainSize: number;
   readonly totalBytes: number;
+  getSessionsSchema(): HermesSessionsSchema;
   getMessagesSchema(): HermesMessagesSchema;
   close(): void;
 }
@@ -170,23 +178,39 @@ export function openHermesSnapshot(path: string, opts: OpenHermesSnapshotOpts): 
   }
 
   let closed = false;
-  let schemaCache: HermesMessagesSchema | null = null;
+  let sessionsSchemaCache: HermesSessionsSchema | null = null;
+  let messagesSchemaCache: HermesMessagesSchema | null = null;
   const openDb = db;
   return {
     db: openDb,
     mainSize,
     totalBytes,
+    getSessionsSchema(): HermesSessionsSchema {
+      if (!sessionsSchemaCache) {
+        const columns = new Set(
+          openDb.query<{ name: string }, []>('PRAGMA table_info(sessions)').all().map((c) => c.name),
+        );
+        const hasParentSessionId = columns.has('parent_session_id');
+        sessionsSchemaCache = {
+          hasParentSessionId,
+          parentSessionIdExpr: hasParentSessionId ? 'parent_session_id' : 'NULL AS parent_session_id',
+        };
+      }
+      return sessionsSchemaCache;
+    },
     getMessagesSchema(): HermesMessagesSchema {
-      if (!schemaCache) {
+      if (!messagesSchemaCache) {
         const columns = new Set(
           openDb.query<{ name: string }, []>('PRAGMA table_info(messages)').all().map((c) => c.name),
         );
-        schemaCache = {
+        messagesSchemaCache = {
           toolColumns: columns.has('tool_name') && columns.has('tool_call_id'),
           displayKindExpr: columns.has('display_kind') ? 'display_kind' : 'NULL AS display_kind',
+          messageUidExpr: columns.has('message_uid') ? 'message_uid' : 'NULL AS message_uid',
+          compressedSummaryExpr: columns.has('_compressed_summary') ? '_compressed_summary' : '0 AS _compressed_summary',
         };
       }
-      return schemaCache;
+      return messagesSchemaCache;
     },
     close(): void {
       if (closed) return;
