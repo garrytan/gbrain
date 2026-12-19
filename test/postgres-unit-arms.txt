@@ -459,6 +459,7 @@ test/engine-sql-facts-keyset.test.ts
 test/engine-swap-managed-storage.test.ts
 test/engine-swap-refresh-drain.test.ts
 test/enrich-owner-contact.test.ts
+test/enrichment-stored-accent-slug.test.ts
 test/entity-company-auto-link.test.ts
 test/entity-dedupe-decisions.test.ts
 test/entity-dedupe-person-confirm.test.ts
