@@ -256,8 +256,7 @@ function assertSkillNameShape(name: unknown): asserts name is string {
  */
 export function resolveSkillMdPath(skillsDir: string, name: string): string {
   assertSkillNameShape(name);
-  const { skills } = loadOrDeriveManifest(skillsDir);
-  const entry = skills.find(s => s.name === name);
+  const entry = catalogManifest(skillsDir).find(s => s.name === name);
   if (!entry) {
     throw new OperationError(
       'page_not_found',
@@ -428,6 +427,19 @@ function dirNameOf(entry: ManifestEntry): string {
   return entry.path.split('/')[0] ?? entry.name;
 }
 
+/**
+ * The manifest as list_skills and get_skill serve it. Two skill folders can
+ * declare the same frontmatter name (a copied folder keeps it); get_skill
+ * resolves a name to its first entry, so the other would be listed but never
+ * served. Every entry of a shared name is served under its folder name instead.
+ */
+function catalogManifest(skillsDir: string): ManifestEntry[] {
+  const { skills } = loadOrDeriveManifest(skillsDir);
+  const uses = new Map<string, number>();
+  for (const s of skills) uses.set(s.name, (uses.get(s.name) ?? 0) + 1);
+  return skills.map(s => ((uses.get(s.name) ?? 0) > 1 ? { ...s, name: dirNameOf(s) } : s));
+}
+
 const QUERY_STOPWORDS = new Set(['a', 'an', 'the', 'and', 'or', 'of', 'to', 'for', 'in', 'on', 'at', 'by', 'with', 'my', 'me', 'is', 'it', 'be', 'this', 'that', 'from', 'as']);
 const QUERY_RESULT_LIMIT_DEFAULT = 10;
 const QUERY_RESULT_LIMIT_MAX = 100;
@@ -478,7 +490,7 @@ export function buildSkillCatalog(
   source: ResolvedSkillsDirSource,
   opts: { section?: string; gateDisabled?: ReadonlySet<string>; query?: string; limit?: number } = {},
 ): ListSkillsResult {
-  const { skills: manifest } = loadOrDeriveManifest(skillsDir);
+  const manifest = catalogManifest(skillsDir);
   const triggerMap = buildTriggerMap(skillsDir);
   const sectionFilter = opts.section?.trim();
   const query = opts.query?.trim();
