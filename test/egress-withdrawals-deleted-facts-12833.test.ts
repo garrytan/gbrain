@@ -497,7 +497,7 @@ describe('#12833 egress, deleted-page convergence, and concept prefetch', () => 
       expect(r1.factsExpiredForDeletedPages).toBe(0);
 
       // 2) Exhausted drain budget expires 0 facts in unmanaged mode.
-      const r2 = await runExtractFacts(engine, { sourceId, drain: { budgetMs: -1, maxPages: 10 } });
+      const r2 = await runExtractFacts(engine, { sourceId, drain: { budgetMs: -1, pageLimit: 10 } });
       expect(r2.factsExpiredForDeletedPages).toBe(0);
 
       // 3) Mid-loop abort stops after the first deleted page expires.
@@ -659,6 +659,93 @@ describe('#12833 egress, deleted-page convergence, and concept prefetch', () => 
         clearInterval(timer);
         __setMaintenanceWriteWaitForTests(null);
         await lock.release();
+      }
+    });
+  }, 120_000);
+
+  test('Addendum #2: explicit opts.slugs reconciles before deleted-page expiry, deletedPageBudgetMs bounds expiry, and slugs:[] still expires', async () => withEnv(env, async () => {
+    for (const { engine } of arms) {
+      const sourceId = `add2-order-${randomUUID().slice(0, 8)}`;
+      await engine.executeRaw('INSERT INTO sources(id,name) VALUES($1,$1)', [sourceId]);
+      await importFromContent(engine, 'people/live-target', PERSON('Live Target', FACTS_FENCE(ROW(1, 'Live claim 1'))), { noEmbed: true, sourceId });
+      await importFromContent(engine, 'people/deleted-backlog', PERSON('Deleted Backlog', FACTS_FENCE(ROW(1, 'Stale deleted claim'))), { noEmbed: true, sourceId });
+      await runExtractFacts(engine, { sourceId, slugs: ['people/deleted-backlog'] });
+      await engine.softDeletePage('people/deleted-backlog', { sourceId });
+
+      // 1) deletedPageBudgetMs: 0 reconciles explicit live slug while skipping deleted-page expiry.
+      const rZero = await runExtractFacts(engine, { sourceId, slugs: ['people/live-target'], deletedPageBudgetMs: 0 });
+      expect(rZero.factsInserted).toBe(1);
+      expect(rZero.factsExpiredForDeletedPages).toBe(0);
+
+      // 2) With explicit non-empty slugs, live-page reconciliation runs BEFORE deleted-page expiry.
+      const events: string[] = [];
+      const origGet = engine.getPage;
+      const origExpire = engine.expireFactsByIds;
+      engine.getPage = async function (this: BrainEngine, slug: string, opts?: Parameters<BrainEngine['getPage']>[1]) {
+        if (slug === 'people/live-target') events.push('reconcile-live');
+        return origGet.call(this, slug, opts);
+      } as BrainEngine['getPage'];
+      engine.expireFactsByIds = async function (this: BrainEngine, sid: string, ids: number[]) {
+        events.push('expire-deleted');
+        return origExpire.call(this, sid, ids);
+      } as BrainEngine['expireFactsByIds'];
+      try {
+        const rOrder = await runExtractFacts(engine, { sourceId, slugs: ['people/live-target'], deletedPageBudgetMs: 5_000 });
+        expect(rOrder.factsExpiredForDeletedPages).toBe(1);
+      } finally {
+        engine.getPage = origGet;
+        engine.expireFactsByIds = origExpire;
+      }
+      expect(events.indexOf('reconcile-live')).toBeGreaterThanOrEqual(0);
+      expect(events.indexOf('expire-deleted')).toBeGreaterThan(events.indexOf('reconcile-live'));
+
+      // 3) Empty explicit slugs: [] still expires deleted-page facts (preserving incremental no-op callers).
+      await importFromContent(engine, 'people/deleted-empty-slugs', PERSON('Deleted Empty', FACTS_FENCE(ROW(1, 'Empty slugs claim'))), { noEmbed: true, sourceId });
+      await runExtractFacts(engine, { sourceId, slugs: ['people/deleted-empty-slugs'] });
+      await engine.softDeletePage('people/deleted-empty-slugs', { sourceId });
+      const rEmpty = await runExtractFacts(engine, { sourceId, slugs: [] });
+      expect(rEmpty.factsExpiredForDeletedPages).toBe(1);
+    }
+  }), 120_000);
+
+  test('Addendum #2: AbortSignal and deletedPageBudgetMs propagate into waitForWrite and wake stalled managed expiry promptly', async () => {
+    await managedSource(undefined, async ({ engine, sourceId, put }) => {
+      await put('people/stalled-del', PERSON('Stalled Del', FACTS_FENCE(ROW(1, 'Stalled claim'))));
+      await runExtractFacts(engine, { sourceId, slugs: ['people/stalled-del'] });
+      await engine.softDeletePage('people/stalled-del', { sourceId });
+    }, async ({ engine, sourceId }) => {
+      // Occupy the slug's persistence lane with an active running request so a new managed expiry stays queued in waitForWrite.
+      const blockerId = randomUUID();
+      await engine.executeRaw(
+        `INSERT INTO persistence_requests
+           (principal_kind, principal_id, request_id, operation, source_id, source_incarnation, slug, digest, intent, authority, intent_bytes, terminal_reservation, state, claim_expires_at)
+         SELECT 'local_cli', 'test-lane-blocker', $1::uuid, 'put_page', $2, s.incarnation, 'people/stalled-del', 'blocker-digest', '{}'::jsonb, '{}'::jsonb, 2, 0,
+                'running', now() + interval '5 minutes'
+         FROM sources s WHERE s.id = $2`,
+        [blockerId, sourceId],
+      );
+      __setMaintenanceWriteWaitForTests(15_000);
+      try {
+        // (a) deletedPageBudgetMs aborts the inner waitForWrite promptly (well under the 15s wait).
+        const startedBudget = Date.now();
+        const rBudget = await runExtractFacts(engine, { sourceId, deletedPageBudgetMs: 250 });
+        expect(rBudget.factsExpiredForDeletedPages).toBe(0);
+        expect(Date.now() - startedBudget).toBeLessThan(4_000);
+
+        // (b) Direct caller AbortSignal aborts the inner waitForWrite promptly too.
+        const ac = new AbortController();
+        const timer = setTimeout(() => ac.abort(), 200);
+        const startedSignal = Date.now();
+        try {
+          const rSignal = await runExtractFacts(engine, { sourceId, signal: ac.signal });
+          expect(rSignal.factsExpiredForDeletedPages).toBe(0);
+          expect(Date.now() - startedSignal).toBeLessThan(4_000);
+        } finally {
+          clearTimeout(timer);
+        }
+      } finally {
+        __setMaintenanceWriteWaitForTests(null);
+        await engine.executeRaw(`DELETE FROM persistence_requests WHERE request_id = $1::uuid`, [blockerId]);
       }
     });
   }, 120_000);

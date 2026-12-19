@@ -83,6 +83,7 @@ import {
 } from '../facts/supersede-resolve.ts';
 import {
   factCellsDiffer,
+  linkedDeadlineSignal,
   reconciledContext,
   resolveSupersession,
   withCrossPageLinks,
@@ -722,7 +723,7 @@ function maintenanceRequestIdFor(parts: unknown[]): string {
  * changed or the request is still pending (the next run retries).
  */
 async function publishFenceReconcile(engine: BrainEngine, authority: MaintenanceAuthority, page: { id: number; knowledge_revision?: string | null },
-  slug: string, toInsert: FenceExtractedFact[], deferEmbedding = false): Promise<{ inserted: number; updated: number; deleted: number; deferred: boolean; warnings: string[]; write_gate?: GateTally } | null> {
+  slug: string, toInsert: FenceExtractedFact[], deferEmbedding = false, signal?: AbortSignal): Promise<{ inserted: number; updated: number; deleted: number; deferred: boolean; warnings: string[]; write_gate?: GateTally } | null> {
   const sourceId = authority.writer.sourceId;
   const revision = page.knowledge_revision ?? REVISION_BACKFILL_PENDING;
   const embeddings = toInsert.filter(f => f.embedding).map(f => ({ row_num: f.row_num, fact: f.fact, model: f.embedding_model ?? null, vector: Array.from(f.embedding!) }));
@@ -732,7 +733,7 @@ async function publishFenceReconcile(engine: BrainEngine, authority: Maintenance
     if (prior && isTerminal(prior) && prior.state !== 'committed') continue;
     try {
       const receipt = await submitDatabaseMaintenanceIntent(engine, authority, slug,
-        { kind: FENCE_FACTS_INTENT, expected_revision: revision, page_id: page.id, embeddings, ...(deferEmbedding ? { defer_embedding: true } : {}) }, requestId);
+        { kind: FENCE_FACTS_INTENT, expected_revision: revision, page_id: page.id, embeddings, ...(deferEmbedding ? { defer_embedding: true } : {}) }, requestId, signal);
       return { inserted: Number(receipt.inserted ?? 0), updated: Number(receipt.updated ?? 0), deleted: Number(receipt.deleted ?? 0),
         deferred: receipt.deferred === true, warnings: Array.isArray(receipt.warnings) ? receipt.warnings.map(String) : [],
         ...(receipt.write_gate ? { write_gate: receipt.write_gate as GateTally } : {}) };
@@ -807,7 +808,7 @@ async function expireDeletedPageFactsManaged(engine: BrainEngine, authority: Mai
     }
     try {
       const receipt = await submitDatabaseMaintenanceIntent(engine, authority, slug,
-        { kind: DELETED_PAGE_FACTS_INTENT, expected_revision: snapshot.revision, page_id: snapshot.page.id, deleted_page: true }, requestId);
+        { kind: DELETED_PAGE_FACTS_INTENT, expected_revision: snapshot.revision, page_id: snapshot.page.id, deleted_page: true }, requestId, signal);
       return Array.isArray(receipt.expired) ? receipt.expired.map(Number) : [];
     } catch (error) {
       if (error instanceof OperationError && ['revision_conflict', 'page_not_found', 'page_identity_changed', 'write_pending'].includes(error.code)) return [];
@@ -865,6 +866,8 @@ async function expireDeletedPageFacts(tx: BrainEngine, sourceId: string, slug: s
 export interface ExtractFactsOpts {
   /** Subset of slugs to reconcile. undefined = walk every page in the brain. */
   slugs?: string[];
+  /** Wall-clock budget (ms) for soft-deleted-page fact expiry; 0 skips it. */
+  deletedPageBudgetMs?: number;
   /** Dry-run: parse + count, no DB writes. */
   dryRun?: boolean;
   /** Optional source_id override for multi-source brains. Default 'default'. */
@@ -1137,31 +1140,17 @@ export async function runExtractFacts(
   // re-activates the rows that are still in it (the withdrawal trigger keeps
   // forgotten claims expired). Rows of a page that simply has no DB row yet
   // (a fence write ahead of sync) are untouched.
-  if (!opts.dryRun && !isAborted(opts.signal)) {
-    const expireDeadline = opts.drain ? Date.now() + (opts.drain.budgetMs ?? FACTS_DRAIN_BUDGET_MS) : undefined;
-    // GBRA-161 PR 2: one transaction per deleted page, under its key, retiring through the fact generation (originGone).
-    const expireDeleted = async () => {
-      const expired: Array<{ id: number }> = [];
-      const candidates = await deletedPagesWithActiveFacts(engine, sourceId);
-      for (let i = 0; i < candidates.length; i++) {
-        if (i > 0 && i % FACTS_WALK_YIELD_EVERY === 0) await new Promise(r => setTimeout(r, 0));
-        if (isAborted(opts.signal) || (expireDeadline !== undefined && Date.now() > expireDeadline)) break;
-        const { slug } = candidates[i]!;
-        expired.push(...(await maintenanceTransaction(engine, async tx => {
-          await tx.lockPageKeys([{ sourceId, slug }]);
-          return expireDeletedPageFacts(tx, sourceId, slug, null);
-        })).map(id => ({ id })));
-      }
-      return expired;
-    };
-    // Managed: one receipted request per page, rechecked under its key, so a
-    // concurrent restore is either seen as restored or waited for, never
-    // expired underneath it.
+  const expireBudgetMs = opts.deletedPageBudgetMs ?? (opts.drain ? (opts.drain.budgetMs ?? FACTS_DRAIN_BUDGET_MS) : undefined);
+  const runDeletedExpiry = async () => {
+    if (opts.dryRun || isAborted(opts.signal) || (expireBudgetMs !== undefined && expireBudgetMs <= 0)) return;
+    const expireDeadline = expireBudgetMs !== undefined ? Date.now() + expireBudgetMs : undefined;
     const expired = managed
       ? await expireDeletedPagesManaged(engine, sourceId, managedAuthority, result.warnings, opts.signal, expireDeadline)
-      : await expireDeleted();
+      : await expireDeletedPagesUnmanaged(engine, sourceId, opts.signal, expireDeadline);
     result.factsExpiredForDeletedPages = expired.length;
-  }
+  };
+  const deferDeletedExpiry = Boolean(opts.slugs && opts.slugs.length > 0);
+  if (!deferDeletedExpiry) await runDeletedExpiry();
 
   // ── Resolve target slug set ───────────────────────────────────
   // v0.36.x #1096: presence — not length — distinguishes the modes.
@@ -1283,7 +1272,7 @@ export async function runExtractFacts(
     type Written = { inserted: number; updated: number; warnings: string[]; deleted?: number; deferred?: boolean; write_gate?: GateTally };
     const apply = async (): Promise<Written | null> => {
       const authority = await managedAuthority();
-      if (authority) return publishFenceReconcile(engine, authority, page, slug, toInsert, opts.deferEmbedding === true);
+      if (authority) return publishFenceReconcile(engine, authority, page, slug, toInsert, opts.deferEmbedding === true, opts.signal);
       try {
         return await withUnmanagedBeliefs(engine, sourceId, [slug], 'extract_facts', run => maintenanceTransaction(engine, tx => run(tx, async () => {
           opts.signal?.throwIfAborted();
@@ -1349,6 +1338,7 @@ export async function runExtractFacts(
     }
     if (outcome === 'stop') break;
   }
+  if (deferDeletedExpiry) await runDeletedExpiry();
 
   // v0.42 Wave B3: receipt + rollup. extract_facts is deterministic
   // (fence reconcile, no LLM cost); receipt only when facts were
@@ -1432,28 +1422,50 @@ async function deletedPagesWithActiveFacts(engine: BrainEngine, sourceId: string
   )).map(row => ({ slug: row.slug, liveGenId: String(row.live_gen_id ?? '0') }));
 }
 
-async function expireDeletedPagesManaged(engine: BrainEngine, sourceId: string,
-  managedAuthority: () => Promise<MaintenanceAuthority | null>, warnings: string[],
+async function expireDeletedPagesUnmanaged(engine: BrainEngine, sourceId: string,
   signal?: AbortSignal, deadlineMs?: number): Promise<Array<{ id: number }>> {
   const expired: Array<{ id: number }> = [];
-  const run = new ItemRun('extract_facts.expire_deleted');
   const candidates = await deletedPagesWithActiveFacts(engine, sourceId);
   for (let i = 0; i < candidates.length; i++) {
     if (i > 0 && i % FACTS_WALK_YIELD_EVERY === 0) await new Promise(r => setTimeout(r, 0));
     if (isAborted(signal) || (deadlineMs !== undefined && Date.now() > deadlineMs)) break;
-    const { slug, liveGenId } = candidates[i]!;
-    const authority = (await managedAuthority())!;
-    try {
-      expired.push(...(await expireDeletedPageFactsManaged(engine, authority, slug, signal, liveGenId)).map(id => ({ id })));
-      run.succeed();
-    } catch (error) {
-      if (error instanceof OperationError && error.detail === 'refusal_breaker') {
-        warnings.push(`FACTS_EXPIRE_SKIPPED: ${slug}: ${error.code}: the same expiry was refused repeatedly; it is tried again once the page changes or the oldest refusal is 24 hours old`);
-        continue;
-      }
-      const failure = run.fail(slug, error);
-      warnings.push(`FACTS_EXPIRE_FAILED: ${slug}: ${failure.code}: ${failure.message.slice(0, 200)} (retried by the next extract_facts run${failure.requestId ? `; gbrain write-request -- ${failure.requestId} names the refusal` : ''})`);
-    }
+    const { slug } = candidates[i]!;
+    expired.push(...(await maintenanceTransaction(engine, async tx => {
+      await tx.lockPageKeys([{ sourceId, slug }]);
+      return expireDeletedPageFacts(tx, sourceId, slug, null);
+    })).map(id => ({ id })));
   }
   return expired;
+}
+
+async function expireDeletedPagesManaged(engine: BrainEngine, sourceId: string,
+  managedAuthority: () => Promise<MaintenanceAuthority | null>, warnings: string[],
+  signal?: AbortSignal, deadlineMs?: number): Promise<Array<{ id: number }>> {
+  const { signal: passSignal, cleanup } = linkedDeadlineSignal(signal, deadlineMs);
+  const expired: Array<{ id: number }> = [];
+  const run = new ItemRun('extract_facts.expire_deleted');
+  try {
+    if (isAborted(passSignal)) return expired;
+    const candidates = await deletedPagesWithActiveFacts(engine, sourceId);
+    for (let i = 0; i < candidates.length; i++) {
+      if (i > 0 && i % FACTS_WALK_YIELD_EVERY === 0) await new Promise(r => setTimeout(r, 0));
+      if (isAborted(passSignal) || (deadlineMs !== undefined && Date.now() > deadlineMs)) break;
+      const { slug, liveGenId } = candidates[i]!;
+      const authority = (await managedAuthority())!;
+      try {
+        expired.push(...(await expireDeletedPageFactsManaged(engine, authority, slug, passSignal, liveGenId)).map(id => ({ id })));
+        run.succeed();
+      } catch (error) {
+        if (error instanceof OperationError && error.detail === 'refusal_breaker') {
+          warnings.push(`FACTS_EXPIRE_SKIPPED: ${slug}: ${error.code}: the same expiry was refused repeatedly; it is tried again once the page changes or the oldest refusal is 24 hours old`);
+          continue;
+        }
+        const failure = run.fail(slug, error);
+        warnings.push(`FACTS_EXPIRE_FAILED: ${slug}: ${failure.code}: ${failure.message.slice(0, 200)} (retried by the next extract_facts run${failure.requestId ? `; gbrain write-request -- ${failure.requestId} names the refusal` : ''})`);
+      }
+    }
+    return expired;
+  } finally {
+    cleanup();
+  }
 }

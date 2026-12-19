@@ -868,8 +868,9 @@ async function runCoordinatedPurgeWaves(
         }
         const tail = stillPending.at(-1);
         if (tail && deferral && principal) {
-          const tailErr = new OperationError('write_pending', `Purge request ${tail.item.admitted.row.request_id} is still pending.`);
-          tailErr.writeRequest = { request_id: tail.item.admitted.row.request_id, state: tail.state as 'queued' | 'claimed' | 'preparing' | 'applying' | 'committing', retry_after_ms: 1000 };
+          const tailErr = new OperationError('write_pending', `Purge request ${tail.item.admitted.row.request_id} is still pending.`,
+            `The wave tail purge request is still pending after the publish wait; inspect it with ${writeStatusCommand(tail.item.admitted.row.request_id)} and let the next run reconcile it.`);
+          tailErr.writeRequest = { request_id: tail.item.admitted.row.request_id, state: tail.state === 'queued' ? 'queued' : 'running', retry_after_ms: 1000 };
           const entry = await deferral.defer(tailErr, { sourceId: tail.item.row.source_id, subject: `${tail.item.row.source_id}/${tail.item.row.slug}`, principal });
           const heldFirst = deferral.hold(item.row.source_id);
           acc.blocked.push({ source_id: item.row.source_id, slug: item.row.slug, code: DREAM_WRITE_DEFERRED_CODE,

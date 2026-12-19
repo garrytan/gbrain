@@ -110,3 +110,28 @@ export function resolveSupersession(
   if (desired.superseded_by_row === undefined) return { superseded_by: keepsCrossPageLink(desired, stored) ? stored : null, warning: null };
   return resolveSupersededByRow(desired.row_num, desired.superseded_by_row, byRow.get(desired.superseded_by_row), slug, chain);
 }
+
+/** Combine an optional parent AbortSignal with an optional epoch-ms deadline into one abortable signal. */
+export function linkedDeadlineSignal(parent?: AbortSignal, deadlineMs?: number): { signal: AbortSignal | undefined; cleanup: () => void } {
+  if (deadlineMs === undefined) return { signal: parent, cleanup: () => {} };
+  const controller = new AbortController();
+  const onParentAbort = () => controller.abort(parent?.reason);
+  if (parent?.aborted) {
+    controller.abort(parent.reason);
+    return { signal: controller.signal, cleanup: () => {} };
+  }
+  const remaining = deadlineMs - Date.now();
+  if (remaining <= 0) {
+    controller.abort();
+    return { signal: controller.signal, cleanup: () => {} };
+  }
+  parent?.addEventListener('abort', onParentAbort, { once: true });
+  const timer = setTimeout(() => controller.abort(), remaining);
+  return {
+    signal: controller.signal,
+    cleanup: () => {
+      clearTimeout(timer);
+      parent?.removeEventListener('abort', onParentAbort);
+    },
+  };
+}
