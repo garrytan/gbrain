@@ -319,6 +319,21 @@ export async function heldRowsForCaller(engine: Pick<BrainEngine, 'readFenceOver
   return worldOnlyFacts(remote) ? (await loadFenceChunkOverlay(engine, page, { hideHeld: true }))?.held : undefined;
 }
 
+/**
+ * The held rows of many pages' fence cells in one read (listHeldFenceCells, the batched heldRowSql), by page: a link
+ * read checks up to LINK_CONTEXT_PAGE_BOUND origin pages, and one heldRowsForCaller per page costs that many round trips.
+ */
+async function heldRowsByPage(engine: Pick<BrainEngine, 'listHeldFenceCells'>, cells: Parameters<BrainEngine['listHeldFenceCells']>[0]):
+  Promise<(page: { source_id: string; slug: string }) => ReadonlySet<number> | undefined> {
+  const key = (sourceId: string, slug: string) => JSON.stringify([sourceId, slug]);
+  const held = new Map<string, Set<number>>();
+  for (const cell of cells.length ? await engine.listHeldFenceCells(cells) : []) {
+    const rows = held.get(key(cell.source_id, cell.slug)) ?? new Set<number>();
+    held.set(key(cell.source_id, cell.slug), rows.add(cell.row_num));
+  }
+  return page => held.get(key(page.source_id, page.slug));
+}
+
 /** Link producers whose context is an excerpt of a page body (link-extraction.ts); a null source is a legacy row. */
 const BODY_EXCERPT_LINK_SOURCES: readonly string[] = MANAGED_LINK_SOURCES.filter(s => s !== 'frontmatter');
 
@@ -345,13 +360,13 @@ export function storedEdge(e: { from_source_id: string; from_slug: string; to_so
  * (add_link provenances, frontmatter fields) and holds no fence marker (unify-types' preserve_notes stores a page's
  * opening as a manual context), or reads, whitespace-collapsed as the extractor collapses it, inside its origin page as
  * it is now and as get_page shows it to the caller (sanitizeRemoteBody less heldRowsForCaller). The stored rows are
- * one typed read (readLinkContextMatches) and the origin bodies another (readLinkContextOriginPages), for at most
- * LINK_CONTEXT_PAGE_BOUND pages in result order. Otherwise it is emptied, as it is when no stored row matches, the page
+ * one typed read (readLinkContextMatches), the origin bodies another (readLinkContextOriginPages), for at most
+ * LINK_CONTEXT_PAGE_BOUND pages in result order, and their held fence rows a third (listHeldFenceCells). Otherwise it is emptied, as it is when no stored row matches, the page
  * is past the bound, stored in segments or gone, or a lookup fails (fail closed).
  * Every other caller reads contexts as stored and costs no query.
  */
 export async function worldLinkContexts<T extends { context?: string | null }>(
-  engine: Pick<BrainEngine, 'readFenceOverlayRows' | 'readLinkContextMatches' | 'readLinkContextOriginPages'>, remote: boolean | undefined, rows: T[], edge: (row: T) => StoredEdgeRef,
+  engine: Pick<BrainEngine, 'listHeldFenceCells' | 'readLinkContextMatches' | 'readLinkContextOriginPages'>, remote: boolean | undefined, rows: T[], edge: (row: T) => StoredEdgeRef,
 ): Promise<T[]> {
   if (!worldOnlyFacts(remote)) return rows;
   const asked = rows.flatMap((row, i) => (row.context ? [{ i, ref: edge(row), context: row.context }] : []));
@@ -364,12 +379,14 @@ export async function worldLinkContexts<T extends { context?: string | null }>(
     for (const m of matches) if (!excerpted.includes(m) && !holdsFenceMarker(m.context)) kept.add(Number(m.i));
     const pageIds = [...new Set(excerpted.flatMap(m => (m.page_id == null ? [] : [Number(m.page_id)])))].slice(0, LINK_CONTEXT_PAGE_BOUND);
     const pages = pageIds.length ? await engine.readLinkContextOriginPages(pageIds) : [];
+    const heldRows = await heldRowsByPage(engine, pages
+      .filter(p => holdsFenceMarker((p.compiled_truth ?? '') + (p.timeline ?? '')))
+      .flatMap(p => [...worldFenceRows(p.compiled_truth), ...worldFenceRows(p.timeline)]
+        .map(row => ({ sourceId: p.source_id, slug: p.slug, rowNum: row.rowNum, claim: row.claim, partial: false }))));
     const views = new Map<number, string>();
     for (const p of pages) {
       const compiled = p.compiled_truth ?? '';
-      const omitRows = holdsFenceMarker(compiled + (p.timeline ?? ''))
-        ? await heldRowsForCaller(engine, remote, { sourceId: p.source_id, slug: p.slug, compiled_truth: compiled, timeline: p.timeline })
-        : undefined;
+      const omitRows = heldRows(p);
       const shown = sanitizeRemoteBody(compiled, { omitRows }) + '\n' + sanitizeRemoteBody(p.timeline ?? '', { omitRows });
       views.set(Number(p.id), ensureWellFormed(maskLinksFence(shown)).replace(/\s+/g, ' '));
     }
