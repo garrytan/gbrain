@@ -45,7 +45,7 @@ import { partitionForActivation, suppressionSummary, type ActivationPartition, t
 import { trustFields } from '../eligibility/labels.ts';
 import { factsFromQuotedPages, fenceTranscriptText, isQuotedFactSource, quoteFacts } from '../search/transcript-quote.ts';
 import { eligibilityCacheField, readTrustGeneration } from '../eligibility/generation.ts';
-import { callerIsOwner, callerRelaxesPrivacy, currentCallerAccess, currentOwnerOnlyForm, privateFactSources, privateReadableSources, resolveExcludePrivatePages, worldOnlyFacts } from '../search/private-visibility.ts';
+import { appliesRemoteReadPolicy, callerIsOwner, callerRelaxesPrivacy, currentCallerAccess, currentOwnerOnlyForm, privateFactSources, privateReadableSources, resolveExcludePrivatePages, worldOnlyFacts } from '../search/private-visibility.ts';
 import { withStrictWorldAccess } from '../context/context-pack-bounded.ts';
 import { isConfigTruthy } from '../config.ts';
 import { callerIdentityKey, ownedPageWithdrawalSubject } from '../access/member-facts.ts';
@@ -571,7 +571,8 @@ export async function getBrainHotMemoryMeta(
   const pageTier = forceExcludePrivate ? 'world-strict' : !excludePrivate ? 'world+private-pages' : callerRelaxesPrivacy() ? 'world+private-pages-readers' : 'world';
   // GBRA-575: a world-only read under a private-facts grant admits private facts in the granted sources, so it has its own tier.
   const granted = forceExcludePrivate ? '' : worldOnly ? [...privateFactSources()].sort().join(',') : '';
-  const applyPolicy = forceExcludePrivate || ctx.remote !== false || excludePrivate;
+  const remotePolicy = appliesRemoteReadPolicy(ctx.remote);
+  const applyPolicy = forceExcludePrivate || remotePolicy || excludePrivate;
   const tier = !applyPolicy ? 'all' : !worldOnly ? `private-facts+${pageTier}` : granted ? `${pageTier}+xpf=${granted}` : pageTier;
   // encodeCacheField (F5): source_id / session_id are caller-controlled and
   // may contain the '::' delimiter; percent-encode ':' so bumpHotMemoryCache's
@@ -583,7 +584,7 @@ export async function getBrainHotMemoryMeta(
   // fact leak through the cache, not through any query.
   const ttl = Math.max(1000, opts.ttlMs ?? DEFAULT_TTL_MS);
   // GST-687: an untrusted (remote MCP) reader gets facts below the owner's tier quoted; it is part of the key.
-  const untrusted = opts.untrusted ?? ctx.remote !== false;
+  const untrusted = opts.untrusted ?? remotePolicy;
   const topK = Math.max(1, Math.min(opts.topK ?? DEFAULT_TOP_K, 25));
   const allowWidenedFallback = opts.allowWidenedFallback === true;
   const tailScoring: HotMemoryTailScoring = opts.tailScoring ?? 'actr';

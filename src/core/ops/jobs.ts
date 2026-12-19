@@ -1,7 +1,7 @@
 import { prepareRemoteJob, prepareRemoteAgent, assertRemoteJobControl } from '../minions/submission-authority.ts';
 import type { MinionJob } from '../minions/types.ts';
 import { jobAudienceKey, jobOwnedSql, jobOwnerParams, type JobActor, type JobOwner } from '../minions/types.ts';
-import { currentCallerAccess } from '../search/private-visibility.ts';
+import { appliesRemoteReadPolicy, currentCallerAccess } from '../search/private-visibility.ts';
 
 function publicJob(job: MinionJob) {
   const { submission_authority: _authority, ...visible } = job;
@@ -12,14 +12,14 @@ function publicJob(job: MinionJob) {
 async function visibleJobs(ctx: OperationContext, jobs: MinionJob[], owner: JobOwner | null) {
   if (owner === null) return jobs.map(publicJob);
   const { describeJobs, withFencedCounts } = await import('../minions/job-insight.ts');
-  const insight = await describeJobs(ctx.engine, jobs, { owner, remote: ctx.remote !== false });
+  const insight = await describeJobs(ctx.engine, jobs, { owner, remote: appliesRemoteReadPolicy(ctx.remote) });
   return jobs.map(job => withFencedCounts(publicJob(job), insight.get(job.id)));
 }
 
 /** #7241: public jobs with submitted_by, blocked_by, liveness and spend (job-insight.ts), fenced like the row read. */
 async function insightJobs(ctx: OperationContext, jobs: MinionJob[], owner: JobOwner | null) {
   const { describeJobs, withInsight } = await import('../minions/job-insight.ts');
-  const insight = await describeJobs(ctx.engine, jobs, { owner, remote: ctx.remote !== false });
+  const insight = await describeJobs(ctx.engine, jobs, { owner, remote: appliesRemoteReadPolicy(ctx.remote) });
   return jobs.map(job => withInsight(publicJob(job), insight.get(job.id)));
 }
 
@@ -89,7 +89,16 @@ import {
  *     No credential identity → permission_denied (fail closed).
  */
 export function agentOwnerFence(ctx: OperationContext, opName: string): JobOwner | null {
-  if (ctx.remote === false) return null;
+  if (!appliesRemoteReadPolicy(ctx.remote)) return null;
+  if (ctx.remote === false) {
+    const access = currentCallerAccess();
+    if (access.owner && !access.actor && !access.audience?.length) return null;
+    throw scopeDeniedError({
+      op: opName, required: ['admin'], auth: ctx.auth, transport: 'stdio',
+      message: `${opName} under --as requires owner access or an authenticated client identity.`,
+      legacy_error: 'permission_denied',
+    });
+  }
   if (!ctx.auth && ctx.transport === 'stdio') return null;
   const access = currentCallerAccess();
   if (hasScope(ctx.auth?.scopes ?? [], 'admin') && access.owner && !access.actor && !access.audience?.length) return null;

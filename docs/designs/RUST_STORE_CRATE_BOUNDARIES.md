@@ -87,7 +87,7 @@ graph TD
 
 Today the store is one dense graph: every pair of domains imports in both directions. The
 allowlist (`rust/scripts/store-boundaries/allowlist.tsv`) records **683 module pairs** with
-**9,001 resolved import sites**. Counts of module pairs per domain pair (row imports column; **bold**
+**9,010 resolved import sites**. Counts of module pairs per domain pair (row imports column; **bold**
 means against the target order). Resolution now counts use-site references and glob bindings, so
 import-site totals differ from the old lexical count without a runtime dependency change:
 
@@ -104,11 +104,11 @@ import-site totals differ from the old lexical count without a runtime dependenc
 
 | Kind | Module pairs | Import sites | Lands in |
 |---|---:|---:|---|
-| Allowed direction | 385 | 6,574 | A crate dependency (`dep`), or a dev-dependency when only tests use it (`dev-dep`). |
+| Allowed direction | 385 | 6,582 | A crate dependency (`dep`), or a dev-dependency when only tests use it (`dev-dep`). |
 | Against the order, the importer is in `core` | 50 | 325 | The facade (wiring): `Store::open` and the hook lists are built where every domain is visible. |
 | Against the order, only types or constants imported | 18 | 103 | `core`: the type moves down so both sides can see it. |
 | Against the order, only pure Postgres-semantics helpers (and types) imported | 26 | 105 | `core`: the helper moves down (`cli_reads::pg_text`, `pg_jsonb`, `pg_case`, `timeline_queries::timestamptz_text`, `jsonb_field_text`, `dream::int4`, `jsonb_check`, `facts::like`). |
-| Against the order, other functions imported | 189 | 1,830 | The facade (the call moves up), or a hook trait in `core` that the higher crate implements and the facade registers. |
+| Against the order, other functions imported | 189 | 1,831 | The facade (the call moves up), or a hook trait in `core` that the higher crate implements and the facade registers. |
 | Against the order, tests only | 15 | 64 | The facade crate's tests, which see every domain. |
 
 Appendix A lists every pair with the crate it lands in.
@@ -756,7 +756,7 @@ in" says where the import goes after the split: `dep A → B` is a crate depende
 | `keyword` | `generations` | 8 | `generations::needs_rederive::page_marked` | dep search → pages |
 | `keyword` | `page_body` | 8 | `page_body::BODY`, `page_body::BodyFlipInput`, `page_body::ManifestRow`, `page_body::SegmentTextInput`, +3 | dep search → pages |
 | `keyword` | `page_ops` | 2 (test) | `page_ops::PurgeOptions` | dev-dep search → pages |
-| `keyword` | `pages` | 150 | `pages::PageInput`, `pages::PageRecord`, `pages::PutPageOptions`, `pages::PutPageOptions::default`, +9 | dep search → pages |
+| `keyword` | `pages` | 158 | `pages::PageInput`, `pages::PageRecord`, `pages::PutPageOptions`, `pages::PutPageOptions::default`, +9 | dep search → pages |
 | `keyword` | `sources` | 10 | `sources::DEFAULT_SOURCE`, `sources::SourceInput`, `sources::read_source` | dep search → pages |
 | `legacy_postings` | `pages` | 6 (test) | `pages::PageInput`, `pages::PutPageOptions` | dev-dep search → pages |
 | `page_embedding_budget` | `pages` | 12 | `pages::PageInput`, `pages::PutPageOptions`, `pages::read_page`, `pages::read_page_by_id` | dep search → pages |
@@ -793,7 +793,7 @@ in" says where the import goes after the split: `dep A → B` is a crate depende
 | `embedding_catalog` | `facts` | 3 | `facts::source_rows` | facade (call moves up) |
 | `embeddings` | `takes` | 12 | `takes::TakeRecord`, `takes::all_takes`, `takes::read_take`, `takes::write_take` | facade (call moves up) |
 | `keyword` | `facts` | 5 | `facts::OwnerOnlySources`, `facts::PrivacyPolicy`, `facts::page_hidden_with` | facade (call moves up) |
-| `keyword` | `timeline` | 32 | `timeline::AddTimelineOptions`, `timeline::AddTimelineOptions::default`, `timeline::TimelineInput`, `timeline::TimelineInput::default`, +2 | facade (call moves up) |
+| `keyword` | `timeline` | 33 | `timeline::AddTimelineOptions`, `timeline::AddTimelineOptions::default`, `timeline::TimelineInput`, `timeline::TimelineInput::default`, +2 | facade (call moves up) |
 | `vectors` | `facts` | 10 | `facts::OwnerOnlyCache`, `facts::PrivacyPolicy` | core (type moves down) |
 | `vectors` | `takes` | 16 | `takes::TakeInput`, `takes::TakeRecord`, `takes::all_takes`, `takes::private_take`, +1 | facade (call moves up) |
 | `vectors` | `timeline` | 1 | `timeline::latest_entry_micros` | facade (call moves up) |

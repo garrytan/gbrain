@@ -2,7 +2,8 @@ import { createCipheriv, createDecipheriv, createHmac, randomBytes } from 'node:
 import { opError, OperationError, type OperationContext } from '../ops/contract.ts';
 import { hostFix } from '../ops/op-fix.ts';
 import { catalogFix, skillHeadFix } from './fixes.ts';
-import { sourceScopeOpts } from '../ops/context.ts';
+import { localFederatedScope, sourceScopeOpts } from '../ops/context.ts';
+import { appliesRemoteReadPolicy } from '../search/private-visibility.ts';
 import { stableJson } from '../persistence/digest.ts';
 import { approvedFiles, authorizeSkillRead, legacySharedSkillPolicy, normalizePolicy, publicationEnabled, readSharedSkillPolicy, skillPrincipal } from './policy.ts';
 import { skillName, skillPath, skillToolsDeclared } from './manifest.ts';
@@ -49,7 +50,8 @@ function decodeCursor(secret: string, value: string): { auth: string; view: stri
   }
 }
 async function readSnapshot(ctx: OperationContext, selector: SharedSkillSelector = {}) {
-  const ids = sourceScopeOpts(ctx);
+  const remoteRead = appliesRemoteReadPolicy(ctx.remote);
+  const ids = remoteRead && ctx.remote === false ? localFederatedScope(ctx) : sourceScopeOpts(ctx);
   const sourceIds = ids.sourceIds ?? (ids.sourceId ? [ids.sourceId] : null);
   const rows = await ctx.engine.executeRaw<Omit<StoredSkillRevision, 'files'> & { current_policy: SharedSkillPolicy | null; current_epoch: string | null }>(`SELECT h.*,p.policy AS current_policy,p.epoch AS current_epoch FROM shared_skill_heads h
     JOIN sources s ON s.id=h.source_id AND s.incarnation=h.source_incarnation
@@ -59,14 +61,14 @@ async function readSnapshot(ctx: OperationContext, selector: SharedSkillSelector
     AND ($5::text IS NULL OR h.pack_id=$5) AND ($6::text IS NULL OR h.name=$6)
     AND ($7::boolean=false OR COALESCE((h.metadata->>'private')::boolean,false)=false)
     ORDER BY h.source_id,h.source_incarnation,h.pack_id,h.name LIMIT $2`,
-  [sourceIds, SHARED_SKILL_LIMITS.catalogSkills + 1, selector.source_id ?? null, selector.source_incarnation ?? null, selector.pack_id ?? null, selector.name ?? null, ctx.remote !== false]);
+  [sourceIds, SHARED_SKILL_LIMITS.catalogSkills + 1, selector.source_id ?? null, selector.source_incarnation ?? null, selector.pack_id ?? null, selector.name ?? null, remoteRead]);
   if (rows.length > SHARED_SKILL_LIMITS.catalogSkills) {
     throw opError('catalog_unavailable', 'The authorized catalog exceeds its bounded snapshot limit.',
       `More than ${SHARED_SKILL_LIMITS.catalogSkills} skills match; narrow the request to one source with source_id (and pack_id or name where known).`);
   }
   const brain = await identity(ctx);
   const enabled = await publicationEnabled(ctx);
-  if (ctx.remote !== false && !enabled) {
+  if (remoteRead && !enabled) {
     throw opError('permission_denied', 'Shared skills are not published by this brain.',
       'The brain owner has not enabled mcp.publish_skills, so connections like this one see no shared skills. Ask the user whether the owner wants to publish them; only the brain host can turn it on.',
       { fix: hostFix(ctx, ['gbrain', 'config', 'set', 'mcp.publish_skills', 'true'], 'Publishes the owner-approved shared skills to authenticated MCP connections; each source\'s publication policy still limits what they see.', { consent: ['egress'] }) });
@@ -77,7 +79,7 @@ async function readSnapshot(ctx: OperationContext, selector: SharedSkillSelector
   const skills: SharedSkillSummary[] = [];
   for (const row of rows) {
     const policy = row.current_policy ? { epoch: row.current_epoch!, policy: normalizePolicy(row.current_policy) } : legacySharedSkillPolicy(enabled);
-    if (!policy.policy.enabled || ctx.remote !== false && row.metadata.private ||
+    if (!policy.policy.enabled || remoteRead && row.metadata.private ||
       !row.metadata.audience.some(a => (a === 'readers' || a === principal) && policy!.policy.audiences.includes(a))) continue;
     const skillKey = { brain_id: brain.brain_id, source_id: row.source_id, source_incarnation: row.source_incarnation, pack_id: row.pack_id, name: row.name };
     const { file_policy, tools_declared: _toolsDeclared, ...metadata } = row.metadata;
@@ -125,10 +127,11 @@ export async function listSharedSkills(ctx: OperationContext, params: { limit?: 
     }
     let sourceStatus: SharedSkillSourceStatus | null | undefined;
     if (params.source_id && !params.cursor) {
-      const activeScope = sourceScopeOpts(active);
+      const remoteRead = appliesRemoteReadPolicy(active.remote);
+      const activeScope = remoteRead && active.remote === false ? localFederatedScope(active) : sourceScopeOpts(active);
       const activeAllowed = activeScope.sourceIds ?? (activeScope.sourceId ? [activeScope.sourceId] : null);
       const permitted = (activeAllowed === null || activeAllowed.includes(params.source_id))
-        && (active.remote === false || snapshot.enabled);
+        && (!remoteRead || snapshot.enabled);
       if (permitted) {
         const [srcRow] = await active.engine.executeRaw<{
           id: string;
@@ -198,7 +201,7 @@ async function detail(active: OperationContext, params: SharedSkillSelector) {
   const [row] = await active.engine.executeRaw<StoredSkillRevision>(`SELECT * FROM shared_skill_revisions
     WHERE source_id=$1 AND source_incarnation=$2::uuid AND pack_id=$3 AND name=$4 AND revision=$5::uuid AND NOT deleted`,
   [selected.source_id, selected.source_incarnation, selected.pack_id, selected.name, revision]);
-  if (!row || active.remote !== false && row.metadata.private) {
+  if (!row || appliesRemoteReadPolicy(active.remote) && row.metadata.private) {
     throw opError('revision_unavailable', 'The exact authorized revision is unavailable.',
       `That revision of ${selected.pack_id}/${selected.name} was deleted, pruned or is private. Read the current head instead (omit revision).`,
       { fix: skillHeadFix(selected.source_id, selected.pack_id, selected.name) });

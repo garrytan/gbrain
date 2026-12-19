@@ -34,7 +34,7 @@
  */
 import type { Page } from '../types.ts';
 import type { PageSnapshot } from '../page-state/types.ts';
-import { isPrivatePageForCaller, storedFactsShown, worldOnlyFacts } from '../search/private-visibility.ts';
+import { appliesRemoteReadPolicy, callerIsOwner, currentCallerAccess, isPrivatePageForCaller, storedFactsShown, worldOnlyFacts } from '../search/private-visibility.ts';
 import { remoteReadStrips } from '../remote-body.ts';
 import { loadFenceChunkOverlay } from '../eligibility/fence-overlay.ts';
 import { federatedSearchScope, parseSourceIdParam, readHolders } from './context.ts';
@@ -207,7 +207,7 @@ export function parseBodyRequest(ctx: Pick<OperationContext, 'remote' | 'transpo
     }
     if (selectors.length) throw bad('body', `get_page: a window selector needs body: 'window' (got body: '${mode}').`);
   } else if (includeContent || contentOnly) mode = 'full';
-  else if (ctx.thinClient === true || ctx.remote === false) mode = 'full';
+  else if (ctx.thinClient === true || !appliesRemoteReadPolicy(ctx.remote)) mode = 'full';
   else mode = 'auto';
   if (view === 'markdown' && (mode !== 'window' || usable[0]?.kind === 'around')) {
     throw bad('view', "get_page: view: 'markdown' pages the round-trip markdown with body: 'window' and a lines, bytes or cursor selector.", { slug: 'notes/acme-example-log', body: 'window', view: 'markdown', bytes: { offset: 0, length: 1_000_000 } });
@@ -260,7 +260,7 @@ export async function readHistoricalWithLineAnchor(
     } catch (err) {
       const code = err instanceof OperationError ? (err.canonical ?? err.code) : undefined;
       if (code === 'coverage_from') {
-        if (ctx.remote !== false || (err instanceof OperationError && (err.reason === 'backfill_only' || err.reason === 'backfill_incomplete'))) throw err;
+        if (appliesRemoteReadPolicy(ctx.remote) || (err instanceof OperationError && (err.reason === 'backfill_only' || err.reason === 'backfill_incomplete'))) throw err;
         const rawSlug = String(p.slug);
         const scope = federatedSearchScope(ctx, parseSourceIdParam(p.source_id, 'get_page', { allowAll: true }));
         const litSnap = await ctx.engine.readPageSnapshot(rawSlug, { includeDeleted: true, ...scope, resolveAlias: true });
@@ -357,19 +357,20 @@ export async function assertFullReadFits(ctx: OperationContext, page: Pick<Page,
  * would say how much text the projection hides.
  */
 export async function segmentedFullReadError(ctx: OperationContext, page: Page, req: BodyRequest, pin: BodyPin): Promise<OperationError> {
+  const remoteRead = appliesRemoteReadPolicy(ctx.remote);
   let total = pageBodyBytes(page);
-  if (ctx.remote !== false) {
+  if (remoteRead) {
     const body = await openSegmentedBody(ctx.engine, { pageId: page.id, pin, hideHeld: worldOnlyFacts(ctx.remote) });
     total = (await segmentedReadDocument(ctx.engine, body)).total;
     await confirmBodyPin(ctx.engine, body);
   }
   const windows = "Read it in pieces: get_page body: 'auto' returns the outline and the first window, then body: 'window' with lines, bytes, around_chunk_id or next_cursor reads on.";
   const fix = segmentedReadFix(page.slug, page.source_id);
-  if (ctx.remote === false) {
+  if (!remoteRead) {
     return opError('page_body_segmented', `get_page: page ${page.slug} (source ${page.source_id}) stores its ${total}-byte body in segments; it is not returned as one string.`,
       `${windows} gbrain get (no --body) prints it whole, streamed.`, { fix });
   }
-  const transport = egressTransport(ctx)!;
+  const transport = egressTransport(ctx) ?? 'cli';
   const detail = JSON.stringify({ total_bytes: total, body_storage: 'segmented', transport });
   if (ctx.thinClient !== true) {
     return opError('page_body_segmented', `get_page: page ${page.slug} (source ${page.source_id}) stores its ${total}-byte body in segments; it is never returned as one string.`,
@@ -498,7 +499,7 @@ function inlineDocument(doc: PageDocument): WindowDocument {
 
 /** Who a segmented page's markdown view is paged for: the stored body for the local CLI and (GST-3058) the owner's own credential reading every holder, else the read projection. */
 function markdownAudienceFor(ctx: OperationContext): 'trusted' | 'remote' {
-  return ctx.remote === false || storedFactsShown(readHolders(ctx), true) ? 'trusted' : 'remote';
+  return !appliesRemoteReadPolicy(ctx.remote) || storedFactsShown(readHolders(ctx), true) ? 'trusted' : 'remote';
 }
 
 /** GST-3058: the room marker's check (keepRoomBody) for a whole body this caller reads: remoteReadStrips over each column, with the rows held from world-only readers. */
@@ -529,7 +530,7 @@ export function partialBodyStrips(ctx: OperationContext, input: Pick<PartialRead
 async function segmentedWindows(ctx: OperationContext, input: PartialReadInput, req: BodyRequest, mode: BodyMode): Promise<{ doc: WindowDocument; size: Record<string, unknown> }> {
   const { page, revision, tags } = input;
   const body = await openSegmentedBody(ctx.engine, { pageId: page.id, pin: { ...input.pin, revision }, hideHeld: worldOnlyFacts(ctx.remote) });
-  const audience = ctx.remote === false ? 'trusted' : 'remote';
+  const audience = !appliesRemoteReadPolicy(ctx.remote) ? 'trusted' : 'remote';
   const stored = audience === 'trusted' ? { body_bytes: body.bodyBytes, body_lines: body.bodyLines } : {};
   let seg: SegmentedDocument;
   let size: Record<string, unknown>;
@@ -540,7 +541,7 @@ async function segmentedWindows(ctx: OperationContext, input: PartialReadInput, 
   } else {
     seg = await segmentedReadDocument(ctx.engine, body);
     size = { total_bytes: seg.total, total_lines: await readViewLines(seg, revision), ...(seg.timelineByte >= 0 ? { timeline_byte_start: seg.timelineByte } : {}),
-      ...stored, ...(mode === 'none' ? await tailDigest(ctx.engine, body, ctx.remote !== false) : {}) };
+      ...stored, ...(mode === 'none' ? await tailDigest(ctx.engine, body, appliesRemoteReadPolicy(ctx.remote)) : {}) };
   }
   return { size, doc: {
     total: seg.total, segmented: true, segments: seg,
@@ -560,7 +561,7 @@ async function segmentedWindows(ctx: OperationContext, input: PartialReadInput, 
  */
 async function editTarget(ctx: OperationContext, page: Page, doc: WindowDocument, win: WindowSlice, revision: string, exactOnly = false):
   Promise<{ revision: string; byte_start: number; byte_end: number } | undefined> {
-  const remote = ctx.remote !== false;
+  const remote = appliesRemoteReadPolicy(ctx.remote);
   if (doc.segments) {
     const seg = doc.segments;
     const { rows, truthBytes, bodyBytes } = seg.body;
@@ -730,7 +731,7 @@ export async function readPartialBody(ctx: OperationContext, input: PartialReadI
       total_bytes: whole.bytes.length, total_lines: totalLines(whole.bytes),
       ...(whole.timelineByte >= 0 ? { timeline_byte_start: whole.timelineByte } : {}),
       ...(markdown ? { sha256: sha256Hex(whole.bytes) } : {}),
-      ...(mode === 'none' ? await inlineTailDigest(ctx.engine, page.id, ctx.remote !== false) : {}),
+      ...(mode === 'none' ? await inlineTailDigest(ctx.engine, page.id, appliesRemoteReadPolicy(ctx.remote)) : {}),
     };
     doc = inlineDocument(whole);
   }
@@ -955,7 +956,7 @@ export async function hasVisibleSoftDeletedPage(
   slug: string,
   opts: { sourceIdParam?: string; sourceOpts: { sourceId?: string; sourceIds?: string[] }; excludePrivate: boolean; minTrust: unknown },
 ): Promise<string | null> {
-  if (ctx.remote !== false && ctx.auth?.member) return null;
+  if (appliesRemoteReadPolicy(ctx.remote) && (Boolean(ctx.auth?.member) || (!callerIsOwner() && currentCallerAccess().identity.length > 0))) return null;
   if (ctx.remote !== false && ctx.isCallable && !ctx.isCallable('get_page', { slug, include_deleted: true })) return null;
   try {
     const raw = await ctx.engine.readPageSnapshot(slug, {
