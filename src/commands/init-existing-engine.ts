@@ -17,6 +17,25 @@ export function keptEngineConfig(state: ReturnType<typeof readInitConfigState>, 
   return LOCAL_ENGINES.includes(state.config.engine) ? state.config : null;
 }
 
+/**
+ * The database_path `--pglite` keeps: a configured PGLite brain stays where it is unless `--path` names another
+ * (`--pglite` names the engine, not a new brain). A Postgres or Rust config keeps nothing here, so switching to PGLite
+ * from one starts at the default path, as before.
+ */
+export function pglitePathKeptByPgliteFlag(state: ReturnType<typeof readInitConfigState>): string | undefined {
+  if (state.kind !== 'present' || isThinClient(state.config)) return undefined;
+  const kind = state.config.engine;
+  switch (kind) {
+    case 'pglite': return state.config.database_path;
+    case 'postgres':
+    case 'rust': return undefined;
+    default: {
+      const unreachable: never = kind;
+      return unreachable;
+    }
+  }
+}
+
 /** A configured Rust brain is reported and left alone: init never opens the Rust store or rewrites its config. */
 export function reportKeptRustBrain(config: GBrainConfig, jsonOutput: boolean): void {
   if (jsonOutput) {
