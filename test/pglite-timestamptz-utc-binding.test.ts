@@ -70,16 +70,21 @@ function runSubprocessProbe(tz: string, backend: 'pglite' | 'postgres', database
       const [{ ts: bareScalar }] = await engine.executeRaw("SELECT $1::timestamptz AS ts", ['2026-06-01']);
       const [{ ts: bareArray }] = await engine.executeRaw("SELECT $1::timestamptz[] AS ts", [['2026-06-01', '2026-06-01T10:00:00+09:00']]);
 
-      await engine.executeRaw('CREATE TEMP TABLE tz_probe_events (id int PRIMARY KEY, at timestamptz)');
-      await engine.executeRaw('INSERT INTO tz_probe_events VALUES (1, $1), (2, $2), (3, $3)', [
-        '2026-05-31T23:59:59Z',
-        '2026-06-01',
-        '2026-06-02',
-      ]);
-      const filtered = await engine.executeRaw(
-        'SELECT id FROM tz_probe_events WHERE at >= $1::timestamptz AND at < $2::timestamptz ORDER BY id',
-        ['2026-06-01', '2026-06-02'],
-      );
+      const runTempFilter = async (exec) => {
+        await exec('CREATE TEMP TABLE tz_probe_events (id int PRIMARY KEY, at timestamptz)');
+        await exec('INSERT INTO tz_probe_events VALUES (1, $1), (2, $2), (3, $3)', [
+          '2026-05-31T23:59:59Z',
+          '2026-06-01',
+          '2026-06-02',
+        ]);
+        return exec(
+          'SELECT id FROM tz_probe_events WHERE at >= $1::timestamptz AND at < $2::timestamptz ORDER BY id',
+          ['2026-06-01', '2026-06-02'],
+        );
+      };
+      const filtered = backend === 'postgres'
+        ? await engine.withReservedConnection((conn) => runTempFilter((s, p) => conn.executeRaw(s, p)))
+        : await runTempFilter((s, p) => engine.executeRaw(s, p));
 
       // Ontology corroboration & supersession sequence
       const entitySlug = 'people/alice-example';
@@ -304,6 +309,8 @@ for (const kind of testBackends()) {
           expect([`${res.beforeDate}T00:00:00.000Z`, `${res.afterDate}T00:00:00.000Z`]).toContain(res.resolvedIso);
         }
 
+        // Confirm the three subprocesses genuinely ran under three distinct PostgreSQL session timezones.
+        expect(new Set(results.map((r) => r.sessionTz)).size).toBe(3);
         // Cross-timezone invariance check: all 3 timezones produced identical instants and outcomes.
         expect(new Set(results.map((r) => r.bareScalar)).size).toBe(1);
         expect(new Set(results.map((r) => r.asofBeforeFrom)).size).toBe(1);

@@ -117,9 +117,10 @@ function isAllowedMountLostAndFound(dirPath: string, entryName: string): boolean
 
 /** Resolve an existing PGLite target path once via lstat/realpath, rejecting dangling symlinks and non-directories. */
 function resolveInspectablePgliteDir(dbPath: string): string | null {
+  const targetPath = resolve(dbPath);
   let lst: ReturnType<typeof lstatSync>;
   try {
-    lst = lstatSync(dbPath);
+    lst = lstatSync(targetPath);
   } catch (err) {
     if ((err as NodeJS.ErrnoException | null)?.code === 'ENOENT') return null;
     throw opError(
@@ -129,11 +130,11 @@ function resolveInspectablePgliteDir(dbPath: string): string | null {
       { reason: 'invalid_path' },
     );
   }
-  let inspectPath = dbPath;
+  let inspectPath = targetPath;
   let st = lst;
   if (lst.isSymbolicLink()) {
     try {
-      inspectPath = realpathSync(dbPath);
+      inspectPath = realpathSync(targetPath);
       st = statSync(inspectPath);
     } catch (err) {
       if ((err as NodeJS.ErrnoException | null)?.code === 'ENOENT') {

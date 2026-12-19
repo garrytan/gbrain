@@ -89,15 +89,17 @@ describe('assertSafePgliteDir lost+found mount root handling', () => {
 });
 
 describe('assertSafePgliteDir symlink & realpathSync handling', () => {
-  test('refuses a dangling symlink instead of treating it as a nonexistent path', () => {
+  test('refuses a dangling symlink (with or without trailing slash) instead of treating it as a nonexistent path', () => {
     const root = mktmp('gbrain-dangling-link-');
     const dangling = join(root, 'broken-brain.pglite');
     symlinkSync(join(root, 'does-not-exist'), dangling);
 
-    let err: { reason?: string; message?: string } | undefined;
-    try { assertSafePgliteDir(dangling, { command: 'pglite' }); } catch (e) { err = e as { reason?: string; message?: string }; }
-    expect(err?.reason).toBe('invalid_path');
-    expect(err?.message).toMatch(/dangling symlink/i);
+    for (const candidate of [dangling, `${dangling}/`, `${dangling}//`]) {
+      let err: { reason?: string; message?: string } | undefined;
+      try { assertSafePgliteDir(candidate, { command: 'pglite' }); } catch (e) { err = e as { reason?: string; message?: string }; }
+      expect(err?.reason).toBe('invalid_path');
+      expect(err?.message).toMatch(/dangling symlink/i);
+    }
   });
 
   test('refuses a symlink to a non-empty foreign directory and leaves target untouched', () => {
