@@ -15,6 +15,7 @@
 import { embedBatch } from './embedding.ts';
 import { isSingleInputOverLengthError } from './embed-overlength-classify.ts';
 import { isEmbeddingZeroNormError, type EmbeddingZeroNormError } from './ai/embedding-guard.ts';
+import { classifyGlobalLlmError } from './ai/errors.ts';
 import { BudgetExhausted } from './budget/budget-tracker.ts';
 import { readPartialEmbedProgress, type PartialEmbedProgress } from './ai/embed-batch-plan.ts';
 import { serr } from './console-prefix.ts';
@@ -458,6 +459,8 @@ export async function embedBatchWithBackoff(
       // This check is what keeps caller-initiated aborts out of BOTH retry
       // branches below (#3374) — an abort is never reclassified as transient.
       if (signal?.aborted) throw e;
+      // A billing refusal (out of quota, a spend limit) answers as a 429 too, but no retry can fix it.
+      if (classifyGlobalLlmError(e) === 'billing') throw e;
       const msg = e instanceof Error ? e.message : String(e);
       const rateLimitish = isEmbedRetriableError(e);
       // #3374 — transient NETWORK blips (socket timeout / conn reset) get a
