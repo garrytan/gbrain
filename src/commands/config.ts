@@ -363,6 +363,7 @@ export async function handleDbPlaneRoutedKeys(key: string, value: string): Promi
   }
   saveConfig(cfg);
   console.log(`Set ${key} = ${redactConfigValue(key, value)} (file plane: ~/.gbrain/config.json; engine inferred: ${cfg.engine})`);
+  { const note = (await import('./init-env-override.ts')).envDatabaseOverrideNotice(key === 'database_url' ? { postgresUrl: value } : { pglitePath: value }, 'config'); if (note) console.error(note); }
   const { gbrainPath } = await import('../core/config.ts');
   const { inspectGraduationPath } = await import('../core/persistence/graduation-custody.ts');
   const graduated = priorEngine === 'pglite' && key === 'database_url' && inspectGraduationPath(priorPath ?? gbrainPath('brain.pglite')).state === 'graduated';

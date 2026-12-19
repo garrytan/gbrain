@@ -1270,6 +1270,7 @@ export async function initPGLite(opts: {
     await ensureSoloDeclaredAudience(engine, config, { fresh: freshContentDatabase, skip: process.env.GBRAIN_SETUP_SKIP_AUDIENCE === '1', schemaPack: opts.schemaPack ?? null, brainId: process.env.GBRAIN_BRAIN_ID?.trim() || 'host' });
     preserveConversionConfig(false);
     saveConfig(config);
+    { const note = (await import('./init-env-override.ts')).envDatabaseOverrideNotice({ pglitePath: dbPath }); if (note) console.error(note); }
     if (freshContentDatabase) (await import('./migrations/fresh-install.ts')).recordFreshInstallMigrations();
     if (freshContentDatabase) { const n = await import('../core/behavior-change-notice.ts'); n.stampFreshBrainBaseline(n.behaviorBrainKey(config)); }
     const contentReceipt = await setupSharedBrainContent({ engine, config, sourceId: await resolveSourceId(engine, undefined), remote: false, dryRun: false, logger: { info: console.error, warn: console.error, error: console.error } }, {
@@ -1582,6 +1583,7 @@ export async function initPostgresCore(opts: {
     await ensureSoloDeclaredAudience(engine, config, { fresh: freshContentDatabase, skip: process.env.GBRAIN_SETUP_SKIP_AUDIENCE === '1', schemaPack: opts.schemaPack ?? null, brainId: process.env.GBRAIN_BRAIN_ID?.trim() || 'host' });
     preserveConversionConfig(false);
     saveConfig(config);
+    { const note = (await import('./init-env-override.ts')).envDatabaseOverrideNotice({ postgresUrl: databaseUrl }); if (note) console.error(note); }
     if (freshContentDatabase) (await import('./migrations/fresh-install.ts')).recordFreshInstallMigrations();
     if (freshContentDatabase) { const n = await import('../core/behavior-change-notice.ts'); n.stampFreshBrainBaseline(n.behaviorBrainKey(config)); }
     const contentReceipt = await setupSharedBrainContent({ engine, config, sourceId: await resolveSourceId(engine, undefined), remote: false, dryRun: false, logger: { info: console.error, warn: console.error, error: console.error } }, { ...opts.content, fresh: freshContentDatabase });
