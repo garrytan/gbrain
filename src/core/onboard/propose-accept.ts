@@ -197,12 +197,13 @@ async function measure(engine: BrainEngine, signal: ProposeSignal, st: ProposalS
       const done = items.filter(i => (i.loop_ids ? i.loop_ids.some(id => ids.has(id)) : pages.has(`${i.source_id}/${i.slug}`))).length;
       return { status: 'measured', done, of: items.length, what };
     }
+    // The accepted meetings by (source_id, slug), so pages_source_slug_key and idx_links_to serve the read.
     const rows = await engine.executeRaw<{ ref: string; start: string | null; created_at: string | Date }>(
       `SELECT DISTINCT ON (t.source_id, t.slug) (t.source_id || '/' || t.slug) AS ref, t.frontmatter->>'start' AS start, f.created_at
          FROM links k JOIN pages f ON f.id = k.from_page_id JOIN pages t ON t.id = k.to_page_id
         WHERE f.deleted_at IS NULL AND t.deleted_at IS NULL AND f.type NOT IN ('meeting', 'email', 'conversation') AND f.created_at >= $2::timestamptz
-          AND (t.source_id || '/' || t.slug) = ANY(string_to_array($1::text, chr(31)))
-        ORDER BY t.source_id, t.slug, f.created_at`, [refs(items), st.at]);
+          AND (t.source_id, t.slug) IN (SELECT * FROM unnest($1::text[], $3::text[]))
+        ORDER BY t.source_id, t.slug, f.created_at`, [items.map(i => i.source_id), st.at, items.map(i => i.slug)]);
     // The earliest linking page per meeting, compared here so a start that is no real date (2026-02-30) is skipped.
     const done = rows.filter(r => {
       const start = r.start ?? '';
