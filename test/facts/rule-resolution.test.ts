@@ -1200,7 +1200,6 @@ for (const backend of testBackends()) {
       });
       const teamPage = await withRuleWriter(() =>
         engine.putPage(teamSlug, {
-          slug: teamSlug,
           type: RULE_TYPE as never,
           title: teamText,
           compiled_truth: teamContent,
@@ -1221,7 +1220,7 @@ for (const backend of testBackends()) {
         slug: teamSlug,
         revision: String(teamSnap?.revision ?? (teamPage as { knowledge_revision?: unknown }).knowledge_revision ?? '1'),
         digest: teamDigest,
-        proof: { method: 'owner_session', at: '2026-10-01T00:00:00Z', digest: approvalDigest(teamDigest, null) },
+        proof: { method: 'owner_session', by: 'owner', at: '2026-10-01T00:00:00Z', digest: approvalDigest(teamDigest, null) },
       });
 
       const meSlug = 'rules/me/private-personal-note';
@@ -1238,7 +1237,6 @@ for (const backend of testBackends()) {
       });
       const mePage = await withRuleWriter(() =>
         engine.putPage(meSlug, {
-          slug: meSlug,
           type: RULE_TYPE as never,
           title: meText,
           compiled_truth: meContent,
@@ -1260,7 +1258,7 @@ for (const backend of testBackends()) {
         slug: meSlug,
         revision: String(meSnap?.revision ?? (mePage as { knowledge_revision?: unknown }).knowledge_revision ?? '1'),
         digest: meDigest,
-        proof: { method: 'owner_session', at: '2026-10-01T00:00:00Z', digest: approvalDigest(meDigest, null) },
+        proof: { method: 'owner_session', by: 'owner', at: '2026-10-01T00:00:00Z', digest: approvalDigest(meDigest, null) },
       });
 
       await saveScopedCorrection(engine, {
@@ -1306,6 +1304,7 @@ for (const backend of testBackends()) {
           source: 'cli:remember',
           source_session: null,
           confidence: 1,
+          embedding: null,
           embedding_model: null,
           embedded_text_hash: null,
           embedded_at: null,
