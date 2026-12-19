@@ -91,8 +91,8 @@ export interface RefreshHolder { host_id: string | null; hostname: string; pid: 
 export type RefreshLiveness = 'live' | 'orphaned' | 'unknown';
 const refreshHolder = (engine: object): RefreshHolder => ({ host_id: existingHostIdFor(engine), hostname: hostname(), pid: process.pid,
   started_at: new Date(Date.now() - process.uptime() * 1000).toISOString() });
-const holderOf = (row: Pick<WorktreeRefreshRow, 'outcome'>): RefreshHolder | null => (row.outcome?.holder as RefreshHolder | undefined) ?? null;
-const describeHolder = (holder: RefreshHolder | null) => holder ? `pid ${holder.pid} on ${holder.hostname} (host ${holder.host_id ?? 'unknown'}), started ${holder.started_at}` : 'a process that recorded no holder';
+export const holderOf = (row: Pick<WorktreeRefreshRow, 'outcome'>): RefreshHolder | null => (row.outcome?.holder as RefreshHolder | undefined) ?? null;
+export const describeHolder = (holder: RefreshHolder | null) => holder ? `pid ${holder.pid} on ${holder.hostname} (host ${holder.host_id ?? 'unknown'}), started ${holder.started_at}` : 'a process that recorded no holder';
 
 const DRAIN_POLL_MS = 250;
 const SYNC_BUDGET_MS = 300_000;
@@ -1542,18 +1542,18 @@ export async function refreshHolderReport(engine: BrainEngine, row: Pick<Worktre
 }
 
 /** `gbrain sources writer status`: active refreshes (optionally of one source's worktree) with their holder and the command that moves each on. */
-export async function activeWorktreeRefreshes(engine: BrainEngine, sourceId?: string): Promise<Array<Record<string, unknown>>> {
-  const rows = await engine.executeRaw<WorktreeRefreshRow & { owner_host_id: string | null; deferred_count: number; deferred_oldest_ms: number | null }>(`SELECT f.*,w.owner_host_id::text AS owner_host_id,
+export async function activeWorktreeRefreshes(engine: BrainEngine, sourceId?: string): Promise<Array<import('./refresh-refusal-diagnosis.ts').ActiveWorktreeRefresh>> {
+  const rows = await engine.executeRaw<WorktreeRefreshRow & { owner_host_id: string | null; deferred_count: number; deferred_oldest_ms: number | null; age_ms: number | string | null; idle_ms: number | string | null }>(`SELECT f.*,w.owner_host_id::text AS owner_host_id,
+    GREATEST(0,(EXTRACT(EPOCH FROM now()-f.created_at)*1000)::bigint) AS age_ms,GREATEST(0,(EXTRACT(EPOCH FROM now()-f.updated_at)*1000)::bigint) AS idle_ms,
     (SELECT count(*)::int FROM persistence_requests d WHERE d.deferred_refresh_id=f.id AND d.state='deferred') AS deferred_count,
     (SELECT (EXTRACT(EPOCH FROM now()-min(d.created_at))*1000)::bigint FROM persistence_requests d WHERE d.deferred_refresh_id=f.id AND d.state='deferred') AS deferred_oldest_ms
-    FROM persistence_worktree_refreshes f
-    LEFT JOIN persistence_worktrees w ON w.id=f.worktree_id WHERE f.state IN ${ACTIVE_REFRESH_STATES_SQL}
+    FROM persistence_worktree_refreshes f LEFT JOIN persistence_worktrees w ON w.id=f.worktree_id WHERE f.state IN ${ACTIVE_REFRESH_STATES_SQL}
     AND ($1::text IS NULL OR $1=ANY(f.source_ids)) ORDER BY f.created_at`, [sourceId ?? null]);
   return Promise.all(rows.map(async row => {
     const report = await refreshHolderReport(engine, row);
     return { refresh_id: row.id, worktree_id: row.worktree_id, state: row.state, source_ids: row.source_ids,
-      old_head: row.old_head, target_head: row.target_head, upstream_ref: row.upstream_ref, updated_at: new Date(row.updated_at).toISOString(),
-      ...(row.outcome.refusal ? { refusal: row.outcome.refusal } : {}), ...report,
+      old_head: row.old_head, target_head: row.target_head, upstream_ref: row.upstream_ref, created_at: new Date(row.created_at).toISOString(), updated_at: new Date(row.updated_at).toISOString(),
+      age_ms: Number(row.age_ms ?? 0), idle_ms: Number(row.idle_ms ?? 0), owner_host_id: row.owner_host_id, ...(row.outcome.refusal ? { refusal: row.outcome.refusal } : {}), ...report,
       ...(Number(row.deferred_count) > 0 ? { deferred: { count: Number(row.deferred_count), oldest_age_ms: Number(row.deferred_oldest_ms ?? 0), refresh_id: row.id } } : {}),
       next: report.liveness === 'live' && row.state === 'draining' ? 'Writes to this worktree are refused while queued work drains; retry them after about a second.'
         : report.liveness === 'live' ? `Wait for it: ${describeHolder(report.holder)} holds the refresh lock and finishes it.`
