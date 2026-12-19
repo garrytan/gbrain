@@ -81,7 +81,7 @@ describe('#7080 Elixir chunks', () => {
 
   test('elixir carries its own grammar revision, so only Elixir files re-chunk', () => {
     expect(GRAMMAR_REVISIONS.elixir).toBe(1);
-    expect(grammarOnlyDrift('8;lua=1;typescript=2;tsx=2;javascript=2;python=2;ruby=2', chunkerStamp())).toEqual(new Set(['elixir']));
+    expect(grammarOnlyDrift('8;lua=1;typescript=2;tsx=2;javascript=2;python=2;ruby=2;c=1;cpp=1', chunkerStamp())).toEqual(new Set(['elixir']));
   });
 });
 
