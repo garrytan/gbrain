@@ -848,32 +848,38 @@ async function applyLadder(
       return (await applyRewrite(candidate, 'append_sslmode_require')) ?? manualStop();
     }
 
-    case 'schema_missing': {
-      try {
-        await deps.withEngine(engineConfig, async (engine) => {
-          const { tryRunPendingMigrations } = await import('../core/migrate.ts');
-          await tryRunPendingMigrations(engine);
-        });
-        applied('run_pending_migrations');
-      } catch (e) {
-        refused('run_pending_migrations', `migrations failed: ${classifyPgAccessError(e, { url, source, brainId }).message}`);
-        human.push('Fallback: gbrain apply-migrations --yes (connect directly to Postgres, not the pooler, if it persists).');
-        report.remaining = d;
-        return { code: 1, humanLines: human };
-      }
-      return finishWithReprobe();
-    }
-
+    case 'schema_missing':
     case 'pgvector_missing': {
+      const { assertNotForeignDatabase, isForeignDatabaseError } = await import('../core/foreign-database-guard.ts');
+      const action = d.reason === 'schema_missing' ? 'run_pending_migrations' : 'create_extension_vector';
       try {
         await deps.withEngine(engineConfig, async (engine) => {
-          await engine.executeRaw('CREATE EXTENSION IF NOT EXISTS vector');
+          await assertNotForeignDatabase(engine, { source });
+          if (d.reason === 'schema_missing') {
+            const { tryRunPendingMigrations } = await import('../core/migrate.ts');
+            await tryRunPendingMigrations(engine);
+          } else {
+            await engine.executeRaw('CREATE EXTENSION IF NOT EXISTS vector');
+          }
         });
-        applied('create_extension_vector');
-      } catch {
-        refused('create_extension_vector', 'the role cannot create extensions here');
-        human.push('Run manually in the SQL editor: CREATE EXTENSION IF NOT EXISTS vector;');
-        report.remaining = d;
+        applied(action);
+      } catch (e) {
+        if (isForeignDatabaseError(e)) {
+          refused(action, e.message);
+          human.push(e.message, ...(e.suggestion ? [e.suggestion] : []));
+          const refusalDiag: PgAccessDiagnosis = { ...d, message: e.message, fix: undefined };
+          refusalDiag.remediation = e.suggestion ?? e.message;
+          report.tier = 'manual';
+          report.remaining = refusalDiag;
+        } else if (d.reason === 'schema_missing') {
+          refused(action, `migrations failed: ${classifyPgAccessError(e, { url, source, brainId }).message}`);
+          human.push('Fallback: gbrain apply-migrations --yes (connect directly to Postgres, not the pooler, if it persists).');
+          report.remaining = d;
+        } else {
+          refused(action, 'the role cannot create extensions here');
+          human.push('Run manually in the SQL editor: CREATE EXTENSION IF NOT EXISTS vector;');
+          report.remaining = d;
+        }
         return { code: 1, humanLines: human };
       }
       return finishWithReprobe();
