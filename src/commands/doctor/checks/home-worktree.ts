@@ -59,7 +59,8 @@ export function buildHomeDirInWorktreeCheck(
   // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- $HOME from the operator's own environment; same normalization
   const home = rawHome ? resolve(rawHome) : rawHome;
   let worktreeRoot: string | null = null;
-  if (gbrainHome && home && gbrainHome.startsWith(home + '/')) {
+  // #11972: resolve() keeps the separator only on the filesystem root (HOME=/), which already ends in one.
+  if (gbrainHome && home && gbrainHome.startsWith(home.endsWith('/') ? home : home + '/')) {
     // Walk up from gbrainHome's parent toward $HOME, stopping at $HOME.
     // We don't check gbrainHome itself: a `.git` directly inside ~/.gbrain
     // isn't a containing-worktree, it would be a brain repo cloned there.
