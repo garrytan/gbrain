@@ -124,10 +124,7 @@ async function assembleScopedTurn(engine: BrainEngine, sourceId: string, req: Tu
     // lexical-arms switch reverts a false-fire regression on the NEXT turn
     // (adversarial F3).
     lexicalArms: lexicalArmsEnabled(loadConfig()),
-    ...(() => {
-      const proj = (req as unknown as { project?: unknown }).project;
-      return typeof proj === 'string' && proj.trim() ? { project: proj.trim() } : {};
-    })(),
+    ...(typeof req.project === 'string' && req.project.trim() ? { project: req.project.trim() } : {}),
     ...(innerDeadlineAt !== undefined ? { deadlineAt: innerDeadlineAt } : {}),
   });
   if (base.bounded_memory?.outcome === 'opaque_unknown') return base;

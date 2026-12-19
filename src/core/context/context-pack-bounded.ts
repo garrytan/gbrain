@@ -8,6 +8,7 @@ import type { BriefView } from './proactive-brief.ts';
 import type { AssembleTurnContextOpts, EntityFact, TurnContextFact, TurnContextResult } from './turn-context.ts';
 import { NO_SOURCES } from '../source-id.ts';
 import {
+  callerAccessRecord,
   callerIsOwner,
   callerRelaxesPrivacy,
   privateFactSources,
@@ -15,7 +16,7 @@ import {
   remotePrivacyRelaxed,
   withCallerAccess,
 } from '../search/private-visibility.ts';
-import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
+import { isEngineCapabilityRefusal } from '../engine-capability-refusal.ts';
 import {
   getTaggedRecordVisibility,
   isBoundedMemoryEnabled,
@@ -37,6 +38,7 @@ const SENTINEL_SOURCES = new Set<string>([NO_SOURCES, '__none__', '__denied__', 
  * search.remote_private_pages=visible, and caller owner/private grants never bleed in.
  */
 export function withStrictWorldAccess<T>(fn: () => T): T {
+  const basePolicy = callerAccessRecord()?.remotePolicy;
   return withCallerAccess(
     {
       identity: [],
@@ -44,7 +46,7 @@ export function withStrictWorldAccess<T>(fn: () => T): T {
       audienceIdentities: [],
       actor: null,
       satisfiedRuleIds: [],
-      folderCoverage: [],
+      liveFolderCoverage: true,
       privateReadableSources: [],
       privateFactSources: [],
       hidePrivate: true,
@@ -57,7 +59,14 @@ export function withStrictWorldAccess<T>(fn: () => T): T {
       labelledOnly: false,
       applyRemoteReadPolicy: true,
       restricted: true,
-      remotePolicy: null,
+      remotePolicy: {
+        privacyRelaxed: false,
+        restricted: true,
+        ownerMember: null,
+        ownerReadsRestricted: false,
+        membersReadLineage: false,
+        ...(basePolicy?.schemaVersion !== undefined ? { schemaVersion: basePolicy.schemaVersion } : {}),
+      },
     },
     fn,
   );
@@ -250,6 +259,7 @@ async function probePendingProjectionFailures(
   excludePrivate: boolean,
   deadlineExpired: boolean,
   deadlineAtMs?: number | null,
+  strictWorld = false,
 ): Promise<BoundedMemoryCoverageFailure[]> {
   if (deadlineExpired || sources.length === 0) return [];
   const eng = engine as unknown as {
@@ -265,13 +275,21 @@ async function probePendingProjectionFailures(
       : PROJECTION_PROBE_TIMEOUT_MS;
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
+    const runProbe = () =>
+      probeProjectionReadiness(engine, { sourceIds: [...sources], excludePrivate: strictWorld ? true : excludePrivate });
+    const probePromise = strictWorld ? withStrictWorldAccess(runProbe) : runProbe();
     const raced = await Promise.race([
-      probeProjectionReadiness(engine, { sourceIds: [...sources], excludePrivate }),
+      probePromise,
       new Promise<typeof PROJECTION_PROBE_TIMEOUT>((resolve) => {
         timer = setTimeout(() => resolve(PROJECTION_PROBE_TIMEOUT), timeoutMs);
+        if (typeof timer === 'object' && timer !== null && 'unref' in timer && typeof (timer as NodeJS.Timeout).unref === 'function') {
+          (timer as NodeJS.Timeout).unref();
+        }
       }),
     ]);
     if (raced === PROJECTION_PROBE_TIMEOUT) {
+      // silent-read-ok: discard late rejection from timed-out optional readiness probe
+      probePromise.catch(() => {});
       return [
         {
           code: 'deadline_exceeded',
@@ -305,13 +323,12 @@ async function probePendingProjectionFailures(
       ];
     }
     return [];
-  } catch (err) { // silent-read-ok: projection readiness errors surface an observable stale_index failure (except capability refusals)
-    rethrowCapabilityRefusal(err);
+  } catch (err) { // silent-read-ok: optional readiness probe errors (including Rust policy capability refusals) degrade coverage without aborting assembly
     return [
       {
         code: 'stale_index',
         stage: 'projection_readiness',
-        reason: 'readiness_error',
+        reason: isEngineCapabilityRefusal(err) ? 'readiness_unsupported' : 'readiness_error',
         observable: true,
         affects_completeness: true,
       },
@@ -519,7 +536,7 @@ export async function attachTurnBoundedMemory(
   }
   const [widenedPrivateRead, projectionFailures] = await Promise.all([
     isPrivacyWidenedForEngine(engine, deadlineExpired),
-    probePendingProjectionFailures(engine, [opts.sourceId], true, deadlineExpired, meta.deadlineAt),
+    probePendingProjectionFailures(engine, [opts.sourceId], true, deadlineExpired, meta.deadlineAt, true),
   ]);
   if (projectionFailures.length > 0) extraFailures.push(...projectionFailures);
   const bounded_memory = await buildBoundedMemoryResponse({
@@ -603,7 +620,7 @@ export async function attachPackBoundedMemory(
   }
   const [engineWidened, projectionFailures] = await Promise.all([
     isPrivacyWidenedForEngine(engine, deadlineExpired),
-    probePendingProjectionFailures(engine, packAllowedSources, meta.remote, deadlineExpired, meta.deadlineAt),
+    probePendingProjectionFailures(engine, packAllowedSources, meta.remote, deadlineExpired, meta.deadlineAt, boundedSurface !== 'context_pack_pull'),
   ]);
   if (projectionFailures.length > 0) extraFailures.push(...projectionFailures);
   const widenedPrivateRead = !meta.remote || engineWidened;

@@ -2,8 +2,8 @@
   "golden": {
     "exitCode": 0,
     "stderr": "",
-    "stdoutBytes": 357673,
-    "stdoutSha256": "8702cb66bf81076882416b16ba22d9db3d583bca10c467429c2d2be8b1ad04a0",
+    "stdoutBytes": 357854,
+    "stdoutSha256": "41e5c93ce22472568b4246add8d22b10b887f4a6bac3fb06f44ca872862d7f71",
     "toolNames": [
       "remember",
       "entity",
@@ -8660,6 +8660,7 @@
           "min_trust": "string?",
           "prefer_source_id": "string?",
           "profile": "boolean?",
+          "project": "string?",
           "session_id": "string?",
           "since": "string?",
           "source_id": "string?"
@@ -8749,6 +8750,10 @@
             "profile": {
               "description": "true: add your own profile (facets, constraints, relationships, preferences).",
               "type": "boolean"
+            },
+            "project": {
+              "description": "Authorized project scope for project-scoped bounded memory items.",
+              "type": "string"
             },
             "session_id": {
               "description": "Opaque session id.",

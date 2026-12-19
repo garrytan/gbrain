@@ -1,6 +1,7 @@
 import type { BrainEngine } from '../engine.ts';
 import type { PageReadScope } from '../types.ts';
 import { isEngineCapabilityRefusal } from '../engine-capability-refusal.ts';
+import { callerAccessRecord, currentCallerAccess } from './private-visibility.ts';
 import {
   readProjectionReadinessViaRaw,
   readProjectionReadinessGenerationViaRaw,
@@ -49,9 +50,19 @@ export function __resetProjectionReadinessCacheForTests(): void { readinessCache
 /** Every input the probe's SQL reads from the caller, normalized so equal scopes share one key. */
 function scopeKey(scope: ProjectionReadinessScope): string {
   const sorted = (values?: string[]) => values === undefined ? null : [...new Set(values)].sort();
-  return JSON.stringify([scope.sourceId ?? null, sorted(scope.sourceIds), scope.excludePrivate === true, scope.requireSafeChunks === true,
+  const access = currentCallerAccess();
+  const hasRecord = callerAccessRecord() !== null;
+  return JSON.stringify([
+    scope.sourceId ?? null, sorted(scope.sourceIds), scope.excludePrivate === true, scope.requireSafeChunks === true,
     scope.minTrust ?? null, scope.suppressFlagged === true, scope.beforeDate ?? null, scope.beforeDateInclusive === true,
-    scope.pageKind ?? null, sorted(scope.types), sorted(scope.excludeSlugPrefixes)]);
+    scope.pageKind ?? null, sorted(scope.types), sorted(scope.excludeSlugPrefixes),
+    hasRecord, access.hidePrivate, access.owner, access.ownerReads === true, access.strictScopedPrivacy === true,
+    access.restricted, access.lineage, access.ownerReadsRestricted, access.labelledOnly,
+    access.liveFolderCoverage === true, access.applyRemoteReadPolicy,
+    access.remotePolicy?.privacyRelaxed ?? null, access.remotePolicy?.restricted ?? null,
+    access.identity, access.audienceIdentities, access.satisfiedRuleIds, access.privateReadableSources,
+    access.folderCoverage,
+  ]);
 }
 
 /**

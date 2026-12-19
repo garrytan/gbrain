@@ -486,7 +486,7 @@ export async function assembleTurnContext(
       armFailures.push(mapErrorToCoverageFailure(err, 'volunteer_gate'));
       volunteered = [];
     }
-    await appendRelationshipNotes(engine, [...pointers, ...volunteered]);
+    await withStrictWorldAccess(() => appendRelationshipNotes(engine, [...pointers, ...volunteered]));
     return { pointers, volunteered };
   })();
 

@@ -385,6 +385,11 @@ export function sanitizeBoundedMemoryItem(
     item.reason_relevant.summary,
     typeof item.reason_relevant.matched_cue === 'string' ? item.reason_relevant.matched_cue : '',
     typeof item.selection_signals?.dedupe_key === 'string' ? item.selection_signals.dedupe_key : '',
+    typeof item.date.observed_at === 'string' ? item.date.observed_at : '',
+    typeof item.date.recorded_at === 'string' ? item.date.recorded_at : '',
+    typeof item.date.effective_from === 'string' ? item.date.effective_from : '',
+    typeof item.date.effective_until === 'string' ? item.date.effective_until : '',
+    typeof item.expiry.expires_at === 'string' ? item.expiry.expires_at : '',
   ];
   const echoes: EchoDictionary = new Map();
   for (const s of allStrings) {
