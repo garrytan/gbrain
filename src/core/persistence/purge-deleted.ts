@@ -870,15 +870,17 @@ async function runCoordinatedPurgeWaves(
             stillPending.push({ item: t, state: current?.state ?? t.admitted.row.state });
           }
         }
-        // Pin deferral only to a pending tail on the SAME FIFO worktree_id queue as item so a separate queue
-        // (e.g., DB-only vs file-backed) can never commit early and release the hold while item is still running.
-        const itemWorktree = item.admitted.row.worktree_id ?? null;
-        const tail = stillPending.filter(p => (p.item.admitted.row.worktree_id ?? null) === itemWorktree).at(-1);
+        // Pin deferral to the wave tail and track EVERY other pending member (including item and any different-worktree
+        // trailing member) as companions so reconciliation holds until all settle and surfaces every terminal failure.
+        const tail = stillPending.at(-1);
         if (tail && deferral && principal) {
           const tailErr = new OperationError('write_pending', `Purge request ${tail.item.admitted.row.request_id} is still pending.`,
             `The wave tail purge request is still pending after the publish wait; inspect it with ${writeStatusCommand(tail.item.admitted.row.request_id)} and let the next run reconcile it.`);
           tailErr.writeRequest = { request_id: tail.item.admitted.row.request_id, state: tail.state === 'queued' ? 'queued' : 'running', retry_after_ms: 1000 };
-          const entry = await deferral.defer(tailErr, { sourceId: tail.item.row.source_id, subject: `${tail.item.row.source_id}/${tail.item.row.slug}`, principal });
+          const companions = [item, ...stillPending.map(p => p.item)]
+            .filter(m => m !== tail.item)
+            .map(m => ({ subject: `${m.row.source_id}/${m.row.slug}`, requestId: m.admitted.row.request_id }));
+          const entry = await deferral.defer(tailErr, { sourceId: tail.item.row.source_id, subject: `${tail.item.row.source_id}/${tail.item.row.slug}`, principal, companions });
           const heldFirst = deferral.hold(item.row.source_id);
           const pinnedId = (entry ?? heldFirst)!.request_id;
           acc.blocked.push({ source_id: item.row.source_id, slug: item.row.slug, code: DREAM_WRITE_DEFERRED_CODE,

@@ -808,11 +808,7 @@ async function expireDeletedPageFactsManaged(engine: BrainEngine, authority: Mai
         const expired = Array.isArray(outcome?.expired) ? outcome.expired.map(Number) : [];
         if (expired.length > 0) return expired;
         if (stillHeld === undefined) {
-          const holds = await listFenceHolds(engine, [sourceId], slug);
-          const deletedAtMs = new Date(snapshot.page.deleted_at).getTime();
-          stillHeld = holds.some(h => h.kind === FACT_FENCE_KIND && h.reason === 'no_proof' && h.writer === 'deleted_page'
-            && !(snapshot.page.body_storage === 'segmented' && h.read === 'segmented')
-            && new Date(h.since).getTime() >= deletedAtMs);
+          stillHeld = !(await deletedPagesWithActiveFacts(engine, sourceId)).some(c => c.slug === slug);
         }
         if (stillHeld) return [];
       }
@@ -1439,6 +1435,7 @@ async function deletedPagesWithActiveFacts(engine: BrainEngine, sourceId: string
 async function expireDeletedPagesUnmanaged(engine: BrainEngine, sourceId: string,
   warnings: string[], signal?: AbortSignal, deadlineMs?: number): Promise<Array<{ id: number }>> {
   const expired: Array<{ id: number }> = [];
+  const run = new ItemRun('extract_facts.expire_deleted');
   const candidates = await deletedPagesWithActiveFacts(engine, sourceId);
   for (let i = 0; i < candidates.length; i++) {
     if (i > 0 && i % FACTS_WALK_YIELD_EVERY === 0) await new Promise(r => setTimeout(r, 0));
@@ -1449,10 +1446,12 @@ async function expireDeletedPagesUnmanaged(engine: BrainEngine, sourceId: string
         await tx.lockPageKeys([{ sourceId, slug }]);
         return expireDeletedPageFacts(tx, sourceId, slug, null);
       })).map(id => ({ id })));
+      run.succeed();
     } catch (error) {
       if (isAborted(signal)) throw error;
       rethrowCapabilityRefusal(error);
-      warnings.push(`FACTS_EXPIRE_FAILED: ${slug}: ${(error instanceof Error ? error.message : String(error)).slice(0, 200)}`);
+      const failure = run.fail(slug, error);
+      warnings.push(`FACTS_EXPIRE_FAILED: ${slug}: ${failure.code}: ${failure.message.slice(0, 200)}`);
     }
   }
   return expired;

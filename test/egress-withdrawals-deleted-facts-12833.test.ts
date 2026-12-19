@@ -655,10 +655,32 @@ describe('#12833 egress, deleted-page convergence, and concept prefetch', () => 
         const deferrals = await readDreamWriteDeferrals(engine);
         expect(deferrals).toHaveLength(1);
         expect(deferrals[0]!.subject).toBe(`${sourceId}/notes/wave-c`);
+        expect(deferrals[0]!.companions?.map(c => c.subject)).toEqual([`${sourceId}/notes/wave-a`]);
+        // Simulate wave-a (companion) failing terminally while wave-c (tail) commits: next run must surface wave-a's failure!
+        await engine.executeRaw(
+          `UPDATE persistence_requests SET state='failed', error_code='storage_error', error_message='companion late failure', completed_at=now()
+             WHERE source_id=$1 AND operation='delete_page' AND slug='notes/wave-a'`,
+          [sourceId],
+        );
+        await engine.executeRaw(
+          `UPDATE persistence_requests SET state='committed', completed_at=now()
+             WHERE source_id=$1 AND operation='delete_page' AND slug='notes/wave-c'`,
+          [sourceId],
+        );
+        clearInterval(timer);
+        await lock.release();
+        const res2 = await purgeDeletedPagesCoordinated(engine, 72, {
+          allowBulkPurge: true,
+          only: page => page.slug === 'notes/wave-a',
+        });
+        expect(res2.failed).toBe(1);
+        expect(res2.error?.code).toBe('managed_purge_failed');
+        expect(res2.blocked.some(b => b.slug === 'notes/wave-a' && b.code === 'storage_error')).toBe(true);
+        expect(await readDreamWriteDeferrals(engine)).toEqual([]);
       } finally {
         clearInterval(timer);
         __setMaintenanceWriteWaitForTests(null);
-        await lock.release();
+        await lock.release().catch(() => {});
       }
     });
   }, 120_000);
