@@ -17,6 +17,9 @@
  */
 import { describe, test, expect } from 'bun:test';
 import { spawnSync } from 'child_process';
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'fs';
+import { tmpdir } from 'os';
+import { join } from 'path';
 import {
   validateCommandFlags,
   findUnknownFlag,
@@ -418,5 +421,59 @@ describe('#5700 subprocess smoke — the reported invocation fails loud', () => 
     expect(r.status).toBe(0);
     expect(r.stdout).toContain('gbrain put <slug> [options] < file   (--content read from stdin)');
     expect(r.stdout).toMatch(/--content .*\(required: --content needs a value; omit --content, or put it last, to read stdin\)/);
+  });
+});
+
+describe('init --embedding-dimensions takes a positive whole number only', () => {
+  const initIn = (home: string, dims: string, extra: string[] = []) =>
+    spawnSync('bun', ['src/cli.ts', 'init', '--pglite', '--path', join(home, 'brain'),
+      '--embedding-model', 'ollama:nomic-embed-text', '--embedding-dimensions', dims,
+      '--skip-embed-check', '--non-interactive', ...extra], {
+      encoding: 'utf-8',
+      timeout: 120_000,
+      env: { ...process.env, GBRAIN_HOME: home, GBRAIN_SKIP_STARTUP_HOOKS: '1' },
+    });
+  const withHome = (fn: (home: string) => void) => {
+    const home = mkdtempSync(join(tmpdir(), 'gbrain-init-dims-'));
+    try { fn(home); } finally { rmSync(home, { recursive: true, force: true }); }
+  };
+  const configPath = (home: string) => join(home, '.gbrain', 'config.json');
+
+  test('7G8 is refused before anything is written, instead of building a 7-dim brain', () => {
+    withHome(home => {
+      const r = initIn(home, '7G8');
+      expect(r.status).toBe(2);
+      expect(r.stderr).toContain("gbrain init: --embedding-dimensions needs a positive whole number, got '7G8'");
+      expect(existsSync(configPath(home))).toBe(false);
+      expect(existsSync(join(home, 'brain'))).toBe(false);
+    });
+  });
+
+  for (const bad of ['abc', '0', '1.5', '1O24', '+768', '768 ']) {
+    test(`${JSON.stringify(bad)} is refused with the value named`, () => {
+      withHome(home => {
+        const r = initIn(home, bad);
+        expect(r.status).toBe(2);
+        expect(r.stderr).toContain(`needs a positive whole number, got '${bad}'`);
+        expect(existsSync(configPath(home))).toBe(false);
+      });
+    });
+  }
+
+  test('--json reports the refusal as invalid_params', () => {
+    withHome(home => {
+      const r = initIn(home, 'abc', ['--json']);
+      expect(r.status).toBe(2);
+      expect(r.stdout + r.stderr).toContain('invalid_params');
+      expect(existsSync(configPath(home))).toBe(false);
+    });
+  });
+
+  test('a valid width is still saved as given', () => {
+    withHome(home => {
+      const r = initIn(home, '768');
+      expect(r.status).toBe(0);
+      expect(JSON.parse(readFileSync(configPath(home), 'utf-8')).embedding_dimensions).toBe(768);
+    });
   });
 });
