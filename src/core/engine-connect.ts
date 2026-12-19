@@ -106,6 +106,20 @@ function isLiveServeLockError(err: unknown): boolean {
   return err instanceof Error && err.name === 'LiveServeLockError';
 }
 
+/**
+ * Connect for a CLI call that the delegation check left on the engine path. That check runs before the lock wait: a
+ * `gbrain serve` that takes the brain while this command waits for another holder (an agent session starting as the
+ * other command ends) can answer through its owner socket, so `handToServe` runs the call there instead of the connect
+ * failing pglite_busy ("kill <pid>"). Null when the serve answered it.
+ */
+export async function connectOrHandToServe(connect: () => Promise<BrainEngine>, handToServe: (() => Promise<boolean>) | null): Promise<BrainEngine | null> {
+  try { return await connect(); }
+  catch (err) {
+    if (handToServe && isLiveServeLockError(err) && await handToServe()) return null;
+    throw err;
+  }
+}
+
 const LIVE_SERVE_RETRY_BACKOFF_MS = [50, 100, 200, 400, 500] as const;
 
 /**

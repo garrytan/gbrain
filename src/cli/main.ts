@@ -635,17 +635,16 @@ async function runSharedOperation(command: string, subArgs: string[], cliOpts: C
 
   // The live PGLite owner exposes canonical operations over a dedicated
   // local socket. Delegate before opening a competing engine connection.
-  if (cliOpts.as === undefined && !enforcedClass) { // GBRA-218: a --as preview runs in this process (the owner socket carries no member identity); G2: so does an enforced member
-    const { runDelegatedCliOperation } = await import('../commands/persistence-delegate.ts');
-    if (await runDelegatedCliOperation(op.name, params, cfgPre, {
-      brain: cliOpts.brain, timeoutMs: cliOpts.timeoutMs ?? undefined, ...(cliOpts.room !== undefined ? { room: cliOpts.room } : {}),
-      emitResponseMeta: captureRetrievalMeta,
-    }, formatResult)) return;
-  }
+  const delegable = cliOpts.as === undefined && !enforcedClass; // GBRA-218: a --as preview runs in this process (the owner socket carries no member identity); G2: so does an enforced member
+  const delegate = async () => (await import('../commands/persistence-delegate.ts')).runDelegatedCliOperation(op.name, params, cfgPre, {
+    brain: cliOpts.brain, timeoutMs: cliOpts.timeoutMs ?? undefined, ...(cliOpts.room !== undefined ? { room: cliOpts.room } : {}),
+    emitResponseMeta: captureRetrievalMeta,
+  }, formatResult);
+  if (delegable && await delegate()) return;
 
   const busy = await memberReadBesideServe(op.name, cliOpts.as, cfgPre, cliOpts.brain); if (busy) exitCliError(busy, command); // G8: a member read is not the serve's owner answer
   // No live serve owns the selected brain; connect through the normal lock path.
-  const engine = await timeCliPhase('connect', () => connectEngine({ oneShotRead: op.scope === 'read' || (op.mutating === true && params.dry_run === true), readOnly: op.mutating === true && params.dry_run === true }));
+  const engine = await connectOrHandToServe(() => timeCliPhase('connect', () => connectEngine({ oneShotRead: op.scope === 'read' || (op.mutating === true && params.dry_run === true), readOnly: op.mutating === true && params.dry_run === true })), delegable ? delegate : null); if (!engine) return;
   // #2084: the teardown contract (bounded drain of every background-work sink,
   // bounded disconnect, computed-deadline backstop) lives in finishCliTeardown
   // — see src/core/cli-force-exit.ts for the full design. The hard-deadline
@@ -2668,7 +2667,7 @@ async function dispatchReadOnlyCommand(engine: BrainEngine, command: string, arg
 // re-exported) so cli.ts's own connectEngine() call sites bind it locally.
 import { buildGatewayConfig } from '../core/ai/build-gateway-config.ts';
 export { buildGatewayConfig };
-import { connectEngineForServe, liveServeWaitMsForCliCommand, noBrainError, retryOnLiveServeLock, takeStartupConfigSnapshot, type EngineConnectHooks, type EngineConnectOptions } from '../core/engine-connect.ts';
+import { connectEngineForServe, connectOrHandToServe, liveServeWaitMsForCliCommand, noBrainError, retryOnLiveServeLock, takeStartupConfigSnapshot, type EngineConnectHooks, type EngineConnectOptions } from '../core/engine-connect.ts';
 import { isReadOnlyEngine } from '../core/read-only-state.ts';
 import { withCliReadOnlyConnectOpts } from '../core/cli-read-only.ts';
 
