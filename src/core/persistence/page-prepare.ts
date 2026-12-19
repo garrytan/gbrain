@@ -115,7 +115,8 @@ import { assertNotLoweringTrust, holdPrivacyLabels, isFenceEditWrite, labelGuard
   type HeldPrivacyLabels, type LabelGuard } from '../trust/page-write.ts';
 import { compareTrust, maxTrust, type TrustTier, type WriteTrust } from '../trust/tier.ts';
 import { suppliedTrustMarkerView } from '../trust/channel.ts';
-import { gateField, gateInput } from '../trust/gate-outcomes.ts';
+import { gateInput } from '../trust/gate-outcomes.ts';
+import { captureBenignSegmentedTagAck, captureBenignTranscriptAck, reapplyPreservedTranscriptAck, resolvePageGateAfterApply, tagsHaveInstructionHit, type PriorAcknowledgedReceipt } from '../trust/transcript-metadata-edit.ts';
 import { PUSH_SCAN_MAX_FILE_BYTES } from '../page-size-policy.ts';
 import { fileContentHash, FileBytes, isStreamedContent, LARGE_FILE_MIN_BYTES, StreamedFileContent } from './large-file.ts';
 import { bindOrigin } from './origin-guard.ts';
@@ -1042,7 +1043,7 @@ export async function prepareSegmentedTagMutation(engine: BrainEngine, row: Writ
   const trust = pageWriteTrust(row, snapshot.page.frontmatter);
   const gateTrust = pageGateTrust(row, trust, storedTier);
   if (!noop && gateTrust && writeGateApplies(gateTrust.tier, (await loadImportSanityConfig(engine)).writeGate ?? DEFAULT_WRITE_GATE_CONFIG)
-    && gateTrust.tier === 'external_untrusted') return null;
+    && (gateTrust.tier === 'external_untrusted' || tagsHaveInstructionHit(tags, snapshot.page.frontmatter))) return null;
   const pageId = Number(snapshot.page.id);
   const hash = noop ? snapshot.page.content_hash : await segmentedContentHash(engine, snapshot, tags);
   const file = row.worktree_id ? await prepareFileTarget(engine, row, snapshot, await unreadPageFile(engine, { ...snapshot, tags }), undefined,
@@ -1051,11 +1052,13 @@ export async function prepareSegmentedTagMutation(engine: BrainEngine, row: Writ
   return { observedRevision: snapshot.revision, noop, file, ...await pageDatabaseOnlyPublication(engine, row, file), ...(trust ? { trust } : {}),
     apply: async tx => {
       if (noop) return { ...pageNoopAdvisories(row), status: 'skipped', slug: row.slug, source_id: row.source_id, noop: true, chunks: 0, chunk_skip_reason: 'write_skipped' };
+      const priorAck = await captureBenignSegmentedTagAck(tx, snapshot, tags);
       await tx.createVersion(row.slug, source);
       for (const tag of snapshot.tags) if (!tags.includes(tag)) await tx.removeTag(row.slug, tag, source);
       for (const tag of tags) if (!snapshot.tags.includes(tag)) await tx.addTag(row.slug, tag, source);
       await tx.executeRaw('UPDATE pages SET content_hash=$2, updated_at=now() WHERE id=$1', [pageId, hash]);
       if (sealed) await sealSegmentedPage(tx, pageId);
+      if (priorAck) await reapplyPreservedTranscriptAck(tx, { pageId, contentHash: '', detectorVersion: -1, priorAck });
       segmentedTagWork.flips++;
       return { ...remoteLinkHint(row), status: 'created_or_updated', slug: row.slug, source_id: row.source_id, chunks: 0, noop: false,
         searchable: isQuarantined(snapshot.page.frontmatter) ? false : sealed ? true : 'pending', ...await sizeStateField(tx, row.source_id, row.slug, snapshot.page) };
@@ -1291,7 +1294,7 @@ async function prepareInlineOrSegmentedMutation(unbounded: BrainEngine, row: Wri
     ingested_via: typeof p.ingested_via === 'string' ? p.ingested_via : null,
     keepIngestColumns: keepsIngestColumns(row),
     content_author: row.authority.remote ? `mcp:${row.operation}` : typeof p.content_author === 'string' ? p.content_author : typeof p.ingested_via === 'string' ? p.ingested_via : null,
-    ...(gateTrust ? { writeGate: gateInput(gateTrust, row.id) } : {}),
+    ...(gateTrust ? { writeGate: { ...gateInput(gateTrust, row.id), ...(versionTags ? { replaceTags: versionTags } : snapshot?.tags?.length ? { existingTags: snapshot.tags } : {}) } } : {}),
     // Provenance compares the caller's page with the stored one, so it runs before the server's trust marker is stamped.
     prepareFrontmatter: page => {
       provenance = putProvenance(row, snapshot, page);
@@ -1379,13 +1382,14 @@ async function prepareInlineOrSegmentedMutation(unbounded: BrainEngine, row: Wri
     validate: async tx => { await ready.validate(tx); await core?.validate(tx); if ((!noop || heldLabels !== null) && snapshot) assertNotLoweringTrust(row, trust, await storedPageTier(tx, row.source_id, row.slug)); await assertLabelGuardUnchanged(tx, row, trust, snapshot?.page ?? null, storedTier, incoming, labelGuard); await assertRebuildMembersUnchanged(tx, row, p); },
     apply: async (tx, preimage) => {
     let autoLinks: Awaited<ReturnType<NonNullable<typeof links>['apply']>> | undefined;
-    let removedTimeline: TimelineRowsRemoved | null = null;
-    let lowered: { proposal_ref: string } | null = null;
-    let contested: string[] = [];
-    let projectionPending = false;
-    let segmentedWrite = false;
+    let removedTimeline: TimelineRowsRemoved | null = null, lowered: { proposal_ref: string } | null = null, priorAck: PriorAcknowledgedReceipt | null = null;
+    let contested: string[] = [], projectionPending = false, segmentedWrite = false;
     if (!noop) {
       const prior = snapshot ? await storedPageTier(tx, row.source_id, row.slug) : null;
+      const bodyUnchanged = snapshot !== null && !bodyUnread(snapshot.page)
+        && (snapshot.page.compiled_truth ?? '') === (ready.parsedPage.compiled_truth ?? '')
+        && (snapshot.page.timeline ?? '') === (ready.parsedPage.timeline ?? '');
+      priorAck = await captureBenignTranscriptAck(tx, row, snapshot, { ...callerPage, tags }, ready.result.gate, bodyUnchanged);
       // ENG-1: a managed fence edit keeps the page's tier; CEO-12: an agent rewrite that lowers a page files a queue item.
       const applied = await (isFenceEditWrite(row) ? withTrustKeep(tx, ['pages'], () => ready.apply(tx, lean ? preimage : undefined)) : ready.apply(tx, lean ? preimage : undefined));
       projectionPending = applied?.segmented?.complete === false || applied?.projectionPending === true;
@@ -1434,7 +1438,7 @@ async function prepareInlineOrSegmentedMutation(unbounded: BrainEngine, row: Wri
       lowered = await recordAgentPageLowering(tx, row, { tier: labelGuard.tier ?? storedTier!, revision: snapshot.revision, pageTier: storedTier }, undefined, heldLabels);
     }
     const coreUsage = core?.usage();
-    const gate = noop ? undefined : gateField(ready.result.gate, `p:${row.source_id}/${row.slug}`, null);
+    const gate = await resolvePageGateAfterApply(tx, { noop, sourceId: row.source_id, slug: row.slug, pageId: snapshot ? Number(snapshot.page.id) : undefined, assessment: ready.result.gate, priorAck });
     // #6722: a large or embed_skip page says what this write left its embedding in.
     const sizeState = noop ? {} : await sizeStateField(tx, row.source_id, row.slug, ready.parsedPage);
     return { ...advisories, ...(autoLinks ? {auto_links:autoLinks} : {}), ...(coreUsage ? { core: coreUsage } : {}),

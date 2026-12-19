@@ -5381,7 +5381,10 @@
           "11 detector_error boolean/bool NOT NULL DEFAULT false",
           "12 request_id text/text NULL",
           "13 created_at timestamp with time zone/timestamptz NOT NULL DEFAULT now()",
-          "14 last_seen_at timestamp with time zone/timestamptz NOT NULL DEFAULT now()"
+          "14 last_seen_at timestamp with time zone/timestamptz NOT NULL DEFAULT now()",
+          "15 acknowledged_at timestamp with time zone/timestamptz NULL",
+          "16 acknowledged_by text/text NULL",
+          "17 acknowledged_revision text/text NULL"
         ],
         "flags": "relkind=r rls=true force_rls=false"
       }
