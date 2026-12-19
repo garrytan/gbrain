@@ -8028,6 +8028,11 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
         "description": "true: add what needs you this week at home and on your teams (at_risk field).",
         "fullSurfaceOnly": true,
         "actsWhenTrue": true
+      },
+      "project": {
+        "type": "string",
+        "description": "Authorized project scope for project-scoped bounded memory items.",
+        "fullSurfaceOnly": true
       }
     },
     "scope": "read",

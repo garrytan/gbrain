@@ -132,6 +132,7 @@ export const BRAIN_CHECK_NAMES: ReadonlySet<string> = new Set([
   // GBRA-504: guest sources, their writers and the owner credentials that read them (doctor/checks/guest-source.ts).
   'guest_source',
   'extractor_facts_expired',
+  'legacy_facts_read_guard',
   'unwithdrawn_facts',
   'purged_page_facts',
   'loop_facts_drift',

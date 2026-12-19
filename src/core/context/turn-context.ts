@@ -454,7 +454,7 @@ export async function assembleTurnContext(
     try {
       candidates = extractCandidatesFromWindow(window);
       if (candidates.length) {
-        block = await resolveEntitiesToPointers(engine, opts.sourceId, candidates, {
+        block = await withStrictWorldAccess(() => resolveEntitiesToPointers(engine, opts.sourceId, candidates, {
           priorContextText: opts.priorContextText,
           suppression: 'slug-only',
           maxPointers: Math.max(DEFAULT_MAX_POINTERS, VOLUNTEER_MAX_PAGES_CAP * 2),
@@ -463,7 +463,7 @@ export async function assembleTurnContext(
           eligibility: policy,
           onWithheld,
           onDegraded: (stage, err) => armFailures.push(mapErrorToCoverageFailure(err, stage)),
-        });
+        }));
         pointers = block?.pointers.slice(0, DEFAULT_MAX_POINTERS) ?? [];
       }
     } catch (err) { // silent-read-ok: reflex pointer failure degrades arm without aborting turn assembly
@@ -486,7 +486,7 @@ export async function assembleTurnContext(
       armFailures.push(mapErrorToCoverageFailure(err, 'volunteer_gate'));
       volunteered = [];
     }
-    await appendRelationshipNotes(engine, [...pointers, ...volunteered]);
+    await withStrictWorldAccess(() => appendRelationshipNotes(engine, [...pointers, ...volunteered]));
     return { pointers, volunteered };
   })();
 
@@ -559,9 +559,9 @@ export async function assembleTurnContext(
 
   const s6 = turnDeadlineAt !== undefined && Date.now() >= turnDeadlineAt
     ? null
-    : await s6Module.then((m) => m.applyRecallNeeded(engine, recall, {
+    : await s6Module.then((m) => withStrictWorldAccess(() => m.applyRecallNeeded(engine, recall, {
       startedAt, prompt: window.at(-1)?.text ?? '', priorContextText: opts.priorContextText, pointers: budget.pointers, volunteered: budget.volunteered,
-    })).catch(() => null);
+    }))).catch(() => null);
   if (s6?.window) {
     budget = renderWithinBudget(s6.window.pointers, s6.window.volunteered, rawFacts, maxBytes);
   }

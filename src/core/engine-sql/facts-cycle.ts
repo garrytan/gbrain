@@ -1,4 +1,6 @@
 
+import { projectionEligibleSql } from '../eligibility/sql.ts';
+import { renderFragment, sqlFragment, trustedSql } from './fragment.ts';
 import type { EngineRawRead } from './cli-reads-ops.ts';
 
 const LIVE_STORED_BODY_SQL = 'SELECT compiled_truth, timeline FROM pages WHERE source_id = $1 AND slug = $2 AND deleted_at IS NULL';
@@ -16,14 +18,13 @@ export async function readLiveStoredBody(raw: EngineRawRead, sourceId: string, s
 export interface EvidenceFactRow { fact: string; context: string | null }
 
 export async function listActiveFactsForEntity(raw: EngineRawRead, sourceId: string, entitySlug: string, limit: number): Promise<EvidenceFactRow[]> {
-  return raw<EvidenceFactRow>(
-    `SELECT fact, context FROM facts
-        WHERE source_id = $1 AND entity_slug = $2 AND expired_at IS NULL
-          AND (valid_until IS NULL OR valid_until > now())
+  const eligibility = trustedSql(` AND ${projectionEligibleSql('facts', 'facts', undefined)}`);
+  const { text, params } = renderFragment(sqlFragment`SELECT fact, context FROM facts
+        WHERE source_id = ${sourceId} AND entity_slug = ${entitySlug} AND expired_at IS NULL
+          AND (valid_until IS NULL OR valid_until > now())${eligibility}
         ORDER BY confidence DESC, id DESC
-        LIMIT $3`,
-    [sourceId, entitySlug, limit],
-  );
+        LIMIT ${limit}`);
+  return raw<EvidenceFactRow>(text, params);
 }
 
 export interface FactSubjectRow { source_id: string; slug: string | null }

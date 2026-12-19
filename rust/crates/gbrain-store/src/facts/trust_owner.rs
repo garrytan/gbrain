@@ -143,12 +143,17 @@ impl Store {
             None => all_fact_rows(&*read)?,
         };
         let mut pending: HashMap<String, bool> = HashMap::new();
+        let mut withdrawals = crate::trust::withdrawals::LedgerCache::default();
         let mut out: Vec<FactRecord> = Vec::new();
         for f in rows {
             if !matches!(f.kind.as_str(), "preference" | "commitment")
                 || !UNCONFIRMED_TIERS.contains(&f.tier())
                 || f.expired_at_us.is_some()
                 || since.is_some_and(|s| f.created_at_us < s)
+                || super::hidden_by_deleted_page(&*read, &f)?
+                || super::hidden_by_quarantine(&*read, &f)?
+                || super::hidden_by_rederive(&*read, &f)?
+                || super::hidden_by_withdrawal(&*read, &f, &mut withdrawals)?
             {
                 continue;
             }

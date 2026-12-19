@@ -41,7 +41,7 @@ const V1_PARAMS: Record<string, readonly string[]> = { memory_recall: ['query', 
 /** The arguments v2 publishes per tool, frozen: #8694's query_keep appears from v3 on. */
 /** Params an op gained after v5 was published; v1 to v5 render without them (lane 3 P1: context_pack's profile; GST-4959: include_meta). */
 export const PARAMS_AFTER_V5: Record<string, readonly string[]> = {
-  context_pack: ['profile', 'include_rules', 'at_risk'],
+  context_pack: ['profile', 'include_rules', 'at_risk', 'project'],
   entity: ['include_meta'],
   query: ['include_meta'],
   recall: ['include_meta'],
