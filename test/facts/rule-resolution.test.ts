@@ -1340,6 +1340,32 @@ for (const backend of testBackends()) {
       expect(deadlineRes.coverage.status).toBe('partial');
       expect(deadlineRes.coverage.failures.some((f) => f.code === 'budget_trimmed' && f.reason === 'rule_resolution_deadline_exceeded')).toBe(true);
 
+      // Deadline expiring DURING listFactsSince must still emit observable budget_trimmed (never silent complete)
+      const slowScanEngine = Object.create(engine) as BrainEngine;
+      slowScanEngine.listFactsSince = async (...args) => {
+        const rows = await engine.listFactsSince(...args);
+        await new Promise((r) => setTimeout(r, 25));
+        return rows;
+      };
+      const midScanTimeout = await resolveCurrentRules(slowScanEngine, {
+        source_id: standingSrc,
+        remote: false,
+        deadline_at_ms: Date.now() + 10,
+      });
+      expect(midScanTimeout.coverage.status).toBe('partial');
+      expect(midScanTimeout.coverage.failures.some((f) => f.code === 'budget_trimmed' && f.reason === 'rule_resolution_deadline_exceeded')).toBe(true);
+
+      // Monotonic authority lowering: inferred + connector: channel stays agent_guess_inferred (rank 20), never elevated to tool_observed_import (rank 30)
+      const inferredConnector = classifyRuleAuthority({
+        trust_tier: 'tool_observed',
+        write_origin: { channel: 'connector:slack', content_origin: 'inferred' },
+        attributed_to: 'assistant',
+        source: 'import:slack',
+        quoted: false,
+      });
+      expect(inferredConnector.authority_class).toBe('agent_guess_inferred');
+      expect(inferredConnector.rank).toBe(20);
+
       // 6. Scan cap (MAX_SCAN_PAGES_PER_SOURCE) emits budget_trimmed partial coverage failure,
       // and readRowTrustRows failure fails closed for non-owner rows while keeping owner-floor rows
       const cappedEngine = Object.create(engine) as BrainEngine;

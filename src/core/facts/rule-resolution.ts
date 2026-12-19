@@ -564,11 +564,23 @@ export async function resolveCurrentRules(
   }
 
   // Enrich with trust/activation flags via typed readRowTrustRows (fail-closed for non-owner tiers on error).
+  const markDeadlineExceeded = (): void => {
+    if (!deadlineExceeded) {
+      deadlineExceeded = true;
+      extraFailures.push({
+        code: 'budget_trimmed',
+        observable: true,
+        affects_completeness: true,
+        reason: 'rule_resolution_deadline_exceeded',
+      });
+    }
+  };
+
   const flaggedIds = new Set<number>();
   let trustEnrichmentFailed = false;
   if (allRows.length > 0) {
     if (deadlineExceeded || (deadlineAtMs !== null && Date.now() >= deadlineAtMs)) {
-      deadlineExceeded = true;
+      markDeadlineExceeded();
       trustEnrichmentFailed = true;
     } else {
       try {
@@ -600,15 +612,7 @@ export async function resolveCurrentRules(
 
   for (const row of allRows) {
     if (deadlineExceeded || (deadlineAtMs !== null && Date.now() >= deadlineAtMs)) {
-      if (!deadlineExceeded) {
-        deadlineExceeded = true;
-        extraFailures.push({
-          code: 'budget_trimmed',
-          observable: true,
-          affects_completeness: true,
-          reason: 'rule_resolution_deadline_exceeded',
-        });
-      }
+      markDeadlineExceeded();
       break;
     }
     if (flaggedIds.has(row.id)) continue;
@@ -708,15 +712,7 @@ export async function resolveCurrentRules(
 
   if (query.include_standing_rules !== false && !isHistorical) {
     if (deadlineExceeded || (deadlineAtMs !== null && Date.now() >= deadlineAtMs)) {
-      if (!deadlineExceeded) {
-        deadlineExceeded = true;
-        extraFailures.push({
-          code: 'budget_trimmed',
-          observable: true,
-          affects_completeness: true,
-          reason: 'rule_resolution_deadline_exceeded',
-        });
-      }
+      markDeadlineExceeded();
     } else {
       await appendStandingRuleCandidates(engine, {
         sources,
