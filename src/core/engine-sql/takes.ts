@@ -291,10 +291,34 @@ function takeEligibility(policy: ReadEligibility | undefined) {
   return sqlFragment` AND ${trustedSql(policy ? projectionEligibleSql('takes', 't', policy) : rederiveHiddenSql('takes', 't'))}`;
 }
 
+/**
+ * listTakes' sort: one key for each `sortBy`, the id breaking ties. An unknown `sortBy` sorts by id alone.
+ * Each key is a column, never a CASE over a parameter, so a plan can read the takes in index order.
+ */
+const TAKES_LIST_ORDER = {
+  since_date_oldest: 't.since_date ASC NULLS LAST, t.id DESC',
+  since_date: 't.since_date DESC NULLS LAST, t.id DESC',
+  weight: 't.weight DESC NULLS LAST, t.id DESC',
+  created_at: 't.created_at DESC NULLS LAST, t.id DESC',
+  id: 't.id DESC',
+} as const;
+
+function takesListOrder(opts: TakesListOpts): keyof typeof TAKES_LIST_ORDER {
+  const sortBy: unknown = opts.sortBy ?? 'created_at';
+  if (sortBy === 'since_date') return opts.oldestFirst ? 'since_date_oldest' : 'since_date';
+  return sortBy === 'weight' || sortBy === 'created_at' ? sortBy : 'id';
+}
+
+/**
+ * Takes in one page, holder, kind, state or window. The statement carries only the filters the caller set: written as
+ * `$n IS NULL OR column = $n`, one statement served every combination, and once Postgres switched it to a generic plan
+ * (after five executions on a connection) a page's takes were found by reading every take in the brain.
+ */
 export async function listTakes(exec: LegacyUnscopedRead, opts: TakesListOpts = {}): Promise<Take[]> {
     const limit = clampSearchLimit(opts.limit, 100, 500);
     const offset = Math.max(0, Math.floor(opts.offset ?? 0));
     const active = opts.active ?? true;
+    const given = (value: unknown) => value !== undefined && value !== null;
     // #2200-class: takes have no source_id of their own; scope via the page's
     // source_id (already JOINed). Array wins over scalar, matching sourceScopeOpts.
     const sourceFilter =
@@ -309,32 +333,21 @@ export async function listTakes(exec: LegacyUnscopedRead, opts: TakesListOpts = 
       JOIN pages p ON p.id = t.page_id
       WHERE 1=1
         ${opts.excludePrivate ? trustedSql(`AND ${privatePagesFilterForCaller('p')}${ownerOnlyTakeAllowedSql('t')}`) : sqlFragment``}
-        AND (${opts.page_id ?? null}::int   IS NULL OR t.page_id = ${opts.page_id ?? null}::int)
-        AND (${opts.page_slug ?? null}::text IS NULL OR p.slug   = ${opts.page_slug ?? null}::text)
-        AND (${opts.holder ?? null}::text   IS NULL OR t.holder  = ${opts.holder ?? null}::text)
-        AND (${opts.kind ?? null}::text     IS NULL OR t.kind    = ${opts.kind ?? null}::text)
-        AND (${active}::boolean IS NULL OR t.active = ${active}::boolean)
-        AND (
-          ${opts.resolved === undefined ? null : opts.resolved}::boolean IS NULL
-          OR (${opts.resolved === undefined ? null : opts.resolved}::boolean = true  AND t.resolved_at IS NOT NULL)
-          OR (${opts.resolved === undefined ? null : opts.resolved}::boolean = false AND t.resolved_at IS NULL)
-        )
-        AND (
-          ${opts.takesHoldersAllowList ?? null}::text[] IS NULL
-          OR t.holder = ANY(${opts.takesHoldersAllowList ?? null}::text[])
-        )
-        AND (${opts.sinceOnOrBefore ?? null}::text IS NULL OR (t.since_date IS NOT NULL AND NOT (
+        ${given(opts.page_id) ? sqlFragment`AND t.page_id = ${opts.page_id}::int` : sqlFragment``}
+        ${given(opts.page_slug) ? sqlFragment`AND p.slug = ${opts.page_slug}::text` : sqlFragment``}
+        ${given(opts.holder) ? sqlFragment`AND t.holder = ${opts.holder}::text` : sqlFragment``}
+        ${given(opts.kind) ? sqlFragment`AND t.kind = ${opts.kind}::text` : sqlFragment``}
+        ${given(active) ? sqlFragment`AND t.active = ${active}::boolean` : sqlFragment``}
+        ${given(opts.resolved) ? sqlFragment`AND (t.resolved_at IS NOT NULL) = ${opts.resolved}::boolean` : sqlFragment``}
+        ${given(opts.takesHoldersAllowList) ? sqlFragment`AND t.holder = ANY(${opts.takesHoldersAllowList}::text[])` : sqlFragment``}
+        ${given(opts.sinceOnOrBefore) ? sqlFragment`AND t.since_date IS NOT NULL AND NOT (
           t.since_date ~ '^[0-9]{4}-[0-9]{2}(-[0-9]{2})?$'
-          AND (CASE WHEN length(t.since_date) = 7 THEN t.since_date || '-15' ELSE t.since_date END) > ${opts.sinceOnOrBefore ?? null}::text)))
+          AND (CASE WHEN length(t.since_date) = 7 THEN t.since_date || '-15' ELSE t.since_date END) > ${opts.sinceOnOrBefore}::text)` : sqlFragment``}
         ${sourceFilter}${takeEligibility(opts.eligibility)}
       ORDER BY
         ${opts.ungradedFirst ? sqlFragment`EXISTS (SELECT 1 FROM take_grade_cache g WHERE g.take_id = t.id
           AND g.prompt_version = ${opts.ungradedFirst.promptVersion} AND g.judge_model_id = ${opts.ungradedFirst.judgeModelId}),` : sqlFragment``}
-        CASE WHEN ${opts.sortBy ?? 'created_at'} = 'since_date' AND ${opts.oldestFirst ?? false}::boolean THEN t.since_date END ASC NULLS LAST,
-        CASE WHEN ${opts.sortBy ?? 'created_at'} = 'weight'      THEN t.weight     END DESC NULLS LAST,
-        CASE WHEN ${opts.sortBy ?? 'created_at'} = 'since_date' AND NOT ${opts.oldestFirst ?? false}::boolean THEN t.since_date END DESC NULLS LAST,
-        CASE WHEN ${opts.sortBy ?? 'created_at'} = 'created_at'  THEN t.created_at END DESC NULLS LAST,
-        t.id DESC
+        ${trustedSql(TAKES_LIST_ORDER[takesListOrder(opts)])}
       LIMIT ${limit} OFFSET ${offset}
     `)).rows;
     return rows.map((r) => takeRowToTake(r as Record<string, unknown>));
