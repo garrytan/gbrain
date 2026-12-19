@@ -168,6 +168,15 @@ async function selectLiveSlugs(
 }
 
 /**
+ * A reference as resolution reads it: trimmed, and a markdown file name with no whitespace
+ * (`people/alice-example.md`, `alice-example.md`) names the page its file holds, as a link to that file does.
+ */
+function referenceText(raw: string): string {
+  const trimmed = raw.trim();
+  return /^\S+\.md$/i.test(trimmed) ? trimmed.slice(0, -3) : trimmed;
+}
+
+/**
  * Canonicalize a free-form entity reference to a page slug.
  *
  * Resolution order:
@@ -197,7 +206,7 @@ export async function resolveEntitySlug(
   opts?: EntityResolveOpts,
 ): Promise<string | null> {
   if (!raw) return null;
-  const trimmed = raw.trim();
+  const trimmed = referenceText(raw);
   if (!trimmed) return null;
   const ctx = normalizeResolveOpts(opts, true);
   assertCutoffSqlCapable(engine, ctx.beforeDate);
@@ -697,7 +706,7 @@ export async function resolveEntitySlugWithSource(
   opts?: EntityResolveOpts,
 ): Promise<ResolveResult | null> {
   if (!raw) return null;
-  const trimmed = raw.trim();
+  const trimmed = referenceText(raw);
   if (!trimmed) return null;
   const ctx = normalizeResolveOpts(opts, true);
   assertCutoffSqlCapable(engine, ctx.beforeDate);
@@ -777,7 +786,7 @@ export async function resolveStrictEntityReference(
   raw: string,
   opts: EntityResolveOpts & { sameName?: boolean } = {},
 ): Promise<StrictResolution> {
-  const trimmed = raw.trim();
+  const trimmed = referenceText(raw);
   if (!trimmed) return { slug: null, miss: 'no_page' };
   const ctx = normalizeResolveOpts(opts, false);
   assertCutoffSqlCapable(engine, ctx.beforeDate);
@@ -857,7 +866,7 @@ export async function entityReferenceCandidates(
   raw: string,
   opts: EntityResolveOpts = {},
 ): Promise<string[]> {
-  const trimmed = raw.trim();
+  const trimmed = referenceText(raw);
   const token = slugify(trimmed);
   if (!token) return [];
   const ctx = normalizeResolveOpts(opts, false);
