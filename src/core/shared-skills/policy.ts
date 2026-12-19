@@ -3,11 +3,11 @@ import { opError, type OperationContext } from '../ops/contract.ts';
 import { readFix, scopeDeniedError } from '../ops/op-fix.ts';
 import type { Action } from '../agent-output.ts';
 import { policyFix } from './fixes.ts';
-import { sourceScopeOpts } from '../ops/context.ts';
+import { localFederatedScope, sourceScopeOpts } from '../ops/context.ts';
 import { hasScope } from '../scope.ts';
 import { ownerMemberId } from '../access/owner.ts';
 import { READ_SOURCE_OWNER_ONLY_SQL } from '../access/owner-only.ts';
-import { currentCallerAccess } from '../search/private-visibility.ts';
+import { appliesRemoteReadPolicy, callerIsOwner, currentCallerAccess } from '../search/private-visibility.ts';
 import { currentVerifiedLocalWriter, type LocalGrant } from '../persistence/identity.ts';
 import { normalizeTokenScopes } from '../legacy-token-scope.ts';
 import { authSourcesFromGrant, grantFromTokenRow } from '../grants/model.ts';
@@ -34,7 +34,11 @@ function grantFix(kind: string | undefined, why: string): Action {
 export function skillPrincipal(ctx: OperationContext): string {
   const p = ctx.auth?.principal ?? currentVerifiedLocalWriter()?.principal;
   if (p) return `${p.kind}:${p.id}`;
-  if (ctx.remote === false) return 'local_cli';
+  if (!appliesRemoteReadPolicy(ctx.remote)) return 'local_cli';
+  if (ctx.remote === false) {
+    const access = currentCallerAccess();
+    return access.identity.length ? `as_preview:${[...access.identity].sort().join(',')}` : 'as_preview:anonymous';
+  }
   throw opError('permission_denied', 'A verified principal is required for shared skills.',
     'Connect through an authenticated MCP client (OAuth client or access token), or use the gbrain CLI on the brain host; shared skills apply per-principal grants, so anonymous connections are refused.');
 }
@@ -61,9 +65,9 @@ async function filterOwnerOnlySkillSources(
   callerMemberId: string | null,
   slugFenced: boolean,
 ): Promise<string[] | null> {
-  if (ctx.remote === false) return sourceIds;
+  if (!appliesRemoteReadPolicy(ctx.remote)) return sourceIds;
   if (sourceIds !== null && sourceIds.length === 0) return sourceIds;
-  if (await remoteCallerSpeaksAsLiveOwner(ctx, callerMemberId, slugFenced)) return sourceIds;
+  if (ctx.remote === false ? callerIsOwner() : await remoteCallerSpeaksAsLiveOwner(ctx, callerMemberId, slugFenced)) return sourceIds;
   const rows = await ctx.engine.executeRaw<{ id: string; owner_only: boolean }>(
     `SELECT read_source.id, (${READ_SOURCE_OWNER_ONLY_SQL}) AS owner_only FROM sources read_source WHERE NOT read_source.archived`,
   );
@@ -74,7 +78,13 @@ async function filterOwnerOnlySkillSources(
 }
 
 export async function authorizeSkillRead(ctx: OperationContext, operation: string): Promise<OperationContext> {
-  if (ctx.remote === false) return ctx;
+  if (!appliesRemoteReadPolicy(ctx.remote)) return ctx;
+  if (ctx.remote === false) {
+    const scope = localFederatedScope(ctx);
+    const ids = scope.sourceIds ?? (scope.sourceId ? [scope.sourceId] : null);
+    const filteredIds = await filterOwnerOnlySkillSources(ctx, ids, null, false);
+    return filteredIds === null ? ctx : { ...ctx, localFederatedSourceIds: filteredIds, sourceId: filteredIds[0] ?? '__denied__' };
+  }
   const auth = ctx.auth;
   const verified = currentVerifiedLocalWriter();
   if (!auth?.principal && verified) {
@@ -167,7 +177,7 @@ export async function authorizeSkillRead(ctx: OperationContext, operation: strin
   return { ...ctx, sourceId: allowed[0] ?? '__denied__', auth: { ...auth, allowedSources: allowed, scopes: liveScopes, allowedOperations: liveOperations, grantRevision } };
 }
 export function assertSkillCapability(ctx: OperationContext, capability: 'skill_editor' | 'skill_publisher', operation: string): void {
-  if (ctx.remote === false) return;
+  if (!appliesRemoteReadPolicy(ctx.remote)) return;
   const auth = ctx.auth;
   const local = currentVerifiedLocalWriter()?.grant;
   const scopes = auth?.scopes ?? local?.scopes ?? [];
@@ -273,7 +283,7 @@ export async function setSharedSkillPolicy(ctx: OperationContext, sourceId: stri
 export async function getSharedSkillPolicy(ctx: OperationContext, sourceId: string) {
   assertSkillCapability(ctx, 'skill_publisher', 'get_skill_policy');
   const active = await authorizeSkillRead(ctx, 'get_skill_policy');
-  const scope = sourceScopeOpts(active);
+  const scope = active.remote === false && appliesRemoteReadPolicy(active.remote) ? localFederatedScope(active) : sourceScopeOpts(active);
   if (scope.sourceIds ? !scope.sourceIds.includes(sourceId) : scope.sourceId && scope.sourceId !== sourceId) {
     throw opError('permission_denied', 'The publication policy source is outside this grant.',
       `This connection's grant does not cover source ${sourceId}. Read the policy of a granted source, or ask the brain host's operator to extend the grant.`,
@@ -284,7 +294,7 @@ export async function getSharedSkillPolicy(ctx: OperationContext, sourceId: stri
     throw opError('source_changed', 'The publication policy source is not active.',
       `Source ${sourceId} is archived or not registered.`, { fix: SOURCES_FIX });
   }
-  if (ctx.remote !== false) {
+  if (appliesRemoteReadPolicy(ctx.remote)) {
     const { submissionAuthority } = await import('../persistence/authority.ts');
     const authority = await submissionAuthority(ctx, 'get_skill_policy', sourceId, source.incarnation, 'skills');
     await assertStoredSkillCapability(ctx.engine, authority, 'skill_publisher');

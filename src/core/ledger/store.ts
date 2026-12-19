@@ -18,6 +18,7 @@ import type { BrainEngine } from '../engine.ts';
 import type { OperationContext } from '../ops/contract.ts';
 import { opError } from '../ops/contract.ts';
 import { sourceScopeOpts } from '../ops/context.ts';
+import { appliesRemoteReadPolicy } from '../search/private-visibility.ts';
 import type { AgentVerb, RecipientClass, SpendPurpose } from '../agent-verbs.ts';
 import { submitPageMutation, requestPrincipalForContext } from '../persistence/page-mutations.ts';
 import { getWriteRequest } from '../persistence/journal.ts';
@@ -762,7 +763,7 @@ function actionNotFound(what: string): OperationError {
  * action exists. A call still being written answers write_pending: retry the read, never the outside action.
  */
 export async function getLedgerAction(ctx: OperationContext, q: { action_id?: string; request_id?: string }): Promise<LedgerEntry> {
-  const remote = ctx.remote !== false;
+  const remote = appliesRemoteReadPolicy(ctx.remote);
   const reader = ledgerReader(remote, ctx);
   let slug = q.action_id;
   if (!slug && q.request_id) {

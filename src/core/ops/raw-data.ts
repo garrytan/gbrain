@@ -10,6 +10,7 @@ import { readPolicyOpts, requireWritablePage } from './context.ts';
 import { enforceClientSlugFence } from './context.ts';
 import { refuseGuestSourceWrite } from '../guests/admission.ts';
 import { requestPrincipalForContext } from '../persistence/page-mutations.ts';
+import { appliesRemoteReadPolicy } from '../search/private-visibility.ts';
 import { VOICE_REF_RAW_SOURCE } from '../voice-ref/identity.ts';
 
 function isReservedVoiceRefRawSource(source: unknown): boolean {
@@ -61,7 +62,8 @@ const get_raw_data: Operation = {
     source: { type: 'string', description: 'Filter by source' },
   },
   handler: async (ctx, p) => {
-    if (ctx.remote !== false && isReservedVoiceRefRawSource(p.source)) {
+    const remoteRead = appliesRemoteReadPolicy(ctx.remote);
+    if (remoteRead && isReservedVoiceRefRawSource(p.source)) {
       return [];
     }
     const scope = await readPolicyOpts(ctx);
@@ -69,7 +71,7 @@ const get_raw_data: Operation = {
     // exactly like a missing page's ([]) for untrusted callers — no
     // existence oracle.
     const rows = await ctx.engine.getRawData(p.slug as string, p.source as string | undefined, scope);
-    return ctx.remote !== false ? rows.filter((row) => !isReservedVoiceRefRawSource(row.source)) : rows;
+    return remoteRead ? rows.filter((row) => !isReservedVoiceRefRawSource(row.source)) : rows;
   },
   scope: 'read',
 };

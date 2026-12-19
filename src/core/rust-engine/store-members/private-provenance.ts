@@ -636,7 +636,7 @@ export const HYBRID_BAG_KEYS = [
   'onQueryEmbedding', '_telemetryCacheStatus', '_searchModeInput', 'limit', 'offset', 'onVectorPoolMeta', 'vectorLegacyGuard',
   'hnswIterativeScan', 'cjkKeyword', 'onKeywordIncomplete', 'adaptiveReturn', 'autocut', 'type', 'types', 'where',
   'exclude_slugs', 'exclude_slug_prefixes', 'source_boosts', 'include_slug_prefixes', 'detail', 'language', 'symbolKind',
-  'nearSymbol', 'walkDepth', 'orFallback', 'orFill', 'recallProbes', 'keywordTimeoutCache', 'rankQuery', 'keywordPhrase', 'embeddingColumn',
+  'nearSymbol', 'walkDepth', 'orFallback', 'orFill', 'recallProbes', 'keywordTimeoutCache', 'rankQuery', 'keywordPhrase', 'titlePrefix', 'embeddingColumn',
   'afterDate', 'afterDateInclusive', 'recencyBoost', 'salience', 'recency', 'since',
   'until', 'tokenBudget', 'useCache', 'intentWeighting', 'reranker', 'floorRatio', 'crossModal', 'graph_signals',
   'relationalRetrieval', 'relationalRetrievalDepth', 'relationalRerankPin', 'relationalPlanner', 'relationalOrientOneHop',

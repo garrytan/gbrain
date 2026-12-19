@@ -21,7 +21,8 @@
  */
 
 import type { Operation } from './contract.ts';
-import { sourceScopeOpts, readPolicyOpts } from './context.ts';
+import { localFederatedScope, sourceScopeOpts, readPolicyOpts } from './context.ts';
+import { appliesRemoteReadPolicy } from '../search/private-visibility.ts';
 import {
   linkEntityIdentity,
   unlinkEntityIdentity,
@@ -54,12 +55,10 @@ async function refuseDedupeMember(ctx: Parameters<Operation['handler']>[0], slug
 
 /** Member-visibility restriction for list/union reads (fail-closed remote). */
 function identityReadScope(ctx: Parameters<Operation['handler']>[0]): string[] | undefined {
-  const scope = sourceScopeOpts(ctx);
+  if (!appliesRemoteReadPolicy(ctx.remote)) return undefined;
+  const scope = ctx.remote === false ? localFederatedScope(ctx) : sourceScopeOpts(ctx);
   if (scope.sourceIds && scope.sourceIds.length > 0) return scope.sourceIds;
-  // Remote scalar (legacy bearer / pre-federated client): restrict to it.
-  if (ctx.remote !== false && scope.sourceId) return [scope.sourceId];
-  // Trusted local: full cross-source view (the point of identity groups).
-  return undefined;
+  return scope.sourceId ? [scope.sourceId] : [];
 }
 
 function resolveWriteSourceId(ctx: Parameters<Operation['handler']>[0], p: Record<string, unknown>): string {

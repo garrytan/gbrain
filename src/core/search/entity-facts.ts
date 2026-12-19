@@ -19,7 +19,7 @@
 
 import type { BrainEngine } from '../engine.ts';
 import { AUDIT_ROW_SOURCES } from '../facts/audit-sources.ts';
-import { privateFactFilterForReader, worldOnlyFacts } from './private-visibility.ts';
+import { appliesRemoteReadPolicy, privateFactFilterForReader, worldOnlyFacts } from './private-visibility.ts';
 import { grantedPrivateFactSql } from '../access/member-facts.ts';
 import { factEntitySlugs } from '../mentions/siblings.ts';
 import { resolveQueryEntities, type ResolvedEntity } from './alias-fanout.ts';
@@ -53,7 +53,8 @@ export function stripCollapseColumns<T extends CollapseColumns & { collapsed_ids
 }
 
 async function newestFacts(engine: BrainEngine, sourceId: string, slugs: string[], opts: { remote: boolean; excludePrivate: boolean; minTrust?: TrustTier; operators?: ParsedQueryOperators; beforeDate?: string; beforeDateInclusive?: boolean }, limit: number): Promise<Array<EntityFact & CollapseColumns>> {
-  const visibility = opts.remote ? `${worldOnlyFacts(opts.remote) ? `AND (f.visibility = 'world' OR ${grantedPrivateFactSql('f')})` : ''} AND ${privateFactFilterForReader('f')}` : '';
+  const applyRemote = appliesRemoteReadPolicy(opts.remote);
+  const visibility = applyRemote ? `${worldOnlyFacts(opts.remote) ? `AND (f.visibility = 'world' OR ${grantedPrivateFactSql('f')})` : ''} AND ${privateFactFilterForReader('f')}` : '';
   const params: unknown[] = [sourceId, slugs, [...AUDIT_ROW_SOURCES]];
   let lifecycleSql = 'f.expired_at IS NULL AND (f.valid_until IS NULL OR f.valid_until > now())';
   let orderRefSql = 'now()';
@@ -75,7 +76,7 @@ async function newestFacts(engine: BrainEngine, sourceId: string, slugs: string[
       LIMIT ${SAVED_FACTS_COLLAPSE_WINDOW}`,
     params);
   // GST-3170: a slot value a later one ended at read time is no longer current (slot-ends.ts).
-  const rawCurrent = await applySlotEnds(engine, { sourceId, worldOnly: worldOnlyFacts(opts.remote), excludePrivate: opts.remote || opts.excludePrivate, minTrust: opts.minTrust },
+  const rawCurrent = await applySlotEnds(engine, { sourceId, worldOnly: worldOnlyFacts(opts.remote), excludePrivate: applyRemote || opts.excludePrivate, minTrust: opts.minTrust },
     rows.map(r => ({ ...r, id: Number(r.id) })), { activeOnly: true, entities: [{ source_id: sourceId, slugs }], beforeDate: opts.beforeDate, beforeDateInclusive: opts.beforeDateInclusive });
   const current = opts.operators?.hasExclusions ? rawCurrent.filter(r => !matchesNegativeFilter(r.fact, opts.operators!)) : rawCurrent;
   return (await collapseFactReads(engine, current, { excludePrivate: opts.excludePrivate, ...(opts.beforeDate ? { beforeDate: opts.beforeDate, beforeDateInclusive: opts.beforeDateInclusive } : {}) })).slice(0, limit);

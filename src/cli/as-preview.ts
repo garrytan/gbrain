@@ -48,6 +48,12 @@ function namedSourceIds(params: Record<string, unknown>): string[] {
   for (const v of [params.source_id, params.source_ids]) {
     for (const s of Array.isArray(v) ? v : typeof v === 'string' ? v.split(',') : []) if (typeof s === 'string' && s.trim()) out.push(s.trim());
   }
+  if (Array.isArray(params.entity_refs)) {
+    for (const ref of params.entity_refs) {
+      const s = ref && typeof ref === 'object' ? (ref as Record<string, unknown>).source_id : undefined;
+      if (typeof s === 'string' && s.trim()) out.push(s.trim());
+    }
+  }
   return out;
 }
 
@@ -77,11 +83,11 @@ export async function openAsPreview(engine: BrainEngine, member: string | undefi
   }
   const { withCallerAccess } = await import('../core/search/private-visibility.ts');
   const folder = await (await import('../core/access/caller.ts')).folderAccessFor(engine, identity);
-  const access = { identity, ...folder, applyRemoteReadPolicy: true, hidePrivate: !owner, owner, lineage, ownerReadsRestricted: ownerReadsRestricted && lineage, audienceKindMembers, labelledOnly, privateReadableSources: [] };
   const { floorWithout, hiddenPersonalSources } = await import('../core/access/member-sources.ts');
-  const live = owner ? [] : (await engine.listAllSources()).map(s => s.id).sort();
+  const live = (await engine.listAllSources()).map(s => s.id).sort();
   const hidden = owner ? new Set<string>() : await hiddenPersonalSources(engine, live, memberId, false);
   const visible = live.filter(s => !hidden.has(s));
+  const access = { identity, ...(hidden.size ? { hiddenSources: [...hidden] } : {}), ...folder, applyRemoteReadPolicy: true, hidePrivate: !owner, owner, ownerReads: owner, lineage, ownerReadsRestricted: ownerReadsRestricted && lineage, audienceKindMembers, labelledOnly, privateReadableSources: [], privateFactSources: [] };
   const { opError } = await import('../core/ops/contract.ts');
   const refuse = (source: string) => opError('permission_denied', `--as ${memberId}: source "${source}" is another member's personal source, so ${memberId} reads it only through a key whose grant names it.`,
     `Preview a source ${memberId} reads; gbrain access check shows what one of its keys reads.`);
@@ -89,20 +95,20 @@ export async function openAsPreview(engine: BrainEngine, member: string | undefi
     run: fn => withCallerAccess(access, fn),
     context: (ctx, params = {}) => {
       let scoped = ctx;
-      if (hidden.size && readOnly) {
-        const named = namedSourceIds(params);
+      const named = namedSourceIds(params);
+      if (hidden.size) {
         const anchor = ctx.localFederatedSourceIds?.length && params.source === undefined ? [] : [ctx.sourceId ?? ''];
         const denied = [...anchor, ...named].find(s => hidden.has(s));
         if (denied) throw refuse(denied);
         if (hidden.has(fetchedSource(params) ?? '')) throw opError('page_not_found', 'Page not found', 'Pass an id returned by a current `search` call.');
-        if (ctx.sourceId === ALL_SOURCES || named.includes(ALL_SOURCES) || params.all_sources === true) {
-          delete params.source_id;
-          delete params.all_sources;
-          const anchor = visible.includes('default') ? 'default' : visible[0] ?? NO_SOURCES;
-          scoped = { ...ctx, sourceId: anchor, localFederatedSourceIds: [anchor, ...visible.filter(s => s !== anchor)] };
-        } else {
-          scoped = floorWithout(ctx, hidden);
-        }
+      }
+      if ((readOnly || command === 'think') && (ctx.sourceId === ALL_SOURCES || named.includes(ALL_SOURCES) || params.all_sources === true)) {
+        delete params.source_id;
+        delete params.all_sources;
+        const anchor = visible.includes('default') ? 'default' : visible[0] ?? NO_SOURCES;
+        scoped = { ...ctx, sourceId: anchor, localFederatedSourceIds: [anchor, ...visible.filter(s => s !== anchor)] };
+      } else if (hidden.size) {
+        scoped = floorWithout(ctx, hidden);
       }
       return { ...scoped, accessIdentity: identity, applyRemoteReadPolicy: true };
     },
