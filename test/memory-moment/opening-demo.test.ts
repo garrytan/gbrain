@@ -1491,7 +1491,7 @@ for (const backend of testBackends()) {
       expect(untaggedRetry.outcome).toBe('items');
       expect(untaggedRetry.evidence_disposition).toBe('defer_to_daily_digest');
 
-      // (4) Live outage with "retry" is NEVER deferred as a passing retry
+      // (4) Live production outage with "retry" escalates as new_user_failure (never deferred or silently dropped)
       const liveOutageRetry = await preActionCheckAdapter(engine, {
         source_id: sourceId,
         project: 'project-beacon',
@@ -1502,7 +1502,22 @@ for (const backend of testBackends()) {
           summary: 'Production outage: all requests timing out; retry underway.',
         },
       });
-      expect(liveOutageRetry.evidence_disposition).not.toBe('defer_to_daily_digest');
+      expect(liveOutageRetry.outcome).toBe('items');
+      expect(liveOutageRetry.evidence_disposition).toBe('report_immediately_once');
+
+      // (4b) Recovered transient timeout ("timed out once, then passed on retry") still matches passing_retry digest
+      const recoveredTimeoutRetry = await preActionCheckAdapter(engine, {
+        source_id: sourceId,
+        project: 'project-beacon',
+        visibility_ceiling: 'world',
+        remote: false,
+        proposed_action: {
+          kind: 'notification',
+          summary: 'CI shard timed out once, then passed on retry.',
+        },
+      });
+      expect(recoveredTimeoutRetry.outcome).toBe('items');
+      expect(recoveredTimeoutRetry.evidence_disposition).toBe('defer_to_daily_digest');
 
       // (5) Explicit custom domain action_class with 'passing_retry' secondary tag and "Git checkout" stays on its exact custom scope
       await saveScopedCorrection(engine, {

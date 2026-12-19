@@ -345,8 +345,8 @@ export interface ClassifiedBehavior {
 }
 
 const PASSING_RETRY_RE = /\b(retry|retries|retried|rerun|re-ran|flake|flaky|transient|shard|ci\s+pass|passed\s+on\s+(?:automatic\s+)?(?:attempt|retry)|succeeded\s+on\s+(?:automatic\s+)?(?:attempt|retry)|build\s+retry)\b/i;
-const PASSING_RETRY_BLOCK_RE = /\b(failed\s+red|outage|timing\s+out|timed\s+out|failing\s+(?:build|pipeline|release)|red\s+(?:build|pipeline|release))\b/i;
-const USER_FAILURE_RE = /\b(http\s*5\d\d|500|checkout\s+(?:fail(?:ure|ed|s|ing)?|error|5\d\d|broken|crash|timeout)|first-time\s+accounts?|new\s+user|customer[- ]facing|user[- ]facing|crash|signup\s+fail(?:ure|ed|s|ing)?|payment\s+fail(?:ure|ed|s|ing)?|broken\s+for\s+users?|onboarding\s+(?:error|funnel|drop)|product\s+discover(?:y|ies|ed)?)\b/i;
+const PASSING_RETRY_BLOCK_RE = /\b(failed\s+red|outage|timing\s+out|failing\s+(?:build|pipeline|release)|red\s+(?:build|pipeline|release))\b/i;
+const USER_FAILURE_RE = /\b(http\s*5\d\d|500|checkout\s+(?:fail(?:ure|ed|s|ing)?|error|5\d\d|broken|crash|timeout)|first-time\s+accounts?|new\s+user|customer[- ]facing|user[- ]facing|crash|(?:production|service|live|ongoing|active)\s+outage|all\s+requests?\s+timing\s+out|signup\s+fail(?:ure|ed|s|ing)?|payment\s+fail(?:ure|ed|s|ing)?|broken\s+for\s+users?|onboarding\s+(?:error|funnel|drop)|product\s+discover(?:y|ies|ed)?)\b/i;
 const BUILD_STATUS_QUERY_RE = /\b(build\s+(?:status|state)|ci\s+(?:status|state)|status\s+on\s+main|is\s+(?:the\s+|main\s+)?(?:build\s+)?(?:currently\s+)?(?:green|passing|red|failing)|current\s+build|build\s+looking|release\s+build|(?:green|passing|red|failing)\s+build(?:\s+(?:status|state))?)\b/i;
 const LOCAL_EDIT_TOOLS = new Set(['edit_file', 'write_file', 'read_file', 'patch_file', 'format_code', 'grep', 'glob']);
 
