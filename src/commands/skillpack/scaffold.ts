@@ -47,8 +47,8 @@ export async function cmdScaffold(args: string[]): Promise<void> {
   }
   if (args.includes('--help') || args.includes('-h')) {
     console.log(
-      'gbrain skillpack scaffold <name> | <source> | --all [--workspace PATH] [--dry-run] [--trust] [--no-cache] [--json]\n\n' +
-      '<name>   — bundled skill slug (e.g. `book-mirror`)\n' +
+      'gbrain skillpack scaffold <name>... | <source> | --all [--workspace PATH] [--dry-run] [--trust] [--no-cache] [--json]\n\n' +
+      '<name>   — bundled skill slug (e.g. `book-mirror`); several names scaffold each of them\n' +
       '<source> — third-party skillpack source. Accepted shapes:\n' +
       '             owner/repo                (expands to https://github.com/owner/repo)\n' +
       '             https://...git            (verbatim https URL)\n' +
@@ -70,7 +70,7 @@ export async function cmdScaffold(args: string[]): Promise<void> {
   const all = args.includes('--all');
   const trustFlag = args.includes('--trust');
   const noCache = args.includes('--no-cache');
-  let name: string | null = null;
+  const names: string[] = [];
   let workspace: string | null = null;
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
@@ -79,10 +79,15 @@ export async function cmdScaffold(args: string[]): Promise<void> {
       i++;
     } else if (a?.startsWith('--workspace=')) {
       workspace = a.slice('--workspace='.length) || null;
-    } else if (a && !a.startsWith('--') && !name) {
-      name = a;
+    } else if (a && !a.startsWith('--')) {
+      names.push(a);
     }
   }
+  const name: string | null = names[0] ?? null;
+  // Several names (as the advisor, the post-upgrade advisory and init's
+  // skills_scaffold pass the missing recommended skills) are bundled slugs;
+  // the enumeration refuses any that is not.
+  const several = !all && names.length > 1;
   if (!all && !name) {
     console.error('Error: pass a skill name, third-party source, or --all.');
     process.exit(2);
@@ -99,9 +104,9 @@ export async function cmdScaffold(args: string[]): Promise<void> {
   const botHarness = botHarnessForWorkspace(targetWorkspace);
   if (botHarness) writeExposureNotice(sharedTokenNotice({ kind: 'stdio', harness: botHarness }, { harness: botHarness, serves: exposureServesVia() }));
 
-  const isThirdPartyShape = !all && name !== null && /[\/:]|\.(tgz|tar\.gz)$/.test(name);
+  const isThirdPartyShape = !all && !several && name !== null && /[\/:]|\.(tgz|tar\.gz)$/.test(name);
 
-  if (!all && name !== null && !isThirdPartyShape) {
+  if (!all && !several && name !== null && !isThirdPartyShape) {
     // Check if the kebab name matches a bundled-skill slug.
     const gbrainRoot = findGbrainRoot();
     if (gbrainRoot) {
@@ -143,12 +148,13 @@ export async function cmdScaffold(args: string[]): Promise<void> {
     const result = runScaffold({
       gbrainRoot,
       targetWorkspace,
-      skillSlug: all ? null : name!,
+      skillSlug: all || several ? null : name!,
+      ...(several ? { skillSlugs: names } : {}),
       dryRun,
     });
     // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- targetWorkspace is the local operator's own workspace root, the same root runScaffold just wrote under.
     if (!dryRun) await recordScaffoldBases(join(targetWorkspace, 'skills'), result.files);
-    for (const notice of movedSkillNotices(all ? bundledSkillSlugs(loadBundleManifest(gbrainRoot)) : [name!])) console.error(notice);
+    for (const notice of movedSkillNotices(all ? bundledSkillSlugs(loadBundleManifest(gbrainRoot)) : names)) console.error(notice);
     if (json) {
       console.log(JSON.stringify({ ok: true, dryRun: result.dryRun, summary: result.summary, files: result.files }, null, 2));
     } else {
