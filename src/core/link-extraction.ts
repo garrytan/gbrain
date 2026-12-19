@@ -428,7 +428,7 @@ export function extractEntityRefs(content: string): EntityRef[] {
 
 /** extractEntityRefs' refs per pass (markdown, same-dir markdown, qualified, unqualified and generic wikilinks), each pass in text order. */
 export function entityRefPasses(content: string): EntityRef[][] {
-  const stripped = stripCodeBlocks(content);
+  const stripped = stripCodeBlocks(content, { onHtmlComment: () => {} }); // a commented-out link is hidden text, not an edge
   const passes: EntityRef[][] = [[], [], [], [], []];
   let refs = passes[0];
   let match: RegExpExecArray | null;

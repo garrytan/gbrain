@@ -234,6 +234,29 @@ describe('extractEntityRefs', () => {
     expect(refs.length).toBe(1);
     expect(refs[0].slug).toBe('real-link');
   });
+
+  // An HTML comment is hidden text: a link commented out ("ask [[x]] later")
+  // used to become a real `mentions` edge, unlike the mention and attendance
+  // passes, which already blank comments.
+  const slugsOf = (content: string) => extractEntityRefs(content).map(r => r.slug);
+
+  test('skips wikilinks and markdown links inside an HTML comment', () => {
+    expect(slugsOf('Nothing here.\n<!-- TODO maybe ask [[people/alice-example]] later -->\n')).toEqual([]);
+    expect(slugsOf('<!-- see [Alice](people/alice-example.md) -->')).toEqual([]);
+    expect(slugsOf('<!--\nDraft:\n- [[companies/acme-example]]\n-->\nDone.')).toEqual([]);
+  });
+
+  test('keeps links before and after a comment on the same line', () => {
+    expect(slugsOf('[[people/alice-example]] <!-- [[people/hidden-example]] --> [[companies/acme-example]]'))
+      .toEqual(['people/alice-example', 'companies/acme-example']);
+    expect(slugsOf('```\n[[fake-link]]\n```\n<!-- [[people/hidden-example]] -->\nReal: [[real-link]].')).toEqual(['real-link']);
+  });
+
+  test('an unclosed comment hides the rest, a stray --> hides nothing, and <!-- inside code opens no comment', () => {
+    expect(slugsOf('[[people/alice-example]] <!-- [[people/hidden-example]]\n[[companies/acme-example]]')).toEqual(['people/alice-example']);
+    expect(slugsOf('--> [[people/alice-example]]')).toEqual(['people/alice-example']);
+    expect(slugsOf('Write `<!--` to start a comment. [[people/alice-example]]')).toEqual(['people/alice-example']);
+  });
 });
 
 // ─── extractPageLinks ──────────────────────────────────────────
