@@ -13,7 +13,7 @@
 
 import { loadConfig, gbrainPath, configPath, getDbUrlSource, type DbUrlSource } from '../../../core/config.ts';
 import { inspectPgliteDatabasePath } from '../../../core/pglite-path-guard.ts';
-import { diagnoseInvalidGbrainHome } from '../../../core/gbrain-home-guard.ts';
+import { diagnoseInvalidGbrainHome, readConfigFileStrict } from '../../../core/gbrain-home-guard.ts';
 import { redactUrlsInText } from '../../../core/url-redact.ts';
 import { redactConnectionInfo } from '../../../core/audit/redact-connection-info.ts';
 import type { Action } from '../../../core/agent-output.ts';
@@ -285,6 +285,15 @@ function offlineConfigFailureCheck(e: unknown): Check {
   };
 }
 
+function probeFastModeConfigError(): unknown {
+  try {
+    readConfigFileStrict(configPath);
+    return null;
+  } catch (err) {
+    return isOfflineConfigFailure(err) ? err : null;
+  }
+}
+
 async function runOfflineConnection(ctx: DoctorContext): Promise<Check[]> {
   const { connectError, dbSource, engine, fastMode } = ctx;
   const checks: Check[] = [];
@@ -309,6 +318,8 @@ async function runOfflineConnection(ctx: DoctorContext): Promise<Check[]> {
         readiness_state: 'unknown',
         details: { reason: badHome.reason, code: 'config_error', fix_hint: badHome.suggestion },
       });
+    } else if (fastMode && probeFastModeConfigError()) {
+      checks.push(offlineConfigFailureCheck(probeFastModeConfigError()));
     } else if (!fastMode && dbSource && connectError !== undefined) {
       // 2c-bis: a REAL connect failure — synthesize the classified check so
       // `checks[name=="connection"]` exists in every failure shape.

@@ -43,13 +43,14 @@ import { createEngine } from '../core/engine-factory.ts';
 import type { BrainEngine } from '../core/engine.ts';
 import { readBrainRef } from '../core/brain-ref.ts';
 import { readServeBrainRef, type ServeBrainRef } from './serve-brain-ref.ts';
+import { inspectPgliteDatabasePath } from '../core/pglite-path-guard.ts';
 import {
   deriveDirectUrl,
   deriveSessionPoolerUrl,
   isSupabasePoolerUrl,
 } from '../core/connection-manager.ts';
 import { inspectLockHolder } from '../core/pglite-lock.ts';
-import { redactPgUrl } from '../core/url-redact.ts';
+import { redactPgUrl, redactUrlsInText, stripUrlSecrets } from '../core/url-redact.ts';
 import {
   classifyPgAccessError,
   diagnoseDbConfig,
@@ -318,7 +319,7 @@ export async function runEngineStatus(args: string[]): Promise<number> {
       config_file_engine: mount?.engine ?? null,
       db_url_source: mount ? 'config-file' : null,
       database_url: mount?.database_url ? redactPgUrl(mount.database_url) : null,
-      database_path: mount?.database_path ?? null,
+      database_path: sanitizeDisplayDatabasePath(mount?.database_path),
       thin_client: false,
       env: { shadowed: false, gbrain_database_url: null, database_url: null },
     };
@@ -343,7 +344,8 @@ export async function runEngineStatus(args: string[]): Promise<number> {
     const source = getDbUrlSource() as PgDbUrlSource;
     const thin = isThinClient(cfg);
     const url = cfg?.database_url ?? null;
-    const dataDir = cfg?.database_path ?? (cfg?.engine === 'pglite' ? gbrainPath('brain.pglite') : null);
+    const pglitePathIssue = cfg?.database_path ? inspectPgliteDatabasePath(cfg.database_path) : null;
+    const dataDir = pglitePathIssue ? null : (cfg?.database_path ?? (cfg?.engine === 'pglite' ? gbrainPath('brain.pglite') : null));
 
     report = {
       schema_version: 1,
@@ -352,7 +354,7 @@ export async function runEngineStatus(args: string[]): Promise<number> {
       config_file_engine: fileEngine(fileCfg),
       db_url_source: source,
       database_url: url ? redactPgUrl(url) : null,
-      database_path: cfg?.database_path ?? null,
+      database_path: sanitizeDisplayDatabasePath(cfg?.database_path),
       thin_client: thin,
       env: {
         shadowed,
@@ -378,11 +380,11 @@ export async function runEngineStatus(args: string[]): Promise<number> {
         direct_pool_size: process.env.GBRAIN_DIRECT_POOL_SIZE ? Number(process.env.GBRAIN_DIRECT_POOL_SIZE) : null,
       };
     }
-    if (cfg?.engine === 'pglite') {
+    if (cfg?.engine === 'pglite' && !pglitePathIssue) {
       const lock = inspectLockHolder(dataDir ?? undefined);
       report.pglite_lock = { held: lock.held, serve: lock.serve, pid: lock.pid, subcommand: lock.subcommand };
     }
-    const graduation = graduationBlock(cfg?.engine === 'pglite' ? dataDir : null);
+    const graduation = graduationBlock(cfg?.engine === 'pglite' && !pglitePathIssue ? dataDir : null);
     if (graduation) report.graduation = graduation;
     const { configuredBrainUsesRust } = await import('./rust-addon-upgrade.ts');
     if (configuredBrainUsesRust(cfg as import('../core/types.ts').EngineConfig | null)) {
@@ -431,6 +433,12 @@ async function probeSafely(
     }
     return { ok: false, diagnosis: classifyPgAccessError(e, { url, source, brainId }) };
   }
+}
+
+function sanitizeDisplayDatabasePath(p: string | null | undefined): string | null {
+  if (!p) return null;
+  const issue = inspectPgliteDatabasePath(p);
+  return issue?.reason === 'path_is_url' ? stripUrlSecrets(redactUrlsInText(p.trim())) : p;
 }
 
 function printHuman(r: EngineStatusReport): void {

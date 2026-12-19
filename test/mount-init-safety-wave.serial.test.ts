@@ -28,6 +28,7 @@ import {
 import { homedir, tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { resolveBrainId } from '../src/core/brain-resolver.ts';
+import { loadMounts } from '../src/core/brain-registry.ts';
 import { HOST_BRAIN_ID } from '../src/core/brain-registry.ts';
 import { loadConfig } from '../src/core/config.ts';
 import { noBrainError } from '../src/core/engine-connect.ts';
@@ -1467,6 +1468,87 @@ describe('Pass 5 hardening (symmetric canonicalization + dangling symlink, self-
       expect(enforced.decision).not.toBe('none');
       expect(enforced.code).toBe('policy_served_missing');
     });
+  });
+
+  test('Pass 1 (409) hardening: mounts.json non-echo, mounts list + engine status URL redaction, doctor --fast corrupt config, mounts under invalid GBRAIN_HOME', async () => {
+    const root = mktmp('p1-409-fixes-');
+    const home = join(root, 'home');
+    const teamDir = join(root, 'team');
+    mkdirSync(join(home, '.gbrain'), { recursive: true });
+    mkdirSync(teamDir, { recursive: true });
+
+    // 1. loadMounts() never echoes unquoted secret tokens from malformed mounts.json
+    const secretToken = 'synthetic_unquoted_mount_secret_98765';
+    const badMountsPath = join(root, 'bad-mounts.json');
+    writeFileSync(badMountsPath, '{"version":1,"mounts":[{"database_url":' + secretToken + '}]}', 'utf-8');
+    let caught = '';
+    try {
+      loadMounts(badMountsPath);
+    } catch (e) {
+      caught = e instanceof Error ? `${e.message} ${(e as { cause_description?: string }).cause_description ?? ''}` : String(e);
+    }
+    expect(caught).toContain('Malformed mounts.json');
+    expect(caught).not.toContain(secretToken);
+
+    // 2. gbrain mounts list (human + --json) redacts credential-bearing URL in database_path
+    const urlSecret = 'S3CR3T_MOUNT_DB_PATH_409';
+    const urlInPath = `postgresql://alice:${urlSecret}@db.example.com:5432/prod?apikey=QUERY_SECRET_409`;
+    writeFileSync(
+      join(home, '.gbrain', 'mounts.json'),
+      JSON.stringify({
+        version: 1,
+        mounts: [{ id: 'team-bad-url', path: teamDir, engine: 'pglite', database_path: urlInPath }],
+      }),
+      'utf-8',
+    );
+    const mountsListHuman = await runCli(['mounts', 'list'], { home, cwd: home });
+    expect(mountsListHuman.exitCode).toBe(0);
+    expect(mountsListHuman.stdout + mountsListHuman.stderr).not.toContain(urlSecret);
+    expect(mountsListHuman.stdout + mountsListHuman.stderr).not.toContain('QUERY_SECRET_409');
+
+    const mountsListJson = await runCli(['mounts', 'list', '--json'], { home, cwd: home });
+    expect(mountsListJson.exitCode).toBe(0);
+    expect(mountsListJson.stdout + mountsListJson.stderr).not.toContain(urlSecret);
+    expect(mountsListJson.stdout + mountsListJson.stderr).not.toContain('QUERY_SECRET_409');
+
+    // 3. gbrain engine status (host + mount, human + --json) redacts credential-bearing URL in database_path
+    const hostUrlSecret = 'S3CR3T_HOST_ENGINE_STATUS_409';
+    const hostUrlInPath = `postgresql://alice:${hostUrlSecret}@db.example.com:5432/prod?token=HOST_QUERY_409`;
+    writeFileSync(
+      join(home, '.gbrain', 'config.json'),
+      JSON.stringify({ engine: 'pglite', database_path: hostUrlInPath }),
+      'utf-8',
+    );
+    const engHostHuman = await runCli(['engine', 'status'], { home, cwd: home });
+    expect(engHostHuman.stdout + engHostHuman.stderr).not.toContain(hostUrlSecret);
+    expect(engHostHuman.stdout + engHostHuman.stderr).not.toContain('HOST_QUERY_409');
+
+    const engHostJson = await runCli(['engine', 'status', '--json'], { home, cwd: home });
+    expect(engHostJson.stdout + engHostJson.stderr).not.toContain(hostUrlSecret);
+    expect(engHostJson.stdout + engHostJson.stderr).not.toContain('HOST_QUERY_409');
+
+    const engMountJson = await runCli(['engine', 'status', '--brain', 'team-bad-url', '--json'], { home, cwd: home });
+    expect(engMountJson.stdout + engMountJson.stderr).not.toContain(urlSecret);
+    expect(engMountJson.stdout + engMountJson.stderr).not.toContain('QUERY_SECRET_409');
+
+    // 4. gbrain doctor --fast --json reports config_unreadable fail (not warn/no-brain) on corrupt config.json
+    writeFileSync(join(home, '.gbrain', 'config.json'), '{ corrupt json', 'utf-8');
+    const docFast = await runCli(['doctor', '--fast', '--json'], { home, cwd: home });
+    const docFastParsed = JSON.parse(docFast.stdout) as { checks: Array<{ name: string; status: string; details?: { reason?: string } }> };
+    const fastConn = docFastParsed.checks.find((c) => c.name === 'connection');
+    expect(fastConn?.status).toBe('fail');
+    expect(fastConn?.details?.reason).toBe('config_unreadable');
+
+    // 5. gbrain mounts list under GBRAIN_HOME pointing at existing .gbrain fails closed with gbrain_home
+    writeFileSync(join(home, '.gbrain', 'config.json'), JSON.stringify({ engine: 'pglite', database_path: join(home, '.gbrain', 'brain.pglite') }), 'utf-8');
+    const badHomeMounts = await runCli(['mounts', 'list'], {
+      home,
+      cwd: home,
+      env: { GBRAIN_HOME: join(home, '.gbrain') },
+    });
+    expect(badHomeMounts.exitCode).not.toBe(0);
+    expect(badHomeMounts.stdout + badHomeMounts.stderr).not.toContain('No mounts registered');
+    expect(badHomeMounts.stdout + badHomeMounts.stderr).toMatch(/GBRAIN_HOME/i);
   });
 });
 

@@ -39,7 +39,8 @@ import { checkMountPathBoundary, unsafeMountAddError } from '../core/mount-bound
 import { GBrainError } from '../core/types.ts';
 import { assertSafeMountPath } from './mount-path-guard.ts';
 import { assertValidGbrainHomeForWrite } from '../core/gbrain-home-guard.ts';
-import { assertSafePgliteDir, expandHomePrefixForPath, resolvePgliteDatabasePath } from '../core/pglite-path-guard.ts';
+import { assertSafePgliteDir, expandHomePrefixForPath, resolvePgliteDatabasePath, URL_SCHEME_RE } from '../core/pglite-path-guard.ts';
+import { redactUrlsInText, stripUrlSecrets } from '../core/url-redact.ts';
 
 function getMountsDir(): string { return configDir(); }
 // v0.40.3.0: GBRAIN_MOUNTS_PATH override exists for tests (libuv caches
@@ -55,10 +56,13 @@ function getMountsPath(): string {
  * Read mounts.json and return the parsed MountsFile, or a fresh empty file
  * shape if the file is absent. Throws on corruption (never returns partial).
  */
-function readMountsFile(path: string = getMountsPath()): MountsFile {
-  if (!existsSync(path)) return { version: 1, mounts: [] };
+function readMountsFile(path?: string): MountsFile {
   const entries = loadMounts(path);
   return { version: 1, mounts: entries };
+}
+
+function redactDisplayDatabasePath(p: string): string {
+  return URL_SCHEME_RE.test(p.trim()) ? stripUrlSecrets(redactUrlsInText(p.trim())) : p;
 }
 
 /** Write mounts.json atomically with 0600 perms (contains no secrets, but
@@ -293,6 +297,7 @@ function runList(args: string[]): void {
       return {
         ...m,
         database_url: m.database_url ? redactUrl(m.database_url) : undefined,
+        database_path: m.database_path ? redactDisplayDatabasePath(m.database_path) : undefined,
         ...(boundary.unsafe ? { boundary_warning: boundary.detail } : {}),
       };
     });
@@ -318,7 +323,7 @@ function runList(args: string[]): void {
     if (m.database_url) {
       process.stdout.write(`    db_url:  ${redactUrl(m.database_url)}\n`);
     } else if (m.database_path) {
-      process.stdout.write(`    db_path: ${m.database_path}\n`);
+      process.stdout.write(`    db_path: ${redactDisplayDatabasePath(m.database_path)}\n`);
     }
     if (m.alias) process.stdout.write(`    alias:   ${m.alias}\n`);
     const boundary = checkMountPathBoundary(m.path, { home: process.env.HOME });

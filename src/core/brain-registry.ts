@@ -44,6 +44,7 @@ function isSingleWriterEngineKind(kind: EngineKind | undefined): boolean {
 }
 import { withPgliteClosingWaitCap } from './pglite-lifecycle.ts';
 import { loadConfig, type GBrainConfig, gbrainPath } from './config.ts';
+import { diagnoseInvalidGbrainHome } from './gbrain-home-guard.ts';
 
 /** Host brain id. Reserved — users cannot create a mount with this id. */
 export const HOST_BRAIN_ID = 'host';
@@ -58,8 +59,12 @@ const BRAIN_ID_RE = /^[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?$/;
  * cached at startup by libuv on some platforms, so withFakeHome's HOME
  * mutation isn't always picked up). Production callers don't set this.
  */
+function mountsPathOverride(): string | undefined {
+  return process.env.GBRAIN_MOUNTS_PATH || undefined;
+}
+
 export function getMountsPath(): string {
-  const override = process.env.GBRAIN_MOUNTS_PATH;
+  const override = mountsPathOverride();
   if (override) return override;
   return gbrainPath('mounts.json');
 }
@@ -182,15 +187,22 @@ export function validateMountId(id: unknown, fieldLabel = 'mount id'): string {
  * Parse + validate mounts.json. Returns an empty list if the file is absent.
  * Throws a structured error on any malformed entry (never a silent skip).
  */
-export function loadMounts(mountsPath: string = getMountsPath()): MountEntry[] {
-  if (!existsSync(mountsPath)) return [];
+export function loadMounts(mountsPath?: string): MountEntry[] {
+  if (mountsPath === undefined && !mountsPathOverride()) {
+    const badHome = diagnoseInvalidGbrainHome();
+    if (badHome) {
+      throw new GBrainError(badHome.message, 'Invalid GBRAIN_HOME configuration', badHome.suggestion, undefined, badHome.reason);
+    }
+  }
+  const resolvedMountsPath = mountsPath ?? getMountsPath();
+  if (!existsSync(resolvedMountsPath)) return [];
 
   let raw: string;
   try {
-    raw = readFileSync(mountsPath, 'utf-8');
+    raw = readFileSync(resolvedMountsPath, 'utf-8');
   } catch (e) {
     throw new GBrainError(
-      `Cannot read ${mountsPath}`,
+      `Cannot read ${resolvedMountsPath}`,
       e instanceof Error ? e.message : String(e),
       `Check file permissions (expected 0600) and re-run`,
       undefined,
@@ -201,11 +213,11 @@ export function loadMounts(mountsPath: string = getMountsPath()): MountEntry[] {
   let parsed: unknown;
   try {
     parsed = JSON.parse(raw);
-  } catch (e) {
+  } catch {
     throw new GBrainError(
       `Malformed mounts.json`,
-      e instanceof Error ? e.message : String(e),
-      `Fix the JSON syntax at ${mountsPath} or remove it and re-add mounts via 'gbrain mounts add'`,
+      'Malformed gbrain mounts.json',
+      `Fix the JSON syntax at ${resolvedMountsPath} or remove it and re-add mounts via 'gbrain mounts add'`,
       undefined,
       'config_unreadable',
     );
