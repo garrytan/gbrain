@@ -123,7 +123,7 @@ function applyAdmittedNotices(result: unknown, json: boolean, captured: Notice[]
 /** The brain this CLI call reads: its id plus a hash of its database location (never the location itself). */
 function cliBrainKey(): string {
   let location = '';
-  try { const cfg = loadConfig(); location = cfg?.database_url ?? cfg?.database_path ?? ''; } catch { /* unreadable config: one key for the home */ }
+  try { const cfg = loadConfig(); const raw = cfg?.database_url ?? cfg?.database_path; location = typeof raw === 'string' ? raw : ''; } catch { /* unreadable config: one key for the home */ }
   return `${getCliOptions().brain ?? process.env.GBRAIN_BRAIN_ID ?? 'host'}-${createHash('sha256').update(location).digest('hex').slice(0, 12)}`;
 }
 

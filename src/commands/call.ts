@@ -4,7 +4,7 @@ import { OPERATION_MANIFEST } from '../core/operation-manifest.generated.ts';
 import { handleToolCall } from '../mcp/server.ts';
 import { resolveSourceWithTier, localFederatedSourceIds } from '../core/source-resolver.ts';
 import { bigintToStringReplacer } from '../core/utils.ts';
-import { loadConfig } from '../core/config.ts';
+import { tryLoadConfig } from '../cli/safe-config.ts';
 import { getCliOptions } from '../core/cli-options.ts';
 import { currentCliWriteWait } from '../core/persistence/write-wait.ts';
 import { maybeDelegateLocalOperation } from '../core/persistence/local-client.ts';
@@ -86,7 +86,7 @@ export async function runCall(
   const wireParams = { ...params };
   try {
     const cli = getCliOptions();
-    const delegated = await maybeDelegateLocalOperation(tool, wireParams, loadConfig(), {
+    const delegated = await maybeDelegateLocalOperation(tool, wireParams, tryLoadConfig(), {
       brain: cli.brain, source: explicitSource, timeoutMs: cli.timeoutMs ?? undefined,
     });
     if (wireParams.request_id !== undefined) params.request_id = wireParams.request_id;

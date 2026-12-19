@@ -733,7 +733,7 @@ src/core/persistence/graduation-custody.ts	module_collection	2	W6: per-engine st
 src/core/persistence/graduation-custody.ts	process_env	1	W6: settings plane out of the core
 src/core/persistence/graduation-schema.ts	module_collection	1	W6: per-engine state, or mark as a constant table
 src/core/persistence/graduation-serve-guard.ts	fs_import	1	W5: repo-less persistence for hosts
-src/core/persistence/graduation-serve-guard.ts	load_config	6	W6: settings plane out of the core
+src/core/persistence/graduation-serve-guard.ts	load_config	1	W6: settings plane out of the core
 src/core/persistence/graduation-serve-guard.ts	process_global	2	W7: process-wide effects move to src/cli
 src/core/persistence/graduation-target.ts	process_env	5	W6: settings plane out of the core
 src/core/persistence/group-publish.ts	module_collection	2	W6: per-engine state, or mark as a constant table
@@ -881,7 +881,7 @@ src/core/persistence/worktree-refresh.ts	fs_import	1	W5: repo-less persistence f
 src/core/persistence/worktree-refresh.ts	load_config	1	W6: settings plane out of the core
 src/core/persistence/worktree-refresh.ts	module_collection	2	W6: per-engine state, or mark as a constant table; +1 #7731: the owner scan's unreadable-HEAD log throttle, keyed by refresh id and pruned each scan like laggingSyncing
 src/core/persistence/worktree-refresh.ts	process_env	7	W6: settings plane out of the core
-src/core/persistence/write-wait.ts	load_config	2	W6: settings plane out of the core
+src/core/persistence/write-wait.ts	load_config	1	W6: settings plane out of the core
 src/core/persistence/write-wait.ts	process_env	3	W6: settings plane out of the core
 src/core/pg-access-classify.ts	process_env	1	W6: settings plane out of the core
 src/core/pg-tls.ts	process_env	1	postgres.js reads PGHOST, PGPORT and PGSSL from the process itself, so the TLS default reads the same values to judge the host it will dial
@@ -1342,3 +1342,6 @@ src/core/rust-engine/relationship-refresh.ts	module_collection	2	Approved per-St
 src/core/rust-engine/store-members/private-provenance.ts	module_collection	2	per-process unforgeable stamp of comparison-only shadow stores and the owner-IPC dispatch signals; holds only weak references, no settings or machine state
 src/core/onboard/week1-snapshot.ts	fs_import	1	WEEK1-282641 engine-free leaf writer for 14d local feature-ID snapshot under GBRAIN_HOME (split from week1-discovery.ts so features.ts avoids CLI flag-registry pollution)
 src/core/onboard/week1-discovery.ts	load_config	1	WEEK1-282641 engine-free CLI startup check uses env-merged loadConfig() to isolate brainKey across GBRAIN_DATABASE_URL / config.json brains
+src/core/gbrain-home-guard.ts	fs_import	1	W7: local GBRAIN_HOME/config.json split-brain and fail-closed guard runs before any engine exists; stays
+src/core/gbrain-home-guard.ts	process_env	1	W6: default env parameter for diagnoseInvalidGbrainHome() (callers and tests pass their own); runs before any engine exists; stays
+src/core/pglite-path-guard.ts	fs_import	1	W7: local PGLite database_path directory safety guard runs before PGLiteEngine opens; stays

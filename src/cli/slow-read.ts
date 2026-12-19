@@ -3,7 +3,8 @@
  * Each command record names its reads with `slowRead` (command-table.ts).
  */
 import { findCliCommand, THIN_CLIENT_REFUSED_COMMANDS } from './command-table.ts';
-import { isThinClient, loadConfig } from '../core/config.ts';
+import { isThinClient } from '../core/config.ts';
+import { tryLoadConfig } from './safe-config.ts';
 import { beginSlowRead } from '../core/read-heartbeat.ts';
 import { jsonRequested } from '../core/cli-force-exit.ts';
 import { getCliOptions } from '../core/cli-options.ts';
@@ -19,6 +20,6 @@ export function flagValue(args: readonly string[], flag: string): string | undef
 export function beginCommandRead(command: string, args: readonly string[]): () => void {
   if (args.includes('--help') || args.includes('-h') || getCliOptions().quiet) return () => {};
   const label = findCliCommand(command)?.slowRead?.(args);
-  if (!label || THIN_CLIENT_REFUSED_COMMANDS.has(command) && isThinClient(loadConfig())) return () => {};
+  if (!label || THIN_CLIENT_REFUSED_COMMANDS.has(command) && isThinClient(tryLoadConfig())) return () => {};
   return beginSlowRead(label, { json: jsonRequested(args) });
 }

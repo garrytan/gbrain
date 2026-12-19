@@ -15,6 +15,7 @@ import { probeLivePgliteHolder } from '../bootstrap/uninstall.ts';
 import { localIpcSocketPath } from '../context/ipc-path.ts';
 import { ownerSocketPath } from '../rust-engine/owner-ipc/protocol.ts';
 import { readIpcSecret, resolveSocketPath, socketHasLiveListener } from '../context/resolve-ipc.ts';
+import { inspectPgliteDatabasePath } from '../pglite-path-inspect.ts';
 import { persistenceSocketPathForConfig } from './ipc.ts';
 
 /** The engine of a brain kept in a local directory, whose owner process can take delegated work. */
@@ -27,15 +28,21 @@ const LOCAL_ENGINE_LABELS: Readonly<Record<LocalBrainEngine, string>> = { pglite
 
 /** `pglite` or `rust` for a brain kept in a local directory; null for Postgres, a URL, or no path. */
 export function localBrainEngine(config: LocalBrainConfig | null | undefined): LocalBrainEngine | null {
-  if (!config?.database_path || config.database_url || !config.engine) return null;
-  return Object.hasOwn(LOCAL_ENGINE_LABELS, config.engine) ? config.engine as LocalBrainEngine : null;
+  if (!config || typeof config.database_path !== 'string' || config.database_url || !config.engine) return null;
+  if (!Object.hasOwn(LOCAL_ENGINE_LABELS, config.engine)) return null;
+  const trimmed = config.database_path.trim();
+  if (!trimmed) return null;
+  if (inspectPgliteDatabasePath(trimmed) !== null) return null;
+  return config.engine as LocalBrainEngine;
 }
 
 /** The owner's persistence socket. A Rust brain keeps it in its store directory, as PGLite does. */
 export function residentPersistenceSocketPath(engine: LocalBrainEngine, config: LocalBrainConfig): string | null {
+  if (typeof config.database_path !== 'string' || !config.database_path.trim() || inspectPgliteDatabasePath(config.database_path) !== null) return null;
+  const trimmed = config.database_path.trim();
   switch (engine) {
-    case 'pglite': return persistenceSocketPathForConfig(config as Parameters<typeof persistenceSocketPathForConfig>[0]);
-    case 'rust': return localIpcSocketPath(join(config.database_path!, '.gbrain-persistence.sock'));
+    case 'pglite': return persistenceSocketPathForConfig({ ...config, database_path: trimmed } as Parameters<typeof persistenceSocketPathForConfig>[0]);
+    case 'rust': return localIpcSocketPath(join(trimmed, '.gbrain-persistence.sock'));
     default: { const unreachable: never = engine; return unreachable; }
   }
 }
@@ -56,7 +63,7 @@ export interface ResidentOwner {
 export async function persistenceResidentOwner(config: LocalBrainConfig | null | undefined): Promise<ResidentOwner | null> {
   const engine = localBrainEngine(config);
   if (!engine) return null;
-  const databasePath = config!.database_path!;
+  const databasePath = config!.database_path!.trim();
   const socketPath = residentPersistenceSocketPath(engine, config!);
   switch (engine) {
     case 'pglite': {
@@ -85,12 +92,14 @@ async function rustPersistenceOwner(databasePath: string, socketPath: string | n
  * Rust serve binds them, a Rust brain's sync and sweep run as they do today.
  */
 export async function hookServeOwner(engine: LocalBrainEngine, dataDir: string): Promise<{ pid: number; serve: true } | null> {
+  if (typeof dataDir !== 'string' || inspectPgliteDatabasePath(dataDir) !== null) return null;
+  const trimmed = dataDir.trim();
   switch (engine) {
     case 'pglite': {
-      const holder = probeLivePgliteHolder(dataDir);
+      const holder = probeLivePgliteHolder(trimmed);
       return holder?.serve ? { pid: holder.pid, serve: true } : null;
     }
-    case 'rust': return rustHookServe(dataDir);
+    case 'rust': return rustHookServe(trimmed);
     default: { const unreachable: never = engine; return unreachable; }
   }
 }
@@ -111,9 +120,11 @@ async function rustHookServe(dataDir: string): Promise<{ pid: number; serve: tru
  * whose pid this process cannot see (another PID namespace): the pid it advertised is not proof of death here.
  */
 export async function hookServeStillHolds(engine: LocalBrainEngine, dataDir: string): Promise<boolean> {
+  if (typeof dataDir !== 'string' || inspectPgliteDatabasePath(dataDir) !== null) return false;
+  const trimmed = dataDir.trim();
   switch (engine) {
-    case 'pglite': return probeLivePgliteHolder(dataDir)?.serve === true;
-    case 'rust': return socketHasLiveListener(ownerSocketPath(dataDir));
+    case 'pglite': return probeLivePgliteHolder(trimmed)?.serve === true;
+    case 'rust': return socketHasLiveListener(ownerSocketPath(trimmed));
     default: { const unreachable: never = engine; return unreachable; }
   }
 }

@@ -23,7 +23,7 @@ import {
   justUpgradedPath,
 } from '../core/self-upgrade.ts';
 import { maybeEmitChannelNotice } from '../core/release-channel-notice.ts';
-import { loadConfig, loadConfigFileOnly, loadConfigWithEngine, isThinClient, getDbUrlSource, envShadowDetected, MERGED_CONFIG_BY_ENGINE } from '../core/config.ts';
+import { loadConfig, loadConfigFileOnly, loadConfigWithEngine, isThinClient, getDbUrlSource, envShadowDetected, MERGED_CONFIG_BY_ENGINE } from '../core/config.ts'; import { tryLoadConfig } from './safe-config.ts'; import { diagnoseInvalidGbrainHome } from '../core/gbrain-home-guard.ts';
 import {
   classifyPgAccessError as classifyDbAccessError,
   diagnoseDbConfig as diagnoseDbConfigForMarker,
@@ -214,7 +214,7 @@ function maybeEmitUpdateMarker(command: string, args: readonly string[]): void {
       process.env.GBRAIN_SKIP_STARTUP_HOOKS = '1';
       return;
     }
-    if (getCliOptions().quiet) return;
+    if (getCliOptions().quiet || diagnoseInvalidGbrainHome()) return;
 
     // JUST_UPGRADED: one-time confirmation after an upgrade (any mode).
     try {
@@ -325,7 +325,7 @@ async function main() {
     const gateMeta = CLI_ONLY.has(routedForGate.command) ? undefined : cliOps.get(routedForGate.command) ?? cliAliases.get(routedForGate.command);
     enforcedClass = await (await import('./enforced-member.ts')).enforcedGate({
       command: routedForGate.command, args: routedForGate.subArgs, opName: gateMeta?.name,
-      helpRequested: cliHelpRequested(command, args.slice(1)), asFlag: cliOpts.as !== undefined, thinClient: isThinClient(loadConfig()),
+      helpRequested: cliHelpRequested(command, args.slice(1)), asFlag: cliOpts.as !== undefined, thinClient: isThinClient(tryLoadConfig()),
     });
   }
 
@@ -422,7 +422,7 @@ async function main() {
   if (strictRefusal) exitCliError(strictRefusal, command);
 
   // A command that opens the local PGLite brain compiles its WASM off the main thread while its modules load (connect awaits the same promise).
-  const prewarm = (cliOps.has(command) || cliAliases.has(command) || findCliCommand(command)?.phase === 'post-connect' || findCliCommand(command)?.dispatchedBy === 'deferred-persistence') && loadConfig();
+  const prewarm = (cliOps.has(command) || cliAliases.has(command) || findCliCommand(command)?.phase === 'post-connect' || findCliCommand(command)?.dispatchedBy === 'deferred-persistence') && tryLoadConfig();
   if (prewarm && prewarm.engine === 'pglite' && prewarm.database_path) void import('../core/pglite-embedded-assets.ts').then(m => m.getEmbeddedPgliteOptions()).catch(() => {});
 
   // T5 — `gbrain search modes|stats|tune` is the read-only config dashboard,
@@ -435,7 +435,7 @@ async function main() {
     // Gap-closure wave [OV6]: thin clients route the read-only dashboard
     // forms via search_modes/search_stats/search_tune instead of fabricating
     // a scratch PGLite; --reset/--apply/diagnose fall through to the refusal.
-    const cfgSearch = loadConfig();
+    const cfgSearch = tryLoadConfig();
     if (isThinClient(cfgSearch)) {
       const { routeThinClientCommand } = await import('../commands/thin-client-routing.ts');
       if (await routeThinClientCommand(cfgSearch!, 'search', subArgs)) return;
@@ -504,7 +504,7 @@ async function main() {
       const flagOp = cliOps.get(command) ?? cliAliases.get(command);
       const curated = findCliCommand(command)?.help;
       const known = curated ? (await curated()).help.flags.map(f => f.name) : CLI_FLAG_REGISTRY[command] ?? Object.keys(flagOp?.params ?? {}).map(k => `--${k.replace(/_/g, '-')}`);
-      exitCliError(provenanceSourceFlagError(flagOp, command, unknown, message, subArgs, isThinClient(loadConfig())) ?? unknownFlagError(command, unknown, message, known), command, { legacy: { status: 'error', reason: 'invalid_flag', message } });
+      exitCliError(provenanceSourceFlagError(flagOp, command, unknown, message, subArgs, isThinClient(tryLoadConfig())) ?? unknownFlagError(command, unknown, message, known), command, { legacy: { status: 'error', reason: 'invalid_flag', message } });
     }
     const curated = await curatedFlagError(command, subArgs);
     if (curated) exitCliError(curated, command);
@@ -591,7 +591,7 @@ async function runSharedOperation(command: string, subArgs: string[], cliOpts: C
   // `query` op's positional `query` is required only when --image is
   // NOT supplied. The runtime altRequired check below overrides the
   // generic required-flag check for that op.
-  const cfgPre = loadConfig();
+  const cfgPre = tryLoadConfig();
   if (isThinClient(cfgPre) && op.localOnly) refuseThinClient(command, cfgPre!.remote_mcp!.mcp_url);
   const queryHasAlt = op.name === 'query' && typeof params.image === 'string' && params.image.length > 0;
   for (const [key, def] of Object.entries(op.params)) {
@@ -1325,6 +1325,12 @@ setSkillSurfaceProvider(cliSurface);
 
 const SELECTED_CONFIG_BY_ENGINE = new WeakMap<BrainEngine, GBrainConfig>();
 
+function overlayMountConfig(mountConfig: GBrainConfig, callerConfig: GBrainConfig | null): GBrainConfig {
+  if (!callerConfig) return mountConfig;
+  const { database_url: _du, database_path: _dp, remote_mcp: _rm, ...callerSettings } = callerConfig;
+  return { ...callerSettings, ...mountConfig };
+}
+
 /**
  * Adversarial-review fixup (PR #4186): which BrainEngine instances came from
  * connectMountEngine. Keyed on the engine object itself — same engine-keyed
@@ -1441,7 +1447,9 @@ export async function makeContext(engine: BrainEngine, params: Record<string, un
   // back to the file plane keeps the command usable, but swallowing it without
   // a word would turn "the DB plane silently did nothing" back into a mystery —
   // which is the whole shape of #1475. Warn and continue.
-  const fileConfig = loadConfig() || { engine: 'postgres' as const };
+  const callerConfig = tryLoadConfig();
+  const mountConfig = MOUNT_ENGINES.has(engine) ? SELECTED_CONFIG_BY_ENGINE.get(engine) : null;
+  const fileConfig = mountConfig ? overlayMountConfig(mountConfig, callerConfig) : callerConfig ?? { engine: 'postgres' as const };
   let mergedConfig = MERGED_CONFIG_BY_ENGINE.get(engine) ?? fileConfig;
   if (!MERGED_CONFIG_BY_ENGINE.has(engine) && !MOUNT_ENGINES.has(engine)) {
     try {
@@ -1869,7 +1877,7 @@ const CLI_DISPATCH_CONTEXT: CliDispatchContext = {
 async function dispatchPreConnectCommand(command: string, args: string[]): Promise<boolean> {
   const record = findCliCommand(command);
   if (!record || record.phase === 'post-connect' || record.dispatchedBy) return false;
-  if (command === 'remote' && getCliOptions().brain && isThinClient(loadConfig()) && args[0] && !args.includes('--help') && !args.includes('-h')) exitCliError(usageError(THIN_CLIENT_BRAIN_FLAG_MESSAGE, 'Remove --brain, or run from a machine with local mounts (`gbrain mounts list`).'), 'remote');
+  if (command === 'remote' && getCliOptions().brain && isThinClient(tryLoadConfig()) && args[0] && !args.includes('--help') && !args.includes('-h')) exitCliError(usageError(THIN_CLIENT_BRAIN_FLAG_MESSAGE, 'Remove --brain, or run from a machine with local mounts (`gbrain mounts list`).'), 'remote');
   await (await record.load()).run(args, CLI_DISPATCH_CONTEXT);
   return true;
 }
@@ -1943,7 +1951,7 @@ async function routeCliOnlyBeforeTable(command: string, args: string[]): Promise
   // per-subcommand MCP routing (engine-free); unhandled subcommands fall
   // through to the refusal.
   if (THIN_CLIENT_REFUSED_COMMANDS.has(command) || command === 'cache' || command === 'quarantine') {
-    const cfg = loadConfig();
+    const cfg = tryLoadConfig();
     if (isThinClient(cfg)) {
       const { routeThinClientCommand } = await import('../commands/thin-client-routing.ts');
       if (await routeThinClientCommand(cfg!, command, args)) return true;
@@ -1968,7 +1976,7 @@ async function routeCliOnlyBeforeTable(command: string, args: string[]): Promise
   // hang ~30s before any handler code could print guidance. (`agent` itself
   // stays out of THIN_CLIENT_REFUSED_COMMANDS — run/logs work elsewhere.)
   if (command === 'agent' && args[0] === 'register' && !hasHelpFlag(args)) {
-    const cfg = loadConfig();
+    const cfg = tryLoadConfig();
     const wantsJson = args.includes('--json');
     const refuse = (reason: string, message: string) => {
       if (wantsJson) {
@@ -2015,7 +2023,7 @@ async function routeEngineFreeSubcommands(command: string, args: string[]): Prom
   if (command === 'mcp') {
     const { runMcp, mcpNeedsEngine } = await import('../commands/mcp.ts');
     if (!mcpNeedsEngine(args)) { await runMcp(args); return true; }
-    const cfg = loadConfig();
+    const cfg = tryLoadConfig();
     if (isThinClient(cfg)) {
       await (await import('../commands/thin-client-routing.ts')).refuseThinClientMcp(thinRefusalSubcommand('mcp'), true);
     }
@@ -2165,7 +2173,7 @@ async function routeEngineFreeSubcommands(command: string, args: string[]): Prom
   // `find_experts` MCP op (the v0.31.1 routing seam). Local mode falls
   // through to the engine-connected path below.
   if (command === 'eval' && args[0] === 'whoknows') {
-    const cfgPre = loadConfig();
+    const cfgPre = tryLoadConfig();
     if (isThinClient(cfgPre)) {
       const { runEvalWhoknows } = await import('../commands/eval-whoknows.ts');
       setCliExitVerdict(await runEvalWhoknows(null, args.slice(1)));
@@ -2180,7 +2188,7 @@ async function routeEngineFreeSubcommands(command: string, args: string[]): Prom
   // subArgs slice already — no need to re-slice past the command.)
   if (command === 'status') {
     if (args.includes('--funnel')) { setCliExitVerdict((await import('../commands/status-funnel.ts')).runStatusFunnel(args).exitCode); return true; }
-    const cfgPre = loadConfig();
+    const cfgPre = tryLoadConfig();
     if (cfgPre && isThinClient(cfgPre)) {
       const { runStatus } = await import('../commands/status.ts');
       const result = await runStatus(null, args);
@@ -2385,24 +2393,24 @@ async function prepareConnectedDispatch(command: string, args: string[]): Promis
   // LiveServeLockError — instead the sync runs INSIDE the serve over its IPC
   // socket (commands/sync-delegate.ts). Handled === delegated or politely
   // refused (exit verdict set inside); false falls through unchanged.
-  if (command === 'sync' && args[0] === 'trigger' && await (await import('../commands/sync-delegate.ts')).maybeTriggerThroughServe(loadConfig(), args.slice(1))) return null;
+  if (command === 'sync' && args[0] === 'trigger' && await (await import('../commands/sync-delegate.ts')).maybeTriggerThroughServe(tryLoadConfig(), args.slice(1))) return null;
   if (command === 'sync' && !syncOperator && args[0] !== 'trigger') {
-    const cfgSync = loadConfig();
+    const cfgSync = tryLoadConfig();
     if (await (await import('../commands/sync-persistence-delegate.ts')).maybeDelegateSyncToPersistence(cfgSync, args)) return null;
     const syncEngine = (await import('../core/persistence/resident-owner.ts')).localBrainEngine(cfgSync);
     if (syncEngine && await (await import('../commands/sync-delegate.ts')).maybeDelegateSyncToServe(cfgSync!.database_path!, args, syncEngine)) return null;
   }
 
-  if (command === 'sources' && args[0] === 'refresh' && !hasHelpFlag(args) && await (await import('../commands/sources-refresh-delegate.ts')).maybeDelegateSourcesRefresh(loadConfig(), args.slice(1))) return null;
+  if (command === 'sources' && args[0] === 'refresh' && !hasHelpFlag(args) && await (await import('../commands/sources-refresh-delegate.ts')).maybeDelegateSourcesRefresh(tryLoadConfig(), args.slice(1))) return null;
   if (command === 'reindex-code') {
-    if (await (await import('../commands/reindex-code-delegate.ts')).maybeDelegateReindexCode(loadConfig(), args)) return null;
+    if (await (await import('../commands/reindex-code-delegate.ts')).maybeDelegateReindexCode(tryLoadConfig(), args)) return null;
   }
-  if (command === 'trust' && await (await import('../commands/trust.ts')).maybeDelegateTrust(loadConfig(), args)) return null;
-  if (command === 'identity' && await (await import('../commands/identity.ts')).maybeDelegateOwnerCard(loadConfig(), args)) return null;
-  if (command === 'extract' && args.includes('--stale') && !hasHelpFlag(args) && await (await import('../commands/extract-stale-delegate.ts')).maybeDelegateExtractStale(loadConfig(), args)) return null;
+  if (command === 'trust' && await (await import('../commands/trust.ts')).maybeDelegateTrust(tryLoadConfig(), args)) return null;
+  if (command === 'identity' && await (await import('../commands/identity.ts')).maybeDelegateOwnerCard(tryLoadConfig(), args)) return null;
+  if (command === 'extract' && args.includes('--stale') && !hasHelpFlag(args) && await (await import('../commands/extract-stale-delegate.ts')).maybeDelegateExtractStale(tryLoadConfig(), args)) return null;
 
   if (command === 'embed' && args.includes('--facts')) {
-    if (await (await import('../commands/embed-facts-delegate.ts')).maybeDelegateFactEmbed(loadConfig(), args)) return null;
+    if (await (await import('../commands/embed-facts-delegate.ts')).maybeDelegateFactEmbed(tryLoadConfig(), args)) return null;
   }
 
   // Serve-delegated sweep preflight (#677) — same shape as sync above: a live
@@ -2410,7 +2418,7 @@ async function prepareConnectedDispatch(command: string, args: string[]): Promis
   // to exit 1 with LiveServeLockError. The lock owner runs the sweep over its
   // IPC socket instead (commands/sweep-delegate.ts).
   if (command === 'sweep') {
-    const cfgSweep = loadConfig();
+    const cfgSweep = tryLoadConfig();
     const sweepEngine = (await import('../core/persistence/resident-owner.ts')).localBrainEngine(cfgSweep);
     if (sweepEngine && await (await import('../commands/sweep-delegate.ts')).maybeDelegateSweepToServe(cfgSweep!.database_path!, args, sweepEngine)) return null;
   }
@@ -2424,7 +2432,7 @@ async function prepareConnectedDispatch(command: string, args: string[]): Promis
   // host-queue-bound, so refuse with a pinpoint hint instead of building
   // the scratch store.
   if (command === 'jobs') {
-    const cfgJobs = loadConfig();
+    const cfgJobs = tryLoadConfig();
     if (isThinClient(cfgJobs)) {
       if (getCliOptions().brain) exitCliError(usageError(THIN_CLIENT_BRAIN_FLAG_MESSAGE, 'Remove --brain, or run from a machine with local mounts (`gbrain mounts list`).'), 'jobs');
       const jobsSub = args[0];
@@ -2473,7 +2481,7 @@ async function prepareConnectedDispatch(command: string, args: string[]): Promis
   // detect isThinClient BEFORE connectEngine (docs/architecture/thin-client.md).
   // --save/--take stay server-gated; runThinkCli already warns.
   if (command === 'think') {
-    const cfgThink = loadConfig();
+    const cfgThink = tryLoadConfig();
     if (cfgThink && isThinClient(cfgThink)) {
       const { runThinkCli } = await import('../commands/think.ts');
       await runThinkCli(null as never, args);
@@ -2484,14 +2492,14 @@ async function prepareConnectedDispatch(command: string, args: string[]): Promis
   // These handlers already call their MCP twin on a thin client and never touch
   // the engine there; run them engine-free instead of opening one (#5102).
   if ((command === 'salience' || command === 'anomalies' || command === 'graph-query' || command === 'whoknows' || command === 'founder' || command === 'profile' || command === 'loops') &&
-    isThinClient(loadConfig())) {
+    isThinClient(tryLoadConfig())) {
     if (command === 'loops' && getCliOptions().brain) exitCliError(usageError(THIN_CLIENT_BRAIN_FLAG_MESSAGE, 'Remove --brain, or run from a machine with local mounts (`gbrain mounts list`).'), command);
     await dispatchConnectedCommand(command, null as never, args);
     return null;
   }
 
   // Every recall form (including --query / --budget-tokens) routes over MCP on a thin client.
-  if (command === 'recall' && isThinClient(loadConfig())) {
+  if (command === 'recall' && isThinClient(tryLoadConfig())) {
     const { runRecall } = await import('../commands/recall.ts');
     if (getCliOptions().brain) exitCliError(usageError(THIN_CLIENT_BRAIN_FLAG_MESSAGE, 'Remove --brain, or run from a machine with local mounts (`gbrain mounts list`).'), command);
     await runRecall(null as never, args, { timeoutMs: getCliOptions().timeoutMs ?? undefined });
@@ -2520,12 +2528,12 @@ async function connectCliOnlyEngine(command: string, args: string[]): Promise<Br
   // F4: a serve (stdio or --http) with no brain / a missing or repair-failed brain / unreadable config
   // answers in status-only mode instead of exiting; it re-probes through the throw-only connect.
   // Engine graduation (§6.4): a serve (re)launched while a run owns the host brain exits 75 with graduation_in_progress.
-  if (command === 'serve' && (dbMarkerBrainId() ?? 'host') === 'host') (await import('../core/persistence/graduation-serve-guard.ts')).exitIfGraduationRunning();
   const serveStatus = command === 'serve' ? await import('../commands/serve-status.ts') : null;
-  const serveStatusEligible = !!serveStatus?.statusModeEligible(args, (dbMarkerBrainId() ?? 'host') === 'host');
+  const serveIsHost = serveStatus ? await serveStatus.resolveServeStartupBrain(args, resolveBrainIdForDbMarker, getCliOptions().brain ?? null) : false;
+  if (serveIsHost) (await import('../core/persistence/graduation-serve-guard.ts')).exitIfGraduationRunning(); const serveStatusEligible = !!serveStatus?.statusModeEligible(args, serveIsHost);
   const preConnectReason = serveStatusEligible ? serveStatus!.preConnectStatusReason() : null;
   if (preConnectReason) {
-    await serveStatus!.runStatusModeServe(preConnectReason, null, args, () => connectEngineForServe(ENGINE_CONNECT_HOOKS, withCliReadOnlyConnectOpts(undefined, command, args, getCliOptions().rawDryRun, loadConfig()?.engine)));
+    await serveStatus!.runStatusModeServe(preConnectReason, null, args, () => connectEngineForServe(ENGINE_CONNECT_HOOKS, withCliReadOnlyConnectOpts(undefined, command, args, getCliOptions().rawDryRun, tryLoadConfig()?.engine)));
     return null;
   }
   try {
@@ -2560,7 +2568,7 @@ async function connectCliOnlyEngine(command: string, args: string[]): Promise<Br
           const { loadMounts } = await import('../core/brain-registry.ts');
           return loadMounts().find((m) => m.id === id)?.engine ?? null;
         }
-        return loadConfig()?.engine ?? null;
+        return tryLoadConfig()?.engine ?? null;
       } catch {
         return null;
       }
@@ -2572,7 +2580,7 @@ async function connectCliOnlyEngine(command: string, args: string[]): Promise<Br
     }
     const connectStatusReason = serveStatusEligible ? serveStatus!.statusReasonForError(serveConnectError) : null;
     if (connectStatusReason) {
-      await serveStatus!.runStatusModeServe(connectStatusReason, serveConnectError, args, () => connectEngineForServe(ENGINE_CONNECT_HOOKS, withCliReadOnlyConnectOpts(undefined, command, args, getCliOptions().rawDryRun, loadConfig()?.engine)));
+      await serveStatus!.runStatusModeServe(connectStatusReason, serveConnectError, args, () => connectEngineForServe(ENGINE_CONNECT_HOOKS, withCliReadOnlyConnectOpts(undefined, command, args, getCliOptions().rawDryRun, tryLoadConfig()?.engine)));
       return null;
     }
     if (command === 'serve' &&
@@ -2581,7 +2589,7 @@ async function connectCliOnlyEngine(command: string, args: string[]): Promise<Br
       resolvedEngineKind === 'postgres' &&
       !(await import('../core/foreign-database-guard.ts')).isForeignDatabaseError(serveConnectError)) {
       try {
-        const d = classifyDbAccessError(serveConnectError, { url: loadConfig()?.database_url ?? null, brainId: dbMarkerBrainId() });
+        const d = classifyDbAccessError(serveConnectError, { url: tryLoadConfig()?.database_url ?? null, brainId: dbMarkerBrainId() });
         console.error(`${formatDbMarker(d)}\n${d.message}\n${d.remediation} Run: gbrain db-repair`);
       } catch { /* marker is best-effort; degraded serve still starts */ }
       const { createDegradedEngine } = await import('../core/degraded-engine.ts');
@@ -2699,7 +2707,7 @@ let dispatchedCommand = '', dispatchedArgs: string[] = [];
  * a mount's DB-plane model config is never merged into the caller's gateway.
  */
 async function connectMountEngine(brainId: string, opts?: EngineConnectOptions): Promise<BrainEngine> {
-  const config = loadConfig();
+  const config = tryLoadConfig();
   if (config) {
     const { configureGateway } = await import('../core/ai/gateway.ts');
     configureGateway(buildGatewayConfig(config));
@@ -2711,7 +2719,7 @@ async function connectMountEngine(brainId: string, opts?: EngineConnectOptions):
   // makeContext's DB-plane fallback (see MOUNT_ENGINES above) never re-merges
   // a mount's config into the caller's context, regardless of what other
   // engine — host or another mount — this process may also be holding.
-  MOUNT_ENGINES.add(handle.engine); SELECTED_CONFIG_BY_ENGINE.set(handle.engine, handle.config);
+  MOUNT_ENGINES.add(handle.engine); SELECTED_CONFIG_BY_ENGINE.set(handle.engine, overlayMountConfig(handle.config, config));
   return handle.engine;
 }
 
@@ -2887,7 +2895,7 @@ export function runCli(): void {
 export function exitOnFatalCliError(e: any): void {
   let exitCode = 1;
   try {
-    exitCode = writeFatalCliError(e, { dbUrl: loadConfig()?.database_url ?? null, brainId: dbMarkerBrainId() });
+    exitCode = writeFatalCliError(e, { dbUrl: tryLoadConfig()?.database_url ?? null, brainId: dbMarkerBrainId() });
   } catch {
     console.error(e?.message || e);
   }

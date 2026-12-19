@@ -4,7 +4,7 @@
  * before; parsing is split in two because `--break-lock` runs (and exits)
  * between the two halves.
  */
-import { loadConfig } from '../../core/config.ts';
+import { tryLoadConfig } from '../../cli/safe-config.ts';
 import { parseDurationSeconds, parseWorkers } from '../../core/sync-concurrency.ts';
 import { resolveNoEmbed } from '../../core/sync-git.ts';
 import type { SyncOpts } from '../sync.ts';
@@ -297,7 +297,7 @@ export function parseSyncFlags(args: string[]) {
   const noBulk = args.includes('--no-bulk');
   const lanesAt = args.indexOf('--lanes');
   const lanes = args.includes('--no-lanes') ? 1 : lanesAt === -1 ? undefined : intFlagValue(args[lanesAt + 1], '--lanes', { min: 1, max: 16, example: 8 });
-  let noEmbed = resolveNoEmbed(args, loadConfig());
+  let noEmbed = resolveNoEmbed(args, tryLoadConfig());
   const noExtract = args.includes('--no-extract'); // v0.42.7 #1696
   const skipFailed = args.includes('--skip-failed');
   const retryFailed = args.includes('--retry-failed'), resetCheckpoint = args.includes('--reset-checkpoint'), rebindCheckout = args.includes('--rebind-checkout');

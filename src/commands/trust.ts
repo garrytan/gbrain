@@ -317,7 +317,8 @@ export async function maybeDelegateTrust(hostConfig: GBrainConfig | null, args: 
   const { inspectLockHolder } = await import('../core/pglite-lock.ts');
   const brainId = resolveBrainId(getCliOptions().brain, process.cwd());
   const config = persistenceConfigForBrain(hostConfig, brainId, brainId === 'host' ? [] : loadMounts());
-  if (config?.engine !== 'pglite' || !config.database_path || config.database_url || !inspectLockHolder(config.database_path).held) return false;
+  const { inspectPgliteDatabasePath } = await import('../core/pglite-path-inspect.ts');
+  if (config?.engine !== 'pglite' || typeof config.database_path !== 'string' || config.database_url || inspectPgliteDatabasePath(config.database_path) !== null || !inspectLockHolder(config.database_path.trim()).held) return false;
   const call = async (operation: 'trust_read' | 'trust_preview' | 'trust_apply', params: Record<string, unknown>, timeoutMs?: number): Promise<Record<string, unknown>> => {
     const delegated = await maybeDelegateLocalAdministration(operation, params, config, { timeoutMs });
     if (!delegated.handled) throw opError('owner_unavailable', 'The running serve stopped before the trust action; nothing was changed.', 'Run the same command again.');

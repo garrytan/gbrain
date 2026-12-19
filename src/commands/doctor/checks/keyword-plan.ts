@@ -21,7 +21,8 @@
  */
 import type { BrainEngine } from '../../../core/engine.ts';
 import type { Check } from '../../doctor.ts';
-import { loadConfig, loadConfigWithEngine } from '../../../core/config.ts';
+import { loadConfigWithEngine } from '../../../core/config.ts';
+import { tryLoadConfig } from '../../../cli/safe-config.ts';
 import {
   KEYWORD_STATEMENT_TIMEOUT_KEY,
   KEYWORD_STATEMENT_TIMEOUT_MAX_MS,
@@ -140,7 +141,7 @@ export async function keywordPlanCheck(engine: BrainEngine, probe: KeywordPlanPr
       details: { outcome: 'skipped', reason: 'pglite' } };
   }
   try {
-    const cfg = await loadConfigWithEngine(engine).catch(() => loadConfig());
+    const cfg = await loadConfigWithEngine(engine, tryLoadConfig()).catch(() => tryLoadConfig());
     const timeoutMs = resolveKeywordStatementTimeoutMs(cfg?.search?.keyword_statement_timeout_ms, undefined);
     const knob = `${KEYWORD_STATEMENT_TIMEOUT_KEY} = ${timeoutMs} ms (range ${KEYWORD_STATEMENT_TIMEOUT_MIN_MS}-${KEYWORD_STATEMENT_TIMEOUT_MAX_MS})`;
     const read = async (key: string) => { try { return await engine.getConfig(key); } catch { return null; } };

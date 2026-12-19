@@ -841,8 +841,10 @@ async function engineCorpusDir(
 ): Promise<string> {
   const configured = cfg?.dream?.synthesize?.session_corpus_dir;
   const { ensureGbrainHome, resolveGbrainHome } = await import('./gbrain-home.ts');
+  const { assertValidGbrainHomeForWrite } = await import('./gbrain-home-guard.ts');
   const { mkdirSync } = await import('node:fs');
   const { isAbsolute, join: joinPath } = await import('node:path');
+  assertValidGbrainHomeForWrite();
   let home: string;
   try {
     home = ensureGbrainHome();
@@ -1044,8 +1046,9 @@ export function createGBrainContextEngine(ctx: {
         const cfg = loadConfig();
         if (cfg?.engine === 'pglite' && cfg.database_path) {
           const ipc = await loadContextModule('src/core/context/resolve-ipc.ts', () => import('./context/resolve-ipc.ts'));
-          const secret = ipc.readIpcSecret(cfg.database_path);
-          if (!secret) return null;
+          const secret = ipc.readIpcSecretForConfig(cfg);
+          const sock = ipc.resolveSocketPathForConfig(cfg);
+          if (!secret || !sock) return null;
           // bankOnly rides along DELIBERATELY (version-skew fix, pre-landing
           // review): a NEW serve checks manifestOnly FIRST (read-only arm);
           // an OLD serve has no manifestOnly branch and would otherwise fall
@@ -1054,7 +1057,7 @@ export function createGBrainContextEngine(ctx: {
           // old serve takes the banking arm (no assembly, no cursor advance,
           // and with no window/entities in this request, no banking either).
           const source = await sessionSourceFor(cfg, sessionId, dbCorpusCache);
-          const res = await ipc.requestContextPack(ipc.resolveSocketPath(cfg.database_path), {
+          const res = await ipc.requestContextPack(sock, {
             secret, sessionId, manifestOnly: true, bankOnly: true, ...(source ? { sourceId: source } : {}),
           });
           if (res === ipc.IPC_UNAVAILABLE || !('ok' in res) || !res.ok || !res.block) return null;
@@ -1244,9 +1247,10 @@ export function createGBrainContextEngine(ctx: {
     // Rung 2 — PGLite: serve owns the lock; one bankOnly+flush round trip.
     if (cfg?.engine === 'pglite' && cfg.database_path) {
       const ipc = await import('./context/resolve-ipc.ts');
-      const secret = ipc.readIpcSecret(cfg.database_path);
-      if (!secret) return { status: 'banked', reason: 'no_serve' };
-      const res = await ipc.requestContextPack(ipc.resolveSocketPath(cfg.database_path), {
+      const secret = ipc.readIpcSecretForConfig(cfg);
+      const sock = ipc.resolveSocketPathForConfig(cfg);
+      if (!secret || !sock) return { status: 'banked', reason: 'no_serve' };
+      const res = await ipc.requestContextPack(sock, {
         secret,
         sessionId,
         window: windowTurns.slice(-COMPACT_BANK_WINDOW_TURNS),

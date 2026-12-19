@@ -96,14 +96,14 @@ export function checkSelfUpgradeHealth(
   opts?: { sourcePaths?: ReadonlyArray<ConfiguredLocalPath>; macOsVolumeProbe?: MacOsVolumeProbeOpts; remote?: boolean },
 ): Check {
   try {
-    const { loadConfig } = require('../../../core/config.ts');
+    const { tryLoadConfig } = require('../../../cli/safe-config.ts');
     const {
       resolveSelfUpgradeMode,
       pendingUpgradeVersion,
     } = require('../../../core/self-upgrade.ts');
     const { readRecentSelfUpgrades } = require('../../../core/audit/self-upgrade-audit.ts');
 
-    const cfg = loadConfig();
+    const cfg = tryLoadConfig();
     const mode = resolveSelfUpgradeMode(cfg);
     if (mode === 'off') {
       return {

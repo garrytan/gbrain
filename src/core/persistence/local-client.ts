@@ -6,8 +6,9 @@ import { join } from 'node:path';
 import { configDir, type GBrainConfig } from '../config.ts';
 import { resolveBrainId } from '../brain-resolver.ts';
 import { getCliOptions } from '../cli-options.ts';
-import { loadMounts, type MountEntry } from '../brain-registry.ts';
+import { loadMounts, mountToEngineConfig, type MountEntry } from '../brain-registry.ts';
 import { inspectLockHolder, type LockHolderInfo } from '../pglite-lock.ts';
+import { inspectPgliteDatabasePath } from '../pglite-path-inspect.ts';
 import { resolveSourceIdEngineFree } from '../source-resolver.ts';
 import { opError, opOwnsSource, OperationError } from '../ops/contract.ts';
 import { readFix, trustedCliRequired } from '../ops/op-fix.ts';
@@ -43,7 +44,8 @@ export function persistenceConfigForBrain(
       'Pass --brain host or the id or alias of an enabled mount (`gbrain mounts list --json` shows them); re-enabling a disabled mount is the user\'s call.',
       { fix: readFix('Lists mounted brains with their ids, aliases and enabled state.', { argv: ['gbrain', 'mounts', 'list', '--json'] }) });
   }
-  return { engine: mount.engine, database_path: mount.database_path, database_url: mount.database_url } as GBrainConfig;
+  const eng = mountToEngineConfig(mount);
+  return { engine: eng.engine, database_path: eng.database_path, database_url: eng.database_url } as GBrainConfig;
 }
 
 /**
@@ -166,7 +168,7 @@ export function residentOwnerHolds(hostConfig: GBrainConfig | null, brain?: stri
 
 /** The selected brain's PGLite datastore, or null for any other engine or a URL-addressed database. */
 function pgliteDatabasePath(config: GBrainConfig | null): string | null {
-  return config?.engine === 'pglite' && config.database_path && !config.database_url ? config.database_path : null;
+  return config?.engine === 'pglite' && typeof config.database_path === 'string' && !config.database_url && inspectPgliteDatabasePath(config.database_path) === null ? config.database_path.trim() : null;
 }
 
 export async function maybeDelegateLocalOperation(
@@ -188,10 +190,11 @@ export async function maybeDelegateLocalOperation(
     if (PERSISTENCE_IPC_READ_EXTENSIONS.includes(operation) && operation !== 'known_names') return { handled: false };
     throw error;
   }
-  if (!config || pgliteDatabasePath(config) === null) return { handled: false };
-  const holder = inspectLockHolder(config.database_path);
+  const pglitePath = config ? pgliteDatabasePath(config) : null;
+  if (!config || pglitePath === null) return { handled: false };
+  const holder = inspectLockHolder(pglitePath);
   if (!holder.held) return { handled: false };
-  const socketPath = persistenceSocketPathForConfig(config);
+  const socketPath = persistenceSocketPathForConfig({ ...config, database_path: pglitePath });
   if (!socketPath) throw noDiscoveryPath('The selected PGLite owner has no persistence discovery path.', holder, brainId);
 
   // An op that owns `source` (claim or timeline provenance) gets it on the wire, never as routing scope.
@@ -212,7 +215,7 @@ export async function maybeDelegateLocalOperation(
   if (sourceInParams) delete wireParams.source;
   delete wireParams.json;
   let capability: PersistenceIpcCapabilities;
-  try { capability = await residentOwnerCapabilities(socketPath, () => inspectLockHolder(config.database_path), holder, options.startupWaitMs); }
+  try { capability = await residentOwnerCapabilities(socketPath, () => inspectLockHolder(pglitePath), holder, options.startupWaitMs); }
   catch (error) {
     // A holder that is not a serve and answers no owner socket is another
     // command (concurrent CLI call) or an unverifiable pre-kernel legacy lock:
