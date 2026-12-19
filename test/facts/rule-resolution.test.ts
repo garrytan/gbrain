@@ -539,6 +539,15 @@ for (const backend of testBackends()) {
       expect(afterForget.status).toBe('none');
       expect(afterForget.active).toBeNull();
 
+      // Unrelated scoped action_class (e.g. local_code_edit) never matches unscoped/other-action rules
+      const unrelatedScoped = await resolveCurrentRules(engine, {
+        source_id: sourceId,
+        remote: false,
+        scope: { level: 'global', action_class: 'local_code_edit', signal_category: 'unrelated_refactor' },
+      });
+      expect(unrelatedScoped.status).toBe('none');
+      expect(unrelatedScoped.active).toBeNull();
+
       // COO Item #3(d): revoked rule MUST remain 100% inaccessible even through an earlier historical as_of query!
       const historicalAfterForget = await resolveCurrentRules(engine, {
         source_id: sourceId,

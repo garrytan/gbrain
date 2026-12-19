@@ -757,7 +757,11 @@ function matchAndScoreScope(
 
   const matchedException = findMatchedException(exceptions, queryScope);
 
-  let actionMatches = !ruleScope.action_class || ruleScope.action_class === '*' || ruleScope.action_class === qAction;
+  // Only explicit wildcard '*' or exact action_class matches when the caller narrows to a specific qAction.
+  // Legacy untagged standing rules (action_class == null) match unscoped queries (qAction == null), never unrelated local_code_edit/domain actions.
+  let actionMatches = qAction === null
+    ? true
+    : (ruleScope.action_class === '*' || ruleScope.action_class === qAction);
   let signalMatches =
     (!ruleScope.signal_category && (!ruleScope.applies_to_signals || ruleScope.applies_to_signals.length === 0)) ||
     (qSignal !== null && ruleScope.signal_category === qSignal) ||
@@ -1182,6 +1186,8 @@ export async function resolveCurrentRules(
 
   // Optionally fold confirmed active standing rules from src/core/rules/section.ts.
   if (query.include_standing_rules !== false && !isHistorical) {
+    const existingFactClaims = new Set(candidates.map((c) => c.claim.trim().toLowerCase()));
+    const existingFactProvs = new Set(candidates.map((c) => (c.provenance ?? '').trim().toLowerCase()).filter(Boolean));
     for (const src of sources) {
       let pages: Awaited<ReturnType<typeof listRulePages>> = [];
       try {
@@ -1201,6 +1207,9 @@ export async function resolveCurrentRules(
         if (remote && entry.rule.scope === 'me' && !callerIsOwner()) continue;
         const confirmedAt = entry.confirmation?.proof.at ?? new Date(0).toISOString();
         if (Date.parse(confirmedAt) > asOfMs) continue;
+        const normText = entry.rule.text.trim().toLowerCase();
+        const normProv = (entry.rule.attribution || '').trim().toLowerCase();
+        if (existingFactClaims.has(normText) || (normProv && existingFactProvs.has(normProv))) continue;
         candidates.push({
           id: `rule:${src}:${entry.rule.id}`,
           fact_id: null,
