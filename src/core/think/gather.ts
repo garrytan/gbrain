@@ -456,10 +456,11 @@ export async function runGather(
     });
   }
 
-  // Fuse takes streams (keyword + vector). Key by (page_slug, row_num).
+  // Fuse takes streams (keyword + vector). Key by take id: pages of two sources can share a slug, so their takes can
+  // share (page_slug, row_num), and keying on that pair dropped one of them.
   const fusedTakes = fuseRanked(
     takesKw, takesVec,
-    (h: TakeHit) => `${h.page_slug}#${h.row_num}`,
+    (h: TakeHit) => String(h.take_id),
   ).slice(0, takesLimit);
 
   for (const stage of searchDegraded) warnings.push(`${GATHER_DEGRADED_PREFIX}${stage}`);
