@@ -15,13 +15,15 @@
  * refreshes it and renews it once more inside its install transaction, which
  * installs nothing when that renewal matches no row. A waiter gives up at its
  * deadline or after one TTL and gets a busy lease instead of the page. A holder
- * that dies leaves a row that expires after the TTL; every release deletes the
- * expired `embed-page:` rows.
+ * stopped by SIGTERM, SIGHUP or a crash releases its lease in the cleanup pass
+ * (process-cleanup.ts); one killed outright leaves a row that expires after the
+ * TTL, and every release deletes the expired `embed-page:` rows.
  */
 import { randomUUID } from 'node:crypto';
 import { hostname } from 'node:os';
 import type { BrainEngine } from './engine.ts';
 import { opError, type OperationError } from './ops/contract.ts';
+import { cleanupPassStarted, registerCleanup } from './process-cleanup.ts';
 import { readFix } from './ops/op-fix.ts';
 import { quoteIdentifier } from './search/embedding-column.ts';
 import { chunkGenerationFilter } from './search/safe-chunks.ts';
@@ -86,12 +88,19 @@ export async function acquirePageEmbeddingLease(engine: BrainEngine, pageId: num
   const token = randomUUID();
   const take = () => engine.takePageEmbeddingLease(id, { holderPid: process.pid, holderHost: hostname(), acquisitionToken: token, ttlMinutes: PAGE_EMBEDDING_LEASE_TTL_MINUTES });
   const bound = Math.min(opts.deadline ?? Infinity, Date.now() + (pageEmbeddingLeaseProbe.waitBoundMs ?? PAGE_EMBEDDING_LEASE_TTL_MINUTES * 60_000));
+  const exiting = { busy: true as const, [Symbol.asyncDispose]: async () => {} };
+  if (cleanupPassStarted()) return exiting; // the process is on its way out: its cleanup pass has listed what to release
   for (let waitMs = 50; !await take(); waitMs = Math.min(waitMs * 2, LEASE_WAIT_MAX_MS)) {
     pageEmbeddingLeaseProbe.contended?.(pageId);
     if (Date.now() >= bound) return { busy: true, [Symbol.asyncDispose]: async () => {} };
     await opts.whileWaiting?.();
     await pause(Math.min(waitMs, Math.max(0, bound - Date.now())), opts.signal);
     opts.signal?.throwIfAborted();
+  }
+  if (cleanupPassStarted()) {
+    // silent-read-ok: a release on the way out (the pass started during the take); the TTL is the backstop
+    await engine.releasePageEmbeddingLease(id, { acquisitionToken: token }).catch(() => {});
+    return exiting;
   }
   let lost = false;
   const renew = async (exec: Pick<BrainEngine, 'renewPageEmbeddingLease'>) => {
@@ -102,11 +111,15 @@ export async function acquirePageEmbeddingLease(engine: BrainEngine, pageId: num
     renew(engine).then(held => { if (!held) clearInterval(refresh); }, () => { /* the install's renewal decides */ });
   }, LEASE_REFRESH_MS);
   refresh.unref?.();
+  // SIGTERM, SIGHUP and a crash exit through the cleanup pass without leaving the caller's scope: release the lease there
+  // too, so the next path does not wait out the TTL on a page nobody is embedding any more.
+  const deregister = registerCleanup(id, () => engine.releasePageEmbeddingLease(id, { acquisitionToken: token }));
   return {
     busy: false,
     assertHeld: async tx => { if (!await renew(tx)) throw pageEmbeddingLeaseUnavailable(pageId, true); },
     [Symbol.asyncDispose]: async () => {
       clearInterval(refresh);
+      deregister();
       await engine.releasePageEmbeddingLease(id, { acquisitionToken: token })
         .catch(() => { /* the TTL is the backstop */ });
     },

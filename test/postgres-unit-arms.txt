@@ -827,6 +827,7 @@ test/page-change-reason-git-gbra217.test.ts
 test/page-embedding-budget.test.ts
 test/page-embedding-content-validity.test.ts
 test/page-embedding-install-batch.test.ts
+test/page-embedding-lease-cleanup.test.ts
 test/page-embedding-lease.serial.test.ts
 test/page-history-guards-gbra286.test.ts
 test/page-prepare-shared-origin-6517.test.ts
