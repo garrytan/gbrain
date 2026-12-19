@@ -12,10 +12,11 @@
  */
 import { closeSync, constants as fsConstants, existsSync, fstatSync, openSync, readSync, realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { parse as parseJsonc, type ParseError } from 'jsonc-parser';
 import type { BrainEngine } from './engine.ts';
-import { isThinClient, loadConfig, toEngineConfig, type GBrainConfig } from './config.ts';
+import { configDir, isThinClient, loadConfig, toEngineConfig, type GBrainConfig } from './config.ts';
+import { readFileConfigState } from './agent-install/state.ts';
 import { buildGatewayConfig } from './ai/build-gateway-config.ts';
 import { claudeUserMcpConfigPath, claudeUserSettingsPath, opencodeConfigDir } from './bootstrap/host-specs.ts';
 import { opError } from './ops/contract.ts';
@@ -644,7 +645,35 @@ export function detectRemoteGbrainMcp(
 }
 
 /** No config on this machine: the classified error with the keyless-init fix (omitted when remote MCP is configured). */
+/**
+ * A GBRAIN_HOME that cannot point at a brain: a relative path (configDir refuses it), or the `.gbrain` folder itself,
+ * which holds config.json, so gbrain looks in `<it>/.gbrain` and finds nothing. Both read as "No brain configured", and
+ * `gbrain init` then fails or, in the second case, builds a second, empty brain inside the real one. Null when GBRAIN_HOME
+ * is unset or usable. File reads only.
+ */
+export function gbrainHomeMistake(): { message: string; suggestion: string } | null {
+  let dir: string;
+  try {
+    dir = configDir();
+  } catch (e) {
+    return { message: `${e instanceof Error ? e.message : String(e)}, so gbrain cannot find its config.`,
+      suggestion: 'Set GBRAIN_HOME to an absolute path, the folder that contains .gbrain, or unset it to use ~/.gbrain.' };
+  }
+  const home = dirname(dir);
+  if (home === homedir() || existsSync(join(dir, 'config.json')) || !existsSync(join(home, 'config.json'))) return null;
+  // Another program's config.json in a folder used as GBRAIN_HOME is not this mistake: the folder is named .gbrain, or its config.json names an engine.
+  const local = readFileConfigState(join(home, 'config.json'));
+  if (basename(home) !== '.gbrain' && !(local.kind === 'present' && 'engine' in local.config)) return null;
+  return { message: `GBRAIN_HOME (${home}) holds config.json itself, so gbrain looks for its config in ${dir} and finds none. GBRAIN_HOME names the folder that contains .gbrain, not the .gbrain folder.`,
+    suggestion: `Set GBRAIN_HOME=${dirname(home)}, or unset it if the brain lives in ~/.gbrain.` };
+}
+
 export function noBrainError(cwd: string | null = safeCwd(), opts?: RemoteMcpDetectOptions) {
+  const mistake = gbrainHomeMistake();
+  if (mistake) {
+    return opError('config_error', mistake.message, mistake.suggestion, {
+      reason: 'gbrain_home', fix: { consent: [], actor: 'user', requires_exclusive: false, why: mistake.suggestion } });
+  }
   const scan = scanRemoteGbrainMcp(cwd, undefined, opts);
   if (scan.detected) {
     const harnessLabel = REMOTE_MCP_HARNESS_LABEL[scan.detected.harness];

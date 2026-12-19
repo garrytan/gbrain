@@ -5,15 +5,21 @@ import { configPath, gbrainPath, isThinClient, loadConfigFileOnly } from '../con
 import { privateWrite, readFileConfigState } from './state.ts';
 import { hostedOptionMuted, writeHostedOption } from '../onboard/hosted-option.ts';
 import { shellQuote } from '../agent-output.ts';
+import { gbrainHomeMistake } from '../engine-connect.ts';
 
 /** `onInvalid` lets init's `--json` writer report the refusal (agent contract v1 D2). */
-export function readInitConfigState(json: boolean, onInvalid?: (message: string) => never) {
-  const state = readFileConfigState(configPath());
-  if (state.kind === 'invalid') {
-    const message = `Existing configuration at ${configPath()} is unreadable or malformed. Preserve and repair it before initialization; it will not be overwritten.`;
-    if (onInvalid) onInvalid(message);
-    if (json) console.log(JSON.stringify({ status: 'error', reason: 'invalid_existing_config', message }));
-    else console.error(message);
+export function readInitConfigState(json: boolean, onInvalid?: (message: string, reason: string, suggestion: string) => never) {
+  // A GBRAIN_HOME set to the .gbrain folder itself would make init build a second brain inside the first one.
+  const mistake = gbrainHomeMistake();
+  const state = mistake ? null : readFileConfigState(configPath());
+  if (!state || state.kind === 'invalid') {
+    const [message, reason, suggestion] = mistake
+      ? [mistake.message, 'gbrain_home', mistake.suggestion]
+      : [`Existing configuration at ${configPath()} is unreadable or malformed. Preserve and repair it before initialization; it will not be overwritten.`,
+        'invalid_existing_config', `Repair or move ${configPath()} aside, then re-run gbrain init.`];
+    if (onInvalid) onInvalid(message, reason, suggestion);
+    if (json) console.log(JSON.stringify({ status: 'error', reason, message }));
+    else console.error(mistake ? `${message} ${suggestion}` : message);
     process.exit(1);
   }
   return state;
