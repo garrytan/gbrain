@@ -354,6 +354,7 @@ async function retrieveEvidence(
         JOIN pages t ON t.source_id = f.source_id AND t.slug = f.entity_slug AND t.deleted_at IS NULL
         WHERE f.source_id = $1 AND f.entity_slug = $2 AND f.expired_at IS NULL
           AND (f.valid_until IS NULL OR f.valid_until > now())
+          AND ${projectionEligibleSql('facts', 'f', undefined)}
           AND ${factReadsToReadersOfSql('f', 't')}
         ORDER BY f.confidence DESC, f.id DESC
         LIMIT $3`,

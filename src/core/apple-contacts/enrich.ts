@@ -21,6 +21,7 @@
  * `gbrain apple-contacts enrich status`; it holds card ids, fields and source pages, and no email or phone.
  */
 import { createHash } from 'node:crypto';
+import { projectionEligibleSql } from '../eligibility/sql.ts';
 import type { BrainEngine } from '../engine.ts';
 import { canonicalPhone } from '../phone-key.ts';
 import { identityEmailKey } from '../ops/whois.ts';
@@ -97,7 +98,7 @@ export async function proposeEnrichment(engine: BrainEngine, sourceId: string, c
   /** The company and job title a person page gives, each only when every source of it agrees. */
   const personFields = async (person: { ref: Ref; fm: Record<string, unknown> }) => {
     const facts = await engine.executeRaw<{ fact: string; trust_tier: string | null; write_origin: unknown }>(
-      `SELECT fact, trust_tier, write_origin FROM facts WHERE source_id=$1 AND entity_slug=$2 AND expired_at IS NULL AND (valid_until IS NULL OR valid_until > now()) AND source NOT LIKE 'apple-contacts:%' AND source <> $3`,
+      `SELECT fact, trust_tier, write_origin FROM facts WHERE source_id=$1 AND entity_slug=$2 AND expired_at IS NULL AND (valid_until IS NULL OR valid_until > now()) AND ${projectionEligibleSql('facts', 'facts', undefined)} AND source NOT LIKE 'apple-contacts:%' AND source <> $3`,
       [person.ref.source_id, person.ref.slug, personFactSource(sourceId)]);
     const one = (values: Array<string | null>) => { const set = new Set(values.filter((v): v is string => !!v)); return set.size === 1 ? [...set][0]! : null; };
     const claim = (prefix: string) => facts.map(f => f.fact.startsWith(prefix) ? text(f.fact.slice(prefix.length)) : null);
