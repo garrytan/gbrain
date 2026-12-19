@@ -799,7 +799,7 @@ const context_pack: Operation = {
     // push switch is not read; nothing changes for a caller that does not
     // pass it). Open loops are trusted-local only; the change arm is
     // world-only unless a trusted caller widened with include_private.
-    const pullBrief = await (await import('../context/pack-brief.ts')).contextPackBrief(ctx, p, { sourceId, includePrivate, eligibility });
+    const pullBrief = await (await import('../context/pack-brief.ts')).contextPackBrief(ctx, p, { sourceId, sources: walk.sources, includePrivate, eligibility });
     const res = entities.length === 0
       ? { cards: [], facts: [], text: '', pointers: [], factsCount: 0 } as unknown as Awaited<ReturnType<typeof assembleContextPack>>
       : await assembleContextPack(ctx.engine, {
