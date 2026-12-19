@@ -1204,11 +1204,12 @@ export async function runExtractFacts(
   // re-activates the rows that are still in it (the withdrawal trigger keeps
   // forgotten claims expired). Rows of a page that simply has no DB row yet
   // (a fence write ahead of sync) are untouched.
-  if (!opts.dryRun) {
+  if (!opts.dryRun && !isAborted(opts.signal)) {
     // GBRA-161 PR 2: one transaction per deleted page, under its key, retiring through the fact generation (originGone).
     const expireDeleted = async () => {
       const expired: Array<{ id: number }> = [];
       for (const slug of await deletedPagesWithActiveFacts(engine, sourceId)) {
+        if (isAborted(opts.signal)) break;
         expired.push(...(await maintenanceTransaction(engine, async tx => {
           await tx.lockPageKeys([{ sourceId, slug }]);
           return expireDeletedPageFacts(tx, sourceId, slug, null);
@@ -1219,7 +1220,7 @@ export async function runExtractFacts(
     // Managed: one receipted request per page, rechecked under its key, so a
     // concurrent restore is either seen as restored or waited for, never
     // expired underneath it.
-    const expired = managed ? await expireDeletedPagesManaged(engine, sourceId, managedAuthority, result.warnings) : await expireDeleted();
+    const expired = managed ? await expireDeletedPagesManaged(engine, sourceId, managedAuthority, result.warnings, opts.signal) : await expireDeleted();
     result.factsExpiredForDeletedPages = expired.length;
   }
 
@@ -1463,11 +1464,13 @@ async function deletedPagesWithActiveFacts(engine: BrainEngine, sourceId: string
 }
 
 async function expireDeletedPagesManaged(engine: BrainEngine, sourceId: string,
-  managedAuthority: () => Promise<MaintenanceAuthority | null>, warnings: string[]): Promise<Array<{ id: number }>> {
+  managedAuthority: () => Promise<MaintenanceAuthority | null>, warnings: string[], signal?: AbortSignal): Promise<Array<{ id: number }>> {
   const expired: Array<{ id: number }> = [];
   const run = new ItemRun('extract_facts.expire_deleted');
   for (const slug of await deletedPagesWithActiveFacts(engine, sourceId)) {
+    if (isAborted(signal)) break;
     const authority = (await managedAuthority())!;
+    if (isAborted(signal)) break;
     try {
       expired.push(...(await expireDeletedPageFactsManaged(engine, authority, slug)).map(id => ({ id })));
       run.succeed();
