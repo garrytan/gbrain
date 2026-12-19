@@ -34,6 +34,7 @@ import { OperationError } from '../ops/contract.ts';
 import { DRIFT_REPORT_KIND, publishSinglePage } from '../generations/adapters/single-page.ts';
 import { publishOrHold, type PublicationHold } from '../persistence/accepted-pending.ts';
 import { declareDerivation, deriveTrust } from '../trust/taint.ts';
+import { estimateTokens } from '../search/token-budget.ts';
 
 export interface DriftPhaseOpts {
   brainDir?: string;
@@ -348,8 +349,8 @@ export async function runPhaseDrift(
     const { text: evidence, ids: evidenceIds } = await loadEvidence(engine, candidate.pageId, cutoffIso);
     const check = meter.check({
       modelId,
-      // ~4 chars per token over the prompt the judge actually sends.
-      estimatedInputTokens: Math.ceil(buildDriftPrompt(candidate, evidence).length / 4),
+      // gbrain's script-aware estimate (a CJK character is a token) over the prompt the judge actually sends.
+      estimatedInputTokens: estimateTokens(buildDriftPrompt(candidate, evidence)),
       maxOutputTokens,
       label: `drift:${candidate.pageSlug}#${candidate.rowNum}`,
     });
