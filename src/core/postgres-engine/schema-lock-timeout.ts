@@ -153,6 +153,19 @@ export async function withSchemaLockTimeout<T>(conn: Queryable, run: () => Promi
 const SCHEMA_REPLAY_DEADLOCK_ATTEMPTS = 3;
 
 /**
+ * A replay a dead client left running: Postgres finishes and commits it, while the client's schema migration lock
+ * (GBRA-467, on another backend) went with the client, so the next replay runs beside it. Its IF NOT EXISTS statements
+ * wait for the other replay's uncommitted catalog rows and fail when that replay commits: a unique violation in
+ * pg_catalog (`pg_extension_name_index`, `pg_type_typname_nsp_index`, ...) or `tuple concurrently updated`. The failed
+ * replay rolled back as a whole, and running it again finds the committed objects.
+ */
+function lostCatalogRace(error: unknown): boolean {
+  const e = error as { code?: unknown; schema_name?: unknown; message?: unknown } | null;
+  return (e?.code === '23505' && e.schema_name === 'pg_catalog')
+    || (e?.code === 'XX000' && /tuple concurrently (updated|deleted)/.test(String(e.message ?? '')));
+}
+
+/**
  * #6143: the base-schema replay is one implicit transaction that takes ACCESS EXCLUSIVE locks as it goes (pages'
  * triggers long before sources' managed_writer_guard), while live readers (the resident consumer's probe, serve queries)
  * lock tables in their own order, so a reader holding sources that then reads pages deadlocks with it. Postgres aborts
@@ -162,8 +175,11 @@ export async function retrySchemaReplayOnDeadlock<T>(run: () => Promise<T>, atte
   try {
     return await run();
   } catch (error) {
-    if ((error as { code?: unknown }).code !== '40P01' || attempt >= SCHEMA_REPLAY_DEADLOCK_ATTEMPTS) throw error;
-    process.stderr.write(`  Schema replay deadlocked with a concurrent query (40P01); nothing was applied, retrying (${attempt + 1}/${SCHEMA_REPLAY_DEADLOCK_ATTEMPTS})\n`);
+    const deadlock = (error as { code?: unknown }).code === '40P01';
+    if ((!deadlock && !lostCatalogRace(error)) || attempt >= SCHEMA_REPLAY_DEADLOCK_ATTEMPTS) throw error;
+    process.stderr.write(deadlock
+      ? `  Schema replay deadlocked with a concurrent query (40P01); nothing was applied, retrying (${attempt + 1}/${SCHEMA_REPLAY_DEADLOCK_ATTEMPTS})\n`
+      : `  Schema replay lost a catalog race to another schema replay (${(error as { code?: unknown }).code}); nothing was applied, retrying (${attempt + 1}/${SCHEMA_REPLAY_DEADLOCK_ATTEMPTS})\n`);
     await new Promise(resolve => setTimeout(resolve, 250 * attempt));
     return retrySchemaReplayOnDeadlock(run, attempt + 1);
   }
