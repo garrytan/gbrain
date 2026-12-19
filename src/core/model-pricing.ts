@@ -239,7 +239,7 @@ export const CANONICAL_PRICING: Record<string, ModelPricing> = {
   // as defaults, so budget caps never fail closed on a discovered model.
   'openai:gpt-5.6':                       { input:  5.00, output: 30.00 },
   'openai:gpt-5.6-sol':                   { input:  5.00, output: 30.00 },
-  'openai:gpt-5.6-terra':                 { input:  2.50, output: 15.00 },
+  'openai:gpt-5.6-terra':                 { input:  2.00, output: 12.00 },
   'openai:gpt-5.6-luna':                  { input:  0.20, output:  1.20 },
   // gpt-6.1-sol: list rate from platform.openai.com/docs/models/gpt-6.1-sol
   // (checked 2026-10-06; short-context standard tier). Priced so the fence
