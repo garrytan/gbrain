@@ -106,6 +106,12 @@ function createHarness(
   return { states, refs, cleanups, run, unmount };
 }
 
+const flushMicrotasks = async () => {
+  await Promise.resolve();
+  await Promise.resolve();
+  await Promise.resolve();
+};
+
 describe('Admin UI error handling and cleanup guards (MOCK)', () => {
   test('RequestLogPage surfaces request failures into loadError and aborts in-flight requests on unmount', async () => {
     let capturedSignal: AbortSignal | undefined;
@@ -116,7 +122,7 @@ describe('Admin UI error handling and cleanup guards (MOCK)', () => {
       },
     });
     h.run();
-    await new Promise(r => setTimeout(r, 10));
+    await flushMicrotasks();
     expect(h.states).toContain('database timeout');
     expect(capturedSignal?.aborted).toBe(false);
     h.unmount();
@@ -131,14 +137,14 @@ describe('Admin UI error handling and cleanup guards (MOCK)', () => {
     hUnmount.run();
     hUnmount.unmount();
     resolveProfile({ holder: 'owner-example', source_id: 'default', generated_at: new Date().toISOString() });
-    await new Promise(r => setTimeout(r, 10));
+    await flushMicrotasks();
     expect(hUnmount.states[0]).toBeNull();
 
     const hError = createHarness('admin/src/pages/Calibration.tsx', 'CalibrationPage', {}, {
       calibrationProfile: () => Promise.reject(new Error('calibration unavailable')),
     });
     hError.run();
-    await new Promise(r => setTimeout(r, 10));
+    await flushMicrotasks();
     expect(hError.states).toContain('calibration unavailable');
   });
 
@@ -150,7 +156,7 @@ describe('Admin UI error handling and cleanup guards (MOCK)', () => {
       { grantCatalog: () => Promise.reject(new Error('catalog offline')) },
     );
     h.run();
-    await new Promise(r => setTimeout(r, 10));
+    await flushMicrotasks();
     expect(h.states).toContain('catalog offline');
 
     let resolveLate!: (v: unknown) => void;
@@ -163,7 +169,7 @@ describe('Admin UI error handling and cleanup guards (MOCK)', () => {
     hUnmount.run();
     hUnmount.unmount();
     resolveLate({ profiles: [], delegatedTools: [], operations: [], harnesses: [{ id: 'x', label: 'X', documentation: 'https://example.com' }] });
-    await new Promise(r => setTimeout(r, 10));
+    await flushMicrotasks();
     expect(hUnmount.states[0]).toBeUndefined();
   });
 
