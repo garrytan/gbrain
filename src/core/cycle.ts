@@ -895,12 +895,16 @@ export function buildYieldDuringPhase(
   lock: LockHandle | null,
   outer?: () => Promise<void>,
   onStolen?: (err: LockStolenError) => void,
+  throttle?: { minRefreshIntervalMs: number; now?: () => number },
 ): (() => Promise<void>) | undefined {
   if (!lock && !outer) return undefined;
+  let refreshedAt = -Infinity;
   return async () => {
-    if (lock) {
+    const now = throttle?.now?.() ?? Date.now();
+    if (lock && (!throttle || now - refreshedAt >= throttle.minRefreshIntervalMs)) {
       try {
         const stillOwned = await lock.refresh();
+        refreshedAt = now;
         if (stillOwned === false) {
           // W0 (D5.10/D5.11): the fenced refresh proved the lock is gone.
           // Don't throw mid-LLM-call — signal the cycle's steal controller
@@ -2701,8 +2705,8 @@ async function runCycleUnscoped(
           sourceId: cycleSourceId,
           // W0 (Tier-1 #1): wrap the caller hook so this phase ALSO refreshes
           // the cycle lock (pre-fix these sites passed the raw — in production
-          // always-undefined — hook, so long phases never refreshed).
-          yieldDuringPhase: buildYieldDuringPhase(lock, opts.yieldDuringPhase, onStolen),
+          // always-undefined — hook, so long phases never refreshed). It fires once per bucket and each refresh is a non-HOT update that walks the versions earlier ones left while any write transaction is open, so it runs at most every 10 s (TTL: LOCK_TTL_MINUTES).
+          yieldDuringPhase: buildYieldDuringPhase(lock, opts.yieldDuringPhase, onStolen, { minRefreshIntervalMs: 10_000 }),
           signal: cycleSignal,
         }), 'consolidate');
         result.duration_ms = duration_ms;
