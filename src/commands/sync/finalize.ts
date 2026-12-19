@@ -11,6 +11,7 @@ import { clearOpCheckpoint } from '../../core/op-checkpoint.ts';
 import { commitTimeMsAsync } from '../../core/source-health.ts';
 import { writeSyncAnchor, writeChunkerVersion } from '../../core/sync-anchor.ts';
 import { recordMetafilePagesApplied } from '../../core/sync-metafile-pages.ts';
+import { recordSelectionApplied, selectionOf } from './selection-applied.ts';
 import { gitAsync } from '../../core/sync-git.ts';
 import { buildPartialResult } from '../../core/sync-lock.ts';
 import {
@@ -89,6 +90,7 @@ export async function finishWithoutChanges(
     await engine.setConfig('sync.last_run', new Date().toISOString());
     await writeChunkerVersion(engine, opts.sourceId, chunkerStamp());
     if (!company) await recordMetafilePagesApplied(engine, opts.sourceId ?? DEFAULT_SOURCE_ID, metafilePages);
+    if (!company) await recordSelectionApplied(engine, opts.sourceId ?? DEFAULT_SOURCE_ID, selectionOf(opts));
     if (!company) { await clearOpCheckpoint(engine, ckpt.paths); await clearOpCheckpoint(engine, ckpt.target); }
     // A commit whose ONLY changes are malformed filenames lands here with
     // totalChanges === 0 — the anchor advances past those files forever, so
@@ -359,6 +361,7 @@ async function applyBookmarkGate(
     await writeSyncAnchor(engine, opts.sourceId, 'repo_path', anchorPath);
     await writeChunkerVersion(engine, opts.sourceId, chunkerStamp());
     if (!company) await recordMetafilePagesApplied(engine, opts.sourceId ?? DEFAULT_SOURCE_ID, metafilePages);
+    if (!company) await recordSelectionApplied(engine, opts.sourceId ?? DEFAULT_SOURCE_ID, selectionOf(opts));
     if (!company) { await clearOpCheckpoint(engine, ckpt.paths); await clearOpCheckpoint(engine, ckpt.target); }
   };
 

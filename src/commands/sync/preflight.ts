@@ -36,6 +36,7 @@ import {
   isDetachedHeadAsync,
   hasOriginRemote,
   unique,
+  gitRawOutput,
 } from '../../core/sync-git.ts';
 import { buildPartialResult } from '../../core/sync-lock.ts';
 import { composeAbortSignals, massReconcileAllowed, MASS_RECONCILE_RATIO, readSyncDeleteCaps, syncDeleteTrip, syncDeleteTripText } from '../../core/sync-reconcile.ts';
@@ -52,6 +53,7 @@ import {
 } from '../../core/sync.ts';
 import type { MetafilePagesMode, SyncManifest } from '../../core/sync.ts';
 import { diskMetafileHeads, firstMetafileHead, gitMetafileHeads, listMetafileNamedBlobs, metafileBackfillDue, metafilePagePredicate } from '../../core/sync-metafile-pages.ts';
+import { narrowerAppliedSelection, selectionOf, type SyncSelection } from './selection-applied.ts';
 import type { SyncResult, SyncOpts } from '../sync.ts';
 import { syncCheckpointKeys, resolveSyncCheckpointEvery } from './checkpoint.ts';
 import { runConnectorSync } from './connector.ts';
@@ -146,6 +148,8 @@ export async function preflightIncrementalSync(engine: BrainEngine, opts: SyncOp
   // GBRA-150: a typed nested metafile is a page; the source backfills its existing ones once per mode it has not applied.
   const metafilePages = await readMetafilePagesMode(engine);
   const metafileBackfill = !company && await metafileBackfillDue(engine, opts.sourceId ?? DEFAULT_SOURCE_ID, metafilePages);
+  // The selection the bookmark was written under, when it kept out files this run's selection admits: they join the delta once.
+  const narrowerSelection = company ? null : await narrowerAppliedSelection(engine, opts.sourceId ?? DEFAULT_SOURCE_ID, selectionOf(opts));
   const {
     storedVersion, currentVersion, versionMismatch, versionNeverSet, importWorkingTree, workingTreeManifest, workingTreeBytes,
     workingTreeUncheckable, hasWorkingTreeChanges, uncommittedDrift, inScope, scopeRel, isSelectedForRun, excluded, syncOpts,
@@ -171,7 +175,8 @@ export async function preflightIncrementalSync(engine: BrainEngine, opts: SyncOp
   }
   const holdWork = !!holds && holds.rescreen.length + holds.gone.length + holds.retryTaken.length > 0;
 
-  if (lastCommit === headCommit && !versionMismatch && !versionNeverSet && !(importWorkingTree && hasWorkingTreeChanges) && !holdWork && !metafileBackfill) {
+  if (lastCommit === headCommit && !versionMismatch && !versionNeverSet && !(importWorkingTree && hasWorkingTreeChanges) && !holdWork && !metafileBackfill
+    && !narrowerSelection) {
     // #3068: the pull failed and nothing local advanced — this run imported
     // NOTHING and the remote may hold commits we could not fetch. Reporting
     // `up_to_date` here (and bumping the heartbeat below) is exactly the
@@ -264,7 +269,7 @@ export async function preflightIncrementalSync(engine: BrainEngine, opts: SyncOp
   const delta = await computeFilteredDelta(engine, opts, {
     company, gitContextRoot, syncScopeRoot, lastCommit, headCommit, pin, fullSyncRoots, importWorkingTree,
     workingTreeManifest, workingTreeBytes, detachedHead, scoped, slugRootMode, inScope, scopeRel, excluded, isSelectedForRun, syncOpts, holds,
-    metafileBackfill, syncScopeRelPath,
+    metafileBackfill, syncScopeRelPath, narrowerSelection,
   });
   if ('done' in delta) return delta;
   const { manifest, filtered, malformedSkipped, syncImportRoot, modePath, heldRenames, bytePaths } = delta;
@@ -1071,6 +1076,8 @@ async function computeFilteredDelta(
     /** GBRA-150: the source has not applied `sync.metafile_pages typed`: its tree's metafile-named files join the delta once. */
     metafileBackfill: boolean;
     syncScopeRelPath: string;
+    /** The selection the bookmark was written under, when it kept out files this run's selection admits (selection-applied.ts). */
+    narrowerSelection: SyncSelection | null;
   },
 ): Promise<
   | { done: SyncResult }
@@ -1080,7 +1087,7 @@ async function computeFilteredDelta(
   const {
     company, gitContextRoot, syncScopeRoot, lastCommit, headCommit, pin, fullSyncRoots, importWorkingTree,
     workingTreeManifest, workingTreeBytes, detachedHead, scoped, slugRootMode, inScope, scopeRel, excluded, isSelectedForRun, syncOpts, holds,
-    metafileBackfill, syncScopeRelPath,
+    metafileBackfill, syncScopeRelPath, narrowerSelection,
   } = input;
   // Diff using git diff (net result, not per-commit). v0.42.x (#1794): diff
   // against the PINNED target, not live HEAD. With a fixed (lastCommit, pin)
@@ -1122,6 +1129,14 @@ async function computeFilteredDelta(
     const named = new Set([...manifest.added, ...manifest.modified, ...manifest.deleted, ...manifest.renamed.flatMap(rename => [rename.from, rename.to])]);
     manifest.added.push(...listMetafileNamedBlobs(gitContextRoot, pin, scoped ? syncScopeRelPath : '')
       .map(blob => blob.path).filter(path => !named.has(path) && isNestedSkipMetafile(scopeRel(path))));
+  }
+  if (narrowerSelection) {
+    // The same for the tree's files the bookmark's selection kept out: the filters below keep the ones this run admits.
+    const named = new Set([...manifest.added, ...manifest.modified, ...manifest.deleted, ...manifest.renamed.flatMap(rename => [rename.from, rename.to])]);
+    const keptOut = (path: string) => (narrowerSelection.exclude.length > 0 && matchesAnyGlob(scopeRel(path), narrowerSelection.exclude))
+      || !isSelectedForRun(path, { ...syncOpts, includeHidden: narrowerSelection.includeHidden });
+    manifest.added.push(...gitRawOutput(gitContextRoot, ['ls-tree', '-r', '-z', '--name-only', pin]).split('\u0000')
+      .filter(path => path !== '' && !named.has(path) && inScope(path) && keptOut(path)));
   }
 
   // Scope/exclude/isSyncable filter lambdas (`inScope`/`scopeRel`/`excluded`/

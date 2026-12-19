@@ -29,6 +29,7 @@ import {
   type MetafilePagesMode,
 } from '../../core/sync.ts';
 import { diskMetafileHeads, firstMetafileHead, gitMetafileHeads, metafilePagePredicate, recordMetafilePagesApplied } from '../../core/sync-metafile-pages.ts';
+import { recordSelectionApplied, selectionOf } from './selection-applied.ts';
 import { chunkerStamp } from '../../core/chunkers/code.ts';
 import { autoConcurrency } from '../../core/sync-concurrency.ts';
 import { slog, serr } from '../../core/console-prefix.ts';
@@ -222,6 +223,7 @@ export async function performFullSync(
     await writeSyncAnchor(engine, opts.sourceId, 'repo_path', anchorPath);
     await writeChunkerVersion(engine, opts.sourceId, chunkerStamp());
     await recordMetafilePagesApplied(engine, fullSourceId, metafilePages);
+    await recordSelectionApplied(engine, fullSourceId, selectionOf(opts));
   };
 
   let fullGate: Awaited<ReturnType<typeof applySyncFailureGate>>;
