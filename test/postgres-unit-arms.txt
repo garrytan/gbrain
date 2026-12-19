@@ -57,6 +57,7 @@ test/adopt-local-edit.test.ts
 test/agent-noise-scrubber-extraction.test.ts
 test/agent-policy.test.ts
 test/alias-source-cascade-5094.test.ts
+test/apply-migrations-killed-holder-message.test.ts
 test/atom-retirement-keeps-trust-9456.test.ts
 test/attribution-backfill-history.test.ts
 test/auth-create-member-scopes.test.ts
