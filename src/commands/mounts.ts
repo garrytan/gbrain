@@ -24,7 +24,9 @@
 
 import { configDir } from '../core/config.ts';
 import { readFileSync, writeFileSync, existsSync, mkdirSync, chmodSync, renameSync } from 'fs';
-import { join, resolve } from 'path';
+import { homedir } from 'os';
+import { join, resolve, sep } from 'path';
+import { realpathOrResolve } from '../core/path-confine.ts';
 import {
   loadMounts,
   validateMountId,
@@ -152,6 +154,22 @@ function parseAddArgs(args: string[]): AddArgs {
 
 // ── Subcommand: add ─────────────────────────────────────────────────────
 
+/**
+ * Every command run in a mount's folder or below it uses the mount's brain (longest-prefix routing in
+ * brain-resolver.ts). A mount at the home folder, or above it, would take every command the user runs, so personal
+ * notes would be read from and written to the mount's brain; `--path .` from the home folder registers exactly that.
+ */
+function homeFolderMountError(path: string, id: string): GBrainError | null {
+  const home = realpathOrResolve(homedir());
+  const p = realpathOrResolve(path);
+  if (p !== home && !home.startsWith(p.endsWith(sep) ? p : p + sep)) return null;
+  return new GBrainError(
+    `Mount path ${path} is ${p === home ? 'your home folder' : `above your home folder (${home})`}`,
+    `A mount takes every gbrain command run in its folder or below it, so every command run in your home would read and write brain "${id}" instead of your own`,
+    'Pass --path the folder where the mount\'s repository is checked out (the folder git clone created)',
+  );
+}
+
 async function runAdd(args: string[]): Promise<void> {
   const parsed = parseAddArgs(args);
 
@@ -164,6 +182,8 @@ async function runAdd(args: string[]): Promise<void> {
       `Clone the repo first (git clone <repo> ${parsed.path}) then re-run`,
     );
   }
+  const homeFolder = homeFolderMountError(parsed.path, parsed.id);
+  if (homeFolder) throw homeFolder;
 
   const boundary = checkMountPathBoundary(parsed.path, { home: process.env.HOME });
   if (boundary.unsafe) {
