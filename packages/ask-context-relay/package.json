@@ -1,0 +1,14 @@
+{
+  "name": "gbrain-ask-context-relay-internal",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./index.d.mts",
+      "default": "./index.mjs"
+    }
+  },
+  "files": ["*.mjs", "index.d.mts"],
+  "engines": { "node": ">=24.0.0" }
+}
