@@ -128,7 +128,9 @@ export function readBlobHistory(root: string, blobs: string[]): Map<string, Blob
     if (written) history.get(entry.next)?.written.add(entry.path);
     if (entry.status === 'D') history.get(entry.old)?.deleted.add(entry.path);
   }
-  const firsts = firstAdds(root, [...new Set([...history.values()].flatMap(blob => [...blob.added.keys()]))]);
+  // Only a path HEAD still holds can be a move target, so the path-limited full-history walk (slow on a large repo) reads those alone.
+  const held = inHead(root, [...new Set([...history.values()].flatMap(blob => [...blob.added.keys()]))]);
+  const firsts = held.size ? firstAdds(root, [...held]) : new Map<string, string>();
   if (firsts === null) return null;
   for (const blob of history.values()) for (const [path, commit] of blob.added) if (firsts.get(path) === commit) blob.first.set(path, commit);
   return history;
