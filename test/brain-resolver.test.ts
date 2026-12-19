@@ -179,11 +179,10 @@ describe('resolveBrainId — validation', () => {
     expect(() => resolveBrainId(null, '/tmp', noMounts)).toThrow();
   });
 
-  test('mounts loader failure falls through to host (no crash)', () => {
+  test('mounts loader failure propagates fail-closed unless --brain host is explicit (#12588)', () => {
     const badLoader = () => { throw new Error('mounts.json exploded'); };
-    // Should NOT throw: resolver swallows loader failures and returns host.
-    // Any downstream brain registry call will surface the real error.
-    expect(resolveBrainId(null, '/tmp', badLoader)).toBe(HOST_BRAIN_ID);
+    expect(() => resolveBrainId(null, '/tmp', badLoader)).toThrow(/mounts.json exploded/);
+    expect(resolveBrainId(HOST_BRAIN_ID, '/tmp', badLoader)).toBe(HOST_BRAIN_ID);
   });
 });
 

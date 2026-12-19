@@ -14,7 +14,7 @@ import type { BrainEngine } from "../core/engine.ts";
 import { persistenceResidentOwner } from "../core/persistence/resident-owner.ts";
 import { opError, OperationError } from "../core/ops/contract.ts";
 import { rethrowCapabilityRefusal } from "../core/engine-capability-refusal.ts";
-import { readSkillFollowConfig, setHarnessSkillDir, writeSkillFollowConfig } from "../core/setup/skill-resolver-config.ts";
+import { assertSkillConfigWriteAllowed, readSkillFollowConfig, setHarnessSkillDir, writeSkillFollowConfig } from "../core/setup/skill-resolver-config.ts";
 import { ownerMemberId } from "../core/access/owner.ts";
 import { setSharedSkillPolicy } from "../core/shared-skills/policy.ts";
 import type { SharedSkillList, SharedSkillPolicy } from "../core/shared-skills/model.ts";
@@ -319,6 +319,7 @@ export async function enablePersonalSource(
       },
     );
   }
+  assertSkillConfigWriteAllowed(join(home, 'config.json'), env);
 
   const client = openSkillBrain(opts);
   try {
@@ -400,6 +401,7 @@ export async function disablePersonalSource(
 ) {
   const env = opts.env ?? process.env;
   const home = resolverHome(env);
+  assertSkillConfigWriteAllowed(join(home, 'config.json'), env);
   const sourceId = resolvedPersonalSourceId(opts.source, env);
   const client = opts.revokeSource ? openSkillBrain(opts) : null;
   try {
@@ -501,6 +503,7 @@ export async function enrollFollowDir(
       },
     );
   }
+  assertSkillConfigWriteAllowed(join(home, 'config.json'), env);
 
   const client = openSkillBrain(opts);
   try {
@@ -613,6 +616,7 @@ export async function leaveFollowDir(
 ) {
   const env = opts.env ?? process.env;
   const home = resolverHome(env);
+  assertSkillConfigWriteAllowed(join(home, 'config.json'), env);
   const state = readFollowState(env);
   if (!state) {
     writeSkillFollowConfig(home, { enabled: false });

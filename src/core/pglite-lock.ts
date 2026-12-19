@@ -10,6 +10,7 @@ import { acquireNativeLockSync, tryAcquireNativeLock, type NativeLockHandle } fr
 import { runPgliteCreateGuard } from './pglite-create-guard.ts';
 import { getPgliteClosingWaitCapMs, registerPgliteClosingMarker } from './pglite-lifecycle.ts';
 import type { Action } from './agent-output.ts';
+import { inspectPgliteDatabasePath } from './pglite-path-inspect.ts';
 
 const HEARTBEAT_INTERVAL_MS = 30_000;
 /** How long an unverifiable legacy owner may stay unverifiable before the typed refusal (covers a legacy writer between mkdir and its metadata write). */
@@ -128,14 +129,17 @@ function canonicalPath(path: string): string {
 }
 /** Stable sibling survives datastore replacement. Never unlink this file. */
 export function getPgliteKernelLockPath(dataDir: string | undefined): string | undefined {
-  return dataDir ? `${canonicalPath(dataDir)}.gbrain-owner.lock` : undefined;
+  if (typeof dataDir !== 'string' || inspectPgliteDatabasePath(dataDir) !== null) return undefined;
+  return `${canonicalPath(dataDir.trim())}.gbrain-owner.lock`;
 }
 /** Orchestration lock for `gbrain apply-migrations`; separate from the datastore lock above. */
 export function getPgliteMigrationLockPath(dataDir: string): string {
   return `${canonicalPath(dataDir)}.gbrain-migrations.lock`;
 }
 function getLockDir(dataDir: string | undefined): string {
-  return dataDir ? join(dataDir, '.gbrain-lock') : '';
+  if (typeof dataDir !== 'string' || inspectPgliteDatabasePath(dataDir) !== null) return '';
+  // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- dataDir passed inspectPgliteDatabasePath validation above and '.gbrain-lock' is a fixed lock subdir name
+  return join(dataDir.trim(), '.gbrain-lock');
 }
 
 /** PID is used for diagnostics and legacy migration, never kernel takeover. */
@@ -292,9 +296,10 @@ export function peekLock(dataDir: string | undefined): LockPeekResult {
  * (no file access while this process holds no lock at all).
  */
 export function heldLockFor(dataDir: string | undefined): LockHandle | null {
-  if (!dataDir || retainedOwners.size === 0) return null;
+  if (typeof dataDir !== 'string' || inspectPgliteDatabasePath(dataDir) !== null || retainedOwners.size === 0) return null;
+  const trimmed = dataDir.trim();
   let lockDir: string;
-  try { lockDir = getLockDir(canonicalPath(dataDir)); } catch { return null; }
+  try { lockDir = getLockDir(canonicalPath(trimmed)); } catch { return null; }
   for (const owner of retainedOwners) if (owner.acquired && owner.lockDir === lockDir) return owner;
   return null;
 }

@@ -102,7 +102,7 @@ export async function runSourceLifecycleCli(args: string[], getEngine: () => Pro
     try { parsed = parseSourceLifecycleArgs(args); } catch (error) { parseError = error; }
     // Global CLI routing has already consumed --brain; parsing retains it for direct callers too.
     const brainId = resolveBrainId(parsed?.brain ?? getCliOptions().brain);
-    const config = adminHostConfig(persistenceConfigForBrain(loadConfig(), brainId, brainId === 'host' ? [] : loadMounts()), brainId,
+    const config = adminHostConfig(persistenceConfigForBrain(brainId === 'host' ? loadConfig() : null, brainId, brainId === 'host' ? [] : loadMounts()), brainId,
       'Source administration', `sources ${args[0] ?? ''}`.trim());
     if (args[0] === 'set-path' && args.includes('--clear')) {
       const { runSetPath } = await import('./sources-set-path.ts');

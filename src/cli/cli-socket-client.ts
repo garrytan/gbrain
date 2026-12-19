@@ -10,7 +10,8 @@
  */
 import net from 'node:net';
 import { format } from 'node:util';
-import { loadConfig, configDir, configPath, isThinClient } from '../core/config.ts';
+import { configDir, configPath, isThinClient } from '../core/config.ts';
+import { tryLoadConfig } from './safe-config.ts';
 import { getCliOptions } from '../core/cli-options.ts';
 import { resolveBrainId } from '../core/brain-resolver.ts';
 import { VERSION } from '../version.ts';
@@ -251,18 +252,18 @@ export async function renderOp(command: string, op: OperationMeta, params: Recor
  */
 export async function maybeServeFromCliSocket(command: string, args: string[]): Promise<boolean> {
   if (!CLI_SOCKET_COMMANDS.includes(command) || process.env.GBRAIN_CLI_SOCKET === '0' || process.env.GBRAIN_ENFORCED_MEMBER !== undefined) return false;
-  const config = loadConfig();
-  if (!config || config.engine !== 'postgres' || !config.database_url || isThinClient(config)) { debug('not a local postgres brain'); return false; }
   const cliOpts = getCliOptions();
   if (cliOpts.explain) { debug('--explain runs locally'); return false; }
+  let brainId: string;
+  try { brainId = resolveBrainId(cliOpts.brain); } catch { debug('brain did not resolve'); return false; }
+  if (brainId !== 'host') { debug(`mount brain ${brainId}`); return false; }
+  const config = tryLoadConfig();
+  if (!config || config.engine !== 'postgres' || !config.database_url || isThinClient(config)) { debug('not a local postgres brain'); return false; }
   const home = configDir();
   const path = cliSocketPath(home);
   const problem = connectProblem(path, cliSocketDir(home));
   if (problem === 'missing') { debug(`no socket at ${path}; start the serve with gbrain serve --cli-socket or set serve.cli_socket true`); return false; }
   if (problem) { debug(`socket refused before connect (${problem})`); return false; }
-  let brainId: string;
-  try { brainId = resolveBrainId(cliOpts.brain); } catch { debug('brain did not resolve'); return false; }
-  if (brainId !== 'host') { debug(`mount brain ${brainId}`); return false; }
 
   const base = {
     v: 1 as const,

@@ -24,7 +24,8 @@ import { createHash, randomUUID } from 'node:crypto';
 import { resolve } from 'node:path';
 import type { BrainEngine } from '../../core/engine.ts';
 import type { CliDispatchContext } from '../command-table.ts';
-import { loadConfig, isThinClient } from '../../core/config.ts';
+import { isThinClient } from '../../core/config.ts';
+import { tryLoadConfig } from '../safe-config.ts';
 import { resolveCallerPath } from '../../core/caller-path.ts';
 import { getCliOptions } from '../../core/cli-options.ts';
 import { currentCliWriteWait, replayWhilePending } from '../../core/persistence/write-wait.ts';
@@ -63,7 +64,7 @@ export interface PageWriteCaller {
  * false` leaves an engine `connect` shares with the caller to the caller.
  */
 export function pageWriteCaller(connect: () => Promise<BrainEngine>, source: string | null, opts: { teardown?: boolean } = {}): PageWriteCaller {
-  const cfg = loadConfig();
+  const cfg = tryLoadConfig();
   const cli = getCliOptions();
   const writeWaitMs = currentCliWriteWait().waitMs;
   if (isThinClient(cfg)) {
@@ -401,7 +402,7 @@ export async function runPutFile(op: { name: string; cliHints?: { stdin?: string
     try { size = statSync(resolvedPath).size; } catch (error) {
       throw usageError(`Cannot read ${path}: ${error instanceof Error ? error.message : String(error)}`, 'Pass --file a readable text file.');
     }
-    const thin = isThinClient(loadConfig());
+    const thin = isThinClient(tryLoadConfig());
     if (size <= PAGE_MAX_BYTES) {
       const content = decodeTextInput(readFileSync(resolvedPath), path);
       if (!thin || toolCallFrameBytes('put_page', { ...params, content }) <= DIRECT_FRAME_MAX_BYTES) {
@@ -468,9 +469,10 @@ export async function runPutFile(op: { name: string; cliHints?: { stdin?: string
  */
 async function streamLocalPage(connect: () => Promise<BrainEngine>, path: string, slug: string, source: string | null, params: Record<string, unknown>,
   content: { head?: { skip: number; bytes: Uint8Array }; provenance?: { source_kind: string | null; source_uri: string | null; ingested_via: string | null } } = {}): Promise<ImportResult | null> {
-  const resident = residentPersistenceConfig(loadConfig());
-  if (resident?.engine === 'pglite' && resident.database_path && !resident.database_url) {
-    const holder = inspectLockHolder(resident.database_path);
+  const resident = residentPersistenceConfig(tryLoadConfig());
+  const { inspectPgliteDatabasePath } = await import('../../core/pglite-path-inspect.ts');
+  if (resident?.engine === 'pglite' && typeof resident.database_path === 'string' && !resident.database_url && inspectPgliteDatabasePath(resident.database_path) === null) {
+    const holder = inspectLockHolder(resident.database_path.trim());
     if (holder.held && holder.pid !== process.pid) return null;
   }
   const engine = await connect();
@@ -501,7 +503,7 @@ async function streamLocalPage(connect: () => Promise<BrainEngine>, path: string
   }
   const { assertUnsourcedPutKeepsSource } = await import('../../core/persistence/unsourced-put-fork.ts');
   await assertUnsourcedPutKeepsSource(
-    { engine, config: loadConfig(), remote: false, ...(localSourceImplicit && !enforced ? { localSourceImplicit: true } : {}), ...(localSourceFromCheckout && !enforced ? { localSourceFromCheckout: true } : {}) } as import('../../core/ops/contract.ts').OperationContext,
+    { engine, config: tryLoadConfig(), remote: false, ...(localSourceImplicit && !enforced ? { localSourceImplicit: true } : {}), ...(localSourceFromCheckout && !enforced ? { localSourceFromCheckout: true } : {}) } as import('../../core/ops/contract.ts').OperationContext,
     sourceId, { ...params, slug }, { operation: 'put_page' },
   );
   assertPageRevision(await engine.readPageSnapshot(slug, { sourceId, includeDeleted: true }), engineMutationPrecondition(parseMutationPrecondition(params)));

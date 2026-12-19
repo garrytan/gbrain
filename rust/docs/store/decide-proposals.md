@@ -22,7 +22,7 @@ All 16 members belong to the `eval_capture` capability, the one the five eval-ca
 | `listDecideReviewProposals(status)` | rows by id; `all` for every status | `listDecideReviewProposals` |
 | `getDecideReviewProposal(id, lock?)` | the row or `null` | `getDecideReviewProposal` |
 | `transitionDecideReviewProposal(id, from, to)` | `true` when the row was in `from` | `transitionDecideReviewProposal` |
-| `listDecideReviewProposalIds(sweepId, includeWithdrawals)` | pending ids of one sweep; withdrawals only when asked | `listDecideReviewProposalIds` |
+| `listDecideReviewProposalIds(sweepId, includeWithdrawals)` | pending or accepting ids of one sweep; withdrawals only when asked | `listDecideReviewProposalIds` |
 | `readProposalReviewRates()` | per kind: pending count, oldest pending age in days, decisions in the last 30 days, over both proposal tables, in kind order | `readProposalReviewRates` |
 | `listDueDecideReviewQueue(kind, sourceId, limit)` | due rows below 5 attempts, oldest due first | `listDueDecideReviewQueue` |
 | `applyDecideReviewQueue(op)` | rows touched; `op` is `enqueue` (once per pair), `clear` or `defer` | `applyDecideReviewQueue` |

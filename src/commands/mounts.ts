@@ -37,6 +37,10 @@ import { findRepoRoot } from '../core/repo-root.ts';
 import { writeMountsCache, clearMountsCache } from '../core/mounts-cache.ts';
 import { checkMountPathBoundary, unsafeMountAddError } from '../core/mount-boundary-guard.ts';
 import { GBrainError } from '../core/types.ts';
+import { assertSafeMountPath } from './mount-path-guard.ts';
+import { assertValidGbrainHomeForWrite } from '../core/gbrain-home-guard.ts';
+import { assertSafePgliteDir, expandHomePrefixForPath, resolvePgliteDatabasePath } from '../core/pglite-path-guard.ts';
+import { redactDisplayDatabasePath } from '../core/url-redact.ts';
 
 function getMountsDir(): string { return configDir(); }
 // v0.40.3.0: GBRAIN_MOUNTS_PATH override exists for tests (libuv caches
@@ -52,11 +56,12 @@ function getMountsPath(): string {
  * Read mounts.json and return the parsed MountsFile, or a fresh empty file
  * shape if the file is absent. Throws on corruption (never returns partial).
  */
-function readMountsFile(path: string = getMountsPath()): MountsFile {
-  if (!existsSync(path)) return { version: 1, mounts: [] };
+function readMountsFile(path?: string): MountsFile {
   const entries = loadMounts(path);
   return { version: 1, mounts: entries };
 }
+
+
 
 /** Write mounts.json atomically with 0600 perms (contains no secrets, but
  *  is per-user config alongside config.json which IS secret-bearing).
@@ -68,6 +73,7 @@ function readMountsFile(path: string = getMountsPath()): MountsFile {
  *  write lost-update is a separate concern that a true file lock would
  *  address, deferred to PR 1 under `gbrain mounts sync --lock`). */
 function writeMountsFile(file: MountsFile, path: string = getMountsPath()): void {
+  assertValidGbrainHomeForWrite();
   mkdirSync(getMountsDir(), { recursive: true });
   const tmpPath = `${path}.tmp.${process.pid}.${Math.random().toString(36).slice(2, 10)}`;
   writeFileSync(tmpPath, JSON.stringify(file, null, 2) + '\n', { mode: 0o600 });
@@ -120,17 +126,23 @@ function parseAddArgs(args: string[]): AddArgs {
     else if (a === '--db-url' || a === '--database-url') database_url = next(a);
     else if (a === '--db-path' || a === '--database-path') database_path = next(a);
     else if (a === '--alias') alias = validateMountId(next('--alias'), '--alias value');
-    else throw new GBrainError(`Unknown flag: ${a}`, '', 'See `gbrain mounts add --help`');
+    else {
+      const redacted = redactDisplayDatabasePath(a);
+      const safeFlag = redacted.includes('=') ? `${redacted.slice(0, redacted.indexOf('='))}=<redacted>` : redacted;
+      throw new GBrainError(`Unknown flag: ${safeFlag}`, '', 'See `gbrain mounts add --help`');
+    }
   }
 
   if (!path) {
     throw new GBrainError('Missing --path', 'Every mount needs a local clone path (for skills + handlers)', 'Add --path /absolute/path/to/mount');
   }
 
+  const trimmedDbUrl = database_url !== undefined ? database_url.trim() : undefined;
+
   // Engine inference: if user supplied db-url → postgres, if db-path → pglite.
   if (!engine) {
-    if (database_url) engine = 'postgres';
-    else if (database_path) engine = 'pglite';
+    if (trimmedDbUrl !== undefined) engine = 'postgres';
+    else if (database_path !== undefined) engine = 'pglite';
     else {
       throw new GBrainError(
         'Missing --engine',
@@ -140,14 +152,53 @@ function parseAddArgs(args: string[]): AddArgs {
     }
   }
 
-  if (engine === 'postgres' && !database_url) {
-    throw new GBrainError('postgres mount requires --db-url', '', 'Pass --db-url postgresql://...');
-  }
-  if (engine === 'pglite' && !database_path && !database_url) {
-    throw new GBrainError('pglite mount requires --db-path', '', 'Pass --db-path /path/to/mount/.pglite');
+  switch (engine) {
+    case 'postgres':
+      if (database_path !== undefined) {
+        throw new GBrainError(
+          'postgres mount does not accept --db-path',
+          'Postgres mounts connect via --db-url, not a local --db-path directory.',
+          'Pass --engine postgres --db-url postgresql://... (or use --engine pglite --db-path <path>).',
+        );
+      }
+      if (!trimmedDbUrl) {
+        throw new GBrainError(
+          'postgres mount requires --db-url',
+          'database_url must be a non-empty postgres:// or postgresql:// URL',
+          'Pass --db-url postgresql://...',
+        );
+      }
+      if (!/^postgres(?:ql)?:\/\//i.test(trimmedDbUrl)) {
+        throw new GBrainError(
+          'postgres mount requires a postgres:// or postgresql:// --db-url',
+          'Expected a postgres:// or postgresql:// connection URL',
+          'Pass --db-url postgresql://...',
+        );
+      }
+      database_url = trimmedDbUrl;
+      break;
+    case 'pglite':
+      if (database_url !== undefined) {
+        throw new GBrainError(
+          'pglite mount does not accept --db-url',
+          'PGLite mounts store data in a local directory (--db-path), not a database URL.',
+          'Pass --engine pglite --db-path /path/to/mount/.pglite (or use --engine postgres --db-url <url>).',
+        );
+      }
+      if (!database_path) {
+        throw new GBrainError('pglite mount requires --db-path', '', 'Pass --db-path /path/to/mount/.pglite');
+      }
+      break;
+    default: {
+      const unreachable: never = engine;
+      void unreachable;
+    }
   }
 
-  return { id, path: resolve(path), engine, database_url, database_path, alias };
+  const resolvedMountPath = resolve(expandHomePrefixForPath(path, '--path'));
+  const resolvedDbPath = database_path !== undefined ? resolvePgliteDatabasePath(database_path) : undefined;
+
+  return { id, path: resolvedMountPath, engine, database_url, database_path: resolvedDbPath, alias };
 }
 
 // ── Subcommand: add ─────────────────────────────────────────────────────
@@ -155,14 +206,19 @@ function parseAddArgs(args: string[]): AddArgs {
 async function runAdd(args: string[]): Promise<void> {
   const parsed = parseAddArgs(args);
 
-  // Mount path must exist on disk — otherwise skill/handler loading will
-  // fail later with a less-actionable error.
-  if (!existsSync(parsed.path)) {
-    throw new GBrainError(
-      `Mount path does not exist: ${parsed.path}`,
-      'The local clone directory must exist before registering a mount',
-      `Clone the repo first (git clone <repo> ${parsed.path}) then re-run`,
-    );
+  // Guard mount path (exists, isDirectory, not root/home/configDir/GBRAIN_HOME)
+  // and PGLite db-path (not a non-empty non-brain folder) before touching mounts.json.
+  assertSafeMountPath(parsed.path, parsed.id);
+  switch (parsed.engine) {
+    case 'pglite':
+      if (parsed.database_path) assertSafePgliteDir(parsed.database_path, { command: 'mounts', flag: '--db-path' });
+      break;
+    case 'postgres':
+      break;
+    default: {
+      const unreachable: never = parsed.engine;
+      void unreachable;
+    }
   }
 
   const boundary = checkMountPathBoundary(parsed.path, { home: process.env.HOME });
@@ -243,6 +299,7 @@ function runList(args: string[]): void {
       return {
         ...m,
         database_url: m.database_url ? redactUrl(m.database_url) : undefined,
+        database_path: m.database_path ? redactDisplayDatabasePath(m.database_path) : undefined,
         ...(boundary.unsafe ? { boundary_warning: boundary.detail } : {}),
       };
     });
@@ -268,7 +325,7 @@ function runList(args: string[]): void {
     if (m.database_url) {
       process.stdout.write(`    db_url:  ${redactUrl(m.database_url)}\n`);
     } else if (m.database_path) {
-      process.stdout.write(`    db_path: ${m.database_path}\n`);
+      process.stdout.write(`    db_path: ${redactDisplayDatabasePath(m.database_path)}\n`);
     }
     if (m.alias) process.stdout.write(`    alias:   ${m.alias}\n`);
     const boundary = checkMountPathBoundary(m.path, { home: process.env.HOME });
@@ -358,16 +415,43 @@ function refreshMountsCache(): void {
 
 // ── Helpers ─────────────────────────────────────────────────────────────
 
-/** Strip password from a postgres:// url for safe display. */
+const SAFE_DISPLAY_PG_PARAMS = new Set([
+  'sslmode', 'connect_timeout', 'application_name', 'schema', 'search_path',
+  'pgbouncer', 'pool_timeout', 'connection_limit', 'statement_timeout', 'channel_binding',
+]);
+
+/** Strip password, fragments, and non-allowlisted query params from a URL for safe display. */
 function redactUrl(url: string): string {
-  try {
-    const u = new URL(url.replace(/^postgres(ql)?:\/\//, 'http://'));
-    if (u.password) u.password = '***';
-    return u.toString().replace(/^http:\/\//, 'postgres://');
-  } catch {
-    // Opaque URL (e.g. file:// for pglite). Return as-is.
-    return url;
+  if (/^postgres(?:ql)?:\/\//i.test(url)) {
+    const rest = url.replace(/^postgres(?:ql)?:\/\//i, '');
+    const delimIdx = rest.search(/[/?#\\\s]/);
+    const atIdx = rest.lastIndexOf('@');
+    if (
+      (delimIdx >= 0 && delimIdx < atIdx) ||
+      /\s/.test(rest) ||
+      /\b(?:password|sslpassword)\s*=/i.test(rest)
+    ) {
+      return redactDisplayDatabasePath(url);
+    }
+    try {
+      const u = new URL(`http://${rest}`);
+      if (atIdx >= 0 && ((!u.password && !u.username) || /%3a/i.test(u.username))) {
+        return redactDisplayDatabasePath(url);
+      }
+      if (u.password) u.password = '***';
+      for (const [key, val] of [...u.searchParams.entries()]) {
+        if (!SAFE_DISPLAY_PG_PARAMS.has(key.toLowerCase())) {
+          if (val === '') u.searchParams.delete(key);
+          else u.searchParams.set(key, 'REDACTED');
+        }
+      }
+      if (u.hash) u.hash = '';
+      return u.toString().replace(/^http:\/\//, 'postgres://');
+    } catch {
+      return redactDisplayDatabasePath(url);
+    }
   }
+  return redactDisplayDatabasePath(url);
 }
 
 // ── Dispatcher ──────────────────────────────────────────────────────────

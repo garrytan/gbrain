@@ -280,9 +280,13 @@ export function reviewGate(policy: SlotPolicy, cfg: DecideConfig): { effective: 
   return { effective: 'on' };
 }
 
-export async function runReviewLane(engine: BrainEngine, opts: { kind: ReviewKind; sourceId?: string; signal?: AbortSignal; maxAnchors?: number; deadlineMs?: number }): Promise<ReviewLaneResult> {
+export async function runReviewLane(engine: BrainEngine, opts: { kind: ReviewKind; sourceId?: string; signal?: AbortSignal; maxAnchors?: number; deadlineMs?: number; skipReconcile?: boolean }): Promise<ReviewLaneResult> {
   const kind = opts.kind;
   const sourceId = opts.sourceId ?? 'default';
+  if (kind === 'withdraw' && !opts.skipReconcile) {
+    const { reconcileAcceptingReviewProposals } = await import('../../facts/proposal-review.ts');
+    await reconcileAcceptingReviewProposals(engine, { sourceId });
+  }
   const snapshot = await loadConfigSnapshot(engine);
   const cfg = readDecideConfig(snapshot, { typesafeKey: hasTypesafeKey() });
   const sweepId = `${new Date().toISOString().replace(/[-:]/g, '').slice(0, 15)}-r${randomBytes(3).toString('hex')}`;
@@ -358,11 +362,13 @@ export async function runReviewLane(engine: BrainEngine, opts: { kind: ReviewKin
 
 /** Every enabled review kind for one source; undefined when none is enabled. */
 export async function runReviewLanes(engine: BrainEngine, sourceId: string, signal?: AbortSignal): Promise<ReviewLaneResult[] | undefined> {
+  const { reconcileAcceptingReviewProposals } = await import('../../facts/proposal-review.ts');
+  await reconcileAcceptingReviewProposals(engine, { sourceId });
   const snapshot = await loadConfigSnapshot(engine);
   const kinds = REVIEW_KINDS.filter(k => reviewKindEnabled(snapshot, k));
   if (kinds.length === 0) return undefined;
   const out: ReviewLaneResult[] = [];
-  for (const kind of kinds) out.push(await runReviewLane(engine, { kind, sourceId, signal }));
+  for (const kind of kinds) out.push(await runReviewLane(engine, { kind, sourceId, signal, skipReconcile: true }));
   return out;
 }
 
@@ -384,7 +390,16 @@ export async function transitionReviewProposal(engine: BrainEngine, id: number, 
   return engine.transitionDecideReviewProposal(id, from, to);
 }
 
-export async function reviewProposalIdsFromSweep(engine: BrainEngine, sweepId: string, opts: { includeWithdrawals: boolean }): Promise<number[]> {
+export async function reviewProposalIdsFromSweep(
+  engine: BrainEngine,
+  sweepId: string,
+  opts: { includeWithdrawals: boolean; includeAccepting?: boolean },
+): Promise<number[]> {
+  if (opts.includeAccepting === false) {
+    return (await listReviewProposals(engine, { status: 'pending' }))
+      .filter((r) => r.sweep_id === sweepId && (opts.includeWithdrawals || r.kind !== 'withdraw'))
+      .map((r) => r.id);
+  }
   return engine.listDecideReviewProposalIds(sweepId, opts.includeWithdrawals);
 }
 

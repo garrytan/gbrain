@@ -14,7 +14,7 @@ import { pendingFreshInstallCheck } from './pending-fresh-install.ts';
 import { autopilotInstallPendingCheck } from './autopilot-install-pending.ts';
 import { migrationHostWorkCheck } from './migration-host-work.ts';
 import { hostWorkMigrations, readOwedConflicts } from '../../../core/shared-skills/migration-host-work.ts';
-import { loadConfig } from '../../../core/config.ts';
+import { tryLoadConfig } from '../../../cli/safe-config.ts';
 import { compareVersions } from '../../migrations/index.ts';
 import { bootstrapDoctorChecks } from '../bootstrap-checks.ts';
 import { buildMemorableRelayCheck } from './integrations-memorable.ts';
@@ -246,7 +246,7 @@ async function runMinionsMigration(ctx: DoctorContext): Promise<Check[]> {
     const hostWork = migrationHostWorkCheck(history, declined, engine ? await hostWorkMigrations(engine).catch(() => new Set<string>()) : new Set<string>());
     if (hostWork) checks.push(hostWork);
     // Connected, doctor reads which sources are in conflict now (the read-only preview); none left means the wedge is history.
-    const config = engine && owed.length > 0 ? loadConfig() : null;
+    const config = engine && owed.length > 0 ? tryLoadConfig() : null;
     const conflicts = engine && config ? await readOwedConflicts(engine, config) : null;
     if (owed.length > 0 && conflicts?.length !== 0) checks.push({ name: 'minions_migration', status: 'warn', message: hostWorkOwedMessage(owed, conflicts), fix: hostWorkOwedFix(owed, conflicts),
       details: { code: 'migration_host_work_owed', wedged_host_work: owed, ...(conflicts ? { conflicts } : {}) } });

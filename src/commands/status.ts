@@ -39,7 +39,8 @@
 import type { BrainEngine } from '../core/engine.ts';
 import { unwrapReadOnlyEngine } from '../core/read-only-state.ts';
 import { existsSync, readFileSync } from 'node:fs';
-import { gbrainPath, loadConfig, isThinClient } from '../core/config.ts';
+import { gbrainPath, isThinClient } from '../core/config.ts';
+import { tryLoadConfig } from '../cli/safe-config.ts';
 import { callRemoteTool, unpackToolResult } from '../core/mcp-client.ts';
 import { VERSION } from '../version.ts';
 import {
@@ -439,7 +440,7 @@ export async function buildWorkersSnapshot(
           const rawEngine = unwrapReadOnlyEngine(engine) as { connectedDatabaseUrl?: unknown; databaseUrl?: unknown };
           const engineUrl = typeof rawEngine.connectedDatabaseUrl === 'string' ? rawEngine.connectedDatabaseUrl
             : typeof rawEngine.databaseUrl === 'string' ? rawEngine.databaseUrl : null;
-          const activeUrl = engineUrl ?? process.env.DATABASE_URL ?? loadConfig()?.database_url ?? null;
+          const activeUrl = engineUrl ?? process.env.DATABASE_URL ?? tryLoadConfig()?.database_url ?? null;
           const activeFp = activeUrl ? databaseUrlFingerprint(activeUrl, process.env) : null;
           if (!activeFp || activeFp !== hb.db_url_sha256) matchesBrain = false;
         }
@@ -624,7 +625,7 @@ async function buildLocalReport(
 }
 
 async function buildThinClientReport(
-  cfg: ReturnType<typeof loadConfig>,
+  cfg: ReturnType<typeof tryLoadConfig>,
   opts: BuildOpts,
 ): Promise<StatusReport> {
   const want = (s: Section) => !opts.sections || opts.sections.has(s);
@@ -970,7 +971,7 @@ export async function runStatus(
     return { exitCode: 2 };
   }
 
-  const cfg = loadConfig();
+  const cfg = tryLoadConfig();
   const useThinClient = cfg ? isThinClient(cfg) : false;
 
   let report: StatusReport;

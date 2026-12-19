@@ -7,7 +7,7 @@ import { existsSync } from 'fs';
 import { join } from 'path';
 import { AbortError } from '../../core/abort-check.ts';
 import { importCompanyBrainFile } from '../../core/company-brain/profile.ts';
-import { loadConfig } from '../../core/config.ts';
+import { tryLoadConfig } from '../../cli/safe-config.ts';
 import { serr } from '../../core/console-prefix.ts';
 import { createNoopPacer, createDbPacer, observed } from '../../core/db-pacer.ts';
 import type { DbPacer } from '../../core/db-pacer.ts';
@@ -448,7 +448,7 @@ async function drainImports(
       // string compare or constructor.name sniff. Q3: belt-and-suspenders fall
       // back to serial when database_url is unset, so we never crash on a null
       // assertion if config is missing.
-      const config = loadConfig();
+      const config = tryLoadConfig();
       if (engine.kind === 'pglite' || !config?.database_url) {
         for (const path of importsToDo) {
           // v0.41.13.0 (T2 / D-V3-2): per-iteration abort check. PGLite
