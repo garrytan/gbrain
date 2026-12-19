@@ -56,9 +56,22 @@ const LINK_PAGE_METADATA_COLUMNS = `p.slug, p.source_id, p.type, p.title, p.fron
 const PAGE_ALIASES_JOIN = `LEFT JOIN LATERAL (SELECT jsonb_agg(alias_norm) AS page_aliases FROM page_aliases pa
   WHERE pa.source_id = p.source_id AND pa.slug = p.slug) pa ON true`;
 
-export async function loadLinkPageMetadata(engine: Pick<BrainEngine, 'executeRaw'>, sourceId?: string): Promise<LinkPageMetadata[]> {
+/**
+ * The pages with slugs $1 in any source. Naming the sources makes both columns of pages_source_slug_key usable (on the
+ * slug alone this scans every page), and they are read from `pages`, one index probe each: a page can outlive its source row (#6808).
+ */
+const PAGES_WITH_SLUGS = ` AND p.source_id = ANY(ARRAY(
+  WITH RECURSIVE held(id) AS (
+    SELECT min(source_id) FROM pages
+    UNION ALL SELECT (SELECT min(source_id) FROM pages WHERE source_id > held.id) FROM held WHERE held.id IS NOT NULL)
+  SELECT id FROM held WHERE id IS NOT NULL)) AND p.slug = ANY($1::text[])`;
+
+/** Every live page's link metadata, of one source when `sourceId` is given, or only the pages with these slugs in any source. */
+export async function loadLinkPageMetadata(engine: Pick<BrainEngine, 'executeRaw'>, sourceId?: string, slugs?: readonly string[]): Promise<LinkPageMetadata[]> {
+  const [filter, params] = slugs ? [PAGES_WITH_SLUGS, [[...slugs]]]
+    : sourceId ? [' AND p.source_id=$1', [sourceId]] : ['', []];
   return engine.executeRaw<LinkPageMetadata>(`SELECT ${LINK_PAGE_METADATA_COLUMNS} FROM pages p ${PAGE_ALIASES_JOIN}
-    WHERE p.deleted_at IS NULL${sourceId ? ' AND p.source_id=$1' : ''} ORDER BY p.source_id, p.slug`, sourceId ? [sourceId] : []);
+    WHERE p.deleted_at IS NULL${filter} ORDER BY p.source_id, p.slug`, params);
 }
 
 export function makeIndexedLinkResolver(
