@@ -100,6 +100,10 @@ export function isCliReadOnlyConnect(
     return true;
   }
 
+  if (command === 'transcripts' && scoped[0] === 'audit-unwritten') {
+    return true;
+  }
+
   if (command === 'serve' && isReadOnlyServeArgs(args) && serveSupportsReadOnlyConnect(opts?.engineKind)) {
     return true;
   }

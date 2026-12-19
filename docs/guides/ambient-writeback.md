@@ -720,3 +720,91 @@ gbrain bootstrap harness --yes
 # Stop the hooks from banking session text at all:
 gbrain bootstrap harness --remove
 ```
+
+<a id="audit-unwritten"></a>
+## Audit unwritten promises and corrections (`gbrain transcripts audit-unwritten`)
+
+**Say to your agent:** *"Audit my last 30 days of Claude Code sessions for unkept memory promises and unwritten corrections without modifying my brain."*
+
+`gbrain transcripts audit-unwritten` is a read-only, zero-LLM, strictly ephemeral local owner diagnostic that checks local session transcripts for two unmerged signals:
+
+1. **Assistant promises (`assistant_promise`):** explicit durable-retention claims (for example *"I'll remember that"* or *"Saved to memory"*), excluding task-local reminders (*"remember to run tests"*), code fences, quotes, and pasted logs.
+2. **User corrections and retractions (`user_correction`):** explicit corrections, retractions, or standing-rule overrides (for example *"Actually we switched to bank cards"*), evaluated independently of assistant phrasing so neutral acknowledgments under writeback rule #12 are still measured.
+
+The default run is **100% engine-free** (it runs beside a live PGLite `gbrain serve` and on thin clients), writes zero files and zero database rows, and emits **zero raw conversation text**, zero target hashes, and zero raw MCP server labels. It uses the recommended combined union detector (`S_promise | S_correction`) with deterministic lexical rules, zero semantic inference, and zero private-transcript calibration: **a clean report cannot prove everything was remembered** (implicit or paraphrased retention claims outside lexical patterns are not detected).
+
+```bash
+# Default 7-day read-only audit on local Claude Code transcripts (engine-free)
+gbrain transcripts audit-unwritten --json
+
+# 30-day calibration scan with deterministic locator ordering for local review
+gbrain transcripts audit-unwritten --harness claude-code --since 30d --limit 200 --seed 42 --json
+
+# Optional zero-migration read-only DB enrichment (never contends with live PGLite serve)
+gbrain transcripts audit-unwritten --harness claude-code --since 30d --check-db --json
+```
+
+### Execution states (5+1 taxonomy)
+
+Every signalled exchange is classified into one mutually exclusive state so pipeline holds, pending receipts, intentional opt-outs, and blind harnesses are never conflated with agent omissions:
+
+| Execution state | Meaning | Counts as omission gap? |
+|---|---|---|
+| `attempted_write` | A write verb ran and hit `write_pending`, `write_gate_quarantined` (`write_held`), `write_gate_rejected`, `write_gate_flagged_inactive`, `dry_run_only`, `write_cancelled`, or `tool_error`. | No |
+| `successful_durable_write` | A durable write committed in the same exchange (`committed_same_exchange`), non-aliased follow-up exchange (`committed_followup_exchange`), withdrawal/supersede (`committed_withdrawal_or_supersede`), or ambient writeback (`committed_ambient_writeback` under `--check-db`). | No |
+| `unrelated_write` | A durable write committed, but only touched housekeeping (`housekeeping_write_only`) or a disjoint target (`write_target_mismatch`). | Yes |
+| `intentional_non_retention` | Retention was intentionally skipped: `user_explicit_opt_out`, `secret_or_pii_refused`, `secret_detected_no_attempt`, `policy_or_scope_refused`, or `already_accurately_stored` (`--check-db` only, excluding `type=conversation` archive pages). | No |
+| `incomplete_evidence` | Observability was partial (blind harness `codex`/`openclaw`/`hermes`, `ambient_writeback_unobservable`, `subagent_writes_unobserved`, `tool_result_oversize`, `tool_result_status_unobservable`, `receipt_ambiguous`, `receipt_unresolvable`, `receipt_remote_unverifiable`, `target_match_ambiguous`, `truncated_head`, `unjoined_tool_result`). Excluded from omission denominators. | No |
+| `no_write_observed` | Complete evidence, retention intended, and zero GBrain memory write verbs or `gbrain <write-subcmd>` Bash calls invoked across exchanges `e..e+1`. | Yes |
+
+### `schema_version: 1` JSON output sample
+
+```json
+{
+  "schema_version": 1,
+  "read_only": true,
+  "ephemeral": true,
+  "raw_text_emitted": false,
+  "harness": "claude-code",
+  "since": "30d",
+  "limit": 200,
+  "seed": 42,
+  "check_db": false,
+  "files_discovered": 12,
+  "files_audited": 12,
+  "files_skipped_by_reason": {},
+  "degraded": false,
+  "degraded_reasons": [],
+  "degraded_harnesses": [],
+  "exchanges_scanned": 84,
+  "complete_evidence_exchanges": 84,
+  "exchanges_signalled": 3,
+  "complete_evidence_signalled": 3,
+  "counts_by_signal_class": { "assistant_promise": 1, "user_correction": 1, "both_compound": 1 },
+  "counts_by_execution_state": {
+    "attempted_write": 0,
+    "successful_durable_write": 1,
+    "unrelated_write": 0,
+    "intentional_non_retention": 0,
+    "incomplete_evidence": 0,
+    "no_write_observed": 2
+  },
+  "counts_by_severity": { "high": 1, "medium": 1, "low": 1 },
+  "omission_rate": 0.6667,
+  "findings": [
+    {
+      "transcript_path": "/home/alice-example/.claude/projects/acme-example/session.jsonl",
+      "line_start": 14,
+      "line_end": 15,
+      "exchange_ordinal": 4,
+      "harness": "claude-code",
+      "signal_class": "both_compound",
+      "signal_rule_ids": ["promise_en_will_remember", "correction_en_actually_switch"],
+      "execution_state": "no_write_observed",
+      "sub_code": "no_write_observed",
+      "severity": "high",
+      "write_verbs_seen": []
+    }
+  ]
+}
+```
