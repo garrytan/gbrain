@@ -191,11 +191,11 @@ describe('first attempts: index walk, then scope scan', () => {
     expect(await run({}, {})).toEqual({ result: null, kinds: [], attempts: [] });
   });
 
-  test('a full walk window answers; its tuple budget covers the over-fetched window', async () => {
+  test('a full walk window answers; its tuple budget is the pool\'s, not the over-fetched window', async () => {
     const { result, kinds, attempts } = await run({ indexWalkSql: 'w', scopeScanSql: 's' }, { walk: { rows: rows(10), candidatePool: 100 } });
     expect(result).toHaveLength(10);
     expect(kinds).toEqual(['walk']);
-    expect(attempts[0]).toMatchObject({ indexWalk: true, maxScanTuples: 5000, remainingMs: 2000, exact: false });
+    expect(attempts[0]).toMatchObject({ indexWalk: true, maxScanTuples: POOL_MAX_SCAN_TUPLES, remainingMs: 2000, exact: false });
   });
 
   test('a short walk falls through to the scope scan, which answers when it fills the limit or the scope ran out', async () => {
@@ -211,7 +211,7 @@ describe('first attempts: index walk, then scope scan', () => {
     const windows: number[] = [];
     const result = await searchIndexWalk({ indexWalkSql: 'w', innerLimit: 250, indexWalkOverfetch: 2 }, 50, async attempt => {
       windows.push(attempt.innerLimit);
-      expect(attempt).toMatchObject({ indexWalk: true, maxScanTuples: Math.max(2_000, attempt.innerLimit * 2), remainingMs: 2_000, exact: false });
+      expect(attempt).toMatchObject({ indexWalk: true, maxScanTuples: POOL_MAX_SCAN_TUPLES, remainingMs: 2_000, exact: false });
       return { rows: rows(attempt.innerLimit >= 1_000 ? 50 : 49), candidatePool: attempt.innerLimit, eligiblePool: attempt.innerLimit };
     });
     expect(result).toHaveLength(50);
@@ -243,18 +243,16 @@ describe('first attempts: index walk, then scope scan', () => {
     await expect(run({ scopeScanSql: 's' }, { scan: new Error('boom') })).rejects.toThrow('boom');
   });
 
-  test('indexWalkMaxScanTuples caps escalated narrow-scope tuple budgets at POOL_MAX_SCAN_TUPLES (GST-7032)', async () => {
-    expect(indexWalkMaxScanTuples(100, 50)).toBe(5_000);
-    expect(indexWalkMaxScanTuples(250, 2)).toBe(2_000);
-    expect(indexWalkMaxScanTuples(1_000, 50)).toBe(POOL_MAX_SCAN_TUPLES);
-    expect(indexWalkMaxScanTuples(4_000, 50)).toBe(POOL_MAX_SCAN_TUPLES);
+  test('every index-walk attempt runs with the pool tuple budget, not its window, still capped at POOL_MAX_SCAN_TUPLES (GST-7032)', async () => {
+    // pgvector counts tuples visited, not rows returned: a budget the size of the window stops the scan after it.
+    expect(indexWalkMaxScanTuples()).toBe(POOL_MAX_SCAN_TUPLES);
     const seenMaxTuples: number[] = [];
     const result = await searchIndexWalk({ indexWalkSql: 'w', innerLimit: 250, indexWalkOverfetch: 50 }, 50, async attempt => {
       seenMaxTuples.push(attempt.maxScanTuples);
       return { rows: rows(attempt.innerLimit === 4_000 ? 50 : 20), candidatePool: attempt.innerLimit, eligiblePool: attempt.innerLimit };
     });
     expect(result).toHaveLength(50);
-    expect(seenMaxTuples).toEqual([12_500, POOL_MAX_SCAN_TUPLES, POOL_MAX_SCAN_TUPLES]);
+    expect(seenMaxTuples).toEqual([POOL_MAX_SCAN_TUPLES, POOL_MAX_SCAN_TUPLES, POOL_MAX_SCAN_TUPLES]);
 
     // Deep-offset walks clamp widened innerLimit at POOL_MAX_SCAN_TUPLES and stop once capped.
     const deepWindows: number[] = [];
