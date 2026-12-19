@@ -13,6 +13,7 @@ import type { GBrainConfig } from '../../src/core/config.ts';
 import { PGLiteEngine } from '../../src/core/pglite-engine.ts';
 import { operationsByName, type OperationContext } from '../../src/core/operations.ts';
 import { recordFactWithdrawal } from '../../src/core/facts/withdrawal.ts';
+import { withWriteTrust } from '../../src/core/persistence/context.ts';
 import { withRuleWriter } from '../../src/core/rules/admission.ts';
 import { approvalDigest, saveConfirmation } from '../../src/core/rules/confirm.ts';
 import { renderRulePage, RULE_TYPE, ruleDigest } from '../../src/core/rules/record.ts';
@@ -1365,6 +1366,57 @@ for (const backend of testBackends()) {
       });
       expect(inferredConnector.authority_class).toBe('agent_guess_inferred');
       expect(inferredConnector.rank).toBe(20);
+
+      // Reversed/empty validity windows (valid_until <= valid_from) rejected before retiring any rule
+      await expect(
+        saveScopedCorrection(engine, {
+          source_id: standingSrc,
+          claim: 'Invalid reversed validity window.',
+          provenance: 'owner:bad-window',
+          valid_from: '2026-12-10T00:00:00Z',
+          valid_until: '2026-12-09T00:00:00Z',
+          replaces: scopedOpRule.id,
+          scope: { level: 'project', project_id: 'acme', action_class: 'proactive_status_update', signal_category: 'passing_retry' },
+          disposition: 'broken_window',
+          trust_tier: 'user_confirmed',
+          owner_confirmed: true,
+        }),
+      ).rejects.toThrow(/valid_until must be strictly after valid_from/);
+
+      // Enclosing withWriteTrust cap (agent_written) prevents replacing an owner-curated rule
+      await expect(
+        engine.transaction((tx) =>
+          withWriteTrust(tx, { tier: 'agent_written', origin: { channel: 'mcp:agent' } }, () =>
+            saveScopedCorrection(tx, {
+              source_id: standingSrc,
+              claim: 'Agent-capped transaction attempting to replace owner rule.',
+              provenance: 'owner:spoofed',
+              replaces: scopedOpRule.id,
+              scope: { level: 'project', project_id: 'acme', action_class: 'proactive_status_update', signal_category: 'passing_retry' },
+              disposition: 'hijacked',
+            }),
+          ),
+        ),
+      ).rejects.toThrow(/cannot overrule/);
+
+      // Lexical fallback preserves explicit signal constraints (missing/mismatched signal never applies signal-scoped rule)
+      const sigSrc = nextSource();
+      await seedSource(sigSrc);
+      await saveScopedCorrection(engine, {
+        source_id: sigSrc,
+        claim: 'Hold passing CI retries for daily digest on Project Acme.',
+        provenance: 'operator:acme',
+        scope: { level: 'project', project_id: 'acme', action_class: 'proactive_status_update', signal_category: 'passing_retry' },
+        disposition: 'defer_to_daily_digest',
+      });
+      const sigScopedRes = await resolveCurrentRules(engine, {
+        source_id: sigSrc,
+        remote: false,
+        scope: { level: 'project', project_id: 'acme', action_class: 'direct_reply' },
+        query_text: 'Hold passing CI retries for daily digest on Project Acme?',
+      });
+      expect(sigScopedRes.status).toBe('none');
+      expect(sigScopedRes.active).toBeNull();
 
       // 6. Scan cap (MAX_SCAN_PAGES_PER_SOURCE) emits budget_trimmed partial coverage failure,
       // and readRowTrustRows failure fails closed for non-owner rows while keeping owner-floor rows
