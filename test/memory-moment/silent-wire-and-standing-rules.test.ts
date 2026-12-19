@@ -27,6 +27,7 @@ import {
   CONSTANT_SILENT_WIRE_ENVELOPE,
   PRE_ACTION_CHECK_ENABLED_KEY,
 } from '../../src/core/memory-moment/pre-action-check.ts';
+import { stopPersistenceConsumer } from '../../src/core/persistence/service.ts';
 import { withRuleWriter } from '../../src/core/rules/admission.ts';
 import { approvalDigest, saveConfirmation } from '../../src/core/rules/confirm.ts';
 import { renderRulePage, RULE_TYPE, ruleDigest } from '../../src/core/rules/record.ts';
@@ -454,8 +455,12 @@ for (const kind of testBackends()) {
       expect(remotePrivateStanding.status).toBe('none');
 
       // 5. Unrelated page remains 100% intact and searchable
-      const searchHits = (await searchOp.handler(ctx, { query: 'PgBouncer pool size', limit: 5 })) as Array<{ slug?: string }>;
-      expect(Array.isArray(searchHits) && searchHits.some((h) => h.slug === 'notes/postgres-pooling')).toBe(true);
+      try {
+        const searchHits = (await searchOp.handler(ctx, { query: 'PgBouncer pool size', limit: 5 })) as Array<{ slug?: string }>;
+        expect(Array.isArray(searchHits) && searchHits.some((h) => h.slug === 'notes/postgres-pooling')).toBe(true);
+      } finally {
+        await stopPersistenceConsumer(engine);
+      }
     }, 60_000);
 
     test('expired non-withdrawn in-scope history runs post-selection only and never starves an active rule', async () => {
@@ -495,9 +500,9 @@ for (const kind of testBackends()) {
       // Spy on withdrawal-table queries: active rule selection must NOT query fact_withdrawals for the 12 expired rows!
       let withdrawalQueries = 0;
       const origExec = engine.executeRaw.bind(engine);
-      (engine as any).executeRaw = async (sql: string, params?: unknown[]) => {
-        if (/fact_withdrawals/i.test(sql)) withdrawalQueries += 1;
-        return origExec(sql, params);
+      (engine as any).executeRaw = async (...args: Parameters<BrainEngine['executeRaw']>) => {
+        if (typeof args[0] === 'string' && /fact_withdrawals/i.test(args[0])) withdrawalQueries += 1;
+        return origExec(...args);
       };
       try {
         const res = await preActionCheckAdapter(engine, {
