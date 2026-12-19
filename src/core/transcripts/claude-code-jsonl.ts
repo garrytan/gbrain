@@ -21,6 +21,9 @@
  *     is excluded; absent/unstructured origins stay compatible. Non-text
  *     placeholders and assistant text are retained, not classified by origin.
  *   - type 'summary' entries and system/compact-boundary entries are skipped.
+ *   - import reader only (parseClaudeSessionFile): the person's words that a
+ *     tool result carries (the reason typed when rejecting a tool call, the
+ *     answers to AskUserQuestion) become a user turn after the record's own.
  *   - malformed lines are counted (skippedLines), never fatal.
  *
  * Path confinement is the CALLER's job (src/commands/hook.ts), via the
@@ -711,6 +714,50 @@ export interface ParsedClaudeSession {
 }
 
 /**
+ * Words the person typed that Claude Code hands to the model inside a tool result, never as a user line:
+ *   - the reason given when rejecting a tool call ("No, and tell Claude what to do differently", or Revise on a plan),
+ *     after Claude Code's fixed REJECT_MESSAGE_WITH_REASON_PREFIX, sometimes followed by a fixed note;
+ *   - the answers to AskUserQuestion, `User has answered your questions: "<question>"="<answer>", …` and a fixed ending.
+ * The sentence Claude Code writes itself when the person asks to clarify the questions is not their words.
+ */
+const REJECTION_REASON_PREFIX = 'To tell you how to proceed, the user said:';
+const REJECTION_REASON_NOTE = "Note: The user's next message may contain a correction or preference.";
+const CLARIFY_SENTENCE = 'The user wants to clarify these questions.';
+const ANSWERS_PREFIX = 'User has answered your questions:';
+const ANSWERS_ENDING = "You can now continue with the user's answers in mind.";
+function toolResultWords(e: Record<string, unknown>): string[] {
+  if (e.type !== 'user' || isSkippedTurnEntry(e)) return [];
+  const msg = e.message;
+  const content = typeof msg === 'object' && msg !== null ? (msg as Record<string, unknown>).content : undefined;
+  if (!Array.isArray(content)) return [];
+  const out: string[] = [];
+  for (const block of content) {
+    if (typeof block !== 'object' || block === null) continue;
+    const b = block as Record<string, unknown>;
+    if (b.type !== 'tool_result') continue;
+    const text = typeof b.content === 'string'
+      ? b.content
+      : Array.isArray(b.content)
+        ? b.content.map((c) => (typeof c === 'object' && c !== null && typeof (c as Record<string, unknown>).text === 'string' ? (c as Record<string, string>).text : '')).join('\n')
+        : '';
+    const reasonAt = text.indexOf(REJECTION_REASON_PREFIX);
+    if (reasonAt >= 0) {
+      let reason = text.slice(reasonAt + REJECTION_REASON_PREFIX.length).trim();
+      if (reason.endsWith(REJECTION_REASON_NOTE)) reason = reason.slice(0, -REJECTION_REASON_NOTE.length).trim();
+      if (reason && reason !== CLARIFY_SENTENCE) out.push(reason);
+      continue;
+    }
+    const answers = text.trim();
+    if (!answers.startsWith(ANSWERS_PREFIX)) continue;
+    let pairs = answers.slice(ANSWERS_PREFIX.length).trim();
+    if (pairs.endsWith(ANSWERS_ENDING)) pairs = pairs.slice(0, -ANSWERS_ENDING.length).trim();
+    pairs = pairs.replace(/\.$/, '').trim();
+    if (pairs) out.push(pairs);
+  }
+  return out;
+}
+
+/**
  * Full-file parse for imports: unlike `parseTranscript`, this NEVER
  * tail-reads (the slug date needs the session start) — a file over
  * `maxBytes` throws so the caller can reject it loudly. One .jsonl file is
@@ -758,6 +805,7 @@ export function parseClaudeSessionFile(
     if (turn.turn.role === 'user') userEntrypoints.add(e.entrypoint);
     const timestamp = typeof e.timestamp === 'string' ? e.timestamp : '';
     turns.push({ role: turn.turn.role, text: turn.turn.text, timestamp });
+    for (const words of toolResultWords(e)) turns.push({ role: 'user', text: words, timestamp });
   }
   return {
     sessionId,
