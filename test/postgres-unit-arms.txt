@@ -82,6 +82,7 @@ test/belief-ledger-weekly-diff.test.ts
 test/belief-ledger-weekly-probes.test.ts
 test/belief-mention-disable-9548.test.ts
 test/bootstrap-push-health-relocated-root-12084.test.ts
+test/bulk-load-planner-stats-postgres.test.ts
 test/capacity-bounded-read-6803.test.ts
 test/capture-consent-admission.test.ts
 test/capture-dispatch-provenance-6524.test.ts

@@ -115,7 +115,7 @@ refresh as import and sync (`ANALYZE pages(...)` and
 |---|---|---|
 | `planner.auto_analyze` (env `GBRAIN_PLANNER_AUTO_ANALYZE`, which wins) | `true` | `false` turns off every automatic ANALYZE, including the full ANALYZE at the end of import and sync (which falls back to the narrow `pages` refresh the search projection needs). Doctor still reports stale tables. |
 | `planner.first_read_budget_ms` | `2000` | A stale table whose last ANALYZE took longer is analyzed after the read instead of before it. |
-| `import.analyze_every_pages` | `500` | Import, managed sync and stale link drains check statistics every N files or pages; `0` disables that cadence. |
+| `import.analyze_every_pages` | `500` (PGLite), `100` (Postgres) | Import, managed sync and stale link drains check statistics every N files or pages; `0` disables that cadence. On Postgres a check analyzes only the tables that have doubled in size since their last ANALYZE, so a new brain's import does not run on the plans of empty tables. |
 
 To opt out: `gbrain config set planner.auto_analyze false`. To turn it back on:
 `gbrain config set planner.auto_analyze true`.
