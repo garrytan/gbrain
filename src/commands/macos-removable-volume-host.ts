@@ -7,11 +7,13 @@ import { existsSync, lstatSync, readdirSync, readlinkSync, statSync } from 'node
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import type { BrainEngine } from '../core/engine.ts';
-import { isThinClient, loadConfig, toEngineConfig } from '../core/config.ts';
+import { gbrainPath, isThinClient, loadConfig, toEngineConfig } from '../core/config.ts';
 import { rethrowCapabilityRefusal } from '../core/engine-capability-refusal.ts';
 import { hostIdFor } from '../core/persistence/identity.ts';
 import { getWorktreeBinding, readManagedMode } from '../core/persistence/ownership.ts';
 import { launchdPlistPath } from '../core/serve-service.ts';
+import { probeStatus } from '../mcp/status-mode.ts';
+import { guardMissingBrainAtLock, missingBrainRefusal } from './doctor/missing-brain.ts';
 import {
   assessMacOsLaunchAgentUpgradeRisk,
   assertRemovableVolumeReadable,
@@ -186,14 +188,27 @@ export async function checkUpgradeMacOsRemovableVolumeRisk(
   if (opts?.engine === undefined) {
     try {
       const cfg = loadConfig();
-      if (cfg && !isThinClient(cfg) && (cfg.database_url || cfg.database_path)) {
-        const { createEngine } = await import('../core/engine-factory.ts');
-        const candidate = await createEngine(toEngineConfig(cfg));
-        await candidate.connect(toEngineConfig(cfg));
-        opened = candidate;
-        engine = candidate;
+      const status = cfg && !isThinClient(cfg) ? probeStatus() : null;
+      const localDbDir = cfg && !cfg.database_url ? (cfg.database_path ?? gbrainPath('brain.pglite')) : null;
+      const localMissingOrBusy = Boolean(
+        missingBrainRefusal()
+        || status !== null
+        || (localDbDir && !existsSync(join(localDbDir, 'PG_VERSION'))),
+      );
+      if (cfg && !isThinClient(cfg) && !localMissingOrBusy && (cfg.database_url || localDbDir)) {
+        const releaseGuard = guardMissingBrainAtLock();
+        try {
+          const { createEngine } = await import('../core/engine-factory.ts');
+          const engineCfg = toEngineConfig(cfg);
+          const candidate = await createEngine(engineCfg);
+          await candidate.connect(engineCfg);
+          opened = candidate;
+          engine = candidate;
+        } finally {
+          releaseGuard();
+        }
       }
-    } catch { // silent-read-ok: best-effort DB discovery during upgrade preflight; locked PGLite or unreachable Postgres falls back to config.json paths
+    } catch { // silent-read-ok: best-effort DB discovery during upgrade preflight; locked/missing/unreachable DB falls back to config.json paths without creating a datastore
     }
   }
   try {

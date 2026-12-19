@@ -1,5 +1,5 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
@@ -722,13 +722,23 @@ describe('gbrain doctor and upgrade preflight warnings for macOS removable volum
       expect(doctorAdvisory.message).toContain('cdhash');
       expect((doctorAdvisory.details as { macos_removable_volume?: { kind?: string } })?.macos_removable_volume?.kind).toBe('ad_hoc_cdhash_churn');
 
-      // checkUpgradeMacOsRemovableVolumeRisk reads config.json database_path (not nonexistent pglite_data_dir)
+      // checkUpgradeMacOsRemovableVolumeRisk reads config.json database_path AND never creates a missing PGLite brain on disk
       const dbHome = makeTempDir('gbrain-home-dbpath-');
+      const missingLocalDb = join(dbHome, 'does-not-exist', 'brain.pglite');
       mkdirSync(join(dbHome, '.gbrain'), { recursive: true });
+      writeFileSync(join(dbHome, '.gbrain', 'config.json'), JSON.stringify({ engine: 'pglite', database_path: missingLocalDb }), 'utf8');
+      await withEnv({ GBRAIN_HOME: dbHome }, async () => {
+        expect(existsSync(missingLocalDb)).toBe(false);
+        const noCreateRisk = await checkUpgradeMacOsRemovableVolumeRisk('binary', {
+          probe: { platform: 'darwin', hasLaunchAgent: true },
+        });
+        expect(existsSync(missingLocalDb)).toBe(false);
+        expect(noCreateRisk).toBeNull();
+      });
+
       writeFileSync(join(dbHome, '.gbrain', 'config.json'), JSON.stringify({ engine: 'pglite', database_path: '/Volumes/ExternalSSD/pglite-data' }), 'utf8');
       await withEnv({ GBRAIN_HOME: dbHome }, async () => {
         const risk = await checkUpgradeMacOsRemovableVolumeRisk('binary', {
-          engine: null,
           probe: {
             platform: 'darwin',
             isBootVolume: () => false,
