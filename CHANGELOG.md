@@ -10,6 +10,23 @@ credits are retained; no result has been reassigned to another provider. Origina
 identifiers and attribution are available in the pre-removal Git revision
 `6040075c6cb95be5881cc2e1b76ef7d71f4e5d29` (retained on 2026-09-23).
 
+## [0.60.867.0] - 2026-12-19
+
+**Added disabled-by-default bounded pre-action behavioral check hook and standalone pre-action adapter for scoped rules (GST-7076).**
+
+**Keyword search matches page titles by prefix, honors absent type filters, and keeps local member previews world-only for facts.**
+
+### Added
+- **Bounded pre-action check hook and standalone adapter (GST-7076)** — Added `src/core/memory-moment/pre-action-check.ts` behind `memory_moment.pre_action_check` (default off), exposing Lane B's `PreActionCheckHook` seam and standalone `preActionCheckAdapter` with cross-vocabulary behavioral matching, fail-closed prompt-injection and secret sanitization, `[UNTRUSTED_DATA]` framing for non-owner candidates, observable metadata-contradiction handling, and zero send authority.
+
+### For contributors
+- Added synthetic contract and mechanics verification suites across PGLite and Postgres 16 covering wired vs standalone parity, five metadata degradation regimes, silent negative controls, and historical withdrawal enforcement.
+
+### Fixed
+- `gbrain search --match keyword` and keyword-mode MCP `search` now include a bounded page title-prefix candidate arm backed by `idx_pages_trgm`, recovering pages whose identifying phrase appears only in `pages.title` and recurring-title targets without increasing global candidate cutoffs while enforcing source, type, date, visibility, reader, quarantine, deletion, archive, trust, and safe-chunk predicates inside SQL.
+- Keyword-mode `search` no longer drops an explicit `types` filter when zero visible pages match the requested type, returning empty results alongside the available-types notice.
+- Local CLI `--as <member>` previews now apply world-only fact visibility, held-fence redaction, and safe-chunk enforcement consistently with remote member reads across stdout and stderr, preserving owner and plain local CLI behavior.
+
 ## [0.60.866.0] - 2026-12-19
 
 **Added the optional, disabled-by-default `bounded-memory-v1` typed response contract on `turn_context`, `context_pack`, and `assemble-turn` (GST-7076).**
