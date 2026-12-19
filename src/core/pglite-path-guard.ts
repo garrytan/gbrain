@@ -203,6 +203,20 @@ export function resolveLockedPgliteOpenDir(dbPath: string, lockDir?: string): st
 }
 
 /**
+ * True when two PGLite database_path values name the same datastore, resolving
+ * symlinked ancestors (e.g. macOS /tmp -> /private/tmp) and relative paths.
+ */
+export function samePgliteDatastorePath(a?: string, b?: string): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  const canonical = (p: string): string => {
+    const abs = resolve(p);
+    try { return realpathSync(abs); } catch { return abs; }
+  };
+  return canonical(a) === canonical(b);
+}
+
+/**
  * Refuse targeting a non-empty non-brain directory as a PGLite datastore (#12589).
  * Accepts: nonexistent dirs, empty dirs, existing brains (PG_VERSION present),
  * or dirs containing only PGLite initdb entries, .gbrain-* markers, OS litter,

@@ -188,7 +188,7 @@ import { PageMissingError } from './engine-errors.ts';
 import { SAFE_FENCE_CHUNKER_VERSION, bodyWriteChunkVersion, currentTextProjectionFilter, requiresSafeChunks, safeChunksFilter } from './search/safe-chunks.ts';
 import { acquireLock, pgliteLockDirFor, releaseLock, type LockHandle } from './pglite-lock.ts';
 import { assertPgliteGraduationOpenable } from './persistence/graduation-custody.ts';
-import { assertSafePgliteDir, assertValidPgliteDatabasePath, resolveLockedPgliteOpenDir } from './pglite-path-guard.ts';
+import { assertSafePgliteDir, assertValidPgliteDatabasePath, resolveLockedPgliteOpenDir, samePgliteDatastorePath } from './pglite-path-guard.ts';
 // Engine-live path (#3596): static import, never a lazy `import()` in the
 // connect() catch. No cycle: pglite-repair.ts imports nothing from this file.
 import { attemptWalRepairAndRetry, closeRepairEpisodeIfOpen, readRepairFailedMarker, recordFailedAutoRepair, type WalRepairReceipt } from './pglite-repair.ts';
@@ -978,7 +978,7 @@ export class PGLiteEngine implements BrainEngine {
     const normalizedPath = config.database_path || (config.database_path !== undefined && typeof config.database_path !== 'string') ? assertValidPgliteDatabasePath(config.database_path as string) : undefined;
     const normalizedConfig = normalizedPath !== undefined ? { ...config, database_path: normalizedPath } : config;
     if (this._db || this._connectPromise) {
-      if ((this._savedConfig?.database_path || undefined) !== normalizedPath) {
+      if (!samePgliteDatastorePath(this._savedConfig?.database_path || undefined, normalizedPath)) {
         throw new Error('PGLite engine is already connected or connecting to another datastore');
       }
       return this._connectPromise ?? undefined;
@@ -986,10 +986,11 @@ export class PGLiteEngine implements BrainEngine {
     this.vectorIterativeScan = undefined;
     const opening = this._connectInternal(normalizedConfig, keepRepairEpisode).then(async () => {
       try {
+        const openedPath = this._savedConfig?.database_path || normalizedPath;
         await configurePgliteCodecs(this.db);
-        if (registerRoots && normalizedPath) clearLegacyMigrationReceipt(normalizedPath);
-        if (registerRoots) await registerManagedFilesystemEngine(this, normalizedPath);
-        await preservingProcessExitCode(() => snapshotPglitePreOpenLocks(this, normalizedPath, () => cycleLocksImpl.hasCycleLocksTable(unscopedExecutor(this.cycleLockSql, 'cycle locks: table existence probe before pre-open snapshot')))); notifyPgliteOpened(this, normalizedPath);
+        if (registerRoots && openedPath) clearLegacyMigrationReceipt(openedPath);
+        if (registerRoots) await registerManagedFilesystemEngine(this, openedPath);
+        await preservingProcessExitCode(() => snapshotPglitePreOpenLocks(this, openedPath, () => cycleLocksImpl.hasCycleLocksTable(unscopedExecutor(this.cycleLockSql, 'cycle locks: table existence probe before pre-open snapshot')))); notifyPgliteOpened(this, openedPath);
       }
       catch (error) {
         try { await this._closeInternal({ retainLock: this._lock !== null && this._lock === this._adoptedLock }); }
@@ -1068,7 +1069,7 @@ export class PGLiteEngine implements BrainEngine {
     registerPgliteClosingMarker(this, () => markPgliteClosing(this._lock));
     let openDir = dataDir;
     if (dataDir) {
-      try { openDir = resolveLockedPgliteOpenDir(dataDir, this._lock.lockDir); if (this._lock !== this._adoptedLock) assertPgliteGraduationOpenable(openDir, 'locked'); assertSafePgliteDir(openDir, { command: 'pglite' }); this._savedConfig = { ...config, database_path: openDir }; }
+      try { openDir = resolveLockedPgliteOpenDir(dataDir, this._lock.lockDir); const lockedFailed = readRepairFailedMarker(openDir); if (lockedFailed) throw (await import('./pglite-repair-consent.ts')).repairFailedRefusal(openDir, lockedFailed); if (this._lock !== this._adoptedLock) assertPgliteGraduationOpenable(openDir, 'locked'); assertSafePgliteDir(openDir, { command: 'pglite' }); this._savedConfig = { ...config, database_path: openDir }; }
       catch (error) { if (this._lock !== this._adoptedLock) await releaseLock(this._lock); this._lock = null; throw error; }
     }
     // Tier 3: optional snapshot fast-restore. Only applies to in-memory

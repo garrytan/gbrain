@@ -10,6 +10,8 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, 
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
+import { openedPgliteDatastore, registerPgliteReopen } from '../src/core/pglite-lifecycle.ts';
+import { clearRepairFailedMarker, readRepairFailedMarker, writeRepairFailedMarker } from '../src/core/pglite-repair.ts';
 import { acquireKernelLockOnly, pgliteLockDirFor, releaseLock } from '../src/core/pglite-lock.ts';
 import { assertSafePgliteDir } from '../src/core/pglite-path-guard.ts';
 
@@ -312,19 +314,67 @@ describe('PGLiteEngine post-lock TOCTOU directory safety re-check', () => {
     const dbPath = join(parentLink, 'brain');
     const realBrainA = realpathSync(brainA);
 
+    const reopenEvents: boolean[] = [];
+    const unsubscribe = registerPgliteReopen(ancestorEngine, (sameDatastore) => { reopenEvents.push(sameDatastore); });
     try {
       await ancestorEngine.connect({ engine: 'pglite', database_path: dbPath });
       expect((ancestorEngine as unknown as { _db: { dataDir?: string } })._db.dataDir).toBe(realBrainA);
+      expect(openedPgliteDatastore(ancestorEngine)).toBe(realBrainA);
 
-      // Repoint parentLink to parentB after initial open, then reconnect() using the held lock.
+      // Idempotent connect() through the symlinked ancestor must succeed against the pinned canonical path.
+      await expect(ancestorEngine.connect({ engine: 'pglite', database_path: dbPath })).resolves.toBeUndefined();
+
+      // Repoint parentLink to parentB after initial open: idempotent connect to repointed path must reject,
+      // while reconnect() stays pinned to realBrainA with sameDatastore=true.
       unlinkSync(parentLink);
       symlinkSync(parentB, parentLink);
+      await expect(ancestorEngine.connect({ engine: 'pglite', database_path: dbPath })).rejects.toThrow(/another datastore/i);
 
       await ancestorEngine.reconnect();
       expect((ancestorEngine as unknown as { _db: { dataDir?: string } })._db.dataDir).toBe(realBrainA);
+      expect(openedPgliteDatastore(ancestorEngine)).toBe(realBrainA);
+      // First open on the reused engine fires sameDatastore=false; reconnect() fires sameDatastore=true.
+      expect(reopenEvents).toEqual([false, true]);
       expect(existsSync(join(brainB, 'PG_VERSION'))).toBe(false);
     } finally {
+      unsubscribe();
       await ancestorEngine.disconnect().catch(() => {});
     }
   }, 60_000);
+
+  test('repair-failed marker handles trailing slashes, symlinked ancestors, and post-lock appearance', async () => {
+    const root = mktmp('gbrain-repair-marker-');
+    const realParent = join(root, 'real');
+    const brainDir = join(realParent, 'brain');
+    mkdirSync(brainDir, { recursive: true });
+    const linkParent = join(root, 'link');
+    symlinkSync(realParent, linkParent);
+    const linkBrain = join(linkParent, 'brain');
+
+    writeRepairFailedMarker(brainDir, { ts: 123, repair: 'failed-restored' });
+    expect(readRepairFailedMarker(`${brainDir}/`)?.repair).toBe('failed-restored');
+    expect(readRepairFailedMarker(`${linkBrain}/`)?.repair).toBe('failed-restored');
+    clearRepairFailedMarker(linkBrain);
+    expect(readRepairFailedMarker(brainDir)).toBeNull();
+
+    // Post-lock race: marker appears while acquireLock() waits.
+    const heldLock = await acquireKernelLockOnly(brainDir, { lockDir: pgliteLockDirFor(brainDir) });
+    let connectPromise: Promise<void> | null = null;
+    try {
+      connectPromise = raceEngine.connect({ engine: 'pglite', database_path: `${linkBrain}/` });
+      connectPromise.catch(() => {});
+      await new Promise((r) => setTimeout(r, 75));
+      writeRepairFailedMarker(brainDir, { ts: 456, repair: 'failed-restored' });
+      await releaseLock(heldLock);
+
+      await expect(connectPromise).rejects.toThrow(/damaged PGLite brain|needs the user's approval/i);
+      expect(existsSync(join(brainDir, 'PG_VERSION'))).toBe(false);
+      const reacquired = await acquireKernelLockOnly(brainDir, { lockDir: pgliteLockDirFor(brainDir), timeoutMs: 500 });
+      await releaseLock(reacquired);
+    } finally {
+      if (heldLock.acquired) await releaseLock(heldLock);
+      clearRepairFailedMarker(brainDir);
+      await raceEngine.disconnect().catch(() => {});
+    }
+  }, 30_000);
 });
