@@ -12,8 +12,9 @@ import { join } from 'node:path';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { openedPgliteDatastore, registerPgliteReopen } from '../src/core/pglite-lifecycle.ts';
 import { clearRepairFailedMarker, readRepairFailedMarker, writeRepairFailedMarker } from '../src/core/pglite-repair.ts';
+import { repairFailedRefusal } from '../src/core/pglite-repair-consent.ts';
 import { acquireKernelLockOnly, pgliteLockDirFor, releaseLock } from '../src/core/pglite-lock.ts';
-import { assertSafePgliteDir } from '../src/core/pglite-path-guard.ts';
+import { assertLockedLeafSymlinkUnchanged, assertSafePgliteDir, samePgliteDatastorePath } from '../src/core/pglite-path-guard.ts';
 
 const tmpDirs: string[] = [];
 function mktmp(prefix: string): string {
@@ -367,7 +368,17 @@ describe('PGLiteEngine post-lock TOCTOU directory safety re-check', () => {
       writeRepairFailedMarker(brainDir, { ts: 456, repair: 'failed-restored' });
       await releaseLock(heldLock);
 
-      await expect(connectPromise).rejects.toThrow(/damaged PGLite brain|needs the user's approval/i);
+      let refusalErr: { message?: string; fix?: { argv?: string[] } } | undefined;
+      try {
+        await connectPromise;
+        throw new Error('connect unexpectedly succeeded despite post-lock repair-failed marker');
+      } catch (e) {
+        refusalErr = e as { message?: string; fix?: { argv?: string[] } };
+      }
+      expect(refusalErr?.message).toMatch(/damaged PGLite brain|needs the user's approval/i);
+      // Lock was released BEFORE constructing repairFailedRefusal, so plan_hash matches unlocked diagnosis.
+      const unlockedRefusal = repairFailedRefusal(realpathSync(brainDir), { ts: 456, repair: 'failed-restored' }) as unknown as { fix?: { argv?: string[] } };
+      expect(refusalErr?.fix?.argv).toEqual(unlockedRefusal.fix?.argv);
       expect(existsSync(join(brainDir, 'PG_VERSION'))).toBe(false);
       const reacquired = await acquireKernelLockOnly(brainDir, { lockDir: pgliteLockDirFor(brainDir), timeoutMs: 500 });
       await releaseLock(reacquired);
@@ -377,4 +388,28 @@ describe('PGLiteEngine post-lock TOCTOU directory safety re-check', () => {
       await raceEngine.disconnect().catch(() => {});
     }
   }, 30_000);
+
+  test('samePgliteDatastorePath matches nonexistent datastores across symlinked ancestors and assertLockedLeafSymlinkUnchanged rejects leaf swaps', () => {
+    const root = mktmp('gbrain-path-helpers-');
+    const realParent = join(root, 'real');
+    mkdirSync(realParent);
+    const linkParent = join(root, 'link');
+    symlinkSync(realParent, linkParent);
+
+    expect(samePgliteDatastorePath(join(linkParent, 'new.pglite'), join(realParent, 'new.pglite'))).toBe(true);
+    expect(samePgliteDatastorePath(join(linkParent, 'new.pglite'), join(realParent, 'other.pglite'))).toBe(false);
+
+    const lockedTarget = join(realParent, 'locked-brain');
+    mkdirSync(lockedTarget);
+    const leaf = join(root, 'leaf-brain');
+    symlinkSync(lockedTarget, leaf);
+    expect(() => assertLockedLeafSymlinkUnchanged(leaf, realpathSync(lockedTarget))).not.toThrow();
+
+    // Swapping leaf symlink to a real directory must fail closed with invalid_path.
+    unlinkSync(leaf);
+    mkdirSync(leaf);
+    let err: { reason?: string } | undefined;
+    try { assertLockedLeafSymlinkUnchanged(leaf, realpathSync(lockedTarget)); } catch (e) { err = e as { reason?: string }; }
+    expect(err?.reason).toBe('invalid_path');
+  });
 });

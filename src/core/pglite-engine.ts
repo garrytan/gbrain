@@ -188,7 +188,7 @@ import { PageMissingError } from './engine-errors.ts';
 import { SAFE_FENCE_CHUNKER_VERSION, bodyWriteChunkVersion, currentTextProjectionFilter, requiresSafeChunks, safeChunksFilter } from './search/safe-chunks.ts';
 import { acquireLock, pgliteLockDirFor, releaseLock, type LockHandle } from './pglite-lock.ts';
 import { assertPgliteGraduationOpenable } from './persistence/graduation-custody.ts';
-import { assertSafePgliteDir, assertValidPgliteDatabasePath, resolveLockedPgliteOpenDir, samePgliteDatastorePath } from './pglite-path-guard.ts';
+import { assertLockedLeafSymlinkUnchanged, assertSafePgliteDir, assertValidPgliteDatabasePath, resolveLockedPgliteOpenDir, samePgliteDatastorePath } from './pglite-path-guard.ts';
 // Engine-live path (#3596): static import, never a lazy `import()` in the
 // connect() catch. No cycle: pglite-repair.ts imports nothing from this file.
 import { attemptWalRepairAndRetry, closeRepairEpisodeIfOpen, readRepairFailedMarker, recordFailedAutoRepair, type WalRepairReceipt } from './pglite-repair.ts';
@@ -1067,10 +1067,11 @@ export class PGLiteEngine implements BrainEngine {
     this._lock = this._adoptedLock ?? await acquireLock(dataDir, withPgliteClosingWaitCap({}, getPgliteClosingWaitCapMs(this)));
     if (!this._lock.acquired) throw new Error('Could not acquire PGLite lock. Another gbrain process is using the database.');
     registerPgliteClosingMarker(this, () => markPgliteClosing(this._lock));
-    let openDir = dataDir;
+    let openDir = dataDir; let canonicalDir = dataDir; let lockedFailed: ReturnType<typeof readRepairFailedMarker> = null;
     if (dataDir) {
-      try { openDir = resolveLockedPgliteOpenDir(dataDir, this._lock.lockDir); const lockedFailed = readRepairFailedMarker(openDir); if (lockedFailed) throw (await import('./pglite-repair-consent.ts')).repairFailedRefusal(openDir, lockedFailed); if (this._lock !== this._adoptedLock) assertPgliteGraduationOpenable(openDir, 'locked'); assertSafePgliteDir(openDir, { command: 'pglite' }); this._savedConfig = { ...config, database_path: openDir }; } // engine-dynamic-import-ok: refusal path only, keeps the consent graph off every open
+      try { ({ openDir, canonicalDir } = resolveLockedPgliteOpenDir(dataDir, this._lock.lockDir)); lockedFailed = readRepairFailedMarker(canonicalDir); if (!lockedFailed) { if (this._lock !== this._adoptedLock) assertPgliteGraduationOpenable(canonicalDir, 'locked'); assertSafePgliteDir(canonicalDir, { command: 'pglite' }); this._savedConfig = { ...config, database_path: canonicalDir }; } }
       catch (error) { if (this._lock !== this._adoptedLock) await releaseLock(this._lock); this._lock = null; throw error; }
+      if (lockedFailed) { if (this._lock !== this._adoptedLock) await releaseLock(this._lock); this._lock = null; throw (await import('./pglite-repair-consent.ts')).repairFailedRefusal(canonicalDir!, lockedFailed); } // engine-dynamic-import-ok: refusal path only, keeps the consent graph off every open
     }
     // Tier 3: optional snapshot fast-restore. Only applies to in-memory
     // engines (no persistent dataDir). The snapshot was built from a fresh
@@ -1096,14 +1097,9 @@ export class PGLiteEngine implements BrainEngine {
     // here so both the initial create and the WAL-repair retry below share the
     // same compiled modules. Its `extensions` replaces the stock vector/pg_trgm.
     const embedded = withSharedBuffers(await getEmbeddedPgliteOptions(), config.pglite_shared_buffers);
+    if (openDir && canonicalDir && openDir !== canonicalDir) { try { assertLockedLeafSymlinkUnchanged(openDir, canonicalDir); } catch (error) { if (this._lock !== this._adoptedLock) await releaseLock(this._lock); this._lock = null; throw error; } }
     try {
-      this._db = this._attachDatabase(await preservingProcessExitCode(() =>
-        PGlite.create({
-          dataDir: openDir,
-          loadDataDir,
-          ...embedded,
-        }),
-      ));
+      this._db = this._attachDatabase(await preservingProcessExitCode(() => PGlite.create({ dataDir: openDir, loadDataDir, ...embedded })));
       // Snapshot parity: dumpDataDir bakes the build TimeZone, seeded sources'
       // created_at, and persistence_brain.brain_id into the tar. Re-pin the
       // runtime zone, stamp created_at = now(), and roll a fresh brain_id so
@@ -1118,7 +1114,7 @@ export class PGLiteEngine implements BrainEngine {
       // attempt (red-team: episodes otherwise stayed open forever — doctor
       // kept reporting corruption-likely and a weeks-stale episode backup
       // could be reused over much newer data). Cheap no-op without a sidecar.
-      if (openDir && !keepRepairEpisode) closeRepairEpisodeIfOpen(openDir);
+      if (canonicalDir && !keepRepairEpisode) closeRepairEpisodeIfOpen(canonicalDir);
     } catch (err) {
       // v0.13.1: any PGLite.create() failure becomes actionable. v0.41.8.0
       // (#1340): the previous error hint hardcoded the macOS 26.3 link, but
@@ -1154,10 +1150,8 @@ export class PGLiteEngine implements BrainEngine {
           ctx = { repair: 'in-memory' };
         } else {
           const attempt = await attemptWalRepairAndRetry(
-            openDir ?? dataDir,
-            () => preservingProcessExitCode(() =>
-              PGlite.create({ dataDir: openDir ?? dataDir, ...embedded }),
-            ),
+            canonicalDir ?? dataDir,
+            () => preservingProcessExitCode(() => PGlite.create({ dataDir: canonicalDir ?? dataDir, ...embedded })),
             { reaped: this._lock?.reaped },
           );
           if (attempt.status === 'repaired') {
@@ -1185,7 +1179,7 @@ export class PGLiteEngine implements BrainEngine {
       }
       const wrapped = new Error(buildPgliteInitErrorMessage(verdict, original, process.platform, ctx) +
         (retryError === undefined ? '' : `\n  Cold retry error: ${retryError}`));
-      const repairFailed = openDir ? recordFailedAutoRepair(openDir, ctx.repair, ctx.backupPath, original) : null;
+      const repairFailed = canonicalDir ? recordFailedAutoRepair(canonicalDir, ctx.repair, ctx.backupPath, original) : null;
       if (this._db) {
         try { await this._closeInternal({ retainLock: this._lock !== null && this._lock === this._adoptedLock }); }
         catch (closeError) {
@@ -1197,7 +1191,7 @@ export class PGLiteEngine implements BrainEngine {
         if (this._lock !== this._adoptedLock) await releaseLock(this._lock);
         this._lock = null;
       }
-      if (openDir && repairFailed) throw (await import('./pglite-repair-consent.ts')).repairFailedRefusal(openDir, repairFailed, original, wrapped.message); // engine-dynamic-import-ok: refusal path only
+      if (canonicalDir && repairFailed) throw (await import('./pglite-repair-consent.ts')).repairFailedRefusal(canonicalDir, repairFailed, original, wrapped.message); // engine-dynamic-import-ok: refusal path only
       throw wrapped;
     }
   }

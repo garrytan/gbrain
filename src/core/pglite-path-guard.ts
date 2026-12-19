@@ -11,7 +11,7 @@
  */
 import { lstatSync, readdirSync, realpathSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { opError } from './ops/contract.ts';
 import { GBrainError } from './types.ts';
 import { redactDisplayDatabasePath } from './url-redact.ts';
@@ -173,7 +173,7 @@ function resolveInspectablePgliteDir(dbPath: string): string | null {
  * when the leaf itself is a symlink (preserving Emscripten NODEFS's explicit
  * errno 20 refusal on leaf symlinks).
  */
-export function resolveLockedPgliteOpenDir(dbPath: string, lockDir?: string): string {
+export function resolveLockedPgliteOpenDir(dbPath: string, lockDir?: string): { openDir: string; canonicalDir: string } {
   const lockedDir = lockDir ? dirname(lockDir) : dbPath;
   const targetPath = resolve(dbPath);
   let lst: ReturnType<typeof lstatSync>;
@@ -199,21 +199,63 @@ export function resolveLockedPgliteOpenDir(dbPath: string, lockDir?: string): st
       { reason: 'invalid_path' },
     );
   }
-  return lst.isSymbolicLink() ? dbPath : realLocked;
+  return { openDir: lst.isSymbolicLink() ? dbPath : realLocked, canonicalDir: realLocked };
+}
+
+/**
+ * Synchronous pre-create guard when opening a direct leaf symlink so an async
+ * yield before PGlite.create() cannot swap the leaf symlink for a real directory
+ * or another target outside the held kernel lock.
+ */
+export function assertLockedLeafSymlinkUnchanged(dbPath: string, canonicalDir: string): void {
+  const targetPath = resolve(dbPath);
+  let lst: ReturnType<typeof lstatSync>;
+  let realTarget: string;
+  try {
+    lst = lstatSync(targetPath);
+    realTarget = realpathSync(targetPath);
+  } catch (err) {
+    throw opError(
+      'invalid_params',
+      `PGLite database path ${dbPath} changed before open (${err instanceof Error ? err.message : String(err)}).`,
+      'Pass a real directory path rather than a symlink, then retry.',
+      { reason: 'invalid_path' },
+    );
+  }
+  if (!lst.isSymbolicLink() || realTarget !== canonicalDir) {
+    throw opError(
+      'invalid_params',
+      `PGLite database path ${dbPath} changed before open and no longer matches locked directory ${canonicalDir}.`,
+      'Pass a real directory path rather than a symlink, then retry.',
+      { reason: 'invalid_path' },
+    );
+  }
+}
+
+function canonicalizeDatastorePath(p: string): string {
+  const abs = resolve(p);
+  try { return realpathSync(abs); } catch { /* walk up to deepest existing ancestor */ }
+  const tail: string[] = [];
+  let cur = abs;
+  while (true) {
+    const parent = dirname(cur);
+    if (parent === cur) return abs;
+    tail.push(basename(cur));
+    cur = parent;
+    try {
+      return join(realpathSync(cur), ...tail.reverse());
+    } catch { /* continue walking up */ }
+  }
 }
 
 /**
  * True when two PGLite database_path values name the same datastore, resolving
- * symlinked ancestors (e.g. macOS /tmp -> /private/tmp) and relative paths.
+ * symlinked ancestors (e.g. macOS /tmp -> /private/tmp) even before creation.
  */
 export function samePgliteDatastorePath(a?: string, b?: string): boolean {
   if (a === b) return true;
   if (!a || !b) return false;
-  const canonical = (p: string): string => {
-    const abs = resolve(p);
-    try { return realpathSync(abs); } catch { return abs; }
-  };
-  return canonical(a) === canonical(b);
+  return canonicalizeDatastorePath(a) === canonicalizeDatastorePath(b);
 }
 
 /**
