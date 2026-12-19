@@ -65,11 +65,17 @@ function parseArgs(args: string[]): MigrateOpts {
 
   const urlIdx = args.indexOf('--url');
   const pathIdx = args.indexOf('--path');
+  const hasPath = pathIdx !== -1;
+  const rawPath = hasPath ? args[pathIdx + 1] : undefined;
+  if (hasPath && (rawPath === undefined || rawPath.trim() === '' || rawPath.startsWith('-'))) {
+    throw opError('invalid_params', '--path requires a non-empty PGLite database directory path.', 'Usage: gbrain migrate --to pglite --path <dir>', { reason: 'invalid_path' });
+  }
+  const targetPath = hasPath ? rawPath : undefined;
 
   return {
     targetEngine,
     targetUrl: urlIdx !== -1 ? args[urlIdx + 1] : undefined,
-    targetPath: pathIdx !== -1 ? args[pathIdx + 1] : undefined,
+    targetPath,
     force: args.includes('--force'),
   };
 }
@@ -1032,6 +1038,21 @@ export async function runMigrateEngine(sourceEngine: BrainEngine, args: string[]
   // below (target initSchema, manifest handling, the copy) runs with the
   // daemon parked. Every process.exit in this function is above this line;
   // the paths below it return through the finally instead.
+  // Build and validate target config before taking the autopilot pause marker.
+  const targetConfig: EngineConfig = { engine: opts.targetEngine };
+  if (opts.targetEngine === 'postgres') {
+    // #427 guard: don't let a cwd-.env DATABASE_URL become a migration target.
+    targetConfig.database_url = opts.targetUrl || effectiveEnvDatabaseUrl();
+    if (!targetConfig.database_url) {
+      console.error('Target is Supabase but no connection string provided. Use: --url <connection_string>');
+      setCliExitVerdict(1);
+      return;
+    }
+  } else {
+    targetConfig.database_path = opts.targetPath !== undefined ? (await import('../core/pglite-path-guard.ts')).resolvePgliteDatabasePath(opts.targetPath) : gbrainPath('brain.pglite');
+  }
+  const targetId = migrationTargetId(targetConfig);
+
   const resumeAutopilot = await quiesceAutopilot(sourceEngine);
   if (!resumeAutopilot) {
     console.error('Could not take ownership of the autopilot pause (a concurrent migrate, an operator hold, or an unwritable marker — see above).');
@@ -1039,28 +1060,10 @@ export async function runMigrateEngine(sourceEngine: BrainEngine, args: string[]
     process.exit(1);
   }
 
-  // Build target config
-  const targetConfig: EngineConfig = { engine: opts.targetEngine };
-  if (opts.targetEngine === 'postgres') {
-    // #427 guard: don't let a cwd-.env DATABASE_URL become a migration target.
-    targetConfig.database_url = opts.targetUrl || effectiveEnvDatabaseUrl();
-    if (!targetConfig.database_url) {
-      console.error('Target is Supabase but no connection string provided. Use: --url <connection_string>');
-      // Not process.exit: that would skip the resume in the finally below and
-      // leave the daemon parked on the pause marker.
-      setCliExitVerdict(1);
-      resumeAutopilot();
-      return;
-    }
-  } else {
-    targetConfig.database_path = opts.targetPath || gbrainPath('brain.pglite');
-  }
-  const targetId = migrationTargetId(targetConfig);
-
-  // Connect to target
   console.log(`Connecting to target (${opts.targetEngine})...`);
-  const targetEngine = await createEngine(targetConfig);
-  await targetEngine.connect(targetConfig);
+  let targetEngine: Awaited<ReturnType<typeof createEngine>>;
+  try { targetEngine = await createEngine(targetConfig); await targetEngine.connect(targetConfig); }
+  catch (error) { resumeAutopilot(); throw error; }
   try {
     if (opts.targetEngine === 'postgres' && !opts.targetUrl) await (await import('../core/foreign-database-guard.ts')).assertNotForeignDatabase(targetEngine, { source: getDbUrlSource() });
     if (opts.targetEngine === 'pglite' && targetConfig.database_path) clearLegacyMigrationReceipt(targetConfig.database_path);

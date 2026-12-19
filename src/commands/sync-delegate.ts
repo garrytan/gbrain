@@ -194,7 +194,7 @@ export async function maybeDelegateSyncToServe(dataDir: string, args: string[], 
     const { resolveBrainId } = await import('../core/brain-resolver.ts');
     const { getCliOptions } = await import('../core/cli-options.ts');
     if (resolveBrainId(getCliOptions().brain) !== 'host') return false;
-  } catch { /* resolver trouble → normal path (fail open to old behavior) */ }
+  } catch { return false; /* resolver trouble → normal connectEngine path fails closed */ }
   // 2. Holder probe (read-only; never reaps). A Rust serve counts once its hook socket exists (resident-owner.ts).
   const holder = await hookServeOwner(engine, dataDir);
   if (!holder || !holder.serve) return false;
@@ -697,6 +697,13 @@ function pick<T extends object, K extends keyof T>(source: T, keys: readonly K[]
 export async function maybeTriggerThroughServe(config: { engine?: string; database_path?: string; database_url?: string } | null, args: string[]): Promise<boolean> {
   const engine = localBrainEngine(config);
   if (!engine || args.includes('--help') || args.includes('-h')) return false;
+  try {
+    const { resolveBrainId } = await import('../core/brain-resolver.ts');
+    const { getCliOptions } = await import('../core/cli-options.ts');
+    if (resolveBrainId(getCliOptions().brain) !== 'host') return false;
+  } catch { // silent-read-ok: fail closed so connectEngine() surfaces the brain/mounts error instead of delegating to host
+    return false;
+  }
   const dataDir = config!.database_path!;
   const sourceId = args.find((a, i) => args[i - 1] === '--source');
   if (!sourceId) return false;

@@ -220,8 +220,15 @@ export async function resolveHybridRequest(
   // Failing cfg load (pre-config brain, mid-migration, no engine.getConfig)
   // falls through to the file-plane sync loadConfig() — same shape, just
   // misses DB-plane overrides.
-  const mergedCfg = await loadConfigWithEngine(engine).catch(() => null);
-  const cfgForColumn = mergedCfg ?? ((await import('../../config.ts')).loadConfig()) ?? null;
+  const { loadConfig } = await import('../../config.ts');
+  let safeFileCfg: GBrainConfig | null = null;
+  try {
+    safeFileCfg = loadConfig();
+  } catch { // silent-read-ok: mounted brain search must not crash when host config.json is unreadable
+    safeFileCfg = null;
+  }
+  const mergedCfg = await loadConfigWithEngine(engine, safeFileCfg ?? ({ engine: engine.kind } as GBrainConfig)).catch(() => null);
+  const cfgForColumn = mergedCfg ?? safeFileCfg ?? null;
   const resolvedCol = cfgForColumn
     ? resolveEmbeddingColumn(opts, cfgForColumn)
     : resolveEmbeddingColumn(opts, { engine: 'pglite' });

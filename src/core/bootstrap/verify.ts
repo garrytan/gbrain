@@ -83,6 +83,7 @@ import {
   socketHasLiveListener,
   startResolveIpcServer,
 } from '../context/resolve-ipc.ts';
+import { localBrainEngine } from '../persistence/resident-owner.ts';
 import { assembleTurnContext } from '../context/turn-context.ts';
 import { gitChildEnv } from '../git-env.ts';
 
@@ -1086,7 +1087,7 @@ async function checkHooksSmoke(engine: BrainEngine, ws: string, sourceId: string
   } catch {
     cfg = null;
   }
-  const dataDir = cfg?.database_path;
+  const dataDir = localBrainEngine(cfg) ? cfg!.database_path!.trim() : '';
   if (!dataDir) {
     return { id, ok: true, warn: true, detail: 'no PGLite data dir in config (Postgres brain?) — IPC smoke not applicable' };
   }

@@ -102,7 +102,7 @@ const safe = (s: string) => s.replace(/[^A-Za-z0-9_.-]/g, '_');
 
 /** Brain identity under GBRAIN_HOME: the brain id plus a hash of its database location (never the location itself). */
 export function behaviorBrainKey(cfg: GBrainConfig | null | undefined, brainId = 'host'): string {
-  const location = cfg?.database_url ?? cfg?.database_path ?? '';
+  const location = typeof (cfg?.database_url ?? cfg?.database_path) === 'string' ? (cfg?.database_url ?? cfg?.database_path) as string : '';
   return `${safe(brainId)}-${createHash('sha256').update(location).digest('hex').slice(0, 12)}`;
 }
 

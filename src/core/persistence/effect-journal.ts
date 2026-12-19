@@ -172,7 +172,9 @@ export async function queueLinksReconcile(tx: Pick<BrainEngine, 'rearmLinksEffec
  * never arrive.
  */
 async function embeddingDisabled(tx: BrainEngine): Promise<boolean> {
-  if (loadConfig()?.embedding_disabled === true) return true;
+  let fileDisabled = false;
+  try { fileDisabled = loadConfig()?.embedding_disabled === true; } catch { /* silent-read-ok: mounted brain checks DB embedding_disabled when host config.json is unreadable */ }
+  if (fileDisabled) return true;
   return (await tx.getConfig('embedding_disabled')) === 'true';
 }
 

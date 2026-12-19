@@ -790,9 +790,10 @@ const ROWS: Row[] = [
   },
   {
     match: named('GBrainError'),
-    map: (e: Error & { problem: string; cause_description: string; fix: string; docs_url?: string }) => ({
+    map: (e: Error & { problem: string; cause_description: string; fix: string; docs_url?: string; reason?: string }) => ({
       error: 'config_error', code: 'config_error', message: e.problem,
       why: e.cause_description || undefined, suggestion: e.fix, docs: e.docs_url,
+      ...(e.reason ? { reason: e.reason } : {}),
     }),
   },
   {

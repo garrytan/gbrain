@@ -18,6 +18,7 @@ import { homedir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import type { ToolCallRecord } from '../transcripts/claude-code-jsonl.ts';
 import { ensureGbrainHome, resolveGbrainHome } from '../gbrain-home.ts';
+import { assertValidGbrainHomeForWrite } from '../gbrain-home-guard.ts';
 import { seatReasonHint } from './seat.ts';
 
 /** #6316: the OpenClaw context engine's per-compaction checkpoint event. */
@@ -107,6 +108,7 @@ export function relayRefusalHeartbeat(hit: { pattern: string; fingerprint: strin
 
 /** Gbrain home resolver: the S3#10 choke point (create-or-resolve, fail-open). */
 async function resolveHome(): Promise<string> {
+  assertValidGbrainHomeForWrite();
   try {
     return ensureGbrainHome();
   } catch {
@@ -223,7 +225,7 @@ export async function writeHeartbeat(
 /** Last `n` heartbeat entries (oldest → newest). Doctor/status read surface. */
 export async function readHeartbeatTail(n: number): Promise<HookHeartbeatEntry[]> {
   try {
-    const p = await heartbeatPath();
+    const p = join(resolveGbrainHome(), 'integrations', 'hooks', 'heartbeat.jsonl');
     const raw = readFileSync(p, 'utf8');
     const lines = raw.split('\n').filter((l) => l.trim().length > 0);
     const out: HookHeartbeatEntry[] = [];
@@ -383,14 +385,19 @@ function readJsonlTailLines(path: string, maxBytes = JSONL_TAIL_MAX_BYTES): stri
  * throws: a missing or corrupt file means "nothing to say", never a broken
  * session end. Bounded: only the newest ~1 MB is ever read. */
 export async function lastRelayResult(): Promise<RelayResult | null> {
-  const lines = readJsonlTailLines(await relayResultsPath());
-  for (let i = lines.length - 1; i >= 0; i--) {
-    try {
-      const e = JSON.parse(lines[i]!) as RelayResult;
-      if (typeof e.ok === 'boolean') return e;
-    } catch { /* torn line — keep looking back */ }
+  try {
+    const p = join(resolveGbrainHome(), 'integrations', 'hooks', 'memorable-relay.jsonl');
+    const lines = readJsonlTailLines(p);
+    for (let i = lines.length - 1; i >= 0; i--) {
+      try {
+        const e = JSON.parse(lines[i]!) as RelayResult;
+        if (typeof e.ok === 'boolean') return e;
+      } catch { /* torn line — keep looking back */ }
+    }
+    return null;
+  } catch { // silent-read-ok: read-only relay status probe stays fail-open on invalid GBRAIN_HOME
+    return null;
   }
-  return null;
 }
 
 // ── Relay-results trim (gbrain-owned bound on a foreign-appended file) ──────
@@ -547,16 +554,21 @@ async function lastReceiptMatches(sessionId: string, contentHash: string): Promi
  * is allowed to reach 32 MB (doctor calls this on every run). Callers should
  * take the newest per session_id. */
 export async function readSessionReceiptsTail(n: number): Promise<SessionReceiptEntry[]> {
-  const lines = readJsonlTailLines(await sessionReceiptsPath());
-  const out: SessionReceiptEntry[] = [];
-  for (const line of lines.slice(-Math.max(0, n))) {
-    try {
-      out.push(JSON.parse(line) as SessionReceiptEntry);
-    } catch {
-      /* torn line — skip */
+  try {
+    const p = join(resolveGbrainHome(), 'integrations', 'hooks', 'session-receipts.jsonl');
+    const lines = readJsonlTailLines(p);
+    const out: SessionReceiptEntry[] = [];
+    for (const line of lines.slice(-Math.max(0, n))) {
+      try {
+        out.push(JSON.parse(line) as SessionReceiptEntry);
+      } catch {
+        /* torn line — skip */
+      }
     }
+    return out;
+  } catch { // silent-read-ok: read-only session receipts tail probe stays fail-open on invalid GBRAIN_HOME
+    return [];
   }
-  return out;
 }
 
 // ── Consent stamp (gbrain-authored disclosure evidence) ─────────────────────
@@ -640,13 +652,14 @@ export async function writeMemorableConsent(): Promise<string> {
 /** Revocation — `config set …enabled false` and `config unset` both call this. */
 export async function clearMemorableConsent(): Promise<void> {
   try {
-    rmSync(await memorableConsentPath(), { force: true });
-  } catch { /* best effort — a leftover stamp without the enable flag is inert */ }
+    rmSync(join(resolveGbrainHome(), 'integrations', 'hooks', 'memorable-consent.json'), { force: true });
+  } catch { // silent-read-ok: best effort — a leftover stamp without the enable flag is inert
+  }
 }
 
 export async function readMemorableConsent(): Promise<MemorableConsentStamp | null> {
   try {
-    const raw = JSON.parse(readFileSync(await memorableConsentPath(), 'utf8')) as MemorableConsentStamp;
+    const raw = JSON.parse(readFileSync(join(resolveGbrainHome(), 'integrations', 'hooks', 'memorable-consent.json'), 'utf8')) as MemorableConsentStamp;
     if (typeof raw?.accepted_disclosure === 'string' && typeof raw?.disclosure_sha256 === 'string' && Array.isArray(raw?.harnesses)) return raw;
   } catch { /* missing or unreadable — no consent evidence */ }
   return null;

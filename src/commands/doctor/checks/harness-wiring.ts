@@ -29,7 +29,8 @@ import type { SkillResolverView } from './skill-resolver.ts';
 import { existsSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join } from 'node:path';
-import { gbrainPath, loadConfig } from '../../../core/config.ts';
+import { gbrainPath } from '../../../core/config.ts';
+import { tryLoadConfig } from '../../../cli/safe-config.ts';
 import { peekLock } from '../../../core/pglite-lock.ts';
 import { harnessWiringEntry, httpStatusServerEntry, type ReadinessHarness } from '../../../core/readiness.ts';
 import { verifiedStatusMarkers } from '../../../core/serve-http-status-marker.ts';
@@ -227,7 +228,7 @@ type BrainLockView =
 /** The PGLite lock when this brain has one to consult; otherwise which kind of lock-less brain this is. */
 function brainLock(): BrainLockView {
   try {
-    const cfg = loadConfig();
+    const cfg = tryLoadConfig();
     if (!cfg) return { kind: 'none', remote: false };
     if (cfg.remote_mcp) return { kind: 'none', remote: true };
     if (cfg.engine !== 'pglite' || cfg.database_url) return { kind: 'none', remote: false };

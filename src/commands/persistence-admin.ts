@@ -253,7 +253,7 @@ export async function runPersistenceAdminCli(group: Group, args: string[], conne
   try {
     const parsed = parsePersistenceAdminArgs(group, args);
     const brainId = resolveBrainId(parsed.brain ?? getCliOptions().brain);
-    const config = adminHostConfig(persistenceConfigForBrain(loadConfig(), brainId, brainId === 'host' ? [] : loadMounts()), brainId,
+    const config = adminHostConfig(persistenceConfigForBrain(brainId === 'host' ? loadConfig() : null, brainId, brainId === 'host' ? [] : loadMounts()), brainId,
       'Writer administration', GROUP_ARGV[group].slice(1).join(' '));
     const delegated = connected ? { handled: false as const } : await maybeDelegateLocalAdministration(parsed.operation, parsed.params, config,
       { timeoutMs: getCliOptions().timeoutMs ?? undefined });

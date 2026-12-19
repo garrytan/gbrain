@@ -511,3 +511,4 @@ test/real-repo-onboarding-fixes.serial.test.ts	global-state	global-state: R3 con
 test/remote-postgres-hook-budgets.serial.test.ts	R1	R1: mutates HOME, GBRAIN_HOME, and GBRAIN_HOOKS and binds local resolve IPC sockets under a temp home; restored in afterEach
 test/astra-w1-models-money.serial.test.ts	global-state	global-state: mutates module-level AI gateway via configureGateway/resetGateway and __setGenerateTextTransportForTests, stubs globalThis.fetch, registers a chat usage sink, and sets env via withEnv
 test/minion-paid-jobs-abort-and-timeouts.serial.test.ts	global-state	global-state: mutates process-wide AI gateway via configureGateway/resetGateway, __setEmbedTransportForTests, and __setChatTransportForTests across paid minion handler cancellation tests
+test/mount-init-safety-wave.serial.test.ts	global-state	mutates process.cwd via process.chdir and environment via withEnv while spawning real gbrain CLI children against PGLite and Postgres

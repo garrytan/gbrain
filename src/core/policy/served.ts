@@ -156,9 +156,9 @@ export function servedShapeProblem(v: unknown): string | null {
 
 /** The hook's read: syntax, schema, mode 0600-or-stricter, owner and age. No database. */
 export function readServedFile(home?: string, now = Date.now()): ServedRead {
-  const path = servedPath(home);
-  if (!existsSync(path)) return { state: 'missing', detail: 'no served.json yet' };
   try {
+    const path = servedPath(home);
+    if (!existsSync(path)) return { state: 'missing', detail: 'no served.json yet' };
     const st = lstatSync(path);
     if (!st.isFile()) return { state: 'malformed', detail: 'served.json is not a regular file' };
     if (process.platform !== 'win32') {

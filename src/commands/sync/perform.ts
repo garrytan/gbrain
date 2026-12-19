@@ -367,10 +367,10 @@ function printInheritedOptions(result: SyncResult): void {
  */
 async function replayImportedRemembers(engine: BrainEngine, sourceId: string): Promise<SyncResult['replayedRemembers'] | null> {
   try {
-    const { loadConfig } = await import('../../core/config.ts');
+    const { tryLoadConfig } = await import('../../cli/safe-config.ts');
     const { replayImportedRemembers: replay } = await import('../../core/repair/failed-writes.ts');
     const logger = { info: () => {}, warn: (m: string) => serr(m), error: (m: string) => serr(m) };
-    const report = await replay({ engine, config: loadConfig() ?? { engine: engine.kind }, logger, remote: false, dryRun: false, sourceId } as OperationContext, sourceId);
+    const report = await replay({ engine, config: tryLoadConfig() ?? { engine: engine.kind }, logger, remote: false, dryRun: false, sourceId } as OperationContext, sourceId);
     if (!report.examined) return null;
     serr(`[sync] replayed ${report.replayed} of ${report.examined} remember(s) refused while their page's file awaited import`
       + `${report.waiting ? `; ${report.waiting} still waiting` : ''}${report.skipped ? `; ${report.skipped} not replayable (gbrain repair failed-writes --source ${sourceId} lists them)` : ''}`

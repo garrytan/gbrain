@@ -17,7 +17,8 @@ import type { ResolvedColumn } from '../../../core/types.ts';
 import type { Check } from '../../doctor.ts';
 import { hnswIndexExpected } from '../../../core/vector-index.ts';
 import { readContentChunksColumnDim } from '../../../core/embedding-dim-check.ts';
-import { loadConfig, loadConfigWithEngine, type GBrainConfig } from '../../../core/config.ts';
+import { loadConfigWithEngine, type GBrainConfig } from '../../../core/config.ts';
+import { tryLoadConfig } from '../../../cli/safe-config.ts';
 import { resolveEmbeddingColumn } from '../../../core/search/embedding-column.ts';
 import { readVectorLegacyGuard, VECTOR_LEGACY_GUARD_ENV, VECTOR_LEGACY_GUARD_KEY } from '../../../core/search/vector-legacy-guard.ts';
 
@@ -54,7 +55,7 @@ export async function vectorPlanCheck(engine: BrainEngine, opts: VectorPlanOpts 
       details: { outcome: 'skipped', reason: 'pglite' } };
   }
   try {
-    const cfg = await loadConfigWithEngine(engine).catch(() => loadConfig());
+    const cfg = await loadConfigWithEngine(engine, tryLoadConfig()).catch(() => tryLoadConfig());
     const guard = readVectorLegacyGuard(cfg, opts.env);
     const resolved = opts.column ?? resolveEmbeddingColumn(undefined, cfg ?? { engine: 'postgres' } as GBrainConfig);
     const actual = await readContentChunksColumnDim(engine, resolved.name);
