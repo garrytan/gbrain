@@ -35,6 +35,7 @@ import { detectWslMountRoot, translateWindowsPath } from '../wsl-paths.ts';
 import { stripPastedContent } from './pasted-content.ts';
 import { claudeProjectsDir, type HostSpecTarget } from '../bootstrap/host-specs.ts';
 import type { WindowTurn } from '../context/entity-salience.ts';
+import { isCandidateWriteToolCall } from '../facts/write-promise-ops.ts';
 
 // ── Spec target [ENG-7 discipline, G3/A6] ───────────────────────────────────
 
@@ -65,6 +66,9 @@ export const TRANSCRIPT_MAX_BYTES_DEFAULT = 10 * 1024 * 1024;
 
 /** Confinement hard cap [S3#8]: files above this are rejected outright. */
 export const TRANSCRIPT_HARD_CAP_BYTES = 50 * 1024 * 1024;
+
+/** Per-tool-result byte cap for write-promise envelope decoding (no mid-JSON slicing). */
+export const WRITE_RESULT_META_MAX_BYTES = 64 * 1024;
 
 // ── Confinement [S3#8] ──────────────────────────────────────────────────────
 
@@ -284,6 +288,47 @@ export interface ParsedTranscript {
    * Session-end reads it as an empty session instead of parser drift.
    */
   recognizedOnly?: boolean;
+  /**
+   * Opt-in (#12828 write-promise diagnostic): session metadata, per-turn line
+   * numbers & timestamps, sidechain/truncation markers, and bounded (<=64 KB)
+   * tool_result envelopes ONLY for matched memory-write / Bash gbrain-write
+   * tool_use_ids. Absent unless `collectWriteResultMeta: true`.
+   */
+  writeMeta?: TranscriptWriteMeta;
+}
+
+export interface WriteToolResultMeta {
+  /** Index into `toolCalls` / `toolCallTurnIndexes`. */
+  callIndex: number;
+  /** Tool name from tool_use block. */
+  toolName: string;
+  /** True when a matching tool_result block was seen in the read window. */
+  joined: boolean;
+  /** From tool_result.is_error === true (only defined when joined). */
+  isError?: boolean;
+  /** True when the tool_result text exceeded WRITE_RESULT_META_MAX_BYTES (skipped JSON parse). */
+  oversize?: boolean;
+  /** Bounded text of content[0].text (or string content) for matched write calls; omitted if oversize or unjoined. */
+  resultText?: string;
+  /** 1-based line number of the tool_use entry within the read buffer. */
+  lineNumber: number;
+}
+
+export interface TranscriptWriteMeta {
+  sessionId: string;
+  cwd?: string;
+  /** Parallel to `turns[]`: 1-based line number of each turn in the read buffer. */
+  turnLineNumbers: number[];
+  /** Parallel to `turns[]`: ISO timestamp (or '') of each turn. */
+  turnTimestamps: string[];
+  /** True when file size exceeded maxBytes and a tail read dropped the file head. */
+  truncatedHead: boolean;
+  /** Count of skipped `isSidechain === true` entries observed in the read window. */
+  sidechainCount: number;
+  /** Count of malformed JSONL rows excluding the expected partial first line of a tail read. */
+  malformedLineCount?: number;
+  /** Bounded result metadata for matched write-verb / Bash gbrain-write tool_use calls only. */
+  writeResults: WriteToolResultMeta[];
 }
 
 /**
@@ -294,7 +339,12 @@ export interface ParsedTranscript {
  */
 export function parseTranscript(
   path: string,
-  opts: { maxBytes?: number; collectToolCalls?: boolean } = {},
+  opts: {
+    maxBytes?: number;
+    collectToolCalls?: boolean;
+    collectWriteResultMeta?: boolean;
+    writeResultMetaMaxBytes?: number;
+  } = {},
 ): ParsedTranscript {
   // Tool calls exist only for the memorable receipt, so collection is OPT-IN:
   // the per-prompt lanes parse this file in front of every prompt, and a
@@ -302,7 +352,9 @@ export function parseTranscript(
   // tool INPUTS (which can embed whole file contents) for users who never
   // opted in. The session-end lane is the only caller that asks, and only
   // when the memorable gate is open.
-  const collectToolCalls = opts.collectToolCalls === true;
+  const collectWriteResultMeta = opts.collectWriteResultMeta === true;
+  const collectToolCalls = opts.collectToolCalls === true || collectWriteResultMeta;
+  const writeMetaCap = Math.max(1, Math.floor(opts.writeResultMetaMaxBytes ?? WRITE_RESULT_META_MAX_BYTES));
   const maxBytes = Math.max(1, Math.floor(opts.maxBytes ?? TRANSCRIPT_MAX_BYTES_DEFAULT));
   const size = statSync(path).size;
 
@@ -341,8 +393,20 @@ export function parseTranscript(
   // commands, meta user records) is empty, not drifted.
   let messageRecords = 0;
   let scaffoldRecords = 0;
-  for (const line of lines) {
-    const t = line.trim();
+
+  // Opt-in write-promise diagnostic state (strictly unused when collectWriteResultMeta is false).
+  let sessionId = '';
+  let cwd: string | undefined;
+  let sidechainCount = 0;
+  let malformedLineCount = 0;
+  const turnLineNumbers: number[] = [];
+  const turnTimestamps: string[] = [];
+  const candidateWriteCalls: Array<{ callIndex: number; toolUseId: string | undefined; toolName: string; lineNumber: number }> = [];
+  const candidateWriteToolUseIds = new Set<string>();
+  const writeResultPayloads = new Map<string, { isError: boolean; oversize?: boolean; resultText?: string }>();
+
+  for (let lineIdx = 0; lineIdx < lines.length; lineIdx++) {
+    const t = lines[lineIdx]!.trim();
     if (!t) continue;
     let entry: unknown;
     try {
@@ -351,9 +415,16 @@ export function parseTranscript(
       // Includes a tail-read's partial first line (truncatedHead) — counted
       // as skipped so the caller's telemetry sees it.
       skippedLines++;
+      if (collectWriteResultMeta && (size <= maxBytes || lineIdx > 0)) malformedLineCount++;
       continue;
     }
     parsedLines++;
+    if (collectWriteResultMeta && typeof entry === 'object' && entry !== null) {
+      const e = entry as Record<string, unknown>;
+      if (!sessionId && typeof e.sessionId === 'string' && e.sessionId) sessionId = e.sessionId;
+      if (!cwd && typeof e.cwd === 'string' && e.cwd) cwd = e.cwd;
+      if (e.isSidechain === true) sidechainCount++;
+    }
     if (carriesConversationMessage(entry)) messageRecords++;
     else if (isSessionScaffold(entry)) scaffoldRecords++;
     // v0.45.7: count compaction boundaries (system entries — disjoint from
@@ -371,13 +442,31 @@ export function parseTranscript(
     // turns.length is this entry's own index in turn space (entryToTurn runs
     // just below), so a call is stamped with the turn it belongs to.
     if (collectToolCalls) {
-      for (const c of entryToToolCalls(entry)) { toolCalls.push(c); toolCallTurnIndexes.push(turns.length); }
-      for (const r of entryToToolResults(entry)) toolResults.set(r.tool_use_id, r.ok);
+      for (const c of entryToToolCalls(entry)) {
+        const callIndex = toolCalls.length;
+        toolCalls.push(c);
+        toolCallTurnIndexes.push(turns.length);
+        if (collectWriteResultMeta && isCandidateWriteToolCall(c.name, c.input)) {
+          candidateWriteCalls.push({ callIndex, toolUseId: c.id, toolName: c.name, lineNumber: lineIdx + 1 });
+          if (c.id) candidateWriteToolUseIds.add(c.id);
+        }
+      }
+      for (const r of entryToToolResults(entry)) {
+        toolResults.set(r.tool_use_id, r.ok);
+        if (collectWriteResultMeta && candidateWriteToolUseIds.has(r.tool_use_id)) {
+          writeResultPayloads.set(r.tool_use_id, extractWriteResultPayload(r.rawContent, !r.ok, writeMetaCap));
+        }
+      }
     }
     const parsedTurn = entryToTurn(entry);
     if (parsedTurn) {
       if (parsedTurn.genuineUser) genuineUserTurnIndexes.push(turns.length);
       turns.push(parsedTurn.turn);
+      if (collectWriteResultMeta) {
+        const e = entry as Record<string, unknown>;
+        turnLineNumbers.push(lineIdx + 1);
+        turnTimestamps.push(typeof e.timestamp === 'string' ? e.timestamp : '');
+      }
     }
   }
   // Join results to calls by tool_use_id, then strip the internal id field so
@@ -388,7 +477,46 @@ export function parseTranscript(
     return { name: c.name, input: capToolCallInput(c.input), ...(ok !== undefined ? { result: { ok } } : {}) };
   });
   const recognizedOnly = size <= maxBytes && parsedLines > 0 && skippedLines === 0 && turns.length === 0 && messageRecords === 0 && scaffoldRecords > 0;
-  return { turns, genuineUserTurnIndexes, injectedContextBlocks, bytesRead, parsedLines, skippedLines, compactBoundaries, boundaryTurnIndexes, toolCalls: joinedToolCalls, toolCallTurnIndexes, ...(recognizedOnly ? { recognizedOnly } : {}) };
+  const writeMeta: TranscriptWriteMeta | undefined = collectWriteResultMeta
+    ? {
+        sessionId,
+        ...(cwd ? { cwd } : {}),
+        turnLineNumbers,
+        turnTimestamps,
+        truncatedHead: size > maxBytes,
+        sidechainCount,
+        ...(malformedLineCount > 0 ? { malformedLineCount } : {}),
+        writeResults: candidateWriteCalls.map((c) => {
+          const payload = c.toolUseId !== undefined ? writeResultPayloads.get(c.toolUseId) : undefined;
+          if (!payload) {
+            return { callIndex: c.callIndex, toolName: c.toolName, joined: false, lineNumber: c.lineNumber };
+          }
+          return {
+            callIndex: c.callIndex,
+            toolName: c.toolName,
+            joined: true,
+            isError: payload.isError,
+            ...(payload.oversize ? { oversize: true } : {}),
+            ...(payload.resultText !== undefined ? { resultText: payload.resultText } : {}),
+            lineNumber: c.lineNumber,
+          };
+        }),
+      }
+    : undefined;
+  return {
+    turns,
+    genuineUserTurnIndexes,
+    injectedContextBlocks,
+    bytesRead,
+    parsedLines,
+    skippedLines,
+    compactBoundaries,
+    boundaryTurnIndexes,
+    toolCalls: joinedToolCalls,
+    toolCallTurnIndexes,
+    ...(recognizedOnly ? { recognizedOnly } : {}),
+    ...(writeMeta ? { writeMeta } : {}),
+  };
 }
 
 /**
@@ -649,19 +777,48 @@ export function capToolCallInput(value: unknown, depth = 0): unknown {
   return value;
 }
 
-/** tool_result blocks in one entry → [{tool_use_id, ok}]. `ok` is `is_error !== true`. */
-function entryToToolResults(entry: unknown): Array<{ tool_use_id: string; ok: boolean }> {
+/** tool_result blocks in one entry → [{tool_use_id, ok, rawContent}]. `ok` is `is_error !== true`. */
+function entryToToolResults(entry: unknown): Array<{ tool_use_id: string; ok: boolean; rawContent: unknown }> {
   const content = entryContentBlocks(entry);
   if (!content) return [];
-  const out: Array<{ tool_use_id: string; ok: boolean }> = [];
+  const out: Array<{ tool_use_id: string; ok: boolean; rawContent: unknown }> = [];
   for (const block of content) {
     if (typeof block !== 'object' || block === null) continue;
     const b = block as Record<string, unknown>;
     if (b.type === 'tool_result' && typeof b.tool_use_id === 'string') {
-      out.push({ tool_use_id: b.tool_use_id, ok: b.is_error !== true });
+      out.push({ tool_use_id: b.tool_use_id, ok: b.is_error !== true, rawContent: b.content });
     }
   }
   return out;
+}
+
+/** Extract bounded text from a matched write tool_result block without slicing mid-JSON. */
+function extractWriteResultPayload(
+  rawContent: unknown,
+  isError: boolean,
+  maxBytes: number,
+): { isError: boolean; oversize?: boolean; resultText?: string } {
+  let text: string | undefined;
+  if (typeof rawContent === 'string') {
+    text = rawContent;
+  } else if (Array.isArray(rawContent)) {
+    const first = rawContent[0];
+    if (typeof first === 'object' && first !== null && (first as Record<string, unknown>).type === 'text' && typeof (first as Record<string, unknown>).text === 'string') {
+      text = (first as Record<string, unknown>).text as string;
+    } else {
+      for (const block of rawContent) {
+        if (typeof block === 'object' && block !== null && (block as Record<string, unknown>).type === 'text' && typeof (block as Record<string, unknown>).text === 'string') {
+          text = (block as Record<string, unknown>).text as string;
+          break;
+        }
+      }
+    }
+  }
+  if (text === undefined) return { isError };
+  if (Buffer.byteLength(text, 'utf8') > maxBytes) {
+    return { isError, oversize: true };
+  }
+  return { isError, resultText: text };
 }
 
 // ── Session parse for the import lane (cathedral-4, ADDITIVE) ───────────────

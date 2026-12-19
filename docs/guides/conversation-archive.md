@@ -328,6 +328,18 @@ Three OpenClaw limits to know:
   so the earlier messages stay. When neither holds a message the day page already has, the page is kept as it is
   (day status `kept`), so a reset never shrinks or replaces the archive.
 
+## Auditing unwritten memory promises (`gbrain transcripts audit-unwritten`)
+
+**Say to your agent:** *"Run a read-only audit on my recent Claude Code transcripts to check for unkept memory promises or unwritten corrections."*
+
+To measure whether an agent promised to remember something or acknowledged a user correction without writing a durable fact or page, run:
+
+```bash
+gbrain transcripts audit-unwritten --harness claude-code --since 30d --json
+```
+
+This diagnostic is strictly read-only, runs engine-free by default (safe beside a live PGLite `gbrain serve` and on thin clients), and emits only text-free local locators and counts. When `--check-db` is passed, `already_accurately_stored` queries only canonical `facts` and non-conversation pages (`type <> 'conversation'`) created before the exchange so default-on conversation archive pages never self-match. See [ambient writeback: audit-unwritten](ambient-writeback.md#audit-unwritten) for the full 5+1 execution-state taxonomy and `schema_version: 1` JSON shape.
+
 ## Repo-less brains
 
 A brain with no git repository archives straight into the database; the archive source is created database-only
