@@ -1128,11 +1128,13 @@ async function computeFilteredDelta(
   // metafile is left untouched (matching the #1433 metafile-skip invariant).
   // #774: a rename whose destination LEFT the scope is the same class — the
   // old page's backing file is gone from this source's slice of the repo.
+  // So is a rename into an excluded path (`sync.exclude` or `--exclude`): `renamed` drops it below, as `added` drops an
+  // excluded add, and full sync's reconcile retires the old page.
   // #10649: under a one-off --strategy, the stored strategy still decides which pages the source keeps; a file removed from Git still retires its page.
   const kept = (p: string) => opts.persistedStrategy !== undefined && isSelectedForRun(p, { ...syncOpts, strategy: opts.persistedStrategy });
   const renamedToUnsyncable = manifest.renamed
     .filter(r => inScope(r.from) && isSelectedForRun(r.from, syncOpts) &&
-      !(inScope(r.to) && isSelectedForRun(r.to, syncOpts)) &&
+      !(inScope(r.to) && !excluded(r.to) && isSelectedForRun(r.to, syncOpts)) &&
       // A rename onto a NON-poison malformed destination (`foo.md` →
       // `notes [draft].md`) keeps the old row: the content still exists on
       // disk under the new name, it just can't re-import until renamed —
