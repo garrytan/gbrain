@@ -13,7 +13,7 @@
  */
 
 import { describe, test, expect, beforeAll, afterAll, beforeEach } from 'bun:test';
-import { mkdtempSync, rmSync, writeFileSync, mkdirSync } from 'fs';
+import { mkdtempSync, rmSync, writeFileSync, mkdirSync, symlinkSync } from 'fs';
 import { join } from 'path';
 import { tmpdir } from 'os';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
@@ -123,6 +123,23 @@ describe('checkAutopilotLockScope (#1226)', () => {
       expect(r.message).toMatch(/Lock path:/);
     });
     rmSync(sandbox, { recursive: true, force: true });
+  });
+
+  test('~/.gbrain symlinked to $GBRAIN_HOME/.gbrain: one lock under two paths → ok', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'doctor-lock-home-'));
+    const gbrainHome = mkdtempSync(join(tmpdir(), 'doctor-lock-gbrain-'));
+    mkdirSync(join(gbrainHome, '.gbrain'));
+    writeFileSync(join(gbrainHome, '.gbrain', 'autopilot.lock'), '99999');
+    symlinkSync(join(gbrainHome, '.gbrain'), join(home, '.gbrain'));
+
+    await withEnv({ HOME: home, GBRAIN_HOME: gbrainHome }, async () => {
+      const r = checkAutopilotLockScope();
+      expect(r.status).toBe('ok');
+      expect(r.message).toBe(`Lock path: ${join(gbrainHome, '.gbrain', 'autopilot.lock')}`);
+    });
+
+    rmSync(home, { recursive: true, force: true });
+    rmSync(gbrainHome, { recursive: true, force: true });
   });
 
   test('stale lock outside GBRAIN_HOME → warn with PID-safe hint', async () => {
