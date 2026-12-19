@@ -1142,7 +1142,13 @@ async function computeFilteredDelta(
       !(unsyncableReason(r.to, syncOpts) === 'malformed-path' && !isPoisonedPath(r.to)))
     .map(r => r.from);
   const filtered: SyncManifest = {
-    added: manifest.added.filter(p => inScope(p) && !excluded(p) && isSelectedForRun(p, syncOpts)),
+    added: [
+      ...manifest.added.filter(p => inScope(p) && !excluded(p) && isSelectedForRun(p, syncOpts)),
+      // A rename from outside the scope into it adds a file to this source. Its from-path is not this source's: under
+      // 'source-root' mode the same text can be the source-relative path of another file's page, which the rename
+      // lane would then move.
+      ...manifest.renamed.filter(r => !inScope(r.from) && inScope(r.to) && !excluded(r.to) && isSelectedForRun(r.to, syncOpts)).map(r => r.to),
+    ],
     modified: manifest.modified.filter(p => inScope(p) && !excluded(p) && isSelectedForRun(p, syncOpts)),
     deleted: unique([
       // 'malformed-path' deletions MUST still process: the classifier makes
@@ -1154,7 +1160,7 @@ async function computeFilteredDelta(
         (isSelectedForRun(p, syncOpts) || kept(p) || unsyncableReason(p, syncOpts) === 'malformed-path')),
       ...renamedToUnsyncable,
     ]),
-    renamed: manifest.renamed.filter(r => inScope(r.to) && !excluded(r.to) && isSelectedForRun(r.to, syncOpts)),
+    renamed: manifest.renamed.filter(r => inScope(r.from) && inScope(r.to) && !excluded(r.to) && isSelectedForRun(r.to, syncOpts)),
   };
 
   // Surface malformed-filename skips: they were silently dropped from the
