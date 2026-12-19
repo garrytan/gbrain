@@ -1202,6 +1202,10 @@
         "name": "compiled_context_withdrawal_hygiene"
       },
       {
+        "category": "brain",
+        "name": "legacy_facts_read_guard"
+      },
+      {
         "category": "ops",
         "name": "two_consumers_on_host"
       },

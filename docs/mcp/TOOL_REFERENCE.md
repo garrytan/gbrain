@@ -116,6 +116,7 @@ MEMORY VERB (v1): budget-packed session-boundary bundle for a set of standing en
 | `profile` | boolean | starter (callable) | true: add your own profile (facets, constraints, relationships, preferences). |
 | `include_rules` | boolean | full only | true: add your confirmed standing rules (rules field). |
 | `at_risk` | boolean | full only | true: add what needs you this week at home and on your teams (at_risk field). |
+| `project` | string | full only | Authorized project scope for project-scoped bounded memory items. |
 
 ## `correct`
 

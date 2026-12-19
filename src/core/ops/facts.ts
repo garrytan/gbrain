@@ -755,6 +755,7 @@ const context_pack: Operation = {
     profile: { type: 'boolean', description: 'true: add your own profile (facets, constraints, relationships, preferences).', fullSurfaceOnly: true },
     include_rules: { type: 'boolean', description: 'true: add your confirmed standing rules (rules field).', fullSurfaceOnly: true, actsWhenTrue: true },
     at_risk: { type: 'boolean', description: 'true: add what needs you this week at home and on your teams (at_risk field).', fullSurfaceOnly: true, actsWhenTrue: true },
+    project: { type: 'string', description: 'Authorized project scope for project-scoped bounded memory items.', fullSurfaceOnly: true },
   },
   scope: 'read',
   verb: true,

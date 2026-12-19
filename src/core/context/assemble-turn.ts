@@ -218,29 +218,6 @@ function makeDefaultAssembleBoundedMemory(signals: {
   };
 }
 
-function itemAllowedForAssembleProject(item: BoundedMemoryResponseV1['items'][number], project?: string | null): boolean {
-  const itemProject = typeof item.scope.project === 'string' && item.scope.project.trim() ? item.scope.project.trim() : null;
-  if (item.scope.domain !== 'project' && itemProject === null) return true;
-  const reqProject = typeof project === 'string' && project.trim() ? project.trim() : null;
-  return Boolean(reqProject && itemProject && itemProject === reqProject);
-}
-
-async function sanitizeAssembleText(raw: string): Promise<string> {
-  try {
-    const [{ redactFindings }, { neutralizeForPrompt }] = await Promise.all([
-      import('../secret-scan.ts'),
-      import('../think/sanitize.ts'),
-    ]);
-    const redacted = redactFindings(raw, { highEntropy: true }).text;
-    return neutralizeForPrompt(redacted).text.replace(/\s+/g, ' ').trim();
-  } catch {
-    return raw
-      .replace(/[\u0000-\u001F\u007F-\u009F\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/g, ' ')
-      .replace(/\s+/g, ' ')
-      .trim();
-  }
-}
-
 async function enforceWorldOnlyAssembleBoundedMemory(
   res: BoundedMemoryResponseV1,
   project?: string | null,
@@ -248,76 +225,66 @@ async function enforceWorldOnlyAssembleBoundedMemory(
   if (res.outcome === 'opaque_unknown') {
     return { response: makeOpaqueUnknownResponse({ surface: 'assemble_turn' }), strippedPrivate: false };
   }
-  const hasDisallowedItem = res.items.some(
-    (item) => item.scope.visibility !== 'world' || !itemAllowedForAssembleProject(item, project),
-  );
   const ceilingViolated =
     res.access.visibility_ceiling !== 'world' || res.access.world_only_push_preserved === false;
-  const rawWorldItems = res.items.filter(
-    (item) => item.scope.visibility === 'world' && itemAllowedForAssembleProject(item, project),
-  );
-  const worldItems = await Promise.all(
-    rawWorldItems.map(async (item) => ({
-      ...item,
-      claim: await sanitizeAssembleText(item.claim),
-      source: {
-        ...item.source,
-        ...(typeof item.source.provenance === 'string'
-          ? { provenance: await sanitizeAssembleText(item.source.provenance) }
-          : {}),
-      },
-      reason_relevant: {
-        ...item.reason_relevant,
-        summary: await sanitizeAssembleText(item.reason_relevant.summary),
-        ...(typeof item.reason_relevant.matched_cue === 'string'
-          ? { matched_cue: await sanitizeAssembleText(item.reason_relevant.matched_cue) }
-          : {}),
-      },
-    })),
-  );
-  if (!hasDisallowedItem && !ceilingViolated) {
-    if (res.outcome !== 'items' || worldItems.length === 0) {
-      return { response: res, strippedPrivate: false };
-    }
-    const safeTextBlock = renderEnvelopeSafeBoundedMemoryTextBlock(worldItems);
-    return {
-      strippedPrivate: false,
-      response: {
-        ...res,
-        items: worldItems,
-        text_block: safeTextBlock,
-        budgets: {
-          ...res.budgets,
-          used_added_tokens: Math.ceil(safeTextBlock.length / 4),
-        },
-      },
-    };
+  const rawItems = Array.isArray(res.items) ? res.items : [];
+  const { sanitizeBoundedMemoryItem } = await import('../memory-moment/contract.ts');
+  const worldItems: BoundedMemoryResponseV1['items'] = [];
+  let droppedItem = false;
+  for (const item of rawItems) {
+    const clean = sanitizeBoundedMemoryItem(item, {
+      visibilityCeiling: 'world',
+      includeQuarantined: false,
+      project,
+    });
+    if (clean) worldItems.push(clean);
+    else droppedItem = true;
   }
+  const stripped = droppedItem || ceilingViolated;
   const safeReceiptHook = res.receipt_hook
     ? {
         ephemeral: res.receipt_hook.ephemeral,
         stage: 'selected' as const,
         ...(res.receipt_hook.turn_receipt_id !== undefined ? { turn_receipt_id: res.receipt_hook.turn_receipt_id } : {}),
-        selected_item_ids: worldItems.map((item) => item.id),
-        authorized_candidate_count: worldItems.length,
+        selected_item_ids: res.outcome === 'items' ? worldItems.map((item) => item.id) : [],
+        authorized_candidate_count: res.outcome === 'items' ? worldItems.length : 0,
       }
     : undefined;
+  const worldAccess = {
+    outcome: 'authorized' as const,
+    visibility_ceiling: 'world' as const,
+    fail_closed: true as const,
+    world_only_push_preserved: true as const,
+  };
+  if (res.outcome !== 'items') {
+    return {
+      strippedPrivate: stripped || rawItems.length > 0 || Boolean(res.text_block),
+      response: {
+        ...res,
+        surface: 'assemble_turn',
+        access: worldAccess,
+        budgets: {
+          ...res.budgets,
+          used_added_tokens: 0,
+          used_optional_associations: 0,
+        },
+        items: [],
+        text_block: '',
+        ...(safeReceiptHook ? { receipt_hook: safeReceiptHook } : {}),
+      },
+    };
+  }
   if (worldItems.length === 0) {
     const hasFailures = Array.isArray(res.coverage?.failures) && res.coverage.failures.length > 0;
     return {
-      strippedPrivate: true,
+      strippedPrivate: stripped,
       response: {
         schema_version: res.schema_version,
         surface: 'assemble_turn',
         outcome: hasFailures ? 'degraded_empty' : 'silent',
         provenance_envelope: res.provenance_envelope,
         silence_reason: hasFailures ? null : 'no_authorized_candidates',
-        access: {
-          outcome: 'authorized',
-          visibility_ceiling: 'world',
-          fail_closed: true,
-          world_only_push_preserved: true,
-        },
+        access: worldAccess,
         coverage: hasFailures ? { ...res.coverage, status: 'degraded' } : res.coverage,
         budgets: {
           ...res.budgets,
@@ -333,19 +300,14 @@ async function enforceWorldOnlyAssembleBoundedMemory(
   const safeTextBlock = renderEnvelopeSafeBoundedMemoryTextBlock(worldItems);
   const usedOptional = worldItems.filter((item) => item.selection_signals?.is_optional_association === true).length;
   return {
-    strippedPrivate: true,
+    strippedPrivate: stripped,
     response: {
       schema_version: res.schema_version,
       surface: 'assemble_turn',
       outcome: 'items',
       provenance_envelope: res.provenance_envelope,
       silence_reason: null,
-      access: {
-        outcome: 'authorized',
-        visibility_ceiling: 'world',
-        fail_closed: true,
-        world_only_push_preserved: true,
-      },
+      access: worldAccess,
       coverage: res.coverage,
       budgets: {
         ...res.budgets,
