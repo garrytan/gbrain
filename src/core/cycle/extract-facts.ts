@@ -77,11 +77,16 @@ import { REVISION_BACKFILL_PENDING } from '../page-state/types.ts';
 import { opError, OperationError } from '../ops/contract.ts';
 import { ItemRun } from '../item-failure.ts';
 import {
-  resolveSupersededByRow,
   supersessionChainOf,
-  type SupersedeTarget,
   type SupersessionChain,
 } from '../facts/supersede-resolve.ts';
+import {
+  factCellsDiffer,
+  reconciledContext,
+  resolveSupersession,
+  withCrossPageLinks,
+  type ExistingPageFact,
+} from './extract-facts-helpers.ts';
 import { writeReceipt } from '../extract/receipt-writer.ts';
 import { fenceUnfencedFacts, isFenceHold, planUnfencedFacts } from '../facts/unfenced-facts.ts';
 import { heldMoveIncomplete, moveHeldFacts } from '../facts/held-fact-move.ts';
@@ -91,7 +96,7 @@ import { clearFenceHold, fenceOwnerKey, fenceReadOf, listFenceHolds, publishFenc
 import { factsFenceHeld, moveKeptRows } from '../generations/fence-evidence.ts';
 import type { BodyStorage } from '../page-body/types.ts';
 import { factFenceItems, factPreimages, factRetireItem } from '../generations/adapters/fact-rows.ts';
-import { incrementalFactsFence, segmentedBodyMatchesFile } from '../page-body/segment-facts.ts';
+import { incrementalFactsFence, segmentedBodyMatchesFile, segmentedFactsFence } from '../page-body/segment-facts.ts';
 import {
   duplicateActiveFenceRows,
   extractFactsFromFenceText,
@@ -119,111 +124,7 @@ import {
   type FactsReconcileOutcome,
 } from '../facts/reconcile-watermark.ts';
 
-interface ExistingPageFact {
-  id: number | string;
-  fact: string;
-  source: string | null;
-  row_num: number | string | null;
-  superseded_by: number | string | null;
-  expired_at: Date | string | null;
-  kind: string;
-  visibility: string;
-  notability: string;
-  context: string | null;
-  valid_from: Date | string | null;
-  valid_until: Date | string | null;
-  confidence: number | string;
-  claim_metric: string | null;
-  claim_value: number | string | null;
-  claim_unit: string | null;
-  claim_period: string | null;
-  has_embedding: boolean;
-  needs_rederive?: boolean;
-}
 
-function timeOf(value: Date | string | null | undefined): number | null {
-  return value == null ? null : new Date(value).getTime();
-}
-
-/** A stored instant as its fence cell renders it, to the second (#10055: `remember` stores a sub-second valid_from). */
-function wholeSecond(value: Date | string | null | undefined): number | null {
-  const time = timeOf(value);
-  return time == null ? null : Math.floor(time / 1000) * 1000;
-}
-
-function numbersDiffer(stored: number | string | null, desired: number | null | undefined): boolean {
-  if (stored == null || desired == null) return (stored == null) !== (desired == null);
-  const a = Number(stored);
-  return Math.abs(a - desired) > 1e-6 * Math.max(1, Math.abs(desired));
-}
-
-/**
- * #10055: a superseded row's fence cell reads back as the generated `superseded by #N` marker, so while the row stays
- * retired it keeps the context it was written with; any other note in the cell is the owner's and replaces it.
- */
-function reconciledContext(stored: ExistingPageFact, desired: FenceExtractedFact): string | null {
-  const marker = stored.expired_at != null && desired.expired_at != null && stored.superseded_by != null
-    && /^superseded by #\d+$/i.test(desired.context ?? '');
-  return marker ? stored.context ?? null : desired.context ?? null;
-}
-
-/**
- * Whether a DB row matched to its fence row by (row_num, claim) needs an
- * in-place update. Expiry compares NULL-ness only: the mapper stamps a struck
- * row's `expired_at` (and a forgotten row's `valid_until`) with today, so a
- * value compare would churn the page every day. `valid_until` is compared
- * exactly for active rows, where it only ever comes from the fence cell.
- * Confidence and claim values are REAL / DOUBLE columns, compared with a
- * tolerance so float rounding never churns.
- */
-function factCellsDiffer(stored: ExistingPageFact, desired: FenceExtractedFact): boolean {
-  const desiredActive = desired.expired_at == null;
-  return stored.kind !== (desired.kind ?? 'fact')
-    || stored.visibility !== (desired.visibility ?? 'private')
-    || stored.notability !== (desired.notability ?? 'medium')
-    || (stored.context ?? null) !== reconciledContext(stored, desired)
-    || stored.source !== desired.source
-    || numbersDiffer(stored.confidence, desired.confidence ?? 1.0)
-    || (stored.claim_metric ?? null) !== (desired.claim_metric ?? null)
-    || numbersDiffer(stored.claim_value, desired.claim_value)
-    || (stored.claim_unit ?? null) !== (desired.claim_unit ?? null)
-    || (stored.claim_period ?? null) !== (desired.claim_period ?? null)
-    || (desired.valid_from != null && timeOf(stored.valid_from) !== desired.valid_from.getTime() && wholeSecond(stored.valid_from) !== desired.valid_from.getTime())
-    || (stored.expired_at == null) !== desiredActive
-    || (desiredActive && timeOf(stored.valid_until) !== timeOf(desired.valid_until));
-}
-
-/** forget's marker for a supersession by a fact on another page (no `#N`): the row's stored link is the only record of the target. */
-const BARE_SUPERSEDED_MARKER = /^superseded\s*(\||$)/i;
-
-/** A struck fence row that keeps its stored link under the bare marker. */
-const keepsCrossPageLink = (f: FenceExtractedFact, stored: number | null) =>
-  stored != null && f.expired_at != null && f.superseded_by_row === undefined && BARE_SUPERSEDED_MARKER.test(f.context?.trim() ?? '');
-
-/**
- * `chain` plus each row superseded by a fact on another page, so a row that names it (`superseded by #N`) resolves as it
- * would to any superseded row. Such a row's next hop is off the page; -1 is no fence row number, so the walk ends there.
- */
-function withCrossPageLinks(chain: SupersessionChain, desired: readonly FenceExtractedFact[], storedOf: (row: number) => number | null): SupersessionChain {
-  const linked = new Map(chain);
-  for (const f of desired) if (!linked.has(f.row_num) && keepsCrossPageLink(f, storedOf(f.row_num))) linked.set(f.row_num, -1);
-  return linked;
-}
-
-/**
- * Resolve one fence row's `superseded by #N` against the page's row -> id map. A struck row whose context opens with the
- * bare `superseded` marker keeps its `stored` link; removing the marker or the strike clears it.
- */
-function resolveSupersession(
-  desired: FenceExtractedFact,
-  byRow: ReadonlyMap<number, SupersedeTarget>,
-  chain: SupersessionChain,
-  slug: string,
-  stored: number | null,
-): { superseded_by: number | null; warning: string | null } {
-  if (desired.superseded_by_row === undefined) return { superseded_by: keepsCrossPageLink(desired, stored) ? stored : null, warning: null };
-  return resolveSupersededByRow(desired.row_num, desired.superseded_by_row, byRow.get(desired.superseded_by_row), slug, chain);
-}
 
 /**
  * Bring every fence row's `superseded_by` in line with its resolved
@@ -878,14 +779,23 @@ export async function prepareFenceFactsReconcile(engine: BrainEngine, row: Write
  * soft-deleted, never restores it, and the apply rechecks the deletion under
  * the page key, so a concurrent restore wins. Returns the expired ids.
  */
-async function expireDeletedPageFactsManaged(engine: BrainEngine, authority: MaintenanceAuthority, slug: string): Promise<number[]> {
+async function expireDeletedPageFactsManaged(engine: BrainEngine, authority: MaintenanceAuthority, slug: string, signal?: AbortSignal): Promise<number[]> {
+  if (isAborted(signal)) return [];
   const sourceId = authority.writer.sourceId;
   const snapshot = await engine.readPageSnapshot(slug, { sourceId, includeDeleted: true });
-  if (!snapshot?.page.deleted_at) return [];
+  if (!snapshot?.page.deleted_at || isAborted(signal)) return [];
+  const requestTag = snapshot.page.body_storage === 'segmented' ? 'extract-facts-deleted-page-v2' : 'extract-facts-deleted-page-v1';
   for (let attempt = 0; ; attempt++) {
-    const requestId = maintenanceRequestIdFor(['extract-facts-deleted-page-v1', authority.writer.sourceIncarnation, sourceId, slug, snapshot.revision, attempt]);
+    if (isAborted(signal)) return [];
+    const requestId = maintenanceRequestIdFor([requestTag, authority.writer.sourceIncarnation, sourceId, slug, snapshot.revision, attempt]);
     const prior = await getWriteRequest(engine, authority.writer.principal, requestId);
-    if (prior && isTerminal(prior) && prior.state !== 'committed') continue;
+    if (prior && isTerminal(prior)) {
+      if (prior.state === 'committed') {
+        const outcome = prior.outcome as { expired?: unknown } | null;
+        return Array.isArray(outcome?.expired) ? outcome.expired.map(Number) : [];
+      }
+      continue;
+    }
     try {
       const receipt = await submitDatabaseMaintenanceIntent(engine, authority, slug,
         { kind: DELETED_PAGE_FACTS_INTENT, expected_revision: snapshot.revision, page_id: snapshot.page.id, deleted_page: true }, requestId);
@@ -921,10 +831,19 @@ async function expireDeletedPageFacts(tx: BrainEngine, sourceId: string, slug: s
         AND EXISTS (SELECT 1 FROM pages p WHERE p.source_id = $1 AND p.slug = $2 AND ($3::integer IS NULL OR p.id = $3::integer) AND p.deleted_at IS NOT NULL)`,
     [sourceId, slug, pageId])).map(r => Number(r.id));
   if (!ids.length) return [];
-  const [stored] = await tx.executeRaw<{ compiled_truth: string | null; timeline: string | null; body_storage: BodyStorage | null }>(
-    'SELECT compiled_truth, timeline, body_storage FROM pages WHERE source_id = $1 AND slug = $2 AND deleted_at IS NOT NULL ORDER BY id DESC LIMIT 1', [sourceId, slug]);
-  const generation = await publishFenceGeneration(tx, { kind: FACT_FENCE_KIND, sourceId, slug, read: stored ? readFenceBlocks(stored, 'facts') : { state: 'absent' }, items: [], originGone: true,
-    retire: (await factPreimages(tx, sourceId, ids)).map(factRetireItem), writer: 'deleted_page' });
+  const [stored] = await tx.executeRaw<{ id: number; compiled_truth: string | null; timeline: string | null; body_storage: BodyStorage | null; revision: string | null }>(
+    'SELECT id, compiled_truth, timeline, body_storage, knowledge_revision::text AS revision FROM pages WHERE source_id = $1 AND slug = $2 AND deleted_at IS NOT NULL ORDER BY id DESC LIMIT 1', [sourceId, slug]);
+  let read: FenceRead = stored ? readFenceBlocks(stored, 'facts') : { state: 'absent' };
+  if (stored && read.state === 'segmented') {
+    try {
+      const seg = await segmentedFactsFence(tx, { id: stored.id, slug, source_id: sourceId });
+      read = Object.values(seg.view.repeated).some(Boolean) ? { state: 'unread' } : fenceReadOf(seg.blocks);
+    } catch {
+      read = { state: 'unread' };
+    }
+  }
+  const generation = await publishFenceGeneration(tx, { kind: FACT_FENCE_KIND, sourceId, slug, read, items: [], originGone: true,
+    retire: (await factPreimages(tx, sourceId, ids)).map(factRetireItem), writer: 'deleted_page', pageRevision: stored?.revision ?? null });
   if (generation.state !== 'published') return [];
   return (await tx.expireFactsByIds(sourceId, ids)).map(r => Number(r.id));
 }
@@ -1204,11 +1123,16 @@ export async function runExtractFacts(
   // re-activates the rows that are still in it (the withdrawal trigger keeps
   // forgotten claims expired). Rows of a page that simply has no DB row yet
   // (a fence write ahead of sync) are untouched.
-  if (!opts.dryRun) {
+  if (!opts.dryRun && !isAborted(opts.signal)) {
+    const expireDeadline = opts.drain ? Date.now() + (opts.drain.budgetMs ?? FACTS_DRAIN_BUDGET_MS) : undefined;
     // GBRA-161 PR 2: one transaction per deleted page, under its key, retiring through the fact generation (originGone).
     const expireDeleted = async () => {
       const expired: Array<{ id: number }> = [];
-      for (const slug of await deletedPagesWithActiveFacts(engine, sourceId)) {
+      const candidates = await deletedPagesWithActiveFacts(engine, sourceId);
+      for (let i = 0; i < candidates.length; i++) {
+        if (i > 0 && i % FACTS_WALK_YIELD_EVERY === 0) await new Promise(r => setTimeout(r, 0));
+        if (isAborted(opts.signal) || (expireDeadline !== undefined && Date.now() > expireDeadline)) break;
+        const slug = candidates[i]!;
         expired.push(...(await maintenanceTransaction(engine, async tx => {
           await tx.lockPageKeys([{ sourceId, slug }]);
           return expireDeletedPageFacts(tx, sourceId, slug, null);
@@ -1219,7 +1143,9 @@ export async function runExtractFacts(
     // Managed: one receipted request per page, rechecked under its key, so a
     // concurrent restore is either seen as restored or waited for, never
     // expired underneath it.
-    const expired = managed ? await expireDeletedPagesManaged(engine, sourceId, managedAuthority, result.warnings) : await expireDeleted();
+    const expired = managed
+      ? await expireDeletedPagesManaged(engine, sourceId, managedAuthority, result.warnings, opts.signal, expireDeadline)
+      : await expireDeleted();
     result.factsExpiredForDeletedPages = expired.length;
   }
 
@@ -1451,25 +1377,56 @@ export async function runExtractFacts(
  * A refused page never stops the expiry or the reconcile after it (GBRA-130 A-21): it is a
  * FACTS_EXPIRE_FAILED warning retried by the next run; a page the refusal breaker holds back is skipped.
  */
-/** The soft-deleted pages of `sourceId` that still have active fence rows. */
+/** The soft-deleted pages of `sourceId` that still have active fence rows and are not already held `no_proof` for this deletion. */
 async function deletedPagesWithActiveFacts(engine: BrainEngine, sourceId: string): Promise<string[]> {
   return (await engine.executeRaw<{ slug: string }>(
     `SELECT DISTINCT f.source_markdown_slug AS slug FROM facts f
       WHERE f.source_id = $1 AND f.row_num IS NOT NULL AND f.expired_at IS NULL
-        AND EXISTS (SELECT 1 FROM pages p WHERE p.source_id = f.source_id AND p.slug = f.source_markdown_slug AND p.deleted_at IS NOT NULL)
+        AND EXISTS (
+          SELECT 1 FROM pages p
+          WHERE p.source_id = f.source_id
+            AND p.slug = f.source_markdown_slug
+            AND p.deleted_at IS NOT NULL
+            AND NOT EXISTS (
+              SELECT 1 FROM derived_generations g
+              WHERE g.source_id = p.source_id
+                AND g.kind = 'fact_fence'
+                AND g.owner_key = 'page:' || p.slug
+                AND g.state = 'held'
+                AND g.held_reason = 'no_proof'
+                AND g.held_context->>'writer' = 'deleted_page'
+                AND (p.body_storage IS DISTINCT FROM 'segmented' OR COALESCE(g.held_context->>'read', '') <> 'segmented')
+                AND (
+                  (g.held_context->>'page_revision' IS NOT NULL AND g.held_context->>'page_revision' = p.knowledge_revision::text)
+                  OR (g.held_context->>'page_revision' IS NULL AND GREATEST(g.created_at, g.updated_at) >= p.deleted_at)
+                )
+                AND NOT EXISTS (
+                  SELECT 1 FROM derived_generations lg
+                  WHERE lg.source_id = g.source_id
+                    AND lg.kind = g.kind
+                    AND lg.owner_key = g.owner_key
+                    AND lg.state = 'live'
+                )
+            )
+        )
       ORDER BY 1`,
     [sourceId],
   )).map(row => row.slug);
 }
 
 async function expireDeletedPagesManaged(engine: BrainEngine, sourceId: string,
-  managedAuthority: () => Promise<MaintenanceAuthority | null>, warnings: string[]): Promise<Array<{ id: number }>> {
+  managedAuthority: () => Promise<MaintenanceAuthority | null>, warnings: string[],
+  signal?: AbortSignal, deadlineMs?: number): Promise<Array<{ id: number }>> {
   const expired: Array<{ id: number }> = [];
   const run = new ItemRun('extract_facts.expire_deleted');
-  for (const slug of await deletedPagesWithActiveFacts(engine, sourceId)) {
+  const candidates = await deletedPagesWithActiveFacts(engine, sourceId);
+  for (let i = 0; i < candidates.length; i++) {
+    if (i > 0 && i % FACTS_WALK_YIELD_EVERY === 0) await new Promise(r => setTimeout(r, 0));
+    if (isAborted(signal) || (deadlineMs !== undefined && Date.now() > deadlineMs)) break;
+    const slug = candidates[i]!;
     const authority = (await managedAuthority())!;
     try {
-      expired.push(...(await expireDeletedPageFactsManaged(engine, authority, slug)).map(id => ({ id })));
+      expired.push(...(await expireDeletedPageFactsManaged(engine, authority, slug, signal)).map(id => ({ id })));
       run.succeed();
     } catch (error) {
       if (error instanceof OperationError && error.detail === 'refusal_breaker') {

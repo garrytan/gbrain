@@ -420,7 +420,7 @@ src/core/cycle/propose-takes-failures.ts	execute_raw	5
 src/core/cycle/propose-takes.ts	execute_raw	5
 src/core/cycle/source-window.ts	execute_raw	4
 src/core/cycle/synthesize-completion.ts	execute_raw	5	+1 #11044: managed re-attach batched exact-key lookup moved here from synthesize.ts (synthesize.ts lowered by one)
-src/core/cycle/synthesize-concepts.ts	execute_raw	1
+src/core/cycle/synthesize-concepts.ts	execute_raw	2	#12833: lightweight concept metadata prefetch skips full readPageSnapshot egress for unchanged/human-owned concepts until synthesize-concepts moves behind typed engine methods
 src/core/cycle/synthesize-generations.ts	execute_raw	1
 src/core/cycle/synthesize-postprocess.ts	execute_raw	3
 src/core/cycle/synthesize-source-routing.ts	execute_raw	1	+1 #8669: the global synthesize rotation lists live sources with a checkout (until sources get a typed engine member)
