@@ -374,8 +374,6 @@ export async function runPhaseSynthesizeConcepts(
     // v0.41.19.0 (T4): one tick per concept group with running count.
     opts.progress?.tick(1, `${conceptsWritten} concepts`);
   };
-  const writer = conceptWriter({ engine, maintenance, sourceId: src, importSourceId: opts.sourceId, brainDir: opts.brainDir, writeThrough: conceptFiles !== null,
-    retries, publicationDeferred, publicationHeld, publicationPending, linkWarnings, written: countWritten });
   // #7986: an aborted run publishes nothing more, but keeps the retry counters and the spend of the calls it finished.
   const stopIfAborted = async (): Promise<void> => {
     if (!opts.signal?.aborted) return;
@@ -385,6 +383,8 @@ export async function runPhaseSynthesizeConcepts(
     }
     throwIfAborted(opts.signal, 'synthesize_concepts');
   };
+  const writer = conceptWriter({ engine, maintenance, sourceId: src, importSourceId: opts.sourceId, brainDir: opts.brainDir, writeThrough: conceptFiles !== null,
+    stopIfAborted, retries, publicationDeferred, publicationHeld, publicationPending, linkWarnings, written: countWritten });
   for (const group of atomGroups) {
     await stopIfAborted();
     const conceptSlug = `concepts/${group.conceptSlug}`;
