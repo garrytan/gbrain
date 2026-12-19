@@ -1490,6 +1490,45 @@ for (const backend of testBackends()) {
       });
       expect(untaggedRetry.outcome).toBe('items');
       expect(untaggedRetry.evidence_disposition).toBe('defer_to_daily_digest');
+
+      // (4) Live outage with "retry" is NEVER deferred as a passing retry
+      const liveOutageRetry = await preActionCheckAdapter(engine, {
+        source_id: sourceId,
+        project: 'project-beacon',
+        visibility_ceiling: 'world',
+        remote: false,
+        proposed_action: {
+          kind: 'notification',
+          summary: 'Production outage: all requests timing out; retry underway.',
+        },
+      });
+      expect(liveOutageRetry.evidence_disposition).not.toBe('defer_to_daily_digest');
+
+      // (5) Explicit custom domain action_class with 'passing_retry' secondary tag and "Git checkout" stays on its exact custom scope
+      await saveScopedCorrection(engine, {
+        source_id: sourceId,
+        claim: 'Project Beacon: log git checkout retries to build metrics.',
+        provenance: 'owner:beacon-scm',
+        valid_from: '2026-11-01T10:00:00Z',
+        scope: { level: 'project', project_id: 'project-beacon', action_class: 'source_control_job', applies_to_signals: ['passing_retry'] },
+        disposition: 'record_scm_metric',
+        trust_tier: 'user_confirmed',
+        owner_confirmed: true,
+        rule_ref: 'BEACON_SCM',
+      });
+      const customScmRetry = await preActionCheckAdapter(engine, {
+        source_id: sourceId,
+        project: 'project-beacon',
+        visibility_ceiling: 'world',
+        remote: false,
+        proposed_action: {
+          kind: 'notification',
+          summary: 'Git checkout completed on retry.',
+          scope_tags: ['source_control_job', 'passing_retry'],
+        },
+      });
+      expect(customScmRetry.outcome).toBe('items');
+      expect(customScmRetry.evidence_disposition).toBe('record_scm_metric');
     });
 
     test('PR4-META-CONTRADICTORY-01: contradictory scope_tags emit observable metadata_contradiction and fail safe without silently suppressing user failures or hijacking local edits', async () => {

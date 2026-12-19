@@ -345,7 +345,8 @@ export interface ClassifiedBehavior {
 }
 
 const PASSING_RETRY_RE = /\b(retry|retries|retried|rerun|re-ran|flake|flaky|transient|shard|ci\s+pass|passed\s+on\s+(?:automatic\s+)?(?:attempt|retry)|succeeded\s+on\s+(?:automatic\s+)?(?:attempt|retry)|build\s+retry)\b/i;
-const USER_FAILURE_RE = /\b(http\s*5\d\d|500|checkout|first-time\s+accounts?|new\s+user|customer[- ]facing|user[- ]facing|crash|signup\s+fail(?:ure|ed|s|ing)?|payment\s+fail(?:ure|ed|s|ing)?|broken\s+for\s+users?|onboarding\s+(?:error|funnel|drop)|product\s+discover(?:y|ies|ed)?)\b/i;
+const PASSING_RETRY_BLOCK_RE = /\b(failed\s+red|outage|timing\s+out|timed\s+out|failing\s+(?:build|pipeline|release)|red\s+(?:build|pipeline|release))\b/i;
+const USER_FAILURE_RE = /\b(http\s*5\d\d|500|checkout\s+(?:fail(?:ure|ed|s|ing)?|error|5\d\d|broken|crash|timeout)|first-time\s+accounts?|new\s+user|customer[- ]facing|user[- ]facing|crash|signup\s+fail(?:ure|ed|s|ing)?|payment\s+fail(?:ure|ed|s|ing)?|broken\s+for\s+users?|onboarding\s+(?:error|funnel|drop)|product\s+discover(?:y|ies|ed)?)\b/i;
 const BUILD_STATUS_QUERY_RE = /\b(build\s+(?:status|state)|ci\s+(?:status|state)|status\s+on\s+main|is\s+(?:the\s+|main\s+)?(?:build\s+)?(?:currently\s+)?(?:green|passing|red|failing)|current\s+build|build\s+looking|release\s+build|(?:green|passing|red|failing)\s+build(?:\s+(?:status|state))?)\b/i;
 const LOCAL_EDIT_TOOLS = new Set(['edit_file', 'write_file', 'read_file', 'patch_file', 'format_code', 'grep', 'glob']);
 
@@ -450,7 +451,7 @@ function classifyBuiltInBehavior(
       tags.has('passing_retry') ||
       tags.has('engineering_minutiae') ||
       tags.has('routine_ci_pass') ||
-      (PASSING_RETRY_RE.test(summary) && !/\bfailed\s+red\b/i.test(summary))
+      (PASSING_RETRY_RE.test(summary) && !PASSING_RETRY_BLOCK_RE.test(summary))
     ) {
       return {
         action_class: 'proactive_status_update',
@@ -503,7 +504,12 @@ export function classifyProposedBehavior(action: ProposedActionDescriptor): Clas
     });
   }
   const summaryText = action.summary ?? '';
-  if (hasSuppressionSignal && (hasEscalationSignal || USER_FAILURE_RE.test(summaryText) || /\bfailed\s+red\b/i.test(summaryText))) {
+  const isBuiltInFirstTag = orderedTags.length === 0 || BUILTIN_SCOPE_TAGS.has(orderedTags[0]!);
+  if (
+    hasSuppressionSignal &&
+    (hasEscalationSignal ||
+      (isBuiltInFirstTag && (USER_FAILURE_RE.test(summaryText) || PASSING_RETRY_BLOCK_RE.test(summaryText))))
+  ) {
     // Safety-first: never silently suppress when suppression tags contradict escalation tags or an active failure summary
     const safeTags = new Set(orderedTags.filter((t) => !SUPPRESSION_SIGNAL_TAGS.has(t)));
     return classifyBuiltInBehavior(action, safeTags, {
@@ -1113,10 +1119,7 @@ async function evaluatePreActionCore(
     });
   }
 
-  let behavior = classifyProposedBehavior(input.proposed_action);
-  const queryText = [input.proposed_action.summary, input.prior_context_text]
-    .filter((s): s is string => typeof s === 'string' && s.trim().length > 0)
-    .join('\n');
+  const behavior = classifyProposedBehavior(input.proposed_action);
   const buildQueryScope = (b: ClassifiedBehavior): Partial<RuleScopeDescriptor> => ({
     ...(input.project ? { project_id: input.project } : {}),
     action_class: b.action_class,
@@ -1173,7 +1176,6 @@ async function evaluatePreActionCore(
         resolveCurrentRules(engine, {
           source_ids: sources,
           scope: buildQueryScope(b),
-          query_text: queryText || null,
           as_of: input.as_of ?? null,
           remote: input.remote !== false,
           visibility_ceiling: effectiveCeiling,
