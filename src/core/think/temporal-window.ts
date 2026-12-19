@@ -1,6 +1,15 @@
+import { formatBrainDay, isValidTimeZone } from '../effective-date.ts';
+
 export interface TemporalWindow {
   startMs: number | null;
   endMs: number | null;
+  /** Every bound given was a day or a month: the window spans whole calendar days. */
+  days?: true;
+  /**
+   * `brain.timezone`. In a window of whole days, a page dated at a time of day is compared by its calendar day in this
+   * zone, the day think's prompt shows it on (formatBrainDay); unset or UTC compares the instant.
+   */
+  timeZone?: string;
 }
 
 export class TemporalWindowError extends Error {
@@ -51,14 +60,25 @@ export function parseTemporalWindow(since?: string | null, until?: string | null
   if (startMs !== null && endMs !== null && startMs > endMs) {
     throw new TemporalWindowError(`THINK_INVALID_WINDOW: since (${since}) is after until (${until})`);
   }
-  return { startMs, endMs };
+  const days = [lower, upper].every(bound => !bound || DAY.test(bound) || MONTH.test(bound));
+  return { startMs, endMs, ...(days ? { days: true as const } : {}) };
 }
 
 export interface DatedPage { slug?: string; effective_date?: string | Date | null }
 
-export function resolvePageDateMs(page: DatedPage): number | null {
+/** Noon (UTC) of the calendar day `ms` falls on in a non-UTC `timeZone`, as formatBrainDay reads it; else `ms`. */
+function zoneDayMs(ms: number, timeZone: string | undefined): number {
+  if (!timeZone || timeZone === 'UTC' || !isValidTimeZone(timeZone)) return ms;
+  const day = DAY.exec(formatBrainDay(new Date(ms), timeZone) ?? '');
+  if (!day) return ms;
+  const noon = new Date(12 * 3600_000);
+  noon.setUTCFullYear(+day[1], +day[2] - 1, +day[3]);
+  return noon.getTime();
+}
+
+export function resolvePageDateMs(page: DatedPage, timeZone?: string): number | null {
   const value = page.effective_date;
-  if (value instanceof Date) return Number.isFinite(value.getTime()) ? value.getTime() : null;
+  if (value instanceof Date) return Number.isFinite(value.getTime()) ? zoneDayMs(value.getTime(), timeZone) : null;
   if (typeof value === 'string' && value.trim()) {
     const day = DAY.exec(value.trim());
     if (day) {
@@ -68,7 +88,7 @@ export function resolvePageDateMs(page: DatedPage): number | null {
         ? parsed.getTime() : null;
     }
     const ms = Date.parse(value);
-    if (Number.isFinite(ms)) return ms;
+    if (Number.isFinite(ms)) return zoneDayMs(ms, timeZone);
   }
   const match = page.slug?.match(/(\d{4})-(\d{2})-(\d{2})/);
   if (!match) return null;
@@ -83,7 +103,7 @@ export function filterPagesToWindow<T extends DatedPage>(pages: T[], window: Tem
   const dropped: T[] = [];
   let undatedKept = 0;
   for (const page of pages) {
-    const ms = resolvePageDateMs(page);
+    const ms = resolvePageDateMs(page, window.days ? window.timeZone : undefined);
     if (ms === null) { undatedKept++; kept.push(page); continue; }
     if ((window.startMs !== null && ms < window.startMs) || (window.endMs !== null && ms > window.endMs)) {
       dropped.push(page);

@@ -734,6 +734,8 @@ export async function runThink(
     ...(opts.sourceId !== undefined ? { sourceId: opts.sourceId } : {}),
     ...(opts.allowedSources !== undefined ? { sourceIds: opts.allowedSources } : {}),
     ...(thinkDecide?.searchIntent ? { decideIntent: thinkDecide.searchIntent } : {}),
+    // The window's days are the brain's days, as the prompt's dates are.
+    timeZone: temporal.timeZone,
   });
   // D6: per-stream gather failures surface as typed codes (GATHER_*_FAILED);
   // raw error text stays on stderr. Distinguishes an errored stream from a
