@@ -17,6 +17,7 @@ import { loadPageTrust } from '../eligibility/stamp.ts';
 import { relabelGuestQuote } from '../search/transcript-quote.ts';
 import { brainHasGuestSource, GUEST_ORIGIN, guestQuoteLabel } from './marker.ts';
 import { readableGuestRefs } from './stamp-readable.ts';
+import { renderBoundedMemoryTextBlock, type BoundedMemoryResponseV1 } from '../memory-moment/contract.ts';
 
 /** An owner caller sees the guest note's writer: the trusted local CLI, or a credential bound to the owner speaking for no one else. */
 export function guestViewerIsOwner(ctx: Pick<OperationContext, 'remote'>): boolean {
@@ -68,6 +69,23 @@ export async function stampGuestNotes(ctx: OperationContext, result: unknown): P
     const slug = refSlug(slot.ref!) ?? (typeof h.slug === 'string' ? h.slug : undefined);
     if (!slug) continue;
     for (const [k, v] of Object.entries(h)) if (typeof v === 'string') h[k] = relabelGuestQuote(v, slug, guestQuoteLabel(guest));
+  }
+  const bm = (copy as { bounded_memory?: BoundedMemoryResponseV1 }).bounded_memory;
+  if (bm && Array.isArray(bm.items) && bm.items.length > 0) {
+    let bmTouched = false;
+    for (const item of bm.items) {
+      if (!item?.source?.slug) continue;
+      const guest = guestOf({ kind: 'page', source_id: item.source.source_id, slug: item.source.slug });
+      if (!guest) continue;
+      item.evidence_quality.trust_tier = 'external_untrusted';
+      item.evidence_quality.quoted = true;
+      item.origin_type = 'inferred';
+      item.source.provenance = GUEST_ORIGIN;
+      bmTouched = true;
+    }
+    if (bmTouched && bm.outcome === 'items') {
+      bm.text_block = renderBoundedMemoryTextBlock(bm.items);
+    }
   }
   return copy;
 }

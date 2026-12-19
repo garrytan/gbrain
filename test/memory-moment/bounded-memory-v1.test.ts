@@ -11,6 +11,7 @@ import {
   resolveAuthorizedPackSources,
 } from '../../src/core/context/context-pack-bounded.ts';
 import { NO_SOURCES } from '../../src/core/source-id.ts';
+import { withCallerAccess } from '../../src/core/search/private-visibility.ts';
 import { TurnMemory, TurnTailCoordinator } from '../../src/core/context/turn-tail.ts';
 import { bumpWithdrawalVersion } from '../../src/core/context/withdrawal-version.ts';
 import { createGBrainContextEngine } from '../../src/core/context-engine.ts';
@@ -1148,6 +1149,8 @@ describe('RIGHT-MEMORY-285825 PR #2 — bounded-memory-v1 (PGLite + Contract)', 
       }),
     );
     expect(legacyPrivateOut.systemPromptAddition).not.toContain('Defer routine passing CI retries');
+    expect(legacyPrivateOut.bounded_memory?.access.visibility_ceiling).toBe('world');
+    expect(legacyPrivateOut.bounded_memory?.items).toEqual([]);
 
     const degradedDefaultOut = await assembleTurn(
       makeParams({
@@ -1180,6 +1183,98 @@ describe('RIGHT-MEMORY-285825 PR #2 — bounded-memory-v1 (PGLite + Contract)', 
       }),
     );
     expect(offOut.bounded_memory).toBeUndefined();
+  });
+
+  test('Pass 3 regression: context_pack_ipc excludes private pages even under GBRAIN_REMOTE_PRIVATE_PAGES=1, owner remote context_pack keeps world items while hiding private, degraded grant emits zero notices, reflex DB error surfaces degraded_empty, and missing expiry never throws', async () => {
+    await engine.setConfig(BOUNDED_MEMORY_FLAG_KEY, 'true');
+    __resetBoundedMemoryFlagCacheForTests();
+
+    // 1. Push context_pack_ipc never leaks private page even under GBRAIN_REMOTE_PRIVATE_PAGES=1
+    await withEnv({ GBRAIN_REMOTE_PRIVATE_PAGES: '1' }, async () => {
+      const ipcPack = await assembleContextPack(engine, {
+        sourceId: 'default',
+        entities: ['Private Roadmap Example', 'Acme Example'],
+        boundedMemory: { enabled: true },
+      });
+      expect(ipcPack.bounded_memory?.access.visibility_ceiling).toBe('world');
+      expect(ipcPack.bounded_memory?.access.world_only_push_preserved).toBe(true);
+      expect(JSON.stringify(ipcPack.bounded_memory)).not.toContain('Confidential');
+      expect(JSON.stringify(ipcPack.bounded_memory)).not.toContain('private-roadmap-example');
+      expect(ipcPack.bounded_memory?.items.some((i) => i.source.slug === 'companies/acme-example')).toBe(true);
+    });
+
+    // 2. Owner-bound remote context_pack keeps world items while excluding private items
+    const ownerRemoteRes = await withCallerAccess({ owner: true }, () =>
+      operationsByName.context_pack.handler(
+        {
+          engine,
+          config: {} as GBrainConfig,
+          logger: noop,
+          dryRun: false,
+          remote: true,
+          sourceId: 'default',
+          auth: { clientId: 'owner-client', scopes: ['read'], hasSourceGrant: false, sourceId: 'default' } as never,
+        } as OperationContext,
+        { entities: ['Acme Example', 'Private Roadmap Example'] },
+      ),
+    ) as { bounded_memory?: BoundedMemoryResponseV1 };
+    expect(ownerRemoteRes.bounded_memory?.outcome).toBe('items');
+    expect(ownerRemoteRes.bounded_memory?.items.some((i) => i.source.slug === 'companies/acme-example')).toBe(true);
+    expect(JSON.stringify(ownerRemoteRes.bounded_memory)).not.toContain('Confidential');
+
+    // 3. Degraded grant context_pack short-circuits with zero emitNotice calls
+    const notices: unknown[] = [];
+    const degradedOut = await operationsByName.context_pack.handler(
+      {
+        engine,
+        config: {} as GBrainConfig,
+        logger: noop,
+        dryRun: false,
+        remote: true,
+        sourceId: 'default',
+        auth: { clientId: 'deg', scopes: ['read'], grantProjectionDegraded: true, allowedSources: ['default'] } as never,
+        emitNotice: (n) => notices.push(n),
+      } as OperationContext,
+      { entities: ['Acme Example'] },
+    ) as { bounded_memory?: BoundedMemoryResponseV1; cards?: unknown[]; text?: string };
+    expect(degradedOut.bounded_memory?.outcome).toBe('opaque_unknown');
+    expect(degradedOut.cards).toEqual([]);
+    expect(degradedOut.text).toBe('');
+    expect(notices).toEqual([]);
+
+    // 4. Reflex DB read error surfaces degraded_empty instead of silent/complete
+    const origReadReflex = engine.readReflexPages.bind(engine);
+    engine.readReflexPages = async () => {
+      throw new Error('simulated reflex store failure');
+    };
+    try {
+      const reflexFailRes = await assembleTurnContext(engine, {
+        sourceId: 'default',
+        window: [{ role: 'user', text: 'Check Acme Example status' }],
+        sessionOnly: true,
+        sessionId: 'reflex-fail-sess',
+        boundedMemory: { enabled: true },
+      });
+      expect(reflexFailRes.bounded_memory?.outcome).toBe('degraded_empty');
+      expect(reflexFailRes.bounded_memory?.coverage.status).toBe('degraded');
+      expect(reflexFailRes.bounded_memory?.coverage.failures.length).toBeGreaterThan(0);
+    } finally {
+      engine.readReflexPages = origReadReflex;
+    }
+
+    // 5. Missing expiry never throws TypeError in sanitizeBoundedMemoryItem, and card version changes on edit
+    const missingExpiry = { ...sampleCorrectionItem(), expiry: undefined as never };
+    expect(sanitizeBoundedMemoryItem(missingExpiry, { visibilityCeiling: 'world' })).toBeNull();
+    const cardV1 = adaptCardToBoundedItem(
+      { entity: { source_id: 'default', slug: 'companies/acme-example', title: 'Acme', type: 'company' }, summary: 'v1', last_touched: { updated_at: '2026-12-18T00:00:00Z', last_retrieved_at: null, last_timeline_date: null }, open_threads: [], edges: [], backlink_count: 0, active_fact_count: 0, aka: [] },
+      { visibility: 'world', nowIso: '2026-12-18T00:00:00Z' },
+    );
+    const cardV2 = adaptCardToBoundedItem(
+      { entity: { source_id: 'default', slug: 'companies/acme-example', title: 'Acme', type: 'company' }, summary: 'v2 changed', last_touched: { updated_at: '2026-12-18T01:00:00Z', last_retrieved_at: null, last_timeline_date: null }, open_threads: [], edges: [], backlink_count: 0, active_fact_count: 0, aka: [] },
+      { visibility: 'world', nowIso: '2026-12-18T01:00:00Z' },
+    );
+    expect(cardV1.source.version).not.toBe(cardV2.source.version);
+    expect(cardV1.date.recorded_at).toBe('2026-12-18T00:00:00.000Z');
   });
 
   test('GBRA-1606 store-boundary invariant: zero raw SQL or PG-only driver calls inside src/core/memory-moment/*', async () => {

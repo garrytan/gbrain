@@ -108,7 +108,12 @@ export function resolveContextEngineBoundedMemory(
       ? (!isEnvDisabled(raw) && isConfigTruthy(raw))
       : null;
   if (envExplicit === false) return { enabled: false };
-  if (configured) return configured;
+  if (configured) {
+    if (configured.enabled === undefined && envExplicit === true) {
+      return { ...configured, enabled: true };
+    }
+    return configured;
+  }
   if (envExplicit !== true) return undefined;
   return { enabled: true };
 }
@@ -179,15 +184,7 @@ function makeDefaultAssembleBoundedMemory(signals: {
       affects_completeness: true,
     });
   }
-  if (signals.reflexHasText) {
-    failures.push({
-      code: 'store_unavailable',
-      stage: 'assemble_turn_unstructured_reflex',
-      reason: 'partial_coverage',
-      observable: true,
-      affects_completeness: true,
-    });
-  }
+
   const baseBudgets = resolveBudgets('assemble_turn');
   const degraded = failures.length > 0;
   return {
@@ -219,10 +216,65 @@ function makeDefaultAssembleBoundedMemory(signals: {
   };
 }
 
+function enforceWorldOnlyAssembleBoundedMemory(
+  res: BoundedMemoryResponseV1,
+): { response: BoundedMemoryResponseV1; strippedPrivate: boolean } {
+  if (res.outcome === 'opaque_unknown') {
+    return { response: makeOpaqueUnknownResponse({ surface: 'assemble_turn' }), strippedPrivate: false };
+  }
+  const hasPrivateItem = res.items.some((item) => item.scope.visibility !== 'world');
+  const ceilingViolated =
+    res.access.visibility_ceiling !== 'world' || res.access.world_only_push_preserved === false;
+  if (!hasPrivateItem && !ceilingViolated) {
+    return { response: res, strippedPrivate: false };
+  }
+  const worldItems = res.items.filter((item) => item.scope.visibility === 'world');
+  if (worldItems.length === 0) {
+    return {
+      strippedPrivate: true,
+      response: {
+        ...res,
+        surface: 'assemble_turn',
+        outcome: 'silent',
+        silence_reason: 'no_authorized_candidates',
+        access: {
+          outcome: 'authorized',
+          visibility_ceiling: 'world',
+          fail_closed: true,
+          world_only_push_preserved: true,
+        },
+        items: [],
+        text_block: '',
+      },
+    };
+  }
+  const renderedLines = worldItems.map((item) => `- [${item.kind}] ${item.claim}`);
+  const safeTextBlock = `${TURN_CONTEXT_ENVELOPE}\n${renderedLines.join('\n')}`;
+  return {
+    strippedPrivate: true,
+    response: {
+      ...res,
+      surface: 'assemble_turn',
+      outcome: 'items',
+      silence_reason: null,
+      access: {
+        outcome: 'authorized',
+        visibility_ceiling: 'world',
+        fail_closed: true,
+        world_only_push_preserved: true,
+      },
+      items: worldItems,
+      text_block: safeTextBlock,
+    },
+  };
+}
+
 function isWorldSafeBoundedMemoryText(
   bm: BoundedMemoryResponseV1 | null,
 ): bm is BoundedMemoryResponseV1 & { text_block: string } {
-  if (!bm || bm.outcome !== 'items' || typeof bm.text_block !== 'string' || !bm.text_block) return false;
+  if (!bm || bm.outcome !== 'items' || bm.items.length === 0 || typeof bm.text_block !== 'string' || !bm.text_block) {
+    return false;
+  }
   if (bm.access.outcome !== 'authorized') return false;
   if (bm.access.visibility_ceiling !== 'world' || !bm.access.world_only_push_preserved) return false;
   return bm.items.every((item) => item.scope.visibility === 'world');
@@ -231,6 +283,8 @@ function isWorldSafeBoundedMemoryText(
 function isBoundedMemoryCacheable(bm: BoundedMemoryResponseV1 | null): boolean {
   if (!bm) return true;
   if (bm.outcome === 'opaque_unknown') return false;
+  if (bm.access.visibility_ceiling !== 'world' || bm.access.world_only_push_preserved === false) return false;
+  if (bm.items.some((item) => item.scope.visibility !== 'world')) return false;
   if (bm.coverage.status === 'complete') return true;
   return (
     bm.coverage.status === 'partial' &&
@@ -251,8 +305,10 @@ async function resolveAssembleBoundedMemory(
     return { response: res, failed: res.outcome === 'degraded_empty' };
   }
   try {
-    const res = await opts.buildBoundedMemory();
-    return { response: res, failed: false };
+    const raw = await opts.buildBoundedMemory();
+    if (!raw) return { response: null, failed: false };
+    const { response, strippedPrivate } = enforceWorldOnlyAssembleBoundedMemory(raw);
+    return { response, failed: strippedPrivate };
   } catch (err) { // silent-read-ok: assemble_turn surfaces bounded_memory failure as observable degraded_empty
     rethrowCapabilityRefusal(err);
     return { response: makeDegradedAssembleBoundedMemory(), failed: true };
@@ -487,7 +543,9 @@ async function assembleTailEphemeral(
       const dynamicTail = dynamicParts.join('\n\n');
       const estimatedTailTokens = estimateWrappedTailTokens(dynamicTail);
       const coreIdChanged = Boolean(coreParts.identity && knownCoreId && coreParts.identity !== knownCoreId);
-      recordCoreIdentity(params.lastCoreIdentityBySession, sessionPartitionId, coreParts.identity);
+      if (boundedMemory?.outcome !== 'opaque_unknown') {
+        recordCoreIdentity(params.lastCoreIdentityBySession, sessionPartitionId, coreParts.identity);
+      }
 
       const cacheable =
         !params.hasHostResolver &&
@@ -514,6 +572,16 @@ async function assembleTailEphemeral(
     },
   });
 
+  if (bundle.boundedMemory?.outcome === 'opaque_unknown') {
+    coordinator.clearSession({ sessionId: params.sessionId, sessionKey: params.sessionKey });
+    const opaqueMessages = params.foldMessages(params.messages, params.tokenBudget);
+    return {
+      messages: opaqueMessages,
+      estimatedTokens: estimateMessageTokens(opaqueMessages),
+      bounded_memory: makeOpaqueUnknownResponse({ surface: 'assemble_turn' }),
+    };
+  }
+
   const foldingBudget =
     params.tokenBudget !== undefined ? Math.max(1, params.tokenBudget - bundle.estimatedTailTokens) : undefined;
   const assembledMessages = params.foldMessages(params.messages, foldingBudget);
@@ -529,15 +597,6 @@ async function assembleTailEphemeral(
     return {
       messages: assembledMessages,
       estimatedTokens: estimateMessageTokens(assembledMessages),
-    };
-  }
-
-  if (bundle.boundedMemory?.outcome === 'opaque_unknown') {
-    coordinator.clearSession({ sessionId: params.sessionId, sessionKey: params.sessionKey });
-    return {
-      messages: assembledMessages,
-      estimatedTokens: estimateMessageTokens(assembledMessages),
-      bounded_memory: makeOpaqueUnknownResponse({ surface: 'assemble_turn' }),
     };
   }
 

@@ -854,8 +854,6 @@ src/core/context/resolve-ipc.ts#readIpcSecret	catch_empty	1
 src/core/context/resolve-ipc.ts#readIpcSecretForConfig	catch_empty	1
 src/core/context/resolve-ipc.ts#startResolveIpcServer<anon@2><anon@1><anon@1>	catch_empty	1
 src/core/context/resolve-ipc.ts#startResolveIpcServer<anon@2><anon@1><anon@2>	catch_empty	1
-src/core/context/retrieval-reflex.ts#resolveEntitiesToPointers	catch_empty	4
-src/core/context/retrieval-reflex.ts#weakTitleHits	catch_empty	1
 src/core/context/seat.ts#readSeatSidecar	catch_empty	1
 src/core/context/session-speaker.ts#readSpeakerSidecar	catch_empty	1
 src/core/context/session-speaker.ts#sessionHasCorpusFiles	catch_empty	1

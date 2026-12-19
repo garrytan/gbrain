@@ -51,6 +51,8 @@ import { PINNED_QUESTION_MARKER, QUESTION_PAGE_TYPE } from '../questions/identit
 import { isQuarantined } from '../quarantine.ts';
 import { resolveHardExcludes } from '../search/source-boost.ts';
 import { sanitizeLiteralWebsearchQuery } from '../search/query-operators.ts';
+import { withoutCallerAccess } from '../search/private-visibility.ts';
+import { isBoundedMemoryEnabled, tagRecordVisibility } from '../memory-moment/contract.ts';
 import type { FactRow } from '../engine.ts';
 import { isNewerMentionsEnabled, readNewerMentions, renderNewerMentionRow, NEWER_MENTIONS_HEADER, NEWER_MENTIONS_PACK_CHARS, type NewerMentions } from '../mentions/newer-mentions.ts';
 import { estimateTokens } from '../search/token-budget.ts';
@@ -151,12 +153,12 @@ export interface EntityFact extends TurnContextFact {
 /** Up to RECENT_FACTS_CAP of a card's fact rows (newest first) as entity facts. */
 function entityFactsOf(card: EntityCard, rows: FactRow[]): EntityFact[] {
   const iso = (v: Date | string | null | undefined) => (v == null ? undefined : v instanceof Date ? v.toISOString() : String(v));
-  return rows.slice(0, RECENT_FACTS_CAP).map((f) => ({
+  return rows.slice(0, RECENT_FACTS_CAP).map((f) => tagRecordVisibility({
     id: Number(f.id), fact: f.fact, kind: f.kind, notability: f.notability ?? null, entity_slug: f.entity_slug,
     valid_from: iso(f.valid_from), created_at: iso(f.created_at), context: f.context ?? null, attributed_to: f.attributed_to ?? null,
     confidence: Number(f.confidence), ...trustFields(f.trust_tier, f.write_origin),
     source_id: card.entity.source_id, slug: card.entity.slug, provenance: f.source ?? null,
-  }));
+  }, f.visibility === 'private' ? 'private' : 'world'));
 }
 
 /** One page in a `delta` result (updated after the cursor). */
@@ -411,6 +413,8 @@ export async function assembleTurnContext(
   // unless S6 finishes in time and acts (src/core/context/recall-needed.ts,
   // loaded lazily so pack/delta and envelope importers stay light).
   const startedAt = Date.now();
+  const bmFlagPromise = opts.boundedMemory?.enabled !== undefined ? undefined : isBoundedMemoryEnabled(engine);
+  bmFlagPromise?.catch(() => {});
   // #5575 (CEO-20, DX-10): one proactive policy for every arm of this turn.
   const policy: ReadEligibility = opts.eligibility ?? await proactiveEligibility({ engine }, 'hook.user_prompt').catch(() => ({ suppressFlagged: true }));
   // Pages withheld by both the pointer and the volunteer arm count once.
@@ -450,6 +454,7 @@ export async function assembleTurnContext(
           excludePrivate: true,
           eligibility: policy,
           onWithheld,
+          onDegraded: (stage, err) => armFailures.push(mapErrorToCoverageFailure(err, stage)),
         });
         pointers = block?.pointers.slice(0, DEFAULT_MAX_POINTERS) ?? [];
       }
@@ -501,12 +506,12 @@ export async function assembleTurnContext(
       // whether priorContextText is empty, unrelated, or matches prior facts.
       const prior = opts.priorContextText;
       const matchesPrior = prior ? (f: TurnContextFact) => factDedupeKeys(f).some((k) => prior.includes(k)) : undefined;
-      const meta = await getBrainHotMemoryMeta('turn_context', metaCtx, {
+      const meta = await withoutCallerAccess(() => getBrainHotMemoryMeta('turn_context', metaCtx, {
         sessionOnly: opts.sessionOnly,
         untrusted: true,
         allowWidenedFallback: true,
         ...(matchesPrior ? { excludeFact: (f) => matchesPrior(f as TurnContextFact) } : {}),
-      });
+      }));
       const hot = meta?.brain_hot_memory as { facts?: TurnContextFact[]; suppressed?: SuppressionSummary } | undefined;
       withheldFacts += hot?.suppressed?.withheld ?? 0;
       const all = Array.isArray(hot?.facts) ? [...hot.facts] : [];
@@ -545,6 +550,7 @@ export async function assembleTurnContext(
     prompt: window.at(-1)?.text,
     facts: budget.facts,
     armFailures,
+    bmFlagPromise,
   });
 }
 
@@ -743,11 +749,14 @@ async function fetchHotFacts(
       // #5575 CEO-18: the calling connection's floor keys and filters hot memory too.
       ...(floor ? { auth: { minTrust: floor } as OperationContext['auth'] } : {}),
     };
-    const meta = await getBrainHotMemoryMeta('turn_context', metaCtx, {
+    const runHot = () => getBrainHotMemoryMeta('turn_context', metaCtx, {
       sessionOnly: opts.sessionOnly,
       untrusted: opts.untrusted === true,
       allowWidenedFallback: true,
     });
+    const meta = remote && opts.boundedMemory?.surface !== 'context_pack_pull'
+      ? await withoutCallerAccess(runHot)
+      : await runHot();
     const hot = meta?.brain_hot_memory as { facts?: TurnContextFact[]; suppressed?: SuppressionSummary } | undefined;
     const facts = Array.isArray(hot?.facts) ? hot.facts.filter(f => !floor || admitsTrust(f.trust_tier ?? 'unknown', floor)) : [];
     return { facts, withheld: hot?.suppressed?.withheld ?? 0 };
@@ -780,6 +789,9 @@ async function assemblePack(
 
   // Cards and their newer mentions are keyed by (source_id, slug): two pages sharing a slug in two sources are two entities.
   const packStartedAt = Date.now();
+  const packBmFlagPromise = opts.boundedMemory?.enabled !== undefined ? undefined : isBoundedMemoryEnabled(engine);
+  packBmFlagPromise?.catch(() => {});
+  const isStrictPushPack = remote && opts.boundedMemory?.surface !== 'context_pack_pull' && opts.boundedMemory?.enabled !== false;
   const packArmFailures: BoundedMemoryCoverageFailure[] = [];
   const packDegradedStages: DegradedStageEntry[] = [];
   const acc: { cards: EntityCard[]; facts: TurnContextFact[]; entityFacts: EntityFact[]; withheld: number; mentions: Map<string, NewerMentions> } = { cards: [], facts: [], entityFacts: [], withheld: 0, mentions: new Map() };
@@ -814,7 +826,8 @@ async function assemblePack(
     for (const { name, sources: nameSources, isRef } of entities) {
       if (deadlineAt !== null && Date.now() >= deadlineAt) { cooperativeCutoff = true; return; }
       try {
-        const res = await buildEntityCard(engine, nameSources[0]!, name, { remote, readerRemote: opts.untrusted === true, eligibility: policy, omitQuarantined: opts.includeQuarantined !== true, sources: nameSources });
+        const readCard = () => buildEntityCard(engine, nameSources[0]!, name, { remote, readerRemote: opts.untrusted === true, eligibility: policy, omitQuarantined: opts.includeQuarantined !== true, sources: nameSources, ...(isStrictPushPack ? { forceExcludePrivate: true } : {}) });
+        const res = isStrictPushPack ? await withoutCallerAccess(readCard) : await readCard();
         if (res.degraded?.length) packDegradedStages.push(...res.degraded);
         if (res.found && res.card) {
           await admitCard(res);
@@ -945,10 +958,12 @@ async function assemblePack(
           if (added >= perEntityCap || acc.cards.length >= maxEntities) break;
           if (deadlineAt !== null && Date.now() >= deadlineAt) { cooperativeCutoff = true; return; }
           try {
-            const res = await buildEntityCard(engine, cand.source_id, cand.slug, {
+            const readFbCard = () => buildEntityCard(engine, cand.source_id, cand.slug, {
               remote, readerRemote: opts.untrusted === true, eligibility: policy,
               omitQuarantined: opts.includeQuarantined !== true, sources: [cand.source_id],
+              ...(isStrictPushPack ? { forceExcludePrivate: true } : {}),
             });
+            const res = isStrictPushPack ? await withoutCallerAccess(readFbCard) : await readFbCard();
             if (res.degraded?.length) packDegradedStages.push(...res.degraded);
             if (await admitCard(res)) added++;
           } catch (err) { // silent-read-ok: best-effort context_pack fallback skips one unreadable candidate card
@@ -1037,6 +1052,7 @@ async function assemblePack(
     degradedReason,
     degradedStages: packDegradedStages,
     armFailures: packArmFailures,
+    bmFlagPromise: packBmFlagPromise,
   });
 }
 

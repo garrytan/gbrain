@@ -690,24 +690,27 @@ export async function getBrainHotMemoryMeta(
         source_id: sourceId,
         session_id: sessionId,
         ...(suppressed ? { suppressed } : {}),
-        facts: quotedRows.map((r) => ({
-          id: r.id,
-          fact: r.fact,
-          kind: r.kind,
-          notability: r.notability,
-          entity_slug: r.entity_slug,
-          ...(r.entity_slugs ? { entity_slugs: r.entity_slugs } : {}),
-          valid_from: r.valid_from?.toISOString() ?? null,
-          created_at: r.created_at.toISOString(),
-          context: r.context ?? null,
-          confidence: Number(effectiveConfidence(r, now).toFixed(3)),
-          ...(r.attributed_to ? { attributed_to: r.attributed_to } : {}),
-          ...trustFields(r.trust_tier, r.write_origin),
-          ...(r._unconfirmed ? { unconfirmed: true as const } : {}),
-          ...(r.quoted ? { quoted: r.quoted } : {}),
-          lane: r._lane,
-          ...(r._reinforcedDays > 0 ? { reinforced_days: r._reinforcedDays } : {}),
-        })),
+        facts: await (async () => {
+          const { tagRecordVisibility } = await import('../memory-moment/contract.ts');
+          return quotedRows.map((r) => tagRecordVisibility({
+            id: r.id,
+            fact: r.fact,
+            kind: r.kind,
+            notability: r.notability,
+            entity_slug: r.entity_slug,
+            ...(r.entity_slugs ? { entity_slugs: r.entity_slugs } : {}),
+            valid_from: r.valid_from?.toISOString() ?? null,
+            created_at: r.created_at.toISOString(),
+            context: r.context ?? null,
+            confidence: Number(effectiveConfidence(r, now).toFixed(3)),
+            ...(r.attributed_to ? { attributed_to: r.attributed_to } : {}),
+            ...trustFields(r.trust_tier, r.write_origin),
+            ...(r._unconfirmed ? { unconfirmed: true as const } : {}),
+            ...(r.quoted ? { quoted: r.quoted } : {}),
+            lane: r._lane,
+            ...(r._reinforcedDays > 0 ? { reinforced_days: r._reinforcedDays } : {}),
+          }, r.visibility === 'private' ? 'private' : 'world'));
+        })(),
       },
     };
     let expiresAt = Date.now() + ttl;
@@ -761,29 +764,25 @@ export async function getBrainHotMemoryMeta(
       session_id: sessionId,
       ...(suppressed ? { suppressed } : {}),
       // #8042: a fact saved from a chat page rides the ambient channel quoted; GST-687: for an untrusted reader, so does a fact below the owner's tier.
-      facts: (await quoteFacts(ctx.engine, rows, untrusted)).map(r => ({
-        id: r.id,
-        fact: r.fact,
-        kind: r.kind,
-        // v0.31.2: surface notability so connected agents can filter or
-        // weight HIGH-tier facts in their context budget.
-        notability: r.notability,
-        entity_slug: r.entity_slug,
-        ...(r.entity_slugs ? { entity_slugs: r.entity_slugs } : {}),
-        valid_from: r.valid_from?.toISOString() ?? null,
-        // v0.45.7 ambient recall: recording time, so delta's "new facts since my
-        // last wake" filters on WHEN the fact was learned, not its semantic
-        // validity date (a fact recorded today about last month is NEW).
-        created_at: r.created_at.toISOString(),
-        // #4206: provenance context (e.g. the source_slug extract_facts threaded
-        // in) rides the pack/delta projections instead of being recall-only.
-        context: r.context ?? null,
-        confidence: Number(effectiveConfidence(r, now).toFixed(3)),
-        ...(r.attributed_to ? { attributed_to: r.attributed_to } : {}),
-        ...trustFields(r.trust_tier, r.write_origin),
-        ...(unconfirmed.has(r.id) ? { unconfirmed: true as const } : {}),
-        ...(r.quoted ? { quoted: r.quoted } : {}),
-      })),
+      facts: await (async () => {
+        const { tagRecordVisibility } = await import('../memory-moment/contract.ts');
+        return (await quoteFacts(ctx.engine, rows, untrusted)).map(r => tagRecordVisibility({
+          id: r.id,
+          fact: r.fact,
+          kind: r.kind,
+          notability: r.notability,
+          entity_slug: r.entity_slug,
+          ...(r.entity_slugs ? { entity_slugs: r.entity_slugs } : {}),
+          valid_from: r.valid_from?.toISOString() ?? null,
+          created_at: r.created_at.toISOString(),
+          context: r.context ?? null,
+          confidence: Number(effectiveConfidence(r, now).toFixed(3)),
+          ...(r.attributed_to ? { attributed_to: r.attributed_to } : {}),
+          ...trustFields(r.trust_tier, r.write_origin),
+          ...(unconfirmed.has(r.id) ? { unconfirmed: true as const } : {}),
+          ...(r.quoted ? { quoted: r.quoted } : {}),
+        }, r.visibility === 'private' ? 'private' : 'world'));
+      })(),
     },
   };
   // Read-time TTL honesty (adversarial review, this wave): a row whose

@@ -1,17 +1,26 @@
 import type { BrainEngine } from '../engine.ts';
 import type { OperationContext } from '../ops/contract.ts';
+type OpNotice = Parameters<NonNullable<OperationContext['emitNotice']>>[0];
 import type { ReadEligibility } from '../eligibility/policy.ts';
 import type { DegradedStageEntry } from '../types.ts';
 import type { EntityCard } from '../verbs/entity-card.ts';
 import type { BriefView } from './proactive-brief.ts';
 import type { AssembleTurnContextOpts, EntityFact, TurnContextFact, TurnContextResult } from './turn-context.ts';
 import { NO_SOURCES } from '../source-id.ts';
-import { callerIsOwner } from '../search/private-visibility.ts';
 import {
+  callerIsOwner,
+  callerRelaxesPrivacy,
+  privateFactSources,
+  privateReadableSources,
+  remotePrivacyRelaxed,
+} from '../search/private-visibility.ts';
+import {
+  getTaggedRecordVisibility,
   isBoundedMemoryEnabled,
   isPreActionCheckEnabled,
   makeOpaqueUnknownResponse,
   peekBoundedMemoryEnabled,
+  tagRecordVisibility,
   type BoundedMemoryCoverageFailure,
   type BoundedMemoryResponseV1,
 } from '../memory-moment/contract.ts';
@@ -38,6 +47,7 @@ export interface PackOpBoundedMemoryArgs {
   facts?: readonly TurnContextFact[];
   entityFacts?: readonly EntityFact[];
   brief?: BriefView | Record<string, unknown>;
+  bufferedNotices?: readonly OpNotice[];
 }
 
 export function resolveAuthorizedPackSources(
@@ -96,6 +106,89 @@ export function resolveAuthorizedPackSources(
   return { unauthorized: true, allowedSources: [] };
 }
 
+/**
+ * Early pre-query authorization check for context_pack: when bounded_response is
+ * enabled and the caller fails source/grant authorization, return bare opaque_unknown
+ * BEFORE running any DB reads or emitting notices.
+ */
+export async function precheckPackBoundedAuth(
+  ctx: Pick<OperationContext, 'engine' | 'remote' | 'auth' | 'localFederatedSourceIds'>,
+  args: {
+    protocolVersion: number | string;
+    requestedSources: readonly string[];
+    entities: readonly string[];
+    budgetTokens: number | null;
+  },
+): Promise<Record<string, unknown> | null> {
+  const enabled = await isBoundedMemoryEnabled(ctx.engine);
+  if (!enabled) return null;
+  const { unauthorized } = resolveAuthorizedPackSources(ctx, args.requestedSources);
+  if (!unauthorized) return null;
+  const budgets =
+    args.budgetTokens !== null
+      ? { max_added_tokens: Math.min(4096, Math.max(0, args.budgetTokens)) }
+      : undefined;
+  return {
+    protocol_version: args.protocolVersion,
+    entities: [...args.entities],
+    cards: [],
+    open_threads: [],
+    facts: [],
+    entity_facts: [],
+    text: '',
+    bounded_memory: makeOpaqueUnknownResponse({
+      surface: 'context_pack_pull',
+      budgets,
+    }),
+  };
+}
+
+/** Propagate per-record visibility tags from raw assembled records onto redacted clones. */
+function propagatePackVisibilityTags(args: PackOpBoundedMemoryArgs): void {
+  const cardVis = new Map<string, 'world' | 'private'>();
+  for (const raw of args.res.cards ?? []) {
+    const v = getTaggedRecordVisibility(raw);
+    if (v) cardVis.set(`${raw.entity.source_id}:${raw.entity.slug}`, v);
+  }
+  for (const c of args.cards ?? []) {
+    if (getTaggedRecordVisibility(c)) continue;
+    const v = cardVis.get(`${c.entity.source_id}:${c.entity.slug}`);
+    if (v) tagRecordVisibility(c, v);
+  }
+  const factVis = new Map<number, 'world' | 'private'>();
+  for (const raw of args.res.facts ?? []) {
+    const v = getTaggedRecordVisibility(raw);
+    if (v) factVis.set(raw.id, v);
+  }
+  for (const f of args.facts ?? []) {
+    if (getTaggedRecordVisibility(f)) continue;
+    const v = factVis.get(f.id);
+    if (v) tagRecordVisibility(f, v);
+  }
+  const efVis = new Map<number, 'world' | 'private'>();
+  for (const raw of args.res.entityFacts ?? []) {
+    const v = getTaggedRecordVisibility(raw);
+    if (v) efVis.set(raw.id, v);
+  }
+  for (const ef of args.entityFacts ?? []) {
+    if (getTaggedRecordVisibility(ef)) continue;
+    const v = efVis.get(ef.id);
+    if (v) tagRecordVisibility(ef, v);
+  }
+}
+
+async function isPrivacyWidenedForEngine(engine: BrainEngine): Promise<boolean> {
+  if (
+    callerIsOwner() ||
+    callerRelaxesPrivacy() ||
+    privateFactSources().length > 0 ||
+    privateReadableSources().length > 0
+  ) {
+    return true;
+  }
+  return remotePrivacyRelaxed(engine).catch(() => false);
+}
+
 export async function boundedMemoryFieldForPackOp(
   ctx: Pick<OperationContext, 'engine' | 'remote' | 'auth' | 'sessionId' | 'localFederatedSourceIds'>,
   args: PackOpBoundedMemoryArgs,
@@ -124,12 +217,17 @@ export async function boundedMemoryFieldForPackOp(
     return { bounded_memory: args.res.bounded_memory };
   }
 
-  const preActionCheckEnabled = await isPreActionCheckEnabled(ctx.engine);
+  propagatePackVisibilityTags(args);
+
+  const [preActionCheckEnabled, engineWidened] = await Promise.all([
+    isPreActionCheckEnabled(ctx.engine),
+    isPrivacyWidenedForEngine(ctx.engine),
+  ]);
   const visibilityCeiling: 'world' | 'private' =
     ctx.remote === false && args.includePrivate === true ? 'private' : 'world';
   const elevatedPrivateRead =
     args.includePrivate === true ||
-    callerIsOwner() ||
+    engineWidened ||
     Boolean(ctx.auth?.privatePages?.sources?.length) ||
     Boolean(ctx.auth?.privateFacts?.sources?.length);
 
@@ -173,9 +271,9 @@ export async function boundedMemoryFieldForPackOp(
   return { bounded_memory: bounded };
 }
 
-/** Fail closed for context_pack pull when bounded_memory emits opaque_unknown: strip all legacy pack payload fields. */
+/** Fail closed for context_pack pull when bounded_memory emits opaque_unknown: strip all legacy pack payload fields and suppress buffered notices. */
 export async function finalizePackOpWithBoundedMemory<T extends Record<string, unknown>>(
-  ctx: Pick<OperationContext, 'engine' | 'remote' | 'auth' | 'sessionId' | 'localFederatedSourceIds'>,
+  ctx: Pick<OperationContext, 'engine' | 'remote' | 'auth' | 'sessionId' | 'localFederatedSourceIds' | 'emitNotice'>,
   base: T,
   args: PackOpBoundedMemoryArgs,
 ): Promise<Record<string, unknown>> {
@@ -191,6 +289,9 @@ export async function finalizePackOpWithBoundedMemory<T extends Record<string, u
       text: '',
       bounded_memory: bmField.bounded_memory,
     };
+  }
+  for (const n of args.bufferedNotices ?? []) {
+    ctx.emitNotice?.(n);
   }
   return { ...base, ...bmField };
 }
@@ -213,6 +314,38 @@ export async function shortCircuitUnauthorizedTurn(
     : { text: '', pointers: [], volunteered: [], factsCount: 0, ...(bounded_memory ? { bounded_memory } : {}) };
 }
 
+async function resolveEnabledWithDeadline(
+  engine: BrainEngine,
+  explicitEnabled: boolean | undefined,
+  deadlineExpired: boolean,
+  bmFlagPromise?: Promise<boolean>,
+): Promise<{ bmEnabled: boolean; preActionCheckEnabled: boolean }> {
+  if (explicitEnabled === false) return { bmEnabled: false, preActionCheckEnabled: false };
+  if (explicitEnabled === true) {
+    return {
+      bmEnabled: true,
+      preActionCheckEnabled: deadlineExpired ? false : await isPreActionCheckEnabled(engine),
+    };
+  }
+  if (deadlineExpired) {
+    const peeked = peekBoundedMemoryEnabled(engine, undefined, { allowStale: true });
+    if (peeked !== null) return { bmEnabled: peeked, preActionCheckEnabled: false };
+    if (bmFlagPromise) {
+      const settled = await Promise.race([
+        bmFlagPromise.catch(() => false),
+        new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 10)),
+      ]);
+      return { bmEnabled: settled, preActionCheckEnabled: false };
+    }
+    return { bmEnabled: false, preActionCheckEnabled: false };
+  }
+  const [bmEnabled, preActionCheckEnabled] = await Promise.all([
+    bmFlagPromise ?? isBoundedMemoryEnabled(engine),
+    isPreActionCheckEnabled(engine),
+  ]);
+  return { bmEnabled, preActionCheckEnabled };
+}
+
 export async function attachTurnBoundedMemory(
   engine: BrainEngine,
   opts: AssembleTurnContextOpts,
@@ -224,23 +357,17 @@ export async function attachTurnBoundedMemory(
     prompt?: string;
     facts: readonly TurnContextFact[];
     armFailures: readonly BoundedMemoryCoverageFailure[];
+    bmFlagPromise?: Promise<boolean>;
   },
 ): Promise<TurnContextResult> {
   if (opts.boundedMemory?.enabled === false) return baseResult;
   const deadlineExpired = meta.deadlineAt !== undefined && Date.now() >= meta.deadlineAt;
-  let bmEnabled: boolean;
-  let preActionCheckEnabled = false;
-  if (opts.boundedMemory?.enabled === true) {
-    bmEnabled = true;
-    preActionCheckEnabled = deadlineExpired ? false : await isPreActionCheckEnabled(engine);
-  } else if (deadlineExpired) {
-    bmEnabled = peekBoundedMemoryEnabled(engine) === true;
-  } else {
-    [bmEnabled, preActionCheckEnabled] = await Promise.all([
-      isBoundedMemoryEnabled(engine),
-      isPreActionCheckEnabled(engine),
-    ]);
-  }
+  const { bmEnabled, preActionCheckEnabled } = await resolveEnabledWithDeadline(
+    engine,
+    opts.boundedMemory?.enabled,
+    deadlineExpired,
+    meta.bmFlagPromise,
+  );
   if (!bmEnabled) return baseResult;
   const extraFailures: BoundedMemoryCoverageFailure[] = [
     ...meta.armFailures,
@@ -255,11 +382,13 @@ export async function attachTurnBoundedMemory(
       affects_completeness: true,
     });
   }
+  const widenedPrivateRead = await isPrivacyWidenedForEngine(engine);
   const bounded_memory = await buildBoundedMemoryResponse({
     surface: opts.boundedMemory?.surface ?? 'turn_context_ipc',
     sourceId: opts.sourceId,
     allowedSources: [opts.sourceId],
     visibilityCeiling: 'world',
+    widenedPrivateRead,
     eligibility: meta.policy,
     sessionId: opts.sessionId,
     asOf: opts.boundedMemory?.asOf,
@@ -305,23 +434,17 @@ export async function attachPackBoundedMemory(
     degradedReason?: string;
     degradedStages: readonly DegradedStageEntry[];
     armFailures: readonly BoundedMemoryCoverageFailure[];
+    bmFlagPromise?: Promise<boolean>;
   },
 ): Promise<TurnContextResult> {
   if (opts.boundedMemory?.enabled === false) return packResult;
   const deadlineExpired = meta.deadlineAt !== null && Date.now() >= meta.deadlineAt;
-  let bmEnabled: boolean;
-  let preActionCheckEnabled = false;
-  if (opts.boundedMemory?.enabled === true) {
-    bmEnabled = true;
-    preActionCheckEnabled = deadlineExpired ? false : await isPreActionCheckEnabled(engine);
-  } else if (deadlineExpired) {
-    bmEnabled = peekBoundedMemoryEnabled(engine) === true;
-  } else {
-    [bmEnabled, preActionCheckEnabled] = await Promise.all([
-      isBoundedMemoryEnabled(engine),
-      isPreActionCheckEnabled(engine),
-    ]);
-  }
+  const { bmEnabled, preActionCheckEnabled } = await resolveEnabledWithDeadline(
+    engine,
+    opts.boundedMemory?.enabled,
+    deadlineExpired,
+    meta.bmFlagPromise,
+  );
   if (!bmEnabled) return packResult;
   const boundedSurface = opts.boundedMemory?.surface ?? 'context_pack_ipc';
   const packAllowedSources = [...new Set([...meta.sources, ...(opts.entityRefs ?? []).map((r) => r.sourceId)])];
@@ -338,12 +461,13 @@ export async function attachPackBoundedMemory(
       affects_completeness: true,
     });
   }
+  const widenedPrivateRead = !meta.remote || (await isPrivacyWidenedForEngine(engine));
   const bounded_memory = await buildBoundedMemoryResponse({
     surface: boundedSurface,
     sourceId: opts.sourceId,
     allowedSources: packAllowedSources,
     visibilityCeiling: !meta.remote && boundedSurface === 'context_pack_pull' ? 'private' : 'world',
-    widenedPrivateRead: !meta.remote || callerIsOwner(),
+    widenedPrivateRead,
     includeQuarantined: opts.includeQuarantined === true,
     eligibility: meta.policy,
     sessionId: opts.sessionId,
