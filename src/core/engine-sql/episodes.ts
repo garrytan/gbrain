@@ -30,6 +30,8 @@ export interface EpisodeState {
   asOf?: string;
   finished?: boolean;
   historical?: { fingerprint: string; next: number; cursor: Record<string, unknown>; done: boolean; page: number };
+  /** Rows and bytes the partition holds, expired rows included, kept by this store for enrollment `revision` (stats). */
+  stored?: { events: number; bytes: number; revision: number };
 }
 
 export interface EpisodeEnrollment extends EpisodeScope {
@@ -84,6 +86,9 @@ export class EpisodeStore {
   }
 
   async save(e: EpisodeEnrollment) {
+    // A save adds and removes no evidence, so totals kept for this revision hold for the next one. A writer that
+    // does not keep them leaves them behind its revision, and the next stats() counts again.
+    if (e.state.stored?.revision === e.revision) e.state.stored.revision = e.revision + 1;
     const updated = await this.db.executeRaw(
       `UPDATE episode_enrollments SET state=$1::text::jsonb, mode=$2, revision=revision+1, removal_epoch=$3
        WHERE epoch=$4 AND revision=$5 RETURNING revision`,
@@ -114,39 +119,74 @@ export class EpisodeStore {
     const conflicts = result.length ? await this.db.executeRaw(
       `SELECT event_id FROM episode_evidence WHERE epoch=$1 AND event_id IN (SELECT jsonb_array_elements_text($2::text::jsonb))
        GROUP BY event_id HAVING COUNT(*)>1`, [e.epoch, JSON.stringify(result.map(r => r.event_id))]) : [];
-    return { inserted: result.length, conflicts: conflicts.length, bytes: result.reduce((n, r) => n + Number(r.size), 0) };
+    const bytes = result.reduce((n, r) => n + Number(r.size), 0);
+    if (e.state.stored?.revision === e.revision) {
+      e.state.stored.events += result.length;
+      e.state.stored.bytes += bytes;
+    }
+    return { inserted: result.length, conflicts: conflicts.length, bytes };
   }
 
   async read(e: EpisodeEnrollment, revision: number) {
-    const cap = e.state.retained_events ?? 50000;
-    const rows = await this.db.executeRaw<{data: EpisodeObservation}>(
-      `SELECT data FROM episode_evidence WHERE epoch=$1 AND revision <= $2 AND expires_at > $3::timestamptz
-       ORDER BY revision,event_id,variant_hash LIMIT $4`, [e.epoch, revision, e.clock, cap + 1]);
-    if (rows.length > cap) throw failure('episodes_limit');
-    return rows.map(r => r.data);
+    return (await this.snapshot(e, revision)).rows;
   }
 
-  async stats(e: EpisodeEnrollment, revision = e.revision) {
+  /** Snapshot `revision`: its rows, with their count and earliest expiry (a query's coverage), in one read. */
+  async snapshot(e: EpisodeEnrollment, revision: number) {
+    const cap = e.state.retained_events ?? 50000;
+    const rows = await this.db.executeRaw<{data: EpisodeObservation; expires_at: string | Date}>(
+      `SELECT data,expires_at FROM episode_evidence WHERE epoch=$1 AND revision <= $2 AND expires_at > $3::timestamptz
+       ORDER BY revision,event_id,variant_hash LIMIT $4`, [e.epoch, revision, e.clock, cap + 1]);
+    if (rows.length > cap) throw failure('episodes_limit');
+    const expiry = rows.reduce<number | null>((min, r) => {
+      const at = new Date(r.expires_at).getTime();
+      return min === null || at < min ? at : min;
+    }, null);
+    return { rows: rows.map(r => r.data), count: rows.length, expiry: expiry === null ? null : new Date(expiry).toISOString() };
+  }
+
+  /** Rows and bytes the partition holds, expired rows included: the totals kept for this revision, else one count. */
+  private async present(e: EpisodeEnrollment) {
+    if (e.state.stored?.revision === e.revision) return e.state.stored;
+    const [row] = await this.db.executeRaw<{events: number; bytes: number}>(
+      `SELECT count(*)::int AS events,coalesce(sum(octet_length(data::text)),0)::bigint AS bytes FROM episode_evidence WHERE epoch=$1`,
+      [e.epoch]);
+    return e.state.stored = { events: Number(row.events), bytes: Number(row.bytes), revision: e.revision };
+  }
+
+  /**
+   * The active rows and bytes: the partition's totals less its expired rows, which prune keeps few. Reads the expired
+   * rows and one expiry, not the partition.
+   */
+  async stats(e: EpisodeEnrollment) {
+    const present = await this.present(e);
     const [row] = await this.db.executeRaw<{count: number; bytes: number; expiry: string | null}>(
-      `SELECT count(*)::int AS count,coalesce(sum(octet_length(data::text)),0)::bigint AS bytes,min(expires_at) AS expiry
-       FROM episode_evidence WHERE epoch=$1 AND revision <= $2 AND expires_at > $3::timestamptz`, [e.epoch, revision, e.clock]);
-    return { count: Number(row.count), bytes: Number(row.bytes), expiry: row.expiry ? new Date(row.expiry).toISOString() : null };
+      `SELECT count(*)::int AS count,coalesce(sum(octet_length(data::text)),0)::bigint AS bytes,
+         (SELECT min(expires_at) FROM episode_evidence WHERE epoch=$1 AND expires_at > $2::timestamptz) AS expiry
+       FROM episode_evidence WHERE epoch=$1 AND expires_at <= $2::timestamptz`, [e.epoch, e.clock]);
+    return { count: present.events - Number(row.count), bytes: present.bytes - Number(row.bytes),
+      expiry: row.expiry ? new Date(row.expiry).toISOString() : null };
   }
 
   async prune(e: EpisodeEnrollment) {
-    const [result] = await this.db.executeRaw<{removed: number; sealed: number}>(
+    const [result] = await this.db.executeRaw<{removed: number; bytes: number; sealed: number}>(
       `WITH expired AS (
          DELETE FROM episode_evidence WHERE epoch=$1 AND ctid IN
            (SELECT ctid FROM episode_evidence WHERE epoch=$1 AND expires_at <= $2::timestamptz LIMIT 500)
-         RETURNING event_id
+         RETURNING event_id,octet_length(data::text) AS size
        ), seals AS (
          INSERT INTO episode_replay_seals(epoch,locator)
          SELECT $1, sha256(convert_to($1::text || ':' || event_id,'UTF8')) FROM expired
          ON CONFLICT DO NOTHING RETURNING 1
-       ) SELECT (SELECT count(*)::int FROM expired) AS removed, (SELECT count(*)::int FROM seals) AS sealed`, [e.epoch, e.clock]);
+       ) SELECT (SELECT count(*)::int FROM expired) AS removed,(SELECT coalesce(sum(size),0)::bigint FROM expired) AS bytes,
+         (SELECT count(*)::int FROM seals) AS sealed`, [e.epoch, e.clock]);
     if (result.removed) {
       e.removal_epoch++;
       e.state.sealed = (e.state.sealed ?? 0) + result.sealed;
+      if (e.state.stored?.revision === e.revision) {
+        e.state.stored.events -= result.removed;
+        e.state.stored.bytes -= Number(result.bytes);
+      }
     }
     return result.removed;
   }

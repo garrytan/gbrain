@@ -2,8 +2,9 @@ import { createHash } from 'node:crypto';
 import { isVoiceRef } from '../voice-ref/identity.ts';
 import type { EpisodeInput, EpisodeObservation, EpisodePolicy, EpisodeRead, EpisodeScope } from './types.ts';
 
-export function failure(code: string): Error & { code: string } {
-  return Object.assign(new Error(code), { code });
+/** An episode error by registry code; `detail` names the specific limit or input behind it (the envelope's detail and why). */
+export function failure(code: string, detail?: string): Error & { code: string; detail?: string } {
+  return Object.assign(new Error(code), { code }, detail === undefined ? {} : { detail });
 }
 
 export function requireValid(value: unknown): asserts value {
