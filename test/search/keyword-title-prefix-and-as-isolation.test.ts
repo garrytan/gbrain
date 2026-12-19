@@ -565,13 +565,19 @@ for (const kind of testBackends()) {
       expect(bobWhois.isError).not.toBe(true);
       expect(allTextOf(bobWhois)).not.toContain('people/secret-contact');
 
-      // takes_scorecard grouped private journal is refused under --as bob-example
+      // takes_scorecard grouped journal remains allowed for local --as preview with member privacy filtering, while remote callers are refused
       const bobScorecard = await asBob.run(() =>
         withEnv({ GBRAIN_BACKUP_CHECK: '0' }, () =>
           dispatchToolCall(engine, 'takes_scorecard', { group_by: 'holder' }, asBob.context({ remote: false, sourceId: 'default' }))),
       );
-      expect(bobScorecard.isError).toBe(true);
-      expect(allTextOf(bobScorecard)).toContain('scorecard_group_by_local_only');
+      expect(bobScorecard.isError).not.toBe(true);
+      expect(JSON.parse(allTextOf(bobScorecard))).toMatchObject({ total_bets: 0, journal: { predictions: 0 }, groups: [] });
+      const remoteScorecard = await asBob.run(() =>
+        withEnv({ GBRAIN_BACKUP_CHECK: '0' }, () =>
+          dispatchToolCall(engine, 'takes_scorecard', { group_by: 'holder' }, { remote: true, sourceId: 'default' })),
+      );
+      expect(remoteScorecard.isError).toBe(true);
+      expect(allTextOf(remoteScorecard)).toContain('scorecard_group_by_local_only');
 
       // chronicle ontology redacts life/diary provenance under --as bob-example (plain-local control sees it)
       await engine.executeRaw(
@@ -819,15 +825,21 @@ for (const kind of testBackends()) {
       expect(bobQmRecall.isError).not.toBe(true);
       expect(allTextOf(bobQmRecall)).not.toContain(SENTINEL_QM);
 
-      // Brain owner --as alice-example: worldOnlyFacts(false) === false and owner's own private Facts fence stays visible
+      // Brain owner --as alice-example: worldOnlyFacts(false) === false (owner reads private facts via recall) while GST-3058 keeps ownerWidened() off outside MCP dispatch
       const asOwner = await openAsPreview(engine, 'alice-example', 'get', true);
       expect(await asOwner.run(async () => worldOnlyFacts(false))).toBe(false);
+      const ownerRecall = await asOwner.run(() =>
+        withEnv({ GBRAIN_BACKUP_CHECK: '0' }, () =>
+          dispatchToolCall(engine, 'memory_recall', { query: 'Harbor Lantern' }, asOwner.context({ remote: false, sourceId: 'default' }))),
+      );
+      expect(ownerRecall.isError).not.toBe(true);
+      expect(allTextOf(ownerRecall)).toContain('SYNTH_REMEMBER_PRIVATE_7742');
       const ownerGet = await asOwner.run(() =>
         withEnv({ GBRAIN_BACKUP_CHECK: '0' }, () =>
           dispatchToolCall(engine, 'get_page', { slug: 'notes/harbor-lantern-mixed', source_id: 'default' }, asOwner.context({ remote: false, sourceId: 'default' }))),
       );
       expect(ownerGet.isError).not.toBe(true);
-      expect(allTextOf(ownerGet)).toContain(SENTINEL_PRIVATE);
+      expect(allTextOf(ownerGet)).not.toContain(SENTINEL_PRIVATE);
       // --as owner with __all__ expands live sources even when hidden.size === 0; explicit non-hidden source succeeds under --as bob
       const ownerAllCtx = asOwner.context({ remote: false, sourceId: '__all__' }) as { localFederatedSourceIds?: string[] };
       expect(ownerAllCtx.localFederatedSourceIds).toContain('default');

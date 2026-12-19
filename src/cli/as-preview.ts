@@ -87,7 +87,7 @@ export async function openAsPreview(engine: BrainEngine, member: string | undefi
   const live = (await engine.listAllSources()).map(s => s.id).sort();
   const hidden = owner ? new Set<string>() : await hiddenPersonalSources(engine, live, memberId, false);
   const visible = live.filter(s => !hidden.has(s));
-  const access = { identity, ...(hidden.size ? { hiddenSources: [...hidden] } : {}), ...folder, applyRemoteReadPolicy: true, hidePrivate: !owner, owner, ownerReads: owner, lineage, ownerReadsRestricted: ownerReadsRestricted && lineage, audienceKindMembers, labelledOnly, privateReadableSources: [], privateFactSources: [] };
+  const access = { identity, ...(hidden.size ? { hiddenSources: [...hidden] } : {}), ...folder, applyRemoteReadPolicy: true, hidePrivate: !owner, owner, lineage, ownerReadsRestricted: ownerReadsRestricted && lineage, audienceKindMembers, labelledOnly, privateReadableSources: [], privateFactSources: [] };
   const { opError } = await import('../core/ops/contract.ts');
   const refuse = (source: string) => opError('permission_denied', `--as ${memberId}: source "${source}" is another member's personal source, so ${memberId} reads it only through a key whose grant names it.`,
     `Preview a source ${memberId} reads; gbrain access check shows what one of its keys reads.`);

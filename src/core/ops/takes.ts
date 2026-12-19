@@ -177,7 +177,7 @@ const takes_scorecard: Operation = {
     // W7: the grouped journal statistics are private. A remote caller that
     // asks for them is refused, never silently given today's output.
     const grouped = p.group_by !== undefined || p.min_n !== undefined;
-    if (grouped && appliesRemoteReadPolicy(ctx.remote)) {
+    if (grouped && ctx.remote !== false) {
       throw opError('scorecard_group_by_local_only', 'takes_scorecard: group_by and min_n read the private forecast journal and run only from the trusted local CLI.',
         'Omit group_by and min_n, or ask the brain owner to run gbrain takes scorecard --group-by on the brain host.');
     }

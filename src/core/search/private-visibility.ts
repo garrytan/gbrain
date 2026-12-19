@@ -519,7 +519,7 @@ export function ownerFenceView(holders: readonly string[] | undefined): { keepTa
 
 /** True when remote read policy applies (untrusted caller or local `--as <member>` preview). */
 export const appliesRemoteReadPolicy = (remote: boolean | undefined): boolean =>
-  remote !== false || currentCallerAccess().applyRemoteReadPolicy;
+  remote !== false || (callerAccessStore.getStore()?.applyRemoteReadPolicy === true);
 
 /**
  * GST-2089/GBRA-575: whether fact reads stay world-only (visibility = 'world', widened per row by privateFactSources).
