@@ -165,7 +165,8 @@ function resolveExistingRepairFailedMarkerPath(dataDir: string): string | null {
   try {
     const canonical = `${realpathSync(resolve(dataDir))}${REPAIR_FAILED_SUFFIX}`;
     if (canonical !== direct && existsSync(canonical)) return canonical;
-  } catch { /* dataDir does not exist yet */ }
+  } catch { // silent-read-ok: dataDir does not exist yet or cannot resolve canonically; direct marker path already checked above
+  }
   return null;
 }
 

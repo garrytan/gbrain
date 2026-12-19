@@ -1069,7 +1069,7 @@ export class PGLiteEngine implements BrainEngine {
     registerPgliteClosingMarker(this, () => markPgliteClosing(this._lock));
     let openDir = dataDir;
     if (dataDir) {
-      try { openDir = resolveLockedPgliteOpenDir(dataDir, this._lock.lockDir); const lockedFailed = readRepairFailedMarker(openDir); if (lockedFailed) throw (await import('./pglite-repair-consent.ts')).repairFailedRefusal(openDir, lockedFailed); if (this._lock !== this._adoptedLock) assertPgliteGraduationOpenable(openDir, 'locked'); assertSafePgliteDir(openDir, { command: 'pglite' }); this._savedConfig = { ...config, database_path: openDir }; }
+      try { openDir = resolveLockedPgliteOpenDir(dataDir, this._lock.lockDir); const lockedFailed = readRepairFailedMarker(openDir); if (lockedFailed) throw (await import('./pglite-repair-consent.ts')).repairFailedRefusal(openDir, lockedFailed); if (this._lock !== this._adoptedLock) assertPgliteGraduationOpenable(openDir, 'locked'); assertSafePgliteDir(openDir, { command: 'pglite' }); this._savedConfig = { ...config, database_path: openDir }; } // engine-dynamic-import-ok: refusal path only, keeps the consent graph off every open
       catch (error) { if (this._lock !== this._adoptedLock) await releaseLock(this._lock); this._lock = null; throw error; }
     }
     // Tier 3: optional snapshot fast-restore. Only applies to in-memory
