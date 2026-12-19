@@ -41,7 +41,11 @@ export interface TemporalApplyResult {
   unmatched: TemporalEvidence['unmatched'];
 }
 
-/** Relationship keys whose evidence this origin page owns (links rows + derived transitions + state rows it starts). */
+/**
+ * Relationship keys whose evidence this origin page owns (links rows + derived transitions), plus the state rows it
+ * starts that no other page holds a links row for. A relationship another page asserts (a person's `attended` edges
+ * live on the meeting pages) cannot change through this page's write, so a person with N meetings is not N keys.
+ */
 export async function relationshipKeysForOrigin(tx: Tx, pageId: number): Promise<RelationshipKey[]> {
   const rows = await tx.executeRaw<RelationshipKey>(
     `SELECT from_page_id, to_page_id, link_type FROM links
@@ -49,7 +53,11 @@ export async function relationshipKeysForOrigin(tx: Tx, pageId: number): Promise
      UNION
      SELECT from_page_id, to_page_id, link_type FROM link_transitions WHERE origin_page_id = $1
      UNION
-     SELECT from_page_id, to_page_id, link_type FROM link_relationships WHERE from_page_id = $1 AND scope = 'all'`,
+     SELECT lr.from_page_id, lr.to_page_id, lr.link_type FROM link_relationships lr
+      WHERE lr.from_page_id = $1 AND lr.scope = 'all'
+        AND NOT EXISTS (SELECT 1 FROM links l
+          WHERE l.from_page_id = lr.from_page_id AND l.to_page_id = lr.to_page_id AND l.link_type = lr.link_type
+            AND COALESCE(l.origin_page_id, l.from_page_id) <> $1)`,
     [pageId, temporalLinkTypes()]);
   return rows.map(r => ({ from_page_id: Number(r.from_page_id), to_page_id: Number(r.to_page_id), link_type: r.link_type }));
 }
