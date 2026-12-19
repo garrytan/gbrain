@@ -65,6 +65,7 @@ export interface SiblingCandidateQuery {
   excludeQuarantined?: boolean;
 }
 
+/** The `: <subject>` suffix match carries `title ILIKE` as well: it is implied by the lowercased LIKE, and idx_pages_trgm serves it. */
 export async function readIdentitySiblingCandidates(exec: LegacyUnscopedRead, sourceId: string, q: SiblingCandidateQuery): Promise<SiblingCandidateRow[]> {
   const priv = q.excludePrivate ? sqlFragment` AND ${trustedSql(privatePagesFilterForCaller('pages'))}` : sqlFragment``;
   const quarantined = q.excludeQuarantined ? sqlFragment` AND ${trustedSql(quarantineFilterFragment('pages'))}` : sqlFragment``;
@@ -72,7 +73,7 @@ export async function readIdentitySiblingCandidates(exec: LegacyUnscopedRead, so
   const limit = Math.max(0, Math.floor(q.limit));
   const { text, params } = renderFragment(sqlFragment`SELECT slug, title, type, frontmatter->>'identity' AS identity FROM pages
       WHERE source_id = ${sourceId} AND deleted_at IS NULL AND type = ANY(${[...q.types]}::text[])
-        AND (lower(title) = ${q.subject} OR lower(title) LIKE ${like})${priv}${quarantined}
+        AND (lower(title) = ${q.subject} OR (title ILIKE ${like} AND lower(title) LIKE ${like}))${priv}${quarantined}
       ORDER BY slug COLLATE "C" LIMIT ${limit}`);
   return exec.executeRaw<SiblingCandidateRow>(text, params);
 }

@@ -70,6 +70,21 @@ export function asksForCurrentState(query: string): boolean {
 interface EntityCandidate { id: number; slug: string; title: string; type: string | null; source_id: string }
 
 /**
+ * "The title occurs in the query", for a query short enough that probing
+ * `idx_pages_title_lower_hash` with each of its substrings beats reading every
+ * page (20k pages: 0.4 ms against 11 ms at 34 characters, 3.6 against 11 at 96).
+ * The probes grow with the square of the length, so a longer query scans. The
+ * series bounds are literals: from a parameter the planner assumes 1000 rows
+ * each and prices the statement toward JIT.
+ */
+const TITLE_PROBE_MAX_CHARS = 128;
+function titleInQuerySql(lowered: string): string {
+  const n = [...lowered].length;
+  return n > TITLE_PROBE_MAX_CHARS ? `strpos($1, lower(title)) > 0`
+    : `lower(title) = ANY(ARRAY(SELECT DISTINCT substr($1, i, l) FROM generate_series(1, ${n - 2}) AS i, generate_series(3, ${n}) AS l WHERE i + l <= ${n + 1}))`;
+}
+
+/**
  * The one entity page (person, company, organization, project, deal,
  * concept...) whose title the query mentions as a token run, readable under
  * `scope`. A title contained in a longer matched title is the same mention
@@ -95,7 +110,7 @@ export async function namedEntity(engine: BrainEngine, query: string, scope: Pag
     `SELECT p.id, p.slug, p.title, p.type, p.source_id
      FROM unnest(ARRAY(
        SELECT id FROM pages
-       WHERE title IS NOT NULL AND length(title) >= 3 AND strpos($1, lower(title)) > 0 AND deleted_at IS NULL${sourceFilter}
+       WHERE title IS NOT NULL AND length(title) >= 3 AND ${titleInQuerySql(lowered)} AND deleted_at IS NULL${sourceFilter}
      )) AS matched_ids(id)
      CROSS JOIN LATERAL (
        SELECT p.id, p.slug, p.title, p.type, p.source_id

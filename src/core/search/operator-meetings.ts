@@ -201,15 +201,27 @@ async function cleanFenceRows(engine: Partial<Pick<BrainEngine, 'readFenceOverla
  * editions fail closed on any non-empty timeline because live rows do not preserve historical row tiers.
  */
 async function cleanTimelineRows(engine: RowGateEngine, ref: { sourceId: string; slug: string }, hasTimeline: boolean, historical = false): Promise<boolean> {
-  if (!hasTimeline) return true;
-  if (historical || !engine.getTimeline || !engine.readRowTrustRows) return false;
+  const ids = await timelineRowIds(engine, ref, hasTimeline, historical);
+  if (!ids) return false;
+  const owned = await ownerTimelineRows(engine, ids);
+  return ids.every(id => owned.has(id));
+}
+
+/** The rows the timeline gate must find the owner's, or null when the page fails the gate without reading them. */
+async function timelineRowIds(engine: RowGateEngine, ref: { sourceId: string; slug: string }, hasTimeline: boolean, historical = false): Promise<number[] | null> {
+  if (!hasTimeline) return [];
+  if (historical || !engine.getTimeline || !engine.readRowTrustRows) return null;
   const entries = await engine.getTimeline(ref.slug, { sourceId: ref.sourceId, limit: TIMELINE_VERIFY_LIMIT });
-  if (entries.length >= TIMELINE_VERIFY_LIMIT) return false;
-  if (entries.length === 0) return true;
+  if (entries.length >= TIMELINE_VERIFY_LIMIT) return null;
   const ids = entries.map(entry => Number(entry.id));
-  if (ids.some(id => !Number.isFinite(id))) return false;
-  const rows = await engine.readRowTrustRows({ table: 'timeline_entries', ids });
-  return rows.length === ids.length && rows.every(row => !belowOwner(row.trust_tier) && row.flagged !== true && cleanOrigin(row.write_origin));
+  return ids.some(id => !Number.isFinite(id)) ? null : ids;
+}
+
+/** Which of the timeline rows are the owner's, unflagged and cleanly written: one read for however many pages they belong to. */
+async function ownerTimelineRows(engine: RowGateEngine, ids: readonly number[]): Promise<ReadonlySet<number>> {
+  if (ids.length === 0 || !engine.readRowTrustRows) return new Set();
+  const rows = await engine.readRowTrustRows({ table: 'timeline_entries', ids: [...ids] });
+  return new Set(rows.filter(row => !belowOwner(row.trust_tier) && row.flagged !== true && cleanOrigin(row.write_origin)).map(row => Number(row.id)));
 }
 
 /** The inline body a content gate reads, or null for a segmented, unread or absent one. */
@@ -283,14 +295,16 @@ export async function loadOperatorMeetings(engine: MeetingEngine, rows: readonly
         const read = meetingBody(page);
         if (!read || !isOperatorAuthoredMeetingContent(page.frontmatter, read.body, page.body_storage)) return null;
         const ref = { sourceId: row.source_id, slug: row.slug };
-        const [cleanFence, cleanTimeline] = await Promise.all([
+        const [cleanFence, timelineIds] = await Promise.all([
           cleanFenceRows(engine, ref, read.body),
-          cleanTimelineRows(engine, ref, read.hasTimeline),
+          timelineRowIds(engine, ref, read.hasTimeline),
         ]);
-        return cleanFence && cleanTimeline ? row : null;
+        return cleanFence && timelineIds ? { row, timelineIds } : null;
       }));
-      for (const row of verified) {
-        if (!row) continue;
+      const owned = await ownerTimelineRows(engine, verified.flatMap(v => v?.timelineIds ?? []));
+      for (const v of verified) {
+        if (!v || !v.timelineIds.every(id => owned.has(id))) continue;
+        const { row } = v;
         found.ids.add(Number(row.id));
         found.keys.add(operatorMeetingKey(row.source_id, row.slug));
       }
