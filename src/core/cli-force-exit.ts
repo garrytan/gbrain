@@ -255,9 +255,34 @@ export function currentExitCode(): number {
   return cliVerdict ?? 0;
 }
 
+/**
+ * A command that handles Ctrl-C itself (`gbrain sync` stops cleanly at the next file) still ends by that signal once its
+ * output is flushed, as an unhandled one would end it: a shell running a script only stops the script when the child
+ * died by SIGINT (an exit code, 130 included, lets `cmd; next` go on). Set it with the verdict, 128 + n.
+ */
+let cliSignal: NodeJS.Signals | null = null;
+
+export function setCliExitSignal(signal: NodeJS.Signals): void {
+  cliSignal = signal;
+}
+
+export function currentExitSignal(): NodeJS.Signals | null {
+  return cliSignal;
+}
+
+/** The real exit: by `currentExitSignal()` when one is set (its listeners removed first, so its default action runs), else `process.exit`. */
+function exitProcess(code: number): void {
+  if (cliSignal) {
+    process.removeAllListeners(cliSignal);
+    process.kill(process.pid, cliSignal);
+  }
+  process.exit(code);
+}
+
 /** Test seam — clears the verdict so each test starts clean. */
 export function _resetCliExitVerdictForTests(): void {
   cliVerdict = null;
+  cliSignal = null;
 }
 
 export interface FlushThenExitOpts {
@@ -308,7 +333,7 @@ export function flushThenExit(code: number, opts: FlushThenExitOpts = {}): void 
     if (realExitInitiated) return;
     realExitInitiated = true;
   }
-  const exit = opts.exit ?? ((c: number) => process.exit(c));
+  const exit = opts.exit ?? exitProcess;
   const streams: MinimalWritable[] = [
     opts.stdout ?? process.stdout,
     opts.stderr ?? process.stderr,
