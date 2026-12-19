@@ -129,7 +129,7 @@ function summarizeItem(item: ClassifiedRefresh): string {
 }
 
 /**
- * F0 + GST-7077: inspects active `gbrain sources refresh` rows and classifies
+ * F0: inspects active `gbrain sources refresh` rows and classifies
  * each one as live active/slow (wait & inspect, never --resume), provably
  * abandoned (dead owner + free lock on owner host, safe --resume),
  * recovery_required, or unknown liveness (remote host / unreadable lock, never

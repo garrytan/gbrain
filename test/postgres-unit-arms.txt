@@ -1057,7 +1057,7 @@ test/remember-batch-entity-7432.test.ts
 test/remember-cross-entity-duplicate-11411.test.ts
 test/remember-holding-trust-marker-10286.test.ts
 test/remember-pageless-entity-gst2446.test.ts
-test/remember-refresh-syncing-gst7077.test.ts
+test/remember-refresh-syncing-diagnosis.test.ts
 test/remember-restated-private-2875.test.ts
 test/remember-segmented-entity-9213.test.ts
 test/remember-share-gst2243.test.ts

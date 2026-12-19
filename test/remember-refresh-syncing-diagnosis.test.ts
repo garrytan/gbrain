@@ -1,5 +1,5 @@
 /**
- * GST-7077: remember refusal during a syncing worktree refresh, actionable
+ * Remember refusal during a syncing worktree refresh, actionable
  * doctor diagnosis, slow-vs-abandoned distinction, ON_MAIN_NOT_INDEXED catch-up,
  * and exactly one durable searchable fact across PGLite and PostgreSQL.
  *
@@ -39,7 +39,7 @@ import { withEnv } from './helpers/with-env.ts';
 import { page, setupRefreshFixture, type RefreshFixture } from './helpers/worktree-refresh-fixture.ts';
 
 const backends = testBackends();
-const dir = mkdtempSync(join(tmpdir(), 'gbrain-gst7077-'));
+const dir = mkdtempSync(join(tmpdir(), 'gbrain-refresh-diag-'));
 const cases: Array<{ engine: BrainEngine; database: GBrainConfig; close: () => Promise<void> }> = [];
 
 beforeAll(async () => {
@@ -178,7 +178,7 @@ test('slow active syncing refresh: remember refuses without journaling, doctor d
         });
         await atSyncing;
         const token = `cobaltlive${randomUUID().replace(/-/g, '').slice(0, 8)}`;
-        const provenance = 'gst7077-live-sync';
+        const provenance = 'refresh-diag-live-sync';
         try {
           const reqsBefore = await f.requestCount();
           const refused = await call(f, 'remember', { fact: `Alice Example tracks ${token}`, entity: ENTITY_SLUG, provenance });
@@ -260,7 +260,7 @@ test('abandoned syncing refresh (< 15 min): remember and doctor --json diagnose 
       async ({ f, target, pid, orphan }) => {
         _setRefreshFenceWaitForTests(0);
         const token = `amberabandoned${randomUUID().replace(/-/g, '').slice(0, 8)}`;
-        const provenance = 'gst7077-abandoned-resume';
+        const provenance = 'refresh-diag-abandoned-resume';
         const reqsBefore = await f.requestCount();
 
         // Outcome 1 + Outcome 3: refused without journaling, naming orphaned refresh & safe recovery.
@@ -316,7 +316,7 @@ test('ON_MAIN_NOT_INDEXED after owner_reclaim: retry during sync_deferred lag an
       async ({ f, target, old, orphan }) => {
         _setRefreshFenceWaitForTests(0);
         const token = `jadelaguntouched${randomUUID().replace(/-/g, '').slice(0, 8)}`;
-        const provenance = 'gst7077-lag-untouched';
+        const provenance = 'refresh-diag-lag-untouched';
 
         const refused = await call(f, 'remember', { fact: `Alice Example tracks ${token}`, entity: ENTITY_SLUG, provenance });
         expect(refused.isError).toBe(true);
@@ -347,7 +347,7 @@ test('ON_MAIN_NOT_INDEXED after owner_reclaim: retry during sync_deferred lag an
       async ({ f, target, old, orphan }) => {
         _setRefreshFenceWaitForTests(0);
         const token = `onyxlagedited${randomUUID().replace(/-/g, '').slice(0, 8)}`;
-        const provenance = 'gst7077-lag-edited';
+        const provenance = 'refresh-diag-lag-edited';
 
         await f.engine.executeRaw(`UPDATE persistence_worktree_refreshes SET updated_at=now()-interval '1 hour' WHERE id=$1::uuid`, [orphan.id]);
         expect(await resumeWorktreeRefreshes(f.engine)).toBe(1);
@@ -385,7 +385,7 @@ test('refresh_barrier=true during syncing refresh: remember defers pending, doct
         await withEnv({ GBRAIN_REFRESH_BARRIER: '1' }, async () => {
           resetWriteSwitches();
           const token = `quartzbarrier${randomUUID().replace(/-/g, '').slice(0, 8)}`;
-          const provenance = 'gst7077-barrier';
+          const provenance = 'refresh-diag-barrier';
           const deferred = await call(f, 'remember', { fact: `Alice Example tracks ${token}`, entity: ENTITY_SLUG, provenance });
           expect(deferred.isError).toBe(false);
           expect(deferred.body).toMatchObject({ status: 'pending', deferred: { refresh_id: orphan.id } });
@@ -441,14 +441,14 @@ test('doctor classifies recovery_required (< 15 min) and foreign-host refreshes 
         expect(String((staleRendered.fix as Record<string, any>).command)).toContain('sources writer status');
         expect(String((staleRendered.fix as Record<string, any>).command)).not.toContain('--resume');
 
-        const remoteRefused = await call(f, 'remember', { fact: 'Alice Example uses unknown host check', entity: ENTITY_SLUG, provenance: 'gst7077-remote' });
+        const remoteRefused = await call(f, 'remember', { fact: 'Alice Example uses unknown host check', entity: ENTITY_SLUG, provenance: 'refresh-diag-remote' });
         expect(remoteRefused.isError).toBe(true);
         expect(remoteRefused.body).toMatchObject({ error: 'unavailable', code: 'worktree_refreshing', retryable: true, not_admitted: true });
         expect(String(remoteRefused.body.message)).toContain('liveness is unknown');
         expect(String(remoteRefused.body.message)).toContain('do not assume abandoned from age alone');
         expect(String(remoteRefused.body.message)).not.toContain('--resume');
 
-        // 2a. recovery_required on foreign host (< 1 min) -> immediate warn with host_admin inspection fix (GST-1477: never guesses --resume/--abandon off-host).
+        // 2a. recovery_required on foreign host (< 1 min) -> immediate warn with host_admin inspection fix (never guesses --resume/--abandon off-host).
         const originalHostId = ((orphan.outcome as Record<string, any>).holder as { host_id: string }).host_id;
         await f.engine.executeRaw(`UPDATE persistence_worktree_refreshes SET state='recovery_required',created_at=now(),updated_at=now() WHERE id=$1::uuid`, [orphan.id]);
         const remoteRecCheck = await checkWorktreeRefreshStuck(f.engine);
@@ -476,7 +476,7 @@ test('doctor classifies recovery_required (< 15 min) and foreign-host refreshes 
 
 test('CLI: gbrain remember refusal and gbrain doctor --json surface actionable diagnosis on an abandoned syncing refresh', async () => {
   if (!backends.includes('pglite')) return;
-  const cliDir = mkdtempSync(join(tmpdir(), 'gbrain-gst7077-cli-'));
+  const cliDir = mkdtempSync(join(tmpdir(), 'gbrain-refresh-diag-cli-'));
   const home = join(cliDir, 'home');
   try {
     mkdirSync(join(home, '.gbrain'), { recursive: true });
@@ -556,7 +556,7 @@ test('edge cases: corrupt host.json fallback, completed-before-probe race, HTTP 
         );
 
         // 2. HTTP transport redaction: never exposes internal hostname, host_id, or raw PID digits.
-        const httpRefused = await call(f, 'remember', { fact: 'Alice Example HTTP check', entity: ENTITY_SLUG, provenance: 'gst7077-http' }, f.alpha, 'http');
+        const httpRefused = await call(f, 'remember', { fact: 'Alice Example HTTP check', entity: ENTITY_SLUG, provenance: 'refresh-diag-http' }, f.alpha, 'http');
         expect(httpRefused.isError).toBe(true);
         expect(httpRefused.body).toMatchObject({ error: 'unavailable', code: 'worktree_refreshing', retryable: true, not_admitted: true });
         const httpJson = JSON.stringify(httpRefused.body);
@@ -567,7 +567,7 @@ test('edge cases: corrupt host.json fallback, completed-before-probe race, HTTP 
         expect(httpJson).toContain('pid <redacted>');
 
         // 3. put_pages batch refusal: enriched orphaned diagnosis + batch request_id (not child request_id).
-        const batchReqId = `gst7077-batch-${randomUUID().slice(0, 8)}`;
+        const batchReqId = `refresh-diag-batch-${randomUUID().slice(0, 8)}`;
         const batchRefused = await call(f, 'put_pages', {
           request_id: batchReqId,
           source_id: f.alpha,
@@ -583,7 +583,7 @@ test('edge cases: corrupt host.json fallback, completed-before-probe race, HTTP 
 
         // 4. Corrupt GBRAIN_HOME/.gbrain/persistence/host.json: diagnostic failure in enrichWorktreeRefreshingError
         // must NOT throw or replace the original retryable worktree_refreshing refusal.
-        const badHome = mkdtempSync(join(tmpdir(), 'gbrain-gst7077-badhost-'));
+        const badHome = mkdtempSync(join(tmpdir(), 'gbrain-refresh-diag-badhost-'));
         try {
           mkdirSync(join(badHome, '.gbrain', 'persistence'), { recursive: true });
           writeFileSync(join(badHome, '.gbrain', 'persistence', 'host.json'), '{not-valid-json');

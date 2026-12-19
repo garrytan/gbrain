@@ -60,7 +60,7 @@ export function attachRefreshRefusalContext(error: OperationError, ctx: RefreshR
 }
 
 /**
- * GST-7077: non-blocking post-transaction diagnostic enrichment on a
+ * Non-blocking post-transaction diagnostic enrichment on a
  * `worktree_refreshing` refusal. Runs outside any DB transaction, never
  * replaces the original retryable refusal on diagnostic failure, never alters
  * recovery authority or write protection, and omits hostnames/host UUIDs so
