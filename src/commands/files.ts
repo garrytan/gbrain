@@ -608,6 +608,15 @@ async function verifyFiles(engine: BrainEngine) {
     }
     return sourceLocalPathCache.get(sid) ?? (repoPath ? String(repoPath) : null);
   };
+  // #4910: a row with no lane stamp is a file of the brain repo that sync recorded (an imported image: storage_path is
+  // relative to its source's tree, as in the git lane) or an upload made before writers stamped their lane. A file at
+  // that path in the owning source's tree is the row's own file; any other unstamped row is checked in the backend.
+  const inSourceTree = async (sourceId: unknown, storagePath: string): Promise<boolean> => {
+    const root = await gitRootFor(sourceId);
+    // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- the same root and storage_path the git-lane check below joins; only stat'ed here
+    const file = root === null ? null : join(root, storagePath);
+    return file !== null && existsSync(file) && statSync(file).isFile();
+  };
   const HASH_CHECK_MAX_BYTES = 10 * 1024 * 1024;
   const normalizeHash = (h: string) => h.replace(/^sha256:/, '');
 
@@ -619,7 +628,8 @@ async function verifyFiles(engine: BrainEngine) {
     }
     const storagePath = String(row.storage_path);
     const meta = (typeof row.metadata === 'string' ? JSON.parse(row.metadata) : row.metadata) as Record<string, unknown> | null;
-    if (meta?.storage === 'git') {
+    const lane = meta?.storage ?? null;
+    if (lane === 'git' || (lane === null && await inSourceTree(row.source_id, storagePath))) {
       const gitRoot = await gitRootFor(row.source_id);
       // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- gitRoot is the operator-written sources.local_path / sync.repo_path config; storage_path rows are banked exclusively by trusted-local writers (upload-raw's relative(writeRoot, dest) on the CLI, plus the localOnly file_upload op) — files verify is itself a CLI-only read that hash-compares and reports, never serves content
       const local = gitRoot ? join(gitRoot, storagePath) : null;
