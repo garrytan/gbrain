@@ -23,6 +23,9 @@ import {
 import type { SlugRootMode } from '../../core/sync-anchor.ts';
 import { buildLosslessWorkingTreeManifest, computeLosslessSyncDelta, mergeSyncManifests, type LosslessDelta } from '../../core/sync-delta.ts';
 import { formatUncheckableWarning, isPrunedUnreadableDir, isSubtreeExcludedDir, type UncheckablePath } from './uncheckable.ts';
+import { classifyRemovableVolumeTccFailure, removableVolumeTccOpError } from '../../core/macos-removable-volume.ts';
+import { hostMacOsVolumeProbe } from '../macos-removable-volume-host.ts';
+import { assertHostRemovableVolumeReadable } from '../macos-removable-volume-host.ts';
 import { confirmRenameIdentities, redecideHeldRename, type ConfirmedManifest } from '../../core/sync-rename-identity.ts';
 import {
   gitAsync,
@@ -364,6 +367,7 @@ async function resolveSyncRepo(engine: BrainEngine, opts: SyncOpts): Promise<{ d
   const connector = await runConnectorSync(engine, opts, false);
   if (connector) return { done: connector };
 
+  assertHostRemovableVolumeReadable(repoPath, { sourceId: opts.sourceId, operation: 'sync' });
   await validateSourceRepoState(engine, opts, repoPath);
 
   const gitContextRoot = await discoverSyncGitRoot(engine, opts, company, repoPath);
@@ -529,6 +533,8 @@ async function discoverSyncGitRoot(
   try {
     gitContextRoot = realpathSync(await discoverGitRootAsync(repoPath));
   } catch (err) {
+    const tcc = classifyRemovableVolumeTccFailure(repoPath, err, hostMacOsVolumeProbe());
+    if (tcc) throw removableVolumeTccOpError(tcc, { sourceId: opts.sourceId, operation: 'sync' });
     if (company) throw err;
     if (
       opts.dryRun ||
@@ -1020,7 +1026,7 @@ async function resolveWorkingTreeScope(
     return inScope(u.path) && !excluded(u.path) && (isSelectedForRun(u.path, syncOpts) || unsyncableReason(u.path, syncOpts) === 'malformed-path');
   });
   if (importWorkingTree && workingTreeUncheckable.length > 0) {
-    serr(formatUncheckableWarning(workingTreeUncheckable, 'working-tree sync'));
+    serr(formatUncheckableWarning(workingTreeUncheckable, 'working-tree sync', gitContextRoot));
   }
 
   let uncommittedDrift: { added: number; modified: number; deleted: number } | undefined;
