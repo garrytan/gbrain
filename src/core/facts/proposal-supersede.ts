@@ -406,7 +406,8 @@ export async function prepareProposalMutation(engine: BrainEngine, row: WriteReq
   const unchanged = async (tx: BrainEngine) => {
     const current = await store.get(tx, id, true);
     const [o, n] = await Promise.all([loadPairFact(tx, proposal.old_fact_id, true), loadPairFact(tx, proposal.new_fact_id, true)]);
-    if (current?.status !== proposal.status || !o || !n || !oldF || !newF || !sameFields(factFields(o), factFields(oldF)) || !sameFields(factFields(n), factFields(newF))) {
+    const sameScope = (x: PairFact, y: PairFact) => x.source_id === y.source_id && x.entity_slug === y.entity_slug && x.visibility === y.visibility;
+    if (current?.status !== proposal.status || !o || !n || !oldF || !newF || !sameScope(o, oldF) || !sameScope(n, newF) || !sameFields(factFields(o), factFields(oldF)) || !sameFields(factFields(n), factFields(newF))) {
       throw opError('revision_conflict', 'The proposal or its facts changed during preparation.',
         `Proposal ${id} or its facts changed while request ${row.request_id} was prepared, so nothing was applied. Review its current status, then decide it again if it still applies.`,
         { fix: proposalsFix(`Shows proposal ${id}'s current status, read-only.`) });
