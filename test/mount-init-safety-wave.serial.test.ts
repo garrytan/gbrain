@@ -2319,7 +2319,7 @@ describe('Pass 3 leaf guards (pglite-lock, resolve-ipc, resident-owner, skill-re
     // Engine-less database_url config stays postgres in toEngineConfig (Opus 5.5 #1)
     const { toEngineConfig } = await import('../src/core/config.ts');
     const pgUrlOnly = ['postgresql://u@db.example.invalid:5432/prod'].join('');
-    expect(toEngineConfig({ database_url: pgUrlOnly }).database_url).toBe(pgUrlOnly);
+    expect(toEngineConfig({ database_url: pgUrlOnly } as Parameters<typeof toEngineConfig>[0]).database_url).toBe(pgUrlOnly);
 
     // Contradictory engine='pglite' + database_url fails closed in probeStatus and engine status --probe --json
     const contraHome = join(base, 'contra-home');
