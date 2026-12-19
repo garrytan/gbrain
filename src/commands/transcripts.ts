@@ -397,6 +397,10 @@ async function runIngest(engine: BrainEngine, args: string[], dispatch: Pick<Cli
     setCliExitVerdict(2);
     return;
   }
+  // The --since last watermark never passes this moment, taken before any
+  // file is listed or read: a turn written after it may sit in a file this run
+  // read too early, or in one it never listed.
+  const scanStartedAt = new Date().toISOString();
   // The watermark fingerprint binds the USER-STATED spec, captured BEFORE
   // discovery expands it — binding expanded file lists would mint a new
   // fingerprint every time a harness writes a new session, so the all-lane
@@ -564,7 +568,8 @@ async function runIngest(engine: BrainEngine, args: string[], dispatch: Pick<Cli
   // sessions there.
   const attestsCoverage = parsed.since === undefined || parsed.since === 'last';
   if (result.cleanScan && result.maxSessionTs && attestsCoverage) {
-    await recordCompleted(engine, checkpointKey, [`since:${result.maxSessionTs}`]);
+    const through = result.maxSessionTs < scanStartedAt ? result.maxSessionTs : scanStartedAt;
+    await recordCompleted(engine, checkpointKey, [`since:${through}`]);
   }
 
   // --facts: ONE extractor invocation over every touched slug (including
