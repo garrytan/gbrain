@@ -420,13 +420,20 @@ const SAFE_DISPLAY_PG_PARAMS = new Set([
 function redactUrl(url: string): string {
   if (/^postgres(?:ql)?:\/\//i.test(url)) {
     const rest = url.replace(/^postgres(?:ql)?:\/\//i, '');
-    const qIdx = rest.search(/[?#]/);
+    const delimIdx = rest.search(/[/?#\\\s]/);
     const atIdx = rest.lastIndexOf('@');
-    if (qIdx >= 0 && qIdx < atIdx) {
+    if (
+      (delimIdx >= 0 && delimIdx < atIdx) ||
+      /\s/.test(rest) ||
+      /\b(?:password|sslpassword)\s*=/i.test(rest)
+    ) {
       return redactDisplayDatabasePath(url);
     }
     try {
       const u = new URL(`http://${rest}`);
+      if (atIdx >= 0 && !u.password && !u.username) {
+        return redactDisplayDatabasePath(url);
+      }
       if (u.password) u.password = '***';
       for (const [key, val] of [...u.searchParams.entries()]) {
         if (!SAFE_DISPLAY_PG_PARAMS.has(key.toLowerCase())) {

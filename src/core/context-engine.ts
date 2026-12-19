@@ -841,8 +841,10 @@ async function engineCorpusDir(
 ): Promise<string> {
   const configured = cfg?.dream?.synthesize?.session_corpus_dir;
   const { ensureGbrainHome, resolveGbrainHome } = await import('./gbrain-home.ts');
+  const { assertValidGbrainHomeForWrite } = await import('./gbrain-home-guard.ts');
   const { mkdirSync } = await import('node:fs');
   const { isAbsolute, join: joinPath } = await import('node:path');
+  assertValidGbrainHomeForWrite();
   let home: string;
   try {
     home = ensureGbrainHome();

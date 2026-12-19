@@ -566,7 +566,7 @@ export function workspaceRootHash(root: string): string {
 }
 
 export function pushStatusPathForRoot(root: string): string {
-  return join(ensureGbrainHome(), 'bootstrap', `push-status-${workspaceRootHash(root)}.json`);
+  return join(resolveGbrainHome(), 'bootstrap', `push-status-${workspaceRootHash(root)}.json`);
 }
 
 /** One parsed push-status record [D8: one reader, three formatters]. */
@@ -615,9 +615,10 @@ function pushStatusRootState(root: unknown): 'present' | 'gone' | 'unreadable' {
  * record of a workspace that no longer exists, or unreadable. Per-root files
  * win; the legacy global file is consulted only when none exist. */
 function classifyPushStatusFiles(): Array<PushStatusEntry | 'gone' | 'unreadable'> {
-  const dir = join(resolveGbrainHome(), 'bootstrap');
+  let dir: string;
   let names: string[] = [];
   try {
+    dir = join(resolveGbrainHome(), 'bootstrap');
     names = readdirSync(dir).filter((n) => PUSH_STATUS_FILE_RE.test(n));
   } catch {
     return [];
@@ -665,19 +666,29 @@ export function pushStatusRecordCounts(): { gone: number; unreadable: number } {
  * reader skips corrupt files silently; doctor pairs this with an empty read
  * to say "status present but unreadable" instead of saying nothing. */
 export function pushStatusFilesExist(): boolean {
-  const dir = join(resolveGbrainHome(), 'bootstrap');
   try {
+    const dir = join(resolveGbrainHome(), 'bootstrap');
     if (readdirSync(dir).some((n) => PUSH_STATUS_FILE_RE.test(n))) return true;
   } catch {
     /* fall through */
   }
-  return existsSync(pushStatusPath());
+  try {
+    return existsSync(pushStatusPath());
+  } catch { /* silent-read-ok: invalid GBRAIN_HOME reports no push-status files instead of throwing from read-only probe */
+    return false;
+  }
 }
 
 /** The per-root status for one workspace, or null. Direct keyed read first —
  * the scan is only a fallback for legacy records carrying a repoRoot field. */
 export function readPushStatusForRoot(root: string): PushStatusEntry | null {
-  return parsePushStatusFile(pushStatusPathForRoot(root)) ?? readPushStatuses().find((e) => e.repoRoot === root) ?? null;
+  let direct: PushStatusEntry | null = null;
+  try {
+    direct = parsePushStatusFile(pushStatusPathForRoot(root));
+  } catch { /* silent-read-ok: invalid GBRAIN_HOME falls back cleanly on read-only push-status lookup */
+    direct = null;
+  }
+  return direct ?? readPushStatuses().find((e) => e.repoRoot === root) ?? null;
 }
 
 /**
@@ -847,6 +858,7 @@ function writePushStatus(
   status: { ts: string; ok: boolean; reason?: string; ahead?: number; repoRoot: string; code?: string },
 ): void {
   try {
+    ensureGbrainHome();
     const p = pushStatusPathForRoot(status.repoRoot);
     mkdirSync(dirname(p), { recursive: true, mode: 0o700 });
     // tmp+rename (the writeReceipt pattern): a concurrent reader never sees a

@@ -42,6 +42,8 @@ import { probeStatus } from '../src/mcp/status-mode.ts';
 import { configureGatewayIfUninitialized } from '../src/core/ai/gateway.ts';
 import { cliRoutingProvider } from '../src/cli/fix-routing-provider.ts';
 import { getCliOptions, setCliOptions } from '../src/core/cli-options.ts';
+import { readHeartbeatTail } from '../src/core/context/hook-heartbeat.ts';
+import { pushStatusFilesExist, readPushStatusForRoot, readPushStatuses } from '../src/core/workspace-push.ts';
 import { withEnv } from './helpers/with-env.ts';
 
 function test(name: string, fn: () => void | Promise<unknown>): void {
@@ -1876,10 +1878,57 @@ describe('Pass 5 hardening (symmetric canonicalization + dangling symlink, self-
     writeFileSync(join(mOnlyHome, '.gbrain', 'config.json'), JSON.stringify({ engine: 'pglite', database_path: join(mOnlyRoot, 'missing-host-db') }), 'utf-8');
     writeFileSync(join(mOnlyHome, '.gbrain', 'mounts.json'), '{ malformed mounts', 'utf-8');
     const mOnlyDoc = await runCli(['doctor', '--json'], { home: mOnlyHome, cwd: mOnlyHome });
-    expect(mOnlyDoc.stdout + mOnlyDoc.stderr).not.toContain('"code": "brain_missing"');
+    const mOnlyParsed = JSON.parse(mOnlyDoc.stdout) as { code?: string; checks?: Array<{ name: string; status: string; message?: string }> };
+    expect(mOnlyParsed.code).not.toBe('brain_missing');
+    const mOnlyConn = mOnlyParsed.checks?.find((c) => c.name === 'connection');
+    expect(mOnlyConn?.status).toBe('fail');
+    expect(mOnlyConn?.message ?? '').toMatch(/mounts\.json|malformed|JSON/i);
     rmSync(join(mOnlyHome, '.gbrain', 'config.json'));
     const mOnlyDream = await runCli(['dream', '--json'], { home: mOnlyHome, cwd: mOnlyHome });
     expect(mOnlyDream.exitCode).not.toBe(0);
+
+    // 8. Pass 2 regressions: mounts redactUrl slash/backslash/libpq passwords, db-repair mount.database_url redaction,
+    //    readHeartbeatTail + workspace-push read-only safety under split-brain/relative GBRAIN_HOME
+    const slashDir = join(cleanRoot, 'pgslash');
+    mkdirSync(slashDir, { recursive: true });
+    const slashUrl = synthUrl('postgresql://', 'dave', '1234/SECRET_SLASH', 'db.example.com:5432/pgdb');
+    const addSlash = await runCli(['mounts', 'add', 'pgslash', '--path', slashDir, '--engine', 'postgres', '--db-url', slashUrl], { home: cleanHome, cwd: cleanHome });
+    expect(addSlash.exitCode).toBe(0);
+    expect(addSlash.stdout + addSlash.stderr).not.toContain('SECRET_SLASH');
+    const listSlash = await runCli(['mounts', 'list', '--json'], { home: cleanHome, cwd: cleanHome });
+    expect(listSlash.stdout).not.toContain('SECRET_SLASH');
+
+    const bslashDir = join(cleanRoot, 'pgbslash');
+    mkdirSync(bslashDir, { recursive: true });
+    const bslashUrl = synthUrl('postgresql://', 'dave', '5432\\SECRET_BSLASH', 'db.example.com:5432/pgdb');
+    const addBslash = await runCli(['mounts', 'add', 'pgbslash', '--path', bslashDir, '--engine', 'postgres', '--db-url', bslashUrl], { home: cleanHome, cwd: cleanHome });
+    expect(addBslash.exitCode).toBe(0);
+    expect(addBslash.stdout + addBslash.stderr).not.toContain('SECRET_BSLASH');
+
+    const pgUrlMountDir = join(cleanRoot, 'pg-url-repair');
+    mkdirSync(pgUrlMountDir, { recursive: true });
+    const pgUrlWithSecrets = [synthUrl('postgresql://', 'dave', '1234/SECRET_PW_DBR', 'db.example.com:5432/pgdb'), '?token=TOP_SECRET_TOK#FRAG_SECRET'].join('');
+    writeFileSync(
+      join(cleanHome, '.gbrain', 'mounts.json'),
+      JSON.stringify({ version: 1, mounts: [{ id: 'pg-url-dbr', path: pgUrlMountDir, engine: 'postgres', database_url: pgUrlWithSecrets }] }),
+      'utf-8',
+    );
+    const dbRepairPg = await runCli(['db-repair', '--brain', 'pg-url-dbr', '--json'], { home: cleanHome, cwd: cleanHome });
+    expect(dbRepairPg.exitCode).not.toBe(0);
+    expect(dbRepairPg.stdout + dbRepairPg.stderr).not.toContain('SECRET_PW_DBR');
+    expect(dbRepairPg.stdout + dbRepairPg.stderr).not.toContain('TOP_SECRET_TOK');
+    expect(dbRepairPg.stdout + dbRepairPg.stderr).not.toContain('FRAG_SECRET');
+
+    await withEnv({ HOME: splitRoot, GBRAIN_HOME: splitDot, DATABASE_URL: undefined, GBRAIN_DATABASE_URL: undefined }, async () => {
+      expect(await readHeartbeatTail(10)).toEqual([]);
+      expect(existsSync(join(splitDot, '.gbrain'))).toBe(false);
+      expect(readPushStatusForRoot(splitRoot)).toBeNull();
+      expect(existsSync(join(splitDot, '.gbrain'))).toBe(false);
+    });
+    withEnv({ HOME: splitRoot, GBRAIN_HOME: '~/.gbrain', DATABASE_URL: undefined, GBRAIN_DATABASE_URL: undefined }, () => {
+      expect(readPushStatuses()).toEqual([]);
+      expect(pushStatusFilesExist()).toBe(false);
+    });
   });
 });
 

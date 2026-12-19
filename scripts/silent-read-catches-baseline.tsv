@@ -387,7 +387,7 @@ src/commands/hook.ts#resolveBootstrapWorkspaceRoot<anon@1>	catch_empty	1
 src/commands/hook.ts#runHook	catch_empty	1
 src/commands/hook.ts#statusFileNotice	catch_empty	1
 src/commands/hook.ts#stopPushDebounceMs	catch_empty	1
-src/commands/hook.ts#stopPushIfDue	catch_empty	2
+src/commands/hook.ts#stopPushIfDue	catch_empty	1
 src/commands/import-calls.ts#callScopeStdio	catch_empty	1
 src/commands/import-calls.ts#listCallFiles>walk	catch_empty	1
 src/commands/import.ts#resealEmbeddingUsd	catch_empty	1

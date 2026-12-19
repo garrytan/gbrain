@@ -48,7 +48,7 @@ import {
 import { isAbsolute, join } from 'node:path';
 import { execFile, spawn } from '../core/spawn.ts';
 import { gitChildEnv } from '../core/git-env.ts';
-import { ensureGbrainHome, resolveGbrainHome } from '../core/gbrain-home.ts';
+import { ensureGbrainHome, resolveGbrainHome } from '../core/gbrain-home.ts'; import { assertValidGbrainHomeForWrite } from '../core/gbrain-home-guard.ts';
 import { loadConfig, type GBrainConfig } from '../core/config.ts';
 import {
   IPC_UNAVAILABLE, hookBudgetsForConfig, readIpcSecretForConfig,
@@ -458,11 +458,8 @@ function readProcessStdin(timeoutMs: number): Promise<string> {
  * their own swallow-and-heartbeat paths.
  */
 async function resolveHome(): Promise<string> {
-  try {
-    return ensureGbrainHome();
-  } catch {
-    return resolveGbrainHome();
-  }
+  assertValidGbrainHomeForWrite();
+  try { return ensureGbrainHome(); } catch { return resolveGbrainHome(); }
 }
 
 function ensureDir0700(dir: string): string {
@@ -1015,7 +1012,7 @@ async function stopPushIfDue(ws: string, io: HookIo): Promise<string> {
   try {
     // Written BEFORE the spawn so repeated fail-fast children stay debounced
     // on the healthy path; the [D20] failing-status bypass handles retries.
-    mkdirSync(join(resolveGbrainHome(), 'bootstrap'), { recursive: true, mode: 0o700 });
+    mkdirSync(join(ensureGbrainHome(), 'bootstrap'), { recursive: true, mode: 0o700 });
     const tmp = `${stateP}.tmp-${process.pid}`;
     writeFileSync(tmp, JSON.stringify({ ts: new Date(now).toISOString(), root }) + '\n', { mode: 0o600 });
     renameSync(tmp, stateP);

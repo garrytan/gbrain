@@ -18,6 +18,7 @@ import { homedir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import type { ToolCallRecord } from '../transcripts/claude-code-jsonl.ts';
 import { ensureGbrainHome, resolveGbrainHome } from '../gbrain-home.ts';
+import { assertValidGbrainHomeForWrite } from '../gbrain-home-guard.ts';
 import { seatReasonHint } from './seat.ts';
 
 /** #6316: the OpenClaw context engine's per-compaction checkpoint event. */
@@ -107,6 +108,7 @@ export function relayRefusalHeartbeat(hit: { pattern: string; fingerprint: strin
 
 /** Gbrain home resolver: the S3#10 choke point (create-or-resolve, fail-open). */
 async function resolveHome(): Promise<string> {
+  assertValidGbrainHomeForWrite();
   try {
     return ensureGbrainHome();
   } catch {
@@ -223,7 +225,7 @@ export async function writeHeartbeat(
 /** Last `n` heartbeat entries (oldest → newest). Doctor/status read surface. */
 export async function readHeartbeatTail(n: number): Promise<HookHeartbeatEntry[]> {
   try {
-    const p = await heartbeatPath();
+    const p = join(resolveGbrainHome(), 'integrations', 'hooks', 'heartbeat.jsonl');
     const raw = readFileSync(p, 'utf8');
     const lines = raw.split('\n').filter((l) => l.trim().length > 0);
     const out: HookHeartbeatEntry[] = [];
