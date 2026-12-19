@@ -39,8 +39,8 @@ import { checkMountPathBoundary, unsafeMountAddError } from '../core/mount-bound
 import { GBrainError } from '../core/types.ts';
 import { assertSafeMountPath } from './mount-path-guard.ts';
 import { assertValidGbrainHomeForWrite } from '../core/gbrain-home-guard.ts';
-import { assertSafePgliteDir, expandHomePrefixForPath, resolvePgliteDatabasePath, URL_SCHEME_RE } from '../core/pglite-path-guard.ts';
-import { redactUrlsInText, stripUrlSecrets } from '../core/url-redact.ts';
+import { assertSafePgliteDir, expandHomePrefixForPath, resolvePgliteDatabasePath } from '../core/pglite-path-guard.ts';
+import { redactDisplayDatabasePath } from '../core/url-redact.ts';
 
 function getMountsDir(): string { return configDir(); }
 // v0.40.3.0: GBRAIN_MOUNTS_PATH override exists for tests (libuv caches
@@ -61,9 +61,7 @@ function readMountsFile(path?: string): MountsFile {
   return { version: 1, mounts: entries };
 }
 
-function redactDisplayDatabasePath(p: string): string {
-  return URL_SCHEME_RE.test(p.trim()) ? stripUrlSecrets(redactUrlsInText(p.trim())) : p;
-}
+
 
 /** Write mounts.json atomically with 0600 perms (contains no secrets, but
  *  is per-user config alongside config.json which IS secret-bearing).

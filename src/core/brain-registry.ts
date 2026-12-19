@@ -576,7 +576,7 @@ export class BrainRegistry {
 }
 
 /** Convenience: build a registry from the default mounts.json location. */
-export function loadRegistry(mountsPath: string = getMountsPath()): BrainRegistry {
+export function loadRegistry(mountsPath?: string): BrainRegistry {
   return new BrainRegistry(loadMounts(mountsPath));
 }
 

@@ -76,6 +76,32 @@ export function stripUrlSecrets(text: string): string {
   return text.replace(/(\w[\w+.-]*:\/\/)([^\s/?#]*@)?([^\s/?#@]*)([^\s?#]*)(?:[?#]\S*)?/g, (_m, scheme: string, _user, host: string, path: string) => `${scheme}${host}${path}`);
 }
 
+const DISPLAY_URL_SCHEME_RE = /^([a-zA-Z][a-zA-Z0-9+.-]*:\/\/)(.*)$/s;
+
+/**
+ * Redact credentials from a persisted database_path string before displaying it
+ * in diagnostic output (mounts list, engine status). Safe no-op on normal local
+ * filesystem paths, while stripping userinfo (including spaces or slashes in
+ * passwords), query strings, fragments, embedded URLs, and libpq password=...
+ * tokens if a user misconfigured database_path with a connection string (#12625).
+ */
+export function redactDisplayDatabasePath(value: string): string {
+  const trimmed = value.trim();
+  const directUrl = DISPLAY_URL_SCHEME_RE.exec(trimmed);
+  if (directUrl) {
+    const [, scheme, rawRest] = directUrl;
+    const withoutQuery = rawRest.replace(/[?#].*$/s, '');
+    const atIdx = withoutQuery.lastIndexOf('@');
+    const hostAndPath = atIdx >= 0 ? withoutQuery.slice(atIdx + 1) : withoutQuery;
+    return `${scheme}${hostAndPath}`;
+  }
+  const normalizedEmbedded = value.replace(
+    /([a-zA-Z][a-zA-Z0-9+.-]*:\/\/)([^\s?#]*@)?([^\s/?#@]*)([^\s?#]*)(?:[?#]\S*)?/g,
+    (_m, scheme: string, _user, host: string, path: string) => `${scheme}${host}${path}`,
+  );
+  return stripUrlSecrets(redactUrlsInText(normalizedEmbedded));
+}
+
 /** `stripUrlSecrets` over every string inside a value (objects and arrays recursively); other values pass through. */
 export function stripUrlSecretsDeep<T>(value: T): T {
   if (typeof value === 'string') return stripUrlSecrets(value) as unknown as T;

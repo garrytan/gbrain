@@ -343,7 +343,6 @@ src/commands/embed.ts#embedAllStale	catch_empty	2
 src/commands/embed.ts#embedAllStale>embedOneKey	capability_refusal_swallowed	1	seen once the rule counts executeRawDirect, bare executeRawJsonb and awaited callbacks (PR review); fix by rethrowCapabilityRefusal(err)
 src/commands/embed.ts#preflightDimMismatch	catch_empty	2
 src/commands/embed.ts#runEmbedCore	catch_empty	1
-src/commands/engine-status.ts#mountFor	catch_empty	1
 src/commands/enrich.ts#retrieveEvidence	capability_refusal_swallowed	1
 src/commands/enrich.ts#retrieveEvidence	catch_empty	1
 src/commands/eval-cross-modal.ts#runBatchMode	catch_empty	1

@@ -162,17 +162,22 @@ export interface MountsBoundaryInspection {
 
 /** Read-only, non-throwing inspection of mounts.json for doctor and recovery surfaces. */
 export function inspectMountsFileBoundary(
-  mountsPath: string = getMountsPath(),
+  mountsPath?: string,
   opts?: MountBoundaryOptions & { exists?: boolean },
 ): MountsBoundaryInspection {
+  let displayPath = mountsPath ?? 'mounts.json';
+  if (mountsPath === undefined) {
+    try { displayPath = getMountsPath(); } catch { // silent-read-ok: displayPath fallback; loadMounts() below fails closed on invalid GBRAIN_HOME
+    }
+  }
   if (opts?.exists === false) {
-    return { mountsPath, exists: false, mounts: [], unsafeMounts: [], parseError: null };
+    return { mountsPath: displayPath, exists: false, mounts: [], unsafeMounts: [], parseError: null };
   }
   try {
     const mounts = loadMounts(mountsPath);
     const exists = opts?.exists ?? mounts.length > 0;
     return {
-      mountsPath,
+      mountsPath: displayPath,
       exists,
       mounts,
       unsafeMounts: findUnsafeMounts(mounts, opts),
@@ -180,7 +185,7 @@ export function inspectMountsFileBoundary(
     };
   } catch (err) { // silent-read-ok: doctor reports malformed mounts.json as a finding rather than throwing
     return {
-      mountsPath,
+      mountsPath: displayPath,
       exists: true,
       mounts: [],
       unsafeMounts: [],

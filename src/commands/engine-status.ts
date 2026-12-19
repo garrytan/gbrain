@@ -50,7 +50,7 @@ import {
   isSupabasePoolerUrl,
 } from '../core/connection-manager.ts';
 import { inspectLockHolder } from '../core/pglite-lock.ts';
-import { redactPgUrl, redactUrlsInText, stripUrlSecrets } from '../core/url-redact.ts';
+import { redactDisplayDatabasePath, redactPgUrl } from '../core/url-redact.ts';
 import {
   classifyPgAccessError,
   diagnoseDbConfig,
@@ -206,11 +206,7 @@ function fileEngine(fileCfg: GBrainConfig | null): 'postgres' | 'pglite' | 'rust
 
 /** Resolve the mount entry for a non-host brain, or null when unknown. */
 function mountFor(brainId: string): MountEntry | null {
-  try {
-    return loadMounts().find((m) => m.id === brainId) ?? null;
-  } catch {
-    return null;
-  }
+  return loadMounts().find((m) => m.id === brainId) ?? null;
 }
 
 async function runProbe(
@@ -332,11 +328,26 @@ export async function runEngineStatus(args: string[]): Promise<number> {
         brainId,
       };
     } else if (opts.probe && mount.engine) {
-      report.probe = await probeSafely(mount.engine, {
-        engine: mount.engine,
-        database_url: mount.database_url,
-        database_path: mount.database_path,
-      }, mount.database_path ?? null, mount.database_url ?? null, 'config-file', brainId);
+      const mountPathIssue = isPgliteKind(mount.engine) && mount.database_path !== undefined
+        ? inspectPgliteDatabasePath(mount.database_path)
+        : null;
+      if (mountPathIssue) {
+        report.probe = {
+          ok: false,
+          note: mountPathIssue.reason,
+          refusal: {
+            code: mountPathIssue.code,
+            reason: mountPathIssue.reason,
+            message: `${mountPathIssue.message} ${mountPathIssue.suggestion}`.trim(),
+          },
+        };
+      } else {
+        report.probe = await probeSafely(mount.engine, {
+          engine: mount.engine,
+          database_url: mount.database_url,
+          database_path: mount.database_path,
+        }, mount.database_path ?? null, mount.database_url ?? null, 'config-file', brainId);
+      }
     }
   } else {
     const cfg = loadConfig();
@@ -344,7 +355,9 @@ export async function runEngineStatus(args: string[]): Promise<number> {
     const source = getDbUrlSource() as PgDbUrlSource;
     const thin = isThinClient(cfg);
     const url = cfg?.database_url ?? null;
-    const pglitePathIssue = cfg?.database_path ? inspectPgliteDatabasePath(cfg.database_path) : null;
+    const pglitePathIssue = isPgliteKind(cfg?.engine) && cfg?.database_path !== undefined
+      ? inspectPgliteDatabasePath(cfg.database_path)
+      : null;
     const dataDir = pglitePathIssue ? null : (cfg?.database_path ?? (cfg?.engine === 'pglite' ? gbrainPath('brain.pglite') : null));
 
     report = {
@@ -400,6 +413,16 @@ export async function runEngineStatus(args: string[]): Promise<number> {
         report.probe = { ok: true, note: 'thin_client — no local engine to probe; the remote brain serves this machine' };
       } else if (!cfg) {
         report.probe = { ok: false, diagnosis: report.config_diagnosis };
+      } else if (pglitePathIssue) {
+        report.probe = {
+          ok: false,
+          note: pglitePathIssue.reason,
+          refusal: {
+            code: pglitePathIssue.code,
+            reason: pglitePathIssue.reason,
+            message: `${pglitePathIssue.message} ${pglitePathIssue.suggestion}`.trim(),
+          },
+        };
       } else {
         report.probe = await probeSafely(cfg.engine ?? 'postgres', toEngineConfig(cfg), dataDir, url, source, brainId);
       }
@@ -435,10 +458,22 @@ async function probeSafely(
   }
 }
 
+function isPgliteKind(kind: 'postgres' | 'pglite' | 'rust' | undefined): boolean {
+  if (!kind) return false;
+  switch (kind) {
+    case 'pglite': return true;
+    case 'postgres':
+    case 'rust': return false;
+    default: {
+      const unreachable: never = kind;
+      return unreachable;
+    }
+  }
+}
+
 function sanitizeDisplayDatabasePath(p: string | null | undefined): string | null {
-  if (!p) return null;
-  const issue = inspectPgliteDatabasePath(p);
-  return issue?.reason === 'path_is_url' ? stripUrlSecrets(redactUrlsInText(p.trim())) : p;
+  if (p == null) return null;
+  return p === '' ? '' : redactDisplayDatabasePath(p);
 }
 
 function printHuman(r: EngineStatusReport): void {
