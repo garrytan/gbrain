@@ -24,7 +24,7 @@
  */
 
 import { annotateTemporalRow, LIVENESS_EXEMPT_LINK_TYPES, temporalLinkJoinSql, TEMPORAL_LINK_SELECT_SQL, type TemporalAnnotation } from '../link-validity.ts';
-import type { BrainEngine, FactRow } from '../engine.ts';
+import type { BrainEngine, FactAttribution, FactRow } from '../engine.ts';
 import type { TrustTier } from '../trust/tier.ts';
 import type { ReadEligibility } from '../eligibility/policy.ts';
 import { trustFields, type TrustFields } from '../eligibility/labels.ts';
@@ -90,6 +90,8 @@ export interface EntityOpenThread {
   counterparty?: string | null;
   status?: string;
   loop_id?: number;
+  /** Additive: the speaker of the fact behind a commitment thread, when recorded; an assistant's renders "(assistant said)" as its fact line does. */
+  attributed_to?: FactAttribution;
   /** #5575 A6 (additive): the trust tier and short origin of the fact or timeline row behind the thread. */
   trust_tier?: TrustTier;
   origin?: string;
@@ -803,6 +805,7 @@ async function assembleCard(
       date: (f.valid_from ?? f.created_at).toISOString(),
       slug: pageSlug,
       source_id: sourceId,
+      ...(f.attributed_to ? { attributed_to: f.attributed_to } : {}),
       ...(pageTrust?.guest
         ? { trust_tier: pageTrust.trust_tier, origin: pageTrust.origin, guest: pageTrust.guest }
         : trustFields(f.trust_tier, f.write_origin)),

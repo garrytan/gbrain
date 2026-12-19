@@ -1245,7 +1245,7 @@ const oneLine = (s: string): string => s.replace(/\r\n|\r|\n/g, ' ');
 export const renderCardLine = (c: EntityCard, home?: string, untrusted = false): string =>
   `- **${oneLine(cardTitle(c, untrusted))}** → \`${c.entity.slug}\`${sourceNote(c, home)}${c.summary ? ` — ${cardSummary(c, oneLine(c.summary))}` : c.trust_tier ? ` — ${cardSummary(c, '')}` : ''}${c.relationship_note ? ` [${oneLine(c.relationship_note)}]` : ''} (${cardCalls(c, home)})`;
 export const renderThreadLine = (t: EntityOpenThread): string =>
-  `- [${t.kind}] ${labeled(t, oneLine(t.text))}${t.date ? ` (${t.date})` : ''}`;
+  `- [${t.kind}] ${t.attributed_to === 'assistant' ? '(assistant said) ' : ''}${labeled(t, oneLine(t.text))}${t.date ? ` (${t.date})` : ''}`;
 /** A quoted fact's fence closes on its own line (GST-687): its label rides the marker line and the slug and confidence follow the fence. */
 export const renderFactLine = (f: TurnContextFact): string =>
   `- ${f.attributed_to === 'assistant' ? '(assistant said) ' : ''}${labeled(f, f.quoted ? `${neutralizeForPrompt(f.fact).text}\n` : oneLine(neutralizeForPrompt(f.fact).text))}${f.entity_slug ? ` [${f.entity_slug}]` : ''} (${f.confidence.toFixed(2)})`;
