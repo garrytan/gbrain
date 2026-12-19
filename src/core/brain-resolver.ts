@@ -67,6 +67,17 @@ function readDotfileWalk(startDir: string): string | null {
   return null;
 }
 
+let warnedMountsUnreadable = false;
+
+/** Once per process: mounts.json could not be loaded, so a mount's folder no longer selects that mount. */
+function warnMountsUnreadable(e: unknown): void {
+  if (warnedMountsUnreadable) return;
+  warnedMountsUnreadable = true;
+  const why = e instanceof Error ? e.message : String(e);
+  process.stderr.write(`[gbrain] warning: the mounts registry could not be read (${why}). Until it is fixed, commands run inside `
+    + "a mount's folder use the host brain.\n");
+}
+
 /** Longest-prefix match: find the mount whose `path` contains `cwd`. */
 function longestPathPrefixMount(mounts: MountEntry[], cwd: string): MountEntry | null {
   // realpath both sides so a symlinked CWD can't forge a prefix match against a
@@ -128,11 +139,13 @@ export function resolveBrainId(
   let mounts: MountEntry[] = [];
   try {
     mounts = mountsLoader();
-  } catch {
+  } catch (e) {
     // mounts.json corruption shouldn't break brain resolution — fall through
     // to 'host'. BrainRegistry.getBrain will throw the actionable error if
-    // the caller actually tried to touch a mount.
+    // the caller named a mount; a mount picked only by the working directory
+    // cannot be told apart, so say once that the host brain was used.
     mounts = [];
+    warnMountsUnreadable(e);
   }
   const matched = longestPathPrefixMount(mounts, cwd);
   if (matched) {
