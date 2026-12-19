@@ -708,7 +708,7 @@ function buildPatterns(opts: ScanOpts): CompiledPattern[] {
           // nosemgrep: javascript.lang.security.audit.detect-non-literal-regexp.detect-non-literal-regexp -- compile-time literal; bounded quantifiers, pinned by test/secret-scan-perf.test.ts
           re: new RegExp(source(assignmentKey(afterEscape ? ESCAPE_BOUNDARY : '(?:^|[^A-Za-z0-9])')), 'gi'),
           entropyGated: true,
-          validate: assignmentValueIsSecretShaped,
+          validate: assignmentValueIsSecretShaped, subject: neutralizeRedactionMarkers,
           ...(afterEscape ? { afterEscape } : {}),
         });
       }
