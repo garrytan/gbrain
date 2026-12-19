@@ -20,7 +20,7 @@ import type { ReadEligibility } from '../eligibility/policy.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { readMemoryMomentEnvRaw } from '../memory-moment/contract-envelope.ts';
 import { opError } from '../ops/contract.ts';
-import { withTrustPromotion, withWriteTrust } from '../persistence/context.ts';
+import { currentWriteTrust, withTrustPromotion, withWriteTrust } from '../persistence/context.ts';
 import { loadStandingRules } from '../rules/section.ts';
 import { resolveExcludePrivatePages } from '../search/private-visibility.ts';
 import { effectiveWriteTrust, storedTrustTier, type TrustTier } from '../trust/tier.ts';
@@ -138,6 +138,13 @@ export async function saveScopedCorrection(
 
   const validFrom = toDateOrNull(input.valid_from, 'valid_from') ?? new Date();
   const validUntil = toDateOrNull(input.valid_until, 'valid_until');
+  if (validUntil !== null && validUntil.getTime() <= validFrom.getTime()) {
+    throw opError(
+      'invalid_params',
+      'valid_until must be strictly after valid_from.',
+      'Pass a valid_until timestamp later than valid_from.',
+    );
+  }
   const visibility: FactVisibility = input.visibility ?? 'world';
   const trustTier: TrustTier = input.trust_tier ?? (input.owner_confirmed ? 'user_confirmed' : 'operator_curated');
   const channel = input.write_channel ?? (trustTier === 'user_confirmed' ? 'cli:correct' : 'mcp:remember');
@@ -157,23 +164,6 @@ export async function saveScopedCorrection(
   if (/^(?:connector|import):/i.test(channel.trim()) || /^import:/i.test(input.provenance.trim())) {
     lowerTo.push('tool_observed');
   }
-  const writeTrust = effectiveWriteTrust({
-    channel: trustTier,
-    ...(lowerTo.length > 0 ? { lowerTo } : {}),
-    origin: {
-      channel,
-      ...(input.content_origin ? { content_origin: input.content_origin } : {}),
-    },
-  });
-
-  const newAuthority = classifyRuleAuthority({
-    trust_tier: writeTrust.tier,
-    write_origin: writeTrust.origin,
-    attributed_to: input.attributed_to ?? null,
-    source: input.provenance,
-    quoted: input.quoted === true,
-  });
-
   const encodedContext = encodeRuleContext(
     {
       v: 1,
@@ -189,6 +179,26 @@ export async function saveScopedCorrection(
   const replacesId = input.replaces ?? null;
 
   const result = await engine.transaction(async (tx) => {
+    // Respect any enclosing transaction's write-trust ceiling (withWriteTrust nests via min)
+    // before checking replacement authority or returning the saved authority.
+    const enclosingTrust = await currentWriteTrust(tx);
+    const effectiveLowerTo: TrustTier[] = enclosingTrust ? [...lowerTo, enclosingTrust.tier] : lowerTo;
+    const writeTrust = effectiveWriteTrust({
+      channel: trustTier,
+      ...(effectiveLowerTo.length > 0 ? { lowerTo: effectiveLowerTo } : {}),
+      origin: {
+        channel,
+        ...(input.content_origin ? { content_origin: input.content_origin } : {}),
+      },
+    });
+    const newAuthority = classifyRuleAuthority({
+      trust_tier: writeTrust.tier,
+      write_origin: writeTrust.origin,
+      attributed_to: input.attributed_to ?? null,
+      source: input.provenance,
+      quoted: input.quoted === true,
+    });
+
     const claimWithdrawn = await isFactWithdrawn(tx, sourceId, visibility, claim, input.entity_slug ?? null);
     if (claimWithdrawn) {
       throw opError(
@@ -434,7 +444,7 @@ async function scanPreferenceRuleRows(
         visibility: visibilityFilter,
         excludePrivate,
         excludeAuditRows: true,
-        eligibility,
+        eligibility: eligibility ?? {},
       });
       for (const r of rows) {
         if (seenRowIds.has(r.id)) continue;

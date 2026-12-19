@@ -548,7 +548,7 @@ export async function resolveEntitiesToPointers(
     if (selected.length >= maxPointers) break;
   }
   if (!selected.length) return null;
-  const overlaid = await overlaidBoundedRows(engine, selected.map((s) => s.row));
+  const overlaid = await overlaidBoundedRows(engine, selected.map((s) => s.row), { excludePrivate: opts.excludePrivate !== false });
   const pointers: ReflexPointer[] = selected.map((s, i) => ({
     display: displayForRow(s.row, displayByNorm), slug: s.slug, source_id: s.source_id,
     synopsis: safeSynopsis(overlaid[i]!), arm: s.arm, confidence: ARM_CONFIDENCE[s.arm], matchedNorm: s.matchedNorm,

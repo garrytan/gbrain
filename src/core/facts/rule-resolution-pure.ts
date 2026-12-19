@@ -602,9 +602,22 @@ function matchProjectLexicalFallback(
 
   const scopeGroupMaxSpec = new Map<string, number>();
   const directMatches = new Map<string, number>();
-  const projectRemaining = remaining.filter(
-    (c) => c.scope.project_id === qProject && (!c.scope.entity_slug || c.scope.entity_slug === qEntity),
-  );
+  const qSignal = normalizeScopeIdentifier(queryScope?.signal_category);
+  const projectRemaining = remaining.filter((c) => {
+    if (c.scope.project_id !== qProject) return false;
+    if (c.scope.entity_slug && c.scope.entity_slug !== qEntity) return false;
+    // Preserve explicit signal constraints during lexical fallback so a missing/unrelated signal
+    // never triggers a signal-narrowed rule unless its conjunctive exception matches.
+    if (findMatchedException(c.scope, c.exceptions, queryScope)) return true;
+    const hasSignalConstraint = Boolean(
+      c.scope.signal_category || (c.scope.applies_to_signals && c.scope.applies_to_signals.length > 0),
+    );
+    if (!hasSignalConstraint) return true;
+    if (qSignal !== null) {
+      return c.scope.signal_category === qSignal || Boolean(c.scope.applies_to_signals?.includes(qSignal));
+    }
+    return qAction === null;
+  });
 
   for (const c of projectRemaining) {
     const candParts = [
