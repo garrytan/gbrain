@@ -26,6 +26,7 @@
 
 import { retainToolWriteRequestId, awaitCommittedToolWrite, isPendingToolWrite } from '../tool-write-identity.ts';
 import Anthropic from '@anthropic-ai/sdk';
+import { anyAbortSignal } from '../../abort-signals.ts';
 import type { MinionJobContext, MinionJob } from '../types.ts';
 import { UnrecoverableError } from '../types.ts';
 import type {
@@ -895,9 +896,10 @@ export function makeSubagentHandler(deps: SubagentDeps) {
             : {}),
         };
 
-        const combinedSignal = mergeSignals(mergeSignals(ctx.signal, ctx.shutdownSignal), leaseLost.signal);
+        // Not AbortSignal.any: the SDK never removes its listener, which would tie every turn to the worker-lifetime shutdownSignal.
+        const turn = anyAbortSignal([ctx.signal, ctx.shutdownSignal, leaseLost.signal]);
         assistantMsg = await invokeAI({ ...chatInvocation('subagent_legacy', normalizeModelId(model), maxOutputTokens), cacheWriteTtl: '5m' },
-          () => client.create(params, { signal: combinedSignal, ...(hasAIInvocationGuard() ? { maxRetries: 0 } : {}) }), sdkInvocationUsage);
+          () => client.create(params, { signal: turn.signal, ...(hasAIInvocationGuard() ? { maxRetries: 0 } : {}) }), sdkInvocationUsage).finally(turn.dispose);
       } catch (err) {
         // Release lease eagerly on error so we don't starve capacity.
         clearInterval(leaseRenewTimer);
@@ -1431,24 +1433,6 @@ export function stripProviderPrefix(modelString: string): string {
 }
 
 // adaptContentBlocksToChatBlocks and asStringIfNotObject live in ./subagent-replay.ts.
-
-/**
- * Merge two AbortSignals into one. Fires when either source aborts. No-op
- * polyfill when AbortSignal.any isn't available yet (Node ≥ 20 has it).
- */
-function mergeSignals(a: AbortSignal, b: AbortSignal): AbortSignal {
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const anyFn = (AbortSignal as any).any;
-  if (typeof anyFn === 'function') return anyFn([a, b]) as AbortSignal;
-  // Manual merge.
-  const ac = new AbortController();
-  if (a.aborted || b.aborted) ac.abort();
-  else {
-    a.addEventListener('abort', () => ac.abort(), { once: true });
-    b.addEventListener('abort', () => ac.abort(), { once: true });
-  }
-  return ac.signal;
-}
 
 /**
  * Error thrown when acquireLease returns acquired=false. The worker
