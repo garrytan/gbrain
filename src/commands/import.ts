@@ -979,6 +979,8 @@ export async function runImport(
   }
   if (errors > 0 || workerFailed) preserveCompletedPaths();
   if (workerFailed) throw workerError;
+  if (signal?.aborted && shouldLogIngest({ imported, errors, chunksCreated }, logNoop)) await engine.logIngest({ source_type: 'directory', source_ref: dir, source_id: sourceId ?? 'default', pages_updated: importedSlugs, // a stopped run logs its imports: the resume skips them as unchanged
+    summary: `Import stopped (interrupted): Imported ${imported} pages, ${skipped} skipped, ${chunksCreated} chunks` }).catch(() => { /* best effort: the interruption stands */ });
   throwIfInterrupted();
 
   // v0.39 T7 — end-of-run schema mismatch warn. Fires ONCE per import,

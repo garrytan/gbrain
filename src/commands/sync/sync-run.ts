@@ -26,6 +26,7 @@ import { serr } from '../../core/console-prefix.ts';
 import { ItemRun } from '../../core/item-failure.ts';
 import { buildPartialResult } from '../../core/sync-lock.ts';
 import type { createProgress } from '../../core/progress.ts';
+import { shouldLogIngest } from '../import.ts';
 import type { SyncOpts, SyncResult } from '../sync.ts';
 import type { LegacyHolds } from './holds.ts';
 import { resolveSyncCheckpointSeconds, resolveSyncMaxCheckpointFailures, resolveSyncYieldEvery } from './checkpoint.ts';
@@ -275,7 +276,7 @@ export type PartialReason = 'timeout' | 'pull_timeout' | 'stall_timeout';
  */
 export async function partial(
   run: SyncRun,
-  plan: Pick<SyncPlan, 'lastCommit' | 'pin' | 'filtered'>,
+  plan: Pick<SyncPlan, 'lastCommit' | 'pin' | 'filtered' | 'opts' | 'repoPath'>,
   reason: PartialReason,
 ): Promise<SyncResult> {
   const { lastCommit, pin, filtered } = plan;
@@ -287,6 +288,19 @@ export async function partial(
     `[sync] banked ${run.bankedFiles} file(s) this run; next 'gbrain sync' resumes from ` +
     `the checkpoint (last_commit unchanged at ${(lastCommit ?? '').slice(0, 8)}).`,
   );
+  // The run that resumes skips the files banked here, so its ingest_log row never names their pages: this run logs
+  // its own (same #3969 gate as finalize). Not when the checkpoint died: the database is what failed.
+  if (!run.checkpointDead && shouldLogIngest({ imported: run.pagesAffected.length, errors: 0, chunksCreated: run.chunksCreated }, plan.opts.logNoop === true)) {
+    try {
+      await run.engine.logIngest({
+        ...(plan.opts.sourceId ? { source_id: plan.opts.sourceId } : {}),
+        source_type: 'git_sync',
+        source_ref: `${plan.repoPath} @ ${pin.slice(0, 8)}`,
+        pages_updated: [...run.pagesAffected],
+        summary: `Sync stopped (${reason}) after ${run.filesImported} files: +${filtered.added.length} ~${filtered.modified.length} -${filtered.deleted.length + run.swept} R${filtered.renamed.length} planned, ${run.chunksCreated} chunks`,
+      });
+    } catch { /* best effort — the partial result stands */ }
+  }
   // db-availability loop (4b): a dead checkpoint IS a DB-access failure by
   // construction — the checkpoint writer only gives up after exhausting the
   // retry-matcher's connection-class retries (#1794), so `conn_dropped` is
@@ -316,7 +330,7 @@ export async function partial(
  * can't persist, the pool is dead and nothing has drained — abort with zero
  * loss; the next run retries the whole range (content_hash short-circuits).
  */
-export async function abortUnpersistedPin(run: SyncRun, plan: Pick<SyncPlan, 'lastCommit' | 'pin' | 'filtered'>): Promise<SyncResult> {
+export async function abortUnpersistedPin(run: SyncRun, plan: Pick<SyncPlan, 'lastCommit' | 'pin' | 'filtered' | 'opts' | 'repoPath'>): Promise<SyncResult> {
   serr('[sync] checkpoint target write failed (pool unavailable) — aborting before import; nothing drained, next run retries.');
   run.checkpointDead = true;
   return await partial(run, plan, 'timeout'); // reason → checkpoint_unavailable
