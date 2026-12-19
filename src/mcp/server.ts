@@ -32,6 +32,7 @@ import { readOnlyServeSkipsResidentDuties } from '../core/direct-pool-profile.ts
 import { createReadOnlyEngine } from '../core/read-only-engine.ts';
 import { hookSessionCwd } from '../core/session-cwd.ts';
 import { stdioMemberIdentity } from '../core/access/caller.ts';
+import { withRequestSignal } from '../core/request-signal.ts';
 
 // The sized stdio transport moved to the engine-free lifecycle module the thin-client bridge shares.
 export { MCP_STDIO_MAX_MESSAGE_BYTES, mcpStdioTransport } from './stdio-lifecycle.ts';
@@ -285,6 +286,16 @@ export async function trackStdioRpc<T>(work: () => Promise<T>): Promise<T> {
 }
 
 /**
+ * A read op whose client sends `notifications/cancelled` runs as an aborted request (request-signal.ts), as a CLI-socket
+ * read whose client disconnects already does: the Postgres engine sends none of its remaining statements and frees its
+ * connections. The SDK answers nothing for a cancelled request, so finishing it would only hold the pool. A write is
+ * never cancelled: it was asked for, and it finishes whether or not anyone reads the receipt. @internal
+ */
+export function cancellableRead<T>(op: Pick<OperationMeta, 'scope' | 'mutating'> | undefined, signal: AbortSignal | undefined, fn: () => Promise<T>): Promise<T> {
+  return signal && op?.scope === 'read' && !op.mutating ? withRequestSignal(signal, fn) : fn();
+}
+
+/**
  * The stdio session surface: one mutable allow-set per process that
  * tools/list, dispatch, the capabilities resource, whoami and gbrain_status
  * read. `request_tools {surface}` widens it for this session only (never past
@@ -530,7 +541,7 @@ export async function startMcpServer(engine: BrainEngine, opts: { surface?: McpS
   // The MCP SDK's response type widened in 1.29 to allow a managed-task wrapper;
   // gbrain ops are synchronous, so we return the legacy `{ content, isError? }`
   // shape and cast through `any` (the SDK accepts it via the ServerResult union).
-  server.setRequestHandler(CallToolRequestSchema, async (request: any): Promise<any> => trackStdioRpc(() => withRequestConfigSnapshot(engine, async () => {
+  server.setRequestHandler(CallToolRequestSchema, async (request: any, extra: { signal?: AbortSignal }): Promise<any> => trackStdioRpc(() => cancellableRead(OPERATION_MANIFEST.find(o => o.name === request.params?.name), extra?.signal, () => withRequestConfigSnapshot(engine, async () => {
     const { name, arguments: params } = request.params;
     const [{ dispatchToolCall, dispatchRenderContext, requestMetaSessionId, hotMemoryOffIn, hotMemoryOnIn, includeMetaIn }, { getBrainHotMemoryMeta }] = await gate.awaitCall();
     // F4: status-only mode answers gbrain_status and refuses the rest until
@@ -598,7 +609,7 @@ export async function startMcpServer(engine: BrainEngine, opts: { surface?: McpS
       surfaceCeiling: session.surface, stdioSurface: session, revealTools: listing.reveal, isListed: listing.isListed, servedToClient: listing.servedToClient,
       resultRows,
     }), dispatchRenderContext);
-  })));
+  }))));
 
   const transport = mcpStdioTransport();
   bootPhase('mcp_connect');
