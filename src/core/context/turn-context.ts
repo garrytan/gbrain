@@ -1251,31 +1251,33 @@ async function assembleDelta(
           : await engine.listFactsKeyset(opts.sourceId, keysetAfter, keysetOpts);
         const kept = rows.slice(0, DELTA_FACT_FETCH_LIMIT);
         const probe = rows.length > DELTA_FACT_FETCH_LIMIT ? rows[DELTA_FACT_FETCH_LIMIT] : null;
+        const suppressRuleMeta = isHotMemoryRuleSuppressionActive(await getCorrectionMode(engine));
+        const suppressedIds = suppressRuleMeta ? new Set(kept.filter(isRuleMetaFact).map((r) => r.id)) : null;
+        const keptVisible = suppressedIds && suppressedIds.size > 0 ? kept.filter((r) => !suppressedIds.has(r.id)) : kept;
         const members = new Map<number, number>();
         // #5888: duplicates collapse to their newest representative, as in hot memory.
         let collapsed: Awaited<ReturnType<typeof collapseHotFacts<(typeof kept)[number]>>>;
         if (sources) {
-          const bySource = new Map<string, typeof kept>();
-          for (const r of kept) {
+          const bySource = new Map<string, typeof keptVisible>();
+          for (const r of keptVisible) {
             const src = r.source_id ?? opts.sourceId;
             bySource.set(src, [...(bySource.get(src) ?? []), r]);
           }
           const parts = await Promise.all([...bySource.entries()].map(([src, group]) => collapseHotFacts(engine, src, group, members)));
           const firstIdx = new Map<number, number>();
-          kept.forEach((r, i) => {
+          keptVisible.forEach((r, i) => {
             const rep = members.get(r.id) ?? r.id;
             if (!firstIdx.has(rep)) firstIdx.set(rep, i);
           });
           collapsed = parts.flat().sort((a, b) => (firstIdx.get(a.id) ?? 0) - (firstIdx.get(b.id) ?? 0));
         } else {
-          collapsed = await collapseHotFacts(engine, opts.sourceId, kept, members);
+          collapsed = await collapseHotFacts(engine, opts.sourceId, keptVisible, members);
         }
-        const visibleCollapsed = isHotMemoryRuleSuppressionActive(await getCorrectionMode(engine)) ? collapsed.filter((r) => !isRuleMetaFact(r)) : collapsed;
         // #8042: a remote reader gets a fact taken from third-party text quoted.
-        const shown: Array<(typeof visibleCollapsed)[number] & { quoted?: 'transcript' }> = remote ? await quoteFacts(engine, visibleCollapsed, opts.untrusted === true) : visibleCollapsed;
+        const shown: Array<(typeof collapsed)[number] & { quoted?: 'transcript' }> = remote ? await quoteFacts(engine, collapsed, opts.untrusted === true) : collapsed;
         acc.facts = {
           status: 'ok',
-          raw: kept.map((r) => ({ id: r.id, at: iso(r), repId: members.get(r.id) ?? r.id })),
+          raw: kept.map((r) => ({ id: r.id, at: iso(r), repId: members.get(r.id) ?? r.id, ...(suppressedIds?.has(r.id) ? { suppressed: true } : {}) })),
           overflowRow: probe ? { id: probe.id, at: iso(probe) } : null,
           facts: shown.map((r) => ({
             id: r.id,

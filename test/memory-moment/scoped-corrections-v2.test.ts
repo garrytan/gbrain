@@ -9,6 +9,8 @@ import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import { PGLiteEngine } from '../../src/core/pglite-engine.ts';
 import { assembleTurnContext } from '../../src/core/context/turn-context.ts';
+import { operations, type OperationContext } from '../../src/core/operations.ts';
+import type { GBrainConfig } from '../../src/core/config.ts';
 import {
   CORRECTION_MODE_CONFIG_KEY,
   CORRECTION_MODE_ENV,
@@ -1825,7 +1827,8 @@ for (const kind of testBackends()) {
       expect(scanErrRes.internal_diagnostic).toBe('scan_failed');
       expect(scanErrRes.wire).toEqual(CONSTANT_SILENT_WIRE_ENVELOPE);
 
-      // 6. assemblePack (card.recent_facts) and assembleDelta suppress rule_meta:v1 in draft_only
+      // 6. World-visible rule_meta:v1 is present in pack & delta when off, suppressed in draft_only,
+      //    AND opDelta advances stateless, stateful (>50 facts), and legacy since cursors without stalling.
       const suppressSrc = nextSource();
       await seedSource(suppressSrc);
       await engine.putPage(
@@ -1842,36 +1845,218 @@ for (const kind of testBackends()) {
         source_id: suppressSrc,
         claim: 'Never auto-send Gamma Example customer briefings.',
         disposition: 'draft_only',
+        audience_scope: 'world',
+        visibility: 'world',
         entity_slug: 'projects/gamma-example',
         provenance: 'owner DM',
         owner_confirmed: true,
         remote: false,
       });
-      await engine.setConfig(CORRECTION_MODE_CONFIG_KEY, 'draft_only');
+      await engine.setConfig(CORRECTION_MODE_CONFIG_KEY, 'off');
       try {
-        const pack = await assembleTurnContext(engine, {
+        const packOff = await assembleTurnContext(engine, {
           mode: 'pack',
           sourceId: suppressSrc,
           window: [{ role: 'user', text: 'Gamma Example customer briefings' }],
           entities: ['projects/gamma-example'],
         });
-        expect(pack.text).not.toContain('Never auto-send Gamma Example customer briefings');
-        expect((pack.facts ?? []).some((f) => f.id === suppressedRule.fact_id!)).toBe(false);
-        const cardHasRule = (pack.cards ?? []).some((c) =>
+        const offCardHasRule = (packOff.cards ?? []).some((c) =>
           (c.recent_facts ?? []).some((rf) => rf.id === String(suppressedRule.fact_id!)),
         );
-        expect(cardHasRule).toBe(false);
-
-        const delta = await assembleTurnContext(engine, {
+        expect(offCardHasRule).toBe(true);
+        const deltaOff = await assembleTurnContext(engine, {
           mode: 'delta',
           sourceId: suppressSrc,
           window: [],
           since: new Date(0).toISOString(),
         });
-        expect(delta.text).not.toContain('Never auto-send Gamma Example customer briefings');
-        expect((delta.facts ?? []).some((f) => f.id === suppressedRule.fact_id!)).toBe(false);
+        expect((deltaOff.facts ?? []).some((f) => f.id === suppressedRule.fact_id!)).toBe(true);
+
+        await engine.setConfig(CORRECTION_MODE_CONFIG_KEY, 'draft_only');
+        const packDraft = await assembleTurnContext(engine, {
+          mode: 'pack',
+          sourceId: suppressSrc,
+          window: [{ role: 'user', text: 'Gamma Example customer briefings' }],
+          entities: ['projects/gamma-example'],
+        });
+        expect(packDraft.text).not.toContain('Never auto-send Gamma Example customer briefings');
+        expect((packDraft.facts ?? []).some((f) => f.id === suppressedRule.fact_id!)).toBe(false);
+        const draftCardHasRule = (packDraft.cards ?? []).some((c) =>
+          (c.recent_facts ?? []).some((rf) => rf.id === String(suppressedRule.fact_id!)),
+        );
+        expect(draftCardHasRule).toBe(false);
+
+        const deltaDraft = await assembleTurnContext(engine, {
+          mode: 'delta',
+          sourceId: suppressSrc,
+          window: [],
+          since: new Date(0).toISOString(),
+        });
+        expect(deltaDraft.text).not.toContain('Never auto-send Gamma Example customer briefings');
+        expect((deltaDraft.facts ?? []).some((f) => f.id === suppressedRule.fact_id!)).toBe(false);
+
+        // Verify opDelta cursor advances past suppressed rule_meta:v1 across >50 subsequent facts
+        const deltaOp = operations.find((o) => o.name === 'delta')!;
+        const deltaCtx: OperationContext = {
+          engine,
+          config: {} as GBrainConfig,
+          logger: { info: () => {}, warn: () => {}, error: () => {} },
+          sourceId: suppressSrc,
+          dryRun: false,
+          remote: false,
+        };
+        await engine.executeRaw(
+          `UPDATE facts SET created_at = $1::timestamptz WHERE id = $2`,
+          [new Date(Date.now() - 90_000).toISOString(), suppressedRule.fact_id!],
+        );
+        for (let i = 0; i < 55; i += 1) {
+          const inserted = await engine.insertFact(
+            {
+              entity_slug: 'projects/gamma-example',
+              fact: `Gamma Example milestone update #${i} logged cleanly.`,
+              kind: 'event',
+              visibility: 'world',
+              source: 'owner DM',
+            },
+            { source_id: suppressSrc },
+          );
+          await engine.executeRaw(
+            `UPDATE facts SET created_at = $1::timestamptz WHERE id = $2`,
+            [new Date(Date.now() - 80_000 + i * 100).toISOString(), inserted.id],
+          );
+        }
+        const pastStart = new Date(Date.now() - 120_000).toISOString();
+        const page1 = (await deltaOp.handler(deltaCtx, {
+          source_id: suppressSrc,
+          session_id: 'delta-draft-only-session',
+          since: pastStart,
+          budget_tokens: 16000,
+        })) as { next_cursor?: { cursor?: string; since?: string }; facts?: Array<{ id: number }>; has_more?: boolean };
+        expect((page1.facts ?? []).some((f) => f.id === suppressedRule.fact_id!)).toBe(false);
+        expect(page1.next_cursor?.cursor).toBeTruthy();
+        expect((page1.facts ?? []).length).toBe(49);
+
+        const page2 = (await deltaOp.handler(deltaCtx, {
+          source_id: suppressSrc,
+          session_id: 'delta-draft-only-session',
+          budget_tokens: 16000,
+        })) as { facts?: Array<{ id: number }>; has_more?: boolean };
+        expect((page2.facts ?? []).some((f) => f.id === suppressedRule.fact_id!)).toBe(false);
+        expect((page2.facts ?? []).length).toBe(6);
+        const seenTotal = new Set([...(page1.facts ?? []).map((f) => f.id), ...(page2.facts ?? []).map((f) => f.id)]);
+        expect(seenTotal.size).toBe(55);
+
+        // Stateless cursor + legacy since advancement without delta_cursor_upgrade_required
+        const stat1 = (await deltaOp.handler(deltaCtx, {
+          source_id: suppressSrc,
+          since: pastStart,
+          budget_tokens: 16000,
+        })) as { next_cursor?: { cursor?: string; since?: string }; facts?: Array<{ id: number }> };
+        expect(stat1.next_cursor?.cursor).toBeTruthy();
+        const stat2 = (await deltaOp.handler(deltaCtx, {
+          source_id: suppressSrc,
+          cursor: stat1.next_cursor!.cursor,
+          budget_tokens: 16000,
+        })) as { facts?: Array<{ id: number }> };
+        expect(new Set([...(stat1.facts ?? []).map((f) => f.id), ...(stat2.facts ?? []).map((f) => f.id)]).size).toBe(55);
       } finally {
         await engine.unsetConfig(CORRECTION_MODE_CONFIG_KEY);
+      }
+
+      // 7. Punctuation-variant + bare-entity + non-preference cross-scope withdrawal isolation
+      //    AND >240-char withdrawn predecessor replaces_claim suppression
+      const p2Src = nextSource();
+      await seedSource(p2Src);
+      const punctA = await captureScopedCorrection(engine, {
+        source_id: p2Src,
+        project_id: 'alpha-example',
+        claim: 'Never auto-send external memos.',
+        disposition: 'draft_only',
+        provenance: 'owner DM',
+        owner_confirmed: true,
+        remote: false,
+      });
+      const punctB = await captureScopedCorrection(engine, {
+        source_id: p2Src,
+        project_id: 'beta-example',
+        claim: 'Never auto-send external memos',
+        disposition: 'draft_only',
+        provenance: 'owner DM',
+        owner_confirmed: true,
+        remote: false,
+      });
+      await withdrawScopedCorrection(engine, { source_id: p2Src, fact_id: punctA.fact_id!, remote: false });
+      const resPunctB = await resolveOwnerDirectRules(engine, {
+        source_id: p2Src,
+        project_id: 'beta-example',
+        session: { room_type: 'owner_direct', remote: false, brain_audience: 'personal' },
+      });
+      expect(resPunctB.active_rule_count).toBe(1);
+      expect(resPunctB.wire.outcome === 'items' ? resPunctB.wire.items[0]!.fact_id : -1).toBe(punctB.fact_id!);
+
+      const bareSrc = nextSource();
+      await seedSource(bareSrc);
+      const bareA = await captureScopedCorrection(engine, {
+        source_id: bareSrc,
+        entity_slug: 'acme-example',
+        project_id: 'alpha-example',
+        claim: 'Draft quarterly updates for board review.',
+        disposition: 'draft_only',
+        provenance: 'owner DM',
+        owner_confirmed: true,
+        remote: false,
+      });
+      const bareB = await captureScopedCorrection(engine, {
+        source_id: bareSrc,
+        entity_slug: 'acme-example',
+        project_id: 'beta-example',
+        claim: 'Draft quarterly updates for board review',
+        disposition: 'draft_only',
+        provenance: 'owner DM',
+        owner_confirmed: true,
+        remote: false,
+      });
+      await withdrawScopedCorrection(engine, { source_id: bareSrc, fact_id: bareA.fact_id!, remote: false });
+      const resBareB = await resolveOwnerDirectRules(engine, {
+        source_id: bareSrc,
+        entity_slug: 'acme-example',
+        project_id: 'beta-example',
+        session: { room_type: 'owner_direct', remote: false, brain_audience: 'personal' },
+      });
+      expect(resBareB.active_rule_count).toBe(1);
+      expect(resBareB.wire.outcome === 'items' ? resBareB.wire.items[0]!.fact_id : -1).toBe(bareB.fact_id!);
+
+      const longSrc = nextSource();
+      await seedSource(longSrc);
+      const longClaim = 'Always draft partner update before sending out externally. '.repeat(6).trim();
+      expect(longClaim.length).toBeGreaterThan(240);
+      const longPred = await captureScopedCorrection(engine, {
+        source_id: longSrc,
+        claim: longClaim,
+        disposition: 'allow',
+        provenance: 'owner DM',
+        owner_confirmed: true,
+        remote: false,
+      });
+      const longSucc = await captureScopedCorrection(engine, {
+        source_id: longSrc,
+        claim: 'Always draft partner updates on Fridays only.',
+        disposition: 'draft_only',
+        replaces: longPred.fact_id!,
+        provenance: 'owner DM',
+        owner_confirmed: true,
+        remote: false,
+      });
+      expect(longSucc.status).toBe('superseded');
+      await withdrawScopedCorrection(engine, { source_id: longSrc, fact_id: longPred.fact_id!, remote: false });
+      const longRes = await resolveOwnerDirectRules(engine, {
+        source_id: longSrc,
+        session: { room_type: 'owner_direct', remote: false, brain_audience: 'personal' },
+      });
+      expect(longRes.wire.outcome).toBe('items');
+      if (longRes.wire.outcome === 'items') {
+        expect(longRes.wire.items[0]!.fact_id).toBe(longSucc.fact_id!);
+        expect(longRes.wire.items[0]!.replaces_claim).toBeNull();
       }
     }, 60_000);
   });
