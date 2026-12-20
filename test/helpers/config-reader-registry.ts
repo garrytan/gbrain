@@ -59,7 +59,6 @@ export const INTERNAL_CONFIG_STATE: readonly InternalConfigState[] = [
   { key: 'access.restrictions_present', reason: 'sticky member-access marker a v282 trigger sets once a page names readers or a member exists (search/private-visibility.ts); clearing it would send remote reads down the unrestricted fast path' },
   { key: '_internal.link_extraction_generation', reason: 'link-extraction watermark generation (link-extraction-watermark.ts)' },
   { key: '_internal.brain.audience_origin', reason: 'marks automatic init/setup brain.audience=personal stamps so explicit shared declarations or multi-user conversion take precedence (facts/writeback-audience.ts, #11372)' },
-  { key: '_internal.episodes.personal_default_epoch', reason: 'marks the auto-enrolled personal-default execution history epoch so scheduled sync and lifecycle guards distinguish it from manual enrollments (episodes/personal-default.ts)' },
   { key: 'extract.all_db.links_progress', reason: 'cross-rerun links-walk resume state for gbrain extract all --source db (core/extract-db-progress.ts, #10477)' },
   { key: 'code.cluster_generation', reason: 'code-intel traversal cache generation counter' },
   { key: 'embedding_migration.state', reason: 'gbrain migrate-embeddings resume state' },

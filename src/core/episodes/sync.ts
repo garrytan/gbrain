@@ -5,7 +5,6 @@ import { portableSlice } from './portable.ts';
 import { checkPartition, episodeStatus, localCursorKey, localPolicy, localPolicyDir, normalizeRows, publish, requireOwner } from './service.ts';
 import {
   ensurePersonalDefaultEpisodesEnrollment,
-  isPersonalDefaultEpoch,
   needsPersonalDefaultEpisodesEnrollment,
   resolvePersonalEpisodesEligibility,
 } from './personal-default.ts';
@@ -119,7 +118,7 @@ export async function loadEnrolledPolicy(engine: BrainEngine, sourceId: string, 
 export async function syncEpisodes(engine: BrainEngine, sourceId: string, project: string, deadline = Date.now() + 12000, force = true, scheduledAt = Date.now()) {
   await requireOwner(engine);
   const { e: start, p } = await loadEnrolledPolicy(engine, sourceId, project);
-  if (await isPersonalDefaultEpoch(engine, start.epoch)) {
+  if (start.state.personal_default === true) {
     const eligibility = await resolvePersonalEpisodesEligibility(engine);
     if (!eligibility.eligible) throw failure('episodes_disabled');
   }
@@ -233,7 +232,7 @@ async function due(engine: BrainEngine, now: Date) {
     }
     const e = await episodeTransaction(engine, async store => store.enrollment(p.source_id));
     if (!e || e.epoch !== epoch || e.mode !== 'enabled' || e.policy_hash !== digest(JSON.stringify(p))) continue;
-    if (await isPersonalDefaultEpoch(engine, e.epoch)) {
+    if (e.state.personal_default === true) {
       const eligibility = await resolvePersonalEpisodesEligibility(engine);
       if (!eligibility.eligible) continue;
     }
@@ -256,7 +255,7 @@ export async function episodesDue(engine: BrainEngine, now: Date) {
 }
 
 export async function syncDueEpisodes(engine: BrainEngine, now: Date, deadline: number) {
-  await ensurePersonalDefaultEpisodesEnrollment(engine).catch(() => undefined);
+  await ensurePersonalDefaultEpisodesEnrollment(engine);
   const p = await due(engine, now);
   if (!p) return { more: false, code: 'not_due' };
   return syncEpisodes(engine, p.source_id, p.project, deadline, false, now.getTime());

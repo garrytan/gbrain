@@ -410,10 +410,18 @@ export async function lookupPageVoiceRefs(
 export async function collectStoredVoiceRefLinks(
   engine: Pick<BrainEngine, 'executeRaw'>,
   sourceId: string,
+  voiceRefs?: readonly string[],
 ): Promise<Array<{ slug: string; link: VoiceRefTurnLink }>> {
   if (!isValidSourceId(sourceId)) {
     throw new Error(`Invalid source_id for voice_ref scan: ${sourceId}`);
   }
+  const filterRefs = voiceRefs ? [...new Set(voiceRefs.filter((r) => isVoiceRef(r)))] : null;
+  if (filterRefs && filterRefs.length === 0) return [];
+  const filterClause = filterRefs
+    ? ` AND jsonb_typeof(r.data->'links') = 'array' AND EXISTS (SELECT 1 FROM jsonb_array_elements(r.data->'links') elem WHERE elem->>'voice_ref' = ANY($3::text[]))`
+    : '';
+  const limitClause = filterRefs ? ' LIMIT 200' : '';
+  const params: unknown[] = filterRefs ? [sourceId, VOICE_REF_RAW_SOURCE, filterRefs] : [sourceId, VOICE_REF_RAW_SOURCE];
   const rows = await engine.executeRaw<{ slug: string; data: unknown }>(
     `SELECT p.slug, r.data
      FROM raw_data r
@@ -421,14 +429,16 @@ export async function collectStoredVoiceRefLinks(
      WHERE p.source_id = $1
        AND r.source = $2
        AND p.deleted_at IS NULL
-       AND ${rederiveHiddenSql('pages', 'p')}
-     ORDER BY p.slug COLLATE "C"`,
-    [sourceId, VOICE_REF_RAW_SOURCE],
+       AND ${rederiveHiddenSql('pages', 'p')}${filterClause}
+     ORDER BY p.slug COLLATE "C"${limitClause}`,
+    params,
   );
+  const refSet = filterRefs ? new Set(filterRefs) : null;
   const out: Array<{ slug: string; link: VoiceRefTurnLink }> = [];
   for (const row of rows) {
     const parsed = parseVoiceRefPageRawData(row.data);
     for (const link of parsed.links) {
+      if (refSet && !refSet.has(link.voice_ref)) continue;
       out.push({ slug: row.slug, link });
     }
   }

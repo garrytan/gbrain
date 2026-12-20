@@ -692,6 +692,7 @@ const episode_query: Operation = {
             const voiceLinks = await resolvePersonalArchiveVoiceLinks(ctx.engine, refs, {
               remote: false,
               config: ctx.config,
+              brainId: ctx.brainId,
             });
             if (Object.keys(voiceLinks).length > 0) {
               return { ...result, voice_links: voiceLinks };

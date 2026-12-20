@@ -1,7 +1,7 @@
 import { randomBytes, randomUUID } from 'node:crypto';
-import { constants, mkdir, open, unlink, writeFile } from 'node:fs/promises';
+import { access, constants, mkdir, open, unlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { configDir } from '../config.ts';
+import { configDir, configPath } from '../config.ts';
 import type { BrainEngine } from '../engine.ts';
 import { episodeOwner, episodeTransaction, episodeWriter, type EpisodeEnrollment, type EpisodeState, type EpisodeStore } from '../engine-sql/episodes.ts';
 import { boundedFile, type Fixture } from './portable.ts';
@@ -36,6 +36,15 @@ export async function appendLocalEpisodeStreamLines(streamPath: string, payload:
   }
 }
 
+export async function localConfigFileExists(): Promise<boolean> {
+  try {
+    await access(configPath());
+    return true;
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code !== 'ENOENT';
+  }
+}
+
 function policyPath(epoch: string) {
   requireValid(/^[a-f0-9-]{36}$/.test(epoch));
   return join(localPolicyDir(), `${epoch}.json`);
@@ -59,20 +68,21 @@ export function checkPartition(e: EpisodeEnrollment | null, scope: Selection, re
   }
 }
 
-function initialState(p: EpisodePolicy, when: string, manifest?: string): EpisodeState {
+function initialState(p: EpisodePolicy, when: string, manifest?: string, personalDefault?: boolean): EpisodeState {
   return {
     enrolled: when, readers: manifest ? [] : p.readers, retention: p.retention_days ?? 30, retained_events: p.retained_events ?? DEFAULT_RETAINED_EVENTS,
     daily: { day: when.slice(0, 10), events: 0, bytes: 0 }, next: 0, manifest,
+    ...(personalDefault ? { personal_default: true } : {}),
     inputs: Object.fromEntries(p.inputs.map(input => [input.id, {
       stamp: 0, cursor: manifest ? {} : { fence: true }, attempts: 0, due: 0, gaps: {},
     }])),
   };
 }
 
-export async function enableEpisodes(engine: BrainEngine, policy: EpisodePolicy) {
+export async function enableEpisodes(engine: BrainEngine, policy: EpisodePolicy, opts?: { personalDefault?: boolean }) {
   await requireOwner(engine);
   const p = parsePolicy(policy);
-  const enrolled = initialState(p, new Date().toISOString());
+  const enrolled = initialState(p, new Date().toISOString(), undefined, opts?.personalDefault);
   const { portableSlice } = await import('./portable.ts');
   for (const input of p.inputs) {
     if (input.origin === 'capy' || input.origin === 'agentrun') {
@@ -134,6 +144,9 @@ export async function stopEpisodes(engine: BrainEngine, scope: Selection, mode: 
     e.removal_epoch++;
     if (mode === 'revoked') e.state.readers = [];
     await store.save(e);
+    if (e.state.personal_default === true) {
+      await store.setConfig('episodes.personal_default.enabled', 'false');
+    }
     return { epoch: e.epoch, mode };
   });
 }
@@ -167,6 +180,9 @@ export async function purgeEpisodes(engine: BrainEngine, scope: Selection, token
     if (preview) return { count, bytes, token, epoch: e.epoch, purged: false };
     if (token !== tokenOrPreview || !Number.isSafeInteger(expires) || expires < now || expires > now + 300000) throw failure('episodes_confirmation');
     await store.purge(e);
+    if (e.state.personal_default === true) {
+      await store.setConfig('episodes.personal_default.enabled', 'false');
+    }
     return { count, bytes, epoch: e.epoch, purged: true };
   });
   if (result.purged) {

@@ -29,6 +29,7 @@ export interface EpisodeState {
   manifest?: string;
   asOf?: string;
   finished?: boolean;
+  personal_default?: boolean;
   historical?: { fingerprint: string; next: number; cursor: Record<string, unknown>; done: boolean; page: number };
 }
 
@@ -74,9 +75,17 @@ export class EpisodeStore {
     return row ? { ...row, revision: Number(row.revision), removal_epoch: Number(row.removal_epoch), clock: new Date(row.clock).toISOString() } : null;
   }
 
+  async sourceHasAnyPages(sourceId: string): Promise<boolean> {
+    const occupied = await this.db.executeRaw('SELECT 1 FROM pages WHERE source_id=$1 LIMIT 1', [sourceId]);
+    return occupied.length > 0;
+  }
+
+  async setConfig(key: string, value: string): Promise<void> {
+    await this.db.setConfig(key, value);
+  }
+
   async enroll(scope: EpisodeScope, incarnation: string, epoch: string, hash: string, state: EpisodeState) {
-    const occupied = await this.db.executeRaw('SELECT 1 FROM pages WHERE source_id=$1 LIMIT 1', [scope.source_id]);
-    if (occupied.length) throw failure('episodes_invalid');
+    if (await this.sourceHasAnyPages(scope.source_id)) throw failure('episodes_invalid');
     await this.db.executeRaw(
       `INSERT INTO episode_enrollments (source_incarnation,epoch,project,tenant,room,policy_hash,state)
        VALUES ($1,$2,$3,$4,$5,$6,$7::text::jsonb)`,

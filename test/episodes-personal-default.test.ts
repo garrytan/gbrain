@@ -31,7 +31,7 @@ import {
   stopPersonalDefaultEpisodes,
 } from '../src/core/episodes/personal-default.ts';
 import { episodesDue, syncDueEpisodes, syncEpisodes } from '../src/core/episodes/sync.ts';
-import { episodeStatus, localPolicyDir, queryEpisodes } from '../src/core/episodes/service.ts';
+import { enableEpisodes, episodeStatus, localPolicyDir, purgeEpisodes, queryEpisodes, stopEpisodes } from '../src/core/episodes/service.ts';
 import { ARCHIVE_TIMEZONE_KEY, runTranscriptArchive } from '../src/core/transcripts/archive.ts';
 import { archiveMessageId } from '../src/core/transcripts/archive-message-id.ts';
 import {
@@ -705,6 +705,90 @@ describe('Personal-brain private-by-default execution history + voice-ref linkag
       expect(serialized).not.toContain(audioCanary);
       expect(serialized).not.toContain(reasoningCanary);
       expect(serialized).toContain('"unknown_fields":["error_code","reason"]');
+    });
+  });
+
+  test('review hardening: corrupt config.json fails closed, occupied/soft-deleted/git source refused, manual remote-reader enrollment refused, disable+purge stays off, and voice_links honors mount/opt-out/archive-off/ambiguity', async () => {
+    await withDisposableHome(async (homeDir) => {
+      await engine.setConfig('brain.audience', 'personal');
+
+      // 1. Corrupt config.json fails closed as config_unreadable even when DB brain.audience=personal.
+      const gbrainDir = join(homeDir, '.gbrain');
+      mkdirSync(gbrainDir, { recursive: true });
+      writeFileSync(join(gbrainDir, 'config.json'), '{not-valid-json');
+      expect(await resolvePersonalEpisodesEligibility(engine, { brainId: 'host' })).toMatchObject({
+        eligible: false,
+        source: 'config_unreadable',
+      });
+      rmSync(join(gbrainDir, 'config.json'));
+
+      // 2. Occupied (including soft-deleted page) or git-backed source named 'episodes' is refused.
+      await engine.executeRaw("INSERT INTO sources (id, name, local_path) VALUES ('episodes', 'User Repo', '/tmp/user-repo')");
+      expect(await episodesDue(engine, new Date())).toBe(false);
+      expect((await ensurePersonalDefaultEpisodesEnrollment(engine, { config: null, brainId: 'host' })).enrolled).toBe(false);
+      await engine.executeRaw("UPDATE sources SET local_path = NULL WHERE id = 'episodes'");
+      await engine.putPage('notes/soft-del', { type: 'note', title: 'Soft Del', compiled_truth: 'x', timeline: '' }, { sourceId: 'episodes' });
+      await engine.executeRaw("UPDATE pages SET deleted_at = now() WHERE source_id = 'episodes' AND slug = 'notes/soft-del'");
+      expect(await episodesDue(engine, new Date())).toBe(false);
+      expect((await ensurePersonalDefaultEpisodesEnrollment(engine, { config: null, brainId: 'host' })).enrolled).toBe(false);
+      await engine.executeRaw("DELETE FROM pages WHERE source_id = 'episodes'");
+
+      // 3. Manual enrollment with remote readers on episodes/personal is never treated as personal-default.
+      const manualJsonl = join(homeDir, 'manual.jsonl');
+      writeFileSync(manualJsonl, '');
+      await enableEpisodes(engine, {
+        source_id: PERSONAL_EPISODES_DEFAULT_SOURCE,
+        tenant: 'personal',
+        project: PERSONAL_EPISODES_DEFAULT_PROJECT,
+        room: 'local',
+        dictionary: ['bash'],
+        readers: ['oauth_client:manual-reader'],
+        inputs: [{ id: 'm1', origin: 'portable', producer: 'p1', principal: 'pr1', path: manualJsonl }],
+      });
+      expect((await ensurePersonalDefaultEpisodesEnrollment(engine, { config: null, brainId: 'host' })).enrolled).toBe(false);
+      expect((await recordPersonalEpisodeEvents(engine, [
+        { event_id: 'e1', kind: 'tool_result', status: 'ok', run_id: 'r1', tool: 'bash' },
+      ], { config: null, brainId: 'host' })).recorded).toBe(0);
+      const prevManual = await purgeEpisodes(engine, { source_id: PERSONAL_EPISODES_DEFAULT_SOURCE, project: PERSONAL_EPISODES_DEFAULT_PROJECT }, 'preview');
+      await purgeEpisodes(engine, { source_id: PERSONAL_EPISODES_DEFAULT_SOURCE, project: PERSONAL_EPISODES_DEFAULT_PROJECT }, prevManual.token as string);
+
+      // 4. Personal-default enrollment disabled via standard stopEpisodes + purged stays OFF (never auto-re-enrolls!).
+      const enr = await ensurePersonalDefaultEpisodesEnrollment(engine, { config: null, brainId: 'host' });
+      expect(enr.enrolled).toBe(true);
+      await stopEpisodes(engine, { source_id: PERSONAL_EPISODES_DEFAULT_SOURCE, project: PERSONAL_EPISODES_DEFAULT_PROJECT }, 'disabled');
+      expect(await engine.getConfig(PERSONAL_EPISODES_ENABLED_KEY)).toBe('false');
+      const prevPd = await purgeEpisodes(engine, { source_id: PERSONAL_EPISODES_DEFAULT_SOURCE, project: PERSONAL_EPISODES_DEFAULT_PROJECT }, 'preview');
+      await purgeEpisodes(engine, { source_id: PERSONAL_EPISODES_DEFAULT_SOURCE, project: PERSONAL_EPISODES_DEFAULT_PROJECT }, prevPd.token as string);
+      expect(await episodesDue(engine, new Date())).toBe(false);
+
+      // 5. voice_links isolation: mounted brain (even with transcripts.archive.enabled=on), opted-out brain, archive-disabled brain all return {}; ambiguous 2-turn match returns status='ambiguous'.
+      await engine.setConfig(PERSONAL_EPISODES_ENABLED_KEY, 'on');
+      await engine.setConfig('transcripts.archive.enabled', 'on');
+      await engine.executeRaw("INSERT INTO sources (id, name) VALUES ('conversations', 'Conversations') ON CONFLICT DO NOTHING");
+      await engine.putPage('conversations/day-1', { type: 'note', title: 'Day 1', compiled_truth: 't1', timeline: '' }, { sourceId: 'conversations' });
+      await engine.putPage('conversations/day-2', { type: 'note', title: 'Day 2', compiled_truth: 't2', timeline: '' }, { sourceId: 'conversations' });
+      const ambigRef = makeVoiceRef({ channel: 'telegram', chat_id: 'ambig-c', message_id: 'ambig-m' });
+      await upsertPageVoiceRefLinks(engine, { sourceId: 'conversations', slug: 'conversations/day-1', links: [{ voice_ref: ambigRef, turn_id: 'turn-a', channel: 'telegram' }] });
+      await upsertPageVoiceRefLinks(engine, { sourceId: 'conversations', slug: 'conversations/day-2', links: [{ voice_ref: ambigRef, turn_id: 'turn-b', channel: 'telegram' }] });
+
+      // Mounted brain gets {} even when transcripts.archive.enabled=on!
+      expect(await resolvePersonalArchiveVoiceLinks(engine, [ambigRef], { config: null, brainId: 'work-mount' })).toEqual({});
+      // Host personal brain sees sorted ambiguous match!
+      const ambigRes = await resolvePersonalArchiveVoiceLinks(engine, [ambigRef], { config: null, brainId: 'host' });
+      expect(ambigRes[ambigRef]).toMatchObject({
+        status: 'ambiguous',
+        transcripts: [
+          { slug: 'conversations/day-1', turn_id: 'turn-a' },
+          { slug: 'conversations/day-2', turn_id: 'turn-b' },
+        ],
+      });
+      // Opted-out personal episodes returns {}!
+      await engine.setConfig(PERSONAL_EPISODES_ENABLED_KEY, 'false');
+      expect(await resolvePersonalArchiveVoiceLinks(engine, [ambigRef], { config: null, brainId: 'host' })).toEqual({});
+      // Archive disabled returns {}!
+      await engine.setConfig(PERSONAL_EPISODES_ENABLED_KEY, 'on');
+      await engine.setConfig('transcripts.archive.enabled', 'false');
+      expect(await resolvePersonalArchiveVoiceLinks(engine, [ambigRef], { config: null, brainId: 'host' })).toEqual({});
     });
   });
 });
