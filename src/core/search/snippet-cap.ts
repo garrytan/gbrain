@@ -19,7 +19,6 @@
 
 import { atomicRedactionSplit } from './output-redaction.ts';
 import { safeSplitIndex } from '../text-safe.ts';
-import { LEADING_DATE_HEADER_RE } from './evidence-date.ts';
 
 /** Default snippet budget (chars) for subagent callers when config is unset. */
 export const DEFAULT_AGENT_SNIPPET_CHARS = 300;
@@ -54,24 +53,31 @@ export function buildSnippetMarker(slug: string | undefined, droppedChars: numbe
  * Returns the ORIGINAL array (same object identities) when nothing needed
  * truncation, so untouched paths stay allocation-free.
  */
+const DATE_BRACKET_RE = /^(\[observed [^\]\n]*\])([^\n]*)\n/;
+
 export function applySnippetCap<T extends { chunk_text?: unknown; slug?: unknown; chunk_id?: unknown; chunk_index?: unknown; follow_up?: { op: string; args: Record<string, string> } }>(
   results: T[],
   chars: number,
+  hasDateHeader = false,
 ): T[] {
   if (!Number.isFinite(chars) || chars <= 0) return results;
   let anyTruncated = false;
   const out = results.map((r) => {
     const text = r.chunk_text;
     if (typeof text !== 'string' || text.length <= chars) return r;
-    const headLen = LEADING_DATE_HEADER_RE.exec(text)?.[0].length ?? 0;
+    const headMatch = hasDateHeader ? DATE_BRACKET_RE.exec(text) : null;
     let keep = safeSplitIndex(text, atomicRedactionSplit(text, chars, { keepLeading: true }));
-    if (headLen > 0 && keep < headLen) keep = headLen;
-    if (keep >= text.length) return r;
+    let prefix: string | null = null;
+    if (headMatch && keep < headMatch[0].length) {
+      if (headMatch[0].length <= Math.max(chars, 64)) keep = headMatch[0].length;
+      else { prefix = `${headMatch[1]!}\n`; keep = headMatch[0].length; }
+    }
+    if (!prefix && keep >= text.length) return r;
     anyTruncated = true;
     const slug = typeof r.slug === 'string' ? r.slug : undefined;
     return {
       ...r,
-      chunk_text: text.slice(0, keep) + buildSnippetMarker(slug, text.length - keep, r.follow_up,
+      chunk_text: (prefix ?? text.slice(0, keep)) + buildSnippetMarker(slug, Math.max(1, text.length - (prefix ? prefix.length : keep)), r.follow_up,
         typeof r.chunk_index === 'number' && r.chunk_index > 0 && typeof r.chunk_id === 'number' ? r.chunk_id : undefined),
     };
   });

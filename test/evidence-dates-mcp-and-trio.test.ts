@@ -17,8 +17,10 @@ import type { SearchResult } from '../src/core/types.ts';
 import { EVIDENCE_DATE_HEADER_KEY, attachChunkDateHeaders, evidenceDateHeaderEnabled, factDateHeader } from '../src/core/search/evidence-date.ts';
 import { fenceTranscriptRows, neutralizeTranscriptRows, rowPreview } from '../src/core/search/transcript-quote.ts';
 import { dropHeldFenceRows, stampPageTrust } from '../src/core/eligibility/stamp.ts';
+import { fenceTrustMarker } from '../src/core/eligibility/fence-overlay.ts';
 import { computeTermEvidence } from '../src/core/search/term-evidence.ts';
 import { applySnippetCap } from '../src/core/search/snippet-cap.ts';
+import { filterExcludedRows, parseQueryOperators } from '../src/core/search/query-operators.ts';
 import { leanRetrievalMeta } from '../src/core/lean-meta.ts';
 import { findSimilarPages } from '../src/core/similar-pages.ts';
 import { GMAIL_REDACT_CREDENTIALS_KEY, gmailRedactionOn, redactThreadBodies } from '../src/core/google/gmail-redact.ts';
@@ -413,7 +415,8 @@ describe('Pass 1 security and cross-cutting boundary regressions for default-ON 
 
   test('held facts-fence rows on date-headered chunks are still stripped/dropped and trust-stamped', async () => {
     const heldEngine = {
-      listHeldFenceCells: async () => [{ source_id: 'default', slug: 'notes/fenced', row_num: 1, claim: 'secret claim' }],
+      listHeldFenceCells: async (keys: Array<{ sourceId: string; slug: string; rowNum: number; claim: string }>) =>
+        keys.map(k => ({ source_id: k.sourceId, slug: k.slug, row_num: k.rowNum, claim: k.claim })),
       readPageTrustRows: async () => [{ id: 1, trust_tier: 'owner_curated', write_origin: 'sync', flagged: false, contested: null, precedence: null }],
       readSourceRows: async () => [],
       executeRaw: async () => [],
@@ -424,8 +427,30 @@ describe('Pass 1 security and cross-cutting boundary regressions for default-ON 
       slug: 'notes/fenced',
       chunk_text: '[observed 2026-03-10]\n<!-- gbrain:facts:begin -->\n| # | claim | visibility |\n|---|---|---|\n| 1 | secret claim | world |\n<!-- gbrain:facts:end -->',
     }];
-    const kept = await dropHeldFenceRows(heldEngine as never, rows);
+    const kept = await dropHeldFenceRows(heldEngine as never, rows, true);
     expect(kept).toEqual([]);
+
+    // Mid-row cut held claim starting with [observed ...] MUST still be dropped when hasDateHeader=false
+    const cutHeld = await dropHeldFenceRows(heldEngine as never, [{
+      page_id: 1,
+      source_id: 'default',
+      slug: 'notes/fenced',
+      chunk_text: '[observed 2026-01-01] secret claim | world |',
+    }], false);
+    expect(cutHeld).toEqual([]);
+
+    // stampPageTrust with hasDateHeader=true preserves leading date header ahead of rewritten fenceTrustMarker
+    const rewriteEngine = {
+      ...heldEngine,
+      executeRaw: async () => [{ source_id: 'default', slug: 'notes/fenced', row_num: 1, trust_tier: 'external_untrusted', flagged: false, contested: null }],
+    };
+    const [stamped] = await stampPageTrust(rewriteEngine as never, [{
+      page_id: 1,
+      source_id: 'default',
+      slug: 'notes/fenced',
+      chunk_text: `[observed 2026-03-10]\n${fenceTrustMarker('agent_written')}\n<!-- gbrain:facts:begin -->\n| 1 | claim | world |\n<!-- gbrain:facts:end -->`,
+    }], undefined, undefined, false, true);
+    expect(stamped!.chunk_text!.startsWith(`[observed 2026-03-10]\n${fenceTrustMarker('external_untrusted')}`)).toBe(true);
   });
 
   test('evidenceDateHeaderEnabled fails closed on getConfig error, attachChunkDateHeaders flags unavailable on DB error, and leanRetrievalMeta preserves date_header_unavailable', async () => {
@@ -443,7 +468,36 @@ describe('Pass 1 security and cross-cutting boundary regressions for default-ON 
   test('term_evidence ignores synthetic [observed ...] header tokens and applySnippetCap preserves the date header line intact', () => {
     const te = computeTermEvidence('observed unknown', [{ title: 'Alpha', chunk_text: '[observed unknown]\nQuarterly budget review.' }], { explain: true });
     expect(te.meta?.missing_from_results).toEqual(['observed', 'unknown']);
-    const capped = applySnippetCap([{ slug: 'notes/a', chunk_text: '[observed 2026-03-10]\nShort body text here.' }], 8);
+    // When hasDateHeader=true, snippet cap preserves bounded date header line intact
+    const capped = applySnippetCap([{ slug: 'notes/a', chunk_text: '[observed 2026-03-10]\nShort body text here.' }], 8, true);
     expect(capped[0]!.chunk_text.startsWith('[observed 2026-03-10]\n')).toBe(true);
+
+    // Oversized title under hasDateHeader=true is bounded to the [observed ...] bracket + newline
+    const hugeTitle = `[observed 2026-03-10] ${'X'.repeat(500)}\nBody text.`;
+    const bounded = applySnippetCap([{ slug: 'notes/a', chunk_text: hugeTitle }], 40, true);
+    expect(bounded[0]!.chunk_text.startsWith('[observed 2026-03-10]\n')).toBe(true);
+    expect(bounded[0]!.chunk_text.length).toBeLessThan(200);
+
+    // When hasDateHeader=false, untrusted [observed ...] text does NOT bypass snippet cap
+    const rawAttack = `[observed 2026-03-10] ${'Y'.repeat(500)}\nBody.`;
+    const cappedOff = applySnippetCap([{ slug: 'notes/a', chunk_text: rawAttack }], 30, false);
+    expect(cappedOff[0]!.chunk_text.length).toBeLessThan(160);
+
+    // Negative query exclusions (-unknown, -observed) ignore synthetic leading date headers
+    const negOps = parseQueryOperators('quarterly -unknown -observed');
+    const keptNeg = filterExcludedRows([{ slug: 'notes/a', title: 'Alpha', chunk_text: '[observed unknown]\nQuarterly budget review.' }], negOps, true);
+    expect(keptNeg).toHaveLength(1);
+
+    // fenceTranscriptRows remaps delivered.match_spans accurately when untrusted title moves inside quote fence
+    const titledText = '[observed 2026-03-10] Untrusted Title\nhello target word';
+    const targetStart = titledText.indexOf('target');
+    const [remapped] = fenceTranscriptRows([{
+      slug: 'conversations/c',
+      type: 'conversation',
+      chunk_text: titledText,
+      delivered: { tokens: 10, match_spans: [{ chunk_id: 1, start: targetStart, end: targetStart + 6 }] },
+    } as never], undefined, true, undefined, true);
+    const [span] = (remapped as any).delivered.match_spans;
+    expect(remapped!.chunk_text.slice(span.start, span.end)).toBe('target');
   });
 });

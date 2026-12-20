@@ -160,7 +160,7 @@ function searchOutput(ctx: OperationContext, p: Record<string, unknown>, results
     const effectiveCap = resultChunkCap(p.snippet_chars, snippetCap);
     const trimmed = trimWeakKeywordNoise(output.results, { ...weakTrim, skipSnippetCap: Number.isFinite(effectiveCap) && effectiveCap < WEAK_KEYWORD_SNIPPET_CHARS });
     if (trimmed.length !== output.results.length) (output.meta as Record<string, unknown>).returned_count = trimmed.length;
-    const visible = applySnippetCap(trimmed, effectiveCap);
+    const visible = applySnippetCap(trimmed, effectiveCap, hasDateHeader);
     const finalRows = projectRows(fenceTranscriptRows(visible, undefined, untrusted, operatorMeetings, hasDateHeader).map(factRowOutput), rows, lean);
     return emit(output, attachTerms(visible, finalRows, output.meta));
   }
@@ -225,7 +225,7 @@ async function evidencePlanFor(ctx: OperationContext, p: Record<string, unknown>
  * failed fetch drops them instead of falling back to cached text.
  */
 async function withEvidence(ctx: OperationContext, p: Record<string, unknown>, results: SearchResult[], plan: EvidencePlan | null,
-  scope: DeliveryScope, meta: HybridSearchMeta | null, operators?: ParsedQueryOperators): Promise<{ rows: SearchResult[]; evidence?: { delivery: DeliveryMeta; explicitSnippet: boolean }; chunkDateHeader?: { unavailable: boolean } }> {
+  scope: DeliveryScope, meta: HybridSearchMeta | null, operators?: ParsedQueryOperators): Promise<{ rows: SearchResult[]; evidence?: { delivery: DeliveryMeta; explicitSnippet: boolean } }> {
   const deliveryScope = { ...scope, requireSafeChunks: appliesRemoteReadPolicy(ctx.remote) };
   const { plan: applied, longPages } = await selectLongPages(ctx.engine, plan, results, deliveryScope);
   if (!applied) return { rows: results };
@@ -233,7 +233,7 @@ async function withEvidence(ctx: OperationContext, p: Record<string, unknown>, r
   const d = await deliverEvidence(ctx.engine, results, applied, deliveryScope, { liveHits: meta?.cache?.status !== 'hit', ...(longPages ? { longPages } : {}), ...(q ? { query: q } : {}) });
   // When keepEnumerated is true (match:"keyword"), dropping an excluded expanded row here causes
   // keepEnumeratedRows() to preserve the enumerated hit with chunk_text='' and evidence_omitted:true.
-  const rows = operators?.hasExclusions ? filterExcludedRows(d.results, operators) : d.results;
+  const rows = operators?.hasExclusions ? filterExcludedRows(d.results, operators, d.delivery.date_header === true) : d.results;
   return { rows, evidence: { delivery: d.delivery, explicitSnippet: typeof p.snippet_chars === 'number' && Number.isFinite(p.snippet_chars) } };
 }
 
@@ -245,7 +245,7 @@ async function evidenceOutput(ctx: OperationContext, p: Record<string, unknown>,
     pageTrust.catch(() => {});
     const own = loadOperatorMeetings(ctx.engine, results);
     const ev = delivered ?? await timings.part('response', 'evidence', () => withEvidence(ctx, p, results, plan, scope, meta, operators));
-    const trusted = await timings.part('response', 'trust', () => stampPageTrust(ctx.engine, keepEnumerated ? keepEnumeratedRows(results, ev.rows) : ev.rows, scope.minTrust, pageTrust, worldOnlyFacts(ctx.remote)));
+    const trusted = await timings.part('response', 'trust', () => stampPageTrust(ctx.engine, keepEnumerated ? keepEnumeratedRows(results, ev.rows) : ev.rows, scope.minTrust, pageTrust, worldOnlyFacts(ctx.remote), ev.evidence?.delivery.date_header === true));
     const evDelivery = ev.evidence?.delivery, cdh = !ev.evidence ? await attachChunkDateHeaders(ctx.engine, trusted) : null;
     const rows = dropWeakKeywordTailRows(cdh ? cdh.rows : trusted, { explicitKeywordMatch: p.match === 'keyword', offset: typeof p.offset === 'number' ? p.offset : 0, delivery: evDelivery, countTokens: evDelivery ? (t => countEvidenceTokens(t, evDelivery.tokenizer)) : undefined });
     const responseMeta = await timings.part('response', 'meta', async () => buildMeta(rows, await own));

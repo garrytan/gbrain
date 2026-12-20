@@ -1559,9 +1559,16 @@ export function capDeliveredSnippets<T extends SearchResult & { delivered?: Deli
   let markerOmitted = false;
   const out = results.map(r => {
     if (typeof r.chunk_text !== 'string' || r.chunk_text.length <= cap || r.delivered?.reason === 'long_page') return r;
-    let keep = safeSplitIndex(r.chunk_text, atomicRedactionSplit(r.chunk_text, cap, { keepLeading: true })); if (keep >= r.chunk_text.length) return r;
+    let keep = safeSplitIndex(r.chunk_text, atomicRedactionSplit(r.chunk_text, cap, { keepLeading: true }));
+    const hdr = delivery.date_header === true ? /^(\[observed [^\]\n]*\])([^\n]*)\n/.exec(r.chunk_text) : null;
+    let hdrPrefix: string | null = null;
+    if (hdr && keep < hdr[0].length) {
+      if (hdr[0].length <= Math.max(cap, 64)) keep = hdr[0].length;
+      else { hdrPrefix = `${hdr[1]!}\n`; keep = hdr[0].length; }
+    }
+    if (!hdrPrefix && keep >= r.chunk_text.length) return r;
     any = true;
-    let text = r.chunk_text.slice(0, keep) + buildSnippetMarker(r.slug, r.chunk_text.length - keep, r.follow_up);
+    let text = (hdrPrefix ?? r.chunk_text.slice(0, keep)) + buildSnippetMarker(r.slug, Math.max(1, r.chunk_text.length - (hdrPrefix ? hdrPrefix.length : keep)), r.follow_up);
     if (delivery.auto_packing) {
       // Under the cap the marker is paid from the row's own allocation: a
       // capped row never grows past what it held before the snippet cap.
@@ -1722,14 +1729,14 @@ export async function assembleEvidenceForHits(engine: BrainEngine, input: Assemb
   });
   const { rows, unresolved } = await resolveFrozenHits(engine, input.hits, scope), own = await loadOperatorMeetings(engine, rows); // GST-4961
   // GST-687: a remote reader's rows carry their page trust before the fence and the budget read it (quoteLabel's tier arm).
-  const trusted = <R extends SearchResult>(results: R[]) => (remote ? stampPageTrust(engine, results, input.caller?.minTrust, undefined, worldOnlyFacts(remote)) : Promise.resolve(results));
+  const trusted = <R extends SearchResult>(results: R[], hasDateHeader = false) => (remote ? stampPageTrust(engine, results, input.caller?.minTrust, undefined, worldOnlyFacts(remote), hasDateHeader) : Promise.resolve(results));
   if (!plan) {
-    const d = await attachChunkDateHeaders(engine, await trusted(rows));
+    const d = await attachChunkDateHeaders(engine, await trusted(rows, false));
     const out = redactRetrievalOutput(neutralizeTranscriptRows(d.rows, d.dateHeader, own, remote), {});
     return { results: fenceTranscriptRows(out.results, undefined, remote, own, d.dateHeader), delivery: null, unresolved };
   }
   const d = await deliverEvidence(engine, rows, plan, scope, { liveHits: true, ...(input.query ? { query: input.query } : {}) });
-  const out = redactRetrievalOutput(neutralizeTranscriptRows(await trusted(d.results), d.delivery.date_header === true, own, remote), d.delivery);
+  const out = redactRetrievalOutput(neutralizeTranscriptRows(await trusted(d.results, d.delivery.date_header === true), d.delivery.date_header === true, own, remote), d.delivery);
   return { results: fenceTranscriptRows(capEvidenceToBudget(out.results, out.meta, true, remote, own), { count: text => countEvidenceTokens(text, out.meta.tokenizer), delivery: out.meta }, remote, own), delivery: out.meta, unresolved };
 }
 
