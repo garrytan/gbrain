@@ -61,6 +61,9 @@ import { mountAdminContinuity } from '../../../src/commands/serve-http-continuit
 import { createTurn1SnapshotSyncer } from '../../../src/commands/continuity-turn1-snapshot.ts';
 import { withEnv } from '../../helpers/with-env.ts';
 import { PROBLEM_CONTENT_TYPE, buildProblemDetails } from '../../../src/core/creds/problem-details.ts';
+import { addMember } from '../../../src/core/access/members.ts';
+import { setOwner } from '../../../src/core/access/owner.ts';
+import { __resetPrivateVisibilityCacheForTests } from '../../../src/core/search/private-visibility.ts';
 import { testBackends } from '../../helpers/test-backends.ts';
 import { isolatedPersistencePostgres } from '../../helpers/persistence-postgres.ts';
 import { SyntheticOutboundTransport } from './synthetic-transport.ts';
@@ -1993,6 +1996,352 @@ for (const kind of testBackends()) {
         { code: 'APPROVAL_EXPIRED', status: 410, invariant: 'CF-7' },
       );
       expect(reads).toBeGreaterThanOrEqual(2);
+    });
+
+    test('hardening #1: operator_curated intentKind/channel deny rule still blocks when unrelated user_confirmed rule exists', async () => {
+      const { ownerId, sourceId } = nextIds();
+      await seedSource(sourceId);
+      const ownerCtx: ContinuityCallerContext = { remote: false, ownerId, sourceId };
+      const workerCtx: ContinuityCallerContext = { remote: true, ownerId, sourceId, allowedSources: [sourceId] };
+
+      // Unrelated rank-60 owner_confirmed standing rule in same source
+      await saveScopedCorrection(engine, {
+        source_id: sourceId,
+        claim: 'Confirm calendar buffers before scheduling',
+        disposition: 'apply_preference',
+        owner_confirmed: true,
+        scope: { level: 'global', action_class: 'calendar', audience_scope: 'owner_direct' },
+        provenance: 'test:unrelated-confirmed',
+      });
+      // Rank-50 operator_curated deny rule scoped to intentKind only
+      await saveScopedCorrection(engine, {
+        source_id: sourceId,
+        claim: 'Deny send_email actions',
+        disposition: 'deny',
+        owner_confirmed: false,
+        scope: { level: 'global', action_class: 'send_email', audience_scope: 'owner_direct' },
+        provenance: 'test:intent-kind-deny',
+      });
+
+      const created = await createTask(engine, ownerCtx, {
+        source_id: sourceId,
+        title: 'IntentKind deny scoping test',
+        constraints: { allowed_audiences: ['ops@acme-example.com'] },
+      });
+
+      await expectContinuityError(
+        () => proposeAction(engine, workerCtx, {
+          task_id: created.task.task_id,
+          op_id: `op_kind_deny_${ownerId}`,
+          channel: 'email',
+          intent_kind: 'send_email',
+          audience: ['ops@acme-example.com'],
+          payload: { body: 'Blocked by intentKind deny rule' },
+        }),
+        { code: 'WRONG_AUDIENCE_BLOCKED', status: 403, invariant: 'NC-2' },
+      );
+
+      // Rank-50 operator_curated deny rule scoped to channel only
+      await saveScopedCorrection(engine, {
+        source_id: sourceId,
+        claim: 'Deny slack channel posts',
+        disposition: 'deny',
+        owner_confirmed: false,
+        scope: { level: 'global', action_class: 'slack', audience_scope: 'owner_direct' },
+        provenance: 'test:channel-deny',
+      });
+
+      await expectContinuityError(
+        () => proposeAction(engine, workerCtx, {
+          task_id: created.task.task_id,
+          op_id: `op_chan_deny_${ownerId}`,
+          channel: 'slack',
+          intent_kind: 'post_message',
+          audience: ['ops@acme-example.com'],
+          payload: { body: 'Blocked by channel deny rule' },
+        }),
+        { code: 'WRONG_AUDIENCE_BLOCKED', status: 403, invariant: 'NC-2' },
+      );
+    });
+
+    test('hardening #2: STALE_RULE_DIGEST at claim auto-invalidates never-dispatched approved intent so effect_slot does not wedge', async () => {
+      const { ownerId, sourceId } = nextIds();
+      await seedSource(sourceId);
+      const ownerCtx: ContinuityCallerContext = { remote: false, ownerId, sourceId };
+      const workerCtx: ContinuityCallerContext = { remote: true, ownerId, sourceId, allowedSources: [sourceId] };
+
+      const created = await createTask(engine, ownerCtx, {
+        source_id: sourceId,
+        title: 'Stale digest auto-invalidate test',
+        constraints: { allowed_audiences: ['ops@acme-example.com'] },
+      });
+      const proposed = await proposeAction(engine, workerCtx, {
+        task_id: created.task.task_id,
+        op_id: `op_stale_inv_1_${ownerId}`,
+        channel: 'email',
+        intent_kind: 'send_email',
+        audience: ['ops@acme-example.com'],
+        payload: { body: 'Before rule digest change' },
+      });
+      await approveAction(engine, ownerCtx, {
+        task_id: created.task.task_id,
+        intent_id: proposed.intent.intent_id,
+        approved_by: ownerId,
+        ttl_ms: 10 * 60_000,
+      });
+
+      // Mutate standing rule digest in same source between approve and claim
+      await saveScopedCorrection(engine, {
+        source_id: sourceId,
+        claim: 'Always include executive summary',
+        disposition: 'apply_preference',
+        owner_confirmed: true,
+        scope: { level: 'global', action_class: 'email', audience_scope: 'owner_direct' },
+        provenance: 'test:digest-bump',
+      });
+
+      await expectContinuityError(
+        () => claimActionExecute(engine, ownerCtx, {
+          task_id: created.task.task_id,
+          intent_id: proposed.intent.intent_id,
+          harness_id: 'openclaw',
+          expected_lease_epoch: created.task.lease_epoch,
+        }),
+        { code: 'STALE_RULE_DIGEST', status: 409, invariant: 'NC-3' },
+      );
+
+      // The never-dispatched approved intent must now be invalidated, releasing effect_slot immediately
+      const ctxAfter = await getTaskContext(engine, ownerCtx, { task_id: created.task.task_id });
+      expect(ctxAfter.authorized).toBe(true);
+      if (ctxAfter.authorized) {
+        const oldIntent = ctxAfter.intents.find((i) => i.intent_id === proposed.intent.intent_id);
+        expect(oldIntent?.state).toBe('invalidated');
+        expect(oldIntent?.failure_code).toBe('STALE_RULE_DIGEST');
+      }
+
+      // Following STALE_RULE_DIGEST fix: re-proposing on the SAME effect_slot must succeed immediately
+      const reproposed = await proposeAction(engine, workerCtx, {
+        task_id: created.task.task_id,
+        op_id: `op_stale_inv_2_${ownerId}`,
+        channel: 'email',
+        intent_kind: 'send_email',
+        audience: ['ops@acme-example.com'],
+        payload: { body: 'Executive summary: updated draft' },
+      });
+      expect(reproposed.intent.state).toBe('proposed');
+      const reapproved = await approveAction(engine, ownerCtx, {
+        task_id: created.task.task_id,
+        intent_id: reproposed.intent.intent_id,
+        approved_by: ownerId,
+      });
+      expect(reapproved.intent.state).toBe('approved');
+    });
+
+    test('hardening #3: HTTP admin default owner_id resolves access.owner_member so owner MCP harness reads and proposes default tasks', async () => {
+      const { sourceId, taskId } = nextIds();
+      await seedSource(sourceId);
+      const prevOwnerMember = await engine.getConfig('access.owner_member');
+      const ownerMember = `alice-owner-${kind}`;
+      const otherMember = `bob-member-${kind}`;
+      const gbrainHome = mkTemp('gbrain-http-owner-mem-');
+
+      await addMember(engine, ownerMember);
+      await addMember(engine, otherMember);
+      await setOwner(engine, ownerMember);
+      __resetPrivateVisibilityCacheForTests();
+
+      const app = express();
+      app.use(cookieParser());
+      const validSession = 'sess-admin-owner-mem-1';
+      const requireAdmin: RequestHandler = (req, res, next) => {
+        if ((req.cookies as Record<string, string> | undefined)?.gbrain_admin === validSession) {
+          next();
+          return;
+        }
+        res.status(401).type(PROBLEM_CONTENT_TYPE).send(JSON.stringify(buildProblemDetails({
+          code: 'ADMIN_AUTH_REQUIRED',
+          detail: 'Owner admin session required.',
+        })));
+      };
+      const server = app.listen(0, '127.0.0.1');
+      const port = (server.address() as AddressInfo).port;
+      const baseUrl = `http://127.0.0.1:${port}`;
+      const issuerUrl = new URL(baseUrl);
+      mountAdminConnections(app, { engine, issuerUrl, requireAdmin, usageGbrainHome: gbrainHome });
+      mountAdminContinuity(app, { engine, issuerUrl, requireAdmin, usageGbrainHome: gbrainHome });
+
+      try {
+        const cookieHeader = `gbrain_admin=${validSession}`;
+        const capRes = await fetch(`${baseUrl}/admin/api/v1/capabilities`, { headers: { Cookie: cookieHeader } });
+        const csrfToken: string = (await capRes.json()).csrf_token;
+        const adminHeaders = { Cookie: cookieHeader, 'Content-Type': 'application/json', 'X-GBrain-CSRF': csrfToken };
+
+        // Create task via HTTP admin WITHOUT specifying owner_id
+        const createRes = await fetch(`${baseUrl}/admin/api/v1/continuity/tasks`, {
+          method: 'POST',
+          headers: adminHeaders,
+          body: JSON.stringify({
+            task_id: taskId,
+            source_id: sourceId,
+            title: 'Owner member default task',
+            constraints: { allowed_audiences: ['ops@acme-example.com'] },
+          }),
+        });
+        expect(createRes.status).toBe(201);
+        const createdJson = await createRes.json();
+        expect(createdJson.task.owner_id).toBe(ownerMember);
+
+        // GET without owner_id also resolves ownerMember
+        const getRes = await fetch(`${baseUrl}/admin/api/v1/continuity/tasks/${encodeURIComponent(taskId)}?source_id=${encodeURIComponent(sourceId)}`, {
+          headers: { Cookie: cookieHeader },
+        });
+        expect(getRes.status).toBe(200);
+        const getJson = await getRes.json();
+        expect(getJson.task.task_id).toBe(taskId);
+
+        // Owner's remote member-bound MCP harness reads task_context and submits action_propose
+        const ownerMcpCtx = await dispatchToolCall(engine, 'task_context', { task_id: taskId, source_id: sourceId }, {
+          remote: true,
+          transport: 'http',
+          sourceId,
+          auth: { token: '', clientId: 'owner-harness', scopes: ['read', 'write'], sourceId, allowedSources: [sourceId], member: { id: ownerMember, groups: [] } },
+        });
+        expect(ownerMcpCtx.isError).not.toBe(true);
+        const ownerCtxJson = JSON.parse(ownerMcpCtx.content[0]!.text);
+        expect(ownerCtxJson.task_id).toBe(taskId);
+
+        const ownerPropose = await dispatchToolCall(engine, 'action_propose', {
+          task_id: taskId,
+          op_id: `op_owner_mem_${taskId}`,
+          channel: 'email',
+          intent_kind: 'send_email',
+          audience: ['ops@acme-example.com'],
+          payload: { body: 'Owner harness draft' },
+        }, {
+          remote: true,
+          transport: 'http',
+          sourceId,
+          auth: { token: '', clientId: 'owner-harness', scopes: ['read', 'write'], sourceId, allowedSources: [sourceId], member: { id: ownerMember, groups: [] } },
+        });
+        expect(ownerPropose.isError).not.toBe(true);
+
+        // Non-owner member remains isolated (silent wire envelope)
+        const otherMcpCtx = await dispatchToolCall(engine, 'task_context', { task_id: taskId, source_id: sourceId }, {
+          remote: true,
+          transport: 'http',
+          sourceId,
+          auth: { token: '', clientId: 'other-harness', scopes: ['read'], sourceId, allowedSources: [sourceId], member: { id: otherMember, groups: [] } },
+        });
+        expect(otherMcpCtx.isError).not.toBe(true);
+        expect(JSON.parse(otherMcpCtx.content[0]!.text)).toEqual(CONSTANT_SILENT_WIRE_ENVELOPE);
+      } finally {
+        server.close();
+        if (prevOwnerMember !== null) {
+          await engine.setConfig('access.owner_member', prevOwnerMember);
+        } else {
+          await engine.executeRaw("DELETE FROM config WHERE key = 'access.owner_member'");
+        }
+        __resetPrivateVisibilityCacheForTests();
+        rmSync(gbrainHome, { recursive: true, force: true });
+      }
+    });
+
+    test('hardening #4: confirmAction enforces expected_lease_epoch, expected_claim_attempt, and rejects stale claim_token on uncertain_reconciling', async () => {
+      const { ownerId, sourceId } = nextIds();
+      await seedSource(sourceId);
+      const ownerCtx: ContinuityCallerContext = { remote: false, ownerId, sourceId };
+      const workerCtx: ContinuityCallerContext = { remote: true, ownerId, sourceId, allowedSources: [sourceId] };
+
+      const created = await createTask(engine, ownerCtx, {
+        source_id: sourceId,
+        title: 'Uncertain reconciling CAS test',
+        constraints: { allowed_audiences: ['ops@acme-example.com'] },
+      });
+      const proposed = await proposeAction(engine, workerCtx, {
+        task_id: created.task.task_id,
+        op_id: `op_ur_cas_${ownerId}`,
+        channel: 'email',
+        intent_kind: 'send_email',
+        audience: ['ops@acme-example.com'],
+        payload: { body: 'Reconcile guarded send' },
+      });
+      await approveAction(engine, ownerCtx, {
+        task_id: created.task.task_id,
+        intent_id: proposed.intent.intent_id,
+        approved_by: ownerId,
+      });
+      const claimed = await claimActionExecute(engine, ownerCtx, {
+        task_id: created.task.task_id,
+        intent_id: proposed.intent.intent_id,
+        harness_id: 'openclaw',
+        expected_lease_epoch: created.task.lease_epoch,
+      });
+
+      // Move to uncertain_reconciling and advance lease_epoch from 1 -> 2
+      await confirmAction(engine, ownerCtx, {
+        task_id: created.task.task_id,
+        intent_id: proposed.intent.intent_id,
+        outcome: 'uncertain_reconciling',
+        expected_lease_epoch: created.task.lease_epoch,
+        claim_token: claimed.claim_token,
+      });
+      const leased = await advanceTaskLease(engine, ownerCtx, {
+        task_id: created.task.task_id,
+        expected_lease_epoch: created.task.lease_epoch,
+        active_harness: 'claude-code',
+      });
+      expect(leased.task.lease_epoch).toBe(2);
+
+      // Stale Harness A returning from timeout with old lease_epoch=1 must be rejected
+      await expectContinuityError(
+        () => confirmAction(engine, ownerCtx, {
+          task_id: created.task.task_id,
+          intent_id: proposed.intent.intent_id,
+          outcome: 'failed',
+          expected_lease_epoch: 1,
+        }),
+        { code: 'LEASE_EPOCH_MISMATCH', status: 409, invariant: null },
+      );
+
+      // Stale Harness A passing its old claiming claim_token must be rejected even without expected_lease_epoch
+      await expectContinuityError(
+        () => confirmAction(engine, ownerCtx, {
+          task_id: created.task.task_id,
+          intent_id: proposed.intent.intent_id,
+          outcome: 'failed',
+          claim_token: claimed.claim_token,
+        }),
+        { code: 'LEASE_EPOCH_MISMATCH', status: 409, invariant: null },
+      );
+
+      // Mismatched expected_claim_attempt must be rejected
+      await expectContinuityError(
+        () => confirmAction(engine, ownerCtx, {
+          task_id: created.task.task_id,
+          intent_id: proposed.intent.intent_id,
+          outcome: 'failed',
+          expected_claim_attempt: claimed.intent.claim_attempt + 1,
+        }),
+        { code: 'LEASE_EPOCH_MISMATCH', status: 409, invariant: null },
+      );
+
+      // Intent must STILL be uncertain_reconciling (effect_slot still held)
+      const mid = await getTaskContext(engine, ownerCtx, { task_id: created.task.task_id });
+      expect(mid.authorized).toBe(true);
+      if (mid.authorized) {
+        expect(mid.intents.find((i) => i.intent_id === proposed.intent.intent_id)?.state).toBe('uncertain_reconciling');
+      }
+
+      // Owner reconciliation with current lease_epoch=2 and no stale claim_token settles cleanly
+      const settled = await confirmAction(engine, ownerCtx, {
+        task_id: created.task.task_id,
+        intent_id: proposed.intent.intent_id,
+        outcome: 'confirmed',
+        expected_lease_epoch: 2,
+        expected_claim_attempt: claimed.intent.claim_attempt,
+        reconciliation_probe: { probe: 'read_only_sent_folder', found: true },
+      });
+      expect(settled.intent.state).toBe('confirmed');
     });
   });
 }

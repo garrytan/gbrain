@@ -29,6 +29,8 @@ import {
   type StoreClockOpts,
   type TaskConstraints,
 } from '../core/continuity/index.ts';
+import { ownerMemberId } from '../core/access/owner.ts';
+import type { BrainEngine } from '../core/engine.ts';
 import { buildProblemDetails, type ProblemDetails } from '../core/creds/problem-details.ts';
 import { createAdminLimiters } from './serve-http-admin-limits.ts';
 import { createTurn1SnapshotSyncer } from './continuity-turn1-snapshot.ts';
@@ -112,8 +114,17 @@ function optPlainObject(body: Record<string, unknown>, field: string): Record<st
   return val as Record<string, unknown>;
 }
 
-function ownerCtx(body: Record<string, unknown>, usageGbrainHome?: string): ContinuityCallerContext {
-  const ownerId = typeof body.owner_id === 'string' && body.owner_id.trim() ? body.owner_id.trim() : 'owner';
+async function resolveDefaultOwnerId(engine: Pick<BrainEngine, 'getConfig'>, explicit: unknown): Promise<string> {
+  if (typeof explicit === 'string' && explicit.trim()) return explicit.trim();
+  return (await ownerMemberId(engine)) ?? 'owner';
+}
+
+async function ownerCtx(
+  engine: Pick<BrainEngine, 'getConfig'>,
+  body: Record<string, unknown>,
+  usageGbrainHome?: string,
+): Promise<ContinuityCallerContext> {
+  const ownerId = await resolveDefaultOwnerId(engine, body.owner_id);
   const sourceId = typeof body.source_id === 'string' && body.source_id.trim() ? body.source_id.trim() : 'default';
   return { remote: false, ownerId, sourceId, onTurn1Envelope: createTurn1SnapshotSyncer(resolveContinuityConfigDir(usageGbrainHome)) };
 }
@@ -153,7 +164,7 @@ export function mountAdminContinuity(
       const b = parsed.body;
       const out = await createTask(
         engine,
-        ownerCtx(b, usageGbrainHome),
+        await ownerCtx(engine, b, usageGbrainHome),
         {
           task_id: typeof b.task_id === 'string' ? b.task_id : undefined,
           source_id: typeof b.source_id === 'string' ? b.source_id : undefined,
@@ -174,7 +185,7 @@ export function mountAdminContinuity(
   app.get('/admin/api/v1/continuity/tasks/:task_id', requireAdmin, connectionsLimit, async (req: Request, res: Response) => {
     const correlationId = randomUUID();
     try {
-      const ownerId = typeof req.query.owner_id === 'string' && req.query.owner_id.trim() ? req.query.owner_id.trim() : 'owner';
+      const ownerId = await resolveDefaultOwnerId(engine, req.query.owner_id);
       const sourceId = typeof req.query.source_id === 'string' && req.query.source_id.trim() ? req.query.source_id.trim() : undefined;
       const out = await getTaskContext(
         engine,
@@ -207,7 +218,7 @@ export function mountAdminContinuity(
       }
       const out = await advanceTaskLease(
         engine,
-        ownerCtx(b, usageGbrainHome),
+        await ownerCtx(engine, b, usageGbrainHome),
         {
           task_id: paramTaskId(req),
           expected_lease_epoch: b.expected_lease_epoch,
@@ -229,7 +240,7 @@ export function mountAdminContinuity(
       const b = parsed.body;
       const out = await correctTask(
         engine,
-        ownerCtx(b, usageGbrainHome),
+        await ownerCtx(engine, b, usageGbrainHome),
         {
           task_id: typeof b.task_id === 'string' ? b.task_id : '',
           actor_id: typeof b.actor_id === 'string' ? b.actor_id : undefined,
@@ -254,7 +265,7 @@ export function mountAdminContinuity(
       const b = parsed.body;
       const out = await approveAction(
         engine,
-        ownerCtx(b, usageGbrainHome),
+        await ownerCtx(engine, b, usageGbrainHome),
         {
           task_id: typeof b.task_id === 'string' ? b.task_id : '',
           intent_id: typeof b.intent_id === 'string' ? b.intent_id : undefined,
@@ -282,7 +293,7 @@ export function mountAdminContinuity(
       const b = parsed.body;
       const out = await claimActionExecute(
         engine,
-        ownerCtx(b, usageGbrainHome),
+        await ownerCtx(engine, b, usageGbrainHome),
         {
           task_id: typeof b.task_id === 'string' ? b.task_id : '',
           intent_id: typeof b.intent_id === 'string' ? b.intent_id : undefined,
@@ -308,7 +319,7 @@ export function mountAdminContinuity(
       const b = parsed.body;
       const out = await confirmAction(
         engine,
-        ownerCtx(b, usageGbrainHome),
+        await ownerCtx(engine, b, usageGbrainHome),
         {
           task_id: typeof b.task_id === 'string' ? b.task_id : '',
           intent_id: typeof b.intent_id === 'string' ? b.intent_id : undefined,
@@ -339,7 +350,7 @@ export function mountAdminContinuity(
       const b = parsed.body;
       const out = await completeTask(
         engine,
-        ownerCtx(b, usageGbrainHome),
+        await ownerCtx(engine, b, usageGbrainHome),
         {
           task_id: typeof b.task_id === 'string' ? b.task_id : '',
           expected_correction_seq: optInt(b, 'expected_correction_seq'),

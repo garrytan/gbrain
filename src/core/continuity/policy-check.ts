@@ -233,38 +233,49 @@ export async function evaluateContinuityPolicyInTx(
   }
 
   if (input.channel && input.intentKind) {
-    // Also evaluate action-scoped rules/exceptions for this exact action class so action_classes exceptions apply.
-    const actionRes = await resolveCurrentRules(tx, {
-      source_id: input.sourceId,
-      scope: { action_class: `${input.channel}.${input.intentKind}`, audience_scope: 'owner_direct' },
-      remote: false,
-      visibility_ceiling: 'private',
-      flag_override: true,
-    });
-    const hardActionFailures = actionRes.coverage.failures.filter(
-      (f) => f.code !== 'conflict_unresolved' && f.affects_completeness,
-    );
-    if (
-      actionRes.revision_digest === 'error' ||
-      actionRes.status === 'opaque_unknown' ||
-      hardActionFailures.length > 0 ||
-      (actionRes.coverage.status !== 'complete' && actionRes.status !== 'uncertain_conflict')
-    ) {
-      throw new ContinuityError(
-        'INTERNAL_ERROR',
-        `Action-scoped rule resolution degraded (status=${actionRes.status}, coverage=${actionRes.coverage.status}); failing closed (CF-5).`,
-        errCtx,
-      );
+    // Evaluate action-scoped rules for combined channel.intentKind, intentKind, and channel so unrelated
+    // rank-60 standing rules in the same source cannot evict rank-50 operator_curated deny rules.
+    const scopedActionClasses: string[] = [];
+    const seenActionScopes = new Set<string>();
+    for (const rawScope of [`${input.channel}.${input.intentKind}`, input.intentKind, input.channel]) {
+      const trimmed = rawScope.trim();
+      const key = normalizeScopeIdentifier(trimmed) ?? trimmed.toLowerCase();
+      if (!trimmed || seenActionScopes.has(key)) continue;
+      seenActionScopes.add(key);
+      scopedActionClasses.push(trimmed);
     }
 
     const activeCandidates = [
-      ...(actionRes.active ? [actionRes.active] : []),
-      ...actionRes.active_rules,
-      ...actionRes.conflicting,
       ...(ruleRes.active ? [ruleRes.active] : []),
       ...ruleRes.active_rules,
       ...ruleRes.conflicting,
     ];
+    for (const actionClass of scopedActionClasses) {
+      const actionRes = await resolveCurrentRules(tx, {
+        source_id: input.sourceId,
+        scope: { action_class: actionClass, audience_scope: 'owner_direct' },
+        remote: false,
+        visibility_ceiling: 'private',
+        flag_override: true,
+      });
+      const hardActionFailures = actionRes.coverage.failures.filter(
+        (f) => f.code !== 'conflict_unresolved' && f.affects_completeness,
+      );
+      if (
+        actionRes.revision_digest === 'error' ||
+        actionRes.status === 'opaque_unknown' ||
+        hardActionFailures.length > 0 ||
+        (actionRes.coverage.status !== 'complete' && actionRes.status !== 'uncertain_conflict')
+      ) {
+        throw new ContinuityError(
+          'INTERNAL_ERROR',
+          `Action-scoped rule resolution degraded (status=${actionRes.status}, coverage=${actionRes.coverage.status}); failing closed (CF-5).`,
+          errCtx,
+        );
+      }
+      if (actionRes.active) activeCandidates.push(actionRes.active);
+      activeCandidates.push(...actionRes.active_rules, ...actionRes.conflicting);
+    }
     const seenRuleIds = new Set<string>();
     for (const rule of activeCandidates) {
       if (!rule || seenRuleIds.has(rule.id)) continue;
