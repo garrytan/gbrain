@@ -31,6 +31,7 @@ const op = (name: string) => {
 describe('Wave 1 evidence dates via real MCP/retrieval routes + 3-way conditional approval', () => {
   let engine: PGLiteEngine;
   let lastMeta: Record<string, any> | null = null;
+  const getMeta = (): Record<string, any> | null => lastMeta;
 
   const ctxOf = (overrides: Partial<OperationContext> = {}): OperationContext => ({
     engine: engine as never,
@@ -126,7 +127,7 @@ describe('Wave 1 evidence dates via real MCP/retrieval routes + 3-way conditiona
       query: 'Orion conditionally approved version',
     }) as SearchResult[];
     expect(searchRows.length).toBeGreaterThanOrEqual(2);
-    expect(lastMeta?.date_header).toBe(true);
+    expect(getMeta()?.date_header).toBe(true);
 
     const datedSearch = searchRows.find(r => r.slug === 'decisions/orion-v2-conditional-dated')!;
     const undatedSearch = searchRows.find(r => r.slug === 'decisions/orion-v2-conditional-undated')!;
@@ -213,7 +214,7 @@ describe('Wave 1 evidence dates via real MCP/retrieval routes + 3-way conditiona
         }) as SearchResult[];
         expect(rows.length).toBeGreaterThan(0);
         expect(rows.some(r => r.chunk_text.startsWith('[observed '))).toBe(false);
-        expect(lastMeta?.date_header).toBeUndefined();
+        expect(getMeta()?.date_header).toBeUndefined();
 
         const recallOut = await op('recall').handler(ctxOf({ remote: true }), {
           entity: 'decisions/orion-v2-conditional-dated',
@@ -341,7 +342,7 @@ describe('Batch 1 Trio isolated 2^3 = 8 combinations proof (A=search.evidence_da
       expect(res.attribution.observed.gmail_link_masked).toBe(c === 1);
 
       // Gmail subject is NEVER mutated in any of the 8 states; raw OTP/token absent iff C === 1
-      expect(res.gmailThread.subject).toBe(SYNTHETIC_SUBJECT);
+      expect(res.gmailThread.messages[0].subject).toBe(SYNTHETIC_SUBJECT);
       expect(res.gmailThread.messages[0].bodyText.includes(SYNTHETIC_OTP)).toBe(c === 0);
       expect(res.gmailThread.messages[0].bodyText.includes(SYNTHETIC_TOKEN)).toBe(c === 0);
 
