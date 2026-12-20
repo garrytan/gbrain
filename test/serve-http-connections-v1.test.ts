@@ -20,9 +20,36 @@ import { credentialPath, loadCredential, saveCredential } from '../src/core/conn
 import { normalizeConnectionError } from '../src/core/creds/problem-details.ts';
 import { FileVaultBackend } from '../src/core/creds/vault.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
+import { envForFile } from './helpers/with-env.ts';
 
 const joinDash = (...parts: string[]) => parts.join('-');
 const adminCookie = (sid: string) => ['gbrain_admin', sid].join('=');
+
+const AMBIENT_PROVIDER_ENV_CLEARS: Record<string, undefined> = {
+  EXA_API_KEY: undefined,
+  OPENAI_API_KEY: undefined,
+  ANTHROPIC_API_KEY: undefined,
+  OPENROUTER_API_KEY: undefined,
+  GEMINI_API_KEY: undefined,
+  GOOGLE_API_KEY: undefined,
+  VOYAGE_API_KEY: undefined,
+  GITHUB_TOKEN: undefined,
+  GH_TOKEN: undefined,
+  GBRAIN_CONNECTOR_CHATGPT_COOKIE: undefined,
+  GBRAIN_CONNECTOR_CHATGPT_TOKEN: undefined,
+  GBRAIN_CONNECTOR_CLAUDE_COOKIE: undefined,
+  GBRAIN_CONNECTOR_CLAUDE_TOKEN: undefined,
+  GBRAIN_CONNECTOR_FIREFLIES_COOKIE: undefined,
+  GBRAIN_CONNECTOR_FIREFLIES_TOKEN: undefined,
+  GBRAIN_CONNECTOR_SLACK_COOKIE: undefined,
+  GBRAIN_CONNECTOR_SLACK_TOKEN: undefined,
+  GBRAIN_CONNECTOR_IMESSAGE_COOKIE: undefined,
+  GBRAIN_CONNECTOR_IMESSAGE_TOKEN: undefined,
+};
+for (const key of Object.keys(process.env)) {
+  if (/^GBRAIN_(?:CRED|CONNECTOR)_/.test(key)) AMBIENT_PROVIDER_ENV_CLEARS[key] = undefined;
+}
+envForFile(AMBIENT_PROVIDER_ENV_CLEARS);
 
 function fakeJwt(claims: Record<string, unknown>): string {
   const b64 = (obj: unknown) =>
@@ -292,14 +319,19 @@ describe('/admin/api/v1/connections/:id/secret verify_first, save_unverified, pr
     expect(unvJson.connection.status).toBe('saved_unverified');
     expect(unvJson.connection.grant_generation).toBe(2);
 
-    // 6. Stale expectedGeneration -> 409 GENERATION_CONFLICT
+    // 6. Stale expectedGeneration -> 409 GENERATION_CONFLICT with side_effects: "none"
     const stale = await fetch(`${h.baseUrl}/admin/api/v1/connections/fireflies:default/secret`, {
       method: 'POST',
       headers: { Cookie: h.cookie, Origin: h.baseUrl, 'Content-Type': 'application/json' },
       body: JSON.stringify({ secret: 'ff-stale-write-8888', save_mode: 'save_unverified', expectedGeneration: 1 }),
     });
     expect(stale.status).toBe(409);
-    expect((await stale.json() as { code: string }).code).toBe('GENERATION_CONFLICT');
+    const staleBody = await stale.json() as { code: string; side_effects: string; detail: string; fix: string | null };
+    expect(staleBody.code).toBe('GENERATION_CONFLICT');
+    expect(staleBody.side_effects).toBe('none');
+    expect(staleBody.detail).toContain('nothing was changed');
+    expect(staleBody.detail).toContain('untouched');
+    expect(staleBody.fix).toBeTruthy();
     expect(loadCredential('fireflies', h.home)?.accessToken).toBe('ff-unprobed-key-7777');
   });
 
@@ -1263,6 +1295,66 @@ describe('Security, redaction-boundary, concurrency, and probe regressions', () 
       });
       expect(casOk.status).toBe(200);
       expect(revokeCalls).toBe(1);
+    } finally {
+      await h.close();
+    }
+  });
+
+  test('oauth/start refuses write-capable scopes immediately with 403 WRITE_SCOPE_REFUSED before OAuth client lookup', async () => {
+    const h = await startConnectionsHarness();
+    try {
+      // No Google OAuth client configured in vault; write-capable scope must still fail immediately with 403 WRITE_SCOPE_REFUSED
+      const writeRes = await fetch(`${h.baseUrl}/admin/api/v1/connections/google:alice@example.com/oauth/start`, {
+        method: 'POST',
+        headers: { Cookie: h.cookie, Origin: h.baseUrl, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          scopes: ['openid', 'email', 'https://www.googleapis.com/auth/gmail.modify'],
+        }),
+      });
+      expect(writeRes.status).toBe(403);
+      expect(writeRes.headers.get('content-type')).toContain('application/problem+json');
+      const writeBody = await writeRes.json() as { code: string; side_effects: string };
+      expect(writeBody.code).toBe('WRITE_SCOPE_REFUSED');
+      expect(writeBody.side_effects).toBe('none');
+
+      // Read-only scopes with no configured OAuth client still return 400 OAUTH_CLIENT_NOT_CONFIGURED
+      const unconfRes = await fetch(`${h.baseUrl}/admin/api/v1/connections/google:alice@example.com/oauth/start`, {
+        method: 'POST',
+        headers: { Cookie: h.cookie, Origin: h.baseUrl, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          scopes: ['openid', 'email', 'https://www.googleapis.com/auth/gmail.readonly'],
+        }),
+      });
+      expect(unconfRes.status).toBe(400);
+      expect((await unconfRes.json() as { code: string }).code).toBe('OAUTH_CLIENT_NOT_CONFIGURED');
+    } finally {
+      await h.close();
+    }
+  });
+
+  test('vault /secret stale expected_generation returns 409 GENERATION_CONFLICT with side_effects none', async () => {
+    const h = await startConnectionsHarness();
+    try {
+      const save1 = await fetch(`${h.baseUrl}/admin/api/v1/connections/exa:default/secret`, {
+        method: 'POST',
+        headers: { Cookie: h.cookie, Origin: h.baseUrl, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ secret: joinDash('exa', 'cas', 'secret', '0001'), save_mode: 'save_unverified' }),
+      });
+      expect(save1.status).toBe(200);
+
+      const stale = await fetch(`${h.baseUrl}/admin/api/v1/connections/exa:default/secret`, {
+        method: 'POST',
+        headers: { Cookie: h.cookie, Origin: h.baseUrl, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ secret: joinDash('exa', 'cas', 'stale', '0002'), save_mode: 'save_unverified', expected_generation: 0 }),
+      });
+      expect(stale.status).toBe(409);
+      const body = await stale.json() as { code: string; side_effects: string; detail: string; fix: string | null };
+      expect(body.code).toBe('GENERATION_CONFLICT');
+      expect(body.side_effects).toBe('none');
+      expect(body.detail).toContain('nothing was changed');
+      expect(body.detail).toContain('untouched');
+      expect(body.fix).toBeTruthy();
+      expect((await h.vault.get('exa:default'))?.secret.token).toBe(joinDash('exa', 'cas', 'secret', '0001'));
     } finally {
       await h.close();
     }
