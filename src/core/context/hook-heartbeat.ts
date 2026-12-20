@@ -235,12 +235,32 @@ export async function writeHeartbeat(
   }
 }
 
+const JSONL_TAIL_MAX_READ_BYTES = 1024 * 1024;
+
 function readJsonlTail(filePath: string, n: number): HookHeartbeatEntry[] {
+  const limit = Math.max(0, Math.floor(n));
+  if (limit === 0) return [];
+  let fd: number | undefined;
   try {
-    const raw = readFileSync(filePath, 'utf8');
+    const size = statSync(filePath).size;
+    const readBytes = Math.min(size, JSONL_TAIL_MAX_READ_BYTES);
+    const startOffset = Math.max(0, size - readBytes);
+    fd = openSync(filePath, 'r');
+    const buf = Buffer.alloc(readBytes);
+    let totalRead = 0;
+    while (totalRead < readBytes) {
+      const chunk = readSync(fd, buf, totalRead, readBytes - totalRead, startOffset + totalRead);
+      if (chunk <= 0) break;
+      totalRead += chunk;
+    }
+    let raw = buf.subarray(0, totalRead).toString('utf8');
+    if (startOffset > 0) {
+      const firstNl = raw.indexOf('\n');
+      raw = firstNl >= 0 ? raw.slice(firstNl + 1) : '';
+    }
     const lines = raw.split('\n').filter((l) => l.trim().length > 0);
     const out: HookHeartbeatEntry[] = [];
-    for (const line of lines.slice(-Math.max(0, n))) {
+    for (const line of lines.slice(-limit)) {
       try {
         out.push(JSON.parse(line) as HookHeartbeatEntry);
       } catch {
@@ -250,6 +270,10 @@ function readJsonlTail(filePath: string, n: number): HookHeartbeatEntry[] {
     return out;
   } catch { // silent-read-ok: telemetry tail read returns empty when JSONL file is absent or unreadable
     return [];
+  } finally {
+    if (fd !== undefined) {
+      try { closeSync(fd); } catch { /* ignore close error */ }
+    }
   }
 }
 
@@ -267,12 +291,13 @@ export async function correctionShadowPath(): Promise<string> {
  * Append one strictly allowlisted, zero-PII correction shadow telemetry line to
  * `<gbrain home>/integrations/hooks/correction-shadow.jsonl`. Kept separate from
  * `heartbeat.jsonl` so async shadow turns never race `gbrain bootstrap verify` or
- * dilute user-prompt hook failure windows. Never throws.
+ * dilute user-prompt hook failure windows. Compacts past 2x HEARTBEAT_MAX_LINES
+ * unless `opts.trim === false`. Returns `true` on write, `false` on failure.
  */
 export async function writeCorrectionShadowTelemetry(
   entry: HookHeartbeatEntry,
-  opts?: { trim?: boolean },
-): Promise<void> {
+  opts?: { trim?: boolean; maxLines?: number },
+): Promise<boolean> {
   try {
     const p = await correctionShadowPath();
     const line = JSON.stringify({
@@ -287,21 +312,24 @@ export async function writeCorrectionShadowTelemetry(
       ...(entry.shadow_degraded !== undefined ? { shadow_degraded: entry.shadow_degraded } : {}),
     });
     appendFileSync(p, line + '\n', { mode: 0o600 });
-    if (opts?.trim === false) return;
+    if (opts?.trim === false) return true;
+    const capLines = typeof opts?.maxLines === 'number' && opts.maxLines > 0 ? Math.floor(opts.maxLines) : HEARTBEAT_MAX_LINES;
     let size = 0;
     try {
       size = statSync(p).size;
     } catch { // silent-read-ok: best-effort stat after append
     }
-    if (size > HEARTBEAT_COMPACT_CHECK_BYTES) {
+    if (opts?.maxLines !== undefined || size > HEARTBEAT_COMPACT_CHECK_BYTES) {
       const lines = readFileSync(p, 'utf8').split('\n').filter((l) => l.trim().length > 0);
-      if (lines.length > 2 * HEARTBEAT_MAX_LINES) {
-        const tmp = `${p}.tmp-${process.pid}`;
-        writeFileSync(tmp, lines.slice(-HEARTBEAT_MAX_LINES).join('\n') + '\n', { mode: 0o600 });
+      if (lines.length > 2 * capLines) {
+        const tmp = `${p}.tmp-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+        writeFileSync(tmp, lines.slice(-capLines).join('\n') + '\n', { mode: 0o600 });
         renameSync(tmp, p);
       }
     }
+    return true;
   } catch { // silent-read-ok: telemetry write is best-effort and never breaks a turn
+    return false;
   }
 }
 

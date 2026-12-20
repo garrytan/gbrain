@@ -623,7 +623,7 @@ export async function startMcpServer(engine: BrainEngine, opts: { surface?: McpS
     // Cathedral 5: abort the in-flight checkpoint harvest + shadow observations BEFORE engine.disconnect.
     await Promise.all([
       import('../core/context/checkpoint-harvest.ts').then((m) => m.shutdownCheckpointHarvest()).catch(() => { /* silent-read-ok: best-effort harvest abort */ }),
-      import('./resolve-ipc-binding.ts').then((m) => m.shutdownShadowObservations(500)).catch(() => { /* silent-read-ok: best-effort shadow abort */ }),
+      import('./resolve-ipc-binding.ts').then((m) => m.shutdownShadowObservations(500, engine)).catch(() => { /* silent-read-ok: best-effort shadow abort */ }),
     ]);
   };
   if (opts.lifecycle) {

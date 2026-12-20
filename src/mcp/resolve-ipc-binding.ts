@@ -45,11 +45,18 @@ import { assembleTurnContext, TURN_CONTEXT_DEFAULT_MAX_BYTES, type TurnContextRe
 import { getCorrectionMode } from '../core/memory-moment/correction-mode.ts';
 import { observeCorrectionShadow } from '../core/memory-moment/shadow-observer.ts';
 
-const pendingShadowObservations = new Set<Promise<void>>();
-const activeShadowControllers = new Set<AbortController>();
+interface TrackedShadowFlight {
+  engine: BrainEngine;
+  controller: AbortController;
+  settled: Promise<void>;
+}
+
+const pendingShadowFlights = new Set<TrackedShadowFlight>();
 const inFlightShadowByEngine = new WeakMap<BrainEngine, Set<string>>();
+const shuttingDownShadowEngines = new WeakSet<BrainEngine>();
 
 function tryAcquireShadowFlight(engine: BrainEngine, sourceId: string): AbortController | null {
+  if (shuttingDownShadowEngines.has(engine)) return null;
   let active = inFlightShadowByEngine.get(engine);
   if (!active) {
     active = new Set<string>();
@@ -57,46 +64,67 @@ function tryAcquireShadowFlight(engine: BrainEngine, sourceId: string): AbortCon
   }
   if (active.has(sourceId)) return null;
   active.add(sourceId);
-  const controller = new AbortController();
-  activeShadowControllers.add(controller);
-  return controller;
+  return new AbortController();
 }
 
 function trackShadowObservation(
   engine: BrainEngine,
   sourceId: string,
   controller: AbortController,
-  promise: Promise<unknown>,
+  run: (registerUnderlying: (p: Promise<unknown>) => void) => Promise<unknown>,
 ): void {
-  const settled = promise.then(
-    () => undefined,
-    () => undefined, // silent-read-ok: shadow observation is non-blocking best-effort telemetry
-  );
-  pendingShadowObservations.add(settled);
+  const underlying: Promise<unknown>[] = [];
+  const registerUnderlying = (p: Promise<unknown>) => {
+    underlying.push(
+      p.then(
+        () => undefined,
+        () => undefined, // silent-read-ok: shadow DB settlement tracker never throws
+      ),
+    );
+  };
+  const settled = (async () => {
+    try {
+      await run(registerUnderlying);
+    } catch { // silent-read-ok: shadow observation is non-blocking best-effort telemetry
+    } finally {
+      if (underlying.length > 0) {
+        await Promise.allSettled(underlying);
+      }
+    }
+  })();
+  const flight: TrackedShadowFlight = { engine, controller, settled };
+  pendingShadowFlights.add(flight);
   void settled.finally(() => {
-    pendingShadowObservations.delete(settled);
-    activeShadowControllers.delete(controller);
+    pendingShadowFlights.delete(flight);
     inFlightShadowByEngine.get(engine)?.delete(sourceId);
   });
 }
 
-/** Await all currently tracked fire-and-forget shadow observations from turnContextWithBrief. */
-export async function drainPendingShadowObservations(): Promise<void> {
-  while (pendingShadowObservations.size > 0) {
-    await Promise.allSettled([...pendingShadowObservations]);
+/** Await all currently tracked fire-and-forget shadow observations (and underlying DB scans) from turnContextWithBrief. */
+export async function drainPendingShadowObservations(engine?: BrainEngine): Promise<void> {
+  while (true) {
+    const matching = [...pendingShadowFlights].filter((f) => !engine || f.engine === engine);
+    if (matching.length === 0) break;
+    await Promise.allSettled(matching.map((f) => f.settled));
   }
 }
 
-/** Abort all in-flight shadow observations and drain them (bounded) prior to engine.disconnect(). */
-export async function shutdownShadowObservations(timeoutMs = 500): Promise<void> {
-  for (const controller of activeShadowControllers) {
-    controller.abort();
+/**
+ * Fail-close new shadow launches for `engine` (or all engines when omitted), abort all
+ * matching in-flight observations, and wait (bounded) for both observation and underlying
+ * DB queries to settle before `engine.disconnect()`.
+ */
+export async function shutdownShadowObservations(timeoutMs = 500, engine?: BrainEngine): Promise<void> {
+  if (engine) shuttingDownShadowEngines.add(engine);
+  const matching = [...pendingShadowFlights].filter((f) => !engine || f.engine === engine);
+  for (const f of matching) {
+    f.controller.abort();
   }
-  if (pendingShadowObservations.size === 0) return;
+  if (matching.length === 0) return;
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     await Promise.race([
-      drainPendingShadowObservations(),
+      drainPendingShadowObservations(engine),
       new Promise<void>((resolve) => {
         timer = setTimeout(resolve, Math.max(0, timeoutMs));
         timer.unref?.();
@@ -130,21 +158,31 @@ export interface ResolveIpcBinding {
 
 const NULL_BINDING: ResolveIpcBinding = { server: null, socketPath: null, close: () => {} };
 
-export function resolveServeIpcBudgets(
+function isRemotePostgresEngine(
   engine: Pick<BrainEngine, 'kind'> & { connectedDatabaseUrl?: string },
   cfg?: { engine?: 'postgres' | 'pglite' | 'rust'; database_url?: string } | null,
-): { turnContextBudgetMs: number; contextPackBudgetMs: number } {
-  let remotePg = false;
+): boolean {
   switch (engine.kind) {
     case 'postgres':
       // When the serve bound its socket via host cfg, match hook.ts's budget decision on that same cfg
       // so a mounted remote engine never outlasts a local-host hook's client timeout.
-      remotePg = cfg?.engine ? isRemotePostgresConfig(cfg) : isRemotePostgresUrl(engine.connectedDatabaseUrl ?? cfg?.database_url);
-      break;
+      return cfg?.engine ? isRemotePostgresConfig(cfg) : isRemotePostgresUrl(engine.connectedDatabaseUrl ?? cfg?.database_url);
     case 'pglite':
-    case 'rust': break;
-    default: { const unreachable: never = engine.kind; void unreachable; }
+    case 'rust':
+      return false;
+    default: {
+      const unreachable: never = engine.kind;
+      void unreachable;
+      return false;
+    }
   }
+}
+
+export function resolveServeIpcBudgets(
+  engine: Pick<BrainEngine, 'kind'> & { connectedDatabaseUrl?: string },
+  cfg?: { engine?: 'postgres' | 'pglite' | 'rust'; database_url?: string } | null,
+): { turnContextBudgetMs: number; contextPackBudgetMs: number } {
+  const remotePg = isRemotePostgresEngine(engine, cfg);
   return {
     turnContextBudgetMs: remotePg ? REMOTE_TURN_CONTEXT_SERVER_BUDGET_MS : TURN_CONTEXT_SERVER_BUDGET_MS,
     contextPackBudgetMs: remotePg ? REMOTE_CONTEXT_PACK_SERVER_BUDGET_MS : CONTEXT_PACK_SERVER_BUDGET_MS,
@@ -194,35 +232,53 @@ async function assembleScopedTurn(engine: BrainEngine, sourceId: string, req: Tu
   if (base.bounded_memory?.outcome === 'opaque_unknown') return base;
   const last = req.window?.at(-1);
   const prompt = last?.role === 'user' ? last.text : '';
-  // Read correction_mode while the request config snapshot is still open; only
-  // launch single-flight shadow observation when shadow mode is actually enabled.
-  const isRemote = isRemotePostgresConfig(tryLoadConfig());
-  const correctionMode = await getCorrectionMode(engine, { timeoutMs: isRemote ? 150 : 20 });
-  if (correctionMode === 'shadow') {
-    const controller = tryAcquireShadowFlight(engine, sourceId);
-    if (controller) {
-      trackShadowObservation(
-        engine,
-        sourceId,
-        controller,
-        observeCorrectionShadow(engine, {
-          sourceId,
-          prompt,
-          sessionId: req.sessionId,
-          project_id: typeof req.project === 'string' && req.project.trim() ? req.project.trim() : null,
-          remote: false,
-          preResolvedMode: 'shadow',
-          isRemoteEngine: isRemote,
-          signal: controller.signal,
-        }),
+  const result = (!briefOn || !prompt.trim())
+    ? base
+    : attachBrief(
+        base,
+        await withBriefDeadline(
+          proactiveEligibility({ engine }, 'hook.user_prompt').then((eligibility) =>
+            turnBrief(engine, {
+              sourceId,
+              prompt,
+              sessionId: req.sessionId,
+              priorContextText: req.priorContextText,
+              eligibility,
+              clock,
+            }),
+          ),
+          clock,
+        ),
       );
+  if (!shuttingDownShadowEngines.has(engine) && prompt.trim().length > 0) {
+    const isRemote = isRemotePostgresEngine(engine as BrainEngine & { connectedDatabaseUrl?: string });
+    const baseModeTimeout = isRemote ? 150 : 20;
+    const remainingMs = innerDeadlineAt !== undefined ? innerDeadlineAt - Date.now() : baseModeTimeout;
+    if (remainingMs > 5) {
+      const correctionMode = await getCorrectionMode(engine, { timeoutMs: Math.min(baseModeTimeout, remainingMs) });
+      if (correctionMode === 'shadow') {
+        const controller = tryAcquireShadowFlight(engine, sourceId);
+        if (controller) {
+          trackShadowObservation(engine, sourceId, controller, (onUnderlyingPromise) =>
+            withRequestConfigSnapshot(engine, () =>
+              observeCorrectionShadow(engine, {
+                sourceId,
+                prompt,
+                sessionId: req.sessionId,
+                project_id: typeof req.project === 'string' && req.project.trim() ? req.project.trim() : null,
+                remote: false,
+                preResolvedMode: 'shadow',
+                isRemoteEngine: isRemote,
+                signal: controller.signal,
+                onUnderlyingPromise,
+              }),
+            ),
+          );
+        }
+      }
     }
   }
-  if (!briefOn || !prompt.trim()) return base;
-  const brief = await withBriefDeadline(proactiveEligibility({ engine }, 'hook.user_prompt').then((eligibility) => turnBrief(engine, {
-    sourceId, prompt, sessionId: req.sessionId, priorContextText: req.priorContextText, eligibility, clock,
-  })), clock);
-  return attachBrief(base, brief);
+  return result;
 }
 
 /** A delivered block's brief: record its ids for the session, then log them. No-op without a brief. */

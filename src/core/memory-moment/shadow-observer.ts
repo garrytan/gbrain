@@ -80,6 +80,8 @@ export interface ShadowObserveInput {
   signal?: AbortSignal;
   budgetMs?: number;
   now?: string | Date;
+  /** Optional hook receiving the underlying DB resolution promise so callers can hold single-flight / shutdown drain until SQL settles. */
+  onUnderlyingPromise?: (promise: Promise<unknown>) => void;
   heartbeatWriter?: (entry: HookHeartbeatEntry) => Promise<void>;
 }
 
@@ -365,6 +367,7 @@ export async function observeCorrectionShadow(
       now: input.now,
       signal: controller.signal,
     });
+    input.onUnderlyingPromise?.(resolvePromise);
     const raced = await Promise.race([
       resolvePromise.then((res) => ({ timedOut: false as const, res })),
       new Promise<{ timedOut: true }>((resolve) => {
@@ -433,7 +436,8 @@ export async function observeCorrectionShadow(
     if (input.heartbeatWriter) {
       await input.heartbeatWriter(entry);
     } else {
-      await writeCorrectionShadowTelemetry(entry, { trim: false });
+      const wrote = await writeCorrectionShadowTelemetry(entry);
+      if (!wrote) degraded = true;
     }
   } catch {
     // Non-blocking telemetry: a write error marks degraded locally without throwing.

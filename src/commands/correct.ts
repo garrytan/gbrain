@@ -57,12 +57,21 @@ function parse(args: string[], allowedFlags: Readonly<Record<string, string>>): 
   return { values, words };
 }
 
+function firstPositionalWord(args: string[]): string | undefined {
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i]!;
+    if (!a.startsWith('--')) return a;
+    if (args[i + 1] !== undefined && !args[i + 1]!.startsWith('--')) i++;
+  }
+  return undefined;
+}
+
 function humanExplain(r: Record<string, any>): string {
   const shadow = r.shadow_telemetry ?? {};
   const lines = [
     `Correction mode: ${r.mode} (source: ${r.source_id}, personal_tenancy_ok: ${r.personal_tenancy_ok})`,
     `Active owner-direct rules: ${r.active_rule_count ?? 0}${r.diagnostic ? ` (${r.diagnostic})` : ''}`,
-    `Shadow telemetry: turns=${shadow.total_turns ?? 0} would_inject=${shadow.would_inject_turns ?? 0} silent=${shadow.silent_turns ?? 0} wrong_room=${shadow.wrong_room_blocked_turns ?? 0} degraded=${shadow.degraded_turns ?? 0} p95_ms=${shadow.p95_duration_ms ?? 0}`,
+    `Shadow telemetry: turns=${shadow.total_turns ?? 0} would_inject=${shadow.would_inject_turns ?? 0} silent=${shadow.silent_turns ?? 0} wrong_room=${shadow.wrong_room_blocked_turns ?? 0} non_personal=${shadow.non_personal_blocked_turns ?? 0} degraded=${shadow.degraded_turns ?? 0} p95_ms=${shadow.p95_duration_ms ?? 0}`,
   ];
   for (const rule of Array.isArray(r.active_rules) ? r.active_rules : []) {
     lines.push(`- [fact #${rule.fact_id} · ${rule.disposition}] ${rule.claim} (${rule.provenance_display})`);
@@ -82,7 +91,7 @@ export async function runCorrectCli(engine: BrainEngine, args: string[]): Promis
   if (!args.length || subcommandHelpRequested(args, ROUTERS.correct)) { printUsage(); return; }
   try {
     const filtered = args.filter(a => a !== '--json');
-    const isExplain = filtered[0] === 'explain';
+    const isExplain = firstPositionalWord(filtered) === 'explain';
     const { values, words } = parse(filtered, isExplain ? EXPLAIN_FLAGS : CORRECT_FLAGS);
     let params: Record<string, unknown>;
     if (words[0] === 'explain') {

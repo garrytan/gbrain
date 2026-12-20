@@ -1145,6 +1145,13 @@ export async function resolveOwnerDirectRules(
   engine: BrainEngine,
   input: ResolveOwnerDirectRulesInput,
 ): Promise<ResolveOwnerDirectRulesResult> {
+  if (input.signal?.aborted) {
+    return {
+      wire: CONSTANT_SILENT_WIRE_ENVELOPE,
+      internal_diagnostic: 'aborted',
+      active_rule_count: 0,
+    };
+  }
   if (!isOwnerDirectSession(input.session)) {
     return {
       wire: CONSTANT_SILENT_WIRE_ENVELOPE,
@@ -1340,8 +1347,16 @@ export async function resolveOwnerDirectRules(
       predBySuccessor.set(hr.superseded_by, hr);
     }
   }
+  if (input.signal?.aborted) {
+    return {
+      wire: CONSTANT_SILENT_WIRE_ENVELOPE,
+      internal_diagnostic: 'aborted',
+      active_rule_count: 0,
+    };
+  }
   const resolvedReplacesClaims = await Promise.all(
     bounded.map(async (r) => {
+      if (input.signal?.aborted) return null;
       const predRow = predBySuccessor.get(r.id);
       if (!predRow) return null;
       if (scopedWithdrawnIds.has(predRow.id)) return null;
