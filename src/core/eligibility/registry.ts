@@ -68,6 +68,8 @@ export const OP_READ_TRUST: Readonly<Record<string, ReadTrustHandling>> = {
   get_memory_settings: 'labeled',
   // Local-only diagnostic returning active owner-direct correction claims and shadow telemetry counters.
   correct_explain: 'labeled',
+  // Continuity Phase A: task_context returns owner task summaries/corrections without trust-tier filtering.
+  task_context: 'labeled',
 };
 
 /** The class an op resolves to; an unlisted read op is held to the strictest (`labeled`) rule. */

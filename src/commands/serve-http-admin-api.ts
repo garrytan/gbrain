@@ -21,6 +21,7 @@ import { mountAdminRegistration } from './serve-http-registration.ts';
 import { parseAdminGrantRequest, grantHttpStatus, GRANT_TOKEN_IMPLICATIONS, mountAdminGrantDiscovery, mountAdminGrantEdits } from './serve-http-grants.ts';
 import { mountAdminAccess, mountAdminMemoryProposals, mountAdminPolicy } from './serve-http-access.ts';
 import { mountAdminConnections } from './serve-http-connections.ts';
+import { mountAdminContinuity } from './serve-http-continuity.ts';
 import { mountAdminUsage } from './serve-http-usage.ts';
 import { PROBLEM_CONTENT_TYPE, buildProblemDetails } from '../core/creds/problem-details.ts';
 export { buildRelayAdminContext, closeRelayResources, guardOAuthVerifierFromAdminToken, mountRelayAdmin } from './serve-http-relay-admin.ts';
@@ -657,6 +658,7 @@ function mountAdminClientApi(app: Express, ctx: ServeHttpContext): void {
   mountAdminPolicy(app, requireAdmin, engine);
   mountAdminUsage(app, requireAdmin, ctx.bind, ctx.usageGbrainHome);
   mountAdminConnections(app, ctx);
+  mountAdminContinuity(app, ctx);
 
   // Revoke OAuth client
   app.post('/admin/api/revoke-client', requireAdmin, express.json(), async (req: Request, res: Response) => {

@@ -879,6 +879,85 @@
         {
           "handlers": [
             "requireAdmin#4",
+            "rateLimit#7",
+            "guardContinuityMutation#9",
+            "<anonymous>"
+          ],
+          "method": "post",
+          "path": "/admin/api/v1/continuity/tasks"
+        },
+        {
+          "handlers": [
+            "requireAdmin#4",
+            "rateLimit#7",
+            "<anonymous>"
+          ],
+          "method": "get",
+          "path": "/admin/api/v1/continuity/tasks/:task_id"
+        },
+        {
+          "handlers": [
+            "requireAdmin#4",
+            "rateLimit#7",
+            "guardContinuityMutation#9",
+            "<anonymous>"
+          ],
+          "method": "post",
+          "path": "/admin/api/v1/continuity/tasks/:task_id/lease"
+        },
+        {
+          "handlers": [
+            "requireAdmin#4",
+            "rateLimit#7",
+            "guardContinuityMutation#9",
+            "<anonymous>"
+          ],
+          "method": "post",
+          "path": "/admin/api/v1/continuity/task_correct"
+        },
+        {
+          "handlers": [
+            "requireAdmin#4",
+            "rateLimit#7",
+            "guardContinuityMutation#9",
+            "<anonymous>"
+          ],
+          "method": "post",
+          "path": "/admin/api/v1/continuity/action_approve"
+        },
+        {
+          "handlers": [
+            "requireAdmin#4",
+            "rateLimit#7",
+            "guardContinuityMutation#9",
+            "<anonymous>"
+          ],
+          "method": "post",
+          "path": "/admin/api/v1/continuity/action_claim_execute"
+        },
+        {
+          "handlers": [
+            "requireAdmin#4",
+            "rateLimit#7",
+            "guardContinuityMutation#9",
+            "<anonymous>"
+          ],
+          "method": "post",
+          "path": "/admin/api/v1/continuity/action_confirm"
+        },
+        {
+          "handlers": [
+            "requireAdmin#4",
+            "rateLimit#7",
+            "guardContinuityMutation#9",
+            "<anonymous>"
+          ],
+          "method": "post",
+          "path": "/admin/api/v1/continuity/task_complete"
+        },
+        {
+          "handlers": [
+            "requireAdmin#4",
             "jsonParser",
             "<anonymous>"
           ],
@@ -896,7 +975,7 @@
         {
           "handlers": [
             "rateLimit#3",
-            "requireRelayAdmin#9",
+            "requireRelayAdmin#10",
             "<anonymous>"
           ],
           "method": "post",
@@ -905,7 +984,7 @@
         {
           "handlers": [
             "rateLimit#3",
-            "requireRelayAdmin#9",
+            "requireRelayAdmin#10",
             "<anonymous>"
           ],
           "method": "get",
@@ -914,7 +993,7 @@
         {
           "handlers": [
             "rateLimit#3",
-            "requireRelayAdmin#9",
+            "requireRelayAdmin#10",
             "<anonymous>"
           ],
           "method": "get",
@@ -923,7 +1002,7 @@
         {
           "handlers": [
             "rateLimit#3",
-            "requireRelayAdmin#9",
+            "requireRelayAdmin#10",
             "<anonymous>"
           ],
           "method": "post",
@@ -932,7 +1011,7 @@
         {
           "handlers": [
             "rateLimit#3",
-            "requireRelayAdmin#9",
+            "requireRelayAdmin#10",
             "<anonymous>"
           ],
           "method": "delete",
@@ -941,7 +1020,7 @@
         {
           "handlers": [
             "rateLimit#3",
-            "requireRelayAdmin#9",
+            "requireRelayAdmin#10",
             "<anonymous>"
           ],
           "method": "post",
@@ -950,7 +1029,7 @@
         {
           "handlers": [
             "rateLimit#3",
-            "requireRelayAdmin#9",
+            "requireRelayAdmin#10",
             "<anonymous>"
           ],
           "method": "get",
@@ -959,7 +1038,7 @@
         {
           "handlers": [
             "rateLimit#3",
-            "requireRelayAdmin#9",
+            "requireRelayAdmin#10",
             "<anonymous>"
           ],
           "method": "get",
@@ -968,7 +1047,7 @@
         {
           "handlers": [
             "rateLimit#3",
-            "requireRelayAdmin#9",
+            "requireRelayAdmin#10",
             "<anonymous>"
           ],
           "method": "post",
@@ -977,7 +1056,7 @@
         {
           "handlers": [
             "rateLimit#3",
-            "requireRelayAdmin#9",
+            "requireRelayAdmin#10",
             "<anonymous>"
           ],
           "method": "delete",
@@ -1956,6 +2035,85 @@
         {
           "handlers": [
             "requireAdmin#4",
+            "rateLimit#7",
+            "guardContinuityMutation#9",
+            "<anonymous>"
+          ],
+          "method": "post",
+          "path": "/admin/api/v1/continuity/tasks"
+        },
+        {
+          "handlers": [
+            "requireAdmin#4",
+            "rateLimit#7",
+            "<anonymous>"
+          ],
+          "method": "get",
+          "path": "/admin/api/v1/continuity/tasks/:task_id"
+        },
+        {
+          "handlers": [
+            "requireAdmin#4",
+            "rateLimit#7",
+            "guardContinuityMutation#9",
+            "<anonymous>"
+          ],
+          "method": "post",
+          "path": "/admin/api/v1/continuity/tasks/:task_id/lease"
+        },
+        {
+          "handlers": [
+            "requireAdmin#4",
+            "rateLimit#7",
+            "guardContinuityMutation#9",
+            "<anonymous>"
+          ],
+          "method": "post",
+          "path": "/admin/api/v1/continuity/task_correct"
+        },
+        {
+          "handlers": [
+            "requireAdmin#4",
+            "rateLimit#7",
+            "guardContinuityMutation#9",
+            "<anonymous>"
+          ],
+          "method": "post",
+          "path": "/admin/api/v1/continuity/action_approve"
+        },
+        {
+          "handlers": [
+            "requireAdmin#4",
+            "rateLimit#7",
+            "guardContinuityMutation#9",
+            "<anonymous>"
+          ],
+          "method": "post",
+          "path": "/admin/api/v1/continuity/action_claim_execute"
+        },
+        {
+          "handlers": [
+            "requireAdmin#4",
+            "rateLimit#7",
+            "guardContinuityMutation#9",
+            "<anonymous>"
+          ],
+          "method": "post",
+          "path": "/admin/api/v1/continuity/action_confirm"
+        },
+        {
+          "handlers": [
+            "requireAdmin#4",
+            "rateLimit#7",
+            "guardContinuityMutation#9",
+            "<anonymous>"
+          ],
+          "method": "post",
+          "path": "/admin/api/v1/continuity/task_complete"
+        },
+        {
+          "handlers": [
+            "requireAdmin#4",
             "jsonParser",
             "<anonymous>"
           ],
@@ -1973,7 +2131,7 @@
         {
           "handlers": [
             "rateLimit#3",
-            "requireRelayAdmin#9",
+            "requireRelayAdmin#10",
             "<anonymous>"
           ],
           "method": "post",
@@ -1982,7 +2140,7 @@
         {
           "handlers": [
             "rateLimit#3",
-            "requireRelayAdmin#9",
+            "requireRelayAdmin#10",
             "<anonymous>"
           ],
           "method": "get",
@@ -1991,7 +2149,7 @@
         {
           "handlers": [
             "rateLimit#3",
-            "requireRelayAdmin#9",
+            "requireRelayAdmin#10",
             "<anonymous>"
           ],
           "method": "get",
@@ -2000,7 +2158,7 @@
         {
           "handlers": [
             "rateLimit#3",
-            "requireRelayAdmin#9",
+            "requireRelayAdmin#10",
             "<anonymous>"
           ],
           "method": "post",
@@ -2009,7 +2167,7 @@
         {
           "handlers": [
             "rateLimit#3",
-            "requireRelayAdmin#9",
+            "requireRelayAdmin#10",
             "<anonymous>"
           ],
           "method": "delete",
@@ -2018,7 +2176,7 @@
         {
           "handlers": [
             "rateLimit#3",
-            "requireRelayAdmin#9",
+            "requireRelayAdmin#10",
             "<anonymous>"
           ],
           "method": "post",
@@ -2027,7 +2185,7 @@
         {
           "handlers": [
             "rateLimit#3",
-            "requireRelayAdmin#9",
+            "requireRelayAdmin#10",
             "<anonymous>"
           ],
           "method": "get",
@@ -2036,7 +2194,7 @@
         {
           "handlers": [
             "rateLimit#3",
-            "requireRelayAdmin#9",
+            "requireRelayAdmin#10",
             "<anonymous>"
           ],
           "method": "get",
@@ -2045,7 +2203,7 @@
         {
           "handlers": [
             "rateLimit#3",
-            "requireRelayAdmin#9",
+            "requireRelayAdmin#10",
             "<anonymous>"
           ],
           "method": "post",
@@ -2054,7 +2212,7 @@
         {
           "handlers": [
             "rateLimit#3",
-            "requireRelayAdmin#9",
+            "requireRelayAdmin#10",
             "<anonymous>"
           ],
           "method": "delete",

@@ -96,6 +96,7 @@ export const NON_MEMORY_MUTATING_OPS: ReadonlySet<string> = new Set([
   'rate_answer',
   'log_action',
   'policy_reserve',
+  'action_propose',
   'onboarding_off',
   'propose_decide',
   'memory_conversation_mode',

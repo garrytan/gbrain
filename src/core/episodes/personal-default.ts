@@ -83,6 +83,32 @@ export const PERSONAL_EPISODES_DICTIONARY: readonly string[] = [
   'regression',
   'local-attempt',
   'local-fix',
+  'gbrain-cli',
+  'gbrain-hook',
+  'gbrain-archive',
+  'warm-cli',
+  'cold-cli',
+  'turn_context',
+  'context_pack',
+  'transcript_archive',
+  'voice_turn',
+  'opencode',
+  'hermes',
+  'query',
+  'search',
+  'get_page',
+  'put_page',
+  'entity',
+  'remember',
+  'correct',
+  'forget_fact',
+  'list_pages',
+  'find_pages',
+  'get_backlinks',
+  'get_timeline',
+  'find_conflicts',
+  'entity_timeline',
+  'recall',
 ];
 
 const ON = new Set(['1', 'true', 'on', 'yes']);
@@ -405,6 +431,53 @@ function isUnsafeExistingSource(existingSource: AdmissionSourceSafetyFields, sou
     || existingSource.role !== null;
 }
 
+/** Fail-closed process brain ID resolver for live runtime hooks. */
+export function resolveLiveHookBrainId(explicitBrainId?: string | null): string | null {
+  try {
+    return resolveActiveBrainId(explicitBrainId);
+  } catch { // silent-read-ok: invalid/unresolvable brain id fails closed to null
+    return null;
+  }
+}
+
+/**
+ * Read-only check returning the active personal-default enrollment's watermark
+ * timestamp when already enrolled on an eligible personal host brain, or null.
+ * Used by live archive linkage so archiving never retroactively enrolls or
+ * backfills pre-enrollment conversations.
+ */
+export async function activePersonalDefaultEnrollmentWatermark(
+  engine: BrainEngine,
+  opts: PersonalEpisodesEligibilityOpts = {},
+): Promise<{ source_id: string; project: string; enrolled_at: string } | null> {
+  const eligibility = await resolvePersonalEpisodesEligibility(engine, opts);
+  if (!eligibility.eligible) return null;
+  const scopeCfg = await resolvePersonalEpisodesScopeConfig(engine);
+  if (!scopeCfg) return null;
+  try {
+    await requireOwner(engine);
+    return await episodeTransaction(engine, async (store) => {
+      const existing = await store.enrollment(scopeCfg.source_id);
+      if (
+        !existing
+        || existing.mode !== 'enabled'
+        || existing.project !== scopeCfg.project
+        || existing.state.personal_default !== true
+        || existing.state.readers.length > 0
+      ) {
+        return null;
+      }
+      return {
+        source_id: existing.source_id,
+        project: existing.project,
+        enrolled_at: existing.state.enrolled,
+      };
+    });
+  } catch { // silent-read-ok: fail closed to null when enrollment state cannot be read
+    return null;
+  }
+}
+
 /**
  * Read-only check used by `episodesDue` so maintenance knows when an eligible
  * personal host brain still needs its initial private-by-default enrollment.
@@ -694,7 +767,7 @@ export async function recordPersonalEpisodeEvents(
     project: ensured.project,
     room: PERSONAL_EPISODES_ROOM,
   };
-  const dictionary = [...new Set([...defaultTerms, ...enrolledTerms, ...(ensured.created ? (opts.dictionary ?? []) : [])])];
+  const dictionary = [...new Set([...defaultTerms, ...PERSONAL_EPISODES_DICTIONARY, ...enrolledTerms, ...(ensured.created ? (opts.dictionary ?? []) : [])])];
   const input: EpisodeInput = {
     id: PERSONAL_EPISODES_STREAM_ID,
     origin: 'portable',

@@ -227,7 +227,7 @@ describe('request_tools opt-in packs on stdio and HTTP (B2)', () => {
     expect(bodyP.enabled).toBe(true);
     expect(bodyP.enabled_packs).toEqual(['household', 'action-policy']);
     expect(bodyP.tools.map((t: { name: string }) => t.name).sort()).toEqual([
-      'agent_policy', 'get_action', 'ledger', 'ledger_entries', 'log_action', 'policy_check', 'policy_reserve', 'policy_snapshot',
+      'action_propose', 'agent_policy', 'get_action', 'ledger', 'ledger_entries', 'log_action', 'policy_check', 'policy_reserve', 'policy_snapshot', 'task_context',
     ]);
     // Both household and action-policy are callable now
     expect((await s.call('household_due', {})).isError ?? false).toBe(false);
