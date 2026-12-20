@@ -42,6 +42,7 @@ import {
   makeVoiceRef,
   upsertPageVoiceRefLinks,
 } from '../src/core/voice-ref/index.ts';
+import { collectStoredVoiceRefLinksBounded } from '../src/core/voice-ref/linkage.ts';
 import { resetPgliteState } from './helpers/reset-pglite.ts';
 import { withEnv } from './helpers/with-env.ts';
 import { staticReader } from './helpers/transcript-archive.ts';
@@ -921,7 +922,28 @@ describe('Personal-brain private-by-default execution history + voice-ref linkag
       ) as Record<string, unknown>;
       expect((hostRes.voice_links as Record<string, { status: string }>)[mRef]?.status).toBe('unique');
 
-      // 8. Single non-owner access member makes brainShared === true -> personal episodes ineligible (shared)!
+      // 8. Bounded voice-ref scan truncation & invalid voice_ref negative path + explicit undefined query defaults.
+      await engine.putPage('conversations/day-m2', { type: 'note', title: 'Day M2', compiled_truth: 'tm2', timeline: '' }, { sourceId: 'conversations' });
+      await upsertPageVoiceRefLinks(engine, { sourceId: 'conversations', slug: 'conversations/day-m2', links: [{ voice_ref: mRef, turn_id: 'turn-m2', channel: 'telegram' }] });
+      const truncScan = await collectStoredVoiceRefLinksBounded(engine, 'conversations', [mRef], 1);
+      expect(truncScan.truncated).toBe(true);
+      expect(truncScan.links).toHaveLength(1);
+      const nanScan = await collectStoredVoiceRefLinksBounded(engine, 'conversations', [mRef], Number.NaN);
+      expect(nanScan.truncated).toBe(false);
+      expect(nanScan.links).toHaveLength(2);
+      await expect(recordPersonalEpisodeEvents(engine, [
+        { event_id: 'e21', kind: 'tool_result', status: 'ok', run_id: 'r21', tool: 'bash', voice_ref: 'not-a-valid-voice-ref' },
+      ], { config: null, brainId: 'host' })).rejects.toMatchObject({ code: 'episodes_invalid' });
+      const qUndef = await queryPersonalEpisodes(engine, { source_id: undefined, project: undefined }, { config: null, brainId: 'host' });
+      expect(Array.isArray(qUndef.items)).toBe(true);
+
+      // 9. Concurrent enableEpisodes(..., { personalDefault: true }) never re-enables a disabled partition.
+      await stopPersonalDefaultEpisodes(engine, 'disabled');
+      await expect(enableEpisodes(engine, manualReenablePolicy, { personalDefault: true })).rejects.toMatchObject({ code: 'episodes_generation_changed' });
+      expect((await episodeStatus(engine, { source_id: PERSONAL_EPISODES_DEFAULT_SOURCE, project: PERSONAL_EPISODES_DEFAULT_PROJECT })).mode).toBe('disabled');
+
+      // 10. Single non-owner access member makes brainShared === true -> personal episodes ineligible (shared)!
+      await engine.setConfig(PERSONAL_EPISODES_ENABLED_KEY, 'on');
       await engine.executeRaw("INSERT INTO access_members (id, display_name) VALUES ('teammate-a', 'Teammate A')");
       expect(await resolvePersonalEpisodesEligibility(engine, { config: null, brainId: 'host' })).toMatchObject({
         eligible: false,

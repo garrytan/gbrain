@@ -651,16 +651,17 @@ export async function recordPersonalEpisodeEvents(
     };
   }
 
-  if (!ensured.created) {
-    await ensureLocalEpisodeStreamFile(ensured.stream_path);
-  }
   let enrolledTerms: readonly string[] = PERSONAL_EPISODES_DICTIONARY;
   if (ensured.epoch) {
     try {
-      enrolledTerms = (await localPolicy(ensured.epoch)).dictionary;
-    } catch { // silent-read-ok: fall back to default dictionary if policy file is unavailable
-      enrolledTerms = PERSONAL_EPISODES_DICTIONARY;
+      const p = await localPolicy(ensured.epoch);
+      enrolledTerms = p.dictionary;
+    } catch { // silent-read-ok: fail closed when local policy file is unavailable on this host
+      return { recorded: 0, enrolled: false, reason: 'policy_unavailable' };
     }
+  }
+  if (!ensured.created) {
+    await ensureLocalEpisodeStreamFile(ensured.stream_path);
   }
   const scope = {
     source_id: ensured.source_id,
@@ -900,10 +901,10 @@ export async function queryPersonalEpisodes(
   const source_id = query.source_id ?? scopeCfg?.source_id ?? PERSONAL_EPISODES_DEFAULT_SOURCE;
   const project = query.project ?? scopeCfg?.project ?? PERSONAL_EPISODES_DEFAULT_PROJECT;
   const fullQuery: EpisodeQuery = {
+    ...query,
     view: query.view ?? 'timeline',
     source_id,
     project,
-    ...query,
   };
   const res = await queryEpisodes(engine, fullQuery);
   const items = Array.isArray(res.items) ? (res.items as Array<{ voice_ref?: unknown }>) : [];

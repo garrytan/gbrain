@@ -420,7 +420,9 @@ async function scanStoredVoiceRefLinks(
   }
   const filterRefs = voiceRefs !== undefined ? [...new Set(voiceRefs.filter((r) => isVoiceRef(r)))] : null;
   if (filterRefs && filterRefs.length === 0) return { links: [], truncated: false };
-  const cap = maxPages !== undefined ? Math.max(1, Math.min(STORED_VOICE_REF_SCAN_CAP, Math.trunc(maxPages))) : null;
+  const cap = maxPages !== undefined
+    ? (Number.isFinite(maxPages) ? Math.max(1, Math.min(STORED_VOICE_REF_SCAN_CAP, Math.trunc(maxPages))) : STORED_VOICE_REF_SCAN_CAP)
+    : null;
   const filterClause = filterRefs
     ? ` AND jsonb_typeof(r.data->'links') = 'array' AND EXISTS (SELECT 1 FROM jsonb_array_elements(r.data->'links') elem WHERE elem->>'voice_ref' = ANY($3::text[]))`
     : '';

@@ -231,7 +231,7 @@ async function pauseForLimit(engine: BrainEngine, start: EpisodeEnrollment, inpu
   });
 }
 
-async function due(engine: BrainEngine, now: Date) {
+async function due(engine: BrainEngine, now: Date, pruneIneligible = false) {
   let dir;
   try { dir = await opendir(localPolicyDir()); }
   catch (err) {
@@ -256,7 +256,9 @@ async function due(engine: BrainEngine, now: Date) {
     if (e.state.personal_default === true) {
       const eligibility = await resolvePersonalEpisodesEligibility(engine);
       if (!eligibility.eligible) {
-        await pruneIneligiblePersonalDefault(engine, p.source_id, e.epoch).catch(() => undefined);
+        if (pruneIneligible) {
+          await pruneIneligiblePersonalDefault(engine, p.source_id, e.epoch).catch(() => undefined);
+        }
         continue;
       }
     }
@@ -274,7 +276,7 @@ async function due(engine: BrainEngine, now: Date) {
 }
 
 export async function episodesDue(engine: BrainEngine, now: Date) {
-  if (await due(engine, now)) return true;
+  if (await due(engine, now, false)) return true;
   return needsPersonalDefaultEpisodesEnrollment(engine).catch(() => false);
 }
 
@@ -285,7 +287,7 @@ export async function syncDueEpisodes(engine: BrainEngine, now: Date, deadline: 
   } catch (err) {
     enrollError = err;
   }
-  const p = await due(engine, now);
+  const p = await due(engine, now, true);
   if (!p) {
     if (enrollError !== undefined) throw enrollError;
     return { more: false, code: 'not_due' };

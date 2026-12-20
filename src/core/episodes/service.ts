@@ -109,6 +109,7 @@ export async function enableEpisodes(engine: BrainEngine, policy: EpisodePolicy,
   const hash = digest(JSON.stringify(p));
   const prior = await episodeTransaction(engine, store => store.enrollment(p.source_id));
   if (prior) {
+    if (opts?.personalDefault) throw failure('episodes_generation_changed');
     checkPartition(prior, p);
     if (prior.policy_hash !== hash || prior.mode === 'revoked' || prior.state.manifest ||
         digest(JSON.stringify(await localPolicy(prior.epoch))) !== hash) throw failure('episodes_generation_changed');
@@ -122,6 +123,7 @@ export async function enableEpisodes(engine: BrainEngine, policy: EpisodePolicy,
       const existing = await store.enrollment(p.source_id, 'write');
       if (existing?.epoch !== prior?.epoch) throw failure('episodes_generation_changed');
       if (existing) {
+        if (opts?.personalDefault) throw failure('episodes_generation_changed');
         checkPartition(existing, p);
         if (existing.policy_hash !== hash || existing.mode === 'revoked' || existing.state.manifest) throw failure('episodes_generation_changed');
         if (existing.mode === 'disabled') {
