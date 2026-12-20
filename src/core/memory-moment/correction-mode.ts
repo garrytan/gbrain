@@ -3,18 +3,22 @@
  *   memory_moment.correction_mode = 'off' | 'shadow' | 'draft_only'
  *
  * Precedence & safety invariants:
- *   - Default for unset config is 'off'; opt in with memory_moment.correction_mode=shadow|draft_only
- *     or GBRAIN_MEMORY_MOMENT_CORRECTION_MODE=shadow|draft_only (env takes precedence over DB config).
+ *   - Default for unset config is 'draft_only' so eligible personal brains (fresh and upgraded)
+ *     enforce owner-confirmed scoped corrections automatically (zero effect when no scoped rules
+ *     exist; non-personal brains and shared/unverified rooms fail closed silently).
+ *   - Explicit opt-out ('off') or 'shadow' in DB config or GBRAIN_MEMORY_MOMENT_CORRECTION_MODE
+ *     is strictly honored, with env taking precedence over DB config.
  *   - Unrecognized/malformed strings, missing engine, or unreadable/timed-out config reads fail
  *     closed to 'off' in getCorrectionMode, and return { ok: false, reason } in getCorrectionModeStrict
  *     so security-critical pre-tool hooks fail closed (always rethrowing engine_capability_missing).
- *   - Hot-memory rule suppression fires ONLY in 'draft_only' (never in 'off' or 'shadow').
+ *   - Hot-memory rule suppression fires ONLY in 'draft_only' on personal brains (never in 'off', 'shadow', or shared brains).
  *   - Legacy memory_moment.* booleans remain untouched when correction_mode === 'off'.
  */
 import type { BrainEngine } from '../engine.ts';
 import { parseRuleContext } from '../facts/rule-resolution-pure.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { readMemoryMomentEnvRaw } from './contract-envelope.ts';
+import { SERVES_DERIVED_KEY, SERVES_KEY, servesPolicyFrom } from '../search/private-visibility.ts';
 
 export const CORRECTION_MODE_CONFIG_KEY = 'memory_moment.correction_mode';
 export const CORRECTION_MODE_ENV = 'GBRAIN_MEMORY_MOMENT_CORRECTION_MODE';
@@ -22,7 +26,7 @@ const DEFAULT_CONFIG_READ_TIMEOUT_MS = 500;
 
 export type CorrectionMode = 'off' | 'shadow' | 'draft_only';
 
-export const DEFAULT_CORRECTION_MODE: CorrectionMode = 'off';
+export const DEFAULT_CORRECTION_MODE: CorrectionMode = 'draft_only'; // pregate-literal: DEFAULT_CORRECTION_MODE='draft_only' flips eligible personal brains to draft_only default (behavior-changes.d/memory_moment_correction_mode_default_draft_only.md)
 export const CORRECTION_MODES = ['off', 'shadow', 'draft_only'] as const;
 
 export function parseCorrectionMode(raw: unknown): CorrectionMode {
@@ -120,6 +124,40 @@ export async function getCorrectionModeStrict(
 
 export function isHotMemoryRuleSuppressionActive(mode: CorrectionMode): boolean {
   return mode === 'draft_only';
+}
+
+/**
+ * Suppress raw rule_meta:v1 preference rows from hot memory, context_pack, and delta ONLY when
+ * correction_mode is 'draft_only' AND the brain is not explicitly configured as a shared/non-personal brain
+ * (checking access.serves, access.serves_derived, and brain.audience to match preCheckAndScanRules).
+ * Uses engine.getConfig (served from withRequestConfigSnapshot when active, zero extra DB queries).
+ */
+export async function shouldSuppressRuleMetaInHotMemory(
+  engine: BrainEngine | null | undefined,
+  opts: { env?: Record<string, string | undefined>; timeoutMs?: number } = {},
+): Promise<boolean> {
+  const mode = await getCorrectionMode(engine, opts);
+  if (!isHotMemoryRuleSuppressionActive(mode)) return false;
+  if (!engine) return false;
+  try {
+    const [explicitServes, derivedServes, declaredAudience] = await Promise.all([
+      engine.getConfig(SERVES_KEY),
+      engine.getConfig(SERVES_DERIVED_KEY),
+      engine.getConfig('brain.audience'),
+    ]);
+    const servesPolicy = servesPolicyFrom({
+      [SERVES_KEY]: explicitServes ?? undefined,
+      [SERVES_DERIVED_KEY]: derivedServes ?? undefined,
+    });
+    const audNorm = typeof declaredAudience === 'string' ? declaredAudience.trim().toLowerCase() : '';
+    if (servesPolicy.several || (audNorm !== '' && audNorm !== 'personal')) {
+      return false;
+    }
+    return true;
+  } catch (err) { // silent-read-ok: fail closed to non-suppression on transient config error while rethrowing capability refusal
+    rethrowCapabilityRefusal(err);
+    return false;
+  }
 }
 
 export function isRuleMetaFact(fact: { context?: string | null }): boolean {

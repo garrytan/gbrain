@@ -10,7 +10,10 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { chmodSync, mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
-import { ipcSecretPathForConfig, requestPolicyHook, resolveSocketPathForConfig } from '../../src/core/context/resolve-ipc.ts';
+import { ensureIpcSecretForConfig, ipcSecretPathForConfig, requestPolicyHook, requestTurnContext, resolveSocketPathForConfig } from '../../src/core/context/resolve-ipc.ts';
+import { assembleTurnContext } from '../../src/core/context/turn-context.ts';
+import { TURN_CONTEXT_ENVELOPE } from '../../src/core/context/turn-context-envelope.ts';
+import { mergeDraftOnlyCorrectionsIntoTurnText, reserveDraftOnlyCorrectionBytes } from '../../src/core/memory-moment/draft-only-citation.ts';
 import { bindResolveIpcForServe } from '../../src/mcp/resolve-ipc-binding.ts';
 import { enforcePolicyProtectedConfigKeys, runReservedConfigKey } from '../../src/commands/config/reserved-keys.ts';
 import { _resetCliExitVerdictForTests } from '../../src/core/cli-force-exit.ts';
@@ -391,16 +394,20 @@ for (const backend of testBackends()) {
       }
     }, 60_000);
 
-    test('default off stays silent until draft_only opt-in, invalid config fails closed in strict mode, and non-personal/shared brains stay silent', async () => {
+    test('default draft_only is silent on zero-rule brains, enforces automatically on fresh and upgraded personal brains, honors explicit off/shadow opt-outs, and stays silent on shared brains', async () => {
       await engine.unsetConfig(CORRECTION_MODE_CONFIG_KEY);
       const sendInput = { to: 'investors@example.com', subject: 'Quarterly investor letter', body: 'Sending Q4 letter' };
 
-      expect(await getCorrectionMode(engine, { env: {} })).toBe('off');
+      // Fresh install (unset config) defaults to draft_only
+      expect(await getCorrectionMode(engine, { env: {} })).toBe('draft_only');
+      expect(await getCorrectionModeStrict(engine, { env: {} })).toEqual({ ok: true, mode: 'draft_only' });
       expect(await getCorrectionModeStrict(engine, { env: { [CORRECTION_MODE_ENV]: 'draft-only' } })).toEqual({ ok: false, reason: 'config_invalid' });
 
+      // Zero-rule brain is a silent no-op even under default draft_only
       const emptySend = await policyHookOnServe(engine, null, mkPreReq('claude-code', 'mcp__gmail__send_email', sendInput));
       expect(emptySend.decision).toBe('none');
 
+      // Simulate upgraded install with pre-existing legacy preference row and unset correction_mode
       await engine.insertFact(
         {
           entity_slug: null,
@@ -418,6 +425,8 @@ for (const backend of testBackends()) {
         },
         { source_id: 'default' },
       );
+      const upgradedZeroRuleSend = await policyHookOnServe(engine, null, mkPreReq('claude-code', 'mcp__gmail__send_email', sendInput));
+      expect(upgradedZeroRuleSend.decision).toBe('none');
 
       const cap = await captureScopedCorrection(engine, {
         source_id: 'default',
@@ -431,9 +440,12 @@ for (const backend of testBackends()) {
       expect(cap.status).toBe('created');
 
       try {
-        // Unset default ('off') stays silent even when a scoped rule exists
+        // Default-ON (config unset) automatically narrows matching outbound sends on personal brains
         const unsetSend = await policyHookOnServe(engine, null, mkPreReq('claude-code', 'mcp__gmail__send_email', sendInput));
-        expect(unsetSend.decision).toBe('none');
+        expect(unsetSend.decision).toBe('ask');
+        expect(unsetSend.code).toBe('policy_ask');
+        expect(unsetSend.side_effects).toBe('none');
+        expect(unsetSend.reason).toContain('DEFAULT_ON_CANARY');
 
         // Typo config value fails closed in strict mode instead of silently disabling send narrowing
         await engine.setConfig(CORRECTION_MODE_CONFIG_KEY, 'draft-only');
@@ -442,12 +454,8 @@ for (const backend of testBackends()) {
         expect(typoSend.code).toBe('policy_ask');
         expect(typoSend.side_effects).toBe('none');
 
-        // Explicit draft_only opt-in narrows matching sends on personal brains
-        await engine.setConfig(CORRECTION_MODE_CONFIG_KEY, 'draft_only');
-        const defaultSend = await policyHookOnServe(engine, null, mkPreReq('claude-code', 'mcp__gmail__send_email', sendInput));
-        expect(defaultSend.decision).toBe('ask');
-        expect(defaultSend.side_effects).toBe('none');
-
+        // Back to unset default: shared brains (access.serves='several' or brain.audience='shared') stay silent
+        await engine.unsetConfig(CORRECTION_MODE_CONFIG_KEY);
         await engine.setConfig('access.serves', 'several');
         try {
           const sharedSend = await policyHookOnServe(engine, null, mkPreReq('claude-code', 'mcp__gmail__send_email', sendInput));
@@ -456,6 +464,21 @@ for (const backend of testBackends()) {
         } finally {
           await engine.setConfig('access.serves', 'one');
         }
+
+        await engine.setConfig('brain.audience', 'shared');
+        try {
+          const sharedAudSend = await policyHookOnServe(engine, null, mkPreReq('claude-code', 'mcp__gmail__send_email', sendInput));
+          expect(sharedAudSend.decision).toBe('none');
+          expect(JSON.stringify(sharedAudSend)).not.toContain('DEFAULT_ON_CANARY');
+        } finally {
+          await engine.unsetConfig('brain.audience');
+        }
+
+        // Explicit shadow and off opt-outs are strictly honored
+        await engine.setConfig(CORRECTION_MODE_CONFIG_KEY, 'shadow');
+        const shadowSend = await policyHookOnServe(engine, null, mkPreReq('claude-code', 'mcp__gmail__send_email', sendInput));
+        expect(shadowSend.decision).toBe('none');
+        expect(JSON.stringify(shadowSend)).not.toContain('DEFAULT_ON_CANARY');
 
         await engine.setConfig(CORRECTION_MODE_CONFIG_KEY, 'off');
         const optOutSend = await policyHookOnServe(engine, null, mkPreReq('claude-code', 'mcp__gmail__send_email', sendInput));
@@ -1376,11 +1399,13 @@ for (const backend of testBackends()) {
         expect(await runReservedConfigKey(['set', 'facts.scoped_withdrawn_ids', '{}'])).toBe(true);
         expect(await runReservedConfigKey(['unset', '--pattern', 'facts.'])).toBe(false);
         expect(await enforcePolicyProtectedConfigKeys(engine, ['set', CORRECTION_MODE_CONFIG_KEY, 'draft-only'], OWNER_PROBE)).toBe(true);
+        expect(await enforcePolicyProtectedConfigKeys(engine, ['set', CORRECTION_MODE_CONFIG_KEY, '--force'], OWNER_PROBE)).toBe(true);
         expect(await enforcePolicyProtectedConfigKeys(engine, ['set', CORRECTION_MODE_CONFIG_KEY, '--yes', 'draft_only'], OWNER_PROBE)).toBe(false);
         const agentProbe: TerminalProbe = { env: { CLAUDECODE: '1' }, stdinIsTTY: true, stderrIsTTY: true };
         const nonTtyProbe: TerminalProbe = { env: {}, stdinIsTTY: false, stderrIsTTY: false };
         expect(await enforcePolicyProtectedConfigKeys(engine, ['set', CORRECTION_MODE_CONFIG_KEY, 'off'], agentProbe)).toBe(true);
         expect(await enforcePolicyProtectedConfigKeys(engine, ['unset', CORRECTION_MODE_CONFIG_KEY], nonTtyProbe)).toBe(true);
+        expect(await enforcePolicyProtectedConfigKeys(engine, ['unset', '--pattern', 'memory_moment.'], agentProbe)).toBe(true);
         expect(await enforcePolicyProtectedConfigKeys(engine, ['set', CORRECTION_MODE_CONFIG_KEY, 'off'], OWNER_PROBE)).toBe(false);
         // Invalid correction_mode value produces actionable recovery text instead of generic brain-availability text
         await withEnv({ [CORRECTION_MODE_ENV]: 'draft-only' }, async () => {
@@ -1431,8 +1456,6 @@ for (const backend of testBackends()) {
         );
         expect(capVsDraft.decision).toBe('ask');
         expect(capVsDraft.reason).toContain('scan_cap_exceeded');
-        _resetCliExitVerdictForTests();
-        process.exitCode = 0;
 
         // 12c. Entity-scoped action_class='*' send rule and unstemmed blanket rule ('Always draft before emailing') narrow sends;
         // non-OpenClaw harnesses also fail closed on explicit chat_type='group' or memory_audience='conversation'
@@ -1544,11 +1567,233 @@ for (const backend of testBackends()) {
           singleTargetSrc,
         );
         expect(ocExcludedByPattern.decision).toBe('none');
+
+        // 15. Wildcard action_class='*' single-target send rule with explicit send signal narrows matching send,
+        // while a non-send wildcard rule does not narrow sends; caller 'now' timestamp controls valid_from activation
+        const starSingleSrc = 'star-single-send-src';
+        await engine.executeRaw('INSERT INTO sources (id, name) VALUES ($1, $1) ON CONFLICT (id) DO NOTHING', [starSingleSrc]);
+        const starSingleCap = await captureScopedCorrection(engine, {
+          source_id: starSingleSrc,
+          claim: 'Always draft emails to BoardMembers before sending',
+          disposition: 'draft_only',
+          audience_scope: 'owner_direct',
+          action_class: '*',
+          owner_confirmed: true,
+          remote: false,
+          provenance: 'owner DM',
+        });
+        expect(starSingleCap.status).toBe('created');
+        cleanupIds.push({ source_id: starSingleSrc, fact_id: starSingleCap.fact_id! });
+
+        const starNonSendCap = await captureScopedCorrection(engine, {
+          source_id: starSingleSrc,
+          claim: 'Always summarize QuarterlyDeck notes in concise bullet points',
+          disposition: 'draft_only',
+          audience_scope: 'owner_direct',
+          action_class: '*',
+          owner_confirmed: true,
+          remote: false,
+          provenance: 'owner DM',
+        });
+        expect(starNonSendCap.status).toBe('created');
+        cleanupIds.push({ source_id: starSingleSrc, fact_id: starNonSendCap.fact_id! });
+
+        const starSingleHit = await policyHookOnServe(
+          engine,
+          null,
+          mkPreReq('claude-code', 'mcp__gmail__send_email', { to: 'boardmembers@example.com', subject: 'Update', body: 'Hello' }),
+          new Date(),
+          starSingleSrc,
+        );
+        expect(starSingleHit.decision).toBe('ask');
+        expect(starSingleHit.reason).toContain('BoardMembers');
+
+        const starNonSendMiss = await policyHookOnServe(
+          engine,
+          null,
+          mkPreReq('claude-code', 'mcp__gmail__send_email', { to: 'other@example.com', subject: 'QuarterlyDeck', body: 'FYI' }),
+          new Date(),
+          starSingleSrc,
+        );
+        expect(starNonSendMiss.decision).toBe('none');
+
+        // Caller 'now' passthrough: a rule captured at T0 is NOT active at T0 - 10min, and IS active at T0 + 10min
+        const pastNow = new Date(Date.now() - 10 * 60_000);
+        const futureNow = new Date(Date.now() + 10 * 60_000);
+        const beforeValidFrom = await policyHookOnServe(
+          engine,
+          null,
+          mkPreReq('claude-code', 'mcp__gmail__send_email', { to: 'boardmembers@example.com', subject: 'Update', body: 'Hello' }),
+          pastNow,
+          starSingleSrc,
+        );
+        expect(beforeValidFrom.decision).toBe('none');
+        const previewBeforeValidFrom = await previewPreTool(
+          engine,
+          { harness: 'claude-code', tool: 'mcp__gmail__send_email', input: { to: 'boardmembers@example.com', subject: 'Update', body: 'Hello' } },
+          pastNow,
+          starSingleSrc,
+        );
+        expect(previewBeforeValidFrom.answer.decision).toBe('none');
+        const afterValidFrom = await policyHookOnServe(
+          engine,
+          null,
+          mkPreReq('claude-code', 'mcp__gmail__send_email', { to: 'boardmembers@example.com', subject: 'Update', body: 'Hello' }),
+          futureNow,
+          starSingleSrc,
+        );
+        expect(afterValidFrom.decision).toBe('ask');
       } finally {
+        _resetCliExitVerdictForTests();
+        process.exitCode = 0;
         await engine.unsetConfig(CORRECTION_MODE_CONFIG_KEY);
         for (const item of cleanupIds) {
           await withdrawScopedCorrection(engine, { source_id: item.source_id, fact_id: item.fact_id, remote: false });
         }
+      }
+    }, 60_000);
+
+    test('draft_only turn-context citations reserve budget ahead of hot facts, place directly under TURN_CONTEXT_ENVELOPE, wire live assembleScopedTurn IPC, and fail closed in shared/remote/opt-out contexts', async () => {
+      const citeSrc = 'draft-only-cite-src';
+      await engine.executeRaw('INSERT INTO sources (id, name) VALUES ($1, $1) ON CONFLICT (id) DO NOTHING', [citeSrc]);
+      await engine.unsetConfig(CORRECTION_MODE_CONFIG_KEY);
+
+      // Seed high-notability filler facts to verify pre-budget eviction protects owner corrections
+      for (let i = 0; i < 12; i++) {
+        await engine.insertFact(
+          {
+            entity_slug: null,
+            fact: `Verbose background preference number ${i} about quarterly cadence and formatting details ${'x'.repeat(120)}`,
+            kind: 'preference',
+            notability: 'high',
+            confidence: 0.95,
+            source: '2026-12-10 · background note',
+            visibility: 'world',
+            context: null,
+            valid_from: new Date('2026-12-10T00:00:00Z'),
+            valid_until: null,
+            source_session: null,
+            embedding: null,
+          },
+          { source_id: citeSrc },
+        );
+      }
+
+      const cap = await captureScopedCorrection(engine, {
+        source_id: citeSrc,
+        claim: 'Never auto-send emails to AcmeCorp without owner confirmation (CITE_CANARY_4B).',
+        disposition: 'draft_only',
+        action_class: 'send',
+        audience_scope: 'owner_direct',
+        owner_confirmed: true,
+        remote: false,
+        provenance: '2026-12-20 · owner DM',
+      });
+      expect(cap.status).toBe('created');
+
+      const ipcTmp = mkdtempSync(join(tmpdir(), 'gbrain-pr4b-ipc-'));
+      try {
+        // Pure pre-budget reservation & placement helpers
+        const sampleLine = '- [draft_only] Never auto-send emails to AcmeCorp — source: 2026-12-20 · owner DM';
+        expect(reserveDraftOnlyCorrectionBytes([sampleLine], 1200)).toBeGreaterThan(0);
+        const merged = mergeDraftOnlyCorrectionsIntoTurnText([sampleLine], `${TURN_CONTEXT_ENVELOPE}\n\nExisting hot memory`, 1200);
+        expect(merged.text.startsWith(`${TURN_CONTEXT_ENVELOPE}\n\n## Active owner corrections (draft_only)`)).toBe(true);
+        expect(merged.text.indexOf('## Active owner corrections (draft_only)')).toBeLessThan(merged.text.indexOf('Existing hot memory'));
+
+        // Live assembleTurnContext with tight maxBytes reserves budget for the correction ahead of filler hot facts
+        const tightTurn = await assembleTurnContext(engine, {
+          window: [{ role: 'user', text: 'Send an email update to AcmeCorp now' }],
+          sourceId: citeSrc,
+          ownerSession: { remote: false, sessionKey: OWNER_MAIN_SESSION },
+          maxBytes: 1100,
+          deadlineMs: 5000,
+        });
+        expect(Buffer.byteLength(tightTurn.text, 'utf8')).toBeLessThanOrEqual(1100);
+        expect(tightTurn.text.startsWith(`${TURN_CONTEXT_ENVELOPE}\n\n## Active owner corrections (draft_only)`)).toBe(true);
+        expect(tightTurn.text).toContain('CITE_CANARY_4B');
+
+        // Fail-closed: shared group room, remote=true, senderIsOwner=false, and off/shadow never cite private rules
+        const groupTurn = await assembleTurnContext(engine, {
+          window: [{ role: 'user', text: 'Send an email update to AcmeCorp now' }],
+          sourceId: citeSrc,
+          ownerSession: { remote: false, sessionKey: OPENCLAW_GROUP_SESSION },
+          deadlineMs: 5000,
+        });
+        expect(groupTurn.text).not.toContain('CITE_CANARY_4B');
+
+        const remoteTurn = await assembleTurnContext(engine, {
+          window: [{ role: 'user', text: 'Send an email update to AcmeCorp now' }],
+          sourceId: citeSrc,
+          ownerSession: { remote: true, sessionKey: OWNER_MAIN_SESSION },
+          deadlineMs: 5000,
+        });
+        expect(remoteTurn.text).not.toContain('CITE_CANARY_4B');
+
+        const nonOwnerTurn = await assembleTurnContext(engine, {
+          window: [{ role: 'user', text: 'Send an email update to AcmeCorp now' }],
+          sourceId: citeSrc,
+          ownerSession: { remote: false, sessionKey: OWNER_MAIN_SESSION, senderIsOwner: false },
+          deadlineMs: 5000,
+        });
+        expect(nonOwnerTurn.text).not.toContain('CITE_CANARY_4B');
+
+        await engine.setConfig(CORRECTION_MODE_CONFIG_KEY, 'off');
+        const offTurn = await assembleTurnContext(engine, {
+          window: [{ role: 'user', text: 'Send an email update to AcmeCorp now' }],
+          sourceId: citeSrc,
+          ownerSession: { remote: false, sessionKey: OWNER_MAIN_SESSION },
+          deadlineMs: 5000,
+        });
+        expect(offTurn.text).not.toContain('## Active owner corrections (draft_only)');
+        await engine.unsetConfig(CORRECTION_MODE_CONFIG_KEY);
+
+        // Live resolve-ipc-binding assembleScopedTurn forwards ownerSession for local owner-direct sessions
+        const dataDir = join(ipcTmp, 'db');
+        mkdirSync(dataDir, { recursive: true });
+        mkdirSync(join(ipcTmp, '.gbrain'), { recursive: true });
+        const ipcCfg = { engine: 'pglite' as const, database_path: dataDir };
+        writeFileSync(join(ipcTmp, '.gbrain', 'config.json'), JSON.stringify(ipcCfg));
+        await withEnv({ GBRAIN_HOME: ipcTmp, HOME: ipcTmp, GBRAIN_DATABASE_URL: undefined, DATABASE_URL: undefined }, async () => {
+          const secret = ensureIpcSecretForConfig(ipcCfg)!;
+          const binding = await bindResolveIpcForServe(engine, citeSrc, undefined, { lean: true });
+          try {
+            expect(binding.socketPath).not.toBeNull();
+            const ipcOwner = await requestTurnContext(
+              binding.socketPath!,
+              {
+                secret,
+                window: [{ role: 'user', text: 'Please email AcmeCorp the Q4 summary' }],
+                sessionId: OWNER_MAIN_SESSION,
+                sourceId: citeSrc,
+              },
+              { timeoutMs: 5000 },
+            );
+            expect(typeof ipcOwner === 'object' && ipcOwner !== null && 'ok' in ipcOwner && ipcOwner.ok).toBe(true);
+            const ownerText = typeof ipcOwner === 'object' && ipcOwner !== null && 'block' in ipcOwner ? (ipcOwner.block?.text ?? '') : '';
+            expect(ownerText).toContain('## Active owner corrections (draft_only)');
+            expect(ownerText).toContain('CITE_CANARY_4B');
+
+            const ipcGroup = await requestTurnContext(
+              binding.socketPath!,
+              {
+                secret,
+                window: [{ role: 'user', text: 'Please email AcmeCorp the Q4 summary' }],
+                sessionId: OPENCLAW_GROUP_SESSION,
+                sourceId: citeSrc,
+              },
+              { timeoutMs: 5000 },
+            );
+            expect(typeof ipcGroup === 'object' && ipcGroup !== null && 'ok' in ipcGroup && ipcGroup.ok).toBe(true);
+            const groupText = typeof ipcGroup === 'object' && ipcGroup !== null && 'block' in ipcGroup ? (ipcGroup.block?.text ?? '') : '';
+            expect(groupText).not.toContain('CITE_CANARY_4B');
+          } finally {
+            await binding.close();
+          }
+        });
+      } finally {
+        rmSync(ipcTmp, { recursive: true, force: true });
+        await engine.unsetConfig(CORRECTION_MODE_CONFIG_KEY);
+        await withdrawScopedCorrection(engine, { source_id: citeSrc, fact_id: cap.fact_id!, remote: false });
       }
     }, 60_000);
   });

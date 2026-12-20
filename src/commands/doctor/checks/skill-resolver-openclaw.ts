@@ -250,8 +250,10 @@ export function describeOpenclawSkill(v: OpenclawSkillView): { line: string; pro
   }
   else if (on.length && (v.loader_version === null || v.loader_version < OPENCLAW_SKILL_PLUGIN_CODE_VERSION)) problem = {
     code: 'skill_resolver_plugin_outdated',
-    what: v.loader_version !== null && v.loader_version >= OPENCLAW_ASYNC_RELOAD_PLUGIN_VERSION
-      ? `the installed plugin code (version ${v.loader_version}) is older than this gbrain's (${OPENCLAW_SKILL_PLUGIN_CODE_VERSION}), so it does not record verified skill activations into skill-activated.json (used by gbrain skills candidates) or map newer rebuild causes`
+    what: v.loader_version !== null && v.loader_version >= OPENCLAW_SKILL_PLUGIN_CODE_VERSION - 1
+      ? `the installed plugin code (version ${v.loader_version}) is older than this gbrain's (${OPENCLAW_SKILL_PLUGIN_CODE_VERSION}), so its policyGuard does not forward OpenClaw host-scope signals for draft_only send narrowing`
+      : v.loader_version !== null && v.loader_version >= OPENCLAW_ASYNC_RELOAD_PLUGIN_VERSION
+        ? `the installed plugin code (version ${v.loader_version}) is older than this gbrain's (${OPENCLAW_SKILL_PLUGIN_CODE_VERSION}), so it does not record verified skill activations into skill-activated.json (used by gbrain skills candidates), map newer rebuild causes, or forward host-scope signals for draft_only send narrowing`
       : v.loader_version !== null && v.loader_version >= OPENCLAW_LARGE_CATALOG_PLUGIN_VERSION
         ? `the installed plugin code (version ${v.loader_version}) is older than this gbrain's (${OPENCLAW_SKILL_PLUGIN_CODE_VERSION}), so it still respawns the resolver worker synchronously on library updates instead of pre-warming replacements asynchronously and does not record skill activations into skill-activated.json`
         : `the installed plugin code (${v.loader_version === null ? 'no readable version' : `version ${v.loader_version}`}) is older than this gbrain's (${OPENCLAW_SKILL_PLUGIN_CODE_VERSION}), so it ignores newer settings (the operator rule, --brief pins, --require-owner-sender, --owner-skill, opt-in skills.resolver.per_harness.openclaw.router), keeps the ${WARM_DEADLINE_MS} ms deadline on catalogs over ${LARGE_CATALOG_SKILLS} skills (now ${LARGE_CATALOG_DEADLINE_MS} ms), may not withdraw the owner's context on another person's turn, and its turn lines do not say whether the sender was a verified owner sender (owner_sender)`,
