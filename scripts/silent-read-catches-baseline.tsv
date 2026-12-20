@@ -205,7 +205,6 @@ src/commands/doctor/checks/keyword-plan.ts#keywordPlanCheck>read	catch_empty	1
 src/commands/doctor/checks/knowledge-health.ts#factsAbsorbJobsStillDead	capability_refusal_swallowed	1
 src/commands/doctor/checks/knowledge-health.ts#persistentWriterContention	capability_refusal_swallowed	1
 src/commands/doctor/checks/knowledge-health.ts#runEffectiveDate	capability_refusal_swallowed	1
-src/commands/doctor/checks/knowledge-health.ts#runFactsExtraction	capability_refusal_swallowed	1
 src/commands/doctor/checks/knowledge-health.ts#runFactsExtraction	promise_catch_empty	1
 src/commands/doctor/checks/knowledge-health.ts#runSalience	capability_refusal_swallowed	1
 src/commands/doctor/checks/legacy-job-authority.ts#runLegacyJobAuthority	promise_catch_empty	1
