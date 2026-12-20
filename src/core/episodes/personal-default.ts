@@ -53,6 +53,7 @@ import {
   localPersonalDefaultStreamPath,
   localPolicy,
   queryEpisodes,
+  reconcilePersonalDefaultPolicyRetention,
   requireOwner,
   stopEpisodes,
 } from './service.ts';
@@ -265,7 +266,7 @@ export async function resolvePersonalEpisodesEligibility(
     audience: BrainAudience | null = null,
   ): PersonalEpisodesEligibility => ({ eligible: false, source, audience, reason });
 
-  if (opts.remote) return deny('remote', 'a remote caller never auto-enrolls local execution history');
+  if (opts.remote !== false) return deny('remote', 'local execution history requires an explicit trusted local caller (remote=false)');
 
   let config: GBrainConfig | null;
   if (opts.config === undefined) {
@@ -420,13 +421,24 @@ export async function needsPersonalDefaultEpisodesEnrollment(
     await requireOwner(engine);
     const existingSource = await engine.readAdmissionSource(scopeCfg.source_id);
     if (!existingSource || isUnsafeExistingSource(existingSource, scopeCfg.source_id)) return false;
-    const blocked = await episodeTransaction(engine, async (store) => {
+    const needsWork = await episodeTransaction(engine, async (store) => {
       const existing = await store.enrollment(scopeCfg.source_id);
-      if (existing) return true;
-      if (scopeCfg.source_id === PERSONAL_EPISODES_DEFAULT_SOURCE) return false;
-      return store.sourceHasAnyPages(scopeCfg.source_id);
+      if (existing) {
+        return (
+          existing.mode === 'enabled'
+          && existing.project === scopeCfg.project
+          && existing.state.personal_default === true
+          && existing.state.readers.length === 0
+          && (
+            existing.state.retention !== scopeCfg.retention_days
+            || (existing.state.retained_events ?? DEFAULT_RETAINED_EVENTS) !== scopeCfg.retained_events
+          )
+        );
+      }
+      if (scopeCfg.source_id === PERSONAL_EPISODES_DEFAULT_SOURCE) return true;
+      return !(await store.sourceHasAnyPages(scopeCfg.source_id));
     });
-    return !blocked;
+    return needsWork;
   } catch { // silent-read-ok: fail closed to false when enrollment state or owner status cannot be read
     return false;
   }
@@ -497,6 +509,17 @@ export async function ensurePersonalDefaultEpisodesEnrollment(
         stream_path: streamPath,
         eligibility,
       };
+    }
+    if (
+      existing.state.retention !== scopeCfg.retention_days
+      || (existing.state.retained_events ?? DEFAULT_RETAINED_EVENTS) !== scopeCfg.retained_events
+    ) {
+      await reconcilePersonalDefaultPolicyRetention(
+        engine,
+        { source_id: existing.source_id, project: existing.project },
+        scopeCfg.retention_days,
+        scopeCfg.retained_events,
+      );
     }
     return {
       enrolled: true,
@@ -607,7 +630,9 @@ export async function ensurePersonalDefaultEpisodesEnrollment(
 export async function stopPersonalDefaultEpisodes(
   engine: BrainEngine,
   mode: 'disabled' | 'revoked' = 'disabled',
+  opts: { remote?: boolean } = {},
 ): Promise<{ stopped: boolean; mode: 'disabled' | 'revoked'; epoch?: string }> {
+  if (opts.remote !== false) throw failure('episodes_unavailable');
   await requireOwner(engine);
   await engine.setConfig(PERSONAL_EPISODES_ENABLED_KEY, 'false');
   const scopeCfg = await resolvePersonalEpisodesScopeConfig(engine);
@@ -770,6 +795,7 @@ export async function recordPersonalEpisodeEvents(
   if (opts.sync) {
     const { syncEpisodes } = await import('./sync.ts');
     synced = await syncEpisodes(engine, ensured.source_id, ensured.project, Date.now() + 12000, true, Date.now(), {
+      remote: false,
       config: opts.config,
       brainId: opts.brainId,
     });
@@ -798,7 +824,7 @@ export async function resolvePersonalArchiveVoiceLinks(
   voiceRefs: readonly string[],
   opts: PersonalEpisodesEligibilityOpts & { archiveSourceId?: string } = {},
 ): Promise<Record<string, PersonalEpisodeVoiceLinkSummary>> {
-  if (opts.remote) return {};
+  if (opts.remote !== false) return {};
   const uniqueRefs = [...new Set(voiceRefs.filter((r) => isVoiceRef(r)))].sort();
   if (uniqueRefs.length === 0) return {};
   try {
@@ -895,7 +921,7 @@ export async function queryPersonalEpisodes(
   query: Partial<Omit<EpisodeQuery, 'source_id' | 'project'>> & { source_id?: string; project?: string } = {},
   opts: PersonalEpisodesEligibilityOpts & { archiveSourceId?: string } = {},
 ): Promise<Record<string, unknown>> {
-  if (opts.remote) throw failure('episodes_unavailable');
+  if (opts.remote !== false) throw failure('episodes_unavailable');
   await requireOwner(engine);
   const scopeCfg = await resolvePersonalEpisodesScopeConfig(engine);
   const source_id = query.source_id ?? scopeCfg?.source_id ?? PERSONAL_EPISODES_DEFAULT_SOURCE;

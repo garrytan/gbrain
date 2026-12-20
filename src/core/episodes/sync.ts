@@ -2,11 +2,27 @@ import { opendir } from 'node:fs/promises';
 import type { BrainEngine } from '../engine.ts';
 import { episodeTransaction, episodeWriter, type EpisodeEnrollment } from '../engine-sql/episodes.ts';
 import { portableSlice } from './portable.ts';
-import { checkPartition, episodeStatus, localCursorKey, localPolicy, localPolicyDir, normalizeRows, publish, requireOwner } from './service.ts';
 import {
+  DEFAULT_RETAINED_EVENTS,
+  checkPartition,
+  compactLocalEpisodeStream,
+  episodeStatus,
+  localCursorKey,
+  localPersonalDefaultStreamPath,
+  localPolicy,
+  localPolicyDir,
+  normalizeRows,
+  publish,
+  reconcilePersonalDefaultPolicyRetention,
+  requireOwner,
+  truncateLocalEpisodeStream,
+} from './service.ts';
+import {
+  PERSONAL_EPISODES_STREAM_ID,
   ensurePersonalDefaultEpisodesEnrollment,
   needsPersonalDefaultEpisodesEnrollment,
   resolvePersonalEpisodesEligibility,
+  resolvePersonalEpisodesScopeConfig,
   type PersonalEpisodesEligibilityOpts,
 } from './personal-default.ts';
 import { defaultTerms, digest, failure, parsePolicy, scopeOf, requireValid, timestamp } from './validate.ts';
@@ -116,12 +132,46 @@ export async function loadEnrolledPolicy(engine: BrainEngine, sourceId: string, 
   return { e, p };
 }
 
-async function pruneIneligiblePersonalDefault(engine: BrainEngine, sourceId: string, epoch: string): Promise<void> {
+async function pruneIneligiblePersonalDefault(engine: BrainEngine, sourceId: string, project: string, epoch: string): Promise<void> {
+  let pruned = false;
   await episodeWriter(engine, async store => {
     const cur = await store.enrollment(sourceId, 'write');
     if (!cur || cur.epoch !== epoch || cur.state.personal_default !== true) return;
+    pruned = true;
     const removed = await store.prune(cur);
     if (removed > 0) await store.save(cur);
+  });
+  if (pruned) {
+    await truncateLocalEpisodeStream(localPersonalDefaultStreamPath(sourceId, project)).catch(() => undefined);
+  }
+}
+
+async function compactPersonalDefaultStreamAfterSync(
+  engine: BrainEngine,
+  sourceId: string,
+  epoch: string,
+  inputId: string,
+  streamPath: string,
+  consumedCursor: Record<string, unknown>,
+  expectedDbCursor: Record<string, unknown>,
+): Promise<void> {
+  const offset = Number(consumedCursor.offset ?? 0);
+  const gen = typeof consumedCursor.generation === 'string' ? consumedCursor.generation : '';
+  const anc = typeof consumedCursor.anchor === 'string' ? consumedCursor.anchor : '';
+  if (!Number.isSafeInteger(offset) || offset <= 0 || !gen || !anc) return;
+  const compacted = await compactLocalEpisodeStream(streamPath, offset, gen, anc);
+  if (!compacted) return;
+  await episodeWriter(engine, async (store) => {
+    const cur = await store.enrollment(sourceId, 'write');
+    if (!cur || cur.epoch !== epoch || cur.state.personal_default !== true) return;
+    const prog = cur.state.inputs[inputId];
+    if (!prog) return;
+    const expGen = expectedDbCursor.generation;
+    const expOffset = expectedDbCursor.offset;
+    if (expGen !== undefined && prog.cursor.generation !== expGen) return;
+    if (expOffset !== undefined && prog.cursor.offset !== expOffset) return;
+    prog.cursor = compacted;
+    await store.save(cur);
   });
 }
 
@@ -132,15 +182,33 @@ export async function syncEpisodes(
   deadline = Date.now() + 12000,
   force = true,
   scheduledAt = Date.now(),
-  eligibilityOpts?: PersonalEpisodesEligibilityOpts,
+  eligibilityOpts: PersonalEpisodesEligibilityOpts = { remote: false },
 ) {
   await requireOwner(engine);
-  const { e: start, p } = await loadEnrolledPolicy(engine, sourceId, project);
+  let { e: start, p } = await loadEnrolledPolicy(engine, sourceId, project);
   if (start.state.personal_default === true) {
     const eligibility = await resolvePersonalEpisodesEligibility(engine, eligibilityOpts);
     if (!eligibility.eligible) {
-      await pruneIneligiblePersonalDefault(engine, sourceId, start.epoch).catch(() => undefined);
+      await pruneIneligiblePersonalDefault(engine, sourceId, project, start.epoch).catch(() => undefined);
       throw failure('episodes_disabled');
+    }
+    const scopeCfg = await resolvePersonalEpisodesScopeConfig(engine);
+    if (
+      scopeCfg
+      && scopeCfg.source_id === sourceId
+      && scopeCfg.project === project
+      && (
+        start.state.retention !== scopeCfg.retention_days
+        || (start.state.retained_events ?? DEFAULT_RETAINED_EVENTS) !== scopeCfg.retained_events
+      )
+    ) {
+      await reconcilePersonalDefaultPolicyRetention(
+        engine,
+        { source_id: sourceId, project },
+        scopeCfg.retention_days,
+        scopeCfg.retained_events,
+      );
+      ({ e: start, p } = await loadEnrolledPolicy(engine, sourceId, project));
     }
   }
   const index = selectInput(start, p, scheduledAt, force);
@@ -198,6 +266,23 @@ export async function syncEpisodes(
     if (error?.code !== 'episodes_limit') throw error;
     return pauseForLimit(engine, start, input, index, error?.limitKind === 'retained_events' ? 'retained_events' : 'quota');
   });
+  if (
+    start.state.personal_default === true
+    && input.id === PERSONAL_EPISODES_STREAM_ID
+    && input.path
+    && !slice.retry
+  ) {
+    const expectedDbCursor = result.code === 'episodes_limit' ? before.cursor : slice.cursor;
+    await compactPersonalDefaultStreamAfterSync(
+      engine,
+      sourceId,
+      start.epoch,
+      input.id,
+      input.path,
+      slice.cursor,
+      expectedDbCursor,
+    ).catch(() => undefined);
+  }
   return { ...result, searchable: (await episodeStatus(engine, p, start.epoch)).count };
 }
 
@@ -254,10 +339,10 @@ async function due(engine: BrainEngine, now: Date, pruneIneligible = false) {
     const e = await episodeTransaction(engine, async store => store.enrollment(p.source_id));
     if (!e || e.epoch !== epoch || e.mode !== 'enabled' || e.policy_hash !== digest(JSON.stringify(p))) continue;
     if (e.state.personal_default === true) {
-      const eligibility = await resolvePersonalEpisodesEligibility(engine);
+      const eligibility = await resolvePersonalEpisodesEligibility(engine, { remote: false });
       if (!eligibility.eligible) {
         if (pruneIneligible) {
-          await pruneIneligiblePersonalDefault(engine, p.source_id, e.epoch).catch(() => undefined);
+          await pruneIneligiblePersonalDefault(engine, p.source_id, p.project, e.epoch).catch(() => undefined);
         }
         continue;
       }
@@ -277,13 +362,13 @@ async function due(engine: BrainEngine, now: Date, pruneIneligible = false) {
 
 export async function episodesDue(engine: BrainEngine, now: Date) {
   if (await due(engine, now, false)) return true;
-  return needsPersonalDefaultEpisodesEnrollment(engine).catch(() => false);
+  return needsPersonalDefaultEpisodesEnrollment(engine, { remote: false }).catch(() => false);
 }
 
 export async function syncDueEpisodes(engine: BrainEngine, now: Date, deadline: number) {
   let enrollError: unknown;
   try {
-    await ensurePersonalDefaultEpisodesEnrollment(engine);
+    await ensurePersonalDefaultEpisodesEnrollment(engine, { remote: false });
   } catch (err) {
     enrollError = err;
   }
@@ -292,5 +377,5 @@ export async function syncDueEpisodes(engine: BrainEngine, now: Date, deadline: 
     if (enrollError !== undefined) throw enrollError;
     return { more: false, code: 'not_due' };
   }
-  return syncEpisodes(engine, p.source_id, p.project, deadline, false, now.getTime());
+  return syncEpisodes(engine, p.source_id, p.project, deadline, false, now.getTime(), { remote: false });
 }

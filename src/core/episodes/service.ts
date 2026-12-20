@@ -1,5 +1,5 @@
-import { randomBytes, randomUUID } from 'node:crypto';
-import { access, constants, mkdir, open, unlink, writeFile } from 'node:fs/promises';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { access, constants, mkdir, open, rename, stat as fsStat, unlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { configDir, configPath } from '../config.ts';
 import type { BrainEngine } from '../engine.ts';
@@ -12,6 +12,9 @@ type Selection = Pick<EpisodeScope, 'source_id' | 'project'>;
 
 export const DEFAULT_RETAINED_EVENTS = 50000;
 export const MAX_RETAINED_EVENTS = 250000;
+export const MAX_PERSONAL_DEFAULT_STREAM_BYTES = 2 * 1024 * 1024;
+const EMPTY_STREAM_ANCHOR = createHash('sha256').update(Buffer.alloc(0)).digest('hex');
+const localStreamQueues = new Map<string, Promise<unknown>>();
 
 export const requireOwner = episodeOwner;
 
@@ -24,25 +27,191 @@ export function localPersonalDefaultStreamPath(sourceId: string, project: string
   return join(localPolicyDir(), `personal-default-${sourceId}--${project}.jsonl`);
 }
 
-export async function ensureLocalEpisodeStreamFile(streamPath: string): Promise<void> {
-  await mkdir(localPolicyDir(), { recursive: true, mode: 0o700 });
-  const fh = await open(streamPath, constants.O_CREAT | constants.O_APPEND | constants.O_WRONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK, 0o600);
+async function withLocalStreamLock<T>(streamPath: string, fn: () => Promise<T>): Promise<T> {
+  const prev = localStreamQueues.get(streamPath) ?? Promise.resolve();
+  let releaseQueue!: () => void;
+  const current = new Promise<void>((resolve) => {
+    releaseQueue = resolve;
+  });
+  const chained = prev.catch(() => undefined).then(() => current);
+  localStreamQueues.set(streamPath, chained);
+  await prev.catch(() => undefined);
+  const lockPath = `${streamPath}.lock`;
+  let lockFd: Awaited<ReturnType<typeof open>> | null = null;
   try {
-    if (!(await fh.stat()).isFile()) throw failure('episodes_invalid');
+    await mkdir(localPolicyDir(), { recursive: true, mode: 0o700 });
+    const deadline = Date.now() + 5000;
+    while (!lockFd) {
+      try {
+        lockFd = await open(lockPath, constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY | constants.O_NOFOLLOW, 0o600);
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err;
+        try {
+          const st = await fsStat(lockPath);
+          if (Date.now() - st.mtimeMs > 15000) {
+            await unlink(lockPath).catch(() => undefined);
+            continue;
+          }
+        } catch {
+          continue;
+        }
+        if (Date.now() >= deadline) throw failure('episodes_busy');
+        await new Promise((r) => setTimeout(r, 15));
+      }
+    }
+    return await fn();
   } finally {
-    await fh.close();
+    if (lockFd) {
+      await lockFd.close().catch(() => undefined);
+      await unlink(lockPath).catch(() => undefined);
+    }
+    releaseQueue();
+    if (localStreamQueues.get(streamPath) === chained) {
+      localStreamQueues.delete(streamPath);
+    }
   }
 }
 
-export async function appendLocalEpisodeStreamLines(streamPath: string, payload: string): Promise<void> {
-  const fh = await open(streamPath, constants.O_WRONLY | constants.O_APPEND | constants.O_NOFOLLOW | constants.O_NONBLOCK);
-  try {
-    if (!(await fh.stat()).isFile()) throw failure('episodes_invalid');
-    await fh.writeFile(payload);
-    await fh.sync();
-  } finally {
-    await fh.close();
+export async function ensureLocalEpisodeStreamFile(streamPath: string): Promise<void> {
+  await withLocalStreamLock(streamPath, async () => {
+    await mkdir(localPolicyDir(), { recursive: true, mode: 0o700 });
+    const fh = await open(streamPath, constants.O_CREAT | constants.O_APPEND | constants.O_WRONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK, 0o600);
+    try {
+      if (!(await fh.stat()).isFile()) throw failure('episodes_invalid');
+    } finally {
+      await fh.close();
+    }
+  });
+}
+
+export async function appendLocalEpisodeStreamLines(
+  streamPath: string,
+  payload: string,
+  maxBytes = MAX_PERSONAL_DEFAULT_STREAM_BYTES,
+): Promise<void> {
+  const addBytes = Buffer.byteLength(payload);
+  await withLocalStreamLock(streamPath, async () => {
+    const fh = await open(streamPath, constants.O_WRONLY | constants.O_APPEND | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    try {
+      const st = await fh.stat();
+      if (!st.isFile()) throw failure('episodes_invalid');
+      if (st.size + addBytes > maxBytes) throw failure('episodes_limit');
+      await fh.writeFile(payload);
+      await fh.sync();
+    } finally {
+      await fh.close();
+    }
+  });
+}
+
+async function computeFileAnchor(fh: Awaited<ReturnType<typeof open>>, pos: number): Promise<string> {
+  const size = Math.min(pos, 256);
+  const buf = Buffer.alloc(size);
+  if (size > 0) {
+    const r = await fh.read(buf, 0, size, pos - size);
+    if (r.bytesRead !== size) throw failure('episodes_generation_changed');
   }
+  return createHash('sha256').update(buf).digest('hex');
+}
+
+/**
+ * Safely compact consumed prefix [0 .. consumedOffset) out of a GBrain-owned
+ * personal-default JSONL stream file while preserving any unread tail appended
+ * concurrently, then returning the replacement portable cursor.
+ */
+export async function compactLocalEpisodeStream(
+  streamPath: string,
+  consumedOffset: number,
+  expectedGeneration: string,
+  expectedAnchor: string,
+): Promise<{ generation: string; offset: number; anchor: string; discard: boolean } | null> {
+  if (!Number.isSafeInteger(consumedOffset) || consumedOffset <= 0) return null;
+  return withLocalStreamLock(streamPath, async () => {
+    let tail: Buffer;
+    let srcFh: Awaited<ReturnType<typeof open>>;
+    try {
+      srcFh = await open(streamPath, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === 'ENOENT') return null;
+      throw err;
+    }
+    try {
+      const st = await srcFh.stat();
+      if (!st.isFile()) return null;
+      const gen = `${st.dev}:${st.ino}`;
+      if (gen !== expectedGeneration || consumedOffset > st.size) return null;
+      const actualAnchor = await computeFileAnchor(srcFh, consumedOffset);
+      if (actualAnchor !== expectedAnchor) return null;
+      const unreadLen = st.size - consumedOffset;
+      if (unreadLen > MAX_PERSONAL_DEFAULT_STREAM_BYTES) return null;
+      tail = Buffer.alloc(unreadLen);
+      let readTotal = 0;
+      while (readTotal < unreadLen) {
+        const chunk = await srcFh.read(tail, readTotal, unreadLen - readTotal, consumedOffset + readTotal);
+        if (!chunk.bytesRead) break;
+        readTotal += chunk.bytesRead;
+      }
+      if (readTotal !== unreadLen) return null;
+    } finally {
+      await srcFh.close();
+    }
+
+    const tmpPath = `${streamPath}.compact.${randomUUID()}`;
+    const tmpFh = await open(tmpPath, constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY | constants.O_NOFOLLOW, 0o600);
+    let generation: string;
+    try {
+      if (tail.length > 0) await tmpFh.writeFile(tail);
+      await tmpFh.sync();
+      const newSt = await tmpFh.stat();
+      generation = `${newSt.dev}:${newSt.ino}`;
+    } catch (err) {
+      await tmpFh.close().catch(() => undefined);
+      await unlink(tmpPath).catch(() => undefined);
+      throw err;
+    }
+    await tmpFh.close();
+    try {
+      await rename(tmpPath, streamPath);
+    } catch (err) {
+      await unlink(tmpPath).catch(() => undefined);
+      throw err;
+    }
+    return { generation, offset: 0, anchor: EMPTY_STREAM_ANCHOR, discard: false };
+  });
+}
+
+export async function truncateLocalEpisodeStream(streamPath: string): Promise<void> {
+  await withLocalStreamLock(streamPath, async () => {
+    let exists = true;
+    try {
+      const fh = await open(streamPath, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+      try {
+        if (!(await fh.stat()).isFile()) return;
+      } finally {
+        await fh.close();
+      }
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === 'ENOENT') exists = false;
+      else throw err;
+    }
+    if (!exists) return;
+    const tmpPath = `${streamPath}.trunc.${randomUUID()}`;
+    const tmpFh = await open(tmpPath, constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY | constants.O_NOFOLLOW, 0o600);
+    try {
+      await tmpFh.sync();
+    } catch (err) {
+      await tmpFh.close().catch(() => undefined);
+      await unlink(tmpPath).catch(() => undefined);
+      throw err;
+    }
+    await tmpFh.close();
+    try {
+      await rename(tmpPath, streamPath);
+    } catch (err) {
+      await unlink(tmpPath).catch(() => undefined);
+      throw err;
+    }
+  });
 }
 
 export async function localConfigFileExists(): Promise<boolean> {
@@ -148,9 +317,75 @@ export async function enableEpisodes(engine: BrainEngine, policy: EpisodePolicy,
   }
 }
 
+export async function reconcilePersonalDefaultPolicyRetention(
+  engine: BrainEngine,
+  scope: Selection,
+  retentionDays: number,
+  retainedEvents: number,
+): Promise<boolean> {
+  await requireOwner(engine);
+  return episodeWriter(engine, async (store) => {
+    const e = await store.enrollment(scope.source_id, 'write');
+    if (
+      !e
+      || e.mode !== 'enabled'
+      || e.project !== scope.project
+      || e.state.personal_default !== true
+      || e.state.readers.length > 0
+    ) {
+      return false;
+    }
+    const prevRetention = e.state.retention;
+    const prevRetained = e.state.retained_events ?? DEFAULT_RETAINED_EVENTS;
+    const filePath = policyPath(e.epoch);
+    const rawText = await boundedFile(filePath);
+    const rawObj = JSON.parse(rawText) as Record<string, unknown>;
+    const { cursorKey, ...policyFields } = rawObj;
+    const nextPolicy = parsePolicy({
+      ...policyFields,
+      retention_days: retentionDays,
+      retained_events: retainedEvents,
+    });
+    const nextHash = digest(JSON.stringify(nextPolicy));
+    if (prevRetention === retentionDays && prevRetained === retainedEvents && e.policy_hash === nextHash) {
+      return false;
+    }
+    const nextText = JSON.stringify({ ...nextPolicy, ...(cursorKey !== undefined ? { cursorKey } : {}) });
+    const tmpPath = `${filePath}.tmp.${randomUUID()}`;
+    await writeFile(tmpPath, nextText, { flag: 'wx', mode: 0o600 });
+    try {
+      await rename(tmpPath, filePath);
+    } catch (err) {
+      await unlink(tmpPath).catch(() => undefined);
+      throw err;
+    }
+    try {
+      e.state.retention = retentionDays;
+      e.state.retained_events = retainedEvents;
+      if (retentionDays < prevRetention) {
+        await store.clampRetention(e, retentionDays);
+        for (let i = 0; i < 1000; i++) {
+          if (await store.prune(e) < 500) break;
+        }
+      }
+      if (retainedEvents < prevRetained) {
+        await store.trimToRetainedLimit(e, retainedEvents);
+      }
+      await store.save(e, { policyHash: nextHash });
+      return true;
+    } catch (err) {
+      const restoreTmp = `${filePath}.restore.${randomUUID()}`;
+      await writeFile(restoreTmp, rawText, { flag: 'wx', mode: 0o600 })
+        .then(() => rename(restoreTmp, filePath))
+        .catch(() => unlink(restoreTmp).catch(() => undefined));
+      throw err;
+    }
+  });
+}
+
 export async function stopEpisodes(engine: BrainEngine, scope: Selection, mode: 'disabled' | 'revoked') {
   await requireOwner(engine);
-  return episodeWriter(engine, async store => {
+  const res = await episodeWriter(engine, async store => {
     const e = await store.enrollment(scope.source_id, 'write');
     checkPartition(e, scope);
     if (e.mode === 'revoked' && mode !== 'revoked') throw failure('episodes_unavailable');
@@ -161,8 +396,12 @@ export async function stopEpisodes(engine: BrainEngine, scope: Selection, mode: 
     if (e.state.personal_default === true) {
       await store.setConfig('episodes.personal_default.enabled', 'false');
     }
-    return { epoch: e.epoch, mode };
+    return { epoch: e.epoch, mode, personalDefault: e.state.personal_default === true };
   });
+  if (res.personalDefault) {
+    await truncateLocalEpisodeStream(localPersonalDefaultStreamPath(scope.source_id, scope.project)).catch(() => undefined);
+  }
+  return { epoch: res.epoch, mode: res.mode };
 }
 
 export async function episodeStatus(engine: BrainEngine, scope: Selection, epoch?: string, receipt?: string) {

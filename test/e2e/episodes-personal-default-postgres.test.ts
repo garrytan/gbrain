@@ -1,5 +1,5 @@
 import { afterAll, describe, expect, test } from 'bun:test';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { hasDatabase, setupDB, teardownDB } from './helpers.ts';
@@ -34,7 +34,7 @@ import { staticReader } from '../helpers/transcript-archive.ts';
     try {
       await withEnv({ GBRAIN_HOME: homeDir, HOME: homeDir }, async () => {
         // 1. Unknown audience (unset) stays OFF.
-        expect(await resolvePersonalEpisodesEligibility(engine, { config: null, brainId: 'host' })).toMatchObject({
+        expect(await resolvePersonalEpisodesEligibility(engine, { remote: false, config: null, brainId: 'host' })).toMatchObject({
           eligible: false,
           source: 'unknown',
         });
@@ -78,7 +78,7 @@ import { staticReader } from '../helpers/transcript-archive.ts';
         expect(await episodesDue(engine, new Date())).toBe(true);
         const tick = await syncDueEpisodes(engine, new Date(), Date.now() + 5000);
         expect(tick.code).toBe('ok');
-        expect(((await queryPersonalEpisodes(engine, {}, { config: cfg, brainId: 'host' })).items as unknown[]).length).toBe(0);
+        expect(((await queryPersonalEpisodes(engine, {}, { remote: false, config: cfg, brainId: 'host' })).items as unknown[]).length).toBe(0);
 
         // 3. Archive private conversation with explicit voice turn.
         await engine.setConfig(ARCHIVE_TIMEZONE_KEY, 'UTC');
@@ -111,11 +111,11 @@ import { staticReader } from '../helpers/transcript-archive.ts';
         const rec = await recordPersonalEpisodeEvents(engine, [
           { event_id: 'e1', kind: 'tool_result', status: 'failed', run_id: 'r1', seq: 1, occurred_at: '2026-06-20T09:01:00Z', tool: 'bash', tool_exit_ok: false, error_code: 'tool_failed', originating_event: origin },
           { event_id: 'e2', kind: 'correction', status: 'completed', run_id: 'r1', seq: 2, occurred_at: '2026-06-20T09:02:00Z', tool: 'edit', reason: 'fixed', target_id: 'e1', cited_event_ids: ['e1'], originating_event: origin },
-        ], { config: cfg, brainId: 'host', sync: true });
+        ], { remote: false, config: cfg, brainId: 'host', sync: true });
         expect(rec.recorded).toBe(2);
 
         // Local owner query retrieves both + auto-linked voice_links; zero raw IDs.
-        const res = await queryPersonalEpisodes(engine, { format: 'full' }, { config: cfg, brainId: 'host' });
+        const res = await queryPersonalEpisodes(engine, { format: 'full' }, { remote: false, config: cfg, brainId: 'host' });
         expect((res.items as Array<{ event_id: string }>).map((i) => i.event_id)).toEqual(['e1', 'e2']);
         const links = res.voice_links as Record<string, { status: string; transcripts: Array<{ slug: string; turn_id: string }> }>;
         expect(links[voiceRef]).toMatchObject({ status: 'unique', transcripts: [{ slug, turn_id: turnId }] });
@@ -146,17 +146,17 @@ import { staticReader } from '../helpers/transcript-archive.ts';
         expect(JSON.parse(denied.content[0]!.text).code).toBe('episodes_disabled');
 
         // 5. Mounted brain refused, retention expiry prunes, and explicit stop halts further capture.
-        expect(await resolvePersonalEpisodesEligibility(engine, { config: cfg, brainId: 'mounted-x' })).toMatchObject({ eligible: false, source: 'mount' });
+        expect(await resolvePersonalEpisodesEligibility(engine, { remote: false, config: cfg, brainId: 'mounted-x' })).toMatchObject({ eligible: false, source: 'mount' });
         await engine.executeRaw("UPDATE episode_evidence SET expires_at = clock_timestamp() - interval '1 hour' WHERE event_id = 'e1'");
         await syncEpisodes(engine, PERSONAL_EPISODES_DEFAULT_SOURCE, PERSONAL_EPISODES_DEFAULT_PROJECT);
-        expect(((await queryPersonalEpisodes(engine, {}, { config: cfg, brainId: 'host' })).items as Array<{ event_id: string }>).map((i) => i.event_id)).toEqual(['e2']);
+        expect(((await queryPersonalEpisodes(engine, {}, { remote: false, config: cfg, brainId: 'host' })).items as Array<{ event_id: string }>).map((i) => i.event_id)).toEqual(['e2']);
 
-        await stopPersonalDefaultEpisodes(engine, 'disabled');
+        await stopPersonalDefaultEpisodes(engine, 'disabled', { remote: false });
         expect(await engine.getConfig(PERSONAL_EPISODES_ENABLED_KEY)).toBe('false');
-        expect((await ensurePersonalDefaultEpisodesEnrollment(engine, { config: cfg, brainId: 'host' })).enrolled).toBe(false);
+        expect((await ensurePersonalDefaultEpisodesEnrollment(engine, { remote: false, config: cfg, brainId: 'host' })).enrolled).toBe(false);
         expect((await recordPersonalEpisodeEvents(engine, [
           { event_id: 'e3', kind: 'tool_result', status: 'ok', run_id: 'r2', tool: 'test' },
-        ], { config: cfg, brainId: 'host', sync: true })).recorded).toBe(0);
+        ], { remote: false, config: cfg, brainId: 'host', sync: true })).recorded).toBe(0);
       });
     } finally {
       rmSync(homeDir, { recursive: true, force: true });
