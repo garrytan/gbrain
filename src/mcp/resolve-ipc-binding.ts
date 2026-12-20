@@ -44,6 +44,7 @@ import { VOLUNTEER_MAX_PAGES_CAP } from '../core/context/volunteer.ts';
 import { assembleTurnContext, TURN_CONTEXT_DEFAULT_MAX_BYTES, type TurnContextResult } from '../core/context/turn-context.ts';
 import { recordLiveTurnContextEpisodeFireAndForget } from '../core/episodes/live-hooks.ts';
 import { getCorrectionMode } from '../core/memory-moment/correction-mode.ts';
+import { classifyOpenClawSessionKeyClass } from '../core/context/session-scope.ts';
 import { observeCorrectionShadow } from '../core/memory-moment/shadow-observer.ts';
 
 interface TrackedShadowFlight {
@@ -212,12 +213,10 @@ export function turnContextWithBrief(engine: BrainEngine, sourceId: string, req:
   return withEngineScope(engine, () => assembleScopedTurn(engine, sourceId, req, clock, turnBudgetMs, reqStartedAt));
 }
 
-const STRUCTURED_OPENCLAW_SESSION_KEY_RE = /^(?:agent|openclaw|group|channel|thread|subagent|cron|hook|webhook|relay|room|dm|direct):/i;
-
 function structuredSessionKeyFromId(sessionId: string | undefined): string | null {
   const trimmed = typeof sessionId === 'string' ? sessionId.trim() : '';
   if (!trimmed) return null;
-  if (trimmed.includes(':') || trimmed.toLowerCase() === 'main' || STRUCTURED_OPENCLAW_SESSION_KEY_RE.test(trimmed)) {
+  if (trimmed.includes(':') || classifyOpenClawSessionKeyClass(trimmed) !== 'unknown') {
     return trimmed;
   }
   return null;
@@ -279,6 +278,7 @@ async function assembleScopedTurn(engine: BrainEngine, sourceId: string, req: Tu
                 sourceId,
                 prompt,
                 sessionId: req.sessionId,
+                ...(structuredKey ? { sessionKey: structuredKey } : {}),
                 project_id: typeof req.project === 'string' && req.project.trim() ? req.project.trim() : null,
                 remote: false,
                 preResolvedMode: 'shadow',

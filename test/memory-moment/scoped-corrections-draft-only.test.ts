@@ -1836,19 +1836,58 @@ for (const backend of testBackends()) {
             expect(uuidText).toContain('## Active owner corrections (draft_only)');
             expect(uuidText).toContain('CITE_CANARY_4B');
 
-            const ipcGroup = await requestTurnContext(
-              binding.socketPath!,
-              {
-                secret,
-                window: [{ role: 'user', text: 'Please email AcmeCorp the Q4 summary' }],
-                sessionId: OPENCLAW_GROUP_SESSION,
+            // Structured non-owner/subagent/cron/named keys AND colon-less non-owner sessionIds MUST fail closed
+            for (const blockedSessionId of [
+              OPENCLAW_GROUP_SESSION,
+              'agent:main:subagent:worker-1',
+              'agent:main:cron:nightly',
+              'agent:main:shared-room',
+              'group-ops',
+              'room-support',
+              'channel-eng',
+              'relay-bot',
+              'webhook',
+              'dm',
+            ]) {
+              const ipcBlocked = await requestTurnContext(
+                binding.socketPath!,
+                {
+                  secret,
+                  window: [{ role: 'user', text: 'Please email AcmeCorp the Q4 summary' }],
+                  sessionId: blockedSessionId,
+                  sourceId: citeSrc,
+                },
+                { timeoutMs: 5000 },
+              );
+              expect(typeof ipcBlocked === 'object' && ipcBlocked !== null && 'ok' in ipcBlocked && ipcBlocked.ok).toBe(true);
+              const blockedText = typeof ipcBlocked === 'object' && ipcBlocked !== null && 'block' in ipcBlocked ? (ipcBlocked.block?.text ?? '') : '';
+              expect(blockedText).not.toContain('CITE_CANARY_4B');
+            }
+
+            // Project-scoped generic-claim send rule cites when prompt names project_id even without explicit opts.project
+            const projCap = await captureScopedCorrection(engine, {
+              source_id: citeSrc,
+              claim: 'Always draft before sending (PROJ_CITE_4B).',
+              disposition: 'draft_only',
+              action_class: 'send',
+              project_id: 'acme-launch',
+              audience_scope: 'owner_direct',
+              owner_confirmed: true,
+              remote: false,
+              provenance: '2026-12-20 · owner DM',
+            });
+            expect(projCap.status).toBe('created');
+            try {
+              const projTurn = await assembleTurnContext(engine, {
+                window: [{ role: 'user', text: 'Email the acme-launch release note now' }],
                 sourceId: citeSrc,
-              },
-              { timeoutMs: 5000 },
-            );
-            expect(typeof ipcGroup === 'object' && ipcGroup !== null && 'ok' in ipcGroup && ipcGroup.ok).toBe(true);
-            const groupText = typeof ipcGroup === 'object' && ipcGroup !== null && 'block' in ipcGroup ? (ipcGroup.block?.text ?? '') : '';
-            expect(groupText).not.toContain('CITE_CANARY_4B');
+                ownerSession: { remote: false },
+                deadlineMs: 5000,
+              });
+              expect(projTurn.text).toContain('PROJ_CITE_4B');
+            } finally {
+              await withdrawScopedCorrection(engine, { source_id: citeSrc, fact_id: projCap.fact_id!, remote: false });
+            }
           } finally {
             await binding.close();
           }

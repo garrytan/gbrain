@@ -13,6 +13,7 @@ import {
   matchRuleRelevanceForShadow,
 } from './shadow-observer.ts';
 import { isBlanketSendRule, matchesSingleTargetSendRule } from '../policy/draft-only-narrow.ts';
+import { classifyOpenClawSessionKeyClass } from '../context/session-scope.ts';
 import { resolveOwnerDirectRules } from '../facts/scoped-correction-capture.ts';
 import { neutralizeForPrompt } from '../think/sanitize.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
@@ -50,9 +51,15 @@ export async function resolveDraftOnlyCorrectionLines(
     const mode = await getCorrectionMode(engine, modeTimeoutMs !== undefined ? { timeoutMs: modeTimeoutMs } : {});
     if (mode !== 'draft_only') return [];
     if (opts.ownerSession.senderIsOwner === false) return [];
+    const trimmedSessionKey = typeof opts.ownerSession.sessionKey === 'string' ? opts.ownerSession.sessionKey.trim() : '';
+    if (trimmedSessionKey.length > 0) {
+      const keyClass = classifyOpenClawSessionKeyClass(trimmedSessionKey);
+      const keyAllowed = keyClass === 'main' || keyClass === 'owner' || (keyClass === 'direct' && opts.ownerSession.senderIsOwner === true);
+      if (!keyAllowed) return [];
+    }
     const session = deriveShadowSessionContext({
       remote: opts.ownerSession.remote,
-      sessionKey: opts.ownerSession.sessionKey ?? undefined,
+      sessionKey: trimmedSessionKey || undefined,
       room_key: opts.ownerSession.room_key ?? undefined,
       ownerBrainAllowed: opts.ownerSession.ownerBrainAllowed,
       unauthorized: opts.ownerSession.unauthorized,
@@ -103,7 +110,7 @@ export async function resolveDraftOnlyCorrectionLines(
         if (matchRuleRelevanceForShadow(prompt, item)) return true;
         if (promptHasSendSignal && (item.action_class === 'send' || item.action_class === '*')) {
           const hasScopedSendMatch =
-            (Boolean(item.entity_slug) || (Boolean(item.project_id) && explicitProject)) &&
+            (Boolean(item.entity_slug) || Boolean(item.project_id)) &&
             (item.action_class === 'send' || (item.action_class === '*' && hasExplicitSendSignal(item.claim)));
           return isBlanketSendRule(item) || hasScopedSendMatch || matchesSingleTargetSendRule(prompt, item);
         }
