@@ -72,6 +72,13 @@ export interface ManagedFactsRefusalAttribution {
   destinations: ManagedFactsDestinationRefusal[];
 }
 const FACTS_REFUSAL_ATTRIBUTION = Symbol.for('gbrain.factsRefusalAttribution');
+const PRE_EXTRACTION_WRITER_BUSY = Symbol('gbrain.preExtractionWriterBusy');
+export function isPreExtractionWriterBusy(err: unknown): err is OperationError {
+  return err instanceof OperationError
+    && err.code === 'writer_lock_unavailable'
+    && err.writeRequest === undefined
+    && (err as unknown as Record<symbol, unknown>)[PRE_EXTRACTION_WRITER_BUSY] === true;
+}
 export interface ManagedFactOrigin { slug: string; pageId: number; revision: string; }
 export type FrozenExtractedFact = Omit<NewFact, 'embedding' | 'valid_from' | 'valid_until' | 'expired_at'> & {
   embedding: number[] | null; valid_from: string | null; valid_until: string | null;
@@ -319,9 +326,13 @@ export async function prepareManagedFactsSession(ctx: FactsBackstopCtx,
       `Source ${ctx.sourceId}'s canonical worktree is ${binding.state}, not active, so facts cannot be published yet. Check writer status and extract again once the owner is active.`,
       { fix: ownerStatusFix(ctx.sourceId) });
     if (binding.owner_host_id === hostIdFor(engine)) {
-      if (!await probeWorktreeWriter(binding, engine)) throw opError('writer_lock_unavailable', 'The canonical fact writer is busy; extraction has not started.',
-        `Another write holds source ${ctx.sourceId}'s canonical writer. Nothing was admitted, so run the extraction again once the writer is idle (the same request_id is safe).`,
-        { fix: ownerStatusFix(ctx.sourceId) });
+      if (!await probeWorktreeWriter(binding, engine)) {
+        const busyErr = opError('writer_lock_unavailable', 'The canonical fact writer is busy; extraction has not started.',
+          `Another write holds source ${ctx.sourceId}'s canonical writer. Nothing was admitted, so run the extraction again once the writer is idle (the same request_id is safe).`,
+          { fix: ownerStatusFix(ctx.sourceId) });
+        Object.defineProperty(busyErr, PRE_EXTRACTION_WRITER_BUSY, { value: true, enumerable: false, configurable: false });
+        throw busyErr;
+      }
     }
   }
   if (!writeThrough) authority.databaseOnlyReason = 'disabled_by_config';

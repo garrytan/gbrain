@@ -7,6 +7,7 @@ import type { MinionHandler } from '../types.ts';
 import { loadConfig, loadConfigWithEngine } from '../../config.ts';
 import type { FactsBackstopResult } from '../../facts/backstop.ts';
 import { JobDeferredError, JobRefusedError, UnrecoverableError } from '../errors.ts';
+import { attemptsStartedForJob } from '../job-context.ts';
 import { jobRefusal } from '../refusal.ts';
 import { ERROR_CATALOGUE } from '../../error-catalogue.ts';
 import { readManagedMode } from '../../persistence/managed-mode.ts';
@@ -47,6 +48,15 @@ export function factsAbsorbShouldRetry(
  */
 /** How long a keyless job waits before the next look for a key (no attempt is counted). */
 export const FACTS_ABSORB_KEYLESS_RETRY_MS = 30 * 60_000;
+/** Bounded exponential backoff with jitter when canonical writer contention defers extraction before LLM calls. */
+export const FACTS_ABSORB_WRITER_BUSY_BASE_MS = 5_000;
+export const FACTS_ABSORB_WRITER_BUSY_MAX_MS = 60_000;
+export function writerBusyDeferDelayMs(priorDeferrals: number, random: () => number = Math.random): number {
+  const step = Math.max(0, Math.min(6, Math.floor(priorDeferrals)));
+  const ceiling = Math.min(FACTS_ABSORB_WRITER_BUSY_MAX_MS, FACTS_ABSORB_WRITER_BUSY_BASE_MS * (2 ** step));
+  const clamped = Math.max(0, Math.min(1, random()));
+  return Math.round(ceiling * (0.75 + clamped * 0.25));
+}
 /** The lead of a segmented page that the backstop's eligibility reads. */
 const FACTS_ABSORB_LEAD_CHARS = 8_000;
 
@@ -77,6 +87,12 @@ export function makeFactsAbsorbHandler(engine: BrainEngine): MinionHandler {
           ].join(', ')})`
         : '';
       // #5362: a deterministic write refusal goes straight to dead; retrying re-runs inference before the same refusal.
+      const { isPreExtractionWriterBusy } = await import('../../persistence/facts-maintenance.ts');
+      if (!job.signal?.aborted && isPreExtractionWriterBusy(err)) {
+        const started = attemptsStartedForJob(job) ?? (job.attempts_made + 1);
+        const priorDeferrals = Math.max(0, started - job.attempts_made - 1);
+        throw new JobDeferredError('writer_lock_unavailable', err.message, writerBusyDeferDelayMs(priorDeferrals), { cause: err });
+      }
       const refusal = writeRefusalCode(err);
       if (refusal && DETERMINISTIC_WRITE_REFUSALS.includes(refusal)) {
         const baseMsg = (err as Error).message;

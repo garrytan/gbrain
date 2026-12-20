@@ -92,7 +92,7 @@ src/commands/doctor/checks/graph-health.ts	sql_template	3
 src/commands/doctor/checks/guest-source.ts	execute_raw	4
 src/commands/doctor/checks/image-embedding-coverage.ts	execute_raw	2
 src/commands/doctor/checks/keyword-plan.ts	execute_raw	4	explain: applies transaction-local KEYWORD_STATEMENT_SETTINGS/enable_seqscan via searchSettingsStatement before EXPLAIN so canary matches runtime
-src/commands/doctor/checks/knowledge-health.ts	execute_raw	7
+src/commands/doctor/checks/knowledge-health.ts	execute_raw	8	GST-6991: staleDeferredWriterJobs reads minion_jobs for delayed writer_lock_unavailable facts-absorb jobs older than 1h so silent lock stalls stay visible after 24h ingest_log retention; converts behind typed minion-queue engine methods with knowledge-health.ts
 src/commands/doctor/checks/landing-gaps.ts	execute_raw	1
 src/commands/doctor/checks/learning-note.ts	execute_raw	3	nightly learning PR 4: the learning_items ledger (v334) has no typed engine methods yet; doctor learning_note reads the newest run, its items by kind and the 30-day kept and undone shares
 src/commands/doctor/checks/legacy-job-authority.ts	execute_raw	5
@@ -515,6 +515,7 @@ src/core/facts/retire.ts	execute_raw	1
 src/core/facts/similar-active.ts	execute_raw	2
 src/core/facts/single-prepare.ts	execute_raw	2
 src/core/facts/slot-tagging.ts	execute_raw	1	GBRA-574 #9668: the live person-page read that picks slot-tagging candidates, written before this ratchet landed; moves behind a typed facts engine method with its area
+src/core/facts/stranded-recovery.ts	execute_raw	3	GST-6991: read-only inventory and CAS recovery for dead facts-absorb jobs (minion_jobs dead/sibling reads + ingest_log structured write_deferred_unadmitted lookup); converts behind typed minion-queue/facts engine methods with dead-absorb-retry.ts
 src/core/facts/subject-infer.ts	execute_raw	1
 src/core/facts/unfenced-facts.ts	execute_raw	7	GST-3490 #10005: the sweep's unfenced read counts unfenceable rows on the server before reading only fenceable ones; moves behind a typed facts engine method with its area
 src/core/facts/withdrawal-discovery.ts	execute_raw	4

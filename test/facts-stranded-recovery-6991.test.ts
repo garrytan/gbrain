@@ -1,0 +1,383 @@
+/**
+ * GST-6991 Outcome 2: Safe, revision-checked, idempotent recovery for already
+ * stranded (dead) `facts-absorb` jobs via `recoverStrandedFactsAbsorb` and
+ * `gbrain facts retry-dead --dry-run / --apply`.
+ *
+ * Proves on BOTH PGLite and PostgreSQL 16 (synthetic brains only):
+ *   - `--dry-run` read-only preview with zero side effects (before/after DB snapshot identical),
+ *   - 100% aggregate reconciliation across all 5 disjoint categories:
+ *     (a) sync_collision, (b) stale_superseded (superseded, deleted, revoked),
+ *     (c) already_completed, (d) in_flight (including duplicate dead rows for same target),
+ *     (e) unknown (provider error, structured refusal, and busy-prose job lacking ingest_log proof),
+ *   - Idempotent `--apply` across repeated runs (before drain, after drain) with zero
+ *     double-extraction or duplicate publication, and post-recovery withdrawal enforcement,
+ *   - Real CLI command dispatch (`runFactsCommand`) and flag validation.
+ */
+import { afterAll, afterEach, beforeAll, describe, expect, test } from 'bun:test';
+import { randomUUID } from 'node:crypto';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import type { BrainEngine } from '../src/core/engine.ts';
+import { PGLiteEngine } from '../src/core/pglite-engine.ts';
+import type { OperationContext } from '../src/core/ops/contract.ts';
+import { configureGateway, resetGateway, __setChatTransportForTests, __setEmbedTransportForTests, type ChatResult } from '../src/core/ai/gateway.ts';
+import { operationsByName } from '../src/core/operations.ts';
+import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
+import { claimWorktree } from '../src/core/persistence/ownership.ts';
+import { localHostId, registerLocalWriter } from '../src/core/persistence/identity.ts';
+import { claimPersistenceEffect } from '../src/core/persistence/effect-journal.ts';
+import { dispatchFactsBackstopEffect } from '../src/core/persistence/effect-facts.ts';
+import { serializePageToMarkdown } from '../src/core/markdown.ts';
+import { MinionQueue } from '../src/core/minions/queue.ts';
+import { MinionWorker } from '../src/core/minions/worker.ts';
+import { makeFactsAbsorbHandler } from '../src/core/minions/handlers/facts-absorb.ts';
+import { WRITE_DEFERRED_UNADMITTED } from '../src/core/facts/absorb-log.ts';
+import { recoverStrandedFactsAbsorb } from '../src/core/facts/stranded-recovery.ts';
+import { runFactsCommand } from '../src/commands/facts.ts';
+import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
+import { requirePostgresTestDatabase, testBackends } from './helpers/test-backends.ts';
+import { withEnv } from './helpers/with-env.ts';
+
+const usage = { input_tokens: 1, output_tokens: 1, cache_read_tokens: 0, cache_creation_tokens: 0 };
+
+for (const backend of testBackends()) {
+  describe(`GST-6991 Outcome 2 (${backend}): safe revision-checked recovery for stranded facts-absorb jobs`, () => {
+    let engine: BrainEngine;
+    let closeEngine: () => Promise<void>;
+    let chatCalls = 0;
+
+    beforeAll(async () => {
+      if (backend === 'postgres') {
+        const pg = await isolatedPersistencePostgres(requirePostgresTestDatabase());
+        engine = pg.engine;
+        closeEngine = pg.close;
+      } else {
+        const pglite = new PGLiteEngine();
+        await pglite.connect({});
+        await pglite.initSchema();
+        engine = pglite;
+        closeEngine = () => pglite.disconnect();
+      }
+    }, 90_000);
+
+    afterEach(async () => {
+      await disposePersistenceConsumer(engine);
+    });
+
+    afterAll(async () => {
+      __setChatTransportForTests(null);
+      __setEmbedTransportForTests(null);
+      resetGateway();
+      await disposePersistenceConsumer(engine);
+      await closeEngine();
+    });
+
+    async function waitUntil(pred: () => Promise<boolean>, ms: number): Promise<void> {
+      const end = performance.now() + ms;
+      while (performance.now() < end) {
+        if (await pred()) return;
+        await new Promise(resolve => setTimeout(resolve, 25));
+      }
+      throw new Error(`waitUntil timed out after ${ms}ms`);
+    }
+
+    async function putAndDispatch(ctx: OperationContext, sourceId: string, slug: string, bodyText: string, expectedRevision?: string) {
+      const content = ['---', 'type: meeting', `title: ${slug}`, '---', '', bodyText].join('\n');
+      await operationsByName.put_page.handler(ctx, {
+        slug,
+        content,
+        ...(expectedRevision ? { expected_revision: expectedRevision } : {}),
+        request_id: randomUUID(),
+      });
+      await disposePersistenceConsumer(engine);
+      await engine.executeRaw("UPDATE persistence_effects SET next_attempt_at=now()+interval '1 hour' WHERE kind<>'facts-backstop'");
+      const effect = (await claimPersistenceEffect(engine, localHostId()))!;
+      expect(effect.kind).toBe('facts-backstop');
+      await dispatchFactsBackstopEffect(engine, effect, localHostId());
+      const [job] = await engine.executeRaw<{ id: number; data: Record<string, unknown> }>(
+        "SELECT id, data FROM minion_jobs WHERE name='facts-absorb' AND data->>'sourceId'=$1 AND data->>'slug'=$2 ORDER BY id DESC LIMIT 1",
+        [sourceId, slug],
+      );
+      return { id: Number(job!.id), data: job!.data };
+    }
+
+    async function markDead(jobId: number, errorText: string, result: Record<string, unknown> | null = null) {
+      await engine.executeRaw(
+        `UPDATE minion_jobs
+            SET status = 'dead',
+                attempts_made = 5,
+                attempts_started = 5,
+                error_text = $2,
+                result = $3::jsonb,
+                finished_at = now(),
+                updated_at = now()
+          WHERE id = $1`,
+        [jobId, errorText, result],
+      );
+    }
+
+    async function snapshotTables(sourceId: string) {
+      const jobs = await engine.executeRaw(
+        "SELECT id, status, attempts_made, attempts_started, error_text, result FROM minion_jobs WHERE data->>'sourceId'=$1 ORDER BY id",
+        [sourceId],
+      );
+      const logs = await engine.executeRaw(
+        "SELECT id, source_ref, summary FROM ingest_log WHERE source_id=$1 ORDER BY id",
+        [sourceId],
+      );
+      const facts = await engine.executeRaw(
+        'SELECT id, fact, expired_at FROM facts WHERE source_id=$1 ORDER BY id',
+        [sourceId],
+      );
+      const retryCfg = await engine.getConfig('facts.absorb_retry.state');
+      return JSON.stringify({ jobs, logs, facts, retryCfg }, (_k, v) => typeof v === 'bigint' ? v.toString() : v);
+    }
+
+    test('classifies all 5 categories with 100% reconciliation, zero dry-run side effects, idempotent apply, and exact-once recovery', async () => {
+      const home = mkdtempSync(join(tmpdir(), `gbrain-6991-recover-${backend}-`));
+      const sourceId = `recover-${randomUUID().slice(0, 8)}`;
+      const CLAIM_RECOVERED = 'Alice-example approves weekly architecture notes.';
+      const CLAIM_WITHDRAWN = 'Alice-example prefers Friday afternoon syncs.';
+      try {
+        await withEnv({ GBRAIN_HOME: home }, async () => {
+          configureGateway({
+            chat_model: 'anthropic:claude-sonnet-4-6',
+            embedding_model: 'openai:text-embedding-3-large',
+            embedding_dimensions: 1536,
+            env: { ANTHROPIC_API_KEY: 'sk-ant-test', OPENAI_API_KEY: 'sk-test' },
+          });
+          __setChatTransportForTests(async (): Promise<ChatResult> => {
+            chatCalls++;
+            return {
+              text: JSON.stringify({
+                facts: [
+                  { fact: CLAIM_RECOVERED, kind: 'fact', entity: 'people/alice-example', confidence: 0.9, notability: 'high' },
+                  { fact: CLAIM_WITHDRAWN, kind: 'preference', entity: 'people/alice-example', confidence: 0.9, notability: 'high' },
+                ],
+              }),
+              blocks: [],
+              stopReason: 'end',
+              usage,
+              model: 'anthropic:claude-sonnet-4-6',
+              providerId: 'anthropic',
+            };
+          });
+          __setEmbedTransportForTests((async ({ values }: { values: string[] }) => ({
+            embeddings: values.map(() => Array(1536).fill(0.01)),
+          })) as never);
+
+          await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
+          await engine.setConfig('facts.extraction_enabled', 'true');
+          const root = join(home, 'repo');
+          await engine.executeRaw('INSERT INTO sources(id,name,local_path) VALUES($1,$1,$2)', [sourceId, root]);
+          await engine.putPage('people/alice-example', { type: 'person', title: 'Alice Example', compiled_truth: 'A registered person.' } as never, { sourceId });
+          mkdirSync(join(root, 'people'), { recursive: true });
+          writeFileSync(join(root, 'people/alice-example.md'), serializePageToMarkdown((await engine.getPage('people/alice-example', { sourceId }))!, []));
+          await registerLocalWriter(engine, 'cli');
+          await claimWorktree(engine, sourceId, root);
+          await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
+
+          const ctx = {
+            engine,
+            config: { engine: engine.kind },
+            remote: false,
+            sourceId,
+            dryRun: false,
+            logger: { info() {}, warn() {}, error() {} },
+          } as unknown as OperationContext;
+          const queue = new MinionQueue(engine);
+
+          // Withdraw CLAIM_WITHDRAWN ahead of recovery so we also prove withdrawn claims stay blocked during recovery.
+          const seeded = await operationsByName.remember.handler(ctx, {
+            fact: CLAIM_WITHDRAWN,
+            entity: 'people/alice-example',
+            provenance: 'synthetic-test',
+            content_origin: 'user_said',
+            request_id: randomUUID(),
+          }) as { fact_id?: number; id?: number };
+          const withdrawnId = seeded.fact_id ?? seeded.id ?? (await engine.executeRaw<{ id: number }>(
+            'SELECT id FROM facts WHERE source_id=$1 AND fact=$2 ORDER BY id DESC LIMIT 1',
+            [sourceId, CLAIM_WITHDRAWN],
+          ))[0]!.id;
+          await disposePersistenceConsumer(engine);
+          await operationsByName.forget.handler(ctx, { fact_id: withdrawnId, reason: 'withdrawn before recovery', request_id: randomUUID() });
+          await disposePersistenceConsumer(engine);
+
+          const body = (tag: string) => `Substantive synthetic meeting notes about ${tag} and quarterly architecture decisions. `.repeat(4);
+
+          // (a) sync_collision: live revision + write_deferred_unadmitted in ingest_log
+          const jSync = await putAndDispatch(ctx, sourceId, 'meetings/sync-collision', body('sync-collision'));
+          await engine.logIngest({
+            source_id: sourceId,
+            source_type: 'facts:absorb',
+            source_ref: 'meetings/sync-collision',
+            pages_updated: [],
+            summary: `${WRITE_DEFERRED_UNADMITTED}: writer_lock_unavailable (OperationError): The canonical fact writer is busy; extraction has not started.`,
+          });
+          await markDead(jSync.id, 'The canonical fact writer is busy; extraction has not started.');
+
+          // (a-dup) duplicate dead job for the SAME live revision -> must classify in_flight (no double extraction!)
+          const jSyncDup = await queue.add('facts-absorb', jSync.data, { queue: 'default', max_attempts: 5 });
+          await markDead(jSyncDup.id, 'The canonical fact writer is busy; extraction has not started.');
+
+          // (b1) stale_superseded (newer revision)
+          const jSuperseded = await putAndDispatch(ctx, sourceId, 'meetings/superseded', body('superseded-v1'));
+          await markDead(jSuperseded.id, 'The canonical fact writer is busy; extraction has not started.');
+          const supSnap = (await engine.readPageSnapshot('meetings/superseded', { sourceId }))!;
+          const jSupV2 = await putAndDispatch(ctx, sourceId, 'meetings/superseded', body('superseded-v2'), supSnap.revision);
+          // Mark v2 completed with skipped=superseded? No, leave v2 cancelled so jSuperseded is strictly tested for stale_superseded.
+          await engine.executeRaw("UPDATE minion_jobs SET status='cancelled' WHERE id=$1", [jSupV2.id]);
+
+          // (b2) stale_superseded (deleted page)
+          const jDeleted = await putAndDispatch(ctx, sourceId, 'meetings/deleted', body('deleted'));
+          await markDead(jDeleted.id, 'The canonical fact writer is busy; extraction has not started.');
+          const delSnap = (await engine.readPageSnapshot('meetings/deleted', { sourceId }))!;
+          await operationsByName.delete_page.handler(ctx, { slug: 'meetings/deleted', expected_revision: delSnap.revision, request_id: randomUUID() });
+          await disposePersistenceConsumer(engine);
+
+          // (c) already_completed (another usable completed facts-absorb job for same revision)
+          const jCompleted = await putAndDispatch(ctx, sourceId, 'meetings/completed', body('completed'));
+          await markDead(jCompleted.id, 'The canonical fact writer is busy; extraction has not started.');
+          const jCompletedWinner = await queue.add('facts-absorb', jCompleted.data, { queue: 'default' });
+          await engine.executeRaw(
+            `UPDATE minion_jobs SET status='completed', result='{"mode":"inline","inserted":1}'::jsonb, finished_at=now() WHERE id=$1`,
+            [jCompletedWinner.id],
+          );
+
+          // (d) in_flight (sibling job currently delayed/waiting for same revision)
+          const jInFlightDead = await putAndDispatch(ctx, sourceId, 'meetings/in-flight', body('in-flight'));
+          await markDead(jInFlightDead.id, 'The canonical fact writer is busy; extraction has not started.');
+          const jInFlightLive = await queue.add('facts-absorb', jInFlightDead.data, { queue: 'default' });
+          await engine.executeRaw("UPDATE minion_jobs SET status='delayed', delay_until=now()+interval '10 minutes' WHERE id=$1", [jInFlightLive.id]);
+
+          // (e1) unknown: provider failure (latest ingest_log reason is gateway_error, NOT write_deferred_unadmitted)
+          const jProvider = await putAndDispatch(ctx, sourceId, 'meetings/provider-err', body('provider-err'));
+          await engine.logIngest({
+            source_id: sourceId,
+            source_type: 'facts:absorb',
+            source_ref: 'meetings/provider-err',
+            pages_updated: [],
+            summary: `${WRITE_DEFERRED_UNADMITTED}: writer_lock_unavailable (OperationError): busy earlier`,
+          });
+          await new Promise(r => setTimeout(r, 20));
+          await engine.logIngest({
+            source_id: sourceId,
+            source_type: 'facts:absorb',
+            source_ref: 'meetings/provider-err',
+            pages_updated: [],
+            summary: 'gateway_error: provider request failed (Error)',
+          });
+          await markDead(jProvider.id, '[facts-extract] provider_error');
+
+          // (e2) unknown: structured refusal (never auto-retried)
+          const jRefused = await putAndDispatch(ctx, sourceId, 'meetings/refused', body('refused'));
+          await markDead(jRefused.id, 'facts_absorb_write_refused', { job_outcome: 'refused', refusal: { code: 'permission_denied', message: 'denied', docs_cmd: [] } });
+
+          // (e3) unknown: error_text mimics busy prose WITHOUT ingest_log write_deferred_unadmitted -> proves ZERO message-string matching!
+          const jUnprovenProse = await putAndDispatch(ctx, sourceId, 'meetings/unproven-prose', body('unproven-prose'));
+          await markDead(jUnprovenProse.id, 'The canonical fact writer is busy; extraction has not started.');
+
+          // 1. DRY-RUN: read-only preview with 0 DB side effects and 100% reconciliation across all 9 dead jobs!
+          const beforeDryRun = await snapshotTables(sourceId);
+          const preview = await recoverStrandedFactsAbsorb(engine, { dryRun: true, sourceId });
+          const afterDryRun = await snapshotTables(sourceId);
+          expect(afterDryRun).toBe(beforeDryRun);
+          expect(preview.mode).toBe('dry_run');
+          expect(preview.reconciled).toBe(true);
+          expect(preview.counts).toEqual({
+            total_examined: 9,
+            sync_collision: 1,
+            stale_superseded: 2,
+            already_completed: 1,
+            in_flight: 2, // jInFlightDead + jSyncDup
+            unknown: 3,   // jProvider + jRefused + jUnprovenProse
+          });
+          expect(preview.actions).toEqual({
+            requeued: 0,
+            would_requeue: 1,
+            skipped: 8,
+            changed_since_plan: 0,
+          });
+          const byId = new Map(preview.items.map(i => [i.job_id, i]));
+          expect(byId.get(jSync.id)).toMatchObject({ category: 'sync_collision', eligible: true, action: 'would_requeue' });
+          expect(byId.get(jSyncDup.id)).toMatchObject({ category: 'in_flight', eligible: false, action: 'skipped' });
+          expect(byId.get(jSuperseded.id)).toMatchObject({ category: 'stale_superseded', eligible: false, reason: 'superseded' });
+          expect(byId.get(jDeleted.id)).toMatchObject({ category: 'stale_superseded', eligible: false, reason: 'page_missing' });
+          expect(byId.get(jCompleted.id)).toMatchObject({ category: 'already_completed', eligible: false });
+          expect(byId.get(jInFlightDead.id)).toMatchObject({ category: 'in_flight', eligible: false });
+          expect(byId.get(jProvider.id)).toMatchObject({ category: 'unknown', eligible: false, reason: 'gateway_error' });
+          expect(byId.get(jRefused.id)).toMatchObject({ category: 'unknown', eligible: false });
+          expect(byId.get(jUnprovenProse.id)).toMatchObject({ category: 'unknown', eligible: false, reason: 'unclassified_failure' });
+
+          // 2. CLI integration test: --dry-run --json returns exit 0 with identical report; conflicting flags return exit 1.
+          const captured: string[] = [];
+          const origLog = console.log;
+          const origErr = console.error;
+          console.log = (...a: unknown[]) => captured.push(a.map(String).join(' '));
+          console.error = () => {};
+          try {
+            const badCode = await runFactsCommand(engine, ['retry-dead', '--dry-run', '--apply'], { engine: engine.kind } as never, sourceId);
+            expect(badCode).toBe(1);
+            const cliCode = await runFactsCommand(engine, ['retry-dead', '--dry-run', '--source', sourceId, '--json'], { engine: engine.kind } as never, sourceId);
+            expect(cliCode).toBe(0);
+          } finally {
+            console.log = origLog;
+            console.error = origErr;
+          }
+          const cliReport = JSON.parse(captured.join('\n'));
+          expect(cliReport.reconciled).toBe(true);
+          expect(cliReport.counts).toEqual(preview.counts);
+
+          // 3. APPLY #1: re-queues ONLY jSync (1 job), leaves all 8 other dead jobs untouched.
+          const apply1 = await recoverStrandedFactsAbsorb(engine, { dryRun: false, sourceId });
+          expect(apply1.reconciled).toBe(true);
+          expect(apply1.actions).toEqual({ requeued: 1, would_requeue: 0, skipped: 8, changed_since_plan: 0 });
+
+          // 4. APPLY #2 (immediate idempotency check while jSync is waiting): 0 requeued!
+          const apply2 = await recoverStrandedFactsAbsorb(engine, { dryRun: false, sourceId });
+          expect(apply2.reconciled).toBe(true);
+          expect(apply2.counts.total_examined).toBe(8);
+          expect(apply2.counts.sync_collision).toBe(0);
+          expect(apply2.actions.requeued).toBe(0);
+
+          // 5. Real MinionWorker drains jSync ONCE; CLAIM_RECOVERED lands, CLAIM_WITHDRAWN is skipped!
+          chatCalls = 0;
+          const worker = new MinionWorker(engine, { queue: 'default', pollInterval: 25, stalledInterval: 5_000 });
+          worker.register('facts-absorb', makeFactsAbsorbHandler(engine));
+          const running = worker.start();
+          try {
+            await waitUntil(async () => {
+              const [r] = await engine.executeRaw<{ status: string }>('SELECT status FROM minion_jobs WHERE id=$1', [jSync.id]);
+              return r?.status === 'completed';
+            }, 25_000);
+          } finally {
+            worker.stop();
+            await running;
+          }
+          expect(chatCalls).toBe(1);
+          const activeFacts = await engine.executeRaw<{ fact: string }>(
+            'SELECT fact FROM facts WHERE source_id=$1 AND expired_at IS NULL',
+            [sourceId],
+          );
+          expect(activeFacts.map(f => f.fact)).toEqual([CLAIM_RECOVERED]);
+
+          // 6. APPLY #3 (post-completion idempotency): jSyncDup now classifies already_completed -> 0 requeued!
+          const apply3 = await recoverStrandedFactsAbsorb(engine, { dryRun: false, sourceId });
+          expect(apply3.reconciled).toBe(true);
+          expect(apply3.counts.total_examined).toBe(8);
+          expect(apply3.counts.sync_collision).toBe(0);
+          expect(apply3.counts.already_completed).toBe(2); // jCompleted + jSyncDup
+          expect(apply3.actions.requeued).toBe(0);
+          expect(chatCalls).toBe(1);
+        });
+      } finally {
+        await disposePersistenceConsumer(engine);
+        await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
+        await engine.executeRaw("DELETE FROM minion_jobs WHERE data->>'sourceId'=$1", [sourceId]).catch(() => {});
+        await engine.executeRaw("DELETE FROM ingest_log WHERE source_id=$1", [sourceId]).catch(() => {});
+        rmSync(home, { recursive: true, force: true });
+      }
+    }, 120_000);
+  });
+}
