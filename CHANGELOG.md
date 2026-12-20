@@ -10,6 +10,30 @@ credits are retained; no result has been reassigned to another provider. Origina
 identifiers and attribution are available in the pre-removal Git revision
 `6040075c6cb95be5881cc2e1b76ef7d71f4e5d29` (retained on 2026-09-23).
 
+## [0.60.869.0] - 2026-12-20
+
+**Surface load errors with retry and prevent stale filter races in the admin Request Log and Dashboard.**
+
+**Eliminate cross-scope rule existence oracle, add constant silent wire normalizer, and fix entity-scoped standing-rule matching.**
+
+<!-- behavior-change: memory_moment_silent_wire_normalizer -->
+
+**Classify live, abandoned, and unknown-liveness worktree refreshes in doctor and write-refusal diagnostics.**
+
+### Fixed
+- **Admin Request Log error handling and stale-filter race guard** — Replace the silent catch on `/admin/api/requests` in `admin/src/pages/RequestLog.tsx` with an actionable alert and Retry button keyed to the active filter and page, guard responses with a monotonic sequence counter and `AbortController` so older slow filter responses cannot overwrite newer selections, and preserve known agent options in the filter selector.
+- **Admin Dashboard, Calibration, and HarnessGuides error handling** — Replace silent catches on `/admin/api/stats`, `/admin/api/health-indicators`, and `/admin/api/grant-catalog` with visible alerts, Retry buttons, and request cancellation/unmount guards, and add an unmount cleanup guard to the Calibration profile effect.
+- **Browser and unit regression tests** — Add Playwright regression tests in `admin/e2e/admin.pw.ts` and unit tests in `test/admin-error-handling.test.ts` covering failed-load retry recovery, stale filter protection, request abort cleanup, and Dashboard metric error recovery.
+
+- Restrict `resolveRuleCandidatesPure` `revision_digest` hashing to in-scope matched candidates so adding or editing rules in another project or entity never changes silent `revision_digest` or `evaluation_fingerprint` values.
+- Add `normalizeSilentWireResponse` in `pre-action-check.ts` emitting a constant byte-identical `bounded-memory-v1` silent wire envelope across empty, unauthorized, wrong-scope, and withdrawn states while recording `rule_removed_or_revoked` strictly off-wire via `internal_silence_reason`.
+- Set `action_class: '*'` on entity-scoped confirmed standing rules in `appendStandingRuleCandidates` so entity-targeted standing rules resolve on action-class queries without global standing rules matching unrelated turns.
+- Add dual-engine PGLite and PostgreSQL 16 regression tests covering cross-scope digest invariance, byte-identical silent wire equality, withdrawal non-resurrection, and entity-scoped standing-rule matching.
+
+- Report all active worktree refreshes in `gbrain doctor --json` (`worktree_refresh_stuck`) instead of hiding refreshes younger than 15 minutes, classifying live active or slow refreshes (wait and inspect only, never prescribing `--resume`), provably abandoned refreshes on the owner host (dead holder with free lock, structured `--resume` fix), `recovery_required` refreshes, and unknown-liveness remote refreshes without inferring abandonment from age alone.
+- Enrich `worktree_refreshing` write refusals outside database transactions with non-blocking owner-host lock liveness so `gbrain remember` and page writes distinguish live refreshes, orphaned refreshes, and unknown-liveness refreshes while preserving retryable refusal contracts and default-off `persistence.refresh_barrier`.
+- Add dual-engine PGLite and PostgreSQL regression tests covering slow live refreshes, abandoned refreshes, `ON_MAIN_NOT_INDEXED` catch-up windows, and single searchable fact verification across `query`, `search`, `entity`, and `recall`.
+
 ## [0.60.868.0] - 2026-12-19
 
 <!-- public-surface: no-behavior-change: additive read-only CLI subcommand transcripts audit-unwritten; existing commands unchanged -->
