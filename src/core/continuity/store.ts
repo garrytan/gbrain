@@ -18,6 +18,7 @@ import {
   insertTaskRow,
   invalidateStaleTaskIntents,
   markIntentExpiredAtClaim,
+  markIntentInvalidatedAtClaim,
   selectIntentByIdForUpdate,
   selectIntentByOpForUpdate,
   selectIntentByOwnerOpForUpdate,
@@ -901,6 +902,7 @@ export async function claimActionExecute(
 
   let expiredIntentId: string | null = null;
   let expiredEffectSlot: string | null = null;
+  let invalidatedClaimError: ContinuityError | null = null;
 
   const expiredHolder: { task?: ContinuityTask; envelope?: ContinuityTurn1EnvelopeV1 } = {};
   const out = await engine.transaction(async (tx) => {
@@ -1003,7 +1005,33 @@ export async function claimActionExecute(
       return null;
     }
 
-    await verifyClaimInvariantsInTx(tx, task, intent, input, errCtx);
+    try {
+      await verifyClaimInvariantsInTx(tx, task, intent, input, errCtx);
+    } catch (err) {
+      if (
+        err instanceof ContinuityError &&
+        (err.code === 'STALE_RULE_DIGEST' ||
+          err.code === 'STALE_CORRECTION_SEQ' ||
+          err.code === 'WRONG_AUDIENCE_BLOCKED' ||
+          err.code === 'STALE_FACT_CONTENT')
+      ) {
+        await markIntentInvalidatedAtClaim(
+          tx,
+          ownerId,
+          taskId,
+          intent.intent_id,
+          err.code,
+          err.message,
+          readClock().toISOString(),
+        );
+        const { corrections, intents } = await loadTaskChildren(tx, ownerId, taskId);
+        expiredHolder.task = task;
+        expiredHolder.envelope = buildContinuityTurn1Envelope(task, corrections, intents);
+        invalidatedClaimError = err;
+        return null;
+      }
+      throw err;
+    }
 
     const claimNow = readClock();
     if (intent.approval_expires_at && new Date(intent.approval_expires_at).getTime() <= claimNow.getTime()) {
@@ -1042,6 +1070,12 @@ export async function claimActionExecute(
     };
   });
 
+  if (invalidatedClaimError) {
+    if (expiredHolder.task && expiredHolder.envelope) {
+      notifyTurn1Snapshot(ctx.onTurn1Envelope, expiredHolder.task, expiredHolder.envelope);
+    }
+    throw invalidatedClaimError;
+  }
   if (expiredIntentId) {
     if (expiredHolder.task && expiredHolder.envelope) {
       notifyTurn1Snapshot(ctx.onTurn1Envelope, expiredHolder.task, expiredHolder.envelope);
@@ -1098,21 +1132,30 @@ export async function confirmAction(
     });
     const errCtx = { taskId, intentId: intent.intent_id, effectSlot: intent.effect_slot };
 
+    if (intent.state !== 'claiming' && intent.state !== 'uncertain_reconciling') {
+      throw new ContinuityError(
+        'INVALID_INTENT_STATE',
+        `Cannot confirm intent in state "${intent.state}" (expected claiming or uncertain_reconciling).`,
+        errCtx,
+      );
+    }
+
+    if (input.expected_lease_epoch !== undefined && task.lease_epoch !== input.expected_lease_epoch) {
+      throw new ContinuityError(
+        'LEASE_EPOCH_MISMATCH',
+        `Confirmation expected lease_epoch ${input.expected_lease_epoch}, current task lease_epoch is ${task.lease_epoch} (NC-6).`,
+        errCtx,
+      );
+    }
+    if (input.expected_claim_attempt !== undefined && intent.claim_attempt !== input.expected_claim_attempt) {
+      throw new ContinuityError(
+        'LEASE_EPOCH_MISMATCH',
+        `Confirmation expected claim_attempt ${input.expected_claim_attempt}, current claim_attempt is ${intent.claim_attempt} (NC-6).`,
+        errCtx,
+      );
+    }
+
     if (intent.state === 'claiming') {
-      if (input.expected_lease_epoch !== undefined && task.lease_epoch !== input.expected_lease_epoch) {
-        throw new ContinuityError(
-          'LEASE_EPOCH_MISMATCH',
-          `Confirmation expected lease_epoch ${input.expected_lease_epoch}, current task lease_epoch is ${task.lease_epoch} (NC-6).`,
-          errCtx,
-        );
-      }
-      if (input.expected_claim_attempt !== undefined && intent.claim_attempt !== input.expected_claim_attempt) {
-        throw new ContinuityError(
-          'LEASE_EPOCH_MISMATCH',
-          `Confirmation expected claim_attempt ${input.expected_claim_attempt}, current claim_attempt is ${intent.claim_attempt} (NC-6).`,
-          errCtx,
-        );
-      }
       if (typeof input.claim_token === 'string' && input.claim_token.trim()) {
         const expectedToken = buildClaimHandle(intent.intent_id, intent.claim_attempt);
         if (input.claim_token.trim() !== expectedToken) {
@@ -1123,7 +1166,7 @@ export async function confirmAction(
           );
         }
       }
-    } else if (intent.state === 'uncertain_reconciling') {
+    } else {
       if (input.outcome === 'uncertain_reconciling') {
         throw new ContinuityError(
           'UNCERTAIN_RECONCILING',
@@ -1131,13 +1174,15 @@ export async function confirmAction(
           errCtx,
         );
       }
-    } else {
-      throw new ContinuityError(
-        'INVALID_INTENT_STATE',
-        `Cannot confirm intent in state "${intent.state}" (expected claiming or uncertain_reconciling).`,
-        errCtx,
-      );
+      if (typeof input.claim_token === 'string' && input.claim_token.trim()) {
+        throw new ContinuityError(
+          'LEASE_EPOCH_MISMATCH',
+          'Stale claiming claim_token cannot settle an uncertain_reconciling intent; reconcile with current lease_epoch after read-only probe (NC-6).',
+          errCtx,
+        );
+      }
     }
+
 
     const receiptObj: Record<string, unknown> | null = input.provider_receipt || input.reconciliation_probe
       ? {
