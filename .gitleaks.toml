@@ -217,10 +217,10 @@ regexTarget = "secret"
 regexes = ['''^Spanish/Japanese/French$''']
 
 [[allowlists]]
-description = "Exact synthetic nonfunctional canary credentials used in connections v1 redaction tests"
-targetRules = ["generic-api-key", "openai-api-key"]
+description = "Exact synthetic nonfunctional credentials used in connections v1 probe/redaction tests"
+targetRules = ["generic-api-key"]
 condition = "AND"
 paths = ['''^test/serve-http-connections-v1\.test\.ts$''']
 regexTarget = "secret"
-# Character classes break the synthetic canary strings so this exact pin does not itself resemble a credential.
-regexes = ['''^sk-canary-(Alph[a]9Beta8Gamma7Delta6Epsilon5|PriorWorkingSecre[t]Zeta4Eta3Theta2)$''']
+# Character classes break the synthetic strings so this exact pin does not itself resemble a credential.
+regexes = ['''^(ff-bad-replacemen[t]-9999|exa-secre[t]-never-return-1234)$''']
