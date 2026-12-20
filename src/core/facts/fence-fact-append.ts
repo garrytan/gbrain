@@ -30,7 +30,11 @@ import type { GBrainConfig } from '../config.ts';
 import type { Action } from '../agent-output.ts';
 import type { PageSnapshot } from '../page-state/types.ts';
 import type { Page } from '../types.ts';
-import { opError } from '../ops/contract.ts';
+import { OperationError, opError, verbError } from '../ops/contract.ts';
+import { isHostAbsolutePath } from '../path-confine.ts';
+import { getWorktreeBinding } from '../persistence/ownership.ts';
+import { sourceMirrorReadOnly } from '../persistence/mirror-read-only.ts';
+import { CONNECTOR_BOUND_HINT, CONNECTOR_BOUND_MESSAGE, UNBOUND_PUBLICATION_MESSAGE, UNBOUND_SOURCE_DOCS, unboundPublicationHint } from '../persistence/unbound-source.ts';
 import { readFix } from '../ops/op-fix.ts';
 import { FACTS_FENCE_BEGIN, FACTS_FENCE_END, factsFenceSection, fenceCellReadBackProblem, formatFenceDate, parseFactsFenceFor, renderFactsTable, replaceOrInsertFactsFence, strikeFactRowInPage, upsertFactRow } from '../facts-fence.ts';
 import { serializePageToMarkdown } from '../markdown.ts';
@@ -281,6 +285,51 @@ export async function prepareFenceFactAppend(engine: BrainEngine, row: WriteRequ
 
 
 /**
+ * Fail-closed guard against mutating a file-backed page (`source_path !== null`) without a bound worktree.
+ * Preserves legitimate database-only pages (detached/unbound/mirror-only pages have `source_path === null`,
+ * read-only mirror sources, unbound connector sources, and sources with no checkout root on this host).
+ */
+export async function assertFileBackedRetirementWorktree(
+  engine: BrainEngine,
+  row: Pick<WriteRequest, 'id' | 'request_id' | 'operation' | 'source_id' | 'slug' | 'worktree_id' | 'authority' | 'principal_kind'>,
+  slug: string,
+  sourcePath: string | null | undefined,
+): Promise<void> {
+  if (!sourcePath?.trim() || row.worktree_id) return;
+  const reason = row.authority?.databaseOnlyReason;
+  const strictRetirement = row.operation === 'remember' || row.operation === 'forget' || row.operation === 'forget_fact';
+  if (reason === 'subagent_sandbox') {
+    if (!strictRetirement) return;
+    throw verbError('scope_denied', 'A sandboxed subagent cannot retire a claim in a file-backed page.',
+      'Run this write from the main session instead; nothing was saved.', 'subagent_sandbox');
+  }
+  if (reason === 'disabled_by_config') {
+    if (!strictRetirement) return;
+    throw verbError('unavailable', 'This brain has sync.write_through off, so this write cannot retire a claim in a file-backed page.',
+      'Turn write-through back on (gbrain config set sync.write_through true), then submit the write again with a new request_id; nothing was saved.', 'sync_write_through_off');
+  }
+  if (await sourceMirrorReadOnly(engine, row.source_id)) return;
+  const binding = await getWorktreeBinding(engine, row.source_id, null);
+  if (reason === 'connector_database') {
+    if (!binding) return;
+    throw new OperationError('owner_unavailable', CONNECTOR_BOUND_MESSAGE, CONNECTOR_BOUND_HINT);
+  }
+  if (reason === 'unbound_source') {
+    const error = new OperationError('owner_unavailable', UNBOUND_PUBLICATION_MESSAGE, unboundPublicationHint(row.source_id), UNBOUND_SOURCE_DOCS);
+    error.detail = 'unbound_source';
+    throw error;
+  }
+  if ((!reason || reason === 'no_repo_configured' || reason === 'relative_root') && !binding) {
+    const root = await engine.readSourceLocalPath(row.source_id)
+      || (row.source_id === 'default' ? await engine.getConfig('sync.repo_path') : null);
+    if (!root || !isHostAbsolutePath(root)) return;
+  }
+  throw opError('source_changed', `Page ${slug} is file-backed and cannot be updated without its source worktree.`,
+    `Request ${row.request_id} in source ${row.source_id} was accepted without a canonical worktree binding, so retiring the fence row on file-backed page ${slug} would leave its file on disk out of date; nothing was written. Submit the write again with a new request_id.`,
+    { detail: 'worktree_required', fix: requestReceiptFix(row as WriteRequest) });
+}
+
+/**
  * GBRA-190 G4: the fence row `rowNum` of another page, struck in the same publication as the request's own page (a
  * CompanionPage): remember linking a fact saved without an entity strikes its memory/unattributed row, noting the
  * entity it now lives under, so the file never keeps a row whose facts row the link retired. Null when that page or
@@ -299,6 +348,7 @@ export async function prepareFenceRowRetirement(engine: BrainEngine, row: WriteR
   const fenced = { compiled_truth: target.page.compiled_truth, timeline: target.page.timeline ?? '' };
   const section = (['compiled_truth', 'timeline'] as const).find(key => parseFactsFenceFor(fenced[key], { slug }).facts.some(f => (retired.has(f.rowNum) && f.active) || (drop.has(f.rowNum) && !f.active)));
   if (!section) return null;
+  await assertFileBackedRetirementWorktree(engine, row, slug, snapshot.page.source_path);
   const until = retire.validUntil ? formatFenceDate(retire.validUntil) : undefined;
   const parsed = parseFactsFenceFor(fenced[section], { slug });
   refuseUnparsedRewrite(target.page, slug, row.source_id, () => assertFenceRewritable('facts', parsed));
