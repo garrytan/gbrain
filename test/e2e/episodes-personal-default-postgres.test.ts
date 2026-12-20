@@ -19,6 +19,12 @@ import {
   stopPersonalDefaultEpisodes,
 } from '../../src/core/episodes/personal-default.ts';
 import { episodesDue, syncDueEpisodes, syncEpisodes } from '../../src/core/episodes/sync.ts';
+import {
+  drainPersonalEpisodeHooks,
+  recordLiveCliOpEpisodeFireAndForget,
+  recordLiveTurnContextEpisodeFireAndForget,
+} from '../../src/core/episodes/live-hooks.ts';
+import { runScheduledEpisodesTick } from '../../src/core/episodes/schedule.ts';
 import { localPolicyDir } from '../../src/core/episodes/service.ts';
 import { ARCHIVE_TIMEZONE_KEY, runTranscriptArchive } from '../../src/core/transcripts/archive.ts';
 import { archiveMessageId } from '../../src/core/transcripts/archive-message-id.ts';
@@ -151,12 +157,53 @@ import { staticReader } from '../helpers/transcript-archive.ts';
         await syncEpisodes(engine, PERSONAL_EPISODES_DEFAULT_SOURCE, PERSONAL_EPISODES_DEFAULT_PROJECT);
         expect(((await queryPersonalEpisodes(engine, {}, { remote: false, config: cfg, brainId: 'host' })).items as Array<{ event_id: string }>).map((i) => i.event_id)).toEqual(['e2']);
 
+        // Live runtime hooks capture local turn + CLI correction on real Postgres 16.
+        recordLiveTurnContextEpisodeFireAndForget({
+          engine,
+          remote: false,
+          brainId: 'host',
+          config: cfg,
+          kind: 'turn_context',
+          channel: 'claude-code',
+          sessionId: 'pg-live-sess-1',
+          deliveredCount: 2,
+        });
+        recordLiveCliOpEpisodeFireAndForget({
+          engine,
+          remote: false,
+          brainId: 'host',
+          config: cfg,
+          opName: 'correct',
+          runtime: 'cold-cli',
+          ok: true,
+          durationMs: 31,
+          isCorrection: true,
+        });
+        await drainPersonalEpisodeHooks(2000);
+        await syncEpisodes(engine, PERSONAL_EPISODES_DEFAULT_SOURCE, PERSONAL_EPISODES_DEFAULT_PROJECT);
+        const liveQ = await queryPersonalEpisodes(engine, { format: 'full', limit: 20 }, { remote: false, config: cfg, brainId: 'host' });
+        const liveItems = liveQ.items as Array<{ kind: string; tool?: string }>;
+        expect(liveItems.some((i) => i.kind === 'run' && i.tool === 'turn_context')).toBe(true);
+        expect(liveItems.some((i) => i.kind === 'correction' && i.tool === 'correct')).toBe(true);
+
         await stopPersonalDefaultEpisodes(engine, 'disabled', { remote: false });
         expect(await engine.getConfig(PERSONAL_EPISODES_ENABLED_KEY)).toBe('false');
         expect((await ensurePersonalDefaultEpisodesEnrollment(engine, { remote: false, config: cfg, brainId: 'host' })).enrolled).toBe(false);
         expect((await recordPersonalEpisodeEvents(engine, [
           { event_id: 'e3', kind: 'tool_result', status: 'ok', run_id: 'r2', tool: 'test' },
         ], { remote: false, config: cfg, brainId: 'host', sync: true })).recorded).toBe(0);
+
+        // Read-only expired-row wake through runScheduledEpisodesTick prunes disabled partition on Postgres 16.
+        await engine.executeRaw("UPDATE episode_evidence SET expires_at = clock_timestamp() - interval '1 hour' WHERE event_id = 'e2'");
+        expect(await episodesDue(engine, new Date())).toBe(true);
+        const pruneTick = await runScheduledEpisodesTick(engine, {
+          now: new Date(),
+          budgetMs: 5000,
+          service: { episodesDue, syncDueEpisodes },
+        });
+        expect(pruneTick.ran).toBe(true);
+        const rem = await engine.executeRaw<{ c: number }>("SELECT count(*)::int AS c FROM episode_evidence WHERE event_id = 'e2'");
+        expect(Number(rem[0]!.c)).toBe(0);
       });
     } finally {
       rmSync(homeDir, { recursive: true, force: true });

@@ -10,7 +10,7 @@ import type { Notice } from '../agent-output.ts';
 import { takeChatFallbackHopNotices } from '../ai/fallback-hop-queue.ts';
 import { recallInteropNotices } from '../interop-notices.ts';
 import { DEFAULT_CLI_OPTIONS } from '../cli-options.ts';
-import { loadConfig, loadConfigWithEngine, type GBrainConfig } from '../config.ts';
+import { isThinClient, loadConfig, loadConfigWithEngine, type GBrainConfig } from '../config.ts';
 import { withRequestConfigSnapshot } from '../config-snapshot.ts';
 import type { BrainEngine } from '../engine.ts';
 import { operationsByName } from '../operations.ts';
@@ -22,6 +22,8 @@ import { bigintToStringReplacer } from '../utils.ts';
 import { OutputCapture, withOutputCapture } from './output-capture.ts';
 import { withRequestSignal } from '../request-signal.ts';
 import { withResponseDeferral } from '../background-work.ts';
+import { recordLiveCliOpEpisodeFireAndForget } from '../episodes/live-hooks.ts';
+import { resolveLiveHookBrainId } from '../episodes/personal-default.ts';
 import { DEFAULT_READ_WALLCLOCK_MS, MAX_ROUND_TRIP_MS, serializeOperationError, warmRoundTripTimeout, type CliSocketRequest, type ResultFrame } from './protocol.ts';
 
 /** File config merged with the DB plane, read fresh for every request (inside its config snapshot), as a cold CLI reads it at connect. */
@@ -115,9 +117,11 @@ async function runOp(engine: BrainEngine, request: Extract<CliSocketRequest, { k
     emitNotice: (notice: Notice) => { notices.push(notice); },
   };
   let stage = `gbrain ${request.command}: context`;
+  let ctx: OperationContext | undefined;
+  const opStartedAt = Date.now();
   try {
     // GBRA-156: the merged config and the source resolution read the request's snapshot together (one round trip).
-    const ctx = await withTimeout(track(work, cliRequestContext(engine, params, op, request, mergedRequestConfig(engine), sinks)), wallclockMs, stage);
+    ctx = await withTimeout(track(work, cliRequestContext(engine, params, op, request, mergedRequestConfig(engine), sinks)), wallclockMs, stage);
     stage = `gbrain ${request.command}`;
     const raw = await withTimeout(track(work, op.handler(ctx, params)), wallclockMs, stage);
     // src/cli/main.ts runSharedOperation: captureRetrievalNotices after the handler, before the JSON round trip.
@@ -125,26 +129,123 @@ async function runOp(engine: BrainEngine, request: Extract<CliSocketRequest, { k
       ? recallInteropNotices(op.name, raw, { retrieval: meta ?? {} }, params, { config: ctx.config, transport: 'cli' })
       : [];
     const result = JSON.parse(JSON.stringify(raw, bigintToStringReplacer) ?? 'null');
+    const inBandError = typeof result === 'object' && result !== null && (result as { status?: unknown }).status === 'error';
+    const isCorrection = op.name === 'correct' || (op.name === 'remember' && Boolean(params.replaces));
+    if (!isThinClient(ctx.config)) {
+      try {
+        recordLiveCliOpEpisodeFireAndForget({
+          engine,
+          remote: ctx.remote,
+          brainId: ctx.brainId,
+          dryRun: ctx.dryRun,
+          opName: op.name,
+        runtime: 'warm-cli',
+        ok: !inBandError,
+        durationMs: Date.now() - opStartedAt,
+        errorCode: inBandError
+          ? (typeof (result as { code?: unknown }).code === 'string'
+            ? (result as { code: string }).code
+            : typeof (result as { error_code?: unknown }).error_code === 'string'
+              ? (result as { error_code: string }).error_code
+              : undefined)
+          : undefined,
+          isCorrection,
+          voiceRef: typeof params.voice_ref === 'string' ? params.voice_ref : undefined,
+        });
+      } catch { // silent-read-ok: live episode hook never turns a completed warm CLI op into an error frame
+      }
+    }
     return { v: 1, kind: 'result', result, meta, notices: [...notices, ...retrieval, ...takeChatFallbackHopNotices()], output: capture.chunks };
   } catch (error) {
-    if (error instanceof OperationTimeoutError) return roundTripTimeout(request, wallclockMs, cancel, capture);
+    const isCorrection = op.name === 'correct' || (op.name === 'remember' && Boolean(params.replaces));
+    if (error instanceof OperationTimeoutError) {
+      if (ctx && !isThinClient(ctx.config)) {
+        try {
+          recordLiveCliOpEpisodeFireAndForget({
+            engine,
+            remote: ctx.remote,
+            brainId: ctx.brainId,
+            dryRun: ctx.dryRun,
+            opName: op.name,
+            runtime: 'warm-cli',
+            ok: false,
+            timedOut: true,
+            durationMs: Date.now() - opStartedAt,
+            errorCode: 'timed_out',
+            isCorrection,
+            voiceRef: typeof params.voice_ref === 'string' ? params.voice_ref : undefined,
+          });
+        } catch { // silent-read-ok: best-effort warm CLI timeout hook
+        }
+      }
+      return roundTripTimeout(request, wallclockMs, cancel, capture);
+    }
     if (op.name === 'get_page' && (error as { code?: unknown })?.code === 'page_body_segmented') return { v: 1, kind: 'fallback', reason: 'segmented_page' };
-    return errorFrame(error, capture);
+    const frame = errorFrame(error, capture);
+    if (ctx && frame.kind !== 'fallback' && !isThinClient(ctx.config)) {
+      try {
+        recordLiveCliOpEpisodeFireAndForget({
+          engine,
+          remote: ctx.remote,
+          brainId: ctx.brainId,
+          dryRun: ctx.dryRun,
+          opName: op.name,
+          runtime: 'warm-cli',
+          ok: false,
+          durationMs: Date.now() - opStartedAt,
+          errorCode: typeof (error as { code?: unknown })?.code === 'string' ? (error as { code: string }).code : undefined,
+          isCorrection,
+          voiceRef: typeof params.voice_ref === 'string' ? params.voice_ref : undefined,
+        });
+      } catch { // silent-read-ok: best-effort warm CLI error hook
+      }
+    }
+    return frame;
   }
 }
 
 async function runRecall(engine: BrainEngine, request: Extract<CliSocketRequest, { kind: 'recall' }>, capture: OutputCapture, work: Work, cancel: AbortController): Promise<ResultFrame> {
   const { recallVerbForCaller } = await import('../../commands/recall.ts');
   const wallclockMs = wallclock(request);
+  const opStartedAt = Date.now();
+  const emitRecallFailure = (opts: { timedOut?: boolean; errorCode?: string }) => {
+    try {
+      recordLiveCliOpEpisodeFireAndForget({
+        engine,
+        remote: false,
+        brainId: resolveLiveHookBrainId(),
+        opName: 'recall',
+        runtime: 'warm-cli',
+        ok: false,
+        timedOut: opts.timedOut,
+        durationMs: Date.now() - opStartedAt,
+        errorCode: opts.errorCode,
+      });
+    } catch { // silent-read-ok: best-effort warm CLI recall episode hook
+    }
+  };
   try {
     const raw = await withTimeout(track(work, recallVerbForCaller(engine, request.args, { cwd: request.routing.cwd, env: request.routing.source_env ?? undefined })), wallclockMs, `gbrain ${request.command}`);
     if (raw === null) return { v: 1, kind: 'fallback', reason: 'not_a_recall_verb' };
     const result = JSON.parse(JSON.stringify(raw, bigintToStringReplacer) ?? 'null');
+    const inBandError = typeof result === 'object' && result !== null && (result as { status?: unknown }).status === 'error';
+    if (inBandError) {
+      const code = (result as { code?: unknown; error_code?: unknown }).code ?? (result as { error_code?: unknown }).error_code;
+      emitRecallFailure({ errorCode: typeof code === 'string' ? code : undefined });
+    }
     // A cold recall prints the first chat-fallback hop at teardown (src/core/cli-force-exit.ts); the CLI does the same with these.
     return { v: 1, kind: 'result', result, meta: null, notices: takeChatFallbackHopNotices(), output: capture.chunks };
   } catch (error) {
-    if (error instanceof OperationTimeoutError) return roundTripTimeout(request, wallclockMs, cancel, capture);
-    return errorFrame(error, capture);
+    if (error instanceof OperationTimeoutError) {
+      emitRecallFailure({ timedOut: true, errorCode: 'timed_out' });
+      return roundTripTimeout(request, wallclockMs, cancel, capture);
+    }
+    const frame = errorFrame(error, capture);
+    if (frame.kind !== 'fallback') {
+      const code = (error as { code?: unknown })?.code;
+      emitRecallFailure({ errorCode: typeof code === 'string' ? code : undefined });
+    }
+    return frame;
   }
 }
 
@@ -170,10 +271,10 @@ export async function executeCliSocketRequest(engine: BrainEngine, request: CliS
   const { value: answered, release } = await withResponseDeferral(() => withRequestSignal(cancel.signal, () => withOutputCapture(capture, () => withRequestConfigSnapshot(engine, () => request.kind === 'op'
     ? runOp(engine, request, capture, work, cancel)
     : runRecall(engine, request, capture, work, cancel)))));
-  // GBRA-156: the request's writes (background-work.ts deferUntilResponse) start once the serve has written this answer.
-  setImmediate(release);
   const settled = Promise.allSettled(work);
   if (answered.kind === 'fallback') return { frame: answered, settled };
   if (capture.overflow) return { frame: { v: 1, kind: 'fallback', reason: 'output_too_large' }, settled };
+  // GBRA-156: the request's writes (background-work.ts deferUntilResponse) start once the serve has written this answer.
+  setImmediate(release);
   return { frame: { ...answered, source: capture.resolvedSource ?? null }, settled };
 }

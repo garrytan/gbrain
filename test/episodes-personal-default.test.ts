@@ -20,6 +20,7 @@ import { ensureSoloDeclaredAudience } from '../src/core/facts/writeback-audience
 import {
   PERSONAL_EPISODES_DEFAULT_PROJECT,
   PERSONAL_EPISODES_DEFAULT_SOURCE,
+  PERSONAL_EPISODES_DICTIONARY,
   PERSONAL_EPISODES_ENABLED_KEY,
   PERSONAL_EPISODES_RETAINED_EVENTS_KEY,
   PERSONAL_EPISODES_RETENTION_DAYS_KEY,
@@ -844,7 +845,7 @@ describe('Personal-brain private-by-default execution history + voice-ref linkag
       expect(rec.recorded).toBe(1);
       await engine.executeRaw("UPDATE episode_evidence SET expires_at = clock_timestamp() - interval '1 hour' WHERE event_id = 'e10'");
       await engine.setConfig(PERSONAL_EPISODES_ENABLED_KEY, 'false');
-      expect(await syncDueEpisodes(engine, new Date(), Date.now() + 5000)).toMatchObject({ code: 'not_due' });
+      expect(await syncDueEpisodes(engine, new Date(), Date.now() + 5000)).toMatchObject({ code: 'ok', more: false });
       expect(await engine.executeRaw("SELECT 1 FROM episode_evidence WHERE event_id = 'e10'")).toHaveLength(0);
 
       // 4. Manual re-enable after stopEpisodes clears state.personal_default so explicit operator re-enable syncs cleanly.
@@ -855,7 +856,7 @@ describe('Personal-brain private-by-default execution history + voice-ref linkag
         project: PERSONAL_EPISODES_DEFAULT_PROJECT,
         room: 'local',
         readers: [] as string[],
-        dictionary: ['personal', 'correction', 'retry', 'fixed', 'verified', 'regression', 'local-attempt', 'local-fix'],
+        dictionary: [...PERSONAL_EPISODES_DICTIONARY],
         inputs: [{ id: 'personal-local', origin: 'portable' as const, producer: 'gbrain-local', principal: 'owner-local', path: streamFile }],
         retention_days: 30,
         retained_events: 50000,
