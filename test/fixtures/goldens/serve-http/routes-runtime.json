@@ -803,6 +803,82 @@
         {
           "handlers": [
             "requireAdmin#4",
+            "rateLimit#7",
+            "<anonymous>"
+          ],
+          "method": "get",
+          "path": "/admin/api/v1/capabilities"
+        },
+        {
+          "handlers": [
+            "requireAdmin#4",
+            "rateLimit#7",
+            "<anonymous>"
+          ],
+          "method": "get",
+          "path": "/admin/api/v1/connections"
+        },
+        {
+          "handlers": [
+            "requireAdmin#4",
+            "rateLimit#7",
+            "guardMutation#8",
+            "<anonymous>"
+          ],
+          "method": "post",
+          "path": "/admin/api/v1/connections/:id/secret"
+        },
+        {
+          "handlers": [
+            "requireAdmin#4",
+            "rateLimit#7",
+            "guardMutation#8",
+            "<anonymous>"
+          ],
+          "method": "post",
+          "path": "/admin/api/v1/connections/:id/oauth/start"
+        },
+        {
+          "handlers": [
+            "requireAdmin#4",
+            "rateLimit#7",
+            "guardMutation#8",
+            "<anonymous>"
+          ],
+          "method": "post",
+          "path": "/admin/api/v1/connections/:id/oauth/complete"
+        },
+        {
+          "handlers": [
+            "requireAdmin#4",
+            "rateLimit#7",
+            "guardMutation#8",
+            "<anonymous>"
+          ],
+          "method": "post",
+          "path": "/admin/api/v1/connections/:id/test"
+        },
+        {
+          "handlers": [
+            "requireAdmin#4",
+            "rateLimit#7",
+            "guardMutation#8",
+            "<anonymous>"
+          ],
+          "method": "post",
+          "path": "/admin/api/v1/connections/:id/revoke"
+        },
+        {
+          "handlers": [
+            "rateLimit",
+            "<anonymous>"
+          ],
+          "method": "get",
+          "path": "/oauth/callback/:provider"
+        },
+        {
+          "handlers": [
+            "requireAdmin#4",
             "jsonParser",
             "<anonymous>"
           ],
@@ -820,7 +896,7 @@
         {
           "handlers": [
             "rateLimit#3",
-            "requireRelayAdmin#7",
+            "requireRelayAdmin#9",
             "<anonymous>"
           ],
           "method": "post",
@@ -829,7 +905,7 @@
         {
           "handlers": [
             "rateLimit#3",
-            "requireRelayAdmin#7",
+            "requireRelayAdmin#9",
             "<anonymous>"
           ],
           "method": "get",
@@ -838,7 +914,7 @@
         {
           "handlers": [
             "rateLimit#3",
-            "requireRelayAdmin#7",
+            "requireRelayAdmin#9",
             "<anonymous>"
           ],
           "method": "get",
@@ -847,7 +923,7 @@
         {
           "handlers": [
             "rateLimit#3",
-            "requireRelayAdmin#7",
+            "requireRelayAdmin#9",
             "<anonymous>"
           ],
           "method": "post",
@@ -856,7 +932,7 @@
         {
           "handlers": [
             "rateLimit#3",
-            "requireRelayAdmin#7",
+            "requireRelayAdmin#9",
             "<anonymous>"
           ],
           "method": "delete",
@@ -865,7 +941,7 @@
         {
           "handlers": [
             "rateLimit#3",
-            "requireRelayAdmin#7",
+            "requireRelayAdmin#9",
             "<anonymous>"
           ],
           "method": "post",
@@ -874,7 +950,7 @@
         {
           "handlers": [
             "rateLimit#3",
-            "requireRelayAdmin#7",
+            "requireRelayAdmin#9",
             "<anonymous>"
           ],
           "method": "get",
@@ -883,7 +959,7 @@
         {
           "handlers": [
             "rateLimit#3",
-            "requireRelayAdmin#7",
+            "requireRelayAdmin#9",
             "<anonymous>"
           ],
           "method": "get",
@@ -892,7 +968,7 @@
         {
           "handlers": [
             "rateLimit#3",
-            "requireRelayAdmin#7",
+            "requireRelayAdmin#9",
             "<anonymous>"
           ],
           "method": "post",
@@ -901,7 +977,7 @@
         {
           "handlers": [
             "rateLimit#3",
-            "requireRelayAdmin#7",
+            "requireRelayAdmin#9",
             "<anonymous>"
           ],
           "method": "delete",
@@ -1804,6 +1880,82 @@
         {
           "handlers": [
             "requireAdmin#4",
+            "rateLimit#7",
+            "<anonymous>"
+          ],
+          "method": "get",
+          "path": "/admin/api/v1/capabilities"
+        },
+        {
+          "handlers": [
+            "requireAdmin#4",
+            "rateLimit#7",
+            "<anonymous>"
+          ],
+          "method": "get",
+          "path": "/admin/api/v1/connections"
+        },
+        {
+          "handlers": [
+            "requireAdmin#4",
+            "rateLimit#7",
+            "guardMutation#8",
+            "<anonymous>"
+          ],
+          "method": "post",
+          "path": "/admin/api/v1/connections/:id/secret"
+        },
+        {
+          "handlers": [
+            "requireAdmin#4",
+            "rateLimit#7",
+            "guardMutation#8",
+            "<anonymous>"
+          ],
+          "method": "post",
+          "path": "/admin/api/v1/connections/:id/oauth/start"
+        },
+        {
+          "handlers": [
+            "requireAdmin#4",
+            "rateLimit#7",
+            "guardMutation#8",
+            "<anonymous>"
+          ],
+          "method": "post",
+          "path": "/admin/api/v1/connections/:id/oauth/complete"
+        },
+        {
+          "handlers": [
+            "requireAdmin#4",
+            "rateLimit#7",
+            "guardMutation#8",
+            "<anonymous>"
+          ],
+          "method": "post",
+          "path": "/admin/api/v1/connections/:id/test"
+        },
+        {
+          "handlers": [
+            "requireAdmin#4",
+            "rateLimit#7",
+            "guardMutation#8",
+            "<anonymous>"
+          ],
+          "method": "post",
+          "path": "/admin/api/v1/connections/:id/revoke"
+        },
+        {
+          "handlers": [
+            "rateLimit",
+            "<anonymous>"
+          ],
+          "method": "get",
+          "path": "/oauth/callback/:provider"
+        },
+        {
+          "handlers": [
+            "requireAdmin#4",
             "jsonParser",
             "<anonymous>"
           ],
@@ -1821,7 +1973,7 @@
         {
           "handlers": [
             "rateLimit#3",
-            "requireRelayAdmin#7",
+            "requireRelayAdmin#9",
             "<anonymous>"
           ],
           "method": "post",
@@ -1830,7 +1982,7 @@
         {
           "handlers": [
             "rateLimit#3",
-            "requireRelayAdmin#7",
+            "requireRelayAdmin#9",
             "<anonymous>"
           ],
           "method": "get",
@@ -1839,7 +1991,7 @@
         {
           "handlers": [
             "rateLimit#3",
-            "requireRelayAdmin#7",
+            "requireRelayAdmin#9",
             "<anonymous>"
           ],
           "method": "get",
@@ -1848,7 +2000,7 @@
         {
           "handlers": [
             "rateLimit#3",
-            "requireRelayAdmin#7",
+            "requireRelayAdmin#9",
             "<anonymous>"
           ],
           "method": "post",
@@ -1857,7 +2009,7 @@
         {
           "handlers": [
             "rateLimit#3",
-            "requireRelayAdmin#7",
+            "requireRelayAdmin#9",
             "<anonymous>"
           ],
           "method": "delete",
@@ -1866,7 +2018,7 @@
         {
           "handlers": [
             "rateLimit#3",
-            "requireRelayAdmin#7",
+            "requireRelayAdmin#9",
             "<anonymous>"
           ],
           "method": "post",
@@ -1875,7 +2027,7 @@
         {
           "handlers": [
             "rateLimit#3",
-            "requireRelayAdmin#7",
+            "requireRelayAdmin#9",
             "<anonymous>"
           ],
           "method": "get",
@@ -1884,7 +2036,7 @@
         {
           "handlers": [
             "rateLimit#3",
-            "requireRelayAdmin#7",
+            "requireRelayAdmin#9",
             "<anonymous>"
           ],
           "method": "get",
@@ -1893,7 +2045,7 @@
         {
           "handlers": [
             "rateLimit#3",
-            "requireRelayAdmin#7",
+            "requireRelayAdmin#9",
             "<anonymous>"
           ],
           "method": "post",
@@ -1902,7 +2054,7 @@
         {
           "handlers": [
             "rateLimit#3",
-            "requireRelayAdmin#7",
+            "requireRelayAdmin#9",
             "<anonymous>"
           ],
           "method": "delete",
