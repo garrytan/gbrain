@@ -106,15 +106,18 @@ export interface PageDateRow {
   import_filename: string | null;
 }
 
-const PREFETCHED_PAGE_DATE_ROWS = new WeakMap<object, Map<number, PageDateRow>>();
+const PREFETCHED_PAGE_DATE_ROWS = Symbol('gbrain.prefetchedPageDateRows');
+
+type PrefetchCarrier = { [PREFETCHED_PAGE_DATE_ROWS]?: Map<number, PageDateRow> };
 
 export function recordPrefetchedPageDateRows(token: object, rows: Map<number, PageDateRow>): void {
-  if (rows.size > 0) PREFETCHED_PAGE_DATE_ROWS.set(token, rows);
-  else PREFETCHED_PAGE_DATE_ROWS.delete(token);
+  const carrier = token as PrefetchCarrier;
+  if (rows.size > 0) carrier[PREFETCHED_PAGE_DATE_ROWS] = rows;
+  else delete carrier[PREFETCHED_PAGE_DATE_ROWS];
 }
 
 export function readPrefetchedPageDateRows(token: object | null | undefined): Map<number, PageDateRow> | undefined {
-  return token ? PREFETCHED_PAGE_DATE_ROWS.get(token) : undefined;
+  return token ? (token as PrefetchCarrier)[PREFETCHED_PAGE_DATE_ROWS] : undefined;
 }
 
 export async function loadPageDateHeaders(
