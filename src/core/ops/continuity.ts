@@ -13,7 +13,6 @@ import { OperationError, type Operation, type OperationContext } from './contrac
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { currentCallerAccess } from '../search/private-visibility.ts';
 import { memberIdentityFor, stdioMemberId, stdioMemberIdentity } from '../access/caller.ts';
-import { currentScopedGrant } from '../../mcp/scope-middleware.ts';
 import {
   buildContinuityProblemDetails,
   getTaskContext,
@@ -51,13 +50,13 @@ async function callerContextFromOp(
   let ownerId = 'owner';
 
   if (remote) {
-    const scopedGrant = currentScopedGrant();
+    const isScopedGrant = Boolean(access.strictScopedPrivacy);
     const hasGuestChannels = Boolean(ctx.guestChannels && (ctx.guestChannels.header || ctx.guestChannels.requestMeta));
     const hasAudienceNarrowing = Boolean(access.audience && access.audience.length > 0);
     const hasAttestedActor = Boolean(access.actor);
     const hasRoom = Boolean(ctx.roomDeclared);
 
-    if (scopedGrant || hasGuestChannels || hasAudienceNarrowing || hasAttestedActor || hasRoom) {
+    if (isScopedGrant || hasGuestChannels || hasAudienceNarrowing || hasAttestedActor || hasRoom) {
       unauthorized = true;
     }
 
