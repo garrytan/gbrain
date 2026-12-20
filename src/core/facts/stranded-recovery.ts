@@ -21,7 +21,7 @@
  */
 import type { BrainEngine } from '../engine.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
-import { MinionQueue } from '../minions/queue.ts';
+import { retryMinionJobWithGuard } from '../minions/queue.ts';
 import { OperationError } from '../ops/contract.ts';
 import { readFactsBackstopJobPage } from '../persistence/effect-facts.ts';
 import { ALL_SOURCES } from '../source-id.ts';
@@ -576,7 +576,7 @@ async function guardStrandedRetryInTx(
             data->>'slug' = $3
             OR ($4::text IS NOT NULL AND data->>'page_id' = $4::text)
           ))
-          OR (status = 'completed' AND (
+          OR (status = 'completed' AND (${USABLE_COMPLETION_SQL}) AND (
             ($4::text IS NOT NULL AND $5::text IS NOT NULL
               AND data->>'page_id' = $4::text
               AND data->>'revision' = $5::text)
@@ -627,7 +627,6 @@ export async function recoverStrandedFactsAbsorb(
 
   const ctx = await loadStrandedContext(engine, deadRows);
   const plannedTargets = new Set<string>();
-  const queue = opts.dryRun ? null : new MinionQueue(engine);
 
   for (const row of deadRows) {
     const info = await classifyDeadJob(engine, row, ctx, plannedTargets);
@@ -659,9 +658,11 @@ export async function recoverStrandedFactsAbsorb(
           try {
             const createdMs = toMs(row.created_at);
             const createdAtIso = Number.isFinite(createdMs) ? new Date(createdMs).toISOString() : null;
-            const retried = await queue!.retryJob(info.jobId, {
-              beforeRetry: tx => guardStrandedRetryInTx(tx, info.jobId, info.sourceId, info.slug!, info.pageId, info.revision, createdAtIso),
-            });
+            const retried = await retryMinionJobWithGuard(
+              engine,
+              info.jobId,
+              tx => guardStrandedRetryInTx(tx, info.jobId, info.sourceId, info.slug!, info.pageId, info.revision, createdAtIso),
+            );
             if (retried) {
               plannedTargets.add(tKey);
               action = 'requeued';
