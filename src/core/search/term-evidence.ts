@@ -21,6 +21,7 @@
 import { stripKoreanParticle } from '../cjk.ts';
 import { parseIdentifier, textContainsIdentifier, type Identifier } from './identifier-query.ts';
 import { parseQueryOperators } from './query-operators.ts';
+import { LEADING_DATE_HEADER_RE } from './evidence-date.ts';
 import type { SearchResult } from '../types.ts';
 
 /** Maximum distinct query content terms evaluated per search/query call. */
@@ -579,7 +580,7 @@ function rowVisibleFields(row: TermEvidenceRow): string[] {
   if (typeof row.title === 'string' && row.title) parts.push(row.title);
   if (typeof row.source_subject === 'string' && row.source_subject) parts.push(row.source_subject);
   if (typeof row.chunk_text === 'string' && row.chunk_text) {
-    parts.push(stripSnippetMarkerSuffix(row.chunk_text));
+    parts.push(stripSnippetMarkerSuffix(row.chunk_text.replace(LEADING_DATE_HEADER_RE, '')));
   }
   return parts.map(p => p.replace(REDACTED_MARKER_RE, ' ').normalize('NFC'));
 }

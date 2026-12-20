@@ -19,6 +19,7 @@
 
 import { atomicRedactionSplit } from './output-redaction.ts';
 import { safeSplitIndex } from '../text-safe.ts';
+import { LEADING_DATE_HEADER_RE } from './evidence-date.ts';
 
 /** Default snippet budget (chars) for subagent callers when config is unset. */
 export const DEFAULT_AGENT_SNIPPET_CHARS = 300;
@@ -62,7 +63,9 @@ export function applySnippetCap<T extends { chunk_text?: unknown; slug?: unknown
   const out = results.map((r) => {
     const text = r.chunk_text;
     if (typeof text !== 'string' || text.length <= chars) return r;
-    const keep = safeSplitIndex(text, atomicRedactionSplit(text, chars, { keepLeading: true }));
+    const headLen = LEADING_DATE_HEADER_RE.exec(text)?.[0].length ?? 0;
+    let keep = safeSplitIndex(text, atomicRedactionSplit(text, chars, { keepLeading: true }));
+    if (headLen > 0 && keep < headLen) keep = headLen;
     if (keep >= text.length) return r;
     anyTruncated = true;
     const slug = typeof r.slug === 'string' ? r.slug : undefined;

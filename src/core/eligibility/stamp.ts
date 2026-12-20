@@ -17,6 +17,7 @@ import { GUEST_ORIGIN, guestView, loadGuestMarks, unattributedGuest, type GuestS
 import type { RowTrustLookup } from '../engine.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { isPrecedence } from './precedence.ts';
+import { LEADING_DATE_HEADER_LINE_RE, LEADING_DATE_HEADER_RE } from '../search/evidence-date.ts';
 
 const withFlag = (fields: TrustFields, flagged: unknown): TrustFields => (flagged === true ? { ...fields, unconfirmed: true } : fields);
 
@@ -106,8 +107,10 @@ export async function stampPageTrust<T extends PageRef>(engine: TrustExec, rows:
 function fenceRowLines(text: string): Array<{ line: number; rowNum: number; claim: string; partial: boolean }> {
   const out: Array<{ line: number; rowNum: number; claim: string; partial: boolean }> = [];
   const lines = text.split('\n');
-  const first = chunkFenceMarker(lines[0]) ? 1 : 0;
+  const base = LEADING_DATE_HEADER_LINE_RE.test(lines[0] ?? '') ? 1 : 0;
+  const first = chunkFenceMarker(lines[base]) ? base + 1 : base;
   lines.forEach((line, i) => {
+    if (i < base) return;
     const cells = /^\s*\|\s*\d+\s*\|/.test(line) ? parseRowCells(line) : null;
     const claim = cells?.[1];
     const cut = i === first && /\|\s*world\s*\|/.test(line) ? (line.trim().startsWith('|') ? parseRowCells(line)?.[0] : /^\s*\d+\s*\|/.test(line) ? parseRowCells('| ' + line)?.[1] : null) : null;
@@ -123,8 +126,10 @@ function fenceRowLines(text: string): Array<{ line: number; rowNum: number; clai
 
 /** Whether a text holds anything a reader reads once fence rows are gone: not only a marker, fence markers, a table header or separator. */
 function holdsText(text: string): boolean {
-  return text.split('\n').some((line, i) => {
-    if (!line.trim() || line.includes('gbrain:facts:') || (i === 0 && chunkFenceMarker(line))) return false;
+  const lines = text.split('\n');
+  const base = LEADING_DATE_HEADER_LINE_RE.test(lines[0] ?? '') ? 1 : 0;
+  return lines.some((line, i) => {
+    if (i < base || !line.trim() || line.includes('gbrain:facts:') || (i === base && chunkFenceMarker(line))) return false;
     const cells = parseRowCells(line);
     return !(cells && (isSeparatorRow(cells) || (cells[0] === '#' && cells[1] === 'claim')));
   });
@@ -208,11 +213,15 @@ async function applyFenceRowTrust<T extends PageRef>(engine: Exec, rows: T[]): P
     if (unconfirmed) row.unconfirmed = true;
     const contested = facts.map(f => parseContested(f.contested)).find(c => c !== undefined);
     if (contested) row.contested = contested;
-    const marker = chunkFenceMarker(row.chunk_text);
-    if (!marker || typeof row.chunk_text !== 'string') return;
-    const body = row.chunk_text.slice(row.chunk_text.indexOf('\n') + 1);
+    if (typeof row.chunk_text !== 'string') return;
+    const headerMatch = LEADING_DATE_HEADER_RE.exec(row.chunk_text);
+    const dateHead = headerMatch ? headerMatch[0] : '';
+    const rest = dateHead ? row.chunk_text.slice(dateHead.length) : row.chunk_text;
+    const marker = chunkFenceMarker(rest);
+    if (!marker) return;
+    const body = rest.slice(rest.indexOf('\n') + 1);
     const shown = storedTrustTier(row.trust_tier);
-    row.chunk_text = `${fenceTrustMarker(shown, unconfirmed || marker.unconfirmed)}\n${needsDataEnvelope(shown) ? renderTrustedText(body, { trust_tier: shown, origin: FENCE_TRUST_ORIGIN }) : body}`;
+    row.chunk_text = `${dateHead}${fenceTrustMarker(shown, unconfirmed || marker.unconfirmed)}\n${needsDataEnvelope(shown) ? renderTrustedText(body, { trust_tier: shown, origin: FENCE_TRUST_ORIGIN }) : body}`;
   });
 }
 

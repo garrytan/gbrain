@@ -237,6 +237,11 @@ export async function evidenceDateHeaderEnabled(engine: { getConfig(key: string)
   }
 }
 
+/** Leading GBrain date header line (with trailing newline) on delivered or chunk rows. */
+export const LEADING_DATE_HEADER_RE = /^\[observed [^\]\n]*\][^\n]*\n/;
+/** Single-line matcher for a leading GBrain date header line (without newline). */
+export const LEADING_DATE_HEADER_LINE_RE = /^\[observed [^\]\n]*\][^\n]*$/;
+
 /**
  * Attach one-line `[observed YYYY-MM-DD]` / `[observed unknown]` (or fact header)
  * prefixes on chunk-path rows when `deliverEvidence` did not run and
@@ -254,7 +259,7 @@ export async function attachChunkDateHeaders<T extends HeaderHit & { chunk_text?
   const headerFor = await blockDateHeaders(engine, rows, () => { unavailable = true; }, { titles });
   const out = rows.map(r => {
     const prefix = headerFor(r);
-    if (!prefix || (typeof r.chunk_text === 'string' && r.chunk_text.startsWith('[observed '))) return { ...r };
+    if (!prefix) return { ...r };
     return { ...r, chunk_text: `${prefix}${r.chunk_text ?? ''}` };
   });
   return { rows: out, dateHeader: true, unavailable };
