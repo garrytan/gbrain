@@ -1068,6 +1068,43 @@ describe('Personal-brain private-by-default execution history + voice-ref linkag
       const nextSync = await syncEpisodes(engine, PERSONAL_EPISODES_DEFAULT_SOURCE, PERSONAL_EPISODES_DEFAULT_PROJECT);
       expect(nextSync.code).toBe('ok');
 
+      // 5. Re-enabling after temporary opt-out + ineligible prune/truncate resumes cleanly (no generation_changed stall).
+      await engine.setConfig(PERSONAL_EPISODES_RETAINED_EVENTS_KEY, '10');
+      await engine.setConfig(PERSONAL_EPISODES_ENABLED_KEY, 'false');
+      expect((await syncDueEpisodes(engine, new Date(), Date.now() + 5000)).code).toBe('not_due');
+      await engine.setConfig(PERSONAL_EPISODES_ENABLED_KEY, 'on');
+      const afterReenable = await recordPersonalEpisodeEvents(engine, [
+        { event_id: 'e5', kind: 'tool_result', status: 'ok', run_id: 'r4', tool: 'test' },
+      ], { remote: false, config: cfg, brainId: 'host', sync: true });
+      expect((afterReenable.synced as { code?: string; inserted?: number })).toMatchObject({ code: 'ok', inserted: 1 });
+      expect(statSync(streamFile).size).toBe(0);
+
+      // 6. Simulating a crash between stream rename and DB cursor update self-heals from offset 0 instead of wedging due=-1.
+      const prevTmp = `${streamFile}.replace-test`;
+      writeFileSync(prevTmp, JSON.stringify({
+        schema_version: 'engineering-event/v1',
+        source_id: PERSONAL_EPISODES_DEFAULT_SOURCE,
+        tenant: 'personal',
+        project: PERSONAL_EPISODES_DEFAULT_PROJECT,
+        room: 'local',
+        event_id: 'e6',
+        producer_stream: 'personal-local',
+        seq: null,
+        occurred_at: new Date().toISOString(),
+        kind: 'tool_result',
+        status: 'ok',
+        provenance: 'observed',
+        run_id: 'r5',
+        tool: 'test',
+        cited_event_ids: [],
+        unknown_fields: [],
+      }) + '\n', { mode: 0o600 });
+      const { renameSync } = await import('node:fs');
+      renameSync(prevTmp, streamFile);
+      const healedSync = await syncEpisodes(engine, PERSONAL_EPISODES_DEFAULT_SOURCE, PERSONAL_EPISODES_DEFAULT_PROJECT);
+      expect(healedSync).toMatchObject({ code: 'ok', inserted: 1 });
+      expect(statSync(streamFile).size).toBe(0);
+
       // Unsynced appends obey the cumulative stream byte cap (MAX_PERSONAL_DEFAULT_STREAM_BYTES).
       await expect(
         appendLocalEpisodeStreamLines(streamFile, 'x'.repeat(1024), 512),

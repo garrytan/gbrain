@@ -142,7 +142,25 @@ async function pruneIneligiblePersonalDefault(engine: BrainEngine, sourceId: str
     if (removed > 0) await store.save(cur);
   });
   if (pruned) {
-    await truncateLocalEpisodeStream(localPersonalDefaultStreamPath(sourceId, project)).catch(() => undefined);
+    let resetCursor: { generation: string; offset: number; anchor: string; discard: boolean } | null = null;
+    try {
+      resetCursor = await truncateLocalEpisodeStream(localPersonalDefaultStreamPath(sourceId, project));
+    } catch { // silent-read-ok: best-effort stream truncate on ineligible partition; sync self-heals cursor if skipped
+      resetCursor = null;
+    }
+    if (resetCursor) {
+      await episodeWriter(engine, async store => {
+        const cur = await store.enrollment(sourceId, 'write');
+        if (!cur || cur.epoch !== epoch || cur.state.personal_default !== true) return;
+        const prog = cur.state.inputs[PERSONAL_EPISODES_STREAM_ID];
+        if (!prog) return;
+        prog.cursor = resetCursor;
+        prog.attempts = 0;
+        if (prog.due < 0) prog.due = 0;
+        await store.save(cur);
+      // silent-read-ok: best-effort cursor reset after stream truncate; syncEpisodes self-heals on generation_changed
+      }).catch(() => undefined);
+    }
   }
 }
 
@@ -221,7 +239,14 @@ export async function syncEpisodes(
   const used = day.day === start.clock.slice(0, 10) ? day.events : 0;
   req.maxEvents = Math.min(req.maxEvents, (p.daily_events ?? 10000) - used);
   if (req.maxEvents <= 0) return pauseForLimit(engine, start, input, index);
-  const slice = await readInput(req);
+  let slice = await readInput(req);
+  if (
+    slice.retry === 'generation_changed'
+    && start.state.personal_default === true
+    && input.id === PERSONAL_EPISODES_STREAM_ID
+  ) {
+    slice = await readInput({ ...req, cursor: {} });
+  }
   if (slice.events.length > req.maxEvents || slice.bytes > req.maxBytes || Buffer.byteLength(JSON.stringify(slice.cursor)) > 65536) {
     throw failure('episodes_limit');
   }

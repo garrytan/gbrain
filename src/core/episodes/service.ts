@@ -14,7 +14,6 @@ export const DEFAULT_RETAINED_EVENTS = 50000;
 export const MAX_RETAINED_EVENTS = 250000;
 export const MAX_PERSONAL_DEFAULT_STREAM_BYTES = 2 * 1024 * 1024;
 const EMPTY_STREAM_ANCHOR = createHash('sha256').update(Buffer.alloc(0)).digest('hex');
-const localStreamQueues = new Map<string, Promise<unknown>>();
 
 export const requireOwner = episodeOwner;
 
@@ -27,47 +26,37 @@ export function localPersonalDefaultStreamPath(sourceId: string, project: string
   return join(localPolicyDir(), `personal-default-${sourceId}--${project}.jsonl`);
 }
 
+async function tryAcquireLockFile(lockPath: string): Promise<Awaited<ReturnType<typeof open>> | null> {
+  try {
+    return await open(lockPath, constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY | constants.O_NOFOLLOW, 0o600);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'EEXIST') return null;
+    throw err;
+  }
+}
+
 async function withLocalStreamLock<T>(streamPath: string, fn: () => Promise<T>): Promise<T> {
-  const prev = localStreamQueues.get(streamPath) ?? Promise.resolve();
-  let releaseQueue!: () => void;
-  const current = new Promise<void>((resolve) => {
-    releaseQueue = resolve;
-  });
-  const chained = prev.catch(() => undefined).then(() => current);
-  localStreamQueues.set(streamPath, chained);
-  await prev.catch(() => undefined);
   const lockPath = `${streamPath}.lock`;
   let lockFd: Awaited<ReturnType<typeof open>> | null = null;
   try {
     await mkdir(localPolicyDir(), { recursive: true, mode: 0o700 });
     const deadline = Date.now() + 5000;
     while (!lockFd) {
-      try {
-        lockFd = await open(lockPath, constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY | constants.O_NOFOLLOW, 0o600);
-      } catch (err) {
-        if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err;
-        try {
-          const st = await fsStat(lockPath);
-          if (Date.now() - st.mtimeMs > 15000) {
-            await unlink(lockPath).catch(() => undefined);
-            continue;
-          }
-        } catch {
-          continue;
-        }
-        if (Date.now() >= deadline) throw failure('episodes_busy');
-        await new Promise((r) => setTimeout(r, 15));
+      lockFd = await tryAcquireLockFile(lockPath);
+      if (lockFd) break;
+      const st = await fsStat(lockPath).catch(() => null);
+      if (st && Date.now() - st.mtimeMs > 15000) {
+        await unlink(lockPath).catch(() => undefined);
+        continue;
       }
+      if (Date.now() >= deadline) throw failure('episodes_busy');
+      await new Promise((r) => setTimeout(r, 15));
     }
     return await fn();
   } finally {
     if (lockFd) {
       await lockFd.close().catch(() => undefined);
       await unlink(lockPath).catch(() => undefined);
-    }
-    releaseQueue();
-    if (localStreamQueues.get(streamPath) === chained) {
-      localStreamQueues.delete(streamPath);
     }
   }
 }
@@ -180,13 +169,15 @@ export async function compactLocalEpisodeStream(
   });
 }
 
-export async function truncateLocalEpisodeStream(streamPath: string): Promise<void> {
-  await withLocalStreamLock(streamPath, async () => {
+export async function truncateLocalEpisodeStream(
+  streamPath: string,
+): Promise<{ generation: string; offset: number; anchor: string; discard: boolean } | null> {
+  return withLocalStreamLock(streamPath, async () => {
     let exists = true;
     try {
       const fh = await open(streamPath, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
       try {
-        if (!(await fh.stat()).isFile()) return;
+        if (!(await fh.stat()).isFile()) return null;
       } finally {
         await fh.close();
       }
@@ -194,11 +185,14 @@ export async function truncateLocalEpisodeStream(streamPath: string): Promise<vo
       if ((err as NodeJS.ErrnoException).code === 'ENOENT') exists = false;
       else throw err;
     }
-    if (!exists) return;
+    if (!exists) return null;
     const tmpPath = `${streamPath}.trunc.${randomUUID()}`;
     const tmpFh = await open(tmpPath, constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY | constants.O_NOFOLLOW, 0o600);
+    let generation: string;
     try {
       await tmpFh.sync();
+      const st = await tmpFh.stat();
+      generation = `${st.dev}:${st.ino}`;
     } catch (err) {
       await tmpFh.close().catch(() => undefined);
       await unlink(tmpPath).catch(() => undefined);
@@ -211,6 +205,7 @@ export async function truncateLocalEpisodeStream(streamPath: string): Promise<vo
       await unlink(tmpPath).catch(() => undefined);
       throw err;
     }
+    return { generation, offset: 0, anchor: EMPTY_STREAM_ANCHOR, discard: false };
   });
 }
 
