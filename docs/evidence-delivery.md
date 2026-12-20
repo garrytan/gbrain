@@ -160,9 +160,10 @@ opts out, and a config read error fails closed to off), every delivered block �
 including `auto`'s unchanged chunks and chunk-path `search`, `query`, `recall`
 and `assemble_evidence` page results when evidence delivery does not run —
 starts with one fixed line, and `delivery.date_header` is `true` (on chunk
-paths without delivery, `search` and `query` emit `_meta.retrieval.date_header: true`,
-and read failures surface as `date_header_unavailable: true` in retrieval meta
-or top-level on `recall`):
+paths without delivery, `search` and `query` emit `_meta.retrieval.date_header: true`
+when full meta is requested — omitted by default lean remote MCP unless
+`include_meta: true` — while read failures always surface as
+`date_header_unavailable: true` in retrieval meta or top-level on `recall`):
 
 ```text
 [observed 2026-03-05]
