@@ -129,7 +129,7 @@ async function preTool(ctx: OperationContext, req: PolicyHookRequest, m: MappedC
   }
   const effectiveReason = narrow.narrowed ? narrow.reason : a.reason;
   const asked = a.requires_approval || a.decision !== 'allow' || narrow.narrowed;
-  if (asked && req.harness === 'codex' && req.truncated) return answer('ask', {
+  if (asked && req.harness === 'codex' && (req.truncated || (narrow.narrowed && narrow.disposition === 'truncated_input_fail_closed'))) return answer('ask', {
     code: 'policy_ask',
     verb,
     ...(narrow.narrowed ? { side_effects: 'none' as const, docs: DRAFT_ONLY_DOCS_ANCHOR } : {}),

@@ -85,20 +85,8 @@ function extractHostSessionScope(raw: Record<string, unknown>): PolicyHookSessio
   const session_key = str(nested?.session_key ?? raw.session_key ?? raw.sessionKey, 256);
   const room_key = str(nested?.room_key ?? raw.room_key ?? raw.roomKey, 256);
   const project_id = str(nested?.project_id ?? raw.project_id ?? raw.projectId, 256);
-  const sender_is_owner = typeof nested?.sender_is_owner === 'boolean'
-    ? nested.sender_is_owner
-    : typeof raw.sender_is_owner === 'boolean'
-      ? raw.sender_is_owner
-      : typeof raw.senderIsOwner === 'boolean'
-        ? raw.senderIsOwner
-        : undefined;
-  const owner_brain_allowed = typeof nested?.owner_brain_allowed === 'boolean'
-    ? nested.owner_brain_allowed
-    : typeof raw.owner_brain_allowed === 'boolean'
-      ? raw.owner_brain_allowed
-      : typeof raw.ownerBrainAllowed === 'boolean'
-        ? raw.ownerBrainAllowed
-        : undefined;
+  const sender_is_owner = strictBool(pickScopeField(nested, raw, 'sender_is_owner', 'senderIsOwner'), false);
+  const owner_brain_allowed = strictBool(pickScopeField(nested, raw, 'owner_brain_allowed', 'ownerBrainAllowed'), false);
   const trigger = strictStr(pickScopeField(nested, raw, 'trigger'));
   const memory_audience = strictStr(pickScopeField(nested, raw, 'memory_audience'));
   const input_provenance = strictStr(pickScopeField(nested, raw, 'input_provenance'));

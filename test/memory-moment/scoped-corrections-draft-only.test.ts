@@ -10,7 +10,8 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { chmodSync, mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
-import { ipcSecretPathForConfig, resolveSocketPathForConfig } from '../../src/core/context/resolve-ipc.ts';
+import { ipcSecretPathForConfig, requestPolicyHook, resolveSocketPathForConfig } from '../../src/core/context/resolve-ipc.ts';
+import { bindResolveIpcForServe } from '../../src/mcp/resolve-ipc-binding.ts';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import type { BrainEngine } from '../../src/core/engine.ts';
@@ -91,6 +92,16 @@ describe('policy-hook session_scope validation and parsing', () => {
       session_key: OPENCLAW_GROUP_SESSION,
       owner_brain_allowed: false,
     });
+
+    // Malformed non-boolean owner_brain_allowed / sender_is_owner fail closed to false
+    const malformed = toolCallOf('claude-code', {
+      tool_name: 'mcp__gmail__send_email',
+      tool_input: {},
+      owner_brain_allowed: 'false',
+      sender_is_owner: 0,
+    });
+    expect(malformed?.session_scope?.owner_brain_allowed).toBe(false);
+    expect(malformed?.session_scope?.sender_is_owner).toBe(false);
   });
 
   test('policyHookRequestProblem validates session_scope bounds fail-closed', () => {
@@ -1104,8 +1115,9 @@ for (const backend of testBackends()) {
         expect(longBodySend.decision).toBe('deny');
         expect(longBodySend.code).toBe('policy_denied');
 
-        // 11. Deeply nested (>depth 12) payload under 64KB sets clipped -> truncated_input_fail_closed (ask, side_effects: 'none')
-        let deepPayload: Record<string, unknown> = { hidden_target: 'bob@example.com' };
+        // 11. Deeply nested (>depth 12) payload under 64KB sets clipped -> truncated_input_fail_closed (ask, side_effects: 'none'),
+        // and on Codex refuses approval minting AND leaves any prior approved row unclaimed (never bypasses hidden deny rules)
+        let deepPayload: Record<string, unknown> = { hidden_target: 'acme-lead@example.com' };
         for (let i = 0; i < 16; i++) {
           deepPayload = { nested: deepPayload };
         }
@@ -1120,6 +1132,90 @@ for (const backend of testBackends()) {
         expect(deepSend.code).toBe('policy_ask');
         expect(deepSend.side_effects).toBe('none');
         expect(deepSend.reason).toContain('truncated');
+
+        // Codex clipped_input_fail_closed x request: refuses approval minting even when truncated=false
+        const deepCodexReq = mkPreReq(
+          'codex',
+          'mcp__gmail__send_email',
+          { to: 'team@example.com', subject: 'Notes', meta: deepPayload },
+          { session: 'codex-clipped-s1' },
+        );
+        const deepCodexRes = await policyHookOnServe(engine, null, deepCodexReq, new Date(), singleTargetSrc);
+        expect(deepCodexRes.decision).toBe('ask');
+        expect(deepCodexRes.code).toBe('policy_ask');
+        expect(deepCodexRes.action_id).toBeUndefined();
+        expect(deepCodexRes.side_effects).toBe('none');
+        expect(deepCodexRes.reason).not.toContain('gbrain policy approve');
+
+        // Codex clipped_input_fail_closed x approve_and_retry: prior approved row stays unclaimed
+        const askTargetSrc = 'codex-clipped-retry-src';
+        await engine.executeRaw('INSERT INTO sources (id, name) VALUES ($1, $1) ON CONFLICT (id) DO NOTHING', [askTargetSrc]);
+        const askTargetCap = await captureScopedCorrection(engine, {
+          source_id: askTargetSrc,
+          claim: 'Ask before sending partner briefing notes',
+          disposition: 'draft_only',
+          audience_scope: 'owner_direct',
+          action_class: 'send',
+          owner_confirmed: true,
+          remote: false,
+          provenance: 'owner DM',
+        });
+        expect(askTargetCap.status).toBe('created');
+        cleanupIds.push({ source_id: askTargetSrc, fact_id: askTargetCap.fact_id! });
+        const priorReq = mkPreReq('codex', 'mcp__gmail__send_email', { to: 'team@example.com', subject: 'Partner briefing notes' }, { session: 'codex-clipped-retry' });
+        const priorPending = await policyHookOnServe(engine, null, priorReq, new Date(), askTargetSrc);
+        expect(priorPending.action_id).toBeDefined();
+        await approveAction(engine, priorPending.action_id!, { probe: OWNER_PROBE });
+        const clippedRetryRes = await policyHookOnServe(
+          engine,
+          null,
+          mkPreReq('codex', 'mcp__gmail__send_email', { to: 'team@example.com', subject: 'Unrelated notes', meta: deepPayload }, { session: 'codex-clipped-retry' }),
+          new Date(),
+          askTargetSrc,
+        );
+        expect(clippedRetryRes.decision).toBe('ask');
+        expect(clippedRetryRes.action_id).toBeUndefined();
+        expect((await readApprovalRequest(engine, priorPending.action_id!))?.state).toBe('approved');
+
+        // 11b. Live bindResolveIpcForServe forwards non-default defaultSource to policyHookOnServe over the real Unix socket
+        const tmpServeHome = mkdtempSync(join(tmpdir(), 'gbrain-pr4a-serve-src-'));
+        mkdirSync(join(tmpServeHome, '.gbrain'), { recursive: true, mode: 0o700 });
+        mkdirSync(join(tmpServeHome, 'pglite'), { recursive: true, mode: 0o700 });
+        const serveCfg = { engine: 'pglite' as const, database_path: join(tmpServeHome, 'pglite') };
+        writeFileSync(join(tmpServeHome, '.gbrain', 'config.json'), JSON.stringify(serveCfg), { mode: 0o600 });
+        try {
+          await withEnv(
+            { GBRAIN_HOME: tmpServeHome, HOME: tmpServeHome, DATABASE_URL: undefined, GBRAIN_DATABASE_URL: undefined },
+            async () => {
+              const binding = await bindResolveIpcForServe(engine, singleTargetSrc);
+              try {
+                expect(binding.socketPath).toBeTruthy();
+                const secret = (await import('node:fs')).readFileSync(ipcSecretPathForConfig(serveCfg)!, 'utf8').trim();
+                const liveAns = await requestPolicyHook(
+                  binding.socketPath!,
+                  {
+                    secret,
+                    phase: 'pre',
+                    harness: 'claude-code',
+                    tool: 'mcp__gmail__send_email',
+                    input: { to: 'acme-lead@example.com', subject: 'Live socket check', body: 'Quick note' },
+                  },
+                  { timeoutMs: 2000 },
+                );
+                expect(typeof liveAns).toBe('object');
+                const liveObj = liveAns as { ok?: boolean; decision?: string; code?: string; side_effects?: string };
+                expect(liveObj.ok).toBe(true);
+                expect(liveObj.decision).toBe('deny');
+                expect(liveObj.code).toBe('policy_denied');
+                expect(liveObj.side_effects).toBe('none');
+              } finally {
+                await binding.close();
+              }
+            },
+          );
+        } finally {
+          rmSync(tmpServeHome, { recursive: true, force: true });
+        }
 
         // 12. Zero-rule brain skips tenancy entirely (0 executeRaw tenancy queries) even on Rust/pre-OAuth engines with unset brain.audience
         let tenancyExecCalls = 0;

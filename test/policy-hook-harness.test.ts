@@ -456,5 +456,16 @@ describe.skipIf(!NODE)('OpenClaw before_tool_call', () => {
     expect(resolvePayload(patternEntries[2]!)).toBeNull();
     expect(patternEntries[3]!.lineage_keys).toContain('__malformed__');
     expect(resolvePayload(patternEntries[3]!)).toBeNull();
+
+    // Mixed-case agentId ('Main') still resolves lowercase state.json entry ('main') and enforces owner_sender_ids fail-closed
+    const [mixedCaseEntry] = runPluginScenario({
+      stateContent: defaultState,
+      registerArg: 'pluginConfig: {}',
+      calls: [
+        "await h.before_tool_call(call, { agentId: 'Main', trigger: 'user', sessionId: 's-mixed-1', sessionKey: 'agent:main:main', memoryAudience: { kind: 'owner-private' }, senderId: 'stranger-99' });",
+      ],
+    });
+    expect(mixedCaseEntry).toMatchObject({ owner_sender_required: true, owner_sender_verified: false });
+    expect(resolvePayload(mixedCaseEntry!)).toBeNull();
   });
 });
