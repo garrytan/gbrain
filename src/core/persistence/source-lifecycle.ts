@@ -374,7 +374,7 @@ export async function runManagedSourceLifecycle(engine:BrainEngine,input:SourceL
         const n=await retireBatch(limit);
         if(n===null)deleted=limit=Math.ceil(limit/2);else deleted=n;
       }
-    return await topologyTransaction(engine,async tx=>{
+    const receipt=await topologyTransaction(engine,async tx=>{
     await assertWriterAdminState(tx,input.expectedAdminState);
     await tx.executeRaw("SELECT set_config('synchronous_commit','on',true)");
     const sources=await lockTopologyRows(tx,input.sourceId,bindings);
@@ -497,6 +497,8 @@ export async function runManagedSourceLifecycle(engine:BrainEngine,input:SourceL
     const row=await recordTopologyChange(tx,{principal,requestId,intent,operation:input.operation,sourceId:input.sourceId,incarnation:source?.incarnation??String(result.source_incarnation),worktrees},result);
     return topologyReceipt(row);
     });
+    await refreshManagedFilesystemRoots(engine,managedFilesystemDatastorePath(engine)).catch(()=>{});
+    return receipt;
     }catch(error){
       if(retiredPages&&error instanceof OperationError&&!error.suggestion?.startsWith('Only the'))
         error.suggestion=`This run had already deleted ${retiredPages} page(s) of source '${input.sourceId}' in committed batches before it stopped; the source and its remaining pages are still registered. ${error.suggestion??''}`.trim();

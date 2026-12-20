@@ -26,7 +26,10 @@ function encloses(root: string, path: string): boolean {
   const rel = relative(canonicalFilesystemPath(root), canonicalFilesystemPath(path));
   return !isAbsolute(rel) && rel !== '..' && !rel.startsWith(`..${sep}`);
 }
-export async function refreshManagedFilesystemRoots(engine: RootsEngine, databasePath = datastorePaths.get(viewedEngine(engine)), signal?: AbortSignal): Promise<void> {
+function isTransactionEngine(engine: RootsEngine): boolean {
+  return Boolean((viewedEngine(engine) as { _pageTransaction?: boolean })._pageTransaction);
+}
+export async function refreshManagedFilesystemRoots(engine: RootsEngine, databasePath = datastorePaths.get(viewedEngine(engine)), signal?: AbortSignal, opts?: { preserveExistingScope?: boolean }): Promise<void> {
   // Mode and epoch come from one snapshot, so roots are never recorded under the epoch of a concurrent deactivation.
   const brain = await readPersistenceBrain(engine, { signal });
   if (!brain.enabled) { managedRoots.set(brain.brain_id, new Map()); return; }
@@ -37,7 +40,10 @@ export async function refreshManagedFilesystemRoots(engine: RootsEngine, databas
   // #7630: a relative local_path (a legacy ".") names whatever directory gbrain runs from; it is never a managed root.
   const owned = rows.filter(row => isAbsolute(row.local_path));
   if (databasePath) owned.push({ local_path: databasePath, datastore: true });
-  const roots = recordManagedRoots(brain.brain_id, owned, brain.mode_epoch == null ? undefined : Number(brain.mode_epoch));
+  // Inside an uncommitted SQL transaction, never narrow an existing on-disk root's scope so a rollback/crash
+  // cannot leave weaker protection on disk than SQL holds; callers refresh again after COMMIT.
+  const preserveExistingScope = opts?.preserveExistingScope ?? isTransactionEngine(engine);
+  const roots = recordManagedRoots(brain.brain_id, owned, brain.mode_epoch == null ? undefined : Number(brain.mode_epoch), { preserveExistingScope });
   managedRoots.set(brain.brain_id, new Map(roots.map(row => [row.local_path, row.source_id])));
 }
 export function hasFilesystemPublication(path: string): boolean {

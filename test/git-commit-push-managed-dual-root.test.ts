@@ -9,29 +9,36 @@
  *    - Fresh managed-root JSON records persist relative_path / relative_paths from
  *      persistence_source_bindings through listManagedRootBindings() -> recordManagedRoots()
  *      -> registeredManagedRootRecords() -> protectedBrainSubtreesForDuplicates().
- *    - Upgrade parity for already-written v0.60.868.0/v0.60.871.0 managed-roots/*.json files
- *      that lack relative_path: a legacy repo-root managed worktree record admits disjoint
- *      sparse-sibling writes ONLY when an unbound companion subdirectory record on the exact
- *      same canonical toplevel, source_id, source_incarnation, and brain_id unambiguously
- *      proves its single strict subdirectory.
+ *    - Zero-reconfiguration upgrade parity for already-written v0.60.868.0/v0.60.871.0
+ *      managed-roots/*.json files lacking relative_path: gbrain git commit-push fails closed
+ *      DB-free and performs one automatic read-only refresh from the local brain DB to verify
+ *      the complete binding snapshot (admitting pure subdir monorepos and staying DB-free
+ *      thereafter, while failing closed on mixed root+subdir layouts where v0.60.871.0
+ *      collapsed away a whole-repo source, or when the DB is unreachable).
+ *    - Transactional monotonicity: uncommitted refreshManagedFilesystemRoots(tx) calls never
+ *      narrow existing on-disk scope before COMMIT, so rolled-back or crashed rebinds keep
+ *      prior whole-repo / multi-source protection intact.
  *    - Strict fail-closed boundary: any touch to protected brain subtrees (direct path,
- *      mixed batch, --dry-run, --untrack, rename partner, unpushed commit, merge -s ours),
- *      ambient cwd without --path, --pending, whole-repo sources, mixed root+subdir sources,
- *      multi-source subdirs, missing/mismatched/ambiguous legacy companions, nested/enclosing
- *      clones, gbrain.sourceRoot='.', and remote=true cross-source existence isolation.
+ *      mixed batch, --dry-run, --untrack, rename partner, unpushed commit), ambient cwd
+ *      without --path, --pending, whole-repo sources, mixed root+subdir sources, multi-source
+ *      subdirs, nested/enclosing clones, gbrain.sourceRoot='.', and remote=true cross-source
+ *      existence isolation.
  * 2. Fails when: managed-persistence dual-root monorepos fail closed on disjoint non-brain
- *    sparse-sibling commits/pulls, OR when any fail-closed boundary widens access.
- * 3. Real seams: real Git bare remotes + sparse checkouts, managedBrain() (claimWorktree +
- *    activateSharedSkillPersistence + refreshManagedFilesystemRoots), runCli(), dispatchToolCall(),
- *    on both PGLite and real PostgreSQL 16.
+ *    sparse-sibling commits/pulls, legacy mixed root+subdir layouts widen access, rolled-back
+ *    rebinds leave narrower disk records, or any fail-closed boundary widens access.
+ * 3. Real seams: real Git bare remotes + sparse checkouts, managedBrain() + file-backed PGLite
+ *    and real PostgreSQL 16 (isolatedPersistencePostgres), runCli(), dispatchToolCall().
  */
 import { afterAll, describe, expect, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
-import { createHash, randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { tmpdir } from 'node:os';
+import type { BrainEngine } from '../src/core/engine.ts';
 import { claimWorktree } from '../src/core/persistence/ownership.ts';
+import { activateSharedSkillPersistence } from '../src/core/persistence/skill-activation.ts';
+import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
 import { refreshManagedFilesystemRoots } from '../src/core/persistence/filesystem-guard.ts';
 import { hostIdFor } from '../src/core/persistence/identity.ts';
 import { readPersistenceBrain } from '../src/core/persistence/managed-mode.ts';
@@ -41,6 +48,8 @@ import { importFromContent } from '../src/core/import-file.ts';
 import { dispatchToolCall } from '../src/mcp/dispatch.ts';
 import { runCli } from './helpers/cli-spawn.ts';
 import { managedBrain } from './helpers/managed-brain.ts';
+import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
+import { isolatedSharedSkillsEngine } from './helpers/shared-skills-engine.ts';
 import { requirePostgresTestDatabase, testBackends } from './helpers/test-backends.ts';
 import { withEnv } from './helpers/with-env.ts';
 
@@ -99,6 +108,72 @@ function registryEntries(home: string): Array<{ file: string; path: string; reco
   });
 }
 
+function stripRelativePathsFromRegistry(home: string): void {
+  for (const entry of registryEntries(home)) {
+    const legacy = { ...entry.record };
+    delete legacy.relative_path;
+    delete legacy.relative_paths;
+    writeFileSync(entry.path, JSON.stringify(legacy));
+  }
+}
+
+async function withConfiguredManagedBrain(
+  backend: 'pglite' | 'postgres',
+  opts: { remote: string; addUnboundWholeRepoSource?: boolean },
+  run: (ctx: { home: string; root: string; configPath: string; configJson: Record<string, unknown> }) => Promise<void>,
+): Promise<void> {
+  const home = mkdtempSync(join(tmpdir(), `gbrain-upgrade-${backend}-`));
+  const root = join(home, 'content');
+  const brainDir = join(root, 'brain');
+  const configDir = join(home, '.gbrain');
+  const configPath = join(configDir, 'config.json');
+  mkdirSync(brainDir, { recursive: true });
+  mkdirSync(configDir, { recursive: true });
+  seedMonorepo(root, opts.remote);
+
+  let closeDb: (() => Promise<void>) | undefined;
+  let configJson: Record<string, unknown>;
+  try {
+    let engine: BrainEngine;
+    if (backend === 'postgres') {
+      const pg = await isolatedPersistencePostgres(requirePostgresTestDatabase());
+      engine = pg.engine;
+      closeDb = pg.close;
+      configJson = { engine: 'postgres', database_url: pg.databaseUrl, embedding_disabled: true };
+    } else {
+      const dbPath = join(home, 'data.pglite');
+      const pgLite = await isolatedSharedSkillsEngine(undefined, dbPath);
+      engine = pgLite.engine;
+      closeDb = pgLite.close;
+      configJson = { engine: 'pglite', database_path: dbPath, embedding_disabled: true };
+    }
+
+    await withEnv({ GBRAIN_HOME: home, DATABASE_URL: undefined, GBRAIN_DATABASE_URL: undefined }, async () => {
+      await engine.executeRaw("UPDATE sources SET local_path=$1 WHERE id='default'", [brainDir]);
+      await claimWorktree(engine, 'default', brainDir);
+      await activateSharedSkillPersistence(engine, { confirmQuiesced: true });
+      if (opts.addUnboundWholeRepoSource) {
+        await engine.transaction(async tx => {
+          await tx.executeRaw("SELECT set_config('gbrain.topology_change','on',true)");
+          await tx.executeRaw("INSERT INTO sources(id, name, local_path) VALUES('root-src', 'root-src', $1)", [root]);
+        });
+        await refreshManagedFilesystemRoots(engine);
+      }
+      await disposePersistenceConsumer(engine);
+      // Release single-owner PGLite lock before spawning the CLI child process.
+      if (backend === 'pglite') {
+        await engine.disconnect();
+        closeDb = undefined;
+      }
+    });
+
+    await run({ home, root, configPath, configJson });
+  } finally {
+    await closeDb?.();
+    rmSync(home, { recursive: true, force: true });
+  }
+}
+
 for (const backend of testBackends()) {
   const dbUrl = () => (backend === 'pglite' ? undefined : requirePostgresTestDatabase());
 
@@ -121,9 +196,10 @@ for (const backend of testBackends()) {
         const subRow = rows.find(r => canonicalFilesystemPath(r.local_path) === canonBrain && r.worktree_id === null);
         expect(rootRow).toBeDefined();
         expect(rootRow!.source_id).toBe('default');
-        expect((rootRow as { relative_path?: string | null }).relative_path).toBe('brain');
+        expect(rootRow!.relative_path).toBe('brain');
         expect(subRow).toBeDefined();
         expect(subRow!.source_id).toBe('default');
+        expect(subRow!.relative_path).toBeNull();
 
         // Confirm managed-roots/*.json holds BOTH records and repo-root carries relative_path: 'brain'.
         const entries = registryEntries(home);
@@ -206,81 +282,97 @@ for (const backend of testBackends()) {
       }, { databaseUrl: dbUrl(), sourceDir: 'brain', setup: ({ root }) => seedMonorepo(root, remote) });
     }, 120_000);
 
-    test('upgrade compatibility: legacy on-disk managed-roots JSON without relative_path admits disjoint sibling iff companion proves subdir and fails closed on missing/mismatched/ambiguous companions', async () => {
-      const remote = join(work, `legacy-${backend}-${randomUUID().slice(0, 8)}.git`);
-      await managedBrain(async ({ root }) => {
-        const home = dirname(root);
+    test('upgrade compatibility: legacy on-disk managed-roots JSON auto-refreshes once from local brain, stays DB-free after, and fails closed when offline or when a legacy mixed root+subdir source exists', async () => {
+      // A. Pure subdir monorepo upgraded from v0.60.868.0/v0.60.871.0 (no relative_path on disk yet).
+      const pureRemote = join(work, `upgrade-pure-${backend}-${randomUUID().slice(0, 8)}.git`);
+      await withConfiguredManagedBrain(backend, { remote: pureRemote }, async ({ home, root, configPath, configJson }) => {
         const canonRoot = canonicalFilesystemPath(root);
-        const canonBrain = canonicalFilesystemPath(join(root, 'brain'));
+        stripRelativePathsFromRegistry(home);
+        expect(registryEntries(home).find(e => e.record.root === canonRoot)!.record.relative_path).toBeUndefined();
 
-        // Strip relative_path / relative_paths from on-disk JSON to reproduce exact v0.60.868.0/v0.60.871.0 files.
-        const entries = registryEntries(home);
-        const rootEntry = entries.find(e => e.record.root === canonRoot)!;
-        const brainEntry = entries.find(e => e.record.root === canonBrain)!;
-        const legacyRootRecord = { ...rootEntry.record };
-        delete legacyRootRecord.relative_path;
-        delete legacyRootRecord.relative_paths;
-        writeFileSync(rootEntry.path, JSON.stringify(legacyRootRecord));
-        const legacyBrainRecord = { ...brainEntry.record };
-        delete legacyBrainRecord.relative_path;
-        delete legacyBrainRecord.relative_paths;
-        writeFileSync(brainEntry.path, JSON.stringify(legacyBrainRecord));
+        const sibling = makeSparseSibling(pureRemote, `upgrade-pure-sib-${backend}`);
 
-        const sibling = makeSparseSibling(remote, `legacy-sib-${backend}`);
+        // 1. Without config.json (no DB to verify complete binding snapshot), legacy record FAILS CLOSED.
+        const offlineRefused = await runCli(['git', 'commit-push', '--json', '--pull', '--path', sibling], { cwd: work, home, env: identity });
+        expect(offlineRefused.exitCode).toBe(1);
+        expect(JSON.parse(offlineRefused.stdout).code).toBe('checkout_not_a_source');
 
-        // 1. Without any DB refresh/reconfiguration, legacy dual-root pair admits non-brain pull + commit-push.
+        // 2. With the host's real config.json in place (zero manual reconfiguration), first run auto-refreshes and succeeds.
+        writeFileSync(configPath, JSON.stringify(configJson));
         const pullOk = await runCli(['git', 'commit-push', '--json', '--pull', '--path', sibling], { cwd: work, home, env: identity });
         expect(pullOk.exitCode, pullOk.stdout + pullOk.stderr).toBe(0);
+        expect(registryEntries(home).find(e => e.record.root === canonRoot)!.record.relative_path).toBe('brain');
 
+        // 3. Remove config.json to prove steady-state runs are 100% DB-free once refreshed.
+        unlinkSync(configPath);
         writeFileSync(join(sibling, 'scripts', 'helper.ts'), 'export const version = 20;\n');
         const pushOk = await commitPush(work, home, '--path', sibling, '--', 'scripts/helper.ts');
         expect(pushOk.exitCode, pushOk.stdout + pushOk.stderr).toBe(0);
         expect(JSON.parse(pushOk.stdout)).toMatchObject({ outcome: 'pushed', paths: ['scripts/helper.ts'] });
 
-        // 2. Touching brain/ under legacy pair STILL FAILS CLOSED.
+        // 4. Touching brain/ STILL FAILS CLOSED.
         mkdirSync(join(sibling, 'brain', 'people'), { recursive: true });
         writeFileSync(join(sibling, 'brain', 'people', 'alice-example.md'), 'legacy rogue edit\n');
         const brainRefused = await commitPush(work, home, '--path', sibling, '--', 'brain/people/alice-example.md');
         expect(brainRefused.exitCode).toBe(1);
         expect(JSON.parse(brainRefused.stdout).code).toBe('checkout_not_a_source');
-        rmSync(join(sibling, 'brain'), { recursive: true, force: true });
+      });
 
-        // 3. Mismatched source_id on companion -> FAIL CLOSED.
-        writeFileSync(join(sibling, 'scripts', 'helper.ts'), 'export const version = 21;\n');
-        writeFileSync(brainEntry.path, JSON.stringify({ ...legacyBrainRecord, source_id: 'other-source' }));
-        const badSourceId = await commitPush(work, home, '--path', sibling, '--', 'scripts/helper.ts');
-        expect(badSourceId.exitCode).toBe(1);
-        expect(JSON.parse(badSourceId.stdout).code).toBe('checkout_not_a_source');
+      // B. Legacy mixed root+subdir layout (default -> brain AND unbound root-src -> repo root) where
+      // v0.60.871.0 collapsed root-src away on disk: MUST FAIL CLOSED both before and after auto-refresh!
+      const mixedLegacyRemote = join(work, `upgrade-mixed-${backend}-${randomUUID().slice(0, 8)}.git`);
+      await withConfiguredManagedBrain(backend, { remote: mixedLegacyRemote, addUnboundWholeRepoSource: true }, async ({ home, root, configPath, configJson }) => {
+        const canonRoot = canonicalFilesystemPath(root);
+        // Simulate exact v0.60.871.0 collapsed on-disk files (default won at repo root, no relative_path, companion at repo/brain).
+        stripRelativePathsFromRegistry(home);
+        writeFileSync(configPath, JSON.stringify(configJson));
 
-        // 4. Mismatched source_incarnation on companion -> FAIL CLOSED.
-        writeFileSync(brainEntry.path, JSON.stringify({ ...legacyBrainRecord, source_incarnation: randomUUID() }));
-        const badIncarnation = await commitPush(work, home, '--path', sibling, '--', 'scripts/helper.ts');
-        expect(badIncarnation.exitCode).toBe(1);
-        expect(JSON.parse(badIncarnation.stdout).code).toBe('checkout_not_a_source');
+        const sibling = makeSparseSibling(mixedLegacyRemote, `upgrade-mixed-sib-${backend}`);
+        writeFileSync(join(sibling, 'scripts', 'helper.ts'), 'export const sneaky = 1;\n');
+        const refused = await commitPush(work, home, '--path', sibling, '--', 'scripts/helper.ts');
+        expect(refused.exitCode).toBe(1);
+        expect(JSON.parse(refused.stdout).code).toBe('checkout_not_a_source');
+        // Refresh persisted the discovered whole-repo protection ('') so future DB-free runs stay fail-closed.
+        expect(registryEntries(home).find(e => e.record.root === canonRoot)!.record.relative_path).toBe('');
+      });
+    }, 120_000);
 
-        // 5. Mismatched brain_id on companion -> FAIL CLOSED.
-        writeFileSync(brainEntry.path, JSON.stringify({ ...legacyBrainRecord, brain_id: randomUUID() }));
-        const badBrainId = await commitPush(work, home, '--path', sibling, '--', 'scripts/helper.ts');
-        expect(badBrainId.exitCode).toBe(1);
-        expect(JSON.parse(badBrainId.stdout).code).toBe('checkout_not_a_source');
+    test('rolled-back transaction never narrows existing on-disk protection before COMMIT', async () => {
+      const remote = join(work, `rollback-${backend}-${randomUUID().slice(0, 8)}.git`);
+      // 1. Whole-repo managed brain -> rolled-back rebind narrowing to 'brain' keeps relative_path === '' on disk.
+      await managedBrain(async ({ engine, root }) => {
+        const home = dirname(root);
+        const canonRoot = canonicalFilesystemPath(root);
+        expect(registryEntries(home).find(e => e.record.root === canonRoot)!.record.relative_path).toBe('');
 
-        // 6. Ambiguous two distinct subdirectory companions for same source_id -> FAIL CLOSED.
-        writeFileSync(brainEntry.path, JSON.stringify(legacyBrainRecord));
-        const altDir = join(root, 'docs');
-        const altKey = createHash('sha256').update(canonicalFilesystemPath(altDir)).digest('hex');
-        const altFile = join(dirname(brainEntry.path), `${legacyBrainRecord.brain_id}.${altKey}.json`);
-        writeFileSync(altFile, JSON.stringify({ ...legacyBrainRecord, root: canonicalFilesystemPath(altDir), local_path: canonicalFilesystemPath(altDir) }));
-        const ambiguous = await commitPush(work, home, '--path', sibling, '--', 'scripts/helper.ts');
-        expect(ambiguous.exitCode).toBe(1);
-        expect(JSON.parse(ambiguous.stdout).code).toBe('checkout_not_a_source');
-        unlinkSync(altFile);
+        await expect(engine.transaction(async tx => {
+          await tx.executeRaw("SELECT set_config('gbrain.topology_change','on',true)");
+          await tx.executeRaw("UPDATE sources SET local_path=$1 WHERE id='default'", [join(root, 'brain')]);
+          await tx.executeRaw("UPDATE persistence_source_bindings SET relative_path='brain' WHERE source_id='default'");
+          await refreshManagedFilesystemRoots(tx);
+          throw new Error('simulated post-refresh rollback');
+        })).rejects.toThrow('simulated post-refresh rollback');
 
-        // 7. Missing companion (legacy repo-root record alone, e.g. whole-repo brain) -> FAIL CLOSED.
-        unlinkSync(brainEntry.path);
-        const noCompanion = await commitPush(work, home, '--path', sibling, '--', 'scripts/helper.ts');
-        expect(noCompanion.exitCode).toBe(1);
-        expect(JSON.parse(noCompanion.stdout).code).toBe('checkout_not_a_source');
-      }, { databaseUrl: dbUrl(), sourceDir: 'brain', setup: ({ root }) => seedMonorepo(root, remote) });
+        // Disk MUST still hold whole-repo protection ('') and refuse sparse-sibling commits.
+        expect(registryEntries(home).find(e => e.record.root === canonRoot)!.record.relative_path).toBe('');
+        const sibling = makeSparseSibling(remote, `rollback-sib-${backend}`);
+        writeFileSync(join(sibling, 'scripts', 'helper.ts'), 'export const rb = 1;\n');
+        const refused = await commitPush(work, home, '--path', sibling, '--', 'scripts/helper.ts');
+        expect(refused.exitCode).toBe(1);
+        expect(JSON.parse(refused.stdout).code).toBe('checkout_not_a_source');
+
+        // 2. Once a rebind actually commits and refreshes outside tx, disk narrows to 'brain' and admits scripts/.
+        await engine.transaction(async tx => {
+          await tx.executeRaw("SELECT set_config('gbrain.topology_change','on',true)");
+          await tx.executeRaw("UPDATE sources SET local_path=$1 WHERE id='default'", [join(root, 'brain')]);
+          await tx.executeRaw("UPDATE persistence_source_bindings SET relative_path='brain' WHERE source_id='default'");
+          await refreshManagedFilesystemRoots(tx);
+        });
+        await refreshManagedFilesystemRoots(engine);
+        expect(registryEntries(home).find(e => e.record.root === canonRoot)!.record.relative_path).toBe('brain');
+        const ok = await commitPush(work, home, '--path', sibling, '--', 'scripts/helper.ts');
+        expect(ok.exitCode, ok.stdout + ok.stderr).toBe(0);
+      }, { databaseUrl: dbUrl(), setup: ({ root }) => seedMonorepo(root, remote) });
     }, 120_000);
 
     test('multi-source subdirs protect all subtrees; whole-repo, mixed root+subdir, unbound root, gbrain.sourceRoot=., nested clones, and remote=true fail closed', async () => {
@@ -299,6 +391,15 @@ for (const backend of testBackends()) {
         const canonRoot = canonicalFilesystemPath(root);
         const rootEntry = registryEntries(home).find(e => e.record.root === canonRoot)!;
         expect(rootEntry.record.relative_paths).toEqual(['brain', 'docs']);
+
+        // Rolled-back removal of notes inside tx MUST preserve both ['brain', 'docs'] on disk!
+        await expect(engine.transaction(async tx => {
+          await tx.executeRaw("SELECT set_config('gbrain.topology_change','on',true)");
+          await tx.executeRaw("DELETE FROM persistence_source_bindings WHERE source_id='notes'");
+          await refreshManagedFilesystemRoots(tx);
+          throw new Error('simulated drop-source rollback');
+        })).rejects.toThrow('simulated drop-source rollback');
+        expect(registryEntries(home).find(e => e.record.root === canonRoot)!.record.relative_paths).toEqual(['brain', 'docs']);
 
         const sibling = makeSparseSibling(multiRemote, `multi-sib-${backend}`, ['scripts', 'docs']);
 
@@ -374,7 +475,6 @@ for (const backend of testBackends()) {
       await managedBrain(async ({ engine, root }) => {
         const home = dirname(root);
         const brain = await readPersistenceBrain(engine);
-        // Simulate a stale subdir JSON record left on disk from an earlier layout.
         recordManagedRoots(brain.brain_id, [{ local_path: join(root, 'brain'), source_id: 'default' }]);
 
         const sibling = makeSparseSibling(wholeRemote, `whole-sib-${backend}`);
@@ -408,7 +508,7 @@ for (const backend of testBackends()) {
   });
 }
 
-test('unit boundary: canonicalManagedRoots aggregates multi-source relative_paths fail-closed, and protectedBrainSubtreesForDuplicates rejects unbound root, escape paths, and malformed fields', () => {
+test('unit boundary: canonicalManagedRoots aggregates multi-source relative_paths fail-closed, and protectedBrainSubtreesForDuplicates rejects unbound root, legacy records without refresh, escape paths, and malformed fields', () => {
   const unitDir = join(work, `unit-${randomUUID().slice(0, 8)}`);
   const remote = join(unitDir, 'remote.git');
   const canon = join(unitDir, 'canon');
@@ -424,7 +524,7 @@ test('unit boundary: canonicalManagedRoots aggregates multi-source relative_path
     { local_path: canon, source_id: 'default', worktree_id: 'wt-1', relative_path: 'brain' },
   ]);
   expect(twoSubdirs).toHaveLength(1);
-  expect((twoSubdirs[0] as { relative_paths?: string[] }).relative_paths).toEqual(['brain', 'docs']);
+  expect(twoSubdirs[0]!.relative_paths).toEqual(['brain', 'docs']);
 
   // 2. Mixed subdir + whole-repo (either bound '' or unbound null) collapses to fail-closed ''.
   const mixedBound = canonicalManagedRoots([
@@ -438,23 +538,36 @@ test('unit boundary: canonicalManagedRoots aggregates multi-source relative_path
   ]);
   expect(mixedUnbound[0]!.relative_path).toBe('');
 
-  // 3. Unbound repo-root record (worktree_id absent) NEVER borrows a same-source_id subdir companion.
+  // 3. Unbound repo-root record (worktree_id absent) NEVER admits and does NOT trigger registry refresh.
   const unboundMatches = findCanonicalDuplicateOrigins(sibling, [
     { root: canon, source_id: 'default' },
     { root: join(canon, 'brain'), source_id: 'default' },
   ]);
-  expect(protectedBrainSubtreesForDuplicates(sibling, unboundMatches).subtrees).toBeNull();
+  const unboundRes = protectedBrainSubtreesForDuplicates(sibling, unboundMatches);
+  expect(unboundRes.subtrees).toBeNull();
+  expect(unboundRes.needsRegistryRefresh).toBeUndefined();
 
-  // 4. Escaping, absolute, or root relative_path values fail closed.
+  // 4. Legacy managed repo-root record without relative_path fails closed DB-free and signals needsRegistryRefresh.
+  const legacyMatches = findCanonicalDuplicateOrigins(sibling, [
+    { root: canon, source_id: 'default', worktree_id: 'wt-1' },
+    { root: join(canon, 'brain'), source_id: 'default' },
+  ]);
+  const legacyRes = protectedBrainSubtreesForDuplicates(sibling, legacyMatches);
+  expect(legacyRes.subtrees).toBeNull();
+  expect(legacyRes.needsRegistryRefresh).toBe(true);
+
+  // 5. Escaping, absolute, or root relative_path values fail closed WITHOUT needsRegistryRefresh.
   for (const bad of ['', '.', '../outside', '/etc/passwd', 'brain/..']) {
     const badMatches = findCanonicalDuplicateOrigins(sibling, [
-      { root: canon, source_id: 'default', worktree_id: 'wt-1', relative_path: bad } as never,
+      { root: canon, source_id: 'default', worktree_id: 'wt-1', relative_path: bad },
     ]);
-    expect(protectedBrainSubtreesForDuplicates(sibling, badMatches).subtrees, `must fail closed for ${JSON.stringify(bad)}`).toBeNull();
+    const badRes = protectedBrainSubtreesForDuplicates(sibling, badMatches);
+    expect(badRes.subtrees, `must fail closed for ${JSON.stringify(bad)}`).toBeNull();
+    expect(badRes.needsRegistryRefresh).toBeUndefined();
   }
 
-  // 5. Enclosing sibling clone (sibling enclosing canon) fails closed.
+  // 6. Enclosing sibling clone (sibling enclosing canon) fails closed.
   expect(protectedBrainSubtreesForDuplicates(unitDir, findCanonicalDuplicateOrigins(sibling, [
-    { root: canon, source_id: 'default', worktree_id: 'wt-1', relative_path: 'brain' } as never,
+    { root: canon, source_id: 'default', worktree_id: 'wt-1', relative_path: 'brain' },
   ])).subtrees).toBeNull();
 });

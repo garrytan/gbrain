@@ -237,22 +237,43 @@ function duplicateOriginCheckoutError(
         docs: 'docs/guides/shared-checkout-git.md#outcomes' } });
 }
 
-function assertSourceCheckout(repo: string, opts: SourceCheckoutOpts = {}): SiblingCheckoutGuard | undefined {
-  const registered = registeredManagedRootRecords(false, true);
+async function refreshLegacyManagedRoots(): Promise<boolean> {
+  const refreshed = await withLocalBrain(async engine => {
+    if (!(await engine.hasPersistenceTable('persistence_brain'))) return false;
+    const { refreshManagedFilesystemRoots } = await import('../core/persistence/filesystem-guard.ts');
+    await refreshManagedFilesystemRoots(engine);
+    return true;
+  }, 10_000);
+  return refreshed === true;
+}
+
+async function assertSourceCheckout(repo: string, opts: SourceCheckoutOpts = {}): Promise<SiblingCheckoutGuard | undefined> {
+  let registered = registeredManagedRootRecords(false, true);
   if (!registered.length) return undefined;
   const top = canonicalFilesystemPath(repo);
   const within = (root: string, path: string) => { const rel = relative(root, path); return !isAbsolute(rel) && rel !== '..' && !rel.startsWith(`..${sep}`); };
   const metadata = checkoutGitMetadata(top);
-  if (registered.some(record => {
+  const isRegisteredCanonical = (records: typeof registered) => records.some(record => {
     const recTop = existsSync(record.root) ? canonicalFilesystemPath(record.root) : record.root;
     if (recTop === top) return true;
     return metadata !== null && existsSync(record.root) && checkoutGitMetadata(recTop) === metadata && (within(recTop, top) || within(top, recTop));
-  })) return undefined;
+  });
+  if (isRegisteredCanonical(registered)) return undefined;
   // GST-7048: a secondary clone or linked worktree sharing origin with a registered canonical checkout refuses before
   // staging unless explicit --path targets strictly non-brain paths disjoint from all protected canonical brain subtrees.
-  const duplicates = findCanonicalDuplicateOrigins(top, registered.filter(record => existsSync(record.root)));
+  let duplicates = findCanonicalDuplicateOrigins(top, registered.filter(record => existsSync(record.root)));
   if (duplicates.length) {
-    const { primary, subtrees } = protectedBrainSubtreesForDuplicates(top, duplicates);
+    let resolved = protectedBrainSubtreesForDuplicates(top, duplicates);
+    if (opts.explicitPath && !opts.pending && !resolved.subtrees && resolved.needsRegistryRefresh) {
+      if (await refreshLegacyManagedRoots()) {
+        registered = registeredManagedRootRecords(false, true);
+        if (isRegisteredCanonical(registered)) return undefined;
+        duplicates = findCanonicalDuplicateOrigins(top, registered.filter(record => existsSync(record.root)));
+        if (!duplicates.length) return undefined;
+        resolved = protectedBrainSubtreesForDuplicates(top, duplicates);
+      }
+    }
+    const { primary, subtrees } = resolved;
     if (!opts.explicitPath || !subtrees || opts.pending) {
       throw duplicateOriginCheckoutError(repo, top, primary, subtrees ? { subtrees } : undefined);
     }
@@ -377,11 +398,14 @@ async function withLocalBrain<T>(fn: (engine: BrainEngine) => Promise<T>, timeou
     await engine.connect(engineConfig);
     return fn(engine);
   })();
+  let settled = false;
+  void work.finally(() => { settled = true; }).catch(() => {});
   try {
     return await Promise.race([work.catch(() => null), new Promise<null>(done => { timer = setTimeout(() => done(null), timeoutMs); })]);
   } finally {
     clearTimeout(timer);
-    void work.catch(() => {}).finally(() => (engine as BrainEngine | null)?.disconnect().catch(() => {}));
+    const close = () => (engine as BrainEngine | null)?.disconnect().catch(() => {});
+    if (settled) await close(); else void work.catch(() => {}).finally(close);
   }
 }
 
@@ -439,7 +463,7 @@ export async function runGit(args: string[]): Promise<number> {
     if (p.install || p.uninstall) throw opError('commit_paths_invalid', '--install and --uninstall belong to gbrain git guard.', 'Run gbrain git guard --install.');
     const repo = checkoutRoot(p.path ?? process.cwd());
     const cwd = p.path ? realpathSync(p.path) : process.cwd();
-    const siblingGuard = assertSourceCheckout(repo, { explicitPath: Boolean(p.path), cwd, paths: p.paths, pull: p.pull, pushOnly: p.pushOnly, untrack: p.untrack, pending: p.pending, branch: p.branch, message: p.message });
+    const siblingGuard = await assertSourceCheckout(repo, { explicitPath: Boolean(p.path), cwd, paths: p.paths, pull: p.pull, pushOnly: p.pushOnly, untrack: p.untrack, pending: p.pending, branch: p.branch, message: p.message });
     if ((p.pull && p.pushOnly) || (p.pull && (p.message || p.paths.length || p.resolve.length || p.branch)) || (p.untrack && (p.pull || p.pushOnly || p.pending))
       || (p.pushOnly && (p.message || p.paths.length)) || ((p.resolve.length || p.branch || p.expectRemote || p.keepCheckout) && !p.pushOnly) || (p.scanTimeout !== undefined && p.pull)
       || (p.pending && (p.pull || p.pushOnly || p.paths.length)) || (p.allowOutside && p.pull) || (p.base.length && (p.pull || p.pushOnly || p.pending))) {

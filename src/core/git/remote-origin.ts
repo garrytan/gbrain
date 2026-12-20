@@ -236,10 +236,12 @@ function isSameCanonicalCheckout(top: string, metadata: string | null, recCanoni
  * (`recMeta === null`) never borrow an enclosing repository's origin.
  */
 export interface ProtectedSubtreesResult {
-  /** Normalized repo-relative subtrees owned by canonical brain checkouts; null when any canonical checkout owns the whole repo (fail-closed) or candidate sits inside one. */
+  /** Normalized repo-relative subtrees owned by canonical brain checkouts; null when any canonical checkout owns the whole repo (fail-closed), candidate sits inside/encloses one, or a legacy managed root lacks persisted relative_path. */
   subtrees: string[] | null;
   primary: DuplicateOriginMatch;
   matches: DuplicateOriginMatch[];
+  /** True only when refusal was solely caused by legacy managed-worktree record(s) written before relative_path was persisted. */
+  needsRegistryRefresh?: boolean;
 }
 
 function normalizeSubtreeRel(raw: string): string | null {
@@ -321,13 +323,6 @@ export function findCanonicalDuplicateOrigin(
   return findCanonicalDuplicateOrigins(candidateRoot, registered)[0] ?? null;
 }
 
-function sameOptionalId(a: string | null | undefined, b: string | null | undefined): boolean {
-  const aVal = typeof a === 'string' && a.length > 0 ? a.toLowerCase() : null;
-  const bVal = typeof b === 'string' && b.length > 0 ? b.toLowerCase() : null;
-  if (aVal === null && bVal === null) return true;
-  return aVal !== null && bVal !== null && aVal === bVal;
-}
-
 function normalizedLocalSourceRoots(canonTop: string): { present: boolean; subtrees: string[] | null } {
   const rawCfg = safeGit(canonTop, ['config', '--local', '--get-all', 'gbrain.sourceRoot']);
   if (!rawCfg) return { present: false, subtrees: null };
@@ -375,6 +370,7 @@ export function protectedBrainSubtreesForDuplicates(
     resolved.push({ match: m, canonTop, canonRoot, rel });
   }
   const subtrees: string[] = [];
+  let needsRegistryRefresh = false;
   const cfgCache = new Map<string, { present: boolean; subtrees: string[] | null }>();
   const sourceRootsFor = (canonTop: string) => {
     let cached = cfgCache.get(canonTop);
@@ -411,23 +407,16 @@ export function protectedBrainSubtreesForDuplicates(
       }
       continue;
     }
-    if (isManagedWorktree && m.source_id) {
-      const companionRels = new Set<string>();
-      for (const other of resolved) {
-        if (other === item || other.rel === '' || other.canonTop !== item.canonTop) continue;
-        if (typeof other.match.worktree_id === 'string' && other.match.worktree_id.length > 0) continue;
-        if (other.match.source_id !== m.source_id) continue;
-        if (!sameOptionalId(other.match.source_incarnation, m.source_incarnation)) continue;
-        if (!sameOptionalId(other.match.brain_id, m.brain_id)) continue;
-        companionRels.add(other.rel);
-      }
-      if (companionRels.size === 1) {
-        for (const rel of companionRels) subtrees.push(rel);
-        continue;
-      }
+    if (cfg.present && cfg.subtrees?.length) continue;
+    // Legacy pre-upgrade managed-worktree record lacking relative_path/relative_paths:
+    // fail closed until a complete binding snapshot from the brain DB confirms no whole-repo source was collapsed away.
+    if (isManagedWorktree) {
+      needsRegistryRefresh = true;
+      continue;
     }
-    if (!cfg.present || !cfg.subtrees?.length) return { subtrees: null, primary, matches: all };
+    return { subtrees: null, primary, matches: all };
   }
+  if (needsRegistryRefresh) return { subtrees: null, primary, matches: all, needsRegistryRefresh: true };
   return { subtrees: subtrees.length ? [...new Set(subtrees)] : null, primary, matches: all };
 }
 

@@ -185,6 +185,7 @@ export async function finishTopologyClone(engine:BrainEngine,id:string,hooks:Clo
           await tx.executeRaw("UPDATE persistence_topology_changes SET state='committed',outcome=outcome||$2::text::jsonb,updated_at=now() WHERE id=$1::uuid",
             [row.id,JSON.stringify({cloned:true,local_path:record.target})]);
         });
+        await refreshManagedFilesystemRoots(engine,managedFilesystemDatastorePath(engine)).catch(()=>{});
         row=await readChange(engine,id);await hooks.boundary?.('committed');
       }catch(error){
         // No speculation on an unknown database commit. Its durable state

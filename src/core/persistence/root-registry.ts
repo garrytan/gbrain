@@ -424,7 +424,54 @@ function readExistingRelocatedFrom(file: string, brainId: string, worktreeId: st
     return [];
   }
 }
-export function recordManagedRoots(brainId: string, records: ManagedRootRecord[], modeEpoch?: number): ManagedRootRecord[] {
+function isStrictRelativePath(raw: unknown): raw is string {
+  if (typeof raw !== 'string') return false;
+  const trimmed = raw.replace(/\\/g, '/').trim().replace(/\/+$/, '');
+  return trimmed !== '' && trimmed !== '.';
+}
+function readExistingScope(file: string, brainId: string): { exists: boolean; wholeRepo: boolean; paths: string[] } {
+  if (!existsSync(file)) return { exists: false, wholeRepo: false, paths: [] };
+  try {
+    const parsed: unknown = JSON.parse(readFileSync(file, 'utf8'));
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return { exists: true, wholeRepo: true, paths: [] };
+    const rec = parsed as Record<string, unknown>;
+    if (rec.version !== 1 || rec.brain_id !== brainId) return { exists: true, wholeRepo: true, paths: [] };
+    if (rec.datastore === true) return { exists: false, wholeRepo: false, paths: [] };
+    if (Array.isArray(rec.relative_paths)) {
+      if (!rec.relative_paths.length || !rec.relative_paths.every(isStrictRelativePath)) return { exists: true, wholeRepo: true, paths: [] };
+      return { exists: true, wholeRepo: false, paths: [...new Set(rec.relative_paths)].sort() };
+    }
+    if (typeof rec.relative_path === 'string') {
+      if (!isStrictRelativePath(rec.relative_path)) return { exists: true, wholeRepo: true, paths: [] };
+      return { exists: true, wholeRepo: false, paths: [rec.relative_path] };
+    }
+    return { exists: true, wholeRepo: true, paths: [] };
+  } catch { // silent-read-ok: unreadable existing record stays fail-closed (wholeRepo: true) when preserving scope
+    return { exists: true, wholeRepo: true, paths: [] };
+  }
+}
+function mergeMonotonicScope(record: ManagedRootRecord, file: string, brainId: string): ManagedRootRecord {
+  if (record.datastore === true) return record;
+  const prev = readExistingScope(file, brainId);
+  if (!prev.exists) return record;
+  const hasNextScope = Array.isArray(record.relative_paths) || typeof record.relative_path === 'string';
+  if (!hasNextScope) return record;
+  const nextPaths = Array.isArray(record.relative_paths) ? record.relative_paths : [record.relative_path!];
+  const nextWholeRepo = !nextPaths.length || !nextPaths.every(isStrictRelativePath);
+  if (prev.wholeRepo || nextWholeRepo) {
+    const merged: ManagedRootRecord = { ...record, relative_path: '' };
+    const extras = [...new Set([...prev.paths, ...nextPaths.filter(isStrictRelativePath)])].sort();
+    if (extras.length) merged.relative_paths = ['', ...extras];
+    else delete merged.relative_paths;
+    return merged;
+  }
+  const union = [...new Set([...prev.paths, ...nextPaths])].sort();
+  const merged: ManagedRootRecord = { ...record, relative_path: typeof record.relative_path === 'string' && union.includes(record.relative_path) ? record.relative_path : union[0]! };
+  if (union.length > 1) merged.relative_paths = union;
+  else delete merged.relative_paths;
+  return merged;
+}
+export function recordManagedRoots(brainId: string, records: ManagedRootRecord[], modeEpoch?: number, opts?: { preserveExistingScope?: boolean }): ManagedRootRecord[] {
   if (!/^[a-f0-9-]{36}$/i.test(brainId)) {
     throw opError('storage_error', 'Invalid managed-root brain identity.',
       'The managed-root registry was given a brain identity that is not a UUID, so nothing was recorded. This is an internal fault: run gbrain doctor --json and report it to the user.');
@@ -433,10 +480,11 @@ export function recordManagedRoots(brainId: string, records: ManagedRootRecord[]
   if (!canonical.length) return canonical;
   const directory = registryDirectory(); mkdirSync(directory, { recursive: true, mode: 0o700 }); ensureMode(directory, 0o700);
   let changed = false;
-  for (const record of canonical) {
-    const root = record.local_path;
+  for (const rawRecord of canonical) {
+    const root = rawRecord.local_path;
     const key = createHash('sha256').update(root).digest('hex');
     const file = join(directory, `${brainId}.${key}.json`);
+    const record = opts?.preserveExistingScope ? mergeMonotonicScope(rawRecord, file, brainId) : rawRecord;
     const relocatedFrom = readExistingRelocatedFrom(file, brainId, record.worktree_id);
     const value = JSON.stringify({ version: 1, brain_id: brainId, root, ...record, local_path: root,
       ...(record.topology_generation != null ? { topology_generation: String(record.topology_generation) } : {}),
