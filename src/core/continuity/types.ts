@@ -505,7 +505,7 @@ export function computeAudienceSha256(audience: readonly string[]): {
   if (canonical.length === 0) {
     throw new ContinuityError('INVALID_REQUEST', 'audience must contain at least one non-empty recipient.');
   }
-  const audienceSha256 = createHash('sha256').update(canonical.join(','), 'utf8').digest('hex');
+  const audienceSha256 = createHash('sha256').update(JSON.stringify(canonical), 'utf8').digest('hex');
   return { canonical, audienceSha256 };
 }
 

@@ -8,6 +8,7 @@
  * application/problem+json matching m1-connections-api-contract-v1.md.
  */
 import { randomUUID } from 'node:crypto';
+import { basename, join } from 'node:path';
 import type { Express, NextFunction, Request, RequestHandler, Response } from 'express';
 import {
   CONTINUITY_API_VERSION,
@@ -96,10 +97,25 @@ function handleContinuityError(res: Response, err: unknown, correlationId: strin
   );
 }
 
-function ownerCtx(body: Record<string, unknown>, gbrainHome?: string): ContinuityCallerContext {
+function resolveContinuityConfigDir(usageGbrainHome?: string): string | undefined {
+  if (!usageGbrainHome || !usageGbrainHome.trim()) return undefined;
+  const trimmed = usageGbrainHome.trim();
+  return basename(trimmed) === '.gbrain' ? trimmed : join(trimmed, '.gbrain');
+}
+
+function optPlainObject(body: Record<string, unknown>, field: string): Record<string, unknown> | null {
+  const val = body[field];
+  if (val === undefined || val === null) return null;
+  if (typeof val !== 'object' || Array.isArray(val)) {
+    throw new ContinuityError('INVALID_REQUEST', `${field} must be a JSON object.`);
+  }
+  return val as Record<string, unknown>;
+}
+
+function ownerCtx(body: Record<string, unknown>, usageGbrainHome?: string): ContinuityCallerContext {
   const ownerId = typeof body.owner_id === 'string' && body.owner_id.trim() ? body.owner_id.trim() : 'owner';
   const sourceId = typeof body.source_id === 'string' && body.source_id.trim() ? body.source_id.trim() : 'default';
-  return { remote: false, ownerId, sourceId, onTurn1Envelope: createTurn1SnapshotSyncer(gbrainHome) };
+  return { remote: false, ownerId, sourceId, onTurn1Envelope: createTurn1SnapshotSyncer(resolveContinuityConfigDir(usageGbrainHome)) };
 }
 
 function paramTaskId(req: Request): string {
@@ -144,7 +160,7 @@ export function mountAdminContinuity(
           title: typeof b.title === 'string' ? b.title : '',
           summary: typeof b.summary === 'string' ? b.summary : undefined,
           constraints: b.constraints as TaskConstraints | undefined,
-          requires_confirmed_send: typeof b.requires_confirmed_send === 'boolean' ? b.requires_confirmed_send : undefined,
+          requires_confirmed_send: optBool(b, 'requires_confirmed_send'),
           active_harness: typeof b.active_harness === 'string' ? b.active_harness : undefined,
         },
         opts,
@@ -162,7 +178,7 @@ export function mountAdminContinuity(
       const sourceId = typeof req.query.source_id === 'string' && req.query.source_id.trim() ? req.query.source_id.trim() : undefined;
       const out = await getTaskContext(
         engine,
-        { remote: false, ownerId, sourceId, onTurn1Envelope: createTurn1SnapshotSyncer(usageGbrainHome) },
+        { remote: false, ownerId, sourceId, onTurn1Envelope: createTurn1SnapshotSyncer(resolveContinuityConfigDir(usageGbrainHome)) },
         { task_id: paramTaskId(req), source_id: sourceId },
       );
       if (!out.authorized) {
@@ -301,11 +317,11 @@ export function mountAdminContinuity(
           claim_token: typeof b.claim_token === 'string' ? b.claim_token : null,
           expected_claim_attempt: optInt(b, 'expected_claim_attempt', { min: 1 }),
           expected_lease_epoch: optInt(b, 'expected_lease_epoch'),
-          provider_receipt: (b.provider_receipt && typeof b.provider_receipt === 'object' ? b.provider_receipt : null) as Record<string, unknown> | null,
+          provider_receipt: optPlainObject(b, 'provider_receipt'),
           provider_idempotency_key: typeof b.provider_idempotency_key === 'string' ? b.provider_idempotency_key : null,
           failure_code: typeof b.failure_code === 'string' ? b.failure_code : null,
           failure_detail: typeof b.failure_detail === 'string' ? b.failure_detail : null,
-          reconciliation_probe: (b.reconciliation_probe && typeof b.reconciliation_probe === 'object' ? b.reconciliation_probe : null) as Record<string, unknown> | null,
+          reconciliation_probe: optPlainObject(b, 'reconciliation_probe'),
         },
         opts,
       );

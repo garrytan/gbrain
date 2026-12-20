@@ -197,13 +197,12 @@ export async function evaluateContinuityPolicyInTx(
     intentId: input.intentId ?? null,
     effectSlot: input.effectSlot ?? null,
   };
-  const queryScope = {
-    audience_scope: 'owner_direct' as const,
-  };
+  // Always evaluate owner standing rules at owner visibility inside the authoritative ledger transaction
+  // so private owner standing rules stay enforced & digest-consistent even when a remote worker calls action_propose.
   const ruleRes = await resolveCurrentRules(tx, {
     source_id: input.sourceId,
-    scope: queryScope,
-    remote: input.remote,
+    scope: { audience_scope: 'owner_direct' },
+    remote: false,
     visibility_ceiling: 'private',
     flag_override: true,
   });
@@ -225,24 +224,49 @@ export async function evaluateContinuityPolicyInTx(
   }
 
   if (input.channel && input.intentKind) {
-    const seenRuleIds = new Set<string>();
-    const ownerRules = [
+    // Also evaluate action-scoped rules/exceptions for this exact action class so action_classes exceptions apply.
+    const actionRes = await resolveCurrentRules(tx, {
+      source_id: input.sourceId,
+      scope: { action_class: `${input.channel}.${input.intentKind}`, audience_scope: 'owner_direct' },
+      remote: false,
+      visibility_ceiling: 'private',
+      flag_override: true,
+    });
+    const hardActionFailures = actionRes.coverage.failures.filter(
+      (f) => f.code !== 'conflict_unresolved' && f.affects_completeness,
+    );
+    if (
+      actionRes.revision_digest === 'error' ||
+      actionRes.status === 'opaque_unknown' ||
+      hardActionFailures.length > 0 ||
+      (actionRes.coverage.status !== 'complete' && actionRes.status !== 'uncertain_conflict')
+    ) {
+      throw new ContinuityError(
+        'INTERNAL_ERROR',
+        `Action-scoped rule resolution degraded (status=${actionRes.status}, coverage=${actionRes.coverage.status}); failing closed (CF-5).`,
+        errCtx,
+      );
+    }
+
+    const activeCandidates = [
+      ...(actionRes.active ? [actionRes.active] : []),
+      ...actionRes.active_rules,
+      ...actionRes.conflicting,
       ...(ruleRes.active ? [ruleRes.active] : []),
       ...ruleRes.active_rules,
       ...ruleRes.conflicting,
-      ...(ruleRes.fallback_parent ? [ruleRes.fallback_parent] : []),
-      ...ruleRes.rejected_lower_authority,
-    ].filter((r) => {
-      if (!r || seenRuleIds.has(r.id)) return false;
-      seenRuleIds.add(r.id);
-      return r.authority.is_owner_authority;
-    });
-    for (const rule of ownerRules) {
+    ];
+    const seenRuleIds = new Set<string>();
+    for (const rule of activeCandidates) {
+      if (!rule || seenRuleIds.has(rule.id)) continue;
+      seenRuleIds.add(rule.id);
+      if (!rule.authority.is_owner_authority) continue;
       const disp = (rule.effective_disposition || rule.disposition || '').trim().toLowerCase();
       if (BLOCKING_RULE_DISPOSITIONS.has(disp) && ruleMatchesAction(rule.scope?.action_class, input.channel, input.intentKind)) {
+        const ruleRef = input.remote ? 'standing_owner_rule' : rule.id;
         throw new ContinuityError(
           'WRONG_AUDIENCE_BLOCKED',
-          `Action "${input.channel}.${input.intentKind}" is prohibited by live standing owner rule "${rule.id}" (${disp}) (CF-5).`,
+          `Action "${input.channel}.${input.intentKind}" is prohibited by live standing owner rule "${ruleRef}" (${disp}) (CF-5).`,
           errCtx,
         );
       }
@@ -257,15 +281,14 @@ export async function evaluateContinuityPolicyInTx(
         surface: 'pre_action_adapter',
         source_id: input.sourceId,
         audience_scope: 'owner_direct',
-        visibility_ceiling: input.remote ? 'world' : 'private',
-        remote: input.remote,
+        visibility_ceiling: 'private',
+        remote: false,
         deadline_at_ms: Date.now() + 5000,
         proposed_action: {
           kind: 'tool_call',
           tool_name: `${input.channel}.${input.intentKind}`,
           summary: input.summary ?? `${input.channel} ${input.intentKind} to ${(input.audience ?? []).join(', ')}`,
           scope_tags: [input.channel, input.intentKind],
-          solicited: true,
         },
       },
       { ruleFlagOverride: true, preActionFlagOverride: true },
@@ -285,15 +308,13 @@ export async function evaluateContinuityPolicyInTx(
         errCtx,
       );
     }
-    for (const item of preRes.items) {
-      const disp = String((item as { disposition?: string }).disposition ?? '').trim().toLowerCase();
-      if (BLOCKING_RULE_DISPOSITIONS.has(disp)) {
-        throw new ContinuityError(
-          'WRONG_AUDIENCE_BLOCKED',
-          `Action "${input.channel}.${input.intentKind}" is prohibited by live pre-action check item "${item.id}" (${disp}) (CF-5).`,
-          errCtx,
-        );
-      }
+    const evidenceDisp = String(preRes.evidence_disposition ?? '').trim().toLowerCase();
+    if (BLOCKING_RULE_DISPOSITIONS.has(evidenceDisp)) {
+      throw new ContinuityError(
+        'WRONG_AUDIENCE_BLOCKED',
+        `Action "${input.channel}.${input.intentKind}" is prohibited by live pre-action check (${evidenceDisp}) (CF-5).`,
+        errCtx,
+      );
     }
     disposition = preRes.outcome;
   }

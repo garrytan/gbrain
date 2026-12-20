@@ -64,8 +64,15 @@ export function buildContinuityTurn1Envelope(
     ? [...corrections].sort((a, b) => b.correction_seq - a.correction_seq)[0]!
     : null;
 
+  const INTENT_PRIORITY: Record<string, number> = {
+    uncertain_reconciling: 0,
+    claiming: 1,
+    approved: 2,
+    proposed: 3,
+  };
   const pendingIntents: ContinuityTurn1PendingIntent[] = intents
     .filter((i) => i.state === 'proposed' || i.state === 'approved' || i.state === 'claiming' || i.state === 'uncertain_reconciling')
+    .sort((a, b) => (INTENT_PRIORITY[a.state] ?? 9) - (INTENT_PRIORITY[b.state] ?? 9))
     .slice(0, 8)
     .map((i) => ({
       intent_id: i.intent_id,

@@ -12,7 +12,7 @@
 import { OperationError, type Operation, type OperationContext } from './contract.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { currentCallerAccess } from '../search/private-visibility.ts';
-import { memberIdentityFor, stdioMemberId } from '../access/caller.ts';
+import { memberIdentityFor, stdioMemberId, stdioMemberIdentity } from '../access/caller.ts';
 import { currentScopedGrant } from '../../mcp/scope-middleware.ts';
 import {
   buildContinuityProblemDetails,
@@ -28,7 +28,8 @@ async function callerContextFromOp(
   params: Record<string, unknown>,
   mode: 'read' | 'write',
 ): Promise<ContinuityCallerContext> {
-  const remote = ctx.remote !== false;
+  const access = currentCallerAccess();
+  const remote = ctx.remote !== false || access.applyRemoteReadPolicy;
   const auth = ctx.auth;
 
   let allowedSources: readonly string[] | undefined;
@@ -50,26 +51,35 @@ async function callerContextFromOp(
   let ownerId = 'owner';
 
   if (remote) {
-    const access = currentCallerAccess();
     const scopedGrant = currentScopedGrant();
     const hasGuestChannels = Boolean(ctx.guestChannels && (ctx.guestChannels.header || ctx.guestChannels.requestMeta));
     const hasAudienceNarrowing = Boolean(access.audience && access.audience.length > 0);
     const hasAttestedActor = Boolean(access.actor);
+    const hasRoom = Boolean(ctx.roomDeclared);
 
-    if (scopedGrant || hasGuestChannels || hasAudienceNarrowing || hasAttestedActor) {
+    if (scopedGrant || hasGuestChannels || hasAudienceNarrowing || hasAttestedActor || hasRoom) {
       unauthorized = true;
     }
 
     let memberId: string | null = auth?.member?.id ?? null;
     if (!memberId && ctx.transport === 'stdio' && !auth?.principal) {
-      if (ctx.stdioMember) {
-        memberId = ctx.stdioMember;
-      } else {
-        try {
-          memberId = await stdioMemberId(ctx.engine, { strict: true });
-        } catch {
-          unauthorized = true;
+      try {
+        const configuredMember = ctx.stdioMember ?? (await stdioMemberId(ctx.engine, { strict: true }));
+        if (configuredMember) {
+          const live = await stdioMemberIdentity(ctx.engine, configuredMember);
+          const liveId = live.find((p) => p.startsWith('member:'))?.slice('member:'.length) ?? null;
+          if (liveId) {
+            memberId = liveId;
+          } else {
+            // Disabled or unknown configured stdio member: keep non-owner scope / fail closed on restricted brain
+            memberId = configuredMember;
+            if (access.restricted || access.remotePolicy?.ownerMember) {
+              unauthorized = true;
+            }
+          }
         }
+      } catch {
+        unauthorized = true;
       }
     } else if (!memberId && auth?.principal) {
       try {
@@ -78,9 +88,12 @@ async function callerContextFromOp(
       } catch {
         unauthorized = true;
       }
-      if (!memberId && access.applyRemoteReadPolicy && access.restricted && !access.owner) {
-        unauthorized = true;
-      }
+    }
+
+    // Fail closed on restricted or owner-bound brains whenever remote caller has no verified member and is not owner
+    const restrictedOrOwnerBound = access.restricted || Boolean(access.remotePolicy?.ownerMember);
+    if (!memberId && restrictedOrOwnerBound && !access.owner) {
+      unauthorized = true;
     }
 
     ownerId = memberId || 'owner';
@@ -211,7 +224,7 @@ const action_propose: Operation = {
         audience: Array.isArray(p.audience) ? (p.audience as string[]) : [],
         payload: (p.payload && typeof p.payload === 'object' && !Array.isArray(p.payload)
           ? p.payload
-          : {}) as Record<string, unknown>,
+          : null) as unknown as Record<string, unknown>,
         harness_id: typeof p.harness_id === 'string' ? p.harness_id : null,
         expected_correction_seq:
           typeof p.expected_correction_seq === 'number' ? p.expected_correction_seq : undefined,

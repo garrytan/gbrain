@@ -674,6 +674,7 @@ export async function proposeAction(
       );
     }
 
+    await expireElapsedApprovedIntentsOnLease(tx, ownerId, taskId, nowIso);
     const occupied = await selectOccupiedEffectSlot(tx, ownerId, taskId, slot.effectSlot);
     if (occupied.length > 0) {
       throw new ContinuityError(
@@ -816,6 +817,7 @@ export async function approveAction(
         effectSlot: intent.effect_slot,
       });
 
+      await expireElapsedApprovedIntentsOnLease(tx, ownerId, taskId, nowIso);
       const policy = await evaluateContinuityPolicyInTx(tx, {
         sourceId: task.source_id,
         remote: false,
@@ -1160,6 +1162,7 @@ export async function completeTask(
         { taskId },
       );
     }
+    await expireElapsedApprovedIntentsOnLease(tx, ownerId, taskId, nowIso);
     const { corrections, intents } = await loadTaskChildren(tx, ownerId, taskId);
     const confirmed = intents.filter((i) => i.state === 'confirmed');
     const unresolved = intents.filter((i) => i.state === 'approved' || i.state === 'claiming' || i.state === 'uncertain_reconciling');

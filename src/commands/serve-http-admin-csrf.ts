@@ -131,7 +131,7 @@ export async function readAdminBoundedJsonBody(
     }
   }
 
-  if (req.body !== undefined && typeof req.body === 'object' && req.body !== null && !Buffer.isBuffer(req.body)) {
+  if (req.body !== undefined && typeof req.body === 'object' && req.body !== null && !Array.isArray(req.body) && !Buffer.isBuffer(req.body)) {
     const rawBytes = Buffer.from(JSON.stringify(req.body), 'utf8');
     if (rawBytes.length > MAX_BODY_BYTES) {
       return {

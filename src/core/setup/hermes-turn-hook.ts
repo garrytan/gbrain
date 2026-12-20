@@ -36,10 +36,10 @@ const EVENT = 'pre_llm_call';
 const ALLOWLIST = 'shell-hooks-allowlist.json';
 
 /** Exactly the echo hermesTurnHookCommand writes, or the dynamic continuity Turn-1 reader command (#8846, CF-6). */
+const CONTINUITY_HOOK_CMD_RE = /^\/usr\/bin\/env bun -e 'const fs=require\("node:fs"\),os=require\("node:os"\),path=require\("node:path"\);const base="GBrain: before answering this turn, check GBrain first \([^']*\) for the people, companies, projects, meetings and decisions it touches\.[^']*";const envHome=[^']*gbrain\.continuity\.turn1\.v1[^']*process\.stdout\.write\(JSON\.stringify\(\{context:block\?block\+"\\n\\n"\+base:base\}\)\+"\\n"\);'$/;
+
 function isTurnRuleEcho(command: string): boolean {
-  if (command.includes('gbrain.continuity.turn1.v1') && command.includes('GBrain: before answering this turn, check GBrain first (')) {
-    return true;
-  }
+  if (CONTINUITY_HOOK_CMD_RE.test(command)) return true;
   const m = /^\/bin\/echo '([^']*)'$/.exec(command);
   if (!m) return false;
   let context: unknown;
@@ -86,8 +86,7 @@ export function hermesContinuityHookCommand(access: BrainFirstAccess, gbrainHome
     'const b=r.rendered_block.trim();if(b&&Buffer.byteLength(b,"utf8")<=2048)block=b;}}}}catch{}',
     'process.stdout.write(JSON.stringify({context:block?block+"\\n\\n"+base:base})+"\\n");',
   ].join('');
-  const safeExec = /^[\w./:@=-]+$/.test(process.execPath) ? process.execPath : `'${process.execPath.replace(/'/g, "'\\''")}'`;
-  return `${safeExec} -e '${script.replace(/'/g, '\\u0027')}'`;
+  return `/usr/bin/env bun -e '${script.replace(/'/g, '\\u0027')}'`;
 }
 
 export function hermesTurnHookCommand(access: BrainFirstAccess): string {

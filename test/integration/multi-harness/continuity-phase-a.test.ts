@@ -1638,20 +1638,23 @@ for (const kind of testBackends()) {
           expect(activeOut.context).toContain(dynTask.task.task_id);
           expect(activeOut.context).toContain('$2.4M');
 
-          // Verify generated OpenClaw turn plugin index.js executes and reads active snapshot under <GBRAIN_HOME>/.gbrain
+          // Verify hermesContinuityHookCommand uses /usr/bin/env bun (safe on compiled gbrain binaries)
+          expect(hermesCmd.startsWith('/usr/bin/env bun -e ')).toBe(true);
+
+          // Verify generated OpenClaw turn-rule plugin NEVER leaks private owner Turn-1 into unscoped group/channel sessions
+          // (OpenClaw Turn-1 continuity runs strictly through the scope-gated openclaw-context-engine path)
           const pluginFiles = openclawTurnPluginFiles({ kind: 'mcp', server: 'gbrain' });
           const pluginFile = join(dynHomeRoot, 'oc-turn-plugin.mjs');
           writeFileSync(pluginFile, pluginFiles['index.js']!);
           const mod = await import(`file://${pluginFile}?v=${Date.now()}`);
           let handler: ((e: unknown, ctx: unknown) => { prependContext: string }) | null = null;
           mod.default.register({ on: (_ev: string, fn: (e: unknown, ctx: unknown) => { prependContext: string }) => { handler = fn; } });
-          expect(handler!({}, {}).prependContext).toContain(dynTask.task.task_id);
+          expect(handler!({}, {}).prependContext).not.toContain(dynTask.task.task_id);
 
-          // Complete task -> dynamic Hermes hook & OpenClaw plugin stop injecting immediately
+          // Complete task -> dynamic Hermes hook stops injecting immediately
           await completeTask(engine, dynCtx, { task_id: dynTask.task.task_id }, clock);
           const afterOut = JSON.parse(execFileSync('/bin/sh', ['-c', hermesCmd], { encoding: 'utf8', env: { ...process.env, GBRAIN_HOME: dynHomeRoot } }).trim());
           expect(afterOut.context).not.toContain(dynTask.task.task_id);
-          expect(handler!({}, {}).prependContext).not.toContain(dynTask.task.task_id);
         });
       } finally {
         rmSync(dynHomeRoot, { recursive: true, force: true });
@@ -1682,6 +1685,79 @@ for (const kind of testBackends()) {
         constraints: { allowed_audiences: ['ops@acme-example.com'] },
       }, clock);
       expect(multiRuleTask.task.status).toBe('active');
+
+      // 6. Surface & opt-in pack membership: task_context and action_propose live in the action-policy pack (preserving the 35-tool starter / 25-tool core Cat 40 budgets)
+      expect(CORE_OPS.has('task_context')).toBe(false);
+      expect(STARTER_OPS.has('task_context')).toBe(false);
+
+      // 7. Expired approved intent is swept in proposeAction and completeTask so effect_slot is never wedged (p3 specialist#4)
+      const expTask = await createTask(engine, ownerCtx, {
+        source_id: sourceId,
+        title: 'Expired approval sweep',
+        constraints: { allowed_audiences: ['ops@acme-example.com'] },
+        requires_confirmed_send: false,
+      }, clock);
+      const expProp1 = await proposeAction(engine, { remote: true, ownerId, sourceId, allowedSources: [sourceId] }, {
+        task_id: expTask.task.task_id,
+        op_id: `op_exp1_${ownerId}`,
+        channel: 'email',
+        intent_kind: 'send_email',
+        audience: ['ops@acme-example.com'],
+        payload: { body: 'First draft' },
+      }, clock);
+      await approveAction(engine, ownerCtx, {
+        task_id: expTask.task.task_id,
+        intent_id: expProp1.intent.intent_id,
+        approved_by: ownerId,
+        ttl_ms: 5_000,
+      }, clock);
+      nowMs += 10_000;
+      const expProp2 = await proposeAction(engine, { remote: true, ownerId, sourceId, allowedSources: [sourceId] }, {
+        task_id: expTask.task.task_id,
+        op_id: `op_exp2_${ownerId}`,
+        channel: 'email',
+        intent_kind: 'send_email',
+        audience: ['ops@acme-example.com'],
+        payload: { body: 'Replacement draft after expiry' },
+      }, clock);
+      expect(expProp2.intent.state).toBe('proposed');
+      const expDone = await completeTask(engine, ownerCtx, { task_id: expTask.task.task_id }, clock);
+      expect(expDone.task.status).toBe('completed');
+
+      // 8. Restricted brain unbound remote HTTP token fails closed (cannot impersonate owner) (p3 specialist#1 / targeted#1 / outside-voice#1)
+      await engine.setConfig('access.restrictions_present', '1');
+      try {
+        const unboundRead = await dispatchToolCall(
+          engine,
+          'task_context',
+          { task_id: ownerTask.task.task_id, source_id: sourceId },
+          { remote: true, transport: 'http', sourceId, auth: { sourceId, scopes: ['read', 'write'], principal: { kind: 'legacy_token', id: 'tok_unbound_p3' } } as never },
+        );
+        expect(unboundRead.content[0]!.text).not.toContain(ownerTask.task.task_id);
+        const unboundProp = await dispatchToolCall(
+          engine,
+          'action_propose',
+          {
+            task_id: ownerTask.task.task_id,
+            op_id: `op_unbound_${ownerId}`,
+            channel: 'email',
+            intent_kind: 'send_email',
+            audience: ['ops@acme-example.com'],
+            payload: { body: 'Unauthorized' },
+          },
+          { remote: true, transport: 'http', sourceId, auth: { sourceId, scopes: ['read', 'write'], principal: { kind: 'legacy_token', id: 'tok_unbound_p3' } } as never },
+        );
+        expect(unboundProp.isError).toBe(true);
+      } finally {
+        await engine.setConfig('access.restrictions_present', '0');
+      }
+
+      // 9. Continuity worker tools belong to the opt-in action-policy pack (starter budget stays at 35)
+      const { packForOp, TOOL_PACKS } = await import('../../../src/mcp/packs.ts');
+      expect(packForOp('task_context')).toBe('action-policy');
+      expect(packForOp('action_propose')).toBe('action-policy');
+      expect(TOOL_PACKS['action-policy'].ops.has('task_context')).toBe(true);
+      expect(TOOL_PACKS['action-policy'].ops.has('action_propose')).toBe(true);
     });
   });
 }

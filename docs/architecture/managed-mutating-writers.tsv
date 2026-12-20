@@ -7,7 +7,7 @@ op	remember	coordinator	submitRememberMutation admits a journaled page mutation.
 op	forget	coordinator	submitForgetMutation records a coordinated withdrawal.
 op	memory_write	coordinator	Each fact is a remember write (submitRememberMutation) under a per-member child request id.
 op	memory_propose	no_canonical_write	Inserts one memory_proposals row awaiting the owner; no page changes until gbrain memory-proposals approve admits the held write to the journal under the proposal's stored authority.
-op	action_propose	no_canonical_write	Inserts one continuity_action_intents proposal row (state=proposed) in the continuity side tables; writes no guarded canonical page, fact, link, loop or file.
+op	action_propose	no_canonical_write	Inserts one action_intents proposal row (state=proposed) in the continuity side tables; writes no guarded canonical page, fact, link, loop or file.
 op	put_page	coordinator	submitPageMutation; unbound Postgres sources refuse unless persistence.unbound_write=database_only.
 op	log_action	coordinator	Records an agent_action page through submitPageMutation put_page (core/ledger/store.ts writeAction).
 op	policy_reserve	coordinator	Writes a proposed agent_action page with a hold through submitPageMutation put_page, under the ledger reserve lock.
