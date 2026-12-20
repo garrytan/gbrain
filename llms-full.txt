@@ -3376,7 +3376,7 @@ Source: https://raw.githubusercontent.com/garrytan/gbrain/stable/docs/guides/tro
 | Facts extraction or embedding reports `(cause=AIConfigError model_not_found)` or `gbrain models doctor` says `model_not_found` while the key is valid | the provider refused the model, not the key (a 404, or a 403 "project does not have access to model"): the fix text names the config key that selected the model when the gateway knows it ("Selected via models.tier.reasoning. Fix: gbrain config set …"; an env var or config.json pin says what to clear); otherwise check the model id with `gbrain models`, enable the model for the project in the provider console or set another model (`gbrain config set models.facts <provider:model>`) | user (provider console); agent for the config change, after the user agrees | none | `gbrain models doctor` reports the model `ok` |
 | Doctor `links_extraction_lag` or sync says "N page(s) have un-extracted edges" | `gbrain extract --stale --dry-run --json`, then on the host `gbrain extract --stale --catch-up [--source-id <id>]` | user above 120 s, else agent | none | dry run: `actionable: 0` |
 | Doctor `links_extraction_lag` says "N page(s) failed link extraction 3 runs in a row and are held", or `extract --stale` lists failed pages | Read each page's code (`unknown_source`: the page's source row is gone; restore the source or delete the page), fix the cause, then `gbrain extract --stale [--source-id <id>] --retry-held` | agent | none | `gbrain extract --stale --dry-run --json`: `held: 0` |
-| [Links into a folder went missing after a past permission or mount outage (`EACCES`/`EIO`), while `doctor --only links_extraction_lag` and `extract --stale` show nothing stale](#unreadable-folder-dropped-links) | restore permissions (or add a subtree `sync.exclude` glob), then run `gbrain extract all --source db` (preferred) or `gbrain extract all --source fs --dir <repo>`; run `gbrain sync --full` only if files inside the unreadable folder were also missed | agent | none | `gbrain backlinks <target-slug>` or `gbrain entity <slug>` shows the restored links |
+| [Links into a folder went missing after a past permission or mount outage (`EACCES`/`EIO`), while `doctor --only links_extraction_lag` and `extract --stale` show nothing stale](#unreadable-folder-dropped-links) | restore permissions (or append a subtree glob to `sync.exclude`), then run `gbrain extract links --source db [--source-id <id>]` (preferred) or `gbrain extract links --source fs --dir <git-root> [--source-id <id>]`; run `gbrain sync --full` only if files inside the unreadable folder were also missed | agent | none | `gbrain backlinks <target-slug>` or `gbrain entity <slug>` shows the restored links |
 | `gbrain apply-migrations --yes` or `gbrain upgrade` stops with `Migration <N> … exhausted retries` / SQLSTATE 57014 and the schema stays behind (`migrations_pending`, reason `still_behind`) | upgrade first (#7108: long backfills run in committed batches), then follow the error's or doctor `schema_version`'s `fix` ([migration statement timeout](#migration-statement-timeout)) | agent; a longer `--statement-timeout` or ending a session only after the user agrees | none for a rerun | `gbrain doctor --only schema_version --json` |
 | `gbrain apply-migrations`, `gbrain upgrade` or `gbrain init` stops with `foreign_table` ("`<schema>.<table>.<column>` is `<type>`, but gbrain's `<table>` needs `<type>`"), or an older release stopped at v210 with `operator does not exist: timestamp with time zone > bigint` | a table another application created under one of gbrain's names (`oauth_tokens`, `oauth_clients`, `oauth_codes`) is in the same schema; nothing was changed. Ask the user, then move that table or give gbrain its own database ([foreign table](#foreign-table)) and run `gbrain apply-migrations --force-schema --yes` | user (the other application's table); agent for the rerun | none for the rerun | `gbrain doctor --only schema_version --json` |
 | A gbrain call failed with a code you don't recognize | follow `fix.next` ([protocol](../protocol/AGENT_OPERATOR_v1.md)); `gbrain errors <code>` | agent | as the fix's `consent` | the fix's `verify` |
@@ -4640,22 +4640,23 @@ GBrain fails loudly instead of silently treating a blocked volume as an empty di
 
 Current builds fail closed when directory or nested-metafile enumeration hits `EACCES`, `EPERM`, or `EIO`: incremental `gbrain sync` holds `last_commit`, preserves saved links, leaves affected pages stale, and recovers automatically on the next ordinary `gbrain sync` after permissions return.
 
-**Why pre-fix damage is invisible to `doctor` and `extract --stale`:** on builds prior to this fix, incremental `gbrain sync` and `gbrain extract --source fs` swallowed directory read errors, built a truncated slug set, pruned saved links pointing into the unreadable folder, and still stamped affected pages fresh (`links_extracted_at >= updated_at`) while advancing `last_commit`. Because those pages look fresh, neither `gbrain doctor --only links_extraction_lag` nor `gbrain extract --stale` flags or re-extracts them.
+**Why pre-fix damage is invisible to `doctor` and `extract --stale`:** on builds prior to this fix, incremental `gbrain sync` and `gbrain extract --source fs` swallowed directory read errors, built a truncated slug set, pruned saved links pointing into the unreadable folder, and still stamped affected pages fresh (`links_extracted_at >= updated_at`); incremental `gbrain sync` also advanced `last_commit`. Because those pages look fresh, neither `gbrain doctor --only links_extraction_lag` nor `gbrain extract --stale` flags or re-extracts them.
 
 **How to recover a previously affected brain (unaffected brains need no action):**
 
-1. Restore directory and file permissions on disk first. If a folder is intentionally unreadable and should never be synced or extracted, exclude its full subtree instead:
+1. Restore directory and file permissions on disk first. If a folder is intentionally unreadable and should never be synced or extracted, inspect any existing `sync.exclude` entries and append the folder's full subtree glob (because `config set` replaces the whole value):
    ```bash
-   gbrain config set sync.exclude "<folder>/**"
+   gbrain config get sync.exclude
+   gbrain config set sync.exclude "<existing>,<folder>/**"
    ```
-2. Rebuild links across all pages without waiting for staleness stamps:
-   - **Preferred (reads stored pages directly from the database across PGLite and PostgreSQL, independent of local checkout state):**
+2. Rebuild links across all pages without relying on staleness stamps (use `extract links`, not `extract all --source fs`, because `extract all --source fs` drains only stale pages on managed brains):
+   - **Preferred (reads stored pages directly from the database across PGLite and PostgreSQL, works on both managed and classic brains and scoped sources, and avoids timeline writer-host checks):**
      ```bash
-     gbrain extract all --source db [--source-id <id>]
+     gbrain extract links --source db [--source-id <id>]
      ```
-   - **Filesystem alternative (once local permissions are restored; now fails closed if any in-scope path remains unreadable):**
+   - **Filesystem alternative (once local permissions are restored; walks the Git root and fails closed if any in-scope path remains unreadable; prefer `--source db` for subpath-scoped sources):**
      ```bash
-     gbrain extract all --source fs --dir <repo> [--source-id <id>]
+     gbrain extract links --source fs --dir <git-root> [--source-id <id>]
      ```
 3. Run `gbrain sync --full [--source <id>]` **only** if markdown files inside the formerly unreadable folder were also missed during import. When target pages were already in the database before the outage, step 2 alone restores the missing links.
 4. Verify restored edges with `gbrain backlinks <target-slug>` or `gbrain entity <slug>`.

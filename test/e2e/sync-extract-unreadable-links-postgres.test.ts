@@ -206,52 +206,62 @@ describeIfDB('#12922 (Postgres 16 E2E): unreadable folders preserve links in inc
     expect(await f.isAliceStale()).toBe(false);
   }, 120_000);
 
-  test('pre-fix damaged synthetic brain (wiped link with fresh links_extracted_at) is skipped by extract --stale and recovered by extract all --source db and --source fs on Postgres 16', async () => {
-    // Case A: recovery via `gbrain extract all --source db` on Postgres 16
+  test('pre-fix damaged synthetic brain (wiped link with fresh links_extracted_at) is skipped by extract --stale and recovered by extract links --source db and --source fs on classic and managed Postgres 16', async () => {
+    const damageSource = async (f: Awaited<ReturnType<typeof createPgLinkedFixture>>) => {
+      expect(await f.aliceLinks()).toEqual(['companies/acme-example', 'people/bob-example']);
+      await engine.executeRaw(
+        `DELETE FROM links l USING pages f, pages t WHERE l.from_page_id = f.id AND l.to_page_id = t.id AND f.source_id = $1 AND f.slug = 'people/alice-example' AND t.slug = 'companies/acme-example'`,
+        [f.sourceId],
+      );
+      await engine.executeRaw(
+        `UPDATE pages SET links_extracted_at = NOW() + INTERVAL '5 seconds' WHERE source_id = $1`,
+        [f.sourceId],
+      );
+      expect(await f.aliceLinks()).toEqual(['people/bob-example']);
+      expect(await f.isAliceStale()).toBe(false);
+      const staleRun = await extractStaleFromDB(engine, { dryRun: false, jsonMode: true, quiet: true, sourceIdFilter: f.sourceId, catchUp: false });
+      expect(staleRun.pagesProcessed).toBe(0);
+      expect(await f.aliceLinks()).toEqual(['people/bob-example']);
+    };
+
+    // Case A (classic PG16): `gbrain extract links --source db --source-id <id>`
     const fDb = await createPgLinkedFixture();
-    expect(await fDb.aliceLinks()).toEqual(['companies/acme-example', 'people/bob-example']);
-    await engine.executeRaw(
-      `DELETE FROM links l USING pages f, pages t WHERE l.from_page_id = f.id AND l.to_page_id = t.id AND f.source_id = $1 AND f.slug = 'people/alice-example' AND t.slug = 'companies/acme-example'`,
-      [fDb.sourceId],
-    );
-    await engine.executeRaw(
-      `UPDATE pages SET links_extracted_at = NOW() + INTERVAL '5 seconds' WHERE source_id = $1`,
-      [fDb.sourceId],
-    );
-    expect(await fDb.aliceLinks()).toEqual(['people/bob-example']);
-    expect(await fDb.isAliceStale()).toBe(false);
-
-    const staleDb = await extractStaleFromDB(engine, { dryRun: false, jsonMode: true, quiet: true, sourceIdFilter: fDb.sourceId, catchUp: false });
-    expect(staleDb.pagesProcessed).toBe(0);
-    expect(await fDb.aliceLinks()).toEqual(['people/bob-example']);
-
+    await damageSource(fDb);
     const logSpy = spyOn(console, 'log').mockImplementation(() => {});
     try {
-      await runExtract(engine, ['all', '--source', 'db', '--source-id', fDb.sourceId, '--json'], { remote: false });
+      await runExtract(engine, ['links', '--source', 'db', '--source-id', fDb.sourceId, '--json'], { remote: false });
     } finally {
       logSpy.mockRestore();
     }
     expect(await fDb.aliceLinks()).toEqual(['companies/acme-example', 'people/bob-example']);
-    expect(await fDb.isAliceStale()).toBe(false);
 
-    // Case B: recovery via `gbrain extract all --source fs --dir <repo>` on Postgres 16
+    // Case B (classic PG16): `gbrain extract links --source fs --dir <repo>`
     const fFs = await createPgLinkedFixture();
-    await engine.executeRaw(
-      `DELETE FROM links l USING pages f, pages t WHERE l.from_page_id = f.id AND l.to_page_id = t.id AND f.source_id = $1 AND f.slug = 'people/alice-example' AND t.slug = 'companies/acme-example'`,
-      [fFs.sourceId],
-    );
-    await engine.executeRaw(
-      `UPDATE pages SET links_extracted_at = NOW() + INTERVAL '5 seconds' WHERE source_id = $1`,
-      [fFs.sourceId],
-    );
-    expect(await fFs.isAliceStale()).toBe(false);
-    const staleFs = await extractStaleFromDB(engine, { dryRun: false, jsonMode: true, quiet: true, sourceIdFilter: fFs.sourceId, catchUp: false });
-    expect(staleFs.pagesProcessed).toBe(0);
-    expect(await fFs.aliceLinks()).toEqual(['people/bob-example']);
-
-    const fsRecovered = await runExtractCore(engine, { dir: fFs.repoPath, mode: 'all', sourceId: fFs.sourceId, quiet: true });
+    await damageSource(fFs);
+    const fsRecovered = await runExtractCore(engine, { dir: fFs.repoPath, mode: 'links', sourceId: fFs.sourceId, quiet: true });
     expect(fsRecovered.pages_processed).toBe(4);
     expect(await fFs.aliceLinks()).toEqual(['companies/acme-example', 'people/bob-example']);
-    expect(await fFs.isAliceStale()).toBe(false);
+
+    // Case C (managed PG16, persistence_brain.enabled = true): BOTH `extract links --source db` and `--source fs` recover cleanly.
+    const fManagedDb = await createPgLinkedFixture();
+    const fManagedFs = await createPgLinkedFixture();
+    await engine.executeRaw('UPDATE persistence_brain SET enabled = true WHERE singleton = 1');
+    try {
+      await damageSource(fManagedDb);
+      const logSpy2 = spyOn(console, 'log').mockImplementation(() => {});
+      try {
+        await runExtract(engine, ['links', '--source', 'db', '--source-id', fManagedDb.sourceId, '--json'], { remote: false });
+      } finally {
+        logSpy2.mockRestore();
+      }
+      expect(await fManagedDb.aliceLinks()).toEqual(['companies/acme-example', 'people/bob-example']);
+
+      await damageSource(fManagedFs);
+      const managedFsRes = await runExtractCore(engine, { dir: fManagedFs.repoPath, mode: 'links', sourceId: fManagedFs.sourceId, quiet: true });
+      expect(managedFsRes.pages_processed).toBe(4);
+      expect(await fManagedFs.aliceLinks()).toEqual(['companies/acme-example', 'people/bob-example']);
+    } finally {
+      await engine.executeRaw('UPDATE persistence_brain SET enabled = false WHERE singleton = 1');
+    }
   }, 120_000);
 });
