@@ -31,6 +31,7 @@ import { hasScope, operationScopesAllowed } from '../core/scope.ts';
 import { summarizeMcpParams, dispatchToolCall, requestLogStatusForResult, requestMetaSessionId, hotMemoryOffIn, hotMemoryOnIn, includeMetaIn, acceptedPendingReceipt, unknownToolEnvelope, errorResult, dispatchRenderContext, grantBlockedNotices, admitNotices, audienceRefusal, type ToolResult } from '../mcp/dispatch.ts';
 import { toAgentError } from '../core/agent-output.ts';
 import { STATUS_TOOL_NAME, statusModeOf, statusToolResult } from '../mcp/status-mode.ts';
+import { continuityWorkerRefusal } from '../mcp/continuity-guard.ts';
 import { publishGatesFromDisabled } from '../core/ops/callable.ts';
 import { scopeDeniedError } from '../core/ops/op-fix.ts';
 import { resolveStrictParamsMode } from '../mcp/validate-params.ts';
@@ -483,6 +484,8 @@ async function callMcpTool(ctx: ServeHttpContext, state: McpRequestState, reques
   // A server that recovered from status-only mode answers clients still holding the status tool list (never listed).
   const statusMode = name === STATUS_TOOL_NAME ? statusModeOf(engine) : null;
   if (statusMode && hasScope(authInfo.scopes, 'read')) return statusToolResult(statusMode, 'http');
+  const continuityRefusal = continuityWorkerRefusal(name, true, request.params.arguments as Record<string, unknown> | undefined);
+  if (continuityRefusal) return qmMemoryToolResult(name, continuityRefusal, state.actorHeader != null);
   const op = mcpOperations.find(o => o.name === name);
   if (!op) {
     return qmMemoryToolResult(name, await rejectUnknownMcpOperation(ctx, state, name, requestMetaSessionId(request.params)), state.actorHeader != null);

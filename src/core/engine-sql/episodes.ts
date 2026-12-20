@@ -194,6 +194,14 @@ export class EpisodeStore {
     return { count: Number(row.count), bytes: Number(row.bytes), expiry: row.expiry ? new Date(row.expiry).toISOString() : null };
   }
 
+  async hasExpired(e: EpisodeEnrollment): Promise<boolean> {
+    const rows = await this.db.executeRaw(
+      'SELECT 1 FROM episode_evidence WHERE epoch=$1 AND expires_at <= $2::timestamptz LIMIT 1',
+      [e.epoch, e.clock],
+    );
+    return rows.length > 0;
+  }
+
   async prune(e: EpisodeEnrollment) {
     const [result] = await this.db.executeRaw<{removed: number; sealed: number}>(
       `WITH expired AS (

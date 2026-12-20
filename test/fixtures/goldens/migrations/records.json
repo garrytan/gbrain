@@ -10,7 +10,6 @@
     "helpers": {
       "ACTIVATION_SERVED_REVISION": "4ae2affe24656313c50011f09ed465dd8a9bc48b6d5af255ff39a06070d82e66",
       "ALIAS_TABLES": "cddd37c636af42d862c08ca7754a57dfe9d12576b769fa8f74a5f02c803f67a0",
-      "ALTER_TABLE_ATOMIC_SQL": "eac18455d24ad5b40addad814416051955c3cdd4f51701430b341f867a3a2fd3",
       "BELIEF_FACTS_STREAM_INDEX": "9e4491eb9e0b94924a58deea3feff1b315ec0efd25a77a4e6515b362beffbc92",
       "BOUNDED_TIMELINE_CHECKPOINT": "385c4da3e28732343148795d6e9a86670813a7a7cfa1e52f8a5bb494680a3c0d",
       "CHECKPOINT": "3c6ff909363c4ba1c9d730e748654ab90aa07549ddf4bf36b8f93c5f4ea3680b",
@@ -43,8 +42,6 @@
       "PAGES_SOURCE_CREATED_INDEX": "33411b4d6fc2287ee8fa37b1ebf2cc36a076101dbd3f3f6ac492aed06288513a",
       "PAGES_SOURCE_LOWER_PATH_INDEX": "61ef929fe24aad4e6dbcf76f67e208cee261038e9d4b1569e9ea54d02d3f93e7",
       "PAGES_TITLE_SEARCH_INDEX": "27e8e1a6c9a2069ee6c6af6fa99b9a7e9e9c118c7a933ffa80ba1864bf68baa3",
-      "PAGE_EXTRACTION_STATE_AUTHORITY_REQ_INDEX": "610cd9bea49b41095379a299c2a56bbc3ab9363499d80db136a3d0be41743179",
-      "PAGE_EXTRACTION_STATE_DUE_INDEX": "7262dbc3c428a9a9c810be96ecb74d67ffa78768b1bd674e318c581923fd62d2",
       "PAGE_TIMELINE_FTS_MAX_CHARS": "f7d29264f4144976bbe2e1ded0251095b638175f8e1d711c36f1e80d2263e172",
       "PERSISTENCE_COMMITTED_SEEN_INDEX": "862acc1c7b18e7573e025d0a9f45809facb1e793b717f6b7b7f7f4df48863a8c",
       "PERSISTENCE_COMMITTED_WATERMARK_INDEX": "f472fa0acb542c1caebaaa3bc69fb2da1647e5e201239429fc02ccef0d669533",
@@ -65,8 +62,6 @@
       "PERSISTENCE_SYNC_WATERMARK_INDEX": "93523954a30e8483717f07ec97a3e0cd062b15d8a60cc759281054b06c23bb40",
       "PLANNER_REPAIR_TABLES": "008725595e099adba279d4292661eb4a59930b777c35db43c340220f7f12e093",
       "POSTGRES_15_GATE": "09c990d8c0bd6e4ebeb3b897477748609035b0e695b5b2c6a9bf7539f7352193",
-      "SEED_GRANDFATHER_CUTOFF_SQL": "3de4849ac0132ce87566156cccb34a3ad962d4540dbe89a64a3cee2c5ba2620d",
-      "SEED_IDLE_WATERMARKED_SQL": "c9c1eed225c5886581051afed05538459b8e8f5f2ca074616d238e3870ba9d41",
       "SPELLING_KEY_INDEX": "b628f88d0108db25686d3d4f2c9ac694d4e65c015b771831162e60889e876ab1",
       "SPELLING_KEY_INDEX_SQL": "33d4476063b14d9b8df54b55b659242f622ab796cc7f262549f1dff4907f5ae5",
       "TABLES": "3fc77a0fccb525f9b791098f9eae27b19adaa3f5dadbabcff2a719137cbc3ef8",
@@ -5902,40 +5897,15 @@
         "version": 356
       },
       {
-        "handler": {
-          "form": "arrow",
-          "helpers": [
-            "ALTER_TABLE_ATOMIC_SQL",
-            "PAGE_EXTRACTION_STATE_AUTHORITY_REQ_INDEX",
-            "PAGE_EXTRACTION_STATE_DUE_INDEX",
-            "PLANNER_REPAIR_TABLES",
-            "SEED_GRANDFATHER_CUTOFF_SQL",
-            "SEED_IDLE_WATERMARKED_SQL",
-            "analyzeAfterIndexBuild",
-            "analyzeDeferred",
-            "analyzeYieldingToVacuum",
-            "buildIndexOnline",
-            "buildIndexesOnlineOrStop",
-            "dropInvalidConcurrentIndex",
-            "indexBuildingError",
-            "lockTableForAnalyze",
-            "migrationNotice",
-            "migrationStatementTimeoutMs",
-            "quietMigrationNotices",
-            "runMigrationStatement",
-            "tableRows",
-            "withSchemaLockTimeout"
-          ],
-          "sha256": "553cfb9e9f68405ce54fe2ac967277271ea8f72fcf24aa659b1b2a6b7b77d593"
-        },
+        "handler": "absent",
         "idempotent": true,
-        "name": "derived_coverage_state",
+        "name": "continuity_ledger",
         "sql": {
-          "length": 0,
-          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          "length": 3601,
+          "sha256": "1c21fe1bc692a4a9322f0f7feb6071ada57fcd439fb38ab05db90680fc509ed7"
         },
         "sqlFor": "absent",
-        "transaction": false,
+        "transaction": "absent",
         "verify": "absent",
         "version": 357
       }

@@ -30,6 +30,7 @@ import {
   type ConnectionsServiceDeps,
 } from './serve-http-connections-service.ts';
 import { createAdminLimiters } from './serve-http-admin-limits.ts';
+import { getOrCreateAdminCsrfForSession } from './serve-http-admin-csrf.ts';
 import type { ServeHttpContext } from './serve-http.ts';
 
 const MAX_BODY_BYTES = 64 * 1024;
@@ -393,9 +394,7 @@ export function mountAdminConnections(
     ttlMs: depsOverride.idempotencyTtlMs,
     now: depsOverride.now,
   });
-  const csrfSecret = randomBytes(32);
-  const csrfForSession = (sessionId: string): string =>
-    createHmac('sha256', csrfSecret).update(sessionId).digest('hex');
+  const csrfForSession = getOrCreateAdminCsrfForSession(app);
   const log = depsOverride.log ?? ((line: string) => { console.error(line); });
   const fallbackLimits = (!adminLimits?.connections || !adminLimits?.oauthCallback)
     ? createAdminLimiters()
@@ -426,6 +425,7 @@ export function mountAdminConnections(
         csrf_token: csrfForSession(sessionFromReq(req)),
         features: {
           connections_v1: true,
+          continuity_v1: true,
           async_vault_lock: true,
           save_unverified: true,
           oauth_completion_ticket: true,
