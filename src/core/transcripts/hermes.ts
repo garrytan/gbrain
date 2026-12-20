@@ -25,7 +25,7 @@ import {
   openHermesSnapshot,
   type HermesCachedSessionRow,
   type HermesSessionDedupCache,
-  type HermesSessionSeenSets,
+  type HermesSessionForest,
 } from './hermes-snapshot.ts';
 import type { HostSpecTarget } from '../bootstrap/host-specs.ts';
 import { archiveMessageId } from './archive-message-id.ts';
@@ -232,7 +232,6 @@ function recordFilteredHermesMessage(
   timestamp: string,
   ...texts: Array<string | null | undefined>
 ): void {
-  if (!timestamp) return;
   for (const text of texts) {
     if (!text) continue;
     target.add(archiveMessageId({ role, timestamp, text }));
@@ -251,14 +250,12 @@ interface MessageRow {
   _compressed_summary: unknown;
 }
 
-const HERMES_ANCESTOR_CHECKPOINT_STRIDE = 32;
-const HERMES_MAX_ANCESTOR_CHECKPOINTS = 16;
-
 function hermesDedupDigest(...parts: string[]): string {
   const hash = createHash('sha256');
-  for (let i = 0; i < parts.length; i++) {
-    if (i > 0) hash.update('\u0000');
-    hash.update(parts[i]!);
+  for (const part of parts) {
+    hash.update(String(part.length));
+    hash.update(':');
+    hash.update(part);
   }
   return hash.digest('hex').slice(0, 32);
 }
@@ -279,22 +276,12 @@ function rotateCycleEarliestFirst(cycleChildToParent: SessionRow[]): SessionRow[
   return [...reversed.slice(earliestIdx), ...reversed.slice(0, earliestIdx)];
 }
 
-function orderHermesSessionsTopologically(rows: SessionRow[]): {
-  ordered: SessionRow[];
-  ancestorsById: Map<string, string[]>;
-  cycleIds: Set<string>;
-  referencedParentIds: Set<string>;
-} {
+function buildHermesSessionForest(rows: SessionRow[]): HermesSessionForest {
   const validRows = rows.filter((r) => typeof r.id === 'string' && r.id.length > 0);
   const byId = new Map(validRows.map((r) => [r.id, r]));
-  const referencedParentIds = new Set<string>();
-  for (const r of validRows) {
-    const pid = normalizeParentSessionId(r.parent_session_id, r.id);
-    if (pid && byId.has(pid)) referencedParentIds.add(pid);
-  }
   const done = new Set<string>();
-  const cycleIds = new Set<string>();
   const ordered: SessionRow[] = [];
+  const effectiveParentById = new Map<string, string | null>();
 
   for (const start of validRows) {
     if (done.has(start.id)) continue;
@@ -314,154 +301,138 @@ function orderHermesSessionsTopologically(rows: SessionRow[]): {
       cur = parentId ? byId.get(parentId) : undefined;
     }
     if (cycleIdx >= 0) {
-      for (const r of walked.slice(cycleIdx)) cycleIds.add(r.id);
-    }
-    const batch =
-      cycleIdx >= 0
-        ? [...rotateCycleEarliestFirst(walked.slice(cycleIdx)), ...walked.slice(0, cycleIdx).reverse()]
-        : walked.slice().reverse();
-    for (const row of batch) {
-      if (done.has(row.id)) continue;
-      done.add(row.id);
-      ordered.push(row);
+      const rotated = rotateCycleEarliestFirst(walked.slice(cycleIdx));
+      for (let i = 0; i < rotated.length; i++) {
+        const row = rotated[i]!;
+        if (done.has(row.id)) continue;
+        done.add(row.id);
+        ordered.push(row);
+        effectiveParentById.set(row.id, i === 0 ? null : rotated[i - 1]!.id);
+      }
+      for (let i = cycleIdx - 1; i >= 0; i--) {
+        const row = walked[i]!;
+        if (done.has(row.id)) continue;
+        done.add(row.id);
+        ordered.push(row);
+        const pid = normalizeParentSessionId(row.parent_session_id, row.id);
+        effectiveParentById.set(row.id, pid && byId.has(pid) ? pid : null);
+      }
+    } else {
+      for (let i = walked.length - 1; i >= 0; i--) {
+        const row = walked[i]!;
+        if (done.has(row.id)) continue;
+        done.add(row.id);
+        ordered.push(row);
+        const pid = normalizeParentSessionId(row.parent_session_id, row.id);
+        effectiveParentById.set(row.id, pid && byId.has(pid) ? pid : null);
+      }
     }
   }
 
-  const processed = new Set<string>();
-  const ancestorsById = new Map<string, string[]>();
+  const referencedParentIds = new Set<string>();
+  const childrenById = new Map<string, string[]>();
+  const roots: string[] = [];
   for (const row of ordered) {
-    const ancestors: string[] = [];
-    const seen = new Set<string>([row.id]);
-    let parentId = normalizeParentSessionId(row.parent_session_id, row.id);
-    while (parentId && !seen.has(parentId) && processed.has(parentId)) {
-      seen.add(parentId);
-      ancestors.push(parentId);
-      const parentRow = byId.get(parentId);
-      parentId = parentRow ? normalizeParentSessionId(parentRow.parent_session_id, parentRow.id) : null;
-    }
-    ancestorsById.set(row.id, ancestors);
-    processed.add(row.id);
-  }
-  return { ordered, ancestorsById, cycleIds, referencedParentIds };
-}
-
-function getHermesReferencedParentIds(
-  db: Database,
-  hasParentSessionId: boolean,
-  dedupCache: HermesSessionDedupCache,
-): Set<string> {
-  if (dedupCache.referencedParentIds !== null) return dedupCache.referencedParentIds;
-  const set = new Set<string>();
-  if (hasParentSessionId) {
-    const refParentsSql = 'SELECT id, parent_session_id FROM sessions WHERE parent_session_id IS NOT NULL';
-    for (const r of db.query<{ id: string; parent_session_id: string | null }, []>(refParentsSql).all()) {
-      const pid = normalizeParentSessionId(r.parent_session_id, r.id);
-      if (pid) set.add(pid);
+    const ep = effectiveParentById.get(row.id) ?? null;
+    if (ep) {
+      referencedParentIds.add(ep);
+      let kids = childrenById.get(ep);
+      if (!kids) {
+        kids = [];
+        childrenById.set(ep, kids);
+      }
+      kids.push(row.id);
+    } else {
+      roots.push(row.id);
     }
   }
-  dedupCache.referencedParentIds = set;
-  return set;
+
+  const tinById = new Map<string, number>();
+  const toutByTin = new Int32Array(ordered.length);
+  let timer = 0;
+  const stack: Array<{ id: string; nextChild: number; tin: number }> = [];
+  for (const rootId of roots) {
+    const rootTin = timer++;
+    tinById.set(rootId, rootTin);
+    stack.push({ id: rootId, nextChild: 0, tin: rootTin });
+    while (stack.length > 0) {
+      const top = stack[stack.length - 1]!;
+      const kids = childrenById.get(top.id);
+      if (kids && top.nextChild < kids.length) {
+        const childId = kids[top.nextChild++]!;
+        const childTin = timer++;
+        tinById.set(childId, childTin);
+        stack.push({ id: childId, nextChild: 0, tin: childTin });
+      } else {
+        toutByTin[top.tin] = timer - 1;
+        stack.pop();
+      }
+    }
+  }
+  return { ordered, byId, effectiveParentById, tinById, toutByTin, referencedParentIds };
 }
 
-function loadHermesTargetChain(
+function getHermesSessionForest(
   db: Database,
   parentSessionIdExpr: string,
-  targetSessionId: string,
   dedupCache: HermesSessionDedupCache,
-): { chain: SessionRow[]; cycleIds: Set<string> } | null {
-  let byIdQuery: ReturnType<Database['query']> | null = null;
-  const getSessionRow = (id: string): SessionRow | null => {
-    if (dedupCache.sessionsById.has(id)) return dedupCache.sessionsById.get(id) ?? null;
-    if (!byIdQuery) {
-      const sessionByIdSql =
-        'SELECT id, title, display_name, started_at, cwd, model, source, ' + parentSessionIdExpr + ' FROM sessions WHERE id = ?';
-      byIdQuery = db.query<SessionRow, [string]>(sessionByIdSql);
-    }
-    const found = (byIdQuery.get(id) as SessionRow | null | undefined) ?? null;
-    dedupCache.sessionsById.set(id, found && typeof found.id === 'string' && found.id ? found : null);
-    return dedupCache.sessionsById.get(id) ?? null;
-  };
-  const target = getSessionRow(targetSessionId);
-  if (!target) return null;
-
-  const walked: SessionRow[] = [];
-  const walkedIdx = new Map<string, number>();
-  let cur: SessionRow | null = target;
-  let cycleIdx = -1;
-  while (cur) {
-    const existing = walkedIdx.get(cur.id);
-    if (existing !== undefined) {
-      cycleIdx = existing;
-      break;
-    }
-    walkedIdx.set(cur.id, walked.length);
-    walked.push(cur);
-    const parentId = normalizeParentSessionId(cur.parent_session_id, cur.id);
-    cur = parentId ? getSessionRow(parentId) : null;
+): HermesSessionForest {
+  if (!dedupCache.forest) {
+    const allSessionsSql =
+      'SELECT id, title, display_name, started_at, cwd, model, source, ' +
+      parentSessionIdExpr +
+      ' FROM sessions ORDER BY started_at, id';
+    dedupCache.forest = buildHermesSessionForest(db.query<SessionRow, []>(allSessionsSql).all());
   }
-
-  const cycleIds = new Set<string>();
-  let chain: SessionRow[];
-  if (cycleIdx >= 0) {
-    const cycleSlice = walked.slice(cycleIdx);
-    for (const r of cycleSlice) cycleIds.add(r.id);
-    const rotated = rotateCycleEarliestFirst(cycleSlice);
-    if (cycleIdx === 0) {
-      const targetPos = rotated.findIndex((r) => r.id === target.id);
-      chain = rotated.slice(0, targetPos + 1);
-    } else {
-      chain = [...rotated, ...walked.slice(0, cycleIdx).reverse()];
-    }
-  } else {
-    chain = walked.slice().reverse();
-  }
-  return { chain, cycleIds };
+  return dedupCache.forest;
 }
 
-function recordAncestorCheckpoint(
-  dedupCache: HermesSessionDedupCache,
-  sessionId: string,
-  ownSeen: HermesSessionSeenSets,
-  ancestorIds: readonly string[],
-  cycleIds: ReadonlySet<string>,
-): void {
-  if (
-    ancestorIds.length === 0 ||
-    ancestorIds.length % HERMES_ANCESTOR_CHECKPOINT_STRIDE !== 0 ||
-    dedupCache.checkpoints.has(sessionId) ||
-    cycleIds.has(sessionId) ||
-    ancestorIds.some((id) => cycleIds.has(id))
-  ) {
-    return;
+function buildTargetChainFromForest(forest: HermesSessionForest, targetSessionId: string): SessionRow[] {
+  const target = forest.byId.get(targetSessionId);
+  if (!target) return [];
+  const reversed: SessionRow[] = [];
+  let cur: SessionRow | undefined = target;
+  while (cur) {
+    reversed.push(cur);
+    const parentId: string | null = forest.effectiveParentById.get(cur.id) ?? null;
+    cur = parentId ? forest.byId.get(parentId) : undefined;
   }
-  const uidKeys = new Set<string>(ownSeen.uidKeys);
-  const undatedUidKeys = new Set<string>(ownSeen.undatedUidKeys);
-  const exactKeys = new Set<string>(ownSeen.exactKeys);
-  for (const ancestorId of ancestorIds) {
-    const cp = dedupCache.checkpoints.get(ancestorId);
-    if (cp) {
-      for (const k of cp.uidKeys) uidKeys.add(k);
-      for (const k of cp.undatedUidKeys) undatedUidKeys.add(k);
-      for (const k of cp.exactKeys) exactKeys.add(k);
-      break;
-    }
-    const own = dedupCache.ownBySession.get(ancestorId);
-    if (own) {
-      for (const k of own.uidKeys) uidKeys.add(k);
-      for (const k of own.undatedUidKeys) undatedUidKeys.add(k);
-      for (const k of own.exactKeys) exactKeys.add(k);
-    }
+  return reversed.reverse();
+}
+
+function hasAncestorTin(
+  index: Map<string, number | number[]>,
+  key: string,
+  nodeTin: number,
+  nodeTout: number,
+  toutByTin: Int32Array,
+): boolean {
+  const entry = index.get(key);
+  if (entry === undefined) return false;
+  if (typeof entry === 'number') return entry < nodeTin && toutByTin[entry]! >= nodeTout;
+  for (let i = 0; i < entry.length; i++) {
+    const t = entry[i]!;
+    if (t < nodeTin && toutByTin[t]! >= nodeTout) return true;
   }
-  if (dedupCache.checkpoints.size >= HERMES_MAX_ANCESTOR_CHECKPOINTS) {
-    const oldestKey = dedupCache.checkpoints.keys().next().value;
-    if (oldestKey !== undefined) dedupCache.checkpoints.delete(oldestKey);
+  return false;
+}
+
+function recordKeyTin(index: Map<string, number | number[]>, key: string, tin: number): void {
+  const existing = index.get(key);
+  if (existing === undefined) {
+    index.set(key, tin);
+  } else if (typeof existing === 'number') {
+    if (existing !== tin) index.set(key, [existing, tin]);
+  } else if (existing[existing.length - 1] !== tin) {
+    existing.push(tin);
   }
-  dedupCache.checkpoints.set(sessionId, { uidKeys, undatedUidKeys, exactKeys });
 }
 
 interface ParseHermesSessionResult {
   built: ParsedSession | null;
-  ownSeen: HermesSessionSeenSets;
+  ownUidKeys: Set<string>;
+  ownUndatedUidKeys: Set<string>;
+  ownExactKeys: Set<string> | null;
   filteredSyntheticRows: number;
   dedupedCarriedRows: number;
   unexplainedEmptyRows: number;
@@ -471,18 +442,21 @@ function parseHermesSession(
   row: SessionRow,
   path: string,
   rows: MessageRow[],
-  ancestorIds: readonly string[],
+  forest: HermesSessionForest,
   dedupCache: HermesSessionDedupCache,
+  collectForCache: boolean,
 ): ParseHermesSessionResult {
   const messages: TranscriptMessage[] = [];
   const filteredMessageIds = new Set<string>();
   const notices: { before: number; text: string }[] = [];
   const isolatedSummaries: string[] = [];
-  const ownSeen: HermesSessionSeenSets = {
-    uidKeys: new Set<string>(),
-    undatedUidKeys: new Set<string>(),
-    exactKeys: new Set<string>(),
-  };
+  const ownUidKeys = new Set<string>();
+  const ownUndatedUidKeys = new Set<string>();
+  const ownExactKeys = collectForCache ? new Set<string>() : null;
+  const nodeTin = forest.tinById.get(row.id) ?? 0;
+  const nodeTout = forest.toutByTin[nodeTin] ?? nodeTin;
+  const hasAncestor = forest.effectiveParentById.get(row.id) !== null;
+  const needExactKey = hasAncestor || collectForCache;
   const parentSessionId = normalizeParentSessionId(row.parent_session_id, row.id);
   const raw: Record<string, unknown> = {
     session_id: row.id,
@@ -493,32 +467,18 @@ function parseHermesSession(
   };
 
   const hasSeenUidKey = (key: string, dated: boolean): boolean => {
-    if (ownSeen.uidKeys.has(key)) return true;
-    for (const ancestorId of ancestorIds) {
-      const cp = dedupCache.checkpoints.get(ancestorId);
-      if (cp) {
-        if (cp.uidKeys.has(key)) return true;
-        break;
-      }
-      if (dedupCache.ownBySession.get(ancestorId)?.uidKeys.has(key)) return true;
+    if (ownUidKeys.has(key)) return true;
+    if (hasAncestor && hasAncestorTin(dedupCache.uidKeyTins, key, nodeTin, nodeTout, forest.toutByTin)) {
+      return true;
     }
     if (dated) return false;
-    if (ownSeen.undatedUidKeys.has(key)) return true;
-    for (const ancestorId of ancestorIds) {
-      const cp = dedupCache.checkpoints.get(ancestorId);
-      if (cp) return cp.undatedUidKeys.has(key);
-      if (dedupCache.ownBySession.get(ancestorId)?.undatedUidKeys.has(key)) return true;
-    }
-    return false;
+    return (
+      ownUndatedUidKeys.has(key) ||
+      (hasAncestor && hasAncestorTin(dedupCache.undatedUidKeyTins, key, nodeTin, nodeTout, forest.toutByTin))
+    );
   };
-  const hasAncestorExactKey = (key: string): boolean => {
-    for (const ancestorId of ancestorIds) {
-      const cp = dedupCache.checkpoints.get(ancestorId);
-      if (cp) return cp.exactKeys.has(key);
-      if (dedupCache.ownBySession.get(ancestorId)?.exactKeys.has(key)) return true;
-    }
-    return false;
-  };
+  const hasAncestorExactKey = (key: string): boolean =>
+    hasAncestor && hasAncestorTin(dedupCache.exactKeyTins, key, nodeTin, nodeTout, forest.toutByTin);
 
   let clarified = 0;
   let filteredSyntheticRows = 0;
@@ -534,7 +494,7 @@ function parseHermesSession(
       if (answers.length === 0) continue;
       const serialized = JSON.stringify(answers);
       const clarifyUidKey = uid ? hermesDedupDigest('clarify', uid, serialized) : null;
-      const clarifyExactKey = ts ? hermesDedupDigest('clarify-exact', ts, serialized) : null;
+      const clarifyExactKey = ts && needExactKey ? hermesDedupDigest('clarify-exact', ts, serialized) : null;
       const isDuplicateClarify =
         (clarifyUidKey !== null && hasSeenUidKey(clarifyUidKey, Boolean(ts))) ||
         (clarifyExactKey !== null && hasAncestorExactKey(clarifyExactKey));
@@ -543,17 +503,17 @@ function parseHermesSession(
         for (const answer of answers) {
           if (answer.question.trim()) {
             notices.push({ before: messages.length, text: answer.question });
-            if (ts) filteredMessageIds.add(archiveMessageId({ role: 'assistant', timestamp: ts, text: answer.question }));
+            filteredMessageIds.add(archiveMessageId({ role: 'assistant', timestamp: ts, text: answer.question }));
           }
           if (answer.text) {
             notices.push({ before: messages.length, text: answer.text });
-            if (ts) filteredMessageIds.add(archiveMessageId({ role: 'user', timestamp: ts, text: answer.text }));
+            filteredMessageIds.add(archiveMessageId({ role: 'user', timestamp: ts, text: answer.text }));
           }
         }
         continue;
       }
-      if (clarifyUidKey !== null) (ts ? ownSeen.uidKeys : ownSeen.undatedUidKeys).add(clarifyUidKey);
-      if (clarifyExactKey !== null) ownSeen.exactKeys.add(clarifyExactKey);
+      if (clarifyUidKey !== null) (ts ? ownUidKeys : ownUndatedUidKeys).add(clarifyUidKey);
+      if (clarifyExactKey !== null && ownExactKeys) ownExactKeys.add(clarifyExactKey);
       for (const answer of answers) {
         // The question the assistant asked comes first, so the answer reads in context; it is never user speech.
         if (answer.question.trim()) messages.push({ role: 'assistant', timestamp: ts, text: answer.question });
@@ -611,7 +571,7 @@ function parseHermesSession(
     }
 
     const uidKey = uid ? hermesDedupDigest(role, uid, outText) : null;
-    const exactKey = ts ? archiveMessageId({ role, timestamp: ts, text: outText }) : null;
+    const exactKey = ts && needExactKey ? archiveMessageId({ role, timestamp: ts, text: outText }) : null;
     const isCarriedCopy =
       (uidKey !== null && hasSeenUidKey(uidKey, Boolean(ts))) ||
       (exactKey !== null && hasAncestorExactKey(exactKey));
@@ -622,19 +582,19 @@ function parseHermesSession(
       continue;
     }
 
-    if (outText !== text && ts) {
+    if (outText !== text) {
       filteredMessageIds.add(archiveMessageId({ role, timestamp: ts, text }));
       if (afterCompaction && afterCompaction !== text && afterCompaction !== outText) {
         filteredMessageIds.add(archiveMessageId({ role, timestamp: ts, text: afterCompaction }));
       }
     }
-    if (uidKey !== null) (ts ? ownSeen.uidKeys : ownSeen.undatedUidKeys).add(uidKey);
-    if (exactKey !== null) ownSeen.exactKeys.add(exactKey);
+    if (uidKey !== null) (ts ? ownUidKeys : ownUndatedUidKeys).add(uidKey);
+    if (exactKey !== null && ownExactKeys) ownExactKeys.add(exactKey);
     messages.push({ role, timestamp: ts, text: outText });
   }
 
   for (const kept of messages) {
-    if (kept.timestamp) filteredMessageIds.delete(archiveMessageId(kept));
+    filteredMessageIds.delete(archiveMessageId(kept));
   }
 
   let built: ParsedSession | null = null;
@@ -660,7 +620,7 @@ function parseHermesSession(
     }
   }
 
-  return { built, ownSeen, filteredSyntheticRows, dedupedCarriedRows, unexplainedEmptyRows };
+  return { built, ownUidKeys, ownUndatedUidKeys, ownExactKeys, filteredSyntheticRows, dedupedCarriedRows, unexplainedEmptyRows };
 }
 
 /**
@@ -718,34 +678,15 @@ export const hermesAdapter: TranscriptAdapter = {
     let partialError: string | undefined;
     try {
       const dedupCache = handle.getSessionDedupCache();
-      let orderedSessions: SessionRow[];
-      let ancestorsById: Map<string, string[]> | null = null;
-      let cycleIds: Set<string>;
-      let referencedParentIds: Set<string>;
       const targetedMode = opts.sessionId !== undefined;
+      let forest: HermesSessionForest;
+      let orderedSessions: SessionRow[];
       try {
-        const { hasParentSessionId, parentSessionIdExpr } = handle.getSessionsSchema();
-        if (targetedMode) {
-          const loaded = loadHermesTargetChain(db, parentSessionIdExpr, opts.sessionId!, dedupCache);
-          orderedSessions = loaded ? loaded.chain : [];
-          cycleIds = loaded ? loaded.cycleIds : new Set();
-          referencedParentIds = orderedSessions.length > 0
-            ? getHermesReferencedParentIds(db, hasParentSessionId, dedupCache)
-            : new Set<string>();
-        } else {
-          const allSessionsSql =
-            'SELECT id, title, display_name, started_at, cwd, model, source, ' +
-            parentSessionIdExpr +
-            ' FROM sessions ORDER BY started_at, id';
-          const rawSessions = db.query<SessionRow, []>(allSessionsSql).all();
-          const topo = orderHermesSessionsTopologically(rawSessions);
-          orderedSessions = topo.ordered;
-          ancestorsById = topo.ancestorsById;
-          cycleIds = topo.cycleIds;
-          referencedParentIds = topo.referencedParentIds;
-          dedupCache.referencedParentIds = topo.referencedParentIds;
-          for (const s of orderedSessions) dedupCache.sessionsById.set(s.id, s);
-        }
+        const { parentSessionIdExpr } = handle.getSessionsSchema();
+        forest = getHermesSessionForest(db, parentSessionIdExpr, dedupCache);
+        orderedSessions = targetedMode
+          ? buildTargetChainFromForest(forest, opts.sessionId!)
+          : forest.ordered;
       } catch (err) {
         // Missing/renamed tables = host schema drift, not a crash.
         return {
@@ -769,8 +710,7 @@ export const hermesAdapter: TranscriptAdapter = {
             "AND role IN ('user','assistant') " + orderByTs;
         const msgQuery = db.query<MessageRow, [string]>(msgSql);
         let chainFailedReason: string | undefined;
-        for (let idx = 0; idx < orderedSessions.length; idx++) {
-          const row = orderedSessions[idx]!;
+        for (const row of orderedSessions) {
           const isTarget = !targetedMode || row.id === opts.sessionId;
           const cachedFailure = dedupCache.failedSessions.get(row.id);
           if (cachedFailure !== undefined) {
@@ -785,39 +725,30 @@ export const hermesAdapter: TranscriptAdapter = {
             if (!partialError) partialError = chainFailedReason;
             continue;
           }
-          if (!isTarget) {
-            const cachedOwn = dedupCache.ownBySession.get(row.id);
-            if (cachedOwn) {
-              const needsCheckpoint =
-                idx > 0 &&
-                idx % HERMES_ANCESTOR_CHECKPOINT_STRIDE === 0 &&
-                !dedupCache.checkpoints.has(row.id);
-              if (needsCheckpoint) {
-                const cpAncestors = orderedSessions.slice(0, idx).map((s) => s.id).reverse();
-                recordAncestorCheckpoint(dedupCache, row.id, cachedOwn, cpAncestors, cycleIds);
-              }
-              continue;
-            }
-          }
-          const ancestorIds = targetedMode
-            ? orderedSessions.slice(0, idx).map((s) => s.id).reverse()
-            : (ancestorsById!.get(row.id) ?? []);
           if (!targetedMode) {
-            const failedAncestor = ancestorIds.find((id) => dedupCache.failedSessions.has(id));
-            if (failedAncestor !== undefined) {
-              const reason = dedupCache.failedSessions.get(failedAncestor)!;
-              dedupCache.failedSessions.set(row.id, reason);
+            const ep = forest.effectiveParentById.get(row.id);
+            const parentFail = ep ? dedupCache.failedSessions.get(ep) : undefined;
+            if (parentFail !== undefined) {
+              dedupCache.failedSessions.set(row.id, parentFail);
               skippedLines++;
-              if (!partialError) partialError = reason;
+              if (!partialError) partialError = parentFail;
               continue;
             }
           }
+          if (!isTarget && dedupCache.parsedParents.has(row.id)) continue;
+          const shouldRecordInCache =
+            forest.referencedParentIds.has(row.id) && !dedupCache.parsedParents.has(row.id);
           let built: ParsedSession | null = null;
           try {
-            const parsed = parseHermesSession(row, path, msgQuery.all(row.id), ancestorIds, dedupCache);
-            if (referencedParentIds.has(row.id)) {
-              dedupCache.ownBySession.set(row.id, parsed.ownSeen);
-              recordAncestorCheckpoint(dedupCache, row.id, parsed.ownSeen, ancestorIds, cycleIds);
+            const parsed = parseHermesSession(row, path, msgQuery.all(row.id), forest, dedupCache, shouldRecordInCache);
+            if (shouldRecordInCache) {
+              const tin = forest.tinById.get(row.id)!;
+              for (const k of parsed.ownUidKeys) recordKeyTin(dedupCache.uidKeyTins, k, tin);
+              for (const k of parsed.ownUndatedUidKeys) recordKeyTin(dedupCache.undatedUidKeyTins, k, tin);
+              if (parsed.ownExactKeys) {
+                for (const k of parsed.ownExactKeys) recordKeyTin(dedupCache.exactKeyTins, k, tin);
+              }
+              dedupCache.parsedParents.add(row.id);
             }
             if (isTarget) {
               filteredSyntheticRows += parsed.filteredSyntheticRows;

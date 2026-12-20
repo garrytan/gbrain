@@ -48,12 +48,6 @@ export interface HermesMessagesSchema {
   compressedSummaryExpr: string;
 }
 
-export interface HermesSessionSeenSets {
-  uidKeys: Set<string>;
-  undatedUidKeys: Set<string>;
-  exactKeys: Set<string>;
-}
-
 export interface HermesCachedSessionRow {
   id: string;
   title: string | null;
@@ -65,12 +59,22 @@ export interface HermesCachedSessionRow {
   parent_session_id: string | null;
 }
 
+export interface HermesSessionForest {
+  readonly ordered: HermesCachedSessionRow[];
+  readonly byId: Map<string, HermesCachedSessionRow>;
+  readonly effectiveParentById: Map<string, string | null>;
+  readonly tinById: Map<string, number>;
+  readonly toutByTin: Int32Array;
+  readonly referencedParentIds: Set<string>;
+}
+
 export interface HermesSessionDedupCache {
-  readonly ownBySession: Map<string, HermesSessionSeenSets>;
-  readonly checkpoints: Map<string, HermesSessionSeenSets>;
+  forest: HermesSessionForest | null;
+  readonly parsedParents: Set<string>;
+  readonly uidKeyTins: Map<string, number | number[]>;
+  readonly undatedUidKeyTins: Map<string, number | number[]>;
+  readonly exactKeyTins: Map<string, number | number[]>;
   readonly failedSessions: Map<string, string>;
-  readonly sessionsById: Map<string, HermesCachedSessionRow | null>;
-  referencedParentIds: Set<string> | null;
 }
 
 export interface HermesSnapshotHandle {
@@ -242,11 +246,12 @@ export function openHermesSnapshot(path: string, opts: OpenHermesSnapshotOpts): 
     getSessionDedupCache(): HermesSessionDedupCache {
       if (!sessionDedupCache) {
         sessionDedupCache = {
-          ownBySession: new Map(),
-          checkpoints: new Map(),
+          forest: null,
+          parsedParents: new Set(),
+          uidKeyTins: new Map(),
+          undatedUidKeyTins: new Map(),
+          exactKeyTins: new Map(),
           failedSessions: new Map(),
-          sessionsById: new Map(),
-          referencedParentIds: null,
         };
       }
       return sessionDedupCache;
@@ -254,11 +259,14 @@ export function openHermesSnapshot(path: string, opts: OpenHermesSnapshotOpts): 
     close(): void {
       if (closed) return;
       closed = true;
-      sessionDedupCache?.ownBySession.clear();
-      sessionDedupCache?.checkpoints.clear();
-      sessionDedupCache?.failedSessions.clear();
-      sessionDedupCache?.sessionsById.clear();
-      if (sessionDedupCache) sessionDedupCache.referencedParentIds = null;
+      if (sessionDedupCache) {
+        sessionDedupCache.forest = null;
+        sessionDedupCache.parsedParents.clear();
+        sessionDedupCache.uidKeyTins.clear();
+        sessionDedupCache.undatedUidKeyTins.clear();
+        sessionDedupCache.exactKeyTins.clear();
+        sessionDedupCache.failedSessions.clear();
+      }
       sessionDedupCache = null;
       try {
         openDb.close();

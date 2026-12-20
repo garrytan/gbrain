@@ -782,7 +782,7 @@ describe('Hermes compression deduplication and rotated continuation sessions (#1
     expect(childOnly.diag.expectedEmpty).toBe(true);
   });
 
-  test('(h) pooled snapshot reuses hashed ancestor seen-sets across multi-stride chains (>=66), skips leaf caching, and covers legacy exact-key checkpoints and cycle exclusion', async () => {
+  test('(h) pooled snapshot reuses O(N) Euler-tour forest index across deep chains (>=66), skips leaf caching, and covers legacy exact-key lookups and cycle tails', async () => {
     const dbPath = join(dir, 'deep-pooled-chain.db');
     const db = createModernHermesDb(dbPath);
     const baseTs = Math.floor(Date.parse('2026-12-10T18:00:00.000Z') / 1000);
@@ -843,21 +843,21 @@ describe('Hermes compression deduplication and rotated continuation sessions (#1
       }
       expect(queriedMessageSessions).toHaveLength(depth);
       const cache = handle.getSessionDedupCache();
-      expect(cache.checkpoints.has('chain-32')).toBe(true);
-      expect(cache.checkpoints.has('chain-64')).toBe(true);
-      // Leaf session chain-65 has no child, so it must NOT be pinned in ownBySession
-      expect(cache.ownBySession.has('chain-65')).toBe(false);
+      expect(cache.forest).not.toBeNull();
+      expect(cache.parsedParents.has('chain-0')).toBe(true);
+      expect(cache.parsedParents.has('chain-64')).toBe(true);
+      // Leaf session chain-65 has no child, so it must NOT be cached in parsedParents
+      expect(cache.parsedParents.has('chain-65')).toBe(false);
       // Stored keys are fixed-length 32-hex SHA-256 digests, never raw message bodies
-      const c0Keys = [...cache.ownBySession.get('chain-0')!.uidKeys];
-      expect(c0Keys).toHaveLength(1);
-      expect(c0Keys[0]).toMatch(/^[0-9a-f]{32}$/);
+      expect(cache.uidKeyTins.size).toBe(depth - 1);
+      for (const digest of cache.uidKeyTins.keys()) {
+        expect(digest).toMatch(/^[0-9a-f]{32}$/);
+      }
 
-      // Cycle-tail load must not record any checkpoint for cycle descendants
+      // Cycle-tail load works cleanly through the cycle-broken forest
       const tailLoaded = await loadSession('hermes', 'ct-tail-32', [dbPath], { snapshotPool: pool });
       expect(tailLoaded!.session.messages.map(m => m.text)).toEqual(['Cycle tail turn 32']);
-      for (const cpKey of cache.checkpoints.keys()) {
-        expect(cpKey.startsWith('ct-')).toBe(false);
-      }
+      expect(cache.parsedParents.has('ct-tail-32')).toBe(false);
     } finally {
       pool.close();
     }
@@ -1155,9 +1155,9 @@ describe('Hermes compression deduplication and rotated continuation sessions (#1
     ]);
   });
 
-  // ── (m) Checkpoint eviction past HERMES_MAX_ANCESTOR_CHECKPOINTS (16) + cached referencedParentIds ──
-  test('(m) evicts oldest checkpoint past 16 while preserving dedup via ownBySession and caches session graph', async () => {
-    const dbPath = join(dir, 'checkpoint-eviction.db');
+  // ── (m) Multi-chain Euler-tour forest isolation + shared-UID sibling branches without thrashing ──
+  test('(m) isolates multi-chain Euler-tour subtrees with shared UIDs across sibling branches and skips leaf caching', async () => {
+    const dbPath = join(dir, 'multi-chain-forest.db');
     const db = createModernHermesDb(dbPath);
     const insSess = db.prepare('INSERT INTO sessions (id, source, parent_session_id, started_at) VALUES (?, ?, ?, ?)');
     const insMsg = db.prepare(
@@ -1170,9 +1170,12 @@ describe('Hermes compression deduplication and rotated continuation sessions (#1
         const rawPid = d === 0 ? null : c === 0 && d === 33 ? `  ev-c${c}-d${d - 1}  ` : `ev-c${c}-d${d - 1}`;
         insSess.run(sid, 'cli', rawPid, chainBase + d * 10);
         if (d === 0) {
-          insMsg.run(sid, 'user', `Root turn for chain ${c}`, chainBase + 1, `ev-uid-${c}-root`);
+          // Deliberately reuse the same message_uid across sibling chains to verify Euler-tour ancestor bounds
+          insMsg.run(sid, 'user', 'Shared root turn', chainBase + 1, 'shared-root-uid');
+          insMsg.run(sid, 'user', `Root turn for chain ${c}`, chainBase + 2, `ev-uid-${c}-root`);
         } else if (d === 33) {
-          insMsg.run(sid, 'user', `Root turn for chain ${c}`, chainBase + 1, `ev-uid-${c}-root`);
+          insMsg.run(sid, 'user', 'Shared root turn', chainBase + 1, 'shared-root-uid');
+          insMsg.run(sid, 'user', `Root turn for chain ${c}`, chainBase + 2, `ev-uid-${c}-root`);
           insMsg.run(sid, 'user', `Leaf turn for chain ${c}`, chainBase + d * 10 + 1, `ev-uid-${c}-leaf`);
         } else {
           insMsg.run(sid, 'user', `Mid turn ${c}-${d}`, chainBase + d * 10 + 1, `ev-uid-${c}-${d}`);
@@ -1180,28 +1183,30 @@ describe('Hermes compression deduplication and rotated continuation sessions (#1
       }
     }
     insSess.run('ev-c0-extra-leaf', 'cli', 'ev-c0-d32', baseTs + 20000);
-    insMsg.run('ev-c0-extra-leaf', 'user', 'Root turn for chain 0', baseTs + 1, 'ev-uid-0-root');
-    insMsg.run('ev-c0-extra-leaf', 'user', 'Extra leaf turn after eviction', baseTs + 20001, 'ev-uid-0-extra');
+    insMsg.run('ev-c0-extra-leaf', 'user', 'Shared root turn', baseTs + 1, 'shared-root-uid');
+    insMsg.run('ev-c0-extra-leaf', 'user', 'Root turn for chain 0', baseTs + 2, 'ev-uid-0-root');
+    insMsg.run('ev-c0-extra-leaf', 'user', 'Extra leaf turn after forest build', baseTs + 20001, 'ev-uid-0-extra');
     db.close();
 
     const pool = createHermesSnapshotPool();
     try {
       const { handle } = pool.acquire(dbPath, { cap: 64 * 1024 * 1024 });
       for (let c = 0; c < 17; c++) {
+        // Every chain root keeps its own 'Shared root turn' (sibling roots do NOT suppress each other)
+        const root = await loadSession('hermes', `ev-c${c}-d0`, [dbPath], { snapshotPool: pool });
+        expect(root!.session.messages.map((m) => m.text)).toEqual(['Shared root turn', `Root turn for chain ${c}`]);
         const leaf = await loadSession('hermes', `ev-c${c}-d33`, [dbPath], { snapshotPool: pool });
         expect(leaf).not.toBeNull();
         expect(leaf!.session.messages.map((m) => m.text)).toEqual([`Leaf turn for chain ${c}`]);
       }
       const cache = handle.getSessionDedupCache();
-      expect(cache.checkpoints.size).toBe(16);
-      expect(cache.checkpoints.has('ev-c0-d32')).toBe(false);
-      expect(cache.checkpoints.has('ev-c16-d32')).toBe(true);
-      expect(cache.referencedParentIds?.has('ev-c0-d32')).toBe(true);
-      expect(cache.ownBySession.has('ev-c0-d33')).toBe(false);
+      expect(cache.forest?.referencedParentIds.has('ev-c0-d32')).toBe(true);
+      expect(cache.parsedParents.has('ev-c0-d32')).toBe(true);
+      expect(cache.parsedParents.has('ev-c0-d33')).toBe(false);
 
       const extraLeaf = await loadSession('hermes', 'ev-c0-extra-leaf', [dbPath], { snapshotPool: pool });
       expect(extraLeaf).not.toBeNull();
-      expect(extraLeaf!.session.messages.map((m) => m.text)).toEqual(['Extra leaf turn after eviction']);
+      expect(extraLeaf!.session.messages.map((m) => m.text)).toEqual(['Extra leaf turn after forest build']);
     } finally {
       pool.close();
     }
@@ -1306,5 +1311,109 @@ describe('Hermes compression deduplication and rotated continuation sessions (#1
     const sibTargeted = (await loadSession('hermes', 'ua-sibling', [dbPath]))!.session;
     expect(sibFull.messages.map((m) => m.text)).toEqual(['Sibling unique turn.']);
     expect(sibTargeted.messages.map((m) => m.text)).toEqual(['Sibling unique turn.']);
+  });
+
+  // ── (p) Undated dropped rows reconcile cleanly through filteredMessageIds without tripping lost-history guard ──
+  test('(p) undated dropped summaries and carried duplicates emit filteredMessageIds so runTranscriptArchive does not freeze existing archived days', async () => {
+    await resetPgliteState(engine);
+    await engine.setConfig(ARCHIVE_TIMEZONE_KEY, 'UTC');
+    await setArchiveEnabled(engine, true);
+
+    const root = join(dir, 'undated-reconcile');
+    mkdirSync(root, { recursive: true });
+    const dbPath = join(root, 'state.db');
+    const dayBase = Math.floor(Date.parse('2026-12-12T10:00:00.000Z') / 1000);
+    const undatedSummary = '## Context Summary\nOld undated summary that was archived pre-fix.';
+
+    const db = new Database(dbPath);
+    db.exec(`
+      CREATE TABLE sessions (
+        id TEXT PRIMARY KEY, source TEXT NOT NULL, display_name TEXT, model TEXT,
+        parent_session_id TEXT, started_at REAL NOT NULL, ended_at REAL, cwd TEXT, title TEXT
+      );
+      CREATE TABLE messages (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL,
+        role TEXT NOT NULL, content TEXT, timestamp REAL,
+        tool_call_id TEXT, tool_name TEXT, display_kind TEXT,
+        message_uid TEXT, _compressed_summary INTEGER DEFAULT 0
+      );
+    `);
+    const insSess = db.prepare('INSERT INTO sessions (id, source, parent_session_id, started_at) VALUES (?, ?, ?, ?)');
+    insSess.run('ur-parent', 'cli', null, dayBase);
+    insSess.run('ur-child', 'cli', 'ur-parent', dayBase + 60);
+    const ins = db.prepare(
+      'INSERT INTO messages (session_id, role, content, timestamp, _compressed_summary, message_uid) VALUES (?, ?, ?, ?, ?, ?)',
+    );
+    ins.run('ur-parent', 'user', 'Undated carried turn.', null, 0, 'ur-u1');
+    ins.run('ur-parent', 'assistant', 'Parent dated reply.', dayBase + 10, 0, 'ur-a1');
+    // Child has: an undated _compressed_summary=1, an undated carried duplicate of ur-u1, and a kept dated turn
+    ins.run('ur-child', 'user', undatedSummary, null, 1, 'ur-sum');
+    ins.run('ur-child', 'user', 'Undated carried turn.', 0, 0, 'ur-u1');
+    ins.run('ur-child', 'user', 'Fresh child turn after fix.', dayBase + 120, 0, 'ur-u2');
+    db.close();
+
+    const expectedSummaryId = archiveMessageId({ role: 'user', timestamp: '', text: undatedSummary });
+    const expectedCarriedId = archiveMessageId({ role: 'user', timestamp: '', text: 'Undated carried turn.' });
+
+    const loaded = (await loadSession('hermes', 'ur-child', [dbPath]))!.session;
+    expect(loaded.messages.map((m) => m.text)).toEqual(['Fresh child turn after fix.']);
+    expect(loaded.filteredMessageIds ?? []).toContain(expectedSummaryId);
+    expect(loaded.filteredMessageIds ?? []).toContain(expectedCarriedId);
+
+    // 1. Seed a pre-fix archived day containing parent + child with the undated summary and undated carried duplicate
+    const preFixParent = conversation('hermes', 'ur-parent', [
+      ['user', '', 'Undated carried turn.'],
+      ['assistant', iso(dayBase + 10), 'Parent dated reply.'],
+    ]);
+    const preFixChild = conversation('hermes', 'ur-child', [
+      ['user', '', undatedSummary],
+      ['user', '', 'Undated carried turn.'],
+      ['user', iso(dayBase + 120), 'Fresh child turn after fix.'],
+    ]);
+    const seeded = await runTranscriptArchive(engine, {
+      mode: 'run',
+      readers: [staticReader('hermes', [preFixParent, preFixChild])],
+      now: new Date('2026-12-12T11:00:00.000Z'),
+    });
+    expect(seeded.written).toBe(2);
+
+    // 2. Post-fix backfill reconciles ur-child cleanly (must NOT freeze as 'kept')
+    const reader = fileReader({ format: 'hermes', root, extension: '.db' });
+    const backfill = await runTranscriptArchive(engine, {
+      mode: 'backfill',
+      from: '2026-12-12',
+      to: '2026-12-12',
+      readers: [reader],
+      now: new Date('2026-12-12T11:10:00.000Z'),
+    });
+    expect(backfill.written).toBe(1);
+    expect(backfill.unchanged).toBe(1);
+
+    const pagesAfterBackfill = (await archivedPages(engine)).filter((p) =>
+      p.slug.startsWith('conversations/hermes/2026-12-12/'),
+    );
+    expect(pagesAfterBackfill).toHaveLength(2);
+    const combinedBody = pagesAfterBackfill.map((p) => p.body).join('\n');
+    expect(combinedBody).toContain('Fresh child turn after fix.');
+    expect(combinedBody).not.toContain('Old undated summary that was archived pre-fix.');
+    expect(combinedBody.split('Undated carried turn.').length - 1).toBe(1);
+
+    // 3. Subsequent live turn on the same day archives cleanly (day is not frozen)
+    const dbGrow = new Database(dbPath);
+    dbGrow
+      .prepare('INSERT INTO messages (session_id, role, content, timestamp, _compressed_summary, message_uid) VALUES (?, ?, ?, ?, ?, ?)')
+      .run('ur-child', 'assistant', 'Live follow-up reply.', dayBase + 180, 0, 'ur-a2');
+    dbGrow.close();
+
+    const liveRun = await runTranscriptArchive(engine, {
+      mode: 'run',
+      readers: [reader],
+      now: new Date('2026-12-12T11:20:00.000Z'),
+    });
+    expect(liveRun.written).toBe(1);
+    const pagesAfterGrow = (await archivedPages(engine)).filter((p) =>
+      p.slug.startsWith('conversations/hermes/2026-12-12/'),
+    );
+    expect(pagesAfterGrow.map((p) => p.body).join('\n')).toContain('Live follow-up reply.');
   });
 });
