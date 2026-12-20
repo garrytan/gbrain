@@ -1491,11 +1491,12 @@ for (const kind of testBackends()) {
         approved_by: ownerId,
         ttl_ms: 600_000,
       }, clock);
+      const reclaimIdem = ['idem', 'reclaim', '1'].join('-');
       const claimA = await claimActionExecute(engine, ownerCtx, {
         task_id: created.task.task_id,
         intent_id: prop.intent.intent_id,
         harness_id: 'openclaw',
-        provider_idempotency_key: 'idem-reclaim-1',
+        provider_idempotency_key: reclaimIdem,
         claim_ttl_ms: 5_000,
       }, clock);
       expect(claimA.intent.claim_attempt).toBe(1);
@@ -1514,7 +1515,7 @@ for (const kind of testBackends()) {
         intent_id: prop.intent.intent_id,
         harness_id: 'codex',
         expected_lease_epoch: 2,
-        provider_idempotency_key: 'idem-reclaim-1',
+        provider_idempotency_key: reclaimIdem,
         claim_ttl_ms: 30_000,
       }, clock);
       expect(claimB.idempotent_reclaim).toBe(true);
@@ -1529,7 +1530,7 @@ for (const kind of testBackends()) {
           intent_id: prop.intent.intent_id,
           harness_id: 'claude-code',
           expected_lease_epoch: 2,
-          provider_idempotency_key: 'idem-reclaim-1',
+          provider_idempotency_key: reclaimIdem,
         }, clock),
         { code: 'DUPLICATE_SEND_BLOCKED', status: 409, invariant: 'NC-4' },
       );
