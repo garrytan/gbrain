@@ -349,7 +349,8 @@ async function due(engine: BrainEngine, now: Date, pruneIneligible = false) {
     throw failure('episodes_owner_required');
   }
   let seen = 0;
-  let best: { policy: EpisodePolicy; due: number; epoch: string } | undefined;
+  let dueCount = 0;
+  let best: { policy: EpisodePolicy; due: number; personalDefault: boolean; epoch: string } | undefined;
   const nowMs = now.getTime();
   for await (const entry of dir) {
     if (++seen > 64) throw failure('episodes_limit');
@@ -363,7 +364,8 @@ async function due(engine: BrainEngine, now: Date, pruneIneligible = false) {
     }
     const e = await episodeTransaction(engine, async store => store.enrollment(p.source_id));
     if (!e || e.epoch !== epoch || e.mode !== 'enabled' || e.policy_hash !== digest(JSON.stringify(p))) continue;
-    if (e.state.personal_default === true) {
+    const personalDefault = e.state.personal_default === true;
+    if (personalDefault) {
       const eligibility = await resolvePersonalEpisodesEligibility(engine, { remote: false });
       if (!eligibility.eligible) {
         if (pruneIneligible) {
@@ -378,11 +380,18 @@ async function due(engine: BrainEngine, now: Date, pruneIneligible = false) {
       const progress = e.state.inputs[input.id];
       if (progress && progress.due >= 0 && progress.due <= nowMs && progress.due < minDue) minDue = progress.due;
     }
-    if (!best || minDue < best.due || (minDue === best.due && epoch < best.epoch)) {
-      best = { policy: p, due: minDue, epoch };
+    const effectiveDue = personalDefault && minDue === 0 ? nowMs : minDue;
+    dueCount++;
+    if (
+      !best
+      || effectiveDue < best.due
+      || (effectiveDue === best.due && !personalDefault && best.personalDefault)
+      || (effectiveDue === best.due && personalDefault === best.personalDefault && epoch < best.epoch)
+    ) {
+      best = { policy: p, due: effectiveDue, personalDefault, epoch };
     }
   }
-  return best?.policy;
+  return best ? { policy: best.policy, othersDue: dueCount > 1 } : undefined;
 }
 
 export async function episodesDue(engine: BrainEngine, now: Date) {
@@ -397,10 +406,11 @@ export async function syncDueEpisodes(engine: BrainEngine, now: Date, deadline: 
   } catch (err) {
     enrollError = err;
   }
-  const p = await due(engine, now, true);
-  if (!p) {
+  const pick = await due(engine, now, true);
+  if (!pick) {
     if (enrollError !== undefined) throw enrollError;
     return { more: false, code: 'not_due' };
   }
-  return syncEpisodes(engine, p.source_id, p.project, deadline, false, now.getTime(), { remote: false });
+  const res = await syncEpisodes(engine, pick.policy.source_id, pick.policy.project, deadline, false, now.getTime(), { remote: false });
+  return pick.othersDue && !res.more ? { ...res, more: true } : res;
 }

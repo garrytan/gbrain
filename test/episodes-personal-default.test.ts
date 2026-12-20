@@ -1112,4 +1112,120 @@ describe('Personal-brain private-by-default execution history + voice-ref linkag
       expect(MAX_PERSONAL_DEFAULT_STREAM_BYTES).toBeGreaterThan(0);
     });
   });
+
+  test('auto-enrolled personal_default never preempts explicit enrollments on initial or upgrade ticks, reports more across partitions, and never starves', async () => {
+    const { appendFileSync, renameSync } = await import('node:fs');
+    const makeBuildEvent = (eventId: string, runId: string, occurredAt: string) => JSON.stringify({
+      schema_version: 'engineering-event/v1',
+      source_id: 'build',
+      tenant: 'lab',
+      project: 'demo',
+      room: 'dev',
+      event_id: eventId,
+      producer_stream: 'ci-main',
+      seq: 1,
+      occurred_at: occurredAt,
+      kind: 'tool_result',
+      status: 'ok',
+      provenance: 'observed',
+      run_id: runId,
+      tool: 'test',
+      cited_event_ids: [],
+      unknown_fields: [],
+    }) + '\n';
+
+    // Case A: fresh explicit enrollment (due=0) with lexicographically highest UUID must NOT lose to newly auto-enrolled personal_default.
+    await withDisposableHome(async (homeDir) => {
+      await engine.setConfig('brain.audience', 'personal');
+      await engine.executeRaw("INSERT INTO sources (id, name) VALUES ('build', 'Build') ON CONFLICT DO NOTHING");
+      const buildStream = join(homeDir, 'build.jsonl');
+      writeFileSync(buildStream, '');
+      const enrolled = await enableEpisodes(engine, {
+        source_id: 'build',
+        tenant: 'lab',
+        project: 'demo',
+        room: 'dev',
+        readers: [],
+        dictionary: ['test'],
+        inputs: [{ id: 'ci-main', origin: 'portable', producer: 'ci', principal: 'ci', path: buildStream }],
+      });
+      const highEpoch = 'ffffffff-ffff-4fff-8fff-ffffffffffff';
+      renameSync(join(localPolicyDir(), `${enrolled.epoch}.json`), join(localPolicyDir(), `${highEpoch}.json`));
+      await engine.executeRaw(
+        `UPDATE episode_enrollments SET epoch = '${highEpoch}' WHERE epoch = '${enrolled.epoch}'`,
+      );
+
+      const now = new Date();
+      appendFileSync(buildStream, makeBuildEvent('eb1', 'rb1', new Date(now.getTime() + 1_000).toISOString()));
+
+      const tick1 = await syncDueEpisodes(engine, now, Date.now() + 5000);
+      expect(tick1).toMatchObject({ code: 'ok', input: 'ci-main', more: true });
+      expect((await episodeStatus(engine, { source_id: 'build', project: 'demo' })).count).toBe(1);
+
+      // Second tick drains the newly auto-enrolled personal_default partition and clears more.
+      const tick2 = await syncDueEpisodes(engine, now, Date.now() + 5000);
+      expect(tick2).toMatchObject({ code: 'ok', input: 'personal-local', more: false });
+      expect((await episodeStatus(engine, {
+        source_id: PERSONAL_EPISODES_DEFAULT_SOURCE,
+        project: PERSONAL_EPISODES_DEFAULT_PROJECT,
+      })).mode).toBe('enabled');
+
+      // Case C: once personal_default has an older scheduled due timestamp than build, personal_default runs first (no starvation) with more=true.
+      const laterNow = new Date();
+      const personalDue = laterNow.getTime() - 10_000;
+      const buildDue = laterNow.getTime() - 2_000;
+      await engine.executeRaw(
+        `UPDATE episode_enrollments SET state = jsonb_set(state, '{inputs,personal-local,due}', '${personalDue}'::jsonb)
+         WHERE source_incarnation = (SELECT incarnation FROM sources WHERE id = '${PERSONAL_EPISODES_DEFAULT_SOURCE}')`,
+      );
+      await engine.executeRaw(
+        `UPDATE episode_enrollments SET state = jsonb_set(state, '{inputs,ci-main,due}', '${buildDue}'::jsonb)
+         WHERE source_incarnation = (SELECT incarnation FROM sources WHERE id = 'build')`,
+      );
+      await recordPersonalEpisodeEvents(engine, [
+        { event_id: 'ep1', kind: 'tool_result', status: 'ok', run_id: 'rp1', tool: 'test', occurred_at: new Date(laterNow.getTime() + 1_000).toISOString() },
+      ], { remote: false, config: null, brainId: 'host', sync: false });
+      appendFileSync(buildStream, makeBuildEvent('eb2', 'rb2', new Date(laterNow.getTime() + 2_000).toISOString()));
+
+      const tick3 = await syncDueEpisodes(engine, laterNow, Date.now() + 5000);
+      expect(tick3).toMatchObject({ code: 'ok', input: 'personal-local', more: true });
+      expect((await episodeStatus(engine, {
+        source_id: PERSONAL_EPISODES_DEFAULT_SOURCE,
+        project: PERSONAL_EPISODES_DEFAULT_PROJECT,
+      })).count).toBe(1);
+
+      const tick4 = await syncDueEpisodes(engine, laterNow, Date.now() + 5000);
+      expect(tick4).toMatchObject({ code: 'ok', input: 'ci-main', more: false });
+      expect((await episodeStatus(engine, { source_id: 'build', project: 'demo' })).count).toBe(2);
+    });
+
+    // Case B: upgraded personal brain with an already-synced overdue explicit enrollment (due = now - 5s) must NOT be preempted by fresh personal_default (due = 0).
+    await resetPgliteState(engine);
+    await withDisposableHome(async (homeDir) => {
+      await engine.setConfig('brain.audience', 'personal');
+      await engine.executeRaw("INSERT INTO sources (id, name) VALUES ('build', 'Build') ON CONFLICT DO NOTHING");
+      const buildStream = join(homeDir, 'build-upgrade.jsonl');
+      writeFileSync(buildStream, '');
+      await enableEpisodes(engine, {
+        source_id: 'build',
+        tenant: 'lab',
+        project: 'demo',
+        room: 'dev',
+        readers: [],
+        dictionary: ['test'],
+        inputs: [{ id: 'ci-main', origin: 'portable', producer: 'ci', principal: 'ci', path: buildStream }],
+      });
+      const now = new Date();
+      const overdueDue = now.getTime() - 5_000;
+      await engine.executeRaw(
+        `UPDATE episode_enrollments SET state = jsonb_set(state, '{inputs,ci-main,due}', '${overdueDue}'::jsonb)
+         WHERE source_incarnation = (SELECT incarnation FROM sources WHERE id = 'build')`,
+      );
+      appendFileSync(buildStream, makeBuildEvent('eu1', 'ru1', new Date(now.getTime() + 1_000).toISOString()));
+
+      const tick = await syncDueEpisodes(engine, now, Date.now() + 5000);
+      expect(tick).toMatchObject({ code: 'ok', input: 'ci-main', more: true });
+      expect((await episodeStatus(engine, { source_id: 'build', project: 'demo' })).count).toBe(1);
+    });
+  });
 });
