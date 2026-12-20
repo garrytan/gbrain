@@ -569,7 +569,7 @@ export async function runInProcessQueuedExtractionWithCoverage(
     if (recRes && !recRes.applied && recRes.reason === 'revision_changed' && canSelfFenceRetry) {
       // silent-read-ok: self-fence CAS recheck; failure leaves coverage pending for reconcile
       const fresh = await engine.readPageSnapshot(params.slug, { sourceId: params.sourceId }).catch((e) => { rethrowCapabilityRefusal(e); return null; });
-      if (fresh && Number(fresh.page.id) === params.unmanaged.pageId && fresh.revision !== readRevision && !isSegmentedPage(fresh.page) && computeExtractableContentHash(fresh.page.compiled_truth) === params.queuedExtractableHash) {
+      if (fresh && Number(fresh.page.id) === params.unmanaged.pageId && fresh.revision !== readRevision && params.matchesSnapshot(fresh)) {
         await recordFactsCoverageOutcome(engine, {
           pageId: params.unmanaged.pageId,
           attemptId,

@@ -168,97 +168,128 @@ export async function discoverDueDerivedPagesSql(
   const limit = Math.max(1, Math.min(500, Math.floor(opts.limit ?? 50)));
   const includeRevisionDrift = opts.includeRevisionDrift === true;
 
-  const selectCols = `SELECT p.id AS page_id,
-            p.source_id,
-            p.slug,
-            p.type,
-            p.knowledge_revision::text AS knowledge_revision,
-            s.outcome,
-            s.covered_revision,
-            s.last_attempted_revision,
-            s.authority_request_id::text AS authority_request_id,
-            s.write_policy,
-            s.policy_hash,
-            s.provider_batch_ref,
-            s.dispatched_at,
-            s.in_flight_attempt_id::text AS in_flight_attempt_id,
-            s.in_flight_lease_expires_at,
-            COALESCE(s.failure_budget_spent, 0) AS failure_budget_spent,
-            COALESCE(s.consecutive_failures, 0) AS consecutive_failures,
-            s.last_error_code`;
-  const liveWorkPredicates = `AND p.deleted_at IS NULL
-        AND p.knowledge_revision IS NOT NULL
-        AND NOT EXISTS (SELECT 1 FROM guest_sources gs WHERE gs.source_id = p.source_id)
-        AND NOT EXISTS (SELECT 1 FROM guest_marks gm WHERE gm.page_id = p.id)
-        AND (s.in_flight_attempt_id IS NULL OR s.in_flight_lease_expires_at <= now())
-        AND NOT EXISTS (
-          SELECT 1 FROM persistence_effects pe
-           WHERE pe.kind = 'facts-backstop'
-             AND pe.state IN ('queued', 'running')
-             AND pe.data->>'page_id' = p.id::text
-             AND pe.revision::text = p.knowledge_revision::text
-        )
-        AND NOT EXISTS (
-          SELECT 1 FROM minion_jobs mj
-           WHERE mj.name = 'facts-absorb'
-             AND mj.status IN ('waiting', 'delayed', 'paused', 'waiting-children', 'active')
-             AND mj.data->>'page_id' = p.id::text
-             AND (mj.data->>'revision' = p.knowledge_revision::text OR mj.data->>'revision' IS NULL)
-        )`;
-
   const rows = !includeRevisionDrift
     ? await engine.executeRaw<Record<string, unknown>>(
-      `${selectCols}
-       FROM page_extraction_state s
-       JOIN pages p ON p.id = s.page_id
-      WHERE s.pipeline = $1::text
-        AND s.outcome IN ('pending', 'deferred', 'failed', 'uncertain_reconciling')
-        AND (s.next_retry_at IS NULL OR s.next_retry_at <= now())
-        ${liveWorkPredicates}
-      ORDER BY COALESCE(s.next_retry_at, s.first_pending_at, p.updated_at) ASC, p.id ASC
-      LIMIT $2::integer`,
+      `SELECT p.id AS page_id,
+              p.source_id,
+              p.slug,
+              p.type,
+              p.knowledge_revision::text AS knowledge_revision,
+              s.outcome,
+              s.covered_revision,
+              s.last_attempted_revision,
+              s.authority_request_id::text AS authority_request_id,
+              s.write_policy,
+              s.policy_hash,
+              s.provider_batch_ref,
+              s.dispatched_at,
+              s.in_flight_attempt_id::text AS in_flight_attempt_id,
+              s.in_flight_lease_expires_at,
+              COALESCE(s.failure_budget_spent, 0) AS failure_budget_spent,
+              COALESCE(s.consecutive_failures, 0) AS consecutive_failures,
+              s.last_error_code
+         FROM page_extraction_state s
+         JOIN pages p ON p.id = s.page_id
+        WHERE s.pipeline = $1::text
+          AND s.outcome IN ('pending', 'deferred', 'failed', 'uncertain_reconciling')
+          AND (s.next_retry_at IS NULL OR s.next_retry_at <= now())
+          AND p.deleted_at IS NULL
+          AND p.knowledge_revision IS NOT NULL
+          AND NOT EXISTS (SELECT 1 FROM guest_sources gs WHERE gs.source_id = p.source_id)
+          AND NOT EXISTS (SELECT 1 FROM guest_marks gm WHERE gm.page_id = p.id)
+          AND (s.in_flight_attempt_id IS NULL OR s.in_flight_lease_expires_at <= now())
+          AND NOT EXISTS (
+            SELECT 1 FROM persistence_effects pe
+             WHERE pe.kind = 'facts-backstop'
+               AND pe.state IN ('queued', 'running')
+               AND pe.data->>'page_id' = p.id::text
+               AND pe.revision::text = p.knowledge_revision::text
+          )
+          AND NOT EXISTS (
+            SELECT 1 FROM minion_jobs mj
+             WHERE mj.name = 'facts-absorb'
+               AND mj.status IN ('waiting', 'delayed', 'paused', 'waiting-children', 'active')
+               AND mj.data->>'page_id' = p.id::text
+               AND (mj.data->>'revision' = p.knowledge_revision::text OR mj.data->>'revision' IS NULL)
+          )
+        ORDER BY COALESCE(s.next_retry_at, s.first_pending_at, p.updated_at) ASC, p.id ASC
+        LIMIT $2::integer`,
       [pipeline, limit],
     )
     : await engine.executeRaw<Record<string, unknown>>(
       `WITH cutoff AS (
-       SELECT NULLIF(BTRIM(value), '')::timestamptz AS since_at
-         FROM config
-        WHERE key = $3::text
-        LIMIT 1
-     )
-     ${selectCols}
-       FROM pages p
-       LEFT JOIN page_extraction_state s
-         ON s.page_id = p.id AND s.pipeline = $1::text
-      WHERE 1 = 1
-        ${liveWorkPredicates}
-        AND (
-          (
-            s.outcome IN ('pending', 'deferred', 'failed', 'uncertain_reconciling')
-            AND (s.next_retry_at IS NULL OR s.next_retry_at <= now())
+         SELECT NULLIF(BTRIM(value), '')::timestamptz AS since_at
+           FROM config
+          WHERE key = $3::text
+          LIMIT 1
+       )
+       SELECT p.id AS page_id,
+              p.source_id,
+              p.slug,
+              p.type,
+              p.knowledge_revision::text AS knowledge_revision,
+              s.outcome,
+              s.covered_revision,
+              s.last_attempted_revision,
+              s.authority_request_id::text AS authority_request_id,
+              s.write_policy,
+              s.policy_hash,
+              s.provider_batch_ref,
+              s.dispatched_at,
+              s.in_flight_attempt_id::text AS in_flight_attempt_id,
+              s.in_flight_lease_expires_at,
+              COALESCE(s.failure_budget_spent, 0) AS failure_budget_spent,
+              COALESCE(s.consecutive_failures, 0) AS consecutive_failures,
+              s.last_error_code
+         FROM pages p
+         LEFT JOIN page_extraction_state s
+           ON s.page_id = p.id AND s.pipeline = $1::text
+        WHERE p.deleted_at IS NULL
+          AND p.knowledge_revision IS NOT NULL
+          AND NOT EXISTS (SELECT 1 FROM guest_sources gs WHERE gs.source_id = p.source_id)
+          AND NOT EXISTS (SELECT 1 FROM guest_marks gm WHERE gm.page_id = p.id)
+          AND (s.in_flight_attempt_id IS NULL OR s.in_flight_lease_expires_at <= now())
+          AND NOT EXISTS (
+            SELECT 1 FROM persistence_effects pe
+             WHERE pe.kind = 'facts-backstop'
+               AND pe.state IN ('queued', 'running')
+               AND pe.data->>'page_id' = p.id::text
+               AND pe.revision::text = p.knowledge_revision::text
           )
-          OR (
-            s.outcome IN ('covered_populated', 'covered_empty', 'partial_truncated', 'skipped_policy')
-            AND (
-              s.covered_revision IS DISTINCT FROM p.knowledge_revision::text
-              OR s.pipeline_version < $2::integer
+          AND NOT EXISTS (
+            SELECT 1 FROM minion_jobs mj
+             WHERE mj.name = 'facts-absorb'
+               AND mj.status IN ('waiting', 'delayed', 'paused', 'waiting-children', 'active')
+               AND mj.data->>'page_id' = p.id::text
+               AND (mj.data->>'revision' = p.knowledge_revision::text OR mj.data->>'revision' IS NULL)
+          )
+          AND (
+            (
+              s.outcome IN ('pending', 'deferred', 'failed', 'uncertain_reconciling')
+              AND (s.next_retry_at IS NULL OR s.next_retry_at <= now())
+            )
+            OR (
+              s.outcome IN ('covered_populated', 'covered_empty', 'partial_truncated', 'skipped_policy')
+              AND (
+                s.covered_revision IS DISTINCT FROM p.knowledge_revision::text
+                OR s.pipeline_version < $2::integer
+              )
+            )
+            OR (
+              s.outcome IN ('budget_exhausted', 'ambiguous_held')
+              AND (
+                s.last_attempted_revision IS DISTINCT FROM p.knowledge_revision::text
+                OR s.pipeline_version < $2::integer
+              )
+            )
+            OR (
+              (s.page_id IS NULL OR s.outcome IS NULL)
+              AND (SELECT since_at FROM cutoff) IS NOT NULL
+              AND p.updated_at > (SELECT since_at FROM cutoff)
             )
           )
-          OR (
-            s.outcome IN ('budget_exhausted', 'ambiguous_held')
-            AND (
-              s.last_attempted_revision IS DISTINCT FROM p.knowledge_revision::text
-              OR s.pipeline_version < $2::integer
-            )
-          )
-          OR (
-            (s.page_id IS NULL OR s.outcome IS NULL)
-            AND (SELECT since_at FROM cutoff) IS NOT NULL
-            AND p.updated_at > (SELECT since_at FROM cutoff)
-          )
-        )
-      ORDER BY COALESCE(s.next_retry_at, s.first_pending_at, p.updated_at) ASC, p.id ASC
-      LIMIT $4::integer`,
+        ORDER BY COALESCE(s.next_retry_at, s.first_pending_at, p.updated_at) ASC, p.id ASC
+        LIMIT $4::integer`,
       [pipeline, pipelineVersion, FACTS_DURABLE_SINCE_KEY, limit],
     );
 
