@@ -262,6 +262,7 @@ export function trimWeakKeywordNoise(
     offset?: number;
     rawScores?: ReadonlyArray<number>;
     skipSnippetCap?: boolean;
+    hasDateHeader?: boolean;
   } = {},
 ): SearchResult[] {
   if (opts.explicitKeywordMatch || !results.some(r => r.evidence === 'weak_keyword')) return results;
@@ -277,7 +278,7 @@ export function trimWeakKeywordNoise(
       typeof r.chunk_text === 'string' &&
       r.chunk_text.length > WEAK_KEYWORD_SNIPPET_CHARS
     ) {
-      const [capped] = applySnippetCap([r], WEAK_KEYWORD_SNIPPET_CHARS);
+      const [capped] = applySnippetCap([r], WEAK_KEYWORD_SNIPPET_CHARS, opts.hasDateHeader === true);
       if (capped !== r) {
         anyCapped = true;
         return capped!;
