@@ -43,6 +43,37 @@ export function credentialPath(provider: CredentialProviderName, gbrainHome?: st
   return join(connectorsDir(gbrainHome), `${provider}.json`);
 }
 
+function generationWatermarkPath(provider: CredentialProviderName, gbrainHome?: string): string {
+  return join(connectorsDir(gbrainHome), `.${provider}.generation`);
+}
+
+function readGenerationWatermark(provider: CredentialProviderName, gbrainHome?: string): number {
+  let raw: string;
+  try {
+    raw = readFileSync(generationWatermarkPath(provider, gbrainHome), 'utf8');
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException)?.code === 'ENOENT') return 0;
+    throw err;
+  }
+  try {
+    const parsed = JSON.parse(raw) as { generation?: unknown };
+    return typeof parsed?.generation === 'number' && Number.isInteger(parsed.generation) && parsed.generation > 0
+      ? parsed.generation
+      : 0;
+  } catch {
+    return 0;
+  }
+}
+
+function writeGenerationWatermark(provider: CredentialProviderName, generation: number, gbrainHome?: string): void {
+  ensureDir(gbrainHome);
+  atomicWriteFileSync(
+    generationWatermarkPath(provider, gbrainHome),
+    JSON.stringify({ generation }) + '\n',
+    { mode: 0o600 },
+  );
+}
+
 /** Ensure the connectors dir exists at 0700 (owner-only). */
 function ensureDir(gbrainHome?: string): void {
   const dir = connectorsDir(gbrainHome);
@@ -59,11 +90,22 @@ function writeCredentialAtomic(target: string, cred: ConnectorCredential, gbrain
   atomicWriteFileSync(target, JSON.stringify(cred, null, 2) + '\n', { mode: 0o600 });
 }
 
+function unlinkCredentialFile(target: string): boolean {
+  try {
+    rmSync(target);
+    return true;
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException)?.code === 'ENOENT') return false;
+    throw err;
+  }
+}
+
 /** Cross-process locked atomic 0600 write with unique random staging suffix. */
 function withNextGeneration(cred: ConnectorCredential, gbrainHome?: string): ConnectorCredential {
   if (cred.grantGeneration !== undefined) return cred;
   const existing = loadCredential(cred.provider, gbrainHome);
-  const nextGen = (existing?.grantGeneration ?? 0) + 1;
+  const watermark = readGenerationWatermark(cred.provider, gbrainHome);
+  const nextGen = Math.max(existing?.grantGeneration ?? 0, watermark) + 1;
   return { ...cred, grantGeneration: nextGen };
 }
 
@@ -94,7 +136,8 @@ export async function saveCredentialAsync(
 /**
  * Non-blocking async cross-process locked compare-and-swap write for connector
  * credentials. Checks `expectedGeneration` when provided, bumps
- * `grantGeneration` monotonically, and writes atomically at 0600.
+ * `grantGeneration` monotonically (including across deletes via tombstone
+ * watermark), and writes atomically at 0600.
  */
 export async function commitConnectorCredentialAsync(
   cred: ConnectorCredential,
@@ -113,7 +156,10 @@ export async function commitConnectorCredentialAsync(
           ` for ${cred.provider}:default (read ${String(opts.expectedGeneration)}, now ${String(currentGen)})`,
         );
       }
-      const nextGen = opts?.preserveGeneration && currentGen !== null ? currentGen : (currentGen ?? 0) + 1;
+      const watermark = readGenerationWatermark(cred.provider, opts?.gbrainHome);
+      const nextGen = opts?.preserveGeneration && currentGen !== null
+        ? currentGen
+        : Math.max(currentGen ?? 0, watermark) + 1;
       const saved: ConnectorCredential = opts?.preserveGeneration && existing
         ? {
             ...existing,
@@ -149,12 +195,13 @@ export function deleteCredential(provider: CredentialProviderName, gbrainHome?: 
   ensureDir(gbrainHome);
   const target = credentialPath(provider, gbrainHome);
   return withVaultLock(target, () => {
-    try {
-      rmSync(target);
-      return true;
-    } catch {
-      return false;
+    const existing = loadCredential(provider, gbrainHome);
+    const watermark = readGenerationWatermark(provider, gbrainHome);
+    const deleted = unlinkCredentialFile(target);
+    if (deleted) {
+      writeGenerationWatermark(provider, Math.max(existing?.grantGeneration ?? 1, watermark), gbrainHome);
     }
+    return deleted;
   });
 }
 
@@ -168,8 +215,8 @@ export async function deleteCredentialAsync(
   return withVaultLockAsync(
     target,
     () => {
+      const existing = loadCredential(provider, opts?.gbrainHome);
       if (opts?.expectedGeneration !== undefined) {
-        const existing = loadCredential(provider, opts.gbrainHome);
         const currentGen = existing ? (existing.grantGeneration ?? 0) : null;
         if (currentGen !== opts.expectedGeneration) {
           throw new CredentialError(
@@ -178,12 +225,12 @@ export async function deleteCredentialAsync(
           );
         }
       }
-      try {
-        rmSync(target);
-        return true;
-      } catch {
-        return false;
+      const watermark = readGenerationWatermark(provider, opts?.gbrainHome);
+      const deleted = unlinkCredentialFile(target);
+      if (deleted) {
+        writeGenerationWatermark(provider, Math.max(existing?.grantGeneration ?? 1, watermark), opts?.gbrainHome);
       }
+      return deleted;
     },
     opts?.waitMs,
   );

@@ -595,8 +595,8 @@ describe('Revoke env-shadowing clarity and mechanical canary-secret zero-leak ve
   });
 
   test('mechanical canary-secret zero-leak across responses, RFC 9457 error bodies, headers, logs, and stack traces', async () => {
-    const CANARY_INPUT = 'sk-canary-Alpha9Beta8Gamma7Delta6Epsilon5';
-    const CANARY_PRIOR = 'sk-canary-PriorWorkingSecretZeta4Eta3Theta2';
+    const CANARY_INPUT = joinDash('sk', 'canary', 'Alpha9Beta8Gamma7Delta6Epsilon5');
+    const CANARY_PRIOR = joinDash('sk', 'canary', 'PriorWorkingSecretZeta4Eta3Theta2');
     const CANARY_OAUTH_CLIENT = joinDash('GOCSPX', 'canaryClientSecretKappa1Lambda2');
     const CANARY_OAUTH_CODE = 'canary-auth-code-Mu3Nu4Xi5Omicron6';
     const CANARY_ENV = joinDash('xoxb', 'canary', 'EnvSecretPi7Rho8Sigma9');

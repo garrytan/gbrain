@@ -5,15 +5,17 @@
  *    with random staging suffixes and CAS grant generations)
  */
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
-import { existsSync, lutimesSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { existsSync, lutimesSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
   commitConnectorCredentialAsync,
   connectorsDir,
   credentialPath,
+  deleteCredential,
   deleteCredentialAsync,
   loadCredential,
+  saveCredential,
   saveCredentialAsync,
 } from '../src/core/connectors/credentials.ts';
 import { CredentialError } from '../src/core/creds/errors.ts';
@@ -291,4 +293,82 @@ for (let i = 0; i < 6; i++) {
     expect(finalCred!.provider).toBe('fireflies');
     expect(readdirSync(connectorsDir(dir))).toEqual(['fireflies.json']);
   }, 30_000);
+
+  test('connector grantGeneration stays monotonic across delete and recreate so stale CAS fails', async () => {
+    const first = await commitConnectorCredentialAsync(
+      {
+        provider: 'slack',
+        strategy: 'api-token',
+        accessToken: joinDash('xoxb', 'gen', '0001'),
+        savedAt: new Date().toISOString(),
+      },
+      { gbrainHome: dir, expectedGeneration: null },
+    );
+    expect(first.grantGeneration).toBe(1);
+
+    expect(await deleteCredentialAsync('slack', { gbrainHome: dir, expectedGeneration: 1 })).toBe(true);
+    expect(loadCredential('slack', dir)).toBeNull();
+
+    const recreated = await commitConnectorCredentialAsync(
+      {
+        provider: 'slack',
+        strategy: 'api-token',
+        accessToken: joinDash('xoxb', 'gen', '0002'),
+        savedAt: new Date().toISOString(),
+      },
+      { gbrainHome: dir, expectedGeneration: null },
+    );
+    expect(recreated.grantGeneration).toBe(2);
+
+    // Stale client from generation 1 must be rejected on both write and delete
+    let writeErr: unknown = null;
+    try {
+      await commitConnectorCredentialAsync(
+        {
+          provider: 'slack',
+          strategy: 'api-token',
+          accessToken: joinDash('xoxb', 'stale', '0001'),
+          savedAt: new Date().toISOString(),
+        },
+        { gbrainHome: dir, expectedGeneration: 1 },
+      );
+    } catch (e) {
+      writeErr = e;
+    }
+    expect(writeErr).toBeInstanceOf(CredentialError);
+    expect((writeErr as CredentialError).code).toBe('vault_generation_changed');
+
+    let delErr: unknown = null;
+    try {
+      await deleteCredentialAsync('slack', { gbrainHome: dir, expectedGeneration: 1 });
+    } catch (e) {
+      delErr = e;
+    }
+    expect(delErr).toBeInstanceOf(CredentialError);
+    expect((delErr as CredentialError).code).toBe('vault_generation_changed');
+
+    // Sync delete + sync save also preserves monotonicity
+    expect(deleteCredential('slack', dir)).toBe(true);
+    saveCredential(
+      {
+        provider: 'slack',
+        strategy: 'api-token',
+        accessToken: joinDash('xoxb', 'gen', '0003'),
+        savedAt: new Date().toISOString(),
+      },
+      dir,
+    );
+    expect(loadCredential('slack', dir)?.grantGeneration).toBe(3);
+  });
+
+  test('deleteCredential and deleteCredentialAsync return false on ENOENT but propagate unlink errors', async () => {
+    expect(deleteCredential('fireflies', dir)).toBe(false);
+    expect(await deleteCredentialAsync('fireflies', { gbrainHome: dir })).toBe(false);
+
+    // Place a directory at the credential path so rmSync without recursive fails with EISDIR
+    const target = credentialPath('fireflies', dir);
+    mkdirSync(target, { recursive: true });
+    expect(() => deleteCredential('fireflies', dir)).toThrow();
+    await expect(deleteCredentialAsync('fireflies', { gbrainHome: dir })).rejects.toThrow();
+  });
 });

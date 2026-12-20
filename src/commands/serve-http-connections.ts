@@ -29,6 +29,7 @@ import {
   type ConnectionStore,
   type ConnectionsServiceDeps,
 } from './serve-http-connections-service.ts';
+import { createAdminLimiters } from './serve-http-admin-limits.ts';
 import type { ServeHttpContext } from './serve-http.ts';
 
 const MAX_BODY_BYTES = 64 * 1024;
@@ -376,7 +377,9 @@ function paramId(req: Request): string {
 
 export function mountAdminConnections(
   app: Express,
-  ctx: Pick<ServeHttpContext, 'engine' | 'issuerUrl' | 'requireAdmin' | 'adminLimits' | 'usageGbrainHome'>,
+  ctx: Pick<ServeHttpContext, 'engine' | 'issuerUrl' | 'requireAdmin' | 'usageGbrainHome'> & {
+    adminLimits?: Partial<ServeHttpContext['adminLimits']>;
+  },
   depsOverride: Partial<ConnectionsServiceDeps> = {},
 ): ConnectionsService {
   const { requireAdmin, adminLimits, issuerUrl } = ctx;
@@ -394,8 +397,11 @@ export function mountAdminConnections(
   const csrfForSession = (sessionId: string): string =>
     createHmac('sha256', csrfSecret).update(sessionId).digest('hex');
   const log = depsOverride.log ?? ((line: string) => { console.error(line); });
-  const connectionsLimit: RequestHandler = adminLimits.connections;
-  const oauthCallbackLimit: RequestHandler = adminLimits.oauthCallback;
+  const fallbackLimits = (!adminLimits?.connections || !adminLimits?.oauthCallback)
+    ? createAdminLimiters()
+    : null;
+  const connectionsLimit: RequestHandler = adminLimits?.connections ?? fallbackLimits!.connections;
+  const oauthCallbackLimit: RequestHandler = adminLimits?.oauthCallback ?? fallbackLimits!.oauthCallback;
 
   const guardMutation = (req: Request, res: Response, next: NextFunction): void => {
     const correlationId = randomUUID();
