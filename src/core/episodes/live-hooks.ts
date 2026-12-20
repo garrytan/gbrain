@@ -86,6 +86,7 @@ const ALLOWED_ERROR_CODES = new Set<string>([
 
 const pendingQueue: Array<() => Promise<void>> = [];
 let activeTask: Promise<void> | null = null;
+let disconnectingDepth = 0;
 const recordedTurnRing: Array<{ key: string; at: number }> = [];
 const inFlightTurnKeys: string[] = [];
 
@@ -132,7 +133,7 @@ function releaseInFlightTurnKey(dedupKey: string): void {
 }
 
 function pumpQueue(): void {
-  if (activeTask !== null) return;
+  if (activeTask !== null || disconnectingDepth > 0) return;
   const next = pendingQueue.shift();
   if (!next) return;
   activeTask = (async () => {
@@ -141,12 +142,13 @@ function pumpQueue(): void {
     } catch { // silent-read-ok: live episode hook telemetry never breaks or surfaces into caller
     } finally {
       activeTask = null;
-      if (pendingQueue.length > 0) pumpQueue();
+      if (pendingQueue.length > 0 && disconnectingDepth === 0) pumpQueue();
     }
   })();
 }
 
 function enqueueLiveHookWork(task: () => Promise<void>): void {
+  if (disconnectingDepth > 0) return;
   if (pendingQueue.length + (activeTask ? 1 : 0) >= MAX_PENDING_LIVE_HOOKS) return;
   pendingQueue.push(task);
   pumpQueue();
@@ -156,26 +158,35 @@ export async function drainPersonalEpisodeHooks(
   timeoutMs: number,
   mode: BackgroundWorkDrainMode = 'exit',
 ): Promise<{ unfinished: number }> {
-  if (mode === 'disconnect') {
+  const isDisconnect = mode === 'disconnect';
+  if (isDisconnect) {
+    disconnectingDepth++;
     // Drop unstarted queued work so disconnecting an engine never starts new
     // DB queries or file locks; wait only for any single currently in-flight task.
     pendingQueue.length = 0;
-    inFlightTurnKeys.length = 0;
   }
-  if (!activeTask && pendingQueue.length === 0) return { unfinished: 0 };
-  const deadline = Date.now() + Math.max(1, timeoutMs);
-  while (activeTask !== null) {
-    const remaining = deadline - Date.now();
-    if (remaining <= 0) break;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const timeout = new Promise<'timeout'>((resolve) => {
-      timer = setTimeout(() => resolve('timeout'), remaining);
-    });
-    const outcome = await Promise.race([activeTask.then(() => 'done' as const), timeout]);
-    if (timer) clearTimeout(timer);
-    if (outcome === 'timeout' || mode === 'disconnect') break;
+  try {
+    if (!activeTask && pendingQueue.length === 0) return { unfinished: 0 };
+    const deadline = Date.now() + Math.max(1, timeoutMs);
+    while (activeTask !== null) {
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) break;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const timeout = new Promise<'timeout'>((resolve) => {
+        timer = setTimeout(() => resolve('timeout'), remaining);
+      });
+      const outcome = await Promise.race([activeTask.then(() => 'done' as const), timeout]);
+      if (timer) clearTimeout(timer);
+      if (outcome === 'timeout' || isDisconnect) break;
+    }
+    if (isDisconnect) {
+      pendingQueue.length = 0;
+      if (activeTask === null) inFlightTurnKeys.length = 0;
+    }
+    return { unfinished: (activeTask ? 1 : 0) + pendingQueue.length };
+  } finally {
+    if (isDisconnect) disconnectingDepth--;
   }
-  return { unfinished: (activeTask ? 1 : 0) + pendingQueue.length };
 }
 
 registerBackgroundWorkDrainer({

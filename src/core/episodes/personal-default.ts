@@ -767,7 +767,7 @@ export async function recordPersonalEpisodeEvents(
     project: ensured.project,
     room: PERSONAL_EPISODES_ROOM,
   };
-  const dictionary = [...new Set([...defaultTerms, ...enrolledTerms, ...(ensured.created ? (opts.dictionary ?? []) : [])])];
+  const dictionary = [...new Set([...defaultTerms, ...PERSONAL_EPISODES_DICTIONARY, ...enrolledTerms, ...(ensured.created ? (opts.dictionary ?? []) : [])])];
   const input: EpisodeInput = {
     id: PERSONAL_EPISODES_STREAM_ID,
     origin: 'portable',

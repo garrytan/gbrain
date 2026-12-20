@@ -20,6 +20,7 @@ import {
   truncateLocalEpisodeStream,
 } from './service.ts';
 import {
+  PERSONAL_EPISODES_DICTIONARY,
   PERSONAL_EPISODES_STREAM_ID,
   ensurePersonalDefaultEpisodesEnrollment,
   needsPersonalDefaultEpisodesEnrollment,
@@ -31,10 +32,11 @@ import {
 import { defaultTerms, digest, failure, parsePolicy, scopeOf, requireValid, timestamp } from './validate.ts';
 import type { EpisodeInput, EpisodePolicy, EpisodeRead, EpisodeSlice } from './types.ts';
 
-function request(p: EpisodePolicy, input: EpisodeInput, since: string, cursor: EpisodeRead['cursor'], deadline: number, live = true): EpisodeRead {
+function request(p: EpisodePolicy, input: EpisodeInput, since: string, cursor: EpisodeRead['cursor'], deadline: number, live = true, extraTerms: readonly string[] = []): EpisodeRead {
   return {
     input, scope: scopeOf(p), cursor, maxEvents: 100, maxBytes: 1048576,
-    since, until: live ? '' : new Date().toISOString(), live, deadline, dictionary: [...defaultTerms, ...p.dictionary],
+    since, until: live ? '' : new Date().toISOString(), live, deadline,
+    dictionary: [...new Set([...defaultTerms, ...extraTerms, ...p.dictionary])],
   };
 }
 
@@ -265,7 +267,7 @@ export async function syncEpisodes(
   if (index === -1) return { more: false, code: 'not_due' };
   const input = p.inputs[index];
   const before = start.state.inputs[input.id];
-  const req = request(p, input, start.state.enrolled, before.cursor, deadline);
+  const req = request(p, input, start.state.enrolled, before.cursor, deadline, true, start.state.personal_default === true ? PERSONAL_EPISODES_DICTIONARY : []);
   if (input.origin === 'openclaw-gateway') req.cursorKey = await localCursorKey(start.epoch);
   const day = start.state.daily;
   const used = day.day === start.clock.slice(0, 10) ? day.events : 0;

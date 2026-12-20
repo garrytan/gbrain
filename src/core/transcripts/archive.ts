@@ -40,7 +40,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative, sep } from 'node:path';
 import type { BrainEngine } from '../engine.ts';
-import type { GBrainConfig } from '../config.ts';
+import { isThinClient } from '../config.ts';
 import { BULK_CONFIG_EXCLUDED_PREFIX } from '../config-snapshot.ts';
 import type { Action } from '../agent-output.ts';
 import type { OperationContext } from '../ops/contract.ts';
@@ -280,8 +280,6 @@ export interface ArchiveRunOpts {
   context?: OperationContext;
   /** Builds that context for the archive source once it exists (the CLI passes its makeContext); called only on a managed brain. */
   makeContext?: (sourceId: string) => Promise<OperationContext>;
-  /** Real file-plane config for live episode eligibility (null forces file-plane resolution rather than a synthetic context stub). */
-  episodeConfig?: GBrainConfig | null;
   /** Test seam: the redaction pass (default redactSession over the whole session). */
   redact?: (session: ParsedSession) => RedactedSession;
   /** Repository path: commit the written files (default gbrain git commit-push -- <paths>). */
@@ -1031,9 +1029,8 @@ async function archiveSource(engine: BrainEngine, opts: ArchiveRunOpts, ctx: { e
           await writeLedger(engine, { ...rest, hash: pending.hash, complete: pending.complete });
           outcome.status = 'unchanged';
           if (hold === 'release') await releaseOpenDayHold(engine, sourceId, rendered.parts.map(p => p.slug));
-          if (pendingPageReady && opts.mode === 'run' && !dryRun && !privacy.shared) {
-            const epCfg = opts.episodeConfig === null ? undefined : (opts.episodeConfig ?? context?.config);
-            await (await import('../episodes/live-hooks.ts')).emitLiveArchiveVoiceEpisodesBestEffort({ engine, remote: context ? context.remote : false, brainId: context?.brainId, config: epCfg, mode: opts.mode, dryRun, shared: privacy.shared, sourceId, slug: rendered.baseSlug, harness: conv.harness, voiceTurns });
+          if (pendingPageReady && opts.mode === 'run' && !dryRun && !privacy.shared && !(context?.config && isThinClient(context.config))) {
+            await (await import('../episodes/live-hooks.ts')).emitLiveArchiveVoiceEpisodesBestEffort({ engine, remote: context ? context.remote : false, brainId: context?.brainId, mode: opts.mode, dryRun, shared: privacy.shared, sourceId, slug: rendered.baseSlug, harness: conv.harness, voiceTurns });
           }
           if (embedLive) for (const part of rendered.parts) embedSlugs.add(part.slug);
           continue;
@@ -1358,9 +1355,8 @@ async function flushWrites(engine: BrainEngine, opts: ArchiveRunOpts, target: { 
       }
     }
     if (w.ledger) await writeLedger(engine, w.ledger);
-    if (w.voiceTurns?.length && opts.mode === 'run' && !opts.dryRun && target.shared !== true) {
-      const epCfg = opts.episodeConfig === null ? undefined : (opts.episodeConfig ?? target.context?.config);
-      await (await import('../episodes/live-hooks.ts')).emitLiveArchiveVoiceEpisodesBestEffort({ engine, remote: target.context ? target.context.remote : false, brainId: target.context?.brainId, config: epCfg, mode: opts.mode, dryRun: opts.dryRun, shared: target.shared, sourceId, slug: w.parts[0]!.slug, harness: w.harness, voiceTurns: w.voiceTurns });
+    if (w.voiceTurns?.length && opts.mode === 'run' && !opts.dryRun && target.shared !== true && !(target.context?.config && isThinClient(target.context.config))) {
+      await (await import('../episodes/live-hooks.ts')).emitLiveArchiveVoiceEpisodesBestEffort({ engine, remote: target.context ? target.context.remote : false, brainId: target.context?.brainId, mode: opts.mode, dryRun: opts.dryRun, shared: target.shared, sourceId, slug: w.parts[0]!.slug, harness: w.harness, voiceTurns: w.voiceTurns });
     }
   }
 }

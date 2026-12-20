@@ -26,7 +26,7 @@ import {
   recordLiveCliOpEpisodeFireAndForget,
   recordLiveTurnContextEpisodeFireAndForget,
 } from '../src/core/episodes/live-hooks.ts';
-import { localPolicy } from '../src/core/episodes/service.ts';
+import { localPolicy, localPolicyDir } from '../src/core/episodes/service.ts';
 import { episodesDue, syncDueEpisodes, syncEpisodes } from '../src/core/episodes/sync.ts';
 import { runScheduledEpisodesTick } from '../src/core/episodes/schedule.ts';
 import { executeCliSocketRequest } from '../src/core/cli-socket/execute.ts';
@@ -232,24 +232,42 @@ describe('Personal-brain live runtime producer hooks & scheduled expiry wake (PG
     });
   });
 
-  test('forward live conversation archive in non-UTC tz: enrolls with full live dictionary, links post-enrollment voice_ref with zero open-day conflict churn, skips pre-enrollment same-day turns and backfill', async () => {
+  test('upgraded #12906 8-term policy & non-UTC archive: keeps live tool/runtime/subject/result without rewriting <epoch>.json, links post-enrollment voice_ref at midday PDT with zero conflict churn, skips pre-enrollment same-day turns and backfill', async () => {
     await withDisposableHome(async () => {
       await engine.setConfig('brain.audience', 'personal');
       await engine.setConfig(ARCHIVE_TIMEZONE_KEY, 'America/Los_Angeles');
       const cfg = { engine: 'pglite' as const };
 
-      // 1. Fresh enrollment includes every live-hook dictionary term.
+      // 1. Fresh enrollment includes every live-hook dictionary term; then downgrade <epoch>.json + policy_hash to the pre-PR #12906 8-term dictionary
+      //    and pin enrollment watermark to deterministic midday America/Los_Angeles (2026-06-15T19:00:00.000Z = 12:00 PM PDT, never straddling midnight).
       const enr = await ensurePersonalDefaultEpisodesEnrollment(engine, { remote: false, config: cfg, brainId: HOST_BRAIN_ID });
       expect(enr.enrolled).toBe(true);
       const enrolledPolicy = await localPolicy(enr.epoch!);
       for (const term of PERSONAL_EPISODES_DICTIONARY) {
         expect(enrolledPolicy.dictionary).toContain(term);
       }
+      const legacyPolicy = {
+        ...enrolledPolicy,
+        dictionary: ['personal', 'correction', 'retry', 'fixed', 'verified', 'regression', 'local-attempt', 'local-fix'],
+      };
+      const { digest } = await import('../src/core/episodes/validate.ts');
+      const legacyHash = digest(JSON.stringify(legacyPolicy));
+      writeFileSync(join(localPolicyDir(), `${enr.epoch!}.json`), JSON.stringify({ ...legacyPolicy, cursorKey: 'a'.repeat(64) }), { mode: 0o600 });
+      const enrolledIso = '2026-06-15T19:00:00.000Z';
+      const enrolledMs = Date.parse(enrolledIso);
+      await engine.executeRaw(
+        `UPDATE episode_enrollments SET policy_hash = $1, state = jsonb_set(state, '{enrolled}', to_jsonb($2::text)) WHERE epoch = $3`,
+        [legacyHash, enrolledIso, enr.epoch!],
+      );
 
-      // 2. Live forward conversation archive in America/Los_Angeles:
+      // Verify upgraded 8-term brain preserves tool, runtime, subject, and result with redacted=false WITHOUT mutating policy_hash!
+      recordLiveTurnContextEpisodeFireAndForget({ engine, remote: false, config: cfg, kind: 'turn_context', channel: 'opencode', sessionId: 'upgraded-8term-sess-1', deliveredCount: 3 });
+      recordLiveCliOpEpisodeFireAndForget({ engine, remote: false, config: cfg, opName: 'get_page', runtime: 'cold-cli', ok: false, errorCode: 'not_found' });
+      await drainPersonalEpisodeHooks(2000);
+
+      // 2. Live forward conversation archive in America/Los_Angeles (midday PDT):
       //    - Same-day turn 60s BEFORE enrollment MUST be skipped (zero retroactive capture even on same day!).
       //    - Post-enrollment turn 60s AFTER enrollment IS captured, and re-archiving the open day produces ZERO duplicates or conflicts!
-      const enrolledMs = Date.now();
       const preOrigin = { channel: 'telegram', chat_id: 'live-hook-chat-9', message_id: 'pre-enroll-msg-1' };
       const postOrigin = { channel: 'telegram', chat_id: 'live-hook-chat-9', message_id: 'post-enroll-msg-2' };
       const preVoiceRef = makeVoiceRef(preOrigin);
@@ -340,6 +358,16 @@ describe('Personal-brain live runtime producer hooks & scheduled expiry wake (PG
         status: 'unique',
         transcripts: [{ slug: archivedSlug, turn_id: archiveMessageId({ role: 'user', timestamp: postTs, text: postText }) }],
       });
+
+      // Verify upgraded 8-term brain kept turn_context & cold-cli labels with redacted=false and untouched policy_hash.
+      const qAll = await queryPersonalEpisodes(engine, { format: 'full', limit: 20 }, { remote: false, config: cfg, brainId: HOST_BRAIN_ID });
+      expect(qAll.items as Array<{ tool?: string; runtime?: string; redacted?: boolean }>).toEqual(expect.arrayContaining([
+        expect.objectContaining({ tool: 'turn_context', runtime: 'opencode', redacted: false }),
+        expect.objectContaining({ tool: 'get_page', runtime: 'cold-cli', redacted: false }),
+        expect.objectContaining({ tool: 'transcript_archive', subject: 'voice_turn', redacted: false }),
+      ]));
+      const hashRows = await engine.executeRaw<{ policy_hash: string }>('SELECT policy_hash FROM episode_enrollments WHERE epoch = $1', [enr.epoch!]);
+      expect(hashRows[0]!.policy_hash).toBe(legacyHash);
     });
   });
 
@@ -658,8 +686,28 @@ describe('Personal-brain live runtime producer hooks & scheduled expiry wake (PG
         now: new Date(Date.now() + 90_000),
         readers: [staticReader('openclaw', [conv])],
       });
-      rmSync(join(home, '.gbrain', 'config.json'), { force: true });
       expect(await engine.executeRaw('SELECT 1 FROM episode_enrollments')).toHaveLength(0);
+
+      // 2b. runTranscriptArchive with synthetic context.config ({ engine: 'postgres' }) MUST also fail closed on corrupt config.json!
+      rmSync(join(home, '.gbrain', 'config.json'), { force: true });
+      await ensurePersonalDefaultEpisodesEnrollment(engine, { remote: false, config: cfg, brainId: HOST_BRAIN_ID });
+      writeFileSync(join(home, '.gbrain', 'config.json'), '{not-valid-json', { mode: 0o600 });
+      await runTranscriptArchive(engine, {
+        mode: 'run',
+        now: new Date(Date.now() + 90_000),
+        context: {
+          engine,
+          config: { engine: 'postgres' },
+          remote: false,
+          brainId: HOST_BRAIN_ID,
+          dryRun: false,
+          sourceId: 'conversations',
+          logger: { info() {}, warn() {}, error() {} },
+        } as never,
+        readers: [staticReader('openclaw', [conv])],
+      });
+      expect(statSync(personalDefaultStreamPath()).size).toBe(0);
+      rmSync(join(home, '.gbrain', 'config.json'), { force: true });
 
       // 3. Enroll host brain and buffer an unsynced event in the host spool.
       recordLiveTurnContextEpisodeFireAndForget({ engine, remote: false, config: cfg, kind: 'turn_context', channel: 'claude-code', sessionId: 'spool-preserve-1', deliveredCount: 1 });

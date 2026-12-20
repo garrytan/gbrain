@@ -136,7 +136,7 @@ async function runOp(engine: BrainEngine, request: Extract<CliSocketRequest, { k
         recordLiveCliOpEpisodeFireAndForget({
           engine,
           remote: ctx.remote,
-          brainId: ctx.brainId,
+          brainId: resolveLiveHookBrainId(),
           dryRun: ctx.dryRun,
           opName: op.name,
         runtime: 'warm-cli',
@@ -164,7 +164,7 @@ async function runOp(engine: BrainEngine, request: Extract<CliSocketRequest, { k
           recordLiveCliOpEpisodeFireAndForget({
             engine,
             remote: ctx.remote,
-            brainId: ctx.brainId,
+            brainId: resolveLiveHookBrainId(),
             dryRun: ctx.dryRun,
             opName: op.name,
             runtime: 'warm-cli',
@@ -187,7 +187,7 @@ async function runOp(engine: BrainEngine, request: Extract<CliSocketRequest, { k
         recordLiveCliOpEpisodeFireAndForget({
           engine,
           remote: ctx.remote,
-          brainId: ctx.brainId,
+          brainId: resolveLiveHookBrainId(),
           dryRun: ctx.dryRun,
           opName: op.name,
           runtime: 'warm-cli',

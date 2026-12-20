@@ -136,17 +136,15 @@ export async function runArchiveMaintenance(engine: BrainEngine, opts: ArchiveMa
     try {
       const run = opts.run ?? (await import('./archive.ts')).runTranscriptArchive;
       const readers = opts.readers;
-      const consumerConfig = persistenceConsumerConfig(engine);
       const makeContext = async (sourceId: string): Promise<OperationContext> => {
-        const config = consumerConfig ?? ({ engine: engine.kind } as GBrainConfig);
+        const config = persistenceConsumerConfig(engine) ?? ({ engine: engine.kind } as GBrainConfig);
         return { engine, config, remote: false, admissionOrigin: 'background', sourceId, dryRun: false,
           logger: { info() {}, warn() {}, error() {} }, writeWaitMs: resolveCliWriteWaitMs({ config }) };
       };
-      const episodeConfig = consumerConfig ?? null;
       const record: ArchiveMaintenanceRecord = { at, runner: opts.runner, status: 'ok', written: 0, held: 0, errors: [] };
       try {
         const deadlineAtMs = Date.now() + (opts.budgetMs ?? ARCHIVE_MAINTENANCE_BUDGET_MS);
-        const forward = await run(engine, { mode: 'run', now, deadlineAtMs, makeContext, episodeConfig, ...(readers ? { readers } : {}) });
+        const forward = await run(engine, { mode: 'run', now, deadlineAtMs, makeContext, ...(readers ? { readers } : {}) });
         record.written += forward.written;
         if (forward.accepted) record.accepted = (record.accepted ?? 0) + forward.accepted;
         record.held += forward.held;
