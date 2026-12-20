@@ -41,7 +41,7 @@ import {
 } from '../ai/errors.ts';
 import { RateLeaseUnavailableError } from './rate-leases.ts';
 import { jobRefusal } from './refusal.ts';
-import { UnrecoverableError } from './errors.ts';
+import { JobDeferredError, UnrecoverableError } from './errors.ts';
 import { stripFactsAttributionSuffix } from './error-classify.ts';
 import { OperationError } from '../ops/contract.ts';
 import { splitProviderModelId } from '../model-id.ts';
@@ -179,8 +179,8 @@ export function withGlobalLlmHaltCooldown(
       cooldowns.delete(key);
       return result;
     } catch (err) {
-      // Deferrals thrown by a nested wrapper must pass through untouched.
-      if (err instanceof RateLeaseUnavailableError) {
+      // Deferrals thrown by a nested wrapper or handler must pass through untouched.
+      if (err instanceof RateLeaseUnavailableError || err instanceof JobDeferredError) {
         // But a PROBE that deferred never settled the outage question: release
         // the probe slot (and the lapsed gate) or probeInFlight stays latched
         // forever and every later job — including the requeued probe itself —
@@ -189,7 +189,10 @@ export function withGlobalLlmHaltCooldown(
           const s = cooldowns.get(key);
           if (s) {
             s.probeInFlight = false;
-            s.until = 0;
+            // Only clear the lapsed gate when a nested rate-lease wrapper handled it;
+            // a JobDeferredError (e.g. pre-extraction writer_lock_unavailable) never probed
+            // the provider, so keep s.until positive so the next job remains a single bounded probe.
+            if (err instanceof RateLeaseUnavailableError) s.until = 0;
           }
         }
         throw err;

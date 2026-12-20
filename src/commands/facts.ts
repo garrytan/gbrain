@@ -12,6 +12,7 @@ import { CONVERSATION_RELINK_PAGES, runConversationRelink, type ConversationReli
 import { runOwnerFactRelink, runOwnerMoveEntity } from '../core/facts/owner-relink.ts';
 import { shellQuote } from '../core/agent-output.ts';
 import { DEFAULT_MAX_RESUBMITS, FACTS_ABSORB_RETRY_MAX_KEY, factsRetryDeadCommand, readDeadFactsAbsorbRetry, updateDeadFactsAbsorbKeys } from '../core/facts/dead-absorb-retry.ts';
+import { formatStrandedRecoveryReport, recoverStrandedFactsAbsorb } from '../core/facts/stranded-recovery.ts';
 
 export function factsHelpText(): string {
   return `Usage: gbrain facts <subcommand>
@@ -65,6 +66,8 @@ conflict sweep when that slot is on. Free tiers cost nothing; the model tier
 uses facts.extraction_model and stops at --max-usd.
 
 gbrain facts retry-dead [--list] [--json]
+gbrain facts retry-dead --dry-run [--source <id>] [--json]
+gbrain facts retry-dead --apply [--source <id>] [--json]
 gbrain facts retry-dead --reset <key>|--all [--json]
 gbrain facts retry-dead --clear <key>|--all [--json]
   A put_page's facts-absorb job that died on a provider or configuration
@@ -339,12 +342,77 @@ async function runOwner(engine: BrainEngine, args: string[], config: GBrainConfi
   return 0;
 }
 
-/** C-9: the dead facts-absorb retry set (src/core/facts/dead-absorb-retry.ts). Exit 1 on a usage error. */
+interface ParsedRetryDeadArgs {
+  mode: 'list' | 'dry-run' | 'apply' | 'reset' | 'clear';
+  json: boolean;
+  sourceFilter?: string;
+  target?: string;
+  all: boolean;
+  error?: string;
+}
+
+function parseRetryDeadArgs(args: string[]): ParsedRetryDeadArgs {
+  let mode: ParsedRetryDeadArgs['mode'] | null = null;
+  let json = false;
+  let all = false;
+  let sourceFilter: string | undefined;
+  let target: string | undefined;
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i]!;
+    if (a === '--json') { json = true; continue; }
+    if (a === '--all') { all = true; continue; }
+    if (a === '--dry-run' || a === '--apply' || a === '--list') {
+      const next: ParsedRetryDeadArgs['mode'] = a === '--dry-run' ? 'dry-run' : a === '--apply' ? 'apply' : 'list';
+      if (mode !== null && mode !== next) return { mode: 'list', json, all, error: 'pass only one of --dry-run, --apply, --list, --reset, or --clear.' };
+      mode = next;
+      continue;
+    }
+    if (a === '--reset' || a === '--clear') {
+      const next: ParsedRetryDeadArgs['mode'] = a === '--reset' ? 'reset' : 'clear';
+      if (mode !== null && mode !== next) return { mode: 'list', json, all, error: 'pass only one of --dry-run, --apply, --list, --reset, or --clear.' };
+      mode = next;
+      if (args[i + 1] && !args[i + 1]!.startsWith('--')) target = args[++i];
+      continue;
+    }
+    if (a === '--source') {
+      if (sourceFilter !== undefined) return { mode: 'list', json, all, error: '--source may only be passed once.' };
+      const v = args[i + 1];
+      if (!v || v.startsWith('--')) return { mode: 'list', json, all, error: '--source requires a value.' };
+      sourceFilter = v;
+      i++;
+      continue;
+    }
+    return {
+      mode: 'list',
+      json,
+      all,
+      error: a.startsWith('-')
+        ? `unknown flag ${a} (takes --dry-run, --apply, --list, --reset, --clear, --source, --all, --json)`
+        : `unexpected argument ${a}`,
+    };
+  }
+  const resolved: ParsedRetryDeadArgs['mode'] = mode ?? 'list';
+  if (all && resolved !== 'reset' && resolved !== 'clear') {
+    return { mode: resolved, json, all, error: '--all is only valid with --reset or --clear.' };
+  }
+  if ((resolved === 'reset' || resolved === 'clear') && all && target) {
+    return { mode: resolved, json, all, error: `pass either a key or --all with --${resolved}, not both.` };
+  }
+  return { mode: resolved, json, sourceFilter, target, all };
+}
+
+/** C-9 + GST-6991: dead facts-absorb retry set and revision-checked stranded recovery. Exit 1 on a usage error. */
 async function runRetryDead(engine: BrainEngine, args: string[]): Promise<number> {
   if (args.includes('--help') || args.includes('-h')) { console.log(factsHelpText()); return 0; }
-  const json = args.includes('--json');
-  const action = args.includes('--reset') ? 'reset' : args.includes('--clear') ? 'clear' : null;
-  if (args.includes('--reset') && args.includes('--clear')) { console.error('gbrain facts retry-dead: pass one of --reset or --clear.'); return 1; }
+  const parsed = parseRetryDeadArgs(args);
+  if (parsed.error) { console.error(`gbrain facts retry-dead: ${parsed.error}`); return 1; }
+  const { mode, json, sourceFilter, target, all } = parsed;
+  if (mode === 'dry-run' || mode === 'apply') {
+    const report = await recoverStrandedFactsAbsorb(engine, { dryRun: mode === 'dry-run', sourceId: sourceFilter });
+    console.log(json ? JSON.stringify(report, null, 2) : formatStrandedRecoveryReport(report));
+    return 0;
+  }
+  const action = mode === 'reset' ? 'reset' : mode === 'clear' ? 'clear' : null;
   if (!action) {
     const status = await readDeadFactsAbsorbRetry(engine);
     if (json) { console.log(JSON.stringify(status, null, 2)); return 0; }
@@ -354,9 +422,6 @@ async function runRetryDead(engine: BrainEngine, args: string[]): Promise<number
     for (const e of status.not_retryable.slice(0, 20)) console.log(`  not retryable  job ${e.job_id} ${e.slug ?? ''}: fix the cause in its error (gbrain jobs get ${e.job_id}), then gbrain jobs retry ${e.job_id}`);
     return 0;
   }
-  const flag = args.indexOf(`--${action}`);
-  const target = args[flag + 1];
-  const all = args.includes('--all');
   if (!all && (!target || target.startsWith('--'))) { console.error(`gbrain facts retry-dead --${action} needs a key (facts-absorb:write:<request id>) or --all; gbrain facts retry-dead --list shows them.`); return 1; }
   const changed = await updateDeadFactsAbsorbKeys(engine, action, all ? 'all' : [target!]);
   if (json) console.log(JSON.stringify({ status: action, keys: changed }, null, 2));
