@@ -1268,12 +1268,12 @@ export async function initPGLite(opts: {
     // MEMORY_VERBS v1 [D6C]: TTHW stamp — `gbrain protocol stats` derives
     // install→first-verb-call from this. Idempotent on re-init.
     config.protocol_installed_at = config.protocol_installed_at ?? new Date().toISOString();
-    const initBrainId = process.env.GBRAIN_BRAIN_ID?.trim() || 'host';
-    await ensureSoloDeclaredAudience(engine, config, { fresh: freshContentDatabase, skip: process.env.GBRAIN_SETUP_SKIP_AUDIENCE === '1', schemaPack: opts.schemaPack ?? null, brainId: initBrainId });
+    await ensureSoloDeclaredAudience(engine, config, { fresh: freshContentDatabase, skip: process.env.GBRAIN_SETUP_SKIP_AUDIENCE === '1', schemaPack: opts.schemaPack ?? null, brainId: process.env.GBRAIN_BRAIN_ID?.trim() || 'host' });
     preserveConversionConfig(false);
     saveConfig(config);
     warnEnvDatabaseOverride(config, { source: 'init' });
-    if (freshContentDatabase) { (await import('./migrations/fresh-install.ts')).recordFreshInstallMigrations(); const n = await import('../core/behavior-change-notice.ts'); n.stampFreshBrainBaseline(n.behaviorBrainKey(config)); await (await import('../core/episodes/personal-default.ts')).ensurePersonalDefaultEpisodesEnrollment(engine, { config, brainId: initBrainId }).catch(() => undefined); }
+    if (freshContentDatabase) (await import('./migrations/fresh-install.ts')).recordFreshInstallMigrations();
+    if (freshContentDatabase) { const n = await import('../core/behavior-change-notice.ts'); n.stampFreshBrainBaseline(n.behaviorBrainKey(config)); }
     const contentReceipt = await setupSharedBrainContent({ engine, config, sourceId: await resolveSourceId(engine, undefined), remote: false, dryRun: false, logger: { info: console.error, warn: console.error, error: console.error } }, {
       ...opts.content, fresh: freshContentDatabase,
       ...(process.env.GBRAIN_IN_AGENT_SETUP === '1' && !opts.content?.root ? { root: join(dirname(configPath()), '..', 'memory') } : {}),
@@ -1581,12 +1581,12 @@ export async function initPostgresCore(opts: {
     config.self_upgrade = { mode: 'notify', mode_prompted: true, ...(freshContentDatabase && !existingFile.engine ? { channel: 'stable' as const } : {}), ...(config.self_upgrade ?? {}) };
     // MEMORY_VERBS v1 [D6C]: TTHW stamp (see the PGLite path).
     config.protocol_installed_at = config.protocol_installed_at ?? new Date().toISOString();
-    const initBrainId = process.env.GBRAIN_BRAIN_ID?.trim() || 'host';
-    await ensureSoloDeclaredAudience(engine, config, { fresh: freshContentDatabase, skip: process.env.GBRAIN_SETUP_SKIP_AUDIENCE === '1', schemaPack: opts.schemaPack ?? null, brainId: initBrainId });
+    await ensureSoloDeclaredAudience(engine, config, { fresh: freshContentDatabase, skip: process.env.GBRAIN_SETUP_SKIP_AUDIENCE === '1', schemaPack: opts.schemaPack ?? null, brainId: process.env.GBRAIN_BRAIN_ID?.trim() || 'host' });
     preserveConversionConfig(false);
     saveConfig(config);
     warnEnvDatabaseOverride(config, { source: 'init' });
-    if (freshContentDatabase) { (await import('./migrations/fresh-install.ts')).recordFreshInstallMigrations(); const n = await import('../core/behavior-change-notice.ts'); n.stampFreshBrainBaseline(n.behaviorBrainKey(config)); await (await import('../core/episodes/personal-default.ts')).ensurePersonalDefaultEpisodesEnrollment(engine, { config, brainId: initBrainId }).catch(() => undefined); }
+    if (freshContentDatabase) (await import('./migrations/fresh-install.ts')).recordFreshInstallMigrations();
+    if (freshContentDatabase) { const n = await import('../core/behavior-change-notice.ts'); n.stampFreshBrainBaseline(n.behaviorBrainKey(config)); }
     const contentReceipt = await setupSharedBrainContent({ engine, config, sourceId: await resolveSourceId(engine, undefined), remote: false, dryRun: false, logger: { info: console.error, warn: console.error, error: console.error } }, { ...opts.content, fresh: freshContentDatabase });
     if (!opts.jsonOutput) console.error(`[init] Content: ${contentReceipt.root ?? contentReceipt.repository_kind} (${contentReceipt.repository_kind}; ${contentReceipt.status}). ${contentReceipt.pending_actions.join(' ')}`);
     console.log('Config saved to ~/.gbrain/config.json');

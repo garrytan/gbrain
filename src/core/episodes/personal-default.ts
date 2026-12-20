@@ -24,6 +24,7 @@ import { HOST_BRAIN_ID } from '../brain-registry.ts';
 import { resolveBrainId } from '../brain-resolver.ts';
 import { getCliOptions } from '../cli-options.ts';
 import { isValidSourceId } from '../source-id.ts';
+import { isMissingSchemaObject } from '../utils.ts';
 import {
   classifyBrainAudience,
   readDeclaredBrainAudience,
@@ -193,9 +194,7 @@ function resolveActiveBrainId(explicit?: string | null): string | null {
 }
 
 function isMissingMembersTableError(err: unknown): boolean {
-  const code = (err as { code?: unknown } | null)?.code;
-  const msg = err instanceof Error ? err.message : String(err ?? '');
-  return code === '42P01' || /relation\s+"?access_members"?\s+does not exist/i.test(msg);
+  return isMissingSchemaObject(err, 'table', ['access_members']);
 }
 
 async function checkNotSharedTopology(
