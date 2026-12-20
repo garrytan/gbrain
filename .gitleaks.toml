@@ -40,6 +40,14 @@ regexTarget = "secret"
 regexes = ['''^(s3cr3t-pw-99182|pg-secret-44109|synthetic_unquoted_mount_secret_98765|SYNTHETIC_EQ_SECRET_8899)$''']
 
 [[allowlists]]
+description = "Exact synthetic nonfunctional credentials used by Hermes compression redaction tests"
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = ['''^test/hermes-compression-dedup-12878\.test\.ts$''']
+regexTarget = "secret"
+regexes = ['''^(widget-secret-9911-xyz|clarify-secret-7744-abc|dangling-next-5522-qrs)$''']
+
+[[allowlists]]
 description = "SQL column and prose identifiers misclassified as API keys"
 targetRules = ["generic-api-key"]
 condition = "AND"
@@ -215,3 +223,12 @@ condition = "AND"
 paths = ['''^test/memory-moment/opening-demo\.test\.ts$''']
 regexTarget = "secret"
 regexes = ['''^Spanish/Japanese/French$''']
+
+[[allowlists]]
+description = "Exact synthetic nonfunctional credentials used in connections v1 probe/redaction tests"
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = ['''^test/serve-http-connections-v1\.test\.ts$''']
+regexTarget = "secret"
+# Character classes break the synthetic strings so this exact pin does not itself resemble a credential.
+regexes = ['''^(ff-bad-replacemen[t]-9999|exa-secre[t]-never-return-1234)$''']

@@ -36,16 +36,53 @@ export interface StatfsResult {
 
 export type StatfsFn = (path: string) => StatfsResult;
 
+export interface HermesSessionsSchema {
+  parentSessionIdExpr: string;
+}
+
 export interface HermesMessagesSchema {
   toolColumns: boolean;
   displayKindExpr: string;
+  messageUidExpr: string;
+  compressedSummaryExpr: string;
+}
+
+export interface HermesCachedSessionRow {
+  id: string;
+  title: string | null;
+  display_name: string | null;
+  started_at: number | null;
+  cwd: string | null;
+  model: string | null;
+  source: string | null;
+  parent_session_id: string | null;
+}
+
+export interface HermesSessionForest {
+  readonly ordered: HermesCachedSessionRow[];
+  readonly byId: Map<string, HermesCachedSessionRow>;
+  readonly effectiveParentById: Map<string, string | null>;
+  readonly tinById: Map<string, number>;
+  readonly toutByTin: Int32Array;
+  readonly referencedParentIds: Set<string>;
+}
+
+export interface HermesSessionDedupCache {
+  forest: HermesSessionForest | null;
+  readonly parsedParents: Set<string>;
+  readonly uidKeyTins: Map<string, number | number[]>;
+  readonly undatedUidKeyTins: Map<string, number | number[]>;
+  readonly exactKeyTins: Map<string, number | number[]>;
+  readonly failedSessions: Map<string, string>;
 }
 
 export interface HermesSnapshotHandle {
   readonly db: Database;
   readonly mainSize: number;
   readonly totalBytes: number;
+  getSessionsSchema(): HermesSessionsSchema;
   getMessagesSchema(): HermesMessagesSchema;
+  getSessionDedupCache(): HermesSessionDedupCache;
   close(): void;
 }
 
@@ -170,27 +207,64 @@ export function openHermesSnapshot(path: string, opts: OpenHermesSnapshotOpts): 
   }
 
   let closed = false;
-  let schemaCache: HermesMessagesSchema | null = null;
+  let sessionsSchemaCache: HermesSessionsSchema | null = null;
+  let messagesSchemaCache: HermesMessagesSchema | null = null;
+  let sessionDedupCache: HermesSessionDedupCache | null = null;
   const openDb = db;
   return {
     db: openDb,
     mainSize,
     totalBytes,
+    getSessionsSchema(): HermesSessionsSchema {
+      if (!sessionsSchemaCache) {
+        const columns = new Set(
+          openDb.query<{ name: string }, []>('PRAGMA table_info(sessions)').all().map((c) => c.name),
+        );
+        sessionsSchemaCache = {
+          parentSessionIdExpr: columns.has('parent_session_id') ? 'parent_session_id' : 'NULL AS parent_session_id',
+        };
+      }
+      return sessionsSchemaCache;
+    },
     getMessagesSchema(): HermesMessagesSchema {
-      if (!schemaCache) {
+      if (!messagesSchemaCache) {
         const columns = new Set(
           openDb.query<{ name: string }, []>('PRAGMA table_info(messages)').all().map((c) => c.name),
         );
-        schemaCache = {
+        messagesSchemaCache = {
           toolColumns: columns.has('tool_name') && columns.has('tool_call_id'),
           displayKindExpr: columns.has('display_kind') ? 'display_kind' : 'NULL AS display_kind',
+          messageUidExpr: columns.has('message_uid') ? 'message_uid' : 'NULL AS message_uid',
+          compressedSummaryExpr: columns.has('_compressed_summary') ? '_compressed_summary' : '0 AS _compressed_summary',
         };
       }
-      return schemaCache;
+      return messagesSchemaCache;
+    },
+    getSessionDedupCache(): HermesSessionDedupCache {
+      if (!sessionDedupCache) {
+        sessionDedupCache = {
+          forest: null,
+          parsedParents: new Set(),
+          uidKeyTins: new Map(),
+          undatedUidKeyTins: new Map(),
+          exactKeyTins: new Map(),
+          failedSessions: new Map(),
+        };
+      }
+      return sessionDedupCache;
     },
     close(): void {
       if (closed) return;
       closed = true;
+      if (sessionDedupCache) {
+        sessionDedupCache.forest = null;
+        sessionDedupCache.parsedParents.clear();
+        sessionDedupCache.uidKeyTins.clear();
+        sessionDedupCache.undatedUidKeyTins.clear();
+        sessionDedupCache.exactKeyTins.clear();
+        sessionDedupCache.failedSessions.clear();
+      }
+      sessionDedupCache = null;
       try {
         openDb.close();
       } finally {
