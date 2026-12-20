@@ -43,7 +43,7 @@ import { refreshManagedFilesystemRoots } from '../src/core/persistence/filesyste
 import { hostIdFor } from '../src/core/persistence/identity.ts';
 import { readPersistenceBrain } from '../src/core/persistence/managed-mode.ts';
 import { canonicalFilesystemPath, canonicalManagedRoots, recordManagedRoots } from '../src/core/persistence/root-registry.ts';
-import { findCanonicalDuplicateOrigins, protectedBrainSubtreesForDuplicates } from '../src/core/git/remote-origin.ts';
+import { findCanonicalDuplicateOriginAsync, findCanonicalDuplicateOrigins, protectedBrainSubtreesForDuplicates } from '../src/core/git/remote-origin.ts';
 import { importFromContent } from '../src/core/import-file.ts';
 import { dispatchToolCall } from '../src/mcp/dispatch.ts';
 import { runCli } from './helpers/cli-spawn.ts';
@@ -319,12 +319,14 @@ for (const backend of testBackends()) {
       });
 
       // B. Legacy mixed root+subdir layout (default -> brain AND unbound root-src -> repo root) where
-      // v0.60.871.0 collapsed root-src away on disk: MUST FAIL CLOSED both before and after auto-refresh!
+      // v0.60.871.0 collapsed root-src away on disk — even if local gbrain.sourceRoot='brain' was set by
+      // an earlier harden: MUST trigger DB refresh and FAIL CLOSED both before and after auto-refresh!
       const mixedLegacyRemote = join(work, `upgrade-mixed-${backend}-${randomUUID().slice(0, 8)}.git`);
       await withConfiguredManagedBrain(backend, { remote: mixedLegacyRemote, addUnboundWholeRepoSource: true }, async ({ home, root, configPath, configJson }) => {
         const canonRoot = canonicalFilesystemPath(root);
-        // Simulate exact v0.60.871.0 collapsed on-disk files (default won at repo root, no relative_path, companion at repo/brain).
+        // Simulate exact v0.60.871.0 collapsed on-disk files + local gbrain.sourceRoot='brain'.
         stripRelativePathsFromRegistry(home);
+        git(root, 'config', '--local', 'gbrain.sourceRoot', 'brain');
         writeFileSync(configPath, JSON.stringify(configJson));
 
         const sibling = makeSparseSibling(mixedLegacyRemote, `upgrade-mixed-sib-${backend}`);
@@ -362,6 +364,20 @@ for (const backend of testBackends()) {
         expect(JSON.parse(refused.stdout).code).toBe('checkout_not_a_source');
 
         // 2. Once a rebind actually commits and refreshes outside tx, disk narrows to 'brain' and admits scripts/.
+        // 2. Rolled-back tx on a legacy record (missing relative_path) keeps relative_path omitted so auto-refresh still works!
+        stripRelativePathsFromRegistry(home);
+        await expect(engine.transaction(async tx => {
+          await tx.executeRaw("SELECT set_config('gbrain.topology_change','on',true)");
+          await tx.executeRaw("UPDATE sources SET local_path=$1 WHERE id='default'", [join(root, 'brain')]);
+          await tx.executeRaw("UPDATE persistence_source_bindings SET relative_path='brain' WHERE source_id='default'");
+          await refreshManagedFilesystemRoots(tx);
+          throw new Error('simulated legacy rollback');
+        })).rejects.toThrow('simulated legacy rollback');
+        const afterLegacyRb = registryEntries(home).find(e => e.record.root === canonRoot)!.record;
+        expect(afterLegacyRb.relative_path).toBeUndefined();
+        expect(afterLegacyRb.relative_paths).toBeUndefined();
+
+        // 3. Once a rebind actually commits and refreshes outside tx, disk narrows to 'brain' and admits scripts/.
         await engine.transaction(async tx => {
           await tx.executeRaw("SELECT set_config('gbrain.topology_change','on',true)");
           await tx.executeRaw("UPDATE sources SET local_path=$1 WHERE id='default'", [join(root, 'brain')]);
@@ -422,12 +438,14 @@ for (const backend of testBackends()) {
         expect(docsStillRefused.exitCode).toBe(1);
         expect(JSON.parse(docsStillRefused.stdout).code).toBe('checkout_not_a_source');
 
-        // gbrain.sourceRoot='.' on canonRoot FAILS CLOSED even when relative_paths is strict.
-        git(root, 'config', '--local', 'gbrain.sourceRoot', '.');
-        writeFileSync(join(sibling, 'scripts', 'helper.ts'), 'export const version = 100;\n');
-        const dotCfgRefused = await commitPush(work, home, '--path', sibling, '--', 'scripts/helper.ts');
-        expect(dotCfgRefused.exitCode).toBe(1);
-        expect(JSON.parse(dotCfgRefused.stdout).code).toBe('checkout_not_a_source');
+        // gbrain.sourceRoot='.' and explicit empty gbrain.sourceRoot='' on canonRoot FAIL CLOSED even when relative_paths is strict.
+        for (const badCfg of ['.', '']) {
+          git(root, 'config', '--local', '--replace-all', 'gbrain.sourceRoot', badCfg);
+          writeFileSync(join(sibling, 'scripts', 'helper.ts'), `export const badCfg = ${JSON.stringify(badCfg)};\n`);
+          const badCfgRefused = await commitPush(work, home, '--path', sibling, '--', 'scripts/helper.ts');
+          expect(badCfgRefused.exitCode, `must refuse gbrain.sourceRoot=${JSON.stringify(badCfg)}`).toBe(1);
+          expect(JSON.parse(badCfgRefused.stdout).code).toBe('checkout_not_a_source');
+        }
         git(root, 'config', '--local', '--unset-all', 'gbrain.sourceRoot');
 
         // Nested secondary clone inside canonRoot FAILS CLOSED even when outside brain/ and docs/.
@@ -508,7 +526,7 @@ for (const backend of testBackends()) {
   });
 }
 
-test('unit boundary: canonicalManagedRoots aggregates multi-source relative_paths fail-closed, and protectedBrainSubtreesForDuplicates rejects unbound root, legacy records without refresh, escape paths, and malformed fields', () => {
+test('unit boundary: canonicalManagedRoots aggregates multi-source relative_paths fail-closed, and protectedBrainSubtreesForDuplicates rejects unbound root, legacy records without refresh, escape paths, and malformed fields', async () => {
   const unitDir = join(work, `unit-${randomUUID().slice(0, 8)}`);
   const remote = join(unitDir, 'remote.git');
   const canon = join(unitDir, 'canon');
@@ -547,7 +565,9 @@ test('unit boundary: canonicalManagedRoots aggregates multi-source relative_path
   expect(unboundRes.subtrees).toBeNull();
   expect(unboundRes.needsRegistryRefresh).toBeUndefined();
 
-  // 4. Legacy managed repo-root record without relative_path fails closed DB-free and signals needsRegistryRefresh.
+  // 4. Legacy managed repo-root record without relative_path fails closed DB-free and signals needsRegistryRefresh,
+  //    EVEN when local gbrain.sourceRoot is set on canon!
+  git(canon, 'config', '--local', 'gbrain.sourceRoot', 'brain');
   const legacyMatches = findCanonicalDuplicateOrigins(sibling, [
     { root: canon, source_id: 'default', worktree_id: 'wt-1' },
     { root: join(canon, 'brain'), source_id: 'default' },
@@ -555,6 +575,13 @@ test('unit boundary: canonicalManagedRoots aggregates multi-source relative_path
   const legacyRes = protectedBrainSubtreesForDuplicates(sibling, legacyMatches);
   expect(legacyRes.subtrees).toBeNull();
   expect(legacyRes.needsRegistryRefresh).toBe(true);
+  git(canon, 'config', '--local', '--unset-all', 'gbrain.sourceRoot');
+
+  // 4b. findCanonicalDuplicateOriginAsync propagates worktree_id, relative_path, and relative_paths.
+  const asyncHit = await findCanonicalDuplicateOriginAsync(sibling, [
+    { root: canon, source_id: 'default', worktree_id: 'wt-1', relative_path: 'brain', relative_paths: ['brain', 'docs'] },
+  ]);
+  expect(asyncHit).toMatchObject({ worktree_id: 'wt-1', relative_path: 'brain', relative_paths: ['brain', 'docs'] });
 
   // 5. Escaping, absolute, or root relative_path values fail closed WITHOUT needsRegistryRefresh.
   for (const bad of ['', '.', '../outside', '/etc/passwd', 'brain/..']) {

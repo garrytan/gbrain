@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { chmodSync, closeSync, constants, existsSync, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, realpathSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
-import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { basename, dirname, isAbsolute, join, posix, relative, resolve, sep } from 'node:path';
 import { configDir } from '../config.ts';
 import { flushDirectory } from '../fs-durable.ts';
 import { gitChildEnv } from '../git-env.ts';
@@ -424,49 +424,64 @@ function readExistingRelocatedFrom(file: string, brainId: string, worktreeId: st
     return [];
   }
 }
-function isStrictRelativePath(raw: unknown): raw is string {
-  if (typeof raw !== 'string') return false;
-  const trimmed = raw.replace(/\\/g, '/').trim().replace(/\/+$/, '');
-  return trimmed !== '' && trimmed !== '.';
+function normalizeStrictRelativePath(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.replace(/\\/g, '/').trim();
+  if (!trimmed || trimmed.startsWith('/')) return null;
+  const norm = posix.normalize(trimmed).replace(/\/+$/, '');
+  if (!norm || norm === '.' || norm === '..' || norm.startsWith('../')) return null;
+  return norm;
 }
-function readExistingScope(file: string, brainId: string): { exists: boolean; wholeRepo: boolean; paths: string[] } {
-  if (!existsSync(file)) return { exists: false, wholeRepo: false, paths: [] };
+function readExistingScope(file: string, brainId: string): { exists: boolean; wholeRepo: boolean; legacy: boolean; worktreeId?: string; paths: string[] } {
+  if (!existsSync(file)) return { exists: false, wholeRepo: false, legacy: false, paths: [] };
   try {
     const parsed: unknown = JSON.parse(readFileSync(file, 'utf8'));
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return { exists: true, wholeRepo: true, paths: [] };
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return { exists: true, wholeRepo: true, legacy: false, paths: [] };
     const rec = parsed as Record<string, unknown>;
-    if (rec.version !== 1 || rec.brain_id !== brainId) return { exists: true, wholeRepo: true, paths: [] };
-    if (rec.datastore === true) return { exists: false, wholeRepo: false, paths: [] };
+    if (rec.version !== 1 || rec.brain_id !== brainId) return { exists: true, wholeRepo: true, legacy: false, paths: [] };
+    if (rec.datastore === true) return { exists: false, wholeRepo: false, legacy: false, paths: [] };
+    const worktreeId = typeof rec.worktree_id === 'string' && rec.worktree_id.length > 0 ? rec.worktree_id : undefined;
     if (Array.isArray(rec.relative_paths)) {
-      if (!rec.relative_paths.length || !rec.relative_paths.every(isStrictRelativePath)) return { exists: true, wholeRepo: true, paths: [] };
-      return { exists: true, wholeRepo: false, paths: [...new Set(rec.relative_paths)].sort() };
+      const normalized = rec.relative_paths.map(normalizeStrictRelativePath);
+      if (!normalized.length || normalized.some(p => p === null)) return { exists: true, wholeRepo: true, legacy: false, worktreeId, paths: [] };
+      return { exists: true, wholeRepo: false, legacy: false, worktreeId, paths: [...new Set(normalized as string[])].sort() };
     }
     if (typeof rec.relative_path === 'string') {
-      if (!isStrictRelativePath(rec.relative_path)) return { exists: true, wholeRepo: true, paths: [] };
-      return { exists: true, wholeRepo: false, paths: [rec.relative_path] };
+      const norm = normalizeStrictRelativePath(rec.relative_path);
+      if (norm === null) return { exists: true, wholeRepo: true, legacy: false, worktreeId, paths: [] };
+      return { exists: true, wholeRepo: false, legacy: false, worktreeId, paths: [norm] };
     }
-    return { exists: true, wholeRepo: true, paths: [] };
+    return { exists: true, wholeRepo: true, legacy: worktreeId !== undefined, worktreeId, paths: [] };
   } catch { // silent-read-ok: unreadable existing record stays fail-closed (wholeRepo: true) when preserving scope
-    return { exists: true, wholeRepo: true, paths: [] };
+    return { exists: true, wholeRepo: true, legacy: false, paths: [] };
   }
 }
 function mergeMonotonicScope(record: ManagedRootRecord, file: string, brainId: string): ManagedRootRecord {
   if (record.datastore === true) return record;
   const prev = readExistingScope(file, brainId);
   if (!prev.exists) return record;
+  const base: ManagedRootRecord = prev.worktreeId && !record.worktree_id ? { ...record, worktree_id: prev.worktreeId } : { ...record };
+  if (prev.legacy) {
+    // Keep pre-upgrade legacy records without explicit relative_path/relative_paths until COMMIT's post-commit refresh
+    // so they remain fail-closed during the tx AND keep needsRegistryRefresh auto-healing if the tx rolls back.
+    delete base.relative_path;
+    delete base.relative_paths;
+    return base;
+  }
   const hasNextScope = Array.isArray(record.relative_paths) || typeof record.relative_path === 'string';
-  if (!hasNextScope) return record;
-  const nextPaths = Array.isArray(record.relative_paths) ? record.relative_paths : [record.relative_path!];
-  const nextWholeRepo = !nextPaths.length || !nextPaths.every(isStrictRelativePath);
+  const rawNext = hasNextScope ? (Array.isArray(record.relative_paths) ? record.relative_paths : [record.relative_path!]) : [];
+  const normNext = rawNext.map(normalizeStrictRelativePath);
+  const nextWholeRepo = !hasNextScope || !normNext.length || normNext.some(p => p === null);
   if (prev.wholeRepo || nextWholeRepo) {
-    const merged: ManagedRootRecord = { ...record, relative_path: '' };
-    const extras = [...new Set([...prev.paths, ...nextPaths.filter(isStrictRelativePath)])].sort();
+    const merged: ManagedRootRecord = { ...base, relative_path: '' };
+    const extras = [...new Set([...prev.paths, ...normNext.filter((p): p is string => p !== null)])].sort();
     if (extras.length) merged.relative_paths = ['', ...extras];
     else delete merged.relative_paths;
     return merged;
   }
-  const union = [...new Set([...prev.paths, ...nextPaths])].sort();
-  const merged: ManagedRootRecord = { ...record, relative_path: typeof record.relative_path === 'string' && union.includes(record.relative_path) ? record.relative_path : union[0]! };
+  const union = [...new Set([...prev.paths, ...(normNext as string[])])].sort();
+  const preferred = normalizeStrictRelativePath(record.relative_path);
+  const merged: ManagedRootRecord = { ...base, relative_path: preferred && union.includes(preferred) ? preferred : union[0]! };
   if (union.length > 1) merged.relative_paths = union;
   else delete merged.relative_paths;
   return merged;
