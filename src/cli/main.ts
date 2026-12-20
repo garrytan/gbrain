@@ -1097,7 +1097,7 @@ export function resolveQueryImage(
 
 export function parseOpArgs(op: OperationMeta, args: string[]): Record<string, unknown> {
   // `gbrain search --explain`: the CLI-local formatter flag also asks the op for score attribution.
-  const params: Record<string, unknown> = (op.name === 'search' || op.name === 'query') && (getCliOptions().explain || args.includes('--explain')) ? { explain: true } : {};
+  const params = new Map<string, unknown>((op.name === 'search' || op.name === 'query') && (getCliOptions().explain || args.includes('--explain')) ? [['explain', true]] : []);
   const positional = op.cliHints?.positional || [];
   let posIdx = 0;
 
@@ -1117,13 +1117,13 @@ export function parseOpArgs(op: OperationMeta, args: string[]): Record<string, u
         // path (which would eat the NEXT token). #9918: an inline boolean takes only true or
         // false; any other value is refused (it read as true, so `--purge=0` hard-deleted).
         if (key === 'json' || key === 'dry_run') {
-          params[key] = opBooleanValue(op, key, arg.slice(eq + 1));
+          params.set(key, opBooleanValue(op, key, arg.slice(eq + 1)));
           continue;
         }
         const def = op.params[key];
         if (def || key === 'source') {
           const raw = arg.slice(eq + 1);
-          params[key] = def?.type === 'boolean' ? opBooleanValue(op, key, raw) : opFlagValue(op, key, def, raw, params[key]);
+          params.set(key, def?.type === 'boolean' ? opBooleanValue(op, key, raw) : opFlagValue(op, key, def, raw, params.get(key)));
           continue;
         }
       }
@@ -1131,7 +1131,7 @@ export function parseOpArgs(op: OperationMeta, args: string[]): Record<string, u
         const positiveKey = arg.slice(5).replace(/-/g, '_');
         const positiveDef = op.params[positiveKey];
         if (positiveDef?.type === 'boolean') {
-          params[positiveKey] = false;
+          params.set(positiveKey, false);
           continue;
         }
       }
@@ -1145,7 +1145,7 @@ export function parseOpArgs(op: OperationMeta, args: string[]): Record<string, u
         // a boolean flag is that flag's value — consume it, matching the
         // inline `=false` spelling that already worked. Any OTHER following
         // token keeps the old semantics (flag = true, token stays positional).
-        params[key] = isBooleanLiteral(args[i + 1]) ? args[++i] === 'true' : true;
+        params.set(key, isBooleanLiteral(args[i + 1]) ? args[++i] === 'true' : true);
       } else if (key === 'json' || key === 'dry_run') {
         // CLI-local booleans, intentionally NOT on the operation contract
         // exposed over MCP/tools: json is the formatter flag; dry_run feeds
@@ -1155,7 +1155,7 @@ export function parseOpArgs(op: OperationMeta, args: string[]): Record<string, u
         // rehearsal request (the resurrected #2185 class the red team caught).
         // #4602: a literal true/false is the one exception — it is this
         // flag's value (never a plausible positional), same as above.
-        params[key] = isBooleanLiteral(args[i + 1]) ? args[++i] === 'true' : true;
+        params.set(key, isBooleanLiteral(args[i + 1]) ? args[++i] === 'true' : true);
       } else if (i + 1 < args.length) {
         // #5700: a known flag of this command in the value slot is a missing
         // argument, not a value (see op-flag-tokens.ts).
@@ -1169,9 +1169,9 @@ export function parseOpArgs(op: OperationMeta, args: string[]): Record<string, u
         // notes.md --content "..."` — the file path landed in `content`
         // positionally, then --content clobbered it). Warn to stderr; when
         // the discarded value names an existing file, point at capture --file.
-        const prevValue = params[key];
-        params[key] = opFlagValue(op, key, paramDef, args[++i], prevValue);
-        if (prevValue !== undefined && prevValue !== params[key] && !paramDef?.cliKeyValue) {
+        const prevValue = params.get(key);
+        params.set(key, opFlagValue(op, key, paramDef, args[++i], prevValue));
+        if (prevValue !== undefined && prevValue !== params.get(key) && !paramDef?.cliKeyValue) {
           let fileHint = '';
           try {
             if (typeof prevValue === 'string' && prevValue && existsSync(prevValue)) {
@@ -1183,16 +1183,16 @@ export function parseOpArgs(op: OperationMeta, args: string[]): Record<string, u
       } else if ((paramDef || key === 'source') && op.cliHints?.stdin !== key) {
         throw missingOpFlagValue(op, key, arg);
       }
-    } else if (posIdx < positional.length && params[positional[posIdx]] === undefined) {
+    } else if (posIdx < positional.length && params.get(positional[posIdx]) === undefined) {
       const key = positional[posIdx++];
-      params[key] = opParamValue(op, key, op.params[key], arg, true);
+      params.set(key, opParamValue(op, key, op.params[key], arg, true));
     } else throw unexpectedPositionalError(op, arg, positional);
   }
 
   for (const [key, def] of Object.entries(op.params)) {
-    if (params[key] !== undefined) params[key] = opStructuredValue(key, def, params[key]);
+    if (params.get(key) !== undefined) params.set(key, opStructuredValue(key, def, params.get(key)));
   }
-  return params;
+  return Object.fromEntries(params);
 }
 
 /**
