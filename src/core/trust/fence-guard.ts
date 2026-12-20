@@ -206,13 +206,13 @@ const OPEN_CONTEST = (table: HeldTable) => `EXISTS (SELECT 1 FROM trust_proposal
 /**
  * Of `ids`, the rows a write may not delete or overwrite, locked: rows more trusted than `writer` (the transaction's
  * declared tier when omitted) and, with `pending`, rows an open contest already holds. A reconcile that restates the
- * page text passes `pending`: the held row is absent from that text by design.
+ * page text passes `pending`: the held row is absent from that text by design. A preview (`lock: false`) only reads.
  */
-export async function heldRows(tx: BrainEngine, table: HeldTable, ids: readonly number[], opts: { writer?: TrustTier; pending?: boolean } = {}): Promise<Map<number, TrustTier>> {
+export async function heldRows(tx: BrainEngine, table: HeldTable, ids: readonly number[], opts: { writer?: TrustTier; pending?: boolean; lock?: boolean } = {}): Promise<Map<number, TrustTier>> {
   if (!ids.length) return new Map();
   const writer = opts.writer ? trustRankSql('$2::text') : WRITER_RANK;
   const rows = await tx.executeRaw<{ id: number; trust_tier: string }>(`SELECT x.id, x.trust_tier FROM ${table} x WHERE x.id = ANY($1::bigint[])
-      AND (${trustRankSql('x.trust_tier')} > ${writer}${opts.pending ? ` OR ${OPEN_CONTEST(table)}` : ''}) ORDER BY x.id FOR UPDATE`,
+      AND (${trustRankSql('x.trust_tier')} > ${writer}${opts.pending ? ` OR ${OPEN_CONTEST(table)}` : ''}) ORDER BY x.id${opts.lock === false ? '' : ' FOR UPDATE'}`,
   opts.writer ? [[...ids], opts.writer] : [[...ids]]);
   return new Map(rows.map(r => [Number(r.id), storedTrustTier(r.trust_tier)]));
 }
