@@ -1396,18 +1396,20 @@ for (const backend of testBackends()) {
         });
         // scan_cap_exceeded surfaces cap_exceeded_fail_closed even when a weaker draft_only rule matches
         const capWithDraftRuleEngine = Object.assign(Object.create(Object.getPrototypeOf(engine)), engine, {
-          listFactsSince: async (opts: Parameters<BrainEngine['listFactsSince']>[0]) => {
-            const off = opts.offset ?? 0;
+          listFactsSince: async (_sourceId: string, _since: Date, opts?: Parameters<BrainEngine['listFactsSince']>[2]) => {
+            const off = opts?.offset ?? 0;
             return Array.from({ length: 1000 }, (_, idx) => ({
               id: 950_000 + off + idx,
               entity_slug: off === 0 && idx === 0 ? null : `companies/other-${off + idx}`,
-              fact: off === 0 && idx === 0 ? 'Always draft emails to CapTarget before sending' : `Filler rule ${off + idx}`,
+              fact: off === 0 && idx === 0 ? 'Always draft emails to CapTarget before sending' : `Filler pref ${off + idx}`,
               kind: 'preference',
               notability: 'high',
               confidence: 0.95,
               source: 'owner DM',
               visibility: 'private',
-              context: `rule_meta:${JSON.stringify({ v: 1, scope: { audience_scope: 'owner_direct', action_class: 'send', ...(off === 0 && idx === 0 ? {} : { entity_slug: `companies/other-${off + idx}` }) }, disposition: 'draft_only' })}`,
+              context: off === 0 && idx === 0
+                ? `rule_meta:${JSON.stringify({ v: 1, scope: { audience_scope: 'owner_direct', action_class: 'send' }, disposition: 'draft_only' })}`
+                : null,
               valid_from: new Date('2026-12-01T00:00:00Z'),
               valid_until: null,
               expired_at: null,
