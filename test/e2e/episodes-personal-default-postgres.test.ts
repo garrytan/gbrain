@@ -90,7 +90,7 @@ import { staticReader } from '../helpers/transcript-archive.ts';
         const conv = {
           harness: 'openclaw' as const,
           conversationKey: 'pg-sess-1',
-          channel: 'telegram',
+          channel: { chatType: 'direct' as const, verified: true },
           session: {
             meta: { harness: 'openclaw' as const, sessionId: 'pg-sess-1', startedAt: turnTs },
             messages: [

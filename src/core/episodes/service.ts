@@ -1,5 +1,5 @@
 import { randomBytes, randomUUID } from 'node:crypto';
-import { mkdir, unlink, writeFile } from 'node:fs/promises';
+import { constants, mkdir, open, unlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { configDir } from '../config.ts';
 import type { BrainEngine } from '../engine.ts';
@@ -17,6 +17,23 @@ export const requireOwner = episodeOwner;
 
 export function localPolicyDir() {
   return join(configDir(), 'episode-inputs');
+}
+
+export async function ensureLocalEpisodeStreamFile(streamPath: string): Promise<void> {
+  await mkdir(localPolicyDir(), { recursive: true, mode: 0o700 });
+  const fh = await open(streamPath, constants.O_CREAT | constants.O_APPEND | constants.O_WRONLY | constants.O_NOFOLLOW, 0o600);
+  await fh.close();
+}
+
+export async function appendLocalEpisodeStreamLines(streamPath: string, payload: string): Promise<void> {
+  const fh = await open(streamPath, constants.O_WRONLY | constants.O_APPEND | constants.O_NOFOLLOW);
+  try {
+    if (!(await fh.stat()).isFile()) throw failure('episodes_invalid');
+    await fh.writeFile(payload);
+    await fh.sync();
+  } finally {
+    await fh.close();
+  }
 }
 
 function policyPath(epoch: string) {

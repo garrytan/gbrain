@@ -687,13 +687,16 @@ const episode_query: Operation = {
         const items = Array.isArray(result.items) ? (result.items as Array<{ voice_ref?: unknown }>) : [];
         const refs = items.map((i) => i?.voice_ref).filter((v): v is string => typeof v === 'string');
         if (refs.length > 0) {
-          const { resolvePersonalArchiveVoiceLinks } = await import('../episodes/personal-default.ts');
-          const voiceLinks = await resolvePersonalArchiveVoiceLinks(ctx.engine, refs, {
-            remote: false,
-            config: ctx.config,
-          }).catch(() => ({}));
-          if (Object.keys(voiceLinks).length > 0) {
-            return { ...result, voice_links: voiceLinks };
+          try {
+            const { resolvePersonalArchiveVoiceLinks } = await import('../episodes/personal-default.ts');
+            const voiceLinks = await resolvePersonalArchiveVoiceLinks(ctx.engine, refs, {
+              remote: false,
+              config: ctx.config,
+            });
+            if (Object.keys(voiceLinks).length > 0) {
+              return { ...result, voice_links: voiceLinks };
+            }
+          } catch { // silent-read-ok: optional owner-local voice_links enrichment never fails episode_query
           }
         }
       }

@@ -128,7 +128,7 @@ describe('Personal-brain private-by-default execution history + voice-ref linkag
       const conv = {
         harness: 'openclaw' as const,
         conversationKey: 'sess-voice-01',
-        channel: 'telegram',
+        channel: { chatType: 'direct' as const, verified: true },
         session: {
           meta: { harness: 'openclaw' as const, sessionId: 'sess-voice-01', startedAt: voiceTurnTs },
           messages: [
@@ -573,7 +573,7 @@ describe('Personal-brain private-by-default execution history + voice-ref linkag
       const conv = {
         harness: 'openclaw' as const,
         conversationKey: 'sess-upgrade-01',
-        channel: 'telegram',
+        channel: { chatType: 'direct' as const, verified: true },
         session: {
           meta: { harness: 'openclaw' as const, sessionId: 'sess-upgrade-01', startedAt: turnTs },
           messages: [

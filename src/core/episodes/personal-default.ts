@@ -17,8 +17,6 @@
  *   existing config keys, and owner-private `raw_data` (`source = 'voice-ref:v1'`).
  */
 
-import { constants } from 'node:fs';
-import { mkdir, open } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { BrainEngine } from '../engine.ts';
 import { isThinClient, loadConfigFileOnly, type GBrainConfig } from '../config.ts';
@@ -48,7 +46,9 @@ import { episodeTransaction } from '../engine-sql/episodes.ts';
 import {
   DEFAULT_RETAINED_EVENTS,
   MAX_RETAINED_EVENTS,
+  appendLocalEpisodeStreamLines,
   enableEpisodes,
+  ensureLocalEpisodeStreamFile,
   localPolicyDir,
   queryEpisodes,
   requireOwner,
@@ -354,7 +354,7 @@ export async function resolvePersonalEpisodesScopeConfig(
     const retained_events = parseBoundedInt(rawEvents, DEFAULT_RETAINED_EVENTS, 1, MAX_RETAINED_EVENTS);
     if (retention_days === null || retained_events === null) return null;
     return { source_id, project, retention_days, retained_events };
-  } catch {
+  } catch { // silent-read-ok: fail closed to null scope when personal episodes config cannot be read
     return null;
   }
 }
@@ -371,7 +371,7 @@ export async function isPersonalDefaultEpoch(
   try {
     const stored = (await engine.getConfig(PERSONAL_EPISODES_EPOCH_KEY))?.trim();
     return Boolean(stored && stored === epoch);
-  } catch {
+  } catch { // silent-read-ok: fail closed when personal-default epoch marker cannot be read
     return false;
   }
 }
@@ -392,14 +392,14 @@ export async function needsPersonalDefaultEpisodesEnrollment(
     await requireOwner(engine);
     const existing = await episodeTransaction(engine, (store) => store.enrollment(scopeCfg.source_id));
     if (existing) return false;
-    const existingSource = await engine.getSource(scopeCfg.source_id);
+    const existingSource = await engine.readAdmissionSource(scopeCfg.source_id);
     if (existingSource) {
       if (existingSource.archived) return false;
       const pages = await engine.listPages({ sourceId: scopeCfg.source_id, limit: 1 });
       if (pages.length > 0) return false;
     }
     return true;
-  } catch {
+  } catch { // silent-read-ok: fail closed to false when enrollment state or owner status cannot be read
     return false;
   }
 }
@@ -476,7 +476,7 @@ export async function ensurePersonalDefaultEpisodesEnrollment(
   }
 
   // Ensure a dedicated, active source exists (never touch a source with pages or archived).
-  const existingSource = await engine.getSource(scopeCfg.source_id);
+  const existingSource = await engine.readAdmissionSource(scopeCfg.source_id);
   if (!existingSource) {
     const { addSource } = await import('../sources-ops.ts');
     await addSource(engine, { id: scopeCfg.source_id, name: 'Personal Execution History' });
@@ -513,9 +513,7 @@ export async function ensurePersonalDefaultEpisodesEnrollment(
 
   // Create the owner-only local stream file if absent without truncating pre-existing
   // bytes so enableEpisodes() fences any pre-enrollment historical data forward-only.
-  await mkdir(localPolicyDir(), { recursive: true, mode: 0o700 });
-  const fh = await open(streamPath, constants.O_CREAT | constants.O_APPEND | constants.O_WRONLY | constants.O_NOFOLLOW, 0o600);
-  await fh.close();
+  await ensureLocalEpisodeStreamFile(streamPath);
 
   const dictionary = [...new Set([...PERSONAL_EPISODES_DICTIONARY, ...(opts.dictionary ?? [])])];
   const inputs: EpisodeInput[] = [
@@ -703,14 +701,7 @@ export async function recordPersonalEpisodeEvents(
 
   const payload = lines.join('\n') + '\n';
   if (Buffer.byteLength(payload) > 1048576) throw failure('episodes_limit');
-  const fh = await open(ensured.stream_path, constants.O_WRONLY | constants.O_APPEND | constants.O_NOFOLLOW);
-  try {
-    if (!(await fh.stat()).isFile()) throw failure('episodes_invalid');
-    await fh.writeFile(payload);
-    await fh.sync();
-  } finally {
-    await fh.close();
-  }
+  await appendLocalEpisodeStreamLines(ensured.stream_path, payload);
 
   let synced: Record<string, unknown> | undefined;
   if (opts.sync) {
@@ -745,24 +736,34 @@ export async function resolvePersonalArchiveVoiceLinks(
   const uniqueRefs = [...new Set(voiceRefs.filter((r) => isVoiceRef(r)))].sort();
   if (uniqueRefs.length === 0) return {};
 
-  const archiveEnablement = await resolveArchiveEnabled(engine, {
-    remote: opts.remote,
-    config: opts.config,
-    brainId: opts.brainId,
-  }).catch(() => null);
+  let archiveEnablement = null;
+  try {
+    archiveEnablement = await resolveArchiveEnabled(engine, {
+      remote: opts.remote,
+      config: opts.config,
+      brainId: opts.brainId,
+    });
+  } catch { // silent-read-ok: fail closed to empty links when archive enablement cannot be read
+    return {};
+  }
   if (!archiveEnablement?.enabled) return {};
 
-  const rawSource = opts.archiveSourceId
-    ?? (await engine.getConfig(ARCHIVE_SOURCE_KEY).catch(() => null))?.trim()
-    ?? DEFAULT_ARCHIVE_SOURCE;
-  const archiveSourceId = rawSource || DEFAULT_ARCHIVE_SOURCE;
+  let configuredArchiveSource: string | null = null;
+  if (opts.archiveSourceId === undefined) {
+    try {
+      configuredArchiveSource = (await engine.getConfig(ARCHIVE_SOURCE_KEY))?.trim() ?? null;
+    } catch { // silent-read-ok: fail closed to empty links when archive source config cannot be read
+      return {};
+    }
+  }
+  const archiveSourceId = (opts.archiveSourceId ?? configuredArchiveSource) || DEFAULT_ARCHIVE_SOURCE;
   if (!isValidSourceId(archiveSourceId)) return {};
 
   const refSet = new Set(uniqueRefs);
   let stored: Array<{ slug: string; link: import('../voice-ref/linkage.ts').VoiceRefTurnLink }>;
   try {
     stored = await collectStoredVoiceRefLinks(engine, archiveSourceId);
-  } catch {
+  } catch { // silent-read-ok: fail closed to empty links when raw_data voice-ref lookup cannot be read
     return {};
   }
 
