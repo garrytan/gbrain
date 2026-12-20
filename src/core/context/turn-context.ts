@@ -43,6 +43,7 @@ import {
   type VolunteeredPage,
 } from './volunteer.ts';
 import { getBrainHotMemoryMeta, type HotMemoryLane } from '../facts/meta-hook.ts';
+import { filterRuleMetaCardFacts, getCorrectionMode, isHotMemoryRuleSuppressionActive, isRuleMetaFact } from '../memory-moment/correction-mode.ts';
 import { collapseHotFacts } from '../facts/capture-dedup.ts';
 import { toMicroIso, type ArmStatus, type RawFactRef } from './delta-cursor.ts';
 import { buildEntityCard, RECENT_FACTS_CAP, type EntityCard, type EntityOpenThread } from '../verbs/entity-card.ts';
@@ -514,17 +515,21 @@ export async function assembleTurnContext(
       // whether priorContextText is empty, unrelated, or matches prior facts.
       const prior = opts.priorContextText;
       const matchesPrior = prior ? (f: TurnContextFact) => factDedupeKeys(f).some((k) => prior.includes(k)) : undefined;
+      const suppressRuleMeta = isHotMemoryRuleSuppressionActive(await getCorrectionMode(engine));
+      const isExcluded = matchesPrior || suppressRuleMeta
+        ? (f: TurnContextFact) => Boolean(matchesPrior?.(f)) || (suppressRuleMeta && isRuleMetaFact(f as { context?: string | null }))
+        : undefined;
       const meta = await withStrictWorldAccess(() => getBrainHotMemoryMeta('turn_context', metaCtx, {
         sessionOnly: opts.sessionOnly,
         untrusted: true,
         allowWidenedFallback: true,
         forceExcludePrivate: true,
-        ...(matchesPrior ? { excludeFact: (f) => matchesPrior(f as TurnContextFact) } : {}),
+        ...(isExcluded ? { excludeFact: (f) => isExcluded(f as TurnContextFact) } : {}),
       }));
       const hot = meta?.brain_hot_memory as { facts?: TurnContextFact[]; suppressed?: SuppressionSummary } | undefined;
       withheldFacts += hot?.suppressed?.withheld ?? 0;
       const all = Array.isArray(hot?.facts) ? [...hot.facts] : [];
-      return matchesPrior ? all.filter((f) => !matchesPrior(f)) : all;
+      return isExcluded ? all.filter((f) => !isExcluded(f)) : all;
     } catch (err) { // silent-read-ok: hot facts failure degrades arm without aborting turn assembly (including Rust engine hot-memory refusal)
       armFailures.push(mapErrorToCoverageFailure(err, 'hot_facts'));
       return [];
@@ -775,6 +780,7 @@ async function fetchHotFacts(
   remote: boolean,
   floor?: TrustTier,
   strictPush = false,
+  suppressRuleMetaOverride?: boolean,
 ): Promise<{ facts: TurnContextFact[]; withheld: number; failure?: BoundedMemoryCoverageFailure }> {
   try {
     const metaCtx: OperationContext = {
@@ -789,15 +795,18 @@ async function fetchHotFacts(
       // #5575 CEO-18: the calling connection's floor keys and filters hot memory too.
       ...(floor ? { auth: { minTrust: floor } as OperationContext['auth'] } : {}),
     };
+    const suppressRuleMeta = suppressRuleMetaOverride ?? isHotMemoryRuleSuppressionActive(await getCorrectionMode(engine));
+    const excludeRuleMeta = (f: { context?: string | null }) => suppressRuleMeta && isRuleMetaFact(f);
     const runHot = () => getBrainHotMemoryMeta('turn_context', metaCtx, {
       sessionOnly: opts.sessionOnly,
       untrusted: opts.untrusted === true,
       allowWidenedFallback: true,
       ...(strictPush ? { forceExcludePrivate: true } : {}),
+      ...(suppressRuleMeta ? { excludeFact: excludeRuleMeta } : {}),
     });
     const meta = strictPush ? await withStrictWorldAccess(runHot) : await runHot();
     const hot = meta?.brain_hot_memory as { facts?: TurnContextFact[]; suppressed?: SuppressionSummary } | undefined;
-    const facts = Array.isArray(hot?.facts) ? hot.facts.filter(f => !floor || admitsTrust(f.trust_tier ?? 'unknown', floor)) : [];
+    const facts = Array.isArray(hot?.facts) ? hot.facts.filter(f => (!floor || admitsTrust(f.trust_tier ?? 'unknown', floor)) && !excludeRuleMeta(f)) : [];
     return { facts, withheld: hot?.suppressed?.withheld ?? 0 };
   } catch (err) { // silent-read-ok: pack hot-facts error (including Rust engine without raw_sql) empties arm and surfaces coverage failure
     return { facts: [], withheld: 0, failure: mapErrorToCoverageFailure(err, 'hot_facts') };
@@ -841,6 +850,7 @@ async function assemblePack(
   let cooperativeCutoff = false;
   // #5575 (CEO-20): context_pack is a proactive surface.
   const policy: ReadEligibility = opts.eligibility ?? await proactiveEligibility({ engine }, 'context_pack').catch(() => ({ suppressFlagged: true }));
+  let packSuppressRuleMeta = false;
   const admitCard = async (res: Awaited<ReturnType<typeof buildEntityCard>>): Promise<boolean> => {
     if (!res.found || !res.card || acc.cards.some((c) => keyOf(c) === keyOf(res.card!))) return false;
     // The card's OWN source decides activation: a same-slug page in another source never gates or admits it.
@@ -849,8 +859,9 @@ async function assemblePack(
     if (verdict?.suppressed) { acc.withheld++; return false; }
     // Under trust.agent_activation=allow (the default) a flagged entity page stays, labeled unconfirmed.
     if (verdict && !verdict.belowFloor) {
-      acc.cards.push(verdict.unconfirmed ? copyRecordVisibility(res.card, { ...res.card, unconfirmed: true as const }) : res.card);
-      acc.entityFacts.push(...entityFactsOf(res.card, res.factRows ?? [], isStrictPushPack).filter((f) => !acc.entityFacts.some((e) => e.id === f.id)));
+      const { card: cleanedCard, factRows: cardFactRows } = filterRuleMetaCardFacts(res.card, res.factRows, packSuppressRuleMeta, copyRecordVisibility);
+      acc.cards.push(verdict.unconfirmed ? copyRecordVisibility(cleanedCard, { ...cleanedCard, unconfirmed: true as const }) : cleanedCard);
+      acc.entityFacts.push(...entityFactsOf(cleanedCard, cardFactRows, isStrictPushPack).filter((f) => !acc.entityFacts.some((e) => e.id === f.id)));
       return true;
     }
     return false;
@@ -860,6 +871,8 @@ async function assemblePack(
   // queue AHEAD of the caller's next work. Check between iterations so no new
   // query is issued after the deadline fires.
   const build = (async () => {
+    const modeMs = deadlineAt !== null ? Math.max(10, Math.min(500, deadlineAt - Date.now())) : 500;
+    packSuppressRuleMeta = isHotMemoryRuleSuppressionActive(await getCorrectionMode(engine, { timeoutMs: modeMs }));
     const missed: Array<{ name: string; sources: readonly string[] }> = [];
     for (const { name, sources: nameSources, isRef } of entities) {
       if (deadlineAt !== null && Date.now() >= deadlineAt) { cooperativeCutoff = true; return; }
@@ -1013,7 +1026,7 @@ async function assemblePack(
       }
     }
     if (deadlineAt !== null && Date.now() >= deadlineAt) { cooperativeCutoff = true; return; }
-    const hot = await fetchHotFacts(engine, opts, remote, policy.floor, isStrictPushPack);
+    const hot = await fetchHotFacts(engine, opts, remote, policy.floor, isStrictPushPack, packSuppressRuleMeta);
     acc.facts = hot.facts;
     acc.withheld += hot.withheld;
     if (hot.failure) packArmFailures.push(hot.failure);
@@ -1238,30 +1251,33 @@ async function assembleDelta(
           : await engine.listFactsKeyset(opts.sourceId, keysetAfter, keysetOpts);
         const kept = rows.slice(0, DELTA_FACT_FETCH_LIMIT);
         const probe = rows.length > DELTA_FACT_FETCH_LIMIT ? rows[DELTA_FACT_FETCH_LIMIT] : null;
+        const suppressRuleMeta = isHotMemoryRuleSuppressionActive(await getCorrectionMode(engine));
+        const suppressedIds = suppressRuleMeta ? new Set(kept.filter(isRuleMetaFact).map((r) => r.id)) : null;
+        const keptVisible = suppressedIds && suppressedIds.size > 0 ? kept.filter((r) => !suppressedIds.has(r.id)) : kept;
         const members = new Map<number, number>();
         // #5888: duplicates collapse to their newest representative, as in hot memory.
         let collapsed: Awaited<ReturnType<typeof collapseHotFacts<(typeof kept)[number]>>>;
         if (sources) {
-          const bySource = new Map<string, typeof kept>();
-          for (const r of kept) {
+          const bySource = new Map<string, typeof keptVisible>();
+          for (const r of keptVisible) {
             const src = r.source_id ?? opts.sourceId;
             bySource.set(src, [...(bySource.get(src) ?? []), r]);
           }
           const parts = await Promise.all([...bySource.entries()].map(([src, group]) => collapseHotFacts(engine, src, group, members)));
           const firstIdx = new Map<number, number>();
-          kept.forEach((r, i) => {
+          keptVisible.forEach((r, i) => {
             const rep = members.get(r.id) ?? r.id;
             if (!firstIdx.has(rep)) firstIdx.set(rep, i);
           });
           collapsed = parts.flat().sort((a, b) => (firstIdx.get(a.id) ?? 0) - (firstIdx.get(b.id) ?? 0));
         } else {
-          collapsed = await collapseHotFacts(engine, opts.sourceId, kept, members);
+          collapsed = await collapseHotFacts(engine, opts.sourceId, keptVisible, members);
         }
         // #8042: a remote reader gets a fact taken from third-party text quoted.
         const shown: Array<(typeof collapsed)[number] & { quoted?: 'transcript' }> = remote ? await quoteFacts(engine, collapsed, opts.untrusted === true) : collapsed;
         acc.facts = {
           status: 'ok',
-          raw: kept.map((r) => ({ id: r.id, at: iso(r), repId: members.get(r.id) ?? r.id })),
+          raw: kept.map((r) => ({ id: r.id, at: iso(r), repId: members.get(r.id) ?? r.id, ...(suppressedIds?.has(r.id) ? { suppressed: true } : {}) })),
           overflowRow: probe ? { id: probe.id, at: iso(probe) } : null,
           facts: shown.map((r) => ({
             id: r.id,
