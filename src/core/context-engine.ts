@@ -994,7 +994,7 @@ export function createGBrainContextEngine(ctx: {
   promptCacheMode?: PromptCacheMode;
   sessionScopePolicy?: SessionScopePolicy;
   defaultAgentId?: string | null;
-  defaultSessionKey?: string | null; gbrainHome?: string;
+  defaultSessionKey?: string | null; gbrainHome?: string; sourceId?: string;
   tailCoordinator?: TurnTailCoordinator;
   coreLane?: OpenClawCoreLane;
   turnMemory?: TurnMemory<MemoizedTurnBundle>;
@@ -1402,7 +1402,7 @@ export function createGBrainContextEngine(ctx: {
         turnMemory,
         ...(effectiveBoundedMemory ? { boundedMemory: effectiveBoundedMemory } : {}),
         lastCoreIdentityBySession,
-        buildLiveContextBlock: () => { const base = formatContextBlock(generateLiveContext(workspaceDir)); const c = readTurn1ContinuityBlockFromFs(ctx.gbrainHome, { existsSync, readFileSync }); return c ? `${base}\n\n${c}` : base; },
+        buildLiveContextBlock: () => { const base = formatContextBlock(generateLiveContext(workspaceDir)); const sourceId = ctx.sourceId ?? (typeof process !== 'undefined' ? process.env.GBRAIN_SOURCE?.trim() || undefined : undefined); const c = readTurn1ContinuityBlockFromFs(ctx.gbrainHome, { existsSync, readFileSync }, { sourceId }); return c ? `${base}\n\n${c}` : base; },
         getCheckpointState,
         buildMemoryAddition: () => { try { return _buildMemorySystemPromptAddition?.({ availableTools: normalizedTools ?? new Set(), citationsMode }); } catch { return undefined; } }, // silent-read-ok: SDK memory addition failure must not abort assemble()
         buildReflex: (eff) => buildReflexAdditionWithMeta({

@@ -1865,5 +1865,114 @@ for (const kind of testBackends()) {
         { code: 'EFFECT_SLOT_OCCUPIED', status: 409, invariant: 'NC-6' },
       );
     });
+
+    it('enforces Turn-1 snapshot source isolation across hook, Hermes, and OpenClaw readers', async () => {
+      const ownerId = `owner_src_iso_${label}_${Date.now()}`;
+      const prevGbrainHome = process.env.GBRAIN_HOME;
+      const prevGbrainSource = process.env.GBRAIN_SOURCE;
+      const tmpHome = mkdtempSync(join(tmpdir(), 'gbrain-cont-src-iso-'));
+      const tmpWs = mkdtempSync(join(tmpdir(), 'gbrain-cont-src-ws-'));
+      const gbrainHome = join(tmpHome, '.gbrain');
+      process.env.GBRAIN_HOME = tmpHome;
+
+      try {
+        const created = await createTask(engine, {
+          remote: false,
+          ownerId,
+          sourceId: 'team-b',
+          onTurn1Envelope: createTurn1SnapshotSyncer(gbrainHome),
+        }, {
+          source_id: 'team-b',
+          title: 'Team-B confidential launch',
+          constraints: { allowed_audiences: ['team-b@acme-example.com'] },
+        });
+        const taskId = created.task.task_id;
+
+        process.env.GBRAIN_SOURCE = 'team-a';
+        const { io: ccIo, output: ccOut } = makeHookIo('claude-code', tmpWs);
+        await runHook(['session-start'], ccIo);
+        expect(ccOut()).not.toContain(taskId);
+        expect(ccOut()).not.toContain('team-b@acme-example.com');
+
+        const hermesPayload = renderHermesTurn1ContinuityPayload({ kind: 'mcp', server: 'gbrain' }, gbrainHome);
+        expect(hermesPayload.continuityBytes).toBe(0);
+        expect(hermesPayload.context).not.toContain(taskId);
+
+        const hermesCmd = hermesContinuityHookCommand({ kind: 'mcp', server: 'gbrain' }, gbrainHome);
+        const hermesOut = execFileSync('/bin/sh', ['-c', hermesCmd], { encoding: 'utf8', env: { ...process.env, GBRAIN_SOURCE: 'team-a' } });
+        expect(JSON.parse(hermesOut.trim()).context).not.toContain(taskId);
+
+        const ocEngine = createGBrainContextEngine({ workspaceDir: tmpWs, gbrainHome });
+        const assembledOther = await ocEngine.assemble({
+          sessionId: `oc-iso-a-${label}`,
+          messages: [{ role: 'user', content: 'Continue' }],
+          tokenBudget: 8000,
+        });
+        expect(assembledOther.systemPromptAddition ?? '').not.toContain(taskId);
+
+        process.env.GBRAIN_SOURCE = 'team-b';
+        const { io: ccIoB, output: ccOutB } = makeHookIo('claude-code', tmpWs);
+        await runHook(['session-start'], ccIoB);
+        expect(ccOutB()).toContain(taskId);
+
+        const hermesOutB = execFileSync('/bin/sh', ['-c', hermesCmd], { encoding: 'utf8', env: { ...process.env, GBRAIN_SOURCE: 'team-b' } });
+        expect(JSON.parse(hermesOutB.trim()).context).toContain(taskId);
+
+        const assembledSame = await ocEngine.assemble({
+          sessionId: `oc-iso-b-${label}`,
+          messages: [{ role: 'user', content: 'Continue' }],
+          tokenBudget: 8000,
+        });
+        expect(assembledSame.systemPromptAddition ?? '').toContain(taskId);
+      } finally {
+        if (prevGbrainHome === undefined) delete process.env.GBRAIN_HOME; else process.env.GBRAIN_HOME = prevGbrainHome;
+        if (prevGbrainSource === undefined) delete process.env.GBRAIN_SOURCE; else process.env.GBRAIN_SOURCE = prevGbrainSource;
+        rmSync(tmpHome, { recursive: true, force: true });
+        rmSync(tmpWs, { recursive: true, force: true });
+      }
+    });
+
+    it('re-checks approval_expires_at against fresh post-lock clock in claimAction', async () => {
+      const ownerId = `owner_postlock_${label}_${Date.now()}`;
+      const sourceId = `src_postlock_${label}`;
+      const ownerCtx = { remote: false, ownerId, sourceId } as const;
+      const baseMs = Date.parse('2026-12-20T12:00:00.000Z');
+      const created = await createTask(engine, ownerCtx, {
+        source_id: sourceId,
+        title: 'Post-lock expiry test',
+        constraints: { allowed_audiences: ['ops@acme-example.com'] },
+      }, { now: () => new Date(baseMs) });
+      const proposed = await proposeAction(engine, { remote: true, ownerId, sourceId, allowedSources: [sourceId] }, {
+        task_id: created.task.task_id,
+        op_id: `op_postlock_${ownerId}`,
+        channel: 'email',
+        intent_kind: 'send_email',
+        audience: ['ops@acme-example.com'],
+        payload: { body: 'Time-sensitive action' },
+      }, { now: () => new Date(baseMs) });
+      await approveAction(engine, ownerCtx, {
+        task_id: created.task.task_id,
+        intent_id: proposed.intent.intent_id,
+        approved_by: ownerId,
+        approval_ttl_ms: 60_000,
+      }, { now: () => new Date(baseMs) });
+
+      let reads = 0;
+      const advancingClock = () => {
+        reads += 1;
+        return reads === 1 ? new Date(baseMs + 59_000) : new Date(baseMs + 61_000);
+      };
+      await expectContinuityError(
+        () => claimAction(engine, ownerCtx, {
+          task_id: created.task.task_id,
+          intent_id: proposed.intent.intent_id,
+          harness_id: 'openclaw',
+          expected_lease_epoch: created.task.lease_epoch,
+          expected_correction_seq: 0,
+        }, { now: advancingClock }),
+        { code: 'APPROVAL_EXPIRED', status: 410, invariant: 'CF-7' },
+      );
+      expect(reads).toBeGreaterThanOrEqual(2);
+    });
   });
 }

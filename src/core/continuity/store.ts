@@ -896,10 +896,8 @@ export async function claimActionExecute(
   const harnessId = (input.harness_id ?? '').trim();
   if (!harnessId) throw new ContinuityError('INVALID_REQUEST', 'harness_id is required.', { taskId });
 
-  const nowDate = (opts.now ?? (() => new Date()))();
-  const nowIso = nowDate.toISOString();
+  const readClock = opts.now ?? (() => new Date());
   const claimTtl = Math.max(1000, Math.min(input.claim_ttl_ms ?? DEFAULT_CLAIM_LEASE_TTL_MS, 10 * 60_000));
-  const claimLeaseExpiresIso = new Date(nowDate.getTime() + claimTtl).toISOString();
 
   let expiredIntentId: string | null = null;
   let expiredEffectSlot: string | null = null;
@@ -912,6 +910,7 @@ export async function claimActionExecute(
       intentId: input.intent_id,
       opId: input.op_id,
     });
+    const nowDate = readClock();
     const errCtx = { taskId, intentId: intent.intent_id, effectSlot: intent.effect_slot };
 
     if (intent.state === 'proposed') {
@@ -956,13 +955,19 @@ export async function claimActionExecute(
         );
       }
       await verifyClaimInvariantsInTx(tx, task, intent, input, errCtx);
+      const reclaimNow = readClock();
+      if (intent.approval_expires_at && new Date(intent.approval_expires_at).getTime() <= reclaimNow.getTime()) {
+        throw new ContinuityError('APPROVAL_EXPIRED', 'Owner approval expired prior to idempotent reclaim (CF-7).', errCtx);
+      }
+      const reclaimNowIso = reclaimNow.toISOString();
+      const reclaimLeaseExpiresIso = new Date(reclaimNow.getTime() + claimTtl).toISOString();
       const reclaimedRows = await updateIntentReclaiming(tx, [
         ownerId,
         taskId,
         intent.intent_id,
-        nowIso,
+        reclaimNowIso,
         harnessId,
-        claimLeaseExpiresIso,
+        reclaimLeaseExpiresIso,
       ]);
       if (reclaimedRows.length === 0) {
         throw new ContinuityError('DUPLICATE_SEND_BLOCKED', 'Intent state changed concurrently during reclaim (NC-4).', errCtx);
@@ -989,7 +994,7 @@ export async function claimActionExecute(
     }
 
     if (intent.approval_expires_at && new Date(intent.approval_expires_at).getTime() <= nowDate.getTime()) {
-      await markIntentExpiredAtClaim(tx, ownerId, taskId, intent.intent_id, nowIso);
+      await markIntentExpiredAtClaim(tx, ownerId, taskId, intent.intent_id, nowDate.toISOString());
       const { corrections, intents } = await loadTaskChildren(tx, ownerId, taskId);
       expiredHolder.task = task;
       expiredHolder.envelope = buildContinuityTurn1Envelope(task, corrections, intents);
@@ -1000,11 +1005,24 @@ export async function claimActionExecute(
 
     await verifyClaimInvariantsInTx(tx, task, intent, input, errCtx);
 
+    const claimNow = readClock();
+    if (intent.approval_expires_at && new Date(intent.approval_expires_at).getTime() <= claimNow.getTime()) {
+      await markIntentExpiredAtClaim(tx, ownerId, taskId, intent.intent_id, claimNow.toISOString());
+      const { corrections, intents } = await loadTaskChildren(tx, ownerId, taskId);
+      expiredHolder.task = task;
+      expiredHolder.envelope = buildContinuityTurn1Envelope(task, corrections, intents);
+      expiredIntentId = intent.intent_id;
+      expiredEffectSlot = intent.effect_slot;
+      return null;
+    }
+    const claimNowIso = claimNow.toISOString();
+    const claimLeaseExpiresIso = new Date(claimNow.getTime() + claimTtl).toISOString();
+
     const claimedRows = await updateIntentClaiming(tx, [
       ownerId,
       taskId,
       intent.intent_id,
-      nowIso,
+      claimNowIso,
       harnessId,
       claimLeaseExpiresIso,
       input.provider_idempotency_key ?? null,

@@ -46,12 +46,14 @@ function renderContinuityHookCommand(base: string, explicitHome: string | null, 
     'const fs=require("node:fs"),os=require("node:os"),path=require("node:path");',
     `const base=${JSON.stringify(base)},explicitHome=${JSON.stringify(explicitHome)},srcFilter=${JSON.stringify(srcFilter)},ownFilter=${JSON.stringify(ownFilter)};`,
     'const envHome=process.env.GBRAIN_HOME&&process.env.GBRAIN_HOME.trim();',
+    'const envSrc=(process.env.GBRAIN_SOURCE&&process.env.GBRAIN_SOURCE.trim())||null;',
+    'const effSrc=srcFilter||envSrc;',
     'const home=explicitHome||(envHome?path.join(envHome,".gbrain"):path.join(os.homedir(),".gbrain"));',
     'const p=path.join(home,"integrations","continuity","turn1-envelope.json");',
     'let block="";',
     'try{if(fs.existsSync(p)){const r=JSON.parse(fs.readFileSync(p,"utf8"));',
     'if(r&&r.schema==="gbrain.continuity.turn1.v1"&&r.envelope&&r.envelope.status==="active"&&typeof r.rendered_block==="string"){',
-    'if((!srcFilter||r.source_id===srcFilter)&&(!ownFilter||r.owner_id===ownFilter)){',
+    'if((!effSrc||r.source_id===effSrc)&&(!ownFilter||r.owner_id===ownFilter)){',
     'const b=r.rendered_block.trim();if(b&&Buffer.byteLength(b,"utf8")<=2048)block=b;}}}}catch{}',
     'process.stdout.write(JSON.stringify({context:block?block+"\\n\\n"+base:base})+"\\n");',
   ].join('');
@@ -101,7 +103,8 @@ import { readTurn1ContinuityBlockFromFs } from '../continuity/turn1-reader.ts';
 /** Cold Hermes Turn-1 pre_llm_call payload carrying the bounded <= 2 KB continuity envelope (CF-6). */
 export function renderHermesTurn1ContinuityPayload(access: BrainFirstAccess, gbrainHome?: string | null, opts: { sourceId?: string; ownerId?: string } = {}): { context: string; continuityBytes: number } {
   const base = renderBrainFirstTurnRule(access, 'hermes');
-  const continuity = readTurn1ContinuityBlockFromFs(gbrainHome, { existsSync, readFileSync }, { sourceId: opts.sourceId, ownerId: opts.ownerId });
+  const sourceId = opts.sourceId ?? (process.env.GBRAIN_SOURCE?.trim() || undefined);
+  const continuity = readTurn1ContinuityBlockFromFs(gbrainHome, { existsSync, readFileSync }, { sourceId, ownerId: opts.ownerId });
   if (!continuity) return { context: base, continuityBytes: 0 };
   return { context: `${continuity}\n\n${base}`, continuityBytes: Buffer.byteLength(continuity, 'utf8') };
 }
