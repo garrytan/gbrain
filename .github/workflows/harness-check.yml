@@ -132,7 +132,7 @@ jobs:
             {
               echo "## harness-check: skipped (non-runtime paths only)"
               echo
-              printf 'All %s changed file(s) match non-runtime paths; heavy Docker/harness build skipped and required `keyless` check satisfied.\n' "$skip_count"
+              echo "All $skip_count changed file(s) match non-runtime paths; heavy Docker/harness build skipped and required \`keyless\` check satisfied."
             } >> "$GITHUB_STEP_SUMMARY"
           fi
       - id: checkout
