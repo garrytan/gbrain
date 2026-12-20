@@ -604,6 +604,53 @@ describe('.github/workflows/readme-quickstart.yml contract', () => {
     expect(doc.concurrency['cancel-in-progress']).toBe(true);
     expect(doc.concurrency.group).toContain("github.event_name == 'push' && github.sha");
     expect(Object.keys(doc.on).sort()).toEqual(['pull_request', 'push', 'workflow_dispatch']);
+    const prTrigger = doc.on.pull_request as { branches?: string[]; paths?: string[] };
+    const pushTrigger = doc.on.push as { branches?: string[]; paths?: string[] };
+    expect(prTrigger.paths).toBeDefined();
+    expect(prTrigger.paths).toEqual(
+      expect.arrayContaining([
+        'README.md',
+        'src/**',
+        'skills/**',
+        'templates/**',
+        'patches/**',
+        'package.json',
+        'bun.lock',
+        'bunfig.toml',
+        'tsconfig.json',
+        'scripts/ci-readme-quickstart.ts',
+        'scripts/ci-bun-install.ts',
+        'scripts/ci-bounded-run.ts',
+        '.github/workflows/readme-quickstart.yml',
+      ]),
+    );
+    // Broad runtime globs must match every core setup/search/links/schema path
+    // while skipping non-runtime docs/test/Rust/changelog edits.
+    const matchesPrPath = (file: string) =>
+      (prTrigger.paths ?? []).some((pattern) => new Bun.Glob(pattern).match(file));
+    for (const corePath of [
+      'README.md',
+      'src/core/setup/claude-code.ts',
+      'src/core/ops/search.ts',
+      'src/core/ops/links.ts',
+      'src/core/pglite-schema.ts',
+      'src/schema.sql',
+      'skills/conventions/brain-first.md',
+      'scripts/ci-readme-quickstart.ts',
+    ]) {
+      expect(matchesPrPath(corePath), corePath).toBe(true);
+    }
+    for (const nonRuntimePath of [
+      'docs/ci-event-parity.md',
+      'test/scripts/ci-readme-quickstart.test.ts',
+      'rust/Cargo.toml',
+      'rust-next/Cargo.toml',
+      'changelog.d/example.md',
+      'AGENTS.md',
+    ]) {
+      expect(matchesPrPath(nonRuntimePath), nonRuntimePath).toBe(false);
+    }
+    expect(pushTrigger.paths).toBeUndefined();
 
     const job = doc.jobs['readme-quickstart']!;
     expect(job['runs-on']).toBe('ubuntu-latest');
