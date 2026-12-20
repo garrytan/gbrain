@@ -775,5 +775,112 @@ for (const backend of testBackends()) {
         rmSync(home, { recursive: true, force: true });
       }
     }, 120_000);
+
+    test('CONCURRENT APPLY: two racing --apply runs on two non-overlapping dead jobs for the same revision requeue at most one', async () => {
+      const home = mkdtempSync(join(tmpdir(), `gbrain-6991-race-${backend}-`));
+      const sourceId = `race-apply-${randomUUID().slice(0, 8)}`;
+      try {
+        await withEnv({ GBRAIN_HOME: home }, async () => {
+          await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
+          await engine.setConfig('facts.extraction_enabled', 'true');
+          const root = join(home, 'repo');
+          mkdirSync(root, { recursive: true });
+          await engine.executeRaw('INSERT INTO sources(id,name,local_path) VALUES($1,$1,$2)', [sourceId, root]);
+          await registerLocalWriter(engine, 'cli');
+          await claimWorktree(engine, sourceId, root);
+          await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
+
+          const ctx = {
+            engine,
+            config: { engine: engine.kind },
+            remote: false,
+            sourceId,
+            dryRun: false,
+            logger: { info() {}, warn() {}, error() {} },
+          } as unknown as OperationContext;
+          const queue = new MinionQueue(engine);
+          const slug = 'meetings/concurrent-dup';
+          const j1 = await putAndDispatch(ctx, sourceId, slug, 'Synthetic concurrent duplicate recovery notes. '.repeat(4));
+          const j2 = await queue.add('facts-absorb', j1.data, { queue: 'default', max_attempts: 5 });
+
+          // Seed two non-overlapping execution windows (t-20m..-18m and t-10m..-8m), each with 5 deferral logs.
+          await markDead(j1.id, 'The canonical fact writer is busy; extraction has not started.');
+          await engine.executeRaw(
+            `UPDATE minion_jobs
+                SET created_at = now() - interval '20 minutes', started_at = now() - interval '19 minutes',
+                    finished_at = now() - interval '18 minutes', updated_at = now() - interval '18 minutes'
+              WHERE id = $1`,
+            [j1.id],
+          );
+          await markDead(j2.id, 'The canonical fact writer is busy; extraction has not started.');
+          await engine.executeRaw(
+            `UPDATE minion_jobs
+                SET created_at = now() - interval '10 minutes', started_at = now() - interval '9 minutes',
+                    finished_at = now() - interval '8 minutes', updated_at = now() - interval '8 minutes'
+              WHERE id = $1`,
+            [j2.id],
+          );
+          for (const offset of ['19 minutes', '9 minutes']) {
+            for (let i = 0; i < 5; i++) {
+              await engine.executeRaw(
+                `INSERT INTO ingest_log (source_id, source_type, source_ref, pages_updated, summary, created_at)
+                 VALUES ($1, 'facts:absorb', $2, '[]'::jsonb, $3, now() - $4::interval)`,
+                [sourceId, slug, `${WRITE_DEFERRED_UNADMITTED}: writer_lock_unavailable (OperationError): busy`, offset],
+              );
+            }
+          }
+
+          // Deterministic lost-CAS interleaving: Process B loads stale snapshot, Process A requeues j1 first,
+          // then Process B loses CAS on j1 and MUST NOT fall through to requeue j2.
+          let processAResult: Awaited<ReturnType<typeof recoverStrandedFactsAbsorb>> | null = null;
+          let triggeredRace = false;
+          const racingEngine = Object.create(engine) as BrainEngine;
+          racingEngine.transaction = (async (fn: (tx: BrainEngine) => Promise<unknown>, opts?: unknown) => {
+            if (!triggeredRace) {
+              triggeredRace = true;
+              processAResult = await recoverStrandedFactsAbsorb(engine, { dryRun: false, sourceId });
+            }
+            return engine.transaction(fn, opts as never);
+          }) as BrainEngine['transaction'];
+
+          const processBResult = await recoverStrandedFactsAbsorb(racingEngine, { dryRun: false, sourceId });
+          expect(processAResult).not.toBeNull();
+          expect(processAResult!.actions.requeued).toBe(1);
+          expect(processBResult.actions.requeued).toBe(0);
+          const rowsAfterDeterministic = await engine.executeRaw<{ id: number; status: string }>(
+            'SELECT id, status FROM minion_jobs WHERE id = ANY($1::int[]) ORDER BY id ASC',
+            [[j1.id, j2.id]],
+          );
+          expect(rowsAfterDeterministic.map(r => r.status)).toEqual(['waiting', 'dead']);
+
+          // Reset j1 back to dead and also test real simultaneous Promise.all concurrency.
+          await markDead(j1.id, 'The canonical fact writer is busy; extraction has not started.');
+          await engine.executeRaw(
+            `UPDATE minion_jobs
+                SET created_at = now() - interval '20 minutes', started_at = now() - interval '19 minutes',
+                    finished_at = now() - interval '18 minutes', updated_at = now() - interval '18 minutes'
+              WHERE id = $1`,
+            [j1.id],
+          );
+          const [rA, rB] = await Promise.all([
+            recoverStrandedFactsAbsorb(engine, { dryRun: false, sourceId }),
+            recoverStrandedFactsAbsorb(engine, { dryRun: false, sourceId }),
+          ]);
+          expect(rA.actions.requeued + rB.actions.requeued).toBe(1);
+          const rowsAfterParallel = await engine.executeRaw<{ id: number; status: string }>(
+            'SELECT id, status FROM minion_jobs WHERE id = ANY($1::int[]) ORDER BY id ASC',
+            [[j1.id, j2.id]],
+          );
+          expect(rowsAfterParallel.filter(r => r.status === 'waiting')).toHaveLength(1);
+          expect(rowsAfterParallel.filter(r => r.status === 'dead')).toHaveLength(1);
+        });
+      } finally {
+        await disposePersistenceConsumer(engine);
+        await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
+        await engine.executeRaw("DELETE FROM minion_jobs WHERE data->>'sourceId'=$1", [sourceId]).catch(() => {});
+        await engine.executeRaw("DELETE FROM ingest_log WHERE source_id=$1", [sourceId]).catch(() => {});
+        rmSync(home, { recursive: true, force: true });
+      }
+    }, 60_000);
   });
 }

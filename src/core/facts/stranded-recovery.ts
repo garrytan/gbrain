@@ -554,6 +554,46 @@ async function classifyDeadJob(
   return { ...base, ...classified };
 }
 
+async function guardStrandedRetryInTx(
+  tx: BrainEngine,
+  jobId: number,
+  sourceId: string,
+  slug: string,
+  pageId: number | null,
+  revision: string | null,
+  createdAtIso: string | null,
+): Promise<boolean> {
+  await tx.executeRaw("SELECT pg_advisory_xact_lock(hashtext('facts-absorb-recovery:' || $1))", [sourceId]);
+  const pageIdText = pageId !== null ? String(pageId) : null;
+  const blocked = await tx.executeRaw<{ blocked: number }>(
+    `SELECT 1 AS blocked
+       FROM minion_jobs
+      WHERE name = 'facts-absorb'
+        AND id <> $2
+        AND COALESCE(data->>'sourceId', 'default') = $1
+        AND (
+          (status IN ('waiting', 'delayed', 'active') AND (
+            data->>'slug' = $3
+            OR ($4::text IS NOT NULL AND data->>'page_id' = $4::text)
+          ))
+          OR (status = 'completed' AND (
+            ($4::text IS NOT NULL AND $5::text IS NOT NULL
+              AND data->>'page_id' = $4::text
+              AND data->>'revision' = $5::text)
+            OR ($4::text IS NULL AND $5::text IS NOT NULL
+              AND data->>'slug' = $3
+              AND data->>'revision' = $5::text)
+            OR ($5::text IS NULL
+              AND data->>'slug' = $3
+              AND ($6::timestamptz IS NULL OR COALESCE(finished_at, updated_at) >= $6::timestamptz))
+          ))
+        )
+      LIMIT 1`,
+    [sourceId, jobId, slug, pageIdText, revision, createdAtIso],
+  );
+  return blocked.length === 0;
+}
+
 export async function recoverStrandedFactsAbsorb(
   engine: BrainEngine,
   opts: StrandedRecoveryOptions,
@@ -617,7 +657,11 @@ export async function recoverStrandedFactsAbsorb(
           actions.changed_since_plan++;
         } else {
           try {
-            const retried = await queue!.retryJob(info.jobId);
+            const createdMs = toMs(row.created_at);
+            const createdAtIso = Number.isFinite(createdMs) ? new Date(createdMs).toISOString() : null;
+            const retried = await queue!.retryJob(info.jobId, {
+              beforeRetry: tx => guardStrandedRetryInTx(tx, info.jobId, info.sourceId, info.slug!, info.pageId, info.revision, createdAtIso),
+            });
             if (retried) {
               plannedTargets.add(tKey);
               action = 'requeued';

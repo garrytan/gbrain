@@ -933,8 +933,9 @@ export class MinionQueue {
    * killed by 3 stalls doesn't get a fresh stall budget, contradicting
    * "run this fresh" the same way the unreset attempt counters did.
    */
-  async retryJob(id: number): Promise<MinionJob | null> {
+  async retryJob(id: number, opts?: { beforeRetry?: (tx: BrainEngine) => Promise<boolean> }): Promise<MinionJob | null> {
     return this.engine.transaction(async tx => {
+      if (opts?.beforeRetry && !await opts.beforeRetry(tx)) return null;
       const [prior] = await tx.executeRaw<Record<string, unknown>>('SELECT * FROM minion_jobs WHERE id = $1', [id]);
       if (!prior) return null;
       await authorizeJobExecution(tx, rowToMinionJob(prior));
