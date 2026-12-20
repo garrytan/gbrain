@@ -611,7 +611,7 @@ for (const backend of testBackends()) {
           const allDry = await recoverStrandedFactsAbsorb(engine, { dryRun: true, sourceId: ALL_SOURCES });
           expect(allDry.items.some(i => i.job_id === jobWriter.id)).toBe(true);
 
-          // CLI negative paths: --list --apply and --dry-run --source (missing value) reject with exit 1; text formatter works.
+          // CLI negative paths (incl. p4/red-team#1): strict flag/positional parsing rejects out-of-scope flags before any DB write.
           const origErr = console.error;
           const origLog = console.log;
           const textOut: string[] = [];
@@ -620,12 +620,23 @@ for (const backend of testBackends()) {
           try {
             expect(await runFactsCommand(engine, ['retry-dead', '--list', '--apply'], { engine: engine.kind } as never, sourceId)).toBe(1);
             expect(await runFactsCommand(engine, ['retry-dead', '--dry-run', '--source'], { engine: engine.kind } as never, sourceId)).toBe(1);
+            expect(await runFactsCommand(engine, ['retry-dead', '--apply', '--source-id', sourceId], { engine: engine.kind } as never, sourceId)).toBe(1);
+            expect(await runFactsCommand(engine, ['retry-dead', '--apply', '--limit', '1'], { engine: engine.kind } as never, sourceId)).toBe(1);
+            expect(await runFactsCommand(engine, ['retry-dead', '--apply', '--slug', 'meetings/isolated-writer'], { engine: engine.kind } as never, sourceId)).toBe(1);
+            expect(await runFactsCommand(engine, ['retry-dead', '--apply', '--all'], { engine: engine.kind } as never, sourceId)).toBe(1);
+            expect(await runFactsCommand(engine, ['retry-dead', '--apply', 'unexpected-arg'], { engine: engine.kind } as never, sourceId)).toBe(1);
+            expect(await runFactsCommand(engine, ['retry-dead', '--dry-run', '--source', sourceId, '--source', sourceId], { engine: engine.kind } as never, sourceId)).toBe(1);
+            expect(await runFactsCommand(engine, ['retry-dead', '--list', '--source', sourceId], { engine: engine.kind } as never, sourceId)).toBe(1);
+            expect(await runFactsCommand(engine, ['retry-dead', '--dry-run', `--source=${sourceId}`], { engine: engine.kind } as never, sourceId)).toBe(0);
             expect(await runFactsCommand(engine, ['retry-dead', '--dry-run', '--source', sourceId], { engine: engine.kind } as never, sourceId)).toBe(0);
           } finally {
             console.error = origErr;
             console.log = origLog;
           }
           expect(textOut.join('\n')).toContain('writer_lock_contention=');
+          // Rejected --apply invocations must never mutate jobWriter out of dead status.
+          const [stillDeadAfterRejectedCli] = await engine.executeRaw<{ status: string }>('SELECT status FROM minion_jobs WHERE id=$1', [jobWriter.id]);
+          expect(stillDeadAfterRejectedCli?.status).toBe('dead');
 
           // Apply #1: ONLY provable isolated jobs (jobWriter, jobSyncConflict, jobNewRevDead; plus jobRevoked if authority check didn't skip it — check separately)
           const applied = await recoverStrandedFactsAbsorb(engine, { dryRun: false, sourceId });
@@ -657,21 +668,57 @@ for (const backend of testBackends()) {
           const life2Item = appliedLife2.items.find(i => i.job_id === jobWriter.id);
           expect(life2Item).toMatchObject({ category: 'unknown', eligible: false, disposition: 'unaccounted_attempts', reason: 'terminal_attempt_unlogged', action: 'skipped' });
 
-          // Control 11b (corrupted facts.absorb_retry.state fails closed and never requeues keyed dead jobs):
+          // Control 11b (corrupted or malformed keys in facts.absorb_retry.state fails closed and never requeues keyed dead jobs):
           const { FACTS_ABSORB_RETRY_STATE_KEY } = await import('../src/core/facts/dead-absorb-retry.ts');
           const prevRetryState = await engine.getConfig(FACTS_ABSORB_RETRY_STATE_KEY);
-          await engine.setConfig(FACTS_ABSORB_RETRY_STATE_KEY, '{corrupt');
           try {
-            const corruptRun = await recoverStrandedFactsAbsorb(engine, { dryRun: false, sourceId });
-            expect(corruptRun.reconciled).toBe(true);
-            expect(corruptRun.actions.requeued).toBe(0);
-            expect(corruptRun.items.find(i => i.job_id === jobCleared.id)).toMatchObject({
-              category: 'unknown',
-              eligible: false,
-              reason: 'cleared_state_unreadable',
-            });
+            for (const badState of ['{corrupt', JSON.stringify({ version: 1, keys: null }), JSON.stringify({ version: 1, keys: [] })]) {
+              await engine.setConfig(FACTS_ABSORB_RETRY_STATE_KEY, badState);
+              const corruptRun = await recoverStrandedFactsAbsorb(engine, { dryRun: false, sourceId });
+              expect(corruptRun.reconciled).toBe(true);
+              expect(corruptRun.actions.requeued).toBe(0);
+              expect(corruptRun.items.find(i => i.job_id === jobCleared.id)).toMatchObject({
+                category: 'unknown',
+                eligible: false,
+                reason: 'cleared_state_unreadable',
+              });
+            }
           } finally {
             if (prevRetryState !== null) await engine.setConfig(FACTS_ABSORB_RETRY_STATE_KEY, prevRetryState);
+          }
+
+          // Control 11c (infrastructure error during readFactsBackstopJobPage rethrows instead of silently returning exit 0):
+          const failingEngine = Object.create(engine) as BrainEngine;
+          failingEngine.readPageSnapshot = async () => { throw new Error('simulated_db_disconnect'); };
+          await expect(recoverStrandedFactsAbsorb(failingEngine, { dryRun: true, sourceId })).rejects.toThrow('simulated_db_disconnect');
+
+          // Control 11d (src/cli/commands/facts.ts handles --source '*' and --source=<id> for retry-dead without SourceTargetError):
+          const cliFacts = await import('../src/cli/commands/facts.ts');
+          const { setCliExitVerdict } = await import('../src/core/cli-force-exit.ts');
+          const nonClosingEngine = Object.create(engine) as BrainEngine;
+          nonClosingEngine.disconnect = async () => {};
+          const cliCtx = {
+            connectEngine: async () => nonClosingEngine,
+            SELECTED_CONFIG_BY_ENGINE: new WeakMap(),
+            dbMarkerBrainId: () => undefined,
+          } as unknown as Parameters<typeof cliFacts.run>[1];
+          const prevLog2 = console.log;
+          const prevErr2 = console.error;
+          const prevExitCode = typeof process.exitCode === 'number' ? process.exitCode : 0;
+          console.log = () => {};
+          console.error = () => {};
+          try {
+            setCliExitVerdict(0);
+            await cliFacts.run(['retry-dead', '--dry-run', '--source', '*', '--json'], cliCtx);
+            expect(process.exitCode).toBe(0);
+            await cliFacts.run(['retry-dead', '--dry-run', `--source=${sourceId}`, '--json'], cliCtx);
+            expect(process.exitCode).toBe(0);
+            await cliFacts.run(['retry-dead', '--apply', '--source-id', sourceId], cliCtx);
+            expect(process.exitCode).toBe(1);
+          } finally {
+            console.log = prevLog2;
+            console.error = prevErr2;
+            setCliExitVerdict(prevExitCode);
           }
           const [life2Row] = await engine.executeRaw<{ status: string }>('SELECT status FROM minion_jobs WHERE id=$1', [jobWriter.id]);
           expect(life2Row?.status).toBe('dead');

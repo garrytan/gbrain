@@ -20,6 +20,7 @@
  * auto-retried.
  */
 import type { BrainEngine } from '../engine.ts';
+import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { MinionQueue } from '../minions/queue.ts';
 import { OperationError } from '../ops/contract.ts';
 import { readFactsBackstopJobPage } from '../persistence/effect-facts.ts';
@@ -246,9 +247,15 @@ function readClearedRetryKeys(rawConfig: string | null | undefined): { cleared: 
       return { cleared, unreadable: true };
     }
     const obj = parsed as Record<string, unknown>;
-    const entries = obj.keys && typeof obj.keys === 'object' && !Array.isArray(obj.keys)
-      ? obj.keys as Record<string, { cleared_at?: unknown } | null>
-      : obj as Record<string, { cleared_at?: unknown } | null>;
+    let entries: Record<string, { cleared_at?: unknown } | null>;
+    if ('keys' in obj || 'version' in obj) {
+      if (!obj.keys || typeof obj.keys !== 'object' || Array.isArray(obj.keys)) {
+        return { cleared, unreadable: true };
+      }
+      entries = obj.keys as Record<string, { cleared_at?: unknown } | null>;
+    } else {
+      entries = obj as Record<string, { cleared_at?: unknown } | null>;
+    }
     for (const [k, v] of Object.entries(entries)) {
       if (v && typeof v === 'object' && typeof v.cleared_at === 'string' && v.cleared_at.length > 0) {
         cleared.add(k);
@@ -497,7 +504,9 @@ async function classifyDeadJob(
   let pageCheck: Awaited<ReturnType<typeof readFactsBackstopJobPage>> | { error: true };
   try {
     pageCheck = await readFactsBackstopJobPage(engine, data);
-  } catch {
+  } catch (err) {
+    rethrowCapabilityRefusal(err);
+    if (!isExpectedRetryRefusal(err)) throw err;
     pageCheck = { error: true };
   }
   if ('error' in pageCheck) return { ...base, category: 'unknown', disposition: 'unknown', reason: 'revision_check_error' };
@@ -597,7 +606,9 @@ export async function recoverStrandedFactsAbsorb(
         let recheck: Awaited<ReturnType<typeof readFactsBackstopJobPage>> | { error: true };
         try {
           recheck = await readFactsBackstopJobPage(engine, info.data);
-        } catch {
+        } catch (err) {
+          rethrowCapabilityRefusal(err);
+          if (!isExpectedRetryRefusal(err)) throw err;
           recheck = { error: true };
         }
         if ('error' in recheck || 'skipped' in recheck) {
