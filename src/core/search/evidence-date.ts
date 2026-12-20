@@ -219,13 +219,45 @@ export function configFlagOn(raw: string | null | undefined): boolean {
   return v === 'true' || v === 'on' || v === '1' || v === 'yes';
 }
 
-/** `search.evidence_date_header` is on ('true' | 'on' | '1' | 'yes'); off by default and on any read error. */
+/** A config flag value is explicitly off: 'false' | 'off' | '0' | 'no', case-insensitive. */
+export function configFlagOff(raw: string | null | undefined): boolean {
+  const v = raw?.trim().toLowerCase();
+  return v === 'false' || v === 'off' || v === '0' || v === 'no';
+}
+
+/**
+ * `search.evidence_date_header` defaults on for fresh and upgraded installs;
+ * explicit 'false' | 'off' | '0' | 'no' opts out, and a config read error fails closed to false.
+ */
 export async function evidenceDateHeaderEnabled(engine: { getConfig(key: string): Promise<string | null> }): Promise<boolean> {
   try {
-    return configFlagOn(await engine.getConfig(EVIDENCE_DATE_HEADER_KEY));
+    return !configFlagOff(await engine.getConfig(EVIDENCE_DATE_HEADER_KEY));
   } catch {
     return false;
   }
+}
+
+/**
+ * Attach one-line `[observed YYYY-MM-DD]` / `[observed unknown]` (or fact header)
+ * prefixes on chunk-path rows when `deliverEvidence` did not run and
+ * `search.evidence_date_header` is enabled. Never mutates input rows.
+ */
+export async function attachChunkDateHeaders<T extends HeaderHit & { chunk_text?: string }>(
+  engine: Parameters<typeof loadPageDateHeaders>[0],
+  rows: T[],
+): Promise<{ rows: T[]; dateHeader: boolean; unavailable: boolean }> {
+  if (!rows.length || !await evidenceDateHeaderEnabled(engine)) {
+    return { rows, dateHeader: false, unavailable: false };
+  }
+  const titles = await evidenceTitlesEnabled(engine);
+  let unavailable = false;
+  const headerFor = await blockDateHeaders(engine, rows, () => { unavailable = true; }, { titles });
+  const out = rows.map(r => {
+    const prefix = headerFor(r);
+    if (!prefix || (typeof r.chunk_text === 'string' && r.chunk_text.startsWith('[observed '))) return { ...r };
+    return { ...r, chunk_text: `${prefix}${r.chunk_text ?? ''}` };
+  });
+  return { rows: out, dateHeader: true, unavailable };
 }
 
 /** `search.evidence_titles` is on ('true' | 'on' | '1' | 'yes'); off by default and on any read error. */

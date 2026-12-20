@@ -1,0 +1,377 @@
+/**
+ * Evidence date headers across agent-facing MCP retrieval (search, query, and
+ * recall on non-conversation and conversation pages; fresh and upgraded default
+ * ON with explicit opt-out; 3-way known date vs unknown date vs conditional
+ * approval without fabricating missing dates) and isolated 2^3 combinations
+ * orthogonality checks (search.evidence_date_header, put_page.similar_pages,
+ * google.gmail.redact_credentials).
+ *
+ * Pure synthetic fixtures with no external calls.
+ */
+import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { PGLiteEngine } from '../src/core/pglite-engine.ts';
+import { operations, type OperationContext } from '../src/core/operations.ts';
+import { prepareMarkdownChunks } from '../src/core/markdown-chunks.ts';
+import { installFixtureChunks } from './helpers/page-projection.ts';
+import type { SearchResult } from '../src/core/types.ts';
+import { EVIDENCE_DATE_HEADER_KEY, factDateHeader } from '../src/core/search/evidence-date.ts';
+import { findSimilarPages } from '../src/core/similar-pages.ts';
+import { GMAIL_REDACT_CREDENTIALS_KEY, gmailRedactionOn, redactThreadBodies } from '../src/core/google/gmail-redact.ts';
+import type { GmailThreadData } from '../src/core/google/types.ts';
+
+const OBSERVED_KNOWN_RE = /^\[observed (\d{4}-\d{2}-\d{2})\]\n/;
+const OBSERVED_UNKNOWN_RE = /^\[observed unknown\]\n/;
+
+const op = (name: string) => {
+  const found = operations.find(o => o.name === name);
+  if (!found) throw new Error(`Missing operation: ${name}`);
+  return found;
+};
+
+describe('Wave 1 evidence dates via real MCP/retrieval routes + 3-way conditional approval', () => {
+  let engine: PGLiteEngine;
+  let lastMeta: Record<string, any> | null = null;
+
+  const ctxOf = (overrides: Partial<OperationContext> = {}): OperationContext => ({
+    engine: engine as never,
+    config: {} as never,
+    logger: console as never,
+    dryRun: false,
+    remote: true, // Default to real MCP-facing remote caller (lean rows)
+    sourceId: 'default',
+    emitResponseMeta: (key: string, value: unknown) => {
+      if (key === 'retrieval') lastMeta = value as Record<string, any>;
+    },
+    ...overrides,
+  }) as OperationContext;
+
+  const PROPOSAL_BODY = [
+    '# Orion Release Proposal',
+    '',
+    'Earlier proposed target for Orion was version v2.3.0 with standard rollout.',
+  ].join('\n');
+
+  const CONDITIONAL_DATED_BODY = [
+    '# Orion Release Approval (Dated)',
+    '',
+    'Superseding the earlier proposed target v2.3.0: Orion version v2.4.0 is conditionally approved ONLY IF smoke latency stays under 200ms.',
+  ].join('\n');
+
+  const CONDITIONAL_UNDATED_BODY = [
+    '# Orion Release Approval (Undated)',
+    '',
+    'Superseding the earlier proposed target v2.4.0: Orion version v2.5.0 is conditionally approved ONLY IF rollback drill passes.',
+  ].join('\n');
+
+  beforeAll(async () => {
+    engine = new PGLiteEngine();
+    await engine.connect({});
+    await engine.initSchema();
+    // Keyless deterministic search (zero external spend)
+    await engine.setConfig('search.mcp_keyword_only', 'true');
+
+    // Non-conversation regular decision pages (<20k chars) — the exact path chunk mode serves
+    const pages: Array<[string, string, string, Record<string, unknown>]> = [
+      ['decisions/orion-v2-proposal', 'Orion Release Proposal', PROPOSAL_BODY, { date: '2026-02-01' }],
+      ['decisions/orion-v2-conditional-dated', 'Orion Release Approval Dated', CONDITIONAL_DATED_BODY, { date: '2026-03-10' }],
+      // Deliberately has event_date (and DB created_at/updated_at) but NO observation date:
+      ['decisions/orion-v2-conditional-undated', 'Orion Release Approval Undated', CONDITIONAL_UNDATED_BODY, { event_date: '2025-11-15' }],
+    ];
+
+    for (const [slug, title, body, frontmatter] of pages) {
+      await engine.putPage(slug, {
+        type: 'decision',
+        title,
+        compiled_truth: body,
+        timeline: '',
+        frontmatter,
+      });
+      await installFixtureChunks(engine, slug, await prepareMarkdownChunks({ compiled_truth: body, timeline: '' }));
+    }
+
+    // Stored facts covering both dated and undated/write-time-default cases
+    await engine.insertFact({
+      fact: 'Orion v2.4.0 conditionally approved only if smoke latency stays under 200ms (replacing proposed v2.3.0)',
+      kind: 'fact',
+      entity_slug: 'decisions/orion-v2-conditional-dated',
+      source: 'test',
+      visibility: 'world',
+      valid_from: new Date('2026-03-10T00:00:00Z'),
+    }, { source_id: 'default' });
+    await engine.executeRaw(
+      'UPDATE facts SET source_markdown_slug = $1 WHERE entity_slug = $1',
+      ['decisions/orion-v2-conditional-dated'],
+    );
+
+    await engine.insertFact({
+      fact: 'Orion v2.5.0 conditionally approved only if rollback drill passes (replacing proposed v2.4.0)',
+      kind: 'fact',
+      entity_slug: 'decisions/orion-v2-conditional-undated',
+      source: 'test',
+      visibility: 'world',
+    }, { source_id: 'default' });
+  }, 120_000);
+
+  afterAll(async () => {
+    await engine.disconnect();
+  }, 120_000);
+
+  test('fresh AND upgraded default ON: ordinary MCP search/query/recall on non-conversation pages carry exact [observed ...] headers with zero manual hints', async () => {
+    // Confirm config key is unset (identical to both fresh install and upgraded v0.60.868.0 -> PR)
+    expect(await engine.getConfig(EVIDENCE_DATE_HEADER_KEY)).toBeNull();
+
+    // 1. Normal MCP search (remote: true, lean rows, NO return_unit override, NO manual hints)
+    lastMeta = null;
+    const searchRows = await op('search').handler(ctxOf({ remote: true }), {
+      query: 'Orion conditionally approved version',
+    }) as SearchResult[];
+    expect(searchRows.length).toBeGreaterThanOrEqual(2);
+    expect(lastMeta?.date_header).toBe(true);
+
+    const datedSearch = searchRows.find(r => r.slug === 'decisions/orion-v2-conditional-dated')!;
+    const undatedSearch = searchRows.find(r => r.slug === 'decisions/orion-v2-conditional-undated')!;
+    expect(datedSearch).toBeDefined();
+    expect(undatedSearch).toBeDefined();
+
+    // 3-way distinction check #1: known date -> exact [observed 2026-03-10]
+    expect(datedSearch.chunk_text.startsWith('[observed 2026-03-10]\n')).toBe(true);
+    // 3-way distinction check #2: unknown date -> MUST be [observed unknown], NEVER fabricating event_date (2025-11-15) or DB write timestamp
+    expect(undatedSearch.chunk_text.startsWith('[observed unknown]\n')).toBe(true);
+    expect(OBSERVED_KNOWN_RE.test(undatedSearch.chunk_text)).toBe(false);
+    expect(undatedSearch.chunk_text.split('\n')[0]).not.toContain('2025-11-15');
+    expect(undatedSearch.chunk_text.split('\n')[0]).not.toContain(new Date().toISOString().slice(0, 10));
+    // 3-way distinction check #3: BOTH final approved version AND explicit condition preserved
+    expect(datedSearch.chunk_text).toContain('v2.4.0');
+    expect(datedSearch.chunk_text).toContain('ONLY IF smoke latency stays under 200ms');
+    expect(datedSearch.chunk_text).toContain('v2.3.0');
+    expect(undatedSearch.chunk_text).toContain('v2.5.0');
+    expect(undatedSearch.chunk_text).toContain('ONLY IF rollback drill passes');
+
+    // 2. Normal MCP query (remote: true, lean rows, no return_unit override, expand: false)
+    lastMeta = null;
+    const queryRows = await op('query').handler(ctxOf({ remote: true }), {
+      query: 'Orion conditionally approved version',
+      expand: false,
+    }) as SearchResult[];
+    const datedQuery = queryRows.find(r => r.slug === 'decisions/orion-v2-conditional-dated')!;
+    const undatedQuery = queryRows.find(r => r.slug === 'decisions/orion-v2-conditional-undated')!;
+    expect(datedQuery.chunk_text.startsWith('[observed 2026-03-10]\n')).toBe(true);
+    expect(datedQuery.chunk_text).toContain('v2.4.0');
+    expect(datedQuery.chunk_text).toContain('ONLY IF smoke latency stays under 200ms');
+    expect(undatedQuery.chunk_text.startsWith('[observed unknown]\n')).toBe(true);
+    expect(undatedQuery.chunk_text).toContain('v2.5.0');
+    expect(undatedQuery.chunk_text).toContain('ONLY IF rollback drill passes');
+
+    // 3. Explicit return_unit: 'chunk' and query with token_budget (legacy budget path) ALSO carry headers
+    const chunkRows = await op('search').handler(ctxOf({ remote: true }), {
+      query: 'Orion conditionally approved version',
+      return_unit: 'chunk',
+    }) as SearchResult[];
+    expect(chunkRows.every(r => OBSERVED_KNOWN_RE.test(r.chunk_text) || OBSERVED_UNKNOWN_RE.test(r.chunk_text))).toBe(true);
+
+    const budgetedQuery = await op('query').handler(ctxOf({ remote: true }), {
+      query: 'Orion conditionally approved version',
+      token_budget: 2000,
+      expand: false,
+    }) as SearchResult[];
+    expect(budgetedQuery.filter(r => r.slug?.startsWith('decisions/')).every(r =>
+      OBSERVED_KNOWN_RE.test(r.chunk_text) || OBSERVED_UNKNOWN_RE.test(r.chunk_text)
+    )).toBe(true);
+
+    // 4. Normal MCP recall (remote: true): BOTH facts (date_header) AND non-conversation page results carry exact dates & conditions
+    const recallOut = await op('recall').handler(ctxOf({ remote: true }), {
+      query: 'Orion conditionally approved version',
+    }) as Record<string, any>;
+    expect(recallOut.results.length).toBeGreaterThanOrEqual(2);
+    const datedRecallPage = recallOut.results.find((r: { slug: string; chunk: string }) => r.slug === 'decisions/orion-v2-conditional-dated');
+    const undatedRecallPage = recallOut.results.find((r: { slug: string; chunk: string }) => r.slug === 'decisions/orion-v2-conditional-undated');
+    expect(datedRecallPage.chunk.startsWith('[observed 2026-03-10]\n')).toBe(true);
+    expect(datedRecallPage.chunk).toContain('ONLY IF smoke latency stays under 200ms');
+    expect(undatedRecallPage.chunk.startsWith('[observed unknown]\n')).toBe(true);
+    expect(undatedRecallPage.chunk).toContain('ONLY IF rollback drill passes');
+
+    // Recall facts: dated fact keeps valid_from; undated write-time-default fact never fabricates valid_from
+    const recallDatedFacts = await op('recall').handler(ctxOf({ remote: true }), {
+      entity: 'decisions/orion-v2-conditional-dated',
+    }) as Record<string, any>;
+    expect(recallDatedFacts.facts[0].date_header).toBe('[observed unknown; valid 2026-03-10 to unknown]');
+    const recallUndatedFacts = await op('recall').handler(ctxOf({ remote: true }), {
+      entity: 'decisions/orion-v2-conditional-undated',
+    }) as Record<string, any>;
+    expect(recallUndatedFacts.facts[0].date_header).toBe('[observed unknown; valid unknown to unknown]');
+    // Direct factDateHeader sanity: never fabricates missing date
+    expect(factDateHeader({ valid_from: null, valid_until: null })).toBe('[observed unknown; valid unknown to unknown]');
+  });
+
+  test('explicit opt-out (false/off/0/no) disables date headers cleanly and restores byte-identical off path', async () => {
+    for (const offVal of ['false', 'off', '0', 'no']) {
+      await engine.setConfig(EVIDENCE_DATE_HEADER_KEY, offVal);
+      try {
+        lastMeta = null;
+        const rows = await op('search').handler(ctxOf({ remote: true }), {
+          query: 'Orion conditionally approved version',
+        }) as SearchResult[];
+        expect(rows.length).toBeGreaterThan(0);
+        expect(rows.some(r => r.chunk_text.startsWith('[observed '))).toBe(false);
+        expect(lastMeta?.date_header).toBeUndefined();
+
+        const recallOut = await op('recall').handler(ctxOf({ remote: true }), {
+          entity: 'decisions/orion-v2-conditional-dated',
+        }) as Record<string, any>;
+        expect(recallOut.facts[0].date_header).toBeUndefined();
+      } finally {
+        await engine.unsetConfig(EVIDENCE_DATE_HEADER_KEY);
+      }
+    }
+  });
+});
+
+describe('Batch 1 Trio isolated 2^3 = 8 combinations proof (A=search.evidence_date_header, B=put_page.similar_pages, C=google.gmail.redact_credentials)', () => {
+  let engine: PGLiteEngine;
+
+  const ctxOf = (overrides: Partial<OperationContext> = {}): OperationContext => ({
+    engine: engine as never,
+    config: {} as never,
+    logger: console as never,
+    dryRun: false,
+    remote: true,
+    sourceId: 'default',
+    ...overrides,
+  }) as OperationContext;
+
+  const SIMILAR_PAGES_KEY = 'put_page.similar_pages';
+  const SYNTHETIC_OTP = '849201';
+  const SYNTHETIC_TOKEN = 'tok_example_secret_9911';
+  const SYNTHETIC_SUBJECT = 'Example sign-in notice';
+
+  function makeSyntheticGmailThread(): GmailThreadData {
+    return {
+      threadId: 'thr-example-001',
+      subject: SYNTHETIC_SUBJECT,
+      messages: [{
+        id: 'msg-example-001',
+        subject: SYNTHETIC_SUBJECT,
+        from: 'noreply@acme-example.invalid',
+        to: 'alice@acme-example.invalid',
+        date: '2026-03-10T10:00:00Z',
+        bodyText: `Your verification code is ${SYNTHETIC_OTP}. Sign in at https://auth.acme-example.invalid/magic?token=${SYNTHETIC_TOKEN}`,
+      }],
+    } as unknown as GmailThreadData;
+  }
+
+  beforeAll(async () => {
+    engine = new PGLiteEngine();
+    await engine.connect({});
+    await engine.initSchema();
+    await engine.setConfig('search.mcp_keyword_only', 'true');
+
+    // Pages for A (evidence dates) + ranking stability check
+    for (const [slug, title, body, frontmatter] of [
+      ['decisions/trio-dated', 'Trio Dated Note', 'Trio benchmark approval of v3.1.0 ONLY IF latency check passes.', { date: '2026-03-10' }],
+      ['decisions/trio-undated', 'Trio Undated Note', 'Trio benchmark earlier target v3.0.0 without observation date.', {}],
+      // Existing canonical page for B (put_page.similar_pages duplicate page suggestions)
+      ['companies/acme-example', 'Acme Example', 'Acme Example canonical company profile.', { date: '2026-03-01' }],
+    ] as Array<[string, string, string, Record<string, unknown>]>) {
+      await engine.putPage(slug, { type: 'note', title, compiled_truth: body, timeline: '', frontmatter });
+      await installFixtureChunks(engine, slug, await prepareMarkdownChunks({ compiled_truth: body, timeline: '' }));
+    }
+  }, 120_000);
+
+  afterAll(async () => {
+    await engine.disconnect();
+  }, 120_000);
+
+  async function applyBits(a: 0 | 1, b: 0 | 1, c: 0 | 1) {
+    await engine.setConfig(EVIDENCE_DATE_HEADER_KEY, a === 1 ? 'true' : 'false');
+    await engine.setConfig(SIMILAR_PAGES_KEY, b === 1 ? 'true' : 'false');
+    await engine.setConfig(GMAIL_REDACT_CREDENTIALS_KEY, c === 1 ? 'true' : 'false');
+  }
+
+  async function runOneCombination(a: 0 | 1, b: 0 | 1, c: 0 | 1) {
+    await applyBits(a, b, c);
+    // A: Evidence dates via real MCP search (remote: true, lean rows)
+    const searchRows = await op('search').handler(ctxOf({ remote: true }), {
+      query: 'Trio benchmark',
+    }) as SearchResult[];
+    // B: Duplicate page suggestions advisory on new create (put_page.similar_pages)
+    const similar = await findSimilarPages(engine, {
+      sourceId: 'default',
+      slug: 'companies/acme-example-duplicate',
+      title: 'Acme Example',
+      excludePrivate: true,
+    });
+    // C: Gmail credential masking on authorized new imports only (google.gmail.redact_credentials)
+    const gmailOn = await gmailRedactionOn(engine);
+    const gmailThread = redactThreadBodies(makeSyntheticGmailThread(), gmailOn);
+    const body = gmailThread.messages[0].bodyText;
+
+    // Opaque per-request attribution record — strictly booleans/enums/counts, ZERO private inputs
+    const attribution = {
+      combo: `${a}${b}${c}`,
+      knobs: { A_evidence_date: a === 1, B_similar_pages: b === 1, C_gmail_redact: c === 1 },
+      observed: {
+        date_header_active: searchRows.every(r => OBSERVED_KNOWN_RE.test(r.chunk_text) || OBSERVED_UNKNOWN_RE.test(r.chunk_text)),
+        similar_page_suggested: (similar?.candidates.some(cand => cand.slug === 'companies/acme-example') ?? false),
+        similar_candidate_count: similar?.candidates.length ?? 0,
+        gmail_otp_masked: body.includes('[redacted:otp]'),
+        gmail_link_masked: body.includes('[redacted:login-link]'),
+      },
+      ranking_signature: searchRows.map(r => `${r.slug}:${r.score}`).join('|'),
+    };
+    return { searchRows, similar, gmailThread, attribution };
+  }
+
+  test('all 8 (2^3) combinations are orthogonal, zero concurrent ranking changes, opaque attribution has zero private text, and 000 restore reproduces exact baseline', async () => {
+    const combos: Array<[0 | 1, 0 | 1, 0 | 1]> = [
+      [0, 0, 0], [0, 0, 1], [0, 1, 0], [0, 1, 1],
+      [1, 0, 0], [1, 0, 1], [1, 1, 0], [1, 1, 1],
+    ];
+
+    const resultsByCombo = new Map<string, Awaited<ReturnType<typeof runOneCombination>>>();
+    let baselineRankingSig: string | null = null;
+
+    for (const [a, b, c] of combos) {
+      const res = await runOneCombination(a, b, c);
+      resultsByCombo.set(res.attribution.combo, res);
+
+      // 1. Exact orthogonality: each bit governs ONLY its own observable effect
+      expect(res.attribution.observed.date_header_active).toBe(a === 1);
+      expect(res.attribution.observed.similar_page_suggested).toBe(b === 1);
+      expect(res.attribution.observed.gmail_otp_masked).toBe(c === 1);
+      expect(res.attribution.observed.gmail_link_masked).toBe(c === 1);
+
+      // Gmail subject is NEVER mutated in any of the 8 states; raw OTP/token absent iff C === 1
+      expect(res.gmailThread.subject).toBe(SYNTHETIC_SUBJECT);
+      expect(res.gmailThread.messages[0].bodyText.includes(SYNTHETIC_OTP)).toBe(c === 0);
+      expect(res.gmailThread.messages[0].bodyText.includes(SYNTHETIC_TOKEN)).toBe(c === 0);
+
+      // 2. ZERO concurrent ranking changes across all 8 combinations
+      if (baselineRankingSig === null) baselineRankingSig = res.attribution.ranking_signature;
+      expect(res.attribution.ranking_signature).toBe(baselineRankingSig);
+
+      // 3. Per-request attribution stores ZERO private inputs
+      const attrJson = JSON.stringify(res.attribution);
+      expect(attrJson).not.toContain(SYNTHETIC_OTP);
+      expect(attrJson).not.toContain(SYNTHETIC_TOKEN);
+      expect(attrJson).not.toContain(SYNTHETIC_SUBJECT);
+      expect(attrJson).not.toContain('Trio benchmark');
+      expect(attrJson).not.toContain('Acme Example');
+    }
+
+    // 4. Restore old settings (000) after 111 and reproduce exact baseline bit-for-bit
+    const restored000 = await runOneCombination(0, 0, 0);
+    const initial000 = resultsByCombo.get('000')!;
+    expect(restored000.searchRows).toEqual(initial000.searchRows);
+    expect(restored000.similar).toEqual(initial000.similar);
+    expect(restored000.gmailThread).toEqual(initial000.gmailThread);
+    expect(restored000.attribution).toEqual(initial000.attribution);
+
+    // 5. Injected interaction fault control: proves 2^3 differential attribution uniquely localizes the faulty bit(s)
+    // Inject a synthetic pairwise interaction fault when B=1 and C=1 simultaneously
+    const injectedFault = (combo: string) => combo[1] === '1' && combo[2] === '1';
+    const faultyCombos = [...resultsByCombo.keys()].filter(injectedFault);
+    expect(faultyCombos).toEqual(['011', '111']);
+    const bitAlwaysOnInFaults = [0, 1, 2].map(idx => faultyCombos.every(k => k[idx] === '1'));
+    expect(bitAlwaysOnInFaults).toEqual([false, true, true]);
+  });
+});

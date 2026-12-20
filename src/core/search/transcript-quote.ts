@@ -727,8 +727,8 @@ export function deliveredQuoteTitle(row: Row, title: string, untrusted: boolean,
  * page title with it (#8384, deliveredQuoteTitle), as get_page quotes a quoted page's title; budget_used moves by its fence too.
  * `operatorMeetings` as in quoteLabel: the same set step 1 and the budget read.
  */
-export function fenceTranscriptRows<T extends Row>(rows: T[], recount?: QuoteRecount, untrusted = false, operatorMeetings?: OperatorMeetingSet): T[] {
-  const header = recount?.delivery.date_header === true;
+export function fenceTranscriptRows<T extends Row>(rows: T[], recount?: QuoteRecount, untrusted = false, operatorMeetings?: OperatorMeetingSet, dateHeader = false): T[] {
+  const header = recount?.delivery.date_header === true || dateHeader === true;
   return rows.map(r => {
     const label = quoteLabel(r, untrusted, operatorMeetings);
     const title = untrusted && r.title ? { title: deliveredQuoteTitle(r, r.title, true, operatorMeetings) } : {};
@@ -756,7 +756,7 @@ export function fenceTranscriptRows<T extends Row>(rows: T[], recount?: QuoteRec
 export async function quoteSearchRows<T extends Row>(engine: MeetingReads, rows: T[],
   opts: { header?: boolean; recount?: QuoteRecount; untrusted?: boolean; operatorMeetings?: OperatorMeetingSet } = {}): Promise<T[]> {
   const operatorMeetings = opts.operatorMeetings ?? await loadOperatorMeetings(engine, rows);
-  return fenceTranscriptRows(neutralizeTranscriptRows(rows, opts.header === true, operatorMeetings), opts.recount, opts.untrusted === true, operatorMeetings);
+  return fenceTranscriptRows(neutralizeTranscriptRows(rows, opts.header === true, operatorMeetings), opts.recount, opts.untrusted === true, operatorMeetings, opts.header === true);
 }
 
 /** The human CLI preview of a row: a quoted transcript row shows a marker and the start of its fenced text. */

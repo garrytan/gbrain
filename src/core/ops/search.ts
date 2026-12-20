@@ -50,6 +50,7 @@ import { WHERE_PARAM, whereOpParam } from './where-param.ts';
 import { searchFilterHint } from '../search/filter-hint.ts';
 import { TargetTrace, diagnoseProbe, diagnoseTrace, probeTarget, type ExplainTargetDiagnosis } from '../search/explain-target.ts';
 import { assembleEvidenceForHits, capDeliveredSnippets, capEvidenceToBudget, countEvidenceTokens, deliverEvidence, pagePlanHits, queryBudgetUsesAuto, resolveEvidencePlan, selectLongPages, unsupportedDelivery, withLongPagePolicy, type DeliveryMeta, type DeliveryScope, type EvidencePlan, type FrozenHit, type ReturnUnit } from '../search/evidence-delivery.ts';
+import { attachChunkDateHeaders } from '../search/evidence-date.ts';
 import { appliesRemoteReadPolicy, resolveExcludePrivatePages, worldOnlyFacts } from '../search/private-visibility.ts';
 import { SAFE_FENCE_CHUNKER_VERSION, chunkManifestReads } from '../search/safe-chunks.ts';
 import { expandEngineTypeFilters } from '../schema-pack/query-types.ts';
@@ -127,7 +128,7 @@ function thinkScopeFromQueryScope(scope: SourceScope): { sourceId?: string; allo
  * (capture, response meta, last-retrieved bump) has already read full rows.
  */
 function searchOutput(ctx: OperationContext, p: Record<string, unknown>, results: SearchResult[], meta: Record<string, unknown>, snippetCap: number,
-  timings: SearchTimings, evidence?: { delivery: DeliveryMeta; explicitSnippet: boolean }, operatorMeetings?: OperatorMeetingSet): SearchResult[] {
+  timings: SearchTimings, evidence?: { delivery: DeliveryMeta; explicitSnippet: boolean }, operatorMeetings?: OperatorMeetingSet, chunkDateHeader?: { unavailable: boolean }): SearchResult[] {
   const rows = resultRowsFor(ctx, p.fields);
   const lean = { keepId: leanRowsKeepId(ctx) };
   // `explain: true` — every row carries its score breakdown (kept in lean rows).
@@ -135,7 +136,8 @@ function searchOutput(ctx: OperationContext, p: Record<string, unknown>, results
   // #7156: scores follow rank; save raw pre-clamp scores so GST-6435 weak_keyword trimming runs after redaction.
   const rawScores = results.map(r => r.score);
   const weakTrim = { explicitKeywordMatch: p.match === 'keyword', explicitSnippet: typeof p.snippet_chars === 'number' && Number.isFinite(p.snippet_chars), explicitReturnUnit: p.return_unit !== undefined, offset: typeof p.offset === 'number' ? p.offset : 0, rawScores };
-  results = neutralizeTranscriptRows(scoresFollowRank(results), evidence?.delivery.date_header === true, operatorMeetings);
+  const hasDateHeader = evidence?.delivery.date_header === true || chunkDateHeader !== undefined;
+  results = neutralizeTranscriptRows(scoresFollowRank(results), hasDateHeader, operatorMeetings);
   const untrusted = appliesRemoteReadPolicy(ctx.remote);
   const shown = ctx.remote !== false || p.fields !== undefined ? { rows } : {};
   const emit = (output: { meta: Record<string, unknown> }, returned: SearchResult[]) => {
@@ -155,12 +157,13 @@ function searchOutput(ctx: OperationContext, p: Record<string, unknown>, results
     return finalRows;
   };
   if (!evidence) {
-    const output = redactRetrievalOutput(results, { ...meta, ...shown });
+    const chunkDateMeta = chunkDateHeader ? { date_header: true as const, ...(chunkDateHeader.unavailable ? { date_header_unavailable: true as const } : {}) } : {};
+    const output = redactRetrievalOutput(results, { ...meta, ...chunkDateMeta, ...shown });
     const effectiveCap = resultChunkCap(p.snippet_chars, snippetCap);
     const trimmed = trimWeakKeywordNoise(output.results, { ...weakTrim, skipSnippetCap: Number.isFinite(effectiveCap) && effectiveCap < WEAK_KEYWORD_SNIPPET_CHARS });
     if (trimmed.length !== output.results.length) (output.meta as Record<string, unknown>).returned_count = trimmed.length;
     const visible = applySnippetCap(trimmed, effectiveCap);
-    const finalRows = projectRows(fenceTranscriptRows(visible, undefined, untrusted, operatorMeetings).map(factRowOutput), rows, lean);
+    const finalRows = projectRows(fenceTranscriptRows(visible, undefined, untrusted, operatorMeetings, hasDateHeader).map(factRowOutput), rows, lean);
     return emit(output, attachTerms(visible, finalRows, output.meta));
   }
   const output = redactRetrievalOutput(results, { ...meta, delivery: evidence.delivery, ...shown });
@@ -224,10 +227,13 @@ async function evidencePlanFor(ctx: OperationContext, p: Record<string, unknown>
  * failed fetch drops them instead of falling back to cached text.
  */
 async function withEvidence(ctx: OperationContext, p: Record<string, unknown>, results: SearchResult[], plan: EvidencePlan | null,
-  scope: DeliveryScope, meta: HybridSearchMeta | null, operators?: ParsedQueryOperators): Promise<{ rows: SearchResult[]; evidence?: { delivery: DeliveryMeta; explicitSnippet: boolean } }> {
+  scope: DeliveryScope, meta: HybridSearchMeta | null, operators?: ParsedQueryOperators): Promise<{ rows: SearchResult[]; evidence?: { delivery: DeliveryMeta; explicitSnippet: boolean }; chunkDateHeader?: { unavailable: boolean } }> {
   const deliveryScope = { ...scope, requireSafeChunks: appliesRemoteReadPolicy(ctx.remote) };
   const { plan: applied, longPages } = await selectLongPages(ctx.engine, plan, results, deliveryScope);
-  if (!applied) return { rows: results };
+  if (!applied) {
+    const chunkDates = await attachChunkDateHeaders(ctx.engine, results);
+    return { rows: chunkDates.rows, ...(chunkDates.dateHeader ? { chunkDateHeader: { unavailable: chunkDates.unavailable } } : {}) };
+  }
   const q = operators ? operators.cleanQuery : (typeof p.query === 'string' ? p.query : undefined);
   const d = await deliverEvidence(ctx.engine, results, applied, deliveryScope, { liveHits: meta?.cache?.status !== 'hit', ...(longPages ? { longPages } : {}), ...(q ? { query: q } : {}) });
   // When keepEnumerated is true (match:"keyword"), dropping an excluded expanded row here causes
@@ -248,7 +254,7 @@ async function evidenceOutput(ctx: OperationContext, p: Record<string, unknown>,
     const evDelivery = ev.evidence?.delivery;
     const rows = dropWeakKeywordTailRows(trusted, { explicitKeywordMatch: p.match === 'keyword', offset: typeof p.offset === 'number' ? p.offset : 0, delivery: evDelivery, countTokens: evDelivery ? (t => countEvidenceTokens(t, evDelivery.tokenizer)) : undefined });
     const responseMeta = await timings.part('response', 'meta', async () => buildMeta(rows, await own));
-    return searchOutput(ctx, p, rows, responseMeta, snippetCap, timings, ev.evidence, await own);
+    return searchOutput(ctx, p, rows, responseMeta, snippetCap, timings, ev.evidence, await own, ev.chunkDateHeader);
   });
 }
 
