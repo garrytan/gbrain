@@ -7,6 +7,7 @@
  * TTY-confirmed standing rules.
  */
 import type { BrainEngine } from '../engine.ts';
+import { normalizeScopeIdentifier } from '../facts/rule-resolution-pure.ts';
 import { resolveCurrentRules } from '../facts/rule-resolution.ts';
 import { preActionCheckAdapter } from '../memory-moment/pre-action-check.ts';
 import { ContinuityError, canonicalizeAudience, type TaskConstraints } from './types.ts';
@@ -174,8 +175,16 @@ function ruleMatchesAction(
 ): boolean {
   if (!actionClass || !actionClass.trim()) return true;
   if (!channel || !intentKind) return false;
-  const ac = actionClass.trim().toLowerCase();
-  return ac === '*' || ac === channel.toLowerCase() || ac === intentKind.toLowerCase() || ac === `${channel}.${intentKind}`.toLowerCase();
+  const rawAc = actionClass.trim().toLowerCase();
+  if (rawAc === '*') return true;
+  const normAc = normalizeScopeIdentifier(actionClass);
+  const normChannel = normalizeScopeIdentifier(channel);
+  const normIntent = normalizeScopeIdentifier(intentKind);
+  const normCombined = normalizeScopeIdentifier(`${channel}.${intentKind}`);
+  return (normAc !== null && (normAc === normChannel || normAc === normIntent || normAc === normCombined))
+    || rawAc === channel.trim().toLowerCase()
+    || rawAc === intentKind.trim().toLowerCase()
+    || rawAc === `${channel}.${intentKind}`.toLowerCase();
 }
 
 export async function evaluateContinuityPolicyInTx(

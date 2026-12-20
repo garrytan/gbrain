@@ -128,7 +128,7 @@ function mapContinuityToOpError(err: unknown): unknown {
     });
     const opErr = new OperationError(
       err.code,
-      err.message,
+      problem.detail,
       problem.fix ?? 'Reload task_context and retry with valid constraints.',
     );
     opErr.detail = JSON.stringify(problem);

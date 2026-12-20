@@ -343,6 +343,14 @@ export interface CreateTaskInput {
   active_harness?: string | null;
 }
 
+function assertContinuitySourceId(sourceId: string): void {
+  try {
+    assertValidSourceId(sourceId);
+  } catch (err) {
+    throw new ContinuityError('INVALID_REQUEST', err instanceof Error ? err.message : 'Invalid source_id.');
+  }
+}
+
 export async function createTask(
   engine: BrainEngine,
   ctx: ContinuityCallerContext,
@@ -353,7 +361,7 @@ export async function createTask(
   const ownerId = assertValidId(ctx.ownerId, 'owner_id');
   const taskId = input.task_id ? assertValidId(input.task_id, 'task_id') : `tsk_${randomUUID().replace(/-/g, '').slice(0, 16)}`;
   const sourceId = input.source_id ?? ctx.sourceId ?? 'default';
-  assertValidSourceId(sourceId);
+  assertContinuitySourceId(sourceId);
   const title = (input.title ?? '').trim();
   if (!title) throw new ContinuityError('INVALID_REQUEST', 'title is required.');
   const summary = (input.summary ?? '').trim();
@@ -425,7 +433,7 @@ export async function getTaskContext(
       const taskId = assertValidId(input.task_id, 'task_id');
       rows = await selectTaskById(tx, ownerId, taskId);
     } else if (input.source_id) {
-      assertValidSourceId(input.source_id);
+      assertContinuitySourceId(input.source_id);
       if (!isSourceAllowed(ctx.allowedSources, input.source_id)) {
         return { authorized: false as const, silent: formatUnauthorizedSilentWireResponse() };
       }

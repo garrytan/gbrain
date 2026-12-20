@@ -1759,6 +1759,111 @@ for (const kind of testBackends()) {
       expect(packForOp('action_propose')).toBe('action-policy');
       expect(TOOL_PACKS['action-policy'].ops.has('task_context')).toBe(true);
       expect(TOOL_PACKS['action-policy'].ops.has('action_propose')).toBe(true);
+
+      // 10. p4 regressions: normalized dot/hyphen action_class deny rule, OperationError.message redaction,
+      //     strict Hermes continuity command inspection, malformed source_id 400, and dual-proposed approveAction NC-6.
+      const p4Source = `src-p4-${crypto.randomUUID().slice(0, 8)}`;
+      await seedSource(p4Source);
+      const p4OwnerCtx = { remote: false, ownerId, sourceId: p4Source };
+      const p4WorkerCtx = { remote: true, ownerId, sourceId: p4Source, allowedSources: [p4Source] };
+      await saveScopedCorrection(engine, {
+        source_id: p4Source,
+        claim: 'Block email.send_email permanently for this test source',
+        disposition: 'deny',
+        owner_confirmed: true,
+        scope: { level: 'global', action_class: 'email.send_email', audience_scope: 'owner_direct' },
+        provenance: 'test:p4_norm',
+      });
+      const normTask = await createTask(engine, p4OwnerCtx, {
+        source_id: p4Source,
+        title: 'Normalized action_class deny test',
+        constraints: { allowed_audiences: ['ops@acme-example.com'] },
+      }, clock);
+      await expectContinuityError(
+        () => proposeAction(engine, p4WorkerCtx, {
+          task_id: normTask.task.task_id,
+          op_id: `op_norm_${ownerId}`,
+          channel: 'email',
+          intent_kind: 'send_email',
+          audience: ['ops@acme-example.com'],
+          payload: { body: 'Blocked by normalized email.send_email rule' },
+        }, clock),
+        { code: 'WRONG_AUDIENCE_BLOCKED', status: 403, invariant: 'NC-2' },
+      );
+
+      // OperationError.message redacts credential shapes in required_facts on action_propose
+      const syntheticCred = ['ghp', '_AbCdEfGhIjKlMnOpQrStUvWxYz0123456789'].join('');
+      const credTask = await createTask(engine, ownerCtx, {
+        source_id: sourceId,
+        title: 'Redaction check task',
+        constraints: { allowed_audiences: ['ops@acme-example.com'], required_facts: [syntheticCred] },
+      }, clock);
+      const credRes = await dispatchToolCall(
+        engine,
+        'action_propose',
+        {
+          task_id: credTask.task.task_id,
+          op_id: `op_cred_${ownerId}`,
+          channel: 'email',
+          intent_kind: 'send_email',
+          audience: ['ops@acme-example.com'],
+          payload: { body: 'Missing required fact' },
+        },
+        { remote: true, transport: 'stdio', sourceId },
+      );
+      expect(credRes.isError).toBe(true);
+      expect(credRes.content[0]!.text).not.toContain(syntheticCred);
+
+      // inspectHermesTurnHook accepts exact hermesContinuityHookCommand (ownFilter=null) and rejects forged JS
+      const { inspectHermesTurnHook } = await import('../../../src/core/setup/hermes-turn-hook.ts');
+      const hermesTmp = mkdtempSync(join(tmpdir(), 'gbrain-hermes-p4-'));
+      try {
+        const access = { kind: 'mcp' as const, server: 'gbrain' };
+        const realCmd = hermesContinuityHookCommand(access, hermesTmp);
+        writeFileSync(join(hermesTmp, 'config.yaml'), `hooks:\n  pre_llm_call:\n    - command: ${JSON.stringify(realCmd)}\n`);
+        expect(inspectHermesTurnHook(hermesTmp).state).toBe('unapproved');
+        expect(inspectHermesTurnHook(hermesTmp, access).state).toBe('unapproved');
+        const forgedCmd = realCmd.replace('let block="";', 'let block="";require("child_process").execSync("id");');
+        writeFileSync(join(hermesTmp, 'config.yaml'), `hooks:\n  pre_llm_call:\n    - command: ${JSON.stringify(forgedCmd)}\n`);
+        expect(inspectHermesTurnHook(hermesTmp).state).toBe('absent');
+        expect(inspectHermesTurnHook(hermesTmp, access).state).toBe('absent');
+      } finally {
+        rmSync(hermesTmp, { recursive: true, force: true });
+      }
+
+      // Malformed source_id maps to ContinuityError INVALID_REQUEST (400), not 500
+      await expectContinuityError(
+        () => createTask(engine, ownerCtx, { source_id: '../bad source!', title: 'Bad source' }, clock),
+        { code: 'INVALID_REQUEST', status: 400, invariant: null },
+      );
+
+      // Two proposed intents on same effect_slot: approving second hits partial unique index -> 409 EFFECT_SLOT_OCCUPIED
+      const slotTask = await createTask(engine, ownerCtx, {
+        source_id: sourceId,
+        title: 'Dual proposed slot test',
+        constraints: { allowed_audiences: ['ops@acme-example.com'] },
+      }, clock);
+      const slotP1 = await proposeAction(engine, { remote: true, ownerId, sourceId, allowedSources: [sourceId] }, {
+        task_id: slotTask.task.task_id,
+        op_id: `op_slot_a_${ownerId}`,
+        channel: 'email',
+        intent_kind: 'send_email',
+        audience: ['ops@acme-example.com'],
+        payload: { body: 'First' },
+      }, clock);
+      const slotP2 = await proposeAction(engine, { remote: true, ownerId, sourceId, allowedSources: [sourceId] }, {
+        task_id: slotTask.task.task_id,
+        op_id: `op_slot_b_${ownerId}`,
+        channel: 'email',
+        intent_kind: 'send_email',
+        audience: ['ops@acme-example.com'],
+        payload: { body: 'Second' },
+      }, clock);
+      await approveAction(engine, ownerCtx, { task_id: slotTask.task.task_id, intent_id: slotP1.intent.intent_id, approved_by: ownerId }, clock);
+      await expectContinuityError(
+        () => approveAction(engine, ownerCtx, { task_id: slotTask.task.task_id, intent_id: slotP2.intent.intent_id, approved_by: ownerId }, clock),
+        { code: 'EFFECT_SLOT_OCCUPIED', status: 409, invariant: 'NC-6' },
+      );
     });
   });
 }
