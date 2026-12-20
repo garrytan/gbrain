@@ -190,18 +190,18 @@ describe('S3 evidence gate', () => {
   ] as const) {
     test(`fails open on ${name}`, async () => {
       const baseline = await search();
-      await setConfig({ ...S3_ON, 'decide.timeout_ms': '100' });
+      await setConfig(name === 'timeout' ? { ...S3_ON, 'decide.timeout_ms': '100' } : S3_ON);
       setup();
-      // Timeout: only the transport's abort may end the stage. The clock is held, so a slow runner spending the
-      // 100 ms before the request is sent (here a stalled egress page check) cannot turn it into `late`.
-      const restoreClock = name === 'timeout' ? __setDecideClockForTests(() => 1_000_000) : () => {};
+      // Hold the decide clock across all three cases so a slow runner spending time before the request
+      // is sent (here a stalled egress page check) cannot turn the error path into `late`; keep the
+      // tight 100 ms transport deadline scoped to `timeout` so runner jitter cannot trip `timeout` on
+      // the 5xx or malformed-response cases.
+      const restoreClock = __setDecideClockForTests(() => 1_000_000);
       const executeRaw = engine.executeRaw.bind(engine);
-      if (name === 'timeout') {
-        engine.executeRaw = (async (sql: string, params?: unknown[]) => {
-          if (sql.includes('AS want(source_id, slug)')) await new Promise((r) => setTimeout(r, 150));
-          return executeRaw(sql, params as never);
-        }) as typeof engine.executeRaw;
-      }
+      engine.executeRaw = (async (sql: string, params?: unknown[]) => {
+        if (sql.includes('AS want(source_id, slug)')) await new Promise((r) => setTimeout(r, 150));
+        return executeRaw(sql, params as never);
+      }) as typeof engine.executeRaw;
       let out: Awaited<ReturnType<typeof search>>;
       try {
         out = await search();
