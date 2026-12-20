@@ -19,14 +19,23 @@ export function localPolicyDir() {
   return join(configDir(), 'episode-inputs');
 }
 
+export function localPersonalDefaultStreamPath(sourceId: string, project: string): string {
+  requireValid(/^[a-z0-9][a-z0-9-]{0,31}$/.test(sourceId) && token(project));
+  return join(localPolicyDir(), `personal-default-${sourceId}--${project}.jsonl`);
+}
+
 export async function ensureLocalEpisodeStreamFile(streamPath: string): Promise<void> {
   await mkdir(localPolicyDir(), { recursive: true, mode: 0o700 });
-  const fh = await open(streamPath, constants.O_CREAT | constants.O_APPEND | constants.O_WRONLY | constants.O_NOFOLLOW, 0o600);
-  await fh.close();
+  const fh = await open(streamPath, constants.O_CREAT | constants.O_APPEND | constants.O_WRONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK, 0o600);
+  try {
+    if (!(await fh.stat()).isFile()) throw failure('episodes_invalid');
+  } finally {
+    await fh.close();
+  }
 }
 
 export async function appendLocalEpisodeStreamLines(streamPath: string, payload: string): Promise<void> {
-  const fh = await open(streamPath, constants.O_WRONLY | constants.O_APPEND | constants.O_NOFOLLOW);
+  const fh = await open(streamPath, constants.O_WRONLY | constants.O_APPEND | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   try {
     if (!(await fh.stat()).isFile()) throw failure('episodes_invalid');
     await fh.writeFile(payload);
@@ -120,6 +129,9 @@ export async function enableEpisodes(engine: BrainEngine, policy: EpisodePolicy,
           existing.state.inputs = enrolled.inputs;
           existing.state.next = 0;
         }
+        if (!opts?.personalDefault) {
+          delete existing.state.personal_default;
+        }
         existing.mode = 'enabled';
         existing.removal_epoch++;
         await store.save(existing);
@@ -177,19 +189,25 @@ export async function purgeEpisodes(engine: BrainEngine, scope: Selection, token
     const now = Date.parse(e.clock);
     const expires = preview ? now + 300000 : Number(tokenOrPreview.split('.')[0]);
     const token = `${expires}.${digest(JSON.stringify([scopeOf(e), actor, e.epoch, e.revision, expires, count, bytes]))}`;
-    if (preview) return { count, bytes, token, epoch: e.epoch, purged: false };
+    if (preview) return { count, bytes, token, epoch: e.epoch, purged: false, personalDefault: false };
     if (token !== tokenOrPreview || !Number.isSafeInteger(expires) || expires < now || expires > now + 300000) throw failure('episodes_confirmation');
+    const personalDefault = e.state.personal_default === true;
     await store.purge(e);
-    if (e.state.personal_default === true) {
+    if (personalDefault) {
       await store.setConfig('episodes.personal_default.enabled', 'false');
     }
-    return { count, bytes, epoch: e.epoch, purged: true };
+    return { count, bytes, epoch: e.epoch, purged: true, personalDefault };
   });
   if (result.purged) {
     try { await unlink(policyPath(result.epoch)); }
     catch (err) { if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw failure('episodes_cleanup'); }
+    if (result.personalDefault) {
+      try { await unlink(localPersonalDefaultStreamPath(scope.source_id, scope.project)); }
+      catch (err) { if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw failure('episodes_cleanup'); }
+    }
   }
-  return result;
+  const { personalDefault: _pd, ...publicResult } = result;
+  return publicResult;
 }
 
 export function normalizeRows(req: EpisodeRead, events: EpisodeEvent[], clock: string, gaps: Record<string, number>) {

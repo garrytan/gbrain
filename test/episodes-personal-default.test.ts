@@ -7,7 +7,7 @@
  * spend, zero network calls, and zero raw audio.
  */
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
@@ -15,6 +15,7 @@ import type { BrainEngine } from '../src/core/engine.ts';
 import type { AuthInfo } from '../src/core/operations.ts';
 import { operationsByName } from '../src/core/operations.ts';
 import { dispatchToolCall } from '../src/mcp/dispatch.ts';
+import { sourceGuardBlocksWrite } from '../src/core/source-resolver.ts';
 import { ensureSoloDeclaredAudience } from '../src/core/facts/writeback-audience.ts';
 import {
   PERSONAL_EPISODES_DEFAULT_PROJECT,
@@ -22,6 +23,7 @@ import {
   PERSONAL_EPISODES_ENABLED_KEY,
   PERSONAL_EPISODES_RETAINED_EVENTS_KEY,
   PERSONAL_EPISODES_RETENTION_DAYS_KEY,
+  PERSONAL_EPISODES_SOURCE_KEY,
   ensurePersonalDefaultEpisodesEnrollment,
   personalDefaultStreamPath,
   queryPersonalEpisodes,
@@ -722,16 +724,24 @@ describe('Personal-brain private-by-default execution history + voice-ref linkag
       });
       rmSync(join(gbrainDir, 'config.json'));
 
-      // 2. Occupied (including soft-deleted page) or git-backed source named 'episodes' is refused.
-      await engine.executeRaw("INSERT INTO sources (id, name, local_path) VALUES ('episodes', 'User Repo', '/tmp/user-repo')");
+      // 2. Custom configured source that is missing, occupied (including soft-deleted page), git-backed, or special-role is refused.
+      await engine.setConfig(PERSONAL_EPISODES_SOURCE_KEY, 'custom-ep');
       expect(await episodesDue(engine, new Date())).toBe(false);
       expect((await ensurePersonalDefaultEpisodesEnrollment(engine, { config: null, brainId: 'host' })).enrolled).toBe(false);
-      await engine.executeRaw("UPDATE sources SET local_path = NULL WHERE id = 'episodes'");
-      await engine.putPage('notes/soft-del', { type: 'note', title: 'Soft Del', compiled_truth: 'x', timeline: '' }, { sourceId: 'episodes' });
-      await engine.executeRaw("UPDATE pages SET deleted_at = now() WHERE source_id = 'episodes' AND slug = 'notes/soft-del'");
+      await engine.executeRaw("INSERT INTO sources (id, name, local_path) VALUES ('custom-ep', 'User Repo', '/tmp/user-repo')");
       expect(await episodesDue(engine, new Date())).toBe(false);
       expect((await ensurePersonalDefaultEpisodesEnrollment(engine, { config: null, brainId: 'host' })).enrolled).toBe(false);
-      await engine.executeRaw("DELETE FROM pages WHERE source_id = 'episodes'");
+      await engine.executeRaw("UPDATE sources SET local_path = NULL, config = '{\"role\":\"storage_manifest\"}'::jsonb WHERE id = 'custom-ep'");
+      expect(await episodesDue(engine, new Date())).toBe(false);
+      expect((await ensurePersonalDefaultEpisodesEnrollment(engine, { config: null, brainId: 'host' })).enrolled).toBe(false);
+      await engine.executeRaw("UPDATE sources SET config = '{}'::jsonb WHERE id = 'custom-ep'");
+      await engine.putPage('notes/soft-del', { type: 'note', title: 'Soft Del', compiled_truth: 'x', timeline: '' }, { sourceId: 'custom-ep' });
+      await engine.executeRaw("UPDATE pages SET deleted_at = now() WHERE source_id = 'custom-ep' AND slug = 'notes/soft-del'");
+      expect(await episodesDue(engine, new Date())).toBe(false);
+      expect((await ensurePersonalDefaultEpisodesEnrollment(engine, { config: null, brainId: 'host' })).enrolled).toBe(false);
+      await engine.executeRaw("DELETE FROM pages WHERE source_id = 'custom-ep'");
+      await engine.executeRaw("DELETE FROM sources WHERE id = 'custom-ep'");
+      await engine.setConfig(PERSONAL_EPISODES_SOURCE_KEY, '');
 
       // 3. Manual enrollment with remote readers on episodes/personal is never treated as personal-default.
       const manualJsonl = join(homeDir, 'manual.jsonl');
@@ -789,6 +799,134 @@ describe('Personal-brain private-by-default execution history + voice-ref linkag
       await engine.setConfig(PERSONAL_EPISODES_ENABLED_KEY, 'on');
       await engine.setConfig('transcripts.archive.enabled', 'false');
       expect(await resolvePersonalArchiveVoiceLinks(engine, [ambigRef], { config: null, brainId: 'host' })).toEqual({});
+    });
+  });
+
+  test('p2 hardening: preserves one-source brain (--source-guard & readSoleSourceId), concurrent enrollment race, non-starvation of other partitions, direct purge stream cleanup, expired-row pruning after opt-out, manual re-enable, brainShared single non-owner member, and episode_query mounted brainId', async () => {
+    await withDisposableHome(async (homeDir) => {
+      await engine.setConfig('brain.audience', 'personal');
+
+      // 1. Auto-enrollment on default source keeps a one-source brain as a one-source brain!
+      expect(await engine.readSoleSourceId()).toBe('default');
+      expect(await sourceGuardBlocksWrite(engine, 'seed_default')).toBe(false);
+      const [rA, rB] = await Promise.all([
+        ensurePersonalDefaultEpisodesEnrollment(engine, { config: null, brainId: 'host' }),
+        ensurePersonalDefaultEpisodesEnrollment(engine, { config: null, brainId: 'host' }),
+      ]);
+      expect(rA.enrolled).toBe(true);
+      expect(rB.enrolled).toBe(true);
+      expect(await engine.readSoleSourceId()).toBe('default');
+      expect(await sourceGuardBlocksWrite(engine, 'seed_default')).toBe(false);
+
+      // 2. Direct purgeEpisodes on an ACTIVE personal-default enrollment (without calling stopEpisodes first)
+      // persists opt-out AND unlinks the GBrain-owned JSONL stream file from disk.
+      const streamFile = personalDefaultStreamPath();
+      expect(existsSync(streamFile)).toBe(true);
+      const activePrev = await purgeEpisodes(engine, {
+        source_id: PERSONAL_EPISODES_DEFAULT_SOURCE,
+        project: PERSONAL_EPISODES_DEFAULT_PROJECT,
+      }, 'preview');
+      await purgeEpisodes(engine, {
+        source_id: PERSONAL_EPISODES_DEFAULT_SOURCE,
+        project: PERSONAL_EPISODES_DEFAULT_PROJECT,
+      }, activePrev.token as string);
+      expect(await engine.getConfig(PERSONAL_EPISODES_ENABLED_KEY)).toBe('false');
+      expect(await episodesDue(engine, new Date())).toBe(false);
+      expect(existsSync(streamFile)).toBe(false);
+
+      // 3. Expired rows are STILL pruned even after opt-out (bounded retention enforced).
+      await engine.setConfig(PERSONAL_EPISODES_ENABLED_KEY, 'on');
+      const rec = await recordPersonalEpisodeEvents(engine, [
+        { event_id: 'e10', kind: 'tool_result', status: 'ok', run_id: 'r10', tool: 'bash' },
+      ], { config: null, brainId: 'host', sync: true });
+      expect(rec.recorded).toBe(1);
+      await engine.executeRaw("UPDATE episode_evidence SET expires_at = clock_timestamp() - interval '1 hour' WHERE event_id = 'e10'");
+      await engine.setConfig(PERSONAL_EPISODES_ENABLED_KEY, 'false');
+      expect(await syncDueEpisodes(engine, new Date(), Date.now() + 5000)).toMatchObject({ code: 'not_due' });
+      expect(await engine.executeRaw("SELECT 1 FROM episode_evidence WHERE event_id = 'e10'")).toHaveLength(0);
+
+      // 4. Manual re-enable after stopEpisodes clears state.personal_default so explicit operator re-enable syncs cleanly.
+      await stopPersonalDefaultEpisodes(engine, 'disabled');
+      const manualReenablePolicy = {
+        source_id: PERSONAL_EPISODES_DEFAULT_SOURCE,
+        tenant: 'personal',
+        project: PERSONAL_EPISODES_DEFAULT_PROJECT,
+        room: 'local',
+        readers: [] as string[],
+        dictionary: ['personal', 'correction', 'retry', 'fixed', 'verified', 'regression', 'local-attempt', 'local-fix'],
+        inputs: [{ id: 'personal-local', origin: 'portable' as const, producer: 'gbrain-local', principal: 'owner-local', path: streamFile }],
+        retention_days: 30,
+        retained_events: 50000,
+      };
+      await enableEpisodes(engine, manualReenablePolicy);
+      const syncManual = await syncEpisodes(engine, PERSONAL_EPISODES_DEFAULT_SOURCE, PERSONAL_EPISODES_DEFAULT_PROJECT);
+      expect(syncManual.code).toBe('ok');
+
+      // 5. stopPersonalDefaultEpisodes does NOT touch an explicit operator enrollment (state.personal_default !== true).
+      const stopRes = await stopPersonalDefaultEpisodes(engine, 'revoked');
+      expect(stopRes.epoch).toBeUndefined();
+      expect((await episodeStatus(engine, {
+        source_id: PERSONAL_EPISODES_DEFAULT_SOURCE,
+        project: PERSONAL_EPISODES_DEFAULT_PROJECT,
+      })).mode).toBe('enabled');
+
+      // Clean up manual enrollment on default.
+      const prevClean = await purgeEpisodes(engine, {
+        source_id: PERSONAL_EPISODES_DEFAULT_SOURCE,
+        project: PERSONAL_EPISODES_DEFAULT_PROJECT,
+      }, 'preview');
+      await purgeEpisodes(engine, {
+        source_id: PERSONAL_EPISODES_DEFAULT_SOURCE,
+        project: PERSONAL_EPISODES_DEFAULT_PROJECT,
+      }, prevClean.token as string);
+
+      // 6. syncDueEpisodes does NOT starve an explicitly enrolled partition even when personal-default enrollment errors.
+      await engine.setConfig(PERSONAL_EPISODES_ENABLED_KEY, 'on');
+      await engine.executeRaw("INSERT INTO sources (id, name) VALUES ('other-ep', 'Other Episodes') ON CONFLICT DO NOTHING");
+      const otherStream = join(homeDir, 'other.jsonl');
+      writeFileSync(otherStream, '');
+      await enableEpisodes(engine, {
+        source_id: 'other-ep',
+        tenant: 'lab',
+        project: 'other',
+        room: 'dev',
+        readers: [],
+        dictionary: ['bash'],
+        inputs: [{ id: 'o1', origin: 'portable', producer: 'p1', principal: 'pr1', path: otherStream }],
+      });
+      // Point personal-default stream path to a directory so ensureLocalEpisodeStreamFile throws EISDIR/episodes_invalid.
+      rmSync(streamFile, { recursive: true, force: true });
+      mkdirSync(streamFile, { recursive: true });
+      const dueRes = await syncDueEpisodes(engine, new Date(), Date.now() + 5000);
+      expect(dueRes.code).toBe('ok');
+      rmSync(streamFile, { recursive: true, force: true });
+
+      // 7. episode_query handler forwards ctx.brainId and omits voice_links on mounted brains.
+      await engine.executeRaw("INSERT INTO sources (id, name) VALUES ('conversations', 'Conversations') ON CONFLICT DO NOTHING");
+      await engine.putPage('conversations/day-m', { type: 'note', title: 'Day M', compiled_truth: 'tm', timeline: '' }, { sourceId: 'conversations' });
+      const mOrigin = { channel: 'telegram', chat_id: 'm-chat', message_id: 'm-msg' };
+      const mRef = makeVoiceRef(mOrigin);
+      await upsertPageVoiceRefLinks(engine, { sourceId: 'conversations', slug: 'conversations/day-m', links: [{ voice_ref: mRef, turn_id: 'turn-m', channel: 'telegram' }] });
+      await recordPersonalEpisodeEvents(engine, [
+        { event_id: 'e20', kind: 'tool_result', status: 'ok', run_id: 'r20', tool: 'bash', originating_event: mOrigin },
+      ], { config: null, brainId: 'host', sync: true });
+      const mountedRes = await operationsByName.episode_query!.handler(
+        { engine, config: null, remote: false, transport: 'cli', brainId: 'work-mount' } as never,
+        { source_id: PERSONAL_EPISODES_DEFAULT_SOURCE, project: PERSONAL_EPISODES_DEFAULT_PROJECT, voice_ref: mRef },
+      ) as Record<string, unknown>;
+      expect(mountedRes.voice_links).toBeUndefined();
+      const hostRes = await operationsByName.episode_query!.handler(
+        { engine, config: null, remote: false, transport: 'cli', brainId: 'host' } as never,
+        { source_id: PERSONAL_EPISODES_DEFAULT_SOURCE, project: PERSONAL_EPISODES_DEFAULT_PROJECT, voice_ref: mRef },
+      ) as Record<string, unknown>;
+      expect((hostRes.voice_links as Record<string, { status: string }>)[mRef]?.status).toBe('unique');
+
+      // 8. Single non-owner access member makes brainShared === true -> personal episodes ineligible (shared)!
+      await engine.executeRaw("INSERT INTO access_members (id, display_name) VALUES ('teammate-a', 'Teammate A')");
+      expect(await resolvePersonalEpisodesEligibility(engine, { config: null, brainId: 'host' })).toMatchObject({
+        eligible: false,
+        source: 'shared',
+      });
     });
   });
 });

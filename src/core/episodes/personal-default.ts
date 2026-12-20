@@ -17,7 +17,6 @@
  *   existing config keys, and owner-private `raw_data` (`source = 'voice-ref:v1'`).
  */
 
-import { join } from 'node:path';
 import type { BrainEngine } from '../engine.ts';
 import { isThinClient, loadConfigFileOnly, type GBrainConfig } from '../config.ts';
 import { HOST_BRAIN_ID } from '../brain-registry.ts';
@@ -30,7 +29,7 @@ import {
   readDeclaredBrainAudience,
   type BrainAudience,
 } from '../facts/writeback-audience.ts';
-import { brainServes } from '../access/serves.ts';
+import { brainServes, brainShared } from '../access/serves.ts';
 import { SERVES_DERIVED_KEY, SERVES_KEY, servesPolicyFrom } from '../search/private-visibility.ts';
 import { resolveArchiveEnabled } from '../transcripts/archive-default.ts';
 import { ARCHIVE_SOURCE_KEY, DEFAULT_ARCHIVE_SOURCE } from '../transcripts/archive.ts';
@@ -40,7 +39,7 @@ import {
   type VoiceOriginatingEvent,
 } from '../voice-ref/identity.ts';
 import {
-  collectStoredVoiceRefLinks,
+  collectStoredVoiceRefLinksBounded,
   type VoiceRefTranscriptMatch,
 } from '../voice-ref/linkage.ts';
 import { episodeTransaction } from '../engine-sql/episodes.ts';
@@ -51,7 +50,8 @@ import {
   enableEpisodes,
   ensureLocalEpisodeStreamFile,
   localConfigFileExists,
-  localPolicyDir,
+  localPersonalDefaultStreamPath,
+  localPolicy,
   queryEpisodes,
   requireOwner,
   stopEpisodes,
@@ -65,7 +65,7 @@ export const PERSONAL_EPISODES_PROJECT_KEY = 'episodes.personal_default.project'
 export const PERSONAL_EPISODES_RETENTION_DAYS_KEY = 'episodes.personal_default.retention_days';
 export const PERSONAL_EPISODES_RETAINED_EVENTS_KEY = 'episodes.personal_default.retained_events';
 
-export const PERSONAL_EPISODES_DEFAULT_SOURCE = 'episodes';
+export const PERSONAL_EPISODES_DEFAULT_SOURCE = 'default';
 export const PERSONAL_EPISODES_DEFAULT_PROJECT = 'personal';
 export const PERSONAL_EPISODES_TENANT = 'personal';
 export const PERSONAL_EPISODES_ROOM = 'local';
@@ -193,13 +193,29 @@ function resolveActiveBrainId(explicit?: string | null): string | null {
   }
 }
 
-function isMissingMembersTableError(err: unknown): boolean {
-  return isMissingSchemaObject(err, 'table', ['access_members']);
+function isMissingAccessTablesError(err: unknown): boolean {
+  return isMissingSchemaObject(err, 'table', ['access_members', 'access_tokens', 'oauth_clients']);
 }
 
 async function checkNotSharedTopology(
-  engine: Pick<BrainEngine, 'getConfig'> & Partial<Pick<BrainEngine, 'executeRaw'>>,
+  engine: Pick<BrainEngine, 'getConfig'> & Partial<Pick<BrainEngine, 'executeRaw' | 'hasNonOwnerAccessHolder'>>,
 ): Promise<{ ok: true } | { ok: false; source: 'shared' | 'unknown'; reason: string }> {
+  if (typeof engine.hasNonOwnerAccessHolder === 'function') {
+    try {
+      const shared = await brainShared(engine as Pick<BrainEngine, 'getConfig' | 'hasNonOwnerAccessHolder'>);
+      if (shared) {
+        return {
+          ok: false,
+          source: 'shared',
+          reason: 'off on a shared brain (non-owner member, token, or OAuth client holds access)',
+        };
+      }
+    } catch (err) {
+      if (!isMissingAccessTablesError(err)) {
+        return { ok: false, source: 'unknown', reason: 'access holder topology could not be verified (fail closed)' };
+      }
+    }
+  }
   if (typeof engine.executeRaw === 'function') {
     try {
       const servesView = await brainServes(engine as Pick<BrainEngine, 'getConfig' | 'executeRaw'>);
@@ -212,7 +228,7 @@ async function checkNotSharedTopology(
       }
       return { ok: true };
     } catch (err) {
-      if (!isMissingMembersTableError(err)) {
+      if (!isMissingAccessTablesError(err)) {
         return { ok: false, source: 'unknown', reason: 'member/serves topology could not be verified (fail closed)' };
       }
     }
@@ -358,15 +374,34 @@ export async function resolvePersonalEpisodesScopeConfig(
 }
 
 export function personalDefaultStreamPath(sourceId = PERSONAL_EPISODES_DEFAULT_SOURCE, project = PERSONAL_EPISODES_DEFAULT_PROJECT): string {
-  if (!SOURCE_ID_RE.test(sourceId) || !token(project)) throw failure('episodes_invalid');
-  return join(localPolicyDir(), `personal-default-${sourceId}--${project}.jsonl`);
+  return localPersonalDefaultStreamPath(sourceId, project);
 }
 
-function isUnsafeExistingSource(existingSource: { archived: boolean; local_path: string | null; kind: string | null; guest_writers: string[] | null }): boolean {
-  return existingSource.archived
-    || existingSource.local_path !== null
+interface AdmissionSourceSafetyFields {
+  archived: boolean;
+  local_path: string | null;
+  kind: string | null;
+  role: string | null;
+  guest_writers: string[] | null;
+  guest_trust_ceiling: string | null;
+  guest_sources_hidden?: boolean;
+}
+
+function isUnsafeExistingSource(existingSource: AdmissionSourceSafetyFields, sourceId: string): boolean {
+  if (
+    existingSource.archived
+    || existingSource.guest_writers !== null
+    || existingSource.guest_trust_ceiling !== null
+    || existingSource.guest_sources_hidden === true
+  ) {
+    return true;
+  }
+  if (sourceId === PERSONAL_EPISODES_DEFAULT_SOURCE) {
+    return existingSource.role !== null;
+  }
+  return existingSource.local_path !== null
     || existingSource.kind !== null
-    || existingSource.guest_writers !== null;
+    || existingSource.role !== null;
 }
 
 /**
@@ -383,15 +418,15 @@ export async function needsPersonalDefaultEpisodesEnrollment(
   if (!scopeCfg) return false;
   try {
     await requireOwner(engine);
+    const existingSource = await engine.readAdmissionSource(scopeCfg.source_id);
+    if (!existingSource || isUnsafeExistingSource(existingSource, scopeCfg.source_id)) return false;
     const blocked = await episodeTransaction(engine, async (store) => {
       const existing = await store.enrollment(scopeCfg.source_id);
       if (existing) return true;
+      if (scopeCfg.source_id === PERSONAL_EPISODES_DEFAULT_SOURCE) return false;
       return store.sourceHasAnyPages(scopeCfg.source_id);
     });
-    if (blocked) return false;
-    const existingSource = await engine.readAdmissionSource(scopeCfg.source_id);
-    if (existingSource && isUnsafeExistingSource(existingSource)) return false;
-    return true;
+    return !blocked;
   } catch { // silent-read-ok: fail closed to false when enrollment state or owner status cannot be read
     return false;
   }
@@ -475,12 +510,12 @@ export async function ensurePersonalDefaultEpisodesEnrollment(
     };
   }
 
-  // Ensure a dedicated, active source exists (never claim a git, connector, guest, archived, or page-bearing source).
+  // Bind to an already-existing safe host source (by default 'default', so one-source
+  // personal brains stay one-source brains and never trip --source-guard or sole-source
+  // routing). Never create a second source implicitly and never claim an unsafe source.
   const existingSource = await engine.readAdmissionSource(scopeCfg.source_id);
-  if (!existingSource) {
-    const { addSource } = await import('../sources-ops.ts');
-    await addSource(engine, { id: scopeCfg.source_id, name: 'Personal Execution History' });
-  } else if (isUnsafeExistingSource(existingSource) || hasAnyPages) {
+  const customSourceHasPages = scopeCfg.source_id !== PERSONAL_EPISODES_DEFAULT_SOURCE && hasAnyPages;
+  if (!existingSource || isUnsafeExistingSource(existingSource, scopeCfg.source_id) || customSourceHasPages) {
     return {
       enrolled: false,
       created: false,
@@ -490,7 +525,9 @@ export async function ensurePersonalDefaultEpisodesEnrollment(
         eligible: false,
         source: 'config_unreadable',
         audience: 'personal',
-        reason: `source "${scopeCfg.source_id}" is already in use (archived, configured, or has pages); configure episodes.personal_default.source to a dedicated source`,
+        reason: !existingSource
+          ? `source "${scopeCfg.source_id}" does not exist; create it explicitly or keep default source "${PERSONAL_EPISODES_DEFAULT_SOURCE}"`
+          : `source "${scopeCfg.source_id}" is not eligible for personal-default episodes (archived, guest-bound, special-role, or occupied)`,
       },
     };
   }
@@ -523,7 +560,33 @@ export async function ensurePersonalDefaultEpisodesEnrollment(
     retained_events: scopeCfg.retained_events,
   };
 
-  const enrolled = await enableEpisodes(engine, policy, { personalDefault: true });
+  let enrolled: { epoch: string; mode: string };
+  try {
+    enrolled = await enableEpisodes(engine, policy, { personalDefault: true });
+  } catch (err) {
+    if ((err as { code?: unknown })?.code === 'episodes_generation_changed') {
+      const raced = await episodeTransaction(engine, (store) => store.enrollment(scopeCfg.source_id));
+      if (
+        raced
+        && raced.project === scopeCfg.project
+        && raced.state.personal_default === true
+        && raced.state.readers.length === 0
+      ) {
+        return {
+          enrolled: raced.mode === 'enabled',
+          created: false,
+          ...(raced.mode !== 'enabled' ? { stopped: true } : {}),
+          mode: raced.mode,
+          source_id: raced.source_id,
+          project: raced.project,
+          epoch: raced.epoch,
+          stream_path: streamPath,
+          eligibility,
+        };
+      }
+    }
+    throw err;
+  }
 
   return {
     enrolled: true,
@@ -550,7 +613,12 @@ export async function stopPersonalDefaultEpisodes(
   const scopeCfg = await resolvePersonalEpisodesScopeConfig(engine);
   if (!scopeCfg) return { stopped: true, mode };
   const existing = await episodeTransaction(engine, (store) => store.enrollment(scopeCfg.source_id));
-  if (!existing || existing.project !== scopeCfg.project) return { stopped: true, mode };
+  if (!existing || existing.project !== scopeCfg.project || existing.state.personal_default !== true) {
+    return { stopped: true, mode };
+  }
+  if (existing.mode === mode || (existing.mode === 'revoked' && mode === 'disabled')) {
+    return { stopped: true, mode: existing.mode, epoch: existing.epoch };
+  }
   const res = await stopEpisodes(engine, { source_id: existing.source_id, project: existing.project }, mode);
   return { stopped: true, mode: res.mode, epoch: res.epoch };
 }
@@ -583,13 +651,24 @@ export async function recordPersonalEpisodeEvents(
     };
   }
 
+  if (!ensured.created) {
+    await ensureLocalEpisodeStreamFile(ensured.stream_path);
+  }
+  let enrolledTerms: readonly string[] = PERSONAL_EPISODES_DICTIONARY;
+  if (ensured.epoch) {
+    try {
+      enrolledTerms = (await localPolicy(ensured.epoch)).dictionary;
+    } catch { // silent-read-ok: fall back to default dictionary if policy file is unavailable
+      enrolledTerms = PERSONAL_EPISODES_DICTIONARY;
+    }
+  }
   const scope = {
     source_id: ensured.source_id,
     tenant: PERSONAL_EPISODES_TENANT,
     project: ensured.project,
     room: PERSONAL_EPISODES_ROOM,
   };
-  const dictionary = [...new Set([...defaultTerms, ...PERSONAL_EPISODES_DICTIONARY, ...(opts.dictionary ?? [])])];
+  const dictionary = [...new Set([...defaultTerms, ...enrolledTerms, ...(ensured.created ? (opts.dictionary ?? []) : [])])];
   const input: EpisodeInput = {
     id: PERSONAL_EPISODES_STREAM_ID,
     origin: 'portable',
@@ -689,7 +768,10 @@ export async function recordPersonalEpisodeEvents(
   let synced: Record<string, unknown> | undefined;
   if (opts.sync) {
     const { syncEpisodes } = await import('./sync.ts');
-    synced = await syncEpisodes(engine, ensured.source_id, ensured.project);
+    synced = await syncEpisodes(engine, ensured.source_id, ensured.project, Date.now() + 12000, true, Date.now(), {
+      config: opts.config,
+      brainId: opts.brainId,
+    });
   }
 
   return {
@@ -718,6 +800,11 @@ export async function resolvePersonalArchiveVoiceLinks(
   if (opts.remote) return {};
   const uniqueRefs = [...new Set(voiceRefs.filter((r) => isVoiceRef(r)))].sort();
   if (uniqueRefs.length === 0) return {};
+  try {
+    await requireOwner(engine);
+  } catch { // silent-read-ok: fail closed to empty links when caller is not the local owner
+    return {};
+  }
 
   let eligibility: PersonalEpisodesEligibility | null = null;
   try {
@@ -757,7 +844,9 @@ export async function resolvePersonalArchiveVoiceLinks(
   const refSet = new Set(uniqueRefs);
   let stored: Array<{ slug: string; link: import('../voice-ref/linkage.ts').VoiceRefTurnLink }>;
   try {
-    stored = await collectStoredVoiceRefLinks(engine, archiveSourceId, uniqueRefs);
+    const scan = await collectStoredVoiceRefLinksBounded(engine, archiveSourceId, uniqueRefs);
+    if (scan.truncated) return {};
+    stored = scan.links;
   } catch { // silent-read-ok: fail closed to empty links when raw_data voice-ref lookup cannot be read
     return {};
   }

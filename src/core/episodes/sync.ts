@@ -7,6 +7,7 @@ import {
   ensurePersonalDefaultEpisodesEnrollment,
   needsPersonalDefaultEpisodesEnrollment,
   resolvePersonalEpisodesEligibility,
+  type PersonalEpisodesEligibilityOpts,
 } from './personal-default.ts';
 import { defaultTerms, digest, failure, parsePolicy, scopeOf, requireValid, timestamp } from './validate.ts';
 import type { EpisodeInput, EpisodePolicy, EpisodeRead, EpisodeSlice } from './types.ts';
@@ -115,12 +116,32 @@ export async function loadEnrolledPolicy(engine: BrainEngine, sourceId: string, 
   return { e, p };
 }
 
-export async function syncEpisodes(engine: BrainEngine, sourceId: string, project: string, deadline = Date.now() + 12000, force = true, scheduledAt = Date.now()) {
+async function pruneIneligiblePersonalDefault(engine: BrainEngine, sourceId: string, epoch: string): Promise<void> {
+  await episodeWriter(engine, async store => {
+    const cur = await store.enrollment(sourceId, 'write');
+    if (!cur || cur.epoch !== epoch || cur.state.personal_default !== true) return;
+    const removed = await store.prune(cur);
+    if (removed > 0) await store.save(cur);
+  });
+}
+
+export async function syncEpisodes(
+  engine: BrainEngine,
+  sourceId: string,
+  project: string,
+  deadline = Date.now() + 12000,
+  force = true,
+  scheduledAt = Date.now(),
+  eligibilityOpts?: PersonalEpisodesEligibilityOpts,
+) {
   await requireOwner(engine);
   const { e: start, p } = await loadEnrolledPolicy(engine, sourceId, project);
   if (start.state.personal_default === true) {
-    const eligibility = await resolvePersonalEpisodesEligibility(engine);
-    if (!eligibility.eligible) throw failure('episodes_disabled');
+    const eligibility = await resolvePersonalEpisodesEligibility(engine, eligibilityOpts);
+    if (!eligibility.eligible) {
+      await pruneIneligiblePersonalDefault(engine, sourceId, start.epoch).catch(() => undefined);
+      throw failure('episodes_disabled');
+    }
   }
   const index = selectInput(start, p, scheduledAt, force);
   if (index === -1) return { more: false, code: 'not_due' };
@@ -234,7 +255,10 @@ async function due(engine: BrainEngine, now: Date) {
     if (!e || e.epoch !== epoch || e.mode !== 'enabled' || e.policy_hash !== digest(JSON.stringify(p))) continue;
     if (e.state.personal_default === true) {
       const eligibility = await resolvePersonalEpisodesEligibility(engine);
-      if (!eligibility.eligible) continue;
+      if (!eligibility.eligible) {
+        await pruneIneligiblePersonalDefault(engine, p.source_id, e.epoch).catch(() => undefined);
+        continue;
+      }
     }
     if (selectInput(e, p, nowMs, false) < 0) continue;
     let minDue = Infinity;
@@ -255,8 +279,16 @@ export async function episodesDue(engine: BrainEngine, now: Date) {
 }
 
 export async function syncDueEpisodes(engine: BrainEngine, now: Date, deadline: number) {
-  await ensurePersonalDefaultEpisodesEnrollment(engine);
+  let enrollError: unknown;
+  try {
+    await ensurePersonalDefaultEpisodesEnrollment(engine);
+  } catch (err) {
+    enrollError = err;
+  }
   const p = await due(engine, now);
-  if (!p) return { more: false, code: 'not_due' };
+  if (!p) {
+    if (enrollError !== undefined) throw enrollError;
+    return { more: false, code: 'not_due' };
+  }
   return syncEpisodes(engine, p.source_id, p.project, deadline, false, now.getTime());
 }

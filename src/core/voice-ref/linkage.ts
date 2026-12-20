@@ -407,20 +407,24 @@ export async function lookupPageVoiceRefs(
  * Scoped strictly to live, non-rederive-hidden pages on `sourceId`; never touches
  * shared/world search indexes or raw transcript content.
  */
-export async function collectStoredVoiceRefLinks(
+export const STORED_VOICE_REF_SCAN_CAP = 500;
+
+async function scanStoredVoiceRefLinks(
   engine: Pick<BrainEngine, 'executeRaw'>,
   sourceId: string,
   voiceRefs?: readonly string[],
-): Promise<Array<{ slug: string; link: VoiceRefTurnLink }>> {
+  maxPages?: number,
+): Promise<{ links: Array<{ slug: string; link: VoiceRefTurnLink }>; truncated: boolean }> {
   if (!isValidSourceId(sourceId)) {
     throw new Error(`Invalid source_id for voice_ref scan: ${sourceId}`);
   }
-  const filterRefs = voiceRefs ? [...new Set(voiceRefs.filter((r) => isVoiceRef(r)))] : null;
-  if (filterRefs && filterRefs.length === 0) return [];
+  const filterRefs = voiceRefs !== undefined ? [...new Set(voiceRefs.filter((r) => isVoiceRef(r)))] : null;
+  if (filterRefs && filterRefs.length === 0) return { links: [], truncated: false };
+  const cap = maxPages !== undefined ? Math.max(1, Math.min(STORED_VOICE_REF_SCAN_CAP, Math.trunc(maxPages))) : null;
   const filterClause = filterRefs
     ? ` AND jsonb_typeof(r.data->'links') = 'array' AND EXISTS (SELECT 1 FROM jsonb_array_elements(r.data->'links') elem WHERE elem->>'voice_ref' = ANY($3::text[]))`
     : '';
-  const limitClause = filterRefs ? ' LIMIT 200' : '';
+  const limitClause = cap !== null ? ` LIMIT ${cap + 1}` : '';
   const params: unknown[] = filterRefs ? [sourceId, VOICE_REF_RAW_SOURCE, filterRefs] : [sourceId, VOICE_REF_RAW_SOURCE];
   const rows = await engine.executeRaw<{ slug: string; data: unknown }>(
     `SELECT p.slug, r.data
@@ -433,16 +437,35 @@ export async function collectStoredVoiceRefLinks(
      ORDER BY p.slug COLLATE "C"${limitClause}`,
     params,
   );
+  const truncated = cap !== null && rows.length > cap;
+  const kept = truncated ? rows.slice(0, cap!) : rows;
   const refSet = filterRefs ? new Set(filterRefs) : null;
-  const out: Array<{ slug: string; link: VoiceRefTurnLink }> = [];
-  for (const row of rows) {
+  const links: Array<{ slug: string; link: VoiceRefTurnLink }> = [];
+  for (const row of kept) {
     const parsed = parseVoiceRefPageRawData(row.data);
     for (const link of parsed.links) {
       if (refSet && !refSet.has(link.voice_ref)) continue;
-      out.push({ slug: row.slug, link });
+      links.push({ slug: row.slug, link });
     }
   }
-  return out;
+  return { links, truncated };
+}
+
+export async function collectStoredVoiceRefLinksBounded(
+  engine: Pick<BrainEngine, 'executeRaw'>,
+  sourceId: string,
+  voiceRefs: readonly string[],
+  maxPages = STORED_VOICE_REF_SCAN_CAP,
+): Promise<{ links: Array<{ slug: string; link: VoiceRefTurnLink }>; truncated: boolean }> {
+  return scanStoredVoiceRefLinks(engine, sourceId, voiceRefs, maxPages);
+}
+
+export async function collectStoredVoiceRefLinks(
+  engine: Pick<BrainEngine, 'executeRaw'>,
+  sourceId: string,
+  voiceRefs?: readonly string[],
+): Promise<Array<{ slug: string; link: VoiceRefTurnLink }>> {
+  return (await scanStoredVoiceRefLinks(engine, sourceId, voiceRefs, voiceRefs !== undefined ? STORED_VOICE_REF_SCAN_CAP : undefined)).links;
 }
 
 /**

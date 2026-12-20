@@ -85,7 +85,9 @@ export class EpisodeStore {
   }
 
   async enroll(scope: EpisodeScope, incarnation: string, epoch: string, hash: string, state: EpisodeState) {
-    if (await this.sourceHasAnyPages(scope.source_id)) throw failure('episodes_invalid');
+    if (!(state.personal_default === true && scope.source_id === 'default') && await this.sourceHasAnyPages(scope.source_id)) {
+      throw failure('episodes_invalid');
+    }
     await this.db.executeRaw(
       `INSERT INTO episode_enrollments (source_incarnation,epoch,project,tenant,room,policy_hash,state)
        VALUES ($1,$2,$3,$4,$5,$6,$7::text::jsonb)`,
