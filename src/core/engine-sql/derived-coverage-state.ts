@@ -373,7 +373,13 @@ export function transitionAdvanceNonBodyWrite(
   if (!bodyMatches) return { write: null, result: false };
 
   const updatedPolicy = existing.write_policy?.authority_revision
-    ? { ...existing.write_policy, authority_revision: input.readRevision }
+    ? {
+      ...existing.write_policy,
+      authority_revision: input.readRevision,
+      ...(input.forceBodyUnchanged === true && input.bodyGeneration != null && existing.write_policy.authority_body_generation != null
+        ? { authority_body_generation: input.bodyGeneration }
+        : {}),
+    }
     : existing.write_policy;
 
   if (isContentCoveredOutcome(existing.outcome)) {
@@ -681,7 +687,7 @@ export interface RecordOutcomeInput {
 export interface RecordOutcomeResult {
   applied: boolean;
   outcome: DerivedCoverageOutcome;
-  reason?: 'page_missing' | 'attempt_mismatch' | 'revision_changed';
+  reason?: 'page_missing' | 'attempt_mismatch' | 'revision_changed' | 'policy_changed';
 }
 
 export function transitionRecordOutcome(
@@ -710,6 +716,25 @@ export function transitionRecordOutcome(
       };
     }
     return { write: null, result: { applied: false, outcome: input.outcome, reason: 'revision_changed' } };
+  }
+
+  if (
+    isContentCoveredOutcome(input.outcome)
+    && input.attemptId != null
+    && existing?.policy_hash != null
+    && input.policyHash != null
+    && existing.policy_hash !== input.policyHash
+  ) {
+    return {
+      write: {
+        ...existing,
+        in_flight_owner: null,
+        in_flight_lease_expires_at: null,
+        in_flight_attempt_id: null,
+        updated_at: clock.nowIso,
+      },
+      result: { applied: false, outcome: input.outcome, reason: 'policy_changed' },
+    };
   }
 
   const targetVer = Math.max(
@@ -811,6 +836,7 @@ export interface AdvanceCoveredNoopInput {
   pipelineVersion?: number;
   attemptId?: string | null;
   forceBodyUnchanged?: boolean;
+  wasTruncated?: boolean;
 }
 
 export function transitionAdvanceCoveredRevisionNoop(
@@ -822,7 +848,12 @@ export function transitionAdvanceCoveredRevisionNoop(
   if (!page || page.deletedAt !== null || page.knowledgeRevision !== input.readRevision || !existing) {
     return { write: null, result: false };
   }
-  if (!isContentCoveredOutcome(existing.outcome)) return { write: null, result: false };
+  const leasedPriorCovered =
+    existing.outcome === 'pending'
+    && input.attemptId != null
+    && existing.in_flight_attempt_id === input.attemptId
+    && existing.covered_revision !== null;
+  if (!isContentCoveredOutcome(existing.outcome) && !leasedPriorCovered) return { write: null, result: false };
   if (input.pipelineVersion !== undefined && input.pipelineVersion < existing.pipeline_version) {
     return { write: null, result: false };
   }
@@ -837,11 +868,16 @@ export function transitionAdvanceCoveredRevisionNoop(
       return { write: null, result: false };
     }
   }
+  const restoredOutcome: DerivedCoverageOutcome = existing.outcome !== null && isContentCoveredOutcome(existing.outcome)
+    ? existing.outcome
+    : (input.wasTruncated ? 'partial_truncated' : 'covered_populated');
   return {
     write: {
       ...existing,
+      outcome: restoredOutcome,
       pipeline_version: Math.max(existing.pipeline_version, input.pipelineVersion ?? existing.pipeline_version),
       covered_revision: input.readRevision,
+      covered_extractable_hash: input.extractableHash ?? existing.covered_extractable_hash,
       last_attempted_revision: input.readRevision,
       last_attempted_at: clock.nowIso,
       first_pending_at: null,

@@ -512,6 +512,7 @@ export async function runFactsBackstop(
         await minions.add(
           'facts-absorb',
           {
+            ...(pageRow ? { page_id: Number(pageRow.page.id), revision: pageRow.revision } : {}),
             slug: parsedPage.slug,
             sourceId: ctx.sourceId,
             source: ctx.source,
@@ -717,7 +718,7 @@ async function runPipeline(
   // Large pages A7: past the watermark the extractor reads only the appended
   // tail; without a usable one it reads the head and the receipt says so.
   const { MAX_TURN_TEXT_CHARS } = await import('./extract.ts');
-  const { pageId, stored } = await readPageWatermark(ctx.engine, ctx.sourceId, parsedPage.slug, 'facts_backstop');
+  const { pageId, stored, inputTruncated } = await readPageWatermark(ctx.engine, ctx.sourceId, parsedPage.slug, 'facts_backstop');
   const plan = planExtraction(parsedPage.compiled_truth, stored, { cap: MAX_TURN_TEXT_CHARS, pipeline: 'facts_backstop', emptyTail: 'skip' });
   if (!plan.text) {
     let noopSettled = false;
@@ -728,6 +729,8 @@ async function runPipeline(
         readRevision: ctx.readRevision,
         extractableHash: computeExtractableContentHash(parsedPage.compiled_truth),
         attemptId: ctx.attemptId ?? null,
+        forceBodyUnchanged: stored !== null,
+        wasTruncated: Boolean(inputTruncated),
       }).catch(err => {
         if (ctx.strictCoverage || !isMissingDerivedCoverageSchemaError(err)) throw err;
         return false;

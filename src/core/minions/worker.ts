@@ -632,7 +632,7 @@ export class MinionWorker extends EventEmitter {
       }
       } finally { stalledTickRunning = false; }
     }, this.opts.stalledInterval);
-    const reconcileTimer = (await import('../facts/durable-coverage.ts')).startFactsReconcileTimer(this.engine, this.opts.stalledInterval, () => Boolean(this.configurationError), async (s, e) => { if (isLocalConfigurationError(e)) this.blockForConfiguration(e); else if (isRetryableConnError(e)) await this.reconnectAfterConnectionError(s, e); });
+    const reconcileTimer = (await import('../facts/durable-coverage.ts')).startFactsReconcileTimer(this.engine, this.opts.stalledInterval, () => Boolean(this.configurationError), async (s, e) => { if (isLocalConfigurationError(e)) this.blockForConfiguration(e); else if (isRetryableConnError(e)) await this.reconnectAfterConnectionError(s, e); else console.error('[facts-reconcile] error:', e instanceof Error ? e.message : String(e)); });
 
     // Periodic RSS watchdog — closes the production-freeze regression where
     // all concurrency slots are wedged with zero job completions, so the

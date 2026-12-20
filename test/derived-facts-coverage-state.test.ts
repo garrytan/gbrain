@@ -36,6 +36,8 @@ import { listCompactableReceipts } from '../src/core/engine-sql/persistence-hous
 import { commitExtractionPlan, planExtraction, setExtractionReceipt } from '../src/core/extraction-watermark.ts';
 import { GRADUATION_INVENTORY } from '../src/core/persistence/graduation-inventory.ts';
 import { computeExtractableContentHash, FACTS_DURABLE_SINCE_KEY } from '../src/core/facts/durable-coverage.ts';
+import { replaceOrInsertFactsFence, renderFactsTable } from '../src/core/facts-fence.ts';
+import { bookkeepingStatements } from '../src/shadow/write-capture.ts';
 import { MinionQueue, retryMinionJobWithGuard } from '../src/core/minions/queue.ts';
 
 async function seedPage(
@@ -605,10 +607,10 @@ for (const backend of testBackends()) {
         pageId: pUrAll.id, readRevision: pUrAll.revision, attemptId: cUrAll.attemptId,
         outcome: 'uncertain_reconciling', errorCode: 'coverage_commit_error', preserveDispatchedAt: true,
       });
-      expect(await resetHeldDerivedCoverageForRetrySql(engine, { pageId: pUrAll.id, mode: 'all', jobId: 1 })).toBe(1);
+      expect(await resetHeldDerivedCoverageForRetrySql(engine, { pageId: pUrAll.id, mode: 'all', jobId: 1 })).toBe(0);
       const rowUrAll = await readDerivedCoverageRowSql(engine, pUrAll.id);
-      expect(rowUrAll!.outcome).toBe('pending');
-      expect(rowUrAll!.dispatched_at).toBeNull();
+      expect(rowUrAll!.outcome).toBe('uncertain_reconciling');
+      expect(rowUrAll!.dispatched_at).not.toBeNull();
 
       const pUrForeign = await seedPage(engine, { slug: 'sm-ur-foreign' });
       const cUrForeign = await claimDerivedCoverageLeaseSql(engine, { pageId: pUrForeign.id, readRevision: pUrForeign.revision, owner: 'job:10' });
@@ -753,6 +755,112 @@ for (const backend of testBackends()) {
       expect(retried?.status).toBe('waiting');
       const [persisted] = await engine.executeRaw<{ status: string }>(`SELECT status FROM minion_jobs WHERE id = $1`, [Number(deadJob!.id)]);
       expect(persisted!.status).toBe('waiting');
+    });
+
+    test('C10: self-fence hash stripping, Cut C partial-fact refusal, segmented body_generation sync, policy_hash fencing, held-lease noop, revision-fenced retry, and shadow bookkeeping', async () => {
+      // 1. computeExtractableContentHash strips gbrain:facts:begin..end fences + auto-inserted ## Facts heading, but preserves manual ## Facts prose.
+      const baseBody = 'Alice founded Acme in 2017.';
+      const fencedBody = replaceOrInsertFactsFence(
+        baseBody,
+        renderFactsTable([{ rowNum: 1, claim: 'Founded Acme', kind: 'fact', confidence: 0.9, visibility: 'private', notability: 'high', validFrom: '2017-01-01', validUntil: undefined, source: 'note', context: '', active: true, supersededBy: undefined, forgotten: false }]),
+      );
+      expect(computeExtractableContentHash(fencedBody)).toBe(computeExtractableContentHash(baseBody));
+      expect(computeExtractableContentHash('Alice founded Acme.\n\n## Facts\n- Manual prose bullet')).not.toBe(computeExtractableContentHash('Alice founded Acme.'));
+
+      // 2. probeCutCFactsReceiptsSql never treats partial/unrelated facts rows as whole-page completion.
+      const pCut = await seedPage(engine, { slug: 'people/alice-cutc' });
+      const dispatchIso = new Date(Date.now() - 5_000).toISOString();
+      await engine.executeRaw(
+        `INSERT INTO facts (source_id, fact, kind, source, source_markdown_slug, source_session, confidence)
+         VALUES ($1, 'Unrelated fact filed onto Alice', 'fact', 'mcp:put_page', $2, $3, 0.9)`,
+        [pCut.sourceId, pCut.slug, `put_page:${pCut.slug}`],
+      );
+      const partialProbe = await probeCutCFactsReceiptsSql(engine, {
+        pageId: pCut.id, sourceId: pCut.sourceId, slug: pCut.slug,
+        readRevision: pCut.revision, dispatchedAt: dispatchIso,
+      });
+      expect(partialProbe.landed).toBe(false);
+      expect(partialProbe.source).toBe('none');
+
+      // 3. advanceCoveredRevisionOnNonBodyWriteSql with forceBodyUnchanged + bodyGeneration updates authority_body_generation.
+      const pSeg = await seedPage(engine, { slug: 'seg-withdraw-page' });
+      await markDerivedPendingSql(engine, {
+        pageId: pSeg.id, revision: pSeg.revision, policyHash: 'pol1',
+        writePolicy: { origin_kind: 'mcp:put_page', authority_revision: pSeg.revision, authority_body_generation: 1 },
+      });
+      const rev2 = randomUUID();
+      await engine.executeRaw(`UPDATE pages SET knowledge_revision = $1::uuid WHERE id = $2`, [rev2, pSeg.id]);
+      const advSeg = await advanceCoveredRevisionOnNonBodyWriteSql(engine, {
+        pageId: pSeg.id, readRevision: rev2, extractableHash: null, bodyGeneration: 2, forceBodyUnchanged: true,
+      });
+      expect(advSeg).toBe(true);
+      const segRow = await readDerivedCoverageRowSql(engine, pSeg.id);
+      expect(segRow!.write_policy?.authority_revision).toBe(rev2);
+      expect(segRow!.write_policy?.authority_body_generation).toBe(2);
+
+      // 4. transitionRecordOutcome fences on policy_hash so stale in-flight attempt cannot clobber newer policy.
+      const pPol = await seedPage(engine, { slug: 'policy-fence-page' });
+      const claimP1 = await claimDerivedCoverageLeaseSql(engine, {
+        pageId: pPol.id, readRevision: pPol.revision, extractableHash: pPol.hash, policyHash: 'pol-1', owner: 'w1',
+      });
+      expect(claimP1.claimed).toBe(true);
+      await markDerivedPendingSql(engine, {
+        pageId: pPol.id, revision: pPol.revision, extractableHash: pPol.hash, policyHash: 'pol-2',
+      });
+      const staleRec = await recordDerivedCoverageOutcomeSql(engine, {
+        pageId: pPol.id, readRevision: pPol.revision, outcome: 'covered_populated',
+        attemptId: claimP1.claimed ? claimP1.attemptId : null, extractableHash: pPol.hash, policyHash: 'pol-1',
+      });
+      expect(staleRec.applied).toBe(false);
+      expect(staleRec.reason).toBe('policy_changed');
+      const polRow = await readDerivedCoverageRowSql(engine, pPol.id);
+      expect(polRow!.outcome).toBe('pending');
+      expect(polRow!.policy_hash).toBe('pol-2');
+      expect(polRow!.in_flight_attempt_id).toBeNull();
+
+      // 5. advanceCoveredRevisionNoopSql works under a held lease and restores partial_truncated when wasTruncated=true.
+      const pNoop = await seedPage(engine, { slug: 'noop-leased-page' });
+      await recordDerivedCoverageOutcomeSql(engine, {
+        pageId: pNoop.id, readRevision: pNoop.revision, outcome: 'partial_truncated',
+        extractableHash: null, policyHash: 'pol1',
+      });
+      const noopRev2 = randomUUID();
+      await engine.executeRaw(`UPDATE pages SET knowledge_revision = $1::uuid WHERE id = $2`, [noopRev2, pNoop.id]);
+      const noopClaim = await claimDerivedCoverageLeaseSql(engine, {
+        pageId: pNoop.id, readRevision: noopRev2, extractableHash: pNoop.hash, policyHash: 'pol1', owner: 'w1',
+      });
+      expect(noopClaim.claimed).toBe(true);
+      const noopOk = await advanceCoveredRevisionNoopSql(engine, {
+        pageId: pNoop.id, readRevision: noopRev2, extractableHash: pNoop.hash,
+        attemptId: noopClaim.claimed ? noopClaim.attemptId : null, forceBodyUnchanged: true, wasTruncated: true,
+      });
+      expect(noopOk).toBe(true);
+      const noopRow = await readDerivedCoverageRowSql(engine, pNoop.id);
+      expect(noopRow!.outcome).toBe('partial_truncated');
+      expect(noopRow!.covered_revision).toBe(noopRev2);
+      expect(noopRow!.in_flight_attempt_id).toBeNull();
+
+      // 6. resetHeldDerivedCoverageForRetrySql fences on expectedRevision and preserves uncertain_reconciling.
+      const pRst = await seedPage(engine, { slug: 'retry-fence-page' });
+      const oldRev = randomUUID();
+      await recordDerivedCoverageOutcomeSql(engine, {
+        pageId: pRst.id, readRevision: pRst.revision, outcome: 'ambiguous_held',
+        errorCode: 'cut_c_ambiguous', policyHash: 'pol1',
+      });
+      expect(await resetHeldDerivedCoverageForRetrySql(engine, { pageId: pRst.id, expectedRevision: oldRev, mode: 'all' })).toBe(0);
+      expect((await readDerivedCoverageRowSql(engine, pRst.id))!.outcome).toBe('ambiguous_held');
+      expect(await resetHeldDerivedCoverageForRetrySql(engine, { pageId: pRst.id, expectedRevision: pRst.revision, mode: 'all' })).toBe(1);
+      expect((await readDerivedCoverageRowSql(engine, pRst.id))!.outcome).toBe('pending');
+
+      await recordDerivedCoverageOutcomeSql(engine, {
+        pageId: pRst.id, readRevision: pRst.revision, outcome: 'uncertain_reconciling',
+        errorCode: 'cut_c', policyHash: 'pol1',
+      });
+      expect(await resetHeldDerivedCoverageForRetrySql(engine, { pageId: pRst.id, expectedRevision: pRst.revision, mode: 'all' })).toBe(0);
+      expect((await readDerivedCoverageRowSql(engine, pRst.id))!.outcome).toBe('uncertain_reconciling');
+
+      // 7. Shadow write-capture classifies page_extraction_state as bookkeeping so put_page transactions stay comparable.
+      expect(bookkeepingStatements(['INSERT INTO page_extraction_state (page_id, pipeline, pipeline_version, updated_at) VALUES ($1, $2, 1, now())'])).toBe(true);
     });
   });
 }

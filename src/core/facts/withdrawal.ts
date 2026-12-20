@@ -181,8 +181,9 @@ export async function recordFactWithdrawal(
         `UPDATE pages SET knowledge_revision=gen_random_uuid(),text_projection_revision=NULL,embedding_signature=NULL
           WHERE source_id=$1 AND slug=ANY($2::text[]) AND body_storage<>'segmented' RETURNING id,slug,knowledge_revision`, [sourceId, affected.map(page => page.slug)]) : [];
       if (inline.length) await tx.executeRaw('DELETE FROM content_chunks WHERE page_id=ANY($1::integer[])', [inline.map(page => page.id)]);
-      const pages = [...inline, ...segmented.length ? await tx.executeRaw<{ id: number; slug: string; knowledge_revision: string }>(
-        'SELECT id,slug,knowledge_revision FROM pages WHERE id=ANY($1::int[])', [segmented.map(page => page.id)]) : []];
+      const segmentedPages = segmented.length ? await tx.executeRaw<{ id: number; slug: string; knowledge_revision: string; body_generation: number | null }>(
+        'SELECT id,slug,knowledge_revision,body_generation FROM pages WHERE id=ANY($1::int[])', [segmented.map(page => page.id)]) : [];
+      const pages: Array<{ id: number; slug: string; knowledge_revision: string; body_generation?: number | null }> = [...inline, ...segmentedPages];
       if (pages.length) {
         const { advanceCoveredRevisionOnNonBodyWriteSql } = await import('../engine-sql/derived-coverage.ts');
         const { isMissingDerivedCoverageSchemaError } = await import('./durable-coverage.ts');
@@ -191,6 +192,7 @@ export async function recordFactWithdrawal(
             pageId: Number(page.id),
             readRevision: page.knowledge_revision,
             extractableHash: null,
+            bodyGeneration: page.body_generation == null ? null : Number(page.body_generation),
             forceBodyUnchanged: true,
           }).catch(err => { if (!isMissingDerivedCoverageSchemaError(err)) throw err; });
         }

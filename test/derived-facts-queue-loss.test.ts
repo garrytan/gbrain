@@ -426,10 +426,14 @@ for (const backend of testBackends()) {
       if (!c1.claimed) throw new Error('expected c1');
       await markDerivedDispatchedSql(engine, pLanded.id, c1.attemptId);
       await engine.executeRaw(
-        `INSERT INTO facts (source_id, fact, kind, source, source_session, source_markdown_slug, confidence) VALUES ('default', 'Alice Example leads Acme Example.', 'fact', 'mcp:put_page', $1, $2, 0.9)`,
-        [`put_page:${pLanded.slug}`, pLanded.slug],
+        `UPDATE page_extraction_state
+            SET watermark_sha256 = $2,
+                watermark_bytes = $3,
+                watermark_updated_at = now(),
+                in_flight_lease_expires_at = now() - interval '5 seconds'
+          WHERE page_id = $1 AND pipeline = 'facts_backstop'`,
+        [pLanded.id, computeRawBodySha256(pLanded.body), Buffer.byteLength(pLanded.body, 'utf8')],
       );
-      await engine.executeRaw(`UPDATE page_extraction_state SET in_flight_lease_expires_at = now() - interval '5 seconds' WHERE page_id = $1`, [pLanded.id]);
       const act1 = await claimAndReconcileFactsAttempt(engine, {
         pageId: pLanded.id, sourceId: pLanded.sourceId, slug: pLanded.slug, readRevision: pLanded.revision,
         extractableHash: computeExtractableContentHash(pLanded.body), policyHash: 'pol1', segmented: false,

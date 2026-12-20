@@ -38,6 +38,8 @@ import {
 } from '../engine-sql/derived-coverage.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { isMissingSchemaObject } from '../utils.ts';
+import { FACTS_FENCE_BEGIN, FACTS_FENCE_END } from '../facts-fence.ts';
+import { protectedRegions } from '../fence-scan.ts';
 import { isFactsBackstopEligible } from './eligibility.ts';
 import { isFactsExtractionEnabled } from './extract.ts';
 import { isSegmentedPage } from '../page-body/page-shape.ts';
@@ -51,8 +53,31 @@ import type { FactsBackstopResult } from './backstop.ts';
 export { DEFAULT_IN_FLIGHT_LEASE_MS, DEFAULT_MAX_FAILURE_BUDGET, FACTS_DURABLE_SINCE_KEY };
 export type { SourceFactsCoverageHealth };
 
+const FACTS_FENCE_PAIR = [{ begin: FACTS_FENCE_BEGIN, end: FACTS_FENCE_END }] as const;
+
+function stripFactsFenceForHash(body: string): string {
+  if (!body.includes(FACTS_FENCE_BEGIN) && !body.includes(FACTS_FENCE_END)) return body;
+  const { regions, truncatedAt } = protectedRegions(body, FACTS_FENCE_PAIR);
+  if (regions.length === 0 && truncatedAt === -1) return body;
+  let out = '';
+  let cursor = 0;
+  for (const region of regions) {
+    let prefix = body.slice(cursor, region.start);
+    const after = body.slice(region.end);
+    const headingMatch = /(?:^|\n)## Facts[ \t]*\n+$/.exec(prefix);
+    const emptyAfter = /^[ \t]*(?:\n|$)(?:[ \t]*\n)*(?:$|## |<!--\s*timeline|---\s+timeline\s+---)/i.test(after);
+    if (headingMatch && emptyAfter) {
+      prefix = prefix.slice(0, headingMatch.index + (headingMatch[0].startsWith('\n') ? 1 : 0));
+    }
+    out += prefix;
+    cursor = region.end;
+  }
+  out += truncatedAt === -1 ? body.slice(cursor) : body.slice(cursor, truncatedAt);
+  return out.replace(/\n{3,}/g, '\n\n');
+}
+
 export function computeExtractableContentHash(compiledTruth: string): string {
-  const normalized = compiledTruth.replace(/\r\n?/g, '\n').trim();
+  const normalized = stripFactsFenceForHash(compiledTruth.replace(/\r\n?/g, '\n')).trim();
   return createHash('sha256').update(normalized, 'utf8').digest('hex');
 }
 
@@ -376,6 +401,7 @@ export async function advanceFactsRevisionNoop(
     policyHash?: string | null;
     attemptId?: string | null;
     forceBodyUnchanged?: boolean;
+    wasTruncated?: boolean;
   },
 ): Promise<boolean> {
   return advanceCoveredRevisionNoopSql(engine, { ...params, pipeline: 'facts_backstop' });
@@ -482,6 +508,13 @@ export async function runInProcessQueuedExtractionWithCoverage(
 
   if (claim && claim.action !== 'proceed') return;
   const attemptId = claim?.action === 'proceed' ? claim.attemptId : null;
+  let leaseTimer: ReturnType<typeof setInterval> | null = null;
+  if (attemptId) {
+    leaseTimer = setInterval(() => {
+      void renewFactsLease(engine, params.unmanaged!.pageId, attemptId, DEFAULT_IN_FLIGHT_LEASE_MS).catch(() => undefined);
+    }, Math.floor(DEFAULT_IN_FLIGHT_LEASE_MS / 3));
+    leaseTimer.unref?.();
+  }
   let llmDispatched = false;
   try {
     const res = await params.execute({
@@ -518,17 +551,38 @@ export async function runInProcessQueuedExtractionWithCoverage(
       }).catch(() => undefined);
       return;
     }
-    await recordFactsCoverageOutcome(engine, {
+    const canSelfFenceRetry =
+      Boolean(params.queuedExtractableHash)
+      && (classified.outcome === 'covered_populated' || classified.outcome === 'covered_empty' || classified.outcome === 'partial_truncated');
+    const recRes = await recordFactsCoverageOutcome(engine, {
       pageId: params.unmanaged.pageId,
       attemptId,
       readRevision,
       outcome: classified.outcome,
       extractableHash: params.queuedExtractableHash,
       policyHash: params.policyHash,
+      keepLeaseOnRevisionChange: canSelfFenceRetry,
       ...(classified.errorCode ? { errorCode: classified.errorCode } : {}),
       ...(classified.budgetDelta !== undefined ? { budgetDelta: classified.budgetDelta } : {}),
       ...(classified.retryDelayMs !== undefined ? { retryDelayMs: classified.retryDelayMs } : {}),
-    }).catch(() => undefined);
+    }).catch(() => null);
+    if (recRes && !recRes.applied && recRes.reason === 'revision_changed' && canSelfFenceRetry) {
+      // silent-read-ok: self-fence CAS recheck; failure leaves coverage pending for reconcile
+      const fresh = await engine.readPageSnapshot(params.slug, { sourceId: params.sourceId }).catch((e) => { rethrowCapabilityRefusal(e); return null; });
+      if (fresh && Number(fresh.page.id) === params.unmanaged.pageId && fresh.revision !== readRevision && !isSegmentedPage(fresh.page) && computeExtractableContentHash(fresh.page.compiled_truth) === params.queuedExtractableHash) {
+        await recordFactsCoverageOutcome(engine, {
+          pageId: params.unmanaged.pageId,
+          attemptId,
+          readRevision: fresh.revision,
+          outcome: classified.outcome,
+          extractableHash: params.queuedExtractableHash,
+          policyHash: params.policyHash,
+          keepLeaseOnRevisionChange: false,
+        }).catch(() => undefined);
+      } else if (attemptId) {
+        await releaseFactsLease(engine, params.unmanaged.pageId, attemptId).catch(() => undefined);
+      }
+    }
   } catch (err) {
     if (hasLeaseLostCause(err)) return;
     const aborted = params.signal?.aborted === true;
@@ -543,6 +597,8 @@ export async function runInProcessQueuedExtractionWithCoverage(
       budgetDelta: llmDispatched ? 1 : 0,
     }).catch(() => undefined);
     throw err;
+  } finally {
+    if (leaseTimer) clearInterval(leaseTimer);
   }
 }
 
@@ -556,8 +612,9 @@ export async function resetHeldDerivedCoverageForJobRetry(
   const pageId = typeof data.page_id === 'number' ? data.page_id : (typeof data.page_id === 'string' && /^\d+$/.test(data.page_id) ? Number(data.page_id) : null);
   const slug = typeof data.slug === 'string' ? data.slug : null;
   const sourceId = typeof data.sourceId === 'string' ? data.sourceId : 'default';
+  const expectedRevision = typeof data.revision === 'string' && data.revision.length > 0 ? data.revision : null;
   const jobId = priorJob.id != null ? String(priorJob.id) : null;
-  return resetHeldDerivedCoverageForRetrySql(tx, { pageId, sourceId, slug, mode, jobId }).catch((err) => {
+  return resetHeldDerivedCoverageForRetrySql(tx, { pageId, sourceId, slug, expectedRevision, mode, jobId }).catch((err) => {
     if (!isMissingDerivedCoverageSchemaError(err)) throw err;
     return 0;
   });

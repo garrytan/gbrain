@@ -282,7 +282,8 @@ export function makeFactsAbsorbHandler(engine: BrainEngine): MinionHandler {
           return { skipped: 'already_covered', slug, sourceId };
         }
         if (claim.action === 'held_ambiguous' || claim.action === 'held_budget_exhausted') {
-          return { skipped: claim.action, slug, sourceId };
+          const code = claim.action === 'held_ambiguous' ? 'facts_coverage_ambiguous_held' : 'facts_coverage_budget_exhausted';
+          throw new UnrecoverableError(`${code}: durable facts coverage for ${slug} is held; inspect and run gbrain jobs retry ${job.id}`);
         }
         attemptId = claim.attemptId;
         priorConsecutiveFailures = claim.row.consecutive_failures;

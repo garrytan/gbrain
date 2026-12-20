@@ -58,7 +58,7 @@ export interface CutCFactsReceiptProbe {
   inProgress: boolean;
   terminalFailure: boolean;
   matchedCount: number;
-  source: 'completed_job' | 'remote_batch_item' | 'watermark' | 'facts_since_dispatch' | 'none';
+  source: 'completed_job' | 'remote_batch_item' | 'watermark' | 'none';
   batchState: string | null;
   itemState: string | null;
 }
@@ -168,14 +168,7 @@ export async function discoverDueDerivedPagesSql(
   const limit = Math.max(1, Math.min(500, Math.floor(opts.limit ?? 50)));
   const includeRevisionDrift = opts.includeRevisionDrift === true;
 
-  const rows = await engine.executeRaw<Record<string, unknown>>(
-    `WITH cutoff AS (
-       SELECT NULLIF(BTRIM(value), '')::timestamptz AS since_at
-         FROM config
-        WHERE key = $3::text
-        LIMIT 1
-     )
-     SELECT p.id AS page_id,
+  const selectCols = `SELECT p.id AS page_id,
             p.source_id,
             p.slug,
             p.type,
@@ -192,11 +185,8 @@ export async function discoverDueDerivedPagesSql(
             s.in_flight_lease_expires_at,
             COALESCE(s.failure_budget_spent, 0) AS failure_budget_spent,
             COALESCE(s.consecutive_failures, 0) AS consecutive_failures,
-            s.last_error_code
-       FROM pages p
-       LEFT JOIN page_extraction_state s
-         ON s.page_id = p.id AND s.pipeline = $1::text
-      WHERE p.deleted_at IS NULL
+            s.last_error_code`;
+  const liveWorkPredicates = `AND p.deleted_at IS NULL
         AND p.knowledge_revision IS NOT NULL
         AND NOT EXISTS (SELECT 1 FROM guest_sources gs WHERE gs.source_id = p.source_id)
         AND NOT EXISTS (SELECT 1 FROM guest_marks gm WHERE gm.page_id = p.id)
@@ -214,40 +204,63 @@ export async function discoverDueDerivedPagesSql(
              AND mj.status IN ('waiting', 'delayed', 'paused', 'waiting-children', 'active')
              AND mj.data->>'page_id' = p.id::text
              AND (mj.data->>'revision' = p.knowledge_revision::text OR mj.data->>'revision' IS NULL)
-        )
+        )`;
+
+  const rows = !includeRevisionDrift
+    ? await engine.executeRaw<Record<string, unknown>>(
+      `${selectCols}
+       FROM page_extraction_state s
+       JOIN pages p ON p.id = s.page_id
+      WHERE s.pipeline = $1::text
+        AND s.outcome IN ('pending', 'deferred', 'failed', 'uncertain_reconciling')
+        AND (s.next_retry_at IS NULL OR s.next_retry_at <= now())
+        ${liveWorkPredicates}
+      ORDER BY COALESCE(s.next_retry_at, s.first_pending_at, p.updated_at) ASC, p.id ASC
+      LIMIT $2::integer`,
+      [pipeline, limit],
+    )
+    : await engine.executeRaw<Record<string, unknown>>(
+      `WITH cutoff AS (
+       SELECT NULLIF(BTRIM(value), '')::timestamptz AS since_at
+         FROM config
+        WHERE key = $3::text
+        LIMIT 1
+     )
+     ${selectCols}
+       FROM pages p
+       LEFT JOIN page_extraction_state s
+         ON s.page_id = p.id AND s.pipeline = $1::text
+      WHERE 1 = 1
+        ${liveWorkPredicates}
         AND (
           (
             s.outcome IN ('pending', 'deferred', 'failed', 'uncertain_reconciling')
             AND (s.next_retry_at IS NULL OR s.next_retry_at <= now())
           )
           OR (
-            $4::boolean AND (
-              (
-                s.outcome IN ('covered_populated', 'covered_empty', 'partial_truncated', 'skipped_policy')
-                AND (
-                  s.covered_revision IS DISTINCT FROM p.knowledge_revision::text
-                  OR s.pipeline_version < $2::integer
-                )
-              )
-              OR (
-                s.outcome IN ('budget_exhausted', 'ambiguous_held')
-                AND (
-                  s.last_attempted_revision IS DISTINCT FROM p.knowledge_revision::text
-                  OR s.pipeline_version < $2::integer
-                )
-              )
-              OR (
-                (s.page_id IS NULL OR s.outcome IS NULL)
-                AND (SELECT since_at FROM cutoff) IS NOT NULL
-                AND p.updated_at > (SELECT since_at FROM cutoff)
-              )
+            s.outcome IN ('covered_populated', 'covered_empty', 'partial_truncated', 'skipped_policy')
+            AND (
+              s.covered_revision IS DISTINCT FROM p.knowledge_revision::text
+              OR s.pipeline_version < $2::integer
             )
+          )
+          OR (
+            s.outcome IN ('budget_exhausted', 'ambiguous_held')
+            AND (
+              s.last_attempted_revision IS DISTINCT FROM p.knowledge_revision::text
+              OR s.pipeline_version < $2::integer
+            )
+          )
+          OR (
+            (s.page_id IS NULL OR s.outcome IS NULL)
+            AND (SELECT since_at FROM cutoff) IS NOT NULL
+            AND p.updated_at > (SELECT since_at FROM cutoff)
           )
         )
       ORDER BY COALESCE(s.next_retry_at, s.first_pending_at, p.updated_at) ASC, p.id ASC
-      LIMIT $5::integer`,
-    [pipeline, pipelineVersion, FACTS_DURABLE_SINCE_KEY, includeRevisionDrift, limit],
-  );
+      LIMIT $4::integer`,
+      [pipeline, pipelineVersion, FACTS_DURABLE_SINCE_KEY, limit],
+    );
 
   return rows.map((r) => ({
     page_id: Number(r.page_id),
@@ -465,26 +478,6 @@ export async function probeCutCFactsReceiptsSql(
     }
   }
 
-  const [factsRow] = await engine.executeRaw<{ cnt: string | number }>(
-    `SELECT COUNT(*) AS cnt
-       FROM facts
-      WHERE source_id = $1::text
-        AND created_at >= $2::timestamptz
-        AND (
-          source_markdown_slug = $3::text
-          OR source_session IN ($4::text, $5::text, $3::text)
-        )`,
-    [params.sourceId, params.dispatchedAt, params.slug, `put_page:${params.slug}`, `sync:${params.slug}`],
-  );
-  const factsCount = Number(factsRow?.cnt ?? 0);
-  if (factsCount > 0) {
-    return {
-      landed: true, inProgress: false, terminalFailure: false,
-      matchedCount: factsCount, source: 'facts_since_dispatch',
-      batchState: null, itemState: null,
-    };
-  }
-
   return {
     landed: false, inProgress: false, terminalFailure: false,
     matchedCount: 0, source: 'none',
@@ -498,6 +491,7 @@ export async function resetHeldDerivedCoverageForRetrySql(
     pageId?: number | null;
     sourceId?: string | null;
     slug?: string | null;
+    expectedRevision?: string | null;
     pipeline?: DerivedPipeline;
     mode?: 'all' | 'transient_budget_only';
     jobId?: number | string | null;
@@ -506,6 +500,7 @@ export async function resetHeldDerivedCoverageForRetrySql(
   const pipeline = params.pipeline ?? 'facts_backstop';
   const mode = params.mode ?? 'all';
   const sameOwner = params.jobId != null ? `job:${params.jobId}` : null;
+  const expectedRev = params.expectedRevision ?? null;
 
   return engine.transaction(async (tx) => {
     let targetPageId = params.pageId ?? null;
@@ -518,6 +513,14 @@ export async function resetHeldDerivedCoverageForRetrySql(
       targetPageId = Number(p.id);
     }
     if (targetPageId == null) return 0;
+
+    if (expectedRev !== null) {
+      const [live] = await tx.executeRaw<{ rev: string | null }>(
+        `SELECT knowledge_revision::text AS rev FROM pages WHERE id = $1::integer AND deleted_at IS NULL LIMIT 1`,
+        [targetPageId],
+      );
+      if (!live || live.rev !== expectedRev) return 0;
+    }
 
     const rows = await tx.executeRaw<{ page_id: number }>(
       `UPDATE page_extraction_state
@@ -536,13 +539,14 @@ export async function resetHeldDerivedCoverageForRetrySql(
               updated_at = now()
         WHERE page_id = $1::integer
           AND pipeline = $2::text
+          AND ($5::text IS NULL OR COALESCE(last_attempted_revision, covered_revision) IS NULL OR COALESCE(last_attempted_revision, covered_revision) = $5::text)
           AND NOT (
             in_flight_attempt_id IS NOT NULL
             AND in_flight_lease_expires_at > now()
             AND ($4::text IS NULL OR in_flight_owner <> $4::text)
           )
           AND (
-            ($3::text = 'all' AND outcome IN ('budget_exhausted', 'ambiguous_held', 'failed', 'uncertain_reconciling'))
+            ($3::text = 'all' AND outcome IN ('budget_exhausted', 'ambiguous_held', 'failed'))
             OR (
               $3::text = 'transient_budget_only'
               AND outcome = 'budget_exhausted'
@@ -550,7 +554,7 @@ export async function resetHeldDerivedCoverageForRetrySql(
             )
           )
         RETURNING page_id`,
-      [targetPageId, pipeline, mode, sameOwner],
+      [targetPageId, pipeline, mode, sameOwner, expectedRev],
     );
     return rows.length;
   });
