@@ -418,10 +418,12 @@ export class ConnectionsService {
       throw new ConnectionProblemError(
         buildProblemDetails({
           code: 'GENERATION_CONFLICT',
-          detail: `Connection ${parsed.credentialId} generation mismatch (expected ${String(expectedGen)}, current ${String(currentGen)}).`,
+          detail: priorExists
+            ? `Connection ${parsed.credentialId} generation mismatch (expected ${String(expectedGen)}, current ${String(currentGen)}); nothing was changed and the prior secret was untouched.`
+            : `Connection ${parsed.credentialId} generation mismatch (expected ${String(expectedGen)}, current ${String(currentGen)}); nothing was changed.`,
           upstream: parsed.provider,
           correlationId,
-          sideEffects: priorExists ? 'prior_secret_retained' : 'none',
+          sideEffects: 'none',
           secrets: secretsOut,
         }),
       );
@@ -583,6 +585,17 @@ export class ConnectionsService {
       );
     }
 
+    const defaultScopes = [...GOOGLE_BASE_SCOPES, GOOGLE_SERVICE_SCOPES.gmail, GOOGLE_SERVICE_SCOPES.calendar, GOOGLE_SERVICE_SCOPES.contacts];
+    const requestedScopes = Array.isArray(body.scopes) && body.scopes.every((s) => typeof s === 'string')
+      ? [...new Set(body.scopes.map((s) => s.trim()).filter(Boolean))]
+      : defaultScopes;
+    if (requestedScopes.length === 0) {
+      throw new ConnectionProblemError(
+        buildProblemDetails({ code: 'INVALID_REQUEST', detail: 'scopes must be a non-empty array of scope strings.', correlationId }),
+      );
+    }
+    assertIngestOnly(requestedScopes, 'oauth/start');
+
     const expectedGenArg = parseExpectedGeneration(body, correlationId);
     const existing = await this.vault.get(parsed.credentialId);
     const currentGen = grantGeneration(existing);
@@ -609,17 +622,6 @@ export class ConnectionsService {
         }),
       );
     }
-
-    const defaultScopes = [...GOOGLE_BASE_SCOPES, GOOGLE_SERVICE_SCOPES.gmail, GOOGLE_SERVICE_SCOPES.calendar, GOOGLE_SERVICE_SCOPES.contacts];
-    const requestedScopes = Array.isArray(body.scopes) && body.scopes.every((s) => typeof s === 'string')
-      ? [...new Set(body.scopes.map((s) => s.trim()).filter(Boolean))]
-      : defaultScopes;
-    if (requestedScopes.length === 0) {
-      throw new ConnectionProblemError(
-        buildProblemDetails({ code: 'INVALID_REQUEST', detail: 'scopes must be a non-empty array of scope strings.', correlationId }),
-      );
-    }
-    assertIngestOnly(requestedScopes, 'oauth/start');
 
     const redirectUri = parseOptionalHttpUrl(body.redirect_uri, 'redirect_uri', correlationId)
       ?? new URL(`/oauth/callback/${parsed.provider}`, this.issuerUrl).toString();
