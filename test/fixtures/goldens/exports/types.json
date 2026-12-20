@@ -1625,6 +1625,9 @@
       {
         "kind": "interface",
         "members": [
+          "database_password?: (() => string | Promise<string>) | undefined",
+          "database_password_command?: string | undefined",
+          "database_password_file?: string | undefined",
           "database_path?: string | undefined",
           "database_url?: string | undefined",
           "engine?: \"postgres\" | \"pglite\" | \"rust\" | undefined",
@@ -4963,6 +4966,8 @@
           "context_folding?: boolean | { enabled?: boolean; target_ratio?: number; keep_steps?: number; min_chars?: number; unfold_cap?: number; dir?: string; } | undefined",
           "cycle?: Record<string, string> | undefined",
           "dashscope_api_key?: string | undefined",
+          "database_password_command?: string | undefined",
+          "database_password_file?: string | undefined",
           "database_path?: string | undefined",
           "database_url?: string | undefined",
           "deepseek_api_key?: string | undefined",
@@ -8004,7 +8009,7 @@
         "kind": "type",
         "name": "EmbeddedSettingsView",
         "signature": [
-          "{ readonly pglite?: DeepReadonly<{ shared_buffers?: string; } | undefined>; readonly host: DeepReadonly<{ id: string; }>; readonly database: DeepReadonly<{ url?: string; directUrl?: string; path?: string; }>; readonly embedding?: DeepReadonly<{ model: string; dimensions: number; } | undefined>; readonly engine: DeepReadonly<\"postgres\" | \"pglite\">; readonly embedded_core: DeepReadonly<boolean>; readonly pool?: DeepReadonly<{ max?: number; } | undefined>; readonly keyword_statement_timeout_ms?: number | undefined; readonly cache_namespace?: string | undefined; readonly writer?: DeepReadonly<{ id: string; lane: \"cli\" | \"stdio\"; } | undefined>; readonly ai?: DeepReadonly<{ providers: Record<string, { baseUrl?: string; hasApiKey: boolean; }>; models?: EngineAISettings[\"models\"]; } | undefined>; readonly storage?: DeepReadonly<(Omit<EngineStorageSettings, \"secretAccessKey\"> & { hasSecret: boolean; }) | undefined>; }"
+          "{ readonly pglite?: DeepReadonly<{ shared_buffers?: string; } | undefined>; readonly host: DeepReadonly<{ id: string; }>; readonly embedding?: DeepReadonly<{ model: string; dimensions: number; } | undefined>; readonly engine: DeepReadonly<\"pglite\" | \"postgres\">; readonly embedded_core: DeepReadonly<boolean>; readonly pool?: DeepReadonly<{ max?: number; } | undefined>; readonly keyword_statement_timeout_ms?: number; readonly cache_namespace?: string; readonly database: DeepReadonly<{ url?: string; directUrl?: string; path?: string; hasPasswordProvider?: boolean; }>; readonly writer?: DeepReadonly<{ id: string; lane: \"cli\" | \"stdio\"; } | undefined>; readonly ai?: DeepReadonly<{ providers: Record<string, { baseUrl?: string; hasApiKey: boolean; }>; models?: EngineAISettings[\"models\"]; } | undefined>; readonly storage?: DeepReadonly<(Omit<EngineStorageSettings, \"secretAccessKey\"> & { hasSecret: boolean; }) | undefined>; }"
         ]
       },
       {
@@ -8020,7 +8025,7 @@
         "members": [
           "ai?: EngineAISettings | undefined",
           "cache_namespace?: string | undefined",
-          "database: { url?: string; directUrl?: string; path?: string; }",
+          "database: { url?: string; directUrl?: string; password?: PgPasswordProvider; path?: string; }",
           "embedded_core: boolean",
           "embedding?: { model: string; dimensions: number; } | undefined",
           "engine: \"postgres\" | \"pglite\"",
@@ -14447,6 +14452,9 @@
       {
         "kind": "interface",
         "members": [
+          "database_password?: (() => string | Promise<string>) | undefined",
+          "database_password_command?: string | undefined",
+          "database_password_file?: string | undefined",
           "database_path?: string | undefined",
           "database_url?: string | undefined",
           "engine?: \"postgres\" | \"pglite\" | \"rust\" | undefined",

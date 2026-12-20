@@ -285,7 +285,7 @@ const REASON_ROWS: ReadonlyArray<ReasonRow> = [
     // race during DNS failover); a persistently wrong password is not
     // transient. Documented in both module headers.
     transient: false,
-    codes: ['28P01'],
+    codes: ['28P01', 'POSTGRES_PASSWORD_REFRESH_FAILED'],
     patterns: [/password authentication failed/i, /role "[^"]*" does not exist/i],
     remediation: 'Password or role rejected. One automatic retry is normal; repeated failures mean wrong credentials. Reset the password, then run: gbrain init --url <new-connection-string>.',
   },

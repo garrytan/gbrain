@@ -45,6 +45,8 @@ import { logConnectionEvent } from './connection-audit.ts';
 import { directPoolProfile, type DirectPoolProfile } from './direct-pool-profile.ts';
 import { deriveDirectUrl, deriveSessionPoolerUrl, isSupabasePoolerUrl } from './supabase-pooler-url.ts';
 import { settingsConnectionOptions } from './embedded-engine.ts';
+import { withPgPassword, type PgPasswordSourceConfig } from './pg-password.ts';
+import { PostgresWriteReadinessMonitor, type WriteReadinessOutcome } from './postgres-engine/write-readiness.ts';
 
 export { deriveDirectUrl, deriveSessionPoolerUrl, isSupabasePoolerUrl };
 
@@ -68,6 +70,8 @@ export interface ConnectionManagerOpts {
   directUrlFromEnv?: boolean;
   /** True for an engine opened from settings: the direct pool passes every connection field explicitly, never PG* env. */
   settingsConnection?: boolean;
+  /** #12932: optional per-connection dynamic password source (programmatic fn, file, or command). */
+  passwordConfig?: PgPasswordSourceConfig;
   /**
    * Inherit pools + kill-switch state from a parent manager (worker engines,
    * transaction clones). When set, this manager is a thin reference holder
@@ -193,10 +197,13 @@ export class ConnectionManager {
   private _sessionFallbackLogged = false;
   /** #8478: bumped by disconnect() and retire(); a pool whose init began in an earlier epoch has no owner. */
   private _epoch = 0;
+  private _passwordConfig: PgPasswordSourceConfig | undefined;
+  private _writeReadiness: PostgresWriteReadinessMonitor | null = null;
 
   constructor(opts: ConnectionManagerOpts) {
     this.opts = opts;
     this._readPoolOwnedExternally = opts.readPoolOwnedExternally === true;
+    this._passwordConfig = opts.passwordConfig ?? opts.parent?.getPasswordConfig();
 
     // A2: kill-switch resolution. Parent overrides env when present.
     if (opts.parent) {
@@ -206,6 +213,7 @@ export class ConnectionManager {
       this._directUrlAutoDerived = opts.parent.isDirectUrlAutoDerived();
       this._readPool = opts.parent.peekReadPool();
       this._readPoolOwnedExternally = true; // never end the parent's pool
+      this._writeReadiness = opts.parent.getWriteReadinessMonitor();
     } else {
       this._killSwitch = readKillSwitchEnv();
       this._isSupabase = isSupabasePoolerUrl(opts.url);
@@ -290,7 +298,10 @@ export class ConnectionManager {
     if (Object.keys(timeouts).length > 0) opts.connection = timeouts;
     const prepare = resolvePrepare(this.opts.url);
     if (typeof prepare === 'boolean') opts.prepare = prepare;
-    this._readPool = postgres(this.opts.url, traceSqlOptions(withPgTls(this.opts.url, opts), 'read'));
+    const readOpts = this.opts.settingsConnection
+      ? { ...opts, ...settingsConnectionOptions(this.opts.url, this._passwordConfig?.password, () => this.invalidateWriteReadiness()) }
+      : withPgPassword(opts, this._passwordConfig, { onFailure: () => this.invalidateWriteReadiness() });
+    this._readPool = postgres(this.opts.url, traceSqlOptions(withPgTls(this.opts.url, readOpts), 'read'));
     logConnectionEvent({ pool: 'read', op: 'init' });
     return this._readPool;
   }
@@ -463,7 +474,9 @@ export class ConnectionManager {
     let pool: Sql | null = null;
     let directOpts: Record<string, unknown> = opts;
     try {
-      directOpts = this.opts.settingsConnection ? { ...opts, ...settingsConnectionOptions(this._directUrl) } : opts;
+      directOpts = this.opts.settingsConnection
+        ? { ...opts, ...settingsConnectionOptions(this._directUrl, this._passwordConfig?.password, () => this.invalidateWriteReadiness()) }
+        : withPgPassword(opts, this._passwordConfig, { onFailure: () => this.invalidateWriteReadiness() });
       pool = postgres(this._directUrl, traceSqlOptions(withPgTls(this._directUrl, directOpts), 'direct'));
       // Probe to validate connectivity early. It also records which backend and server it reached (peekDirectProbe); the
       // shadow seal trusts none of it until the driver proves each socket. A server identity the role may not read leaves
@@ -542,9 +555,38 @@ export class ConnectionManager {
       const prepare = resolvePrepare(targetUrl);
       if (typeof prepare === 'boolean') opts.prepare = prepare;
     }
-    const directOpts = this.opts.settingsConnection ? { ...opts, ...settingsConnectionOptions(targetUrl) } : opts;
+    const directOpts = this.opts.settingsConnection
+      ? { ...opts, ...settingsConnectionOptions(targetUrl, this._passwordConfig?.password, () => this.invalidateWriteReadiness()) }
+      : withPgPassword(opts, this._passwordConfig, { onFailure: () => this.invalidateWriteReadiness() });
     const client = postgres(targetUrl, traceSqlOptions(withPgTls(targetUrl, directOpts), 'direct'));
     return { sql: client, close: () => endPoolBounded(client), startupWorkMem: useDirect };
+  }
+
+  /** Configured dynamic password source (if any); inherited by child managers. */
+  getPasswordConfig(): PgPasswordSourceConfig | undefined {
+    return this._passwordConfig;
+  }
+
+  /** Lazily constructed single-flight fresh-connection write-readiness monitor (#12932). */
+  getWriteReadinessMonitor(): PostgresWriteReadinessMonitor {
+    if (!this._writeReadiness) {
+      this._writeReadiness = new PostgresWriteReadinessMonitor({
+        url: this.opts.url,
+        passwordConfig: this._passwordConfig,
+        settingsConnection: this.opts.settingsConnection,
+      });
+    }
+    return this._writeReadiness;
+  }
+
+  /** Invalidate any cached write-readiness probe result immediately. */
+  invalidateWriteReadiness(): void {
+    this._writeReadiness?.invalidate();
+  }
+
+  /** Fresh-connection auth + BEGIN READ WRITE + rolled-back table write-availability probe (#12932). */
+  probeFreshWriteReadiness(timeoutMs: number, opts?: { bypassCache?: boolean }): Promise<WriteReadinessOutcome> {
+    return this.getWriteReadinessMonitor().probe(timeoutMs, opts);
   }
 
   /**

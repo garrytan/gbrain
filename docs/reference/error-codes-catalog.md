@@ -1788,9 +1788,9 @@ Reasons: `conflict`, `thin`, `in_source`, `contact_key_only_batch`, `owner_only_
 
 | Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
 |---|---|---|---|---|---|---|
-| The pooled `SELECT 1` of `/health?deep=1` did not answer: an earlier probe is still pending, it timed out, or it failed. | The deep probe runs through the ordinary pooled dispatch, where handler statements wait, so a saturated or wedged pool fails it while plain /health (a reserved idle connection) may still answer 200. One deep probe runs per engine at a time. | Retry in a few seconds; if it keeps failing, run gbrain doctor --json from a fresh process to check the database and pooler, then restart this gbrain serve. | agent | `repeat the read that failed` | 1 | yes |
+| The pooled `SELECT 1` or fresh-connection write-readiness probe of `/health?deep=1` failed: an earlier probe is still pending, timed out, failed authentication/password refresh, found the database non-writable, or errored. | The deep probe checks both ordinary pooled dispatch (catching a wedged pool) and, on Postgres, a bounded fresh-connection write-readiness probe (fresh authentication, BEGIN READ WRITE, and rolled-back zero-mutation table write availability) so surviving pooled reads never mask expired credentials or read-only write failures. One deep probe runs per engine at a time. | Check database credentials/password source and write privileges, retry in a few seconds, or run gbrain doctor --json from a fresh process before restarting this gbrain serve. | agent | `repeat the read that failed` | 1 | yes |
 
-Reasons: `pending`, `timeout`, `error`.
+Reasons: `pending`, `timeout`, `error`, `auth_failed`, `write_unavailable`.
 
 More: [docs/ENGINES.md#serve-deep-health](../../docs/ENGINES.md#serve-deep-health)
 

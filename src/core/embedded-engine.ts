@@ -2,6 +2,7 @@ import { engineKey } from './engine-key.ts';
 import { DEFAULT_EMBEDDING_DIMENSIONS, DEFAULT_EMBEDDING_MODEL } from './ai/defaults.ts';
 import { opError } from './ops/contract.ts';
 import { setEmbeddedKeyResolver } from './engine-scope-store.ts';
+import { wrapPgPasswordProvider, type PgPasswordProvider } from './pg-password.ts';
 
 /**
  * The value an embedding host passes to `openEngine` (engine-open.ts). Nothing in it is read from a config file, an
@@ -12,8 +13,8 @@ export interface EngineSettings {
   /** Must be `true`. `openEngine` refuses every other value (`embedded_core_required`); the setting is off by default. */
   embedded_core: boolean;
   engine: 'postgres' | 'pglite';
-  /** Postgres: `url`, and `directUrl` for the direct (DDL/session) pool. PGLite: `path`, or none for an in-memory brain. */
-  database: { url?: string; directUrl?: string; path?: string };
+  /** Postgres: `url`, optional `directUrl` for the direct (DDL/session) pool, and optional per-connection `password` provider. PGLite: `path`, or none for an in-memory brain. */
+  database: { url?: string; directUrl?: string; password?: PgPasswordProvider; path?: string };
   /** Postgres only: this engine's own pool size (default 4). */
   pool?: { max?: number };
   /** The persistence host identity this engine claims and publishes under: a UUID. Required. */
@@ -64,7 +65,8 @@ export interface EngineAISettings {
 
 /** The settings `embeddedSettings` returns: everything the host passed except the writer credential and the provider keys. */
 type DeepReadonly<T> = { readonly [K in keyof T]: DeepReadonly<T[K]> };
-export type EmbeddedSettingsView = DeepReadonly<Omit<EngineSettings, 'writer' | 'ai' | 'storage'> & {
+export type EmbeddedSettingsView = DeepReadonly<Omit<EngineSettings, 'database' | 'writer' | 'ai' | 'storage'> & {
+  database: { url?: string; directUrl?: string; path?: string; hasPasswordProvider?: boolean };
   writer?: { id: string; lane: 'cli' | 'stdio' };
   ai?: { providers: Record<string, { baseUrl?: string; hasApiKey: boolean }>; models?: EngineAISettings['models'] };
   storage?: Omit<EngineStorageSettings, 'secretAccessKey'> & { hasSecret: boolean };
@@ -92,14 +94,18 @@ export function connectionUrlProblem(url: string): string | undefined {
  * pool opened from settings passes every field explicitly (the password as a function, so an empty one stays empty),
  * so none of those variables picks its server, database or credentials.
  */
-export function settingsConnectionOptions(url: string): { host: string; port: number; user: string; password: () => string; database: string } {
+export function settingsConnectionOptions(
+  url: string,
+  passwordProvider?: PgPasswordProvider,
+  onFailure?: () => void,
+): { host: string; port: number; user: string; password: () => string | Promise<string>; database: string } {
   const parsed = parseConnectionUrl(url);
   const password = decodeURIComponent(parsed.password);
   return {
     host: decodeURIComponent(parsed.hostname),
     port: parsed.port ? Number(parsed.port) : 5432,
     user: decodeURIComponent(parsed.username),
-    password: () => password,
+    password: passwordProvider ? wrapPgPasswordProvider(passwordProvider, onFailure) : () => password,
     database: decodeURIComponent(parsed.pathname.slice(1)),
   };
 }
@@ -152,10 +158,11 @@ export function embeddedSettingsRecord(engine: object): EngineSettings | undefin
 export function embeddedSettings(engine: object): EmbeddedSettingsView | undefined {
   const settings = embeddedSettingsRecord(engine);
   if (!settings) return undefined;
-  const { writer, ai, storage, ...rest } = settings;
+  const { database, writer, ai, storage, ...rest } = settings;
+  const { password: passwordProvider, ...openDatabase } = database;
   const providers = ai && Object.fromEntries(Object.entries(ai.providers)
     .map(([id, p]) => [id, { ...(p.baseUrl ? { baseUrl: p.baseUrl } : {}), hasApiKey: !!p.apiKey }]));
-  const view = structuredClone({ ...rest, ...(writer ? { writer: { id: writer.id, lane: writer.lane } } : {}),
+  const view = structuredClone({ ...rest, database: { ...openDatabase, ...(passwordProvider ? { hasPasswordProvider: true } : {}) }, ...(writer ? { writer: { id: writer.id, lane: writer.lane } } : {}),
     ...(ai ? { ai: { providers: providers!, ...(ai.models ? { models: { ...ai.models } } : {}) } } : {}),
     ...(storage ? { storage: (({ secretAccessKey, ...open }) => ({ ...open, hasSecret: !!secretAccessKey }))(storage) } : {}) });
   const freeze = (value: unknown): void => {

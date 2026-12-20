@@ -75,7 +75,7 @@ function checkAI(ai: EngineAISettings): void {
 
 /** Each setting openEngine reads, with the fields it reads inside it (null: a value, or fields another check reads: ai.providers, storage). */
 const SETTINGS_FIELDS: Record<string, readonly string[] | null> = {
-  embedded_core: null, engine: null, database: ['url', 'directUrl', 'path'], pool: ['max'], host: ['id'], writer: ['id', 'credential', 'lane'],
+  embedded_core: null, engine: null, database: ['url', 'directUrl', 'password', 'path'], pool: ['max'], host: ['id'], writer: ['id', 'credential', 'lane'],
   embedding: ['model', 'dimensions'], keyword_statement_timeout_ms: null, pglite: ['shared_buffers'], ai: ['providers', 'models'], storage: null, cache_namespace: null,
 };
 
@@ -98,12 +98,13 @@ function checkSettings(settings: EngineSettings): void {
     if (!text(database.url)) throw invalid('database.url', 'A Postgres engine needs database.url.');
     if (database.path !== undefined) throw invalid('database.path', 'A Postgres engine takes database.url, not database.path.');
     if (database.directUrl !== undefined && !text(database.directUrl)) throw invalid('database.directUrl', 'database.directUrl is a connection URL when given.');
+    if (database.password !== undefined && typeof database.password !== 'function') throw invalid('database.password', 'database.password is a () => string | Promise<string> function when given.');
     for (const [setting, url] of [['database.url', database.url], ['database.directUrl', database.directUrl]] as const) {
       const problem = url === undefined ? undefined : connectionUrlProblem(url);
       if (problem) throw invalid(setting, `${setting} ${problem}.`);
     }
   } else {
-    if (database.url !== undefined || database.directUrl !== undefined) throw invalid('database.url', 'A PGLite engine takes database.path (or none for an in-memory brain), not a URL.');
+    if (database.url !== undefined || database.directUrl !== undefined || database.password !== undefined) throw invalid('database.url', 'A PGLite engine takes database.path (or none for an in-memory brain), not a URL or password provider.');
     if (database.path !== undefined && !text(database.path)) throw invalid('database.path', 'database.path is a data directory when given.');
   }
   const max = settings.pool?.max;
@@ -159,6 +160,7 @@ export async function openEngine(settings: EngineSettings): Promise<BrainEngine>
   const config: EngineConfig = {
     engine: held.engine,
     ...(held.database.url ? { database_url: held.database.url } : {}),
+    ...(held.database.password ? { database_password: held.database.password } : {}),
     ...(held.database.path ? { database_path: held.database.path } : {}),
     ...(held.keyword_statement_timeout_ms !== undefined ? { keyword_statement_timeout_ms: held.keyword_statement_timeout_ms } : {}),
     ...(held.pglite?.shared_buffers ? { pglite_shared_buffers: held.pglite.shared_buffers } : {}),

@@ -796,7 +796,7 @@ export class PostgresEngine implements BrainEngine {
       if (typeof prepare === 'boolean') {
         opts.prepare = prepare;
       }
-      const instanceOpts = embedded ? { ...opts, ...settingsConnectionOptions(url) } : opts;
+      const pwCfg = embedded ? (embeddedSettingsRecord(this)?.database.password ? { password: embeddedSettingsRecord(this)!.database.password } : undefined) : db.pgPasswordConfigFromEngineConfig(config); const onPwFail = () => this.connectionManager?.invalidateWriteReadiness(); const instanceOpts = embedded ? { ...opts, ...settingsConnectionOptions(url, pwCfg?.password, onPwFail) } : db.withPgPassword(opts, pwCfg, { onFailure: onPwFail });
       const connectEpoch = disconnectEpochOf(this); const pool = postgres(url, traceSqlOptions(withPgTls(url, instanceOpts), 'instance')); this._sql = pool;
       try { await db.checkPoolAndLoadSharedTypes(pool, url, { persisted: !embedded }); adoptChunkFtsPoolSeed(this, pool); await db.setSessionDefaults(pool); }
       catch (e: unknown) { if (this._sql === pool) { this._sql = null; await db.endFailedPool(pool); } throw (await postgresSecurityConnectError(url, e, instanceOpts)) ?? e; }
@@ -810,7 +810,7 @@ export class PostgresEngine implements BrainEngine {
         readPoolOwnedExternally: true, // we own _sql; manager just routes
         onpoisoned: this.onPoisoned,
         health: this.poolHealth,
-        ...(embedded ? { directUrl: embeddedSettingsRecord(this)?.database.directUrl ?? null, directUrlFromEnv: false, settingsConnection: true } : {}),
+        ...(pwCfg ? { passwordConfig: pwCfg } : {}), ...(embedded ? { directUrl: embeddedSettingsRecord(this)?.database.directUrl ?? null, directUrlFromEnv: false, settingsConnection: true } : {}),
       });
       this.connectionManager.setReadPool(this._sql);
     } else {
@@ -819,7 +819,7 @@ export class PostgresEngine implements BrainEngine {
       // decided atomically inside connect() (no await between its null-check and
       // pool assignment), so two concurrent module connects can't both claim
       // ownership. Store the token; only the owner tears the singleton down.
-      this._ownsModuleSingleton = await db.connect(config, { ...this.poolHealth('read'), onpoisoned: status => this.onPoisoned('read', status) }); adoptChunkFtsPoolSeed(this, db.getConnection());
+      const modPwCfg = db.pgPasswordConfigFromEngineConfig(config); this._ownsModuleSingleton = await db.connect(config, { ...this.poolHealth('read'), onpoisoned: status => this.onPoisoned('read', status), onPasswordRefreshFailure: () => this.connectionManager?.invalidateWriteReadiness() }); adoptChunkFtsPoolSeed(this, db.getConnection());
       this._connectionStyle = 'module';
 
       // v0.30.1: connection-manager wraps the module singleton.
@@ -829,7 +829,7 @@ export class PostgresEngine implements BrainEngine {
           parent: config.parentConnectionManager,
           readPoolOwnedExternally: true, // db.ts owns the pool
           onpoisoned: this.onPoisoned,
-          health: this.poolHealth,
+          health: this.poolHealth, ...(modPwCfg ? { passwordConfig: modPwCfg } : {}),
         });
         this.connectionManager.setReadPool(db.getConnection());
       }
@@ -3478,7 +3478,7 @@ export class PostgresEngine implements BrainEngine {
    *   audit calls are best-effort and never block the reconnect (CODEX #8).
    */
   async reconnect(ctx?: { error?: unknown }): Promise<void> {
-    if (!this._savedConfig || this._reconnecting || this._disconnectPromise) return;
+    if (!this._savedConfig || this._reconnecting || this._disconnectPromise) return; this.connectionManager?.invalidateWriteReadiness();
     if (this._connectionStyle !== 'instance') {
       // Module-singleton: never tear down the shared pool. db.connect() is
       // idempotent (no-op when the singleton is alive — the common #1745 path).

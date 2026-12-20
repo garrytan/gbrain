@@ -38,6 +38,35 @@ import { ambientOptsFrom, writebackCaller } from '../core/facts/writeback-config
 import { resolveAgentWriteback } from '../core/facts/writeback-settings.ts';
 import { OWNER_MEMBER_KEY } from '../core/search/private-visibility.ts';
 import { credentialHolders } from '../core/access/owner.ts';
+import { probePostgresWriteReadiness } from '../core/postgres-engine/write-readiness.ts';
+
+async function handleHttpHealthProbe(
+  engine: BrainEngine,
+  sql: ReturnType<typeof sqlQueryForEngine>,
+  deepParam: string | null,
+  headers: Record<string, string>,
+): Promise<Response> {
+  try {
+    await sql`SELECT 1`;
+    if (deepParam === '1' || deepParam === 'true') {
+      const wr = await probePostgresWriteReadiness(engine, 3000);
+      if (wr && !wr.ok) {
+        return Response.json(
+          { status: 'unhealthy', deep: true, version: VERSION, transport: 'http', db: 'write_unavailable', reason: wr.reason, error: wr.error_description, write_readiness: wr.report },
+          { status: 503, headers },
+        );
+      }
+      return Response.json(
+        { status: 'ok', deep: true, version: VERSION, transport: 'http', db: 'ok', ...(wr ? { write_readiness: wr.report } : {}) },
+        { headers },
+      );
+    }
+    return Response.json({ status: 'ok', version: VERSION, transport: 'http', db: 'ok' }, { headers });
+  } catch (e: any) {
+    const safe = redactUrlsInText(redactConnectionInfo(e?.message ?? 'unknown'));
+    return Response.json({ status: 'unhealthy', version: VERSION, transport: 'http', db: 'unreachable', error: safe }, { status: 503, headers });
+  }
+}
 import { operations, operationsByName, opAllowedForBoundClient } from '../core/operations.ts';
 import { scopeDeniedError } from '../core/ops/op-fix.ts';
 import { ON_BEHALF_OF_HEADER } from '../core/access/audience.ts';
@@ -376,21 +405,7 @@ export async function startHttpTransport(opts: HttpTransportOptions) {
             { status: 503, headers: corsHeaders(origin) },
           );
         }
-        try {
-          await sql`SELECT 1`;
-          return Response.json(
-            { status: 'ok', version: VERSION, transport: 'http', db: 'ok' },
-            { headers: corsHeaders(origin) },
-          );
-        } catch (e: any) {
-          // Redacted: a driver message can embed the full DSN, and /health is
-          // unauthenticated by design.
-          const safe = redactUrlsInText(redactConnectionInfo(e?.message ?? 'unknown'));
-          return Response.json(
-            { status: 'unhealthy', version: VERSION, transport: 'http', db: 'unreachable', error: safe },
-            { status: 503, headers: corsHeaders(origin) },
-          );
-        }
+        return handleHttpHealthProbe(engine, sql, url.searchParams.get('deep'), corsHeaders(origin));
       }
 
       if (path !== '/mcp') {

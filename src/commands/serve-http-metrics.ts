@@ -23,6 +23,9 @@ import type { Express, NextFunction, Request, RequestHandler, Response } from 'e
 import type { BrainEngine } from '../core/engine.ts';
 import { resolveInflightTimeoutSeconds, resolveSessionTimeouts } from '../core/db.ts';
 import { poolHealthSnapshot, type PoolHealthSnapshot } from '../core/postgres-engine/pool-stats.ts';
+import { probePostgresWriteReadiness, type WriteReadinessReport } from '../core/postgres-engine/write-readiness.ts';
+import { redactConnectionInfo } from '../core/audit/redact-connection-info.ts';
+import { redactUrlsInText } from '../core/url-redact.ts';
 import { CODES } from '../core/error-registry.ts';
 import { persistenceConsumerStatus } from '../core/persistence/service.ts';
 import { readCheckpointBlockerMap, readTerminalFailureSummary, type TerminalSourceSummary, type TerminalSummary } from '../core/persistence/terminal-failures.ts';
@@ -310,9 +313,10 @@ export async function probeLiveness(
  * unauthenticated, so it only reports: it never retires a connection.
  */
 type DeepHealthCode = 'persistence_restart_required' | 'pool_inflight_over_budget' | 'deep_health_probe_failed';
+type DeepHealthReason = 'pending' | 'timeout' | 'error' | 'auth_failed' | 'write_unavailable';
 export type DeepHealthResult =
-  | { ok: true; status: 200; body: { status: 'ok'; deep: true; version: string; engine: string; probe_ms: number; pool: PoolHealthSnapshot | null; transport: ServeTransport | null } }
-  | { ok: false; status: 503; body: { error: 'service_unavailable'; code: DeepHealthCode; reason?: 'pending' | 'timeout' | 'error'; error_description: string; fix: string; docs: string; self_exit_suppressed?: true; deep: true; pool: PoolHealthSnapshot | null; transport: ServeTransport | null } };
+  | { ok: true; status: 200; body: { status: 'ok'; deep: true; version: string; engine: string; probe_ms: number; pool: PoolHealthSnapshot | null; transport: ServeTransport | null; write_readiness?: WriteReadinessReport } }
+  | { ok: false; status: 503; body: { error: 'service_unavailable'; code: DeepHealthCode; reason?: DeepHealthReason; error_description: string; fix: string; docs: string; self_exit_suppressed?: true; deep: true; pool: PoolHealthSnapshot | null; transport: ServeTransport | null; write_readiness?: WriteReadinessReport } };
 
 const pendingDeepProbes = new WeakMap<object, Promise<unknown>>();
 
@@ -332,8 +336,8 @@ export async function probeDeepHealth(
 ): Promise<DeepHealthResult> {
   const pool = () => poolHealthSnapshot(engine);
   const transport = serveTransport(engine);
-  const unavailable = (code: DeepHealthCode, why: string, reason?: 'pending' | 'timeout' | 'error'): DeepHealthResult => ({ ok: false, status: 503, body: {
-    error: 'service_unavailable', code, ...(reason ? { reason } : {}), error_description: why, fix: CODES[code].suggestion, docs: CODES[code].docs, deep: true, pool: pool(), transport } });
+  const unavailable = (code: DeepHealthCode, why: string, reason?: DeepHealthReason, writeReadiness?: WriteReadinessReport): DeepHealthResult => ({ ok: false, status: 503, body: {
+    error: 'service_unavailable', code, ...(reason ? { reason } : {}), error_description: why, fix: CODES[code].suggestion, docs: CODES[code].docs, deep: true, pool: pool(), transport, ...(writeReadiness ? { write_readiness: writeReadiness } : {}) } });
   if (consumerRestartRequired(engine, consumerStatus)) {
     const result = unavailable('persistence_restart_required', 'The persistence consumer of this serve reports restart_required: it claims no write until the process restarts');
     if (result.ok || !selfExitSuppressed(engine)) return result;
@@ -351,7 +355,8 @@ export async function probeDeepHealth(
       new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error('health_timeout')), timeoutMs); }),
     ]);
   } catch (e: unknown) {
-    const msg = e instanceof Error ? e.message : 'unknown';
+    const rawMsg = e instanceof Error ? e.message : 'unknown';
+    const msg = rawMsg === 'health_timeout' ? rawMsg : redactUrlsInText(redactConnectionInfo(rawMsg));
     return msg === 'health_timeout'
       ? unavailable('deep_health_probe_failed', `Deep health probe timed out: a pooled SELECT 1 did not answer within ${timeoutMs} ms`, 'timeout')
       : unavailable('deep_health_probe_failed', `Deep health probe failed: ${msg}`, 'error');
@@ -366,7 +371,25 @@ export async function probeDeepHealth(
   if (over > 0) {
     return unavailable('pool_inflight_over_budget', `A pooled statement has waited ${over} ms for the server, past its in-flight budget${budgetMs !== null ? ` (the pool's is ${budgetMs} ms)` : ''}`);
   }
-  return { ok: true, status: 200, body: { status: 'ok', deep: true, version, engine: engineName, probe_ms: Date.now() - started, pool: pool(), transport } };
+  const remainingMs = Math.max(200, timeoutMs - (Date.now() - started));
+  const writeReadiness = await probePostgresWriteReadiness(engine, remainingMs);
+  if (writeReadiness && !writeReadiness.ok) {
+    return unavailable('deep_health_probe_failed', writeReadiness.error_description, writeReadiness.reason, writeReadiness.report);
+  }
+  return {
+    ok: true,
+    status: 200,
+    body: {
+      status: 'ok',
+      deep: true,
+      version,
+      engine: engineName,
+      probe_ms: Date.now() - started,
+      pool: pool(),
+      transport,
+      ...(writeReadiness ? { write_readiness: writeReadiness.report } : {}),
+    },
+  };
 }
 
 /**

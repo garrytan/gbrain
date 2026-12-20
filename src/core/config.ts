@@ -88,6 +88,7 @@ export interface GBrainConfig {
   /** A4 user preapprovals (file plane only; set by the trusted local CLI; read by core/consent.ts). */
   consent?: { preapprove?: { paid?: { max_usd_per_run?: number }; persistent_install?: boolean } };
   database_url?: string;
+  database_password_file?: string; database_password_command?: string;
   database_path?: string;
   openai_api_key?: string;
   anthropic_api_key?: string;
@@ -1266,7 +1267,7 @@ export async function loadConfigWithEngine(
 export const KNOWN_CONFIG_KEYS: readonly string[] = [
   // File-plane (GBrainConfig static fields)
   'engine',
-  'database_url',
+  'database_url', 'database_password_file', 'database_password_command',
   'database_path',
   'openai_api_key',
   'anthropic_api_key',
@@ -1996,7 +1997,7 @@ export function ensureGitignore(): void {
 export function toEngineConfig(config: GBrainConfig): EngineConfig {
   const isPglite = (config.engine ?? (config.database_path ? 'pglite' : 'postgres')) === 'pglite';
   if (isPglite && !config.database_path && config.database_url) throw new GBrainError('PGLite configuration requires database_path (not database_url).', 'Missing PGLite database_path', 'Set database_path to a local filesystem directory or switch engine to postgres.', undefined, 'config_unreadable');
-  return { engine: config.engine, database_url: config.database_url, database_path: isPglite && config.database_path !== undefined ? assertValidPgliteDatabasePathForConfig(config.database_path as string) : config.database_path, keyword_statement_timeout_ms: config.search?.keyword_statement_timeout_ms };
+  return { engine: config.engine, database_url: config.database_url, ...(config.database_password_file ? { database_password_file: config.database_password_file } : {}), ...(config.database_password_command ? { database_password_command: config.database_password_command } : {}), database_path: isPglite && config.database_path !== undefined ? assertValidPgliteDatabasePathForConfig(config.database_path as string) : config.database_path, keyword_statement_timeout_ms: config.search?.keyword_statement_timeout_ms };
 }
 
 export function configDir(): string {

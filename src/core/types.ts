@@ -2407,7 +2407,7 @@ export interface HybridSearchMeta {
 
 // Config
 export interface EngineConfig {
-  database_url?: string;
+  database_url?: string; database_password?: () => string | Promise<string>; database_password_file?: string; database_password_command?: string;
   database_path?: string;
   engine?: 'postgres' | 'pglite' | 'rust';
   /** #6495 file-plane `search.keyword_statement_timeout_ms`, read by the Postgres engine at connect (postgres-engine/keyword-statement-timeout.ts). */

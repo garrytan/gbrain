@@ -612,7 +612,7 @@ import { openEngine } from 'gbrain/engine-open';
 const engine = await openEngine({
   embedded_core: true,
   engine: 'postgres',
-  database: { url, directUrl },        // PGLite: { path }, or none for an in-memory brain
+  database: { url, directUrl, password }, // optional per-connection password fn; PGLite: { path }
   pool: { max: 4 },                    // this engine's own pool (default 4), never the db.ts singleton
   host: { id: hostId },                // required UUID: the persistence host identity
   writer: { id, credential, lane: 'stdio' },
@@ -969,8 +969,40 @@ registry (#6543):
   `transport` first and set `PGMAX_PIPELINE=0` if `max_pipeline` is not `0`.
   No request id or statement text reaches either body: the endpoint is
   unauthenticated.
-- `deep_health_probe_failed` with `reason` `pending`, `timeout` or `error`: the
-  pooled `SELECT 1` did not answer. Retry; if it persists, `gbrain doctor --json`.
+- `deep_health_probe_failed` with `reason` `pending`, `timeout`, `error`,
+  `auth_failed` or `write_unavailable`: either the pooled `SELECT 1` did not
+  answer, or on Postgres the bounded fresh-connection write-readiness probe
+  (`write_readiness: { fresh_auth, transaction_writable, app_writable, cached, probe_ms, failure? }`)
+  failed. The fresh probe opens a single short-lived `max: 1` connection with
+  the live credential source (catching expired/rotated credentials even while
+  surviving pooled reads still answer), verifies `BEGIN READ WRITE` with
+  `pg_is_in_recovery() = false`, and verifies application write privileges plus
+  a rolled-back zero-row check on `public.config` (zero persistent mutations
+  and zero sequence bumps). Single-flight deduplication, a bounded cooldown
+  cache (`GBRAIN_DEEP_HEALTH_WRITE_COOLDOWN_MS`, default `2000` ms, invalidated
+  on password refresh failure or reconnect), and deterministic teardown keep
+  repeated `/health?deep=1` calls from creating connection storms.
+
+<a id="pg-dynamic-password-source"></a>**Dynamic per-connection Postgres passwords.**
+Static `database_url` passwords and `PGPASSWORD` work unchanged. For
+short-lived or rotated credentials (RDS/Aurora IAM tokens, Vault/Kubernetes
+mounted secret files), opt in to a per-connection password source evaluated on
+every new connection across all Postgres pools (module singleton, read pool,
+direct/DDL pool, worker instance pools, schema-lock diagnostics, graduation
+probes, and `openEngine` via `database.password`):
+
+- `GBRAIN_DATABASE_PASSWORD_FILE` (or file-plane `database_password_file`):
+  reads the trimmed password fresh from a file on every new connection.
+- `GBRAIN_DATABASE_PASSWORD_COMMAND` (or file-plane `database_password_command`):
+  runs a JSON argv array or plain tokenized command with `shell: false`
+  (bounded by `GBRAIN_DATABASE_PASSWORD_COMMAND_TIMEOUT_MS`, default 10 s,
+  and a 16 KiB cap) without inheriting stderr.
+- `EngineSettings.database.password` (`openEngine`): programmatic
+  `() => string | Promise<string>` callback; never consults process env.
+
+Refresh failures fail closed with `POSTGRES_PASSWORD_REFRESH_FAILED` without
+echoing credentials, stdout, stderr, or file contents; remote callers
+(`remote !== false`) cannot configure local file/command sources.
 
 Both 200 and 503 bodies carry `transport`, read once at startup through the
 read pool and logged as a `[gbrain serve] transport` line:

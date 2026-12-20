@@ -19,6 +19,7 @@
  */
 import postgres from '#postgres';
 import { withPgTls } from '../pg-tls.ts';
+import { withPgPassword } from '../pg-password.ts';
 import { opError, type OperationError } from '../ops/contract.ts';
 import { isLockTimeoutError } from '../retry-matcher.ts';
 
@@ -106,7 +107,7 @@ export function schemaLockBlockedError(input: { step: string; timeoutMs: number;
 export function schemaDiagnosticConnection(url: string | undefined): SchemaLockTimeoutOpts['diagnostic'] {
   if (!url) return undefined;
   return async () => {
-    const sql = postgres(url, withPgTls(url, { max: 1, connect_timeout: 10, prepare: false, onnotice: () => {}, connection: { application_name: 'gbrain-schema-lock-diagnostic' } }));
+    const sql = postgres(url, withPgTls(url, withPgPassword({ max: 1, connect_timeout: 10, prepare: false, onnotice: () => {}, connection: { application_name: 'gbrain-schema-lock-diagnostic' } })));
     return { unsafe: (query: string, params?: unknown[]) => sql.unsafe(query, params as never), end: () => sql.end({ timeout: 5 }) };
   };
 }

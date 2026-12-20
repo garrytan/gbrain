@@ -2427,6 +2427,8 @@
     "cycle.synthesize_concepts.budget_usd",
     "cycle.timezone",
     "dashscope_api_key",
+    "database_password_command",
+    "database_password_file",
     "database_path",
     "database_url",
     "dedupe.exa",

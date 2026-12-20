@@ -3,6 +3,8 @@ import { claimOwner, isOneShotCommand } from './persistence/claim-phase.ts';
 import { traceSqlOptions } from './sql-trace.ts';
 import { CHUNK_FTS_STARTUP_CATALOG_COLUMNS_SQL, seedChunkFtsReadinessFromPool } from './postgres-engine/chunk-fts-readiness.ts';
 import { postgresSecurityConnectError, withPgTls } from './pg-tls.ts';
+import { pgPasswordConfigFromEngineConfig, withPgPassword } from './pg-password.ts';
+export { pgPasswordConfigFromEngineConfig, withPgPassword };
 import { beginReadWrite } from './postgres-engine/read-write-transactions.ts';
 import { warnPoolerPrepareOffOnce } from './pooler-notice.ts';
 import { GBrainError, type EngineConfig } from './types.ts';
@@ -437,6 +439,8 @@ export interface StuckConnectionInfo { age_ms: number; queued: number; statement
 /** #6543 (A6): a connection the driver retired for an incident (`stuck`, `desync`, `closed` under statements) reconnected, or failed to. */
 export interface ConnectionRecoveryInfo { connection: number; cause: 'stuck' | 'desync' | 'closed'; code?: string }
 export interface PoolHealthHooks {
+  /** #12932: invoked when a dynamic per-connection password refresh fails. */
+  onPasswordRefreshFailure?: () => void;
   /** #5730: a connection came back to the pool inside a transaction and was discarded. */
   onpoisoned?: (status: string) => void;
   /** #6383: the in-flight watchdog retired a connection whose statement never answered. */
@@ -617,8 +621,9 @@ export async function connect(config: EngineConfig, hooks: PoolHealthHooks = {})
       opts.prepare = prepare;
       if (!prepare) warnPoolerPrepareOffOnce(url);
     }
-    connectOpts = opts;
-    created = postgres(url, traceSqlOptions(withPgTls(url, opts), 'module'));
+    const authOpts = withPgPassword(opts, pgPasswordConfigFromEngineConfig(config), { onFailure: hooks.onPasswordRefreshFailure });
+    connectOpts = authOpts;
+    created = postgres(url, traceSqlOptions(withPgTls(url, authOpts), 'module'));
     sql = created;
 
     // GBRA-156: a one-shot command's startup reads its retired-marker state beside its persistence row, which opened the
