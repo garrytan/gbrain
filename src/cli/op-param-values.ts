@@ -64,7 +64,7 @@ export function unexpectedPositionalError(
   positional: readonly string[] = op.cliHints?.positional ?? [],
 ): OperationError {
   const cliName = op.cliHints?.name ?? op.name;
-  const token = inertText(extraArg, 60);
+  const token = inertText(extraArg.replace(/[\x00-\x1f\x7f]+/g, ' '), 60);
   if (positional.length === 0) {
     return usageError(
       `Unexpected positional argument '${token}' for 'gbrain ${cliName}' (takes no positional arguments).`,

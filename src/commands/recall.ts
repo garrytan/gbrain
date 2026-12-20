@@ -44,6 +44,7 @@ import { RemoteMcpError } from '../core/remote-mcp-error.ts';
 import { activeRemoteConnectionKey, writeCursor, writePagedCursor, type RecallCursor } from '../core/recall-cursor-state.ts';
 import { resolveSourceId, resolveSourceIdEngineFree, SourceTargetError } from '../core/source-resolver.ts';
 import { usageError } from '../cli/cli-error.ts';
+import { helpFlagRequested } from '../cli/subcommands.ts';
 import { parseSinceParam, SINCE_GRAMMAR } from '../core/facts/since-parse.ts';
 import { formatDateBracket } from '../core/search/chunk-header.ts';
 import {
@@ -136,19 +137,23 @@ export function parseFlags(args: string[]): ParsedFlags {
     rollup: false,
     watchSeconds: null,
   };
-  const extraPositional = (token: string) => usageError(
-    `Unexpected extra argument '${token.replace(/[\x00-\x1f\x7f]+/g, ' ').slice(0, 60)}' for 'gbrain recall' (expected at most 1 positional argument: <entity>).`,
-    'If an entity name or query contains spaces, wrap it in quotes (e.g. gbrain recall "Alice Example"). Run `gbrain recall --help` for usage.',
-    { why: 'Unquoted extra words would be silently ignored and narrow recall to only the first word.' },
-  );
-  let positional = '';
+  const extraPositional = (token: string) => {
+    const flat = token.replace(/[\x00-\x1f\x7f\u2028\u2029]+/g, ' ').replace(/\[(\/?)(AGENT|SHOW USER|gbrain notice)/gi, '($1$2');
+    const safe = flat.length > 60 ? `${flat.slice(0, 59)}…` : flat;
+    return usageError(
+      `Unexpected extra argument '${safe}' for 'gbrain recall' (expected at most 1 positional argument: <entity>).`,
+      'If an entity name or query contains spaces, wrap it in quotes (e.g. gbrain recall "Alice Example"). Run `gbrain recall --help` for usage.',
+      { why: 'Unquoted extra words would be silently ignored and narrow recall to only the first word.' },
+    );
+  };
+  let positional: string | null = null;
   let entityFlag: string | null = null;
   let rawBudget: string | undefined;
   let endOfOptions = false;
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
     if (a === '--' && !endOfOptions) { endOfOptions = true; continue; }
-    if (endOfOptions) { if (positional) throw extraPositional(a); positional = a; continue; }
+    if (endOfOptions) { if (positional !== null) throw extraPositional(a); positional = a; continue; }
     if (a === '--since') {
       const raw = args[i + 1];
       const valueGiven = raw !== undefined && !raw.startsWith('--');
@@ -237,7 +242,7 @@ export function parseFlags(args: string[]): ParsedFlags {
       continue;
     }
     if (a.startsWith('--')) continue; // skip unknown flags silently
-    if (positional) throw extraPositional(a);
+    if (positional !== null) throw extraPositional(a);
     positional = a;
   }
   if (entityFlag !== null && positional && positional !== entityFlag) {
@@ -357,7 +362,7 @@ Withdraw a fact with gbrain forget <fact-id>.
 `;
 
 export async function runRecall(engine: BrainEngine, args: string[], opts?: { timeoutMs?: number }): Promise<void> {
-  if (args.includes('--help') || args.includes('-h')) { process.stdout.write(RECALL_HELP); return; }
+  if (helpFlagRequested(args)) { process.stdout.write(RECALL_HELP); return; }
   const flags = parseFlags(args);
   const routing = callerRouting(opts?.timeoutMs);
   if (isOneShotRecall(flags)) {

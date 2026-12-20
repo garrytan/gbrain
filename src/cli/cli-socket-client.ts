@@ -24,6 +24,7 @@ import {
   MAX_ROUND_TRIP_MS, reviveOperationError, warmRoundTripTimeout, type CliSocketOp, type CliSocketRequest, type OutputChunk, type ResultFrame,
 } from '../core/cli-socket/protocol.ts';
 import { OperationError } from '../core/ops/contract.ts';
+import { helpFlagRequested } from './subcommands.ts';
 
 export const CLI_SOCKET_COMMANDS: readonly string[] = ['search', 'query', 'get', 'recall', 'episodes'];
 const SOCKET_OPS: Record<string, CliSocketOp> = { search: 'search', query: 'query', get_page: 'get_page', episode_query: 'episode_query' };
@@ -276,7 +277,7 @@ export async function maybeServeFromCliSocket(command: string, args: string[]): 
 
   if (command === 'recall') {
     const recall = await import('../commands/recall.ts');
-    if (args.includes('--help') || args.includes('-h')) return false;
+    if (helpFlagRequested(args)) return false;
     let flags: ReturnType<typeof recall.parseFlags>;
     try { flags = recall.parseFlags(args); } catch (error) { if (error instanceof OperationError) throw error; return false; }
     if (!recall.isRecallVerbForm(flags)) return false;
