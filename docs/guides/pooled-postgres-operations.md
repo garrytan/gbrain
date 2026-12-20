@@ -123,6 +123,14 @@ Also inspect:
   mix is comparable to your baseline.
 - **`hard_errors_by_code`**: sanitized 5-character SQLSTATE / error-class
   rollup for any `failed` requests.
+- **`keyword_paths`** and **`keyword_outcomes`**: Postgres keyword execution
+  paths (`chunk_fts` vs `legacy`) grouped by normalized closed-enum routing
+  reason, and terminal outcomes (`ok`, `timeout`, `skipped_after_timeout`,
+  `error`) grouped by executed path (omitted on non-Postgres engines).
+- **`outcome_causes`**: joint per-request attribution for `recovered`,
+  `partial_degraded`, and `failed` searches grouped by
+  `(outcome, contributor, kw_path, vector_fb, error_class)` sorted by count
+  descending (strictly closed enums, zero raw query text).
 
 Inspect via existing surfaces:
 
