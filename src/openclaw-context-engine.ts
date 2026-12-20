@@ -24,6 +24,7 @@
  */
 
 import { lstatSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
 import { createGBrainContextEngine, ENGINE_ID, ENGINE_NAME, ENGINE_API_VERSION, type ContextEngine } from './core/context-engine.ts';
 import { createUnfoldTool, foldingOptionsFromPluginConfig, getSharedFoldStore, resolveContextFoldingConfig, type PluginFoldingConfigInput, type UnfoldToolDefinition } from './core/context/folding.ts';
@@ -514,6 +515,8 @@ export function register(api: PluginApi) {
           : undefined;
     return createGBrainContextEngine({
       workspaceDir,
+      gbrainHome: (typeof process !== 'undefined' && process.env.GBRAIN_HOME?.trim()) ? join(process.env.GBRAIN_HOME.trim(), '.gbrain') : join(homedir(), '.gbrain'),
+      sourceId: (typeof process !== 'undefined' && process.env.GBRAIN_SOURCE?.trim()) ? process.env.GBRAIN_SOURCE.trim() : undefined,
       resolveEntities: hostResolver,
       contextFolding: foldingOpts,
       foldStore: ensureFoldStore(),

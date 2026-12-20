@@ -135,6 +135,7 @@ export const OP_DESTRUCTIVE: Readonly<Record<string, boolean>> = {
   questions_refresh: false,
   propose_decide: false,
   policy_reserve: false,
+  action_propose: false,
   log_ingest: false,
   sources_add: false,
   storage_register: false,

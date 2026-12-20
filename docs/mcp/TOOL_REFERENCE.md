@@ -18,16 +18,16 @@ Search and query rows are lean for remote callers by default; see [Search and qu
 | `verbs` | 7 | Frozen [MEMORY_VERBS v1](../protocol/MEMORY_VERBS_v1.md) quickstart verbs only. |
 | `core` | 25 | Pure memory tools (<5K tokens, Codex default; no `request_tools`). |
 | `starter` | 35 | Daily-driver memory tools plus `request_tools` discovery (documented below). |
-| `full` | 200 | Every non-localOnly operation, including `search_exact`, `append_page`, and upload sessions (see [MCP tool catalog](../TOOL_CATALOG.md)). |
+| `full` | 202 | Every non-localOnly operation, including `search_exact`, `append_page`, and upload sessions (see [MCP tool catalog](../TOOL_CATALOG.md)). |
 
 ## Opt-in packs
 
-Load any of the 3 domain packs (21 tools total) into a stdio `starter` session with `request_tools { pack: "<name>" }` when `mcp.allow_session_widen` is enabled (HTTP clients receive read-only schemas and persist `surface: "full"` to widen):
+Load any of the 3 domain packs (23 tools total) into a stdio `starter` session with `request_tools { pack: "<name>" }` when `mcp.allow_session_widen` is enabled (HTTP clients receive read-only schemas and persist `surface: "full"` to widen):
 
 | Pack | Tools | Summary | Operations |
 | --- | ---: | --- | --- |
 | `household` | 4 | Household obligations, due items, and weekly at-risk tracking. | `at_risk`, `household_add`, `household_due`, `household_mark` |
-| `action-policy` | 8 | Agent action policy checks, spend holds, and outside-action ledger. | `agent_policy`, `get_action`, `ledger`, `ledger_entries`, `log_action`, `policy_check`, `policy_reserve`, `policy_snapshot` |
+| `action-policy` | 10 | Agent action policy checks, spend holds, outside-action ledger, and task continuity. | `action_propose`, `agent_policy`, `get_action`, `ledger`, `ledger_entries`, `log_action`, `policy_check`, `policy_reserve`, `policy_snapshot`, `task_context` |
 | `skills` | 9 | Brain-published skills, skillpacks, shared-skill membership, and editing. | `delete_skill`, `get_skill`, `get_skill_asset`, `join_brain`, `leave_brain`, `list_brain_skillpack`, `list_skills`, `put_skill`, `sync_brain_skills` |
 
 ## `add_timeline_entry`
