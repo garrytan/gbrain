@@ -697,6 +697,54 @@ for (const backend of testBackends()) {
         } as unknown as DoctorContext) as Check[];
         expect(cleared.status).toBe('ok');
         expect(cleared.details?.persistent_writer_contention).toBeUndefined();
+
+        // p5/red-team#2: if staleDeferredWriterJobs fails, doctor must push at most ONE facts_extraction_health check
+        // (never a duplicate behind ok) and must propagate capability refusals cleanly.
+        const origExec = engine.executeRaw.bind(engine);
+        const capErrEngine = Object.create(engine) as BrainEngine;
+        capErrEngine.executeRaw = (async (sql: string, params?: unknown[]) => {
+          if (sql.includes("deferred (writer_lock_unavailable):%")) {
+            throw new OperationError('engine_capability_missing', 'test_capability_refusal');
+          }
+          return origExec(sql, params);
+        }) as BrainEngine['executeRaw'];
+        await expect(factsExtractionEntry.run({
+          engine: capErrEngine,
+          sourceIds: [sourceId],
+          progress: { heartbeat() {} },
+        } as unknown as DoctorContext)).rejects.toThrow('test_capability_refusal');
+
+        const dbErrEngine = Object.create(engine) as BrainEngine;
+        dbErrEngine.executeRaw = (async (sql: string, params?: unknown[]) => {
+          if (sql.includes("deferred (writer_lock_unavailable):%")) {
+            throw new Error('simulated minion_jobs read failure');
+          }
+          return origExec(sql, params);
+        }) as BrainEngine['executeRaw'];
+        const erroredChecks = await factsExtractionEntry.run({
+          engine: dbErrEngine,
+          sourceIds: [sourceId],
+          progress: { heartbeat() {} },
+        } as unknown as DoctorContext) as Check[];
+        expect(erroredChecks.filter(c => c.name === 'facts_extraction_health')).toHaveLength(1);
+        expect(erroredChecks[0]!.status).toBe('warn');
+        expect(erroredChecks[0]!.message).toContain('simulated minion_jobs read failure');
+
+        const rlsErrEngine = Object.create(engine) as BrainEngine;
+        rlsErrEngine.executeRaw = (async (sql: string, params?: unknown[]) => {
+          if (sql.includes("deferred (writer_lock_unavailable):%")) {
+            throw Object.assign(new Error('permission denied for table minion_jobs'), { code: '42501' });
+          }
+          return origExec(sql, params);
+        }) as BrainEngine['executeRaw'];
+        const rlsChecks = await factsExtractionEntry.run({
+          engine: rlsErrEngine,
+          sourceIds: [sourceId],
+          progress: { heartbeat() {} },
+        } as unknown as DoctorContext) as Check[];
+        expect(rlsChecks.filter(c => c.name === 'facts_extraction_health')).toHaveLength(1);
+        expect(rlsChecks[0]!.status).toBe('warn');
+        expect(rlsChecks[0]!.message).toContain('minion_jobs');
       } finally {
         await engine.executeRaw('DELETE FROM minion_jobs WHERE id = ANY($1::int[])', [[job.id, otherJob.id]]).catch(() => {});
       }

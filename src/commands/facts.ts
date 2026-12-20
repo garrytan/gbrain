@@ -392,9 +392,6 @@ function parseRetryDeadArgs(args: string[]): ParsedRetryDeadArgs {
     };
   }
   const resolved: ParsedRetryDeadArgs['mode'] = mode ?? 'list';
-  if (sourceFilter !== undefined && resolved !== 'dry-run' && resolved !== 'apply') {
-    return { mode: resolved, json, all, error: '--source is only valid with --dry-run or --apply.' };
-  }
   if (all && resolved !== 'reset' && resolved !== 'clear') {
     return { mode: resolved, json, all, error: '--all is only valid with --reset or --clear.' };
   }

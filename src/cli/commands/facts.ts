@@ -23,7 +23,7 @@ export async function run(args: string[], ctx: CliDispatchContext): Promise<void
       return;
     }
     const explicitSource = flag >= 0 ? args[flag + 1]! : null;
-    const sourceId = args[0] === 'retry-dead' && (explicitSource === '*' || explicitSource === ALL_SOURCES)
+    const sourceId = args[0] === 'retry-dead' && (explicitSource === null || explicitSource === '*' || explicitSource === ALL_SOURCES)
       ? ALL_SOURCES
       : await resolveSourceId(eng, explicitSource);
     if (sourceId === ALL_SOURCES && args[0] !== 'retry-dead') {

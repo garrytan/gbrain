@@ -626,7 +626,8 @@ for (const backend of testBackends()) {
             expect(await runFactsCommand(engine, ['retry-dead', '--apply', '--all'], { engine: engine.kind } as never, sourceId)).toBe(1);
             expect(await runFactsCommand(engine, ['retry-dead', '--apply', 'unexpected-arg'], { engine: engine.kind } as never, sourceId)).toBe(1);
             expect(await runFactsCommand(engine, ['retry-dead', '--dry-run', '--source', sourceId, '--source', sourceId], { engine: engine.kind } as never, sourceId)).toBe(1);
-            expect(await runFactsCommand(engine, ['retry-dead', '--list', '--source', sourceId], { engine: engine.kind } as never, sourceId)).toBe(1);
+            // A1 fix-routing (pinRouting) appends --source <id> to retry-dead --list --json because facts has routes_source: true.
+            expect(await runFactsCommand(engine, ['retry-dead', '--list', '--json', '--source', sourceId], { engine: engine.kind } as never, sourceId)).toBe(0);
             expect(await runFactsCommand(engine, ['retry-dead', '--apply', `--source=${sourceId}`], { engine: engine.kind } as never, sourceId)).toBe(1);
             expect(await runFactsCommand(engine, ['retry-dead', '--dry-run', '--source', sourceId], { engine: engine.kind } as never, sourceId)).toBe(0);
           } finally {
@@ -637,6 +638,14 @@ for (const backend of testBackends()) {
           // Rejected --apply invocations must never mutate jobWriter out of dead status.
           const [stillDeadAfterRejectedCli] = await engine.executeRaw<{ status: string }>('SELECT status FROM minion_jobs WHERE id=$1', [jobWriter.id]);
           expect(stillDeadAfterRejectedCli?.status).toBe('dead');
+
+          // p5/red-team#4: capability refusal inside retryJob must propagate, never be swallowed as retry_refused.
+          const { OperationError } = await import('../src/core/ops/contract.ts');
+          const capRetryEngine = Object.create(engine) as BrainEngine;
+          capRetryEngine.transaction = (async () => {
+            throw new OperationError('engine_capability_missing', 'test_retry_capability_refusal');
+          }) as BrainEngine['transaction'];
+          await expect(recoverStrandedFactsAbsorb(capRetryEngine, { dryRun: false, sourceId })).rejects.toThrow('test_retry_capability_refusal');
 
           // Apply #1: ONLY provable isolated jobs (jobWriter, jobSyncConflict, jobNewRevDead; plus jobRevoked if authority check didn't skip it — check separately)
           const applied = await recoverStrandedFactsAbsorb(engine, { dryRun: false, sourceId });
@@ -715,6 +724,12 @@ for (const backend of testBackends()) {
             expect(process.exitCode).toBe(0);
             await cliFacts.run(['retry-dead', '--apply', '--source-id', sourceId], cliCtx);
             expect(process.exitCode).toBe(1);
+            // Ambient GBRAIN_SOURCE pointing at a nonexistent/archived source must not break brain-wide retry-dead when --source is omitted.
+            await withEnv({ GBRAIN_SOURCE: 'nonexistent-archived-source-6991' }, async () => {
+              setCliExitVerdict(0);
+              await cliFacts.run(['retry-dead', '--dry-run', '--json'], cliCtx);
+              expect(process.exitCode).toBe(0);
+            });
           } finally {
             console.log = prevLog2;
             console.error = prevErr2;

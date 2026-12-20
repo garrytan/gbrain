@@ -234,6 +234,7 @@ async function runFactsExtraction(ctx: DoctorContext): Promise<Check[]> {
         ? 'Dead facts-absorb scan hit its cap before inspecting older rows; older dead facts-absorb jobs may remain unresolved.'
         : '';
 
+    let check: Check;
     if (rows.length === 0) {
       // Zero failure rows is only "healthy" when extraction is actually
       // configured. Keyless installs deliberately write NO absorb rows (the
@@ -254,26 +255,26 @@ async function runFactsExtraction(ctx: DoctorContext): Promise<Check[]> {
         const { getFactsExtractionModel } = await import('../../../core/facts/extract.ts');
         const unavailableModel = await getFactsExtractionModel(engine);
         if ((await classifyUnavailable(unavailableModel)) === 'keyed') {
-          checks.push({
+          check = {
             name: 'facts_extraction_health',
             status: 'warn',
             message:
               `Automatic fact extraction is misconfigured: resolved model ${unavailableModel} has no usable ` +
               `provider key. Fix: set the provider's API key, or \`gbrain config set facts.extraction_model <provider:model>\`.`,
-          });
+          };
         } else {
-          checks.push({
+          check = {
             name: 'facts_extraction_health',
             status: 'ok',
             message: `Automatic fact extraction not configured (keyless) — ${KEYLESS_EXTRACTION_GUIDANCE}`,
-          });
+          };
         }
       } else {
-        checks.push({
+        check = {
           name: 'facts_extraction_health',
           status: 'ok',
           message: 'No facts:absorb failures in the last 24h.',
-        });
+        };
       }
     } else {
       // Group per source so the breakdown is operator-friendly.
@@ -296,7 +297,7 @@ async function runFactsExtraction(ctx: DoctorContext): Promise<Check[]> {
         reasons.has(WRITE_PENDING_ACCEPTED) ? `${WRITE_PENDING_ACCEPTED} rows are accepted facts writes still committing when the job stopped waiting; they are not failures.` : '',
         reasons.has(WRITE_DEFERRED_UNADMITTED) ? `${WRITE_DEFERRED_UNADMITTED} rows found the canonical writer busy before anything was admitted; the job retries.` : '',
       ].filter(Boolean).join(' ');
-      checks.push({
+      check = {
         name: 'facts_extraction_health',
         status: anyOverThreshold || dead.total > 0 ? 'warn' : 'ok',
         message: [
@@ -307,9 +308,8 @@ async function runFactsExtraction(ctx: DoctorContext): Promise<Check[]> {
             : `Facts:absorb activity in last 24h (under threshold ${threshold}): ${summary}.`,
           notes,
         ].filter(Boolean).join(' '),
-      });
+      };
     }
-    const check = checks[checks.length - 1];
     const hasDeferredLog = rows.some(r => r.reason === WRITE_DEFERRED_UNADMITTED);
     const contention = mergeWriterContention(
       hasDeferredLog ? await persistentWriterContention(engine, WRITE_DEFERRED_UNADMITTED, sourceIds) : [],
@@ -371,12 +371,14 @@ async function runFactsExtraction(ctx: DoctorContext): Promise<Check[]> {
       }
     }
     const note = nearDeadline ? null : await conversationPipelineNote(engine, sourceIds);
-    if (note && check) {
+    if (note) {
       check.message = `${check.message} ${note.message}`;
       check.details = { ...(check.details ?? {}), conversation_pipeline: note.details };
       if (!check.fix) check.fix = note.fix;
     }
+    checks.push(check);
   } catch (err) {
+    rethrowCapabilityRefusal(err);
     const code = (err as { code?: string } | null)?.code;
     if (isMissingSchemaObject(err, 'table', 'ingest_log') || isMissingSchemaObject(err, 'column', 'source_id')) {
       // ingest_log missing entirely (extreme legacy) or source_id column
@@ -387,10 +389,11 @@ async function runFactsExtraction(ctx: DoctorContext): Promise<Check[]> {
         message: 'Skipped (ingest_log.source_id unavailable — run `gbrain apply-migrations --yes`).',
       });
     } else if (code === '42501') {
+      const table = /minion_jobs/i.test(String((err as { message?: unknown } | null)?.message ?? '')) ? 'minion_jobs' : 'ingest_log';
       checks.push({
         name: 'facts_extraction_health',
         status: 'warn',
-        message: 'RLS denies SELECT on ingest_log. The check can\'t see facts:absorb rows. Run as a BYPASSRLS role or grant SELECT on this table.',
+        message: `RLS denies SELECT on ${table}. The check can't see facts:absorb rows. Run as a BYPASSRLS role or grant SELECT on this table.`,
       });
     } else {
       checks.push(checkError('facts_extraction_health', 'read ingest_log for facts:absorb', err));

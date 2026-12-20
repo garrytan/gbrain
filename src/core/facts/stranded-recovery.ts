@@ -616,10 +616,10 @@ export async function recoverStrandedFactsAbsorb(
           reason = 'skipped' in recheck ? `changed_since_plan:${recheck.skipped ?? 'stale_superseded'}` : 'changed_since_plan:revision_check_error';
           actions.changed_since_plan++;
         } else {
-          plannedTargets.add(tKey);
           try {
             const retried = await queue!.retryJob(info.jobId);
             if (retried) {
+              plannedTargets.add(tKey);
               action = 'requeued';
               actions.requeued++;
             } else {
@@ -628,6 +628,7 @@ export async function recoverStrandedFactsAbsorb(
               actions.changed_since_plan++;
             }
           } catch (err) {
+            rethrowCapabilityRefusal(err);
             if (!isExpectedRetryRefusal(err)) throw err;
             action = 'changed_since_plan';
             reason = 'changed_since_plan:retry_refused';
