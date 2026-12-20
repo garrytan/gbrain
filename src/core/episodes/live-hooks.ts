@@ -32,7 +32,14 @@ import { createHash, randomUUID } from 'node:crypto';
 import type { BrainEngine } from '../engine.ts';
 import { HOST_BRAIN_ID } from '../brain-registry.ts';
 import { isThinClient, type GBrainConfig } from '../config.ts';
+import { withLiveConfigReads } from '../config-snapshot.ts';
+import { withoutDelegatedAgentMarker } from '../interaction.ts';
+import { withoutVerifiedLocalRegistration } from '../persistence/identity.ts';
+import { withoutReadDeadline } from '../read-deadline.ts';
 import { isReadOnlyEngine } from '../read-only-state.ts';
+import { withRemoteCaller } from '../remote-caller.ts';
+import { withoutRequestSignal } from '../request-signal.ts';
+import { withoutCallerAccess } from '../search/private-visibility.ts';
 import { deferUntilResponse, registerBackgroundWorkDrainer, type BackgroundWorkDrainMode } from '../background-work.ts';
 import { admittedPendingReceipt } from '../persistence/types.ts';
 import { pendingReceiptOf } from '../persistence/write-wait.ts';
@@ -43,7 +50,7 @@ import {
   resolveLiveHookBrainId,
   type PersonalEpisodeEventInput,
 } from './personal-default.ts';
-import { defaultTerms } from './validate.ts';
+import { defaultTerms, timestamp } from './validate.ts';
 
 const MAX_PENDING_LIVE_HOOKS = 64;
 const MAX_ARCHIVE_VOICE_EVENTS_PER_PASS = 32;
@@ -84,7 +91,12 @@ const ALLOWED_ERROR_CODES = new Set<string>([
   ...defaultTerms,
 ]);
 
-const pendingQueue: Array<() => Promise<void>> = [];
+interface QueuedLiveHookTask {
+  run: () => Promise<void>;
+  onDrop?: () => void;
+}
+
+const pendingQueue: QueuedLiveHookTask[] = [];
 let activeTask: Promise<void> | null = null;
 let disconnectingDepth = 0;
 const recordedTurnRing: Array<{ key: string; at: number }> = [];
@@ -132,13 +144,43 @@ function releaseInFlightTurnKey(dedupKey: string): void {
   if (idx !== -1) inFlightTurnKeys.splice(idx, 1);
 }
 
+/**
+ * Isolate every queued background live-hook task from the enqueuing request's
+ * AsyncLocalStorage contexts (caller visibility, remote-caller flag, verified
+ * local writer grant, delegated agent marker, request config snapshot, abort
+ * signal, and read deadline) so neither the triggering request nor an earlier
+ * queued task can bleed ALS state into host personal-episode capture.
+ */
+function runLiveHookIsolated(task: () => Promise<void>): Promise<void> {
+  return withoutCallerAccess(() =>
+    withRemoteCaller(false, () =>
+      withoutVerifiedLocalRegistration(() =>
+        withoutDelegatedAgentMarker(() =>
+          withoutRequestSignal(() =>
+            withoutReadDeadline(() =>
+              withLiveConfigReads(task),
+            ),
+          ),
+        ),
+      ),
+    ),
+  );
+}
+
+function clearPendingQueue(): void {
+  const dropped = pendingQueue.splice(0);
+  for (const item of dropped) {
+    try { item.onDrop?.(); } catch { /* best-effort drop cleanup */ }
+  }
+}
+
 function pumpQueue(): void {
   if (activeTask !== null || disconnectingDepth > 0) return;
   const next = pendingQueue.shift();
   if (!next) return;
   activeTask = (async () => {
     try {
-      await next();
+      await runLiveHookIsolated(next.run);
     } catch { // silent-read-ok: live episode hook telemetry never breaks or surfaces into caller
     } finally {
       activeTask = null;
@@ -147,11 +189,14 @@ function pumpQueue(): void {
   })();
 }
 
-function enqueueLiveHookWork(task: () => Promise<void>): void {
-  if (disconnectingDepth > 0) return;
-  if (pendingQueue.length + (activeTask ? 1 : 0) >= MAX_PENDING_LIVE_HOOKS) return;
-  pendingQueue.push(task);
+function enqueueLiveHookWork(task: () => Promise<void>, onDrop?: () => void): boolean {
+  if (disconnectingDepth > 0 || pendingQueue.length + (activeTask ? 1 : 0) >= MAX_PENDING_LIVE_HOOKS) {
+    try { onDrop?.(); } catch { /* best-effort drop cleanup */ }
+    return false;
+  }
+  pendingQueue.push({ run: task, ...(onDrop ? { onDrop } : {}) });
   pumpQueue();
+  return true;
 }
 
 export async function drainPersonalEpisodeHooks(
@@ -162,8 +207,9 @@ export async function drainPersonalEpisodeHooks(
   if (isDisconnect) {
     disconnectingDepth++;
     // Drop unstarted queued work so disconnecting an engine never starts new
-    // DB queries or file locks; wait only for any single currently in-flight task.
-    pendingQueue.length = 0;
+    // DB queries or file locks; release any queued turn dedup keys cleanly and
+    // wait only for any single currently in-flight task.
+    clearPendingQueue();
   }
   try {
     if (!activeTask && pendingQueue.length === 0) return { unfinished: 0 };
@@ -180,7 +226,7 @@ export async function drainPersonalEpisodeHooks(
       if (outcome === 'timeout' || isDisconnect) break;
     }
     if (isDisconnect) {
-      pendingQueue.length = 0;
+      clearPendingQueue();
       if (activeTask === null) inFlightTurnKeys.length = 0;
     }
     return { unfinished: (activeTask ? 1 : 0) + pendingQueue.length };
@@ -379,6 +425,62 @@ export function recordCorrectCliEpisodeOutcome(input: CorrectCliEpisodeOutcomeIn
   });
 }
 
+export interface DelegatedLocalCliEpisodeOutcomeInput {
+  engine: BrainEngine;
+  config: GBrainConfig;
+  opName: string;
+  params: Record<string, unknown>;
+  startedAtMs: number;
+  ok: boolean;
+  body?: Record<string, unknown>;
+  error?: unknown;
+  timedOut?: boolean;
+}
+
+/**
+ * Fail-closed live episode hook seam for delegated local PGLite IPC calls in
+ * `src/core/persistence/provider.ts`. Callers MUST already enforce the strict
+ * unrestricted owner `local_cli` grant ceiling before invoking this helper.
+ * Omits `config` on the write path so live `~/.gbrain/config.json` is always
+ * verified fresh (corrupt config or live thin-client flip fails closed).
+ */
+export function recordDelegatedLocalCliEpisodeOutcome(input: DelegatedLocalCliEpisodeOutcomeInput): void {
+  if (isThinClient(input.config)) return;
+  if (!input.ok && pendingReceiptOf(input.error)) return;
+  if (input.body) {
+    if (admittedPendingReceipt(input.body)) return;
+    if (!input.ok && (input.body.error === 'write_pending' || input.body.code === 'write_pending' || input.body.write_error === 'write_pending')) {
+      return;
+    }
+  }
+  const inBandError = input.ok && input.body?.status === 'error';
+  const effectiveOk = input.ok && !inBandError;
+  const timedOut = input.timedOut === true || (input.error as Error | undefined)?.name === 'OperationTimeoutError';
+  const rawCode = !input.ok
+    ? (typeof input.body?.error === 'string'
+      ? input.body.error
+      : typeof input.body?.code === 'string'
+        ? input.body.code
+        : (input.error as { code?: unknown } | undefined)?.code)
+    : inBandError
+      ? (typeof input.body?.code === 'string' ? input.body.code : input.body?.error)
+      : undefined;
+  recordLiveCliOpEpisodeFireAndForget({
+    engine: input.engine,
+    remote: false,
+    brainId: resolveLiveHookBrainId(),
+    dryRun: Boolean(input.params.dry_run),
+    opName: input.opName,
+    runtime: 'warm-cli',
+    ok: effectiveOk,
+    timedOut,
+    durationMs: Date.now() - input.startedAtMs,
+    errorCode: timedOut ? 'timed_out' : (typeof rawCode === 'string' ? rawCode : undefined),
+    isCorrection: input.opName === 'correct' || (input.opName === 'remember' && Boolean(input.params.replaces)),
+    voiceRef: typeof input.params.voice_ref === 'string' ? input.params.voice_ref : undefined,
+  });
+}
+
 export interface LiveTurnContextEpisodeInput {
   engine: BrainEngine;
   remote?: boolean;
@@ -409,6 +511,7 @@ export function recordLiveTurnContextEpisodeFireAndForget(input: LiveTurnContext
   const rawSession = typeof input.sessionId === 'string' ? input.sessionId.trim() : '';
   const sessionId = rawSession.length > 0 ? opaqueHandle('turn-session', rawSession) : undefined;
   const dedupKey = sessionId ? `${input.kind}:${sessionId}` : `${input.kind}:anon:${runtime}`;
+  if (disconnectingDepth > 0) return;
   if (isTurnMarkerSuppressed(dedupKey, sessionId ? Infinity : SESSIONLESS_TURN_COALESCE_MS)) {
     return;
   }
@@ -447,7 +550,7 @@ export function recordLiveTurnContextEpisodeFireAndForget(input: LiveTurnContext
     } finally {
       releaseInFlightTurnKey(dedupKey);
     }
-  });
+  }, () => releaseInFlightTurnKey(dedupKey));
 }
 
 export interface LiveArchiveVoiceTurnInput {
@@ -509,18 +612,20 @@ export async function recordLiveArchiveVoiceEpisodes(input: LiveArchiveVoiceEpis
   const normHarness = input.harness.trim().toLowerCase();
   const runtime = ALLOWED_HARNESS_RUNTIMES.has(normHarness) ? normHarness : 'gbrain-archive';
   const runId = opaqueHandle('archive-run', `${input.sourceId}\0${input.slug}`);
-  const eligibleTurns: Array<{ turn: LiveArchiveVoiceTurnInput; turnMs: number }> = [];
+  const eligibleTurns: Array<{ turn: LiveArchiveVoiceTurnInput; iso: string }> = [];
   for (const turn of input.voiceTurns) {
     if (!isVoiceRef(turn.voice_ref)) continue;
     const turnMs = typeof turn.occurred_at === 'string' ? Date.parse(turn.occurred_at) : NaN;
     if (!Number.isFinite(turnMs) || turnMs < enrolledMs) continue;
-    eligibleTurns.push({ turn, turnMs });
+    const iso = new Date(turnMs).toISOString();
+    if (!timestamp(iso)) continue;
+    eligibleTurns.push({ turn, iso });
   }
   const boundedTurns = eligibleTurns.length > MAX_ARCHIVE_VOICE_EVENTS_PER_PASS
     ? eligibleTurns.slice(-MAX_ARCHIVE_VOICE_EVENTS_PER_PASS)
     : eligibleTurns;
   const events: PersonalEpisodeEventInput[] = [];
-  for (const { turn, turnMs } of boundedTurns) {
+  for (const { turn, iso } of boundedTurns) {
     events.push({
       event_id: opaqueHandle('archive-voice', `${input.sourceId}\0${input.slug}\0${turn.voice_ref}\0${turn.turn_id}`),
       kind: 'artifact',
@@ -528,7 +633,7 @@ export async function recordLiveArchiveVoiceEpisodes(input: LiveArchiveVoiceEpis
       provenance: 'observed',
       run_id: runId,
       turn_id: opaqueHandle('archive-turn', turn.turn_id),
-      occurred_at: new Date(turnMs).toISOString(),
+      occurred_at: iso,
       tool: 'transcript_archive',
       runtime,
       tool_exit_ok: true,

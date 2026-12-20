@@ -319,61 +319,79 @@ export async function reconcilePersonalDefaultPolicyRetention(
   retainedEvents: number,
 ): Promise<boolean> {
   await requireOwner(engine);
-  return episodeWriter(engine, async (store) => {
-    const e = await store.enrollment(scope.source_id, 'write');
-    if (
-      !e
-      || e.mode !== 'enabled'
-      || e.project !== scope.project
-      || e.state.personal_default !== true
-      || e.state.readers.length > 0
-    ) {
-      return false;
-    }
-    const prevRetention = e.state.retention;
-    const prevRetained = e.state.retained_events ?? DEFAULT_RETAINED_EVENTS;
-    const filePath = policyPath(e.epoch);
-    const rawText = await boundedFile(filePath);
-    const rawObj = JSON.parse(rawText) as Record<string, unknown>;
-    const { cursorKey, ...policyFields } = rawObj;
-    const nextPolicy = parsePolicy({
-      ...policyFields,
-      retention_days: retentionDays,
-      retained_events: retainedEvents,
-    });
-    const nextHash = digest(JSON.stringify(nextPolicy));
-    if (prevRetention === retentionDays && prevRetained === retainedEvents && e.policy_hash === nextHash) {
-      return false;
-    }
-    const nextText = JSON.stringify({ ...nextPolicy, ...(cursorKey !== undefined ? { cursorKey } : {}) });
-    const tmpPath = `${filePath}.tmp.${randomUUID()}`;
-    await writeFile(tmpPath, nextText, { flag: 'wx', mode: 0o600 });
+  const lockBase = join(localPolicyDir(), `reconcile-${scope.source_id}--${scope.project}`);
+  return withLocalStreamLock(lockBase, async () => {
+    let pendingSwap: { tmpPath: string; filePath: string } | null = null;
     try {
-      await rename(tmpPath, filePath);
-    } catch (err) {
-      await unlink(tmpPath).catch(() => undefined);
-      throw err;
-    }
-    try {
-      e.state.retention = retentionDays;
-      e.state.retained_events = retainedEvents;
-      if (retentionDays < prevRetention) {
-        await store.clampRetention(e, retentionDays);
-        for (let i = 0; i < 1000; i++) {
-          if (await store.prune(e) < 500) break;
+      const changed = await episodeWriter(engine, async (store) => {
+        const e = await store.enrollment(scope.source_id, 'write');
+        if (
+          !e
+          || e.mode !== 'enabled'
+          || e.project !== scope.project
+          || e.state.personal_default !== true
+          || e.state.readers.length > 0
+        ) {
+          return false;
         }
+        const prevRetention = e.state.retention;
+        const prevRetained = e.state.retained_events ?? DEFAULT_RETAINED_EVENTS;
+        const filePath = policyPath(e.epoch);
+        const rawText = await boundedFile(filePath);
+        const rawObj = JSON.parse(rawText) as Record<string, unknown>;
+        const { cursorKey, ...policyFields } = rawObj;
+        const currentPolicy = parsePolicy(policyFields);
+        const currentFileHash = digest(JSON.stringify(currentPolicy));
+        const nextPolicy = parsePolicy({
+          ...policyFields,
+          retention_days: retentionDays,
+          retained_events: retainedEvents,
+        });
+        const nextHash = digest(JSON.stringify(nextPolicy));
+        const dbNeedsUpdate = prevRetention !== retentionDays || prevRetained !== retainedEvents || e.policy_hash !== nextHash;
+        if (!dbNeedsUpdate && e.policy_hash === currentFileHash) {
+          return false;
+        }
+        // Fail closed on tampered/foreign policy files: allow rewriting <epoch>.json
+        // only when it matches the committed policy_hash (normal update) OR when
+        // patching only retention_days/retained_events reproduces the already-committed
+        // policy_hash (crash recovery between DB COMMIT and post-COMMIT rename).
+        const matchesCommittedBefore = currentFileHash === e.policy_hash;
+        const matchesPostCommitHeal = !dbNeedsUpdate && nextHash === e.policy_hash;
+        if (!matchesCommittedBefore && !matchesPostCommitHeal) {
+          throw failure('episodes_generation_changed');
+        }
+        const nextText = JSON.stringify({ ...nextPolicy, ...(cursorKey !== undefined ? { cursorKey } : {}) });
+        const tmpPath = `${filePath}.tmp.${randomUUID()}`;
+        await writeFile(tmpPath, nextText, { flag: 'wx', mode: 0o600 });
+        pendingSwap = { tmpPath, filePath };
+        if (dbNeedsUpdate) {
+          e.state.retention = retentionDays;
+          e.state.retained_events = retainedEvents;
+          if (retentionDays < prevRetention) {
+            await store.clampRetention(e, retentionDays);
+            for (let i = 0; i < 1000; i++) {
+              if (await store.prune(e) < 500) break;
+            }
+          }
+          if (retainedEvents < prevRetained) {
+            await store.trimToRetainedLimit(e, retainedEvents);
+          }
+          await store.save(e, { policyHash: nextHash });
+        }
+        return true;
+      });
+      if (changed && pendingSwap !== null) {
+        const swap: { tmpPath: string; filePath: string } = pendingSwap;
+        await rename(swap.tmpPath, swap.filePath);
+        pendingSwap = null;
       }
-      if (retainedEvents < prevRetained) {
-        await store.trimToRetainedLimit(e, retainedEvents);
+      return changed;
+    } finally {
+      if (pendingSwap !== null) {
+        const orphan: { tmpPath: string; filePath: string } = pendingSwap;
+        await unlink(orphan.tmpPath).catch(() => undefined);
       }
-      await store.save(e, { policyHash: nextHash });
-      return true;
-    } catch (err) {
-      const restoreTmp = `${filePath}.restore.${randomUUID()}`;
-      await writeFile(restoreTmp, rawText, { flag: 'wx', mode: 0o600 })
-        .then(() => rename(restoreTmp, filePath))
-        .catch(() => unlink(restoreTmp).catch(() => undefined));
-      throw err;
     }
   });
 }

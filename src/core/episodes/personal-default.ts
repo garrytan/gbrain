@@ -58,7 +58,7 @@ import {
   stopEpisodes,
 } from './service.ts';
 import type { EpisodeEvent, EpisodeInput, EpisodePolicy, EpisodeQuery } from './types.ts';
-import { defaultTerms, failure, sanitizeEvent, scopeOf, token } from './validate.ts';
+import { defaultTerms, digest, failure, sanitizeEvent, scopeOf, token } from './validate.ts';
 
 export const PERSONAL_EPISODES_ENABLED_KEY = 'episodes.personal_default.enabled';
 export const PERSONAL_EPISODES_SOURCE_KEY = 'episodes.personal_default.source';
@@ -583,9 +583,17 @@ export async function ensurePersonalDefaultEpisodesEnrollment(
         eligibility,
       };
     }
+    let policyFileMatches = true;
+    try {
+      const currentPolicy = await localPolicy(existing.epoch);
+      policyFileMatches = digest(JSON.stringify(currentPolicy)) === existing.policy_hash;
+    } catch (err) { // silent-read-ok: missing policy file on another host is handled by sync; parse/hash mismatch triggers reconcile
+      policyFileMatches = (err as NodeJS.ErrnoException | undefined)?.code === 'ENOENT';
+    }
     if (
       existing.state.retention !== scopeCfg.retention_days
       || (existing.state.retained_events ?? DEFAULT_RETAINED_EVENTS) !== scopeCfg.retained_events
+      || !policyFileMatches
     ) {
       await reconcilePersonalDefaultPolicyRetention(
         engine,
