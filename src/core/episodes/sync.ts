@@ -3,6 +3,12 @@ import type { BrainEngine } from '../engine.ts';
 import { episodeTransaction, episodeWriter, type EpisodeEnrollment } from '../engine-sql/episodes.ts';
 import { portableSlice } from './portable.ts';
 import { checkPartition, episodeStatus, localCursorKey, localPolicy, localPolicyDir, normalizeRows, publish, requireOwner } from './service.ts';
+import {
+  ensurePersonalDefaultEpisodesEnrollment,
+  isPersonalDefaultEpoch,
+  needsPersonalDefaultEpisodesEnrollment,
+  resolvePersonalEpisodesEligibility,
+} from './personal-default.ts';
 import { defaultTerms, digest, failure, parsePolicy, scopeOf, requireValid, timestamp } from './validate.ts';
 import type { EpisodeInput, EpisodePolicy, EpisodeRead, EpisodeSlice } from './types.ts';
 
@@ -113,6 +119,10 @@ export async function loadEnrolledPolicy(engine: BrainEngine, sourceId: string, 
 export async function syncEpisodes(engine: BrainEngine, sourceId: string, project: string, deadline = Date.now() + 12000, force = true, scheduledAt = Date.now()) {
   await requireOwner(engine);
   const { e: start, p } = await loadEnrolledPolicy(engine, sourceId, project);
+  if (await isPersonalDefaultEpoch(engine, start.epoch)) {
+    const eligibility = await resolvePersonalEpisodesEligibility(engine);
+    if (!eligibility.eligible) throw failure('episodes_disabled');
+  }
   const index = selectInput(start, p, scheduledAt, force);
   if (index === -1) return { more: false, code: 'not_due' };
   const input = p.inputs[index];
@@ -223,6 +233,10 @@ async function due(engine: BrainEngine, now: Date) {
     }
     const e = await episodeTransaction(engine, async store => store.enrollment(p.source_id));
     if (!e || e.epoch !== epoch || e.mode !== 'enabled' || e.policy_hash !== digest(JSON.stringify(p))) continue;
+    if (await isPersonalDefaultEpoch(engine, e.epoch)) {
+      const eligibility = await resolvePersonalEpisodesEligibility(engine);
+      if (!eligibility.eligible) continue;
+    }
     if (selectInput(e, p, nowMs, false) < 0) continue;
     let minDue = Infinity;
     for (const input of p.inputs) {
@@ -237,10 +251,12 @@ async function due(engine: BrainEngine, now: Date) {
 }
 
 export async function episodesDue(engine: BrainEngine, now: Date) {
-  return !!await due(engine, now);
+  if (await due(engine, now)) return true;
+  return needsPersonalDefaultEpisodesEnrollment(engine).catch(() => false);
 }
 
 export async function syncDueEpisodes(engine: BrainEngine, now: Date, deadline: number) {
+  await ensurePersonalDefaultEpisodesEnrollment(engine).catch(() => undefined);
   const p = await due(engine, now);
   if (!p) return { more: false, code: 'not_due' };
   return syncEpisodes(engine, p.source_id, p.project, deadline, false, now.getTime());

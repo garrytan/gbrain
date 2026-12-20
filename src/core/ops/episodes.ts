@@ -682,7 +682,22 @@ const episode_query: Operation = {
     }
 
     try {
-      return await runQueryEpisodes(ctx.engine, query, reader);
+      const result = await runQueryEpisodes(ctx.engine, query, reader);
+      if (isLocalCli && !serviceOverrideForTests && reader === undefined) {
+        const items = Array.isArray(result.items) ? (result.items as Array<{ voice_ref?: unknown }>) : [];
+        const refs = items.map((i) => i?.voice_ref).filter((v): v is string => typeof v === 'string');
+        if (refs.length > 0) {
+          const { resolvePersonalArchiveVoiceLinks } = await import('../episodes/personal-default.ts');
+          const voiceLinks = await resolvePersonalArchiveVoiceLinks(ctx.engine, refs, {
+            remote: false,
+            config: ctx.config,
+          }).catch(() => ({}));
+          if (Object.keys(voiceLinks).length > 0) {
+            return { ...result, voice_links: voiceLinks };
+          }
+        }
+      }
+      return result;
     } catch (err) {
       throw normalizeEpisodeServiceError(ctx, err, query);
     }

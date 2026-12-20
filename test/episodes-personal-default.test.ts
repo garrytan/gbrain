@@ -1,0 +1,710 @@
+/**
+ * Disposable isolated-fixture E2E proof for private-by-default execution history
+ * on eligible personal brains + automatic linkage of already-authorized private
+ * voice references and archived conversations (PGLite).
+ *
+ * Uses strictly synthetic data, isolated temp GBRAIN_HOME per test, zero external
+ * spend, zero network calls, and zero raw audio.
+ */
+import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { PGLiteEngine } from '../src/core/pglite-engine.ts';
+import type { BrainEngine } from '../src/core/engine.ts';
+import type { AuthInfo } from '../src/core/operations.ts';
+import { operationsByName } from '../src/core/operations.ts';
+import { dispatchToolCall } from '../src/mcp/dispatch.ts';
+import { ensureSoloDeclaredAudience } from '../src/core/facts/writeback-audience.ts';
+import {
+  PERSONAL_EPISODES_DEFAULT_PROJECT,
+  PERSONAL_EPISODES_DEFAULT_SOURCE,
+  PERSONAL_EPISODES_ENABLED_KEY,
+  PERSONAL_EPISODES_RETAINED_EVENTS_KEY,
+  PERSONAL_EPISODES_RETENTION_DAYS_KEY,
+  ensurePersonalDefaultEpisodesEnrollment,
+  personalDefaultStreamPath,
+  queryPersonalEpisodes,
+  recordPersonalEpisodeEvents,
+  resolvePersonalArchiveVoiceLinks,
+  resolvePersonalEpisodesEligibility,
+  stopPersonalDefaultEpisodes,
+} from '../src/core/episodes/personal-default.ts';
+import { episodesDue, syncDueEpisodes, syncEpisodes } from '../src/core/episodes/sync.ts';
+import { episodeStatus, localPolicyDir, queryEpisodes } from '../src/core/episodes/service.ts';
+import { ARCHIVE_TIMEZONE_KEY, runTranscriptArchive } from '../src/core/transcripts/archive.ts';
+import { archiveMessageId } from '../src/core/transcripts/archive-message-id.ts';
+import {
+  VOICE_REF_RAW_SOURCE,
+  lookupVoiceRefOnSource,
+  makeVoiceRef,
+  upsertPageVoiceRefLinks,
+} from '../src/core/voice-ref/index.ts';
+import { resetPgliteState } from './helpers/reset-pglite.ts';
+import { withEnv } from './helpers/with-env.ts';
+import { staticReader } from './helpers/transcript-archive.ts';
+
+let engine: PGLiteEngine;
+
+beforeAll(async () => {
+  engine = new PGLiteEngine();
+  await engine.connect({});
+  await engine.initSchema();
+});
+
+afterAll(async () => {
+  await engine.disconnect();
+});
+
+beforeEach(async () => {
+  await resetPgliteState(engine);
+});
+
+async function withDisposableHome<T>(fn: (homeDir: string) => Promise<T>): Promise<T> {
+  const homeDir = mkdtempSync(join(tmpdir(), 'gb-personal-ep-'));
+  try {
+    return await withEnv({ GBRAIN_HOME: homeDir, HOME: homeDir }, () => fn(homeDir));
+  } finally {
+    rmSync(homeDir, { recursive: true, force: true });
+  }
+}
+
+function makeRemoteReaderAuth(sourceId: string): AuthInfo {
+  return {
+    token: 'synth-token',
+    clientId: 'remote-reader-a',
+    clientName: 'Remote Reader A',
+    principal: { kind: 'oauth_client', id: 'remote-reader-a' },
+    scopes: ['read'],
+    sourceId,
+    allowedSources: [sourceId],
+    hasSourceGrant: true,
+    allowedOperations: ['episode_query', 'whoami'],
+    privatePages: { mode: 'granted_sources', sources: [sourceId] },
+    expiresAt: Math.floor(Date.now() / 1000) + 3600,
+  };
+}
+
+describe('Personal-brain private-by-default execution history + voice-ref linkage (PGLite E2E)', () => {
+  test('fresh eligible personal brain: auto-enrolls, captures failed attempt + linked correction, retrieves locally while remote MCP stays OFF, and auto-links private voice_ref + archived conversation', async () => {
+    await withDisposableHome(async () => {
+      // 1. Fresh solo personal brain initialization stamps brain.audience=personal.
+      const cfg = { engine: 'pglite' as const };
+      const stamped = await ensureSoloDeclaredAudience(engine, cfg, { fresh: true, brainId: 'host' });
+      expect(stamped).toBe(true);
+      expect(await engine.getConfig('mcp.publish_episodes')).toBeNull();
+
+      // Single-source eligibility confirms eligible personal host brain.
+      const elig = await resolvePersonalEpisodesEligibility(engine, { config: cfg, brainId: 'host' });
+      expect(elig).toMatchObject({ eligible: true, source: 'default', audience: 'personal' });
+
+      // Maintenance probe sees initial personal-default enrollment is due, and syncDueEpisodes enrolls it.
+      expect(await episodesDue(engine, new Date())).toBe(true);
+      const initialTick = await syncDueEpisodes(engine, new Date(), Date.now() + 5000);
+      expect(initialTick.code).toBe('ok');
+
+      // Dedicated source & enabled enrollment exist with ZERO remote readers and mcp.publish_episodes still OFF.
+      const status = await episodeStatus(engine, {
+        source_id: PERSONAL_EPISODES_DEFAULT_SOURCE,
+        project: PERSONAL_EPISODES_DEFAULT_PROJECT,
+      });
+      expect(status.mode).toBe('enabled');
+      expect(status.count).toBe(0);
+      expect(await engine.getConfig('mcp.publish_episodes')).toBeNull();
+
+      // 2. Archive an already-authorized private conversation with an explicit voice turn (zero raw audio).
+      await engine.setConfig(ARCHIVE_TIMEZONE_KEY, 'UTC');
+      const voiceOrigin = {
+        channel: 'telegram',
+        chat_id: 'synth-chat-101',
+        topic_id: 'synth-topic-7',
+        message_id: 'synth-msg-9001',
+      };
+      const expectedVoiceRef = makeVoiceRef(voiceOrigin);
+      const voiceTurnText = 'Please retry the migration check after fixing the parser bug.';
+      const voiceTurnTs = '2026-06-15T10:00:00Z';
+      const voiceTurnId = archiveMessageId({ role: 'user', timestamp: voiceTurnTs, text: voiceTurnText });
+
+      const conv = {
+        harness: 'openclaw' as const,
+        conversationKey: 'sess-voice-01',
+        channel: 'telegram',
+        session: {
+          meta: { harness: 'openclaw' as const, sessionId: 'sess-voice-01', startedAt: voiceTurnTs },
+          messages: [
+            {
+              role: 'user' as const,
+              timestamp: voiceTurnTs,
+              text: voiceTurnText,
+              voiceRef: expectedVoiceRef,
+              originatingEvent: voiceOrigin,
+            },
+            {
+              role: 'assistant' as const,
+              timestamp: '2026-06-15T10:00:10Z',
+              text: 'Running the check now.',
+            },
+          ],
+        },
+      };
+      const archived = await runTranscriptArchive(engine, {
+        mode: 'run',
+        now: new Date('2026-06-15T12:00:00Z'),
+        readers: [staticReader('openclaw', [conv])],
+      });
+      expect(archived.enabled).toBe(true);
+      expect(archived.written).toBe(1);
+      const archivedSlug = archived.days[0]!.slug!;
+
+      // 3. (a) Failed attempt + (b) linked correction captured forward-only under private-by-default enrollment.
+      const recorded = await recordPersonalEpisodeEvents(
+        engine,
+        [
+          {
+            event_id: 'e1',
+            kind: 'tool_result',
+            status: 'failed',
+            provenance: 'observed',
+            run_id: 'r1',
+            seq: 1,
+            occurred_at: '2026-06-15T10:01:00Z',
+            tool: 'bash',
+            tool_exit_ok: false,
+            error_code: 'tool_failed',
+            originating_event: voiceOrigin,
+            cited_event_ids: [],
+          },
+          {
+            event_id: 'e2',
+            kind: 'correction',
+            status: 'completed',
+            provenance: 'observed',
+            run_id: 'r1',
+            seq: 2,
+            occurred_at: '2026-06-15T10:02:00Z',
+            tool: 'edit',
+            reason: 'fixed',
+            target_id: 'e1',
+            originating_event: voiceOrigin,
+            cited_event_ids: ['e1'],
+          },
+        ],
+        { config: cfg, brainId: 'host', sync: true },
+      );
+      expect(recorded.enrolled).toBe(true);
+      expect(recorded.recorded).toBe(2);
+      expect((recorded.synced as { inserted?: number })?.inserted).toBe(2);
+
+      // 4. (c) Later local owner retrieval returns failed attempt + linked correction + automatic voice/conversation link.
+      const localRes = await queryPersonalEpisodes(
+        engine,
+        { view: 'timeline', format: 'full' },
+        { config: cfg, brainId: 'host' },
+      );
+      const items = localRes.items as Array<Record<string, unknown>>;
+      expect(items.map((i) => i.event_id)).toEqual(['e1', 'e2']);
+      expect(items[0]).toMatchObject({
+        event_id: 'e1',
+        kind: 'tool_result',
+        status: 'failed',
+        tool: 'bash',
+        error_code: 'tool_failed',
+        voice_ref: expectedVoiceRef,
+      });
+      expect(items[1]).toMatchObject({
+        event_id: 'e2',
+        kind: 'correction',
+        status: 'completed',
+        target_id: 'e1',
+        cited_event_ids: ['e1'],
+        voice_ref: expectedVoiceRef,
+      });
+
+      // (d) Automatic owner-private voice_ref + archived conversation linkage verified!
+      const voiceLinks = localRes.voice_links as Record<string, { status: string; source_id: string; transcripts: Array<{ slug: string; turn_id: string; turn_version: number }> }>;
+      expect(voiceLinks[expectedVoiceRef]).toMatchObject({
+        status: 'unique',
+        source_id: 'conversations',
+        transcripts: [{ slug: archivedSlug, turn_id: voiceTurnId, turn_version: 1 }],
+      });
+
+      // Local CLI operation (episode_query with remote: false) also succeeds while mcp.publish_episodes is OFF and attaches voice_links.
+      const cliOpRes = await operationsByName.episode_query!.handler(
+        { engine, config: cfg, remote: false, transport: 'cli' } as never,
+        { source_id: PERSONAL_EPISODES_DEFAULT_SOURCE, project: PERSONAL_EPISODES_DEFAULT_PROJECT, voice_ref: expectedVoiceRef },
+      ) as Record<string, unknown>;
+      expect((cliOpRes.items as Array<{ event_id: string }>).map((i) => i.event_id)).toEqual(['e1', 'e2']);
+      expect((cliOpRes.voice_links as Record<string, unknown>)[expectedVoiceRef]).toBeDefined();
+
+      // Two-way lookup via voice-ref module agrees and handles transcript correction version bumps.
+      const correctedTurnId = archiveMessageId({ role: 'user', timestamp: voiceTurnTs, text: 'Corrected voice transcript text.' });
+      const bump = await upsertPageVoiceRefLinks(engine, {
+        sourceId: 'conversations',
+        slug: archivedSlug,
+        links: [{ voice_ref: expectedVoiceRef, turn_id: correctedTurnId, channel: 'telegram', identity_fields: ['channel', 'chat_id', 'topic_id', 'message_id'] }],
+      });
+      expect(bump.updated).toBe(1);
+      const twoWay = await lookupVoiceRefOnSource(engine, {
+        sourceId: 'conversations',
+        voiceRef: expectedVoiceRef,
+        episodeSourceId: PERSONAL_EPISODES_DEFAULT_SOURCE,
+        project: PERSONAL_EPISODES_DEFAULT_PROJECT,
+      });
+      expect(twoWay.status).toBe('unique');
+      expect(twoWay.transcripts[0]).toMatchObject({
+        slug: archivedSlug,
+        turn_id: correctedTurnId,
+        turn_version: 2,
+        previous_turn_ids: [voiceTurnId],
+      });
+      expect(twoWay.episode_event_ids).toEqual(['e1', 'e2']);
+
+      // ZERO raw platform IDs or raw audio anywhere in raw_data or episode_evidence.
+      const rawDataRows = await engine.getRawData(archivedSlug, VOICE_REF_RAW_SOURCE, { sourceId: 'conversations' });
+      expect(JSON.stringify(rawDataRows)).not.toContain('synth-chat-101');
+      expect(JSON.stringify(rawDataRows)).not.toContain('synth-msg-9001');
+      const evidenceRows = await engine.executeRaw<{ data: unknown }>('SELECT data FROM episode_evidence');
+      expect(JSON.stringify(evidenceRows)).not.toContain('synth-chat-101');
+      expect(JSON.stringify(evidenceRows)).not.toContain('synth-msg-9001');
+
+      // Remote MCP publication remains strictly OFF & refused!
+      const remoteAuth = makeRemoteReaderAuth(PERSONAL_EPISODES_DEFAULT_SOURCE);
+      const remoteBlocked = await dispatchToolCall(
+        engine,
+        'episode_query',
+        { source_id: PERSONAL_EPISODES_DEFAULT_SOURCE, project: PERSONAL_EPISODES_DEFAULT_PROJECT, voice_ref: expectedVoiceRef },
+        { remote: true, transport: 'http', sourceId: PERSONAL_EPISODES_DEFAULT_SOURCE, auth: remoteAuth },
+      );
+      expect(remoteBlocked.isError).toBe(true);
+      expect(JSON.parse(remoteBlocked.content[0]!.text).code).toBe('episodes_disabled');
+
+      // Even if mcp.publish_episodes were explicitly flipped on, personal-default has readers: [] so remote still refuses!
+      await engine.setConfig('mcp.publish_episodes', 'true');
+      const remoteStillDenied = await dispatchToolCall(
+        engine,
+        'episode_query',
+        { source_id: PERSONAL_EPISODES_DEFAULT_SOURCE, project: PERSONAL_EPISODES_DEFAULT_PROJECT },
+        { remote: true, transport: 'http', sourceId: PERSONAL_EPISODES_DEFAULT_SOURCE, auth: remoteAuth },
+      );
+      expect(remoteStillDenied.isError).toBe(true);
+      expect(JSON.parse(remoteStillDenied.content[0]!.text).code).toBe('episodes_unavailable');
+
+      // Remote voice-link resolution also returns empty (zero remote exposure).
+      expect(await resolvePersonalArchiveVoiceLinks(engine, [expectedVoiceRef], { remote: true })).toEqual({});
+    });
+  });
+
+  test('negative controls: shared brain (declared or >=2 enabled members) stays OFF with zero auto-capture', async () => {
+    await withDisposableHome(async () => {
+      // Case A: declared brain.audience = shared
+      await engine.setConfig('brain.audience', 'shared');
+      expect(await resolvePersonalEpisodesEligibility(engine, { config: null, brainId: 'host' })).toMatchObject({
+        eligible: false,
+        source: 'shared',
+        audience: 'shared',
+      });
+      expect(await episodesDue(engine, new Date())).toBe(false);
+      expect((await syncDueEpisodes(engine, new Date(), Date.now() + 5000)).code).toBe('not_due');
+      expect((await ensurePersonalDefaultEpisodesEnrollment(engine, { config: null, brainId: 'host' })).enrolled).toBe(false);
+      expect(await engine.executeRaw('SELECT 1 FROM episode_enrollments')).toHaveLength(0);
+
+      // Case B: brain.audience = personal BUT >=2 enabled access_members
+      await engine.setConfig('brain.audience', 'personal');
+      await engine.executeRaw("INSERT INTO access_members (id, display_name) VALUES ('alice-example', 'Alice'), ('bob-example', 'Bob')");
+      expect(await resolvePersonalEpisodesEligibility(engine, { config: null, brainId: 'host' })).toMatchObject({
+        eligible: false,
+        source: 'shared',
+        audience: 'shared',
+      });
+      expect(await episodesDue(engine, new Date())).toBe(false);
+      expect((await recordPersonalEpisodeEvents(engine, [
+        { event_id: 'e1', kind: 'tool_result', status: 'failed', run_id: 'r1', tool: 'bash' },
+      ], { config: null, brainId: 'host' })).recorded).toBe(0);
+      expect(await engine.executeRaw('SELECT 1 FROM episode_enrollments')).toHaveLength(0);
+    });
+  });
+
+  test('negative controls: unknown audience brain (unset, invalid, unreadable) stays OFF with zero auto-capture', async () => {
+    await withDisposableHome(async () => {
+      // Case A: brain.audience unset
+      expect(await resolvePersonalEpisodesEligibility(engine, { config: null, brainId: 'host' })).toMatchObject({
+        eligible: false,
+        source: 'unknown',
+        audience: 'unknown',
+      });
+      expect(await episodesDue(engine, new Date())).toBe(false);
+      expect((await ensurePersonalDefaultEpisodesEnrollment(engine, { config: null, brainId: 'host' })).enrolled).toBe(false);
+      expect(await engine.executeRaw('SELECT 1 FROM episode_enrollments')).toHaveLength(0);
+
+      // Case B: invalid/unknown brain.audience
+      await engine.setConfig('brain.audience', 'unknown');
+      expect(await resolvePersonalEpisodesEligibility(engine, { config: null, brainId: 'host' })).toMatchObject({
+        eligible: false,
+        source: 'unknown',
+        audience: 'unknown',
+      });
+      expect(await engine.executeRaw('SELECT 1 FROM episode_enrollments')).toHaveLength(0);
+
+      // Case C: config read throws (unreadable)
+      const broken = {
+        getConfig: async (key: string) => {
+          if (key === 'brain.audience') throw new Error('config read failed');
+          return null;
+        },
+      } as unknown as BrainEngine;
+      expect(await resolvePersonalEpisodesEligibility(broken, { config: null, brainId: 'host' })).toMatchObject({
+        eligible: false,
+        source: 'unknown',
+        audience: 'unknown',
+      });
+    });
+  });
+
+  test('negative controls: mounted brain, unsafe mount boundary, thin client, and remote caller stay OFF', async () => {
+    await withDisposableHome(async (homeDir) => {
+      await engine.setConfig('brain.audience', 'personal');
+
+      // Mounted brain (non-host)
+      expect(await resolvePersonalEpisodesEligibility(engine, { config: null, brainId: 'work-mount' })).toMatchObject({
+        eligible: false,
+        source: 'mount',
+      });
+      expect((await ensurePersonalDefaultEpisodesEnrollment(engine, { config: null, brainId: 'work-mount' })).enrolled).toBe(false);
+      expect(await engine.executeRaw('SELECT 1 FROM episode_enrollments')).toHaveLength(0);
+
+      // Thin client
+      expect(await resolvePersonalEpisodesEligibility(engine, {
+        config: { remote_mcp: { issuer_url: 'https://brain.example.invalid' } } as never,
+        brainId: 'host',
+      })).toMatchObject({ eligible: false, source: 'thin_client' });
+
+      // Remote caller
+      expect(await resolvePersonalEpisodesEligibility(engine, { config: null, brainId: 'host', remote: true })).toMatchObject({
+        eligible: false,
+        source: 'remote',
+      });
+
+      // Unsafe home mount (#12818/#12870): mounts.json covering $HOME causes resolveBrainId to fail closed -> mount refusal.
+      const gbrainDir = join(homeDir, '.gbrain');
+      mkdirSync(gbrainDir, { recursive: true });
+      writeFileSync(
+        join(gbrainDir, 'mounts.json'),
+        JSON.stringify({ version: 1, mounts: [{ brain_id: 'unsafe-home', path: homeDir }] }),
+      );
+      expect(await resolvePersonalEpisodesEligibility(engine, { config: null })).toMatchObject({
+        eligible: false,
+        source: 'mount',
+      });
+      expect(await engine.executeRaw('SELECT 1 FROM episode_enrollments')).toHaveLength(0);
+    });
+  });
+
+  test('negative control: explicit opt-out stays OFF and is never overridden', async () => {
+    await withDisposableHome(async () => {
+      await engine.setConfig('brain.audience', 'personal');
+      await engine.setConfig(PERSONAL_EPISODES_ENABLED_KEY, 'false');
+
+      expect(await resolvePersonalEpisodesEligibility(engine, { config: null, brainId: 'host' })).toMatchObject({
+        eligible: false,
+        source: 'explicit_off',
+      });
+      expect(await episodesDue(engine, new Date())).toBe(false);
+      expect((await ensurePersonalDefaultEpisodesEnrollment(engine, { config: null, brainId: 'host' })).enrolled).toBe(false);
+      expect((await recordPersonalEpisodeEvents(engine, [
+        { event_id: 'e1', kind: 'tool_result', status: 'failed', run_id: 'r1', tool: 'bash' },
+      ], { config: null, brainId: 'host' })).recorded).toBe(0);
+      expect(await engine.executeRaw('SELECT 1 FROM episode_enrollments')).toHaveLength(0);
+    });
+  });
+
+  test('lifecycle control: ZERO retroactive capture — pre-existing historical events untouched on activation', async () => {
+    await withDisposableHome(async () => {
+      await engine.setConfig('brain.audience', 'personal');
+
+      // Seed pre-existing historical lines in the stream BEFORE activation/enrollment.
+      mkdirSync(localPolicyDir(), { recursive: true, mode: 0o700 });
+      const streamPath = personalDefaultStreamPath();
+      const historicalLine = JSON.stringify({
+        schema_version: 'engineering-event/v1',
+        source_id: PERSONAL_EPISODES_DEFAULT_SOURCE,
+        tenant: 'personal',
+        project: PERSONAL_EPISODES_DEFAULT_PROJECT,
+        room: 'local',
+        event_id: 'e1',
+        producer_stream: 'personal-local',
+        seq: 1,
+        occurred_at: '2025-01-01T00:00:00Z',
+        kind: 'tool_result',
+        status: 'failed',
+        provenance: 'observed',
+        run_id: 'r1',
+        tool: 'bash',
+        tool_exit_ok: false,
+        cited_event_ids: [],
+        unknown_fields: [],
+      }) + '\n';
+      writeFileSync(streamPath, historicalLine);
+
+      // Activate enrollment -> fences pre-existing bytes!
+      const ensured = await ensurePersonalDefaultEpisodesEnrollment(engine, { config: null, brainId: 'host' });
+      expect(ensured.enrolled).toBe(true);
+      expect(ensured.created).toBe(true);
+
+      // Sync right after activation captures 0 historical events.
+      const firstSync = await syncEpisodes(engine, PERSONAL_EPISODES_DEFAULT_SOURCE, PERSONAL_EPISODES_DEFAULT_PROJECT);
+      expect('inserted' in firstSync ? firstSync.inserted : -1).toBe(0);
+      expect(((await queryPersonalEpisodes(engine, {}, { config: null, brainId: 'host' })).items as unknown[]).length).toBe(0);
+
+      // Post-activation forward event IS captured cleanly.
+      const liveRec = await recordPersonalEpisodeEvents(engine, [
+        { event_id: 'e2', kind: 'tool_result', status: 'failed', run_id: 'r2', tool: 'bash', tool_exit_ok: false },
+      ], { config: null, brainId: 'host', sync: true });
+      expect(liveRec.recorded).toBe(1);
+      const after = await queryPersonalEpisodes(engine, {}, { config: null, brainId: 'host' });
+      expect((after.items as Array<{ event_id: string }>).map((i) => i.event_id)).toEqual(['e2']);
+    });
+  });
+
+  test('lifecycle control: bounded retention window (expiry + prune) and retained_events limit enforced cleanly', async () => {
+    await withDisposableHome(async () => {
+      await engine.setConfig('brain.audience', 'personal');
+      await engine.setConfig(PERSONAL_EPISODES_RETENTION_DAYS_KEY, '1');
+      await engine.setConfig(PERSONAL_EPISODES_RETAINED_EVENTS_KEY, '2');
+
+      // Record 2 events (within retained_events=2).
+      const r1 = await recordPersonalEpisodeEvents(engine, [
+        { event_id: 'e1', kind: 'tool_result', status: 'failed', run_id: 'r1', tool: 'bash' },
+        { event_id: 'e2', kind: 'correction', status: 'completed', run_id: 'r1', target_id: 'e1', cited_event_ids: ['e1'] },
+      ], { config: null, brainId: 'host', sync: true });
+      expect((r1.synced as { inserted?: number })?.inserted).toBe(2);
+
+      // 3rd event hits retained_events limit cleanly and surfaces coverage.retained_events_reached!
+      const r2 = await recordPersonalEpisodeEvents(engine, [
+        { event_id: 'e3', kind: 'tool_result', status: 'ok', run_id: 'r2', tool: 'test' },
+      ], { config: null, brainId: 'host', sync: true });
+      expect((r2.synced as { code?: string; limit_kind?: string })).toMatchObject({
+        code: 'episodes_limit',
+        limit_kind: 'retained_events',
+      });
+      const qLimited = await queryPersonalEpisodes(engine, {}, { config: null, brainId: 'host' });
+      expect((qLimited.coverage as { retained_events_reached?: boolean; retained_events_limit?: number })).toMatchObject({
+        retained_events_limit: 2,
+        retained_events_reached: true,
+      });
+
+      // Retention window expiry: expire e1 past clock -> excluded from queries and pruned + replay-sealed on next sync!
+      await engine.executeRaw("UPDATE episode_evidence SET expires_at = clock_timestamp() - interval '1 hour' WHERE event_id = 'e1'");
+      const afterExpire = await queryPersonalEpisodes(engine, {}, { config: null, brainId: 'host' });
+      expect((afterExpire.items as Array<{ event_id: string }>).map((i) => i.event_id)).toEqual(['e2']);
+
+      // Sync prunes expired e1 and creates its replay seal.
+      const pruneSync = await syncEpisodes(engine, PERSONAL_EPISODES_DEFAULT_SOURCE, PERSONAL_EPISODES_DEFAULT_PROJECT);
+      expect(pruneSync.code).toBe('ok');
+      const seals = await engine.executeRaw<{ c: number }>('SELECT count(*)::int AS c FROM episode_replay_seals');
+      expect(Number(seals[0]!.c)).toBeGreaterThanOrEqual(1);
+    });
+  });
+
+  test('lifecycle control: explicit stop halts further capture cleanly and never auto-re-enrolls', async () => {
+    await withDisposableHome(async () => {
+      await engine.setConfig('brain.audience', 'personal');
+      const r1 = await recordPersonalEpisodeEvents(engine, [
+        { event_id: 'e1', kind: 'tool_result', status: 'failed', run_id: 'r1', tool: 'bash' },
+      ], { config: null, brainId: 'host', sync: true });
+      expect(r1.recorded).toBe(1);
+
+      // Explicit stop disables enrollment + persists opt-out.
+      const stopped = await stopPersonalDefaultEpisodes(engine, 'disabled');
+      expect(stopped.stopped).toBe(true);
+      expect(stopped.mode).toBe('disabled');
+
+      // Further capture, due checks, sync, and re-ensure all halt cleanly.
+      expect(await episodesDue(engine, new Date())).toBe(false);
+      expect((await syncDueEpisodes(engine, new Date(), Date.now() + 5000)).code).toBe('not_due');
+      expect((await ensurePersonalDefaultEpisodesEnrollment(engine, { config: null, brainId: 'host' })).enrolled).toBe(false);
+      const r2 = await recordPersonalEpisodeEvents(engine, [
+        { event_id: 'e2', kind: 'correction', status: 'completed', run_id: 'r1', target_id: 'e1', cited_event_ids: ['e1'] },
+      ], { config: null, brainId: 'host', sync: true });
+      expect(r2.recorded).toBe(0);
+      expect(r2.enrolled).toBe(false);
+
+      // Existing owner-local history remains readable when disabled (vs revoked), with only e1 present.
+      const q = await queryEpisodes(engine, {
+        view: 'timeline',
+        source_id: PERSONAL_EPISODES_DEFAULT_SOURCE,
+        project: PERSONAL_EPISODES_DEFAULT_PROJECT,
+      });
+      expect((q.items as Array<{ event_id: string }>).map((i) => i.event_id)).toEqual(['e1']);
+
+      // Wrong project scope still fails closed.
+      await expect(queryEpisodes(engine, {
+        view: 'timeline',
+        source_id: PERSONAL_EPISODES_DEFAULT_SOURCE,
+        project: 'other-project',
+      })).rejects.toMatchObject({ code: 'episodes_unavailable' });
+    });
+  });
+
+  test('upgraded existing personal brain (.868 -> PR): activates forward-only on upgrade with 0 retroactive capture, links pre-existing authorized conversation + voice_ref, keeps remote OFF, and honors prior opt-out', async () => {
+    await withDisposableHome(async () => {
+      // Simulate an existing v0.60.868.0 personal brain: declared personal audience,
+      // existing content page, existing archived conversation with voice-ref:v1,
+      // pre-existing historical stream bytes, ZERO episode_enrollments, mcp.publish_episodes unset.
+      await engine.setConfig('brain.audience', 'personal');
+      await engine.setConfig('_internal.brain.audience_origin', 'auto');
+      await engine.setConfig(ARCHIVE_TIMEZONE_KEY, 'UTC');
+      await engine.putPage('notes/pre-upgrade-note', {
+        type: 'note',
+        title: 'Pre-Upgrade Note',
+        compiled_truth: 'Existing personal brain note from prior version.',
+        timeline: '',
+      });
+
+      const voiceOrigin = {
+        channel: 'telegram',
+        chat_id: 'upgrade-chat-22',
+        topic_id: 'upgrade-topic-3',
+        message_id: 'upgrade-msg-501',
+      };
+      const voiceRef = makeVoiceRef(voiceOrigin);
+      const turnTs = '2026-06-14T18:00:00Z';
+      const turnText = 'Check the upgrade path and keep voice reference linked.';
+      const turnId = archiveMessageId({ role: 'user', timestamp: turnTs, text: turnText });
+      const conv = {
+        harness: 'openclaw' as const,
+        conversationKey: 'sess-upgrade-01',
+        channel: 'telegram',
+        session: {
+          meta: { harness: 'openclaw' as const, sessionId: 'sess-upgrade-01', startedAt: turnTs },
+          messages: [
+            { role: 'user' as const, timestamp: turnTs, text: turnText, voiceRef, originatingEvent: voiceOrigin },
+            { role: 'assistant' as const, timestamp: '2026-06-14T18:00:10Z', text: 'Verified.' },
+          ],
+        },
+      };
+      const preArch = await runTranscriptArchive(engine, {
+        mode: 'run',
+        now: new Date('2026-06-14T19:00:00Z'),
+        readers: [staticReader('openclaw', [conv])],
+      });
+      expect(preArch.written).toBe(1);
+      const preSlug = preArch.days[0]!.slug!;
+
+      // Pre-existing historical stream lines from before upgrade must NOT be backfilled.
+      mkdirSync(localPolicyDir(), { recursive: true, mode: 0o700 });
+      writeFileSync(
+        personalDefaultStreamPath(),
+        JSON.stringify({
+          schema_version: 'engineering-event/v1',
+          source_id: PERSONAL_EPISODES_DEFAULT_SOURCE,
+          tenant: 'personal',
+          project: PERSONAL_EPISODES_DEFAULT_PROJECT,
+          room: 'local',
+          event_id: 'e868',
+          producer_stream: 'personal-local',
+          seq: 1,
+          occurred_at: '2026-06-01T00:00:00Z',
+          kind: 'tool_result',
+          status: 'failed',
+          provenance: 'observed',
+          run_id: 'r868',
+          tool: 'bash',
+          cited_event_ids: [],
+          unknown_fields: [],
+        }) + '\n',
+      );
+      expect(await engine.executeRaw('SELECT 1 FROM episode_enrollments')).toHaveLength(0);
+
+      // Post-upgrade maintenance tick auto-enrolls forward-only with 0 retroactive capture.
+      expect(await episodesDue(engine, new Date())).toBe(true);
+      const upgradeTick = await syncDueEpisodes(engine, new Date(), Date.now() + 5000);
+      expect(upgradeTick.code).toBe('ok');
+      expect(await engine.getConfig('mcp.publish_episodes')).toBeNull();
+      expect(((await queryPersonalEpisodes(engine, {}, { config: null, brainId: 'host' })).items as unknown[]).length).toBe(0);
+
+      // New post-upgrade failed attempt + correction capture cleanly and auto-link to the pre-existing archived conversation.
+      const rec = await recordPersonalEpisodeEvents(engine, [
+        { event_id: 'e1', kind: 'tool_result', status: 'failed', run_id: 'r1', seq: 1, occurred_at: '2026-06-15T11:00:00Z', tool: 'test', error_code: 'test_failed', originating_event: voiceOrigin },
+        { event_id: 'e2', kind: 'correction', status: 'completed', run_id: 'r1', seq: 2, occurred_at: '2026-06-15T11:01:00Z', tool: 'edit', reason: 'fixed', target_id: 'e1', cited_event_ids: ['e1'], originating_event: voiceOrigin },
+      ], { config: null, brainId: 'host', sync: true });
+      expect(rec.recorded).toBe(2);
+
+      const postUpgrade = await queryPersonalEpisodes(engine, { format: 'full' }, { config: null, brainId: 'host' });
+      expect((postUpgrade.items as Array<{ event_id: string }>).map((i) => i.event_id)).toEqual(['e1', 'e2']);
+      const vLinks = postUpgrade.voice_links as Record<string, { status: string; transcripts: Array<{ slug: string; turn_id: string }> }>;
+      expect(vLinks[voiceRef]).toMatchObject({ status: 'unique', transcripts: [{ slug: preSlug, turn_id: turnId }] });
+
+      // Remote MCP remains strictly OFF after upgrade.
+      const remoteBlocked = await dispatchToolCall(
+        engine,
+        'episode_query',
+        { source_id: PERSONAL_EPISODES_DEFAULT_SOURCE, project: PERSONAL_EPISODES_DEFAULT_PROJECT },
+        { remote: true, transport: 'http', sourceId: PERSONAL_EPISODES_DEFAULT_SOURCE, auth: makeRemoteReaderAuth(PERSONAL_EPISODES_DEFAULT_SOURCE) },
+      );
+      expect(remoteBlocked.isError).toBe(true);
+      expect(JSON.parse(remoteBlocked.content[0]!.text).code).toBe('episodes_disabled');
+    });
+  });
+
+  test('mid-lifecycle transition to shared halts personal-default capture immediately and rejects secrets/raw payloads', async () => {
+    await withDisposableHome(async () => {
+      await engine.setConfig('brain.audience', 'personal');
+      const r1 = await recordPersonalEpisodeEvents(engine, [
+        { event_id: 'e1', kind: 'tool_result', status: 'failed', run_id: 'r1', tool: 'bash' },
+      ], { config: null, brainId: 'host', sync: true });
+      expect(r1.recorded).toBe(1);
+
+      // Brain transitions to shared (second enabled member added).
+      await engine.executeRaw("INSERT INTO access_members (id, display_name) VALUES ('alice-example', 'Alice'), ('bob-example', 'Bob')");
+      expect(await resolvePersonalEpisodesEligibility(engine, { config: null, brainId: 'host' })).toMatchObject({
+        eligible: false,
+        source: 'shared',
+      });
+      expect(await episodesDue(engine, new Date())).toBe(false);
+      await expect(syncEpisodes(engine, PERSONAL_EPISODES_DEFAULT_SOURCE, PERSONAL_EPISODES_DEFAULT_PROJECT)).rejects.toMatchObject({
+        code: 'episodes_disabled',
+      });
+      const r2 = await recordPersonalEpisodeEvents(engine, [
+        { event_id: 'e2', kind: 'tool_result', status: 'ok', run_id: 'r2', tool: 'bash' },
+      ], { config: null, brainId: 'host', sync: true });
+      expect(r2.recorded).toBe(0);
+    });
+  });
+
+  test('upgraded personal brain with prior explicit opt-out stays OFF, and secrets/raw-audio/hidden-reasoning fields never enter episode_evidence', async () => {
+    await withDisposableHome(async () => {
+      // Upgraded personal brain that already opted out stays OFF on upgrade.
+      await engine.setConfig('brain.audience', 'personal');
+      await engine.setConfig(PERSONAL_EPISODES_ENABLED_KEY, 'off');
+      expect(await episodesDue(engine, new Date())).toBe(false);
+      expect((await syncDueEpisodes(engine, new Date(), Date.now() + 5000)).code).toBe('not_due');
+      expect(await engine.executeRaw('SELECT 1 FROM episode_enrollments')).toHaveLength(0);
+
+      // Re-enable on eligible personal brain and prove raw secrets / audio / hidden reasoning are rejected or stripped.
+      await engine.setConfig(PERSONAL_EPISODES_ENABLED_KEY, 'on');
+      const secretCanary = 'sk-synth-secret-canary-99999';
+      const audioCanary = 'data:audio/ogg;base64,T2dnUwACAAAAAAAAAA==';
+      const reasoningCanary = 'hidden-chain-of-thought-canary';
+      const rec = await recordPersonalEpisodeEvents(engine, [
+        {
+          event_id: 'e1',
+          kind: 'tool_result',
+          status: 'failed',
+          run_id: 'r1',
+          tool: 'bash',
+          error_code: secretCanary,
+          reason: reasoningCanary,
+          // Extra unapproved raw_audio field must never survive sanitizeEvent.
+          ...({ raw_audio: audioCanary, secret_token: secretCanary } as Record<string, unknown>),
+        },
+      ], { config: null, brainId: 'host', sync: true });
+      expect(rec.recorded).toBe(1);
+      const rows = await engine.executeRaw<{ data: unknown }>('SELECT data FROM episode_evidence');
+      const serialized = JSON.stringify(rows);
+      expect(serialized).not.toContain(secretCanary);
+      expect(serialized).not.toContain(audioCanary);
+      expect(serialized).not.toContain(reasoningCanary);
+      expect(serialized).toContain('"unknown_fields":["error_code","reason"]');
+    });
+  });
+});
